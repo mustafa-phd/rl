@@ -225,14 +225,19 @@ fn main() {
             (blocks Clickjacking framing of legitimate CSRF-bearing UI)
 ```
 
+#### أ. الكوكيز (`SameSite`) وترويسات `Fetch Metadata` و`Origin`
+
 1. **سمة `SameSite` في الكوكيز وتحفّظات `Lax`:**
    - **`Strict`:** لا يُرسل الكوكي في أي طلب خارجي (حتى عند النقر على رابط من بريد إلكتروني، ما قد يكسر تجربة الدخول).
    - **`Lax` (الافتراضي الحديث):** يمنع إرسال الكوكي في طلبات `POST` العابرة للمواقع، لكنه **يُرسله في تنقلات `GET` العلوية (`Top-Level Navigation`)** — لذلك أي عملية تعديل حالة عبر `GET` (`/delete?id=5`) أو قبول `_method=POST` يكسر `SameSite=Lax`! كما أن Chrome يمنح مهلة دقيقتين لـ `Lax+POST` للكوكيز التي لم تُحدِّد `SameSite` صراحةً؛ لذا اكتب `SameSite=Lax` أو `Strict` دائمًا، ولا تستخدم `SameSite=None` إلا مع `Secure` وضرورة قصوى.
    - **ثغرة `Same-Site` مقابل `Same-Origin`:** تذكر أن `evil.example.com` و`app.example.com` هما **`same-site`**! لذا `SameSite` وحده لا يحمي من نطاق فرعي مخترَق.
 2. **التحقق من `Origin` و`Referer` و`Fetch Metadata`:**
    - ترويسات المتصفح المحمية **`Sec-Fetch-Site`** (`same-origin` / `same-site` / `cross-site` / `none`) و **`Sec-Fetch-Mode`** (`cors` / `navigate` / `no-cors`) لا يستطيع JavaScript في صفحة المهاجم تزويرها؛ ارفض أي طلب تعديل حالة يحمل `Sec-Fetch-Site: cross-site` أو `same-site`.
-   - **قاعدة `Sec-Fetch-Site: none` والغياب في `verify_fetch_metadata` مقابل `verify_fetch_metadata_or_origin`:** قيمة `none` تشير إلى تنقّل مباشر بادر به المستخدم (شريط العنوان/المفضلة) وتُسمح لطلبات القراءة الآمنة (`GET`/`HEAD`/`OPTIONS`) فقط؛ أما في طلبات **`POST`/`PUT`/`PATCH`/`DELETE`** المغيِّرة للحالة فإن `verify_fetch_metadata` **يفشل بشكل مغلق (`Fail-Closed`)** عند `Sec-Fetch-Site: none` أو غياب الترويسة (`None`)، بينما تُحوّلها دالة `verify_fetch_metadata_or_origin` إلزاميًا إلى التحقق الصارم من قائمة سماح `Origin`/`Referer` بدل اعتبار `none` تصريحًا مجانيًا!
-   - افحص ترويسة `Origin` بمطابقة حرفية تامة مع القائمة البيضاء (وتحقق من `Referer` فقط كاحتياط للعملاء القدامى الذين لا يرسلون `Origin`).
+   - **قاعدة `Sec-Fetch-Site: none` والغياب:** قيمة `none` تشير إلى تنقّل مباشر بادر به المستخدم (شريط العنوان/المفضلة) وتُسمح لطلبات القراءة الآمنة (`GET`/`HEAD`/`OPTIONS`) فقط؛ أما في طلبات **`POST`/`PUT`/`PATCH`/`DELETE`** المغيِّرة للحالة فإن `verify_fetch_metadata` **يفشل بشكل مغلق (`Fail-Closed`)** عند `Sec-Fetch-Site: none` أو غياب الترويسة (`None`).
+   - **مسار التحويل الصارم (`verify_fetch_metadata_or_origin`):** تُحوّل هذه الدالة حالتَي `none` وغياب الترويسة إلزاميًا إلى التحقق الصارم من قائمة سماح `Origin`/`Referer` بمطابقة حرفية تامة (مع استخدام `Referer` كاحتياط للعملاء القدامى الذين لا يرسلون `Origin` فقط)، بدل اعتبار `none` تصريحًا مجانيًا!
+
+#### ب. فخاخ `CORS` والترويسات المخصّصة وحماية `Clickjacking`
+
 3. **فخاخ `CORS` القاتلة:**
    - **فخ عكس `Origin` مع `Access-Control-Allow-Credentials: true`:** نسخ قيمة ترويسة `Origin` القادمة من الطلب إلى `Access-Control-Allow-Origin` مع تفعيل `Credentials` يمنح **كل موقع على الإنترنت** صلاحية قراءة بيانات المستخدم المصادَق عليها بالكامل (أخطر من CSRF!).
    - **فخ `Origin: null`:** يمكن لأي مهاجم توليد `Origin: null` عبر `<iframe sandbox="allow-scripts">`؛ لذلك ترفض `validate_cors_policy` القيمة `null` **دائمًا وبلا استثناء** بغض النظر عن حالة `Access-Control-Allow-Credentials` (وليس عند تفعيلها فقط).

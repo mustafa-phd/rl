@@ -17,7 +17,9 @@
 ## الدخول المستقل والتمهيد الذاتي
 
 - **لمن هذا الكورس؟** لمهندسي الخوادم والخدمات المصغرة الذين يريدون مرجعًا عمليًا مستقلًا للويب وقواعد البيانات والمصادقة بلغة Rust دون الحاجة لإتمام مستويات سابقة أولًا.
-- **الاكتفاء الذاتي (قراءة تعمّقية اختيارية فقط):** يشرح هذا المستوى داخل دروسه مباشرةً دلالات `Drop` للتراجع الذرّي (`5.2`)، وتحويلات `From` وحدود الإغلاقات `FnMut`/`FnOnce` (`5.1ج`)، وحالة النوع المختومة `mod sealed` و `PhantomData<fn() -> State>` وتأطير `PAE` مسبوق الطول (`5.3`). وللتوسّع الاختياري لاحقًا يمكن مطالعة [المستوى 2](../level-02-domain-and-abstractions/README.md) أو [المستوى 3](../level-03-tooling-errors-testing-macros/README.md) أو [المستوى 4](../level-04-concurrency-and-tokio/README.md) أو [المستوى 9](../level-09-networking-crypto-and-pqc/README.md).
+- **الاكتفاء الذاتي (قراءة تعمّقية اختيارية فقط):**
+  - يشرح هذا المستوى داخل دروسه مباشرةً دلالات `Drop` للتراجع الذرّي (`5.2`)، وتحويلات `From` وحدود الإغلاقات `FnMut`/`FnOnce` (`5.1ج`)، وحالة النوع المختومة `mod sealed` و `PhantomData<fn() -> State>` وتأطير `PAE` مسبوق الطول (`5.3`).
+  - للتوسّع الاختياري لاحقًا راجع [المستوى 2](../level-02-domain-and-abstractions/README.md) أو [المستوى 3](../level-03-tooling-errors-testing-macros/README.md) أو [المستوى 4](../level-04-concurrency-and-tokio/README.md) أو [المستوى 9](../level-09-networking-crypto-and-pqc/README.md).
 - **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 6 بالتسلسل (REST → gRPC/tower → GraphQL → قواعد البيانات → المصادقة والرموز → مفاتيح API وأساليب الوصول)، ثم طبّق تمارين `ex-05-web-db` واختبر كل وحدة إنتاجية داخل `level-05-web-db`.
 
 ---
@@ -41,15 +43,21 @@
 
 ### مختبر البداية العملي (`exercises` — 50 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
-  - **التمارين 1–6 (`src/lib.rs`):** مستخرجات الويب والضغط العكسي وفحوصات `/healthz`/`/readyz`، إعادة المحاولة المتكافئة، الاستعلامات المعلَّمة ومجمّع الاتصالات، `PKCE`/`OIDC`/`JWT`/`JWKS`، وإلغاء `jti` مع `AuthToken<State>`.
-  - **التمرين 7 (`rest_patterns`):** [`../exercises/ex-05-web-db/src/rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) — `IdempotencyStore`، `ETag` (`etagc` وتقسيم واعٍ للاقتباس)، وترقيم `KeysetCursor`.
-  - **التمرين 8 (`grpc_web`):** [`../exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs) — تأطير `gRPC-Web` الطرفي وفحص `tchar`/حقن التذييلات وسياسة `CORS` الكاملة.
-  - **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و`RequestBatchLoader`.
-  - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
-  - **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
-  - **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي، و`E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
-  - **مشروع المرحلة الابتدائي (`milestone` — 5 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و`ApiKeyStore` (`MAC-First`)، و`IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
+
+#### التمارين الأساسية (1–11)
+
+- **التمارين 1–6 (`src/lib.rs`):** مستخرجات الويب والضغط العكسي وفحوصات `/healthz`/`/readyz`، إعادة المحاولة المتكافئة، الاستعلامات المعلَّمة ومجمّع الاتصالات، `PKCE`/`OIDC`/`JWT`/`JWKS`، وإلغاء `jti` مع `AuthToken<State>`.
+- **التمرين 7 (`rest_patterns`):** [`../exercises/ex-05-web-db/src/rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) — `IdempotencyStore`، `ETag` (`etagc` وتقسيم واعٍ للاقتباس)، وترقيم `KeysetCursor`.
+- **التمرين 8 (`grpc_web`):** [`../exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs) — تأطير `gRPC-Web` الطرفي وفحص `tchar`/حقن التذييلات وسياسة `CORS` الكاملة.
+- **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و`RequestBatchLoader`.
+- **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
+- **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
+
+#### التدريبات التشخيصية ومشروع المرحلة
+
+- **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي، و`E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
+- **مشروع المرحلة الابتدائي (`milestone` — 5 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و`ApiKeyStore` (`MAC-First`)، و`IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db

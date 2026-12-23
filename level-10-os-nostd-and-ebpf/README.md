@@ -73,7 +73,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة استيعاب الحزم وتفويض المسارات غير المحلولة في [`exercises/ex-10-nostd-mmio/src/milestone.rs`](../exercises/ex-10-nostd-mmio/src/milestone.rs) (`TelemetryGate` بآلة حالة مختومة `Unrestricted -> Confined` + `FixedBuf` + `seccomp` + `Landlock` + `XDP` تحت `#![no_std]` و`#[forbid(unsafe_code)]`)، وأكمل التمارين الـ 11، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-10-nostd-mmio/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-10-nostd/`](../examples/level-10-nostd/).
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة استيعاب الحزم وتفويض المسارات غير المحلولة في [`exercises/ex-10-nostd-mmio/src/milestone.rs`](../exercises/ex-10-nostd-mmio/src/milestone.rs) (`TelemetryGate` بآلة حالة مختومة `Unrestricted -> Confined` + `FixedBuf` + `seccomp` + `Landlock` + `XDP` تحت `#![no_std]` و`#[forbid(unsafe_code)]`).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 11، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-10-nostd-mmio/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-10-nostd/`](../examples/level-10-nostd/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash

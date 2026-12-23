@@ -417,7 +417,9 @@ pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount
 
 **ضوابط صياغة العقود العامة والتغليف:**
 
-- **لماذا لا تكفي معادلة حفظ المجموع وحدها؟** لو حذفتَ مقدار التحويل (`- amount@` / `+ amount@`) أو شرط الرفض عند `!result` أو شرطَي الإطار (`limit_spec`)، لاجتاز تنفيذ معطوب يُرجع `false` أو `true` بلا عمل أو يعدّل `limit` البرهان (**Underspecification**)! اكتمال هذه البنود هو ما يمكّن `transfer_usage_verified_caller` في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) من برهان `result == true` وثبات السقفين اعتمادًا على العقد العام وحده.
+- **لماذا لا تكفي معادلة حفظ المجموع وحدها؟**
+  - لو حذفتَ مقدار التحويل (`- amount@` / `+ amount@`) أو شرط الرفض عند `!result` أو شرطَي الإطار (`limit_spec`)، لاجتاز تنفيذ معطوب يُرجع `false` أو `true` بلا عمل أو يعدّل `limit` البرهان (**Underspecification**)!
+  - اكتمال هذه البنود هو ما يمكّن `transfer_usage_verified_caller` في [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) من برهان `result == true` وثبات السقفين اعتمادًا على العقد العام وحده.
 - **لماذا تُخفي العقود العامة الحقول الخاصة؟** عقد `pub fn` جزء من الواجهة العامة؛ فإن قرأ حقلًا خاصًا مباشرةً (`self.cap` في Verus أو `self.used@` في Creusot) رفضه المدقّق لكسره التغليف (**Encapsulation**). الحل هو كشف **دوال مواصفات مغلقة** (`pub closed spec fn` في Verus أو `#[logic(open(self))]` في Creusot) يرى جسمها المدقّق داخل الوحدة فقط، وتضمين `0 <= self.used_spec()` صراحةً في `invariant()` لأن المستدعي الخارجي يرى `Int` لا `u64`.
 
 ### 2. عقد **Prusti** باستخدام `#[requires]`, `#[ensures]`, `#[pure]`, و `body_invariant!` فوق **Viper / Silicon**

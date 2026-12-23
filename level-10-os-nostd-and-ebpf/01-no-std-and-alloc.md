@@ -331,7 +331,8 @@ std = ["alloc"] # تفعيل std يفعّل alloc تلقائيًا
 alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تملك GlobalAlloc
 ```
 
-- **التحقق في CI:** اختبر دائمًا `cargo check --no-default-features` (لإثبات نقاء `core` فقط)، ثم `cargo check --no-default-features --features alloc`، ثم `cargo test` (بـ `std` على الحاسوب المضيف). لاحظ أن حزمتَي [`examples/level-10-nostd`](../examples/level-10-nostd/src/lib.rs) و[`exercises/ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) تستخدمان `#![cfg_attr(not(test), no_std)]` لتبقى المكتبة `no_std` صافية أثناء `cargo check` مع إتاحة مُشغّل الاختبارات على المضيف أثناء `cargo test`.
+- **التحقق في CI:** اختبر دائمًا `cargo check --no-default-features` (لإثبات نقاء `core` فقط)، ثم `cargo check --no-default-features --features alloc`، ثم `cargo test` (بـ `std` على الحاسوب المضيف).
+- **نمط `#![cfg_attr(not(test), no_std)]`:** لاحظ أن حزمتَي [`examples/level-10-nostd`](../examples/level-10-nostd/src/lib.rs) و[`exercises/ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) تستخدمانه لتبقى المكتبة `no_std` صافية أثناء `cargo check` مع إتاحة مُشغّل الاختبارات على المضيف أثناء `cargo test`.
 
 ## استراتيجيات `panic` ومجموعات `heapless` في الأنظمة المدمجة
 

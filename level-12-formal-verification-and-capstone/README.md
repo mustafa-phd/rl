@@ -65,7 +65,8 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification 
 
 ### مختبر البداية العملي ومشروع التخرج غير المحلول (`exercises` — 16 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) وتضم **16 تمرينًا فاشلًا عمدًا**: النواة (`rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted_with_trace`/`binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`)، و**4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-12-invariants/drills/`، وتحدي الإنجاز المعماري في `exercises/ex-12-invariants/src/milestone.rs`.
+- **الحزمة والنواة (`ex-12-invariants` — 16 تمرينًا فاشلًا عمدًا):** [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) وتضم تمارين النواة (`rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted_with_trace`/`binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`).
+- **التشخيص ومشروع التخرج:** تضم أيضًا **4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-12-invariants/drills/`، وتحدي الإنجاز المعماري في `exercises/ex-12-invariants/src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants
@@ -75,7 +76,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants
 
 ## مشروع التخرج وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Capstone Milestone):** أكمل مشروع التخرج غير المحلول في `exercises/ex-12-invariants/src/milestone.rs` (دفتر الثوابت `Ledger` مع آلة الحالة المختومة `TransferRequest<S>` لحفظ الكتلة النقدية والرتابة التسلسلية، وطابور الإغلاق المنظّم `DrainQueue`، وحزمة الخصائص الحتمية)، وأكمل التمارين الأساسية و**4 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-12-invariants/drills/` — ثم قارن حلّك بالحزمة المرجعية [`../examples/level-12-verification/`](../examples/level-12-verification/) وشغّل `verify_formal.sh`.
+- **المخرج العملي (Standalone Capstone Milestone):** أكمل مشروع التخرج غير المحلول في `exercises/ex-12-invariants/src/milestone.rs` (دفتر الثوابت `Ledger` مع آلة الحالة المختومة `TransferRequest<S>` لحفظ الكتلة النقدية والرتابة التسلسلية، وطابور الإغلاق المنظّم `DrainQueue`، وحزمة الخصائص الحتمية).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الأساسية و**4 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-12-invariants/drills/` — ثم قارن حلّك بالحزمة المرجعية [`../examples/level-12-verification/`](../examples/level-12-verification/) وشغّل `verify_formal.sh`.
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash

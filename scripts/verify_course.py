@@ -57,6 +57,7 @@ EXTERNAL_CODE_PATTERNS = (
 )
 
 REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("**خريطة الدرس:**", re.compile(r"\*\*خريطة الدرس:\*\*")),
     ("## مثال عملي", re.compile(r"^##\s+مثال عملي", re.M)),
     ("### خطأ قريب", re.compile(r"^###\s+خطأ قريب", re.M)),
     ("## لماذا يعمل هكذا ومتى يتوقف؟", re.compile(r"^##\s+لماذا يعمل هكذا ومتى يتوقف؟", re.M)),
@@ -69,6 +70,8 @@ REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 HTTPS_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(https://[^)\s]+\)")
+SOURCE_BOILERPLATE_RE = re.compile(r"[\s،,؛;·•/|:\-–—()\[\]«»\"'؟?!.+&`]+")
+DEFAULT_MAX_UNLINKED_SOURCE_CHARS = 24
 DEFAULT_SOURCE_URL_LEVELS = tuple(f"level-{n:02d}" for n in range(1, 13))
 DEFAULT_SOURCE_URL_LEVELS_STR = ",".join(DEFAULT_SOURCE_URL_LEVELS)
 DEFAULT_MAX_RUST_BLOCK_LINES = 100
@@ -76,11 +79,19 @@ DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100
 DEFAULT_MIN_INTERLEAVED_PROSE_LINES = 3
 DEFAULT_MAX_README_TABLE_ROW_CHARS = 600
 DEFAULT_MAX_LESSON_TABLE_ROW_CHARS = 550
-DEFAULT_MAX_LESSON_BULLET_CHARS = 600
+DEFAULT_MAX_LESSON_BULLET_CHARS = 500
+DEFAULT_MAX_LIST_BLOCK_CHARS = 2200
+DEFAULT_MAX_LIST_BLOCK_ITEMS = 12
 DEFAULT_MAX_LESSON_PROSE_CHARS = 450
 DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS = 450
 DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS = 600
 DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS = 400
+MIN_CLOSING_TAKEAWAYS = 2
+MAX_CLOSING_TAKEAWAYS = 4
+LABELED_SUMMARY_HEADING_RE = re.compile(
+    r"^#{1,6}\s+(?:الخلاصة|ملخص|Summary)\b",
+    re.I,
+)
 DEFAULT_POST_TABLE_LOOKAHEAD_LINES = 4
 DEFAULT_POST_TABLE_OVERLAP_THRESHOLD = 0.36
 DEFAULT_POST_TABLE_MIN_SHARED_TOKENS = 10
@@ -3571,6 +3582,17 @@ def verify_source_urls(
             errors.append(
                 f"{rel}:{line_no}: {level_label} '**المصادر:**' line must include at least one clickable https:// Markdown link before '|'"
             )
+            continue
+        if strict_all:
+            without_links = HTTPS_MARKDOWN_LINK_RE.sub(" ", sources_segment)
+            remaining = SOURCE_BOILERPLATE_RE.sub(" ", without_links).strip()
+            if len(remaining) > DEFAULT_MAX_UNLINKED_SOURCE_CHARS:
+                errors.append(
+                    f"{rel}:{line_no}: {level_label} '**المصادر:**' line has {len(remaining)} chars "
+                    f"of unlinked citation text ('{remaining}') exceeding strict limit of "
+                    f"{DEFAULT_MAX_UNLINKED_SOURCE_CHARS} chars; convert plain-text references into "
+                    "clickable https:// Markdown links"
+                )
 
 
 def describe_exclusion_scope(rel: pathlib.Path) -> str:
@@ -3901,6 +3923,17 @@ def _check_table_row_lengths(
             )
 
 
+def _is_readme_table_row_target(rel: pathlib.Path) -> bool:
+    rel_posix = rel.as_posix()
+    if rel_posix in README_TABLE_ROW_GUARDRAIL_PATHS:
+        return True
+    return (
+        len(rel.parts) == 3
+        and rel.parts[0] in ("examples", "exercises")
+        and rel.name == "README.md"
+    )
+
+
 def verify_readme_table_row_length(
     file_path: pathlib.Path,
     text: str,
@@ -3908,13 +3941,13 @@ def verify_readme_table_row_length(
     errors: List[str],
     max_chars: int = DEFAULT_MAX_README_TABLE_ROW_CHARS,
 ) -> None:
-    """Enforce the len table-row width ceiling on top-level/workspace README files."""
+    """Enforce the len table-row width ceiling on top-level/workspace and sub-crate README files."""
     if max_chars <= 0:
         return
-    rel_posix = file_path.relative_to(repo_root).as_posix()
-    if rel_posix not in README_TABLE_ROW_GUARDRAIL_PATHS:
+    rel = file_path.relative_to(repo_root)
+    if not _is_readme_table_row_target(rel):
         return
-    _check_table_row_lengths(rel_posix, text, errors, max_chars, "README")
+    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, "README")
 
 
 def verify_lesson_table_row_length(
@@ -3956,6 +3989,70 @@ def _course_doc_label(rel: pathlib.Path) -> Optional[str]:
     return None
 
 
+def _iter_logical_list_blocks(text: str) -> List[List[Tuple[int, int, str]]]:
+    """Parse non-fenced Markdown lines into contiguous list blocks of logical list items.
+
+    Indented continuation lines immediately following a list item are joined into
+    that logical item. A contiguous list block is broken by fenced code blocks,
+    headings, tables, horizontal rules, blockquotes, HTML wrapper lines,
+    `**المصادر:**` lines, or non-indented prose lines.
+    """
+    blocks: List[List[Tuple[int, int, str]]] = []
+    cur_block: List[Tuple[int, int, str]] = []
+    cur_item: Optional[Tuple[int, int, List[str]]] = None
+    prev_line_no: Optional[int] = None
+
+    def _flush_item() -> None:
+        nonlocal cur_item
+        if cur_item is None:
+            return
+        start_ln, end_ln, parts = cur_item
+        if len(parts) == 1:
+            logical = parts[0]
+        else:
+            logical = parts[0].rstrip() + " " + " ".join(p.strip() for p in parts[1:])
+        cur_block.append((start_ln, end_ln, logical))
+        cur_item = None
+
+    def _flush_block() -> None:
+        nonlocal cur_block
+        _flush_item()
+        if cur_block:
+            blocks.append(cur_block)
+            cur_block = []
+
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        if prev_line_no is not None and line_no > prev_line_no + 1:
+            _flush_block()
+        prev_line_no = line_no
+        stripped = raw_line.strip()
+        if not stripped:
+            _flush_item()
+            continue
+        if (
+            "**المصادر:**" in raw_line
+            or stripped.startswith("|")
+            or stripped.startswith(">")
+            or MARKDOWN_HEADING_RE.match(stripped)
+            or MARKDOWN_HR_RE.match(stripped)
+            or HTML_WRAPPER_LINE_RE.match(raw_line)
+        ):
+            _flush_block()
+            continue
+        if MARKDOWN_LIST_ITEM_RE.match(raw_line):
+            _flush_item()
+            cur_item = (line_no, line_no, [raw_line])
+        elif cur_item is not None and (raw_line.startswith(" ") or raw_line.startswith("\t")):
+            start_ln, _, parts = cur_item
+            parts.append(raw_line)
+            cur_item = (start_ln, line_no, parts)
+        else:
+            _flush_block()
+
+    _flush_block()
+    return blocks
+
+
 def verify_lesson_bullet_length(
     file_path: pathlib.Path,
     text: str,
@@ -3963,7 +4060,7 @@ def verify_lesson_bullet_length(
     errors: List[str],
     max_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
 ) -> None:
-    """Enforce the len bullet-length ceiling on list items in lessons and READMEs."""
+    """Enforce the len bullet-length ceiling on logical list items in lessons and READMEs."""
     if max_chars <= 0:
         return
     rel = file_path.relative_to(repo_root)
@@ -3971,22 +4068,51 @@ def verify_lesson_bullet_length(
     if label is None:
         return
     rel_posix = rel.as_posix()
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
-        stripped = raw_line.strip()
-        if not stripped or "**المصادر:**" in raw_line:
-            continue
-        if (
-            stripped.startswith("|")
-            or MARKDOWN_HEADING_RE.match(stripped)
-            or MARKDOWN_HR_RE.match(stripped)
-            or HTML_WRAPPER_LINE_RE.match(raw_line)
-        ):
-            continue
-        if MARKDOWN_LIST_ITEM_RE.match(raw_line) and len(raw_line) > max_chars:
+    for block in _iter_logical_list_blocks(text):
+        for start_ln, end_ln, logical_item in block:
+            char_len = len(logical_item)
+            if char_len > max_chars:
+                loc = f"{rel_posix}:{start_ln}" if start_ln == end_ln else f"{rel_posix}:{start_ln}-{end_ln}"
+                errors.append(
+                    f"{loc}: {label} bullet has {char_len} chars "
+                    f"(exceeds len guardrail limit of {max_chars} chars); split into nested "
+                    "sub-bullets with bold lead-ins or a concise table"
+                )
+
+
+def verify_list_block_limits(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LIST_BLOCK_CHARS,
+    max_items: int = DEFAULT_MAX_LIST_BLOCK_ITEMS,
+) -> None:
+    """Enforce len volume and item-count ceilings on uninterrupted list blocks."""
+    if max_chars <= 0 and max_items <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    label = _course_doc_label(rel)
+    if label is None:
+        return
+    rel_posix = rel.as_posix()
+    for block in _iter_logical_list_blocks(text):
+        start_ln = block[0][0]
+        end_ln = block[-1][1]
+        loc = f"{rel_posix}:{start_ln}" if start_ln == end_ln else f"{rel_posix}:{start_ln}-{end_ln}"
+        item_count = len(block)
+        total_chars = sum(len(item_text) for _, _, item_text in block)
+        if max_chars > 0 and total_chars > max_chars:
             errors.append(
-                f"{rel_posix}:{line_no}: {label} bullet has {len(raw_line)} chars "
-                f"(exceeds len guardrail limit of {max_chars} chars); split into nested "
-                "sub-bullets with bold lead-ins or a concise table"
+                f"{loc}: {label} list block has {total_chars} chars across {item_count} items "
+                f"(exceeds len guardrail limit of {max_chars} chars); break up with crisp "
+                "subheadings, a comparison table, or a code checkpoint"
+            )
+        if max_items > 0 and item_count > max_items:
+            errors.append(
+                f"{loc}: {label} list block has {item_count} items "
+                f"(exceeds len guardrail limit of {max_items} items); split into smaller "
+                "grouped lists separated by subheadings or a table"
             )
 
 
@@ -4435,6 +4561,40 @@ def verify_len_structure(
             f"{rel}: opening meta-announcement 'في هذا الدرس' before lesson roadmap "
             "violates len direct-entry rule; start directly with the core concept or roadmap"
         )
+    non_fenced = strip_fenced_blocks_for_links(text)
+    sources_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        stripped = raw_line.strip()
+        if LABELED_SUMMARY_HEADING_RE.match(stripped):
+            errors.append(
+                f"{rel}:{line_no}: labeled summary heading '{stripped}' violates len "
+                "unlabeled closing-takeaways rule; use 2-4 crisp takeaways under '---' instead"
+            )
+        if "**المصادر:**" in raw_line:
+            sources_line = line_no
+    if sources_line is not None:
+        last_hr_line: Optional[int] = None
+        for line_no, raw_line in non_fenced:
+            if line_no < sources_line and MARKDOWN_HR_RE.match(raw_line.strip()):
+                last_hr_line = line_no
+        if last_hr_line is None:
+            errors.append(
+                f"{rel}: missing closing '---' separator with {MIN_CLOSING_TAKEAWAYS}-"
+                f"{MAX_CLOSING_TAKEAWAYS} takeaway bullets before '**المصادر:**'"
+            )
+        else:
+            takeaway_count = sum(
+                1
+                for line_no, raw_line in non_fenced
+                if last_hr_line < line_no < sources_line
+                and MARKDOWN_LIST_ITEM_RE.match(raw_line)
+            )
+            if not (MIN_CLOSING_TAKEAWAYS <= takeaway_count <= MAX_CLOSING_TAKEAWAYS):
+                errors.append(
+                    f"{rel}: closing takeaways section between final '---' and '**المصادر:**' "
+                    f"has {takeaway_count} bullet(s) (expected {MIN_CLOSING_TAKEAWAYS}-"
+                    f"{MAX_CLOSING_TAKEAWAYS})"
+                )
     verify_source_urls(
         file_path,
         text,
@@ -5046,7 +5206,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=DEFAULT_MAX_README_TABLE_ROW_CHARS,
         help=(
             "Maximum allowed characters per Markdown table row in README.md, examples/README.md, "
-            f"and exercises/README.md (default: {DEFAULT_MAX_README_TABLE_ROW_CHARS}; 0 disables)."
+            "exercises/README.md, and examples|exercises/*/README.md "
+            f"(default: {DEFAULT_MAX_README_TABLE_ROW_CHARS}; 0 disables)."
         ),
     )
     parser.add_argument(
@@ -5063,8 +5224,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         type=int,
         default=DEFAULT_MAX_LESSON_BULLET_CHARS,
         help=(
-            "Maximum allowed characters per list item (including quoted bullets) in lessons and READMEs "
+            "Maximum allowed characters per logical list item (including indented continuations "
+            "and quoted bullets) in lessons and READMEs "
             f"(default: {DEFAULT_MAX_LESSON_BULLET_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--max-list-block-chars",
+        type=int,
+        default=DEFAULT_MAX_LIST_BLOCK_CHARS,
+        help=(
+            "Maximum allowed total characters in an uninterrupted list block in lessons and READMEs "
+            f"(default: {DEFAULT_MAX_LIST_BLOCK_CHARS}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--max-list-block-items",
+        type=int,
+        default=DEFAULT_MAX_LIST_BLOCK_ITEMS,
+        help=(
+            "Maximum allowed items in an uninterrupted list block in lessons and READMEs "
+            f"(default: {DEFAULT_MAX_LIST_BLOCK_ITEMS}; 0 disables)."
         ),
     )
     parser.add_argument(
@@ -5180,6 +5360,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                     repo_root,
                     errors,
                     max_chars=args.max_lesson_bullet_chars,
+                )
+                verify_list_block_limits(
+                    md_file,
+                    text,
+                    repo_root,
+                    errors,
+                    max_chars=args.max_list_block_chars,
+                    max_items=args.max_list_block_items,
                 )
                 verify_lesson_prose_length(
                     md_file,

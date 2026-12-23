@@ -102,7 +102,9 @@ fn main() {
 هناك عقدان حرجان لا يفرضهما المترجم تلقائيًا عند بناء هياكل منخفضة المستوى حول `MaybeUninit<T>` و`NonNull<T>`:
 
 1. **تنظيف `MaybeUninit<T>` الجزئي عند `panic!` (`InitGuard` + `assume_init_drop` + `mem::forget`):** لأن `MaybeUninit<T>` لا يُسقط محتواه تلقائيًا، فإن أي `panic!` أثناء تهيئة العنصر `k` من `[MaybeUninit<T>; N]` يسرّب العناصر `0..k` المهيأة مسبقًا. الحل هو حارس `Drop` محلي (`InitGuard`) يتتبع `initialized` ويستدعي **`assume_init_drop()`** على `0..self.initialized` فقط عند الانهيار، ثم نُعطّله بـ **`std::mem::forget(guard)`** فور اكتمال جميع العناصر `N` قبل استدعاء `assume_init()`.
-2. **إبلاغ مدقق الإسقاط (`dropck`) بالملكية عبر `PhantomData<T>` على أغلفة `NonNull<T>`:** المؤشر الخام `NonNull<T>` لا يخبر **`dropck`** أن الهيكل (مثل `OwnedBox<T>`) **يملك `T`** وسيُشغّل `Drop::drop` عليه عند التحرير؛ دون `_marker: PhantomData<T>` قد يسمح المترجم لقيمة داخل `T` بحمل مرجع ينتهي عمره قبل تشغيل `Drop` (ثغرة Use-After-Free عند الإسقاط). لاحظ الفرق: **`PhantomData<T>`** يعلن الملكية لـ `dropck` (مع بقاء التغاير مشتركًا)، بينما **`PhantomData<*mut T>`** يفرض عدم التغاير (`Invariant`) دون إعلان ملكية `dropck`.
+2. **إبلاغ مدقق الإسقاط (`dropck`) بالملكية عبر `PhantomData<T>` على أغلفة `NonNull<T>`:**
+   - المؤشر الخام `NonNull<T>` لا يخبر **`dropck`** أن الهيكل (مثل `OwnedBox<T>`) **يملك `T`** وسيُشغّل `Drop::drop` عليه عند التحرير؛ دون `_marker: PhantomData<T>` قد يسمح المترجم لقيمة داخل `T` بحمل مرجع ينتهي عمره قبل تشغيل `Drop` (ثغرة Use-After-Free عند الإسقاط).
+   - لاحظ الفرق: **`PhantomData<T>`** يعلن الملكية لـ `dropck` (مع بقاء التغاير مشتركًا)، بينما **`PhantomData<*mut T>`** يفرض عدم التغاير (`Invariant`) دون إعلان ملكية `dropck`.
 
 ```rust
 use std::cell::Cell;
@@ -206,15 +208,18 @@ buf: [ MaybeUninit<T>; 4 ]   (guard.initialized = 0)
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **تفكيك عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها):**
-  - **عقد `pub unsafe trait GlobalAlloc` مقابل شرط `Sync` في `#[global_allocator]`:** لا يفرض `core::alloc::GlobalAlloc` سمةً أبًا `: Sync` (يمكن تطبيق `unsafe impl GlobalAlloc` لنوع `!Sync` مثل غلاف `Cell<usize>`)، وإنما يفرض Rust شرط **`Sync`** عند تسجيل المخصّص في عنصر **`static`** بسمة `#[global_allocator]` لأنه يُشارَك بين جميع الخيوط دون قفل خارجي (باستخدام ذرّيات أو مزامنة محصّنة ضد إعادة الدخول).
-  - **منع التفريغ (`No Unwinding`) وقاعدة `Layout`:** لا يجوز لأي دالة في `GlobalAlloc` أن تُفرّغ `panic!` خارجها (إجهاض/UB)، وتمرير `Layout` بحجم `0` إلى `alloc` هو **UB**، كما أن تمرير `Layout` مختلف إلى `dealloc` هو **UB**.
-  - **تدهور الدوال الافتراضية (`alloc_zeroed` و `realloc`):** يوفّر `GlobalAlloc` تنفيذًا افتراضيًا لكلٍ من `alloc_zeroed` (يستدعي `alloc` ثم يصفر البايتات يدويًا بدل صفحات الصفر من نظام التشغيل/`calloc`) و`realloc` (يستدعي `alloc` ثم `copy_nonoverlapping` ثم `dealloc` بدل التوسيع في المكان/`mremap`). عند تغليف `System` (مثل `CountingAllocator`)، أعد تطبيق `alloc_zeroed` و`realloc` بالتفويض المباشر إلى `System` لتجنب التدهور الصامت في الأداء ودقة العدّادات.
-  - **مخاطر إعادة الدخول في التخصيص والأقفال (`Allocation & Lock Re-entrancy`):** ليس `println!` وحده الممنوع داخل `alloc`/`dealloc` — بل **أي** عملية قد تخصّص ذاكرة (`Vec`، `String`، `Box`، `format!`، `eprintln!`، تهيئة `backtrace`، أو تنسيق `tracing`) أو تستحوذ على قفل غير قابل لإعادة الدخول يحمله الخيط نفسه أثناء التخصيص ستؤدي فورًا إلى استدعاء لا نهائي (Stack Overflow) أو جمود (Deadlock)!
-  - **معالجة فشل التخصيص (`handle_alloc_error`):** عند فشل التخصيص في مخصّص مخصّص أو غلاف مثل `RawBox`، استدعِ **`std::alloc::handle_alloc_error(layout)`** بدل `unwrap()` أو `panic!` لأن تفريغ الذعر وتنسيق رسالته قد يعيدان الدخول إلى `alloc`.
-- **حدود Miri (ما لا يغطيه):**
-  - **لا ينفّذ دوال C الخارجية (`extern "C"`) ولا التجميع المضمّن (`asm!`):** اعزل حدود FFI و`asm!` في طبقة رقيقة واختبر المنطق الخام تحت Miri (واستخدم معقّمات LLVM في [7.5](05-sanitizers-tracing-and-core-dumps.md) لحدود C).
-  - **محاكاة استكشافية لمسار واحد في التزامن مقابل `Loom`:** ينفّذ Miri مسارًا واحدًا في كل تشغيل ويستخدم محاكاة استكشافية لترتيب الذاكرة الضعيف (`weak-memory emulation`) مع `-Zmiri-preemption-rate`، لكنه **لا يفحص جميع تداخلات الخيوط الممكنة**؛ للتحقق الشامل من تداخلات التزامن الذرّي (`Relaxed`/`Acquire`/`Release`) استخدم أداة فحص النماذج **`loom`** بجانب Miri.
+### عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها)
+
+- **عقد `pub unsafe trait GlobalAlloc` مقابل شرط `Sync` في `#[global_allocator]`:** لا يفرض `core::alloc::GlobalAlloc` سمةً أبًا `: Sync` (يمكن تطبيق `unsafe impl GlobalAlloc` لنوع `!Sync` مثل غلاف `Cell<usize>`)، وإنما يفرض Rust شرط **`Sync`** عند تسجيل المخصّص في عنصر **`static`** بسمة `#[global_allocator]` لأنه يُشارَك بين جميع الخيوط دون قفل خارجي (باستخدام ذرّيات أو مزامنة محصّنة ضد إعادة الدخول).
+- **منع التفريغ (`No Unwinding`) وقاعدة `Layout`:** لا يجوز لأي دالة في `GlobalAlloc` أن تُفرّغ `panic!` خارجها (إجهاض/UB)، وتمرير `Layout` بحجم `0` إلى `alloc` هو **UB**، كما أن تمرير `Layout` مختلف إلى `dealloc` هو **UB**.
+- **تدهور الدوال الافتراضية (`alloc_zeroed` و `realloc`):** يوفّر `GlobalAlloc` تنفيذًا افتراضيًا لكلٍ من `alloc_zeroed` (يستدعي `alloc` ثم يصفر البايتات يدويًا بدل صفحات الصفر من نظام التشغيل/`calloc`) و`realloc` (يستدعي `alloc` ثم `copy_nonoverlapping` ثم `dealloc` بدل التوسيع في المكان/`mremap`). عند تغليف `System` (مثل `CountingAllocator`)، أعد تطبيق `alloc_zeroed` و`realloc` بالتفويض المباشر إلى `System` لتجنب التدهور الصامت في الأداء ودقة العدّادات.
+- **مخاطر إعادة الدخول في التخصيص والأقفال (`Allocation & Lock Re-entrancy`):** ليس `println!` وحده الممنوع داخل `alloc`/`dealloc` — بل **أي** عملية قد تخصّص ذاكرة (`Vec`، `String`، `Box`، `format!`، `eprintln!`، تهيئة `backtrace`، أو تنسيق `tracing`) أو تستحوذ على قفل غير قابل لإعادة الدخول يحمله الخيط نفسه أثناء التخصيص ستؤدي فورًا إلى استدعاء لا نهائي (Stack Overflow) أو جمود (Deadlock)!
+- **معالجة فشل التخصيص (`handle_alloc_error`):** عند فشل التخصيص في مخصّص مخصّص أو غلاف مثل `RawBox`، استدعِ **`std::alloc::handle_alloc_error(layout)`** بدل `unwrap()` أو `panic!` لأن تفريغ الذعر وتنسيق رسالته قد يعيدان الدخول إلى `alloc`.
+
+### حدود Miri (ما لا يغطيه)
+
+- **لا ينفّذ دوال C الخارجية (`extern "C"`) ولا التجميع المضمّن (`asm!`):** اعزل حدود FFI و`asm!` في طبقة رقيقة واختبر المنطق الخام تحت Miri (واستخدم معقّمات LLVM في [7.5](05-sanitizers-tracing-and-core-dumps.md) لحدود C).
+- **محاكاة استكشافية لمسار واحد في التزامن مقابل `Loom`:** ينفّذ Miri مسارًا واحدًا في كل تشغيل ويستخدم محاكاة استكشافية لترتيب الذاكرة الضعيف (`weak-memory emulation`) مع `-Zmiri-preemption-rate`، لكنه **لا يفحص جميع تداخلات الخيوط الممكنة**؛ للتحقق الشامل من تداخلات التزامن الذرّي (`Relaxed`/`Acquire`/`Release`) استخدم أداة فحص النماذج **`loom`** بجانب Miri.
 
 ## خطأ شائع
 

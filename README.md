@@ -94,11 +94,17 @@
 > **الدليل والتطبيق العملي:** [دليل المستوى 5](level-05-web-and-databases/README.md) · المشروع المرجعي: [`examples/level-05-web-db/`](examples/level-05-web-db/) · مختبر البداية: [`exercises/ex-05-web-db/`](exercises/ex-05-web-db/)
 
 ### المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust ([`level-06-web-and-application-security/`](level-06-web-and-application-security/README.md))
+
+#### الهوية، التفويض، والدفاع عبر المتصفح (6.1 – 6.3)
+
 1. [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](level-06-web-and-application-security/01-authentication-identity-and-ato.md) — تجاوز التسجيل والتلاعب بالاستجابة، ثغرات `JWT`/`SAML`/Okta متعدد المستأجرين، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، تثبيت الجلسة، وتجاوز `MFA` مع `Typestate`
 2. [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA` (`WebAuthn`, `Argon2id` & `MFA Pitfalls`)](level-06-web-and-application-security/01b-passkeys-argon2id-and-mfa-hardening.md) — `WebAuthn`/`FIDO2`/`Passkeys` (`webauthn-rs`)، `Argon2id`+`Pepper`+`HIBP k-Anonymity`، كشف تعداد المستخدمين و`Password Spraying`، ومزالق `MFA` و`RFC 8628`
 3. [6.1ج استرداد الحسابات والهوية المؤسسية (`Recovery`, `Magic Links` & `Enterprise Identity`)](level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md) — استرداد الحساب وفصل نطاق الرموز (`ScopedToken<S>`)، الروابط السحرية (`POST`) و`CVE-2026-55075`، `Remember-Me`، وهوية `M2M`/المؤسسات (`API Keys`، `mTLS`/`DPoP`، `RFC 9207`، `SCIM`، `Login-As`، `Kerberos`/`LDAP`/`NTLM`، و`(iss, sub)`)
 4. [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md) — `IDOR`/`BOLA`/`BFLA`، لوحات الإدارة، عزل `tenant_id`، `Mass Assignment` (`#[serde(deny_unknown_fields)]`)، تصدير `CSV`، تسريب الأسرار (`Secret<T>`)، `.env`/`.git`، وتجريد `EXIF`
 5. [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md) — `Form`/`JSON`/`Login` CSRF، `CSRF → ATO`، `CSWSH`، رمز `HMAC-Signed Session-Bound Double-Submit`، `SameSite`، `Fetch Metadata`، `CORS` الصارم، و`frame-ancestors 'none'`
+
+#### الحقن، هجمات البروتوكولات، البنية التحتية، ومصفوفة `OWASP` (6.4 – 6.7)
+
 6. [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md) — `Blind SQLi`، `NoSQL`/`LDAP`/`XPath`، `SSTI` (`Askama`)، `Command Injection`، `XXE`، `Path Traversal`/`Zip Slip`، كل أنواع `XSS` (`SVG`/`.docx`/CSP/WAF)، `Magic Bytes`، و`regex` الخطي ضد `ReDoS`
 7. [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md) — `SSRF` (`IMDSv2` و`DNS Rebinding` مع `SocketAddr` مثبَّت وحظر `IPv4-mapped IPv6`)، و`HTTP Request Smuggling` (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`/`H2.TE`/`HTTP/3` وصرامة `RFC 9112/9113`)
 8. [6.5ب هجمات الذاكرة المخبأة وشروط السباق (`Cache Poisoning` & `Race Conditions`)](level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md) — `Cache Poisoning`/`Cache Deception` وتدافع الكاش (`Singleflight`)، و`Single-Packet Race Conditions`/`TOCTOU` مع `AtomicU64` CAS و`Idempotency`

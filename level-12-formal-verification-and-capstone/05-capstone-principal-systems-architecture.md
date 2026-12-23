@@ -165,9 +165,9 @@ fn main() {
 
 ### 1. قيود الأعمار على الأنواع (`'a` و `T: 'a` و `T: 'static`)
 
-- **الاستعارة صفرية النسخ (`FrameRef<'a>` و `'_`):** في `protocol.rs` نقرأ التوقيع:
-  `pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError>`
-  العمر `'a` في `struct FrameRef<'a> { payload: &'a [u8], .. }` يعني أن `FrameRef` **لا يملك** البايتات بل يستعير شريحة من `input`؛ والرمز `'_` (**عمر مُختصر `Elided Lifetime`**) يربط عمر الناتج تلقائيًا بعمر `input`، فيمنع المترجم استخدام `FrameRef` بعد تحرير `input` — بينما يُستخدم `Frame` المملوك (`Vec<u8>`) فقط عند عبور حدود الطابور ومهام `Tokio`.
+- **الاستعارة صفرية النسخ (`FrameRef<'a>` و `'_`):**
+  - في `protocol.rs` نقرأ التوقيع `pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError>`.
+  - العمر `'a` في `struct FrameRef<'a> { payload: &'a [u8], .. }` يعني أن `FrameRef` **لا يملك** البايتات بل يستعير شريحة من `input`؛ والرمز `'_` (**عمر مُختصر `Elided Lifetime`**) يربط عمر الناتج تلقائيًا بعمر `input`، فيمنع المترجم استخدام `FrameRef` بعد تحرير `input` — بينما يُستخدم `Frame` المملوك (`Vec<u8>`) فقط عند عبور حدود الطابور ومهام `Tokio`.
 - **الفرق بين قيد النوع `T: 'a` وقيد النوع `T: 'static`:**
   - `T: 'a` يعني: «أي مرجع محتوى داخل `T` يظل صالحًا طوال العمر `'a` على الأقل».
   - `T: 'static` يعني: «النوع `T` **لا يحتوي على أي مراجع قصيرة العمر** (كل ما بداخله مملوك مثل `Vec<u8>` و `Frame` و `Arc<...>`، أو مراجع ثابتة لعمر البرنامج)».
@@ -333,4 +333,4 @@ fn main() {
 - فصل النواة النقية (`protocol` و `queue`) عن غلاف التشغيل غير المتزامن هو ما يجعل البرهان الصوري والـ Fuzzing عمليين وسريعين.
 - صُمِّم هذا المرجع ليكون **بديلًا مرجعيًا تامًا ومستقلًا** يجمع المبادئ الأولى والتحقق الآلي والمختبرات الإنتاجية، بينما تبقى *High Assurance Rust* و *The Rustonomicon* و *Rust Atomics and Locks* **مراسي توثيق وتحقق معيارية** إلى جانب بناء الأنظمة الحقيقية واختبارها.
 
-**المصادر:** [High Assurance Rust](https://highassurance.rs/)، Rust for Rustaceans، [Kani Docs](https://model-checking.github.io/kani/)، [Tokio Docs](https://tokio.rs/tokio/tutorial)، [Writing an OS in Rust](https://os.phil-opp.com/) | **السابق:** [12.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [High Assurance Rust](https://highassurance.rs/)، [Rust for Rustaceans](https://rust-for-rustaceans.com/)، [Kani Docs](https://model-checking.github.io/kani/)، [Tokio Docs](https://tokio.rs/tokio/tutorial)، [Writing an OS in Rust](https://os.phil-opp.com/) | **السابق:** [12.4 تصميم الثوابت الموجَّه بالبرهان](04-proof-oriented-invariant-design.md) | **التالي:** [خريطة الدورة الكاملة](../README.md) | **الدليل:** [دليل المستوى](./README.md)

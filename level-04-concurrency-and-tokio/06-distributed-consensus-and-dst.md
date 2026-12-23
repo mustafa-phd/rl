@@ -372,7 +372,9 @@ fn main() {
 ```
 
 - **المشكلة بدون `Pre-Vote`:** عندما ينفصل تابع وحيد عن العنقود، تنتهي مهلة انتخابه مرارًا فيرفع `current_term` إلى أرقام ضخمة؛ وعند التئام الانقسام يُرسل `RequestVote` بدورة أعلى فيُجبر القائد السليم على التنحّي ويُعطّل الكتابة رغم أن التابع المعزول يملك سجلًا متأخرًا لن يفوز أصلًا.
-- **الآلية (`Role::PreCandidate`):** عند انتهاء المهلة تدخل العقدة حالة **`PreCandidate`** وتبث **`PreVoteRequest { next_term: current_term + 1, .. }`** **دون رفع `current_term` ودون تعديل `voted_for`**. يرفض كل قرين الطلب إذا كان قد سمع من قائد حي خلال **`ELECTION_TIMEOUT_MIN`** (`last_leader_contact`)، ويُعيد صدى `next_term` داخل **`PreVoteResponse`**؛ ولا يحتسب `PreCandidate` أي موافقة إلا إذا طابقت **`next_term == current_term + 1`** (لتجاهل الردود المتأخرة من دورات سابقة) قبل الانتقال إلى `Candidate` ورفع `current_term`.
+- **الآلية (`Role::PreCandidate`):**
+  - عند انتهاء المهلة تدخل العقدة **`PreCandidate`** وتبث **`PreVoteRequest { next_term: current_term + 1, .. }`** **دون رفع `current_term` ودون تعديل `voted_for`**.
+  - يرفض القرين الطلب إن سمع من قائد حي خلال **`ELECTION_TIMEOUT_MIN`** (`last_leader_contact`)، ويُعيد صدى `next_term` في **`PreVoteResponse`**؛ ولا يُحتسب أي صوت إلا بمطابقة **`next_term == current_term + 1`** (لتجاهل الردود المتأخرة) قبل الانتقال إلى `Candidate` ورفع `current_term`.
 - **متى يتوقف أثرها؟** إذا فُصل القائد الفعلي عن الأغلبية وتجاوزت الأغلبية `ELECTION_TIMEOUT_MIN` بلا نبضات، تمنح الأغلبية `PreVote` فورًا وتنتخب قائدًا جديدًا بلا تأخير إضافي يُذكر.
 
 ### 2) ضغط السجل ولقطات الحالة (`Log Compaction` و `InstallSnapshot` — Raft §7)

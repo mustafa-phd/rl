@@ -63,7 +63,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة النشر والعزل غير المحلولة في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate` بآلة حالة مختومة `Pending -> Attested -> Admitted` + `SLSA` + `VtableHeader` + `traceparent` + `IsolationPolicy` + `CgroupV2` + `spectre_safe_get` + `SecretBuf`)، وأكمل التمارين الـ 11، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-11-hardening/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-11-security/`](../examples/level-11-security/).
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة النشر والعزل غير المحلولة في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate` بآلة حالة مختومة `Pending -> Attested -> Admitted` + `SLSA` + `VtableHeader` + `traceparent` + `IsolationPolicy` + `CgroupV2` + `spectre_safe_get` + `SecretBuf`).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 11، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-11-hardening/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-11-security/`](../examples/level-11-security/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
