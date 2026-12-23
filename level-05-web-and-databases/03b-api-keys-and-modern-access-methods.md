@@ -157,7 +157,7 @@ fn main() {
 | **4. `OAuth 2.0` / `OIDC` + `PKCE` + `DPoP`** | تفويض `Auth Code + S256` + ربط الرمز بمفتاح العميل (`DPoP` RFC 9449) | هجين (`Refresh` خادمي + `Access` قصير) | **عالية جدًا مع `DPoP`** (الرمز المسروق لا يعمل بلا المفتاح الخاص) | تطبيقات الويب (SPA/SSR) والجوال وتكامل الهوية | `oauth2` + `openidconnect` + `FromRequestParts` | تعطيل `PKCE` أو حفظ `Refresh Token` في `localStorage` |
 | **5. Mutual TLS (`mTLS` / `SPIFFE`)** | مصادقة متبادلة بشهادات X.509 للعميل والخادم (RFC 8705) | Stateless في طبقة النقل (مع تدوير شهادات قصيرة) | **قصوى** (المفتاح الخاص لا يغادر العميل ولا يُرسَل كـ Bearer) | اتصال داخلي بين خدمات مصغّرة (`gRPC`/Mesh) | `rustls` + `tonic` TLS + `SPIFFE/SPIRE` | شهادات طويلة العمر بلا تدوير آلي أو فحص SAN |
 | **6. Passkeys / `WebAuthn` (`FIDO2`)** | توقيع تحدّي عشوائي بمفتاح عام/خاص مربوط بنطاق `RP ID` | Stateful (تحدّي `challenge` + عدّاد) | **مقاومة للتصيّد (`Phishing-Resistant`)** بحكم الربط التشفيري بـ Origin | تسجيل دخول البشر في المتصفح والتطبيقات | `webauthn-rs` | عدم فحص `origin`/`rpId` أو قبول إعادة استخدام `challenge` |
-| **7. Webhook Signature Verification** | ترويسة `HMAC-SHA256(secret, timestamp + "." + raw_body)` | Stateless (مع فحص نافذة زمنية ±5 د) | عالية ضد التزوير وReplay ضمن النافذة | استقبال أحداث غير متزامنة (Stripe/GitHub) | مستخرج `Bytes` واحد + `hmac` + `subtle` | تحليل JSON قبل التحقق من البايتات الخام أو مقارنة `==` العادية |
+| **7. Webhook Signature Verification** | ترويسة `HMAC-SHA256` مع تأطير طول `(timestamp, nonce, raw_body)` | Stateless (مع فحص نافذة زمنية ±5 د وكاش `nonce`) | عالية ضد التزوير وReplay ضمن النافذة | استقبال أحداث غير متزامنة (Stripe/GitHub) | مستخرج `Bytes` واحد + `hmac` + `subtle` | نسيان ربط `nonce` في التوقيع أو تحليل JSON قبل التحقق |
 
 ---
 
@@ -194,10 +194,10 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `verify_webhook` للتحقق من توقيع Webhook على البايتات الخام المسبوقة بالطول (`raw_body.len()`) مع حماية كاملة ضد إعادة التشغيل:
+اكتب دالة `verify_webhook` للتحقق من توقيع Webhook على البايتات الخام مع ربط `nonce` و`raw_body` مسبوقَين بطولهما داخل مدخل `MAC` الموقع، مع حماية كاملة ضد إعادة التشغيل:
 
-- **الشروط الأمنية:** ارفض أي طابع زمني خارج نافذة `±300s`، وقارن التوقيع بزمن ثابت (`std::hint::black_box` تعليميًا و`subtle::ConstantTimeEq` إنتاجيًا)، وتتبّع `seen_nonces: &mut HashSet<String>` لرفض إعادة تشغيل `nonce` داخل النافذة.
-- **الاختبار والمرجعية:** أثبت قبول الطلب الصالح، ورفض تعديل بايت واحد، ورفض `nonce` مكرر، ورفض الطابع الزمني المنتهي في `main`؛ وللتفصيل الهجومي الكامل راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
+- **الشروط الأمنية:** ارفض أي طابع زمني خارج نافذة `±300s`، واربُط `nonce` مسبوقًا بطوله (`nonce.len()`) داخل التوقيع قبل `raw_body`، وقارن التوقيع بزمن ثابت (`std::hint::black_box` تعليميًا و`subtle::ConstantTimeEq` إنتاجيًا)، ثم تتبّع `seen_nonces: &mut HashSet<String>` لرفض إعادة تشغيل `nonce` داخل النافذة.
+- **الاختبار والمرجعية:** أثبت قبول الطلب الصالح، ورفض `nonce` مكرر، ورفض تزوير `nonce` مع توقيع مُلتقَط، ورفض تعديل بايت واحد، ورفض الطابع الزمني المنتهي في `main`؛ وللتفصيل الهجومي الكامل راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 <details><summary>الحل المقترح</summary>
 
@@ -206,11 +206,12 @@ use std::collections::HashSet;
 
 // تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج يجب استخدام
 // `HMAC-SHA256` الحقيقي عبر حزمتَي `hmac` و`sha2` (لا دالة تجزئة غير تشفيرية أبدًا).
-fn webhook_tag(secret: &[u8], ts: i64, raw_body: &[u8]) -> u64 {
+fn webhook_tag(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> u64 {
     let ts_bytes = ts.to_be_bytes();
+    let nonce_len_bytes = (nonce.len() as u64).to_be_bytes();
     let len_bytes = (raw_body.len() as u64).to_be_bytes();
     let mut h = 0xcbf29ce484222325u64;
-    for part in [secret, &ts_bytes, &len_bytes, raw_body] {
+    for part in [secret, &ts_bytes, &nonce_len_bytes, nonce.as_bytes(), &len_bytes, raw_body] {
         for &b in part {
             h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
         }
@@ -230,7 +231,7 @@ fn verify_webhook(
     if now_unix.abs_diff(ts) > 300 {
         return Err("timestamp outside replay window");
     }
-    let expected = format!("{:016x}", webhook_tag(secret, ts, raw_body));
+    let expected = format!("{:016x}", webhook_tag(secret, ts, nonce, raw_body));
     // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
     let diff = expected
         .bytes()
@@ -248,12 +249,13 @@ fn verify_webhook(
 fn main() {
     let secret = b"whsec_prod_key";
     let body = br#"{"event":"invoice.paid","amount":4900}"#;
-    let sig = format!("{:016x}", webhook_tag(secret, 2000, body));
+    let sig = format!("{:016x}", webhook_tag(secret, 2000, "evt_1", body));
     let mut seen = HashSet::new();
     assert_eq!(verify_webhook(secret, 2120, 2000, "evt_1", body, &sig, &mut seen), Ok(()));
     assert_eq!(verify_webhook(secret, 2125, 2000, "evt_1", body, &sig, &mut seen), Err("webhook nonce replay rejected"));
-    assert_eq!(verify_webhook(secret, 2120, 2000, "evt_2", br#"{"event":"invoice.paid","amount":9900}"#, &sig, &mut seen), Err("invalid webhook signature"));
-    assert_eq!(verify_webhook(secret, 2500, 2000, "evt_3", body, &sig, &mut seen), Err("timestamp outside replay window"));
+    assert_eq!(verify_webhook(secret, 2125, 2000, "evt_forged", body, &sig, &mut seen), Err("invalid webhook signature"));
+    assert_eq!(verify_webhook(secret, 2120, 2000, "evt_1", br#"{"event":"invoice.paid","amount":9900}"#, &sig, &mut seen), Err("invalid webhook signature"));
+    assert_eq!(verify_webhook(secret, 2500, 2000, "evt_1", body, &sig, &mut seen), Err("timestamp outside replay window"));
     println!("Webhook raw-body verification, length-prefixing & nonce replay guard verified");
 }
 ```

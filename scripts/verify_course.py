@@ -163,6 +163,15 @@ PUB_UNIT_STRUCT_DECL_RE = re.compile(
 SEALED_IMPL_FOR_RE = re.compile(
     r"\bimpl\s+(?:(?:[A-Za-z_]\w*::)*(?:sealed|private)|super)::Sealed\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
 )
+UNQUALIFIED_SEALED_IMPL_FOR_RE = re.compile(
+    r"\bimpl\s+Sealed\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
+)
+WEBHOOK_NONCE_PARAM_RE = re.compile(r"\bnonce\s*:")
+WEBHOOK_NONCE_IDENT_RE = re.compile(r"\bnonce\b")
+WEBHOOK_MAC_CALL_RE = re.compile(
+    r"\b(?:[A-Za-z_]\w*::)*([A-Za-z0-9_]*(?:webhook[A-Za-z0-9_]*(?:tag|mac|hmac)|(?:mac|tag)_for_webhook))\s*\("
+)
+WEBHOOK_MAC_UPDATE_CALL_RE = re.compile(r"\.\s*update\s*\(")
 PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
 PUB_FIELD_RE = re.compile(r"(?:^|[,{])\s*pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
 MAX_JWT_LEEWAY_SECS = 30
@@ -984,6 +993,10 @@ def _verify_typestate_code(
     # 3. Sealed typestate marker structs must use private-field tuple `pub struct Name(());`
     if check_sealed_unit_markers and has_generic_typestate_struct:
         sealed_impl_types = set(SEALED_IMPL_FOR_RE.findall(code))
+        for mod_name, brace_start, brace_end in mod_spans:
+            if mod_name in ("sealed", "private"):
+                mod_body = code[brace_start + 1 : brace_end - 1]
+                sealed_impl_types.update(UNQUALIFIED_SEALED_IMPL_FOR_RE.findall(mod_body))
         if sealed_impl_types:
             reported_markers: Set[str] = set()
             for um in PUB_UNIT_STRUCT_DECL_RE.finditer(code):
@@ -1336,6 +1349,69 @@ def _mask_spans(text: str, spans: List[Tuple[int, int]]) -> str:
     return "".join(masked)
 
 
+def _extract_paren_args(code: str, open_paren_idx: int) -> Optional[str]:
+    """Return the substring inside balanced parentheses starting at `open_paren_idx`."""
+    if open_paren_idx >= len(code) or code[open_paren_idx] != "(":
+        return None
+    depth = 0
+    for idx in range(open_paren_idx, len(code)):
+        ch = code[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return code[open_paren_idx + 1 : idx]
+    return None
+
+
+def _verify_webhook_nonce_mac_binding(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject positive `fn verify_webhook` accepting `nonce` when its MAC call omits `nonce`."""
+    for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(code):
+        if fn_name != "verify_webhook":
+            continue
+        sig = code[decl_start:body_start]
+        open_paren = sig.find("(")
+        if open_paren == -1:
+            continue
+        params = _extract_paren_args(sig, open_paren)
+        if not params or not WEBHOOK_NONCE_PARAM_RE.search(params):
+            continue
+
+        fn_body = _mask_rust_literals(code[body_start:body_end])
+        mac_calls = list(WEBHOOK_MAC_CALL_RE.finditer(fn_body))
+        if mac_calls:
+            for cm in mac_calls:
+                args = _extract_paren_args(fn_body, cm.end() - 1)
+                if args is not None and not WEBHOOK_NONCE_IDENT_RE.search(args):
+                    errors.append(
+                        f"{loc}: security-drift lint: `verify_webhook` accepts `nonce` but "
+                        f"MAC call `{cm.group(1)}(...)` omits `nonce`; bind length-prefixed "
+                        "`nonce` into the authenticated MAC input"
+                    )
+                    break
+            continue
+
+        update_calls = list(WEBHOOK_MAC_UPDATE_CALL_RE.finditer(fn_body))
+        if update_calls:
+            passed_nonce = False
+            for um in update_calls:
+                args = _extract_paren_args(fn_body, um.end() - 1)
+                if args is not None and WEBHOOK_NONCE_IDENT_RE.search(args):
+                    passed_nonce = True
+                    break
+            if not passed_nonce:
+                errors.append(
+                    f"{loc}: security-drift lint: `verify_webhook` accepts `nonce` but "
+                    "its MAC `.update(...)` calls omit `nonce`; bind length-prefixed "
+                    "`nonce` into the authenticated MAC input"
+                )
+
+
 def _verify_security_drift_code(
     raw_text: str,
     code: str,
@@ -1429,6 +1505,7 @@ def _verify_security_drift_code(
             )
 
     verify_jwt_claims_guardrails(code, loc, errors)
+    _verify_webhook_nonce_mac_binding(code, loc, errors)
 
 
 def verify_constant_time_helper_guardrails(
@@ -2016,7 +2093,8 @@ def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
             if not rs_file.is_file():
                 continue
             rs_text = rs_file.read_text(encoding="utf-8")
-            total += len(TEST_ATTR_LINE_RE.findall(rs_text))
+            cleaned = _mask_rust_literals(strip_line_comments(rs_text))
+            total += len(TEST_ATTR_LINE_RE.findall(cleaned))
     return total
 
 

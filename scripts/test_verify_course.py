@@ -995,6 +995,74 @@ class TestTypestateComplianceLint(unittest.TestCase):
             verify_course.verify_rust_file_typestate_compliance(rs_file, rs_code, root, rs_errors)
             self.assertEqual(rs_errors, [])
 
+    def test_unqualified_sealed_impl_inside_sealed_and_private_mods_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson_code = (
+                "mod workflow {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed {\n"
+                "        pub trait Sealed {}\n"
+                "        impl Sealed for super::Draft {}\n"
+                "        impl Sealed for super::Hardened {}\n"
+                "    }\n"
+                "    mod private {\n"
+                "        pub trait Sealed {}\n"
+                "        impl Sealed for super::Active {}\n"
+                "    }\n"
+                "    mod other {\n"
+                "        pub trait Sealed {}\n"
+                "        impl Sealed for super::Unrelated {}\n"
+                "    }\n"
+                "    pub trait State: sealed::Sealed {}\n"
+                "    pub struct Draft;\n"
+                "    pub struct Active {}\n"
+                "    pub struct Hardened(());\n"
+                "    pub struct Unrelated;\n"
+                "    pub struct Job<S: State> { _s: PhantomData<fn() -> S> }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, lesson_code), root, errors
+            )
+            self.assertEqual(len(errors), 2, f"Expected 2 errors, got: {errors}")
+            for name in ("Draft", "Active"):
+                self.assertTrue(
+                    any(name in e and f"pub struct {name}(());" in e for e in errors),
+                    f"Expected error for {name}, got: {errors}",
+                )
+            self.assertFalse(any("Hardened" in e for e in errors))
+            self.assertFalse(any("Unrelated" in e for e in errors))
+
+            # typestate-lint: allow opt-out stays intact
+            allow_errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, "// typestate-lint: allow\n" + lesson_code),
+                root,
+                allow_errors,
+            )
+            self.assertEqual(allow_errors, [])
+
+            # Workspace .rs file coverage
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_code = (
+                "use std::marker::PhantomData;\n"
+                "mod sealed {\n"
+                "    pub trait Sealed {}\n"
+                "    impl Sealed for super::Draft {}\n"
+                "}\n"
+                "pub trait State: sealed::Sealed {}\n"
+                "pub struct Draft;\n"
+                "pub struct Job<S: State> { _s: PhantomData<fn() -> S> }\n"
+            )
+            rs_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(rs_file, rs_code, root, rs_errors)
+            self.assertEqual(len(rs_errors), 1)
+            self.assertTrue(any("Draft" in e and "pub struct Draft(());" in e for e in rs_errors))
+
     def test_external_skipped_block_typestate_compliance_enforced_by_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -2003,6 +2071,98 @@ struct Payload { id: u64 }
                 verify_course.verify_security_drift_guardrails(bad, root, bad_errors)
                 self.assertEqual(len(bad_errors), 1)
                 self.assertIn("serde", bad_errors[0])
+
+    def test_verify_webhook_requires_nonce_in_mac_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            good_tag_block = self._make_block(
+                root,
+                """
+fn webhook_tag(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> u64 {
+    let _ = (secret, ts, nonce, raw_body);
+    0
+}
+fn verify_webhook(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> Result<(), &'static str> {
+    let _expected = webhook_tag(secret, ts, nonce, raw_body);
+    Ok(())
+}
+""",
+            )
+            good_mac_block = self._make_block(
+                root,
+                """
+fn webhook_mac(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> u64 {
+    let _ = (secret, timestamp, nonce, raw_body);
+    0
+}
+fn verify_webhook(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> Result<(), &'static str> {
+    let _expected = webhook_mac(secret, timestamp, nonce, raw_body);
+    Ok(())
+}
+""",
+            )
+            bad_tag_block = self._make_block(
+                root,
+                """
+fn webhook_tag(secret: &[u8], ts: i64, raw_body: &[u8]) -> u64 {
+    let _ = (secret, ts, raw_body);
+    0
+}
+fn verify_webhook(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> Result<(), &'static str> {
+    let _ = nonce;
+    let _expected = webhook_tag(secret, ts, raw_body);
+    Ok(())
+}
+""",
+            )
+            bad_mac_block = self._make_block(
+                root,
+                """
+fn webhook_mac(secret: &[u8], timestamp: i64, raw_body: &[u8]) -> u64 {
+    let _ = (secret, timestamp, raw_body);
+    0
+}
+fn verify_webhook(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> Result<(), &'static str> {
+    let _ = nonce;
+    let _expected = webhook_mac(secret, timestamp, raw_body);
+    Ok(())
+}
+""",
+            )
+            near_miss_block = self._make_block(
+                root,
+                """
+// ❌ near-miss: omits nonce from MAC
+fn verify_webhook(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> Result<(), &'static str> {
+    let _ = nonce;
+    let _expected = webhook_tag(secret, ts, raw_body);
+    Ok(())
+}
+""",
+            )
+            compile_fail_block = self._make_block(
+                root,
+                """
+fn verify_webhook(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> Result<(), &'static str> {
+    let _ = nonce;
+    let _expected = webhook_mac(secret, ts, raw_body);
+    Ok(())
+}
+""",
+                info="rust,compile_fail",
+            )
+
+            for good in (good_tag_block, good_mac_block, near_miss_block, compile_fail_block):
+                ok_errors: list[str] = []
+                verify_course.verify_security_drift_guardrails(good, root, ok_errors)
+                self.assertEqual(ok_errors, [], f"Unexpected errors: {ok_errors}")
+
+            for bad in (bad_tag_block, bad_mac_block):
+                bad_errors: list[str] = []
+                verify_course.verify_security_drift_guardrails(bad, root, bad_errors)
+                self.assertEqual(len(bad_errors), 1, f"Expected 1 error, got: {bad_errors}")
+                self.assertIn("verify_webhook", bad_errors[0])
+                self.assertIn("nonce", bad_errors[0])
 
     def test_exercise_ex05_jwks_and_alg_none_parity_guardrail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -4755,6 +4915,27 @@ class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):
             self.assertEqual(len(drift_errors), 2)
             self.assertTrue(any("exercises/README.md" in e and "(5)" in e and "(3)" in e for e in drift_errors))
             self.assertTrue(any("level-03-demo/README.md" in e and "missing declared test count" in e for e in drift_errors))
+
+    def test_count_crate_test_functions_ignores_comments_and_raw_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            crate_dir = pathlib.Path(tmp) / "ex-03-demo"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "src" / "lib.rs").write_text(
+                'const FIXTURE: &str = r#"\n'
+                "#[test]\n"
+                "fn inside_raw_string() {}\n"
+                '"#;\n'
+                "// #[test]\n"
+                "// fn inside_line_comment() {}\n"
+                "/*\n"
+                "#[test]\n"
+                "fn inside_block_comment() {}\n"
+                "*/\n"
+                "#[test]\n"
+                "fn real_test() {}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(verify_course._count_crate_test_functions(crate_dir), 1)
 
     def test_all_features_flag_usage_positive_and_negative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
