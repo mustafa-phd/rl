@@ -32,30 +32,106 @@ impl<'a> NormalizedEvent<'a> {
     }
 }
 
-/// يحجب قيم `token=<secret>` في النص.
+/// يفحص إن كان الحرف السابق للموضع `pos` يمثّل حدًّا صالحًا لمفتاح (بداية النص أو غير أبجدي رقمي،
+/// مما يسمح بـ `token` وكذلك اللواحق مثل `api_token` و `access_token` و `auth-token`،
+/// ويرفض الالتصاق العشوائي مثل `notatoken`).
+fn is_key_boundary_before(input: &str, pos: usize) -> bool {
+    match input[..pos].chars().next_back() {
+        None => true,
+        Some(ch) => !ch.is_alphanumeric(),
+    }
+}
+
+/// يتخطّى المسافات الأفقية (`' '` و `'\t'`) بدءًا من `idx`.
+fn skip_horizontal_ws(bytes: &[u8], mut idx: usize) -> usize {
+    while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
+        idx += 1;
+    }
+    idx
+}
+
+/// يحدّد نهاية قيمة السر بدءًا من `val_start` سواء كانت محاطة بعلامتي اقتباس (`"..."` أو `'...'`)
+/// أو غير مقتبسة تنتهي عند مسافة بيضاء أو أحد الفواصل (`;`, `,`, `&`, `)`, `]`, `}`).
+fn scan_secret_value_end(input: &str, val_start: usize) -> usize {
+    let bytes = input.as_bytes();
+    if val_start >= bytes.len() {
+        return bytes.len();
+    }
+
+    let first = bytes[val_start];
+    if first == b'"' || first == b'\'' {
+        let quote = first;
+        let mut idx = val_start + 1;
+        while idx < bytes.len() {
+            if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+                idx += 2;
+                continue;
+            }
+            if bytes[idx] == quote {
+                return idx + 1;
+            }
+            idx += 1;
+        }
+        return bytes.len();
+    }
+
+    match input[val_start..]
+        .find(|ch: char| ch.is_whitespace() || matches!(ch, ';' | ',' | '&' | ')' | ']' | '}'))
+    {
+        Some(rel_end) => val_start + rel_end,
+        None => input.len(),
+    }
+}
+
+/// يحجب قيم مفاتيح `token` (غير حسّاسة لحالة الأحرف، مثل `token=` و `TOKEN=` و `api_token=`
+/// و `token:`) بالنسخ عند الكتابة (`Cow<'a, str>`).
 ///
-/// - المسار السريع (Fast Path): إذا لم يحتوي النص على `"token="` يعيد `Cow::Borrowed(input)` بصفر تخصيص.
-/// - المسار المحجوب: يخصّص `String` واحدًا يستبدل فيه قيمة كل رمز بـ `"[REDACTED]"`.
+/// - **المسار السريع (Fast Path):** يمسح النص مباشرةً دون أي تخصيص (`to_ascii_lowercase()` ممنوع هنا)
+///   ويُعيد `Cow::Borrowed(input)` إن لم يُعثر على أي نمط مفتاح-قيمة صالح لـ `token`.
+/// - **المسار المحجوب:** يتخطّى المسافات الأفقية قبل/بعد الفاصل (`=` أو `:`) ويستهلك القيم المقتبسة
+///   (`"..."` أو `'...'`) أو غير المقتبسة حتى المسافة أو فواصل الاستعلام/الحاويات (`;`, `,`, `&`, `)`, `]`, `}`)،
+///   مع الحفاظ على حالة أحرف المفتاح والفاصل دون تسريب أي جزء من السر.
 pub fn redact_token<'a>(input: &'a str) -> Cow<'a, str> {
-    if !input.contains("token=") {
+    const KEY: &[u8] = b"token";
+    let bytes = input.as_bytes();
+
+    if bytes.len() < KEY.len() + 1 {
         return Cow::Borrowed(input);
     }
 
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some((before, after_prefix)) = rest.split_once("token=") {
-        out.push_str(before);
-        out.push_str("token=[REDACTED]");
-        match after_prefix.find(|ch: char| ch.is_whitespace() || ch == ';' || ch == ',') {
-            Some(end_idx) => {
-                rest = &after_prefix[end_idx..];
-            }
-            None => {
-                rest = "";
-                break;
+    let mut out: Option<String> = None;
+    let mut last_copied = 0;
+    let mut idx = 0;
+
+    while idx + KEY.len() < bytes.len() {
+        if bytes[idx..idx + KEY.len()].eq_ignore_ascii_case(KEY)
+            && is_key_boundary_before(input, idx)
+        {
+            let sep_pos = skip_horizontal_ws(bytes, idx + KEY.len());
+            if sep_pos < bytes.len() && matches!(bytes[sep_pos], b'=' | b':') {
+                let sep = bytes[sep_pos] as char;
+                let val_start = skip_horizontal_ws(bytes, sep_pos + 1);
+                let val_end = scan_secret_value_end(input, val_start);
+
+                let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+                buf.push_str(&input[last_copied..idx]);
+                buf.push_str(&input[idx..idx + KEY.len()]);
+                buf.push(sep);
+                buf.push_str("[REDACTED]");
+
+                last_copied = val_end;
+                idx = val_end;
+                continue;
             }
         }
+        idx += 1;
     }
-    out.push_str(rest);
-    Cow::Owned(out)
+
+    match out {
+        None => Cow::Borrowed(input),
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            Cow::Owned(buf)
+        }
+    }
 }
