@@ -957,7 +957,7 @@ def verify_rust_file_typestate_compliance(
     rel = rs_file.relative_to(repo_root)
     if "tests" in rel.parts and "ui" in rel.parts:
         return
-    if TYPESTATE_LINT_ALLOW_FILE_RE.search(text) or TYPESTATE_LINT_ALLOW_RE.search(text):
+    if TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
         return
     filtered_raw = _strip_rust_file_exemptions(text, allow_re=TYPESTATE_LINT_ALLOW_RE)
     code = strip_line_comments(filtered_raw)
@@ -1103,6 +1103,18 @@ def _check_jwt_validation_scope(
         )
 
 
+def _mask_spans(text: str, spans: List[Tuple[int, int]]) -> str:
+    """Replace non-newline characters in the given `(start, end)` spans with spaces."""
+    if not spans:
+        return text
+    masked = list(text)
+    for start, end in spans:
+        for idx in range(start, end):
+            if masked[idx] != "\n":
+                masked[idx] = " "
+    return "".join(masked)
+
+
 def _verify_security_drift_code(
     raw_text: str,
     code: str,
@@ -1123,26 +1135,31 @@ def _verify_security_drift_code(
             ]
             if enclosing:
                 innermost = min(enclosing, key=lambda s: s[2] - s[1])
-                span_key = (innermost[1], innermost[2])
+                f_name, f_start, f_end = innermost
+                span_key = (f_start, f_end)
                 if span_key not in checked_fn_spans:
                     checked_fn_spans.add(span_key)
+                    child_spans = [
+                        (c_start - f_start, c_end - f_start)
+                        for _, c_start, c_end in fn_spans
+                        if f_start < c_start and c_end <= f_end
+                    ]
+                    scope_code = _mask_spans(code[f_start:f_end], child_spans)
                     _check_jwt_validation_scope(
-                        code[innermost[1] : innermost[2]],
+                        scope_code,
                         loc,
                         errors,
-                        fn_name=innermost[0],
+                        fn_name=f_name,
                     )
             else:
                 has_top_level_validation = True
 
         if has_top_level_validation:
             # Mask out function bodies so compliant functions cannot satisfy bare top-level snippets.
-            masked = list(code)
-            for _, start, end in fn_spans:
-                for idx in range(start, end):
-                    if masked[idx] != "\n":
-                        masked[idx] = " "
-            _check_jwt_validation_scope("".join(masked), loc, errors, fn_name=None)
+            top_level_code = _mask_spans(
+                code, [(start, end) for _, start, end in fn_spans]
+            )
+            _check_jwt_validation_scope(top_level_code, loc, errors, fn_name=None)
 
     if JWT_CASE_SENSITIVE_TYP_RE.search(code):
         errors.append(
