@@ -90,7 +90,7 @@ impl<const N: usize> Write for FixedBuf<N> {
 > **تطبيق عملي قابل للتشغيل:** جرّب وحدة `FixedBuf` الكاملة في [`src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) (بصفر تبعيات خارجية) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` (بتفعيل `#![no_std]` الصارم) و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` مع `core::fmt::Write` وفحص السعة بلا تخصيص Heap في [`ex-10-nostd-mmio`](../exercises/ex-10-nostd-mmio/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` مع `core::fmt::Write` وفحص السعة بلا تخصيص Heap في [`ex-10-nostd-mmio` (`fixed_buf.rs`)](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### هيكل ملف تنفيذي Bare-Metal حقيقي (`#![no_std]` + `#![no_main]`)
 
@@ -344,7 +344,7 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نتحقق من `bytes.len() > N - self.len` بدل `self.len + bytes.len() > N`؟** في Rust لا يمكن لأي شريحة صالحة أن يتجاوز طولها `isize::MAX` (لذا لا يمكن لـ `self.len + bytes.len()` أن يتجاوز `usize::MAX - 1` لشريحتين صالحتين)، لكن صيغة `bytes.len() > N - self.len` **نمط دفاعي** يبقى آمنًا من الالتفاف (Overflow) حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات أو FFI، بينما يضمن الثابت `self.len <= N` استحالة حدوث Underflow — وهو نفس النهج المعتمد في [`examples/level-10-nostd/src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) و[`exercises/ex-10-nostd-mmio/src/lib.rs`](../exercises/ex-10-nostd-mmio/src/lib.rs).
+- **لماذا نتحقق من `bytes.len() > N - self.len` بدل `self.len + bytes.len() > N`؟** في Rust لا يمكن لأي شريحة صالحة أن يتجاوز طولها `isize::MAX` (لذا لا يمكن لـ `self.len + bytes.len()` أن يتجاوز `usize::MAX - 1` لشريحتين صالحتين)، لكن صيغة `bytes.len() > N - self.len` **نمط دفاعي** يبقى آمنًا من الالتفاف (Overflow) حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات أو FFI، بينما يضمن الثابت `self.len <= N` استحالة حدوث Underflow — وهو نفس النهج المعتمد في [`examples/level-10-nostd/src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) و[`exercises/ex-10-nostd-mmio/src/fixed_buf.rs`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs).
 - **متى تتوقف عن `core` وحدها وتضيف `alloc`؟** عندما يكون حجم الهياكل متغيرًا جوهريًا وقت التشغيل (مثل جداول عمليات ديناميكية في نواة نظام تشغيل أو محلّل رسائل متداخلة غير معروفة العمق)؛ وحتى حينها، احمِ كل تخصيص بسقف أقصى و`try_reserve` لمنع استنزاف الذاكرة.
 
 ## خطأ شائع
