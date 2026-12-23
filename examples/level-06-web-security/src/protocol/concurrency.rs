@@ -1,9 +1,9 @@
 //! حراس الحجز الذرّي بمفتاح التكافؤ (`IdempotentReservationGuard`) والحصص الذرّية (`AtomicQuotaGuard`).
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 
@@ -32,9 +32,8 @@ pub enum ReservationOutcome {
 #[derive(Debug)]
 struct GuardState {
     remaining: u64,
-    max_keys: usize,
-    seen_keys: HashMap<Arc<str>, u64>,
-    key_order: VecDeque<Arc<str>>,
+    next_seq: u64,
+    seen_keys: BoundedTtlStore<Arc<str>, u64>,
 }
 
 /// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (Limit Overrun) وسباقات التزامن (Single-Packet Race).
@@ -61,9 +60,8 @@ impl IdempotentReservationGuard {
         Self {
             state: Mutex::new(GuardState {
                 remaining: initial_balance,
-                max_keys: max_keys.max(1),
-                seen_keys: HashMap::new(),
-                key_order: VecDeque::new(),
+                next_seq: 1,
+                seen_keys: BoundedTtlStore::new(max_keys.max(1), OverflowPolicy::EvictSoonest),
             }),
         }
     }
@@ -94,18 +92,12 @@ impl IdempotentReservationGuard {
             return Err(ReservationError::LimitOverrun);
         }
 
-        while guard.seen_keys.len() >= guard.max_keys {
-            if let Some(oldest) = guard.key_order.pop_front() {
-                guard.seen_keys.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-
+        let seq = guard.next_seq;
+        guard.next_seq = guard.next_seq.saturating_add(1);
         guard.remaining -= amount;
-        let key_shared: Arc<str> = Arc::from(idempotency_key);
-        guard.seen_keys.insert(Arc::clone(&key_shared), amount);
-        guard.key_order.push_back(key_shared);
+        let _ = guard
+            .seen_keys
+            .insert(Arc::from(idempotency_key), amount, seq, 0);
         Ok(ReservationOutcome::Reserved {
             remaining: guard.remaining,
         })
@@ -188,7 +180,10 @@ mod tests {
             .seen_keys
             .get_key_value("res-key-1")
             .expect("reservation key must exist");
-        let queue_key = state.key_order.front().expect("queue key must exist");
+        let queue_key = state
+            .seen_keys
+            .peek_expiry_key()
+            .expect("queue key must exist");
         assert!(Arc::ptr_eq(map_key, queue_key));
         assert_eq!(Arc::strong_count(map_key), 2);
     }

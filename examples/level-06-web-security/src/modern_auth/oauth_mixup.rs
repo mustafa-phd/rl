@@ -1,13 +1,19 @@
 //! حارس هجوم خلط مزوّدي `OAuth` (`RFC 9207`) و`Login CSRF` ([`OAuthMixUpGuard`]).
 
 use secret_primitives::SecretString;
-use std::collections::HashMap;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use ttl_store::OverflowPolicy;
 use zeroize::ZeroizeOnDrop;
 
-use super::SecretMapKey;
+use super::keyed_store::{KeyDomain, KeyedTtlStore};
+
+/// السقف الافتراضي لعدد حالات `OAuth` المعلّقة في الذاكرة.
+pub const DEFAULT_MAX_PENDING_OAUTH_STATES: usize = 10_000;
+
+/// المهلة الافتراضية لصلاحية حالة تدفق `OAuth` بالثواني (`10` دقائق).
+pub const DEFAULT_OAUTH_STATE_TTL_SECS: u64 = 600;
 
 /// أخطاء حارس تدفق `OAuth` والتحقق من `iss` (`RFC 9207`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -27,6 +33,9 @@ pub enum OAuthMixUpError {
     /// معرّف المصدِر `iss` (`RFC 9207`) مفقود أو فارغ في استجابة التفويض.
     #[error("missing RFC 9207 issuer (iss) parameter in OAuth callback")]
     MissingIssuer,
+    /// امتلاء سعة مخزن حالات `OAuth` المعلّقة (فشل مغلق).
+    #[error("OAuth pending state store capacity exceeded")]
+    CapacityExceeded,
     /// عدم تطابق معرّف المصدِر `iss` مع المصدِر المتوقَّع (`OAuth Mix-Up Attack`).
     #[error("OAuth issuer mismatch (expected '{expected}', received '{received}')")]
     IssuerMismatch { expected: String, received: String },
@@ -48,11 +57,21 @@ impl fmt::Debug for PendingOAuthState {
     }
 }
 
+struct OAuthStateDomain;
+impl KeyDomain for OAuthStateDomain {
+    const DOMAIN: &'static [u8] = b"level06.oauth.state";
+}
+
 /// حارس ضد هجوم `OAuth Mix-Up` و`Login CSRF` عبر ربط `state` بمعرّف الجلسة
-/// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207`.
-#[derive(Default)]
+/// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207` داخل مخزن محدود السعة وواعٍ بالـ `TTL`.
 pub struct OAuthMixUpGuard {
-    pending_states: HashMap<SecretMapKey, PendingOAuthState>,
+    pending_states: KeyedTtlStore<OAuthStateDomain, PendingOAuthState>,
+}
+
+impl Default for OAuthMixUpGuard {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_PENDING_OAUTH_STATES)
+    }
 }
 
 impl ZeroizeOnDrop for OAuthMixUpGuard {}
@@ -60,16 +79,22 @@ impl ZeroizeOnDrop for OAuthMixUpGuard {}
 impl fmt::Debug for OAuthMixUpGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OAuthMixUpGuard")
-            .field("pending_states", &"[REDACTED]")
-            .field("pending_states_count", &self.pending_states.len())
+            .field("pending_states", &self.pending_states)
             .finish()
     }
 }
 
 impl OAuthMixUpGuard {
-    /// ينشئ حارسًا جديدًا فارغًا.
+    /// ينشئ حارسًا جديدًا فارغًا بالسعة الافتراضية.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء).
+    pub fn with_capacity(max_states: usize) -> Self {
+        Self {
+            pending_states: KeyedTtlStore::new(max_states, OverflowPolicy::RejectOnFull),
+        }
     }
 
     /// دالة نقية للتحقق الحرفي الصارم من `iss` (`RFC 9207`) مقابل المصدِر المتوقَّع.
@@ -92,33 +117,56 @@ impl OAuthMixUpGuard {
         Ok(())
     }
 
-    /// يسجّل بداية تدفق `OAuth` بربط `state` الفريد بمعرّف الجلسة `session_id`
-    /// وبالمصدِر المتوقَّع (`expected_issuer`).
+    /// يسجّل بداية تدفق `OAuth` بمهلة الصلاحية الافتراضية بربط `state` الفريد بمعرّف الجلسة
+    /// `session_id` وبالمصدِر المتوقَّع (`expected_issuer`).
     pub fn start_flow(
         &mut self,
         state: impl Into<String>,
         session_id: impl Into<String>,
         expected_issuer: impl Into<String>,
     ) -> Result<(), OAuthMixUpError> {
-        let state = SecretMapKey::new(state);
+        self.start_flow_at(
+            state,
+            session_id,
+            expected_issuer,
+            0,
+            DEFAULT_OAUTH_STATE_TTL_SECS,
+        )
+    }
+
+    /// يسجّل بداية تدفق `OAuth` بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`.
+    pub fn start_flow_at(
+        &mut self,
+        state: impl Into<String>,
+        session_id: impl Into<String>,
+        expected_issuer: impl Into<String>,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), OAuthMixUpError> {
+        let state = state.into();
         let session_id = SecretString::new(session_id);
         let expected_issuer = expected_issuer.into();
-        if state.as_str().trim().is_empty()
+        if state.trim().is_empty()
             || session_id.as_str().trim().is_empty()
             || expected_issuer.trim().is_empty()
         {
             return Err(OAuthMixUpError::EmptyTokenOrParameter);
         }
-        if self.pending_states.contains_key(state.as_str()) {
+        self.pending_states.prune_expired(now_unix);
+        if self.pending_states.contains_live(&state, now_unix) {
             return Err(OAuthMixUpError::DuplicateState);
         }
-        self.pending_states.insert(
-            state,
-            PendingOAuthState {
-                session_id,
-                expected_issuer,
-            },
-        );
+        self.pending_states
+            .insert(
+                &state,
+                PendingOAuthState {
+                    session_id,
+                    expected_issuer,
+                },
+                now_unix.saturating_add(ttl_secs),
+                now_unix,
+            )
+            .map_err(|_| OAuthMixUpError::CapacityExceeded)?;
         Ok(())
     }
 
@@ -130,15 +178,36 @@ impl OAuthMixUpGuard {
         session_id: &str,
         received_iss: Option<&str>,
     ) -> Result<String, OAuthMixUpError> {
+        self.verify_callback_at(state, session_id, received_iss, 0)
+    }
+
+    /// يستهلك `state` لمرة واحدة عند اللحظة `now_unix` مع رفض الحالات المنتهية صلاحيتها.
+    pub fn verify_callback_at(
+        &mut self,
+        state: &str,
+        session_id: &str,
+        received_iss: Option<&str>,
+        now_unix: u64,
+    ) -> Result<String, OAuthMixUpError> {
         let pending = self
             .pending_states
-            .remove(state)
+            .remove_live(state, now_unix)
             .ok_or(OAuthMixUpError::UnknownState)?;
         if !bool::from(pending.session_id.as_bytes().ct_eq(session_id.as_bytes())) {
             return Err(OAuthMixUpError::SessionMismatch);
         }
         Self::verify_issuer(&pending.expected_issuer, received_iss)?;
         Ok(pending.expected_issuer)
+    }
+
+    /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    pub fn prune_expired(&mut self, now_unix: u64) -> usize {
+        self.pending_states.prune_expired(now_unix)
+    }
+
+    /// يعيد عدد حالات `OAuth` المعلّقة المخزّنة حاليًا.
+    pub fn pending_states_len(&self) -> usize {
+        self.pending_states.len()
     }
 }
 

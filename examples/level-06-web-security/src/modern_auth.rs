@@ -50,61 +50,32 @@
 //! impl TokenScope for ForgedScope {}
 //! ```
 
+pub mod keyed_store;
 pub mod oauth_mixup;
 pub mod recovery;
 pub mod remember_me;
 pub mod totp;
 pub mod webauthn;
 
-use std::borrow::Borrow;
-use std::fmt;
-use std::hash::{Hash, Hasher};
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// مفتاح خريطة سرّي (`HashMap` key) يُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)
-/// ويُحجَب في `Debug` مع دعم البحث المستعار بـ `&str` عبر `Borrow<str>`.
-#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
-pub(crate) struct SecretMapKey(String);
-
-impl SecretMapKey {
-    pub(crate) fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl Hash for SecretMapKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.as_str().hash(state);
-    }
-}
-
-impl Borrow<str> for SecretMapKey {
-    fn borrow(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl fmt::Debug for SecretMapKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
-
-pub use oauth_mixup::{OAuthMixUpError, OAuthMixUpGuard};
+pub use keyed_store::{KeyDomain, KeyedTtlStore};
+pub use oauth_mixup::{
+    DEFAULT_MAX_PENDING_OAUTH_STATES, DEFAULT_OAUTH_STATE_TTL_SECS, OAuthMixUpError,
+    OAuthMixUpGuard,
+};
 pub use recovery::{
     EmailVerifyScope, PasswordResetScope, RecoveryError, RecoveryService, ScopedToken, TokenScope,
 };
-pub use remember_me::{RememberMeError, RememberMeStore};
+pub use remember_me::{
+    DEFAULT_MAX_REMEMBER_ME_RECORDS, DEFAULT_REMEMBER_ME_TTL_SECS, RememberMeError, RememberMeStore,
+};
 pub use secret_primitives::{CtDigest32, SecretString};
 pub use totp::{TotpError, TotpReplayGuard};
 pub use webauthn::{
-    AssertionInput, FLAG_UP, FLAG_UV, StoredPasskey, WebAuthnError, WebAuthnVerifier,
-    compute_rp_id_hash,
+    AssertionInput, DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_MAX_CREDENTIALS,
+    DEFAULT_MAX_PENDING_CHALLENGES, FLAG_UP, FLAG_UV, StoredPasskey, WebAuthnError,
+    WebAuthnVerifier, compute_rp_id_hash,
 };
 
 /// أخطاء المصادقة الحديثة المجمَّعة من أخطاء الوحدات الفرعية عبر `#[from]`.
@@ -120,25 +91,4 @@ pub enum ModernAuthError {
     RememberMe(#[from] RememberMeError),
     #[error(transparent)]
     OAuthMixUp(#[from] OAuthMixUpError),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    #[test]
-    fn secret_map_key_implements_zeroize_on_drop_redacts_debug_and_borrows_str() {
-        rl_test_utils::assert_zeroize_on_drop::<SecretMapKey>();
-
-        let key = SecretMapKey::new("super-secret-map-key-123");
-        let dbg = format!("{key:?}");
-        assert_eq!(dbg, "[REDACTED]");
-        assert!(!dbg.contains("super-secret-map-key-123"));
-
-        let mut map = HashMap::new();
-        map.insert(key, 42u32);
-        assert_eq!(map.get("super-secret-map-key-123"), Some(&42));
-        assert_eq!(map.remove("super-secret-map-key-123"), Some(42));
-    }
 }

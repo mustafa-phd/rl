@@ -37,11 +37,31 @@ struct StoredEntry<V> {
     generation: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone)]
 struct ExpiryEntry<K> {
     expires_at_unix: u64,
     generation: u64,
     key: K,
+}
+
+impl<K> PartialEq for ExpiryEntry<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.expires_at_unix == other.expires_at_unix && self.generation == other.generation
+    }
+}
+
+impl<K> Eq for ExpiryEntry<K> {}
+
+impl<K> PartialOrd for ExpiryEntry<K> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<K> Ord for ExpiryEntry<K> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.expires_at_unix, self.generation).cmp(&(other.expires_at_unix, other.generation))
+    }
 }
 
 /// مخزن مفاتيح/قيم محدود السعة بمهلة صلاحية (`TTL`) وكومة انتهاء صغرى (`BinaryHeap<Reverse<_>>`).
@@ -64,7 +84,7 @@ pub struct BoundedTtlStore<K, V> {
 
 impl<K, V> BoundedTtlStore<K, V>
 where
-    K: Clone + Eq + Hash + Ord,
+    K: Clone + Eq + Hash,
 {
     /// ينشئ مخزن `TTL` محدود السعة بسقف `max_entries` وسياسة امتلاء صريحة.
     pub fn new(max_entries: usize, overflow_policy: OverflowPolicy) -> Self {
@@ -121,6 +141,47 @@ where
         self.entries
             .get(key)
             .and_then(|entry| match entry.expires_at_unix {
+                None => Some(&entry.value),
+                Some(exp) if exp > now_unix => Some(&entry.value),
+                Some(_) => None,
+            })
+    }
+
+    /// يعيد مرجعًا قابلًا للتعديل للقيمة المخزّنة بغض النظر عن الساعة.
+    pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.entries.get_mut(key).map(|entry| &mut entry.value)
+    }
+
+    /// يعيد مرجعًا قابلًا للتعديل للقيمة فقط إذا كانت حية عند اللحظة `now_unix`
+    /// (دائمة أو `expires_at_unix > now_unix`).
+    pub fn get_live_mut<Q>(&mut self, key: &Q, now_unix: u64) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.entries
+            .get_mut(key)
+            .and_then(|entry| match entry.expires_at_unix {
+                None => Some(&mut entry.value),
+                Some(exp) if exp > now_unix => Some(&mut entry.value),
+                Some(_) => None,
+            })
+    }
+
+    /// يعيد مكرّرًا على جميع القيم المخزّنة حاليًا (بغض النظر عن الساعة).
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.values().map(|entry| &entry.value)
+    }
+
+    /// يعيد مكرّرًا على جميع القيم الحية عند اللحظة `now_unix` (دائمة أو `expires_at_unix > now_unix`).
+    pub fn values_live(&self, now_unix: u64) -> impl Iterator<Item = &V> {
+        self.entries
+            .values()
+            .filter_map(move |entry| match entry.expires_at_unix {
                 None => Some(&entry.value),
                 Some(exp) if exp > now_unix => Some(&entry.value),
                 Some(_) => None,
@@ -258,6 +319,36 @@ where
             self.pop_stale_heap_top();
         }
         removed
+    }
+
+    /// يزيل المفتاح من الخريطة فورًا ويعيد قيمته فقط إذا كانت حية عند اللحظة `now_unix`
+    /// (دائمة أو `expires_at_unix > now_unix`) مع الحفاظ على ثابت بقاء قمة الكومة حيّة.
+    pub fn remove_live<Q>(&mut self, key: &Q, now_unix: u64) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let entry = self.entries.remove(key)?;
+        self.pop_stale_heap_top();
+        match entry.expires_at_unix {
+            None => Some(entry.value),
+            Some(exp) if exp > now_unix => Some(entry.value),
+            Some(_) => None,
+        }
+    }
+
+    /// يحتفظ فقط بالسجلات التي يحقق فيها المفتاح والقيمة الشرط `f(&K, &mut V) -> bool`،
+    /// مع الحفاظ على ثابت بقاء قمة كومة الانتهاء حيّة وضغط الكومة عند الحاجة.
+    pub fn retain<F>(&mut self, mut f: F)
+    where
+        F: FnMut(&K, &mut V) -> bool,
+    {
+        let before = self.entries.len();
+        self.entries.retain(|k, entry| f(k, &mut entry.value));
+        if self.entries.len() != before {
+            self.compact_expiry_queue_if_needed();
+            self.pop_stale_heap_top();
+        }
     }
 
     /// يُخلي السجل المؤقت الحيّ الأقرب انتهاءً (لا يُخلي السجلات الدائمة أبدًا)،
@@ -555,5 +646,57 @@ mod tests {
         assert_eq!(store.get("perm"), Some(&false));
         assert_eq!(store.earliest_live_expiry(), None);
         assert!(!store.evict_one_soonest());
+    }
+
+    #[test]
+    fn works_with_non_ord_keys_using_generation_tie_breaker() {
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        struct NonOrdDigest([u8; 32]);
+
+        let k1 = NonOrdDigest([0x11; 32]);
+        let k2 = NonOrdDigest([0x22; 32]);
+        let k3 = NonOrdDigest([0x33; 32]);
+
+        let mut store = BoundedTtlStore::new(2, OverflowPolicy::EvictSoonest);
+        // Same expiry timestamp: generation breaks ties in FIFO order (k1 before k2).
+        store.insert(k1.clone(), "first", 1_500, 1_000).unwrap();
+        store.insert(k2.clone(), "second", 1_500, 1_000).unwrap();
+        assert_eq!(store.earliest_live_expiry(), Some(1_500));
+        assert_eq!(store.peek_expiry_key(), Some(&k1));
+
+        // EvictSoonest evicts k1 (smaller generation) when k3 is inserted.
+        store.insert(k3.clone(), "third", 1_600, 1_000).unwrap();
+        assert_eq!(store.get(&k1), None);
+        assert_eq!(store.get(&k2), Some(&"second"));
+        assert_eq!(store.get(&k3), Some(&"third"));
+        assert_eq!(store.earliest_live_expiry(), Some(1_500));
+        assert_eq!(store.remove_live(&k2, 1_500), None);
+        assert_eq!(store.remove_live(&k3, 1_500), Some("third"));
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn retain_and_values_preserve_live_heap_top_invariant() {
+        let mut store = BoundedTtlStore::new(4, OverflowPolicy::RejectOnFull);
+        store
+            .insert("u1-a".to_string(), 1u64, 1_100, 1_000)
+            .unwrap();
+        store
+            .insert("u2-a".to_string(), 2u64, 1_200, 1_000)
+            .unwrap();
+        store
+            .insert("u1-b".to_string(), 1u64, 1_300, 1_000)
+            .unwrap();
+
+        assert_eq!(store.values().filter(|&&uid| uid == 1).count(), 2);
+        assert_eq!(store.values_live(1_150).filter(|&&uid| uid == 1).count(), 1);
+        assert_eq!(store.earliest_live_expiry(), Some(1_100));
+
+        // Retaining only user 2 removes u1-a (heap top) and u1-b, updating earliest_live_expiry to 1_200.
+        store.retain(|_, uid| *uid != 1);
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.earliest_live_expiry(), Some(1_200));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("u2-a"));
+        assert_eq!(store.values().copied().collect::<Vec<_>>(), vec![2]);
     }
 }

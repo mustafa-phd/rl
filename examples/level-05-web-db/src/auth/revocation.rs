@@ -1,6 +1,7 @@
 //! قائمة رفض `jti` في الذاكرة محدودة السعة وواعية بالـ `TTL` وهامش انحراف الساعة (`RevocationStore`).
 
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use thiserror::Error;
 use token_primitives::{DEFAULT_JWT_MAX_LEEWAY_SECS, JwtError};
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
@@ -57,35 +58,52 @@ pub trait RevocationStore: Send + Sync {
 /// السقف الافتراضي لعدد قيود الإلغاء النشطة في [`RevocationList`].
 pub const DEFAULT_MAX_REVOCATION_ENTRIES: usize = 100_000;
 
+const SATURATED_BIT: u64 = 1u64 << 63;
+const LEN_MASK: u64 = !SATURATED_BIT;
+
+#[inline]
+fn pack_fast_state(len: usize, saturated: bool) -> u64 {
+    let clamped_len = (len as u64).min(LEN_MASK);
+    if saturated {
+        clamped_len | SATURATED_BIT
+    } else {
+        clamped_len
+    }
+}
+
+#[inline]
+fn is_fast_saturated(packed: u64) -> bool {
+    (packed & SATURATED_BIT) != 0
+}
+
+#[inline]
+fn fast_len(packed: u64) -> usize {
+    (packed & LEN_MASK) as usize
+}
+
 #[derive(Debug)]
 struct RevocationState {
-    store: BoundedTtlStore<String, ()>,
+    store: BoundedTtlStore<Arc<str>, ()>,
     /// عند رفض قيد إلغاء جديد بسبب امتلاء السعة، تتحوّل القائمة إلى الفشل المغلق (`Fail-Closed`)
     /// حتى لا يمرّ رمز ملغًى تعذّر تسجيله.
     saturated: bool,
 }
 
 /// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` مع دعم وقت الانتهاء (`TTL`) الشامل لهامش انحراف الساعة
-/// وسقف سعة صريح (`BoundedTtlStore`) وتقليم `O(k log n)` مع فشل مغلق عند التشبّع.
+/// وسقف سعة صريح (`BoundedTtlStore<Arc<str>, ()>`) ومسار سريع ذرّي خالٍ من الأقفال (`AtomicU64`)
+/// لحالات القائمة الفارغة أو المتشبّعة بفشل مغلق.
 #[derive(Debug)]
 pub struct RevocationList {
     state: RwLock<RevocationState>,
+    /// حالة مضغوطة للمسار السريع: البت 63 يمثّل `saturated`، والبتات 0..63 تمثّل `len`.
+    fast_state: AtomicU64,
     /// السقف الأقصى لهامش انحراف الساعة المضاف تلقائيًا لوقت انتهاء الرمز (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`).
     max_leeway_secs: u64,
 }
 
 impl Default for RevocationList {
     fn default() -> Self {
-        Self {
-            state: RwLock::new(RevocationState {
-                store: BoundedTtlStore::new(
-                    DEFAULT_MAX_REVOCATION_ENTRIES,
-                    OverflowPolicy::RejectOnFull,
-                ),
-                saturated: false,
-            }),
-            max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-        }
+        Self::with_max_entries(DEFAULT_MAX_REVOCATION_ENTRIES)
     }
 }
 
@@ -107,6 +125,7 @@ impl RevocationList {
                 store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
                 saturated: false,
             }),
+            fast_state: AtomicU64::new(0),
             max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
         }
     }
@@ -122,8 +141,28 @@ impl RevocationList {
                 store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
                 saturated: false,
             }),
+            fast_state: AtomicU64::new(0),
             max_leeway_secs,
         })
+    }
+
+    fn read_state(&self) -> RwLockReadGuard<'_, RevocationState> {
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write_state(&self) -> RwLockWriteGuard<'_, RevocationState> {
+        self.state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn sync_fast_state(&self, guard: &RevocationState) {
+        self.fast_state.store(
+            pack_fast_state(guard.store.len(), guard.saturated),
+            Ordering::Release,
+        );
     }
 
     /// يعيد هامش الاحتفاظ بالثواني المضاف لقيود `revoke_until`.
@@ -133,22 +172,20 @@ impl RevocationList {
 
     /// يعيد `true` إذا دخلت القائمة وضع الفشل المغلق بسبب تعذّر تسجيل قيد إلغاء عند امتلاء السعة.
     pub fn is_saturated(&self) -> bool {
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.saturated
+        is_fast_saturated(self.fast_state.load(Ordering::Acquire))
     }
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم (بلا وقت انتهاء).
-    pub fn revoke(&self, jti: impl Into<String>) {
-        let mut guard = self
-            .state
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.store.insert_permanent(jti.into(), ()).is_err() {
+    pub fn revoke(&self, jti: impl AsRef<str>) {
+        let mut guard = self.write_state();
+        if guard
+            .store
+            .insert_permanent(Arc::from(jti.as_ref()), ())
+            .is_err()
+        {
             guard.saturated = true;
         }
+        self.sync_fast_state(&guard);
     }
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى `expires_at_unix.saturating_add(self.max_leeway_secs)`
@@ -156,64 +193,69 @@ impl RevocationList {
     ///
     /// إذا كان `jti` ملغًى بشكل دائم مسبقًا فإنه يحتفظ بالإلغاء الدائم؛ وإذا كان له وقت احتفاظ سابق
     /// يُحتفَظ بالأطول حتى لا يُضعَف الإلغاء القائم.
-    pub fn revoke_until(&self, jti: impl Into<String>, expires_at_unix: u64) {
+    pub fn revoke_until(&self, jti: impl AsRef<str>, expires_at_unix: u64) {
         let retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs);
-        let jti = jti.into();
-        let mut guard = self
-            .state
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((_, existing_expiry, _)) = guard.store.get_entry(&jti) {
+        let jti = jti.as_ref();
+        let mut guard = self.write_state();
+        if let Some((_, existing_expiry, _)) = guard.store.get_entry(jti) {
             if let Some(current_retain_until) = existing_expiry {
                 let merged = current_retain_until.max(retain_until_unix);
                 if merged != current_retain_until {
-                    guard.store.update_expiry(&jti, Some(merged));
+                    guard.store.update_expiry(jti, Some(merged));
                 }
             }
             return;
         }
-        if guard.store.insert(jti, (), retain_until_unix, 0).is_err() {
+        if guard
+            .store
+            .insert(Arc::from(jti), (), retain_until_unix, 0)
+            .is_err()
+        {
             guard.saturated = true;
         }
+        self.sync_fast_state(&guard);
     }
 
     /// يتحقق مما إذا كان معرّف الرمز `jti` مسجّلًا في قائمة الإلغاء (بصرف النظر عن الساعة)،
     /// ويعيد `true` (فشل مغلق) إذا كانت القائمة في حالة تشبّع.
     pub fn is_revoked(&self, jti: &str) -> bool {
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let packed = self.fast_state.load(Ordering::Acquire);
+        if is_fast_saturated(packed) {
+            return true;
+        }
+        if fast_len(packed) == 0 {
+            return false;
+        }
+        let guard = self.read_state();
         guard.saturated || guard.store.get(jti).is_some()
     }
 
     /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`
     /// (`now_unix < retain_until_unix` للقيود المؤقتة)، ويعيد `true` (فشل مغلق) عند التشبّع.
     pub fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let packed = self.fast_state.load(Ordering::Acquire);
+        if is_fast_saturated(packed) {
+            return true;
+        }
+        if fast_len(packed) == 0 {
+            return false;
+        }
+        let guard = self.read_state();
         guard.saturated || guard.store.get_live(jti, now_unix).is_some()
     }
 
     /// يقلّم جميع قيود الإلغاء التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`)
     /// بزمن `O(k log n)` لمنع نمو الذاكرة بلا حد، ويعيد عدد القيود التي أُزيلت.
     pub fn prune_expired(&self, now_unix: u64) -> usize {
-        let mut guard = self
-            .state
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.store.prune_expired(now_unix)
+        let mut guard = self.write_state();
+        let removed = guard.store.prune_expired(now_unix);
+        self.sync_fast_state(&guard);
+        removed
     }
 
     /// عدد الرموز الملغاة المسجّلة حاليًا.
     pub fn len(&self) -> usize {
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.store.len()
+        fast_len(self.fast_state.load(Ordering::Acquire))
     }
 
     /// يعيد `true` إذا كانت القائمة فارغة.
@@ -229,5 +271,92 @@ impl RevocationStore for RevocationList {
 
     fn retention_leeway_secs(&self) -> u64 {
         self.max_leeway_secs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_saturated_fast_paths_bypass_rwlock_read() {
+        let list = RevocationList::with_max_entries(1);
+
+        // Hold the write lock exclusively while checking the empty fast path on another thread.
+        {
+            let _write_guard = list.write_state();
+            std::thread::scope(|scope| {
+                let handle = scope.spawn(|| {
+                    assert!(list.is_empty());
+                    assert_eq!(list.len(), 0);
+                    assert!(!list.is_saturated());
+                    assert!(!list.is_revoked("jti-1"));
+                    assert!(!list.is_revoked_at("jti-1", 1_000));
+                });
+                handle
+                    .join()
+                    .expect("empty fast path must not block on RwLock");
+            });
+        }
+
+        // Fill capacity and trigger fail-closed saturation.
+        list.revoke_until("jti-1", 1_000);
+        list.revoke_until("jti-2", 1_100);
+        assert!(list.is_saturated());
+
+        // Hold the write lock exclusively while checking the saturated fast path on another thread.
+        {
+            let _write_guard = list.write_state();
+            std::thread::scope(|scope| {
+                let handle = scope.spawn(|| {
+                    assert!(list.is_saturated());
+                    assert!(list.is_revoked("jti-unseen"));
+                    assert!(list.is_revoked_at("jti-unseen", 500));
+                });
+                handle
+                    .join()
+                    .expect("saturated fast path must not block on RwLock");
+            });
+        }
+    }
+
+    #[test]
+    fn revocation_list_shares_arc_keys_between_table_and_expiry_queue() {
+        let list = RevocationList::with_max_entries(4);
+        list.revoke_until("jti-shared-1", 1_500);
+
+        let guard = list.read_state();
+        let (map_key, _) = guard
+            .store
+            .get_key_value("jti-shared-1")
+            .expect("revoked jti must exist in map");
+        let queue_key = guard
+            .store
+            .peek_expiry_key()
+            .expect("revoked jti must exist in expiry queue");
+        assert!(Arc::ptr_eq(map_key, queue_key));
+        assert_eq!(Arc::strong_count(map_key), 2);
+    }
+
+    #[test]
+    fn prune_expired_restores_empty_fast_path_when_not_saturated() {
+        let list = RevocationList::with_max_entries(4);
+        list.revoke_until("jti-temp", 1_000);
+        assert_eq!(list.len(), 1);
+        assert!(!list.is_empty());
+
+        assert_eq!(list.prune_expired(1_000 + DEFAULT_JWT_MAX_LEEWAY_SECS), 1);
+        assert_eq!(list.len(), 0);
+        assert!(list.is_empty());
+
+        let _write_guard = list.write_state();
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                assert!(!list.is_revoked_at("jti-temp", 2_000));
+            });
+            handle
+                .join()
+                .expect("pruned-to-empty list must re-enable lock-free fast path");
+        });
     }
 }
