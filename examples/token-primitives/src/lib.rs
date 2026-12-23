@@ -36,7 +36,7 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use blake2::{
     Blake2bMac,
     digest::{
-        Mac as Blake2Mac,
+        FixedOutput, KeyInit, Mac,
         consts::{U32, U56},
     },
 };
@@ -44,7 +44,7 @@ use chacha20::{
     XChaCha20,
     cipher::{KeyIvInit, StreamCipher},
 };
-use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
+use hmac::Hmac;
 use sha2::{Digest as Sha2Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
@@ -201,10 +201,8 @@ fn derive_paseto_v4_local_keys(
         Blake2bMac448::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
     enc_kdf.update(PASETO_V4_LOCAL_ENC_DOMAIN);
     enc_kdf.update(nonce);
-    let mut enc_output = enc_kdf.finalize().into_bytes();
     let mut tmp = Zeroizing::new([0u8; 56]);
-    tmp.copy_from_slice(&enc_output);
-    enc_output.as_mut_slice().zeroize();
+    FixedOutput::finalize_into(enc_kdf, (&mut *tmp).into());
 
     let mut enc_key = Zeroizing::new([0u8; 32]);
     enc_key.copy_from_slice(&tmp[..32]);
@@ -216,10 +214,8 @@ fn derive_paseto_v4_local_keys(
         Blake2bMac256::new_from_slice(key.as_bytes()).expect("BLAKE2b accepts 32-byte keys");
     auth_kdf.update(PASETO_V4_LOCAL_AUTH_DOMAIN);
     auth_kdf.update(nonce);
-    let mut auth_output = auth_kdf.finalize().into_bytes();
     let mut auth_key = Zeroizing::new([0u8; 32]);
-    auth_key.copy_from_slice(&auth_output);
-    auth_output.as_mut_slice().zeroize();
+    FixedOutput::finalize_into(auth_kdf, (&mut *auth_key).into());
 
     (enc_key, xnonce, auth_key)
 }
@@ -242,7 +238,7 @@ fn compute_paseto_v4_local_tag(
         Blake2bMac256::new_from_slice(auth_key).expect("BLAKE2b-256 accepts 32-byte keys");
     mac.update(&pre_auth);
     let mut tag = [0u8; PASETO_V4_LOCAL_TAG_LEN];
-    tag.copy_from_slice(&mac.finalize().into_bytes());
+    FixedOutput::finalize_into(mac, (&mut tag).into());
     Ok(tag)
 }
 
@@ -566,5 +562,19 @@ mod tests {
         // both `HmacSha256`'s internal block buffer and `CtOutput<HmacSha256>` zeroize on drop.
         assert_zeroize_on_drop::<CtOutput<HmacSha256>>();
         assert_zeroize_on_drop::<Buffer<<HmacSha256 as CoreProxy>::Core>>();
+    }
+
+    #[test]
+    fn blake2b_mac_zeroize_on_drop_components() {
+        use blake2::digest::CtOutput;
+
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        // `blake2 0.11` with `zeroize` implements `ZeroizeOnDrop` directly on
+        // `Blake2bMac` instances and their `CtOutput` wrappers.
+        assert_zeroize_on_drop::<Blake2bMac256>();
+        assert_zeroize_on_drop::<Blake2bMac448>();
+        assert_zeroize_on_drop::<CtOutput<Blake2bMac256>>();
+        assert_zeroize_on_drop::<CtOutput<Blake2bMac448>>();
     }
 }
