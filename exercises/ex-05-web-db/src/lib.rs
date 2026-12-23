@@ -381,19 +381,20 @@ pub fn validate_oidc_callback(
 /// أخطاء حارس ترويسة `JWT` قبل التحقق من التوقيع.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwtHeaderError {
-    /// محاولة استخدام `alg: none` (بأي حالة أحرف مثل `"none"` أو `"None"` أو `"NONE"`).
+    /// محاولة استخدام `alg: none` (بأي حالة أحرف أو مسافات محيطة مثل `"none"` أو `"None"` أو `" none "`).
     AlgNoneRejected,
     /// الخوارزمية المعلنة في الترويسة لا تطابق الخوارزمية المثبّتة (`pinned_alg`).
     AlgorithmMismatch,
-    /// غياب معرّف المفتاح `kid` أو عدم وجوده ضمن قائمة المفاتيح المسموحة (`allowed_kids`).
+    /// غياب معرّف المفتاح `kid` أو عدم أمانه (`validate_safe_kid`) أو عدم وجوده ضمن قائمة المفاتيح المسموحة (`allowed_kids`).
     InvalidKeyId,
 }
 
-/// حارس صارم لترويسة `JWT` يمنع هجمات خلط الخوارزميات (`Algorithm Confusion`) و `alg: none`:
+/// حارس صارم لترويسة `JWT` يمنع هجمات خلط الخوارزميات (`Algorithm Confusion`) و `alg: none` وحقن `kid`:
 ///
-/// 1. إذا كان `alg.eq_ignore_ascii_case("none")`، أعد `Err(JwtHeaderError::AlgNoneRejected)`.
+/// 1. إذا كان `alg.trim().eq_ignore_ascii_case("none")`، أعد `Err(JwtHeaderError::AlgNoneRejected)`.
 /// 2. إذا كان `alg != pinned_alg`، أعد `Err(JwtHeaderError::AlgorithmMismatch)`.
-/// 3. إذا كان `kid` يساوي `None` أو غير موجود داخل `allowed_kids`، أعد `Err(JwtHeaderError::InvalidKeyId)`.
+/// 3. إذا كان `kid` يساوي `None` أو فشل [`validate_safe_kid`] (مثل `""` أو `"."` أو `"../etc/passwd"`
+///    أو مسافات أو طول `> 128`) أو لم يكن موجودًا داخل `allowed_kids`، أعد `Err(JwtHeaderError::InvalidKeyId)`.
 /// 4. وإلا أعد `Ok(())`.
 pub fn guard_jwt_header(
     _alg: &str,
@@ -402,7 +403,7 @@ pub fn guard_jwt_header(
     _allowed_kids: &[&str],
 ) -> Result<(), JwtHeaderError> {
     todo!(
-        "ارفض alg: none (بأي حالة أحرف)، ثم طابق pinned_alg، ثم تحقق من وجود kid ضمن allowed_kids"
+        "ارفض alg: none بعد إزالة المسافات وبأي حالة أحرف، ثم طابق pinned_alg، ثم تحقق من أمان kid (validate_safe_kid) ووجوده ضمن allowed_kids"
     )
 }
 
@@ -1139,16 +1140,18 @@ mod tests {
             guard_jwt_header("HS256", "HS256", Some("k1"), &allowed_kids),
             Ok(())
         );
-        assert_eq!(
-            guard_jwt_header("none", "HS256", Some("k1"), &allowed_kids),
-            Err(JwtHeaderError::AlgNoneRejected)
-        );
-        assert_eq!(
-            guard_jwt_header("NoNe", "HS256", Some("k1"), &allowed_kids),
-            Err(JwtHeaderError::AlgNoneRejected)
-        );
+        for none_alg in ["none", "NoNe", " none ", "\tNONE\n"] {
+            assert_eq!(
+                guard_jwt_header(none_alg, "HS256", Some("k1"), &allowed_kids),
+                Err(JwtHeaderError::AlgNoneRejected)
+            );
+        }
         assert_eq!(
             guard_jwt_header("RS256", "HS256", Some("k1"), &allowed_kids),
+            Err(JwtHeaderError::AlgorithmMismatch)
+        );
+        assert_eq!(
+            guard_jwt_header(" HS256 ", "HS256", Some("k1"), &allowed_kids),
             Err(JwtHeaderError::AlgorithmMismatch)
         );
         assert_eq!(
@@ -1159,6 +1162,14 @@ mod tests {
             guard_jwt_header("HS256", "HS256", Some("k99"), &allowed_kids),
             Err(JwtHeaderError::InvalidKeyId)
         );
+        // حتى لو أُدرج kid غير آمن في القائمة المسموحة، يجب رفضه بفشل مغلق عبر validate_safe_kid
+        let poisoned_allowlist = ["k1", "", ".", "../etc/passwd", "bad kid"];
+        for unsafe_kid in ["", ".", "../etc/passwd", "bad kid"] {
+            assert_eq!(
+                guard_jwt_header("HS256", "HS256", Some(unsafe_kid), &poisoned_allowlist),
+                Err(JwtHeaderError::InvalidKeyId)
+            );
+        }
     }
 
     #[test]

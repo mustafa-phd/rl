@@ -1327,13 +1327,128 @@ struct Claims {
             self.assertIn(":00080", bad_errors[0])
             self.assertIn(":+443", bad_errors[0])
 
+    def test_pasetors_implicit_assertion_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            good_block = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب pasetors = "0.7"]
+use pasetors::{claims::ClaimsValidationRules, keys::SymmetricKey, local, version4::V4};
+fn decrypt(key: &SymmetricKey<V4>, tenant_id: &str) {
+    let _ = (key, Some(tenant_id.as_bytes()));
+}
+""",
+                rel_path="level-05-web-and-databases/03-auth.md",
+            )
+            grouped_bad = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب pasetors = "0.7"]
+use pasetors::{claims::ClaimsValidationRules, local, version4::V4, ImplicitAssertion};
+let _ = ImplicitAssertion::from(b"tenant");
+""",
+                rel_path="level-05-web-and-databases/03-auth.md",
+            )
+            direct_bad = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب pasetors = "0.7"]
+let _ = pasetors::ImplicitAssertion::from(b"tenant");
+""",
+                rel_path="level-05-web-and-databases/03-auth.md",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(good_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            grouped_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(grouped_bad, root, grouped_errors)
+            self.assertEqual(len(grouped_errors), 1)
+            self.assertIn("pasetors::ImplicitAssertion", grouped_errors[0])
+
+            direct_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(direct_bad, root, direct_errors)
+            self.assertEqual(len(direct_errors), 1)
+            self.assertIn("pasetors::ImplicitAssertion", direct_errors[0])
+
+    def test_external_header_requires_serde_when_deriving_serde_traits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            good_block = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب jsonwebtoken و subtle و serde (ميزة derive)]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Payload { id: u64 }
+""",
+                info="rust,ignore",
+            )
+            bad_qualified = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب jsonwebtoken و subtle]
+#[derive(serde::Deserialize)]
+struct Payload { id: u64 }
+""",
+                info="rust,ignore",
+            )
+            bad_unqualified = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب axum = "0.8"]
+#[derive(Debug, Serialize)]
+struct Payload { id: u64 }
+""",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(good_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            for bad in (bad_qualified, bad_unqualified):
+                bad_errors: list[str] = []
+                verify_course.verify_security_drift_guardrails(bad, root, bad_errors)
+                self.assertEqual(len(bad_errors), 1)
+                self.assertIn("serde", bad_errors[0])
+
+    def test_exercise_ex05_jwks_and_alg_none_parity_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_file.parent.mkdir(parents=True, exist_ok=True)
+
+            ex05_file.write_text(
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
+                'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            ex05_file.write_text(
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n',
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 2)
+            self.assertTrue(any("cooldown-burn" in e for e in bad_errors))
+            self.assertTrue(any("alg: none" in e for e in bad_errors))
+
     def test_nearmiss_blocks_are_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             cross_mark_block = self._make_block(
                 root,
                 """
+// [خارجي: يتطلب pasetors = "0.7"]
 // ❌ intentionally weak demo
+use pasetors::ImplicitAssertion;
+#[derive(serde::Deserialize)]
+struct BadPayload { id: u64 }
 if header.typ.as_deref() != Some("at+jwt") {}
 let _v = Validation::new(Algorithm::RS256);
 fn validate_fragment_graph() { fn dfs() {} }
@@ -1346,6 +1461,10 @@ struct Claims { sub: String, aud: String, exp: usize, nbf: usize }
             compile_fail_block = self._make_block(
                 root,
                 """
+// [خارجي: يتطلب pasetors = "0.7"]
+use pasetors::{local, ImplicitAssertion};
+#[derive(Serialize)]
+struct BadPayload { id: u64 }
 if header.typ.as_deref() != Some("at+jwt") {}
 let _v = Validation::new(Algorithm::RS256);
 fn validate_fragment_graph() { fn dfs() {} }

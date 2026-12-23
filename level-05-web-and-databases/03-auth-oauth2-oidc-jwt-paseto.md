@@ -363,23 +363,23 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
 }
 ```
 
-#### ب) فك تشفير `PASETO v4.local` بربط `ImplicitAssertion`، وبدء `OIDC PKCE`، وربط `Router`
+#### ب) فك تشفير `PASETO v4.local` بربط `Implicit Assertion`، وبدء `OIDC PKCE`، وربط `Router`
 
 بعد عزل التحقق من `JWT` في المستخرج، نفصل منطق رموز الجلسة الداخلية (`PASETO v4.local` مع ربط `tenant_id` دون كشفه في الحمولة) وطلبات تفويض `OIDC + PKCE S256` وربطها بموجّه `Axum`:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و pasetors و oauth2 و openidconnect]
+// [خارجي: يتطلب axum = "0.8" و pasetors = "0.7" و oauth2 و openidconnect]
 use axum::{routing::get, Router};
 use oauth2::{CsrfToken, PkceCodeChallenge};
 use openidconnect::Nonce;
-use pasetors::{claims::ClaimsValidationRules, keys::SymmetricKey, local, version4::V4, ImplicitAssertion};
+use pasetors::{claims::ClaimsValidationRules, keys::SymmetricKey, local, version4::V4};
 use std::sync::Arc;
 
 fn verify_paseto_v4_local(token: &str, key: &SymmetricKey<V4>, tenant_id: &str) -> Result<String, pasetors::errors::Error> {
     let untrusted = pasetors::token::UntrustedToken::<pasetors::Local, V4>::try_from(token)?;
     let rules = ClaimsValidationRules::new();
-    // Implicit Assertion: يربط التشفير بـ tenant_id دون كتابته داخل الرمز! (ومرّر Some(&footer) عند استخدام Footer)
-    let trusted = local::decrypt(key, &untrusted, &rules, None, Some(&ImplicitAssertion::from(tenant_id.as_bytes())))?;
+    // Implicit Assertion: يربط التشفير بـ tenant_id عبر Option<&[u8]> دون كتابته داخل الرمز! (ومرّر Some(&footer) عند استخدام Footer)
+    let trusted = local::decrypt(key, &untrusted, &rules, None, Some(tenant_id.as_bytes()))?;
     Ok(trusted.payload().to_string())
 }
 
@@ -574,7 +574,7 @@ fn main() { let _ = bad_extract(); }
 | **التوافق القياسي** | إلزامي للتكامل الخارجي مع **OIDC** و **OAuth 2.0 IdPs** | الخيار الأنظف والأكثر أمانًا للرموز التي **يصدرها ويتحقق منها نظامك أنت** |
 
 - **تحصين `JWT` وفق `RFC 8725` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** (لجدول هجمات `JWT` الكامل راجع المرجع القياسي في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)، ولتفاصيل السلك التشفيري لـ `JWS`/`JWE`/`PAE` و`DPoP`/`mTLS` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))
-  - افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف — مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3**، والتحقق من **`azp`** في **OIDC** عند وجود أكثر من جمهور)، `exp` (مع هامش ساعة ضيق ≤ 30 ثانية عبر `DEFAULT_JWT_MAX_LEEWAY_SECS` في `token-primitives`)، `nbf`، و **سقف أقصى لعمر الرمز (`exp - iat`)** لمنع قبول رموز طويلة العمر غير مقصودة.
+  - افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف — مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3**، والتحقق من **`azp`** في **OIDC** عند وجود أكثر من جمهور)، `exp` (مع هامش ساعة ضيق ≤ 30 ثانية عبر `DEFAULT_JWT_MAX_LEEWAY_SECS` في `token-primitives`)، `nbf`، و **سقف أقصى لعمر الرمز (`exp - iat`)** لمنع قبول رموز طويلة العمر غير مقصودة؛ وارفض القيمة الصريحة **`null`** في المطالبات الاختيارية (**`"nbf": null`** عبر `deserialize_non_null_u64` و**`"azp": null`** عبر `deserialize_non_null_string` مع الإبقاء على غياب الحقل كـ `None` عبر `#[serde(default)]`) حتى لا تُحوَّل القيمة المشوَّهة صمتًا إلى غياب للمطالبة.
   - تحقّق صراحةً من **`header.typ`** (بمقارنة غير حساسة لحالة الأحرف مثل `AT+JWT` مقابل `at+jwt` وفق RFC 7515 / RFC 9068) لمنع خلط أنواع الرموز بين **`at+jwt`** و **`id_token`** و **`logout+jwt`**، وارفض أي امتدادات **`header.crit`** (بما فيها `crit: null` و`crit: []`) وروابط `jku`/`x5u` غير الموثوقة عبر `token-primitives`.
   - **إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`) ومنع بعث الرموز الملغاة:** يظل رمز `JWT` مقبولًا لدى المحقّق طوال نافذة `[claims.exp, claims.exp + val.leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إذا تُرك افتراضي `jsonwebtoken` دون ضبط `val.leeway = 30`). **لماذا يُبعَث الرمز الملغى حيًّا عند قصر هامش الاحتفاظ؟** لأن المخزن الذي يُقلّم قيد الإلغاء عند `claims.exp` أو يحتفظ به بهامش أصغر من `val.leeway` يحذف القيد بينما لا يزال المحقّق يقبل الرمز خلال `[exp, exp + val.leeway)` — ولا تستطيع الإزاحة الخلفية وحدها إنقاذ قيد حُذف فعلًا من المخزن! أغلق هذه الفجوة بثلاث خطوات متكاملة (مطابقة لـ `examples/level-05-web-db/src/auth.rs`):
     1. **الاحتفاظ والتقليم الشامل للهامش في المخزن:** احسب وقت الاحتفاظ بـ `claims.exp.saturating_add(max_leeway_secs)` (عبر `revocation_retain_until_unix` في `token-primitives` و`RevocationList` بسقف `DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) ولا تُقلّم القيد قبل `now_unix >= claims.exp + max_leeway_secs`، مع التصريح بهامش المخزن عبر `RevocationStore::retention_leeway_secs()`.
