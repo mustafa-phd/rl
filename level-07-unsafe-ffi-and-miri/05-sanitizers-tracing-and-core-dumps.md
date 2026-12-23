@@ -143,6 +143,25 @@ fn main() {
 | **`SIGBUS`** | الوصول لملف `mmap` مقصوص/مبتور (Truncated `mmap` File) على Linux، أو وصول غير محاذٍ أو خطأ ناقل عتادي (Unaligned Access / Bus Fault) | تحقّق من تقلّص حجم الملف المُسقَط بـ `mmap`، وافحص المحاذاة بـ **Miri** وراجع حقول `#[repr(packed)]` |
 | **`SIGABRT`** | إجهاض متعمّد أو فساد في مخصّص الذاكرة (Allocator Corruption) | تحقّق من إعداد `panic = "abort"` وحالة الـ Heap وقت الانهيار |
 
+### خط أنابيب التحقق والتشخيص متعدد الطبقات (Rust + C FFI)
+
+لا تكفي أداة واحدة لكشف كل عيوب الذاكرة عبر Rust و C؛ يوضح المخطط التالي كيف تتكامل الطبقات الأربع من الترجمة حتى الإنتاج:
+
+```text
+[1. وقت الترجمة]  rustc + clippy (-D warnings)
+        │  يكشف خرق Send/Sync و lifetimes و Rust 2024 unsafe lints
+        v
+[2. Rust النقي]   cargo +nightly miri test (-Zmiri-tree-borrows -Zmiri-strict-provenance)
+        │  يكشف UB الترادف، uninit، المحاذاة الرمزية، والتسريب (بلا كود C)
+        v
+[3. حدود C FFI]   LLVM Sanitizers: ASan / LSan / HWASan / TSan / MSan / UBSan
+        │  يفحص الذاكرة والخيوط و UB جهة C بسرعة شبه أصلية عبر FFI
+        v
+[4. الإنتاج]      tracing (JSON Spans + skip للأسرار) + Core Dumps (split-debuginfo)
+```
+
+عند ظهور انهيار في الإنتاج (`SIGSEGV`/`SIGBUS`/`SIGABRT`)، يحدّد `tracing` سياق الطلب ثم يعيدك `Core Dump` و المعقّمات إلى السبب الجذري بسرعة.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا لا نستخدم `log` البسيط في أنظمة Tokio غير المتزامنة؟** لأن 1000 مهمة تتداخل على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) طبع الخطأ. **`tracing`** يربط الـ `Span` بالمهمة (`.instrument(span)`) فينتقل معها كلما تحولت بين الخيوط!

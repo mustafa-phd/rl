@@ -234,6 +234,28 @@ fn main() {
 
 **لماذا هو UB رغم أننا لم نقرأ من `slice`؟** لأن نوع `&mut [u8]` يَعِد آلة Rust المجرّدة وLLVM بأن كل عنصر `u8` في الشريحة يستوفي ثابت الصلاحية (بايت مهيّأ، لا `undef`/`poison`). البديل السليم هو تمرير `&mut [MaybeUninit<u8>]` والكتابة عبر `slot.write(0xAA)` كما في `fill_prefix` أعلاه.
 
+### التخطيط الذاكري لـ `NonNull<T>` (NPO) ودورة حياة `MaybeUninit<T>`
+
+يختصر المخطط التالي كيف يضغط تحسين النيش (`NPO`) الحجم إلى مؤشّر واحد، وكيف تنتقل خانة `MaybeUninit<T>` بين الحالات دون تسريب أو سلوك غير معرّف:
+
+```text
+1) Niche Pointer Optimization (64-bit):
+   Option<*mut T>    : [ tag (8 B) | ptr (8 B) ]  = 16 bytes
+   Option<NonNull<T>>: [ 0x0 => None | non-zero => Some(ptr) ] = 8 bytes
+
+2) MaybeUninit<T> Lifecycle:
+   [ Uninit (undef/poison) ]
+       |-- slot.write(val) -------------> [ Initialized (T) ]
+       |-- assume_init() / drop() ------> ❌ UB فوري!
+                                              |
+                +-----------------------------+-----------------------------+
+                v                             v                             v
+         assume_init()                assume_init_drop()             خروج بلا إسقاط
+      (نقل الملكية للخارج)           (إسقاط في مكانه)              (تسريب ذاكرة لـ Drop)
+```
+
+عند دمج `NonNull<T>` و `MaybeUninit<T>` داخل هياكل مخصّصة، يكفل هذا الفصل الصريح سلامة الصلاحية (`Validity`) في كل انتقال من البناء حتى التحرير.
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟

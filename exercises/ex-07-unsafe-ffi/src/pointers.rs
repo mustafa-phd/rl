@@ -1,5 +1,5 @@
 //! تمارين درسي 7.1 و 7.2: المؤشرات الخام، الترادف (`Stacked/Tree Borrows`)،
-//! `UnsafeCell<T>`، والوصول غير المحاذى لهياكل `#[repr(packed)]`، ووسم المؤشّرات
+//! `UnsafeCell<T>`، والوصول غير المحاذى لهياكل `#[repr(C, packed)]`، ووسم المؤشّرات
 //! بـ **Strict Provenance** (`TaggedPtr`)، والأنواع ذاتية الإشارة المثبَّتة (`PinnedSelfRef`).
 
 use std::cell::{Cell, UnsafeCell};
@@ -9,28 +9,22 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 /// قسّم الشريحة `slice` عند الفهرس `mid` إلى شريحتين متباعدتين وقابلتين للتعديل
-/// باستخدام مؤشرات خام و `std::slice::from_raw_parts_mut`.
+/// عبر المؤشرات الخام مع الحفاظ على متانة الواجهة (`Soundness`) وأصل المؤشر (`Provenance`).
 ///
-/// القواعد المطلوبة:
-/// - تحقّق أولًا بـ `assert!(mid <= slice.len(), "mid خارج حدود الشريحة");` حتى تكون الدالة
-///   سليمة (`Sound`) لأي مدخلات آمنة.
-/// - اشتق مؤشرًا خامًا واحدًا `let ptr = slice.as_mut_ptr();` يحافظ على **Provenance** لكامل الشريحة.
-/// - أنشئ داخل `unsafe` شريحتين غير متداخلتين: `[0..mid)` عبر `from_raw_parts_mut(ptr, mid)`
-///   و `[mid..len)` عبر `from_raw_parts_mut(ptr.add(mid), len - mid)` مع تعليق `// SAFETY:`.
-///
-/// ملاحظة نحوية: يربط المترجم تلقائيًا مدة صلاحية الشريحتين المُعادتين بمدة صلاحية `slice`
-/// (قواعد حذف مدد الصلاحية Lifetime Elision)، لذا لا يمكن استخدام `slice` الأصلية ما دام أيّ
-/// من الجزأين حيًا.
-#[allow(unused_variables)]
+/// العقد المطلوب:
+/// - إذا كان `mid > slice.len()`، أطلق ذعرًا برسالة تحتوي `"mid خارج حدود الشريحة"`.
+/// - أعد شريحتين غير متداخلتين `[0..mid)` و `[mid..slice.len())` مرتبطتين بعمر `slice`.
+/// - يجب أن تعمل الدالة بأمان مع الأنواع العادية وغير القابلة للنسخ والأنواع صفرية الحجم (`ZST`)
+///   وتجتاز `Miri` تحت `Stacked Borrows` و `Tree Borrows`.
+#[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub fn split_at_mut_raw<T>(slice: &mut [T], mid: usize) -> (&mut [T], &mut [T]) {
-    todo!("تحقق من mid <= slice.len() ثم قسّم الشريحة بـ slice::from_raw_parts_mut")
+    todo!("نفّذ تقسيم الشريحة بالمؤشرات الخام مع فحص الحدود وثبات Provenance")
 }
 
 /// عدّاد داخلي قابل للتعديل عبر مرجع مشترك `&Self` باستخدام `UnsafeCell<u64>`.
 ///
-/// لأن `UnsafeCell<u64>` يُلغي سمة `Sync` تلقائيًا، يضمن المترجم عدم مشاركة `&SharedCounter`
-/// بين خيطين دون مزامنة؛ وبما أننا لا نُخرج أي مرجع `&u64` أو `&mut u64` طويل العمر من دوال
-/// الهيكل، يصبح التعديل عبر `self.val.get()` سليمًا (`Sound`) تحت Miri.
+/// بما أن `UnsafeCell<u64>` يُسقط سمة `Sync` تلقائيًا، يظل الوصول محصورًا بخيط واحد؛
+/// التزم بعدم تسريب أي مرجع طويل العمر إلى الداخل.
 pub struct SharedCounter {
     val: UnsafeCell<u64>,
 }
@@ -43,27 +37,20 @@ impl SharedCounter {
         }
     }
 
-    /// زد القيمة الداخلية بمقدار 1 عبر مرجع مشترك `&self` وأعد القيمة الجديدة.
-    ///
-    /// تلميح: احصل على `*mut u64` عبر `self.val.get()` ثم اقرأ وزد القيمة داخل `unsafe`
-    /// مع تعليق `// SAFETY:` يوضّح سبب عدم وجود ترادف (`!Sync` وعدم تسريب مراجع).
+    /// زد القيمة الداخلية بمقدار `1` عبر مرجع مشترك `&self` وأعد القيمة الجديدة.
     pub fn inc(&self) -> u64 {
-        let _ = self.val.get();
-        todo!("استخدم self.val.get() داخل unsafe لزيادة العدّاد وإعادة القيمة الجديدة")
+        let _ = &self.val;
+        todo!("نفّذ الزيادة الداخلية عبر UnsafeCell بسلامة تحت Miri")
     }
 
     /// اقرأ القيمة الحالية للعدّاد عبر مرجع مشترك `&self`.
     pub fn get(&self) -> u64 {
-        let _ = self.val.get();
-        todo!("اقرأ *self.val.get() داخل unsafe مع تعليق SAFETY")
+        let _ = &self.val;
+        todo!("اقرأ القيمة الداخلية عبر UnsafeCell")
     }
 }
 
-/// ترويسة بروتوكول مضغوطة بلا حشو (`padding`) حيث يكون الحقل `len` غير محاذى على 4 بايت.
-///
-/// تحذير: إنشاء مرجع `&header.len` أو `&mut header.len` داخل `#[repr(C, packed)]` يُحدث
-/// **UB فوريًا** بسبب خرق شرط المحاذاة؛ يجب دائمًا اشتقاق مؤشر خام مباشرةً عبر `&raw const`
-/// أو `&raw mut` ثم استخدام `read_unaligned` / `write_unaligned`.
+/// ترويسة بروتوكول مضغوطة بلا حشو (`padding`) حيث يكون الحقل `len` غير محاذٍ على 4 بايت.
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
 pub struct PackedHeader {
@@ -71,37 +58,27 @@ pub struct PackedHeader {
     pub len: u32,
 }
 
-/// اكتب قيمة جديدة في الحقل غير المحاذى `header.len` دون إنشاء مرجع وسيط `&mut u32`.
-///
-/// شرح الصيغة `&raw mut header.len`:
-/// يُنشئ المعامل `&raw mut` (في Rust 2024) مؤشرًا خامًا `*mut u32` مباشرةً نحو عنوان الحقل
-/// دون المرور بمرجع `&mut u32`، مما يتفادى UB عدم المحاذاة، ثم تُنفّذ الكتابة بأمان عبر
-/// `std::ptr::write_unaligned` (أو `ptr.write_unaligned(new_len)`).
-#[allow(unused_variables)]
+/// اكتب قيمة جديدة في الحقل غير المحاذى `header.len` دون إنشاء أي مرجع وسيط غير محاذٍ.
+#[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub fn write_packed_len(header: &mut PackedHeader, new_len: u32) {
-    todo!("اشتق *mut u32 عبر &raw mut header.len ثم اكتب new_len بـ write_unaligned")
+    todo!("اكتب الحقل المضغوط دون خرق شرط المحاذاة")
 }
 
-/// اقرأ الحقل غير المحاذى `header.len` عبر `&raw const header.len` و `read_unaligned`.
-#[allow(unused_variables)]
+/// اقرأ الحقل غير المحاذى `header.len` دون إنشاء أي مرجع وسيط غير محاذٍ.
+#[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub fn read_packed_len(header: &PackedHeader) -> u32 {
-    todo!("اشتق *const u32 عبر &raw const header.len ثم اقرأ القيمة بـ read_unaligned")
+    todo!("اقرأ الحقل المضغوط دون خرق شرط المحاذاة")
 }
 
-/// مؤشر موسوم (`Tagged Pointer`) يعتمد واجهات **Strict Provenance** المستقرة في Rust 1.84+
-/// (`addr` و `with_addr` و `map_addr`) لتخزين بتّات وصفية في البتّات الدنيا لمؤشر محاذٍ
-/// دون أي تحويل ذهابًا وإيابًا عبر `as usize as *const T`.
+/// مؤشر موسوم (`Tagged Pointer`) يعتمد واجهات **Strict Provenance** لتخزين بتّات وصفية
+/// في البتّات الدنيا لمؤشر محاذٍ دون كشف Provenance أو تحويل `usize -> *const T`.
 ///
-/// القواعد المطلوبة:
-/// - يتطلب أن تكون محاذاة `T` مساوية لـ `2` على الأقل (`align_of::<T>() >= 2`).
-/// - حافظ على Provenance الأصلي باستخدام `ptr.addr()` و `ptr.map_addr(...)` و `ptr.with_addr(...)`
-///   حتى ينجح الاختبار تحت `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`.
-/// - ملاحظة قابلية النقل (**CHERI**): تعمل `addr()` هنا لقراءة الوسم تحت `Stacked Borrows`،
-///   أمّا على معماريات القدرات العتادية مثل **CHERI** (128-بت) فإن **`map_addr`** (و`with_addr`)
-///   هي السبيل المحمول الوحيد للحفاظ على وسم القدرة العتادي (`hardware capability tag`).
+/// الثوابت المطلوبة:
+/// - تتطلب محاذاة `align_of::<T>() >= 2`؛ وإلا تطلق [`Self::new`] ذعرًا (`panic!`).
+/// - يقع الوسم ضمن `0..=Self::tag_mask()`؛ وإلا يُطلق ذعر برسالة تحتوي `"tag خارج حدود القناع"`.
+/// - يجب اجتياز الاختبار تحت `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`.
 #[derive(Debug)]
 pub struct TaggedPtr<T> {
-    #[allow(dead_code)]
     ptr: NonNull<T>,
 }
 
@@ -122,96 +99,75 @@ impl<T> PartialEq for TaggedPtr<T> {
 impl<T> Eq for TaggedPtr<T> {}
 
 impl<T> TaggedPtr<T> {
-    /// القناع البتّي المتاح لبتّات الوسم في البتّات الدنيا (`align_of::<T>() - 1`).
+    /// القناع البتّي المتاح لبتّات الوسم في البتّات الدنيا استنادًا إلى محاذاة `T`.
     pub const fn tag_mask() -> usize {
-        panic!("TODO: أعد std::mem::align_of::<T>() - 1")
+        panic!("غير مُنفَّذ بعد")
     }
 
-    /// بناء مؤشر موسوم من [`NonNull<T>`] محاذٍ ووسم يقع ضمن [`Self::tag_mask`].
-    ///
-    /// القواعد المطلوبة:
-    /// - تحقّق من `align_of::<T>() >= 2` ومن محاذاة العنوان (`target.as_ptr().addr() & mask == 0`)
-    ///   عبر `assert!`، وتحقّق من الوسم بـ `assert!(tag <= Self::tag_mask(), "tag خارج حدود القناع");`.
-    /// - احسب المؤشر الموسوم بـ `target.as_ptr().map_addr(|addr| addr | tag)` ثم غلّفه بـ `NonNull`.
-    #[allow(unused_variables)]
+    /// بناء مؤشر موسوم من [`NonNull<T>`] محاذٍ ووسم صالح ضمن [`Self::tag_mask`].
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     pub fn new(target: NonNull<T>, tag: usize) -> Self {
-        todo!("تحقق من المحاذاة والوسم ثم استخدم map_addr للحفاظ على Provenance")
+        todo!("تحقق من المحاذاة وحدود الوسم ثم ابنِ المؤشر الموسوم مع حفظ Provenance")
     }
 
     /// بناء مؤشر موسوم مباشرةً من مرجع مشترك `&T` محاذٍ.
-    #[allow(unused_variables)]
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     pub fn from_ref(target: &T, tag: usize) -> Self {
-        todo!("استدعِ Self::new(NonNull::from(target), tag)")
+        todo!("ابنِ المؤشر الموسوم من المرجع المشترك")
     }
 
-    /// استخراج بتّات الوسم عبر `self.ptr.as_ptr().addr() & Self::tag_mask()`.
+    /// استخراج بتّات الوسم دون كشف Provenance.
     pub fn tag(self) -> usize {
-        todo!("استخرج بتّات الوسم باستخدام addr() دون كشف Provenance")
+        todo!("استخرج بتّات الوسم")
     }
 
-    /// تحديث بتّات الوسم مع الحفاظ الكامل على Provenance عبر `with_addr` أو `map_addr`.
-    ///
-    /// يجب أن يطلق ذعرًا (`panic!`) إذا كان `new_tag > Self::tag_mask()`.
-    #[allow(unused_variables)]
+    /// تحديث بتّات الوسم مع الحفاظ الكامل على Provenance؛ يطلق ذعرًا إذا تجاوز `new_tag` القناع.
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     pub fn with_tag(self, new_tag: usize) -> Self {
-        todo!("تحقق من new_tag <= Self::tag_mask() ثم حدّث العنوان بـ with_addr/map_addr")
+        todo!("حدّث بتّات الوسم مع حفظ Provenance")
     }
 
-    /// إزالة بتّات الوسم وإرجاع المؤشر الخام الأصلي عبر `map_addr(|addr| addr & !mask)`.
+    /// إزالة بتّات الوسم وإرجاع المؤشر الخام الأصلي مع الحفاظ على Provenance.
     pub fn untagged_ptr(self) -> *const T {
-        todo!("امسح بتّات الوسم بـ map_addr مع الحفاظ على Provenance")
+        todo!("أعد المؤشر الخام بعد مسح بتّات الوسم")
     }
 
-    /// فك الإشارة إلى القيمة المستهدفة بعد تصفير بتّات الوسم.
+    /// فك الإشارة إلى القيمة المستهدفة بعد مسح بتّات الوسم.
     ///
     /// # Safety
     /// يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال `'a`
     /// دون وجود أي مرجع `&mut T` نشط يتداخل معه.
     pub unsafe fn as_ref<'a>(self) -> &'a T {
-        todo!("أعد المرجع بعد فك الإشارة إلى self.untagged_ptr() داخل unsafe مع تعليق SAFETY")
+        todo!("أعد المرجع المشترك بعد مسح بتّات الوسم داخل unsafe")
     }
 }
 
 /// هيكل ذاتي الإشارة مثبَّت داخل [`Pin<Rc<Self>>`] عبر [`PhantomPinned`] و [`UnsafeCell`] و [`Cell`].
 ///
-/// # سلامة الترادف (لماذا `Pin<Rc<Self>>` بدلًا من `Self` أو `Pin<Box<Self>>`؟)
-/// - يمنع `PhantomPinned` (`!Unpin`) فك التثبيت عبر `Pin::into_inner` بعد التخصيص.
-/// - بإرجاع [`Pin<Rc<Self>>`] مهيَّأً بالكامل من [`Self::new`]، يستحيل في Rust الآمن إنشاء
-///   `&mut Self` أو `Pin<&mut Self>` لأن `Rc<T>` لا يطبّق `DerefMut` و `Self: !Unpin`؛
-///   وهذا يمنع إعادة وسم الهيكل بـ `Unique`/`noalias` التي تحدث مع `Box<T>` عند النقل أو `as_mut()`.
-/// - تُضبط قيمة `ptr` داخل [`Cell<Option<NonNull<u8>>>`] عبر `Pin<&Self>` في [`Self::new`]
-///   بصفر كتل `unsafe`، وتبقى القراءة عبر [`Self::as_bytes`]`(Pin<&Self>)` سليمةً تحت
-///   **Stacked/Tree Borrows** لأن `buf` مغلّف داخل [`UnsafeCell`].
+/// العقد المطلوب:
+/// - تُخزَّن أول `input.len().min(32)` بايت داخل `buf`، ويُهيَّأ المؤشّر الذاتي `ptr` داخل [`Self::new`]
+///   دون إنشاء `&mut Self` ودون أي كتلة `unsafe` في [`Self::new`].
+/// - يبقى نقل أو تبديل أو استنساخ `Pin<Rc<Self>>` سليمًا بالكامل تحت **Stacked/Tree Borrows**.
 pub struct PinnedSelfRef {
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
     buf: UnsafeCell<[u8; 32]>,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
     len: usize,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
     ptr: Cell<Option<NonNull<u8>>>,
-    #[allow(dead_code)]
     _pin: PhantomPinned,
 }
 
 impl PinnedSelfRef {
-    /// إنشاء هيكل ذاتي الإشارة مثبَّت ومهيَّأ بالكامل داخل [`Pin<Rc<Self>>`] مع نسخ أول
-    /// `input.len().min(32)` بايت وضبط `ptr` عبر `Pin<&Self>` و [`Cell::set`] دون أي `unsafe`.
-    ///
-    /// تلميح: خصّص الهيكل عبر `Rc::pin(...)` ثم احصل على `let shared: Pin<&Self> = pinned.as_ref();`
-    /// واضبط المؤشّر عبر `shared.ptr.set(NonNull::new(shared.buf.get().cast::<u8>()))` قبل إرجاع `pinned`.
-    #[allow(unused_variables)]
+    /// إنشاء هيكل ذاتي الإشارة مثبَّت ومهيَّأ بالكامل داخل [`Pin<Rc<Self>>`].
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
     pub fn new(input: &[u8]) -> Pin<Rc<Self>> {
-        todo!(
-            "خصّص عبر Rc::pin مع UnsafeCell و Cell::new(None) و PhantomPinned ثم اضبط ptr عبر pinned.as_ref() دون unsafe"
-        )
+        todo!("خصّص الهيكل مثبَّتًا داخل Pin<Rc<Self>> وهيّئ المؤشّر الذاتي بلا unsafe")
     }
 
     /// قراءة البايتات عبر المؤشّر الذاتي المثبَّت.
-    #[allow(unused_variables)]
     pub fn as_bytes(self: Pin<&Self>) -> &[u8] {
-        todo!(
-            "اقرأ المؤشّر عبر self.ptr.get().expect(...) ثم أعد slice::from_raw_parts(ptr.as_ptr(), self.len) داخل unsafe"
-        )
+        todo!("أعد شريحة البايتات المهيّأة عبر المؤشّر الذاتي")
     }
 }
 
@@ -236,6 +192,16 @@ mod tests {
         let (all_l, empty_r) = split_at_mut_raw(&mut data, 5);
         assert_eq!(all_l.len(), 5);
         assert!(empty_r.is_empty());
+
+        let mut owned = [String::from("a"), String::from("b"), String::from("c")];
+        let (l_owned, r_owned) = split_at_mut_raw(&mut owned, 1);
+        l_owned[0].push('!');
+        r_owned[1].push('?');
+        assert_eq!(owned, ["a!", "b", "c?"]);
+
+        let mut zst = [(), (), (), ()];
+        let (zl, zr) = split_at_mut_raw(&mut zst, 2);
+        assert_eq!((zl.len(), zr.len()), (2, 2));
     }
 
     #[test]
@@ -248,20 +214,31 @@ mod tests {
     #[test]
     fn shared_counter_increments_through_shared_ref() {
         let counter = SharedCounter::new(10);
-        assert_eq!(counter.get(), 10);
-        assert_eq!(counter.inc(), 11);
-        assert_eq!(counter.inc(), 12);
-        assert_eq!(counter.get(), 12);
+        let r1 = &counter;
+        let r2 = &counter;
+        assert_eq!(r1.get(), 10);
+        assert_eq!(r1.inc(), 11);
+        assert_eq!(r2.inc(), 12);
+        assert_eq!(r1.get(), 12);
+        assert_eq!(r2.get(), 12);
     }
 
     #[test]
     fn write_and_read_packed_len_without_ub() {
+        assert_eq!(std::mem::size_of::<PackedHeader>(), 5);
+        assert_eq!(std::mem::align_of::<PackedHeader>(), 1);
+
         let mut hdr = PackedHeader { tag: 7, len: 100 };
         assert_eq!(read_packed_len(&hdr), 100);
         write_packed_len(&mut hdr, 0xDEAD_BEEF);
         let tag = hdr.tag;
         assert_eq!(tag, 7);
         assert_eq!(read_packed_len(&hdr), 0xDEAD_BEEF);
+
+        write_packed_len(&mut hdr, 0);
+        assert_eq!(read_packed_len(&hdr), 0);
+        write_packed_len(&mut hdr, u32::MAX);
+        assert_eq!(read_packed_len(&hdr), u32::MAX);
     }
 
     #[repr(align(8))]
@@ -272,13 +249,17 @@ mod tests {
         assert_eq!(TaggedPtr::<AlignedNode>::tag_mask(), 0b111);
 
         let node = AlignedNode(0xCAFE_BABE);
+        let zero_tagged = TaggedPtr::from_ref(&node, 0);
+        assert_eq!(zero_tagged.tag(), 0);
+        assert_eq!(zero_tagged.untagged_ptr(), std::ptr::from_ref(&node));
+
         let tagged = TaggedPtr::from_ref(&node, 0b101);
         assert_eq!(tagged.tag(), 0b101);
         // SAFETY: `node` حيّ طوال مدة القراءة ولا يوجد `&mut` متداخل.
         assert_eq!(unsafe { tagged.as_ref() }.0, 0xCAFE_BABE);
 
-        let retagged = tagged.with_tag(0b010);
-        assert_eq!(retagged.tag(), 0b010);
+        let retagged = tagged.with_tag(0b111);
+        assert_eq!(retagged.tag(), 0b111);
         assert_eq!(retagged.untagged_ptr(), std::ptr::from_ref(&node));
         // SAFETY: `node` حيّ والمؤشّر يحتفظ بـ Provenance الأصلي.
         assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE_BABE);
@@ -292,9 +273,24 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "tag خارج حدود القناع")]
+    fn tagged_ptr_with_tag_rejects_overflow() {
+        let node = AlignedNode(7);
+        let tagged = TaggedPtr::from_ref(&node, 0b001);
+        let _ = tagged.with_tag(0b1000);
+    }
+
+    #[test]
     fn pinned_self_ref_initializes_and_reads_safely_under_pin_rc() {
+        let empty = PinnedSelfRef::new(b"");
+        assert_eq!(empty.as_ref().as_bytes(), b"");
+
         let pinned = PinnedSelfRef::new(b"miri-pinned-drill");
         assert_eq!(pinned.as_ref().as_bytes(), b"miri-pinned-drill");
+
+        let exact = [b'Z'; 32];
+        let exact_pinned = PinnedSelfRef::new(&exact);
+        assert_eq!(exact_pinned.as_ref().as_bytes(), &exact);
 
         let long_input = [b'X'; 40];
         let truncated = PinnedSelfRef::new(&long_input);

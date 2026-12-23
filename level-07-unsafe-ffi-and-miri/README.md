@@ -18,7 +18,12 @@
 
 - **لمن هذا الكورس؟** لمهندسي النظم ومراجعي أمن الذاكرة ومطوّري المكتبات التي تتعامل مع C أو العتاد أو هياكل البيانات منخفضة المستوى.
 - **المتطلبات المسبقة:** إتقان الملكية، مدد الصلاحية، التباين، و `UnsafeCell` (مراجعة اختيارية: [المستوى 1](../level-01-foundations/README.md) و [المستوى 2](../level-02-domain-and-abstractions/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 6 بالتسلسل، ثم حلّ تمارين `ex-07-unsafe-ffi` واختبرها تحت `cargo test` ثم تحت `cargo +nightly miri test` للتحقق من انعدام أي سلوك غير معرَّف (`UB`).
+
+### كيف تدرس هذا المستوى
+
+1. ادرس الدروس الـ 6 بالتسلسل مع تتبّع المخططات الذاكرية (`Stacked`/`Tree Borrows`، `Pin<Rc<Self>>`، `MaybeUninit`، وحدود `extern "C"`).
+2. طبّق التمارين الأساسية في [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) ثم أصلح **5 تدريبات تشخيص** في `drills/` وأكمل مشروع المرحلة غير المحلول في `src/milestone.rs`.
+3. تحقّق من حلّك عبر `cargo test` ثم `cargo clippy --all-targets -- -D warnings` ثم `cargo +nightly miri test` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance` قبل مراجعة الحزمة المرجعية.
 
 ---
 
@@ -39,9 +44,11 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### الحزمة المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- مختبر `unsafe` و `C FFI` و `Miri` و `GlobalAlloc` و `tracing`: [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/)
+> **تنبيه منهجي:** الحزمة التالية **مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-07-unsafe-ffi` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
+
+- مختبر `unsafe` و `C FFI` و `Miri` و `GlobalAlloc` و `tracing` (مرجع مقارنة): [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
@@ -58,31 +65,34 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 ```
 
-### مختبر البداية العملي (`exercises` — 23 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 30 اختبارًا)
 
-- الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) (متوافقة مع `Rust 2024` و `Miri` بصفر تبعيات خارجية).
+- الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) وتضم **30 اختبارًا** بصفر تبعيات خارجية ومتوافقة مع `Rust 2024` و `Miri` (24 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص أخطاء مترجم وثوابت** في `drills/` + 5 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
-cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
+MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
+  cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
 ```
 
 ---
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أضف بنية منخفضة المستوى آمنة الغلاف (`MaybeUninit` مقاوم للـ `panic!` أو حدّ `C FFI` مفحوص الطول مع `OpaqueHandle`) داخل [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/) مرفقة بتعليق `// SAFETY:` وتتبّع `tracing` يحجب الأسرار.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة إطارات FFI المحصّنة غير المحلولة في [`../exercises/ex-07-unsafe-ffi/src/milestone.rs`](../exercises/ex-07-unsafe-ffi/src/milestone.rs) (`ChannelHandle`، `TaggedMeta<T>`، `build_frame_batch`، و `rl_l7_milestone_gateway_decode`)، وأكمل التمارين الأساسية وأصلح **5 ملفات تشخيص** في `exercises/ex-07-unsafe-ffi/drills/` — ثم قارن حلّك بالحزمة المرجعية في [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/).
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
-  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --all-targets -- -D warnings
+cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi --all-targets -- -D warnings \
+  && MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
+    cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-07-unsafe-ffi` و `level-07-unsafe-miri` تحت `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
+- [ ] تجتاز جميع الاختبارات الـ 30 في `ex-07-unsafe-ffi` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتجتاز `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
+- [ ] تصلح جميع ملفات تشخيص الأخطاء الـ 5 في `exercises/ex-07-unsafe-ffi/drills/` وتشرح سبب كل خطأ (`unsafe_op_in_unsafe_fn`، `unsafe extern`/`#[unsafe(no_mangle)]`، `Pin`/`!Unpin`، التغاير في `PhantomData`، و `OpaqueHandle` المغلق `E0451`).
 - [ ] تبرّر كل كتلة `unsafe` بتعليق `// SAFETY:` يربط الشروط المسبقة بالثوابت المفروضة في النوع.
 - [ ] تمنع عبور أي `panic!` لحدود `extern "C"` وتفحص كل مؤشر وطول قادم من C قبل بناء أي شريحة.
 - [ ] تستخدم `&raw const`/`&raw mut` و `unsafe_op_in_unsafe_fn` وفق قواعد `Rust 2024`.

@@ -190,12 +190,33 @@ fn main() {
 - **تفكيك `PhantomData<(*mut u8, PhantomPinned)>` على `OpaqueCtx` غير العام مقابل `PhantomData<*mut T>` العام:** نوع بحجم `0` بايت لا يغيّر تخطيط الهيكل في الذاكرة، لكن يجب التمييز بدقة بين حالتين:
   - **على نوع غير عام مثل `OpaqueCtx` (إلغاء السمات التلقائية فقط — Auto-Trait Opt-Out):** لأن `OpaqueCtx` لا يحمل أي معامل نوع `T` أو مدة صلاحية `'a`، فلا معنى هنا للتغاير (`Variance`) أو `dropck`؛ كل ما يفعله **`*mut u8`** هو إزالة **`Send` و `Sync`** تلقائيًا (لمنع نقل أو مشاركة مقبض C مجهول التزامن بين الخيوط دون إثبات يدوي)، وكل ما يفعله **`PhantomPinned`** هو إزالة **`Unpin`** (لمنع تحريك بنية C ذاتية الإشارة في الذاكرة عبر `mem::swap` أو `Pin::get_mut`).
   - **على غلاف عام `Wrapper<T>` (التغاير `Variance` و `dropck`):** عندما يكون الهيكل عامًا على `T`، فإن إضافة **`PhantomData<*mut T>`** هي ما تفرض **عدم التغاير (`Invariant`)** على `T` (فتمنع تقليص/توسيع مدد صلاحية داخل مؤشر قابل للكتابة) **دون** ادّعاء ملكية لمدقق الإسقاط (`dropck`)؛ أما لإعلان الملكية الفعلية لـ `dropck` فنستخدم `PhantomData<T>` كما في الدرس [7.4](04-custom-allocators-and-miri.md).
-- **قاعدة الحقل الوحيد غير الصفري لـ `#[repr(transparent)]` و NPO في `CtxHandle`:**
+- **قاعدة الحقل الوحيد غير الصفري لـ `#[repr(transparent)]` و NPO و `ManuallyDrop` في `CtxHandle`:**
   - **ضمان ABI و NPO:** تضمن السمة تطابق التخطيط والـ ABI تمامًا مع الحقل الداخلي (فيُمرَّر `CtxHandle(NonNull<OpaqueCtx>)` إلى C كأنه `*mut OpaqueCtx` بصفر تكلفة، بينما يطابق `Option<CtxHandle>` حجم `*mut OpaqueCtx` بفضل NPO ويتكفّل `Drop` بالتحرير الحتمي RAII).
   - **الشرط الصارم وفخ قريب:** يجب أن يحوي الهيكل **حقلًا واحدًا فقط غير صفري الحجم** (مع إمكانية وجود أي عدد من الحقول صفرية الحجم بمحاذاة `1` مثل `PhantomData`)؛ إضافة حقل ثانٍ غير صفري مثل `struct Bad(NonNull<OpaqueCtx>, usize)` مع `#[repr(transparent)]` يرفضه المترجم فورًا بخطأ `E0690`.
+  - **نقل الملكية للخارج بـ `ManuallyDrop::new(self)` (`into_raw`):** عندما تحتاج إلى إرجاع المؤشّر الخام `*mut OpaqueCtx` إلى كود C دون تشغيل `Drop::drop` (لمنع التحرير المزدوج)، غلّف `self` داخل **`std::mem::ManuallyDrop::new(self)`** ثم استخرج `this.0.as_ptr()` فيتوقف الإسقاط التلقائي وتنتقل مسؤولية التحرير إلى المستدعي.
 - **فخ مدة الصلاحية غير المقيدة `'a` (Unbounded Lifetime) في `slice_from_c<'a>`:**
   - **سبب الخطر:** في التوقيع `unsafe fn slice_from_c<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str>` يظهر `'a` في **الإرجاع فقط** ولا يرتبط بأي مرجع مُدخل؛ لذا يسمح المترجم للمستدعي باختيار **أي** مدة صلاحية بما فيها **`'static`** حتى لو كان `ptr` يشير إلى مخزن محلي مؤقت سيتحرّر فورًا، مُنتجًا **Use-After-Free** صامتًا!
   - **القاعدة:** لا تُعرّض `'a` غير مقيدة إلا في `unsafe fn` مع عقد `# Safety` صريح يُلزم المستدعي بتقييد `'a` بعمر التخصيص الفعلي، أو غلّفها في دالة آمنة تربط `'a` بمرجع مالك مثل `fn as_bytes<'a>(&'a self) -> &'a [u8]`.
+
+### مخطط حدود Rust ↔ C FFI وجدار حماية `catch_unwind` و `OpaqueHandle`
+
+يوضّح المخطط التالي المسار الكامل لطلب يعبر `extern "C"`، وكيف تمنع طبقات التحقق تسرب `NULL` أو المميّزات غير الصالحة أو `panic!` عبر الـ ABI:
+
+```text
+C Caller ──(ptr, len, raw_status, out_ptr)──> #[unsafe(no_mangle)] extern "C"
+                                                       │
+  1) فحص الحدود أولًا: (NULL, 0) => &[] | out.is_null() => FFI_ERR_NULL (-1)
+  2) فك التعداد بـ TryFrom<c_int> (لا قبول مباشر لـ enum أو bool)
+  3) جدار catch_unwind(AssertUnwindSafe(|| ...)):
+        ├── Ok(val)  ──> out.write(val)  ──> return FFI_OK (0)
+        └── Err(_)   ──> لا كتابة في out ──> return FFI_ERR_PANIC (-2)
+  4) ملكية المقابض:
+        *mut OpaqueCtx ──from_raw──> Option<CtxHandle(NonNull)> [NPO = 8B]
+                                         ├── Drop::drop  ──> c_ctx_destroy(ptr)
+                                         └── into_raw()  ──> ManuallyDrop -> *mut
+```
+
+بهذا الفصل الطبقي يبقى كود C معزولًا عن تفاصيل Rust الداخلية ولا يعبر أي ذعر أو مؤشر غير مفحوص عبر الحدود الثنائية.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
