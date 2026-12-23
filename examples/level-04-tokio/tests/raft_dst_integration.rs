@@ -162,17 +162,17 @@ fn request_vote_rejects_candidate_with_stale_log() {
 
     let mut voter = RaftNode::new(1, 3, &clock, &mut rng);
     voter.current_term = 2;
-    voter.log.push(LogEntry::command(2, "committed-op"));
+    voter.log.push_back(LogEntry::command(2, "committed-op"));
 
     // مرشح بدورة أعلى (3) لكن سجله فارغ (أقدم من سجل المصوّت)
     voter.handle_rpc(
         0,
-        Rpc::RequestVote {
+        Rpc::RequestVote(RequestVote {
             term: 3,
             candidate_id: 0,
             last_log_index: 0,
             last_log_term: 0,
-        },
+        }),
         &clock,
         &mut rng,
         &mut net,
@@ -504,4 +504,72 @@ fn rng_gen_range_inclusive_handles_u64_max_bounds_and_matches_gen_range() {
 fn rng_gen_range_inclusive_panics_when_low_exceeds_high() {
     let mut rng = SimRng::new(1);
     let _ = rng.gen_range_inclusive(10, 9);
+}
+
+#[test]
+fn public_consensus_scalar_types_implement_copy() {
+    use level_04_tokio::bft_dst::{EquivocationEvidence, QuorumCertificate, SignerSet, Vote};
+
+    fn assert_copy<T: Copy>() {}
+
+    assert_copy::<PreVoteRequest>();
+    assert_copy::<RequestVote>();
+    assert_copy::<Vote>();
+    assert_copy::<SignerSet>();
+    assert_copy::<QuorumCertificate>();
+    assert_copy::<EquivocationEvidence>();
+}
+
+#[test]
+fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinism() {
+    let faults = FaultConfig {
+        drop_percent: 10,
+        min_delay: 1,
+        max_delay: 5,
+    };
+
+    let run_scenario = |seed: u64| {
+        let mut cluster = SimCluster::new(seed, 5, faults);
+        cluster.run_ticks(110);
+
+        let leader = cluster
+            .current_leader()
+            .expect("cluster should elect an initial leader");
+        let lagging = (0..5).find(|&id| id != leader).expect("lagging follower");
+        let majority: Vec<NodeId> = (0..5).filter(|&id| id != lagging).collect();
+
+        cluster.partition(&[lagging], &majority);
+        for i in 1..=5 {
+            let _ = cluster.submit_command(format!("seed-{seed}-op-{i}"));
+            cluster.run_ticks(20);
+        }
+
+        if let Some(active_leader) = cluster.current_leader() {
+            let compact_at = cluster.nodes()[&active_leader].last_applied;
+            if compact_at > cluster.nodes()[&active_leader].snapshot_index {
+                assert!(cluster.compact_node_log(active_leader, compact_at));
+            }
+            let _ = cluster.submit_command(format!("seed-{seed}-post-compact"));
+            cluster.run_ticks(25);
+        }
+
+        cluster.heal_partitions();
+        cluster.run_ticks(110);
+        cluster.verify_invariants();
+
+        (cluster.trace().to_vec(), cluster.network_stats())
+    };
+
+    for seed in 1..=15 {
+        let (trace_a, stats_a) = run_scenario(seed);
+        let (trace_b, stats_b) = run_scenario(seed);
+        assert_eq!(
+            trace_a, trace_b,
+            "seed {seed} compaction/snapshot trace must be bit-for-bit deterministic"
+        );
+        assert_eq!(
+            stats_a, stats_b,
+            "seed {seed} compaction/snapshot network stats must be bit-for-bit deterministic"
+        );
+    }
 }

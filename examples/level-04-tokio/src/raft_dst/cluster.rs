@@ -1,6 +1,7 @@
 //! منسّق العنقود المحاكى (`SimCluster`) وسجل الأحداث (`TraceEvent`) وفحص ثوابت الأمان.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::node::{LogEntry, RaftNode, Role};
 use super::sim_kernel::{Clock, FaultConfig, NetworkStats, NodeId, SimClock, SimNetwork, SimRng};
@@ -113,7 +114,7 @@ impl SimCluster {
             .map(|n| n.id)
     }
 
-    pub fn submit_command(&mut self, command: impl Into<String>) -> Option<(NodeId, usize)> {
+    pub fn submit_command(&mut self, command: impl Into<Arc<str>>) -> Option<(NodeId, usize)> {
         let leader_id = self.current_leader()?;
         let node = self.nodes.get_mut(&leader_id)?;
         let idx = node.append_client_command(command.into(), &self.clock, &mut self.network)?;
@@ -296,14 +297,15 @@ impl SimCluster {
             );
             assert_eq!(
                 &node.applied[..node.snapshot_index],
-                node.snapshot_data.as_slice(),
+                node.snapshot_data.as_ref(),
                 "snapshot_data diverged from applied prefix on node {}",
                 node.id
             );
             let uncompacted_applied = node.last_applied - node.snapshot_index;
-            assert_eq!(
-                &node.applied[node.snapshot_index..],
-                &node.log[..uncompacted_applied],
+            assert!(
+                node.applied[node.snapshot_index..]
+                    .iter()
+                    .eq(node.log.iter().take(uncompacted_applied)),
                 "applied entries diverged from uncompacted log suffix on node {}",
                 node.id
             );
@@ -431,7 +433,7 @@ mod tests {
         node.last_applied = 0;
         node.applied.clear();
         node.snapshot_index = 0;
-        node.snapshot_data.clear();
+        node.snapshot_data = Arc::from([]);
 
         cluster.verify_invariants();
     }

@@ -1,6 +1,7 @@
 //! آلة حالات عقدة Raft: التصويت المسبق، الانتخاب، نسخ السجل، ضغط السجل/اللقطات، وتسييج القراءة.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use super::cluster::TraceEvent;
 use super::sim_kernel::{Clock, Network, NodeId, Rng};
@@ -14,7 +15,7 @@ pub(super) const HEARTBEAT_INTERVAL: u64 = 4;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogPayload {
     NoOp,
-    Command(String),
+    Command(Arc<str>),
 }
 
 /// مدخل واحد في سجل Raft المنسوخ.
@@ -32,7 +33,7 @@ impl LogEntry {
         }
     }
 
-    pub fn command(term: u64, command: impl Into<String>) -> Self {
+    pub fn command(term: u64, command: impl Into<Arc<str>>) -> Self {
         Self {
             term,
             payload: LogPayload::Command(command.into()),
@@ -45,7 +46,7 @@ impl LogEntry {
 
     pub fn client_command(&self) -> Option<&str> {
         match &self.payload {
-            LogPayload::Command(cmd) => Some(cmd.as_str()),
+            LogPayload::Command(cmd) => Some(cmd.as_ref()),
             LogPayload::NoOp => None,
         }
     }
@@ -60,26 +61,34 @@ pub enum Role {
     Leader,
 }
 
+/// حمولة طلب التصويت المسبق (`Pre-Vote` — Raft §9.6) كقيمة `Copy` خفيفة بلا تخصيص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreVoteRequest {
+    pub next_term: u64,
+    pub candidate_id: NodeId,
+    pub last_log_index: usize,
+    pub last_log_term: u64,
+}
+
+/// حمولة طلب التصويت (`RequestVote`) كقيمة `Copy` خفيفة بلا تخصيص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestVote {
+    pub term: u64,
+    pub candidate_id: NodeId,
+    pub last_log_index: usize,
+    pub last_log_term: u64,
+}
+
 /// رسائل Raft RPC الأساسية (التصويت المسبق، الانتخاب، نسخ السجل، لقطة الحالة، وتسييج القراءة).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rpc {
-    PreVoteRequest {
-        next_term: u64,
-        candidate_id: NodeId,
-        last_log_index: usize,
-        last_log_term: u64,
-    },
+    PreVoteRequest(PreVoteRequest),
     PreVoteResponse {
         term: u64,
         next_term: u64,
         vote_granted: bool,
     },
-    RequestVote {
-        term: u64,
-        candidate_id: NodeId,
-        last_log_index: usize,
-        last_log_term: u64,
-    },
+    RequestVote(RequestVote),
     RequestVoteReply {
         term: u64,
         vote_granted: bool,
@@ -89,7 +98,7 @@ pub enum Rpc {
         leader_id: NodeId,
         prev_log_index: usize,
         prev_log_term: u64,
-        entries: Vec<LogEntry>,
+        entries: Arc<[LogEntry]>,
         leader_commit: usize,
         read_round: u64,
     },
@@ -104,7 +113,7 @@ pub enum Rpc {
         leader_id: NodeId,
         last_included_index: usize,
         last_included_term: u64,
-        snapshot_data: Vec<LogEntry>,
+        snapshot_data: Arc<[LogEntry]>,
     },
     InstallSnapshotReply {
         term: u64,
@@ -123,8 +132,8 @@ pub struct RaftNode {
     pub role: Role,
     pub snapshot_index: usize,
     pub snapshot_term: u64,
-    pub snapshot_data: Vec<LogEntry>,
-    pub log: Vec<LogEntry>,
+    pub snapshot_data: Arc<[LogEntry]>,
+    pub log: VecDeque<LogEntry>,
     pub commit_index: usize,
     pub last_applied: usize,
     /// سجل تاريخي كامل للمداخل المطبَّقة يُحتفَظ به حصريًا كمرجع اختبار (Test Oracle)
@@ -159,8 +168,8 @@ impl RaftNode {
             role: Role::Follower,
             snapshot_index: 0,
             snapshot_term: 0,
-            snapshot_data: Vec::new(),
-            log: Vec::new(),
+            snapshot_data: Arc::from([]),
+            log: VecDeque::new(),
             commit_index: 0,
             last_applied: 0,
             applied: Vec::new(),
@@ -188,7 +197,7 @@ impl RaftNode {
     }
 
     pub fn last_log_term(&self) -> u64 {
-        self.log.last().map_or(self.snapshot_term, |e| e.term)
+        self.log.back().map_or(self.snapshot_term, |e| e.term)
     }
 
     fn log_offset(&self, index: usize) -> Option<usize> {
@@ -215,7 +224,7 @@ impl RaftNode {
         self.log.drain(..drain_count);
         self.snapshot_index = up_to_index;
         self.snapshot_term = new_snapshot_term;
-        self.snapshot_data = self.applied[..up_to_index].to_vec();
+        self.snapshot_data = Arc::from(&self.applied[..up_to_index]);
         true
     }
 
@@ -312,14 +321,14 @@ impl RaftNode {
             next_term,
         });
 
-        let rpc = Rpc::PreVoteRequest {
+        let req = PreVoteRequest {
             next_term,
             candidate_id: self.id,
             last_log_index: self.last_log_index(),
             last_log_term: self.last_log_term(),
         };
         for &peer in &self.peers {
-            net.send(self.id, peer, rpc.clone());
+            net.send(self.id, peer, Rpc::PreVoteRequest(req));
         }
     }
 
@@ -346,14 +355,14 @@ impl RaftNode {
             term: self.current_term,
         });
 
-        let rpc = Rpc::RequestVote {
+        let req = RequestVote {
             term: self.current_term,
             candidate_id: self.id,
             last_log_index: self.last_log_index(),
             last_log_term: self.last_log_term(),
         };
         for &peer in &self.peers {
-            net.send(self.id, peer, rpc.clone());
+            net.send(self.id, peer, Rpc::RequestVote(req));
         }
     }
 
@@ -373,7 +382,7 @@ impl RaftNode {
         }
         // قاعدة Raft §8: إلحاق مدخل No-Op داخلي بدورة القائد الحالية قبل بث AppendEntries
         // لتثبيت commit_index والمداخل السابقة دون انتظار كتابة عميل جديدة
-        self.log.push(LogEntry::noop(self.current_term));
+        self.log.push_back(LogEntry::noop(self.current_term));
         self.clear_read_state();
         self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
 
@@ -388,14 +397,15 @@ impl RaftNode {
 
     pub fn append_client_command(
         &mut self,
-        command: String,
+        command: impl Into<Arc<str>>,
         clock: &impl Clock,
         net: &mut impl Network,
     ) -> Option<usize> {
         if self.role != Role::Leader {
             return None;
         }
-        self.log.push(LogEntry::command(self.current_term, command));
+        self.log
+            .push_back(LogEntry::command(self.current_term, command));
         let idx = self.last_log_index();
         self.broadcast_append_entries(clock, net);
         Some(idx)
@@ -429,6 +439,8 @@ impl RaftNode {
             return;
         }
         self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
+        let empty_entries: Arc<[LogEntry]> = Arc::from([]);
+        let mut suffix_cache: BTreeMap<usize, Arc<[LogEntry]>> = BTreeMap::new();
         for &peer in &self.peers {
             let next_idx = *self.next_index.get(&peer).unwrap_or(&1);
             if next_idx <= self.snapshot_index {
@@ -440,7 +452,7 @@ impl RaftNode {
                         leader_id: self.id,
                         last_included_index: self.snapshot_index,
                         last_included_term: self.snapshot_term,
-                        snapshot_data: self.snapshot_data.clone(),
+                        snapshot_data: Arc::clone(&self.snapshot_data),
                     },
                 );
                 continue;
@@ -448,10 +460,12 @@ impl RaftNode {
             let prev_log_index = next_idx.saturating_sub(1);
             let prev_log_term = self.term_at(prev_log_index).unwrap_or(0);
             let entries = if next_idx <= self.last_log_index() {
-                let start = next_idx - self.snapshot_index - 1;
-                self.log[start..].to_vec()
+                Arc::clone(suffix_cache.entry(next_idx).or_insert_with(|| {
+                    let start = next_idx - self.snapshot_index - 1;
+                    self.log.range(start..).cloned().collect()
+                }))
             } else {
-                Vec::new()
+                Arc::clone(&empty_entries)
             };
             net.send(
                 self.id,
@@ -543,12 +557,12 @@ impl RaftNode {
         trace: &mut Vec<TraceEvent>,
     ) {
         match rpc {
-            Rpc::PreVoteRequest {
+            Rpc::PreVoteRequest(PreVoteRequest {
                 next_term,
                 candidate_id: _,
                 last_log_index,
                 last_log_term,
-            } => {
+            }) => {
                 // قواعد Pre-Vote §9.6: لا يرفع المستقبِل دورته ولا يمس voted_for ولا يرفض قائدًا حيًا
                 let leader_active = self.role == Role::Leader
                     || self
@@ -587,12 +601,12 @@ impl RaftNode {
                     }
                 }
             }
-            Rpc::RequestVote {
+            Rpc::RequestVote(RequestVote {
                 term,
                 candidate_id,
                 last_log_index,
                 last_log_term,
-            } => {
+            }) => {
                 if term > self.current_term {
                     self.step_down(term, clock, rng, trace);
                 }
@@ -704,7 +718,7 @@ impl RaftNode {
                 }
 
                 // قواعد Raft Figure 2 (3-5): حذف التعارضات فقط مع مراعاة إزاحة snapshot_index
-                for (offset, entry) in entries.into_iter().enumerate() {
+                for (offset, entry) in entries.iter().enumerate() {
                     let idx = prev_log_index + 1 + offset;
                     if idx <= self.snapshot_index {
                         continue;
@@ -713,10 +727,10 @@ impl RaftNode {
                     if let Some(existing) = self.log.get(local_idx) {
                         if existing.term != entry.term {
                             self.log.truncate(local_idx);
-                            self.log.push(entry);
+                            self.log.push_back(entry.clone());
                         }
                     } else {
-                        self.log.push(entry);
+                        self.log.push_back(entry.clone());
                     }
                 }
 
@@ -832,10 +846,10 @@ impl RaftNode {
 
                 self.snapshot_index = last_included_index;
                 self.snapshot_term = last_included_term;
-                self.snapshot_data = snapshot_data.clone();
                 self.commit_index = self.commit_index.max(last_included_index);
                 self.last_applied = last_included_index;
-                self.applied = snapshot_data;
+                self.applied = snapshot_data.to_vec();
+                self.snapshot_data = snapshot_data;
 
                 trace.push(TraceEvent::SnapshotInstalled {
                     tick: clock.now(),
@@ -892,7 +906,7 @@ mod tests {
 
         let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
         follower.current_term = 1;
-        follower.log.push(LogEntry::command(1, "T1:STALE"));
+        follower.log.push_back(LogEntry::command(1, "T1:STALE"));
 
         // نبضة فارغة من قائد دورة أحدث مع leader_commit=1 يجب ألا تلتزم بلاحقة متقادمة غير مؤكَّدة
         follower.handle_rpc(
@@ -902,7 +916,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: Vec::new(),
+                entries: Arc::from([]),
                 leader_commit: 1,
                 read_round: 0,
             },
@@ -943,7 +957,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: vec![LogEntry::command(2, "T2:REAL")],
+                entries: Arc::from([LogEntry::command(2, "T2:REAL")]),
                 leader_commit: 1,
                 read_round: 0,
             },
@@ -998,7 +1012,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: vec![e1.clone(), e2.clone()],
+                entries: Arc::from([e1.clone(), e2.clone()]),
                 leader_commit: 2,
                 read_round: 0,
             },
@@ -1007,7 +1021,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(follower.log, vec![e1.clone(), e2.clone()]);
+        assert_eq!(follower.log, VecDeque::from([e1.clone(), e2.clone()]));
         assert_eq!(follower.commit_index, 2);
         assert_eq!(follower.applied.len(), 2);
 
@@ -1023,7 +1037,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: Vec::new(),
+                entries: Arc::from([]),
                 leader_commit: 3,
                 read_round: 0,
             },
@@ -1034,7 +1048,7 @@ mod tests {
         );
         assert_eq!(
             follower.log,
-            vec![e1.clone(), e2.clone()],
+            VecDeque::from([e1.clone(), e2.clone()]),
             "reordered empty heartbeat must not truncate replicated entries"
         );
         assert_eq!(
@@ -1065,7 +1079,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: vec![e1.clone()],
+                entries: Arc::from([e1.clone()]),
                 leader_commit: 1,
                 read_round: 0,
             },
@@ -1074,7 +1088,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(follower.log, vec![e1, e2]);
+        assert_eq!(follower.log, VecDeque::from([e1, e2]));
         assert_eq!(follower.commit_index, 2);
         clock.advance(1);
         net.set_now(clock.now());
@@ -1108,7 +1122,7 @@ mod tests {
         // قائد منتخب حديثًا في الدورة 2 يملك مدخلًا من الدورة 1 ("set x=1") غير ملتزَم محليًا بعد
         let mut leader = RaftNode::new(1, 3, &clock, &mut rng);
         leader.current_term = 2;
-        leader.log.push(LogEntry::command(1, "set x=1"));
+        leader.log.push_back(LogEntry::command(1, "set x=1"));
         leader.become_leader(&clock, &mut net, &mut trace);
 
         assert_eq!(leader.log.len(), 2);
@@ -1384,12 +1398,12 @@ mod tests {
         peer.current_term = 1;
         peer.handle_rpc(
             0,
-            Rpc::PreVoteRequest {
+            Rpc::PreVoteRequest(PreVoteRequest {
                 next_term: 2,
                 candidate_id: 0,
                 last_log_index: 0,
                 last_log_term: 0,
-            },
+            }),
             &clock,
             &mut rng,
             &mut net,
@@ -1457,5 +1471,87 @@ mod tests {
         );
         assert_eq!(node.role, Role::Candidate);
         assert_eq!(node.current_term, 3);
+    }
+
+    #[test]
+    fn vote_request_payloads_are_copy_and_raft_types_are_send_sync() {
+        fn assert_copy<T: Copy>() {}
+        fn assert_send_sync<T: Send + Sync>() {}
+
+        assert_copy::<PreVoteRequest>();
+        assert_copy::<RequestVote>();
+        assert_send_sync::<PreVoteRequest>();
+        assert_send_sync::<RequestVote>();
+        assert_send_sync::<LogEntry>();
+        assert_send_sync::<Rpc>();
+        assert_send_sync::<RaftNode>();
+    }
+
+    #[test]
+    fn broadcast_shares_arc_suffix_slices_and_snapshots_across_peers() {
+        let clock = SimClock::new();
+        let mut rng = SimRng::new(505);
+        let mut net = SimNetwork::new(
+            505,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        );
+        let mut trace = Vec::new();
+
+        let mut leader = RaftNode::new(0, 4, &clock, &mut rng);
+        leader.current_term = 1;
+        leader.become_leader(&clock, &mut net, &mut trace);
+        let _ = net.pop_ready(1);
+
+        // أضف أمرًا وتحقّق أن جميع الأقران عند نفس next_index يشاركون شريحة Arc<[LogEntry]> نفسها
+        assert_eq!(
+            leader.append_client_command("shared-cmd", &clock, &mut net),
+            Some(2)
+        );
+        let sent = net.pop_ready(1);
+        assert_eq!(sent.len(), 3);
+
+        let mut slices = Vec::new();
+        for ev in &sent {
+            if let Rpc::AppendEntries { entries, .. } = &ev.rpc {
+                slices.push(Arc::clone(entries));
+            } else {
+                panic!("expected AppendEntries RPC");
+            }
+        }
+        assert!(Arc::ptr_eq(&slices[0], &slices[1]));
+        assert!(Arc::ptr_eq(&slices[0], &slices[2]));
+
+        // استنساخ LogEntry يشارك Arc<str> نفسه دون نسخ بايتات السلسلة
+        let entry_a = LogEntry::command(1, "zero-copy-cmd");
+        let entry_b = entry_a.clone();
+        match (&entry_a.payload, &entry_b.payload) {
+            (LogPayload::Command(a), LogPayload::Command(b)) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("expected Command payload"),
+        }
+
+        // عند ضغط السجل وبث InstallSnapshot، يشارك الأقران المتأخرون لقطة Arc<[LogEntry]> نفسها
+        leader.commit_index = 2;
+        leader.apply_committed(&clock, &mut trace);
+        assert!(leader.compact_log(2));
+        leader.next_index.insert(1, 1);
+        leader.next_index.insert(2, 1);
+        leader.next_index.insert(3, 3);
+        leader.broadcast_append_entries(&clock, &mut net);
+
+        let snap_msgs = net.pop_ready(1);
+        assert_eq!(snap_msgs.len(), 3);
+        let mut snapshots = Vec::new();
+        for ev in &snap_msgs {
+            if let Rpc::InstallSnapshot { snapshot_data, .. } = &ev.rpc {
+                snapshots.push(Arc::clone(snapshot_data));
+            }
+        }
+        assert_eq!(snapshots.len(), 2);
+        assert!(Arc::ptr_eq(&snapshots[0], &leader.snapshot_data));
+        assert!(Arc::ptr_eq(&snapshots[1], &leader.snapshot_data));
     }
 }
