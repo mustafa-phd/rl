@@ -122,7 +122,7 @@ fn main() {
 
 - **جداول البحث (`AES T-Tables / S-Box`):** تنفيذ AES البرمجي القديم يفهرس مصفوفة بحث `SBOX[secret_byte]` تمتد عبر عدة أسطر مخبّأة (`64-byte Cache Lines`). عبر هجمات مثل **Flush+Reload** أو **Prime+Probe** على نفس النواة أو ذاكرة L3 المشتركة، يراقب المهاجم أي سطر مخبّأ تم جلبه ويستخرج مفتاح AES الكامل!
 - **الحل الهندسي:** استخدام تعليمات العتاد المخصّصة (**AES-NI** على x86 / **ARMv8 Crypto Extensions**) التي تنفّذ جولات AES بزمن ثابت داخل المعالج بلا وصول للذاكرة، أو تنفيذات **Bitsliced** (عمليات بتّات متوازية بلا جداول بحث) أو خوارزمية **ChaCha20** المصمّمة أصلًا من عمليات جمع/تدوير/XOR فقط (`ARX` — بلا جداول بحث تمامًا).
-- **قاعدة الفهرسة العامة:** لا تفهرس مصفوفة أبدًا بمؤشّر مشتق من سر (`table[secret_idx]`)؛ بدلًا من ذلك امسح المصفوفة كاملةً واستخدم `ct_select` لاختيار العنصر المطابق في كل دورة.
+- **قاعدة الفهرسة العامة:** لا تفهرس مصفوفة أبدًا بمؤشّر مشتق من سر (`table[secret_idx]`)؛ بدلًا من ذلك امسح المصفوفة كاملةً واستخدم `subtle::ConditionallySelectable::conditional_select` (على المبدأ نفسه بدون تفرّع كما في الدالة التعليمية `ct_cswap_u32` أعلاه) لاختيار العنصر المطابق في كل دورة.
 
 ### 3. لماذا يُفسد محسّن LLVM الكود "ثابت الزمن" والتصفير الساذج؟
 
@@ -168,9 +168,10 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 الـ `AAD` بيانات **تُرسَل واضحة (غير مشفّرة) لكنها داخلة في حساب وسم المصادقة (`Auth Tag`)**. يجب أن يربط الـ `AAD` كل سياق البروتوكول الذي يمنع إعادة التوجيه أو التبديل:
 
 ```text
-  static_iv (12B) XOR [0,0,0,0 || seq_u64 BE]  ==>  Nonce (96-bit, UNIQUE!)
+  static_iv (12B) XOR [0,0,0,0 || seq_u64 BE]  ==>  AesGcmNonce (96-bit, move-only!)
                                                          |
-  SecretKey (256-bit) --------+                          |
+  SecretKey (256-bit, ZeroizeOnDrop + [REDACTED])        |
+                              |                          |
                               v                          v
   AAD (version|flags|seq) --> +------- AES-256-GCM ------+
   Plaintext ----------------> |   Encrypt + GHASH Tag    |
@@ -223,73 +224,85 @@ fn main() {
 
 **لماذا يفشل؟** لأن خوارزميات التدفّق والعدادات (`AES-GCM` و`ChaCha20`) تشفّر عبر $C = P \oplus \text{Keystream}(K, N)$ . عند تكرار $(K, N)$ يكون $C_1 \oplus C_2 = P_1 \oplus P_2$ ، ومع معرفة جزء من $P_1$ (مثل ترويسة JSON/HTTP) يُكشف $P_2$ فورًا — وفوق ذلك في AES-GCM ينهار نظام المصادقة بالكامل باستخراج مفتاح GHASH!
 
-```rust
-// [خارجي: يتطلب حزمتي aes-gcm و zeroize]
-use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
-use zeroize::Zeroizing;
+لمنع تكرار الـ `Nonce` وتسريب المفتاح على مستوى نظام الأنواع، نجمع ثلاثة ضوابط متكاملة مطابقة لـ [`aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs):
+- تغليف المفتاح في `SecretKey` (`ZeroizeOnDrop` مع حجب `Debug` وبلا `Copy`/`Clone`/`PartialEq`) حتى يُصفَّر تلقائيًا ولا يتسرّب في السجلات.
+- تغليف الـ `Nonce` في نوع أحادي الاستخدام `AesGcmNonce` (بلا `Copy`/`Clone`) يُنتجه `NonceSequence::next_nonce` ويُستهلك بالنقل (`move`) داخل `encrypt_record` مع فرض سقف `1 << 23` رسالة.
+- فرض سقف `max_plaintext` قبل فك التشفير في `open_bounded_plaintext` وتغليف النص المفكوك داخل `Zeroizing<Vec<u8>>`:
 
-/// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يفرض سقف تدوير مفاتيح صريح (`max_messages`)
-/// بدل الاكتفاء بالتوقف عند `u64::MAX` الذي يتجاوز حدود أمان `AES-256-GCM` المعيارية بكثير.
-struct NonceSequence {
-    static_iv: [u8; 12],
-    next_seq: u64,
-    max_messages: u64, // الافتراضي `1 << 23` حزمة وفق RFC 9001 §6.6 لسرية AES-GCM
+```rust
+// [خارجي: يتطلب حزمتي aes-gcm و zeroize (مع ميزة derive)]
+use std::fmt;
+use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct SecretKey { bytes: [u8; 32] } // بلا Clone/Copy/PartialEq لمنع النسخ والمقارنة قصيرة الدائرة
+impl SecretKey {
+    const fn new(bytes: [u8; 32]) -> Self { Self { bytes } }
+    fn as_bytes(&self) -> &[u8; 32] { &self.bytes }
+}
+impl fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("SecretKey([REDACTED])") }
 }
 
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct AesGcmNonce { bytes: [u8; 12] } // move-only: بلا Copy/Clone لمنع إعادة استخدام الـ Nonce
+impl AesGcmNonce {
+    const fn from_bytes(bytes: [u8; 12]) -> Self { Self { bytes } }
+    fn as_bytes(&self) -> &[u8; 12] { &self.bytes }
+}
+impl fmt::Debug for AesGcmNonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("AesGcmNonce([REDACTED])") }
+}
+
+/// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يفرض سقف تدوير مفاتيح (`max_messages`) ويصفّر `static_iv` عند `Drop`.
+#[derive(ZeroizeOnDrop)]
+struct NonceSequence {
+    static_iv: [u8; 12],
+    #[zeroize(skip)] next_seq: Option<u64>,
+    #[zeroize(skip)] emitted: u64,
+    #[zeroize(skip)] max_messages: u64, // الافتراضي `1 << 23` حزمة وفق RFC 9001 §6.6
+}
 impl NonceSequence {
     const DEFAULT_REKEY_LIMIT: u64 = 1 << 23;
-
-    fn new(static_iv: [u8; 12]) -> Self {
-        Self::with_limit(static_iv, Self::DEFAULT_REKEY_LIMIT)
-    }
-
+    fn new(static_iv: [u8; 12]) -> Self { Self::with_limit(static_iv, Self::DEFAULT_REKEY_LIMIT) }
     fn with_limit(static_iv: [u8; 12], max_messages: u64) -> Self {
-        Self { static_iv, next_seq: 0, max_messages }
+        Self { static_iv, next_seq: Some(0), emitted: 0, max_messages }
     }
-
-    fn next_nonce(&mut self) -> Result<([u8; 12], u64), &'static str> {
-        if self.next_seq >= self.max_messages {
-            return Err("rekey limit reached: rotate AEAD key before encrypting further messages");
-        }
-        let seq = self.next_seq;
-        self.next_seq = seq.checked_add(1).ok_or("nonce sequence overflow")?;
+    fn next_nonce(&mut self) -> Result<(AesGcmNonce, u64), &'static str> {
+        if self.emitted >= self.max_messages { return Err("rekey limit reached: rotate AEAD key"); }
+        let seq = self.next_seq.ok_or("nonce sequence overflow")?;
+        self.next_seq = seq.checked_add(1);
+        self.emitted += 1;
         let mut nonce = self.static_iv;
-        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
-            *dst ^= src;
-        }
-        Ok((nonce, seq))
+        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
+        Ok((AesGcmNonce::from_bytes(nonce), seq))
     }
+}
+
+fn seal_with_nonce(
+    key: &SecretKey, nonce: AesGcmNonce, aad: &[u8], pt: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    let cipher = Aes256Gcm::new(key.as_bytes().into());
+    cipher.encrypt(&Nonce::from(*nonce.as_bytes()), Payload { msg: pt, aad }).map_err(|_| "encryption failed")
 }
 
 fn encrypt_record(
-    key: &[u8; 32],
-    nonces: &mut NonceSequence,
-    aad: &[u8],
-    pt: &[u8],
+    key: &SecretKey, nonces: &mut NonceSequence, aad: &[u8], pt: &[u8],
 ) -> Result<(u64, Vec<u8>), &'static str> {
-    let (nonce_bytes, seq) = nonces.next_nonce()?;
-    let cipher = Aes256Gcm::new(key.into());
-    let ct = cipher
-        .encrypt(&Nonce::from(nonce_bytes), Payload { msg: pt, aad })
-        .map_err(|_| "encryption failed")?;
-    Ok((seq, ct))
+    let (nonce, seq) = nonces.next_nonce()?; // يُستهلك AesGcmNonce بالنقل داخل seal_with_nonce
+    Ok((seq, seal_with_nonce(key, nonce, aad, pt)?))
 }
 
 /// فك تشفير محصّن لمدخلات غير موثوقة: يفرض سقف `MAX_PLAINTEXT` قبل التخصيص ويغلّف الناتج بـ `Zeroizing`.
 fn open_bounded_plaintext(
-    key: &[u8; 32],
-    nonce: &[u8; 12],
-    aad: &[u8],
-    ct: &[u8],
-    max_plaintext: usize,
+    key: &SecretKey, nonce: &[u8; 12], aad: &[u8], ct: &[u8], max_plaintext: usize,
 ) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     if ct.len() > max_plaintext.saturating_add(16) {
         return Err("ciphertext exceeds MAX_PLAINTEXT + 16-byte GCM tag");
     }
-    let cipher = Aes256Gcm::new(key.into());
-    let pt = cipher
-        .decrypt(&Nonce::from(*nonce), Payload { msg: ct, aad })
-        .map_err(|_| "authentication failed")?;
+    let cipher = Aes256Gcm::new(key.as_bytes().into());
+    let pt = cipher.decrypt(&Nonce::from(*nonce), Payload { msg: ct, aad }).map_err(|_| "authentication failed")?;
     Ok(Zeroizing::new(pt))
 }
 ```
@@ -470,7 +483,7 @@ fn open_record(
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `self.0.fill(0)` العادية داخل `Drop` غير كافية؟** محسّن LLVM يرى أن الذاكرة ستُحرّر فورًا بعد `Drop` ولا أحد سيقرؤها، فيحذف التصفير بالكامل (**Dead Store Elimination — DSE**).
-- **متى لا تكفي `ct_eq` البسيطة؟** `std::hint::black_box` ليست ضمانًا تشفيريًا رسميًا؛ في الإنتاج اعتمد **`subtle::ConstantTimeEq`** و **`subtle::ConditionallySelectable`**.
+- **متى لا تكفي `ct_tag_match_mask` البسيطة؟** `std::hint::black_box` ليست ضمانًا تشفيريًا رسميًا؛ في الإنتاج اعتمد **`subtle::ConstantTimeEq`** و **`subtle::ConditionallySelectable`**.
 - **حدود التصفير عبر `Drop`:** نقل المفتاح بالقيمة (`Move` على الـ Stack) قد يترك نسخًا قديمة على الـ Stack أو في سجلات المعالج لا يصلها `Drop`، كما أن `Drop` لا يُنفَّذ عند `mem::forget` أو `panic = "abort"`، ولا يحمي من تسريب الذاكرة إلى ملف التبديل (`Swap`) أو `core dumps` (استخدم `Box<Zeroizing<[u8; 32]>>` لتقليل النسخ على الـ Stack و`mlock`/تعطيل `core dumps` للأسرار الحرجة).
 
 ## خطأ شائع
