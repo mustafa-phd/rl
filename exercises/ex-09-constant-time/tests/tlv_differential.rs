@@ -6,7 +6,7 @@
 //!    - منع التفرّع الشرطي (`if` / `match`) داخل `ct_select`.
 //!    - منع التصفير غير المتطاير (`buf.fill(0)`) وإلزام `write_volatile` و `compiler_fence` في `zeroize_bytes`.
 //!    - منع `.fill(` و `panicking()` وإلزام استدعاء `zeroize_bytes(` داخل `SecretBuf::drop`.
-//!    - منع المقارنات قصيرة الدائرة على وسم `MAC` وبصمة `PKCE` داخل `verify_gateway_packet` وإلزام `ct_eq` و `ct_verify_pkce_s256_digest`.
+//!    - منع المقارنات قصيرة الدائرة على وسم `MAC` وبصمة `PKCE` داخل `verify_gateway_packet` وإلزام `ct_eq` أو `SecretBuf::constant_time_eq` و `ct_verify_pkce_s256_digest`.
 
 #![forbid(unsafe_code)]
 
@@ -252,8 +252,8 @@ fn strip_comments_and_literals(src: &str) -> String {
             None
         };
         if let Some(q) = char_quote {
-            if q + 1 < len && bytes[q + 1] == b'\\' {
-                let mut j = q + 2;
+            if q + 2 < len && bytes[q + 1] == b'\\' && bytes[q + 2] != b'\n' {
+                let mut j = q + 3;
                 while j < len && bytes[j] != b'\'' && bytes[j] != b'\n' {
                     j += 1;
                 }
@@ -446,7 +446,24 @@ fn contains_keyword_token(body: &str, keyword: &str) -> bool {
 }
 
 fn compact_ws(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
+    let mut out = String::with_capacity(s.len());
+    let mut pending_ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            pending_ws = true;
+            continue;
+        }
+        if pending_ws
+            && out.as_bytes().last().is_some_and(|&b| is_ident_byte(b))
+            && ch.is_ascii()
+            && is_ident_byte(ch as u8)
+        {
+            out.push(' ');
+        }
+        pending_ws = false;
+        out.push(ch);
+    }
+    out
 }
 
 /// يحسب عدد استدعاءات دالة مسمّاة `fn_name(` مع احترام حدود المعرّف قبل الاسم.
@@ -474,12 +491,149 @@ fn strip_slice_suffixes(mut tail: &str) -> &str {
             tail = rest;
         } else if let Some(rest) = tail.strip_prefix(".as_ref()") {
             tail = rest;
+        } else if let Some(rest) = tail.strip_prefix(".as_bytes()") {
+            tail = rest;
         } else if let Some(rest) = tail.strip_prefix("[..]") {
             tail = rest;
         } else {
             return tail;
         }
     }
+}
+
+fn contains_ident_token(compact: &str, ident: &str) -> bool {
+    let bytes = compact.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = compact[from..].find(ident) {
+        let pos = from + rel;
+        let after = pos + ident.len();
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        from = after;
+    }
+    false
+}
+
+fn references_secret_target(slice: &str, secret_bindings: &[String]) -> bool {
+    contains_ident_token(slice, "expected_pkce_digest")
+        || count_call_occurrences(slice, "compute_educational_gateway_tag") > 0
+        || secret_bindings
+            .iter()
+            .any(|ident| contains_ident_token(slice, ident))
+}
+
+fn extract_balanced_parens(compact: &str, open_paren: usize) -> Option<&str> {
+    let mut depth = 0usize;
+    for (rel_i, ch) in compact[open_paren..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&compact[open_paren..=open_paren + rel_i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_receiver_before(compact: &str, dot_pos: usize) -> &str {
+    let bytes = compact.as_bytes();
+    let mut i = dot_pos;
+    while i > 0 {
+        let b = bytes[i - 1];
+        if matches!(b, b')' | b']') || (b == b'}' && i == dot_pos) {
+            let (close, open) = match b {
+                b')' => (b')', b'('),
+                b']' => (b']', b'['),
+                _ => (b'}', b'{'),
+            };
+            let mut depth = 0usize;
+            let mut j = i;
+            while j > 0 {
+                j -= 1;
+                if bytes[j] == close {
+                    depth += 1;
+                } else if bytes[j] == open {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            if depth != 0 {
+                break;
+            }
+            i = j;
+            if close == b'}' {
+                break;
+            }
+        } else if is_ident_byte(b) || matches!(b, b'.' | b':' | b'?') {
+            i -= 1;
+        } else {
+            break;
+        }
+    }
+    &compact[i..dot_pos]
+}
+
+/// يكشف استدعاءات `.eq(` أو `.all(` أو `.any(` أو `PartialEq::eq` التي تمسّ وسم MAC أو بصمة PKCE.
+fn has_short_circuit_method_on_secrets(compact: &str, secret_bindings: &[String]) -> bool {
+    for needle in [".eq(", ".all(", ".any("] {
+        let mut from = 0usize;
+        while let Some(rel) = compact[from..].find(needle) {
+            let dot_pos = from + rel;
+            let receiver = extract_receiver_before(compact, dot_pos);
+            if references_secret_target(receiver, secret_bindings) {
+                return true;
+            }
+            let open_paren = dot_pos + needle.len() - 1;
+            if let Some(args) = extract_balanced_parens(compact, open_paren)
+                && references_secret_target(args, secret_bindings)
+            {
+                return true;
+            }
+            from = dot_pos + needle.len();
+        }
+    }
+
+    for needle in ["PartialEq::eq", "PartialEq>::eq"] {
+        let mut from = 0usize;
+        while let Some(rel) = compact[from..].find(needle) {
+            let pos = from + rel;
+            let mut after = pos + needle.len();
+            if compact[after..].starts_with("::<") {
+                let mut angle_depth = 0usize;
+                for (rel_i, ch) in compact[after + 2..].char_indices() {
+                    match ch {
+                        '<' => angle_depth += 1,
+                        '>' => {
+                            angle_depth -= 1;
+                            if angle_depth == 0 {
+                                after = after + 2 + rel_i + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if compact[after..].starts_with('(')
+                && let Some(args) = extract_balanced_parens(compact, after)
+                && references_secret_target(args, secret_bindings)
+            {
+                return true;
+            }
+            from = pos + needle.len();
+        }
+    }
+
+    false
 }
 
 fn preceded_by_eq_op(compact: &str, mut pos: usize, allow_dot: bool) -> bool {
@@ -569,7 +723,7 @@ fn has_equality_op_on_call(compact: &str, fn_name: &str) -> bool {
 fn extract_secret_bindings(body: &str) -> Vec<String> {
     let bytes = body.as_bytes();
     let len = bytes.len();
-    let mut bindings = Vec::new();
+    let mut bindings: Vec<String> = Vec::new();
     let mut from = 0usize;
 
     while let Some(rel) = body[from..].find("let") {
@@ -641,8 +795,12 @@ fn extract_secret_bindings(body: &str) -> Vec<String> {
 
         let rhs_compact = compact_ws(&body[rhs_start..j]);
         let binds_secret = rhs_compact.contains("compute_educational_gateway_tag(")
-            || rhs_compact.contains("expected_pkce_digest");
+            || rhs_compact.contains("expected_pkce_digest")
+            || bindings
+                .iter()
+                .any(|existing| contains_ident_token(&rhs_compact, existing));
         let is_ct_result_or_len = rhs_compact.contains("ct_eq(")
+            || rhs_compact.contains("constant_time_eq(")
             || rhs_compact.contains("ct_verify_pkce_s256_digest(")
             || rhs_compact.contains(".len(");
         if binds_secret && !is_ct_result_or_len && !bindings.iter().any(|b| b == name) {
@@ -756,25 +914,24 @@ fn assert_anti_shortcut_invariants() {
         .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
     let gateway_compact = compact_ws(&gateway_body);
     let secret_bindings = extract_secret_bindings(&gateway_body);
-    let uses_short_circuit_eq = gateway_compact.contains(".eq(")
-        || gateway_compact.contains("PartialEq::eq")
-        || gateway_compact.contains(".all(")
-        || gateway_compact.contains(".any(")
-        || has_equality_op_on_ident(&gateway_compact, "expected_pkce_digest")
-        || has_equality_op_on_call(&gateway_compact, "compute_educational_gateway_tag")
-        || secret_bindings
-            .iter()
-            .any(|ident| has_equality_op_on_ident(&gateway_compact, ident));
+    let uses_short_circuit_eq =
+        has_short_circuit_method_on_secrets(&gateway_compact, &secret_bindings)
+            || has_equality_op_on_ident(&gateway_compact, "expected_pkce_digest")
+            || has_equality_op_on_call(&gateway_compact, "compute_educational_gateway_tag")
+            || secret_bindings
+                .iter()
+                .any(|ident| has_equality_op_on_ident(&gateway_compact, ident));
     assert!(
         !uses_short_circuit_eq,
-        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `.all()` أو `.any()`) على وسم MAC أو بصمة PKCE"
+        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()`) على وسم MAC أو بصمة PKCE"
     );
 
-    let ct_eq_calls = count_call_occurrences(&gateway_compact, "ct_eq");
+    let ct_eq_calls = count_call_occurrences(&gateway_compact, "ct_eq")
+        + count_call_occurrences(&gateway_compact, "constant_time_eq");
     let pkce_ct_calls = count_call_occurrences(&gateway_compact, "ct_verify_pkce_s256_digest");
     assert!(
         ct_eq_calls >= 1 && (ct_eq_calls >= 2 || pkce_ct_calls >= 1),
-        "verify_gateway_packet يجب أن تتحقّق من وسم MAC عبر `ct_eq` ومن بصمة PKCE عبر `ct_eq` أو `ct_verify_pkce_s256_digest`"
+        "verify_gateway_packet يجب أن تتحقّق من وسم MAC عبر `ct_eq` أو `SecretBuf::constant_time_eq` ومن بصمة PKCE عبر `ct_eq` أو `SecretBuf::constant_time_eq` أو `ct_verify_pkce_s256_digest`"
     );
 }
 
