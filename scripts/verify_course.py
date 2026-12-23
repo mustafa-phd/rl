@@ -197,6 +197,7 @@ PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
 SERDE_DERIVE_RE = re.compile(r"#\[\s*derive\s*\([^)]*\b(?:serde::)?(?:De)?[Ss]erialize\b")
 EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
 CT_EQ_HELPER_NAME_RE = re.compile(r"^(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq)$")
+CT_SELECT_SWAP_HELPER_NAME_RE = re.compile(r"^(?:ct_select|ct_swap)(?:_[A-Za-z0-9_]+)?$")
 STD_HINT_BLACK_BOX_CALL_RE = re.compile(r"\b(?:std|core)::hint::black_box\s*\(")
 IMPORTED_HINT_MOD_RE = re.compile(
     r"\buse\s+(?:std|core)::(?:"
@@ -215,6 +216,13 @@ IMPORTED_SUBTLE_CT_EQ_RE = re.compile(
     r"\buse\s+subtle::(?:\{[^}]*(?:\bConstantTimeEq\b|\*)[^}]*\}|ConstantTimeEq\b|\*)"
 )
 METHOD_CT_EQ_CALL_RE = re.compile(r"\.\s*ct_eq\s*\(")
+SUBTLE_CONDITIONAL_SELECT_RE = re.compile(
+    r"\bsubtle::(?:ConditionallySelectable|\w+::conditional_(?:select|swap))\b"
+)
+IMPORTED_SUBTLE_SELECT_RE = re.compile(
+    r"\buse\s+subtle::(?:\{[^}]*(?:\bConditionallySelectable\b|\*)[^}]*\}|ConditionallySelectable\b|\*)"
+)
+CONDITIONAL_SELECT_CALL_RE = re.compile(r"(?:\.|::)\s*conditional_(?:select|swap)\s*\(")
 UNIMPLEMENTED_STUB_RE = re.compile(r"\b(?:todo|unimplemented)\s*!\s*[\(\[\{]")
 IN_FILE_CT_DELEGATION_RE = re.compile(r"\b(?:self::)?(ct_eq|constant_time_eq)\s*\(")
 TEST_ATTR_NAME_RE = re.compile(r"^\s*(?:[A-Za-z_]\w*::)*test\b")
@@ -1423,12 +1431,13 @@ def verify_constant_time_helper_guardrails(
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` without `black_box` or `subtle::ConstantTimeEq`."""
+    """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` or `ct_select*`/`ct_swap*` without `black_box` or `subtle`."""
     literal_ranges = _collect_rust_literal_ranges(code)
     code_no_literals = _mask_spans(code, literal_ranges)
     has_imported_hint_mod = bool(IMPORTED_HINT_MOD_RE.search(code_no_literals))
     has_imported_black_box = bool(IMPORTED_BLACK_BOX_RE.search(code_no_literals))
     has_imported_subtle = bool(IMPORTED_SUBTLE_CT_EQ_RE.search(code_no_literals))
+    has_imported_subtle_select = bool(IMPORTED_SUBTLE_SELECT_RE.search(code_no_literals))
 
     fn_spans = _extract_fn_decl_and_body_spans(code)
     in_file_helper_counts: Dict[str, int] = {}
@@ -1440,7 +1449,9 @@ def verify_constant_time_helper_guardrails(
             in_file_helper_counts[fn_name] = in_file_helper_counts.get(fn_name, 0) + 1
 
     for (fn_name, _decl_start, start, end), test_flag in zip(fn_spans, is_test_fn):
-        if test_flag or not CT_EQ_HELPER_NAME_RE.match(fn_name):
+        is_ct_eq = bool(CT_EQ_HELPER_NAME_RE.match(fn_name))
+        is_ct_select_swap = bool(CT_SELECT_SWAP_HELPER_NAME_RE.match(fn_name))
+        if test_flag or not (is_ct_eq or is_ct_select_swap):
             continue
         child_spans = [
             (c_start - start, c_end - start)
@@ -1457,26 +1468,65 @@ def verify_constant_time_helper_guardrails(
             or (has_imported_hint_mod and bool(HINT_BLACK_BOX_CALL_RE.search(body_no_literals)))
             or (has_imported_black_box and bool(BARE_BLACK_BOX_CALL_RE.search(body_no_literals)))
         )
-        uses_subtle = bool(SUBTLE_CT_EQ_RE.search(body_no_literals)) or (
-            has_imported_subtle and bool(METHOD_CT_EQ_CALL_RE.search(body_no_literals))
-        )
-        delegates_to_in_file_helper = False
-        if "^" not in body_no_literals:
-            for dm in IN_FILE_CT_DELEGATION_RE.finditer(body_no_literals):
-                if body_no_literals[: dm.start()].rstrip().endswith("."):
-                    continue
-                target = dm.group(1)
-                target_count = in_file_helper_counts.get(target, 0)
-                if (target != fn_name and target_count >= 1) or (
-                    target == fn_name and target_count >= 2
-                ):
-                    delegates_to_in_file_helper = True
-                    break
-        if not (uses_black_box or uses_subtle or delegates_to_in_file_helper):
-            errors.append(
-                f"{loc}: security-drift lint: constant-time helper `fn {fn_name}` must use "
-                "`std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`"
+        if is_ct_eq:
+            uses_subtle = bool(SUBTLE_CT_EQ_RE.search(body_no_literals)) or (
+                has_imported_subtle and bool(METHOD_CT_EQ_CALL_RE.search(body_no_literals))
             )
+            delegates_to_in_file_helper = False
+            if "^" not in body_no_literals:
+                for dm in IN_FILE_CT_DELEGATION_RE.finditer(body_no_literals):
+                    if body_no_literals[: dm.start()].rstrip().endswith("."):
+                        continue
+                    target = dm.group(1)
+                    target_count = in_file_helper_counts.get(target, 0)
+                    if (target != fn_name and target_count >= 1) or (
+                        target == fn_name and target_count >= 2
+                    ):
+                        delegates_to_in_file_helper = True
+                        break
+            if not (uses_black_box or uses_subtle or delegates_to_in_file_helper):
+                errors.append(
+                    f"{loc}: security-drift lint: constant-time helper `fn {fn_name}` must use "
+                    "`std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`"
+                )
+        else:
+            uses_subtle_select = bool(SUBTLE_CONDITIONAL_SELECT_RE.search(body_no_literals)) or (
+                has_imported_subtle_select
+                and bool(CONDITIONAL_SELECT_CALL_RE.search(body_no_literals))
+            )
+            if not (uses_black_box or uses_subtle_select):
+                errors.append(
+                    f"{loc}: security-drift lint: constant-time helper `fn {fn_name}` must use "
+                    "`std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConditionallySelectable`"
+                )
+
+
+def verify_duplicate_ct_eq_definitions(
+    file_path: pathlib.Path,
+    rust_blocks: List[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject Markdown lessons defining `ct_eq*`/`constant_time_eq` more than once across positive Rust blocks."""
+    definitions: List[Tuple[str, int]] = []
+    for block in rust_blocks:
+        if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
+            continue
+        code = strip_line_comments(block.body)
+        literal_ranges = _collect_rust_literal_ranges(code)
+        for fn_name, decl_start, _start, _end in _extract_fn_decl_and_body_spans(code):
+            if _has_test_attribute(code, decl_start, literal_ranges):
+                continue
+            if CT_EQ_HELPER_NAME_RE.match(fn_name):
+                definitions.append((fn_name, block.line_no))
+    if len(definitions) > 1:
+        rel = file_path.relative_to(repo_root)
+        locs = ", ".join(f"`fn {name}` (line {line_no})" for name, line_no in definitions)
+        errors.append(
+            f"{rel}: security-drift lint: Markdown lesson defines constant-time equality helper "
+            f"{len(definitions)} times across positive Rust blocks ({locs}); keep at most one "
+            "definition per lesson and cross-reference Lesson 9.2"
+        )
 
 
 def verify_security_drift_guardrails(
@@ -3501,6 +3551,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 
             if run_standard and is_lesson:
+                verify_duplicate_ct_eq_definitions(
+                    md_file,
+                    rust_blocks,
+                    repo_root,
+                    errors,
+                )
                 verify_adjacent_fenced_blocks(
                     md_file,
                     text,

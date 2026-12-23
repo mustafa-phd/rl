@@ -2505,6 +2505,190 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
             self.assertEqual(len(self_rec_errors), 1)
             self.assertIn("fn constant_time_eq", self_rec_errors[0])
 
+    def test_ct_select_and_ct_swap_with_black_box_or_subtle_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            canonical_select = self._make_block(
+                root,
+                """
+fn ct_select(cond: bool, a: u32, b: u32) -> u32 {
+    let mask = 0u32.wrapping_sub(std::hint::black_box(cond as u32));
+    (a & mask) | (b & !mask)
+}
+""",
+            )
+            imported_swap = self._make_block(
+                root,
+                """
+use std::hint;
+fn ct_swap_u64(cond: bool, a: &mut u64, b: &mut u64) {
+    let diff = (*a ^ *b) & 0u64.wrapping_sub(hint::black_box(cond as u64));
+    *a ^= diff;
+    *b ^= diff;
+}
+""",
+            )
+            subtle_select_and_swap = self._make_block(
+                root,
+                """
+// [خارجي: يتطلب subtle]
+use subtle::{Choice, ConditionallySelectable};
+fn ct_select_u32(cond: u8, a: u32, b: u32) -> u32 {
+    u32::conditional_select(&b, &a, Choice::from(cond & 1))
+}
+fn ct_swap(cond: u8, a: &mut u64, b: &mut u64) {
+    u64::conditional_swap(a, b, Choice::from(cond & 1));
+}
+""",
+            )
+            errors: list[str] = []
+            for blk in (canonical_select, imported_swap, subtle_select_and_swap):
+                verify_course.verify_security_drift_guardrails(blk, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_bare_ct_select_and_ct_swap_fail_and_near_miss_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_cases = [
+                (
+                    "ct_select",
+                    """
+fn ct_select(cond: bool, a: u32, b: u32) -> u32 {
+    let mask = 0u32.wrapping_sub(cond as u32);
+    (a & mask) | (b & !mask)
+}
+""",
+                ),
+                (
+                    "ct_select_u8",
+                    """
+fn ct_select_u8(choice: u8, a: u8, b: u8) -> u8 {
+    let mask = 0u8.wrapping_sub(choice & 1);
+    (a & mask) | (b & !mask)
+}
+""",
+                ),
+                (
+                    "ct_swap",
+                    """
+fn ct_swap(cond: bool, a: &mut u64, b: &mut u64) {
+    let diff = (*a ^ *b) & 0u64.wrapping_sub(cond as u64);
+    *a ^= diff;
+    *b ^= diff;
+}
+""",
+                ),
+                (
+                    "ct_swap_u32",
+                    """
+use std::hint::black_box;
+fn ct_swap_u32(cond: bool, a: &mut u32, b: &mut u32) {
+    let diff = (*a ^ *b) & 0u32.wrapping_sub(cond as u32);
+    *a ^= diff;
+    *b ^= diff;
+}
+fn main() { let (mut x, mut y) = (1, 2); ct_swap_u32(black_box(true), &mut x, &mut y); }
+""",
+                ),
+            ]
+            for fn_name, code in bad_cases:
+                with self.subTest(fn_name=fn_name):
+                    errors: list[str] = []
+                    verify_course.verify_security_drift_guardrails(
+                        self._make_block(root, code), root, errors
+                    )
+                    self.assertEqual(len(errors), 1, f"expected 1 error for {fn_name}, got: {errors}")
+                    self.assertIn(f"fn {fn_name}", errors[0])
+                    self.assertIn("subtle::ConditionallySelectable", errors[0])
+
+            near_miss = self._make_block(
+                root,
+                """
+// ❌ bare ct_select without black_box
+fn ct_select(cond: bool, a: u32, b: u32) -> u32 {
+    let mask = 0u32.wrapping_sub(cond as u32);
+    (a & mask) | (b & !mask)
+}
+""",
+            )
+            compile_fail = self._make_block(
+                root,
+                """
+fn ct_swap(cond: bool, a: &mut u64, b: &mut u64) {
+    let diff = (*a ^ *b) & 0u64.wrapping_sub(cond as u64);
+    *a ^= diff;
+    *b ^= diff;
+}
+""",
+                info="rust,compile_fail",
+            )
+            exempt_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(near_miss, root, exempt_errors)
+            verify_course.verify_security_drift_guardrails(compile_fail, root, exempt_errors)
+            self.assertEqual(exempt_errors, [])
+
+    def test_duplicate_ct_eq_definitions_per_lesson_rejected_and_single_or_nearmiss_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-web-and-application-security" / "03-demo.md"
+            lesson.parent.mkdir(parents=True, exist_ok=True)
+
+            good_ct_eq = (
+                "fn ct_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    if a.len() != b.len() { return false; }\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }\n"
+                "    std::hint::black_box(diff) == 0\n"
+                "}\n"
+            )
+            good_constant_time_eq = (
+                "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    if a.len() != b.len() { return false; }\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }\n"
+                "    std::hint::black_box(diff) == 0\n"
+                "}\n"
+            )
+            near_miss_ct_eq = "// ❌ near-miss\n" + good_ct_eq
+
+            # Single positive definition + near-miss definition -> passes
+            blocks_ok = [
+                verify_course.CodeBlock(lesson, 10, 3, "rust", good_ct_eq),
+                verify_course.CodeBlock(lesson, 30, 3, "rust", near_miss_ct_eq),
+                verify_course.CodeBlock(lesson, 50, 3, "rust,compile_fail", good_constant_time_eq),
+            ]
+            ok_errors: list[str] = []
+            verify_course.verify_duplicate_ct_eq_definitions(lesson, blocks_ok, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Duplicate `fn ct_eq` across two positive blocks -> fails
+            blocks_dup_same = [
+                verify_course.CodeBlock(lesson, 10, 3, "rust", good_ct_eq),
+                verify_course.CodeBlock(lesson, 40, 3, "rust", good_ct_eq),
+            ]
+            dup_same_errors: list[str] = []
+            verify_course.verify_duplicate_ct_eq_definitions(
+                lesson, blocks_dup_same, root, dup_same_errors
+            )
+            self.assertEqual(len(dup_same_errors), 1)
+            self.assertIn("level-06-web-and-application-security/03-demo.md", dup_same_errors[0])
+            self.assertIn("2 times", dup_same_errors[0])
+            self.assertIn("`fn ct_eq` (line 10)", dup_same_errors[0])
+            self.assertIn("`fn ct_eq` (line 40)", dup_same_errors[0])
+
+            # `fn ct_eq` + `fn constant_time_eq` across positive blocks -> fails
+            blocks_dup_mixed = [
+                verify_course.CodeBlock(lesson, 12, 3, "rust", good_ct_eq),
+                verify_course.CodeBlock(lesson, 55, 3, "rust", good_constant_time_eq),
+            ]
+            dup_mixed_errors: list[str] = []
+            verify_course.verify_duplicate_ct_eq_definitions(
+                lesson, blocks_dup_mixed, root, dup_mixed_errors
+            )
+            self.assertEqual(len(dup_mixed_errors), 1)
+            self.assertIn("`fn ct_eq` (line 12)", dup_mixed_errors[0])
+            self.assertIn("`fn constant_time_eq` (line 55)", dup_mixed_errors[0])
+
     def test_constant_time_helper_hint_mod_and_subtle_glob_imports(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

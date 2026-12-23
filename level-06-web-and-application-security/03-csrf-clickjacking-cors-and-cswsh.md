@@ -16,7 +16,7 @@
 
 ### 1) توقيع مسبوق بالطول (`Length-Prefixed MAC`) لمنع تصادم الحدود
 
-ربط الطول قبل كل حقل (`len(session_id) || session_id || len(nonce) || nonce`) يمنع تصادم `"a|b"+"c"` مع `"a"+"b|c"`, والمقارنة ثابتة الزمن تمنع تسريب التوقيت:
+ربط الطول قبل كل حقل (`len(session_id) || session_id || len(nonce) || nonce`) يمنع تصادم `"a|b"+"c"` مع `"a"+"b|c"` عند التوقيع:
 
 ```rust
 // توقيع مبسط تعليمي لتمثيل HMAC-SHA256 مسبوق بالطول في std (في الإنتاج استخدم hmac + sha2 + subtle)
@@ -33,28 +33,20 @@ fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
     acc
 }
 
-// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
-    std::hint::black_box(diff) == 0
-}
-
 fn main() {
     let secret = b"k_prod_32byte_secret_key";
     let m1 = compute_mac(secret, "a|b", "c");
     let m2 = compute_mac(secret, "a", "b|c");
     assert_ne!(m1, m2); // منع تصادم الحدود
-    assert!(ct_eq(&m1.to_be_bytes(), &m1.to_be_bytes()));
+    assert_eq!(m1, compute_mac(secret, "a|b", "c"));
     println!("Length-prefixed MAC boundary separation verified");
 }
 ```
 
 ### 2) حارس `CsrfGuard`: `Fetch Metadata` + `Origin` + `Session-Bound Double-Submit`
 
-**كيف يبني `CsrfGuard` فوق البدائيتين السابقتين؟**
-يُعيد المثال المستقل أدناه استخدام `compute_mac` و`ct_eq` (المُعرَّفتين في الخطوة 1) ويجمعهما مع `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
+**كيف يبني `CsrfGuard` فوق `compute_mac` مع مقارنة ثابتة الزمن؟**
+يجمع المثال المستقل أدناه `compute_mac` مع مقارنة `ct_eq` ثابتة الزمن (للمرجع القياسي لبدائيات الزمن الثابت و`subtle::ConstantTimeEq` راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)) ومع `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
 
 ```rust
 fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
@@ -66,7 +58,7 @@ fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
     acc
 }
 
-// نفس المقارنة التعليمية ثابتة الزمن أعلاه لاستقلالية التشغيل — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() { return false; }
     let mut diff = 0u8;

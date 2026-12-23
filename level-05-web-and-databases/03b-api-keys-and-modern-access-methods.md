@@ -174,40 +174,67 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `verify_webhook(secret: u64, raw_body: &[u8], ts: u64, now: u64, max_skew: u64, provided_sig: u64) -> Result<(), &'static str>` تتحقق من توقيع Webhook على البايتات الخام مع رفض أي طابع زمني خارج نافذة `±max_skew` ومقارنة ثابتة الزمن. أثبت قبول الطلب الصالح، رفض التعديل على بايت واحد، ورفض إعادة التشغيل خارج النافذة الزمنية في `main`.
+اكتب دالة `verify_webhook` للتحقق من توقيع Webhook على البايتات الخام المسبوقة بالطول (`raw_body.len()`) مع حماية كاملة ضد إعادة التشغيل:
+
+- **الشروط الأمنية:** ارفض أي طابع زمني خارج نافذة `±300s`، وقارن التوقيع بزمن ثابت (`std::hint::black_box` تعليميًا و`subtle::ConstantTimeEq` إنتاجيًا)، وتتبّع `seen_nonces: &mut HashSet<String>` لرفض إعادة تشغيل `nonce` داخل النافذة.
+- **الاختبار والمرجعية:** أثبت قبول الطلب الصالح، ورفض تعديل بايت واحد، ورفض `nonce` مكرر، ورفض الطابع الزمني المنتهي في `main`؛ وللتفصيل الهجومي الكامل راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn webhook_tag(secret: u64, ts: u64, raw_body: &[u8]) -> u64 {
-    let mut h = 0xcbf29ce484222325u64 ^ secret;
-    for b in ts.to_be_bytes().into_iter().chain([b'.']).chain(raw_body.iter().copied()) {
-        h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
+use std::collections::HashSet;
+
+// تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج يجب استخدام
+// `HMAC-SHA256` الحقيقي عبر حزمتَي `hmac` و`sha2` (لا دالة تجزئة غير تشفيرية أبدًا).
+fn webhook_tag(secret: &[u8], ts: i64, raw_body: &[u8]) -> u64 {
+    let ts_bytes = ts.to_be_bytes();
+    let len_bytes = (raw_body.len() as u64).to_be_bytes();
+    let mut h = 0xcbf29ce484222325u64;
+    for part in [secret, &ts_bytes, &len_bytes, raw_body] {
+        for &b in part {
+            h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
+        }
     }
     h
 }
 
-fn verify_webhook(secret: u64, raw_body: &[u8], ts: u64, now: u64, max_skew: u64, provided_sig: u64) -> Result<(), &'static str> {
-    if now.abs_diff(ts) > max_skew {
+fn verify_webhook(
+    secret: &[u8],
+    now_unix: i64,
+    ts: i64,
+    nonce: &str,
+    raw_body: &[u8],
+    provided_sig_hex: &str,
+    seen_nonces: &mut HashSet<String>,
+) -> Result<(), &'static str> {
+    if now_unix.abs_diff(ts) > 300 {
         return Err("timestamp outside replay window");
     }
-    let expected = webhook_tag(secret, ts, raw_body);
+    let expected = format!("{:016x}", webhook_tag(secret, ts, raw_body));
     // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-    let mut diff = 0u8;
-    for (&a, &b) in expected.to_le_bytes().iter().zip(provided_sig.to_le_bytes().iter()) {
-        diff |= std::hint::black_box(a ^ b);
+    let diff = expected
+        .bytes()
+        .zip(provided_sig_hex.bytes())
+        .fold(0u8, |d, (a, b)| d | std::hint::black_box(a ^ b));
+    if expected.len() != provided_sig_hex.len() || std::hint::black_box(diff) != 0 {
+        return Err("invalid webhook signature");
     }
-    if std::hint::black_box(diff) == 0 { Ok(()) } else { Err("invalid webhook signature") }
+    if !seen_nonces.insert(nonce.to_string()) {
+        return Err("webhook nonce replay rejected");
+    }
+    Ok(())
 }
 
 fn main() {
-    let secret = 0x7711_aacc_5522_9900;
+    let secret = b"whsec_prod_key";
     let body = br#"{"event":"invoice.paid","amount":4900}"#;
-    let sig = webhook_tag(secret, 2000, body);
-    assert_eq!(verify_webhook(secret, body, 2000, 2120, 300, sig), Ok(()));
-    assert_eq!(verify_webhook(secret, br#"{"event":"invoice.paid","amount":9900}"#, 2000, 2120, 300, sig), Err("invalid webhook signature"));
-    assert_eq!(verify_webhook(secret, body, 2000, 2500, 300, sig), Err("timestamp outside replay window"));
-    println!("Webhook raw-body verification & replay window verified");
+    let sig = format!("{:016x}", webhook_tag(secret, 2000, body));
+    let mut seen = HashSet::new();
+    assert_eq!(verify_webhook(secret, 2120, 2000, "evt_1", body, &sig, &mut seen), Ok(()));
+    assert_eq!(verify_webhook(secret, 2125, 2000, "evt_1", body, &sig, &mut seen), Err("webhook nonce replay rejected"));
+    assert_eq!(verify_webhook(secret, 2120, 2000, "evt_2", br#"{"event":"invoice.paid","amount":9900}"#, &sig, &mut seen), Err("invalid webhook signature"));
+    assert_eq!(verify_webhook(secret, 2500, 2000, "evt_3", body, &sig, &mut seen), Err("timestamp outside replay window"));
+    println!("Webhook raw-body verification, length-prefixing & nonce replay guard verified");
 }
 ```
 

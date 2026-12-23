@@ -145,84 +145,13 @@ fn main() {
 
 - **`AuthSession<State>` المحصّنة بـ `Typestate` (`PhantomData<fn() -> State>` + `mod sealed` داخل `mod auth`):** بحصر حقول الجلسة داخل `mod auth` وختم `AuthState: sealed::Sealed`، يستحيل تزوير حالة مصادقة خارجية أو بناء `AuthSession<MfaVerified>` دون المرور ببوابة `verify_mfa` (لتفاصيل `PhantomData<fn() -> S>` والتباين وآليات الإغلاق الأربع راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
 - **استهلاك `self` بالقيمة في `verify_mfa(self, ...)`:** نقل الملكية (`Move`) يضمن تدمير `AuthSession<PasswordVerified>` ومنع إعادة استخدام الرمز القديم (`pre-mfa-*`) بعد الترقية؛ وهو العلاج الجذري لثغرة **Session Fixation**.
-- **توليد التحقق الصارم في `jsonwebtoken` و`subtle`:** في الإنتاج، نستخدم `subtle::ConstantTimeEq` للمقارنات السرية و`jsonwebtoken::Validation` بقائمة خوارزميات ثابتة لا تقرأ `alg` من رأس الرمز غير الموثوق:
+- **مقارنة `OTP` الإنتاجية بـ `subtle` وثوابت فك تشفير `JWT` الصارم:**
+  - استخدم `subtle::ConstantTimeEq` للمقارنات السرية (`verify_otp_ct` أدناه) بدل المقارنات المعتادة.
+  - يفرض مُحقِّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، و **`iat: u64` إلزاميًا** مع `"iat"` في `set_required_spec_claims` و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية — راجع التنفيذ المرجعي الكامل في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md):
 
 ```rust,ignore
-// [خارجي: يتطلب jsonwebtoken و subtle و serde (ميزة derive)]
-use std::time::{SystemTime, UNIX_EPOCH};
-use jsonwebtoken::{decode, decode_header, errors::ErrorKind, Algorithm, DecodingKey, Validation};
+// [خارجي: يتطلب subtle = "2"]
 use subtle::ConstantTimeEq;
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum Audience {
-    One(String),
-    Many(Vec<String>),
-}
-
-#[derive(serde::Deserialize)]
-struct Claims {
-    sub: String,
-    iss: String,
-    aud: Audience,
-    exp: u64,
-    nbf: u64,
-    #[serde(default)] // في الإنتاج: ارفض "iat": null صراحةً عبر token_primitives::deserialize_non_null_u64
-    iat: Option<u64>,
-    tenant_id: String,
-}
-
-fn verify_jwt_strict(token: &str, rsa_pub_pem: &[u8]) -> Result<Claims, jsonwebtoken::errors::Error> {
-    // ✅ تطبيع header.typ (إزالة بادئة application/ اختياريًا) ومقارنة غير حساسة لحالة الأحرف (RFC 9068)
-    let header = decode_header(token)?;
-    let normalized_typ = header.typ.as_deref().and_then(|t| match t.split_once('/') {
-        Some((prefix, sub))
-            if prefix.eq_ignore_ascii_case("application")
-                && !sub.is_empty()
-                && !sub.contains('/') =>
-        {
-            Some(sub)
-        }
-        Some(_) => None,
-        None if !t.is_empty() => Some(t),
-        None => None,
-    });
-    if !normalized_typ.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) {
-        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
-    }
-
-    // ✅ تثبيت الخوارزمية صراحةً (RS256) يمنع هجوم alg:none وخلط RS256->HS256
-    let mut validation = Validation::new(Algorithm::RS256);
-    validation.leeway = 30; // ضبط صريح ≤ 30s (افتراضي jsonwebtoken هو 60s)
-    validation.set_issuer(&["https://auth.example.com"]);
-    validation.set_audience(&["api.example.com"]);
-    validation.validate_exp = true;
-    validation.validate_nbf = true;
-    validation.set_required_spec_claims(&["exp", "nbf", "iss", "aud", "sub"]);
-
-    let key = DecodingKey::from_rsa_pem(rsa_pub_pem)?;
-    let data = decode::<Claims>(token, &key, &validation)?;
-    if data.claims.nbf >= data.claims.exp {
-        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
-    }
-    const MAX_TOKEN_AGE_SECS: u64 = 3_600;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?
-        .as_secs();
-    if let Some(iat) = data.claims.iat {
-        if iat >= data.claims.exp
-            || iat > now.saturating_add(validation.leeway)
-            || data.claims.exp.saturating_sub(iat) > MAX_TOKEN_AGE_SECS
-            || now.saturating_sub(iat) > MAX_TOKEN_AGE_SECS
-        {
-            return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
-        }
-    } else if data.claims.exp.saturating_sub(now) > MAX_TOKEN_AGE_SECS {
-        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
-    }
-    Ok(data.claims)
-}
 
 fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
@@ -230,7 +159,7 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 ```
 
 **نقطة فحص قبل الخطأ القريب:**
-- **إغلاق النوافذ الزمنية وسقف العمر (`nbf < exp` و`iat` و`MAX_TOKEN_AGE_SECS`):** فحص `nbf >= exp` يمنع نافذة `[nbf, exp)` فارغة أو معكوسة تحت `2 * leeway`، ويرفض `iat >= exp` و`iat > now.saturating_add(30)` الرموز المستقبلية، بينما يمنع سقف `3_600` ثانية (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS` عبر `saturating_sub`) الرموز مفرطة الطول سواء بوجود `iat` أو غيابه.
+- **إغلاق النوافذ الزمنية وسقف العمر (`nbf < exp` و`iat: u64` الإلزامي):** فحص `nbf >= exp` يمنع نافذة `[nbf, exp)` فارغة أو معكوسة تحت `2 * leeway`، وإلزام `iat: u64` مع `"iat"` في `set_required_spec_claims` و`iat >= exp` و`iat > now.saturating_add(30)` و`exp.saturating_sub(iat) > 3_600` يمنع الرموز المستقبلية أو مفرطة الطول.
 - **عزل مقارنة `OTP` بزمن ثابت:** استخدام `ConstantTimeEq` في `verify_otp_ct` يمنع تسريب البايتات المطابقة عبر قناة التوقيت الجانبية.
 - **توقّع الخطأ القريب:** عند تمرير `&AuthSession<PasswordVerified>` إلى دالة تتطلب `&AuthSession<MfaVerified>`، في أي مرحلة يُرفَض الخطأ؟
 
