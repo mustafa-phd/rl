@@ -176,6 +176,18 @@ EX05_ALG_NONE_WHITESPACE_VECTORS = (
     '" none "',
     "JwtHeaderError::AlgNoneRejected",
 )
+EX05_OIDC_AZP_TEMPORAL_VECTORS = (
+    "DEFAULT_JWT_MAX_TOKEN_AGE_SECS",
+    "max_token_age_secs",
+    "OidcError::MissingAuthorizedParty",
+    "OidcError::InvalidAuthorizedParty",
+    "OidcError::ExcessiveLeeway",
+    "OidcError::InvalidTimeWindow",
+    "OidcError::InvalidIssuedAt",
+    "OidcError::TokenLifetimeExceeded",
+    "iat: None",
+)
+EX05_PUB_MOD_RE = re.compile(r"^\s*pub\s+mod\s+([A-Za-z_]\w*)\s*;", re.M)
 EX09_TOKEN_LIFETIME_VECTORS = (
     "DEFAULT_MAX_TOKEN_AGE_SECS",
     "max_token_age_secs",
@@ -1337,6 +1349,13 @@ def verify_exercise_security_parity(
                 f"{ex05_rel}: security-parity lint: missing whitespace `alg: none` rejection test "
                 f"vector(s): {joined}"
             )
+        missing_oidc = [vec for vec in EX05_OIDC_AZP_TEMPORAL_VECTORS if vec not in ex05_text]
+        if missing_oidc:
+            joined = ", ".join(missing_oidc)
+            errors.append(
+                f"{ex05_rel}: security-parity lint: missing OIDC `azp` / temporal bound parity "
+                f"vector(s): {joined}"
+            )
 
     ex09_src = repo_root / "exercises" / "ex-09-constant-time" / "src"
     ex09_rel = ex09_src.relative_to(repo_root).as_posix()
@@ -1497,6 +1516,29 @@ def verify_index_and_manifest_parity(
                         f"{ws_readme_rel}: index-parity lint: declared crate count ({declared_crates}) "
                         f"does not match [workspace] members in {manifest_rel} ({len(members)})"
                     )
+
+    # 3. ex-05-web-db `pub mod` declarations vs level-05-web-and-databases/README.md
+    verify_ex05_module_readme_parity(repo_root, errors)
+
+
+def verify_ex05_module_readme_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure every `pub mod <name>;` in `exercises/ex-05-web-db/src/lib.rs` is listed in `level-05-web-and-databases/README.md`."""
+    ex05_lib = repo_root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+    lvl5_readme = repo_root / "level-05-web-and-databases" / "README.md"
+    if not ex05_lib.is_file() or not lvl5_readme.is_file():
+        return
+    lib_code = strip_line_comments(ex05_lib.read_text(encoding="utf-8"))
+    readme_text = lvl5_readme.read_text(encoding="utf-8")
+    for mod_name in EX05_PUB_MOD_RE.findall(lib_code):
+        if not re.search(rf"\b{re.escape(mod_name)}\b", readme_text):
+            errors.append(
+                "level-05-web-and-databases/README.md: index-parity lint: module "
+                f"'{mod_name}' from exercises/ex-05-web-db/src/lib.rs is not listed in "
+                "level-05-web-and-databases/README.md"
+            )
 
 
 def verify_ci_example_parity(

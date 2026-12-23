@@ -1676,9 +1676,14 @@ pub struct JwtClaimsView {
             ex05_file.parent.mkdir(parents=True, exist_ok=True)
             ex05_file.write_text(
                 'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
                 'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
                 'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
-                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n'
+                "let _ = (policy.max_token_age_secs, OidcError::MissingAuthorizedParty, "
+                "OidcError::InvalidAuthorizedParty, OidcError::ExcessiveLeeway, "
+                "OidcError::InvalidTimeWindow, OidcError::InvalidIssuedAt, "
+                "OidcError::TokenLifetimeExceeded, iat: None);\n",
                 encoding="utf-8",
             )
             ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
@@ -1812,9 +1817,14 @@ struct Payload { id: u64 }
 
             ex05_file.write_text(
                 'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
                 'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
                 'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
-                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n'
+                "let _ = (policy.max_token_age_secs, OidcError::MissingAuthorizedParty, "
+                "OidcError::InvalidAuthorizedParty, OidcError::ExcessiveLeeway, "
+                "OidcError::InvalidTimeWindow, OidcError::InvalidIssuedAt, "
+                "OidcError::TokenLifetimeExceeded, iat: None);\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
@@ -1827,9 +1837,83 @@ struct Payload { id: u64 }
             )
             bad_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, bad_errors)
-            self.assertEqual(len(bad_errors), 2)
+            self.assertEqual(len(bad_errors), 3)
             self.assertTrue(any("cooldown-burn" in e for e in bad_errors))
             self.assertTrue(any("alg: none" in e for e in bad_errors))
+            self.assertTrue(any("OIDC `azp` / temporal bound" in e for e in bad_errors))
+
+    def test_exercise_ex05_oidc_azp_temporal_parity_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            csrf_file = root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
+            csrf_file.parent.mkdir(parents=True, exist_ok=True)
+            csrf_file.write_text('let bad = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
+
+            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
+            ex09_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file.write_text(
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
+
+            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_file.parent.mkdir(parents=True, exist_ok=True)
+            base_ex05 = (
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
+                'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n'
+            )
+            ex05_file.write_text(
+                base_ex05
+                + "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                + "let _ = (policy.max_token_age_secs, OidcError::MissingAuthorizedParty, "
+                + "OidcError::InvalidAuthorizedParty, OidcError::ExcessiveLeeway, "
+                + "OidcError::InvalidTimeWindow, OidcError::InvalidIssuedAt, "
+                + "OidcError::TokenLifetimeExceeded, iat: None);\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            ex05_file.write_text(base_ex05, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            for vec in verify_course.EX05_OIDC_AZP_TEMPORAL_VECTORS:
+                self.assertIn(vec, bad_errors[0])
+
+    def test_ex05_module_readme_parity_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex05_lib = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_lib.parent.mkdir(parents=True, exist_ok=True)
+            ex05_lib.write_text(
+                "pub mod api_keys;\n"
+                "pub mod db_tx;\n"
+                "// pub mod commented_out;\n",
+                encoding="utf-8",
+            )
+            lvl5_readme = root / "level-05-web-and-databases" / "README.md"
+            lvl5_readme.parent.mkdir(parents=True, exist_ok=True)
+            lvl5_readme.write_text(
+                "# Level 5\n"
+                "- `api_keys`\n"
+                "- `db_tx`\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_ex05_module_readme_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            lvl5_readme.write_text("# Level 5\n- `api_keys`\n", encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_ex05_module_readme_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("db_tx", bad_errors[0])
+            self.assertIn("level-05-web-and-databases/README.md", bad_errors[0])
 
     def test_exercise_ex09_token_lifetime_parity_guardrail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1842,9 +1926,14 @@ struct Payload { id: u64 }
             ex05_file.parent.mkdir(parents=True, exist_ok=True)
             ex05_file.write_text(
                 'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
                 'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
                 'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
-                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n'
+                "let _ = (policy.max_token_age_secs, OidcError::MissingAuthorizedParty, "
+                "OidcError::InvalidAuthorizedParty, OidcError::ExcessiveLeeway, "
+                "OidcError::InvalidTimeWindow, OidcError::InvalidIssuedAt, "
+                "OidcError::TokenLifetimeExceeded, iat: None);\n",
                 encoding="utf-8",
             )
 
@@ -2284,7 +2373,12 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             )
             ex05_jwt = root / "exercises" / "ex-05-web-db" / "src" / "auth" / "jwt.rs"
             ex05_jwt.write_text(
-                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n'
+                "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, OidcError::MissingAuthorizedParty, "
+                "OidcError::InvalidAuthorizedParty, OidcError::ExcessiveLeeway, "
+                "OidcError::InvalidTimeWindow, OidcError::InvalidIssuedAt, "
+                "OidcError::TokenLifetimeExceeded, iat: None);\n",
                 encoding="utf-8",
             )
 

@@ -356,9 +356,9 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
 
         let data = decode::<AccessClaims>(bearer.token(), &key, &val).map_err(|_| StatusCode::UNAUTHORIZED)?;
         let now_unix = 1_700_000_100; // في الإنتاج: SystemTime::now()
-        if data.claims.nbf >= data.claims.exp
-            || data.claims.exp <= data.claims.iat
-            || data.claims.exp - data.claims.iat > 900
+        if data.claims.nbf >= data.claims.exp || data.claims.exp <= data.claims.iat
+            || data.claims.exp.saturating_sub(data.claims.iat) > 900
+            || now_unix.saturating_sub(data.claims.iat) > 900
             || data.claims.iat > now_unix.saturating_add(val.leeway)
         {
             return Err(StatusCode::UNAUTHORIZED);
@@ -381,7 +381,7 @@ impl FromRequestParts<Arc<AuthState>> for VerifiedUser {
 
 **نقطة فحص قبل الانتقال إلى `PASETO v4.local` و`OIDC`:**
 - **لماذا نُطبّع `header.typ`؟** يسمح `RFC 9068` بـ `at+jwt` أو `application/at+jwt` بأحرف كبيرة أو صغيرة؛ التطبيع غير الحساس لحالة الأحرف يرفض رموز الهوية (`ID Token`) أو رموز التحديث من التسلل كرموز وصول.
-- **لماذا `nbf < exp` و`exp - iat <= 900` و`iat <= now + leeway`؟** يطابق `token_primitives::validate_jwt_temporal_claims` لرفض النوافذ الزمنية المعكوسة أو الفارغة (`nbf >= exp`) تحت هامش `2 * leeway`، ويقمع رموز الوصول طويلة العمر أو المؤرخة مستقبليًا حتى لو صدر توقيعها من مفتاح شرعي مخترَق.
+- **لماذا نجمع `nbf < exp` و`iat <= now + leeway` وسقف العمر الثلاثي؟** يطابق `token_primitives::validate_jwt_temporal_claims` (بسقف افتراضي `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`، ومضيَّق هنا إلى `900s` لرموز الوصول) لرفض النوافذ الفارغة أو المعكوسة (`nbf >= exp`) تحت هامش `2 * leeway`، وقمع الرموز المؤرَّخة مستقبليًا، وضبط العمر بثلاثة شروط مشبعة: `exp - iat <= max_age` و`now - iat <= max_age` (لإغلاق فجوة تمدّد العمر داخل هامش ما بعد انتهاء `exp`)، والشرط الاحتياطي `exp - now <= max_age` عند غياب `iat`.
 - **متى نستخدم `PASETO v4.local`؟** للجلسات الداخلية المشفّرة حيث يُربط `tenant_id` عبر `Implicit Assertion` (`Option<&[u8]>`) في وسوم المصادقة دون كتابته داخل الحمولة المكشوفة.
 
 بعد عزل التحقق من `JWT` في المستخرج، نفصل منطق رموز الجلسة الداخلية (`PASETO v4.local`) وطلبات تفويض `OIDC + PKCE S256` وربطها بموجّه `Axum`:
@@ -595,7 +595,7 @@ fn main() { let _ = bad_extract(); }
 | **التوافق القياسي** | إلزامي للتكامل الخارجي مع **OIDC** و **OAuth 2.0 IdPs** | الخيار الأنظف والأكثر أمانًا للرموز التي **يصدرها ويتحقق منها نظامك أنت** |
 
 - **تحصين `JWT` وفق `RFC 8725` وقائمة إلغاء `jti` المحدودة بـ `TTL`:** (لجدول هجمات `JWT` الكامل راجع المرجع القياسي في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)، ولتفاصيل السلك التشفيري لـ `JWS`/`JWE`/`PAE` و`DPoP`/`mTLS` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))
-  - افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف — مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3**، والتحقق من **`azp`** في **OIDC** عند وجود أكثر من جمهور)، `exp` (مع هامش ساعة ضيق ≤ 30 ثانية عبر `DEFAULT_JWT_MAX_LEEWAY_SECS` في `token-primitives`)، `nbf` مع فرض ثابت **`nbf < exp`** (مطابقًا لـ `token_primitives::validate_jwt_temporal_claims` لرفض النوافذ الفارغة أو المعكوسة تحت هامش `2 * leeway`)، و **سقف أقصى لعمر الرمز (`exp - iat`)** لمنع قبول رموز طويلة العمر غير مقصودة؛ وارفض القيمة الصريحة **`null`** في المطالبات الاختيارية (**`"nbf": null`** عبر `deserialize_non_null_u64` و **`"azp": null`** عبر `deserialize_non_null_string` مع الإبقاء على غياب الحقل كـ `None` عبر `#[serde(default)]`) حتى لا تُحوَّل القيمة المشوَّهة صمتًا إلى غياب للمطالبة.
+  - افحص دائمًا `iss` (المُصدِر)، `aud` (الجمهور المستهدَف — مع دعم **`aud` كمصفوفة** `["api-a", "api-b"]` وفق **RFC 7519 §4.1.3**، والتحقق من **`azp`** في **OIDC** عند وجود أكثر من جمهور)، `exp` (مع هامش ساعة ضيق ≤ 30 ثانية عبر `DEFAULT_JWT_MAX_LEEWAY_SECS` في `token-primitives`)، `nbf` مع فرض ثابت **`nbf < exp`** (مطابقًا لـ `token_primitives::validate_jwt_temporal_claims` لرفض النوافذ الفارغة أو المعكوسة تحت هامش `2 * leeway`)، و **سقف العمر الأقصى الثلاثي** (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` افتراضيًا بحسابات `saturating_sub`: فرض `exp - iat <= max_age` و`now - iat <= max_age` عند وجود `iat` لإغلاق فجوة هامش ما بعد الانتهاء، أو `exp - now <= max_age` كشرط احتياطي عند غياب `iat`) لمنع قبول رموز طويلة العمر غير مقصودة؛ وارفض القيمة الصريحة **`null`** في المطالبات الاختيارية (**`"nbf": null`** عبر `deserialize_non_null_u64` و **`"azp": null`** عبر `deserialize_non_null_string` مع الإبقاء على غياب الحقل كـ `None` عبر `#[serde(default)]`) حتى لا تُحوَّل القيمة المشوَّهة صمتًا إلى غياب للمطالبة.
   - تحقّق صراحةً من **`header.typ`** (بمقارنة غير حساسة لحالة الأحرف مثل `AT+JWT` مقابل `at+jwt` وفق RFC 7515 / RFC 9068) لمنع خلط أنواع الرموز بين **`at+jwt`** و **`id_token`** و **`logout+jwt`**، وارفض أي امتدادات **`header.crit`** (بما فيها `crit: null` و`crit: []`) وروابط `jku`/`x5u` غير الموثوقة عبر `token-primitives`.
   - **إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`) ومنع بعث الرموز الملغاة:** يظل رمز `JWT` مقبولًا لدى المحقّق طوال نافذة `[claims.exp, claims.exp + val.leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إذا تُرك افتراضي `jsonwebtoken` دون ضبط `val.leeway = 30`). **لماذا يُبعَث الرمز الملغى حيًّا عند قصر هامش الاحتفاظ؟** لأن المخزن الذي يُقلّم قيد الإلغاء عند `claims.exp` أو يحتفظ به بهامش أصغر من `val.leeway` يحذف القيد بينما لا يزال المحقّق يقبل الرمز خلال `[exp, exp + val.leeway)` — ولا تستطيع الإزاحة الخلفية وحدها إنقاذ قيد حُذف فعلًا من المخزن! أغلق هذه الفجوة بثلاث خطوات متكاملة (مطابقة لـ `examples/level-05-web-db/src/auth.rs`):
     1. **الاحتفاظ والتقليم الشامل للهامش في المخزن:** احسب وقت الاحتفاظ بـ `claims.exp.saturating_add(max_leeway_secs)` (عبر `revocation_retain_until_unix` في `token-primitives` و`RevocationList` بسقف `DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) ولا تُقلّم القيد قبل `now_unix >= claims.exp + max_leeway_secs`، مع التصريح بهامش المخزن عبر `RevocationStore::retention_leeway_secs()`.

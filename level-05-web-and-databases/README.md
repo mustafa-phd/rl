@@ -49,19 +49,21 @@ cargo test --manifest-path ../examples/Cargo.toml -p level-05-web-db
 
 ### مختبر البداية العملي (`exercises`)
 
-- الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تشمل التمارين 1–6 (مستخرجات الويب، الضغط العكسي، إعادة المحاولة المتكافئة، الاستعلامات المعلَّمة، مجمّع الاتصالات، `PKCE`/`OIDC`/`JWT`/`JWKS` و `AuthToken<State>`) بالإضافة إلى التمارين 7–10 المستقلة:
+- الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تشمل التمارين 1–6 (مستخرجات الويب، الضغط العكسي، إعادة المحاولة المتكافئة، الاستعلامات المعلَّمة، مجمّع الاتصالات، `PKCE`/`OIDC`/`JWT`/`JWKS` و `AuthToken<State>`) بالإضافة إلى التمارين 7–11 المستقلة:
   - **التمرين 7 (`rest_patterns`):** [`../exercises/ex-05-web-db/src/rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) — `IdempotencyStore`، `ETag` (`etagc` وتقسيم واعٍ للاقتباس)، وترقيم `KeysetCursor`.
   - **التمرين 8 (`grpc_web`):** [`../exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs) — تأطير `gRPC-Web` الطرفي وفحص `tchar`/حقن التذييلات وسياسة `CORS` الكاملة.
   - **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و`RequestBatchLoader`.
   - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
+  - **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
 
 ```bash
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db
-# أو تشغيل وحدة واحدة من التمارين 7–10:
+# أو تشغيل وحدة واحدة من التمارين 7–11:
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db rest_patterns
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db grpc_web
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db graphql_guard
 cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db api_keys
+cargo test --manifest-path ../exercises/Cargo.toml -p ex-05-web-db db_tx
 ```
 
 ---
