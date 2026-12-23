@@ -287,7 +287,10 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `normalize_path<'a>(p: &'a str) -> Cow<'a, str>` (المناظرة لتمرين `normalize_slashes` في `ex-02-typestate`) تعيد `Cow::Borrowed(p)` إذا لم يحتوِ المسار على `"//"`، وتعيد `Cow::Owned` بعد تقليص **جميع** الشرطات المائلة المتتالية (مثل `"/var//log///app"` ← `"/var/log/app"`) في مرور خطي واحد `O(n)` دون ترك أي `"//"` متبقية، وتحقّق في `main` أن المسار النظيف لم يُخصّص له ذاكرة جديدة.
+اكتب دالة `sanitize_log_line(line: &str) -> Cow<'_, str>` تمنع حقن السطور (**Log Injection**) في سجلات الخادم:
+- تعيد `Cow::Borrowed(line)` بصفر تخصيص على Heap إذا خلا السطر من أي محرف تحكّم ASCII (`0x00..=0x1F` أو `0x7F` مثل `\r` و `\n` و `\x1b`).
+- وتعيد `Cow::Owned` بمرور خطي واحد `O(n)` يستبدل كل محرف تحكّم ASCII بمسافة `' '` عند وجوده.
+- تحقّق في `main` عبر `assert!` أن السطر النظيف يُعاد داخل `Cow::Borrowed` وأن السطر الملوّث يُعاد داخل `Cow::Owned` بالقيمة المعقّمة المتوقّعة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -295,35 +298,29 @@ fn main() {
 ```rust
 use std::borrow::Cow;
 
-// ملاحظة: استخدام `p.replace("//", "/")` مرة واحدة خطأ شائع لأنه يحوّل `///` إلى `//`!
-// الحل السليم بمرور خطي واحد O(n) يقلّص أي عدد متتالٍ من الشرطات المائلة:
-fn normalize_path<'a>(p: &'a str) -> Cow<'a, str> {
-    if !p.contains("//") {
-        return Cow::Borrowed(p);
+// ملاحظة: استخدام `line.replace('\n', " ")` وحده خطأ شائع لأنه يترك `\r` و `\0` وتسلسلات ANSI مثل `\x1b`!
+// الفحص عبر `is_ascii_control()` يغطي جميع محارف التحكم (0x00..=0x1F و 0x7F) بمرور خطي واحد O(n):
+fn sanitize_log_line(line: &str) -> Cow<'_, str> {
+    if !line.bytes().any(|b| b.is_ascii_control()) {
+        return Cow::Borrowed(line);
     }
-    let mut out = String::with_capacity(p.len());
-    let mut prev_slash = false;
-    for ch in p.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                out.push('/');
-            }
-            prev_slash = true;
-        } else {
-            out.push(ch);
-            prev_slash = false;
-        }
+    let mut out = String::with_capacity(line.len());
+    for ch in line.chars() {
+        out.push(if ch.is_ascii_control() { ' ' } else { ch });
     }
     Cow::Owned(out)
 }
 
 fn main() {
-    let clean = normalize_path("/etc/hosts");
-    let fixed = normalize_path("/var//log///app");
-    assert!(matches!(clean, Cow::Borrowed(_)));
-    assert!(matches!(fixed, Cow::Owned(_)));
-    assert_eq!(fixed, "/var/log/app");
-    println!("clean={clean}, fixed={fixed}");
+    let clean = sanitize_log_line("GET /health 200 OK");
+    let dirty = sanitize_log_line("user=alice\r\nFAKE=admin\x1b[31m");
+    assert!(matches!(clean, Cow::Borrowed("GET /health 200 OK")));
+    assert!(matches!(dirty, Cow::Owned(_)));
+    assert_eq!(dirty.as_ref(), "user=alice  FAKE=admin [31m");
+    println!(
+        "clean_borrowed={} | dirty={dirty}",
+        matches!(clean, Cow::Borrowed(_))
+    );
 }
 ```
 
