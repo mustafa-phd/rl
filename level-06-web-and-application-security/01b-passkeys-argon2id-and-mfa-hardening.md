@@ -159,7 +159,7 @@ fn main() {
 **نقطة فحص بين `WebAuthn` و`TOTP`:**
 - **ثبات التجميد (`stored.frozen = true`):** بمجرد فشل تقدّم `signCount` لمفتاح عتادي، يبقى المفتاح مجمَّدًا نهائيًا حتى لو وصل تأكيد لاحق بعدّاد أعلى (`12`) إلى أن يتدخل المستخدم لإلغائه وإعادة التسجيل.
 - **استثناء `Passkeys` المتزامنة:** المفاتيح المتزامنة سحابيًا (iCloud/Google Password Manager) تُبقي `signCount == 0` دائمًا ولا تُجمَّد عند `0 -> 0`.
-- **ماذا عن عامل `TOTP` الاحتياطي؟** يحتاج كل مستخدم تتبّع آخر خطوة زمنية مقبولة (`time_step > prev`) لمنع إعادة استخدام رمز واحد خلال نافذة الـ 30 ثانية، مع تقييد `max_skew` لمنع تسميم الحالة.
+- **ماذا عن عامل `TOTP` الاحتياطي؟** يحتاج كل جهاز تتبّع آخر خطوة زمنية مقبولة (`slot > prev` في `OtpWindowTracker::record_slot` عبر `high_water_slot`) لمنع إعادة استخدام رمز واحد خلال نافذة الـ 30 ثانية، مع تقييد `skew` لمنع تسميم الحالة.
 
 ```rust
 use std::collections::HashMap;
@@ -213,7 +213,7 @@ fn main() {
 ### 4) تجزئة `Argon2id` مع `Pepper` وتحييد التوقيت (`User Enumeration`)
 
 **ثوابت الانتقال من `TOTP` إلى تخزين كلمات المرور (`Argon2id`):**
-- **منع قفل الضحية بتسميم `last_accepted_step`:** رفض `time_step` خارج `[current_step - max_skew, current_step + max_skew]` يمنع مهاجمًا من تمرير خطوة مستقبلية تقفل تسجيل دخول المستخدم لاحقًا (راجع الاختبارات الكاملة في [`examples/level-06-web-security/src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs)).
+- **منع قفل الضحية بتسميم `high_water_slot`:** رفض `slot` خارج `[now_slot - skew, now_slot + skew]` في `OtpWindowTracker::record_slot` يمنع مهاجمًا من تمرير خطوة مستقبلية تقفل تسجيل دخول المستخدم لاحقًا (راجع الاختبارات الكاملة في [`examples/level-06-web-security/src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs)).
 - **دور `Pepper` قبل `Argon2id`:** حساب `HMAC-SHA256(pepper_key, password)` بمفتاح محفوظ في `KMS/HSM` يفصل سرّ التطبيق عن نسخة قاعدة البيانات المسرَّبة.
 - **معادلة التوقيت (`Dummy Hash`):** تشغيل `Argon2id` دائمًا حتى عند غياب الحساب (`stored_phc.unwrap_or(dummy_phc)`) يسدّ ثغرة `User Enumeration` الزمنية؛ وفي الإنتاج تُفحص أول 5 أحرف فقط من `SHA-1` أمام واجهة `HIBP` دون إرسال كلمة المرور.
 
@@ -331,8 +331,8 @@ fn main() {
 #### أ. `TOTP` ورموز النسخ الاحتياطي (`Backup Codes`)
 
 - **إعادة استخدام `TOTP` وتسميم الخطوة المستقبلية (`RFC 6238`):**
-  - **آلية الخطر:** رمز `TOTP` مشتق من خطوة زمنية `floor(unix_time / 30)` ويبقى صالحًا طوال 30 ثانية (وأكثر عند السماح بانحراف `±1 step`). التقاطه يتيح فتح جلسة ثانية، كما أن قبول خطوة مستقبلية غير مقيَّدة يسمح بتسميم `last_accepted_step` وقفل حساب الضحية.
-  - **الدفاع (`TotpReplayGuard`):** احصر `time_step` أولًا داخل نافذة مشبَعة `[current_step - max_skew, current_step + max_skew]` عبر `saturating_sub`/`saturating_add`، ثم خزّن `last_accepted_step` لكل مستخدم وارفض أي رمز بخطوة `<= last_accepted_step`.
+  - **آلية الخطر:** رمز `TOTP` مشتق من خطوة زمنية `floor(unix_time / 30)` ويبقى صالحًا طوال 30 ثانية (وأكثر عند السماح بانحراف `±1 step`). التقاطه يتيح فتح جلسة ثانية، كما أن قبول خطوة مستقبلية غير مقيَّدة يسمح بتسميم `high_water_slot` وقفل حساب الضحية.
+  - **الدفاع (`OtpWindowTracker`):** احصر `slot` أولًا داخل نافذة مشبَعة `[now_slot - skew, now_slot + skew]` عبر `saturating_sub`/`saturating_add`، ثم خزّن `high_water_slot` لكل جهاز وارفض في `record_slot` أي رمز بخطوة `<= high_water_slot`.
 - **رموز النسخ الاحتياطي (`Backup Codes`):** تُولَّد بإنتروبيا عالية (`>= 80` بت، مثل 10 رموز من 8–10 أحرف أبجدية رقمية غير ملتبسة)، **تُخزَّن مجزّأةً (`SHA-256`/`Argon2id`) لا نصًا خامًا**، يُستهلك كل رمز **لمرة واحدة فقط**، وإعادة توليد مجموعة جديدة تُبطل كل الرموز السابقة فورًا.
 
 #### ب. إرهاق المصادقة (`Push Bombing`)، `SMS`، وتصيّد رمز الجهاز (`RFC 8628`)
@@ -355,7 +355,7 @@ fn main() {
 ## خطأ شائع
 
 > **الخطأ:** الاكتفاء بفحص `signCount > stored_count` بشكل أعمى لكل مفاتيح `WebAuthn` (مما يعطّل جميع مستخدمي Passkeys المتزامنة عبر iCloud/Google)، أو قبول خطوات `TOTP` مستقبلية غير مقيَّدة بنافذة انحراف ساعة.
-> **التصحيح:** فرّق في `WebAuthn` بين المفاتيح المتزامنة (`stored == 0 && incoming == 0`) والمفاتيح العتادية غير المتزامنة (`incoming > stored` مع تجميد فوري عند الفشل)، وقيّد `TOTP` بنافذة مشبَعة `current_step ± max_skew` قبل فحص `time_step > last_accepted_step`.
+> **التصحيح:** فرّق في `WebAuthn` بين المفاتيح المتزامنة (`stored == 0 && incoming == 0`) والمفاتيح العتادية غير المتزامنة (`incoming > stored` مع تجميد فوري عند الفشل)، وقيّد `TOTP` بنافذة مشبَعة `now_slot ± skew` قبل فحص `slot > high_water_slot`.
 
 ## توقّع النتيجة
 
@@ -431,6 +431,6 @@ fn main() {
 
 - احمِ `WebAuthn`/`Passkeys` بتحقق خادمي شامل (استهلاك `challenge` ذرّيًا **أولًا** قبل فحص `origin` و`rpIdHash`، تخزين `expected_user_id` و`require_uv` على الخادم، التمييز بين `UP`/`UV`، كشف استنساخ `signCount` وتجميد المفتاح مع استثناء Passkeys المتزامنة، وربط المفتاح بالمالك)، ولا تترك مسار `SMS` أو `Device Code` (`RFC 8628`) يُضعفها.
 - خزّن كلمات المرور بـ `Argon2id + Pepper (KMS/HSM)` مع فحص `HIBP k-Anonymity` وتحييد توقيت الدخول بـ `Dummy Hash`، وكافح `Password Spraying` بإشارات متعددة الأبعاد بدل القفل على الحساب أو IP فقط.
-- قيّد `TOTP` بنافذة انحراف مشبَعة `current_step ± max_skew` فوق `last_accepted_step`، واستبدل أزرار موافقة Push البسيطة بـ `Number Matching`.
+- قيّد `TOTP` بنافذة انحراف مشبَعة `now_slot ± skew` فوق `high_water_slot`، واستبدل أزرار موافقة Push البسيطة بـ `Number Matching`.
 
 **المصادر:** [W3C WebAuthn Specification](https://www.w3.org/TR/webauthn-2/)، [FIDO2 Specifications](https://fidoalliance.org/specifications/)، [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)، [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/)، [HIBP Pwned Passwords k-Anonymity API](https://haveibeenpwned.com/API/v3#PwnedPasswords)، [RFC 6238 — TOTP](https://datatracker.ietf.org/doc/html/rfc6238)، [RFC 8628 — OAuth 2.0 Device Authorization Grant](https://datatracker.ietf.org/doc/html/rfc8628)، [RFC 9106 — Argon2](https://datatracker.ietf.org/doc/html/rfc9106) | **السابق:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](01-authentication-identity-and-ato.md) | **التالي:** [6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ScopedToken` & `Enterprise M2M`)](01c-account-recovery-and-enterprise-identity.md) | **الدليل:** [دليل المستوى](./README.md)

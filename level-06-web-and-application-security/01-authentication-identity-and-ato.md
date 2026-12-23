@@ -2,9 +2,9 @@
 
 المصادقة الآمنة ليست «فحص كلمة مرور» فحسب، بل هي **آلة حالة حتمية (Deterministic State Machine)** تثبت هوية الكيان عبر حدود الثقة (`JWT`، `SAML`، `OAuth/OIDC`، `MFA`، وتطبيع البريد الإلكتروني)؛ وأي ثغرة تسمح بتجاوز انتقال حالة واحد — مثل قبول `alg: none` في JWT أو تخطّي خطوة MFA أو خلط البريد الإلكتروني عند إعادة التسجيل — تفتح باب **الاستيلاء الكامل على الحساب (`Account Takeover / ATO`)**.
 
-**خريطة الدرس:** نبدأ بتطبيع البريد `CanonicalEmail` ثم خط أنابيب مصادقة بـ **`Typestate`** يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
+**خريطة الدرس:** نبدأ بتطبيع البريد `NormalizedAddress` ثم خط أنابيب مصادقة بـ **`Typestate`** يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
 
-> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalEmail`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين).
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`NormalizedAddress`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين).
 
 - **الدروس المكمِّلة في المصادقة الحديثة والهوية:** [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) (`Passkeys`، `HIBP`، `Password Spraying`، `RFC 8628`) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md) (الروابط السحرية، `M2M`، `DPoP`/`mTLS`/`SCIM`).
 - **بناء الوسطاء والبدائيات السلكية:** وسطاء `Axum`/`Tower` و`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية لـ `JWS`/`JWE`/`PAE`/`PASETO v4`/`PKCE S256` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
@@ -13,9 +13,9 @@
 
 ## مثال عملي: تطبيع البريد الصارم وخط أنابيب مصادقة `MFA` بـ `Typestate`
 
-نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا تطبيع البريد الإلكتروني (`CanonicalEmail`) لمنع ثغرات `Pre-Hijacking`، ثم آلة حالة الجلسة المختومة (`AuthSession<State>`) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
+نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا تطبيع البريد الإلكتروني (`NormalizedAddress`) لمنع ثغرات `Pre-Hijacking`، ثم آلة حالة الجلسة المختومة (`ElevatedSession<Tier>`) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
 
-### 1) تطبيع البريد الإلكتروني الصارم (`CanonicalEmail`) ضد `Pre-Hijacking`
+### 1) تطبيع البريد الإلكتروني الصارم (`NormalizedAddress`) ضد `Pre-Hijacking`
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -56,6 +56,9 @@ impl NormalizedAddress {
         let local_lc = local.to_ascii_lowercase();
         let domain_lc = domain.to_ascii_lowercase();
         let base_local = local_lc.split('+').next().unwrap_or(&local_lc);
+        if base_local.is_empty() || base_local.starts_with('.') || base_local.ends_with('.') {
+            return Err("invalid address");
+        }
         Ok(Self {
             canonical: format!("{local_lc}@{domain_lc}"),
             mailbox_key: format!("{base_local}@{domain_lc}"),
@@ -67,6 +70,8 @@ fn main() {
     let addr = NormalizedAddress::from_input("  Admin+ops@Company.COM ").unwrap();
     assert_eq!(addr.canonical, "admin+ops@company.com");
     assert_eq!(addr.mailbox_key, "admin@company.com");
+    assert!(NormalizedAddress::from_input("+alice@company.com").is_err());       // base_local فارغ
+    assert!(NormalizedAddress::from_input("admin.+tag@company.com").is_err());   // نقطة قبل `+`
     assert!(NormalizedAddress::from_input("alice\u{200B}@company.com").is_err()); // Unicode خفي
     assert!(NormalizedAddress::from_input("alice\r\n@company.com").is_err());    // أحرف تحكم CRLF
     assert!(NormalizedAddress::from_input("al ice@company.com").is_err());       // مسافة داخلية
@@ -76,25 +81,25 @@ fn main() {
 }
 ```
 
-### 2) آلة حالة الجلسة ثلاثية المراحل (`Unauthenticated` ← `PasswordVerified` ← `MfaVerified`)
+### 2) آلة حالة الجلسة ثلاثية المراحل (`GuestTier` ← `PrimaryTier` ← `StepUpTier`)
 
 **ثوابت تطبيع الهوية قبل بناء آلة حالة الجلسة:**
 - **لماذا نرفض `Unicode` الخفي وأحرف التحكم قبل المطابقة؟** تمرير `\u{200B}` أو `\r\n` أو مسافات داخلية يخلق تباينًا بين مزوّد الهوية وقاعدة البيانات ويفتح ثغرة `Pre-Hijacking`.
 - **حدود `RFC 5321/1035`:** حصر الطول الكلي بـ `254` بايت، والجزء المحلي بـ `64`، وكل مقطع DNS بـ `63` بايت مع توحيد الأحرف الصغيرة يضمن مفتاح هوية حتمي.
-- **الانتقال ثلاثي المراحل عبر سمات التدقيق (`PasswordVerifier` و `MfaVerifier`):** بدل قبول قيمة `bool` خام أو البدء بحالة مصادَق عليها مسبقًا، تبدأ الجلسة دائمًا في `AuthSession<Unauthenticated>`، ثم تُرقّى إلى `PasswordVerified` فقط عبر `verify_password(self, password, &impl PasswordVerifier)`، ثم إلى `MfaVerified` فقط عبر `verify_mfa(self, otp_code, &impl MfaVerifier)` مع استهلاك `self` بالقيمة وتدوير معرّف الجلسة لمنع `Session Fixation`:
+- **الانتقال ثلاثي المراحل عبر سمات التدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`):** بدل قبول قيمة `bool` خام أو البدء بحالة مصادَق عليها مسبقًا، تبدأ الجلسة دائمًا في `ElevatedSession<GuestTier>`، ثم تُرقّى إلى `PrimaryTier` فقط عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)`، ثم إلى `StepUpTier` فقط عبر `elevate(self, code, &impl StepUpVerifier)` مع استهلاك `self` بالقيمة وتدوير `token` لمنع `Session Fixation`:
 
 ```text
-  AuthSession::new(session_id)
+  step_up::ElevatedSession::start(token)
          |
          v
-  [AuthSession<Unauthenticated>]
-         |  verify_password(self, password, &impl PasswordVerifier)  (Move)
+  [ElevatedSession<GuestTier>]
+         |  pass_primary(self, secret, &impl PrimaryFactorVerifier)  (Move)
          v
-  [AuthSession<PasswordVerified>]  --X-->  perform_privileged_action(&AuthSession<MfaVerified>, ...)
-         |                                 ^ Compile Error E0308 (MFA bypass impossible)
-         |  verify_mfa(self, otp_code, &impl MfaVerifier)  (Move + rotate session_id -> defeats Fixation)
+  [ElevatedSession<PrimaryTier>]  --X-->  rotate_signing_key(&ElevatedSession<StepUpTier>, ...)
+         |                                ^ Compile Error E0308 (MFA bypass impossible)
+         |  elevate(self, code, &impl StepUpVerifier)  (Move + rotate token -> defeats Fixation)
          v
-  [AuthSession<MfaVerified>]       ----->  perform_privileged_action(&AuthSession<MfaVerified>, ...)  [OK]
+  [ElevatedSession<StepUpTier>]   ----->  rotate_signing_key(&ElevatedSession<StepUpTier>, ...)  [OK]
 ```
 
 يُجسّد الكود التالي آلة الحالة ثلاثية المراحل نفسها عبر بوابات سمات تدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`) ووحدة مغلقة `mod sealed`:
@@ -191,14 +196,14 @@ fn main() {
 
 | التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
 | --- | --- | --- |
-| `mod sealed { pub trait Sealed {} }` | يختم السمة `AuthState: sealed::Sealed` داخل وحدة `auth` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية كتابة `impl AuthState for FakeMfa {}` وتجاوز `MFA` |
-| `pub struct MfaVerified(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct MfaVerified;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
-| `PhantomData<fn() -> State>` | يربط النوع `AuthSession<State>` بالحالة دون امتلاك قيمة من `State` | `PhantomData<State>` يزعم ملكية `State` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
-| `fmt::Debug` و `fmt::Display` على `Secret<T>` | يطبعان `"[REDACTED]"` دائمًا لحجب الأسرار في السجلات ورسائل الخطأ | `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و`panic!` |
+| `mod sealed { pub trait Sealed {} }` | يختم السمة `TrustTier: sealed::Sealed` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية كتابة `impl TrustTier for FakeStepUp {}` وتجاوز `MFA` |
+| `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
+| `PhantomData<fn() -> Tier>` | يربط النوع `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
+| `fmt::Debug` و `fmt::Display` على `Redacted<T>` | يطبعان `"[REDACTED]"` دائمًا لحجب الأسرار في السجلات ورسائل الخطأ | `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و`panic!` |
 
-- **استهلاك `self` بالقيمة وبوابات السمات (`PasswordVerifier` و `MfaVerifier`):** الانتقال من `AuthSession<Unauthenticated>` عبر `verify_password(self, password, &impl PasswordVerifier)` ثم `verify_mfa(self, otp_code, &impl MfaVerifier)` يمنع تزوير الترقية بقيمة `bool` خام ويدمّر الجلسة السابقة فورًا مع تدوير `session_id` (`rot-*`)؛ وهو العلاج الجذري لثغرة **Session Fixation**.
-- **متى ينكشف السرّ في `Secret<T>`؟** عبر دالة صريحة واحدة فقط مثل `expose_secret(&self) -> &T` تُراجَع بسهولة في التدقيق الأمني، بينما يحجب التنفيذ اليدوي لسمتَي `fmt::Debug` و`fmt::Display` أي طباعة عرضية عبر `f.write_str("[REDACTED]")`.
-- **مثال مستقل على حجب `Secret<T>` في `Debug` و`Display`:**
+- **استهلاك `self` بالقيمة وبوابات السمات (`PrimaryFactorVerifier` و `StepUpVerifier`):** الانتقال من `ElevatedSession<GuestTier>` عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)` ثم `elevate(self, code, &impl StepUpVerifier)` يمنع تزوير الترقية بقيمة `bool` خام ويدمّر الجلسة السابقة فورًا مع تدوير `token` (`rot-*`)؛ وهو العلاج الجذري لثغرة **Session Fixation**.
+- **متى ينكشف السرّ في `Redacted<T>`؟** عبر دالة صريحة واحدة فقط مثل `reveal(&self) -> &T` (بعد تغليفه بـ `Redacted::wrap`) تُراجَع بسهولة في التدقيق الأمني، بينما يحجب التنفيذ اليدوي لسمتَي `fmt::Debug` و`fmt::Display` أي طباعة عرضية عبر `f.write_str("[REDACTED]")`.
+- **مثال مستقل على حجب `Redacted<T>` في `Debug` و`Display`:**
 
 ```rust
 use std::fmt;
@@ -246,7 +251,7 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 ```
 
 **نقطة فحص قبل الخطأ القريب:**
-- **إغلاق تسلسل المصادقة بـ `Typestate` ومنع تثبيت الجلسة:** ختم `AuthState: sealed::Sealed` داخل `mod auth` واستهلاك `self` بالقيمة في `verify_mfa(self, ...)` يمنعان القفز إلى `MfaVerified` أو إعادة استخدام رمز `pre-mfa-*` بعد الترقية؛ وعند إضافة تحقق `JWT` الكامل كما في الدرسين 5.3 و9.2ب تُفرض كذلك شروط `nbf < exp` و`iat < exp` و`iat <= now.saturating_add(30)` وسقف العمر عبر `exp.saturating_sub(iat) > 3_600` و`now.saturating_sub(iat) > 3_600`.
+- **إغلاق تسلسل المصادقة بـ `Typestate` ومنع تثبيت الجلسة:** ختم `TrustTier: sealed::Sealed` داخل `mod step_up` واستهلاك `self` بالقيمة في `elevate(self, ...)` يمنعان القفز إلى `StepUpTier` أو إعادة استخدام `token` قبل الترقية (`rot-*`)؛ وعند إضافة تحقق `JWT` الكامل كما في الدرسين 5.3 و9.2ب تُفرض كذلك شروط `nbf < exp` و`iat < exp` و`iat <= now.saturating_add(30)` وسقف العمر عبر `exp.saturating_sub(iat) > 3_600` و`now.saturating_sub(iat) > 3_600`.
 - **عزل مقارنة `OTP` بزمن ثابت:** استخدام `ConstantTimeEq` في `verify_otp_ct` يمنع تسريب البايتات المطابقة عبر قناة التوقيت الجانبية.
 - **توقّع الخطأ القريب:** عند تمرير `&AuthSession<PasswordVerified>` إلى دالة تتطلب `&AuthSession<MfaVerified>`، في أي مرحلة يُرفَض الخطأ؟
 
@@ -329,7 +334,7 @@ fn main() {
 | --- | --- | --- | --- |
 | **`alg: none`** | يغيّر المهاجم الرأس إلى `{"alg":"none"}` ويحذف التوقيع (`header.payload.`)، فتقبل المكتبة الرمز بلا توقيع | إرسال رمز بـ `alg: none` أو `None` وتوقيع فارغ | تمرير خوارزمية واحدة ثابتة في `Validation::new(Algorithm::EdDSA)` أو `JwtHeaderPolicy` وعدم الوثوق برأس الرمز أبدًا |
 | **خلط `RS256 → HS256`** | يغيّر المهاجم `alg` إلى `HS256` ويوقّع الرمز باستخدام **المفتاح العام (Public Key)** كسرّ HMAC؛ الخادم يمرّر المفتاح العام نفسه لدالة التحقق فينجح التوقيع! | استخراج `JWKS` العام وتوقيع رمز `HS256` به | فصل أنواع المفاتيح (`DecodingKey::from_rsa_pem` فقط مع `Algorithm::RS256`)؛ عدم خلط خوارزميات متماثلة وغير متماثلة في نفس نقطة التحقق |
-| **حقن `jku` / `x5u`** | توجيه `jku` أو `x5u` نحو خادم المهاجم لجلب مفاتيح توقيع خبيثة | فحص قبول `jku`/`x5u` خارجي أو `IPv6` بلا أقواس أو منفذ صفري | رفض `jku`/`x5u` والحقول المجهولة افتراضيًا (`#[serde(deny_unknown_fields)]`)؛ وعند السماح بها يُفرَض `https://` مع قائمة مضيفين (بما فيها `IPv6` داخل `[...]`) ومنافذ غير صفرية عبر `is_allowed_https_url_with_ports` |
+| **حقن `jku` / `x5u`** | توجيه `jku` أو `x5u` نحو خادم المهاجم لجلب مفاتيح توقيع خبيثة | فحص قبول `jku`/`x5u` خارجي أو `IPv6` بلا أقواس أو منفذ صفري | رفض `jku`/`x5u` والحقول المجهولة افتراضيًا (`#[serde(deny_unknown_fields)]`)؛ وعند السماح بها يُفرَض `https://` مع قائمة مضيفين (`IPv6` داخل `[...]`) ومنافذ غير صفرية عبر `is_allowed_https_url_with_ports` في `level-06-web-security` ([`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs)) |
 | **حقن `kid`** | حقن `kid: "."` أو `kid: "../../dev/null"` أو حقن SQL مثل `' UNION SELECT 'secret'` لاختيار مفتاح خاضع للمهاجم | فحص قبول `kid == "."` أو رموز مسار/SQL في `kid` | رفض `kid == "."` وأي رموز مسار أو SQL، والبحث عن `kid` حصريًا داخل خريطة مفاتيح محلية ثابتة (`HashMap`) دون استعلامات ملفات أو SQL |
 | **تجاهل `crit` أو خلط `typ`** | حقن `crit: null` أو `crit: []` أو امتداد غير مدعوم لتجاوز قيد أمني (RFC 7515 §4.1.11)، أو تمرير `ID Token` مكان `Access Token` | إرسال `crit: null` / `crit: []` أو `typ: "id_token"` نحو API يتوقع `at+jwt` | رفض `crit: null` و`crit: []` وأي `crit` غير مدعوم بفشل مغلق (`deserialize_non_null_crit`)، ومقارنة `typ` دون حساسية لحالة الأحرف (`AT+JWT` يطابق `at+jwt` وفق RFC 9068) |
 | **الادعاءات الزمنية (`exp`/`nbf`/`iat`)** | إعادة رمز منتهٍ أو من خدمة أخرى، أو نافذة معكوسة `nbf >= exp` تحت `2 * leeway`، أو `iat` مستقبلي أو عمر مفرط | إرسال رمز بلا `exp` أو بـ `nbf >= exp` أو `iat >= exp` أو `iat > now + 30s` | يوحّد `validate_jwt_temporal_claims` فحص `leeway <= 30s` (`DEFAULT_JWT_MAX_LEEWAY_SECS`)، `nbf < exp`، `iat < exp`، `iat <= now + leeway`، وسقف العمر (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`) عبر `saturating_sub` وتدوير `Refresh Token` |
@@ -350,7 +355,7 @@ fn main() {
 
 - **السيناريو 1 (`Pre-Hijacking`):** يُنشئ المهاجم حسابًا مسبقًا بكلمة مرور يتحكم بها باستخدام بريد الضحية `victim@company.com` (قبل انضمام الضحية). لاحقًا، يسجّل الضحية الدخول عبر `Sign in with Google/Okta`؛ إذا دمج التطبيق الحسابين تلقائيًا دون إبطال كلمة المرور القديمة والجلسات النشطة، يبقى المهاجم داخل حساب الضحية!
 - **السيناريو 2 (تباين التطبيع / Email Canonicalization):** اختلاف قواعد التطبيع بين البريد والتطبيق: `victim@company.com` مقابل `VICTIM@company.com` أو `victim+alias@company.com` أو أحرف Unicode مشابهة (`NFKC` مثل `K` الكلفن مقابل `K`).
-- **الدفاع المعماري:** توحيد البريد عبر `CanonicalEmail` قبل أي بحث أو إدراج في قاعدة البيانات (مع فهرس فريد `UNIQUE` غير حساس لحالة الأحرف `CITEXT` أو `LOWER(email)`), عدم دمج حساب محلي غير مُفعَّل مع دخول `OIDC/SAML` تلقائيًا، وإبطال كافة الجلسات وكلمات المرور غير الموثَّقة عند ربط مزوّد هوية موثوق.
+- **الدفاع المعماري:** توحيد البريد عبر `NormalizedAddress` قبل أي بحث أو إدراج في قاعدة البيانات (مع فهرس فريد `UNIQUE` غير حساس لحالة الأحرف `CITEXT` أو `LOWER(email)`), عدم دمج حساب محلي غير مُفعَّل مع دخول `OIDC/SAML` تلقائيًا، وإبطال كافة الجلسات وكلمات المرور غير الموثَّقة عند ربط مزوّد هوية موثوق.
 
 ### 5. تسريب رموز `OAuth 2.0 / OIDC` (`Token Leak`)
 
@@ -377,8 +382,8 @@ fn main() {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا يتفوّق `Typestate` على حقل `mfa_verified: bool`؟** لأن `bool` يُفحص وقت التشغيل فقط ويسهل نسيانه في مسار API جديد، بينما `AuthSession<MfaVerified>` يجبر المترجم على فحص اكتمال `MFA` في **كل نقطة استدعاء** على مستوى المشروع بأكمله بصفر كلفة تشغيلية.
-- **أين يتوقف `Typestate`؟** عند حدود الشبكة (استقبال HTTP Request من العميل): يجب أن يبني مستخرج الـ Middleware (`FromRequestParts` في Axum) النوع `AuthSession<MfaVerified>` **حصرًا** بعد التحقق من توقيع الجلسة/الـ JWT وحالتها في مخزن الجلسات الخادمي؛ إذا أمكن لأي دالة عامة إنشاء `AuthSession<MfaVerified>` دون المرور بالمستخرج، انهار الضمان. لذلك نُبقي حقول `AuthSession` خاصة (`private`) داخل وحدة `auth`.
+- **لماذا يتفوّق `Typestate` على حقل `mfa_verified: bool`؟** لأن `bool` يُفحص وقت التشغيل فقط ويسهل نسيانه في مسار API جديد، بينما `ElevatedSession<StepUpTier>` يجبر المترجم على فحص اكتمال `MFA` في **كل نقطة استدعاء** على مستوى المشروع بأكمله بصفر كلفة تشغيلية.
+- **أين يتوقف `Typestate`؟** عند حدود الشبكة (استقبال HTTP Request من العميل): يجب أن يبني مستخرج الـ Middleware (`FromRequestParts` في Axum) النوع `ElevatedSession<StepUpTier>` **حصرًا** بعد التحقق من توقيع الجلسة/الـ JWT وحالتها في مخزن الجلسات الخادمي؛ إذا أمكن لأي دالة عامة إنشاء `ElevatedSession<StepUpTier>` دون المرور بالمستخرج، انهار الضمان. لذلك نُبقي حقول `ElevatedSession` خاصة (`private`) داخل وحدة `step_up`.
 
 ## خطأ شائع
 
@@ -479,6 +484,6 @@ fn main() {
 
 - اجعل خطوات المصادقة وترقية `MFA` **أنواعًا منفصلة بـ `Typestate` مختوم (`mod sealed` + `PhantomData<fn() -> State>`)** واستهلك الجلسة القديمة بالقيمة (`self`) لتدوير معرّف الجلسة ومنع **Session Fixation** وتخطّي الخطوات وقت الترجمة.
 - في `JWT` و`SAML` و`OAuth/OIDC`: ثبّت الخوارزمية والمفاتيح على الخادم، اربط `IdP` بنطاق المستأجر وبصمة شهادته، تحقّق من التوقيع على العقدة المستخرَجة نفسها، وافرض **PKCE (`S256`)** ومطابقة `redirect_uri` حرفيًا.
-- طبّع البريد الإلكتروني بنوع `CanonicalEmail` قبل أي عملية هوية لمنع **Pre-Hijacking**، واحمِ رموز `OTP` بمقارنة ثابتة الزمن وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
+- طبّع البريد الإلكتروني بنوع `NormalizedAddress` قبل أي عملية هوية لمنع **Pre-Hijacking**، واحمِ رموز `OTP` بمقارنة ثابتة الزمن وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
 
 **المصادر:** [OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)، [PortSwigger Authentication & JWT/OAuth Labs](https://portswigger.net/web-security/authentication)، [RFC 8725 — JWT Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725)، [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636)، [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/)، [`docs.rs/subtle`](https://docs.rs/subtle/) | **السابق:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) | **التالي:** [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) | **الدليل:** [دليل المستوى](./README.md)
