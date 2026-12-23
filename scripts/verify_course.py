@@ -5045,6 +5045,343 @@ def verify_companion_crate_links(
     )
 
 
+_RUST_IDENT_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_RUST_MACRO_DEF_RE = re.compile(r"\bmacro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)")
+_STARTER_LAB_MARKER_RE = re.compile(r"\bStarter Lab\b")
+_EXERCISE_README_ROW_CRATE_RE = re.compile(r"`(ex-[a-z0-9-]+)`")
+_CANDIDATE_MACRO_RE = re.compile(r"^([a-z_][a-z0-9_]*)!$")
+_CANDIDATE_PATH_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)$")
+_CANDIDATE_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)$")
+_GENERIC_ARGS_RE = re.compile(r"<[^<>]*>")
+_MARKDOWN_LINK_SPAN_RE = re.compile(r"\[[^\]]*\]\([^)]*\)")
+
+# Rust keywords, primitives, and stdlib/core/alloc/external-crate roots that may
+# appear as standalone tokens OR as the root segment of a `::` path (e.g.
+# `Error::source()`, `Path::components()`, `CStr::from_ptr`, `core::fmt::Write`).
+_NON_CRATE_PATH_ROOTS = frozenset(
+    {
+        # Rust keywords & contextual keywords
+        "as", "async", "await", "break", "const", "continue", "crate", "dyn",
+        "else", "enum", "extern", "false", "fn", "for", "gen", "if", "impl",
+        "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
+        "return", "safe", "self", "Self", "static", "struct", "super", "trait",
+        "true", "type", "unsafe", "use", "where", "while",
+        # Primitives
+        "bool", "char", "str", "i8", "i16", "i32", "i64", "i128", "isize",
+        "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64",
+        # Stdlib / core / alloc / prelude types, traits, modules, and variants
+        "std", "core", "alloc", "String", "Vec", "Box", "Rc", "Arc", "Option",
+        "Some", "None", "Result", "Ok", "Err", "Path", "PathBuf", "OsStr",
+        "OsString", "RootDir", "Prefix", "ParentDir", "Display", "Debug",
+        "Error", "From", "Into", "TryFrom", "TryInto", "AsRef", "AsMut",
+        "Deref", "DerefMut", "Drop", "Copy", "Clone", "Default", "PartialEq",
+        "Eq", "PartialOrd", "Ord", "Hash", "Send", "Sync", "Sized", "Unpin",
+        "Pin", "Future", "Poll", "Wake", "Waker", "Context", "Iterator",
+        "IntoIterator", "Fn", "FnMut", "FnOnce", "BufRead", "BufReader",
+        "BufWriter", "Read", "Write", "Seek", "ParseIntError", "ExitCode",
+        "Instant", "Duration", "Mutex", "MutexGuard", "RwLock", "UnsafeCell",
+        "Cell", "RefCell", "Cow", "MaybeUninit", "NonNull", "PhantomData",
+        "Ordering", "Release", "Acquire", "AcqRel", "SeqCst", "Relaxed",
+        "BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque", "BinaryHeap",
+        "AtomicUsize", "AtomicBool", "AtomicU64", "AtomicU32", "Command",
+        "File", "IoError", "CStr", "CString",
+        # External crate roots referenced in prose
+        "loom", "subtle", "zeroize", "libsql", "redb", "tokio", "axum",
+        "clap", "serde", "thiserror", "anyhow",
+    }
+)
+
+# Standalone stdlib methods/macros and conceptual/protocol/lint tokens that
+# frequently appear in backticks inside Starter Lab callouts and exercises/README.md.
+_NON_CRATE_RUST_SYMBOLS = _NON_CRATE_PATH_ROOTS | frozenset(
+    {
+        # Common stdlib methods / functions
+        "flush", "checked_add", "checked_sub", "checked_mul", "checked_div",
+        "saturating_add", "saturating_sub", "wrapping_add", "compare_exchange",
+        "compare_exchange_weak", "fetch_add", "fetch_sub", "fence",
+        "black_box", "source", "components", "try_from", "unwrap", "expect",
+        "clone", "drop", "into", "from", "default", "new",
+        "read_unaligned", "write_unaligned", "addr", "with_addr", "map_addr",
+        # Common stdlib macros (without trailing `!`)
+        "panic", "todo", "unimplemented", "unreachable", "assert", "assert_eq",
+        "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne",
+        "format", "vec", "println", "eprintln", "print", "eprint", "write",
+        "writeln", "cfg", "cfg_attr", "compile_error", "include_str",
+        "include_bytes", "concat", "stringify", "matches",
+        # Common conceptual / protocol / lint tokens (standalone only)
+        "SemVer", "Typestate", "Newtype", "ADTs", "HRTB", "SLSA", "TLV",
+        "AVX2", "NEON", "SWAR", "WAL", "ACID", "SQL", "JSON", "OWASP", "PKCE",
+        "OIDC", "JWT", "PASETO", "PQC", "MMIO", "XDP", "ELF64", "ABI", "FFI",
+        "CLI", "API", "URL", "HTTP", "CORS", "CSRF", "SSRF", "IDOR", "XSS",
+        "TOTP", "MFA", "ATO", "DST", "BFT", "CAS", "UB", "SIMD", "LLVM",
+        "Miri", "Cargo", "Rust", "Linux", "W3C", "NIST", "FIPS", "IPv4",
+        "IPv6", "AoS", "SoA", "stdout", "stderr", "stdin", "tchar", "etagc",
+        "AUDIT_ARCH", "traceparent", "unsafe_op_in_unsafe_fn",
+        "static_mut_refs", "dead_code", "unused_variables",
+        "private_interfaces", "missing_docs", "drills",
+    }
+)
+
+
+def collect_exercise_crate_symbols(crate_dir: pathlib.Path) -> Set[str]:
+    """Index Rust identifier and declarative macro tokens from `src/**/*.rs` and `tests/**/*.rs`
+    after stripping comments and string/char literals."""
+    symbols: Set[str] = set()
+    for subdir_name in ("src", "tests"):
+        subdir = crate_dir / subdir_name
+        if not subdir.is_dir():
+            continue
+        for rs_file in sorted(subdir.rglob("*.rs")):
+            if not rs_file.is_file():
+                continue
+            if _CANDIDATE_IDENT_RE.fullmatch(rs_file.stem):
+                symbols.add(rs_file.stem)
+            masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+            symbols.update(_RUST_IDENT_TOKEN_RE.findall(masked))
+            for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
+                symbols.add(f"{macro_name}!")
+    return symbols
+
+
+def _get_exercise_crate_symbols(
+    repo_root: pathlib.Path,
+    crate_name: str,
+    cache: Optional[Dict[str, Set[str]]] = None,
+) -> Set[str]:
+    if cache is not None and crate_name in cache:
+        return cache[crate_name]
+    crate_dir = repo_root / "exercises" / crate_name
+    syms = collect_exercise_crate_symbols(crate_dir) if crate_dir.is_dir() else set()
+    if cache is not None:
+        cache[crate_name] = syms
+    return syms
+
+
+def _extract_candidate_rust_symbols(text: str) -> List[str]:
+    """Extract crate-local candidate Rust symbols (`ident`, `macro!`, `Type::method`, `Type<T>`)
+    from backticked spans outside Markdown links, filtering out CLI/stdlib/path/flag tokens."""
+    cleaned = _MARKDOWN_LINK_SPAN_RE.sub("", text)
+    candidates: List[str] = []
+    seen: Set[str] = set()
+
+    for m in INLINE_CODE_RE.finditer(cleaned):
+        raw = m.group(0)[1:-1].strip()
+        if not raw or any(ch.isspace() for ch in raw):
+            continue
+        if not (raw[0].isalpha() or raw[0] == "_"):
+            continue
+        if any(ch in raw for ch in ("/", ".", "-", "*", "=", ",", ";")):
+            continue
+
+        token = raw
+        if token.endswith("()"):
+            token = token[:-2]
+
+        # Strip generic parameter lists like `Connection<State>` or `BoundedFrame<'a>`
+        while "<" in token and ">" in token:
+            stripped = _GENERIC_ARGS_RE.sub("", token)
+            if stripped == token:
+                break
+            token = stripped
+
+        if not token or any(ch in token for ch in ("<", ">", "(", ")", "[", "]", "{", "}", "'", '"')):
+            continue
+
+        macro_m = _CANDIDATE_MACRO_RE.fullmatch(token)
+        if macro_m is not None:
+            macro_name = macro_m.group(1)
+            if macro_name in _NON_CRATE_RUST_SYMBOLS:
+                continue
+            cand = f"{macro_name}!"
+        elif _CANDIDATE_PATH_RE.fullmatch(token):
+            parts = token.split("::")
+            if parts[0] in _NON_CRATE_PATH_ROOTS:
+                continue
+            cand = token
+        elif _CANDIDATE_IDENT_RE.fullmatch(token):
+            if token in _NON_CRATE_RUST_SYMBOLS:
+                continue
+            if len(token) == 1 and token.isupper():
+                continue
+            cand = token
+        else:
+            continue
+
+        if cand not in seen:
+            seen.add(cand)
+            candidates.append(cand)
+
+    return candidates
+
+
+def _symbol_exists_in_crate(symbol: str, crate_symbols: Set[str]) -> bool:
+    if symbol.endswith("!"):
+        return symbol in crate_symbols
+    if "::" in symbol:
+        return all(part in crate_symbols for part in symbol.split("::"))
+    return symbol in crate_symbols
+
+
+def _extract_linked_exercise_crates(
+    line: str,
+    file_path: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Tuple[List[str], bool]:
+    """Return `(exercise_crate_names, has_examples_link)` for relative links on `line`."""
+    resolved_root = repo_root.resolve()
+    crates: List[str] = []
+    has_examples = False
+    for m in LINK_RE.finditer(line):
+        raw_target = m.group(1).strip()
+        if not raw_target:
+            continue
+        target = raw_target.split()[0].strip("<>")
+        if target.startswith(("http://", "https://", "mailto:")):
+            continue
+        raw_path = target.split("#", 1)[0]
+        target_path = urllib.parse.unquote(raw_path)
+        if not target_path:
+            continue
+        resolved = (file_path.parent / target_path).resolve()
+        try:
+            resolved_rel = resolved.relative_to(resolved_root)
+        except ValueError:
+            continue
+        if not resolved_rel.parts:
+            continue
+        if resolved_rel.parts[0] == "examples":
+            has_examples = True
+        elif (
+            resolved_rel.parts[0] == "exercises"
+            and len(resolved_rel.parts) >= 2
+            and (repo_root / "exercises" / resolved_rel.parts[1]).is_dir()
+        ):
+            crate_name = resolved_rel.parts[1]
+            if crate_name not in crates:
+                crates.append(crate_name)
+    return crates, has_examples
+
+
+def verify_starter_lab_symbol_parity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    crate_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+) -> None:
+    """Verify backticked crate-local Rust symbols in `Starter Lab` callouts exist in the
+    linked `exercises/<crate>/` crate."""
+    rel = file_path.relative_to(repo_root)
+    if (
+        len(rel.parts) != 2
+        or not rel.parts[0].startswith("level-")
+        or rel.suffix != ".md"
+        or rel.name == "README.md"
+    ):
+        return
+
+    lines = strip_fenced_blocks_for_links(text)
+    n = len(lines)
+
+    def _check_line_symbols(line_no: int, line_text: str, target_crates: Sequence[str]) -> None:
+        if not target_crates:
+            return
+        union_syms: Set[str] = set()
+        for crate_name in target_crates:
+            union_syms.update(_get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache))
+        crate_label = ", ".join(target_crates)
+        for sym in _extract_candidate_rust_symbols(line_text):
+            if not _symbol_exists_in_crate(sym, union_syms):
+                errors.append(
+                    f"{rel}:{line_no}: exercise-symbol-drift lint: Starter Lab references "
+                    f"`{sym}` which was not found in linked exercise crate `{crate_label}`"
+                )
+
+    for idx, (line_no, line) in enumerate(lines):
+        if not _STARTER_LAB_MARKER_RE.search(line):
+            continue
+
+        header_crates, _ = _extract_linked_exercise_crates(line, file_path, repo_root)
+        if header_crates:
+            _check_line_symbols(line_no, line, header_crates)
+
+        stripped_end = line.rstrip()
+        is_multiline_header = (
+            not header_crates
+            or stripped_end.endswith(":")
+            or stripped_end.endswith(":**")
+        )
+        if not is_multiline_header:
+            continue
+
+        saw_continuation = False
+        j = idx + 1
+        while j < n:
+            sub_line_no, sub_line = lines[j]
+            sub_stripped = sub_line.strip()
+            if not sub_stripped:
+                if saw_continuation:
+                    break
+                j += 1
+                continue
+            if (
+                MARKDOWN_HEADING_RE.match(sub_stripped)
+                or MARKDOWN_HR_RE.match(sub_stripped)
+                or HTML_DETAILS_SUMMARY_RE.match(sub_stripped)
+            ):
+                break
+            is_bullet_or_quote = bool(
+                MARKDOWN_LIST_ITEM_RE.match(sub_line)
+                or BLOCKQUOTE_PREFIX_RE.match(sub_line)
+            )
+            if not is_bullet_or_quote:
+                break
+            saw_continuation = True
+            sub_crates, sub_has_examples = _extract_linked_exercise_crates(
+                sub_line, file_path, repo_root
+            )
+            if sub_crates:
+                _check_line_symbols(sub_line_no, sub_line, sub_crates)
+            elif header_crates and not sub_has_examples:
+                _check_line_symbols(sub_line_no, sub_line, header_crates)
+            j += 1
+
+
+def verify_exercise_readme_symbol_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    crate_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+) -> None:
+    """Verify backticked crate-local Rust symbols in the fix-list column of
+    `exercises/README.md` exist in the corresponding exercise crate."""
+    readme_path = repo_root / "exercises" / "README.md"
+    if not readme_path.is_file():
+        return
+
+    text = readme_path.read_text(encoding="utf-8")
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        stripped = line.strip()
+        if not stripped.startswith("|") or MARKDOWN_TABLE_SEP_RE.match(stripped):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if len(cells) < 4:
+            continue
+        crate_m = _EXERCISE_README_ROW_CRATE_RE.search(cells[0])
+        if crate_m is None:
+            continue
+        crate_name = crate_m.group(1)
+        if not (repo_root / "exercises" / crate_name).is_dir():
+            continue
+        crate_syms = _get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache)
+        fix_list_cell = cells[3]
+        for sym in _extract_candidate_rust_symbols(fix_list_cell):
+            if not _symbol_exists_in_crate(sym, crate_syms):
+                errors.append(
+                    f"exercises/README.md:{line_no}: exercise-symbol-drift lint: fix-list column "
+                    f"references `{sym}` which was not found in exercise crate `{crate_name}`"
+                )
+
+
 def verify_rust_block_length(
     block: CodeBlock,
     repo_root: pathlib.Path,
@@ -6658,6 +6995,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     errors: List[str] = []
     heading_cache: Dict[pathlib.Path, Set[str]] = {}
+    exercise_symbol_cache: Dict[str, Set[str]] = {}
     run_standard = not args.miri_only
     run_miri = args.miri or args.miri_only
     crate_features_map = collect_crate_features_map(repo_root) if run_standard else {}
@@ -6738,6 +7076,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         source_url_levels=source_url_levels,
                     )
                     verify_companion_crate_links(md_file, text, repo_root, errors)
+                    verify_starter_lab_symbol_parity(
+                        md_file,
+                        text,
+                        repo_root,
+                        errors,
+                        crate_symbols_cache=exercise_symbol_cache,
+                    )
                     verify_lesson_table_row_length(
                         md_file,
                         text,
@@ -6841,6 +7186,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_index_and_manifest_parity(repo_root, errors)
             verify_exercise_test_counts(repo_root, errors)
             verify_exercise_readme_inventory(repo_root, errors)
+            verify_exercise_readme_symbol_parity(
+                repo_root,
+                errors,
+                crate_symbols_cache=exercise_symbol_cache,
+            )
             verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
