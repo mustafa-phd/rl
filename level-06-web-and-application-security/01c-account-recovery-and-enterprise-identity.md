@@ -21,8 +21,8 @@ mod recovery_auth {
     mod sealed { pub trait Sealed {} }
     pub trait TokenScope: sealed::Sealed {}
 
-    pub struct EmailVerifyScope;
-    pub struct PasswordResetScope;
+    pub struct EmailVerifyScope(());
+    pub struct PasswordResetScope(());
     impl sealed::Sealed for EmailVerifyScope {}
     impl sealed::Sealed for PasswordResetScope {}
     impl TokenScope for EmailVerifyScope {}
@@ -124,8 +124,8 @@ mod recovery {
     }
     pub trait TokenScope: sealed::Sealed {}
 
-    pub struct EmailVerifyScope;
-    pub struct PasswordResetScope;
+    pub struct EmailVerifyScope(());
+    pub struct PasswordResetScope(());
     impl sealed::Sealed for EmailVerifyScope {}
     impl sealed::Sealed for PasswordResetScope {}
     impl TokenScope for EmailVerifyScope {}

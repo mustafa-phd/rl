@@ -17,8 +17,9 @@
 //!    للصور ضد ملفات Polyglot (`ImageFormat`, `validate_image_magic_bytes`).
 //! 4. **دروس 6.5 و 6.5ب و 6.5ج و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
 //!    (`validate_safe_redirect`)، ميزانية `GraphQL` (`check_graphql_budget`)، الحجز الذرّي المتكافئ
-//!    (`IdempotentReservationGuard`)، محلّل الترويسات المحدود بلا `panic!` (`parse_bounded_header`)،
-//!    حارس قنابل فك الضغط (`check_decompression_budget`)، تطبيع المسار ضد `Patch Bypass`
+//!    (`IdempotentReservationGuard`)، مطبّع مفتاح الكاش (`canonicalize_cache_key`)، مدقّق ترويسات استجابة الكاش
+//!    وفق `RFC 9111 §5.2` (`validate_cache_response_headers`)، محلّل الترويسات المحدود بلا `panic!`
+//!    (`parse_bounded_header`)، حارس قنابل فك الضغط (`check_decompression_budget`)، تطبيع المسار ضد `Patch Bypass`
 //!    (`is_admin_path` بما فيها `/public/..;/admin` و `/public/..%3b/admin`)، وكشف سجلات `CNAME`
 //!    المعلّقة (`detect_dangling_cname`).
 //!
@@ -56,7 +57,8 @@ pub use modern_auth::{
     TotpReplayGuard, WebAuthnVerifier,
 };
 pub use protocol_dos::{
-    DosError, GraphQlLimits, GraphQlStats, IdempotentReservationGuard, ProtocolError,
-    ReservationOutcome, check_decompression_budget, check_graphql_budget, detect_dangling_cname,
-    is_admin_path, is_safe_ssrf_ip, parse_bounded_header, validate_safe_redirect,
+    CacheKeyPolicy, CacheKeyRequest, DosError, GraphQlLimits, GraphQlStats,
+    IdempotentReservationGuard, ProtocolError, ReservationOutcome, canonicalize_cache_key,
+    check_decompression_budget, check_graphql_budget, detect_dangling_cname, is_admin_path,
+    is_safe_ssrf_ip, parse_bounded_header, validate_cache_response_headers, validate_safe_redirect,
 };

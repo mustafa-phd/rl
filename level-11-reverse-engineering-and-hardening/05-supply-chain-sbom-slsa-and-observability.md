@@ -68,8 +68,8 @@ mod supply_chain {
 
     pub trait ArtifactState: sealed::Sealed {}
 
-    pub struct Unverified;
-    pub struct ProvenanceVerified;
+    pub struct Unverified(());
+    pub struct ProvenanceVerified(());
 
     impl sealed::Sealed for Unverified {}
     impl sealed::Sealed for ProvenanceVerified {}
@@ -190,8 +190,8 @@ mod supply_chain {
     }
     pub trait ArtifactState: sealed::Sealed {}
 
-    pub struct Unverified;
-    pub struct ProvenanceVerified;
+    pub struct Unverified(());
+    pub struct ProvenanceVerified(());
     impl sealed::Sealed for Unverified {}
     impl sealed::Sealed for ProvenanceVerified {}
     impl ArtifactState for Unverified {}

@@ -389,15 +389,22 @@ mod sealed {
 /// سمة مختومة (`Sealed Trait`) تحصر حالات [`AuthSession`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
 pub trait AuthState: sealed::Sealed {}
 
-/// حالة جلسة غير مصادَق عليها بعد.
+/// حالة جلسة غير مصادَق عليها بعد (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unauthenticated;
-/// حالة جلسة اجتازت كلمة المرور فقط ولم تجتز `MFA`.
+pub struct Unauthenticated(());
+/// حالة جلسة اجتازت كلمة المرور فقط ولم تجتز `MFA` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PasswordVerified;
-/// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل.
+pub struct PasswordVerified(());
+/// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::auth::MfaVerified;
+///
+/// // ❌ خطأ ترجمة E0451: الحقل الداخلي للعلامة خاص ولا يمكن إنشاؤها من خارج الوحدة
+/// let _forged = MfaVerified(());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MfaVerified;
+pub struct MfaVerified(());
 
 impl sealed::Sealed for Unauthenticated {}
 impl sealed::Sealed for PasswordVerified {}
@@ -1012,6 +1019,9 @@ mod tests {
         assert_send_sync::<AuthSession<Unauthenticated>>();
         assert_send_sync::<AuthSession<PasswordVerified>>();
         assert_send_sync::<AuthSession<MfaVerified>>();
+        assert_eq!(std::mem::size_of::<Unauthenticated>(), 0);
+        assert_eq!(std::mem::size_of::<PasswordVerified>(), 0);
+        assert_eq!(std::mem::size_of::<MfaVerified>(), 0);
         assert_eq!(
             std::mem::size_of::<AuthSession<MfaVerified>>(),
             std::mem::size_of::<String>()

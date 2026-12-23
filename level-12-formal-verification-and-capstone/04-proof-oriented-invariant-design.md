@@ -88,9 +88,9 @@ mod tx {
     pub trait TxState: sealed::Sealed {}
 
     // حالات صفرية الحجم مختومة (لا يمكن لأي وحدة خارجية تنفيذ TxState)
-    pub struct Draft;
-    pub struct Signed;
-    pub struct Committed;
+    pub struct Draft(());
+    pub struct Signed(());
+    pub struct Committed(());
 
     impl sealed::Sealed for Draft {}
     impl sealed::Sealed for Signed {}

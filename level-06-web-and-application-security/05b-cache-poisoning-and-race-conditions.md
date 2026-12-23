@@ -6,7 +6,7 @@
 
 > **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **أمن الذاكرة المخبأة وشروط السباق والتكافؤ**؛ بينما تغطّي هجمات التوجيه (`Host Injection`/`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` وأمن `GraphQL` [الدرس 6.5ج: هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
 >
-> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لتطبيع الكاش و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق `IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
+> **تطبيق ومختبر عملي مرافق:** راجع التنفيذ المرجعي لتطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق `canonicalize_cache_key` و`validate_cache_response_headers` و`IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`
 > `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`
 
@@ -212,26 +212,46 @@ fn main() {
 **نقطة فحص قبل الخطأ القريب:**
 - **منع تصادم مفتاح الكاش بإعادة الترميز (`percent_encode_component`):** إعادة ترميز `&` و`=` داخل القيم يضمن اختلاف `/docs?lang=ar%26page%3D2` عن `/docs?lang=ar&page=2` تمامًا.
 - **حتمية الترتيب بـ `BTreeMap`:** ترتيب المفاتيح المسموحة أبجديًا يمنع تجزئة الكاش عبر تبديل ترتيب المعاملات (`?b=2&a=1` مقابل `?a=1&b=2`).
-- **توقّع الخطأ القريب:** حتى مع مفتاح كاش مطبَّع بدقة، ماذا يحدث إذا سمحت للـ CDN بتخزين استجابة مصادَق عليها تحمل ترويسة `Set-Cookie`؟
+- **توقّع الخطأ القريب:** إذا تحقّق مدقّق ترويسة `Cache-Control` عبر `split(',')` الساذج بحثًا عن `no-store` و`private`، فكيف تنجح ثلاث حمولات `RFC 9111 §5.2` في خداعه لتمرير استجابة مصادَق عليها إلى الكاش المشترك؟
 
-### خطأ قريب (Near-Miss): كاش `Set-Cookie` أو تجاهل التحقق من `Cache-Control: private`
+### خطأ قريب (Near-Miss): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
+
+القاعدة النحوية في **RFC 9111 §5.2** هي `cache-directive = token [ "=" ( token / quoted-string ) ]`؛ لذلك فإن تقسيم الترويسة بـ `split(',')` دون تتبّع الاقتباسات (`"..."` والهروب `\"`) أو التمييز بين التوجيه المجرّد والمقيَّد بقيمة يفتح ثلاث ثغرات تمرير فورية:
 
 ```rust
-// ❌ [runtime] السماح للـ CDN بتخزين استجابة مصادَق عليها تحمل Set-Cookie يُسرّب الجلسة لكل الزوار!
-fn may_store_in_shared_cdn(has_set_cookie: bool, is_authenticated: bool) -> bool {
-    let _ = (has_set_cookie, is_authenticated);
-    true // خطأ فادح: يخزّن استجابة خاصة في الكاش المشترك!
+// ❌ [runtime] محلّل split(',') الساذج يُخدَع بتهريب الفواصل داخل الاقتباسات وprivate="Set-Cookie" وتعارض public/s-maxage
+fn naive_auth_cache_control_ok(header: &str) -> bool {
+    let mut has_no_store = false;
+    let mut has_private = false;
+    for part in header.split(',') {
+        let name = part.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
+        if name == "no-store" { has_no_store = true; }
+        if name == "private" { has_private = true; }
+    }
+    has_no_store && has_private
 }
 
 fn main() {
+    // 1) تهريب داخل quoted-string: no-store و private مجرد نص داخل قيمة no-cache="..."
+    let smuggled = r#"no-cache="X-Foo, no-store, private, X-Bar""#;
+    // 2) private مقيّد بحقل (RFC 9111 §5.2.2.7): يحجب Set-Cookie فقط ويُبقي بقية الاستجابة قابلة للتخزين
+    let field_qualified = r#"no-store, private="Set-Cookie""#;
+    // 3) تعارض توجيهات الكاش المشترك: public أو s-maxage مع no-store و private
+    let conflicting = "no-store, private, public, s-maxage=3600";
+
     assert!(
-        !may_store_in_shared_cdn(true, true),
-        "Shared CDN stored authenticated Set-Cookie response!"
+        !naive_auth_cache_control_ok(smuggled)
+            && !naive_auth_cache_control_ok(field_qualified)
+            && !naive_auth_cache_control_ok(conflicting),
+        "Naive split(',') parser accepted smuggled/qualified/conflicting Cache-Control!"
     );
 }
 ```
 
-**لماذا يفشل؟** أي استجابة مصادَق عليها أو تحمل `Set-Cookie` يجب أن تُوسم بـ `Cache-Control: no-store, private` وتُستثنى كليًا من الكاش المشترك؛ وإلا تحوّل الـ CDN إلى أداة توزيع جماعي لجلسات الضحايا.
+**لماذا يفشل وكيف نغلقه بـ `RFC 9111 §5.2`؟**
+- **تهريب الفواصل داخل `quoted-string`:** يقطع `split(',')` سلسلة `no-cache="X-Foo, no-store, private, X-Bar"` فيقرأ `no-store` و`private` كتوجيهين مستقلّين رغم وجودهما داخل قيمة نصية مقتبسة؛ الحل هو محلّل بايتات يتتبّع حالة الاقتباس وأزواج الهروب `quoted-pair` (`\"` و`\\`) ويرفض الاقتباس غير المغلق وبايتات التحكم.
+- **التقييد بحقل (`private="Set-Cookie"`):** وفق **RFC 9111 §5.2.2.7**، وجود قيمة لـ `private` يقيّد الحجب بالحقل المذكور فقط لا بالاستجابة كاملة؛ يجب اشتراط `no-store` و`private` **غير مقيّدَين بقيمة** (`has_value == false`) في الاستجابات المصادَق عليها.
+- **التوجيهات المتعارضة (`public` / `s-maxage` / `max-age`):** وجود أي توجيه يسمح بالتخزين المشترك بجانب `no-store, private` يُربك تقييم الوكلاء الوسيطين ويجب رفضه بفشل مغلق (`ProtocolError::CachePolicyViolation`) كما في `parse_cache_control` و`validate_cache_response_headers` ضمن [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
 
 ---
 

@@ -170,13 +170,20 @@ mod sealed {
 /// سمة مغلقة تحصر نطاقات الرموز المسموح بها داخل هذه الوحدة فقط لمنع تزوير نطاق جديد.
 pub trait TokenScope: sealed::Sealed {}
 
-/// نطاق رمز التحقق من ملكية البريد الإلكتروني.
+/// نطاق رمز التحقق من ملكية البريد الإلكتروني (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug)]
-pub struct EmailVerifyScope;
+pub struct EmailVerifyScope(());
 
-/// نطاق رمز إعادة تعيين كلمة المرور.
+/// نطاق رمز إعادة تعيين كلمة المرور (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::modern_auth::PasswordResetScope;
+///
+/// // ❌ خطأ ترجمة E0451: الحقل الداخلي للعلامة خاص ولا يمكن إنشاؤها من خارج الوحدة
+/// let _forged = PasswordResetScope(());
+/// ```
 #[derive(Debug)]
-pub struct PasswordResetScope;
+pub struct PasswordResetScope(());
 
 impl sealed::Sealed for EmailVerifyScope {}
 impl sealed::Sealed for PasswordResetScope {}
@@ -811,6 +818,8 @@ mod tests {
 
     #[test]
     fn recovery_service_consumes_password_reset_once_and_bumps_session_version() {
+        assert_eq!(std::mem::size_of::<EmailVerifyScope>(), 0);
+        assert_eq!(std::mem::size_of::<PasswordResetScope>(), 0);
         let mut recovery = RecoveryService::new();
         assert_eq!(recovery.session_version(7), 1);
 
