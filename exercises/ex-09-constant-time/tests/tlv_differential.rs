@@ -501,13 +501,14 @@ fn strip_slice_suffixes(mut tail: &str) -> &str {
     }
 }
 
-fn contains_ident_token(compact: &str, ident: &str) -> bool {
+fn contains_ident_token(compact: &str, ident: &str, allow_field_access: bool) -> bool {
     let bytes = compact.as_bytes();
     let mut from = 0usize;
     while let Some(rel) = compact[from..].find(ident) {
         let pos = from + rel;
         let after = pos + ident.len();
-        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let before_ok = pos == 0
+            || (!is_ident_byte(bytes[pos - 1]) && (allow_field_access || bytes[pos - 1] != b'.'));
         let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
         if before_ok && after_ok {
             return true;
@@ -517,12 +518,12 @@ fn contains_ident_token(compact: &str, ident: &str) -> bool {
     false
 }
 
-fn references_secret_target(slice: &str, secret_bindings: &[String]) -> bool {
-    contains_ident_token(slice, "expected_pkce_digest")
+fn references_secret_target(slice: &str, secret_bindings: &[&str]) -> bool {
+    contains_ident_token(slice, "expected_pkce_digest", true)
         || count_call_occurrences(slice, "compute_educational_gateway_tag") > 0
         || secret_bindings
             .iter()
-            .any(|ident| contains_ident_token(slice, ident))
+            .any(|ident| contains_ident_token(slice, ident, false))
 }
 
 fn extract_balanced_parens(compact: &str, open_paren: usize) -> Option<&str> {
@@ -583,7 +584,7 @@ fn extract_receiver_before(compact: &str, dot_pos: usize) -> &str {
 }
 
 /// يكشف استدعاءات `.eq(` أو `.all(` أو `.any(` أو `PartialEq::eq` التي تمسّ وسم MAC أو بصمة PKCE.
-fn has_short_circuit_method_on_secrets(compact: &str, secret_bindings: &[String]) -> bool {
+fn has_short_circuit_method_on_secrets(compact: &str, secret_bindings: &[&str]) -> bool {
     for needle in [".eq(", ".all(", ".any("] {
         let mut from = 0usize;
         while let Some(rel) = compact[from..].find(needle) {
@@ -653,14 +654,15 @@ fn preceded_by_eq_op(compact: &str, mut pos: usize, allow_dot: bool) -> bool {
 }
 
 /// يكشف استخدام `==` أو `!=` مباشرةً على معرّف سري (مع استثناء فحوصات `.len()`).
-fn has_equality_op_on_ident(compact: &str, ident: &str) -> bool {
+fn has_equality_op_on_ident(compact: &str, ident: &str, allow_field_access: bool) -> bool {
     let bytes = compact.as_bytes();
     let mut from = 0usize;
 
     while let Some(rel) = compact[from..].find(ident) {
         let pos = from + rel;
         let after = pos + ident.len();
-        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let before_ok = pos == 0
+            || (!is_ident_byte(bytes[pos - 1]) && (allow_field_access || bytes[pos - 1] != b'.'));
         let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
 
         if before_ok && after_ok && !compact[after..].starts_with(".len(") {
@@ -668,7 +670,7 @@ fn has_equality_op_on_ident(compact: &str, ident: &str) -> bool {
             if tail.starts_with("==") || tail.starts_with("!=") {
                 return true;
             }
-            if preceded_by_eq_op(compact, pos, true) {
+            if preceded_by_eq_op(compact, pos, allow_field_access) {
                 return true;
             }
         }
@@ -719,11 +721,16 @@ fn has_equality_op_on_call(compact: &str, fn_name: &str) -> bool {
     false
 }
 
-/// يستخرج أسماء المتغيّرات المحلية المربوطة بقيمة MAC أو بصمة PKCE في `verify_gateway_packet`.
-fn extract_secret_bindings(body: &str) -> Vec<String> {
+struct SecretBinding {
+    name: String,
+    after_decl: usize,
+}
+
+/// يستخرج أسماء المتغيّرات المحلية المربوطة بقيمة MAC أو بصمة PKCE في `verify_gateway_packet` مع موضع نهاية التصريح.
+fn extract_secret_bindings(body: &str) -> Vec<SecretBinding> {
     let bytes = body.as_bytes();
     let len = bytes.len();
-    let mut bindings: Vec<String> = Vec::new();
+    let mut bindings: Vec<SecretBinding> = Vec::new();
     let mut from = 0usize;
 
     while let Some(rel) = body[from..].find("let") {
@@ -798,17 +805,49 @@ fn extract_secret_bindings(body: &str) -> Vec<String> {
             || rhs_compact.contains("expected_pkce_digest")
             || bindings
                 .iter()
-                .any(|existing| contains_ident_token(&rhs_compact, existing));
+                .any(|existing| contains_ident_token(&rhs_compact, &existing.name, false));
         let is_ct_result_or_len = rhs_compact.contains("ct_eq(")
             || rhs_compact.contains("constant_time_eq(")
             || rhs_compact.contains("ct_verify_pkce_s256_digest(")
             || rhs_compact.contains(".len(");
-        if binds_secret && !is_ct_result_or_len && !bindings.iter().any(|b| b == name) {
-            bindings.push(name.to_string());
+        if binds_secret && !is_ct_result_or_len && !bindings.iter().any(|b| b.name == name) {
+            bindings.push(SecretBinding {
+                name: name.to_string(),
+                after_decl: (j + 1).min(len),
+            });
         }
     }
 
     bindings
+}
+
+fn gateway_uses_short_circuit_eq(gateway_body: &str) -> bool {
+    let gateway_compact = compact_ws(gateway_body);
+    let secret_bindings = extract_secret_bindings(gateway_body);
+    has_short_circuit_method_on_secrets(&gateway_compact, &[])
+        || has_equality_op_on_ident(&gateway_compact, "expected_pkce_digest", true)
+        || has_equality_op_on_call(&gateway_compact, "compute_educational_gateway_tag")
+        || secret_bindings.iter().any(|binding| {
+            let scope_compact = compact_ws(&gateway_body[binding.after_decl..]);
+            has_equality_op_on_ident(&scope_compact, &binding.name, false)
+                || has_short_circuit_method_on_secrets(&scope_compact, &[binding.name.as_str()])
+        })
+}
+
+fn assert_gateway_anti_shortcut_invariants(gateway_body: &str) {
+    assert!(
+        !gateway_uses_short_circuit_eq(gateway_body),
+        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()`) على وسم MAC أو بصمة PKCE"
+    );
+
+    let gateway_compact = compact_ws(gateway_body);
+    let ct_eq_calls = count_call_occurrences(&gateway_compact, "ct_eq")
+        + count_call_occurrences(&gateway_compact, "constant_time_eq");
+    let pkce_ct_calls = count_call_occurrences(&gateway_compact, "ct_verify_pkce_s256_digest");
+    assert!(
+        ct_eq_calls >= 1 && (ct_eq_calls >= 2 || pkce_ct_calls >= 1),
+        "verify_gateway_packet يجب أن تتحقّق من وسم MAC عبر `ct_eq` أو `SecretBuf::constant_time_eq` ومن بصمة PKCE عبر `ct_eq` أو `SecretBuf::constant_time_eq` أو `ct_verify_pkce_s256_digest`"
+    );
 }
 
 fn assert_anti_shortcut_invariants() {
@@ -912,27 +951,7 @@ fn assert_anti_shortcut_invariants() {
     let milestone_code = strip_cfg_test_blocks(&strip_comments_and_literals(&milestone_raw));
     let gateway_body = extract_fn_body(&milestone_code, "verify_gateway_packet")
         .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
-    let gateway_compact = compact_ws(&gateway_body);
-    let secret_bindings = extract_secret_bindings(&gateway_body);
-    let uses_short_circuit_eq =
-        has_short_circuit_method_on_secrets(&gateway_compact, &secret_bindings)
-            || has_equality_op_on_ident(&gateway_compact, "expected_pkce_digest")
-            || has_equality_op_on_call(&gateway_compact, "compute_educational_gateway_tag")
-            || secret_bindings
-                .iter()
-                .any(|ident| has_equality_op_on_ident(&gateway_compact, ident));
-    assert!(
-        !uses_short_circuit_eq,
-        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()`) على وسم MAC أو بصمة PKCE"
-    );
-
-    let ct_eq_calls = count_call_occurrences(&gateway_compact, "ct_eq")
-        + count_call_occurrences(&gateway_compact, "constant_time_eq");
-    let pkce_ct_calls = count_call_occurrences(&gateway_compact, "ct_verify_pkce_s256_digest");
-    assert!(
-        ct_eq_calls >= 1 && (ct_eq_calls >= 2 || pkce_ct_calls >= 1),
-        "verify_gateway_packet يجب أن تتحقّق من وسم MAC عبر `ct_eq` أو `SecretBuf::constant_time_eq` ومن بصمة PKCE عبر `ct_eq` أو `SecretBuf::constant_time_eq` أو `ct_verify_pkce_s256_digest`"
-    );
+    assert_gateway_anti_shortcut_invariants(&gateway_body);
 }
 
 #[test]
@@ -943,4 +962,116 @@ fn tlv_differential_matches_reference_oracle() {
 #[test]
 fn anti_shortcut_invariants_hold() {
     assert_anti_shortcut_invariants();
+}
+
+#[test]
+fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
+    // 1) آمن: الوصول إلى حقل البنية `rec.tag == TAG_MAC` و `TAG_MAC == rec.tag` و `rec.tag.eq(&TAG_MAC)`
+    //    مع ربط محلي `let tag = compute_educational_gateway_tag(...)` ومقارنة الأسرار بـ `ct_eq`.
+    let safe_field_access = r#"
+        for rec in records {
+            if rec.tag == TAG_MAC || TAG_MAC == rec.tag || rec.tag.eq(&TAG_MAC) {
+                mac = Some(rec.value);
+            }
+        }
+        let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+        let other = rec.tag;
+        if other == TAG_MAC {
+            return Err(GatewayError::UnknownTag(other));
+        }
+        if !ct_eq(&tag, mac) {
+            return Err(GatewayError::AuthenticationFailed);
+        }
+        if !ct_eq(pkce, policy.expected_pkce_digest) {
+            return Err(GatewayError::PkceMismatch);
+        }
+    "#;
+    assert!(
+        !gateway_uses_short_circuit_eq(safe_field_access),
+        "struct field access rec.tag must not falsely trigger on local binding `let tag = ...`"
+    );
+    assert_gateway_anti_shortcut_invariants(safe_field_access);
+
+    // 2) آمن: إعادة استخدام اسم المعرّف قبل التصريح السري (`if tag == TAG_MAC` قبل `let tag = ...`).
+    let safe_pre_declaration = r#"
+        let tag = rec.tag;
+        if tag == TAG_MAC || tag.eq(&TAG_MAC) {
+            mac = Some(rec.value);
+        }
+        let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+        if !ct_eq(&tag, mac) {
+            return Err(GatewayError::AuthenticationFailed);
+        }
+        if !ct_eq(pkce, policy.expected_pkce_digest) {
+            return Err(GatewayError::PkceMismatch);
+        }
+    "#;
+    assert!(
+        !gateway_uses_short_circuit_eq(safe_pre_declaration),
+        "pre-declaration comparisons on an unrelated `tag` must not falsely trigger"
+    );
+    assert_gateway_anti_shortcut_invariants(safe_pre_declaration);
+
+    // 3) غير آمن: مقارنات قصيرة الدائرة على الربط السري أو على `policy.expected_pkce_digest`.
+    let unsafe_cases = [
+        (
+            "tag == mac",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if tag == mac { return Ok(req); }
+            "#,
+        ),
+        (
+            "mac != tag",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if mac != tag { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "tag.eq(mac)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !tag.eq(mac) { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "PartialEq::eq(&tag, &mac)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !PartialEq::eq(&tag, &mac) { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "policy.expected_pkce_digest == pkce",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+                if policy.expected_pkce_digest == pkce { return Ok(req); }
+            "#,
+        ),
+        (
+            "pkce != policy.expected_pkce_digest",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+                if pkce != policy.expected_pkce_digest { return Err(GatewayError::PkceMismatch); }
+            "#,
+        ),
+    ];
+    for (label, snippet) in unsafe_cases {
+        assert!(
+            gateway_uses_short_circuit_eq(snippet),
+            "unsafe shortcut snippet `{label}` must be rejected by the anti-shortcut guard"
+        );
+    }
+
+    // 4) تطبيق الحارس على جسم `verify_gateway_packet` الفعلي في `src/milestone.rs`.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let milestone_raw = fs::read_to_string(manifest_dir.join("src/milestone.rs"))
+        .expect("قراءة src/milestone.rs للفحص البنيوي");
+    let milestone_code = strip_cfg_test_blocks(&strip_comments_and_literals(&milestone_raw));
+    let gateway_body = extract_fn_body(&milestone_code, "verify_gateway_packet")
+        .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
+    assert_gateway_anti_shortcut_invariants(&gateway_body);
 }
