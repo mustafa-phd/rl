@@ -1,0 +1,164 @@
+use level_11_security::noise_transport::establish_xx_session_pair;
+use level_11_security::policy::{
+    Artifact, IsolationPolicy, PolicyViolation, SbomComponent, SlsaProvenance, compute_sha256_hex,
+    verify_artifact_provenance,
+};
+use level_11_security::telemetry::parse_traceparent;
+use rl_alloc_counter::{AllocDelta, CountingAllocator};
+
+#[global_allocator]
+static ALLOC: CountingAllocator = CountingAllocator::new();
+
+fn assert_telemetry_zero_allocs() {
+    let valid_header = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let invalid_header = "00-00000000000000000000000000000000-00f067aa0ba902b7-01";
+
+    let (ctx, parse_delta) = ALLOC.measure_allocs(|| parse_traceparent(valid_header));
+    let ctx = ctx.expect("valid W3C traceparent must parse");
+    assert_eq!(
+        parse_delta,
+        AllocDelta::ZERO,
+        "parse_traceparent(valid) must perform zero heap allocations: {parse_delta:?}"
+    );
+    assert_eq!(ctx.trace_id(), "4bf92f3577b34da6a3ce929d0e0e4736");
+    assert_eq!(ctx.parent_id(), "00f067aa0ba902b7");
+    assert_eq!(ctx.flags(), "01");
+
+    let (rejected, reject_delta) = ALLOC.measure_allocs(|| parse_traceparent(invalid_header));
+    assert_eq!(rejected, None);
+    assert_eq!(
+        reject_delta,
+        AllocDelta::ZERO,
+        "parse_traceparent(invalid) must perform zero heap allocations: {reject_delta:?}"
+    );
+
+    let (child, child_delta) = ALLOC.measure_allocs(|| ctx.child_traceparent("b7ad6b7169203331"));
+    let child = child.expect("valid child span id must format");
+    assert_eq!(
+        child_delta,
+        AllocDelta::ZERO,
+        "TraceContext::child_traceparent must perform zero heap allocations: {child_delta:?}"
+    );
+    assert_eq!(
+        child,
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"
+    );
+}
+
+fn assert_policy_zero_allocs() {
+    let binary = b"\x7fELF-level-11-zero-alloc-artifact-v1";
+    let expected_sha = compute_sha256_hex(binary);
+    let prov = SlsaProvenance {
+        artifact_name: "edge-gateway".into(),
+        expected_sha256_hex: expected_sha.clone(),
+        trusted_builder: "https://github.com/actions/runner".into(),
+        sbom: vec![SbomComponent {
+            name: "snow".into(),
+            version: "0.9".into(),
+            sha256_hex: expected_sha,
+        }],
+    };
+    let mut upper_prov = prov.clone();
+    upper_prov.expected_sha256_hex = upper_prov.expected_sha256_hex.to_ascii_uppercase();
+
+    let (res, delta) = ALLOC.measure_allocs(|| {
+        verify_artifact_provenance(binary, "https://github.com/actions/runner", &prov)
+    });
+    assert_eq!(res, Ok(()));
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(lowercase) must perform zero heap allocations: {delta:?}"
+    );
+
+    let (upper_res, upper_delta) = ALLOC.measure_allocs(|| {
+        verify_artifact_provenance(binary, "https://github.com/actions/runner", &upper_prov)
+    });
+    assert_eq!(upper_res, Ok(()));
+    assert_eq!(
+        upper_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(uppercase) must perform zero heap allocations: {upper_delta:?}"
+    );
+
+    let (mismatch_res, mismatch_delta) = ALLOC.measure_allocs(|| {
+        verify_artifact_provenance(b"tampered", "https://github.com/actions/runner", &prov)
+    });
+    assert_eq!(mismatch_res, Err(PolicyViolation::DigestMismatch));
+    assert_eq!(
+        mismatch_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(mismatch) must perform zero heap allocations: {mismatch_delta:?}"
+    );
+
+    let verified = Artifact::new("edge-gateway", binary.to_vec())
+        .verify("https://github.com/actions/runner", &prov)
+        .expect("artifact provenance must verify");
+
+    let (digest, digest_delta) = ALLOC.measure_allocs(|| *verified.sha256_digest());
+    assert_eq!(
+        digest_delta,
+        AllocDelta::ZERO,
+        "Artifact::sha256_digest must perform zero heap allocations: {digest_delta:?}"
+    );
+    assert_eq!(digest.len(), 32);
+
+    let policy = IsolationPolicy::hardened_default()
+        .validate_baseline()
+        .expect("hardened default policy must validate");
+    let (allowed, check_delta) = ALLOC.measure_allocs(|| policy.check_syscall("read"));
+    assert_eq!(allowed, Ok(()));
+    assert_eq!(
+        check_delta,
+        AllocDelta::ZERO,
+        "IsolationPolicy<Validated>::check_syscall(allowed) must perform zero heap allocations: {check_delta:?}"
+    );
+}
+
+fn assert_noise_into_zero_allocs() {
+    let (initiator, responder) = establish_xx_session_pair().expect("handshake must succeed");
+    let responder_pub: [u8; 32] = initiator
+        .remote_static_public_key()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let initiator_pub: [u8; 32] = responder
+        .remote_static_public_key()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut initiator = initiator.pin_remote_static(&responder_pub).unwrap();
+    let mut responder = responder.pin_remote_static(&initiator_pub).unwrap();
+
+    let plaintext = b"level-11-steady-state-zero-alloc-noise-frame";
+    let mut ct_buf = [0u8; 128];
+    let mut pt_buf = [0u8; 128];
+
+    let (ct_len, enc_delta) =
+        ALLOC.measure_allocs(|| initiator.encrypt_into(plaintext, &mut ct_buf));
+    let ct_len = ct_len.expect("encrypt_into must succeed");
+    assert_eq!(
+        enc_delta,
+        AllocDelta::ZERO,
+        "NoiseSession::encrypt_into must perform zero heap allocations: {enc_delta:?}"
+    );
+
+    let (pt_len, dec_delta) =
+        ALLOC.measure_allocs(|| responder.decrypt_into(&ct_buf[..ct_len], &mut pt_buf));
+    let pt_len = pt_len.expect("decrypt_into must succeed");
+    assert_eq!(
+        dec_delta,
+        AllocDelta::ZERO,
+        "NoiseSession::decrypt_into must perform zero heap allocations: {dec_delta:?}"
+    );
+    assert_eq!(&pt_buf[..pt_len], plaintext);
+}
+
+/// Runs all level-11-security allocation budget assertions in a single test thread so the
+/// global `CountingAllocator` observes deterministic counts without parallel test noise.
+#[test]
+fn level_11_zero_allocation_budgets() {
+    assert_telemetry_zero_allocs();
+    assert_policy_zero_allocs();
+    assert_noise_into_zero_allocs();
+}

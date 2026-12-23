@@ -16,7 +16,9 @@ thiserror = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+rl-alloc-counter = { path = "../rl-alloc-counter" }
 rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
