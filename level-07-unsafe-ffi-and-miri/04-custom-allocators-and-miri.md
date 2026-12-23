@@ -2,7 +2,7 @@
 
 تسمح Rust باستبدال مخصّص الذاكرة عبر **`GlobalAlloc`** وتهيئة الذاكرة غير المهيأة بأمان عبر **`MaybeUninit<T>`** دون قراءة بايتات عشوائية، وتوفّر أداة **Miri** (مفسّر Rust الوسيط) لاكتشاف السلوك غير المعرّف (UB) وانتهاكات الترادف وتسريب الذاكرة آليًا.
 
-**خريطة الدرس:** نبدأ بمثال `GlobalAlloc` و`MaybeUninit<T>`، ثم نقارن `ptr::write` بـ `*ptr = v` ودور **Miri**، ونشرح استعادة `Send`/`Sync` على `NonNull<T>`، ونختم بحارس التهيئة `InitGuard` وفحص الإسقاط (`dropck`).
+**خريطة الدرس:** نبدأ بمثال `GlobalAlloc` و`MaybeUninit<T>`، ثم نقارن `ptr::write` بـ `*ptr = v` ودور **Miri**، ونشرح استعادة `Send`/`Sync` على `NonNull<T>`، ونختم بحارس التفكيك `StageGuard` وفحص الإسقاط (`dropck`).
 
 ## مثال عملي
 
@@ -97,71 +97,80 @@ fn main() {
 - **`unsafe impl<T: Sync> Sync for RawBox<T> {}`** — سليم فقط لأن `&RawBox<T>` لا يمنح إلا `&T` عبر `Deref` دون تعديل داخلي غير متزامن، فـ `T: Sync` يضمن أمان القراءة المشتركة.
 - **فخ قريب:** كتابة `unsafe impl<T> Send for RawBox<T>` دون قيد `T: Send` تسمح بنقل `RawBox<Rc<u32>>` بين الخيوط وتسبّب سباق بيانات (**UB**) على عدّاد المراجع غير الذرّي!
 
-## التهيئة الآمنة ضد الانهيار (`InitGuard`) وفحص الإسقاط (`PhantomData<T>` و `dropck`)
+## التهيئة الآمنة ضد الانهيار (`StageGuard`) وفحص الإسقاط (`PhantomData<T>` و `dropck`)
 
 هناك عقدان حرجان لا يفرضهما المترجم تلقائيًا عند بناء هياكل منخفضة المستوى حول `MaybeUninit<T>` و`NonNull<T>`:
 
-1. **تنظيف `MaybeUninit<T>` الجزئي عند `panic!` (`InitGuard` + `assume_init_drop` + `mem::forget`):** لأن `MaybeUninit<T>` لا يُسقط محتواه تلقائيًا، فإن أي `panic!` أثناء تهيئة العنصر `k` من `[MaybeUninit<T>; N]` يسرّب العناصر `0..k` المهيأة مسبقًا. الحل هو حارس `Drop` محلي (`InitGuard`) يتتبع `initialized` ويستدعي **`assume_init_drop()`** على `0..self.initialized` فقط عند الانهيار، ثم نُعطّله بـ **`std::mem::forget(guard)`** فور اكتمال جميع العناصر `N` قبل استدعاء `assume_init()`.
+1. **تنظيف `MaybeUninit<A>` عند `panic!` في تهيئة متعددة المراحل (`StageGuard` + `assume_init_drop` + `mem::forget`):** لأن `MaybeUninit<A>` لا يُسقط محتواه تلقائيًا، فإن أي `panic!` أثناء تهيئة المرحلة الثانية في `init_pair<A, B>` يسرّب القيمة المهيّأة في المرحلة الأولى. الحل هو حارس `Drop` محلي (`StageGuard<'a, A>`) يستدعي **`assume_init_drop()`** على `first` عند الانهيار فقط، ثم نُعطّله بـ **`std::mem::forget(guard)`** فور نجاح المرحلة الثانية قبل استدعاء `assume_init()`.
 2. **إبلاغ مدقق الإسقاط (`dropck`) بالملكية عبر `PhantomData<T>` على أغلفة `NonNull<T>`:**
-   - المؤشر الخام `NonNull<T>` لا يخبر **`dropck`** أن الهيكل (مثل `OwnedBox<T>`) **يملك `T`** وسيُشغّل `Drop::drop` عليه عند التحرير؛ دون `_marker: PhantomData<T>` قد يسمح المترجم لقيمة داخل `T` بحمل مرجع ينتهي عمره قبل تشغيل `Drop` (ثغرة Use-After-Free عند الإسقاط).
+   - المؤشر الخام `NonNull<T>` لا يخبر **`dropck`** أن الهيكل (مثل `HeapSlot<T>`) **يملك `T`** وسيُشغّل `Drop::drop` عليه عند التحرير؛ دون `_marker: PhantomData<T>` قد يسمح المترجم لقيمة داخل `T` بحمل مرجع ينتهي عمره قبل تشغيل `Drop` (ثغرة Use-After-Free عند الإسقاط).
    - لاحظ الفرق: **`PhantomData<T>`** يعلن الملكية لـ `dropck` (مع بقاء التغاير مشتركًا)، بينما **`PhantomData<*mut T>`** يفرض عدم التغاير (`Invariant`) دون إعلان ملكية `dropck`.
 
 ```rust
+use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::mem::{self, MaybeUninit};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 
-// 1) حارس Drop لتنظيف الخانات المهيأة جزئيًا فقط عند حدوث panic
-struct InitGuard<'a, T, const N: usize> {
-    buf: &'a mut [MaybeUninit<T>; N],
-    initialized: usize,
+// 1) حارس Drop مرحلي لتنظيف `MaybeUninit<A>` فقط إذا انهارت المرحلة الثانية
+struct StageGuard<'a, A> {
+    first: &'a mut MaybeUninit<A>,
 }
 
-impl<T, const N: usize> Drop for InitGuard<'_, T, N> {
+impl<A> Drop for StageGuard<'_, A> {
     fn drop(&mut self) {
-        for slot in &mut self.buf[..self.initialized] {
-            // SAFETY: الخانات `0..self.initialized` كُتبت فيها قيم `T` صالحة قبل الانهيار.
-            unsafe { slot.assume_init_drop(); }
-        }
+        // SAFETY: كُتبت قيمة `A` صالحة داخل `self.first` قبل إنشاء الحارس.
+        unsafe { self.first.assume_init_drop(); }
     }
 }
 
-fn try_init_array<T, const N: usize>(mut init: impl FnMut(usize) -> T) -> [T; N] {
-    let mut buf: [MaybeUninit<T>; N] = [const { MaybeUninit::uninit() }; N];
-    let mut guard = InitGuard { buf: &mut buf, initialized: 0 };
-    for i in 0..N {
-        guard.buf[i].write(init(i));
-        guard.initialized += 1;
-    }
-    mem::forget(guard); // نجاح كامل: عطّل الحارس حتى لا يسقط العناصر المهيأة
-    // SAFETY: جميع الخانات الـ `N` مهيأة بالكامل بعد انتهاء الحلقة دون panic.
-    buf.map(|slot| unsafe { slot.assume_init() })
+fn init_pair<A, B>(make_a: impl FnOnce() -> A, make_b: impl FnOnce() -> B) -> (A, B) {
+    let mut first = MaybeUninit::uninit();
+    first.write(make_a());
+    let guard = StageGuard { first: &mut first };
+    let second = make_b(); // عند حدوث panic هنا، يُسقط StageGuard قيمة `first`
+    mem::forget(guard); // نجاح المرحلتين: عطّل الحارس حتى لا تُسقط `first` مرتين
+    // SAFETY: كُتبت `first` بالكامل أعلاه ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
+    (unsafe { first.assume_init() }, second)
 }
 
-// 2) غلاف مالك حول NonNull<T> مع PhantomData<T> لإبلاغ dropck بالملكية
-struct OwnedBox<T> {
+// 2) غلاف مالك على الكومة حول NonNull<T> + PhantomData<T> مع دعم آمن للأنواع ZST
+struct HeapSlot<T> {
     ptr: NonNull<T>,
     _marker: PhantomData<T>,
 }
 
-impl<T> OwnedBox<T> {
+impl<T> HeapSlot<T> {
     fn new(value: T) -> Self {
-        // SAFETY: `Box::into_raw` يعيد دائمًا مؤشرًا غير صفري ومحاذًى.
-        let ptr = unsafe { NonNull::new_unchecked(Box::into_raw(Box::new(value))) };
+        let ptr = if size_of::<T>() == 0 {
+            NonNull::dangling()
+        } else {
+            let layout = Layout::new::<T>();
+            // SAFETY: `size_of::<T>() > 0` لذا `layout` غير صفري وصالح للتخصيص.
+            let raw = unsafe { alloc(layout) as *mut T };
+            NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout))
+        };
+        // SAFETY: `ptr` محاذًى وصالح للكتابة لـ `T` (بما في ذلك ZST عبر `NonNull::dangling()`).
+        unsafe { ptr.as_ptr().write(value); }
         Self { ptr, _marker: PhantomData }
     }
-    fn get(&self) -> &T {
-        // SAFETY: `self.ptr` مملوك حصريًا وصالح طوال عمر `&self`.
+
+    fn as_ref(&self) -> &T {
+        // SAFETY: `self.ptr` محاذًى ومملوك حصريًا وصالح للقراءة طوال `&self`.
         unsafe { self.ptr.as_ref() }
     }
 }
 
-impl<T> Drop for OwnedBox<T> {
+impl<T> Drop for HeapSlot<T> {
     fn drop(&mut self) {
-        // SAFETY: `self.ptr` أُنشئ عبر `Box::into_raw` ويُحرّر هنا مرة واحدة فقط.
-        unsafe { drop(Box::from_raw(self.ptr.as_ptr())); }
+        // SAFETY: القيمة مهيأة ومملوكة حصريًا وتُسقط هنا مرة واحدة فقط.
+        unsafe { self.ptr.as_ptr().drop_in_place(); }
+        if size_of::<T>() != 0 {
+            // SAFETY: `self.ptr` خُصّص عبر `alloc(Layout::new::<T>())` بنفس الـ `Layout`.
+            unsafe { dealloc(self.ptr.as_ptr() as *mut u8, Layout::new::<T>()); }
+        }
     }
 }
 
@@ -173,38 +182,42 @@ impl Drop for DropCount<'_> {
 fn main() {
     let drops = Cell::new(0usize);
     let res = catch_unwind(AssertUnwindSafe(|| {
-        let _arr: [DropCount<'_>; 4] = try_init_array(|i| {
-            assert!(i != 2, "فشل متعمد عند العنصر 2");
-            DropCount(&drops)
-        });
+        let _pair: (DropCount<'_>, u8) = init_pair(
+            || DropCount(&drops),
+            || panic!("فشل متعمد في المرحلة الثانية"),
+        );
     }));
     assert!(res.is_err());
-    assert_eq!(drops.get(), 2); // نُظّف العنصران 0 و 1 فقط دون تسريب أو إسقاط غير مهيأ
+    assert_eq!(drops.get(), 1); // نُظّفت المرحلة الأولى فقط دون تسريب
 
-    let boxed = OwnedBox::new(42u32);
-    assert_eq!(*boxed.get(), 42);
-    println!("partial_drops={}, boxed={}", drops.get(), boxed.get());
+    let (_ok_a, ok_b) = init_pair(|| DropCount(&drops), || 7u8);
+    assert_eq!(ok_b, 7);
+
+    let slot = HeapSlot::new(42u32);
+    let zst_slot = HeapSlot::new(());
+    assert_eq!(*slot.as_ref(), 42);
+    assert_eq!(*zst_slot.as_ref(), ());
+    println!("unwind_drops={}, slot={}", drops.get(), slot.as_ref());
 }
 ```
 
-> **ملاحظة تصميمية على `OwnedBox<T>`:** لا يلزم وضع **`#[repr(transparent)]`** على `OwnedBox<T>` ما لم يعبر حدود FFI؛ كما أن `OwnedBox<T>` في المختبر [`memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs) يغفل تطبيق **`Send`/`Sync`** عمدًا (فيبقى **`!Send + !Sync`** تلقائيًا بسبب `NonNull<T>`) حتى يثبت المبرمج شروط التزامن ويطبّقهما يدويًا كما في `RawBox<T>`.
+> **ملاحظة تصميمية على `HeapSlot<T>`:** لا يلزم وضع **`#[repr(transparent)]`** على `HeapSlot<T>` ما لم يعبر حدود FFI؛ كما أن `HeapSlot<T>` هنا (ومثيله `OwnedBox<T>` في المختبر [`memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs)) يغفل تطبيق **`Send`/`Sync`** عمدًا (فيبقى **`!Send + !Sync`** تلقائيًا بسبب `NonNull<T>`) حتى يثبت المبرمج شروط التزامن ويطبّقهما يدويًا كما في `RawBox<T>`.
 
-### مخطط دورة حياة `MaybeUninit<T>` مع حارس التفكيك `InitGuard`
+### مخطط دورة حياة `MaybeUninit<A>` مع حارس التفكيك `StageGuard`
 
-يوضّح المخطط التالي كيف يضمن `InitGuard` إسقاط البادئة المهيّأة فقط عند حدوث `panic!` في منتصف التهيئة دون لمس الخانات غير المهيّأة:
+يوضّح المخطط التالي كيف يضمن `StageGuard` إسقاط المرحلة الأولى المهيّأة عند حدوث `panic!` في المرحلة الثانية دون تسريب أو إسقاط مزدوج:
 
 ```text
-buf: [ MaybeUninit<T>; 4 ]   (guard.initialized = 0)
-  i = 0 -> write(T0) -> initialized = 1  [ Init | Uninit | Uninit | Uninit ]
-  i = 1 -> write(T1) -> initialized = 2  [ Init | Init   | Uninit | Uninit ]
-  i = 2 -> init(2) ──┬── panic! ──> InitGuard::drop() يسقط [0..2] فقط عبر assume_init_drop()
-                     │              (لا تسريب لـ 0..2 ولا UB على 2..4)
-                     └── Ok(T2), Ok(T3) -> initialized = 4
-                                        -> mem::forget(guard)  (تعطيل الحارس)
-                                        -> assume_init()       (إرجاع [T; 4])
+first: MaybeUninit<A>
+  1) first.write(make_a())  -> [ Init(A) ]
+  2) guard = StageGuard { first: &mut first }
+  3) make_b() ──┬── panic! ──> StageGuard::drop() يسقط `first` عبر assume_init_drop()
+                │              (لا تسريب لـ A عند التفكيك)
+                └── Ok(B)  ──> mem::forget(guard)   (تعطيل الحارس)
+                           ──> (first.assume_init(), B)  (إرجاع الزوج بأمان)
 ```
 
-بهذا النمط لا يقع تسريب ذاكرة عند التفكيك ولا تُستدعى `Drop` على أي خانة غير مهيّأة، سواء في التخصيص المكدسي أو على الكومة.
+بهذا النمط لا يقع تسريب ذاكرة عند التفكيك ولا تُستدعى `Drop` مرتين على القيمة نفسها، سواء في التهيئة المرحلية على المكدس أو عند تعميم الحارس على مصفوفات أو مخازن على الكومة.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
