@@ -80,7 +80,7 @@ serde = { workspace = true, optional = true }
 > cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features
 > ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق تغليف الرؤية (`workspace_auth`) وحلّ الميزات الإضافية (`resolve_additive_features`) والميزة الاختيارية `audit-tags` (`format_audit_tag`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` ثم `--all-features`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تغليف الرؤية (`tenant_registry`: `register_tenant` و`TenantId`) وحلّ الميزات الإضافية (`resolve_additive_features`) والميزة الاختيارية `audit-tags` (`format_audit_tag`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` ثم `--all-features`.
 
 ### خطأ قريب (Near-Miss)
 

@@ -6909,5 +6909,139 @@ class TestExerciseAntiSpoilerGuardrail(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class TestExerciseSymbolDriftGuardrail(unittest.TestCase):
+    def _seed_exercise_crate(
+        self,
+        root: pathlib.Path,
+        crate_name: str,
+        lib_rs: str,
+        tests_rs: str | None = None,
+    ) -> pathlib.Path:
+        crate_dir = root / "exercises" / crate_name
+        src_dir = crate_dir / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "lib.rs").write_text(lib_rs, encoding="utf-8")
+        if tests_rs is not None:
+            tests_dir = crate_dir / "tests"
+            tests_dir.mkdir(parents=True, exist_ok=True)
+            (tests_dir / "integration.rs").write_text(tests_rs, encoding="utf-8")
+        return crate_dir
+
+    def test_valid_starter_lab_symbols_and_ignored_non_crate_tokens_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_exercise_crate(
+                root,
+                "ex-03-errors-and-macros",
+                "pub enum RetryBudgetError { MissingDuration }\n"
+                "pub fn parse_retry_delay_ms(_raw: &str) -> Result<u32, RetryBudgetError> { todo!() }\n"
+                "pub struct ReleaseVer;\n"
+                "impl ReleaseVer { pub fn evaluate_upgrade(self) -> bool { todo!() } }\n"
+                "pub struct Wrapper<T>(pub T);\n"
+                "#[macro_export]\n"
+                "macro_rules! header_rules { () => {}; }\n"
+                "// deleted_in_comment_only should not be indexed\n"
+                "const DOC_HINT: &str = \"deleted_in_string_only\";\n",
+                tests_rs="fn helper_in_test() {}\n",
+            )
+            lesson_dir = root / "level-03-tooling-errors-testing-macros"
+            lesson_dir.mkdir(parents=True)
+            lesson = lesson_dir / "01-demo.md"
+            text = (
+                "# Lesson\n\n"
+                "> **مختبر بداية عملي (`Starter Lab`):** طبّق `RetryBudgetError` "
+                "(`Display` و `Error::source()` و `From<ParseIntError>`) و `parse_retry_delay_ms` "
+                "و `ReleaseVer::evaluate_upgrade` و `Wrapper<State>` و `header_rules!` "
+                "و `helper_in_test` مع `#[non_exhaustive]` و `audit-tags` و `>=1.0.0` "
+                "و `tests/integration.rs` و `milestone::*` و `flush()` و `ExitCode` "
+                "في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) "
+                "عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_starter_lab_symbol_parity(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_starter_lab_reports_deleted_fn_type_macro_method_and_comment_only_symbols(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_exercise_crate(
+                root,
+                "ex-03-errors-and-macros",
+                "pub struct ReleaseVer;\n"
+                "impl ReleaseVer { pub fn evaluate_upgrade(self) -> bool { todo!() } }\n"
+                "// ConfigError parse_port kv_pairs! old_only_in_comment\n"
+                "const HINT: &str = \"old_only_in_string\";\n",
+            )
+            lesson_dir = root / "level-03-tooling-errors-testing-macros"
+            lesson_dir.mkdir(parents=True)
+            lesson = lesson_dir / "02-errors.md"
+            text = (
+                "# Lesson\n\n"
+                "> **مختبر بداية عملي (`Starter Lab`):** طبّق `ConfigError` و `parse_port` "
+                "و `kv_pairs!` و `SemVer::is_cargo_compatible` و `ReleaseVer::deleted_method` "
+                "و `old_only_in_comment` و `old_only_in_string` "
+                "في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_starter_lab_symbol_parity(lesson, text, root, errors)
+            joined = "\n".join(errors)
+            for missing in (
+                "`ConfigError`",
+                "`parse_port`",
+                "`kv_pairs!`",
+                "`SemVer::is_cargo_compatible`",
+                "`ReleaseVer::deleted_method`",
+                "`old_only_in_comment`",
+                "`old_only_in_string`",
+            ):
+                self.assertIn(missing, joined)
+            self.assertEqual(len(errors), 7)
+
+    def test_exercise_readme_fix_list_column_detects_stale_symbols_and_accepts_valid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_exercise_crate(
+                root,
+                "ex-03-errors-and-macros",
+                "pub mod milestone { pub fn validate_policy_stream() {} }\n"
+                "pub fn parse_retry_delay_ms() {}\n"
+                "#[macro_export]\n"
+                "macro_rules! header_rules { () => {}; }\n",
+            )
+            readme = root / "exercises" / "README.md"
+            readme.write_text(
+                "| الحزمة | المستوى | المفهوم الأساسي | المطلوب إصلاحه | أمر الاختبار |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "| **`ex-03-errors-and-macros`** | المستوى 3 | الأخطاء | "
+                "`parse_retry_delay_ms`/`header_rules!`/`milestone::validate_policy_stream`، "
+                "5 `drills/`، و`milestone::*` | "
+                "`cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` |\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_readme_symbol_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            readme.write_text(
+                "| الحزمة | المستوى | المفهوم الأساسي | المطلوب إصلاحه | أمر الاختبار |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "| **`ex-03-errors-and-macros`** | المستوى 3 | الأخطاء | "
+                "`ConfigError`/`kv_pairs!`/`SemVer::is_cargo_compatible` | "
+                "`cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` |\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_readme_symbol_parity(root, bad_errors)
+            joined = "\n".join(bad_errors)
+            self.assertIn("`ConfigError`", joined)
+            self.assertIn("`kv_pairs!`", joined)
+            self.assertIn("`SemVer::is_cargo_compatible`", joined)
+            self.assertEqual(len(bad_errors), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

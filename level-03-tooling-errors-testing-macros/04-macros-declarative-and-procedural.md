@@ -380,7 +380,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` وملتهم الرموز `kv_pairs!` وتدريبات نظافة الماكروز في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` وملتهم الرموز `header_rules!` وتدريبات نظافة الماكروز في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
 ### خطأ قريب (Near-Miss)
 

@@ -62,7 +62,7 @@ all-features = true # يبني التوثيق على docs.rs بجميع الـ F
 # قبل النشر: cargo package --list | cargo publish --dry-run | cargo semver-checks
 ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق توافق `SemVer` (`SemVer::is_cargo_compatible` لـ `>=1.0.0` و `0.x.y` و `0.0.x`) ومطابقة `#[non_exhaustive]` (`ApiStatus` و `classify_api_status`) واختبار ميزة `audit-tags` (`tests/semver_boundary.rs`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تقييم ترقيات `SemVer` (`ReleaseVer::evaluate_upgrade` و`UpgradeImpact` لـ `>=1.0.0` و`0.x.y` و`0.0.x`) ومطابقة `#[non_exhaustive]` (`HealthProbe` و`probe_severity`) وميزة `audit-tags` (`tests/semver_boundary.rs`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
 
 ### خطأ قريب (Near-Miss)
 
