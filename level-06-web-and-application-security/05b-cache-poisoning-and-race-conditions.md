@@ -85,7 +85,7 @@ fn validate_cache_request_path(
         }
     }
     if !path.starts_with('/') || path.contains(['\\', '#', '?', ';']) || path.contains("//")
-        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || path.bytes().any(|b| b <= 0x20 || b == 0x7f)
         || path.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
     {
         return Err("unsafe raw cache path rejected");
@@ -95,7 +95,7 @@ fn validate_cache_request_path(
         let (seg, changed) = percent_decode_once(raw_seg)?;
         if changed && percent_decode_once(&seg)?.1 { return Err("multi-layer cache path encoding rejected"); }
         if seg.contains(['\\', '#', '?', ';']) || seg.contains("//")
-            || seg.bytes().any(|b| b < 0x20 || b == 0x7f) || seg == "." || seg == ".."
+            || seg.bytes().any(|b| b <= 0x20 || b == 0x7f) || seg == "." || seg == ".."
             || seg.split('/').map(|s| s.split(';').next().unwrap_or("")).any(|s| s == "." || s == "..")
         {
             return Err("unsafe decoded cache path segment rejected");
@@ -107,9 +107,10 @@ fn validate_cache_request_path(
     if !decoded_path.starts_with('/') || decoded_path.contains("//") { return Err("unsafe decoded cache path rejected"); }
     let lower = decoded_path.to_ascii_lowercase();
     let trimmed = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
-    if (trimmed == "/account" || trimmed.starts_with("/account/"))
-        && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js"))
-    {
+    let matches_account = trimmed == "/account"
+        || (trimmed.len() > "/account".len() && trimmed.starts_with("/account")
+            && matches!(trimmed.as_bytes()["/account".len()], b'/' | b'.' | b';'));
+    if matches_account && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js")) {
         return Err("Web Cache Deception path confusion rejected");
     }
     Ok(format!("{method_upper} {canonical_path}"))
@@ -122,6 +123,10 @@ fn main() {
     assert!(validate_cache_request_path("GET", "/docs", 0, &[("X-Forwarded-Host", "evil.com")]).is_err());
     assert!(validate_cache_request_path("GET", "/static/..;/account/settings/x.css", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/account/settings/nonexistent.css", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account.css", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account.js", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account;v=1.png", 0, &[]).is_err());
+    assert!(validate_cache_request_path("GET", "/account.css%20", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/account/settings/x.css%20", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/account/settings%3bv=1.js", 0, &[]).is_err());
     assert!(validate_cache_request_path("GET", "/%61ccount/settings/x.css", 0, &[]).is_err());
@@ -129,8 +134,7 @@ fn main() {
     let enc_upper = validate_cache_request_path("GET", "/docs/user%2Fprofile", 0, &[]).unwrap();
     let enc_lower = validate_cache_request_path("GET", "/docs/user%2fprofile", 0, &[]).unwrap();
     let lit_slash = validate_cache_request_path("GET", "/docs/user/profile", 0, &[]).unwrap();
-    assert_eq!(enc_upper, "GET /docs/user%2Fprofile");
-    assert_eq!(enc_lower, enc_upper);
+    assert_eq!((enc_upper.as_str(), enc_lower.as_str()), ("GET /docs/user%2Fprofile", "GET /docs/user%2Fprofile"));
     assert_ne!(enc_upper, lit_slash);
     assert_eq!(validate_cache_request_path("GET", "/accountant/logo.css", 0, &[]), Ok("GET /accountant/logo.css".into()));
     assert_eq!(validate_cache_request_path("GET", "/docs", 0, &[]), Ok("GET /docs".into()));

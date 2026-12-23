@@ -6,7 +6,7 @@
 
 ## الكفاءات الهندسية المكتسبة بعد الإتمام
 
-- بناء مكتبات `#![no_std]` نقية بلا تخصيص `Heap` وبصفر تبعيات خارجية باستخدام `core` ومخازن المكدس ثابتة السعة (`FixedBuf<N>`)، وفهم دور `#[panic_handler]` و `alloc`.
+- بناء مكتبات `#![no_std]` نقية بلا تخصيص `Heap` وبصفر تبعيات خارجية باستخدام `core` ومخازن المكدس ثابتة السعة (`StackLog<N>`)، وفهم دور `#[panic_handler]` و `alloc`.
 - التعامل السليم مع سجلات العتاد المربوطة بالذاكرة (`MMIO`) عبر `read_volatile`/`write_volatile` وحواجز `DMA` والأقسام الحرجة للمقاطعات دون حذف تحسينات المترجم.
 - كتابة مشغّلات أجهزة محمولة عبر سمات `embedded-hal` (`OutputPin`/`SpiDevice`) قابلة للاختبار الكامل على المضيف باستخدام `Mock` دون عتاد فعلي.
 - فرض سلامة الإدخال/الإخراج (`OwnedFd`/`BorrowedFd`) وتقييد سطح هجوم العملية عبر `seccomp-bpf` و `Landlock` و `cap-std`.
@@ -26,7 +26,7 @@
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
-| 10.1 | [البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](./01-no-std-and-alloc.md) | الفصل بين `core` و `alloc` و `std`، `#[panic_handler]`، وبناء مخازن ثابتة السعة `FixedBuf<N>` على المكدس. |
+| 10.1 | [البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](./01-no-std-and-alloc.md) | الفصل بين `core` و `alloc` و `std`، `#[panic_handler]`، وبناء مخازن ثابتة السعة `StackLog<N>` على المكدس. |
 | 10.2 | [العتاد، `MMIO`، والمقاطعات](./02-mmio-volatile-and-interrupts.md) | `read_volatile`/`write_volatile`، تماسك `DMA` (`D-Cache Clean`/`Invalidate` وحواجز العتاد `dsb`/`dmb`)، وتأمين الأقسام الحرجة للمقاطعات. |
 | 10.2ب | [طبقة تجريد العتاد المحمولة (`embedded-hal`)](./02b-embedded-hal-drivers.md) | فصل منطق المشغّل عن الشريحة عبر `OutputPin`/`SpiDevice` واختباره حتميًا بـ `Mock`. |
 | 10.3 | [استدعاءات النظام والعزل الأمني](./03-syscalls-and-sandboxing.md) | استدعاءات النظام المباشرة، سلامة الواصفات (`OwnedFd`)، وعزل العمليات بـ `seccomp-bpf` و `Landlock` و `cap-std`. |

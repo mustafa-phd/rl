@@ -7976,5 +7976,117 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
             self.assertTrue(any("auth lesson budget is <= 70 lines" in e for e in bad_errors))
 
 
+class TestLessonProseSymbolDrift(unittest.TestCase):
+    def _create_fixture(self, root: pathlib.Path, lesson_md: str) -> None:
+        level_dir = root / "level-10-os-nostd-and-ebpf"
+        ex_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+        ex_ref = root / "examples" / "level-10-nostd" / "src"
+        level_dir.mkdir(parents=True, exist_ok=True)
+        ex_src.mkdir(parents=True, exist_ok=True)
+        ex_ref.mkdir(parents=True, exist_ok=True)
+
+        (ex_src / "lib.rs").write_text(
+            "pub trait OutputPin {}\n"
+            "pub trait SpiDevice {}\n"
+            "pub struct FixedBuf<const N: usize> { used: usize }\n"
+            "pub struct TempSensor<SPI, PIN>(SPI, PIN);\n"
+            "pub enum XdpAction { Pass, Drop }\n"
+            "pub fn pulse_reset() { todo!() }\n"
+            "pub fn xdp_filter_packet(_pkt: &[u8]) -> XdpAction { todo!() }\n",
+            encoding="utf-8",
+        )
+        (ex_ref / "lib.rs").write_text("pub struct FixedBuf<const N: usize>(usize);\n", encoding="utf-8")
+        (level_dir / "01-sample.md").write_text(lesson_md, encoding="utf-8")
+
+    def test_detects_stale_exercise_type_and_todo_fn_in_prose_table_and_text_diagram(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = (
+                "# Sample Lesson\n\n"
+                "```rust\n"
+                "struct StackLog<const N: usize> { used: usize }\n"
+                "fn strobe_latch() {}\n"
+                "fn main() { let _ = StackLog::<8> { used: 0 }; strobe_latch(); }\n"
+                "```\n\n"
+                "Stale prose mentioning `FixedBuf<N>` and `pulse_reset`.\n\n"
+                "| Component | Role |\n"
+                "| --- | --- |\n"
+                "| `TempSensor<SPI, PIN>` | Stale table row |\n\n"
+                "```text\n"
+                "[Packet] -> xdp_filter_packet -> XdpAction::Drop\n"
+                "```\n"
+            )
+            self._create_fixture(root, lesson)
+            errors: list[str] = []
+            verify_course.verify_lesson_prose_symbol_drift(root, errors)
+
+            self.assertTrue(
+                any("01-sample.md:9:" in e and "`FixedBuf`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-sample.md:9:" in e and "`pulse_reset`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-sample.md:13:" in e and "`TempSensor`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-sample.md:16:" in e and "`xdp_filter_packet`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-sample.md:16:" in e and "`XdpAction`" in e for e in errors),
+                errors,
+            )
+
+    def test_allows_symbols_present_in_lesson_rust_blocks_and_generic_traits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = (
+                "# Sample Lesson\n\n"
+                "```rust\n"
+                "struct FixedBuf<const N: usize> { used: usize }\n"
+                "fn main() { let _ = FixedBuf::<8> { used: 0 }; }\n"
+                "```\n\n"
+                "Prose referencing `FixedBuf<N>`, `OutputPin`, `SpiDevice`, `Write`, and `Error`.\n"
+            )
+            self._create_fixture(root, lesson)
+            errors: list[str] = []
+            verify_course.verify_lesson_prose_symbol_drift(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_exempts_exercises_and_examples_callouts_including_multiline_starter_lab(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = (
+                "# Sample Lesson\n\n"
+                "```rust\n"
+                "struct StackLog<const N: usize> { used: usize }\n"
+                "fn main() { let _ = StackLog::<8> { used: 0 }; }\n"
+                "```\n\n"
+                "> **تطبيق مرجعي:** راجع `FixedBuf<N>` في [`examples/level-10-nostd/src/lib.rs`](../examples/level-10-nostd/src/lib.rs).\n\n"
+                "> **مختبر بداية عملي (`Starter Lab`):**\n"
+                "> - طبّق `TempSensor` و`pulse_reset` في [`exercises/ex-10-nostd-mmio/src/lib.rs`](../exercises/ex-10-nostd-mmio/src/lib.rs).\n"
+                "> - وتحقق من `XdpAction` و`xdp_filter_packet` عبر الاختبارات.\n"
+            )
+            self._create_fixture(root, lesson)
+            errors: list[str] = []
+            verify_course.verify_lesson_prose_symbol_drift(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_real_repo_level_10_has_zero_prose_symbol_drift_without_exemptions(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        errors: list[str] = []
+        verify_course.verify_lesson_prose_symbol_drift(
+            repo_root,
+            errors,
+            level_mappings=[("level-10-os-nostd-and-ebpf", "exercises/ex-10-nostd-mmio/src")],
+            exempt_pairs=frozenset(),
+        )
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

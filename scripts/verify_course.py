@@ -4626,6 +4626,293 @@ def verify_lesson_exercise_anti_spoilers(
                         )
 
 
+_PROSE_DRIFT_PUB_TYPE_RE = re.compile(
+    r"^\s*pub\s+(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+_PROSE_DRIFT_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+_PROSE_DRIFT_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_PROSE_DRIFT_LAB_MENTION_RE = re.compile(
+    r"(?:Starter\s+Lab|المختبر|بالمختبر|مختبره|التمارين|تمرين|exercises/|examples/)",
+    re.IGNORECASE,
+)
+_PROSE_DRIFT_NAV_LINE_RE = re.compile(r"^\*\*المصادر:\*\*")
+_PROSE_DRIFT_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحد[يٍ]")
+_PROSE_DRIFT_DETAILS_OPEN_RE = re.compile(r"<details\b", re.IGNORECASE)
+_PROSE_DRIFT_DETAILS_CLOSE_RE = re.compile(r"</details>", re.IGNORECASE)
+
+# Generic stdlib, trait, or common English/domain names that should never be
+# flagged as crate-specific starter-lab symbols in lesson prose or diagrams.
+PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        "OutputPin",
+        "SpiDevice",
+        "Write",
+        "Error",
+        "Pool",
+        "Secret",
+        "Token",
+        "Unauthenticated",
+        "Committed",
+        "Endianness",
+    }
+)
+
+# Pre-existing cross-section / companion-lab prose references in lessons outside
+# the Level 10 and decoupled Level 6 reconciliation scope. Level 10 has zero
+# entries here; any new prose-to-code symbol drift in any level fails immediately.
+PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
+    {
+        ("level-01-foundations/06-utf8-strings-and-os-paths.md", "IndexArena"),
+        ("level-01-foundations/06-utf8-strings-and-os-paths.md", "ScanReport"),
+        ("level-01-foundations/06-utf8-strings-and-os-paths.md", "safe_join"),
+        ("level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md", "IdempotencyLease"),
+        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "JwksCache"),
+        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "OidcAudience"),
+        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "RequestBatchLoader"),
+        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "retry_idempotent"),
+        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "validate_fragment_graph"),
+        ("level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md", "VerifiedApiKey"),
+        ("level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md", "OAuthMixUpGuard"),
+        ("level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md", "safe_join_relative_path"),
+        ("level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md", "validate_cors_policy"),
+        ("level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md", "verify_fetch_metadata"),
+        ("level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md", "IdempotentReservationGuard"),
+        ("level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md", "canonicalize_cache_key"),
+        ("level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md", "validate_cache_response_headers"),
+        ("level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md", "validate_safe_redirect"),
+        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "AuthSession"),
+        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "CanonicalEmail"),
+        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "MfaVerified"),
+        ("level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md", "escape_html"),
+        ("level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md", "TaggedPtr"),
+        ("level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md", "OpaqueHandle"),
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "ct_select"),
+        ("level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md", "ManglingScheme"),
+        ("level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md", "classify_rust_symbol"),
+        ("level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md", "array_index_mask_nospec"),
+        ("level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md", "SecretBuf"),
+        ("level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md", "verify_pinned_fingerprint"),
+        ("level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md", "CgroupV2"),
+        ("level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md", "SecretBuf"),
+        ("level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md", "RingQueue"),
+        ("level-12-formal-verification-and-capstone/02-bounded-model-checking-kani.md", "safe_midpoint"),
+        ("level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md", "RingQueue"),
+    }
+)
+
+
+def _collect_exercise_public_types(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, str]:
+    """Return `{TypeName: rel_path}` for `pub struct` / `pub enum` definitions in an
+    exercise crate's `src/` tree, excluding generic stdlib/trait names and `*Error` types."""
+    if not exercise_src_dir.is_dir():
+        return {}
+    exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
+    result: Dict[str, str] = {}
+    for rs_file in sorted(exercise_src_dir.rglob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        source = rs_file.read_text(encoding="utf-8")
+        if repo_root is not None:
+            try:
+                rel_src = rs_file.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_src = rs_file.as_posix()
+        else:
+            rel_src = rs_file.as_posix()
+        for match in _PROSE_DRIFT_PUB_TYPE_RE.finditer(source):
+            type_name = match.group(1)
+            if type_name in exempt or type_name.endswith("Error"):
+                continue
+            result.setdefault(type_name, rel_src)
+    return result
+
+
+def _collect_prose_drift_exempt_lines(
+    text: str,
+    md_file: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Set[int]:
+    """Return 1-indexed line numbers that are explicit `exercises/` or `examples/`
+    callouts (including multi-line `Starter Lab` callouts and immediately continuing
+    callout bullets) or lesson navigation/source footers."""
+    raw_lines = text.splitlines()
+    n = len(raw_lines)
+    exempt_lines: Set[int] = set()
+    for idx, line in enumerate(raw_lines):
+        ex_crates, has_examples = _extract_linked_exercise_crates(line, md_file, repo_root)
+        is_lab_callout = bool(
+            ex_crates or has_examples or _STARTER_LAB_MARKER_RE.search(line)
+        )
+        if (
+            is_lab_callout
+            or _PROSE_DRIFT_LAB_MENTION_RE.search(line)
+            or _PROSE_DRIFT_NAV_LINE_RE.match(line.strip())
+        ):
+            exempt_lines.add(idx + 1)
+            if is_lab_callout:
+                saw_continuation = False
+                j = idx + 1
+                while j < n:
+                    sub_line = raw_lines[j]
+                    sub_stripped = sub_line.strip()
+                    if not sub_stripped:
+                        if saw_continuation:
+                            break
+                        j += 1
+                        continue
+                    if (
+                        MARKDOWN_HEADING_RE.match(sub_stripped)
+                        or MARKDOWN_HR_RE.match(sub_stripped)
+                        or HTML_DETAILS_SUMMARY_RE.match(sub_stripped)
+                    ):
+                        break
+                    if not (
+                        MARKDOWN_LIST_ITEM_RE.match(sub_line)
+                        or BLOCKQUOTE_PREFIX_RE.match(sub_line)
+                    ):
+                        break
+                    saw_continuation = True
+                    exempt_lines.add(j + 1)
+                    j += 1
+    return exempt_lines
+
+
+def verify_lesson_prose_symbol_drift(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
+    exempt_pairs: Optional[frozenset[Tuple[str, str]]] = None,
+) -> None:
+    """Flag exercise-crate type names and unsolved `todo!` function names that appear
+    in lesson prose, Markdown tables, or `text` diagram fences when absent from the
+    lesson's Rust code blocks and outside explicit `exercises/` or `examples/` callouts."""
+    if level_mappings is None:
+        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
+            repo_root, errors
+        )
+    else:
+        resolved_mappings = level_mappings
+
+    generic_exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
+    legacy_exempt = exempt_pairs or frozenset()
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
+        level_dir = repo_root / level_dir_rel
+        exercise_src_dir = repo_root / exercise_src_rel
+        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
+            continue
+
+        todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
+        pub_types = _collect_exercise_public_types(exercise_src_dir, repo_root=repo_root)
+
+        watched: Dict[str, Tuple[str, str]] = {}
+        for fn_name, rel_src in todo_free_stubs.items():
+            if fn_name not in generic_exempt:
+                watched[fn_name] = ("unsolved exercise function", rel_src)
+        for type_name, rel_src in pub_types.items():
+            if type_name not in generic_exempt:
+                watched.setdefault(type_name, ("exercise type", rel_src))
+        if not watched:
+            continue
+
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = md_file.read_text(encoding="utf-8")
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            blocks = extract_fenced_blocks(md_file, text)
+
+            challenge_start_line: Optional[int] = None
+            details_lines: Set[int] = set()
+            in_details = False
+            for idx_line, raw_line in enumerate(text.splitlines(), start=1):
+                if challenge_start_line is None and _PROSE_DRIFT_CHALLENGE_HEADING_RE.match(
+                    raw_line.strip()
+                ):
+                    challenge_start_line = idx_line
+                if _PROSE_DRIFT_DETAILS_OPEN_RE.search(raw_line):
+                    in_details = True
+                if in_details:
+                    details_lines.add(idx_line)
+                if _PROSE_DRIFT_DETAILS_CLOSE_RE.search(raw_line):
+                    in_details = False
+
+            main_rust_idents: Set[str] = set()
+            challenge_rust_idents: Set[str] = set()
+            for block in blocks:
+                if block.info_tokens and block.info_tokens[0] == "rust":
+                    idents = _PROSE_DRIFT_IDENT_RE.findall(block.body)
+                    if (
+                        challenge_start_line is not None
+                        and block.line_no >= challenge_start_line
+                    ):
+                        challenge_rust_idents.update(idents)
+                    elif block.line_no not in details_lines:
+                        main_rust_idents.update(idents)
+
+            def _active_rust_idents(ln: int) -> Set[str]:
+                if challenge_start_line is not None and ln >= challenge_start_line:
+                    return challenge_rust_idents | main_rust_idents
+                return main_rust_idents
+
+            exempt_lines = _collect_prose_drift_exempt_lines(text, md_file, repo_root)
+
+            # 1. Check backticked symbols in prose and Markdown tables.
+            for line_no, line in strip_fenced_blocks_for_links(text):
+                if line_no in exempt_lines or line_no in details_lines:
+                    continue
+                active_idents = _active_rust_idents(line_no)
+                seen_on_line: Set[str] = set()
+                for span in _PROSE_DRIFT_BACKTICK_SPAN_RE.findall(line):
+                    for ident in _PROSE_DRIFT_IDENT_RE.findall(span):
+                        if (
+                            ident in seen_on_line
+                            or ident not in watched
+                            or ident in active_idents
+                            or (rel_md, ident) in legacy_exempt
+                        ):
+                            continue
+                        seen_on_line.add(ident)
+                        kind, rel_src = watched[ident]
+                        errors.append(
+                            f"{rel_md}:{line_no}: prose-symbol-drift lint: prose/table references "
+                            f"{kind} `{ident}` (from {rel_src}) absent from lesson Rust blocks; "
+                            f"align with the lesson snippet or move to an explicit exercises/examples callout"
+                        )
+
+            # 2. Check identifier tokens in `text` diagram fences.
+            for block in blocks:
+                if not block.info_tokens or block.info_tokens[0] != "text":
+                    continue
+                if block.line_no in details_lines:
+                    continue
+                active_idents = _active_rust_idents(block.line_no)
+                for offset, bline in enumerate(block.body.splitlines(), start=1):
+                    line_no = block.line_no + offset
+                    if _PROSE_DRIFT_LAB_MENTION_RE.search(bline):
+                        continue
+                    seen_on_line = set()
+                    for ident in _PROSE_DRIFT_IDENT_RE.findall(bline):
+                        if (
+                            ident in seen_on_line
+                            or ident not in watched
+                            or ident in active_idents
+                            or (rel_md, ident) in legacy_exempt
+                        ):
+                            continue
+                        seen_on_line.add(ident)
+                        kind, rel_src = watched[ident]
+                        errors.append(
+                            f"{rel_md}:{line_no}: prose-symbol-drift lint: `text` diagram references "
+                            f"{kind} `{ident}` (from {rel_src}) absent from lesson Rust blocks; "
+                            f"align with the lesson snippet or annotate as an exercises/examples diagram"
+                        )
+
+
 def verify_ci_example_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -6059,7 +6346,7 @@ _NON_CRATE_EXAMPLE_PROSE_SYMBOLS = frozenset(
         "Axum", "Tokio", "gRPC", "GraphQL", "DataLoader", "WebAuthn",
         "RememberMe", "CSV", "EXIF", "HTML", "ETag", "JWKS", "JWS", "PAE",
         "BLAKE2b", "Base64", "Base64url", "hex", "PE", "VM", "Landlock",
-        "Noise_XX", "SBOM", "AAD", "ACK", "DLQ", "HPP", "L3", "L4", "XOR",
+        "Noise_XX", "SBOM", "AAD", "ACK", "DLQ", "HPP", "KMS", "L3", "L4", "XOR",
         "OR", "T1", "T2", "COMMIT", "RESERVED", "INTERNAL",
         "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED", "Clickjacking",
         "Heartbeat", "ReadIndex", "Graviton", "Verus", "Creusot", "creusot",
@@ -8684,6 +8971,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
+                verify_lesson_prose_symbol_drift(
+                    repo_root,
+                    errors,
+                    exempt_pairs=PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS,
+                )
                 verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
                 if args.check_starter_fail:
                     verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)

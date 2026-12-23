@@ -2,14 +2,14 @@
 
 تصدّرت ثغرات **التحكم المعطوب بالوصول (`Broken Access Control — A01`)** قائمة OWASP لأنها لا تنبع من خطأ لغوي بل من غياب **ربط إثبات الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد؛ فالمصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن وكل عملية عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** نبدأ بنمذجة `TenantScoped<T>` لعزل المستأجرين و`Secret<T>` لحجب الأسرار ثم تصنيف محفّزات صيغ `TSV`/`CSV` (`classify_tsv_audit_cell`)، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
+**خريطة الدرس:** نبدأ بنمذجة `TenantScoped<T>` لعزل المستأجرين و`Redacted<T>` لحجب الأسرار ثم تصنيف محفّزات صيغ `TSV`/`CSV` (`classify_tsv_audit_cell`)، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
 
 - **التطبيق المرجعي المرافق:** راجع عزل المستأجرين وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
-## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Secret<T>`، وتصنيف محفّزات صيغ `TSV`/`CSV`
+## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Redacted<T>`، وتصنيف محفّزات صيغ `TSV`/`CSV`
 
-### 1) عزل المستأجرين (`TenantScoped<T>`) وحجب الأسرار (`Secret<T>`)
+### 1) عزل المستأجرين (`TenantScoped<T>`) وحجب الأسرار (`Redacted<T>`)
 
 ```rust
 use std::fmt;
@@ -66,7 +66,7 @@ fn main() {
     assert!(db[1].get_for(TenantId(1)).is_none());
     assert!(fetch_invoice(&db, TenantId(1), UserId(10), 102).is_none());
     assert_eq!(fetch_invoice(&db, TenantId(1), UserId(10), 101).unwrap().memo, "Q4");
-    println!("TenantScoped BOLA & Secret redaction verified");
+    println!("TenantScoped BOLA & Redacted secret verified");
 }
 ```
 
@@ -74,7 +74,7 @@ fn main() {
 
 **ثوابت عزل المستأجر وحجب الأسرار قبل الانتقال لتصدير البيانات:**
 - **بوابة `TenantScoped::get_for`:** لا يمكن الوصول إلى `Invoice` إلا بمطابقة `actor_tenant` الموثَّق أولًا، ثم مطابقة `owner_id == actor_user` — ما يغلق `BOLA`/`IDOR` عبر المستأجرين.
-- **تعتيم السجلات عبر `Secret<T>`:** تطبيق `Debug` و `Display` لإرجاع `"[REDACTED]"` يضمن عدم تسرب المفاتيح في `tracing` أو رسائل الانهيار مع إتاحة الوصول الصريح عبر `.expose()` فقط.
+- **تعتيم السجلات عبر `Redacted<T>`:** تغليف السرّ عبر `Redacted::wrap` وتطبيق `Debug` و `Display` لإرجاع `"[REDACTED]"` يضمنان عدم تسرب المفاتيح في `tracing` أو رسائل الانهيار مع إتاحة الوصول الصريح عبر `.reveal()` فقط.
 - **حماية طبقة التصدير الجدولي (`TSV`/`CSV`):** حتى بعد التفويض الصحيح، قد يحقن مستخدم صيغة `=CMD|...` مسبوقة بـ `BOM` أو `ZWSP` أو حرف تحكم لتُنفَّذ عند فتح ملف التصدير في جدول بيانات؛ يوضّح المصنّف التالي (لمصدِّر تدقيق `TSV` قبل تسلسله وفق `RFC 4180` في `CSV`) كيف نكشف البادئات الخطرة بنمط مُنمَّط:
 
 ```rust
@@ -166,7 +166,7 @@ async fn update_profile(
 
 **نقطة فحص قبل الخطأ القريب:**
 - **رفض الحقول غير المصرَّح بها (`deny_unknown_fields`):** يُعيد `Axum` خطأ `422 Unprocessable Entity` تلقائيًا عند محاولة تمرير `role` أو `tenant_id` داخل `UpdateProfileRequest`.
-- **الجمع بين عزل `DTO` وغلاف `Secret<T>`:** الأول يمنع الكتابة غير المصرَّح بها (`Mass Assignment`)، والثاني يمنع تسريب الأسرار في السجلات عند التصحيح.
+- **الجمع بين عزل `DTO` وغلاف `Redacted<T>`:** الأول يمنع الكتابة غير المصرَّح بها (`Mass Assignment`)، والثاني يمنع تسريب الأسرار في السجلات عند التصحيح.
 - **توقّع الخطأ القريب:** إذا عرّفت `Secret<T>` دون تطبيق `Debug` ثم أضفت `#[derive(Debug)]` على هيكل إعدادات يحتويه، ما الذي يفعله المترجم؟
 
 ### خطأ قريب (Near-Miss): كشف الأسرار تلقائيًا عبر `#[derive(Debug)]`
@@ -406,6 +406,6 @@ fn main() {
 
 - اربط كل استعلام وكل عملية حساسة بـ **`TenantId` و`UserId` المستخرَجين من الجلسة الموثَّقة** لا من جسم الطلب، وفعل **RLS** كخط دفاع ثانٍ لمنع `IDOR`/`BOLA` وتسريب بيانات المنظمات.
 - افصل **DTOs** الطلبات والاستجابات بـ **`#[serde(deny_unknown_fields)]`** وأنواع نطاق مقيدة (`NonZeroU64`, `PageLimit`) لمنع **Mass Assignment** وثغرات منطق العمل وكشف جميع المستخدمين.
-- غلّف كل سرّ في **`Secret<T>`** يحجب القيمة في `Debug`/`Display`، اعزل ملفات الويب العامة عن `.env` و`/.git/` والنسخ الاحتياطية، عقّم خلايا `CSV` ضد حقن الصيغ، وجرّد بيانات `EXIF/GPS` عند رفع الصور.
+- غلّف كل سرّ في **`Redacted<T>`** يحجب القيمة في `Debug`/`Display`، اعزل ملفات الويب العامة عن `.env` و`/.git/` والنسخ الاحتياطية، عقّم خلايا `CSV` ضد حقن الصيغ، وجرّد بيانات `EXIF/GPS` عند رفع الصور.
 
 **المصادر:** [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)، [OWASP IDOR Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html)، [PortSwigger Access Control & Business Logic Labs](https://portswigger.net/web-security/access-control)، [Serde Container Attributes (`deny_unknown_fields`)](https://serde.rs/container-attrs.html)، [`docs.rs/secrecy`](https://docs.rs/secrecy/)، [`docs.rs/csv` (RFC 4180)](https://docs.rs/csv/)، [`docs.rs/cap-std` (Capability-Based FS)](https://docs.rs/cap-std/) | **السابق:** [6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ScopedToken` & `Enterprise M2M`)](01c-account-recovery-and-enterprise-identity.md) | **التالي:** [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](03-csrf-clickjacking-cors-and-cswsh.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -69,7 +69,7 @@ fn main() {}
 ## المعمارية رباعية الطبقات لـ Embedded Rust
 
 ```text
-  [4. Driver (مشغّل محمول)]    TempSensor<SPI, LED> (صفر كود خاص بالشريحة)
+  [4. Driver (مشغّل محمول)]    PressureGauge<SPI, PIN> (صفر كود خاص بالشريحة)
                │ Monomorphization (Zero-Cost)
                ▼
   [3. embedded-hal 1.0]        OutputPin, SpiDevice, I2c, DelayNs (#![no_std])
@@ -89,7 +89,7 @@ fn main() {}
 | **1. PAC (Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات MMIO المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
 | **2. MCU HAL / Linux SBC HAL** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
 | **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
-| **4. Driver (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`TempSensor<SPI, LED>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
+| **4. Driver (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
 
 > **تشبيه وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (Driver) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (HAL) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو شبكة Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس بالكامل عبر **Monomorphization** ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
 
@@ -223,13 +223,13 @@ spi.done(); // يفشل الاختبار إذا أرسل المشغّل بايت
 | التركيب | ماذا يعني؟ | لماذا اختارته `embedded-hal`؟ |
 | --- | --- | --- |
 | **الأنواع المرتبطة عبر `ErrorType` و `Error::kind()`** | تضع `embedded-hal` 1.0 النوع `type Error;` في السمة العليا **`ErrorType`** (`digital`/`spi`/`i2c`) التي ترثها `InputPin`/`OutputPin` وسمات الناقل، مع **`Error::kind(&self) -> ErrorKind`** | يوحّد نوع الخطأ في المجال الواحد لتفادي خطأ **`E0437`** وتجنّب `<P: OutputPin<E>, E>`، وتتيح `Error::kind()` (مثل `i2c::ErrorKind::NoAcknowledge`) إعادة المحاولة المحمولة |
-| **`Self::Error` و`P::Error`** | إسقاط المسار (Associated Type Projection): داخل السمة تعني `Self::Error` نوع الخطأ الخاص بالنوع المطبِّق، وخارجها تعني `P::Error` نوع الخطأ المرتبط بالنوع العام `P` | تمكّن دوال مثل `fn pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` من تمرير خطأ العتاد الأصلي بدقة دون فقدان معلوماته أو تخصيص `Box<dyn Error>` |
-| **`impl<SPI: SpiDevice, LED: OutputPin>`** | كتلة تنفيذ مقيّدة بسمات على المعاملات العامة، مع إبقاء تعريف الهيكل `struct TempSensor<SPI, LED>` خاليًا من القيود | يسمح بإنشاء الهيكل أو تمريره في سياقات لا تحتاج القيود، ويفرض توفر `transfer`/`set_high` فقط عند استدعاء دوال التشغيل |
+| **`Self::Error` و`P::Error`** | إسقاط المسار (Associated Type Projection): داخل السمة تعني `Self::Error` نوع الخطأ الخاص بالنوع المطبِّق، وخارجها تعني `P::Error` نوع الخطأ المرتبط بالنوع العام `P` | تمكّن دوال مثل `fn strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` من تمرير خطأ العتاد الأصلي بدقة دون فقدان معلوماته أو تخصيص `Box<dyn Error>` |
+| **`impl<SPI: SpiDevice, PIN: OutputPin>`** | كتلة تنفيذ مقيّدة بسمات على المعاملات العامة، مع إبقاء تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود | يسمح بإنشاء الهيكل أو تمريره في سياقات لا تحتاج القيود، ويفرض توفر `transfer`/`set_high` فقط عند استدعاء دوال التشغيل |
 | **التخصيص الساكن (`Monomorphization`) مقابل الإرسال الديناميكي (`dyn Trait`)** | مع `<SPI: SpiDevice>` يولّد المترجم كودًا مخصّصًا لكل زوج عتادي ويدمج استدعاءات السجلات (**Zero-Cost**)؛ أما `&mut dyn SpiDevice` فيمرّ عبر `vtable` ويمنع الدمج ويصعب معه تفاوت `type Error` | في `no_std` بلا Heap، التخصيص الساكن يعطي أصغر تأخير وأعلى أمان، لكن انتبه لـ **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات (الحل حينها عزل المنطق غير المرتبط بالعتاد في دوال غير معمّمة) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب GPIO/SPI/I2C في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `TempSensor<SPI, LED>` عليهما دون إعادة كتابة منطق المشغّل!
+- **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب GPIO/SPI/I2C في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `PressureGauge<SPI, PIN>` عليهما دون إعادة كتابة منطق المشغّل!
 - **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت DMA مزدوج المخزن، أو مؤقّتات PWM متقدمة للتحكم الحرج، أو قراءة مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
 
 ## خطأ شائع
