@@ -4,16 +4,19 @@
 //! وبصفر تبعيات خارجية عبر الدروس `4.1` حتى `4.6`:
 //! 1. **درس 4.1 (`threads`):** الاختزال المتوازي عبر `std::thread::scope` (`scoped_parallel_max`)
 //!    والضغط العكسي بقناة محدودة `std::sync::mpsc::sync_channel` (`bounded_try_send_and_drain`).
-//! 2. **درسا 4.2 و 4.3 (`lib.rs`):** `BoundedCounter` (`compare_exchange_weak`)،
-//!    `OnceSignal` (`Release`/`Acquire`)، و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`).
-//!    ولنشر البيانات غير الذرّية عبر `UnsafeCell` وفحص التداخلات الشامل بـ `loom` راجع الحزمة المرافقة
+//! 2. **درسا 4.2 و 4.3 (`lib.rs`):** `BoundedCounter`، `OnceSignal`، و `DropBarrier`
+//!    بضمانات التزامن وترتيب الذاكرة (`Happens-Before`) تحت التزاحم.
+//!    ولنشر البيانات غير الذرّية عبر `UnsafeCell` وفحص التداخلات الشامل بـ `loom` قارن بعد الحل بالحزمة المرجعية
 //!    `examples/level-04-loom` (`RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`).
 //! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture` و `TwoStageStateMachine`)
-//!    ومنفّذ استطلاع آمن بصفر `unsafe` (`poll_to_ready` عبر `Waker::noop()`).
-//! 4. **درس 4.5 (`async_locks`):** تحرير `MutexGuard` قبل `.await` للحفاظ على `Send`
-//!    (`push_and_len_send`) وتجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator`).
+//!    ومنفّذا الاستطلاع والمفاعل الآمنان (`poll_to_ready` و `block_on_reactor`).
+//! 4. **درس 4.5 (`async_locks`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
+//!    (`push_and_len_send`) وتجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator` و `CancelSafeFrameFuture`).
 //! 5. **درس 4.6 (`consensus`):** نصاب Raft و BFT (`raft_quorum` و `bft_quorum`)
 //!    وثوابت أمان الانتخاب والمحاكاة الحتمية بالبذرة (`ElectionSafetyTracker` و `seeded_dst_election_trace`).
+//! 6. **تدريبات تشخيص المترجم (`drills/`):** 5 ملفات مستقلة تفشل عمدًا على أخطاء تزامن حقيقية،
+//!    يُتحقّق منها عبر الاختبار `drills_compile_and_pass`.
+//! 7. **مشروع المرحلة (`milestone`):** منسّق مهام متزامن ومسيَّج بالنصاب (`src/milestone.rs`).
 //!
 //! شغّل الاختبارات من جذر المستودع:
 //! ```text
@@ -25,6 +28,7 @@
 pub mod async_locks;
 pub mod consensus;
 pub mod futures;
+pub mod milestone;
 pub mod threads;
 
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -51,20 +55,19 @@ impl BoundedCounter {
         self.max
     }
 
-    /// حاول زيادة العدّاد بمقدار 1 ذرّيًا دون تجاوز `self.max`.
+    /// حاول زيادة العدّاد بمقدار 1 ذرّيًا دون تجاوز `self.max` تحت التزاحم المتزامن.
     ///
-    /// - إذا كانت القيمة الحالية `< self.max`، زدها بمقدار 1 وأعد `Some(new_value)`.
-    /// - إذا بلغت السقف `self.max`، أعد `None`.
-    ///
-    /// تلميح: استخدم حلقة `compare_exchange_weak` مع `Ordering::AcqRel` للنجاح
-    /// و `Ordering::Acquire` للفشل.
+    /// - إذا كانت القيمة الحالية `< self.max`، زدها بمقدار 1 وأعد `Some(new_value)`
+    ///   بحيث يحصل كل خيط فائز على رقم فريد ضمن `1..=self.max`.
+    /// - إذا بلغت السقف `self.max`، أعد `None` دون تجاوز السقف أبدًا.
+    /// - يجب أن تكون العملية خالية من الأقفال وبترتيب ذاكرة يضمن رؤية القيم المحدّثة عبر الخيوط.
     pub fn try_increment(&self) -> Option<usize> {
-        todo!("نفّذ حلقة compare_exchange_weak لعدم تجاوز self.max تحت التزاحم")
+        todo!("نفّذ زيادة ذرّية محدودة بسقف self.max تحت التزاحم")
     }
 }
 
-/// إشارة نشر أحادية آمنة مع عدّة منتجين باستخدام آلة حالات ذرّية ثلاثية
-/// (`EMPTY` -> `PUBLISHING` -> `READY`) مع `Release` عند النشر و `Acquire` عند القراءة.
+/// إشارة نشر أحادية آمنة مع عدّة منتجين وقارئين عبر آلة حالات ذرّية ثلاثية
+/// (`EMPTY` -> `PUBLISHING` -> `READY`) تضمن علاقة `Happens-Before` بين النشر والقراءة.
 pub struct OnceSignal {
     state: AtomicU8,
     payload: AtomicUsize,
@@ -82,28 +85,24 @@ impl OnceSignal {
         }
     }
 
-    /// انشر `value` مرة واحدة فقط بأمان حتى عند تنافس عدّة خيوط منتجة.
+    /// انشر `value` مرة واحدة فقط بأمان حتى عند تنافس عدّة خيوط منتجة في آنٍ واحد.
     ///
-    /// - احجز حق الكتابة الحصري بعملية `compare_exchange` من `EMPTY` إلى `PUBLISHING`
-    ///   (مثلًا `Ordering::AcqRel` للنجاح و `Ordering::Acquire` للفشل)؛ إذا فشل الـ CAS
-    ///   فقد سبق منتج آخر، لذا لا تعدّل `payload` وأعد `false`.
-    /// - بعد الفوز بالحجز: خزّن `value` في `payload`، ثم خزّن الحالة `READY` في `state`
-    ///   بترتيب `Ordering::Release` وأعد `true`.
-    ///   تكفي `payload.store(value, Ordering::Relaxed)` لأن `state.store(Self::READY, Ordering::Release)`
-    ///   اللاحقة تتزامن (synchronizes-with) مع قراءة `Acquire` لدى القارئ، مما يُنشئ علاقة
-    ///   Happens-Before تضمن رؤية كتابة `payload` بأمان.
+    /// - يجب أن يفوز منتج واحد فقط ويعيد `true`؛ بينما يعيد أي منتج لاحق أو خاسر `false`
+    ///   دون الكتابة فوق `payload` (حتى لو كانت القيمة المنشورة `0`).
+    /// - يجب ألّا يتمكّن أي قارئ من ملاحظة قيمة غير مهيّأة أو ممزّقة أثناء النشر،
+    ///   وعند إعلان الجاهزية يجب أن يؤسّس ترتيب الذاكرة علاقة `Happens-Before` مع `try_read`.
     pub fn publish(&self, value: usize) -> bool {
         let _ = (value, Self::EMPTY, Self::PUBLISHING, Self::READY);
-        todo!("احجز EMPTY -> PUBLISHING بـ CAS ثم خزّن payload وانشر READY بترتيب Release")
+        todo!("نفّذ النشر الأحادي المتزامن بآلة الحالات الثلاثية وترتيب ذاكرة سليم")
     }
 
-    /// اقرأ القيمة المنشورة إذا بلغت `state` الحالة `READY` بترتيب `Ordering::Acquire`.
+    /// اقرأ القيمة المنشورة إن كانت الإشارة جاهزة بالفعل (`READY`).
     ///
-    /// - إذا كانت `state.load(Ordering::Acquire) == Self::READY`: أعد `Some(payload)`.
-    /// - وإلا (`EMPTY` أو `PUBLISHING`): أعد `None`.
+    /// - أعد `Some(value)` فقط بعد اكتمال نشر القيمة بضمان `Happens-Before` مع المنتج الفائز.
+    /// - أعد `None` ما دامت الإشارة فارغة أو قيد النشر.
     pub fn try_read(&self) -> Option<usize> {
         let _ = (&self.state, &self.payload, Self::READY);
-        todo!("تحقق من state == READY بترتيب Acquire ثم أعد payload")
+        todo!("اقرأ القيمة المنشورة بأمان عند اكتمال الجاهزية فقط")
     }
 }
 
@@ -131,12 +130,11 @@ impl DropBarrier {
 
     /// أنقص عداد المراجع بمقدار 1 بأسلوب `Arc::drop`:
     ///
-    /// - استخدم `fetch_sub(1, Ordering::Release)`.
-    /// - إذا كانت القيمة السابقة تساوي `1`، نفّذ `std::sync::atomic::fence(Ordering::Acquire)`
-    ///   وأعد `true` (هذا الخيط هو المالك الأخير).
-    /// - وإلا أعد `false`.
+    /// - الخيط الوحيد الذي ينقص العدّاد من `1` إلى `0` يعيد `true` (المالك الأخير) ويجب أن
+    ///   يؤسّس ترتيب الذاكرة علاقة `Happens-Before` مع جميع عمليات التحرير السابقة عبر كل الخيوط.
+    /// - جميع الخيوط الأخرى تعيد `false` مع تجنّب حاجز قراءة غير ضروري على المسار السريع.
     pub fn release_one(&self) -> bool {
-        todo!("نفّذ fetch_sub(1, Release) مع fence(Acquire) للمالك الأخير فقط")
+        todo!("نفّذ إنقاص العدّاد وانتخاب المالك الأخير بضمان Happens-Before")
     }
 }
 
@@ -362,5 +360,67 @@ mod tests {
         assert_eq!(pair.remaining(), 1);
         assert!(pair.release_one());
         assert_eq!(pair.remaining(), 0);
+    }
+
+    #[test]
+    fn drills_compile_and_pass() {
+        use std::fs;
+        use std::path::Path;
+        use std::process::Command;
+
+        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
+        let expected_drills = [
+            "01_rc_not_send.rs",
+            "02_refcell_not_sync.rs",
+            "03_scoped_vs_static_lifetime.rs",
+            "04_pin_unpin_self_ref.rs",
+            "05_mutex_guard_across_await.rs",
+        ];
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "ex_04_drills_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+
+        let mut failures = Vec::new();
+        for file_name in expected_drills {
+            let src_path = drills_dir.join(file_name);
+            let bin_name = file_name.trim_end_matches(".rs");
+            let bin_path = out_dir.join(bin_name);
+
+            let compile = Command::new("rustc")
+                .args(["--edition", "2024", "-D", "warnings"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .output()
+                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
+
+            if !compile.status.success() {
+                let stderr = String::from_utf8_lossy(&compile.stderr);
+                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
+                continue;
+            }
+
+            let run = Command::new(&bin_path)
+                .output()
+                .expect("فشل تشغيل الملف الثنائي للتدريب");
+            if !run.status.success() {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
+        );
     }
 }

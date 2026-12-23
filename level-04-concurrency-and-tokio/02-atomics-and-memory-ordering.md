@@ -61,6 +61,18 @@ fn main() {
 
 ## مقارنة مستويات ترتيب الذاكرة (`Ordering`)
 
+```text
+الخيط المُنتِج (Producer)                     الخيط المستهلك (Consumer)
+─────────────────────────                     ─────────────────────────
+DATA.store(0xCAFE_BABE, Relaxed)              while !READY.load(Acquire) {}
+        │ (لا يُعاد ترتيبها بعد Release)                  ▲
+        ▼                                                 │
+READY.store(true, Release) ═══ Synchronizes-With ═════════╝
+                               (علاقة Happens-Before)     │ (لا يُعاد ترتيبها قبل Acquire)
+                                                          ▼
+                                              DATA.load(Relaxed) == 0xCAFE_BABE (مضمون!)
+```
+
 | المستوى | ماذا يضمن؟ | متى تستخدمه؟ |
 | --- | --- | --- |
 | **`Relaxed`** | ذرّية العملية + **ترتيب تعديل واحد متّسق (`Modification Order` / Coherence) لكل متغير ذرّي على حدة** (لا يرى أي خيط قيم نفس المتغير تتراجع للخلف)؛ لكن **بلا أي ترتيب مع متغيرات أخرى** | عدّادات إحصائية مستقلة (`metrics`, `req_count`) |

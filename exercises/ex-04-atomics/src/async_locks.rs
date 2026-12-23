@@ -18,15 +18,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-/// أضف `_value` إلى المتجه المحمي بـ `Mutex` وأعد الطول الجديد بعد نقطة `.await` دون كسر `Send`.
+/// أضف `_value` إلى المتجه المحمي بـ `Mutex` وأعد الطول الجديد عبر نقطة تعليق `.await` دون كسر `Send`.
 ///
-/// - اقفل `_data` داخل كتلة ضيّقة `{ ... }`، ادفع `_value`، خزّن الطول في متغير محلي `len`،
-///   واترك `MutexGuard` يسقط **قبل** نقطة `.await`.
-/// - بعدها نفّذ `std::future::ready(len).await` وأعد النتيجة.
-///
-/// لماذا؟ لأن `MutexGuard` ليس `Send`؛ بقاؤه حيًا عبر `.await` يمنع ترجمة `assert_send`.
+/// - يجب أن يبقى الـ `Future` الناتج محققًا لقيد `Send` (لا يجوز احتجاز حارس القفل عبر `.await`).
 pub async fn push_and_len_send(_data: Arc<Mutex<Vec<u32>>>, _value: u32) -> usize {
-    todo!("حرّر MutexGuard داخل كتلة قصيرة قبل std::future::ready(len).await")
+    todo!("حدّث المتجه وأعد طوله عبر نقطة async مع الحفاظ على Send")
 }
 
 /// مجمّع إطارات آمن للإلغاء (`Cancel-Safe`) يحفظ البايتات الجزئية في مخزن خارجي
@@ -48,7 +44,7 @@ impl CancelSafeFrameAccumulator {
 
     /// أضف شريحة بايتات جزئية وصلت من قراءة ذرّية (`read_buf`).
     pub fn push_chunk(&mut self, _chunk: &[u8]) {
-        todo!("ألحق البايتات الواردة في self.buf دون مسح البايتات الجزئية السابقة")
+        todo!("ألحق البايتات الواردة مع الحفاظ على البايتات الجزئية السابقة")
     }
 
     /// عدد البايتات الجزئية المخزّنة حاليًا بانتظار اكتمال الإطار.
@@ -56,11 +52,11 @@ impl CancelSafeFrameAccumulator {
         self.buf.len()
     }
 
-    /// إن بلغ `self.buf.len() >= self.frame_len`، استخرج أول `frame_len` بايت وأبقِ الباقي
+    /// إن بلغت البايتات المخزّنة `self.frame_len` على الأقل، استخرج أول `frame_len` بايت وأبقِ الباقي
     /// للإطار التالي؛ وإلا أعد `None` دون تعديل المخزن.
     pub fn try_take_frame(&mut self) -> Option<Vec<u8>> {
         let _ = (&self.buf, self.frame_len);
-        todo!("استخرج أول self.frame_len بايت باستخدام drain(..self.frame_len) إذا اكتمل الإطار")
+        todo!("استخرج أول إطار مكتمل بطول frame_len أو أعد None")
     }
 }
 
@@ -111,20 +107,14 @@ impl<'a> CancelSafeFrameFuture<'a> {
 impl Future for CancelSafeFrameFuture<'_> {
     type Output = Vec<u8>;
 
-    /// استطلع الدفق حتى يكتمل إطار أو تنفد الدفعات المتاحة حاليًا:
+    /// استطلع الدفق حتى يكتمل إطار واحد أو تنفد الدفعات المتاحة حاليًا:
     ///
-    /// 1. استخدم `let this = self.get_mut();` (لأن `CancelSafeFrameFuture` يطبّق `Unpin`).
-    /// 2. افحص أولًا `if let Some(frame) = this.acc.try_take_frame()` وأعد `Poll::Ready(frame)`
-    ///    (فربما كانت البايتات المتبقية من استطلاع سابق تكفي لإطار كامل).
-    /// 3. كرّر `while let Some(chunk) = this.stream.next_chunk()`:
-    ///    - ادفع الدفعة إلى المجمّع الخارجي `this.acc.push_chunk(&chunk)`.
-    ///    - إذا أعاد `this.acc.try_take_frame()` قيمة `Some(frame)` فأعد `Poll::Ready(frame)`.
-    /// 4. إذا نفدت الدفعات قبل اكتمال الإطار، أعد `Poll::Pending` مع بقاء البايتات الجزئية آمنةً في `this.acc`.
+    /// - إذا كان في المجمّع الخارجي إطار مكتمل أصلًا، أعده فورًا بـ `Poll::Ready`.
+    /// - وإلا اسحب الدفعات المتاحة من الدفق إلى المجمّع الخارجي حتى يكتمل إطار (`Poll::Ready`)
+    ///   أو تنفد الدفعات (`Poll::Pending`) بحيث تبقى البايتات الجزئية محفوظةً عند إسقاط الـ `Future`.
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         let _ = (&self.stream, &self.acc);
-        todo!(
-            "افحص try_take_frame ثم اقرأ الدفعات من stream إلى acc الخارجي وأعد Poll::Ready عند اكتمال إطار وإلا Poll::Pending"
-        )
+        todo!("نفّذ قراءة الإطار الآمنة للإلغاء عبر المجمّع الخارجي")
     }
 }
 

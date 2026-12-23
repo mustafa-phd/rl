@@ -362,6 +362,15 @@ fn main() {
 
 ### 1) التصويت المسبق (`Pre-Vote` — Raft PhD §9.6)
 
+```text
+              انتهاء المهلة               نصاب PreVote               نصاب RequestVote
+  ┌──────────┐ (بلا رفع term) ┌──────────────┐ (term += 1) ┌───────────┐ ───────────────► ┌────────┐
+  │ Follower ├───────────────►│ PreCandidate ├────────────►│ Candidate │                  │ Leader │
+  └────▲─────┘                └──────┬───────┘             └─────┬─────┘                  └───┬────┘
+       └─────────────────────────────┴───────────────────────────┴────────────────────────────┘
+                    استلام دورة أعلى أو نبضة AppendEntries من قائد صالح في نفس الدورة
+```
+
 - **المشكلة بدون `Pre-Vote`:** عندما ينفصل تابع وحيد عن العنقود، تنتهي مهلة انتخابه مرارًا فيرفع `current_term` إلى أرقام ضخمة؛ وعند التئام الانقسام يُرسل `RequestVote` بدورة أعلى فيُجبر القائد السليم على التنحّي ويُعطّل الكتابة رغم أن التابع المعزول يملك سجلًا متأخرًا لن يفوز أصلًا.
 - **الآلية (`Role::PreCandidate`):** عند انتهاء المهلة تدخل العقدة حالة **`PreCandidate`** وتبث **`PreVoteRequest { next_term: current_term + 1, .. }`** **دون رفع `current_term` ودون تعديل `voted_for`**. يرفض كل قرين الطلب إذا كان قد سمع من قائد حي خلال **`ELECTION_TIMEOUT_MIN`** (`last_leader_contact`)، ويُعيد صدى `next_term` داخل **`PreVoteResponse`**؛ ولا يحتسب `PreCandidate` أي موافقة إلا إذا طابقت **`next_term == current_term + 1`** (لتجاهل الردود المتأخرة من دورات سابقة) قبل الانتقال إلى `Candidate` ورفع `current_term`.
 - **متى يتوقف أثرها؟** إذا فُصل القائد الفعلي عن الأغلبية وتجاوزت الأغلبية `ELECTION_TIMEOUT_MIN` بلا نبضات، تمنح الأغلبية `PreVote` فورًا وتنتخب قائدًا جديدًا بلا تأخير إضافي يُذكر.
@@ -501,7 +510,7 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `raft_quorum` و `bft_quorum` و `ElectionSafetyTracker` و `seeded_dst_election_trace` من اختبارات فاشلة بصفر تبعيات في [`ex-04-atomics/src/consensus.rs`](../exercises/ex-04-atomics/src/consensus.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+> **مختبر بداية عملي (`Starter Lab`) ومشروع المرحلة:** طبّق `raft_quorum` و `bft_quorum` و `ElectionSafetyTracker` و `seeded_dst_election_trace` في [`ex-04-atomics/src/consensus.rs`](../exercises/ex-04-atomics/src/consensus.rs)، ثم أكمل مشروع المرحلة الموحّد في [`ex-04-atomics/src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
 
 ---
 
