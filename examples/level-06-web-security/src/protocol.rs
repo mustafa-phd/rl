@@ -8,18 +8,29 @@
 //! - [`canonicalize_cache_key`] و [`validate_cache_response_headers`]: مقاومة تسميم وخداع الكاش
 //!   (الترويسات غير المفهرَسة، Fat GET، إخفاء المعاملات، وخلط المسارات).
 //! - [`validate_safe_redirect`]: منع Open Redirect بما فيها `//evil.com` و `/\evil.com` و `/%5cevil.com` و الترميز المزدوج.
+//! - [`WebhookVerifier`]: التحقق الإنتاجي من توقيعات `Webhooks` بـ `HMAC-SHA256` المسبوق بالطول
+//!   على `(timestamp, nonce, raw_body)` بزمن ثابت مع نافذة حداثة ومخزن `nonce` محدود السعة ضد إعادة التشغيل.
 //! - [`check_graphql_budget`] و [`validate_graphql_document`] و [`FieldAuthzPolicy`]:
 //!   سقف العمق والأسماء المستعارة والتكلفة، كشف المقاطع الدائرية، تعطيل Introspection، وتفويض الحقول لكل محلّل.
 //! - [`IdempotentReservationGuard`] و [`AtomicQuotaGuard`]: حراسة ذرّية بمفتاح تكافؤ وCAS ضد سباقات التزامن.
 
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::parse_strict_port;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+type HmacSha256 = Hmac<Sha256>;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
+const MIN_WEBHOOK_SECRET_LEN: usize = 32;
+const DEFAULT_WEBHOOK_MAX_SKEW_SECS: u64 = 300;
 const MAX_PERCENT_DECODE_LAYERS: usize = 4;
 const MAX_FRAGMENT_CHAIN_DEPTH: usize = 64;
 const MAX_FRAGMENT_EXPANSION_STEPS: usize = 4_096;
@@ -61,6 +72,18 @@ pub enum ProtocolError {
     IdempotencyConflict,
     #[error("reservation state lock poisoned")]
     StatePoisoned,
+    #[error("webhook HMAC secret must be at least 32 bytes")]
+    WebhookWeakSecret,
+    #[error("webhook nonce must not be empty")]
+    WebhookEmptyNonce,
+    #[error("webhook timestamp outside allowed freshness window")]
+    WebhookStaleTimestamp,
+    #[error("webhook signature must be a 64-character hex-encoded SHA-256 tag")]
+    WebhookMalformedSignature,
+    #[error("webhook HMAC-SHA256 verification failed")]
+    WebhookInvalidSignature,
+    #[error("webhook nonce replay rejected")]
+    WebhookReplayedNonce,
 }
 
 /// يعيد `true` فقط إذا كان عنوان IP عامًا وآمنًا لطلبات الخادم الصادرة (حماية ضد SSRF).
@@ -2315,6 +2338,181 @@ impl AtomicQuotaGuard {
     }
 }
 
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct WebhookSecret(Vec<u8>);
+
+impl fmt::Debug for WebhookSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WebhookSecret([REDACTED])")
+    }
+}
+
+#[derive(Debug)]
+struct WebhookNonceState {
+    max_nonces: usize,
+    seen_nonces: HashSet<String>,
+    nonce_order: VecDeque<String>,
+}
+
+/// مدقّق `Webhooks` إنتاجي بـ `HMAC-SHA256` مسبوق بالطول (`Length-Prefixed`) مع نافذة حداثة
+/// ومخزن `nonce` محدود السعة لمنع إعادة التشغيل (الدرس 6.5ج).
+///
+/// يوقّع ويتحقق من المدخل الثنائي التالي بترتيب `Big-Endian`:
+/// `timestamp_i64_be || (nonce.len() as u64)_be || nonce || (raw_body.len() as u64)_be || raw_body`
+///
+/// # ثوابت الأمان
+/// - يرفض أي سرّ يقل طوله عن 32 بايت (`256` بت) ويصفّره تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
+/// - يفحص الحداثة عبر `now_unix.abs_diff(timestamp) <= max_skew_secs` بلا خطر فيضان `i64::MIN`.
+/// - يقارن وسم `HMAC-SHA256` بزمن ثابت (`subtle::ConstantTimeEq`) **قبل** لمس مخزن `nonce`
+///   حتى لا يستطيع المهاجم إخلاء `nonces` صالحة بطلبات مزوَّرة.
+/// - يحدّ حجم مخزن `seen_nonces` بسياسة **FIFO**؛ وفي بيئات الإنتاج الموزَّعة يُستبدل بمخزن
+///   مشترك مع قيد `UNIQUE` و `TTL > max_skew_secs`.
+#[derive(Debug)]
+pub struct WebhookVerifier {
+    secret: WebhookSecret,
+    max_skew_secs: u64,
+    state: Mutex<WebhookNonceState>,
+}
+
+impl WebhookVerifier {
+    /// ينشئ مدقّقًا بنافذة حداثة افتراضية (`300` ثانية) وسقف افتراضي للـ `nonces` (`10_000`).
+    pub fn try_new(secret: Vec<u8>) -> Result<Self, ProtocolError> {
+        Self::try_with_config(secret, DEFAULT_WEBHOOK_MAX_SKEW_SECS, DEFAULT_MAX_SEEN_KEYS)
+    }
+
+    /// ينشئ مدقّقًا بنافذة حداثة مخصّصة وسقف صريح لمخزن الـ `nonces`.
+    pub fn try_with_config(
+        secret: Vec<u8>,
+        max_skew_secs: u64,
+        max_nonces: usize,
+    ) -> Result<Self, ProtocolError> {
+        if secret.len() < MIN_WEBHOOK_SECRET_LEN {
+            return Err(ProtocolError::WebhookWeakSecret);
+        }
+        Ok(Self {
+            secret: WebhookSecret(secret),
+            max_skew_secs,
+            state: Mutex::new(WebhookNonceState {
+                max_nonces: max_nonces.max(1),
+                seen_nonces: HashSet::new(),
+                nonce_order: VecDeque::new(),
+            }),
+        })
+    }
+
+    /// يحسب توقيع `HMAC-SHA256` الست عشري (64 حرفًا) للبايتات الخام المربوطة بـ `timestamp` و `nonce`.
+    pub fn sign(
+        &self,
+        timestamp: i64,
+        nonce: &str,
+        raw_body: &[u8],
+    ) -> Result<String, ProtocolError> {
+        if nonce.is_empty() {
+            return Err(ProtocolError::WebhookEmptyNonce);
+        }
+        let tag = self.compute_mac(timestamp, nonce, raw_body)?;
+        Ok(hex_encode_bytes(&tag))
+    }
+
+    /// يتحقق من صلاحية توقيع الـ `Webhook` وحداثته وعدم إعادة تشغيل `nonce`.
+    pub fn verify(
+        &self,
+        now_unix: i64,
+        timestamp: i64,
+        nonce: &str,
+        raw_body: &[u8],
+        provided_sig_hex: &str,
+    ) -> Result<(), ProtocolError> {
+        if nonce.is_empty() {
+            return Err(ProtocolError::WebhookEmptyNonce);
+        }
+        if now_unix.abs_diff(timestamp) > self.max_skew_secs {
+            return Err(ProtocolError::WebhookStaleTimestamp);
+        }
+        let provided_tag =
+            hex_decode_32(provided_sig_hex).ok_or(ProtocolError::WebhookMalformedSignature)?;
+        let expected_tag = self.compute_mac(timestamp, nonce, raw_body)?;
+
+        let mac_ok: bool = expected_tag.as_slice().ct_eq(&provided_tag).into();
+        if !mac_ok {
+            return Err(ProtocolError::WebhookInvalidSignature);
+        }
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ProtocolError::StatePoisoned)?;
+        if guard.seen_nonces.contains(nonce) {
+            return Err(ProtocolError::WebhookReplayedNonce);
+        }
+
+        while guard.seen_nonces.len() >= guard.max_nonces {
+            if let Some(oldest) = guard.nonce_order.pop_front() {
+                guard.seen_nonces.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+
+        let owned_nonce = nonce.to_string();
+        guard.seen_nonces.insert(owned_nonce.clone());
+        guard.nonce_order.push_back(owned_nonce);
+        Ok(())
+    }
+
+    /// يعيد عدد الـ `nonces` المخزَّنة حاليًا في الكاش المحدود.
+    pub fn tracked_nonces_len(&self) -> Result<usize, ProtocolError> {
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| ProtocolError::StatePoisoned)?;
+        Ok(guard.seen_nonces.len())
+    }
+
+    fn compute_mac(
+        &self,
+        timestamp: i64,
+        nonce: &str,
+        raw_body: &[u8],
+    ) -> Result<[u8; 32], ProtocolError> {
+        let mut mac = HmacSha256::new_from_slice(&self.secret.0)
+            .map_err(|_| ProtocolError::WebhookWeakSecret)?;
+        mac.update(&timestamp.to_be_bytes());
+        mac.update(&(nonce.len() as u64).to_be_bytes());
+        mac.update(nonce.as_bytes());
+        mac.update(&(raw_body.len() as u64).to_be_bytes());
+        mac.update(raw_body);
+        let bytes = mac.finalize().into_bytes();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        Ok(out)
+    }
+}
+
+fn hex_encode_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = hex_digit_value(bytes[2 * i])?;
+        let lo = hex_digit_value(bytes[2 * i + 1])?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3865,6 +4063,146 @@ mod tests {
         assert_eq!(
             canonicalize_cache_key(&public_asset, &root_policy),
             Err(ProtocolError::CachePolicyViolation)
+        );
+    }
+
+    #[test]
+    fn webhook_verifier_accepts_valid_and_rejects_replay_forged_and_stale() {
+        let secret = vec![0x42u8; 32];
+        let verifier = WebhookVerifier::try_new(secret).expect("32-byte secret must succeed");
+        let ts = 1_760_000_000i64;
+        let body = br#"{"event":"invoice.paid","amount":500}"#;
+
+        let sig = verifier.sign(ts, "evt_1", body).expect("sign must succeed");
+        assert_eq!(sig.len(), 64);
+
+        // 1. توقيع صالح ضمن نافذة الحداثة (300s) يُقبل ويسجّل nonce
+        assert_eq!(verifier.verify(ts + 20, ts, "evt_1", body, &sig), Ok(()));
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+
+        // 2. إعادة تشغيل نفس الـ nonce تُرفض
+        assert_eq!(
+            verifier.verify(ts + 25, ts, "evt_1", body, &sig),
+            Err(ProtocolError::WebhookReplayedNonce)
+        );
+
+        // 3. استبدال الـ nonce بآخر مزوَّر مع نفس التوقيع يُرفض قبل لمس الكاش
+        assert_eq!(
+            verifier.verify(ts + 26, ts, "evt_forged", body, &sig),
+            Err(ProtocolError::WebhookInvalidSignature)
+        );
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+
+        // 4. طابع زمني خارج نافذة الـ 300 ثانية يُرفض
+        let stale_sig = verifier.sign(ts, "evt_2", body).unwrap();
+        assert_eq!(
+            verifier.verify(ts + 301, ts, "evt_2", body, &stale_sig),
+            Err(ProtocolError::WebhookStaleTimestamp)
+        );
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+
+        // 5. حماية من فيضان الطرح عند i64::MIN (abs_diff لا يهلع ولا يلتف)
+        let extreme_ts = ts.wrapping_sub(i64::MIN);
+        let extreme_sig = verifier.sign(extreme_ts, "evt_3", body).unwrap();
+        assert_eq!(
+            verifier.verify(ts, extreme_ts, "evt_3", body, &extreme_sig),
+            Err(ProtocolError::WebhookStaleTimestamp)
+        );
+        let min_sig = verifier.sign(i64::MIN, "evt_min", body).unwrap();
+        assert_eq!(
+            verifier.verify(ts, i64::MIN, "evt_min", body, &min_sig),
+            Err(ProtocolError::WebhookStaleTimestamp)
+        );
+
+        // 6. nonce فارغ يُرفض
+        assert_eq!(
+            verifier.sign(ts, "", body),
+            Err(ProtocolError::WebhookEmptyNonce)
+        );
+        assert_eq!(
+            verifier.verify(ts, ts, "", body, &sig),
+            Err(ProtocolError::WebhookEmptyNonce)
+        );
+    }
+
+    #[test]
+    fn webhook_verifier_prevents_length_prefix_boundary_collision() {
+        let verifier = WebhookVerifier::try_new(vec![0xABu8; 32]).unwrap();
+        let ts = 1_760_000_000i64;
+        let sig_ab_c = verifier.sign(ts, "ab", b"c").unwrap();
+        let sig_a_bc = verifier.sign(ts, "a", b"bc").unwrap();
+        assert_ne!(sig_ab_c, sig_a_bc);
+        assert_eq!(
+            verifier.verify(ts, ts, "a", b"bc", &sig_ab_c),
+            Err(ProtocolError::WebhookInvalidSignature)
+        );
+    }
+
+    #[test]
+    fn webhook_verifier_rejects_weak_secret_malformed_hex_and_avoids_cache_pollution() {
+        assert_eq!(
+            WebhookVerifier::try_new(vec![0u8; 31]).unwrap_err(),
+            ProtocolError::WebhookWeakSecret
+        );
+        assert_eq!(
+            WebhookVerifier::try_new(Vec::new()).unwrap_err(),
+            ProtocolError::WebhookWeakSecret
+        );
+
+        let verifier = WebhookVerifier::try_with_config(vec![0xCDu8; 32], 300, 2).unwrap();
+        let ts = 1_760_000_000i64;
+        let body = b"{}";
+
+        // صيغ توقيع مشوّهة أو غير سداسية عشرية تُرفض بـ WebhookMalformedSignature
+        for bad_hex in [
+            "",
+            "deadbeef",
+            &"g".repeat(64),
+            &format!("{}00", "a".repeat(64)),
+        ] {
+            assert_eq!(
+                verifier.verify(ts, ts, "evt_bad", body, bad_hex),
+                Err(ProtocolError::WebhookMalformedSignature),
+                "expected malformed signature rejection for {bad_hex:?}"
+            );
+        }
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 0);
+
+        // توقيعات خاطئة (بصيغة hex صالحة) لا تلوّث الكاش ولا تُخلي nonces صالحة
+        let valid_sig_1 = verifier.sign(ts, "evt_1", body).unwrap();
+        assert_eq!(verifier.verify(ts, ts, "evt_1", body, &valid_sig_1), Ok(()));
+        let wrong_hex = "0".repeat(64);
+        for i in 0..5 {
+            assert_eq!(
+                verifier.verify(ts, ts, &format!("forged_{i}"), body, &wrong_hex),
+                Err(ProtocolError::WebhookInvalidSignature)
+            );
+        }
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+        assert_eq!(
+            verifier.verify(ts + 1, ts, "evt_1", body, &valid_sig_1),
+            Err(ProtocolError::WebhookReplayedNonce)
+        );
+
+        // الإخلاء المحدود FIFO عند تجاوز السعة (max_nonces = 2)
+        let valid_sig_2 = verifier.sign(ts, "evt_2", body).unwrap();
+        let valid_sig_3 = verifier.sign(ts, "evt_3", body).unwrap();
+        assert_eq!(verifier.verify(ts, ts, "evt_2", body, &valid_sig_2), Ok(()));
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 2);
+        assert_eq!(verifier.verify(ts, ts, "evt_3", body, &valid_sig_3), Ok(()));
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 2);
+        // evt_2 و evt_3 لا يزالان محميين بينما أُخلي evt_1 الأقدم
+        assert_eq!(
+            verifier.verify(ts + 2, ts, "evt_2", body, &valid_sig_2),
+            Err(ProtocolError::WebhookReplayedNonce)
+        );
+        assert_eq!(
+            verifier.verify(ts + 2, ts, "evt_3", body, &valid_sig_3),
+            Err(ProtocolError::WebhookReplayedNonce)
+        );
+        assert_eq!(
+            verifier.verify(ts + 2, ts, "evt_1", body, &valid_sig_1),
+            Ok(())
         );
     }
 }

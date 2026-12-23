@@ -74,14 +74,14 @@ fn main() {
 - **الانتقال لترقية الجلسة (`Typestate`):** بعد تطبيع الهوية، نفرض عبر `mod sealed` و`PhantomData<fn() -> State>` أن أي عملية حساسة لا تقبل إلا `AuthSession<MfaVerified>`، مع استهلاك `self` بالقيمة وإصدار رمز جلسة جديد لمنع `Session Fixation`:
 
 ```text
-  [Unauthenticated]
-         |  verify_password(self, pwd_ok)   (Move: destroys previous state)
+  AuthSession::from_password(user_id, tenant_id)
+         |
          v
-  [PasswordVerified]  --X-->  privileged_action(&AuthSession<MfaVerified>)
-         |                    ^ Compile Error E0308 (MFA bypass impossible)
-         |  verify_mfa(self, otp)  (Move + rotate session_token -> defeats Fixation)
+  [AuthSession<PasswordVerified>]  --X-->  change_primary_email(&AuthSession<MfaVerified>, ...)
+         |                                 ^ Compile Error E0308 (MFA bypass impossible)
+         |  verify_mfa(self, expected_otp, provided_otp)  (Move + rotate session_token -> defeats Fixation)
          v
-  [MfaVerified]       ----->  privileged_action(&AuthSession<MfaVerified>)  [OK]
+  [AuthSession<MfaVerified>]       ----->  change_primary_email(&AuthSession<MfaVerified>, ...)  [OK]
 ```
 
 يُترجِم الكود التالي هذا المخطط إلى وحدة `auth` معزولة بـ `mod sealed` ومقارنة ثابتة الزمن للرمز:
