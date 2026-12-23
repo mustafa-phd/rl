@@ -315,6 +315,26 @@ fn main() {
 
 **لماذا يفشل؟** يوسّع المترجم عامل `?` إلى استدعاء `From::from(err)` لتحويل خطأ التعبير (`io::Error`) إلى خطأ الدالة (`SimpleError`)؛ وعند غياب `impl From<io::Error> for SimpleError` يتوقف بخطأ `E0277`.
 
+### من `From<T>` إلى `Into<T>` ووسيط الدوال `impl Into<String>`
+
+كل تطبيق لـ `From<T> for U` يمنحك تلقائيًا `Into<U> for T` عبر تطبيق عام في المكتبة القياسية؛ لذلك تكتب الدوال الوسيط **`impl Into<String>`** لقبول `&str` و `String` بمرونة دون إجبار المستدعي على `.to_string()`.
+
+- **متى `From` ومتى `Into`؟** طبّق **`From`** دائمًا على أنواعك، واكتب **`Into`** في قيود وسائط الدوال؛ فاستدعاء `.into()` ينسخ `&str` إلى `String` ويحرّك `String` المملوكة **بلا أي تخصيص إضافي**.
+- **صيغة موضع الوسيط (`Argument-Position impl Trait`):** كتابة `fn push(&mut self, label: impl Into<String>)` اختصار مباشر لدالة عامة `fn push<S: Into<String>>(&mut self, label: S)`، وهي الصيغة المستخدمة في `IndexArena::push` داخل `ex-01-ownership`.
+
+```rust
+fn push_label(items: &mut Vec<String>, label: impl Into<String>) {
+    items.push(label.into()); // يقبل &str (ينسخ) أو String (ينقل بلا نسخ)
+}
+
+fn main() {
+    let mut labels = Vec::new();
+    push_label(&mut labels, "parse");
+    push_label(&mut labels, String::from("commit"));
+    assert_eq!(labels, vec!["parse", "commit"]);
+}
+```
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا ينهار اقتطاع الشرائح `&s[0..1]` على النص العربي؟** لأن `&s[start..end]` يعمل **بالبايتات** ويستدعي `panic!` وقت التشغيل إذا وقع الحد في منتصف حرف UTF-8 (عند بايت تكملة `10xxxxxx`). استخدم `s.get(0..1)` (تعيد `Option`) أو `s.floor_char_boundary(i)`.

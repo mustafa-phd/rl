@@ -38,18 +38,29 @@ fn load_port<'a>(field: &'a str, raw: &str) -> Result<u16, PortError<'a>> {
     if trimmed.is_empty() {
         return Err(PortError::Empty(field));
     }
-    // خطأ مقصود (E0277): ينقص تحويل From<ParseIntError> للنوع PortError!
+    // خطأ مقصود (E0271): ينقص تحويل From<ParseIntError> للنوع PortError!
     let port: u16 = trimmed.parse()?;
     Ok(port)
 }
 
-fn assert_error_contract<E: Error + Send + Sync + 'static>() {}
+fn assert_error_contract<E: Error + Send + Sync + 'static>(_: &E) {}
 
 fn main() {
-    assert_error_contract::<PortError>();
     assert_eq!(load_port("PORT", "8080").unwrap(), 8080);
 
-    let err = load_port("PORT", "bad").unwrap_err();
-    let cause = err.source().expect("يجب إرجاع السبب الأصلي");
+    let (empty_err, parse_err) = {
+        let field = String::from("APP_PORT");
+        let empty = load_port(&field, "   ").unwrap_err();
+        let parse = load_port(&field, "bad").unwrap_err();
+        (empty, parse)
+    };
+
+    assert_error_contract(&empty_err);
+    assert_error_contract(&parse_err);
+
+    assert!(empty_err.source().is_none());
+    assert!(empty_err.to_string().contains("APP_PORT"));
+
+    let cause = parse_err.source().expect("يجب إرجاع السبب الأصلي");
     assert!(cause.downcast_ref::<ParseIntError>().is_some());
 }
