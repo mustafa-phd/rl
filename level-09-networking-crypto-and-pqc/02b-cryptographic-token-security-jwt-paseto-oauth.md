@@ -125,13 +125,16 @@ fn main() {
 
 ### الخطوة 2: التحقق الصفري النسخ من المطالبات (`validate_verified_claims`) ومقارنة `PKCE S256` ثابتة الزمن
 
-بعد نجاح التحقق التشفيري من التوقيع فقط، نفحص `iss`/`aud`/`exp`/`nbf` بحسابات `saturating_add` آمنة من الفيضان، ونقارن بصمات `PKCE S256` بزمن ثابت دون خروج مبكر:
+بعد نجاح التحقق التشفيري من التوقيع فقط، نفحص `iss`/`aud` والنافذة الزمنية كاملة (`leeway <= 30`، و`nbf < exp`، و`iat < exp` مع `iat <= now + leeway`، ثم `exp`/`nbf` عبر `saturating_add`)، ونقارن بصمات `PKCE S256` بزمن ثابت دون خروج مبكر:
 
 ```rust
+const MAX_LEEWAY_SECS: u64 = 30;
+
 struct JwtClaimsView<'a> {
     iss: &'a str,
     aud: &'a str,
     sub: &'a str,
+    iat: u64,
     exp: u64,
     nbf: Option<u64>,
 }
@@ -144,14 +147,25 @@ struct ValidationPolicy<'a> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ClaimsError { InvalidIssuer, InvalidAudience, Expired, NotYetValid }
+enum ClaimsError {
+    InvalidIssuer, InvalidAudience, ExcessiveLeeway,
+    InvalidTimeWindow, InvalidIssuedAt, Expired, NotYetValid,
+}
 
 fn validate_verified_claims<'a>(
     claims: &JwtClaimsView<'a>,
     policy: &ValidationPolicy<'_>,
 ) -> Result<&'a str, ClaimsError> {
+    if policy.leeway_secs > MAX_LEEWAY_SECS { return Err(ClaimsError::ExcessiveLeeway); }
     if claims.iss != policy.expected_iss { return Err(ClaimsError::InvalidIssuer); }
     if claims.aud != policy.expected_aud { return Err(ClaimsError::InvalidAudience); }
+    // منع النوافذ الفارغة أو المعكوسة [nbf, exp) التي قد تمرّ عبر هامش 2 * leeway
+    if let Some(nbf) = claims.nbf {
+        if nbf >= claims.exp { return Err(ClaimsError::InvalidTimeWindow); }
+    }
+    if claims.iat >= claims.exp || claims.iat > policy.now_unix.saturating_add(policy.leeway_secs) {
+        return Err(ClaimsError::InvalidIssuedAt);
+    }
     // حساب آمن ضد الفيضان (saturating_add) مع رفض الحد الدقيق (RFC 7519 §4.1.4: now >= exp)
     if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
         return Err(ClaimsError::Expired);
@@ -182,12 +196,19 @@ fn main() {
     };
     let valid = JwtClaimsView {
         iss: "https://auth.example.internal", aud: "payments-api", sub: "user-42",
-        exp: 1_700_000_600, nbf: Some(1_700_000_000),
+        iat: 1_700_000_000, exp: 1_700_000_600, nbf: Some(1_700_000_000),
     };
     assert_eq!(validate_verified_claims(&valid, &policy), Ok("user-42"));
 
     let expired = JwtClaimsView { exp: 1_700_000_070, ..valid };
     assert_eq!(validate_verified_claims(&expired, &policy), Err(ClaimsError::Expired));
+
+    // رفض نافذة معكوسة (nbf > exp) حتى لو وقع كلاهما داخل هامش 2 * leeway
+    let inverted = JwtClaimsView { exp: 1_700_000_080, nbf: Some(1_700_000_120), ..valid };
+    assert_eq!(validate_verified_claims(&inverted, &policy), Err(ClaimsError::InvalidTimeWindow));
+
+    let future_iat = JwtClaimsView { iat: 1_700_000_131, ..valid };
+    assert_eq!(validate_verified_claims(&future_iat, &policy), Err(ClaimsError::InvalidIssuedAt));
 
     assert!(ct_eq_digest(&[0x5A; 32], &[0x5A; 32]));
     assert!(!ct_eq_digest(&[0x5A; 32], &[0x5B; 32]));
@@ -196,6 +217,7 @@ fn main() {
 ```
 
 - **مدة الصلاحية الصريحة `JwtClaimsView<'a>` و `Result<&'a str, ClaimsError>`:** تربط `'a` شريحة `sub` المُرجَعة مباشرةً بذاكرة المخزن المؤقت للرمز الوارد دون أي تخصيص `String`؛ بينما تحمل `policy: &ValidationPolicy<'_>` مدة صلاحية مجهولة مستقلة (`'_`) لأن النتيجة لا تستعير شيئًا من السياسة.
+- **لماذا `nbf < exp` وحدود `iat` إلزامية؟** فحص `exp` و`nbf` منفصلَين بهامش `leeway <= 30s` يفتح ثغرة عرضها `2 * leeway` تقبل نافذة معكوسة أو فارغة `[nbf, exp)` (مثل `exp = now - 20` و`nbf = now + 20`)، كما أن إهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مؤرَّخة في المستقبل؛ لذلك توحّد `token_primitives::validate_jwt_temporal_claims` هذه الثوابت بفشل مغلق عبر المستويات 5 و6 و9.
 - **`exp.saturating_add(policy.leeway_secs)`:** إذا أرسل مهاجم `exp = u64::MAX`، فإن الجمع العادي `exp + leeway` يسبّب `panic!` في وضع التصحيح أو التفافًا إلى رقم صغير في وضع الإطلاق؛ أما `saturating_add` فيتشبّع عند `u64::MAX` بأمان.
 - **`subtle::Choice` مقابل `bool` في الإنتاج:** `Choice` يغلّف `u8` (`0` أو `1`) خلف حاجز تحسين يمنع محسّن LLVM من استبدال الأقنعة البتّية بتفرّعات شرطية (`jmp`)، كما أن تغليف المفاتيح السرية في `#[derive(Zeroize, ZeroizeOnDrop)]` يمسحها عند `Drop` ويحجبها في `Debug`.
 
@@ -272,7 +294,7 @@ fn main() {
 - **تثبيت الخوارزمية والمفتاح بفشل مغلق (`AlgorithmPolicy`):** تجاهل `header.alg` في قرار اختيار الخوارزمية؛ عند التحقق عبر `JWKS` افرض **`AlgorithmPolicy::AllowList`** بقائمة الخوارزميات غير المتماثلة المدعومة (مثل `JwkAlgorithm::SUPPORTED_ALGORITHMS` في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) أو `Validation::new(Algorithm::EdDSA)`) **قبل** أي بحث في كاش `JWKS` أو إعادة جلب عن بُعد (يرفض `AllowList` القائمة الفارغة بفشل مغلق، بينما يقتصر **`AlgorithmPolicy::DeferredToKeyEntry`** على المستدعين **غير المتصلين/الثابتين فقط** الذين لا ينفّذون أي تحديث `JWKS` عن بُعد؛ وفي الحالتين تُرفض القيمة `" none "` بعد إزالة الفراغات كـ `AlgNoneForbidden` وتُرفض قيم `alg` الفارغة أو الحاوية على مسافات أو محارف تحكّم كـ `DisallowedAlgorithm`)، واربط كل `kid` بنوع مفتاحه مع رفض `kid == "."` لمنع `alg: none` وخلط `RS256/EdDSA -> HS256` واجتياز المسار.
 - **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]`، وارفض القيمة الصريحة `null` في الحقول الاختيارية عبر محلّلات مخصّصة (`deserialize_non_null_string` لـ `typ`/`kid`/`jku`/`x5u`، و`deserialize_non_null_crit` لـ `crit: null` بجانب رفض `crit: []` وأي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، و`deserialize_non_null_u64` لحقل `JwtClaims.nbf` بحيث يُفكّ غياب `nbf` إلى `None` بينما يفشل `"nbf": null` الصريح بفشل مغلق).
 - **تثبيت المضيف والمنفذ في روابط `jku`/`x5u` (`is_allowed_https_url`):** حصّر الروابط في `https://` فقط، وقارن قيود المضيف بالمنفذ `443` افتراضيًا (أو `host:port` صريحًا)، مع دعم عناوين **IPv6** المحصورة بأقواس مربعة قياسيًا وفق **RFC 3986** (`[2001:db8::1]` و`[2001:db8::1]:8443`) ورفض الأقواس المشوَّهة ومعرّفات النطاق (`Zone IDs`) والمنافذ ذات الأصفار البادئة مثل `:000443`.
-- **تطبيع `typ` والساعة الضيّقة:** طبّع `header.typ` بإزالة بادئة `application/` غير الحساسة لحالة الأحرف عندما لا يحوي النوع الفرعي `/` (فتتطابق `at+jwt` و`application/at+jwt` وتُرفض `text/at+jwt` و`application/a/b` وفق **RFC 7515 §4.1.9** و**RFC 9068**)، وألزم `iss`/`aud`/`exp`/`nbf` مع هامش انحراف ساعة ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) و`saturating_add`.
+- **تطبيع `typ` والساعة الضيّقة والاتساق الزمني (`validate_jwt_temporal_claims`):** طبّع `header.typ` بإزالة بادئة `application/` غير الحساسة لحالة الأحرف عندما لا يحوي النوع الفرعي `/` (فتتطابق `at+jwt` و`application/at+jwt` وتُرفض `text/at+jwt` و`application/a/b` وفق **RFC 7515 §4.1.9** و**RFC 9068**)، وألزم `iss`/`aud`/`exp`/`nbf`/`iat` مع **`nbf < exp`** و**`iat < exp`** و**`iat <= now + leeway`** وهامش انحراف ساعة ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) و`saturating_add` لمنع قبول النوافذ المعكوسة تحت هامش `2 * leeway` أو الرموز المؤرّخة في المستقبل.
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]

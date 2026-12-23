@@ -16,11 +16,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub use token_primitives::{
     base64url_decode, base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge,
     deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
-    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_pkce_verifier,
-    verify_pkce_s256, AlgorithmPolicy, JwtError, JwtHeader, JwtHeaderPolicy, PasetoLocalKey,
-    PrimitiveError, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
-    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
-    PKCE_MIN_VERIFIER_LEN,
+    open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_jwt_temporal_claims,
+    validate_pkce_verifier, verify_pkce_s256, AlgorithmPolicy, JwtError, JwtHeader,
+    JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PasetoLocalKey, PrimitiveError,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
+    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
 };
 
 /// مفتاح توقيع `HMAC-SHA256` بطول 256-bit يُصفَّر تلقائيًا عند التحرير ويحجب قيمته في `Debug`.
@@ -116,6 +116,15 @@ pub enum TokenError {
         max_leeway_secs: u64,
     },
     InvalidSignature,
+    InvalidTimeWindow {
+        nbf: u64,
+        exp: u64,
+    },
+    InvalidIssuedAt {
+        iat: u64,
+        exp: u64,
+        now: u64,
+    },
     TokenExpired {
         exp: u64,
         now: u64,
@@ -172,6 +181,13 @@ impl fmt::Display for TokenError {
                 "JWS clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s"
             ),
             Self::InvalidSignature => f.write_str("JWS HMAC-SHA256 signature verification failed"),
+            Self::InvalidTimeWindow { nbf, exp } => write!(
+                f,
+                "invalid JWT temporal window: nbf ({nbf}) must be strictly less than exp ({exp})"
+            ),
+            Self::InvalidIssuedAt { iat, exp, now } => {
+                write!(f, "invalid JWT iat ({iat}) for exp ({exp}) at now ({now})")
+            }
             Self::TokenExpired { exp, now } => {
                 write!(f, "JWT expired at {exp} (now={now})")
             }
@@ -246,6 +262,10 @@ impl From<JwtError> for TokenError {
                 leeway_secs,
                 max_leeway_secs,
             },
+            JwtError::InvalidTimeWindow { nbf, exp } => Self::InvalidTimeWindow { nbf, exp },
+            JwtError::InvalidIssuedAt { iat, exp, now } => Self::InvalidIssuedAt { iat, exp, now },
+            JwtError::TokenExpired { exp, now } => Self::TokenExpired { exp, now },
+            JwtError::TokenNotYetValid { nbf, now } => Self::TokenNotYetValid { nbf, now },
         }
     }
 }
@@ -372,21 +392,14 @@ pub fn verify_jws_hs256_with_typ(
         });
     }
 
-    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
-        return Err(TokenError::TokenExpired {
+    validate_jwt_temporal_claims(
+        &JwtTemporalClaims {
+            iat: Some(claims.iat),
+            nbf: claims.nbf,
             exp: claims.exp,
-            now: policy.now_unix,
-        });
-    }
-
-    if let Some(nbf) = claims.nbf {
-        if policy.now_unix.saturating_add(policy.leeway_secs) < nbf {
-            return Err(TokenError::TokenNotYetValid {
-                nbf,
-                now: policy.now_unix,
-            });
-        }
-    }
+        },
+        &JwtTemporalPolicy::with_uniform_leeway(policy.now_unix, policy.leeway_secs),
+    )?;
 
     Ok(claims)
 }
@@ -1016,5 +1029,78 @@ mod tests {
         let omitted_token = format!("{omitted_input}.{omitted_sig}");
         let verified = verify_jws_hs256(&omitted_token, &key, &policy).unwrap();
         assert_eq!(verified.nbf, None);
+    }
+
+    #[test]
+    fn verify_jws_hs256_rejects_inverted_window_under_leeway_and_invalid_iat() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy(); // now_unix = 1_750_000_100, leeway_secs = 30
+
+        // Inverted [nbf, exp) window within 2 * leeway_secs: exp = 1_750_000_080, nbf = 1_750_000_120
+        let inverted_claims = JwtClaims {
+            exp: 1_750_000_080,
+            nbf: Some(1_750_000_120),
+            ..sample_claims()
+        };
+        let inverted_tok = sign_jws_hs256(&key, &policy.pinned_kid, &inverted_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&inverted_tok, &key, &policy, Some("JWT")),
+            Err(TokenError::InvalidTimeWindow {
+                nbf: 1_750_000_120,
+                exp: 1_750_000_080,
+            })
+        );
+
+        // Empty [nbf, exp) window where nbf == exp
+        let empty_window_claims = JwtClaims {
+            exp: 1_750_000_100,
+            nbf: Some(1_750_000_100),
+            ..sample_claims()
+        };
+        let empty_window_tok =
+            sign_jws_hs256(&key, &policy.pinned_kid, &empty_window_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&empty_window_tok, &key, &policy, Some("JWT")),
+            Err(TokenError::InvalidTimeWindow {
+                nbf: 1_750_000_100,
+                exp: 1_750_000_100,
+            })
+        );
+
+        // iat == exp and iat > exp must fail closed
+        for bad_iat in [1_750_000_600, 1_750_000_650, u64::MAX] {
+            let bad_iat_claims = JwtClaims {
+                iat: bad_iat,
+                nbf: None,
+                ..sample_claims()
+            };
+            let bad_iat_tok = sign_jws_hs256(&key, &policy.pinned_kid, &bad_iat_claims).unwrap();
+            assert_eq!(
+                verify_jws_hs256_with_typ(&bad_iat_tok, &key, &policy, Some("JWT")),
+                Err(TokenError::InvalidIssuedAt {
+                    iat: bad_iat,
+                    exp: bad_iat_claims.exp,
+                    now: policy.now_unix,
+                })
+            );
+        }
+
+        // Future iat beyond now_unix + leeway_secs must fail closed even when iat < exp
+        let future_iat = policy.now_unix + policy.leeway_secs + 1;
+        let future_iat_claims = JwtClaims {
+            iat: future_iat,
+            exp: future_iat + 60,
+            nbf: None,
+            ..sample_claims()
+        };
+        let future_iat_tok = sign_jws_hs256(&key, &policy.pinned_kid, &future_iat_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256_with_typ(&future_iat_tok, &key, &policy, Some("JWT")),
+            Err(TokenError::InvalidIssuedAt {
+                iat: future_iat,
+                exp: future_iat + 60,
+                now: policy.now_unix,
+            })
+        );
     }
 }

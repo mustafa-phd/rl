@@ -13,7 +13,9 @@ use std::marker::PhantomData;
 use std::net::Ipv6Addr;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{AlgorithmPolicy, JwtError, JwtHeaderPolicy};
+use token_primitives::{
+    AlgorithmPolicy, JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
+};
 
 pub use token_primitives::{JwtHeader, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS};
 
@@ -51,6 +53,8 @@ pub enum AuthError {
     TokenExpired,
     #[error("JWT token is not yet valid (nbf)")]
     TokenNotYetValid,
+    #[error("JWT has an invalid temporal window (nbf >= exp)")]
+    InvalidTimeWindow,
     #[error("JWT issued-at (iat) claim is in the future beyond clock skew")]
     InvalidIssuedAt,
     #[error("JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s")]
@@ -93,6 +97,10 @@ impl From<JwtError> for AuthError {
                 leeway_secs,
                 max_leeway_secs,
             },
+            JwtError::InvalidTimeWindow { .. } => Self::InvalidTimeWindow,
+            JwtError::InvalidIssuedAt { .. } => Self::InvalidIssuedAt,
+            JwtError::TokenExpired { .. } => Self::TokenExpired,
+            JwtError::TokenNotYetValid { .. } => Self::TokenNotYetValid,
         }
     }
 }
@@ -382,25 +390,20 @@ pub fn validate_jwt_hs256(
     let claims: JwtClaims =
         serde_json::from_slice(&claims_bytes).map_err(|_| AuthError::InvalidJson)?;
 
-    if claims.exp <= now_unix {
-        return Err(AuthError::TokenExpired);
-    }
-    if let Some(nbf) = claims.nbf {
-        if now_unix < nbf {
-            return Err(AuthError::TokenNotYetValid);
-        }
-    }
-    if let Some(iat) = claims.iat {
-        if iat >= claims.exp || iat > now_unix.saturating_add(policy.max_clock_skew_secs) {
-            return Err(AuthError::InvalidIssuedAt);
-        }
-        if let Some(max_age) = policy.max_token_age_secs {
+    token_primitives::validate_jwt_temporal_claims(
+        &JwtTemporalClaims {
+            iat: claims.iat,
+            nbf: claims.nbf,
+            exp: claims.exp,
+        },
+        &JwtTemporalPolicy::strict_exp_nbf(now_unix, policy.max_clock_skew_secs),
+    )?;
+    if let Some(max_age) = policy.max_token_age_secs {
+        if let Some(iat) = claims.iat {
             if now_unix.saturating_sub(iat) > max_age || claims.exp.saturating_sub(iat) > max_age {
                 return Err(AuthError::TokenTooOld);
             }
-        }
-    } else if let Some(max_age) = policy.max_token_age_secs {
-        if claims.exp.saturating_sub(now_unix) > max_age {
+        } else if claims.exp.saturating_sub(now_unix) > max_age {
             return Err(AuthError::TokenTooOld);
         }
     }
@@ -1991,5 +1994,33 @@ mod tests {
                 "expected malformed URL '{bad_url}' to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn jwt_rejects_inverted_nbf_exp_window_and_preserves_zero_exp_nbf_leeway() {
+        let secret = b"super-strong-jwt-hmac-key-32bytes!";
+        let policy = JwtPolicy::strict_hs256("https://auth.example.com", "api.example.com");
+        let header = JwtHeader {
+            alg: "HS256".into(),
+            typ: Some("JWT".into()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+
+        let inverted = JwtClaims {
+            sub: "user-1".into(),
+            iss: "https://auth.example.com".into(),
+            aud: "api.example.com".into(),
+            exp: 1_500,
+            nbf: Some(1_500),
+            iat: Some(1_400),
+        };
+        let tok_inverted = sign_jwt_hs256(&header, &inverted, secret).unwrap();
+        assert_eq!(
+            validate_jwt_hs256(&tok_inverted, secret, &policy, 1_500),
+            Err(AuthError::InvalidTimeWindow)
+        );
     }
 }

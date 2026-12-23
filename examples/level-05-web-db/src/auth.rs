@@ -29,7 +29,9 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, Veri
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{JwtError, JwtHeaderPolicy, PrimitiveError};
+use token_primitives::{
+    JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PrimitiveError,
+};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -108,6 +110,8 @@ pub enum AuthError {
     },
     #[error("JWT signature verification failed")]
     InvalidSignature,
+    #[error("invalid token temporal window: nbf ({nbf}) must be strictly less than exp ({exp})")]
+    InvalidTimeWindow { nbf: u64, exp: u64 },
     #[error("invalid token lifetime: exp ({exp}) must be greater than iat ({iat})")]
     InvalidTokenLifetime { iat: u64, exp: u64 },
     #[error("token lifetime {ttl_secs}s exceeds configured maximum {max_ttl_secs}s")]
@@ -197,6 +201,16 @@ impl From<JwtError> for AuthError {
                 leeway_secs,
                 max_leeway_secs,
             },
+            JwtError::InvalidTimeWindow { nbf, exp } => Self::InvalidTimeWindow { nbf, exp },
+            JwtError::InvalidIssuedAt { iat, exp, now } => {
+                if iat >= exp {
+                    Self::InvalidTokenLifetime { iat, exp }
+                } else {
+                    Self::TokenIssuedInFuture { iat, now }
+                }
+            }
+            JwtError::TokenExpired { exp, now } => Self::TokenExpired { exp, now },
+            JwtError::TokenNotYetValid { nbf, now } => Self::TokenNotYetValid { nbf, now },
         }
     }
 }
@@ -395,30 +409,14 @@ pub fn validate_oidc_claims(
         }
     }
 
-    token_primitives::validate_jwt_leeway(policy.leeway_secs)?;
-    validate_lifetime(
+    validate_temporal_and_max_ttl(
         claims.iat,
+        claims.nbf,
         claims.exp,
         policy.now_unix,
         policy.leeway_secs,
         policy.max_ttl_secs,
     )?;
-
-    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
-        return Err(AuthError::TokenExpired {
-            exp: claims.exp,
-            now: policy.now_unix,
-        });
-    }
-
-    if let Some(nbf) = claims.nbf {
-        if policy.now_unix.saturating_add(policy.leeway_secs) < nbf {
-            return Err(AuthError::TokenNotYetValid {
-                nbf,
-                now: policy.now_unix,
-            });
-        }
-    }
 
     Ok(())
 }
@@ -524,25 +522,28 @@ fn validate_jwt_header(
     )?)
 }
 
-fn validate_lifetime(
+fn validate_temporal_and_max_ttl(
     iat: u64,
+    nbf: Option<u64>,
     exp: u64,
     now_unix: u64,
     leeway_secs: u64,
     max_ttl_secs: u64,
 ) -> Result<(), AuthError> {
-    if exp <= iat {
-        return Err(AuthError::InvalidTokenLifetime { iat, exp });
-    }
+    token_primitives::validate_jwt_temporal_claims(
+        &JwtTemporalClaims {
+            iat: Some(iat),
+            nbf,
+            exp,
+        },
+        &JwtTemporalPolicy::with_uniform_leeway(now_unix, leeway_secs),
+    )?;
     let ttl_secs = exp - iat;
     if ttl_secs > max_ttl_secs {
         return Err(AuthError::TokenLifetimeExceeded {
             ttl_secs,
             max_ttl_secs,
         });
-    }
-    if iat > now_unix.saturating_add(leeway_secs) {
-        return Err(AuthError::TokenIssuedInFuture { iat, now: now_unix });
     }
     Ok(())
 }
@@ -569,29 +570,14 @@ fn decode_and_validate_jwt_claims(
         });
     }
 
-    validate_lifetime(
+    validate_temporal_and_max_ttl(
         claims.iat,
+        claims.nbf,
         claims.exp,
         policy.now_unix,
         policy.leeway_secs,
         policy.max_ttl_secs,
     )?;
-
-    if policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs) {
-        return Err(AuthError::TokenExpired {
-            exp: claims.exp,
-            now: policy.now_unix,
-        });
-    }
-
-    if let Some(nbf) = claims.nbf {
-        if policy.now_unix.saturating_add(policy.leeway_secs) < nbf {
-            return Err(AuthError::TokenNotYetValid {
-                nbf,
-                now: policy.now_unix,
-            });
-        }
-    }
 
     Ok(claims)
 }
@@ -3189,6 +3175,83 @@ mod tests {
         assert_eq!(
             verifier.verify_jwt(&valid_tok, &policy, None).await,
             Ok(claims)
+        );
+    }
+
+    #[test]
+    fn jwt_and_oidc_reject_inverted_nbf_exp_windows_under_leeway() {
+        let key = Hs256Key::new([0x7Au8; 32]);
+        let now = 1_750_000_100;
+
+        let mut jwt_policy = sample_jwt_policy(now);
+        jwt_policy.leeway_secs = DEFAULT_JWT_MAX_LEEWAY_SECS;
+
+        // Inverted [nbf, exp) window within 2 * leeway_secs: exp = now - 20, nbf = now + 20
+        let inverted_jwt_claims = JwtClaims {
+            iat: now - 100,
+            exp: now - 20,
+            nbf: Some(now + 20),
+            ..sample_jwt_claims()
+        };
+        let inverted_jwt_tok = sign_jwt_hs256(&key, &inverted_jwt_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&inverted_jwt_tok, &key, &jwt_policy),
+            Err(AuthError::InvalidTimeWindow {
+                nbf: now + 20,
+                exp: now - 20,
+            })
+        );
+
+        // Degenerate empty [nbf, exp) window where nbf == exp
+        let empty_jwt_claims = JwtClaims {
+            iat: now - 100,
+            exp: now,
+            nbf: Some(now),
+            ..sample_jwt_claims()
+        };
+        let empty_jwt_tok = sign_jwt_hs256(&key, &empty_jwt_claims).unwrap();
+        assert_eq!(
+            verify_jwt_hs256(&empty_jwt_tok, &key, &jwt_policy),
+            Err(AuthError::InvalidTimeWindow { nbf: now, exp: now })
+        );
+
+        // Same fail-closed rejection via validate_oidc_claims
+        let oidc_policy = OidcValidationPolicy {
+            expected_state: "state-window".to_string(),
+            expected_nonce: "nonce-window".to_string(),
+            expected_iss: "https://idp.example.test".to_string(),
+            expected_aud: "client-web".to_string(),
+            expected_azp: None,
+            now_unix: now,
+            leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+            max_ttl_secs: 3_600,
+        };
+        let inverted_oidc_claims = OidcIdClaims {
+            sub: "user-window".to_string(),
+            iss: "https://idp.example.test".to_string(),
+            aud: Audience::Single("client-web".to_string()),
+            azp: None,
+            nonce: "nonce-window".to_string(),
+            iat: now - 100,
+            exp: now - 20,
+            nbf: Some(now + 20),
+        };
+        assert_eq!(
+            validate_oidc_claims("state-window", &inverted_oidc_claims, &oidc_policy),
+            Err(AuthError::InvalidTimeWindow {
+                nbf: now + 20,
+                exp: now - 20,
+            })
+        );
+
+        let empty_oidc_claims = OidcIdClaims {
+            exp: now,
+            nbf: Some(now),
+            ..inverted_oidc_claims
+        };
+        assert_eq!(
+            validate_oidc_claims("state-window", &empty_oidc_claims, &oidc_policy),
+            Err(AuthError::InvalidTimeWindow { nbf: now, exp: now })
         );
     }
 }
