@@ -1,9 +1,9 @@
 //! تدريب 01 — تزوير علامة `Typestate` المغلقة وتجاوز `MFA` عبر حدود الوحدة (`E0423` / `E0308`).
 //!
-//! المهمة: أصلح دالة `main` فقط بحيث تمرّ الجلسة بمسار المصادقة القانوني (`verify_password` ثم
-//! `verify_mfa`) للحصول على `AuthSession<MfaVerified>` وتنفيذ العملية الحساسة،
-//! **دون تعديل وحدة `auth` أو كسر إغلاق `MfaVerified(())`**.
+//! المهمة: أصلح دالة `complete_mfa_flow` فقط بحيث تمرّ الجلسة بمسار المصادقة القانوني (`verify_password`
+//! ثم `verify_mfa`) لإرجاع `Ok(AuthSession<MfaVerified>)` دون محاولة تزوير `MfaVerified(())` أو تعديل وحدة `auth`.
 
+#[cfg(not(test))]
 mod auth {
     use std::marker::PhantomData;
 
@@ -125,26 +125,42 @@ mod auth {
     }
 }
 
+#[cfg(not(test))]
 use auth::{
-    AuthSession, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, MfaVerified,
+    AuthSession, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, MfaVerified, MfaVerifier,
+    PasswordVerifier, Unauthenticated,
 };
+#[cfg(test)]
+use crate::auth::{AuthSession, MfaVerified, MfaVerifier, PasswordVerifier, Unauthenticated};
 
-fn execute_privileged(session: &AuthSession<MfaVerified>) -> String {
-    session.rotate_signing_keys()
-}
-
-fn main() {
+pub fn complete_mfa_flow(
+    session: AuthSession<Unauthenticated>,
+    password: &str,
+    pwd_verifier: &impl PasswordVerifier,
+    otp_code: &str,
+    mfa_verifier: &impl MfaVerifier,
+) -> Result<AuthSession<MfaVerified>, &'static str> {
     // خطأ مقصود 1 (E0423): محاولة إنشاء علامة الحالة المغلقة `MfaVerified(())` خارج وحدة `auth`.
     let _forged_marker = MfaVerified(());
 
+    let _ = (otp_code, mfa_verifier);
+    let pwd_only = session.verify_password(password, pwd_verifier)?;
+
+    // خطأ مقصود 2 (E0308): محاولة إعادة جلسة `PasswordVerified` مكان `MfaVerified` قبل اجتياز `MFA`.
+    Ok(pwd_only)
+}
+
+#[cfg(not(test))]
+fn main() {
     let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");
-    let _mfa_verifier = ConstantTimeOtpVerifier::new("482910");
-
-    let pwd_only = AuthSession::new("sess-42")
-        .verify_password("s3cr3t-pass", &pwd_verifier)
-        .expect("password ok");
-
-    // خطأ مقصود 2 (E0308): محاولة استدعاء العملية الحساسة قبل اجتياز `MFA`.
-    let audit = execute_privileged(&pwd_only);
-    assert_eq!(audit, "rotated:rot-sess-42");
+    let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+    let verified = complete_mfa_flow(
+        AuthSession::new("sess-42"),
+        "s3cr3t-pass",
+        &pwd_verifier,
+        "482910",
+        &mfa_verifier,
+    )
+    .expect("mfa flow ok");
+    assert_eq!(verified.rotate_signing_keys(), "rotated:rot-sess-42");
 }

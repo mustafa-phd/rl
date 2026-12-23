@@ -6586,7 +6586,6 @@ _NON_CRATE_EXAMPLE_PROSE_SYMBOLS = frozenset(
 # Level 11 docs sync is out of scope for the current auth/security parity bundle.
 WORKSPACE_PRIMITIVE_COVERAGE_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
     {
-        ("level-02-auth-fsm", "secret-primitives"),
         ("level-11-security", "secret-primitives"),
     }
 )

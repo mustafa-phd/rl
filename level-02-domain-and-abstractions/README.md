@@ -50,10 +50,12 @@
 
 > **تنبيه منهجي:** الحزمة التالية **حزمة مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-02-typestate` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- مكتبة آلة حالة المصادقة المعتمدة على `std` و `subtle` فقط للمقارنة ثابتة الزمن (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell` — مرجع مقارنة): [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
+- مكتبة آلة حالة المصادقة (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell` — مرجع مقارنة)، وتعتمد على `examples/secret-primitives` لاستدعاء `constant_time_eq` في `Session::authenticate` بدل المقارنة قصيرة الدائرة: [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
+- حزمة بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (توفّر `constant_time_eq` فوق `subtle::ConstantTimeEq`، وغلاف `Secret<T>` بـ `ZeroizeOnDrop` وحجب `[REDACTED]` في `Debug`/`Display` ومنع `PartialEq`، إلى جانب `SecretKeyBytes` و `SecretBuffer` و `SecretString` و `CtDigest32`): [`../examples/secret-primitives/`](../examples/secret-primitives/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm
+cargo test --manifest-path examples/Cargo.toml -p secret-primitives
 ```
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 23 اختبارًا فاشلًا عمدًا)

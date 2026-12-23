@@ -2,82 +2,78 @@
 
 المصادقة الآمنة ليست «فحص كلمة مرور» فحسب، بل هي **آلة حالة حتمية (Deterministic State Machine)** تثبت هوية الكيان عبر حدود الثقة (`JWT`، `SAML`، `OAuth/OIDC`، `MFA`، وتطبيع البريد الإلكتروني)؛ وأي ثغرة تسمح بتجاوز انتقال حالة واحد — مثل قبول `alg: none` في JWT أو تخطّي خطوة MFA أو خلط البريد الإلكتروني عند إعادة التسجيل — تفتح باب **الاستيلاء الكامل على الحساب (`Account Takeover / ATO`)**.
 
-**خريطة الدرس:** نبدأ بتطبيع البريد `NormalizedAddress` ثم خط أنابيب مصادقة بـ **`Typestate`** يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
+**خريطة الدرس:** نبدأ بتطبيع معرّف الموضوع الموحَّد `CanonicalSubjectId` (بصيغة `issuer#subject` لمزوّدي `OIDC/SAML`) ثم خط أنابيب مصادقة بـ **`Typestate`** يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
 
-> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`NormalizedAddress`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين).
+> **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalSubjectId`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين).
 
 - **الدروس المكمِّلة في المصادقة الحديثة والهوية:** [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) (`Passkeys`، `HIBP`، `Password Spraying`، `RFC 8628`) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md) (الروابط السحرية، `M2M`، `DPoP`/`mTLS`/`SCIM`).
 - **بناء الوسطاء والبدائيات السلكية:** وسطاء `Axum`/`Tower` و`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية لـ `JWS`/`JWE`/`PAE`/`PASETO v4`/`PKCE S256` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية:** راجع [`src/auth.rs`](../examples/level-06-web-security/src/auth.rs) في [`level-06-web-security`](../examples/level-06-web-security/) (تفوّض خط أنابيب `JWT` الكامل و`Hs256Key` و`HMAC-SHA256` و`Base64url` إلى [`token-primitives`](../examples/token-primitives/) من `level-09-crypto-pqc`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 1–3 (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
-## مثال عملي: تطبيع البريد الصارم وخط أنابيب مصادقة `MFA` بـ `Typestate`
+## مثال عملي: تطبيع معرّف الهوية الموحَّد وخط أنابيب مصادقة `MFA` بـ `Typestate`
 
-نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا تطبيع البريد الإلكتروني (`NormalizedAddress`) لمنع ثغرات `Pre-Hijacking`، ثم آلة حالة الجلسة المختومة (`ElevatedSession<Tier>`) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
+نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا تطبيع معرّف الموضوع الموحَّد (`CanonicalSubjectId` بصيغة `issuer#subject` لمزوّدي `OIDC/SAML`) لمنع خلط الهويات وثغرات `Pre-Hijacking`، ثم آلة حالة الجلسة المختومة (`ElevatedSession<Tier>`) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
 
-### 1) تطبيع البريد الإلكتروني الصارم (`NormalizedAddress`) ضد `Pre-Hijacking`
+### 1) تطبيع معرّف الموضوع الموحَّد (`CanonicalSubjectId` بصيغة `issuer#subject`) ضد خلط الهويات و`Pre-Hijacking`
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-struct NormalizedAddress {
-    canonical: String,
-    mailbox_key: String, // يزيل لاحقة `+tag` لمنع إنشاء حسابات مكررة بالبريد نفسه
+struct CanonicalSubjectId {
+    issuer: String,
+    subject: String,
+    composite: String, // مفتاح هوية موحَّد `issuer#subject` لمنع تصادم معرّفات `sub` عبر المزوّدين
 }
 
-impl NormalizedAddress {
-    fn from_input(raw: &str) -> Result<Self, &'static str> {
+impl CanonicalSubjectId {
+    fn parse(raw: &str) -> Result<Self, &'static str> {
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.len() > 254 {
-            return Err("invalid address");
+        if trimmed.is_empty() || trimmed.len() > 321 {
+            return Err("invalid subject id");
         }
         if !trimmed.is_ascii()
             || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
         {
-            return Err("invalid address");
+            return Err("control or non-ascii character");
         }
-        let mut parts = trimmed.split('@');
-        let (local, domain) = (parts.next().ok_or("invalid address")?, parts.next().ok_or("invalid address")?);
-        if parts.next().is_some() || local.is_empty() || local.len() > 64 || domain.is_empty() || domain.len() > 253 {
-            return Err("invalid address");
+        let (raw_issuer, subject) = trimmed.split_once('#').ok_or("missing # separator")?;
+        if subject.contains('#') || raw_issuer.is_empty() || raw_issuer.len() > 128 {
+            return Err("invalid issuer");
         }
-        if local.starts_with('.') || local.ends_with('.') || local.contains("..")
-            || !local.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b'%'))
-        {
-            return Err("invalid address");
+        if subject.is_empty() || subject.len() > 192 || subject.contains('/') {
+            return Err("invalid subject");
         }
-        if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') || domain.contains("..")
-            || !domain.split('.').all(|label| {
-                !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
-                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        let issuer = raw_issuer.trim_end_matches('/').to_ascii_lowercase();
+        if issuer.is_empty()
+            || issuer.contains("..")
+            || !issuer.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+            || !issuer.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b':')
             })
         {
-            return Err("invalid address");
+            return Err("malformed issuer");
         }
-        let local_lc = local.to_ascii_lowercase();
-        let domain_lc = domain.to_ascii_lowercase();
-        let base_local = local_lc.split('+').next().unwrap_or(&local_lc);
-        if base_local.is_empty() || base_local.starts_with('.') || base_local.ends_with('.') {
-            return Err("invalid address");
+        if !subject.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/') {
+            return Err("malformed subject");
         }
-        Ok(Self {
-            canonical: format!("{local_lc}@{domain_lc}"),
-            mailbox_key: format!("{base_local}@{domain_lc}"),
-        })
+        let composite = format!("{issuer}#{subject}");
+        Ok(Self { issuer, subject: subject.to_string(), composite })
     }
 }
 
 fn main() {
-    let addr = NormalizedAddress::from_input("  Admin+ops@Company.COM ").unwrap();
-    assert_eq!(addr.canonical, "admin+ops@company.com");
-    assert_eq!(addr.mailbox_key, "admin@company.com");
-    assert!(NormalizedAddress::from_input("+alice@company.com").is_err());       // base_local فارغ
-    assert!(NormalizedAddress::from_input("admin.+tag@company.com").is_err());   // نقطة قبل `+`
-    assert!(NormalizedAddress::from_input("alice\u{200B}@company.com").is_err()); // Unicode خفي
-    assert!(NormalizedAddress::from_input("alice\r\n@company.com").is_err());    // أحرف تحكم CRLF
-    assert!(NormalizedAddress::from_input("al ice@company.com").is_err());       // مسافة داخلية
-    assert!(NormalizedAddress::from_input(&format!("a@{}.com", "x".repeat(64))).is_err()); // مقطع DNS > 63
-    assert!(NormalizedAddress::from_input(&format!("{}@example.com", "a".repeat(245))).is_err()); // > 254 بايت
-    println!("NormalizedAddress verified: {} (key={})", addr.canonical, addr.mailbox_key);
+    let id = CanonicalSubjectId::parse("  IdP.Corp.Example/#usr_9A2f-41  ").unwrap();
+    assert_eq!(id.issuer, "idp.corp.example");
+    assert_eq!(id.subject, "usr_9A2f-41"); // `sub` حساس لحالة الأحرف وفق OIDC Core §5.7
+    assert_eq!(id.composite, "idp.corp.example#usr_9A2f-41");
+    assert!(CanonicalSubjectId::parse("idp.corp.example#usr\u{200B}1").is_err()); // Unicode خفي
+    assert!(CanonicalSubjectId::parse("idp.corp.example#usr\r\n1").is_err());     // أحرف تحكم CRLF
+    assert!(CanonicalSubjectId::parse("idp.corp.example#usr 1").is_err());        // مسافة داخلية
+    assert!(CanonicalSubjectId::parse("idp.corp.example#a#b").is_err());          // تعدد الفاصل #
+    assert!(CanonicalSubjectId::parse("idp..corp.example#usr1").is_err());        // اجتياز .. في issuer
+    assert!(CanonicalSubjectId::parse(&format!("{}#sub", "a".repeat(129))).is_err()); // issuer > 128
+    assert!(CanonicalSubjectId::parse(&format!("idp.corp#{}", "x".repeat(193))).is_err()); // sub > 192
+    println!("CanonicalSubjectId verified: {}", id.composite);
 }
 ```
 
@@ -85,7 +81,7 @@ fn main() {
 
 **ثوابت تطبيع الهوية قبل بناء آلة حالة الجلسة:**
 - **لماذا نرفض `Unicode` الخفي وأحرف التحكم قبل المطابقة؟** تمرير `\u{200B}` أو `\r\n` أو مسافات داخلية يخلق تباينًا بين مزوّد الهوية وقاعدة البيانات ويفتح ثغرة `Pre-Hijacking`.
-- **حدود `RFC 5321/1035`:** حصر الطول الكلي بـ `254` بايت، والجزء المحلي بـ `64`، وكل مقطع DNS بـ `63` بايت مع توحيد الأحرف الصغيرة يضمن مفتاح هوية حتمي.
+- **فصل `issuer` عن `subject` وحدود الطول (`OIDC Core §5.7`):** توحيد `issuer` إلى أحرف صغيرة (بحد `128` بايتًا ورفض `..`) مع إبقاء `subject` حساسًا لحالة الأحرف (بحد `192` بايتًا) يمنح مفتاح هوية حتميًا يمنع تصادم مستخدمين من مزوّدَي هوية مختلفين.
 - **الانتقال ثلاثي المراحل عبر سمات التدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`):** بدل قبول قيمة `bool` خام أو البدء بحالة مصادَق عليها مسبقًا، تبدأ الجلسة دائمًا في `ElevatedSession<GuestTier>`، ثم تُرقّى إلى `PrimaryTier` فقط عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)`، ثم إلى `StepUpTier` فقط عبر `elevate(self, code, &impl StepUpVerifier)` مع استهلاك `self` بالقيمة وتدوير `token` لمنع `Session Fixation`:
 
 ```text
@@ -355,7 +351,7 @@ fn main() {
 
 - **السيناريو 1 (`Pre-Hijacking`):** يُنشئ المهاجم حسابًا مسبقًا بكلمة مرور يتحكم بها باستخدام بريد الضحية `victim@company.com` (قبل انضمام الضحية). لاحقًا، يسجّل الضحية الدخول عبر `Sign in with Google/Okta`؛ إذا دمج التطبيق الحسابين تلقائيًا دون إبطال كلمة المرور القديمة والجلسات النشطة، يبقى المهاجم داخل حساب الضحية!
 - **السيناريو 2 (تباين التطبيع / Email Canonicalization):** اختلاف قواعد التطبيع بين البريد والتطبيق: `victim@company.com` مقابل `VICTIM@company.com` أو `victim+alias@company.com` أو أحرف Unicode مشابهة (`NFKC` مثل `K` الكلفن مقابل `K`).
-- **الدفاع المعماري:** توحيد البريد عبر `NormalizedAddress` قبل أي بحث أو إدراج في قاعدة البيانات (مع فهرس فريد `UNIQUE` غير حساس لحالة الأحرف `CITEXT` أو `LOWER(email)`), عدم دمج حساب محلي غير مُفعَّل مع دخول `OIDC/SAML` تلقائيًا، وإبطال كافة الجلسات وكلمات المرور غير الموثَّقة عند ربط مزوّد هوية موثوق.
+- **الدفاع المعماري:** توحيد معرّفات الهوية (مثل `CanonicalSubjectId` لمزوّدي `OIDC/SAML` وتطبيع البريد الصارم عند التسجيل المحلي) قبل أي بحث أو إدراج في قاعدة البيانات (مع فهرس فريد `UNIQUE` غير حساس لحالة الأحرف `CITEXT` أو `LOWER(email)` للبريد)، عدم دمج حساب محلي غير مُفعَّل مع دخول `OIDC/SAML` تلقائيًا، وإبطال كافة الجلسات وكلمات المرور غير الموثَّقة عند ربط مزوّد هوية موثوق.
 
 ### 5. تسريب رموز `OAuth 2.0 / OIDC` (`Token Leak`)
 
@@ -484,6 +480,6 @@ fn main() {
 
 - اجعل خطوات المصادقة وترقية `MFA` **أنواعًا منفصلة بـ `Typestate` مختوم (`mod sealed` + `PhantomData<fn() -> State>`)** واستهلك الجلسة القديمة بالقيمة (`self`) لتدوير معرّف الجلسة ومنع **Session Fixation** وتخطّي الخطوات وقت الترجمة.
 - في `JWT` و`SAML` و`OAuth/OIDC`: ثبّت الخوارزمية والمفاتيح على الخادم، اربط `IdP` بنطاق المستأجر وبصمة شهادته، تحقّق من التوقيع على العقدة المستخرَجة نفسها، وافرض **PKCE (`S256`)** ومطابقة `redirect_uri` حرفيًا.
-- طبّع البريد الإلكتروني بنوع `NormalizedAddress` قبل أي عملية هوية لمنع **Pre-Hijacking**، واحمِ رموز `OTP` بمقارنة ثابتة الزمن وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
+- طبّع معرّفات الهوية عبر نوع مغلَّف مثل `CanonicalSubjectId` (مع تطبيع البريد الصارم عند التسجيل المحلي) قبل أي عملية هوية لمنع **Pre-Hijacking** وخلط المزوّدين، واحمِ رموز `OTP` بمقارنة ثابتة الزمن وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
 
 **المصادر:** [OWASP Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)، [PortSwigger Authentication & JWT/OAuth Labs](https://portswigger.net/web-security/authentication)، [RFC 8725 — JWT Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725)، [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636)، [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/)، [`docs.rs/subtle`](https://docs.rs/subtle/) | **السابق:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) | **التالي:** [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) | **الدليل:** [دليل المستوى](./README.md)

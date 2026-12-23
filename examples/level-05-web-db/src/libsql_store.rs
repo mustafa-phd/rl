@@ -4,11 +4,17 @@
 
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::Mutex as StdMutex;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libsql::{Builder, Connection, Database, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, Semaphore, SemaphorePermit};
+
+/// السعة القصوى الافتراضية لمجمع اتصالات الملفات (`FilePool`).
+const DEFAULT_FILE_POOL_SIZE: usize = 8;
 
 /// سجل عنصر مخزّن في جدول `items`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,18 +35,147 @@ pub enum LibsqlError {
     InMemoryAdditionalConnectionUnsupported,
 }
 
-/// الواجهة الخلفية الداخلية للمخزن لفصل اتصالات الملفات المعزولة عن اتصال الذاكرة المتسلسل.
+/// مجمّع اتصالات محدود لوضع الملفات يطبّق إعدادات `PRAGMA` مرة واحدة عند إنشاء كل اتصال
+/// ويعيد الاتصالات السليمة عبر حارس RAII (`PooledConnection`) مع التخلص من الاتصالات الملوّثة.
+struct FilePool {
+    db: Database,
+    semaphore: Semaphore,
+    idle: StdMutex<Vec<Connection>>,
+    #[cfg(test)]
+    pragma_setup_count: AtomicUsize,
+}
+
+impl FilePool {
+    fn new(db: Database, max_connections: usize, initial_conn: Connection) -> Self {
+        let capacity = max_connections.max(1);
+        let mut idle = Vec::with_capacity(capacity);
+        idle.push(initial_conn);
+        Self {
+            db,
+            semaphore: Semaphore::new(capacity),
+            idle: StdMutex::new(idle),
+            #[cfg(test)]
+            pragma_setup_count: AtomicUsize::new(1),
+        }
+    }
+
+    async fn acquire(&self) -> Result<PooledConnection<'_>, LibsqlError> {
+        let permit = self
+            .semaphore
+            .acquire()
+            .await
+            .expect("FilePool semaphore is never closed while borrowed");
+
+        let reused = self
+            .idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop();
+
+        let conn = match reused {
+            Some(conn) => conn,
+            None => {
+                let conn = self.db.connect()?;
+                LibsqlStore::apply_connection_pragmas(&conn).await?;
+                #[cfg(test)]
+                self.pragma_setup_count.fetch_add(1, Ordering::Relaxed);
+                conn
+            }
+        };
+
+        Ok(PooledConnection {
+            pool: self,
+            conn: Some(conn),
+            dirty: false,
+            _permit: permit,
+        })
+    }
+
+    async fn open_unpooled_connection(&self) -> Result<Connection, LibsqlError> {
+        let conn = self.db.connect()?;
+        LibsqlStore::apply_connection_pragmas(&conn).await?;
+        Ok(conn)
+    }
+
+    fn return_connection(&self, conn: Connection) {
+        self.idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(conn);
+    }
+
+    #[cfg(test)]
+    fn pragma_setup_count(&self) -> usize {
+        self.pragma_setup_count.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn idle_len(&self) -> usize {
+        self.idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+/// حارس RAII يعيد الاتصال السليم إلى `FilePool` عند الإسقاط، ويتخلص من أي اتصال فشل أو أُسقط
+/// أثناء معاملة مفتوحة حتى لا يعود للمجمّع بحالة ملوّثة.
+struct PooledConnection<'a> {
+    pool: &'a FilePool,
+    conn: Option<Connection>,
+    dirty: bool,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Deref for PooledConnection<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.conn
+            .as_ref()
+            .expect("PooledConnection holds a live connection until Drop")
+    }
+}
+
+impl Drop for PooledConnection<'_> {
+    fn drop(&mut self) {
+        if !self.dirty
+            && let Some(conn) = self.conn.take()
+            && conn.is_autocommit()
+        {
+            self.pool.return_connection(conn);
+        }
+        // تُسقَط أي وصلة ملوّثة أو ذات معاملة مفتوحة هنا قبل تحرير `_permit`.
+    }
+}
+
+/// الواجهة الخلفية الداخلية للمخزن لفصل مجمّع اتصالات الملفات عن اتصال الذاكرة المتسلسل.
 enum StoreBackend {
-    /// قاعدة على القرص: تُفتح لها وصلة `Connection` معزولة وتُطبَّق `PRAGMA` لكل عملية.
-    File(Database),
-    /// قاعدة `:memory:` في الذاكرة: يُسلسَل الوصول إليها عبر `tokio::sync::Mutex` طوال عمر كل عملية ومعاملة.
+    /// قاعدة على القرص: مجمّع محدود من الاتصالات المهيأة مسبقًا (`PRAGMA` تُطبَّق مرة واحدة لكل اتصال).
+    File(FilePool),
+    /// قاعدة `:memory:` في الذاكرة: اتصال وحيد مهيأ مسبقًا ومُسلسَل عبر `tokio::sync::Mutex`
+    /// لأن كل استدعاء جديد لـ `db.connect()` على `:memory:` ينشئ قاعدة بيانات فارغة منفصلة تمامًا.
     InMemory(Mutex<Connection>),
 }
 
-/// حارس داخلي يعيد إما اتصالًا جديدًا مملوكًا (`File`) أو قفلًا حيًا على اتصال الذاكرة (`InMemory`).
+/// حارس داخلي يعيد إما اتصالًا مستعارًا من `FilePool` أو قفلًا حيًا على اتصال الذاكرة الوحيد (`InMemory`).
 enum ConnectionGuard<'a> {
-    Owned(Connection),
+    Pooled(PooledConnection<'a>),
     Locked(MutexGuard<'a, Connection>),
+}
+
+impl ConnectionGuard<'_> {
+    fn mark_dirty(&mut self) {
+        if let Self::Pooled(pooled) = self {
+            pooled.dirty = true;
+        }
+    }
+
+    fn mark_clean(&mut self) {
+        if let Self::Pooled(pooled) = self {
+            pooled.dirty = false;
+        }
+    }
 }
 
 impl Deref for ConnectionGuard<'_> {
@@ -48,14 +183,14 @@ impl Deref for ConnectionGuard<'_> {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Owned(conn) => conn,
+            Self::Pooled(pooled) => pooled,
             Self::Locked(guard) => guard,
         }
     }
 }
 
-/// مخزن `libsql` محلي غير متزامن يفرض المعاملات المربوطة ويعزل كل عملية على اتصال مستقل
-/// في وضع الملفات أو تحت `tokio::sync::Mutex` في وضع الذاكرة.
+/// مخزن `libsql` محلي غير متزامن يفرض المعاملات المربوطة ويعزل كل عملية على اتصال مجمَّع مهيأ مسبقًا
+/// في وضع الملفات أو تحت `tokio::sync::Mutex` على اتصال `:memory:` الوحيد في وضع الذاكرة.
 pub struct LibsqlStore {
     backend: StoreBackend,
 }
@@ -84,11 +219,7 @@ impl LibsqlStore {
 
     async fn acquire_connection(&self) -> Result<ConnectionGuard<'_>, LibsqlError> {
         match &self.backend {
-            StoreBackend::File(db) => {
-                let conn = db.connect()?;
-                Self::apply_connection_pragmas(&conn).await?;
-                Ok(ConnectionGuard::Owned(conn))
-            }
+            StoreBackend::File(pool) => Ok(ConnectionGuard::Pooled(pool.acquire().await?)),
             StoreBackend::InMemory(mutex) => Ok(ConnectionGuard::Locked(mutex.lock().await)),
         }
     }
@@ -114,6 +245,11 @@ impl LibsqlStore {
     }
 
     /// فتح قاعدة بيانات `libsql` محلية في الذاكرة (`:memory:`) وتهيئة المخطط وتفعيل `PRAGMA foreign_keys = ON`.
+    ///
+    /// ثابت معماري (`:memory:` single-connection invariant):
+    /// تبقى قاعدة `:memory:` مربوطة باتصال واحد مهيأ مسبقًا ومحمي بـ `tokio::sync::Mutex`،
+    /// لأن فتح اتصال إضافي على `:memory:` ينشئ قاعدة بيانات فارغة مستقلة تمامًا؛ ولذلك يعيد
+    /// [`Self::open_connection`] خطأ [`LibsqlError::InMemoryAdditionalConnectionUnsupported`].
     pub async fn open_in_memory() -> Result<Self, LibsqlError> {
         let db = Builder::new_local(":memory:").build().await?;
         let conn = db.connect()?;
@@ -124,36 +260,30 @@ impl LibsqlStore {
         })
     }
 
-    /// فتح قاعدة بيانات `libsql` على ملف محلي مع تفعيل:
+    /// فتح قاعدة بيانات `libsql` على ملف محلي مع مجمّع اتصالات محدود ومهيأ مسبقًا (`FilePool`) وتفعيل:
     /// - `PRAGMA busy_timeout = 5000`
     /// - `PRAGMA foreign_keys = ON`
     /// - `PRAGMA synchronous = NORMAL`
     /// - `PRAGMA journal_mode = WAL`
     pub async fn open_file(path: impl AsRef<Path>) -> Result<Self, LibsqlError> {
         let db = Builder::new_local(path.as_ref()).build().await?;
-        {
-            let conn = db.connect()?;
-            Self::apply_connection_pragmas(&conn).await?;
-            let mut wal_rows = conn.query("PRAGMA journal_mode = WAL", ()).await?;
-            let _ = wal_rows.next().await?;
-            Self::init_schema(&conn).await?;
-        }
+        let conn = db.connect()?;
+        Self::apply_connection_pragmas(&conn).await?;
+        let mut wal_rows = conn.query("PRAGMA journal_mode = WAL", ()).await?;
+        let _ = wal_rows.next().await?;
+        Self::init_schema(&conn).await?;
         Ok(Self {
-            backend: StoreBackend::File(db),
+            backend: StoreBackend::File(FilePool::new(db, DEFAULT_FILE_POOL_SIZE, conn)),
         })
     }
 
-    /// فتح اتصال إضافي على نفس قاعدة البيانات في وضع الملفات مع تطبيق `foreign_keys = ON`
-    /// و `synchronous = NORMAL` و `busy_timeout = 5000`.
+    /// فتح اتصال إضافي مستقل (خارج المجمّع) على نفس قاعدة البيانات في وضع الملفات مع تطبيق
+    /// `foreign_keys = ON` و `synchronous = NORMAL` و `busy_timeout = 5000`.
     ///
     /// يُعيد خطأً صريحًا عند استدعائه على مخزن `:memory:` لأن كل اتصال جديد ينشئ قاعدة فارغة منفصلة.
     pub async fn open_connection(&self) -> Result<Connection, LibsqlError> {
         match &self.backend {
-            StoreBackend::File(db) => {
-                let conn = db.connect()?;
-                Self::apply_connection_pragmas(&conn).await?;
-                Ok(conn)
-            }
+            StoreBackend::File(pool) => pool.open_unpooled_connection().await,
             StoreBackend::InMemory(_) => Err(LibsqlError::InMemoryAdditionalConnectionUnsupported),
         }
     }
@@ -207,19 +337,25 @@ impl LibsqlStore {
 
     /// إدراج دفعة عناصر داخل معاملة ذرّية واحدة معزولة (تتراجع بالكامل عند أي خرق للقيد).
     pub async fn insert_batch_atomic(&self, items: &[(&str, &str)]) -> Result<(), LibsqlError> {
-        let conn = self.acquire_connection().await?;
+        let mut conn = self.acquire_connection().await?;
+        conn.mark_dirty();
         let tx = conn.transaction().await?;
-        Self::execute_batch_in_tx(tx, items).await
+        Self::execute_batch_in_tx(tx, items).await?;
+        conn.mark_clean();
+        Ok(())
     }
 
     /// إدراج دفعة عناصر داخل معاملة كتابة فورية (`BEGIN IMMEDIATE`) معزولة تحجز قفل الكتابة
     /// منذ البداية لمنع اختناق الترقية (`Write-Upgrade Deadlock`) وتتراجع ذرّيًا عند أي خطأ.
     pub async fn insert_batch_immediate(&self, items: &[(&str, &str)]) -> Result<(), LibsqlError> {
-        let conn = self.acquire_connection().await?;
+        let mut conn = self.acquire_connection().await?;
+        conn.mark_dirty();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        Self::execute_batch_in_tx(tx, items).await
+        Self::execute_batch_in_tx(tx, items).await?;
+        conn.mark_clean();
+        Ok(())
     }
 
     /// جلب عنصر بالمعرّف باستخدام استعلام معلَّم.
@@ -742,5 +878,60 @@ mod tests {
             .unwrap()
             .expect("committed row from concurrent writer must be visible");
         assert_eq!(item.role, "maintainer");
+    }
+
+    #[tokio::test]
+    async fn file_pool_reuses_preconfigured_connections_and_discards_failed_tx_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("level05_pool_reuse.db");
+
+        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let pool = match &store.backend {
+            StoreBackend::File(pool) => pool,
+            StoreBackend::InMemory(_) => unreachable!(),
+        };
+
+        // الاتصال المبدئي من open_file مهيأ مسبقًا ومحفوظ داخل المجمّع (PRAGMA مرة واحدة فقط)
+        assert_eq!(pool.pragma_setup_count(), 1);
+        assert_eq!(pool.idle_len(), 1);
+
+        // 20 عملية متتالية (قراءة وكتابة ومعاملة ناجحة) تعيد استخدام نفس الاتصال دون إعادة تشغيل PRAGMA
+        for i in 0..10 {
+            let name = format!("pooled_item_{i}");
+            let id = store.insert_item(&name, "worker").await.unwrap();
+            let fetched = store.get_by_id(id).await.unwrap().unwrap();
+            assert_eq!(fetched.name, name);
+        }
+        assert!(store.foreign_keys_enabled().await.unwrap());
+        assert_eq!(store.busy_timeout_ms().await.unwrap(), 5000);
+        store
+            .insert_batch_immediate(&[("batch_ok_1", "ops"), ("batch_ok_2", "ops")])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            pool.pragma_setup_count(),
+            1,
+            "sequential file queries must reuse pooled connection without re-running PRAGMAs"
+        );
+        assert_eq!(pool.idle_len(), 1);
+
+        // عند فشل معاملة (خرق UNIQUE) يُتخلَّص من الاتصال الملوّث بدل إعادته للمجمّع
+        let err = store
+            .insert_batch_immediate(&[("temp_discard", "ops"), ("batch_ok_1", "dup")])
+            .await;
+        assert!(err.is_err());
+        assert_eq!(
+            pool.idle_len(),
+            0,
+            "failed transaction connection must be discarded instead of returned to pool"
+        );
+
+        // الاستعلام التالي يفتح اتصالًا نظيفًا مهيأً بـ PRAGMA مرة واحدة ثم يعيد استخدامه
+        assert_eq!(store.count_items().await.unwrap(), 12);
+        assert_eq!(pool.pragma_setup_count(), 2);
+        assert_eq!(pool.idle_len(), 1);
+        assert!(store.foreign_keys_enabled().await.unwrap());
+        assert_eq!(pool.pragma_setup_count(), 2);
     }
 }

@@ -4,7 +4,7 @@
 
 ## كيف تعمل المختبرات؟
 
-1. **اختر مختبرًا واحدًا** من الجدول أدناه واقرأ توثيق `src/lib.rs` و`src/milestone.rs` (الموجود في جميع الحزم الـ 12، إلى جانب وحدات `src/*.rs` إضافية في الحزم متعددة الوحدات، واختبارات التكامل `ex-03-errors-and-macros/tests/semver_boundary.rs` و`ex-05-web-db/tests/drill_harness.rs` و`ex-09-constant-time/tests/tlv_differential.rs` و`ex-11-hardening/tests/hardening_structural.rs`).
+1. **اختر مختبرًا واحدًا** من الجدول أدناه واقرأ توثيق `src/lib.rs` و`src/milestone.rs` (الموجود في جميع الحزم الـ 12، إلى جانب وحدات `src/*.rs` إضافية في الحزم متعددة الوحدات، واختبارات التكامل `ex-03-errors-and-macros/tests/semver_boundary.rs` و`ex-05-web-db/tests/drill_harness.rs` و`ex-06-web-security/tests/drills.rs` و`ex-09-constant-time/tests/tlv_differential.rs` و`ex-11-hardening/tests/hardening_structural.rs`).
 2. **شغّل اختباراته أولًا** لترى سبب الفشل الدقيق.
 3. **أصلح الدوال أو الثوابت المطلوبة** دون تعديل تأكيدات الاختبارات (`assert*!`).
 4. **تحقّق من الحل** عبر `cargo test` ثم `cargo clippy` للتأكد من خلوّ الكود من التحذيرات.
