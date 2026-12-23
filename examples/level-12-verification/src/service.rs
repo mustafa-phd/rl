@@ -3,6 +3,7 @@
 //! مع ضغط عكسي صريح (`Backpressure`) وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو جمود (`Deadlock`).
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -60,23 +61,27 @@ pub struct ServiceReport {
     pub frames_rejected_protocol: u64,
 }
 
-struct QueueState<const N: usize> {
-    queue: RingQueue<Frame, N>,
-    closed: bool,
-    worker_failed: bool,
-    report: ServiceReport,
+const LIFECYCLE_RUNNING: u8 = 0;
+const LIFECYCLE_CLOSING: u8 = 1;
+const LIFECYCLE_WORKER_FAILED: u8 = 2;
+
+/// عدادات مقاييس الخدمة الذرّية الخالية من القفل (`Wait-Free`).
+#[derive(Default)]
+struct ServiceCounters {
+    frames_accepted: AtomicU64,
+    frames_processed: AtomicU64,
+    frames_rejected_backpressure: AtomicU64,
+    frames_rejected_protocol: AtomicU64,
 }
 
-impl<const N: usize> QueueState<N> {
-    /// التحقق الموحّد من دورة حياة الخدمة: يقدّم `WorkerExited` على `ShuttingDown`.
-    const fn check_open(&self) -> Result<(), ServiceError> {
-        if self.worker_failed {
-            return Err(ServiceError::WorkerExited);
+impl ServiceCounters {
+    fn snapshot(&self) -> ServiceReport {
+        ServiceReport {
+            frames_accepted: self.frames_accepted.load(Ordering::Relaxed),
+            frames_processed: self.frames_processed.load(Ordering::Relaxed),
+            frames_rejected_backpressure: self.frames_rejected_backpressure.load(Ordering::Relaxed),
+            frames_rejected_protocol: self.frames_rejected_protocol.load(Ordering::Relaxed),
         }
-        if self.closed {
-            return Err(ServiceError::ShuttingDown);
-        }
-        Ok(())
     }
 }
 
@@ -90,15 +95,7 @@ struct WorkerExitGuard<const N: usize> {
 impl<const N: usize> Drop for WorkerExitGuard<N> {
     fn drop(&mut self) {
         if !self.completed_cleanly {
-            {
-                let mut state = self
-                    .shared
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                state.closed = true;
-                state.worker_failed = true;
-            }
+            self.shared.mark_worker_failed();
             self.shared.space_available.notify_waiters();
             self.shared.item_available.notify_waiters();
         }
@@ -106,10 +103,49 @@ impl<const N: usize> Drop for WorkerExitGuard<N> {
 }
 
 struct SharedState<const N: usize> {
-    inner: Mutex<QueueState<N>>,
+    lifecycle: AtomicU8,
+    counters: ServiceCounters,
+    queue: Mutex<RingQueue<Frame, N>>,
     item_available: Notify,
     space_available: Notify,
     config: ServiceConfig,
+}
+
+impl<const N: usize> SharedState<N> {
+    /// التحقق الذرّي الموحّد من دورة حياة الخدمة: يقدّم `WorkerExited` على `ShuttingDown`.
+    fn check_open(&self) -> Result<(), ServiceError> {
+        match self.lifecycle.load(Ordering::Acquire) {
+            LIFECYCLE_RUNNING => Ok(()),
+            LIFECYCLE_CLOSING => Err(ServiceError::ShuttingDown),
+            _ => Err(ServiceError::WorkerExited),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.lifecycle.load(Ordering::Acquire) != LIFECYCLE_RUNNING
+    }
+
+    /// ينتقل من `RUNNING` إلى `CLOSING` دون أن يطمس حالة `WORKER_FAILED` الأعلى أولوية.
+    fn mark_closing(&self) {
+        self.lifecycle
+            .fetch_max(LIFECYCLE_CLOSING, Ordering::Release);
+    }
+
+    /// يسجّل فشل العامل نهائيًا مع أولوية مطلقة على `CLOSING`.
+    fn mark_worker_failed(&self) {
+        self.lifecycle
+            .store(LIFECYCLE_WORKER_FAILED, Ordering::Release);
+    }
+
+    fn snapshot(&self) -> ServiceReport {
+        self.counters.snapshot()
+    }
+
+    fn lock_queue(&self) -> std::sync::MutexGuard<'_, RingQueue<Frame, N>> {
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 /// مقبض قابل للاستنساخ لإرسال الإطارات الثنائية إلى الخدمة من عدة مهام Tokio متزامنة.
@@ -121,17 +157,16 @@ pub struct ServiceHandle<const N: usize> {
 impl<const N: usize> ServiceHandle<N> {
     /// فك ترميز إطار ثنائي خام وإدراجه في الطابور الحلقي المحدود وفق سياسة الضغط العكسي.
     pub async fn submit_raw(&self, raw: &[u8]) -> Result<(), ServiceError> {
-        {
-            let state = self.lock_state();
-            state.check_open()?;
-        }
+        self.shared.check_open()?;
 
         let frame = match decode_exact(raw) {
             Ok(frame_ref) => frame_ref.to_owned_frame(),
             Err(err) => {
-                let mut state = self.lock_state();
-                state.check_open()?;
-                state.report.frames_rejected_protocol += 1;
+                self.shared.check_open()?;
+                self.shared
+                    .counters
+                    .frames_rejected_protocol
+                    .fetch_add(1, Ordering::Relaxed);
                 return Err(ServiceError::Protocol(err));
             }
         };
@@ -139,32 +174,42 @@ impl<const N: usize> ServiceHandle<N> {
         self.enqueue_frame(frame).await
     }
 
-    /// قراءة لقطة من عدادات الخدمة الحالية.
+    /// قراءة لقطة من عدادات الخدمة الحالية دون حيازة قفل الطابور.
     pub fn snapshot(&self) -> ServiceReport {
-        self.lock_state().report
+        self.shared.snapshot()
     }
 
     /// عدد الإطارات الموجودة حاليًا داخل الطابور الحلقي.
     pub fn queued_len(&self) -> usize {
-        self.lock_state().queue.len()
+        self.shared.lock_queue().len()
     }
 
     async fn enqueue_frame(&self, mut frame: Frame) -> Result<(), ServiceError> {
         match self.shared.config.backpressure {
             BackpressurePolicy::RejectWhenFull => {
-                let mut state = self.lock_state();
-                state.check_open()?;
-                match state.queue.try_push(frame) {
-                    Ok(()) => {
-                        state.report.frames_accepted += 1;
-                        drop(state);
-                        self.shared.item_available.notify_one();
-                        Ok(())
+                let pushed = {
+                    let mut queue = self.shared.lock_queue();
+                    self.shared.check_open()?;
+                    match queue.try_push(frame) {
+                        Ok(()) => {
+                            self.shared
+                                .counters
+                                .frames_accepted
+                                .fetch_add(1, Ordering::Relaxed);
+                            true
+                        }
+                        Err(_returned) => false,
                     }
-                    Err(_returned) => {
-                        state.report.frames_rejected_backpressure += 1;
-                        Err(ServiceError::BackpressureFull)
-                    }
+                };
+                if pushed {
+                    self.shared.item_available.notify_one();
+                    Ok(())
+                } else {
+                    self.shared
+                        .counters
+                        .frames_rejected_backpressure
+                        .fetch_add(1, Ordering::Relaxed);
+                    Err(ServiceError::BackpressureFull)
                 }
             }
             BackpressurePolicy::WaitWithTimeout(timeout) => {
@@ -176,12 +221,15 @@ impl<const N: usize> ServiceHandle<N> {
                     notified.as_mut().enable();
 
                     {
-                        let mut state = self.lock_state();
-                        state.check_open()?;
-                        match state.queue.try_push(frame) {
+                        let mut queue = self.shared.lock_queue();
+                        self.shared.check_open()?;
+                        match queue.try_push(frame) {
                             Ok(()) => {
-                                state.report.frames_accepted += 1;
-                                drop(state);
+                                self.shared
+                                    .counters
+                                    .frames_accepted
+                                    .fetch_add(1, Ordering::Relaxed);
+                                drop(queue);
                                 self.shared.item_available.notify_one();
                                 return Ok(());
                             }
@@ -197,9 +245,11 @@ impl<const N: usize> ServiceHandle<N> {
                     match resolved_deadline {
                         Some(target) => {
                             if tokio::time::timeout_at(target, notified).await.is_err() {
-                                let mut state = self.lock_state();
-                                state.check_open()?;
-                                state.report.frames_rejected_backpressure += 1;
+                                self.shared.check_open()?;
+                                self.shared
+                                    .counters
+                                    .frames_rejected_backpressure
+                                    .fetch_add(1, Ordering::Relaxed);
                                 return Err(ServiceError::BackpressureTimeout);
                             }
                         }
@@ -210,13 +260,6 @@ impl<const N: usize> ServiceHandle<N> {
                 }
             }
         }
-    }
-
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, QueueState<N>> {
-        self.shared
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -234,12 +277,9 @@ impl<const N: usize> CapstoneService<N> {
         Fut: Future<Output = ()> + Send,
     {
         let shared = Arc::new(SharedState {
-            inner: Mutex::new(QueueState {
-                queue: RingQueue::new(),
-                closed: false,
-                worker_failed: false,
-                report: ServiceReport::default(),
-            }),
+            lifecycle: AtomicU8::new(LIFECYCLE_RUNNING),
+            counters: ServiceCounters::default(),
+            queue: Mutex::new(RingQueue::new()),
             item_available: Notify::new(),
             space_available: Notify::new(),
             config,
@@ -257,15 +297,12 @@ impl<const N: usize> CapstoneService<N> {
                 notified.as_mut().enable();
 
                 let next_frame = {
-                    let mut state = worker_shared
-                        .inner
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let Some(frame) = state.queue.try_pop() {
+                    let mut queue = worker_shared.lock_queue();
+                    if let Some(frame) = queue.try_pop() {
                         Some(frame)
-                    } else if state.closed {
+                    } else if worker_shared.is_closed() {
                         exit_guard.completed_cleanly = true;
-                        return state.report;
+                        return worker_shared.snapshot();
                     } else {
                         None
                     }
@@ -275,11 +312,10 @@ impl<const N: usize> CapstoneService<N> {
                     // إيقاظ أي منتِج ينتظر فراغ خانة فور إخراج العنصر من الطابور.
                     worker_shared.space_available.notify_one();
                     handler(frame).await;
-                    let mut state = worker_shared
-                        .inner
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    state.report.frames_processed += 1;
+                    worker_shared
+                        .counters
+                        .frames_processed
+                        .fetch_add(1, Ordering::Relaxed);
                 } else {
                     notified.await;
                 }
@@ -301,14 +337,7 @@ impl<const N: usize> CapstoneService<N> {
 
     /// إغلاق منظّم: يوقف قبول إطارات جديدة، يوقظ المنتِجين المنتظرين، ويفرّغ كل ما في الطابور قبل الخروج.
     pub async fn shutdown(mut self) -> Result<ServiceReport, ServiceError> {
-        {
-            let mut state = self
-                .shared
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.closed = true;
-        }
+        self.shared.mark_closing();
         self.shared.item_available.notify_waiters();
         self.shared.space_available.notify_waiters();
 
@@ -323,14 +352,7 @@ impl<const N: usize> CapstoneService<N> {
 
 impl<const N: usize> Drop for CapstoneService<N> {
     fn drop(&mut self) {
-        {
-            let mut state = self
-                .shared
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.closed = true;
-        }
+        self.shared.mark_closing();
         self.shared.item_available.notify_waiters();
         self.shared.space_available.notify_waiters();
 
@@ -1062,5 +1084,33 @@ mod tests {
         );
         assert_eq!(handle.snapshot(), before);
         assert_eq!(service.shutdown().await, Err(ServiceError::WorkerExited));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn snapshot_and_malformed_rejection_are_lock_free_while_queue_mutex_is_held() {
+        let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |_frame| async {});
+        let handle = service.handle();
+
+        // احتجاز قفل الطابور صراحةً لإثبات أن snapshot ورفض الإطارات التالفة لا تلمس Mutex الطابور
+        {
+            let _held_queue_guard = service.shared.lock_queue();
+            let snap_before = handle.snapshot();
+            assert_eq!(snap_before.frames_rejected_protocol, 0);
+
+            let err = handle.submit_raw(b"bad").await.unwrap_err();
+            assert!(matches!(
+                err,
+                ServiceError::Protocol(ProtocolError::TruncatedHeader { .. })
+            ));
+
+            let snap_after = handle.snapshot();
+            assert_eq!(snap_after.frames_rejected_protocol, 1);
+        }
+
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_rejected_protocol, 1);
+        assert_eq!(report.frames_accepted, 0);
+        assert_eq!(report.frames_processed, 0);
     }
 }
