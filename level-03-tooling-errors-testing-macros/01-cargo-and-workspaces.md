@@ -201,7 +201,7 @@ workspace = true
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `resolver = "2"` ضروري (ومتى نرقّي إلى `"3"`)؟** الموحّد القديم (`resolver = "1"`) كان يدمج Features تبعيات البناء (`build-dependencies`) والاختبار (`dev-dependencies`) مع التبعيات العادية، مما قد يُفعّل `std` داخل حزمة `no_std`! الإصدار `2` يفصلها بدقة، بينما يضيف **`resolver = "3"`** في Edition 2024 اختيار إصدارات متوافقة مع `package.rust-version` بدل تعطيل البناء كلما نشرت تبعية إصدارًا فرعيًا يرفع MSRV.
+- **لماذا يُعدّ `resolver = "3"` الأساس المعتمد في Edition 2024؟** الموحّد القديم (`resolver = "1"`) كان يدمج Features تبعيات البناء (`build-dependencies`) والاختبار (`dev-dependencies`) مع التبعيات العادية، مما قد يُفعّل `std` داخل حزمة `no_std`! أما **`resolver = "3"`** فيجمع بين عزل الـ Features بدقة وحلّ التبعيات الواعي بـ MSRV عبر `package.rust-version` بدل تعطيل البناء عند نشر تبعية ترفع MSRV.
 - **متى تُقسّم مشروعًا إلى Workspace؟** عندما يتضخم زمن إعادة الترجمة، أو عندما تحتاج فصل نواة نقية (`core-lib`) عن واجهة CLI/HTTP أو حزمة `proc-macro`.
 
 ## خطأ شائع
@@ -264,7 +264,7 @@ fn main() {
 ---
 
 - Cargo Workspace يوحّد `Cargo.lock` والتبعيات عبر `[workspace.dependencies]` وسياسة التدقيق عبر `[workspace.lints]`، ويسرّع البناء بمشاركة `target/`.
-- Feature Flags يجب أن تكون **إضافية دائمًا** تحت `resolver = "2"`، ومع Edition 2024 يضيف **`resolver = "3"`** حلًا واعيًا بـ MSRV (`package.rust-version`).
+- Feature Flags يجب أن تكون **إضافية دائمًا**؛ ويوفر **`resolver = "3"`** في **Edition 2024** عزلًا دقيقًا للميزات مع حلّ تبعيات واعٍ بـ MSRV (`package.rust-version`).
 - تعامل مع `build.rs` ككود غير معزول وقت الترجمة (خاطر سلسلة توريد)، واضبط `cargo::rerun-if-changed` بدقة ولا تكتب أبدًا خارج `OUT_DIR`.
 
 **المصادر:** [The Cargo Book (Workspaces, Build Scripts, Lints, Dependency Resolution / Resolver v3, Profiles)](https://doc.rust-lang.org/cargo/)، [Effective Rust (Item 25–27)](https://effective-rust.com/) | **السابق:** [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](../level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) | **التالي:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md) | **الدليل:** [دليل المستوى](./README.md)

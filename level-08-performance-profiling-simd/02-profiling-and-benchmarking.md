@@ -302,7 +302,7 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 
 ### 7. «ماذا تتوقّع أن ترى» — جدول مرجعي توضيحي لقياسات المستوى 8
 
-عند تشغيل قياسات `criterion` المرفقة في `examples/level-08-performance` على معمارية مرجعية محددة (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2 + PCLMULQDQ`، Linux 6.x، `rustc 1.88+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
+عند تشغيل قياسات `criterion` المرفقة في `examples/level-08-performance` على معمارية مرجعية محددة (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2 + PCLMULQDQ`، Linux 6.x، `rustc 1.100.1+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
 
 | ملف القياس (`cargo bench`) | المجموعة / الحالة | النتيجة المرجعية التقريبية (Zen 4) | نسبة التسريع / الدلالة الهندسية |
 | --- | --- | --- | --- |
