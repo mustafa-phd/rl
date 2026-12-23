@@ -57,8 +57,18 @@ pub fn verify_fetch_metadata(
 ///   - ارفض تعدد الأصول أو المسافات الداخلية أو الفواصل (مثل `"https://app.example.com, https://evil.com"`).
 ///   - ارفض أي مسار أو شرطة مائلة ختامية أو استعلام أو مقطع لاحق أو معلومات مستخدم أو شرطة مائلة عكسية
 ///     (`/` أو `?` أو `#` أو `@` أو `\`) مثل `"https://app.example.com/"` و `"https://app.example.com/path"`
-///     و `"https://evil.com@app.example.com"`، وتحقق من أن المنفذ الاختياري عدد عشري قياسي في `1..=65535`
-///     (أرقام ASCII فقط بلا أصفار بادئة أو إشارات مثل `:0443` أو `:00080` أو `:+443`).
+///     و `"https://evil.com@app.example.com"`.
+///   - **قواعد المضيف (`host`) والمنفذ:**
+///     - اقبل عناوين **IPv6 الحرفية بين قوسين مربعين** (`[ipv6]` أو `[ipv6]:port`) بعد التحقق من صحة
+///       العنوان داخل القوسين عبر `std::net::Ipv6Addr` (مثل `"http://[::1]:3000"` و `"https://[2001:db8::1]:8443"`
+///       و `"https://[::1]"`، مع رفض الأقواس غير المغلقة أو العناوين غير الصالحة أو أي نص زائد بعد `]`
+///       مثل `"https://[not-ipv6]:443"` و `"https://[::1"` و `"https://[::1]extra"`).
+///     - خلاف ذلك، تحقّق من صحة اسم المضيف وفق **قواعد مقاطع RFC 1035**: طول إجمالي في `1..=253`،
+///       بلا نقطة بادئة أو ختامية أو نقطتين متتاليتين (`..`)، وكل مقطع بطول `1..=63` يتكوّن من حروف
+///       وأرقام ASCII و `-` فقط دون أن يبدأ أو ينتهي بـ `-` (فارفض `"-bad.example.com"` و `"bad-.example.com"`
+///       و `"bad..example.com"` و `".example.com"` و `"example.com."` و `"bad_host.example.com"` و `"bad!host.example.com"`).
+///     - تحقّق من أن المنفذ الاختياري عدد عشري قياسي في `1..=65535`
+///       (أرقام ASCII فقط بلا أصفار بادئة أو إشارات مثل `:0` أو `:0443` أو `:00080` أو `:+443`).
 pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
     todo!(
         "افحص char::is_control قبل trim()، اقبل '*' فقط مع allow_credentials=false، واشترط أصل HTTP(S) مجردًا وصالحًا خلاف ذلك"
@@ -225,8 +235,10 @@ pub enum ImageFormat {
 /// 1. إذا كان `bytes.is_empty() || bytes.len() > max_bytes` أعد `Err(InjectionError::InvalidUploadSize)`.
 /// 2. افحص كامل المخزن المؤقت (دون حساسية لحالة الأحرف ASCII)؛ إذا احتوى على أي من
 ///    الوسوم/البادئات الخطرة (`b"<svg"`, `b"<html"`, `b"<script"`, `b"<?xml"`, `b"<img"`, ...)
-///    أو على معالج حدث HTML داخل وسم (مثل `onerror=`, `onload=`, `ontoggle=`, أي `on[a-z]+=`)
-///    أعد `Err(InjectionError::PolyglotRejected)`.
+///    أو على معالج حدث HTML داخل وسم (بعد `<`) مسبوقًا بفاصل سمة (مسافة بيضاء ASCII أو أحد الفواصل
+///    غير المسافية `/` أو `"` أو `'`) ومتبوعًا بنمط `on[a-z]+\s*=` (حرفان أبجديان على الأقل بعد `on`
+///    مع مسافات ASCII اختيارية قبل `=`) مثل `<img/onload=alert(1)>` و `<x"onfocus=alert(1)>`
+///    و `<x onclick =alert(1)>`، أعد `Err(InjectionError::PolyglotRejected)`.
 /// 3. إذا بدأ بـ PNG Magic (`b"\x89PNG\r\n\x1a\n"`) أعد `Ok(ImageFormat::Png)`.
 /// 4. إذا بدأ بـ JPEG Magic (`&[0xFF, 0xD8, 0xFF]`) أعد `Ok(ImageFormat::Jpeg)`.
 /// 5. خلاف ذلك أعد `Err(InjectionError::UnsupportedImageFormat)`.
