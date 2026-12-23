@@ -315,30 +315,44 @@ fn open_bounded_plaintext(
   $$
 
 ```rust
-// [خارجي: يتطلب حزم hkdf و sha2 و zeroize]
-use hkdf::Hkdf;
+// [خارجي: يتطلب حزم hmac (0.13 مع zeroize) و sha2 (0.11 مع zeroize) و zeroize (1.9)]
+use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-fn derive_directional_keys(shared_secret: &[u8; 32], session_salt: &[u8]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
-    let hk = Hkdf::<Sha256>::new(Some(session_salt), shared_secret); // Extract
-    let mut c2s_key = Zeroizing::new([0u8; 32]);
-    let mut s2c_key = Zeroizing::new([0u8; 32]);
-    // Expand مع Domain Separation صريح لكل اتجاه لمنع هجمات الانعكاس والخلط
-    hk.expand(b"myproto-v1/c2s-aead-key", &mut *c2s_key).expect("32B <= 255*32B");
-    hk.expand(b"myproto-v1/s2c-aead-key", &mut *s2c_key).expect("32B <= 255*32B");
+fn hkdf_expand_32(prk: &[u8; 32], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut okm = Zeroizing::new([0u8; 32]);
+    let mut expand = Hmac::<Sha256>::new_from_slice(prk).expect("HMAC accepts any key length");
+    expand.update(info);
+    expand.update(&[0x01u8]); // T(1) وفق RFC 5869 لكتلة واحدة بطول 32 بايت
+    FixedOutput::finalize_into(expand, (&mut *okm).into());
+    okm
+}
+
+fn derive_directional_keys(
+    shared_secret: &[u8; 32],
+    session_salt: &[u8],
+) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
+    // 1) Extract: PRK = HMAC-SHA256(salt, IKM) داخل مخزن Zeroizing يُصفَّر عند Drop
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut extract =
+        Hmac::<Sha256>::new_from_slice(session_salt).expect("HMAC accepts any key length");
+    extract.update(shared_secret);
+    FixedOutput::finalize_into(extract, (&mut *prk).into());
+
+    // 2) Expand: فصل نطاق صريح لكل اتجاه لمنع هجمات الانعكاس والخلط
+    let c2s_key = hkdf_expand_32(&prk, b"myproto-v1/c2s-aead-key");
+    let s2c_key = hkdf_expand_32(&prk, b"myproto-v1/s2c-aead-key");
     (c2s_key, s2c_key)
 }
 ```
 
-> **ملاحظة صياغية (`&mut *c2s_key` عبر `DerefMut`):** يفكّ `*c2s_key` غلاف `Zeroizing<[u8; 32]>` عبر سمة `DerefMut` ويأخذ مرجعًا قابلًا للتعديل `&mut [u8]` على المصفوفة الداخلية مباشرةً دون نقل أو نسخ المفتاح، فتبقى حماية التصفير التلقائي عند `Drop` سليمة.
+> **ملاحظة صياغية (`(&mut *prk).into()` و`(&mut *okm).into()` عبر `DerefMut`):** يفكّ `*` غلاف `Zeroizing<[u8; 32]>` عبر سمة `DerefMut` ويأخذ مرجعًا حصريًا `&mut [u8; 32]` ثم يحوّله `.into()` إلى مخزن الخرج المطلوب لـ `FixedOutput::finalize_into` مباشرةً دون نسخ وسطي غير مُصفَّر، فتبقى حماية التصفير التلقائي عند `Drop` سليمة.
 
-**تحذير إنتاجي (`hkdf 0.12` مقابل نمط `Hmac<Sha256>` + `Zeroizing`):** لا تعتمد `hkdf 0.12` في الإنتاج الحديث لسببين:
+**لماذا نستخدم `Hmac<Sha256>` + `Zeroizing` بدلًا من حزمة `hkdf 0.12`؟**
 
-1. **بقاء `PRK` بلا تصفير في الذاكرة:** تحتفظ `hkdf::Hkdf` ببايتات `PRK` الداخلية دون تصفيرها عند `Drop`، مما يترك مادة مفتاح وسيطة مكشوفة بعد الاشتقاق.
-2. **كسر التوافق مع `digest 0.11`:** حزمة `hkdf 0.12` غير متوافقة مع سمة `digest 0.11` التي تعتمدها `sha2 0.11` و`hmac 0.13`.
-
-- **البديل الموصى به:** نفّذ مرحلتي **RFC 5869** (`Extract` + `Expand`) مباشرةً فوق `Hmac<Sha256>` مع تغليف `PRK` والمفاتيح المشتقة بـ `Zeroizing`؛ راجع التطبيق العملي الكامل في [الدرس 9.3: التهديدات الكمّية والتشفير ما بعد الكمّي](03-quantum-threats-and-post-quantum-crypto.md).
+1. **تصفير `PRK` في الذاكرة:** تحتفظ `hkdf::Hkdf` في `hkdf 0.12` ببايتات `PRK` الداخلية دون تصفيرها عند `Drop`، بينما يكتب النمط أعلاه `PRK` و`OKM` مباشرةً داخل `Zeroizing<[u8; 32]>` عبر `FixedOutput::finalize_into`.
+2. **التوافق مع `digest 0.11`:** حزمة `hkdf 0.12` غير متوافقة مع سمة `digest 0.11` التي تعتمدها `sha2 0.11` و`hmac 0.13` (انظر التطبيق الهجين الكامل في [الدرس 9.3: التهديدات الكمّية والتشفير ما بعد الكمّي](03-quantum-threats-and-post-quantum-crypto.md)).
 
 ### 2. السرية الأمامية التامة (`Forward Secrecy — PFS`) وعتبات تدوير المفاتيح (`Key Rotation`)
 
