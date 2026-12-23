@@ -2,18 +2,22 @@
 //!
 //! الهدف: إتقان جميع محاور المستوى الثاني بصفر تبعيات خارجية تحت `#![forbid(unsafe_code)]`:
 //! 1. **درس 2.1 (ADTs و Pattern Matching):** نمذجة `AccessEvent`، مطابقة شاملة (`match` + guard)، `if let` (`extract_admin_id`)، و `let...else` (`parse_endpoint`).
-//! 2. **درسا 2.2 و 2.2ب (`Typestate` و `Newtype` والتحصين):** منع منفذ صفري (`Port::new`) ونقل جلسة `Connection<State>` عبر `Disconnected -> Connected -> Authenticated -> Disconnected`.
-//! 3. **درسا 2.3أ و 2.3ب (Generics والأنواع المرتبطة و `dyn Trait`):** قيود السمات `where` (`Metric` / `max_metric_value`)، الأنواع المرتبطة (`Decoder::Output` / `run_decoder`)، والتوزيع الديناميكي (`sum_dynamic_metrics`).
-//! 4. **درس 2.4 (المكررات والدوال المغلقة):** سلاسل `Iterator` الكسولة (`sum_err_payload_lens`)، التجميع بقصر الدائرة (`parse_all_ports`)، وسمات `Fn`/`FnMut`/`FnOnce` (`call_twice_fn` / `apply_threshold_counter` / `run_once_with_prefix`).
+//! 2. **درسا 2.2 و 2.2ب (`Typestate` و `Newtype` والتحصين):** منع منفذ صفري (`Port::new`)، تطبيق `fmt::Debug` يدويًا دون `State: Debug`، ونقل جلسة `Connection<State>` عبر `Disconnected -> Connected -> Authenticated -> Disconnected`.
+//! 3. **درسا 2.3أ و 2.3ب (Generics والأنواع المرتبطة و `dyn Trait`):** قيود السمات `where` (`Metric` / `max_metric_value`)، الأنواع المرتبطة (`Decoder::Output` / `run_decoder`)، التوزيع الديناميكي (`sum_dynamic_metrics`)، واستثناء الدوال العامة من `vtable` عبر `where Self: Sized`.
+//! 4. **درس 2.4 (المكررات والدوال المغلقة و HRTBs):** سلاسل `Iterator` الكسولة (`sum_err_payload_lens`)، التجميع بقصر الدائرة (`parse_all_ports`)، سمات `Fn`/`FnMut`/`FnOnce`، والقيود عالية الرتبة `for<'a>` (`apply_trimmed_local`).
 //! 5. **درس 2.5 (المؤشرات الذكية والتعديل الداخلي):** صفر نسخ عند عدم التعديل (`normalize_slashes` بـ `Cow<'a, str>`)، التعديل الداخلي (`AuditBuffer` بـ `RefCell`)، وكسر الحلقات المرجعية (`TreeNode` بـ `Rc`/`Weak`).
 //! 6. **درس 2.6 (هياكل البيانات والتعقيد):** عدّ التكرارات بـ `HashMap` + `Entry API` (`count_frequencies`)، استعلامات المجال المرتّبة بـ `BTreeMap` (`ports_in_range`)، واختيار أعلى الأولويات بـ `BinaryHeap` (`top_k_priorities`).
+//! 7. **تدريبات تشخيص المترجم (`drills/`):** 5 ملفات مستقلة تفشل عمدًا على أخطاء نظام الأنواع والسمات والإغلاقات، يُتحقّق منها عبر `drills_compile_and_pass`.
+//! 8. **مشروع المرحلة (`milestone`):** خط أنابيب نشر وتدقيق محصَّن بـ `Typestate` في `src/milestone.rs`.
 //!
-//! شغّل الاختبارات من داخل مجلد `exercises/`:
+//! شغّل الاختبارات من جذر المستودع:
 //! ```text
-//! cargo test -p ex-02-typestate
+//! cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate
 //! ```
 
 #![forbid(unsafe_code)]
+
+pub mod milestone;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -38,36 +42,30 @@ pub enum AccessEvent {
     Revoked { user_id: u64, reason: String },
 }
 
-/// نسّق حدث الوصول باستخدام `match` شامل (دون `_`) مع حارس مطابقة (`match guard`).
+/// نسّق حدث الوصول بمطابقة شاملة (دون ذراع `_` افتراضي).
 ///
-/// المتطلبات:
+/// العقد:
 /// - `Anonymous` -> `"anon"`
 /// - `Token { user_id, role }` عندما `role == "admin"` -> `"admin#{user_id}"`
 /// - `Token { user_id, role }` لأي دور آخر -> `"user#{user_id}:{role}"`
 /// - `Revoked { user_id, reason }` -> `"revoked#{user_id}:{reason}"`
-///
-/// تلميح: ضع ذراع الحارس (`if role == "admin"`) قبل ذراع `Token` العام لأن `match` يختبر الأذرع من الأعلى للأسفل.
 pub fn format_access_event(_event: &AccessEvent) -> String {
-    todo!("استخدم match شامل مع match guard لتمييز دور admin عن بقية الأدوار")
+    todo!("نفّذ تنسيق جميع حالات AccessEvent وفق العقد المحدّد")
 }
 
 /// استخرج معرّف المشرف (`Some(user_id)`) إذا كان الحدث `Token` بدور `"admin"` فقط، وإلا `None`.
-///
-/// تلميح: استخدم `if let AccessEvent::Token { user_id, role } = event` لأنك تهتم بنمط واحد فقط.
 pub fn extract_admin_id(_event: &AccessEvent) -> Option<u64> {
-    todo!("استخدم if let لاستخراج user_id فقط عند role == \"admin\"")
+    todo!("استخرج user_id لحالة مشرف admin فقط")
 }
 
-/// حلّل نص نقطة نهاية بالصيغة `"host:port"` باستخدام `let ... else` للخروج المبكر المسطّح.
+/// حلّل نص نقطة نهاية بالصيغة `"host:port"` مع خروج مبكر مسطّح.
 ///
-/// القواعد:
-/// 1. أزل المسافات الطرفية من `raw` ثم اقسمه عند أول `':'` عبر `split_once(':')`؛ إن فشل أعد `None`.
-/// 2. أزل المسافات حول `host` و `port_str`؛ ارفض `host` الفارغ بـ `None`.
-/// 3. حلّل `port_str` إلى `u16` عبر `parse::<u16>()` وارفض القيمة `0` بـ `None`.
-///
-/// تلميح: استخدم `split_once(':')?` ثم `let Ok(port) = port_str.trim().parse::<u16>() else { return None; };`.
+/// العقد:
+/// 1. أزل المسافات الطرفية من `raw` ثم اقسمه عند أول `':'`؛ إن غاب الفاصل أعد `None`.
+/// 2. أزل المسافات حول المضيف والمنفذ؛ ارفض المضيف الفارغ بـ `None`.
+/// 3. حلّل المنفذ كـ `u16` وارفض القيمة `0` أو أي نص إضافي بـ `None`.
 pub fn parse_endpoint(_raw: &str) -> Option<(&str, u16)> {
-    todo!("استخدم let...else لفك split_once و parse::<u16>() ورفض المضيف الفارغ أو المنفذ 0")
+    todo!("حلّل نقطة النهاية host:port وارفض المضيف الفارغ والمنفذ غير الصالح")
 }
 
 // ============================================================================
@@ -83,7 +81,7 @@ pub enum ConnError {
     EmptyCommand,
 }
 
-/// نوع مغلّف (`Newtype`) يضمن أن رقم المنفذ غير صفري (`1..=65535`).
+/// نوع مغلّف (`Newtype`) بتمثيل شفاف يضمن أن رقم المنفذ غير صفري (`1..=65535`).
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port(u16);
@@ -132,12 +130,10 @@ pub struct Connection<State: ConnectionState> {
     _state: PhantomData<fn() -> State>,
 }
 
+/// تطبيق يدوي لـ `fmt::Debug` لا يفرض قيد `State: Debug` ويطبع اسم الهيكل وحقلي `host` و `port`.
 impl<State: ConnectionState> fmt::Debug for Connection<State> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Connection")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .finish()
+    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!("نفّذ fmt::Debug يدويًا لـ Connection دون اشتراط State: Debug")
     }
 }
 
@@ -161,39 +157,42 @@ impl Connection<Disconnected> {
         }
     }
 
-    /// انتقل من `Disconnected` إلى `Connected`.
+    /// انتقل أفينيًا من `Disconnected` إلى `Connected`.
     ///
-    /// - ارفض المضيف الفارغ (أو المسافات فقط) بـ `Err(ConnError::EmptyHost)`.
-    /// - استهلك `self` وأعد `Ok(Connection<Connected>)`.
+    /// العقد:
+    /// - ارفض المضيف الفارغ (أو المكوّن من مسافات فقط) بـ `Err(ConnError::EmptyHost)`.
+    /// - استهلك `self` وأعد `Ok(Connection<Connected>)` محتفظًا بـ `host` و `port`.
     pub fn connect(self) -> Result<Connection<Connected>, ConnError> {
-        todo!("تحقق من أن host غير فارغ ثم أعد Connection<Connected>")
+        todo!("تحقّق من صلاحية المضيف وانتقل إلى Connected")
     }
 }
 
 impl Connection<Connected> {
-    /// انتقل من `Connected` إلى `Authenticated`.
+    /// انتقل أفينيًا من `Connected` إلى `Authenticated`.
     ///
-    /// - يجب أن يبدأ `token` بالبادئة `"tok_"` وألا يكون فارغًا بعدها (`token.len() > 4`).
+    /// العقد:
+    /// - يجب أن يبدأ `token` بالبادئة `"tok_"` وألا يكون ما بعدها فارغًا (`token.len() > 4`).
     /// - وإلا أعد `Err(ConnError::InvalidToken)`.
     #[expect(unused_variables, reason = "هيكل تمرين قبل حل المتعلم")]
     pub fn authenticate(self, token: &str) -> Result<Connection<Authenticated>, ConnError> {
-        todo!("تحقق من صلاحية token ثم أعد Connection<Authenticated>")
+        todo!("تحقّق من صلاحية الرمز وانتقل إلى Authenticated")
     }
 }
 
 impl Connection<Authenticated> {
     /// أرسل أمرًا على اتصال مصادَق عليه فقط.
     ///
-    /// - ارفض الأمر الفارغ (بعد `trim()`) بـ `Err(ConnError::EmptyCommand)`.
-    /// - أعد `Ok(format!("{}:{}> {}", self.host, self.port.get(), cmd.trim()))`.
+    /// العقد:
+    /// - ارفض الأمر الفارغ (بعد إزالة المسافات الطرفية) بـ `Err(ConnError::EmptyCommand)`.
+    /// - أعد `Ok(format!("{}:{}> {}", self.host, self.port.get(), trimmed_cmd))`.
     #[expect(unused_variables, reason = "هيكل تمرين قبل حل المتعلم")]
     pub fn send_command(&self, cmd: &str) -> Result<String, ConnError> {
-        todo!("تحقق من الأمر وأعد الصيغة المطلوبة")
+        todo!("تحقّق من الأمر وأعد نص الإرسال المنسَّق")
     }
 
-    /// أعد الاتصال إلى حالة `Disconnected`.
+    /// أعد الاتصال أفينيًا إلى حالة `Disconnected` محتفظًا بـ `host` و `port`.
     pub fn disconnect(self) -> Connection<Disconnected> {
-        todo!("أعد Connection<Disconnected> بنفس host و port")
+        todo!("أعد الاتصال إلى حالة Disconnected")
     }
 }
 
@@ -201,7 +200,7 @@ impl Connection<Authenticated> {
 // التمرين 3 (درسا 2.3أ و 2.3ب): التعميم، قيود السمات، الأنواع المرتبطة، و dyn Trait
 // ============================================================================
 
-/// سمة متوافقة مع `dyn` لقياس مؤشرات النظام (تملك دالة افتراضية `label`).
+/// سمة متوافقة مع `dyn` لقياس مؤشرات النظام مع دالة افتراضية وأخرى مستبعدة من `vtable`.
 pub trait Metric {
     fn name(&self) -> &str;
     fn value(&self) -> u64;
@@ -209,6 +208,16 @@ pub trait Metric {
     /// دالة افتراضية تورّثها كل الأنواع تلقائيًا بالصيغة `"name=value"`.
     fn label(&self) -> String {
         format!("{}={}", self.name(), self.value())
+    }
+
+    /// دالة عامة مستبعدة من `vtable` عبر `where Self: Sized` لتبقى السمة متوافقة مع `dyn Metric`.
+    ///
+    /// العقد: أعد التنسيق `"{name}={value}{unit}"`.
+    fn tagged_label<U: fmt::Display>(&self, _unit: U) -> String
+    where
+        Self: Sized,
+    {
+        todo!("أعد نص المؤشر متبوعًا بوحدة القياس unit")
     }
 }
 
@@ -246,15 +255,12 @@ impl Metric for Gauge {
     }
 }
 
-/// أعد أعلى قيمة `value()` في شريحة متجانسة بتوزيع ساكن (`Static Dispatch`) عبر جملة `where`.
-///
-/// - إذا كانت `items` فارغة أعد `None`.
-/// - تلميح: `items.iter().map(Metric::value).max()`.
+/// أعد أعلى قيمة `value()` في شريحة متجانسة بتوزيع ساكن (`Static Dispatch`)، أو `None` إذا كانت فارغة.
 pub fn max_metric_value<T>(_items: &[T]) -> Option<u64>
 where
     T: Metric,
 {
-    todo!("أعد أعلى value() بين عناصر items أو None إذا كانت فارغة")
+    todo!("احسب أعلى قيمة مؤشر في الشريحة المتجانسة")
 }
 
 /// سمة فك ترميز بنوع مرتبط (`Associated Type`) لأن لكل محلّل نوع ناتج واحد منطقيًا.
@@ -271,7 +277,7 @@ impl Decoder for ByteLenDecoder {
     type Output = usize;
 
     fn decode(&self, _input: &[u8]) -> Self::Output {
-        todo!("أعد طول الشريحة input.len()")
+        todo!("أعد عدد البايتات في الشريحة المدخلة")
     }
 }
 
@@ -280,76 +286,75 @@ pub fn run_decoder<D>(_decoder: &D, _input: &[u8]) -> D::Output
 where
     D: Decoder,
 {
-    todo!("استدعِ decoder.decode(input)")
+    todo!("نفّذ فك الترميز عبر المحلّل الممرّر")
 }
 
 /// اجمع قيم شريحة غير متجانسة من كائنات السمات (`&[&dyn Metric]`) بتوزيع ديناميكي عبر `vtable`.
-///
-/// تلميح: استخدم `items.iter().map(|m| m.value()).sum()`.
 pub fn sum_dynamic_metrics(_items: &[&dyn Metric]) -> u64 {
-    todo!("اجمع قيم جميع المؤشرات عبر التوزيع الديناميكي &dyn Metric")
+    todo!("اجمع قيم المؤشرات عبر التوزيع الديناميكي")
 }
 
 // ============================================================================
-// التمرين 4 (درس 2.4): المكررات الكسولة (`Iterator`) وسمات الدوال المغلقة (`Fn`/`FnMut`/`FnOnce`)
+// التمرين 4 (درس 2.4): المكررات الكسولة (`Iterator`) وسمات الدوال المغلقة (`Fn`/`FnMut`/`FnOnce`) و HRTBs
 // ============================================================================
 
-/// بسلسلة مكررات كسولة (دون تخصيص `Vec` وسيط)، احسب `(العدد، مجموع أطوال الرسائل)` للسطور التي تبدأ بـ `"ERR "`.
-///
-/// القاعدة: أزل البادئة `"ERR "` بـ `strip_prefix("ERR ")` ثم اجمع عدد المطابقات ومجموع `msg.len()`.
-/// تلميح: `logs.iter().filter_map(|s| s.strip_prefix("ERR ")).fold((0, 0), ...)`.
+/// بسلسلة مكررات كسولة دون تخصيص وسيط، احسب `(العدد، مجموع أطوال الرسائل بالبايت)`
+/// للسطور التي تبدأ حرفيًا بالبادئة `"ERR "`.
 pub fn sum_err_payload_lens(_logs: &[&str]) -> (usize, usize) {
-    todo!("استخدم filter_map مع strip_prefix(\"ERR \") ثم fold لحساب (count, total_len)")
+    todo!("احسب عدد سطور الأخطاء ومجموع أطوال رسائلها بعد البادئة ERR ")
 }
 
-/// حلّل شريحة نصوص إلى `Vec<u16>` باستخدام `.collect::<Result<Vec<u16>, _>>()` بقصر الدائرة.
+/// حلّل شريحة نصوص إلى `Vec<u16>` بقصر الدائرة عند أول خطأ تحليل.
 ///
-/// القاعدة: طبّق `trim()` على كل نص قبل `parse::<u16>()`؛ يتوقف `collect` فور أول `Err`.
+/// العقد: أزل المسافات الطرفية من كل عنصر قبل التحليل، وتوقّف فور أول `Err`.
 pub fn parse_all_ports(_raw: &[&str]) -> Result<Vec<u16>, ParseIntError> {
-    todo!("استخدم raw.iter().map(|s| s.trim().parse::<u16>()).collect()")
+    todo!("حلّل جميع المنافذ وأعد أول خطأ فور حدوثه")
 }
 
-/// استدعِ دالة مغلقة من نوع `Fn` (قراءة فقط — قابلة للاستدعاء المتكرر حتى مع `move`) مرتين.
-///
-/// المطلوب: أعد `(f(first), f(second))`.
+/// استدعِ دالة مغلقة من نوع `Fn` مرتين وأعد `(f(first), f(second))`.
 pub fn call_twice_fn<F>(_first: &str, _second: &str, _f: F) -> (String, String)
 where
     F: Fn(&str) -> String,
 {
-    todo!("استدعِ f(first) و f(second) وأعدهما كزوج")
+    todo!("استدعِ الدالة المغلقة على النصين وأعد النتيجتين")
 }
 
 /// استدعِ دالة مغلقة `FnMut` لكل قيمة أكبر قطعيًا من `threshold` وأعد عدد القيم المطابقة.
-///
-/// تلميح: `FnMut` تسمح للدالة المغلقة بتعديل متغير ملتقط من بيئتها عند كل مطابقة.
 pub fn apply_threshold_counter<F>(_values: &[u32], _threshold: u32, _on_match: F) -> usize
 where
     F: FnMut(u32),
 {
-    todo!("مرّ على values واستدعِ on_match(v) عندما v > threshold وأعد عدد المطابقات")
+    todo!("مرّر كل قيمة تفوق العتبة إلى الدالة المغلقة وأعد عدد المطابقات")
 }
 
-/// مرّر ملكية `String` إلى دالة مغلقة `FnOnce` تُستدعى مرة واحدة فقط.
-///
-/// المطلوب: استدعِ `f(prefix.to_owned())`.
+/// مرّر ملكية نسخة مملوكة من `prefix` إلى دالة مغلقة `FnOnce` تُستدعى مرة واحدة فقط.
 pub fn run_once_with_prefix<F>(_prefix: &str, _f: F) -> String
 where
     F: FnOnce(String) -> String,
 {
-    todo!("استدعِ f(prefix.to_owned()) مرة واحدة")
+    todo!("حوّل prefix إلى String مملوك ومرّره إلى الدالة المغلقة")
+}
+
+/// طبّق دالة مغلقة مقيدة بعمر عالي الرتبة (`for<'a>` HRTB) على نسخة محلية مشذّبة من `raw`
+/// وأعد النتيجة كـ `String` مملوك.
+pub fn apply_trimmed_local<F>(_raw: &str, _f: F) -> String
+where
+    F: for<'a> Fn(&'a str) -> &'a str,
+{
+    todo!("أنشئ نسخة محلية مشذّبة من raw وطبّق الإغلاق عليها")
 }
 
 // ============================================================================
 // التمرين 5 (درس 2.5): المؤشرات الذكية والتعديل الداخلي (`Cow`, `RefCell`, `Rc`/`Weak`)
 // ============================================================================
 
-/// طبّع المسار بإزالة الشرطات المائلة المكررة (`"//"` -> `"/"`) دون تخصيص ذاكرة إن كان نظيفًا أصلًا.
+/// طبّع المسار بتقليص كل الشرطات المائلة المتتالية (`"//"` -> `"/"`) بصفر تخصيص إن كان نظيفًا أصلًا.
 ///
-/// القواعد:
-/// - إذا لم يحتوِ `path` على `"//"`، أعد `Cow::Borrowed(path)` (صفر تخصيص على الـ Heap!).
-/// - وإلا قلّص كل تكرار لـ `"//"` حتى لا يبقى أي `"//"` وأعد النتيجة داخل `Cow::Owned`.
+/// العقد:
+/// - إذا لم يحتوِ `path` على `"//"`، أعد `Cow::Borrowed(path)`.
+/// - وإلا قلّص كل تكرار متتالٍ للشرطات حتى لا يبقى أي `"//"` وأعد النتيجة داخل `Cow::Owned`.
 pub fn normalize_slashes<'a>(_path: &'a str) -> Cow<'a, str> {
-    todo!("أعد Cow::Borrowed(path) إذا لم يوجد \"//\"، وإلا نظّف التكرار وأعد Cow::Owned")
+    todo!("أعد Cow::Borrowed للمسار النظيف و Cow::Owned بعد تقليص الشرطات المتتالية")
 }
 
 /// مخزن تدقيق يستخدم التعديل الداخلي (`RefCell`) للتسجيل عبر مرجع مشترك `&self` داخل خيط واحد.
@@ -374,14 +379,14 @@ impl AuditBuffer {
         self.entries.borrow().is_empty()
     }
 
-    /// سجّل رسالة جديدة عبر `&self` باستخدام `borrow_mut()` بنطاق قصير.
+    /// سجّل رسالة جديدة عبر `&self` بنطاق استعارة قصير.
     pub fn record(&self, _msg: &str) {
-        todo!("أضف msg.to_owned() إلى self.entries.borrow_mut()")
+        todo!("سجّل الرسالة داخل المخزن عبر التعديل الداخلي")
     }
 
-    /// أعد نسخة من جميع السجلات المسجَّلة عبر `borrow().clone()`.
+    /// أعد لقطة مستقلة (`Vec<String>`) لجميع السجلات المسجَّلة بالترتيب.
     pub fn snapshot(&self) -> Vec<String> {
-        todo!("أعد self.entries.borrow().clone()")
+        todo!("أعد نسخة مستقلة من السجلات المحفوظة")
     }
 }
 
@@ -409,22 +414,14 @@ impl TreeNode {
         self.children.borrow().len()
     }
 
-    /// اربط `child` كابن لـ `parent` دون خلق حلقة مرجعية (`Memory Leak`).
-    ///
-    /// الخطوات:
-    /// 1. خزّن `Rc::downgrade(parent)` داخل `child.parent.borrow_mut()`.
-    /// 2. أضف `Rc::clone(child)` إلى `parent.children.borrow_mut()`.
+    /// اربط `child` كابن لـ `parent` بملكية قوية من الأب للابن ومرجع ضعيف من الابن للأب.
     pub fn add_child(_parent: &Rc<Self>, _child: &Rc<Self>) {
-        todo!(
-            "حدّث child.parent بـ Weak عبر Rc::downgrade وأضف Rc::clone(child) إلى parent.children"
-        )
+        todo!("اربط الابن بالأب دون خلق حلقة مرجعية")
     }
 
     /// أعد اسم الأب إن كان ما يزال حيًا (`Some(name)`)، أو `None` إذا أُسقط الأب.
-    ///
-    /// تلميح: استخدم `self.parent.borrow().upgrade().map(|p| p.name)`.
     pub fn parent_name(&self) -> Option<&'static str> {
-        todo!("رقِّ المرجع الضعيف بـ upgrade() وأعد اسم الأب")
+        todo!("استرجع اسم الأب عبر ترقية المرجع الضعيف")
     }
 }
 
@@ -432,32 +429,29 @@ impl TreeNode {
 // التمرين 6 (درس 2.6): هياكل البيانات، التعقيد الخوارزمي، و Entry API / BTreeMap / BinaryHeap
 // ============================================================================
 
-/// احسب تكرار كل عنصر في `items` ببحث واحد لكل إدخال باستخدام `HashMap` و `Entry API`.
-///
-/// تلميح: `*counts.entry(item).or_insert(0) += 1;` يحسب التجزئة مرة واحدة بدل `contains_key` + `insert`.
+/// احسب تكرار كل عنصر في `items` ببحث واحد لكل إدخال باستخدام `HashMap`.
 pub fn count_frequencies<'a>(_items: &[&'a str]) -> HashMap<&'a str, usize> {
-    todo!("استخدم HashMap و Entry API لعدّ تكرارات items")
+    todo!("احسب تكرار كل عنصر داخل HashMap")
 }
 
 /// استخرج أزواج `(المنفذ، اسم الخدمة)` المرتّبة تصاعديًا ضمن المجال الشامل `start..=end` في `BTreeMap`.
 ///
-/// - إذا كان `start > end` أعد `Vec::new()` بأمان دون `panic!`.
-/// - تلميح: `services.range(start..=end).map(|(&p, &name)| (p, name)).collect()`.
+/// العقد: إذا كان `start > end` أعد `Vec::new()` بأمان دون `panic!`.
 pub fn ports_in_range<'a>(
     _services: &'a BTreeMap<u16, &'a str>,
     _start: u16,
     _end: u16,
 ) -> Vec<(u16, &'a str)> {
-    todo!("تحقّق من start <= end ثم استخدم services.range(start..=end)")
+    todo!("أعد أزواج المجال المرتّبة مع حماية حالة start > end")
 }
 
-/// اختر أعلى `k` مهام أولوية بترتيب تنازلي باستخدام `BinaryHeap` (Max-Heap).
+/// اختر أعلى `k` مهام أولوية بترتيب تنازلي باستخدام كومة أولوية (`BinaryHeap`).
 ///
+/// العقد:
 /// - إذا كان `k == 0` أو `tasks` فارغة أعد `Vec::new()`.
-/// - إذا كان `k > tasks.len()` أعد جميع المهام مرتّبة تنازليًا.
-/// - تلميح: ابنِ `std::collections::BinaryHeap::from(tasks.to_vec())` ثم اسحب حتى `k` عناصر عبر `heap.pop()`.
+/// - إذا كان `k > tasks.len()` أعد جميع المهام مرتّبة تنازليًا حسب `(priority, name)`.
 pub fn top_k_priorities(_tasks: &[(u8, &'static str)], _k: usize) -> Vec<(u8, &'static str)> {
-    todo!("استخدم BinaryHeap لسحب أعلى k مهام عبر pop()")
+    todo!("اختر أعلى k مهام أولوية بترتيب تنازلي")
 }
 
 #[cfg(test)]
@@ -477,6 +471,10 @@ mod tests {
             user_id: 42,
             role: "viewer".into(),
         };
+        let admin_like = AccessEvent::Token {
+            user_id: 3,
+            role: "admin-ro".into(),
+        };
         let revoked = AccessEvent::Revoked {
             user_id: 9,
             reason: "expired".into(),
@@ -485,6 +483,7 @@ mod tests {
         assert_eq!(format_access_event(&anon), "anon");
         assert_eq!(format_access_event(&admin), "admin#1");
         assert_eq!(format_access_event(&member), "user#42:viewer");
+        assert_eq!(format_access_event(&admin_like), "user#3:admin-ro");
         assert_eq!(format_access_event(&revoked), "revoked#9:expired");
     }
 
@@ -498,13 +497,23 @@ mod tests {
             user_id: 8,
             role: "viewer".into(),
         };
+        let revoked = AccessEvent::Revoked {
+            user_id: 7,
+            reason: "admin".into(),
+        };
         assert_eq!(extract_admin_id(&admin), Some(7));
         assert_eq!(extract_admin_id(&viewer), None);
+        assert_eq!(extract_admin_id(&revoked), None);
         assert_eq!(extract_admin_id(&AccessEvent::Anonymous), None);
 
         assert_eq!(
             parse_endpoint("  api.local : 8443  "),
             Some(("api.local", 8443))
+        );
+        assert_eq!(parse_endpoint("localhost:1"), Some(("localhost", 1)));
+        assert_eq!(
+            parse_endpoint("localhost:65535"),
+            Some(("localhost", 65535))
         );
         assert_eq!(parse_endpoint(":443"), None);
         assert_eq!(parse_endpoint("api.local:0"), None);
@@ -513,6 +522,7 @@ mod tests {
         assert_eq!(parse_endpoint("   :443"), None);
         assert_eq!(parse_endpoint("api.local:80:extra"), None);
         assert_eq!(parse_endpoint("api.local:70000"), None);
+        assert_eq!(parse_endpoint(""), None);
     }
 
     // --- اختبارات درس 2.2: نمط Typestate و Newtype ---
@@ -520,8 +530,12 @@ mod tests {
     #[test]
     fn port_rejects_zero_and_accepts_valid_values() {
         assert_eq!(Port::new(0), Err(ConnError::InvalidPort));
+        assert_eq!(Port::new(1).unwrap().get(), 1);
+        assert_eq!(Port::new(65535).unwrap().get(), 65535);
         let port = Port::new(8443).expect("المنفذ 8443 صالح");
         assert_eq!(port.get(), 8443);
+        assert_eq!(std::mem::size_of::<Port>(), std::mem::size_of::<u16>());
+        assert_eq!(std::mem::align_of::<Port>(), std::mem::align_of::<u16>());
     }
 
     #[test]
@@ -539,6 +553,13 @@ mod tests {
             std::mem::size_of::<Connection<Disconnected>>(),
             std::mem::size_of::<Connection<Authenticated>>()
         );
+
+        // تحقّق فعلي من عدم قبول المنفذ الصفري ومن صلاحية انتقال الحالة
+        assert_eq!(Port::new(0), Err(ConnError::InvalidPort));
+        let port = Port::new(443).unwrap();
+        let connected = Connection::new("edge.local", port).connect().unwrap();
+        assert_eq!(connected.host(), "edge.local");
+        assert_eq!(connected.port().get(), 443);
     }
 
     #[test]
@@ -558,6 +579,12 @@ mod tests {
 
         assert_send::<Connection<NonSendNonDebugState>>();
         assert_debug::<Connection<NonSendNonDebugState>>();
+
+        let conn = Connection::new("api.local", Port::new(8443).unwrap());
+        let formatted = format!("{conn:?}");
+        assert!(formatted.contains("Connection"));
+        assert!(formatted.contains("api.local"));
+        assert!(formatted.contains("8443"));
     }
 
     #[test]
@@ -578,14 +605,25 @@ mod tests {
 
         let disconnected = conn.disconnect();
         assert_eq!(disconnected.host(), "api.internal");
+        assert_eq!(disconnected.port().get(), 443);
+
+        // إعادة الاتصال بعد القطع تثبت الحفاظ على الحقول وسلامة الدورة الكاملة
+        let reconnected = disconnected.connect().expect("يجب أن تنجح إعادة الاتصال");
+        assert_eq!(reconnected.host(), "api.internal");
     }
 
     #[test]
     fn invalid_inputs_are_rejected_at_each_stage() {
         let port = Port::new(8080).unwrap();
 
-        let empty_host = Connection::new("   ", port);
-        assert_eq!(empty_host.connect().unwrap_err(), ConnError::EmptyHost);
+        assert_eq!(
+            Connection::new("", port).connect().unwrap_err(),
+            ConnError::EmptyHost
+        );
+        assert_eq!(
+            Connection::new("  \t\n ", port).connect().unwrap_err(),
+            ConnError::EmptyHost
+        );
 
         let connected = Connection::new("db.local", port).connect().unwrap();
         assert_eq!(
@@ -599,6 +637,12 @@ mod tests {
             ConnError::InvalidToken
         );
 
+        let connected = Connection::new("db.local", port).connect().unwrap();
+        assert_eq!(
+            connected.authenticate("atok_123").unwrap_err(),
+            ConnError::InvalidToken
+        );
+
         let authed = Connection::new("db.local", port)
             .connect()
             .unwrap()
@@ -606,6 +650,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             authed.send_command("   ").unwrap_err(),
+            ConnError::EmptyCommand
+        );
+        assert_eq!(
+            authed.send_command("\t\n").unwrap_err(),
             ConnError::EmptyCommand
         );
     }
@@ -631,12 +679,34 @@ mod tests {
         assert_eq!(counters[0].label(), "req=15");
         assert_eq!(max_metric_value(&counters), Some(42));
         assert_eq!(max_metric_value::<Counter>(&[]), None);
+
+        let gauges = [
+            Gauge {
+                name: "mem",
+                level: u64::MAX,
+            },
+            Gauge {
+                name: "cpu",
+                level: 10,
+            },
+        ];
+        assert_eq!(max_metric_value(&gauges), Some(u64::MAX));
     }
 
     #[test]
     fn lesson_2_3b_associated_type_decoder_and_dyn_dispatch() {
         assert_eq!(run_decoder(&ByteLenDecoder, b"rust-systems"), 12);
         assert_eq!(run_decoder(&ByteLenDecoder, b""), 0);
+
+        struct CustomMetric(u64);
+        impl Metric for CustomMetric {
+            fn name(&self) -> &str {
+                "custom"
+            }
+            fn value(&self) -> u64 {
+                self.0
+            }
+        }
 
         let c = Counter {
             name: "packets",
@@ -646,9 +716,33 @@ mod tests {
             name: "cpu",
             level: 70,
         };
-        let mixed: [&dyn Metric; 2] = [&c, &g];
-        assert_eq!(sum_dynamic_metrics(&mixed), 100);
+        let m = CustomMetric(25);
+        let mixed: [&dyn Metric; 3] = [&c, &g, &m];
+        assert_eq!(sum_dynamic_metrics(&mixed), 125);
         assert_eq!(sum_dynamic_metrics(&[]), 0);
+    }
+
+    #[test]
+    fn lesson_2_3b_and_2_4_dyn_where_self_sized_and_hrtb() {
+        let c = Counter {
+            name: "ops",
+            count: 99,
+        };
+        let g = Gauge {
+            name: "temp",
+            level: 64,
+        };
+        // `Metric` تظل متوافقة مع `dyn` رغم وجود الدالة العامة `tagged_label<U>` بفضل `where Self: Sized`
+        let dyn_ref: &dyn Metric = &c;
+        assert_eq!(dyn_ref.value(), 99);
+        assert_eq!(c.tagged_label("/s"), "ops=99/s");
+        assert_eq!(g.tagged_label('C'), "temp=64C");
+
+        let stripped = apply_trimmed_local("  prefix:payload  ", |s| {
+            s.strip_prefix("prefix:").unwrap_or(s)
+        });
+        assert_eq!(stripped, "payload");
+        assert_eq!(apply_trimmed_local("   hello   ", |s| s), "hello");
     }
 
     // --- اختبارات درس 2.4: المكررات الكسولة والدوال المغلقة ---
@@ -660,15 +754,20 @@ mod tests {
             "ERR disk",
             "WARN slow",
             "ERR timeout",
+            "ERR ",
+            "ERR",
+            "err lowercase",
             "INFO done",
         ];
-        assert_eq!(sum_err_payload_lens(&logs), (2, 11));
+        assert_eq!(sum_err_payload_lens(&logs), (3, 11));
         assert_eq!(sum_err_payload_lens(&["INFO only"]), (0, 0));
+        assert_eq!(sum_err_payload_lens(&[]), (0, 0));
 
         assert_eq!(
             parse_all_ports(&[" 80", "443 ", "8080"]).unwrap(),
             vec![80, 443, 8080]
         );
+        assert_eq!(parse_all_ports(&[]).unwrap(), Vec::<u16>::new());
         // التحقق من قصر الدائرة: التوقف عند أول خطأ وإرجاع نوعه بدقة لا الخطأ اللاحق
         let err_invalid_first = parse_all_ports(&["80", "bad", "99999"]).unwrap_err();
         assert_eq!(
@@ -695,6 +794,7 @@ mod tests {
         let matched = apply_threshold_counter(&[5, 25, 10, 40, 20], 20, |v| captured.push(v));
         assert_eq!(matched, 2);
         assert_eq!(captured, vec![25, 40]);
+        assert_eq!(apply_threshold_counter(&[], 0, |_| {}), 0);
 
         let suffix = String::from("-done");
         let res = run_once_with_prefix("job", move |mut s| {
@@ -710,8 +810,13 @@ mod tests {
     #[test]
     fn lesson_2_5_cow_borrows_clean_paths_and_owns_normalized() {
         let clean = normalize_slashes("/etc/hosts");
-        assert!(matches!(clean, Cow::Borrowed(_)));
-        assert_eq!(clean, "/etc/hosts");
+        assert!(matches!(clean, Cow::Borrowed("/etc/hosts")));
+
+        let empty = normalize_slashes("");
+        assert!(matches!(empty, Cow::Borrowed("")));
+
+        let single = normalize_slashes("/");
+        assert!(matches!(single, Cow::Borrowed("/")));
 
         let fixed = normalize_slashes("/var//log///app");
         assert!(matches!(fixed, Cow::Owned(_)));
@@ -733,25 +838,40 @@ mod tests {
         buf.record("login");
         buf.record("grant");
         assert_eq!(buf.len(), 2);
+
+        let mut snap = buf.snapshot();
+        assert_eq!(snap, vec!["login".to_string(), "grant".to_string()]);
+        snap.push("tampered".to_string());
+        assert_eq!(buf.len(), 2);
+
+        buf.record("logout");
         assert_eq!(
             buf.snapshot(),
-            vec!["login".to_string(), "grant".to_string()]
+            vec![
+                "login".to_string(),
+                "grant".to_string(),
+                "logout".to_string()
+            ]
         );
     }
 
     #[test]
     fn lesson_2_5_rc_weak_avoids_reference_cycles() {
         let root = TreeNode::new("root");
-        let leaf = TreeNode::new("leaf");
-        TreeNode::add_child(&root, &leaf);
+        let leaf_a = TreeNode::new("leaf-a");
+        let leaf_b = TreeNode::new("leaf-b");
+        TreeNode::add_child(&root, &leaf_a);
+        TreeNode::add_child(&root, &leaf_b);
 
-        assert_eq!(root.child_count(), 1);
+        assert_eq!(root.child_count(), 2);
         assert_eq!(Rc::strong_count(&root), 1);
-        assert_eq!(Rc::weak_count(&root), 1);
-        assert_eq!(leaf.parent_name(), Some("root"));
+        assert_eq!(Rc::weak_count(&root), 2);
+        assert_eq!(leaf_a.parent_name(), Some("root"));
+        assert_eq!(leaf_b.parent_name(), Some("root"));
 
         drop(root);
-        assert_eq!(leaf.parent_name(), None);
+        assert_eq!(leaf_a.parent_name(), None);
+        assert_eq!(leaf_b.parent_name(), None);
     }
 
     // --- اختبارات درس 2.6: HashMap Entry API و BTreeMap و BinaryHeap ---
@@ -763,6 +883,7 @@ mod tests {
         assert_eq!(counts.get("sys"), Some(&1));
         assert_eq!(counts.get("sec"), Some(&1));
         assert_eq!(counts.len(), 3);
+        assert!(count_frequencies(&[]).is_empty());
     }
 
     #[test]
@@ -772,22 +893,100 @@ mod tests {
             ports_in_range(&services, 1, 1024),
             vec![(22, "ssh"), (80, "http"), (443, "https")]
         );
+        assert_eq!(ports_in_range(&services, 80, 80), vec![(80, "http")]);
+        assert_eq!(ports_in_range(&services, 9000, 9999), vec![]);
         assert_eq!(ports_in_range(&services, 500, 100), vec![]);
     }
 
     #[test]
     fn lesson_2_6_binary_heap_selects_top_k_priorities() {
-        let tasks = [(1, "info"), (9, "critical"), (5, "warn"), (7, "alert")];
+        let tasks = [
+            (1, "info"),
+            (9, "critical"),
+            (5, "warn"),
+            (7, "alert"),
+            (7, "zebra"),
+        ];
         assert_eq!(
             top_k_priorities(&tasks, 2),
-            vec![(9, "critical"), (7, "alert")]
+            vec![(9, "critical"), (7, "zebra")]
         );
         assert_eq!(top_k_priorities(&tasks, 0), vec![]);
-        assert_eq!(top_k_priorities(&tasks, 10).len(), 4);
+        assert_eq!(top_k_priorities(&tasks, 10).len(), 5);
         assert_eq!(
             top_k_priorities(&tasks, 10),
-            vec![(9, "critical"), (7, "alert"), (5, "warn"), (1, "info")]
+            vec![
+                (9, "critical"),
+                (7, "zebra"),
+                (7, "alert"),
+                (5, "warn"),
+                (1, "info")
+            ]
         );
         assert_eq!(top_k_priorities(&[], 3), vec![]);
+    }
+
+    // --- اختبار تدريبات تشخيص أخطاء المترجم (drills/) ---
+
+    #[test]
+    fn drills_compile_and_pass() {
+        use std::fs;
+        use std::path::Path;
+        use std::process::Command;
+
+        let drills_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("drills");
+        let expected_drills = [
+            "01_sealed_typestate_private_field.rs",
+            "02_dyn_compat_where_self_sized.rs",
+            "03_phantom_unused_and_send.rs",
+            "04_fnonce_vs_fnmut_capture.rs",
+            "05_hrtb_for_lifetime.rs",
+        ];
+
+        let out_dir = std::env::temp_dir().join(format!(
+            "ex_02_drills_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&out_dir).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
+
+        let mut failures = Vec::new();
+        for file_name in expected_drills {
+            let src_path = drills_dir.join(file_name);
+            let bin_name = file_name.trim_end_matches(".rs");
+            let bin_path = out_dir.join(bin_name);
+
+            let compile = Command::new("rustc")
+                .args(["--edition", "2024", "-D", "warnings"])
+                .arg(&src_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .output()
+                .expect("فشل تشغيل rustc لترجمة ملف التدريب");
+
+            if !compile.status.success() {
+                let stderr = String::from_utf8_lossy(&compile.stderr);
+                failures.push(format!("[{file_name}] فشل الترجمة:\n{stderr}"));
+                continue;
+            }
+
+            let run = Command::new(&bin_path)
+                .output()
+                .expect("فشل تشغيل الملف الثنائي للتدريب");
+            if !run.status.success() {
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                failures.push(format!("[{file_name}] فشل التشغيل:\n{stderr}"));
+            }
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+
+        assert!(
+            failures.is_empty(),
+            "توجد تدريبات غير مُصلَحة في drills/:\n\n{}",
+            failures.join("\n---\n")
+        );
     }
 }

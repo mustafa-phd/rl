@@ -18,7 +18,12 @@
 
 - **لمن هذا الكورس؟** لمطوّري Rust الذين يعرفون الأساسيات ويريدون إتقان نظام الأنواع والتجريد الصفري التكلفة وهندسة الهياكل الآمنة.
 - **المتطلبات المسبقة:** إلمام بـ `Ownership` و `Borrowing` والشرائح (مراجعة اختيارية عند الحاجة: [المستوى 1: الأساسيات ونموذج الذاكرة](../level-01-foundations/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 8 بالترتيب، ثم نفّذ اختبارات `ex-02-typestate` الفاشلة عمدًا، وافحص اختبارات `compile_fail` داخل `level-02-auth-fsm`.
+
+### كيف تدرس هذا المستوى
+
+1. **ادرس الدروس الـ 8 بالترتيب** (`2.1` حتى `2.6`) وتوقّف عند كل قسم «خطأ قريب» و«توقّع النتيجة» قبل متابعة الشرح.
+2. **نفّذ مختبر البداية غير المحلول** في [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) (23 اختبارًا فاشلًا عمدًا): ابدأ بتمارين `src/lib.rs`، ثم أصلح **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، ثم أنجز مشروع المرحلة في `src/milestone.rs`.
+3. **قارن حلّك بالمرجع بعد الإتمام فقط:** راجع [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) واختبارات `compile_fail` فيه للمقارنة المعمارية بعد نجاح جميع اختباراتك.
 
 ---
 
@@ -41,17 +46,19 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزمة المرجعية القابلة للتشغيل (`examples`)
+### الحزمة المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- مكتبة آلة حالة المصادقة الصفرية التبعيات (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell`): [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
+> **تنبيه منهجي:** الحزمة التالية **حزمة مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-02-typestate` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
+
+- مكتبة آلة حالة المصادقة الصفرية التبعيات (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell` — مرجع مقارنة): [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm
 ```
 
-### مختبر البداية العملي (`exercises` — 17 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 23 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) (تمارين الدروس 2.1–2.6 بصفر تبعيات خارجية).
+- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **23 اختبارًا فاشلًا عمدًا** (18 اختبارًا لتمارين الدروس `2.1`–`2.6`، واختبار `drills_compile_and_pass` الذي يتحقق من **5 ملفات تشخيص أخطاء مترجم** في `drills/`، و4 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate
@@ -61,21 +68,20 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) بإضافة انتقال حالة جديد محمي بـ `Typestate` واستعلام مكرّر كسول فوق فهرس المهام، مع اختبار `compile_fail` في `rustdoc` يثبت استحالة استدعاء عملية من حالة غير مصرَّح بها.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ خط أنابيب النشر والتدقيق المؤمَّن بـ `Typestate` غير المحلول في `exercises/ex-02-typestate/src/milestone.rs` (`ReleaseId` بـ `NonZeroU64`، و`DeployTicket<State>` بسمة مختومة، و`AuditSink` متوافق مع `dyn` مع `MemoryAuditSink` عبر `RefCell`، و`Cow` للتطبيع، و`ReleaseLedger` بخط مكررات كسول)، وأكمل تمارين `src/lib.rs` و**5 تدريبات تشخيص** في `drills/` — ثم قارن حلّك بـ `examples/level-02-auth-fsm/`.
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-02-auth-fsm --all-targets -- -D warnings \
-  && cargo fmt --manifest-path examples/Cargo.toml --all -- --check
+cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-02-typestate --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-02-typestate` دون إضعاف أي قيد نوعي.
-- [ ] تصمّم آلة حالة `Typestate` داخل `mod` مع `mod sealed` وحقول خاصة و `PhantomData<fn() -> S>` دون تسريب `Send`/`Sync`.
-- [ ] تختار بين `impl Trait` و `dyn Trait` و `HashMap` و `BTreeMap` بمبرر قياسي للأداء والذاكرة والأمن.
-- [ ] تكتب اختبارات `rustdoc` من نوع `compile_fail` للتحقق الآلي من استحالة إساءة استخدام الواجهة.
+- [ ] تجتاز جميع الاختبارات الـ 23 في `ex-02-typestate` (التمارين الأساسية، `drills_compile_and_pass`، و`milestone::tests::*`) دون تعديل أي تأكيد اختبار.
+- [ ] تصلح ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-02-typestate/drills/` وتشرح سبب كل خطأ (`E0451`/`E0038`/`E0392`/`E0525`/`E0597`).
+- [ ] تصمّم آلة حالة `Typestate` داخل `mod` مع `mod sealed` وحقول خاصة و`PhantomData<fn() -> S>` دون تسريب `!Send` أو قيد `State: Debug` الزائف.
+- [ ] تختار بين `impl Trait` و`dyn Trait` (مع `where Self: Sized`)، وبين `HashMap` و`BTreeMap` و`BinaryHeap` بمبرر قياسي للأداء والذاكرة والأمن.
 
 ---
 
