@@ -3,8 +3,8 @@
 //! الهدف: تطبيق بدائيات أمن الرموز بصفر تبعيات خارجية (`std` فقط) وتحت `#[forbid(unsafe_code)]`:
 //! 1. **التحقق الصارم من ترويسة `JWT` (`validate_jwt_header`):** رفض `alg: none` وأي خوارزمية
 //!    غير `"HS256"`، ورفض أي معرّف مفتاح `kid` غير مثبّت (`pinned_kid`) أو غير آمن (`UnsafeKid`).
-//! 2. **التحقق من مطالبات `JWT` (`validate_jwt_claims`):** فحص `iss` و `aud` و `exp` و `nbf`
-//!    مع هامش السماح (`leeway_secs`) وحساب آمن ضد الفيضان (`saturating_add`).
+//! 2. **التحقق من مطالبات `JWT` (`validate_jwt_claims`):** فحص `iss` و `aud` و `exp` و `nbf` و `iat`
+//!    بفشل مغلق (`nbf < exp` وحدود `iat`) مع هامش السماح (`leeway_secs`) وحساب آمن ضد الفيضان (`saturating_add`).
 //! 3. **ترميز `PAE` القياسي (`pae_encode`):** ترميز `Pre-Authentication Encoding` وفق مواصفة
 //!    PASETO لمنع غموض اللصق بين الحقول.
 //! 4. **مقارنة بصمة `PKCE S256` بزمن ثابت (`ct_verify_pkce_s256_digest`):** مقارنة بصمتي
@@ -38,13 +38,14 @@ impl JwtAudienceView<'_> {
     }
 }
 
-/// عرض مستعار لمطالبات `JWT` القياسية (`iss`, `aud`, `exp`, `nbf`).
+/// عرض مستعار لمطالبات `JWT` القياسية (`iss`, `aud`, `exp`, `nbf`, `iat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtClaimsView<'a> {
     pub iss: &'a str,
     pub aud: JwtAudienceView<'a>,
     pub exp: u64,
     pub nbf: Option<u64>,
+    pub iat: Option<u64>,
 }
 
 /// السقف الأقصى المسموح به لهامش انحراف الساعة في التحقق من مطالبات `JWT` (`30` ثانية).
@@ -74,6 +75,10 @@ pub enum TokenValidationError {
     InvalidIssuer,
     /// الجمهور `aud` لا يطابق الخدمة المستهدفة.
     InvalidAudience,
+    /// نافذة الصلاحية الزمنية فارغة أو معكوسة (`nbf >= exp`).
+    InvalidTimeWindow,
+    /// وقت الإصدار `iat` غير صالح (`iat >= exp` أو `iat > now_unix + leeway_secs`).
+    InvalidIssuedAt,
     /// الرمز منتهي الصلاحية (`now_unix >= exp + leeway_secs`).
     TokenExpired,
     /// الرمز لم يدخل حيّز الصلاحية بعد (`now_unix + leeway_secs < nbf`).
@@ -99,20 +104,25 @@ pub fn validate_jwt_header(
     todo!("تحقّق بالترتيب من alg == HS256 ثم kid == pinned_kid ثم أمان kid")
 }
 
-/// تحقّق بصرامة من مطالبات `JWT` وفق `policy`:
+/// تحقّق بصرامة من مطالبات `JWT` وفق `policy` بترتيب فحص حتمي بفشل مغلق:
 /// 1. إذا كان `policy.leeway_secs > MAX_LEEWAY_SECS` أعد `Err(TokenValidationError::ExcessiveLeeway)`
-///    قبل أي حساب على `exp` أو `nbf` (حتى لا يخفي هامش سماح مفرط رمزًا منتهي الصلاحية).
+///    قبل أي حساب على `exp` أو `nbf` أو `iat` (حتى لا يخفي هامش سماح مفرط رمزًا غير صالح).
 /// 2. إذا كان `claims.iss != policy.expected_iss` أعد `Err(TokenValidationError::InvalidIssuer)`.
 /// 3. إذا كان `!claims.aud.contains(policy.expected_aud)` أعد `Err(TokenValidationError::InvalidAudience)`.
-/// 4. إذا كان `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::TokenExpired)`.
-/// 5. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
+/// 4. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `nbf >= claims.exp` أعد
+///    `Err(TokenValidationError::InvalidTimeWindow)` لمنع النوافذ الفارغة أو المعكوسة `[nbf, exp)` تحت `2 * leeway`.
+/// 5. إذا كانت `claims.iat` تساوي `Some(iat)` وكان `iat >= claims.exp` أو
+///    `iat > policy.now_unix.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::InvalidIssuedAt)`.
+/// 6. إذا كان `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` أعد
+///    `Err(TokenValidationError::TokenExpired)`.
+/// 7. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
 ///    أعد `Err(TokenValidationError::TokenNotYetValid)`.
 #[allow(unused_variables)]
 pub fn validate_jwt_claims(
     claims: &JwtClaimsView<'_>,
     policy: &JwtPolicy<'_>,
 ) -> Result<(), TokenValidationError> {
-    todo!("تحقّق من سقف leeway_secs ثم iss و aud و exp و nbf مع حساب آمن ضد الفيضان")
+    todo!("تحقّق من سقف leeway_secs ثم iss و aud ثم nbf < exp و iat ثم exp و nbf مع saturating_add")
 }
 
 /// نفّذ ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO:
@@ -253,16 +263,27 @@ mod tests {
             aud: JwtAudienceView::Single("orders-api"),
             exp: 2_100,
             nbf: Some(1_950),
+            iat: Some(1_950),
         };
         assert_eq!(validate_jwt_claims(&ok_claims, &policy), Ok(()));
 
-        // مقبول ضمن هامش السماح leeway_secs (قبل الحد الدقيق لـ exp بثانية واحدة، وعند حد nbf)
-        let leeway_claims = JwtClaimsView {
+        // مقبول ضمن هامش السماح لـ exp على نافذة صالحة غير معكوسة (قبل الحد الدقيق لـ exp بثانية واحدة)
+        let exp_leeway_claims = JwtClaimsView {
             exp: 1_971,
-            nbf: Some(2_030),
+            nbf: Some(1_900),
+            iat: Some(1_900),
             ..ok_claims
         };
-        assert_eq!(validate_jwt_claims(&leeway_claims, &policy), Ok(()));
+        assert_eq!(validate_jwt_claims(&exp_leeway_claims, &policy), Ok(()));
+
+        // مقبول ضمن هامش السماح لـ nbf على نافذة صالحة غير معكوسة (عند الحد الدقيق لـ nbf)
+        let nbf_leeway_claims = JwtClaimsView {
+            exp: 2_100,
+            nbf: Some(2_030),
+            iat: Some(2_000),
+            ..ok_claims
+        };
+        assert_eq!(validate_jwt_claims(&nbf_leeway_claims, &policy), Ok(()));
 
         assert_eq!(
             validate_jwt_claims(
@@ -351,11 +372,21 @@ mod tests {
             Err(TokenValidationError::TokenNotYetValid)
         );
 
-        // مقبول عند غياب nbf (None)
+        // مقبول عند غياب nbf أو iat (None)
         assert_eq!(
             validate_jwt_claims(
                 &JwtClaimsView {
                     nbf: None,
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: None,
                     ..ok_claims
                 },
                 &policy
@@ -376,7 +407,7 @@ mod tests {
             Ok(())
         );
 
-        // فرض saturating_add على now_unix + leeway_secs عند الاقتراب من u64::MAX مع nbf == Some(u64::MAX)
+        // فرض saturating_add على now_unix + leeway_secs عند الاقتراب من u64::MAX على نافذة صالحة غير فارغة
         let near_max_policy = JwtPolicy {
             now_unix: u64::MAX - 10,
             leeway_secs: 30,
@@ -386,7 +417,8 @@ mod tests {
             validate_jwt_claims(
                 &JwtClaimsView {
                     exp: u64::MAX,
-                    nbf: Some(u64::MAX),
+                    nbf: Some(u64::MAX - 1),
+                    iat: None,
                     ..ok_claims
                 },
                 &near_max_policy
@@ -394,7 +426,7 @@ mod tests {
             Ok(())
         );
 
-        // عند now_unix == u64::MAX مع leeway_secs > 0 يجب ألا يفيض الحساب ويعيد TokenExpired
+        // عند now_unix == u64::MAX مع leeway_secs > 0 يجب ألا يفيض الحساب ويعيد TokenExpired على نافذة صالحة
         let max_now_policy = JwtPolicy {
             now_unix: u64::MAX,
             leeway_secs: 30,
@@ -404,7 +436,8 @@ mod tests {
             validate_jwt_claims(
                 &JwtClaimsView {
                     exp: u64::MAX,
-                    nbf: Some(u64::MAX),
+                    nbf: Some(u64::MAX - 1),
+                    iat: None,
                     ..ok_claims
                 },
                 &max_now_policy
@@ -436,6 +469,188 @@ mod tests {
                 &excessive_leeway_policy
             ),
             Err(TokenValidationError::ExcessiveLeeway)
+        );
+    }
+
+    #[test]
+    fn validate_jwt_claims_rejects_invalid_time_windows_and_iat() {
+        let policy = JwtPolicy {
+            expected_iss: "https://idp.internal",
+            expected_aud: "orders-api",
+            now_unix: 2_000,
+            leeway_secs: 30,
+        };
+
+        let ok_claims = JwtClaimsView {
+            iss: "https://idp.internal",
+            aud: JwtAudienceView::Single("orders-api"),
+            exp: 2_100,
+            nbf: Some(1_950),
+            iat: Some(1_950),
+        };
+
+        // رفض نافذة معكوسة (nbf > exp) حتى لو وقع كلاهما داخل هامش 2 * leeway
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 1_971,
+                    nbf: Some(2_030),
+                    iat: Some(1_900),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidTimeWindow)
+        );
+
+        // رفض النوافذ الفارغة (exp == nbf)، بما في ذلك عند u64::MAX
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_000,
+                    nbf: Some(2_000),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidTimeWindow)
+        );
+
+        let near_max_policy = JwtPolicy {
+            now_unix: u64::MAX - 10,
+            leeway_secs: 30,
+            ..policy
+        };
+        let max_now_policy = JwtPolicy {
+            now_unix: u64::MAX,
+            leeway_secs: 30,
+            ..policy
+        };
+        for max_policy in [&near_max_policy, &max_now_policy] {
+            assert_eq!(
+                validate_jwt_claims(
+                    &JwtClaimsView {
+                        exp: u64::MAX,
+                        nbf: Some(u64::MAX),
+                        iat: None,
+                        ..ok_claims
+                    },
+                    max_policy
+                ),
+                Err(TokenValidationError::InvalidTimeWindow)
+            );
+        }
+
+        // قبول iat عند الحد الدقيق (now_unix + leeway_secs) ورفضه بعده بثانية واحدة
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(2_030),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    iat: Some(2_031),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
+        );
+
+        // رفض iat >= exp سواء تجاوز now_unix + leeway_secs أم كان ضمنه
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_100,
+                    iat: Some(2_100),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_010,
+                    iat: Some(2_010),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_010,
+                    iat: Some(2_020),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidIssuedAt)
+        );
+
+        // أولوية الأخطاء: ExcessiveLeeway قبل InvalidTimeWindow
+        let excessive_leeway_policy = JwtPolicy {
+            leeway_secs: MAX_LEEWAY_SECS + 1,
+            ..policy
+        };
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 1_971,
+                    nbf: Some(2_030),
+                    ..ok_claims
+                },
+                &excessive_leeway_policy
+            ),
+            Err(TokenValidationError::ExcessiveLeeway)
+        );
+
+        // أولوية الأخطاء: InvalidTimeWindow قبل InvalidIssuedAt و TokenExpired و TokenNotYetValid
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 1_971,
+                    nbf: Some(2_030),
+                    iat: Some(2_031),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidTimeWindow)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 1_900,
+                    nbf: Some(1_950),
+                    iat: Some(1_800),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidTimeWindow)
+        );
+        assert_eq!(
+            validate_jwt_claims(
+                &JwtClaimsView {
+                    exp: 2_050,
+                    nbf: Some(2_060),
+                    iat: Some(1_950),
+                    ..ok_claims
+                },
+                &policy
+            ),
+            Err(TokenValidationError::InvalidTimeWindow)
         );
     }
 
