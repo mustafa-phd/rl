@@ -36,37 +36,37 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-12-formal-verification-and-capstone`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - نظام التحقق والتخرج رباعي الوحدات (`protocol`، `queue` (`RingQueue`)، `service`، `fuzz`) مع حزم برهان `Kani` وملفات `Verus` (`formal/verus_ring_buffer.rs`) و `Creusot` (`formal/creusot_bounded_counter.rs`): [`../examples/level-12-verification/`](../examples/level-12-verification/)
 
 ```bash
-cargo test --locked --manifest-path ../examples/Cargo.toml -p level-12-verification --all-features
-cargo run --locked --manifest-path ../examples/Cargo.toml -p level-12-verification --example capstone_system
+cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification
+cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
 ```
 
 ### سكربت التحقق الصوري الموحّد (`proptest` + `Kani` + `Verus` + `Creusot`)
 
-- يشغّل السكربت [`../examples/level-12-verification/verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) اختبارات Rust و `proptest` و `capstone_system` دائمًا، ثم يكتشف `Kani` و `Verus` و `Creusot` تلقائيًا (ويتجاوز غير المثبّت منها بأمان ما لم يُمرَّر `--strict`):
+- يشغّل السكربت [`examples/level-12-verification/verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) اختبارات Rust و `proptest` و `capstone_system` دائمًا، ثم يكتشف `Kani` و `Verus` و `Creusot` تلقائيًا (ويتجاوز غير المثبّت منها بأمان ما لم يُمرَّر `--strict`):
 
 ```bash
-../examples/level-12-verification/verify_formal.sh
+./examples/level-12-verification/verify_formal.sh
 # مع فرض تثبيت ونجاح جميع أدوات البرهان (Kani / Verus / Creusot):
-../examples/level-12-verification/verify_formal.sh --strict
+./examples/level-12-verification/verify_formal.sh --strict
 # أو تشغيل أداة برهان محددة:
-../examples/level-12-verification/verify_formal.sh --only kani --strict
-../examples/level-12-verification/verify_formal.sh --only verus --strict
-../examples/level-12-verification/verify_formal.sh --only creusot --strict
+./examples/level-12-verification/verify_formal.sh --only kani --strict
+./examples/level-12-verification/verify_formal.sh --only verus --strict
+./examples/level-12-verification/verify_formal.sh --only creusot --strict
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 12 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) (`rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-12-invariants
+cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants
 ```
 
 ---
@@ -77,13 +77,13 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-12-invariants
 - **أمر معيار الإنجاز:**
 
 ```bash
-../examples/level-12-verification/verify_formal.sh \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-12-verification --all-targets -- -D warnings
+./examples/level-12-verification/verify_formal.sh \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-12-verification --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع اختبارات `ex-12-invariants` و `level-12-verification` (`--all-features`) ومثال `capstone_system`.
+- [ ] تجتاز جميع اختبارات `ex-12-invariants` و `level-12-verification` ومثال `capstone_system`.
 - [ ] تكتب خاصية `proptest` تكشف ثغرات الحدود تلقائيًا عبر `Shrinking` دون الاعتماد على أمثلة يدوية فقط.
 - [ ] تميّز بدقة بين ضمانات `proptest` (عشوائي)، `Kani` (محدود)، و `Verus`/`Creusot` (استنتاجي غير محدود).
 - [ ] تفصل النواة المنطقية النقية عن طبقة I/O لتصغير مساحة البرهان وفرض الثوابت في نظام الأنواع.

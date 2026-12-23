@@ -37,7 +37,7 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-04-concurrency-and-tokio`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزم المرجعية القابلة للتشغيل (`examples`)
 
@@ -45,29 +45,29 @@
 - تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST`: [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
 
 ```bash
-cargo test --locked --manifest-path ../examples/Cargo.toml -p level-04-loom
-RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path ../examples/Cargo.toml -p level-04-loom
-cargo test --manifest-path ../examples/Cargo.toml -p level-04-tokio
-cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety
-cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
-cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
-cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking
-cargo run --manifest-path ../examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
+cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
+RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom
+cargo test --manifest-path examples/Cargo.toml -p level-04-tokio
+cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety
+cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels
+cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown
+cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking
+cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim
 ```
 
 ### التحقق من خلوّ الذرّيات من `UB` عبر `Miri` (يتطلب `nightly` + `miri`)
 
 ```bash
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
-  cargo +nightly miri test --locked --manifest-path ../examples/Cargo.toml -p level-04-loom
+  cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 21 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) (الخيوط النطاقية، الضغط العكسي، الذرّيات و `CAS`، `Future`/`Pin`، انضباط أقفال `Async`، ونصاب `Raft`/`BFT` و `DST`).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-04-atomics
+cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
 ```
 
 ---
@@ -78,9 +78,9 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-04-atomics
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-04-tokio \
-  && RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path ../examples/Cargo.toml -p level-04-loom \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-04-tokio -p level-04-loom --all-targets -- -D warnings
+cargo test --manifest-path examples/Cargo.toml -p level-04-tokio \
+  && RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-04-tokio -p level-04-loom --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

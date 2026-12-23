@@ -36,26 +36,26 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-10-os-nostd-and-ebpf`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - مكتبة `#![no_std]` صفرية التبعيات (`FixedBuf`، `VolatileReg`، `hal`، `sandbox`، `SecureFrame`، ومرشّح `xdp` لـ `802.1Q`/`QinQ`/`IPv4`/`IPv6`): [`../examples/level-10-nostd/`](../examples/level-10-nostd/)
 
 ```bash
-cargo check --locked --manifest-path ../examples/Cargo.toml -p level-10-nostd
-cargo test --manifest-path ../examples/Cargo.toml -p level-10-nostd
+cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
+cargo test --manifest-path examples/Cargo.toml -p level-10-nostd
 ```
 
 ### التحقق من خلوّ شيفرة `no_std` من `UB` عبر `Miri` (يتطلب `nightly` + `miri`)
 
 ```bash
-cargo +nightly miri test --locked --manifest-path ../examples/Cargo.toml -p level-10-nostd
+cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
-  cargo +nightly miri test --locked --manifest-path ../examples/Cargo.toml -p level-10-nostd
+  cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 11 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) (بناء `#![no_std]` نقي بصفر تبعيات خارجية عبر 5 وحدات مرتّبة وفق الدروس):
   - [`fixed_buf`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs): `FixedBuf<N>` مع `core::fmt::Write` وحماية الفيضان بلا Heap (`#[forbid(unsafe_code)]`).
@@ -65,8 +65,8 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   - [`xdp`](../exercises/ex-10-nostd-mmio/src/xdp.rs): `xdp_filter_packet` لـ `802.1Q`/`QinQ` و `IPv4`/`IPv6` بسياسة Fail-Closed (`#[forbid(unsafe_code)]`).
 
 ```bash
-cargo check --locked --manifest-path ../exercises/Cargo.toml -p ex-10-nostd-mmio
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-10-nostd-mmio
+cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
+cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
 ```
 
 ---
@@ -77,9 +77,9 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-10-nostd-mmio
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo check --locked --manifest-path ../examples/Cargo.toml -p level-10-nostd \
-  && cargo test --manifest-path ../examples/Cargo.toml -p level-10-nostd \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings
+cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd \
+  && cargo test --manifest-path examples/Cargo.toml -p level-10-nostd \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

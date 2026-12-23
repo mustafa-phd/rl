@@ -36,21 +36,21 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-08-performance-profiling-simd`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - حزمة الأداء و `SIMD` وماسحات `SWAR`/`AVX2` ومُحقِّق `UTF-8` المتجهي: [`../examples/level-08-performance/`](../examples/level-08-performance/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-08-performance
-cargo test --locked --manifest-path ../examples/Cargo.toml -p level-08-performance --benches
-cargo run --locked --manifest-path ../examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload
+cargo test --manifest-path examples/Cargo.toml -p level-08-performance
+cargo test --locked --manifest-path examples/Cargo.toml -p level-08-performance --benches
+cargo run --locked --manifest-path examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload
 # تشغيل القياسات الكاملة (layout_and_hot_path / simd_benchmarks / scanner_benchmarks):
-cargo bench --manifest-path ../examples/Cargo.toml -p level-08-performance
+cargo bench --manifest-path examples/Cargo.toml -p level-08-performance
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 24 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) عبر 4 وحدات:
   - `layout`: `CompactRecord`، `CachePaddedSlot`، `ParticleAos`/`ParticleSoa`، و `update_positions_soa`.
@@ -59,7 +59,7 @@ cargo bench --manifest-path ../examples/Cargo.toml -p level-08-performance
   - `swar_parsers`: `eq_mask_u64`، `prefix_xor`، `count_structural_commas`، `compute_escaped_mask_u64`، و `validate_utf8_3lut`.
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-08-perf-swar
+cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar
 ```
 
 ---
@@ -70,9 +70,9 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-08-perf-swar
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-08-performance \
-  && cargo bench --manifest-path ../examples/Cargo.toml -p level-08-performance -- --test \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-08-performance --all-targets -- -D warnings
+cargo test --manifest-path examples/Cargo.toml -p level-08-performance \
+  && cargo bench --manifest-path examples/Cargo.toml -p level-08-performance -- --test \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-08-performance --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي

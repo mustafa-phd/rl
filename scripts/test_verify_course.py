@@ -4418,5 +4418,270 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
                 self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest_2021)
 
 
+class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):
+    def test_root_manifest_paths_accepts_repo_root_and_md_links_rejects_parent_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            level_dir = root / "level-12-formal"
+            level_dir.mkdir(parents=True)
+            ok_readme = level_dir / "README.md"
+            ok_text = (
+                "# Level 12\n\n"
+                "> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع.\n\n"
+                "راجع [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).\n\n"
+                "```bash\n"
+                "cargo test --manifest-path examples/Cargo.toml -p level-12-verification\n"
+                "cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants\n"
+                "./examples/level-12-verification/verify_formal.sh --strict\n"
+                "```\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_root_manifest_paths(ok_readme, ok_text, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            bad_text = (
+                "# Level 12\n\n"
+                "> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-12-formal`).\n\n"
+                "شغّل `cargo test --manifest-path ../exercises/Cargo.toml -p ex-12-invariants`.\n\n"
+                "```bash\n"
+                "cargo test --manifest-path ../examples/Cargo.toml -p level-12-verification\n"
+                "../examples/level-12-verification/verify_formal.sh --strict\n"
+                "```\n"
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_root_manifest_paths(ok_readme, bad_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 4)
+            self.assertTrue(any("cd level-NN-..." in e for e in bad_errors))
+            self.assertTrue(any("--manifest-path ../" in e for e in bad_errors))
+            self.assertTrue(any("../examples/*.sh" in e for e in bad_errors))
+
+            bad_lesson = level_dir / "01-demo.md"
+            lesson_errors: list[str] = []
+            verify_course.verify_root_manifest_paths(
+                bad_lesson,
+                "```bash\ncargo test --manifest-path ../exercises/Cargo.toml -p ex-12-invariants\n```\n",
+                root,
+                lesson_errors,
+            )
+            self.assertEqual(len(lesson_errors), 1)
+            self.assertIn("--manifest-path ../", lesson_errors[0])
+
+    def test_lesson_readme_backlink_positive_and_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            level_dir = root / "level-01-foundations"
+            level_dir.mkdir(parents=True)
+            (level_dir / "README.md").write_text("# Level 1\n", encoding="utf-8")
+            lesson = level_dir / "01-demo.md"
+
+            ok_errors: list[str] = []
+            verify_course.verify_lesson_readme_backlink(
+                lesson,
+                "**المصادر:** [Book](https://doc.rust-lang.org/book/) | **الدليل:** [دليل المستوى](./README.md)\n",
+                root,
+                ok_errors,
+            )
+            self.assertEqual(ok_errors, [])
+
+            ok_plain_errors: list[str] = []
+            verify_course.verify_lesson_readme_backlink(
+                lesson,
+                "راجع [دليل المستوى](README.md#المنهج).\n",
+                root,
+                ok_plain_errors,
+            )
+            self.assertEqual(ok_plain_errors, [])
+
+            bad_errors: list[str] = []
+            verify_course.verify_lesson_readme_backlink(
+                lesson,
+                "**المصادر:** [Book](https://doc.rust-lang.org/book/) | **التالي:** [الرئيسية](../README.md)\n",
+                root,
+                bad_errors,
+            )
+            self.assertEqual(len(bad_errors), 1)
+            self.assertIn("missing a relative back-link to './README.md'", bad_errors[0])
+
+    def test_exercise_test_counts_matches_and_catches_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            crate_dir = ex_dir / "ex-03-demo"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "tests").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-03-demo"]\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-03-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "lib.rs").write_text(
+                "#[test]\nfn t1() {}\n#[test]\nfn t2() {}\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "boundary.rs").write_text(
+                "#[test]\nfn t3() {}\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المفهوم |\n| --- | --- |\n| **`ex-03-demo`** | تمارين (3 تمارين) |\n",
+                encoding="utf-8",
+            )
+            lvl_dir = root / "level-03-demo"
+            lvl_dir.mkdir(parents=True)
+            (lvl_dir / "README.md").write_text(
+                "# Level 3\n\n### مختبر البداية العملي (`exercises` — 3 تمارين فاشلة عمدًا)\n",
+                encoding="utf-8",
+            )
+
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Drift in both READMEs
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المفهوم |\n| --- | --- |\n| **`ex-03-demo`** | تمارين (5 تمارين) |\n",
+                encoding="utf-8",
+            )
+            (lvl_dir / "README.md").write_text(
+                "# Level 3\n\n### مختبر البداية العملي (`exercises`)\n",
+                encoding="utf-8",
+            )
+            drift_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, drift_errors)
+            self.assertEqual(len(drift_errors), 2)
+            self.assertTrue(any("exercises/README.md" in e and "(5)" in e and "(3)" in e for e in drift_errors))
+            self.assertTrue(any("level-03-demo/README.md" in e and "missing declared test count" in e for e in drift_errors))
+
+    def test_all_features_flag_usage_positive_and_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "examples"
+            (ex_dir / "with-feat").mkdir(parents=True)
+            (ex_dir / "no-feat").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["with-feat", "no-feat"]\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "with-feat" / "Cargo.toml").write_text(
+                '[package]\nname = "with-feat"\nversion = "0.1.0"\n\n[features]\ndefault = []\nextra = []\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "no-feat" / "Cargo.toml").write_text(
+                '[package]\nname = "no-feat"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            fmap = verify_course.collect_crate_features_map(root)
+            self.assertTrue(fmap["with-feat"])
+            self.assertFalse(fmap["no-feat"])
+
+            doc = root / "README.md"
+            ok_text = (
+                "```bash\n"
+                "cargo test --manifest-path examples/Cargo.toml -p with-feat --all-features\n"
+                "cargo test --manifest-path examples/Cargo.toml -p with-feat -p no-feat --all-features\n"
+                "cargo test --manifest-path examples/Cargo.toml --workspace --all-features\n"
+                "```\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_all_features_flag_usage(doc, ok_text, root, fmap, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            bad_text = (
+                "شغّل `cargo test -p no-feat --all-features`.\n\n"
+                "```bash\n"
+                "cargo clippy --manifest-path examples/Cargo.toml \\\n"
+                "  -p no-feat --all-targets --all-features -- -D warnings\n"
+                "```\n"
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_all_features_flag_usage(doc, bad_text, root, fmap, bad_errors)
+            self.assertEqual(len(bad_errors), 2)
+            self.assertTrue(all("all-features lint" in e and "no-feat" in e for e in bad_errors))
+
+    def test_main_wires_root_paths_backlinks_counts_and_all_features(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Minimal workspace with one example crate (no features) and one exercise crate (1 test)
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["demo"]\n\n'
+                '[workspace.package]\nedition = "2024"\n\n'
+                '[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = "warn"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition.workspace = true\n\n[lints]\nworkspace = true\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "demo" / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (root / "examples" / "README.md").write_text(
+                "# Examples\n\n- `demo`\n",
+                encoding="utf-8",
+            )
+
+            (root / "exercises" / "ex-01-demo" / "src").mkdir(parents=True)
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["ex-01-demo"]\n\n'
+                '[workspace.package]\nedition = "2024"\n\n'
+                '[workspace.lints.rust]\nunsafe_op_in_unsafe_fn = "warn"\n',
+                encoding="utf-8",
+            )
+            (root / "exercises" / "ex-01-demo" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-01-demo"\nversion = "0.1.0"\nedition.workspace = true\n\n[lints]\nworkspace = true\n',
+                encoding="utf-8",
+            )
+            (root / "exercises" / "ex-01-demo" / "src" / "lib.rs").write_text(
+                "#[test]\nfn t1() {}\n",
+                encoding="utf-8",
+            )
+            (root / "exercises" / "README.md").write_text(
+                "# Exercises\n\n| الحزمة | المفهوم |\n| --- | --- |\n| **`ex-01-demo`** | بدون عدد |\n",
+                encoding="utf-8",
+            )
+
+            lvl_dir = root / "level-01-demo"
+            lvl_dir.mkdir(parents=True)
+            (lvl_dir / "README.md").write_text(
+                "# Level 1\n\n"
+                "## المنهج المرتّب (1 درس)\n\n"
+                "- [1.1](./01-demo.md)\n\n"
+                "```bash\n"
+                "cargo test --manifest-path ../examples/Cargo.toml -p demo --all-features\n"
+                "```\n\n"
+                "### مختبر البداية العملي (`exercises`)\n",
+                encoding="utf-8",
+            )
+            (lvl_dir / "01-demo.md").write_text(
+                "# 1.1\n\n"
+                "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                "## مثال عملي\n\n"
+                "### خطأ قريب\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "<details><summary>الحل</summary>ok</details>\n\n"
+                "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "# Course (1 درسًا)\n\n- [1.1](level-01-demo/01-demo.md)\n",
+                encoding="utf-8",
+            )
+
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            err_text = stderr_buf.getvalue()
+            self.assertIn("root-path lint", err_text)
+            self.assertIn("nav-parity lint", err_text)
+            self.assertIn("exercise-count lint", err_text)
+            self.assertIn("all-features lint", err_text)
+
+
 if __name__ == "__main__":
     unittest.main()

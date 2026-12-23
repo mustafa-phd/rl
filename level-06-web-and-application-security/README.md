@@ -42,28 +42,28 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-06-web-and-application-security`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - بوابة دفاعات أمن الويب و `OWASP` تحت `#![forbid(unsafe_code)]` (`auth`، `modern_auth`، `access`، `csrf`، `injection`، `protocol`): [`../examples/level-06-web-security/`](../examples/level-06-web-security/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-06-web-security
-cargo run --locked --manifest-path ../examples/Cargo.toml -p level-06-web-security --example web_security_demo
+cargo test --manifest-path examples/Cargo.toml -p level-06-web-security
+cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 27 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (أربع وحدات بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`: `auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security
 # أو تشغيل وحدة محددة:
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security auth_access
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security modern_auth
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security injection_csrf
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security protocol_dos
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security auth_access
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security injection_csrf
+cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos
 ```
 
 ---
@@ -74,9 +74,9 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-06-web-security protoco
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-06-web-security \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings \
-  && cargo run --locked --manifest-path ../examples/Cargo.toml -p level-06-web-security --example web_security_demo
+cargo test --manifest-path examples/Cargo.toml -p level-06-web-security \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-06-web-security --all-targets -- -D warnings \
+  && cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 ```
 
 ### قائمة الإتقان الذاتي

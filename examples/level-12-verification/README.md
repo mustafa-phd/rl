@@ -47,7 +47,7 @@
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-12-verification
 cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
-cargo clippy --locked --manifest-path examples/Cargo.toml -p level-12-verification --all-targets --all-features -- -D warnings
+cargo clippy --locked --manifest-path examples/Cargo.toml -p level-12-verification --all-targets -- -D warnings
 ```
 
 ### 2. **Kani** (`Bounded Model Checking` + `Function Contracts`)

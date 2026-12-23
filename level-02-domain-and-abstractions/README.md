@@ -39,22 +39,22 @@
 
 ## المختبر العملي وأوامر التحقق
 
-> تُنفَّذ الأوامر التالية من داخل مجلد هذا المستوى (`cd level-02-domain-and-abstractions`).
+> تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
 ### الحزمة المرجعية القابلة للتشغيل (`examples`)
 
 - مكتبة آلة حالة المصادقة الصفرية التبعيات (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell`): [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-02-auth-fsm
+cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm
 ```
 
-### مختبر البداية العملي (`exercises`)
+### مختبر البداية العملي (`exercises` — 17 تمرينًا فاشلًا عمدًا)
 
 - الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) (تمارين الدروس 2.1–2.6 بصفر تبعيات خارجية).
 
 ```bash
-cargo test --manifest-path ../exercises/Cargo.toml -p ex-02-typestate
+cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate
 ```
 
 ---
@@ -65,9 +65,9 @@ cargo test --manifest-path ../exercises/Cargo.toml -p ex-02-typestate
 - **أمر معيار الإنجاز:**
 
 ```bash
-cargo test --manifest-path ../examples/Cargo.toml -p level-02-auth-fsm \
-  && cargo clippy --manifest-path ../examples/Cargo.toml -p level-02-auth-fsm --all-targets -- -D warnings \
-  && cargo fmt --manifest-path ../examples/Cargo.toml --all -- --check
+cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm \
+  && cargo clippy --manifest-path examples/Cargo.toml -p level-02-auth-fsm --all-targets -- -D warnings \
+  && cargo fmt --manifest-path examples/Cargo.toml --all -- --check
 ```
 
 ### قائمة الإتقان الذاتي
