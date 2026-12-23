@@ -1201,6 +1201,8 @@ mod tests {
         for bad_auth_cc in [
             "",
             "   \t  ",
+            "no-store",
+            "private",
             "public, max-age=300",
             "no-store, private, s-maxage=3600",
             "no-store, private, s-maxage",
@@ -1267,6 +1269,15 @@ mod tests {
                 &["Accept-Encoding", "X-Custom-Lang"]
             )
             .is_ok()
+        );
+        assert_eq!(
+            validate_cache_response_headers(
+                false,
+                Some("public, max-age=60"),
+                None,
+                &["Accept-Encoding"]
+            ),
+            Err(ProtocolError::CachePolicyViolation)
         );
         assert_eq!(
             validate_cache_response_headers(
