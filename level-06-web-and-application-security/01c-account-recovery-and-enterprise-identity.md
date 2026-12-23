@@ -111,7 +111,7 @@ fn main() {
 
 - **تفكيك الصياغة (`ScopedToken<S: TokenScope>` + `mod sealed` + `active_*` superseding):** يُلزم المترجم بالفصل الصارم بين غرض الرمز (`EmailVerifyScope` مقابل `PasswordResetScope`) مع استهلاك الرمز بالقيمة، بينما ترفض الخدمة قبل تعديل حالتها أي معرّف فارغ أو مستهلَك سابقًا أو مكرّرًا نشطًا، وتُبطل أي رمز نشط سابق فور إصدار رمز أحدث، وترفض الرموز المستبدَلة أو الصادرة عن نسخة خدمة أخرى، وترفع `session_version` عند إتمام إعادة تعيين كلمة المرور.
 - **`PhantomData<fn() -> S>`:** علامة شبحية صفرية الحجم (`0` بايت) ذات تباين طردي (**Covariant**) بلا `Drop Check`، تُثبّت معامل النوع `S` داخل `ScopedToken<S>` دون تسريب قيود `!Send`/`!Sync` من `S`.
-- **`pub struct EmailVerifyScope(())` (و`PasswordResetScope(())`):** حقل الوحدة الخاص `()` يمنع إنشاء علامة النطاق من خارج `recovery_auth` (`E0451`) مع بقاء الحجم صفر بايت (تفصيل النمط في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)).
+- **`pub struct EmailVerifyScope(())` (و`PasswordResetScope(())`):** حقل الوحدة الخاص `()` يمنع إنشاء علامة النطاق من خارج `recovery_auth` (`E0423`) مع بقاء الحجم صفر بايت (تفصيل النمط في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)).
 - **لماذا نُبطل الرمز النشط السابق (`active.insert` ← `used.insert(prev)`)؟** لأن بقاء رابط استرداد قديم صالحًا بعد إصدار رابط جديد يوسّع نافذة الاستغلال إذا التُقط البريد الأقدم.
 - **توقّع الخطأ القريب:** ماذا يحدث وقت الترجمة لو حاول مسار إعادة تعيين كلمة المرور قبول `ScopedToken<EmailVerifyScope>` صادر لتفعيل البريد الإلكتروني؟
 
