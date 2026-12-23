@@ -199,15 +199,20 @@ impl FencedTaskCoordinator {
 }
 
 /// قدّم مهمة إلى منسّق مشترك عبر `Arc<Mutex<FencedTaskCoordinator>>` داخل دالة `async fn`
-/// تحقّق `Send` (لا يجوز إبقاء `MutexGuard` حيًا عبر نقطة `.await`).
-pub async fn submit_fenced_async(
+/// تحقّق `Send`: نفّذ `commit_fenced` ثم حرّر حارس القفل (`MutexGuard`) قبل استدعاء
+/// `_yield_point.await` وأعد النتيجة.
+pub async fn submit_fenced_async<F>(
     _coordinator: Arc<Mutex<FencedTaskCoordinator>>,
     _term: u64,
     _votes: usize,
     _idempotency_key: String,
     _task_id: u16,
-) -> Result<CommitOutcome, CoordinatorError> {
-    todo!("نفّذ commit_fenced مع تحرير القفل قبل نقطة تعليق async للحفاظ على Send")
+    _yield_point: F,
+) -> Result<CommitOutcome, CoordinatorError>
+where
+    F: Future<Output = ()> + Send,
+{
+    todo!("نفّذ commit_fenced وحرّر MutexGuard قبل _yield_point.await ثم أعد النتيجة")
 }
 
 #[cfg(test)]
@@ -221,12 +226,21 @@ mod tests {
         fut
     }
 
-    fn drive_to_ready<F: Future>(fut: F) -> F::Output {
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut fut = std::pin::pin!(fut);
-        loop {
-            if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
-                return v;
+    #[derive(Default)]
+    struct YieldOnce {
+        yielded: bool,
+    }
+
+    impl Future for YieldOnce {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            if self.yielded {
+                Poll::Ready(())
+            } else {
+                self.yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
             }
         }
     }
@@ -324,24 +338,61 @@ mod tests {
     #[test]
     fn milestone_async_submit_is_send_and_deduplicates_idempotency_keys() {
         let coord = Arc::new(Mutex::new(FencedTaskCoordinator::new(5)));
+        let mut cx = Context::from_waker(Waker::noop());
 
-        let first = drive_to_ready(assert_send(submit_fenced_async(
-            Arc::clone(&coord),
-            2,
-            3,
-            String::from("order-101"),
-            7,
-        )));
-        assert_eq!(first, Ok(CommitOutcome::Committed));
+        {
+            let mut first_fut = std::pin::pin!(assert_send(submit_fenced_async(
+                Arc::clone(&coord),
+                2,
+                3,
+                String::from("order-101"),
+                7,
+                YieldOnce::default(),
+            )));
+            assert_eq!(
+                first_fut.as_mut().poll(&mut cx),
+                Poll::Pending,
+                "يجب أن يعلّق submit_fenced_async عند _yield_point.await في الاستطلاع الأول"
+            );
+            {
+                let guard = coord
+                    .try_lock()
+                    .expect("يجب تحرير MutexGuard للمنسّق قبل التعليق عند .await");
+                assert_eq!(
+                    guard.committed_entries().get("order-101"),
+                    Some(&(2, 7)),
+                    "يجب إتمام commit_fenced وتحرير القفل قبل التعليق عند _yield_point.await"
+                );
+            }
+            assert_eq!(
+                first_fut.as_mut().poll(&mut cx),
+                Poll::Ready(Ok(CommitOutcome::Committed))
+            );
+        }
 
-        let dup = drive_to_ready(assert_send(submit_fenced_async(
-            Arc::clone(&coord),
-            2,
-            3,
-            String::from("order-101"),
-            99,
-        )));
-        assert_eq!(dup, Ok(CommitOutcome::Duplicate));
+        {
+            let mut dup_fut = std::pin::pin!(assert_send(submit_fenced_async(
+                Arc::clone(&coord),
+                2,
+                3,
+                String::from("order-101"),
+                99,
+                YieldOnce::default(),
+            )));
+            assert_eq!(
+                dup_fut.as_mut().poll(&mut cx),
+                Poll::Pending,
+                "يجب أن يعلّق الاستدعاء المكرّر أيضًا عند _yield_point.await"
+            );
+            assert!(
+                coord.try_lock().is_ok(),
+                "يجب أن يكون قفل المنسّق محرَّرًا أثناء تعليق الاستدعاء المكرّر"
+            );
+            assert_eq!(
+                dup_fut.as_mut().poll(&mut cx),
+                Poll::Ready(Ok(CommitOutcome::Duplicate))
+            );
+        }
 
         let guard = coord.lock().expect("coordinator lock not poisoned");
         assert_eq!(guard.committed_entries().get("order-101"), Some(&(2, 7)));

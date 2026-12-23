@@ -428,7 +428,11 @@ fn main() {
 
 ## تحدي
 
-ابنِ هيكلًا مستقلًا `SumFuture { n: u32, acc: u32 }` يطبّق `Future<Output = u32>` ليجمع الأرقام من `n` حتى `1`: في كل استدعاء لـ `poll`، إذا كان `n == 0` يُعيد `Poll::Ready(acc)`، وإلّا يضيف `n` إلى `acc` ويُنقص `n` بمقدار 1 ثم يستدعي `cx.waker().wake_by_ref()` ويُعيد `Poll::Pending`. ثم شغّله بمنفّذ استطلاع محلي آمن بصفر `unsafe` (`std::pin::pin!` + `Waker::noop()`) لقيمة `n = 4` وتحقق أن النتيجة `10`.
+ابنِ هيكلًا مستقلًا `BackoffTicksFuture { remaining: u8, next_delay_ms: u32, schedule: Vec<u32> }` يطبّق `Future<Output = Vec<u32>>` لتوليد جدول تراجع أُسّي خطوةً بخطوة:
+
+- إذا كان `remaining == 0`، أعد `Poll::Ready` بقائمة التأخيرات المتراكمة دون نسخ (`std::mem::take`).
+- وإلّا ألحق `next_delay_ms` بالجدول، ضاعفه (`*= 2`)، أنقص `remaining` بـ 1، ثم استدعِ `cx.waker().wake_by_ref()` وأعد `Poll::Pending`.
+- ثبّت الـ `Future` بـ `std::pin::pin!` واستطلعه يدويًا مع `Waker::noop()` لـ `3` خطوات تبدأ من `10` مللي ثانية، وتحقق من ثلاث مرات `Poll::Pending` ثم `Poll::Ready(vec![10, 20, 40])`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -438,41 +442,47 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-struct SumFuture {
-    n: u32,
-    acc: u32,
+struct BackoffTicksFuture {
+    remaining: u8,
+    next_delay_ms: u32,
+    schedule: Vec<u32>,
 }
 
-impl Future for SumFuture {
-    type Output = u32;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+impl Future for BackoffTicksFuture {
+    type Output = Vec<u32>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        if this.n == 0 {
-            Poll::Ready(this.acc)
+        if this.remaining == 0 {
+            Poll::Ready(std::mem::take(&mut this.schedule))
         } else {
-            this.acc += this.n;
-            this.n -= 1;
+            this.schedule.push(this.next_delay_ms);
+            this.next_delay_ms *= 2;
+            this.remaining -= 1;
             cx.waker().wake_by_ref();
             Poll::Pending
         }
     }
 }
 
-fn poll_to_ready<F: Future>(fut: F) -> F::Output {
-    let mut cx = Context::from_waker(Waker::noop());
-    let mut fut = std::pin::pin!(fut);
-    loop {
-        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
-            return v;
-        }
-    }
-}
-
 fn main() {
-    assert_eq!(poll_to_ready(SumFuture { n: 4, acc: 0 }), 10);
-    println!("sum=10");
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = std::pin::pin!(BackoffTicksFuture {
+        remaining: 3,
+        next_delay_ms: 10,
+        schedule: Vec::new(),
+    });
+
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(vec![10, 20, 40]));
+    println!("backoff=[10, 20, 40]");
 }
 ```
+
+- **لماذا `cx.waker().wake_by_ref()` قبل `Poll::Pending`؟** لأن أي منفّذ حقيقي ينام بعد `Poll::Pending` ولن يستطلع المهمة مجددًا إلا إذا أُبلغ بجهوزيتها عبر الـ `Waker`.
+- **لماذا `std::mem::take` عند `Poll::Ready`؟** لأنه ينقل ملكية `Vec<u32>` من داخل الـ `Future` بصفر نسخ إضافي ويترك متجهًا فارغًا صالحًا في مكانه.
 
 </details>
 

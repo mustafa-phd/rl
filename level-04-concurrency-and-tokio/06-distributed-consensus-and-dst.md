@@ -484,31 +484,41 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `bft_quorum(n: usize) -> Option<(usize, usize)>` تحسب `(quorum, max_byzantine_faults)` لنظام BFT بالصيغة العامة (PBFT/HotStuff) حيث `f = (n - 1) / 3` و `quorum = n - f` (وتعيد `None` إذا كان `n < 4`)، ثم تحقّق في `main` من القيم لـ `n = 3, 4, 5, 6, 7, 10`.
+اكتب دالة `honest_overlap(nodes: usize, quorum_a: usize, quorum_b: usize, byzantine: usize) -> Option<usize>` تفحص سلامة تقاطع نصابين (قد يكونان غير متساويين) داخل عنقود من `nodes` عقدة بوجود ما يصل إلى `byzantine` عقدة خبيثة:
+
+- احسب حجم التقاطع الإجباري بمبدأ برج الحمام: `(quorum_a + quorum_b).saturating_sub(nodes)`.
+- إذا تجاوز التقاطع `byzantine`، أعد `Some(overlap - byzantine)` كحدّ أدنى مضمون للعقد الصادقة المشتركة؛ وإلّا أعد `None` لاحتمال Split-Brain.
+- اختبرها في `main` على عنقود من `6` عقد مع `byzantine = 1` للأزواج `(3, 3)` و `(4, 4)` و `(5, 5)` و `(5, 4)`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn bft_quorum(n: usize) -> Option<(usize, usize)> {
-    if n < 4 { return None; }
-    let f = (n - 1) / 3;
-    let quorum = n - f;
-    Some((quorum, f))
+fn honest_overlap(
+    nodes: usize,
+    quorum_a: usize,
+    quorum_b: usize,
+    byzantine: usize,
+) -> Option<usize> {
+    if quorum_a > nodes || quorum_b > nodes {
+        return None;
+    }
+    let overlap = (quorum_a + quorum_b).saturating_sub(nodes);
+    overlap.checked_sub(byzantine).filter(|&honest| honest >= 1)
 }
 
 fn main() {
-    assert_eq!(bft_quorum(3), None);
-    assert_eq!(bft_quorum(4), Some((3, 1)));
-    assert_eq!(bft_quorum(5), Some((4, 1)));
-    assert_eq!(bft_quorum(6), Some((5, 1)));
-    assert_eq!(bft_quorum(7), Some((5, 2)));
-    assert_eq!(bft_quorum(10), Some((7, 3)));
-    println!("bft_quorum verified: n=7 -> {:?}", bft_quorum(7));
+    // عنقود من 6 عقد يتحمّل عقدة بيزنطية واحدة (byzantine = 1):
+    assert_eq!(honest_overlap(6, 3, 3, 1), None); // تقاطع 0 -> Split-Brain فوري
+    assert_eq!(honest_overlap(6, 4, 4, 1), Some(1)); // تقاطع 2 -> عقدة صادقة واحدة على الأقل
+    assert_eq!(honest_overlap(6, 5, 5, 1), Some(3)); // نصاب PBFT/HotStuff (n - f = 5)
+    assert_eq!(honest_overlap(6, 5, 4, 1), Some(2)); // انقسام غير متماثل آمن
+    println!("honest_overlap verified: (6, 5, 5, 1) -> {:?}", honest_overlap(6, 5, 5, 1));
 }
 ```
 
-**لماذا `n - f` بدل `2 * f + 1`؟** تتطابق الصيغتان فقط عندما يكون `n = 3 * f + 1` (مثل `4, 7, 10`)، أما في غير ذلك (مثل `n = 5` و`n = 6` حيث `f = 1`) فيكسر `2 * f + 1 = 3` شرط تقاطع النصاب البيزنطي `2 * q - n >= f + 1`؛ بينما يضمن `quorum = n - f` تقاطع أي نصابين في عقدة صادقة واحدة على الأقل (`2 * q - n >= f + 1`) لكل `n >= 4`، ويحافظ في الوقت نفسه على الحيوية (`Liveness`) عند صمت `f` عقدة.
+- **قاعدة الأمان (Safety):** أي نصابين `q_a` و `q_b` يضمنان عدم تضارب القرارات فقط عندما يحققان `q_a + q_b - n >= f + 1`، لأن طرح `f` عقدة بيزنطية يُبقي عقدة صادقة واحدة على الأقل تشهد على القرار السابق.
+- **الموازنة مع الحيوية (Liveness):** رفع النصاب يزيد عدد العقد الصادقة في التقاطع، لكن أي نصاب يتجاوز `n - f` سيتوقف عن التقدم إذا صمتت `f` عقدة في وقت واحد.
 
 </details>
 

@@ -22,13 +22,17 @@ pub fn raft_quorum(_nodes: usize) -> Option<(usize, usize)> {
     todo!("احسب نصاب الأغلبية وأقصى عدد أعطال تعطل لـ Raft")
 }
 
-/// احسب `(quorum, max_byzantine_faults)` لنظام BFT (بأسلوب PBFT/HotStuff) من `_nodes` عقدة.
+/// احسب `(quorum, max_byzantine_faults)` لنظام BFT بعُرف PBFT/HotStuff من `_nodes` عقدة.
 ///
 /// - إذا كان `_nodes < 4`، أعد `None` (لا يمكن تحمّل أي عقدة بيزنطية بأقل من 4 عقد).
-/// - وإلا أعد أقصى عدد أعطال بيزنطية `f < n / 3` وأصغر نصاب `q` يضمن تقاطع أي نصابين
-///   في عقدة صادقة واحدة على الأقل (`2 * q - n >= f + 1`) مع حفظ الحيوية عند صمت `f` عقدة.
+/// - وإلا اعتمد صيغة PBFT/HotStuff القياسية: `f = (n - 1) / 3` و `q = n - f`.
+/// - يضمن `q = n - f` تقاطع أي نصابين في عقدة صادقة واحدة على الأقل
+///   (`2 * q - n = n - 2 * f >= f + 1`) مع حفظ الحيوية (`Liveness`) عند صمت `f` عقدة.
+/// - عندما يكون `n = 3 * f + 3` (مثل `n = 6` أو `n = 9`) يكون `q = n - f` أكبر بواحد من
+///   الحد الأدنى الرياضي للتقاطع `ceil((n + f + 1) / 2)`؛ وهذا هو العُرف المعتمد هنا وفي
+///   PBFT/HotStuff (`n = 6 -> Some((5, 1))`, `n = 9 -> Some((7, 2))`).
 pub fn bft_quorum(_nodes: usize) -> Option<(usize, usize)> {
-    todo!("احسب نصاب BFT وأقصى عدد أعطال بيزنطية")
+    todo!("احسب نصاب BFT بعُرف PBFT/HotStuff: f = (n - 1) / 3 و q = n - f")
 }
 
 /// مولّد أرقام شبه عشوائية حتمي (`SplitMix64`) مخصّص للمحاكاة الحتمية (`DST`).
@@ -98,11 +102,15 @@ mod tests {
     #[test]
     fn bft_quorum_requires_four_nodes_and_computes_n_minus_f() {
         assert_eq!(bft_quorum(0), None);
+        assert_eq!(bft_quorum(1), None);
+        assert_eq!(bft_quorum(2), None);
         assert_eq!(bft_quorum(3), None);
         assert_eq!(bft_quorum(4), Some((3, 1)));
         assert_eq!(bft_quorum(5), Some((4, 1)));
         assert_eq!(bft_quorum(6), Some((5, 1)));
         assert_eq!(bft_quorum(7), Some((5, 2)));
+        assert_eq!(bft_quorum(8), Some((6, 2)));
+        assert_eq!(bft_quorum(9), Some((7, 2)));
         assert_eq!(bft_quorum(10), Some((7, 3)));
     }
 
