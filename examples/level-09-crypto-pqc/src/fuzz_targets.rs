@@ -762,7 +762,7 @@ fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
         e_shstrndx: u16_at(62),
     };
 
-    if hdr.e_shnum > 0 && hdr.e_shstrndx >= hdr.e_shnum {
+    if hdr.e_shstrndx != 0 && hdr.e_shstrndx >= hdr.e_shnum {
         return None;
     }
 
@@ -833,6 +833,7 @@ pub fn fuzz_parse_binary(data: &[u8]) {
         if hdr.e_phnum > 0 {
             assert!(hdr.e_phoff >= binary_vm::ELF64_HEADER_LEN as u64);
         }
+        assert!(hdr.e_shstrndx == 0 || hdr.e_shstrndx < hdr.e_shnum);
         assert!(hdr.program_table(data).is_ok());
         if let Ok(phdrs) = binary_vm::parse_elf64_program_headers(data, &hdr) {
             assert_eq!(phdrs.len(), usize::from(hdr.e_phnum));
@@ -1449,6 +1450,37 @@ mod tests {
             valid.push(4); // info len = 4
             valid.extend_from_slice(b"info");
             fuzz_pqc_kdf(&valid);
+        }
+    }
+
+    #[test]
+    fn fuzz_differential_and_parse_binary_enforce_zero_shnum_shstrndx() {
+        let mut zero_shnum_elf = vec![0u8; binary_vm::ELF64_HEADER_LEN];
+        zero_shnum_elf[0..4].copy_from_slice(b"\x7fELF");
+        zero_shnum_elf[4] = 2; // ELFCLASS64
+        zero_shnum_elf[5] = 1; // Little-Endian
+        zero_shnum_elf[6] = 1; // EI_VERSION = 1
+        zero_shnum_elf[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        zero_shnum_elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // x86_64
+        zero_shnum_elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version = 1
+        zero_shnum_elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
+        // e_shnum = 0, e_shstrndx = 0 (SHN_UNDEF)
+        assert!(binary_vm::parse_elf64_header(&zero_shnum_elf).is_ok());
+        fuzz_differential_binary(&zero_shnum_elf);
+        fuzz_parse_binary(&zero_shnum_elf);
+
+        for invalid_shstrndx in [1u16, 0xFFFFu16] {
+            let mut bad_elf = zero_shnum_elf.clone();
+            bad_elf[62..64].copy_from_slice(&invalid_shstrndx.to_le_bytes());
+            assert_eq!(
+                binary_vm::parse_elf64_header(&bad_elf),
+                Err(binary_vm::BinaryParseError::InvalidSectionStringIndex {
+                    shstrndx: invalid_shstrndx,
+                    shnum: 0,
+                })
+            );
+            fuzz_differential_binary(&bad_elf);
+            fuzz_parse_binary(&bad_elf);
         }
     }
 }
