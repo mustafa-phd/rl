@@ -1357,6 +1357,100 @@ def verify_readme_table_row_length(
             )
 
 
+def _is_commonmark_whitespace(ch: Optional[str]) -> bool:
+    """Return True if ch is None (line boundary) or CommonMark 0.31.2 Unicode whitespace."""
+    if ch is None:
+        return True
+    return ch in (" ", "\t", "\n", "\r", "\f") or unicodedata.category(ch) == "Zs"
+
+
+def _is_commonmark_punctuation(ch: Optional[str]) -> bool:
+    """Return True if ch is CommonMark 0.31.2 Unicode punctuation (P* or S* categories)."""
+    if ch is None:
+        return False
+    return unicodedata.category(ch)[0] in ("P", "S")
+
+
+def verify_markdown_bold_delimiters(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Detect glued bold delimiters that cannot open strong emphasis under CommonMark 0.31.2 §6.2.
+
+    Under CommonMark §6.2, a `**` delimiter run followed by Unicode punctuation/symbol
+    (such as a backtick, quote, or parenthesis) is only left-flanking when preceded by
+    whitespace or punctuation. Gluing a letter directly before `**` (e.g. Arabic `و**`
+    before `` `code` ``) prevents strong emphasis from opening and renders literal `**`.
+    """
+    rel = file_path.relative_to(repo_root).as_posix()
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        n = len(line)
+        i = 0
+        in_bold = False
+        while i < n:
+            ch = line[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                j = i
+                while j < n and line[j] == "`":
+                    j += 1
+                tick_len = j - i
+                pos = j
+                found_close = -1
+                while pos < n:
+                    if line[pos] == "`":
+                        k = pos
+                        while k < n and line[k] == "`":
+                            k += 1
+                        if k - pos == tick_len:
+                            found_close = k
+                            break
+                        pos = k
+                    else:
+                        pos += 1
+                i = found_close if found_close != -1 else j
+                continue
+            if ch == "*":
+                j = i
+                while j < n and line[j] == "*":
+                    j += 1
+                run_len = j - i
+                if run_len >= 2:
+                    prev_ch = line[i - 1] if i > 0 else None
+                    next_ch = line[j] if j < n else None
+                    prev_ws = _is_commonmark_whitespace(prev_ch)
+                    next_ws = _is_commonmark_whitespace(next_ch)
+                    prev_punct = _is_commonmark_punctuation(prev_ch)
+                    next_punct = _is_commonmark_punctuation(next_ch)
+                    left_flanking = (not next_ws) and ((not next_punct) or prev_ws or prev_punct)
+                    right_flanking = (not prev_ws) and ((not prev_punct) or next_ws or next_punct)
+                    if not in_bold:
+                        if left_flanking:
+                            in_bold = True
+                        elif (not prev_ws) and (not prev_punct) and next_punct:
+                            snippet = line[max(0, i - 4) : min(n, j + 16)]
+                            errors.append(
+                                f"{rel}:{line_no}: glued bold delimiter '{snippet}' cannot open "
+                                "strong emphasis under CommonMark 0.31.2 §6.2 "
+                                "(insert a space before '**')"
+                            )
+                            # Track as opened so its paired closing '**' (even if followed by
+                            # punctuation like '؛' or '،') resets state cleanly for later spans.
+                            in_bold = True
+                    else:
+                        if right_flanking:
+                            in_bold = False
+                        elif left_flanking:
+                            in_bold = True
+                i = j
+                continue
+            i += 1
+
+
 def verify_len_structure(
     file_path: pathlib.Path,
     text: str,
@@ -1574,6 +1668,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     heading_cache=heading_cache,
                 )
                 verify_course_exclusions(md_file, text, repo_root, errors)
+                verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
                 if is_lesson:
                     verify_len_structure(
                         md_file,

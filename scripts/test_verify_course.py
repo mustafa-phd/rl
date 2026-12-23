@@ -1791,5 +1791,91 @@ struct Claims { sub: String, aud: String, exp: usize, nbf: usize }
             self.assertEqual(errors, [])
 
 
+class TestMarkdownBoldDelimiters(unittest.TestCase):
+    def _check(self, text: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-09-networking-crypto-and-pqc" / "sample.md"
+            md.parent.mkdir(parents=True, exist_ok=True)
+            md.write_text(text, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_markdown_bold_delimiters(md, text, root, errors)
+            return errors
+
+    def test_glued_arabic_bold_before_backtick_quote_and_paren_fails(self) -> None:
+        text = (
+            "1. اعتمد **`sha2 0.11`** و**`hmac 0.13`**؛\n"
+            '2. استخدم و**"قيمة"** هنا.\n'
+            "3. تحقق من و**(شرط)** أيضًا.\n"
+        )
+        errors = self._check(text)
+        self.assertEqual(len(errors), 3)
+        self.assertIn(":1:", errors[0])
+        self.assertIn("CommonMark 0.31.2 §6.2", errors[0])
+        self.assertIn(":2:", errors[1])
+        self.assertIn(":3:", errors[2])
+
+    def test_valid_closing_bold_before_punctuation_passes(self) -> None:
+        text = (
+            "استخدم **نص**، ثم **foo**: وأيضًا **`code`**؛ و **\"مقتبس\"**.\n"
+            "التحقق من **`sha2 0.11`** و **`hmac 0.13`**؛ و **`e_shstrndx < e_shnum`**.\n"
+        )
+        self.assertEqual(self._check(text), [])
+
+    def test_inline_code_and_backslash_escapes_are_ignored(self) -> None:
+        text = (
+            "مثال داخل كود سطري: `و**foo**` وأيضًا ``و**`bar`**``.\n"
+            "وهروب شرطة مائلة: و\\**`escaped`** و **`valid`**.\n"
+        )
+        self.assertEqual(self._check(text), [])
+
+    def test_fenced_code_blocks_are_ignored(self) -> None:
+        text = (
+            "```markdown\n"
+            "و**`hmac 0.13`**؛\n"
+            "```\n"
+            "نص عادي مع **`hmac 0.13`**؛\n"
+        )
+        self.assertEqual(self._check(text), [])
+
+    def test_multiple_bold_spans_on_single_line_preserve_state(self) -> None:
+        text = (
+            "أولًا **`a`**؛ و**`b`**؛ و**`c`**، ثم **صحيح**: انتهى.\n"
+        )
+        errors = self._check(text)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("`b`", errors[0])
+        self.assertIn("`c`", errors[1])
+
+    def test_main_enforces_glued_bold_lint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-09-networking-crypto-and-pqc" / "99-bold.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# 9.99\n\n"
+                "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                "## مثال عملي\n\n"
+                "و**`hmac 0.13`**؛\n\n"
+                "### خطأ قريب\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "<details><summary>الحل</summary>ok</details>\n\n"
+                "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("glued bold delimiter", stderr_buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
