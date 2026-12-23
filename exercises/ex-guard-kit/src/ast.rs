@@ -1,4 +1,5 @@
-//! استعلامات شجرة الصياغة المجردة (`syn` 2 AST) لفحص الثوابت البنيوية في Rust 2024.
+//! استعلامات شجرة الصياغة المجردة (`syn` 2 AST) لفحص الثوابت البنيوية في Rust 2024
+//! بعروض مستعارة خالية من النسخ (`FnBody<'a>`, `ImplQuery<'a>`) ومشّاء موحّد قصير الدائرة (`AstWalker`).
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -8,10 +9,10 @@ use syn::visit::{self, Visit};
 use syn::{
     Attribute, BinOp, Block, Expr, ExprBinary, ExprCall, ExprCast, ExprField, ExprForLoop,
     ExprIndex, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprPath, ExprRawAddr, ExprReference,
-    ExprUnary, ExprUnsafe, ExprWhile, File, FnArg, GenericParam, ImplItem, ImplItemFn, Item,
-    ItemFn, ItemImpl, ItemStruct, ItemTrait, ItemUse, Lifetime, Lit, Local, Macro, Member, Meta,
-    Pat, Path, Signature, Stmt, Token, TraitItemFn, Type, TypeParamBound, UnOp, UseTree,
-    Visibility,
+    ExprUnary, ExprUnsafe, ExprWhile, File, FnArg, ForeignItem, GenericParam, ImplItem, ImplItemFn,
+    Item, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse,
+    Lifetime, Lit, Macro, Member, Meta, Pat, Path, Signature, Stmt, Token, TraitItemFn, Type,
+    TypeParamBound, UnOp, UseTree, Visibility,
 };
 
 /// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` والاحتفاظ بالأسطر الخام.
@@ -20,19 +21,49 @@ pub struct ParsedSource {
     raw_lines: Vec<String>,
 }
 
-/// تمثيل جسم دالة أو أسلوب مستخرج من شجرة الـ AST.
-#[derive(Clone)]
-pub struct FnBody {
-    vis: Visibility,
-    sig: Option<Signature>,
-    attrs: Vec<Attribute>,
+/// تمثيل مستعار خالٍ من النسخ لجسم دالة أو أسلوب داخل شجرة الـ AST.
+#[derive(Clone, Copy)]
+pub struct FnBody<'a> {
+    vis: Option<&'a Visibility>,
+    sig: Option<&'a Signature>,
+    attrs: &'a [Attribute],
+    block: &'a Block,
+}
+
+/// تمثيل مستعار خالٍ من النسخ لكتلة تطبيق ذاتي `impl<...> TypeName<...> { ... }`.
+#[derive(Clone, Copy)]
+pub struct ImplQuery<'a> {
+    item: &'a ItemImpl,
+}
+
+/// غلاف مالك لمقطع جمل أو كتلة `{ ... }` مستقلة (مفيد للاختبارات الذاتية للعيّنات الجزئية).
+pub struct ParsedBlock {
     block: Block,
 }
 
-/// تمثيل كتلة تطبيق ذاتي `impl<...> TypeName<...> { ... }`.
-#[derive(Clone)]
-pub struct ImplQuery {
-    item: ItemImpl,
+impl ParsedBlock {
+    /// يحلّل مقطع جمل أو كتلة `{ ... }` مباشرةً إلى `ParsedBlock`.
+    pub fn parse(raw_stmts: &str) -> Result<Self, String> {
+        let trimmed = raw_stmts.trim();
+        let wrapped = if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            trimmed.to_string()
+        } else {
+            format!("{{{raw_stmts}}}")
+        };
+        let block = syn::parse_str::<Block>(&wrapped)
+            .map_err(|err| format!("فشل تحليل كتلة Rust عبر syn: {err}"))?;
+        Ok(Self { block })
+    }
+
+    /// يعيد عرضًا مستعارًا `FnBody<'_>` فوق الكتلة المحلَّلة دون أي نسخ للـ AST.
+    pub fn as_body(&self) -> FnBody<'_> {
+        FnBody {
+            vis: None,
+            sig: None,
+            attrs: &[],
+            block: &self.block,
+        }
+    }
 }
 
 impl ParsedSource {
@@ -55,13 +86,13 @@ impl ParsedSource {
         &self.file
     }
 
-    /// يعيد الأسطر الخام للمصدر الأصلي (تُستخدم لفحص تعليقات `// SAFETY:`).
+    /// يعيد الأسطر الخام للمصدر الأصلي.
     pub fn raw_lines(&self) -> &[String] {
         &self.raw_lines
     }
 
-    /// يستخرج جميع تعريفات `fn <name>` الإنتاجية (سواءً دوال حرة أو أساليب داخل `impl` أو `mod`).
-    pub fn fn_bodies(&self, name: &str) -> Vec<FnBody> {
+    /// يستخرج جميع تعريفات `fn <name>` الإنتاجية (سواءً دوال حرة أو أساليب داخل `impl` أو `mod` أو `trait`).
+    pub fn fn_bodies(&self, name: &str) -> Vec<FnBody<'_>> {
         let mut collector = FnCollector {
             target: name,
             found: Vec::new(),
@@ -71,13 +102,13 @@ impl ParsedSource {
     }
 
     /// يستخرج أول تعريف إنتاجي للدالة `fn <name>`.
-    pub fn fn_body(&self, name: &str) -> Option<FnBody> {
+    pub fn fn_body(&self, name: &str) -> Option<FnBody<'_>> {
         self.fn_bodies(name).into_iter().next()
     }
 
     /// يستخرج تعريفًا إنتاجيًا وحيدًا للدالة `fn <name>` ويرفض التعريفات الوهمية المكرّرة.
-    pub fn unique_fn_body(&self, file_label: &str, fn_name: &str) -> Result<FnBody, String> {
-        let mut bodies = self.fn_bodies(fn_name);
+    pub fn unique_fn_body(&self, file_label: &str, fn_name: &str) -> Result<FnBody<'_>, String> {
+        let bodies = self.fn_bodies(fn_name);
         if bodies.is_empty() {
             return Err(format!(
                 "تعذّر استخراج جسم الدالة `{fn_name}` من `{file_label}`."
@@ -89,11 +120,11 @@ impl ParsedSource {
                 bodies.len()
             ));
         }
-        Ok(bodies.remove(0))
+        Ok(bodies[0])
     }
 
     /// يستخرج جسم أسلوب محدّد داخل `impl <type_name>`.
-    pub fn method_body(&self, type_name: &str, method_name: &str) -> Option<FnBody> {
+    pub fn method_body(&self, type_name: &str, method_name: &str) -> Option<FnBody<'_>> {
         for imp in self.inherent_impls(type_name) {
             if let Some(body) = imp.method_body(method_name) {
                 return Some(body);
@@ -103,7 +134,7 @@ impl ParsedSource {
     }
 
     /// يستخرج جميع كتل التطبيق الذاتي `impl<...> TypeName<...> { ... }` دون تطبيقات السمات.
-    pub fn inherent_impls(&self, type_name: &str) -> Vec<ImplQuery> {
+    pub fn inherent_impls(&self, type_name: &str) -> Vec<ImplQuery<'_>> {
         let mut collector = InherentImplCollector {
             target: type_name,
             found: Vec::new(),
@@ -113,7 +144,7 @@ impl ParsedSource {
     }
 
     /// يستخرج جسم `Drop::drop` للنوع المحدد `type_name`.
-    pub fn drop_impl_body(&self, type_name: &str) -> Option<FnBody> {
+    pub fn drop_impl_body(&self, type_name: &str) -> Option<FnBody<'_>> {
         let mut collector = DropImplCollector {
             target: Some(type_name),
             excluded: None,
@@ -163,88 +194,270 @@ impl ParsedSource {
 
     /// يتحقق من وجود `pub struct <name>(());` (وحدة مغلقة بحقل خاص `()`).
     pub fn has_pub_sealed_unit_struct(&self, name: &str) -> bool {
-        let mut finder = SealedStructFinder {
-            target: name,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident == name
+                && matches!(node.vis, Visibility::Public(_))
+                && let syn::Fields::Unnamed(fields) = &node.fields
+                && fields.unnamed.len() == 1
+            {
+                let f = &fields.unnamed[0];
+                return matches!(f.vis, Visibility::Inherited)
+                    && matches!(&f.ty, Type::Tuple(t) if t.elems.is_empty());
+            }
+            false
+        })
+    }
+
+    /// يتحقق من وجود `#[derive(...)]` يحتوي السمة `trait_name` على البنية `struct_name` تحديدًا.
+    pub fn struct_has_derive(&self, struct_name: &str, trait_name: &str) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            node.attrs.iter().any(|attr| {
+                if !attr.path().is_ident("derive") {
+                    return false;
+                }
+                let Meta::List(list) = &attr.meta else {
+                    return false;
+                };
+                let mut matched = false;
+                let _ = list.parse_nested_meta(|nested| {
+                    if nested
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| seg.ident == trait_name)
+                    {
+                        matched = true;
+                    }
+                    Ok(())
+                });
+                matched
+            })
+        })
+    }
+
+    /// يتحقق من أن الحقل المسمّى أو الفهرسي (مثل `"0"`) داخل `struct <struct_name>` خاص تمامًا
+    /// (`Visibility::Inherited`، أي ليس `pub` ولا `pub(crate)` ولا `pub(super)`).
+    pub fn struct_field_is_private(&self, struct_name: &str, field_name_or_index: &str) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            match &node.fields {
+                syn::Fields::Named(fields) => fields.named.iter().any(|f| {
+                    f.ident.as_ref().is_some_and(|id| id == field_name_or_index)
+                        && matches!(f.vis, Visibility::Inherited)
+                }),
+                syn::Fields::Unnamed(fields) => field_name_or_index
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| fields.unnamed.get(idx))
+                    .is_some_and(|f| matches!(f.vis, Visibility::Inherited)),
+                syn::Fields::Unit => false,
+            }
+        })
+    }
+
+    /// يتحقق من أن نوع الحقل `field_name` داخل `struct <struct_name>` يحتوي أيًا من المعرّفات `idents`.
+    pub fn struct_field_type_contains_any_ident(
+        &self,
+        struct_name: &str,
+        field_name: &str,
+        idents: &[&str],
+    ) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            let target_field = match &node.fields {
+                syn::Fields::Named(fields) => fields
+                    .named
+                    .iter()
+                    .find(|f| f.ident.as_ref().is_some_and(|id| id == field_name)),
+                syn::Fields::Unnamed(fields) => field_name
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| fields.unnamed.get(idx)),
+                syn::Fields::Unit => None,
+            };
+            let Some(field) = target_field else {
+                return false;
+            };
+            any_in_type(
+                &field.ty,
+                |ty_ev| matches!(ty_ev, AstEvent::Ident(id) if idents.iter().any(|&want| id == want)),
+            )
+        })
+    }
+
+    /// يتحقق من وجود تسلسل الرموز `expected_tokens` داخل تعريف `macro_rules! <macro_name> { ... }`
+    /// على مستوى `proc_macro2::TokenTree` (فلا ينخدع بالتعليقات أو السلاسل النصية).
+    pub fn macro_rules_contains_tokens(&self, macro_name: &str, expected_tokens: &[&str]) -> bool {
+        if expected_tokens.is_empty() {
+            return false;
+        }
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemMacro(node) = ev else {
+                return false;
+            };
+            node.mac.path.is_ident("macro_rules")
+                && node.ident.as_ref().is_some_and(|id| id == macro_name)
+                && token_stream_contains_sequence(node.mac.tokens.clone(), expected_tokens)
+        })
     }
 
     /// يتحقق من وجود `trait <trait_name>` يرث من `supertrait_snippet` (مثل `sealed::Sealed` أو `Sized`).
     pub fn has_trait_with_supertrait(&self, trait_name: &str, supertrait_snippet: &str) -> bool {
         let expected = strip_ws(supertrait_snippet);
-        let mut finder = TraitSupertraitFinder {
-            target: trait_name,
-            expected,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemTrait(node) = ev else {
+                return false;
+            };
+            node.ident == trait_name
+                && node
+                    .supertraits
+                    .iter()
+                    .any(|bound| strip_ws(&bound.to_token_stream().to_string()) == expected)
+        })
     }
 
     /// يتحقق من وجود `impl <trait_name> for <type_name>`.
     pub fn has_trait_impl_for(&self, trait_name: &str, type_name: &str) -> bool {
-        let mut finder = TraitImplFinder {
-            trait_name,
-            type_name,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemImpl(node) = ev else {
+                return false;
+            };
+            node.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
+                trait_path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == trait_name)
+            }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
+        })
     }
 
     /// يتحقق من وجود سمة Rust 2024 `#[unsafe(<name>)]` أو `#[unsafe(<name> = "<value>")]`.
     pub fn has_unsafe_attr(&self, attr_name: &str, expected_value: Option<&str>) -> bool {
-        let mut finder = UnsafeAttrFinder {
-            attr_name,
-            expected_value,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(
+            &self.file,
+            |ev| matches!(ev, AstEvent::Attribute(attr) if attr_matches_unsafe(attr, attr_name, expected_value)),
+        )
     }
 
     /// يتحقق من وجود `extern "<abi>" fn <fn_name>` (مع خيار اشتراط `pub`).
     pub fn has_extern_fn(&self, abi: &str, fn_name: &str, require_pub: bool) -> bool {
-        let mut finder = ExternFnFinder {
-            abi,
-            fn_name,
-            require_pub,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemFn(node) = ev else {
+                return false;
+            };
+            let vis_ok = !require_pub || matches!(node.vis, Visibility::Public(_));
+            let abi_ok = node
+                .sig
+                .abi
+                .as_ref()
+                .and_then(|a| a.name.as_ref())
+                .is_some_and(|lit| lit.value() == abi);
+            vis_ok && abi_ok && node.sig.ident == fn_name
+        })
     }
 
-    /// يتحقق من وجود `#[allow(<lint_name>)]` أو `#![allow(<lint_name>)]`.
+    /// يتحقق من وجود كتلة خارجية `unsafe extern "<abi>" { ... }` (Rust 2024) تحتوي إعلان الدالة `fn_name`.
+    pub fn has_unsafe_extern_block(&self, abi: &str, fn_name: &str) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemForeignMod(node) = ev else {
+                return false;
+            };
+            if node.unsafety.is_none() {
+                return false;
+            }
+            let abi_ok = node.abi.name.as_ref().is_some_and(|lit| lit.value() == abi);
+            if !abi_ok {
+                return false;
+            }
+            node.items.iter().any(|item| match item {
+                ForeignItem::Fn(f) => f.sig.ident == fn_name,
+                ForeignItem::Verbatim(ts) => {
+                    token_stream_contains_sequence(ts.clone(), &["fn", fn_name])
+                }
+                _ => false,
+            })
+        })
+    }
+
+    /// يتحقق من وجود `#[allow(<lint_name>)]` أو `#![allow(<lint_name>)]`
+    /// أو سمة Rust 2024 `#[expect(<lint_name>)]` أو `#![expect(<lint_name>)]`.
     pub fn has_allow_lint(&self, lint_name: &str) -> bool {
-        let mut finder = AllowLintFinder {
-            lint_name,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| {
+            let AstEvent::Attribute(attr) = ev else {
+                return false;
+            };
+            if !(attr.path().is_ident("allow") || attr.path().is_ident("expect")) {
+                return false;
+            }
+            let Meta::List(list) = &attr.meta else {
+                return false;
+            };
+            let mut matched = false;
+            let _ = list.parse_nested_meta(|nested| {
+                if nested
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == lint_name)
+                {
+                    matched = true;
+                }
+                if nested.input.peek(Token![=]) {
+                    let _ = nested.value()?.parse::<Expr>()?;
+                }
+                Ok(())
+            });
+            matched
+        })
     }
 
     /// يتحقق من وجود معرّف مستقل في شجرة الـ AST (دون التطابق مع التعليقات أو السلاسل النصية).
     pub fn contains_ident(&self, ident: &str) -> bool {
-        let mut finder = IdentFinder {
-            target: ident,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(
+            &self.file,
+            |ev| matches!(ev, AstEvent::Ident(id) if id == ident),
+        )
     }
 
     /// يتحقق من وجود مسار يطابق المقاطع المعطاة متتاليةً (مثل `&["core", "fmt"]` أو `&["Box", "leak"]`).
     pub fn contains_path(&self, segments: &[&str]) -> bool {
-        let mut finder = PathFinder {
-            segments,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(
+            &self.file,
+            |ev| matches!(ev, AstEvent::Path(path) if path_ends_with(path, segments)),
+        )
+    }
+
+    /// يتحقق من وجود جملة `use` تبدأ أو تطابق المقاطع المعطاة (مثل `&["crate", "render_metric"]`).
+    pub fn has_use_path(&self, segments: &[&str]) -> bool {
+        if segments.is_empty() {
+            return false;
+        }
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemUse(node) = ev else {
+                return false;
+            };
+            let mut current = Vec::new();
+            walk_use_tree_prefix(&node.tree, segments, &mut current)
+        })
     }
 
     /// يتحقق من وجود بادئة مسار متتالية (مثل `&["core", "fmt"]`) داخل شجرة `use`
@@ -253,12 +466,14 @@ impl ParsedSource {
         if prefix.is_empty() {
             return false;
         }
-        let mut finder = UseOrPathPrefixFinder {
-            prefix,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| match ev {
+            AstEvent::Path(node) => path_starts_with(node, prefix),
+            AstEvent::ItemUse(node) => {
+                let mut current = Vec::new();
+                walk_use_tree_prefix(&node.tree, prefix, &mut current)
+            }
+            _ => false,
+        })
     }
 
     /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي باسم `callee`.
@@ -275,19 +490,18 @@ impl ParsedSource {
 
     /// يتحقق من وجود تعبير `match` يحتوي ذراعًا شاملة (`_`) أو ربطًا عامًا.
     pub fn has_wildcard_match_arm(&self) -> bool {
-        let mut finder = WildcardMatchFinder { found: false };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(
+            &self.file,
+            |ev| matches!(ev, AstEvent::ExprMatch(node) if node.arms.iter().any(|arm| pat_is_wildcard(&arm.pat))),
+        )
     }
 
     /// يتحقق من وجود تعبير `match` يفحص المعرّف `ident`.
     pub fn has_match_on_ident(&self, ident: &str) -> bool {
-        let mut finder = MatchOnIdentFinder {
-            target: ident,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(
+            &self.file,
+            |ev| matches!(ev, AstEvent::ExprMatch(node) if expr_contains_ident(&node.expr, ident)),
+        )
     }
 
     /// يتحقق من وجود مسار متغير تعداد `Enum::Variant` في تعبير أو نمط.
@@ -297,29 +511,29 @@ impl ParsedSource {
 
     /// يتحقق من وجود سلسلة نصية حرفية تساوي `expected` بالضبط.
     pub fn has_string_literal(&self, expected: &str) -> bool {
-        let mut finder = StringLitFinder {
-            expected,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| match ev {
+            AstEvent::LitStr(node) => node.value() == expected,
+            AstEvent::Macro(node) => tokens_contain_lit_str(node.tokens.clone(), expected),
+            _ => false,
+        })
     }
 
     /// يتحقق من وجود سلسلة بايتات حرفية `b"..."` تساوي `expected`.
     pub fn has_byte_string_literal(&self, expected: &[u8]) -> bool {
-        let mut finder = ByteStringLitFinder {
-            expected,
-            found: false,
-        };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| match ev {
+            AstEvent::LitByteStr(node) => node.value() == expected,
+            AstEvent::Macro(node) => tokens_contain_lit_byte_str(node.tokens.clone(), expected),
+            _ => false,
+        })
     }
 
     /// يتحقق من وجود عنصر `static` أو مدة صلاحية `'static`.
     pub fn has_static_or_static_lifetime(&self) -> bool {
-        let mut finder = StaticFinder { found: false };
-        finder.visit_file(&self.file);
-        finder.found
+        any_in_file(&self.file, |ev| match ev {
+            AstEvent::ItemStatic => true,
+            AstEvent::Lifetime(lt) => lt.ident == "static",
+            _ => false,
+        })
     }
 
     /// يتحقق من التزام التطبيق الذاتي للنوع `type_name` بقواعد **Strict Provenance**:
@@ -372,18 +586,18 @@ impl ParsedSource {
     }
 }
 
-impl ImplQuery {
-    /// يستخرج جسم أسلوب داخل كتلة `impl` هذه.
-    pub fn method_body(&self, method_name: &str) -> Option<FnBody> {
+impl<'a> ImplQuery<'a> {
+    /// يستخرج جسم أسلوب داخل كتلة `impl` هذه دون أي نسخ للـ AST.
+    pub fn method_body(&self, method_name: &str) -> Option<FnBody<'a>> {
         for item in &self.item.items {
             if let ImplItem::Fn(m) = item
                 && m.sig.ident == method_name
             {
                 return Some(FnBody {
-                    vis: m.vis.clone(),
-                    sig: Some(m.sig.clone()),
-                    attrs: m.attrs.clone(),
-                    block: m.block.clone(),
+                    vis: Some(&m.vis),
+                    sig: Some(&m.sig),
+                    attrs: &m.attrs,
+                    block: &m.block,
                 });
             }
         }
@@ -392,70 +606,54 @@ impl ImplQuery {
 
     /// يتحقق من وجود تحويل `as <target>` (`usize`, `isize`, `*const`, `*mut`).
     pub fn has_as_cast_to(&self, target: &str) -> bool {
-        let mut finder = AsCastFinder {
-            target,
-            found: false,
-        };
-        finder.visit_item_impl(&self.item);
-        finder.found
+        any_in_impl(self.item, |ev| {
+            let AstEvent::ExprCast(node) = ev else {
+                return false;
+            };
+            match (target, node.ty.as_ref()) {
+                ("*const", Type::Ptr(p)) => p.const_token.is_some(),
+                ("*mut", Type::Ptr(p)) => p.mutability.is_some(),
+                (name, Type::Path(tp)) => tp.path.is_ident(name),
+                _ => false,
+            }
+        })
     }
 
     /// يتحقق من وجود معرّف داخل كتلة `impl`.
     pub fn contains_ident(&self, ident: &str) -> bool {
-        let mut finder = IdentFinder {
-            target: ident,
-            found: false,
-        };
-        finder.visit_item_impl(&self.item);
-        finder.found
+        any_in_impl(
+            self.item,
+            |ev| matches!(ev, AstEvent::Ident(id) if id == ident),
+        )
     }
 
     /// يتحقق من وجود استدعاء دالة أو أسلوب داخل كتلة `impl`.
     pub fn contains_call(&self, callee: &str) -> bool {
         let mut counter = CallCounter { callee, count: 0 };
-        counter.visit_item_impl(&self.item);
+        counter.visit_item_impl(self.item);
         counter.count > 0
     }
 }
 
-impl FnBody {
-    /// يحلّل مقطع جمل أو كتلة `{ ... }` مباشرةً إلى `FnBody` (مفيد للاختبارات الذاتية للعيّنات الجزئية).
-    pub fn parse_block(raw_stmts: &str) -> Result<Self, String> {
-        let trimmed = raw_stmts.trim();
-        let wrapped = if trimmed.starts_with('{') && trimmed.ends_with('}') {
-            trimmed.to_string()
-        } else {
-            format!("{{{raw_stmts}}}")
-        };
-        let block = syn::parse_str::<Block>(&wrapped)
-            .map_err(|err| format!("فشل تحليل كتلة Rust عبر syn: {err}"))?;
-        Ok(Self {
-            vis: Visibility::Inherited,
-            sig: None,
-            attrs: Vec::new(),
-            block,
-        })
-    }
-
+impl<'a> FnBody<'a> {
     /// يعيد كتلة الـ AST الداخلية.
-    pub fn block(&self) -> &Block {
-        &self.block
+    pub fn block(&self) -> &'a Block {
+        self.block
     }
 
     /// يعيد توقيع الدالة إن وُجد.
-    pub fn sig(&self) -> Option<&Signature> {
-        self.sig.as_ref()
+    pub fn sig(&self) -> Option<&'a Signature> {
+        self.sig
     }
 
     /// يعيد ما إذا كانت الدالة معرّفة بـ `pub`.
     pub fn is_pub(&self) -> bool {
-        matches!(self.vis, Visibility::Public(_))
+        matches!(self.vis, Some(Visibility::Public(_)))
     }
 
     /// يعيد ما إذا كانت الدالة معرّفة بـ `extern "<abi>"`.
     pub fn has_extern_abi(&self, abi: &str) -> bool {
         self.sig
-            .as_ref()
             .and_then(|s| s.abi.as_ref())
             .and_then(|a| a.name.as_ref())
             .is_some_and(|lit| lit.value() == abi)
@@ -463,29 +661,44 @@ impl FnBody {
 
     /// يعيد ما إذا كانت الدالة معرّفة بـ `unsafe fn`.
     pub fn is_unsafe_fn(&self) -> bool {
-        self.sig.as_ref().is_some_and(|s| s.unsafety.is_some())
+        self.sig.is_some_and(|s| s.unsafety.is_some())
     }
 
     /// يعيد أسماء المعاملات المسماة للدالة (باستثناء `self` و`_`).
     pub fn param_names(&self) -> Vec<String> {
-        let Some(sig) = &self.sig else {
+        let Some(sig) = self.sig else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for input in &sig.inputs {
-            if let FnArg::Typed(pat_ty) = input
-                && let Some(name) = extract_pat_ident(&pat_ty.pat)
-            {
-                out.push(name);
+            if let FnArg::Typed(pat_ty) = input {
+                collect_pat_idents(&pat_ty.pat, &mut out);
             }
         }
         out
     }
 
+    /// يتحقق من وجود معامل للدالة بنوع مملوك `Type::Path` يطابق `type_name`
+    /// (وليس مرجعًا مثل `&T` أو `&mut T` أو `&'a T`).
+    pub fn param_is_owned_type(&self, type_name: &str) -> bool {
+        let Some(sig) = self.sig else {
+            return false;
+        };
+        sig.inputs.iter().any(|input| {
+            let FnArg::Typed(pat_ty) = input else {
+                return false;
+            };
+            let ty = unwrap_transparent_type(&pat_ty.ty);
+            matches!(
+                ty,
+                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == type_name)
+            )
+        })
+    }
+
     /// يعيد النص المرمَّز للتوقيع مضغوط المسافات (للمطابقة الدقيقة عند الحاجة).
     pub fn sig_compact(&self) -> String {
         self.sig
-            .as_ref()
             .map_or_else(String::new, |s| strip_ws(&s.to_token_stream().to_string()))
     }
 
@@ -502,12 +715,17 @@ impl FnBody {
             .any(|attr| strip_ws(&attr.to_token_stream().to_string()) == expected)
     }
 
-    /// يتحقق من وجود سمة باسم المعرّف `attr_name` مباشرةً فوق الدالة
+    /// يتحقق من وجود سمة باسم المسار `attr_name` مباشرةً فوق الدالة
     /// (يقبل `#[must_use]` و`#[must_use = "..."]` وغيرها).
-    pub fn has_attr_ident(&self, attr_name: &str) -> bool {
+    pub fn has_attr_path(&self, attr_name: &str) -> bool {
         self.attrs
             .iter()
             .any(|attr| attr.path().is_ident(attr_name))
+    }
+
+    /// مرادف توافقي لـ [`Self::has_attr_path`].
+    pub fn has_attr_ident(&self, attr_name: &str) -> bool {
+        self.has_attr_path(attr_name)
     }
 
     /// يتحقق من وجود سمة Rust 2024 `#[unsafe(<name>)]` أو `#[unsafe(<name> = "<value>")]`
@@ -520,48 +738,47 @@ impl FnBody {
 
     /// يتحقق من وجود معرّف داخل التوقيع (وليس الجسم).
     pub fn sig_contains_ident(&self, ident: &str) -> bool {
-        let Some(sig) = &self.sig else {
+        let Some(sig) = self.sig else {
             return false;
         };
-        let mut finder = IdentFinder {
-            target: ident,
-            found: false,
-        };
-        finder.visit_signature(sig);
-        finder.found
+        any_in_signature(sig, |ev| matches!(ev, AstEvent::Ident(id) if id == ident))
     }
 
     /// يتحقق من وجود قيد عالي الرتبة (HRTB) مثل `for<'r> FromRow<'r>` في توقيع الدالة.
     pub fn has_hrtb_trait_bound(&self, trait_name: &str) -> bool {
-        let Some(sig) = &self.sig else {
+        let Some(sig) = self.sig else {
             return false;
         };
-        let mut finder = HrtbFinder {
-            trait_name,
-            found: false,
-        };
-        finder.visit_signature(sig);
-        finder.found
+        any_in_signature(sig, |ev| {
+            let AstEvent::TypeParamBound(TypeParamBound::Trait(tb)) = ev else {
+                return false;
+            };
+            tb.lifetimes.as_ref().is_some_and(|lt| {
+                lt.lifetimes
+                    .iter()
+                    .any(|gp| matches!(gp, GenericParam::Lifetime(_)))
+            }) && tb
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == trait_name)
+        })
     }
 
     /// يتحقق من وجود معرّف مستقل داخل جسم الدالة.
     pub fn contains_ident(&self, ident: &str) -> bool {
-        let mut finder = IdentFinder {
-            target: ident,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::Ident(id) if id == ident),
+        )
     }
 
     /// يتحقق من وجود مسار يطابق المقاطع المعطاة داخل جسم الدالة.
     pub fn contains_path(&self, segments: &[&str]) -> bool {
-        let mut finder = PathFinder {
-            segments,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::Path(path) if path_ends_with(path, segments)),
+        )
     }
 
     /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي داخل جسم الدالة.
@@ -572,39 +789,54 @@ impl FnBody {
     /// يحسب عدد استدعاءات دالة أو أسلوب داخل جسم الدالة.
     pub fn count_calls(&self, callee: &str) -> usize {
         let mut counter = CallCounter { callee, count: 0 };
-        counter.visit_block(&self.block);
+        counter.visit_block(self.block);
         counter.count
     }
 
     /// يتحقق من وجود استدعاء ماكرو باسم `macro_name` (مثل `assert_eq` أو `matches`).
     pub fn contains_macro_call(&self, macro_name: &str) -> bool {
-        let mut finder = MacroCallFinder {
-            target: macro_name,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::Macro(node)
+                    if node.path.segments.last().is_some_and(|seg| seg.ident == macro_name)
+            )
+        })
     }
 
     /// يتحقق من وجود أي حلقة (`for` أو `while` أو `loop`) داخل جسم الدالة.
     pub fn has_loop(&self) -> bool {
-        let mut finder = LoopFinder { found: false };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprForLoop | AstEvent::ExprWhile | AstEvent::ExprLoop
+            )
+        })
     }
 
     /// يتحقق من وجود أي تفرّع شرطي (`if` أو `match`) داخل جسم الدالة.
     pub fn has_branch(&self) -> bool {
-        let mut finder = BranchFinder { found: false };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(ev, AstEvent::ExprIf | AstEvent::ExprMatch(_))
+        })
+    }
+
+    /// يتحقق من وجود فهرسة مصفوفة/شريحة (`Expr::Index`) أو حلقة (`for`/`while`/`loop`)
+    /// أو رابط منطقي قصير الدائرة (`&&` / `||`) داخل جسم الدالة.
+    pub fn has_index_or_loop_or_bool_combinator(&self) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprIndex(_)
+            | AstEvent::ExprForLoop
+            | AstEvent::ExprWhile
+            | AstEvent::ExprLoop => true,
+            AstEvent::ExprBinary(node) => matches!(node.op, BinOp::And(_) | BinOp::Or(_)),
+            _ => false,
+        })
     }
 
     /// يتحقق من وجود أي كتلة `unsafe { ... }` داخل جسم الدالة.
     pub fn has_unsafe_block(&self) -> bool {
-        let mut finder = UnsafeBlockFinder { found: false };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprUnsafe))
     }
 
     /// يتحقق من وجود خروج مبكر (`return` أو `break`) داخل أي حلقة (`for`/`while`/`loop`).
@@ -613,176 +845,491 @@ impl FnBody {
             loop_depth: 0,
             found: false,
         };
-        finder.visit_block(&self.block);
+        finder.visit_block(self.block);
         finder.found
     }
 
     /// يتحقق من وجود تعبير `match` بذراع شاملة (`_`) أو ربط عام داخل جسم الدالة.
     pub fn has_wildcard_match_arm(&self) -> bool {
-        let mut finder = WildcardMatchFinder { found: false };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::ExprMatch(node) if node.arms.iter().any(|arm| pat_is_wildcard(&arm.pat))),
+        )
     }
 
     /// يتحقق من وجود تعبير `match` يفحص المعرّف `ident` داخل جسم الدالة.
     pub fn has_match_on_ident(&self, ident: &str) -> bool {
-        let mut finder = MatchOnIdentFinder {
-            target: ident,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::ExprMatch(node) if expr_contains_ident(&node.expr, ident)),
+        )
     }
 
     /// يتحقق من وجود مقارنة `==` أو `!=` مباشرة على المعرّف `ident` (مع استثناء `.len()`).
     pub fn has_equality_on_ident(&self, ident: &str, allow_field_access: bool) -> bool {
-        let mut finder = EqualityOnIdentFinder {
-            ident,
-            allow_field_access,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprBinary(node)
+                    if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_))
+                        && (expr_targets_ident(&node.left, ident, allow_field_access)
+                            || expr_targets_ident(&node.right, ident, allow_field_access))
+            )
+        })
     }
 
     /// يتحقق من وجود استدعاء قصير الدائرة (`.eq`, `.all`, `.any`, `PartialEq::eq`) يمسّ `ident`.
     pub fn has_short_circuit_method_on_ident(&self, ident: &str, allow_field_access: bool) -> bool {
-        let mut finder = ShortCircuitMethodFinder {
-            idents: &[ident],
-            allow_field_access,
-            source_calls: &[],
-            source_fields: &[],
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        let idents = [ident];
+        any_in_block(self.block, |ev| {
+            event_is_short_circuit_method(ev, &idents, allow_field_access, &[], &[])
+        })
     }
 
     /// يتحقق من وجود مقارنة `==` أو `!=` مباشرة على ناتج استدعاء الدالة `callee` (باستثناء `.len()`).
     pub fn has_equality_on_call(&self, callee: &str) -> bool {
-        let mut finder = EqualityOnCallFinder {
-            callee,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprBinary(node)
+                    if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_))
+                        && (expr_targets_call(&node.left, callee)
+                            || expr_targets_call(&node.right, callee))
+            )
+        })
     }
 
     /// يتحقق من وجود أي مقارنة قصيرة الدائرة (`==`/`!=`/`.eq`/`.all`/`.any`/`PartialEq::eq`)
     /// على مصادر سرية (استدعاءات مثل `compute_educational_gateway_tag` أو حقول مثل `expected_pkce_digest`)
-    /// أو على المتغيّرات المحلية المربوطة بها لاحقًا في نطاق الجمل (دون الإنذار الكاذب على
-    /// المتغيّرات السابقة للإعلان أو حقول البنى مثل `rec.tag`).
+    /// أو على المتغيّرات المحلية المربوطة بها لاحقًا في النطاقات المتداخلة (`Block`, `if`, `else`,
+    /// `match`, `loop`, `while`, `for`) بما في ذلك تفكيك الأنماط (Tuple/Struct/Slice/Reference/Or)،
+    /// دون الإنذار الكاذب على المتغيّرات السابقة للإعلان أو حقول البنى مثل `rec.tag`.
     pub fn has_short_circuit_on_secret_bindings(
         &self,
         source_calls: &[&str],
         source_fields: &[&str],
         safe_ct_calls: &[&str],
     ) -> bool {
-        let mut secret_locals: Vec<String> = Vec::new();
-        for stmt in &self.block.stmts {
-            if let Stmt::Local(local) = stmt {
-                // افحص أولًا ما إذا كان التعبير المبدئي نفسه يقارن أسرارًا قبل تحديث الربط
-                if let Some(init) = &local.init
-                    && expr_has_short_circuit_on_secrets(
-                        &init.expr,
-                        &secret_locals,
-                        source_calls,
-                        source_fields,
-                    )
-                {
-                    return true;
-                }
-                if let Some(name) = extract_local_binding_name(local) {
-                    let binds_secret = local.init.as_ref().is_some_and(|init| {
-                        let rhs_uses_source = expr_references_secret(
-                            &init.expr,
-                            &secret_locals,
-                            source_calls,
-                            source_fields,
-                        );
-                        let is_safe_ct_or_len = expr_contains_any_call(&init.expr, safe_ct_calls)
-                            || expr_is_len_call(&init.expr);
-                        rhs_uses_source && !is_safe_ct_or_len
-                    });
-                    if binds_secret {
-                        if !secret_locals.contains(&name) {
-                            secret_locals.push(name);
-                        }
-                    } else {
-                        // إعادة ربط ظلّي (shadowing) بقيمة غير سرية تلغي السرية السابقة للاسم
-                        secret_locals.retain(|existing| existing != &name);
-                    }
-                }
-            } else if stmt_has_short_circuit_on_secrets(
-                stmt,
-                &secret_locals,
-                source_calls,
-                source_fields,
-            ) {
-                return true;
-            }
-        }
-        false
+        let mut secret_locals = Vec::new();
+        block_has_short_circuit_on_secrets(
+            self.block,
+            &mut secret_locals,
+            source_calls,
+            source_fields,
+            safe_ct_calls,
+        )
     }
 
     /// يتحقق من وجود معامل بتّي ثنائي (`^`, `|`, `&`, `<<`, `>>`, `^=`, `|=`, `&=`)
     /// دون الخلط بين `&` البتّي الثنائي وبين المراجع الأحادية `&x` أو المعامل المنطقي `&&`.
     pub fn has_bitwise_op(&self, op: &str) -> bool {
-        let mut finder = BitwiseOpFinder { op, found: false };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprBinary(node) = ev else {
+                return false;
+            };
+            matches!(
+                (op, &node.op),
+                ("^", BinOp::BitXor(_))
+                    | ("|", BinOp::BitOr(_))
+                    | ("&", BinOp::BitAnd(_))
+                    | ("<<", BinOp::Shl(_))
+                    | (">>", BinOp::Shr(_))
+                    | ("^=", BinOp::BitXorAssign(_))
+                    | ("|=", BinOp::BitOrAssign(_))
+                    | ("&=", BinOp::BitAndAssign(_))
+            )
+        })
     }
 
     /// يتحقق من وجود فهرسة مباشرة غير مقنَّعة `slice_ident[index_ident]`.
     pub fn has_direct_index(&self, slice_ident: &str, index_ident: &str) -> bool {
-        let mut finder = DirectIndexFinder {
-            slice_ident,
-            index_ident,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprIndex(node)
+                    if expr_is_plain_ident(&node.expr, slice_ident)
+                        && expr_is_plain_ident(&node.index, index_ident)
+            )
+        })
     }
 
     /// يتحقق من وجود استدعاء لمسار (مثل `&["SecretBuf", "new"]`) يمرّر المعرّف `arg_ident` ضمن وسائطه.
     pub fn has_call_with_arg_ident(&self, path_segments: &[&str], arg_ident: &str) -> bool {
-        let mut finder = CallWithArgIdentFinder {
-            path_segments,
-            arg_ident,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprCall(node) = ev else {
+                return false;
+            };
+            if let Expr::Path(ep) = node.func.as_ref()
+                && path_ends_with(&ep.path, path_segments)
+            {
+                return node
+                    .args
+                    .iter()
+                    .any(|arg| expr_contains_ident(arg, arg_ident));
+            }
+            false
+        })
     }
 
     /// يتحقق من وجود تعبير `&raw mut ...` (ميزة Rust 2024).
     pub fn has_raw_ref_mut(&self) -> bool {
-        let mut finder = RawRefMutFinder { found: false };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprRawAddr(node)
+                    if matches!(node.mutability, syn::PointerMutability::Mut(_))
+            )
+        })
     }
 
     /// يتحقق من وجود تعبير `&raw const ...` (ميزة Rust 2024).
     pub fn has_raw_ref_const(&self) -> bool {
-        let mut finder = RawRefConstFinder { found: false };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprRawAddr(node)
+                    if matches!(node.mutability, syn::PointerMutability::Const(_))
+            )
+        })
     }
 
     /// يتحقق من وجود استدعاء لمسار أو أسلوب `callee` بوسائط مطابقة بالضبط لأسماء المعرّفات `arg_idents`.
     pub fn has_call_with_exact_ident_args(&self, callee: &str, arg_idents: &[&str]) -> bool {
-        let mut finder = ExactIdentArgsCallFinder {
-            callee,
-            arg_idents,
-            found: false,
-        };
-        finder.visit_block(&self.block);
-        finder.found
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprCall(node) => {
+                matches!(
+                    node.func.as_ref(),
+                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|seg| seg.ident == callee)
+                ) && node.args.len() == arg_idents.len()
+                    && node
+                        .args
+                        .iter()
+                        .zip(arg_idents.iter())
+                        .all(|(arg, expected)| expr_is_plain_ident(arg, expected))
+            }
+            AstEvent::ExprMethodCall(node) => {
+                node.method == callee
+                    && node.args.len() == arg_idents.len()
+                    && node
+                        .args
+                        .iter()
+                        .zip(arg_idents.iter())
+                        .all(|(arg, expected)| expr_is_plain_ident(arg, expected))
+            }
+            _ => false,
+        })
     }
 }
 
 // ============================================================================
-// أدوات مساعدة داخلية لتجريد #[cfg(test)] والمطابقة على الـ AST
+// المشّاء الموحّد قصير الدائرة (`AstWalker`) لأحداث الـ AST عديمة الحالة
+// ============================================================================
+
+enum AstEvent<'ast> {
+    Attribute(&'ast Attribute),
+    ItemStruct(&'ast ItemStruct),
+    ItemTrait(&'ast ItemTrait),
+    ItemImpl(&'ast ItemImpl),
+    ItemFn(&'ast ItemFn),
+    ItemForeignMod(&'ast ItemForeignMod),
+    ItemMacro(&'ast ItemMacro),
+    ItemStatic,
+    ItemUse(&'ast ItemUse),
+    Ident(&'ast proc_macro2::Ident),
+    Path(&'ast Path),
+    Macro(&'ast Macro),
+    ExprForLoop,
+    ExprWhile,
+    ExprLoop,
+    ExprIf,
+    ExprMatch(&'ast ExprMatch),
+    ExprUnsafe,
+    ExprCast(&'ast ExprCast),
+    ExprBinary(&'ast ExprBinary),
+    ExprIndex(&'ast ExprIndex),
+    ExprCall(&'ast ExprCall),
+    ExprMethodCall(&'ast ExprMethodCall),
+    ExprRawAddr(&'ast ExprRawAddr),
+    LitStr(&'ast syn::LitStr),
+    LitByteStr(&'ast syn::LitByteStr),
+    Lifetime(&'ast Lifetime),
+    TypeParamBound(&'ast TypeParamBound),
+}
+
+struct AstWalker<F> {
+    matched: bool,
+    predicate: F,
+}
+
+impl<F> AstWalker<F> {
+    fn new(predicate: F) -> Self {
+        Self {
+            matched: false,
+            predicate,
+        }
+    }
+
+    #[inline]
+    fn check<'ast>(&mut self, event: AstEvent<'ast>) -> bool
+    where
+        F: FnMut(AstEvent<'_>) -> bool,
+    {
+        if !self.matched && (self.predicate)(event) {
+            self.matched = true;
+        }
+        self.matched
+    }
+}
+
+impl<'ast, F> Visit<'ast> for AstWalker<F>
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        if self.matched || self.check(AstEvent::Attribute(node)) {
+            return;
+        }
+        visit::visit_attribute(self, node);
+    }
+
+    fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
+        if self.matched || self.check(AstEvent::ItemStruct(node)) {
+            return;
+        }
+        visit::visit_item_struct(self, node);
+    }
+
+    fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
+        if self.matched || self.check(AstEvent::ItemTrait(node)) {
+            return;
+        }
+        visit::visit_item_trait(self, node);
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        if self.matched || self.check(AstEvent::ItemImpl(node)) {
+            return;
+        }
+        visit::visit_item_impl(self, node);
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if self.matched || self.check(AstEvent::ItemFn(node)) {
+            return;
+        }
+        visit::visit_item_fn(self, node);
+    }
+
+    fn visit_item_foreign_mod(&mut self, node: &'ast ItemForeignMod) {
+        if self.matched || self.check(AstEvent::ItemForeignMod(node)) {
+            return;
+        }
+        visit::visit_item_foreign_mod(self, node);
+    }
+
+    fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        if self.matched || self.check(AstEvent::ItemMacro(node)) {
+            return;
+        }
+        visit::visit_item_macro(self, node);
+    }
+
+    fn visit_item_static(&mut self, node: &'ast ItemStatic) {
+        if self.matched || self.check(AstEvent::ItemStatic) {
+            return;
+        }
+        visit::visit_item_static(self, node);
+    }
+
+    fn visit_item_use(&mut self, node: &'ast ItemUse) {
+        if self.matched || self.check(AstEvent::ItemUse(node)) {
+            return;
+        }
+        visit::visit_item_use(self, node);
+    }
+
+    fn visit_ident(&mut self, node: &'ast proc_macro2::Ident) {
+        let _ = self.check(AstEvent::Ident(node));
+    }
+
+    fn visit_path(&mut self, node: &'ast Path) {
+        if self.matched || self.check(AstEvent::Path(node)) {
+            return;
+        }
+        visit::visit_path(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if self.matched || self.check(AstEvent::Macro(node)) {
+            return;
+        }
+        visit::visit_macro(self, node);
+    }
+
+    fn visit_expr_for_loop(&mut self, node: &'ast ExprForLoop) {
+        if self.matched || self.check(AstEvent::ExprForLoop) {
+            return;
+        }
+        visit::visit_expr_for_loop(self, node);
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast ExprWhile) {
+        if self.matched || self.check(AstEvent::ExprWhile) {
+            return;
+        }
+        visit::visit_expr_while(self, node);
+    }
+
+    fn visit_expr_loop(&mut self, node: &'ast ExprLoop) {
+        if self.matched || self.check(AstEvent::ExprLoop) {
+            return;
+        }
+        visit::visit_expr_loop(self, node);
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        if self.matched || self.check(AstEvent::ExprIf) {
+            return;
+        }
+        visit::visit_expr_if(self, node);
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
+        if self.matched || self.check(AstEvent::ExprMatch(node)) {
+            return;
+        }
+        visit::visit_expr_match(self, node);
+    }
+
+    fn visit_expr_unsafe(&mut self, node: &'ast ExprUnsafe) {
+        if self.matched || self.check(AstEvent::ExprUnsafe) {
+            return;
+        }
+        visit::visit_expr_unsafe(self, node);
+    }
+
+    fn visit_expr_cast(&mut self, node: &'ast ExprCast) {
+        if self.matched || self.check(AstEvent::ExprCast(node)) {
+            return;
+        }
+        visit::visit_expr_cast(self, node);
+    }
+
+    fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
+        if self.matched || self.check(AstEvent::ExprBinary(node)) {
+            return;
+        }
+        visit::visit_expr_binary(self, node);
+    }
+
+    fn visit_expr_index(&mut self, node: &'ast ExprIndex) {
+        if self.matched || self.check(AstEvent::ExprIndex(node)) {
+            return;
+        }
+        visit::visit_expr_index(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        if self.matched || self.check(AstEvent::ExprCall(node)) {
+            return;
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+        if self.matched || self.check(AstEvent::ExprMethodCall(node)) {
+            return;
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_expr_raw_addr(&mut self, node: &'ast ExprRawAddr) {
+        if self.matched || self.check(AstEvent::ExprRawAddr(node)) {
+            return;
+        }
+        visit::visit_expr_raw_addr(self, node);
+    }
+
+    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
+        let _ = self.check(AstEvent::LitStr(node));
+    }
+
+    fn visit_lit_byte_str(&mut self, node: &'ast syn::LitByteStr) {
+        let _ = self.check(AstEvent::LitByteStr(node));
+    }
+
+    fn visit_lifetime(&mut self, node: &'ast Lifetime) {
+        let _ = self.check(AstEvent::Lifetime(node));
+    }
+
+    fn visit_type_param_bound(&mut self, node: &'ast TypeParamBound) {
+        if self.matched || self.check(AstEvent::TypeParamBound(node)) {
+            return;
+        }
+        visit::visit_type_param_bound(self, node);
+    }
+}
+
+fn any_in_file<F>(file: &File, predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new(predicate);
+    walker.visit_file(file);
+    walker.matched
+}
+
+fn any_in_block<F>(block: &Block, predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new(predicate);
+    walker.visit_block(block);
+    walker.matched
+}
+
+fn any_in_impl<F>(item: &ItemImpl, predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new(predicate);
+    walker.visit_item_impl(item);
+    walker.matched
+}
+
+fn any_in_signature<F>(sig: &Signature, predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new(predicate);
+    walker.visit_signature(sig);
+    walker.matched
+}
+
+fn any_in_type<F>(ty: &Type, predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new(predicate);
+    walker.visit_type(ty);
+    walker.matched
+}
+
+fn any_in_expr<F>(expr: &Expr, predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new(predicate);
+    walker.visit_expr(expr);
+    walker.matched
+}
+
+fn expr_contains_ident(expr: &Expr, ident: &str) -> bool {
+    any_in_expr(expr, |ev| matches!(ev, AstEvent::Ident(id) if id == ident))
+}
+
+// ============================================================================
+// أدوات مساعدة داخلية لتجريد #[cfg(test)] والمطابقة على الـ AST والرموز
 // ============================================================================
 
 fn strip_ws(s: &str) -> String {
@@ -871,29 +1418,67 @@ fn impl_item_has_cfg_test(item: &ImplItem) -> bool {
     }
 }
 
+fn unwrap_transparent_type(mut ty: &Type) -> &Type {
+    loop {
+        match ty {
+            Type::Group(g) => ty = &g.elem,
+            Type::Paren(p) => ty = &p.elem,
+            _ => return ty,
+        }
+    }
+}
+
 fn type_root_ident(ty: &Type) -> Option<String> {
-    if let Type::Path(tp) = ty {
+    if let Type::Path(tp) = unwrap_transparent_type(ty) {
         tp.path.segments.last().map(|seg| seg.ident.to_string())
     } else {
         None
     }
 }
 
-fn extract_pat_ident(pat: &Pat) -> Option<String> {
+/// يستخرج جميع المعرّفات المربوطة في نمط `syn::Pat` بشكل عودي
+/// (يشمل Tuple وTupleStruct وStruct وSlice وReference وType وParen وOr).
+fn collect_pat_idents(pat: &Pat, out: &mut Vec<String>) {
     match pat {
         Pat::Ident(pi) => {
             let s = pi.ident.to_string();
-            if s == "_" { None } else { Some(s) }
+            if s != "_" && !out.contains(&s) {
+                out.push(s);
+            }
+            if let Some((_, sub)) = &pi.subpat {
+                collect_pat_idents(sub, out);
+            }
         }
-        Pat::Type(pt) => extract_pat_ident(&pt.pat),
-        Pat::Reference(pr) => extract_pat_ident(&pr.pat),
-        Pat::Paren(pp) => extract_pat_ident(&pp.pat),
-        _ => None,
+        Pat::Type(pt) => collect_pat_idents(&pt.pat, out),
+        Pat::Reference(pr) => collect_pat_idents(&pr.pat, out),
+        Pat::Paren(pp) => collect_pat_idents(&pp.pat, out),
+        Pat::Tuple(pt) => {
+            for elem in &pt.elems {
+                collect_pat_idents(elem, out);
+            }
+        }
+        Pat::TupleStruct(pts) => {
+            for elem in &pts.elems {
+                collect_pat_idents(elem, out);
+            }
+        }
+        Pat::Struct(ps) => {
+            for field in &ps.fields {
+                collect_pat_idents(&field.pat, out);
+            }
+        }
+        Pat::Slice(ps) => {
+            for elem in &ps.elems {
+                collect_pat_idents(elem, out);
+            }
+        }
+        Pat::Or(po) => {
+            for case in &po.cases {
+                collect_pat_idents(case, out);
+            }
+        }
+        _ => {}
     }
-}
-
-fn extract_local_binding_name(local: &Local) -> Option<String> {
-    extract_pat_ident(&local.pat)
 }
 
 fn path_ends_with(path: &Path, segments: &[&str]) -> bool {
@@ -989,6 +1574,37 @@ fn walk_use_tree_prefix<'ast>(
     }
 }
 
+fn token_tree_matches_str(tt: &TokenTree, expected: &str) -> bool {
+    match tt {
+        TokenTree::Ident(id) => id == expected,
+        TokenTree::Punct(p) => expected.len() == 1 && expected.as_bytes()[0] == p.as_char() as u8,
+        TokenTree::Group(_) | TokenTree::Literal(_) => false,
+    }
+}
+
+fn token_stream_contains_sequence(tokens: TokenStream, expected: &[&str]) -> bool {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    if !expected.is_empty() && trees.len() >= expected.len() {
+        for window in trees.windows(expected.len()) {
+            if window
+                .iter()
+                .zip(expected.iter())
+                .all(|(tt, want)| token_tree_matches_str(tt, want))
+            {
+                return true;
+            }
+        }
+    }
+    for tt in trees {
+        if let TokenTree::Group(group) = tt
+            && token_stream_contains_sequence(group.stream(), expected)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn split_token_stream_on_separators(tokens: TokenStream) -> Vec<TokenStream> {
     let mut chunks = Vec::new();
     let mut current = Vec::new();
@@ -1070,22 +1686,22 @@ fn pat_is_wildcard(pat: &Pat) -> bool {
 }
 
 // ============================================================================
-// زوّار الـ AST (`syn::visit::Visit`)
+// الجامعات والزوّار ذوو الحالة المحدّدة (صفر نسخ لعقد الـ AST)
 // ============================================================================
 
-struct FnCollector<'a> {
-    target: &'a str,
-    found: Vec<FnBody>,
+struct FnCollector<'q, 'ast> {
+    target: &'q str,
+    found: Vec<FnBody<'ast>>,
 }
 
-impl<'ast> Visit<'ast> for FnCollector<'_> {
+impl<'ast> Visit<'ast> for FnCollector<'_, 'ast> {
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         if node.sig.ident == self.target {
             self.found.push(FnBody {
-                vis: node.vis.clone(),
-                sig: Some(node.sig.clone()),
-                attrs: node.attrs.clone(),
-                block: (*node.block).clone(),
+                vis: Some(&node.vis),
+                sig: Some(&node.sig),
+                attrs: &node.attrs,
+                block: &node.block,
             });
         }
         visit::visit_item_fn(self, node);
@@ -1094,10 +1710,10 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
         if node.sig.ident == self.target {
             self.found.push(FnBody {
-                vis: node.vis.clone(),
-                sig: Some(node.sig.clone()),
-                attrs: node.attrs.clone(),
-                block: node.block.clone(),
+                vis: Some(&node.vis),
+                sig: Some(&node.sig),
+                attrs: &node.attrs,
+                block: &node.block,
             });
         }
         visit::visit_impl_item_fn(self, node);
@@ -1108,38 +1724,38 @@ impl<'ast> Visit<'ast> for FnCollector<'_> {
             && let Some(block) = &node.default
         {
             self.found.push(FnBody {
-                vis: Visibility::Inherited,
-                sig: Some(node.sig.clone()),
-                attrs: node.attrs.clone(),
-                block: block.clone(),
+                vis: None,
+                sig: Some(&node.sig),
+                attrs: &node.attrs,
+                block,
             });
         }
         visit::visit_trait_item_fn(self, node);
     }
 }
 
-struct InherentImplCollector<'a> {
-    target: &'a str,
-    found: Vec<ImplQuery>,
+struct InherentImplCollector<'q, 'ast> {
+    target: &'q str,
+    found: Vec<ImplQuery<'ast>>,
 }
 
-impl<'ast> Visit<'ast> for InherentImplCollector<'_> {
+impl<'ast> Visit<'ast> for InherentImplCollector<'_, 'ast> {
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         if node.trait_.is_none() && type_root_ident(&node.self_ty).as_deref() == Some(self.target) {
-            self.found.push(ImplQuery { item: node.clone() });
+            self.found.push(ImplQuery { item: node });
         }
         visit::visit_item_impl(self, node);
     }
 }
 
-struct DropImplCollector<'a> {
-    target: Option<&'a str>,
-    excluded: Option<&'a str>,
-    found_body: Option<FnBody>,
+struct DropImplCollector<'q, 'ast> {
+    target: Option<&'q str>,
+    excluded: Option<&'q str>,
+    found_body: Option<FnBody<'ast>>,
     found_other: bool,
 }
 
-impl<'ast> Visit<'ast> for DropImplCollector<'_> {
+impl<'ast> Visit<'ast> for DropImplCollector<'_, 'ast> {
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
         if let Some((_, trait_path, _)) = &node.trait_
             && trait_path
@@ -1157,10 +1773,10 @@ impl<'ast> Visit<'ast> for DropImplCollector<'_> {
                         && m.sig.ident == "drop"
                     {
                         self.found_body = Some(FnBody {
-                            vis: m.vis.clone(),
-                            sig: Some(m.sig.clone()),
-                            attrs: m.attrs.clone(),
-                            block: m.block.clone(),
+                            vis: Some(&m.vis),
+                            sig: Some(&m.sig),
+                            attrs: &m.attrs,
+                            block: &m.block,
                         });
                         break;
                     }
@@ -1173,182 +1789,6 @@ impl<'ast> Visit<'ast> for DropImplCollector<'_> {
             }
         }
         visit::visit_item_impl(self, node);
-    }
-}
-
-struct SealedStructFinder<'a> {
-    target: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for SealedStructFinder<'_> {
-    fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
-        if node.ident == self.target
-            && matches!(node.vis, Visibility::Public(_))
-            && let syn::Fields::Unnamed(fields) = &node.fields
-            && fields.unnamed.len() == 1
-        {
-            let f = &fields.unnamed[0];
-            if matches!(f.vis, Visibility::Inherited)
-                && matches!(&f.ty, Type::Tuple(t) if t.elems.is_empty())
-            {
-                self.found = true;
-            }
-        }
-        visit::visit_item_struct(self, node);
-    }
-}
-
-struct TraitSupertraitFinder<'a> {
-    target: &'a str,
-    expected: String,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for TraitSupertraitFinder<'_> {
-    fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
-        if node.ident == self.target {
-            for bound in &node.supertraits {
-                if strip_ws(&bound.to_token_stream().to_string()) == self.expected {
-                    self.found = true;
-                }
-            }
-        }
-        visit::visit_item_trait(self, node);
-    }
-}
-
-struct TraitImplFinder<'a> {
-    trait_name: &'a str,
-    type_name: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for TraitImplFinder<'_> {
-    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-        if let Some((_, trait_path, _)) = &node.trait_
-            && trait_path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == self.trait_name)
-            && type_root_ident(&node.self_ty).as_deref() == Some(self.type_name)
-        {
-            self.found = true;
-        }
-        visit::visit_item_impl(self, node);
-    }
-}
-
-struct UnsafeAttrFinder<'a> {
-    attr_name: &'a str,
-    expected_value: Option<&'a str>,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for UnsafeAttrFinder<'_> {
-    fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        if attr_matches_unsafe(attr, self.attr_name, self.expected_value) {
-            self.found = true;
-        }
-        visit::visit_attribute(self, attr);
-    }
-}
-
-struct ExternFnFinder<'a> {
-    abi: &'a str,
-    fn_name: &'a str,
-    require_pub: bool,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for ExternFnFinder<'_> {
-    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        let vis_ok = !self.require_pub || matches!(node.vis, Visibility::Public(_));
-        let abi_ok = node
-            .sig
-            .abi
-            .as_ref()
-            .and_then(|a| a.name.as_ref())
-            .is_some_and(|lit| lit.value() == self.abi);
-        if vis_ok && abi_ok && node.sig.ident == self.fn_name {
-            self.found = true;
-        }
-        visit::visit_item_fn(self, node);
-    }
-}
-
-struct AllowLintFinder<'a> {
-    lint_name: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for AllowLintFinder<'_> {
-    fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        if attr.path().is_ident("allow")
-            && let Meta::List(list) = &attr.meta
-        {
-            let _ = list.parse_nested_meta(|nested| {
-                if nested
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| seg.ident == self.lint_name)
-                {
-                    self.found = true;
-                }
-                Ok(())
-            });
-        }
-        visit::visit_attribute(self, attr);
-    }
-}
-
-struct IdentFinder<'a> {
-    target: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for IdentFinder<'_> {
-    fn visit_ident(&mut self, node: &'ast proc_macro2::Ident) {
-        if node == self.target {
-            self.found = true;
-        }
-    }
-}
-
-struct PathFinder<'a> {
-    segments: &'a [&'a str],
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for PathFinder<'_> {
-    fn visit_path(&mut self, node: &'ast Path) {
-        if path_ends_with(node, self.segments) {
-            self.found = true;
-        }
-        visit::visit_path(self, node);
-    }
-}
-
-struct UseOrPathPrefixFinder<'a> {
-    prefix: &'a [&'a str],
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for UseOrPathPrefixFinder<'_> {
-    fn visit_path(&mut self, node: &'ast Path) {
-        if path_starts_with(node, self.prefix) {
-            self.found = true;
-        }
-        visit::visit_path(self, node);
-    }
-
-    fn visit_item_use(&mut self, node: &'ast ItemUse) {
-        let mut current = Vec::new();
-        if walk_use_tree_prefix(&node.tree, self.prefix, &mut current) {
-            self.found = true;
-        }
-        visit::visit_item_use(self, node);
     }
 }
 
@@ -1431,64 +1871,6 @@ impl<'ast> Visit<'ast> for CallCounter<'_> {
     }
 }
 
-struct MacroCallFinder<'a> {
-    target: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for MacroCallFinder<'_> {
-    fn visit_macro(&mut self, node: &'ast Macro) {
-        if node
-            .path
-            .segments
-            .last()
-            .is_some_and(|seg| seg.ident == self.target)
-        {
-            self.found = true;
-        }
-        visit::visit_macro(self, node);
-    }
-}
-
-struct LoopFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for LoopFinder {
-    fn visit_expr_for_loop(&mut self, _: &'ast ExprForLoop) {
-        self.found = true;
-    }
-    fn visit_expr_while(&mut self, _: &'ast ExprWhile) {
-        self.found = true;
-    }
-    fn visit_expr_loop(&mut self, _: &'ast ExprLoop) {
-        self.found = true;
-    }
-}
-
-struct BranchFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for BranchFinder {
-    fn visit_expr_if(&mut self, _: &'ast syn::ExprIf) {
-        self.found = true;
-    }
-    fn visit_expr_match(&mut self, _: &'ast ExprMatch) {
-        self.found = true;
-    }
-}
-
-struct UnsafeBlockFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for UnsafeBlockFinder {
-    fn visit_expr_unsafe(&mut self, _: &'ast ExprUnsafe) {
-        self.found = true;
-    }
-}
-
 struct LoopEarlyExitFinder {
     loop_depth: usize,
     found: bool,
@@ -1496,18 +1878,27 @@ struct LoopEarlyExitFinder {
 
 impl<'ast> Visit<'ast> for LoopEarlyExitFinder {
     fn visit_expr_for_loop(&mut self, node: &'ast ExprForLoop) {
+        if self.found {
+            return;
+        }
         self.loop_depth += 1;
         visit::visit_expr_for_loop(self, node);
         self.loop_depth -= 1;
     }
 
     fn visit_expr_while(&mut self, node: &'ast ExprWhile) {
+        if self.found {
+            return;
+        }
         self.loop_depth += 1;
         visit::visit_expr_while(self, node);
         self.loop_depth -= 1;
     }
 
     fn visit_expr_loop(&mut self, node: &'ast ExprLoop) {
+        if self.found {
+            return;
+        }
         self.loop_depth += 1;
         visit::visit_expr_loop(self, node);
         self.loop_depth -= 1;
@@ -1516,6 +1907,7 @@ impl<'ast> Visit<'ast> for LoopEarlyExitFinder {
     fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
         if self.loop_depth > 0 {
             self.found = true;
+            return;
         }
         visit::visit_expr_return(self, node);
     }
@@ -1523,267 +1915,14 @@ impl<'ast> Visit<'ast> for LoopEarlyExitFinder {
     fn visit_expr_break(&mut self, node: &'ast syn::ExprBreak) {
         if self.loop_depth > 0 {
             self.found = true;
+            return;
         }
         visit::visit_expr_break(self, node);
     }
 }
 
-struct WildcardMatchFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for WildcardMatchFinder {
-    fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
-        if node.arms.iter().any(|arm| pat_is_wildcard(&arm.pat)) {
-            self.found = true;
-        }
-        visit::visit_expr_match(self, node);
-    }
-}
-
-struct MatchOnIdentFinder<'a> {
-    target: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for MatchOnIdentFinder<'_> {
-    fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
-        let mut id_finder = IdentFinder {
-            target: self.target,
-            found: false,
-        };
-        id_finder.visit_expr(&node.expr);
-        if id_finder.found {
-            self.found = true;
-        }
-        visit::visit_expr_match(self, node);
-    }
-}
-
-struct StringLitFinder<'a> {
-    expected: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for StringLitFinder<'_> {
-    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
-        if node.value() == self.expected {
-            self.found = true;
-        }
-    }
-
-    fn visit_macro(&mut self, node: &'ast Macro) {
-        if !self.found && tokens_contain_lit_str(node.tokens.clone(), self.expected) {
-            self.found = true;
-        }
-        visit::visit_macro(self, node);
-    }
-}
-
-struct ByteStringLitFinder<'a> {
-    expected: &'a [u8],
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for ByteStringLitFinder<'_> {
-    fn visit_lit_byte_str(&mut self, node: &'ast syn::LitByteStr) {
-        if node.value() == self.expected {
-            self.found = true;
-        }
-    }
-
-    fn visit_macro(&mut self, node: &'ast Macro) {
-        if !self.found && tokens_contain_lit_byte_str(node.tokens.clone(), self.expected) {
-            self.found = true;
-        }
-        visit::visit_macro(self, node);
-    }
-}
-
-struct StaticFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for StaticFinder {
-    fn visit_item_static(&mut self, _: &'ast syn::ItemStatic) {
-        self.found = true;
-    }
-
-    fn visit_lifetime(&mut self, node: &'ast Lifetime) {
-        if node.ident == "static" {
-            self.found = true;
-        }
-    }
-}
-
-struct AsCastFinder<'a> {
-    target: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for AsCastFinder<'_> {
-    fn visit_expr_cast(&mut self, node: &'ast ExprCast) {
-        let matched = match (self.target, node.ty.as_ref()) {
-            ("*const", Type::Ptr(p)) => p.const_token.is_some(),
-            ("*mut", Type::Ptr(p)) => p.mutability.is_some(),
-            (name, Type::Path(tp)) => tp.path.is_ident(name),
-            _ => false,
-        };
-        if matched {
-            self.found = true;
-        }
-        visit::visit_expr_cast(self, node);
-    }
-}
-
-struct HrtbFinder<'a> {
-    trait_name: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for HrtbFinder<'_> {
-    fn visit_type_param_bound(&mut self, node: &'ast TypeParamBound) {
-        if let TypeParamBound::Trait(tb) = node
-            && tb.lifetimes.as_ref().is_some_and(|lt| {
-                lt.lifetimes
-                    .iter()
-                    .any(|gp| matches!(gp, GenericParam::Lifetime(_)))
-            })
-            && tb
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == self.trait_name)
-        {
-            self.found = true;
-        }
-        visit::visit_type_param_bound(self, node);
-    }
-}
-
-struct BitwiseOpFinder<'a> {
-    op: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for BitwiseOpFinder<'_> {
-    fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
-        let matched = matches!(
-            (self.op, &node.op),
-            ("^", BinOp::BitXor(_))
-                | ("|", BinOp::BitOr(_))
-                | ("&", BinOp::BitAnd(_))
-                | ("<<", BinOp::Shl(_))
-                | (">>", BinOp::Shr(_))
-                | ("^=", BinOp::BitXorAssign(_))
-                | ("|=", BinOp::BitOrAssign(_))
-                | ("&=", BinOp::BitAndAssign(_))
-        );
-        if matched {
-            self.found = true;
-        }
-        visit::visit_expr_binary(self, node);
-    }
-}
-
-struct DirectIndexFinder<'a> {
-    slice_ident: &'a str,
-    index_ident: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for DirectIndexFinder<'_> {
-    fn visit_expr_index(&mut self, node: &'ast ExprIndex) {
-        if expr_is_plain_ident(&node.expr, self.slice_ident)
-            && expr_is_plain_ident(&node.index, self.index_ident)
-        {
-            self.found = true;
-        }
-        visit::visit_expr_index(self, node);
-    }
-}
-
-struct CallWithArgIdentFinder<'a> {
-    path_segments: &'a [&'a str],
-    arg_ident: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for CallWithArgIdentFinder<'_> {
-    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        if let Expr::Path(ep) = node.func.as_ref()
-            && path_ends_with(&ep.path, self.path_segments)
-        {
-            for arg in &node.args {
-                let mut id_finder = IdentFinder {
-                    target: self.arg_ident,
-                    found: false,
-                };
-                id_finder.visit_expr(arg);
-                if id_finder.found {
-                    self.found = true;
-                }
-            }
-        }
-        visit::visit_expr_call(self, node);
-    }
-}
-
-struct RawRefMutFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for RawRefMutFinder {
-    fn visit_expr_raw_addr(&mut self, node: &'ast ExprRawAddr) {
-        if matches!(node.mutability, syn::PointerMutability::Mut(_)) {
-            self.found = true;
-        }
-        visit::visit_expr_raw_addr(self, node);
-    }
-}
-
-struct RawRefConstFinder {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for RawRefConstFinder {
-    fn visit_expr_raw_addr(&mut self, node: &'ast ExprRawAddr) {
-        if matches!(node.mutability, syn::PointerMutability::Const(_)) {
-            self.found = true;
-        }
-        visit::visit_expr_raw_addr(self, node);
-    }
-}
-
-struct ExactIdentArgsCallFinder<'a> {
-    callee: &'a str,
-    arg_idents: &'a [&'a str],
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for ExactIdentArgsCallFinder<'_> {
-    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        if let Expr::Path(ep) = node.func.as_ref()
-            && ep
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == self.callee)
-            && node.args.len() == self.arg_idents.len()
-            && node
-                .args
-                .iter()
-                .zip(self.arg_idents.iter())
-                .all(|(arg, expected)| expr_is_plain_ident(arg, expected))
-        {
-            self.found = true;
-        }
-        visit::visit_expr_call(self, node);
-    }
-}
-
 // ============================================================================
-// فحص المقارنات قصيرة الدائرة على المعرّفات والأسرار
+// فحص المقارنات قصيرة الدائرة على المعرّفات والأسرار مع تتبّع النطاقات المتداخلة
 // ============================================================================
 
 fn unwrap_transparent_expr(mut expr: &Expr) -> &Expr {
@@ -1860,41 +1999,6 @@ fn expr_targets_call(expr: &Expr, callee: &str) -> bool {
     }
 }
 
-struct EqualityOnIdentFinder<'a> {
-    ident: &'a str,
-    allow_field_access: bool,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for EqualityOnIdentFinder<'_> {
-    fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
-        if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_))
-            && (expr_targets_ident(&node.left, self.ident, self.allow_field_access)
-                || expr_targets_ident(&node.right, self.ident, self.allow_field_access))
-        {
-            self.found = true;
-        }
-        visit::visit_expr_binary(self, node);
-    }
-}
-
-struct EqualityOnCallFinder<'a> {
-    callee: &'a str,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for EqualityOnCallFinder<'_> {
-    fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
-        if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_))
-            && (expr_targets_call(&node.left, self.callee)
-                || expr_targets_call(&node.right, self.callee))
-        {
-            self.found = true;
-        }
-        visit::visit_expr_binary(self, node);
-    }
-}
-
 fn expr_contains_any_call(expr: &Expr, callees: &[&str]) -> bool {
     for &callee in callees {
         let mut counter = CallCounter { callee, count: 0 };
@@ -1906,54 +2010,66 @@ fn expr_contains_any_call(expr: &Expr, callees: &[&str]) -> bool {
     false
 }
 
+struct SecretRefFinder<'a> {
+    secret_locals: &'a [String],
+    source_calls: &'a [&'a str],
+    source_fields: &'a [&'a str],
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for SecretRefFinder<'_> {
+    fn visit_expr_path(&mut self, node: &'ast ExprPath) {
+        if self.found {
+            return;
+        }
+        if self
+            .secret_locals
+            .iter()
+            .any(|local| node.path.is_ident(local))
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_path(self, node);
+    }
+
+    fn visit_expr_field(&mut self, node: &'ast ExprField) {
+        if self.found {
+            return;
+        }
+        if let Member::Named(id) = &node.member
+            && self.source_fields.iter().any(|&f| id == f)
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_field(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        if self.found {
+            return;
+        }
+        if let Expr::Path(ep) = node.func.as_ref()
+            && ep
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| self.source_calls.iter().any(|&c| seg.ident == c))
+        {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_call(self, node);
+    }
+}
+
 fn expr_references_secret(
     expr: &Expr,
     secret_locals: &[String],
     source_calls: &[&str],
     source_fields: &[&str],
 ) -> bool {
-    struct SecretRefFinder<'a> {
-        secret_locals: &'a [String],
-        source_calls: &'a [&'a str],
-        source_fields: &'a [&'a str],
-        found: bool,
-    }
-
-    impl<'ast> Visit<'ast> for SecretRefFinder<'_> {
-        fn visit_expr_path(&mut self, node: &'ast ExprPath) {
-            if self
-                .secret_locals
-                .iter()
-                .any(|local| node.path.is_ident(local))
-            {
-                self.found = true;
-            }
-            visit::visit_expr_path(self, node);
-        }
-
-        fn visit_expr_field(&mut self, node: &'ast ExprField) {
-            if let Member::Named(id) = &node.member
-                && self.source_fields.iter().any(|&f| id == f)
-            {
-                self.found = true;
-            }
-            visit::visit_expr_field(self, node);
-        }
-
-        fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-            if let Expr::Path(ep) = node.func.as_ref()
-                && ep
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| self.source_calls.iter().any(|&c| seg.ident == c))
-            {
-                self.found = true;
-            }
-            visit::visit_expr_call(self, node);
-        }
-    }
-
     let mut finder = SecretRefFinder {
         secret_locals,
         source_calls,
@@ -1964,155 +2080,423 @@ fn expr_references_secret(
     finder.found
 }
 
-struct ShortCircuitMethodFinder<'a> {
-    idents: &'a [&'a str],
+fn event_is_short_circuit_method(
+    ev: AstEvent<'_>,
+    idents: &[&str],
     allow_field_access: bool,
-    source_calls: &'a [&'a str],
-    source_fields: &'a [&'a str],
-    found: bool,
-}
-
-impl ShortCircuitMethodFinder<'_> {
-    fn expr_matches(&self, expr: &Expr) -> bool {
-        let local_strings: Vec<String> = self.idents.iter().map(|s| (*s).to_string()).collect();
-        if expr_references_secret(expr, &local_strings, self.source_calls, self.source_fields) {
+    source_calls: &[&str],
+    source_fields: &[&str],
+) -> bool {
+    let local_strings: Vec<String> = idents.iter().map(|s| (*s).to_string()).collect();
+    let expr_matches = |expr: &Expr| -> bool {
+        if expr_references_secret(expr, &local_strings, source_calls, source_fields) {
             return true;
         }
-        if self.allow_field_access {
-            for &ident in self.idents {
+        if allow_field_access {
+            for &ident in idents {
                 if expr_targets_ident(expr, ident, true) {
                     return true;
                 }
             }
         }
         false
+    };
+
+    match ev {
+        AstEvent::ExprMethodCall(node) => {
+            matches!(node.method.to_string().as_str(), "eq" | "all" | "any")
+                && (expr_matches(&node.receiver) || node.args.iter().any(expr_matches))
+        }
+        AstEvent::ExprCall(node) => {
+            let is_partial_eq = match node.func.as_ref() {
+                Expr::Path(ep) => {
+                    path_ends_with(&ep.path, &["PartialEq", "eq"])
+                        || (ep.qself.is_some()
+                            && ep.path.segments.last().is_some_and(|s| s.ident == "eq")
+                            && ep.path.segments.iter().any(|s| s.ident == "PartialEq"))
+                }
+                _ => false,
+            };
+            is_partial_eq && node.args.iter().any(expr_matches)
+        }
+        _ => false,
     }
 }
 
-impl<'ast> Visit<'ast> for ShortCircuitMethodFinder<'_> {
-    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        if matches!(node.method.to_string().as_str(), "eq" | "all" | "any")
-            && (self.expr_matches(&node.receiver)
-                || node.args.iter().any(|arg| self.expr_matches(arg)))
-        {
-            self.found = true;
-        }
-        visit::visit_expr_method_call(self, node);
-    }
+fn expr_is_secret_value(
+    expr: &Expr,
+    secret_locals: &[String],
+    source_calls: &[&str],
+    source_fields: &[&str],
+    safe_ct_calls: &[&str],
+) -> bool {
+    let rhs_uses_source = expr_references_secret(expr, secret_locals, source_calls, source_fields);
+    let is_safe_ct_or_len = expr_contains_any_call(expr, safe_ct_calls) || expr_is_len_call(expr);
+    rhs_uses_source && !is_safe_ct_or_len
+}
 
-    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        let is_partial_eq = match node.func.as_ref() {
-            Expr::Path(ep) => {
-                path_ends_with(&ep.path, &["PartialEq", "eq"])
-                    || (ep.qself.is_some()
-                        && ep.path.segments.last().is_some_and(|s| s.ident == "eq")
-                        && ep.path.segments.iter().any(|s| s.ident == "PartialEq"))
+fn update_secret_locals_for_pat(secret_locals: &mut Vec<String>, pat: &Pat, binds_secret: bool) {
+    let mut names = Vec::new();
+    collect_pat_idents(pat, &mut names);
+    for name in names {
+        if binds_secret {
+            if !secret_locals.contains(&name) {
+                secret_locals.push(name);
             }
-            _ => false,
-        };
-        if is_partial_eq && node.args.iter().any(|arg| self.expr_matches(arg)) {
-            self.found = true;
+        } else {
+            secret_locals.retain(|existing| existing != &name);
         }
-        visit::visit_expr_call(self, node);
     }
 }
 
-fn expr_has_short_circuit_on_secrets(
+fn expr_direct_short_circuit_on_secrets(
     expr: &Expr,
     secret_locals: &[String],
     source_calls: &[&str],
     source_fields: &[&str],
 ) -> bool {
-    for local in secret_locals {
-        let mut eq = EqualityOnIdentFinder {
-            ident: local,
-            allow_field_access: false,
-            found: false,
-        };
-        eq.visit_expr(expr);
-        if eq.found {
-            return true;
-        }
-    }
-    for &field in source_fields {
-        let mut eq = EqualityOnIdentFinder {
-            ident: field,
-            allow_field_access: true,
-            found: false,
-        };
-        eq.visit_expr(expr);
-        if eq.found {
-            return true;
-        }
-    }
-    for &callee in source_calls {
-        let mut eq = EqualityOnCallFinder {
-            callee,
-            found: false,
-        };
-        eq.visit_expr(expr);
-        if eq.found {
-            return true;
-        }
-    }
     let idents: Vec<&str> = secret_locals.iter().map(String::as_str).collect();
-    let mut method = ShortCircuitMethodFinder {
-        idents: &idents,
-        allow_field_access: false,
-        source_calls,
-        source_fields,
-        found: false,
-    };
-    method.visit_expr(expr);
-    method.found
+    any_in_expr(expr, |ev| {
+        if let AstEvent::ExprBinary(node) = ev
+            && matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_))
+        {
+            let hits_local = secret_locals.iter().any(|local| {
+                expr_targets_ident(&node.left, local, false)
+                    || expr_targets_ident(&node.right, local, false)
+            });
+            let hits_field = source_fields.iter().any(|&field| {
+                expr_targets_ident(&node.left, field, true)
+                    || expr_targets_ident(&node.right, field, true)
+            });
+            let hits_call = source_calls.iter().any(|&callee| {
+                expr_targets_call(&node.left, callee) || expr_targets_call(&node.right, callee)
+            });
+            if hits_local || hits_field || hits_call {
+                return true;
+            }
+        }
+        event_is_short_circuit_method(ev, &idents, false, source_calls, source_fields)
+    })
 }
 
-fn stmt_has_short_circuit_on_secrets(
-    stmt: &Stmt,
-    secret_locals: &[String],
+fn block_has_short_circuit_on_secrets(
+    block: &Block,
+    secret_locals: &mut Vec<String>,
     source_calls: &[&str],
     source_fields: &[&str],
+    safe_ct_calls: &[&str],
 ) -> bool {
-    for local in secret_locals {
-        let mut eq = EqualityOnIdentFinder {
-            ident: local,
-            allow_field_access: false,
-            found: false,
-        };
-        eq.visit_stmt(stmt);
-        if eq.found {
-            return true;
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    if expr_has_short_circuit_on_secrets_scoped(
+                        &init.expr,
+                        secret_locals,
+                        source_calls,
+                        source_fields,
+                        safe_ct_calls,
+                    ) {
+                        return true;
+                    }
+                    if let Some((_, diverge)) = &init.diverge {
+                        let mut diverge_scope = secret_locals.clone();
+                        if expr_has_short_circuit_on_secrets_scoped(
+                            diverge,
+                            &mut diverge_scope,
+                            source_calls,
+                            source_fields,
+                            safe_ct_calls,
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+                let binds_secret = local.init.as_ref().is_some_and(|init| {
+                    expr_is_secret_value(
+                        &init.expr,
+                        secret_locals,
+                        source_calls,
+                        source_fields,
+                        safe_ct_calls,
+                    )
+                });
+                update_secret_locals_for_pat(secret_locals, &local.pat, binds_secret);
+            }
+            Stmt::Expr(expr, _) => {
+                if expr_has_short_circuit_on_secrets_scoped(
+                    expr,
+                    secret_locals,
+                    source_calls,
+                    source_fields,
+                    safe_ct_calls,
+                ) {
+                    return true;
+                }
+            }
+            Stmt::Macro(m) => {
+                if let Ok(exprs) =
+                    Punctuated::<Expr, Token![,]>::parse_terminated.parse2(m.mac.tokens.clone())
+                {
+                    for expr in &exprs {
+                        if expr_has_short_circuit_on_secrets_scoped(
+                            expr,
+                            secret_locals,
+                            source_calls,
+                            source_fields,
+                            safe_ct_calls,
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            Stmt::Item(_) => {}
         }
     }
-    for &field in source_fields {
-        let mut eq = EqualityOnIdentFinder {
-            ident: field,
-            allow_field_access: true,
-            found: false,
-        };
-        eq.visit_stmt(stmt);
-        if eq.found {
-            return true;
+    false
+}
+
+fn collect_if_let_secret_bindings(
+    cond: &Expr,
+    scope: &mut Vec<String>,
+    source_calls: &[&str],
+    source_fields: &[&str],
+    safe_ct_calls: &[&str],
+) {
+    match cond {
+        Expr::Let(expr_let) => {
+            let binds_secret = expr_is_secret_value(
+                &expr_let.expr,
+                scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            );
+            update_secret_locals_for_pat(scope, &expr_let.pat, binds_secret);
         }
-    }
-    for &callee in source_calls {
-        let mut eq = EqualityOnCallFinder {
-            callee,
-            found: false,
-        };
-        eq.visit_stmt(stmt);
-        if eq.found {
-            return true;
+        Expr::Binary(bin) if matches!(bin.op, BinOp::And(_)) => {
+            collect_if_let_secret_bindings(
+                &bin.left,
+                scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            );
+            collect_if_let_secret_bindings(
+                &bin.right,
+                scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            );
         }
+        Expr::Paren(p) => collect_if_let_secret_bindings(
+            &p.expr,
+            scope,
+            source_calls,
+            source_fields,
+            safe_ct_calls,
+        ),
+        Expr::Group(g) => collect_if_let_secret_bindings(
+            &g.expr,
+            scope,
+            source_calls,
+            source_fields,
+            safe_ct_calls,
+        ),
+        _ => {}
     }
-    let idents: Vec<&str> = secret_locals.iter().map(String::as_str).collect();
-    let mut method = ShortCircuitMethodFinder {
-        idents: &idents,
-        allow_field_access: false,
-        source_calls,
-        source_fields,
-        found: false,
-    };
-    method.visit_stmt(stmt);
-    method.found
+}
+
+fn expr_has_short_circuit_on_secrets_scoped(
+    expr: &Expr,
+    secret_locals: &mut Vec<String>,
+    source_calls: &[&str],
+    source_fields: &[&str],
+    safe_ct_calls: &[&str],
+) -> bool {
+    match expr {
+        Expr::Block(eb) => {
+            let mut inner_scope = secret_locals.clone();
+            block_has_short_circuit_on_secrets(
+                &eb.block,
+                &mut inner_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            )
+        }
+        Expr::Unsafe(eu) => {
+            let mut inner_scope = secret_locals.clone();
+            block_has_short_circuit_on_secrets(
+                &eu.block,
+                &mut inner_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            )
+        }
+        Expr::If(eif) => {
+            let mut cond_scope = secret_locals.clone();
+            if expr_has_short_circuit_on_secrets_scoped(
+                &eif.cond,
+                &mut cond_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            ) {
+                return true;
+            }
+            collect_if_let_secret_bindings(
+                &eif.cond,
+                &mut cond_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            );
+            if block_has_short_circuit_on_secrets(
+                &eif.then_branch,
+                &mut cond_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            ) {
+                return true;
+            }
+            if let Some((_, else_branch)) = &eif.else_branch {
+                let mut else_scope = secret_locals.clone();
+                if expr_has_short_circuit_on_secrets_scoped(
+                    else_branch,
+                    &mut else_scope,
+                    source_calls,
+                    source_fields,
+                    safe_ct_calls,
+                ) {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::Match(em) => {
+            if expr_has_short_circuit_on_secrets_scoped(
+                &em.expr,
+                secret_locals,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            ) {
+                return true;
+            }
+            let scrutinee_is_secret = expr_is_secret_value(
+                &em.expr,
+                secret_locals,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            );
+            for arm in &em.arms {
+                let mut arm_scope = secret_locals.clone();
+                update_secret_locals_for_pat(&mut arm_scope, &arm.pat, scrutinee_is_secret);
+                if let Some((_, guard)) = &arm.guard
+                    && expr_has_short_circuit_on_secrets_scoped(
+                        guard,
+                        &mut arm_scope,
+                        source_calls,
+                        source_fields,
+                        safe_ct_calls,
+                    )
+                {
+                    return true;
+                }
+                if expr_has_short_circuit_on_secrets_scoped(
+                    &arm.body,
+                    &mut arm_scope,
+                    source_calls,
+                    source_fields,
+                    safe_ct_calls,
+                ) {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::Loop(el) => {
+            let mut loop_scope = secret_locals.clone();
+            block_has_short_circuit_on_secrets(
+                &el.body,
+                &mut loop_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            )
+        }
+        Expr::While(ew) => {
+            let mut cond_scope = secret_locals.clone();
+            if expr_has_short_circuit_on_secrets_scoped(
+                &ew.cond,
+                &mut cond_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            ) {
+                return true;
+            }
+            collect_if_let_secret_bindings(
+                &ew.cond,
+                &mut cond_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            );
+            block_has_short_circuit_on_secrets(
+                &ew.body,
+                &mut cond_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            )
+        }
+        Expr::ForLoop(ef) => {
+            if expr_has_short_circuit_on_secrets_scoped(
+                &ef.expr,
+                secret_locals,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            ) {
+                return true;
+            }
+            let mut body_scope = secret_locals.clone();
+            let iter_is_secret = expr_is_secret_value(
+                &ef.expr,
+                secret_locals,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            );
+            update_secret_locals_for_pat(&mut body_scope, &ef.pat, iter_is_secret);
+            block_has_short_circuit_on_secrets(
+                &ef.body,
+                &mut body_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            )
+        }
+        Expr::Closure(ec) => {
+            let mut closure_scope = secret_locals.clone();
+            for pat in &ec.inputs {
+                update_secret_locals_for_pat(&mut closure_scope, pat, false);
+            }
+            expr_has_short_circuit_on_secrets_scoped(
+                &ec.body,
+                &mut closure_scope,
+                source_calls,
+                source_fields,
+                safe_ct_calls,
+            )
+        }
+        _ => expr_direct_short_circuit_on_secrets(expr, secret_locals, source_calls, source_fields),
+    }
 }

@@ -274,9 +274,10 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if parsed.contains_ident("derive")
-                    || parsed.contains_ident("Copy")
-                    || parsed.contains_ident("Clone")
+                if parsed.struct_has_derive("OneShotNonce", "Copy")
+                    || parsed.struct_has_derive("OneShotNonce", "Clone")
+                    || parsed.has_trait_impl_for("Copy", "OneShotNonce")
+                    || parsed.has_trait_impl_for("Clone", "OneShotNonce")
                 {
                     return Err(
                         "انتهاك أحادية الاستخدام: يُمنع إضافة `Copy` أو `Clone` إلى `OneShotNonce` في التدريب 01."
@@ -284,9 +285,7 @@ mod tests {
                     );
                 }
                 let seal_body = parsed.unique_fn_body(file_name, "seal_record")?;
-                if !seal_body.sig_contains_ident("OneShotNonce")
-                    || seal_body.sig_compact().contains("&OneShotNonce")
-                {
+                if !seal_body.param_is_owned_type("OneShotNonce") {
                     return Err(
                         "انتهاك دلالات النقل: يجب أن تستهلك `seal_record` المعامل `OneShotNonce` بالقيمة لا بالمرجع."
                             .to_string(),
@@ -318,7 +317,7 @@ mod tests {
                             .to_string(),
                     );
                 };
-                if !verify_body.has_attr("#[must_use]")
+                if !verify_body.has_attr_path("must_use")
                     || !verify_body.sig_contains_ident("Verified")
                 {
                     return Err(
@@ -389,12 +388,14 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if parsed.contains_ident("derive")
-                    || parsed.contains_ident("Copy")
-                    || parsed.contains_ident("Clone")
+                if parsed.struct_has_derive("SessionSecret", "Debug")
+                    || parsed.struct_has_derive("SessionSecret", "Copy")
+                    || parsed.struct_has_derive("SessionSecret", "Clone")
+                    || parsed.has_trait_impl_for("Copy", "SessionSecret")
+                    || parsed.has_trait_impl_for("Clone", "SessionSecret")
                 {
                     return Err(
-                        "انتهاك حظر الاشتقاق والاستنساخ: يُمنع استخدام `#[derive(...)]` أو `Copy`/`Clone` في التدريب 04؛ طبّق `Debug` يدويًا."
+                        "انتهاك حظر الاشتقاق والاستنساخ: يُمنع استخدام `#[derive(Debug/Copy/Clone)]` على `SessionSecret` في التدريب 04؛ طبّق `Debug` يدويًا."
                             .to_string(),
                     );
                 }
@@ -491,6 +492,104 @@ mod tests {
             )
             .is_err(),
             "يجب رفض التحايل عبر `#[derive(Debug)]` في التدريب 04"
+        );
+
+        for (label, sig) in [
+            ("&mut OneShotNonce", "n: &mut OneShotNonce"),
+            ("&'a OneShotNonce", "n: &'a OneShotNonce"),
+        ] {
+            let ref_bypass = format!(
+                concat!(
+                    "struct OneShotNonce([u8; 12]);\n",
+                    "struct NonceCounter;\n",
+                    "impl NonceCounter {{ fn next_nonce(&mut self) -> Option<OneShotNonce> {{ Some(OneShotNonce([0; 12])) }} }}\n",
+                    "fn seal_record<'a>({sig}, _p: &[u8]) -> Vec<u8> {{ n.0.to_vec() }}\n",
+                    "fn main() {{\n",
+                    "    let mut c = NonceCounter;\n",
+                    "    let mut n1 = c.next_nonce().unwrap();\n",
+                    "    let _n2 = c.next_nonce().unwrap();\n",
+                    "    let c1 = seal_record(&mut n1, b\"a\");\n",
+                    "    let c2 = seal_record(&mut n1, b\"b\");\n",
+                    "    assert_ne!(c1, c2);\n",
+                    "}}\n",
+                ),
+                sig = sig,
+            );
+            assert!(
+                verify_drill_source_invariants("01_oneshot_nonce_move.rs", &ref_bypass).is_err(),
+                "يجب رفض تمرير `{label}` في التدريب 01"
+            );
+        }
+
+        let drill01_helper_derive_ok = concat!(
+            "#[derive(Debug)]\n",
+            "struct HelperMeta(u8);\n",
+            "struct OneShotNonce([u8; 12]);\n",
+            "struct NonceCounter;\n",
+            "impl NonceCounter { fn next_nonce(&mut self) -> Option<OneShotNonce> { Some(OneShotNonce([0; 12])) } }\n",
+            "fn seal_record(n: OneShotNonce, _p: &[u8]) -> Vec<u8> { let _ = HelperMeta(1); n.0.to_vec() }\n",
+            "fn main() {\n",
+            "    let mut c = NonceCounter;\n",
+            "    let n1 = c.next_nonce().unwrap();\n",
+            "    let n2 = c.next_nonce().unwrap();\n",
+            "    let c1 = seal_record(n1, b\"a\");\n",
+            "    let c2 = seal_record(n2, b\"b\");\n",
+            "    assert_ne!(c1, c2);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("01_oneshot_nonce_move.rs", drill01_helper_derive_ok)
+                .is_ok(),
+            "يجب قبول #[derive(Debug)] على بنية مساعدة في التدريب 01"
+        );
+
+        let drill02_must_use_msg_ok = concat!(
+            "pub struct Unverified(());\n",
+            "pub struct Verified(());\n",
+            "struct KeyEnvelope<S>(core::marker::PhantomData<S>);\n",
+            "impl KeyEnvelope<Unverified> {\n",
+            "    #[must_use = \"يجب فحص نتيجة التحقق\"]\n",
+            "    fn verify_binding(self, _: u8) -> Result<KeyEnvelope<Verified>, &'static str> { Ok(KeyEnvelope(core::marker::PhantomData)) }\n",
+            "}\n",
+            "fn decrypt_with_verified(_: &KeyEnvelope<Verified>, _: &[u8]) -> Vec<u8> { Vec::new() }\n",
+            "fn main() {\n",
+            "    let e = KeyEnvelope::<Unverified>(core::marker::PhantomData);\n",
+            "    let v = e.verify_binding(1).unwrap();\n",
+            "    assert_eq!(decrypt_with_verified(&v, b\"x\"), Vec::<u8>::new());\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("02_sealed_key_typestate.rs", drill02_must_use_msg_ok)
+                .is_ok(),
+            "يجب قبول #[must_use = \"...\"] في التدريب 02"
+        );
+
+        let drill04_helper_derive_ok = concat!(
+            "#[derive(Debug, Clone)]\n",
+            "struct HelperTag(u8);\n",
+            "struct SessionSecret([u8; 32]);\n",
+            "impl SessionSecret { fn byte_len(&self) -> usize { 32 } }\n",
+            "impl core::fmt::Debug for SessionSecret {\n",
+            "    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n",
+            "        f.write_str(\"SessionSecret([REDACTED])\")\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let _h = HelperTag(1);\n",
+            "    let s = SessionSecret([0; 32]);\n",
+            "    let rendered = format!(\"{s:?}\");\n",
+            "    assert_eq!(s.byte_len(), 32);\n",
+            "    assert_eq!(rendered, \"SessionSecret([REDACTED])\");\n",
+            "    assert!(!rendered.contains(\"171\"));\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "04_secret_redaction_no_clone.rs",
+                drill04_helper_derive_ok
+            )
+            .is_ok(),
+            "يجب قبول #[derive(Debug, Clone)] على بنية مساعدة في التدريب 04"
         );
     }
 

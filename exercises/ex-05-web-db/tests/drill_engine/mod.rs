@@ -11,66 +11,236 @@ pub use ast_impl::{assert_drill_harness_self_checks, verify_drill_source_invaria
 #[cfg(not(test))]
 pub use standalone_fallback::{assert_drill_harness_self_checks, verify_drill_source_invariants};
 
-fn strip_comments_and_compact(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let b = src.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
-            let mut depth = 1usize;
-            i += 2;
-            while i + 1 < b.len() && depth > 0 {
-                if b[i] == b'/' && b[i + 1] == b'*' {
-                    depth += 1;
-                    i += 2;
-                } else if b[i] == b'*' && b[i + 1] == b'/' {
-                    depth -= 1;
-                    i += 2;
-                } else {
+#[cfg(not(test))]
+mod standalone_fallback {
+    struct ScannedSource {
+        code_compact: String,
+        literals_compact: Vec<String>,
+    }
+
+    /// ماسح معجمي خفيف لإصدار Rust 2024 يفصل الشيفرة المضغوطة عن التعليقات
+    /// والسلاسل النصية (`"..."`, `b"..."`, `c"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`)
+    /// حتى لا تتمكن سلاسل التمويه من خداع فحوص البنية في المسار المستقل.
+    fn scan_rust2024_source(src: &str) -> ScannedSource {
+        let mut code_compact = String::with_capacity(src.len());
+        let mut literals_compact = Vec::new();
+        let b = src.as_bytes();
+        let len = b.len();
+        let mut i = 0;
+
+        while i < len {
+            // تعليق سطري `// ...`
+            if i + 1 < len && b[i] == b'/' && b[i + 1] == b'/' {
+                while i < len && b[i] != b'\n' {
                     i += 1;
                 }
+                continue;
             }
-        } else {
+            // تعليق كتلي متداخل `/* ... */`
+            if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
+                let mut depth = 1usize;
+                i += 2;
+                while i < len && depth > 0 {
+                    if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if i + 1 < len && b[i] == b'*' && b[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            // سلاسل نصية أو محارف حرفية (Rust 2024)
+            if let Some((lit_end, content_range)) = try_scan_literal(src, i) {
+                if let Some((cs, ce)) = content_range {
+                    let compact_lit: String =
+                        src[cs..ce].chars().filter(|c| !c.is_whitespace()).collect();
+                    literals_compact.push(compact_lit);
+                }
+                i = lit_end;
+                continue;
+            }
+            // معرّفات كاملة حتى لا يُخلط آخر المعرّف مع بادئات `b`/`c`/`r`
+            if is_ident_start(src, i) {
+                while i < len && is_ident_continue(src, i) {
+                    let ch = src[i..].chars().next().unwrap_or(' ');
+                    code_compact.push(ch);
+                    i += ch.len_utf8();
+                }
+                continue;
+            }
             let ch = src[i..].chars().next().unwrap_or(' ');
             if !ch.is_whitespace() {
-                out.push(ch);
+                code_compact.push(ch);
             }
             i += ch.len_utf8();
         }
+
+        ScannedSource {
+            code_compact,
+            literals_compact,
+        }
     }
-    out
-}
 
-fn app_state_in_flight_is_thread_safe(raw_src: &str) -> bool {
-    let c = strip_comments_and_compact(raw_src);
-    let Some(start) = c.find("structAppState{") else {
-        return false;
-    };
-    let rest = &c[start + "structAppState{".len()..];
-    let Some(end) = rest.find('}') else {
-        return false;
-    };
-    let struct_body = &rest[..end];
-    let Some(field_idx) = struct_body.find("in_flight:") else {
-        return false;
-    };
-    let after_colon = &struct_body[field_idx + "in_flight:".len()..];
-    let field_ty = after_colon
-        .split_once(',')
-        .map_or(after_colon, |(ty, _)| ty);
-    field_ty.contains("AtomicUsize") || field_ty.contains("Mutex") || field_ty.contains("RwLock")
-}
+    fn try_scan_literal(src: &str, i: usize) -> Option<(usize, Option<(usize, usize)>)> {
+        let b = src.as_bytes();
+        let len = b.len();
 
-#[cfg(not(test))]
-mod standalone_fallback {
-    use super::{app_state_in_flight_is_thread_safe, strip_comments_and_compact};
+        if b[i] == b'"' {
+            let end = scan_quoted(b, i + 1, b'"');
+            let content_end = end.saturating_sub(1).max(i + 1);
+            return Some((end, Some((i + 1, content_end))));
+        }
+        if b[i] == b'b' {
+            if i + 1 < len && b[i + 1] == b'"' {
+                let end = scan_quoted(b, i + 2, b'"');
+                let content_end = end.saturating_sub(1).max(i + 2);
+                return Some((end, Some((i + 2, content_end))));
+            }
+            if i + 1 < len && b[i + 1] == b'\'' {
+                return Some((scan_quoted(b, i + 2, b'\''), None));
+            }
+            if i + 1 < len
+                && b[i + 1] == b'r'
+                && let Some((end, content)) = try_scan_raw_string(b, i + 2)
+            {
+                return Some((end, Some(content)));
+            }
+        }
+        if b[i] == b'c' {
+            if i + 1 < len && b[i + 1] == b'"' {
+                let end = scan_quoted(b, i + 2, b'"');
+                let content_end = end.saturating_sub(1).max(i + 2);
+                return Some((end, Some((i + 2, content_end))));
+            }
+            if i + 1 < len
+                && b[i + 1] == b'r'
+                && let Some((end, content)) = try_scan_raw_string(b, i + 2)
+            {
+                return Some((end, Some(content)));
+            }
+        }
+        if b[i] == b'r'
+            && let Some((end, content)) = try_scan_raw_string(b, i + 1)
+        {
+            return Some((end, Some(content)));
+        }
+        if b[i] == b'\''
+            && let Some(end) = try_scan_char_literal(src, i)
+        {
+            return Some((end, None));
+        }
+        None
+    }
+
+    fn scan_quoted(b: &[u8], mut i: usize, quote: u8) -> usize {
+        let len = b.len();
+        while i < len {
+            if b[i] == b'\\' {
+                i = (i + 2).min(len);
+            } else if b[i] == quote {
+                return i + 1;
+            } else {
+                i += 1;
+            }
+        }
+        len
+    }
+
+    fn try_scan_raw_string(b: &[u8], mut i: usize) -> Option<(usize, (usize, usize))> {
+        let len = b.len();
+        let mut hashes = 0usize;
+        while i < len && b[i] == b'#' {
+            hashes += 1;
+            i += 1;
+        }
+        if i >= len || b[i] != b'"' {
+            return None;
+        }
+        let content_start = i + 1;
+        i = content_start;
+        while i < len {
+            if b[i] == b'"' {
+                let mut matched = 0usize;
+                while matched < hashes && i + 1 + matched < len && b[i + 1 + matched] == b'#' {
+                    matched += 1;
+                }
+                if matched == hashes {
+                    return Some((i + 1 + hashes, (content_start, i)));
+                }
+            }
+            i += 1;
+        }
+        Some((len, (content_start, len)))
+    }
+
+    fn try_scan_char_literal(src: &str, i: usize) -> Option<usize> {
+        let rest = &src[i + 1..];
+        let mut chars = rest.char_indices();
+        let (_, first) = chars.next()?;
+        if first == '\\' {
+            let b = src.as_bytes();
+            let mut j = i + 2;
+            if j < b.len() {
+                j += 1;
+            }
+            while j < b.len() && b[j] != b'\'' && b[j] != b'\n' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'\'' {
+                return Some(j + 1);
+            }
+            return None;
+        }
+        if first == '\'' || first == '\n' {
+            return None;
+        }
+        let (next_rel, second) = chars.next()?;
+        if second == '\'' {
+            return Some(i + 1 + next_rel + 1);
+        }
+        None
+    }
+
+    fn is_ident_start(src: &str, i: usize) -> bool {
+        let ch = src[i..].chars().next().unwrap_or(' ');
+        ch == '_' || ch.is_alphabetic()
+    }
+
+    fn is_ident_continue(src: &str, i: usize) -> bool {
+        let ch = src[i..].chars().next().unwrap_or(' ');
+        ch == '_' || ch.is_alphanumeric()
+    }
+
+    fn app_state_in_flight_is_thread_safe(code_compact: &str) -> bool {
+        let Some(start) = code_compact.find("structAppState{") else {
+            return false;
+        };
+        let rest = &code_compact[start + "structAppState{".len()..];
+        let Some(end) = rest.find('}') else {
+            return false;
+        };
+        let struct_body = &rest[..end];
+        let Some(field_idx) = struct_body.find("in_flight:") else {
+            return false;
+        };
+        let after_colon = &struct_body[field_idx + "in_flight:".len()..];
+        let field_ty = after_colon
+            .split_once(',')
+            .map_or(after_colon, |(ty, _)| ty);
+        field_ty.contains("AtomicUsize")
+            || field_ty.contains("Mutex")
+            || field_ty.contains("RwLock")
+    }
 
     pub fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let c = strip_comments_and_compact(raw_src);
+        let scanned = scan_rust2024_source(raw_src);
+        let c = &scanned.code_compact;
+        let has_lit = |needle: &str| scanned.literals_compact.iter().any(|l| l == needle);
+
         match file_name {
             "01_sealed_auth_typestate.rs" => {
                 for req in [
@@ -78,11 +248,14 @@ mod standalone_fallback {
                     "pubstructVerified(());",
                     "pubtraitTokenState:sealed::Sealed",
                     "fnprotected_billing_handler",
-                    "billing:svc-payments",
-                    "tokenrevoked",
                 ] {
                     if !c.contains(req) {
                         return Err(format!("missing invariant `{req}` in {file_name}"));
+                    }
+                }
+                for lit in ["billing:svc-payments", "tokenrevoked"] {
+                    if !has_lit(lit) {
+                        return Err(format!("missing literal `{lit}` in {file_name}"));
                     }
                 }
             }
@@ -98,7 +271,7 @@ mod standalone_fallback {
                         return Err(format!("missing invariant `{req}` in {file_name}"));
                     }
                 }
-                if !app_state_in_flight_is_thread_safe(raw_src) {
+                if !app_state_in_flight_is_thread_safe(c) {
                     return Err(format!(
                         "missing thread-safe interior mutability (`AtomicUsize`/`Mutex`/`RwLock`) on `AppState::in_flight` in {file_name}"
                     ));
@@ -113,16 +286,14 @@ mod standalone_fallback {
                 if c.contains("Clone") || c.contains("Copy") {
                     return Err(format!("forbidden Clone/Copy in {file_name}"));
                 }
-                for req in [
-                    "fnprocess_payment",
-                    ".begin(",
-                    ".complete(",
-                    ".abort(",
-                    "idem-1",
-                    "idem-2",
-                ] {
+                for req in ["fnprocess_payment", ".begin(", ".complete(", ".abort("] {
                     if !c.contains(req) {
                         return Err(format!("missing invariant `{req}` in {file_name}"));
+                    }
+                }
+                for lit in ["idem-1", "idem-2"] {
+                    if !has_lit(lit) {
+                        return Err(format!("missing literal `{lit}` in {file_name}"));
                     }
                 }
             }
@@ -133,11 +304,14 @@ mod standalone_fallback {
                     "fnfetch_one",
                     "for<'r>FromRow<'r>",
                     "T::from_row(",
-                    "user:salma",
-                    "invalid",
                 ] {
                     if !c.contains(req) {
                         return Err(format!("missing invariant `{req}` in {file_name}"));
+                    }
+                }
+                for lit in ["user:salma", "invalid"] {
+                    if !has_lit(lit) {
+                        return Err(format!("missing literal `{lit}` in {file_name}"));
                     }
                 }
             }
@@ -160,12 +334,25 @@ mod standalone_fallback {
             verify_drill_source_invariants("02_send_sync_app_state.rs", plain_usize_bypass)
                 .is_err()
         );
+        let string_decoy_bypass = r##"
+            const DECOY: &str = "struct AppState { in_flight: AtomicUsize }";
+            const C_DECOY: &core::ffi::CStr = c"struct AppState { in_flight: Mutex<usize> }";
+            struct AppState { in_flight: usize }
+            fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
+            fn main() {
+                let state = mount_shared_state(AppState { in_flight: 2 });
+                assert_eq!(state.in_flight, 2);
+            }
+        "##;
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", string_decoy_bypass)
+                .is_err()
+        );
     }
 }
 
 #[cfg(test)]
 mod ast_impl {
-    use super::app_state_in_flight_is_thread_safe;
     use ex_guard_kit::ParsedSource;
 
     /// يتحقق من الثوابت البنيوية لملفات تدريبات المستوى 5 لمنع التحايل على أخطاء المترجم.
@@ -183,12 +370,7 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                let Some(handler) = parsed.fn_body("protected_billing_handler") else {
-                    return Err(
-                        "انتهاك بنية التدريب 01: يجب الإبقاء على `fn protected_billing_handler`."
-                            .to_string(),
-                    );
-                };
+                let handler = parsed.unique_fn_body(file_name, "protected_billing_handler")?;
                 if !handler.sig_contains_ident("AuthToken")
                     || !handler.sig_contains_ident("Verified")
                 {
@@ -197,9 +379,7 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 01: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("protected_billing_handler")
                     || !main_body.contains_call("verify")
                     || !main_body.contains_macro_call("assert_eq")
@@ -224,30 +404,24 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                let has_sync_type = parsed.contains_ident("AtomicUsize")
-                    || parsed.contains_ident("Mutex")
-                    || parsed.contains_ident("RwLock");
-                if !has_sync_type || !app_state_in_flight_is_thread_safe(raw_src) {
+                if !parsed.struct_field_type_contains_any_ident(
+                    "AppState",
+                    "in_flight",
+                    &["AtomicUsize", "Mutex", "RwLock"],
+                ) {
                     return Err(
                         "انتهاك التعديل الداخلي الآمن في التدريب 02: يجب استخدام نوع تعديل داخلي آمن بين الخيوط (`AtomicUsize` أو `Mutex` أو `RwLock`) للحقل `AppState::in_flight` بدل `usize` العادي."
                             .to_string(),
                     );
                 }
-                let Some(mount) = parsed.fn_body("mount_shared_state") else {
-                    return Err(
-                        "انتهاك بنية التدريب 02: يجب الإبقاء على `fn mount_shared_state`."
-                            .to_string(),
-                    );
-                };
+                let mount = parsed.unique_fn_body(file_name, "mount_shared_state")?;
                 if !mount.sig_compact().contains("Send+Sync+'static") {
                     return Err(
                         "انتهاك توقيع التدريب 02: يجب الإبقاء على قيد `Send + Sync + 'static` في `mount_shared_state`."
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 02: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 let main_compact = main_body.body_compact();
                 if main_compact.contains("letmutstate") {
                     return Err(
@@ -283,12 +457,7 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                let Some(fn_body) = parsed.fn_body("process_payment") else {
-                    return Err(
-                        "انتهاك بنية التدريب 03: يجب الإبقاء على الدالة `fn process_payment` بجسم متوازن."
-                            .to_string(),
-                    );
-                };
+                let fn_body = parsed.unique_fn_body(file_name, "process_payment")?;
                 if !fn_body.contains_call("begin")
                     || !fn_body.contains_call("complete")
                     || !fn_body.contains_call("abort")
@@ -298,9 +467,7 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 03: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("process_payment")
                     || !main_body.contains_macro_call("assert_eq")
                 {
@@ -326,12 +493,7 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                let Some(fetch) = parsed.fn_body("fetch_one") else {
-                    return Err(
-                        "انتهاك بنية التدريب 04: يجب الإبقاء على الدالة `fn fetch_one` بجسم متوازن."
-                            .to_string(),
-                    );
-                };
+                let fetch = parsed.unique_fn_body(file_name, "fetch_one")?;
                 if !fetch.has_hrtb_trait_bound("FromRow") {
                     return Err(
                         "انتهاك ثابت HRTB في التدريب 04: يجب استخدام قيد عالي الرتبة `for<'r> FromRow<'r>` في توقيع `fetch_one`."
@@ -344,9 +506,7 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                let Some(main_body) = parsed.fn_body("main") else {
-                    return Err("انتهاك بنية التدريب 04: يجب الإبقاء على `fn main`.".to_string());
-                };
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_call("fetch_one")
                     || !main_body.contains_macro_call("assert_eq")
                 {
@@ -429,6 +589,41 @@ fn alpha_demo<T: Default>(input: T) -> usize {
             verify_drill_source_invariants("02_send_sync_app_state.rs", plain_usize_bypass)
                 .is_err(),
             "self-check: plain mutable usize bypass must be rejected for 02_send_sync_app_state.rs"
+        );
+
+        let string_decoy_bypass = r##"
+            const DECOY: &str = "struct AppState { in_flight: AtomicUsize }";
+            struct AppState { in_flight: usize }
+            fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
+            fn main() {
+                let state = mount_shared_state(AppState { in_flight: 2 });
+                let _ = state.in_flight.checked_add(0);
+                assert_eq!(state.in_flight, 2);
+            }
+        "##;
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", string_decoy_bypass)
+                .is_err(),
+            "self-check: string decoy AppState bypass must be rejected for 02_send_sync_app_state.rs"
+        );
+
+        let mod_decoy_bypass = r#"
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            struct AppState { in_flight: AtomicUsize }
+            fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
+            #[allow(dead_code)]
+            mod decoy {
+                fn main() {
+                    let state = super::mount_shared_state(super::AppState { in_flight: super::AtomicUsize::new(0) });
+                    state.in_flight.fetch_add(2, super::Ordering::Relaxed);
+                    assert_eq!(2, 2);
+                }
+            }
+            fn main() {}
+        "#;
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", mod_decoy_bypass).is_err(),
+            "self-check: mod decoy main bypass must be rejected for 02_send_sync_app_state.rs"
         );
     }
 }

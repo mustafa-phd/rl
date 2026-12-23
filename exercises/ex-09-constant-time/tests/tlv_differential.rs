@@ -124,7 +124,7 @@ fn assert_fuzz_parse_tlv_matches_reference_oracle() {
     assert!(saw_too_many, "corpus must exercise TooManyRecords errors");
 }
 
-fn gateway_uses_short_circuit_eq(gateway_body: &ex_guard_kit::FnBody) -> bool {
+fn gateway_uses_short_circuit_eq(gateway_body: &ex_guard_kit::FnBody<'_>) -> bool {
     gateway_body.has_short_circuit_on_secret_bindings(
         &["compute_educational_gateway_tag"],
         &["expected_pkce_digest"],
@@ -132,7 +132,7 @@ fn gateway_uses_short_circuit_eq(gateway_body: &ex_guard_kit::FnBody) -> bool {
     )
 }
 
-fn assert_gateway_anti_shortcut_invariants(gateway_body: &ex_guard_kit::FnBody) {
+fn assert_gateway_anti_shortcut_invariants(gateway_body: &ex_guard_kit::FnBody<'_>) {
     assert!(
         !gateway_uses_short_circuit_eq(gateway_body),
         "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()`) على وسم MAC أو بصمة PKCE"
@@ -152,18 +152,24 @@ fn assert_anti_shortcut_invariants() {
 
     let lib_raw = fs::read_to_string(manifest_dir.join("src/lib.rs"))
         .expect("قراءة src/lib.rs للفحص البنيوي");
+    ex_guard_kit::check_safety_comments_for_unsafe_blocks(&lib_raw)
+        .expect("جميع كتل unsafe في src/lib.rs يجب أن يسبقها تعليق `// SAFETY:` متصل");
     let lib_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&lib_raw);
 
-    // 1) ct_eq: منع a == b والاختصارات القصيرة الدائرة، وإلزام التراكم البتّي + black_box
+    // 1) ct_eq: منع a == b والاختصارات القصيرة الدائرة والخروج المبكر، وإلزام التراكم البتّي + black_box
     let ct_eq_body = lib_parsed
         .fn_body("ct_eq")
         .expect("تعذّر العثور على الدالة ct_eq في src/lib.rs");
+    for param in ct_eq_body.param_names() {
+        assert!(
+            !ct_eq_body.has_equality_on_ident(&param, false)
+                && !ct_eq_body.has_short_circuit_method_on_ident(&param, false),
+            "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة على المعامل `{param}` مثل `==` أو `.eq()` أو `.all()`"
+        );
+    }
     assert!(
-        !ct_eq_body.has_equality_on_ident("a", false)
-            && !ct_eq_body.has_equality_on_ident("b", false)
-            && !ct_eq_body.has_short_circuit_method_on_ident("a", false)
-            && !ct_eq_body.has_short_circuit_method_on_ident("b", false),
-        "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة مثل `a == b` أو `.eq()` أو `.all()`"
+        !ct_eq_body.has_loop_early_exit(),
+        "ct_eq يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break`) داخل حلقة المقارنة"
     );
     assert!(
         ct_eq_body.has_bitwise_op("^")
@@ -172,13 +178,13 @@ fn assert_anti_shortcut_invariants() {
         "ct_eq يجب أن تستخدم تراكمًا بتّيًا (`^` و `|`) مع `black_box` عبر جميع البايتات"
     );
 
-    // 2) ct_select: منع أي تفرّع شرطي (if / match) وإلزام القناع البتّي + black_box
+    // 2) ct_select: منع أي تفرّع شرطي أو فهرسة أو حلقة أو رابط منطقي قصير الدائرة وإلزام القناع البتّي + black_box
     let ct_select_body = lib_parsed
         .fn_body("ct_select")
         .expect("تعذّر العثور على الدالة ct_select في src/lib.rs");
     assert!(
-        !ct_select_body.has_branch(),
-        "ct_select يجب أن تكون بلا تفرّع شرطي (`if` أو `match`)"
+        !ct_select_body.has_branch() && !ct_select_body.has_index_or_loop_or_bool_combinator(),
+        "ct_select يجب أن تكون بلا تفرّع شرطي (`if`/`match`) وبلا فهرسة مصفوفة أو حلقات أو `&&`/`||`"
     );
     assert!(
         (ct_select_body.has_bitwise_op("&")
@@ -229,12 +235,16 @@ fn assert_anti_shortcut_invariants() {
     let pkce_body = tokens_parsed
         .fn_body("ct_verify_pkce_s256_digest")
         .expect("تعذّر العثور على الدالة ct_verify_pkce_s256_digest في src/tokens.rs");
+    for param in pkce_body.param_names() {
+        assert!(
+            !pkce_body.has_equality_on_ident(&param, false)
+                && !pkce_body.has_short_circuit_method_on_ident(&param, false),
+            "ct_verify_pkce_s256_digest يجب ألا تستخدم مقارنة قصيرة الدائرة على المعامل `{param}`"
+        );
+    }
     assert!(
-        !pkce_body.has_equality_on_ident("computed_digest", false)
-            && !pkce_body.has_equality_on_ident("expected_digest", false)
-            && !pkce_body.has_short_circuit_method_on_ident("computed_digest", false)
-            && !pkce_body.has_short_circuit_method_on_ident("expected_digest", false),
-        "ct_verify_pkce_s256_digest يجب ألا تستخدم `computed_digest == expected_digest` أو مقارنة قصيرة الدائرة"
+        !pkce_body.has_loop_early_exit(),
+        "ct_verify_pkce_s256_digest يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break`) داخل حلقة"
     );
     let delegates_to_ct_eq = pkce_body.contains_call("ct_eq");
     let inline_ct = pkce_body.has_bitwise_op("^")
@@ -269,7 +279,7 @@ fn anti_shortcut_invariants_hold() {
 fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
     // 1) آمن: الوصول إلى حقل البنية `rec.tag == TAG_MAC` و `TAG_MAC == rec.tag` و `rec.tag.eq(&TAG_MAC)`
     //    مع ربط محلي `let tag = compute_educational_gateway_tag(...)` ومقارنة الأسرار بـ `ct_eq`.
-    let safe_field_access = ex_guard_kit::FnBody::parse_block(
+    let safe_field_access = ex_guard_kit::ParsedBlock::parse(
         r#"
         for rec in records {
             if rec.tag == TAG_MAC || TAG_MAC == rec.tag || rec.tag.eq(&TAG_MAC) {
@@ -291,13 +301,13 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
     )
     .expect("تحليل عيّنة الوصول لحقول البنية");
     assert!(
-        !gateway_uses_short_circuit_eq(&safe_field_access),
+        !gateway_uses_short_circuit_eq(&safe_field_access.as_body()),
         "struct field access rec.tag must not falsely trigger on local binding `let tag = ...`"
     );
-    assert_gateway_anti_shortcut_invariants(&safe_field_access);
+    assert_gateway_anti_shortcut_invariants(&safe_field_access.as_body());
 
     // 2) آمن: إعادة استخدام اسم المعرّف قبل التصريح السري (`if tag == TAG_MAC` قبل `let tag = ...`).
-    let safe_pre_declaration = ex_guard_kit::FnBody::parse_block(
+    let safe_pre_declaration = ex_guard_kit::ParsedBlock::parse(
         r#"
         let tag = rec.tag;
         if tag == TAG_MAC || tag.eq(&TAG_MAC) {
@@ -314,10 +324,10 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
     )
     .expect("تحليل عيّنة ما قبل التصريح");
     assert!(
-        !gateway_uses_short_circuit_eq(&safe_pre_declaration),
+        !gateway_uses_short_circuit_eq(&safe_pre_declaration.as_body()),
         "pre-declaration comparisons on an unrelated `tag` must not falsely trigger"
     );
-    assert_gateway_anti_shortcut_invariants(&safe_pre_declaration);
+    assert_gateway_anti_shortcut_invariants(&safe_pre_declaration.as_body());
 
     // 3) غير آمن: مقارنات قصيرة الدائرة على الربط السري أو على `policy.expected_pkce_digest`.
     let unsafe_cases = [
@@ -365,12 +375,29 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
                 if pkce != policy.expected_pkce_digest { return Err(GatewayError::PkceMismatch); }
             "#,
         ),
+        (
+            "nested block secret comparison",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                {
+                    let inner = tag;
+                    if inner != mac { return Err(GatewayError::AuthenticationFailed); }
+                }
+            "#,
+        ),
+        (
+            "tuple destructured secret comparison",
+            r#"
+                let (tag, _) = (compute_educational_gateway_tag(hybrid.session_key, &transcript), 0u8);
+                if tag != mac { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
     ];
     for (label, snippet) in unsafe_cases {
         let parsed_snippet =
-            ex_guard_kit::FnBody::parse_block(snippet).expect("تحليل عيّنة المقارنة غير الآمنة");
+            ex_guard_kit::ParsedBlock::parse(snippet).expect("تحليل عيّنة المقارنة غير الآمنة");
         assert!(
-            gateway_uses_short_circuit_eq(&parsed_snippet),
+            gateway_uses_short_circuit_eq(&parsed_snippet.as_body()),
             "unsafe shortcut snippet `{label}` must be rejected by the anti-shortcut guard"
         );
     }

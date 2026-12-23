@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(metrics.snapshot(), (0, 0, 4));
     }
 
-    fn uses_chunked_8_lanes(body: &ex_guard_kit::FnBody, elem_ty: &str) -> bool {
+    fn uses_chunked_8_lanes(body: &ex_guard_kit::FnBody<'_>, elem_ty: &str) -> bool {
         let compact = body.body_compact();
         let typed_chunks = format!("[{elem_ty};8]");
         let has_chunk_8 = compact.contains("chunks_exact(8)")
@@ -320,7 +320,7 @@ mod tests {
         has_chunk_8 && has_multi_lane
     }
 
-    fn uses_swar_error_flag_scan(body: &ex_guard_kit::FnBody) -> bool {
+    fn uses_swar_error_flag_scan(body: &ex_guard_kit::FnBody<'_>) -> bool {
         if body.contains_call("delim_pair_mask_u64") {
             return true;
         }
