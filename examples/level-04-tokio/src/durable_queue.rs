@@ -305,7 +305,7 @@ pub fn full_jitter_backoff(
     let shift = attempt.saturating_sub(1).min(20);
     let factor = 1u32 << shift;
     let max_delay = base.saturating_mul(factor).min(cap);
-    let max_millis = max_delay.as_millis() as u64;
+    let max_millis = u64::try_from(max_delay.as_millis()).unwrap_or(u64::MAX);
     if max_millis == 0 {
         return Duration::ZERO;
     }
@@ -314,7 +314,9 @@ pub fn full_jitter_backoff(
         .wrapping_add(0x9E37_79B9_7F4A_7C15)
         .wrapping_mul(0xBF58_476D_1CE4_E5B9);
     let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    let jitter_ms = (mixed ^ (mixed >> 31)) % (max_millis + 1);
+    let mixed = mixed ^ (mixed >> 31);
+    let jitter_ms = u64::try_from(u128::from(mixed) % (u128::from(max_millis) + 1))
+        .expect("remainder modulo u128::from(max_millis) + 1 always fits in u64");
     Duration::from_millis(jitter_ms)
 }
 
@@ -1154,5 +1156,37 @@ mod tests {
             JobStatus::Leased { ref owner, lease_token, .. }
                 if owner == "node-reclaimer" && lease_token == reclaimed.lease_token
         ));
+    }
+
+    #[test]
+    fn full_jitter_backoff_handles_u64_max_and_saturating_durations_without_overflow() {
+        let u64_max_ms = Duration::from_millis(u64::MAX);
+        let u64_max_plus_one_ms = u64_max_ms + Duration::from_millis(1);
+
+        for seed in [0u64, 1, 42, u64::MAX] {
+            let at_u64_max = full_jitter_backoff(u64_max_ms, u64_max_ms, 1, seed);
+            let at_plus_one =
+                full_jitter_backoff(u64_max_plus_one_ms, u64_max_plus_one_ms, 1, seed);
+            let at_duration_max = full_jitter_backoff(Duration::MAX, Duration::MAX, 1, seed);
+
+            assert!(at_u64_max <= u64_max_ms);
+            assert_eq!(at_plus_one, at_u64_max);
+            assert_eq!(at_duration_max, at_u64_max);
+        }
+
+        // Verify that a 2^64 ms cap saturates to u64::MAX ms instead of truncating to 0
+        let non_zero = full_jitter_backoff(u64_max_plus_one_ms, u64_max_plus_one_ms, 1, 42);
+        assert!(non_zero > Duration::ZERO);
+
+        // Sub-millisecond caps still return Duration::ZERO
+        assert_eq!(
+            full_jitter_backoff(
+                Duration::from_micros(500),
+                Duration::from_micros(999),
+                1,
+                42
+            ),
+            Duration::ZERO
+        );
     }
 }

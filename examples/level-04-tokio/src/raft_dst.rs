@@ -30,6 +30,14 @@ pub trait Rng {
         low + (self.next_u64() % (high - low))
     }
 
+    fn gen_range_inclusive(&mut self, low: u64, high: u64) -> u64 {
+        assert!(low <= high, "gen_range_inclusive requires low <= high");
+        let span = u128::from(high - low) + 1;
+        let offset = u64::try_from(u128::from(self.next_u64()) % span)
+            .expect("offset modulo inclusive span always fits in u64");
+        low + offset
+    }
+
     fn chance(&mut self, percent: u64) -> bool {
         (self.next_u64() % 100) < percent
     }
@@ -329,7 +337,7 @@ impl Network for SimNetwork {
             self.faults.min_delay
         } else {
             self.rng
-                .gen_range(self.faults.min_delay, self.faults.max_delay + 1)
+                .gen_range_inclusive(self.faults.min_delay, self.faults.max_delay)
         };
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -2571,5 +2579,100 @@ mod tests {
         );
         assert_eq!(node.role, Role::Candidate);
         assert_eq!(node.current_term, 3);
+    }
+
+    #[test]
+    fn rng_gen_range_inclusive_handles_u64_max_bounds_and_matches_gen_range() {
+        // Non-overflowing inputs match gen_range(low, high + 1) bit-for-bit with identical draws
+        let mut rng_a = SimRng::new(12345);
+        let mut rng_b = SimRng::new(12345);
+        for _ in 0..64 {
+            assert_eq!(
+                rng_a.gen_range_inclusive(1, 5),
+                rng_b.gen_range(1, 6),
+                "gen_range_inclusive must match gen_range(low, high + 1)"
+            );
+        }
+
+        // Full u64 range [0, u64::MAX] must not overflow and returns the exact raw draw
+        let mut raw_rng = SimRng::new(999);
+        let mut incl_rng = SimRng::new(999);
+        for _ in 0..16 {
+            assert_eq!(
+                incl_rng.gen_range_inclusive(0, u64::MAX),
+                raw_rng.next_u64()
+            );
+        }
+
+        // Boundary ranges touching u64::MAX
+        let mut rng = SimRng::new(2026);
+        assert_eq!(rng.gen_range_inclusive(u64::MAX, u64::MAX), u64::MAX);
+        let mut saw_low = false;
+        let mut saw_high = false;
+        for _ in 0..64 {
+            let v = rng.gen_range_inclusive(u64::MAX - 1, u64::MAX);
+            assert!(v == u64::MAX - 1 || v == u64::MAX);
+            if v == u64::MAX - 1 {
+                saw_low = true;
+            } else {
+                saw_high = true;
+            }
+            let wide = rng.gen_range_inclusive(1, u64::MAX);
+            assert!(wide >= 1);
+        }
+        assert!(saw_low && saw_high);
+    }
+
+    #[test]
+    #[should_panic(expected = "gen_range_inclusive requires low <= high")]
+    fn rng_gen_range_inclusive_panics_when_low_exceeds_high() {
+        let mut rng = SimRng::new(1);
+        let _ = rng.gen_range_inclusive(10, 9);
+    }
+
+    #[test]
+    fn sim_network_send_handles_u64_max_delay_without_overflow() {
+        let mut net = SimNetwork::new(
+            42,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: u64::MAX,
+            },
+        );
+        net.set_now(10);
+        net.send(
+            0,
+            1,
+            Rpc::RequestVoteReply {
+                term: 1,
+                vote_granted: true,
+            },
+        );
+        assert_eq!(net.stats().sent, 1);
+        let delivered = net.pop_ready(u64::MAX);
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].deliver_at >= 11);
+
+        let mut net_high = SimNetwork::new(
+            7,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: u64::MAX - 1,
+                max_delay: u64::MAX,
+            },
+        );
+        net_high.set_now(5);
+        net_high.send(
+            1,
+            2,
+            Rpc::RequestVoteReply {
+                term: 2,
+                vote_granted: false,
+            },
+        );
+        let delivered_high = net_high.pop_ready(u64::MAX);
+        assert_eq!(delivered_high.len(), 1);
+        assert_eq!(delivered_high[0].deliver_at, u64::MAX);
     }
 }
