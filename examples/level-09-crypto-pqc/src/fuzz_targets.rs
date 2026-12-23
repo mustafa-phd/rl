@@ -137,6 +137,15 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
         offset = end;
         step = (step % 7) + 1;
     }
+    let was_idle = decoder.is_idle();
+    let expected = if was_idle {
+        Ok(())
+    } else {
+        Err(framing::DecodeError::Truncated)
+    };
+    assert_eq!(decoder.finish(), expected);
+    assert!(decoder.is_idle());
+    assert_eq!(decoder.buffered_len(), 0);
 
     let mut u = Unstructured::new(data);
     if let Ok(cap_hint) = u.arbitrary::<u16>() {
@@ -158,6 +167,15 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
             }
             assert!(structured.buffered_len() <= structured.max_buf());
         }
+        let structured_was_idle = structured.is_idle();
+        let expected_structured = if structured_was_idle {
+            Ok(())
+        } else {
+            Err(framing::DecodeError::Truncated)
+        };
+        assert_eq!(structured.finish(), expected_structured);
+        assert!(structured.is_idle());
+        assert_eq!(structured.buffered_len(), 0);
     }
 }
 

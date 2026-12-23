@@ -338,6 +338,7 @@ pub enum DecodeError {
     BufferOverflow,
     UnsupportedVersion(u8),
     PayloadTooLarge(usize),
+    Truncated,
 }
 
 impl fmt::Display for DecodeError {
@@ -353,6 +354,7 @@ impl fmt::Display for DecodeError {
                     "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})"
                 )
             }
+            Self::Truncated => f.write_str("truncated frame at end of stream"),
         }
     }
 }
@@ -405,6 +407,24 @@ impl FrameDecoder {
     /// يعيد عدد البايتات المعلّقة حاليًا داخل مخزن آلة الحالة.
     pub fn buffered_len(&self) -> usize {
         self.buf.len()
+    }
+
+    /// يعيد `true` فقط عندما تكون آلة الحالة عند حدّ إطار نظيف (في انتظار ترويسة جديدة
+    /// ومخزنها فارغ تمامًا دون أي بايتات أو ترويسة مسحوبة معلّقة).
+    pub fn is_idle(&self) -> bool {
+        self.state == DecoderState::ReadingHeader && self.buf.is_empty()
+    }
+
+    /// يغلق التدفّق عند نهاية الاتصال (`EOF`) وفق مبدأ الإغلاق الآمن (`Fail-Closed`):
+    /// يعيد `Ok(())` فقط إذا كانت آلة الحالة خاملة (`is_idle()`), وإلا يفرّغ المخزن
+    /// ويعيد ضبط الحالة إلى `ReadingHeader` ويرفض التدفّق بـ [`DecodeError::Truncated`].
+    pub fn finish(&mut self) -> Result<(), DecodeError> {
+        if self.is_idle() {
+            return Ok(());
+        }
+        self.buf.clear();
+        self.state = DecoderState::ReadingHeader;
+        Err(DecodeError::Truncated)
     }
 
     /// يغذّي آلة الحالة بدفعة بايتات جديدة مع رفض تجاوز السقف قبل أي تخصيص.
@@ -877,5 +897,89 @@ mod tests {
         );
         assert_eq!(dec.next_frame(), Err(DecodeError::PayloadTooLarge(1025)));
         assert_eq!(dec.buffered_len(), 0);
+    }
+
+    #[test]
+    fn frame_decoder_finish_accepts_clean_eof_and_rejects_truncation() {
+        // 1) نهاية تدفّق نظيفة على محلّل خامل جديد
+        let mut dec = FrameDecoder::new();
+        assert!(dec.is_idle());
+        assert_eq!(dec.finish(), Ok(()));
+        assert!(dec.is_idle());
+        assert_eq!(dec.buffered_len(), 0);
+
+        // 2) نهاية تدفّق نظيفة بعد إطار مكتمل غير فارغ ثم إطار صفري الطول (len == 0)
+        let full = encode_frame(PROTOCOL_VERSION, 0x01, b"ok").unwrap();
+        let empty = encode_frame(PROTOCOL_VERSION, 0x02, b"").unwrap();
+        dec.push(&full).unwrap();
+        assert!(!dec.is_idle());
+        assert_eq!(
+            dec.next_frame().unwrap(),
+            Some(OwnedFrame {
+                version: PROTOCOL_VERSION,
+                flags: 0x01,
+                payload: b"ok".to_vec(),
+            })
+        );
+        assert!(dec.is_idle());
+        assert_eq!(dec.finish(), Ok(()));
+
+        dec.push(&empty).unwrap();
+        assert_eq!(
+            dec.next_frame().unwrap(),
+            Some(OwnedFrame {
+                version: PROTOCOL_VERSION,
+                flags: 0x02,
+                payload: Vec::new(),
+            })
+        );
+        assert!(dec.is_idle());
+        assert_eq!(dec.finish(), Ok(()));
+
+        // 3) نهاية تدفّق وسط الترويسة (بايتان فقط من أصل 4)
+        dec.push(&[PROTOCOL_VERSION, 0x00]).unwrap();
+        assert_eq!(dec.next_frame(), Ok(None));
+        assert_eq!(dec.buffered_len(), 2);
+        assert!(!dec.is_idle());
+        assert_eq!(dec.finish(), Err(DecodeError::Truncated));
+        assert!(dec.is_idle());
+        assert_eq!(dec.buffered_len(), 0);
+
+        // 4) نهاية تدفّق فور سحب الترويسة: buffered_len() == 0 لكن الآلة تنتظر 4 بايتات حمولة
+        dec.push(&[PROTOCOL_VERSION, 0x05, 0x00, 0x04]).unwrap();
+        assert_eq!(dec.next_frame(), Ok(None));
+        assert_eq!(dec.buffered_len(), 0);
+        assert!(!dec.is_idle());
+        assert_eq!(dec.finish(), Err(DecodeError::Truncated));
+        assert!(dec.is_idle());
+        assert_eq!(dec.buffered_len(), 0);
+
+        // 5) نهاية تدفّق وسط الحمولة (ترويسة تطلب 4 بايتات ووصل بايتان فقط)
+        dec.push(&[PROTOCOL_VERSION, 0x05, 0x00, 0x04, b'a', b'b'])
+            .unwrap();
+        assert_eq!(dec.next_frame(), Ok(None));
+        assert_eq!(dec.buffered_len(), 2);
+        assert!(!dec.is_idle());
+        assert_eq!(dec.finish(), Err(DecodeError::Truncated));
+        assert!(dec.is_idle());
+        assert_eq!(dec.buffered_len(), 0);
+
+        // 6) التحقق من إعادة الاستخدام الآمن بعد خطأ البتر وتنسيق رسالة العرض Display
+        assert_eq!(
+            DecodeError::Truncated.to_string(),
+            "truncated frame at end of stream"
+        );
+        let recovery = encode_frame(PROTOCOL_VERSION, 0x07, b"reuse").unwrap();
+        dec.push(&recovery).unwrap();
+        assert_eq!(
+            dec.next_frame().unwrap(),
+            Some(OwnedFrame {
+                version: PROTOCOL_VERSION,
+                flags: 0x07,
+                payload: b"reuse".to_vec(),
+            })
+        );
+        assert!(dec.is_idle());
+        assert_eq!(dec.finish(), Ok(()));
     }
 }

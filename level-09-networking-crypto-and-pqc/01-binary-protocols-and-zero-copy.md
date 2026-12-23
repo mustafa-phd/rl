@@ -319,10 +319,12 @@ fn main() -> io::Result<()> {
 
 ### 2. آلة الحالة التراكمية للقراءات الجزئية غير الحاجزة (`Non-Blocking State Machine`)
 
-في الخوادم غير الحاجزة (`epoll`/`kqueue`/Tokio) لا يمكنك تعليق الخيط داخل `read_exact`، بل تصل دفعات بايتات عشوائية (من بايت واحد حتى عدة إطارات ملتصقة). الحل الهندسي هو **آلة حالة صريحة فوق مخزن محدود السعة (`buf`)** تستهلك الترويسة ثم الحمولة المكتملة عبر `drain` (وفي الإنتاج عالي الإنتاجية يُستبدل `drain` بمؤشّر قراءة `read_pos` مع ضغط دوري أو مخزن حلقي `Ring Buffer` لتفادي إزاحة البايتات المتبقية):
+في الخوادم غير الحاجزة (`epoll`/`kqueue`/Tokio) لا يمكنك تعليق الخيط داخل `read_exact`، بل تصل دفعات بايتات عشوائية (من بايت واحد حتى عدة إطارات ملتصقة). الحل الهندسي هو **آلة حالة صريحة فوق مخزن محدود السعة (`buf`)** تستهلك الترويسة ثم الحمولة المكتملة عبر `drain` (وفي الإنتاج عالي الإنتاجية يُستبدل `drain` بمؤشّر قراءة `read_pos` مع ضغط دوري أو مخزن حلقي `Ring Buffer` لتفادي إزاحة البايتات المتبقية).
+
+**لماذا لا يكفي `buffered_len() == 0` لاكتشاف البتر عند `EOF`؟** لأن `next_frame` تسحب الترويسة (`HEADER_LEN` بايتات) إلى حالة خاصة `State::ReadingPayload` وتعيد `Ok(None)` ريثما تصل الحمولة؛ عندها يصبح المخزن فارغًا (`buffered_len() == 0`) رغم أن الإطار مبتور. لذلك يجب إغلاق التدفّق صراحةً عبر **`finish()`** (المبنِي على **`is_idle()`**) وفق مبدأ **الإغلاق الآمن (`Fail-Closed`)**: ينجح فقط عند حدّ إطار نظيف، وإلا يُفرّغ الحالة ويعيد `DecodeError::Truncated`:
 
 ```rust
-// آلة حالة تراكمية تفك تجميع الإطارات عبر تجزئة عشوائية (بايت-بايت أو عدة إطارات مدمجة)
+// آلة حالة تراكمية تفك تجميع الإطارات مع كشف البتر الصريح عند EOF
 const HEADER_LEN: usize = 4;
 const MAX_PAYLOAD: usize = 64;
 const MAX_FRAME_LEN: usize = HEADER_LEN + MAX_PAYLOAD;
@@ -330,30 +332,18 @@ const MAX_FRAME_LEN: usize = HEADER_LEN + MAX_PAYLOAD;
 const MAX_BUF: usize = 2 * MAX_FRAME_LEN;
 
 #[derive(Debug, PartialEq)]
-enum DecodeError {
-    BufferOverflow,
-    UnsupportedVersion(u8),
-    PayloadTooLarge(u16),
-}
+enum DecodeError { BufferOverflow, UnsupportedVersion(u8), PayloadTooLarge(u16), Truncated }
 
-enum State {
-    ReadingHeader,
-    ReadingPayload { version: u8, flags: u8, len: usize },
-}
+#[derive(PartialEq)]
+enum State { ReadingHeader, ReadingPayload { version: u8, flags: u8, len: usize } }
 
-struct FrameDecoder {
-    buf: Vec<u8>,
-    state: State,
-}
+struct FrameDecoder { buf: Vec<u8>, state: State }
 
 impl FrameDecoder {
-    fn new() -> Self {
-        Self { buf: Vec::with_capacity(MAX_BUF), state: State::ReadingHeader }
-    }
-
-    fn buffered_len(&self) -> usize {
-        self.buf.len()
-    }
+    fn new() -> Self { Self { buf: Vec::with_capacity(MAX_BUF), state: State::ReadingHeader } }
+    fn buffered_len(&self) -> usize { self.buf.len() }
+    fn is_idle(&self) -> bool { self.state == State::ReadingHeader && self.buf.is_empty() }
+    fn reset(&mut self) { self.buf.clear(); self.state = State::ReadingHeader; }
 
     fn push(&mut self, chunk: &[u8]) -> Result<(), DecodeError> {
         if self.buf.len().saturating_add(chunk.len()) > MAX_BUF {
@@ -368,29 +358,22 @@ impl FrameDecoder {
         loop {
             match self.state {
                 State::ReadingHeader => {
-                    if self.buf.len() < HEADER_LEN {
-                        return Ok(None);
-                    }
-                    let version = self.buf[0];
+                    if self.buf.len() < HEADER_LEN { return Ok(None); }
+                    let (version, flags) = (self.buf[0], self.buf[1]);
                     if version != 1 {
-                        self.buf.clear();
-                        self.state = State::ReadingHeader;
+                        self.reset();
                         return Err(DecodeError::UnsupportedVersion(version));
                     }
-                    let flags = self.buf[1];
                     let len = u16::from_be_bytes([self.buf[2], self.buf[3]]);
                     if usize::from(len) > MAX_PAYLOAD {
-                        self.buf.clear();
-                        self.state = State::ReadingHeader;
+                        self.reset();
                         return Err(DecodeError::PayloadTooLarge(len));
                     }
                     self.buf.drain(..HEADER_LEN);
                     self.state = State::ReadingPayload { version, flags, len: usize::from(len) };
                 }
                 State::ReadingPayload { version, flags, len } => {
-                    if self.buf.len() < len {
-                        return Ok(None);
-                    }
+                    if self.buf.len() < len { return Ok(None); }
                     let payload = self.buf.drain(..len).collect();
                     self.state = State::ReadingHeader;
                     return Ok(Some((version, flags, payload)));
@@ -398,27 +381,44 @@ impl FrameDecoder {
             }
         }
     }
+
+    // إغلاق آمن عند EOF: يرفض أي بايتات أو ترويسة مسحوبة غير مكتملة ويعيد الآلة لوضع الخمول
+    fn finish(&mut self) -> Result<(), DecodeError> {
+        if self.is_idle() { return Ok(()); }
+        self.reset();
+        Err(DecodeError::Truncated)
+    }
 }
 
 fn main() {
     let mut dec = FrameDecoder::new();
-    // إطاران ملتصقان يُغذَّيان مجزَّأَين ببايت واحد في كل مرة ثم دفعة مجمّعة
     let wire = [0x01, 0x01, 0x00, 0x02, b'h', b'i', 0x01, 0x02, 0x00, 0x03, b'b', b'y', b'e'];
     let mut decoded = Vec::new();
     for b in &wire[..5] {
         dec.push(&[*b]).unwrap();
         if let Some(f) = dec.next_frame().unwrap() { decoded.push(f); }
     }
-    assert!(decoded.is_empty()); // لم يكتمل الإطار الأول بعد
+    assert!(decoded.is_empty());
     dec.push(&wire[5..]).unwrap();
     while let Some(f) = dec.next_frame().unwrap() { decoded.push(f); }
     assert_eq!(decoded, vec![(1, 1, b"hi".to_vec()), (1, 2, b"bye".to_vec())]);
+    assert!(dec.is_idle());
+    assert_eq!(dec.finish(), Ok(()));
+
+    // EOF فور سحب الترويسة: buffered_len() == 0 لكن الآلة ليست خاملة فيرفضه finish() ويعيد ضبطها
+    let mut eof = FrameDecoder::new();
+    eof.push(&[0x01, 0x00, 0x00, 0x04]).unwrap();
+    assert_eq!(eof.next_frame(), Ok(None));
+    assert_eq!(eof.buffered_len(), 0);
+    assert!(!eof.is_idle());
+    assert_eq!(eof.finish(), Err(DecodeError::Truncated));
+    assert!(eof.is_idle());
 
     // تنظيف المخزن بالكامل فور خطأ الترويسة يمنع بقاء بايتات مسمومة
     let mut bad = FrameDecoder::new();
     bad.push(&[0x09, 0x00, 0x00, 0x00, 0xAA]).unwrap();
     assert_eq!(bad.next_frame(), Err(DecodeError::UnsupportedVersion(9)));
-    assert_eq!(bad.buffered_len(), 0);
+    assert!(bad.is_idle());
     println!("incremental state-machine decoder ok: {} frames", decoded.len());
 }
 ```
