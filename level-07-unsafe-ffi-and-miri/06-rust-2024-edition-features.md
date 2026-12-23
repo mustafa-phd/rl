@@ -20,8 +20,8 @@ mod c_abi {
 
     // في Rust 2024: السمات التي تؤثّر في رموز الرابط تتطلب وسم `unsafe(...)` صراحةً
     #[unsafe(no_mangle)]
-    pub extern "C" fn double_wrapping_c(x: c_int) -> c_int {
-        x.wrapping_mul(2)
+    pub extern "C" fn clamp_percent_c(v: c_int) -> c_int {
+        v.clamp(0, 100)
     }
 
     #[unsafe(export_name = "rl_add_saturating_c")]
@@ -33,7 +33,7 @@ mod c_abi {
 // في Rust 2024: إعلان كتلة `extern` نفسها يتطلب `unsafe` لأن توقيع ABI خاطئ يسبّب UB
 unsafe extern "C" {
     // ✅ دالتان كليّتان (Total) بلا شروط مسبقة ولا تفريغ panic عبر C ABI
-    safe fn double_wrapping_c(x: c_int) -> c_int;
+    safe fn clamp_percent_c(v: c_int) -> c_int;
     #[link_name = "rl_add_saturating_c"]
     safe fn add_saturating_c(a: c_int, b: c_int) -> c_int;
 
@@ -47,14 +47,14 @@ fn main() {
     // SAFETY: القيمة `-9` ليست `c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
     let mag = unsafe { abs(-9) };
     // استدعاءان آمنان بلا كتلة `unsafe` لأنهما مُعلنان `safe fn` وكلّيان على كل `c_int`
-    let doubled = double_wrapping_c(mag);
+    let pct = clamp_percent_c(mag * 20);
     let clamped = add_saturating_c(c_int::MAX, 10);
 
     // SAFETY: `c"rust2024"` نص C ثابت ومنتهٍ ببايت NUL صالح طوال استدعاء `strlen`.
     let c_len = unsafe { strlen(c"rust2024".as_ptr()) };
 
-    assert_eq!((doubled, clamped, c_len), (18, c_int::MAX, 8));
-    println!("doubled={doubled} | clamped={clamped} | c_len={c_len}");
+    assert_eq!((pct, clamped, c_len), (100, c_int::MAX, 8));
+    println!("pct={pct} | clamped={clamped} | c_len={c_len}");
 }
 ```
 
@@ -193,7 +193,7 @@ POSIX env   :   env::set_var(...) (آمنة!)    ===>   unsafe { env::set_var(..
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **شرط سلامة `safe fn` داخل `unsafe extern "C"`:** لا يجوز وسم دالة FFI بـ `safe fn` إلا إذا كانت **كليّة (Total)** ولا تحمل أي شرط مسبق على المستدعي (يستحيل أن تُحدث UB لأي مدخلات آمنة ولا تُفرّغ استثناء/ذعر عبر C ABI). لذلك يجب أن تبقى `libc::abs` بصيغة `unsafe fn` لأن `abs(c_int::MIN)` يسبّب فيضان عدد صحيح بإشارة (**UB** في ISO C)، بينما تصح `safe fn` لدالة مثل `double_wrapping_c` المبنية على `wrapping_mul`.
+- **شرط سلامة `safe fn` داخل `unsafe extern "C"`:** لا يجوز وسم دالة FFI بـ `safe fn` إلا إذا كانت **كليّة (Total)** ولا تحمل أي شرط مسبق على المستدعي (يستحيل أن تُحدث UB لأي مدخلات آمنة ولا تُفرّغ استثناء/ذعر عبر C ABI). لذلك يجب أن تبقى `libc::abs` بصيغة `unsafe fn` لأن `abs(c_int::MIN)` يسبّب فيضان عدد صحيح بإشارة (**UB** في ISO C)، بينما تصح `safe fn` لدالة مثل `clamp_percent_c` المبنية على `clamp(0, 100)`.
 - **حدود `&raw const` / `&raw mut` على `static mut`:** تفادي `static_mut_refs` عبر `&raw mut` **لا يجعل الوصول آمنًا بين الخيوط تلقائيًا**! هو يمنع فقط إنشاء مرجع `&mut` يفرض `noalias` فوريًا؛ أما إن وصل خيطان إلى `static mut` دون مزامنة فسيظل **سباق بيانات (UB)** يكشفه Miri وTSan. استخدم `Atomic*` أو `Mutex` أو `OnceLock`/`LazyLock` متى أمكن، واحصر `static mut` + `&raw` في حالات وحيدة الخيط أو حدود عتاد/FFI مُثبتة العزل.
 - **البديل الآمن لـ `std::env::set_var` و`remove_var`:** لا تستدعهما إلا في بداية `main()` **قبل إنشاء أي خيط** (ومع التأكّد من عدم وجود مكتبات C تنشئ خيوطًا خفية في الخلفية). لتمرير متغيرات بيئة إلى عملية فرعية دون تعديل بيئة العملية الحالية، استخدم **`std::process::Command::env`** الآمنة تمامًا؛ وللإعدادات الداخلية مرّر هيكل `Config` صريحًا.
 - **متى يبرز خطر ارتداد `!` عند الترقية إلى Rust 2024؟** عند ترقية شيفرة `unsafe` تستخدم `mem::zeroed()` أو `ptr::read()` أو دوال FFI معمّمة `fn call<T>() -> T` داخل فرع متفرّع أو غير مقيد النوع؛ راجع تحذيرات `never_type_fallback_flowing_into_unsafe` قبل الترقية وثبّت معامل النوع صراحةً بـ turbofish (`::<()>` أو `::<u32>`).
@@ -231,33 +231,33 @@ fn main() {
 
 ## تحدي
 
-اكتب في `edition = "2024"` دالة `unsafe fn add_in_place(dst: *mut u64, delta: u64) -> u64` تلتزم بقاعدة `unsafe_op_in_unsafe_fn` (كتلة `unsafe { ... }` داخلية مع `// SAFETY:` وقسم `# Safety`)، ثم استدعِها من `main` بتمرير مؤشّر خام مشتق عبر **`&raw mut`** وتحقق من القيمة بعد التحديث عبر **`&raw const`**.
+اكتب في `edition = "2024"` دالة `unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32` تقلب بتّات القناع `mask` (`^=`) داخل `*flags` وتلتزم بقاعدة `unsafe_op_in_unsafe_fn` (كتلة `unsafe { ... }` داخلية مع `// SAFETY:` وقسم `# Safety`)، ثم استدعِها من `main` بتمرير مؤشّر خام مشتق عبر **`&raw mut`** وتحقق من النتيجة عبر **`&raw const`**.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust,edition2024
 /// # Safety
-/// يجب أن يكون `dst` مؤشّرًا محاذًى وصالحًا للقراءة والكتابة لقيمة `u64` مهيّأة
+/// يجب أن يكون `flags` مؤشّرًا محاذًى وصالحًا للقراءة والكتابة لقيمة `u32` مهيّأة
 /// دون أي مرجع أو مؤشّر متداخل نشط طوال الاستدعاء.
-unsafe fn add_in_place(dst: *mut u64, delta: u64) -> u64 {
-    // SAFETY: يضمن عقد `# Safety` صلاحية ومحاذاة `dst` وعدم ترادفه.
+unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32 {
+    // SAFETY: يضمن عقد `# Safety` صلاحية ومحاذاة `flags` وعدم ترادفه.
     unsafe {
-        *dst = (*dst).wrapping_add(delta);
-        *dst
+        *flags ^= mask;
+        *flags
     }
 }
 
 fn main() {
-    let mut counter = 10u64;
-    let p_mut: *mut u64 = &raw mut counter;
-    // SAFETY: `p_mut` مشتق للتو من `counter` الحيّ والمحاذى ولا توجد مراجع أخرى نشطة.
-    let updated = unsafe { add_in_place(p_mut, 32) };
+    let mut reg = 0b0101u32;
+    let p_mut: *mut u32 = &raw mut reg;
+    // SAFETY: `p_mut` مشتق للتو من `reg` الحيّ والمحاذى ولا توجد مراجع أخرى نشطة.
+    let updated = unsafe { toggle_flag_bit(p_mut, 0b0011) };
 
-    let p_const: *const u64 = &raw const counter;
-    // SAFETY: انتهى استخدام `p_mut` قبل اشتقاق `p_const`، و `counter` حيّ ومهيّأ.
+    let p_const: *const u32 = &raw const reg;
+    // SAFETY: انتهى استخدام `p_mut` قبل اشتقاق `p_const`، و `reg` حيّ ومهيّأ.
     let observed = unsafe { *p_const };
-    assert_eq!((updated, observed), (42, 42));
-    println!("updated={updated}");
+    assert_eq!((updated, observed), (0b0110, 0b0110));
+    println!("flags={updated:#06b}");
 }
 ```
 

@@ -266,73 +266,74 @@ use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-// هيكل ذاتي الإشارة: `ptr` يشير إلى داخل `buf` في نفس التخصيص، و `PhantomPinned` يجعله `!Unpin`
-struct SelfRefBuf {
-    buf: UnsafeCell<[u8; 16]>,
-    len: usize,
-    ptr: Cell<Option<NonNull<u8>>>,
+// هيكل قياسات ذاتي الإشارة: `peak_ptr` يشير مباشرةً إلى العنصر الأعلى داخل `samples` في التخصيص نفسه
+struct PinnedSensorFrame {
+    samples: UnsafeCell<[i32; 4]>,
+    peak_ptr: Cell<Option<NonNull<i32>>>,
     _pin: PhantomPinned,
 }
 
-impl SelfRefBuf {
-    fn new(text: &[u8]) -> Pin<Rc<Self>> {
-        let mut buf = [0u8; 16];
-        let len = text.len().min(buf.len());
-        buf[..len].copy_from_slice(&text[..len]);
+impl PinnedSensorFrame {
+    fn new(samples: [i32; 4]) -> Pin<Rc<Self>> {
+        let mut peak_idx = 0usize;
+        for i in 1..samples.len() {
+            if samples[i] > samples[peak_idx] {
+                peak_idx = i;
+            }
+        }
         let pinned = Rc::pin(Self {
-            buf: UnsafeCell::new(buf),
-            len,
-            ptr: Cell::new(None),
+            samples: UnsafeCell::new(samples),
+            peak_ptr: Cell::new(None),
             _pin: PhantomPinned,
         });
         // تهيئة المؤشّر الذاتي عبر مرجع مشترك `Pin<&Self>` و `Cell::set` بصفر كتل `unsafe` ودون `&mut Self`.
         let shared: Pin<&Self> = pinned.as_ref();
-        shared.ptr.set(NonNull::new(shared.buf.get().cast::<u8>()));
+        let peak_raw = shared.samples.get().cast::<i32>().wrapping_add(peak_idx);
+        shared.peak_ptr.set(NonNull::new(peak_raw));
         pinned
     }
 
-    fn as_bytes(self: Pin<&Self>) -> &[u8] {
+    fn peak(self: Pin<&Self>) -> i32 {
         let p = self
-            .ptr
+            .peak_ptr
             .get()
-            .expect("SelfRefBuf::new always initializes ptr");
+            .expect("PinnedSensorFrame::new always initializes peak_ptr");
         // SAFETY: `self` مثبّت داخل `Pin<Rc<Self>>` ولم يُنقل منذ `new()`، ولا يمكن في Rust الآمن
-        // إنشاء `&mut Self` أو `Pin<&mut Self>`، والمؤشّر مشتق من `UnsafeCell::get()` الصالح لطول `self.len`.
-        unsafe { std::slice::from_raw_parts(p.as_ptr(), self.len) }
+        // إنشاء `&mut Self` أو `Pin<&mut Self>`، و `peak_ptr` يشير إلى عنصر صالح داخل `samples`.
+        unsafe { *p.as_ptr() }
     }
 }
 
 fn main() {
-    let pinned = SelfRefBuf::new(b"pinned-ok");
-    let cloned = pinned.clone();
-    assert_eq!(cloned.as_ref().as_bytes(), b"pinned-ok");
-    println!("self_ref={}", std::str::from_utf8(cloned.as_ref().as_bytes()).unwrap());
+    let frame = PinnedSensorFrame::new([12, 47, 31, 19]);
+    let cloned = frame.clone();
+    assert_eq!(cloned.as_ref().peak(), 47);
+    println!("peak_sample={}", cloned.as_ref().peak());
 }
 ```
 
 **لماذا نُعيد `Pin<Rc<Self>>` مباشرةً من `new` بدلًا من `Self` أو `Pin<Box<Self>>`؟** لأن `Pin<Rc<Self>>` يمنع الوصول الحصري القابل للتعديل (`&mut Self` / `Box<Self>`) على مستوى نظام الأنواع نفسه، فيُبقي المؤشّر الذاتي آمنًا تحت **Stacked Borrows** دون الاعتماد على استثناءات `!Unpin` أو انتظار استقرار **`UnsafePinned<T>`** (RFC 3467):
 
-- **منع `DerefMut` وقت الترجمة:** لا يطبّق `Rc<T>` السمة `DerefMut`، ومع `PhantomPinned` (`!Unpin`) يرفض المترجم كلًّا من `as_mut()` و `Pin::into_inner()`، فلا يستطيع أي مستدعٍ آمن انتزاع القيمة لنقلها أو الحصول على وصول حصري قابل للتعديل بعد تهيئة `ptr`.
+- **منع `DerefMut` وقت الترجمة:** لا يطبّق `Rc<T>` السمة `DerefMut`، ومع `PhantomPinned` (`!Unpin`) يرفض المترجم كلًّا من `as_mut()` و `Pin::into_inner()`، فلا يستطيع أي مستدعٍ آمن انتزاع القيمة لنقلها أو الحصول على وصول حصري قابل للتعديل بعد تهيئة `peak_ptr`.
 - **تجنّب إعادة وسم `Box` بـ `Unique` عند النقل:** على عكس `Rc<T>`، يطبّق `Box<T>` السمة `DerefMut` (فيسمح بـ `p.as_mut()` الآمن) ويحمل دلالة ملكية حصرية **`Unique`**؛ لذا فإن مجرد نقل `Pin<Box<Self>>` في **Stacked Borrows** يعيد وسم التخصيص بـ `Unique` ويُبطِل المؤشّر الذاتي الداخلي، بينما نقل أو تبديل أو استنساخ `Pin<Rc<Self>>` ينقل مقبضًا مشتركًا غير موسوم بـ `Unique`.
-- **تهيئة ذرّية بلا حالة غير مهيّأة ولا `unsafe` في `new`:** إزالة دالة `init` العامة وتهيئة `ptr` داخل `new` عبر `Pin<&Self>` و `Cell::set` يضمنان عدم وجود كائن غير مهيّأ أبدًا — وهو النمط المعتمد نفسه في [`PinnedSelfRef`](../examples/level-07-unsafe-miri/src/lib.rs) والمختبر [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs).
+- **تهيئة ذرّية بلا حالة غير مهيّأة ولا `unsafe` في `new`:** إزالة دالة `init` العامة وتهيئة `peak_ptr` داخل `new` عبر `Pin<&Self>` و `Cell::set` يضمنان عدم وجود كائن غير مهيّأ أبدًا — وهو المبدأ نفسه الذي ستطبّقه على مجال مختلف في مختبر [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs).
 
-يبين المخطط الذاكري التالي سبب ثبات العنوان الداخلي عند نقل أو تبديل `Pin<Rc<SelfRefBuf>>` دون إبطال المؤشّر الذاتي:
+يبين المخطط الذاكري التالي سبب ثبات العنوان الداخلي عند نقل أو تبديل `Pin<Rc<PinnedSensorFrame>>` دون إبطال المؤشّر الذاتي:
 
 ```text
-Stack (المكدّس — يتحرّك بأمان)         Heap (الكومة — ثابت العنوان، !Unpin)
-┌───────────────────────────┐        ┌──────────────────────────────────────────┐
-│ pinned: Pin<Rc<SelfRef>>  │───────>│ RcBox { strong: 2, weak: 1 }             │
-│ cloned: Pin<Rc<SelfRef>>  │───────>│ ┌──────────────────────────────────────┐ │
-└───────────────────────────┘        │ │ buf: UnsafeCell<[u8; 16]> @ 0x7f..10 │ │
-  mem::swap(&mut a, &mut b)          │ │ len: 9                               │ │
-  ينقل المقبض فقط بلا Unique retag    │ │ ptr: Cell(Some(0x7f..10)) ───┐       │ │
-                                     │ │ _pin: PhantomPinned (!Unpin) │       │ │
-                                     │ └──────────────────────────────┼───────┘ │
-                                     │       └──────── يشير إلى buf ──┘         │
-                                     └──────────────────────────────────────────┘
+Stack (المكدّس — يتحرّك بأمان)           Heap (الكومة — ثابت العنوان، !Unpin)
+┌──────────────────────────────┐        ┌────────────────────────────────────────────┐
+│ frame:  Pin<Rc<SensorFrame>> │───────>│ RcBox { strong: 2, weak: 1 }               │
+│ cloned: Pin<Rc<SensorFrame>> │───────>│ ┌────────────────────────────────────────┐ │
+└──────────────────────────────┘        │ │ samples: UnsafeCell<[i32; 4]> @ 0x..10 │ │
+  mem::swap(&mut a, &mut b)             │ │ peak_ptr: Cell(Some(0x..14)) ────┐     │ │
+  ينقل المقبض فقط بلا Unique retag       │ │ _pin: PhantomPinned (!Unpin)     │     │ │
+                                        │ └──────────────────────────────────┼─────┘ │
+                                        │       └──── يشير إلى samples[1] ───┘       │
+                                        └────────────────────────────────────────────┘
 ```
 
-بفضل عدم تطبيق `Rc<T>` لسمة `DerefMut` مع إسقاط `Unpin` عبر `PhantomPinned`، لا يظهر أي `&mut Self` بعد التخصيص ولا تنكسر صلاحيات `ptr` تحت Miri.
+بفضل عدم تطبيق `Rc<T>` لسمة `DerefMut` مع إسقاط `Unpin` عبر `PhantomPinned`، لا يظهر أي `&mut Self` بعد التخصيص ولا تنكسر صلاحيات `peak_ptr` تحت Miri.
 
 ### خطأ قريب إضافي: محاولة أخذ `&mut T` عبر `Pin::get_mut` لنوع يحوي `PhantomPinned`
 

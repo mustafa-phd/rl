@@ -291,6 +291,10 @@ mod tests {
         assert_eq!(updated.untagged_ptr(), std::ptr::from_ref(&meta));
         // SAFETY: `meta` حيّ والمؤشر حافظ على Provenance الأصلي.
         assert_eq!(unsafe { updated.as_ref() }.stream_id, 7);
+
+        // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedMeta`
+        let prod_src = crate::test_guards::strip_comments_and_tests(include_str!("milestone.rs"));
+        crate::test_guards::assert_strict_provenance(&prod_src, "TaggedMeta");
     }
 
     #[test]

@@ -72,6 +72,220 @@ pub(crate) fn has_custom_drop_impl_excluding(prod_src: &str, excluded_type: &str
     false
 }
 
+/// التحقق من وجود كلمة محجوزة أو معرّف مستقل بحدود كلمات واضحة داخل شيفرة سبق تنظيفها.
+pub(crate) fn contains_keyword(src: &str, keyword: &str) -> bool {
+    let bytes = src.as_bytes();
+    let mut search_from = 0;
+
+    while let Some(rel) = src[search_from..].find(keyword) {
+        let pos = search_from + rel;
+        let end = pos + keyword.len();
+        let prev_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let next_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if prev_ok && next_ok {
+            return true;
+        }
+        search_from = end;
+    }
+
+    false
+}
+
+/// استخراج جميع كتل التطبيق الذاتي `impl<...> TypeName<...> { ... }` (دون تطبيقات السمات `impl Trait for TypeName`).
+pub(crate) fn extract_inherent_impl_blocks<'a>(src: &'a str, type_name: &str) -> Vec<&'a str> {
+    let bytes = src.as_bytes();
+    let mut blocks = Vec::new();
+    let mut search_from = 0;
+
+    while let Some(rel) = src[search_from..].find("impl") {
+        let impl_pos = search_from + rel;
+        let prev_ok = impl_pos == 0 || !is_ident_byte(bytes[impl_pos - 1]);
+        let after_impl = impl_pos + 4;
+        let next_ok = after_impl < bytes.len() && !is_ident_byte(bytes[after_impl]);
+
+        if prev_ok && next_ok {
+            let mut i = skip_ws(bytes, after_impl);
+            // تخطّي معاملات التعميم الاختيارية `<...>` بعد `impl`
+            if bytes.get(i) == Some(&b'<') {
+                i = skip_angle_brackets(bytes, i);
+                i = skip_ws(bytes, i);
+            }
+            if src[i..].starts_with(type_name) {
+                let after_name = i + type_name.len();
+                let name_boundary = after_name == bytes.len() || !is_ident_byte(bytes[after_name]);
+                if name_boundary {
+                    let mut j = skip_ws(bytes, after_name);
+                    if bytes.get(j) == Some(&b'<') {
+                        j = skip_angle_brackets(bytes, j);
+                    }
+                    if let Some(open_brace) = find_impl_open_brace(src, j)
+                        && !contains_keyword(&src[after_name..open_brace], "for")
+                        && let Some(close_brace) = find_matching_brace(src, open_brace)
+                    {
+                        blocks.push(&src[open_brace..=close_brace]);
+                        search_from = close_brace + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        search_from = after_impl;
+    }
+
+    blocks
+}
+
+/// التحقق من وجود سمة محددة (مثل `#[forbid(unsafe_code)]`) مباشرةً على تعريف `fn <fn_name>`.
+pub(crate) fn fn_has_attr(src: &str, fn_name: &str, expected_attr: &str) -> bool {
+    let bytes = src.as_bytes();
+    let expected_compact: String = expected_attr
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let mut search_from = 0;
+
+    while let Some(rel) = src[search_from..].find("fn") {
+        let fn_pos = search_from + rel;
+        let prev_ok = fn_pos == 0 || !is_ident_byte(bytes[fn_pos - 1]);
+        let after_fn = fn_pos + 2;
+        if prev_ok && after_fn < bytes.len() && bytes[after_fn].is_ascii_whitespace() {
+            let name_start = skip_ws(bytes, after_fn);
+            if src[name_start..].starts_with(fn_name) {
+                let name_end = name_start + fn_name.len();
+                let next_ok = name_end == bytes.len() || !is_ident_byte(bytes[name_end]);
+                if next_ok {
+                    // نرجع للخلف حتى بداية العنصر السابق (`}` أو `;` أو `{`) لالتقاط كل السمات على هذه الدالة فقط
+                    let item_start = src[..fn_pos]
+                        .rfind(['}', ';', '{'])
+                        .map_or(0, |idx| idx + 1);
+                    let prefix_compact: String = src[item_start..fn_pos]
+                        .chars()
+                        .filter(|c| !c.is_ascii_whitespace())
+                        .collect();
+                    if prefix_compact.contains(&expected_compact) {
+                        return true;
+                    }
+                }
+            }
+        }
+        search_from = after_fn;
+    }
+
+    false
+}
+
+/// فحص التزام التطبيق الذاتي لنوع معين بقواعد **Strict Provenance**:
+/// - يرفض تحويلات المؤشر/العدد الصحيح الخام (`as usize`، `as isize`، `as *const`، `as *mut`)
+///   ومخارج كشف Provenance (`expose_provenance`، `with_exposed_provenance`).
+/// - يُلزم باستخدام واجهات Strict Provenance (`addr` و `with_addr` أو `map_addr`).
+pub(crate) fn assert_strict_provenance(prod_src: &str, type_name: &str) {
+    let blocks = extract_inherent_impl_blocks(prod_src, type_name);
+    assert!(
+        !blocks.is_empty(),
+        "يجب أن يبقى التطبيق الذاتي `impl {type_name}` معرّفًا في الشيفرة الإنتاجية"
+    );
+
+    let combined = blocks.join("\n");
+    let normalized = normalize_whitespace(&combined);
+
+    let forbidden_casts = [
+        ("as usize", has_as_cast_type(&normalized, "usize")),
+        ("as isize", has_as_cast_type(&normalized, "isize")),
+        (
+            "as *const",
+            normalized.contains("as *const") || normalized.contains("as * const"),
+        ),
+        (
+            "as *mut",
+            normalized.contains("as *mut") || normalized.contains("as * mut"),
+        ),
+        (
+            "expose_provenance",
+            normalized.contains("expose_provenance"),
+        ),
+        (
+            "with_exposed_provenance",
+            normalized.contains("with_exposed_provenance"),
+        ),
+    ];
+
+    for (token, found) in forbidden_casts {
+        assert!(
+            !found,
+            "يُحظر استخدام `{token}` داخل `impl {type_name}`؛ التزم بواجهات Strict Provenance (`addr` و `with_addr` أو `map_addr`)"
+        );
+    }
+
+    let compact: String = combined
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    assert!(
+        compact.contains(".addr(") || compact.contains("::addr("),
+        "يجب أن يستخدم `impl {type_name}` واجهة Strict Provenance `addr()` لاستخراج العنوان دون كشف Provenance"
+    );
+    assert!(
+        compact.contains("with_addr") || compact.contains("map_addr"),
+        "يجب أن يستخدم `impl {type_name}` واجهة Strict Provenance `with_addr` أو `map_addr` لتعديل العنوان مع حفظ Provenance"
+    );
+}
+
+fn has_as_cast_type(normalized: &str, ty: &str) -> bool {
+    let needle = format!("as {ty}");
+    let bytes = normalized.as_bytes();
+    let mut search_from = 0;
+
+    while let Some(rel) = normalized[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        let end = pos + needle.len();
+        let prev_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let next_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if prev_ok && next_ok {
+            return true;
+        }
+        search_from = end;
+    }
+
+    false
+}
+
+fn skip_angle_brackets(bytes: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => depth += 1,
+            b'>' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn find_impl_open_brace(src: &str, mut i: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'{' if paren_depth == 0 && bracket_depth == 0 => return Some(i),
+            b';' if paren_depth == 0 && bracket_depth == 0 => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
