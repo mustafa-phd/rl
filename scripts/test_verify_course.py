@@ -6,9 +6,11 @@ from __future__ import annotations
 import contextlib
 import io
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.parse
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
@@ -4079,6 +4081,157 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc_off, 0, f"Unexpected errors: {stderr_off.getvalue()}")
+
+
+class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
+    def _make_block(self, root: pathlib.Path, info: str, body: str) -> verify_course.CodeBlock:
+        return verify_course.CodeBlock(
+            file_path=root / "level-01-foundations" / "01-demo.md",
+            line_no=10,
+            fence_len=3,
+            info=info,
+            body=body,
+        )
+
+    def test_resolve_block_edition_defaults_and_opt_out(self) -> None:
+        root = pathlib.Path("/tmp")
+        self.assertEqual(
+            verify_course.resolve_block_edition(self._make_block(root, "rust", "")),
+            verify_course.REQUIRED_WORKSPACE_EDITION,
+        )
+        self.assertEqual(
+            verify_course.resolve_block_edition(self._make_block(root, "rust,edition2024", "")),
+            "2024",
+        )
+        self.assertEqual(
+            verify_course.resolve_block_edition(self._make_block(root, "rust,edition2021", "")),
+            "2021",
+        )
+        self.assertEqual(
+            verify_course.resolve_block_edition(
+                self._make_block(root, "rust,edition2021,edition2024", "")
+            ),
+            "2024",
+        )
+
+    def test_verify_rust_block_defaults_to_2024_and_enforces_unsafe_op_lint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            work = root / "work"
+            work.mkdir()
+
+            # Untagged block compiles with Rust 2024 (let chains stabilized in 2024).
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            block_2024_default = self._make_block(
+                root,
+                "rust",
+                "fn main() {\n    if let Some(x) = Some(42) && x == 42 {\n        assert_eq!(x, 42);\n    }\n}\n",
+            )
+            verify_course.verify_rust_block(block_2024_default, root, work, stats, errors, False)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.positive_ok, 1)
+
+            # Explicit edition2024 tag continues to pass.
+            stats_explicit_2024 = verify_course.Stats()
+            errors_explicit_2024: list[str] = []
+            block_explicit_2024 = self._make_block(
+                root,
+                "rust,edition2024",
+                "fn main() {\n    if let Some(x) = Some(7) && x == 7 {\n        assert_eq!(x, 7);\n    }\n}\n",
+            )
+            verify_course.verify_rust_block(
+                block_explicit_2024, root, work, stats_explicit_2024, errors_explicit_2024, False
+            )
+            self.assertEqual(errors_explicit_2024, [])
+            self.assertEqual(stats_explicit_2024.positive_ok, 1)
+
+            # Explicit edition2021 opt-out allows `gen` as an identifier (reserved in 2024).
+            stats_2021 = verify_course.Stats()
+            errors_2021: list[str] = []
+            block_2021 = self._make_block(
+                root,
+                "rust,edition2021",
+                "fn main() {\n    let gen = 7;\n    assert_eq!(gen, 7);\n}\n",
+            )
+            verify_course.verify_rust_block(block_2021, root, work, stats_2021, errors_2021, False)
+            self.assertEqual(errors_2021, [])
+            self.assertEqual(stats_2021.positive_ok, 1)
+
+            # Untagged positive block fails on `unsafe_op_in_unsafe_fn` violation.
+            stats_unsafe = verify_course.Stats()
+            errors_unsafe: list[str] = []
+            block_unsafe_op = self._make_block(
+                root,
+                "rust",
+                (
+                    "unsafe fn read_ptr(p: *const i32) -> i32 {\n"
+                    "    *p\n"
+                    "}\n"
+                    "fn main() {\n"
+                    "    let x = 5;\n"
+                    "    assert_eq!(unsafe { read_ptr(&x) }, 5);\n"
+                    "}\n"
+                ),
+            )
+            verify_course.verify_rust_block(
+                block_unsafe_op, root, work, stats_unsafe, errors_unsafe, False
+            )
+            self.assertEqual(len(errors_unsafe), 1)
+            self.assertIn("unsafe", errors_unsafe[0].lower())
+
+            # `compile_fail` blocks must still omit `-D warnings` so warning-only code does not pass as a near-miss.
+            stats_cf = verify_course.Stats()
+            errors_cf: list[str] = []
+            block_cf_warning_only = self._make_block(
+                root,
+                "rust,compile_fail",
+                "// ❌\nfn main() {\n    let unused = 1;\n}\n",
+            )
+            verify_course.verify_rust_block(
+                block_cf_warning_only, root, work, stats_cf, errors_cf, False
+            )
+            self.assertEqual(len(errors_cf), 1)
+            self.assertIn("unexpectedly compiled cleanly", errors_cf[0])
+
+    def test_setup_miri_crate_and_verify_miri_block_manifest_edition_and_lints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            miri_dir = verify_course.setup_miri_crate(root)
+            manifest = (miri_dir / "Cargo.toml").read_text(encoding="utf-8")
+            self.assertIn('edition = "2024"', manifest)
+            self.assertIn("[lints.rust]", manifest)
+            self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest)
+
+            fake_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+            with mock.patch("verify_course.subprocess.run", return_value=fake_ok):
+                stats = verify_course.Stats()
+                errors: list[str] = []
+                untagged_unsafe = self._make_block(
+                    root,
+                    "rust",
+                    "fn main() {\n    let x = 1;\n    let p: *const i32 = &x;\n    assert_eq!(unsafe { *p }, 1);\n}\n",
+                )
+                verify_course.verify_miri_block(untagged_unsafe, root, miri_dir, stats, errors, False)
+                self.assertEqual(errors, [])
+                self.assertEqual(stats.miri_ok, 1)
+                manifest_default = (miri_dir / "Cargo.toml").read_text(encoding="utf-8")
+                self.assertIn('edition = "2024"', manifest_default)
+                self.assertIn("[lints.rust]", manifest_default)
+                self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest_default)
+
+                opt_out_unsafe = self._make_block(
+                    root,
+                    "rust,edition2021",
+                    "fn main() {\n    let gen = 1;\n    let p: *const i32 = &gen;\n    assert_eq!(unsafe { *p }, 1);\n}\n",
+                )
+                verify_course.verify_miri_block(opt_out_unsafe, root, miri_dir, stats, errors, False)
+                self.assertEqual(errors, [])
+                self.assertEqual(stats.miri_ok, 2)
+                manifest_2021 = (miri_dir / "Cargo.toml").read_text(encoding="utf-8")
+                self.assertIn('edition = "2021"', manifest_2021)
+                self.assertIn("[lints.rust]", manifest_2021)
+                self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest_2021)
 
 
 if __name__ == "__main__":
