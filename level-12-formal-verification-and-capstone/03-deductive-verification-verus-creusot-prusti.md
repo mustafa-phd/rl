@@ -182,7 +182,10 @@ pub mod ring_buffer {
 
 ### الخطوة 2: لمّة عدم التصادم (`lemma_tail_distinct`) وتخصيص التسلسل الرتيب (`allocate_seq`)
 
-داخل الكتلة نفسها `impl BoundedRingBuffer`، نبرهن بـ `nonlinear_arith` أن خانة الذيل لا تصطدم بأي خانة حيّة عند `len < cap`، ثم نشترط تمرير الإذن الخطّي `Tracked<&WritePermit>` لتخصيص رقم تسلسل رتيب بلا فيضان:
+**نقطة فحص على الثابت التمثيلي قبل البرهان غير الخطي:**
+- **لماذا نغلق دوال المواصفات (`pub closed spec fn`)؟** إخفاء الحقول الخاصة وراء `view()` و`id_spec()` يمنع العقود الخارجية من الاعتماد على تفاصيل التمثيل الداخلي مع إبقاء `#[trigger]` جاهزًا لـ Z3.
+- **منع تزوير الإذن بـ `GhostVarAuth::new(())`:** توليد `Loc` فريد داخليًا يضمن استحالة إنشاء طابور وهمي يصدر `WritePermit` مطابقًا لطابور آخر.
+- **تفكيك الحساب المعياري بـ `nonlinear_arith`:** داخل الكتلة نفسها `impl BoundedRingBuffer` (الملف الكامل في [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs))، نقسّم `(head + offset) % cap` إلى ثلاث حالات لإثبات عدم تصادم الذيل مع أي خانة حيّة، ثم نبرهن `allocate_seq` بلا فيضان.
 
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang) — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]

@@ -249,7 +249,12 @@ fn main() {
 
 #### ب) طبقة `HandleError` (`Error = Infallible` واختصار `call` عبر `pending_err`)
 
-الآن نُغلّف خدمة قابلة للفشل بطبقة `HandleError<S, F>` تحفظ خطأ `poll_ready` داخل `pending_err` فتختصر `call` وتعيد `503` دون استدعاء `inner.call` إطلاقًا (`calls == 0`)، وتحوّل أخطاء التنفيذ مثل `Elapsed` إلى `408`:
+**نقطة فحص ذهنية على عقد `AsyncService` قبل تغليفه بـ `HandleError`:**
+- **انضباط الطورين (`poll_ready` ← `call`):** `Backend` لا ينفّذ الطلب قبل أن يحجز تصريحًا عبر `poll_ready`؛ وعند نفاد التصاريح (`permits == 0`) يعيد `Poll::Pending` كإشارة ضغط عكسي للطبقات الأعلى.
+- **لماذا نختصر `call` عند فشل الجاهزية؟** إذا أعادت الخدمة الداخلية `Poll::Ready(Err(Overloaded))`، فإن استدعاء `inner.call` لاحقًا يخرق عقد `tower::Service`؛ لذا نحفظ الخطأ في `pending_err` ونرجع `503` مباشرةً.
+- **المرجع التنفيذي الكامل:** تنفّذ الحزمة [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) هذا النمط في `GrpcStatusErrorLayer` مع تحويل `BoxError` إلى `tonic::Status`.
+
+الآن نُغلّف خدمة قابلة للفشل بطبقة `HandleError<S, F>` لإثبات أن `calls == 0` عند فشل الجاهزية، وأن أخطاء التنفيذ مثل `Elapsed` تُطوى إلى `408`:
 
 ```rust
 use std::{convert::Infallible, error::Error, fmt, future::Future, pin::Pin, sync::Arc, task::{Context, Poll, Wake, Waker}};
@@ -351,6 +356,11 @@ fn main() {
 
 #### خطأ قريب 1: التقاط `Rc<T>` غير `Send` داخل `BoxFuture`
 
+**ما الذي أثبته النموذج السابق وما أكثر خطأين يقع فيهما مهندسو `Tower`/`Axum`؟**
+- **أثبت `HandleError` شرطين متكاملين:** طيّ نوع الخطأ إلى `Infallible` لقبوله على `Router`، واختصار `call` عبر `pending_err.take()` (`failing.inner.calls == 0`) عند فشل `poll_ready`.
+- **أخطاء الترجمة الشائعة:** يواجه مطورو الطبقات نوعين متكررين من رفض المترجم: إسقاط سمة `Send` داخل `BoxFuture`، أو تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`.
+- **توقّع الخطأ الأول:** انظر إلى التقاط `Rc<usize>` داخل `Box::pin(async move { ... })` — أي قيد سمة سينكسر وقت الترجمة؟
+
 ```rust
 use std::{future::Future, pin::Pin, rc::Rc};
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -364,6 +374,9 @@ fn main() { let _ = bad_call(); }
 ```
 
 **لماذا يفشل؟** `BoxFuture` يشترط `+ Send` كي يستطيع `tokio` نقل الـ `Future` بين خيوط العمل؛ التقاط `Rc` (أو إبقاء `MutexGuard` حيًا عبر `.await`) يُسقط `Send` ويرفضه المترجم برسالة `error: future cannot be sent between threads safely`.
+
+- **البديل الآمن:** استبدل `Rc<T>` بـ `Arc<T>`، وأسقط أي قفل `std::sync::MutexGuard` داخل نطاق `{ ... }` قبل نقطة `.await`.
+- **الخطأ القريب الثاني:** ماذا يحدث عندما تكون الخدمة `Send` بالفعل لكن `Service::Error` لا يساوي `Infallible` عند تركيبه على `Router`؟
 
 #### خطأ قريب 2: تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`
 

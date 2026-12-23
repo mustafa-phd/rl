@@ -50,7 +50,10 @@ fn main() {
 
 ### 2) حارس `CsrfGuard`: `Fetch Metadata` + `Origin` + `Session-Bound Double-Submit`
 
-نجمع الآن الطبقات الأربع داخل `CsrfGuard` لهزيمة `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`:
+**لماذا نبدأ بالتوقيع المسبوق بالطول والمقارنة ثابتة الزمن قبل `CsrfGuard`؟**
+- **منع تصادم الحدود (`Length-Prefixed MAC`):** إدراج طول `session_id` وطول `nonce` قبل قيمتيهما يثبت اختلاف توقيع `("a|b", "c")` عن `("a", "b|c")` ويمنع تزوير رمز جلسة عبر لصق النصوص.
+- **مقارنة ثابتة الزمن (`ct_eq`):** تمنع المهاجم من استنتاج بايتات التوقيع الصحيح عبر قياس فروق زمن الرفض.
+- **الطبقات الأربع معًا:** يجمع `CsrfGuard` أدناه بين `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
 
 ```rust
 fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
@@ -116,6 +119,8 @@ fn main() {
 ### تفكيك صياغة Rust (`'a` في `CsrfGuard<'a>`) والتطبيق الإنتاجي (`hmac` + `sha2` + `subtle` + `tower_http`)
 
 - **معامِل مدة الصلاحية `'a` في `struct CsrfGuard<'a>`:** يربط المرجعين المستعارين `server_secret: &'a [u8]` و`allowed_origin: &'a str` بعمر المصدر الأصلي دون نسخ (`Zero-Copy`)؛ ويضمن المترجم استحالة بقاء `CsrfGuard` حيًا بعد تحرير المفتاح السري أو سلسلة الأصل (منع المؤشرات المعلّقة وقت الترجمة).
+- **لماذا نرفض `Sec-Fetch-Site: same-site` أيضًا؟** لأن نطاقًا فرعيًا مخترَقًا (`blog.example.com`) يُصنَّف `same-site` ويمكنه شنّ `Subdomain Cookie Tossing` على `app.example.com`؛ لذا نقبل `same-origin` و`none` فقط مع مطابقة `Origin` الصارمة.
+- **الترقية للإنتاج (`hmac` + `sha2` + `subtle` + `tower_http`):** نستبدل الدالة التعليمية أدناه بـ `Hmac<Sha256>` و`ConstantTimeEq` و`CorsLayer` مقفل على أصل صريح واحد.
 
 ```rust,ignore
 // [خارجي: يتطلب hmac, sha2, subtle, axum, tower_http]
@@ -152,6 +157,9 @@ fn strict_cors_layer() -> CorsLayer {
 ```
 
 > **ملاحظة حول التوقيع:** ربط الطول قبل كل حقل (`len(session_id) || session_id || len(nonce) || nonce`) يمنع هجوم دمج الحدود (`Canonicalization Collision` مثل `"ab"+"c"` مقابل `"a"+"bc"`).
+
+- **قاعدة `CORS` الذهبية مع الاعتمادات:** لا تعكس ترويسة `Origin` ديناميكيًا ولا تقبل `"null"` أبدًا عند تفعيل `allow_credentials(true)`.
+- **توقّع الخطأ القريب (`CSWSH`):** لا يفرض المتصفح سياسة `Same-Origin` على مصافحة ترقية `WebSocket`؛ كيف يمنع نوع `VerifiedOrigin` نسيان فحص `Origin` وقت الترجمة؟
 
 ### خطأ قريب (Near-Miss): تمرير سلسلة غير موثوقة مكان أصل `VerifiedOrigin`
 

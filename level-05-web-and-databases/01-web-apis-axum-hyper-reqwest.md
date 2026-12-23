@@ -46,6 +46,11 @@ fn main() {
 
 ### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع إنتاجي حقيقي
 
+**كيف تنتقل ثوابت نموذج `std` السابق إلى خادم `Axum` إنتاجي؟**
+- **إطلاق التصريح بـ `RAII` عند الانهيار (`InFlightGuard`):** في الإنتاج تتولّى `ConcurrencyLimitLayer` و`LoadShedLayer` حجز السعة وإسقاط الفائض بـ `503` فورًا دون تسريب تصاريح حتى عند إلغاء الـ `Future`.
+- **عزل مسارات فحص الصحة (`/healthz` و`/readyz`):** دمج مسارات الفحص خارج طبقات `LoadShedLayer` عبر `probes.merge(api)` يمنع Kubernetes من إعادة تشغيل الحاويات (`CrashLoopBackOff`) تحت ذروة الحمل.
+- **ترتيب المستخرجات (`FromRequestParts` ثم `FromRequest`):** يجب وضع مستخرج الجسم الوحيد مثل `Json<T>` آخر معامل في المعالج، مع فرض سقف `DefaultBodyLimit::max(64 * 1024)` ضد هجمات `OOM DoS`.
+
 ```rust
 // [خارجي: يتطلب axum = "0.8" (مع ميزة macros) و hyper = "1" و tower و reqwest = "0.12" و tokio]
 use axum::{

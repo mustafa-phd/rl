@@ -983,6 +983,150 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             self.assertEqual(rc_disabled, 0)
 
 
+class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
+    def _rust_block_lines(self, count: int, prefix: str = "x") -> str:
+        body = "\n".join(f"    let _{prefix}{i} = {i};" for i in range(max(count - 2, 1)))
+        return f"```rust\nfn main() {{\n{body}\n}}\n```"
+
+    def _wrap_lesson(self, body: str) -> str:
+        return (
+            "# 5.99\n\n"
+            "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+            "## مثال عملي\n\n"
+            f"{body}\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n"
+        )
+
+    def test_interleaved_substantive_prose_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(60, 'a')}\n\n"
+                "### نقطة فحص\n\n"
+                "- **الثابت الأول:** يتحقق من الحد الأقصى قبل التخصيص.\n"
+                "- **الثابت الثاني:** يرفض المدخلات الفارغة مبكرًا.\n"
+                "- **متى يفشل؟** عند تجاوز الميزانية المحددة.\n\n"
+                f"{self._rust_block_lines(60, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_stacked_blocks_with_heading_and_short_prose_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(60, 'a')}\n\n"
+                "### الجزء الثاني\n\n"
+                "جملة واحدة فقط لا تكفي لكسر جدار الكود.\n\n"
+                f"{self._rust_block_lines(60, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-05-web-and-databases/99-demo.md:", errors[0])
+            self.assertIn("2 blocks", errors[0])
+            self.assertIn("120 lines", errors[0])
+            self.assertIn("100 lines", errors[0])
+            self.assertIn("3 substantive prose lines", errors[0])
+
+    def test_non_rust_fence_and_table_separator_do_not_count_as_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(55, 'a')}\n\n"
+                "```text\nline 1\nline 2\nline 3\nline 4\n```\n\n"
+                "| الحقل | القيمة |\n"
+                "| --- | --- |\n"
+                "| الحد | 100 |\n\n"
+                f"{self._rust_block_lines(55, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("110 lines", errors[0])
+
+    def test_stacked_blocks_at_exact_limit_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(50, 'a')}\n\n"
+                "### تابع\n\n"
+                f"{self._rust_block_lines(50, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_external_skipped_blocks_enforced_and_cli_disable_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            ext_a = "\n".join(
+                ["// [خارجي: يتطلب axum]"] + [f"let _a{i} = {i};" for i in range(55)]
+            )
+            ext_b = "\n".join(
+                ["// [خارجي: يتطلب axum]"] + [f"let _b{i} = {i};" for i in range(55)]
+            )
+            lesson.write_text(
+                self._wrap_lesson(
+                    f"```rust\n{ext_a}\n```\n\n"
+                    "### متابعة\n\n"
+                    "سطر واحد.\n\n"
+                    f"```rust\n{ext_b}\n```"
+                ),
+                encoding="utf-8",
+            )
+
+            rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+
+            rc_disabled = verify_course.main(
+                ["--root", str(root), "--max-consecutive-rust-lines", "0"]
+            )
+            self.assertEqual(rc_disabled, 0)
+
+            rc_relaxed_prose = verify_course.main(
+                ["--root", str(root), "--min-interleaved-prose-lines", "1"]
+            )
+            self.assertEqual(rc_relaxed_prose, 0)
+
+
 class TestLenMetaAndTableRowGuardrails(unittest.TestCase):
     def _minimal_lesson(self, preamble: str, body_extra: str = "") -> str:
         return (

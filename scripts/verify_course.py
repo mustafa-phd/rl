@@ -65,7 +65,13 @@ REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 HTTPS_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(https://[^)\s]+\)")
 DEFAULT_MAX_RUST_BLOCK_LINES = 100
+DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100
+DEFAULT_MIN_INTERLEAVED_PROSE_LINES = 3
 DEFAULT_MAX_README_TABLE_ROW_CHARS = 600
+MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+")
+MARKDOWN_HR_RE = re.compile(r"^(?:---+|\*\*\*+|___+)$")
+MARKDOWN_TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$")
+HTML_DETAILS_SUMMARY_RE = re.compile(r"^</?(?:details|summary)(?:\s[^>]*)?>(?:.*</summary>)?$", re.I)
 README_TABLE_ROW_GUARDRAIL_PATHS = frozenset({"README.md", "examples/README.md", "exercises/README.md"})
 OPENING_META_ANNOUNCEMENT_RE = re.compile(r"^\s*في هذا الدرس\b", re.M)
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
@@ -149,6 +155,7 @@ class CodeBlock:
     fence_len: int
     info: str
     body: str
+    end_line: int = 0
 
     @property
     def info_tokens(self) -> List[str]:
@@ -209,6 +216,7 @@ def extract_fenced_blocks(
                         fence_len=fence_len,
                         info=info,
                         body="".join(body_lines),
+                        end_line=idx,
                     )
                 )
                 in_fence = False
@@ -1184,6 +1192,103 @@ def verify_rust_block_length(
         )
 
 
+def _count_substantive_prose_lines(
+    lines: List[str],
+    prev_end_line: int,
+    next_start_line: int,
+) -> int:
+    """Count substantive non-empty prose lines strictly between two fenced blocks.
+
+    Ignores blank lines, bare Markdown headings, horizontal rules, HTML
+    <details>/<summary> wrappers, Markdown table delimiter rows, and lines
+    inside non-Rust fenced code blocks.
+    """
+    if next_start_line <= prev_end_line + 1:
+        return 0
+    count = 0
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for raw_line in lines[prev_end_line : next_start_line - 1]:
+        stripped = raw_line.strip()
+        if not in_fence:
+            m_fence = re.match(r"^(`{3,}|~{3,})", stripped)
+            if m_fence:
+                fence_char = m_fence.group(1)[0]
+                fence_len = len(m_fence.group(1))
+                in_fence = True
+                continue
+        else:
+            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char) == "":
+                in_fence = False
+            continue
+        if not stripped:
+            continue
+        if MARKDOWN_HEADING_RE.match(stripped):
+            continue
+        if MARKDOWN_HR_RE.match(stripped):
+            continue
+        if MARKDOWN_TABLE_SEP_RE.match(stripped):
+            continue
+        if HTML_DETAILS_SUMMARY_RE.match(stripped):
+            continue
+        count += 1
+    return count
+
+
+def verify_consecutive_rust_block_walls(
+    file_path: pathlib.Path,
+    text: str,
+    rust_blocks: List[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_lines: int = DEFAULT_MAX_CONSECUTIVE_RUST_LINES,
+    min_prose_lines: int = DEFAULT_MIN_INTERLEAVED_PROSE_LINES,
+) -> None:
+    """Reject back-to-back fenced Rust blocks that form a stacked code wall.
+
+    Adjacent Rust blocks separated by fewer than `min_prose_lines` substantive
+    prose lines are grouped into a run. Any multi-block run whose combined body
+    lines exceed `max_lines` fails verification.
+    """
+    if max_lines <= 0 or len(rust_blocks) < 2:
+        return
+
+    lines = text.splitlines()
+    rel = file_path.relative_to(repo_root)
+
+    def _block_end(block: CodeBlock) -> int:
+        if block.end_line > 0:
+            return block.end_line
+        return block.line_no + len(block.body.splitlines()) + 1
+
+    def _flush_run(run: List[CodeBlock]) -> None:
+        if len(run) < 2:
+            return
+        total_lines = sum(len(b.body.splitlines()) for b in run)
+        if total_lines > max_lines:
+            run_start = run[0].line_no
+            run_end = _block_end(run[-1])
+            errors.append(
+                f"{rel}:{run_start}-{run_end}: consecutive rust code blocks "
+                f"({len(run)} blocks, {total_lines} lines) exceed len guardrail limit "
+                f"of {max_lines} lines with fewer than {min_prose_lines} substantive "
+                "prose lines between blocks; extract scaffolding to a companion crate "
+                "or interleave mental-model checkpoints"
+            )
+
+    current_run: List[CodeBlock] = [rust_blocks[0]]
+    for block in rust_blocks[1:]:
+        prev_end = _block_end(current_run[-1])
+        prose_count = _count_substantive_prose_lines(lines, prev_end, block.line_no)
+        if prose_count < min_prose_lines:
+            current_run.append(block)
+        else:
+            _flush_run(current_run)
+            current_run = [block]
+    _flush_run(current_run)
+
+
 def verify_readme_table_row_length(
     file_path: pathlib.Path,
     text: str,
@@ -1362,6 +1467,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
     parser.add_argument(
+        "--max-consecutive-rust-lines",
+        type=int,
+        default=DEFAULT_MAX_CONSECUTIVE_RUST_LINES,
+        help=(
+            "Maximum allowed combined body lines across consecutive fenced Rust blocks "
+            "in lessons separated by fewer than --min-interleaved-prose-lines substantive "
+            f"prose lines (default: {DEFAULT_MAX_CONSECUTIVE_RUST_LINES}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--min-interleaved-prose-lines",
+        type=int,
+        default=DEFAULT_MIN_INTERLEAVED_PROSE_LINES,
+        help=(
+            "Minimum substantive non-empty prose lines required between adjacent fenced "
+            "Rust blocks to reset a consecutive-block run "
+            f"(default: {DEFAULT_MIN_INTERLEAVED_PROSE_LINES})."
+        ),
+    )
+    parser.add_argument(
         "--max-readme-table-row-chars",
         type=int,
         default=DEFAULT_MAX_README_TABLE_ROW_CHARS,
@@ -1435,10 +1560,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         max_chars=args.max_readme_table_row_chars,
                     )
 
-            for block in extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root):
+            all_blocks = extract_fenced_blocks(md_file, text, errors=errors, repo_root=repo_root)
+            rust_blocks: List[CodeBlock] = []
+            for block in all_blocks:
                 tokens = block.info_tokens
                 if not tokens or tokens[0] != "rust":
                     continue
+                rust_blocks.append(block)
                 if run_standard:
                     verify_rust_block(block, repo_root, tmp_dir, stats, errors, args.verbose)
                     if is_lesson:
@@ -1452,6 +1580,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                         verify_security_drift_guardrails(block, repo_root, errors)
                 if run_miri and miri_crate_dir is not None:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
+
+            if run_standard and is_lesson:
+                verify_consecutive_rust_block_walls(
+                    md_file,
+                    text,
+                    rust_blocks,
+                    repo_root,
+                    errors,
+                    max_lines=args.max_consecutive_rust_lines,
+                    min_prose_lines=args.min_interleaved_prose_lines,
+                )
 
         if run_standard:
             for extra_file in policy_extra_files:

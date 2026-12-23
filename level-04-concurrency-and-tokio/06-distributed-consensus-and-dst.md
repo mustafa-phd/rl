@@ -185,6 +185,10 @@ fn main() {
 
 > **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين: **`next_index[peer]`** (يبدأ عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين) و **`match_index[peer]`** (أعلى فهرس مؤكَّد). تحوّل `.copied()` المرجع `Option<&usize>` إلى `Option<usize>` لحساب تقدّم رتيب لـ `matched` يحمي من الردود المتأخرة، بينما تُعيد `entry(from).or_insert(floor)` مرجعًا قابلًا للتعديل (`&mut usize`) في بحث واحد لتقليص `*next` تدريجيًا دون النزول أسفل `floor = match_index + 1`؛ وعندما يُضغَط سجل القائد بحيث يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`** كما هو منفَّذ في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs).
 
+**ثوابت العقدة الواحدة قبل توسيعها إلى عنقود من 5 عقد:**
+- **انضباط `Raft Fig.2`:** تنحية `Candidate` إلى `Follower` وتصفير المهلة عند استلام `AppendReq` في نفس الدورة — حتى عند فشل مطابقة `prev_idx` — يمنع تعطّل القيادة الحية.
+- **قيد الالتزام `Raft §5.4.2`:** لا يرفع القائد `commit` إلا لمدخل يحمل `self.term` الحالي بعد بلوغ النصاب (`n / 2 + 1`)، ما يمنع التراجع عن مداخل ملتزَم بها بعد إعادة انتخاب.
+
 ### الخطوة 3: محاكاة عنقود حتمية متعددة الدورات (`40` بذرة) والتحقق من `Election Safety` و `State Machine Safety`
 
 نجمع طبقة المحاكاة وآلة حالة العقدة لاختبار عنقود من 5 عقد عبر 40 بذرة مع إسقاط 15% من الحزم وإعادة ترتيبها، ونتحقّق في كل نبضة ساعة من ثابتي **أمان الانتخاب (قائد واحد على الأكثر لكل دورة)** و**أمان آلة الحالة (تطابق الأمر الملتزَم به عند الفهرس 1 عبر جميع النسخ)**:
@@ -291,6 +295,11 @@ fn main() { println!("DST verified 40 deterministic multi-term seeds | committed
 
 ### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
 
+**ماذا أثبتت محاكاة الـ 40 بذرة وكيف نرفعها إلى `Tokio` الإنتاجي؟**
+- **حتمية بتًّا لبت (`Bit-for-Bit Reproducibility`):** الاعتماد على مولّد `SplitMix64` و`BinaryHeap<Reverse<Ev>>` و`BTreeMap`/`BTreeSet` يعني أن أي بذرة تفشل في CI يمكن إعادة تشغيلها محليًا بالترتيب نفسه تمامًا.
+- **فحص الثوابت في كل نبضة ساعة:** التحقق المستمر من `leaders.entry(n.term)` و`c.windows(2).all(|w| w[0] == w[1])` يلتقط انتهاك `Election Safety` أو `State Machine Safety` في لحظة وقوعه.
+- **التوسّع نحو `turmoil`:** عند اختبار مهام `async` حقيقية فوق `Tokio`، يقدّم `turmoil` طبقة شبكة افتراضية مع عزل أقسام (`partition`) وإسقاط حزم (`fail_rate`) داخل خيط واحد.
+
 ```rust
 // [خارجي: يتطلب turmoil = "0.6" أو tokio مع ميزة test-util]
 let mut sim = turmoil::Builder::new()
@@ -302,6 +311,8 @@ let mut sim = turmoil::Builder::new()
 
 > **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدتَي [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (`Pre-Vote`، وضغط السجل `InstallSnapshot`، وتسييج القراءة `ReadIndex`، واختبارات 50 بذرة) و[`bft_dst`](../examples/level-04-tokio/src/bft_dst.rs) (محاكي تعليمي مبسّط ثنائي المرحلة مستوحًى من **HotStuff** وكشف الازدواجية) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
+
+**توقّع الخطأ القريب قبل القراءة:** في عنقود زوجي مكوَّن من `4` عقد، ماذا يحدث لثابت `Election Safety` إذا عرّفت النصاب بـ `n / 2` بدلًا من `n / 2 + 1` عند انقسام الشبكة إلى نصفين؟
 
 ### خطأ قريب (Near-Miss)
 
