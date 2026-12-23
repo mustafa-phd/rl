@@ -25,9 +25,23 @@ mod sealed {
 }
 
 /// حالة ما قبل العزل: لا تسمح بفحص الحزم أو تفويض المسارات قبل [`TelemetryGate::lockdown`].
+///
+/// ```compile_fail,E0423
+/// use ex_10_nostd_mmio::Unrestricted;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Unrestricted(());
+/// ```
 pub struct Unrestricted(());
 
 /// حالة ما بعد العزل: بوابة مقيدة ومؤهلة لاستقبال الحزم وتفويض المسارات النسبية.
+///
+/// ```compile_fail,E0423
+/// use ex_10_nostd_mmio::Confined;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن اصطناع حالة العزل من خارج الوحدة
+/// let _forged = Confined(());
+/// ```
 pub struct Confined(());
 
 impl sealed::Sealed for Unrestricted {}
@@ -51,6 +65,55 @@ impl From<BufFull> for GateError {
 }
 
 /// بوابة استيعاب حزم وتفويض مسارات في `#![no_std]` بحالة عزل مرمّزة في نظام الأنواع.
+///
+/// يفرض نظام الأنواع استحالة استخدام حالة خارجية مزوّرة لأن السمة `sealed::Sealed` خاصة:
+///
+/// ```compile_fail,E0277
+/// use ex_10_nostd_mmio::TelemetryGate;
+///
+/// struct ForgedState;
+/// // ❌ خطأ ترجمة E0277: `sealed::Sealed` مختومة وخاصة ولا يمكن تنفيذها لنوع خارجي
+/// let _ = core::mem::size_of::<TelemetryGate<ForgedState, 64>>();
+/// ```
+///
+/// كما يمنع فحص الحزم قبل إتمام انتقال العزل عبر [`TelemetryGate::lockdown`]:
+///
+/// ```compile_fail,E0599
+/// use ex_10_nostd_mmio::{AuditArch, SeccompData, TelemetryGate, Unrestricted};
+///
+/// let mut gate = TelemetryGate::<Unrestricted, 64>::new();
+/// let sc = SeccompData {
+///     arch: AuditArch::X86_64,
+///     nr: 0,
+/// };
+/// // ❌ خطأ ترجمة E0599: `inspect_packet` غير متاحة إلا على `TelemetryGate<Confined, LOG_CAP>`
+/// let _ = gate.inspect_packet(sc, &[]);
+/// ```
+///
+/// ويمنع تفويض المسارات قبل العزل:
+///
+/// ```compile_fail,E0599
+/// use ex_10_nostd_mmio::{AuditArch, SeccompData, TelemetryGate, Unrestricted};
+///
+/// let mut gate = TelemetryGate::<Unrestricted, 64>::new();
+/// let sc = SeccompData {
+///     arch: AuditArch::X86_64,
+///     nr: 0,
+/// };
+/// // ❌ خطأ ترجمة E0599: `authorize_artifact_path` غير متاحة إلا على `TelemetryGate<Confined, LOG_CAP>`
+/// let _ = gate.authorize_artifact_path(sc, "pub/report.txt");
+/// ```
+///
+/// ويمنع استدعاء [`TelemetryGate::lockdown`] مرتين بعد الانتقال إلى [`Confined`]:
+///
+/// ```compile_fail,E0599
+/// use ex_10_nostd_mmio::{Confined, TelemetryGate};
+///
+/// fn double_lockdown(gate: TelemetryGate<Confined, 64>) {
+///     // ❌ خطأ ترجمة E0599: `lockdown` غير متاحة إلا على `TelemetryGate<Unrestricted, LOG_CAP>`
+///     let _ = gate.lockdown();
+/// }
+/// ```
 pub struct TelemetryGate<S: sealed::Sealed, const LOG_CAP: usize> {
     log: FixedBuf<LOG_CAP>,
     passed_packets: u64,
@@ -207,7 +270,7 @@ mod tests {
         let raw_src =
             std::fs::read_to_string(&path).expect("قراءة src/milestone.rs للتحقق من التفويض");
         let prod_src = crate::source_guards::production_source(&raw_src);
-        crate::source_guards::strip_rust_comments(prod_src)
+        crate::source_guards::strip_comments_and_literals(prod_src)
     }
 
     const ALLOWED_READ: SeccompData = SeccompData {

@@ -221,7 +221,7 @@ mod tests {
         let raw_src =
             std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من ثوابت MMIO");
         let prod_src = crate::source_guards::production_source(&raw_src);
-        let stripped = crate::source_guards::strip_rust_comments(prod_src);
+        let stripped = crate::source_guards::strip_comments_and_literals(prod_src);
 
         let read_body = crate::source_guards::extract_fn_body(&stripped, "read")
             .expect("تعذّر استخراج جسم `VolatileReg::read` من `src/mmio.rs`");
@@ -289,7 +289,7 @@ mod tests {
         let raw_src =
             std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من spin_loop");
         let prod_src = crate::source_guards::production_source(&raw_src);
-        let stripped = crate::source_guards::strip_rust_comments(prod_src);
+        let stripped = crate::source_guards::strip_comments_and_literals(prod_src);
 
         let wait_body = crate::source_guards::extract_fn_body(&stripped, "wait_ready")
             .expect("تعذّر استخراج جسم `VolatileReg::wait_ready` من `src/mmio.rs`");
