@@ -150,6 +150,13 @@ mod tests {
             }),
             SeccompVerdict::KillProcess
         );
+        assert_eq!(
+            eval_seccomp_filter(SeccompData {
+                arch: AuditArch::I386Compat,
+                nr: SYS_STATX,
+            }),
+            SeccompVerdict::KillProcess
+        );
 
         // حظر واجهة x32 التي تحمل بتّ __X32_SYSCALL_BIT حتى مع AuditArch::X86_64
         assert_eq!(

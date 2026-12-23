@@ -120,6 +120,8 @@ mod tests {
             "ab",
             "يجب عدم حدوث كتابة جزئية عند تجاوز السعة"
         );
+        assert!(write!(&mut buf, "cde").is_err());
+        assert_eq!(buf.as_str(), "ab");
 
         assert!(write!(&mut buf, "cd").is_ok());
         assert_eq!(buf.as_str(), "abcd");

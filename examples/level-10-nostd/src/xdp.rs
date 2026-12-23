@@ -327,6 +327,8 @@ mod tests {
             build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 50000, 443);
         let (opts_pkt, opts_len) =
             build_ipv4_frame(&[(ETH_P_8021Q, 200)], 6, IPPROTO_UDP, 51000, 2323);
+        let (opts_pass_pkt, opts_pass_len) =
+            build_ipv4_frame(&[(ETH_P_8021Q, 200)], 6, IPPROTO_TCP, 51000, 443);
         let (blocked_src_tcp, len_bst) =
             build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, IPPROTO_TCP, 23, 443);
         let (blocked_src_udp, len_bsu) =
@@ -335,6 +337,14 @@ mod tests {
         assert_eq!(xdp_filter_packet(&drop_pkt[..drop_len]), XdpAction::Drop);
         assert_eq!(xdp_filter_packet(&pass_pkt[..pass_len]), XdpAction::Pass);
         assert_eq!(xdp_filter_packet(&opts_pkt[..opts_len]), XdpAction::Drop);
+        assert_eq!(
+            xdp_filter_packet(&opts_pass_pkt[..opts_pass_len]),
+            XdpAction::Pass
+        );
+        let parsed_opts = parse_xdp_packet(&opts_pass_pkt[..opts_pass_len])
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed_opts.l4_ports, Some((51000, 443)));
         assert_eq!(
             xdp_filter_packet(&blocked_src_tcp[..len_bst]),
             XdpAction::Pass
@@ -498,6 +508,37 @@ mod tests {
         // حزمة IPv4 ICMP (بروتوكول 1) تمرّ حتى لو وُجدت القيمة 23 في موضع المنفذ
         let (icmp, len) = build_ipv4_frame(&[], 5, 1, 0, 23);
         assert_eq!(xdp_filter_packet(&icmp[..len]), XdpAction::Pass);
+
+        // حزم ICMP المبتورة أو المجزّأة غير الأولية تُسقط Fail-Closed قبل تمرير البروتوكول
+        assert_eq!(
+            parse_xdp_packet(&icmp[..ETH_HLEN + IPV4_MIN_HLEN - 1]),
+            Err(ParseError::TruncatedIpv4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&icmp[..ETH_HLEN + IPV4_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        let (trunc_icmp_opts, _) = build_ipv4_frame(&[], 6, 1, 0, 23);
+        assert_eq!(
+            parse_xdp_packet(&trunc_icmp_opts[..ETH_HLEN + 6 * 4 - 1]),
+            Err(ParseError::TruncatedIpv4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&trunc_icmp_opts[..ETH_HLEN + 6 * 4 - 1]),
+            XdpAction::Drop
+        );
+
+        let (mut frag_icmp, len_frag_icmp) = build_ipv4_frame(&[], 5, 1, 0, 23);
+        frag_icmp[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x0001u16.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&frag_icmp[..len_frag_icmp]),
+            Err(ParseError::FragmentedIpv4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&frag_icmp[..len_frag_icmp]),
+            XdpAction::Drop
+        );
     }
 
     #[test]
@@ -510,6 +551,18 @@ mod tests {
             Err(ParseError::FragmentedIpv4)
         );
         assert_eq!(xdp_filter_packet(&non_initial[..len]), XdpAction::Drop);
+
+        // شظية IPv4 غير أولية بتعيين البتّات العليا فقط للإزاحة (0x0100، البايت السفلي صفر)
+        let (mut high_offset_frag, high_len) = build_ipv4_frame(&[], 5, IPPROTO_TCP, 50000, 443);
+        high_offset_frag[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x0100u16.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&high_offset_frag[..high_len]),
+            Err(ParseError::FragmentedIpv4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&high_offset_frag[..high_len]),
+            XdpAction::Drop
+        );
 
         // شظية IPv4 غير أولية مع بتّ MF مفعّل (0x2001) ووسم VLAN 802.1Q ومنفذ مسموح (443)
         let (mut vlan_mf_non_initial, vlan_len) =
