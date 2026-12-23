@@ -188,31 +188,74 @@ mod tests {
             assert_eq!(got, expected, "mismatch at len={len}");
         }
 
-        // فحص ثوابت المصدر: منع تفويض نواتَي AVX2/NEON إلى المسار القياسي واشتراط تعليمات العتاد المتجهية
+        // فحص ثوابت المصدر: السماح بتفويض الذيل القياسي مع اشتراط تعليمات التحميل/الجمع/التخزين المتجهية ومنع تفويض الشريحة الكاملة
+        verify_simd_source_guards();
+
         let prod_src = strip_comments_and_tests(include_str!("simd.rs"));
         let avx2_body = extract_fn_body(&prod_src, "add_slices_i32_avx2")
             .expect("يجب أن تبقى الدالة add_slices_i32_avx2 معرّفة في simd.rs");
         assert!(
-            !avx2_body.contains("add_slices_i32_scalar"),
-            "يُمنع تفويض add_slices_i32_avx2 إلى add_slices_i32_scalar"
+            !has_whole_slice_scalar_delegation(avx2_body),
+            "يُمنع تفويض الشريحة الكاملة في add_slices_i32_avx2 إلى add_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
         );
         #[cfg(target_arch = "x86_64")]
         assert!(
-            avx2_body.contains("_mm256_add_epi32"),
-            "يجب أن تستخدم add_slices_i32_avx2 تعليمات AVX2 الفعلية (مثل _mm256_add_epi32)"
+            uses_avx2_intrinsics(avx2_body),
+            "يجب أن تستخدم add_slices_i32_avx2 تعليمات التحميل والجمع والتخزين المتجهية (_mm256_loadu_si256 و _mm256_add_epi32 و _mm256_storeu_si256)"
         );
 
         let neon_body = extract_fn_body(&prod_src, "add_slices_i32_neon")
             .expect("يجب أن تبقى الدالة add_slices_i32_neon معرّفة في simd.rs");
         assert!(
-            !neon_body.contains("add_slices_i32_scalar"),
-            "يُمنع تفويض add_slices_i32_neon إلى add_slices_i32_scalar"
+            !has_whole_slice_scalar_delegation(neon_body),
+            "يُمنع تفويض الشريحة الكاملة في add_slices_i32_neon إلى add_slices_i32_scalar(a, b, out)؛ يُسمح بالمسار القياسي للذيل المتبقي فقط"
         );
         #[cfg(target_arch = "aarch64")]
         assert!(
-            neon_body.contains("vaddq_s32"),
-            "يجب أن تستخدم add_slices_i32_neon تعليمات NEON الفعلية (مثل vaddq_s32)"
+            uses_neon_intrinsics(neon_body),
+            "يجب أن تستخدم add_slices_i32_neon تعليمات التحميل والجمع والتخزين المتجهية (vld1q_s32 و vaddq_s32 و vst1q_s32)"
         );
+    }
+
+    fn has_whole_slice_scalar_delegation(body: &str) -> bool {
+        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        compact.contains("add_slices_i32_scalar(a,b,out)")
+    }
+
+    fn uses_avx2_intrinsics(body: &str) -> bool {
+        body.contains("_mm256_loadu_si256")
+            && body.contains("_mm256_add_epi32")
+            && body.contains("_mm256_storeu_si256")
+    }
+
+    fn uses_neon_intrinsics(body: &str) -> bool {
+        body.contains("vld1q_s32") && body.contains("vaddq_s32") && body.contains("vst1q_s32")
+    }
+
+    fn verify_simd_source_guards() {
+        let valid_avx2_with_tail = r#"{
+            let va = _mm256_loadu_si256(a.as_ptr().add(i).cast());
+            let vb = _mm256_loadu_si256(b.as_ptr().add(i).cast());
+            _mm256_storeu_si256(out.as_mut_ptr().add(i).cast(), _mm256_add_epi32(va, vb));
+            add_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
+        }"#;
+        assert!(uses_avx2_intrinsics(valid_avx2_with_tail));
+        assert!(!has_whole_slice_scalar_delegation(valid_avx2_with_tail));
+
+        let valid_neon_with_tail = r#"{
+            let va = vld1q_s32(a.as_ptr().add(i));
+            let vb = vld1q_s32(b.as_ptr().add(i));
+            vst1q_s32(out.as_mut_ptr().add(i), vaddq_s32(va, vb));
+            add_slices_i32_scalar(&a[i..], &b[i..], &mut out[i..]);
+        }"#;
+        assert!(uses_neon_intrinsics(valid_neon_with_tail));
+        assert!(!has_whole_slice_scalar_delegation(valid_neon_with_tail));
+
+        let whole_slice_fallback =
+            "{\n    add_slices_i32_scalar(\n        a,\n        b,\n        out\n    );\n}";
+        assert!(has_whole_slice_scalar_delegation(whole_slice_fallback));
+        assert!(!uses_avx2_intrinsics(whole_slice_fallback));
+        assert!(!uses_neon_intrinsics(whole_slice_fallback));
     }
 
     fn strip_comments_and_tests(src: &str) -> String {
