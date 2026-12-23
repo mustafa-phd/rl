@@ -220,7 +220,7 @@ define noundef i64 @update_and_read(
 
 | سمة LLVM IR | أصلها في نظام أنواع Rust | ماذا تفترض تمريرات التحسين (LLVM Passes)؟ |
 | --- | --- | --- |
-| **`noalias`** | `&mut T` حصري تمامًا، و `&T` (خارج `UnsafeCell`) لا يتداخل مع أي كتابة | كتابة `*a = 42` **يستحيل** أن تغيّر القيمة التي يشير إليها `%b`؛ يجوز إعادة ترتيب القراءات والكتابات بحرّية |
+| **`noalias`** | `&mut T` متى كان **`T: Unpin`** (ويُعطَّل لـ `!Unpin`)، و `&T` فقط عندما يكون **`T: Freeze`** (خارج `UnsafeCell`) | كتابة `*a = 42` **يستحيل** أن تغيّر القيمة التي يشير إليها `%b`؛ يجوز إعادة ترتيب القراءات والكتابات بحرّية |
 | **`dereferenceable(N)`** | المرجع يشير دائمًا لتخصيص حيّ بحجم لا يقل عن `size_of::<T>()` بايت (`N = 8` لـ `u64`) | يجوز للمحسّن تنفيذ **تحميل تخميني (`Speculative Load`)** قبل `if` دون خوف من `SIGSEGV` |
 | **`align N`** | المرجع محاذٍ دائمًا لـ `align_of::<T>()` (`8` لـ `u64`) | توليد تعليمات SIMD/تحميل محاذية صارمة؛ خرقها بمرجع غير محاذٍ في `#[repr(packed)]` يسبّب UB/عطلًا فوريًا |
 | **`noundef`** | المراجع و`u64`/`bool` ليست `undef`/`poison` أبدًا | يفترض المحسّن أن القيمة مهيّأة وصالحة دائمًا (تمرير بايت غير مهيّأ أو `bool` قيمته `2` = UB فوري) |
@@ -234,7 +234,7 @@ define noundef i64 @update_and_read(
 
 ---
 
-## `PhantomPinned` و `UnsafePinned`: لماذا لا يكفي `!Unpin` وحده مع `noalias`؟
+## `PhantomPinned` و `UnsafePinned`: لماذا يربط `rustc` تعطيل `noalias` بـ `!Unpin`، وكيف يفصلهما `UnsafePinned<T>`؟
 
 ### 1. كيف يمنع `PhantomPinned` (`!Unpin`) نقل الأنواع ذاتية الإشارة (`Self-Referential Types`)؟
 
@@ -294,9 +294,9 @@ fn main() {
 }
 ```
 
-**لماذا نُعيد `Pin<Rc<Self>>` مباشرةً من `new` بدلًا من `Self` أو `Pin<Box<Self>>`؟** لأن `Pin<Rc<Self>>` يمنع إنشاء `&mut Self` أو `Pin<&mut Self>` على مستوى نظام الأنواع نفسه، فيُغلق باب `Aliasing UB` في Rust الآمن بالكامل إلى حين استقرار **`UnsafePinned<T>`** (RFC 3467):
+**لماذا نُعيد `Pin<Rc<Self>>` مباشرةً من `new` بدلًا من `Self` أو `Pin<Box<Self>>`؟** لأن `Pin<Rc<Self>>` يمنع الوصول الحصري القابل للتعديل (`&mut Self` / `Box<Self>`) على مستوى نظام الأنواع نفسه، فيُبقي المؤشّر الذاتي آمنًا تحت **Stacked Borrows** دون الاعتماد على استثناءات `!Unpin` أو انتظار استقرار **`UnsafePinned<T>`** (RFC 3467):
 
-- **منع `DerefMut` وقت الترجمة:** لا يطبّق `Rc<T>` السمة `DerefMut`، ومع `PhantomPinned` (`!Unpin`) يرفض المترجم كلًّا من `as_mut()` و `Pin::into_inner()`، فلا يستطيع أي مستدعٍ آمن إعادة وسم الهيكل بـ `noalias`/`Unique` بعد تهيئة `ptr`.
+- **منع `DerefMut` وقت الترجمة:** لا يطبّق `Rc<T>` السمة `DerefMut`، ومع `PhantomPinned` (`!Unpin`) يرفض المترجم كلًّا من `as_mut()` و `Pin::into_inner()`، فلا يستطيع أي مستدعٍ آمن انتزاع القيمة لنقلها أو الحصول على وصول حصري قابل للتعديل بعد تهيئة `ptr`.
 - **تجنّب إعادة وسم `Box` بـ `Unique` عند النقل:** على عكس `Rc<T>`، يطبّق `Box<T>` السمة `DerefMut` (فيسمح بـ `p.as_mut()` الآمن) ويحمل دلالة ملكية حصرية **`Unique`**؛ لذا فإن مجرد نقل `Pin<Box<Self>>` في **Stacked Borrows** يعيد وسم التخصيص بـ `Unique` ويُبطِل المؤشّر الذاتي الداخلي، بينما نقل أو تبديل أو استنساخ `Pin<Rc<Self>>` ينقل مقبضًا مشتركًا غير موسوم بـ `Unique`.
 - **تهيئة ذرّية بلا حالة غير مهيّأة ولا `unsafe` في `new`:** إزالة دالة `init` العامة وتهيئة `ptr` داخل `new` عبر `Pin<&Self>` و `Cell::set` يضمنان عدم وجود كائن غير مهيّأ أبدًا — وهو النمط المعتمد نفسه في [`PinnedSelfRef`](../examples/level-07-unsafe-miri/src/lib.rs) والمختبر [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs).
 
@@ -317,18 +317,18 @@ fn main() {
 }
 ```
 
-### 2. الفجوة الدقيقة: لماذا تعارض `!Unpin` وحده مع `noalias` في `&mut T`؟ وكيف يحلّها `UnsafePinned<T>`؟
+### 2. الحلّ المؤقت عبر `!Unpin` مقابل الفصل النظيف في **`UnsafePinned<T>`** (RFC 3467)
 
-حتى مع `PhantomPinned` (`!Unpin`)، برزت مشكلة عميقة في نموذج الذاكرة (`Aliasing Model`):
-- `Pin<&mut T>` هو في النهاية غلاف `#[repr(transparent)]` حول **`&mut T`**؛ وبمجرد استدعاء دالة تأخذ `self: Pin<&mut Self>` (مثل `Future::poll`)، يُعيد المترجم وسم `&mut Self` بسمة **`noalias` / `Unique`** على كامل الهيكل `Self`!
-- إذا كان داخل `Self` مؤشّر ذاتي (أو عقدة قائمة مترابطة متداخلة `Intrusive Linked List` حيث يشير الجار إلى `self`)، فإن مجرد إعادة الوسم بـ `noalias` عند دخول الدالة يُبطِل ذلك المؤشّر المترادف (كما رأينا في مكدّس الاستعارة أعلاه) حتى لو لم يُنقل الكائن أبدًا!
-- **الحل الهندسي القياسي (`UnsafePinned<T>` — RFC 3467):** كما أن **`UnsafeCell<T>`** هو البوابة الوحيدة لإلغاء ضمان `readonly`/`noalias` عن المراجع المشتركة **`&T`**، فإن **`UnsafePinned<T>`** هو النظير الدقيق لإلغاء ضمان `noalias` عن المراجع الحصرية **`&mut T`** و **`Pin<&mut T>`** (مع إسقاط `Unpin` تلقائيًا)!
+لأن `Pin<&mut T>` هو غلاف `#[repr(transparent)]` حول **`&mut T`**، احتاج `rustc` إلى منع إبطال المؤشّرات الذاتية أو المترادفة عند استدعاء دوال مثل `Future::poll(self: Pin<&mut Self>)`:
+- **قاعدة `rustc` الحالية (حلّ سلامة مؤقت):** يُصدر المترجم سمة **`noalias`** لـ `&mut T` فقط عندما يكون **`T: Unpin`**، ويُعطّلها تلقائيًا لكل نوع **`!Unpin`** (مثل الأنواع التي تحوي `PhantomPinned`) حتى لا يُفسد المحسّن الأنواع ذاتية الإشارة والمستقبلات (`Future`).
+- **محدودية هذا الربط:** ربط تعطيل `noalias` بـ `!Unpin` يخلط بين مفهومين مختلفين — منع النقل (`Pin`) مقابل السماح بالترادف عبر `&mut T`؛ فهو يحرم أنواع `!Unpin` غير المترادفة من تحسين `noalias`، ويضطرّ أنواعًا تحتاج فقط إلى تعطيل `noalias` للتنكّر كـ `!Unpin`.
+- **الحلّ الهندسي القياسي (`UnsafePinned<T>` — RFC 3467، متاح على `nightly` فقط ولم يستقر بعد في Rust المستقر):** كما أن **`UnsafeCell<T>`** هو البوابة الوحيدة لإلغاء `noalias`/`readonly` عن **`&T`** (إسقاط `Freeze`)، يفصل **`UnsafePinned<T>`** تعطيل `noalias` عن **`&mut T`** و **`Pin<&mut T>`** بشكل صريح ونظيف عن مجرد كون النوع `!Unpin`.
 
-| الغلاف (`Lang Item`) | المرجع الذي يُعدّل دلالاته | ماذا يُلغي في LLVM / Stacked Borrows؟ | الاستخدام المعماري |
+| الغلاف (`Lang Item`) | المرجع الذي يُعدّل دلالاته | أثره الفعلي في `rustc` / LLVM | الاستخدام المعماري |
 | --- | --- | --- | --- |
-| **`UnsafeCell<T>`** | `&T` (المرجع المشترك) | يُلغي `readonly` و `noalias` عن `&UnsafeCell<T>` | التعديل الداخلي (`Cell`, `RefCell`, `Mutex`, `Atomic*`) |
-| **`PhantomPinned`** | `Pin<P>` (على مستوى الأنواع فقط) | يُسقط `Unpin` لمنع النقل الآمن — **لا يُلغي `noalias` تلقائيًا** | منع النقل السطحي عبر `Pin::get_mut` / `mem::swap` |
-| **`UnsafePinned<T>`** *(nightly)* | `&mut T` و `Pin<&mut T>` | يُسقط `Unpin` **ويُلغي `noalias`** عن `&mut UnsafePinned<T>` | الأنواع ذاتية الإشارة الحقيقية، القوائم المتداخلة (`Intrusive Lists`)، ومستقبلات `async` |
+| **`UnsafeCell<T>`** | `&T` (المرجع المشترك) | يُسقط `Freeze` ويُلغي `readonly` و `noalias` عن `&UnsafeCell<T>` | التعديل الداخلي (`Cell`, `RefCell`, `Mutex`, `Atomic*`) |
+| **`PhantomPinned`** | `Pin<P>` (و `&mut T` كحلّ مؤقت) | يُسقط `Unpin` لمنع النقل الآمن؛ ويُعطّل `rustc` معه `noalias` على `&mut T` **كحلّ سلامة مؤقت** | منع النقل الآمن عبر `Pin::get_mut` / `mem::swap` على Rust المستقر |
+| **`UnsafePinned<T>`** *(nightly فقط — غير مستقر)* | `&mut T` و `Pin<&mut T>` | يفصل تعطيل `noalias` على `&mut T` بشكل صريح عن مجرد `!Unpin` (مع إسقاط `Unpin` افتراضيًا) | الأنواع ذاتية الإشارة الحقيقية، القوائم المتداخلة (`Intrusive Lists`)، ومستقبلات `async` |
 
 ```rust
 // [ليلي: يتطلب #![feature(unsafe_pinned)] على Rust nightly — RFC 3467]
@@ -437,8 +437,8 @@ fn main() {
 
 ---
 
-- `&mut T` يضمن تفردًا حصريًا (`noalias`)؛ تجنّب إنشاء `&mut` متداخلين أبدًا (فهو UB فوري تحت Stacked Borrows حتى بدون كتابة، وحتى تحت Tree Borrows ينقلب إلى UB فور أول كتابة تنقل المرجع من `Reserved` إلى `Active`).
-- **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة للتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
+- يصدر `rustc` ضمان **`noalias`** لـ `&mut T` متى كان **`T: Unpin`** (ويُعطّله لـ `!Unpin` كحلّ مؤقت ريثما يفصل **`UnsafePinned<T>`** بينهما)، ولـ `&T` فقط عندما يكون **`T: Freeze`** (خارج `UnsafeCell`)؛ وتجنّب إنشاء `&mut` متداخلين أبدًا (فهو UB فوري تحت Stacked Borrows حتى بدون كتابة، وينقلب إلى UB تحت Tree Borrows فور أول كتابة تنقل المرجع من `Reserved` إلى `Active`).
+- **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة لإسقاط `Freeze` والتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
 - حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم `addr_of_mut!` أو `&raw const`/`&raw mut` ([7.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
 
 **المصادر:** [The Rustonomicon (Aliasing)](https://doc.rust-lang.org/nomicon/)، [`std::ptr` Strict Provenance Docs](https://doc.rust-lang.org/std/ptr/index.html#strict-provenance)، Rust for Rustaceans (Ch. 9)، [Stacked Borrows](https://plv.mpi-sws.org/rustbelt/stacked-borrows/) / [Tree Borrows](https://perso.crans.org/vanille/treebor/) | **السابق:** [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md)
