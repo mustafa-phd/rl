@@ -130,9 +130,20 @@ fn main() {
 ```rust
 const MAX_LEEWAY_SECS: u64 = 30;
 
+#[derive(Clone, Copy)]
+enum AudienceView<'a> { Single(&'a str), Multiple(&'a [&'a str]) }
+impl AudienceView<'_> {
+    fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::Single(a) => *a == expected,
+            Self::Multiple(list) => list.contains(&expected),
+        }
+    }
+}
+
 struct JwtClaimsView<'a> {
     iss: &'a str,
-    aud: &'a str,
+    aud: AudienceView<'a>,
     sub: &'a str,
     iat: u64,
     exp: u64,
@@ -158,7 +169,7 @@ fn validate_verified_claims<'a>(
 ) -> Result<&'a str, ClaimsError> {
     if policy.leeway_secs > MAX_LEEWAY_SECS { return Err(ClaimsError::ExcessiveLeeway); }
     if claims.iss != policy.expected_iss { return Err(ClaimsError::InvalidIssuer); }
-    if claims.aud != policy.expected_aud { return Err(ClaimsError::InvalidAudience); }
+    if !claims.aud.contains(policy.expected_aud) { return Err(ClaimsError::InvalidAudience); }
     // منع النوافذ الفارغة أو المعكوسة [nbf, exp) التي قد تمرّ عبر هامش 2 * leeway
     if let Some(nbf) = claims.nbf {
         if nbf >= claims.exp { return Err(ClaimsError::InvalidTimeWindow); }
@@ -195,10 +206,12 @@ fn main() {
         leeway_secs: 30,
     };
     let valid = JwtClaimsView {
-        iss: "https://auth.example.internal", aud: "payments-api", sub: "user-42",
-        iat: 1_700_000_000, exp: 1_700_000_600, nbf: Some(1_700_000_000),
+        iss: "https://auth.example.internal", aud: AudienceView::Single("payments-api"),
+        sub: "user-42", iat: 1_700_000_000, exp: 1_700_000_600, nbf: Some(1_700_000_000),
     };
     assert_eq!(validate_verified_claims(&valid, &policy), Ok("user-42"));
+    let multi = JwtClaimsView { aud: AudienceView::Multiple(&["audit-api", "payments-api"]), ..valid };
+    assert_eq!(validate_verified_claims(&multi, &policy), Ok("user-42"));
 
     let expired = JwtClaimsView { exp: 1_700_000_070, ..valid };
     assert_eq!(validate_verified_claims(&expired, &policy), Err(ClaimsError::Expired));
@@ -291,7 +304,7 @@ fn main() {
 
 > **المرجع القياسي لمصفوفة هجمات `JWT`:** راجع الجدول التفصيلي للهجمات الخمس القاتلة وكشفها في [الدرس 6.1: المصادقة والهوية ومنع الاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)؛ وتوحّد حزمة [`token-primitives`](../examples/token-primitives/src/jwt.rs) تطبيق هذه الثوابت عبر المستويات 5 و6 و9:
 
-- **تثبيت الخوارزمية والمفتاح بفشل مغلق (`AlgorithmPolicy`):** تجاهل `header.alg` في قرار اختيار الخوارزمية؛ عند التحقق عبر `JWKS` افرض **`AlgorithmPolicy::AllowList`** بقائمة الخوارزميات غير المتماثلة المدعومة (مثل `JwkAlgorithm::SUPPORTED_ALGORITHMS` في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) أو `Validation::new(Algorithm::EdDSA)`) **قبل** أي بحث في كاش `JWKS` أو إعادة جلب عن بُعد (يرفض `AllowList` القائمة الفارغة بفشل مغلق، بينما يقتصر **`AlgorithmPolicy::DeferredToKeyEntry`** على المستدعين **غير المتصلين/الثابتين فقط** الذين لا ينفّذون أي تحديث `JWKS` عن بُعد؛ وفي الحالتين تُرفض القيمة `" none "` بعد إزالة الفراغات كـ `AlgNoneForbidden` وتُرفض قيم `alg` الفارغة أو الحاوية على مسافات أو محارف تحكّم كـ `DisallowedAlgorithm`)، واربط كل `kid` بنوع مفتاحه مع رفض `kid == "."` لمنع `alg: none` وخلط `RS256/EdDSA -> HS256` واجتياز المسار.
+- **تثبيت الخوارزمية والمفتاح بفشل مغلق (`AlgorithmPolicy`):** تجاهل `header.alg` في قرار اختيار الخوارزمية؛ عند التحقق عبر `JWKS` افرض **`AlgorithmPolicy::AllowList`** بقائمة الخوارزميات غير المتماثلة المدعومة (مثل `JwkAlgorithm::SUPPORTED_ALGORITHMS` في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) أو `Validation::new(Algorithm::EdDSA)`) **قبل** أي بحث في كاش `JWKS` أو إعادة جلب عن بُعد (يرفض `AllowList` القائمة الفارغة بفشل مغلق، وتُرفض القيمة `" none "` بعد إزالة الفراغات أولًا كـ `AlgNoneForbidden` وتُرفض قيم `alg` الفارغة أو الحاوية على مسافات أو محارف تحكّم كـ `DisallowedAlgorithm`)، واربط كل `kid` بنوع مفتاحه مع رفض `kid == "."` لمنع `alg: none` وخلط `RS256/EdDSA -> HS256` واجتياز المسار.
 - **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]`، وارفض القيمة الصريحة `null` في الحقول الاختيارية عبر محلّلات مخصّصة (`deserialize_non_null_string` لـ `typ`/`kid`/`jku`/`x5u`، و`deserialize_non_null_crit` لـ `crit: null` بجانب رفض `crit: []` وأي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، و`deserialize_non_null_u64` لحقل `JwtClaims.nbf` بحيث يُفكّ غياب `nbf` إلى `None` بينما يفشل `"nbf": null` الصريح بفشل مغلق).
 - **تثبيت المضيف والمنفذ في روابط `jku`/`x5u` (`is_allowed_https_url`):** حصّر الروابط في `https://` فقط، وقارن قيود المضيف بالمنفذ `443` افتراضيًا (أو `host:port` صريحًا)، مع دعم عناوين **IPv6** المحصورة بأقواس مربعة قياسيًا وفق **RFC 3986** (`[2001:db8::1]` و`[2001:db8::1]:8443`) ورفض الأقواس المشوَّهة ومعرّفات النطاق (`Zone IDs`) والمنافذ ذات الأصفار البادئة مثل `:000443`.
 - **تطبيع `typ` والساعة الضيّقة والاتساق الزمني (`validate_jwt_temporal_claims`):** طبّع `header.typ` بإزالة بادئة `application/` غير الحساسة لحالة الأحرف عندما لا يحوي النوع الفرعي `/` (فتتطابق `at+jwt` و`application/at+jwt` وتُرفض `text/at+jwt` و`application/a/b` وفق **RFC 7515 §4.1.9** و**RFC 9068**)، وألزم `iss`/`aud`/`exp`/`nbf`/`iat` مع **`nbf < exp`** و**`iat < exp`** و**`iat <= now + leeway`** وهامش انحراف ساعة ضيّق **`leeway <= 30s`** (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) و`saturating_add` لمنع قبول النوافذ المعكوسة تحت هامش `2 * leeway` أو الرموز المؤرّخة في المستقبل.

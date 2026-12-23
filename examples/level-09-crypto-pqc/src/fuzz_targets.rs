@@ -369,7 +369,7 @@ pub fn fuzz_tokens(data: &[u8]) {
 
     if let Ok(claims) = tokens::verify_jws_hs256_with_typ(&text, &jws_key, &policy, None) {
         assert_eq!(claims.iss, policy.expected_iss);
-        assert_eq!(claims.aud, policy.expected_aud);
+        assert!(claims.aud.contains(&policy.expected_aud));
         assert!(claims.iat < claims.exp);
         assert!(claims.iat <= policy.now_unix.saturating_add(policy.leeway_secs));
         assert!(policy.now_unix < claims.exp.saturating_add(policy.leeway_secs));
@@ -432,12 +432,6 @@ pub fn fuzz_tokens(data: &[u8]) {
         validate_kid_chars: true,
     };
     let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
-    let deferred_policy = token_primitives::JwtHeaderPolicy {
-        algorithm_policy: token_primitives::AlgorithmPolicy::DeferredToKeyEntry,
-        expected_typ: None,
-        allowed_jku_hosts: &allowed_hosts,
-        validate_kid_chars: true,
-    };
 
     let raw_b64 = tokens::base64url_encode(data);
     let first_part = token_primitives::split_jwt_parts(&text, false)
@@ -450,10 +444,6 @@ pub fn fuzz_tokens(data: &[u8]) {
         if let Ok(hdr) = token_primitives::decode_jwt_header(candidate) {
             assert!(token_primitives::validate_jwt_header(&hdr, &empty_allowlist_policy).is_err());
             if token_primitives::validate_jwt_header(&hdr, &allowlist_policy).is_ok() {
-                assert!(!hdr.alg.trim().eq_ignore_ascii_case("none"));
-                assert!(hdr.crit.is_none());
-            }
-            if token_primitives::validate_jwt_header(&hdr, &deferred_policy).is_ok() {
                 assert!(!hdr.alg.trim().eq_ignore_ascii_case("none"));
                 assert!(!hdr.alg.is_empty());
                 assert!(!hdr.alg.chars().any(|c| c.is_whitespace() || c.is_control()));
@@ -535,10 +525,16 @@ pub fn fuzz_tokens(data: &[u8]) {
             } else {
                 take_bounded_string(&mut u_jws, 32).unwrap_or_default()
             };
-            let aud = if u_jws.arbitrary::<bool>().unwrap_or(true) {
-                fuzzed_policy.expected_aud.clone()
-            } else {
-                take_bounded_string(&mut u_jws, 32).unwrap_or_default()
+            let aud = match u_jws.arbitrary::<u8>().unwrap_or(0) % 4 {
+                0 => tokens::JwtAudience::Single(fuzzed_policy.expected_aud.clone()),
+                1 => tokens::JwtAudience::Multiple(vec![
+                    take_bounded_string(&mut u_jws, 16).unwrap_or_default(),
+                    fuzzed_policy.expected_aud.clone(),
+                ]),
+                2 => tokens::JwtAudience::Multiple(Vec::new()),
+                _ => tokens::JwtAudience::Single(
+                    take_bounded_string(&mut u_jws, 32).unwrap_or_default(),
+                ),
             };
             let sub = take_bounded_string(&mut u_jws, 32).unwrap_or_default();
             let iat = u_jws.arbitrary::<u64>().unwrap_or(0);
@@ -577,7 +573,7 @@ pub fn fuzz_tokens(data: &[u8]) {
             ) {
                 assert!(fuzzed_policy.leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
                 assert_eq!(claims.iss, fuzzed_policy.expected_iss);
-                assert_eq!(claims.aud, fuzzed_policy.expected_aud);
+                assert!(claims.aud.contains(&fuzzed_policy.expected_aud));
                 assert!(claims.iat < claims.exp);
                 assert!(
                     claims.iat
@@ -1064,7 +1060,7 @@ mod tests {
         let claims = tokens::JwtClaims {
             sub: "user-42".to_string(),
             iss: "https://auth.example.internal".to_string(),
-            aud: "billing-api".to_string(),
+            aud: tokens::JwtAudience::from("billing-api"),
             iat: 1_750_000_000,
             exp: 1_750_000_600,
             nbf: Some(1_750_000_000),

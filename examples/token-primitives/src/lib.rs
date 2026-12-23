@@ -25,8 +25,8 @@ pub use jwt::{
     decode_jwt_header, deserialize_non_null_crit, deserialize_non_null_string,
     deserialize_non_null_u64, is_allowed_https_url, parse_strict_port,
     revocation_retain_until_unix, split_jwt_parts, validate_jwt_header, validate_jwt_leeway,
-    validate_jwt_temporal_claims, validate_safe_kid, AlgorithmPolicy, JwtError, JwtHeader,
-    JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS,
+    validate_jwt_temporal_claims, validate_safe_kid, AlgorithmPolicy, JwtAudience, JwtError,
+    JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS,
     MIN_OAUTH_STATE_ENTROPY_BITS,
 };
 

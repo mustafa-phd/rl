@@ -37,7 +37,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
 pub use token_primitives::{
-    pae_encode, revocation_retain_until_unix, JwtHeader, PasetoLocalKey,
+    pae_encode, revocation_retain_until_unix, JwtAudience as Audience, JwtHeader, PasetoLocalKey,
     DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
     PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
 };
@@ -241,66 +241,6 @@ pub fn verify_pkce_s256(verifier: &str, expected_challenge: &str) -> Result<(), 
 // ============================================================================
 // 2. OIDC (state / nonce / iss / aud / exp / nbf)
 // ============================================================================
-
-/// مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: تدعم نصًا واحدًا أو مصفوفة نصوص (`["api-a", "api-b"]`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Audience {
-    Single(String),
-    Multiple(Vec<String>),
-}
-
-impl Audience {
-    /// يعيد `true` إذا كان `expected` مطابقًا للجمهور المفرد أو أحد عناصر مصفوفة الجمهور.
-    pub fn contains(&self, expected: &str) -> bool {
-        match self {
-            Self::Single(aud) => aud == expected,
-            Self::Multiple(auds) => auds.iter().any(|aud| aud == expected),
-        }
-    }
-
-    /// عدد الجماهير المُعلَنة في المطالبة.
-    pub fn len(&self) -> usize {
-        match self {
-            Self::Single(_) => 1,
-            Self::Multiple(auds) => auds.len(),
-        }
-    }
-
-    /// يعيد `true` إذا كانت مطالبة الجمهور فارغة.
-    pub fn is_empty(&self) -> bool {
-        match self {
-            Self::Single(aud) => aud.is_empty(),
-            Self::Multiple(auds) => auds.is_empty(),
-        }
-    }
-
-    /// تمثيل نصي موحّد للعرض في الاستجابات ورسائل الخطأ.
-    pub fn as_display_string(&self) -> String {
-        match self {
-            Self::Single(aud) => aud.clone(),
-            Self::Multiple(auds) => auds.join(","),
-        }
-    }
-}
-
-impl From<String> for Audience {
-    fn from(value: String) -> Self {
-        Self::Single(value)
-    }
-}
-
-impl From<&str> for Audience {
-    fn from(value: &str) -> Self {
-        Self::Single(value.to_string())
-    }
-}
-
-impl From<Vec<String>> for Audience {
-    fn from(value: Vec<String>) -> Self {
-        Self::Multiple(value)
-    }
-}
 
 /// مطالبات رمز الهوية `OIDC ID Token` الأساسية (مع دعم `aud` المتعدد ومطالبة `azp` وفق OIDC Core §3.1.3.7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

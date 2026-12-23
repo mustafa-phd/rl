@@ -17,7 +17,7 @@ pub use token_primitives::{
     base64url_decode, base64url_encode, compute_hs256_mac, derive_pkce_s256_challenge,
     deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
     open_paseto_v4_local, pae_encode, seal_paseto_v4_local, validate_jwt_temporal_claims,
-    validate_pkce_verifier, verify_pkce_s256, AlgorithmPolicy, JwtError, JwtHeader,
+    validate_pkce_verifier, verify_pkce_s256, AlgorithmPolicy, JwtAudience, JwtError, JwtHeader,
     JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, PasetoLocalKey, PrimitiveError,
     DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS, PASETO_V4_LOCAL_HEADER,
     PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
@@ -67,12 +67,12 @@ pub struct JwsHeader {
     pub crit: Option<Vec<String>>,
 }
 
-/// مطالبات `JWT` القياسية (RFC 7519).
+/// مطالبات `JWT` القياسية (RFC 7519) مع دعم `aud` كنص مفرد أو مصفوفة نصوص.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JwtClaims {
     pub sub: String,
     pub iss: String,
-    pub aud: String,
+    pub aud: JwtAudience,
     pub iat: u64,
     pub exp: u64,
     #[serde(
@@ -385,10 +385,10 @@ pub fn verify_jws_hs256_with_typ(
         });
     }
 
-    if claims.aud != policy.expected_aud {
+    if !claims.aud.contains(&policy.expected_aud) {
         return Err(TokenError::InvalidAudience {
             expected: policy.expected_aud.clone(),
-            actual: claims.aud,
+            actual: claims.aud.as_display_string(),
         });
     }
 
@@ -422,7 +422,7 @@ mod tests {
         JwtClaims {
             sub: "user-42".to_string(),
             iss: "https://auth.example.internal".to_string(),
-            aud: "billing-api".to_string(),
+            aud: JwtAudience::from("billing-api"),
             iat: 1_750_000_000,
             exp: 1_750_000_600,
             nbf: Some(1_750_000_000),
@@ -599,13 +599,76 @@ mod tests {
 
         // جمهور خاطئ
         let mut wrong_aud = sample_claims();
-        wrong_aud.aud = "admin-api".to_string();
+        wrong_aud.aud = JwtAudience::from("admin-api");
         let tok_aud = sign_jws_hs256(&key, &policy.pinned_kid, &wrong_aud).unwrap();
         assert_eq!(
             verify_jws_hs256(&tok_aud, &key, &policy),
             Err(TokenError::InvalidAudience {
                 expected: policy.expected_aud.clone(),
                 actual: "admin-api".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn jws_hs256_supports_multi_audience_and_rejects_missing_or_empty_audience() {
+        let key = HmacSigningKey::new([0x5Au8; 32]);
+        let policy = sample_policy();
+
+        // مصفوفة جماهير RFC 7519 تحتوي الجمهور المتوقّع تُقبل
+        let multi_claims = JwtClaims {
+            aud: JwtAudience::Multiple(vec![
+                "analytics-api".to_string(),
+                "billing-api".to_string(),
+            ]),
+            ..sample_claims()
+        };
+        let multi_tok = sign_jws_hs256(&key, &policy.pinned_kid, &multi_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&multi_tok, &key, &policy),
+            Ok(multi_claims)
+        );
+
+        // مصفوفة جماهير لا تحتوي الجمهور المتوقّع تُرفض بـ InvalidAudience
+        let mismatched_multi = JwtClaims {
+            aud: JwtAudience::Multiple(vec!["analytics-api".to_string(), "admin-api".to_string()]),
+            ..sample_claims()
+        };
+        let mismatched_tok = sign_jws_hs256(&key, &policy.pinned_kid, &mismatched_multi).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&mismatched_tok, &key, &policy),
+            Err(TokenError::InvalidAudience {
+                expected: policy.expected_aud.clone(),
+                actual: "analytics-api,admin-api".to_string(),
+            })
+        );
+
+        // مصفوفة جماهير فارغة `[]` تُرفض بفشل مغلق
+        let empty_array_claims = JwtClaims {
+            aud: JwtAudience::Multiple(Vec::new()),
+            ..sample_claims()
+        };
+        let empty_array_tok =
+            sign_jws_hs256(&key, &policy.pinned_kid, &empty_array_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&empty_array_tok, &key, &policy),
+            Err(TokenError::InvalidAudience {
+                expected: policy.expected_aud.clone(),
+                actual: String::new(),
+            })
+        );
+
+        // سلسلة جمهور فارغة `""` تُرفض بفشل مغلق
+        let empty_str_claims = JwtClaims {
+            aud: JwtAudience::Single(String::new()),
+            ..sample_claims()
+        };
+        let empty_str_tok = sign_jws_hs256(&key, &policy.pinned_kid, &empty_str_claims).unwrap();
+        assert_eq!(
+            verify_jws_hs256(&empty_str_tok, &key, &policy),
+            Err(TokenError::InvalidAudience {
+                expected: policy.expected_aud,
+                actual: String::new(),
             })
         );
     }

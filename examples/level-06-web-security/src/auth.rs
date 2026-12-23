@@ -17,7 +17,9 @@ use token_primitives::{
     AlgorithmPolicy, JwtError, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
 };
 
-pub use token_primitives::{JwtHeader, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS};
+pub use token_primitives::{
+    JwtAudience, JwtHeader, DEFAULT_JWT_MAX_LEEWAY_SECS, MIN_OAUTH_STATE_ENTROPY_BITS,
+};
 
 const MIN_HMAC_SECRET_LEN: usize = 32;
 const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
@@ -192,42 +194,6 @@ impl JwtAlgorithm {
             Self::Rs256 => "RS256",
             Self::EdDsa => "EdDSA",
         }
-    }
-}
-
-/// قيمة مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: إما سلسلة مفردة أو مصفوفة سلاسل.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum JwtAudience {
-    Single(String),
-    Multiple(Vec<String>),
-}
-
-impl JwtAudience {
-    /// يتحقق مما إذا كانت مطالبة `aud` تحتوي على الجمهور المتوقّع حرفيًا.
-    pub fn contains(&self, expected: &str) -> bool {
-        match self {
-            Self::Single(s) => s == expected,
-            Self::Multiple(list) => list.iter().any(|s| s == expected),
-        }
-    }
-}
-
-impl From<&str> for JwtAudience {
-    fn from(value: &str) -> Self {
-        Self::Single(value.to_string())
-    }
-}
-
-impl From<String> for JwtAudience {
-    fn from(value: String) -> Self {
-        Self::Single(value)
-    }
-}
-
-impl From<Vec<String>> for JwtAudience {
-    fn from(values: Vec<String>) -> Self {
-        Self::Multiple(values)
     }
 }
 

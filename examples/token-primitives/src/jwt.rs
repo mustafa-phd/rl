@@ -3,8 +3,9 @@
 //! تملك هذه الوحدة المحلّل والمدقّق القياسي الوحيد لترويسات `JWT` عبر المستويات 5 و 6 و 9:
 //! - رفض `crit: null` و `crit: []` وأي قائمة `crit` غير مدعومة بفشل مغلق (`RFC 7515 §4.1.11`)،
 //!   ورفض القيمة الصريحة `null` في الحقول النصية الاختيارية (`typ`، `kid`، `jku`، `x5u`).
-//! - تثبيت الخوارزمية عبر [`AlgorithmPolicy`] بفشل مغلق (`AllowList` يرفض القائمة الفارغة،
-//!   و `DeferredToKeyEntry` للتأجيل الصريح إلى قيد `JWKS`) مع رفض `alg: none` أولًا دائمًا.
+//! - تثبيت الخوارزمية عبر [`AlgorithmPolicy::AllowList`] بفشل مغلق (ترفض القائمة الفارغة)
+//!   مع رفض `alg: none` أولًا دائمًا.
+//! - تمثيل مطالبة الجمهور [`JwtAudience`] وفق RFC 7519 §4.1.3 (نص مفرد أو مصفوفة نصوص).
 //! - رفض الحقول المجهولة عبر `#[serde(deny_unknown_fields)]` وتثبيت منافذ روابط `jku`/`x5u`
 //!   (المنفذ `443` افتراضيًا للمضيفين فقط، ورفض الأصفار البادئة مثل `:000443`).
 //! - تطبيع ومقارنة `typ` دون حساسية لحالة الأحرف مع إزالة بادئة `application/` الاختيارية
@@ -177,19 +178,77 @@ impl fmt::Display for JwtError {
 
 impl std::error::Error for JwtError {}
 
+/// مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: تدعم نصًا واحدًا أو مصفوفة نصوص (`["api-a", "api-b"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum JwtAudience {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl JwtAudience {
+    /// يعيد `true` إذا كان `expected` مطابقًا للجمهور المفرد أو أحد عناصر مصفوفة الجمهور.
+    pub fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::Single(aud) => aud == expected,
+            Self::Multiple(auds) => auds.iter().any(|aud| aud == expected),
+        }
+    }
+
+    /// عدد الجماهير المُعلَنة في المطالبة.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Multiple(auds) => auds.len(),
+        }
+    }
+
+    /// يعيد `true` إذا كانت مطالبة الجمهور فارغة.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Single(aud) => aud.is_empty(),
+            Self::Multiple(auds) => auds.is_empty(),
+        }
+    }
+
+    /// تمثيل نصي موحّد للعرض في الاستجابات ورسائل الخطأ.
+    pub fn as_display_string(&self) -> String {
+        match self {
+            Self::Single(aud) => aud.clone(),
+            Self::Multiple(auds) => auds.join(","),
+        }
+    }
+}
+
+impl From<String> for JwtAudience {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl From<&str> for JwtAudience {
+    fn from(value: &str) -> Self {
+        Self::Single(value.to_string())
+    }
+}
+
+impl From<Vec<String>> for JwtAudience {
+    fn from(value: Vec<String>) -> Self {
+        Self::Multiple(value)
+    }
+}
+
 /// سياسة التحقق من خوارزمية التوقيع `alg` في ترويسة `JWT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlgorithmPolicy<'a> {
     /// قائمة سماح صارمة بفشل مغلق: ترفض أي خوارزمية غير مدرجة فيها (بما في ذلك القائمة الفارغة).
     AllowList(&'a [&'a str]),
-    /// تأجيل تثبيت الخوارزمية إلى قيد المفتاح الموثوق في `JWKS` بعد رفض `alg: none` أولًا.
-    DeferredToKeyEntry,
 }
 
 /// سياسة التحقق الموحّدة لترويسة `JWT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwtHeaderPolicy<'a> {
-    /// سياسة تثبيت خوارزمية `alg` (إما قائمة سماح بفشل مغلق أو تأجيل صريح إلى قيد `JWKS`).
+    /// سياسة تثبيت خوارزمية `alg` عبر قائمة سماح بفشل مغلق.
     pub algorithm_policy: AlgorithmPolicy<'a>,
     /// قيمة `typ` المتوقّعة (تطبيع `application/` ومقارنة غير حساسة لحالة الأحرف وفق RFC 7515 / RFC 9068).
     pub expected_typ: Option<&'a str>,
@@ -215,17 +274,6 @@ impl<'a> JwtHeaderPolicy<'a> {
     ) -> Self {
         Self {
             algorithm_policy: AlgorithmPolicy::AllowList(allowed_algorithms),
-            expected_typ,
-            allowed_jku_hosts: &[],
-            validate_kid_chars: true,
-        }
-    }
-
-    /// سياسة تؤجّل تثبيت الخوارزمية صراحةً إلى قيد المفتاح الموثوق في `JWKS` مع رفض `alg: none`
-    /// وحجب `jku`/`x5u` وفحص `kid`.
-    pub const fn deferred_to_key_entry(expected_typ: Option<&'a str>) -> Self {
-        Self {
-            algorithm_policy: AlgorithmPolicy::DeferredToKeyEntry,
             expected_typ,
             allowed_jku_hosts: &[],
             validate_kid_chars: true,
@@ -518,13 +566,9 @@ pub fn validate_jwt_header(
         return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
     }
 
-    match policy.algorithm_policy {
-        AlgorithmPolicy::AllowList(algs) => {
-            if algs.is_empty() || !algs.contains(&header.alg.as_str()) {
-                return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
-            }
-        }
-        AlgorithmPolicy::DeferredToKeyEntry => {}
+    let AlgorithmPolicy::AllowList(algs) = policy.algorithm_policy;
+    if algs.is_empty() || !algs.contains(&header.alg.as_str()) {
+        return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
     }
 
     // RFC 7515 §4.1.11: أي معامل حرج غير مفهوم (أو قائمة crit فارغة) يجب أن يرفض الرمز فورًا
@@ -708,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn algorithm_policy_empty_allowlist_fails_closed_and_deferred_still_blocks_none() {
+    fn algorithm_policy_empty_allowlist_fails_closed_and_blocks_none_first() {
         let empty_policy = JwtHeaderPolicy::with_allowlist(&[], Some("JWT"));
 
         // Empty allowlist must fail closed for all algorithms, with alg: none checked first
@@ -727,16 +771,6 @@ mod tests {
             validate_jwt_header(&none_hdr, &empty_policy),
             Err(JwtError::AlgNoneForbidden("none".to_string()))
         );
-
-        // DeferredToKeyEntry still rejects alg: none first while deferring other algs
-        let deferred = JwtHeaderPolicy::deferred_to_key_entry(Some("JWT"));
-        assert_eq!(
-            validate_jwt_header(&none_hdr, &deferred),
-            Err(JwtError::AlgNoneForbidden("none".to_string()))
-        );
-        let eddsa_hdr =
-            decode_jwt_header(&base64url_encode(br#"{"alg":"EdDSA","typ":"JWT"}"#)).unwrap();
-        assert_eq!(validate_jwt_header(&eddsa_hdr, &deferred), Ok(()));
     }
 
     #[test]
@@ -980,8 +1014,8 @@ mod tests {
     }
 
     #[test]
-    fn validate_jwt_header_rejects_trimmed_none_empty_whitespace_and_control_alg_under_deferred() {
-        let deferred = JwtHeaderPolicy::deferred_to_key_entry(Some("JWT"));
+    fn validate_jwt_header_rejects_trimmed_none_empty_whitespace_and_control_alg() {
+        let empty_allowlist = JwtHeaderPolicy::with_allowlist(&[], Some("JWT"));
         let allowlist = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
 
         for none_variant in ["none", "None", " none ", "\tnone\n", " NONE\r"] {
@@ -994,9 +1028,9 @@ mod tests {
                 crit: None,
             };
             assert_eq!(
-                validate_jwt_header(&hdr, &deferred),
+                validate_jwt_header(&hdr, &empty_allowlist),
                 Err(JwtError::AlgNoneForbidden(none_variant.to_string())),
-                "expected DeferredToKeyEntry to reject '{none_variant:?}' as AlgNoneForbidden"
+                "expected empty AllowList to reject '{none_variant:?}' as AlgNoneForbidden"
             );
             assert_eq!(
                 validate_jwt_header(&hdr, &allowlist),
@@ -1026,9 +1060,9 @@ mod tests {
                 crit: None,
             };
             assert_eq!(
-                validate_jwt_header(&hdr, &deferred),
+                validate_jwt_header(&hdr, &empty_allowlist),
                 Err(JwtError::DisallowedAlgorithm(bad_alg.to_string())),
-                "expected DeferredToKeyEntry to reject malformed alg '{bad_alg:?}'"
+                "expected empty AllowList to reject malformed alg '{bad_alg:?}'"
             );
             assert_eq!(
                 validate_jwt_header(&hdr, &allowlist),
@@ -1036,6 +1070,59 @@ mod tests {
                 "expected AllowList to reject malformed alg '{bad_alg:?}'"
             );
         }
+    }
+
+    #[test]
+    fn jwt_audience_supports_single_multiple_empty_and_serde_roundtrip() {
+        let single_from_str: JwtAudience = "billing-api".into();
+        let single_from_string: JwtAudience = String::from("billing-api").into();
+        assert_eq!(single_from_str, single_from_string);
+        assert!(single_from_str.contains("billing-api"));
+        assert!(!single_from_str.contains("admin-api"));
+        assert_eq!(single_from_str.len(), 1);
+        assert!(!single_from_str.is_empty());
+        assert_eq!(single_from_str.as_display_string(), "billing-api");
+
+        let multi: JwtAudience = vec!["api-a".to_string(), "api-b".to_string()].into();
+        assert!(multi.contains("api-a"));
+        assert!(multi.contains("api-b"));
+        assert!(!multi.contains("api-c"));
+        assert_eq!(multi.len(), 2);
+        assert!(!multi.is_empty());
+        assert_eq!(multi.as_display_string(), "api-a,api-b");
+
+        let empty_single = JwtAudience::from("");
+        assert!(empty_single.is_empty());
+        assert_eq!(empty_single.len(), 1);
+        assert!(!empty_single.contains("billing-api"));
+
+        let empty_multi = JwtAudience::from(Vec::<String>::new());
+        assert!(empty_multi.is_empty());
+        assert_eq!(empty_multi.len(), 0);
+        assert!(!empty_multi.contains("billing-api"));
+        assert_eq!(empty_multi.as_display_string(), "");
+
+        // RFC 7519 untagged JSON serialization/deserialization
+        assert_eq!(
+            serde_json::from_str::<JwtAudience>(r#""billing-api""#).unwrap(),
+            single_from_str
+        );
+        assert_eq!(
+            serde_json::from_str::<JwtAudience>(r#"["api-a","api-b"]"#).unwrap(),
+            multi
+        );
+        assert_eq!(
+            serde_json::from_str::<JwtAudience>(r#"[]"#).unwrap(),
+            empty_multi
+        );
+        assert_eq!(
+            serde_json::to_string(&single_from_str).unwrap(),
+            r#""billing-api""#
+        );
+        assert_eq!(
+            serde_json::to_string(&multi).unwrap(),
+            r#"["api-a","api-b"]"#
+        );
     }
 
     #[test]
