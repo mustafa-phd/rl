@@ -5,24 +5,32 @@ use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
-/// هيّئ مصفوفة `[u32; N]` عنصرًا بعنصر عبر `MaybeUninit<u32>` باستدعاء `init(i)` بالترتيب `0..N`.
-#[expect(unused_variables, unused_mut, reason = "غير مستخدم حتى إكمال التمرين")]
-pub fn init_array<const N: usize>(mut init: impl FnMut(usize) -> u32) -> [u32; N] {
-    let _ = MaybeUninit::<u32>::uninit();
-    todo!("هيّئ المصفوفة بـ MaybeUninit بالترتيب 0..N")
-}
-
-/// هيّئ مصفوفة عامة `[T; N]` (حتى للأنواع ذات `Drop` وغير `Copy` و `ZST`) بأمان كامل
-/// ضد الانهيار (`Panic Safety`).
+/// هيّئ المخزن غير المهيأ `buf` في موضعه عنصرًا بعنصر باستدعاء `init(i)` بالترتيب `0..buf.len()`،
+/// ثم أعد شريحة مهيأة `&mut [u32]` مرتبطة بعمر `buf`.
 ///
 /// العقد المطلوب:
-/// - يُستدعى `init(i)` بالترتيب `0..N` مرة واحدة لكل فهرس.
-/// - إذا أطلق `init(k)` ذعرًا (`panic!`)، يجب إسقاط العناصر المهيأة `0..k` فقط دون تسريب
-///   ودون إسقاط أي خانة غير مهيأة `k..N`.
-/// - عند اكتمال جميع الخانات `N`، لا يجوز إسقاط أي عنصر قبل إرجاع المصفوفة.
+/// - يُستدعى `init(i)` بالترتيب `0..buf.len()` مرة واحدة لكل فهرس.
+/// - يُكتب كل عنصر في خانته داخل `buf` ثم تُحوَّل الشريحة إلى `&mut [u32]` في موضعها دون نسخ أو تخصيص.
+/// - يجب دعم الشريحة الفارغة (`buf.is_empty()`).
 #[expect(unused_variables, unused_mut, reason = "غير مستخدم حتى إكمال التمرين")]
-pub fn try_init_array_panic_safe<T, const N: usize>(mut init: impl FnMut(usize) -> T) -> [T; N] {
-    todo!("هيّئ المصفوفة العامة بأمان ضد panic مع تنظيف البادئة المهيأة فقط")
+pub fn init_array(buf: &mut [MaybeUninit<u32>], mut init: impl FnMut(usize) -> u32) -> &mut [u32] {
+    todo!("هيّئ الشريحة غير المهيأة في موضعها بالترتيب 0..buf.len() ثم أعد &mut [u32]")
+}
+
+/// هيّئ المخزن غير المهيأ `buf` في موضعه للنوع العام `T` (حتى للأنواع ذات `Drop` وغير `Copy` و `ZST`)
+/// بأمان كامل ضد الانهيار (`Panic Safety`)، ثم أعد شريحة مهيأة `&mut [T]` مرتبطة بعمر `buf`.
+///
+/// العقد المطلوب:
+/// - يُستدعى `init(i)` بالترتيب `0..buf.len()` مرة واحدة لكل فهرس.
+/// - إذا أطلق `init(k)` ذعرًا (`panic!`)، يجب إسقاط العناصر المهيأة `0..k` فقط دون تسريب
+///   ودون إسقاط أي خانة غير مهيأة `k..buf.len()`.
+/// - عند اكتمال جميع الخانات، لا يجوز إسقاط أي عنصر قبل إرجاع `&mut [T]`.
+#[expect(unused_variables, unused_mut, reason = "غير مستخدم حتى إكمال التمرين")]
+pub fn try_init_array_panic_safe<T>(
+    buf: &mut [MaybeUninit<T>],
+    mut init: impl FnMut(usize) -> T,
+) -> &mut [T] {
+    todo!("هيّئ الشريحة العامة في موضعها بأمان ضد panic مع تنظيف البادئة المهيأة فقط")
 }
 
 /// غلاف ملكية آمن حول مؤشر `NonNull<T>` مخصَّص على الكومة، مع `PhantomData<T>` لإبلاغ `dropck`.
@@ -108,44 +116,65 @@ mod tests {
     #[test]
     fn init_array_populates_all_elements() {
         let mut seen = Vec::new();
-        let squares: [u32; 5] = init_array(|i| {
+        let mut buf = [const { MaybeUninit::<u32>::uninit() }; 5];
+        let squares = init_array(&mut buf, |i| {
             seen.push(i);
             (i * i) as u32
         });
         assert_eq!(seen, vec![0, 1, 2, 3, 4]);
-        assert_eq!(squares, [0, 1, 4, 9, 16]);
+        assert_eq!(squares, &[0, 1, 4, 9, 16]);
 
-        let empty: [u32; 0] = init_array(|_| 99);
-        assert_eq!(empty, []);
+        let mut empty_buf: [MaybeUninit<u32>; 0] = [];
+        let empty = init_array(&mut empty_buf, |_| 99);
+        assert_eq!(empty, &[]);
     }
 
     #[test]
     fn try_init_array_panic_safe_initializes_non_copy_elements() {
         let drops = Cell::new(0usize);
+        let mut buf = [const { MaybeUninit::<DropTracker<'_>>::uninit() }; 4];
         {
-            let items: [DropTracker<'_>; 4] =
-                try_init_array_panic_safe(|i| DropTracker::new(&drops, i * 10));
+            let items = try_init_array_panic_safe(&mut buf, |i| DropTracker::new(&drops, i * 10));
             assert_eq!(
                 items.iter().map(|t| t.id).collect::<Vec<_>>(),
                 vec![0, 10, 20, 30]
             );
             assert_eq!(drops.get(), 0);
+            // SAFETY: جميع خانات `items` مهيأة بالكامل ولن يُعاد الوصول إليها بعد الإسقاط.
+            unsafe {
+                std::ptr::drop_in_place(items);
+            }
         }
         assert_eq!(
             drops.get(),
             4,
-            "يجب إسقاط جميع العناصر الأربعة مرة واحدة عند الخروج"
+            "يجب إسقاط جميع العناصر الأربعة مرة واحدة عند التنظيف"
         );
 
-        let empty: [DropTracker<'_>; 0] = try_init_array_panic_safe(|_| unreachable!());
+        let mut empty_buf: [MaybeUninit<DropTracker<'_>>; 0] = [];
+        let empty = try_init_array_panic_safe(&mut empty_buf, |_| unreachable!());
         assert!(empty.is_empty());
+
+        let zst_drops = Cell::new(0usize);
+        let mut zst_buf = [const { MaybeUninit::<ZstDrop<'_>>::uninit() }; 3];
+        {
+            let zst_items = try_init_array_panic_safe(&mut zst_buf, |_| ZstDrop(&zst_drops));
+            assert_eq!(zst_items.len(), 3);
+            assert_eq!(zst_drops.get(), 0);
+            // SAFETY: جميع عناصر ZST مهيأة بالكامل ولن تُستخدم بعد الإسقاط.
+            unsafe {
+                std::ptr::drop_in_place(zst_items);
+            }
+        }
+        assert_eq!(zst_drops.get(), 3, "يجب إسقاط عناصر ZST الثلاثة مرة واحدة");
     }
 
     #[test]
     fn try_init_array_panic_safe_drops_only_initialized_prefix_on_panic() {
         let zero_drops = Cell::new(0usize);
+        let mut zero_buf = [const { MaybeUninit::<DropTracker<'_>>::uninit() }; 3];
         let fail_at_zero = catch_unwind(AssertUnwindSafe(|| {
-            let _items: [DropTracker<'_>; 3] = try_init_array_panic_safe(|i| {
+            let _items = try_init_array_panic_safe(&mut zero_buf, |i| {
                 assert!(i != 0, "انهيار متعمد عند العنصر 0");
                 DropTracker::new(&zero_drops, i)
             });
@@ -155,8 +184,9 @@ mod tests {
 
         let drops = Cell::new(0usize);
         let dropped_ids = RefCell::new(Vec::new());
+        let mut buf = [const { MaybeUninit::<DropTracker<'_>>::uninit() }; 5];
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let _items: [DropTracker<'_>; 5] = try_init_array_panic_safe(|i| {
+            let _items = try_init_array_panic_safe(&mut buf, |i| {
                 assert!(i != 2, "انهيار متعمد عند العنصر 2");
                 DropTracker::logged(&drops, &dropped_ids, i)
             });
