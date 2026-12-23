@@ -213,6 +213,19 @@ fn main() {
 
 </details>
 
+### تحقق ذاتي سريع
+
+1. لماذا نُفضّل `#[expect(lint, reason = "...")]` على `#[allow(lint)]` في كود الإنتاج؟
+2. ما الذي تتخطاه `std::process::exit(1)` مقارنةً بإرجاع `ExitCode` من `main`؟
+
+<details>
+<summary>تحقق من إجاباتك</summary>
+
+1. لأن `#[expect]` يُطلق تحذيرًا (`unfulfilled_lint_expectations`) فور زوال السبب فيجبرك على حذف الكتم القديم تلقائيًا، بعكس `#[allow]` الذي يبقى صامتًا للأبد.
+2. تتخطى جميع دوال **`Drop`** في مساحة المستخدم (تفريغ `BufWriter`، حذف الملفات المؤقتة، وتصفير الأسرار بـ `zeroize`).
+
+</details>
+
 ## تحدي
 
 اكتب دالة `next_retry(task_name: &str, retries: &mut u8) -> (bool, u8)` تزيد `*retries` بمقدار `1` إن كان أقل من `3` وتعيد `(true, *retries)` مع فحص القيم عبر `let _ = dbg!((task_name, &*retries));`، وإلا تعيد `(false, *retries)`.

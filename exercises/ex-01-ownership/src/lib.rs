@@ -257,6 +257,46 @@ mod tests {
         // "أب" = 4 بايتات UTF-8 (حرفان) مقابل "abc" = 3 بايتات ASCII (3 أحرف).
         assert_eq!(longest_slice("أب", "abc"), "أب");
 
+        // حالات الشرائح الفارغة.
+        assert_eq!(longest_slice("", ""), "");
+        assert_eq!(longest_slice("", "a"), "a");
+        assert_eq!(longest_slice("a", ""), "a");
+
+        // التحقق من كسر التعادل بهوية المؤشر (يجب إرجاع الشريحة الأولى `a` نفسها دون نسخ).
+        let eq_a = String::from("same");
+        let eq_b = String::from("same");
+        let tie = longest_slice(&eq_a, &eq_b);
+        assert_eq!(tie, "same");
+        assert!(std::ptr::eq(tie.as_ptr(), eq_a.as_ptr()));
+
+        // التحقق من قيد مدة الصلاحية عبر نطاق متداخل وشرائح فرعية (subslice).
+        let outer = String::from("systems-rust");
+        {
+            let inner = String::from("inner-longer-slice");
+            let chosen = longest_slice(&outer[..7], &inner);
+            assert_eq!(chosen, "inner-longer-slice");
+            assert!(std::ptr::eq(chosen.as_ptr(), inner.as_ptr()));
+
+            let sub_win = longest_slice(&outer, &inner[..5]);
+            assert_eq!(sub_win, "systems-rust");
+            assert!(std::ptr::eq(sub_win.as_ptr(), outer.as_ptr()));
+        }
+
+        // حالات safe_utf8_prefix الفارغة والمتعددة البايتات (1 + 2 + 3 + 4 بايت).
+        assert_eq!(safe_utf8_prefix("", 0), "");
+        assert_eq!(safe_utf8_prefix("", 10), "");
+
+        let mixed = "Aع€🦀"; // 1 + 2 + 3 + 4 = 10 بايتات
+        assert_eq!(safe_utf8_prefix(mixed, 1), "A");
+        assert_eq!(safe_utf8_prefix(mixed, 2), "A");
+        assert_eq!(safe_utf8_prefix(mixed, 3), "Aع");
+        assert_eq!(safe_utf8_prefix(mixed, 5), "Aع");
+        assert_eq!(safe_utf8_prefix(mixed, 6), "Aع€");
+        assert_eq!(safe_utf8_prefix(mixed, 9), "Aع€");
+        let full_mixed = safe_utf8_prefix(mixed, 10);
+        assert_eq!(full_mixed, "Aع€🦀");
+        assert!(std::ptr::eq(full_mixed.as_ptr(), mixed.as_ptr()));
+
         let text = "مرحبا🦀";
         // كل حرف عربي = 2 بايت ("مرحبا" = 10 بايت)، والإيموجي "🦀" = 4 بايت.
         assert_eq!(safe_utf8_prefix(text, 0), "");
@@ -284,7 +324,13 @@ mod tests {
 
         assert_eq!(split_key_value("key="), Some(("key", "")));
         assert_eq!(split_key_value("key=   "), Some(("key", "")));
+        assert_eq!(split_key_value("\tkey\t=\tval\t"), Some(("key", "val")));
+        assert_eq!(
+            split_key_value("  المفتاح = القيمة=الأولى  "),
+            Some(("المفتاح", "القيمة=الأولى"))
+        );
         assert_eq!(split_key_value(""), None);
+        assert_eq!(split_key_value("   "), None);
         assert_eq!(split_key_value("no_equals_here"), None);
         assert_eq!(split_key_value("   =value"), None);
 
@@ -295,27 +341,64 @@ mod tests {
             vec![("host", "127.0.0.1"), ("port", "8443"), ("env", "prod")]
         );
         assert_eq!(rejected, vec![2, 4]);
+        let batch_base = batch.as_ptr() as usize;
+        let batch_end = batch_base + batch.len();
+        for (vk, vv) in &valid {
+            assert!((batch_base..=batch_end).contains(&(vk.as_ptr() as usize)));
+            assert!((batch_base..=batch_end).contains(&(vv.as_ptr() as usize)));
+        }
+
+        // حالات الدفعة الفارغة والدفعة المرفوضة بالكامل.
+        assert_eq!(parse_kv_records(""), (vec![], vec![]));
+        assert_eq!(parse_kv_records("bad\n=only_val"), (vec![], vec![1, 2]));
     }
 
     #[test]
     fn append_without_cloning_and_push_ref_preserve_ownership_invariants() {
+        // 1) إعادة استخدام السعة المحجوزة دون إعادة تخصيص أو تغيير العنوان أو السعة.
         let mut buf = String::with_capacity(16);
         buf.push_str("Rust");
         let ptr_before = buf.as_ptr();
+        let cap_before = buf.capacity();
         let new_len = append_without_cloning(&mut buf, " 2024");
         assert_eq!(buf, "Rust 2024");
         assert_eq!(new_len, 9);
-        // التحقق من عدم إعادة التخصيص أو استبدال المخزن في الذاكرة.
         assert_eq!(buf.as_ptr(), ptr_before);
+        assert_eq!(buf.capacity(), cap_before);
 
+        // إلحاق نص فارغ يحافظ على الطول والمؤشر والسعة، وعلى String::new() لا يخصّص Heap أصلًا.
+        assert_eq!(append_without_cloning(&mut buf, ""), 9);
+        assert_eq!(buf.as_ptr(), ptr_before);
+        assert_eq!(buf.capacity(), cap_before);
+
+        let mut empty = String::new();
+        assert_eq!(append_without_cloning(&mut empty, ""), 0);
+        assert_eq!(empty.capacity(), 0);
+
+        // حد السعة الدقيق (exact-fit) وإلحاق UTF-8 متعدد البايتات (4 بايتات).
+        let exact_pad = "x".repeat(cap_before - buf.len());
+        let exact_len = append_without_cloning(&mut buf, &exact_pad);
+        assert_eq!(exact_len, cap_before);
+        assert_eq!(buf.as_ptr(), ptr_before);
+        assert_eq!(buf.capacity(), cap_before);
+
+        let grown_len = append_without_cloning(&mut buf, "🦀");
+        assert_eq!(grown_len, cap_before + 4);
+        assert!(buf.ends_with("🦀"));
+
+        // 2) فصل عمر الاستعارة المتغيرة ('b) عن عمر العناصر ('a) في push_ref.
         let first = String::from("rust");
         let second = String::from("systems");
         let mut refs: Vec<&str> = Vec::new();
 
         push_ref(&mut refs, &first);
+        // لو ارتبطت 'b بـ 'a لتجمّدت `refs` هنا ومُنع القراءة أو الاستدعاء الثاني!
+        assert_eq!(refs.len(), 1);
         push_ref(&mut refs, &second);
 
         assert_eq!(refs, vec!["rust", "systems"]);
+        assert!(std::ptr::eq(refs[0].as_ptr(), first.as_ptr()));
+        assert!(std::ptr::eq(refs[1].as_ptr(), second.as_ptr()));
     }
 
     #[test]
@@ -325,6 +408,9 @@ mod tests {
 
         let nested = safe_join(Path::new("/var/app"), OsStr::new("./logs/تقرير.log"));
         assert_eq!(nested, Some(PathBuf::from("/var/app/logs/تقرير.log")));
+
+        let multi_cur = safe_join(Path::new("/var/app"), OsStr::new("./a/./b.log"));
+        assert_eq!(multi_cur, Some(PathBuf::from("/var/app/a/b.log")));
 
         #[cfg(unix)]
         {
@@ -336,6 +422,8 @@ mod tests {
 
         // رفض المقاطع الفارغة وفواصل المسار العكسية (`\`) والمسار المطلق ومحاولات الصعود (`..`).
         assert_eq!(safe_join(Path::new("/var/app"), OsStr::new("")), None);
+        assert_eq!(safe_join(Path::new("/var/app"), OsStr::new("/")), None);
+        assert_eq!(safe_join(Path::new("/var/app"), OsStr::new("..")), None);
         assert_eq!(
             safe_join(Path::new("/var/app"), OsStr::new(r"..\secrets.env")),
             None
@@ -362,19 +450,47 @@ mod tests {
     #[test]
     fn take_field_decouples_cursor_borrow_from_output_lifetime() {
         let owned = String::from("ts|AUDIT|auth|ok");
-        let mut cursor = owned.as_str();
-        let f1 = take_field(&mut cursor, '|');
-        let f2 = take_field(&mut cursor, '|');
-        let f3 = take_field(&mut cursor, '|');
-        let f4 = take_field(&mut cursor, '|');
-        assert_eq!((f1, f2, f3, f4), ("ts", "AUDIT", "auth", "ok"));
-        assert_eq!(cursor, "");
+        let f1;
+        {
+            let mut cursor = owned.as_str();
+            f1 = take_field(&mut cursor, '|');
+            let f2 = take_field(&mut cursor, '|');
+            let f3 = take_field(&mut cursor, '|');
+            let f4 = take_field(&mut cursor, '|');
+            assert_eq!((f1, f2, f3, f4), ("ts", "AUDIT", "auth", "ok"));
+            assert_eq!(cursor, "");
+            // استدعاء متكرر على مؤشر فارغ يبقى آمنًا ويُعيد "".
+            assert_eq!(take_field(&mut cursor, '|'), "");
+            assert_eq!(cursor, "");
+        }
+        // `f1` ما زالت حيّة بعد سقوط `cursor` لأنها مرتبطة بـ `owned` ('a) لا بـ `&mut cursor`.
+        assert_eq!(f1, "ts");
+
+        // فواصل متتالية وفاصل ختامي.
+        let mut sparse = "a||b|";
+        assert_eq!(take_field(&mut sparse, '|'), "a");
+        assert_eq!(take_field(&mut sparse, '|'), "");
+        assert_eq!(take_field(&mut sparse, '|'), "b");
+        assert_eq!(take_field(&mut sparse, '|'), "");
+        assert_eq!(sparse, "");
+
+        // فاصل UTF-8 متعدد البايتات ('،' = 2 بايت) يكشف خطأ `+ 1` بدل `+ sep.len_utf8()`.
+        let mut arabic = "أول،ثان،ثالث";
+        assert_eq!(take_field(&mut arabic, '،'), "أول");
+        assert_eq!(take_field(&mut arabic, '،'), "ثان");
+        assert_eq!(take_field(&mut arabic, '،'), "ثالث");
+        assert_eq!(arabic, "");
     }
 
     #[test]
     fn redact_secret_cow_hardened_and_zero_copy_when_clean() {
-        let clean = redact_secret_cow("user=alice action=login");
+        let empty = redact_secret_cow("");
+        assert!(matches!(empty, Cow::Borrowed("")));
+
+        let clean_input = "user=alice action=login";
+        let clean = redact_secret_cow(clean_input);
         assert!(matches!(clean, Cow::Borrowed("user=alice action=login")));
+        assert!(std::ptr::eq(clean.as_ptr(), clean_input.as_ptr()));
 
         let mention_only = redact_secret_cow("secret rotation completed");
         assert!(matches!(mention_only, Cow::Borrowed(_)));
@@ -405,10 +521,14 @@ mod tests {
             "SECRET=[REDACTED] api_secret=[REDACTED]&user=bob Secret:[REDACTED]"
         );
 
-        // القيم المقتبسة والقيم الفارغة.
+        // القيم المقتبسة (مزدوجة ومفردة) والقيم الفارغة.
         let quoted = redact_secret_cow("secret=\"my top secret\" next=ok");
         assert!(!quoted.contains("my top secret"));
         assert_eq!(quoted, "secret=[REDACTED] next=ok");
+
+        let single_quoted = redact_secret_cow("secret='single secret val' next=ok");
+        assert!(!single_quoted.contains("single secret val"));
+        assert_eq!(single_quoted, "secret=[REDACTED] next=ok");
 
         assert_eq!(redact_secret_cow("secret="), "secret=[REDACTED]");
         assert_eq!(redact_secret_cow("secret= "), "secret=[REDACTED]");
@@ -416,11 +536,18 @@ mod tests {
 
     #[test]
     fn query_counter_updates_through_shared_ref_with_refcell() {
+        fn bump(c: &QueryCounter) -> usize {
+            c.record_hit()
+        }
+
         let counter = QueryCounter::new();
-        assert_eq!(counter.hits(), 0);
-        assert_eq!(counter.record_hit(), 1);
-        assert_eq!(counter.record_hit(), 2);
-        assert_eq!(counter.hits(), 2);
+        let (r1, r2) = (&counter, &counter);
+        assert_eq!(r1.hits(), 0);
+        assert_eq!(bump(r1), 1);
+        // التداخل بين القراءة عبر r2 والكتابة عبر r1 يثبت قِصر عمر borrow_mut() وعدم حدوث BorrowError.
+        assert_eq!(r2.hits(), 1);
+        assert_eq!(r2.record_hit(), 2);
+        assert_eq!(r1.hits(), 2);
     }
 
     #[test]
@@ -449,19 +576,27 @@ mod tests {
         assert_eq!(left_end, &mut [12, 22, 32]);
         assert!(right_end.is_empty());
         assert_eq!(at_len, [12, 22, 32]);
+
+        let mut empty: [i32; 0] = [];
+        let (el, er) = split_borrow_add(&mut empty, 0, 1, 1).expect("شريحة فارغة عند mid == 0");
+        assert!(el.is_empty() && er.is_empty());
+        assert_eq!(split_borrow_add(&mut empty, 1, 1, 1), None);
     }
 
     #[test]
     fn reborrow_through_generic_keeps_mut_ref_usable() {
-        let mut log = String::from("auth");
+        let mut log = String::with_capacity(32);
+        log.push_str("auth");
+        let ptr_before = log.as_ptr();
         let r: &mut String = &mut log;
         let (len, receipt) = reborrow_through_generic(r, ":ok", ":done");
         // التحقق من أن `apply_generic` استُدعيت فعليًا بمرجع `&mut String` وليس بقيمة وهمية.
         assert_eq!(receipt, ReborrowReceipt(std::mem::size_of::<&mut String>()));
-        // يظل r قابلًا للاستخدام بعد العودة أيضًا.
+        // يظل r قابلًا للاستخدام بعد العودة أيضًا دون إعادة تخصيص غير ضرورية.
         r.push('!');
         assert_eq!(len, 12);
         assert_eq!(log, "auth:ok:done!");
+        assert_eq!(log.as_ptr(), ptr_before);
     }
 
     #[test]
@@ -473,6 +608,13 @@ mod tests {
             s.split_once(':').map_or(s, |(_, rhs)| rhs)
         });
         assert_eq!(after_colon, "rust-hrtb".len());
+
+        // إرجاع شريحة فارغة أو قياس طول بايتات UTF-8 العربية.
+        assert_eq!(measure_transformed_local("a", "b", |_| ""), 0);
+        assert_eq!(
+            measure_transformed_local("خدمة", "أمان", |s| s),
+            "خدمة:أمان".len()
+        );
     }
 
     #[test]
@@ -500,6 +642,18 @@ mod tests {
         assert_eq!((first, second), (0, 1));
         assert_eq!(cycle.collect_chain(first), vec!["a", "b"]);
         assert_eq!(cycle.collect_chain(second), vec!["b", "a"]);
+
+        // دورة لا تبدأ من عقدة البداية (0 -> 1 -> 2 -> 1) تكشف فحص `curr == start` الساذج.
+        let mut rho = IndexArena::new();
+        let n0 = rho.push("n0", Some(1));
+        let _n1 = rho.push("n1", Some(2));
+        let _n2 = rho.push("n2", Some(1));
+        assert_eq!(rho.collect_chain(n0), vec!["n0", "n1", "n2"]);
+
+        // سلسلة تنتهي بفهرس خارج الحدود تتوقف بأمان بعد العقد الصالحة.
+        let mut dangling_next = IndexArena::new();
+        let start = dangling_next.push("ok", Some(999));
+        assert_eq!(dangling_next.collect_chain(start), vec!["ok"]);
     }
 
     #[test]

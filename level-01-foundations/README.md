@@ -26,9 +26,26 @@ rustup update
 rustc --version
 cargo --version
 ```
-- **كيف تدرسه مستقلًا؟**
-  - **خريطة التدرّج المتسلسل داخل الكورس (`1.1 ← 1.8` بلا تأجيل):** ادرس الدروس الثمانية بالترتيب المباشر دون الحاجة للانتقال إلى أي مستوى لاحق؛ إذ يبني كل درس على ما قبله مع تمهيدات ذاتية مدمجة عند أول استخدام: **الأساسيات والتحكم في المسار (`1.1–1.2`)** ← **الملكية والاستعارة (`1.3–1.4`)** ← **مدد الصلاحية (`1.5` مع تمهيد ذاتي لـ `struct`/`impl` والأنواع العامة والسمات والإغلاقات)** ← **نصوص `UTF-8` والمسارات وأدوات التنقيح (`1.6–1.7`)** ← **التباين وفحص الإسقاط (`1.8` مع تمهيد ذاتي لمؤشرات الدوال و`UnsafeCell` و`PhantomData`)**.
-  - في كل درس: اقرأ القاعدة الجوهرية، قارن المثال الصحيح بالخطأ القريب (`// ❌`)، أجب عن **توقّع النتيجة** قبل فتحه، ثم حلّ التحدي.
+
+## كيف تدرس هذا المستوى (خريطة التعلّم ومسارات الدخول)
+
+اختر نقطة التركيز المناسبة لخلفيتك، ثم طبّق القاعدة الذهنية لكل درس عمليًا عبر `exercises/` أولًا قبل مراجعة `examples/`:
+
+| خلفيتك البرمجية | أين تضع تركيزك الأكبر؟ | الترتيب الموصى به |
+| --- | --- | --- |
+| **مطوّرو C / C++** | استبدال `malloc`/`free` و`restrict` اليدوي بـ `Move`/`Drop` (`1.3`)، و`Aliasing XOR Mutability` و`noalias` (`1.4`)، و`Variance`/`dropck` (`1.8`) | مسح سريع لـ `1.1–1.2`، ثم تعمّق كامل في **`1.3 ← 1.8`** مع التركيز على `drills/` |
+| **مطوّرو Python / Go / لغات GC** | الانتقال من GC إلى `Stack` مقابل `Heap` والملكية (`1.3`)، الاستعارة (`1.4`)، `Result`+`?` (`1.2` و`1.6`)، وفصل بايتات `UTF-8` عن الحروف (`1.6`) | التتابع الكامل **`1.1 ← 1.8`** دون قفز؛ لا تستخدم `.clone()` لإسكات المترجم |
+| **الداخلون الجدد إلى Rust** | بناء النموذج الذهني من الصفر: كل درس مكتفٍ بذاته (بما في ذلك تمهيدات `struct`/`trait`/`for<'a>` في `1.5` و`Display`/`Error`/`From` في `1.6`) | التتابع الخطّي **`1.1 ← 1.8`**؛ اقرأ القاعدة، قارن `// ❌`، أجب عن **توقّع النتيجة** و**التحقق الذاتي**، ثم حلّ التحدي |
+
+### ربط الدروس بالتطبيق العملي (`exercises/` ← `examples/`)
+
+| الدروس | مختبر البداية (`exercises/ex-01-ownership/`) | المرجع للمقارنة بعد الحل (`examples/`) |
+| --- | --- | --- |
+| **`1.1 – 1.3`** | `append_without_cloning` + `drills/01_move_and_borrow.rs` | `examples/level-01-log-scanner/` |
+| **`1.4`** | `split_key_value`, `parse_kv_records`, `split_borrow_add` + `drills/02_split_borrow.rs` | `examples/level-01-borrow-lab/` (`parser.rs`) |
+| **`1.5`** | `longest_slice`, `take_field`, `measure_transformed_local`, `IndexArena` + `drills/03_write_lifetimes.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
+| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow` + مشروع المرحلة `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
+| **`1.8`** | `push_ref`, `QueryCounter`, `reborrow_through_generic` + `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
 
 ---
 
@@ -41,7 +58,7 @@ cargo --version
 | 1.3 | [نموذج الذاكرة والملكية](./03-memory-model-and-ownership.md) | تخطيط `Stack` مقابل `Heap`، دلالات `Move`/`Copy`/`Clone`، وتحرير الموارد الحتمي عبر `Drop` (RAII). |
 | 1.4 | [الاستعارة والشرائح والسلاسل](./04-borrowing-and-slices.md) | قاعدة «مراجع مشتركة متعددة أو مرجع متغيّر واحد»، الاستعارات غير المعجمية (`NLL`)، والشرائح `&str`/`&[u8]`. |
 | 1.5 | [مدد الصلاحية (`Lifetimes`)](./05-lifetimes.md) | ربط عمر المراجع عبر `'a`، قواعد `Elision` الثلاث، وتصحيح اللبس الشائع حول `T: 'static`. |
-| 1.6 | [السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](./06-utf8-strings-and-os-paths.md) | `bytes()` مقابل `chars()`، حدود المحارف (`is_char_boundary`)، وبناء مسارات محمية بـ `Path::components()`. |
+| 1.6 | [السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](./06-utf8-strings-and-os-paths.md) | `bytes()` مقابل `chars()`، حدود `is_char_boundary`، حماية المسارات بـ `Path::components()`، وبناء أخطاء مهيكَلة (`Display`/`Error`/`From`) لتمرير `?`. |
 | 1.7 | [أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](./07-day-one-tooling-and-debugging.md) | قراءة تشخيصات `rustc`، فرض النظافة بـ `clippy`/`rustfmt`، وتتبع التنفيذ بـ `dbg!` و `lldb`/`gdb`. |
 | 1.8 | [التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](./08-lifetime-variance.md) | قواعد `Covariant` و `Contravariant` و `Invariant`، ولماذا يمنع `&'a mut T` التباين في `T` لحفظ السلامة. |
 

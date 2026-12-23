@@ -115,11 +115,15 @@ mod tests {
             let err = scan_log_file(base, svc, file, 32)
                 .expect_err("يجب رفض مقاطع المسار غير الآمنة قبل أي وصول للقرص");
             assert!(matches!(err, ScanError::InvalidPath));
+            assert!(!err.to_string().is_empty());
+            assert!(std::error::Error::source(&err).is_none());
         }
 
         let missing_base = unique_temp_dir("missing");
         let err = scan_log_file(&missing_base, "auth-svc", "does-not-exist.log", 32)
             .expect_err("يجب إرجاع خطأ I/O عند غياب الملف");
+        assert!(!err.to_string().is_empty());
+        assert!(std::error::Error::source(&err).is_some());
         assert!(matches!(err, ScanError::Io(e) if e.kind() == io::ErrorKind::NotFound));
     }
 
@@ -129,6 +133,8 @@ mod tests {
         let svc_dir = base.join("auth-svc");
         fs::create_dir_all(&svc_dir).expect("إنشاء مجلد الاختبار المؤقت");
         let log_path = svc_dir.join("audit.log");
+        let empty_path = svc_dir.join("empty.log");
+        fs::write(&empty_path, "").expect("كتابة ملف سجل فارغ");
 
         let content = "\
 INFO|auth-svc|مرحبا🦀 تسجيل سليم
@@ -139,8 +145,16 @@ WARN|auth-svc|api_secret=\"my top secret\" user=alice
 ERROR|auth-svc| |";
         fs::write(&log_path, content).expect("كتابة ملف السجل المؤقت");
 
+        let empty_result = scan_log_file(&base, "auth-svc", "empty.log", 12);
         let result = scan_log_file(&base, "auth-svc", "audit.log", 12);
         let _ = fs::remove_dir_all(&base);
+
+        let empty_report = empty_result.expect("فحص ملف سجل فارغ يجب أن ينجح");
+        assert_eq!(empty_report.path, empty_path);
+        assert_eq!(empty_report.valid_lines, 0);
+        assert!(empty_report.rejected_lines.is_empty());
+        assert_eq!(empty_report.redacted_lines, 0);
+        assert!(empty_report.previews.is_empty());
 
         let report = result.expect("يجب أن ينجح فحص الملف المؤقت");
         assert_eq!(report.path, log_path);

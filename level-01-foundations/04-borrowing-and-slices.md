@@ -254,6 +254,19 @@ fn main() {
 
 </details>
 
+### تحقق ذاتي سريع
+
+1. لماذا نكتب `fn parse(s: &str)` بدلًا من `fn parse(s: &String)` في معاملات القراءة؟
+2. هل يُعطّل `UnsafeCell<T>` تحسين `noalias` على `&mut UnsafeCell<T>` أم على `&UnsafeCell<T>` فقط؟
+
+<details>
+<summary>تحقق من إجاباتك</summary>
+
+1. لأن `&str` تقبل `String` (عبر `Deref Coercion`) والشرائح والنصوص الحرفية دون فرض تخصيص Heap.
+2. على **`&T` فقط** (لأن `UnsafeCell` يلغي `Freeze`)؛ أما `&mut T` فيحتفظ بـ `noalias` متى كان `T: Unpin`.
+
+</details>
+
 ## تحدي
 
 اكتب دالة `trim_bearer(s: &str) -> &str` تعيد شريحة من `s` دون البادئة `"Bearer "` إن وُجدت (باستخدام `strip_prefix("Bearer ")` مع `unwrap_or(s)`) دون أي تخصيص Heap. ثم في `main` اختبرها مع `String::from("Bearer token123")`، وتحقق عبر `assert_eq!` أن حجم الشريحة المُرجَعة يساوي ضعف حجم `&u8` (`std::mem::size_of::<&str>() == 2 * std::mem::size_of::<&u8>()`).
