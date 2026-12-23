@@ -31,18 +31,16 @@ pub enum TlvError {
 /// حلّل تيارًا من سجلات `TLV` بصيغة `[tag: u8][len: u16 Big-Endian][value: len bytes]`
 /// من أي مدخل غير موثوق دون `panic!` أو فيضان أو تخصيص غير محدود.
 ///
-/// ## القواعد الإلزامية:
-/// 1. إذا كان `input` فارغًا، أعد `Ok(Vec::new())`.
-/// 2. في كل دورة ما دامت الشريحة المتبقية غير فارغة:
-///    - تحقق أولًا: إذا بلغ عدد السجلات [`MAX_TLV_RECORDS`]، أعد `Err(TlvError::TooManyRecords)`.
-///    - افصل أول `3` بايتات عبر `rest.split_at_checked(3)`؛ إن كانت ناقصة أعد `Err(TlvError::Truncated)`.
-///    - احسب `tag = hdr[0]` و `len = u16::from_be_bytes([hdr[1], hdr[2]])`.
-///    - افصل `usize::from(len)` بايت عبر `after_hdr.split_at_checked(usize::from(len))`؛
-///      إن كانت ناقصة أعد `Err(TlvError::Truncated)`.
-///    - أضف `TlvRecord { tag, value }` وتابع على الباقي.
-#[allow(unused_variables, clippy::needless_lifetimes)]
+/// ## الثوابت الأمنية وأولوية الأخطاء:
+/// - المدخل الفارغ يُعيد `Ok(Vec::new())`.
+/// - افحص بلوغ سقف السجلات [`MAX_TLV_RECORDS`] قبل قراءة ترويسة السجل التالي
+///   (بحيث يُعيد أي تيار يتجاوز 64 سجلًا `Err(TlvError::TooManyRecords)` حتى لو كانت البايتات التالية مبتورة).
+/// - أي ترويسة مقطوعة (`< 3` بايتات) أو حمولة أقصر من الطول المعلَن تُعيد `Err(TlvError::Truncated)`.
+/// - كل سجل ناتج يستعير شريحته `value: &'a [u8]` صفرية النسخ من `input`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+#[allow(clippy::needless_lifetimes)]
 pub fn fuzz_parse_tlv<'a>(input: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> {
-    todo!("حلّل تيار TLV بأمان عبر split_at_checked وبسقف MAX_TLV_RECORDS دون panic!")
+    todo!("نفّذ محلّل تيار TLV صفري النسخ وبسقف MAX_TLV_RECORDS دون panic!")
 }
 
 #[cfg(test)]

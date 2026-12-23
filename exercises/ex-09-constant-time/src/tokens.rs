@@ -95,78 +95,61 @@ pub enum TokenValidationError {
 
 /// تحقّق بصرامة من ترويسة `JWT` وفق ترتيب فحص حتمي يغلق خلط الخوارزميات وحقن `kid`:
 ///
-/// 1. **الخوارزمية (`alg`) أولًا:** اقبل فقط `header.alg == "HS256"`؛ وإلا أعد
-///    `Err(TokenValidationError::UnsupportedAlgorithm)` قبل أي فحص على `kid`
-///    (حتى لا يُخفي خطأ `kid` ترويسة محظورة مثل `"none"` أو `"RS256"`).
-/// 2. **تثبيت المفتاح (`pinned_kid`) ثانيًا:** تحقّق من `header.kid == pinned_kid`؛ وإلا أعد
-///    `Err(TokenValidationError::UnpinnedKeyId)`.
+/// 1. **الخوارزمية (`alg`) أولًا:** اقبل `"HS256"` حرفيًا فقط؛ وإلا أعد
+///    `Err(TokenValidationError::UnsupportedAlgorithm)` قبل أي فحص على `kid`.
+/// 2. **تثبيت المفتاح (`pinned_kid`) ثانيًا:** يجب أن يطابق `header.kid` القيمة `pinned_kid`؛
+///    وإلا أعد `Err(TokenValidationError::UnpinnedKeyId)`.
 /// 3. **أمان `kid` ثالثًا (حتى لو طابق `pinned_kid`):** ارفض بـ `Err(TokenValidationError::UnsafeKid)`
 ///    إذا كان `header.kid` فارغًا، أو أطول من `128` بايت، أو يساوي `"."`، أو يحتوي على `".."` أو `/`
-///    أو `\` أو مسافات بيضاء أو أحرف تحكم، أو احتوى أي بايت خارج ASCII `[A-Za-z0-9._-]`.
-///    مثال صالح: `"key-2026_01.v1"`؛ أمثلة مرفوضة: `"."`، `"../x"`، `"key/1"`، وطول `129` بايت.
-#[allow(unused_variables)]
+///    أو `\` أو مسافات أو أحرف تحكم، أو احتوى أي بايت خارج ASCII `[A-Za-z0-9._-]`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn validate_jwt_header(
     header: &JwtHeaderView<'_>,
     pinned_kid: &str,
 ) -> Result<(), TokenValidationError> {
-    todo!("تحقّق بالترتيب من alg == HS256 ثم kid == pinned_kid ثم أمان kid")
+    todo!("نفّذ التحقق الصارم من ترويسة JWT وفق ترتيب الأخطاء المحدد")
 }
 
-/// تحقّق بصرامة من مطالبات `JWT` وفق `policy` بترتيب فحص حتمي بفشل مغلق:
-/// 1. إذا كان `policy.leeway_secs > MAX_LEEWAY_SECS` أعد `Err(TokenValidationError::ExcessiveLeeway)`
-///    قبل أي حساب على `exp` أو `nbf` أو `iat` (حتى لا يخفي هامش سماح مفرط رمزًا غير صالح).
-/// 2. إذا كان `claims.iss != policy.expected_iss` أعد `Err(TokenValidationError::InvalidIssuer)`.
-/// 3. إذا كان `!claims.aud.contains(policy.expected_aud)` أعد `Err(TokenValidationError::InvalidAudience)`.
-/// 4. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `nbf >= claims.exp` أعد
-///    `Err(TokenValidationError::InvalidTimeWindow)` لمنع النوافذ الفارغة أو المعكوسة `[nbf, exp)` تحت `2 * leeway`.
-/// 5. إذا كانت `claims.iat` تساوي `Some(iat)` وكان `iat >= claims.exp` أو
-///    `iat > policy.now_unix.saturating_add(policy.leeway_secs)` أعد `Err(TokenValidationError::InvalidIssuedAt)`.
-/// 6. إذا كان `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` أعد
-///    `Err(TokenValidationError::TokenExpired)`.
-/// 7. إذا كانت `claims.nbf` تساوي `Some(nbf)` وكان `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`
-///    أعد `Err(TokenValidationError::TokenNotYetValid)`.
-/// 8. افرض سقف العمر الأقصى `policy.max_token_age_secs` بحسابات مشبعة (`saturating_sub`) مطابقًا لـ
-///    `token_primitives::validate_jwt_temporal_claims`:
-///    - إذا كانت `claims.iat` تساوي `Some(iat)` وكان
-///      `claims.exp.saturating_sub(iat) > policy.max_token_age_secs` أو
-///      `policy.now_unix.saturating_sub(iat) > policy.max_token_age_secs`، أعد
-///      `Err(TokenValidationError::TokenLifetimeExceeded)`.
-///    - وإذا كانت `claims.iat` تساوي `None` وكان
-///      `claims.exp.saturating_sub(policy.now_unix) > policy.max_token_age_secs`، أعد
-///      `Err(TokenValidationError::TokenLifetimeExceeded)`.
-#[allow(unused_variables)]
+/// تحقّق بصرامة من مطالبات `JWT` وفق `policy` بترتيب فحص حتمي بفشل مغلق ودون فيضان عددي:
+///
+/// 1. سقف هامش السماح: إذا تجاوز `policy.leeway_secs` الحد [`MAX_LEEWAY_SECS`] أعد `ExcessiveLeeway`.
+/// 2. المُصدِر والجمهور: طابق `iss` (`InvalidIssuer`) ثم احتواء `aud` على `expected_aud` (`InvalidAudience`).
+/// 3. سلامة النافذة الزمنية: عند وجود `nbf` يجب أن يكون `nbf < exp` وإلا `InvalidTimeWindow`.
+/// 4. سلامة وقت الإصدار: عند وجود `iat` يجب أن يكون `iat < exp` و `iat <= now_unix + leeway_secs`
+///    (مع حماية الجمع من الفيضان قرب `u64::MAX`) وإلا `InvalidIssuedAt`.
+/// 5. انتهاء الصلاحية وبدء السريان: ارفض بـ `TokenExpired` عند `now_unix >= exp + leeway_secs`،
+///    وبـ `TokenNotYetValid` عند وجود `nbf` و `now_unix + leeway_secs < nbf` (دون فيضان).
+/// 6. سقف العمر الأقصى (`policy.max_token_age_secs`): عند وجود `iat` يجب ألا يتجاوز `exp - iat`
+///    ولا `now_unix - iat` السقف المحدد؛ وعند غياب `iat` يجب ألا يتجاوز `exp - now_unix` السقف
+///    (بحسابات غير قابلة للفيضان أو الطرح السالب)، وإلا `TokenLifetimeExceeded`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn validate_jwt_claims(
     claims: &JwtClaimsView<'_>,
     policy: &JwtPolicy<'_>,
 ) -> Result<(), TokenValidationError> {
-    todo!(
-        "تحقّق من سقف leeway_secs ثم iss و aud ثم nbf < exp و iat ثم exp و nbf ثم max_token_age_secs مع saturating_add/saturating_sub"
-    )
+    todo!("نفّذ التحقق الصارم من مطالبات JWT وسقف العمر دون فيضان عددي")
 }
 
 /// نفّذ ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO:
-/// - احسب الطول الإجمالي بأمان ضد الفيضان عبر `checked_mul` و `checked_add`:
-///   `let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;`
-///   ثم اجمع أطوال جميع القطع بـ `try_fold(header_len, |acc, p| acc.checked_add(p.len()))?`
-///   (عند الفيضان أعد `None`).
-/// - خصّص `Vec::with_capacity(total_len)` ثم اكتب عدد القطع `(pieces.len() as u64).to_le_bytes()`.
-/// - لكل قطعة في `pieces`: اكتب طولها `(piece.len() as u64).to_le_bytes()` ثم بايتات القطعة، وأعد `Some(out)`.
-#[allow(unused_variables)]
+///
+/// - التنسيق القياسي: `LE64(pieces.len()) || LE64(p0.len()) || p0 || LE64(p1.len()) || p1 || ...`
+///   حيث تُرمَّز كل الأعداد بطول `u64 Little-Endian`.
+/// - يجب حساب الطول الإجمالي بأمان ضد الفيضان العددي؛ عند حدوث فيضان أعد `None`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    todo!("احسب الطول بـ checked_mul/checked_add ثم اكتب عدد القطع وطول كل قطعة (u64 LE) وبايتاتها")
+    todo!("نفّذ ترميز PAE القياسي (u64 LE) مع حماية الطول من الفيضان")
 }
 
 /// قارن بصمتي `SHA-256` (32 بايت) لتحدي `PKCE S256` بزمن ثابت دون خروج مبكر.
 ///
-/// راكم `diff |= std::hint::black_box(x ^ y)` عبر جميع الـ 32 بايت ثم أعد
-/// `std::hint::black_box(diff) == 0`.
+/// استخدم التراكم البتّي مع حاجز تحسين تعليمي (`std::hint::black_box`) عبر جميع الـ 32 بايت.
 ///
 /// **ملاحظة تعليمية:** `std::hint::black_box` تلميح لقياس الأداء ولا يقدّم ضمانًا تشفيريًا
 /// رسميًا ضد تحسينات المترجم؛ هذا التطبيق للتدريب فقط، وفي الإنتاج استخدم
 /// `subtle::ConstantTimeEq` (راجع الدرس 9.2 و 9.2b).
-#[allow(unused_variables)]
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
-    todo!("قارن جميع الـ 32 بايت بتراكم XOR/OR دون خروج مبكر")
+    todo!("نفّذ مقارنة بصمة PKCE S256 ثابتة الزمن دون خروج مبكر")
 }
 
 #[cfg(test)]
