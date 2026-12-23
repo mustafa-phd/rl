@@ -82,7 +82,8 @@ fn main() {
 - **لماذا نكتب «لا عنوان ثابت مضمون» لـ `const`؟** يمكنك أخذ مرجع مثل `&MAX_CONN` بفضل **الترقية الساكنة (Static Promotion)**، لكن المترجم غير ملزم بمنحه نفس العنوان عبر جميع مواضع الاستخدام أو وحدات الترجمة؛ لذا لا تعتمد على مساواة العناوين مع `const`.
 - **متى تختار `const` ومتى تختار `static`؟** اختر **`const`** افتراضيًا للثوابت العددية والنصوص الصغيرة لأن تضمينها يلغي قراءة الذاكرة. اختر **`static`** فقط عندما تحتاج **عنوان ذاكرة ثابتًا وفريدًا** (مثل الجداول الكبيرة التي لا تريد نسخها في كل استدعاء، أو مؤشر يُمرّر عبر واجهة نظام، أو حالة مشتركة على مستوى البرنامج).
 
-## تحت الغطاء (Under the Hood): أقسام الذاكرة، `*const u8`، وتعديل `static` بـ `AtomicUsize`
+<details>
+<summary>توسّع اختياري لمن أراد الغوص مبكرًا (تحت الغطاء: أقسام الذاكرة، `*const u8`، و`AtomicUsize`)</summary>
 
 بعد أن رسخ الفرق بين `let` و `const` و `static`، لننظر تحت الغطاء إلى ثلاث آليات نظمية تميّز Rust على مستوى الملف التنفيذي والعتاد:
 
@@ -116,6 +117,8 @@ fn main() {
     println!("tag={SERVICE_TAG} (slot={tag_slot_addr:p}, bytes={tag_bytes_ptr:p}), conn={conn_id}");
 }
 ```
+
+</details>
 
 ## الأنواع الأساسية، ترتيب البايتات (`Endianness`)، والمحاذاة (`Alignment`)
 
@@ -239,7 +242,7 @@ fn main() {
 | نوع الحزمة | هل نُدخل `Cargo.lock` في Git؟ | لماذا؟ |
 | --- | --- | --- |
 | **حزمة تنفيذية (`Binary`: `src/main.rs`)** | **نعم — دائمًا** | يضمن أن كل مطوّر وخادم CI ونسخة إنتاج يبني نفس شجرة التبعيات بالبايت دون مفاجآت ترقية صامتة |
-| **حزمة مكتبية (`Library`: `src/lib.rs`)** | **لا** | يتجاهل Cargo ملف `Cargo.lock` الخاص بالمكتبات عند استيرادها؛ تركه خارج Git يتيح لاختبارات المكتبة اكتشاف التوافق مع أحدث إصدارات SemVer المسموحة |
+| **حزمة مكتبية (`Library`: `src/lib.rs`) ومساحات العمل** | **نعم — افتراضيًا** *(توجيه Cargo الحديث)* | يبقي CI والمساهمين وفحوص **MSRV** حتمية وقابلة للتكرار، بينما يظل Cargo يتجاهل `Cargo.lock` الخاص بالمكتبة عند استيرادها كتبعية؛ وحذفه خيار استثنائي فقط لمن يريد اختبار أحدث التبعيات المتوافقة مع SemVer في كل تشغيل CI (أو عبر وظيفة `cargo update` منفصلة) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -303,6 +306,6 @@ fn main() {
 - المتغيرات ثابتة افتراضيًا؛ استخدم `mut` لتعديل القيمة فقط، والتظليل لتغيير النوع، و `const` للتضمين وقت الترجمة (بلا عنوان ثابت مضمون)، و `static` لعنوان ثابت وحيد مع التعديل الداخلي الآمن (`Atomic*`/`Mutex`/`OnceLock`) بدل `static mut`.
 - اضبط تمثيل البيانات على العتاد: `char` بحجم 4 بايت، `NaN != NaN` في IEEE-754، `to_le_bytes`/`from_be_bytes` لترتيب البايتات، و `size_of::<T>`/`align_of::<T>` للمحاذاة والحشو، مع حدود الرؤية `mod`/`pub`/`use`.
 - لا تثق بـ `as` عند التضييق أو تمديد الإشارة أو تحويل العشري؛ استخدم `TryFrom`/`TryInto` ودوال `checked_*`/`saturating_*`/`overflowing_*`/`strict_*` في حسابات الأنظمة الحساسة.
-- ثبّت `Cargo.lock` داخل Git للتطبيقات التنفيذية مع `--locked` و `[workspace]` و `[lints] workspace = true` وأدوات سلسلة التوريد (`cargo audit`, `cargo deny`, `cargo vendor`, `cargo-vet`)؛ وطبّق أساسيات المستوى عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+- ثبّت `Cargo.lock` داخل Git افتراضيًا للتطبيقات والمكتبات ومساحات العمل مع `--locked` و `[workspace]` و `[lints] workspace = true` وأدوات سلسلة التوريد (`cargo audit`, `cargo deny`, `cargo vendor`, `cargo-vet`)؛ وطبّق أساسيات المستوى في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rust Programming Language (Ch. 1–3)](https://doc.rust-lang.org/book/)، [The Rust Reference (Items & Type Casts)](https://doc.rust-lang.org/reference/)، [The Cargo Book (Cargo.toml vs Cargo.lock)](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html) | **التالي:** [1.2 الدوال، التعبيرات، والتحكم في المسار](02-functions-and-control-flow.md) | **الدليل:** [دليل المستوى](./README.md)

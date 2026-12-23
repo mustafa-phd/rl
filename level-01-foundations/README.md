@@ -18,6 +18,14 @@
 
 - **لمن هذا الكورس؟** لمهندسي البرمجيات أو النظم أو الأمن (بأي خلفية لغة برمجة سابقة مثل C/C++/Python/Go) الراغبين في تأسيس صلب في نموذج ذاكرة Rust دون حشو.
 - **المتطلبات المسبقة:** صفر معرفة مسبقة بلغة Rust؛ يكفي تثبيت `rustc` و `cargo` (إصدار مستقر حديث).
+- **تثبيت بيئة Rust (`rustup`):** على Linux/macOS نفّذ أمر التثبيت الرسمي، ثم حدّث سلسلة الأدوات وتحقّق من الإصدارات:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup update
+rustc --version
+cargo --version
+```
 - **كيف تدرسه مستقلًا؟**
   - **خريطة التدرّج المتسلسل داخل الكورس (`1.1 ← 1.8` بلا تأجيل):** ادرس الدروس الثمانية بالترتيب المباشر دون الحاجة للانتقال إلى أي مستوى لاحق؛ إذ يبني كل درس على ما قبله مع تمهيدات ذاتية مدمجة عند أول استخدام: **الأساسيات والتحكم في المسار (`1.1–1.2`)** ← **الملكية والاستعارة (`1.3–1.4`)** ← **مدد الصلاحية (`1.5` مع تمهيد ذاتي لـ `struct`/`impl` والأنواع العامة والسمات والإغلاقات)** ← **نصوص `UTF-8` والمسارات وأدوات التنقيح (`1.6–1.7`)** ← **التباين وفحص الإسقاط (`1.8` مع تمهيد ذاتي لمؤشرات الدوال و`UnsafeCell` و`PhantomData`)**.
   - في كل درس: اقرأ القاعدة الجوهرية، قارن المثال الصحيح بالخطأ القريب (`// ❌`)، أجب عن **توقّع النتيجة** قبل فتحه، ثم حلّ التحدي.
@@ -43,10 +51,12 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزم المرجعية القابلة للتشغيل (`examples`)
+### الحزم المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
 
-- ماسح السجلات الصفري التبعيات: [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)
-- مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow`، `RefCell`، تقسيم الشرائح، ومدد الصلاحية): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
+> **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-01-ownership` ومشروع المرحلة بنفسك قبل مراجعتها.
+
+- ماسح السجلات الصفري التبعيات (مرجع مقارنة): [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)
+- مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow`، `RefCell`، تقسيم الشرائح، ومدد الصلاحية — مرجع مقارنة): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
 
 ```bash
 cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner
@@ -55,9 +65,9 @@ cargo run --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 ```
 
-### مختبر البداية العملي (`exercises` — 14 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 14 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (الملكية، الاستعارة، قصّ `UTF-8`، `safe_join` بـ `Path::components()`، `take_field`، `Cow`، `RefCell`، `for<'a>`، و `IndexArena`).
+- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 تمرينًا فاشلًا عمدًا** (الملكية، الاستعارة، قصّ `UTF-8`، `safe_join` بـ `Path::components()`، `take_field`، `Cow`، `RefCell`، `for<'a>`، و `IndexArena`)، إضافةً إلى ملف مشروع المرحلة `exercises/ex-01-ownership/src/milestone.rs` و**5 تمارين تشخيص أخطاء المترجم** في `exercises/ex-01-ownership/drills/`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
@@ -67,22 +77,21 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** وسّع [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) لفحص نصوص عربية وإيموجي بـ `UTF-8` (`len()`، `chars().count()`، `char_indices()`، `is_char_boundary()`) وبناء مسارات آمنة عبر `PathBuf::join` و `Path::components()` دون أي `unwrap()` على مدخلات خارجية.
-- **أمر معيار الإنجاز:**
+- **المخرج العملي (Standalone Milestone):** نفّذ ماسح السجلات غير المحلول في `exercises/ex-01-ownership/src/milestone.rs` (فحص نصوص عربية وإيموجي بـ `UTF-8` عبر `len()` و `chars().count()` و `char_indices()` و `is_char_boundary()` وبناء مسارات آمنة عبر `Path::components()` دون `unwrap()` على مدخلات خارجية)، وأكمل التمارين الـ 14، وأصلح **5 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-01-ownership/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) و [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/).
+- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
-cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner \
-  && cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab \
-  && cargo clippy --manifest-path examples/Cargo.toml -p level-01-log-scanner -p level-01-borrow-lab --all-targets -- -D warnings \
-  && cargo fmt --manifest-path examples/Cargo.toml --all -- --check
+cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 14 في `ex-01-ownership` بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 14 واختبارات مشروع المرحلة (`milestone.rs`) في `ex-01-ownership` بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0502`/`E0597`).
 - [ ] تستطيع شرح لماذا يرفض المترجم `&mut` مزدوجًا، ولماذا `&'a mut T` ثابت (`Invariant`) في `T`.
 - [ ] تكتب شيفرة تقصّ نصوص `UTF-8` وتفحص مسارات الملفات دون أي `panic!` أو ثغرة `Path Traversal`.
-- [ ] يمر مشروعك بـ `clippy --all-targets -- -D warnings` و `rustfmt --check` بصفر تحذيرات.
+- [ ] يمر مشروعك بـ `cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings` بصفر تحذيرات.
 
 ---
 

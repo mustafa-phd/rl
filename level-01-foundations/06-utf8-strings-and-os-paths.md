@@ -2,7 +2,7 @@
 
 كل `String` و `&str` في Rust مضمونة أن تكون **UTF-8 صالحة** (حيث يأخذ الحرف بين 1 و4 بايتات)، بينما أسماء الملفات ومتغيرات البيئة في نظام التشغيل قد تحوي بايتات غير صالحة كـ UTF-8؛ لذلك تفصل Rust بين **النص المضمون (`String`/`&str`)** و**سلاسل النظام (`OsString`/`&OsStr`)** و**المسارات (`PathBuf`/`&Path`)** لمنع انهيارات التحويل الخفية وثغرات اجتياز المسارات.
 
-**خريطة الدرس:** نبدأ بالمثال العملي لـ `String`/`&str` و`Path`، ثم نفكّك بنية بتّات `UTF-8` و`is_char_boundary`، ونقارن `OsStr`/`CString` وتمثيل `WTF-8`، ونختم بفخ الأمان في `Path::join`.
+**خريطة الدرس:** نبدأ بالمثال العملي لـ `String`/`&str` و`Path`، ثم نفكّك بنية بتّات `UTF-8` و`is_char_boundary`، ونقارن `OsStr`/`CString` وتمثيل `WTF-8`، ثم نشرح `Cow<'a, str>` للنسخ عند الحاجة فقط، ونختم بفخ الأمان في `Path::join`.
 
 ## مثال عملي
 
@@ -116,7 +116,54 @@ fn main() {
 | **`.chars()`** | قيم Unicode القياسية (`char` = 4 بايتات) | `O(n)` للوصول بالترتيب | معالجة الأحرف الفردية غير المركّبة |
 | **Grapheme Clusters** (حزمة `unicode-segmentation`) | ما يراه الإنسان حرفًا واحدًا (مثل حرف + تشكيل أو علم `🇸🇦`) | `O(n)` | عدّ الأحرف الظاهرة للمستخدم أو اقتطاع النصوص في الواجهات |
 | **`OsString` / `&OsStr`** | سلسلة بترميز نظام التشغيل الخام | بدون نسخ عند الاستعارة | وسيطات `std::env::args_os()` ومتغيرات البيئة |
+| **`CString` / `&CStr`** | سلسلة C منتهية ببايت صفري (`\0` / `0x00`) وخالية من أي `0x00` داخلي | تحقق `O(n)` عند الإنشاء؛ استعارة بلا نسخ | حدود **C/POSIX FFI** (نداءات `libc` والمكتبات المكتوبة بـ C) |
 | **`PathBuf` / `&Path`** | غلاف دلالي فوق `OsString`/`OsStr` للمسارات | Zero-cost wrapper | كل عمليات الملفات (`join`, `parent`, `extension`) |
+
+### `String`/`&str` مقابل `OsString`/`&OsStr` مقابل `CString`/`&CStr`
+
+على عكس `String`/`&str` (UTF-8 صالحة بطول صريح تسمح بوجود `0x00` داخليًا) و `OsString`/`&OsStr` (ترميز النظام الخام)، يمثّل **`CString`** و **`&CStr`** سلاسل C المنتهية بـ `0x00` (`NUL-terminated`) مع حظر أي `0x00` داخلي (`NulError`). ويدعم Rust النصوص الحرفية **`c"..."`** من نوع `&'static CStr` بلا تخصيص Heap:
+
+```rust
+use std::ffi::{CStr, CString};
+
+fn main() {
+    let literal: &CStr = c"hello-ffi"; // &'static CStr بلا تخصيص Heap
+    assert_eq!(literal.to_bytes_with_nul(), b"hello-ffi\0");
+
+    let owned = CString::new("path/to/sock").expect("لا يحتوي على بايت صفري داخلي");
+    assert_eq!(owned.as_c_str().to_str(), Ok("path/to/sock"));
+    assert!(CString::new("bad\0nul").is_err()); // يرفض أي بايت 0x00 داخلي
+    println!("cstr={:?}", owned);
+}
+```
+
+## النسخ عند الكتابة فقط: `Cow<'a, str>` (`Copy-on-Write`)
+
+عند معالجة السجلات أو تطبيع النصوص (مثل تنظيف المسافات أو إخفاء الأسرار)، غالبية المدخلات لا تحتاج أي تعديل. لو أرجعت دالتك `String` دائمًا، فستخصّص ذاكرة Heap لكل سطر حتى لو لم يتغيّر؛ أما **`std::borrow::Cow<'a, str>`** فتمنحك مسارين في نوع واحد:
+
+- **`Cow::Borrowed(&'a str)`:** المسار السريع صفري النسخ (Zero-Copy) عندما يكون النص صالحًا كما هو.
+- **`Cow::Owned(String)`:** يخصّص `String` جديدًا على Heap **فقط** عند الحاجة الفعلية للتعديل أو الاستبدال.
+
+```rust
+use std::borrow::Cow;
+
+fn normalize_tabs(line: &str) -> Cow<'_, str> {
+    if line.contains('\t') {
+        Cow::Owned(line.replace('\t', "  ")) // تخصيص فقط عند وجود Tab
+    } else {
+        Cow::Borrowed(line)                  // مسار سريع صفري النسخ
+    }
+}
+
+fn main() {
+    let clean = normalize_tabs("status=ok");
+    let fixed = normalize_tabs("key\tval");
+    assert!(matches!(clean, Cow::Borrowed(_)));
+    assert!(matches!(fixed, Cow::Owned(_)));
+    assert_eq!(fixed, "key  val");
+    println!("clean={clean} | fixed={fixed}");
+}
+```
 
 ## أنظمة الملفات عبر الأنظمة وتمثيل `WTF-8` على Windows
 

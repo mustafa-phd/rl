@@ -114,6 +114,46 @@ fn main() {
 | **`*const T`** | — | **Covariant** | مؤشر خام للقراءة فقط (كـ `&T` دون ضمان مدة صلاحية) |
 | **`*mut T`** | — | **Invariant** | مؤشر خام للقراءة والكتابة (كـ `&mut T` في `T`) |
 
+### مثال عملي على `RefCell<T>` (التعديل الداخلي وفحص الاستعارة وقت التشغيل)
+
+تُبنى **`RefCell<T>`** فوق `UnsafeCell<T>` لتمكين تعديل قيمة داخل هيكل خلف مرجع قراءة `&self` (وهذا سبب ثباتها `Invariant` في `T`). ولأنها تنقل فحص «قراء متعددون أو كاتب واحد» من وقت الترجمة إلى **وقت التشغيل**، احصر كل استعارة `.borrow()` أو `.borrow_mut()` داخل نطاق قصير `{ ... }` أو أسقطها قبل أخذ استعارة متعارضة وإلا أطلقت `panic!` بخطأ `BorrowMutError`:
+
+```rust
+use std::cell::RefCell;
+
+struct QueryLog {
+    entries: RefCell<Vec<String>>,
+}
+
+impl QueryLog {
+    fn new() -> Self {
+        Self { entries: RefCell::new(Vec::new()) }
+    }
+
+    fn record(&self, msg: &str) {
+        // تعديل داخلي عبر `&self` مع نطاق استعارة قصير ينتهي فور نهاية الدالة
+        self.entries.borrow_mut().push(msg.to_string());
+    }
+
+    fn count(&self) -> usize {
+        self.entries.borrow().len()
+    }
+}
+
+fn main() {
+    let log = QueryLog::new();
+    log.record("SELECT 1");
+    {
+        // نطاق قصير لـ borrow() ينتهي عند `}` قبل استدعاء record() الذي يطلب borrow_mut()
+        let snapshot = log.entries.borrow();
+        assert_eq!(snapshot[0], "SELECT 1");
+    }
+    log.record("SELECT 2");
+    assert_eq!(log.count(), 2);
+    println!("queries={}", log.count());
+}
+```
+
 ## التحكم في التباين عبر `PhantomData<T>` (وصفات Rustonomicon)
 
 عندما تبني هيكلًا عامًا لا يخزّن `T` أو `'a` مباشرةً في حقوله (مثل مؤشر خام أو معرّف نوعي `TypedId<T>` أو مكرّر صفري النسخ)، يحدّد `PhantomData<...>` التباين (وقواعد `Send`/`Sync` و Drop Check) بحجم **صفر بايت (ZST)**:
