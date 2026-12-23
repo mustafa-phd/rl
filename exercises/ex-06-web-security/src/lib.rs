@@ -1,12 +1,12 @@
 //! # مختبر المستوى 6: أمن الويب وتطبيقات OWASP بلغة Rust (`Web & AppSec`)
 //!
-//! الهدف: تطبيق جميع ركائز المستوى 6 (الدروس `6.1` و `6.1ب` حتى `6.6`) بصفر تبعيات خارجية (`std` فقط)
+//! الهدف: تطبيق جميع ركائز المستوى 6 (الدروس `6.1`–`6.6` بما فيها `6.1ب`–`6.1ج` و `6.5ب`–`6.5ج`) بصفر تبعيات خارجية (`std` فقط)
 //! وتحت `#![forbid(unsafe_code)]` عبر أربع وحدات مركّزة:
 //! 1. **درسا 6.1 و 6.2 (`auth_access`):** المقارنة ثابتة الزمن (`constant_time_eq`)،
 //!    تطبيع البريد ضد Pre-Hijacking (`CanonicalEmail`)، آلة حالة `MFA` المغلقة (`AuthSession<State>`)،
 //!    عزل المستأجرين ضد BOLA/IDOR (`Role`, `authorize_tenant_resource`)، حجب الأسرار (`Secret<T>`)،
 //!    وتعقيم خلايا CSV ضد حقن الصيغ (`sanitize_csv_cell`).
-//! 2. **درس 6.1ب (`modern_auth`):** رموز الاسترداد المفصولة بالنطاق بـ `Sealed` (`ScopedToken<S>`،
+//! 2. **درسا 6.1ب و 6.1ج (`modern_auth`):** رموز الاسترداد المفصولة بالنطاق بـ `Sealed` (`ScopedToken<S>`،
 //!    `RecoveryService`)، مدقّق `WebAuthnVerifier` (الأصل، `rpIdHash` بزمن ثابت، التحدّي لمرة واحدة،
 //!    أعلام `UP`/`UV`، ربط المالك، وكشف استنساخ `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)،
 //!    حارس `TotpReplayGuard`، مخزن `RememberMeStore` وكشف السرقة، وحارس `OAuthMixUpGuard` (`RFC 9207`).
@@ -15,7 +15,7 @@
 //!    Path Traversal و Zip Slip (`safe_join_relative_path`)، قائمة سماح `ORDER BY` (`SortColumn`,
 //!    `SortDirection`, `OrderByClause`)، ترميز HTML ضد XSS (`escape_html`)، والتحقق من `Magic Bytes`
 //!    للصور ضد ملفات Polyglot (`ImageFormat`, `validate_image_magic_bytes`).
-//! 4. **دروس 6.5 و 6.5ب و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
+//! 4. **دروس 6.5 و 6.5ب و 6.5ج و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
 //!    (`validate_safe_redirect`)، ميزانية `GraphQL` (`check_graphql_budget`)، الحجز الذرّي المتكافئ
 //!    (`IdempotentReservationGuard`)، محلّل الترويسات المحدود بلا `panic!` (`parse_bounded_header`)،
 //!    حارس قنابل فك الضغط (`check_decompression_budget`)، تطبيع المسار ضد `Patch Bypass`

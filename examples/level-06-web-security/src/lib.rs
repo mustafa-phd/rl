@@ -10,7 +10,7 @@
 //!   `PasswordVerified` -> `MfaVerified`)، مقارنة ثابتة الزمن، ومحدِّد محاولات مع قفل زمني؛
 //!   مع تفويض بدائيات `HMAC-SHA256` و `Base64url` إلى الحزمة المشتركة `token-primitives`
 //!   (التي يُعاد تصديرها قياسيًا عبر `level-09-crypto-pqc::tokens`).
-//! - [`modern_auth`] (الدرس 6.1ب): رموز الاسترداد المفصولة بالنطاق `ScopedToken<S>` مع سمة مغلقة
+//! - [`modern_auth`] (الدرسان 6.1ب و 6.1ج): رموز الاسترداد المفصولة بالنطاق `ScopedToken<S>` مع سمة مغلقة
 //!   (`Sealed`) و `RecoveryService` (استهلاك أحادي ورفع `session_version`)، مدقّق `WebAuthnVerifier`
 //!   (أصل حرفي، `rpIdHash` بزمن ثابت، تحدّي لمرة واحدة، أعلام `UP`/`UV`، ربط المالك، وكشف استنساخ
 //!   `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)، حارس `TotpReplayGuard`، مخزن `RememberMeStore`
@@ -22,7 +22,7 @@
 //!   `Content-Type: application/json`، وترويسات الحماية ضد Clickjacking.
 //! - [`injection`] (الدرس 6.4): قوائم سماح `enum` لـ SQL `ORDER BY`، حلّ مسارات آمن ضد
 //!   Path Traversal و Zip Slip، ترميز HTML، التحقق من Magic Bytes للصور، وتجريد بيانات EXIF.
-//! - [`protocol`] (الدروس 6.5 و 6.5ب و 6.6): حارس SSRF (بما يشمل `169.254.169.254` و IPv4-mapped IPv6)،
+//! - [`protocol`] (الدروس 6.5 و 6.5ب و 6.5ج و 6.6): حارس SSRF (بما يشمل `169.254.169.254` و IPv4-mapped IPv6)،
 //!   مُدقّق تهريب HTTP (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`)، مطبّع مفتاح الكاش وسياسة `Cache-Control`/`Vary`،
 //!   حارس Open Redirect (بما فيه صدّ `/%5cevil.com` والترميز المزدوج)، ميزانية ومحلّل مقاطع وتفويض حقول GraphQL،
 //!   وحارس حجز ذرّي متكافئ + `AtomicQuotaGuard` ضد تجاوز الحدود وسباقات التزامن.

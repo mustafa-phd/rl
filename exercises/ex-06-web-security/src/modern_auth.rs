@@ -1,4 +1,4 @@
-//! # وحدة المصادقة الحديثة واسترداد الحسابات والهوية المؤسسية (الدرس 6.1ب)
+//! # وحدة المصادقة الحديثة واسترداد الحسابات والهوية المؤسسية (الدرسان 6.1ب و 6.1ج)
 //!
 //! تغطي هذه الوحدة 5 ثوابت أمنية حديثة بصفر تبعيات خارجية (`std` فقط) وتحت `#![forbid(unsafe_code)]`:
 //! 1. **فصل نطاق رموز الاسترداد (`ScopedToken<S>` + `Sealed` + `RecoveryService`):**
@@ -196,7 +196,7 @@ fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 // ============================================================================
-// التمرين 1 (درس 6.1ب): رموز الاسترداد المفصولة بالنطاق (ScopedToken<S> + Sealed)
+// التمرين 1 (درس 6.1ج): رموز الاسترداد المفصولة بالنطاق (ScopedToken<S> + Sealed)
 // ============================================================================
 
 mod sealed {
@@ -466,7 +466,7 @@ impl TotpReplayGuard {
 }
 
 // ============================================================================
-// التمرين 4 (درس 6.1ب): مخزن «تذكّرني» وكشف السرقة (RememberMeStore)
+// التمرين 4 (درس 6.1ج): مخزن «تذكّرني» وكشف السرقة (RememberMeStore)
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -530,7 +530,7 @@ impl RememberMeStore {
 }
 
 // ============================================================================
-// التمرين 5 (درس 6.1ب): حارس هجوم خلط مزوّدي OAuth وفق RFC 9207 (OAuthMixUpGuard)
+// التمرين 5 (درس 6.1ج): حارس هجوم خلط مزوّدي OAuth وفق RFC 9207 (OAuthMixUpGuard)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -911,6 +911,51 @@ mod tests {
             }),
             Ok(())
         );
+        assert_eq!(verifier.is_credential_frozen("cred-sync"), Some(false));
+
+        // 9. مفتاح Passkey متزامن بعدّاد مخزَّن غير صفري يرفض عدم تقدّم العدّاد ويجمّد المفتاح
+        verifier
+            .register_credential(
+                "cred-sync-nonzero",
+                StoredPasskey {
+                    owner_user_id: 7,
+                    last_sign_count: 5,
+                    is_synced_passkey: true,
+                    frozen: false,
+                },
+            )
+            .unwrap();
+        verifier
+            .issue_challenge("ch-sync-nonzero-clone", 7, true)
+            .unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                credential_id: "cred-sync-nonzero",
+                challenge: "ch-sync-nonzero-clone",
+                sign_count: 5,
+                ..valid
+            }),
+            Err(ModernAuthError::ClonedAuthenticatorSuspected {
+                stored_count: 5,
+                received_count: 5,
+            })
+        );
+        assert_eq!(
+            verifier.is_credential_frozen("cred-sync-nonzero"),
+            Some(true)
+        );
+        verifier
+            .issue_challenge("ch-sync-nonzero-frozen", 7, true)
+            .unwrap();
+        assert_eq!(
+            verifier.verify_assertion(&AssertionInput {
+                credential_id: "cred-sync-nonzero",
+                challenge: "ch-sync-nonzero-frozen",
+                sign_count: 6,
+                ..valid
+            }),
+            Err(ModernAuthError::CredentialFrozen)
+        );
     }
 
     #[test]
@@ -967,8 +1012,9 @@ mod tests {
             store.issue(42, "sel-crlf", "val\r\nbad"),
             Err(ModernAuthError::MalformedRememberMeCookie)
         );
-        // قائمة سماح RFC 6265 §4.1.1 cookie-octet باستثناء `:`: رفض الاقتباس والفاصلة والشرطة العكسية و0x7F وغير ASCII
+        // قائمة سماح RFC 6265 §4.1.1 cookie-octet باستثناء `:`: رفض النقطتين والاقتباس والفاصلة والشرطة العكسية و0x7F وغير ASCII
         for bad_part in [
+            "bad:colon",
             "bad\"quote",
             "bad,comma",
             "bad\\slash",
@@ -989,6 +1035,23 @@ mod tests {
                 store.verify_and_rotate(&laptop, bad_part),
                 Err(ModernAuthError::MalformedRememberMeCookie),
                 "new_validator {bad_part:?} must be rejected"
+            );
+        }
+        // رفض صيغ الكوكي المشوّهة في verify_and_rotate (غياب `:`, selector/validator فارغ, نقطتان إضافيتان, بايتات خارج cookie-octet)
+        for bad_cookie in [
+            "no-colon",
+            ":val-1",
+            "sel-laptop:",
+            "sel-laptop:val-1:extra",
+            "sel;bad:val-1",
+            "sel-laptop:val\"bad",
+            "sel-laptop:val\x7fdel",
+            "sel-laptop:val-عربي",
+        ] {
+            assert_eq!(
+                store.verify_and_rotate(bad_cookie, "val-new"),
+                Err(ModernAuthError::MalformedRememberMeCookie),
+                "malformed cookie {bad_cookie:?} must be rejected"
             );
         }
         assert_eq!(
@@ -1021,6 +1084,23 @@ mod tests {
     #[test]
     fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() {
         let mut guard = OAuthMixUpGuard::new();
+
+        // رفض المعاملات الفارغة أو المكوّنة من مسافات فقط عند start_flow
+        for (state, session_id, expected_issuer) in [
+            ("", "sess-victim", "https://idp-a.example.com"),
+            ("   ", "sess-victim", "https://idp-a.example.com"),
+            ("st-empty-sess", "", "https://idp-a.example.com"),
+            ("st-ws-sess", "   ", "https://idp-a.example.com"),
+            ("st-empty-iss", "sess-victim", ""),
+            ("st-ws-iss", "sess-victim", "   "),
+        ] {
+            assert_eq!(
+                guard.start_flow(state, session_id, expected_issuer),
+                Err(ModernAuthError::EmptyTokenOrParameter),
+                "start_flow({state:?}, {session_id:?}, {expected_issuer:?}) must reject empty/whitespace parameter"
+            );
+        }
+
         guard
             .start_flow("st-1", "sess-victim", "https://idp-a.example.com")
             .unwrap();
