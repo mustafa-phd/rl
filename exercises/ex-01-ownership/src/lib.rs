@@ -167,17 +167,22 @@ pub fn split_borrow_add(
 }
 
 /// إيصال إثبات لا يُنشأ إلا من داخل [`apply_generic`]؛ يحمل عنوان المؤشر الهدف
-/// لمنع تجاوز استدعاء `apply_generic` أو تمرير قيمة وهمية على مستوى نظام الأنواع والهوية.
+/// وطول المخزن قبل تنفيذ الإغلاق وبعده لمنع تجاوز `apply_generic` أو تنفيذ التعديل خارج الإغلاق.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReborrowReceipt(usize);
+pub struct ReborrowReceipt {
+    target_addr: usize,
+    len_before: usize,
+    len_after: usize,
+}
 
 /// تمرير مرجع متغير (`&mut`) إلى معامل عام `T` ينقله بالقيمة (`Move`) بدل إعادة استعارته تلقائيًا.
 ///
 /// - **لماذا يحدث النقل؟** المرجع المتغير `&mut` ليس `Copy`، والمترجم لا يُدرج إعادة استعارة ضمنية
 ///   إلا حين يكون نوع المعامل المتوقَّع مرجعًا متغيرًا صريحًا (`&mut _`)؛ أمّا المعامل العام `T`
 ///   فيقبل القيمة بالملكية مباشرةً.
-/// - **سلوك الدالة:** تقبل أي `T: DerefMut` بالقيمة، تنفّذ الإغلاق `f` (بلا قيمة عائدة)،
-///   وتُعيد [`ReborrowReceipt`] مربوطًا بعنوان المخزن الهدف (`std::ptr::from_mut`) فقط.
+/// - **سلوك الدالة:** تقبل أي `T: DerefMut` (بحيث `T::Target: AsRef<str>`) بالقيمة، وتُسجّل
+///   عنوان المخزن الهدف (`std::ptr::from_mut`) وطوله قبل تنفيذ الإغلاق `f(&mut *val)` وبعده،
+///   ثم تُعيد [`ReborrowReceipt`] يوثّق الهوية وانتقال الطول معًا.
 ///   لإبقاء المرجع الأصلي صالحًا بعدها، يحتاج المستدعي إلى إعادة استعارة صريحة قبل التمرير.
 ///
 /// ```compile_fail,E0382
@@ -189,17 +194,29 @@ pub struct ReborrowReceipt(usize);
 /// let _receipt = apply_generic(r, |s| s.push('!'));
 /// r.push('?');
 /// ```
-pub fn apply_generic<T: std::ops::DerefMut, F: FnOnce(T)>(mut val: T, f: F) -> ReborrowReceipt {
+pub fn apply_generic<T, F>(mut val: T, f: F) -> ReborrowReceipt
+where
+    T: std::ops::DerefMut,
+    T::Target: AsRef<str>,
+    F: FnOnce(&mut T::Target),
+{
     let target_addr = std::ptr::from_mut(&mut *val).cast::<()>().addr();
-    f(val);
-    ReborrowReceipt(target_addr)
+    let len_before = (*val).as_ref().len();
+    f(&mut *val);
+    let len_after = (*val).as_ref().len();
+    ReborrowReceipt {
+        target_addr,
+        len_before,
+        len_after,
+    }
 }
 
 /// ألحِق `first` بـ `buf` عبر تمرير `buf` إلى [`apply_generic`] دون استهلاكه،
 /// ثم ألحِق `second` بـ `buf` نفسه وأعد `(الطول النهائي بالبايتات، الإيصال المُعاد من apply_generic)`.
 ///
-/// المتطلب المعماري: يجب أن يمرّ تعديل `first` فعليًا عبر `apply_generic` مع إبقاء `buf`
-/// صالحًا للاستخدام بعدها.
+/// المتطلب المعماري: يجب أن يمرّ تعديل `first` فعليًا داخل إغلاق `apply_generic` مع إبقاء `buf`
+/// صالحًا للاستخدام بعدها؛ إذ يتحقّق [`ReborrowReceipt`] من هوية المخزن الهدف ومن انتقال طوله
+/// قبل الإغلاق وبعده.
 #[expect(
     unused_variables,
     clippy::ptr_arg,
@@ -632,9 +649,13 @@ mod tests {
         log.push_str("auth");
         let ptr_before = log.as_ptr();
         let r: &mut String = &mut log;
-        let expected_receipt = ReborrowReceipt(std::ptr::from_mut(r).addr());
+        let expected_receipt = ReborrowReceipt {
+            target_addr: std::ptr::from_mut(r).addr(),
+            len_before: "auth".len(),
+            len_after: "auth:ok".len(),
+        };
         let (len, receipt) = reborrow_through_generic(r, ":ok", ":done");
-        // التحقق من أن `apply_generic` استُدعيت فعليًا على `log` نفسه وليس على `String::new()` وهمي.
+        // التحقق من أن `apply_generic` استُدعيت فعليًا على `log` نفسه وأن تعديل `first` وقع داخل الإغلاق.
         assert_eq!(receipt, expected_receipt);
         // يظل r قابلًا للاستخدام بعد العودة أيضًا دون إعادة تخصيص غير ضرورية.
         r.push('!');
