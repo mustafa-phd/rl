@@ -468,7 +468,7 @@ fn lesson_6_5b_atomic_withdraw_cas_and_markdown_parity() {
 #[test]
 fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
     use hmac::{KeyInit, Mac};
-    use level_06_web_security::protocol::{ProtocolError, WebhookVerifier};
+    use level_06_web_security::protocol::{WebhookError, WebhookVerifier};
     use std::path::Path;
     use token_primitives::{HmacSha256, hex_encode};
 
@@ -503,30 +503,27 @@ fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
     );
     assert_eq!(
         verifier.verify(ts + 25, ts, "evt_1", body, &expected_hex),
-        Err(ProtocolError::WebhookReplayedNonce)
+        Err(WebhookError::ReplayedNonce)
     );
     assert_eq!(
         verifier.verify(ts + 26, ts, "evt_forged", body, &expected_hex),
-        Err(ProtocolError::WebhookInvalidSignature)
+        Err(WebhookError::InvalidSignature)
     );
     assert_eq!(
         verifier.verify(ts + 400, ts, "evt_2", body, &expected_hex),
-        Err(ProtocolError::WebhookStaleTimestamp)
+        Err(WebhookError::StaleTimestamp)
     );
     let extreme_ts = ts.wrapping_sub(i64::MIN);
     let extreme_hex = reference_webhook_hmac_hex(&secret, extreme_ts, "evt_3", body);
     assert_eq!(
         verifier.verify(ts, extreme_ts, "evt_3", body, &extreme_hex),
-        Err(ProtocolError::WebhookStaleTimestamp)
+        Err(WebhookError::StaleTimestamp)
     );
-    assert_eq!(
-        verifier.sign(ts, "", body),
-        Err(ProtocolError::WebhookEmptyNonce)
-    );
+    assert_eq!(verifier.sign(ts, "", body), Err(WebhookError::EmptyNonce));
     let empty_nonce_hex = reference_webhook_hmac_hex(&secret, ts, "", body);
     assert_eq!(
         verifier.verify(ts + 20, ts, "", body, &empty_nonce_hex),
-        Err(ProtocolError::WebhookEmptyNonce)
+        Err(WebhookError::EmptyNonce)
     );
 
     let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(

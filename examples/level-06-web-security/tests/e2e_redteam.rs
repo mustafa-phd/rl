@@ -24,8 +24,8 @@ use axum::{
 };
 use level_06_web_security::access::{Actor, Role, TenantScoped};
 use level_06_web_security::auth::{
-    AuthError, CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    Hs256Key, JwtClaims, JwtError, JwtHeader, JwtValidationPolicy, LoginRateLimiter,
+    CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key,
+    JwtClaims, JwtError, JwtHeader, JwtValidationPolicy, LoginRateLimiter, RateLimitError,
     constant_time_eq, dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
@@ -197,10 +197,9 @@ async fn login_handler(
         limiter
             .check_login_allowed(client_ip, email.as_str(), account_exists, NOW_UNIX)
             .map_err(|err| match err {
-                AuthError::IpRateLimited { .. } | AuthError::AccountLocked { .. } => {
+                RateLimitError::IpRateLimited { .. } | RateLimitError::AccountLocked { .. } => {
                     StatusCode::TOO_MANY_REQUESTS
                 }
-                _ => StatusCode::UNAUTHORIZED,
             })?;
     }
 
@@ -411,9 +410,7 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     let policy = state.jwt_policy(NOW_UNIX);
     assert_eq!(
         validate_jwt_hs256(&empty_sig_token, &state.jwt_key, &policy),
-        Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
-            "none".to_string()
-        )))
+        Err(JwtError::AlgNoneForbidden("none".to_string()))
     );
     let req = Request::builder()
         .uri("/invoices/9001")
@@ -424,15 +421,13 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
     // Crafted alg:none JWT with non-empty signature -> must reach validate_jwt_header
-    // and return AuthError::Jwt(JwtError::AlgNoneForbidden) alongside HTTP 401
+    // and return JwtError::AlgNoneForbidden alongside HTTP 401
     let dummy_sig = token_primitives::base64url_encode(b"forged-signature");
     let non_empty_sig_token = format!("{alg_none_header}.{claims_b64}.{dummy_sig}");
 
     assert_eq!(
         validate_jwt_hs256(&non_empty_sig_token, &state.jwt_key, &policy),
-        Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
-            "none".to_string()
-        )))
+        Err(JwtError::AlgNoneForbidden("none".to_string()))
     );
     let req_non_empty = Request::builder()
         .uri("/invoices/9001")
