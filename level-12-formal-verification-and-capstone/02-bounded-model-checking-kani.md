@@ -37,9 +37,9 @@ mod verification {
         let a: u32 = kani::any(); // يمثّل رمزيًا كل قيم u32 (أكثر من 4 مليارات × 4 مليارات زوج!)
         let b: u32 = kani::any();
         let m = safe_midpoint(a, b);
-        let lo = a.min(b);
-        let hi = a.max(b);
-        assert!(m >= lo && m <= hi); // يُبرهن Kani هذا لكل الأزواج + خلوّه من أي overflow/panic!
+        let expected = ((u64::from(a) + u64::from(b)) / 2) as u32;
+        assert_eq!(m, expected); // مرجع رياضي دقيق بتوسيع u64 يمنع قبول دالة معطوبة مثل a.min(b)
+        assert_eq!(m, safe_midpoint(b, a)); // التبديلية + خلوّه من أي overflow/panic!
     }
 
     // مثال مع حلقة محدودة: #[kani::unwind(N)] يحدد أقصى عدد لفات للحلقة في الفحص المحدود
@@ -185,7 +185,16 @@ fn prove_nonce_framing() {
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts -Z stubbing`]
 #[cfg_attr(kani, kani::requires(lo <= hi))]
-#[cfg_attr(kani, kani::ensures(|&res| res >= lo && res <= hi))]
+#[cfg_attr(
+    kani,
+    kani::ensures(|&res| {
+        res >= lo
+            && res <= hi
+            && ((val < lo && res == lo)
+                || (val > hi && res == hi)
+                || (val >= lo && val <= hi && res == val))
+    })
+)]
 fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
     if val < lo { lo } else if val > hi { hi } else { val }
 }
@@ -204,6 +213,13 @@ fn verify_caller_using_contract() {
     let v: u32 = kani::any();
     let bounded = clamp_u32(v, 10, 100);
     assert!(bounded >= 10 && bounded <= 100);
+    if v < 10 {
+        assert_eq!(bounded, 10);
+    } else if v > 100 {
+        assert_eq!(bounded, 100);
+    } else {
+        assert_eq!(bounded, v);
+    }
 }
 ```
 

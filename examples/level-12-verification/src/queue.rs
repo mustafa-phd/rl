@@ -245,14 +245,16 @@ mod verification {
 
     /// برهان صوري: `RingQueue<u16, 3>` يحافظ على الثوابت وترتيب FIFO عبر أي تسلسل رمزي محدود.
     #[kani::proof]
-    #[kani::unwind(7)]
+    #[kani::unwind(8)]
     fn prove_ring_queue_invariants_and_fifo() {
         const CAP: usize = 3;
-        const STEPS: usize = 5;
+        const STEPS: usize = 6;
 
         let mut q = RingQueue::<u16, CAP>::new();
         let mut oracle = [0u16; CAP];
         let mut oracle_len: usize = 0;
+        let mut head_wrapped = false;
+        let mut tail_wrapped = false;
 
         assert!(q.check_invariants());
 
@@ -260,16 +262,21 @@ mod verification {
             let op: SymbolicQueueOp = kani::any();
             match op {
                 SymbolicQueueOp::Push(v) => {
+                    let prev_tail = q.tail;
                     let res = q.try_push(v);
                     if oracle_len < CAP {
                         oracle[oracle_len] = v;
                         oracle_len += 1;
                         assert_eq!(res, Ok(()));
+                        if prev_tail == CAP - 1 && q.tail == 0 {
+                            tail_wrapped = true;
+                        }
                     } else {
                         assert_eq!(res, Err(v));
                     }
                 }
                 SymbolicQueueOp::Pop => {
+                    let prev_head = q.head;
                     let expected = if oracle_len == 0 {
                         None
                     } else {
@@ -282,7 +289,11 @@ mod verification {
                         oracle_len -= 1;
                         Some(front)
                     };
-                    assert_eq!(q.try_pop(), expected);
+                    let popped = q.try_pop();
+                    assert_eq!(popped, expected);
+                    if popped.is_some() && prev_head == CAP - 1 && q.head == 0 {
+                        head_wrapped = true;
+                    }
                 }
                 SymbolicQueueOp::Peek => {
                     let expected = if oracle_len == 0 {
@@ -300,6 +311,9 @@ mod verification {
             assert_eq!(q.is_empty(), oracle_len == 0);
             assert_eq!(q.is_full(), oracle_len == CAP);
         }
+
+        kani::cover!(head_wrapped, "RingQueue head wrap-around is reachable");
+        kani::cover!(tail_wrapped, "RingQueue tail wrap-around is reachable");
     }
 
     /// برهان صوري: السعة الصفرية `N == 0` لا تسبّب قسمة على صفر أو panic أبدًا.

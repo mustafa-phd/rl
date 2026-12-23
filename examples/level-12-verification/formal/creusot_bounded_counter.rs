@@ -30,7 +30,7 @@ impl BoundedCounter {
     /// الثابت التمثيلي (`Invariant`) بلغة Pearlite على الأعداد الصحيحة الرياضية `Int`.
     #[logic(open)]
     pub fn invariant(self) -> bool {
-        pearlite! { self.used_spec() <= self.limit_spec() }
+        pearlite! { 0 <= self.used_spec() && self.used_spec() <= self.limit_spec() }
     }
 
     /// السعة المتبقية رياضيًا (دالة منطقية `#[logic(open)]` تُمحى وقت التشغيل).

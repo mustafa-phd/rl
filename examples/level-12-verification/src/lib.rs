@@ -44,7 +44,13 @@ pub fn safe_midpoint(a: u32, b: u32) -> u32 {
 #[cfg_attr(kani, kani::requires(lo <= hi))]
 #[cfg_attr(
     kani,
-    kani::ensures(|&res| res >= lo && res <= hi && (val < lo || val > hi || res == val))
+    kani::ensures(|&res| {
+        res >= lo
+            && res <= hi
+            && ((val < lo && res == lo)
+                || (val > hi && res == hi)
+                || (val >= lo && val <= hi && res == val))
+    })
 )]
 pub fn clamp_u32(val: u32, lo: u32, hi: u32) -> u32 {
     assert!(lo <= hi, "precondition violated: lo ({lo}) > hi ({hi})");
@@ -388,6 +394,8 @@ mod tests {
             b in boundary_weighted_u32()
         ) {
             let m = safe_midpoint(a, b);
+            let expected = ((u64::from(a) + u64::from(b)) / 2) as u32;
+            prop_assert_eq!(m, expected);
             prop_assert!(m >= a.min(b));
             prop_assert!(m <= a.max(b));
             prop_assert_eq!(m, safe_midpoint(b, a));
@@ -404,7 +412,11 @@ mod tests {
             let hi = a.max(b);
             let clamped = clamp_u32(val, lo, hi);
             prop_assert!(clamped >= lo && clamped <= hi);
-            if val >= lo && val <= hi {
+            if val < lo {
+                prop_assert_eq!(clamped, lo);
+            } else if val > hi {
+                prop_assert_eq!(clamped, hi);
+            } else {
                 prop_assert_eq!(clamped, val);
             }
 
@@ -451,12 +463,14 @@ mod tests {
 mod verification {
     use super::*;
 
-    /// برهان صوري على كل أزواج `(u32, u32)`: لا فيضان، والنتيجة بين الحدين وتبديلية.
+    /// برهان صوري على كل أزواج `(u32, u32)`: لا فيضان، وتطابق دقيق مع مرجع `u64` وتبديلية.
     #[kani::proof]
     fn prove_safe_midpoint_all_u32() {
         let a: u32 = kani::any();
         let b: u32 = kani::any();
         let m = safe_midpoint(a, b);
+        let expected = ((u64::from(a) + u64::from(b)) / 2) as u32;
+        assert_eq!(m, expected);
         assert!(m >= a.min(b));
         assert!(m <= a.max(b));
         assert_eq!(m, safe_midpoint(b, a));
@@ -472,7 +486,11 @@ mod verification {
 
         let r = clamp_u32(val, lo, hi);
         assert!(r >= lo && r <= hi);
-        if val >= lo && val <= hi {
+        if val < lo {
+            assert_eq!(r, lo);
+        } else if val > hi {
+            assert_eq!(r, hi);
+        } else {
             assert_eq!(r, val);
         }
     }
@@ -515,7 +533,11 @@ mod verification {
         let raw: u32 = kani::any();
         let bounded = clamp_u32(raw, 10, 100);
         assert!(bounded >= 10 && bounded <= 100);
-        if (10..=100).contains(&raw) {
+        if raw < 10 {
+            assert_eq!(bounded, 10);
+        } else if raw > 100 {
+            assert_eq!(bounded, 100);
+        } else {
             assert_eq!(bounded, raw);
         }
     }
@@ -539,29 +561,36 @@ mod verification {
 
     /// برهان صوري لثوابت الطابور الحلقي `RingBuffer<u8, 3>` وترتيب FIFO عبر حلقة رمزية محدودة ومراجع على المكدس.
     #[kani::proof]
-    #[kani::unwind(7)]
+    #[kani::unwind(8)]
     fn prove_ring_buffer_fifo_and_invariants() {
         const CAP: usize = 3;
-        const STEPS: usize = 5;
+        const STEPS: usize = 6;
 
         let mut rb = RingBuffer::<u8, CAP>::new();
         let mut oracle = [0u8; CAP];
         let mut oracle_len: usize = 0;
+        let mut head_wrapped = false;
+        let mut tail_wrapped = false;
 
         for _ in 0..STEPS {
             let op: RingBufOp = kani::any();
             match op {
                 RingBufOp::Push(v) => {
+                    let tail_wraps = rb.len < CAP && rb.len >= CAP - rb.head;
                     let res = rb.push(v);
                     if oracle_len < CAP {
                         oracle[oracle_len] = v;
                         oracle_len += 1;
                         assert_eq!(res, Ok(()));
+                        if tail_wraps {
+                            tail_wrapped = true;
+                        }
                     } else {
                         assert_eq!(res, Err(v));
                     }
                 }
                 RingBufOp::Pop => {
+                    let prev_head = rb.head;
                     let expected = if oracle_len == 0 {
                         None
                     } else {
@@ -574,7 +603,11 @@ mod verification {
                         oracle_len -= 1;
                         Some(front)
                     };
-                    assert_eq!(rb.pop(), expected);
+                    let popped = rb.pop();
+                    assert_eq!(popped, expected);
+                    if popped.is_some() && prev_head == CAP - 1 && rb.head == 0 {
+                        head_wrapped = true;
+                    }
                 }
             }
 
@@ -583,6 +616,9 @@ mod verification {
             assert_eq!(rb.is_empty(), oracle_len == 0);
             assert_eq!(rb.is_full(), oracle_len == CAP);
         }
+
+        kani::cover!(head_wrapped, "RingBuffer head wrap-around is reachable");
+        kani::cover!(tail_wrapped, "RingBuffer tail wrap-around is reachable");
     }
 
     /// برهان صوري على `saturating_discount` مع فحوص القابلية للوصول (`kani::cover!`).

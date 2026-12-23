@@ -338,7 +338,7 @@ impl BoundedRingBuffer {
         Some(value)
     }
 
-    /// تخصيص رقم تسلسل رتيب جديد (`Monotonic Sequence`) خالٍ من الفيضان عبر `checked_add`.
+    /// تخصيص رقم تسلسل رتيب جديد (`Monotonic Sequence`) خالٍ من الفيضان عبر فحص صريح لحد `u64::MAX`.
     pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
         requires
             old(self).well_formed(),
