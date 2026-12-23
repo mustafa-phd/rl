@@ -49,8 +49,9 @@
 //! assert_eq!(cg.try_admit(1_024, 13), Err(cgroup::CgroupError::PidsLimitExceeded));
 //! assert_eq!(cg.mem_used_kb(), 8_192);
 //!
-//! let iso = policy::IsolationPolicy::hardened_default();
-//! assert!(iso.validate_baseline().is_ok());
+//! let iso = policy::IsolationPolicy::hardened_default()
+//!     .validate_baseline()
+//!     .unwrap();
 //! assert!(iso.check_syscall("read").is_ok());
 //! assert!(iso.check_syscall("ptrace").is_err());
 //!

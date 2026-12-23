@@ -1,10 +1,11 @@
 //! درسا 11.4 و 11.5: التحقق من سياسات عزل Linux (Syscall Allowlist & Capabilities)
 //! والتحقق من بصمات سلسلة التوريد (`SBOM` / `SLSA` Provenance).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -34,18 +35,123 @@ pub enum PolicyViolation {
     EmptySbom,
 }
 
-/// سياسة عزل لحاوية/عملية Linux تجمع بين `seccomp` و `Capabilities` و `Cgroups v2`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IsolationPolicy {
-    pub allowed_syscalls: BTreeSet<String>,
-    pub drop_all_caps: bool,
-    pub read_only_rootfs: bool,
-    pub memory_limit_bytes: u64,
-    pub pids_limit: u32,
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ سمات الحالة لحالات مزوّرة.
+    pub trait Sealed {}
 }
 
-impl IsolationPolicy {
-    /// سياسة تحصين افتراضية لخدمة معزولة بأقل صلاحيات ممكنة.
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`IsolationPolicy`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
+pub trait PolicyState: sealed::Sealed {}
+
+/// حالة سياسة عزل قبل اجتياز التحقق من الحد الأدنى للتحصين (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unvalidated(());
+
+/// حالة سياسة عزل اجتازت [`IsolationPolicy::validate_baseline`] (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use level_11_security::policy::Validated;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Validated(());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Validated(());
+
+impl sealed::Sealed for Unvalidated {}
+impl sealed::Sealed for Validated {}
+
+impl PolicyState for Unvalidated {}
+impl PolicyState for Validated {}
+
+/// سياسة عزل لحاوية/عملية Linux تجمع بين `seccomp` و `Capabilities` و `Cgroups v2`
+/// بآلة حالة مختومة (`Unvalidated` -> `Validated`) تمنع فحص `seccomp` قبل التحقق من خط الأساس.
+///
+/// ```compile_fail,E0599
+/// use level_11_security::policy::IsolationPolicy;
+///
+/// let unvalidated = IsolationPolicy::hardened_default();
+/// // ❌ خطأ ترجمة E0599: check_syscall متاحة فقط على IsolationPolicy<Validated>
+/// let _ = unvalidated.check_syscall("read");
+/// ```
+///
+/// ```compile_fail,E0277
+/// use level_11_security::policy::PolicyState;
+///
+/// struct ForgedPolicyState;
+/// impl PolicyState for ForgedPolicyState {} // ❌ خطأ ترجمة E0277: السمة مختومة عبر mod sealed الخاص
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IsolationPolicy<State: PolicyState = Unvalidated> {
+    allowed_syscalls: BTreeSet<Cow<'static, str>>,
+    drop_all_caps: bool,
+    read_only_rootfs: bool,
+    memory_limit_bytes: u64,
+    pids_limit: u32,
+    #[serde(skip)]
+    _state: PhantomData<fn() -> State>,
+}
+
+impl<State: PolicyState> IsolationPolicy<State> {
+    /// قائمة استدعاءات النظام المسموحة في `seccomp`.
+    #[inline]
+    pub fn allowed_syscalls(&self) -> &BTreeSet<Cow<'static, str>> {
+        &self.allowed_syscalls
+    }
+
+    /// هل تم إسقاط جميع قدرات Linux (`Capabilities`) أم لا.
+    #[inline]
+    pub fn drop_all_caps(&self) -> bool {
+        self.drop_all_caps
+    }
+
+    /// هل نظام الملفات الجذري مثبّت للقراءة فقط (`read-only rootfs`) أم لا.
+    #[inline]
+    pub fn read_only_rootfs(&self) -> bool {
+        self.read_only_rootfs
+    }
+
+    /// سقف ذاكرة `Cgroups v2` بالبايت.
+    #[inline]
+    pub fn memory_limit_bytes(&self) -> u64 {
+        self.memory_limit_bytes
+    }
+
+    /// سقف عدد العمليات/الخيوط (`pids.max`).
+    #[inline]
+    pub fn pids_limit(&self) -> u32 {
+        self.pids_limit
+    }
+}
+
+#[derive(Deserialize)]
+struct IsolationPolicyWire {
+    allowed_syscalls: BTreeSet<Cow<'static, str>>,
+    drop_all_caps: bool,
+    read_only_rootfs: bool,
+    memory_limit_bytes: u64,
+    pids_limit: u32,
+}
+
+impl<'de> Deserialize<'de> for IsolationPolicy<Unvalidated> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = IsolationPolicyWire::deserialize(deserializer)?;
+        Ok(Self {
+            allowed_syscalls: wire.allowed_syscalls,
+            drop_all_caps: wire.drop_all_caps,
+            read_only_rootfs: wire.read_only_rootfs,
+            memory_limit_bytes: wire.memory_limit_bytes,
+            pids_limit: wire.pids_limit,
+            _state: PhantomData,
+        })
+    }
+}
+
+impl IsolationPolicy<Unvalidated> {
+    /// سياسة تحصين افتراضية لخدمة معزولة بأقل صلاحيات ممكنة تستعير أسماء الـ syscalls الثابتة دون تخصيص نصي.
     pub fn hardened_default() -> Self {
         let allowed_syscalls = [
             "read",
@@ -57,7 +163,7 @@ impl IsolationPolicy {
             "exit_group",
         ]
         .into_iter()
-        .map(String::from)
+        .map(Cow::Borrowed)
         .collect();
 
         Self {
@@ -66,11 +172,43 @@ impl IsolationPolicy {
             read_only_rootfs: true,
             memory_limit_bytes: 256 * 1024 * 1024,
             pids_limit: 64,
+            _state: PhantomData,
         }
     }
 
-    /// التحقق من استيفاء الحد الأدنى لمتطلبات العزل قبل تشغيل الخدمة.
-    pub fn validate_baseline(&self) -> Result<(), PolicyViolation> {
+    /// يضبط قائمة استدعاءات النظام المسموحة قبل التحقق من خط الأساس.
+    pub fn with_allowed_syscalls(mut self, allowed_syscalls: BTreeSet<Cow<'static, str>>) -> Self {
+        self.allowed_syscalls = allowed_syscalls;
+        self
+    }
+
+    /// يضبط خيار إسقاط قدرات Linux قبل التحقق من خط الأساس.
+    pub fn with_drop_all_caps(mut self, drop_all_caps: bool) -> Self {
+        self.drop_all_caps = drop_all_caps;
+        self
+    }
+
+    /// يضبط خيار تثبيت نظام الملفات الجذري للقراءة فقط قبل التحقق من خط الأساس.
+    pub fn with_read_only_rootfs(mut self, read_only_rootfs: bool) -> Self {
+        self.read_only_rootfs = read_only_rootfs;
+        self
+    }
+
+    /// يضبط سقف الذاكرة بالبايت قبل التحقق من خط الأساس.
+    pub fn with_memory_limit_bytes(mut self, memory_limit_bytes: u64) -> Self {
+        self.memory_limit_bytes = memory_limit_bytes;
+        self
+    }
+
+    /// يضبط سقف عدد العمليات قبل التحقق من خط الأساس.
+    pub fn with_pids_limit(mut self, pids_limit: u32) -> Self {
+        self.pids_limit = pids_limit;
+        self
+    }
+
+    /// يستهلك السياسة غير المتحقق منها ويتحقق من استيفاء الحد الأدنى لمتطلبات العزل
+    /// للانتقال إلى [`IsolationPolicy<Validated>`].
+    pub fn validate_baseline(self) -> Result<IsolationPolicy<Validated>, PolicyViolation> {
         if !self.drop_all_caps {
             return Err(PolicyViolation::CapabilitiesNotDropped);
         }
@@ -86,10 +224,19 @@ impl IsolationPolicy {
         if self.allowed_syscalls.is_empty() {
             return Err(PolicyViolation::EmptySyscallAllowlist);
         }
-        Ok(())
+        Ok(IsolationPolicy {
+            allowed_syscalls: self.allowed_syscalls,
+            drop_all_caps: self.drop_all_caps,
+            read_only_rootfs: self.read_only_rootfs,
+            memory_limit_bytes: self.memory_limit_bytes,
+            pids_limit: self.pids_limit,
+            _state: PhantomData,
+        })
     }
+}
 
-    /// فحص هل استدعاء النظام مسموح في قائمة `seccomp` البيضاء أم لا.
+impl IsolationPolicy<Validated> {
+    /// فحص هل استدعاء النظام مسموح في قائمة `seccomp` البيضاء أم لا (متاح فقط بعد [`IsolationPolicy::validate_baseline`]).
     pub fn check_syscall(&self, syscall: &str) -> Result<(), PolicyViolation> {
         if self.allowed_syscalls.contains(syscall) {
             Ok(())
@@ -116,23 +263,52 @@ pub struct SlsaProvenance {
     pub sbom: Vec<SbomComponent>,
 }
 
-/// حساب بصمة SHA-256 بصيغة ستّ عشرية صغيرة (lowercase hex).
-pub fn compute_sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+#[inline]
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = decode_hex_nibble(bytes[2 * i])?;
+        let lo = decode_hex_nibble(bytes[2 * i + 1])?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn format_sha256_hex(digest: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for &byte in digest {
+        out.push(HEX_LOWER[(byte >> 4) as usize] as char);
+        out.push(HEX_LOWER[(byte & 0x0f) as usize] as char);
     }
     out
 }
 
-/// التحقق من إثبات مصدر الثنائي (`SLSA`) وبصمته بـ SHA-256 (مقارنة ثابتة الزمن) ووجود SBOM.
-pub fn verify_artifact_provenance(
+/// حساب بصمة SHA-256 بصيغة ستّ عشرية صغيرة (lowercase hex).
+pub fn compute_sha256_hex(bytes: &[u8]) -> String {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    format_sha256_hex(&digest)
+}
+
+fn verify_artifact_provenance_digest(
     artifact_bytes: &[u8],
     builder_id: &str,
     provenance: &SlsaProvenance,
-) -> Result<(), PolicyViolation> {
+) -> Result<[u8; 32], PolicyViolation> {
     if provenance.sbom.is_empty() {
         return Err(PolicyViolation::EmptySbom);
     }
@@ -142,17 +318,23 @@ pub fn verify_artifact_provenance(
             actual: builder_id.to_string(),
         });
     }
-    let actual_hex = compute_sha256_hex(artifact_bytes);
-    let expected_lower = provenance.expected_sha256_hex.to_ascii_lowercase();
-    if !bool::from(actual_hex.as_bytes().ct_eq(expected_lower.as_bytes())) {
+    let actual: [u8; 32] = Sha256::digest(artifact_bytes).into();
+    let Some(expected) = decode_sha256_hex(&provenance.expected_sha256_hex) else {
+        return Err(PolicyViolation::DigestMismatch);
+    };
+    if !bool::from(actual.ct_eq(&expected)) {
         return Err(PolicyViolation::DigestMismatch);
     }
-    Ok(())
+    Ok(actual)
 }
 
-mod sealed {
-    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ [`super::ArtifactState`] لحالة مزوّرة.
-    pub trait Sealed {}
+/// التحقق من إثبات مصدر الثنائي (`SLSA`) وبصمته بـ SHA-256 (مقارنة ثابتة الزمن على 32 بايت بصفر تخصيص) ووجود SBOM.
+pub fn verify_artifact_provenance(
+    artifact_bytes: &[u8],
+    builder_id: &str,
+    provenance: &SlsaProvenance,
+) -> Result<(), PolicyViolation> {
+    verify_artifact_provenance_digest(artifact_bytes, builder_id, provenance).map(|_| ())
 }
 
 /// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
@@ -202,6 +384,7 @@ impl ArtifactState for ProvenanceVerified {}
 pub struct Artifact<State: ArtifactState> {
     name: String,
     bytes: Vec<u8>,
+    sha256_digest: [u8; 32],
     _state: PhantomData<fn() -> State>,
 }
 
@@ -223,13 +406,13 @@ impl Artifact<Unverified> {
         Self {
             name: name.into(),
             bytes: bytes.into(),
+            sha256_digest: [0u8; 32],
             _state: PhantomData,
         }
     }
 
     /// يستهلك الثنائي غير المتحقق منه ويتحقق من تطابق `provenance.artifact_name` مع `self.name`
-    /// ثم يفوّض التحقق من الباني والبصمة و `SBOM` إلى [`verify_artifact_provenance`]
-    /// للانتقال إلى `Artifact<ProvenanceVerified>`.
+    /// ثم يتحقق من الباني والبصمة و `SBOM` ويخزّن البصمة المعتمدة (32 بايت) داخل `Artifact<ProvenanceVerified>`.
     pub fn verify(
         self,
         builder_id: &str,
@@ -241,19 +424,26 @@ impl Artifact<Unverified> {
                 actual: self.name,
             });
         }
-        verify_artifact_provenance(&self.bytes, builder_id, provenance)?;
+        let sha256_digest = verify_artifact_provenance_digest(&self.bytes, builder_id, provenance)?;
         Ok(Artifact {
             name: self.name,
             bytes: self.bytes,
+            sha256_digest,
             _state: PhantomData,
         })
     }
 }
 
 impl Artifact<ProvenanceVerified> {
-    /// يعيد بصمة `SHA-256` المعتمدة للثنائي بصيغة ست عشرية صغيرة.
+    /// يعيد بصمة `SHA-256` المعتمدة المخزَّنة (32 بايت) بصفر تخصيص ودون إعادة تجزئة `bytes`.
+    #[inline]
+    pub fn sha256_digest(&self) -> &[u8; 32] {
+        &self.sha256_digest
+    }
+
+    /// يعيد بصمة `SHA-256` المعتمدة للثنائي بصيغة ست عشرية صغيرة انطلاقًا من البصمة المخزَّنة.
     pub fn sha256_hex(&self) -> String {
-        compute_sha256_hex(&self.bytes)
+        format_sha256_hex(&self.sha256_digest)
     }
 }
 
@@ -268,8 +458,23 @@ mod tests {
 
     #[test]
     fn hardened_isolation_policy_enforces_allowlist_and_limits() {
-        let policy = IsolationPolicy::hardened_default();
-        assert_eq!(policy.validate_baseline(), Ok(()));
+        use rl_test_utils::assert_send_sync;
+        assert_send_sync::<IsolationPolicy<Unvalidated>>();
+        assert_send_sync::<IsolationPolicy<Validated>>();
+        assert_eq!(std::mem::size_of::<Unvalidated>(), 0);
+        assert_eq!(std::mem::size_of::<Validated>(), 0);
+
+        let unvalidated = IsolationPolicy::hardened_default();
+        assert!(
+            unvalidated
+                .allowed_syscalls
+                .iter()
+                .all(|s| matches!(s, Cow::Borrowed(_)))
+        );
+
+        let policy = unvalidated
+            .validate_baseline()
+            .expect("hardened default must pass baseline validation");
         assert_eq!(policy.check_syscall("read"), Ok(()));
         assert_eq!(policy.check_syscall("exit_group"), Ok(()));
         assert_eq!(
@@ -279,6 +484,23 @@ mod tests {
         assert_eq!(
             policy.check_syscall("kexec_load"),
             Err(PolicyViolation::DeniedSyscall("kexec_load".into()))
+        );
+    }
+
+    #[test]
+    fn isolation_policy_serde_deserializes_as_unvalidated_and_validates() {
+        let default_policy = IsolationPolicy::hardened_default();
+        let json = serde_json::to_string(&default_policy).expect("serialize policy");
+        let parsed: IsolationPolicy = serde_json::from_str(&json).expect("deserialize unvalidated");
+        assert_eq!(parsed, default_policy);
+
+        let validated = parsed
+            .validate_baseline()
+            .expect("deserialized hardened policy validates");
+        assert_eq!(validated.check_syscall("read"), Ok(()));
+        assert_eq!(
+            serde_json::to_string(&validated).expect("serialize validated policy"),
+            json
         );
     }
 
@@ -352,6 +574,13 @@ mod tests {
             Ok(())
         );
 
+        let mut malformed_hex = prov.clone();
+        malformed_hex.expected_sha256_hex = "not-valid-hex".into();
+        assert_eq!(
+            verify_artifact_provenance(binary, "https://github.com/actions/runner", &malformed_hex),
+            Err(PolicyViolation::DigestMismatch)
+        );
+
         assert_eq!(
             verify_artifact_provenance(
                 b"tampered-binary",
@@ -392,6 +621,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ProvenanceVerified>(), 0);
 
         let binary = b"\x7fELF-mock-release-binary-v1";
+        let expected_digest: [u8; 32] = Sha256::digest(binary).into();
         let expected_sha = compute_sha256_hex(binary);
         let prov = SlsaProvenance {
             artifact_name: "edge-gateway".into(),
@@ -409,6 +639,7 @@ mod tests {
             .expect("valid provenance must transition to ProvenanceVerified");
         assert_eq!(verified.name(), "edge-gateway");
         assert_eq!(verified.bytes(), binary);
+        assert_eq!(verified.sha256_digest(), &expected_digest);
         assert_eq!(verified.sha256_hex(), expected_sha);
         assert_eq!(deploy_verified(&verified), "edge-gateway");
 

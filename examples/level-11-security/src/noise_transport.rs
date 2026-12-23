@@ -13,7 +13,7 @@ pub use secret_primitives::SecretBuffer;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// نمط مصافحة Noise المتبادلة المصادقة (3 رسائل: `-> e`, `<- e, ee, s, es`, `-> s, se`).
 pub const NOISE_XX_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
@@ -29,6 +29,8 @@ pub enum NoiseError {
     PayloadTooLarge { max: usize },
     #[error("ciphertext exceeds Noise maximum wire message length ({max} bytes)")]
     MessageTooLarge { max: usize },
+    #[error("output buffer too small: required {required} bytes, provided {provided} bytes")]
+    OutputBufferTooSmall { required: usize, provided: usize },
     #[error("remote static public key is missing after Noise handshake")]
     MissingRemoteStaticKey,
     #[error("remote static public key does not match pinned key")]
@@ -111,6 +113,50 @@ impl NoiseSession<Unpinned> {
 }
 
 impl NoiseSession<Pinned> {
+    /// تشفير رسالة صريحة داخل مخزن مملوك للمستدعي دون أي تخصيص على الكومة، مع إرجاع عدد البايتات المكتوبة.
+    pub fn encrypt_into(&mut self, plaintext: &[u8], out: &mut [u8]) -> Result<usize, NoiseError> {
+        let max_plaintext = MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN;
+        if plaintext.len() > max_plaintext {
+            return Err(NoiseError::PayloadTooLarge { max: max_plaintext });
+        }
+        let required = plaintext.len() + AEAD_TAG_LEN;
+        if out.len() < required {
+            return Err(NoiseError::OutputBufferTooSmall {
+                required,
+                provided: out.len(),
+            });
+        }
+        let written = self
+            .transport
+            .write_message(plaintext, &mut out[..required])?;
+        Ok(written)
+    }
+
+    /// فك تشفير والتحقق من سلامة رسالة مشفّرة داخل مخزن مملوك للمستدعي دون تخصيص كومة.
+    ///
+    /// عند فشل التحقق أو فك التشفير يُصفَّر `out` بالكامل تلقائيًا قبل إرجاع الخطأ.
+    pub fn decrypt_into(&mut self, ciphertext: &[u8], out: &mut [u8]) -> Result<usize, NoiseError> {
+        if ciphertext.len() > MAX_NOISE_MESSAGE_LEN {
+            return Err(NoiseError::MessageTooLarge {
+                max: MAX_NOISE_MESSAGE_LEN,
+            });
+        }
+        let required = ciphertext.len().saturating_sub(AEAD_TAG_LEN);
+        if out.len() < required {
+            return Err(NoiseError::OutputBufferTooSmall {
+                required,
+                provided: out.len(),
+            });
+        }
+        match self.transport.read_message(ciphertext, out) {
+            Ok(written) => Ok(written),
+            Err(err) => {
+                out.zeroize();
+                Err(NoiseError::Snow(err))
+            }
+        }
+    }
+
     /// تشفير رسالة صريحة وإرجاع النص المشفّر مع وسم المصادقة (ChaCha20-Poly1305).
     ///
     /// **تأطير TCP:** أرسل طول الـ `Vec<u8>` المُعاد كبادئة `u16` بترتيب Big-Endian (الدرس `9.1`)
@@ -121,7 +167,7 @@ impl NoiseSession<Pinned> {
             return Err(NoiseError::PayloadTooLarge { max: max_plaintext });
         }
         let mut buf = vec![0u8; plaintext.len() + AEAD_TAG_LEN];
-        let written = self.transport.write_message(plaintext, &mut buf)?;
+        let written = self.encrypt_into(plaintext, &mut buf)?;
         buf.truncate(written);
         Ok(buf)
     }
@@ -134,8 +180,8 @@ impl NoiseSession<Pinned> {
                 max: MAX_NOISE_MESSAGE_LEN,
             });
         }
-        let mut buf = Zeroizing::new(vec![0u8; ciphertext.len()]);
-        let read = self.transport.read_message(ciphertext, &mut buf)?;
+        let mut buf = Zeroizing::new(vec![0u8; ciphertext.len().saturating_sub(AEAD_TAG_LEN)]);
+        let read = self.decrypt_into(ciphertext, &mut buf)?;
         buf.truncate(read);
         Ok(SecretBuffer::new(std::mem::take(&mut *buf)))
     }
@@ -162,20 +208,20 @@ pub fn establish_xx_session_pair()
         .local_private_key(&static_r_private)
         .build_responder()?;
 
-    let mut msg = Zeroizing::new(vec![0u8; 1024]);
-    let mut scratch = Zeroizing::new(vec![0u8; 1024]);
+    let mut msg = Zeroizing::new([0u8; 1024]);
+    let mut scratch = Zeroizing::new([0u8; 1024]);
 
     // الرسالة 1: Initiator -> Responder (e)
-    let len = initiator.write_message(&[], &mut msg)?;
-    responder.read_message(&msg[..len], &mut scratch)?;
+    let len = initiator.write_message(&[], &mut msg[..])?;
+    responder.read_message(&msg[..len], &mut scratch[..])?;
 
     // الرسالة 2: Responder -> Initiator (e, ee, s, es)
-    let len = responder.write_message(&[], &mut msg)?;
-    initiator.read_message(&msg[..len], &mut scratch)?;
+    let len = responder.write_message(&[], &mut msg[..])?;
+    initiator.read_message(&msg[..len], &mut scratch[..])?;
 
     // الرسالة 3: Initiator -> Responder (s, se)
-    let len = initiator.write_message(&[], &mut msg)?;
-    responder.read_message(&msg[..len], &mut scratch)?;
+    let len = initiator.write_message(&[], &mut msg[..])?;
+    responder.read_message(&msg[..len], &mut scratch[..])?;
 
     let initiator_transport = initiator.into_transport_mode()?;
     let responder_transport = responder.into_transport_mode()?;
@@ -311,5 +357,81 @@ mod tests {
         assert_eq!(ct.len(), MAX_NOISE_MESSAGE_LEN);
         let pt = responder.decrypt(&ct).unwrap();
         assert_eq!(pt.as_slice(), max_plaintext.as_slice());
+    }
+
+    #[test]
+    fn noise_encrypt_into_and_decrypt_into_roundtrip_capacity_and_zeroize_on_error() {
+        use rl_test_utils::assert_send_sync;
+        assert_send_sync::<NoiseSession<Unpinned>>();
+        assert_send_sync::<NoiseSession<Pinned>>();
+
+        let (initiator, responder) = establish_xx_session_pair().unwrap();
+        let (mut initiator, mut responder) = pin_pair(initiator, responder);
+
+        let plaintext = b"zero-alloc-noise-frame";
+        let mut ct_buf = [0u8; 64];
+        let mut pt_buf = [0u8; 64];
+
+        // رفض مخزن خرج أصغر من المطلوب عند التشفير
+        let mut tiny_ct = [0u8; 8];
+        let err = initiator.encrypt_into(plaintext, &mut tiny_ct).unwrap_err();
+        assert!(matches!(
+            err,
+            NoiseError::OutputBufferTooSmall {
+                required,
+                provided: 8
+            } if required == plaintext.len() + AEAD_TAG_LEN
+        ));
+
+        // تشفير وفك تشفير ناجحان عبر شرائح المكدّس
+        let ct_len = initiator.encrypt_into(plaintext, &mut ct_buf).unwrap();
+        assert_eq!(ct_len, plaintext.len() + AEAD_TAG_LEN);
+
+        // رفض مخزن خرج أصغر من المطلوب عند فك التشفير
+        let mut tiny_pt = [0u8; 4];
+        let err = responder
+            .decrypt_into(&ct_buf[..ct_len], &mut tiny_pt)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            NoiseError::OutputBufferTooSmall {
+                required,
+                provided: 4
+            } if required == plaintext.len()
+        ));
+
+        let pt_len = responder
+            .decrypt_into(&ct_buf[..ct_len], &mut pt_buf)
+            .unwrap();
+        assert_eq!(&pt_buf[..pt_len], plaintext);
+
+        // عند التلاعب بالنص المشفّر يجب فشل decrypt_into وتصفير مخزن الخرج بالكامل
+        let ct2_len = initiator
+            .encrypt_into(b"tamper-check", &mut ct_buf)
+            .unwrap();
+        ct_buf[0] ^= 0xFF;
+        let mut dirty_out = [0xAAu8; 32];
+        assert!(
+            responder
+                .decrypt_into(&ct_buf[..ct2_len], &mut dirty_out)
+                .is_err()
+        );
+        assert!(
+            dirty_out.iter().all(|&b| b == 0),
+            "decrypt_into must zeroize output buffer on failure"
+        );
+
+        // رفض الحمولات والرسائل التي تتجاوز الحد الأقصى
+        let oversized_plaintext = vec![0xAB; MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN + 1];
+        assert!(matches!(
+            initiator.encrypt_into(&oversized_plaintext, &mut ct_buf),
+            Err(NoiseError::PayloadTooLarge { max: 65_519 })
+        ));
+
+        let oversized_ciphertext = vec![0xCD; MAX_NOISE_MESSAGE_LEN + 1];
+        assert!(matches!(
+            responder.decrypt_into(&oversized_ciphertext, &mut pt_buf),
+            Err(NoiseError::MessageTooLarge { max: 65_535 })
+        ));
     }
 }

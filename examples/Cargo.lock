@@ -1616,9 +1616,11 @@ dependencies = [
 name = "level-11-security"
 version = "0.1.0"
 dependencies = [
+ "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
  "serde",
+ "serde_json",
  "sha2 0.11.3",
  "snow",
  "subtle",
