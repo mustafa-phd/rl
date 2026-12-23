@@ -75,6 +75,9 @@ jobs:
       - name: Run level-04-tokio durable_queue_and_blocking example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example durable_queue_and_blocking
 
+      - name: Run level-04-tokio async_internals_and_cancel_safety example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety
+
       - name: Run level-06-web-security web_security_demo example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 
@@ -110,6 +113,9 @@ jobs:
 
       - name: Verify starter exercises workspace compiles (all features)
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --no-run
+
+      - name: Run starter exercises doctests
+        run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --doc
 
       - name: Run Clippy on starter exercises workspace
         run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets --all-features -- -D warnings

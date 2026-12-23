@@ -97,7 +97,7 @@ valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 > cargo run --manifest-path examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload -- 25
 > ```
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق دالة القياس الدقيق `measure_ns_per_iter` بـ `black_box` و `Instant` في [`ex-08-perf-swar`](../exercises/ex-08-perf-swar/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق دالة القياس الدقيق `measure_ns_per_iter` بـ `black_box` و `Instant` في [`ex-08-perf-swar`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
 

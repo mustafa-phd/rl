@@ -1,5 +1,12 @@
-//! أمثلة واختبارات عملية للمستوى 4: وقت تشغيل **Tokio** والإجماع الموزَّع (**Raft** + **DST**)
-//! (المهام، القنوات `mpsc`/`oneshot`/`broadcast`/`watch`، الضغط العكسي بـ `Semaphore`، `select!`، الإيقاف الآمن، ومحاكاة Raft الحتمية).
+//! أمثلة واختبارات عملية للمستوى 4: داخليات `async`/`Future` ووقت تشغيل **Tokio** والإجماع الموزَّع (**Raft**/**BFT** + **DST**)
+//! (المهام، القنوات `mpsc`/`oneshot`/`broadcast`/`watch`، الضغط العكسي بـ `Semaphore`، `select!`، الإيقاف الآمن).
+//!
+//! الوحدات المصدَّرة:
+//! - [`async_internals`]: داخليات `Future`/`Pin` و`Waker` وسلامة الإلغاء (`Cancel Safety`).
+//! - [`blocking_isolation`]: عزل الأعمال الحاجبة (`spawn_blocking`) وحماية خيوط المنفّذ.
+//! - [`durable_queue`]: طابور متين بضغط عكسي وإغلاق نظيف.
+//! - [`raft_dst`]: محاكاة حتمية لبروتوكول الإجماع **Raft** (`DST`).
+//! - [`bft_dst`]: محاكاة حتمية لبروتوكول الإجماع البيزنطي **BFT** (`HotStuff` و`QuorumCertificate`).
 
 pub mod async_internals;
 pub mod bft_dst;

@@ -1618,6 +1618,15 @@ pub struct JwtClaimsView {
             root = pathlib.Path(tmp)
             csrf_file = root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
             csrf_file.parent.mkdir(parents=True, exist_ok=True)
+            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_file.parent.mkdir(parents=True, exist_ok=True)
+            ex05_file.write_text(
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
+                'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                encoding="utf-8",
+            )
 
             csrf_file.write_text(
                 'let bad = [":0443", ":00080", ":+443"];\n',
@@ -1724,6 +1733,12 @@ struct Payload { id: u64 }
     def test_exercise_ex05_jwks_and_alg_none_parity_guardrail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
+            csrf_file = root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
+            csrf_file.parent.mkdir(parents=True, exist_ok=True)
+            csrf_file.write_text(
+                'let bad = [":0443", ":00080", ":+443"];\n',
+                encoding="utf-8",
+            )
             ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
             ex05_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1875,6 +1890,236 @@ class TestMarkdownBoldDelimiters(unittest.TestCase):
                 rc = verify_course.main(["--root", str(root)])
             self.assertEqual(rc, 1)
             self.assertIn("glued bold delimiter", stderr_buf.getvalue())
+
+
+class TestCiExampleParity(unittest.TestCase):
+    def _setup_examples(self, root: pathlib.Path) -> None:
+        bin_main = root / "examples" / "level-01-demo" / "src" / "main.rs"
+        bin_main.parent.mkdir(parents=True, exist_ok=True)
+        bin_main.write_text("fn main() {}\n", encoding="utf-8")
+
+        ex_a = root / "examples" / "level-04-tokio" / "examples" / "tasks.rs"
+        ex_a.parent.mkdir(parents=True, exist_ok=True)
+        ex_a.write_text("fn main() {}\n", encoding="utf-8")
+
+        ex_b = root / "examples" / "level-08-performance" / "examples" / "profiling_workload.rs"
+        ex_b.parent.mkdir(parents=True, exist_ok=True)
+        ex_b.write_text("fn main() {}\n", encoding="utf-8")
+
+    def test_ci_parity_passes_when_all_binaries_and_examples_covered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._setup_examples(root)
+            wf = root / ".github" / "workflows" / "verify-lessons.yml"
+            wf.parent.mkdir(parents=True, exist_ok=True)
+            wf.write_text(
+                "steps:\n"
+                "  - run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-demo\n"
+                "  - run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks\n"
+                "  - run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_ci_example_parity(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_ci_parity_fails_on_missing_or_commented_binary_and_example(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._setup_examples(root)
+            wf = root / ".github" / "workflows" / "verify-lessons.yml"
+            wf.parent.mkdir(parents=True, exist_ok=True)
+            wf.write_text(
+                "steps:\n"
+                "  # - run: cargo run --locked --manifest-path examples/Cargo.toml -p level-01-demo\n"
+                "  - run: cargo run --locked --manifest-path examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_ci_example_parity(root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("level-01-demo" in e and "src/main.rs" in e for e in errors))
+            self.assertTrue(any("--example tasks" in e for e in errors))
+
+    def test_ci_parity_fails_closed_when_workflow_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._setup_examples(root)
+            errors: list[str] = []
+            verify_course.verify_ci_example_parity(root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("workflow file is missing", errors[0])
+
+
+class TestRustFileSecurityDriftGuardrails(unittest.TestCase):
+    def test_rs_file_detects_non_jwt_and_jwt_security_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_rs = root / "examples" / "level-06-web-security" / "src" / "bad.rs"
+            bad_rs.parent.mkdir(parents=True, exist_ok=True)
+            text = """
+use pasetors::ImplicitAssertion;
+pub fn check(header_typ: Option<&str>, len: usize, limit: usize) {
+    let mut v = Validation::new(Algorithm::RS256);
+    v.leeway = 60;
+    if header.typ.as_deref() != Some("at+jwt") {}
+    let _ = len.checked_mul(8) <= Some(limit);
+}
+fn validate_fragment_graph() {
+    fn dfs() {}
+    dfs();
+}
+trait RevocationStore {
+    fn is_revoked_at(&self, jti: &str, now: u64) -> bool;
+}
+struct Claims {
+    sub: String,
+    aud: String,
+    exp: usize,
+}
+"""
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(bad_rs, text, root, errors)
+            self.assertTrue(any("leeway = 60" in e for e in errors))
+            self.assertTrue(any("validate_nbf" in e for e in errors))
+            self.assertTrue(any("nbf >= exp" in e for e in errors))
+            self.assertTrue(any("header.typ" in e for e in errors))
+            self.assertTrue(any("validate_fragment_graph" in e for e in errors))
+            self.assertTrue(any("checked_mul" in e for e in errors))
+            self.assertTrue(any("pasetors::ImplicitAssertion" in e for e in errors))
+            self.assertTrue(any("retention_leeway_secs" in e for e in errors))
+            self.assertTrue(any("Audience" in e for e in errors))
+            self.assertTrue(any("u64" in e for e in errors))
+
+    def test_rs_file_exempts_compile_fail_doctests_and_tagged_lines_without_masking_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-06-web-security" / "src" / "auth.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            exempt_only = """
+/// ```compile_fail
+/// // ❌ intentional compile_fail doctest
+/// let _v = Validation::new(Algorithm::RS256);
+/// let _ = len.checked_mul(8) <= Some(limit);
+/// ```
+pub fn safe_fn(len: usize, limit: usize) -> bool {
+    let _neg_test = len.checked_add(1) < Some(limit); // security-drift-lint: allow
+    let _neg_test2 = header.typ.as_deref() == Some("at+jwt"); // ❌ intentional negative vector
+    len.checked_mul(8).is_some_and(|v| v <= limit)
+}
+"""
+            ok_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, exempt_only, root, ok_errors
+            )
+            self.assertEqual(ok_errors, [])
+
+            # A compile_fail doctest with `// ❌` must NOT mask a real regression elsewhere in the file.
+            mixed = exempt_only + '\npub fn real_bug() { if header.typ.as_deref() != Some("at+jwt") {} }\n'
+            mixed_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, mixed, root, mixed_errors
+            )
+            self.assertEqual(len(mixed_errors), 1)
+            self.assertIn("header.typ", mixed_errors[0])
+
+            # Trybuild tests/ui compile-fail fixtures are exempt.
+            ui_fixture = root / "examples" / "level-03-derive" / "tests" / "ui" / "bad.rs"
+            ui_fixture.parent.mkdir(parents=True, exist_ok=True)
+            ui_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                ui_fixture, 'fn main() { let _ = Validation::new(Algorithm::RS256); }\n', root, ui_errors
+            )
+            self.assertEqual(ui_errors, [])
+
+
+class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
+    def test_recursive_submodules_satisfy_exercise_security_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex06_nested = root / "exercises" / "ex-06-web-security" / "src" / "cors" / "ports.rs"
+            ex06_nested.parent.mkdir(parents=True, exist_ok=True)
+            ex06_nested.write_text('let _ = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
+
+            ex05_jwks = root / "exercises" / "ex-05-web-db" / "src" / "auth" / "jwks.rs"
+            ex05_jwks.parent.mkdir(parents=True, exist_ok=True)
+            ex05_jwks.write_text(
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                'let _ = JwksResolveError::UnsupportedAlgorithm;\n'
+                'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n',
+                encoding="utf-8",
+            )
+            ex05_jwt = root / "exercises" / "ex-05-web-db" / "src" / "auth" / "jwt.rs"
+            ex05_jwt.write_text(
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n',
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_missing_or_empty_exercise_src_dirs_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("ex-06-web-security/src" in e and "missing" in e for e in errors))
+            self.assertTrue(any("ex-05-web-db/src" in e and "missing" in e for e in errors))
+
+            # Empty src dir (no .rs files) also fails closed.
+            (root / "exercises" / "ex-06-web-security" / "src").mkdir(parents=True, exist_ok=True)
+            empty_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, empty_errors)
+            self.assertEqual(len(empty_errors), 2)
+            self.assertTrue(any("ex-06-web-security/src" in e for e in empty_errors))
+
+
+class TestDefaultAllLevelSourceUrls(unittest.TestCase):
+    def test_verify_source_urls_defaults_to_all_12_levels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for level_num in range(1, 13):
+                lesson = root / f"level-{level_num:02d}-topic" / "01-lesson.md"
+                lesson.parent.mkdir(parents=True, exist_ok=True)
+                text = "**المصادر:** Plain text without https link\n"
+                lesson.write_text(text, encoding="utf-8")
+                errors: list[str] = []
+                verify_course.verify_source_urls(lesson, text, root, errors)
+                self.assertEqual(
+                    len(errors),
+                    1,
+                    f"expected default source URL enforcement for level-{level_num:02d}",
+                )
+
+    def test_main_enforces_level_12_source_urls_without_strict_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-12-formal-verification-and-capstone" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# 12.1\n\n"
+                "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                "## مثال عملي\n\n"
+                "### خطأ قريب\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "<details><summary>الحل</summary>ok</details>\n\n"
+                "**المصادر:** The Rust Book (plain text)\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("clickable https:// Markdown link", stderr_buf.getvalue())
 
 
 if __name__ == "__main__":
