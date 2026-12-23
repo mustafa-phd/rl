@@ -579,9 +579,16 @@ impl JtiRevocationStore {
     }
 }
 
+/// قائمة الخوارزميات المسموحة مسبقًا لمفاتيح `JWKS` غير المتماثلة قبل أي بحث في الكاش أو تحديث.
+pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];
+
 /// أخطاء حلّ مفاتيح `JWKS` مع التحديث الديناميكي وحارس التبريد.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwksResolveError {
+    /// الخوارزمية المعلنة في الترويسة (`header_alg`) أو داخل مدخل `JWKS` غير مدرجة في `SUPPORTED_JWKS_ALGORITHMS`.
+    UnsupportedAlgorithm,
+    /// معرّف المفتاح `kid` يحتوي محارف أو مسارات غير آمنة أو يتجاوز 128 بايت.
+    UnsafeKeyId,
     /// معرّف المفتاح `kid` غير موجود حتى بعد محاولة التحديث أو أثناء فترة التبريد.
     UnknownKeyId,
     /// خوارزمية الترويسة (`alg`) لا تطابق الخوارزمية المثبّتة للمفتاح داخل `JWKS`.
@@ -590,10 +597,34 @@ pub enum JwksResolveError {
     RefreshFailed,
     /// عادت قائمة مفاتيح `JWKS` فارغة (`[]`)، فتُرفض دون مسح الكاش الصالح.
     EmptyJwks,
-    /// تحتوي استجابة `JWKS` على مدخل بمعرّف `kid` فارغ، فتُرفض دون مسح الكاش الصالح.
+    /// تحتوي استجابة `JWKS` أو الطلب على معرّف `kid` فارغ، فيُرفض دون مسح الكاش الصالح.
     EmptyKeyId,
-    /// تحتوي استجابة `JWKS` على معرّف `kid` مكرر، فتُرفض دون مسح الكاش الصالح.
+    /// تحتوي استجابة `JWKS` أو المفاتيح المبدئية على معرّف `kid` مكرر، فتُرفض دون مسح الكاش الصالح.
     DuplicateKeyId,
+}
+
+/// يتحقق نقيًا بـ `std` من أمان معرّف المفتاح `kid` قبل أي بحث أو تحديث `JWKS`:
+///
+/// - يرفض `kid` الفارغ بـ `Err(JwksResolveError::EmptyKeyId)`.
+/// - يرفض `"."` أو `".."` أو أي طول يتجاوز `128` بايت أو أي محرف خارج `[A-Za-z0-9._-]`
+///   (بما في ذلك `/` و`\` و`\0` والمسافات) بـ `Err(JwksResolveError::UnsafeKeyId)`.
+pub fn validate_safe_kid(kid: &str) -> Result<(), JwksResolveError> {
+    if kid.is_empty() {
+        return Err(JwksResolveError::EmptyKeyId);
+    }
+    if kid == "."
+        || kid.len() > 128
+        || kid.contains("..")
+        || kid.contains('/')
+        || kid.contains('\\')
+        || kid.contains('\0')
+        || !kid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(JwksResolveError::UnsafeKeyId);
+    }
+    Ok(())
 }
 
 /// كاش مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
@@ -606,24 +637,50 @@ pub struct JwksCache {
 }
 
 impl JwksCache {
-    /// ينشئ كاش `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني.
-    pub fn new(initial_keys: &[(&str, &str)], cooldown_secs: u64) -> Self {
-        let keys = initial_keys
-            .iter()
-            .map(|(kid, alg)| ((*kid).to_string(), (*alg).to_string()))
-            .collect();
-        Self {
+    /// ينشئ كاش `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني بفشل مغلق (`Fail-Closed`).
+    ///
+    /// - يسمح بقائمة مبدئية فارغة (`&[]`) لبدء التشغيل الكسول.
+    /// - يرفض أي `kid` فارغ (`EmptyKeyId`) أو غير آمن (`UnsafeKeyId`) أو مكرر (`DuplicateKeyId`)،
+    ///   وأي خوارزمية مبدئية غير مدرجة في `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`).
+    pub fn try_new(
+        initial_keys: &[(&str, &str)],
+        cooldown_secs: u64,
+    ) -> Result<Self, JwksResolveError> {
+        let mut keys = HashMap::with_capacity(initial_keys.len());
+        for &(kid, alg) in initial_keys {
+            validate_safe_kid(kid)?;
+            if !SUPPORTED_JWKS_ALGORITHMS.contains(&alg) {
+                return Err(JwksResolveError::UnsupportedAlgorithm);
+            }
+            if keys.contains_key(kid) {
+                return Err(JwksResolveError::DuplicateKeyId);
+            }
+            keys.insert(kid.to_string(), alg.to_string());
+        }
+        Ok(Self {
             keys,
             cooldown_secs,
             last_refresh_unix: None,
-        }
+        })
     }
 
-    /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد الخوارزمية المسجّلة في `JWKS`:
+    /// مرادف مختصر لـ [`JwksCache::try_new`] ينشئ كاش `JWKS` بفشل مغلق.
+    pub fn new(
+        initial_keys: &[(&str, &str)],
+        cooldown_secs: u64,
+    ) -> Result<Self, JwksResolveError> {
+        Self::try_new(initial_keys, cooldown_secs)
+    }
+
+    /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد قائمة السماح والخوارزمية المسجّلة في `JWKS`:
     ///
-    /// 1. إن وُجد `kid` في `self.keys`: طابق `header_alg == pinned_alg` (وإلا `AlgorithmMismatch`)
-    ///    دون استدعاء `refresh`.
-    /// 2. إن غاب `kid`:
+    /// 1. **حارس ما قبل الكاش (`Pre-Lookup Gate`):** قبل أي بحث في `self.keys` أو استدعاء `refresh()`
+    ///    أو ختم `last_refresh_unix`:
+    ///    - إن لم تكن `header_alg` ضمن `SUPPORTED_JWKS_ALGORITHMS`، أعد فورًا `Err(JwksResolveError::UnsupportedAlgorithm)`.
+    ///    - تحقّق من أمان `kid` عبر `validate_safe_kid(kid)?` (يرفض الفارغ بـ `EmptyKeyId` وغير الآمن بـ `UnsafeKeyId`).
+    /// 2. **المسار السريع:** إن وُجد `kid` في `self.keys`: طابق `header_alg == pinned_alg`
+    ///    (وإلا `AlgorithmMismatch`) دون استدعاء `refresh`.
+    /// 3. **المسار البطيء (عند غياب `kid`):**
     ///    - إن كان `last_refresh_unix` موجودًا و`now_unix.saturating_sub(last) < self.cooldown_secs`،
     ///      لا تستدعِ `refresh` وأعد فورًا `Err(JwksResolveError::UnknownKeyId)`.
     ///    - وإلا استدعِ `refresh()` مرة واحدة، ثم **سجّل `self.last_refresh_unix = Some(now_unix)` فور عودتها**
@@ -631,8 +688,9 @@ impl JwksCache {
     ///      - إن أعادت `None` فأعد `Err(JwksResolveError::RefreshFailed)` دون مسح `self.keys`.
     ///      - إن أعادت `Some(new_keys)`:
     ///        - إن كانت فارغة فأعد `Err(JwksResolveError::EmptyJwks)` دون مسح `self.keys`.
-    ///        - ابنِ خريطة جديدة وتحقّق لكل `(k, alg)`: إن كان `k.is_empty()` فأعد `EmptyKeyId`،
-    ///          وإن تكرر `k` فأعد `DuplicateKeyId` — دائمًا دون مسح `self.keys`.
+    ///        - ابنِ خريطة جديدة وتحقّق لكل `(k, alg)`: افحص `validate_safe_kid(&k)?`، وارفض أي
+    ///          `alg` خارج `SUPPORTED_JWKS_ALGORITHMS` بـ `UnsupportedAlgorithm`، وارفض تكرار `k`
+    ///          بـ `DuplicateKeyId` — دائمًا دون مسح `self.keys`.
     ///        - بعد نجاح كل الفحوصات فقط استبدل `self.keys` بالخريطة الجديدة، وأعد البحث عن `kid`
     ///          (إن ظل غائبًا أعد `UnknownKeyId`، وإلا طابق `header_alg == pinned_alg`).
     pub fn resolve_and_pin_alg<F>(
@@ -647,7 +705,7 @@ impl JwksCache {
     {
         let _ = (&self.keys, self.cooldown_secs, self.last_refresh_unix);
         todo!(
-            "ابحث في الكاش، وحدّث مرة واحدة بعد التبريد مع ختم last_refresh_unix فور عودة refresh()، وارفض القائمة الفارغة أو kid الفارغ/المكرر دون مسح self.keys، ثم ثبّت الخوارزمية"
+            "افحص SUPPORTED_JWKS_ALGORITHMS و validate_safe_kid قبل الكاش والتحديث، ثم ابحث في الكاش، وحدّث مرة واحدة بعد التبريد مع ختم last_refresh_unix فور عودة refresh()، وارفض القائمة الفارغة أو kid الفارغ/غير الآمن/المكرر أو الخوارزمية غير المدعومة دون مسح self.keys، ثم ثبّت الخوارزمية"
         )
     }
 }
@@ -1238,7 +1296,7 @@ mod tests {
 
     #[test]
     fn jwks_cache_rotates_on_unknown_kid_suppresses_floods_and_pins_alg() {
-        let mut cache = JwksCache::new(&[("k1", "EdDSA")], 30);
+        let mut cache = JwksCache::try_new(&[("k1", "EdDSA")], 30).unwrap();
         let mut refresh_calls = 0usize;
 
         // 1. kid معروف ينجح دون تحديث
@@ -1251,13 +1309,13 @@ mod tests {
         );
         assert_eq!(refresh_calls, 0);
 
-        // 2. خوارزمية غير مطابقة للمفتاح المثبّت تُرفض
+        // 2. خوارزمية خارج قائمة السماح (مثل HS256) تُرفض قبل البحث أو التحديث
         assert_eq!(
             cache.resolve_and_pin_alg("k1", "HS256", 1_000, || {
                 refresh_calls += 1;
                 None
             }),
-            Err(JwksResolveError::AlgorithmMismatch)
+            Err(JwksResolveError::UnsupportedAlgorithm)
         );
         assert_eq!(refresh_calls, 0);
 
@@ -1299,7 +1357,7 @@ mod tests {
 
     #[test]
     fn jwks_cache_rejects_malformed_jwks_preserves_cache_and_enforces_cooldown_after_failure() {
-        let mut cache = JwksCache::new(&[("k1", "EdDSA")], 30);
+        let mut cache = JwksCache::new(&[("k1", "EdDSA")], 30).unwrap();
         let mut refresh_calls = 0usize;
 
         // 1. فشل الجلب (None) يُعيد RefreshFailed ويختم التبريد دون مسح k1
@@ -1390,6 +1448,110 @@ mod tests {
         assert_eq!(refresh_calls, 4);
         assert_eq!(
             cache.resolve_and_pin_alg("k1", "EdDSA", 2_100, || unreachable!()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn jwks_cache_try_new_rejects_invalid_initial_entries_and_allows_empty() {
+        assert!(JwksCache::try_new(&[], 30).is_ok());
+        assert_eq!(
+            JwksCache::try_new(&[("", "EdDSA")], 30).unwrap_err(),
+            JwksResolveError::EmptyKeyId
+        );
+        for unsafe_kid in [".", "..", "../etc/passwd", "dir/key", "bad kid", "k\0id"] {
+            assert_eq!(
+                JwksCache::try_new(&[(unsafe_kid, "EdDSA")], 30).unwrap_err(),
+                JwksResolveError::UnsafeKeyId
+            );
+        }
+        let too_long = "a".repeat(129);
+        assert_eq!(
+            JwksCache::try_new(&[(too_long.as_str(), "EdDSA")], 30).unwrap_err(),
+            JwksResolveError::UnsafeKeyId
+        );
+        assert_eq!(
+            JwksCache::try_new(&[("k1", "HS256")], 30).unwrap_err(),
+            JwksResolveError::UnsupportedAlgorithm
+        );
+        assert_eq!(
+            JwksCache::try_new(&[("k1", "EdDSA"), ("k1", "EdDSA")], 30).unwrap_err(),
+            JwksResolveError::DuplicateKeyId
+        );
+    }
+
+    #[test]
+    fn jwks_cache_pre_lookup_gate_protects_cooldown_and_rejects_bad_refreshed_entries() {
+        let mut cache = JwksCache::try_new(&[("k1", "EdDSA")], 30).unwrap();
+        let mut refresh_calls = 0usize;
+
+        // 1. kid مجهول مع HS256 أو none يُرفض قبل التحديث ولا يحرق نافذة التبريد
+        for bad_alg in ["HS256", "none", "NONE", "RS256"] {
+            assert_eq!(
+                cache.resolve_and_pin_alg("unknown-attacker", bad_alg, 3_000, || {
+                    refresh_calls += 1;
+                    Some(vec![("k1".to_string(), "EdDSA".to_string())])
+                }),
+                Err(JwksResolveError::UnsupportedAlgorithm)
+            );
+        }
+        assert_eq!(refresh_calls, 0);
+
+        // 2. kid غير آمن أو فارغ يُرفض قبل التحديث ولا يحرق نافذة التبريد
+        assert_eq!(
+            cache.resolve_and_pin_alg("", "EdDSA", 3_000, || {
+                refresh_calls += 1;
+                None
+            }),
+            Err(JwksResolveError::EmptyKeyId)
+        );
+        for unsafe_kid in [".", "../etc/passwd", "bad kid"] {
+            assert_eq!(
+                cache.resolve_and_pin_alg(unsafe_kid, "EdDSA", 3_000, || {
+                    refresh_calls += 1;
+                    None
+                }),
+                Err(JwksResolveError::UnsafeKeyId)
+            );
+        }
+        assert_eq!(refresh_calls, 0);
+
+        // 3. لأن التبريد لم يُحرق، ينجح التحديث الشرعي لـ k2 في نفس اللحظة (3_000)
+        assert_eq!(
+            cache.resolve_and_pin_alg("k2", "EdDSA", 3_000, || {
+                refresh_calls += 1;
+                Some(vec![
+                    ("k1".to_string(), "EdDSA".to_string()),
+                    ("k2".to_string(), "EdDSA".to_string()),
+                ])
+            }),
+            Ok(())
+        );
+        assert_eq!(refresh_calls, 1);
+
+        // 4. بعد انقضاء التبريد: استجابة refresh بخوارزمية غير مدعومة أو kid غير آمن تُرفض دون مسح k1/k2
+        assert_eq!(
+            cache.resolve_and_pin_alg("k3", "EdDSA", 3_030, || {
+                refresh_calls += 1;
+                Some(vec![("k3".to_string(), "HS256".to_string())])
+            }),
+            Err(JwksResolveError::UnsupportedAlgorithm)
+        );
+        assert_eq!(refresh_calls, 2);
+        assert_eq!(
+            cache.resolve_and_pin_alg("k1", "EdDSA", 3_035, || unreachable!()),
+            Ok(())
+        );
+        assert_eq!(
+            cache.resolve_and_pin_alg("k3", "EdDSA", 3_060, || {
+                refresh_calls += 1;
+                Some(vec![("../evil".to_string(), "EdDSA".to_string())])
+            }),
+            Err(JwksResolveError::UnsafeKeyId)
+        );
+        assert_eq!(refresh_calls, 3);
+        assert_eq!(
+            cache.resolve_and_pin_alg("k2", "EdDSA", 3_065, || unreachable!()),
             Ok(())
         );
     }
