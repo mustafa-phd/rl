@@ -118,7 +118,7 @@ fn main() {
 
 ## التجميع بقصر الدائرة: `collect::<Result<Vec<_>, _>>()`
 
-تحتوي المكتبة القياسية على تطبيق مذهل لسمة `FromIterator` على `Result<V, E>`:
+توفّر المكتبة القياسية تطبيقًا لسمة `FromIterator` على `Result<V, E>`:
 ```text
 impl<A, E, V: FromIterator<A>> FromIterator<Result<A, E>> for Result<V, E>
 ```
