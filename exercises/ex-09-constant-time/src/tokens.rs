@@ -115,13 +115,17 @@ pub fn validate_jwt_header(
 /// 1. سقف هامش السماح: إذا تجاوز `policy.leeway_secs` الحد [`MAX_LEEWAY_SECS`] أعد `ExcessiveLeeway`.
 /// 2. المُصدِر والجمهور: طابق `iss` (`InvalidIssuer`) ثم احتواء `aud` على `expected_aud` (`InvalidAudience`).
 /// 3. سلامة النافذة الزمنية: عند وجود `nbf` يجب أن يكون `nbf < exp` وإلا `InvalidTimeWindow`.
-/// 4. سلامة وقت الإصدار: عند وجود `iat` يجب أن يكون `iat < exp` و `iat <= now_unix + leeway_secs`
-///    (مع حماية الجمع من الفيضان قرب `u64::MAX`) وإلا `InvalidIssuedAt`.
-/// 5. انتهاء الصلاحية وبدء السريان: ارفض بـ `TokenExpired` عند `now_unix >= exp + leeway_secs`،
-///    وبـ `TokenNotYetValid` عند وجود `nbf` و `now_unix + leeway_secs < nbf` (دون فيضان).
-/// 6. سقف العمر الأقصى (`policy.max_token_age_secs`): عند وجود `iat` يجب ألا يتجاوز `exp - iat`
-///    ولا `now_unix - iat` السقف المحدد؛ وعند غياب `iat` يجب ألا يتجاوز `exp - now_unix` السقف
-///    (بحسابات غير قابلة للفيضان أو الطرح السالب)، وإلا `TokenLifetimeExceeded`.
+/// 4. سلامة وقت الإصدار: عند وجود `iat` يجب أن يكون `iat < exp` و
+///    `iat <= policy.now_unix.saturating_add(policy.leeway_secs)` (تشبّع الجمع عند `u64::MAX`
+///    بفشل مغلق عبر `saturating_add`) وإلا `InvalidIssuedAt`.
+/// 5. انتهاء الصلاحية وبدء السريان: ارفض بـ `TokenExpired` عند
+///    `policy.now_unix >= claims.exp.saturating_add(policy.leeway_secs)` (مع التشبّع عند `u64::MAX`
+///    بفشل مغلق بحيث يُرفض `now_unix == u64::MAX` مع `exp == u64::MAX`)، وبـ `TokenNotYetValid`
+///    عند وجود `nbf` و `policy.now_unix.saturating_add(policy.leeway_secs) < nbf`.
+/// 6. سقف العمر الأقصى (`policy.max_token_age_secs`): عند وجود `iat` يجب ألا يتجاوز
+///    `claims.exp.saturating_sub(iat)` ولا `policy.now_unix.saturating_sub(iat)` السقف المحدد؛
+///    وعند غياب `iat` يجب ألا يتجاوز `claims.exp.saturating_sub(policy.now_unix)` السقف
+///    (عبر `saturating_sub` لتفادي الطرح السالب)، وإلا `TokenLifetimeExceeded`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn validate_jwt_claims(
     claims: &JwtClaimsView<'_>,

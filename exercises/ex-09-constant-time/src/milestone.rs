@@ -68,6 +68,7 @@ pub enum GatewayError {
     TrailingBytes(usize),
     Tlv(TlvError),
     DuplicateTag(u8),
+    UnknownTag(u8),
     MissingField(u8),
     MalformedField(u8),
     Hybrid(HybridCombinerError),
@@ -84,6 +85,7 @@ impl fmt::Display for GatewayError {
             Self::TrailingBytes(n) => write!(f, "توجد {n} بايتات زائدة بعد نهاية الإطار"),
             Self::Tlv(_) => f.write_str("فشل تحليل تيار سجلات TLV"),
             Self::DuplicateTag(tag) => write!(f, "تكرار غير مسموح لوسم TLV: 0x{tag:02X}"),
+            Self::UnknownTag(tag) => write!(f, "وسم TLV غير معروف: 0x{tag:02X}"),
             Self::MissingField(tag) => write!(f, "حقل TLV إلزامي مفقود: 0x{tag:02X}"),
             Self::MalformedField(tag) => write!(f, "حقل TLV غير صالح البنية: 0x{tag:02X}"),
             Self::Hybrid(_) => f.write_str("فشل بناء سجل ربط المفاتيح الهجين"),
@@ -147,8 +149,10 @@ pub fn compute_educational_gateway_tag(key: &SecretBuf<32>, transcript: &[u8]) -
 ///
 /// 1. **التأطير الثنائي:** فكّ إطارًا واحدًا محدودًا من `wire_packet` (`GatewayError::Frame`)؛
 ///    إذا بقيت أي بايتات زائدة بعد نهاية الإطار أعد `Err(GatewayError::TrailingBytes(rem.len()))`.
-/// 2. **تحليل `TLV` ورفض التكرار:** حلّل حمولة الإطار إلى سجلات `TLV` (`GatewayError::Tlv`).
-///    ارفض أي وسم مكرّر بـ `Err(GatewayError::DuplicateTag(tag))`. استخرج الحقول الإلزامية
+/// 2. **تحليل `TLV` ورفض التكرار والوسوم المجهولة:** حلّل حمولة الإطار إلى سجلات `TLV` (`GatewayError::Tlv`).
+///    ارفض أي وسم مكرّر بـ `Err(GatewayError::DuplicateTag(tag))`، وارفض أي وسم خارج الوسوم
+///    العشرة المعرَّفة أدناه بفشل مغلق عبر `Err(GatewayError::UnknownTag(tag))` حتى لا تُهرَّب
+///    بيانات غير مصادَق عليها خارج سجل `PAE`. استخرج الحقول الإلزامية
 ///    (`TAG_MAC`, `TAG_JWT_ALG`, `TAG_JWT_KID`, `TAG_JWT_ISS`, `TAG_JWT_AUD`, `TAG_JWT_EXP`,
 ///    `TAG_PKCE_DIGEST`, `TAG_COMMAND`) والاختيارية (`TAG_JWT_NBF`, `TAG_JWT_IAT`)؛
 ///    أعد `MissingField(tag)` عند غياب حقل إلزامي، و `MalformedField(tag)` عند فشل `UTF-8`
@@ -773,6 +777,79 @@ mod tests {
             Err(GatewayError::Token(
                 TokenValidationError::TokenLifetimeExceeded
             ))
+        );
+    }
+
+    #[test]
+    fn milestone_rejects_unknown_tlv_tag() {
+        let classical = [0x11u8; 32];
+        let pqc = [0x22u8; 32];
+        let ct = b"mlkem768-ct-sample";
+        let key = SecretBuf::new([0x7Au8; 32]);
+        let pkce = [0x42u8; 32];
+
+        let hybrid = fixture_context(&classical, &pqc, ct, &key);
+        let policy = fixture_policy(&pkce);
+        let unknown_tag: u8 = 0x7F;
+
+        let build_payload_with_unknown = |mac: &[u8; 32]| {
+            let mut p = Vec::new();
+            encode_tlv(&mut p, TAG_MAC, mac);
+            encode_tlv(&mut p, TAG_JWT_ALG, b"HS256");
+            encode_tlv(&mut p, TAG_JWT_KID, b"gw-key-2026.v1");
+            encode_tlv(&mut p, TAG_JWT_ISS, b"https://idp.internal");
+            encode_tlv(&mut p, TAG_JWT_AUD, b"pqc-gateway");
+            encode_tlv(&mut p, TAG_JWT_EXP, &2_600u64.to_be_bytes());
+            encode_tlv(&mut p, TAG_JWT_NBF, &1_950u64.to_be_bytes());
+            encode_tlv(&mut p, TAG_JWT_IAT, &1_950u64.to_be_bytes());
+            encode_tlv(&mut p, TAG_PKCE_DIGEST, &pkce);
+            encode_tlv(&mut p, TAG_COMMAND, b"transfer");
+            encode_tlv(&mut p, unknown_tag, b"smuggled-extension");
+            p
+        };
+
+        let placeholder = build_payload_with_unknown(&[0u8; 32]);
+        let len_be = (placeholder.len() as u16).to_be_bytes();
+        let header_wire = [PROTOCOL_VERSION, 0x01, len_be[0], len_be[1]];
+
+        let mut hybrid_transcript = Vec::new();
+        hybrid_transcript.extend_from_slice(&(hybrid.suite_label.len() as u16).to_be_bytes());
+        hybrid_transcript.extend_from_slice(hybrid.suite_label);
+        hybrid_transcript.extend_from_slice(hybrid.classical_ss);
+        hybrid_transcript.extend_from_slice(hybrid.pqc_ss);
+        hybrid_transcript.extend_from_slice(&(hybrid.pqc_ciphertext.len() as u32).to_be_bytes());
+        hybrid_transcript.extend_from_slice(hybrid.pqc_ciphertext);
+
+        let exp_be = 2_600u64.to_be_bytes();
+        let nbf_be = 1_950u64.to_be_bytes();
+        let iat_be = 1_950u64.to_be_bytes();
+        let pieces: [&[u8]; 11] = [
+            &hybrid_transcript,
+            &header_wire,
+            b"HS256",
+            b"gw-key-2026.v1",
+            b"https://idp.internal",
+            b"pqc-gateway",
+            &exp_be,
+            &nbf_be,
+            &iat_be,
+            &pkce,
+            b"transfer",
+        ];
+        let mut auth_transcript = Vec::new();
+        auth_transcript.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+        for piece in pieces {
+            auth_transcript.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+            auth_transcript.extend_from_slice(piece);
+        }
+
+        let mac = compute_educational_gateway_tag(hybrid.session_key, &auth_transcript);
+        let payload = build_payload_with_unknown(&mac);
+        let wire = encode_frame(PROTOCOL_VERSION, 0x01, &payload);
+
+        assert_eq!(
+            verify_gateway_packet(&wire, &hybrid, &policy),
+            Err(GatewayError::UnknownTag(unknown_tag))
         );
     }
 }
