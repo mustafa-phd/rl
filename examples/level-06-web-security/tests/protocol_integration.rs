@@ -1365,12 +1365,15 @@ fn cache_key_isolates_methods_rejects_non_cacheable_and_blocks_trailing_space_de
         );
     }
 
-    // Trailing percent-encoded space / whitespace after static extension on sensitive paths
+    // Trailing percent-encoded space / whitespace and internal space bypasses on sensitive paths
     for bad_path in [
         "/account/settings/profile.css%20",
         "/account/settings/profile.css%20/",
         "/account/settings/profile.js%20%20",
         "/account/settings/profile.css%c2%a0",
+        "/account%20/x.css",
+        "/account%20.css",
+        "/account /x.css",
     ] {
         let req = CacheKeyRequest {
             path: bad_path,
@@ -1379,9 +1382,19 @@ fn cache_key_isolates_methods_rejects_non_cacheable_and_blocks_trailing_space_de
         assert_eq!(
             canonicalize_cache_key(&req, &policy),
             Err(CacheError::CachePolicyViolation),
-            "expected trailing-whitespace cache deception path to be rejected: {bad_path:?}"
+            "expected space/whitespace cache deception path to be rejected: {bad_path:?}"
         );
     }
+
+    // Percent-encoded spaces in allowed query parameters remain accepted
+    let spaced_query_req = CacheKeyRequest {
+        query: Some("lang=en%20US"),
+        ..get_req
+    };
+    assert_eq!(
+        canonicalize_cache_key(&spaced_query_req, &policy).unwrap(),
+        "GET https://app.example.com/docs?lang=en%20US"
+    );
 }
 
 #[test]
@@ -1668,26 +1681,38 @@ fn webhook_verifier_rejects_weak_secret_malformed_hex_and_avoids_cache_pollution
         Err(WebhookError::ReplayedNonce)
     );
 
-    // الإخلاء المحدود FIFO عند تجاوز السعة (max_nonces = 2)
+    // الرفض المغلق (Fail-Closed) عند تشبّع السعة (max_nonces = 2) لمنع إخلاء nonces حيّة وقبول إعادة التشغيل
     let valid_sig_2 = verifier.sign(ts, "evt_2", body).unwrap();
     let valid_sig_3 = verifier.sign(ts, "evt_3", body).unwrap();
     assert_eq!(verifier.verify(ts, ts, "evt_2", body, &valid_sig_2), Ok(()));
     assert_eq!(verifier.tracked_nonces_len().unwrap(), 2);
-    assert_eq!(verifier.verify(ts, ts, "evt_3", body, &valid_sig_3), Ok(()));
+    let err = verifier
+        .verify(ts, ts, "evt_3", body, &valid_sig_3)
+        .unwrap_err();
+    assert_eq!(err, WebhookError::NonceCapacityExceeded);
+    assert_eq!(
+        ProtocolError::from(err),
+        ProtocolError::Webhook(WebhookError::NonceCapacityExceeded)
+    );
     assert_eq!(verifier.tracked_nonces_len().unwrap(), 2);
-    // evt_2 و evt_3 لا يزالان محميين بينما أُخلي evt_1 الأقدم
+    // evt_1 و evt_2 يظلان محميين من إعادة التشغيل دون إخلاء
+    assert_eq!(
+        verifier.verify(ts + 2, ts, "evt_1", body, &valid_sig_1),
+        Err(WebhookError::ReplayedNonce)
+    );
     assert_eq!(
         verifier.verify(ts + 2, ts, "evt_2", body, &valid_sig_2),
         Err(WebhookError::ReplayedNonce)
     );
+
+    // بعد انتهاء نافذة الحداثة (ts + 301) يُقلَّم المخزن وتُقبل الطلبات الجديدة مجددًا
+    let ts_after = ts + 301;
+    let valid_sig_4 = verifier.sign(ts_after, "evt_4", body).unwrap();
     assert_eq!(
-        verifier.verify(ts + 2, ts, "evt_3", body, &valid_sig_3),
-        Err(WebhookError::ReplayedNonce)
-    );
-    assert_eq!(
-        verifier.verify(ts + 2, ts, "evt_1", body, &valid_sig_1),
+        verifier.verify(ts_after, ts_after, "evt_4", body, &valid_sig_4),
         Ok(())
     );
+    assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
 }
 
 #[test]

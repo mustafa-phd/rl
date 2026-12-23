@@ -8,6 +8,8 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use super::SecretMapKey;
+
 /// أخطاء مخزن جلسات «تذكّرني» (`Remember-Me`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RememberMeError {
@@ -54,15 +56,7 @@ impl fmt::Debug for RememberMeRecord {
 ///   جلسات «تذكّرني» لهذا المستخدم فورًا.
 #[derive(Default)]
 pub struct RememberMeStore {
-    records: HashMap<String, RememberMeRecord>,
-}
-
-impl Drop for RememberMeStore {
-    fn drop(&mut self) {
-        for (mut selector, _record) in self.records.drain() {
-            selector.zeroize();
-        }
-    }
+    records: HashMap<SecretMapKey, RememberMeRecord>,
 }
 
 impl ZeroizeOnDrop for RememberMeStore {}
@@ -114,24 +108,25 @@ impl RememberMeStore {
         selector: impl Into<String>,
         validator: &str,
     ) -> Result<String, RememberMeError> {
-        let selector = selector.into();
-        if !Self::is_valid_cookie_component(&selector)
+        let selector = SecretMapKey::new(selector);
+        if !Self::is_valid_cookie_component(selector.as_str())
             || !Self::is_valid_cookie_component(validator)
         {
             return Err(RememberMeError::MalformedCookie);
         }
-        if self.records.contains_key(&selector) {
+        if self.records.contains_key(selector.as_str()) {
             return Err(RememberMeError::DuplicateSelector);
         }
         let validator_hash = Self::hash_validator(validator);
+        let cookie = format!("{}:{validator}", selector.as_str());
         self.records.insert(
-            selector.clone(),
+            selector,
             RememberMeRecord {
                 user_id,
                 validator_hash,
             },
         );
-        Ok(format!("{selector}:{validator}"))
+        Ok(cookie)
     }
 
     /// يتحقق من كوكي `selector:validator`، ويرفض التدوير الذاتي، ويدوّره عند النجاح،

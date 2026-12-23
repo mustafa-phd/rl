@@ -391,15 +391,17 @@ pub struct CacheKeyPolicy<'a> {
 ///    `x-http-method-override`، `x-method-override`.
 /// 3. **تطبيع المسار وفك الترميز لطبقة واحدة:**
 ///    - ارفض المسار الذي لا يبدأ بـ `/` أو يحتوي على `\` أو `#` أو `?` أو `;` أو `//` أو بايتات
-///      التحكم (`b < 0x20 || b == 0x7f`) أو مقاطع `.`/`..` (بعد تجريد `;`).
+///      التحكم أو المسافة ASCII (`b <= 0x20 || b == 0x7f`) أو مقاطع `.`/`..` (بعد تجريد `;`).
 ///    - فكّ `%XX` لكل مقطع بين `/` لجولة واحدة فقط مع رفض `%` المشوّه أو UTF-8 غير الصالح
 ///      أو الترميز متعدد الطبقات (مثل `%252ecss` أو `%252F`).
-///    - بعد فك الترميز لكل مقطع: ارفض `\` و `#` و `?` و `;` و `//` وبايتات التحكم ومقاطع `.`/`..`،
-///      وأعد ترميز أي `/` مفكّكة داخل المقطع إلى `%2F` في `canonical_path` (حتى يختلف `%2f` عن `/` الحرفي).
+///    - بعد فك الترميز لكل مقطع: ارفض `\` و `#` و `?` و `;` و `//` وبايتات التحكم والمسافة ASCII
+///      (`b <= 0x20 || b == 0x7f`) ومقاطع `.`/`..`، وأعد ترميز أي `/` مفكّكة داخل المقطع إلى `%2F`
+///      في `canonical_path` (حتى يختلف `%2f` عن `/` الحرفي).
 /// 4. **منع `Web Cache Deception`:** لأي بادئة غير فارغة في `policy.sensitive_prefixes` تطابق المسار
-///    على حدود المقطع (أو الجذر `/` عند تمرير `"/"`): ارفض إذا احتوى المسار المفكّك على `;` أو انتهى
-///    (خامًا أو بعد إزالة `/` والمسافات الطرفية) بامتداد ثابت مثل `.css`, `.js`, `.png`, `.jpg`,
-///    `.jpeg`, `.gif`, `.svg`, `.ico`, `.woff`, `.woff2`, `.map`.
+///    إما حرفيًا أو متبوعةً بأحد فواصل حدود البادئة (`/` أو `.` أو `;`) أو الجذر `/` عند تمرير `"/"`:
+///    ارفض إذا احتوى المسار المفكّك على `;` أو انتهى (خامًا أو بعد إزالة `/` والمسافات الطرفية)
+///    بامتداد ثابت مثل `.css`, `.js`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.ico`, `.woff`,
+///    `.woff2`, `.map`.
 /// 5. **تطبيع معاملات الاستعلام (`Parameter Cloaking` و `HPP`):**
 ///    - ارفض `;` أو `#` أو بايتات التحكم في الاستعلام الخام أو بعد فك طبقة واحدة (مع رفض الترميز
 ///      متعدد الطبقات).
@@ -1105,6 +1107,9 @@ mod tests {
         for bad_path in [
             "/account/settings/nonexistent.css",
             "/account/settings/x.css%20",
+            "/account%20/x.css",
+            "/account%20.css",
+            "/account /x.css",
             "/account/profile%2fstatic.js",
             "/account/settings;v=1.png",
             "/account.css",
@@ -1163,6 +1168,20 @@ mod tests {
         .unwrap();
         assert_eq!(enc_slash, "GET https://app.example.com/files/a%2Fb");
         assert_ne!(enc_slash, lit_slash);
+
+        // Percent-encoded spaces in allowed query parameters remain accepted
+        let spaced_query = canonicalize_cache_key(
+            &CacheKeyRequest {
+                query: Some("lang=en%20US"),
+                ..ok_req
+            },
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(
+            spaced_query,
+            "GET https://app.example.com/docs/rust?lang=en%20US"
+        );
     }
 
     #[test]

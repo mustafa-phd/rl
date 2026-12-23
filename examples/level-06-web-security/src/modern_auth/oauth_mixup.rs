@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
+
+use super::SecretMapKey;
 
 /// أخطاء حارس تدفق `OAuth` والتحقق من `iss` (`RFC 9207`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -50,15 +52,7 @@ impl fmt::Debug for PendingOAuthState {
 /// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207`.
 #[derive(Default)]
 pub struct OAuthMixUpGuard {
-    pending_states: HashMap<String, PendingOAuthState>,
-}
-
-impl Drop for OAuthMixUpGuard {
-    fn drop(&mut self) {
-        for (mut state, _pending) in self.pending_states.drain() {
-            state.zeroize();
-        }
-    }
+    pending_states: HashMap<SecretMapKey, PendingOAuthState>,
 }
 
 impl ZeroizeOnDrop for OAuthMixUpGuard {}
@@ -106,16 +100,16 @@ impl OAuthMixUpGuard {
         session_id: impl Into<String>,
         expected_issuer: impl Into<String>,
     ) -> Result<(), OAuthMixUpError> {
-        let state = state.into();
+        let state = SecretMapKey::new(state);
         let session_id = SecretString::new(session_id);
         let expected_issuer = expected_issuer.into();
-        if state.trim().is_empty()
+        if state.as_str().trim().is_empty()
             || session_id.as_str().trim().is_empty()
             || expected_issuer.trim().is_empty()
         {
             return Err(OAuthMixUpError::EmptyTokenOrParameter);
         }
-        if self.pending_states.contains_key(&state) {
+        if self.pending_states.contains_key(state.as_str()) {
             return Err(OAuthMixUpError::DuplicateState);
         }
         self.pending_states.insert(

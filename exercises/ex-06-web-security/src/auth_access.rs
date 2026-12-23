@@ -120,12 +120,19 @@ impl SessionState for MfaVerified {}
 /// جلسة مصادقة بنمط `Typestate` مغلق تضمن وقت الترجمة عدم تنفيذ العمليات الحساسة قبل `MFA`.
 ///
 /// يستخدم الحقل `_state: PhantomData<fn() -> State>` لحمل علامة الحالة دون امتلاك قيمة منها.
-#[derive(Debug)]
 pub struct AuthSession<State: SessionState> {
     #[allow(dead_code)]
     session_id: String,
     #[allow(dead_code)]
     _state: PhantomData<fn() -> State>,
+}
+
+impl<State: SessionState> fmt::Debug for AuthSession<State> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthSession")
+            .field("session_id", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// مدقّق كلمات المرور لترقية [`AuthSession<Unauthenticated>`] إلى `PasswordVerified`.
@@ -441,6 +448,10 @@ mod tests {
             .expect("password should succeed")
             .verify_mfa("482910", &mfa_verifier)
             .expect("MFA should succeed");
+        let session_debug = format!("{mfa_ok:?}");
+        assert!(session_debug.contains("[REDACTED]"));
+        assert!(!session_debug.contains("rot-s2"));
+        assert!(!session_debug.contains("s2"));
         assert_ne!(mfa_ok.session_id(), "s2");
         assert_eq!(mfa_ok.session_id(), "rot-s2");
         assert_eq!(mfa_ok.perform_privileged_action("export"), "rot-s2:export");
