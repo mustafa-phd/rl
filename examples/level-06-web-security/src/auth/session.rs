@@ -102,14 +102,14 @@ pub trait MfaVerifier {
 /// > **تنبيه إنتاجي:** في الأنظمة الإنتاجية يجب استبداله بمدقّق `Argon2id` مقابل التجزئة المخزّنة.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct ConstantTimePasswordVerifier {
-    expected_password: String,
+    expected_password: SecretString,
 }
 
 impl ConstantTimePasswordVerifier {
     /// يُنشئ مدقّق كلمة مرور ثابت الزمن.
     pub fn new(expected_password: impl Into<String>) -> Self {
         Self {
-            expected_password: expected_password.into(),
+            expected_password: SecretString::new(expected_password),
         }
     }
 }
@@ -130,14 +130,14 @@ impl PasswordVerifier for ConstantTimePasswordVerifier {
 /// وحجب كامل في `Debug`.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct ConstantTimeOtpVerifier {
-    expected_code: String,
+    expected_code: SecretString,
 }
 
 impl ConstantTimeOtpVerifier {
     /// يُنشئ مدقّق رمز `MFA` ثابت الزمن.
     pub fn new(expected_code: impl Into<String>) -> Self {
         Self {
-            expected_code: expected_code.into(),
+            expected_code: SecretString::new(expected_code),
         }
     }
 }
@@ -150,7 +150,7 @@ impl fmt::Debug for ConstantTimeOtpVerifier {
 
 impl MfaVerifier for ConstantTimeOtpVerifier {
     fn verify_mfa(&self, otp_code: &str) -> bool {
-        verify_otp_constant_time(&self.expected_code, otp_code)
+        verify_otp_constant_time(self.expected_code.as_str(), otp_code)
     }
 }
 

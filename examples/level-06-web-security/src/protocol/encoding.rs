@@ -1,17 +1,9 @@
 //! بدائيات فك ترميز `%XX` الصارم وفحص أحرف التحكم والشرطة المائلة العكسية المشتركة بين `redirect` و`cache`.
 
 use std::borrow::Cow;
+use token_primitives::hex_digit_value;
 
 pub(super) const MAX_PERCENT_DECODE_LAYERS: usize = 4;
-
-pub(super) fn hex_digit_value(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
 
 /// فك ترميز `%XX` صارم لجولة واحدة: يعيد `None` عند أي تسلسل `%` مشوّه (أقل من خانتين أو غير ست عشري أو UTF-8 غير صالح).
 pub(super) fn strict_percent_decode_once(input: &str) -> Option<(Cow<'_, str>, bool)> {

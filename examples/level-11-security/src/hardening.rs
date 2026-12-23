@@ -6,53 +6,12 @@
 //! > بينما تستخدم هذه الوحدة `subtle` و `zeroize::Zeroizing` مباشرةً لطبقة تحصين المستوى 11.
 
 pub use secret_primitives::SecretBuffer;
-use std::fmt;
 use std::hint::black_box;
 use subtle::{ConditionallySelectable, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// حاوية سرّية متغيرة الطول لبيانات الجلسات وسجلات المراقبة في المستوى 11،
-/// مبنية على [`SecretBuffer`] لتصفير الذاكرة والسعة الاحتياطية عند `Drop` (`ZeroizeOnDrop`)
-/// مع حجب محتواها بالكامل في `Debug` (بخلاف `SecretKey([u8; 32])` التشفيري في `level-09-crypto-pqc`).
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretMaterial {
-    bytes: SecretBuffer,
-}
-
-impl SecretMaterial {
-    /// إنشاء حاوية سرّية من بايتات خام مغلّفة بـ [`SecretBuffer`].
-    pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
-        Self {
-            bytes: SecretBuffer::from_bytes(bytes),
-        }
-    }
-
-    /// قراءة البايتات الخام عند الحاجة التشفيرية المباشرة فقط.
-    pub fn as_bytes(&self) -> &[u8] {
-        self.bytes.as_bytes()
-    }
-
-    /// طول السر بالبايتات.
-    pub fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    /// هل المخزن فارغ؟
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
-    /// مقارنة ثابتة الزمن مع سرّ آخر عبر `subtle::ConstantTimeEq` مباشرةً.
-    pub fn ct_eq(&self, other: &Self) -> bool {
-        bool::from(self.bytes.ct_eq(&other.bytes))
-    }
-}
-
-impl fmt::Debug for SecretMaterial {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretMaterial([REDACTED])")
-    }
-}
+/// حاوية سرّية متغيرة الطول لبيانات الجلسات وسجلات المراقبة في المستوى 11:
+/// اسم مستعار مباشر لـ [`SecretBuffer`] (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`).
+pub type SecretMaterial = SecretBuffer;
 
 /// التحقق من بصمة مفتاح عام مثبّتة (`Noise_IK` / TLS Pinning، بطول 32 بايت)
 /// بزمن ثابت عبر `subtle::ConstantTimeEq` مباشرةً.
@@ -189,6 +148,7 @@ mod tests {
     #[test]
     fn secret_material_redacts_debug_and_zeroizes() {
         use rl_test_utils::assert_zeroize_on_drop;
+        use zeroize::Zeroize;
 
         assert_zeroize_on_drop::<SecretBuffer>();
         assert_zeroize_on_drop::<SecretMaterial>();
@@ -197,13 +157,13 @@ mod tests {
         let same = SecretMaterial::from_bytes(b"top-secret-session-key".to_vec());
         let diff = SecretMaterial::from_bytes(b"other-session-key-0000".to_vec());
 
-        assert!(secret.ct_eq(&same));
-        assert!(!secret.ct_eq(&diff));
+        assert!(bool::from(secret.ct_eq(&same)));
+        assert!(!bool::from(secret.ct_eq(&diff)));
         assert!(!secret.is_empty());
         assert_eq!(secret.len(), 22);
 
         let rendered = format!("{secret:?}");
-        assert_eq!(rendered, "SecretMaterial([REDACTED])");
+        assert_eq!(rendered, "SecretBuffer([REDACTED])");
         assert!(!rendered.contains("top-secret"));
 
         secret.zeroize();

@@ -840,8 +840,8 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
             let header_b64 = tokens::base64url_encode(&header_json);
             let claims_b64 = tokens::base64url_encode(&claims_bytes);
             let signing_input = format!("{header_b64}.{claims_b64}");
-            let mac = tokens::compute_hs256_mac(jws_key.as_bytes(), signing_input.as_bytes());
-            let sig_b64 = tokens::base64url_encode(&mac);
+            let mac = tokens::compute_hs256_mac(&jws_key, signing_input.as_bytes());
+            let sig_b64 = tokens::base64url_encode(mac.as_slice());
             let signed_token = format!("{signing_input}.{sig_b64}");
 
             let outcome = tokens::verify_jws_hs256_with_typ(

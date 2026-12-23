@@ -42,7 +42,7 @@ pub enum ApiKeyError {
 }
 
 /// الأجزاء المفكّكة لمفتاح API قادم في الطلب: `<env_prefix>_<key_id>_<secret>`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct ParsedApiKey<'a> {
     pub env_prefix: &'a str,
     pub key_id: &'a str,
@@ -97,7 +97,8 @@ pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {
 }
 
 /// سجل مفتاح API المخزّن (بصمة فقط — دون تخزين السرّ الخام أبدًا).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// يحجب البصمة في `Debug` ويقارنها بزمن ثابت عبر [`ct_digest_eq`].
+#[derive(Clone)]
 pub struct ApiKeyRecord {
     pub key_id: String,
     pub owner_id: String,
@@ -107,6 +108,34 @@ pub struct ApiKeyRecord {
     pub expires_at_unix: Option<u64>,
     pub revoked: bool,
 }
+
+impl fmt::Debug for ApiKeyRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiKeyRecord")
+            .field("key_id", &self.key_id)
+            .field("owner_id", &self.owner_id)
+            .field("env_prefix", &self.env_prefix)
+            .field("digest", &"[REDACTED]")
+            .field("scopes", &self.scopes)
+            .field("expires_at_unix", &self.expires_at_unix)
+            .field("revoked", &self.revoked)
+            .finish()
+    }
+}
+
+impl PartialEq for ApiKeyRecord {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_id == other.key_id
+            && self.owner_id == other.owner_id
+            && self.env_prefix == other.env_prefix
+            && ct_digest_eq(&self.digest, &other.digest)
+            && self.scopes == other.scopes
+            && self.expires_at_unix == other.expires_at_unix
+            && self.revoked == other.revoked
+    }
+}
+
+impl Eq for ApiKeyRecord {}
 
 /// هوية العميل بعد نجاح التحقق من مفتاح API.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +149,18 @@ pub struct VerifiedApiKey {
 pub struct ApiKeyStore {
     pepper: [u8; 32],
     records: HashMap<String, ApiKeyRecord>,
+}
+
+impl Drop for ApiKeyStore {
+    /// تصفير تعليمي بصفر تبعيات لمصفوفة `pepper` عند الإسقاط.
+    ///
+    /// > **ملاحظة إنتاجية:** `std::hint::black_box` مع حلقة تصفير عادية مسحٌ بأفضل جهد
+    /// > مخصّص لهذا التمرين الخالي من التبعيات؛ في الإنتاج استخدم `zeroize::ZeroizeOnDrop`
+    /// > (التي تعتمد كتابة متطايرة `volatile` وموانع مترجم قياسية كما في `examples/level-05-web-db`).
+    fn drop(&mut self) {
+        self.pepper.fill(0);
+        std::hint::black_box(&self.pepper);
+    }
 }
 
 impl fmt::Debug for ApiKeyStore {
@@ -238,14 +279,9 @@ mod tests {
     fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
         let valid = format!("sk_live_k-01-Prod_{SECRET_V1}");
         let parsed = ParsedApiKey::parse(&valid).unwrap();
-        assert_eq!(
-            parsed,
-            ParsedApiKey {
-                env_prefix: "sk_live",
-                key_id: "k-01-Prod",
-                secret: SECRET_V1,
-            }
-        );
+        assert_eq!(parsed.env_prefix, "sk_live");
+        assert_eq!(parsed.key_id, "k-01-Prod");
+        assert_eq!(parsed.secret, SECRET_V1);
         let parsed_dbg = format!("{parsed:?}");
         assert!(parsed_dbg.contains("sk_live"));
         assert!(parsed_dbg.contains("k-01-Prod"));
@@ -253,28 +289,24 @@ mod tests {
         assert!(!parsed_dbg.contains(SECRET_V1));
 
         let test_key = format!("sk_test_t1_{SECRET_V2}");
-        assert_eq!(
-            ParsedApiKey::parse(&test_key),
-            Ok(ParsedApiKey {
-                env_prefix: "sk_test",
-                key_id: "t1",
-                secret: SECRET_V2,
-            })
-        );
+        let parsed_test = ParsedApiKey::parse(&test_key).unwrap();
+        assert_eq!(parsed_test.env_prefix, "sk_test");
+        assert_eq!(parsed_test.key_id, "t1");
+        assert_eq!(parsed_test.secret, SECRET_V2);
 
         assert_eq!(
-            ParsedApiKey::parse(&format!("pk_live_k01_{SECRET_V1}")),
-            Err(ApiKeyError::MalformedFormat)
+            ParsedApiKey::parse(&format!("pk_live_k01_{SECRET_V1}")).unwrap_err(),
+            ApiKeyError::MalformedFormat
         );
         for bad_id in ["", "k:01", "k/01", "k 01", "k.01", "مفتاح"] {
             assert_eq!(
-                ParsedApiKey::parse(&format!("sk_live_{bad_id}_{SECRET_V1}")),
-                Err(ApiKeyError::MalformedFormat)
+                ParsedApiKey::parse(&format!("sk_live_{bad_id}_{SECRET_V1}")).unwrap_err(),
+                ApiKeyError::MalformedFormat
             );
         }
         assert_eq!(
-            ParsedApiKey::parse("sk_live_k01_too_short"),
-            Err(ApiKeyError::WeakSecret)
+            ParsedApiKey::parse("sk_live_k01_too_short").unwrap_err(),
+            ApiKeyError::WeakSecret
         );
     }
 

@@ -2,9 +2,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use token_primitives::{
-    Hs256Key, JwtAudience, JwtClaims, PasetoLocalKey, PrimitiveError, base64url_decode_fixed,
-    base64url_encode, compute_hs256_mac, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
-    open_paseto_v4_local, seal_paseto_v4_local, sign_jwt_hs256,
+    Hs256Key, JwtAudience, JwtClaims, PasetoLocalKey, PrimitiveError, SecretBuffer,
+    base64url_decode_fixed, base64url_encode, compute_hs256_mac, compute_hs256_mac_framed,
+    compute_hs256_mac_length_prefixed, compute_hs256_mac_pae, open_paseto_v4_local,
+    seal_paseto_v4_local, sign_jwt_hs256,
 };
 
 struct CountingAllocator {
@@ -87,9 +88,10 @@ fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, AllocDelta) {
 }
 
 fn assert_streaming_macs_zero_allocs() {
-    let key_32 = [0x42u8; 32];
-    let key_131 = [0xAAu8; 131];
+    let key_32 = Hs256Key::new([0x42u8; 32]);
+    let key_131 = SecretBuffer::from_bytes(vec![0xAAu8; 131]);
     let pieces: [&[u8]; 4] = [b"v4.local.", b"nonce-bytes", b"ciphertext", b"footer"];
+    let prefix = 1_760_000_000i64.to_be_bytes();
 
     let (mac1, delta1) = measure_allocs(|| compute_hs256_mac(&key_32, b"header.payload"));
     assert_eq!(
@@ -123,6 +125,16 @@ fn assert_streaming_macs_zero_allocs() {
     let (_pae_mac, delta_pae) = measure_allocs(|| compute_hs256_mac_pae(&key_32, &pieces));
     assert_eq!(
         delta_pae,
+        AllocDelta {
+            allocs: 0,
+            reallocs: 0
+        }
+    );
+
+    let (_framed_mac, delta_framed) =
+        measure_allocs(|| compute_hs256_mac_framed(&key_32, &prefix, &pieces));
+    assert_eq!(
+        delta_framed,
         AllocDelta {
             allocs: 0,
             reallocs: 0

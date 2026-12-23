@@ -253,15 +253,15 @@ impl IdempotencyStore {
     }
 
     fn fingerprint(&self, tenant_id: &str, method: &str, path: &str, body: &[u8]) -> CtDigest32 {
-        CtDigest32::new(compute_hs256_mac_length_prefixed(
-            self.fingerprint_key.as_bytes(),
+        compute_hs256_mac_length_prefixed(
+            &self.fingerprint_key,
             &[
                 tenant_id.as_bytes(),
                 method.as_bytes(),
                 path.as_bytes(),
                 body,
             ],
-        ))
+        )
     }
 
     /// يحجز `(tenant_id, key)` ذرّيًا أو يعيد الاستجابة المخزّنة، ويرفض اختلاف الحمولة أو التزامن المكرر أو امتلاء السعة.
@@ -894,8 +894,8 @@ mod tests {
             legacy_msg.extend_from_slice(&(part.len() as u64).to_be_bytes());
             legacy_msg.extend_from_slice(part);
         }
-        let expected_tag =
-            CtDigest32::new(token_primitives::compute_hs256_mac(&key_bytes, &legacy_msg));
+        let typed_key = SecretKeyBytes::new(key_bytes);
+        let expected_tag = token_primitives::compute_hs256_mac(&typed_key, &legacy_msg);
         let actual_tag = store.fingerprint("tenant-a", "POST", "/payments", body);
         assert!(bool::from(actual_tag.ct_eq(&expected_tag)));
 

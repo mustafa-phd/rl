@@ -1,13 +1,10 @@
 //! مدقّق توقيعات `Webhooks` بـ `HMAC-SHA256` المسبوق بالطول ومنع إعادة التشغيل (`WebhookVerifier`).
 
-use hmac::{KeyInit, Mac};
-use std::fmt;
+use secret_primitives::{CtDigest32, SecretBuffer};
 use std::sync::{Arc, Mutex};
-use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{HmacSha256, hex_decode_fixed, hex_encode};
+use token_primitives::{compute_hs256_mac_framed, hex_decode_fixed, hex_encode};
 use ttl_store::{BoundedTtlStore, OverflowPolicy};
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 const MIN_WEBHOOK_SECRET_LEN: usize = 32;
@@ -32,15 +29,6 @@ pub enum WebhookError {
     NonceCapacityExceeded,
     #[error("webhook nonce store lock poisoned")]
     StatePoisoned,
-}
-
-#[derive(Zeroize, ZeroizeOnDrop)]
-struct WebhookSecret(Vec<u8>);
-
-impl fmt::Debug for WebhookSecret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("WebhookSecret([REDACTED])")
-    }
 }
 
 #[derive(Debug)]
@@ -69,7 +57,7 @@ fn i64_to_ordered_u64(ts: i64) -> u64 {
 ///   مع قيد `UNIQUE` و `TTL > max_skew_secs`.
 #[derive(Debug)]
 pub struct WebhookVerifier {
-    secret: WebhookSecret,
+    secret: SecretBuffer,
     max_skew_secs: u64,
     state: Mutex<WebhookNonceState>,
 }
@@ -86,8 +74,8 @@ impl WebhookVerifier {
         max_skew_secs: u64,
         max_nonces: usize,
     ) -> Result<Self, WebhookError> {
-        let secret = WebhookSecret(secret);
-        if secret.0.len() < MIN_WEBHOOK_SECRET_LEN {
+        let secret = SecretBuffer::new(secret);
+        if secret.len() < MIN_WEBHOOK_SECRET_LEN {
             return Err(WebhookError::WeakSecret);
         }
         Ok(Self {
@@ -109,8 +97,8 @@ impl WebhookVerifier {
         if nonce.is_empty() {
             return Err(WebhookError::EmptyNonce);
         }
-        let tag = self.compute_mac(timestamp, nonce, raw_body)?;
-        Ok(hex_encode(&tag))
+        let tag = self.compute_mac(timestamp, nonce, raw_body);
+        Ok(hex_encode(tag.as_slice()))
     }
 
     /// يتحقق من صلاحية توقيع الـ `Webhook` وحداثته وعدم إعادة تشغيل `nonce`.
@@ -128,12 +116,12 @@ impl WebhookVerifier {
         if now_unix.abs_diff(timestamp) > self.max_skew_secs {
             return Err(WebhookError::StaleTimestamp);
         }
-        let provided_tag =
-            hex_decode_fixed::<32>(provided_sig_hex).ok_or(WebhookError::MalformedSignature)?;
-        let expected_tag = self.compute_mac(timestamp, nonce, raw_body)?;
+        let provided_tag = hex_decode_fixed::<32>(provided_sig_hex)
+            .map(CtDigest32::new)
+            .ok_or(WebhookError::MalformedSignature)?;
+        let expected_tag = self.compute_mac(timestamp, nonce, raw_body);
 
-        let mac_ok: bool = expected_tag.as_slice().ct_eq(&provided_tag).into();
-        if !mac_ok {
+        if expected_tag != provided_tag {
             return Err(WebhookError::InvalidSignature);
         }
 
@@ -161,23 +149,12 @@ impl WebhookVerifier {
         Ok(guard.store.len())
     }
 
-    fn compute_mac(
-        &self,
-        timestamp: i64,
-        nonce: &str,
-        raw_body: &[u8],
-    ) -> Result<[u8; 32], WebhookError> {
-        let mut mac =
-            HmacSha256::new_from_slice(&self.secret.0).map_err(|_| WebhookError::WeakSecret)?;
-        mac.update(&timestamp.to_be_bytes());
-        mac.update(&(nonce.len() as u64).to_be_bytes());
-        mac.update(nonce.as_bytes());
-        mac.update(&(raw_body.len() as u64).to_be_bytes());
-        mac.update(raw_body);
-        let bytes = mac.finalize().into_bytes();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&bytes);
-        Ok(out)
+    fn compute_mac(&self, timestamp: i64, nonce: &str, raw_body: &[u8]) -> CtDigest32 {
+        compute_hs256_mac_framed(
+            &self.secret,
+            &timestamp.to_be_bytes(),
+            &[nonce.as_bytes(), raw_body],
+        )
     }
 }
 

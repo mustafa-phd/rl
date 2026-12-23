@@ -1464,7 +1464,7 @@ version = "0.1.0"
 name = "level-02-auth-fsm"
 version = "0.1.0"
 dependencies = [
- "subtle",
+ "secret-primitives",
 ]
 
 [[package]]

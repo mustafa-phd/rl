@@ -9,11 +9,14 @@
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
-use hmac::{KeyInit, Mac};
+use secret_primitives::{CtDigest32, SecretBuffer};
+use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{HmacSha256, hex_decode, hex_encode, parse_strict_port};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use token_primitives::{
+    compute_hs256_mac_length_prefixed, hex_decode_fixed, hex_encode, parse_strict_port,
+};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const MIN_CSRF_SECRET_LEN: usize = 32;
 
@@ -43,7 +46,15 @@ pub enum CsrfError {
 /// مدير رموز CSRF بنمط HMAC-Signed Session-Bound Double-Submit Cookie.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CsrfTokenManager {
-    secret: Vec<u8>,
+    secret: SecretBuffer,
+}
+
+impl fmt::Debug for CsrfTokenManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CsrfTokenManager")
+            .field("secret", &self.secret)
+            .finish()
+    }
 }
 
 impl CsrfTokenManager {
@@ -51,13 +62,11 @@ impl CsrfTokenManager {
     ///
     /// هذه بوابة البناء الوحيدة بحيث يستحيل وجود [`CsrfTokenManager`] بمفتاح ضعيف.
     pub fn try_new(secret: Vec<u8>) -> Result<Self, CsrfError> {
-        let mut secret = Zeroizing::new(secret);
+        let secret = SecretBuffer::new(secret);
         if secret.len() < MIN_CSRF_SECRET_LEN {
             return Err(CsrfError::WeakSecret);
         }
-        Ok(Self {
-            secret: std::mem::take(&mut *secret),
-        })
+        Ok(Self { secret })
     }
 
     /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG.
@@ -74,8 +83,8 @@ impl CsrfTokenManager {
         nonce: &[u8; 16],
     ) -> Result<String, CsrfError> {
         let nonce_hex = hex_encode(nonce);
-        let mac = self.compute_mac(session_id, &nonce_hex)?;
-        Ok(format!("{nonce_hex}.{}", hex_encode(&mac)))
+        let mac = self.compute_mac(session_id, &nonce_hex);
+        Ok(format!("{nonce_hex}.{}", hex_encode(mac.as_slice())))
     }
 
     /// يتحقق بزمن ثابت من تطابق رمز الكعكة مع رمز الترويسة ومن صحة توقيع HMAC المربوط بالجلسة.
@@ -104,29 +113,24 @@ impl CsrfTokenManager {
             return Err(CsrfError::MalformedToken);
         }
 
-        let provided_mac = hex_decode(provided_mac_hex).ok_or(CsrfError::MalformedToken)?;
-        let expected_mac = self.compute_mac(session_id, nonce_hex)?;
+        let provided_mac = hex_decode_fixed::<32>(provided_mac_hex)
+            .map(CtDigest32::new)
+            .ok_or(CsrfError::MalformedToken)?;
+        let expected_mac = self.compute_mac(session_id, nonce_hex);
 
-        let mac_ok: bool = expected_mac.as_slice().ct_eq(&provided_mac).into();
-        if !mac_ok {
+        if expected_mac != provided_mac {
             return Err(CsrfError::InvalidSignature);
         }
         Ok(())
     }
 
-    fn compute_mac(&self, session_id: &str, nonce_hex: &str) -> Result<[u8; 32], CsrfError> {
-        let mut mac =
-            HmacSha256::new_from_slice(&self.secret).map_err(|_| CsrfError::InvalidSignature)?;
+    fn compute_mac(&self, session_id: &str, nonce_hex: &str) -> CtDigest32 {
         // ترميز مسبوق بالطول (Length-Prefixed) قبل كل حقل وفق الدرس 6.3 لمنع التباس الحدود تمامًا:
         // len(session_id) || session_id || len(nonce_hex) || nonce_hex
-        mac.update(&(session_id.len() as u64).to_be_bytes());
-        mac.update(session_id.as_bytes());
-        mac.update(&(nonce_hex.len() as u64).to_be_bytes());
-        mac.update(nonce_hex.as_bytes());
-        let bytes = mac.finalize().into_bytes();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&bytes);
-        Ok(out)
+        compute_hs256_mac_length_prefixed(
+            &self.secret,
+            &[session_id.as_bytes(), nonce_hex.as_bytes()],
+        )
     }
 }
 
