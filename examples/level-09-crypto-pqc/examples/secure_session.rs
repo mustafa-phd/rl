@@ -15,13 +15,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initiator_x25519_pub = [0xA1u8; 32];
     let responder_x25519_pub = [0xB2u8; 32];
     let session_key = derive_hybrid_session_key_with_roles(
-        pqc::SuiteId::X25519MlKem768,
         &classical_shared,
         pqc_shared.as_bytes(),
         b"X25519-MLKEM768-v1",
-        HybridKeyBinding {
-            initiator_x25519_public: &initiator_x25519_pub,
-            responder_x25519_public: &responder_x25519_pub,
+        HybridKeyBinding::X25519MlKem768 {
+            initiator_public: &initiator_x25519_pub,
+            responder_public: &responder_x25519_pub,
             kem_ciphertext: &kem_ct,
             transcript_context: b"level-09-session-key",
         },

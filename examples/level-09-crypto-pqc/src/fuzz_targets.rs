@@ -240,10 +240,12 @@ pub fn fuzz_read_bounded_frame(data: &[u8]) {
 }
 
 /// دالة هدف Fuzzing لاشتقاق المفاتيح الهجينة ما بعد الكمّية ([`pqc::derive_hybrid_session_key`]
-/// و [`pqc::combine_hybrid_sha256`]) عبر مدخلات `Unstructured` محدودة السقف.
+/// و [`pqc::derive_hybrid_session_key_with_roles`] و [`pqc::combine_hybrid_sha256`]
+/// و [`pqc::SecP256r1PublicKey::try_from_sec1_bytes`]) عبر مدخلات `Unstructured` محدودة السقف.
 ///
-/// تتحقق من أخطاء `EmptyDomainLabel` و `EmptyCiphertext` الدقيقة، ومن الحتمية عبر
-/// `aead::constant_time_eq`، ومن فصل المجموعات (`SuiteId`) عند المدخلات الصالحة.
+/// تتحقق من أخطاء `EmptyDomainLabel` و `EmptyCiphertext` و `InvalidSecP256r1PublicKey` الدقيقة،
+/// ومن الحتمية عبر `aead::constant_time_eq`، ومن فصل المجموعات (`SuiteId`) وربط الأدوار عند
+/// المدخلات الصالحة.
 pub fn fuzz_pqc_kdf(data: &[u8]) {
     let mut u = Unstructured::new(data);
     let Ok(suite_bit) = u.arbitrary::<bool>() else {
@@ -275,6 +277,21 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     let Ok(info) = take_bounded_bytes(&mut u, 256) else {
         return;
     };
+
+    // فحص ثوابت تأطير SEC1 على مدخلات عشوائية غير موثوقة.
+    let raw_sec1_candidate = take_bounded_bytes(&mut u, 70).unwrap_or(info);
+    match pqc::SecP256r1PublicKey::try_from_sec1_bytes(raw_sec1_candidate) {
+        Ok(pk) => {
+            let bytes = pk.as_bytes();
+            assert!(
+                (bytes.len() == 33 && matches!(bytes[0], 0x02 | 0x03))
+                    || (bytes.len() == 65 && bytes[0] == 0x04)
+            );
+        }
+        Err(err) => {
+            assert_eq!(err, pqc::PqcError::InvalidSecP256r1PublicKey);
+        }
+    }
 
     let hkdf_res = pqc::derive_hybrid_session_key(
         suite,
@@ -313,6 +330,97 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             key1.as_bytes(),
             key_other_suite.as_bytes()
         ));
+    }
+
+    // تمرين derive_hybrid_session_key_with_roles لكلا المتغيرَين (X25519MlKem768 و SecP256r1MlKem768).
+    let initiator_x25519 = u.arbitrary::<[u8; 32]>().unwrap_or(classical_shared);
+    let responder_x25519 = u.arbitrary::<[u8; 32]>().unwrap_or(pqc_shared);
+    let x25519_binding = pqc::HybridKeyBinding::X25519MlKem768 {
+        initiator_public: &initiator_x25519,
+        responder_public: &responder_x25519,
+        kem_ciphertext,
+        transcript_context: info,
+    };
+    assert_eq!(x25519_binding.suite_id(), pqc::SuiteId::X25519MlKem768);
+
+    let mut p256_init_buf = [0u8; 33];
+    p256_init_buf[0] = if suite_bit { 0x02 } else { 0x03 };
+    p256_init_buf[1..].copy_from_slice(&initiator_x25519);
+    let mut p256_resp_buf = [0u8; 65];
+    p256_resp_buf[0] = 0x04;
+    p256_resp_buf[1..33].copy_from_slice(&responder_x25519);
+    p256_resp_buf[33..].copy_from_slice(&pqc_shared);
+    let p256_init_pk = pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_buf)
+        .expect("33-byte 0x02/0x03 SEC1 key must be accepted");
+    let p256_resp_pk = pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_buf)
+        .expect("65-byte 0x04 SEC1 key must be accepted");
+    let p256_binding = pqc::HybridKeyBinding::SecP256r1MlKem768 {
+        initiator_public: p256_init_pk,
+        responder_public: p256_resp_pk,
+        kem_ciphertext,
+        transcript_context: info,
+    };
+    assert_eq!(p256_binding.suite_id(), pqc::SuiteId::SecP256r1MlKem768);
+
+    let role_x25519_res = pqc::derive_hybrid_session_key_with_roles(
+        &classical_shared,
+        &pqc_shared,
+        domain_label,
+        x25519_binding,
+    );
+    let role_p256_res = pqc::derive_hybrid_session_key_with_roles(
+        &classical_shared,
+        &pqc_shared,
+        domain_label,
+        p256_binding,
+    );
+    if domain_label.is_empty() {
+        assert_eq!(
+            role_x25519_res.unwrap_err(),
+            pqc::PqcError::EmptyDomainLabel
+        );
+        assert_eq!(role_p256_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+    } else if kem_ciphertext.is_empty() {
+        assert_eq!(role_x25519_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
+        assert_eq!(role_p256_res.unwrap_err(), pqc::PqcError::EmptyCiphertext);
+    } else {
+        let kx1 = role_x25519_res.expect("valid X25519 role-pinned derivation must succeed");
+        let kx2 = pqc::derive_hybrid_session_key_with_roles(
+            &classical_shared,
+            &pqc_shared,
+            domain_label,
+            x25519_binding,
+        )
+        .expect("repeated X25519 role-pinned derivation must succeed");
+        let kp1 = role_p256_res.expect("valid SecP256r1 role-pinned derivation must succeed");
+        let kp2 = pqc::derive_hybrid_session_key_with_roles(
+            &classical_shared,
+            &pqc_shared,
+            domain_label,
+            p256_binding,
+        )
+        .expect("repeated SecP256r1 role-pinned derivation must succeed");
+        assert!(aead::constant_time_eq(kx1.as_bytes(), kx2.as_bytes()));
+        assert!(aead::constant_time_eq(kp1.as_bytes(), kp2.as_bytes()));
+        assert!(!aead::constant_time_eq(kx1.as_bytes(), kp1.as_bytes()));
+        if initiator_x25519 != responder_x25519 {
+            let kx_swapped = pqc::derive_hybrid_session_key_with_roles(
+                &classical_shared,
+                &pqc_shared,
+                domain_label,
+                pqc::HybridKeyBinding::X25519MlKem768 {
+                    initiator_public: &responder_x25519,
+                    responder_public: &initiator_x25519,
+                    kem_ciphertext,
+                    transcript_context: info,
+                },
+            )
+            .expect("swapped X25519 role-pinned derivation must succeed");
+            assert!(!aead::constant_time_eq(
+                kx1.as_bytes(),
+                kx_swapped.as_bytes()
+            ));
+        }
     }
 
     let sha_res = pqc::combine_hybrid_sha256(
