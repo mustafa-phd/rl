@@ -1,4 +1,4 @@
-//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) بصفر تبعيات خارجية (`std` فقط):
+//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) تعتمد على `std` وتبعية خارجية وحيدة (`subtle` للمقارنة ثابتة الزمن عبر `subtle::ConstantTimeEq`):
 //! - الأنواع الجبرية و `Newtype` (`UserId`, `TaskId`, `Role`, `TaskStatus`, `AuthError`).
 //! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<fn() -> State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`).
 //! - السمات والأنواع المرتبطة (`TaskRepository`) والمكررات الكسولة والدوال المغلقة.
