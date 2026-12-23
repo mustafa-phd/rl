@@ -41,11 +41,11 @@ mod auth {
         std::hint::black_box(diff) == 0
     }
 
-    pub trait PasswordVerifier {
+    pub trait PasswordVerifier: sealed::Sealed {
         fn verify_password(&self, password: &str) -> bool;
     }
 
-    pub trait MfaVerifier {
+    pub trait MfaVerifier: sealed::Sealed {
         fn verify_mfa(&self, otp_code: &str) -> bool;
     }
 
@@ -56,6 +56,8 @@ mod auth {
             Self(expected.into())
         }
     }
+
+    impl sealed::Sealed for ConstantTimePasswordVerifier {}
 
     impl PasswordVerifier for ConstantTimePasswordVerifier {
         fn verify_password(&self, password: &str) -> bool {
@@ -70,6 +72,8 @@ mod auth {
             Self(expected.into())
         }
     }
+
+    impl sealed::Sealed for ConstantTimeOtpVerifier {}
 
     impl MfaVerifier for ConstantTimeOtpVerifier {
         fn verify_mfa(&self, otp_code: &str) -> bool {
