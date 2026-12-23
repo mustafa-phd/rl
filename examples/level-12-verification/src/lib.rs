@@ -193,15 +193,22 @@ mod sealed {
 /// سمة مختومة (`Sealed Trait`) لحالات المعاملة في نمط `Typestate`.
 pub trait TxState: sealed::Sealed {}
 
-/// حالة ابتدائية: معاملة مسودة لم تُوقَّع بعد.
+/// حالة ابتدائية: معاملة مسودة لم تُوقَّع بعد (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Draft;
-/// حالة وسيطة: معاملة موقَّعة جاهزة للاعتماد.
+pub struct Draft(());
+/// حالة وسيطة: معاملة موقَّعة جاهزة للاعتماد (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Signed;
-/// حالة نهائية: معاملة معتمدة لا يمكن إعادة توقيعها أو تعديلها.
+pub struct Signed(());
+/// حالة نهائية: معاملة معتمدة لا يمكن إعادة توقيعها أو تعديلها (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0451
+/// use level_12_verification::Committed;
+///
+/// // ❌ خطأ ترجمة E0451: الحقل الداخلي للعلامة خاص ولا يمكن إنشاؤها من خارج الوحدة
+/// let _forged = Committed(());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Committed;
+pub struct Committed(());
 
 impl sealed::Sealed for Draft {}
 impl sealed::Sealed for Signed {}

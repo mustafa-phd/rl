@@ -840,7 +840,7 @@ class TestTypestateComplianceLint(unittest.TestCase):
             )
             self.assertEqual(errors, [])
 
-            # Workspace `.rs` files outside lessons are out of scope for the sealed unit-marker lint
+            # Workspace `.rs` files also enforce private-field tuple markers for sealed typestates
             rs_file = root / "examples" / "level-11-security" / "src" / "policy.rs"
             rs_file.parent.mkdir(parents=True)
             rs_code = (
@@ -854,7 +854,114 @@ class TestTypestateComplianceLint(unittest.TestCase):
             )
             rs_file.write_text(rs_code, encoding="utf-8")
             verify_course.verify_rust_file_typestate_compliance(rs_file, rs_code, root, errors)
-            self.assertEqual(errors, [])
+            self.assertEqual(len(errors), 1)
+            self.assertTrue(
+                any("Unverified" in e and "pub struct Unverified(());" in e for e in errors)
+            )
+
+            hardened_rs_code = rs_code.replace("pub struct Unverified;", "pub struct Unverified(());")
+            hardened_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, hardened_rs_code, root, hardened_errors
+            )
+            self.assertEqual(hardened_errors, [])
+
+            allow_file_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, f"// typestate-lint: allow-file\n{rs_code}", root, allow_file_errors
+            )
+            self.assertEqual(allow_file_errors, [])
+
+    def test_sealed_alternate_constructible_marker_forms_fail_and_private_tuple_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait AuthState: sealed::Sealed {}\n"
+                "    pub struct BraceMarker {}\n"
+                "    pub struct EmptyTupleMarker();\n"
+                "    pub struct PubUnitTupleMarker(pub ());\n"
+                "    pub(crate) struct ScopedUnitMarker;\n"
+                "    pub struct ScopedPubTupleMarker(pub(crate) ());\n"
+                "    pub struct HardenedMarker(());\n"
+                "    impl sealed::Sealed for BraceMarker {}\n"
+                "    impl sealed::Sealed for EmptyTupleMarker {}\n"
+                "    impl sealed::Sealed for PubUnitTupleMarker {}\n"
+                "    impl sealed::Sealed for ScopedUnitMarker {}\n"
+                "    impl sealed::Sealed for ScopedPubTupleMarker {}\n"
+                "    impl sealed::Sealed for HardenedMarker {}\n"
+                "    pub struct AuthSession<S: AuthState> { _s: PhantomData<fn() -> S> }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
+            expected_bad = [
+                "BraceMarker",
+                "EmptyTupleMarker",
+                "PubUnitTupleMarker",
+                "ScopedUnitMarker",
+                "ScopedPubTupleMarker",
+            ]
+            self.assertEqual(len(errors), len(expected_bad))
+            for name in expected_bad:
+                self.assertTrue(
+                    any(name in e and f"pub struct {name}(());" in e for e in errors),
+                    f"Expected error for {name}, got: {errors}",
+                )
+            self.assertFalse(any("HardenedMarker" in e for e in errors))
+
+    def test_private_sealed_and_scoped_paths_typestate_markers_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson_code = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod private { pub trait Sealed {} }\n"
+                "    pub trait SessionState: private::Sealed {}\n"
+                "    pub struct Unauthenticated;\n"
+                "    pub struct PasswordVerified {}\n"
+                "    pub struct MfaVerified(pub ());\n"
+                "    pub struct HardenedState(());\n"
+                "    impl private::Sealed for Unauthenticated {}\n"
+                "    impl super::private::Sealed for super::PasswordVerified {}\n"
+                "    impl self::private::Sealed for self::MfaVerified {}\n"
+                "    impl private::Sealed for HardenedState {}\n"
+                "    pub struct AuthSession<S: SessionState> { _s: PhantomData<fn() -> S> }\n"
+                "}\n"
+                "fn main() {}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, lesson_code), root, errors
+            )
+            for name in ("Unauthenticated", "PasswordVerified", "MfaVerified"):
+                self.assertTrue(
+                    any(name in e and f"pub struct {name}(());" in e for e in errors),
+                    f"Expected error for {name}, got: {errors}",
+                )
+            self.assertEqual(len(errors), 3)
+            self.assertFalse(any("HardenedState" in e for e in errors))
+
+            rs_file = root / "exercises" / "ex-06-web-security" / "src" / "auth_access.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_code = (
+                "use std::marker::PhantomData;\n"
+                "mod private { pub trait Sealed {} }\n"
+                "pub trait SessionState: private::Sealed {}\n"
+                "pub struct MfaVerified();\n"
+                "impl private::Sealed for MfaVerified {}\n"
+                "impl SessionState for MfaVerified {}\n"
+                "pub struct AuthSession<S: SessionState> { _s: PhantomData<fn() -> S> }\n"
+            )
+            rs_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(rs_file, rs_code, root, rs_errors)
+            self.assertEqual(len(rs_errors), 1)
+            self.assertTrue(
+                any("MfaVerified" in e and "pub struct MfaVerified(());" in e for e in rs_errors)
+            )
 
     def test_non_sealed_private_trait_unit_struct_does_not_false_positive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -872,6 +979,19 @@ class TestTypestateComplianceLint(unittest.TestCase):
             errors: list[str] = []
             verify_course.verify_typestate_compliance(self._make_block(root, code), root, errors)
             self.assertEqual(errors, [])
+
+            rs_file = root / "examples" / "level-03-crypto" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_code = (
+                "mod private { pub trait Sealed {} }\n"
+                "pub trait HashAlg: private::Sealed { fn name(&self) -> &'static str; }\n"
+                "pub struct Sha256;\n"
+                "impl private::Sealed for Sha256 {}\n"
+                "impl HashAlg for Sha256 { fn name(&self) -> &'static str { \"SHA-256\" } }\n"
+            )
+            rs_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(rs_file, rs_code, root, rs_errors)
+            self.assertEqual(rs_errors, [])
 
     def test_external_skipped_block_typestate_compliance_enforced_by_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3191,8 +3311,8 @@ class TestRustFileTypestateCompliance(unittest.TestCase):
 use std::marker::PhantomData;
 mod sealed { pub trait Sealed {} }
 pub trait State: sealed::Sealed {}
-pub struct Locked;
-pub struct Unlocked;
+pub struct Locked(());
+pub struct Unlocked(());
 impl sealed::Sealed for Locked {}
 impl sealed::Sealed for Unlocked {}
 impl State for Locked {}
@@ -3276,8 +3396,8 @@ impl Door<Locked> {
 use std::marker::PhantomData;
 mod sealed { pub trait Sealed {} }
 pub trait State: sealed::Sealed {}
-pub struct Locked;
-pub struct Unlocked;
+pub struct Locked(());
+pub struct Unlocked(());
 impl sealed::Sealed for Locked {}
 impl sealed::Sealed for Unlocked {}
 impl State for Locked {}
