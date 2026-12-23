@@ -17,8 +17,10 @@ members = [
     "level-10-nostd",
     "level-11-security",
     "level-12-verification",
+    "rl-test-utils",
     "secret-primitives",
     "token-primitives",
+    "ttl-store",
 ]
 
 [workspace.package]

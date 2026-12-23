@@ -1,7 +1,6 @@
 //! الدرس 9.1: تحليل البروتوكولات الثنائية الصفري النسخ وتأطير تدفّق TCP بحدود صارمة.
 
 use std::collections::VecDeque;
-use std::fmt;
 use std::io::{self, ErrorKind, Read};
 use std::time::Instant;
 
@@ -23,29 +22,15 @@ pub struct Frame<'a> {
 }
 
 /// أخطاء التحليل والترميز للإطارات الثنائية دون أي `panic!`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
+    #[error("truncated binary frame")]
     Truncated,
+    #[error("unsupported protocol version: {0}")]
     UnsupportedVersion(u8),
+    #[error("payload length {0} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})")]
     PayloadTooLarge(usize),
 }
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Truncated => f.write_str("truncated binary frame"),
-            Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version: {v}"),
-            Self::PayloadTooLarge(len) => {
-                write!(
-                    f,
-                    "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for ParseError {}
 
 /// يحلّل إطارًا ثنائيًا صفري النسخ من شريحة بايتات ويرجع `(Frame, remaining_bytes)`.
 ///
@@ -122,26 +107,15 @@ pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
 ///
 /// ملاحظة معيارية: يسمح RFC 9000 القسم 16 بالترميزات غير الدنيا على السلك ما لم تمنعها قواعد حقل محدد؛
 /// أما رفض [`QuicVarintError::NonCanonical`] هنا فهو خيار تحصين لملف قياسي صارم (`Strict Canonical Profile`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum QuicVarintError {
+    #[error("truncated QUIC varint")]
     Truncated,
+    #[error("non-minimal (non-canonical) QUIC varint encoding")]
     NonCanonical,
+    #[error("QUIC varint value exceeds maximum ({QUIC_VARINT_MAX})")]
     ValueOutOfRange,
 }
-
-impl fmt::Display for QuicVarintError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Truncated => f.write_str("truncated QUIC varint"),
-            Self::NonCanonical => f.write_str("non-minimal (non-canonical) QUIC varint encoding"),
-            Self::ValueOutOfRange => {
-                write!(f, "QUIC varint value exceeds maximum ({QUIC_VARINT_MAX})")
-            }
-        }
-    }
-}
-
-impl std::error::Error for QuicVarintError {}
 
 /// يرمّز عددًا صحيحًا (`0..=2^62 - 1`) بأقصر تمثيل قياسي لـ `QUIC Varint` (1 أو 2 أو 4 أو 8 بايتات)
 /// بترتيب **Big-Endian** (RFC 9000 §16).
@@ -333,33 +307,17 @@ pub struct OwnedFrame {
 }
 
 /// أخطاء فك التجميع التراكمي للإطارات عبر التدفّقات المجزَّأة.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
+    #[error("incremental decoder buffer exceeded configured capacity limit")]
     BufferOverflow,
+    #[error("unsupported protocol version: {0}")]
     UnsupportedVersion(u8),
+    #[error("payload length {0} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})")]
     PayloadTooLarge(usize),
+    #[error("truncated frame at end of stream")]
     Truncated,
 }
-
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BufferOverflow => {
-                f.write_str("incremental decoder buffer exceeded configured capacity limit")
-            }
-            Self::UnsupportedVersion(v) => write!(f, "unsupported protocol version: {v}"),
-            Self::PayloadTooLarge(len) => {
-                write!(
-                    f,
-                    "payload length {len} exceeds MAX_PAYLOAD ({MAX_PAYLOAD})"
-                )
-            }
-            Self::Truncated => f.write_str("truncated frame at end of stream"),
-        }
-    }
-}
-
-impl std::error::Error for DecodeError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecoderState {

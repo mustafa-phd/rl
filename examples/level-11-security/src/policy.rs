@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn sealed_artifact_typestate_delegates_provenance_and_preserves_send_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<Artifact<Unverified>>();
         assert_send_sync::<Artifact<ProvenanceVerified>>();
         assert_eq!(std::mem::size_of::<Unverified>(), 0);

@@ -34,7 +34,7 @@ pub use jwt::{
     verify_jwt_hs256,
 };
 
-use base64ct::{Base64UrlUnpadded, Encoding};
+use base64ct::{Base64, Base64UrlUnpadded, Encoding};
 use blake2::{
     Blake2bMac,
     digest::{
@@ -53,7 +53,8 @@ use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-type HmacSha256 = Hmac<Sha256>;
+/// نوع `HMAC-SHA256` المشترك عبر حزم مساحة العمل.
+pub type HmacSha256 = Hmac<Sha256>;
 type Blake2bMac256 = Blake2bMac<U32>;
 type Blake2bMac448 = Blake2bMac<U56>;
 
@@ -161,47 +162,93 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// أخطاء البدائيات السلكية التشفيرية المشتركة (`Base64url`، `PASETO v4.local`، و `PKCE S256`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PrimitiveError {
+    #[error("malformed token structure")]
     MalformedToken,
+    #[error("invalid unpadded base64url encoding")]
     InvalidBase64Url,
+    #[error("invalid PASETO header (expected 'v4.local.')")]
     InvalidPasetoHeader,
+    #[error("PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC")]
     PasetoPayloadTooShort,
+    #[error("PASETO v4.local encryption failed")]
     PasetoEncryptionFailed,
+    #[error("PASETO v4.local authentication or decryption failed")]
     PasetoDecryptionFailed,
+    #[error("PAE encoded length overflow")]
     PaeLengthOverflow,
+    #[error(
+        "PKCE verifier length {0} outside RFC 7636 bounds ({PKCE_MIN_VERIFIER_LEN}..={PKCE_MAX_VERIFIER_LEN})"
+    )]
     InvalidPkceVerifierLength(usize),
+    #[error("PKCE verifier contains disallowed byte 0x{0:02x}")]
     InvalidPkceVerifierChar(u8),
 }
 
-impl fmt::Display for PrimitiveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MalformedToken => f.write_str("malformed token structure"),
-            Self::InvalidBase64Url => f.write_str("invalid unpadded base64url encoding"),
-            Self::InvalidPasetoHeader => {
-                f.write_str("invalid PASETO header (expected 'v4.local.')")
-            }
-            Self::PasetoPayloadTooShort => f.write_str(
-                "PASETO v4.local payload shorter than 32-byte nonce + 32-byte BLAKE2b-256 MAC",
-            ),
-            Self::PasetoEncryptionFailed => f.write_str("PASETO v4.local encryption failed"),
-            Self::PasetoDecryptionFailed => {
-                f.write_str("PASETO v4.local authentication or decryption failed")
-            }
-            Self::PaeLengthOverflow => f.write_str("PAE encoded length overflow"),
-            Self::InvalidPkceVerifierLength(len) => write!(
-                f,
-                "PKCE verifier length {len} outside RFC 7636 bounds ({PKCE_MIN_VERIFIER_LEN}..={PKCE_MAX_VERIFIER_LEN})"
-            ),
-            Self::InvalidPkceVerifierChar(byte) => {
-                write!(f, "PKCE verifier contains disallowed byte 0x{byte:02x}")
-            }
-        }
+/// يرمّز شريحة بايتات بترميز `Base64` القياسي المبطَّن (RFC 4648 §4).
+pub fn base64_encode(input: &[u8]) -> String {
+    Base64::encode_string(input)
+}
+
+/// يفك ترميز كتلة `Base64` قياسية مبطَّنة (RFC 4648 §4) مباشرةً إلى المخزن `dst`.
+pub fn base64_decode_into<'a>(input: &[u8], dst: &'a mut [u8]) -> Result<&'a [u8], PrimitiveError> {
+    Base64::decode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
+/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+fn from_hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
-impl std::error::Error for PrimitiveError {}
+/// يفك ترميز سلسلة ست عشرية إلى `Vec<u8>` باستخدام `is_multiple_of` و `as_chunks::<2>` في Rust 2024.
+pub fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    let bytes = hex.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi, lo] in pairs {
+        out.push((from_hex_digit(hi)? << 4) | from_hex_digit(lo)?);
+    }
+    Some(out)
+}
+
+/// يفك ترميز سلسلة ست عشرية بطول دقيق `2 * N` إلى مصفوفة ثابتة `[u8; N]`.
+pub fn hex_decode_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != N * 2 {
+        return None;
+    }
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (slot, &[hi, lo]) in out.iter_mut().zip(pairs) {
+        *slot = (from_hex_digit(hi)? << 4) | from_hex_digit(lo)?;
+    }
+    Some(out)
+}
 
 /// يرمّز شريحة بايتات بترميز `Base64url` دون حشو (`=` غير مسموح) وفق RFC 4648 §5.
 pub fn base64url_encode(input: &[u8]) -> String {
@@ -669,13 +716,34 @@ mod tests {
     }
 
     #[test]
+    fn hex_and_base64_helpers_roundtrip_and_reject_malformed_inputs() {
+        assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+        assert_eq!(hex_decode("000fA5ff"), Some(vec![0x00, 0x0f, 0xa5, 0xff]));
+        assert_eq!(hex_decode("abc"), None);
+        assert_eq!(hex_decode("zz"), None);
+        assert_eq!(
+            hex_decode_fixed::<4>("000fa5ff"),
+            Some([0x00, 0x0f, 0xa5, 0xff])
+        );
+        assert_eq!(hex_decode_fixed::<4>("000fa5"), None);
+        assert_eq!(hex_decode_fixed::<4>("000fa5ff00"), None);
+
+        let encoded = base64_encode(b"hello");
+        assert_eq!(encoded, "aGVsbG8=");
+        let mut buf = [0u8; 5];
+        assert_eq!(
+            base64_decode_into(encoded.as_bytes(), &mut buf),
+            Ok(b"hello".as_slice())
+        );
+    }
+
+    #[test]
     fn hmac_and_sha256_zeroize_on_drop_components() {
         use hmac::digest::{
             CtOutput,
             block_api::{Buffer, CoreProxy},
         };
-
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         // `sha2/zeroize` enables `ZeroizeOnDrop` on `Sha256` (and its inner `Sha256VarCore`
         // used by `Hmac<Sha256>` for `digest` and `opad_digest`).
@@ -690,8 +758,7 @@ mod tests {
     #[test]
     fn blake2b_mac_zeroize_on_drop_components() {
         use blake2::digest::CtOutput;
-
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         // `blake2 0.11` with `zeroize` implements `ZeroizeOnDrop` directly on
         // `Blake2bMac` instances and their `CtOutput` wrappers.

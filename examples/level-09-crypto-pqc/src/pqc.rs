@@ -14,7 +14,6 @@ use ml_kem::{
     kem::{Decapsulate, Encapsulate, Kem},
 };
 use sha2::{Digest, Sha256};
-use std::fmt;
 use zeroize::Zeroizing;
 
 /// معرّف مجموعة التشفير الهجين (`Crypto-Agility`) يُربط داخل `HKDF` لمنع هجمات التخفيض والخلط.
@@ -28,34 +27,23 @@ pub enum SuiteId {
 }
 
 /// أخطاء عمليات PQC واشتقاق المفاتيح الهجينة.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PqcError {
+    #[error("HKDF domain separation label must not be empty")]
     EmptyDomainLabel,
+    #[error("ML-KEM ciphertext binding must not be empty")]
     EmptyCiphertext,
+    #[error("SecP256r1 public key must be a 33-byte (0x02/0x03) or 65-byte (0x04) SEC1 encoding")]
     InvalidSecP256r1PublicKey,
+    #[error("ML-DSA context must be at most 255 bytes")]
     InvalidContextLength,
+    #[error("ML-KEM shared secret mismatch")]
     SharedSecretMismatch,
+    #[error("HKDF-SHA256 expansion failed")]
     HkdfExpandFailed,
+    #[error("ML-DSA-65 signing failed")]
     SigningFailed,
 }
-
-impl fmt::Display for PqcError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyDomainLabel => f.write_str("HKDF domain separation label must not be empty"),
-            Self::EmptyCiphertext => f.write_str("ML-KEM ciphertext binding must not be empty"),
-            Self::InvalidSecP256r1PublicKey => f.write_str(
-                "SecP256r1 public key must be a 33-byte (0x02/0x03) or 65-byte (0x04) SEC1 encoding",
-            ),
-            Self::InvalidContextLength => f.write_str("ML-DSA context must be at most 255 bytes"),
-            Self::SharedSecretMismatch => f.write_str("ML-KEM shared secret mismatch"),
-            Self::HkdfExpandFailed => f.write_str("HKDF-SHA256 expansion failed"),
-            Self::SigningFailed => f.write_str("ML-DSA-65 signing failed"),
-        }
-    }
-}
-
-impl std::error::Error for PqcError {}
 
 /// يُجري دورة تغليف وفك تغليف كاملة بـ `ML-KEM-768` (FIPS 203) ويتحقق بمقارنة ثابتة الزمن
 /// من تطابق السرّ المشترك بين المُرسِل والمستقبِل، ويعيد `(shared_secret, ciphertext_bytes)`.
@@ -1050,9 +1038,7 @@ mod tests {
             CtOutput,
             block_api::{Buffer, CoreProxy},
         };
-        use zeroize::ZeroizeOnDrop;
-
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         // `sha2/zeroize` enables `ZeroizeOnDrop` on `Sha256` (and its inner `Sha256VarCore`
         // used by `Hmac<Sha256>` for `digest` and `opad_digest`).

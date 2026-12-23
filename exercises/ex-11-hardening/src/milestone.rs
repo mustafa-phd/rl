@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<HardenedReleaseGate<Pending>>();
         assert_send_sync::<HardenedReleaseGate<Attested>>();
         assert_send_sync::<HardenedReleaseGate<Admitted>>();

@@ -327,7 +327,7 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
-    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+    use rl_test_utils::assert_send_sync_static;
 
     // ------------------------------------------------------------------------
     // اختبارات التمرين 1: هندسة الأخطاء

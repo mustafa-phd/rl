@@ -8,7 +8,6 @@
 //!    (التشفير/الضغط/المعالجة) عن خيوط Tokio لمنع مزاحمة المفاعِل (`Reactor`) واستنزاف خيوط الحجب.
 
 use std::collections::VecDeque;
-use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -16,32 +15,21 @@ use std::thread;
 use tokio::sync::{Semaphore, TryAcquireError, oneshot};
 
 /// أخطاء تنفيذ المهام الحاجبة أو الحسابية المعزولة.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BlockingError {
     /// جميع التصاريح أو خانات الطابور مشغولة — يُترجم في خوادم الويب إلى HTTP 429 أو 503.
+    #[error("blocking/CPU pool is overloaded (load shed)")]
     Overloaded,
     /// تم إغلاق المجمّع أو الـ `Semaphore` ولم يعد يقبل مهامًا جديدة.
+    #[error("blocking/CPU pool is closed")]
     Closed,
     /// انهار التنفيذ داخل الخيط العامل (`panic!`) أو انقطع المرسِل قبل إرسال النتيجة.
+    #[error("blocking/CPU worker panicked")]
     WorkerPanicked,
     /// فشل نظام التشغيل في إنشاء خيط عامل جديد.
+    #[error("failed to spawn dedicated CPU worker thread: {0}")]
     ThreadSpawnFailed(String),
 }
-
-impl fmt::Display for BlockingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Overloaded => write!(f, "blocking/CPU pool is overloaded (load shed)"),
-            Self::Closed => write!(f, "blocking/CPU pool is closed"),
-            Self::WorkerPanicked => write!(f, "blocking/CPU worker panicked"),
-            Self::ThreadSpawnFailed(err) => {
-                write!(f, "failed to spawn dedicated CPU worker thread: {err}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for BlockingError {}
 
 /// حارس RAII يتتبع عدد المهام الحاجبة النشطة والذروة القصوى، ويضمن إنقاص العدّاد عند أي خروج أو `panic!`.
 struct ActiveSlotGuard {

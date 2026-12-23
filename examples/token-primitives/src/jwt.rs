@@ -19,7 +19,6 @@
 
 use crate::{Hs256Key, base64url_decode, base64url_encode, compute_hs256_mac, constant_time_eq};
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::net::Ipv6Addr;
 use std::str::FromStr;
 
@@ -98,131 +97,58 @@ pub struct JwtHeader {
 }
 
 /// أخطاء التحقق الموحّد من ترويسة `JWT` وسياستها.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JwtError {
+    #[error("malformed JWT structure")]
     MalformedToken,
+    #[error("invalid unpadded base64url encoding")]
     InvalidBase64Url,
+    #[error("invalid JSON in JWT header")]
     InvalidJson,
+    #[error("JWT algorithm '{0}' is explicitly forbidden")]
     AlgNoneForbidden(String),
+    #[error("JWT algorithm '{0}' is not in the expected allowlist")]
     DisallowedAlgorithm(String),
+    #[error("unsupported JWT critical header(s): {0:?}")]
     UnsupportedCriticalHeader(Vec<String>),
+    #[error("unsafe JWT kid header value")]
     UnsafeKid,
+    #[error("untrusted JWT jku/x5u URL")]
     UntrustedKeyUrl,
+    #[error("JWT header is missing required 'kid'")]
     MissingKeyId,
-    UnpinnedKeyId {
-        expected: String,
-        actual: String,
-    },
+    #[error("unpinned JWT kid '{actual}' (expected '{expected}')")]
+    UnpinnedKeyId { expected: String, actual: String },
+    #[error("JWT signature verification failed")]
     InvalidSignature,
-    InvalidIssuer {
-        expected: String,
-        actual: String,
-    },
-    InvalidAudience {
-        expected: String,
-        actual: String,
-    },
+    #[error("JWT issuer mismatch: expected '{expected}', got '{actual}'")]
+    InvalidIssuer { expected: String, actual: String },
+    #[error("JWT audience mismatch: expected '{expected}', got '{actual}'")]
+    InvalidAudience { expected: String, actual: String },
+    #[error("invalid JWT typ header: expected '{expected}', got {actual:?}")]
     InvalidTokenType {
         expected: String,
         actual: Option<String>,
     },
+    #[error("JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s")]
     ExcessiveLeeway {
         leeway_secs: u64,
         max_leeway_secs: u64,
     },
-    InvalidTimeWindow {
-        nbf: u64,
-        exp: u64,
-    },
-    InvalidIssuedAt {
-        iat: u64,
-        exp: u64,
-        now: u64,
-    },
-    TokenExpired {
-        exp: u64,
-        now: u64,
-    },
-    TokenNotYetValid {
-        nbf: u64,
-        now: u64,
-    },
+    #[error("invalid JWT temporal window: nbf ({nbf}) must be strictly less than exp ({exp})")]
+    InvalidTimeWindow { nbf: u64, exp: u64 },
+    #[error("invalid JWT iat ({iat}) for exp ({exp}) at now ({now})")]
+    InvalidIssuedAt { iat: u64, exp: u64, now: u64 },
+    #[error("JWT expired at {exp} (now={now})")]
+    TokenExpired { exp: u64, now: u64 },
+    #[error("JWT not valid before {nbf} (now={now})")]
+    TokenNotYetValid { nbf: u64, now: u64 },
+    #[error("JWT lifetime {lifetime_secs}s exceeds maximum allowed {max_token_age_secs}s")]
     TokenLifetimeExceeded {
         lifetime_secs: u64,
         max_token_age_secs: u64,
     },
 }
-
-impl fmt::Display for JwtError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MalformedToken => f.write_str("malformed JWT structure"),
-            Self::InvalidBase64Url => f.write_str("invalid unpadded base64url encoding"),
-            Self::InvalidJson => f.write_str("invalid JSON in JWT header"),
-            Self::AlgNoneForbidden(alg) => {
-                write!(f, "JWT algorithm '{alg}' is explicitly forbidden")
-            }
-            Self::DisallowedAlgorithm(alg) => {
-                write!(f, "JWT algorithm '{alg}' is not in the expected allowlist")
-            }
-            Self::UnsupportedCriticalHeader(crit) => {
-                write!(f, "unsupported JWT critical header(s): {crit:?}")
-            }
-            Self::UnsafeKid => f.write_str("unsafe JWT kid header value"),
-            Self::UntrustedKeyUrl => f.write_str("untrusted JWT jku/x5u URL"),
-            Self::MissingKeyId => f.write_str("JWT header is missing required 'kid'"),
-            Self::UnpinnedKeyId { expected, actual } => {
-                write!(f, "unpinned JWT kid '{actual}' (expected '{expected}')")
-            }
-            Self::InvalidSignature => f.write_str("JWT signature verification failed"),
-            Self::InvalidIssuer { expected, actual } => {
-                write!(
-                    f,
-                    "JWT issuer mismatch: expected '{expected}', got '{actual}'"
-                )
-            }
-            Self::InvalidAudience { expected, actual } => {
-                write!(
-                    f,
-                    "JWT audience mismatch: expected '{expected}', got '{actual}'"
-                )
-            }
-            Self::InvalidTokenType { expected, actual } => {
-                write!(
-                    f,
-                    "invalid JWT typ header: expected '{expected}', got {actual:?}"
-                )
-            }
-            Self::ExcessiveLeeway {
-                leeway_secs,
-                max_leeway_secs,
-            } => write!(
-                f,
-                "JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s"
-            ),
-            Self::InvalidTimeWindow { nbf, exp } => write!(
-                f,
-                "invalid JWT temporal window: nbf ({nbf}) must be strictly less than exp ({exp})"
-            ),
-            Self::InvalidIssuedAt { iat, exp, now } => {
-                write!(f, "invalid JWT iat ({iat}) for exp ({exp}) at now ({now})")
-            }
-            Self::TokenExpired { exp, now } => write!(f, "JWT expired at {exp} (now={now})"),
-            Self::TokenNotYetValid { nbf, now } => {
-                write!(f, "JWT not valid before {nbf} (now={now})")
-            }
-            Self::TokenLifetimeExceeded {
-                lifetime_secs,
-                max_token_age_secs,
-            } => write!(
-                f,
-                "JWT lifetime {lifetime_secs}s exceeds maximum allowed {max_token_age_secs}s"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for JwtError {}
 
 /// مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: تدعم نصًا واحدًا أو مصفوفة نصوص (`["api-a", "api-b"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

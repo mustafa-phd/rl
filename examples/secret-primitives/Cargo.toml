@@ -10,5 +10,8 @@ publish.workspace = true
 subtle = { workspace = true }
 zeroize = { workspace = true }
 
+[dev-dependencies]
+rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+
 [lints]
 workspace = true

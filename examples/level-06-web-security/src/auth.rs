@@ -7,12 +7,12 @@
 //! - [`AuthSession`]: آلة حالة `Typestate` باستخدام `PhantomData` تمنع تنفيذ العمليات الحساسة قبل `MFA`.
 //! - [`constant_time_eq`] و [`LoginRateLimiter`]: مقارنة ثابتة الزمن ومقاومة التخمين بالقوة الغاشمة.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 use thiserror::Error;
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use token_primitives::{
@@ -406,13 +406,11 @@ pub struct LoginRateLimiter {
     max_failures: u32,
     window_secs: u64,
     lockout_secs: u64,
-    max_entries: usize,
-    records: HashMap<Arc<str>, FailureState>,
+    records: BoundedTtlStore<Arc<str>, FailureState>,
     ip_max_failures: u32,
     ip_window_secs: u64,
     ip_lockout_secs: u64,
-    ip_max_entries: usize,
-    ip_records: HashMap<Arc<str>, FailureState>,
+    ip_records: BoundedTtlStore<Arc<str>, FailureState>,
 }
 
 impl LoginRateLimiter {
@@ -461,31 +459,24 @@ impl LoginRateLimiter {
             max_failures: account_max_failures.max(1),
             window_secs: account_window_secs.max(1),
             lockout_secs: account_lockout_secs.max(1),
-            max_entries: account_max_entries.max(1),
-            records: HashMap::new(),
+            records: BoundedTtlStore::new(account_max_entries.max(1), OverflowPolicy::RejectOnFull),
             ip_max_failures: ip_max_failures.max(1),
             ip_window_secs: ip_window_secs.max(1),
             ip_lockout_secs: ip_lockout_secs.max(1),
-            ip_max_entries: ip_max_entries.max(1),
-            ip_records: HashMap::new(),
+            ip_records: BoundedTtlStore::new(ip_max_entries.max(1), OverflowPolicy::EvictSoonest),
         }
     }
 
-    fn is_expired(state: &FailureState, now_unix: u64, window_secs: u64) -> bool {
-        match state.locked_until {
-            Some(unlock_at) => now_unix >= unlock_at,
-            None => now_unix.saturating_sub(state.window_start) >= window_secs,
-        }
+    fn entry_expires_at(state: &FailureState, window_secs: u64) -> u64 {
+        state
+            .locked_until
+            .unwrap_or_else(|| state.window_start.saturating_add(window_secs))
     }
 
-    /// يزيل السجلات المنتهية صلاحيتها عند `now_unix` من جدولي الحسابات و IP.
+    /// يزيل السجلات المنتهية صلاحيتها عند `now_unix` من جدولي الحسابات و IP بزمن `O(k log n)`.
     pub fn prune_expired(&mut self, now_unix: u64) {
-        let window_secs = self.window_secs;
-        self.records
-            .retain(|_, state| !Self::is_expired(state, now_unix, window_secs));
-        let ip_window_secs = self.ip_window_secs;
-        self.ip_records
-            .retain(|_, state| !Self::is_expired(state, now_unix, ip_window_secs));
+        self.records.prune_expired(now_unix);
+        self.ip_records.prune_expired(now_unix);
     }
 
     /// يعيد عدد مفاتيح الحسابات المتتبَّعة حاليًا.
@@ -496,25 +487,6 @@ impl LoginRateLimiter {
     /// يعيد عدد مفاتيح `IP/Subnet` المتتبَّعة حاليًا.
     pub fn tracked_ip_keys_len(&self) -> usize {
         self.ip_records.len()
-    }
-
-    fn evict_one_ip_entry(&mut self) {
-        // نفضّل إخلاء أقدم سجل IP غير مقفل؛ وإن كانت جميعها مقفلة نُخلي الأقرب لانتهاء القفل
-        // لضمان عدم تحوّل امتلاء جدول IP إلى Global Login DoS ضد المستخدمين الشرعيين.
-        let victim_key = self
-            .ip_records
-            .iter()
-            .filter(|(_, s)| s.locked_until.is_none())
-            .min_by_key(|(_, s)| (s.window_start, s.failures))
-            .or_else(|| {
-                self.ip_records
-                    .iter()
-                    .min_by_key(|(_, s)| s.locked_until.unwrap_or(s.window_start))
-            })
-            .map(|(k, _)| Arc::clone(k));
-        if let Some(k) = victim_key {
-            self.ip_records.remove(&k);
-        }
     }
 
     /// يتحقق مما إذا كان الطلب (بعنوان `client_ip` واسم `account`) مسموحًا له بمحاولة دخول.
@@ -568,23 +540,18 @@ impl LoginRateLimiter {
         now_unix: u64,
     ) -> Result<(), AuthError> {
         // 1) طبقة IP/Subnet
-        let ip_locked = if let Some(ip_entry) = self.ip_records.get_mut(client_ip) {
-            Self::increment_failure_state(
+        let ip_locked = if let Some((ip_entry, _, _)) = self.ip_records.get_entry_mut(client_ip) {
+            let locked = Self::increment_failure_state(
                 ip_entry,
                 now_unix,
                 self.ip_max_failures,
                 self.ip_window_secs,
                 self.ip_lockout_secs,
-            )
+            );
+            let new_exp = Self::entry_expires_at(ip_entry, self.ip_window_secs);
+            self.ip_records.update_expiry(client_ip, Some(new_exp));
+            locked
         } else {
-            if self.ip_records.len() >= self.ip_max_entries {
-                let ip_window = self.ip_window_secs;
-                self.ip_records
-                    .retain(|_, state| !Self::is_expired(state, now_unix, ip_window));
-                if self.ip_records.len() >= self.ip_max_entries {
-                    self.evict_one_ip_entry();
-                }
-            }
             let mut ip_state = FailureState {
                 window_start: now_unix,
                 failures: 0,
@@ -597,7 +564,10 @@ impl LoginRateLimiter {
                 self.ip_window_secs,
                 self.ip_lockout_secs,
             );
-            self.ip_records.insert(Arc::from(client_ip), ip_state);
+            let exp = Self::entry_expires_at(&ip_state, self.ip_window_secs);
+            let _ = self
+                .ip_records
+                .insert(Arc::from(client_ip), ip_state, exp, now_unix);
             locked
         };
 
@@ -659,26 +629,14 @@ impl LoginRateLimiter {
     }
 
     fn saturated_unlock_at(&self, now_unix: u64) -> Option<u64> {
-        if self.records.len() < self.max_entries {
+        if self.records.len() < self.records.max_entries() {
             return None;
         }
-        if self
-            .records
-            .values()
-            .any(|s| Self::is_expired(s, now_unix, self.window_secs))
-        {
-            return None;
+        match self.records.earliest_live_expiry() {
+            Some(earliest) if earliest <= now_unix => None,
+            Some(earliest) => Some(earliest),
+            None => Some(now_unix.saturating_add(self.lockout_secs)),
         }
-        let unlock_at = self
-            .records
-            .values()
-            .map(|s| {
-                s.locked_until
-                    .unwrap_or_else(|| s.window_start.saturating_add(self.window_secs))
-            })
-            .min()
-            .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));
-        Some(unlock_at)
     }
 
     /// يتحقق مما إذا كان المفتاح (البريد أو IP) مسموحًا له بمحاولة دخول في الوقت الحالي.
@@ -699,16 +657,19 @@ impl LoginRateLimiter {
 
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), AuthError> {
-        let locked = if let Some(entry) = self.records.get_mut(key) {
-            Self::increment_failure_state(
+        let locked = if let Some((entry, _, _)) = self.records.get_entry_mut(key) {
+            let locked = Self::increment_failure_state(
                 entry,
                 now_unix,
                 self.max_failures,
                 self.window_secs,
                 self.lockout_secs,
-            )
+            );
+            let new_exp = Self::entry_expires_at(entry, self.window_secs);
+            self.records.update_expiry(key, Some(new_exp));
+            locked
         } else {
-            if self.records.len() >= self.max_entries {
+            if self.records.len() >= self.records.max_entries() {
                 self.prune_expired(now_unix);
                 if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
                     return Err(AuthError::AccountLocked { unlock_at });
@@ -726,7 +687,17 @@ impl LoginRateLimiter {
                 self.window_secs,
                 self.lockout_secs,
             );
-            self.records.insert(Arc::from(key), state);
+            let exp = Self::entry_expires_at(&state, self.window_secs);
+            if self
+                .records
+                .insert(Arc::from(key), state, exp, now_unix)
+                .is_err()
+            {
+                let unlock_at = self
+                    .saturated_unlock_at(now_unix)
+                    .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));
+                return Err(AuthError::AccountLocked { unlock_at });
+            }
             locked
         };
 
@@ -883,7 +854,7 @@ mod tests {
 
     #[test]
     fn typestate_mfa_guard_and_rate_limiter_work() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<AuthSession<Unauthenticated>>();
         assert_send_sync::<AuthSession<PasswordVerified>>();
         assert_send_sync::<AuthSession<MfaVerified>>();

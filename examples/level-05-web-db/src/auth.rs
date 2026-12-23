@@ -33,6 +33,7 @@ use token_primitives::{
     constant_time_eq,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
 use zeroize::Zeroizing;
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};
@@ -459,12 +460,22 @@ pub trait RevocationStore: Send + Sync {
     fn retention_leeway_secs(&self) -> u64;
 }
 
+/// السقف الافتراضي لعدد قيود الإلغاء النشطة في [`RevocationList`].
+pub const DEFAULT_MAX_REVOCATION_ENTRIES: usize = 100_000;
+
+#[derive(Debug)]
+struct RevocationState {
+    store: BoundedTtlStore<String, ()>,
+    /// عند رفض قيد إلغاء جديد بسبب امتلاء السعة، تتحوّل القائمة إلى الفشل المغلق (`Fail-Closed`)
+    /// حتى لا يمرّ رمز ملغًى تعذّر تسجيله.
+    saturated: bool,
+}
+
 /// قائمة رفض في الذاكرة مفهرسة بمعرّف الرمز `jti` مع دعم وقت الانتهاء (`TTL`) الشامل لهامش انحراف الساعة
-/// وتقليم القيود المنتهية حتى لا تنمو الذاكرة بلا حد ولا يُبعَث رمز ملغًى أثناء نافذة الـ `leeway`.
+/// وسقف سعة صريح (`BoundedTtlStore`) وتقليم `O(k log n)` مع فشل مغلق عند التشبّع.
 #[derive(Debug)]
 pub struct RevocationList {
-    /// الخريطة: `jti -> Option<retain_until_unix>` (`None` تعني إلغاءً دائمًا بلا انتهاء).
-    revoked_jtis: RwLock<HashMap<String, Option<u64>>>,
+    state: RwLock<RevocationState>,
     /// السقف الأقصى لهامش انحراف الساعة المضاف تلقائيًا لوقت انتهاء الرمز (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`).
     max_leeway_secs: u64,
 }
@@ -472,7 +483,13 @@ pub struct RevocationList {
 impl Default for RevocationList {
     fn default() -> Self {
         Self {
-            revoked_jtis: RwLock::new(HashMap::new()),
+            state: RwLock::new(RevocationState {
+                store: BoundedTtlStore::new(
+                    DEFAULT_MAX_REVOCATION_ENTRIES,
+                    OverflowPolicy::RejectOnFull,
+                ),
+                saturated: false,
+            }),
             max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
         }
     }
@@ -486,9 +503,31 @@ impl RevocationList {
 
     /// ينشئ قائمة إلغاء فارغة بسقف هامش مخصّص (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`) بفشل مغلق.
     pub fn with_max_leeway(max_leeway_secs: u64) -> Result<Self, AuthError> {
+        Self::with_max_leeway_and_capacity(max_leeway_secs, DEFAULT_MAX_REVOCATION_ENTRIES)
+    }
+
+    /// ينشئ قائمة إلغاء فارغة بسقف سعة مخصّص وهامش الاحتفاظ الافتراضي.
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            state: RwLock::new(RevocationState {
+                store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
+                saturated: false,
+            }),
+            max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+        }
+    }
+
+    /// ينشئ قائمة إلغاء بسقف هامش وسقف سعة صريحين.
+    pub fn with_max_leeway_and_capacity(
+        max_leeway_secs: u64,
+        max_entries: usize,
+    ) -> Result<Self, AuthError> {
         token_primitives::validate_jwt_leeway(max_leeway_secs)?;
         Ok(Self {
-            revoked_jtis: RwLock::new(HashMap::new()),
+            state: RwLock::new(RevocationState {
+                store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
+                saturated: false,
+            }),
             max_leeway_secs,
         })
     }
@@ -498,13 +537,24 @@ impl RevocationList {
         self.max_leeway_secs
     }
 
+    /// يعيد `true` إذا دخلت القائمة وضع الفشل المغلق بسبب تعذّر تسجيل قيد إلغاء عند امتلاء السعة.
+    pub fn is_saturated(&self) -> bool {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.saturated
+    }
+
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم (بلا وقت انتهاء).
     pub fn revoke(&self, jti: impl Into<String>) {
         let mut guard = self
-            .revoked_jtis
+            .state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.insert(jti.into(), None);
+        if guard.store.insert_permanent(jti.into(), ()).is_err() {
+            guard.saturated = true;
+        }
     }
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى `expires_at_unix.saturating_add(self.max_leeway_secs)`
@@ -514,65 +564,62 @@ impl RevocationList {
     /// يُحتفَظ بالأطول حتى لا يُضعَف الإلغاء القائم.
     pub fn revoke_until(&self, jti: impl Into<String>, expires_at_unix: u64) {
         let retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs);
+        let jti = jti.into();
         let mut guard = self
-            .revoked_jtis
+            .state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
-            .entry(jti.into())
-            .and_modify(|existing| {
-                if let Some(current_retain_until) = existing {
-                    *current_retain_until = (*current_retain_until).max(retain_until_unix);
+        if let Some((_, existing_expiry, _)) = guard.store.get_entry(&jti) {
+            if let Some(current_retain_until) = existing_expiry {
+                let merged = current_retain_until.max(retain_until_unix);
+                if merged != current_retain_until {
+                    guard.store.update_expiry(&jti, Some(merged));
                 }
-            })
-            .or_insert(Some(retain_until_unix));
-    }
-
-    /// يتحقق مما إذا كان معرّف الرمز `jti` مسجّلًا في قائمة الإلغاء (بصرف النظر عن الساعة).
-    pub fn is_revoked(&self, jti: &str) -> bool {
-        let guard = self
-            .revoked_jtis
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.contains_key(jti)
-    }
-
-    /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`
-    /// (`now_unix < retain_until_unix` للقيود المؤقتة).
-    pub fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
-        let guard = self
-            .revoked_jtis
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match guard.get(jti) {
-            Some(None) => true,
-            Some(Some(retain_until)) => now_unix < *retain_until,
-            None => false,
+            }
+            return;
+        }
+        if guard.store.insert(jti, (), retain_until_unix, 0).is_err() {
+            guard.saturated = true;
         }
     }
 
+    /// يتحقق مما إذا كان معرّف الرمز `jti` مسجّلًا في قائمة الإلغاء (بصرف النظر عن الساعة)،
+    /// ويعيد `true` (فشل مغلق) إذا كانت القائمة في حالة تشبّع.
+    pub fn is_revoked(&self, jti: &str) -> bool {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.saturated || guard.store.get(jti).is_some()
+    }
+
+    /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`
+    /// (`now_unix < retain_until_unix` للقيود المؤقتة)، ويعيد `true` (فشل مغلق) عند التشبّع.
+    pub fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.saturated || guard.store.get_live(jti, now_unix).is_some()
+    }
+
     /// يقلّم جميع قيود الإلغاء التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`)
-    /// لمنع نمو الذاكرة بلا حد، ويعيد عدد القيود التي أُزيلت.
+    /// بزمن `O(k log n)` لمنع نمو الذاكرة بلا حد، ويعيد عدد القيود التي أُزيلت.
     pub fn prune_expired(&self, now_unix: u64) -> usize {
         let mut guard = self
-            .revoked_jtis
+            .state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let before = guard.len();
-        guard.retain(|_, retain_until| match retain_until {
-            None => true,
-            Some(until) => *until > now_unix,
-        });
-        before - guard.len()
+        guard.store.prune_expired(now_unix)
     }
 
     /// عدد الرموز الملغاة المسجّلة حاليًا.
     pub fn len(&self) -> usize {
         let guard = self
-            .revoked_jtis
+            .state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.len()
+        guard.store.len()
     }
 
     /// يعيد `true` إذا كانت القائمة فارغة.
@@ -1991,7 +2038,7 @@ mod tests {
 
     #[tokio::test]
     async fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<AuthToken<Unverified>>();
         assert_send_sync::<AuthToken<Verified>>();
         assert_eq!(std::mem::size_of::<Unverified>(), 0);
@@ -2613,5 +2660,20 @@ mod tests {
             verifier.verify_jwt(&valid_tok, &policy, None).await,
             Ok(claims)
         );
+    }
+
+    #[test]
+    fn revocation_list_fails_closed_when_capacity_is_exceeded() {
+        let revocations = RevocationList::with_max_entries(2);
+        revocations.revoke_until("jti-1", 1_000);
+        revocations.revoke_until("jti-2", 1_100);
+        assert!(!revocations.is_saturated());
+        assert!(!revocations.is_revoked_at("jti-unseen", 900));
+
+        // Exceeding max_entries triggers fail-closed saturation so no revoked token can slip through.
+        revocations.revoke_until("jti-3", 1_200);
+        assert!(revocations.is_saturated());
+        assert!(revocations.is_revoked("jti-unseen"));
+        assert!(revocations.is_revoked_at("jti-unseen", 900));
     }
 }

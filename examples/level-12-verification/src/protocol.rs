@@ -9,8 +9,6 @@
 //! - `[10..12]`: مجموع تحقق `Fletcher-16` بترتيب Big-Endian على الترويسة `[0..10]` والحمولة
 //! - `[12..12 + payload_len]`: بايتات الحمولة
 
-use core::fmt;
-
 /// الرقم السحري المميّز لإطارات مشروع التخرج (`"RL"`).
 pub const MAGIC: [u8; 2] = *b"RL";
 /// القيمة العددية للرقم السحري بترتيب Big-Endian.
@@ -49,73 +47,27 @@ impl FrameKind {
 }
 
 /// أخطاء الترميز وفك الترميز الصريحة — لا توجد أي مسارات `panic!` على مدخلات غير موثوقة.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ProtocolError {
+    #[error("truncated header: got {actual} bytes, expected at least {expected}")]
     TruncatedHeader { actual: usize, expected: usize },
+    #[error("invalid frame magic: 0x{found:04X} (expected 0x{MAGIC_U16:04X})")]
     InvalidMagic { found: u16 },
+    #[error("unsupported protocol version: {found} (expected {PROTOCOL_VERSION})")]
     UnsupportedVersion { found: u8 },
+    #[error("unknown frame kind: {found}")]
     UnknownKind { found: u8 },
+    #[error("payload length {declared} exceeds max {max}")]
     PayloadTooLarge { declared: usize, max: usize },
+    #[error("truncated payload: declared {declared} bytes, only {actual} available")]
     TruncatedPayload { declared: usize, actual: usize },
+    #[error("unexpected {trailing} trailing bytes after frame")]
     TrailingBytes { trailing: usize },
+    #[error("checksum mismatch: header=0x{expected:04X}, computed=0x{actual:04X}")]
     ChecksumMismatch { expected: u16, actual: u16 },
+    #[error("destination buffer too small: need {required} bytes, have {available}")]
     BufferTooSmall { required: usize, available: usize },
 }
-
-impl fmt::Display for ProtocolError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TruncatedHeader { actual, expected } => {
-                write!(
-                    f,
-                    "truncated header: got {actual} bytes, expected at least {expected}"
-                )
-            }
-            Self::InvalidMagic { found } => {
-                write!(
-                    f,
-                    "invalid frame magic: 0x{found:04X} (expected 0x{MAGIC_U16:04X})"
-                )
-            }
-            Self::UnsupportedVersion { found } => {
-                write!(
-                    f,
-                    "unsupported protocol version: {found} (expected {PROTOCOL_VERSION})"
-                )
-            }
-            Self::UnknownKind { found } => write!(f, "unknown frame kind: {found}"),
-            Self::PayloadTooLarge { declared, max } => {
-                write!(f, "payload length {declared} exceeds max {max}")
-            }
-            Self::TruncatedPayload { declared, actual } => {
-                write!(
-                    f,
-                    "truncated payload: declared {declared} bytes, only {actual} available"
-                )
-            }
-            Self::TrailingBytes { trailing } => {
-                write!(f, "unexpected {trailing} trailing bytes after frame")
-            }
-            Self::ChecksumMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "checksum mismatch: header=0x{expected:04X}, computed=0x{actual:04X}"
-                )
-            }
-            Self::BufferTooSmall {
-                required,
-                available,
-            } => {
-                write!(
-                    f,
-                    "destination buffer too small: need {required} bytes, have {available}"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for ProtocolError {}
 
 /// إطار مملوك (`Owned`) جاهز للتمرير عبر الطابور الحلقي وخدمة Tokio.
 #[derive(Debug, Clone, PartialEq, Eq)]

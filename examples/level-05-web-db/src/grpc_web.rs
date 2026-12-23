@@ -1,8 +1,8 @@
 //! الدرس 5.1ب: ترميز وفك ترميز إطارات `gRPC-Web` السلكية (`0x00` للبيانات و`0x80` للتذييلات)
 //! مع ترميز Base64 القياسي المبطَّن لـ `grpc-web-text` والتحقق الكامل من سياسة `CORS`.
 
-use base64ct::{Base64, Encoding};
 use thiserror::Error;
+use token_primitives::{base64_decode_into, base64_encode};
 
 /// علم إطار البيانات غير المضغوطة في بروتوكول `gRPC-Web`.
 pub const GRPC_WEB_DATA_FLAG: u8 = 0x00;
@@ -310,7 +310,7 @@ pub fn decode_grpc_web_frames(
 /// يرمّز الإطارات لوضع `application/grpc-web-text` عبر Base64 القياسي المبطَّن (RFC 4648).
 pub fn encode_grpc_web_text_demo(frames: &[GrpcWebFrame]) -> Result<String, GrpcWebError> {
     let raw = encode_grpc_web_frames(frames)?;
-    Ok(Base64::encode_string(&raw))
+    Ok(base64_encode(&raw))
 }
 
 /// يحسب الطول الدقيق بالبايتات الناتج عن فك كتلة Base64 قياسية مبطَّنة في زمن `O(1)`
@@ -375,7 +375,7 @@ pub fn decode_grpc_web_text_demo(
             }
             let old_len = raw.len();
             raw.resize(next_total, 0);
-            let decoded = Base64::decode(block, &mut raw[old_len..])
+            let decoded = base64_decode_into(block, &mut raw[old_len..])
                 .map_err(|_| GrpcWebError::InvalidBase64)?;
             debug_assert_eq!(decoded.len(), decoded_len);
             block_start = i + 4;
@@ -394,8 +394,8 @@ pub fn decode_grpc_web_text_demo(
         }
         let old_len = raw.len();
         raw.resize(next_total, 0);
-        let decoded =
-            Base64::decode(block, &mut raw[old_len..]).map_err(|_| GrpcWebError::InvalidBase64)?;
+        let decoded = base64_decode_into(block, &mut raw[old_len..])
+            .map_err(|_| GrpcWebError::InvalidBase64)?;
         debug_assert_eq!(decoded.len(), decoded_len);
     }
 

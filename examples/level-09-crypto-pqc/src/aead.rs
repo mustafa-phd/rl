@@ -55,32 +55,17 @@ impl fmt::Debug for SecretKey {
 pub const DEFAULT_MAX_MESSAGES: u64 = 1 << 23;
 
 /// أخطاء التشفير وفك التشفير المصادَق (AEAD).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AeadError {
+    #[error("AES-256-GCM encryption failed")]
     EncryptionFailed,
+    #[error("AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong key)")]
     AuthenticationFailed,
+    #[error("AEAD deterministic nonce sequence counter exhausted (u64::MAX)")]
     NonceOverflow,
+    #[error("AEAD key usage limit reached; rekeying required before encrypting more messages")]
     RekeyRequired,
 }
-
-impl fmt::Display for AeadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EncryptionFailed => f.write_str("AES-256-GCM encryption failed"),
-            Self::AuthenticationFailed => f.write_str(
-                "AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong key)",
-            ),
-            Self::NonceOverflow => {
-                f.write_str("AEAD deterministic nonce sequence counter exhausted (u64::MAX)")
-            }
-            Self::RekeyRequired => f.write_str(
-                "AEAD key usage limit reached; rekeying required before encrypting more messages",
-            ),
-        }
-    }
-}
-
-impl std::error::Error for AeadError {}
 
 /// يبني `Nonce` حتميًا بطول 96-bit على طريقة TLS 1.3 (`static_iv XOR seq_u64`
 /// بترتيب Big-Endian على البايتات الثمانية الأخيرة) لمنع تصادم الـ `Nonce` حتى `2^64` رسالة.
@@ -296,7 +281,7 @@ mod tests {
 
     #[test]
     fn secret_buffer_and_secret_key_implement_zeroize_on_drop_and_redact_debug() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         assert_zeroize_on_drop::<SecretKey>();
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();

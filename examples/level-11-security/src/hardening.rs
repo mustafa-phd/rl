@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn secret_material_redacts_debug_and_zeroizes() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         assert_zeroize_on_drop::<SecretBuffer>();
         assert_zeroize_on_drop::<SecretMaterial>();

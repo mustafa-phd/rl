@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn sealed_typestate_marker_is_zero_sized_and_preserves_send_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<SecureFrame<'_, Unverified>>();
         assert_send_sync::<SecureFrame<'_, Verified>>();
         assert_eq!(core::mem::size_of::<PhantomData<fn() -> Verified>>(), 0);

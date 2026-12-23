@@ -139,7 +139,7 @@ mod tests {
     use std::error::Error as _;
     use std::io::BufReader;
 
-    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+    use rl_test_utils::assert_send_sync_static;
 
     struct TrackingWriter {
         buf: Vec<u8>,

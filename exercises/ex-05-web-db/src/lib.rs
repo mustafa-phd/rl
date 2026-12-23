@@ -1844,7 +1844,7 @@ mod tests {
 
     #[test]
     fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
+        use rl_test_utils::assert_send_sync;
         assert_send_sync::<AuthToken<Unverified>>();
         assert_send_sync::<AuthToken<Verified>>();
         assert_eq!(std::mem::size_of::<Unverified>(), 0);

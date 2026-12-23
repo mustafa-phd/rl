@@ -714,7 +714,6 @@ mod tests {
     #[tokio::test]
     async fn protected_me_route_accepts_valid_bearer_and_rejects_unauthorized_tokens() {
         use crate::auth::sign_jwt_hs256;
-        use base64ct::{Base64UrlUnpadded, Encoding};
 
         let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
@@ -764,9 +763,9 @@ mod tests {
         assert_eq!(missing_resp.status(), StatusCode::UNAUTHORIZED);
 
         // 3. مخطط مصادقة غير Bearer أو توقيع فاسد أو alg: none -> 401 Unauthorized
-        let none_header = Base64UrlUnpadded::encode_string(br#"{"alg":"none","typ":"JWT"}"#);
+        let none_header = token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT"}"#);
         let payload_b64 =
-            Base64UrlUnpadded::encode_string(&serde_json::to_vec(&valid_claims).unwrap());
+            token_primitives::base64url_encode(&serde_json::to_vec(&valid_claims).unwrap());
         let alg_none_token = format!("{none_header}.{payload_b64}.sig");
 
         for bad_auth in [
