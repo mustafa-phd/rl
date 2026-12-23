@@ -213,7 +213,7 @@ fn webhook_tag(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     for part in [secret, &ts_bytes, &nonce_len_bytes, nonce.as_bytes(), &len_bytes, raw_body] {
         for &b in part {
-            h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
+            h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
         }
     }
     h

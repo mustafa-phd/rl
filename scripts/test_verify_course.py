@@ -2151,13 +2151,142 @@ fn verify_webhook(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> Resul
 """,
                 info="rust,compile_fail",
             )
+            good_generic_mac_block = self._make_block(
+                root,
+                """
+fn webhook_mac(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> u64 {
+    let _ = (secret, timestamp, nonce, raw_body);
+    0
+}
+fn verify_webhook<F: Fn(&[u8]) -> u64>(
+    _hash: F,
+    secret: &[u8],
+    timestamp: i64,
+    nonce: &str,
+    raw_body: &[u8],
+) -> Result<(), &'static str> {
+    let _expected = webhook_mac(secret, timestamp, nonce, raw_body);
+    Ok(())
+}
+""",
+            )
+            good_nested_generic_tag_block = self._make_block(
+                root,
+                """
+fn webhook_tag(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> u64 {
+    let _ = (secret, ts, nonce, raw_body);
+    0
+}
+fn verify_webhook<'a, F: Fn(&'a [u8]) -> Result<u64, ()>>(
+    _hash: F,
+    secret: &'a [u8],
+    ts: i64,
+    nonce: &'a str,
+    raw_body: &'a [u8],
+) -> Result<(), &'static str> {
+    let _expected = webhook_tag(secret, ts, nonce, raw_body);
+    Ok(())
+}
+""",
+            )
+            good_generic_update_block = self._make_block(
+                root,
+                """
+fn verify_webhook<'a, F: Fn(&'a [u8]) -> Result<u64, ()>>(
+    _hash: F,
+    mut mac: HmacSha256,
+    nonce: &'a str,
+    raw_body: &'a [u8],
+) -> Result<(), &'static str> {
+    mac.update(nonce.as_bytes());
+    mac.update(raw_body);
+    Ok(())
+}
+""",
+            )
+            bad_generic_mac_block = self._make_block(
+                root,
+                """
+fn webhook_mac(secret: &[u8], timestamp: i64, raw_body: &[u8]) -> u64 {
+    let _ = (secret, timestamp, raw_body);
+    0
+}
+fn verify_webhook<F: Fn(&[u8]) -> u64>(
+    _hash: F,
+    secret: &[u8],
+    timestamp: i64,
+    nonce: &str,
+    raw_body: &[u8],
+) -> Result<(), &'static str> {
+    let _ = nonce;
+    let _expected = webhook_mac(secret, timestamp, raw_body);
+    Ok(())
+}
+""",
+            )
+            bad_nested_generic_tag_block = self._make_block(
+                root,
+                """
+fn webhook_tag(secret: &[u8], ts: i64, raw_body: &[u8]) -> u64 {
+    let _ = (secret, ts, raw_body);
+    0
+}
+fn verify_webhook<'a, F: Fn(&'a [u8]) -> Result<u64, ()>>(
+    _hash: F,
+    secret: &'a [u8],
+    ts: i64,
+    nonce: &'a str,
+    raw_body: &'a [u8],
+) -> Result<(), &'static str> {
+    let _ = nonce;
+    let _expected = webhook_tag(secret, ts, raw_body);
+    Ok(())
+}
+""",
+            )
+            bad_generic_update_block = self._make_block(
+                root,
+                """
+fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
+    _hash: F,
+    mut mac: HmacSha256,
+    nonce: &'a str,
+    raw_body: &'a [u8],
+) -> Result<(), &'static str> {
+    let _ = nonce;
+    mac.update(raw_body);
+    Ok(())
+}
+""",
+            )
 
-            for good in (good_tag_block, good_mac_block, near_miss_block, compile_fail_block):
+            self.assertEqual(
+                verify_course._find_fn_params_open_paren(
+                    "fn verify_webhook<F: Fn(&[u8]) -> u64(secret: &[u8], nonce: &str)"
+                ),
+                -1,
+            )
+
+            for good in (
+                good_tag_block,
+                good_mac_block,
+                good_generic_mac_block,
+                good_nested_generic_tag_block,
+                good_generic_update_block,
+                near_miss_block,
+                compile_fail_block,
+            ):
                 ok_errors: list[str] = []
                 verify_course.verify_security_drift_guardrails(good, root, ok_errors)
                 self.assertEqual(ok_errors, [], f"Unexpected errors: {ok_errors}")
 
-            for bad in (bad_tag_block, bad_mac_block):
+            for bad in (
+                bad_tag_block,
+                bad_mac_block,
+                bad_generic_mac_block,
+                bad_nested_generic_tag_block,
+                bad_generic_update_block,
+            ):
                 bad_errors: list[str] = []
                 verify_course.verify_security_drift_guardrails(bad, root, bad_errors)
                 self.assertEqual(len(bad_errors), 1, f"Expected 1 error, got: {bad_errors}")
