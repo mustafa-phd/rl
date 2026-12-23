@@ -142,9 +142,9 @@ impl<const N: usize> fmt::Debug for SecretBuf<N> {
 
 impl<const N: usize> Drop for SecretBuf<N> {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            todo!("صفّر بايتات المخزن عبر zeroize_bytes عند انتهاء عمر SecretBuf")
-        }
+        // ثابت مكسور عمدًا: لا يصفّر البايتات!
+        // TODO: صفّر بايتات المخزن عبر zeroize_bytes(&mut self.bytes) عند انتهاء عمر SecretBuf
+        let _ = &mut self.bytes;
     }
 }
 
@@ -224,6 +224,41 @@ mod tests {
         assert_eq!(
             wiped, [0u8; 16],
             "SecretBuf::drop يجب أن يصفّر جميع بايتات المخزن عند الهدم"
+        );
+    }
+
+    #[test]
+    fn secret_buf_zeroizes_memory_during_panic_unwind() {
+        let mut slot = std::mem::MaybeUninit::new(SecretBuf::new([0xA5u8; 16]));
+
+        struct DropOnUnwind(*mut SecretBuf<16>);
+        impl Drop for DropOnUnwind {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` يشير إلى قيمة `SecretBuf<16>` مهيَّأة داخل `slot`،
+                // ويُستدعى `drop_in_place` مرة واحدة بالضبط أثناء فك المكدس (`unwind`).
+                unsafe {
+                    std::ptr::drop_in_place(self.0);
+                }
+            }
+        }
+
+        let slot_ptr = slot.as_mut_ptr();
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DropOnUnwind(slot_ptr);
+            panic!("محاكاة فزع متعمّد لاختبار تصفير SecretBuf أثناء فك المكدس");
+        }));
+        assert!(
+            unwind.is_err(),
+            "يجب التقاط حالة الفزع للتحقق من تصفير SecretBuf أثناء فك المكدس"
+        );
+
+        // SAFETY: `slot` هُدِم مرة واحدة أثناء فك المكدس عبر `DropOnUnwind::drop`،
+        // وبما أن `SecretBuf<16>` مُوسَم بـ `#[repr(transparent)]` فوق `[u8; 16]` فلا توجد حشوة
+        // غير مهيَّأة، وتبقى ذاكرة المكدس حيّة في `slot` لقراءة البايتات بـ `read_volatile`.
+        let wiped = unsafe { std::ptr::read_volatile(slot.as_ptr().cast::<[u8; 16]>()) };
+        assert_eq!(
+            wiped, [0u8; 16],
+            "SecretBuf::drop يجب أن يصفّر جميع بايتات المخزن حتى أثناء فك المكدس (unwind)"
         );
     }
 
