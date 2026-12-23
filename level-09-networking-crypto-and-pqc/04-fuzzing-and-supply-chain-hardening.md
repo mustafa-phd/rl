@@ -272,7 +272,7 @@ cargo auditable build --release --locked       # يدمج شجرة التبعي�
 # 3) بناء قابل لإعادة الإنتاج (Reproducible Build): يتطلب تثبيت نفس نسخة rustc والهدف (target) بالضبط
 # ملاحظة: rustc يتجاهل SOURCE_DATE_EPOCH؛ وللتطابق البتّي (SHA-256) أعد تعيين $CARGO_HOME أيضًا إذا كان خارج $HOME:
 RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
-cargo +1.85.0 build --release --locked --target x86_64-unknown-linux-gnu
+cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 sha256sum target/x86_64-unknown-linux-gnu/release/my_app
 ```
 

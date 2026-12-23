@@ -4067,7 +4067,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             'resolver = "3"\n'
             'members = ["sec-crate"]\n\n'
             '[workspace.package]\n'
-            'edition = "2024"\n\n'
+            'edition = "2024"\n'
+            'rust-version = "1.100.1"\n\n'
             '[workspace.dependencies]\n'
             'hmac = { version = "0.13", features = ["zeroize"] }\n'
             'sha2 = { version = "0.11", features = ["zeroize"] }\n\n'
@@ -4079,7 +4080,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             '[package]\n'
             'name = "sec-crate"\n'
             'version = "0.1.0"\n'
-            'edition.workspace = true\n\n'
+            'edition.workspace = true\n'
+            'rust-version.workspace = true\n\n'
             '[dependencies]\n'
             'hmac = { workspace = true }\n'
             'sha2 = { workspace = true }\n\n'
@@ -4094,7 +4096,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             'resolver = "3"\n'
             'members = ["ex-01"]\n\n'
             '[workspace.package]\n'
-            'edition = "2024"\n\n'
+            'edition = "2024"\n'
+            'rust-version = "1.100.1"\n\n'
             '[workspace.lints.rust]\n'
             'unsafe_op_in_unsafe_fn = "warn"\n',
             encoding="utf-8",
@@ -4103,7 +4106,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             '[package]\n'
             'name = "ex-01"\n'
             'version = "0.1.0"\n'
-            'edition.workspace = true\n\n'
+            'edition.workspace = true\n'
+            'rust-version.workspace = true\n\n'
             '[lints]\n'
             'workspace = true\n',
             encoding="utf-8",
@@ -4156,8 +4160,14 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             verify_course.verify_workspace_manifest_hygiene(root, errors)
             self.assertTrue(any("examples/Cargo.toml" in e and "resolver must be '3'" in e for e in errors))
             self.assertTrue(any("examples/Cargo.toml" in e and "edition must be '2024'" in e for e in errors))
+            self.assertTrue(
+                any("examples/Cargo.toml" in e and "rust-version must be '1.100.1'" in e for e in errors)
+            )
             self.assertTrue(any("examples/Cargo.toml" in e and "unsafe_op_in_unsafe_fn" in e for e in errors))
             self.assertTrue(any("exercises/ex-01/Cargo.toml" in e and "edition must inherit" in e for e in errors))
+            self.assertTrue(
+                any("exercises/ex-01/Cargo.toml" in e and "rust-version must inherit" in e for e in errors)
+            )
             self.assertTrue(
                 any("exercises/ex-01/Cargo.toml" in e and "[lints] workspace = true" in e for e in errors)
             )
@@ -4638,7 +4648,7 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
             body=body,
         )
 
-    def test_resolve_block_edition_defaults_and_opt_out(self) -> None:
+    def test_resolve_block_edition_enforces_2024_only(self) -> None:
         root = pathlib.Path("/tmp")
         self.assertEqual(
             verify_course.resolve_block_edition(self._make_block(root, "rust", "")),
@@ -4648,18 +4658,16 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
             verify_course.resolve_block_edition(self._make_block(root, "rust,edition2024", "")),
             "2024",
         )
-        self.assertEqual(
-            verify_course.resolve_block_edition(self._make_block(root, "rust,edition2021", "")),
-            "2021",
-        )
-        self.assertEqual(
-            verify_course.resolve_block_edition(
-                self._make_block(root, "rust,edition2021,edition2024", "")
-            ),
-            "2024",
-        )
+        for legacy_info in (
+            "rust,edition2021",
+            "rust,edition2018",
+            "rust,edition2015",
+            "rust,edition2021,edition2024",
+        ):
+            with self.assertRaises(ValueError):
+                verify_course.resolve_block_edition(self._make_block(root, legacy_info, ""))
 
-    def test_verify_rust_block_defaults_to_2024_and_enforces_unsafe_op_lint(self) -> None:
+    def test_verify_rust_block_enforces_2024_only_and_unsafe_op_lint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             work = root / "work"
@@ -4691,7 +4699,7 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
             self.assertEqual(errors_explicit_2024, [])
             self.assertEqual(stats_explicit_2024.positive_ok, 1)
 
-            # Explicit edition2021 opt-out allows `gen` as an identifier (reserved in 2024).
+            # Legacy edition2021 fence tag is rejected outright (Rust 2024 only).
             stats_2021 = verify_course.Stats()
             errors_2021: list[str] = []
             block_2021 = self._make_block(
@@ -4700,8 +4708,21 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
                 "fn main() {\n    let gen = 7;\n    assert_eq!(gen, 7);\n}\n",
             )
             verify_course.verify_rust_block(block_2021, root, work, stats_2021, errors_2021, False)
-            self.assertEqual(errors_2021, [])
-            self.assertEqual(stats_2021.positive_ok, 1)
+            self.assertEqual(len(errors_2021), 1)
+            self.assertIn("disallowed legacy Rust edition", errors_2021[0])
+            self.assertEqual(stats_2021.positive_ok, 0)
+
+            # Untagged `gen` identifier fails compilation under Rust 2024 (`gen` is reserved).
+            stats_gen = verify_course.Stats()
+            errors_gen: list[str] = []
+            block_gen = self._make_block(
+                root,
+                "rust",
+                "fn main() {\n    let gen = 7;\n    assert_eq!(gen, 7);\n}\n",
+            )
+            verify_course.verify_rust_block(block_gen, root, work, stats_gen, errors_gen, False)
+            self.assertEqual(len(errors_gen), 1)
+            self.assertEqual(stats_gen.positive_ok, 0)
 
             # Untagged positive block fails on `unsafe_op_in_unsafe_fn` violation.
             stats_unsafe = verify_course.Stats()
@@ -4765,18 +4786,17 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
                 self.assertIn("[lints.rust]", manifest_default)
                 self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest_default)
 
-                opt_out_unsafe = self._make_block(
+                legacy_unsafe = self._make_block(
                     root,
                     "rust,edition2021",
                     "fn main() {\n    let gen = 1;\n    let p: *const i32 = &gen;\n    assert_eq!(unsafe { *p }, 1);\n}\n",
                 )
-                verify_course.verify_miri_block(opt_out_unsafe, root, miri_dir, stats, errors, False)
-                self.assertEqual(errors, [])
-                self.assertEqual(stats.miri_ok, 2)
-                manifest_2021 = (miri_dir / "Cargo.toml").read_text(encoding="utf-8")
-                self.assertIn('edition = "2021"', manifest_2021)
-                self.assertIn("[lints.rust]", manifest_2021)
-                self.assertIn('unsafe_op_in_unsafe_fn = "warn"', manifest_2021)
+                verify_course.verify_miri_block(legacy_unsafe, root, miri_dir, stats, errors, False)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("disallowed legacy Rust edition", errors[0])
+                self.assertEqual(stats.miri_ok, 1)
+                manifest_after = (miri_dir / "Cargo.toml").read_text(encoding="utf-8")
+                self.assertIn('edition = "2024"', manifest_after)
 
 
 class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):

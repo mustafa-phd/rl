@@ -106,7 +106,7 @@ fn panic(_info: &PanicInfo) -> ! {
     loop {} // في النواة أو المتحكم: لا يوجد OS للخروج إليه، أوقف المعالج أو أعد الإقلاع
 }
 
-// في إصدار Rust 2024 تُكتب السمة صراحةً `#[unsafe(no_mangle)]` لمنع تصادم الرموز (متوافقة منذ Rust 1.82)
+// في إصدار Rust 2024 تُكتب السمة صراحةً `#[unsafe(no_mangle)]` لمنع تصادم الرموز
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     loop {}

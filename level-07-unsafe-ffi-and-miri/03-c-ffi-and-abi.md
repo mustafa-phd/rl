@@ -222,7 +222,7 @@ C Caller ──(ptr, len, raw_status, out_ptr)──> #[unsafe(no_mangle)] exter
 
 - **ملكية الذاكرة عبر الحدود (Allocator Mismatch):** ما خُصّص في Rust (عبر `Box::into_raw` أو `CString::into_raw`) **يجب أن يُحرّر في Rust** (`Box::from_raw` / `CString::from_raw`)، وما خُصّص بـ `malloc` في C يجب أن يُحرّر بـ `free`؛ الخلط بينهما يتلف الـ Heap فورًا!
 - **توليد الروابط آليًا (`bindgen` و `cbindgen`):** كتابة تواقيع C يدويًا تسبّب انحراف ABI صامتًا عند تغيّر الترويسات (UB فوري)؛ استخدم **`bindgen`** لتوليد Rust من `.h` (اتجاه `C → Rust`) و **`cbindgen`** لتوليد `.h` من Rust (اتجاه `Rust → C`) وفق سير العمل العملي أدناه.
-- **صيغة Rust 2024 الصريحة:** يشترط إصدار **Rust 2024** كتابة **`#[unsafe(no_mangle)]`** و **`unsafe extern "C"`** صراحةً (متوافقة أيضًا مع Edition 2021 منذ Rust 1.82) لأن تصادم الرموز أو خطأ توقيع ABI يسبّب UB.
+- **صيغة Rust 2024 الصريحة:** يشترط إصدار **Rust 2024** كتابة **`#[unsafe(no_mangle)]`** و **`unsafe extern "C"`** صراحةً لأن تصادم الرموز أو خطأ توقيع ABI يسبّب UB.
 
 ### سير عمل توليد الروابط آليًا (`bindgen` و `cbindgen`)
 

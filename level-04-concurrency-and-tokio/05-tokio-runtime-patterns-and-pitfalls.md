@@ -98,16 +98,16 @@ fn main() {
 }
 ```
 
-**التصحيح الدقيق وقواعد عمر المؤقّتات (`Temporary Lifetime Extension` في Rust 2021 و 2024):**
+**التصحيح الدقيق وقواعد عمر المؤقّتات (`Temporary Lifetime Extension` في Rust 2024):**
 - **التصحيح العام:** احصر القفل داخل كتلة ضيّقة `{ let mut guard = counter.lock().unwrap(); *guard += 1; }` أو انسخ القيمة في متغير محلي **قبل** `.await`، فلا يدخل `MutexGuard` أصلًا في حالة الـ `enum` المعلّقة.
 
-| التعبير حول `.await` | Rust 2021 | Rust 2024 | السبب والتحقق عبر `rustc` |
-| --- | --- | --- | --- |
-| `if *counter.lock().unwrap() > 0 { do_io().await; }` | **آمن (`Send`)** | **آمن (`Send`)** | شرط `if` العادي يُسقط `MutexGuard` المؤقّت **قبل** دخول جسم الكتلة |
-| `if let Some(v) = *opt.lock().unwrap() { do_io(v).await; }` | **يفشل (`!Send`)** | **يفشل (`!Send`)** | يمدّد `if let` عمر المؤقّت في تعبير الفحص (`scrutinee`) طوال فرع المطابقة عبر `.await` |
-| `match *opt.lock().unwrap() { Some(v) => do_io(v).await, None => {} }` | **يفشل (`!Send`)** | **يفشل (`!Send`)** | يُبقي `match` مؤقّت تعبير الفحص حيًا عبر جميع الأذرع حتى نهاية التعبير |
-| `if let Some(_) = *opt.lock().unwrap() {} else { do_io().await; }` | **يفشل (`!Send`)** | **آمن (`Send`)** | عالجت Rust 2024 فرع **`else` فقط** بإسقاط المؤقّت قبله، بينما يظل فرع المطابقة `!Send` |
-| `let maybe_val = *opt.lock().unwrap(); if let Some(v) = maybe_val { do_io(v).await; }` | **آمن (`Send`)** | **آمن (`Send`)** | **النمط الآمن الموحّد:** نسخ القيمة في متغير محلي يُسقط `MutexGuard` عند الفاصلة المنقوطة قبل `.await` |
+| التعبير حول `.await` | سلوك Rust 2024 | السبب والتحقق عبر `rustc` |
+| --- | --- | --- |
+| `if *counter.lock().unwrap() > 0 { do_io().await; }` | **آمن (`Send`)** | شرط `if` العادي يُسقط `MutexGuard` المؤقّت **قبل** دخول جسم الكتلة |
+| `if let Some(v) = *opt.lock().unwrap() { do_io(v).await; }` | **يفشل (`!Send`)** | يمدّد `if let` عمر المؤقّت في تعبير الفحص (`scrutinee`) طوال فرع المطابقة عبر `.await` |
+| `match *opt.lock().unwrap() { Some(v) => do_io(v).await, None => {} }` | **يفشل (`!Send`)** | يُبقي `match` مؤقّت تعبير الفحص حيًا عبر جميع الأذرع حتى نهاية التعبير |
+| `if let Some(_) = *opt.lock().unwrap() {} else { do_io().await; }` | **آمن (`Send`)** | تُسقط Rust 2024 المؤقّت قبل فرع **`else` فقط**، بينما يظل فرع المطابقة `!Send` |
+| `let maybe_val = *opt.lock().unwrap(); if let Some(v) = maybe_val { do_io(v).await; }` | **آمن (`Send`)** | **النمط الآمن الموحّد:** نسخ القيمة في متغير محلي يُسقط `MutexGuard` عند الفاصلة المنقوطة قبل `.await` |
 
 | الخيار | سمة `Send` للحارس | التكلفة والميكانيكا | متى تختاره؟ |
 | --- | --- | --- | --- |

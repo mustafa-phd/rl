@@ -4,11 +4,11 @@
 Checks:
 1. Fenced `rust` code blocks in README.md, examples/README.md, exercises/README.md,
    and level-*/*.md:
-   - Positive blocks compile and execute with `rustc --edition 2024`
-     (with `-W unsafe_op_in_unsafe_fn -D warnings`, or `edition2021` opt-out
-     for historical comparison blocks; `--test` for `#[test]` blocks without
-     `fn main`; `--crate-type lib` for self-contained `#![no_std]` library
-     blocks without `fn main`).
+   - Positive blocks compile and execute strictly with `rustc --edition 2024`
+     (with `-W unsafe_op_in_unsafe_fn -D warnings`; legacy edition fence tags
+     such as `edition2021`/`edition2018`/`edition2015` are rejected; `--test`
+     for `#[test]` blocks without `fn main`; `--crate-type lib` for
+     self-contained `#![no_std]` library blocks without `fn main`).
    - Near-miss blocks (`// ❌` or `compile_fail`) fail compilation (unless
      explicitly marked as runtime failures, which must compile and exit non-zero).
    - Tagged external-crate / tool-specific / nightly / bare-metal conceptual
@@ -271,10 +271,12 @@ SECURITY_DRIFT_LINT_ALLOW_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b"
 SECURITY_DRIFT_LINT_ALLOW_FILE_RE = re.compile(r"//\s*security-drift-lint:\s*allow-file\b")
 CARGO_TOML_PACKAGE_NAME_RE = re.compile(r'^\s*name\s*=\s*"([^"]+)"', re.M)
 REQUIRED_WORKSPACE_EDITION = "2024"
+REQUIRED_WORKSPACE_RUST_VERSION = "1.100.1"
 REQUIRED_WORKSPACE_RESOLVER = "3"
+DISALLOWED_BLOCK_EDITIONS = frozenset({"edition2015", "edition2018", "edition2021"})
 ALLOWED_UNSAFE_OP_LINT_LEVELS = frozenset({"warn", "deny", "forbid"})
 ZEROIZE_REQUIRED_CRYPTO_CRATES = ("hmac", "sha2")
-MIN_LEVEL12_DOCKER_RUST_VERSION = (1, 88)
+MIN_LEVEL12_DOCKER_RUST_VERSION = (1, 100)
 RUST_BOOKWORM_IMAGE_RE = re.compile(r"\brust:(\d+)\.(\d+)-bookworm\b")
 RUST_DOCKER_IMAGE_OVERRIDE_RE = re.compile(
     r'\bRUST_DOCKER_IMAGE\s*=\s*"\$\{RUST_DOCKER_IMAGE:-rust:\d+\.\d+-bookworm\}"'
@@ -593,21 +595,30 @@ def classify_block(block: CodeBlock) -> Tuple[str, str]:
     return expectation, compile_mode
 
 
-def resolve_block_edition(block: CodeBlock) -> str:
-    """Return the Rust edition for a Markdown code block.
+def find_disallowed_block_editions(block: CodeBlock) -> List[str]:
+    """Return any legacy Rust edition fence tags (2015/2018/2021) present on a code block."""
+    return sorted(tok for tok in set(block.info_tokens) if tok in DISALLOWED_BLOCK_EDITIONS)
 
-    Defaults to REQUIRED_WORKSPACE_EDITION ("2024"). Returns "2021" only when
-    `edition2021` is explicitly present without a conflicting `edition2024` tag.
+
+def resolve_block_edition(block: CodeBlock) -> str:
+    """Return the required Rust edition ("2024") for a Markdown code block.
+
+    Legacy edition opt-outs (`edition2021`, `edition2018`, `edition2015`) are
+    disallowed; the course targets Rust 2024 Edition exclusively.
     """
-    tokens = set(block.info_tokens)
-    if "edition2024" in tokens:
-        return REQUIRED_WORKSPACE_EDITION
-    if "edition2021" in tokens:
-        return "2021"
+    disallowed = find_disallowed_block_editions(block)
+    if disallowed:
+        raise ValueError(
+            f"legacy Rust edition tag(s) {disallowed} are disallowed; only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+        )
     return REQUIRED_WORKSPACE_EDITION
 
 
-def _miri_manifest_text(edition: str) -> str:
+def _miri_manifest_text(edition: str = REQUIRED_WORKSPACE_EDITION) -> str:
+    if edition != REQUIRED_WORKSPACE_EDITION:
+        raise ValueError(
+            f"Miri crate edition must be '{REQUIRED_WORKSPACE_EDITION}', got {edition!r}"
+        )
     return (
         '[package]\n'
         'name = "miri_check"\n'
@@ -637,6 +648,14 @@ def verify_rust_block(
 ) -> None:
     rel = block.file_path.relative_to(repo_root)
     loc = f"{rel}:{block.line_no}"
+
+    disallowed_editions = find_disallowed_block_editions(block)
+    if disallowed_editions:
+        errors.append(
+            f"{loc}: disallowed legacy Rust edition fence tag(s) {disallowed_editions}; "
+            f"only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+        )
+        return
 
     skip_reason = should_skip_block(block)
     if skip_reason is not None:
@@ -2322,12 +2341,14 @@ def verify_workspace_manifest_hygiene(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce Rust 2024 edition, resolver 3, workspace lint inheritance, crypto zeroize features, and Level 12 Docker pins."""
+    """Enforce Rust 2024 edition, rust-version 1.100.1, resolver 3, workspace lint inheritance, crypto zeroize features, and Level 12 Docker pins."""
+    checked_manifests: Set[pathlib.Path] = set()
     for ws_name in ("examples", "exercises"):
         ws_dir = repo_root / ws_name
         manifest = ws_dir / "Cargo.toml"
         if not manifest.is_file():
             continue
+        checked_manifests.add(manifest.resolve())
         manifest_rel = f"{ws_name}/Cargo.toml"
         try:
             data = tomllib.loads(manifest.read_text(encoding="utf-8"))
@@ -2353,6 +2374,13 @@ def verify_workspace_manifest_hygiene(
             errors.append(
                 f"{manifest_rel}: manifest-hygiene lint: [workspace.package] edition must be "
                 f"'{REQUIRED_WORKSPACE_EDITION}', found {ws_edition!r}"
+            )
+
+        ws_rust_version = ws_pkg.get("rust-version") if isinstance(ws_pkg, dict) else None
+        if ws_rust_version != REQUIRED_WORKSPACE_RUST_VERSION:
+            errors.append(
+                f"{manifest_rel}: manifest-hygiene lint: [workspace.package] rust-version must be "
+                f"'{REQUIRED_WORKSPACE_RUST_VERSION}', found {ws_rust_version!r}"
             )
 
         ws_lints = ws_table.get("lints")
@@ -2381,6 +2409,7 @@ def verify_workspace_manifest_hygiene(
             member_manifest = ws_dir / member / "Cargo.toml"
             if not member_manifest.is_file():
                 continue
+            checked_manifests.add(member_manifest.resolve())
             member_rel = f"{ws_name}/{member}/Cargo.toml"
             try:
                 mdata = tomllib.loads(member_manifest.read_text(encoding="utf-8"))
@@ -2397,6 +2426,16 @@ def verify_workspace_manifest_hygiene(
                 errors.append(
                     f"{member_rel}: manifest-hygiene lint: [package] edition must inherit "
                     f"workspace or be '{REQUIRED_WORKSPACE_EDITION}', found {medition!r}"
+                )
+
+            mrust_version = mpkg.get("rust-version") if isinstance(mpkg, dict) else None
+            valid_rust_version = mrust_version == REQUIRED_WORKSPACE_RUST_VERSION or (
+                isinstance(mrust_version, dict) and mrust_version.get("workspace") is True
+            )
+            if not valid_rust_version:
+                errors.append(
+                    f"{member_rel}: manifest-hygiene lint: [package] rust-version must inherit "
+                    f"workspace or be '{REQUIRED_WORKSPACE_RUST_VERSION}', found {mrust_version!r}"
                 )
 
             mlints = mdata.get("lints")
@@ -2417,6 +2456,30 @@ def verify_workspace_manifest_hygiene(
                             f"{member_rel}: manifest-hygiene lint: [{dep_section}] '{crypto_crate}' "
                             "must enable the 'zeroize' feature (directly or via [workspace.dependencies])"
                         )
+
+    # Also enforce Rust 2024 on any standalone Cargo.toml outside the checked workspaces.
+    for extra_manifest in sorted(repo_root.rglob("Cargo.toml")):
+        if any(part in (".git", "target") for part in extra_manifest.parts):
+            continue
+        if extra_manifest.resolve() in checked_manifests:
+            continue
+        extra_rel = extra_manifest.relative_to(repo_root).as_posix()
+        try:
+            edata = tomllib.loads(extra_manifest.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"{extra_rel}: manifest-hygiene lint: invalid TOML: {exc}")
+            continue
+        epkg = edata.get("package")
+        if isinstance(epkg, dict):
+            eedition = epkg.get("edition")
+            valid_extra_edition = eedition == REQUIRED_WORKSPACE_EDITION or (
+                isinstance(eedition, dict) and eedition.get("workspace") is True
+            )
+            if not valid_extra_edition:
+                errors.append(
+                    f"{extra_rel}: manifest-hygiene lint: [package] edition must be "
+                    f"'{REQUIRED_WORKSPACE_EDITION}' (or inherit workspace), found {eedition!r}"
+                )
 
     # Level 12 Docker image pin hygiene
     l12_dir = repo_root / "examples" / "level-12-verification"
@@ -2686,6 +2749,14 @@ def verify_miri_block(
 ) -> None:
     rel = block.file_path.relative_to(repo_root)
     loc = f"{rel}:{block.line_no}"
+
+    disallowed_editions = find_disallowed_block_editions(block)
+    if disallowed_editions:
+        errors.append(
+            f"{loc}: disallowed legacy Rust edition fence tag(s) {disallowed_editions}; "
+            f"only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+        )
+        return
 
     eligible, skip_reason = is_miri_eligible(block)
     if not eligible:
