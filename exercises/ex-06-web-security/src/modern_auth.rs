@@ -183,6 +183,11 @@ fn lab_hash_validator(validator: &str) -> [u8; 8] {
 
 /// مقارنة ثابتة الزمن تعليمية لشريحتَي بايتات (`std` فقط) للاستخدام داخل هذه الوحدة
 /// دون اعتماد على إكمال وحدة `auth_access`.
+///
+/// تحذير: `std::hint::black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا؛
+/// هذه الدالة اليدوية تعليمية فقط (بصفر تبعيات) — في الإنتاج استخدم
+/// `subtle::ConstantTimeEq` لأن المحسِّن (`LLVM`) قد يحوّل حلقة المقارنة
+/// اليدوية إلى تفرّع مبكر عبر الأهداف.
 #[allow(dead_code)]
 fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -190,9 +195,9 @@ fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool {
     }
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 // ============================================================================
@@ -1008,8 +1013,10 @@ mod tests {
             store.issue(42, "sel-crlf", "val\r\nbad"),
             Err(ModernAuthError::MalformedRememberMeCookie)
         );
-        // قائمة سماح RFC 6265 §4.1.1 cookie-octet باستثناء `:`: رفض النقطتين والاقتباس والفاصلة والشرطة العكسية و0x7F وغير ASCII
+        // قائمة سماح RFC 6265 §4.1.1 cookie-octet باستثناء `:`: رفض القيم الفارغة والمسافة (0x20) والنقطتين والاقتباس والفاصلة والشرطة العكسية و0x7F وغير ASCII
         for bad_part in [
+            "",
+            "bad space",
             "bad:colon",
             "bad\"quote",
             "bad,comma",
