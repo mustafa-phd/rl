@@ -26,8 +26,9 @@ use macros::{
     tokens_contain_lit_byte_str, tokens_contain_lit_str,
 };
 use taint::{
-    event_is_short_circuit_method, expr_targets_call, expr_targets_ident,
-    has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
+    block_has_call_with_secret_arg, event_is_short_circuit_method, expr_targets_call,
+    expr_targets_ident, has_short_circuit_on_secret_bindings,
+    has_short_circuit_on_tainted_bindings,
 };
 use walker::{
     AstEvent, CallCounter, DropImplCollector, FnCollector, InherentImplCollector,
@@ -1250,9 +1251,10 @@ impl<'a> FnBody<'a> {
     }
 
     /// يتحقق من وجود فهرسة مصفوفة/شريحة (`Expr::Index`) أو أساليب الفهرسة والتقطيع
-    /// (`.get`/`.get_unchecked`/`.first`/`.last`/`.split_at`) أو حلقة (`for`/`while`/`loop`)
-    /// أو رابط منطقي قصير الدائرة (`&&` / `||`) أو مركّبات `bool::then` / `bool::then_some`
-    /// داخل جسم الدالة.
+    /// (`.get`/`.get_unchecked`/`.first`/`.last`/`.split_at`) أو مركّبات `Option`/`Result`
+    /// والمكررات (`.checked_sub`/`.map_or`/`.map_or_else`/`.unwrap_or`/`.unwrap_or_else`/
+    /// `.nth`/`.into_iter`/`.iter`) أو حلقة (`for`/`while`/`loop`) أو رابط منطقي قصير الدائرة
+    /// (`&&` / `||`) أو مركّبات `bool::then` / `bool::then_some` داخل جسم الدالة.
     pub fn has_index_or_loop_or_bool_combinator(&self) -> bool {
         const FORBIDDEN_SELECT_METHODS: &[&str] = &[
             "then",
@@ -1262,6 +1264,14 @@ impl<'a> FnBody<'a> {
             "first",
             "last",
             "split_at",
+            "checked_sub",
+            "map_or",
+            "map_or_else",
+            "unwrap_or",
+            "unwrap_or_else",
+            "nth",
+            "into_iter",
+            "iter",
         ];
 
         any_in_block(self.block, |ev| match ev {
@@ -1283,10 +1293,7 @@ impl<'a> FnBody<'a> {
                             }))
                         || (ep.path.segments.len() >= 2
                             && ep.path.segments.last().is_some_and(|seg| {
-                                matches!(
-                                    seg.ident.to_string().as_str(),
-                                    "get" | "get_unchecked" | "first" | "last" | "split_at"
-                                )
+                                FORBIDDEN_SELECT_METHODS.iter().any(|&m| seg.ident == m)
                             }))
                 }
                 _ => false,
@@ -1415,6 +1422,18 @@ impl<'a> FnBody<'a> {
         safe_ct_calls: &[&str],
     ) -> bool {
         has_short_circuit_on_secret_bindings(self.block, source_calls, source_fields, safe_ct_calls)
+    }
+
+    /// يتحقق من تدفّق قيمة سرّية (ناتجة عن `source_calls` أو `source_fields` أو متغيّر محلي
+    /// مربوط/مُعاد تعيينه بها في النطاقات المتداخلة) كوسيط أو مُستقبِل لاستدعاء إحدى الدوال
+    /// أو الأساليب في `target_calls` (لإحباط استدعاءات `ct_eq` الوهمية).
+    pub fn has_call_with_secret_arg(
+        &self,
+        target_calls: &[&str],
+        source_calls: &[&str],
+        source_fields: &[&str],
+    ) -> bool {
+        block_has_call_with_secret_arg(self.block, target_calls, source_calls, source_fields)
     }
 
     /// يتحقق من وجود معامل بتّي ثنائي (`^`, `|`, `&`, `<<`, `>>`, `^=`, `|=`, `&=`)
