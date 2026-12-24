@@ -12,12 +12,93 @@ use super::otp::verify_otp_constant_time;
 /// أخطاء انتقالات جلسة المصادقة والتحقق من كلمة المرور و`MFA`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SessionError {
+    #[error("secret must not be empty or whitespace-only")]
+    EmptySecret,
+    #[error("session identifier must not be empty or whitespace-only")]
+    EmptySessionId,
     #[error("invalid credentials")]
     InvalidCredentials,
     #[error("invalid MFA code")]
     InvalidMfaCode,
     #[error("OS CSPRNG unavailable while rotating session identifier")]
     RngFailed,
+}
+
+/// غلاف سرّ نصي مُتحقَّق من عدم فراغه مبني على [`SecretString`] مع تصفير تلقائي عند الإسقاط
+/// (`ZeroizeOnDrop`) وحجب كامل في `Debug` (`[REDACTED]`)، دون تنفيذ `PartialEq` لمنع
+/// المقارنة قصيرة الدائرة (`==`).
+///
+/// لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ السرّ إلى سلسلة فارغة وهو حيّ.
+#[derive(ZeroizeOnDrop)]
+pub struct NonEmptySecret {
+    inner: SecretString,
+}
+
+impl NonEmptySecret {
+    /// ينشئ سرًّا غير فارغ، ويرفض النص الفارغ أو المكوَّن من مسافات بيضاء فقط بـ [`SessionError::EmptySecret`].
+    pub fn new(value: impl Into<String>) -> Result<Self, SessionError> {
+        let inner = SecretString::new(value);
+        if inner.as_str().trim().is_empty() {
+            return Err(SessionError::EmptySecret);
+        }
+        Ok(Self { inner })
+    }
+
+    /// يعير السرّ كشريحة `&str` للاستخدام المباشر داخل دوال التحقق ثابتة الزمن.
+    pub fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+
+    /// يعير بايتات السرّ للاستخدام المباشر داخل دوال التحقق ثابتة الزمن.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.inner.as_bytes()
+    }
+}
+
+impl fmt::Debug for NonEmptySecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// معرّف جلسة مُتحقَّق من عدم فراغه مبني على [`SecretString`] مع تصفير تلقائي عند الإسقاط
+/// (`ZeroizeOnDrop`) وحجب كامل في `Debug` (`[REDACTED]`).
+///
+/// لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ معرّف الجلسة إلى سلسلة فارغة وهو حيّ.
+#[derive(ZeroizeOnDrop)]
+pub struct SessionId {
+    inner: SecretString,
+}
+
+impl SessionId {
+    /// ينشئ معرّف جلسة غير فارغ، ويرفض النص الفارغ أو المكوَّن من مسافات بيضاء فقط بـ [`SessionError::EmptySessionId`].
+    pub fn new(value: impl Into<String>) -> Result<Self, SessionError> {
+        let inner = SecretString::new(value);
+        if inner.as_str().trim().is_empty() {
+            return Err(SessionError::EmptySessionId);
+        }
+        Ok(Self { inner })
+    }
+
+    /// يعير معرّف الجلسة كشريحة `&str`.
+    pub fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+}
+
+impl fmt::Debug for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// يولّد معرّف جلسة جديدًا بطول 256 بت (32 بايت -> 64 محرفًا سداسيًا صغيرًا) من مولّد النظام
+/// التشفيري (`getrandom::fill`) داخل مخزن [`Zeroizing`] يُصفَّر تلقائيًا عند الإسقاط.
+fn rotate_session_id() -> Result<SessionId, SessionError> {
+    let mut raw_token = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *raw_token).map_err(|_| SessionError::RngFailed)?;
+    let rotated_id = hex_encode(raw_token.as_slice());
+    SessionId::new(rotated_id)
 }
 
 mod sealed {
@@ -70,7 +151,7 @@ impl AuthState for MfaVerified {}
 /// fn accept(_session: AuthSession<ForgedState>) {} // ❌ خطأ ترجمة: ForgedState لا ينفّذ AuthState
 /// ```
 pub struct AuthSession<State: AuthState> {
-    session_id: SecretString,
+    session_id: SessionId,
     _state: PhantomData<fn() -> State>,
 }
 
@@ -134,15 +215,15 @@ pub trait MfaVerifier: sealed::Sealed {
 /// تُصفَّر تلقائيًا عند الإسقاط عبر `ZeroizeOnDrop`.
 #[derive(ZeroizeOnDrop)]
 pub struct ConstantTimePasswordVerifier {
-    expected_password: SecretString,
+    expected_password: NonEmptySecret,
 }
 
 impl ConstantTimePasswordVerifier {
-    /// يُنشئ مدقّق كلمة مرور ثابت الزمن.
-    pub fn new(expected_password: impl Into<String>) -> Self {
-        Self {
-            expected_password: SecretString::new(expected_password),
-        }
+    /// يُنشئ مدقّق كلمة مرور ثابت الزمن، ويرفض الكلمة الفارغة أو المكوَّنة من مسافات فقط بـ [`SessionError::EmptySecret`].
+    pub fn new(expected_password: impl Into<String>) -> Result<Self, SessionError> {
+        Ok(Self {
+            expected_password: NonEmptySecret::new(expected_password)?,
+        })
     }
 }
 
@@ -164,15 +245,15 @@ impl PasswordVerifier for ConstantTimePasswordVerifier {
 /// وحجب كامل في `Debug` (لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ الرمز المتوقَّع وهو حيّ).
 #[derive(ZeroizeOnDrop)]
 pub struct ConstantTimeOtpVerifier {
-    expected_code: SecretString,
+    expected_code: NonEmptySecret,
 }
 
 impl ConstantTimeOtpVerifier {
-    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن.
-    pub fn new(expected_code: impl Into<String>) -> Self {
-        Self {
-            expected_code: SecretString::new(expected_code),
-        }
+    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن، ويرفض الرمز الفارغ أو المكوَّن من مسافات فقط بـ [`SessionError::EmptySecret`].
+    pub fn new(expected_code: impl Into<String>) -> Result<Self, SessionError> {
+        Ok(Self {
+            expected_code: NonEmptySecret::new(expected_code)?,
+        })
     }
 }
 
@@ -191,15 +272,18 @@ impl MfaVerifier for ConstantTimeOtpVerifier {
 }
 
 impl AuthSession<Unauthenticated> {
-    /// يُنشئ جلسة جديدة في حالة غير مصادَق عليها.
-    pub fn new(session_id: impl Into<String>) -> Self {
-        Self {
-            session_id: SecretString::new(session_id),
+    /// يُنشئ جلسة جديدة في حالة غير مصادَق عليها، ويرفض معرّف الجلسة الفارغ أو المكوَّن من مسافات فقط
+    /// بـ [`SessionError::EmptySessionId`].
+    pub fn new(session_id: impl Into<String>) -> Result<Self, SessionError> {
+        Ok(Self {
+            session_id: SessionId::new(session_id)?,
             _state: PhantomData,
-        }
+        })
     }
 
-    /// ينقل الجلسة إلى حالة `PasswordVerified` فقط بعد اجتياز مدقّق [`PasswordVerifier`].
+    /// ينقل الجلسة إلى حالة `PasswordVerified` فقط بعد اجتياز مدقّق [`PasswordVerifier`]،
+    /// مع تدوير فوري لمعرّف الجلسة عبر مولّد النظام التشفيري (`256-bit CSPRNG`) وفق `OWASP ASVS V3.2.1`
+    /// لمنع تثبيت الجلسة الجزئي (`Partial-Auth Session Fixation`).
     pub fn verify_password(
         self,
         password: &str,
@@ -208,8 +292,9 @@ impl AuthSession<Unauthenticated> {
         if !verifier.verify_password(password) {
             return Err(SessionError::InvalidCredentials);
         }
+        let session_id = rotate_session_id()?;
         Ok(AuthSession {
-            session_id: self.session_id,
+            session_id,
             _state: PhantomData,
         })
     }
@@ -217,7 +302,7 @@ impl AuthSession<Unauthenticated> {
 
 impl AuthSession<PasswordVerified> {
     /// ينقل الجلسة إلى `MfaVerified` فقط بعد اجتياز مدقّق [`MfaVerifier`]،
-    /// مع تدوير معرّف الجلسة عبر مولّد عشوائي تشفيري (`CSPRNG` بطول 256 بت عبر `getrandom::fill`)
+    /// مع تدوير ثانٍ مستقل لمعرّف الجلسة عبر مولّد عشوائي تشفيري (`CSPRNG` بطول 256 بت عبر `getrandom::fill`)
     /// وترميزه سداسيًا (64 محرفًا صغيرًا) لمنع هجمات تثبيت الجلسة (`Session Fixation`)،
     /// مع فشل مغلق ([`SessionError::RngFailed`]) وتصفير المخزن المؤقت للإنتروبيا عند الإسقاط.
     pub fn verify_mfa(
@@ -228,13 +313,16 @@ impl AuthSession<PasswordVerified> {
         if !verifier.verify_mfa(otp_code) {
             return Err(SessionError::InvalidMfaCode);
         }
-        let mut raw_token = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *raw_token).map_err(|_| SessionError::RngFailed)?;
-        let rotated_id = hex_encode(raw_token.as_slice());
+        let session_id = rotate_session_id()?;
         Ok(AuthSession {
-            session_id: SecretString::new(rotated_id),
+            session_id,
             _state: PhantomData,
         })
+    }
+
+    /// يعيد معرّف الجلسة المُدوَّر بعد اجتياز كلمة المرور (قبل إتمام `MFA`).
+    pub fn session_id(&self) -> &str {
+        self.session_id.as_str()
     }
 }
 
@@ -255,32 +343,59 @@ impl AuthSession<MfaVerified> {
 mod tests {
     use super::*;
 
+    fn assert_is_256bit_lower_hex(id: &str) {
+        assert_eq!(id.len(), 64, "rotated session_id must be 64 hex chars");
+        assert!(
+            id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "rotated session_id must be lowercase hex"
+        );
+    }
+
     #[test]
-    fn verify_mfa_rotates_to_unpredictable_256bit_hex_and_redacts_audit_receipt() {
-        let pwd = ConstantTimePasswordVerifier::new("strong-pass");
-        let otp = ConstantTimeOtpVerifier::new("482910");
+    fn verify_password_and_mfa_both_rotate_to_distinct_256bit_hex_and_redact_receipt() {
+        let pwd = ConstantTimePasswordVerifier::new("strong-pass").unwrap();
+        let otp = ConstantTimeOtpVerifier::new("482910").unwrap();
 
         let pre_id = "pre-auth-sess-01";
-        let s1 = AuthSession::new(pre_id)
-            .verify_password("strong-pass", &pwd)
+        let pwd1 = AuthSession::new(pre_id)
             .unwrap()
-            .verify_mfa("482910", &otp)
-            .unwrap();
-        let s2 = AuthSession::new(pre_id)
             .verify_password("strong-pass", &pwd)
-            .unwrap()
-            .verify_mfa("482910", &otp)
             .unwrap();
+        let pwd1_id = pwd1.session_id().to_string();
+        let s1 = pwd1.verify_mfa("482910", &otp).unwrap();
 
-        for id in [s1.session_id(), s2.session_id()] {
-            assert_eq!(id.len(), 64, "rotated session_id must be 64 hex chars");
-            assert!(
-                id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-                "rotated session_id must be lowercase hex"
-            );
+        let pwd2 = AuthSession::new(pre_id)
+            .unwrap()
+            .verify_password("strong-pass", &pwd)
+            .unwrap();
+        let pwd2_id = pwd2.session_id().to_string();
+        let s2 = pwd2.verify_mfa("482910", &otp).unwrap();
+
+        for id in [
+            pwd1_id.as_str(),
+            s1.session_id(),
+            pwd2_id.as_str(),
+            s2.session_id(),
+        ] {
+            assert_is_256bit_lower_hex(id);
             assert_ne!(id, pre_id);
             assert!(!id.contains(pre_id));
         }
+
+        assert_ne!(
+            pwd1_id.as_str(),
+            s1.session_id(),
+            "verify_mfa must rotate to a new ID distinct from the PasswordVerified ID"
+        );
+        assert_ne!(
+            pwd2_id.as_str(),
+            s2.session_id(),
+            "verify_mfa must rotate to a new ID distinct from the PasswordVerified ID"
+        );
+        assert_ne!(
+            pwd1_id, pwd2_id,
+            "repeated verify_password calls must yield distinct CSPRNG session IDs"
+        );
         assert_ne!(
             s1.session_id(),
             s2.session_id(),
@@ -291,10 +406,50 @@ mod tests {
         assert!(receipt.contains("rotate_keys"));
         assert!(receipt.contains("[REDACTED]"));
         assert!(!receipt.contains(s1.session_id()));
+        assert!(!receipt.contains(&pwd1_id));
         assert!(!receipt.contains(pre_id));
 
         let empty_receipt = s1.perform_privileged_action("");
         assert_eq!(empty_receipt, "[REDACTED]:");
         assert!(!empty_receipt.contains(s1.session_id()));
+    }
+
+    #[test]
+    fn constructors_reject_empty_and_whitespace_only_secrets_and_session_ids() {
+        for blank in ["", " ", "   ", "\t\r\n"] {
+            assert_eq!(
+                AuthSession::new(blank).unwrap_err(),
+                SessionError::EmptySessionId,
+                "AuthSession::new must reject blank input {blank:?}"
+            );
+            assert_eq!(
+                SessionId::new(blank).unwrap_err(),
+                SessionError::EmptySessionId,
+                "SessionId::new must reject blank input {blank:?}"
+            );
+            assert_eq!(
+                NonEmptySecret::new(blank).unwrap_err(),
+                SessionError::EmptySecret,
+                "NonEmptySecret::new must reject blank input {blank:?}"
+            );
+            assert_eq!(
+                ConstantTimePasswordVerifier::new(blank).unwrap_err(),
+                SessionError::EmptySecret,
+                "ConstantTimePasswordVerifier::new must reject blank input {blank:?}"
+            );
+            assert_eq!(
+                ConstantTimeOtpVerifier::new(blank).unwrap_err(),
+                SessionError::EmptySecret,
+                "ConstantTimeOtpVerifier::new must reject blank input {blank:?}"
+            );
+        }
+
+        let secret = NonEmptySecret::new("top-secret-value").unwrap();
+        assert_eq!(format!("{secret:?}"), "[REDACTED]");
+        assert!(!format!("{secret:?}").contains("top-secret-value"));
+
+        let sid = SessionId::new("sess-non-empty").unwrap();
+        assert_eq!(format!("{sid:?}"), "[REDACTED]");
+        assert!(!format!("{sid:?}").contains("sess-non-empty"));
     }
 }

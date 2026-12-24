@@ -38,14 +38,18 @@
 //! let email = CanonicalEmail::parse("  Alice@Company.COM ").unwrap();
 //! assert_eq!(email.as_str(), "alice@company.com");
 //!
-//! let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");
-//! let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
-//! let session = AuthSession::new("sess-101")
-//!     .verify_password("s3cr3t-pass", &pwd_verifier)
+//! let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass").unwrap();
+//! let mfa_verifier = ConstantTimeOtpVerifier::new("482910").unwrap();
+//! let pwd_session = AuthSession::new("sess-101")
 //!     .unwrap()
-//!     .verify_mfa("482910", &mfa_verifier)
+//!     .verify_password("s3cr3t-pass", &pwd_verifier)
 //!     .unwrap();
+//! let pwd_id = pwd_session.session_id().to_string();
+//! assert_ne!(pwd_id, "sess-101");
+//! assert_eq!(pwd_id.len(), 64);
+//! let session = pwd_session.verify_mfa("482910", &mfa_verifier).unwrap();
 //! assert_ne!(session.session_id(), "sess-101");
+//! assert_ne!(session.session_id(), pwd_id);
 //! assert_eq!(session.session_id().len(), 64);
 //! let receipt = session.perform_privileged_action("rotate_keys");
 //! assert_eq!(receipt, "[REDACTED]:rotate_keys");
@@ -57,8 +61,9 @@
 //! ```compile_fail,E0599
 //! use level_06_web_security::auth::{AuthSession, ConstantTimePasswordVerifier};
 //!
-//! let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");
+//! let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass").unwrap();
 //! let password_only = AuthSession::new("sess-102")
+//!     .unwrap()
 //!     .verify_password("s3cr3t-pass", &pwd_verifier)
 //!     .unwrap();
 //! // ❌ لا يُترجم: الدالة perform_privileged_action متاحة فقط لـ AuthSession<MfaVerified>

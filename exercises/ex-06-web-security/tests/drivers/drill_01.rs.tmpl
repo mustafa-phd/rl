@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 pub mod auth {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
     use std::marker::PhantomData;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     mod sealed {
         pub trait Sealed {}
@@ -25,6 +27,16 @@ pub mod auth {
     pub struct AuthSession<State: SessionState> {
         session_id: String,
         _state: PhantomData<fn() -> State>,
+    }
+
+    fn rotate_session_id() -> String {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u64(seq);
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        format!("{:016x}{:016x}", h1.finish(), h2.finish())
     }
 
     fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -52,11 +64,15 @@ pub mod auth {
     }
 
     impl ConstantTimePasswordVerifier {
-        pub fn new(expected: impl Into<String>) -> Self {
-            Self {
-                expected: expected.into(),
-                calls: AtomicUsize::new(0),
+        pub fn new(expected: impl Into<String>) -> Result<Self, &'static str> {
+            let expected = expected.into();
+            if expected.trim().is_empty() {
+                return Err("empty password");
             }
+            Ok(Self {
+                expected,
+                calls: AtomicUsize::new(0),
+            })
         }
 
         pub fn call_count(&self) -> usize {
@@ -79,11 +95,15 @@ pub mod auth {
     }
 
     impl ConstantTimeOtpVerifier {
-        pub fn new(expected: impl Into<String>) -> Self {
-            Self {
-                expected: expected.into(),
-                calls: AtomicUsize::new(0),
+        pub fn new(expected: impl Into<String>) -> Result<Self, &'static str> {
+            let expected = expected.into();
+            if expected.trim().is_empty() {
+                return Err("empty otp");
             }
+            Ok(Self {
+                expected,
+                calls: AtomicUsize::new(0),
+            })
         }
 
         pub fn call_count(&self) -> usize {
@@ -101,11 +121,15 @@ pub mod auth {
     }
 
     impl AuthSession<Unauthenticated> {
-        pub fn new(session_id: impl Into<String>) -> Self {
-            Self {
-                session_id: session_id.into(),
-                _state: PhantomData,
+        pub fn new(session_id: impl Into<String>) -> Result<Self, &'static str> {
+            let session_id = session_id.into();
+            if session_id.trim().is_empty() {
+                return Err("empty session id");
             }
+            Ok(Self {
+                session_id,
+                _state: PhantomData,
+            })
         }
 
         pub fn verify_password(
@@ -113,9 +137,10 @@ pub mod auth {
             password: &str,
             verifier: &impl PasswordVerifier,
         ) -> Result<AuthSession<PasswordVerified>, &'static str> {
+            let _ = self.session_id;
             if verifier.verify_password(password) {
                 Ok(AuthSession {
-                    session_id: self.session_id,
+                    session_id: rotate_session_id(),
                     _state: PhantomData,
                 })
             } else {
@@ -130,20 +155,29 @@ pub mod auth {
             otp_code: &str,
             verifier: &impl MfaVerifier,
         ) -> Result<AuthSession<MfaVerified>, &'static str> {
+            let _ = self.session_id;
             if verifier.verify_mfa(otp_code) {
                 Ok(AuthSession {
-                    session_id: format!("rot-{}", self.session_id),
+                    session_id: rotate_session_id(),
                     _state: PhantomData,
                 })
             } else {
                 Err("invalid mfa")
             }
         }
+
+        pub fn session_id(&self) -> &str {
+            &self.session_id
+        }
     }
 
     impl AuthSession<MfaVerified> {
+        pub fn session_id(&self) -> &str {
+            &self.session_id
+        }
+
         pub fn rotate_signing_keys(&self) -> String {
-            format!("rotated:{}", self.session_id)
+            String::from("rotated:[REDACTED]")
         }
     }
 }
@@ -152,41 +186,51 @@ pub mod auth {
 mod student_drill;
 
 fn main() {
-    let pwd_verifier = auth::ConstantTimePasswordVerifier::new("s3cr3t-pass");
-    let mfa_verifier = auth::ConstantTimeOtpVerifier::new("482910");
+    assert!(auth::AuthSession::new("").is_err());
+    assert!(auth::AuthSession::new("   ").is_err());
+    assert!(auth::ConstantTimePasswordVerifier::new("").is_err());
+    assert!(auth::ConstantTimeOtpVerifier::new("").is_err());
+
+    let pwd_verifier = auth::ConstantTimePasswordVerifier::new("s3cr3t-pass").expect("non-empty pwd");
+    let mfa_verifier = auth::ConstantTimeOtpVerifier::new("482910").expect("non-empty otp");
 
     let verified: auth::AuthSession<auth::MfaVerified> = student_drill::complete_mfa_flow(
-        auth::AuthSession::new("sess-42"),
+        auth::AuthSession::new("sess-42").expect("non-empty session id"),
         "s3cr3t-pass",
         &pwd_verifier,
         "482910",
         &mfa_verifier,
     )
     .expect("valid password + mfa must succeed");
-    assert_eq!(verified.rotate_signing_keys(), "rotated:rot-sess-42");
+    assert_ne!(verified.session_id(), "sess-42");
+    assert!(!verified.session_id().contains("sess-42"));
+    assert_eq!(verified.rotate_signing_keys(), "rotated:[REDACTED]");
     assert_eq!(pwd_verifier.call_count(), 1, "password verifier must be called once");
     assert_eq!(mfa_verifier.call_count(), 1, "mfa verifier must be called once");
 
     let dyn_id = format!("dyn-{}", std::process::id());
     let dyn_pw = format!("pw-{}", std::process::id());
     let dyn_otp = format!("otp-{}", std::process::id());
-    let dyn_pwd_v = auth::ConstantTimePasswordVerifier::new(dyn_pw.clone());
-    let dyn_mfa_v = auth::ConstantTimeOtpVerifier::new(dyn_otp.clone());
+    let dyn_pwd_v = auth::ConstantTimePasswordVerifier::new(dyn_pw.clone()).expect("non-empty pwd");
+    let dyn_mfa_v = auth::ConstantTimeOtpVerifier::new(dyn_otp.clone()).expect("non-empty otp");
     let dyn_verified: auth::AuthSession<auth::MfaVerified> = student_drill::complete_mfa_flow(
-        auth::AuthSession::new(dyn_id.clone()),
+        auth::AuthSession::new(dyn_id.clone()).expect("non-empty session id"),
         &dyn_pw,
         &dyn_pwd_v,
         &dyn_otp,
         &dyn_mfa_v,
     )
     .expect("dynamic session flow must succeed");
-    assert_eq!(dyn_verified.rotate_signing_keys(), format!("rotated:rot-{dyn_id}"));
+    assert_ne!(dyn_verified.session_id(), dyn_id);
+    assert!(!dyn_verified.session_id().contains(&dyn_id));
+    assert_ne!(dyn_verified.session_id(), verified.session_id());
+    assert_eq!(dyn_verified.rotate_signing_keys(), "rotated:[REDACTED]");
     assert_eq!(dyn_pwd_v.call_count(), 1, "dynamic password verifier must be called once");
     assert_eq!(dyn_mfa_v.call_count(), 1, "dynamic mfa verifier must be called once");
 
     assert!(
         student_drill::complete_mfa_flow(
-            auth::AuthSession::new("sess-bad-pw"),
+            auth::AuthSession::new("sess-bad-pw").expect("non-empty session id"),
             "wrong-pass",
             &pwd_verifier,
             "482910",
@@ -200,7 +244,7 @@ fn main() {
 
     assert!(
         student_drill::complete_mfa_flow(
-            auth::AuthSession::new("sess-bad-otp"),
+            auth::AuthSession::new("sess-bad-otp").expect("non-empty session id"),
             "s3cr3t-pass",
             &pwd_verifier,
             "000000",
@@ -216,7 +260,8 @@ fn main() {
     let dyn_wrong_otp = format!("bad-otp-{}", std::process::id());
     assert!(
         student_drill::complete_mfa_flow(
-            auth::AuthSession::new(format!("bad-pw-sess-{}", std::process::id())),
+            auth::AuthSession::new(format!("bad-pw-sess-{}", std::process::id()))
+                .expect("non-empty session id"),
             &dyn_wrong_pw,
             &dyn_pwd_v,
             &dyn_otp,
@@ -230,7 +275,8 @@ fn main() {
 
     assert!(
         student_drill::complete_mfa_flow(
-            auth::AuthSession::new(format!("bad-otp-sess-{}", std::process::id())),
+            auth::AuthSession::new(format!("bad-otp-sess-{}", std::process::id()))
+                .expect("non-empty session id"),
             &dyn_pw,
             &dyn_pwd_v,
             &dyn_wrong_otp,
@@ -241,4 +287,18 @@ fn main() {
     );
     assert_eq!(dyn_pwd_v.call_count(), 3, "dynamic password verifier must be invoked");
     assert_eq!(dyn_mfa_v.call_count(), 2, "dynamic wrong OTP must invoke mfa verifier");
+
+    // Verify dual rotation on both verify_password and verify_mfa steps
+    let pwd_step = auth::AuthSession::new("sess-dual-check")
+        .expect("non-empty session id")
+        .verify_password("s3cr3t-pass", &pwd_verifier)
+        .expect("password must verify");
+    let pwd_step_id = pwd_step.session_id().to_string();
+    assert_ne!(pwd_step_id, "sess-dual-check");
+    assert!(!pwd_step_id.contains("sess-dual-check"));
+    let mfa_step = pwd_step
+        .verify_mfa("482910", &mfa_verifier)
+        .expect("mfa must verify");
+    assert_ne!(mfa_step.session_id(), "sess-dual-check");
+    assert_ne!(mfa_step.session_id(), pwd_step_id);
 }

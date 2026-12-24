@@ -8,6 +8,7 @@ fn verified_mfa_session() -> AuthSession<MfaVerified> {
     let pwd = CountingPasswordVerifier::new(&expected_pwd);
     let otp = CountingMfaVerifier::new(&expected_otp);
     let session = AuthSession::new("sess-milestone")
+        .expect("test session id must be non-empty")
         .verify_password(&expected_pwd, &pwd)
         .expect("test password must verify")
         .verify_mfa(&expected_otp, &otp)

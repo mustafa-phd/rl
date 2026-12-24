@@ -147,8 +147,8 @@ fn typestate_mfa_guard_and_rate_limiter_work() {
         std::mem::size_of::<String>()
     );
 
-    let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
-    let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+    let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple").unwrap();
+    let mfa_verifier = ConstantTimeOtpVerifier::new("482910").unwrap();
     assert_eq!(
         format!("{pwd_verifier:?}"),
         "ConstantTimePasswordVerifier([REDACTED])"
@@ -160,24 +160,37 @@ fn typestate_mfa_guard_and_rate_limiter_work() {
 
     assert_eq!(
         AuthSession::new("s1")
+            .unwrap()
             .verify_password("wrong-password", &pwd_verifier)
             .unwrap_err(),
         SessionError::InvalidCredentials
     );
     let pwd_ok = AuthSession::new("s1")
+        .unwrap()
         .verify_password("correct-horse-battery-staple", &pwd_verifier)
         .unwrap();
+    assert_ne!(pwd_ok.session_id(), "s1");
+    assert_eq!(pwd_ok.session_id().len(), 64);
     assert_eq!(
         pwd_ok.verify_mfa("000000", &mfa_verifier).unwrap_err(),
         SessionError::InvalidMfaCode
     );
 
-    let mfa_ok = AuthSession::new("s2")
-        .verify_password("correct-horse-battery-staple", &pwd_verifier)
+    let pwd_s2 = AuthSession::new("s2")
         .unwrap()
-        .verify_mfa("482910", &mfa_verifier)
+        .verify_password("correct-horse-battery-staple", &pwd_verifier)
         .unwrap();
+    let pwd_s2_id = pwd_s2.session_id().to_string();
+    assert_ne!(pwd_s2_id, "s2");
+    assert_eq!(pwd_s2_id.len(), 64);
+    assert!(
+        pwd_s2_id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    let mfa_ok = pwd_s2.verify_mfa("482910", &mfa_verifier).unwrap();
     assert_ne!(mfa_ok.session_id(), "s2");
+    assert_ne!(mfa_ok.session_id(), pwd_s2_id);
     assert_eq!(mfa_ok.session_id().len(), 64);
     assert!(
         mfa_ok
@@ -188,6 +201,7 @@ fn typestate_mfa_guard_and_rate_limiter_work() {
     let receipt = mfa_ok.perform_privileged_action("export");
     assert_eq!(receipt, "[REDACTED]:export");
     assert!(!receipt.contains(mfa_ok.session_id()));
+    assert!(!receipt.contains(&pwd_s2_id));
 
     assert!(verify_otp_constant_time("482910", "482910"));
     assert!(!verify_otp_constant_time("482910", "482911"));
@@ -755,10 +769,10 @@ fn auth_session_implements_zeroize_on_drop_and_redacts_debug() {
     assert_zeroize_on_drop::<AuthSession<PasswordVerified>>();
     assert_zeroize_on_drop::<AuthSession<MfaVerified>>();
 
-    let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
-    let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+    let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple").unwrap();
+    let mfa_verifier = ConstantTimeOtpVerifier::new("482910").unwrap();
 
-    let unauth = AuthSession::new("secret-session-token-42");
+    let unauth = AuthSession::new("secret-session-token-42").unwrap();
     let unauth_debug = format!("{unauth:?}");
     assert!(unauth_debug.contains("[REDACTED]"));
     assert!(!unauth_debug.contains("secret-session-token-42"));
@@ -766,15 +780,86 @@ fn auth_session_implements_zeroize_on_drop_and_redacts_debug() {
     let pwd_ok = unauth
         .verify_password("correct-horse-battery-staple", &pwd_verifier)
         .unwrap();
+    let pwd_id = pwd_ok.session_id().to_string();
     let pwd_debug = format!("{pwd_ok:?}");
     assert!(pwd_debug.contains("[REDACTED]"));
     assert!(!pwd_debug.contains("secret-session-token-42"));
+    assert!(!pwd_debug.contains(&pwd_id));
 
     let mfa_ok = pwd_ok.verify_mfa("482910", &mfa_verifier).unwrap();
     let mfa_debug = format!("{mfa_ok:?}");
     assert!(mfa_debug.contains("[REDACTED]"));
     assert!(!mfa_debug.contains("secret-session-token-42"));
+    assert!(!mfa_debug.contains(&pwd_id));
     assert!(!mfa_debug.contains(mfa_ok.session_id()));
+}
+
+#[test]
+fn auth_session_rejects_empty_constructors_and_rotates_on_every_auth_step() {
+    use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
+
+    assert_send_sync::<NonEmptySecret>();
+    assert_send_sync::<SessionId>();
+    assert_zeroize_on_drop::<NonEmptySecret>();
+    assert_zeroize_on_drop::<SessionId>();
+
+    assert_eq!(
+        AuthSession::new("").unwrap_err(),
+        SessionError::EmptySessionId
+    );
+    assert_eq!(
+        AuthSession::new("   ").unwrap_err(),
+        SessionError::EmptySessionId
+    );
+    assert_eq!(
+        ConstantTimePasswordVerifier::new("").unwrap_err(),
+        SessionError::EmptySecret
+    );
+    assert_eq!(
+        ConstantTimePasswordVerifier::new(" \t ").unwrap_err(),
+        SessionError::EmptySecret
+    );
+    assert_eq!(
+        ConstantTimeOtpVerifier::new("").unwrap_err(),
+        SessionError::EmptySecret
+    );
+    assert_eq!(
+        ConstantTimeOtpVerifier::new(" \n ").unwrap_err(),
+        SessionError::EmptySecret
+    );
+
+    let pwd = ConstantTimePasswordVerifier::new("correct-horse-battery-staple").unwrap();
+    let otp = ConstantTimeOtpVerifier::new("482910").unwrap();
+    let initial_id = "attacker-planted-cookie-99";
+
+    let pwd_a = AuthSession::new(initial_id)
+        .unwrap()
+        .verify_password("correct-horse-battery-staple", &pwd)
+        .unwrap();
+    let pwd_a_id = pwd_a.session_id().to_string();
+    let mfa_a = pwd_a.verify_mfa("482910", &otp).unwrap();
+
+    let pwd_b = AuthSession::new(initial_id)
+        .unwrap()
+        .verify_password("correct-horse-battery-staple", &pwd)
+        .unwrap();
+    let pwd_b_id = pwd_b.session_id().to_string();
+    let mfa_b = pwd_b.verify_mfa("482910", &otp).unwrap();
+
+    for id in [
+        &pwd_a_id[..],
+        mfa_a.session_id(),
+        &pwd_b_id[..],
+        mfa_b.session_id(),
+    ] {
+        assert_eq!(id.len(), 64);
+        assert!(id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_ne!(id, initial_id);
+    }
+    assert_ne!(pwd_a_id, mfa_a.session_id());
+    assert_ne!(pwd_b_id, mfa_b.session_id());
+    assert_ne!(pwd_a_id, pwd_b_id);
+    assert_ne!(mfa_a.session_id(), mfa_b.session_id());
 }
 
 #[test]

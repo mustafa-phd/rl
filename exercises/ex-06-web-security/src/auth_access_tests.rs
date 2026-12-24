@@ -148,13 +148,32 @@ fn test_canonical_email() {
 
 #[test]
 fn test_mfa_typestate_session() {
+    for blank in ["", " ", "   ", "\t\n"] {
+        assert_eq!(
+            ConstantTimePasswordVerifier::new(blank).unwrap_err(),
+            AuthError::EmptySecret,
+            "ConstantTimePasswordVerifier::new must reject blank input {blank:?}"
+        );
+        assert_eq!(
+            ConstantTimeOtpVerifier::new(blank).unwrap_err(),
+            AuthError::EmptySecret,
+            "ConstantTimeOtpVerifier::new must reject blank input {blank:?}"
+        );
+        assert_eq!(
+            AuthSession::new(blank).unwrap_err(),
+            AuthError::EmptySessionId,
+            "AuthSession::new must reject blank input {blank:?}"
+        );
+    }
+
     let expected_pwd = dynamic_test_secret("pwd");
     let wrong_pwd = format!("{expected_pwd}-wrong");
     let expected_otp = dynamic_test_secret("otp");
     let wrong_otp = format!("{expected_otp}-wrong");
 
-    let raw_pwd_verifier = ConstantTimePasswordVerifier::new(&expected_pwd);
-    let raw_mfa_verifier = ConstantTimeOtpVerifier::new(&expected_otp);
+    let raw_pwd_verifier =
+        ConstantTimePasswordVerifier::new(&expected_pwd).expect("non-empty password");
+    let raw_mfa_verifier = ConstantTimeOtpVerifier::new(&expected_otp).expect("non-empty OTP");
 
     let pwd_debug = format!("{raw_pwd_verifier:?}");
     assert!(pwd_debug.contains("[REDACTED]"));
@@ -169,6 +188,7 @@ fn test_mfa_typestate_session() {
 
     assert_eq!(
         AuthSession::new("s1")
+            .expect("non-empty session id")
             .verify_password(&wrong_pwd, &pwd_verifier)
             .unwrap_err(),
         AuthError::InvalidCredentials
@@ -181,12 +201,23 @@ fn test_mfa_typestate_session() {
     assert_eq!(mfa_verifier.calls(), 0);
 
     let pwd_ok = AuthSession::new("s1")
+        .expect("non-empty session id")
         .verify_password(&expected_pwd, &pwd_verifier)
         .expect("password should succeed");
     assert_eq!(
         pwd_verifier.calls(),
         2,
         "verify_password must invoke PasswordVerifier on acceptance"
+    );
+    assert!(!pwd_ok.session_id().trim().is_empty());
+    assert_ne!(
+        pwd_ok.session_id(),
+        "s1",
+        "verify_password must rotate session_id immediately (OWASP ASVS V3.2.1)"
+    );
+    assert!(
+        !pwd_ok.session_id().contains("s1"),
+        "rotated session_id must not embed the pre-auth session_id"
     );
     assert_eq!(
         pwd_ok.verify_mfa(&wrong_otp, &mfa_verifier).unwrap_err(),
@@ -198,9 +229,16 @@ fn test_mfa_typestate_session() {
         "verify_mfa must invoke MfaVerifier on rejection"
     );
 
-    let mfa_ok = AuthSession::new("s2")
+    let pwd_s2 = AuthSession::new("s2")
+        .expect("non-empty session id")
         .verify_password(&expected_pwd, &pwd_verifier)
-        .expect("password should succeed")
+        .expect("password should succeed");
+    let pwd_s2_id = pwd_s2.session_id().to_string();
+    assert!(!pwd_s2_id.trim().is_empty());
+    assert_ne!(pwd_s2_id, "s2");
+    assert!(!pwd_s2_id.contains("s2"));
+
+    let mfa_ok = pwd_s2
         .verify_mfa(&expected_otp, &mfa_verifier)
         .expect("MFA should succeed");
     assert_eq!(pwd_verifier.calls(), 3);
@@ -210,13 +248,39 @@ fn test_mfa_typestate_session() {
         "verify_mfa must invoke MfaVerifier on acceptance"
     );
 
+    let pwd_s2_repeat = AuthSession::new("s2")
+        .expect("non-empty session id")
+        .verify_password(&expected_pwd, &pwd_verifier)
+        .expect("repeat password should succeed");
+    let pwd_s2_repeat_id = pwd_s2_repeat.session_id().to_string();
+    let mfa_repeat = pwd_s2_repeat
+        .verify_mfa(&expected_otp, &mfa_verifier)
+        .expect("repeat MFA should succeed");
+
+    assert_ne!(
+        pwd_s2_id, pwd_s2_repeat_id,
+        "repeated verify_password calls must produce distinct session IDs"
+    );
+    assert_ne!(
+        mfa_ok.session_id(),
+        mfa_repeat.session_id(),
+        "repeated verify_mfa calls must produce distinct session IDs"
+    );
+
     let session_debug = format!("{mfa_ok:?}");
     assert!(session_debug.contains("[REDACTED]"));
-    assert!(!session_debug.contains("rot-s2"));
+    assert!(!session_debug.contains(mfa_ok.session_id()));
+    assert!(!session_debug.contains(&pwd_s2_id));
     assert!(!session_debug.contains("s2"));
+    assert!(!mfa_ok.session_id().trim().is_empty());
     assert_ne!(mfa_ok.session_id(), "s2");
-    assert_eq!(mfa_ok.session_id(), "rot-s2");
-    assert_eq!(mfa_ok.perform_privileged_action("export"), "rot-s2:export");
+    assert_ne!(mfa_ok.session_id(), pwd_s2_id);
+    assert!(!mfa_ok.session_id().contains("s2"));
+    assert!(!mfa_ok.session_id().contains(&pwd_s2_id));
+    let receipt = mfa_ok.perform_privileged_action("export");
+    assert_eq!(receipt, "[REDACTED]:export");
+    assert!(!receipt.contains(mfa_ok.session_id()));
+    assert!(!receipt.contains(&pwd_s2_id));
 }
 
 #[test]
