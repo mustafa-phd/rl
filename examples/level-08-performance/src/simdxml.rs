@@ -51,9 +51,10 @@ pub type XmlTokenSpan = crate::SpanEntry<XmlTokenKind>;
 pub type XmlSpanTape = crate::SpanTape<XmlTokenKind>;
 
 impl XmlTokenSpan {
-    /// استرجاع شريحة `&'a [u8]` صفرية النسخ بزمن `O(1)` عبر إزاحة الترويسة الحتمية لكل نوع رمز XML.
+    /// استرجاع شريحة `&'a [u8]` صفرية النسخ بزمن `O(1)` عبر إزاحة الترويسة الحتمية لكل نوع رمز XML
+    /// مع فحص الفيضان والحدود، وإرجاع `None` بدل `panic!` عند تمرير مخزن مبتور أو غير مطابق.
     #[inline]
-    pub fn slice<'a>(&self, input: &'a [u8]) -> &'a [u8] {
+    pub fn slice<'a>(&self, input: &'a [u8]) -> Option<&'a [u8]> {
         let header_offset = match self.kind {
             XmlTokenKind::Text => 0,
             XmlTokenKind::StartTag => 1,
@@ -61,24 +62,29 @@ impl XmlTokenSpan {
             XmlTokenKind::Comment => 4,
             XmlTokenKind::CData => 9,
         };
-        let start = self.pos + header_offset;
-        &input[start..start + self.len]
+        self.checked_slice_with_offset(input, header_offset)
     }
 
-    /// تحويل مدخل الإزاحة إلى [`XmlToken`] يحمل الشريحة المستعارة من `input`.
+    /// تحويل مدخل الإزاحة إلى [`XmlToken`] يحمل الشريحة المستعارة من `input`، أو `None` عند تجاوز الحدود.
     #[inline]
-    pub fn to_token<'a>(&self, input: &'a [u8]) -> XmlToken<'a> {
-        XmlToken {
+    pub fn to_token<'a>(&self, input: &'a [u8]) -> Option<XmlToken<'a>> {
+        Some(XmlToken {
             kind: self.kind,
-            pos: self.pos,
-            slice: self.slice(input),
-        }
+            pos: self.pos(),
+            slice: self.slice(input)?,
+        })
     }
 }
 
 #[inline]
 fn spans_to_tape<'a>(spans: &[XmlTokenSpan], input: &'a [u8]) -> XmlTape<'a> {
-    spans.iter().map(|span| span.to_token(input)).collect()
+    spans
+        .iter()
+        .map(|span| {
+            span.to_token(input)
+                .expect("internal XML scanner invariant: span within input")
+        })
+        .collect()
 }
 
 #[inline]
@@ -103,11 +109,11 @@ pub fn scan_xml_naive_into(input: &[u8], out: &mut XmlSpanTape) {
             continue;
         }
         if text_start < i {
-            out.push(XmlTokenSpan {
-                kind: XmlTokenKind::Text,
-                pos: text_start,
-                len: i - text_start,
-            });
+            out.push(XmlTokenSpan::new(
+                XmlTokenKind::Text,
+                text_start,
+                i - text_start,
+            ));
         }
 
         let open_pos = i;
@@ -116,11 +122,11 @@ pub fn scan_xml_naive_into(input: &[u8], out: &mut XmlSpanTape) {
             let Some(end) = find_delim3(input, content_start, b"]]>") else {
                 return;
             };
-            out.push(XmlTokenSpan {
-                kind: XmlTokenKind::CData,
-                pos: open_pos,
-                len: end - content_start,
-            });
+            out.push(XmlTokenSpan::new(
+                XmlTokenKind::CData,
+                open_pos,
+                end - content_start,
+            ));
             i = end + 3;
             text_start = i;
         } else if input[i..].starts_with(b"<!--") {
@@ -128,11 +134,11 @@ pub fn scan_xml_naive_into(input: &[u8], out: &mut XmlSpanTape) {
             let Some(end) = find_delim3(input, content_start, b"-->") else {
                 return;
             };
-            out.push(XmlTokenSpan {
-                kind: XmlTokenKind::Comment,
-                pos: open_pos,
-                len: end - content_start,
-            });
+            out.push(XmlTokenSpan::new(
+                XmlTokenKind::Comment,
+                open_pos,
+                end - content_start,
+            ));
             i = end + 3;
             text_start = i;
         } else {
@@ -153,11 +159,7 @@ pub fn scan_xml_naive_into(input: &[u8], out: &mut XmlSpanTape) {
                         } else {
                             XmlTokenKind::StartTag
                         };
-                        out.push(XmlTokenSpan {
-                            kind,
-                            pos: open_pos,
-                            len: j - slice_start,
-                        });
+                        out.push(XmlTokenSpan::new(kind, open_pos, j - slice_start));
                         i = j + 1;
                         text_start = i;
                         closed = true;
@@ -174,11 +176,11 @@ pub fn scan_xml_naive_into(input: &[u8], out: &mut XmlSpanTape) {
     }
 
     if text_start < len {
-        out.push(XmlTokenSpan {
-            kind: XmlTokenKind::Text,
-            pos: text_start,
-            len: len - text_start,
-        });
+        out.push(XmlTokenSpan::new(
+            XmlTokenKind::Text,
+            text_start,
+            len - text_start,
+        ));
     }
 }
 
@@ -370,11 +372,11 @@ impl<'a> XmlScanState<'a> {
                     }
                     let pos = base + active_lt.trailing_zeros() as usize;
                     if text_start < pos {
-                        self.out.push(XmlTokenSpan {
-                            kind: XmlTokenKind::Text,
-                            pos: text_start,
-                            len: pos - text_start,
-                        });
+                        self.out.push(XmlTokenSpan::new(
+                            XmlTokenKind::Text,
+                            text_start,
+                            pos - text_start,
+                        ));
                     }
 
                     if input[pos..].starts_with(b"<![CDATA[") {
@@ -419,11 +421,11 @@ impl<'a> XmlScanState<'a> {
                         break;
                     }
                     let end_pos = base + active_end.trailing_zeros() as usize;
-                    self.out.push(XmlTokenSpan {
-                        kind: XmlTokenKind::CData,
-                        pos: open_pos,
-                        len: (end_pos - 2) - content_start,
-                    });
+                    self.out.push(XmlTokenSpan::new(
+                        XmlTokenKind::CData,
+                        open_pos,
+                        (end_pos - 2) - content_start,
+                    ));
                     self.mode = ScanMode::Text {
                         text_start: end_pos + 1,
                     };
@@ -439,11 +441,11 @@ impl<'a> XmlScanState<'a> {
                         break;
                     }
                     let end_pos = base + active_end.trailing_zeros() as usize;
-                    self.out.push(XmlTokenSpan {
-                        kind: XmlTokenKind::Comment,
-                        pos: open_pos,
-                        len: (end_pos - 2) - content_start,
-                    });
+                    self.out.push(XmlTokenSpan::new(
+                        XmlTokenKind::Comment,
+                        open_pos,
+                        (end_pos - 2) - content_start,
+                    ));
                     self.mode = ScanMode::Text {
                         text_start: end_pos + 1,
                     };
@@ -551,11 +553,8 @@ impl<'a> XmlScanState<'a> {
         } else {
             XmlTokenKind::StartTag
         };
-        self.out.push(XmlTokenSpan {
-            kind,
-            pos: open_pos,
-            len: close_pos - slice_start,
-        });
+        self.out
+            .push(XmlTokenSpan::new(kind, open_pos, close_pos - slice_start));
         self.mode = ScanMode::Text {
             text_start: close_pos + 1,
         };
@@ -567,11 +566,11 @@ impl<'a> XmlScanState<'a> {
         if let ScanMode::Text { text_start } = self.mode
             && text_start < input_len
         {
-            self.out.push(XmlTokenSpan {
-                kind: XmlTokenKind::Text,
-                pos: text_start,
-                len: input_len - text_start,
-            });
+            self.out.push(XmlTokenSpan::new(
+                XmlTokenKind::Text,
+                text_start,
+                input_len - text_start,
+            ));
         }
     }
 }
@@ -1386,7 +1385,10 @@ mod tests {
             scan_xml_simd_into,
         ] {
             scan_fn(&payload, &mut spans);
-            let reconstructed: XmlTape<'_> = spans.iter().map(|s| s.to_token(&payload)).collect();
+            let reconstructed: XmlTape<'_> = spans
+                .iter()
+                .map(|s| s.to_token(&payload).expect("valid span"))
+                .collect();
             assert_eq!(reconstructed, expected);
             assert_eq!(spans.capacity(), initial_cap);
         }
@@ -1394,5 +1396,26 @@ mod tests {
         scan_xml_simd_into(b"", &mut spans);
         assert!(spans.is_empty());
         assert_eq!(spans.capacity(), initial_cap);
+    }
+
+    #[test]
+    fn xml_span_checked_slice_returns_none_on_mismatched_or_overflowing_inputs() {
+        let input = b"<item><![CDATA[raw]]></item>";
+        let mut spans = XmlSpanTape::new();
+        scan_xml_simd_into(input, &mut spans);
+        let cdata = spans[1];
+        assert_eq!(cdata.slice(input), Some(&b"raw"[..]));
+        // مدخل مبتور يرجع None دون panic
+        assert_eq!(cdata.slice(b"<item>"), None);
+        assert_eq!(cdata.to_token(b"<item>"), None);
+
+        // فيضان pos + header_offset (9 لـ CData) وفيضان start + len يرجعان None دون panic
+        let overflow_header = XmlTokenSpan::new(XmlTokenKind::CData, usize::MAX - 3, 1);
+        assert_eq!(overflow_header.slice(input), None);
+        assert_eq!(overflow_header.to_token(input), None);
+
+        let overflow_len = XmlTokenSpan::new(XmlTokenKind::Comment, 0, usize::MAX);
+        assert_eq!(overflow_len.slice(input), None);
+        assert_eq!(overflow_len.to_token(input), None);
     }
 }

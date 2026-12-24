@@ -32,29 +32,35 @@ pub type TokenSpan = crate::SpanEntry<TokenKind>;
 pub type TokenSpanTape = crate::SpanTape<TokenKind>;
 
 impl TokenSpan {
-    /// استرجاع شريحة `&'a [u8]` صفرية النسخ بزمن `O(1)` من المدخل الأصلي.
+    /// استرجاع شريحة `&'a [u8]` صفرية النسخ بزمن `O(1)` من المدخل الأصلي مع فحص الفيضان والحدود.
+    ///
+    /// يعيد `None` بدل `panic!` إذا مرّر المستدعي مخزنًا مبتورًا أو غير مطابق للشريط.
     #[inline]
-    pub fn slice<'a>(&self, input: &'a [u8]) -> &'a [u8] {
-        match self.kind {
-            TokenKind::String => &input[self.pos + 1..self.pos + 1 + self.len],
-            _ => &input[self.pos..self.pos + 1],
-        }
+    pub fn slice<'a>(&self, input: &'a [u8]) -> Option<&'a [u8]> {
+        let extra_offset = usize::from(matches!(self.kind, TokenKind::String));
+        self.checked_slice_with_offset(input, extra_offset)
     }
 
-    /// تحويل مدخل الإزاحة إلى [`Token`] يحمل الشريحة المستعارة من `input`.
+    /// تحويل مدخل الإزاحة إلى [`Token`] يحمل الشريحة المستعارة من `input`، أو `None` عند تجاوز الحدود.
     #[inline]
-    pub fn to_token<'a>(&self, input: &'a [u8]) -> Token<'a> {
-        Token {
+    pub fn to_token<'a>(&self, input: &'a [u8]) -> Option<Token<'a>> {
+        Some(Token {
             kind: self.kind,
-            pos: self.pos,
-            slice: self.slice(input),
-        }
+            pos: self.pos(),
+            slice: self.slice(input)?,
+        })
     }
 }
 
 #[inline]
 fn spans_to_tape<'a>(spans: &[TokenSpan], input: &'a [u8]) -> Tape<'a> {
-    spans.iter().map(|span| span.to_token(input)).collect()
+    spans
+        .iter()
+        .map(|span| {
+            span.to_token(input)
+                .expect("internal scanner invariant: span within input")
+        })
+        .collect()
 }
 
 /// توليد قناع 8-بت بحيث يكون البت `i` مضاءً (`1`) إذا كان البايت `i` في الكلمة `word` يساوي `target`.
@@ -225,11 +231,11 @@ pub fn scan_naive_into(input: &[u8], out: &mut TokenSpanTape) {
                 continue;
             }
             if b == b'"' {
-                out.push(TokenSpan {
-                    kind: TokenKind::String,
-                    pos: open_quote,
-                    len: pos - (open_quote + 1),
-                });
+                out.push(TokenSpan::new(
+                    TokenKind::String,
+                    open_quote,
+                    pos - (open_quote + 1),
+                ));
                 in_string = false;
             }
             continue;
@@ -240,7 +246,7 @@ pub fn scan_naive_into(input: &[u8], out: &mut TokenSpanTape) {
             continue;
         }
         if let Some(kind) = structural_kind(b) {
-            out.push(TokenSpan { kind, pos, len: 1 });
+            out.push(TokenSpan::new(kind, pos, 1));
         }
     }
 }
@@ -303,16 +309,13 @@ impl<'a> SwarState<'a> {
             let byte = input[pos];
             if byte == b'"' {
                 if let Some(start) = self.open_quote.take() {
-                    self.out.push(TokenSpan {
-                        kind: TokenKind::String,
-                        pos: start,
-                        len: pos - (start + 1),
-                    });
+                    self.out
+                        .push(TokenSpan::new(TokenKind::String, start, pos - (start + 1)));
                 } else {
                     self.open_quote = Some(pos);
                 }
             } else if let Some(kind) = structural_kind(byte) {
-                self.out.push(TokenSpan { kind, pos, len: 1 });
+                self.out.push(TokenSpan::new(kind, pos, 1));
             }
         }
     }
@@ -401,16 +404,13 @@ impl<'a> BlockState64<'a> {
             let byte = input[pos];
             if byte == b'"' {
                 if let Some(start) = self.open_quote.take() {
-                    self.out.push(TokenSpan {
-                        kind: TokenKind::String,
-                        pos: start,
-                        len: pos - (start + 1),
-                    });
+                    self.out
+                        .push(TokenSpan::new(TokenKind::String, start, pos - (start + 1)));
                 } else {
                     self.open_quote = Some(pos);
                 }
             } else if let Some(kind) = STRUCT_KIND_LUT[byte as usize] {
-                self.out.push(TokenSpan { kind, pos, len: 1 });
+                self.out.push(TokenSpan::new(kind, pos, 1));
             }
         }
     }
@@ -1201,7 +1201,10 @@ mod tests {
             scan_simd_into,
         ] {
             scan_fn(&payload, &mut spans);
-            let reconstructed: Tape<'_> = spans.iter().map(|s| s.to_token(&payload)).collect();
+            let reconstructed: Tape<'_> = spans
+                .iter()
+                .map(|s| s.to_token(&payload).expect("valid span"))
+                .collect();
             assert_eq!(reconstructed, expected);
             assert_eq!(spans.capacity(), initial_cap);
         }
@@ -1210,6 +1213,31 @@ mod tests {
         scan_simd_into(b"", &mut spans);
         assert!(spans.is_empty());
         assert_eq!(spans.capacity(), initial_cap);
+    }
+
+    #[test]
+    fn token_span_checked_slice_returns_none_on_mismatched_or_overflowing_inputs() {
+        let input = br#"{"key":"value"}"#;
+        let mut spans = TokenSpanTape::new();
+        scan_simd_into(input, &mut spans);
+        let value_span = spans[3];
+        assert_eq!(value_span.slice(input), Some(&b"value"[..]));
+        // مدخل مبتور أو غير مطابق يرجع None دون panic
+        assert_eq!(value_span.slice(b"short"), None);
+        assert_eq!(value_span.to_token(b"short"), None);
+
+        // إزاحات فائضة أو خارج الحدود ترجع None دون panic
+        let overflow_string = TokenSpan::new(TokenKind::String, usize::MAX, 1);
+        assert_eq!(overflow_string.slice(input), None);
+        assert_eq!(overflow_string.to_token(input), None);
+
+        let overflow_len = TokenSpan::new(TokenKind::String, 1, usize::MAX);
+        assert_eq!(overflow_len.slice(input), None);
+        assert_eq!(overflow_len.to_token(input), None);
+
+        let oob_struct = TokenSpan::new(TokenKind::LBrace, input.len(), 1);
+        assert_eq!(oob_struct.slice(input), None);
+        assert_eq!(oob_struct.to_token(input), None);
     }
 
     #[test]
