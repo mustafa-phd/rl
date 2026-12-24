@@ -4,7 +4,14 @@
 
 وبالتوازي مع ذلك، ميّز بدقة بين **ثوابت السلامة (`Safety Invariants`)** و **ثوابت الصلاحية (`Validity Invariants`)** قبل تطبيق **هرم الثقة المتدرج**.
 
-**خريطة الدرس:** نبدأ بمثال `RegisterId<const BANKS: usize>` والفرق بين ضمان النوع وحذف LLVM لفحص الحدود، ثم نطبّق `Sealed Typestate` مع `PhantomData<fn() -> P>` ومدقّق تشفيري (`HandshakeVerifier`) يقضي على العمى المنطقي (`Boolean Blindness`)، يليه مبدأ `Parse, Don't Validate`، ثم التمييز بين ثوابت السلامة والصلاحية، ونختم بنمط النواة الوظيفية والغلاف الإمرائي.
+**خريطة الدرس:** نبدأ بتأسيس `Const Generics` وبوابات البناء (`bool::then_some`) قبل مثال `RegisterId<BANKS>`، ثم نؤسّس لـ `Sealed Typestate` (`PhantomData<fn() -> P>` و`mod sealed`) ونطبّق مدقّقًا تشفيريًا يقضي على العمى المنطقي، يليه مبدأ `Parse, Don't Validate`، ثم ثوابت السلامة والصلاحية، ونختم بالنواة الوظيفية والغلاف الإمرائي.
+
+## التأسيس اللغوي: `Const Generics` وبوابات البناء (`Smart Constructors`)
+
+قبل قراءة مثال `RegisterId<BANKS>`، تعرّف على التركيبين اللذين يحوّلان فحوصات الحدود إلى ثوابت مضمونة بنظام الأنواع:
+
+- **`RegisterId<const BANKS: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `BANKS` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `RegisterId<4>` و `RegisterId<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك قراءة مصفوفة `[u32; 4]` بمعرّف `RegisterId<8>`!
+- **`(cond).then_some(Self(raw))` (`bool::then_some` مقابل `bool::then`):** دالة قياسية على `bool` تُرجع `Some(val)` إذا كان الشرط `true` و `None` إذا كان `false` — مثالية لبوابات البناء (`Smart Constructors`). **الفارق الدقيق:** `then_some(expr)` تُقيّم `expr` **مباشرةً (`Eager`)** حتى لو كان الشرط `false` (ممتازة لقيم رخيصة مثل `Self(raw)`), بينما `then(|| expr)` تُقيّم الإغلاق **بشكل كسول (`Lazy`)** فقط عند تحقق الشرط (ضرورية إذا كان البناء يُخصّص ذاكرة على الكومة أو ينفّذ عملية مكلفة).
 
 ## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`RegisterId<BANKS>`) يضمن عدم الـ `panic!`
 
@@ -55,18 +62,14 @@ fn main() {
 cargo asm --release my_crate::load_register
 ```
 
-### تفكيك صياغة Rust من المبادئ الأولى (كيف تُشغّل الأنواع كأدوات إثبات بصفر كلفة؟)
+### تفكيك صياغة `Sealed Typestate` من المبادئ الأولى (`PhantomData<fn() -> P>` و `mod sealed`)
 
-- **`RegisterId<const BANKS: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `BANKS` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `RegisterId<4>` و `RegisterId<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك قراءة مصفوفة `[u32; 4]` بمعرّف `RegisterId<8>`!
-- **الانتقالات المختومة (`Session<P: Phase>` بـ `PhantomData<fn() -> P>` و `mod sealed`):** في التصميم الموجّه للبرهان، يُنقل شرط ترتيب البروتوكول (`Disconnected → Handshaking → Authenticated`) من فرضية يحتاج المدقّق الصوري لإثباتها إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي:
-  - **لماذا `PhantomData<fn() -> P>` بدل `PhantomData<P>`؟** في Rust يرفض المترجم أي معامل نوع غير مستخدَم في الحقول بخطأ **`E0392`**. كلّ من `PhantomData<P>` و `PhantomData<fn() -> P>` حجمه **`0` بايت** ويُشبع `E0392` ويحفظ **التغاير الطردي (`Covariance`)** على `P`، لكن بينهما فارقان حاسمان:
-    - **`PhantomData<P>`** يخبر المترجم أن الهيكل **يملك** قيمة من `P`؛ فيُفعّل **فحص الإسقاط (`Drop Check / dropck`)** كأن `P` سيُدمَّر عند إسقاط الهيكل، و**يُسرّب `!Send`/`!Sync`** من `P` إلى `Session<P>` (فيمنع نقل الجلسة بين خيوط `Tokio` إذا حوت علامة الحالة حقلًا غير متزامن).
-    - **`PhantomData<fn() -> P>`** يمثّل مؤشّر دالة يُعيد `P` بلا ملكية؛ فيُبقي الهيكل **متغايرًا طرديًا (`Covariant`)** على `P`، ويُلغي التزامات **`dropck`**، ويظل **`Send + Sync`** دائمًا مهما كانت سمات `P`!
-  - **لماذا `pub struct Disconnected(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع بناء `Authenticated(())` خارجيًا (**`E0423`** لهيكل الصف، مقابل **`E0451`** للهياكل المسماة `{ .. }`)، بينما تقصر `mod sealed` تنفيذ `Phase` على الوحدة الحالية فقط (راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
+قبل بناء آلة المصافحة `Session<P>` أدناه، افهم كيف يُنقل شرط ترتيب البروتوكول (`Disconnected → Handshaking → Authenticated`) من فرضية يحتاج المدقّق الصوري لإثباتها إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي:
 
-#### بوابات البناء (`Smart Constructors`: `bool::then_some` مقابل `bool::then`)
-
-- **`(v > 0).then_some(Self(v))` (`bool::then_some` مقابل `bool::then`):** دالة قياسية على `bool` تُرجع `Some(val)` إذا كان الشرط `true` و `None` إذا كان `false` — مثالية لبوابات البناء (`Smart Constructors`). **الفارق الدقيق:** `then_some(expr)` تُقيّم `expr` **مباشرةً (`Eager`)** حتى لو كان الشرط `false` (ممتازة لقيم رخيصة مثل `Self(v)`), بينما `then(|| expr)` تُقيّم الإغلاق **بشكل كسول (`Lazy`)** فقط عند تحقق الشرط (ضرورية إذا كان البناء يُخصّص ذاكرة على الكومة أو ينفّذ عملية مكلفة).
+- **لماذا `PhantomData<fn() -> P>` بدل `PhantomData<P>`؟** في Rust يرفض المترجم أي معامل نوع غير مستخدَم في الحقول بخطأ **`E0392`**. كلّ من `PhantomData<P>` و `PhantomData<fn() -> P>` حجمه **`0` بايت** ويُشبع `E0392` ويحفظ **التغاير الطردي (`Covariance`)** على `P`، لكن بينهما فارقان حاسمان:
+  - **`PhantomData<P>`** يخبر المترجم أن الهيكل **يملك** قيمة من `P`؛ فيُفعّل **فحص الإسقاط (`Drop Check / dropck`)** كأن `P` سيُدمَّر عند إسقاط الهيكل، و**يُسرّب `!Send`/`!Sync`** من `P` إلى `Session<P>` (فيمنع نقل الجلسة بين خيوط `Tokio` إذا حوت علامة الحالة حقلًا غير متزامن).
+  - **`PhantomData<fn() -> P>`** يمثّل مؤشّر دالة يُعيد `P` بلا ملكية؛ فيُبقي الهيكل **متغايرًا طرديًا (`Covariant`)** على `P`، ويُلغي التزامات **`dropck`**، ويظل **`Send + Sync`** دائمًا مهما كانت سمات `P`!
+- **لماذا `pub struct Disconnected(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع بناء `Authenticated(())` خارجيًا (**`E0423`** لهيكل الصف، مقابل **`E0451`** للهياكل المسماة `{ .. }`)، بينما تقصر `mod sealed` تنفيذ `Phase` على الوحدة الحالية فقط (راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
 
 ### خطأ قريب (Near-Miss)
 

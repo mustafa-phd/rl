@@ -7,7 +7,17 @@
 > - **دفاعات الذاكرة و`Spectre`:** راجع [الدرس 11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 > - **داخليات `HSM` و`TPM 2.0` و`PKCS#11`:** مرجعها القياسي في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
-**خريطة الدرس:** نبدأ بمثال المقارنة ثابتة الزمن وتصفير الأسرار، ثم نشرح ميكانيكا القنوات الجانبية وتحسينات LLVM، وهندسة `AEAD` (`AAD` و`Nonce`)، ونختم بهرمية المفاتيح (`HKDF`، `PFS`، `HSM`/`KMS`).
+**خريطة الدرس:** نبدأ بتفكيك صياغة Rust للعمليات ثابتة الزمن وتصفير الأسرار (`wrapping_sub`، `black_box`، و `Drop` مع `write_volatile` و `compiler_fence`)، ثم نطبّقها في مثال عملي، ثم نشرح ميكانيكا القنوات الجانبية وتحسينات LLVM، وهندسة `AEAD` (`AAD` و`Nonce`)، ونختم بهرمية المفاتيح (`HKDF`، `PFS`، `HSM`/`KMS`).
+
+## تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `Drop` + `write_volatile`، و `subtle::Choice`)
+
+قبل كتابة دوال المقارنة والتبديل والتصفير، تضبط خمس بدائيات لغوية السلوك الثابت الزمن وحتمية المسح:
+
+- **`for (&x, &y) in expected.iter().zip(actual.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
+- **`let mask = 0u32.wrapping_sub(u32::from(swap & 1));` و `std::hint::black_box`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u32.wrapping_sub(0) == 0x0000_0000` و `0u32.wrapping_sub(1) == 0xFFFF_FFFF` بلا أي تفرّع شرطي (`if`)؛ ثم يبدّل `delta = (*x ^ *y) & mask` القيمتين بعمليات `XOR` ثابتة الزمن. نستخدم `black_box` هنا كحاجز تعليمي لإخفاء القيمة عن محسّن المترجم، بينما نعتمد `subtle::Choice` في الإنتاج.
+- **`struct RoundKeySchedule` (هيكل مُنمَّط بلا `Debug` وبـ `impl Drop`):** تغليف كلمات الجولات (`[u32; 8]`) والوسم في هيكل بحقول خاصة يمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند الخروج من النطاق حتى أثناء فك المكدّس (`unwinding`).
+- **`unsafe { ptr::write_volatile(word, 0u32); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u32` ضمنيًا إلى مؤشّر خام `*mut u32`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
+- **`#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`:** في الإنتاج، تولّد `zeroize` تنفيذ `Drop` الآمن وتصفّر حتى السعة الاحتياطية (`len..capacity`)، بينما يخفي `subtle::Choice` البتّ المنطقي عن محسّن LLVM لمنع تحويله إلى تفرّع.
 
 ## مثال عملي
 
@@ -78,14 +88,6 @@ fn main() {
     println!("constant-time tag mask & cswap passed; schedule will zeroize on drop");
 } // هنا يُستدعى Drop وتُمسح كلمات الجولات والوسم حتميًا
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `Drop` + `write_volatile`، و `subtle::Choice`)
-
-- **`for (&x, &y) in expected.iter().zip(actual.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
-- **`let mask = 0u32.wrapping_sub(u32::from(swap & 1));`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u32.wrapping_sub(0) == 0x0000_0000` و `0u32.wrapping_sub(1) == 0xFFFF_FFFF` بلا أي تفرّع شرطي (`if`)؛ ثم يبدّل `delta = (*x ^ *y) & mask` القيمتين بعمليات `XOR` ثابتة الزمن.
-- **`struct RoundKeySchedule` (هيكل مُنمَّط بلا `Debug` وبـ `impl Drop`):** تغليف كلمات الجولات (`[u32; 8]`) والوسم في هيكل بحقول خاصة يمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند الخروج من النطاق حتى أثناء فك المكدّس (`unwinding`).
-- **`unsafe { ptr::write_volatile(word, 0u32); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u32` ضمنيًا إلى مؤشّر خام `*mut u32`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
-- **`#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`:** في الإنتاج، تولّد `zeroize` تنفيذ `Drop` الآمن وتصفّر حتى السعة الاحتياطية (`len..capacity`)، بينما يخفي `subtle::Choice` البتّ المنطقي عن محسّن LLVM لمنع تحويله إلى تفرّع.
 
 ### خطأ قريب (Near-Miss)
 

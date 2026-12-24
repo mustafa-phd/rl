@@ -2,7 +2,7 @@
 
 **Kani** (من AWS) هو مدقّق صوري لـ Rust يترجم دالتك عبر `MIR -> GotoC` إلى معادلات منطقية يحلّها **محرك SAT/SMT (`CBMC`)** ليُبرهن رياضيًا على **جميع المدخلات الممكنة** (مثل كل قيم `u64` البالغة $2^{64}$) أن الكود خالٍ من **`panic!` والفيضان الحسابي والقسمة على صفر ومؤشرات الذاكرة غير الصالحة (`null`/المتدلّية/خارج الحدود)** ويحقق شروط `assert!` — أو يُخرج **مثالًا مضادًا ملموسًا (`Counterexample`)** خلال ثوانٍ!
 
-**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل لدالة قسمة سقفية خالية من الفيضان (`ceil_div_u32`) مع حزمة برهان Kani، ثم نفكّك صياغة Rust من المبادئ الأولى (`#[cfg(kani)]`، `#[kani::proof]`، و `#[kani::unwind(N)]`).
+**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل لدالة قسمة سقفية خالية من الفيضان (`ceil_div_u32`)، ثم نفكّك صياغة Kani من المبادئ الأولى (`#[cfg(kani)]`، `#[kani::proof]`، `kani::any()`، `kani::assume`، و `#[kani::unwind(N)]`) قبل كتابة أول حزمة برهان حقيقية.
 
 بعدها ننتقل إلى أدوات المهندس المتقدم في Kani: فحوصات القابلية للوصول **`kani::cover!`**، وتنفيذ **`kani::Arbitrary`** المخصّص، والعزل بـ **`#[kani::stub]`**، و **عقود الدوال التركيبية (`Function Contracts` مع `#[kani::stub_verified]`)**، وأخيرًا توليد اختبارات وحدة حتمية عبر **`--concrete-playback`**.
 
@@ -29,6 +29,15 @@ fn main() {
     println!("ceil_div_u32 verified on boundary values");
 }
 ```
+
+### تفكيك صياغة Kani من المبادئ الأولى (كيف تتعايش حزم البرهان مع `cargo build`؟)
+
+قبل قراءة أول حزمة برهان صوري بـ Kani، تعرّف على البدائيات الخمس التي تحكم التنفيذ الرمزي والترجمة الشرطية:
+
+- **`#[cfg(kani)]` (الترجمة الشرطية — `Conditional Compilation`):** حزمة `kani` ليست تبعية عادية في `Cargo.toml`، بل يُحقنها مترجم Kani فقط عند تشغيل `cargo kani` عبر تمرير العلم `--cfg kani` إلى `rustc`. لذلك نضع وحدة حزم البرهان (`mod verification`) والسمات الخاصة بـ Kani تحت `#[cfg(kani)]` (أو `#[cfg_attr(kani, kani::proof)]`) حتى ينجح `cargo build` و `cargo test` و `cargo clippy` القياسي بلا أخطاء رموز غير معرّفة!
+- **`#[kani::proof]` (نقطة دخول البرهان):** سمة إجرائية تُسجّل الدالة كـ **حزمة تحقق (`Proof Harness`)** شبيهة بـ `#[test]`، لكن بدل تشغيلها بقيمة ملموسة، يبدأ Kani التنفيذ الرمزي من هذه الدالة ويحوّل جميع مساراتها الممكنة إلى صيغة منطقية (`CNF`) لمحرك SAT/SMT.
+- **`kani::any()` و `kani::assume(cond)`:** تُنشئ `kani::any()` متغيرًا رمزيًا يمثّل **كل القيم الممكنة** للنوع دفعة واحدة (لا عينة عشوائية)، بينما تُقيّد `kani::assume(cond)` فضاء البحث بالشرط المسبق المطلوب.
+- **`#[kani::unwind(N)]` (حدّ فكّ الحلقات — `Loop Unwinding Bound`):** محرك SAT لا يتعامل مع حلقات غير محدودة؛ فيفكّ جسم الحلقة `N - 1` مرة متتالية ثم يضع فحصًا إجباريًا (`Unwinding Assertion`) يتحقق من انتهاء شرط الحلقة. **لماذا نكتب `#[kani::unwind(9)]` لمصفوفة طولها `8`؟** لأن الحلقة `for i in 0..n` عند `n == 8` تنفّذ 8 دورات **زائد** فحص خروج تاسع للتحقق من أن المكرّر انتهى (`None`)! لو وضعت `unwind(8)` لفشل فحص `unwinding assertion` حتى وإن كان الكود سليمًا.
 
 ### برهان صوري حقيقي بأداة **Kani** (`#[cfg(kani)]`, `#[kani::proof]`, `kani::any()`, `#[kani::unwind]`)
 
@@ -66,12 +75,6 @@ mod verification {
     }
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (كيف تتعايش حزم Kani مع `cargo build`؟)
-
-- **`#[cfg(kani)]` (الترجمة الشرطية — `Conditional Compilation`):** حزمة `kani` ليست تبعية عادية في `Cargo.toml`، بل يُحقنها مترجم Kani فقط عند تشغيل `cargo kani` عبر تمرير العلم `--cfg kani` إلى `rustc`. لذلك نضع وحدة حزم البرهان (`mod verification`) والسمات الخاصة بـ Kani تحت `#[cfg(kani)]` (أو `#[cfg_attr(kani, kani::proof)]`) حتى ينجح `cargo build` و `cargo test` و `cargo clippy` القياسي بلا أخطاء رموز غير معرّفة!
-- **`#[kani::proof]` (نقطة دخول البرهان):** سمة إجرائية تُسجّل الدالة كـ **حزمة تحقق (`Proof Harness`)** شبيهة بـ `#[test]`، لكن بدل تشغيلها بقيمة ملموسة، يبدأ Kani التنفيذ الرمزي من هذه الدالة ويحوّل جميع مساراتها الممكنة إلى صيغة منطقية (`CNF`) لمحرك SAT/SMT.
-- **`#[kani::unwind(N)]` (حدّ فكّ الحلقات — `Loop Unwinding Bound`):** محرك SAT لا يتعامل مع حلقات غير محدودة؛ فيفكّ جسم الحلقة `N - 1` مرة متتالية ثم يضع فحصًا إجباريًا (`Unwinding Assertion`) يتحقق من انتهاء شرط الحلقة. **لماذا كتبنا `#[kani::unwind(9)]` لمصفوفة طولها `8`؟** لأن الحلقة `for i in 0..n` عند `n == 8` تنفّذ 8 دورات **زائد** فحص خروج تاسع للتحقق من أن المكرّر انتهى (`None`)! لو وضعت `unwind(8)` لفشل فحص `unwinding assertion` حتى وإن كان الكود سليمًا.
 
 - **حزمة مرجعية للمقارنة بعد الحل:** حزم البرهان الصوري `#[kani::proof]` وعقود `kani::requires`/`kani::ensures` لدوال `safe_midpoint` و `clamp_u32` جاهزة في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، وحزم `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs) ضمن [`level-12-verification`](../examples/level-12-verification/).
 - **أوامر التحقق المرجعية:** شغّل `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification` أو `cargo kani -Z function-contracts -Z stubbing` (مطابقًا لـ [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)).
