@@ -42,6 +42,17 @@
 - **`OwnedFd` مقابل `BorrowedFd<'a>` و `impl AsFd` (RFC 3128):** يمتلك `OwnedFd` واصف الملف حصريًا (بلا `Copy`) ويغلقه مرةً واحدة في `Drop`، وتقيّد `BorrowedFd<'a>` الاستعارة بعمر المالك لمنع **Use-After-Close**، بينما تقبل دوال `rustix` و `landlock` الوسيط `impl AsFd` لتعمل معهما دون النزول إلى `RawFd` (`i32`) الذي تجعل عدم أمانه `FromRawFd::from_raw_fd` دالة `unsafe`.
 - **`Box<dyn std::error::Error>` وانتقال `Typestate`:** يوحّد `Box<dyn Error>` أخطاء `seccompiler` و `rustix` في توقيع دالة واحد عبر `vtable`، بينما يستهلك الانتقال بالقيمة (`self`) في `BootstrapPolicy::drop_privileges(self) -> WorkerPolicy` صلاحيات الإقلاع فلا يمكن إعادة استخدامها بعد التحول لعامل مقيد (`E0382`).
 
+لرؤية فكرة القائمة البيضاء الساكنة (`&'static [Syscall]`) في أبسط صورة قبل تغليفها في سياسة عزل كاملة:
+
+```rust
+#[derive(PartialEq, Eq)]
+enum Syscall { Read, Write, Execve }
+
+const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write];
+assert!(ALLOWED.contains(&Syscall::Read));
+assert!(!ALLOWED.contains(&Syscall::Execve));
+```
+
 ## مثال عملي
 
 يوضح المثال التالي نموذجًا صافيًا لسياسة عزل بقائمة بيضاء (**Default-Deny Allowlist**) تحاكي سلوك `seccomp-bpf` بعد انتهاء مرحلة التهيئة:

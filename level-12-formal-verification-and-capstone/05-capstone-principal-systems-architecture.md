@@ -155,18 +155,16 @@ fn decode_frame(raw: &[u8]) -> Option<Frame<'_>> {
 }
 
 // ❌ إرجاع إطار صفري النسخ Frame<'a> يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
-fn main() {
-    let frame = {
-        let wire = vec![b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
-        decode_frame(&wire).unwrap() // خطأ ترجمة E0597: `wire` does not live long enough
-    };
-    println!("seq={} payload={:?}", frame.seq, frame.payload);
-}
+let frame = {
+    let wire = vec![b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
+    decode_frame(&wire).unwrap() // خطأ ترجمة E0597: `wire` does not live long enough
+};
+println!("seq={} payload={:?}", frame.seq, frame.payload);
 ```
 
 **لماذا يفشل؟** لأن `decode_frame(&wire)` تعيد `Frame<'_>` يستعير شريحة `payload: &'a [u8]` مباشرةً من `wire` دون نسخ؛ وعند خروج `wire` من النطاق يُحرَّر المخزن، فيمنع المترجم (`E0597`) ثغرة الاستخدام بعد التحرير (`Use-After-Free`) وقت الترجمة — ولهذا تحوّل `capstone_system` (في `examples/level-12-verification`) الإطار إلى `Frame` مملوك (`Vec<u8>`) قبل إدراجه في `RingQueue` أو نقله إلى مهام `Tokio`.
 
-## تفكيك التواقيع والتراكيب المعقّدة في كود التخرج
+## عقود التزامن والتثبيت والبرهان في خدمة التخرج (`CapstoneService`)
 
 يعتمد كود مشروع التخرج على عقودٍ يفرضها مترجم Rust وقت الترجمة **بتكلفة تشغيلية صفرية** — ولا يوجد لها مقابل مباشر في لغات مثل Java أو Python أو Go أو C#؛ كل تركيب منها يحل خطرًا محددًا في الذاكرة أو التزامن أو البرهان الصوري:
 
@@ -190,14 +188,6 @@ fn main() {
 
 ### 2. `Send + Sync` وتوقيع `CapstoneService::spawn<F, Fut>`
 
-```rust,ignore
-// [خارجي: مقتطف توقيع من examples/level-12-verification (يتطلب tokio)]
-pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self
-where
-    F: FnMut(Frame) -> Fut + Send + 'static,
-    Fut: Future<Output = ()> + Send,
-```
-
 - **`Send` مقابل `Sync`:**
   - **`T: Send`** تعني أنه آمن **نقل ملكية** قيمة من `T` من خيط إلى آخر (شرط إلزامي لمجدول `Tokio` متعدد الخيوط `Work-Stealing` حيث قد تبدأ المهمة على خيط وتُستأنف بعد `.await` على خيط آخر).
   - **`T: Sync`** تعني أنه آمن **مشاركة مرجع `&T`** بين عدة خيوط بالتوازي (`T: Sync` تكافئ رياضيًا `&T: Send`).
@@ -206,7 +196,19 @@ where
   1. `F: FnMut(Frame) -> Fut + Send + 'static`: دالة قابلة للاستدعاء المتكرر وتعديل حالتها الملتقطة (`FnMut`) مع كل `Frame` مملوك، وقابلة للنقل إلى مهمة الخلفية (`Send + 'static`).
   2. `Fut: Future<Output = ()> + Send`: آلة الحالة التي يعيدها `handler(frame)` يجب أن تكون `Send` كي يتمكن `Tokio` من استئنافها على أي خيط بعد نقاط `.await`.
 
+```rust,ignore
+// [خارجي: مقتطف توقيع من examples/level-12-verification (يتطلب tokio)]
+pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self
+where
+    F: FnMut(Frame) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send,
+```
+
 ### 3. التثبيت في الذاكرة (`Pin`) واستدعاء `tokio::pin!(notified)`
+
+- **من المبادئ الأولى:** في Rust يمكن نقل أي قيمة في الذاكرة (`memcpy`) افتراضيًا. لكن `Notified` في `Tokio` (وكثيرًا من الـ `Future` ذاتية الإشارة `Self-Referential`) يسجّل **عنوانه الفعلي في الذاكرة** داخل قائمة انتظار داخلية (`Intrusive List`)؛ لو نُقل بعد التسجيل لأصبح العنوان المسجّل مؤشرًا معلّقًا!
+- **ماذا يفعل `Pin<&mut T>`؟** يفرض عقدًا على مستوى النوع يمنع نقل `T` من عنوانه في الذاكرة حتى لحظة إسقاطه (`Drop`) — وهو يثبّت القيمة في مكانها على المكدس بأمان دون كتابة `unsafe` ودون تكلفة تخصيص `Box::pin` على الكومة (`Heap`).
+- **لماذا هذه الأسطر الثلاثة بالترتيب في `service.rs`؟** الماكرو `tokio::pin!(notified)` يُخفي المتغير الأصلي ويثبّته على المكدس ويعيد ربطه بنوع `Pin<&mut Notified>`، ثم `notified.as_mut().enable()` يعيد استعارة التثبيت ويسجّل المنتظر في القائمة **قبل** تحرير الـ `Mutex`؛ بذلك إذا فرّغ العامل خانةً وأطلق `notify_one()` في اللحظة التالية، لا يضيع الإشعار أبدًا (منع سباق `Lost Wakeup`).
 
 ```rust,ignore
 // [خارجي: مقتطف من service.rs داخل examples/level-12-verification (يتطلب tokio)]
@@ -214,10 +216,6 @@ let notified = self.shared.space_available.notified();
 tokio::pin!(notified);
 notified.as_mut().enable();
 ```
-
-- **من المبادئ الأولى:** في Rust يمكن نقل أي قيمة في الذاكرة (`memcpy`) افتراضيًا. لكن `Notified` في `Tokio` (وكثيرًا من الـ `Future` ذاتية الإشارة `Self-Referential`) يسجّل **عنوانه الفعلي في الذاكرة** داخل قائمة انتظار داخلية (`Intrusive List`)؛ لو نُقل بعد التسجيل لأصبح العنوان المسجّل مؤشرًا معلّقًا!
-- **ماذا يفعل `Pin<&mut T>`؟** يفرض عقدًا على مستوى النوع يمنع نقل `T` من عنوانه في الذاكرة حتى لحظة إسقاطه (`Drop`) — وهو يثبّت القيمة في مكانها على المكدس بأمان دون كتابة `unsafe` ودون تكلفة تخصيص `Box::pin` على الكومة (`Heap`).
-- **لماذا هذه الأسطر الثلاثة بالترتيب في `service.rs`؟** الماكرو `tokio::pin!(notified)` يُخفي المتغير الأصلي ويثبّته على المكدس ويعيد ربطه بنوع `Pin<&mut Notified>`، ثم `notified.as_mut().enable()` يعيد استعارة التثبيت ويسجّل المنتظر في القائمة **قبل** تحرير الـ `Mutex`؛ بذلك إذا فرّغ العامل خانةً وأطلق `notify_one()` في اللحظة التالية، لا يضيع الإشعار أبدًا (منع سباق `Lost Wakeup`).
 
 ### 4. `VerifiedTx<State>` ونمط `Sealed Typestate` ودورة الإغلاق المنظّم (`Graceful Drain`)
 

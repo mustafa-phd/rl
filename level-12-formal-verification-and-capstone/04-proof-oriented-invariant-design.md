@@ -89,7 +89,7 @@ fn main() {
 cargo asm --release my_crate::load_register
 ```
 
-### تفكيك صياغة `Sealed Typestate` من المبادئ الأولى (`PhantomData<fn() -> P>` و `mod sealed`)
+### عقود `Sealed Typestate` قبل البناء (`PhantomData<fn() -> P>` و `mod sealed`)
 
 قبل بناء آلة المصافحة `Session<P>` أدناه، افهم كيف يُنقل شرط ترتيب البروتوكول (`Disconnected → Handshaking → Authenticated`) من فرضية يحتاج المدقّق الصوري لإثباتها إلى ثابتٍ يفرضه نظام الأنواع نفسه بصفر بايت إضافي:
 
@@ -409,12 +409,10 @@ mod quota {
     }
 }
 
-fn main() {
-    let q = quota::NonZeroQuota::new(100).unwrap();
-    println!("consume 100 -> {:?}, consume 40 -> {:?}",
-        quota::NonZeroQuota::new(100).unwrap().consume(100),
-        q.consume(40).map(|x| x.remaining()));
-}
+let q = quota::NonZeroQuota::new(100).unwrap();
+println!("consume 100 -> {:?}, consume 40 -> {:?}",
+    quota::NonZeroQuota::new(100).unwrap().consume(100),
+    q.consume(40).map(|x| x.remaining()));
 ```
 
 <details>

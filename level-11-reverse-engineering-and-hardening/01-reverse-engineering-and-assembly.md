@@ -18,7 +18,7 @@
 | **محاذاة المكدس (`Stack Alignment`)** | `rsp` محاذًى لـ **16 بايت** قبل تعليمة `call` (تُدفع 8B عنوان العودة فيصبح `rsp % 16 == 8` عند دخول الدالة) | `sp` محاذًى لـ **16 بايت** دائمًا عند أي وصول للذاكرة (وإلا استثناء عتادي `Alignment Fault`) |
 | **المنطقة الحمراء (`Red Zone`)** | **128 بايت أسفل `rsp`** متاحة للدوال الورقية (Leaf) بلا تحريك `rsp` (ممنوعة في النواة عبر `-C no-redzone=yes` أو هدف مخصّص) | **لا توجد Red Zone** في Linux `AAPCS64` القياسي |
 
-### تشريح مقدمة وخاتمة إطار المكدس (`Prologue` / `Epilogue`)
+### مقدمة وخاتمة إطار المكدس (`Prologue` / `Epilogue`)
 
 ```text
 # x86_64 (System V AMD64 — مع مؤشر الإطار)          # ARM64 (AAPCS64)
@@ -68,7 +68,18 @@ ret                        ; سحب عنوان العودة من rsp
 
 > **ملاحظة (Rust 2024):** يشترط إصدار Rust 2024 كتابة `#[unsafe(no_mangle)]` بدلًا من `#[no_mangle]` لأن تصدير اسم رمز غير مشوّه قد يسبّب تصادم رموز (Duplicate Symbols) وسلوكًا غير معرّف (UB) وقت الربط، كما في [الدرس 7.6](../level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md).
 
+للتحقق السريع من حجم المؤشّر السمين (`Fat Pointer`) عبر Turbofish `::<&dyn Verifier>()` قبل قراءة المثال الكامل:
+
+```rust
+use std::mem::size_of;
+
+trait Verifier {}
+assert_eq!(size_of::<&dyn Verifier>(), 2 * size_of::<usize>()); // data_ptr + vtable_ptr = 16B على 64-بت
+```
+
 ## مثال عملي: تتبّع بصمة ABI و Vtable والاسم المشوَّه في Rust
+
+يجمع المثال التالي بين التوجيه الديناميكي (`&dyn Verifier`) وتصدير دالة بواجهة C ثابتة (`#[unsafe(no_mangle)]` + `extern "C"`) وفحص اسم النوع في `.rodata`:
 
 ```rust
 use std::any::type_name;

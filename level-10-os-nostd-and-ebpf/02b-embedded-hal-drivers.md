@@ -38,14 +38,8 @@
 بدل تمرير معامل عام ثانٍ للخطأ أو تخصيص `Box<dyn Error>` على الكومة، يحدّد كل طرف عتادي نوع خطئه داخل السمة (وفي `embedded-hal` 1.0 الحقيقية عبر السمة العليا `ErrorType` مع `Error::kind()`). بذلك تمرّر الدالة العامة `<P: OutputPin>` خطأ العتاد الأصلي بدقة عبر `Result<(), P::Error>` وبصفر كلفة بفضل **التخصيص الساكن (`Monomorphization`)**:
 
 ```rust
-trait OutputPin {
-    type Error;
-    fn set_high(&mut self) -> Result<(), Self::Error>;
-}
-
-fn pulse_once<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
-    pin.set_high() // يُعيد خطأ العتاد الملموس P::Error بلا Box أو dyn!
-}
+trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; }
+fn pulse_once<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> { pin.set_high() }
 
 struct DummyPin(bool);
 impl OutputPin for DummyPin {
@@ -53,11 +47,9 @@ impl OutputPin for DummyPin {
     fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) }
 }
 
-fn main() {
-    let mut p = DummyPin(false);
-    pulse_once(&mut p).unwrap();
-    assert!(p.0);
-}
+let mut p = DummyPin(false);
+pulse_once(&mut p).unwrap();
+assert!(p.0);
 ```
 
 عند دمج طرفيتين (`SPI` و `PIN`) في مشغّل واحد، نُبقي تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود ونضعها فقط على كتلة التنفيذ `impl<SPI: SpiDevice, PIN: OutputPin>`، مع تغليف خطأ كل طرفية في `enum GaugeError<S, P>` كي لا تضيع معلومة العطل.
@@ -134,7 +126,7 @@ fn activate<P>(pin: &mut P) { pin.set_high(); } // E0599: no method named `set_h
 
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (Monomorphization) بلا `dyn` أو Heap.
 
-## تشريح سمات `embedded-hal` 1.0 الجوهرية
+## سمات `embedded-hal` 1.0 الجوهرية: `SpiDevice` و `I2c` و `DelayNs`
 
 ### 1. `SpiDevice` مقابل `SpiBus` ومشاركة الناقل (`embedded-hal-bus`)
 
