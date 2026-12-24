@@ -3789,8 +3789,290 @@ _DRILL_SUITE_GUARD_CALL_RE = re.compile(r"\.\s*(with_source_guard|with_parsed_gu
 
 _PARSED_SOURCE_PARSE_CALL_RE = re.compile(r"\bParsedSource\s*::\s*parse\w*\s*\(")
 
+_UNCACHED_PARSED_SOURCE_CALL_RE = re.compile(
+    r"\bParsedSource\s*::\s*(parse(?:_for_test_harness_drill|_or_panic)?)\s*\("
+)
+
+_INCLUDE_STR_CALL_RE = re.compile(r"\b(?:(?:core|std)\s*::\s*)?include_str!\s*\(")
+
+_CONST_INCLUDE_STR_BINDING_RE = re.compile(
+    r"\b(?:const|static)\s+([A-Za-z_]\w*)\b[^=;]*=\s*(?:(?:core|std)\s*::\s*)?include_str!\s*\("
+)
+
+_LET_INCLUDE_STR_BINDING_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\b[^=;]*=\s*(?:(?:core|std)\s*::\s*)?include_str!\s*\("
+)
+
+_SIMPLE_IDENT_ARG_RE = re.compile(r"^\s*&?\s*([A-Za-z_]\w*)\s*$")
+
+_FORBIDDEN_LEARNER_LIB_DRILL_SYMBOL_RE = re.compile(
+    r"\b("
+    r"drill_contract"
+    r"|verify_drill_source_invariants"
+    r"|drills_compile_and_pass"
+    r"|assert_drill_\w*self_(?:check|test)\w*"
+    r"|assert_source_guard_self_tests"
+    r")\b"
+)
+
+_DRILL_SUITE_SELF_CHECK_CALL_RE = re.compile(
+    r"(?:\.\s*assert_contract_self_checks|\bDrillSuite\s*::\s*assert_contract_self_checks)\s*\("
+)
+
+_DRILLS_COMPILE_AND_PASS_FN_RE = re.compile(r"\bfn\s+drills_compile_and_pass\s*\(")
+
+# Tight legacy ratchet for the two pre-existing files untouched by PR #767 (`ce582820`).
+# All other `(file, include_str! target)` pairs are strictly capped at 1 uncached call,
+# and any increase in these two files is also rejected until they migrate to `parse_cached*`.
+_REPEATED_UNCACHED_INCLUDE_STR_PARSE_LEGACY_BUDGET: Dict[Tuple[str, str], int] = {
+    ("exercises/ex-03-errors-and-macros/src/lib.rs", "lib.rs"): 3,
+    ("exercises/ex-07-unsafe-ffi/src/edition2024.rs", "edition2024.rs"): 2,
+}
+
 _GUARD_CALLBACK_IDENT_RE = re.compile(r"^\s*(?:self::)?([A-Za-z_]\w*)\s*$")
 
+
+def _extract_rust_string_literal(raw_expr: str) -> Optional[str]:
+    """Decode a Rust normal (`"..."`) or raw (`r"..."`, `r#"..."#`) string literal expression."""
+    s = raw_expr.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        return s[1:-1]
+    if s.startswith("r"):
+        idx = 1
+        while idx < len(s) and s[idx] == "#":
+            idx += 1
+        hashes = idx - 1
+        closing = '"' + ("#" * hashes)
+        if idx < len(s) and s[idx] == '"' and s.endswith(closing) and len(s) >= idx + 1 + len(closing):
+            return s[idx + 1 : len(s) - len(closing)]
+    return None
+
+
+def _extract_include_str_target_at(
+    raw_text: str,
+    masked: str,
+    open_paren_idx: int,
+) -> Optional[str]:
+    """Extract normalized target argument of an `include_str!(...)` call at `open_paren_idx`."""
+    close_end = _find_matching_paren_end(masked, open_paren_idx)
+    if close_end is None:
+        return None
+    raw_inner = raw_text[open_paren_idx + 1 : close_end - 1].strip()
+    if not raw_inner:
+        return None
+    decoded = _extract_rust_string_literal(raw_inner)
+    if decoded is not None:
+        return decoded
+    return re.sub(r"\s+", " ", raw_inner)
+
+
+def _check_repeated_uncached_include_str_parses(
+    exercises_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject repeated uncached `ParsedSource::parse*` calls on the same `include_str!` target.
+
+    Scans `exercises/ex-*/src/**` and `exercises/ex-*/tests/**` (excluding `ex-guard-kit`),
+    allowing `ParsedSource::parse_cached*` and inline synthetic fixture parses.
+    """
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if (
+            not crate_dir.is_dir()
+            or not crate_dir.name.startswith("ex-")
+            or crate_dir.name == "ex-guard-kit"
+        ):
+            continue
+        for subdir_name in ("src", "tests"):
+            subdir = crate_dir / subdir_name
+            if not subdir.is_dir():
+                continue
+            for rs_path in snapshot_iter_rs_files(subdir):
+                rel_parts = rs_path.relative_to(exercises_dir).parts
+                if "target" in rel_parts or ".git" in rel_parts:
+                    continue
+                rel = rs_path.relative_to(repo_root).as_posix()
+                try:
+                    raw_text = snapshot_read_text(rs_path)
+                except OSError as exc:
+                    errors.append(
+                        f"{rel}: unable to read Rust file for AST-cache anti-regression check: {exc}"
+                    )
+                    continue
+
+                masked = _mask_rust_strings_and_comments(raw_text)
+                if "ParsedSource" not in masked:
+                    continue
+
+                # Collect module-level `const`/`static` bindings initialized from `include_str!(...)`.
+                const_bindings: Dict[str, str] = {}
+                for bm in _CONST_INCLUDE_STR_BINDING_RE.finditer(masked):
+                    target = _extract_include_str_target_at(raw_text, masked, bm.end() - 1)
+                    if target is not None:
+                        const_bindings[bm.group(1)] = target
+
+                # Collect function-local `let` bindings initialized from `include_str!(...)`.
+                fn_spans = _extract_fn_body_spans(masked)
+                local_bindings_by_span: List[Tuple[int, int, Dict[str, Tuple[int, str]]]] = []
+                if "include_str!" in masked:
+                    for _, body_start, body_end in fn_spans:
+                        body_masked = masked[body_start:body_end]
+                        if "include_str!" not in body_masked:
+                            continue
+                        span_bindings: Dict[str, Tuple[int, str]] = {}
+                        for lm in _LET_INCLUDE_STR_BINDING_RE.finditer(body_masked):
+                            abs_open = body_start + lm.end() - 1
+                            target = _extract_include_str_target_at(raw_text, masked, abs_open)
+                            if target is not None:
+                                span_bindings[lm.group(1)] = (body_start + lm.start(), target)
+                        if span_bindings:
+                            local_bindings_by_span.append((body_start, body_end, span_bindings))
+
+                target_calls: Dict[str, List[str]] = {}
+                for pm in _UNCACHED_PARSED_SOURCE_CALL_RE.finditer(masked):
+                    method_name = pm.group(1)
+                    open_paren_idx = pm.end() - 1
+                    close_end = _find_matching_paren_end(masked, open_paren_idx)
+                    if close_end is None:
+                        continue
+                    arg_masked = masked[open_paren_idx + 1 : close_end - 1]
+                    target: Optional[str] = None
+
+                    inc_m = _INCLUDE_STR_CALL_RE.search(arg_masked)
+                    if inc_m is not None:
+                        abs_inc_open = open_paren_idx + 1 + inc_m.end() - 1
+                        target = _extract_include_str_target_at(raw_text, masked, abs_inc_open)
+                    else:
+                        ident_m = _SIMPLE_IDENT_ARG_RE.match(arg_masked)
+                        if ident_m is not None:
+                            ident = ident_m.group(1)
+                            for body_start, body_end, span_bindings in local_bindings_by_span:
+                                if body_start <= pm.start() < body_end and ident in span_bindings:
+                                    bind_pos, bind_target = span_bindings[ident]
+                                    if bind_pos < pm.start():
+                                        target = bind_target
+                                        break
+                            if target is None and ident in const_bindings:
+                                target = const_bindings[ident]
+
+                    if target is not None:
+                        target_calls.setdefault(target, []).append(method_name)
+
+                for target, methods in sorted(target_calls.items()):
+                    max_allowed = _REPEATED_UNCACHED_INCLUDE_STR_PARSE_LEGACY_BUDGET.get(
+                        (rel, target), 1
+                    )
+                    if len(methods) > max_allowed:
+                        methods_summary = ", ".join(
+                            f"ParsedSource::{m}" for m in sorted(set(methods))
+                        )
+                        errors.append(
+                            f"{rel}: repeated-uncached-parse lint: {len(methods)} uncached "
+                            f"`ParsedSource::parse*` calls ({methods_summary}) on "
+                            f"`include_str!(\"{target}\")`; consolidate behind a helper using "
+                            "`ParsedSource::parse_cached*` (e.g. `ParsedSource::parse_cached_or_panic`)"
+                        )
+
+
+def _check_guarded_crate_harness_isolation(
+    exercises_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce drill-guard isolation out of learner `src/lib.rs` and uniform `tests/` harnesses.
+
+    Across all guarded exercise crates (`ex-01`..`ex-12` except `ex-04`):
+    1. Reject `drill_contract`, `verify_drill_source_invariants`, `drills_compile_and_pass`,
+       and drill self-test functions inside learner-edited `src/lib.rs`.
+    2. Require the drill harness under `tests/` (`tests/drills.rs`, or `tests/drill_engine/mod.rs`
+       + `tests/drill_harness.rs` for `ex-05-web-db`) to define `drills_compile_and_pass` and
+       invoke `DrillSuite::assert_contract_self_checks`.
+    """
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if (
+            not crate_dir.is_dir()
+            or not crate_dir.name.startswith("ex-")
+            or crate_dir.name == "ex-guard-kit"
+            or crate_dir.name.startswith("ex-04-")
+        ):
+            continue
+        drills_dir = crate_dir / "drills"
+        if not drills_dir.is_dir() or not any(p.is_file() for p in drills_dir.glob("*.rs")):
+            continue
+
+        # 1. Learner `src/lib.rs` must stay free of drill contracts and self-test harnesses.
+        lib_rs = crate_dir / "src" / "lib.rs"
+        if lib_rs.is_file():
+            rel_lib = lib_rs.relative_to(repo_root).as_posix()
+            try:
+                masked_lib = _mask_rust_strings_and_comments(snapshot_read_text(lib_rs))
+            except OSError as exc:
+                errors.append(
+                    f"{rel_lib}: unable to read src/lib.rs for drill-guard isolation check: {exc}"
+                )
+            else:
+                leaked_symbols = sorted(
+                    {m.group(1) for m in _FORBIDDEN_LEARNER_LIB_DRILL_SYMBOL_RE.finditer(masked_lib)}
+                )
+                if leaked_symbols:
+                    joined = ", ".join(f"`{sym}`" for sym in leaked_symbols)
+                    errors.append(
+                        f"{rel_lib}: drill-harness-isolation lint: learner-edited `src/lib.rs` "
+                        f"must not contain drill-guard contracts or self-test blocks ({joined}); "
+                        "keep drill contracts and self-checks isolated under `tests/`"
+                    )
+
+        # 2. Uniform `tests/` harness with `DrillSuite::assert_contract_self_checks`.
+        if crate_dir.name == "ex-05-web-db":
+            expected_harness_files = [
+                crate_dir / "tests" / "drill_engine" / "mod.rs",
+                crate_dir / "tests" / "drill_harness.rs",
+            ]
+        else:
+            expected_harness_files = [crate_dir / "tests" / "drills.rs"]
+
+        missing_harness_files = [p for p in expected_harness_files if not p.is_file()]
+        if missing_harness_files:
+            missing_rels = ", ".join(
+                f"`{p.relative_to(repo_root).as_posix()}`" for p in missing_harness_files
+            )
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-harness-uniformity lint: missing required "
+                f"drill test harness file(s) {missing_rels}"
+            )
+            continue
+
+        combined_masked_parts: List[str] = []
+        read_failed = False
+        for harness_path in expected_harness_files:
+            try:
+                combined_masked_parts.append(
+                    _mask_rust_strings_and_comments(snapshot_read_text(harness_path))
+                )
+            except OSError as exc:
+                rel_h = harness_path.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"{rel_h}: unable to read drill harness for self-check coverage lint: {exc}"
+                )
+                read_failed = True
+        if read_failed:
+            continue
+
+        combined_masked = "\n".join(combined_masked_parts)
+        harness_display = ", ".join(
+            p.relative_to(repo_root).as_posix() for p in expected_harness_files
+        )
+        if not _DRILLS_COMPILE_AND_PASS_FN_RE.search(combined_masked):
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-harness-uniformity lint: {harness_display} "
+                "must define `fn drills_compile_and_pass()` under `tests/`"
+            )
+        if not _DRILL_SUITE_SELF_CHECK_CALL_RE.search(combined_masked):
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-self-check-coverage lint: {harness_display} "
+                "must invoke `DrillSuite::assert_contract_self_checks` so universal baseline "
+                "bypass checks cannot be silently dropped"
+            )
 
 
 def verify_exercise_guard_anti_regression(
@@ -3807,6 +4089,11 @@ def verify_exercise_guard_anti_regression(
        `with_parsed_guard` or `ex_guard_kit::contract_backed_source_guard`.
     4. Require `ex-guard-kit` to wire `audit_parsed_verifiers` into both `src/drills.rs`
        (DrillSuite runtime execution) and `tests/guard_kit_tests.rs` (workspace audit).
+    5. Reject repeated uncached `ParsedSource::parse*` calls on the same `include_str!` target
+       across `exercises/ex-*/src/**` and `exercises/ex-*/tests/**` (excluding `ex-guard-kit`).
+    6. Reject drill-guard contracts and self-test blocks inside learner `src/lib.rs` and require
+       every guarded crate (`ex-01`..`ex-12` except `ex-04`) to maintain its `tests/` harness and
+       invoke `DrillSuite::assert_contract_self_checks`.
     """
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
@@ -3891,6 +4178,9 @@ def verify_exercise_guard_anti_regression(
             masked = _mask_rust_strings_and_comments(snapshot_read_text(target_path))
             if not _VERIFIER_AUDIT_CALL_RE.search(masked):
                 errors.append(f"{rel}: missing `verifier_audit` wiring ({reason})")
+
+    _check_repeated_uncached_include_str_parses(exercises_dir, repo_root, errors)
+    _check_guarded_crate_harness_isolation(exercises_dir, repo_root, errors)
 
 
 _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
