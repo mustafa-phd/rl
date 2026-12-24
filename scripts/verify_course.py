@@ -3122,6 +3122,67 @@ def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
     return total
 
 
+CHECKLIST_TOTAL_COUNT_RE = re.compile(
+    r"^\s*-\s*\[[ xX]\]\s+.*?\bجميع\s+(?:الاختبارات|التمارين)\s+الـ\s*(\d+)\b"
+)
+INLINE_CONTAINS_TOTAL_RE = re.compile(
+    r"\bوتضم\s+(?:\*\*)?(\d+)\s+(?:تمرينًا|تمارين|تمرين|اختبارًا|اختبارات|اختبار)\b"
+)
+INLINE_SUM_TOTAL_RE = re.compile(r"\bالمجموع\s*:\s*(\d+)\b")
+UNIT_INTEGRATION_SUBCOUNT_RE = re.compile(r"\(\s*(\d+)\s+وحدة\s+و\s*(\d+)\s+تكامل\s*\)")
+PAREN_SUBCOUNT_TERM_RE = re.compile(
+    r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل)\b"
+    r"|^\s*(?:التمارين|الاختبارات)\s+الـ\s*(\d+)\b"
+)
+
+
+def _extract_parenthetical_groups(line: str) -> List[str]:
+    """Return top-level `(...)` inner substrings on a line."""
+    groups: List[str] = []
+    depth = 0
+    start = -1
+    for idx, ch in enumerate(line):
+        if ch == "(":
+            if depth == 0:
+                start = idx + 1
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start != -1:
+                    groups.append(line[start:idx])
+                    start = -1
+    return groups
+
+
+def _parse_plus_subcount_terms(inner: str) -> Optional[List[int]]:
+    """Parse explicit `+`-separated test sub-counts inside a parenthetical breakdown.
+
+    Returns the list of term counts when every `+`-separated term resolves to either
+    `drills_compile_and_pass` (1 test) or an explicit numeric test count; returns `None`
+    when the parenthetical is not a complete numeric breakdown.
+    """
+    if "+" not in inner:
+        return None
+    parts = [part.strip() for part in inner.split("+")]
+    if len(parts) < 2:
+        return None
+    counts: List[int] = []
+    for part in parts:
+        m = PAREN_SUBCOUNT_TERM_RE.match(part)
+        if m:
+            val_str = m.group(1) or m.group(2)
+            if val_str is None:
+                return None
+            counts.append(int(val_str))
+            continue
+        if "drills_compile_and_pass" in part:
+            counts.append(1)
+            continue
+        return None
+    return counts
+
+
 def verify_exercise_test_counts(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -3216,8 +3277,58 @@ def verify_exercise_test_counts(
                 )
 
         for line_no, line in strip_fenced_blocks_for_links(lvl_text):
+            checklist_m = CHECKLIST_TOTAL_COUNT_RE.search(line)
+            if checklist_m:
+                checklist_declared = int(checklist_m.group(1))
+                if checklist_declared != actual_count:
+                    errors.append(
+                        f"{lvl_rel}:{line_no}: exercise-count lint: checklist total for '{member}' "
+                        f"({checklist_declared}) does not match #[test] count on disk ({actual_count})"
+                    )
+
+            mentions_member = bool(re.search(rf"\b{re.escape(member)}\b", line))
+            if mentions_member:
+                sum_m = INLINE_SUM_TOTAL_RE.search(line)
+                if sum_m:
+                    sum_declared = int(sum_m.group(1))
+                    if sum_declared != actual_count:
+                        errors.append(
+                            f"{lvl_rel}:{line_no}: exercise-count lint: declared total for '{member}' "
+                            f"({sum_declared}) does not match #[test] count on disk ({actual_count})"
+                        )
+                else:
+                    contains_m = INLINE_CONTAINS_TOTAL_RE.search(line)
+                    if contains_m:
+                        inline_declared = int(contains_m.group(1))
+                        if inline_declared != actual_count:
+                            errors.append(
+                                f"{lvl_rel}:{line_no}: exercise-count lint: declared body total for "
+                                f"'{member}' ({inline_declared}) does not match #[test] count on disk "
+                                f"({actual_count})"
+                            )
+
+                for unit_int_m in UNIT_INTEGRATION_SUBCOUNT_RE.finditer(line):
+                    sub_total = int(unit_int_m.group(1)) + int(unit_int_m.group(2))
+                    if sub_total != actual_count:
+                        errors.append(
+                            f"{lvl_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
+                            f"for '{member}' ({unit_int_m.group(1)} + {unit_int_m.group(2)} = {sub_total}) "
+                            f"does not match #[test] count on disk ({actual_count})"
+                        )
+
+            if mentions_member or checklist_m:
+                for inner in _extract_parenthetical_groups(line):
+                    sub_terms = _parse_plus_subcount_terms(inner)
+                    if sub_terms is not None and sum(sub_terms) != actual_count:
+                        expr = " + ".join(str(v) for v in sub_terms)
+                        errors.append(
+                            f"{lvl_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
+                            f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
+                            f"on disk ({actual_count})"
+                        )
+
             if not (
-                re.search(rf"\b{re.escape(member)}\b", line)
+                mentions_member
                 or "milestone.rs" in line
                 or "drills/" in line
             ):
@@ -8320,7 +8431,7 @@ _BINDING_START_RE = re.compile(
     r"\b(?:let(?:\s+mut)?|const|static|for)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 _NEGATIVE_FIXTURE_BINDING_RE = re.compile(
-    r"(?:bypass|tamper|invalid|missing|wrong|decoy|spoof|private|forged|broken|bad)",
+    r"(?:bypass|tamper|invalid|missing|wrong|decoy|spoof|private|forged|broken|bad|unsafe)",
     re.I,
 )
 _EX05_SRC_DRILL_HARNESS_RE = re.compile(
@@ -8594,6 +8705,78 @@ def _collect_crate_drill_metadata(
     return symbols, lib_drills, drill_symbols
 
 
+_SRC_TODO_FN_DECL_RE = re.compile(
+    r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+_SRC_DEFINED_FN_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+# Pre-existing legacy positive fixture outside this PR's file lock; tracked for follow-up removal.
+_LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset(
+    {
+        ("exercises/ex-11-hardening/tests/hardening_structural.rs", "verify_pinned_fingerprint"),
+    }
+)
+
+
+def _collect_crate_src_todo_functions(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Dict[str, str]:
+    """Collect `{fn_name: rel_src_path}` for unsolved `todo!()`/`unimplemented!()` functions in `crate_dir/src/**/*.rs`."""
+    src_dir = crate_dir / "src"
+    todo_fns: Dict[str, str] = {}
+    if not src_dir.is_dir():
+        return todo_fns
+    for rs_file in sorted(src_dir.rglob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel_src = rs_file.relative_to(repo_root).as_posix()
+        masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+        n = len(masked)
+        for m in _SRC_TODO_FN_DECL_RE.finditer(masked):
+            name = m.group(1)
+            if name in _DRILL_SYMBOL_IGNORED_NAMES:
+                continue
+            pos = m.end() - 1
+            pdepth = 0
+            while pos < n:
+                if masked[pos] == "(":
+                    pdepth += 1
+                elif masked[pos] == ")":
+                    pdepth -= 1
+                    if pdepth == 0:
+                        pos += 1
+                        break
+                pos += 1
+            bdepth = 0
+            brace = -1
+            while pos < n:
+                ch = masked[pos]
+                if ch == "[":
+                    bdepth += 1
+                elif ch == "]":
+                    bdepth = max(0, bdepth - 1)
+                elif bdepth == 0 and ch == ";":
+                    break
+                elif bdepth == 0 and ch == "{":
+                    brace = pos
+                    break
+                pos += 1
+            if brace == -1:
+                continue
+            depth = 1
+            pos = brace + 1
+            while pos < n and depth > 0:
+                if masked[pos] == "{":
+                    depth += 1
+                elif masked[pos] == "}":
+                    depth -= 1
+                pos += 1
+            body = masked[brace:pos]
+            if "todo!" in body or "unimplemented!" in body:
+                todo_fns.setdefault(name, rel_src)
+    return todo_fns
+
+
 def _collect_crate_drill_symbols(
     crate_dir: pathlib.Path,
     repo_root: pathlib.Path,
@@ -8649,6 +8832,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                 crate_drill_symbols, crate_lib_drills, drill_to_syms = _collect_crate_drill_metadata(
                     crate_dir, repo_root
                 )
+                crate_src_todo_fns = _collect_crate_src_todo_functions(crate_dir, repo_root)
                 has_drills_dir = (crate_dir / "drills").is_dir()
                 for subdir_name in ("src", "tests"):
                     subdir = crate_dir / subdir_name
@@ -8753,6 +8937,71 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                         f"and defines drill symbol(s) `{sym_preview}` from "
                                         f"{drill_refs}; remove embedded working drill solutions "
                                         "from learner-facing src/"
+                                    )
+                        if subdir_name == "tests" and crate_src_todo_fns:
+                            for (
+                                lit_line_no,
+                                lit_kind,
+                                lit_body,
+                                binding_name,
+                            ) in _extract_drill_string_candidates(content):
+                                if binding_name and _NEGATIVE_FIXTURE_BINDING_RE.search(
+                                    binding_name
+                                ):
+                                    continue
+                                masked_lit = _mask_rust_strings_and_comments(lit_body)
+                                defined_fns = {
+                                    m.group(1)
+                                    for m in _SRC_DEFINED_FN_RE.finditer(masked_lit)
+                                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
+                                }
+                                matched_todo_fns = sorted(
+                                    s
+                                    for s in (defined_fns & crate_src_todo_fns.keys())
+                                    if (rel_rs, s) not in _LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST
+                                )
+                                if not matched_todo_fns:
+                                    continue
+                                raw_probe_idx += 1
+                                probe_rs = work_dir / f"raw_src_probe_{raw_probe_idx}.rs"
+                                probe_out = work_dir / f"raw_src_probe_{raw_probe_idx}.rmeta"
+                                probe_rs.write_text(lit_body, encoding="utf-8")
+                                rustc_cmd = [
+                                    "rustc",
+                                    "--edition",
+                                    REQUIRED_WORKSPACE_EDITION,
+                                    "--crate-type",
+                                    "lib",
+                                    "--emit=metadata",
+                                    str(probe_rs),
+                                    "-o",
+                                    str(probe_out),
+                                ]
+                                try:
+                                    comp = subprocess.run(
+                                        rustc_cmd,
+                                        capture_output=True,
+                                        text=True,
+                                        timeout=30,
+                                    )
+                                except subprocess.TimeoutExpired:
+                                    continue
+                                if comp.returncode == 0:
+                                    sym_preview = ", ".join(matched_todo_fns[:5])
+                                    src_refs = ", ".join(
+                                        sorted({crate_src_todo_fns[s] for s in matched_todo_fns})
+                                    )
+                                    kind_label = {
+                                        "concat": "`concat!(...)` string",
+                                        "raw": "raw string",
+                                        "str": "string literal",
+                                    }[lit_kind]
+                                    errors.append(
+                                        f"{rel_rs}:{lit_line_no}: embedded-src-solution lint: "
+                                        f"{kind_label} compiles cleanly under "
+                                        f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}` (`--crate-type lib`) "
+                                        f"and defines unsolved `todo!()` function(s) `{sym_preview}` from "
+                                        f"{src_refs}; replace with minimal non-compiling AST fragments"
                                     )
         finally:
             if owned_tmp is not None:
@@ -14195,34 +14444,42 @@ def _build_crate_metadata_for_doctests(
     manifest_path: pathlib.Path,
     package_names: List[str],
     target_dir: pathlib.Path,
-) -> Tuple[Dict[str, pathlib.Path], List[pathlib.Path], Optional[str]]:
-    """Run `cargo check --lib` into `target_dir` and return `({lib_name: artifact}, dep_dirs, err)`."""
+) -> Tuple[Dict[str, pathlib.Path], Dict[str, Dict[str, pathlib.Path]], List[pathlib.Path], Optional[str]]:
+    """Run `cargo check --lib --all-features` into `target_dir` and resolve direct non-build
+    dependency extern artifacts via `cargo metadata --format-version 1`.
+
+    Returns `({lib_name: artifact}, {pkg_name: {dep_crate_name: artifact}}, dep_dirs, err)`.
+    """
+    has_lockfile = (manifest_path.parent / "Cargo.lock").is_file()
+    unique_pkgs = sorted(set(package_names))
     cmd = ["cargo", "check"]
-    if (manifest_path.parent / "Cargo.lock").is_file():
+    if has_lockfile:
         cmd.append("--locked")
     cmd.extend(
         [
             "--manifest-path",
             str(manifest_path),
             "--lib",
+            "--all-features",
             "--message-format=json",
             "--target-dir",
             str(target_dir),
         ]
     )
-    for pkg in sorted(set(package_names)):
+    for pkg in unique_pkgs:
         cmd.extend(["-p", pkg])
 
     try:
         comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
-        return {}, [], "cargo check timed out after 300s"
+        return {}, {}, [], "cargo check timed out after 300s"
 
     if comp.returncode != 0:
         detail = first_diagnostic_line(comp.stderr or comp.stdout)
-        return {}, [], detail
+        return {}, {}, [], detail
 
     artifacts: Dict[str, pathlib.Path] = {}
+    pkg_id_to_artifact: Dict[str, pathlib.Path] = {}
     dep_dirs: Set[pathlib.Path] = set()
     default_deps = target_dir / "debug" / "deps"
     if default_deps.is_dir():
@@ -14247,16 +14504,79 @@ def _build_crate_metadata_for_doctests(
         kinds = target.get("kind") or []
         if not any(k in ("lib", "rlib", "proc-macro") for k in kinds):
             continue
-        name = target.get("name")
-        if not isinstance(name, str):
+        chosen_artifact: Optional[pathlib.Path] = None
+        if "proc-macro" in kinds:
+            for fname in filenames:
+                if fname.endswith((".so", ".dylib", ".dll")):
+                    chosen_artifact = pathlib.Path(fname)
+                    break
+            if chosen_artifact is None and filenames:
+                chosen_artifact = pathlib.Path(filenames[0])
+        else:
+            for fname in filenames:
+                if fname.endswith((".rmeta", ".rlib")):
+                    chosen_artifact = pathlib.Path(fname)
+                    break
+        if chosen_artifact is None:
             continue
-        lib_key = name.replace("-", "_")
-        for fname in filenames:
-            if fname.endswith((".rmeta", ".rlib")):
-                artifacts[lib_key] = pathlib.Path(fname)
-                break
+        pkg_id = msg.get("package_id")
+        if isinstance(pkg_id, str):
+            pkg_id_to_artifact[pkg_id] = chosen_artifact
+        name = target.get("name")
+        if isinstance(name, str):
+            lib_key = name.replace("-", "_")
+            artifacts[lib_key] = chosen_artifact
 
-    return artifacts, sorted(dep_dirs), None
+    direct_dep_externs: Dict[str, Dict[str, pathlib.Path]] = {}
+    meta_cmd = ["cargo", "metadata", "--format-version", "1", "--manifest-path", str(manifest_path)]
+    if has_lockfile:
+        meta_cmd.append("--locked")
+    try:
+        meta_comp = subprocess.run(meta_cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        meta_comp = None
+
+    if meta_comp is not None and meta_comp.returncode == 0:
+        try:
+            metadata = json.loads(meta_comp.stdout)
+        except json.JSONDecodeError:
+            metadata = {}
+        workspace_member_ids = set(metadata.get("workspace_members") or [])
+        pkg_name_to_id: Dict[str, str] = {}
+        for pkg in metadata.get("packages") or []:
+            p_name = pkg.get("name")
+            p_id = pkg.get("id")
+            if isinstance(p_name, str) and isinstance(p_id, str):
+                if p_id in workspace_member_ids or p_name not in pkg_name_to_id:
+                    pkg_name_to_id[p_name] = p_id
+        resolve_nodes = (metadata.get("resolve") or {}).get("nodes") or []
+        node_by_id = {
+            node["id"]: node
+            for node in resolve_nodes
+            if isinstance(node, dict) and isinstance(node.get("id"), str)
+        }
+        for pkg_name in unique_pkgs:
+            pkg_id = pkg_name_to_id.get(pkg_name)
+            if not pkg_id:
+                continue
+            node = node_by_id.get(pkg_id)
+            if not node:
+                continue
+            dep_map: Dict[str, pathlib.Path] = {}
+            for dep in node.get("deps") or []:
+                dep_kinds = dep.get("dep_kinds") or []
+                if dep_kinds and all(dk.get("kind") == "build" for dk in dep_kinds):
+                    continue
+                dep_crate_name = dep.get("name")
+                dep_pkg_id = dep.get("pkg")
+                if not isinstance(dep_crate_name, str) or not isinstance(dep_pkg_id, str):
+                    continue
+                dep_artifact = pkg_id_to_artifact.get(dep_pkg_id)
+                if dep_artifact is not None:
+                    dep_map.setdefault(dep_crate_name, dep_artifact)
+            direct_dep_externs[pkg_name] = dep_map
+
+    return artifacts, direct_dep_externs, sorted(dep_dirs), None
 
 
 def verify_compile_fail_doctests(
@@ -14318,11 +14638,12 @@ def verify_compile_fail_doctests(
         sorted(grouped.items(), key=lambda kv: "" if kv[0] is None else str(kv[0]))
     ):
         artifacts: Dict[str, pathlib.Path] = {}
+        direct_dep_externs: Dict[str, Dict[str, pathlib.Path]] = {}
         dep_dirs: List[pathlib.Path] = []
         if manifest_path is not None:
             target_dir = tmp_dir / f"doctest_target_{ws_idx}"
             pkg_names = [owner[0] for _, owner in items if owner is not None]
-            artifacts, dep_dirs, build_err = _build_crate_metadata_for_doctests(
+            artifacts, direct_dep_externs, dep_dirs, build_err = _build_crate_metadata_for_doctests(
                 manifest_path, pkg_names, target_dir
             )
             if build_err is not None:
@@ -14347,7 +14668,7 @@ def verify_compile_fail_doctests(
                 str(out_path),
             ]
             if owner is not None:
-                _, lib_name = owner
+                pkg_name, lib_name = owner
                 artifact = artifacts.get(lib_name)
                 if artifact is None:
                     errors.append(
@@ -14356,6 +14677,10 @@ def verify_compile_fail_doctests(
                     )
                     continue
                 cmd.extend(["--extern", f"{lib_name}={artifact}"])
+                for dep_name, dep_artifact in sorted(direct_dep_externs.get(pkg_name, {}).items()):
+                    if dep_name == lib_name:
+                        continue
+                    cmd.extend(["--extern", f"{dep_name}={dep_artifact}"])
                 for dep_dir in dep_dirs:
                     cmd.extend(["-L", f"dependency={dep_dir}"])
 

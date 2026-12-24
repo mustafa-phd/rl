@@ -766,70 +766,40 @@ fn assert_pae_encode_guard_self_tests() {
         );
     }
 
-    // 2) آمن: يجب قبول التفويض إلى pae_encoded_len أو الحساب المفحوص المضمّن مع التخصيص المسبق.
+    // 2) آمن: شظايا AST مختصرة (غير قابلة للترجمة وليست حلولًا) تختبر كل فرع من فروع الحارس دون كشف خوارزمية PAE.
     let safe_cases = [
         (
             "delegates to pae_encoded_len with with_capacity",
             r#"
-                let lens: Vec<usize> = pieces.iter().map(|p| p.len()).collect();
-                let total_len = pae_encoded_len(&lens)?;
-                let mut out = Vec::with_capacity(total_len);
-                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-                for piece in pieces {
-                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-                    out.extend_from_slice(piece);
-                }
-                Some(out)
+                let total_len = pae_encoded_len(stub_lens())?;
+                let _out = Vec::<u8>::with_capacity(total_len);
+                stub_finish()
             "#,
         ),
         (
             "inline checked_mul + checked_add with with_capacity",
             r#"
-                let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
-                let mut total_len = header_len;
-                for piece in pieces {
-                    total_len = total_len.checked_add(piece.len())?;
-                }
-                let mut out = Vec::with_capacity(total_len);
-                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-                for piece in pieces {
-                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-                    out.extend_from_slice(piece);
-                }
-                Some(out)
+                let total_len = stub_count().checked_mul(stub_unit())?.checked_add(stub_hdr())?;
+                let _out = Vec::<u8>::with_capacity(total_len);
+                stub_finish()
             "#,
         ),
         (
             "inline try_fold + checked_add with try_reserve_exact",
             r#"
-                let total_len = pieces.iter().try_fold(8usize, |acc, piece| {
-                    acc.checked_add(8)?.checked_add(piece.len())
-                })?;
-                let mut out = Vec::new();
+                let total_len = stub_iter().try_fold(stub_init(), |acc, x| acc.checked_add(x))?;
+                let mut out = stub_buf();
                 out.try_reserve_exact(total_len).ok()?;
-                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-                for piece in pieces {
-                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-                    out.extend_from_slice(piece);
-                }
-                Some(out)
+                stub_finish()
             "#,
         ),
         (
             "inline checked_mul + checked_add with try_reserve",
             r#"
-                let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
-                let total_len = pieces
-                    .iter()
-                    .try_fold(header_len, |acc, piece| acc.checked_add(piece.len()))?;
-                let mut out = Vec::new();
+                let total_len = stub_count().checked_mul(stub_unit())?.checked_add(stub_hdr())?;
+                let mut out = stub_buf();
                 out.try_reserve(total_len).ok()?;
-                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-                for piece in pieces {
-                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-                    out.extend_from_slice(piece);
-                }
-                Some(out)
+                stub_finish()
             "#,
         ),
     ];
@@ -1032,61 +1002,48 @@ fn assert_ct_guard_self_tests() {
 
     let ct_eq_safe_cases = [
         (
-            "classic bitwise |= loop with black_box(diff) == 0",
+            "bitwise |= loop with black_box",
             r#"
             pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-                if a.len() != b.len() {
-                    return false;
+                let mut acc = stub_init();
+                for i in stub_range() {
+                    acc |= a[i] ^ b[i];
                 }
-                let mut diff = 0u8;
-                for i in 0..a.len() {
-                    diff |= a[i] ^ b[i];
-                }
-                std::hint::black_box(diff) == 0
+                stub_finalize(std::hint::black_box(acc))
             }
             "#,
         ),
         (
-            "explicit diff = diff | (x ^ y) with black_box(diff) == 0",
+            "explicit acc = acc | (x ^ y) with black_box",
             r#"
             pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-                if a.len() != b.len() {
-                    return false;
-                }
-                let mut diff = 0u8;
+                let mut acc = stub_init();
                 for (&x, &y) in a.iter().zip(b.iter()) {
-                    diff = diff | (x ^ y);
+                    acc = acc | (x ^ y);
                 }
-                std::hint::black_box(diff) == 0
+                stub_finalize(std::hint::black_box(acc))
             }
             "#,
         ),
         (
-            "iterator .fold() bitwise reduction with black_box(diff).eq(&0)",
+            "iterator .fold() bitwise reduction with black_box",
             r#"
             pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-                if a.len() != b.len() {
-                    return false;
-                }
-                let diff = a.iter().zip(b.iter()).fold(0u8, |acc, (&x, &y)| acc | (x ^ y));
-                std::hint::black_box(diff).eq(&0)
+                let acc = a.iter().zip(b.iter()).fold(stub_init(), |m, (&x, &y)| m | (x ^ y));
+                stub_finalize(std::hint::black_box(acc))
             }
             "#,
         ),
         (
-            "iterator .map().reduce().unwrap_or(0) bitwise reduction with black_box(diff) == 0",
+            "iterator .map().reduce() bitwise reduction with black_box",
             r#"
             pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-                if a.len() != b.len() {
-                    return false;
-                }
-                let diff = a
+                let acc = a
                     .iter()
                     .zip(b.iter())
                     .map(|(&x, &y)| x ^ y)
-                    .reduce(|acc, d| acc | d)
-                    .unwrap_or(0);
-                std::hint::black_box(diff) == 0
+                    .reduce(|m, d| m | d);
+                stub_finalize(std::hint::black_box(acc))
             }
             "#,
         ),
@@ -1165,8 +1122,8 @@ fn assert_ct_guard_self_tests() {
 
     let ct_select_safe = r#"
     pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
-        let mask = 0u8.wrapping_sub(std::hint::black_box(choice & 1));
-        (a & mask) | (b & !mask)
+        let m = std::hint::black_box(choice) ^ STUB_MASK;
+        a ^ b ^ m
     }
     "#;
     let parsed_ct_select_safe = ex_guard_kit::ParsedSource::parse_or_panic(ct_select_safe);
@@ -1175,26 +1132,23 @@ fn assert_ct_guard_self_tests() {
         "valid branchless bitwise mask ct_select with black_box must pass"
     );
 
-    // 3) ct_verify_pkce_s256_digest: قبول SecretBuf::constant_time_eq و ct_eq ورفض الاختصارات
+    // 3) ct_verify_pkce_s256_digest: شظايا AST مختصرة تختبر فروع الحارس دون كشف الحل الكامل
     let pkce_safe_cases = [
         (
-            "delegates to SecretBuf::constant_time_eq method",
+            "delegates to constant_time_eq method",
             r#"
             pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
-                let lhs = crate::SecretBuf::new(*computed_digest);
-                let rhs = crate::SecretBuf::new(*expected_digest);
+                let lhs = stub_wrap(computed_digest);
+                let rhs = stub_wrap(expected_digest);
                 lhs.constant_time_eq(&rhs)
             }
             "#,
         ),
         (
-            "delegates to SecretBuf::constant_time_eq UFCS",
+            "delegates to constant_time_eq UFCS",
             r#"
             pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
-                crate::SecretBuf::constant_time_eq(
-                    &crate::SecretBuf::new(*computed_digest),
-                    &crate::SecretBuf::new(*expected_digest),
-                )
+                StubWrap::constant_time_eq(&stub_wrap(computed_digest), &stub_wrap(expected_digest))
             }
             "#,
         ),
@@ -1202,31 +1156,31 @@ fn assert_ct_guard_self_tests() {
             "delegates to ct_eq",
             r#"
             pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
-                crate::ct_eq(computed_digest, expected_digest)
+                stub_check(ct_eq(computed_digest, expected_digest))
             }
             "#,
         ),
         (
-            "inline .fold() bitwise reduction with black_box(diff) == 0",
+            "inline .fold() bitwise reduction with black_box",
             r#"
             pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
-                let diff = computed_digest
+                let acc = computed_digest
                     .iter()
                     .zip(expected_digest.iter())
-                    .fold(0u8, |acc, (&x, &y)| acc | (x ^ y));
-                std::hint::black_box(diff) == 0
+                    .fold(stub_init(), |m, (&x, &y)| m | (x ^ y));
+                stub_finalize(std::hint::black_box(acc))
             }
             "#,
         ),
         (
-            "inline diff = diff | (x ^ y) with black_box(diff) == 0",
+            "inline acc = acc | (x ^ y) with black_box",
             r#"
             pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
-                let mut diff = 0u8;
-                for i in 0..32 {
-                    diff = diff | (computed_digest[i] ^ expected_digest[i]);
+                let mut acc = stub_init();
+                for i in stub_range() {
+                    acc = acc | (computed_digest[i] ^ expected_digest[i]);
                 }
-                std::hint::black_box(diff) == 0
+                stub_finalize(std::hint::black_box(acc))
             }
             "#,
         ),
@@ -1448,18 +1402,15 @@ fn assert_ct_guard_self_tests() {
     let ct_eq_idiomatic = ex_guard_kit::ParsedSource::parse_or_panic(
         r#"
         pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-            if a.len() != b.len() {
-                return false;
-            }
             if a.is_empty() {
-                return true;
+                return stub_empty();
             }
-            let diff = a
+            let acc = a
                 .iter()
                 .zip(b.iter())
                 .map(|(&x, &y)| x ^ y)
-                .fold(0u8, u8::bitor);
-            std::hint::black_box(diff) == 0
+                .fold(stub_init(), u8::bitor);
+            stub_finalize(std::hint::black_box(acc))
         }
         "#,
     );

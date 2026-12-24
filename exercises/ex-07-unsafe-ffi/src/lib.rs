@@ -575,7 +575,6 @@ mod tests {
         drill04_guard_accepts_covariant_phantom_markers();
     }
 
-    #[test]
     fn drill04_guard_rejects_static_return_and_mut_marker_bypasses() {
         let static_return_bypass = concat!(
             "use std::marker::PhantomData;\n",
@@ -622,7 +621,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn drill04_guard_accepts_covariant_phantom_markers() {
         let covariant_const_ptr_fragment = concat!(
             "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*const T> }\n",

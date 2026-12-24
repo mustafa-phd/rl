@@ -6450,6 +6450,74 @@ class TestDrillAndCompileFailDoctestVerification(unittest.TestCase):
             self.assertTrue(any("lib.rs:3" in e for e in errors_bad))
             self.assertTrue(any("lib.rs:8" in e for e in errors_bad))
 
+    def test_compile_fail_doctest_with_all_features_and_optional_path_dependency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ws_dir = root / "examples"
+            dep_dir = ws_dir / "opt-dep"
+            main_dir = ws_dir / "feat-store"
+            (dep_dir / "src").mkdir(parents=True)
+            (main_dir / "src").mkdir(parents=True)
+
+            (ws_dir / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'members = ["opt-dep", "feat-store"]\n'
+                'resolver = "2"\n',
+                encoding="utf-8",
+            )
+            (dep_dir / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "opt-dep"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n',
+                encoding="utf-8",
+            )
+            (dep_dir / "src" / "lib.rs").write_text(
+                "pub struct SecretKey(pub [u8; 4]);\n"
+                "pub trait Scrub { fn scrub(&mut self); }\n",
+                encoding="utf-8",
+            )
+            (main_dir / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "feat-store"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n\n'
+                '[features]\n'
+                'default = []\n'
+                'keyed = ["dep:opt-dep"]\n\n'
+                '[dependencies]\n'
+                'opt-dep = { path = "../opt-dep", optional = true }\n',
+                encoding="utf-8",
+            )
+            (main_dir / "src" / "lib.rs").write_text(
+                '#[cfg(feature = "keyed")]\n'
+                "pub mod keyed;\n",
+                encoding="utf-8",
+            )
+            (main_dir / "src" / "keyed.rs").write_text(
+                "/// Sealed wrapper that does not implement `Scrub`.\n"
+                "///\n"
+                "/// ```compile_fail,E0599\n"
+                "/// use feat_store::keyed::Vault;\n"
+                "/// use opt_dep::{Scrub, SecretKey};\n"
+                "/// let mut v = Vault::new(SecretKey([1, 2, 3, 4]));\n"
+                "/// v.scrub();\n"
+                "/// ```\n"
+                "pub struct Vault(opt_dep::SecretKey);\n\n"
+                "impl Vault {\n"
+                "    pub fn new(key: opt_dep::SecretKey) -> Self { Self(key) }\n"
+                "    pub fn inner(&self) -> &opt_dep::SecretKey { &self.0 }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.compile_fail_doctests_ok, 1)
+
 
 class TestHardenedListLenAndSourceGuardrails(unittest.TestCase):
     def _valid_lesson(
@@ -7598,6 +7666,62 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
                 "### مختبر البداية العملي (`exercises` — 3 تمارين فاشلة عمدًا)\n\n"
                 "- الحزمة `ex-09-demo` وتضم **3 اختبارًا فاشلًا عمدًا** (تشمل اختبارات `src/milestone.rs` و`drills/`).\n"
                 "- [ ] تجتاز جميع الاختبارات الـ 3 في `ex-09-demo` (بما فيها اختبارات `milestone.rs`).\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_verify_exercise_test_counts_rejects_checklist_and_parenthetical_subcount_drift(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ex_dir = root / "exercises"
+            crate_src = ex_dir / "ex-07-demo" / "src"
+            crate_src.mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-07-demo"]\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-07-demo" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-07-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate_src / "lib.rs").write_text(
+                "#[test]\nfn core_1() {}\n"
+                "#[test]\nfn core_2() {}\n"
+                "#[test]\nfn drills_compile_and_pass() {}\n"
+                "#[test]\nfn milestone_1() {}\n"
+                "#[test]\nfn milestone_2() {}\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المفهوم |\n| --- | --- |\n"
+                "| **`ex-07-demo`** | تمارين (5 اختبارًا: التمارين + 5 `drills/` + `milestone`) |\n",
+                encoding="utf-8",
+            )
+            lvl_dir = root / "level-07-demo"
+            lvl_dir.mkdir(parents=True)
+            lvl_readme = lvl_dir / "README.md"
+            lvl_readme.write_text(
+                "# Level 7\n\n"
+                "### مختبر البداية العملي (`exercises` — 5 اختبارًا)\n\n"
+                "- الحزمة `ex-07-demo` وتضم **7 اختبارًا** (4 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/` + 2 اختبارات لمشروع المرحلة).\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 7 في `ex-07-demo`.\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, bad_errors)
+            self.assertTrue(any("declared body total" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("parenthetical sub-count sum" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("checklist total" in e for e in bad_errors), bad_errors)
+
+            lvl_readme.write_text(
+                "# Level 7\n\n"
+                "### مختبر البداية العملي (`exercises` — 5 اختبارًا)\n\n"
+                "- الحزمة `ex-07-demo` وتضم **5 اختبارًا** (2 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/` + 2 اختبارات لمشروع المرحلة).\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 5 في `ex-07-demo`.\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
@@ -10041,6 +10165,67 @@ class TestRawStringEmbeddedDrillDetector(unittest.TestCase):
                     f"expected {needle} in errors, got: {errors}",
                 )
             self.assertFalse(any("valid_09" in e for e in errors), errors)
+
+    def test_embedded_src_todo_solution_lint_rejects_compiling_solutions_and_allows_fragments(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            src_dir = root / "exercises" / "ex-09-demo" / "src"
+            tests_dir = root / "exercises" / "ex-09-demo" / "tests"
+            src_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+            (src_dir / "lib.rs").write_text(
+                "pub fn ct_verify_digest(a: &[u8; 32], b: &[u8; 32]) -> bool {\n"
+                '    todo!("implement constant-time digest check")\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            test_rs = tests_dir / "structural.rs"
+            # 1) Compiling working solution in a non-negative binding must be rejected.
+            test_rs.write_text(
+                "fn self_test() {\n"
+                '    let safe_cases = [r#"\n'
+                "        pub fn ct_verify_digest(a: &[u8; 32], b: &[u8; 32]) -> bool {\n"
+                "            let mut diff = 0u8;\n"
+                "            for i in 0..32 { diff |= a[i] ^ b[i]; }\n"
+                "            std::hint::black_box(diff) == 0\n"
+                "        }\n"
+                '    "#];\n'
+                "    let _ = safe_cases;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, bad_errors)
+            self.assertTrue(
+                any(
+                    "embedded-src-solution lint" in e and "ct_verify_digest" in e
+                    for e in bad_errors
+                ),
+                bad_errors,
+            )
+
+            # 2) Negative bypass fixtures and minimal non-compiling AST fragments must pass.
+            test_rs.write_text(
+                "fn self_test() {\n"
+                '    let ct_unsafe = [r#"\n'
+                "        pub fn ct_verify_digest(a: &[u8; 32], b: &[u8; 32]) -> bool { a == b }\n"
+                '    "#];\n'
+                '    let safe_cases = [r#"\n'
+                "        pub fn ct_verify_digest(a: &[u8; 32], b: &[u8; 32]) -> bool {\n"
+                "            let mut acc = stub_init();\n"
+                "            for i in stub_range() { acc |= a[i] ^ b[i]; }\n"
+                "            stub_finalize(std::hint::black_box(acc))\n"
+                "        }\n"
+                '    "#];\n'
+                "    let _ = (ct_unsafe, safe_cases);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
 
 class TestAntiSpoilerParserFixes(unittest.TestCase):
