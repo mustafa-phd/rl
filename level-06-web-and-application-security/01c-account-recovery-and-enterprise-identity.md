@@ -196,7 +196,8 @@ fn main() {
 
 - **هجوم خلط مزوّدي `OAuth` و`Login CSRF` (`OAuth Mix-Up` و`RFC 9207`):**
   - **آلية الهجوم:** في تطبيق يدعم عدة مزوّدي هوية (`IdP A` موثوق و`IdP B` مخترَق أو خبيث)، يخدع المهاجم العميل ليبدأ التدفق عند `IdP B` لكنه يغيّر وجهة البدء إلى `IdP A`؛ يعود الضحية بـ `authorization code` من `IdP A` فيرسله العميل بالخطأ إلى `token endpoint` الخاص بـ `IdP B` فيسرق المهاجم الرمز! ودون ربط `state` بمعرّف جلسة المتصفح، يمكن للمهاجم حقن استدعاء `callback` بحسابه في جلسة الضحية (`Login CSRF`).
-  - **الدفاع ضد خلط مزوّدي `OAuth`:** اربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer`، واستهلك `state` ذرّيًا لمرة واحدة **حتى عند فشل التحقق**، ثم قارن `session_id` **بزمن ثابت (`Constant-Time`)** لصد `Login CSRF`، وتحقّق حرفيًا من معرّف المصدِر `iss` (`RFC 9207`) أو خصّص `redirect_uri` مستقلًا لكل `IdP`.
+  - **الدفاع ضد خلط مزوّدي `OAuth`:** اربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer` المحقَّق وفق `RFC 8414` (رفض `http://` و`userinfo` و`?` و`#` ومحارف التحكم)، واستهلك `state` ذرّيًا لمرة واحدة **حتى عند الفشل**، ثم قارن `session_id` **بزمن ثابت (`Constant-Time`)** وطابق `iss` حرفيًا (`RFC 9207`).
+  - **تطبيق المصدِر المختوم:** يعتمد `OAuthMixUpGuard` في [`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs) على `HttpsIssuer` في [`authority-primitives`](../examples/authority-primitives/) لفرض قواعد RFC 8414 وRFC 9207 عند إنشاء التدفق والتحقق دون تخصيص إضافي.
 - **آلية «تذكّرني» (`Remember-Me`: `Selector + Hashed Validator`):**
   - تخزين كوكي بالشكل `selector:validator` (حيث `selector` عشوائي 128-bit للبحث المفهرس في القاعدة، و`validator` عشوائي 256-bit يُخزَّن في القاعدة كتجزئة `SHA-256` فقط).
   - عند الدخول، نبحث بـ `selector` ثم نقارن `SHA-256(provided_validator)` بالمخزَّن بـ **مقارنة ثابتة الزمن (`Constant-Time`)**؛ عند النجاح نُدوّر `validator` فورًا.

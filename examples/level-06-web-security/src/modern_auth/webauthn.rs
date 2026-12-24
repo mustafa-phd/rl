@@ -1,5 +1,6 @@
 //! التحقق الصارم من تأكيدات `WebAuthn` / `FIDO2` / `Passkeys` ([`WebAuthnVerifier`]).
 
+use authority_primitives::{HttpOrigin, OwnedAuthority, ValidatedAuthority};
 use ed25519_dalek::{Signature, VerifyingKey};
 use secret_primitives::CtDigest32;
 use serde::Deserialize;
@@ -26,7 +27,10 @@ pub enum WebAuthnError {
     /// معرّف المفتاح أو التحدّي فارغ أو غير صالح.
     #[error("token or parameter must not be empty")]
     EmptyTokenOrParameter,
-    /// الأصل (`origin`) في تأكيد WebAuthn لا يطابق الأصل المتوقَّع حرفيًا.
+    /// الأصل (`origin`) الممرَّر عند التهيئة غير صالح (ليس أصل `http://` أو `https://` مجردًا).
+    #[error("WebAuthn expected origin is malformed or invalid")]
+    InvalidOrigin,
+    /// الأصل (`origin`) في تأكيد WebAuthn لا يطابق الأصل المتوقَّع قياسيًا.
     #[error("WebAuthn origin mismatch")]
     OriginMismatch,
     /// تجزئة معرّف الطرف المعتمِد (`rpIdHash`) لا تطابق القيمة المتوقَّعة.
@@ -177,7 +181,8 @@ struct PendingChallenge {
 ///    مع دعم مفاتيح Passkeys المتزامنة (`0 -> 0`).
 #[derive(ZeroizeOnDrop)]
 pub struct WebAuthnVerifier {
-    expected_origin: String,
+    #[zeroize(skip)]
+    expected_origin: OwnedAuthority<HttpOrigin>,
     expected_rp_id_hash: CtDigest32,
     pending_challenges: KeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,
     credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,
@@ -197,7 +202,7 @@ impl fmt::Debug for WebAuthnVerifier {
 impl WebAuthnVerifier {
     /// ينشئ مدقّق `WebAuthn` لأصل وتجزئة `rpIdHash` محددين بالسعات الافتراضية دون `panic!`.
     pub fn try_new(
-        expected_origin: impl Into<String>,
+        expected_origin: impl AsRef<str>,
         expected_rp_id_hash: [u8; 32],
     ) -> Result<Self, WebAuthnError> {
         Self::try_with_capacity(
@@ -210,13 +215,15 @@ impl WebAuthnVerifier {
 
     /// ينشئ مدقّق `WebAuthn` بسقوف سعة صريحة للتحدّيات المعلّقة والمفاتيح المسجّلة دون `panic!`.
     pub fn try_with_capacity(
-        expected_origin: impl Into<String>,
+        expected_origin: impl AsRef<str>,
         expected_rp_id_hash: [u8; 32],
         max_pending_challenges: usize,
         max_credentials: usize,
     ) -> Result<Self, WebAuthnError> {
+        let expected_origin = OwnedAuthority::<HttpOrigin>::parse_origin(expected_origin.as_ref())
+            .map_err(|_| WebAuthnError::InvalidOrigin)?;
         Ok(Self {
-            expected_origin: expected_origin.into(),
+            expected_origin,
             expected_rp_id_hash: CtDigest32::new(expected_rp_id_hash),
             pending_challenges: KeyedTtlStore::try_new(
                 max_pending_challenges,
@@ -226,6 +233,11 @@ impl WebAuthnVerifier {
             credentials: KeyedTtlStore::try_new(max_credentials, OverflowPolicy::RejectOnFull)
                 .map_err(|_| WebAuthnError::RngUnavailable)?,
         })
+    }
+
+    /// يعيد الأصل المتوقَّع المحقَّق بصفر نسخ (`ValidatedAuthority<HttpOrigin>`).
+    pub fn expected_origin(&self) -> ValidatedAuthority<'_, HttpOrigin> {
+        self.expected_origin.as_validated()
     }
 
     /// يسجّل مفتاح `Passkey` أو مفتاح عتادي مربوطًا بصاحبه، ويتحقق من صلاحية مفتاح `Ed25519` العام،
@@ -350,7 +362,12 @@ impl WebAuthnVerifier {
         if client_data.challenge != input.challenge {
             return Err(WebAuthnError::UnknownOrReplayedChallenge);
         }
-        if input.origin != self.expected_origin || client_data.origin != self.expected_origin {
+        let input_origin = ValidatedAuthority::<HttpOrigin>::parse_origin(input.origin)
+            .map_err(|_| WebAuthnError::OriginMismatch)?;
+        let client_origin = ValidatedAuthority::<HttpOrigin>::parse_origin(&client_data.origin)
+            .map_err(|_| WebAuthnError::OriginMismatch)?;
+        let expected_origin = self.expected_origin.as_validated();
+        if input_origin != expected_origin || client_origin != expected_origin {
             return Err(WebAuthnError::OriginMismatch);
         }
 

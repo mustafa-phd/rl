@@ -49,29 +49,11 @@ impl CanonicalEmail {
         {
             return Err(EmailError::InvalidEmail);
         }
-        if !domain.contains('.')
-            || domain.starts_with('.')
-            || domain.ends_with('.')
-            || domain.contains("..")
-            || !domain.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        {
+        if !domain.contains('.') || !authority_primitives::is_valid_dns_name(domain) {
             return Err(EmailError::InvalidEmail);
         }
 
-        let canonical = format!(
-            "{}@{}",
-            local.to_ascii_lowercase(),
-            domain.to_ascii_lowercase()
-        );
-        Ok(Self(canonical))
+        Ok(Self(trimmed.to_ascii_lowercase()))
     }
 
     /// يعيد التمثيل النصي المطبَّع للبريد.

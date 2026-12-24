@@ -11,6 +11,12 @@
 //!   وإعادة التوجيه الآمنة)، و [`HttpOrigin`] (ترويسات `Origin` و `Referer` و `CORS`).
 //! - [`ValidatedAuthority`]: سلطة محقَّقة ومقيَّدة بالسياسة مع فحص صارم للمنافذ (`1..=65535`)
 //!   ومنافذ افتراضية فعلية (`443` لـ `https` و `80` لـ `http`) دون أي تخصيص على الكومة.
+//! - [`OwnedAuthority`]: النسخة المملوكة المختومة من [`ValidatedAuthority`] للتخزين الآمن طويل الأمد داخل
+//!   مدقّقات مثل `WebAuthnVerifier` وسياسات `CORS`.
+//! - [`CorsAllowOrigin`]: تمثيل محقَّق لقيمة `Access-Control-Allow-Origin` (`Wildcard` أو `Exact(OwnedAuthority<HttpOrigin>)`)
+//!   مع منع البدل `*` عند تفعيل بيانات الاعتماد ورفض `"null"` و`javascript:` وحقن CRLF والقوائم متعددة الأصول.
+//! - [`HttpsIssuer`]: معرّف مُصدِر `OAuth 2.0`/`OIDC` مختوم ومحقَّق وفق `RFC 8414` و`RFC 9207`
+//!   (`https://` مع مضيف RFC 1035 أو IPv6 ومنفذ صارم اختياري ومسار اختياري دون `userinfo` أو استعلام أو جزء).
 
 use std::error::Error;
 use std::fmt;
@@ -46,6 +52,8 @@ pub enum AuthorityError {
     InvalidPort,
     /// وُجد مسار أو استعلام أو جزء لاحق في سياق يتطلب أصلًا أو ترويسة مجردة.
     UnexpectedSuffix,
+    /// استخدام البدل `*` في `Access-Control-Allow-Origin` مع تفعيل بيانات الاعتماد (`allow_credentials == true`).
+    WildcardWithCredentials,
 }
 
 impl fmt::Display for AuthorityError {
@@ -60,6 +68,9 @@ impl fmt::Display for AuthorityError {
             Self::StrayBracket => f.write_str("وُجد قوس مربع شارد في المضيف أو السلطة"),
             Self::InvalidPort => f.write_str("رقم المنفذ غير صالح أو خارج النطاق 1..=65535"),
             Self::UnexpectedSuffix => f.write_str("وُجد لاحق غير مسموح به بعد السلطة"),
+            Self::WildcardWithCredentials => {
+                f.write_str("البدل '*' في Access-Control-Allow-Origin ممنوع مع بيانات الاعتماد")
+            }
         }
     }
 }
@@ -473,6 +484,11 @@ impl<'a, P: AuthorityPolicy> ValidatedAuthority<'a, P> {
     pub const fn effective_port(&self) -> Option<u16> {
         self.effective_port
     }
+
+    /// يحوّل السلطة المستعارة إلى نسخة مملوكة [`OwnedAuthority<P>`] مع تطبيع اسم النطاق إلى أحرف صغيرة.
+    pub fn to_owned_authority(&self) -> OwnedAuthority<P> {
+        OwnedAuthority::from_validated(*self)
+    }
 }
 
 impl<'a> ValidatedAuthority<'a, HostHeader> {
@@ -607,6 +623,451 @@ impl<'a> ValidatedAuthority<'a, HttpOrigin> {
             },
             remainder,
         ))
+    }
+}
+
+#[derive(Debug, Clone, Eq)]
+enum OwnedAuthorityHost {
+    DnsName(String),
+    Ipv6(Ipv6Addr),
+}
+
+impl OwnedAuthorityHost {
+    fn as_borrowed(&self) -> AuthorityHost<'_> {
+        match self {
+            Self::DnsName(name) => AuthorityHost::DnsName(name.as_str()),
+            Self::Ipv6(addr) => AuthorityHost::Ipv6(*addr),
+        }
+    }
+}
+
+impl PartialEq for OwnedAuthorityHost {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_borrowed() == other.as_borrowed()
+    }
+}
+
+impl Hash for OwnedAuthorityHost {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_borrowed().hash(state);
+    }
+}
+
+/// سلطة مملوكة ومحقَّقة ومقيَّدة بسياسة مختومة `P: AuthorityPolicy` للتخزين طويل الأمد.
+///
+/// يستحيل تزوير قيمة [`OwnedAuthority`] مباشرة من خارج الحزمة عبر البناء الهيكلي:
+///
+/// ```compile_fail,E0451
+/// use authority_primitives::{HttpOrigin, OwnedAuthority};
+///
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة ولا يمكن إنشاء OwnedAuthority إلا عبر بوابات التحليل
+/// let _forged: OwnedAuthority<HttpOrigin> = OwnedAuthority {
+///     scheme: None,
+///     explicit_port: None,
+///     effective_port: None,
+///     _policy: core::marker::PhantomData,
+/// };
+/// ```
+///
+/// كما يمنع معامل النوع الوهمي خلط سلطات مملوكة بسياسات مختلفة وقت الترجمة:
+///
+/// ```compile_fail,E0308
+/// use authority_primitives::{HostHeader, HttpOrigin, OwnedAuthority};
+///
+/// fn require_origin(_origin: OwnedAuthority<HttpOrigin>) {}
+///
+/// let host = OwnedAuthority::<HostHeader>::parse("app.example.com:443").unwrap();
+/// // ❌ خطأ ترجمة E0308: لا يمكن تمرير OwnedAuthority<HostHeader> حيث يُتوقّع OwnedAuthority<HttpOrigin>
+/// require_origin(host);
+/// ```
+pub struct OwnedAuthority<P: AuthorityPolicy> {
+    scheme: Option<AuthorityScheme>,
+    host: OwnedAuthorityHost,
+    explicit_port: Option<u16>,
+    effective_port: Option<u16>,
+    _policy: PhantomData<fn() -> P>,
+}
+
+impl<P: AuthorityPolicy> Clone for OwnedAuthority<P> {
+    fn clone(&self) -> Self {
+        Self {
+            scheme: self.scheme,
+            host: self.host.clone(),
+            explicit_port: self.explicit_port,
+            effective_port: self.effective_port,
+            _policy: PhantomData,
+        }
+    }
+}
+
+impl<P: AuthorityPolicy> PartialEq for OwnedAuthority<P> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_validated() == other.as_validated()
+    }
+}
+
+impl<P: AuthorityPolicy> Eq for OwnedAuthority<P> {}
+
+impl<P: AuthorityPolicy> PartialEq<ValidatedAuthority<'_, P>> for OwnedAuthority<P> {
+    fn eq(&self, other: &ValidatedAuthority<'_, P>) -> bool {
+        self.as_validated() == *other
+    }
+}
+
+impl<P: AuthorityPolicy> PartialEq<OwnedAuthority<P>> for ValidatedAuthority<'_, P> {
+    fn eq(&self, other: &OwnedAuthority<P>) -> bool {
+        *self == other.as_validated()
+    }
+}
+
+impl<P: AuthorityPolicy> Hash for OwnedAuthority<P> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_validated().hash(state);
+    }
+}
+
+impl<P: AuthorityPolicy> fmt::Debug for OwnedAuthority<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnedAuthority")
+            .field("policy", &P::POLICY_NAME)
+            .field("scheme", &self.scheme)
+            .field("host", &self.host.as_borrowed())
+            .field("explicit_port", &self.explicit_port)
+            .field("effective_port", &self.effective_port)
+            .finish()
+    }
+}
+
+impl<P: AuthorityPolicy> fmt::Display for OwnedAuthority<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(scheme) = self.scheme {
+            write!(f, "{scheme}://")?;
+        }
+        write!(f, "{}", self.host.as_borrowed())?;
+        if let Some(port) = self.explicit_port {
+            write!(f, ":{port}")?;
+        }
+        Ok(())
+    }
+}
+
+impl<P: AuthorityPolicy> From<ValidatedAuthority<'_, P>> for OwnedAuthority<P> {
+    fn from(value: ValidatedAuthority<'_, P>) -> Self {
+        Self::from_validated(value)
+    }
+}
+
+impl<P: AuthorityPolicy> OwnedAuthority<P> {
+    fn from_validated(value: ValidatedAuthority<'_, P>) -> Self {
+        let host = match value.host {
+            AuthorityHost::DnsName(name) => OwnedAuthorityHost::DnsName(name.to_ascii_lowercase()),
+            AuthorityHost::Ipv6(addr) => OwnedAuthorityHost::Ipv6(addr),
+        };
+        Self {
+            scheme: value.scheme,
+            host,
+            explicit_port: value.explicit_port,
+            effective_port: value.effective_port,
+            _policy: PhantomData,
+        }
+    }
+
+    /// يعيد عرضًا صفري النسخ [`ValidatedAuthority<'_, P>`] للمقارنة السريعة دون تخصيص.
+    pub fn as_validated(&self) -> ValidatedAuthority<'_, P> {
+        ValidatedAuthority {
+            scheme: self.scheme,
+            host: self.host.as_borrowed(),
+            explicit_port: self.explicit_port,
+            effective_port: self.effective_port,
+            _policy: PhantomData,
+        }
+    }
+
+    /// يعيد مخطط البروتوكول إن وُجد في هذه السياسة.
+    pub const fn scheme(&self) -> Option<AuthorityScheme> {
+        self.scheme
+    }
+
+    /// يعيد المضيف المحقَّق (`DnsName` أو `Ipv6`).
+    pub fn host(&self) -> AuthorityHost<'_> {
+        self.host.as_borrowed()
+    }
+
+    /// يعيد رقم المنفذ الصريح إن ذُكر في المدخل.
+    pub const fn explicit_port(&self) -> Option<u16> {
+        self.explicit_port
+    }
+
+    /// يعيد رقم المنفذ الفعلي (الصريح أو الافتراضي حسب المخطط والسياسة).
+    pub const fn effective_port(&self) -> Option<u16> {
+        self.effective_port
+    }
+}
+
+impl OwnedAuthority<HostHeader> {
+    /// يحلّل ويملك قيمة ترويسة `Host` في HTTP/1.1 أو HTTP/2.
+    pub fn parse(header_value: &str) -> Result<Self, AuthorityError> {
+        ValidatedAuthority::<HostHeader>::parse(header_value).map(Self::from_validated)
+    }
+}
+
+impl OwnedAuthority<HttpsUrl> {
+    /// يحلّل ويملك سلطة رابط `https://` كاملًا.
+    pub fn parse_url(url: &str) -> Result<Self, AuthorityError> {
+        ValidatedAuthority::<HttpsUrl>::parse_url(url).map(Self::from_validated)
+    }
+
+    /// يحلّل ويملك قيد سلطة لقائمة سماح `HTTPS`.
+    pub fn parse_authority(authority: &str) -> Result<Self, AuthorityError> {
+        ValidatedAuthority::<HttpsUrl>::parse_authority(authority).map(Self::from_validated)
+    }
+
+    /// يعيد المنفذ الفعلي (`1..=65535`، والافتراضي `443`).
+    pub const fn port(&self) -> u16 {
+        match self.effective_port {
+            Some(p) => p,
+            None => AuthorityScheme::Https.default_port(),
+        }
+    }
+}
+
+impl OwnedAuthority<HttpOrigin> {
+    /// يحلّل ويملك أصل HTTP/HTTPS مجردًا (`http://host[:port]` أو `https://host[:port]`).
+    pub fn parse_origin(origin: &str) -> Result<Self, AuthorityError> {
+        ValidatedAuthority::<HttpOrigin>::parse_origin(origin).map(Self::from_validated)
+    }
+
+    /// يحلّل ويملك الأصل القياسي المستخلَص من رابط `Referer`.
+    pub fn parse_referer(url: &str) -> Result<Self, AuthorityError> {
+        ValidatedAuthority::<HttpOrigin>::parse_referer(url).map(Self::from_validated)
+    }
+
+    /// يعيد المخطط المحقَّق (`Http` أو `Https`).
+    pub const fn origin_scheme(&self) -> AuthorityScheme {
+        match self.scheme {
+            Some(s) => s,
+            None => AuthorityScheme::Https,
+        }
+    }
+
+    /// يعيد المنفذ الفعلي (`80` لـ `http` و `443` لـ `https` عند غياب المنفذ الصريح).
+    pub const fn port(&self) -> u16 {
+        match self.effective_port {
+            Some(p) => p,
+            None => self.origin_scheme().default_port(),
+        }
+    }
+}
+
+/// قيمة محقَّقة لترويسة `Access-Control-Allow-Origin`: إما البدل `*` أو أصل HTTP/HTTPS مجرد محقَّق.
+///
+/// يمنع البناء الخارجي لقيمة `Exact` بأصل غير محقَّق لأن [`OwnedAuthority<HttpOrigin>`] مختوم بحقول خاصة:
+///
+/// ```compile_fail,E0451
+/// use authority_primitives::{CorsAllowOrigin, HttpOrigin, OwnedAuthority};
+///
+/// // ❌ خطأ ترجمة E0451: لا يمكن تزوير OwnedAuthority<HttpOrigin> داخل CorsAllowOrigin::Exact
+/// let _forged = CorsAllowOrigin::Exact(OwnedAuthority::<HttpOrigin> {
+///     scheme: None,
+///     explicit_port: None,
+///     effective_port: None,
+///     _policy: core::marker::PhantomData,
+/// });
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CorsAllowOrigin {
+    /// البدل العام `*` (مسموح به فقط عند تعطيل `allow_credentials`).
+    Wildcard,
+    /// أصل HTTP/HTTPS مجرد ومحقَّق (`http://host[:port]` أو `https://host[:port]`).
+    Exact(OwnedAuthority<HttpOrigin>),
+}
+
+impl CorsAllowOrigin {
+    /// يتحقق من قيمة `Access-Control-Allow-Origin` بصفر تخصيص على الكومة:
+    /// يعيد `Ok(None)` للبدل `*` (عند `allow_credentials == false`) أو `Ok(Some(ValidatedAuthority<HttpOrigin>))`
+    /// لأصل HTTP/HTTPS مجرد وصالح، ويرفض البدل `*` مع `allow_credentials == true` والسلاسل الفارغة و`"null"`
+    /// و`javascript:` ومحارف التحكم والمسافات والمسارات والقوائم متعددة الأصول.
+    pub fn validate_with_credentials(
+        raw: &str,
+        allow_credentials: bool,
+    ) -> Result<Option<ValidatedAuthority<'_, HttpOrigin>>, AuthorityError> {
+        if raw.chars().any(char::is_control) {
+            return Err(AuthorityError::InvalidCharacters);
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(AuthorityError::EmptyInput);
+        }
+        if allow_credentials && trimmed == "*" {
+            return Err(AuthorityError::WildcardWithCredentials);
+        }
+        if raw.chars().any(char::is_whitespace) {
+            return Err(AuthorityError::InvalidCharacters);
+        }
+        if raw == "*" {
+            return Ok(None);
+        }
+        if raw.eq_ignore_ascii_case("null") {
+            return Err(AuthorityError::InvalidScheme);
+        }
+        ValidatedAuthority::<HttpOrigin>::parse_origin(raw).map(Some)
+    }
+
+    /// يحلّل قيمة `Access-Control-Allow-Origin` مع رفض السلاسل الفارغة، `"null"`،
+    /// محارف التحكم، المسافات، المسارات، مخطط `javascript:`، والقوائم متعددة الأصول.
+    pub fn parse(raw: &str) -> Result<Self, AuthorityError> {
+        Self::parse_with_credentials(raw, false)
+    }
+
+    /// يحلّل قيمة `Access-Control-Allow-Origin` مع فرض منع البدل `*` عند `allow_credentials == true`.
+    pub fn parse_with_credentials(
+        raw: &str,
+        allow_credentials: bool,
+    ) -> Result<Self, AuthorityError> {
+        match Self::validate_with_credentials(raw, allow_credentials)? {
+            None => Ok(Self::Wildcard),
+            Some(origin) => Ok(Self::Exact(origin.to_owned_authority())),
+        }
+    }
+
+    /// يعيد `true` إذا كانت القيمة هي البدل العام `*`.
+    pub const fn is_wildcard(&self) -> bool {
+        matches!(self, Self::Wildcard)
+    }
+
+    /// يعيد الأصل المحدَّد إن لم تكن القيمة بدلًا عامًا.
+    pub const fn as_exact(&self) -> Option<&OwnedAuthority<HttpOrigin>> {
+        match self {
+            Self::Wildcard => None,
+            Self::Exact(origin) => Some(origin),
+        }
+    }
+}
+
+impl fmt::Display for CorsAllowOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wildcard => f.write_str("*"),
+            Self::Exact(origin) => fmt::Display::fmt(origin, f),
+        }
+    }
+}
+
+fn validate_https_issuer_parts(raw: &str) -> Result<(&str, &str), AuthorityError> {
+    if raw.is_empty() {
+        return Err(AuthorityError::EmptyInput);
+    }
+    if !raw.is_ascii()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
+    {
+        return Err(AuthorityError::InvalidCharacters);
+    }
+    let Some((scheme_str, rest)) = raw.split_once("://") else {
+        return Err(AuthorityError::InvalidScheme);
+    };
+    if !scheme_str.eq_ignore_ascii_case("https") {
+        return Err(AuthorityError::InvalidScheme);
+    }
+    if rest.is_empty() {
+        return Err(AuthorityError::InvalidHost);
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return Err(AuthorityError::UnexpectedSuffix);
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    ValidatedAuthority::<HttpsUrl>::parse_authority(authority)?;
+    Ok((authority, path))
+}
+
+/// معرّف مُصدِر `OAuth 2.0` / `OIDC` مختوم ومحقَّق وفق `RFC 8414` و `RFC 9207`.
+///
+/// يفرض:
+/// - مخطط `https://` فقط (يرفض `http://` والمخططات الأخرى).
+/// - مضيف RFC 1035 DNS أو عنوان IPv6 صالح مع منفذ صارم اختياري (`1..=65535`).
+/// - مسار اختياري مع رفض `userinfo` (`@`)، والاستعلام (`?`)، والجزء (`#`)، والشرطة العكسية (`\`)،
+///   والمسافات، والمحارف غير ASCII أو محارف التحكم.
+///
+/// يستحيل تزوير [`HttpsIssuer`] مباشرة من خارج الحزمة لأن حقله خاص:
+///
+/// ```compile_fail,E0451
+/// use authority_primitives::HttpsIssuer;
+///
+/// // ❌ خطأ ترجمة E0451: الحقل raw خاص ولا يمكن إنشاء HttpsIssuer إلا عبر parse أو from_string
+/// let _forged = HttpsIssuer {
+///     raw: String::from("http://evil.example"),
+/// };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HttpsIssuer {
+    raw: String,
+}
+
+impl HttpsIssuer {
+    /// يتحقق من صلاحية سلسلة كمُصدِر `RFC 8414` / `RFC 9207` دون أي تخصيص على الكومة.
+    pub fn validate_str(raw: &str) -> Result<(), AuthorityError> {
+        validate_https_issuer_parts(raw).map(|_| ())
+    }
+
+    /// يحلّل معرّف مُصدِر `https://` وفق `RFC 8414` و `RFC 9207` ويملكه.
+    pub fn parse(raw: &str) -> Result<Self, AuthorityError> {
+        validate_https_issuer_parts(raw)?;
+        Ok(Self {
+            raw: raw.to_owned(),
+        })
+    }
+
+    /// يتحقق من `String` مملوكة ويغلّفها في [`HttpsIssuer`] دون تخصيص إضافي.
+    pub fn from_string(raw: String) -> Result<Self, AuthorityError> {
+        validate_https_issuer_parts(&raw)?;
+        Ok(Self { raw })
+    }
+
+    /// يعيد التمثيل النصي الحرفي للمصدِر.
+    pub fn as_str(&self) -> &str {
+        &self.raw
+    }
+
+    /// يستهلك [`HttpsIssuer`] ويعيد السلسلة المملوكة دون تخصيص إضافي.
+    pub fn into_string(self) -> String {
+        self.raw
+    }
+
+    /// يعيد السلطة المحقَّقة (`host` والمنفذ الفعلي) بصفر نسخ.
+    pub fn authority(&self) -> ValidatedAuthority<'_, HttpsUrl> {
+        let rest = self
+            .raw
+            .split_once("://")
+            .map(|(_, r)| r)
+            .unwrap_or(&self.raw);
+        let authority = rest.split('/').next().unwrap_or(rest);
+        ValidatedAuthority::<HttpsUrl>::parse_authority(authority)
+            .expect("HttpsIssuer invariant guarantees a valid HTTPS authority")
+    }
+
+    /// يعيد المسار الاختياري (أو `""` إن لم يوجد مسار).
+    pub fn path(&self) -> &str {
+        let rest = self.raw.split_once("://").map(|(_, r)| r).unwrap_or("");
+        match rest.find('/') {
+            Some(idx) => &rest[idx..],
+            None => "",
+        }
+    }
+
+    /// يتحقق من صلاحية المرشَّح وفق `RFC 8414` دون تخصيص ثم يطابقه حرفيًا وفق `RFC 9207`.
+    pub fn matches_str(&self, candidate: &str) -> Result<bool, AuthorityError> {
+        Self::validate_str(candidate)?;
+        Ok(self.raw == candidate)
+    }
+}
+
+impl fmt::Display for HttpsIssuer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.raw)
     }
 }
 
@@ -878,5 +1339,143 @@ mod tests {
             ValidatedAuthority::<HttpOrigin>::parse_referer("HtTp://EXAMPLE.COM:80/path").unwrap();
         assert_eq!(orig_http, ref_http);
         assert_eq!(orig_http.origin_scheme(), AuthorityScheme::Http);
+    }
+
+    #[test]
+    fn owned_authority_preserves_canonical_equality_and_policy_semantics() {
+        let owned = OwnedAuthority::<HttpOrigin>::parse_origin("HTTPS://Auth.Example.COM").unwrap();
+        let borrowed_default_port =
+            ValidatedAuthority::<HttpOrigin>::parse_origin("https://auth.example.com:443").unwrap();
+        assert_eq!(owned, borrowed_default_port);
+        assert_eq!(borrowed_default_port, owned);
+        assert_eq!(owned.as_validated(), borrowed_default_port);
+        assert_eq!(owned.origin_scheme(), AuthorityScheme::Https);
+        assert_eq!(owned.port(), 443);
+        assert_eq!(owned.to_string(), "https://auth.example.com");
+
+        let ipv6_a = OwnedAuthority::<HttpOrigin>::parse_origin("https://[2001:db8::01]").unwrap();
+        let ipv6_b =
+            OwnedAuthority::<HttpOrigin>::parse_origin("https://[2001:db8::1]:443").unwrap();
+        assert_eq!(ipv6_a, ipv6_b);
+
+        let diff_port =
+            OwnedAuthority::<HttpOrigin>::parse_origin("https://auth.example.com:8443").unwrap();
+        assert_ne!(owned, diff_port);
+        assert_eq!(diff_port.to_string(), "https://auth.example.com:8443");
+
+        let host = OwnedAuthority::<HostHeader>::parse("App.Example.COM:8080").unwrap();
+        assert_eq!(host.scheme(), None);
+        assert_eq!(host.explicit_port(), Some(8080));
+        assert_eq!(host.to_string(), "app.example.com:8080");
+
+        let https =
+            OwnedAuthority::<HttpsUrl>::parse_url("https://jwks.example.com/keys.json").unwrap();
+        assert_eq!(https.port(), 443);
+        assert_eq!(https.to_string(), "https://jwks.example.com");
+    }
+
+    #[test]
+    fn cors_allow_origin_enforces_wildcard_credentials_and_origin_syntax() {
+        assert_eq!(
+            CorsAllowOrigin::parse_with_credentials("*", false),
+            Ok(CorsAllowOrigin::Wildcard)
+        );
+        assert!(CorsAllowOrigin::Wildcard.is_wildcard());
+        assert_eq!(CorsAllowOrigin::Wildcard.as_exact(), None);
+        assert_eq!(CorsAllowOrigin::Wildcard.to_string(), "*");
+
+        assert_eq!(
+            CorsAllowOrigin::parse_with_credentials("*", true),
+            Err(AuthorityError::WildcardWithCredentials)
+        );
+        assert_eq!(
+            CorsAllowOrigin::parse_with_credentials(" * ", true),
+            Err(AuthorityError::WildcardWithCredentials)
+        );
+        assert_eq!(
+            CorsAllowOrigin::parse_with_credentials(" * ", false),
+            Err(AuthorityError::InvalidCharacters)
+        );
+
+        let exact =
+            CorsAllowOrigin::parse_with_credentials("https://app.example.com:8443", true).unwrap();
+        assert!(!exact.is_wildcard());
+        assert_eq!(exact.as_exact().unwrap().port(), 8443);
+        assert_eq!(exact.to_string(), "https://app.example.com:8443");
+
+        for bad in [
+            "",
+            "   ",
+            "null",
+            "NULL",
+            "javascript:alert(1)",
+            "https://app.example.com\r\nX-Injected: 1",
+            "https://app.example.com\nX-Injected: 1",
+            "https://app.example.com/",
+            "https://app.example.com/path",
+            "https://a.example.com, https://b.example.com",
+            "https://a.example.com,https://b.example.com",
+            "https://user@app.example.com",
+            "ftp://app.example.com",
+        ] {
+            assert!(
+                CorsAllowOrigin::parse_with_credentials(bad, false).is_err(),
+                "expected CorsAllowOrigin to reject (creds=false): {bad:?}"
+            );
+            assert!(
+                CorsAllowOrigin::parse_with_credentials(bad, true).is_err(),
+                "expected CorsAllowOrigin to reject (creds=true): {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn https_issuer_enforces_rfc8414_and_rfc9207_rules() {
+        let root = HttpsIssuer::parse("https://idp.example.com").unwrap();
+        assert_eq!(root.as_str(), "https://idp.example.com");
+        assert_eq!(root.path(), "");
+        assert_eq!(root.authority().port(), 443);
+        assert_eq!(root.matches_str("https://idp.example.com"), Ok(true));
+        // RFC 9207 exact string comparison: trailing slash does not match root
+        assert_eq!(root.matches_str("https://idp.example.com/"), Ok(false));
+
+        let tenant = HttpsIssuer::parse("https://idp.example.com:8443/realms/prod").unwrap();
+        assert_eq!(tenant.path(), "/realms/prod");
+        assert_eq!(tenant.authority().port(), 8443);
+
+        let ipv6 = HttpsIssuer::parse("https://[2001:db8::1]/oauth2").unwrap();
+        assert_eq!(ipv6.path(), "/oauth2");
+        assert_eq!(ipv6.authority().port(), 443);
+
+        for bad in [
+            "",
+            "   ",
+            "http://idp.example.com",
+            "ftp://idp.example.com",
+            "idp.example.com",
+            "https://",
+            "https://user@idp.example.com",
+            "https://user:pass@idp.example.com/realms/prod",
+            "https://idp.example.com?foo=bar",
+            "https://idp.example.com/realms/prod?x=1",
+            "https://idp.example.com#frag",
+            "https://idp.example.com/realms/prod#frag",
+            "https://idp.example.com\\evil",
+            "https://idp.example.com/path with space",
+            "https://idp.example.com\r\nX-Evil: 1",
+            "https://idp.example.com/realms/prod\x00",
+            "https://-bad.example.com",
+            "https://idp.example.com:0443",
+            "https://127.0.0.1",
+        ] {
+            assert!(
+                HttpsIssuer::parse(bad).is_err(),
+                "expected HttpsIssuer::parse to reject: {bad:?}"
+            );
+            assert!(
+                HttpsIssuer::validate_str(bad).is_err(),
+                "expected HttpsIssuer::validate_str to reject: {bad:?}"
+            );
+        }
     }
 }

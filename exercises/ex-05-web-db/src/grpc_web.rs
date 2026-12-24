@@ -81,6 +81,8 @@ pub enum GrpcWebError {
     MissingExposedHeader(&'static str),
     /// استخدام `Access-Control-Allow-Origin: *` مع `allow_credentials == true`.
     WildcardWithCredentials,
+    /// قيمة `Access-Control-Allow-Origin` غير صالحة (فارغة، `"null"`، `javascript:`، محارف تحكم/CRLF، مسار، أو قائمة متعددة الأصول).
+    InvalidAllowOrigin(String),
     /// استخدام `Access-Control-Allow-Headers: *` مع `allow_credentials == true`.
     WildcardAllowHeaderWithCredentials,
 }
@@ -159,13 +161,19 @@ pub struct GrpcWebCorsPolicy {
 
 /// يتحقق من سلامة سياسة `CORS` لـ `gRPC-Web`:
 ///
-/// 1. إذا كان `allow_credentials == true` و `allow_origin.trim() == "*"` -> `Err(GrpcWebError::WildcardWithCredentials)`.
-/// 2. يجب أن تتضمن `allow_methods` الطريقة `"POST"` (دون حساسية لحالة الأحرف وبعد `trim()`),
+/// 1. تحقّق من `allow_origin` بشكل صارم (مطابق لعقد `authority-primitives`):
+///    - إذا احتوى على محارف تحكم (`\r`, `\n`, `\0`, ...) أو كان فارغًا/مسافات فقط -> `Err(GrpcWebError::InvalidAllowOrigin(...))`.
+///    - إذا كان `allow_credentials == true` و `allow_origin.trim() == "*"` -> `Err(GrpcWebError::WildcardWithCredentials)`.
+///    - القيمة `"*"` الحرفية مسموحة فقط عند `allow_credentials == false`.
+///    - أي قيمة أخرى يجب أن تكون أصل `http://` أو `https://` مجردًا وصالحًا (مضيف DNS أو IPv6 مع منفذ صارم اختياري)،
+///      مع رفض `"null"` (دون حساسية لحالة الأحرف) ومخطط `javascript:` و`userinfo` (`@`) والمسارات (`/`, `?`, `#`)
+///      والقوائم متعددة الأصول المفصولة بفواصل أو مسافات -> `Err(GrpcWebError::InvalidAllowOrigin(...))`.
+/// 2. يجب أن تتضمن `allow_methods` الطريقة `"POST"` (دون حساسية لحالة الأحرف وبعد `trim()`)،
 ///    وإلا أعد `Err(GrpcWebError::MissingAllowedMethod("POST"))`.
 /// 3. إذا كان `allow_credentials == true` وتضمّنت `allow_headers` العنصر `"*"` (بعد `trim()`) -> `Err(GrpcWebError::WildcardAllowHeaderWithCredentials)`.
-/// 4. يجب أن تتضمن `allow_headers` كلا الترويستين `"x-grpc-web"` و `"content-type"` (دون حساسية لحالة الأحرف وبعد `trim()`),
+/// 4. يجب أن تتضمن `allow_headers` كلا الترويستين `"x-grpc-web"` و `"content-type"` (دون حساسية لحالة الأحرف وبعد `trim()`)،
 ///    وإلا أعد `Err(GrpcWebError::MissingAllowedHeader(missing))`.
-/// 5. يجب أن تتضمن `expose_headers` كلا الترويستين `"grpc-status"` و `"grpc-message"` (دون حساسية لحالة الأحرف وبعد `trim()`),
+/// 5. يجب أن تتضمن `expose_headers` كلا الترويستين `"grpc-status"` و `"grpc-message"` (دون حساسية لحالة الأحرف وبعد `trim()`)،
 ///    وإلا أعد `Err(GrpcWebError::MissingExposedHeader(missing))`.
 pub fn validate_grpc_web_cors(_policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWebError> {
     todo!("implement validate_grpc_web_cors")
@@ -401,5 +409,34 @@ mod tests {
             validate_grpc_web_cors(&wildcard_creds),
             Err(GrpcWebError::WildcardWithCredentials)
         );
+
+        let wildcard_no_creds = GrpcWebCorsPolicy {
+            allow_origin: "*".into(),
+            allow_credentials: false,
+            ..valid_cors()
+        };
+        assert_eq!(validate_grpc_web_cors(&wildcard_no_creds), Ok(()));
+
+        for bad_origin in [
+            "",
+            "   ",
+            "null",
+            "NULL",
+            "javascript:alert(1)",
+            "https://app.example.com\r\nX-Injected: 1",
+            "https://app.example.com/path",
+            "https://a.example.com, https://b.example.com",
+            "https://a.example.com,https://b.example.com",
+        ] {
+            let bad = GrpcWebCorsPolicy {
+                allow_origin: bad_origin.into(),
+                ..valid_cors()
+            };
+            assert_eq!(
+                validate_grpc_web_cors(&bad),
+                Err(GrpcWebError::InvalidAllowOrigin(bad_origin.into())),
+                "expected invalid allow_origin to fail: {bad_origin:?}"
+            );
+        }
     }
 }

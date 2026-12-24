@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use level_06_web_security::access::sanitize_csv_cell;
-use level_06_web_security::auth::LoginRateLimiter;
+use level_06_web_security::auth::{CanonicalEmail, LoginRateLimiter};
 use level_06_web_security::csrf::{
     CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
     validate_origin_or_referer,
@@ -612,6 +612,25 @@ fn assert_injection_and_csv_zero_allocs() {
     );
 }
 
+fn assert_canonical_email_single_allocation_budget() {
+    let (email, delta) =
+        measure_allocs(|| CanonicalEmail::parse("  Alice.Admin+ops@Sub-1.Company.COM  "));
+    let email = email.expect("valid email must parse");
+    assert_eq!(email.as_str(), "alice.admin+ops@sub-1.company.com");
+    assert!(
+        delta.allocs <= 1 && delta.reallocs == 0,
+        "CanonicalEmail::parse must perform at most 1 heap allocation with 0 reallocs: {delta:?}"
+    );
+
+    let (bad, bad_delta) = measure_allocs(|| CanonicalEmail::parse("alice@-invalid.example.com"));
+    assert!(bad.is_err());
+    assert_eq!(
+        bad_delta,
+        AllocDelta::ZERO,
+        "CanonicalEmail::parse rejection must perform zero heap allocations: {bad_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -624,6 +643,7 @@ fn protocol_allocation_budgets() {
     assert_webhook_verifier_zero_key_allocs();
     assert_reservation_guard_zero_key_allocs();
     assert_login_rate_limiter_zero_key_allocs();
+    assert_canonical_email_single_allocation_budget();
     assert_csrf_and_security_headers_allocation_budgets();
     assert_oauth_mixup_verify_callback_zero_allocs();
     assert_remember_me_store_zero_alloc_hot_paths();

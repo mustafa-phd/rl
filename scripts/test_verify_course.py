@@ -14034,5 +14034,121 @@ class TestVerifierRemediationBundleRegressions(unittest.TestCase):
             self.assertEqual(ex_errors, [])
 
 
+class AuthorityPrimitivesBoundaryTests(unittest.TestCase):
+    def _write(self, root: pathlib.Path, rel: str, content: str) -> pathlib.Path:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _seed_valid_repo(self, root: pathlib.Path) -> None:
+        self._write(
+            root,
+            "examples/authority-primitives/Cargo.toml",
+            '[package]\nname = "authority-primitives"\nversion = "0.1.0"\nedition = "2024"\n',
+        )
+        self._write(
+            root,
+            "examples/level-05-web-db/Cargo.toml",
+            '[package]\nname = "level-05-web-db"\nversion = "0.1.0"\n'
+            '[dependencies]\nauthority-primitives = { path = "../authority-primitives" }\n',
+        )
+        self._write(
+            root,
+            "examples/level-06-web-security/Cargo.toml",
+            '[package]\nname = "level-06-web-security"\nversion = "0.1.0"\n'
+            '[dependencies]\nauthority-primitives = { path = "../authority-primitives" }\n',
+        )
+        self._write(
+            root,
+            "examples/level-05-web-db/src/grpc_web.rs",
+            "use authority_primitives::CorsAllowOrigin;\n"
+            "pub fn validate_grpc_web_cors() { let _ = CorsAllowOrigin::Wildcard; }\n",
+        )
+        self._write(
+            root,
+            "examples/level-06-web-security/src/modern_auth/webauthn.rs",
+            "use authority_primitives::{HttpOrigin, OwnedAuthority};\n"
+            "pub struct WebAuthnVerifier { expected_origin: OwnedAuthority<HttpOrigin> }\n",
+        )
+        self._write(
+            root,
+            "examples/level-06-web-security/src/modern_auth/oauth_mixup.rs",
+            "use authority_primitives::HttpsIssuer;\n"
+            "struct PendingOAuthState { expected_issuer: Option<HttpsIssuer> }\n",
+        )
+        self._write(
+            root,
+            "examples/level-06-web-security/src/auth/email.rs",
+            "pub fn parse(domain: &str) -> bool { authority_primitives::is_valid_dns_name(domain) }\n",
+        )
+        self._write(
+            root,
+            "exercises/ex-05-web-db/src/grpc_web.rs",
+            'pub enum GrpcWebError { InvalidAllowOrigin(String) }\n'
+            '// tests: "null", "javascript:alert(1)"\n',
+        )
+
+    def test_passes_when_all_boundaries_use_authority_primitives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_valid_repo(root)
+            errors: list[str] = []
+            verify_course.verify_authority_primitives_boundaries(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_detects_missing_dep_and_raw_string_origin_issuer_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_valid_repo(root)
+            # 1. Missing authority-primitives dependency in level-05-web-db
+            self._write(
+                root,
+                "examples/level-05-web-db/Cargo.toml",
+                '[package]\nname = "level-05-web-db"\nversion = "0.1.0"\n[dependencies]\n',
+            )
+            # 2. Raw-string CORS check regression
+            self._write(
+                root,
+                "examples/level-05-web-db/src/grpc_web.rs",
+                'pub fn validate_grpc_web_cors(origin: &str) -> bool { origin.trim() != "*" }\n',
+            )
+            # 3. Raw-string WebAuthn expected_origin regression
+            self._write(
+                root,
+                "examples/level-06-web-security/src/modern_auth/webauthn.rs",
+                "pub struct WebAuthnVerifier { expected_origin: String }\n",
+            )
+            # 4. Raw-string OAuth expected_issuer regression
+            self._write(
+                root,
+                "examples/level-06-web-security/src/modern_auth/oauth_mixup.rs",
+                "struct PendingOAuthState { expected_issuer: String }\n",
+            )
+            # 5. Hand-rolled DNS check regression in email.rs
+            self._write(
+                root,
+                "examples/level-06-web-security/src/auth/email.rs",
+                "pub fn parse(domain: &str) -> bool { domain.split('.').all(|l| !l.is_empty()) }\n",
+            )
+            # 6. Weak ex-05 CORS contract regression
+            self._write(
+                root,
+                "exercises/ex-05-web-db/src/grpc_web.rs",
+                "pub enum GrpcWebError { WildcardWithCredentials }\n",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_authority_primitives_boundaries(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("examples/level-05-web-db/Cargo.toml", joined)
+            self.assertIn("examples/level-05-web-db/src/grpc_web.rs", joined)
+            self.assertIn("examples/level-06-web-security/src/modern_auth/webauthn.rs", joined)
+            self.assertIn("examples/level-06-web-security/src/modern_auth/oauth_mixup.rs", joined)
+            self.assertIn("examples/level-06-web-security/src/auth/email.rs", joined)
+            self.assertIn("exercises/ex-05-web-db/src/grpc_web.rs", joined)
+            self.assertGreaterEqual(len(errors), 6, errors)
+
+
 if __name__ == "__main__":
     unittest.main()

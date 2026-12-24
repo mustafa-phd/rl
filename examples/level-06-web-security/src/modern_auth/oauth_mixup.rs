@@ -1,5 +1,6 @@
 //! حارس هجوم خلط مزوّدي `OAuth` (`RFC 9207`) و`Login CSRF` ([`OAuthMixUpGuard`]).
 
+use authority_primitives::HttpsIssuer;
 use secret_primitives::SecretString;
 use std::fmt;
 use subtle::ConstantTimeEq;
@@ -32,6 +33,9 @@ pub enum OAuthMixUpError {
     /// معرّف المصدِر `iss` (`RFC 9207`) مفقود أو فارغ في استجابة التفويض.
     #[error("missing RFC 9207 issuer (iss) parameter in OAuth callback")]
     MissingIssuer,
+    /// معرّف المصدِر مخالف لقواعد `RFC 8414` / `RFC 9207` (يجب أن يكون `https://` دون `userinfo` أو استعلام أو جزء).
+    #[error("invalid RFC 8414/9207 HTTPS issuer identifier")]
+    InvalidIssuer,
     /// امتلاء سعة مخزن حالات `OAuth` المعلّقة (فشل مغلق).
     #[error("OAuth pending state store capacity exceeded")]
     CapacityExceeded,
@@ -49,7 +53,8 @@ pub enum OAuthMixUpError {
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct PendingOAuthState {
     session_id: SecretString,
-    expected_issuer: String,
+    #[zeroize(skip)]
+    expected_issuer: Option<HttpsIssuer>,
 }
 
 impl fmt::Debug for PendingOAuthState {
@@ -90,7 +95,7 @@ impl OAuthMixUpGuard {
         })
     }
 
-    /// دالة نقية للتحقق الحرفي الصارم من `iss` (`RFC 9207`) مقابل المصدِر المتوقَّع.
+    /// دالة نقية للتحقق الصارم من `iss` (`RFC 8414` و `RFC 9207`) مقابل المصدِر المتوقَّع.
     pub fn verify_issuer(
         expected_issuer: &str,
         received_iss: Option<&str>,
@@ -98,9 +103,11 @@ impl OAuthMixUpGuard {
         if expected_issuer.trim().is_empty() {
             return Err(OAuthMixUpError::EmptyTokenOrParameter);
         }
+        HttpsIssuer::validate_str(expected_issuer).map_err(|_| OAuthMixUpError::InvalidIssuer)?;
         let received = received_iss
             .filter(|s| !s.trim().is_empty())
             .ok_or(OAuthMixUpError::MissingIssuer)?;
+        HttpsIssuer::validate_str(received).map_err(|_| OAuthMixUpError::InvalidIssuer)?;
         if received != expected_issuer {
             return Err(OAuthMixUpError::IssuerMismatch {
                 expected: expected_issuer.to_string(),
@@ -140,20 +147,22 @@ impl OAuthMixUpGuard {
             return Err(OAuthMixUpError::InvalidTtl);
         }
         let session_id = SecretString::new(session_id);
-        let expected_issuer = expected_issuer.into();
+        let expected_issuer_raw = expected_issuer.into();
         if state.trim().is_empty()
             || session_id.as_str().trim().is_empty()
-            || expected_issuer.trim().is_empty()
+            || expected_issuer_raw.trim().is_empty()
         {
             return Err(OAuthMixUpError::EmptyTokenOrParameter);
         }
+        let expected_issuer = HttpsIssuer::from_string(expected_issuer_raw)
+            .map_err(|_| OAuthMixUpError::InvalidIssuer)?;
         match self.pending_states.entry_live(state, now_unix) {
             TtlEntry::Occupied(_) => Err(OAuthMixUpError::DuplicateState),
             TtlEntry::Vacant(vac) => {
                 vac.insert(
                     PendingOAuthState {
                         session_id,
-                        expected_issuer,
+                        expected_issuer: Some(expected_issuer),
                     },
                     now_unix.saturating_add(ttl_secs),
                 )
@@ -189,8 +198,12 @@ impl OAuthMixUpGuard {
         if !bool::from(pending.session_id.as_bytes().ct_eq(session_id.as_bytes())) {
             return Err(OAuthMixUpError::SessionMismatch);
         }
-        Self::verify_issuer(&pending.expected_issuer, received_iss)?;
-        Ok(std::mem::take(&mut pending.expected_issuer))
+        let expected_issuer = pending
+            .expected_issuer
+            .take()
+            .ok_or(OAuthMixUpError::UnknownState)?;
+        Self::verify_issuer(expected_issuer.as_str(), received_iss)?;
+        Ok(expected_issuer.into_string())
     }
 
     /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.

@@ -12785,6 +12785,112 @@ def verify_workspace_primitive_coverage(
                 )
 
 
+_AUTHORITY_RAW_ORIGIN_FIELD_RE = re.compile(r"\bexpected_origin\s*:\s*String\b")
+_AUTHORITY_RAW_ISSUER_FIELD_RE = re.compile(r"\bexpected_issuer\s*:\s*String\b")
+_AUTHORITY_HANDROLLED_DNS_RE = re.compile(r"\bdomain\.split\s*\(\s*'\.'\s*\)\s*\.all\s*\(")
+
+
+def verify_authority_primitives_boundaries(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Anti-regression guardrail ensuring Levels 5 & 6 depend on `authority-primitives`
+    and never regress to raw-string CORS origin, WebAuthn origin, OAuth issuer, or
+    hand-rolled RFC 1035 DNS validation."""
+    for crate_name in ("level-05-web-db", "level-06-web-security"):
+        cargo_toml = repo_root / "examples" / crate_name / "Cargo.toml"
+        if cargo_toml.is_file():
+            dep_dirs = _iter_local_workspace_path_deps(
+                cargo_toml.parent, repo_root, include_dev=False
+            )
+            if not any(d.name == "authority-primitives" for d in dep_dirs):
+                errors.append(
+                    f"examples/{crate_name}/Cargo.toml: authority-primitives-boundary lint: "
+                    f"`examples/{crate_name}` must depend on `authority-primitives`"
+                )
+
+    l5_grpc_web = repo_root / "examples" / "level-05-web-db" / "src" / "grpc_web.rs"
+    if l5_grpc_web.is_file():
+        src = l5_grpc_web.read_text(encoding="utf-8")
+        if "authority_primitives" not in src or "CorsAllowOrigin" not in src:
+            errors.append(
+                "examples/level-05-web-db/src/grpc_web.rs: authority-primitives-boundary lint: "
+                "must validate gRPC-Web CORS origins via `authority_primitives::CorsAllowOrigin`"
+            )
+
+    l6_webauthn = (
+        repo_root
+        / "examples"
+        / "level-06-web-security"
+        / "src"
+        / "modern_auth"
+        / "webauthn.rs"
+    )
+    if l6_webauthn.is_file():
+        src = l6_webauthn.read_text(encoding="utf-8")
+        if "authority_primitives" not in src or "OwnedAuthority" not in src:
+            errors.append(
+                "examples/level-06-web-security/src/modern_auth/webauthn.rs: "
+                "authority-primitives-boundary lint: WebAuthnVerifier must use "
+                "`authority_primitives::OwnedAuthority<HttpOrigin>`"
+            )
+        if _AUTHORITY_RAW_ORIGIN_FIELD_RE.search(src):
+            errors.append(
+                "examples/level-06-web-security/src/modern_auth/webauthn.rs: "
+                "authority-primitives-boundary lint: raw-string `expected_origin: String` "
+                "detected; store `OwnedAuthority<HttpOrigin>` instead"
+            )
+
+    l6_oauth = (
+        repo_root
+        / "examples"
+        / "level-06-web-security"
+        / "src"
+        / "modern_auth"
+        / "oauth_mixup.rs"
+    )
+    if l6_oauth.is_file():
+        src = l6_oauth.read_text(encoding="utf-8")
+        if "authority_primitives" not in src or "HttpsIssuer" not in src:
+            errors.append(
+                "examples/level-06-web-security/src/modern_auth/oauth_mixup.rs: "
+                "authority-primitives-boundary lint: OAuthMixUpGuard must validate "
+                "issuers via `authority_primitives::HttpsIssuer`"
+            )
+        if _AUTHORITY_RAW_ISSUER_FIELD_RE.search(src):
+            errors.append(
+                "examples/level-06-web-security/src/modern_auth/oauth_mixup.rs: "
+                "authority-primitives-boundary lint: raw-string `expected_issuer: String` "
+                "detected; store `HttpsIssuer` instead"
+            )
+
+    l6_email = (
+        repo_root / "examples" / "level-06-web-security" / "src" / "auth" / "email.rs"
+    )
+    if l6_email.is_file():
+        src = l6_email.read_text(encoding="utf-8")
+        if "is_valid_dns_name" not in src or _AUTHORITY_HANDROLLED_DNS_RE.search(src):
+            errors.append(
+                "examples/level-06-web-security/src/auth/email.rs: "
+                "authority-primitives-boundary lint: CanonicalEmail::parse must delegate "
+                "RFC 1035 DNS checks to `authority_primitives::is_valid_dns_name`"
+            )
+
+    ex05_grpc_web = repo_root / "exercises" / "ex-05-web-db" / "src" / "grpc_web.rs"
+    if ex05_grpc_web.is_file():
+        src = ex05_grpc_web.read_text(encoding="utf-8")
+        if (
+            "InvalidAllowOrigin" not in src
+            or '"null"' not in src
+            or "javascript:alert(1)" not in src
+        ):
+            errors.append(
+                "exercises/ex-05-web-db/src/grpc_web.rs: authority-primitives-boundary lint: "
+                "Level 5 exercise CORS contract must reject empty, \"null\", and "
+                "\"javascript:alert(1)\" origins via `InvalidAllowOrigin`"
+            )
+
+
 _PAE_DEF_IN_RUST_RE = re.compile(r"\bfn\s+(?:pae|encode_pae|encode_kv_transcript)\s*\(")
 _TOKEN_PRIM_CONST_RE = re.compile(
     r"\bpub\s+const\s+(DEFAULT_JWT_MAX_LEEWAY_SECS|DEFAULT_JWT_MAX_TOKEN_AGE_SECS)\s*:\s*u64\s*=\s*([0-9_]+)\s*;"
@@ -15406,6 +15512,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 example_symbols_cache=example_symbol_cache,
             )
             verify_workspace_primitive_coverage(repo_root, errors)
+            verify_authority_primitives_boundaries(repo_root, errors)
             verify_canonical_auth_ownership(repo_root, errors)
             verify_canonical_transport_hsm_ownership(repo_root, errors)
             verify_exercise_zero_dependency_claims(repo_root, errors)

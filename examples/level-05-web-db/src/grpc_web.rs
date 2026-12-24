@@ -1,6 +1,7 @@
 //! الدرس 5.1ب: ترميز وفك ترميز إطارات `gRPC-Web` السلكية (`0x00` للبيانات و`0x80` للتذييلات)
 //! مع ترميز Base64 القياسي المبطَّن لـ `grpc-web-text` والتحقق الكامل من سياسة `CORS`.
 
+use authority_primitives::{AuthorityError, CorsAllowOrigin, HttpOrigin, ValidatedAuthority};
 use thiserror::Error;
 use token_primitives::{base64_decode_into, base64_encode};
 
@@ -83,6 +84,8 @@ pub enum GrpcWebError {
     MissingExposedHeader(&'static str),
     #[error("wildcard CORS origin '*' is forbidden when credentials are enabled")]
     WildcardWithCredentials,
+    #[error("invalid CORS allow origin: {0}")]
+    InvalidAllowOrigin(String),
     #[error("wildcard CORS allow header '*' is forbidden when credentials are enabled")]
     WildcardAllowHeaderWithCredentials,
 }
@@ -519,15 +522,38 @@ pub struct GrpcWebCorsPolicy {
     pub expose_headers: Vec<String>,
 }
 
+impl GrpcWebCorsPolicy {
+    /// يتحقق من `allow_origin` بصفر تخصيص عبر [`CorsAllowOrigin::validate_with_credentials`]
+    /// ويعيد `Ok(None)` للبدل `*` أو `Ok(Some(ValidatedAuthority<HttpOrigin>))` لأصل محدَّد.
+    pub fn validate_allow_origin(
+        &self,
+    ) -> Result<Option<ValidatedAuthority<'_, HttpOrigin>>, GrpcWebError> {
+        CorsAllowOrigin::validate_with_credentials(&self.allow_origin, self.allow_credentials)
+            .map_err(|err| match err {
+                AuthorityError::WildcardWithCredentials => GrpcWebError::WildcardWithCredentials,
+                _ => GrpcWebError::InvalidAllowOrigin(self.allow_origin.clone()),
+            })
+    }
+
+    /// يحلّل `allow_origin` إلى قيمة مملوكة [`CorsAllowOrigin`] مع فرض منع البدل `*` عند تفعيل `allow_credentials`.
+    pub fn parse_allow_origin(&self) -> Result<CorsAllowOrigin, GrpcWebError> {
+        CorsAllowOrigin::parse_with_credentials(&self.allow_origin, self.allow_credentials).map_err(
+            |err| match err {
+                AuthorityError::WildcardWithCredentials => GrpcWebError::WildcardWithCredentials,
+                _ => GrpcWebError::InvalidAllowOrigin(self.allow_origin.clone()),
+            },
+        )
+    }
+}
+
 /// يتحقق من اكتمال سياسة `CORS` لـ `gRPC-Web`:
-/// - منع `*` في `allow_origin` أو `allow_headers` عند تفعيل بيانات الاعتماد.
+/// - التحقق الصارم بصفر تخصيص من `allow_origin` عبر [`CorsAllowOrigin`] و [`ValidatedAuthority<HttpOrigin>`]
+///   (منع `*` مع بيانات الاعتماد، ورفض السلاسل الفارغة و`"null"` و`javascript:` وحقن CRLF والمسارات والقوائم متعددة الأصول).
 /// - اشتراط `POST` في `allow_methods`.
-/// - اشتراط `x-grpc-web` و`content-type` في `allow_headers`.
+/// - منع `*` في `allow_headers` عند تفعيل بيانات الاعتماد واشتراط `x-grpc-web` و`content-type`.
 /// - اشتراط كشف `grpc-status` و`grpc-message` في `expose_headers`.
 pub fn validate_grpc_web_cors(policy: &GrpcWebCorsPolicy) -> Result<(), GrpcWebError> {
-    if policy.allow_credentials && policy.allow_origin.trim() == "*" {
-        return Err(GrpcWebError::WildcardWithCredentials);
-    }
+    policy.validate_allow_origin()?;
 
     if !policy
         .allow_methods
@@ -866,6 +892,44 @@ mod tests {
             |p| p.allow_headers = vec!["*".into(), "x-grpc-web".into(), "content-type".into()],
             GrpcWebError::WildcardAllowHeaderWithCredentials,
         );
+
+        // البدل '*' مسموح فقط عند تعطيل بيانات الاعتماد
+        let mut wildcard_no_creds = valid_cors_policy();
+        wildcard_no_creds.allow_origin = "*".into();
+        wildcard_no_creds.allow_credentials = false;
+        assert_eq!(validate_grpc_web_cors(&wildcard_no_creds), Ok(()));
+        assert_eq!(
+            wildcard_no_creds.parse_allow_origin(),
+            Ok(CorsAllowOrigin::Wildcard)
+        );
+
+        // رفض الأصول الفارغة و"null" وjavascript: وحقن CRLF والمسارات والقوائم متعددة الأصول
+        for bad_origin in [
+            "",
+            "   ",
+            "null",
+            "NULL",
+            "javascript:alert(1)",
+            "https://app.example.com\r\nX-Injected: 1",
+            "https://app.example.com/path",
+            "https://a.example.com, https://b.example.com",
+            "https://a.example.com,https://b.example.com",
+            "https://user@app.example.com",
+        ] {
+            let mut bad_policy = valid_cors_policy();
+            bad_policy.allow_origin = bad_origin.into();
+            assert_eq!(
+                validate_grpc_web_cors(&bad_policy),
+                Err(GrpcWebError::InvalidAllowOrigin(bad_origin.into())),
+                "expected invalid CORS allow_origin to fail: {bad_origin:?}"
+            );
+            bad_policy.allow_credentials = false;
+            assert_eq!(
+                validate_grpc_web_cors(&bad_policy),
+                Err(GrpcWebError::InvalidAllowOrigin(bad_origin.into())),
+                "expected invalid CORS allow_origin to fail without creds: {bad_origin:?}"
+            );
+        }
     }
 
     #[test]

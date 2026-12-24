@@ -1327,3 +1327,114 @@ fn oauth_mixup_guard_enforces_capacity_and_ttl() {
     assert_eq!(guard.prune_expired(1_120), 1);
     assert_eq!(guard.pending_states_len(), 0);
 }
+
+#[test]
+fn webauthn_verifier_validates_expected_origin_and_matches_canonical_equivalents() {
+    let rp_hash = compute_rp_id_hash("auth.example.com");
+
+    // ترفض try_new و try_with_capacity الأصول المشوّهة فورًا عند التهيئة
+    for bad_origin in [
+        "",
+        "   ",
+        "null",
+        "javascript:alert(1)",
+        "auth.example.com",
+        "https://auth.example.com/path",
+        "https://user@auth.example.com",
+        "https://auth.example.com\r\nX-Evil: 1",
+        "https://auth.example.com:0443",
+    ] {
+        assert_eq!(
+            WebAuthnVerifier::try_new(bad_origin, rp_hash).unwrap_err(),
+            WebAuthnError::InvalidOrigin,
+            "expected try_new to reject malformed origin: {bad_origin:?}"
+        );
+    }
+
+    // تقبل verify_assertion_at الأصول المكافئة قياسيًا (حالة أحرف DNS أو المنفذ الافتراضي :443)
+    let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
+    verifier.issue_challenge("ch-canon-1", 7, true).unwrap();
+    let canonical_equiv = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "HTTPS://AUTH.EXAMPLE.COM:443",
+        rp_hash,
+        "ch-canon-1",
+        FLAG_UP | FLAG_UV,
+        11,
+    );
+    assert_eq!(
+        verifier.verify_assertion_at(&canonical_equiv.as_input(), 100),
+        Ok(())
+    );
+    assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(11));
+
+    // وترفض الأصول غير المطابقة (منفذ مختلف أو مخطط مختلف أو مسار أو مضيف مختلف)
+    for (ch, mismatched) in [
+        ("ch-bad-1", "http://auth.example.com"),
+        ("ch-bad-2", "https://auth.example.com:8443"),
+        ("ch-bad-3", "https://auth.example.com/login"),
+        ("ch-bad-4", "https://evil.example.com"),
+    ] {
+        verifier.issue_challenge(ch, 7, true).unwrap();
+        let bad = sign_assertion(
+            &hw_key,
+            7,
+            "cred-hw-1",
+            mismatched,
+            rp_hash,
+            ch,
+            FLAG_UP | FLAG_UV,
+            12,
+        );
+        assert_eq!(
+            verifier.verify_assertion_at(&bad.as_input(), 100),
+            Err(WebAuthnError::OriginMismatch),
+            "expected OriginMismatch for {mismatched:?}"
+        );
+    }
+}
+
+#[test]
+fn oauth_mixup_guard_rejects_non_https_userinfo_query_fragment_and_control_issuers() {
+    let mut guard = OAuthMixUpGuard::try_new().unwrap();
+
+    for bad_issuer in [
+        "http://idp.example.com",
+        "ftp://idp.example.com",
+        "idp.example.com",
+        "https://user@idp.example.com",
+        "https://idp.example.com?foo=bar",
+        "https://idp.example.com#frag",
+        "https://idp.example.com\\evil",
+        "https://idp.example.com\r\nX-Evil: 1",
+        "https://idp.example.com/path with space",
+    ] {
+        assert_eq!(
+            guard.start_flow_at("st-bad", "sess-1", bad_issuer, 1_000, 60),
+            Err(OAuthMixUpError::InvalidIssuer),
+            "expected start_flow_at to reject invalid issuer: {bad_issuer:?}"
+        );
+        assert_eq!(
+            OAuthMixUpGuard::verify_issuer(bad_issuer, Some(bad_issuer)),
+            Err(OAuthMixUpError::InvalidIssuer),
+            "expected verify_issuer to reject invalid expected_issuer: {bad_issuer:?}"
+        );
+        assert_eq!(
+            OAuthMixUpGuard::verify_issuer("https://idp.example.com", Some(bad_issuer)),
+            Err(OAuthMixUpError::InvalidIssuer),
+            "expected verify_issuer to reject invalid received_iss: {bad_issuer:?}"
+        );
+    }
+
+    // مسار مستأجر صالح ومنفذ صريح مقبولان وفق RFC 8414 / RFC 9207
+    let tenant_iss = "https://idp.example.com:8443/realms/prod";
+    guard
+        .start_flow_at("st-tenant", "sess-1", tenant_iss, 1_000, 60)
+        .unwrap();
+    assert_eq!(
+        guard.verify_callback_at("st-tenant", "sess-1", Some(tenant_iss), 1_010),
+        Ok(tenant_iss.to_string())
+    );
+}
