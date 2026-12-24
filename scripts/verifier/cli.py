@@ -92,12 +92,13 @@ from verifier.markdown_checks import (
     verify_clippy_lint_group_accuracy,
     verify_closing_takeaway_length,
     verify_companion_crate_links,
-    verify_concept_first_opening,
     verify_consecutive_rust_block_walls,
     verify_course_exclusions,
+    verify_curriculum_pedagogy,
     verify_external_snippet_hygiene,
     verify_heading_table_spacing,
     verify_index_and_manifest_parity,
+    verify_l10_l12_no_typestate_allow_pragmas,
     verify_len_structure,
     verify_lesson_bullet_length,
     verify_lesson_code_block_governance,
@@ -315,6 +316,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
     parser.add_argument(
+        "--strict-pedagogy-all",
+        action="store_true",
+        help=(
+            "Bypass the per-lesson pedagogy ratchet and report every remaining "
+            "concept-first and short `fn main()` violation across all 12 levels."
+        ),
+    )
+    parser.add_argument(
         "--skip-compile",
         action="store_true",
         help=(
@@ -445,7 +454,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                     if is_lesson:
                         verify_lesson_readme_backlink(md_file, text, repo_root, errors)
                         verify_pedagogical_ordering(md_file, text, repo_root, errors)
-                        verify_concept_first_opening(md_file, text, repo_root, errors)
+                        verify_curriculum_pedagogy(
+                            md_file,
+                            text,
+                            repo_root,
+                            errors,
+                            strict_all=args.strict_pedagogy_all,
+                        )
+                        verify_l10_l12_no_typestate_allow_pragmas(
+                            md_file, text, repo_root, errors
+                        )
                         verify_len_structure(
                             md_file,
                             text,
