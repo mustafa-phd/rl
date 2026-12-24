@@ -14,7 +14,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
-rl-test-utils = { path = "../rl-test-utils" }
+rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
 
 [lints]
 workspace = true

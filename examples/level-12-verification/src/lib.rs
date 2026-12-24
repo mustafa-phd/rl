@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn verified_tx_sealed_typestate_is_zero_overhead_and_send_sync() {
-        use rl_test_utils::assert_send_sync;
+        use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
         assert_send_sync::<VerifiedTx<Draft>>();
         assert_send_sync::<VerifiedTx<Signed>>();
         assert_send_sync::<VerifiedTx<Committed>>();
@@ -345,7 +345,6 @@ mod tests {
         assert_eq!(core::mem::size_of::<VerifiedTx<Draft>>(), 16);
         assert_eq!(core::mem::size_of::<VerifiedTx<Committed>>(), 16);
 
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
         assert_zeroize_on_drop::<KeyedTxVerifier>();
         assert!(core::mem::needs_drop::<KeyedTxVerifier>());
 

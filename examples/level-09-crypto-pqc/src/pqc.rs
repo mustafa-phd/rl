@@ -610,11 +610,6 @@ pub struct MlDsa65Signer {
     verifying_key: VerifyingKey<MlDsa65>,
 }
 
-const _: () = {
-    const fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
-    assert_zeroize_on_drop::<MlDsa65Signer>();
-};
-
 impl fmt::Debug for MlDsa65Signer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MlDsa65Signer([REDACTED])")

@@ -64,7 +64,9 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 #[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
-    todo!("نفّذ مرشّح XDP وفق ثوابت البروتوكول والأمان وتتبع امتدادات IPv6 بسياسة Fail-Closed وبلا panic!")
+    todo!(
+        "نفّذ مرشّح XDP وفق ثوابت البروتوكول والأمان وتتبع امتدادات IPv6 بسياسة Fail-Closed وبلا panic!"
+    )
 }
 
 #[cfg(test)]

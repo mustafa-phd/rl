@@ -22,5 +22,8 @@ secret-primitives = { path = "../secret-primitives", optional = true }
 token-primitives = { path = "../token-primitives", optional = true }
 zeroize = { workspace = true, optional = true }
 
+[dev-dependencies]
+rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+
 [lints]
 workspace = true
