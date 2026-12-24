@@ -5,14 +5,17 @@
 #![forbid(unsafe_code)]
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use level_03_core_lib::{ServiceConfig, filter_lines};
+use level_03_core_lib::ServiceConfig;
 use level_03_derive::TypeName;
 use serde::{Deserialize, Serialize};
+
+/// الحد الأقصى الافتراضي لطول السطر الواحد بالبايت (64 KiB) لمنع استنفاد الذاكرة (OOM DoS).
+const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// أداة تحليل سجلات سريعة توضّح أنماط المستوى 3.
 #[derive(Debug, Parser)]
@@ -36,6 +39,10 @@ struct Cli {
     /// طباعة التقرير النهائي بصيغة JSON عبر `serde_json`
     #[arg(long, default_value_t = false)]
     json: bool,
+
+    /// الحد الأقصى المسموح به لطول السطر بالبايت قبل رفض الإدخال
+    #[arg(long, default_value_t = DEFAULT_MAX_LINE_BYTES)]
+    max_line_bytes: usize,
 }
 
 /// تقرير ناتج التصفية مع اسم النوع المولّد وقت الترجمة عبر `#[derive(TypeName)]`.
@@ -48,16 +55,71 @@ struct Report {
     status: String,
 }
 
+/// يصفّي التدفق بأمان مع مدخلات غير UTF-8 وحدّ أعلى صارم لطول السطر عبر `read_until` + `take`.
+fn filter_lines_bounded<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    needle: &str,
+    max_line_bytes: usize,
+) -> io::Result<usize> {
+    if max_line_bytes == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "الحد الأقصى لطول السطر يجب أن يكون أكبر من صفر",
+        ));
+    }
+
+    let read_limit = u64::try_from(max_line_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    let mut count = 0;
+
+    loop {
+        buf.clear();
+        let bytes_read = (&mut reader).take(read_limit).read_until(b'\n', &mut buf)?;
+        if bytes_read == 0 {
+            break;
+        }
+
+        let has_newline = buf.ends_with(b"\n");
+        let mut line_bytes = buf.as_slice();
+        if let Some(stripped) = line_bytes.strip_suffix(b"\n") {
+            line_bytes = stripped;
+            if let Some(stripped) = line_bytes.strip_suffix(b"\r") {
+                line_bytes = stripped;
+            }
+        }
+
+        if (!has_newline && bytes_read > max_line_bytes) || line_bytes.len() > max_line_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("تجاوز السطر الحد الأقصى المسموح به ({max_line_bytes} بايت)"),
+            ));
+        }
+
+        let line_text = String::from_utf8_lossy(line_bytes);
+        if line_text.contains(needle) {
+            writeln!(writer, "{line_text}")?;
+            count += 1;
+        }
+    }
+
+    writer.flush()?;
+    Ok(count)
+}
+
 fn build_report<R: BufRead, W: Write>(
     reader: R,
     writer: W,
     pattern: &str,
     raw_port: &str,
+    max_line_bytes: usize,
 ) -> Result<Report> {
     let service = ServiceConfig::new("127.0.0.1", raw_port)
         .with_context(|| format!("فشل التحقق من المنفذ '{raw_port}'"))?;
 
-    let matched = filter_lines(reader, writer, pattern)
+    let matched = filter_lines_bounded(reader, writer, pattern, max_line_bytes)
         .with_context(|| format!("فشل تصفية تدفق السجلات بالنمط '{pattern}'"))?;
 
     let status = if matched > 0 { "matched" } else { "clean" }.to_string();
@@ -85,15 +147,16 @@ fn run_stream<R: BufRead, W: Write>(
     pattern: &str,
     port: &str,
     json_mode: bool,
+    max_line_bytes: usize,
 ) -> Result<()> {
     let result: Result<()> = (|| {
         if json_mode {
-            let report = build_report(reader, io::sink(), pattern, port)?;
+            let report = build_report(reader, io::sink(), pattern, port, max_line_bytes)?;
             let json =
                 serde_json::to_string_pretty(&report).context("فشل تحويل التقرير إلى JSON")?;
             writeln!(out, "{json}")?;
         } else {
-            let report = build_report(reader, &mut out, pattern, port)?;
+            let report = build_report(reader, &mut out, pattern, port, max_line_bytes)?;
             writeln!(
                 out,
                 "[{}] port={} pattern='{}' matched={} status={}",
@@ -121,7 +184,14 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => {
             let file = File::open(&path)
                 .with_context(|| format!("تعذّر فتح ملف السجل '{}'", path.display()))?;
-            run_stream(BufReader::new(file), out, &cli.pattern, &cli.port, cli.json)
+            run_stream(
+                BufReader::new(file),
+                out,
+                &cli.pattern,
+                &cli.port,
+                cli.json,
+                cli.max_line_bytes,
+            )
         }
         None => {
             let stdin = io::stdin();
@@ -131,6 +201,7 @@ fn run(cli: Cli) -> Result<()> {
                 &cli.pattern,
                 &cli.port,
                 cli.json,
+                cli.max_line_bytes,
             )
         }
     }
@@ -166,6 +237,7 @@ mod tests {
         assert_eq!(cli.pattern, "WARN");
         assert_eq!(cli.port, "9000");
         assert!(cli.json);
+        assert_eq!(cli.max_line_bytes, DEFAULT_MAX_LINE_BYTES);
     }
 
     #[test]
@@ -177,6 +249,7 @@ mod tests {
             BufWriter::new(&mut filtered),
             "ERROR",
             "8080",
+            DEFAULT_MAX_LINE_BYTES,
         )
         .expect("بناء التقرير");
 
@@ -202,6 +275,7 @@ mod tests {
             BufWriter::new(&mut filtered),
             "INFO",
             "80",
+            DEFAULT_MAX_LINE_BYTES,
         )
         .unwrap_err();
 
@@ -233,6 +307,7 @@ mod tests {
             "ERROR",
             "8080",
             true,
+            DEFAULT_MAX_LINE_BYTES,
         )
         .expect("تشغيل وضع JSON");
         let parsed: Report =
@@ -247,6 +322,7 @@ mod tests {
             "ERROR",
             "8080",
             false,
+            DEFAULT_MAX_LINE_BYTES,
         )
         .expect("تشغيل الوضع النصي");
         let text = String::from_utf8(text_out).unwrap();
@@ -263,6 +339,7 @@ mod tests {
             "ERROR",
             "8080",
             false,
+            DEFAULT_MAX_LINE_BYTES,
         )
         .expect("يجب التعامل مع BrokenPipe كخروج نظيف في الوضع النصي");
 
@@ -272,7 +349,70 @@ mod tests {
             "ERROR",
             "8080",
             true,
+            DEFAULT_MAX_LINE_BYTES,
         )
         .expect("يجب التعامل مع BrokenPipe كخروج نظيف في وضع JSON");
+    }
+
+    #[test]
+    fn handles_non_utf8_bytes_without_error_or_panic() {
+        let sample = b"INFO \xff\xfe binary noise\nERROR bad \xff\xfe payload\r\nOK tail\n";
+        let mut out = Vec::new();
+        let report = build_report(
+            BufReader::new(&sample[..]),
+            BufWriter::new(&mut out),
+            "ERROR",
+            "8080",
+            DEFAULT_MAX_LINE_BYTES,
+        )
+        .expect("يجب معالجة البايتات غير الصالحة كـ UTF-8 بأمان");
+
+        assert_eq!(report.matched, 1);
+        assert_eq!(report.status, "matched");
+        let rendered = String::from_utf8(out).expect("المخرج UTF-8 صالح عبر from_utf8_lossy");
+        assert_eq!(rendered, "ERROR bad \u{FFFD}\u{FFFD} payload\n");
+    }
+
+    #[test]
+    fn enforces_max_line_bytes_upper_bound() {
+        let exact_limit = b"12345\n";
+        let mut out = Vec::new();
+        let report = build_report(
+            BufReader::new(&exact_limit[..]),
+            BufWriter::new(&mut out),
+            "123",
+            "8080",
+            5,
+        )
+        .expect("السطر عند الحد بالضبط يجب أن يُقبل");
+        assert_eq!(report.matched, 1);
+
+        let too_long = b"123456\n";
+        let mut out_err = Vec::new();
+        let err = build_report(
+            BufReader::new(&too_long[..]),
+            BufWriter::new(&mut out_err),
+            "123",
+            "8080",
+            5,
+        )
+        .expect_err("السطر المتجاوز للحد يجب أن يُرفض");
+        assert!(format!("{err:#}").contains("تجاوز السطر الحد الأقصى"));
+
+        let unbounded_no_newline = vec![b'A'; 4096];
+        let mut out_oom = Vec::new();
+        let err = build_report(
+            BufReader::new(&unbounded_no_newline[..]),
+            BufWriter::new(&mut out_oom),
+            "A",
+            "8080",
+            64,
+        )
+        .expect_err("التدفق الطويل بلا سطر جديد يجب أن يُرفض فور تجاوز الحد");
+        let io_err = err
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<io::Error>())
+            .expect("يجب وجود io::Error في سلسلة الأسباب");
+        assert_eq!(io_err.kind(), io::ErrorKind::InvalidData);
     }
 }
