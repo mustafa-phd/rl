@@ -1,0 +1,325 @@
+//! فحص السمات (`#[derive]`, `#[repr]`, `#[allow]`, `#[expect]`, `#[unsafe(...)]`)
+//! ومطابقتها البنيوية المباشرة على `syn::Meta` دون نسخ `TokenStream` أو ضغط سلاسل نصية.
+
+use std::collections::HashMap;
+
+use proc_macro2::TokenStream;
+use syn::buffer::Cursor;
+use syn::parse::{ParseStream, Parser};
+use syn::{Attribute, Expr, ExprLit, Lit, Meta, Path, Signature, Token, Visibility};
+
+use super::aliases::ident_matches_with_aliases;
+use super::cfg::{CfgPolarity, any_effective_meta_with_polarity, attrs_cfg_is_false_in_prod};
+
+/// مقارنة بنيوية مباشرة بين مسارَين (`syn::Path`) بتجاهل فروق المسافات والـ spans.
+pub(super) fn paths_structurally_eq(a: &Path, b: &Path) -> bool {
+    a.leading_colon.is_some() == b.leading_colon.is_some()
+        && a.segments.len() == b.segments.len()
+        && a.segments
+            .iter()
+            .zip(b.segments.iter())
+            .all(|(sa, sb)| sa.ident == sb.ident && sa.arguments == sb.arguments)
+}
+
+/// مقارنة بنيوية مباشرة بين مؤشّرَي `syn::buffer::Cursor` دون أي نسخ لـ `TokenStream` أو سلاسل.
+fn cursors_structurally_eq(mut ca: Cursor<'_>, mut cb: Cursor<'_>) -> bool {
+    loop {
+        if ca.eof() && cb.eof() {
+            return true;
+        }
+        if ca.eof() || cb.eof() {
+            return false;
+        }
+        if let (Some((ia, na)), Some((ib, nb))) = (ca.ident(), cb.ident()) {
+            if ia != ib {
+                return false;
+            }
+            ca = na;
+            cb = nb;
+            continue;
+        }
+        if let (Some((pa, na)), Some((pb, nb))) = (ca.punct(), cb.punct()) {
+            if pa.as_char() != pb.as_char() {
+                return false;
+            }
+            ca = na;
+            cb = nb;
+            continue;
+        }
+        if let (Some((la, na)), Some((lb, nb))) = (ca.literal(), cb.literal()) {
+            if la.to_string() != lb.to_string() {
+                return false;
+            }
+            ca = na;
+            cb = nb;
+            continue;
+        }
+        if let (Some((la, na)), Some((lb, nb))) = (ca.lifetime(), cb.lifetime()) {
+            if la.ident != lb.ident {
+                return false;
+            }
+            ca = na;
+            cb = nb;
+            continue;
+        }
+        if let (Some((ga, da, _, na)), Some((gb, db, _, nb))) = (ca.any_group(), cb.any_group()) {
+            if da != db || !cursors_structurally_eq(ga, gb) {
+                return false;
+            }
+            ca = na;
+            cb = nb;
+            continue;
+        }
+        return false;
+    }
+}
+
+fn parse_streams_structurally_eq(ia: ParseStream<'_>, ib: ParseStream<'_>) -> syn::Result<bool> {
+    let eq = ia.step(|ca| {
+        let mut out = false;
+        let _ = ib.step(|cb| {
+            out = cursors_structurally_eq(*ca, *cb);
+            Ok(((), Cursor::empty()))
+        });
+        Ok((out, Cursor::empty()))
+    })?;
+    Ok(eq)
+}
+
+/// مقارنة بنيوية مباشرة بين عقدتَي `syn::Meta` (`Path` / `NameValue` / `List`).
+pub(super) fn meta_structurally_eq(a: &Meta, b: &Meta) -> bool {
+    match (a, b) {
+        (Meta::Path(pa), Meta::Path(pb)) => paths_structurally_eq(pa, pb),
+        (Meta::NameValue(na), Meta::NameValue(nb)) => {
+            paths_structurally_eq(&na.path, &nb.path) && na.value == nb.value
+        }
+        (Meta::List(la), Meta::List(lb)) => {
+            paths_structurally_eq(&la.path, &lb.path)
+                && la.delimiter == lb.delimiter
+                && la
+                    .parse_args_with(|ia: ParseStream<'_>| {
+                        lb.parse_args_with(|ib: ParseStream<'_>| {
+                            parse_streams_structurally_eq(ia, ib)
+                        })
+                    })
+                    .unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+/// يحلّل سمة خارجية نصية (مثل `"#[forbid(unsafe_code)]"`) إلى `syn::Attribute` للمطابقة البنيوية.
+pub(super) fn parse_expected_outer_attr(raw: &str) -> Option<Attribute> {
+    let mut attrs = Attribute::parse_outer.parse_str(raw.trim()).ok()?;
+    (attrs.len() == 1).then(|| attrs.pop()).flatten()
+}
+
+/// يحلّل سمة داخلية نصية (مثل `"#![no_std]"`) إلى `syn::Attribute` للمطابقة البنيوية.
+pub(super) fn parse_expected_inner_attr(raw: &str) -> Option<Attribute> {
+    let mut attrs = Attribute::parse_inner.parse_str(raw.trim()).ok()?;
+    (attrs.len() == 1).then(|| attrs.pop()).flatten()
+}
+
+/// يقارن سمتَين (`syn::Attribute`) بنيويًا (النمط الداخلي/الخارجي + `syn::Meta`).
+pub(super) fn attr_structurally_eq(attr: &Attribute, expected: &Attribute) -> bool {
+    attr.style == expected.style && meta_structurally_eq(&attr.meta, &expected.meta)
+}
+
+#[allow(dead_code)]
+pub(crate) fn attrs_have_derive(attrs: &[Attribute], trait_name: &str) -> bool {
+    attrs_have_derive_with_aliases(attrs, trait_name, &HashMap::new())
+}
+
+pub(crate) fn attrs_have_derive_with_aliases(
+    attrs: &[Attribute],
+    trait_name: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    attrs_have_derive_with_aliases_polarity(attrs, trait_name, aliases, CfgPolarity::MustHold)
+}
+
+pub(crate) fn attrs_may_have_derive_with_aliases(
+    attrs: &[Attribute],
+    trait_name: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    attrs_have_derive_with_aliases_polarity(attrs, trait_name, aliases, CfgPolarity::MayHold)
+}
+
+fn attrs_have_derive_with_aliases_polarity(
+    attrs: &[Attribute],
+    trait_name: &str,
+    aliases: &HashMap<String, Vec<String>>,
+    polarity: CfgPolarity,
+) -> bool {
+    attrs.iter().any(|attr| {
+        any_effective_meta_with_polarity(&attr.meta, polarity, &mut |meta| {
+            let Meta::List(list) = meta else {
+                return false;
+            };
+            if !list.path.is_ident("derive") {
+                return false;
+            }
+            let mut matched = false;
+            let _ =
+                list.parse_nested_meta(|nested| {
+                    if nested.path.segments.last().is_some_and(|seg| {
+                        ident_matches_with_aliases(&seg.ident, trait_name, aliases)
+                    }) {
+                        matched = true;
+                    }
+                    Ok(())
+                });
+            matched
+        })
+    })
+}
+
+pub(super) fn attrs_have_non_exhaustive(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        any_effective_meta_with_polarity(
+            &attr.meta,
+            CfgPolarity::MustHold,
+            &mut |meta| matches!(meta, Meta::Path(path) if path.is_ident("non_exhaustive")),
+        )
+    })
+}
+
+/// يتحقق بنيويًا عبر `list.parse_nested_meta` (صفر نسخ لـ `list.tokens`) من وجود توجيه `repr`
+/// يطابق `expected_meta` (مثل `C`، `transparent`، `packed`، `align(64)`).
+pub(super) fn attrs_have_repr(attrs: &[Attribute], expected_meta: &Meta) -> bool {
+    attrs.iter().any(|attr| {
+        any_effective_meta_with_polarity(&attr.meta, CfgPolarity::MustHold, &mut |meta| {
+            let Meta::List(list) = meta else {
+                return false;
+            };
+            if !list.path.is_ident("repr") {
+                return false;
+            }
+            let mut matched = false;
+            let _ = list.parse_nested_meta(|nested| {
+                if nested.input.peek(syn::token::Paren) {
+                    let content;
+                    syn::parenthesized!(content in nested.input);
+                    if let Meta::List(exp_list) = expected_meta
+                        && paths_structurally_eq(&nested.path, &exp_list.path)
+                        && exp_list
+                            .parse_args_with(|ib: ParseStream<'_>| {
+                                parse_streams_structurally_eq(&content, ib)
+                            })
+                            .unwrap_or(false)
+                    {
+                        matched = true;
+                    }
+                    let _ = content.step(|_| Ok(((), Cursor::empty())));
+                    return Ok(());
+                }
+                if nested.input.peek(Token![=]) {
+                    let val: Expr = nested.value()?.parse()?;
+                    if let Meta::NameValue(exp_nv) = expected_meta
+                        && paths_structurally_eq(&nested.path, &exp_nv.path)
+                        && val == exp_nv.value
+                    {
+                        matched = true;
+                    }
+                    return Ok(());
+                }
+                if let Meta::Path(exp_path) = expected_meta
+                    && paths_structurally_eq(&nested.path, exp_path)
+                {
+                    matched = true;
+                }
+                Ok(())
+            });
+            matched
+        })
+    })
+}
+
+pub(super) fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
+    any_effective_meta_with_polarity(meta, CfgPolarity::MayHold, &mut |effective| {
+        let Meta::List(list) = effective else {
+            return false;
+        };
+        let is_allow_or_expect = list
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "allow" || seg.ident == "expect");
+        if !is_allow_or_expect {
+            return false;
+        }
+
+        let mut matched = false;
+        let _ = list.parse_nested_meta(|nested| {
+            if nested.input.peek(Token![=]) {
+                let _ = nested.value()?.parse::<Expr>()?;
+                return Ok(());
+            }
+            if nested.input.peek(syn::token::Paren) {
+                let content;
+                syn::parenthesized!(content in nested.input);
+                let _: TokenStream = content.parse()?;
+                return Ok(());
+            }
+            if nested
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == lint_name)
+            {
+                matched = true;
+            }
+            Ok(())
+        });
+        matched
+    })
+}
+
+pub(super) fn attr_matches_unsafe(
+    attr: &Attribute,
+    attr_name: &str,
+    expected_value: Option<&str>,
+) -> bool {
+    if !attr.path().is_ident("unsafe") {
+        return false;
+    }
+    let Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    let Ok(inner) = list.parse_args::<Meta>() else {
+        return false;
+    };
+    match (&inner, expected_value) {
+        (Meta::Path(p), None) => p.is_ident(attr_name),
+        (Meta::NameValue(nv), Some(expected)) => {
+            nv.path.is_ident(attr_name)
+                && matches!(
+                    &nv.value,
+                    Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) if s.value() == expected
+                )
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn foreign_verbatim_is_safe_fn(ts: &TokenStream, fn_name: &str) -> bool {
+    let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<bool> {
+        let attrs = input.call(Attribute::parse_outer)?;
+        if attrs_cfg_is_false_in_prod(&attrs) {
+            return Ok(false);
+        }
+        let _vis: Visibility = input.parse()?;
+        let safe_kw: syn::Ident = input.parse()?;
+        if safe_kw != "safe" {
+            return Ok(false);
+        }
+        let sig: Signature = input.parse()?;
+        let _semi: Token![;] = input.parse()?;
+        if !input.is_empty() {
+            return Ok(false);
+        }
+        Ok(sig.unsafety.is_none() && sig.ident == fn_name)
+    };
+    parser.parse2(ts.clone()).unwrap_or(false)
+}

@@ -34,10 +34,6 @@ enum ContractRule {
         struct_name: &'static str,
         required_fields: Vec<&'static str>,
     },
-    FieldPrivate {
-        struct_name: &'static str,
-        field: &'static str,
-    },
     EncapsulatedInMod {
         struct_name: &'static str,
     },
@@ -48,11 +44,6 @@ enum ContractRule {
     FieldTypeIdent {
         struct_name: &'static str,
         ident: &'static str,
-    },
-    FieldTypeAnyIdent {
-        struct_name: &'static str,
-        field_name: &'static str,
-        idents: Vec<&'static str>,
     },
     ForbidTraitOnType {
         type_name: &'static str,
@@ -99,12 +90,6 @@ enum ContractRule {
     RequireCallInUnsafeBlock {
         fn_name: &'static str,
         callee: &'static str,
-    },
-    RequireNonExhaustive {
-        type_name: &'static str,
-    },
-    RequireNewtypePrivate {
-        struct_name: &'static str,
     },
     Custom(CustomRuleFn),
 }
@@ -177,21 +162,6 @@ impl DrillContract {
                 struct_name: wrapper_struct,
             });
         }
-        self
-    }
-
-    /// يفرض وجود وحدة ختم خاصة تمامًا `mod <mod_name> { pub trait <trait_name> ... }`
-    /// برؤية موروثة (`Visibility::Inherited`)، رافضًا `pub mod` و`pub(crate) mod`.
-    #[must_use]
-    pub fn require_private_mod_with_pub_trait(
-        mut self,
-        mod_name: &'static str,
-        trait_name: &'static str,
-    ) -> Self {
-        self.rules.push(ContractRule::PrivateModWithPubTrait {
-            mod_name,
-            trait_name,
-        });
         self
     }
 
@@ -376,14 +346,6 @@ impl DrillContract {
         self
     }
 
-    /// يفرض خصوصية الحقل المسمّى أو الفهرسي `field` في جميع تعريفات `struct <struct_name>`.
-    #[must_use]
-    pub fn require_field_private(mut self, struct_name: &'static str, field: &'static str) -> Self {
-        self.rules
-            .push(ContractRule::FieldPrivate { struct_name, field });
-        self
-    }
-
     /// يفرض عزل جميع تعريفات `struct <struct_name>` داخل وحدة متداخلة (`mod`).
     #[must_use]
     pub fn require_encapsulated_in_mod(mut self, struct_name: &'static str) -> Self {
@@ -401,22 +363,6 @@ impl DrillContract {
     ) -> Self {
         self.rules
             .push(ContractRule::FieldTypeIdent { struct_name, ident });
-        self
-    }
-
-    /// يفرض أن يحتوي نوع الحقل `field_name` في جميع تعريفات `struct <struct_name>` أحد المعرّفات `idents`.
-    #[must_use]
-    pub fn require_field_type_any_ident(
-        mut self,
-        struct_name: &'static str,
-        field_name: &'static str,
-        idents: &[&'static str],
-    ) -> Self {
-        self.rules.push(ContractRule::FieldTypeAnyIdent {
-            struct_name,
-            field_name,
-            idents: idents.to_vec(),
-        });
         self
     }
 
@@ -462,23 +408,6 @@ impl DrillContract {
         self.check_safety_comments = true;
         self.rules
             .push(ContractRule::RequireCallInUnsafeBlock { fn_name, callee });
-        self
-    }
-
-    /// يفرض وجود السمة `#[non_exhaustive]` على جميع تعريفات النوع `type_name` (`enum` أو `struct`).
-    #[must_use]
-    pub fn require_non_exhaustive(mut self, type_name: &'static str) -> Self {
-        self.rules
-            .push(ContractRule::RequireNonExhaustive { type_name });
-        self
-    }
-
-    /// يفرض أن تكون جميع تعريفات `struct <struct_name>` بنية Newtype أحادية الحقل
-    /// بحقل داخلي خاص تمامًا (`Visibility::Inherited`).
-    #[must_use]
-    pub fn require_newtype_private(mut self, struct_name: &'static str) -> Self {
-        self.rules
-            .push(ContractRule::RequireNewtypePrivate { struct_name });
         self
     }
 
@@ -568,13 +497,6 @@ impl DrillContract {
                         ));
                     }
                 }
-                ContractRule::FieldPrivate { struct_name, field } => {
-                    if !parsed.struct_field_is_private(struct_name, field) {
-                        return Err(format!(
-                            "انتهاك التغليف في `{label}`: يجب أن يبقى الحقل `{struct_name}::{field}` خاصًا في جميع التعريفات."
-                        ));
-                    }
-                }
                 ContractRule::EncapsulatedInMod { struct_name } => {
                     if !parsed.struct_is_encapsulated_in_mod(struct_name) {
                         return Err(format!(
@@ -596,19 +518,6 @@ impl DrillContract {
                     if !parsed.struct_has_field_referencing_ident(struct_name, ident) {
                         return Err(format!(
                             "انتهاك بنية الحقول في `{label}`: يجب أن تحتوي جميع تعريفات `{struct_name}` حقلًا من النوع `{ident}`."
-                        ));
-                    }
-                }
-                ContractRule::FieldTypeAnyIdent {
-                    struct_name,
-                    field_name,
-                    idents,
-                } => {
-                    if !parsed.struct_field_type_contains_any_ident(struct_name, field_name, idents)
-                    {
-                        return Err(format!(
-                            "انتهاك نوع الحقل في `{label}`: يجب أن يستخدم الحقل `{struct_name}::{field_name}` أحد الأنواع {:?}.",
-                            idents
                         ));
                     }
                 }
@@ -745,12 +654,6 @@ impl DrillContract {
                         ));
                     }
                 }
-                ContractRule::RequireNonExhaustive { type_name } => {
-                    parsed.assert_non_exhaustive(label, &[type_name])?;
-                }
-                ContractRule::RequireNewtypePrivate { struct_name } => {
-                    parsed.assert_newtype_private(label, struct_name)?;
-                }
                 ContractRule::Custom(check) => check(parsed, raw_src)?,
             }
         }
@@ -767,17 +670,6 @@ impl DrillContract {
         for &(desc, src) in cases {
             assert!(
                 self.verify(src).is_err(),
-                "فشل الفحص الذاتي للعقد `{}`: كان يجب رفض محاولة التحايل ({desc}).",
-                self.file_label
-            );
-        }
-    }
-
-    /// مساعد اختبار ذاتي مماثل لـ [`Self::assert_rejects_bypasses`] لملفات سائق `--cfg test`.
-    pub fn assert_rejects_bypasses_for_test_harness(&self, cases: &[(&str, &str)]) {
-        for &(desc, src) in cases {
-            assert!(
-                self.verify_for_test_harness(src).is_err(),
                 "فشل الفحص الذاتي للعقد `{}`: كان يجب رفض محاولة التحايل ({desc}).",
                 self.file_label
             );
