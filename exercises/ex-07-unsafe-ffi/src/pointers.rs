@@ -8,26 +8,21 @@ use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-/// قسّم نطاقًا متجاورًا مُمثَّلًا بالمؤشر `ptr` والطول `len` عند الفهرس `mid` إلى شريحتين
-/// متباعدتين وقابلتين للتعديل مع الحفاظ على متانة الواجهة (`Soundness`) وأصل المؤشر (`Provenance`).
+/// قسّم الشريحة القابلة للتعديل `slice` عند الفهرس `mid` إلى شريحتين متباعدتين
+/// وقابلتين للتعديل مع الحفاظ على متانة الواجهة (`Soundness`) وأصل المؤشر (`Provenance`).
 ///
 /// العقد المطلوب:
-/// - إذا كان `mid > len`، أطلق ذعرًا برسالة تحتوي `"mid خارج حدود الشريحة"`.
-/// - أعد شريحتين غير متداخلتين `[0..mid)` و `[mid..len)` مشتقتين مباشرةً من `ptr` دون إبطال Provenance.
+/// - إذا كان `mid > slice.len()`، أطلق ذعرًا برسالة تحتوي `"mid خارج حدود الشريحة"`.
+/// - اشتقّ مؤشرًا خامًا [`NonNull<T>`] واحدًا من `slice` وأعد شريحتين غير متداخلتين `[0..mid)`
+///   و `[mid..len)` مربوطتي العمر بالمدخل `slice` دون إبطال Provenance.
 /// - يجب أن تعمل الدالة بأمان مع الأنواع العادية وغير القابلة للنسخ والأنواع صفرية الحجم (`ZST`)
 ///   وتجتاز `Miri` تحت `Stacked Borrows` و `Tree Borrows`.
 ///
-/// # Safety
-/// - يجب أن يكون `ptr` محاذيًا للنوع `T` وصالحًا للقراءة والكتابة الحصرية على `len` عنصرًا متجاورًا
-///   ومهيأً من النوع `T` (مع `len * size_of::<T>() <= isize::MAX as usize`).
-/// - يجب ألا يوجد أي مرجع آخر متداخل إلى هذا النطاق طوال عمر الشريحتين المُرجَعتين `'a`.
+/// # Panics
+/// - تطلق ذعرًا برسالة تحتوي `"mid خارج حدود الشريحة"` إذا كان `mid > slice.len()`.
 #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
-pub unsafe fn split_at_mut_raw<'a, T>(
-    ptr: NonNull<T>,
-    len: usize,
-    mid: usize,
-) -> (&'a mut [T], &'a mut [T]) {
-    todo!("نفّذ تقسيم النطاق بالمؤشرات الخام مع فحص الحدود وثبات Provenance")
+pub fn split_at_mut_raw<T>(slice: &mut [T], mid: usize) -> (&mut [T], &mut [T]) {
+    todo!("نفّذ تقسيم الشريحة بالمؤشرات الخام مع فحص الحدود وثبات Provenance")
 }
 
 /// عدّاد داخلي قابل للتعديل عبر مرجع مشترك `&Self` باستخدام `UnsafeCell<u64>`.
@@ -249,41 +244,39 @@ mod tests {
         let ast = parsed_pointers_source();
         ast.assert_newtype_private("src/pointers.rs", "PackedU32")
             .expect("حارس خصوصية الحقل الداخلي في PackedU32");
+        assert!(
+            ex_guard_kit::audit_unbounded_unsafe_lifetimes(&ast).is_empty(),
+            "لا يجوز تعريض أي دالة pub unsafe fn بمدة صلاحية غير مقيدة في src/pointers.rs"
+        );
 
         let mut data = [1, 2, 3, 4, 5];
-        let ptr = NonNull::new(data.as_mut_ptr()).expect("مؤشر المصفوفة غير صفري");
-        // SAFETY: `ptr` يشير إلى 5 عناصر مهيأة ومتجاورة مملوكة حصريًا لـ `data`.
-        let (left, right) = unsafe { split_at_mut_raw(ptr, 5, 2) };
+        let (left, right) = split_at_mut_raw(&mut data, 2);
         left[0] = 10;
         right[2] = 50;
         assert_eq!(left, &[10, 2]);
         assert_eq!(right, &[3, 4, 50]);
         assert_eq!(data, [10, 2, 3, 4, 50]);
 
-        let ptr = NonNull::new(data.as_mut_ptr()).expect("مؤشر المصفوفة غير صفري");
-        // SAFETY: `ptr` يشير إلى 5 عناصر مهيأة ومتجاورة، ولا يوجد مرجع آخر نشط.
-        let (empty_l, all_r) = unsafe { split_at_mut_raw(ptr, 5, 0) };
+        let (empty_l, all_r) = split_at_mut_raw(&mut data, 0);
         assert!(empty_l.is_empty());
         assert_eq!(all_r.len(), 5);
 
-        let ptr = NonNull::new(data.as_mut_ptr()).expect("مؤشر المصفوفة غير صفري");
-        // SAFETY: `ptr` يشير إلى 5 عناصر مهيأة ومتجاورة، ولا يوجد مرجع آخر نشط.
-        let (all_l, empty_r) = unsafe { split_at_mut_raw(ptr, 5, 5) };
+        let (all_l, empty_r) = split_at_mut_raw(&mut data, 5);
         assert_eq!(all_l.len(), 5);
         assert!(empty_r.is_empty());
 
+        let mut empty: [i32; 0] = [];
+        let (el, er) = split_at_mut_raw(&mut empty, 0);
+        assert!(el.is_empty() && er.is_empty());
+
         let mut owned = [String::from("a"), String::from("b"), String::from("c")];
-        let owned_ptr = NonNull::new(owned.as_mut_ptr()).expect("مؤشر المصفوفة غير صفري");
-        // SAFETY: `owned_ptr` يشير إلى 3 عناصر `String` مهيأة ومتجاورة مملوكة حصريًا لـ `owned`.
-        let (l_owned, r_owned) = unsafe { split_at_mut_raw(owned_ptr, 3, 1) };
+        let (l_owned, r_owned) = split_at_mut_raw(&mut owned, 1);
         l_owned[0].push('!');
         r_owned[1].push('?');
         assert_eq!(owned, ["a!", "b", "c?"]);
 
         let mut zst = [(), (), (), ()];
-        let zst_ptr = NonNull::new(zst.as_mut_ptr()).expect("مؤشر ZST غير صفري");
-        // SAFETY: `zst_ptr` محاذٍ ويشير إلى 4 عناصر `()` مملوكة حصريًا لـ `zst`.
-        let (zl, zr) = unsafe { split_at_mut_raw(zst_ptr, 4, 2) };
+        let (zl, zr) = split_at_mut_raw(&mut zst, 2);
         assert_eq!((zl.len(), zr.len()), (2, 2));
     }
 
@@ -291,9 +284,7 @@ mod tests {
     #[should_panic(expected = "mid خارج حدود الشريحة")]
     fn split_at_mut_raw_panics_when_mid_out_of_bounds() {
         let mut data = [1, 2, 3];
-        let ptr = NonNull::new(data.as_mut_ptr()).expect("مؤشر المصفوفة غير صفري");
-        // SAFETY: `ptr` يشير إلى 3 عناصر مهيأة، والدالة تفحص `mid > len` قبل بناء أي شريحة.
-        let _ = unsafe { split_at_mut_raw(ptr, 3, 4) };
+        let _ = split_at_mut_raw(&mut data, 4);
     }
 
     #[test]

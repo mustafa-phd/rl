@@ -1608,6 +1608,7 @@ name = "level-07-unsafe-miri"
 version = "0.1.0"
 dependencies = [
  "rl-alloc-counter",
+ "rl-test-utils",
  "tracing",
  "tracing-subscriber",
 ]

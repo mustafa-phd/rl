@@ -61,9 +61,20 @@ assert_eq!(third, 30);
 
 هنا تحرّكنا خطوتين للأمام بعناصر `i32` (`2 * 4 = 8` بايتات تلقائيًا) دون الحاجة لضرب يدوي في حجم العنصر.
 
-### الخطوة 3: إعادة بناء شريحة من مؤشّر خام وطول (`slice::from_raw_parts_mut`)
+### الخطوة 3: إعادة بناء شريحة وخطر مدد الصلاحية غير المقيّدة (`Unbounded Lifetimes`)
 
-تعيد الدالة الخطرة **`std::slice::from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T]`** بناء مرجع شريحة من مؤشّر خام وطول. ولأن العمر `'a` **غير مقيد** في توقيعها الخام، يجب ربطه في واجهتك الآمنة بعمر المدخل (مثل `slice: &mut [i32]`) عبر Elision حتى لا تعيش الشريحة الناتجة بعد المصفوفة الأصلية:
+تعيد الدالة الخطرة **`std::slice::from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T]`** مرجع شريحة من مؤشّر خام وطول. لأن المؤشّر الخام (`*mut T` أو `NonNull<T>`) لا يحمل أي مدة صلاحية، فإن العمر `'a` في ناتجها **حرٌّ وغير مقيّد**.
+
+إذا سرّبتَ هذا العمر الحرّ إلى توقيع دالتك العامة، يستطيع المستدعي اختيار `'a = 'static` صامتًا وتزوير **`&'static mut [T]`** يشير إلى ذاكرة مكدّس مؤقتة، فتقع ثغرة **Use-After-Free** فور خروج المصفوفة من النطاق!
+
+القاعدة الجذرية لمتانة الواجهات (**Soundness**): اربط دائمًا عمر المراجع المُرجَعة بعمر مرجع مُدخل (مثل `slice: &mut [T]`) عبر **حذف المدد (`Lifetime Elision`)**، واحصر اشتقاق المؤشّر الخام `NonNull<T>` والحساب المؤشّري داخل جسم الدالة:
+
+| التوقيع | هل العمر مقيّد؟ | الأثر الهندسي على السلامة |
+| --- | --- | --- |
+| `pub unsafe fn split_at_mut_bad<'a, T>(ptr: NonNull<T>, len: usize, mid: usize) -> (&'a mut [T], &'a mut [T])` | ❌ **غير مقيّد** | يسمح للمستدعي بترقية `'a` إلى `'static` فوق ذاكرة مكدّس مؤقتة (ثغرة **UAF** صامتة) |
+| `pub fn split_at_mut_safe<T>(slice: &mut [T], mid: usize) -> (&mut [T], &mut [T])` | ✅ **مقيّد بـ `slice`** | يربط المترجم الشريحتين بعمر `slice` تلقائيًا، ويرفض أي مرجع معلّق وقت الترجمة مع حفظ `Provenance` داخليًا |
+
+انظر أولًا كيف يربط حذف المدد عمر الشريحة المُرجَعة بعمر المدخل في أصغر دالة ممكنة:
 
 ```rust
 fn as_mut_view(slice: &mut [i32]) -> &mut [i32] {
@@ -78,7 +89,7 @@ as_mut_view(&mut nums)[1] = 99;
 assert_eq!(nums, [1, 99, 3]);
 ```
 
-الآن وقد أصبحت كل لبنة واضحة وحدها (`as_mut_ptr`، `ptr.add`، `from_raw_parts_mut`، و`// SAFETY:`)، نجمعها معًا لبناء تجريد آمن متكامل يقسّم شريحة إلى جزأين غير متداخلين.
+الآن وقد أصبحت كل لبنة واضحة وحدها (`as_mut_ptr`، `ptr.add`، ربط العمر في `from_raw_parts_mut`، و`// SAFETY:`)، نجمعها معًا لبناء تجريد آمن متكامل يقسّم شريحة إلى جزأين غير متداخلين.
 
 ## مثال عملي
 
@@ -377,7 +388,7 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
 
 > **مختبر بداية عملي (`Starter Lab`) والتحقق بـ Miri:**
 
-- **التمارين:** طبّق `split_at_mut_raw` في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) وتمارين `MaybeUninit` و`OwnedBox<T>` (`NonNull<T>` + `PhantomData<T>`) في [`ex-07-unsafe-ffi/src/memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs).
+- **التمارين:** طبّق `split_at_mut_raw` المقيّدة العمر (`slice: &mut [T]`) في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) وتمارين `MaybeUninit` و`OwnedBox<T>` (`NonNull<T>` + `PhantomData<T>`) في [`ex-07-unsafe-ffi/src/memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs).
 - **أوامر التحقق:** `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---
