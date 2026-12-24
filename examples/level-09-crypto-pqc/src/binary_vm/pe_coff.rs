@@ -3,8 +3,8 @@
 
 pub use super::bounds::BinaryParseError;
 use super::bounds::{
-    PageInterval, PageIntervalError, checked_slice, page_interval_4k_u32, read_u16_le, read_u32_le,
-    slice_checked_region, validate_disjoint_page_intervals,
+    PAGE_SIZE_4K_U32, PageInterval, PageIntervalError, checked_slice, page_interval_4k_u32,
+    read_u16_le, read_u32_le, slice_checked_region, validate_disjoint_page_intervals,
 };
 
 /// الحد الأدنى لترويسة DOS في ملفات `PE` لقراءة `MZ` وإزاحة `e_lfanew` عند `60..64`.
@@ -222,6 +222,8 @@ pub enum PeSectionError {
     VirtualAddressOverflow { index: usize },
     #[error("PE/COFF section[{index}] raw data overlaps PE headers or section table")]
     SectionOverlapsHeaders { index: usize },
+    #[error("PE/COFF section[{index}] mapped RVA range overlaps PE header pages")]
+    VirtualHeaderOverlap { index: usize },
     #[error("PE/COFF section[{index}] raw file range out of bounds")]
     SectionOutOfBounds { index: usize },
     #[error(
@@ -242,7 +244,9 @@ pub enum PeSectionError {
 /// 4) عدم تداخل البيانات الخام للمقطع مع ترويسات `PE` أو جدول المقاطع (`pointer_to_raw_data >= section_table_end`)
 ///    وأن نطاق `pointer_to_raw_data..pointer_to_raw_data + size_of_raw_data` يقع بالكامل داخل `raw`
 ///    بلا فيضان عندما يكون `size_of_raw_data > 0`،
-/// 5) عدم تداخل المقاطع ذات الحجم الافتراضي الفعلي `mapped_size > 0` على نفس صفحة 4 KiB الافتراضية
+/// 5) حجز صفحات ترويسات `PE` الافتراضية `[0, align_up_4k(max(section_table_end, SizeOfHeaders)))`
+///    ورفض أي مقطع ذي `mapped_size > 0` يتداخل نطاق صفحاته الافتراضية مع صفحات الترويسات،
+/// 6) عدم تداخل المقاطع ذات الحجم الافتراضي الفعلي `mapped_size > 0` على نفس صفحة 4 KiB الافتراضية
 ///    (لمنع كسر `W^X` الصفحي حتى عندما يكون `virtual_size == 0` و `size_of_raw_data > 0`).
 pub fn parse_pe_section_headers(
     raw: &[u8],
@@ -253,12 +257,29 @@ pub fn parse_pe_section_headers(
         return Ok(Vec::new());
     }
 
-    let section_table_end = coff
+    let opt_start = coff
         .pe_offset
         .checked_add(4)
         .and_then(|v| v.checked_add(PE_COFF_HEADER_LEN))
-        .and_then(|v| v.checked_add(usize::from(coff.size_of_optional_header)))
+        .ok_or(BinaryParseError::OffsetOverflow)?;
+    let section_table_end = opt_start
+        .checked_add(usize::from(coff.size_of_optional_header))
         .and_then(|v| v.checked_add(table.len()))
+        .ok_or(BinaryParseError::OffsetOverflow)?;
+
+    let size_of_headers = if coff.optional_header_format(raw).is_ok() {
+        let soh_offset = opt_start
+            .checked_add(60)
+            .ok_or(BinaryParseError::OffsetOverflow)?;
+        read_u32_le(raw, soh_offset)?
+    } else {
+        0
+    };
+    let section_table_end_u32 =
+        u32::try_from(section_table_end).map_err(|_| BinaryParseError::OffsetOverflow)?;
+    let header_bytes = section_table_end_u32.max(size_of_headers);
+    let header_pages_end = header_bytes
+        .checked_next_multiple_of(PAGE_SIZE_4K_U32)
         .ok_or(BinaryParseError::OffsetOverflow)?;
 
     let (entries, _) = table.as_chunks::<PE_SECTION_HEADER_LEN>();
@@ -294,6 +315,9 @@ pub fn parse_pe_section_headers(
                 },
             )?
         {
+            if interval.page_start < u64::from(header_pages_end) {
+                return Err(PeSectionError::VirtualHeaderOverlap { index });
+            }
             page_intervals.push(interval);
         }
 
@@ -560,12 +584,12 @@ mod tests {
             Err(PeSectionError::VirtualAddressOverflow { index: 0 })
         );
 
-        // 4) مقطعان منفصلان صفحيًا مع virtual_size == 0 و size_of_raw_data > 0 ينجحان
+        // 4) مقطعان منفصلان صفحيًا مع virtual_size == 0 و size_of_raw_data > 0 بعد صفحات الترويسات ينجحان
         let (valid_zero_vsize, _) = build_pe_with_two_sections(
             (
                 b".text\0\0\0",
                 0,
-                0x0000,
+                0x1000,
                 32,
                 section_table_end,
                 IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
@@ -573,7 +597,7 @@ mod tests {
             (
                 b".data\0\0\0",
                 0,
-                0x1000,
+                0x2000,
                 32,
                 section_table_end + 32,
                 IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
@@ -585,16 +609,146 @@ mod tests {
         assert_eq!(
             sections[0].mapped_extent(),
             PeMappedExtent {
-                virtual_address: 0x0000,
+                virtual_address: 0x1000,
                 mapped_size: 32,
             }
         );
         assert_eq!(
             sections[1].mapped_extent(),
             PeMappedExtent {
-                virtual_address: 0x1000,
+                virtual_address: 0x2000,
                 mapped_size: 32,
             }
+        );
+    }
+
+    #[test]
+    fn pe_section_headers_reserve_mapped_header_rva_pages_and_multi_page_size_of_headers() {
+        let headers_end = 80 + 4 + PE_COFF_HEADER_LEN + 112;
+        let section_table_end = (headers_end + 2 * PE_SECTION_HEADER_LEN) as u32;
+
+        // 1) تداخل مقطع مع صفحة RVA الصفرية (0x0000..0x1000) يُرفض بـ VirtualHeaderOverlap
+        for (vsize, vaddr) in [(64u32, 0x0000u32), (0, 0x0000), (64, 0x0F00)] {
+            let (page0_overlap, _) = build_pe_with_two_sections(
+                (
+                    b".text\0\0\0",
+                    vsize,
+                    vaddr,
+                    32,
+                    section_table_end,
+                    IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+                ),
+                (
+                    b".data\0\0\0",
+                    64,
+                    0x2000,
+                    32,
+                    section_table_end + 32,
+                    IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+                ),
+            );
+            let coff = parse_pe_coff_header(&page0_overlap).unwrap();
+            assert_eq!(
+                parse_pe_section_headers(&page0_overlap, &coff),
+                Err(PeSectionError::VirtualHeaderOverlap { index: 0 })
+            );
+        }
+
+        // 2) ترويسة متعددة الصفحات: SizeOfHeaders = 0x1500 تحجز [0, 0x2000)،
+        //    فترفض مقطعًا عند 0x1000 وتقبل مقطعًا عند 0x2000
+        let (mut multi_page_overlap, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                64,
+                0x1000,
+                32,
+                section_table_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                64,
+                0x3000,
+                32,
+                section_table_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        // OptionalHeader يبدأ عند 80 + 4 + 20 = 104، و SizeOfHeaders عند +60 => 164..168
+        multi_page_overlap[164..168].copy_from_slice(&0x1500u32.to_le_bytes());
+        let coff = parse_pe_coff_header(&multi_page_overlap).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&multi_page_overlap, &coff),
+            Err(PeSectionError::VirtualHeaderOverlap { index: 0 })
+        );
+
+        let (mut multi_page_ok, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                64,
+                0x2000,
+                32,
+                section_table_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                64,
+                0x3000,
+                32,
+                section_table_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        multi_page_ok[164..168].copy_from_slice(&0x1500u32.to_le_bytes());
+        let coff = parse_pe_coff_header(&multi_page_ok).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&multi_page_ok, &coff)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 3) فيضان تقريب SizeOfHeaders لأعلى مضاعف 4 KiB في u32 يُرفض بـ OffsetOverflow
+        let mut overflow_soh = multi_page_ok;
+        overflow_soh[164..168].copy_from_slice(&0xFFFF_F001u32.to_le_bytes());
+        let coff = parse_pe_coff_header(&overflow_soh).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&overflow_soh, &coff),
+            Err(PeSectionError::Parse(BinaryParseError::OffsetOverflow))
+        );
+
+        // 4) ملف COFF بلا OptionalHeader (size_of_optional_header == 0) يعود إلى section_table_end
+        let coff_only_headers_end = 80 + 4 + PE_COFF_HEADER_LEN;
+        let coff_only_sec_end = coff_only_headers_end + PE_SECTION_HEADER_LEN;
+        let mut coff_only = vec![0u8; coff_only_sec_end + 128];
+        coff_only[0..2].copy_from_slice(b"MZ");
+        coff_only[60..64].copy_from_slice(&80u32.to_le_bytes());
+        coff_only[80..84].copy_from_slice(b"PE\0\0");
+        coff_only[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+        coff_only[86..88].copy_from_slice(&1u16.to_le_bytes());
+        coff_only[100..102].copy_from_slice(&0u16.to_le_bytes()); // size_of_optional_header = 0
+        coff_only[coff_only_headers_end..coff_only_headers_end + 8].copy_from_slice(b".text\0\0\0");
+        coff_only[coff_only_headers_end + 8..coff_only_headers_end + 12]
+            .copy_from_slice(&64u32.to_le_bytes());
+        coff_only[coff_only_headers_end + 12..coff_only_headers_end + 16]
+            .copy_from_slice(&0x0000u32.to_le_bytes());
+        coff_only[coff_only_headers_end + 16..coff_only_headers_end + 20]
+            .copy_from_slice(&32u32.to_le_bytes());
+        coff_only[coff_only_headers_end + 20..coff_only_headers_end + 24]
+            .copy_from_slice(&(coff_only_sec_end as u32).to_le_bytes());
+        coff_only[coff_only_headers_end + 36..coff_only_headers_end + 40]
+            .copy_from_slice(&(IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE).to_le_bytes());
+        let coff = parse_pe_coff_header(&coff_only).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&coff_only, &coff),
+            Err(PeSectionError::VirtualHeaderOverlap { index: 0 })
+        );
+        coff_only[coff_only_headers_end + 12..coff_only_headers_end + 16]
+            .copy_from_slice(&0x1000u32.to_le_bytes());
+        assert_eq!(
+            parse_pe_section_headers(&coff_only, &coff).unwrap().len(),
+            1
         );
     }
 }

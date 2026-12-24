@@ -29,7 +29,7 @@ pub enum BinaryParseError {
     UnsupportedHeaderVersion(u32),
     #[error("invalid ELF64 header size {0} (expected {ELF64_HEADER_LEN})")]
     InvalidHeaderSize(u16),
-    #[error("invalid ELF64 program header entry size {0} (minimum {ELF64_PHDR_MIN_SIZE})")]
+    #[error("invalid ELF64 program header entry size {0} (expected {ELF64_PHDR_MIN_SIZE})")]
     InvalidProgramHeaderSize(u16),
     #[error("invalid ELF64 section header entry size {0} (minimum {ELF64_SHDR_MIN_SIZE})")]
     InvalidSectionHeaderSize(u16),
@@ -366,6 +366,16 @@ mod tests {
         assert_eq!(
             err_nonzero.to_string(),
             "invalid ELF64 e_shstrndx 5 (must be < e_shnum 3)"
+        );
+    }
+
+    #[test]
+    fn invalid_program_header_size_display_reports_expected_56() {
+        let msg = BinaryParseError::InvalidProgramHeaderSize(64).to_string();
+        assert!(msg.contains("(expected 56)"), "unexpected message: {msg}");
+        assert_eq!(
+            msg,
+            "invalid ELF64 program header entry size 64 (expected 56)"
         );
     }
 }

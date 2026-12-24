@@ -80,10 +80,34 @@ impl Elf64Header {
 
     /// يقتطع شريحة جدول المقاطع (`Section Header Table`) صفري النسخ بعد التحقق
     /// من عدم تداخله مع ترويسة `ELF64` (`e_shoff >= 64`) ومن `e_shentsize >= 64`
-    /// عند `e_shnum > 0` ومن عدم حدوث فيضان في `e_shnum * e_shentsize`.
+    /// ومن عدم حدوث فيضان في `shnum * e_shentsize`، مع دعم ترقيم المقاطع الموسَّع
+    /// عبر `shdr[0].sh_size` و`shdr[0].sh_link` عند `e_shnum == 0`.
     pub fn section_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
         if self.e_shnum == 0 {
-            return Ok(&[]);
+            if self.e_shoff == 0 && self.e_shstrndx != SHN_XINDEX {
+                return Ok(&[]);
+            }
+            if self.e_shoff < ELF64_HEADER_LEN as u64 {
+                return Err(BinaryParseError::OverlappingHeaderRegion);
+            }
+            if self.e_shentsize < ELF64_SHDR_MIN_SIZE {
+                return Err(BinaryParseError::InvalidSectionHeaderSize(self.e_shentsize));
+            }
+            let shdr0 = slice_checked_region(raw, self.e_shoff, 1, u64::from(self.e_shentsize))?;
+            let ext_shnum = read_u64_endian(shdr0, 32, self.is_little_endian)?;
+            if self.e_shstrndx == SHN_XINDEX {
+                let ext_shstrndx = read_u32_endian(shdr0, 40, self.is_little_endian)?;
+                if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
+                    return Err(BinaryParseError::InvalidSectionStringIndex {
+                        shstrndx: self.e_shstrndx,
+                        shnum: self.e_shnum,
+                    });
+                }
+            }
+            if ext_shnum == 0 {
+                return Ok(&[]);
+            }
+            return slice_checked_region(raw, self.e_shoff, ext_shnum, u64::from(self.e_shentsize));
         }
         if self.e_shoff < ELF64_HEADER_LEN as u64 {
             return Err(BinaryParseError::OverlappingHeaderRegion);
@@ -144,10 +168,25 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
         e_shstrndx: read_u16_endian(hdr, 62, is_little_endian)?,
     };
 
-    let valid_shstrndx = parsed.e_shstrndx == 0
-        || (parsed.e_shnum == 0 && parsed.e_shstrndx == SHN_XINDEX)
-        || parsed.e_shstrndx < parsed.e_shnum;
-    if !valid_shstrndx {
+    if parsed.e_shnum == 0 && parsed.e_shstrndx == SHN_XINDEX {
+        if parsed.e_shoff < ELF64_HEADER_LEN as u64 {
+            return Err(BinaryParseError::OverlappingHeaderRegion);
+        }
+        if parsed.e_shentsize < ELF64_SHDR_MIN_SIZE {
+            return Err(BinaryParseError::InvalidSectionHeaderSize(
+                parsed.e_shentsize,
+            ));
+        }
+        let shdr0 = slice_checked_region(raw, parsed.e_shoff, 1, u64::from(parsed.e_shentsize))?;
+        let ext_shnum = read_u64_endian(shdr0, 32, is_little_endian)?;
+        let ext_shstrndx = read_u32_endian(shdr0, 40, is_little_endian)?;
+        if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
+            return Err(BinaryParseError::InvalidSectionStringIndex {
+                shstrndx: parsed.e_shstrndx,
+                shnum: parsed.e_shnum,
+            });
+        }
+    } else if parsed.e_shstrndx != 0 && parsed.e_shstrndx >= parsed.e_shnum {
         return Err(BinaryParseError::InvalidSectionStringIndex {
             shstrndx: parsed.e_shstrndx,
             shnum: parsed.e_shnum,
@@ -317,4 +356,126 @@ pub fn parse_elf64_program_headers(
     })?;
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_xindex_elf(
+        is_le: bool,
+        e_shoff: u64,
+        e_shentsize: u16,
+        sh0_size: u64,
+        sh0_link: u32,
+        total_len: usize,
+    ) -> Vec<u8> {
+        let mut elf = vec![0u8; total_len];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = if is_le { 1 } else { 2 };
+        elf[6] = 1; // EI_VERSION
+        let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
+            let b = if is_le {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            };
+            buf[off..off + 2].copy_from_slice(&b);
+        };
+        let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
+            let b = if is_le {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            };
+            buf[off..off + 4].copy_from_slice(&b);
+        };
+        let put_u64 = |buf: &mut [u8], off: usize, v: u64| {
+            let b = if is_le {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            };
+            buf[off..off + 8].copy_from_slice(&b);
+        };
+
+        put_u16(&mut elf, 16, 3); // ET_DYN
+        put_u16(&mut elf, 18, 0x3E); // x86_64
+        put_u32(&mut elf, 20, 1); // e_version = EV_CURRENT
+        put_u64(&mut elf, 40, e_shoff);
+        put_u16(&mut elf, 52, ELF64_HEADER_LEN as u16);
+        put_u16(&mut elf, 58, e_shentsize);
+        put_u16(&mut elf, 60, 0); // e_shnum = 0 (extended)
+        put_u16(&mut elf, 62, SHN_XINDEX);
+
+        if let Ok(shoff_usize) = usize::try_from(e_shoff)
+            && shoff_usize >= ELF64_HEADER_LEN
+            && shoff_usize.saturating_add(44) <= elf.len()
+        {
+            put_u64(&mut elf, shoff_usize + 32, sh0_size);
+            put_u32(&mut elf, shoff_usize + 40, sh0_link);
+        }
+        elf
+    }
+
+    #[test]
+    fn elf64_shn_xindex_validates_shdr0_bounds_and_extended_fields_for_le_and_be() {
+        for is_le in [true, false] {
+            // 1) SHN_XINDEX صالح (shdr[0].sh_size == 2, shdr[0].sh_link == 1)
+            let valid = build_xindex_elf(is_le, 64, 64, 2, 1, 64 + 128);
+            let hdr = parse_elf64_header(&valid).unwrap();
+            assert_eq!(hdr.is_little_endian, is_le);
+            assert_eq!(hdr.e_shnum, 0);
+            assert_eq!(hdr.e_shstrndx, SHN_XINDEX);
+            assert_eq!(hdr.section_table(&valid).unwrap().len(), 128);
+
+            // 2) e_shoff == 0 أو e_shoff < 64 يُرفض بـ OverlappingHeaderRegion
+            let zero_shoff = build_xindex_elf(is_le, 0, 64, 2, 1, 128);
+            assert_eq!(
+                parse_elf64_header(&zero_shoff),
+                Err(BinaryParseError::OverlappingHeaderRegion)
+            );
+            let overlap_shoff = build_xindex_elf(is_le, 32, 64, 2, 1, 128);
+            assert_eq!(
+                parse_elf64_header(&overlap_shoff),
+                Err(BinaryParseError::OverlappingHeaderRegion)
+            );
+
+            // 3) e_shentsize < 64 يُرفض بـ InvalidSectionHeaderSize
+            let small_shent = build_xindex_elf(is_le, 64, 32, 2, 1, 128);
+            assert_eq!(
+                parse_elf64_header(&small_shent),
+                Err(BinaryParseError::InvalidSectionHeaderSize(32))
+            );
+
+            // 4) shdr[0] خارج حدود الملف يُرفض بـ OutOfBounds
+            let oob_shdr0 = build_xindex_elf(is_le, 64, 64, 2, 1, 127);
+            assert_eq!(
+                parse_elf64_header(&oob_shdr0),
+                Err(BinaryParseError::OutOfBounds)
+            );
+
+            // 5) shdr[0].sh_size == 0 أو sh_link == 0 أو sh_link >= sh_size تُرفض
+            for (sh_size, sh_link) in [(0u64, 0u32), (0, 1), (2, 0), (2, 2), (2, 5)] {
+                let bad_fields = build_xindex_elf(is_le, 64, 64, sh_size, sh_link, 64 + 128);
+                assert_eq!(
+                    parse_elf64_header(&bad_fields),
+                    Err(BinaryParseError::InvalidSectionStringIndex {
+                        shstrndx: SHN_XINDEX,
+                        shnum: 0,
+                    })
+                );
+            }
+
+            // 6) shdr[0] داخل الحدود لكن بقية جدول المقاطع الموسَّع مبتورة:
+            //    parse_elf64_header ينجح (لأن shdr[0] صالح) بينما section_table يرفض بـ OutOfBounds
+            let truncated_ext_table = build_xindex_elf(is_le, 64, 64, 3, 2, 64 + 128);
+            let hdr_trunc = parse_elf64_header(&truncated_ext_table).unwrap();
+            assert_eq!(
+                hdr_trunc.section_table(&truncated_ext_table),
+                Err(BinaryParseError::OutOfBounds)
+            );
+        }
+    }
 }
