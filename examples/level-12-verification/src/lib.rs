@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use core::marker::PhantomData;
+use secret_primitives::{CtDigest32, hmac_framing::DomainHmacVerifier};
 use zeroize::ZeroizeOnDrop;
 
 pub mod fuzz;
@@ -248,15 +249,18 @@ pub trait TxSignatureVerifier: sealed::Sealed {
     fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool;
 }
 
-/// مدقّق توقيع مرجعي حتمي يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول،
-/// مصمَّم لإنهاء سريع في براهين `Kani` الرمزية مع مقارنة ثابتة الزمن عبر
-/// [`secret_primitives::constant_time_eq`]، وتصفير تلقائي للمفتاح عند الإسقاط (`ZeroizeOnDrop`)،
+/// بادئة النطاق القانونية لوسوم معاملات [`KeyedTxVerifier`] لمنع إعادة التشغيل عبر النطاقات.
+pub const TX_MAC_DOMAIN: &[u8] = b"tx-v1";
+
+/// مدقّق توقيع مشفَّر (`HMAC-SHA256` مفصول النطاق `tx-v1`) يربط التوقيع بـ `(id, amount)` ومفتاح
+/// سري بطول 32 بايت عبر النواة الموحّدة [`DomainHmacVerifier`]، مع مقارنة ثابتة الزمن لوسوم
+/// [`CtDigest32`] بطول 32 بايت، وتصفير متطاير تلقائي للمفتاح عند الإسقاط (`ZeroizeOnDrop`)،
 /// وحجب المفتاح في `Debug` (`KeyedTxVerifier([REDACTED])`) وحذف `Clone`/`Copy`/`PartialEq`/`Eq`.
 ///
 /// ```
 /// use level_12_verification::KeyedTxVerifier;
 ///
-/// let key: u64 = 0x1234_5678_9876_5432;
+/// let key = [0x5Au8; 32];
 /// let verifier = KeyedTxVerifier::new(key);
 /// assert!(core::mem::needs_drop::<KeyedTxVerifier>());
 /// let compact = format!("{verifier:?}");
@@ -264,23 +268,23 @@ pub trait TxSignatureVerifier: sealed::Sealed {
 /// assert_eq!(compact, "KeyedTxVerifier([REDACTED])");
 /// assert_eq!(pretty, "KeyedTxVerifier([REDACTED])");
 /// for output in [&compact, &pretty] {
-///     assert!(!output.contains(&key.to_string()));
-///     assert!(!output.contains(&format!("{key:x}")));
-///     assert!(!output.contains(&format!("{key:X}")));
+///     assert!(!output.contains("90"));
+///     assert!(!output.contains("5a"));
+///     assert!(!output.contains("5A"));
 /// }
 /// ```
 ///
 /// ```compile_fail,E0369
 /// use level_12_verification::KeyedTxVerifier;
 ///
-/// let a = KeyedTxVerifier::new(1);
-/// let b = KeyedTxVerifier::new(1);
+/// let a = KeyedTxVerifier::new([0x11u8; 32]);
+/// let b = KeyedTxVerifier::new([0x11u8; 32]);
 /// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
 /// let _ = a == b;
 /// ```
 #[derive(ZeroizeOnDrop)]
 pub struct KeyedTxVerifier {
-    key: u64,
+    inner: DomainHmacVerifier,
 }
 
 impl sealed::Sealed for KeyedTxVerifier {}
@@ -292,27 +296,27 @@ impl core::fmt::Debug for KeyedTxVerifier {
 }
 
 impl KeyedTxVerifier {
-    /// يُنشئ مدقّق توقيع مرتبطًا بمفتاح سري.
-    pub const fn new(key: u64) -> Self {
-        Self { key }
+    /// يُنشئ مدقّق توقيع `HMAC-SHA256` مرتبطًا بمفتاح سري بطول 32 بايت ونطاق `tx-v1`.
+    pub const fn new(key: [u8; 32]) -> Self {
+        Self {
+            inner: DomainHmacVerifier::new(TX_MAC_DOMAIN, "KeyedTxVerifier", key),
+        }
     }
 
-    /// يحسب وسم التوقيع الحتمي المربوط بـ `(id, amount)` والمفتاح السري.
-    pub const fn compute_tag(&self, id: u64, amount: u64) -> [u8; 8] {
-        let mixed = self.key.wrapping_add(id.rotate_left(17))
-            ^ amount.rotate_right(13)
-            ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        mixed.to_be_bytes()
+    /// يحسب وسم `HMAC-SHA256` بطول 32 بايت فوق الحقول القانونية `(id, amount)` بترتيب `Big-Endian`.
+    pub fn compute_tag(&self, id: u64, amount: u64) -> CtDigest32 {
+        let id_bytes = id.to_be_bytes();
+        let amount_bytes = amount.to_be_bytes();
+        self.inner.compute_tag(&[&id_bytes, &amount_bytes])
     }
 }
 
 impl TxSignatureVerifier for KeyedTxVerifier {
     fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool {
-        if signature.len() != 8 {
-            return false;
-        }
-        let expected = self.compute_tag(id, amount);
-        secret_primitives::constant_time_eq(&expected, signature)
+        let id_bytes = id.to_be_bytes();
+        let amount_bytes = amount.to_be_bytes();
+        self.inner
+            .verify_tag(&[&id_bytes, &amount_bytes], signature)
     }
 }
 
@@ -463,25 +467,44 @@ mod verification {
         }
     }
 
+    /// بديل تجريدي لحساب وسم `HMAC-SHA256` داخل براهين Kani فقط لتفادي انفجار معادلات SHA-256
+    /// أثناء التحقق من ثوابت آلة الحالة `VerifiedTx<State>`.
+    fn kani_stub_compute_tag(_this: &DomainHmacVerifier, fields: &[&[u8]]) -> CtDigest32 {
+        let mut out = [0u8; 32];
+        if let Some(first) = fields.first()
+            && first.len() >= 8
+        {
+            out[..8].copy_from_slice(&first[..8]);
+        }
+        if let Some(second) = fields.get(1)
+            && second.len() >= 8
+        {
+            out[8..16].copy_from_slice(&second[..8]);
+        }
+        CtDigest32::new(out)
+    }
+
     /// برهان صوري لثوابت آلة الحالة المختومة `VerifiedTx<State>` لكل القيم الرمزية.
     #[kani::proof]
+    #[kani::unwind(34)]
+    #[kani::stub(DomainHmacVerifier::compute_tag, kani_stub_compute_tag)]
     fn prove_verified_tx_typestate_invariants() {
         let id: u64 = kani::any();
         let amount: u64 = kani::any();
-        let key: u64 = kani::any();
-        let signature: [u8; 8] = kani::any();
+        let key: [u8; 32] = kani::any();
+        let signature: [u8; 32] = kani::any();
 
         let verifier = KeyedTxVerifier::new(key);
         let expected = verifier.compute_tag(id, amount);
         let draft = VerifiedTx::new_draft(id, amount);
         match draft.sign(&signature, &verifier) {
             Ok(signed) => {
-                assert_eq!(signature, expected);
+                assert_eq!(signature, *expected.as_bytes());
                 let committed = signed.commit();
                 assert_eq!(committed.receipt(), (id, amount));
             }
             Err(returned_draft) => {
-                assert_ne!(signature, expected);
+                assert_ne!(signature, *expected.as_bytes());
                 assert_eq!(returned_draft.id(), id);
                 assert_eq!(returned_draft.amount(), amount);
             }

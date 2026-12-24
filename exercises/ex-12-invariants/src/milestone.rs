@@ -13,6 +13,7 @@
 //!    `accepted == drained + queued_len` في كل لحظة وتفرّغ العناصر المقبولة بترتيب FIFO بلا فقدان.
 
 use core::marker::PhantomData;
+use secret_primitives::{CtDigest32, ZeroizeOnDrop, hmac_framing::DomainHmacVerifier};
 
 use crate::{BoundedIndex, PositiveBalance, RingQueue};
 
@@ -136,14 +137,19 @@ pub trait TransferAuthVerifier: sealed::Sealed {
     ) -> bool;
 }
 
-/// مدقّق تفويض حتمي بصفر تبعيات خارجية يربط رمز التفويض بـ `(from, to, amount, seq)` ومفتاح سري،
-/// مع حجب المفتاح في `Debug` (`KeyedTransferVerifier([REDACTED])`) وحذف `Clone`/`Copy`/`PartialEq`/`Eq`
-/// المشتقة لتجنّب نسخ المفتاح أو مقارنته بوقت غير ثابت، ومسح المفتاح عند الإسقاط عبر `Drop`.
+/// بادئة النطاق القانونية لرموز تفويض [`KeyedTransferVerifier`] لمنع إعادة التشغيل عبر النطاقات.
+pub const TRANSFER_MAC_DOMAIN: &[u8] = b"transfer-v1";
+
+/// مدقّق تفويض مشفَّر (`HMAC-SHA256` مفصول النطاق `transfer-v1`) يربط رمز التفويض بـ
+/// `(from, to, amount, seq)` ومفتاح سري بطول 32 بايت عبر النواة المشتركة [`DomainHmacVerifier`]،
+/// مع مقارنة ثابتة الزمن لوسوم [`CtDigest32`]، وحجب المفتاح في `Debug`
+/// (`KeyedTransferVerifier([REDACTED])`)، وحذف `Clone`/`Copy`/`PartialEq`/`Eq`، والتصفير
+/// المتطاير التلقائي عند الإسقاط (`ZeroizeOnDrop`).
 ///
 /// ```
 /// use ex_12_invariants::milestone::KeyedTransferVerifier;
 ///
-/// let key: u64 = 0x1234_5678_9876_5432;
+/// let key = [0xA7u8; 32];
 /// let verifier = KeyedTransferVerifier::new(key);
 /// assert!(core::mem::needs_drop::<KeyedTransferVerifier>());
 /// let compact = format!("{verifier:?}");
@@ -151,37 +157,27 @@ pub trait TransferAuthVerifier: sealed::Sealed {
 /// assert_eq!(compact, "KeyedTransferVerifier([REDACTED])");
 /// assert_eq!(pretty, "KeyedTransferVerifier([REDACTED])");
 /// for output in [&compact, &pretty] {
-///     assert!(!output.contains(&key.to_string()));
-///     assert!(!output.contains(&format!("{key:x}")));
-///     assert!(!output.contains(&format!("{key:X}")));
-///     for byte in key.to_be_bytes() {
-///         assert!(!output.contains(&byte.to_string()));
-///         assert!(!output.contains(&format!("{byte:02x}")));
-///         assert!(!output.contains(&format!("{byte:02X}")));
-///     }
+///     assert!(!output.contains("167"));
+///     assert!(!output.contains("a7"));
+///     assert!(!output.contains("A7"));
 /// }
 /// ```
 ///
 /// ```compile_fail,E0369
 /// use ex_12_invariants::milestone::KeyedTransferVerifier;
 ///
-/// let a = KeyedTransferVerifier::new(1);
-/// let b = KeyedTransferVerifier::new(1);
+/// let a = KeyedTransferVerifier::new([0x11u8; 32]);
+/// let b = KeyedTransferVerifier::new([0x11u8; 32]);
 /// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
 /// let _ = a == b;
 /// ```
 pub struct KeyedTransferVerifier {
-    key: u64,
+    inner: DomainHmacVerifier,
 }
 
 impl sealed::Sealed for KeyedTransferVerifier {}
 
-impl Drop for KeyedTransferVerifier {
-    fn drop(&mut self) {
-        self.key = 0;
-        core::hint::black_box(&self.key);
-    }
-}
+impl ZeroizeOnDrop for KeyedTransferVerifier {}
 
 impl core::fmt::Debug for KeyedTransferVerifier {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -190,22 +186,21 @@ impl core::fmt::Debug for KeyedTransferVerifier {
 }
 
 impl KeyedTransferVerifier {
-    /// يُنشئ مدقّق تفويض مرتبطًا بمفتاح سري.
-    pub const fn new(key: u64) -> Self {
-        Self { key }
+    /// يُنشئ مدقّق تفويض `HMAC-SHA256` مرتبطًا بمفتاح سري بطول 32 بايت ونطاق `transfer-v1`.
+    pub const fn new(key: [u8; 32]) -> Self {
+        Self {
+            inner: DomainHmacVerifier::new(TRANSFER_MAC_DOMAIN, "KeyedTransferVerifier", key),
+        }
     }
 
-    /// يحسب رمز التفويض الحتمي المربوط بـ `(from, to, amount, seq)` والمفتاح السري.
-    pub const fn compute_token(&self, from: usize, to: usize, amount: u64, seq: u64) -> [u8; 8] {
-        let from_u64 = from as u64;
-        let to_u64 = to as u64;
-        let mixed = self
-            .key
-            .wrapping_add(from_u64.rotate_left(7))
-            .wrapping_add(to_u64.rotate_left(23))
-            ^ amount.rotate_right(11)
-            ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        mixed.to_be_bytes()
+    /// يحسب رمز التفويض `HMAC-SHA256` بطول 32 بايت فوق الحقول القانونية `(from, to, amount, seq)`.
+    pub fn compute_token(&self, from: usize, to: usize, amount: u64, seq: u64) -> CtDigest32 {
+        let from_bytes = (from as u64).to_be_bytes();
+        let to_bytes = (to as u64).to_be_bytes();
+        let amount_bytes = amount.to_be_bytes();
+        let seq_bytes = seq.to_be_bytes();
+        self.inner
+            .compute_tag(&[&from_bytes, &to_bytes, &amount_bytes, &seq_bytes])
     }
 }
 
@@ -218,16 +213,12 @@ impl TransferAuthVerifier for KeyedTransferVerifier {
         seq: u64,
         token: &[u8],
     ) -> bool {
-        if token.len() != 8 {
-            return false;
-        }
-        let expected = self.compute_token(from, to, amount, seq);
-        // مقارنة تجميعية للتمرين الخالي من التبعيات؛ في الإنتاج استخدم `subtle::ConstantTimeEq` مع HMAC/AEAD.
-        let mut diff = 0u8;
-        for (e, t) in expected.iter().zip(token.iter()) {
-            diff |= e ^ t;
-        }
-        core::hint::black_box(diff) == 0
+        let from_bytes = (from as u64).to_be_bytes();
+        let to_bytes = (to as u64).to_be_bytes();
+        let amount_bytes = amount.to_be_bytes();
+        let seq_bytes = seq.to_be_bytes();
+        self.inner
+            .verify_tag(&[&from_bytes, &to_bytes, &amount_bytes, &seq_bytes], token)
     }
 }
 
@@ -453,10 +444,12 @@ mod tests {
         ast.assert_non_exhaustive("src/milestone.rs", &["LedgerError", "SubmitError"])
             .expect("حارس #[non_exhaustive] على LedgerError و SubmitError");
 
-        use rl_test_utils::assert_send_sync;
+        use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
         assert_send_sync::<TransferRequest<Pending, 3>>();
         assert_send_sync::<TransferRequest<Authorized, 3>>();
         assert_send_sync::<TransferRequest<Settled, 3>>();
+        assert_zeroize_on_drop::<KeyedTransferVerifier>();
+        assert!(core::mem::needs_drop::<KeyedTransferVerifier>());
         assert_eq!(
             core::mem::size_of::<TransferRequest<Pending, 3>>(),
             core::mem::size_of::<TransferRequest<Settled, 3>>()
@@ -481,28 +474,52 @@ mod tests {
             Err(LedgerError::SameAccount)
         );
 
-        let verifier_key: u64 = 0xA070_1212_5EED_9999;
+        let verifier_key = [0xA7u8; 32];
         let verifier = KeyedTransferVerifier::new(verifier_key);
         let compact_debug = format!("{verifier:?}");
         let pretty_debug = format!("{verifier:#?}");
         assert_eq!(compact_debug, "KeyedTransferVerifier([REDACTED])");
         assert_eq!(pretty_debug, "KeyedTransferVerifier([REDACTED])");
         for output in [&compact_debug, &pretty_debug] {
-            assert!(!output.contains(&verifier_key.to_string()));
-            assert!(!output.contains(&format!("{verifier_key:x}")));
-            assert!(!output.contains(&format!("{verifier_key:X}")));
+            assert!(!output.contains("167"));
+            assert!(!output.contains("a7"));
+            assert!(!output.contains("A7"));
         }
+        let valid_token = verifier.compute_token(a0.get(), a1.get(), amt30.get(), 10);
+        assert_eq!(valid_token.as_slice().len(), 32);
+        // رفض التزوير بتعديل المبلغ عبر XOR خطي ورفض إعادة التشغيل من نطاق tx-v1
+        let mut xor_forged = *valid_token.as_bytes();
+        let delta = (30u64.rotate_right(11) ^ 999u64.rotate_right(11)).to_be_bytes();
+        for (slot, d) in xor_forged[..8].iter_mut().zip(delta) {
+            *slot ^= d;
+        }
+        assert!(!verifier.verify_transfer_auth(a0.get(), a1.get(), 999, 10, &xor_forged));
+        let tx_domain =
+            DomainHmacVerifier::new(crate::TX_MAC_DOMAIN, "KeyedTxVerifier", verifier_key);
+        let cross_domain_tag = tx_domain.compute_tag(&[
+            &(a0.get() as u64).to_be_bytes(),
+            &(a1.get() as u64).to_be_bytes(),
+            &amt30.get().to_be_bytes(),
+            &10u64.to_be_bytes(),
+        ]);
+        assert!(!verifier.verify_transfer_auth(
+            a0.get(),
+            a1.get(),
+            amt30.get(),
+            10,
+            cross_domain_tag.as_slice(),
+        ));
+
         let pending = TransferRequest::new(a0, a1, amt30, 10).expect("طلب تحويل صالح");
         let pending = pending
             .authorize(&[], &verifier)
             .expect_err("رمز التفويض الفارغ يجب أن يُبقي الطلب في Pending");
         let wrong_seq_token = verifier.compute_token(a0.get(), a1.get(), amt30.get(), 11);
         let pending = pending
-            .authorize(&wrong_seq_token, &verifier)
+            .authorize(wrong_seq_token.as_slice(), &verifier)
             .expect_err("رمز التفويض المربوط برقم تسلسل مختلف يجب أن يُرفض ويُبقي الطلب في Pending");
-        let valid_token = verifier.compute_token(a0.get(), a1.get(), amt30.get(), 10);
         let authorized = pending
-            .authorize(&valid_token, &verifier)
+            .authorize(valid_token.as_slice(), &verifier)
             .expect("التفويض الصالح المربوط بـ (from, to, amount, seq) ينقل الطلب إلى Authorized");
 
         let settled = ledger.apply(authorized).expect("التحويل الأول يجب أن ينجح");
@@ -521,7 +538,7 @@ mod tests {
         let replay_token = verifier.compute_token(a1.get(), a2.get(), amt30.get(), 10);
         let replay = TransferRequest::new(a1, a2, amt30, 10)
             .expect("طلب صالح بنيويًا")
-            .authorize(&replay_token, &verifier)
+            .authorize(replay_token.as_slice(), &verifier)
             .expect("تفويض صالح");
         let (err, returned) = ledger
             .apply(replay)
@@ -534,7 +551,7 @@ mod tests {
         let overdraft_token = verifier.compute_token(a2.get(), a0.get(), amt200.get(), 11);
         let overdraft = TransferRequest::new(a2, a0, amt200, 11)
             .expect("طلب صالح بنيويًا")
-            .authorize(&overdraft_token, &verifier)
+            .authorize(overdraft_token.as_slice(), &verifier)
             .expect("تفويض صالح");
         let (err, _) = ledger
             .apply(overdraft)
@@ -626,7 +643,7 @@ mod tests {
     #[test]
     fn milestone_property_harness_preserves_conservation_and_drain_invariants() {
         let mut seed = 0xC0DE_1212_5EED_CAFEu64;
-        let verifier = KeyedTransferVerifier::new(0xC0DE_A070_1212_0001);
+        let verifier = KeyedTransferVerifier::new([0xC0u8; 32]);
         let mut ledger = Ledger::new([1_000, 2_000, 3_000, 4_000]).expect("دفتر ابتدائي صالح");
         let mut queue: DrainQueue<TransferRequest<Authorized, 4>, 4> = DrainQueue::new();
 
@@ -658,11 +675,13 @@ mod tests {
                     let forged =
                         verifier.compute_token(from.get(), to.get(), amount.get(), seq + 1);
                     pending = pending
-                        .authorize(&forged, &verifier)
+                        .authorize(forged.as_slice(), &verifier)
                         .expect_err("رمز التفويض المزوّر يجب أن يُرفض ويُعيد Pending");
                 }
                 let token = verifier.compute_token(from.get(), to.get(), amount.get(), seq);
-                let auth = pending.authorize(&token, &verifier).expect("تفويض صالح");
+                let auth = pending
+                    .authorize(token.as_slice(), &verifier)
+                    .expect("تفويض صالح");
                 let _ = queue.submit(auth);
             } else if let Some(req) = queue.drain_next() {
                 let before_balances = [
