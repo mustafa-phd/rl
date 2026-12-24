@@ -730,23 +730,50 @@ pub trait KekProvider {
 }
 
 /// مظروف مشفَّر يحتوي على معرّف فتحة `KMS` (`slot_id`) وإصدار `KEK` والـ `Nonce`
+/// ووسم الالتزام بالمفتاح `key_commitment` (CMT-4 بطول 32 بايت عبر `HKDF-SHA256`)
 /// والـ `DEK` المغلَّف والنص المشفّر المصادَق.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealedEnvelope {
     pub slot_id: u32,
     pub key_version: u32,
     pub nonce: [u8; 12],
+    pub key_commitment: [u8; 32],
     pub wrapped_dek: Vec<u8>,
     pub ciphertext: Vec<u8>,
 }
 
-const ENVELOPE_AAD_DOMAIN_V1: &[u8] = b"rl-envelope-aead-v1";
+const ENVELOPE_HKDF_SALT_V2: &[u8] = b"rl-envelope-cmt4-v2";
+const ENVELOPE_ENC_KEY_LABEL_V2: &[u8] = b"rl-envelope-enc-key-v2";
+const ENVELOPE_COMMIT_LABEL_V2: &[u8] = b"rl-envelope-commit-v2";
+const ENVELOPE_AAD_DOMAIN_V2: &[u8] = b"rl-envelope-aead-v2";
 const ENVELOPE_AAD_STACK_CAP: usize = 256;
+
+/// يشتق مفتاح التشفير الفرعي `enc_key` ([`SecretKey`]) ووسم الالتزام بالمفتاح `key_commitment`
+/// ([`CtDigest32`] بطول 32 بايت) عبر `HKDF-SHA256` فوق `(dek, nonce, ENVELOPE_HKDF_SALT_V2)`
+/// بصفر تخصيص على الكومة ومع تصفير تلقائي لكل المواد الوسيطة (`prk`) عند الخروج.
+fn derive_envelope_keys(
+    dek: &SecretKey,
+    nonce: &[u8; 12],
+) -> Result<(SecretKey, CtDigest32), AeadError> {
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut extract = Hmac::<Sha256>::new_from_slice(ENVELOPE_HKDF_SALT_V2)
+        .map_err(|_| AeadError::KeyDerivationFailed)?;
+    extract.update(dek.as_bytes());
+    extract.update(nonce);
+    FixedOutput::finalize_into(extract, (&mut *prk).into());
+
+    let enc_key =
+        SecretKey::try_from_writer(|out| hkdf_expand_label(&prk, ENVELOPE_ENC_KEY_LABEL_V2, out))?;
+    let mut commitment_bytes = Zeroizing::new([0u8; 32]);
+    hkdf_expand_label(&prk, ENVELOPE_COMMIT_LABEL_V2, &mut commitment_bytes)?;
+    Ok((enc_key, CtDigest32::new(*commitment_bytes)))
+}
 
 fn write_envelope_aad(
     dst: &mut [u8],
     slot_id: u32,
     key_version: u32,
+    key_commitment: &[u8; 32],
     record_id: &[u8],
     wrapped_dek: &[u8],
 ) {
@@ -755,9 +782,10 @@ fn write_envelope_aad(
         dst[pos..pos + bytes.len()].copy_from_slice(bytes);
         pos += bytes.len();
     };
-    push(ENVELOPE_AAD_DOMAIN_V1);
+    push(ENVELOPE_AAD_DOMAIN_V2);
     push(&slot_id.to_be_bytes());
     push(&key_version.to_be_bytes());
+    push(key_commitment);
     push(&(record_id.len() as u64).to_be_bytes());
     push(record_id);
     push(&(wrapped_dek.len() as u64).to_be_bytes());
@@ -765,17 +793,18 @@ fn write_envelope_aad(
     debug_assert_eq!(pos, dst.len());
 }
 
-/// يبني الـ `AAD` الملتزم بالمفتاح (`Wrap-Before-Encrypt`) على المكدّس داخل مخزن `[u8; 256]`
-/// دون أي تخصيص على الكومة للحالات المعتادة، ولا يلجأ إلى `Vec<u8>` إلا عندما يتجاوز الطول
-/// الفعلي للـ `AAD` سقف 256 بايت، مع الحفاظ على الصيغة السلكية الدقيقة بايتًا ببايت.
+/// يبني الـ `AAD` لربط بيانات المظروف (`Wrap-Before-Encrypt`) مع وسم الالتزام `key_commitment`
+/// على المكدّس داخل مخزن `[u8; 256]` دون أي تخصيص على الكومة للحالات المعتادة، ولا يلجأ إلى `Vec<u8>`
+/// إلا عندما يتجاوز الطول الفعلي للـ `AAD` سقف 256 بايت، مع الحفاظ على الصيغة السلكية الدقيقة بايتًا ببايت.
 fn with_envelope_aad<R>(
     slot_id: u32,
     key_version: u32,
+    key_commitment: &[u8; 32],
     record_id: &[u8],
     wrapped_dek: &[u8],
     f: impl FnOnce(&[u8]) -> R,
 ) -> R {
-    let fixed_len = ENVELOPE_AAD_DOMAIN_V1.len() + 4 + 4 + 8 + 8;
+    let fixed_len = ENVELOPE_AAD_DOMAIN_V2.len() + 4 + 4 + 32 + 8 + 8;
     let total_len = fixed_len
         .checked_add(record_id.len())
         .and_then(|n| n.checked_add(wrapped_dek.len()));
@@ -787,15 +816,17 @@ fn with_envelope_aad<R>(
             &mut stack_buf[..len],
             slot_id,
             key_version,
+            key_commitment,
             record_id,
             wrapped_dek,
         );
         f(&stack_buf[..len])
     } else {
         let mut heap_buf = Vec::with_capacity(total_len.unwrap_or(0));
-        heap_buf.extend_from_slice(ENVELOPE_AAD_DOMAIN_V1);
+        heap_buf.extend_from_slice(ENVELOPE_AAD_DOMAIN_V2);
         heap_buf.extend_from_slice(&slot_id.to_be_bytes());
         heap_buf.extend_from_slice(&key_version.to_be_bytes());
+        heap_buf.extend_from_slice(key_commitment);
         heap_buf.extend_from_slice(&(record_id.len() as u64).to_be_bytes());
         heap_buf.extend_from_slice(record_id);
         heap_buf.extend_from_slice(&(wrapped_dek.len() as u64).to_be_bytes());
@@ -804,12 +835,16 @@ fn with_envelope_aad<R>(
     }
 }
 
-/// يشفّر سجلًا بنمط التشفير المغلَّف الملتزم بالمفتاح (**Wrap-Before-Encrypt**):
+/// يشفّر سجلًا بنمط التشفير المغلَّف مع ربط البيانات الوصفية (**Wrap-Before-Encrypt**)
+/// والالتزام بالمفتاح (**HKDF-SHA256 CMT-4**):
 /// 1. يولّد `DEK` عشوائيًا داخل [`SecretKey`] عبر [`SecretKey::try_from_writer`] و[`AesGcmOutboundNonce`] عشوائيًا عبر `getrandom::fill`.
 /// 2. يغلّف `DEK` **أولًا** عبر [`KekProvider::wrap_dek`] لإنتاج `wrapped_dek`.
-/// 3. يبني `AAD` مفصول النطاق ومسبوق الطول على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`) يربط `slot_id` و`key_version` و`record_id` و`wrapped_dek`.
-/// 4. يستهلك الـ `OutboundNonce` ويشفّر الحمولة محليًا بـ `AES-256-GCM` فوق هذا الـ `AAD`.
-///    يُصفَّر `DEK` تلقائيًا عند كل مسار خروج أو خطأ.
+/// 3. يشتق عبر `HKDF-SHA256` فوق `(dek, nonce, domain)` مفتاح تشفير فرعي `enc_key` ووسم التزام بالمفتاح
+///    `key_commitment` بطول 32 بايت (`CMT-4`) لمنع هجمات تزوير المفاتيح المتعددة (*Invisible Salamanders*).
+/// 4. يبني `AAD` مفصول النطاق (`ENVELOPE_AAD_DOMAIN_V2`) ومسبوق الطول على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`)
+///    يربط `key_commitment` و`slot_id` و`key_version` و`record_id` و`wrapped_dek`.
+/// 5. يستهلك الـ `OutboundNonce` ويشفّر الحمولة محليًا بـ `AES-256-GCM` باستخدام `enc_key` فوق هذا الـ `AAD`.
+///    يُصفَّر `DEK` و`prk` و`enc_key` تلقائيًا عند كل مسار خروج أو خطأ.
 pub fn seal_record(
     kms: &impl KekProvider,
     kek: &KekHandle,
@@ -824,11 +859,15 @@ pub fn seal_record(
     // تغليف DEK أولًا (Wrap-Before-Encrypt) لربط wrapped_dek داخل وسم مصادقة AEAD
     let wrapped_dek = kms.wrap_dek(kek, &dek).map_err(EnvelopeError::KmsFailed)?;
 
-    let cipher = Aes256Gcm::new(dek.as_bytes().into());
     nonce.consume_with(|nonce_bytes| {
+        let (enc_key, key_commitment) =
+            derive_envelope_keys(&dek, nonce_bytes).map_err(|_| EnvelopeError::EncryptionFailed)?;
+        let commitment_bytes = *key_commitment.as_bytes();
+        let cipher = Aes256Gcm::new(enc_key.as_bytes().into());
         let ciphertext = with_envelope_aad(
             kek.slot_id,
             kek.key_version,
+            &commitment_bytes,
             record_id,
             &wrapped_dek,
             |aad| {
@@ -848,6 +887,7 @@ pub fn seal_record(
             slot_id: kek.slot_id,
             key_version: kek.key_version,
             nonce: *nonce_bytes,
+            key_commitment: commitment_bytes,
             wrapped_dek,
             ciphertext,
         })
@@ -862,7 +902,9 @@ pub fn seal_record(
 /// 3. التحقق من أن `env.wrapped_dek` غير فارغ ولا يتجاوز [`DEFAULT_MAX_WRAPPED_DEK_LEN`].
 /// 4. التحقق من أن `AES_GCM_TAG_LEN <= env.ciphertext.len() <= max_plaintext.saturating_add(16)`
 ///    لرفض النصوص المبتورة ومنع تخصيص ذاكرة غير محدود (`OOM DoS`) قبل أي نداء `KMS`.
-/// 5. المصادقة على `slot_id` و`key_version` و`record_id` و`wrapped_dek` داخل `AAD` مع [`AesGcmInboundNonce`].
+/// 5. اشتقاق `(enc_key, expected_commitment)` عبر `HKDF-SHA256` فوق `(dek, env.nonce, domain)`
+///    والتحقق ثابت الزمن من [`CtDigest32`] ضد `env.key_commitment` **قبل** استدعاء `Aes256Gcm::decrypt`.
+/// 6. المصادقة على `key_commitment` و`slot_id` و`key_version` و`record_id` و`wrapped_dek` داخل `AAD` مع [`AesGcmInboundNonce`].
 pub fn open_record(
     kms: &impl KekProvider,
     kek: &KekHandle,
@@ -909,10 +951,18 @@ pub fn open_record(
         .unwrap_dek(kek, &env.wrapped_dek)
         .map_err(EnvelopeError::KmsFailed)?;
     let inbound_nonce = AesGcmInboundNonce::from_bytes(env.nonce);
-    let cipher = Aes256Gcm::new(dek.as_bytes().into());
+    let (enc_key, expected_commitment) = derive_envelope_keys(&dek, inbound_nonce.as_bytes())
+        .map_err(|_| EnvelopeError::AuthenticationFailed)?;
+    let provided_commitment = CtDigest32::new(env.key_commitment);
+    if !bool::from(expected_commitment.ct_eq(&provided_commitment)) {
+        return Err(EnvelopeError::AuthenticationFailed);
+    }
+
+    let cipher = Aes256Gcm::new(enc_key.as_bytes().into());
     let plaintext = with_envelope_aad(
         env.slot_id,
         env.key_version,
+        &env.key_commitment,
         record_id,
         &env.wrapped_dek,
         |aad| {
@@ -1594,17 +1644,18 @@ mod tests {
         let kek = KekHandle::new(4, 9);
         let plaintext = b"oversized-aad-fallback-payload";
 
-        // 43 ثابتة (domain 19 + slot 4 + ver 4 + rec_len 8 + wrapped_len 8) + wrapped_dek 32 = 75
-        // => record_id بطول 181 يملأ 256 بايت على المكدّس بالضبط، و182 و512 يعبران إلى مسار Vec<u8>.
-        for record_len in [0usize, 32, 181, 182, 512] {
+        // 75 ثابتة (domain 19 + slot 4 + ver 4 + key_commitment 32 + rec_len 8 + wrapped_len 8) + wrapped_dek 32 = 107
+        // => record_id بطول 149 يملأ 256 بايت على المكدّس بالضبط، و150 و512 يعبران إلى مسار Vec<u8>.
+        for record_len in [0usize, 32, 149, 150, 512] {
             let record_id: Vec<u8> = (0..record_len).map(|i| (i % 251) as u8).collect();
             let env = seal_record(&kms, &kek, &record_id, plaintext).unwrap();
 
-            // التحقق من تطابق بايتات with_envelope_aad مع الصيغة السلكية القياسية لـ PR #619
+            // التحقق من تطابق بايتات with_envelope_aad مع الصيغة السلكية القياسية v2 (CMT-4)
             let mut expected_aad = Vec::new();
-            expected_aad.extend_from_slice(ENVELOPE_AAD_DOMAIN_V1);
+            expected_aad.extend_from_slice(ENVELOPE_AAD_DOMAIN_V2);
             expected_aad.extend_from_slice(&env.slot_id.to_be_bytes());
             expected_aad.extend_from_slice(&env.key_version.to_be_bytes());
+            expected_aad.extend_from_slice(&env.key_commitment);
             expected_aad.extend_from_slice(&(record_id.len() as u64).to_be_bytes());
             expected_aad.extend_from_slice(&record_id);
             expected_aad.extend_from_slice(&(env.wrapped_dek.len() as u64).to_be_bytes());
@@ -1613,6 +1664,7 @@ mod tests {
             let actual_aad = with_envelope_aad(
                 env.slot_id,
                 env.key_version,
+                &env.key_commitment,
                 &record_id,
                 &env.wrapped_dek,
                 |aad| aad.to_vec(),
@@ -1634,5 +1686,105 @@ mod tests {
                 EnvelopeError::AuthenticationFailed
             );
         }
+    }
+
+    #[test]
+    fn envelope_open_rejects_tampered_key_commitment() {
+        let kms = MockKms::new();
+        let kek = KekHandle::new(5, 2);
+        let record_id = b"tenant-cmt4/rec-1";
+        let plaintext = b"cmt4-commitment-tamper-payload";
+
+        let env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
+
+        for byte_idx in [0usize, 15, 31] {
+            let mut tampered = env.clone();
+            tampered.key_commitment[byte_idx] ^= 0x01;
+            assert_eq!(
+                open_record(&kms, &kek, record_id, &tampered, plaintext.len()).unwrap_err(),
+                EnvelopeError::AuthenticationFailed
+            );
+        }
+    }
+
+    #[test]
+    fn envelope_cmt4_rejects_multi_key_swap_under_permissive_kms() {
+        /// مزوّد KMS متساهل يسمح بتبديل الـ DEK المُعاد عند `unwrap_dek` إلى مفتاح مختلف
+        /// (يحاكي محاولة فك نفس المظروف تحت مفتاح ثانٍ كما في هجمات Invisible Salamanders).
+        struct SwappingKms {
+            override_dek: std::cell::Cell<Option<[u8; 32]>>,
+        }
+
+        impl KekProvider for SwappingKms {
+            fn wrap_dek(&self, _kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
+                Ok(dek.as_bytes().to_vec())
+            }
+
+            fn unwrap_dek(
+                &self,
+                _kek: &KekHandle,
+                wrapped: &[u8],
+            ) -> Result<SecretKey, &'static str> {
+                if let Some(other) = self.override_dek.get() {
+                    return Ok(SecretKey::new(other));
+                }
+                if wrapped.len() != 32 {
+                    return Err("invalid wrapped DEK length");
+                }
+                Ok(SecretKey::from_writer(|dek| dek.copy_from_slice(wrapped)))
+            }
+        }
+
+        let kms = SwappingKms {
+            override_dek: std::cell::Cell::new(None),
+        };
+        let kek = KekHandle::new(6, 1);
+        let record_id = b"tenant-multi-key/doc-7";
+        let plaintext = b"must-commit-to-single-dek";
+
+        let env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
+        assert_eq!(
+            open_record(&kms, &kek, record_id, &env, plaintext.len())
+                .unwrap()
+                .as_slice(),
+            plaintext
+        );
+
+        // تبديل DEK بمفتاح مختلف يُرفض فورًا عند مقارنة key_commitment بزمن ثابت قبل فك التشفير
+        let mut alternate_dek: [u8; 32] = env.wrapped_dek.as_slice().try_into().unwrap();
+        alternate_dek[0] ^= 0xFF;
+        kms.override_dek.set(Some(alternate_dek));
+        assert_eq!(
+            open_record(&kms, &kek, record_id, &env, plaintext.len()).unwrap_err(),
+            EnvelopeError::AuthenticationFailed
+        );
+    }
+
+    #[test]
+    fn envelope_hkdf_cmt4_domain_separates_encryption_key_and_commitment() {
+        let dek = SecretKey::new([0x3Au8; 32]);
+        let nonce_a = [0x11u8; 12];
+        let nonce_b = [0x12u8; 12];
+        let dek_other = SecretKey::new([0x3Bu8; 32]);
+
+        let (enc_a, commit_a) = derive_envelope_keys(&dek, &nonce_a).unwrap();
+        let (enc_a_repeat, commit_a_repeat) = derive_envelope_keys(&dek, &nonce_a).unwrap();
+        let (enc_b, commit_b) = derive_envelope_keys(&dek, &nonce_b).unwrap();
+        let (enc_other, commit_other) = derive_envelope_keys(&dek_other, &nonce_a).unwrap();
+
+        // الاشتقاق حتمي لنفس (dek, nonce)
+        assert!(bool::from(enc_a.ct_eq(&enc_a_repeat)));
+        assert_eq!(commit_a, commit_a_repeat);
+
+        // فصل النطاق: enc_key يختلف عن raw dek وعن key_commitment
+        assert!(!bool::from(enc_a.ct_eq(&dek)));
+        assert_ne!(enc_a.as_bytes(), commit_a.as_bytes());
+        assert_ne!(dek.as_bytes(), commit_a.as_bytes());
+
+        // تغيير الـ nonce أو الـ dek يغيّر كلا المشتقين (enc_key و key_commitment)
+        assert!(!bool::from(enc_a.ct_eq(&enc_b)));
+        assert_ne!(commit_a, commit_b);
+        assert!(!bool::from(enc_a.ct_eq(&enc_other)));
+        assert_ne!(commit_a, commit_other);
     }
 }

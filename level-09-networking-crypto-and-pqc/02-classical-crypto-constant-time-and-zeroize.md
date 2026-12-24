@@ -162,7 +162,7 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 | المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
 
 - **تطبيق عملي قابل للتشغيل:** اختبر `AES-256-GCM` ورفض التلاعب بـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **توجيه استدعاء `AeadOpener::open` / `open_aes_256_gcm` (`SecretBuffer`):** تفصل القنوات الاتجاهية [`AeadSealer`] عن [`AeadOpener`] (مع نافذة 64 بت مضادة لإعادة التشغيل لا تتقدّم إلا بعد نجاح مصادقة `AES-256-GCM`)، وتقبل دوال الفتح `InboundNonce<AesGcmNonceDomain>` الوارد فقط وتعيد `SecretBuffer` (`ZeroizeOnDrop` مع حجب `Debug`)؛ وفي الإنتاج افرض سقفًا صريحًا `MAX_PLAINTEXT` (`16 <= ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة لمنع `OOM DoS`.
+- **توجيه استدعاء `AeadOpener::open` و`open_aes_256_gcm`:** تقبل `open_aes_256_gcm` المعامل `&AesGcmInboundNonce` (`InboundNonce<AesGcmNonceDomain>`) مباشرةً، بينما تقبل `AeadOpener::open` رقم التسلسل `seq: u64` وتشتق `AesGcmInboundNonce` داخليًا بعد فحص نافذة منع إعادة التشغيل (64 بت). تعيد كلتاهما `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`)؛ افرض سقف `MAX_PLAINTEXT` (`16 <= ct.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات (للتدريب قبل استخدام `subtle` و`zeroize` في الإنتاج) في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### 1. ماذا يربط حقل `AAD` (`Associated Authenticated Data`) فعليًا؟
@@ -419,50 +419,72 @@ fn derive_directional_keys(
 - **مقبض معتم بلا تصدير:** يُحتفَظ بـ `KEK` داخل سيليكون معزول (`HSM` عبر `PKCS#11`/`cryptoki` أو `TPM 2.0` عبر `tss-esapi` أو `KMS`)، ولا يملك تطبيق Rust سوى مقبض معتم (`KekHandle`) بلا `Copy`/`Clone` لتنفيذ التوقيع أو التغليف داخل العتاد.
 - **الحدّ الأمني والمرجع القياسي:** العتاد يمنع استخراج المفتاح لكنه يتطلب سقوف معدل وتدقيقًا ضد إساءة الاستدعاء؛ للتفاصيل الكاملة لخصائص `PKCS#11` وتجمّع الجلسات و`TPM 2.0` راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
-#### ب) التشفير المغلَّف الملتزم بالمفتاح (**Wrap-Before-Encrypt**: `DEK` + `KEK` + `AEAD`)
+#### ب) التشفير المغلَّف: ربط البيانات الوصفية (**Wrap-Before-Encrypt**) مقابل الالتزام بالمفتاح (**HKDF-SHA256 CMT-4**)
 
-لأن وحدات `HSM`/`TPM` محدودة الإنتاجية، يولّد التطبيق لكل سجل مفتاح **`DEK`** عشوائيًا داخل `SecretKey` (`ZeroizeOnDrop` وحجب `Debug`) ويغلّفه **أولًا** عبر مقبض **`KEK`** العتادي (`wrap_dek(&KekHandle, &SecretKey)`). يدخل `wrapped_dek` و`slot_id` و`key_version` و`record_id` في `AAD` مسبوق الطول يُبنى على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`)؛ بذلك يفشل أي تبديل أو عبث عند المصادقة بلا تخصيص كومة لكل سجل:
+لأن وحدات `HSM`/`TPM` محدودة الإنتاجية، يولّد التطبيق لكل سجل مفتاح **`DEK`** عشوائيًا داخل `SecretKey` (`ZeroizeOnDrop` وحجب `Debug`) ويغلّفه **أولًا** عبر مقبض **`KEK`** العتادي (`wrap_dek(&KekHandle, &SecretKey)`). لكن **ربط `AAD` وحده لا يكفي لتحقيق الالتزام بالمفتاح**؛ لذا يجمع التصميم الإنتاجي طبقتين متكاملتين:
+
+| الطبقة | ما الذي تحميه؟ | لماذا لا تكفي وحدها؟ |
+| --- | --- | --- |
+| **Wrap-Before-Encrypt (`AAD`)** | يربط `slot_id` و`key_version` و`record_id` و`wrapped_dek` داخل وسم `GCM` على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`)؛ يمنع تزوير البيانات الوصفية حتى مع `KMS` متساهل. | لا يمنع تزوير المفاتيح المتعددة (*Invisible Salamanders*): التشفير بـ `DEK` الخام تحت `AES-256-GCM` يظل عرضةً لخطّية `GHASH` بحيث يمكن فك النص نفسه تحت مفتاحين مختلفين. |
+| **HKDF-SHA256 CMT-4 (`key_commitment`)** | يشتق عبر `Hmac<Sha256>` + `Zeroizing` فوق `(dek, nonce, domain)` مخرجَين مفصولَي النطاق بصفر تخصيص كومة: مفتاح التشفير الفرعي `enc_key` ووسم التزام `key_commitment` (32 بايت) يُربط في `AAD` (`v2`) ويُتحقَّق منه بزمن ثابت عبر `CtDigest32` **قبل** `Aes256Gcm::decrypt`. | لا يغني عن تغليف `DEK` مسبقًا وربط `slot_id`/`key_version`/`wrapped_dek` في `AAD` لمنع تبديل المظاريف عبر الفتحات والإصدارات. |
 
 ```rust
-// [خارجي: يتطلب حزم aes-gcm (0.11 مع zeroize) و getrandom (0.4) و zeroize (1.9) وتنفيذ KekProvider عبر cryptoki أو tss-esapi]
+// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و hmac (0.13 مع zeroize) و sha2 (0.11 مع zeroize) و getrandom (0.4) و subtle و zeroize (1.9)]
 use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
+use hmac::{digest::FixedOutput, Hmac, Mac};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 struct KekHandle { slot_id: u32, key_version: u32 } // مقبض معتم بلا بايتات سرية وبلا Clone/Copy
-
 trait KekProvider {
     fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str>;
     fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str>;
 }
 
 struct SealedEnvelope {
-    slot_id: u32,
-    key_version: u32,
-    nonce: [u8; 12],
-    wrapped_dek: Vec<u8>,
-    ciphertext: Vec<u8>,
+    slot_id: u32, key_version: u32, nonce: [u8; 12],
+    key_commitment: [u8; 32], // وسم التزام CMT-4 يُتحقَّق منه بزمن ثابت قبل فك التشفير
+    wrapped_dek: Vec<u8>, ciphertext: Vec<u8>,
+}
+
+fn derive_envelope_keys(dek: &SecretKey, nonce: &[u8; 12]) -> (SecretKey, CtDigest32) {
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut ext = Hmac::<Sha256>::new_from_slice(b"rl-envelope-cmt4-v2").expect("valid key");
+    ext.update(dek.as_bytes());
+    ext.update(nonce);
+    FixedOutput::finalize_into(ext, (&mut *prk).into());
+
+    let expand = |label: &[u8], out: &mut [u8; 32]| {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&*prk).expect("valid key");
+        mac.update(label);
+        mac.update(&[0x01u8]);
+        FixedOutput::finalize_into(mac, out.into());
+    };
+    let enc_key = SecretKey::from_writer(|out| expand(b"rl-envelope-enc-key-v2", out));
+    let mut commit = Zeroizing::new([0u8; 32]);
+    expand(b"rl-envelope-commit-v2", &mut commit);
+    (enc_key, CtDigest32::new(*commit)) // صفر تخصيص كومة + تصفير تلقائي لـ prk و commit
 }
 
 fn with_envelope_aad<R>(
-    slot_id: u32, key_version: u32, record_id: &[u8], wrapped_dek: &[u8], f: impl FnOnce(&[u8]) -> R,
+    slot_id: u32, key_version: u32, key_commitment: &[u8; 32],
+    record_id: &[u8], wrapped_dek: &[u8], f: impl FnOnce(&[u8]) -> R,
 ) -> R {
-    const DOMAIN: &[u8] = b"rl-envelope-aead-v1";
-    let total = DOMAIN.len() + 4 + 4 + 8 + record_id.len() + 8 + wrapped_dek.len();
+    const DOMAIN: &[u8] = b"rl-envelope-aead-v2";
+    let total = DOMAIN.len() + 4 + 4 + 32 + 8 + record_id.len() + 8 + wrapped_dek.len();
     let write = |dst: &mut [u8]| {
         let mut pos = 0;
         for part in [
-            DOMAIN, &slot_id.to_be_bytes(), &key_version.to_be_bytes(),
+            DOMAIN, &slot_id.to_be_bytes(), &key_version.to_be_bytes(), key_commitment,
             &(record_id.len() as u64).to_be_bytes(), record_id,
             &(wrapped_dek.len() as u64).to_be_bytes(), wrapped_dek,
-        ] {
-            dst[pos..pos + part.len()].copy_from_slice(part);
-            pos += part.len();
-        }
+        ] { dst[pos..pos + part.len()].copy_from_slice(part); pos += part.len(); }
     };
     if total <= 256 {
         let mut stack = [0u8; 256];
         write(&mut stack[..total]);
-        f(&stack[..total]) // صفر تخصيص Heap للحالات المعتادة
+        f(&stack[..total]) // صفر تخصيص Heap للحالات المعتادة (record_id <= 149B مع wrapped_dek=32B)
     } else {
         let mut heap = vec![0u8; total];
         write(&mut heap);
@@ -476,41 +498,38 @@ fn wrap_envelope_payload(
     let dek = SecretKey::try_from_writer(|out| getrandom::fill(out).map_err(|_| "os rng failed"))?;
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|_| "os rng failed")?;
-
-    // 1) Wrap-Before-Encrypt: تغليف DEK أولًا لربط wrapped_dek و slot_id في وسم المصادقة
-    let wrapped_dek = kms.wrap_dek(kek, &dek)?;
-
-    // 2) تشفير الحمولة محليًا بـ AEAD فوق AAD مبني على المكدّس وملتزم بالفتحة والإصدار و wrapped_dek
-    let cipher = Aes256Gcm::new(dek.as_bytes().into());
-    let ciphertext = with_envelope_aad(kek.slot_id, kek.key_version, record_id, &wrapped_dek, |aad| {
-        cipher
-            .encrypt(&Nonce::from(nonce), Payload { msg: plaintext, aad })
-            .map_err(|_| "aead encrypt failed")
-    })?;
-    Ok(SealedEnvelope { slot_id: kek.slot_id, key_version: kek.key_version, nonce, wrapped_dek, ciphertext })
-} // هنا يُصفّر `dek` (SecretKey) تلقائيًا بـ write_volatile + compiler_fence عند Drop
+    let wrapped_dek = kms.wrap_dek(kek, &dek)?; // 1) Wrap-Before-Encrypt
+    let (enc_key, commitment) = derive_envelope_keys(&dek, &nonce); // 2) HKDF-SHA256 CMT-4
+    let key_commitment = *commitment.as_bytes();
+    let cipher = Aes256Gcm::new(enc_key.as_bytes().into());
+    let ciphertext = with_envelope_aad(
+        kek.slot_id, kek.key_version, &key_commitment, record_id, &wrapped_dek,
+        |aad| cipher.encrypt(&Nonce::from(nonce), Payload { msg: plaintext, aad }).map_err(|_| "aead encrypt failed"),
+    )?;
+    Ok(SealedEnvelope { slot_id: kek.slot_id, key_version: kek.key_version, nonce, key_commitment, wrapped_dek, ciphertext })
+} // يُصفّر `dek` و`enc_key` تلقائيًا بـ write_volatile + compiler_fence عند Drop
 
 fn open_record(
     kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], env: &SealedEnvelope, max_plaintext: usize,
 ) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-    // فحوصات دفاعية قبل استدعاء KMS: مطابقة slot_id و key_version وحدود wrapped_dek والنص المشفّر
-    if kek.slot_id != env.slot_id { return Err("kek slot_id mismatch"); }
-    if kek.key_version != env.key_version { return Err("kek key_version mismatch"); }
+    if kek.slot_id != env.slot_id || kek.key_version != env.key_version { return Err("kek mismatch"); }
     if env.wrapped_dek.is_empty() || env.wrapped_dek.len() > 1024 { return Err("invalid wrapped_dek len"); }
     if env.ciphertext.len() < 16 || env.ciphertext.len() > max_plaintext.saturating_add(16) { return Err("invalid ciphertext len"); }
 
     let dek = kms.unwrap_dek(kek, &env.wrapped_dek)?;
-    let cipher = Aes256Gcm::new(dek.as_bytes().into());
-    let pt = with_envelope_aad(env.slot_id, env.key_version, record_id, &env.wrapped_dek, |aad| {
-        cipher
-            .decrypt(&Nonce::from(env.nonce), Payload { msg: &env.ciphertext, aad })
-            .map_err(|_| "aead auth failed")
-    })?;
+    let (enc_key, expected) = derive_envelope_keys(&dek, &env.nonce);
+    if !bool::from(expected.ct_eq(&CtDigest32::new(env.key_commitment))) { return Err("aead auth failed"); }
+
+    let cipher = Aes256Gcm::new(enc_key.as_bytes().into());
+    let pt = with_envelope_aad(
+        env.slot_id, env.key_version, &env.key_commitment, record_id, &env.wrapped_dek,
+        |aad| cipher.decrypt(&Nonce::from(env.nonce), Payload { msg: &env.ciphertext, aad }).map_err(|_| "aead auth failed"),
+    )?;
     Ok(Zeroizing::new(pt))
 }
 ```
 
-> **تطبيق مترجَم ومختبَر (`level-09-crypto-pqc`):** نفس نمط `AeadSealer`/`AeadOpener` (مع `derive_directional_channels` ونافذة 64 بت مضادة لإعادة التشغيل) و`Wrap-Before-Encrypt` (`KekHandle`، `KekProvider`، `SealedEnvelope` مع `slot_id`، `seal_record`، و`open_record` بفحوصات ما قبل `KMS`) مُنفَّذ ومختبَر في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs).
+> **تطبيق مترجَم ومختبَر (`level-09-crypto-pqc`):** نمط `AeadSealer`/`AeadOpener` (مع `derive_directional_channels` ونافذة 64 بت) والتشفير المغلَّف بربط `Wrap-Before-Encrypt` والتزام `HKDF-SHA256 CMT-4` (`SealedEnvelope` مع `key_commitment` و`CtDigest32`، و`seal_record`/`open_record` بصفر تخصيص كومة للـ KDF و`AAD` المكدّس) في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
