@@ -2,14 +2,14 @@
 
 تستغل هجمات الذاكرة المخبأة وشروط السباق **تفاوت التفسير بين الـ CDN والخادم (`Cache Poisoning/Deception`)** و**نوافذ التزامن بالميكروثانية (`TOCTOU` و`Single-Packet Attack`)**؛ فلا تنفع فحوصات التطبيق السطحية إلا بتطبيع صارم لمفتاح الكاش وعمليات ذرّية (`CAS` / `UPDATE ... WHERE`) ومفاتيح تكافؤ (`Idempotency Keys`) مقترنة بقيد `UNIQUE`.
 
-**خريطة الدرس:** نبدأ بحارس مسار وترويسات الكاش وتطبيع الاستعلام ضد `Cache Poisoning/Deception` وتحقق ترويستَي الاستجابة (`Cache-Control` و `Vary` وفق `RFC 9111/9110`)، ثم نعرض خطأ قريبًا لتهريب التوجيهات عبر `split(',')`، ثم نعالج شروط السباق (`Single-Packet Attack`) بـ `AtomicU64` CAS و `Idempotency`.
+**خريطة الدرس:** نبدأ بتشريح هجمات الذاكرة المخبأة الخمس (`Unkeyed Inputs` و`Cache Deception`) مع بوابة فحص مصغّرة، ثم نبني حارس مسار وترويسات الكاش وتطبيع الاستعلام وتحقق `Cache-Control` و`Vary` (`RFC 9111/9110`)، ثم خطأ قريب لتهريب التوجيهات عبر `split(',')`، ونختم بمعالجة شروط السباق (`Single-Packet Attack`) بـ `AtomicU64` CAS و`Idempotency`.
 
 > **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **أمن الذاكرة المخبأة وشروط السباق والتكافؤ**؛ بينما تغطّي هجمات التوجيه (`Host Injection`/`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` وأمن `GraphQL` [الدرس 6.5ج](05c-routing-webhooks-and-graphql-security.md).
 
 - **التطبيق المرجعي:** راجع تطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) (يستخدم `HostHeader` و`ValidatedAuthority` من [`authority-primitives`](../examples/authority-primitives/)) و`AtomicQuotaGuard` في [`src/protocol/concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق `canonicalize_cache_key` و`validate_cache_response_headers` و`IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`.
 
-## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
+## كيف تنشأ هجمات تسميم وخداع الكاش (`Unkeyed Inputs` و`Cache Deception`)؟
 
 ```text
   Incoming Request             Cache Key Gate (validate_cache_request_path / canonicalize_query)
@@ -40,7 +40,29 @@
    - **`Cache Stampede`:** عند انتهاء صلاحية مفتاح كاش ساخن، تضرب آلاف الطلبات المتزامنة قاعدة البيانات دفعة واحدة (`Self-Inflicted DoS`). **الدفاع:** دمج الطلبات المتماثلة (**`Singleflight` / Request Coalescing**) بحيث تحسب مهمة واحدة النتيجة وتنتظرها البقية، مع **عشوائية مهلة الصلاحية (`Jittered TTL`)** وتحديث خلفي (**`Stale-While-Revalidate`**).
    - **مخاطر تخزين `Set-Cookie` و`Authorization` و`Cookie`:** إذا خزّن CDN استجابةً تحوي **`Set-Cookie: session=...`** فسيحصل **كل زائر تالٍ** على جلسة الضحية (**استيلاء فوري على الحساب!**). وبالمثل، تخزين ردود تعتمد على `Authorization` أو `Cookie` دون `Cache-Control: private, no-store` يسرّب بيانات المستخدمين عبر الكاش المشترك؛ جرّد `Set-Cookie` دائمًا من المسارات القابلة للتخزين المؤقت وافرض **`Cache-Control: no-store, private`** وترويسة **`Vary`** لكل ترويسة مؤثرة.
 
+تبدأ البوابة الأولى برفض أي طلب غير قابل للتخزين أو يحمل جسمًا (`Fat GET`) قبل فك المسار:
+
+```rust
+fn allow_cacheable_method(method: &str, body_len: usize) -> Result<(), &'static str> {
+    if !matches!(method, "GET" | "HEAD") { return Err("non-cacheable method"); }
+    if body_len > 0 { return Err("Fat GET/HEAD rejected"); }
+    Ok(())
+}
+
+fn main() {
+    assert_eq!(allow_cacheable_method("GET", 0), Ok(()));
+    assert!(allow_cacheable_method("GET", 12).is_err());
+}
+```
+
+## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
+
 ### الجزء 1: فك الترميز الصارم وحارس مسار وترويسات الكاش (`Fat GET` و`Unkeyed Headers` و`Cache Deception`)
+
+في الحارس الكامل أدناه نضيف ثلاث طبقات فوق بوابة الطريقة والجسم:
+- **حظر الترويسات المسمّمة (`Unkeyed Headers`):** رفض `X-Forwarded-Host` و`X-Original-URL` وأخواتها ما لم تأتِ من وكيل موثوق.
+- **فك ترميز طبقة واحدة فقط (`percent_decode_once`):** رفض الترميز متعدد الطبقات (`%252f`) والإبقاء على `%2F` منفصلًا عن `/` لمنع تفاوت التفسير.
+- **حماية المسارات الحساسة من خداع الامتدادات:** منع تخزين أي مسار تحت `/account` حتى لو أُلحِق به امتداد ثابت مثل `.css` أو `.js`.
 
 ```rust
 fn hex_nibble(b: u8) -> Option<u8> {

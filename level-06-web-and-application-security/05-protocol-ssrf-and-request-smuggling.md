@@ -2,12 +2,29 @@
 
 تتجاوز أخطر ثغرات طبقة الشبكة والبروتوكول فحص التطبيق البسيط لتستغل **اختلاف التفسير بين طبقات البروتوكول وحلّ الأسماء (`DNS`)**: خادم يُخدع لطلب رابط داخلي أو بيانات السحابة (`SSRF` و`DNS Rebinding`)، أو وكيل عكسي وخادم خلفي يختلفان على حدود طلب `HTTP` عبر اتصال مشترك (`HTTP Request Smuggling`) فيُسمّم المهاجم طلب المستخدم التالي أو يتجاوز قيود الوصول.
 
-**خريطة الدرس:** نبدأ بحارس **`SSRF`** في Rust يحظر جميع نطاقات `IPv4`/`IPv6` غير العامة ويفكّ تغليف `IPv4-mapped IPv6` ويطبّق **تثبيت العنوان المحلول (`PinnedPublicEndpoint` — Resolve-Once)** لمنع `DNS Rebinding`، ثم نعرض تطبيق التثبيت وتعطيل إعادة التوجيه في `reqwest` وقاعدة **`IMDSv2`**؛ وبعدها نفكّك **تهريب طلبات `HTTP`** (`CL.TE`، `TE.CL`، `TE.TE`، `H2.CL`/`H2.TE`، و`HTTP/3`) مع مدقّقَي تأطير قابلَين للتشغيل وفق **`RFC 9112/9113`**.
+**خريطة الدرس:** نبدأ بفهم سبب فشل فحص أسماء النطاقات ضد `SSRF` و`IPv4-mapped IPv6`، ثم نبني حارس **`SSRF`** الكامل وتثبيت **`PinnedPublicEndpoint` (Resolve-Once)** مع `reqwest` و **`IMDSv2`**؛ وبعدها نفكّك **تهريب طلبات `HTTP`** (`CL.TE`، `TE.CL`، `TE.TE`، `H2.CL`/`H2.TE`، و`HTTP/3`) مع مدقّقَي تأطير قابلَين للتشغيل وفق **`RFC 9112/9113`**.
 
 > **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ](05b-cache-poisoning-and-race-conditions.md) (الكاش وسباقات `Single-Packet`/`TOCTOU` و`Idempotency`) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) (حقن `Host` و`Open Redirect` و`Webhooks` و`GraphQL`).
 
 - **التطبيق المرجعي المرافق:** راجع حراس `SSRF` في [`src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) (تستخدم `HostHeader` و`ValidatedAuthority` من [`authority-primitives`](../examples/authority-primitives/)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 1 (`is_safe_ssrf_ip`) وبقية تمارين البروتوكولات في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+
+## لماذا يفشل حظر الأسماء فقط ضد `SSRF` و`DNS Rebinding`؟
+
+فحص اسم النطاق قبل الاتصال ينكسر بطريقتين: قد يحلّ سجل `DNS` لعنوان سحابي داخلي (`169.254.169.254`) أو مغلَّف داخل **`IPv4-mapped IPv6`** (`::ffff:169.254.169.254`)، أو يتبدّل السجل بين لحظة الفحص ولحظة الاتصال (`DNS Rebinding`). لذلك نفكّ تغليف `IPv6` أولًا ونفحص عنوان `IP` النهائي ثم نثبّته للاتصال:
+
+```rust
+use std::net::Ipv6Addr;
+
+fn unwrap_mapped_v4(v6: Ipv6Addr) -> bool {
+    v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+}
+
+fn main() {
+    let mapped = Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe); // ::ffff:169.254.169.254
+    assert!(unwrap_mapped_v4(mapped)); // يُكشف كعنوان IMDS محظور
+}
+```
 
 ## مثال عملي: حارس `SSRF` (رفض النطاقات الخاصة و`IPv4-mapped IPv6`) وتثبيت `PinnedPublicEndpoint`
 
