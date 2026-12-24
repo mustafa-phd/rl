@@ -1,8 +1,7 @@
-//! تدريب 03 — معامل النوع غير المستخدم (`E0392`) ومنع تسرّب `!Send` عبر `PhantomData`.
+//! تدريب 03 — تشخيص خطأ المترجم `E0392` وخصائص التزامن التلقائية.
 //!
-//! المهمة: الهيكل `Ticket<State>` يعلن معامل نوع غير مستخدم (`E0392`).
-//! أضف حقل `PhantomData` بالصيغة التي تحافظ على حجم 0 بايت للعلامة وتبقي `Ticket<LocalOnly>`
-//! يحقق `Send` رغم أن `LocalOnly` يحتوي `Rc<u8>` (`!Send`).
+//! الهدف: أصلح `Ticket<State>` مع الحفاظ على `LocalOnly(pub Rc<u8>)`، وبقاء حجم `Ticket<LocalOnly>`
+//! مساويًا لـ `size_of::<u64>()`، وتحقيق `Ticket<LocalOnly>: Send` تلقائيًا دون `unsafe`.
 #![crate_type = "lib"]
 
 use std::rc::Rc;

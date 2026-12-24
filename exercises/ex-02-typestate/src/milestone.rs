@@ -4,11 +4,83 @@
 //! 1. **`ReleaseId` (`Newtype` + `#[repr(transparent)]` + `NonZeroU64`):** فجوة صفرية تجعل `Option<ReleaseId>` بـ 8 بايت فقط.
 //! 2. **`DeployTicket<State>` (`Sealed Typestate` + `PhantomData<fn() -> State>` + `Debug` يدوي):**
 //!    انتقال خطي أفيني `Draft -> Approved -> Deployed -> RolledBack` بلا تسرّب `!Send` أو قيد `State: Debug`.
-//! 3. **`normalize_env_tag` (`Cow<'a, str>`):** صفر تخصيص للبيئات النظيفة، وتخصيص فقط عند الحاجة للتطبيع.
+//! 3. **`normalize_env_tag` (`Result<Cow<'a, str>, DeployError>`):** تطبيع وتحقق صارم لوسوم بيئات النشر (ASCII kebab-case) بصفر تخصيص للوسم الجاهز، ورفض المحارف غير الآمنة.
 //! 4. **`AuditSink` (`dyn Trait` + `where Self: Sized`) و `MemoryAuditSink` (`RefCell`):**
 //!    تسجيل تدقيق ديناميكي عبر `&dyn AuditSink` مع تعديل داخلي آمن في خيط واحد.
 //! 5. **`ReleaseLedger` (`BTreeMap` + `HashMap` + `Iterator` كسول):**
 //!    فهرسة مرتّبة بلا تكرار، عدّ لكل بيئة، واستعلام مجال وتلخيص كسول دون تخصيصات وسيطة.
+//!
+//! # إثبات `Typestate` لمسار النشر وقت الترجمة (`compile_fail` doctests)
+//!
+//! ## 1. استحالة النشر (`deploy`) من حالة `Draft` قبل الاعتماد (`approve`)
+//! ```compile_fail,E0599
+//! use ex_02_typestate::milestone::{DeployError, DeployTicket, MemoryAuditSink, ReleaseId};
+//!
+//! fn main() -> Result<(), DeployError> {
+//!     let sink = MemoryAuditSink::new();
+//!     let draft = DeployTicket::new(ReleaseId::new(1)?, "payments", "prod-eu", 10)?;
+//!     // ❌ خطأ ترجمة E0599: `deploy` غير معرّفة على `DeployTicket<Draft>`
+//!     let _ = draft.deploy(&sink);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 2. استحالة التراجع (`rollback`) من حالة `Approved` قبل النشر الفعلي (`deploy`)
+//! ```compile_fail,E0599
+//! use ex_02_typestate::milestone::{DeployError, DeployTicket, MemoryAuditSink, ReleaseId};
+//!
+//! fn main() -> Result<(), DeployError> {
+//!     let sink = MemoryAuditSink::new();
+//!     let approved = DeployTicket::new(ReleaseId::new(2)?, "payments", "prod-eu", 10)?
+//!         .approve("eng_sara", &sink)?;
+//!     // ❌ خطأ ترجمة E0599: `rollback` غير معرّفة على `DeployTicket<Approved>`
+//!     let _ = approved.rollback("premature", &sink);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 3. استحالة تسجيل تذكرة غير منشورة (`Draft`) في `ReleaseLedger::record_deployed`
+//! ```compile_fail,E0308
+//! use ex_02_typestate::milestone::{DeployError, DeployTicket, ReleaseId, ReleaseLedger};
+//!
+//! fn main() -> Result<(), DeployError> {
+//!     let mut ledger = ReleaseLedger::new();
+//!     let draft = DeployTicket::new(ReleaseId::new(3)?, "auth-api", "prod-eu", 20)?;
+//!     // ❌ خطأ ترجمة E0308: `record_deployed` تتطلب `&DeployTicket<Deployed>` لا `&DeployTicket<Draft>`
+//!     let _ = ledger.record_deployed(&draft);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 4. استحالة تزوير `DeployTicket<Deployed>` مباشرةً من خارج الحزمة
+//! ```compile_fail,E0451
+//! use std::marker::PhantomData;
+//! use ex_02_typestate::milestone::{DeployError, DeployTicket, Deployed, ReleaseId};
+//!
+//! fn main() -> Result<(), DeployError> {
+//!     // ❌ خطأ ترجمة E0451: حقول `DeployTicket` خاصة ولا يمكن بناؤها مباشرةً لتجاوز الاعتماد
+//!     let _forged: DeployTicket<Deployed> = DeployTicket {
+//!         id: ReleaseId::new(4)?,
+//!         service: String::from("payments"),
+//!         env: String::from("prod-eu"),
+//!         weight: 10,
+//!         approver: Some(String::from("eng_fake")),
+//!         _state: PhantomData,
+//!     };
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 5. استحالة اختراع حالة تذكرة خارجية لسمة `TicketState` المختومة
+//! ```compile_fail,E0277
+//! use ex_02_typestate::milestone::TicketState;
+//!
+//! struct ForgedTicketState;
+//! // ❌ خطأ ترجمة E0277: `TicketState` مختومة عبر `mod sealed` الخاص
+//! impl TicketState for ForgedTicketState {}
+//!
+//! fn main() {}
+//! ```
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -23,6 +95,7 @@ pub enum DeployError {
     InvalidReleaseId,
     EmptyService,
     EmptyEnv,
+    InvalidEnvTag,
     InvalidApprover,
     EmptyRollbackReason,
     DuplicateRelease(ReleaseId),
@@ -45,15 +118,20 @@ impl ReleaseId {
     }
 }
 
-/// طبّع وسم البيئة (إزالة المسافات الطرفية وتحويل جميع الأحرف إلى صيغتها الصغيرة وفق Unicode).
+/// طبّع وتحقق من وسم بيئة النشر إلى صيغة معيارية آمنة (`ASCII kebab-case`) بصفر تخصيص إذا كان جاهزًا أصلًا.
 ///
 /// العقد:
-/// - إذا كان النص نظيفًا أصلًا — أي بلا مسافات طرفية ولا يحتوي على أي محرف يتغيّر عند
-///   تحويله إلى أحرف صغيرة وفق Unicode (بما في ذلك أحرف Titlecase مثل `ǅ` (`U+01C5`)
-///   التي تعيد `is_uppercase()` لها `false` رغم تغيّرها عند التصغير) — أعد `Cow::Borrowed(raw)`.
-/// - وإلا أعد النسخة المطبَّعة (مشذّبة ومصغّرة وفق Unicode) داخل `Cow::Owned`.
-pub fn normalize_env_tag<'a>(_raw: &'a str) -> Cow<'a, str> {
-    todo!("طبّع وسم البيئة بصفر تخصيص عند النظافة وبالتخصيص فقط عند التغيير")
+/// 1. أزل المسافات الطرفية، ثم حوّل أي تسلسل داخلي من المسافات أو الشرطات السفلية (`_`) أو الشرطات (`-`)
+///    إلى شرطة مفردة `'-'` مع إزالة أي شرطات في البداية أو النهاية.
+/// 2. حوّل أحرف ASCII الكبيرة (`A..=Z`) إلى صغيرة (`a..=z`).
+/// 3. يُسمح فقط بأحرف ASCII الصغيرة (`a..=z`) والأرقام (`0..=9`) والشرطة (`'-'`) كفاصل؛
+///    ارفض أي محرف غير مسموح (مثل `'/'` أو `';'` أو محارف غير ASCII) بـ `Err(DeployError::InvalidEnvTag)`.
+/// 4. إذا كان الناتج فارغًا بعد التنظيف (مثل `""` أو `"   "` أو `"---"` أو `" _ "` ) أعد `Err(DeployError::EmptyEnv)`.
+/// 5. **مسار صفر تخصيص:** إذا كان `raw` مطابقًا بالفعل للصيغة المعيارية النهائية (غير فارغ، بلا مسافات أو شرطات
+///    طرفية أو متتالية، وكل بايت فيه من `a..=z` أو `0..=9` أو `'-'`)، أعد `Ok(Cow::Borrowed(raw))`
+///    دون أي تخصيص على الـ Heap؛ وإلا أعد النسخة المطبَّعة داخل `Ok(Cow::Owned(...))`.
+pub fn normalize_env_tag<'a>(_raw: &'a str) -> Result<Cow<'a, str>, DeployError> {
+    todo!("طبّع وتحقق من وسم بيئة النشر إلى ASCII kebab-case بصفر تخصيص عند الجاهزية")
 }
 
 /// سمة تدقيق متوافقة مع `dyn` لتسجيل أحداث النشر عبر مرجع مشترك.
@@ -157,7 +235,7 @@ impl DeployTicket<Draft> {
     ///
     /// العقد:
     /// - أزل المسافات الطرفية من `service` وارفضه إن كان فارغًا بـ `DeployError::EmptyService`.
-    /// - طبّع `env` عبر `normalize_env_tag` وارفضه إن كان فارغًا بـ `DeployError::EmptyEnv`.
+    /// - طبّع وتحقق من `env` عبر `normalize_env_tag` ومرّر أخطاءه (`EmptyEnv` / `InvalidEnvTag`).
     pub fn new(
         _id: ReleaseId,
         _service: &str,
@@ -296,25 +374,32 @@ mod tests {
 
     #[test]
     fn milestone_cow_normalization_borrows_clean_and_allocates_dirty() {
-        let clean = normalize_env_tag("prod-eu");
-        assert!(matches!(clean, Cow::Borrowed("prod-eu")));
+        let runtime_clean = String::from("prod-eu-1");
+        let clean = normalize_env_tag(&runtime_clean).expect("وسم معياري جاهز");
+        assert!(matches!(clean, Cow::Borrowed("prod-eu-1")));
+        assert!(std::ptr::eq(clean.as_ref(), runtime_clean.as_str()));
 
-        let dirty = normalize_env_tag("  Staging-US  ");
-        assert!(matches!(dirty, Cow::Owned(ref s) if s == "staging-us"));
+        let dirty_spaces_and_underscores =
+            normalize_env_tag("  Staging__US  02  ").expect("تطبيع صالح");
+        assert!(matches!(dirty_spaces_and_underscores, Cow::Owned(ref s) if s == "staging-us-02"));
 
-        let empty = normalize_env_tag("   ");
-        assert_eq!(empty.as_ref(), "");
+        let dirty_hyphens = normalize_env_tag("--Prod---EU--").expect("تقليص الشرطات");
+        assert!(matches!(dirty_hyphens, Cow::Owned(ref s) if s == "prod-eu"));
 
-        // الحرف `ǅ` (U+01C5) هو حرف Titlecase في Unicode: الدالة `is_uppercase()` تعيد `false` له،
-        // لكن التحويل إلى أحرف صغيرة ينتج `ǆ` (U+01C6)، لذا يجب التخصيص لا الاستعارة.
-        let title_single = normalize_env_tag("ǅ");
-        assert!(matches!(title_single, Cow::Owned(ref s) if s == "ǆ"));
+        assert_eq!(normalize_env_tag(""), Err(DeployError::EmptyEnv));
+        assert_eq!(normalize_env_tag("   "), Err(DeployError::EmptyEnv));
+        assert_eq!(normalize_env_tag("---___  -"), Err(DeployError::EmptyEnv));
 
-        let title_tagged = normalize_env_tag("ǅ-prod");
-        assert!(matches!(title_tagged, Cow::Owned(ref s) if s == "ǆ-prod"));
-
-        let already_lower = normalize_env_tag("ǆ-prod");
-        assert!(matches!(already_lower, Cow::Borrowed("ǆ-prod")));
+        // رفض المحارف غير الآمنة أو غير ASCII لمنع حقن الأوامر/المسارات في خط النشر
+        assert_eq!(
+            normalize_env_tag("prod;rm"),
+            Err(DeployError::InvalidEnvTag)
+        );
+        assert_eq!(
+            normalize_env_tag("prod/eu"),
+            Err(DeployError::InvalidEnvTag)
+        );
+        assert_eq!(normalize_env_tag("ǅ-prod"), Err(DeployError::InvalidEnvTag));
     }
 
     #[test]
@@ -327,6 +412,10 @@ mod tests {
         assert_eq!(
             DeployTicket::new(id, "auth", "  ", 5).unwrap_err(),
             DeployError::EmptyEnv
+        );
+        assert_eq!(
+            DeployTicket::new(id, "auth", "prod;drop", 5).unwrap_err(),
+            DeployError::InvalidEnvTag
         );
 
         let sink = MemoryAuditSink::new();

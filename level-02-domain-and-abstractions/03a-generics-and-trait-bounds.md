@@ -2,7 +2,7 @@
 
 التعميم (`Generics`) مع قيود السمات (`Trait Bounds`) يحقق **توزيعًا ساكنًا (Static Dispatch)** عبر **التخصيص الأحادي (Monomorphization)** — يولّد المترجم نسخة مخصصة لكل نوع ملموس بصفر تكلفة زمنية؛ وتجعل جمل `where` و `impl Trait` والسمات الفائقة (`Supertraits`) والتطبيقات الشاملة (`Blanket Impls`) الكود معبّرًا وقابلًا للتوسّع دون خرق تماسك المنظومة (`Coherence`).
 
-**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نفكّك التعميم (`<T: Trait + Send>`، `where`، `::<T>`)، ونميّز بين `APIT` و`RPIT` (`+ use<..>` في Rust 2024)، ثم نشرح `Monomorphization`، والتطبيقات الشاملة، وقاعدة اليتيم بـ `Newtype` والسمات الفائقة.
+**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نفكّك التعميم (`<T: Trait + Send>`، `where`، `::<T>`)، ونميّز بين `APIT` و`RPIT` (`+ use<..>` في Rust 2024)، ثم نشرح `Monomorphization`، والتطبيقات الشاملة، وقاعدة اليتيم بـ `Newtype` والسمات الفائقة، ونختم بسمات المكتبة القياسية المحورية (`From`/`Into`، `Default`، `Ord`/`PartialOrd`، و`Add`).
 
 ## مثال عملي
 
@@ -265,6 +265,66 @@ fn main() {
 }
 ```
 
+---
+
+## سمات المكتبة القياسية المحورية (`From`/`Into`, `Default`, `Ord`/`PartialOrd`, `Add`)
+
+توفّر المكتبة القياسية أربع عائلات من السمات تتكرر في كل واجهة برمجية نظيفة؛ فهم عقودها يمنع ازدواجية التحويلات والأخطاء الصامتة في الفرز والجمع:
+
+| السمة القياسية | العقد الأساسي | متى تطبّقها ومتى تتجنبها؟ |
+| --- | --- | --- |
+| **`From<T>` / `Into<U>`** | تحويل مضمون النجاح (`Infallible`): طبّق **`From<T>` فقط** فيمنحك التطبيق الشامل `Into<U>` تلقائيًا | اقبل `impl Into<T>` في معاملات الدوال لمرونة المستدعي؛ للتحويل القابل للفشل استخدم `TryFrom` لا `From` |
+| **`Default`** | قيمة ابتدائية منطقية عبر `T::default()` (ومعها اختصار تحديث الهياكل `..Default::default()`) | طبّقها للإعدادات والعدادات الآمنة فقط؛ **تجنّبها** على أنواع `Newtype`/`Typestate` التي قد ينتج صفرها حالة غير صالحة |
+| **`PartialOrd` / `Ord`** | `PartialOrd` للترتيب الجزئي (`Option<Ordering>`, مثل `f64` مع `NaN`)، و`Ord` للترتيب الكلي (`Ordering`, يتطلب `Eq + PartialOrd`) | إلزامية لمفاتيح `BTreeMap` و`BinaryHeap` و`.sort()`؛ يجب أن تتطابق نتيجة `partial_cmp` مع `Some(self.cmp(other))` تمامًا |
+| **`std::ops::Add<Rhs = Self>`** | تخصيص عامل الجمع `+` مع نوع مرتبط `type Output` ونقل ملكية المعاملين | مفيدة للكميات النطاقية مثل حصص البايتات (`ByteQuota`) والمدد؛ استخدم `saturating_add` أو `checked_add` داخليًا لتجنب الفيض الصامت |
+
+يجمع المثال التالي السمات الأربع على نوع نطاقي لحصص الذاكرة (`ByteQuota`):
+
+```rust
+use std::cmp::Ordering;
+use std::ops::Add;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ByteQuota(u64);
+
+// 1) Default: حصة ابتدائية آمنة (4 KiB)
+impl Default for ByteQuota {
+    fn default() -> Self { Self(4096) }
+}
+
+// 2) From<u64>: يمنح u64 -> ByteQuota عبر `Into<ByteQuota>` تلقائيًا بفضل Blanket Impl
+impl From<u64> for ByteQuota {
+    fn from(bytes: u64) -> Self { Self(bytes) }
+}
+
+// 3) Ord + PartialOrd: ترتيب كلي متسق يتيح الفرز والاستخدام داخل BTreeMap و BinaryHeap
+impl Ord for ByteQuota {
+    fn cmp(&self, other: &Self) -> Ordering { self.0.cmp(&other.0) }
+}
+impl PartialOrd for ByteQuota {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+}
+
+// 4) Add: جمع آمن بالـ saturating_add يمنع التفاف الأعداد الصحيحة (Integer Overflow)
+impl Add for ByteQuota {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self { Self(self.0.saturating_add(rhs.0)) }
+}
+
+fn reserve(extra: impl Into<ByteQuota>) -> ByteQuota {
+    ByteQuota::default() + extra.into()
+}
+
+fn main() {
+    let mut quotas = [reserve(2048u64), ByteQuota::from(1024u64), ByteQuota::default()];
+    quotas.sort();
+    assert_eq!(quotas, [ByteQuota(1024), ByteQuota(4096), ByteQuota(6144)]);
+    println!("sorted={quotas:?}");
+}
+```
+
+- **قاعدة عملية:** لا تطبّق `Into<U>` يدويًا إذا كان بوسعك تطبيق `From<T>`؛ فالمكتبة القياسية تحوي `impl<T, U: From<T>> Into<U> for T` فتكسب الاتجاهين (`ByteQuota::from(x)` و`x.into()`) بكتابة تطبيق واحد فقط.
+
 ## مقارنة: صيغ قيود السمات والتطبيق الشامل
 
 | الأداة | الصيغة | متى تستخدمها؟ |
@@ -330,6 +390,6 @@ fn main() { print_report(&Exam(75)); }
 
 - `Monomorphization` يمنحك تجريدًا صفري التكلفة؛ استخدم `where` عند تعدد القيود، و`::<T>` عند غموض الاستنتاج، وقشرة عامة رقيقة لتجنّب تضخم الثنائي.
 - `impl Trait` في المعاملات سكر نحوي لتعميم يختاره المستدعي، وفي الإرجاع نوع معتم **وحيد** تختاره الدالة بتوزيع ساكن (ومع `+ use<..>` في Rust 2024 تضبط الأعمار الملتقطة بدقة).
-- `Supertraits` تشترط عقودًا مسبقة على `Self`، و`Blanket Impls` توسّع عائلات كاملة من الأنواع، وقاعدة اليتيم + `Newtype` تحفظ تماسك المنظومة؛ وطبّق السمات والقيود عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- `Supertraits` تشترط عقودًا مسبقة على `Self`، و`Blanket Impls` توسّع عائلات كاملة من الأنواع (مثل منح `Into` تلقائيًا من `From`)، بينما توحّد `Default` و`Ord`/`PartialOrd` و`Add` سلوك الأنواع النطاقية مع المكتبة القياسية؛ وطبّق السمات والقيود عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rust Programming Language (Ch. 10)](https://doc.rust-lang.org/book/)، [The Rust Reference — Impl Trait & Precise Capturing](https://doc.rust-lang.org/reference/types/impl-trait.html)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **السابق:** [2.2ب تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](02b-typestate-hardening-and-type-level-programming.md) | **التالي:** [2.3ب الأنواع المرتبطة وكائنات السمات](03b-associated-types-and-trait-objects.md) | **الدليل:** [دليل المستوى](./README.md)

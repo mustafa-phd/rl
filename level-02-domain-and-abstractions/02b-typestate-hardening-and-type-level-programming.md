@@ -213,40 +213,38 @@ fn main() {
 
 ## الباني المؤمَّن بالأنواع (`Typestate Builder`): فرض الحقول الإلزامية وقت الترجمة
 
-في نمط `Builder` التقليدي، تُخزَّن الحقول الإلزامية كـ `Option<T>` وتفشل `build()` وقت التشغيل بـ `Err` أو `panic!` إذا نسي المستدعي ضبط حقل واحد. بدمج **`Typestate`** مع **`mod sealed`**، نجعل دالة `build(self)` **غير موجودة أصلًا** إلا عندما تصبح كل الحقول الإلزامية في حالة `Set`:
-- بعكس `release_vulnerable` أعلاه، يختم `tls_builder` حالتي `Missing(())` و`Set(())` عبر `mod sealed` ويخفي حقول الباني حتى يستحيل القفز إلى `<Set, Set>` دون تمرير القيم الفعلية.
-- كل دالة ضبط تستهلك `self` وتنقل معامل نوع واحدًا فقط (`Missing -> Set`)، ما يزيل `Result` و`panic!` من `build(self)` بالكامل.
+في نمط `Builder` التقليدي، تُخزَّن الحقول الإلزامية كـ `Option<T>` وتفشل `build()` وقت التشغيل بـ `Err` أو `panic!` (أو تُسقط قيمةً صامتة مثل `0` عبر `unwrap_or_default()` عند وجود خلل داخلي). بدمج **`Typestate`** مع **`mod sealed`** وجعل حالة **`Set<T>(T)` تحمل القيمة مباشرةً** بدل `Option<T>`، تصبح حالة الحقل المفقود **غير قابلة للتمثيل** وتختفي `Option` و`unwrap_or_default()` و`Result` من `build(self)` بالكامل:
+- يختم `tls_builder` حالتي `Unset(())` (0 بايت) و`Set<T>(T)` (حقل خاص لا يُبنى من الخارج) عبر `mod sealed`، فيستحيل القفز إلى `<Set<String>, Set<u16>>` دون تمرير القيم الفعلية.
+- كل دالة ضبط تستهلك `self` وتستبدل حقلًا واحدًا فقط (`Unset -> Set<T>`)، فتقرأ `build(self)` القيمتين `self.host.0` و`self.port.0` مباشرةً بضمان كامل وقت الترجمة.
 
 يعرض المخطط التالي شبكة الانتقالات المسموحة لباني الحقلين الإلزاميين وكيف يحصر المترجم `build(self)` في العقدة النهائية وحدها:
 
 ```text
-                    .host(self, ..)
-    <Missing, Missing> ───────────────► <Set, Missing>
-           │                                   │
-     .port(self, ..)                     .port(self, ..)
-           ▼                                   ▼
-    <Missing, Set>  ─────────────────►   <Set, Set> ──► .build(self) -> TlsConfig
-                    .host(self, ..)
-    (أي استدعاء لـ .build() قبل <Set, Set> أو تكرار .host() يُرفض وقت الترجمة بـ E0599)
+                      .host(self, ..)
+    <Unset, Unset> ─────────────────────► <Set<String>, Unset>
+           │                                       │
+     .port(self, ..)                         .port(self, ..)
+           ▼                                       ▼
+    <Unset, Set<u16>> ──────────────────► <Set<String>, Set<u16>> ──► .build(self) -> TlsConfig
+                      .host(self, ..)
+    (أي استدعاء لـ .build() قبل <Set<String>, Set<u16>> أو تكرار .host() يُرفض وقت الترجمة بـ E0599)
 ```
 
-يُجسّد المثال التالي تطبيق هذه الشبكة كاملًا داخل وحدة `tls_builder` مع ختم `FieldState` وحجب حقول الباني:
+يُجسّد المثال التالي تطبيق هذه الشبكة كاملًا داخل وحدة `tls_builder` دون أي `Option` أو `unwrap_or_default()`:
 
 ```rust
 mod tls_builder {
-    use std::marker::PhantomData;
-
     mod sealed {
         pub trait Sealed {}
     }
 
     pub trait FieldState: sealed::Sealed {}
-    pub struct Missing(());
-    pub struct Set(());
-    impl sealed::Sealed for Missing {}
-    impl sealed::Sealed for Set {}
-    impl FieldState for Missing {}
-    impl FieldState for Set {}
+    pub struct Unset(());
+    pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
+    impl<T> sealed::Sealed for Set<T> {}
+    impl FieldState for Unset {}
+    impl<T> FieldState for Set<T> {}
 
     #[derive(Debug)]
     pub struct TlsConfig {
@@ -261,35 +259,34 @@ mod tls_builder {
     }
 
     pub struct TlsConfigBuilder<H: FieldState, P: FieldState> {
-        host: Option<String>,
-        port: Option<u16>,
-        _state: PhantomData<fn() -> (H, P)>,
+        host: H,
+        port: P,
     }
 
-    impl TlsConfigBuilder<Missing, Missing> {
+    impl TlsConfigBuilder<Unset, Unset> {
         pub fn new() -> Self {
-            Self { host: None, port: None, _state: PhantomData }
+            Self { host: Unset(()), port: Unset(()) }
         }
     }
 
-    impl<P: FieldState> TlsConfigBuilder<Missing, P> {
-        pub fn host(self, host: impl Into<String>) -> TlsConfigBuilder<Set, P> {
-            TlsConfigBuilder { host: Some(host.into()), port: self.port, _state: PhantomData }
+    impl<P: FieldState> TlsConfigBuilder<Unset, P> {
+        pub fn host(self, host: impl Into<String>) -> TlsConfigBuilder<Set<String>, P> {
+            TlsConfigBuilder { host: Set(host.into()), port: self.port }
         }
     }
 
-    impl<H: FieldState> TlsConfigBuilder<H, Missing> {
-        pub fn port(self, port: u16) -> TlsConfigBuilder<H, Set> {
-            TlsConfigBuilder { host: self.host, port: Some(port), _state: PhantomData }
+    impl<H: FieldState> TlsConfigBuilder<H, Unset> {
+        pub fn port(self, port: u16) -> TlsConfigBuilder<H, Set<u16>> {
+            TlsConfigBuilder { host: self.host, port: Set(port) }
         }
     }
 
-    // `build` معرّفة فقط على `<Set, Set>`: يستحيل نسيان أي حقل إلزامي أو إرجاع Result!
-    impl TlsConfigBuilder<Set, Set> {
+    // `build` معرّفة فقط على `<Set<String>, Set<u16>>`: القيم موجودة حتمًا بلا `Option` أو `unwrap_or_default()`!
+    impl TlsConfigBuilder<Set<String>, Set<u16>> {
         pub fn build(self) -> TlsConfig {
             TlsConfig {
-                host: self.host.unwrap_or_default(),
-                port: self.port.unwrap_or_default(),
+                host: self.host.0,
+                port: self.port.0,
             }
         }
     }
@@ -305,54 +302,52 @@ fn main() {
 }
 ```
 
-- `PhantomData<fn() -> (H, P)>` يتتبع حالتين مستقلتين في علامة واحدة صفرية الحجم دون تسريب `!Send`، مع بقاء الترتيب حرًا بين `.host(...)` و`.port(...)`.
-- حصر `host` على `<Missing, P>` وحصر `port` على `<H, Missing>` يمنع أيضًا تكرار استدعاء الدالة نفسها مرتين سهوًا في سلسلة البناء.
+- حمل القيمة مباشرةً داخل `Set<T>(T)` يزيل `Option<T>` و`PhantomData` و`unwrap_or_default()` معًا؛ فلا وجود لوسم `None` ولا إمكانية لتسرب قيمة صفرية صامتة (`port: 0`) بسبب خلل داخلي، مع بقاء الترتيب حرًا بين `.host(...)` و`.port(...)`.
+- حصر `host` على `<Unset, P>` وحصر `port` على `<H, Unset>` يمنع أيضًا تكرار استدعاء الدالة نفسها مرتين سهوًا في سلسلة البناء.
 - **توقّع قبل القراءة:** ما نوع الباني الناتج بعد استدعاء `.host("api.internal")` فقط دون `.port(...)`، ولماذا يرفض المترجم استدعاء `.build()` عليه؟
 
 ### خطأ قريب: استدعاء `build()` قبل ضبط حقل إلزامي
 
 ```rust
 mod tls_builder {
-    use std::marker::PhantomData;
-
     mod sealed { pub trait Sealed {} }
     pub trait FieldState: sealed::Sealed {}
-    pub struct Missing(());
-    pub struct Set(());
-    impl sealed::Sealed for Missing {}
-    impl sealed::Sealed for Set {}
-    impl FieldState for Missing {}
-    impl FieldState for Set {}
+    pub struct Unset(());
+    pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
+    impl<T> sealed::Sealed for Set<T> {}
+    impl FieldState for Unset {}
+    impl<T> FieldState for Set<T> {}
 
     pub struct TlsConfigBuilder<H: FieldState, P: FieldState> {
-        host: Option<String>,
-        _state: PhantomData<fn() -> (H, P)>,
+        host: H,
+        port: P,
     }
 
-    impl TlsConfigBuilder<Missing, Missing> {
-        pub fn new() -> Self { Self { host: None, _state: PhantomData } }
+    impl TlsConfigBuilder<Unset, Unset> {
+        pub fn new() -> Self { Self { host: Unset(()), port: Unset(()) } }
     }
 
-    impl<P: FieldState> TlsConfigBuilder<Missing, P> {
-        pub fn host(self, host: &str) -> TlsConfigBuilder<Set, P> {
-            TlsConfigBuilder { host: Some(host.into()), _state: PhantomData }
+    impl<P: FieldState> TlsConfigBuilder<Unset, P> {
+        pub fn host(self, host: &str) -> TlsConfigBuilder<Set<String>, P> {
+            TlsConfigBuilder { host: Set(host.into()), port: self.port }
         }
     }
 
-    impl TlsConfigBuilder<Set, Set> {
-        pub fn build(self) -> String { self.host.unwrap_or_default() }
+    impl TlsConfigBuilder<Set<String>, Set<u16>> {
+        pub fn build(self) -> (String, u16) { (self.host.0, self.port.0) }
     }
 }
 
-// ❌ محاولة استدعاء build() قبل ضبط المنفذ (النوع ما يزال <Set, Missing>)
+// ❌ محاولة استدعاء build() قبل ضبط المنفذ (النوع ما يزال <Set<String>, Unset>)
 fn main() {
     let _cfg = tls_builder::TlsConfigBuilder::new()
         .host("api.internal")
-        .build(); // خطأ ترجمة E0599: `build` غير معرّفة على TlsConfigBuilder<Set, Missing>
+        .build(); // خطأ ترجمة E0599: `build` غير معرّفة على TlsConfigBuilder<Set<String>, Unset>
 }
 ```
 
-**لماذا يفشل؟** الدالة `build` معرّفة حصريًا على `TlsConfigBuilder<Set, Set>`؛ كما أن تعريف `host` على `<Missing, P>` يمنع حتى **تكرار ضبط الحقل نفسه مرتين** وقت الترجمة (**`E0599`**).
+**لماذا يفشل؟** الدالة `build` معرّفة حصريًا على `TlsConfigBuilder<Set<String>, Set<u16>>`؛ كما أن تعريف `host` على `<Unset, P>` يمنع حتى **تكرار ضبط الحقل نفسه مرتين** وقت الترجمة (**`E0599`**).
 
 ---
 
@@ -512,24 +507,22 @@ fn main() {
 
 ## تحدي
 
-ابنِ بانيًا مؤمَّنًا بالأنواع (`AuditClientBuilder<H, P>`) داخل وحدة `audit_builder` مع `mod sealed` وعلامتَي `Missing(())` و `Set(())`، بحيث يقبل `host(&str)` و `port(u16)` ويرفض `port == 0` بـ `Option` (أو `Result`)، وتكون دالة `build(self) -> AuditClient` متاحة فقط على `<Set, Set>`. اختبر المسار الصالح في `main`.
+ابنِ بانيًا مؤمَّنًا بالأنواع (`AuditClientBuilder<H, P>`) داخل وحدة `audit_builder` مع `mod sealed` وحالتَي `Unset(())` و`Set<T>(T)` بحيث تحمل `Set<T>` القيمة مباشرةً دون `Option` أو `unwrap_or_default()`، ويقبل `host(&str)` و`port(u16)` مع رفض المضيف الفارغ والمنفذ `0` بـ `Result`، وتكون دالة `build(self) -> AuditClient` متاحة فقط على `<Set<String>, Set<u16>>`. اختبر المسار الصالح في `main`.
 <details><summary>الحل المقترح</summary>
 
 ```rust
 mod audit_builder {
-    use std::marker::PhantomData;
-
     mod sealed {
         pub trait Sealed {}
     }
 
     pub trait FieldState: sealed::Sealed {}
-    pub struct Missing(());
-    pub struct Set(());
-    impl sealed::Sealed for Missing {}
-    impl sealed::Sealed for Set {}
-    impl FieldState for Missing {}
-    impl FieldState for Set {}
+    pub struct Unset(());
+    pub struct Set<T>(T);
+    impl sealed::Sealed for Unset {}
+    impl<T> sealed::Sealed for Set<T> {}
+    impl FieldState for Unset {}
+    impl<T> FieldState for Set<T> {}
 
     pub struct AuditClient {
         host: String,
@@ -543,40 +536,39 @@ mod audit_builder {
     }
 
     pub struct AuditClientBuilder<H: FieldState, P: FieldState> {
-        host: Option<String>,
-        port: Option<u16>,
-        _state: PhantomData<fn() -> (H, P)>,
+        host: H,
+        port: P,
     }
 
-    impl AuditClientBuilder<Missing, Missing> {
+    impl AuditClientBuilder<Unset, Unset> {
         pub fn new() -> Self {
-            Self { host: None, port: None, _state: PhantomData }
+            Self { host: Unset(()), port: Unset(()) }
         }
     }
 
-    impl<P: FieldState> AuditClientBuilder<Missing, P> {
-        pub fn host(self, host: &str) -> Result<AuditClientBuilder<Set, P>, &'static str> {
+    impl<P: FieldState> AuditClientBuilder<Unset, P> {
+        pub fn host(self, host: &str) -> Result<AuditClientBuilder<Set<String>, P>, &'static str> {
             if host.trim().is_empty() {
                 return Err("empty host");
             }
-            Ok(AuditClientBuilder { host: Some(host.into()), port: self.port, _state: PhantomData })
+            Ok(AuditClientBuilder { host: Set(host.into()), port: self.port })
         }
     }
 
-    impl<H: FieldState> AuditClientBuilder<H, Missing> {
-        pub fn port(self, port: u16) -> Result<AuditClientBuilder<H, Set>, &'static str> {
+    impl<H: FieldState> AuditClientBuilder<H, Unset> {
+        pub fn port(self, port: u16) -> Result<AuditClientBuilder<H, Set<u16>>, &'static str> {
             if port == 0 {
                 return Err("port must be non-zero");
             }
-            Ok(AuditClientBuilder { host: self.host, port: Some(port), _state: PhantomData })
+            Ok(AuditClientBuilder { host: self.host, port: Set(port) })
         }
     }
 
-    impl AuditClientBuilder<Set, Set> {
+    impl AuditClientBuilder<Set<String>, Set<u16>> {
         pub fn build(self) -> AuditClient {
             AuditClient {
-                host: self.host.unwrap_or_default(),
-                port: self.port.unwrap_or_default(),
+                host: self.host.0,
+                port: self.port.0,
             }
         }
     }
