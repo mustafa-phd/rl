@@ -3227,6 +3227,162 @@ class TestRawStringEmbeddedDrillDetector(unittest.TestCase):
                 errors,
             )
 
+    def test_rejects_format_template_valid_cases_partial_fragment_and_negative_binding_spoilers_in_tests(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-06-demo" / "drills"
+            tests_dir = root / "exercises" / "ex-06-demo" / "tests"
+            drills_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+            (drills_dir / "01_main_drill.rs").write_text(
+                "pub trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }\n"
+                "pub fn fetch_one<T: for<'r> FromRow<'r>>(raw: &[u8]) -> Option<T> { let _ = raw; None }\n"
+                "pub fn evaluate_mutation_policy(ok: bool) -> bool { ok }\n"
+                "pub fn process_payment(ok: bool) -> bool { ok }\n"
+                "pub fn authorize_and_bill(ok: bool) -> bool { ok }\n"
+                "#[cfg(not(test))]\n"
+                "fn main() { let _ = evaluate_mutation_policy(true); }\n",
+                encoding="utf-8",
+            )
+            test_rs = tests_dir / "drill_guards.rs"
+
+            # 1) format!(...) template with escaped braces and HRTB generic fn body
+            test_rs.write_text(
+                "fn self_check() {\n"
+                '    let call_expr = "T::from_row(&local_row)";\n'
+                "    let sample = format!(\n"
+                '        r#"\n'
+                "        pub trait FromRow<'r>: Sized {{ fn from_row(raw: &'r str) -> Option<Self>; }}\n"
+                "        pub fn fetch_one<T: for<'r> FromRow<'r>>(raw: &[u8]) -> Option<T> {{\n"
+                "            let local_row = String::from_utf8(raw.to_vec()).ok()?;\n"
+                "            {call_expr}\n"
+                "        }}\n"
+                '        "#\n'
+                "    );\n"
+                "    let _ = sample;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any(
+                    "exercises/ex-06-demo/tests/drill_guards.rs" in e
+                    and "`format!(...)` template" in e
+                    and "fetch_one" in e
+                    and "learner-facing tests/" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+            # 2) Array/tuple fixture table (`valid_cases`) without `fn main()` when drill defines `fn main()`
+            test_rs.write_text(
+                "fn self_check() {\n"
+                "    let valid_cases = [\n"
+                '        ("01_main_drill.rs", r#"\n'
+                "        pub fn evaluate_mutation_policy(ok: bool) -> bool {\n"
+                "            if ok { true } else { false }\n"
+                "        }\n"
+                '        "#),\n'
+                "    ];\n"
+                "    let _ = valid_cases;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any(
+                    "exercises/ex-06-demo/tests/drill_guards.rs" in e
+                    and "evaluate_mutation_policy" in e
+                    and "learner-facing tests/" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+            # 3) Non-compiling partial fragment embedding a real drill function body
+            test_rs.write_text(
+                "fn self_check() {\n"
+                '    let fragment = r#"\n'
+                "    pub fn process_payment(ok: bool) -> bool {\n"
+                "        let lease = undefined_stub_lease();\n"
+                "        if ok { complete(lease) } else { abort(lease) }\n"
+                "    }\n"
+                '    "#;\n'
+                "    let _ = fragment;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any(
+                    "exercises/ex-06-demo/tests/drill_guards.rs" in e
+                    and "process_payment" in e
+                    and "non-stub drill function body" in e
+                    and "learner-facing tests/" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+            # 4) Negative-fixture binding embedding a real body for another drill function
+            test_rs.write_text(
+                "fn self_check() {\n"
+                '    let drill01_pub_field_bypass = r#"\n'
+                "    pub fn authorize_and_bill(ok: bool) -> bool {\n"
+                "        let v = verify(ok);\n"
+                "        protected(v)\n"
+                "    }\n"
+                '    "#;\n'
+                "    let _ = drill01_pub_field_bypass;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any(
+                    "exercises/ex-06-demo/tests/drill_guards.rs" in e
+                    and "authorize_and_bill" in e
+                    and "learner-facing tests/" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+            # 5) Legitimate negative bypass and synthetic fixtures with empty / todo!() stubs pass
+            test_rs.write_text(
+                "fn self_check() {\n"
+                "    let tampering_cases = [\n"
+                '        ("01_main_drill.rs", r#"\n'
+                "        pub fn authorize_and_bill(_ok: bool) -> bool { todo!() }\n"
+                "        pub fn process_payment(_ok: bool) -> bool {}\n"
+                '        "#),\n'
+                "    ];\n"
+                "    let valid_cases = [\n"
+                '        ("01_main_drill.rs", r#"\n'
+                "        pub fn evaluate_mutation_policy(ok: bool) -> bool {\n"
+                "            match ok { true => todo!(), false => todo!() }\n"
+                "        }\n"
+                '        "#),\n'
+                "    ];\n"
+                '    let call_expr = "T::from_row(todo!())";\n'
+                "    let sample = format!(\n"
+                '        r#"pub fn fetch_one<T: for<\'r> FromRow<\'r>>(_raw: &[u8]) -> Option<T> {{ let _ = {call_expr}; todo!() }}"#\n'
+                "    );\n"
+                "    let _ = (tampering_cases, valid_cases, sample);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
 
 
 class TestAntiSpoilerParserFixes(unittest.TestCase):
