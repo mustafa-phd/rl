@@ -2842,8 +2842,18 @@ def verify_pedagogical_ordering(
 
 _CONCEPT_FIRST_ENFORCED_LEVELS = (
     "level-01-",
+    "level-06-",
 )
 _POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(r"^#{2,3}\s+تفكيك صياغة\b")
+_LEVEL_06_FNV1A_BAN_RE = re.compile(
+    r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|0xcbf29ce484222325|0x100000001b3)",
+    re.I,
+)
+_LEVEL_06_FNV1A_LEGACY_EXEMPT = frozenset(
+    {
+        "level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
+    }
+)
 _L1_1_PREMATURE_CARGO_RE = re.compile(
     r"(?:\bCargo\.toml\b|\bcargo\s+(?:new|run|build|check|clippy|doc|fmt|test)\b)",
     re.I,
@@ -2865,17 +2875,17 @@ def verify_concept_first_opening(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce concept-first lesson openings across Level 1 and Lesson 1.1 invariants.
+    """Enforce concept-first lesson openings across Levels 1 & 6 and anti-regression invariants.
 
     Checks:
-    1. Level 1 (`level-01-foundations`): substantive plain-Arabic explanation MUST precede
-       the first Rust code block after its heading (bans top-heavy `## مثال عملي` followed
-       immediately by ```rust).
-    2. Level 1: no post-hoc `##/### تفكيك صياغة` breakdown after the first Rust code block.
-    3. Level 1: opening Rust snippet stays focused (<=10 non-empty lines in Lesson 1.1;
-       <=15 non-empty lines in Lessons 1.2–1.8).
+    1. Levels 1 & 6: substantive plain-Arabic explanation MUST precede the first Rust code
+       block after its heading (bans top-heavy `## مثال عملي` followed immediately by ```rust).
+    2. Levels 1 & 6: no post-hoc `##/### تفكيك صياغة` breakdown after the first Rust code block.
+    3. Levels 1 & 6: opening Rust snippet stays focused (<=10 non-empty lines in Lesson 1.1;
+       <=15 non-empty lines in other enforced lessons).
     4. Lesson 1.1: no `Cargo.toml`/`cargo new`/`cargo clippy`/`cargo doc` before the closing
        how-to-run section, and clean `as` type conversion MUST precede `as` casting pitfalls.
+    5. Level 6 security lessons: bans non-cryptographic FNV-1a inside Rust code blocks.
     """
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
@@ -2886,6 +2896,10 @@ def verify_concept_first_opening(
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
+    enforce_l6_fnv1a_ban = (
+        level_dir.startswith("level-06-")
+        and rel_posix not in _LEVEL_06_FNV1A_LEGACY_EXEMPT
+    )
     max_first_lines = 10 if is_l1_1 else 15
 
     lines = text.splitlines()
@@ -2913,7 +2927,14 @@ def verify_concept_first_opening(
                     first_rust_start = line_no
                     first_rust_lines = 0
                     counting_first_rust = True
-                    if seen_any_heading and prose_since_heading == 0:
+                    if (
+                        seen_any_heading
+                        and prose_since_heading == 0
+                        and not (
+                            level_dir.startswith("level-06-")
+                            and "ignore" in parse_fence_info_tokens(info)
+                        )
+                    ):
                         errors.append(
                             f"{rel_posix}:{line_no}: concept-first lint: first Rust code block "
                             "appears immediately after a heading with zero preceding explanation; "
@@ -2964,6 +2985,14 @@ def verify_concept_first_opening(
                 continue
             if counting_first_rust and line.strip():
                 first_rust_lines += 1
+            if enforce_l6_fnv1a_ban and fence_is_rust:
+                m_fnv = _LEVEL_06_FNV1A_BAN_RE.search(line)
+                if m_fnv:
+                    errors.append(
+                        f"{rel_posix}:{line_no}: concept-first lint: non-cryptographic FNV-1a "
+                        f"(`{m_fnv.group(0)}`) is forbidden in Level 6 security code; use a typed "
+                        "HMAC-SHA256 / SHA-256 abstraction or exact canonical matching instead"
+                    )
 
     if is_l1_1 and cast_pitfall_line is not None:
         if clean_cast_line is None or cast_pitfall_line <= clean_cast_line:
