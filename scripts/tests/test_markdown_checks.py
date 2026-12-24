@@ -598,6 +598,15 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "> **خريطة الدرس:** خريطة موجزة.\n\n"
                 "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
                 "## مثال عملي\n\n"
+                "شرح تمهيدي قبل أول شيفرة.\n\n"
+                "```rust,ignore\n"
+                "// [خارجي: يتطلب async-graphql]\n"
+                "fn intro() {}\n"
+                "```\n\n"
+                "### مثال مطوّل\n\n"
+                "فقرة أولى توضيحية.\n"
+                "فقرة ثانية توضيحية.\n"
+                "فقرة ثالثة توضيحية.\n\n"
                 f"```rust\n{big_external}\n```\n\n"
                 "### خطأ قريب\n\n"
                 "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
@@ -748,6 +757,15 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
             )
             lesson.write_text(
                 self._wrap_lesson(
+                    "شرح تمهيدي قبل أول شيفرة.\n\n"
+                    "```rust,ignore\n"
+                    "// [خارجي: يتطلب axum]\n"
+                    "fn intro() {}\n"
+                    "```\n\n"
+                    "### مثال مطوّل\n\n"
+                    "سطر تمهيدي أول.\n"
+                    "سطر تمهيدي ثانٍ.\n"
+                    "سطر تمهيدي ثالث.\n\n"
                     f"```rust\n{ext_a}\n```\n\n"
                     "### متابعة\n\n"
                     "سطر واحد.\n\n"
@@ -3173,6 +3191,391 @@ class TestConceptFirstOpening(unittest.TestCase):
             ),
             [],
         )
+
+    def test_enforces_all_four_arabic_breakdown_headings_across_levels_2_to_12(self) -> None:
+        cases = [
+            (
+                "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+                "### تفكيك صياغة Rust للتعدادات",
+            ),
+            (
+                "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md",
+                "### تشريح تراكيب Rust في بيئة no_std",
+            ),
+            (
+                "level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md",
+                "### تشريح سمات embedded-hal",
+            ),
+            (
+                "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md",
+                "## تفكيك التواقيع المعمارية",
+            ),
+        ]
+        for rel_path, heading in cases:
+            with self.subTest(rel_path=rel_path, heading=heading):
+                bad_md = (
+                    "# درس تجريبي\n\n"
+                    "## المقدمة\n\n"
+                    "شرح المفهوم قبل الكود.\n\n"
+                    "```rust\n"
+                    "let x = 42;\n"
+                    "assert_eq!(x, 42);\n"
+                    "```\n\n"
+                    f"{heading}\n"
+                )
+                errors = self._run(rel_path, bad_md)
+                self.assertTrue(
+                    any("post-code syntax breakdown" in e for e in errors),
+                    (rel_path, errors),
+                )
+
+    def test_enforces_zero_prose_and_opening_line_cap_across_levels_2_to_12(self) -> None:
+        rel_path = "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md"
+        body_16 = "\n".join(f"let v{i} = {i};" for i in range(16))
+        bad_md = (
+            "# 10.1 البرمجة بدون std\n\n"
+            "## مثال عملي\n\n"
+            "```rust\n"
+            f"{body_16}\n"
+            "```\n"
+        )
+        errors = self._run(rel_path, bad_md)
+        self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
+        self.assertTrue(any("exceeds limit of 15" in e for e in errors), errors)
+
+        body_15 = "\n".join(f"let v{i} = {i};" for i in range(15))
+        good_md = (
+            "# 10.1 البرمجة بدون std\n\n"
+            "## مثال عملي\n\n"
+            "شرح الفكرة أولاً قبل أي شيفرة.\n\n"
+            "```rust\n"
+            f"{body_15}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel_path, good_md), [])
+
+
+class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
+    def _run_short_fn_main(self, rel_path: str, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_short_fn_main_wrappers(md_file, md_body, root, errors)
+            return errors
+
+    def _run_ratchet(
+        self,
+        rel_path: str,
+        md_body: str,
+        *,
+        strict_all: bool = False,
+        ratchet_table: dict[str, int] | None = None,
+    ) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(
+                md_file,
+                md_body,
+                root,
+                errors,
+                strict_all=strict_all,
+                ratchet_table=ratchet_table,
+            )
+            return errors
+
+    def test_flags_short_fn_main_across_levels_2_to_12_and_allows_long_blocks(self) -> None:
+        rel_path = "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md"
+        short_md = (
+            "# 8.2 التنميط\n\n"
+            "## مثال\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 1 + 2;\n"
+            "    assert_eq!(x, 3);\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_short_fn_main(rel_path, short_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("short-fn-main lint", errors[0])
+
+        long_body = "\n".join(f"    let v{i} = {i};" for i in range(14))
+        long_md = (
+            "# 8.2 التنميط\n\n"
+            "## مثال\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            f"{long_body}\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_short_fn_main(rel_path, long_md), [])
+
+    def test_exempts_prepare_rust_block_source_modes_exit_code_and_l1_1_cargo_run(self) -> None:
+        rel_l10 = "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md"
+        exempt_md = (
+            "# 10.1\n\n"
+            "## أمثلة معفاة\n\n"
+            "شرح.\n\n"
+            "```rust\n"
+            "#[test]\n"
+            "fn demo_test() { assert_eq!(1 + 1, 2); }\n"
+            "fn main() {}\n"
+            "```\n\n"
+            "```rust,test\n"
+            "fn main() { let x = 1; assert_eq!(x, 1); }\n"
+            "```\n\n"
+            "```rust\n"
+            "#![no_std]\n"
+            "fn main() {}\n"
+            "```\n\n"
+            "```rust,nostd_lib\n"
+            "fn main() {}\n"
+            "```\n\n"
+            "```rust,lib\n"
+            "pub fn main() {}\n"
+            "```\n\n"
+            "```rust,ignore\n"
+            "fn main() { let x = 1; }\n"
+            "```\n\n"
+            "```rust\n"
+            "use std::process::ExitCode;\n"
+            "fn main() -> ExitCode { ExitCode::SUCCESS }\n"
+            "```\n\n"
+            "```rust\n"
+            "// fn main() { let x = 1; }\n"
+            "let s = \"fn main() {}\";\n"
+            "assert!(!s.is_empty());\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_short_fn_main(rel_l10, exempt_md), [])
+
+        # Lesson 1.1 closing cargo_run section is exempt, while earlier blocks are flagged.
+        l1_1_rel = "level-01-foundations/01-cargo-variables-and-types.md"
+        l1_1_good = (
+            "# 1.1 المتغيرات\n\n"
+            "## كيف تشغّل أول برنامج\n\n"
+            "شغّل البرنامج الكامل:\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    println!(\"Hello\");\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_short_fn_main(l1_1_rel, l1_1_good), [])
+
+        l1_1_bad = (
+            "# 1.1 المتغيرات\n\n"
+            "## البداية\n\n"
+            "مثال مبكر:\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            "}\n"
+            "```\n\n"
+            "## كيف تشغّل أول برنامج\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    println!(\"Hello\");\n"
+            "}\n"
+            "```\n"
+        )
+        l1_1_errors = self._run_short_fn_main(l1_1_rel, l1_1_bad)
+        self.assertEqual(len(l1_1_errors), 1, l1_1_errors)
+
+    def test_monotonic_ratchet_passes_exact_fails_growth_and_fails_stale_baseline(self) -> None:
+        rel_path = "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md"
+        one_violation_md = (
+            "# 9.4 التشويش\n\n"
+            "## مثال\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            "    assert_eq!(x, 1);\n"
+            "}\n"
+            "```\n"
+        )
+        two_violations_md = one_violation_md + "\n### تفكيك التواقيع\n"
+        clean_md = (
+            "# 9.4 التشويش\n\n"
+            "## مثال\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "let x = 1;\n"
+            "assert_eq!(x, 1);\n"
+            "```\n"
+        )
+        ratchet = {rel_path: 1}
+
+        # Exact match passes.
+        self.assertEqual(
+            self._run_ratchet(rel_path, one_violation_md, ratchet_table=ratchet),
+            [],
+        )
+
+        # Growth fails with both ratchet summary and underlying violations.
+        growth_errors = self._run_ratchet(rel_path, two_violations_md, ratchet_table=ratchet)
+        self.assertTrue(
+            any("exceeds ratchet baseline of 1" in e for e in growth_errors),
+            growth_errors,
+        )
+        self.assertTrue(any("short-fn-main lint" in e for e in growth_errors), growth_errors)
+        self.assertTrue(
+            any("post-code syntax breakdown" in e for e in growth_errors),
+            growth_errors,
+        )
+
+        # Stale baseline fails prompting cleanup.
+        stale_errors = self._run_ratchet(rel_path, clean_md, ratchet_table=ratchet)
+        self.assertEqual(len(stale_errors), 1, stale_errors)
+        self.assertIn("stale ratchet baseline", stale_errors[0])
+        self.assertIn("remove its entry", stale_errors[0])
+
+        # Partial improvement also fails prompting lowering the baseline.
+        partial_stale = self._run_ratchet(
+            rel_path, one_violation_md, ratchet_table={rel_path: 2}
+        )
+        self.assertEqual(len(partial_stale), 1, partial_stale)
+        self.assertIn("stale ratchet baseline", partial_stale[0])
+        self.assertIn("lower its baseline", partial_stale[0])
+
+        # --strict-pedagogy-all bypasses ratchet and reports every violation.
+        strict_errors = self._run_ratchet(
+            rel_path, one_violation_md, strict_all=True, ratchet_table=ratchet
+        )
+        self.assertEqual(len(strict_errors), 1, strict_errors)
+        self.assertIn("short-fn-main lint", strict_errors[0])
+
+    def test_cli_strict_pedagogy_all_bypasses_ratchet_without_mutating_files(self) -> None:
+        rel_path = "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md"
+        lesson_md = (
+            "# 9.4 التشويش\n\n"
+            "> **خريطة الدرس:** خريطة موجزة.\n\n"
+            "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+            "## مثال عملي\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 1;\n"
+            "    assert_eq!(x, 1);\n"
+            "}\n"
+            "```\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            "---\n\n"
+            "- النقطة الأولى.\n"
+            "- النقطة الثانية.\n"
+            "- النقطة الثالثة.\n\n"
+            "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n\n"
+            "[العودة إلى فهرس المستوى](README.md)\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+            lesson_file = root / rel_path
+            lesson_file.parent.mkdir(parents=True)
+            lesson_file.write_text(lesson_md, encoding="utf-8")
+            (lesson_file.parent / "README.md").write_text(
+                f"# المستوى 9\n\n- [9.4]({lesson_file.name})\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                f"# الدورة\n\n- [9.4]({rel_path})\n",
+                encoding="utf-8",
+            )
+
+            # With default ratchet (rel_path has baseline 1), CLI passes.
+            rc_ratcheted = verify_course.main(
+                ["--root", str(root), "--skip-compile", "--no-check-starter-fail"]
+            )
+            self.assertEqual(rc_ratcheted, 0)
+
+            # With --strict-pedagogy-all, CLI fails on the ratcheted violation and leaves file intact.
+            rc_strict = verify_course.main(
+                [
+                    "--root",
+                    str(root),
+                    "--skip-compile",
+                    "--no-check-starter-fail",
+                    "--strict-pedagogy-all",
+                ]
+            )
+            self.assertEqual(rc_strict, 1)
+            self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
+
+    def test_l10_l12_bans_typestate_lint_allow_pragma_in_rust_blocks_only(self) -> None:
+        for rel_path in (
+            "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md",
+            "level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md",
+            "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md",
+        ):
+            with self.subTest(rel_path=rel_path):
+                bad_md = (
+                    "# درس\n\n"
+                    "## مثال\n\n"
+                    "شرح.\n\n"
+                    "```rust\n"
+                    "// typestate-lint: allow (bypass)\n"
+                    "struct S;\n"
+                    "```\n"
+                )
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = pathlib.Path(tmp)
+                    md_file = root / rel_path
+                    md_file.parent.mkdir(parents=True)
+                    md_file.write_text(bad_md, encoding="utf-8")
+                    errors: list[str] = []
+                    verify_course.verify_l10_l12_no_typestate_allow_pragmas(
+                        md_file, bad_md, root, errors
+                    )
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn("typestate-pragma lint", errors[0])
+
+        # Allowed in Level 2 lessons and in prose outside Rust blocks in Levels 10-12.
+        l2_rel = "level-02-domain-and-abstractions/02-typestate-and-invariants.md"
+        l10_prose_only = (
+            "# 10.1\n\n"
+            "لا تستخدم `// typestate-lint: allow` في الكود.\n\n"
+            "```rust\n"
+            "let ok = 1;\n"
+            "```\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l2_file = root / l2_rel
+            l2_file.parent.mkdir(parents=True)
+            l2_md = "```rust\n// typestate-lint: allow\nstruct S;\n```\n"
+            l2_file.write_text(l2_md, encoding="utf-8")
+            errs_l2: list[str] = []
+            verify_course.verify_l10_l12_no_typestate_allow_pragmas(
+                l2_file, l2_md, root, errs_l2
+            )
+            self.assertEqual(errs_l2, [])
+
+            l10_file = root / "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md"
+            l10_file.parent.mkdir(parents=True)
+            l10_file.write_text(l10_prose_only, encoding="utf-8")
+            errs_l10: list[str] = []
+            verify_course.verify_l10_l12_no_typestate_allow_pragmas(
+                l10_file, l10_prose_only, root, errs_l10
+            )
+            self.assertEqual(errs_l10, [])
 
 
 if __name__ == "__main__":

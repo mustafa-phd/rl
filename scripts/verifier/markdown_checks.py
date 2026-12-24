@@ -48,6 +48,7 @@ from verifier.snapshot import (  # noqa: E402
     use_snapshot,
 )
 from verifier.core import (  # noqa: E402
+    ACTIVE_NO_STD_RE,
     BLOCKQUOTE_PREFIX_RE,
     COURSE_FORBIDDEN_GAMEDEV_RE,
     COURSE_FORBIDDEN_GUI_RE,
@@ -2878,11 +2879,9 @@ def verify_pedagogical_ordering(
             )
 
 
-_CONCEPT_FIRST_ENFORCED_LEVELS = (
-    "level-01-",
-    "level-06-",
+_POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(
+    r"^#{2,3}\s+(?:تفكيك صياغة|تشريح تراكيب|تشريح سمات|تفكيك التواقيع)\b"
 )
-_POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(r"^#{2,3}\s+تفكيك صياغة\b")
 _LEVEL_06_FNV1A_BAN_RE = re.compile(
     r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|0xcbf29ce484222325|0x100000001b3)",
     re.I,
@@ -2897,7 +2896,7 @@ _L1_1_PREMATURE_CARGO_RE = re.compile(
     re.I,
 )
 _L1_1_CARGO_CLOSING_HEADING_RE = re.compile(
-    r"^##\s+.*(?:كيف تشغّل|تشغيل|Cargo)", re.I
+    r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل|Cargo)", re.I
 )
 _L1_1_CLEAN_CAST_HEADING_RE = re.compile(
     r"^#{2,3}\s+.*(?:ما هو تحويل الأنواع|تحويل الأنواع)", re.I
@@ -2906,6 +2905,28 @@ _L1_1_CAST_PITFALL_HEADING_RE = re.compile(
     r"^#{2,3}\s+.*(?:فخاخ\s+`?as`?|Truncation|اقتطاع)", re.I
 )
 
+DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 15
+_SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_lib"})
+_SHORT_FN_MAIN_TEST_ATTR_RE = re.compile(r"#\[\s*test\s*\]")
+_L10_L12_LEVEL_PREFIXES = ("level-10-", "level-11-", "level-12-")
+_TYPESTATE_ALLOW_PRAGMA_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
+
+# Monotonic per-lesson baseline for remaining curriculum-wide pedagogy violations
+# (concept-first opening + expanded post-code breakdown headings + short `fn main()`
+# wrappers <= 15 non-empty lines). Lessons omitted from this table enforce a strict
+# 0-violation limit immediately. Both growth (> baseline) and stale baselines
+# (< baseline) fail verification so debt can only ratchet downward to 0.
+CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {
+    "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md": 1,
+    "level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md": 1,
+    "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md": 1,
+    "level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md": 1,
+    "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md": 1,
+    "level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md": 1,
+    "level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md": 1,
+    "level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md": 1,
+}
+
 
 def verify_concept_first_opening(
     file_path: pathlib.Path,
@@ -2913,14 +2934,15 @@ def verify_concept_first_opening(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce concept-first lesson openings across Levels 1 & 6 and anti-regression invariants.
+    """Enforce concept-first lesson openings across all 12 levels and anti-regression invariants.
 
     Checks:
-    1. Levels 1 & 6: substantive plain-Arabic explanation MUST precede the first Rust code
+    1. Levels 1–12: substantive plain-Arabic explanation MUST precede the first Rust code
        block after its heading (bans top-heavy `## مثال عملي` followed immediately by ```rust).
-    2. Levels 1 & 6: no post-hoc `##/### تفكيك صياغة` breakdown after the first Rust code block.
-    3. Levels 1 & 6: opening Rust snippet stays focused (<=10 non-empty lines in Lesson 1.1;
-       <=15 non-empty lines in other enforced lessons).
+    2. Levels 1–12: no post-hoc syntax breakdown heading (`تفكيك صياغة`, `تشريح تراكيب`,
+       `تشريح سمات`, `تفكيك التواقيع`) after the first Rust code block.
+    3. Levels 1–12: opening Rust snippet stays focused (<=10 non-empty lines in Lesson 1.1;
+       <=15 non-empty lines in Lessons 1.2–12).
     4. Lesson 1.1: no `Cargo.toml`/`cargo new`/`cargo clippy`/`cargo doc` before the closing
        how-to-run section, and clean `as` type conversion MUST precede `as` casting pitfalls.
     5. Level 6 security lessons: bans non-cryptographic FNV-1a inside Rust code blocks.
@@ -2930,7 +2952,7 @@ def verify_concept_first_opening(
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
     level_dir = rel.parts[0]
-    if not level_dir.startswith(_CONCEPT_FIRST_ENFORCED_LEVELS):
+    if not level_dir.startswith("level-"):
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
@@ -3038,6 +3060,168 @@ def verify_concept_first_opening(
                 f"{rel_posix}:{cast_pitfall_line}: concept-first lint: Lesson 1.1 explains `as` "
                 "casting pitfalls before teaching basic `as` type conversion"
             )
+
+
+def verify_short_fn_main_wrappers(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_lines: int = DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
+) -> None:
+    """Flag short Rust lesson snippets (<= max_lines non-empty lines) wrapped in `fn main()`.
+
+    Applies across all 12 levels (Levels 1.1–12), aligning exemptions with
+    `prepare_rust_block_source` in `scripts/verifier/core.py`:
+    - skips `test` (`#[test]` / `test` fence), `nostd_lib` (`#![no_std]` / `nostd_lib` fence),
+      `lib`, and `ignore` blocks,
+    - skips `fn main() -> ...` (e.g., `ExitCode` or `Result<...>`),
+    - skips Lesson 1.1 closing `cargo_run` section blocks.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    if not rel.parts[0].startswith("level-"):
+        return
+
+    is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
+    cargo_closing_line: Optional[int] = None
+    if is_l1_1:
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if not in_fence:
+                opened = _parse_fence_open(line)
+                if opened is not None:
+                    fence_char, fence_len, _ = opened
+                    in_fence = True
+                    continue
+                if line.startswith("##") and _L1_1_CARGO_CLOSING_HEADING_RE.match(line):
+                    cargo_closing_line = line_no
+                    break
+            elif _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        lowered_tokens = {tok.lower() for tok in block.info_tokens}
+        if lowered_tokens & _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS:
+            continue
+        _, compile_mode = classify_block(block)
+        if compile_mode != "bin":
+            continue
+        if is_l1_1 and cargo_closing_line is not None and block.line_no >= cargo_closing_line:
+            continue
+
+        non_empty_count = sum(1 for ln in block.body.splitlines() if ln.strip())
+        if non_empty_count > max_lines:
+            continue
+
+        masked_body = _mask_rust_strings_and_comments(block.body)
+        if _SHORT_FN_MAIN_TEST_ATTR_RE.search(masked_body) or ACTIVE_NO_STD_RE.search(
+            masked_body
+        ):
+            continue
+
+        if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: short-fn-main lint: short Rust snippet "
+                f"({non_empty_count} non-empty lines <= {max_lines}) wraps code in `fn main()`; "
+                "omit `fn main()` boilerplate and rely on background auto-wrapping"
+            )
+
+
+def verify_curriculum_pedagogy(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    strict_all: bool = False,
+    ratchet_table: Optional[Dict[str, int]] = None,
+    max_short_fn_main_lines: int = DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES,
+) -> None:
+    """Enforce curriculum-wide concept-first and short `fn main()` rules with a monotonic ratchet.
+
+    When `strict_all=True` (via `--strict-pedagogy-all`), bypasses the ratchet table and
+    reports every remaining violation across all 12 levels. Otherwise:
+    - fails if a lesson exceeds its recorded baseline (growth),
+    - fails if a baselined lesson now has fewer violations than recorded (stale baseline),
+    - enforces a strict 0-violation limit for all lessons not in `ratchet_table`.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    if not rel.parts[0].startswith("level-"):
+        return
+
+    pedagogy_violations: List[str] = []
+    verify_concept_first_opening(file_path, text, repo_root, pedagogy_violations)
+    verify_short_fn_main_wrappers(
+        file_path,
+        text,
+        repo_root,
+        pedagogy_violations,
+        max_lines=max_short_fn_main_lines,
+    )
+
+    if strict_all:
+        errors.extend(pedagogy_violations)
+        return
+
+    table = CURRICULUM_PEDAGOGY_RATCHET if ratchet_table is None else ratchet_table
+    baseline = table.get(rel_posix, 0)
+    actual = len(pedagogy_violations)
+
+    if actual > baseline:
+        if baseline > 0:
+            errors.append(
+                f"{rel_posix}: pedagogy-ratchet lint: lesson has {actual} pedagogy violation(s) "
+                f"(exceeds ratchet baseline of {baseline}); fix the new violation(s) instead of "
+                "raising the baseline"
+            )
+        errors.extend(pedagogy_violations)
+    elif actual < baseline:
+        action = (
+            "remove its entry from CURRICULUM_PEDAGOGY_RATCHET"
+            if actual == 0
+            else f"lower its baseline in CURRICULUM_PEDAGOGY_RATCHET from {baseline} to {actual}"
+        )
+        errors.append(
+            f"{rel_posix}: pedagogy-ratchet lint: stale ratchet baseline ({baseline} recorded, "
+            f"{actual} found); {action}"
+        )
+
+
+def verify_l10_l12_no_typestate_allow_pragmas(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ban `// typestate-lint: allow` bypass pragmas in Levels 10–12 lesson Rust code blocks."""
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    if not rel.parts[0].startswith(_L10_L12_LEVEL_PREFIXES):
+        return
+
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        for offset, code_line in enumerate(block.body.splitlines(), 1):
+            if _TYPESTATE_ALLOW_PRAGMA_RE.search(code_line):
+                errors.append(
+                    f"{rel_posix}:{block.line_no + offset}: typestate-pragma lint: "
+                    "`// typestate-lint: allow` pragma is forbidden in Levels 10–12 lesson Rust "
+                    "blocks; fix the typestate design instead of bypassing the lint"
+                )
 
 
 
