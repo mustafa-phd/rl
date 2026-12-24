@@ -1,0 +1,355 @@
+//! الدرس 9.2: بدائيات التشفير المصادَق (`SecretKey`، [`AeadError`]، [`NonceSequence`]،
+//! واشتقاق `Nonce` الحتمي والمقارنة ثابتة الزمن).
+
+use std::fmt;
+use std::num::NonZeroU64;
+
+pub use secret_primitives::{
+    AesGcmInboundNonce, AesGcmNonceCounter, AesGcmNonceDomain, AesGcmOutboundNonce, CtDigest32,
+    InboundNonce, NonceDomain, OutboundNonce, SecretBuffer, SecretKeyBytes, constant_time_eq,
+};
+use subtle::{Choice, ConstantTimeEq};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// طول وسم مصادقة `AES-256-GCM` بالبايتات (128-bit = 16 بايت).
+pub const AES_GCM_TAG_LEN: usize = 16;
+
+/// مفتاح سري بطول 256-bit يُصفَّر تلقائيًا عند الخروج من النطاق ويخفي قيمته في `Debug`
+/// ويُقارن بزمن ثابت عبر [`ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
+///
+/// ```compile_fail,E0369
+/// use level_09_crypto_pqc::aead::SecretKey;
+///
+/// let a = SecretKey::new([0x11u8; 32]);
+/// let b = SecretKey::new([0x11u8; 32]);
+/// // ❌ خطأ ترجمة E0369: SecretKey لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+/// let _ = a == b;
+/// ```
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct SecretKey(SecretKeyBytes<32>);
+
+impl SecretKey {
+    /// ينشئ مفتاحًا سريًا محميًا بـ `ZeroizeOnDrop`.
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(SecretKeyBytes::new(bytes))
+    }
+
+    /// ينشئ مفتاحًا سريًا بتهيئة `[0u8; 32]` مباشرة داخل `SecretKey` وملء البايتات في الموضع
+    /// دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
+        Self(SecretKeyBytes::from_writer(fill))
+    }
+
+    /// ينشئ مفتاحًا سريًا بملء البايتات في الموضع عبر دالة قد تفشل؛
+    /// وعند الفشل يُصفَّر المفتاح الجزئي تلقائيًا عبر `ZeroizeOnDrop`.
+    pub fn try_from_writer<E>(
+        fill: impl FnOnce(&mut [u8; 32]) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        Ok(Self(SecretKeyBytes::try_from_writer(fill)?))
+    }
+
+    /// يعير بايتات المفتاح للاستخدام المباشر في بدائيات التشفير دون نسخ غير ضروري.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+}
+
+impl ConstantTimeEq for SecretKey {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.0.ct_eq(&other.0)
+    }
+}
+
+impl fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretKey([REDACTED])")
+    }
+}
+
+/// السقف الافتراضي لعدد الرسائل المشفَّرة بمفتاح `AES-256-GCM` واحد قبل وجوب إعادة توليد المفتاح
+/// (`2^23` رسالة وفق RFC 9001 §6.6 للحد من احتمالية تصادم وسم المصادقة وتآكل حدود أمان GCM).
+pub const DEFAULT_MAX_MESSAGES: u64 = 1 << 23;
+
+pub(super) const DEFAULT_MAX_MESSAGES_NONZERO: NonZeroU64 =
+    NonZeroU64::new(DEFAULT_MAX_MESSAGES).unwrap();
+
+/// أخطاء التشفير وفك التشفير المصادَق (AEAD).
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AeadError {
+    #[error("AES-256-GCM encryption failed")]
+    EncryptionFailed,
+    #[error("AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong key)")]
+    AuthenticationFailed,
+    #[error("AEAD deterministic nonce sequence counter exhausted (u64::MAX)")]
+    NonceOverflow,
+    #[error("AEAD key usage limit reached; rekeying required before encrypting more messages")]
+    RekeyRequired,
+    #[error("AEAD frame sequence number rejected by anti-replay window")]
+    ReplayDetected,
+    #[error("HKDF-SHA256 directional session key derivation failed")]
+    KeyDerivationFailed,
+}
+
+/// يبني `Nonce` حتميًا بطول 96-bit على طريقة TLS 1.3 (`static_iv XOR seq_u64`
+/// بترتيب Big-Endian على البايتات الثمانية الأخيرة) لمنع تصادم الـ `Nonce` حتى `2^64` رسالة.
+pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
+    let mut nonce = *static_iv;
+    for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+        *dst ^= src;
+    }
+    nonce
+}
+
+/// يشتق قيمة `InboundNonce` حتمية بطول 96-bit لفك تشفير إطار وارد برقم تسلسل `seq`.
+pub fn derive_inbound_nonce(static_iv: &[u8; 12], seq: u64) -> InboundNonce<AesGcmNonceDomain> {
+    InboundNonce::from_bytes(derive_nonce(static_iv, seq))
+}
+
+/// مولّد `Nonce` حتمي رتيب (`IV ^ seq_u64`) يفرض حدًّا أقصى لعدد الرسائل قبل إعادة توليد المفتاح
+/// (`max_messages`، الافتراضي [`DEFAULT_MAX_MESSAGES`] = `2^23` وفق RFC 9001 §6.6)
+/// ويرفض الالتفاف عند استنفاد `u64::MAX`.
+///
+/// لا يطبّق `Clone` عمدًا؛ لأن نسخ `(static_iv, next_seq)` يسمح بإصدار نفس الـ `Nonce`
+/// مرتين تحت نفس المفتاح، وهو ما يكسر سرية ومصادقة `AES-256-GCM`.
+///
+/// ```compile_fail,E0599
+/// use level_09_crypto_pqc::aead::{NonceSequence, SecretKeyBytes};
+///
+/// let nonces = NonceSequence::new(SecretKeyBytes::new([0x07u8; 12]));
+/// // ❌ خطأ ترجمة E0599: `NonceSequence` لا يطبّق `Clone` لمنع تكرار الـ Nonce
+/// let _dup = nonces.clone();
+/// ```
+#[derive(ZeroizeOnDrop)]
+pub struct NonceSequence {
+    counter: AesGcmNonceCounter,
+    #[zeroize(skip)]
+    emitted: u64,
+    #[zeroize(skip)]
+    max_messages: u64,
+}
+
+impl fmt::Debug for NonceSequence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NonceSequence")
+            .field("static_iv", &"[REDACTED]")
+            .field("next_seq", &self.counter.next_seq())
+            .field("emitted", &self.emitted)
+            .field("max_messages", &self.max_messages)
+            .finish()
+    }
+}
+
+impl NonceSequence {
+    /// ينشئ مولّد `Nonce` يبدأ من رقم التسلسل `0` فوق `static_iv` محمي بـ [`SecretKeyBytes<12>`]
+    /// مع سقف إعادة توليد المفتاح الافتراضي [`DEFAULT_MAX_MESSAGES`] (`1 << 23`).
+    pub fn new(static_iv: SecretKeyBytes<12>) -> Self {
+        Self::with_limit(static_iv, DEFAULT_MAX_MESSAGES)
+    }
+
+    /// ينشئ مولّد `Nonce` يبدأ من `0` فوق `static_iv` محمي بـ [`SecretKeyBytes<12>`]
+    /// مع سقف رسائل مخصّص (`max_messages`) يفرض إعادة توليد المفتاح عند بلوغه.
+    pub fn with_limit(static_iv: SecretKeyBytes<12>, max_messages: u64) -> Self {
+        Self {
+            counter: AesGcmNonceCounter::new(*static_iv.as_bytes()),
+            emitted: 0,
+            max_messages,
+        }
+    }
+
+    /// ينشئ مولّد `Nonce` يبدأ من رقم تسلسل محدد (مفيد لاختبار حدّ `u64::MAX`)
+    /// مع الإبقاء على سقف [`DEFAULT_MAX_MESSAGES`]. محجوب في بناء الإنتاج الافتراضي.
+    #[cfg(any(test, feature = "test-vectors"))]
+    pub fn starting_at(static_iv: SecretKeyBytes<12>, start_seq: u64) -> Self {
+        Self {
+            counter: AesGcmNonceCounter::starting_at(*static_iv.as_bytes(), start_seq),
+            emitted: 0,
+            max_messages: DEFAULT_MAX_MESSAGES,
+        }
+    }
+
+    /// يعيد الحد الأقصى لعدد الرسائل المسموح بتشفيرها قبل وجوب إعادة توليد المفتاح.
+    pub fn max_messages(&self) -> u64 {
+        self.max_messages
+    }
+
+    /// يعيد عدد قيم `Nonce` الصادرة حتى الآن تحت هذا المفتاح.
+    pub fn emitted(&self) -> u64 {
+        self.emitted
+    }
+
+    /// يعيد رقم التسلسل القادم الذي سيُصدر عند الاستدعاء التالي (أو `None` عند استنفاد `u64::MAX`).
+    pub fn next_seq(&self) -> Option<u64> {
+        self.counter.next_seq()
+    }
+
+    /// ينتج `(nonce, seq)` التالي كقيمة صادرة أفينية أحادية الاستخدام ([`AesGcmOutboundNonce`])؛
+    /// ويرجع `Err(AeadError::RekeyRequired)` عند بلوغ `max_messages`
+    /// أو `Err(AeadError::NonceOverflow)` بعد استنفاد `u64::MAX`.
+    pub fn next_nonce(&mut self) -> Result<(AesGcmOutboundNonce, u64), AeadError> {
+        if self.emitted >= self.max_messages {
+            return Err(AeadError::RekeyRequired);
+        }
+        let (nonce, seq) = self.counter.next_nonce().ok_or(AeadError::NonceOverflow)?;
+        self.emitted += 1;
+        Ok((nonce, seq))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aead::session::{Active, AeadOpener, AeadSealer, RekeyNeeded, SealerStep};
+
+    #[test]
+    fn constant_time_equality_behaves_correctly() {
+        let tag_a = [0xABu8; 32];
+        let tag_b = [0xABu8; 32];
+        let mut tag_c = [0xABu8; 32];
+        tag_c[31] ^= 0x01;
+
+        assert!(constant_time_eq(&tag_a, &tag_b));
+        assert!(!constant_time_eq(&tag_a, &tag_c));
+        assert!(!constant_time_eq(&tag_a, &tag_a[..16]));
+    }
+
+    #[test]
+    fn secret_key_debug_redacts_material_and_zeroizes_explicitly() {
+        let mut key = SecretKey::new([0xDEu8; 32]);
+        let same_key = SecretKey::new([0xDEu8; 32]);
+        let diff_key = SecretKey::new([0xDFu8; 32]);
+        assert!(bool::from(key.ct_eq(&same_key)));
+        assert!(!bool::from(key.ct_eq(&diff_key)));
+
+        let rendered = format!("{key:?}");
+        assert_eq!(rendered, "SecretKey([REDACTED])");
+        assert!(!rendered.contains("222"));
+        assert!(!rendered.contains("DE"));
+
+        key.zeroize();
+        assert_eq!(key.as_bytes(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn secret_buffer_and_secret_key_implement_zeroize_on_drop_and_redact_debug() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<SecretKey>();
+        assert_zeroize_on_drop::<SecretKeyBytes<32>>();
+        assert_zeroize_on_drop::<SecretKeyBytes<12>>();
+        assert_zeroize_on_drop::<SecretBuffer>();
+        assert_zeroize_on_drop::<NonceSequence>();
+        assert_zeroize_on_drop::<AeadSealer<Active>>();
+        assert_zeroize_on_drop::<AeadSealer<RekeyNeeded>>();
+        assert_zeroize_on_drop::<SealerStep>();
+        assert_eq!(std::mem::size_of::<Active>(), 0);
+        assert_eq!(std::mem::size_of::<RekeyNeeded>(), 0);
+        assert_zeroize_on_drop::<AeadOpener>();
+        assert_zeroize_on_drop::<AesGcmOutboundNonce>();
+        assert_zeroize_on_drop::<AesGcmInboundNonce>();
+
+        let buf = SecretBuffer::new(b"sensitive-aead-plaintext".to_vec());
+        let rendered = format!("{buf:?}");
+        assert_eq!(rendered, "SecretBuffer([REDACTED])");
+        assert!(!rendered.contains("sensitive-aead-plaintext"));
+    }
+
+    #[test]
+    fn nonce_sequence_implements_zeroize_on_drop_and_redacts_static_iv_in_debug() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<NonceSequence>();
+
+        let iv = [
+            0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC,
+        ];
+        let mut seq = NonceSequence::with_limit(SecretKeyBytes::new(iv), 16);
+        let _ = seq.next_nonce().unwrap();
+
+        let rendered = format!("{seq:?}");
+        assert!(rendered.contains("NonceSequence"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("emitted: 1"));
+        assert!(rendered.contains("max_messages: 16"));
+        for byte in iv {
+            assert!(
+                !rendered.contains(&byte.to_string()),
+                "Debug output leaked static_iv byte {byte}: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn secret_key_in_place_constructors_populate_and_propagate_errors() {
+        let key = SecretKey::from_writer(|out| out.copy_from_slice(&[0x5Au8; 32]));
+        assert_eq!(key.as_bytes(), &[0x5Au8; 32]);
+
+        let ok_key: Result<SecretKey, &str> = SecretKey::try_from_writer(|out| {
+            out.fill(0xA5);
+            Ok(())
+        });
+        assert_eq!(ok_key.unwrap().as_bytes(), &[0xA5u8; 32]);
+
+        let err_key: Result<SecretKey, &str> = SecretKey::try_from_writer(|out| {
+            out[0] = 0xFF;
+            Err("kdf failed")
+        });
+        assert_eq!(err_key.unwrap_err(), "kdf failed");
+    }
+
+    #[test]
+    fn deterministic_nonce_sequence_xors_counter_and_rejects_u64_overflow() {
+        let iv = [
+            0x10, 0x20, 0x30, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F,
+        ];
+        let mut seq_gen = NonceSequence::new(SecretKeyBytes::new(iv));
+
+        let (n0, s0) = seq_gen.next_nonce().unwrap();
+        let (n1, s1) = seq_gen.next_nonce().unwrap();
+        let n0_bytes = n0.consume_with(|b| *b);
+        let n1_bytes = n1.consume_with(|b| *b);
+        assert_eq!(s0, 0);
+        assert_eq!(s1, 1);
+        assert_eq!(&n0_bytes, &iv);
+        assert_eq!(&n1_bytes[0..4], &iv[0..4]);
+        assert_eq!(n1_bytes[11], 0x0F ^ 0x01);
+        assert_ne!(n0_bytes, n1_bytes);
+        assert_eq!(derive_nonce(&iv, 1), n1_bytes);
+
+        // عند الوصول إلى u64::MAX يُسمح باستخدامه مرة واحدة ثم يُرفض الالتفاف بـ NonceOverflow
+        let mut near_limit = NonceSequence::starting_at(SecretKeyBytes::new(iv), u64::MAX);
+        let (n_max, s_max) = near_limit.next_nonce().unwrap();
+        assert_eq!(s_max, u64::MAX);
+        assert_eq!(n_max.consume_with(|b| *b), derive_nonce(&iv, u64::MAX));
+        assert_eq!(
+            near_limit.next_nonce().unwrap_err(),
+            AeadError::NonceOverflow
+        );
+    }
+
+    #[test]
+    fn nonce_sequence_enforces_rekeying_limit() {
+        let iv = [0xAAu8; 12];
+
+        // السقف الافتراضي مطابق لـ RFC 9001 §6.6 (2^23 رسالة)
+        let default_seq = NonceSequence::new(SecretKeyBytes::new(iv));
+        assert_eq!(default_seq.max_messages(), DEFAULT_MAX_MESSAGES);
+        assert_eq!(default_seq.max_messages(), 1 << 23);
+        assert_eq!(default_seq.emitted(), 0);
+
+        // فرض سقف مخصّص عبر with_limit
+        let mut limited = NonceSequence::with_limit(SecretKeyBytes::new(iv), 3);
+        assert_eq!(limited.next_nonce().unwrap().1, 0);
+        assert_eq!(limited.next_nonce().unwrap().1, 1);
+        assert_eq!(limited.next_nonce().unwrap().1, 2);
+        assert_eq!(limited.emitted(), 3);
+        assert_eq!(limited.next_nonce().unwrap_err(), AeadError::RekeyRequired);
+        assert_eq!(limited.next_nonce().unwrap_err(), AeadError::RekeyRequired);
+
+        // سقف صفري يرفض التشفير فورًا ويطلب إعادة توليد المفتاح
+        let mut zero_limit = NonceSequence::with_limit(SecretKeyBytes::new(iv), 0);
+        assert_eq!(
+            zero_limit.next_nonce().unwrap_err(),
+            AeadError::RekeyRequired
+        );
+    }
+}
