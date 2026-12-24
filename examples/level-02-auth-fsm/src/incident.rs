@@ -6,7 +6,7 @@
 //! لأن المترجم لا يستطيع معرفة حالة كل سجل مسبقًا، ولأن السجلات ذات الحالات المختلفة يجب أن تعيش
 //! معًا في المجموعة نفسها وتُدقَّق انتقالاتها عبر مصرف تدقيق خارجي (`&dyn AuditSink`).
 
-use crate::{AuditSink, UserId};
+use crate::{AuditEvent, AuditSink, UserId};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -178,7 +178,7 @@ impl IncidentStore {
             return Err(IncidentError::DuplicateIncident(id));
         }
         self.rows.insert(id, record);
-        audit.record(&format!("incident:detected:{}", id.get()));
+        audit.record(AuditEvent::IncidentDetected { incident_id: id });
         Ok(())
     }
 
@@ -199,7 +199,7 @@ impl IncidentStore {
         match &record.status {
             IncidentStatus::Detected { .. } => {
                 record.status = IncidentStatus::Triaged { analyst, severity };
-                audit.record(&format!("incident:triaged:{}", id.get()));
+                audit.record(AuditEvent::IncidentTriaged { incident_id: id });
                 Ok(())
             }
             other => Err(IncidentError::InvalidTransition {
@@ -220,7 +220,7 @@ impl IncidentStore {
         match &record.status {
             IncidentStatus::Triaged { .. } => {
                 record.status = IncidentStatus::Contained { isolated_at_unix };
-                audit.record(&format!("incident:contained:{}", id.get()));
+                audit.record(AuditEvent::IncidentContained { incident_id: id });
                 Ok(())
             }
             other => Err(IncidentError::InvalidTransition {
@@ -247,7 +247,7 @@ impl IncidentStore {
                 record.status = IncidentStatus::Resolved {
                     root_cause: root_cause.to_owned(),
                 };
-                audit.record(&format!("incident:resolved:{}", id.get()));
+                audit.record(AuditEvent::IncidentResolved { incident_id: id });
                 Ok(())
             }
             other => Err(IncidentError::InvalidTransition {
@@ -325,6 +325,15 @@ mod tests {
                 from: "Resolved",
                 to: "Resolved",
             })
+        );
+        assert_eq!(
+            audit.events(),
+            vec![
+                AuditEvent::IncidentDetected { incident_id: id },
+                AuditEvent::IncidentTriaged { incident_id: id },
+                AuditEvent::IncidentContained { incident_id: id },
+                AuditEvent::IncidentResolved { incident_id: id },
+            ]
         );
         assert_eq!(
             audit.entries(),

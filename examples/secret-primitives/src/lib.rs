@@ -60,8 +60,17 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use subtle::{Choice, ConstantTimeEq};
+pub use subtle::Choice;
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// مقارنة ثابتة الزمن لشريحتَي بايت عبر `subtle::ConstantTimeEq` تُعيد [`Choice`] دون تفريع مبكر.
+///
+/// تتيح تركيب عدة شروط سرية بعمليات البت (`&` / `|`) قبل التحويل النهائي إلى `bool`
+/// لمنع تسريب نتائج المقارنة الوسيطة عبر الدائرة القصيرة (`&&` / `||`).
+pub fn constant_time_eq_choice(a: &[u8], b: &[u8]) -> Choice {
+    a.ct_eq(b)
+}
 
 /// مقارنة ثابتة الزمن لشريحتَي بايت عبر `subtle::ConstantTimeEq`.
 ///
@@ -937,6 +946,24 @@ mod tests {
         assert!(constant_time_eq(b"secret-tag-123", b"secret-tag-123"));
         assert!(!constant_time_eq(b"secret-tag-123", b"secret-tag-124"));
         assert!(!constant_time_eq(b"short", b"longer"));
+
+        assert!(bool::from(constant_time_eq_choice(b"", b"")));
+        assert!(bool::from(constant_time_eq_choice(
+            b"secret-tag-123",
+            b"secret-tag-123"
+        )));
+        assert!(!bool::from(constant_time_eq_choice(
+            b"secret-tag-123",
+            b"secret-tag-124"
+        )));
+        assert!(!bool::from(constant_time_eq_choice(b"short", b"longer")));
+
+        let combined_ok = constant_time_eq_choice(b"alice", b"alice")
+            & constant_time_eq_choice(b"tok-1", b"tok-1");
+        let combined_bad = constant_time_eq_choice(b"alice", b"alice")
+            & constant_time_eq_choice(b"tok-1", b"tok-2");
+        assert!(bool::from(combined_ok));
+        assert!(!bool::from(combined_bad));
     }
 
     #[test]

@@ -121,7 +121,7 @@
 
 pub mod incident;
 
-use secret_primitives::{SecretString, constant_time_eq};
+use secret_primitives::{Choice, SecretString, constant_time_eq_choice};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -260,17 +260,76 @@ pub fn normalize_label(input: &str) -> Cow<'_, str> {
     }
 }
 
+/// حدث تدقيق مهيكَل صفري التخصيص (`Copy`) يغطي جميع انتقالات الجلسات والمهام والحوادث الأمنية.
+///
+/// لا يحمل أي حقول `String` حتى لا يُجري تسجيل الأحداث أي تخصيص على الكومة؛ وتُحوَّل الأحداث
+/// إلى صيغتها النصية المعيارية عند الطلب فقط عبر [`fmt::Display`] أو [`AuditLog::entries`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AuditEvent {
+    SessionCreated { user_id: UserId },
+    SessionAuthenticated { user_id: UserId },
+    SessionAuthFailed { user_id: UserId },
+    SessionRevoked { user_id: UserId },
+    TaskRead { task_id: TaskId },
+    TaskCreated { task_id: TaskId },
+    TaskCreateDenied { task_id: TaskId },
+    TaskStatusUpdated { task_id: TaskId, status: TaskStatus },
+    TaskStatusUpdateDenied { task_id: TaskId },
+    IncidentDetected { incident_id: incident::IncidentId },
+    IncidentTriaged { incident_id: incident::IncidentId },
+    IncidentContained { incident_id: incident::IncidentId },
+    IncidentResolved { incident_id: incident::IncidentId },
+}
+
+impl fmt::Display for AuditEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::SessionCreated { user_id } => write!(f, "session:created:{}", user_id.get()),
+            Self::SessionAuthenticated { user_id } => {
+                write!(f, "session:authenticated:{}", user_id.get())
+            }
+            Self::SessionAuthFailed { user_id } => {
+                write!(f, "session:auth_failed:{}", user_id.get())
+            }
+            Self::SessionRevoked { user_id } => write!(f, "session:revoked:{}", user_id.get()),
+            Self::TaskRead { task_id } => write!(f, "task:read:{}", task_id.get()),
+            Self::TaskCreated { task_id } => write!(f, "task:created:{}", task_id.get()),
+            Self::TaskCreateDenied { task_id } => {
+                write!(f, "task:denied_create:{}", task_id.get())
+            }
+            Self::TaskStatusUpdated { task_id, status } => {
+                write!(f, "task:status:{}:{status:?}", task_id.get())
+            }
+            Self::TaskStatusUpdateDenied { task_id } => {
+                write!(f, "task:denied_status:{}", task_id.get())
+            }
+            Self::IncidentDetected { incident_id } => {
+                write!(f, "incident:detected:{}", incident_id.get())
+            }
+            Self::IncidentTriaged { incident_id } => {
+                write!(f, "incident:triaged:{}", incident_id.get())
+            }
+            Self::IncidentContained { incident_id } => {
+                write!(f, "incident:contained:{}", incident_id.get())
+            }
+            Self::IncidentResolved { incident_id } => {
+                write!(f, "incident:resolved:{}", incident_id.get())
+            }
+        }
+    }
+}
+
 /// سمة مصرف تدقيق (`AuditSink`) متوافقة مع `dyn` ومفصولة عن عمر الجلسة،
 /// بحيث تُحفظ محاولات المصادقة الفاشلة والناجحة حتى عند إسقاط `Session<Unauthenticated>`.
 pub trait AuditSink {
-    /// يسجّل حدث تدقيق واحدًا داخل المصرف الخارجي.
-    fn record(&self, event: &str);
+    /// يسجّل حدث تدقيق واحدًا بنوع مهيكَل صفري التخصيص داخل المصرف الخارجي.
+    fn record(&self, event: AuditEvent);
 }
 
 /// سجلّ تدقيق append-only في الذاكرة يعتمد على التعديل الداخلي (`RefCell`) ويبقى حيًا خارج عمر الجلسة.
 #[derive(Debug, Default)]
 pub struct AuditLog {
-    entries: RefCell<Vec<String>>,
+    events: RefCell<Vec<AuditEvent>>,
 }
 
 impl AuditLog {
@@ -279,25 +338,41 @@ impl AuditLog {
         Self::default()
     }
 
+    /// ينشئ سجلّ تدقيق بسعة محجوزة مسبقًا لتسجيل الأحداث بصفر تخصيصات على المسار الساخن.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            events: RefCell::new(Vec::with_capacity(capacity)),
+        }
+    }
+
     /// يعيد عدد الأحداث المسجّلة.
     pub fn len(&self) -> usize {
-        self.entries.borrow().len()
+        self.events.borrow().len()
     }
 
     /// يعيد `true` إذا لم تُسجَّل أي أحداث بعد.
     pub fn is_empty(&self) -> bool {
-        self.entries.borrow().is_empty()
+        self.events.borrow().is_empty()
     }
 
-    /// يعيد لقطة مستقلة ومرتّبة زمنيًا من جميع الأحداث المسجّلة.
+    /// يعيد لقطة مستقلة ومرتّبة زمنيًا من جميع الأحداث المهيكَلة المسجّلة.
+    pub fn events(&self) -> Vec<AuditEvent> {
+        self.events.borrow().clone()
+    }
+
+    /// يعيد لقطة مستقلة ومرتّبة زمنيًا من جميع الأحداث المسجّلة بصيغتها النصية المعيارية.
     pub fn entries(&self) -> Vec<String> {
-        self.entries.borrow().clone()
+        self.events
+            .borrow()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
     }
 }
 
 impl AuditSink for AuditLog {
-    fn record(&self, event: &str) {
-        self.entries.borrow_mut().push(event.to_owned());
+    fn record(&self, event: AuditEvent) {
+        self.events.borrow_mut().push(event);
     }
 }
 
@@ -310,13 +385,27 @@ struct StoredIdentity {
 
 /// سجلّ هويات موثوق (`IdentityRegistry` / `AuthStore`) يحفظ الصلاحية المرجعية (`Role`)
 /// ومحقّق الرمز السري (`SecretString` بـ `ZeroizeOnDrop`)، ويُعدّ المصدر الوحيد للثقة عند المصادقة.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AuthStore {
     identities: HashMap<UserId, StoredIdentity>,
+    dummy_identity: StoredIdentity,
+}
+
+impl Default for AuthStore {
+    fn default() -> Self {
+        Self {
+            identities: HashMap::new(),
+            dummy_identity: StoredIdentity {
+                username: String::from("dummy-user-placeholder"),
+                role: Role::Viewer,
+                token_verifier: SecretString::new("dummy-token-verifier-placeholder"),
+            },
+        }
+    }
 }
 
 impl AuthStore {
-    /// ينشئ سجلّ هويات فارغًا.
+    /// ينشئ سجلّ هويات فارغًا مع هوية وهمية ثابتة لمنع التسريب الزمني عند غياب `user_id`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -350,26 +439,27 @@ impl AuthStore {
         Ok(())
     }
 
-    /// يتحقّق من الهوية والرمز بزمن ثابت ويعيد الصلاحية المرجعية من السجلّ فقط.
+    /// يتحقّق من الهوية والرمز بزمن ثابت ودون تفريع مبكر على غياب `user_id`،
+    /// ويعيد الصلاحية المرجعية من السجلّ فقط.
     pub(crate) fn verify(
         &self,
         user_id: UserId,
         normalized_username: &str,
         presented_token: &str,
     ) -> Result<Role, AuthError> {
-        if presented_token.trim().is_empty() {
-            return Err(AuthError::InvalidCredentials);
-        }
-        let Some(identity) = self.identities.get(&user_id) else {
-            return Err(AuthError::InvalidCredentials);
+        let token_non_empty = Choice::from(u8::from(!presented_token.trim().is_empty()));
+        let (identity, user_present) = match self.identities.get(&user_id) {
+            Some(found) => (found, Choice::from(1u8)),
+            None => (&self.dummy_identity, Choice::from(0u8)),
         };
-        let token_ok = constant_time_eq(
+        let token_ok = constant_time_eq_choice(
             presented_token.as_bytes(),
             identity.token_verifier.as_bytes(),
         );
         let user_ok =
-            constant_time_eq(normalized_username.as_bytes(), identity.username.as_bytes());
-        if token_ok && user_ok {
+            constant_time_eq_choice(normalized_username.as_bytes(), identity.username.as_bytes());
+        let authorized = token_non_empty & user_present & token_ok & user_ok;
+        if bool::from(authorized) {
             Ok(identity.role)
         } else {
             Err(AuthError::InvalidCredentials)
@@ -448,7 +538,7 @@ impl Session<Unauthenticated> {
         if normalized.is_empty() {
             return Err(AuthError::EmptyInput("username"));
         }
-        audit.record(&format!("session:created:{}", user_id.get()));
+        audit.record(AuditEvent::SessionCreated { user_id });
         Ok(Self {
             user_id,
             username: normalized.into_owned(),
@@ -486,7 +576,9 @@ impl Session<Unauthenticated> {
     ) -> Result<Session<Authenticated>, AuthError> {
         match store.verify(self.user_id, &self.username, token) {
             Ok(authoritative_role) => {
-                audit.record(&format!("session:authenticated:{}", self.user_id.get()));
+                audit.record(AuditEvent::SessionAuthenticated {
+                    user_id: self.user_id,
+                });
                 Ok(Session {
                     user_id: self.user_id,
                     username: self.username,
@@ -496,7 +588,9 @@ impl Session<Unauthenticated> {
             }
             Err(err) => {
                 // يُسجَّل الفشل في المصرف الخارجي قبل إسقاط Session<Unauthenticated>
-                audit.record(&format!("session:auth_failed:{}", self.user_id.get()));
+                audit.record(AuditEvent::SessionAuthFailed {
+                    user_id: self.user_id,
+                });
                 Err(err)
             }
         }
@@ -530,7 +624,7 @@ impl Session<Authenticated> {
         R: TaskRepository<Key = TaskId, Item = Task, Error = AuthError>,
     {
         let task = repo.get(id)?;
-        audit.record(&format!("task:read:{}", id.get()));
+        audit.record(AuditEvent::TaskRead { task_id: id });
         Ok(task)
     }
 
@@ -545,7 +639,7 @@ impl Session<Authenticated> {
         audit: &dyn AuditSink,
     ) -> Result<(), AuthError> {
         if self.claims < Role::Editor {
-            audit.record(&format!("task:denied_create:{}", id.get()));
+            audit.record(AuditEvent::TaskCreateDenied { task_id: id });
             return Err(AuthError::InsufficientRole {
                 required: Role::Editor,
                 actual: self.claims,
@@ -553,7 +647,7 @@ impl Session<Authenticated> {
         }
         let task = Task::new(id, self.user_id, raw_title, priority, raw_tags)?;
         index.insert(task)?;
-        audit.record(&format!("task:created:{}", id.get()));
+        audit.record(AuditEvent::TaskCreated { task_id: id });
         Ok(())
     }
 
@@ -566,20 +660,25 @@ impl Session<Authenticated> {
         audit: &dyn AuditSink,
     ) -> Result<(), AuthError> {
         if self.claims < Role::Editor {
-            audit.record(&format!("task:denied_status:{}", id.get()));
+            audit.record(AuditEvent::TaskStatusUpdateDenied { task_id: id });
             return Err(AuthError::InsufficientRole {
                 required: Role::Editor,
                 actual: self.claims,
             });
         }
         index.update_status(id, status)?;
-        audit.record(&format!("task:status:{}:{status:?}", id.get()));
+        audit.record(AuditEvent::TaskStatusUpdated {
+            task_id: id,
+            status,
+        });
         Ok(())
     }
 
     /// يستهلك الجلسة النشطة وينقلها نهائيًا إلى حالة `Revoked` مع تسجيل الإلغاء في المصرف الخارجي.
     pub fn revoke(self, audit: &dyn AuditSink) -> Session<Revoked> {
-        audit.record(&format!("session:revoked:{}", self.user_id.get()));
+        audit.record(AuditEvent::SessionRevoked {
+            user_id: self.user_id,
+        });
         Session {
             user_id: self.user_id,
             username: self.username,
@@ -779,6 +878,9 @@ impl TaskRepository for TaskIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use secret_primitives::constant_time_eq;
+
+    fn assert_copy<T: Copy>() {}
 
     #[test]
     fn normalize_label_borrows_when_clean_and_allocates_only_when_needed() {
@@ -999,6 +1101,61 @@ mod tests {
             audit
                 .entries()
                 .contains(&String::from("task:denied_create:1"))
+        );
+        assert!(audit.events().contains(&AuditEvent::TaskCreateDenied {
+            task_id: TaskId::new(1)?,
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn branchless_verify_rejects_unknown_users_empty_tokens_and_dummy_spoofs_uniformly()
+    -> Result<(), AuthError> {
+        assert_copy::<AuditEvent>();
+
+        let existing = UserId::new(10)?;
+        let unknown = UserId::new(999)?;
+        let mut store = AuthStore::new();
+        store.register(existing, "alice", Role::Admin, "real-secret-token")?;
+
+        // 1) معرّف مستخدم غير موجود يعيد InvalidCredentials حتى عند تمرير بيانات الهوية الوهمية
+        assert_eq!(
+            store.verify(
+                unknown,
+                "dummy-user-placeholder",
+                "dummy-token-verifier-placeholder"
+            ),
+            Err(AuthError::InvalidCredentials)
+        );
+        assert_eq!(
+            store.verify(unknown, "alice", "real-secret-token"),
+            Err(AuthError::InvalidCredentials)
+        );
+
+        // 2) رمز فارغ أو مسافات فقط يُرفض بنفس الخطأ دون تسريب
+        assert_eq!(
+            store.verify(existing, "alice", ""),
+            Err(AuthError::InvalidCredentials)
+        );
+        assert_eq!(
+            store.verify(existing, "alice", "   "),
+            Err(AuthError::InvalidCredentials)
+        );
+
+        // 3) اسم مستخدم خاطئ أو رمز خاطئ يعيدان نفس الخطأ تمامًا
+        assert_eq!(
+            store.verify(existing, "bob", "real-secret-token"),
+            Err(AuthError::InvalidCredentials)
+        );
+        assert_eq!(
+            store.verify(existing, "alice", "wrong-secret-token"),
+            Err(AuthError::InvalidCredentials)
+        );
+
+        // 4) البيانات الصحيحة تعيد الصلاحية المرجعية من السجلّ
+        assert_eq!(
+            store.verify(existing, "alice", "real-secret-token"),
+            Ok(Role::Admin)
         );
         Ok(())
     }
