@@ -14,7 +14,9 @@
 #![forbid(unsafe_code)]
 
 use ex_guard_kit::{
-    DrillSuite, ParsedBlock, ParsedSource, check_safety_comments_for_unsafe_blocks,
+    DrillContract, DrillSuite, ParsedBlock, ParsedSource, VerifierAuditKind,
+    assert_guard_rejects_bypasses, audit_verifier_sealing, check_safety_comments_for_unsafe_blocks,
+    check_verifier_sealing,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -2352,6 +2354,459 @@ fn test_l1_l3_structural_ast_helpers() {
     }
 }
 
+fn test_universal_quantifiers_and_cfg_attr_derives() {
+    // 1) struct_field_is_private: universal across all matching structs (rejects decoys)
+    let decoy_tuple_pub = r#"
+        mod decoy { pub struct RawKey(u64); }
+        mod vault { pub struct RawKey(pub u64); }
+    "#;
+    let p = ParsedSource::parse(decoy_tuple_pub).unwrap();
+    assert!(
+        !p.struct_field_is_private("RawKey", "0"),
+        "decoy private RawKey must not bypass universal struct_field_is_private"
+    );
+
+    let decoy_named_pub = r#"
+        mod decoy { pub struct OpaqueHandle { ptr: *mut u8 } }
+        mod ffi { pub struct OpaqueHandle { pub ptr: *mut u8 } }
+    "#;
+    let p = ParsedSource::parse(decoy_named_pub).unwrap();
+    assert!(
+        !p.struct_field_is_private("OpaqueHandle", "ptr"),
+        "decoy private OpaqueHandle must not bypass universal struct_field_is_private"
+    );
+
+    let all_private = r#"
+        mod vault { pub struct RawKey(u64); }
+    "#;
+    assert!(
+        ParsedSource::parse(all_private)
+            .unwrap()
+            .struct_field_is_private("RawKey", "0")
+    );
+
+    // 2) struct_field_type_contains_any_ident: universal across all matching structs
+    let decoy_atomic = r#"
+        mod decoy { struct AppState { in_flight: AtomicUsize } }
+        struct AppState { in_flight: usize }
+    "#;
+    let p = ParsedSource::parse(decoy_atomic).unwrap();
+    assert!(
+        !p.struct_field_type_contains_any_ident(
+            "AppState",
+            "in_flight",
+            &["AtomicUsize", "Mutex", "RwLock"]
+        ),
+        "decoy atomic AppState must not bypass universal struct_field_type_contains_any_ident"
+    );
+
+    // 3) has_trait_with_supertrait: universal across all matching traits
+    let decoy_trait = r#"
+        mod decoy {
+            mod sealed { pub trait Sealed {} }
+            pub trait TokenState: sealed::Sealed {}
+        }
+        pub trait TokenState {}
+    "#;
+    let p = ParsedSource::parse(decoy_trait).unwrap();
+    assert!(
+        !p.has_trait_with_supertrait("TokenState", "sealed::Sealed"),
+        "decoy sealed trait must not bypass universal has_trait_with_supertrait"
+    );
+
+    // 4) struct_has_derive: universal + unwraps nested #[cfg_attr(..., derive(...))]
+    let cfg_attr_derive = r#"
+        #[cfg_attr(all(), derive(Debug, Clone))]
+        struct Config { v: u8 }
+    "#;
+    let p = ParsedSource::parse(cfg_attr_derive).unwrap();
+    assert!(p.struct_has_derive("Config", "Debug"));
+    assert!(p.struct_has_derive("Config", "Clone"));
+    assert!(!p.struct_has_derive("Config", "Copy"));
+
+    let nested_cfg_attr = r#"
+        #[cfg_attr(all(), cfg_attr(not(miri), derive(Debug)))]
+        struct NestedCfg(u8);
+    "#;
+    assert!(
+        ParsedSource::parse(nested_cfg_attr)
+            .unwrap()
+            .struct_has_derive("NestedCfg", "Debug")
+    );
+
+    let decoy_derive = r#"
+        mod decoy { #[derive(Debug)] struct Item(u8); }
+        struct Item(u8);
+    "#;
+    assert!(
+        !ParsedSource::parse(decoy_derive)
+            .unwrap()
+            .struct_has_derive("Item", "Debug"),
+        "decoy struct with derive must not bypass universal struct_has_derive"
+    );
+}
+
+fn test_macro_wrapped_unsafe_and_as_casts() {
+    let macro_unsafe_no_safety = r#"
+        macro_rules! run {
+            ($e:expr) => { $e };
+        }
+        fn read_bad(p: *const u32) -> u32 {
+            run!(unsafe { *p })
+        }
+    "#;
+    let parsed = ParsedSource::parse(macro_unsafe_no_safety).unwrap();
+    let body = parsed.fn_body("read_bad").unwrap();
+    assert!(
+        body.has_unsafe_block(),
+        "has_unsafe_block must detect run!(unsafe {{ *p }})"
+    );
+    let safety_err = check_safety_comments_for_unsafe_blocks(macro_unsafe_no_safety)
+        .expect_err("check_safety_comments_for_unsafe_blocks must reject run!(unsafe {{ *p }})");
+    assert!(
+        safety_err.contains("السطر 6"),
+        "diagnostic must preserve exact line number of macro-wrapped unsafe, got: {safety_err}"
+    );
+
+    let macro_unsafe_with_safety = r#"
+        macro_rules! run {
+            ($e:expr) => { $e };
+        }
+        fn read_ok(p: *const u32) -> u32 {
+            // SAFETY: caller guarantees valid pointer
+            run!(unsafe { *p })
+        }
+    "#;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(macro_unsafe_with_safety).is_ok(),
+        "macro-wrapped unsafe preceded by // SAFETY: must pass"
+    );
+
+    let macro_as_cast = r#"
+        macro_rules! run {
+            ($e:expr) => { $e };
+        }
+        struct PtrWrap(*const u8);
+        impl PtrWrap {
+            fn addr_bad(&self) -> usize {
+                run!(self.0 as usize)
+            }
+        }
+    "#;
+    let parsed_cast = ParsedSource::parse(macro_as_cast).unwrap();
+    let imp = &parsed_cast.inherent_impls("PtrWrap")[0];
+    assert!(
+        imp.has_as_cast_to("usize"),
+        "ImplQuery::has_as_cast_to must detect run!(self.0 as usize)"
+    );
+    assert!(
+        parsed_cast
+            .fn_body("addr_bad")
+            .unwrap()
+            .has_as_cast_to("usize"),
+        "FnBody::has_as_cast_to must detect run!(self.0 as usize)"
+    );
+
+    // Custom DSL syntax that falls back to TokenTree scanning
+    let dsl_macro = r#"
+        fn dsl_bad(p: *const u8) -> usize {
+            dsl!(mode => unsafe { *p }; cast => p as usize)
+        }
+    "#;
+    let parsed_dsl = ParsedSource::parse(dsl_macro).unwrap();
+    let dsl_body = parsed_dsl.fn_body("dsl_bad").unwrap();
+    assert!(dsl_body.has_unsafe_block());
+    assert!(dsl_body.has_as_cast_to("usize"));
+    assert!(check_safety_comments_for_unsafe_blocks(dsl_macro).is_err());
+
+    // Deeply nested macro tokens beyond depth 16 must terminate cleanly without stack overflow
+    let deep_open = "a!(".repeat(24);
+    let deep_close = ")".repeat(24);
+    let deep_src = format!("fn deep() {{ {deep_open}1{deep_close}; }}");
+    let deep_parsed = ParsedSource::parse(&deep_src).unwrap();
+    assert!(!deep_parsed.fn_body("deep").unwrap().has_unsafe_block());
+    assert!(check_safety_comments_for_unsafe_blocks(&deep_src).is_ok());
+}
+
+fn test_structured_predicates_and_return_paren_taint() {
+    // 1) struct_has_repr
+    let repr_src = r#"
+        #[repr(align(64))]
+        struct ShardCounter { hits: u64 }
+
+        #[repr(C, packed)]
+        struct WireFrameHeader { v: u8 }
+
+        #[repr(transparent)]
+        struct PackedPayloadLen(u32);
+
+        #[cfg_attr(all(), repr(C))]
+        struct AbiVtableHeader { v: u8 }
+    "#;
+    let p = ParsedSource::parse(repr_src).unwrap();
+    assert!(p.struct_has_repr("ShardCounter", "align(64)"));
+    assert!(!p.struct_has_repr("ShardCounter", "align(48)"));
+    assert!(!p.struct_has_repr("ShardCounter", "C"));
+    assert!(p.struct_has_repr("WireFrameHeader", "C"));
+    assert!(p.struct_has_repr("WireFrameHeader", "packed"));
+    assert!(p.struct_has_repr("PackedPayloadLen", "transparent"));
+    assert!(p.struct_has_repr("AbiVtableHeader", "C"));
+
+    // Decoy struct or unrelated ident `repr` must fail
+    let decoy_repr = r#"
+        mod decoy { #[repr(C)] struct AbiVtableHeader { v: u8 } }
+        struct AbiVtableHeader { v: u8 }
+    "#;
+    assert!(
+        !ParsedSource::parse(decoy_repr)
+            .unwrap()
+            .struct_has_repr("AbiVtableHeader", "C")
+    );
+    let fake_repr_ident = r#"
+        const repr: usize = 64;
+        struct ShardCounter { hits: u64 }
+    "#;
+    assert!(
+        !ParsedSource::parse(fake_repr_ident)
+            .unwrap()
+            .struct_has_repr("ShardCounter", "align(64)")
+    );
+
+    // 2) struct_is_encapsulated_in_mod
+    let encapsulated = r#"
+        mod key_gate {
+            pub struct KeyEnvelope<S> { key: [u8; 32], _s: core::marker::PhantomData<S> }
+        }
+        fn main() {}
+    "#;
+    assert!(
+        ParsedSource::parse(encapsulated)
+            .unwrap()
+            .struct_is_encapsulated_in_mod("KeyEnvelope")
+    );
+
+    let root_level = r#"
+        struct KeyEnvelope<S> { key: [u8; 32], _s: core::marker::PhantomData<S> }
+        fn main() {}
+    "#;
+    assert!(
+        !ParsedSource::parse(root_level)
+            .unwrap()
+            .struct_is_encapsulated_in_mod("KeyEnvelope")
+    );
+
+    let decoy_mixed_mod = r#"
+        mod key_gate { pub struct KeyEnvelope(u8); }
+        struct KeyEnvelope(u8);
+        fn main() {}
+    "#;
+    assert!(
+        !ParsedSource::parse(decoy_mixed_mod)
+            .unwrap()
+            .struct_is_encapsulated_in_mod("KeyEnvelope")
+    );
+
+    // 3) type_implements_or_derives
+    let derive_and_impl_src = r#"
+        #[derive(Debug, Clone)]
+        struct HelperMeta(u8);
+
+        #[cfg_attr(all(), derive(Copy))]
+        struct TargetA(u32);
+
+        struct TargetB(u32);
+        impl Clone for TargetB {
+            fn clone(&self) -> Self { Self(self.0) }
+        }
+    "#;
+    let p = ParsedSource::parse(derive_and_impl_src).unwrap();
+    assert!(p.type_implements_or_derives("TargetA", "Copy"));
+    assert!(!p.type_implements_or_derives("TargetA", "Clone"));
+    assert!(p.type_implements_or_derives("TargetB", "Clone"));
+    assert!(!p.type_implements_or_derives("TargetB", "Copy"));
+    assert!(p.type_implements_or_derives("HelperMeta", "Debug"));
+
+    // 4) FnBody::contains_associated_call (direct + UFCS)
+    for valid in [
+        "fn fetch_one<T: for<'r> FromRow<'r>>() -> T { let row = b\"x\"; T::from_row(row) }",
+        "fn fetch_one<T: for<'r> FromRow<'r>>() -> T { let row = b\"x\"; <T as FromRow>::from_row(row) }",
+        "fn fetch_one<T: for<'r> FromRow<'r>>() -> T { let row = b\"x\"; <T as crate::FromRow<'_>>::from_row(row) }",
+    ] {
+        let p = ParsedSource::parse(valid).unwrap();
+        let body = p.fn_body("fetch_one").unwrap();
+        assert!(
+            body.contains_associated_call("T", "from_row"),
+            "contains_associated_call must accept: {valid}"
+        );
+    }
+    let wrong_call = "fn fetch_one<T>() { Other::from_row(b\"x\"); }";
+    assert!(
+        !ParsedSource::parse(wrong_call)
+            .unwrap()
+            .fn_body("fetch_one")
+            .unwrap()
+            .contains_associated_call("T", "from_row")
+    );
+
+    // 5) TaintAnalyzer: short-circuit inside return { ... } and parenthesized blocks
+    for leak_src in [
+        r#"
+        fn verify(input: &[u8]) -> bool {
+            return {
+                let s = compute_tag();
+                s == input
+            };
+        }
+        "#,
+        r#"
+        fn verify(input: &[u8]) -> bool {
+            ({
+                let s = compute_tag();
+                s == input
+            })
+        }
+        "#,
+    ] {
+        let p = ParsedSource::parse(leak_src).unwrap();
+        let body = p.fn_body("verify").unwrap();
+        assert!(
+            body.has_short_circuit_on_secret_bindings(&["compute_tag"], &[], &["ct_eq"]),
+            "TaintAnalyzer must detect short-circuit inside return/paren block: {leak_src}"
+        );
+    }
+}
+
+fn test_drill_contract_and_verifier_sealing_audit() {
+    // 1) DrillContract composable profile + automatic SAFETY comment check
+    let contract = DrillContract::new("sample_drill.rs")
+        .sealed_typestate(
+            &["Unverified", "Verified"],
+            Some(("TokenState", "sealed::Sealed")),
+            "AuthToken",
+            &["subject", "_state"],
+            true,
+        )
+        .require_struct_repr("AbiHeader", "C")
+        .forbid_trait_on_type("AbiHeader", "Copy")
+        .require_unsafe_in_fn("read_hdr");
+
+    let valid_contract_src = r#"
+        mod auth {
+            mod sealed { pub trait Sealed {} }
+            pub trait TokenState: sealed::Sealed {}
+            pub struct Unverified(());
+            pub struct Verified(());
+            pub struct AuthToken<S: TokenState> {
+                subject: String,
+                _state: core::marker::PhantomData<fn() -> S>,
+            }
+        }
+        #[derive(Debug)]
+        struct HelperDebug(u8);
+        #[repr(C)]
+        struct AbiHeader { v: u8 }
+        unsafe fn read_hdr(p: *const AbiHeader) -> u8 {
+            // SAFETY: caller guarantees valid pointer
+            unsafe { (*p).v }
+        }
+    "#;
+    assert!(
+        contract.verify(valid_contract_src).is_ok(),
+        "valid DrillContract fixture must pass: {:?}",
+        contract.verify(valid_contract_src)
+    );
+
+    let missing_safety_src =
+        valid_contract_src.replace("// SAFETY: caller guarantees valid pointer\n", "");
+    let pub_field_src = valid_contract_src.replace("subject: String,", "pub subject: String,");
+    let wrong_repr_src = valid_contract_src.replace("#[repr(C)]", "#[repr(transparent)]");
+    let copy_hdr_src = valid_contract_src.replace("#[repr(C)]", "#[repr(C)]\n#[derive(Copy)]");
+
+    contract.assert_rejects_bypasses(&[
+        ("missing SAFETY comment", &missing_safety_src),
+        ("public AuthToken field", &pub_field_src),
+        ("wrong repr on AbiHeader", &wrong_repr_src),
+        ("forbidden Copy derive on AbiHeader", &copy_hdr_src),
+    ]);
+
+    assert_guard_rejects_bypasses(
+        "sample_drill.rs",
+        |_, src| contract.verify(src),
+        &[("empty stub", "fn main() {}")],
+    );
+
+    // 2) Verifier-sealing & secret-derive audit checker
+    let bad_verifier_src = r#"
+        pub trait TokenVerifier {
+            fn verify(&self, raw: &[u8]) -> bool;
+        }
+
+        #[derive(Debug, Clone)]
+        pub struct HmacTokenVerifier {
+            signing_key: [u8; 32],
+        }
+
+        #[cfg_attr(all(), derive(PartialEq, Eq))]
+        pub struct SecretKeyWrapper([u8; 32]);
+    "#;
+    let findings = audit_verifier_sealing(bad_verifier_src).unwrap();
+    assert_eq!(findings.len(), 3, "expected 3 findings, got: {findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == VerifierAuditKind::UnsealedVerifierTrait
+                && f.item_name == "TokenVerifier")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == VerifierAuditKind::ForbiddenSecretDerive
+                && f.item_name == "HmacTokenVerifier")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == VerifierAuditKind::ForbiddenSecretDerive
+                && f.item_name == "SecretKeyWrapper")
+    );
+    assert!(check_verifier_sealing(bad_verifier_src).is_err());
+
+    let good_verifier_src = r#"
+        mod sealed {
+            pub trait Sealed {}
+        }
+
+        pub trait TokenVerifier: sealed::Sealed {
+            fn verify(&self, raw: &[u8]) -> bool;
+        }
+
+        trait InternalHelperVerifier {
+            fn check(&self) -> bool;
+        }
+
+        // Struct whose secret fields are wrapped in redacted secret-primitives types
+        #[derive(Debug)]
+        pub struct RedactedHmacVerifier {
+            signing_key: secret_primitives::SecretKeyBytes<32>,
+            backup_token: Option<SecretString>,
+            expected_digest: CtDigest32,
+            _marker: core::marker::PhantomData<()>,
+        }
+
+        // Plain non-secret config struct deriving Debug/Clone/PartialEq/Eq is allowed
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct PolicyConfig {
+            max_retries: u32,
+        }
+    "#;
+    let good_findings = audit_verifier_sealing(good_verifier_src).unwrap();
+    assert!(
+        good_findings.is_empty(),
+        "sealed verifier and redacted secret-primitives structs must not be flagged: {good_findings:?}"
+    );
+    assert!(check_verifier_sealing(good_verifier_src).is_ok());
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -2374,5 +2829,9 @@ fn main() {
     test_blanket_lint_guard_and_scoped_unsafe_calls();
     test_unified_ct_taint_analysis_and_branchless_select();
     test_l1_l3_structural_ast_helpers();
-    println!("ex-guard-kit self-tests: all 21 groups passed.");
+    test_universal_quantifiers_and_cfg_attr_derives();
+    test_macro_wrapped_unsafe_and_as_casts();
+    test_structured_predicates_and_return_paren_taint();
+    test_drill_contract_and_verifier_sealing_audit();
+    println!("ex-guard-kit self-tests: all 25 groups passed.");
 }

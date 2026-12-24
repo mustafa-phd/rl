@@ -11,7 +11,10 @@ use syn::{
     Lifetime, Macro, Path, Signature, TraitItemFn, Type, TypeParamBound,
 };
 
-use super::macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
+use super::macros::{
+    MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, try_parse_fallback_as_cast,
+    walk_macro_tokens,
+};
 use super::{FnBody, ImplQuery, type_root_ident};
 
 // ============================================================================
@@ -151,6 +154,7 @@ pub(super) enum AstEvent<'ast> {
 
 struct AstWalker<F> {
     matched: bool,
+    macro_depth: usize,
     predicate: F,
 }
 
@@ -158,6 +162,7 @@ impl<F> AstWalker<F> {
     fn new(predicate: F) -> Self {
         Self {
             matched: false,
+            macro_depth: 0,
             predicate,
         }
     }
@@ -171,6 +176,67 @@ impl<F> AstWalker<F> {
             self.matched = true;
         }
         self.matched
+    }
+
+    fn scan_macro_tokens(&mut self, tokens: &proc_macro2::TokenStream)
+    where
+        F: FnMut(AstEvent<'_>) -> bool,
+    {
+        if self.matched || tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
+            return;
+        }
+        self.macro_depth += 1;
+
+        if let Ok(expr) = syn::parse2::<Expr>(tokens.clone()) {
+            self.visit_expr(&expr);
+        } else if let Ok(block) = syn::parse2::<Block>(tokens.clone()) {
+            self.visit_block(&block);
+        } else if let Ok(file) = syn::parse2::<File>(tokens.clone()) {
+            self.visit_file(&file);
+        } else {
+            let _ = walk_macro_tokens(
+                tokens,
+                MacroWalkOptions {
+                    parse_stmts: true,
+                    fallback_chunks_and_trees: true,
+                },
+                &mut |item| {
+                    match item {
+                        MacroTokenItem::Expr(expr) => self.visit_expr(expr),
+                        MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
+                        MacroTokenItem::TokenTrees(trees) => {
+                            for (idx, tt) in trees.iter().enumerate() {
+                                if self.matched {
+                                    break;
+                                }
+                                if let TokenTree::Ident(id) = tt {
+                                    if id == "unsafe"
+                                        && matches!(
+                                            trees.get(idx + 1),
+                                            Some(TokenTree::Group(g))
+                                                if g.delimiter() == Delimiter::Brace
+                                        )
+                                    {
+                                        let _ = self.check(AstEvent::ExprUnsafe);
+                                    } else if id == "as"
+                                        && let Some(cast) = try_parse_fallback_as_cast(trees, idx)
+                                    {
+                                        self.visit_expr_cast(&cast);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if self.matched {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            );
+        }
+
+        self.macro_depth -= 1;
     }
 }
 
@@ -257,6 +323,9 @@ where
             return;
         }
         visit::visit_macro(self, node);
+        if !self.matched && !node.path.is_ident("macro_rules") {
+            self.scan_macro_tokens(&node.tokens);
+        }
     }
 
     fn visit_expr_for_loop(&mut self, node: &'ast ExprForLoop) {

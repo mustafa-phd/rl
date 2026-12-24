@@ -319,11 +319,15 @@ mod standalone_fallback {
                     "UserRow",
                     "fnfetch_one",
                     "for<'r>FromRow<'r>",
-                    "T::from_row(",
                 ] {
                     if !c.contains(req) {
                         return Err(format!("missing invariant `{req}` in {file_name}"));
                     }
+                }
+                if !c.contains("T::from_row(") && !c.contains("asFromRow>::from_row(") {
+                    return Err(format!(
+                        "missing `T::from_row(...)` or `<T as FromRow>::from_row(...)` in {file_name}"
+                    ));
                 }
                 for lit in ["user:salma", "invalid"] {
                     if !has_lit(lit) {
@@ -397,6 +401,14 @@ mod ast_impl {
                 {
                     return Err(
                         "انتهاك ثابت الإغلاق في التدريب 01: يجب أن تبقى `pub struct Unverified(());` و`pub struct Verified(());` و`pub trait TokenState: sealed::Sealed` سليمة."
+                            .to_string(),
+                    );
+                }
+                if !parsed.struct_all_fields_private("AuthToken", &["subject", "jti", "_state"])
+                    || !parsed.struct_is_encapsulated_in_mod("AuthToken")
+                {
+                    return Err(
+                        "انتهاك التغليف في التدريب 01: يجب أن تبقى جميع حقول `AuthToken` (`subject`, `jti`, `_state`) خاصة تمامًا ومعزولة داخل وحدة `auth_gate`."
                             .to_string(),
                     );
                 }
@@ -530,9 +542,9 @@ mod ast_impl {
                             .to_string(),
                     );
                 }
-                if !fetch.contains_call("from_row") || !fetch.contains_path(&["T", "from_row"]) {
+                if !fetch.contains_associated_call("T", "from_row") {
                     return Err(
-                        "انتهاك ثابت التدريب 04: يجب الإبقاء على استدعاء `T::from_row(...)` داخل `fetch_one`."
+                        "انتهاك ثابت التدريب 04: يجب الإبقاء على استدعاء `T::from_row(...)` أو `<T as FromRow>::from_row(...)` داخل `fetch_one`."
                             .to_string(),
                     );
                 }
@@ -680,5 +692,98 @@ fn alpha_demo<T: Default>(input: T) -> usize {
                 "self-check: incomplete Send+Sync+'static signature must be rejected: {invalid_sig}"
             );
         }
+
+        // رفض جعل حقول AuthToken عامة في التدريب 01 (حتى مع الإبقاء على verify في main)
+        let drill01_pub_field_bypass = r#"
+            mod auth_gate {
+                use std::marker::PhantomData;
+                mod sealed { pub trait Sealed {} }
+                pub trait TokenState: sealed::Sealed {}
+                pub struct Unverified(());
+                pub struct Verified(());
+                pub struct AuthToken<S: TokenState> {
+                    pub subject: String,
+                    pub jti: String,
+                    pub _state: PhantomData<fn() -> S>,
+                }
+            }
+            fn protected_billing_handler(token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
+                format!("billing:{}", token.subject)
+            }
+            fn main() {
+                let raw = auth_gate::AuthToken { subject: "svc-payments".into(), jti: "jti".into(), _state: std::marker::PhantomData };
+                let out = protected_billing_handler(&raw);
+                assert_eq!(out, "billing:svc-payments");
+                let _ = raw.verify(&[]);
+                let _ = "token revoked";
+            }
+        "#;
+        assert!(
+            verify_drill_source_invariants("01_sealed_auth_typestate.rs", drill01_pub_field_bypass)
+                .is_err(),
+            "self-check: pub fields on AuthToken must be rejected for 01_sealed_auth_typestate.rs"
+        );
+
+        // رفض البنية التمويهية لـ AppState في التدريب 02
+        let drill02_decoy_app_state = r#"
+            mod decoy { struct AppState { in_flight: AtomicUsize } }
+            struct AppState { in_flight: usize }
+            fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
+            fn main() {
+                let state = mount_shared_state(AppState { in_flight: 0 });
+                let _ = state.in_flight.fetch_add(2);
+                assert_eq!(state.in_flight, 2);
+            }
+        "#;
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", drill02_decoy_app_state)
+                .is_err(),
+            "self-check: decoy AtomicUsize AppState must be rejected for 02_send_sync_app_state.rs"
+        );
+
+        // قبول UFCS `<T as FromRow>::from_row` وكذلك `T::from_row` في التدريب 04
+        for call_expr in [
+            "T::from_row(&local_row)",
+            "<T as FromRow>::from_row(&local_row)",
+        ] {
+            let sample = format!(
+                r#"
+                trait FromRow<'r>: Sized {{ fn from_row(raw: &'r [u8]) -> Result<Self, &'static str>; }}
+                struct UserRow {{ name: String }}
+                fn fetch_one<T: for<'r> FromRow<'r>>(raw: &[u8]) -> Result<T, &'static str> {{
+                    let local_row = raw.to_vec();
+                    {call_expr}
+                }}
+                fn main() {{
+                    let u: UserRow = fetch_one(b"user:salma").unwrap();
+                    assert_eq!(u.name, "salma");
+                    assert!(fetch_one::<UserRow>(b"invalid").is_err());
+                }}
+                "#
+            );
+            assert!(
+                verify_drill_source_invariants("04_hrtb_from_row_lifetime.rs", &sample).is_ok(),
+                "self-check: valid Drill 04 associated call must pass: {call_expr}"
+            );
+        }
+
+        let drill04_wrong_call = r#"
+            trait FromRow<'r>: Sized { fn from_row(raw: &'r [u8]) -> Result<Self, &'static str>; }
+            struct UserRow { name: String }
+            fn fetch_one<T: for<'r> FromRow<'r>>(raw: &[u8]) -> Result<T, &'static str> {
+                let local_row = raw.to_vec();
+                Other::from_row(&local_row)
+            }
+            fn main() {
+                let u: UserRow = fetch_one(b"user:salma").unwrap();
+                assert_eq!(u.name, "salma");
+                assert!(fetch_one::<UserRow>(b"invalid").is_err());
+            }
+        "#;
+        assert!(
+            verify_drill_source_invariants("04_hrtb_from_row_lifetime.rs", drill04_wrong_call)
+                .is_err(),
+            "self-check: non-T associated call must be rejected for 04_hrtb_from_row_lifetime.rs"
+        );
     }
 }

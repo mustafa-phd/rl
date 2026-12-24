@@ -943,6 +943,14 @@ mod tests {
                             .to_string(),
                     );
                 }
+                if !parsed.struct_all_fields_private("Artifact", &["name", "sha256", "_state"])
+                    || !parsed.struct_is_encapsulated_in_mod("Artifact")
+                {
+                    return Err(
+                        "انتهاك التغليف في التدريب 01: يجب أن تبقى جميع حقول `Artifact` (`name`, `sha256`, `_state`) خاصة تمامًا ومعزولة داخل وحدة `supply_chain`."
+                            .to_string(),
+                    );
+                }
                 let deploy_body = parsed.unique_fn_body(file_name, "deploy_verified")?;
                 if !deploy_body.sig_contains_ident("Artifact")
                     || !deploy_body.sig_contains_ident("ProvenanceVerified")
@@ -972,7 +980,7 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.contains_ident("AbiVtableHeader") || !parsed.contains_ident("repr") {
+                if !parsed.struct_has_repr("AbiVtableHeader", "C") {
                     return Err(
                         "انتهاك تخطيط ABI: يجب الإبقاء على `#[repr(C)]` فوق `AbiVtableHeader` في التدريب 02."
                             .to_string(),
@@ -1270,6 +1278,62 @@ mod tests {
             )
             .is_err(),
             "يجب رفض تحويل توقيع `read_rodata_flag` إلى `&mut [u8]` في التدريب 05"
+        );
+
+        let drill01_pub_artifact_bypass = concat!(
+            "mod supply_chain {\n",
+            "    use std::marker::PhantomData;\n",
+            "    mod sealed { pub trait Sealed {} }\n",
+            "    pub trait ArtifactState: sealed::Sealed {}\n",
+            "    pub struct Unverified(());\n",
+            "    pub struct ProvenanceVerified(());\n",
+            "    pub struct Artifact<S: ArtifactState> {\n",
+            "        pub name: &'static str,\n",
+            "        pub sha256: &'static str,\n",
+            "        pub _state: PhantomData<fn() -> S>,\n",
+            "    }\n",
+            "}\n",
+            "fn deploy_verified(a: &supply_chain::Artifact<supply_chain::ProvenanceVerified>) -> &'static str { a.name }\n",
+            "fn main() {\n",
+            "    let a = supply_chain::Artifact { name: \"gw\", sha256: \"e3\", _state: std::marker::PhantomData };\n",
+            "    let _ = a.verify(\"e3\");\n",
+            "    assert_eq!(deploy_verified(&a), \"gw\");\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "01_sealed_artifact_typestate.rs",
+                drill01_pub_artifact_bypass
+            )
+            .is_err(),
+            "يجب رفض جعل حقول `Artifact` عامة في التدريب 01"
+        );
+
+        let drill02_wrong_repr_bypass = concat!(
+            "#[repr(C)]\n",
+            "struct DecoyHeader { x: u8 }\n",
+            "struct AbiVtableHeader { version: u8, drop_ptr: u64, align: u16 }\n",
+            "unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {\n",
+            "    if ptr.is_null() || !ptr.is_aligned() { return None; }\n",
+            "    // SAFETY: مؤشر صالح ومُحاذى\n",
+            "    let header = unsafe { ptr.read() };\n",
+            "    header.align.is_power_of_two().then_some(header.align)\n",
+            "}\n",
+            "fn main() {\n",
+            "    let hdr = AbiVtableHeader { version: 1, drop_ptr: 0, align: 8 };\n",
+            "    // SAFETY: مؤشر محلي صالح\n",
+            "    let _ = unsafe { read_vtable_align(&raw const hdr) };\n",
+            "    assert_eq!(std::mem::offset_of!(AbiVtableHeader, version), 0);\n",
+            "    assert_eq!(std::mem::size_of::<AbiVtableHeader>(), 24);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "02_repr_c_and_rust2024_unsafe.rs",
+                drill02_wrong_repr_bypass
+            )
+            .is_err(),
+            "يجب رفض غياب `#[repr(C)]` عن `AbiVtableHeader` حتى مع وجود `#[repr(C)]` على بنية أخرى في التدريب 02"
         );
     }
 

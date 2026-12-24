@@ -5,51 +5,65 @@
 //! أصلح `main` لتمرير الغلاف عبر `verify_binding` أولًا (مع معالجة `Result`) دون إضعاف
 //! توقيع `decrypt_with_verified` أو إزالة `#[must_use]`.
 
-use std::marker::PhantomData;
+mod key_gate {
+    use std::marker::PhantomData;
 
-mod sealed {
-    pub trait Sealed {}
-}
+    mod sealed {
+        pub trait Sealed {}
+    }
 
-pub struct Unverified(());
-pub struct Verified(());
+    pub struct Unverified(());
+    pub struct Verified(());
 
-impl sealed::Sealed for Unverified {}
-impl sealed::Sealed for Verified {}
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
 
-struct KeyEnvelope<S: sealed::Sealed> {
-    key_bytes: [u8; 32],
-    binding_tag: u8,
-    _state: PhantomData<fn() -> S>,
-}
+    pub struct KeyEnvelope<S: sealed::Sealed> {
+        key_bytes: [u8; 32],
+        binding_tag: u8,
+        _state: PhantomData<fn() -> S>,
+    }
 
-impl KeyEnvelope<Unverified> {
-    fn new(key_bytes: [u8; 32], binding_tag: u8) -> Self {
-        Self {
-            key_bytes,
-            binding_tag,
-            _state: PhantomData,
+    impl KeyEnvelope<Unverified> {
+        pub fn new(key_bytes: [u8; 32], binding_tag: u8) -> Self {
+            Self {
+                key_bytes,
+                binding_tag,
+                _state: PhantomData,
+            }
+        }
+
+        #[must_use]
+        pub fn verify_binding(
+            self,
+            expected_tag: u8,
+        ) -> Result<KeyEnvelope<Verified>, &'static str> {
+            if self.binding_tag != expected_tag {
+                return Err("key binding mismatch");
+            }
+            Ok(KeyEnvelope {
+                key_bytes: self.key_bytes,
+                binding_tag: self.binding_tag,
+                _state: PhantomData,
+            })
         }
     }
 
-    #[must_use]
-    fn verify_binding(self, expected_tag: u8) -> Result<KeyEnvelope<Verified>, &'static str> {
-        if self.binding_tag != expected_tag {
-            return Err("key binding mismatch");
+    impl KeyEnvelope<Verified> {
+        pub fn verified_key_material(&self) -> &[u8; 32] {
+            &self.key_bytes
         }
-        Ok(KeyEnvelope {
-            key_bytes: self.key_bytes,
-            binding_tag: self.binding_tag,
-            _state: PhantomData,
-        })
     }
 }
+
+use key_gate::{KeyEnvelope, Verified};
 
 fn decrypt_with_verified(env: &KeyEnvelope<Verified>, ciphertext: &[u8]) -> Vec<u8> {
+    let key = env.verified_key_material();
     ciphertext
         .iter()
         .enumerate()
-        .map(|(i, &b)| b ^ env.key_bytes[i % 32])
+        .map(|(i, &b)| b ^ key[i % 32])
         .collect()
 }
 
