@@ -542,62 +542,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn slsa_provenance_verifies_digest_builder_and_sbom() {
-        let binary = b"\x7fELF-mock-release-binary-v1";
-        let expected_sha = compute_sha256_hex(binary);
-        let prov = SlsaProvenance {
+    const SAMPLE_BINARY: &[u8] = b"\x7fELF-mock-release-binary-v1";
+    const TRUSTED_BUILDER: &str = "https://github.com/actions/runner";
+
+    fn sample_provenance(binary: &[u8]) -> SlsaProvenance {
+        SlsaProvenance {
             artifact_name: "edge-gateway".into(),
-            expected_sha256_hex: expected_sha.clone(),
-            trusted_builder: "https://github.com/actions/runner".into(),
+            expected_sha256_hex: compute_sha256_hex(binary),
+            trusted_builder: TRUSTED_BUILDER.into(),
             sbom: vec![SbomComponent {
                 name: "snow".into(),
                 version: "0.9".into(),
-                sha256_hex: expected_sha,
+                sha256_hex: compute_sha256_hex(binary),
             }],
-        };
+        }
+    }
+
+    fn sample_provenance_with(
+        binary: &[u8],
+        mutate: impl FnOnce(&mut SlsaProvenance),
+    ) -> SlsaProvenance {
+        let mut prov = sample_provenance(binary);
+        mutate(&mut prov);
+        prov
+    }
+
+    #[test]
+    fn slsa_provenance_verifies_digest_builder_and_sbom() {
+        let prov = sample_provenance(SAMPLE_BINARY);
 
         assert_eq!(
-            verify_artifact_provenance(binary, "https://github.com/actions/runner", &prov),
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &prov),
             Ok(())
         );
 
-        let mut uppercase_digest = prov.clone();
-        uppercase_digest.expected_sha256_hex =
-            uppercase_digest.expected_sha256_hex.to_ascii_uppercase();
+        let uppercase_digest = sample_provenance_with(SAMPLE_BINARY, |p| {
+            p.expected_sha256_hex = p.expected_sha256_hex.to_ascii_uppercase();
+        });
         assert_eq!(
-            verify_artifact_provenance(
-                binary,
-                "https://github.com/actions/runner",
-                &uppercase_digest
-            ),
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &uppercase_digest),
             Ok(())
         );
 
-        let mut malformed_hex = prov.clone();
-        malformed_hex.expected_sha256_hex = "not-valid-hex".into();
+        let malformed_hex = sample_provenance_with(SAMPLE_BINARY, |p| {
+            p.expected_sha256_hex = "not-valid-hex".into();
+        });
         assert_eq!(
-            verify_artifact_provenance(binary, "https://github.com/actions/runner", &malformed_hex),
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &malformed_hex),
             Err(PolicyViolation::DigestMismatch)
         );
 
         assert_eq!(
-            verify_artifact_provenance(
-                b"tampered-binary",
-                "https://github.com/actions/runner",
-                &prov
-            ),
+            verify_artifact_provenance(b"tampered-binary", TRUSTED_BUILDER, &prov),
             Err(PolicyViolation::DigestMismatch)
         );
         assert!(matches!(
-            verify_artifact_provenance(binary, "https://evil.example/ci", &prov),
+            verify_artifact_provenance(SAMPLE_BINARY, "https://evil.example/ci", &prov),
             Err(PolicyViolation::UntrustedBuilder { .. })
         ));
 
-        let mut empty_builder = prov.clone();
-        empty_builder.trusted_builder.clear();
+        let empty_builder = sample_provenance_with(SAMPLE_BINARY, |p| p.trusted_builder.clear());
         assert_eq!(
-            verify_artifact_provenance(binary, "", &empty_builder),
+            verify_artifact_provenance(SAMPLE_BINARY, "", &empty_builder),
             Err(PolicyViolation::UntrustedBuilder {
                 expected: String::new(),
                 actual: String::new(),
@@ -607,7 +613,7 @@ mod tests {
         let mut empty_sbom = prov;
         empty_sbom.sbom.clear();
         assert_eq!(
-            verify_artifact_provenance(binary, "https://github.com/actions/runner", &empty_sbom),
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &empty_sbom),
             Err(PolicyViolation::EmptySbom)
         );
     }
@@ -620,36 +626,26 @@ mod tests {
         assert_eq!(std::mem::size_of::<Unverified>(), 0);
         assert_eq!(std::mem::size_of::<ProvenanceVerified>(), 0);
 
-        let binary = b"\x7fELF-mock-release-binary-v1";
-        let expected_digest: [u8; 32] = Sha256::digest(binary).into();
-        let expected_sha = compute_sha256_hex(binary);
-        let prov = SlsaProvenance {
-            artifact_name: "edge-gateway".into(),
-            expected_sha256_hex: expected_sha.clone(),
-            trusted_builder: "https://github.com/actions/runner".into(),
-            sbom: vec![SbomComponent {
-                name: "snow".into(),
-                version: "0.9".into(),
-                sha256_hex: expected_sha.clone(),
-            }],
-        };
+        let expected_digest: [u8; 32] = Sha256::digest(SAMPLE_BINARY).into();
+        let expected_sha = compute_sha256_hex(SAMPLE_BINARY);
+        let prov = sample_provenance(SAMPLE_BINARY);
 
-        let verified = Artifact::new("edge-gateway", binary.to_vec())
-            .verify("https://github.com/actions/runner", &prov)
+        let verified = Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec())
+            .verify(TRUSTED_BUILDER, &prov)
             .expect("valid provenance must transition to ProvenanceVerified");
         assert_eq!(verified.name(), "edge-gateway");
-        assert_eq!(verified.bytes(), binary);
+        assert_eq!(verified.bytes(), SAMPLE_BINARY);
         assert_eq!(verified.sha256_digest(), &expected_digest);
         assert_eq!(verified.sha256_hex(), expected_sha);
         assert_eq!(deploy_verified(&verified), "edge-gateway");
 
         let tampered = Artifact::new("edge-gateway", b"tampered-binary".to_vec());
         assert_eq!(
-            tampered.verify("https://github.com/actions/runner", &prov),
+            tampered.verify(TRUSTED_BUILDER, &prov),
             Err(PolicyViolation::DigestMismatch)
         );
 
-        let bad_builder = Artifact::new("edge-gateway", binary.to_vec());
+        let bad_builder = Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec());
         assert!(matches!(
             bad_builder.verify("https://evil.example/ci", &prov),
             Err(PolicyViolation::UntrustedBuilder { .. })
@@ -657,31 +653,20 @@ mod tests {
 
         let mut empty_sbom = prov;
         empty_sbom.sbom.clear();
-        let no_sbom = Artifact::new("edge-gateway", binary.to_vec());
+        let no_sbom = Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec());
         assert_eq!(
-            no_sbom.verify("https://github.com/actions/runner", &empty_sbom),
+            no_sbom.verify(TRUSTED_BUILDER, &empty_sbom),
             Err(PolicyViolation::EmptySbom)
         );
     }
 
     #[test]
     fn artifact_verify_rejects_mismatched_artifact_name_even_when_digest_matches() {
-        let binary = b"\x7fELF-mock-release-binary-v1";
-        let expected_sha = compute_sha256_hex(binary);
-        let prov = SlsaProvenance {
-            artifact_name: "edge-gateway".into(),
-            expected_sha256_hex: expected_sha.clone(),
-            trusted_builder: "https://github.com/actions/runner".into(),
-            sbom: vec![SbomComponent {
-                name: "snow".into(),
-                version: "0.9".into(),
-                sha256_hex: expected_sha,
-            }],
-        };
+        let prov = sample_provenance(SAMPLE_BINARY);
 
-        let mismatched = Artifact::new("other-service", binary.to_vec());
+        let mismatched = Artifact::new("other-service", SAMPLE_BINARY.to_vec());
         assert_eq!(
-            mismatched.verify("https://github.com/actions/runner", &prov),
+            mismatched.verify(TRUSTED_BUILDER, &prov),
             Err(PolicyViolation::ArtifactNameMismatch {
                 expected: "edge-gateway".into(),
                 actual: "other-service".into(),

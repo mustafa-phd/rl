@@ -1484,42 +1484,41 @@ mod tests {
     fn envelope_open_rejects_truncated_ciphertext_and_invalid_wrapped_dek_without_calling_kms() {
         let kms = MockKms::new();
         let kek = KekHandle::new(2, 4);
-        let env = seal_record(&kms, &kek, b"rec-bounds", b"hello").unwrap();
+        let check = |mutate: &dyn Fn(&mut SealedEnvelope), expected: EnvelopeError| {
+            let mut env = seal_record(&kms, &kek, b"rec-bounds", b"hello").unwrap();
+            mutate(&mut env);
+            assert_eq!(
+                open_record(&kms, &kek, b"rec-bounds", &env, 64).unwrap_err(),
+                expected
+            );
+            assert_eq!(kms.unwrap_calls.get(), 0);
+        };
 
         // 1) نص مشفّر مبتور أقصر من وسم GCM (0 و 15 بايت) -> 0 نداءات KMS
         for bad_len in [0usize, 15] {
-            let mut truncated = env.clone();
-            truncated.ciphertext.truncate(bad_len);
-            assert_eq!(
-                open_record(&kms, &kek, b"rec-bounds", &truncated, 64).unwrap_err(),
+            check(
+                &|env| env.ciphertext.truncate(bad_len),
                 EnvelopeError::CiphertextTooShort {
                     ciphertext_len: bad_len,
                     min_ciphertext_len: AES_GCM_TAG_LEN,
-                }
+                },
             );
-            assert_eq!(kms.unwrap_calls.get(), 0);
         }
 
         // 2) wrapped_dek فارغ -> 0 نداءات KMS
-        let mut empty_dek = env.clone();
-        empty_dek.wrapped_dek.clear();
-        assert_eq!(
-            open_record(&kms, &kek, b"rec-bounds", &empty_dek, 64).unwrap_err(),
-            EnvelopeError::EmptyWrappedDek
+        check(
+            &|env| env.wrapped_dek.clear(),
+            EnvelopeError::EmptyWrappedDek,
         );
-        assert_eq!(kms.unwrap_calls.get(), 0);
 
         // 3) wrapped_dek يتجاوز DEFAULT_MAX_WRAPPED_DEK_LEN -> 0 نداءات KMS
-        let mut huge_dek = env.clone();
-        huge_dek.wrapped_dek = vec![0xAAu8; DEFAULT_MAX_WRAPPED_DEK_LEN + 1];
-        assert_eq!(
-            open_record(&kms, &kek, b"rec-bounds", &huge_dek, 64).unwrap_err(),
+        check(
+            &|env| env.wrapped_dek = vec![0xAAu8; DEFAULT_MAX_WRAPPED_DEK_LEN + 1],
             EnvelopeError::WrappedDekTooLarge {
                 wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN + 1,
                 max_wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN,
-            }
+            },
         );
-        assert_eq!(kms.unwrap_calls.get(), 0);
     }
 
     #[test]
@@ -1529,37 +1528,27 @@ mod tests {
         let record_id = b"acct-100";
         let plaintext = b"wire-transfer-order";
 
-        let env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
-
         // 1) تغيير record_id (AAD) يبطل المصادقة
+        let env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
         assert_eq!(
             open_record(&kms, &kek, b"acct-999", &env, 128).unwrap_err(),
             EnvelopeError::AuthenticationFailed
         );
 
-        // 2) تغيير بت واحد في النص المشفّر يبطل المصادقة
-        let mut bad_ct = env.clone();
-        bad_ct.ciphertext[0] ^= 0x01;
-        assert_eq!(
-            open_record(&kms, &kek, record_id, &bad_ct, 128).unwrap_err(),
-            EnvelopeError::AuthenticationFailed
-        );
-
-        // 3) تغيير بت واحد في الـ Nonce يبطل المصادقة
-        let mut bad_nonce = env.clone();
-        bad_nonce.nonce[0] ^= 0x80;
-        assert_eq!(
-            open_record(&kms, &kek, record_id, &bad_nonce, 128).unwrap_err(),
-            EnvelopeError::AuthenticationFailed
-        );
-
-        // 4) التلاعب بالـ wrapped_dek ينتج DEK خاطئًا ويفشل المصادقة
-        let mut bad_wrapped = env.clone();
-        bad_wrapped.wrapped_dek[0] ^= 0x01;
-        assert_eq!(
-            open_record(&kms, &kek, record_id, &bad_wrapped, 128).unwrap_err(),
-            EnvelopeError::AuthenticationFailed
-        );
+        // 2-4) العبث بالنص المشفّر أو الـ Nonce أو الـ wrapped_dek يبطل المصادقة
+        let mutators: [fn(&mut SealedEnvelope); 3] = [
+            |e| e.ciphertext[0] ^= 0x01,
+            |e| e.nonce[0] ^= 0x80,
+            |e| e.wrapped_dek[0] ^= 0x01,
+        ];
+        for mutate in mutators {
+            let mut tampered = seal_record(&kms, &kek, record_id, plaintext).unwrap();
+            mutate(&mut tampered);
+            assert_eq!(
+                open_record(&kms, &kek, record_id, &tampered, 128).unwrap_err(),
+                EnvelopeError::AuthenticationFailed
+            );
+        }
     }
 
     #[test]
@@ -1611,31 +1600,21 @@ mod tests {
         let kek_ver_6 = KekHandle::new(1, 6);
         let record_id = b"tenant-a/doc-1";
 
-        let env = seal_record(&kms, &kek_slot_1, record_id, b"sensitive-doc").unwrap();
-
-        // 1) تزوير slot_id في المظروف ليطابق kek_slot_2 يفشل في مصادقة AAD
-        let mut forged_slot = env.clone();
-        forged_slot.slot_id = 2;
-        assert_eq!(
-            open_record(&kms, &kek_slot_2, record_id, &forged_slot, 64).unwrap_err(),
-            EnvelopeError::AuthenticationFailed
-        );
-
-        // 2) تزوير key_version في المظروف ليطابق kek_ver_6 يفشل في مصادقة AAD
-        let mut forged_version = env.clone();
-        forged_version.key_version = 6;
-        assert_eq!(
-            open_record(&kms, &kek_ver_6, record_id, &forged_version, 64).unwrap_err(),
-            EnvelopeError::AuthenticationFailed
-        );
-
-        // 3) إلحاق بايتات بـ wrapped_dek (تتجاهلها PermissiveKms) يفشل في مصادقة AAD
-        let mut tampered_wrapped = env.clone();
-        tampered_wrapped.wrapped_dek.push(0x99);
-        assert_eq!(
-            open_record(&kms, &kek_slot_1, record_id, &tampered_wrapped, 64).unwrap_err(),
-            EnvelopeError::AuthenticationFailed
-        );
+        // 1-3) تزوير slot_id أو key_version أو إلحاق بايتات بـ wrapped_dek يفشل في مصادقة AAD
+        type EnvelopeMutator = fn(&mut SealedEnvelope);
+        let cases: [(&KekHandle, EnvelopeMutator); 3] = [
+            (&kek_slot_2, |e| e.slot_id = 2),
+            (&kek_ver_6, |e| e.key_version = 6),
+            (&kek_slot_1, |e| e.wrapped_dek.push(0x99)),
+        ];
+        for (open_kek, mutate) in cases {
+            let mut env = seal_record(&kms, &kek_slot_1, record_id, b"sensitive-doc").unwrap();
+            mutate(&mut env);
+            assert_eq!(
+                open_record(&kms, open_kek, record_id, &env, 64).unwrap_err(),
+                EnvelopeError::AuthenticationFailed
+            );
+        }
     }
 
     #[test]
@@ -1647,7 +1626,7 @@ mod tests {
         // 75 ثابتة (domain 19 + slot 4 + ver 4 + key_commitment 32 + rec_len 8 + wrapped_len 8) + wrapped_dek 32 = 107
         // => record_id بطول 149 يملأ 256 بايت على المكدّس بالضبط، و150 و512 يعبران إلى مسار Vec<u8>.
         for record_len in [0usize, 32, 149, 150, 512] {
-            let record_id: Vec<u8> = (0..record_len).map(|i| (i % 251) as u8).collect();
+            let mut record_id: Vec<u8> = (0..record_len).map(|i| (i % 251) as u8).collect();
             let env = seal_record(&kms, &kek, &record_id, plaintext).unwrap();
 
             // التحقق من تطابق بايتات with_envelope_aad مع الصيغة السلكية القياسية v2 (CMT-4)
@@ -1675,14 +1654,13 @@ mod tests {
             assert_eq!(opened.as_slice(), plaintext);
 
             // تعديل بايت واحد في record_id الطويل (بعد الحد 256) يجب أن يُفشل المصادقة
-            let mut tampered_id = record_id.clone();
-            if let Some(last) = tampered_id.last_mut() {
+            if let Some(last) = record_id.last_mut() {
                 *last ^= 0x01;
             } else {
-                tampered_id.push(0x01);
+                record_id.push(0x01);
             }
             assert_eq!(
-                open_record(&kms, &kek, &tampered_id, &env, plaintext.len()).unwrap_err(),
+                open_record(&kms, &kek, &record_id, &env, plaintext.len()).unwrap_err(),
                 EnvelopeError::AuthenticationFailed
             );
         }
@@ -1695,15 +1673,15 @@ mod tests {
         let record_id = b"tenant-cmt4/rec-1";
         let plaintext = b"cmt4-commitment-tamper-payload";
 
-        let env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
+        let mut env = seal_record(&kms, &kek, record_id, plaintext).unwrap();
 
         for byte_idx in [0usize, 15, 31] {
-            let mut tampered = env.clone();
-            tampered.key_commitment[byte_idx] ^= 0x01;
+            env.key_commitment[byte_idx] ^= 0x01;
             assert_eq!(
-                open_record(&kms, &kek, record_id, &tampered, plaintext.len()).unwrap_err(),
+                open_record(&kms, &kek, record_id, &env, plaintext.len()).unwrap_err(),
                 EnvelopeError::AuthenticationFailed
             );
+            env.key_commitment[byte_idx] ^= 0x01;
         }
     }
 

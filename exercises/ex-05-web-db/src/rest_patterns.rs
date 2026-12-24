@@ -601,6 +601,24 @@ mod tests {
         }
     }
 
+    fn cached_resp(status: u16, body: &[u8]) -> CachedResponse {
+        CachedResponse {
+            status,
+            body: body.to_vec(),
+        }
+    }
+
+    fn complete_201(store: &mut IdempotencyStore, lease: IdempotencyLease, body: &[u8]) {
+        assert_eq!(store.complete(lease, cached_resp(201, body)), Ok(()));
+    }
+
+    fn assert_replay_201(decision: Result<IdempotencyDecision, RestPatternError>, body: &[u8]) {
+        assert_eq!(
+            decision,
+            Ok(IdempotencyDecision::Replay(cached_resp(201, body)))
+        );
+    }
+
     #[test]
     fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_and_capacity() {
         // 0) بصمة الطلب المتدفقة (SHA-256) حتمية، حساسة لتغيير الحمولة، ومحمية من التباس الحدود
@@ -670,14 +688,11 @@ mod tests {
         );
 
         // 5) بعد الاكتمال: الإعادة تعيد الاستجابة المخزّنة لنفس المستأجر فقط
-        let cached = CachedResponse {
-            status: 201,
-            body: br#"{"payment_id":"pay_42"}"#.to_vec(),
-        };
-        store.complete(lease_a, cached.clone()).unwrap();
-        assert_eq!(
+        let resp_body = br#"{"payment_id":"pay_42"}"#;
+        complete_201(&mut store, lease_a, resp_body);
+        assert_replay_201(
             store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_005),
-            Ok(IdempotencyDecision::Replay(cached))
+            resp_body,
         );
 
         // 6) تحرير حجز عبر abort يفتح مكانًا في السعة
@@ -700,26 +715,17 @@ mod tests {
         // العامل B يستولي على pay-1 ويكمله
         let lease_b1 =
             expect_proceed(store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_601));
-        let resp_b1 = CachedResponse {
-            status: 201,
-            body: br#"{"payment_id":"pay_b1"}"#.to_vec(),
-        };
-        assert_eq!(store.complete(lease_b1, resp_b1.clone()), Ok(()));
+        let resp_body_b1 = br#"{"payment_id":"pay_b1"}"#;
+        complete_201(&mut store, lease_b1, resp_body_b1);
 
         // complete المتأخر من العامل A يُرفض بـ StaleLease ولا يبدّل استجابة B
         assert_eq!(
-            store.complete(
-                lease_a1,
-                CachedResponse {
-                    status: 500,
-                    body: b"stale".to_vec(),
-                },
-            ),
+            store.complete(lease_a1, cached_resp(500, b"stale")),
             Err(RestPatternError::StaleLease)
         );
-        assert_eq!(
+        assert_replay_201(
             store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_602),
-            Ok(IdempotencyDecision::Replay(resp_b1))
+            resp_body_b1,
         );
 
         // العامل A يحجز pay-2 ويتعثر، ثم يستولي العامل B عليه؛ abort من A يُرفض دون حذف حجز B
@@ -732,14 +738,11 @@ mod tests {
             store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_602),
             Err(RestPatternError::InFlightConflict)
         );
-        let resp_b2 = CachedResponse {
-            status: 201,
-            body: br#"{"payment_id":"pay_b2"}"#.to_vec(),
-        };
-        assert_eq!(store.complete(lease_b2, resp_b2.clone()), Ok(()));
-        assert_eq!(
+        let resp_body_b2 = br#"{"payment_id":"pay_b2"}"#;
+        complete_201(&mut store, lease_b2, resp_body_b2);
+        assert_replay_201(
             store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_603),
-            Ok(IdempotencyDecision::Replay(resp_b2))
+            resp_body_b2,
         );
     }
 
@@ -752,22 +755,12 @@ mod tests {
         let lease_k1 =
             expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2_000));
         let duplicate_lease_k1 = IdempotencyLease {
-            scoped_key: lease_k1.scoped_key.clone(),
+            scoped_key: ScopedIdempotencyKey::new("tenant-a", "k1"),
             generation: lease_k1.generation,
         };
-        let resp_k1 = CachedResponse {
-            status: 201,
-            body: b"resp-k1".to_vec(),
-        };
-        assert_eq!(store.complete(lease_k1, resp_k1.clone()), Ok(()));
+        complete_201(&mut store, lease_k1, b"resp-k1");
         assert_eq!(
-            store.complete(
-                duplicate_lease_k1,
-                CachedResponse {
-                    status: 201,
-                    body: b"overwrite".to_vec(),
-                },
-            ),
+            store.complete(duplicate_lease_k1, cached_resp(201, b"overwrite")),
             Err(RestPatternError::StaleLease)
         );
 
@@ -778,9 +771,9 @@ mod tests {
         // عند t=2200 يُقلم k2 المنتهي وتُفتح خانة لـ k3 مع بقاء k1 حيًّا
         let lease_k3 =
             expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2_200));
-        assert_eq!(
+        assert_replay_201(
             store.begin("tenant-a", "k1", "POST", "/payments", body, 2_200),
-            Ok(IdempotencyDecision::Replay(resp_k1))
+            b"resp-k1",
         );
         assert_eq!(store.abort(lease_k3), Ok(()));
     }
@@ -790,8 +783,8 @@ mod tests {
         let strong = EntityTag::strong("v42");
         let weak = EntityTag::weak("v42");
 
-        assert_eq!(EntityTag::parse(r#""v42""#), Some(strong.clone()));
-        assert_eq!(EntityTag::parse(r#"W/"v42""#), Some(weak.clone()));
+        assert_eq!(EntityTag::parse(r#""v42""#), Some(EntityTag::strong("v42")));
+        assert_eq!(EntityTag::parse(r#"W/"v42""#), Some(EntityTag::weak("v42")));
         assert_eq!(EntityTag::parse("v42"), None);
 
         // If-None-Match (304): مقارنة ضعيفة

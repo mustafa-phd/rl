@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test]
     fn oidc_callback_validates_state_nonce_and_time_claims() {
-        let claims = OidcClaims {
+        let base_claims = || OidcClaims {
             iss: "https://idp.example.test".to_string(),
             aud: OidcAudience::from("client-1"),
             azp: None,
@@ -1112,6 +1112,12 @@ mod tests {
             exp: 2_000,
             nbf: Some(1_000),
         };
+        let multi_aud_claims = |azp: Option<&str>| OidcClaims {
+            aud: OidcAudience::from(vec!["client-other".to_string(), "client-1".to_string()]),
+            azp: azp.map(String::from),
+            ..base_claims()
+        };
+        let claims = base_claims();
         let policy = OidcValidationPolicy::new(
             "state-ok",
             "nonce-123",
@@ -1169,7 +1175,7 @@ mod tests {
         );
         let empty_aud_claims = OidcClaims {
             aud: OidcAudience::Multiple(Vec::new()),
-            ..claims.clone()
+            ..base_claims()
         };
         assert!(empty_aud_claims.aud.is_empty());
         assert_eq!(
@@ -1178,30 +1184,20 @@ mod tests {
         );
 
         // OIDC Core 1.0 §3.1.3.7: الرمز متعدد الجماهير يتطلب azp مطابقًا للعميل
-        let multi_aud_without_azp = OidcClaims {
-            aud: OidcAudience::from(vec!["client-other".to_string(), "client-1".to_string()]),
-            azp: None,
-            ..claims.clone()
-        };
+        let multi_aud_without_azp = multi_aud_claims(None);
         assert_eq!(multi_aud_without_azp.aud.len(), 2);
         assert_eq!(
             validate_oidc_callback("state-ok", &multi_aud_without_azp, &policy),
             Err(OidcError::MissingAuthorizedParty)
         );
 
-        let multi_aud_valid_azp = OidcClaims {
-            azp: Some("client-1".to_string()),
-            ..multi_aud_without_azp.clone()
-        };
+        let multi_aud_valid_azp = multi_aud_claims(Some("client-1"));
         assert_eq!(
             validate_oidc_callback("state-ok", &multi_aud_valid_azp, &policy),
             Ok(())
         );
 
-        let multi_aud_bad_azp = OidcClaims {
-            azp: Some("client-other".to_string()),
-            ..multi_aud_without_azp.clone()
-        };
+        let multi_aud_bad_azp = multi_aud_claims(Some("client-other"));
         assert_eq!(
             validate_oidc_callback("state-ok", &multi_aud_bad_azp, &policy),
             Err(OidcError::InvalidAuthorizedParty)
@@ -1220,7 +1216,7 @@ mod tests {
         // حتى مع جمهور مفرد: وجود azp غير مطابق يُرفض
         let single_aud_bad_azp = OidcClaims {
             azp: Some("client-evil".to_string()),
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &single_aud_bad_azp, &policy),
@@ -1228,7 +1224,7 @@ mod tests {
         );
         let single_aud_valid_azp = OidcClaims {
             azp: Some("client-1".to_string()),
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &single_aud_valid_azp, &policy),
@@ -1252,7 +1248,7 @@ mod tests {
         let inverted_window = OidcClaims {
             nbf: Some(2_000),
             exp: 2_000,
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &inverted_window, &policy),
@@ -1261,7 +1257,7 @@ mod tests {
         let reversed_window = OidcClaims {
             nbf: Some(2_500),
             exp: 2_000,
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &reversed_window, &policy),
@@ -1272,7 +1268,7 @@ mod tests {
         let iat_after_exp = OidcClaims {
             iat: Some(2_000),
             exp: 2_000,
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &iat_after_exp, &policy),
@@ -1281,7 +1277,7 @@ mod tests {
         let future_iat = OidcClaims {
             iat: Some(1_531),
             exp: 2_000,
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback(
@@ -1332,7 +1328,7 @@ mod tests {
         let not_yet_valid_claims = OidcClaims {
             iat: Some(900),
             nbf: Some(1_000),
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback(
@@ -1352,7 +1348,7 @@ mod tests {
             iat: Some(1_000),
             exp: 1_000 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1,
             nbf: Some(1_000),
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &long_lived_claims, &policy),
@@ -1364,7 +1360,7 @@ mod tests {
             iat: Some(1_000),
             exp: 1_000 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
             nbf: Some(1_000),
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback(
@@ -1384,7 +1380,7 @@ mod tests {
             iat: None,
             exp: 1_500 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
             nbf: Some(1_000),
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &no_iat_valid, &policy),
@@ -1394,7 +1390,7 @@ mod tests {
             iat: None,
             exp: 1_500 + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1,
             nbf: Some(1_000),
-            ..claims.clone()
+            ..base_claims()
         };
         assert_eq!(
             validate_oidc_callback("state-ok", &no_iat_too_long, &policy),
