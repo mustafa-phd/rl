@@ -1,9 +1,14 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
+use level_06_web_security::access::sanitize_csv_cell;
 use level_06_web_security::auth::LoginRateLimiter;
 use level_06_web_security::csrf::{
     CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
     validate_origin_or_referer,
+};
+use level_06_web_security::injection::{
+    ImageFormat, InjectionError, escape_html, validate_image_upload,
 };
 use level_06_web_security::modern_auth::{OAuthMixUpGuard, RememberMeStore};
 use level_06_web_security::protocol::{
@@ -534,6 +539,52 @@ fn assert_remember_me_store_zero_alloc_hot_paths() {
     );
 }
 
+fn assert_injection_and_csv_zero_allocs() {
+    let clean_html = "Hello, Rust 2024 security readers! 12345";
+    let (html_out, html_delta) = measure_allocs(|| escape_html(clean_html));
+    assert!(matches!(html_out, Cow::Borrowed(s) if s == clean_html));
+    assert_eq!(
+        html_delta,
+        AllocDelta::ZERO,
+        "escape_html on clean input must perform zero heap allocations: {html_delta:?}"
+    );
+
+    let clean_csv = "regular_cell_value_42";
+    let (csv_out, csv_delta) = measure_allocs(|| sanitize_csv_cell(clean_csv));
+    assert!(matches!(csv_out, Cow::Borrowed(s) if s == clean_csv));
+    assert_eq!(
+        csv_delta,
+        AllocDelta::ZERO,
+        "sanitize_csv_cell on clean input must perform zero heap allocations: {csv_delta:?}"
+    );
+
+    let minimal_png = [
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG magic
+        0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR length=13
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
+        0x08, 0x02, 0x00, 0x00, 0x00, // 8-bit RGB
+        0x90, 0x77, 0x53, 0xDE, // IHDR CRC
+        0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', // IEND length=0
+        0xAE, 0x42, 0x60, 0x82, // IEND CRC
+    ];
+    let (png_res, png_delta) = measure_allocs(|| validate_image_upload(&minimal_png, 1024));
+    assert_eq!(png_res, Ok(ImageFormat::Png));
+    assert_eq!(
+        png_delta,
+        AllocDelta::ZERO,
+        "validate_image_upload single-pass scanner must perform zero heap allocations: {png_delta:?}"
+    );
+
+    let (non_img_res, non_img_delta) =
+        measure_allocs(|| validate_image_upload(b"<svg onload=alert(1)></svg>", 1024));
+    assert_eq!(non_img_res, Err(InjectionError::UnsupportedImageFormat));
+    assert_eq!(
+        non_img_delta,
+        AllocDelta::ZERO,
+        "validate_image_upload header-first rejection must perform zero heap allocations: {non_img_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -549,4 +600,5 @@ fn protocol_allocation_budgets() {
     assert_csrf_and_security_headers_allocation_budgets();
     assert_oauth_mixup_verify_callback_zero_allocs();
     assert_remember_me_store_zero_alloc_hot_paths();
+    assert_injection_and_csv_zero_allocs();
 }

@@ -178,8 +178,16 @@ fn typestate_mfa_guard_and_rate_limiter_work() {
         .verify_mfa("482910", &mfa_verifier)
         .unwrap();
     assert_ne!(mfa_ok.session_id(), "s2");
-    assert_eq!(mfa_ok.session_id(), "rot-s2");
-    assert_eq!(mfa_ok.perform_privileged_action("export"), "rot-s2:export");
+    assert_eq!(mfa_ok.session_id().len(), 64);
+    assert!(
+        mfa_ok
+            .session_id()
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    let receipt = mfa_ok.perform_privileged_action("export");
+    assert_eq!(receipt, "[REDACTED]:export");
+    assert!(!receipt.contains(mfa_ok.session_id()));
 
     assert!(verify_otp_constant_time("482910", "482910"));
     assert!(!verify_otp_constant_time("482910", "482911"));
@@ -583,16 +591,16 @@ fn login_rate_limiter_fails_closed_for_untracked_existing_accounts_when_saturate
         Err(RateLimitError::AccountLocked { unlock_at: 1_060 })
     );
 
-    // Non-existent account also receives AccountLocked under saturation to prevent
-    // HTTP 429 vs 401 user enumeration, without inserting into `records`.
+    // Non-existent account also receives AccountLocked under saturation on both
+    // check_login_allowed and record_login_failure to prevent user enumeration,
+    // without inserting into `records`.
     assert_eq!(
         limiter.check_login_allowed("203.0.113.99", "ghost@example.com", false, 1_010),
         Err(RateLimitError::AccountLocked { unlock_at: 1_060 })
     );
-    assert!(
-        limiter
-            .record_login_failure("203.0.113.99", "ghost@example.com", false, 1_010)
-            .is_ok()
+    assert_eq!(
+        limiter.record_login_failure("203.0.113.99", "ghost@example.com", false, 1_010),
+        Err(RateLimitError::AccountLocked { unlock_at: 1_060 })
     );
     assert_eq!(limiter.tracked_keys_len(), 2);
 
@@ -766,7 +774,7 @@ fn auth_session_implements_zeroize_on_drop_and_redacts_debug() {
     let mfa_debug = format!("{mfa_ok:?}");
     assert!(mfa_debug.contains("[REDACTED]"));
     assert!(!mfa_debug.contains("secret-session-token-42"));
-    assert!(!mfa_debug.contains("rot-secret-session-token-42"));
+    assert!(!mfa_debug.contains(mfa_ok.session_id()));
 }
 
 #[test]

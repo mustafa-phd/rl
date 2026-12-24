@@ -33,7 +33,7 @@
 //! ```
 //!
 //! 3. **حراسة `ZeroizeOnDrop` بالقيد `V: ZeroizeOnDrop`:** لا يرث [`KeyedTtlStore`] سمة
-//!    `ZeroizeOnDrop` ولا يطبّق `Zeroize` إلا عندما يطبّق نوع القيمة `V` سمة `ZeroizeOnDrop`،
+//!    `ZeroizeOnDrop` إلا عندما يطبّق نوع القيمة `V` سمة `ZeroizeOnDrop`،
 //!    مما يمنع اشتقاق `#[derive(ZeroizeOnDrop)]` على هيكل يغلّف قيمًا غير مُصفَّرة:
 //!
 //! ```compile_fail,E0277
@@ -402,25 +402,36 @@ impl<D: KeyDomain> KeyInput<D> for &BlindedKey<D> {
 /// المُعمّاة مسبقًا (`&BlindedKey<D>`) مباشرةً إلى [`BlindedKey<D>`] على المكدس عبر [`KeyBlinder<D>`].
 ///
 /// - لا يوفّر منشئًا قابلًا للانهيار (`new`)؛ استخدم [`Self::try_new`] أو [`Self::from_key`].
-/// - يصفّر مفتاح `HMAC-SHA256` ويُفرّغ مخزن `BoundedTtlStore` عند الإسقاط (مما يصفّر كل بصمات
-///   `BlindedKey<D>` في موضعها)، ويطبّق `Zeroize` و`ZeroizeOnDrop` فقط عندما يطبّق `V: ZeroizeOnDrop`.
+/// - يصفّر مفتاح `HMAC-SHA256` ويُفرّغ مخزن `BoundedTtlStore` عند الإسقاط فقط (مما يصفّر كل بصمة
+///   `BlindedKey<D>` في نسختها الوحيدة داخل مخزن الخانات `slots`)، ويطبّق `ZeroizeOnDrop` فقط
+///   عندما يطبّق `V: ZeroizeOnDrop`.
+/// - لا يطبّق `Zeroize` علنًا عمدًا حتى لا يتمكّن المستدعي من تصفير مفتاح `HMAC-SHA256` العشوائي
+///   إلى `[0u8; 32]` مع بقاء [`KeyedTtlStore`] حيًا.
+///
+/// # منع استدعاء `zeroize()` على `KeyedTtlStore` حيّ وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use secret_primitives::CtDigest32;
+/// use ttl_store::OverflowPolicy;
+/// use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore};
+/// use zeroize::Zeroize;
+///
+/// let mut store =
+///     KeyedTtlStore::<JwtRevocationDomain, CtDigest32>::try_new(4, OverflowPolicy::RejectOnFull)
+///         .unwrap();
+/// // ❌ خطأ ترجمة E0599: KeyedTtlStore لا يطبّق Zeroize لمنع تصفير مفتاح HMAC-SHA256 وهو حي
+/// store.zeroize();
+/// ```
 pub struct KeyedTtlStore<D: KeyDomain, V> {
     blinder: KeyBlinder<D>,
     store: BoundedTtlStore<BlindedKey<D>, V>,
 }
 
-impl<D: KeyDomain, V: ZeroizeOnDrop> Zeroize for KeyedTtlStore<D, V> {
-    fn zeroize(&mut self) {
-        self.blinder.hmac_key.zeroize();
-        self.store.clear();
-    }
-}
-
 impl<D: KeyDomain, V> Drop for KeyedTtlStore<D, V> {
     fn drop(&mut self) {
         self.blinder.hmac_key.zeroize();
-        // `BoundedTtlStore::clear` drops every `BlindedKey<D>` key in-place inside both the
-        // `HashMap` table and slot buffer, triggering `CtDigest32`'s `ZeroizeOnDrop`.
+        // `BoundedTtlStore::clear` drops every single-copy `BlindedKey<D>` key in-place inside
+        // the dense slot buffer, triggering `CtDigest32`'s `ZeroizeOnDrop`.
         self.store.clear();
     }
 }

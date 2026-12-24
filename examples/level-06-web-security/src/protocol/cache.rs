@@ -1,5 +1,6 @@
 //! تطبيع مفتاح الذاكرة المخبأة وسياسة `Cache-Control`/`Vary` ضد تسميم وخداع الكاش.
 
+use authority_primitives::{HostHeader, ValidatedAuthority};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -104,6 +105,17 @@ pub fn canonicalize_cache_key(
     };
     if req.body_len > 0 {
         // رفض Fat GET/HEAD
+        return Err(CacheError::CachePolicyViolation);
+    }
+
+    let scheme_lower = if req.scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else if req.scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else {
+        return Err(CacheError::CachePolicyViolation);
+    };
+    if ValidatedAuthority::<HostHeader>::parse(req.canonical_host).is_err() {
         return Err(CacheError::CachePolicyViolation);
     }
 
@@ -297,7 +309,7 @@ pub fn canonicalize_cache_key(
     };
     let total_len = method_upper.len()
         + 1
-        + req.scheme.len()
+        + scheme_lower.len()
         + 3
         + req.canonical_host.len()
         + canonical_path_str.len()
@@ -306,9 +318,7 @@ pub fn canonicalize_cache_key(
     let mut out = String::with_capacity(total_len);
     out.push_str(method_upper);
     out.push(' ');
-    for ch in req.scheme.chars() {
-        out.push(ch.to_ascii_lowercase());
-    }
+    out.push_str(scheme_lower);
     out.push_str("://");
     for ch in req.canonical_host.chars() {
         out.push(ch.to_ascii_lowercase());
@@ -540,4 +550,79 @@ pub fn validate_cache_response_headers(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalize_cache_key_validates_scheme_and_host_strictly() {
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &[],
+            sensitive_prefixes: &[],
+            trusted_proxy: false,
+        };
+        let base = CacheKeyRequest {
+            method: "GET",
+            scheme: "HTTPS",
+            canonical_host: "[::1]:8443",
+            path: "/items",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+        assert_eq!(
+            canonicalize_cache_key(&base, &policy).unwrap(),
+            "GET https://[::1]:8443/items"
+        );
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    scheme: "HTTP",
+                    canonical_host: "Example.COM:8080",
+                    ..base
+                },
+                &policy
+            )
+            .unwrap(),
+            "GET http://example.com:8080/items"
+        );
+
+        for bad_scheme in ["", "ftp", "javascript", "https://", "http ", "file"] {
+            assert_eq!(
+                canonicalize_cache_key(
+                    &CacheKeyRequest {
+                        scheme: bad_scheme,
+                        ..base
+                    },
+                    &policy
+                ),
+                Err(CacheError::CachePolicyViolation),
+                "invalid scheme {bad_scheme:?} must be rejected"
+            );
+        }
+
+        for bad_host in [
+            "",
+            "example.com/evil",
+            "example.com evil.com",
+            "example.com\t",
+            "user@example.com",
+            "example.com:99999",
+            "[::1",
+        ] {
+            assert_eq!(
+                canonicalize_cache_key(
+                    &CacheKeyRequest {
+                        canonical_host: bad_host,
+                        ..base
+                    },
+                    &policy
+                ),
+                Err(CacheError::CachePolicyViolation),
+                "invalid host {bad_host:?} must be rejected"
+            );
+        }
+    }
 }

@@ -130,16 +130,19 @@ impl WebhookVerifier {
 
         let now_ordered = i64_to_ordered_u64(now_unix);
         let expires_at_ordered = i64_to_ordered_u64(timestamp)
-            .saturating_add(self.max_skew_secs)
-            .saturating_add(1);
+            .checked_add(self.max_skew_secs)
+            .and_then(|ts| ts.checked_add(1));
         let blinded = self.blinder.blind(nonce);
 
         let mut guard = self.state.lock().map_err(|_| WebhookError::StatePoisoned)?;
         match guard.store.entry_live(blinded, now_ordered) {
             TtlEntry::Occupied(_) => Err(WebhookError::ReplayedNonce),
             TtlEntry::Vacant(vac) => {
-                vac.insert((), expires_at_ordered)
-                    .map_err(|_| WebhookError::NonceCapacityExceeded)?;
+                let res = match expires_at_ordered {
+                    Some(exp) => vac.insert((), exp),
+                    None => vac.insert_permanent(()),
+                };
+                res.map_err(|_| WebhookError::NonceCapacityExceeded)?;
                 Ok(())
             }
         }
@@ -182,5 +185,23 @@ mod tests {
         let rendered = format!("{verifier:?}");
         assert!(rendered.contains("[REDACTED]"));
         assert!(!rendered.contains("nonce-secret-blinded-1"));
+    }
+
+    #[test]
+    fn webhook_verifier_rejects_replays_at_i64_max_boundary() {
+        for max_skew in [0u64, 300u64] {
+            let verifier = WebhookVerifier::try_with_config(vec![0xABu8; 32], max_skew, 4).unwrap();
+            let sig = verifier
+                .sign(i64::MAX, "nonce-max-boundary", b"payload")
+                .unwrap();
+            assert_eq!(
+                verifier.verify(i64::MAX, i64::MAX, "nonce-max-boundary", b"payload", &sig),
+                Ok(())
+            );
+            assert_eq!(
+                verifier.verify(i64::MAX, i64::MAX, "nonce-max-boundary", b"payload", &sig),
+                Err(WebhookError::ReplayedNonce)
+            );
+        }
     }
 }
