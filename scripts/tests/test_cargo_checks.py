@@ -2958,5 +2958,113 @@ class TestBlockingInAsyncAndParallelRustc(unittest.TestCase):
             self.assertIn("03_clean.rs:1:", errors[2])
 
 
+class TestWave3CargoGuardrails(unittest.TestCase):
+    def test_bincode_ban_manifests_rejects_direct_and_renamed_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ok_manifest = root / "examples" / "demo-ok" / "Cargo.toml"
+            ok_manifest.parent.mkdir(parents=True)
+            ok_manifest.write_text(
+                '[package]\nname = "demo-ok"\nversion = "0.1.0"\n\n'
+                '[dependencies]\npostcard = "1"\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_bincode_ban_manifests(root, errors)
+            self.assertEqual(errors, [])
+
+            bad_ex = root / "examples" / "demo-bad" / "Cargo.toml"
+            bad_ex.parent.mkdir(parents=True)
+            bad_ex.write_text(
+                '[package]\nname = "demo-bad"\nversion = "0.1.0"\n\n'
+                '[dependencies]\nbincode = "1.3"\n',
+                encoding="utf-8",
+            )
+            bad_exercise = root / "exercises" / "ex-demo" / "Cargo.toml"
+            bad_exercise.parent.mkdir(parents=True)
+            bad_exercise.write_text(
+                '[package]\nname = "ex-demo"\nversion = "0.1.0"\n\n'
+                '[dev-dependencies]\nlegacy = { package = "bincode", version = "2" }\n',
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_bincode_ban_manifests(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("examples/demo-bad/Cargo.toml" in e for e in errors))
+            self.assertTrue(any("exercises/ex-demo/Cargo.toml" in e for e in errors))
+
+    def test_split_debuginfo_requires_debug_in_toml_blocks_and_manifests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Positive: debug = true + split-debuginfo = "packed", plus commented alternative and anti-pattern
+            good_md = (
+                "```toml\n"
+                "[profile.release]\n"
+                "debug = true\n"
+                'split-debuginfo = "packed"\n'
+                "```\n\n"
+                "```toml\n"
+                "[profile.release]\n"
+                '# split-debuginfo = "packed"\n'
+                "```\n\n"
+                "```toml\n"
+                "# ❌ مثال خاطئ مقصود\n"
+                "[profile.release]\n"
+                'split-debuginfo = "packed"\n'
+                "```\n"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, good_md)
+            errors: list[str] = []
+            verify_course.verify_toml_block_split_debuginfo(lesson, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+            # Negative: packed without debug, and unpacked with debug = false
+            bad_md = (
+                "```toml\n"
+                "[profile.release]\n"
+                'lto = "thin"\n'
+                'split-debuginfo = "packed"\n'
+                "```\n\n"
+                "```toml\n"
+                "[profile.release]\n"
+                "debug = false\n"
+                'split-debuginfo = "unpacked"\n'
+                "```\n"
+            )
+            bad_blocks = verify_course.extract_fenced_blocks(lesson, bad_md)
+            errors = []
+            verify_course.verify_toml_block_split_debuginfo(lesson, bad_blocks, root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("split-debuginfo" in e for e in errors))
+
+            # Manifest check: missing debug fails, adding debug = "line-tables-only" passes
+            ws_manifest = root / "examples" / "Cargo.toml"
+            ws_manifest.parent.mkdir(parents=True)
+            ws_manifest.write_text(
+                "[workspace]\nmembers = []\n\n"
+                "[profile.release]\n"
+                'split-debuginfo = "packed"\n',
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_manifest_split_debuginfo(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("examples/Cargo.toml", errors[0])
+
+            ws_manifest.write_text(
+                "[workspace]\nmembers = []\n\n"
+                "[profile.release]\n"
+                'debug = "line-tables-only"\n'
+                'split-debuginfo = "packed"\n',
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_manifest_split_debuginfo(root, errors)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

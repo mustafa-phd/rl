@@ -5326,5 +5326,66 @@ class TestExGuardAuditContractAndInlineCfgTestRegression(unittest.TestCase):
         self.assertNotIn("def _mask_cfg_test_items", sec_text)
 
 
+class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
+    def test_examples_rs_rejects_blocking_fs_and_sleep_in_async_fn_and_exempts_cfg_test(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo-async" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+
+            # Negative 1: direct std::fs and std::thread::sleep inside async fn
+            bad_code = (
+                "pub async fn load_cfg() -> String {\n"
+                "    std::thread::sleep(std::time::Duration::from_millis(5));\n"
+                '    std::fs::read_to_string("cfg.toml").unwrap_or_default()\n'
+                "}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, bad_code, root, errors
+            )
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("std::fs::*" in e for e in errors))
+            self.assertTrue(any("std::thread::sleep" in e for e in errors))
+
+            # Negative 2: imported `use std::fs;` and `use std::thread;`
+            bad_imported = (
+                "use std::fs;\n"
+                "use std::thread;\n"
+                "pub async fn handle() {\n"
+                "    thread::sleep(std::time::Duration::from_millis(1));\n"
+                '    let _ = fs::read("a.bin");\n'
+                "}\n"
+            )
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, bad_imported, root, errors
+            )
+            self.assertEqual(len(errors), 2, errors)
+
+            # Positive: spawn_blocking + #[cfg(test)] helper
+            ok_code = (
+                "pub async fn load_cfg() -> String {\n"
+                "    tokio::task::spawn_blocking(|| {\n"
+                '        std::fs::read_to_string("cfg.toml").unwrap_or_default()\n'
+                "    }).await.unwrap_or_default()\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    async fn helper() {\n"
+                '        let _ = std::fs::read_to_string("fixture.txt");\n'
+                "        std::thread::sleep(std::time::Duration::from_millis(1));\n"
+                "    }\n"
+                "}\n"
+            )
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, ok_code, root, errors
+            )
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

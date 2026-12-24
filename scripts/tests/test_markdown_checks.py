@@ -589,7 +589,9 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             lesson = root / "level-05-web-and-databases" / "99-demo.md"
             lesson.parent.mkdir(parents=True)
             big_external = "\n".join(
-                ["// [خارجي: يتطلب async-graphql]"] + [f"let _v{i} = {i};" for i in range(105)]
+                ["// [خارجي: يتطلب async-graphql]", "fn demo() {"]
+                + [f"    let _v{i} = {i};" for i in range(103)]
+                + ["}"]
             )
             lesson.write_text(
                 "# 5.99\n\n"
@@ -735,10 +737,14 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
             lesson = root / "level-05-web-and-databases" / "99-demo.md"
             lesson.parent.mkdir(parents=True)
             ext_a = "\n".join(
-                ["// [خارجي: يتطلب axum]"] + [f"let _a{i} = {i};" for i in range(55)]
+                ["// [خارجي: يتطلب axum]", "fn demo_a() {"]
+                + [f"    let _a{i} = {i};" for i in range(53)]
+                + ["}"]
             )
             ext_b = "\n".join(
-                ["// [خارجي: يتطلب axum]"] + [f"let _b{i} = {i};" for i in range(55)]
+                ["// [خارجي: يتطلب axum]", "fn demo_b() {"]
+                + [f"    let _b{i} = {i};" for i in range(53)]
+                + ["}"]
             )
             lesson.write_text(
                 self._wrap_lesson(
@@ -2453,6 +2459,155 @@ class TestWaveBLessonGovernance(unittest.TestCase):
         nostd_errors = self._run_governance(conceptual_nostd_malformed_md)
         self.assertEqual(len(nostd_errors), 1, nostd_errors)
         self.assertIn("parse_error", nostd_errors[0])
+
+
+class TestWave3MarkdownGuardrails(unittest.TestCase):
+    def test_external_snippet_hygiene_accepts_valid_and_rejects_broken_snippets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "02-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Valid: balanced, items only, helper defined in sibling chunk, plus pure ignore excerpt
+            valid_md = (
+                "# Demo\n\n"
+                "```rust\n"
+                "// [خارجي: يتطلب serde]\n"
+                "use serde::Deserialize;\n"
+                "fn parse_helper(raw: &str) -> usize { raw.len() }\n"
+                "```\n\n"
+                "```rust\n"
+                "// [خارجي: يتطلب serde]\n"
+                "pub fn run(input: &str) -> usize\n"
+                "where\n"
+                "    str: AsRef<str>,\n"
+                "{\n"
+                "    parse_helper(input)\n"
+                "}\n"
+                "```\n\n"
+                "```rust,ignore\n"
+                "// [خارجي: مقتطف من service.rs]\n"
+                "let x = self.shared.notify();\n"
+                "```\n"
+            )
+            blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(lesson, valid_md)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+            # Negative 1: unbalanced brace
+            unbalanced_md = (
+                "```rust\n"
+                "// [خارجي: يتطلب tokio]\n"
+                "async fn broken() {\n"
+                "    let x = 1;\n"
+                "```\n"
+            )
+            blocks_unbal = verify_course.extract_fenced_blocks(lesson, unbalanced_md)
+            errors = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks_unbal, root, errors)
+            self.assertTrue(any("unbalanced delimiters" in e for e in errors), errors)
+
+            # Negative 2: bare top-level let statement outside fn
+            toplevel_md = (
+                "```rust\n"
+                "// [خارجي: يتطلب serde]\n"
+                "use serde::Deserialize;\n"
+                "let cfg = load_cfg();\n"
+                "```\n"
+            )
+            blocks_top = verify_course.extract_fenced_blocks(lesson, toplevel_md)
+            errors = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks_top, root, errors)
+            self.assertTrue(
+                any("bare executable top-level statement" in e for e in errors), errors
+            )
+
+            # Negative 3: undefined local snake_case helper call
+            undef_md = (
+                "```rust\n"
+                "// [خارجي: يتطلب tokio]\n"
+                "async fn handle(req: &str) {\n"
+                "    let _ = missing_local_helper(req);\n"
+                "}\n"
+                "```\n"
+            )
+            blocks_undef = verify_course.extract_fenced_blocks(lesson, undef_md)
+            errors = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks_undef, root, errors)
+            self.assertTrue(
+                any("undefined local helper call(s)" in e and "missing_local_helper" in e for e in errors),
+                errors,
+            )
+
+    def test_bincode_ban_markdown_allows_advisories_and_rejects_recommendations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "05-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            advisory_md = (
+                "- تجنّب `bincode` (`RUSTSEC-2025-0141` — توقّف تطويره) واستخدم `postcard`.\n"
+                "- Do not use `bincode` (archived/unmaintained); prefer `rkyv` or `borsh`.\n"
+                "```toml\n"
+                "# ❌ لا تستخدم هذه التبعية\n"
+                'bincode = "1"\n'
+                "```\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_bincode_ban_markdown(lesson, advisory_md, root, errors)
+            self.assertEqual(errors, [])
+
+            bad_md = (
+                "- استخدم `bincode` للتسلسل الثنائي السريع.\n"
+                "```toml\n"
+                "[dependencies]\n"
+                'bincode = "2"\n'
+                "```\n"
+            )
+            errors = []
+            verify_course.verify_bincode_ban_markdown(lesson, bad_md, root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("RUSTSEC-2025-0141" in e for e in errors))
+
+            # Also enforced on README.md
+            readme = root / "README.md"
+            errors = []
+            verify_course.verify_bincode_ban_markdown(
+                readme, "We use `bincode` for serialization.\n", root, errors
+            )
+            self.assertEqual(len(errors), 1, errors)
+
+    def test_clippy_lint_group_accuracy_allows_restriction_and_rejects_pedantic_misclassification(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            good_md = (
+                "- عند تفعيل `pedantic` مع `priority = -1`، تبقى قواعد مثل `unwrap_used` "
+                "و `module_name_repetitions` ضمن `clippy::restriction`.\n"
+                "- `unwrap_used` is not in `clippy::pedantic`; it belongs to `clippy::restriction`.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_clippy_lint_group_accuracy(lesson, good_md, root, errors)
+            self.assertEqual(errors, [])
+
+            bad_md = (
+                "- قاعدة `unwrap_used` تنتمي إلى مجموعة `clippy::pedantic`.\n"
+                "- Enable `clippy::pedantic` to get `module_name_repetitions` automatically.\n"
+            )
+            errors = []
+            verify_course.verify_clippy_lint_group_accuracy(lesson, bad_md, root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertIn("unwrap_used", errors[0])
+            self.assertIn("module_name_repetitions", errors[1])
 
 
 if __name__ == "__main__":

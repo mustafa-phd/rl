@@ -842,13 +842,47 @@ def _mask_spawn_blocking_calls(body: str) -> str:
 
 
 
+_STD_FS_USE_RE = re.compile(r"\buse\s+std\s*::\s*(?:fs\b|\{[^}]*\bfs\b)")
+_TOKIO_FS_USE_RE = re.compile(r"\buse\s+tokio\s*::\s*(?:fs\b|\{[^}]*\bfs\b)")
+_STD_THREAD_USE_RE = re.compile(r"\buse\s+std\s*::\s*(?:thread\b|\{[^}]*\bthread\b)")
+_IMPORTED_FS_CALL_RE = re.compile(r"(?<![:\w])fs\s*::\s*[a-z_]\w*\s*\(")
+_IMPORTED_THREAD_SLEEP_RE = re.compile(r"(?<![:\w])thread\s*::\s*sleep\s*\(")
+_CFG_TEST_ITEM_RE = re.compile(
+    r"#\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]"
+    r"(?:\s*#\[[^\]]*\])*\s*"
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:(?:async|unsafe|const)\s+)*(?:mod|fn)\b"
+)
+
+
+def _strip_cfg_test_items(masked: str) -> str:
+    """Mask `#[cfg(test)]`-annotated `mod` and `fn` bodies with spaces."""
+    spans: List[Tuple[int, int]] = []
+    for m in _CFG_TEST_ITEM_RE.finditer(masked):
+        open_brace = _find_async_fn_body_open_brace(masked, m.end())
+        if open_brace is None:
+            continue
+        close_end = _skip_balanced(masked, open_brace, "{", "}")
+        if close_end > open_brace:
+            spans.append((m.start(), close_end))
+    if not spans:
+        return masked
+    return _mask_spans(masked, spans)
+
+
 def verify_blocking_in_async_guardrails(
     raw_code: str,
     loc: str,
     errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
 ) -> None:
     """Reject blocking `std::fs::*`, `std::thread::sleep`, and `std::net::Tcp*` calls inside positive `async fn` bodies."""
     masked = _mask_rust_strings_and_comments(raw_code)
+    if skip_cfg_test:
+        masked = _strip_cfg_test_items(masked)
+    uses_std_fs = bool(_STD_FS_USE_RE.search(masked)) and not bool(_TOKIO_FS_USE_RE.search(masked))
+    uses_std_thread = bool(_STD_THREAD_USE_RE.search(masked))
     for fn_match in _ASYNC_FN_DECL_RE.finditer(masked):
         fn_name = fn_match.group(1)
         open_brace = _find_async_fn_body_open_brace(masked, fn_match.end())
@@ -858,13 +892,31 @@ def verify_blocking_in_async_guardrails(
         if body is None:
             continue
         sanitized_body = _mask_spawn_blocking_calls(body)
+        reported: Set[str] = set()
         for pattern, label in _BLOCKING_IN_ASYNC_PATTERNS:
             if pattern.search(sanitized_body):
+                reported.add(label)
                 errors.append(
                     f"{loc}: security-drift lint: positive `async fn {fn_name}` calls blocking "
                     f"`{label}` directly on the async runtime; use async Tokio I/O (`tokio::fs` / "
                     "`tokio::time::sleep` / `tokio::net`) or offload via `tokio::task::spawn_blocking`"
                 )
+        if uses_std_fs and "std::fs::*" not in reported and _IMPORTED_FS_CALL_RE.search(sanitized_body):
+            errors.append(
+                f"{loc}: security-drift lint: positive `async fn {fn_name}` calls blocking "
+                "`std::fs::*` (via imported `fs::*`) directly on the async runtime; use "
+                "`tokio::fs` or offload via `tokio::task::spawn_blocking`"
+            )
+        if (
+            uses_std_thread
+            and "std::thread::sleep" not in reported
+            and _IMPORTED_THREAD_SLEEP_RE.search(sanitized_body)
+        ):
+            errors.append(
+                f"{loc}: security-drift lint: positive `async fn {fn_name}` calls blocking "
+                "`std::thread::sleep` (via imported `thread::sleep`) directly on the async runtime; "
+                "use `tokio::time::sleep` or offload via `tokio::task::spawn_blocking`"
+            )
 
 
 
@@ -1247,6 +1299,9 @@ def verify_rust_file_security_drift_guardrails(
     verify_session_auth_security_drift_guardrails(code, rel.as_posix(), errors)
     if rel.parts and rel.parts[0] == "examples":
         verify_no_self_attesting_provenance_structs(code, rel.as_posix(), errors)
+        verify_blocking_in_async_guardrails(
+            filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
+        )
 
 
 
