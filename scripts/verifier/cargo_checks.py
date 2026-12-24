@@ -5220,3 +5220,173 @@ def setup_miri_crate(tmp_dir: pathlib.Path) -> pathlib.Path:
         encoding="utf-8",
     )
     return crate_dir
+
+
+def _iter_dep_tables(data: Dict[str, object]) -> Iterable[Tuple[str, Dict[str, object]]]:
+    """Yield `(section_name, dep_table)` pairs from a parsed `Cargo.toml` dict."""
+    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+        tbl = data.get(key)
+        if isinstance(tbl, dict):
+            yield key, tbl
+    ws = data.get("workspace")
+    if isinstance(ws, dict):
+        ws_deps = ws.get("dependencies")
+        if isinstance(ws_deps, dict):
+            yield "workspace.dependencies", ws_deps
+    targets = data.get("target")
+    if isinstance(targets, dict):
+        for target_cfg, target_tbl in targets.items():
+            if not isinstance(target_tbl, dict):
+                continue
+            for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                tbl = target_tbl.get(key)
+                if isinstance(tbl, dict):
+                    yield f"target.{target_cfg}.{key}", tbl
+
+
+def verify_bincode_ban_manifests(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject any `bincode` dependency in `examples/**/Cargo.toml` or `exercises/**/Cargo.toml`."""
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        for manifest in snapshot_iter_manifests(ws_dir):
+            rel = manifest.relative_to(repo_root).as_posix()
+            text = snapshot_read_text(manifest)
+            if "bincode" not in text.lower():
+                continue
+            try:
+                data = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                continue
+            for section, dep_tbl in _iter_dep_tables(data):
+                for dep_name, dep_spec in dep_tbl.items():
+                    pkg_name = (
+                        dep_spec.get("package")
+                        if isinstance(dep_spec, dict)
+                        else None
+                    )
+                    if dep_name.lower() == "bincode" or (
+                        isinstance(pkg_name, str) and pkg_name.lower() == "bincode"
+                    ):
+                        errors.append(
+                            f"{rel}: sunset-crate lint: forbidden dependency `bincode` in "
+                            f"[{section}] (RUSTSEC-2025-0141); use `postcard`, `rkyv`, or `borsh`"
+                        )
+
+
+_SPLIT_DEBUGINFO_ACTIVE_VALUES = frozenset({"packed", "unpacked"})
+_TOML_SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+_TOML_SPLIT_DEBUGINFO_RE = re.compile(
+    r'^\s*split-debuginfo\s*=\s*"(packed|unpacked)"'
+)
+_TOML_DEBUG_KEY_RE = re.compile(r"^\s*debug\s*=\s*(.+)$")
+
+
+def _is_debug_enabled_value(val: object) -> bool:
+    if val is None or val is False or val == 0:
+        return False
+    if isinstance(val, str):
+        return val.strip().strip('"').strip("'").lower() not in ("", "none", "false", "0")
+    return True
+
+
+def _check_profile_release_split_debuginfo(
+    toml_text: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Verify `[profile.release]` setting `split-debuginfo = "packed"|"unpacked"` also sets `debug`."""
+    if "split-debuginfo" not in toml_text:
+        return
+
+    try:
+        data = tomllib.loads(toml_text)
+    except tomllib.TOMLDecodeError:
+        # Fallback section-aware line parser for partial Markdown TOML snippets (e.g. with `...`).
+        in_profile_release = False
+        split_val: Optional[str] = None
+        debug_val: Optional[str] = None
+        for raw_line in toml_text.splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            sec_m = _TOML_SECTION_HEADER_RE.match(line)
+            if sec_m:
+                in_profile_release = sec_m.group(1).strip() == "profile.release"
+                continue
+            if not in_profile_release:
+                continue
+            sd_m = _TOML_SPLIT_DEBUGINFO_RE.match(line)
+            if sd_m:
+                split_val = sd_m.group(1)
+            dbg_m = _TOML_DEBUG_KEY_RE.match(line)
+            if dbg_m:
+                debug_val = dbg_m.group(1).strip()
+        if split_val in _SPLIT_DEBUGINFO_ACTIVE_VALUES and not _is_debug_enabled_value(debug_val):
+            errors.append(
+                f"{loc}: profile-release lint: `[profile.release]` sets "
+                f'`split-debuginfo = "{split_val}"` without enabling `debug = ...` '
+                '(e.g. `debug = true` or `debug = "line-tables-only"`); Cargo release profile '
+                "defaults to `debug = false` and emits no split debuginfo file"
+            )
+        return
+
+    profile = data.get("profile")
+    if not isinstance(profile, dict):
+        return
+    release = profile.get("release")
+    if not isinstance(release, dict):
+        return
+    split_val_parsed = release.get("split-debuginfo")
+    if (
+        isinstance(split_val_parsed, str)
+        and split_val_parsed in _SPLIT_DEBUGINFO_ACTIVE_VALUES
+        and not _is_debug_enabled_value(release.get("debug"))
+    ):
+        errors.append(
+            f"{loc}: profile-release lint: `[profile.release]` sets "
+            f'`split-debuginfo = "{split_val_parsed}"` without enabling `debug = ...` '
+            '(e.g. `debug = true` or `debug = "line-tables-only"`); Cargo release profile '
+            "defaults to `debug = false` and emits no split debuginfo file"
+        )
+
+
+def verify_toml_block_split_debuginfo(
+    md_file: pathlib.Path,
+    all_blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Scan `toml` blocks in `level-*/**/*.md` for `[profile.release]` `split-debuginfo` without `debug`."""
+    rel = md_file.relative_to(repo_root)
+    if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
+        return
+    for block in all_blocks:
+        if not block.info_tokens or block.info_tokens[0].lower() != "toml":
+            continue
+        if "# ❌" in block.body or "// ❌" in block.body:
+            continue
+        _check_profile_release_split_debuginfo(block.body, f"{rel}:{block.line_no}", errors)
+
+
+def verify_manifest_split_debuginfo(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Scan workspace `Cargo.toml` files for `[profile.release]` `split-debuginfo` without `debug`."""
+    manifests: List[pathlib.Path] = []
+    root_manifest = repo_root / "Cargo.toml"
+    if root_manifest.is_file():
+        manifests.append(root_manifest)
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if ws_dir.is_dir():
+            manifests.extend(snapshot_iter_manifests(ws_dir))
+    for manifest in manifests:
+        rel = manifest.relative_to(repo_root).as_posix()
+        _check_profile_release_split_debuginfo(snapshot_read_text(manifest), rel, errors)
+

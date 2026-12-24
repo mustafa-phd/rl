@@ -4111,5 +4111,77 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
+    def test_real_repo_passes_structural_and_level3_parity(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_course.verify_exercise_structural_and_level3_parity(repo_root, errors)
+        self.assertEqual(errors, [])
+
+    def test_detects_missing_level3_parity_and_cross_level_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Complete ex-03 + ex-10 should pass
+            ex03 = root / "exercises" / "ex-03-errors-and-macros"
+            (ex03 / "src").mkdir(parents=True)
+            (ex03 / "ex-03-proc-macro" / "src").mkdir(parents=True)
+            (ex03 / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex03 / "ex-03-proc-macro" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-03-proc-macro"\n', encoding="utf-8"
+            )
+            (ex03 / "ex-03-proc-macro" / "src" / "lib.rs").write_text("", encoding="utf-8")
+            (ex03 / "src" / "mutation_lab.rs").write_text(
+                "pub const MUTANT_PARSERS: &[usize] = &[];\n"
+                "pub fn assert_fault_catching_suite_kills_all_mutants() {}\n",
+                encoding="utf-8",
+            )
+            (ex03 / "src" / "lib.rs").write_text(
+                "fn t() {\n"
+                "    ast.assert_non_exhaustive(\"src/lib.rs\", &[\"E\"]);\n"
+                "    ast.assert_newtype_private(\"src/lib.rs\", \"T\");\n"
+                "    let _ = StreamingBudgetReader::new();\n"
+                "    mutation_lab::assert_fault_catching_suite_kills_all_mutants();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ex10 = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex10.mkdir(parents=True)
+            (ex10 / "sandbox.rs").write_text(
+                "fn t() {\n"
+                "    ast.assert_non_exhaustive(\"src/sandbox.rs\", &[\"PathError\"]);\n"
+                "    ast.assert_newtype_private(\"src/sandbox.rs\", \"LandlockRelPath\");\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_structural_and_level3_parity(root, errors)
+            self.assertEqual(errors, [])
+
+            # Remove build.rs, StreamingBudgetReader, and ex-10 assert_newtype_private
+            (ex03 / "build.rs").unlink()
+            (ex03 / "src" / "lib.rs").write_text(
+                "fn t() {\n"
+                "    ast.assert_non_exhaustive(\"src/lib.rs\", &[\"E\"]);\n"
+                "    ast.assert_newtype_private(\"src/lib.rs\", \"T\");\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex10 / "sandbox.rs").write_text(
+                "fn t() { ast.assert_non_exhaustive(\"src/sandbox.rs\", &[\"PathError\"]); }\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_exercise_structural_and_level3_parity(root, errors)
+            self.assertTrue(any("build.rs" in e for e in errors), errors)
+            self.assertTrue(any("StreamingBudgetReader" in e for e in errors), errors)
+            self.assertTrue(
+                any("assert_fault_catching_suite_kills_all_mutants" in e for e in errors), errors
+            )
+            self.assertTrue(
+                any("ex-10-nostd-mmio" in e and "assert_newtype_private" in e for e in errors),
+                errors,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

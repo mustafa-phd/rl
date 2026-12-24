@@ -48,6 +48,7 @@ impl sealed::Sealed for Unrestricted {}
 impl sealed::Sealed for Confined {}
 
 /// أخطاء بوابة التدقيق والعزل `#![no_std]`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateError {
     /// رُفض استدعاء النظام بواسطة مرشّح `seccomp-bpf` (لم يُعِد `SeccompVerdict::Allow`).
@@ -300,6 +301,11 @@ mod tests {
 
     #[test]
     fn milestone_lockdown_and_packet_filtering_integrate_seccomp_xdp_and_fixed_buf() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/milestone.rs", &["GateError"])
+            .expect("حارس #[non_exhaustive] على GateError");
+
         let mut gate = TelemetryGate::<Unrestricted, 160>::new()
             .lockdown()
             .expect("160B يتسع لأسطر العزل والترشيح");

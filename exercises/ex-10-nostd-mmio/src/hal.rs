@@ -21,6 +21,7 @@ pub trait SpiDevice {
 
 /// أخطاء مشغّل المستشعر المحمول مفصولة حسب المصدر العتادي (`SPI` مقابل دبوس الإخراج)
 /// مع الاحتفاظ الكامل بقيمة الخطأ الأصلية لكل طرفية دون محوها.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverError<SpiE, PinE> {
     /// فشل الاتصال عبر ناقل `SPI` مع الاحتفاظ بالخطأ الأصلي للناقل.
@@ -214,6 +215,11 @@ mod tests {
 
     #[test]
     fn temp_sensor_toggles_alert_led_and_propagates_errors() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("hal.rs"))
+            .expect("hal.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/hal.rs", &["DriverError"])
+            .expect("حارس #[non_exhaustive] على DriverError");
+
         let mut hot = TempSensor::new(MockSpi::new(82), MockPin::new());
         assert_eq!(hot.poll_and_alert(75), Ok(82));
         assert_eq!(hot.spi.last_tx, [0x01, 0x00]);

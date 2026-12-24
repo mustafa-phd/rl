@@ -1875,3 +1875,351 @@ def verify_lesson_code_block_governance(
                     "must pin an explicit E#### error code (e.g. ```rust,compile_fail,E0308) "
                     "or declare `<!-- verify: uncoded-compile-fail -->` immediately above the fence"
                 )
+
+
+_EXTERNAL_RUST_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "as", "async", "await", "box", "break", "const", "continue", "crate", "dyn",
+        "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let",
+        "loop", "macro_rules", "match", "mod", "move", "mut", "pub", "ref", "return",
+        "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe",
+        "use", "where", "while", "yield",
+    }
+)
+
+_EXTERNAL_STD_PRELUDE_FNS: frozenset[str] = frozenset({"drop"})
+
+_EXTERNAL_TOPLEVEL_ITEM_START_RE = re.compile(
+    r"^(?:"
+    r"#!?\["
+    r"|pub(?:\s*\([^)]*\))?\s+"
+    r"|(?:async\s+|unsafe\s+|const\s+|default\s+|auto\s+|extern(?:\s+\"[^\"]*\")?\s+)*"
+    r"(?:fn|struct|enum|trait|impl|type|mod|const|static|union|use|extern)\b"
+    r"|macro_rules!\s"
+    r"|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\s*!"
+    r")"
+)
+
+_EXTERNAL_ITEM_HEADER_START_RE = re.compile(
+    r"^(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:async\s+|unsafe\s+|const\s+|default\s+|auto\s+|extern(?:\s+\"[^\"]*\")?\s+)*"
+    r"(?:fn|struct|enum|trait|impl|type|const|static|union|use|mod)\b"
+)
+
+_EXTERNAL_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
+_EXTERNAL_LET_BIND_RE = re.compile(r"\b(?:let|for)\s+(?:mut\s+|ref\s+)?([a-z_][a-z0-9_]*)\b")
+_EXTERNAL_PATTERN_BIND_RE = re.compile(r"\b(?:Some|Ok|Err)\s*\(\s*(?:mut\s+)?([a-z_][a-z0-9_]*)\s*\)")
+_EXTERNAL_PARAM_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*:")
+_EXTERNAL_CLOSURE_PARAM_RE = re.compile(r"\|([^|\n]+)\|")
+_EXTERNAL_USE_STMT_RE = re.compile(r"\buse\s+[^;]+;")
+_EXTERNAL_ATTR_RE = re.compile(r"#!?\[[^\]]*\]")
+_EXTERNAL_FREE_CALL_RE = re.compile(
+    r"(?<![.\w:])([a-z][a-z0-9_]*)\s*(?:::<[^>]*>)?\s*\("
+)
+_EXTERNAL_MACRO_RULES_RE = re.compile(r"\bmacro_rules!\s+[A-Za-z_]\w*\s*[\{\(\[]")
+
+
+def _strip_macro_rules_bodies(masked: str) -> str:
+    """Replace `macro_rules! name { ... }` bodies with spaces to avoid false positives."""
+    out = list(masked)
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    for m in _EXTERNAL_MACRO_RULES_RE.finditer(masked):
+        opener = masked[m.end() - 1]
+        closer = pairs[opener]
+        end = _skip_balanced(masked, m.end() - 1, opener, closer)
+        if end > m.end() - 1:
+            for idx in range(m.end() - 1, end):
+                if out[idx] != "\n":
+                    out[idx] = " "
+    return "".join(out)
+
+
+def _check_balanced_delimiters(masked: str) -> Optional[str]:
+    """Return an error detail if `()`, `[]`, or `{}` are unbalanced in masked Rust source."""
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    closers = {")", "]", "}"}
+    stack: List[str] = []
+    for ch in masked:
+        if ch in pairs:
+            stack.append(ch)
+        elif ch in closers:
+            if not stack or pairs[stack[-1]] != ch:
+                return f"unexpected closing delimiter `{ch}`"
+            stack.pop()
+    if stack:
+        return f"unclosed delimiter(s) {''.join(stack)!r}"
+    return None
+
+
+def verify_external_snippet_hygiene(
+    md_file: pathlib.Path,
+    rust_blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Validate structural hygiene of every `// [خارجي: ...]` fenced Rust block in `level-*/**/*.md`.
+
+    Checks:
+    1. Balanced `()`, `[]`, and `{}` delimiters.
+    2. No bare executable top-level statements outside a `fn`/item/macro block
+       (exempting pure short `rust,ignore` inline excerpts tagged `مقتطف` with no item declarations).
+    3. No undefined local `snake_case` helper function calls (accounting for sibling
+       chunks in the same lesson, `use` imports, local bindings, and std prelude).
+    """
+    rel = md_file.relative_to(repo_root)
+    if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
+        return
+
+    lesson_fn_defs: Set[str] = set()
+    for blk in rust_blocks:
+        blk_masked = _mask_rust_strings_and_comments(blk.body)
+        for fm in _EXTERNAL_FN_DEF_RE.finditer(blk_masked):
+            lesson_fn_defs.add(fm.group(1))
+
+    for block in rust_blocks:
+        if "// [خارجي:" not in block.body:
+            continue
+        if "// ❌" in block.body or "compile_fail" in block.info_tokens:
+            continue
+
+        loc = f"{rel}:{block.line_no}"
+        masked = _mask_rust_strings_and_comments(block.body)
+
+        # 1. Balanced delimiters
+        delim_err = _check_balanced_delimiters(masked)
+        if delim_err is not None:
+            errors.append(
+                f"{loc}: external-snippet lint: unbalanced delimiters in `// [خارجي: ...]` "
+                f"Rust block ({delim_err})"
+            )
+            continue
+
+        # 2. No bare executable top-level statements
+        first_comment = ""
+        for raw_line in block.body.splitlines():
+            stripped_raw = raw_line.strip()
+            if stripped_raw.startswith("// [خارجي:"):
+                first_comment = stripped_raw
+                break
+        is_ignore_excerpt = (
+            "ignore" in block.info_tokens
+            and "مقتطف" in first_comment
+            and not any(
+                _EXTERNAL_ITEM_HEADER_START_RE.match(ln.strip())
+                for ln in masked.splitlines()
+                if ln.strip()
+            )
+        )
+
+        if not is_ignore_excerpt:
+            depth = 0
+            in_item_header = False
+            for ln_off, line in enumerate(masked.splitlines()):
+                stripped = line.strip()
+                if depth == 0 and stripped:
+                    if in_item_header:
+                        pass
+                    elif _EXTERNAL_TOPLEVEL_ITEM_START_RE.match(stripped):
+                        if _EXTERNAL_ITEM_HEADER_START_RE.match(stripped):
+                            in_item_header = True
+                    elif stripped.startswith(("where", "}", ")", "]")):
+                        pass
+                    else:
+                        raw_off = block.body.splitlines()[ln_off].strip()
+                        errors.append(
+                            f"{loc}: external-snippet lint: bare executable top-level statement "
+                            f"outside a `fn`/item/macro block: `{raw_off[:80]}`"
+                        )
+                        break
+
+                for ch in line:
+                    if ch in "([{":
+                        if depth == 0 and ch == "{":
+                            in_item_header = False
+                        depth += 1
+                    elif ch in ")]}":
+                        depth = max(0, depth - 1)
+                    elif ch == ";" and depth == 0:
+                        in_item_header = False
+
+        # 3. No undefined local helper calls
+        has_glob_use = False
+        defined: Set[str] = set(_EXTERNAL_RUST_KEYWORDS) | set(_EXTERNAL_STD_PRELUDE_FNS) | lesson_fn_defs
+        for um in _EXTERNAL_USE_STMT_RE.finditer(masked):
+            utext = um.group(0)
+            if "*" in utext:
+                has_glob_use = True
+            for ident in re.findall(r"\b([a-z_][a-z0-9_]*)\b", utext):
+                defined.add(ident)
+
+        if has_glob_use:
+            continue
+
+        cleaned = _EXTERNAL_ATTR_RE.sub(" ", _strip_macro_rules_bodies(masked))
+        for m in _EXTERNAL_LET_BIND_RE.finditer(cleaned):
+            defined.add(m.group(1))
+        for m in _EXTERNAL_PATTERN_BIND_RE.finditer(cleaned):
+            defined.add(m.group(1))
+        for m in _EXTERNAL_PARAM_RE.finditer(cleaned):
+            defined.add(m.group(1))
+        for m in _EXTERNAL_CLOSURE_PARAM_RE.finditer(cleaned):
+            for ident in re.findall(r"\b([a-z_][a-z0-9_]*)\b", m.group(1)):
+                defined.add(ident)
+
+        undefined_helpers: List[str] = []
+        for cm in _EXTERNAL_FREE_CALL_RE.finditer(cleaned):
+            name = cm.group(1)
+            prefix = cleaned[max(0, cm.start() - 16) : cm.start()]
+            if re.search(r"\bfn\s+$", prefix):
+                continue
+            if name in defined:
+                continue
+            if name not in undefined_helpers:
+                undefined_helpers.append(name)
+
+        if undefined_helpers:
+            errors.append(
+                f"{loc}: external-snippet lint: undefined local helper call(s) "
+                f"{undefined_helpers} in `// [خارجي: ...]` block; define or import via `use`"
+            )
+
+
+_BINCODE_WORD_RE = re.compile(r"\bbincode\b", re.I)
+
+_BINCODE_ADVISORY_RE = re.compile(
+    r"(?:"
+    r"RUSTSEC-2025-0141"
+    r"|\b(?:deprecated|abandoned|unmaintained|archived|sunset|avoid|do\s+not\s+use|don't\s+use|replaced\s+by|instead\s+of)\b"
+    r"|لا\s+تستخدم"
+    r"|تجن[ّ]?ب"
+    r"|متوق[ّ]?ف"
+    r"|توق[ّ]?ف\s+تطويره"
+    r"|بدل\s+`?bincode"
+    r"|بدلًا\s+من"
+    r"|مهجور"
+    r"|محظور"
+    r")",
+    re.I,
+)
+
+
+def verify_bincode_ban_markdown(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ban recommendations of archived/sunset `bincode` in `README.md` and `level-*/**/*.md`.
+
+    Mentions in explicit advisory/warning contexts (e.g., citing `RUSTSEC-2025-0141`,
+    deprecated/abandoned, or `لا تستخدم`/`تجنّب`) or inside explicit anti-pattern blocks
+    (`// ❌` / `# ❌`) are allowed.
+    """
+    rel = file_path.relative_to(repo_root)
+    is_target = rel == pathlib.Path("README.md") or (
+        bool(rel.parts) and rel.parts[0].startswith("level-") and rel.suffix == ".md"
+    )
+    if not is_target:
+        return
+    if not _BINCODE_WORD_RE.search(text):
+        return
+
+    lines = text.splitlines()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_is_antipattern = False
+    fence_lines: List[Tuple[int, str]] = []
+
+    def _flush_fence() -> None:
+        if fence_is_antipattern:
+            return
+        for lno, fline in fence_lines:
+            if _BINCODE_WORD_RE.search(fline) and not _BINCODE_ADVISORY_RE.search(fline):
+                errors.append(
+                    f"{rel}:{lno}: sunset-crate lint: `bincode` is archived/unmaintained "
+                    "(RUSTSEC-2025-0141); recommend `postcard`, `rkyv`, or `borsh` instead "
+                    "unless explicitly framed as an advisory/warning"
+                )
+
+    for line_no, line in enumerate(lines, 1):
+        stripped = line.lstrip()
+        if not in_fence:
+            fm = re.match(r"^(`{3,}|~{3,})", stripped)
+            if fm:
+                in_fence = True
+                fence_char = fm.group(1)[0]
+                fence_len = len(fm.group(1))
+                fence_is_antipattern = False
+                fence_lines = []
+                continue
+            if _BINCODE_WORD_RE.search(line) and not _BINCODE_ADVISORY_RE.search(line):
+                errors.append(
+                    f"{rel}:{line_no}: sunset-crate lint: `bincode` is archived/unmaintained "
+                    "(RUSTSEC-2025-0141); recommend `postcard`, `rkyv`, or `borsh` instead "
+                    "unless explicitly framed as an advisory/warning"
+                )
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                _flush_fence()
+                in_fence = False
+                fence_lines = []
+                continue
+            if "// ❌" in line or "# ❌" in line:
+                fence_is_antipattern = True
+            fence_lines.append((line_no, line))
+
+    if in_fence:
+        _flush_fence()
+
+
+_CLIPPY_RESTRICTION_LINTS_RE = re.compile(
+    r"\b(unwrap_used|module_name_repetitions)\b"
+)
+_CLIPPY_PEDANTIC_RE = re.compile(r"\b(?:clippy::)?pedantic\b", re.I)
+_CLIPPY_RESTRICTION_QUALIFIER_RE = re.compile(
+    r"(?:"
+    r"\b(?:clippy::)?restriction\b"
+    r"|\bnot\s+(?:in|part\s+of|under)\s+(?:clippy::)?pedantic\b"
+    r"|ليس(?:ت)?\s+(?:من|ضمن|تحت)\s+`?(?:clippy::)?pedantic"
+    r"|لا\s+(?:ينتمي|تنتمي)\s+(?:إلى|لـ)\s+`?(?:clippy::)?pedantic"
+    r")",
+    re.I,
+)
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.؟؛])\s+|\|")
+
+
+def verify_clippy_lint_group_accuracy(
+    md_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure `unwrap_used` and `module_name_repetitions` are never misclassified under `clippy::pedantic`.
+
+    Both lints belong to `clippy::restriction`, not `clippy::pedantic`.
+    """
+    rel = md_file.relative_to(repo_root)
+    if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
+        return
+    if not _CLIPPY_RESTRICTION_LINTS_RE.search(text):
+        return
+
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not _CLIPPY_RESTRICTION_LINTS_RE.search(line):
+            continue
+        if not _CLIPPY_PEDANTIC_RE.search(line):
+            continue
+        for clause in _CLAUSE_SPLIT_RE.split(line):
+            lint_match = _CLIPPY_RESTRICTION_LINTS_RE.search(clause)
+            if not lint_match:
+                continue
+            if _CLIPPY_PEDANTIC_RE.search(clause) and not _CLIPPY_RESTRICTION_QUALIFIER_RE.search(
+                clause
+            ):
+                errors.append(
+                    f"{rel}:{line_no}: clippy-group lint: `{lint_match.group(1)}` belongs to "
+                    "`clippy::restriction`, not `clippy::pedantic`"
+                )
+                break
+

@@ -17,6 +17,7 @@ from verifier.cargo_checks import (
     setup_miri_crate,
     verify_all_features_flag_usage,
     verify_authority_primitives_boundaries,
+    verify_bincode_ban_manifests,
     verify_canonical_auth_ownership,
     verify_canonical_transport_hsm_ownership,
     verify_ci_example_parity,
@@ -26,10 +27,12 @@ from verifier.cargo_checks import (
     verify_example_link_symbol_parity,
     verify_examples_readme_symbol_parity,
     verify_exercise_readme_symbol_parity,
+    verify_manifest_split_debuginfo,
     verify_miri_block,
     verify_root_manifest_paths,
     verify_rust_block,
     verify_starter_lab_symbol_parity,
+    verify_toml_block_split_debuginfo,
     verify_workflow_policy,
     verify_workspace_cargo_commands,
     verify_workspace_manifest_hygiene,
@@ -66,6 +69,7 @@ from verifier.exercise_checks import (
     verify_exercise_drills,
     verify_exercise_guard_anti_regression,
     verify_exercise_readme_inventory,
+    verify_exercise_structural_and_level3_parity,
     verify_exercise_test_counts,
     verify_exercise_typestate_compile_fail_coverage,
     verify_exercise_zero_dependency_claims,
@@ -81,11 +85,14 @@ from verifier.markdown_checks import (
     parse_source_url_levels,
     verify_adjacent_fenced_blocks,
     verify_bibliography_parity,
+    verify_bincode_ban_markdown,
     verify_blockquote_length,
+    verify_clippy_lint_group_accuracy,
     verify_closing_takeaway_length,
     verify_companion_crate_links,
     verify_consecutive_rust_block_walls,
     verify_course_exclusions,
+    verify_external_snippet_hygiene,
     verify_heading_table_spacing,
     verify_index_and_manifest_parity,
     verify_len_structure,
@@ -368,6 +375,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         heading_cache=heading_cache,
                     )
                     verify_course_exclusions(md_file, text, repo_root, errors)
+                    verify_bincode_ban_markdown(md_file, text, repo_root, errors)
+                    verify_clippy_lint_group_accuracy(md_file, text, repo_root, errors)
                     verify_scientific_claims(md_file, text, repo_root, errors)
                     verify_standalone_framing(md_file, text, repo_root, errors)
                     verify_toolchain_policy_prose(md_file, text, repo_root, errors)
@@ -511,10 +520,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                             )
                             verify_typestate_compliance(block, repo_root, errors)
                             verify_security_drift_guardrails(block, repo_root, errors)
+                        else:
+                            rel_md = md_file.relative_to(repo_root)
+                            if rel_md.parts and rel_md.parts[0].startswith("level-"):
+                                verify_security_drift_guardrails(block, repo_root, errors)
                     if run_miri and miri_crate_dir is not None:
                         verify_miri_block(
                             block, repo_root, miri_crate_dir, stats, errors, args.verbose
                         )
+
+                if run_standard:
+                    verify_external_snippet_hygiene(md_file, rust_blocks, repo_root, errors)
+                    verify_toml_block_split_debuginfo(md_file, all_blocks, repo_root, errors)
 
                 if run_standard and is_lesson:
                     verify_lesson_code_block_governance(
@@ -585,6 +602,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if (repo_root / "exercises").is_dir():
                     verify_exercise_security_parity(repo_root, errors)
                     verify_exercise_guard_anti_regression(repo_root, errors)
+                    verify_exercise_structural_and_level3_parity(repo_root, errors)
                     verify_lesson_exercise_anti_spoilers(repo_root, errors)
                     verify_cross_level_drill_anti_spoilers(repo_root, errors)
                     verify_drill_harness_guard_coverage(repo_root, errors)
@@ -636,6 +654,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_canonical_transport_hsm_ownership(repo_root, errors)
                 verify_exercise_zero_dependency_claims(repo_root, errors)
                 verify_workspace_manifest_hygiene(repo_root, errors)
+                verify_bincode_ban_manifests(repo_root, errors)
+                verify_manifest_split_debuginfo(repo_root, errors)
                 verify_unsafe_code_governance(repo_root, errors)
                 verify_verifier_sealing_and_secret_derives(repo_root, errors)
                 verify_no_duplicate_compile_fail_blocks(

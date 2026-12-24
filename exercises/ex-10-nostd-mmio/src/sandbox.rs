@@ -50,6 +50,7 @@ pub fn eval_seccomp_filter(data: SeccompData) -> SeccompVerdict {
 }
 
 /// أخطاء التحقق من احتواء المسار النسبي بأسلوب Landlock / `RESOLVE_BENEATH`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathError {
     /// المسار فارغ تمامًا.
@@ -72,6 +73,15 @@ pub enum PathError {
 ///
 /// // ❌ خطأ ترجمة E0423: حقل داخلي خاص يمنع تزوير مسار Landlock دون المرور عبر `validate_landlock_rel_path`
 /// let _forged = LandlockRelPath("../etc/shadow");
+/// ```
+///
+/// كما تفشل محاولة بناء الحقل الداخلي مباشرةً بصيغة الهيكل (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_10_nostd_mmio::LandlockRelPath;
+///
+/// fn forge() -> LandlockRelPath<'static> {
+///     LandlockRelPath { 0: "../etc/shadow" }
+/// }
 /// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +201,13 @@ mod tests {
 
     #[test]
     fn landlock_rel_path_rejects_absolute_traversal_and_nul_bytes() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("sandbox.rs"))
+            .expect("sandbox.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/sandbox.rs", &["PathError"])
+            .expect("حارس #[non_exhaustive] على PathError");
+        ast.assert_newtype_private("src/sandbox.rs", "LandlockRelPath")
+            .expect("حارس خصوصية الحقل الداخلي في LandlockRelPath");
+
         for valid in [
             "a.txt",
             "pub/docs/readme.md",

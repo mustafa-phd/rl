@@ -4249,3 +4249,101 @@ def verify_exercise_guard_anti_regression(
             masked = _mask_rust_strings_and_comments(snapshot_read_text(target_path))
             if not _VERIFIER_AUDIT_CALL_RE.search(masked):
                 errors.append(f"{rel}: missing `verifier_audit` wiring ({reason})")
+
+
+_EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("ex-01-ownership", ("assert_non_exhaustive", "StreamingBudgetReader")),
+    ("ex-02-typestate", ("assert_non_exhaustive", "assert_newtype_private")),
+    (
+        "ex-03-errors-and-macros",
+        ("assert_non_exhaustive", "assert_newtype_private", "StreamingBudgetReader"),
+    ),
+    ("ex-04-atomics", ("assert_non_exhaustive",)),
+    ("ex-05-web-db", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-06-web-security", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-07-unsafe-ffi", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-08-perf-swar", ("assert_non_exhaustive",)),
+    ("ex-09-constant-time", ("assert_non_exhaustive",)),
+    ("ex-10-nostd-mmio", ("assert_non_exhaustive", "assert_newtype_private")),
+    ("ex-11-hardening", ("assert_non_exhaustive",)),
+    ("ex-12-invariants", ("assert_non_exhaustive", "assert_newtype_private")),
+)
+
+_EX03_REQUIRED_PATHS: Tuple[Tuple[str, str], ...] = (
+    ("build.rs", "Level 3 build-script mastery lab (`build.rs`)"),
+    ("ex-03-proc-macro/Cargo.toml", "Level 3 proc-macro companion crate manifest"),
+    ("ex-03-proc-macro/src/lib.rs", "Level 3 proc-macro implementation"),
+    ("src/mutation_lab.rs", "Level 3 mutation-testing lab module"),
+)
+
+_EX03_MUTATION_LAB_REQUIRED_SYMBOLS: Tuple[str, ...] = (
+    "MUTANT_PARSERS",
+    "assert_fault_catching_suite_kills_all_mutants",
+)
+
+
+def verify_exercise_structural_and_level3_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 3 mastery parity and cross-level `ex_guard_kit` structural/streaming guard coverage.
+
+    1. Verifies `exercises/ex-03-errors-and-macros` retains `assert_non_exhaustive`,
+       `assert_newtype_private`, `StreamingBudgetReader`, `build.rs`, `ex-03-proc-macro`,
+       and mutation-testing lab coverage.
+    2. Verifies exercise crates across Levels 1-12 retain their `ex_guard_kit`
+       `assert_non_exhaustive` / `assert_newtype_private` / `StreamingBudgetReader` guards.
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    masked_by_crate: Dict[str, str] = {}
+    for crate_name, required_symbols in _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS:
+        crate_dir = exercises_dir / crate_name
+        if not crate_dir.is_dir():
+            continue
+        rs_files = [
+            p
+            for p in snapshot_iter_rs_files(crate_dir)
+            if "target" not in p.relative_to(crate_dir).parts
+            and ".git" not in p.relative_to(crate_dir).parts
+        ]
+        combined_masked = "\n".join(
+            _mask_rust_strings_and_comments(snapshot_read_text(p)) for p in rs_files
+        )
+        masked_by_crate[crate_name] = combined_masked
+        for sym in required_symbols:
+            if not re.search(rf"\b{re.escape(sym)}\b", combined_masked):
+                errors.append(
+                    f"exercises/{crate_name}: exercise-guard-parity lint: missing required "
+                    f"`ex_guard_kit` guard `{sym}` in `exercises/{crate_name}`"
+                )
+
+    ex03_dir = exercises_dir / "ex-03-errors-and-macros"
+    if ex03_dir.is_dir():
+        for rel_sub, description in _EX03_REQUIRED_PATHS:
+            target = ex03_dir / rel_sub
+            if not target.is_file():
+                errors.append(
+                    f"exercises/ex-03-errors-and-macros/{rel_sub}: level3-parity lint: "
+                    f"missing required {description}"
+                )
+        mutation_lab = ex03_dir / "src" / "mutation_lab.rs"
+        if mutation_lab.is_file():
+            mut_masked = _mask_rust_strings_and_comments(snapshot_read_text(mutation_lab))
+            for sym in _EX03_MUTATION_LAB_REQUIRED_SYMBOLS:
+                if not re.search(rf"\b{re.escape(sym)}\b", mut_masked):
+                    errors.append(
+                        f"exercises/ex-03-errors-and-macros/src/mutation_lab.rs: level3-parity lint: "
+                        f"mutation-testing lab must retain `{sym}`"
+                    )
+        ex03_lib = ex03_dir / "src" / "lib.rs"
+        if ex03_lib.is_file():
+            lib_masked = _mask_rust_strings_and_comments(snapshot_read_text(ex03_lib))
+            if "assert_fault_catching_suite_kills_all_mutants" not in lib_masked:
+                errors.append(
+                    "exercises/ex-03-errors-and-macros/src/lib.rs: level3-parity lint: "
+                    "lib test suite must invoke `mutation_lab::assert_fault_catching_suite_kills_all_mutants()`"
+                )
+
