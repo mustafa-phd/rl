@@ -113,13 +113,13 @@ fn audit(ev: &AuthEvent) -> String {
 
 let ep = Endpoint::new("127.0.0.1", 443);
 println!("{} -> host={}", ep.describe(), ep.into_host());
+// 127.0.0.1:443 -> host=127.0.0.1
 for ev in [AuthEvent::Anonymous, AuthEvent::Token { user_id: 7, scope: "admin" }, AuthEvent::Revoked(9)] {
     println!("{}", audit(&ev));
+    // زائر
+    // مشرف #7
+    // موقوف #9
 }
-// 127.0.0.1:443 -> host=127.0.0.1
-// زائر
-// مشرف #7
-// موقوف #9
 ```
 
 ---
@@ -259,12 +259,14 @@ struct Packet { id: u16, payload: String }
 
 let mut pkt = Packet { id: 404, payload: String::from("not-found") };
 match pkt {
-    Packet { id: code @ 400..=499, ref payload } => println!("client {code}: {payload}"),
+    Packet { id: code @ 400..=499, ref payload } => {
+        println!("client {code}: {payload}");
+        // client 404: not-found
+    }
     Packet { id, ref payload } => println!("ok {id}: {payload}"),
 }
 if let Packet { id: 404, ref mut payload } = pkt { payload.push_str("!"); }
 println!("updated={}", pkt.payload);
-// client 404: not-found
 // updated=not-found!
 ```
 
@@ -424,12 +426,14 @@ fn execute(cmd: &Command) -> String {
 }
 
 let cmd = Command::Set { key: "ttl".into(), value: 60 };
-for c in [&Command::Ping, &cmd, &Command::Quit] { println!("{}", execute(c)); }
+for c in [&Command::Ping, &cmd, &Command::Quit] {
+    println!("{}", execute(c));
+    // PONG
+    // SET ttl=60
+    // BYE
+}
 let Command::Set { value, .. } = &cmd else { return; };
 println!("value={value}");
-// PONG
-// SET ttl=60
-// BYE
 // value=60
 ```
 </details>

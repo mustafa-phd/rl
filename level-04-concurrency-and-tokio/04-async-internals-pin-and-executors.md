@@ -163,8 +163,8 @@ fn main() {
         "handshake state machine size={} bytes",
         std::mem::size_of_val(&*fut)
     );
+    // handshake state machine size=6 bytes
 }
-// handshake state machine size=6 bytes
 ```
 
 **نتيجة معمارية حاسمة لحجم الـ `Future`:** حجم آلة الحالات (`std::mem::size_of_val(&fut)`) يساوي **حجم أكبر متغيّر (`variant`)** في الـ `enum` (وليس مجموع كل المتغيرات). أي مصفوفة ضخمة مثل `[u8; 8192]` تبقى حيةً عبر `.await` تُضخّم حجم الـ `Future` على المكدّس وتُنسخ عند تحريكه قبل التثبيت؛ لذلك تُقلّص المتغيرات الحية عبر `.await` أو تُنقل إلى `Box` عند ضخامتها.
@@ -260,8 +260,8 @@ fn main() {
     pinned.init();
     assert_eq!(pinned.as_slice(), b"rust");
     println!("self-referential Pin invariant verified: {:?}", pinned.as_slice());
+    // self-referential Pin invariant verified: [114, 117, 115, 116]
 }
-// self-referential Pin invariant verified: [114, 117, 115, 116]
 ```
 
 ### خطأ قريب (Near-Miss 1): استدعاء `poll` على `Future` غير مثبّت
@@ -470,8 +470,8 @@ fn main() {
         }
     };
     println!("{msg}");
+    // استيقظت المهمة من الـ Reactor!
 }
-// استيقظت المهمة من الـ Reactor!
 ```
 
 > **تنبيه قفل المفاعل (`Drop Lock Before Wake`):** حرّر `MutexGuard` دائمًا **قبل** استدعاء `waker.wake()`. بعض المنفّذات المتداخلة (**Inline / Re-entrant Executors**) تستطلع الـ `Future` فورًا داخل `wake()` على الخيط نفسه؛ فإذا بقي القفل ممسوكًا، يدخل الخيط في **جمود ذاتي فوري (`Self-Deadlock`)**.
@@ -619,8 +619,8 @@ fn main() {
     assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
     assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(vec![10, 20, 40]));
     println!("backoff=[10, 20, 40]");
+    // backoff=[10, 20, 40]
 }
-// backoff=[10, 20, 40]
 ```
 
 - **لماذا `cx.waker().wake_by_ref()` قبل `Poll::Pending`؟** لأن أي منفّذ حقيقي ينام بعد `Poll::Pending` ولن يستطلع المهمة مجددًا إلا إذا أُبلغ بجهوزيتها عبر الـ `Waker`.

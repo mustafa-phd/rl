@@ -39,7 +39,9 @@ fn main() {
     let data = vec![10, 20, 30, 40];
     thread::scope(|s| {
         s.spawn(|| println!("مجموع النصف الأول: {}", data[..2].iter().sum::<i32>()));
+        // مجموع النصف الأول: 30 (قد يسبق الثاني أو يليه)
         s.spawn(|| println!("مجموع النصف الثاني: {}", data[2..].iter().sum::<i32>()));
+        // مجموع النصف الثاني: 70
     }); // مضمون أن الخيطين انتهيا هنا → لا حاجة لـ Arc أو 'static!
 
     // 2) قناة محدودة (sync_channel): تفرض ضغطًا عكسيًا (Backpressure) بسعة 2
@@ -48,7 +50,11 @@ fn main() {
         tx.send("job-1").unwrap();
         tx.send("job-2").unwrap();
     });
-    for job in rx { println!("معالجة: {job}"); }
+    for job in rx {
+        println!("معالجة: {job}");
+        // معالجة: job-1
+        // معالجة: job-2
+    }
     h.join().unwrap();
 
     // 3) حالة مشتركة محمية بقفل: البيانات داخل Mutex لا يمكن لمسها إلا عبر .lock()
@@ -62,12 +68,8 @@ fn main() {
     }
     for h in handles { h.join().unwrap(); }
     println!("العدّاد={}", *counter.lock().unwrap());
+    // العدّاد=4
 }
-// مجموع النصف الأول: 30 (قد يسبق الثاني أو يليه)
-// مجموع النصف الثاني: 70
-// معالجة: job-1
-// معالجة: job-2
-// العدّاد=4
 ```
 
 ### خطأ قريب (Near-Miss)
