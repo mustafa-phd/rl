@@ -69,6 +69,47 @@ impl fmt::Display for LeaseToken {
     }
 }
 
+/// مدة زمنية غير صفرية مضمونة عند البناء تمنع تمرير [`Duration::ZERO`] إلى مؤقّتات Tokio
+/// مثل `tokio::time::interval_at` (التي تطلق `panic!` على الفترة الصفرية).
+///
+/// ```
+/// use level_04_tokio::durable_queue::NonZeroDuration;
+/// use std::time::Duration;
+///
+/// assert_eq!(NonZeroDuration::new(Duration::ZERO), None);
+/// let interval = NonZeroDuration::from_millis(50).expect("50ms is non-zero");
+/// assert_eq!(interval.get(), Duration::from_millis(50));
+/// ```
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroDuration(Duration);
+
+impl NonZeroDuration {
+    /// بناء مدة غير صفرية من [`Duration`]، أو إرجاع `None` عند [`Duration::ZERO`].
+    pub const fn new(duration: Duration) -> Option<Self> {
+        if duration.is_zero() {
+            None
+        } else {
+            Some(Self(duration))
+        }
+    }
+
+    /// بناء مدة غير صفرية من عدد الملي-ثواني، أو إرجاع `None` عند `0`.
+    pub const fn from_millis(millis: u64) -> Option<Self> {
+        Self::new(Duration::from_millis(millis))
+    }
+
+    /// بناء مدة غير صفرية من عدد الثواني، أو إرجاع `None` عند `0`.
+    pub const fn from_secs(secs: u64) -> Option<Self> {
+        Self::new(Duration::from_secs(secs))
+    }
+
+    /// استخراج القيمة الداخلية [`Duration`] المضمونة أنها أكبر من الصفر.
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
+
 /// حالة المهمة داخل المخزن الدائم.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobStatus {
@@ -547,7 +588,7 @@ pub struct WorkerPoolConfig {
     pub worker_id: Arc<str>,
     pub max_concurrency: NonZeroUsize,
     pub lease_duration: Duration,
-    pub heartbeat_interval: Duration,
+    pub heartbeat_interval: NonZeroDuration,
     pub base_backoff: Duration,
     pub max_backoff: Duration,
     pub shutdown_grace: Duration,
@@ -670,7 +711,7 @@ where
             let handler_fut = (ctx.handler)(job, job_cancel.clone());
             tokio::pin!(handler_fut);
 
-            let hb_interval = ctx.config.heartbeat_interval;
+            let hb_interval = ctx.config.heartbeat_interval.get();
             let mut heartbeat =
                 tokio::time::interval_at(tokio::time::Instant::now() + hb_interval, hb_interval);
             heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -803,6 +844,10 @@ mod tests {
     const ATTEMPTS_3: NonZeroU32 = NonZeroU32::new(3).unwrap();
     const CONCURRENCY_1: NonZeroUsize = NonZeroUsize::MIN;
     const CONCURRENCY_2: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+    const HEARTBEAT_20MS: NonZeroDuration = NonZeroDuration::from_millis(20).unwrap();
+    const HEARTBEAT_15S: NonZeroDuration = NonZeroDuration::from_secs(15).unwrap();
+    const HEARTBEAT_30S: NonZeroDuration = NonZeroDuration::from_secs(30).unwrap();
+    const HEARTBEAT_60S: NonZeroDuration = NonZeroDuration::from_secs(60).unwrap();
 
     #[test]
     fn idempotency_key_deduplicates_duplicate_enqueues() {
@@ -988,7 +1033,7 @@ mod tests {
             worker_id: Arc::from("node-1"),
             max_concurrency: CONCURRENCY_2,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_millis(20),
+            heartbeat_interval: HEARTBEAT_20MS,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(100),
             shutdown_grace: Duration::from_secs(2),
@@ -1053,7 +1098,7 @@ mod tests {
             worker_id: Arc::from("node-hung"),
             max_concurrency: CONCURRENCY_1,
             lease_duration,
-            heartbeat_interval: Duration::from_millis(20),
+            heartbeat_interval: HEARTBEAT_20MS,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_millis(40),
@@ -1101,7 +1146,7 @@ mod tests {
             worker_id: Arc::from("node-panic"),
             max_concurrency: CONCURRENCY_1,
             lease_duration,
-            heartbeat_interval: Duration::from_millis(20),
+            heartbeat_interval: HEARTBEAT_20MS,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_millis(200),
@@ -1203,7 +1248,7 @@ mod tests {
             worker_id: Arc::from("node-1"),
             max_concurrency: CONCURRENCY_2,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_millis(20),
+            heartbeat_interval: HEARTBEAT_20MS,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -1305,7 +1350,7 @@ mod tests {
             worker_id: Arc::from("node-1"),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_secs(60),
+            heartbeat_interval: HEARTBEAT_60S,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -1373,7 +1418,7 @@ mod tests {
             worker_id: Arc::from("node-1"),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_secs(60),
+            heartbeat_interval: HEARTBEAT_60S,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -1440,7 +1485,7 @@ mod tests {
             worker_id: Arc::from("node-1"),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_secs(60),
+            heartbeat_interval: HEARTBEAT_60S,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
@@ -1604,7 +1649,7 @@ mod tests {
             worker_id: Arc::from("node-notify"),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(30),
-            heartbeat_interval: Duration::from_secs(15),
+            heartbeat_interval: HEARTBEAT_15S,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(1),
@@ -1737,7 +1782,7 @@ mod tests {
             worker_id: Arc::clone(&worker_id),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_secs(30),
+            heartbeat_interval: HEARTBEAT_30S,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(1),
@@ -1828,7 +1873,7 @@ mod tests {
             worker_id: Arc::from("node-perm"),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_secs(30),
+            heartbeat_interval: HEARTBEAT_30S,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(1),
@@ -1887,7 +1932,7 @@ mod tests {
             worker_id: Arc::from("node-perm-stale"),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_secs(60),
+            heartbeat_interval: HEARTBEAT_60S,
             base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(1),
@@ -1962,7 +2007,7 @@ mod tests {
             worker_id: Arc::from("node-spurious"),
             max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(5),
-            heartbeat_interval: Duration::from_secs(30),
+            heartbeat_interval: HEARTBEAT_30S,
             base_backoff: Duration::ZERO,
             max_backoff: Duration::ZERO,
             shutdown_grace: Duration::from_secs(1),
@@ -1999,5 +2044,22 @@ mod tests {
             store.get_job(JobId::new(1)).unwrap().status,
             JobStatus::DeadLetter { .. }
         ));
+    }
+
+    #[test]
+    fn non_zero_duration_rejects_zero_and_accepts_positive_durations() {
+        assert_eq!(NonZeroDuration::new(Duration::ZERO), None);
+        assert_eq!(NonZeroDuration::from_millis(0), None);
+        assert_eq!(NonZeroDuration::from_secs(0), None);
+
+        let one_ns = NonZeroDuration::new(Duration::from_nanos(1)).expect("1ns is non-zero");
+        assert_eq!(one_ns.get(), Duration::from_nanos(1));
+
+        let ms = NonZeroDuration::from_millis(25).expect("25ms is non-zero");
+        assert_eq!(ms.get(), Duration::from_millis(25));
+
+        let secs = NonZeroDuration::from_secs(3).expect("3s is non-zero");
+        assert_eq!(secs.get(), Duration::from_secs(3));
+        assert!(one_ns < ms && ms < secs);
     }
 }

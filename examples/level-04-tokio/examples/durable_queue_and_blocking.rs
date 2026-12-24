@@ -6,7 +6,8 @@
 
 use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
-    DurableJobStore, EnqueueOutcome, JobError, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
+    DurableJobStore, EnqueueOutcome, JobError, JobStatus, NonZeroDuration, WorkerPoolConfig,
+    run_bounded_worker_pool,
 };
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -66,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         worker_id: Arc::from("worker-primary"),
         max_concurrency: const { NonZeroUsize::new(2).unwrap() },
         lease_duration: Duration::from_secs(2),
-        heartbeat_interval: Duration::from_millis(50),
+        heartbeat_interval: const { NonZeroDuration::from_millis(50).unwrap() },
         base_backoff: Duration::from_millis(10),
         max_backoff: Duration::from_millis(40),
         shutdown_grace: Duration::from_secs(1),

@@ -47,7 +47,7 @@ fn verify_scanner_zero_alloc() {
                 scan_fn(black_box(payload.as_slice()), &mut tape);
                 assert_eq!(tape.len(), expected[idx].len());
                 for (span, exp) in tape.iter().zip(&expected[idx]) {
-                    assert_eq!(span.to_token(payload), *exp);
+                    assert_eq!(span.to_token(payload), Some(*exp));
                 }
             }
         }
@@ -60,8 +60,8 @@ fn verify_scanner_zero_alloc() {
             frame[11] = digit;
             scan_simd_into(black_box(&frame), &mut tape);
             assert!(!tape.is_empty());
-            assert_eq!(tape[1].slice(&frame), b"frame");
-            assert_eq!(tape[3].slice(&frame), &[b'f', digit]);
+            assert_eq!(tape[1].slice(&frame), Some(&b"frame"[..]));
+            assert_eq!(tape[3].slice(&frame), Some(&[b'f', digit][..]));
         }
     });
 
@@ -93,7 +93,7 @@ fn verify_simdxml_zero_alloc() {
                 scan_fn(black_box(payload.as_slice()), &mut tape);
                 assert_eq!(tape.len(), expected[idx].len());
                 for (span, exp) in tape.iter().zip(&expected[idx]) {
-                    assert_eq!(span.to_token(payload), *exp);
+                    assert_eq!(span.to_token(payload), Some(*exp));
                 }
             }
         }
@@ -107,9 +107,9 @@ fn verify_simdxml_zero_alloc() {
                 frame[10] = digit;
                 scan_xml_simd_into(black_box(&frame), &mut tape);
                 assert_eq!(tape.len(), 5);
-                assert_eq!(tape[1].slice(&frame), b"hi");
-                assert_eq!(tape[2].slice(&frame), b"raw");
-                assert_eq!(tape[4].slice(&frame), b"item");
+                assert_eq!(tape[1].slice(&frame), Some(&b"hi"[..]));
+                assert_eq!(tape[2].slice(&frame), Some(&b"raw"[..]));
+                assert_eq!(tape[4].slice(&frame), Some(&b"item"[..]));
             }
         },
     );
@@ -144,7 +144,7 @@ fn verify_gigatoken_zero_alloc() {
                 tok_fn(black_box(payload.as_slice()), &mut tape);
                 assert_eq!(tape.len(), expected[idx].len());
                 for (span, exp) in tape.iter().zip(&expected[idx]) {
-                    assert_eq!(span.to_token(payload), *exp);
+                    assert_eq!(span.to_token(payload), Some(*exp));
                 }
             }
         }
@@ -158,8 +158,8 @@ fn verify_gigatoken_zero_alloc() {
                 frame[13] = digit;
                 tokenize_simd_into(black_box(&frame), &mut tape);
                 assert!(!tape.is_empty());
-                assert_eq!(tape[0].slice(&frame), b"rust_simd");
-                assert_eq!(tape[2].slice(&frame), &[b'2', b'0', b'2', digit]);
+                assert_eq!(tape[0].slice(&frame), Some(&b"rust_simd"[..]));
+                assert_eq!(tape[2].slice(&frame), Some(&[b'2', b'0', b'2', digit][..]));
             }
         },
     );

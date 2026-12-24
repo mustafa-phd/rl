@@ -43,26 +43,34 @@ pub type PreTokenSpan = crate::SpanEntry<PreTokenKind>;
 pub type PreTokenSpanTape = crate::SpanTape<PreTokenKind>;
 
 impl PreTokenSpan {
-    /// استرجاع شريحة `&'a [u8]` صفرية النسخ بزمن `O(1)` من المدخل الأصلي.
+    /// استرجاع شريحة `&'a [u8]` صفرية النسخ بزمن `O(1)` من المدخل الأصلي مع فحص الفيضان والحدود.
+    ///
+    /// يعيد `None` بدل `panic!` إذا مرّر المستدعي مخزنًا مبتورًا أو غير مطابق للشريط.
     #[inline]
-    pub fn slice<'a>(&self, input: &'a [u8]) -> &'a [u8] {
-        &input[self.pos..self.pos + self.len]
+    pub fn slice<'a>(&self, input: &'a [u8]) -> Option<&'a [u8]> {
+        self.checked_slice_with_offset(input, 0)
     }
 
-    /// تحويل مدخل الإزاحة إلى [`PreToken`] يحمل الشريحة المستعارة من `input`.
+    /// تحويل مدخل الإزاحة إلى [`PreToken`] يحمل الشريحة المستعارة من `input`، أو `None` عند تجاوز الحدود.
     #[inline]
-    pub fn to_token<'a>(&self, input: &'a [u8]) -> PreToken<'a> {
-        PreToken {
+    pub fn to_token<'a>(&self, input: &'a [u8]) -> Option<PreToken<'a>> {
+        Some(PreToken {
             class: self.kind,
-            pos: self.pos,
-            slice: self.slice(input),
-        }
+            pos: self.pos(),
+            slice: self.slice(input)?,
+        })
     }
 }
 
 #[inline]
 fn spans_to_tape<'a>(spans: &[PreTokenSpan], input: &'a [u8]) -> TokenTape<'a> {
-    spans.iter().map(|span| span.to_token(input)).collect()
+    spans
+        .iter()
+        .map(|span| {
+            span.to_token(input)
+                .expect("internal tokenizer invariant: span within input")
+        })
+        .collect()
 }
 
 /// فحص ما إذا كان البايت بايت استمرار في `UTF-8` (`0x80..=0xBF`).
@@ -113,21 +121,21 @@ pub fn tokenize_naive_into(input: &[u8], out: &mut PreTokenSpanTape) {
     for (pos, &b) in input.iter().enumerate().skip(1) {
         let class = classify_byte(b);
         if class != prev_class && !is_utf8_continuation(b) {
-            out.push(PreTokenSpan {
-                kind: classify_byte(input[start]),
-                pos: start,
-                len: pos - start,
-            });
+            out.push(PreTokenSpan::new(
+                classify_byte(input[start]),
+                start,
+                pos - start,
+            ));
             start = pos;
         }
         prev_class = class;
     }
 
-    out.push(PreTokenSpan {
-        kind: classify_byte(input[start]),
-        pos: start,
-        len: input.len() - start,
-    });
+    out.push(PreTokenSpan::new(
+        classify_byte(input[start]),
+        start,
+        input.len() - start,
+    ));
 }
 
 /// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
@@ -209,11 +217,11 @@ impl<'a> GigaState<'a> {
             boundary &= boundary - 1;
             let pos = base + bit;
             if let Some(start) = self.current_start {
-                self.out.push(PreTokenSpan {
-                    kind: classify_byte(input[start]),
-                    pos: start,
-                    len: pos - start,
-                });
+                self.out.push(PreTokenSpan::new(
+                    classify_byte(input[start]),
+                    start,
+                    pos - start,
+                ));
             }
             self.current_start = Some(pos);
         }
@@ -222,11 +230,11 @@ impl<'a> GigaState<'a> {
     #[inline]
     fn finish(self, input: &[u8]) {
         if let Some(start) = self.current_start {
-            self.out.push(PreTokenSpan {
-                kind: classify_byte(input[start]),
-                pos: start,
-                len: input.len() - start,
-            });
+            self.out.push(PreTokenSpan::new(
+                classify_byte(input[start]),
+                start,
+                input.len() - start,
+            ));
         }
     }
 }
@@ -908,7 +916,10 @@ mod tests {
             tokenize_simd_into,
         ] {
             tok_fn(&payload, &mut spans);
-            let reconstructed: TokenTape<'_> = spans.iter().map(|s| s.to_token(&payload)).collect();
+            let reconstructed: TokenTape<'_> = spans
+                .iter()
+                .map(|s| s.to_token(&payload).expect("valid span"))
+                .collect();
             assert_eq!(reconstructed, expected);
             assert_eq!(spans.capacity(), initial_cap);
         }
@@ -917,5 +928,22 @@ mod tests {
         tokenize_simd_into(b"", &mut spans);
         assert!(spans.is_empty());
         assert_eq!(spans.capacity(), initial_cap);
+    }
+
+    #[test]
+    fn pretoken_span_checked_slice_returns_none_on_mismatched_or_overflowing_inputs() {
+        let input = b"rust_simd 2026!";
+        let mut spans = PreTokenSpanTape::new();
+        tokenize_simd_into(input, &mut spans);
+        let digits = spans[2];
+        assert_eq!(digits.slice(input), Some(&b"2026"[..]));
+        // مدخل مبتور يرجع None دون panic
+        assert_eq!(digits.slice(b"short"), None);
+        assert_eq!(digits.to_token(b"short"), None);
+
+        // إزاحات فائضة أو خارج الحدود ترجع None دون panic
+        let overflow_span = PreTokenSpan::new(TokenClass::Word, usize::MAX - 2, 10);
+        assert_eq!(overflow_span.slice(input), None);
+        assert_eq!(overflow_span.to_token(input), None);
     }
 }
