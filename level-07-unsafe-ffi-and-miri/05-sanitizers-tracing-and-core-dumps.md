@@ -82,8 +82,8 @@ fn log_field(label: &str, value: impl fmt::Display) {
 }
 
 log_field("range", "1..3");
-log_field("req_id", 9042u64);
 // range=1..3
+log_field("req_id", 9042u64);
 // req_id=9042
 ```
 
@@ -117,9 +117,9 @@ let span = Span::new("ffi_decode", 9042);
 let packet = [0x10u8, 0x20, 0x30, 0x40];
 match checked_ffi_extent(packet.len(), 1, 2) {
     Some(end) => span.event("INFO", "extent verified", format!("range=1..{end}")),
+    // [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
     None => span.event("ERROR", "out of bounds rejected", "offset=1 len=2"),
 }
-// [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
 ```
 
 ### تشغيل معقّمات LLVM و `tracing` و `Core Dumps` عمليًا

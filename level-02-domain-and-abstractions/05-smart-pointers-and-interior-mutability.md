@@ -139,8 +139,8 @@ let mut second = Guarded { name: "second", value: String::from("ok") };
 second.push('!'); // DerefMut: &mut Guarded<String> -> &mut String
 assert_eq!(len_of(&first), 4); // Deref Coercion: &Guarded<String> -> &String -> &str
 drop(first); // تحرير مبكر آمن بدل first.drop() الممنوعة (E0040)
-println!("second={}", &*second);
 // drop first
+println!("second={}", &*second);
 // second=ok!
 // drop second
 ```
