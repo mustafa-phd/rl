@@ -149,7 +149,10 @@ fn main() {
 1. **السمة نفسها لا تشترط `Self: Sized`:** لأن `dyn MyTrait` غير معلوم الحجم (`!Sized`)، فلو اشترطت `trait MyTrait: Sized` لاستحال أن يطبّق `dyn MyTrait` سمته الخاصة.
 2. **كل دالة قابلة للاستدعاء عبر `dyn` تملك مستقبلًا (`Receiver`):** مثل `&self`، `&mut self`، `Box<Self>`، `Rc<Self>`، `Arc<Self>`، أو `Pin<P>` — لأن الـ `vtable` يُجلب من مؤشر المستقبل نفسه. دالة ساكنة مثل `fn create() -> Self` بلا مستقبل لا تملك `vtable` للقفز إليه.
 3. **لا توجد دوال عامة (`fn decode<T>(&self, x: T)`):** جدول `vtable` مصفوفة عناوين ثابتة الحجم وقت الترجمة، بينما الدالة العامة تنتج عددًا غير محصور من النسخ المخصّصة (`Monomorphization`) فلا يمكن حجز خانة واحدة لها.
-4. **لا تأخذ أو تعيد `Self` بالقيمة ولا تقارن بـ `&Self` ولا تستخدم GATs أو `async fn`:** لا يعرف المترجم حجم `Self` ولا يضمن تطابق النوعين خلف `other: &Self` (كما في `PartialEq`/`Eq`)؛ كما أن `GATs` (`type Ref<'a>`) ودوال `async fn` في السمات غير متوافقة مع `dyn` (باستثناء مستقبل `Box<Self>`).
+4. **قيود `Self` و `GATs` و `async fn`:**
+   - تمرير `self` بالقيمة (`fn consume(self)`) **لا يمنع** توافق السمة مع `dyn` (`E0038`)؛ السمة تُترجم، لكن استدعاء `x.consume()` على `Box<dyn Trait>` يفشل بـ **`E0161`** (`cannot move a value of type dyn Trait`). للتوزيع الديناميكي بالملكية استخدم **`self: Box<Self>`**، أو أضف **`where Self: Sized`** لحصر الدالة على الأنواع الملموسة.
+   - أما إرجاع `Self` بالقيمة أو المقارنة بـ `other: &Self` (مثل `Clone`/`PartialEq`) و`GATs` (`type Ref<'a>`) فتمنع `dyn` مباشرةً (**`E0038`**).
+   - ودوال **`async fn` في السمات غير متوافقة مع `dyn` مطلقًا** (**`E0038`: `method ... is async`**) حتى مع `self: Box<Self>`؛ النمط الإنتاجي للتوزيع الديناميكي غير المتزامن هو إرجاع مستقبل مغلّف صريحًا: **`Pin<Box<dyn Future<Output = ...> + Send + '_>>`**.
 5. **لا تحتوي على ثوابت مرتبطة (`const N: usize`) بلا استثناء، ويجب تثبيت الأنواع المرتبطة عند كتابة الكائن** (مثل `&dyn Iterator<Item = u8>`).
 
 ### ترقية كائنات السمات (`Trait Upcasting` — مستقرة منذ Rust `1.86.0`)
@@ -239,23 +242,39 @@ fn main() {
 
 ## تحدي
 
-عرّف سمة `Decoder` بنوع مرتبط `type Out;` ودالة `fn decode(&self, b: &[u8]) -> Self::Out` على `ByteCount` (`type Out = usize`)، وسمة `Metric` (`fn score(&self) -> u32`) على `Cpu(u32)` و `Mem(u32)` مع `total_score(items: &[&dyn Metric]) -> u32` واختبرهما في `main`.
+عرّف سمة `AccessRule` بدالة `fn allows(&self, path: &str) -> bool` ودالة مساعدة عامة `fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized` (كي تبقى السمة متوافقة مع `dyn`)، ثم طبّقها على `PrefixRule(&'static str)` و `ExactRule(&'static str)`، واكتب `fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool` واختبرها في `main`.
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-trait Decoder { type Out; fn decode(&self, b: &[u8]) -> Self::Out; }
-struct ByteCount;
-impl Decoder for ByteCount { type Out = usize; fn decode(&self, b: &[u8]) -> usize { b.len() } }
-trait Metric { fn score(&self) -> u32; }
-struct Cpu(u32);
-struct Mem(u32);
-impl Metric for Cpu { fn score(&self) -> u32 { self.0 } }
-impl Metric for Mem { fn score(&self) -> u32 { self.0 } }
-fn total_score(items: &[&dyn Metric]) -> u32 { items.iter().map(|m| m.score()).sum() }
+trait AccessRule {
+    fn allows(&self, path: &str) -> bool;
+    fn labeled<T: std::fmt::Display>(&self, id: T) -> String where Self: Sized {
+        format!("rule#{id}")
+    }
+}
+
+struct PrefixRule(&'static str);
+struct ExactRule(&'static str);
+
+impl AccessRule for PrefixRule {
+    fn allows(&self, path: &str) -> bool { path.starts_with(self.0) }
+}
+impl AccessRule for ExactRule {
+    fn allows(&self, path: &str) -> bool { path == self.0 }
+}
+
+fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
+    rules.iter().any(|r| r.allows(path))
+}
+
 fn main() {
-    let (c, m) = (Cpu(40), Mem(60));
-    println!("bytes={} | total={}", ByteCount.decode(b"ok"), total_score(&[&c, &m]));
+    let (p, e) = (PrefixRule("/api/"), ExactRule("/health"));
+    let rules: [&dyn AccessRule; 2] = [&p, &e];
+    assert!(any_allows(&rules, "/api/v1"));
+    assert!(any_allows(&rules, "/health"));
+    assert!(!any_allows(&rules, "/admin"));
+    println!("{} | allowed={}", p.labeled(1), any_allows(&rules, "/api/v1"));
 }
 ```
 </details>

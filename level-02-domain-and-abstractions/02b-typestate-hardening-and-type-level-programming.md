@@ -2,7 +2,7 @@
 
 نمط `Typestate` و`Newtype` **ينهار أمنيًا** عبر حدود الحزم إذا تُرك حقل `pub` أو سمة الحالة مفتوحة؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و **`Typestate Builder`**، و **`const generics`** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن ومنع `Clone`/`Deserialize` غير المحروس).
 
-**خريطة الدرس:** نبدأ بالجلسة المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع ضد تزوير `Typestate`، وبناء `Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج الأمنية (`Timing Side-Channel`، `Clone`/`Default`، وفخ `Deserialize`).
+**خريطة الدرس:** نبدأ بالجلسة المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية مع `enum` FSM وسجل الخطافات (`HookRegistry`).
 
 ## مثال عملي
 
@@ -433,6 +433,25 @@ impl TryFrom<u16> for ValidPort {
     }
 }
 ```
+
+4. **فصل مصدر الحقيقة (`AuthStore`) وسجل التدقيق الخارجي (`AuditSink`) عن الجلسة:**
+   - تمرير `Role` أو `expected_token` من المستدعي إلى `Session::new` أو `authenticate` ثغرة تصميمية قاتلة؛ إذ يستطيع أي مستدعٍ تمرير `Role::Admin` أو رمز متوقَّع مطابق لما أرسله! كما أن تخزين سجل التدقيق داخل `Session` يضيع سجلات الدخول الفاشلة فور إرجاع `Err` وإسقاط `self`.
+   - في [`examples/level-02-auth-fsm/src/lib.rs`](../examples/level-02-auth-fsm/src/lib.rs)، يُفصل التحقق داخل مخزن داخلي **`AuthStore`** (يحمل الرمز السري و`Role` الموثوق)، ويُربط `Role` كنوع مرتبط `SessionState::Claims` على `Authenticated` فقط (`Unauthenticated::Claims = ()`)، بينما تُسجَّل كل المحاولات الناجحة والفاشلة في **`&dyn AuditSink`** خارجي دائم.
+
+5. **حدود اختبارات التوثيق `compile_fail` في `rustc` المستقرة:**
+   - اختبار التوثيق ```` ```compile_fail ```` في `rustdoc` على القناة المستقرة يتحقق فقط من أن الكود **فشل في الترجمة**، ولا يثبت رمز الخطأ الدقيق (`E0382` مقابل خطأ إملائي!)؛ لأن تقييد الرمز `compile_fail,E0382` ما يزال محصورًا في `nightly`. لفرض رموز الخطأ بدقة في CI، استخدم اختبارات واجهة المترجم (`trybuild`) أو أداة تحقق مخصصة تفحص خرج `rustc` (كما تفعل `scripts/verify_course.py` وحزمة [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/)).
+
+---
+
+## متى نختار `Typestate` وقت الترجمة، ومتى ننتقل إلى `enum` FSM أو سجل خطافات (`Hooks`)؟
+
+ليس كل انتقال حالة في الأنظمة الحقيقية مناسبًا لـ `Typestate`؛ مهندس النظم يختار الأداة حسب **مكان تحديد الحالة ومدى انفتاح التوسيع**:
+
+| النمط المعماري | أين تتحدد الحالة؟ | مثال عملي في مشروع المستوى الثاني | متى تختاره؟ |
+| --- | --- | --- | --- |
+| **`Typestate` المختوم** | ثابتة خطيًا وقت الترجمة | `Session<Unauthenticated>` → `Session<Authenticated>` → `Session<Revoked>` | بروتوكولات ومقابض قصيرة العمر حيث يضمن النظام التسلسل بصفر تكلفة |
+| **`enum` FSM ديناميكي** | محفوظة في قاعدة بيانات وتُحمَّل وقت التشغيل | [`content::PostStore`](../examples/level-02-auth-fsm/src/content.rs): `Draft` → `InReview` → `Published` → `Archived` | سجلات مختلطة داخل `HashMap`/`Vec` تتغير حالتها عبر طلبات HTTP متعددة |
+| **سجل خطافات (`HookRegistry`)** | إضافات مفتوحة تُسجَّل وقت التشغيل | [`hooks::HookRegistry`](../examples/level-02-auth-fsm/src/hooks.rs): `add_action` و`add_filter` عبر `HashMap<String, Vec<Box<dyn Fn...>>>` | أنظمة الإضافات وتمرير السلاسل أو الأحداث عبر خط معالجة قابل للتوسيع خارجيًا |
 
 ---
 

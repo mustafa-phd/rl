@@ -2,7 +2,7 @@
 
 المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box`)، والملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceLock`/`LazyLock` فوق **`UnsafeCell`**)، وتجنّب النسخ (`Cow`).
 
-**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نفكّك `Deref` Coercion، و`Box<T>` مقابل `Box<[T]>`، و`Rc`/`Arc` مع `Weak` لكسر الحلقات، ثم نميّز بين `Cell` و`RefCell` و`OnceLock`/`LazyLock` و`Cow`، ونختم بـ `UnsafeCell<T>` بوصفها أساس التعديل الداخلي.
+**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (تنظيف RAII بترتيب LIFO و`std::mem::drop`)**، و`Box<T>` مقابل `Box<[T]>`، و`Rc`/`Arc` مع `Weak`، ثم نميّز بين `Cell` و`RefCell` و`OnceLock`/`LazyLock` و`Cow`، ونختم بـ `UnsafeCell<T>`.
 
 ## مثال عملي
 
@@ -62,6 +62,38 @@ fn main() {}
 
 > **لماذا يُمنع العكس (`&T` ← `&mut U`)؟** لأن تحويل مرجع مشترك إلى مرجع حصري قابل للتعديل يخرق قاعدة الاستعارة الأساسية (قد توجد مراجع `&T` أخرى حيّة في الوقت نفسه).
 > **قاعدة تصميم (`API Guidelines`):** لا تطبّق `Deref` إلا على **المؤشرات الذكية**؛ لا تستخدمها لمحاكاة الوراثة الكائنية، واستخدم `AsRef<U>` للتحويلات الصريحة.
+
+### سمة `Drop` (تنظيف RAII الحتمي بترتيب LIFO و `std::mem::drop`)
+
+تُنفَّذ `Drop::drop(&mut self)` تلقائيًا وحتميًا عند خروج القيمة من النطاق **بترتيب عكسي للإنشاء (LIFO)**، ما يضمن إغلاق الملفات والأقفال دون جامع قمامة. ويمنع المترجم استدعاء `x.drop()` مباشرةً (**`E0040`**) لأنه سيُعيد استدعاء `Drop` تلقائيًا عند نهاية النطاق مسبّبًا تحريرًا مزدوجًا (**Double Free**)! لتحرير مورد مبكرًا استدعِ **`std::mem::drop(x)`** التي تستهلك `x` بالملكية وتُسقطه فورًا:
+
+```rust
+use std::ops::{Deref, DerefMut};
+
+struct Guarded<T> { name: &'static str, value: T }
+
+impl<T> Deref for Guarded<T> {
+    type Target = T;
+    fn deref(&self) -> &T { &self.value }
+}
+impl<T> DerefMut for Guarded<T> {
+    fn deref_mut(&mut self) -> &mut T { &mut self.value }
+}
+impl<T> Drop for Guarded<T> {
+    fn drop(&mut self) { println!("drop {}", self.name); }
+}
+
+fn len_of(s: &str) -> usize { s.len() }
+
+fn main() {
+    let first = Guarded { name: "first", value: String::from("rust") };
+    let mut second = Guarded { name: "second", value: String::from("ok") };
+    second.push('!'); // DerefMut: &mut Guarded<String> -> &mut String
+    assert_eq!(len_of(&first), 4); // Deref Coercion: &Guarded<String> -> &String -> &str
+    drop(first); // تحرير مبكر آمن بدل first.drop() الممنوعة (E0040)
+    println!("second={}", &*second);
+}
+```
 
 ---
 

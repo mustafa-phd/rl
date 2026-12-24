@@ -28,10 +28,13 @@ mod auth {
 
     pub struct Unauthenticated(());
     pub struct Authenticated(());
+    pub struct Revoked(());
     impl sealed::Sealed for Unauthenticated {}
     impl sealed::Sealed for Authenticated {}
+    impl sealed::Sealed for Revoked {}
     impl SessionState for Unauthenticated {}
     impl SessionState for Authenticated {}
+    impl SessionState for Revoked {}
 
     pub struct Session<State: SessionState> {
         user: String,
@@ -44,7 +47,7 @@ mod auth {
         }
 
         pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
-            // ملاحظة أمنية: `==` هنا للتوضيح التعليمي فقط؛ في الإنتاج استخدم مقارنة ثابتة الزمن (انظر الدرس 2.2ب و 9.2)
+            // ملاحظة أمنية: `==` هنا للتوضيح التعليمي فقط؛ في الإنتاج استخدم مخزن هوية ومقارنة ثابتة الزمن (انظر 2.2ب)
             if token == "s3cr3t" {
                 Ok(Session { user: self.user, _state: PhantomData })
             } else {
@@ -57,6 +60,10 @@ mod auth {
         pub fn read_secret(&self) -> String {
             format!("بيانات حساسة للمستخدم {}", self.user)
         }
+
+        pub fn revoke(self) -> Session<Revoked> {
+            Session { user: self.user, _state: PhantomData }
+        }
     }
 }
 
@@ -64,11 +71,12 @@ fn main() {
     let port = ValidPort::new(8080).unwrap();
     let sess = auth::Session::new("alice").authenticate("s3cr3t").unwrap();
     println!("port={} | {}", port.get(), sess.read_secret());
+    let _revoked = sess.revoke(); // يستهلك الجلسة نهائيًا ويمنع أي read_secret بعدها
 }
 ```
 
 - `ValidPort(u16)` مع `#[repr(transparent)]` يفرض قاعدة النطاق (`p >= 1024`) عند نقطة الإنشاء الوحيدة (*Parse, don't validate*)، فلا تحتاج الدوال المستهلِكة إلى إعادة التحقق.
-- `mod sealed` و`PhantomData<fn() -> State>` يغلقان مجموعة الحالات داخل الوحدة `auth` بصفر بايت إضافية، ويحصران `read_secret()` على `Session<Authenticated>` فقط.
+- `mod sealed` و`PhantomData<fn() -> State>` يغلقان الحالات الثلاث (`Unauthenticated` → `Authenticated` → `Revoked`) بصفر بايت إضافية، ويحصران `read_secret()` و`revoke()` على `Session<Authenticated>` فقط (وللتحصين الإنتاجي بمخزن هوية `AuthStore` وسجل تدقيق خارجي `AuditSink` راجع [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md) و[`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)).
 
 يوضح المخطط التالي كيف يفرض `Typestate` المختوم انتقالًا خطيًا أحادي الاتجاه يستهلك الحالة السابقة بالملكية (`self`) ويمنع القفز أو التزوير وقت الترجمة:
 
