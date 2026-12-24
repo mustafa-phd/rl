@@ -3,7 +3,7 @@
 
 pub use super::bounds::BinaryParseError;
 use super::bounds::{
-    PageInterval, PageIntervalError, checked_slice, page_interval_4k, read_u16_le, read_u32_le,
+    PageInterval, PageIntervalError, checked_slice, page_interval_4k_u32, read_u16_le, read_u32_le,
     slice_checked_region, validate_disjoint_page_intervals,
 };
 
@@ -179,11 +179,35 @@ pub struct PeSectionHeader {
     pub characteristics: u32,
 }
 
+/// النطاق الافتراضي الفعلي لمقطع `PE/COFF` في فضاء عناوين RVA ذي 32 بت.
+///
+/// عندما يكون `virtual_size == 0` مع `size_of_raw_data > 0` يعتمد المحمّل حجم البيانات الخام
+/// كحجم تعيين فعلي بدل تجاهل المقطع في فحص صفحات 4 KiB؛ وإلا يُستخدم `virtual_size`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeMappedExtent {
+    pub virtual_address: u32,
+    pub mapped_size: u32,
+}
+
 impl PeSectionHeader {
     /// يعيد `true` إذا انتهك المقطع سياسة `W^X` (`IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE`).
     pub const fn is_rwx(&self) -> bool {
         (self.characteristics & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE))
             == (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)
+    }
+
+    /// يحسب النطاق الافتراضي الفعلي للمقطع في فضاء RVA ذي 32 بت:
+    /// يستخدم `size_of_raw_data` عندما يكون `virtual_size == 0`، وإلا `virtual_size`.
+    pub const fn mapped_extent(&self) -> PeMappedExtent {
+        let mapped_size = if self.virtual_size == 0 {
+            self.size_of_raw_data
+        } else {
+            self.virtual_size
+        };
+        PeMappedExtent {
+            virtual_address: self.virtual_address,
+            mapped_size,
+        }
     }
 }
 
@@ -194,7 +218,7 @@ pub enum PeSectionError {
     Parse(#[from] BinaryParseError),
     #[error("PE/COFF section[{index}] violates W^X (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)")]
     WritableExecutableSection { index: usize },
-    #[error("PE/COFF section[{index}] virtual_address + virtual_size overflows u32")]
+    #[error("PE/COFF section[{index}] mapped RVA range or 4 KiB page rounding overflows u32")]
     VirtualAddressOverflow { index: usize },
     #[error("PE/COFF section[{index}] raw data overlaps PE headers or section table")]
     SectionOverlapsHeaders { index: usize },
@@ -212,12 +236,14 @@ pub enum PeSectionError {
 /// يحلّل جميع مداخل `IMAGE_SECTION_HEADER` (40 بايت لكل مدخل) صفري النسخ دون `unsafe`،
 /// ويتحقق من:
 /// 1) صلاحية جدول المقاطع ضمن حدود الملف وسقف `PE_MAX_SECTIONS`،
-/// 2) عدم فيضان `virtual_address + virtual_size` ضمن `u32`،
+/// 2) عدم فيضان النطاق الافتراضي الفعلي (`mapped_size = if virtual_size == 0 { size_of_raw_data } else { virtual_size }`)
+///    ولا تقريبه لأعلى مضاعف لصفحة 4 KiB ضمن `u32`،
 /// 3) رفض أي مقطع ينتهك سياسة `W^X` (`IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE`)،
 /// 4) عدم تداخل البيانات الخام للمقطع مع ترويسات `PE` أو جدول المقاطع (`pointer_to_raw_data >= section_table_end`)
 ///    وأن نطاق `pointer_to_raw_data..pointer_to_raw_data + size_of_raw_data` يقع بالكامل داخل `raw`
 ///    بلا فيضان عندما يكون `size_of_raw_data > 0`،
-/// 5) عدم تداخل المقاطع ذات `virtual_size > 0` على نفس صفحة 4 KiB الافتراضية (لمنع كسر `W^X` الصفحي).
+/// 5) عدم تداخل المقاطع ذات الحجم الافتراضي الفعلي `mapped_size > 0` على نفس صفحة 4 KiB الافتراضية
+///    (لمنع كسر `W^X` الصفحي حتى عندما يكون `virtual_size == 0` و `size_of_raw_data > 0`).
 pub fn parse_pe_section_headers(
     raw: &[u8],
     coff: &PeCoffHeader,
@@ -251,28 +277,23 @@ pub fn parse_pe_section_headers(
             characteristics: read_u32_le(entry, 36)?,
         };
 
-        let _rva_end = section
-            .virtual_address
-            .checked_add(section.virtual_size)
-            .ok_or(PeSectionError::VirtualAddressOverflow { index })?;
-
-        if let Some(interval) = page_interval_4k(
-            u64::from(section.virtual_address),
-            u64::from(section.virtual_size),
-            index,
-        )
-        .map_err(|err| match err {
-            PageIntervalError::VirtualAddressOverflow { index } => {
-                PeSectionError::VirtualAddressOverflow { index }
-            }
-            PageIntervalError::Overlap {
-                first_index,
-                second_index,
-            } => PeSectionError::OverlappingSections {
-                first_index,
-                second_index,
-            },
-        })? {
+        let extent = section.mapped_extent();
+        if let Some(interval) =
+            page_interval_4k_u32(extent.virtual_address, extent.mapped_size, index).map_err(
+                |err| match err {
+                    PageIntervalError::VirtualAddressOverflow { index } => {
+                        PeSectionError::VirtualAddressOverflow { index }
+                    }
+                    PageIntervalError::Overlap {
+                        first_index,
+                        second_index,
+                    } => PeSectionError::OverlappingSections {
+                        first_index,
+                        second_index,
+                    },
+                },
+            )?
+        {
             page_intervals.push(interval);
         }
 
@@ -321,7 +342,7 @@ mod tests {
     ) -> (Vec<u8>, usize) {
         let headers_end = 80 + 4 + PE_COFF_HEADER_LEN + 112;
         let section_table_end = headers_end + 2 * PE_SECTION_HEADER_LEN;
-        let mut pe = vec![0u8; section_table_end + 128];
+        let mut pe = vec![0u8; section_table_end + 512];
         pe[0..2].copy_from_slice(b"MZ");
         pe[60..64].copy_from_slice(&80u32.to_le_bytes());
         pe[80..84].copy_from_slice(b"PE\0\0");
@@ -452,6 +473,128 @@ mod tests {
                 .unwrap()
                 .len(),
             2
+        );
+    }
+
+    #[test]
+    fn pe_section_headers_reject_zero_virtual_size_wx_collision_and_u32_page_rounding_overflow() {
+        let headers_end = 80 + 4 + PE_COFF_HEADER_LEN + 112;
+        let section_table_end = (headers_end + 2 * PE_SECTION_HEADER_LEN) as u32;
+
+        // 1) مقطعان عند نفس RVA مع virtual_size == 0 و size_of_raw_data == 32 (R|X مقابل R|W)
+        //    يجب رفضهما بـ OverlappingSections لمنع تجاوز W^X الصفحي
+        let (zero_vsize_wx_collision, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                0,
+                0x1000,
+                32,
+                section_table_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                0,
+                0x1000,
+                32,
+                section_table_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff = parse_pe_coff_header(&zero_vsize_wx_collision).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&zero_vsize_wx_collision, &coff),
+            Err(PeSectionError::OverlappingSections {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+
+        // 2) مقطع عند 0xFFFF_F800 بحجم فعلي 0x100 (عبر virtual_size) يفيض عند التقريب لـ 4 KiB في u32
+        let (high_rva_vsize, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                0x100,
+                0xFFFF_F800,
+                32,
+                section_table_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                64,
+                0x2000,
+                32,
+                section_table_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff = parse_pe_coff_header(&high_rva_vsize).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&high_rva_vsize, &coff),
+            Err(PeSectionError::VirtualAddressOverflow { index: 0 })
+        );
+
+        // 3) مقطع عند 0xFFFF_F800 مع virtual_size == 0 و size_of_raw_data == 0x100 يفيض أيضًا
+        let (high_rva_raw_size, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                0,
+                0xFFFF_F800,
+                0x100,
+                section_table_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                64,
+                0x2000,
+                32,
+                section_table_end + 0x100,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff = parse_pe_coff_header(&high_rva_raw_size).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&high_rva_raw_size, &coff),
+            Err(PeSectionError::VirtualAddressOverflow { index: 0 })
+        );
+
+        // 4) مقطعان منفصلان صفحيًا مع virtual_size == 0 و size_of_raw_data > 0 ينجحان
+        let (valid_zero_vsize, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                0,
+                0x0000,
+                32,
+                section_table_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                0,
+                0x1000,
+                32,
+                section_table_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff = parse_pe_coff_header(&valid_zero_vsize).unwrap();
+        let sections = parse_pe_section_headers(&valid_zero_vsize, &coff).unwrap();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(
+            sections[0].mapped_extent(),
+            PeMappedExtent {
+                virtual_address: 0x0000,
+                mapped_size: 32,
+            }
+        );
+        assert_eq!(
+            sections[1].mapped_extent(),
+            PeMappedExtent {
+                virtual_address: 0x1000,
+                mapped_size: 32,
+            }
         );
     }
 }

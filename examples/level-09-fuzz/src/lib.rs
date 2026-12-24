@@ -26,8 +26,8 @@ pub use aead::{
     fuzz_envelope_encryption, fuzz_nonce_sequence,
 };
 pub use binary_vm::{
-    VmInsn, encode_vm_program, fuzz_differential_binary, fuzz_parse_binary, fuzz_run_vm,
-    fuzz_vm_structured,
+    PeSectionMutation, VmInsn, encode_vm_program, fuzz_differential_binary, fuzz_parse_binary,
+    fuzz_pe_sections_structured, fuzz_run_vm, fuzz_vm_structured,
 };
 pub use framing::{
     BoundedFrameSpec, Opcode, ProtocolError, ProtocolMsg, fuzz_bounded_frame_spec,
@@ -302,6 +302,7 @@ pub(crate) mod tests {
             fuzz_protocol_msg(&buf[..len]);
             fuzz_bounded_frame_spec(&buf[..len]);
             fuzz_parse_binary(&buf[..len]);
+            fuzz_pe_sections_structured(&buf[..len]);
             fuzz_run_vm(&buf[..len]);
             fuzz_vm_structured(&buf[..len]);
         }
@@ -409,34 +410,59 @@ pub(crate) mod tests {
             }))
         );
 
-        // 5) اختبار تفاضلي لمداخل مقاطع PE (صالح، W^X مرفوض، وخارج حدود الملف)
-        let build_pe_with_section = |raw_ptr: u32, raw_size: u32, chars: u32| -> Vec<u8> {
+        // 5) اختبار تفاضلي لمداخل مقاطع PE (صالح مع virtual_size == 0، W^X مرفوض، خارج حدود الملف،
+        //    تصادم صفحي W^X مع virtual_size == 0، وفيضان تقريب 4 KiB عند 0xFFFF_F800)
+        type PeSectionDesc<'a> = (&'a [u8; 8], u32, u32, u32, u32, u32);
+        let build_pe_with_sections = |sections: &[PeSectionDesc<'_>]| -> Vec<u8> {
             let headers_end = 80 + 4 + 20 + 112;
-            let mut pe = vec![0u8; headers_end + 40 + 64];
+            let section_table_end = headers_end + sections.len() * 40;
+            let mut pe = vec![0u8; section_table_end + 128];
             pe[0..2].copy_from_slice(b"MZ");
             pe[60..64].copy_from_slice(&80u32.to_le_bytes());
             pe[80..84].copy_from_slice(b"PE\0\0");
             pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
-            pe[86..88].copy_from_slice(&1u16.to_le_bytes());
+            pe[86..88].copy_from_slice(&(sections.len() as u16).to_le_bytes());
             pe[100..102].copy_from_slice(&112u16.to_le_bytes());
             pe[104..106].copy_from_slice(&binary_vm::PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
-            let s = headers_end;
-            pe[s..s + 5].copy_from_slice(b".text");
-            pe[s + 16..s + 20].copy_from_slice(&raw_size.to_le_bytes());
-            pe[s + 20..s + 24].copy_from_slice(&raw_ptr.to_le_bytes());
-            pe[s + 36..s + 40].copy_from_slice(&chars.to_le_bytes());
+            for (idx, &(name, vsize, vaddr, raw_size, raw_ptr, chars)) in
+                sections.iter().enumerate()
+            {
+                let s = headers_end + idx * 40;
+                pe[s..s + 8].copy_from_slice(name);
+                pe[s + 8..s + 12].copy_from_slice(&vsize.to_le_bytes());
+                pe[s + 12..s + 16].copy_from_slice(&vaddr.to_le_bytes());
+                pe[s + 16..s + 20].copy_from_slice(&raw_size.to_le_bytes());
+                pe[s + 20..s + 24].copy_from_slice(&raw_ptr.to_le_bytes());
+                pe[s + 36..s + 40].copy_from_slice(&chars.to_le_bytes());
+            }
             pe
         };
+        let build_pe_with_section =
+            |vsize: u32, vaddr: u32, raw_ptr: u32, raw_size: u32, chars: u32| -> Vec<u8> {
+                build_pe_with_sections(&[(b".text\0\0\0", vsize, vaddr, raw_size, raw_ptr, chars)])
+            };
 
+        let single_sec_end = (80 + 4 + 20 + 112 + 40) as u32;
         let valid_pe = build_pe_with_section(
-            (80 + 4 + 20 + 112 + 40) as u32,
+            0,
+            0,
+            single_sec_end,
             32,
             binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
+        );
+        let valid_coff = binary_vm::parse_pe_coff_header(&valid_pe).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&valid_pe, &valid_coff)
+                .unwrap()
+                .len(),
+            1
         );
         fuzz_parse_binary(&valid_pe);
 
         let rwx_pe = build_pe_with_section(
-            (80 + 4 + 20 + 112 + 40) as u32,
+            0,
+            0,
+            single_sec_end,
             32,
             binary_vm::IMAGE_SCN_MEM_READ
                 | binary_vm::IMAGE_SCN_MEM_WRITE
@@ -449,16 +475,56 @@ pub(crate) mod tests {
         );
         fuzz_parse_binary(&rwx_pe);
 
-        let oob_pe = build_pe_with_section(
-            (80 + 4 + 20 + 112 + 40) as u32,
-            128,
-            binary_vm::IMAGE_SCN_MEM_READ,
-        );
+        let oob_pe =
+            build_pe_with_section(0, 0, single_sec_end, 256, binary_vm::IMAGE_SCN_MEM_READ);
         let oob_coff = binary_vm::parse_pe_coff_header(&oob_pe).unwrap();
         assert_eq!(
             binary_vm::parse_pe_section_headers(&oob_pe, &oob_coff),
             Err(binary_vm::PeSectionError::SectionOutOfBounds { index: 0 })
         );
         fuzz_parse_binary(&oob_pe);
+
+        let high_rva_pe = build_pe_with_section(
+            0x100,
+            0xFFFF_F800,
+            single_sec_end,
+            32,
+            binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
+        );
+        let high_rva_coff = binary_vm::parse_pe_coff_header(&high_rva_pe).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&high_rva_pe, &high_rva_coff),
+            Err(binary_vm::PeSectionError::VirtualAddressOverflow { index: 0 })
+        );
+        fuzz_parse_binary(&high_rva_pe);
+
+        let two_sec_end = (80 + 4 + 20 + 112 + 80) as u32;
+        let zero_vsize_wx_pe = build_pe_with_sections(&[
+            (
+                b".text\0\0\0",
+                0,
+                0x0000,
+                32,
+                two_sec_end,
+                binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                0,
+                0x0000,
+                32,
+                two_sec_end + 32,
+                binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_WRITE,
+            ),
+        ]);
+        let zero_vsize_coff = binary_vm::parse_pe_coff_header(&zero_vsize_wx_pe).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&zero_vsize_wx_pe, &zero_vsize_coff),
+            Err(binary_vm::PeSectionError::OverlappingSections {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+        fuzz_parse_binary(&zero_vsize_wx_pe);
     }
 }

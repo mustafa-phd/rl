@@ -53,6 +53,9 @@ pub enum BinaryParseError {
 /// وفرض سياسة `W^X` على مستوى الصفحة.
 pub const PAGE_SIZE_4K: u64 = 0x1000;
 
+/// حجم الصفحة الافتراضية الأساسي (4 KiB) بتمثيل `u32` لفضاء عناوين RVA ذي 32 بت في `PE/COFF`.
+pub const PAGE_SIZE_4K_U32: u32 = 0x1000;
+
 /// نطاق صفحات افتراضية نصف مفتوح `[page_start, page_end)` بمضاعفات 4 KiB مرتبط بفهرس المدخل.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PageInterval {
@@ -95,6 +98,31 @@ pub(crate) fn page_interval_4k(
     Ok(Some(PageInterval {
         page_start,
         page_end,
+        index,
+    }))
+}
+
+/// يحسب نطاق صفحات 4 KiB النصف مفتوح `[page_start, page_end)` لمدخل في فضاء عناوين 32 بت
+/// (مثل عناوين RVA في `PE/COFF`) مع إجراء `checked_add` و `checked_next_multiple_of`
+/// بدقة `u32` قبل التوسيع إلى [`PageInterval`]، مما يمنع فيضان التقريب عند `0xFFFF_F001..=0xFFFF_FFFF`.
+pub(crate) fn page_interval_4k_u32(
+    vaddr: u32,
+    size: u32,
+    index: usize,
+) -> Result<Option<PageInterval>, PageIntervalError> {
+    let vaddr_end = vaddr
+        .checked_add(size)
+        .ok_or(PageIntervalError::VirtualAddressOverflow { index })?;
+    if size == 0 {
+        return Ok(None);
+    }
+    let page_start = vaddr & !(PAGE_SIZE_4K_U32 - 1);
+    let page_end = vaddr_end
+        .checked_next_multiple_of(PAGE_SIZE_4K_U32)
+        .ok_or(PageIntervalError::VirtualAddressOverflow { index })?;
+    Ok(Some(PageInterval {
+        page_start: u64::from(page_start),
+        page_end: u64::from(page_end),
         index,
     }))
 }
@@ -282,6 +310,40 @@ mod tests {
         );
         assert_eq!(
             page_interval_4k(u64::MAX - 0xFFF, 1, 4),
+            Err(PageIntervalError::VirtualAddressOverflow { index: 4 })
+        );
+    }
+
+    #[test]
+    fn page_interval_4k_u32_enforces_32bit_addition_and_page_rounding_bounds() {
+        // نطاق فارغ (size == 0) لا يُنتج صفحة
+        assert_eq!(page_interval_4k_u32(0xFFFF_F800, 0, 0), Ok(None));
+
+        // آخر صفحة 4 KiB صالحة ضمن فضاء 32 بت ([0xFFFF_E000, 0xFFFF_F000)) تنجح
+        assert_eq!(
+            page_interval_4k_u32(0xFFFF_E000, 0x1000, 1),
+            Ok(Some(PageInterval {
+                page_start: 0xFFFF_E000,
+                page_end: 0xFFFF_F000,
+                index: 1,
+            }))
+        );
+
+        // فيضان التقريب لأعلى مضاعف 4 KiB ضمن u32: 0xFFFF_F800 + 0x100 = 0xFFFF_F900 -> 0x1_0000_0000
+        assert_eq!(
+            page_interval_4k_u32(0xFFFF_F800, 0x100, 2),
+            Err(PageIntervalError::VirtualAddressOverflow { index: 2 })
+        );
+
+        // أي نهاية في 0xFFFF_F001..=0xFFFF_FFFF تفيض عند التقريب لأعلى مضاعف 4 KiB في u32
+        assert_eq!(
+            page_interval_4k_u32(0xFFFF_F000, 1, 3),
+            Err(PageIntervalError::VirtualAddressOverflow { index: 3 })
+        );
+
+        // فيضان الجمع نفسه في u32
+        assert_eq!(
+            page_interval_4k_u32(u32::MAX - 0x0F, 0x20, 4),
             Err(PageIntervalError::VirtualAddressOverflow { index: 4 })
         );
     }
