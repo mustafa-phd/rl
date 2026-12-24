@@ -8243,17 +8243,24 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
             valid_l61 = (
                 "# 6.1\n\n"
                 "See [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) "
-                "and [9.2b](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).\n"
+                "and [9.2b](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).\n\n"
+                "| Attack | Mechanism | Defense |\n"
+                "| --- | --- | --- |\n"
+                "| **`alg: none`** | Strip signature | Pin algorithm |\n"
+                "| **`kid` injection** | Path traversal | Validate kid |\n"
+                "| **`jku` / `x5u`** | SSRF key fetch | Reject untrusted URLs |\n"
             )
             valid_l92b = (
                 "# 9.2b\n\n"
                 "See [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) "
                 "and [6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).\n\n"
                 "JWKS summary.\n\n"
-                "```rust\nfn pae(pieces: &[&[u8]]) -> Vec<u8> { Vec::new() }\nfn main() {}\n```\n\n"
+                "```rust\nfn encode_kv_transcript(entries: &[(&[u8], &[u8])]) -> Option<Vec<u8>> { Some(Vec::new()) }\nfn main() {}\n```\n\n"
                 "| Dimension | JWT | PASETO v4 |\n"
                 "| --- | --- | --- |\n"
-                "| Agility | Header | Fixed |\n"
+                "| Agility | Header `alg: none` risk | Fixed |\n"
+                "| Header | `jku`, `x5u`, `kid` surface | Footer only |\n"
+                "| Framing | Dot-delimited | PAE |\n"
             )
             l53.write_text(valid_l53, encoding="utf-8")
             l61.write_text(valid_l61, encoding="utf-8")
@@ -8263,28 +8270,153 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
             verify_course.verify_canonical_auth_ownership(root, ok_errors)
             self.assertEqual(ok_errors, [])
 
-            # Inject violations: duplicated PAE + table + drifted constant + >70-line block in L5.3,
-            # and duplicated 3-layer JWKS Cancel-Safety + send_replace in L9.2b
+            # Inject violations: duplicated PAE + table + JWT attack matrix + drifted constant
+            # + >70-line block in L5.3, missing JWT attack matrix in L6.1, and duplicated
+            # 3-layer JWKS + JWT attack matrix + 4-stage JWKS rotation + OAuth2 state/nonce
+            # + >=550 lines in L9.2b.
+            dup_jwt_matrix = (
+                "\n| Attack | Exploit | Defense |\n"
+                "| --- | --- | --- |\n"
+                "| `alg: none` | Unsigned | Pin alg |\n"
+                "| `kid` injection | Traversal | Allowlist |\n"
+                "| `jku` / `x5u` | SSRF | Reject |\n"
+            )
             big_block = "```rust\n" + ("let _x = 1;\n" * 71) + "```\n"
             l53.write_text(
                 valid_l53
                 + "\n```rust\nfn pae(p: &[&[u8]]) -> Vec<u8> { Vec::new() }\n```\n"
                 + "| Dim | JWT | PASETO v4 |\n| --- | --- | --- |\n| A | B | C |\n"
+                + dup_jwt_matrix
                 + "Drifted `DEFAULT_JWT_MAX_LEEWAY_SECS = 60`.\n"
                 + big_block,
                 encoding="utf-8",
             )
+            l61.write_text(
+                "# 6.1\n\n"
+                "See [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) "
+                "and [9.2b](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).\n",
+                encoding="utf-8",
+            )
             l92b.write_text(
-                valid_l92b + "\nCancel-Safety with send_replace duplicated here.\n",
+                valid_l92b
+                + "\nCancel-Safety with send_replace duplicated here.\n"
+                + dup_jwt_matrix
+                + "\n1. Publish\n2. Wait Cache TTL\n3. Switch Signing\n4. Retire\n"
+                + "\n- `state` مقابل `nonce`: ضد CSRF و Replay.\n"
+                + ("\n" * 550),
                 encoding="utf-8",
             )
             bad_errors: list[str] = []
             verify_course.verify_canonical_auth_ownership(root, bad_errors)
             self.assertTrue(any("runnable PAE framing code" in e for e in bad_errors))
             self.assertTrue(any("JWT vs PASETO v4" in e for e in bad_errors))
+            self.assertTrue(
+                any("03-auth-oauth2-oidc-jwt-paseto.md" in e and "multi-row JWT attack matrix" in e for e in bad_errors)
+            )
+            self.assertTrue(
+                any("02b-cryptographic-token-security-jwt-paseto-oauth.md" in e and "multi-row JWT attack matrix" in e for e in bad_errors)
+            )
+            self.assertTrue(
+                any("01-authentication-identity-and-ato.md" in e and "must contain the multi-row JWT attack matrix" in e for e in bad_errors)
+            )
             self.assertTrue(any("Cancel-Safety + Single-Flight" in e for e in bad_errors))
+            self.assertTrue(any("4-stage JWKS rotation walkthrough" in e for e in bad_errors))
+            self.assertTrue(any("OAuth2 state/nonce walkthrough" in e for e in bad_errors))
+            self.assertTrue(any("Lesson 9.2b has" in e and "< 550 lines" in e for e in bad_errors))
             self.assertTrue(any("DEFAULT_JWT_MAX_LEEWAY_SECS = 60" in e for e in bad_errors))
             self.assertTrue(any("auth lesson budget is <= 70 lines" in e for e in bad_errors))
+
+    def test_canonical_transport_hsm_ownership_passes_and_catches_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l91 = root / "level-09-networking-crypto-and-pqc" / "01-binary-protocols-and-zero-copy.md"
+            l92 = (
+                root
+                / "level-09-networking-crypto-and-pqc"
+                / "02-classical-crypto-constant-time-and-zeroize.md"
+            )
+            l113 = (
+                root
+                / "level-11-reverse-engineering-and-hardening"
+                / "03-secure-transport-and-hardware-keys.md"
+            )
+            for p in (l91, l92, l113):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            valid_l91 = (
+                "# 9.1\n\n"
+                "| Layer | Role | Impact |\n"
+                "| --- | --- | --- |\n"
+                "| **IP** | L3 | MTU |\n"
+                "| **TLS 1.3 / QUIC / Noise** | Transport | Protects wire |\n"
+                "| **Frame** | Framing | BE |\n\n"
+                "Bridge: TLS 1.3, QUIC, and Noise belong in "
+                "[11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).\n"
+            )
+            valid_l92 = (
+                "# 9.2\n\n"
+                "Opaque handle bridge for HSM and TPM; see "
+                "[11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).\n"
+                "Wrap-Before-Encrypt with `SealedEnvelope`.\n"
+            )
+            valid_l113 = (
+                "# 11.3\n\n"
+                "See [9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) "
+                "and [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).\n\n"
+                "| Tech | Role | Use |\n"
+                "| --- | --- | --- |\n"
+                "| **`rustls`** (**TLS 1.3**) | TCP | HTTPS |\n"
+                "| **`quinn`** (**QUIC**) | UDP | HTTP/3 |\n"
+                "| **`snow`** (**Noise Protocol**) | P2P | VPN |\n\n"
+                "CKA_EXTRACTABLE, CKA_SENSITIVE, PCR Sealing, TPM2_Quote, Signing Oracle.\n\n"
+                "---\n\n"
+                "- Replace `Arc<Mutex<Session>>` with `Session Pool` in production and avoid `fork()`.\n\n"
+                "**المصادر:** [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446)\n"
+            )
+            l91.write_text(valid_l91, encoding="utf-8")
+            l92.write_text(valid_l92, encoding="utf-8")
+            l113.write_text(valid_l113, encoding="utf-8")
+
+            ok_errors: list[str] = []
+            verify_course.verify_canonical_transport_hsm_ownership(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Inject violations across L9.1, L9.2, and L11.3
+            l91.write_text(
+                "# 9.1\n\n"
+                "CertificateVerify and Strike Registers duplicated here.\n\n"
+                "| Protocol | Layer | Cost |\n"
+                "| --- | --- | --- |\n"
+                "| `TLS 1.3` | TCP | 1-RTT |\n"
+                "| `QUIC` | UDP | 1-RTT |\n"
+                "| `Noise` | Neutral | 1.5-RTT |\n",
+                encoding="utf-8",
+            )
+            l92.write_text(
+                "# 9.2\n\n"
+                "CKA_EXTRACTABLE, CKA_SENSITIVE, PCR Sealing, TPM2_Quote, Signing Oracle.\n",
+                encoding="utf-8",
+            )
+            l113.write_text(
+                "# 11.3\n\n"
+                "Missing cross-links, table, HSM internals, and Session Pool caveat.\n\n"
+                "---\n\n"
+                "- Use `Arc<Mutex<Session>>`.\n\n"
+                "**المصادر:** [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446)\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_canonical_transport_hsm_ownership(root, bad_errors)
+            self.assertTrue(any("TLS 1.3/QUIC/Noise comparison table" in e for e in bad_errors))
+            self.assertTrue(any("duplicated transport deep-dive details" in e for e in bad_errors))
+            self.assertTrue(any("Lesson 9.1 must keep a standalone" in e for e in bad_errors))
+            self.assertTrue(any("duplicated HSM/TPM/PKCS#11 internals" in e for e in bad_errors))
+            self.assertTrue(any("Lesson 9.2 must keep a standalone" in e for e in bad_errors))
+            self.assertTrue(any("Lesson 9.2 must preserve AEAD" in e for e in bad_errors))
+            self.assertTrue(any("Lesson 11.3 must contain the TLS 1.3/QUIC/Noise comparison table" in e for e in bad_errors))
+            self.assertTrue(any("is missing HSM/TPM/PKCS#11 internals" in e for e in bad_errors))
+            self.assertTrue(any("Lesson 11.3 must cross-link" in e for e in bad_errors))
+            self.assertTrue(any("Session Pool and fork() caveat" in e for e in bad_errors))
 
 
 class TestLessonProseSymbolDrift(unittest.TestCase):

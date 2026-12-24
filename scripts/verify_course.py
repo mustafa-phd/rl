@@ -9015,18 +9015,135 @@ def _extract_rust_block_bodies_with_lines(text: str) -> List[Tuple[int, str]]:
     return blocks
 
 
-def _has_jwt_vs_paseto_table(text: str) -> bool:
+_JWT_ATTACK_ALG_NONE_RE = re.compile(r"\balg\s*:\s*none\b", re.IGNORECASE)
+_JWT_ATTACK_KID_RE = re.compile(r"\bkid\b", re.IGNORECASE)
+_JWT_ATTACK_JKU_X5U_RE = re.compile(r"\b(?:jku|x5u)\b", re.IGNORECASE)
+_JWKS_ROTATION_STAGE_RES = (
+    re.compile(r"\bPublish\b"),
+    re.compile(r"\bWait(?:\s+Cache)?\s+TTL\b"),
+    re.compile(r"\bSwitch(?:\s+Signing)?\b"),
+    re.compile(r"\bRetire\b"),
+)
+_OAUTH_STATE_RE = re.compile(r"\bstate\b")
+_OAUTH_NONCE_RE = re.compile(r"\bnonce\b")
+_OAUTH_STATE_NONCE_WALKTHROUGH_MARKERS = ("CSRF", "Login Mixing", "Replay", "مقابل", "vs")
+_TRANSPORT_DEEP_DIVE_MARKERS = (
+    "CertificateVerify",
+    "Strike Registers",
+    "KCI Resistance",
+    "X25519MLKEM768",
+    "OCSP Stapling",
+)
+_HSM_INTERNALS_MARKERS = (
+    "CKA_EXTRACTABLE",
+    "CKA_SENSITIVE",
+    "PCR Sealing",
+    "TPM2_Quote",
+    "Signing Oracle",
+    "C_GetAttributeValue",
+    "C_Initialize",
+)
+_HSM_CANONICAL_REQUIRED_MARKERS = (
+    "CKA_EXTRACTABLE",
+    "CKA_SENSITIVE",
+    "PCR Sealing",
+    "TPM2_Quote",
+    "Signing Oracle",
+)
+
+
+def _iter_markdown_tables(text: str) -> List[List[List[str]]]:
+    tables: List[List[List[str]]] = []
+    current: List[List[str]] = []
     for _, line in strip_fenced_blocks_for_links(text):
         stripped = line.strip()
-        if not stripped.startswith("|") or MARKDOWN_TABLE_SEP_RE.match(stripped):
+        if stripped.startswith("|"):
+            if MARKDOWN_TABLE_SEP_RE.match(stripped):
+                continue
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            current.append(cells)
+        else:
+            if current:
+                tables.append(current)
+                current = []
+    if current:
+        tables.append(current)
+    return tables
+
+
+def _has_jwt_vs_paseto_table(text: str) -> bool:
+    for table in _iter_markdown_tables(text):
+        for cells in table:
+            if len(cells) >= 3:
+                has_jwt = any("JWT" in c for c in cells)
+                has_paseto = any("PASETO" in c for c in cells)
+                if has_jwt and has_paseto:
+                    return True
+    return False
+
+
+def _has_jwt_attack_matrix_table(text: str) -> bool:
+    for table in _iter_markdown_tables(text):
+        if len(table) < 4:
             continue
-        cells = [c.strip() for c in stripped.strip("|").split("|")]
-        if len(cells) >= 3:
-            has_jwt = any("JWT" in c for c in cells)
-            has_paseto = any("PASETO" in c for c in cells)
-            if has_jwt and has_paseto:
+        header = table[0]
+        if any("JWT" in c for c in header) and any("PASETO" in c for c in header):
+            continue
+        data_rows = [row for row in table[1:] if row]
+        has_alg_none = any(_JWT_ATTACK_ALG_NONE_RE.search(row[0]) for row in data_rows)
+        has_kid = any(_JWT_ATTACK_KID_RE.search(row[0]) for row in data_rows)
+        has_jku_x5u = any(_JWT_ATTACK_JKU_X5U_RE.search(row[0]) for row in data_rows)
+        if has_alg_none and has_kid and has_jku_x5u:
+            return True
+    return False
+
+
+def _has_duplicated_jwks_rotation_walkthrough(prose: str) -> bool:
+    matched_stages = sum(1 for pat in _JWKS_ROTATION_STAGE_RES if pat.search(prose))
+    return matched_stages >= 3
+
+
+def _has_duplicated_oauth_state_nonce_walkthrough(prose: str) -> bool:
+    for line in prose.splitlines():
+        if _OAUTH_STATE_RE.search(line) and _OAUTH_NONCE_RE.search(line):
+            if any(marker in line for marker in _OAUTH_STATE_NONCE_WALKTHROUGH_MARKERS):
                 return True
     return False
+
+
+def _has_transport_comparison_table(text: str) -> bool:
+    for table in _iter_markdown_tables(text):
+        if len(table) < 4:
+            continue
+        data_rows = [row for row in table[1:] if row]
+        has_tls_row = any("TLS 1.3" in row[0] and "QUIC" not in row[0] for row in data_rows)
+        has_quic_row = any("QUIC" in row[0] and "TLS 1.3" not in row[0] for row in data_rows)
+        has_noise_row = any(
+            "Noise" in row[0] and "TLS 1.3" not in row[0] and "QUIC" not in row[0]
+            for row in data_rows
+        )
+        if has_tls_row and has_quic_row and has_noise_row:
+            return True
+    return False
+
+
+def _extract_closing_takeaways_text(text: str) -> str:
+    non_fenced = strip_fenced_blocks_for_links(text)
+    sources_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        if "**المصادر:**" in raw_line:
+            sources_line = line_no
+    if sources_line is None:
+        return ""
+    last_hr_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        if line_no < sources_line and MARKDOWN_HR_RE.match(raw_line.strip()):
+            last_hr_line = line_no
+    if last_hr_line is None:
+        return ""
+    return "\n".join(
+        raw_line for line_no, raw_line in non_fenced if last_hr_line < line_no < sources_line
+    )
 
 
 def verify_canonical_auth_ownership(
@@ -9077,7 +9194,21 @@ def verify_canonical_auth_ownership(
             "must contain the JWT vs PASETO v4 comparison table"
         )
 
-    # 3. 3-layer JWKS Cancel-Safety + Single-Flight runtime spec belongs only in Lesson 5.3.
+    # 2b. Multi-row JWT attack matrix belongs canonically in Lesson 6.1.
+    for path, txt in ((l53, t53), (l92b, t92b)):
+        if _has_jwt_attack_matrix_table(txt):
+            errors.append(
+                f"{path.relative_to(repo_root)}:1: auth-ownership lint: multi-row JWT attack matrix "
+                "belongs canonically in Lesson 6.1; keep only a concise wire-security anchor and link"
+            )
+    if not _has_jwt_attack_matrix_table(t61):
+        errors.append(
+            f"{l61.relative_to(repo_root)}:1: auth-ownership lint: canonical owner Lesson 6.1 "
+            "must contain the multi-row JWT attack matrix table"
+        )
+
+    # 3. 3-layer JWKS Cancel-Safety + Single-Flight runtime spec, 4-stage JWKS rotation,
+    # and OAuth2 state/nonce walkthrough belong canonically in Lesson 5.3.
     for path, txt in ((l61, t61), (l92b, t92b)):
         prose = "\n".join(line for _, line in strip_fenced_blocks_for_links(txt))
         if "Cancel-Safety" in prose and any(
@@ -9087,6 +9218,17 @@ def verify_canonical_auth_ownership(
                 f"{path.relative_to(repo_root)}:1: auth-ownership lint: 3-layer JWKS "
                 "Cancel-Safety + Single-Flight runtime spec belongs canonically in Lesson 5.3"
             )
+    prose92b = "\n".join(line for _, line in strip_fenced_blocks_for_links(t92b))
+    if _has_duplicated_jwks_rotation_walkthrough(prose92b):
+        errors.append(
+            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: 4-stage JWKS rotation walkthrough "
+            "belongs canonically in Lesson 5.3; keep only a brief standalone JWKS anchor and link"
+        )
+    if _has_duplicated_oauth_state_nonce_walkthrough(prose92b):
+        errors.append(
+            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: OAuth2 state/nonce walkthrough "
+            "belongs canonically in Lesson 5.3; keep only cryptographic digest checks and link"
+        )
     prose53 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t53))
     if "Cancel-Safety" not in prose53 or "Single-Flight" not in prose53:
         errors.append(
@@ -9124,12 +9266,19 @@ def verify_canonical_auth_ownership(
             "to Lessons 5.3 and 9.2b"
         )
 
-    # 5. Size budgets: Lesson 5.3 < 600 lines; every Rust block in L5.3 and L9.2b <= 70 lines.
+    # 5. Size budgets: Lesson 5.3 < 600 lines; Lesson 9.2b < 550 lines;
+    # every Rust block in L5.3 and L9.2b <= 70 lines.
     l53_lines = len(t53.splitlines())
     if l53_lines >= 600:
         errors.append(
             f"{l53.relative_to(repo_root)}:1: auth-ownership lint: Lesson 5.3 has {l53_lines} lines "
             "(must be < 600 lines)"
+        )
+    l92b_lines = len(t92b.splitlines())
+    if l92b_lines >= 550:
+        errors.append(
+            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: Lesson 9.2b has {l92b_lines} lines "
+            "(must be < 550 lines)"
         )
     for path, txt in ((l53, t53), (l92b, t92b)):
         rel = path.relative_to(repo_root)
@@ -9163,6 +9312,112 @@ def verify_canonical_auth_ownership(
                             f"drifts from examples/token-primitives/src/jwt.rs "
                             f"(expected {expected_consts[cname]})"
                         )
+
+
+def verify_canonical_transport_hsm_ownership(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce canonical ownership of secure transport (TLS 1.3/QUIC/Noise) and
+    HSM/TPM/PKCS#11 internals in Lesson 11.3, standalone bridges in Lessons 9.1 and 9.2,
+    and Session Pool / fork() caveat in Lesson 11.3 closing takeaways."""
+    l91 = repo_root / "level-09-networking-crypto-and-pqc" / "01-binary-protocols-and-zero-copy.md"
+    l92 = (
+        repo_root
+        / "level-09-networking-crypto-and-pqc"
+        / "02-classical-crypto-constant-time-and-zeroize.md"
+    )
+    l113 = (
+        repo_root
+        / "level-11-reverse-engineering-and-hardening"
+        / "03-secure-transport-and-hardware-keys.md"
+    )
+    if not (l91.is_file() and l92.is_file() and l113.is_file()):
+        return
+
+    t91 = l91.read_text(encoding="utf-8")
+    t92 = l92.read_text(encoding="utf-8")
+    t113 = l113.read_text(encoding="utf-8")
+    prose91 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t91))
+    prose92 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t92))
+    prose113 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t113))
+
+    rel91 = l91.relative_to(repo_root)
+    rel92 = l92.relative_to(repo_root)
+    rel113 = l113.relative_to(repo_root)
+
+    # 1. Lesson 9.1 must not duplicate transport comparison tables or deep-dive prose,
+    # and must keep a standalone transport bridge + cross-link to Lesson 11.3.
+    if _has_transport_comparison_table(t91):
+        errors.append(
+            f"{rel91}:1: transport-hsm-ownership lint: TLS 1.3/QUIC/Noise comparison table "
+            "belongs canonically in Lesson 11.3; keep only a concise standalone bridge and link"
+        )
+    dup_transport = [m for m in _TRANSPORT_DEEP_DIVE_MARKERS if m in prose91]
+    if dup_transport:
+        errors.append(
+            f"{rel91}:1: transport-hsm-ownership lint: duplicated transport deep-dive details "
+            f"({', '.join(dup_transport)}) belong canonically in Lesson 11.3"
+        )
+    if (
+        "03-secure-transport-and-hardware-keys.md" not in t91
+        or not all(tok in prose91 for tok in ("TLS 1.3", "QUIC", "Noise"))
+    ):
+        errors.append(
+            f"{rel91}:1: transport-hsm-ownership lint: Lesson 9.1 must keep a standalone "
+            "TLS 1.3/QUIC/Noise bridge and cross-link to Lesson 11.3"
+        )
+
+    # 2. Lesson 9.2 must not duplicate HSM/TPM/PKCS#11 internals, and must keep a standalone
+    # opaque-handle bridge + cross-link to Lesson 11.3 + Envelope Encryption.
+    dup_hsm = [m for m in _HSM_INTERNALS_MARKERS if m in prose92]
+    if dup_hsm:
+        errors.append(
+            f"{rel92}:1: transport-hsm-ownership lint: duplicated HSM/TPM/PKCS#11 internals "
+            f"({', '.join(dup_hsm)}) belong canonically in Lesson 11.3"
+        )
+    if (
+        "03-secure-transport-and-hardware-keys.md" not in t92
+        or "HSM" not in prose92
+        or "TPM" not in prose92
+    ):
+        errors.append(
+            f"{rel92}:1: transport-hsm-ownership lint: Lesson 9.2 must keep a standalone "
+            "HSM/TPM opaque-handle bridge and cross-link to Lesson 11.3"
+        )
+    if "Wrap-Before-Encrypt" not in t92 or "SealedEnvelope" not in t92:
+        errors.append(
+            f"{rel92}:1: transport-hsm-ownership lint: Lesson 9.2 must preserve AEAD "
+            "Envelope Encryption (Wrap-Before-Encrypt / SealedEnvelope)"
+        )
+
+    # 3. Lesson 11.3 is the canonical owner of transport & HSM/TPM/PKCS#11, must cross-link
+    # Lessons 9.1 and 9.2, and must pair Arc<Mutex<Session>> with Session Pool + fork() in takeaways.
+    if not _has_transport_comparison_table(t113):
+        errors.append(
+            f"{rel113}:1: transport-hsm-ownership lint: canonical owner Lesson 11.3 "
+            "must contain the TLS 1.3/QUIC/Noise comparison table"
+        )
+    missing_hsm = [m for m in _HSM_CANONICAL_REQUIRED_MARKERS if m not in prose113]
+    if missing_hsm:
+        errors.append(
+            f"{rel113}:1: transport-hsm-ownership lint: canonical owner Lesson 11.3 "
+            f"is missing HSM/TPM/PKCS#11 internals ({', '.join(missing_hsm)})"
+        )
+    if (
+        "01-binary-protocols-and-zero-copy.md" not in t113
+        or "02-classical-crypto-constant-time-and-zeroize.md" not in t113
+    ):
+        errors.append(
+            f"{rel113}:1: transport-hsm-ownership lint: Lesson 11.3 must cross-link "
+            "both Lesson 9.1 and Lesson 9.2"
+        )
+    takeaways113 = _extract_closing_takeaways_text(t113)
+    if "Session Pool" not in takeaways113 or "fork()" not in takeaways113:
+        errors.append(
+            f"{rel113}:1: transport-hsm-ownership lint: Lesson 11.3 closing takeaways "
+            "must explicitly pair Arc<Mutex<Session>> with the production Session Pool and fork() caveat"
+        )
 
 
 def verify_rust_block_length(
@@ -11098,6 +11353,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             verify_workspace_primitive_coverage(repo_root, errors)
             verify_canonical_auth_ownership(repo_root, errors)
+            verify_canonical_transport_hsm_ownership(repo_root, errors)
             verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_unsafe_code_governance(repo_root, errors)
