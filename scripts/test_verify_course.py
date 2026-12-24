@@ -10101,6 +10101,167 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
         self.assertNotIn("// SAFETY: raw cstr", literals_masked)
         self.assertIn("&'a str", literals_masked)
 
+    def test_scan_rust2024_source_exact_offsets_line_col_nested_comments_and_multiline_attrs(
+        self,
+    ) -> None:
+        code = (
+            "#![allow(dead_code)]\n"
+            "#[cfg(\n"
+            '    all(feature = "a]b", /* attr /* nested */ comment */\n'
+            "        items = [1, 2])\n"
+            ")]\n"
+            "fn demo<'a, 'static_ref>(s: &'a str) -> usize {\n"
+            '    let r0 = r"raw0";\n'
+            '    let r1 = r##"raw "# still"##;\n'
+            '    let br1 = br#"byte\nraw"#;\n'
+            '    let cr1 = cr#"cstr\nraw"#;\n'
+            '    let esc = "a\\"b\\\\c";\n'
+            '    let bstr = b"bytes";\n'
+            '    let cstr = c"cstr";\n'
+            '    let ident_pref = foo_br"after_ident";\n'
+            "    let ident_char = foo_b'z';\n"
+            "    let chs = ('a', '\\'', '\\\\', '\\u{10FFFF}', b'x', b'\\n');\n"
+            "    /* outer\n"
+            "       /* inner */\n"
+            "       tail */ let _ = s;\n"
+            "    // eof line comment without newline"
+        )
+        lex = verify_course._scan_rust2024_source(code)
+
+        # Synchronized length, line count, and line_ranges
+        self.assertEqual(lex.source, code)
+        self.assertEqual(len(lex.masked_code), len(code))
+        self.assertEqual(lex.masked_code.count("\n"), code.count("\n"))
+        self.assertEqual(lex.line_ranges, verify_course._compute_line_ranges(code))
+
+        # Exact outer attribute span (inner #![...] must NOT be in attr_spans)
+        self.assertEqual(len(lex.attr_spans), 1)
+        attr_s, attr_e = lex.attr_spans[0]
+        self.assertEqual(
+            code[attr_s:attr_e],
+            "#[cfg(\n"
+            '    all(feature = "a]b", /* attr /* nested */ comment */\n'
+            "        items = [1, 2])\n"
+            ")]",
+        )
+
+        # Exact comments: (1) nested block inside multiline attr, (2) multiline nested block, (3) EOF line comment
+        self.assertEqual(len(lex.comment_spans), 3)
+        c_attr, c_multi, c_eof = lex.comment_spans
+
+        self.assertEqual(c_attr.text, "/* attr /* nested */ comment */")
+        self.assertEqual(code[c_attr.start : c_attr.end], c_attr.text)
+        self.assertEqual(
+            (c_attr.line_no, c_attr.col_start, c_attr.end_line_no, c_attr.col_end),
+            (3, 25, 3, 56),
+        )
+        self.assertTrue(c_attr.is_block)
+        self.assertTrue(c_attr.in_attr)
+
+        self.assertEqual(c_multi.text, "/* outer\n       /* inner */\n       tail */")
+        self.assertEqual(code[c_multi.start : c_multi.end], c_multi.text)
+        self.assertEqual(
+            (c_multi.line_no, c_multi.col_start, c_multi.end_line_no, c_multi.col_end),
+            (19, 4, 21, 14),
+        )
+        self.assertTrue(c_multi.is_block)
+        self.assertFalse(c_multi.in_attr)
+
+        self.assertEqual(c_eof.text, "// eof line comment without newline")
+        self.assertEqual(code[c_eof.start : c_eof.end], c_eof.text)
+        self.assertEqual(
+            (c_eof.line_no, c_eof.col_start, c_eof.end_line_no, c_eof.col_end),
+            (22, 4, 22, 39),
+        )
+        self.assertFalse(c_eof.is_block)
+        self.assertFalse(c_eof.in_attr)
+
+        # Exact literal texts extracted via literal_spans (ident-preceded foo_br/foo_b must NOT swallow prefix)
+        literals = [code[s:e] for s, e in lex.literal_spans]
+        self.assertEqual(
+            literals,
+            [
+                '"a]b"',
+                'r"raw0"',
+                'r##"raw "# still"##',
+                'br#"byte\nraw"#',
+                'cr#"cstr\nraw"#',
+                '"a\\"b\\\\c"',
+                'b"bytes"',
+                'c"cstr"',
+                '"after_ident"',
+                "'z'",
+                "'a'",
+                "'\\''",
+                "'\\\\'",
+                "'\\u{10FFFF}'",
+                "b'x'",
+                "b'\\n'",
+            ],
+        )
+
+        # Lifetimes and identifier prefixes preserved in masked_code
+        self.assertIn("fn demo<'a, 'static_ref>(s: &'a str)", lex.masked_code)
+        self.assertIn("foo_br", lex.masked_code)
+        self.assertIn("foo_b", lex.masked_code)
+        self.assertNotIn("after_ident", lex.masked_code)
+        self.assertNotIn("attr /* nested */ comment", lex.masked_code)
+
+        # Unterminated literal and nested block comment edge cases
+        unterm_str = 'let s = "unterminated\\';
+        lex_u1 = verify_course._scan_rust2024_source(unterm_str)
+        self.assertEqual(lex_u1.literal_spans, ((8, len(unterm_str)),))
+
+        unterm_blk = "/*/*/"
+        lex_u2 = verify_course._scan_rust2024_source(unterm_blk)
+        self.assertEqual(len(lex_u2.comment_spans), 1)
+        self.assertEqual(
+            (lex_u2.comment_spans[0].start, lex_u2.comment_spans[0].end),
+            (0, len(unterm_blk)),
+        )
+
+    def test_scan_rust2024_source_and_fn_span_cache_immutability_and_hits(self) -> None:
+        sample = (
+            "pub fn alpha(x: &str) -> usize {\n"
+            '    let _ = r#"{"}"#;\n'
+            "    x.len()\n"
+            "}\n"
+        )
+        verify_course._scan_rust2024_source.cache_clear()
+        info0 = verify_course._scan_rust2024_source.cache_info()
+        self.assertEqual(info0.maxsize, 2048)
+
+        lex1 = verify_course._scan_rust2024_source(sample)
+        lex2 = verify_course._scan_rust2024_source(sample)
+        info1 = verify_course._scan_rust2024_source.cache_info()
+        self.assertIs(lex1, lex2)
+        self.assertEqual(info1.misses, 1)
+        self.assertEqual(info1.hits, 1)
+
+        # RustLexResult and its sequence fields must be immutable
+        self.assertIsInstance(lex1.comment_spans, tuple)
+        self.assertIsInstance(lex1.literal_spans, tuple)
+        self.assertIsInstance(lex1.attr_spans, tuple)
+        self.assertIsInstance(lex1.line_ranges, tuple)
+        with self.assertRaises(AttributeError):
+            lex1.masked_code = "mutated"  # type: ignore[misc]
+
+        # _extract_fn_decl_and_body_spans must return a fresh list so caller mutation cannot corrupt cache
+        spans1 = verify_course._extract_fn_decl_and_body_spans(sample)
+        self.assertEqual(len(spans1), 1)
+        self.assertEqual(spans1[0][0], "alpha")
+        spans1.clear()
+        spans2 = verify_course._extract_fn_decl_and_body_spans(sample)
+        self.assertEqual(len(spans2), 1)
+        self.assertEqual(spans2[0][0], "alpha")
+
+        # _find_matching_brace skips braces inside raw/byte/C/char literals and caches hits
+        brace_idx = sample.index("{")
+        close1 = verify_course._find_matching_brace(sample, brace_idx)
+        close2 = verify_course._find_matching_brace(sample, brace_idx)
+        self.assertEqual(close1, len(sample) - 2)
+        self.assertEqual(close1, close2)
+
     def test_rejects_safety_comment_decoys_in_string_literals_and_attributes(self) -> None:
         decoy_cases = {
             "same_line_normal": (
