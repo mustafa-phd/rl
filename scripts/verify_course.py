@@ -2280,6 +2280,7 @@ RUST_STRUCT_DECL_RE = re.compile(
 SECURITY_STRUCT_PREFIX_RE = re.compile(
     r"^(?:Authenticated|Verified|Validated|Authorized)"
 )
+ACTOR_SECURITY_STRUCT_RE = re.compile(r"^(?:Actor|ActorContext)$")
 SECURITY_TUPLE_STRUCT_PREFIX_RE = SECURITY_STRUCT_PREFIX_RE
 PUB_FIELD_VIS_RE = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\b")
 _AUTH_FN_SIG_RE = re.compile(
@@ -2292,7 +2293,19 @@ _SESSION_IMPL_HEADER_RE = re.compile(
     r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*::)*Session(?:\s*<\s*(?P<state>[^>]+?)\s*>)?\s*(?:where\b[^{]*)?\{"
 )
 _SESSION_CTOR_FN_RE = re.compile(r"\bfn\s+(?P<name>new|new_unauthenticated|unauthenticated)\s*(?:<[^>]*>)?\s*\(")
-_ROLE_PARAM_RE = re.compile(r"\b[A-Za-z_]\w*\s*:\s*(?:[A-Za-z_]\w*::)*Role\b")
+_ROLE_PARAM_RE = re.compile(r"\b[A-Za-z_]\w*\s*:\s*(?:[A-Za-z_]\w*::)*(?:Role|ActorRole)\b")
+_ACTOR_IMPL_HEADER_RE = re.compile(
+    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*::)*(?P<type>ActorContext|Actor)\b(?:\s*<[^>]*>)?\s*(?:where\b[^{]*)?\{"
+)
+_ACTOR_PUB_FN_RE = re.compile(
+    r"\bpub(?!\s*\()\s+(?:(?:const|async|unsafe)\s+)*fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+_ACTOR_PRIVILEGED_CTOR_NAME_RE = re.compile(
+    r"^(?:admin|member|moderator|superuser|staff|operator|as_admin|as_member|with_role|from_role|for_role)$"
+)
+_VERIFIER_PARAM_RE = re.compile(
+    r"\b(?:SessionVerifier|AuthIssuer|CredentialVerifier|TokenVerifier|AuthVerifier)\b"
+)
 _SESSION_STRUCT_HEADER_RE = re.compile(
     r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(?P<name>(?:[A-Za-z0-9_]*Session))\b(?:\s*<[^>]*>)?\s*(?:where\b[^{;]*)?\{"
 )
@@ -2421,9 +2434,9 @@ def verify_auth_extractor_encapsulation_guardrails(
             continue
 
         is_extractor = name in extractor_types
-        is_security_pub_struct = (
-            is_public_struct
-            and bool(SECURITY_STRUCT_PREFIX_RE.match(name))
+        is_security_pub_struct = is_public_struct and (
+            bool(SECURITY_STRUCT_PREFIX_RE.match(name))
+            or bool(ACTOR_SECURITY_STRUCT_RE.match(name))
         )
         if not (is_extractor or is_security_pub_struct):
             continue
@@ -2501,6 +2514,28 @@ def verify_session_auth_security_drift_guardrails(
                 "`RefCell<Vec<String>>` audit log field (makes Session `!Send + !Sync` and "
                 "drops audit history on drop); use an external `AuditSink` instead"
             )
+
+    # 4. Unauthenticated public constructors minting Role/ActorRole on Actor or ActorContext
+    for aim in _ACTOR_IMPL_HEADER_RE.finditer(code):
+        actor_type = aim.group("type")
+        impl_body = _extract_brace_body(code, aim.end() - 1)
+        if impl_body is None:
+            continue
+        for fm in _ACTOR_PUB_FN_RE.finditer(impl_body):
+            fn_name = fm.group("name")
+            open_paren = fm.end() - 1
+            close_paren = _skip_balanced_delims(impl_body, open_paren, "(", ")")
+            if close_paren is None:
+                continue
+            params = impl_body[open_paren + 1 : close_paren - 1]
+            if _VERIFIER_PARAM_RE.search(params):
+                continue
+            if _ROLE_PARAM_RE.search(params) or _ACTOR_PRIVILEGED_CTOR_NAME_RE.match(fn_name):
+                errors.append(
+                    f"{loc}: security-drift lint: unauthenticated `{actor_type}::{fn_name}` "
+                    "must not mint `Role`/`ActorRole` privileges publicly; mint authenticated "
+                    "actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
+                )
 
 
 _ATTR_STRUCT_HEADER_RE = re.compile(

@@ -114,13 +114,35 @@ impl<'a> ActorAuth<'a> {
     }
 }
 
-/// بيانات الفاعل المصادَق عليه في بوابة الطلبات.
+/// بيانات الفاعل المصادَق عليه في بوابة الطلبات (بحقول خاصة وموصلات للقراءة فقط لمنع التزوير الخارجي).
 #[derive(Debug, Clone, Copy)]
 pub struct ActorContext<'a> {
-    pub tenant_id: TenantId,
-    pub user_id: UserId,
-    pub role: Role,
-    pub auth: ActorAuth<'a>,
+    tenant_id: TenantId,
+    user_id: UserId,
+    role: Role,
+    auth: ActorAuth<'a>,
+}
+
+impl<'a> ActorContext<'a> {
+    /// يعيد معرّف المستأجر للفاعل للقراءة فقط.
+    pub const fn tenant_id(&self) -> TenantId {
+        self.tenant_id
+    }
+
+    /// يعيد معرّف المستخدم للفاعل للقراءة فقط.
+    pub const fn user_id(&self) -> UserId {
+        self.user_id
+    }
+
+    /// يعيد دور الفاعل للقراءة فقط.
+    pub const fn role(&self) -> Role {
+        self.role
+    }
+
+    /// يعيد حالة مصادقة `MFA` للفاعل للقراءة فقط.
+    pub const fn auth(&self) -> ActorAuth<'a> {
+        self.auth
+    }
 }
 
 /// بيانات المورد المستهدَف للتحقق من عزل المستأجرين وملكية المورد.
@@ -215,15 +237,15 @@ impl std::error::Error for GatewayRejection {}
 ///
 /// 1. **التحقق من المسارات الإدارية (`Patch Bypass`):** إذا كان المسار يستهدف نطاق `/admin`
 ///    (بما يشمل محاولات التمويه مثل `/public/..;/admin` أو `/%61dmin`)، ارفض بـ
-///    [`GatewayRejection::Forbidden`] ما لم يكن الفاعل مصادَقًا عليه بـ `actor.auth.is_mfa_verified()`
-///    ودوره `Role::Admin`.
+///    [`GatewayRejection::Forbidden`] ما لم يكن الفاعل مصادَقًا عليه بـ `actor.auth().is_mfa_verified()`
+///    ودوره `actor.role() == Role::Admin`.
 /// 2. **المصادقة وعزل المستأجرين:**
 ///    - إذا كان `req.actor.is_none()` و `req.target_resource.is_some()` -> [`GatewayRejection::Forbidden`] (فشل مغلق لطلب مورد محمي بلا هوية).
 ///    - عند وجود `actor`:
-///      - إذا كان `!actor.auth.is_mfa_verified()` (أي [`ActorAuth::PendingMfa`]) -> [`GatewayRejection::MfaRequired`].
+///      - إذا كان `!actor.auth().is_mfa_verified()` (أي [`ActorAuth::PendingMfa`]) -> [`GatewayRejection::MfaRequired`].
 ///      - عند وجود `target_resource`:
-///        - إذا اختلف `actor.tenant_id != target.tenant_id` -> [`GatewayRejection::NotFound`] (`404` دائمًا، حتى للمشرف!).
-///        - إذا تطابق المستأجر ولم يكن `actor.user_id == target.owner_id` ولا `Role::Admin` -> [`GatewayRejection::Forbidden`].
+///        - إذا اختلف `actor.tenant_id() != target.tenant_id` -> [`GatewayRejection::NotFound`] (`404` دائمًا، حتى للمشرف!).
+///        - إذا تطابق المستأجر ولم يكن `actor.user_id() == target.owner_id` ولا `actor.role() == Role::Admin` -> [`GatewayRejection::Forbidden`].
 /// 3. **دفاع `CSRF` و `CORS` لجميع الطلبات:**
 ///    - حوّل `req.method` إلى أحرف ASCII كبيرة (`req.method.to_ascii_uppercase()`) ثم تحقّق من سياسة
 ///      `Fetch Metadata` عبر `injection_csrf::verify_fetch_metadata` (ما يحظر طلبات `GET`/`HEAD` العابرة

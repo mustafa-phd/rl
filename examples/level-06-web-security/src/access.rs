@@ -6,8 +6,11 @@
 //! - [`sanitize_csv_cell`]: تعقيم خلايا CSV ضد حقن الصيغ (`=`, `+`, `-`, `@`, `\t`, `\r`).
 //! - [`PageRequest`] و [`MAX_PAGE_SIZE`]: سقف آمن لترقيم الصفحات ضد استنزاف الموارد.
 
+use secret_primitives::SecretString;
 use std::borrow::Cow;
+use std::fmt;
 use thiserror::Error;
+use token_primitives::constant_time_eq;
 
 /// الحد الأقصى المسموح به لعدد العناصر في الصفحة الواحدة.
 pub const MAX_PAGE_SIZE: usize = 100;
@@ -20,6 +23,9 @@ pub const MAX_PAGE_SIZE: usize = 100;
 /// لفرض هذا التعيين بشكل حتمي.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AccessError {
+    /// فشل مصادقة الفاعل (رمز جلسة غير صالح أو فارغ أو غير مسجَّل).
+    #[error("invalid actor credentials")]
+    InvalidCredentials,
     /// محاولة وصول عابرة للمستأجرين — **يجب** أن تُعاد خارجيًا كـ `404 Not Found` لا `403`.
     #[error("cross-tenant access denied")]
     CrossTenantDenied,
@@ -34,12 +40,14 @@ pub enum AccessError {
 impl AccessError {
     /// يعيد رمز حالة HTTP الآمن المقابل لخطأ التفويض:
     ///
+    /// - [`AccessError::InvalidCredentials`] -> `401` (`Unauthorized`).
     /// - [`AccessError::CrossTenantDenied`] -> **`404` (`Not Found`)** حصرًا (لا `403` أبدًا!)
     ///   لإخفاء وجود الموارد التابعة لمستأجرين آخرين.
     /// - [`AccessError::Forbidden`] -> `403` (`Forbidden`).
     /// - [`AccessError::InvalidPage`] / [`AccessError::InvalidPageSize`] -> `400` (`Bad Request`).
     pub fn http_status_code(&self) -> u16 {
         match self {
+            Self::InvalidCredentials => 401,
             Self::CrossTenantDenied => 404,
             Self::Forbidden => 403,
             Self::InvalidPage | Self::InvalidPageSize => 400,
@@ -54,12 +62,184 @@ pub enum Role {
     Admin,
 }
 
-/// الفاعل الذي يطلب الوصول إلى مورد.
+mod sealed {
+    /// سمة داخلية خاصة تمنع الحزم الخارجية من تنفيذ [`super::SessionVerifier`] لتزوير فاعلين.
+    pub trait Sealed {}
+}
+
+/// دالة سكّ داخلية خاصة لا يمكن استدعاؤها من خارج هذه الوحدة.
+fn mint_actor(tenant_id: u64, user_id: u64, role: Role) -> Actor {
+    Actor {
+        tenant_id,
+        user_id,
+        role,
+    }
+}
+
+/// سمة مختومة (`Sealed Trait`) للتحقق من الجلسة وإصدار رمز قدرة [`Actor`] موثَّق.
+///
+/// يمنع الختم عبر `mod sealed` أي حزمة خارجية من تنفيذ مدقّق مزوّر يتجاوز التحقق:
+///
+/// ```compile_fail,E0277
+/// use level_06_web_security::access::{AccessError, Actor, SessionVerifier};
+///
+/// struct FakeVerifier;
+///
+/// // ❌ خطأ ترجمة E0277: SessionVerifier سمة مختومة عبر mod sealed الخاص
+/// impl SessionVerifier for FakeVerifier {
+///     fn verify_session(&self, _session_token: &str) -> Result<Actor, AccessError> {
+///         Err(AccessError::InvalidCredentials)
+///     }
+/// }
+/// ```
+pub trait SessionVerifier: sealed::Sealed {
+    /// يتحقق من رمز الجلسة المقدَّم ويعيد [`Actor`] يحمل الهوية والدور المرجعيَّين من الخادم.
+    fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError>;
+}
+
+struct StoredActorSession {
+    token: SecretString,
+    tenant_id: u64,
+    user_id: u64,
+    role: Role,
+}
+
+/// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`] بعد التحقق ثابت الزمن.
+#[derive(Default)]
+pub struct AuthIssuer {
+    sessions: Vec<StoredActorSession>,
+}
+
+impl fmt::Debug for AuthIssuer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthIssuer")
+            .field("sessions_count", &self.sessions.len())
+            .finish()
+    }
+}
+
+impl AuthIssuer {
+    /// ينشئ مُصدِر جلسات فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية.
+    pub fn register_session(
+        &mut self,
+        session_token: impl Into<String>,
+        tenant_id: u64,
+        user_id: u64,
+        role: Role,
+    ) -> Result<(), AccessError> {
+        let token = session_token.into();
+        if token.trim().is_empty() {
+            return Err(AccessError::InvalidCredentials);
+        }
+        let duplicate = self.sessions.iter().fold(false, |found, entry| {
+            found | constant_time_eq(entry.token.as_bytes(), token.as_bytes())
+        });
+        if duplicate {
+            return Err(AccessError::InvalidCredentials);
+        }
+        self.sessions.push(StoredActorSession {
+            token: SecretString::new(token),
+            tenant_id,
+            user_id,
+            role,
+        });
+        Ok(())
+    }
+}
+
+impl sealed::Sealed for AuthIssuer {}
+
+impl SessionVerifier for AuthIssuer {
+    fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError> {
+        if session_token.trim().is_empty() {
+            return Err(AccessError::InvalidCredentials);
+        }
+        let mut matched: Option<(u64, u64, Role)> = None;
+        for entry in &self.sessions {
+            if constant_time_eq(entry.token.as_bytes(), session_token.as_bytes()) {
+                matched = Some((entry.tenant_id, entry.user_id, entry.role));
+            }
+        }
+        match matched {
+            Some((tenant_id, user_id, role)) => Ok(mint_actor(tenant_id, user_id, role)),
+            None => Err(AccessError::InvalidCredentials),
+        }
+    }
+}
+
+/// رمز قدرة مغلَّف يمثّل الفاعل المُصادَق عليه؛ لا يُسكّ إلا عبر [`SessionVerifier`] مختوم.
+///
+/// # مثال صحيح
+///
+/// ```
+/// use level_06_web_security::access::{Actor, AuthIssuer, Role, TenantScoped};
+///
+/// let mut issuer = AuthIssuer::new();
+/// issuer
+///     .register_session("tok-owner-10", 10, 1001, Role::Member)
+///     .unwrap();
+///
+/// let actor = Actor::authenticate("tok-owner-10", &issuer).unwrap();
+/// let invoice = TenantScoped::new(10, 1001, "INV-1");
+/// assert_eq!(invoice.access(&actor).unwrap(), &"INV-1");
+/// ```
+///
+/// # إثبات وقت الترجمة: استحالة تزوير الحقول عبر حرفية هيكل
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::access::{Actor, Role};
+///
+/// // ❌ خطأ ترجمة E0451: حقول Actor خاصة لمنع التزوير الخارجي
+/// let _forged = Actor {
+///     tenant_id: 10,
+///     user_id: 1,
+///     role: Role::Admin,
+/// };
+/// ```
+///
+/// # إثبات وقت الترجمة: استحالة استدعاء دالة السكّ الداخلية
+///
+/// ```compile_fail,E0603
+/// use level_06_web_security::access::{Role, mint_actor};
+///
+/// // ❌ خطأ ترجمة E0603: دالة السكّ mint_actor خاصة داخل الوحدة
+/// let _forged = mint_actor(10, 1, Role::Admin);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Actor {
-    pub tenant_id: u64,
-    pub user_id: u64,
-    pub role: Role,
+    tenant_id: u64,
+    user_id: u64,
+    role: Role,
+}
+
+impl Actor {
+    /// يُصدِر رمز قدرة [`Actor`] بعد التحقق من رمز الجلسة عبر مدقّق مختوم ([`SessionVerifier`]).
+    pub fn authenticate(
+        session_token: &str,
+        verifier: &impl SessionVerifier,
+    ) -> Result<Self, AccessError> {
+        verifier.verify_session(session_token)
+    }
+
+    /// يعيد معرّف المستأجر للقراءة فقط.
+    pub const fn tenant_id(&self) -> u64 {
+        self.tenant_id
+    }
+
+    /// يعيد معرّف المستخدم للقراءة فقط.
+    pub const fn user_id(&self) -> u64 {
+        self.user_id
+    }
+
+    /// يعيد دور المستخدم للقراءة فقط.
+    pub const fn role(&self) -> Role {
+        self.role
+    }
 }
 
 /// غلاف مورد محصور بمستأجر ومالك محددين لمنع ثغرات BOLA / IDOR.
@@ -200,26 +380,29 @@ mod tests {
     fn tenant_scoped_enforces_bola_and_cross_tenant_isolation() {
         let invoice = TenantScoped::new(10, 1001, "INV-2026-001".to_string());
 
-        let owner = Actor {
-            tenant_id: 10,
-            user_id: 1001,
-            role: Role::Member,
-        };
-        let same_tenant_other = Actor {
-            tenant_id: 10,
-            user_id: 1002,
-            role: Role::Member,
-        };
-        let same_tenant_admin = Actor {
-            tenant_id: 10,
-            user_id: 9999,
-            role: Role::Admin,
-        };
-        let other_tenant_admin = Actor {
-            tenant_id: 20,
-            user_id: 9999,
-            role: Role::Admin,
-        };
+        let mut issuer = AuthIssuer::new();
+        issuer
+            .register_session("tok-owner", 10, 1001, Role::Member)
+            .unwrap();
+        issuer
+            .register_session("tok-other", 10, 1002, Role::Member)
+            .unwrap();
+        issuer
+            .register_session("tok-admin-10", 10, 9999, Role::Admin)
+            .unwrap();
+        issuer
+            .register_session("tok-admin-20", 20, 9999, Role::Admin)
+            .unwrap();
+
+        let owner = Actor::authenticate("tok-owner", &issuer).unwrap();
+        let same_tenant_other = Actor::authenticate("tok-other", &issuer).unwrap();
+        let same_tenant_admin = Actor::authenticate("tok-admin-10", &issuer).unwrap();
+        let other_tenant_admin = Actor::authenticate("tok-admin-20", &issuer).unwrap();
+
+        assert_eq!(owner.tenant_id(), 10);
+        assert_eq!(owner.user_id(), 1001);
+        assert_eq!(owner.role(), Role::Member);
+        assert_eq!(same_tenant_admin.role(), Role::Admin);
 
         assert_eq!(invoice.access(&owner).unwrap(), "INV-2026-001");
         assert_eq!(invoice.access(&same_tenant_admin).unwrap(), "INV-2026-001");
@@ -231,6 +414,25 @@ mod tests {
             invoice.access(&other_tenant_admin),
             Err(AccessError::CrossTenantDenied)
         );
+
+        // Fail-closed authentication rejects unknown, empty, and duplicate tokens
+        assert_eq!(
+            Actor::authenticate("forged-token", &issuer),
+            Err(AccessError::InvalidCredentials)
+        );
+        assert_eq!(
+            Actor::authenticate("   ", &issuer),
+            Err(AccessError::InvalidCredentials)
+        );
+        assert_eq!(
+            issuer.register_session("   ", 10, 1003, Role::Member),
+            Err(AccessError::InvalidCredentials)
+        );
+        assert_eq!(
+            issuer.register_session("tok-owner", 10, 1003, Role::Admin),
+            Err(AccessError::InvalidCredentials)
+        );
+        assert!(!format!("{issuer:?}").contains("tok-owner"));
     }
 
     #[test]
@@ -310,6 +512,7 @@ mod tests {
 
     #[test]
     fn cross_tenant_denied_always_maps_to_http_404_not_403() {
+        assert_eq!(AccessError::InvalidCredentials.http_status_code(), 401);
         assert_eq!(AccessError::CrossTenantDenied.http_status_code(), 404);
         assert_eq!(AccessError::Forbidden.http_status_code(), 403);
         assert_eq!(AccessError::InvalidPage.http_status_code(), 400);

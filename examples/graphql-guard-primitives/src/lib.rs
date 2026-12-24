@@ -23,7 +23,10 @@ pub mod policy;
 mod stack;
 pub mod tree;
 
-pub use authz::{ActorContext, ActorRole, FieldAuthzPolicy, FieldAuthzRule, require_field_scope};
+pub use authz::{
+    ActorContext, ActorRole, AuthIssuer, FieldAuthzPolicy, FieldAuthzRule, SessionVerifier,
+    require_field_scope,
+};
 pub use document::{
     GraphQlDocReport, GraphQlStats, check_graphql_budget, sanitize_graphql_error,
     validate_graphql_batch, validate_graphql_document, validate_graphql_document_with_variables,

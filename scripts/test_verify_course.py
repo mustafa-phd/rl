@@ -4021,6 +4021,123 @@ pub fn verify_demo(token: &str, expected_token: &str) -> bool { // security-drif
             verify_course.verify_rust_file_security_drift_guardrails(rs_file, good_text, root, good_errors)
             self.assertEqual(good_errors, [])
 
+    def test_rs_file_rejects_public_actor_fields_and_unauthenticated_role_constructors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-06-web-security" / "src" / "access.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+
+            bad_text = """
+pub struct Actor {
+    pub tenant_id: u64,
+    pub role: Role,
+}
+
+impl Actor {
+    pub fn new(tenant_id: u64, role: Role) -> Self {
+        Self { tenant_id, role }
+    }
+}
+
+pub struct ActorContext<'a> {
+    pub actor_id: Option<&'a str>,
+    pub role: ActorRole,
+}
+
+impl<'a> ActorContext<'a> {
+    pub fn try_new(actor_id: &'a str, role: ActorRole) -> Result<Self, ()> {
+        Ok(Self { actor_id: Some(actor_id), role })
+    }
+
+    pub fn member(actor_id: &'a str) -> Result<Self, ()> {
+        Self::try_new(actor_id, ActorRole::Member)
+    }
+
+    pub fn admin(actor_id: &'a str) -> Result<Self, ()> {
+        Self::try_new(actor_id, ActorRole::Admin)
+    }
+}
+"""
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, bad_text, root, bad_errors
+            )
+            self.assertTrue(
+                any("`Actor`" in e and "public security struct" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("`ActorContext`" in e and "public security struct" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("Actor::new" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("ActorContext::try_new" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("ActorContext::member" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("ActorContext::admin" in e for e in bad_errors),
+                bad_errors,
+            )
+
+            good_text = """
+/// ```compile_fail,E0451
+/// pub struct Actor { pub role: Role }
+/// ```
+pub struct Actor {
+    tenant_id: u64,
+    user_id: u64,
+    role: Role,
+}
+
+impl Actor {
+    pub fn authenticate(session_token: &str, verifier: &impl SessionVerifier) -> Result<Self, ()> {
+        verifier.verify_session(session_token)
+    }
+
+    pub const fn role(&self) -> Role {
+        self.role
+    }
+}
+
+pub struct ActorContext<'a> {
+    actor_id: Option<&'a str>,
+    role: ActorRole,
+}
+
+impl<'a> ActorContext<'a> {
+    pub const fn anonymous() -> Self {
+        Self { actor_id: None, role: ActorRole::Anonymous }
+    }
+
+    pub fn authenticate(session_token: &str, verifier: &'a impl SessionVerifier) -> Result<Self, ()> {
+        verifier.verify_actor(session_token)
+    }
+
+    pub const fn role(&self) -> ActorRole {
+        self.role
+    }
+
+    pub const fn is_admin(&self) -> bool {
+        matches!(self.role, ActorRole::Admin)
+    }
+}
+"""
+            good_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, good_text, root, good_errors
+            )
+            self.assertEqual(good_errors, [])
+
     def test_typestate_structural_sealed_traits_reject_custom_and_arbitrary_unit_markers(
         self,
     ) -> None:

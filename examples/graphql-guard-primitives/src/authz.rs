@@ -3,8 +3,42 @@
 //! (`require_field_scope` / `FieldAuthzRule::RequiredScope`).
 
 use std::collections::HashMap;
+use std::fmt;
+use std::hint::black_box;
 
 use crate::policy::GraphQlGuardError;
+
+/// مقارنة بايتات ثابتة الزمن بصفر تخصيصات لرموز الجلسات.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    black_box(diff) == 0
+}
+
+mod sealed {
+    /// سمة داخلية خاصة تمنع الحزم الخارجية من تنفيذ [`super::SessionVerifier`] لتزوير فاعلين.
+    pub trait Sealed {}
+}
+
+/// دالة سكّ داخلية خاصة لا يمكن استدعاؤها من خارج هذه الوحدة.
+#[inline]
+fn mint_actor_context<'a>(
+    actor_id: &'a str,
+    role: ActorRole,
+) -> Result<ActorContext<'a>, GraphQlGuardError> {
+    if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
+        return Err(GraphQlGuardError::FieldUnauthorized);
+    }
+    Ok(ActorContext {
+        actor_id: Some(actor_id),
+        role,
+    })
+}
 
 /// دور الفاعل المُصادَق عليه داخل سياق تفويض حقول `GraphQL`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,21 +51,135 @@ pub enum ActorRole {
     Admin,
 }
 
+/// سمة مختومة (`Sealed Trait`) للتحقق من جلسة `GraphQL` وإصدار [`ActorContext<'a>`] موثَّق بصفر تخصيصات.
+///
+/// يمنع الختم عبر `mod sealed` أي حزمة خارجية من تنفيذ مدقّق مزوّر:
+///
+/// ```compile_fail,E0277
+/// use graphql_guard_primitives::{ActorContext, GraphQlGuardError, SessionVerifier};
+///
+/// struct FakeVerifier;
+///
+/// // ❌ خطأ ترجمة E0277: SessionVerifier سمة مختومة عبر mod sealed الخاص
+/// impl SessionVerifier for FakeVerifier {
+///     fn verify_actor<'a>(
+///         &'a self,
+///         _session_token: &str,
+///     ) -> Result<ActorContext<'a>, GraphQlGuardError> {
+///         Err(GraphQlGuardError::FieldUnauthorized)
+///     }
+/// }
+/// ```
+pub trait SessionVerifier: sealed::Sealed {
+    /// يتحقق من رمز الجلسة ويعيد [`ActorContext<'a>`] مستعارًا من سلطة المصادقة بصفر تخصيصات كومة.
+    fn verify_actor<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<ActorContext<'a>, GraphQlGuardError>;
+}
+
+struct StoredGraphQlSession {
+    token: String,
+    actor_id: String,
+    role: ActorRole,
+}
+
+/// مُصدِر جلسات موثوق لسكّ [`ActorContext<'a>`] بعد التحقق من رمز الجلسة بصفر تخصيصات في المسار الساخن.
+#[derive(Default)]
+pub struct AuthIssuer {
+    sessions: Vec<StoredGraphQlSession>,
+}
+
+impl fmt::Debug for AuthIssuer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthIssuer")
+            .field("sessions_count", &self.sessions.len())
+            .finish()
+    }
+}
+
+impl AuthIssuer {
+    /// ينشئ مُصدِر جلسات `GraphQL` فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
+    pub fn register_session(
+        &mut self,
+        session_token: impl Into<String>,
+        actor_id: impl Into<String>,
+        role: ActorRole,
+    ) -> Result<(), GraphQlGuardError> {
+        let token = session_token.into();
+        let actor_id = actor_id.into();
+        if matches!(role, ActorRole::Anonymous)
+            || token.trim().is_empty()
+            || actor_id.trim().is_empty()
+        {
+            return Err(GraphQlGuardError::FieldUnauthorized);
+        }
+        let duplicate = self.sessions.iter().fold(false, |found, entry| {
+            found | constant_time_eq(entry.token.as_bytes(), token.as_bytes())
+        });
+        if duplicate {
+            return Err(GraphQlGuardError::FieldUnauthorized);
+        }
+        self.sessions.push(StoredGraphQlSession {
+            token,
+            actor_id,
+            role,
+        });
+        Ok(())
+    }
+}
+
+impl sealed::Sealed for AuthIssuer {}
+
+impl SessionVerifier for AuthIssuer {
+    #[inline]
+    fn verify_actor<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<ActorContext<'a>, GraphQlGuardError> {
+        if session_token.trim().is_empty() {
+            return Err(GraphQlGuardError::FieldUnauthorized);
+        }
+        let mut matched: Option<(&'a str, ActorRole)> = None;
+        for entry in &self.sessions {
+            if constant_time_eq(entry.token.as_bytes(), session_token.as_bytes()) {
+                matched = Some((entry.actor_id.as_str(), entry.role));
+            }
+        }
+        match matched {
+            Some((actor_id, role)) => mint_actor_context(actor_id, role),
+            None => Err(GraphQlGuardError::FieldUnauthorized),
+        }
+    }
+}
+
 /// سياق فاعل مغلَّف وقت الترجمة لتفويض حقول `GraphQL` دون تخصيصات كومة.
 ///
-/// الحقول خاصة (`actor_id` و`role`) لمنع أي حزمة خارجية من تزوير امتيازات المدير أو هوية المالك
-/// عبر حرفيات الهياكل؛ كما يُحسَب تطابق الملكية داخل [`FieldAuthzPolicy::authorize_field`] بدل
-/// قبول أعلام `bool` خام من المستدعي.
+/// الحقول خاصة (`actor_id` و`role`) ولا يُسكّ الفاعل المصادَق عليه إلا عبر [`SessionVerifier`] مختوم
+/// لمنع أي حزمة خارجية من تزوير امتيازات المدير أو هوية المالك؛ كما يُحسَب تطابق الملكية داخل
+/// [`FieldAuthzPolicy::authorize_field`] بدل قبول أعلام `bool` خام من المستدعي.
 ///
 /// # مثال صحيح
 ///
 /// ```
-/// use graphql_guard_primitives::{ActorContext, FieldAuthzPolicy, FieldAuthzRule};
+/// use graphql_guard_primitives::{
+///     ActorContext, ActorRole, AuthIssuer, FieldAuthzPolicy, FieldAuthzRule,
+/// };
+///
+/// let mut issuer = AuthIssuer::new();
+/// issuer
+///     .register_session("tok-alice", "user-alice", ActorRole::Member)
+///     .unwrap();
 ///
 /// let mut policy = FieldAuthzPolicy::new();
 /// policy.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
 ///
-/// let alice = ActorContext::member("user-alice").unwrap();
+/// let alice = ActorContext::authenticate("tok-alice", &issuer).unwrap();
 /// assert!(policy.authorize_field("User", "salary", &alice, Some("user-alice")).is_ok());
 /// assert!(policy.authorize_field("User", "salary", &alice, Some("user-bob")).is_err());
 /// ```
@@ -41,10 +189,21 @@ pub enum ActorRole {
 /// ```compile_fail,E0451
 /// use graphql_guard_primitives::{ActorContext, ActorRole};
 ///
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع تزوير امتيازات المدير
 /// let _forged = ActorContext {
 ///     actor_id: Some("attacker"),
 ///     role: ActorRole::Admin,
 /// };
+/// ```
+///
+/// # إثبات وقت الترجمة: استحالة استدعاء دالة السكّ الداخلية
+///
+/// ```compile_fail,E0603
+/// use graphql_guard_primitives::ActorRole;
+/// use graphql_guard_primitives::authz::mint_actor_context;
+///
+/// // ❌ خطأ ترجمة E0603: دالة السكّ mint_actor_context خاصة داخل الوحدة
+/// let _forged = mint_actor_context("attacker", ActorRole::Admin);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActorContext<'a> {
@@ -62,28 +221,13 @@ impl<'a> ActorContext<'a> {
         }
     }
 
-    /// يبني سياق فاعل مصادَق عليه بعد التحقق من أن معرّف الفاعل غير فارغ وأن الدور ليس `Anonymous`.
+    /// يُصدِر سياق فاعل مصادَق عليه عبر مدقّق جلسة مختوم ([`SessionVerifier`]) بصفر تخصيصات كومة.
     #[inline]
-    pub fn try_new(actor_id: &'a str, role: ActorRole) -> Result<Self, GraphQlGuardError> {
-        if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
-            return Err(GraphQlGuardError::FieldUnauthorized);
-        }
-        Ok(Self {
-            actor_id: Some(actor_id),
-            role,
-        })
-    }
-
-    /// اختصار لبناء سياق مستخدم قياسي (`Member`) بمعرّف صالح غير فارغ.
-    #[inline]
-    pub fn member(actor_id: &'a str) -> Result<Self, GraphQlGuardError> {
-        Self::try_new(actor_id, ActorRole::Member)
-    }
-
-    /// اختصار لبناء سياق مدير (`Admin`) بمعرّف صالح غير فارغ.
-    #[inline]
-    pub fn admin(actor_id: &'a str) -> Result<Self, GraphQlGuardError> {
-        Self::try_new(actor_id, ActorRole::Admin)
+    pub fn authenticate(
+        session_token: &str,
+        verifier: &'a impl SessionVerifier,
+    ) -> Result<Self, GraphQlGuardError> {
+        verifier.verify_actor(session_token)
     }
 
     /// يعيد معرّف الفاعل للقراءة فقط (`None` للزائر غير المصادَق عليه).
@@ -230,10 +374,43 @@ mod tests {
         policy.register("Admin", "auditLogs", FieldAuthzRule::AdminOnly);
         policy.register("User", "ssn", FieldAuthzRule::RequiredScope("pii:read"));
 
+        let mut issuer = AuthIssuer::new();
+        issuer
+            .register_session("tok-alice", "user-alice", ActorRole::Member)
+            .unwrap();
+        issuer
+            .register_session("tok-bob", "user-bob", ActorRole::Member)
+            .unwrap();
+        issuer
+            .register_session("tok-admin", "admin-root", ActorRole::Admin)
+            .unwrap();
+
+        // Fail-closed issuer rejects empty/whitespace IDs/tokens, Anonymous role, and duplicates
+        assert_eq!(
+            issuer.register_session("tok-empty-id", "", ActorRole::Member),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            issuer.register_session("tok-blank-id", "   ", ActorRole::Admin),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            issuer.register_session("   ", "user-alice", ActorRole::Member),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            issuer.register_session("tok-anon", "user-alice", ActorRole::Anonymous),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            issuer.register_session("tok-alice", "user-other", ActorRole::Admin),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+
         let anon = ActorContext::anonymous();
-        let alice = ActorContext::member("user-alice").unwrap();
-        let bob = ActorContext::member("user-bob").unwrap();
-        let admin = ActorContext::admin("admin-root").unwrap();
+        let alice = ActorContext::authenticate("tok-alice", &issuer).unwrap();
+        let bob = ActorContext::authenticate("tok-bob", &issuer).unwrap();
+        let admin = ActorContext::authenticate("tok-admin", &issuer).unwrap();
 
         assert_eq!(anon.actor_id(), None);
         assert_eq!(anon.role(), ActorRole::Anonymous);
@@ -324,19 +501,16 @@ mod tests {
             Err(GraphQlGuardError::FieldUnauthorized)
         );
 
-        // Fail-closed constructors reject empty/whitespace IDs and Anonymous via try_new
+        // Fail-closed authentication rejects unknown/empty tokens and redacts Debug output
         assert_eq!(
-            ActorContext::member(""),
+            ActorContext::authenticate("forged-token", &issuer),
             Err(GraphQlGuardError::FieldUnauthorized)
         );
         assert_eq!(
-            ActorContext::admin("   "),
+            ActorContext::authenticate("   ", &issuer),
             Err(GraphQlGuardError::FieldUnauthorized)
         );
-        assert_eq!(
-            ActorContext::try_new("user-alice", ActorRole::Anonymous),
-            Err(GraphQlGuardError::FieldUnauthorized)
-        );
+        assert!(!format!("{issuer:?}").contains("tok-alice"));
 
         // RequiredScope strictly rejects Anonymous callers even if caller_scopes contains the scope
         assert_eq!(

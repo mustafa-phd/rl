@@ -6,7 +6,9 @@
 //! دون أي `unsafe` أو `panic!` على المدخلات غير الموثوقة.
 
 use ed25519_dalek::{Signer, SigningKey};
-use level_06_web_security::access::{Actor, PageRequest, Role, TenantScoped, sanitize_csv_cell};
+use level_06_web_security::access::{
+    Actor, AuthIssuer, PageRequest, Role, TenantScoped, sanitize_csv_cell,
+};
 use level_06_web_security::auth::{
     AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier,
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtClaims,
@@ -25,10 +27,11 @@ use level_06_web_security::modern_auth::{
     StoredPasskey, TotpReplayGuard, WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
 };
 use level_06_web_security::protocol::{
-    ActorContext, AtomicQuotaGuard, CacheKeyPolicy, CacheKeyRequest, FieldAuthzPolicy,
-    FieldAuthzRule, GraphQlGuardPolicy, IdempotentReservationGuard, canonicalize_cache_key,
-    check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
-    validate_graphql_document, validate_safe_redirect,
+    ActorContext, ActorRole, AtomicQuotaGuard, AuthIssuer as GraphQlAuthIssuer, CacheKeyPolicy,
+    CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule, GraphQlGuardPolicy,
+    IdempotentReservationGuard, canonicalize_cache_key, check_graphql_budget, is_safe_ssrf_ip,
+    parse_http1_framing, validate_cache_response_headers, validate_graphql_document,
+    validate_safe_redirect,
 };
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
@@ -151,16 +154,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2) Access Control & Data Exposure (6.2)
     let record = TenantScoped::new(10, 42, "invoice-9901");
-    let owner = Actor {
-        tenant_id: 10,
-        user_id: 42,
-        role: Role::Member,
-    };
-    let cross_tenant = Actor {
-        tenant_id: 99,
-        user_id: 42,
-        role: Role::Admin,
-    };
+    let mut actor_issuer = AuthIssuer::new();
+    actor_issuer.register_session("demo-owner-session", 10, 42, Role::Member)?;
+    actor_issuer.register_session("demo-cross-tenant-session", 99, 42, Role::Admin)?;
+    let owner = Actor::authenticate("demo-owner-session", &actor_issuer)?;
+    let cross_tenant = Actor::authenticate("demo-cross-tenant-session", &actor_issuer)?;
     let invoice = record.access(&owner)?;
     assert!(record.access(&cross_tenant).is_err());
     let safe_csv = sanitize_csv_cell("=HYPERLINK(\"http://evil\")");
@@ -274,7 +272,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gql_doc = validate_graphql_document("query { viewer { id email } }", &gql_policy)?;
     let mut field_authz = FieldAuthzPolicy::new();
     field_authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
-    let viewer = ActorContext::member("user-viewer")?;
+    let mut gql_issuer = GraphQlAuthIssuer::new();
+    gql_issuer.register_session("demo-gql-viewer", "user-viewer", ActorRole::Member)?;
+    let viewer = ActorContext::authenticate("demo-gql-viewer", &gql_issuer)?;
     assert!(
         field_authz
             .authorize_field("User", "salary", &viewer, Some("user-owner"))

@@ -22,7 +22,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
     routing::{get, post},
 };
-use level_06_web_security::access::{Actor, Role, TenantScoped};
+use level_06_web_security::access::{Actor, AuthIssuer, Role, TenantScoped};
 use level_06_web_security::auth::{
     CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key,
     JwtClaims, JwtError, JwtValidationPolicy, LoginRateLimiter, RateLimitError, SafeJwtHeader,
@@ -111,16 +111,16 @@ struct RedirectQuery {
 
 fn build_app() -> (Router, Arc<AppState>) {
     let mut users = HashMap::new();
-    let alice_actor = Actor {
-        tenant_id: 10,
-        user_id: 1001,
-        role: Role::Member,
-    };
-    let mallory_actor = Actor {
-        tenant_id: 20,
-        user_id: 2001,
-        role: Role::Admin,
-    };
+    let mut issuer = AuthIssuer::new();
+    issuer
+        .register_session("redteam-alice-session", 10, 1001, Role::Member)
+        .expect("valid alice session");
+    issuer
+        .register_session("redteam-mallory-session", 20, 2001, Role::Admin)
+        .expect("valid mallory session");
+    let alice_actor = Actor::authenticate("redteam-alice-session", &issuer).expect("alice actor");
+    let mallory_actor =
+        Actor::authenticate("redteam-mallory-session", &issuer).expect("mallory actor");
     users.insert(
         "alice@example.com".to_string(),
         ("correct-horse-battery-staple".to_string(), alice_actor),
