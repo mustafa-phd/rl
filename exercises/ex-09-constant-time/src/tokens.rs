@@ -134,11 +134,26 @@ pub fn validate_jwt_claims(
     todo!("نفّذ التحقق الصارم من مطالبات JWT وسقف العمر دون فيضان عددي")
 }
 
+/// احسب الطول الإجمالي بالبايتات لترميز `PAE` القياسي لمجموعة قطع أطوالها `piece_lens`
+/// بحساب آمن ضد الفيضان العددي:
+///
+/// - الصيغة: `8 + piece_lens.len() * 8 + sum(piece_lens)` (8 بايت لعدد القطع + 8 بايت لطول كل قطعة + بياناتها).
+/// - استخدم الحساب المفحوص (`checked_mul` و `checked_add` أو `try_fold` مع `checked_add`)؛
+///   وعند حدوث أي فيضان عددي أعد `None`.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn pae_encoded_len(piece_lens: &[usize]) -> Option<usize> {
+    todo!("احسب طول ترميز PAE الإجمالي بأمان ضد الفيضان العددي")
+}
+
 /// نفّذ ترميز ما قبل المصادقة القياسي (`PAE` — Pre-Authentication Encoding) وفق مواصفة PASETO:
 ///
 /// - التنسيق القياسي: `LE64(pieces.len()) || LE64(p0.len()) || p0 || LE64(p1.len()) || p1 || ...`
 ///   حيث تُرمَّز كل الأعداد بطول `u64 Little-Endian`.
-/// - يجب حساب الطول الإجمالي بأمان ضد الفيضان العددي؛ عند حدوث فيضان أعد `None`.
+/// - يجب حساب الطول الإجمالي بأمان ضد الفيضان العددي (إما بالتفويض إلى [`pae_encoded_len`]
+///   أو مباشرةً عبر الحساب المفحوص مثل `checked_mul` + `checked_add` أو `try_fold` مع
+///   `checked_add`)؛ وعند حدوث فيضان أعد `None`.
+/// - بعد التحقق من الطول، خصّص المخزن مسبقًا عبر `Vec::with_capacity` أو `try_reserve_exact`
+///   أو `try_reserve` قبل كتابة البايتات.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
     todo!("نفّذ ترميز PAE القياسي (u64 LE) مع حماية الطول من الفيضان")
@@ -1031,6 +1046,16 @@ mod tests {
         expected_large.extend_from_slice(&(large_piece.len() as u64).to_le_bytes());
         expected_large.extend_from_slice(&large_piece);
         assert_eq!(pae_encode(&[large_piece.as_slice()]), Some(expected_large));
+
+        // التحقق الحتمي من حساب الطول الإجمالي لـ PAE وحدود الفيضان دون تخصيص كومة
+        assert_eq!(pae_encoded_len(&[]), Some(8));
+        assert_eq!(pae_encoded_len(&[0]), Some(16));
+        assert_eq!(pae_encoded_len(&[2, 1]), Some(27));
+        assert_eq!(pae_encoded_len(&[usize::MAX - 16]), Some(usize::MAX));
+
+        assert_eq!(pae_encoded_len(&[usize::MAX]), None);
+        assert_eq!(pae_encoded_len(&[usize::MAX - 15]), None);
+        assert_eq!(pae_encoded_len(&[usize::MAX / 2, usize::MAX / 2, 1]), None);
     }
 
     #[test]

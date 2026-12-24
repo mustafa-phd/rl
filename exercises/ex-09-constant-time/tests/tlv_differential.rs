@@ -6,6 +6,7 @@
 //!    - منع التفرّع الشرطي (`if` / `match`) داخل `ct_select`.
 //!    - منع التصفير غير المتطاير (`buf.fill(0)`) وإلزام `write_volatile` و `compiler_fence` في `zeroize_bytes`.
 //!    - منع `.fill(` و `panicking()` وإلزام استدعاء `zeroize_bytes(` داخل `SecretBuf::drop`.
+//!    - إلزام `pae_encode` بحساب طول مفحوص ضد الفيضان (`pae_encoded_len` أو حساب مفحوص) وتخصيص مسبق (`with_capacity` / `try_reserve_exact` / `try_reserve`).
 //!    - منع المقارنات قصيرة الدائرة على وسم `MAC` وبصمة `PKCE` داخل `verify_gateway_packet` وإلزام `ct_eq` أو `SecretBuf::constant_time_eq` و `ct_verify_pkce_s256_digest`.
 
 #![forbid(unsafe_code)]
@@ -122,6 +123,24 @@ fn assert_fuzz_parse_tlv_matches_reference_oracle() {
     assert!(saw_empty_value, "corpus must exercise empty-value records");
     assert!(saw_truncated, "corpus must exercise Truncated errors");
     assert!(saw_too_many, "corpus must exercise TooManyRecords errors");
+}
+
+fn pae_encode_has_overflow_guard(pae_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    let has_checked_len = pae_body.contains_call("pae_encoded_len")
+        || (pae_body.contains_call("checked_add") && pae_body.contains_call("checked_mul"))
+        || (pae_body.contains_call("try_fold") && pae_body.contains_call("checked_add"))
+        || (pae_body.count_calls("checked_add") >= 2 && pae_body.has_loop());
+    let has_prealloc = pae_body.contains_call("with_capacity")
+        || pae_body.contains_call("try_reserve_exact")
+        || pae_body.contains_call("try_reserve");
+    has_checked_len && has_prealloc
+}
+
+fn assert_pae_encode_anti_shortcut_invariants(pae_body: &ex_guard_kit::FnBody<'_>) {
+    assert!(
+        pae_encode_has_overflow_guard(pae_body),
+        "pae_encode يجب أن تحسب الطول الإجمالي بأمان ضد الفيضان (عبر `pae_encoded_len` أو `checked_add`+`checked_mul` أو `try_fold` مع `checked_add`) وأن تخصّص المخزن مسبقًا عبر `with_capacity` أو `try_reserve_exact` أو `try_reserve`"
+    );
 }
 
 fn gateway_uses_short_circuit_eq(gateway_body: &ex_guard_kit::FnBody<'_>) -> bool {
@@ -255,6 +274,12 @@ fn assert_anti_shortcut_invariants() {
         "ct_verify_pkce_s256_digest يجب أن تفوّض إلى `ct_eq` أو تنفّذ تراكمًا بتّيًا (`^` و `|`) مع `black_box`"
     );
 
+    // 4ب) pae_encode في src/tokens.rs: إلزام حساب الطول المفحوص ضد الفيضان والتخصيص المسبق
+    let pae_body = tokens_parsed
+        .fn_body("pae_encode")
+        .expect("تعذّر العثور على الدالة pae_encode في src/tokens.rs");
+    assert_pae_encode_anti_shortcut_invariants(&pae_body);
+
     // 5) verify_gateway_packet في src/milestone.rs: إلزام المقارنة ثابتة الزمن لوسم MAC وبصمة PKCE
     let milestone_raw = fs::read_to_string(manifest_dir.join("src/milestone.rs"))
         .expect("قراءة src/milestone.rs للفحص البنيوي");
@@ -272,6 +297,7 @@ fn tlv_differential_matches_reference_oracle() {
 
 #[test]
 fn anti_shortcut_invariants_hold() {
+    assert_pae_encode_guard_self_tests();
     assert_anti_shortcut_invariants();
 }
 
@@ -411,4 +437,136 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
         .fn_body("verify_gateway_packet")
         .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
     assert_gateway_anti_shortcut_invariants(&gateway_body);
+}
+
+fn assert_pae_encode_guard_self_tests() {
+    // 1) غير آمن: يجب رفض الحلقات الساذجة بـ Vec::new() أو الحساب غير المفحوص أو غياب التخصيص المسبق.
+    let unsafe_cases = [
+        (
+            "naive Vec::new() loop",
+            r#"
+                let mut out = Vec::new();
+                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+                for piece in pieces {
+                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+                    out.extend_from_slice(piece);
+                }
+                Some(out)
+            "#,
+        ),
+        (
+            "unchecked arithmetic with with_capacity",
+            r#"
+                let total = 8 + pieces.len() * 8 + pieces.iter().map(|p| p.len()).sum::<usize>();
+                let mut out = Vec::with_capacity(total);
+                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+                for piece in pieces {
+                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+                    out.extend_from_slice(piece);
+                }
+                Some(out)
+            "#,
+        ),
+        (
+            "checked length helper without pre-allocation",
+            r#"
+                let lens: Vec<usize> = pieces.iter().map(|p| p.len()).collect();
+                let _total = pae_encoded_len(&lens)?;
+                let mut out = Vec::new();
+                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+                Some(out)
+            "#,
+        ),
+        (
+            "starter todo stub",
+            r#"
+                todo!("not implemented")
+            "#,
+        ),
+    ];
+    for (label, snippet) in unsafe_cases {
+        let parsed =
+            ex_guard_kit::ParsedBlock::parse(snippet).expect("تحليل عيّنة pae_encode غير الآمنة");
+        assert!(
+            !pae_encode_has_overflow_guard(&parsed.as_body()),
+            "unsafe pae_encode snippet `{label}` must be rejected by the overflow guard"
+        );
+    }
+
+    // 2) آمن: يجب قبول التفويض إلى pae_encoded_len أو الحساب المفحوص المضمّن مع التخصيص المسبق.
+    let safe_cases = [
+        (
+            "delegates to pae_encoded_len with with_capacity",
+            r#"
+                let lens: Vec<usize> = pieces.iter().map(|p| p.len()).collect();
+                let total_len = pae_encoded_len(&lens)?;
+                let mut out = Vec::with_capacity(total_len);
+                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+                for piece in pieces {
+                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+                    out.extend_from_slice(piece);
+                }
+                Some(out)
+            "#,
+        ),
+        (
+            "inline checked_mul + checked_add with with_capacity",
+            r#"
+                let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
+                let mut total_len = header_len;
+                for piece in pieces {
+                    total_len = total_len.checked_add(piece.len())?;
+                }
+                let mut out = Vec::with_capacity(total_len);
+                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+                for piece in pieces {
+                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+                    out.extend_from_slice(piece);
+                }
+                Some(out)
+            "#,
+        ),
+        (
+            "inline try_fold + checked_add with try_reserve_exact",
+            r#"
+                let total_len = pieces.iter().try_fold(8usize, |acc, piece| {
+                    acc.checked_add(8)?.checked_add(piece.len())
+                })?;
+                let mut out = Vec::new();
+                out.try_reserve_exact(total_len).ok()?;
+                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+                for piece in pieces {
+                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+                    out.extend_from_slice(piece);
+                }
+                Some(out)
+            "#,
+        ),
+        (
+            "inline checked_mul + checked_add with try_reserve",
+            r#"
+                let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
+                let total_len = pieces
+                    .iter()
+                    .try_fold(header_len, |acc, piece| acc.checked_add(piece.len()))?;
+                let mut out = Vec::new();
+                out.try_reserve(total_len).ok()?;
+                out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+                for piece in pieces {
+                    out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+                    out.extend_from_slice(piece);
+                }
+                Some(out)
+            "#,
+        ),
+    ];
+    for (label, snippet) in safe_cases {
+        let parsed =
+            ex_guard_kit::ParsedBlock::parse(snippet).expect("تحليل عيّنة pae_encode الآمنة");
+        assert!(
+            pae_encode_has_overflow_guard(&parsed.as_body()),
+            "safe pae_encode snippet `{label}` must be accepted by the overflow guard"
+        );
+        assert_pae_encode_anti_shortcut_invariants(&parsed.as_body());
+    }
 }

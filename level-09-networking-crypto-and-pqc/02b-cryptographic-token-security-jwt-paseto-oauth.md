@@ -427,25 +427,52 @@ PAE (Injective, LE64 length-prefixed):
   +--------------+--------------+-------+--------------+-------+
 ```
 
-التنفيذ القياسي القابل للتشغيل لتأطير `PAE` (مطابق لـ `token_primitives::pae_encode` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) يثبت التباين (Injectivity) بين `["ab", "c"]` و`["a", "bc"]`:
+لتثبيت فكرة **التباين (`Injectivity`)** عمليًا دون خلطها ببنية `PAE` القياسية، قارن تمثيل الزوجين `("ab", "c")` و`("a", "bc")` عند تأطير كل مفتاح وقيمة ببادئة طول `u16` (`Big-Endian`):
+
+- `[("ab", "c")]` ← `00 02 61 62 | 00 01 63` (الطول الأول `0x0002` يفصل `"ab"` عن `"c"`).
+- `[("a", "bc")]` ← `00 01 61 | 00 02 62 63` (الطول الأول `0x0001` يفصل `"a"` عن `"bc"`).
 
 ```rust
-fn pae(pieces: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
-    for piece in pieces {
-        out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
-        out.extend_from_slice(piece);
+/// مثال تعليمي متعامد لتأطير أزواج `(key, value)` ببادئة طول `u16` (Big-Endian) يثبت التباين (Injectivity).
+/// ملاحظة حدود القياس: هذا التنسيق للتوضيح فقط، بينما `PAE` القياسي يكتب عدد القطع ثم طول كل قطعة كـ `u64` Little-Endian مع فحص الفيضان العددي.
+fn encode_kv_transcript(entries: &[(&[u8], &[u8])]) -> Option<Vec<u8>> {
+    let mut total = 0usize;
+    for &(key, val) in entries {
+        u16::try_from(key.len()).ok()?;
+        u16::try_from(val.len()).ok()?;
+        total = total
+            .checked_add(2)?
+            .checked_add(key.len())?
+            .checked_add(2)?
+            .checked_add(val.len())?;
     }
-    out
+    let mut wire = Vec::with_capacity(total);
+    for &(key, val) in entries {
+        let klen = u16::try_from(key.len()).ok()?;
+        let vlen = u16::try_from(val.len()).ok()?;
+        wire.extend_from_slice(&klen.to_be_bytes());
+        wire.extend_from_slice(key);
+        wire.extend_from_slice(&vlen.to_be_bytes());
+        wire.extend_from_slice(val);
+    }
+    Some(wire)
 }
 
 fn main() {
-    assert_ne!(pae(&[b"ab", b"c"]), pae(&[b"a", b"bc"]));
-    assert_ne!(pae(&[b"v4.public.", b"admin"]), pae(&[b"v4.public.a", b"dmin"]));
-    println!("PAE injective framing verified");
+    let left = encode_kv_transcript(&[(b"ab", b"c")]).expect("valid u16 framing");
+    let right = encode_kv_transcript(&[(b"a", b"bc")]).expect("valid u16 framing");
+    assert_eq!(left, [0x00, 0x02, b'a', b'b', 0x00, 0x01, b'c']);
+    assert_eq!(right, [0x00, 0x01, b'a', 0x00, 0x02, b'b', b'c']);
+    assert_ne!(left, right);
+    assert_ne!(
+        encode_kv_transcript(&[(b"v4.public.", b"admin")]),
+        encode_kv_transcript(&[(b"v4.public.a", b"dmin")])
+    );
+    println!("Injective length-prefixed framing verified");
 }
 ```
+
+> **حدود القياس:** يبرهن `encode_kv_transcript` مبدأ التباين بأزواج `(key, value)` وبادئة `u16` (`Big-Endian`) للإيجاز؛ أما `PAE` القياسي (`token_primitives::pae_encode` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) فيرمّز عدد القطع وطول كل قطعة بـ `u64` (`Little-Endian`) مع فحص فيضان الطول قبل التخصيص.
 
 ### خطأ قريب: تصادم اللصق الساذج مقابل تأطير `PAE` القياسي
 
