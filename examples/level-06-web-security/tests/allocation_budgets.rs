@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use ed25519_dalek::{Signer, SigningKey};
 use level_06_web_security::access::{
     Actor, AuthIssuer as AccessAuthIssuer, Role, sanitize_csv_cell,
 };
@@ -12,7 +13,10 @@ use level_06_web_security::csrf::{
 use level_06_web_security::injection::{
     ImageFormat, InjectionError, escape_html, validate_image_upload,
 };
-use level_06_web_security::modern_auth::{OAuthMixUpGuard, RememberMeStore};
+use level_06_web_security::modern_auth::{
+    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, RememberMeStore, StoredPasskey,
+    WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
+};
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
     CacheKeyRequest, GraphQlGuardError, GraphQlGuardPolicy, IdempotentReservationGuard,
@@ -21,6 +25,7 @@ use level_06_web_security::protocol::{
     validate_graphql_document, validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use sha2::{Digest, Sha256};
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -685,6 +690,50 @@ fn assert_auth_issuers_verify_zero_allocs() {
     );
 }
 
+fn assert_webauthn_verify_assertion_zero_allocs() {
+    let rp_hash = compute_rp_id_hash("auth.example.com");
+    let mut verifier = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash).unwrap();
+    let signer = SigningKey::from_bytes(&[0x44u8; 32]);
+    let passkey = StoredPasskey::try_new(42, signer.verifying_key().to_bytes(), 10, false).unwrap();
+    verifier
+        .register_credential("cred-zero-alloc", passkey)
+        .unwrap();
+    verifier
+        .issue_challenge_at("ch-zero-alloc-1", 42, true, 1_000, 300)
+        .unwrap();
+
+    let auth_data = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 11);
+    let client_data_json =
+        br#"{"type":"webauthn.get","challenge":"ch-zero-alloc-1","origin":"https://auth.example.com"}"#;
+    let client_data_hash: [u8; 32] = Sha256::digest(client_data_json).into();
+    let mut signed_msg = [0u8; 69];
+    signed_msg[..37].copy_from_slice(&auth_data);
+    signed_msg[37..].copy_from_slice(&client_data_hash);
+    let sig = signer.sign(&signed_msg).to_bytes();
+
+    let input = AssertionInput {
+        claimed_user_id: 42,
+        credential_id: "cred-zero-alloc",
+        origin: "https://auth.example.com",
+        rp_id_hash: rp_hash,
+        challenge: "ch-zero-alloc-1",
+        flags: FLAG_UP | FLAG_UV,
+        sign_count: 11,
+        authenticator_data: &auth_data,
+        client_data_json,
+        signature: &sig,
+    };
+
+    let (res, delta) = measure_allocs(|| verifier.verify_assertion_at(&input, 1_005));
+    assert_eq!(res, Ok(()));
+    assert_eq!(verifier.stored_sign_count("cred-zero-alloc"), Some(11));
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "WebAuthnVerifier::verify_assertion_at on standard unescaped assertion must perform zero heap allocations: {delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -703,4 +752,5 @@ fn protocol_allocation_budgets() {
     assert_oauth_mixup_verify_callback_zero_allocs();
     assert_remember_me_store_zero_alloc_hot_paths();
     assert_injection_and_csv_zero_allocs();
+    assert_webauthn_verify_assertion_zero_allocs();
 }

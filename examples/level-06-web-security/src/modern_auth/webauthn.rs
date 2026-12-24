@@ -8,6 +8,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use secret_primitives::CtDigest32;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -130,18 +131,95 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
 }
 
 /// سجل مفتاح `WebAuthn` / `Passkey` المخزَّن لدى الخادم.
+///
+/// الحقول خاصة ويُحقَّق ويُخزَّن [`VerifyingKey`] مرة واحدة عند البناء عبر [`StoredPasskey::try_new`]
+/// لمنع تمرير نقاط ضعيفة الرتبة أو غير قياسية ومنع إعادة فك ضغط المفتاح في كل تأكيد:
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::modern_auth::StoredPasskey;
+///
+/// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة لتجاوز فحص المفتاح العام
+/// let _forged = StoredPasskey {
+///     owner_user_id: 7,
+///     public_key: [0u8; 32],
+///     last_sign_count: 0,
+///     is_synced_passkey: false,
+///     frozen: false,
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct StoredPasskey {
     /// معرّف المستخدم المالك للمفتاح لمنع الربط العابر للحسابات.
-    pub owner_user_id: u64,
-    /// مفتاح التحقق العام `Ed25519` (32 بايت) المتحقق من صلاحيته عند التسجيل.
-    pub public_key: [u8; 32],
+    owner_user_id: u64,
+    /// مفتاح التحقق العام `Ed25519` (32 بايت) المتحقق من صلاحيته عند البناء.
+    public_key: [u8; 32],
+    /// مفتاح التحقق المفكوك والمخزَّن مؤقتًا لتفادي إعادة فك الضغط في مسار `verify_assertion_at`.
+    #[zeroize(skip)]
+    verifying_key: VerifyingKey,
     /// آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
-    pub last_sign_count: u32,
+    last_sign_count: u32,
     /// يميّز مفاتيح Passkeys المتزامنة سحابيًا (التي تُبقي `signCount == 0`) عن المفاتيح العتادية.
-    pub is_synced_passkey: bool,
+    is_synced_passkey: bool,
     /// يجمّد المفتاح نهائيًا عند كشف شذوذ `signCount` (اشتباه استنساخ) لمنع أي مصادقة لاحقة به.
-    pub frozen: bool,
+    frozen: bool,
+}
+
+impl StoredPasskey {
+    /// ينشئ سجل مفتاح `WebAuthn` محقَّقًا مرة واحدة (يتحقق من التمثيل القياسي `y < p`
+    /// وصلاحية نقطة `Ed25519` وعدم ضعف رتبتها `!is_weak()` ويخزّن [`VerifyingKey`] مؤقتًا).
+    pub fn try_new(
+        owner_user_id: u64,
+        public_key: [u8; 32],
+        last_sign_count: u32,
+        is_synced_passkey: bool,
+    ) -> Result<Self, WebAuthnError> {
+        if !is_canonical_ed25519_y(&public_key) {
+            return Err(WebAuthnError::InvalidPublicKey);
+        }
+        let verifying_key =
+            VerifyingKey::from_bytes(&public_key).map_err(|_| WebAuthnError::InvalidPublicKey)?;
+        if verifying_key.is_weak() {
+            return Err(WebAuthnError::InvalidPublicKey);
+        }
+        Ok(Self {
+            owner_user_id,
+            public_key,
+            verifying_key,
+            last_sign_count,
+            is_synced_passkey,
+            frozen: false,
+        })
+    }
+
+    /// يعيد معرّف المستخدم المالك للمفتاح.
+    pub const fn owner_user_id(&self) -> u64 {
+        self.owner_user_id
+    }
+
+    /// يعيد بايتات المفتاح العام `Ed25519` (32 بايت).
+    pub const fn public_key(&self) -> &[u8; 32] {
+        &self.public_key
+    }
+
+    /// يعيد مرجعًا لمفتاح التحقق المفكوك `Ed25519`.
+    pub const fn verifying_key(&self) -> &VerifyingKey {
+        &self.verifying_key
+    }
+
+    /// يعيد آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
+    pub const fn last_sign_count(&self) -> u32 {
+        self.last_sign_count
+    }
+
+    /// يعيد `true` إذا كان المفتاح `Passkey` متزامنًا سحابيًا.
+    pub const fn is_synced_passkey(&self) -> bool {
+        self.is_synced_passkey
+    }
+
+    /// يعيد `true` إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
+    pub const fn is_frozen(&self) -> bool {
+        self.frozen
+    }
 }
 
 /// مدخلات التحقق من تأكيد `WebAuthn` الواردة من العميل (لا تحتوي سياسة الخادم مثل `require_uv`).
@@ -160,11 +238,13 @@ pub struct AssertionInput<'a> {
 }
 
 #[derive(Deserialize)]
-struct CollectedClientData {
-    #[serde(rename = "type")]
-    kind: String,
-    challenge: String,
-    origin: String,
+struct CollectedClientData<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
+    #[serde(borrow)]
+    challenge: Cow<'a, str>,
+    #[serde(borrow)]
+    origin: Cow<'a, str>,
     #[serde(rename = "crossOrigin", default)]
     cross_origin: Option<bool>,
 }
@@ -266,8 +346,8 @@ impl WebAuthnVerifier {
         self.expected_origin.as_validated()
     }
 
-    /// يسجّل مفتاح `Passkey` أو مفتاح عتادي مربوطًا بصاحبه، ويتحقق من صلاحية مفتاح `Ed25519` العام،
-    /// ويرفض المعرّف الفارغ أو المكرَّر أو المفتاح العام غير الصالح أو عند امتلاء السعة.
+    /// يسجّل مفتاح `Passkey` أو مفتاح عتادي مربوطًا بصاحبه،
+    /// ويرفض المعرّف الفارغ أو المكرَّر أو عند امتلاء السعة (مع ضمان صلاحية المفتاح العام عبر [`StoredPasskey::try_new`]).
     pub fn register_credential(
         &mut self,
         cred_id: &str,
@@ -275,14 +355,6 @@ impl WebAuthnVerifier {
     ) -> Result<(), WebAuthnError> {
         if cred_id.trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
-        }
-        if !is_canonical_ed25519_y(&key.public_key) {
-            return Err(WebAuthnError::InvalidPublicKey);
-        }
-        let verifying_key = VerifyingKey::from_bytes(&key.public_key)
-            .map_err(|_| WebAuthnError::InvalidPublicKey)?;
-        if verifying_key.is_weak() {
-            return Err(WebAuthnError::InvalidPublicKey);
         }
         match self.credentials.entry(cred_id) {
             TtlEntry::Occupied(_) => Err(WebAuthnError::DuplicateCredential),
@@ -380,21 +452,23 @@ impl WebAuthnVerifier {
             .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
 
         // 2. فك وربط clientDataJSON (type, challenge, origin) والتحقق الحرفي من الأصل
-        let client_data: CollectedClientData = serde_json::from_slice(input.client_data_json)
-            .map_err(|_| WebAuthnError::MalformedClientData)?;
-        if client_data.kind != "webauthn.get" {
+        let client_data: CollectedClientData<'_> =
+            serde_json::from_slice(input.client_data_json)
+                .map_err(|_| WebAuthnError::MalformedClientData)?;
+        if client_data.kind.as_ref() != "webauthn.get" {
             return Err(WebAuthnError::MalformedClientData);
         }
         if client_data.cross_origin == Some(true) {
             return Err(WebAuthnError::CrossOriginNotAllowed);
         }
-        if client_data.challenge != input.challenge {
+        if client_data.challenge.as_ref() != input.challenge {
             return Err(WebAuthnError::UnknownOrReplayedChallenge);
         }
         let input_origin = ValidatedAuthority::<HttpOrigin>::parse_origin(input.origin)
             .map_err(|_| WebAuthnError::OriginMismatch)?;
-        let client_origin = ValidatedAuthority::<HttpOrigin>::parse_origin(&client_data.origin)
-            .map_err(|_| WebAuthnError::OriginMismatch)?;
+        let client_origin =
+            ValidatedAuthority::<HttpOrigin>::parse_origin(client_data.origin.as_ref())
+                .map_err(|_| WebAuthnError::OriginMismatch)?;
         let expected_origin = self.expected_origin.as_validated();
         if input_origin != expected_origin || client_origin != expected_origin {
             return Err(WebAuthnError::OriginMismatch);
@@ -446,17 +520,30 @@ impl WebAuthnVerifier {
         }
 
         // 6. التحقق الصارم من توقيع Ed25519 على authenticatorData || SHA-256(clientDataJSON)
+        // باستخدام المفتاح المفكوك المخزَّن مؤقتًا ومخزن مكدس بسعة 256 بايت (بصفر تخصيص للمسار القياسي)
         // قبل تعديل signCount أو تجميد المفتاح لمنع تجميد المفتاح بتأكيدات مزوّرة
-        let verifying_key = VerifyingKey::from_bytes(&stored.public_key)
-            .map_err(|_| WebAuthnError::InvalidPublicKey)?;
+        const STACK_SIGNED_PAYLOAD_CAPACITY: usize = 256;
         let client_data_hash: [u8; 32] = Sha256::digest(input.client_data_json).into();
-        let mut signed_payload = Vec::with_capacity(input.authenticator_data.len() + 32);
-        signed_payload.extend_from_slice(input.authenticator_data);
-        signed_payload.extend_from_slice(&client_data_hash);
         let signature = Signature::from_bytes(input.signature);
-        verifying_key
-            .verify_strict(&signed_payload, &signature)
-            .map_err(|_| WebAuthnError::InvalidSignature)?;
+        let auth_len = input.authenticator_data.len();
+        let total_len = auth_len.saturating_add(client_data_hash.len());
+        if total_len <= STACK_SIGNED_PAYLOAD_CAPACITY {
+            let mut stack_buf = [0u8; STACK_SIGNED_PAYLOAD_CAPACITY];
+            stack_buf[..auth_len].copy_from_slice(input.authenticator_data);
+            stack_buf[auth_len..total_len].copy_from_slice(&client_data_hash);
+            stored
+                .verifying_key
+                .verify_strict(&stack_buf[..total_len], &signature)
+                .map_err(|_| WebAuthnError::InvalidSignature)?;
+        } else {
+            let mut signed_payload = Vec::with_capacity(total_len);
+            signed_payload.extend_from_slice(input.authenticator_data);
+            signed_payload.extend_from_slice(&client_data_hash);
+            stored
+                .verifying_key
+                .verify_strict(&signed_payload, &signature)
+                .map_err(|_| WebAuthnError::InvalidSignature)?;
+        }
 
         // 7. كشف الاستنساخ عبر signCount وتجميد المفتاح فورًا مع دعم Passkeys المتزامنة (0 -> 0)
         if stored.is_synced_passkey && stored.last_sign_count == 0 && auth_sign_count == 0 {

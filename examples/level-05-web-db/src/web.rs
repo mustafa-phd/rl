@@ -873,8 +873,8 @@ mod tests {
                     .lock()
                     .unwrap()
                     .iter()
-                    .map(|&(vk, kid)| JwkEntry::ed25519(kid, vk))
-                    .collect();
+                    .map(|&(vk, kid)| JwkEntry::try_ed25519(kid, vk))
+                    .collect::<Result<Vec<_>, _>>()?;
                 Ok(entries)
             }
         }
@@ -923,7 +923,7 @@ mod tests {
         let sk2 = Ed25519SigningKey::from_bytes(&[0xB2; 32]);
         let state = Arc::new(JwksAppState {
             verifier: JwksVerifier::new(
-                vec![JwkEntry::ed25519("k1", sk1.verifying_key())],
+                vec![JwkEntry::try_ed25519("k1", sk1.verifying_key()).unwrap()],
                 60,
                 DynamicProvider {
                     fetches: AtomicUsize::new(0),
@@ -1021,11 +1021,10 @@ mod tests {
                 self.fetches.fetch_add(1, Ordering::SeqCst);
                 self.fetch_started.notify_one();
                 self.release_fetch.notified().await;
-                Ok(self
-                    .keys
+                self.keys
                     .iter()
-                    .map(|&(vk, kid)| JwkEntry::ed25519(kid, vk))
-                    .collect())
+                    .map(|&(vk, kid)| JwkEntry::try_ed25519(kid, vk))
+                    .collect()
             }
         }
 
@@ -1076,7 +1075,7 @@ mod tests {
 
         let state = Arc::new(SlowJwksState {
             verifier: JwksVerifier::new(
-                vec![JwkEntry::ed25519("k1", sk1.verifying_key())],
+                vec![JwkEntry::try_ed25519("k1", sk1.verifying_key()).unwrap()],
                 60,
                 SlowProvider {
                     fetches: Arc::clone(&fetches),

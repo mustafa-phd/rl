@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use level_05_web_db::api_keys::{ApiKeyError, ApiKeyPepper, ParsedApiKey, compute_api_key_mac};
 use level_05_web_db::auth::{
     Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
-    DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey,
-    JwkAlgorithm, JwkEntry, JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy,
-    RevocationList, SystemMonotonicClock, sign_jwt_eddsa,
+    DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey, JwkEntry,
+    JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy, RevocationList,
+    SystemMonotonicClock, sign_jwt_eddsa,
 };
 use level_05_web_db::graphql_guard::{
     GraphQlGuardError, GraphQlGuardPolicy, RequestBatchLoader, SelectionNode,
@@ -17,7 +17,7 @@ use level_05_web_db::grpc_web::{
     encode_grpc_web_frames, validate_grpc_web_cors,
 };
 use level_05_web_db::rest_patterns::{
-    CachedResponse, EntityTag, IdempotencyDecision, IdempotencyStore, KeysetCursor,
+    CachedResponse, EntityTag, EntityTagRef, IdempotencyDecision, IdempotencyStore, KeysetCursor,
     MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, enforce_if_match, is_not_modified,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
@@ -59,22 +59,31 @@ fn assert_content_type_parse_zero_allocs() {
 }
 
 fn assert_cors_validation_zero_allocs() {
-    let policy = GrpcWebCorsPolicy {
-        allow_origin: "https://app.example.com".into(),
-        allow_credentials: true,
-        allow_methods: vec![" options ".into(), " post ".into()],
-        allow_headers: vec![
+    let policy = GrpcWebCorsPolicy::try_new(
+        "https://app.example.com",
+        true,
+        vec![" options ".into(), " post ".into()],
+        vec![
             " X-GRPC-WEB ".into(),
             "Content-Type".into(),
             "X-User-Agent".into(),
             "Grpc-Timeout".into(),
         ],
-        expose_headers: vec![
+        vec![
             "Grpc-Status".into(),
             "GRPC-MESSAGE".into(),
             "grpc-status-details-bin".into(),
         ],
-    };
+    )
+    .expect("valid CORS policy should construct");
+
+    let (origin_res, origin_delta) = measure_allocs(|| policy.validate_allow_origin());
+    assert!(origin_res.expect("valid origin").is_some());
+    assert_eq!(
+        origin_delta,
+        AllocDelta::ZERO,
+        "GrpcWebCorsPolicy::validate_allow_origin must perform zero heap allocations: {origin_delta:?}"
+    );
 
     let (res, delta) = measure_allocs(|| validate_grpc_web_cors(&policy));
     assert_eq!(res, Ok(()));
@@ -558,8 +567,25 @@ fn assert_graphql_nested_variable_document_budget() {
 }
 
 fn assert_etag_cursor_and_api_key_zero_allocs() {
-    let current = EntityTag::strong("v2,beta");
+    let current = EntityTag::try_strong("v2,beta").unwrap();
     let header = r#"W/"v1,alpha", "v2,beta", "v3""#;
+
+    let (tag_ref_ok, tag_ref_delta) = measure_allocs(|| EntityTagRef::try_strong("v2,beta"));
+    assert_eq!(tag_ref_ok.unwrap().tag(), "v2,beta");
+    assert_eq!(
+        tag_ref_delta,
+        AllocDelta::ZERO,
+        "EntityTagRef::try_strong must perform zero heap allocations: {tag_ref_delta:?}"
+    );
+
+    let (tag_ref_err, tag_ref_err_delta) =
+        measure_allocs(|| EntityTagRef::try_strong("bad\"\r\ntag"));
+    assert_eq!(tag_ref_err, Err(RestPatternError::InvalidEntityTag));
+    assert_eq!(
+        tag_ref_err_delta,
+        AllocDelta::ZERO,
+        "EntityTagRef::try_strong rejection must perform zero heap allocations: {tag_ref_err_delta:?}"
+    );
 
     let (not_mod, inm_delta) = measure_allocs(|| is_not_modified(header, &current));
     assert!(not_mod);
@@ -636,13 +662,31 @@ impl JwksProvider for DummyJwksProvider {
 
 fn assert_eddsa_oversized_rejects_with_zero_allocs() {
     let signing_key = Ed25519SigningKey::from_bytes(&[0x33u8; 32]);
-    let entry = JwkEntry {
-        kid: "ed-k1".to_string(),
-        alg: JwkAlgorithm::EdDsa,
-        verifying_key: signing_key.verifying_key(),
-    };
+    let entry = JwkEntry::try_ed25519("ed-k1", signing_key.verifying_key()).unwrap();
     let verifier =
         JwksVerifier::with_clock(vec![entry], 60, DummyJwksProvider, SystemMonotonicClock).unwrap();
+
+    // Moving JwkEntry::kid directly into HashMap<String, JwkKeyMaterial> must perform zero
+    // per-entry kid String clones regardless of how many entries are loaded.
+    let one_entry = vec![JwkEntry::try_ed25519("kid-one", signing_key.verifying_key()).unwrap()];
+    let four_entries = vec![
+        JwkEntry::try_ed25519("kid-1", signing_key.verifying_key()).unwrap(),
+        JwkEntry::try_ed25519("kid-2", signing_key.verifying_key()).unwrap(),
+        JwkEntry::try_ed25519("kid-3", signing_key.verifying_key()).unwrap(),
+        JwkEntry::try_ed25519("kid-4", signing_key.verifying_key()).unwrap(),
+    ];
+    let (v1, d1) = measure_allocs(|| {
+        JwksVerifier::with_clock(one_entry, 60, DummyJwksProvider, SystemMonotonicClock).unwrap()
+    });
+    let (v4, d4) = measure_allocs(|| {
+        JwksVerifier::with_clock(four_entries, 60, DummyJwksProvider, SystemMonotonicClock).unwrap()
+    });
+    assert_eq!(v1.cached_key_count(), 1);
+    assert_eq!(v4.cached_key_count(), 4);
+    assert_eq!(
+        d4.allocs, d1.allocs,
+        "JwksVerifier map construction must not clone kid strings per entry: 1-key={d1:?}, 4-keys={d4:?}"
+    );
     let policy = JwtValidationPolicy::strict(
         "https://auth.example.internal",
         "billing-api",

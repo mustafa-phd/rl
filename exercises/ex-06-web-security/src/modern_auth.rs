@@ -398,12 +398,58 @@ pub const FLAG_UP: u8 = 0x01;
 pub const FLAG_UV: u8 = 0x04;
 
 /// سجل مفتاح `WebAuthn` مخزَّن لدى الخادم.
+///
+/// الحقول خاصة لمنع تجاوز ثوابت التسجيل أو تعديل حالة التجميد خارج [`WebAuthnVerifier`]:
+///
+/// ```compile_fail,E0451
+/// use ex_06_web_security::modern_auth::StoredPasskey;
+///
+/// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة
+/// let _forged = StoredPasskey {
+///     owner_user_id: 7,
+///     last_sign_count: 0,
+///     is_synced_passkey: false,
+///     frozen: false,
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPasskey {
-    pub owner_user_id: u64,
-    pub last_sign_count: u32,
-    pub is_synced_passkey: bool,
-    pub frozen: bool,
+    owner_user_id: u64,
+    last_sign_count: u32,
+    is_synced_passkey: bool,
+    frozen: bool,
+}
+
+impl StoredPasskey {
+    /// ينشئ سجل مفتاح `WebAuthn` جديدًا غير مجمَّد (`frozen == false`).
+    pub const fn new(owner_user_id: u64, last_sign_count: u32, is_synced_passkey: bool) -> Self {
+        Self {
+            owner_user_id,
+            last_sign_count,
+            is_synced_passkey,
+            frozen: false,
+        }
+    }
+
+    /// يعيد معرّف المستخدم المالك للمفتاح.
+    pub const fn owner_user_id(&self) -> u64 {
+        self.owner_user_id
+    }
+
+    /// يعيد آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
+    pub const fn last_sign_count(&self) -> u32 {
+        self.last_sign_count
+    }
+
+    /// يعيد `true` إذا كان المفتاح `Passkey` متزامنًا سحابيًا.
+    pub const fn is_synced_passkey(&self) -> bool {
+        self.is_synced_passkey
+    }
+
+    /// يعيد `true` إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
+    pub const fn is_frozen(&self) -> bool {
+        self.frozen
+    }
 }
 
 /// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `require_uv`).
@@ -804,74 +850,26 @@ mod tests {
         let rp_hash = [0xAB; 32];
         let mut verifier = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
         verifier
-            .register_credential(
-                "cred-hw",
-                StoredPasskey {
-                    owner_user_id: 7,
-                    last_sign_count: 10,
-                    is_synced_passkey: false,
-                    frozen: false,
-                },
-            )
+            .register_credential("cred-hw", StoredPasskey::new(7, 10, false))
             .unwrap();
         verifier
-            .register_credential(
-                "cred-sync",
-                StoredPasskey {
-                    owner_user_id: 7,
-                    last_sign_count: 0,
-                    is_synced_passkey: true,
-                    frozen: false,
-                },
-            )
+            .register_credential("cred-sync", StoredPasskey::new(7, 0, true))
             .unwrap();
         verifier
-            .register_credential(
-                "cred-hw-zero",
-                StoredPasskey {
-                    owner_user_id: 7,
-                    last_sign_count: 0,
-                    is_synced_passkey: false,
-                    frozen: false,
-                },
-            )
+            .register_credential("cred-hw-zero", StoredPasskey::new(7, 0, false))
             .unwrap();
 
         // رفض المعرّفات والتحدّيات الفارغة أو المكرّرة
         assert_eq!(
-            verifier.register_credential(
-                "",
-                StoredPasskey {
-                    owner_user_id: 7,
-                    last_sign_count: 0,
-                    is_synced_passkey: false,
-                    frozen: false,
-                },
-            ),
+            verifier.register_credential("", StoredPasskey::new(7, 0, false)),
             Err(ModernAuthError::EmptyTokenOrParameter)
         );
         assert_eq!(
-            verifier.register_credential(
-                "   ",
-                StoredPasskey {
-                    owner_user_id: 7,
-                    last_sign_count: 0,
-                    is_synced_passkey: false,
-                    frozen: false,
-                },
-            ),
+            verifier.register_credential("   ", StoredPasskey::new(7, 0, false)),
             Err(ModernAuthError::EmptyTokenOrParameter)
         );
         assert_eq!(
-            verifier.register_credential(
-                "cred-hw",
-                StoredPasskey {
-                    owner_user_id: 7,
-                    last_sign_count: 0,
-                    is_synced_passkey: false,
-                    frozen: false,
-                },
-            ),
+            verifier.register_credential("cred-hw", StoredPasskey::new(7, 0, false)),
             Err(ModernAuthError::DuplicateCredential)
         );
         assert_eq!(
@@ -1062,15 +1060,7 @@ mod tests {
 
         // 9. مفتاح Passkey متزامن بعدّاد مخزَّن غير صفري يرفض عدم تقدّم العدّاد ويجمّد المفتاح
         verifier
-            .register_credential(
-                "cred-sync-nonzero",
-                StoredPasskey {
-                    owner_user_id: 7,
-                    last_sign_count: 5,
-                    is_synced_passkey: true,
-                    frozen: false,
-                },
-            )
+            .register_credential("cred-sync-nonzero", StoredPasskey::new(7, 5, true))
             .unwrap();
         verifier
             .issue_challenge("ch-sync-nonzero-clone", 7, true)

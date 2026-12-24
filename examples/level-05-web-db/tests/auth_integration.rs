@@ -444,7 +444,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
     let sk = SigningKey::from_bytes(&[0x45; 32]);
     let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-leeway".to_string())]);
     let jwks_verifier = JwksVerifier::new(
-        vec![JwkEntry::ed25519("kid-leeway", sk.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-leeway", sk.verifying_key()).unwrap()],
         30,
         provider,
     )
@@ -533,7 +533,7 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
     let sk = SigningKey::from_bytes(&[0x47; 32]);
     let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-raw".to_string())]);
     let jwks_verifier = JwksVerifier::new(
-        vec![JwkEntry::ed25519("kid-raw", sk.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-raw", sk.verifying_key()).unwrap()],
         30,
         provider,
     )
@@ -642,7 +642,7 @@ async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_poli
     let sk = SigningKey::from_bytes(&[0x52; 32]);
     let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-mismatch".to_string())]);
     let jwks_verifier = JwksVerifier::new(
-        vec![JwkEntry::ed25519("kid-mismatch", sk.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-mismatch", sk.verifying_key()).unwrap()],
         30,
         provider,
     )
@@ -706,7 +706,7 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
     let sk = SigningKey::from_bytes(&[0x54; 32]);
     let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-match".to_string())]);
     let jwks_verifier = JwksVerifier::new(
-        vec![JwkEntry::ed25519("kid-match", sk.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-match", sk.verifying_key()).unwrap()],
         30,
         provider,
     )
@@ -798,8 +798,8 @@ impl JwksProvider for MockJwksProvider {
             .lock()
             .unwrap()
             .iter()
-            .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
-            .collect();
+            .map(|(vk, kid)| JwkEntry::try_ed25519(kid.clone(), *vk))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(entries)
     }
 }
@@ -816,7 +816,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
     ]);
     let clock = Arc::new(ManualClock::new());
     let verifier = JwksVerifier::with_clock(
-        vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-v1", sk_v1.verifying_key()).unwrap()],
         30,
         provider,
         Arc::clone(&clock),
@@ -947,7 +947,7 @@ async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown(
     ]);
     let clock = Arc::new(ManualClock::new());
     let verifier = JwksVerifier::with_clock(
-        vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-v1", sk_v1.verifying_key()).unwrap()],
         30,
         provider,
         Arc::clone(&clock),
@@ -1014,11 +1014,10 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
             self.fetch_count.fetch_add(1, Ordering::SeqCst);
             self.fetch_started.notify_one();
             self.release_fetch.notified().await;
-            Ok(self
-                .keys
+            self.keys
                 .iter()
-                .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
-                .collect())
+                .map(|(vk, kid)| JwkEntry::try_ed25519(kid.clone(), *vk))
+                .collect()
         }
     }
 
@@ -1029,7 +1028,7 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
 
     let verifier = Arc::new(
         JwksVerifier::new(
-            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+            vec![JwkEntry::try_ed25519("kid-v1", sk_v1.verifying_key()).unwrap()],
             30,
             SlowGatedJwksProvider {
                 fetch_count: AtomicUsize::new(0),
@@ -1217,7 +1216,7 @@ async fn jwks_verifier_rejects_empty_and_duplicate_kid_without_wiping_cache() {
     let clock = Arc::new(ManualClock::new());
     let provider = MockJwksProvider::new(vec![]);
     let verifier = JwksVerifier::with_clock(
-        vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-v1", sk_v1.verifying_key()).unwrap()],
         60,
         provider,
         Arc::clone(&clock),
@@ -1295,11 +1294,13 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
             match &self.outcome {
                 RefreshOutcome::Failed => Err(JwksError::RefreshFailed("upstream 503".to_string())),
                 RefreshOutcome::Empty => Ok(vec![]),
-                RefreshOutcome::MissingKid(vk) => Ok(vec![JwkEntry::ed25519("", *vk)]),
-                RefreshOutcome::UnsafeKid(vk) => Ok(vec![JwkEntry::ed25519("../etc/passwd", *vk)]),
+                RefreshOutcome::MissingKid(vk) => Ok(vec![JwkEntry::try_ed25519("", *vk)?]),
+                RefreshOutcome::UnsafeKid(vk) => {
+                    Ok(vec![JwkEntry::try_ed25519("../etc/passwd", *vk)?])
+                }
                 RefreshOutcome::DuplicateKid(vk1, vk2) => Ok(vec![
-                    JwkEntry::ed25519("kid-dup", *vk1),
-                    JwkEntry::ed25519("kid-dup", *vk2),
+                    JwkEntry::try_ed25519("kid-dup", *vk1)?,
+                    JwkEntry::try_ed25519("kid-dup", *vk2)?,
                 ]),
             }
         }
@@ -1335,7 +1336,7 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
     for (outcome, expected_first_err) in cases {
         let clock = Arc::new(ManualClock::new());
         let verifier = JwksVerifier::with_clock(
-            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+            vec![JwkEntry::try_ed25519("kid-v1", sk_v1.verifying_key()).unwrap()],
             60,
             FaultyJwksProvider::new(outcome),
             Arc::clone(&clock),
@@ -1393,11 +1394,10 @@ async fn jwks_verifier_refresh_is_cancel_safe_and_does_not_lock_out_cooldown() {
                 self.first_started.notify_one();
                 std::future::pending::<()>().await;
             }
-            Ok(self
-                .keys
+            self.keys
                 .iter()
-                .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
-                .collect())
+                .map(|(vk, kid)| JwkEntry::try_ed25519(kid.clone(), *vk))
+                .collect()
         }
     }
 
@@ -1407,7 +1407,7 @@ async fn jwks_verifier_refresh_is_cancel_safe_and_does_not_lock_out_cooldown() {
 
     let verifier = Arc::new(
         JwksVerifier::new(
-            vec![JwkEntry::ed25519("kid-v1", sk_v1.verifying_key())],
+            vec![JwkEntry::try_ed25519("kid-v1", sk_v1.verifying_key()).unwrap()],
             60,
             CancellableProvider {
                 attempts: AtomicUsize::new(0),
@@ -1541,7 +1541,7 @@ fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
 async fn jwks_verifier_rejects_future_iat_and_hardened_header_rules() {
     let sk = SigningKey::from_bytes(&[0x5E; 32]);
     let verifier = JwksVerifier::new(
-        vec![JwkEntry::ed25519("kid-future", sk.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-future", sk.verifying_key()).unwrap()],
         60,
         MockJwksProvider::new(vec![]),
     )
@@ -1628,38 +1628,38 @@ async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsaf
     let claims = sample_jwt_claims();
     let policy = sample_jwt_policy(1_700_000_100);
 
-    // البانيان `new` و `with_clock` يرفضان `kid` الفارغ أو غير الآمن أو المكرر بفشل مغلق.
+    // الباني المفحوص JwkEntry::try_ed25519 يرفض kid الفارغ أو غير الآمن والمفاتيح الضعيفة/غير القياسية فور البناء.
     let clock = Arc::new(ManualClock::new());
     assert_eq!(
-        JwksVerifier::new(
-            vec![JwkEntry::ed25519("", sk_unsafe.verifying_key())],
-            60,
-            MockJwksProvider::new(vec![]),
-        )
-        .err(),
-        Some(JwksError::MissingKeyId)
+        JwkEntry::try_ed25519("", sk_unsafe.verifying_key()),
+        Err(JwksError::MissingKeyId)
     );
     for unsafe_kid in [".", "../../etc/passwd", "bad kid"] {
         assert_eq!(
-            JwksVerifier::with_clock(
-                vec![
-                    JwkEntry::ed25519("kid-valid", sk_valid.verifying_key()),
-                    JwkEntry::ed25519(unsafe_kid, sk_unsafe.verifying_key()),
-                ],
-                60,
-                MockJwksProvider::new(vec![]),
-                Arc::clone(&clock),
-            )
-            .err(),
-            Some(JwksError::InvalidKeyId(JwtError::UnsafeKid)),
-            "constructor must reject unsafe initial kid {unsafe_kid:?}"
+            JwkEntry::try_ed25519(unsafe_kid, sk_unsafe.verifying_key()),
+            Err(JwksError::InvalidKeyId(JwtError::UnsafeKid)),
+            "JwkEntry::try_ed25519 must reject unsafe kid {unsafe_kid:?}"
         );
     }
+    let weak_vk = ed25519_dalek::VerifyingKey::from_bytes(&[0u8; 32]).unwrap();
+    assert!(weak_vk.is_weak());
+    assert_eq!(
+        JwkEntry::try_ed25519("kid-weak", weak_vk),
+        Err(JwksError::InvalidPublicKey)
+    );
+    assert_eq!(
+        JwkEntry::try_ed25519_bytes("kid-weak-bytes", &[0u8; 32]),
+        Err(JwksError::InvalidPublicKey)
+    );
+    assert_eq!(
+        JwkEntry::try_ed25519_bytes("kid-noncanon", &[0xFF; 32]),
+        Err(JwksError::InvalidPublicKey)
+    );
     assert_eq!(
         JwksVerifier::new(
             vec![
-                JwkEntry::ed25519("kid-dup", sk_valid.verifying_key()),
-                JwkEntry::ed25519("kid-dup", sk_unsafe.verifying_key()),
+                JwkEntry::try_ed25519("kid-dup", sk_valid.verifying_key()).unwrap(),
+                JwkEntry::try_ed25519("kid-dup", sk_unsafe.verifying_key()).unwrap(),
             ],
             60,
             MockJwksProvider::new(vec![]),
@@ -1679,7 +1679,7 @@ async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsaf
     assert_eq!(lazy_verifier.cached_key_count(), 0);
 
     let verifier = JwksVerifier::with_clock(
-        vec![JwkEntry::ed25519("kid-valid", sk_valid.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-valid", sk_valid.verifying_key()).unwrap()],
         60,
         MockJwksProvider::new(vec![
             (sk_missing.verifying_key(), "kid-new".to_string()),
@@ -1755,8 +1755,8 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
     ]);
     let verifier = JwksVerifier::with_clock(
         vec![
-            JwkEntry::ed25519("kid-v1", sk_v1.verifying_key()),
-            JwkEntry::ed25519("kid-v2", sk_v2.verifying_key()),
+            JwkEntry::try_ed25519("kid-v1", sk_v1.verifying_key()).unwrap(),
+            JwkEntry::try_ed25519("kid-v2", sk_v2.verifying_key()).unwrap(),
         ],
         60,
         provider,
@@ -1844,7 +1844,7 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
 async fn jwks_verifier_enforces_allowed_jku_hosts_policy() {
     let sk = SigningKey::from_bytes(&[0xD4; 32]);
     let verifier = JwksVerifier::new(
-        vec![JwkEntry::ed25519("kid-jku", sk.verifying_key())],
+        vec![JwkEntry::try_ed25519("kid-jku", sk.verifying_key()).unwrap()],
         60,
         MockJwksProvider::new(vec![]),
     )

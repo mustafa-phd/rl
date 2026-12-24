@@ -250,37 +250,19 @@ fn make_verifier() -> (
     verifier
         .register_credential(
             "cred-hw-1",
-            StoredPasskey {
-                owner_user_id: 7,
-                public_key: hw_key.verifying_key().to_bytes(),
-                last_sign_count: 10,
-                is_synced_passkey: false,
-                frozen: false,
-            },
+            StoredPasskey::try_new(7, hw_key.verifying_key().to_bytes(), 10, false).unwrap(),
         )
         .unwrap();
     verifier
         .register_credential(
             "cred-synced-1",
-            StoredPasskey {
-                owner_user_id: 7,
-                public_key: synced_key.verifying_key().to_bytes(),
-                last_sign_count: 0,
-                is_synced_passkey: true,
-                frozen: false,
-            },
+            StoredPasskey::try_new(7, synced_key.verifying_key().to_bytes(), 0, true).unwrap(),
         )
         .unwrap();
     verifier
         .register_credential(
             "cred-hw-zero",
-            StoredPasskey {
-                owner_user_id: 7,
-                public_key: hw_zero_key.verifying_key().to_bytes(),
-                last_sign_count: 0,
-                is_synced_passkey: false,
-                frozen: false,
-            },
+            StoredPasskey::try_new(7, hw_zero_key.verifying_key().to_bytes(), 0, false).unwrap(),
         )
         .unwrap();
     (verifier, rp_hash, hw_key, synced_key, hw_zero_key)
@@ -314,13 +296,12 @@ fn webauthn_accepts_valid_assertion_and_rejects_challenge_replay() {
 #[test]
 fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
     let (mut verifier, _, hw_key, _, _) = make_verifier();
-    let key = StoredPasskey {
-        owner_user_id: 7,
-        public_key: hw_key.verifying_key().to_bytes(),
-        last_sign_count: 0,
-        is_synced_passkey: false,
-        frozen: false,
-    };
+    let key = StoredPasskey::try_new(7, hw_key.verifying_key().to_bytes(), 0, false).unwrap();
+    assert_eq!(key.owner_user_id(), 7);
+    assert_eq!(key.public_key(), &hw_key.verifying_key().to_bytes());
+    assert_eq!(key.last_sign_count(), 0);
+    assert!(!key.is_synced_passkey());
+    assert!(!key.is_frozen());
     assert_eq!(
         verifier.register_credential("   ", key.clone()),
         Err(WebAuthnError::EmptyTokenOrParameter)
@@ -330,32 +311,14 @@ fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
         Err(WebAuthnError::DuplicateCredential)
     );
 
-    // رفض مفتاح عام ضعيف الرتبة ([0u8; 32]) أو نقطة غير صالحة على منحنى Ed25519
+    // رفض مفتاح عام ضعيف الرتبة ([0u8; 32]) أو نقطة غير صالحة على منحنى Ed25519 عند البناء نفسه
     assert_eq!(
-        verifier.register_credential(
-            "cred-weak-zero",
-            StoredPasskey {
-                owner_user_id: 7,
-                public_key: [0u8; 32],
-                last_sign_count: 0,
-                is_synced_passkey: false,
-                frozen: false,
-            },
-        ),
+        StoredPasskey::try_new(7, [0u8; 32], 0, false),
         Err(WebAuthnError::InvalidPublicKey)
     );
     // 0xED..0xFF: قيمة y >= p غير صالحة كـ compressed Edwards point
     assert_eq!(
-        verifier.register_credential(
-            "cred-invalid-point",
-            StoredPasskey {
-                owner_user_id: 7,
-                public_key: [0xFF; 32],
-                last_sign_count: 0,
-                is_synced_passkey: false,
-                frozen: false,
-            },
-        ),
+        StoredPasskey::try_new(7, [0xFF; 32], 0, false),
         Err(WebAuthnError::InvalidPublicKey)
     );
 
@@ -1185,25 +1148,13 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
     verifier
         .register_credential(
             "cred-1",
-            StoredPasskey {
-                owner_user_id: 7,
-                public_key: cred_1_key.verifying_key().to_bytes(),
-                last_sign_count: 1,
-                is_synced_passkey: false,
-                frozen: false,
-            },
+            StoredPasskey::try_new(7, cred_1_key.verifying_key().to_bytes(), 1, false).unwrap(),
         )
         .unwrap();
     assert_eq!(
         verifier.register_credential(
             "cred-2",
-            StoredPasskey {
-                owner_user_id: 8,
-                public_key: cred_2_key.verifying_key().to_bytes(),
-                last_sign_count: 1,
-                is_synced_passkey: false,
-                frozen: false,
-            },
+            StoredPasskey::try_new(8, cred_2_key.verifying_key().to_bytes(), 1, false).unwrap(),
         ),
         Err(WebAuthnError::CapacityExceeded)
     );
@@ -1538,4 +1489,78 @@ fn webauthn_verifier_enforces_cross_origin_and_secure_context_origins() {
         Ok(())
     );
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(11));
+}
+
+#[test]
+fn webauthn_handles_escaped_client_data_json_and_oversized_authenticator_data_fallback() {
+    let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
+
+    // 1. Escaped JSON strings in clientDataJSON (Cow::Owned fallback path)
+    verifier
+        .issue_challenge_at("ch-escaped", 7, true, 100, 300)
+        .unwrap();
+    let auth_data_1 = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 11);
+    let escaped_client_data =
+        br#"{"type":"webauthn.\u0067et","challenge":"ch-escaped","origin":"https:\/\/auth.example.com"}"#;
+    let hash_1: [u8; 32] = Sha256::digest(escaped_client_data).into();
+    let mut msg_1 = Vec::with_capacity(auth_data_1.len() + 32);
+    msg_1.extend_from_slice(&auth_data_1);
+    msg_1.extend_from_slice(&hash_1);
+    let sig_1 = hw_key.sign(&msg_1).to_bytes();
+
+    assert_eq!(
+        verifier.verify_assertion_at(
+            &AssertionInput {
+                claimed_user_id: 7,
+                credential_id: "cred-hw-1",
+                origin: "https://auth.example.com",
+                rp_id_hash: rp_hash,
+                challenge: "ch-escaped",
+                flags: FLAG_UP | FLAG_UV,
+                sign_count: 11,
+                authenticator_data: &auth_data_1,
+                client_data_json: escaped_client_data,
+                signature: &sig_1,
+            },
+            105,
+        ),
+        Ok(())
+    );
+    assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(11));
+
+    // 2. Oversized authenticatorData (> 224 bytes, so authenticatorData || SHA-256 exceeds 256-byte stack buffer)
+    verifier
+        .issue_challenge_at("ch-oversized", 7, true, 100, 300)
+        .unwrap();
+    let mut oversized_auth_data =
+        build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 12).to_vec();
+    oversized_auth_data.extend_from_slice(&[0xABu8; 256]);
+    assert!(oversized_auth_data.len() + 32 > 256);
+    let client_data_2 =
+        br#"{"type":"webauthn.get","challenge":"ch-oversized","origin":"https://auth.example.com"}"#;
+    let hash_2: [u8; 32] = Sha256::digest(client_data_2).into();
+    let mut msg_2 = Vec::with_capacity(oversized_auth_data.len() + 32);
+    msg_2.extend_from_slice(&oversized_auth_data);
+    msg_2.extend_from_slice(&hash_2);
+    let sig_2 = hw_key.sign(&msg_2).to_bytes();
+
+    assert_eq!(
+        verifier.verify_assertion_at(
+            &AssertionInput {
+                claimed_user_id: 7,
+                credential_id: "cred-hw-1",
+                origin: "https://auth.example.com",
+                rp_id_hash: rp_hash,
+                challenge: "ch-oversized",
+                flags: FLAG_UP | FLAG_UV,
+                sign_count: 12,
+                authenticator_data: &oversized_auth_data,
+                client_data_json: client_data_2,
+                signature: &sig_2,
+            },
+            106,
+        ),
+        Ok(())
+    );
+    assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(12));
 }
