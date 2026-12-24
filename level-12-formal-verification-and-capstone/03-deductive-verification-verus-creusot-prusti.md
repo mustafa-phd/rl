@@ -120,7 +120,7 @@ verus! {
 - اختبارات `proptest` وحزم **Kani** (`#[cfg(kani)]`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)، و [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
 - مواصفات استنتاجية مستقلة جاهزة للتشغيل: [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs) لـ **Verus** و [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) لـ **Creusot**.
 - سكربت التحقق الموحّد [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) لتشغيل Rust/`proptest` تلقائيًا مع كشف وتنفيذ `kani`/`verus`/`creusot` إن وُجدت.
-- **مختبر بداية عملي (`Starter Lab`):** طبّق البحث الثنائي المحروس بعقود `debug_assert!` وثابت الحلقة (`binary_search_sorted`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق البحث الثنائي المحروس بعقود `debug_assert!` وثابت الحلقة (`binary_search_sorted`) في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ---
 
@@ -572,7 +572,7 @@ println!("terminated in {steps} steps");
 
 ## تحدي
 
-اكتب دالة `linear_max(s: &[u64]) -> Option<u64>` مع تعليقات واضحة تحدد: الشرط المسبق (`requires`)، ثابت الحلقة (`invariant` شاملًا الحد الأعلى والانتماء)، والشرط اللاحق (`ensures` شاملًا `forall` و `exists`)، وتحقق في `main` أن النتيجة `>=` كل عنصر وتنتمي فعلًا للشريحة.
+اكتب دالة `linear_max(s: &[u64]) -> Option<u64>` مع تعليقات واضحة تحدد: الشرط المسبق (`requires`)، ثابت الحلقة (`invariant` شاملًا الحد الأعلى والانتماء)، والشرط اللاحق (`ensures` شاملًا `forall` و `exists`)، وتحقق أن النتيجة `>=` كل عنصر وتنتمي فعلًا للشريحة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -590,14 +590,12 @@ fn linear_max(s: &[u64]) -> Option<u64> {
     Some(best)
 }
 
-fn main() {
-    assert_eq!(linear_max(&[]), None);
-    let data = [4, 99, 12, 99, 3];
-    let m = linear_max(&data).unwrap();
-    assert!(data.contains(&m) && data.iter().all(|&x| m >= x));
-    println!("max={m} contract verified");
-    // max=99 contract verified
-}
+assert_eq!(linear_max(&[]), None);
+let data = [4, 99, 12, 99, 3];
+let m = linear_max(&data).unwrap();
+assert!(data.contains(&m) && data.iter().all(|&x| m >= x));
+println!("max={m} contract verified");
+// max=99 contract verified
 ```
 
 </details>

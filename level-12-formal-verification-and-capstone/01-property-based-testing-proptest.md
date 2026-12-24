@@ -166,7 +166,7 @@ assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), Err(RleDecodeE
 ```
 
 - **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، و `rle_encode`/`rle_decode` مع `RleDecodeError` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
-- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق خصائص الرحلة الكاملة وفك الترميز المحدود وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode`/`RleDecodeError` و`normalize_spaces`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق خصائص الرحلة الكاملة وفك الترميز المحدود وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode`/`RleDecodeError` و`normalize_spaces`) في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -313,7 +313,12 @@ fn verify_trace<const N: usize>(ops: &[Op]) {
         match op {
             Op::Push(v) => {
                 let sut_ok = sut.push(v);
-                let model_ok = if model.len() < N { model.push_back(v); true } else { false };
+                let model_ok = if model.len() < N {
+                    model.push_back(v);
+                    true
+                } else {
+                    false
+                };
                 assert_eq!(sut_ok, model_ok, "push mismatch on {v}");
             }
             Op::Pop => {

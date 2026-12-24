@@ -40,14 +40,12 @@ fn ceil_div_u32(n: u32, d: u32) -> Option<u32> {
     }
 }
 
-fn main() {
-    assert_eq!(ceil_div_u32(10, 0), None);
-    assert_eq!(ceil_div_u32(0, 7), Some(0));
-    assert_eq!(ceil_div_u32(u32::MAX, 2), Some((u32::MAX / 2) + 1));
-    assert_eq!(ceil_div_u32(u32::MAX, u32::MAX), Some(1));
-    println!("ceil_div_u32 verified on boundary values");
-    // ceil_div_u32 verified on boundary values
-}
+assert_eq!(ceil_div_u32(10, 0), None);
+assert_eq!(ceil_div_u32(0, 7), Some(0));
+assert_eq!(ceil_div_u32(u32::MAX, 2), Some((u32::MAX / 2) + 1));
+assert_eq!(ceil_div_u32(u32::MAX, u32::MAX), Some(1));
+println!("ceil_div_u32 verified on boundary values");
+// ceil_div_u32 verified on boundary values
 ```
 
 ### بدائيات Kani قبل أول برهان (`#[cfg(kani)]`, `#[kani::proof]`, `#[kani::unwind]`)
@@ -98,7 +96,7 @@ mod verification {
 
 - **حزمة مرجعية للمقارنة بعد الحل:** حزم البرهان الصوري `#[kani::proof]` وعقود `kani::requires`/`kani::ensures` لدوال `safe_midpoint` و `clamp_u32` جاهزة في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، وحزم `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs) ضمن [`level-12-verification`](../examples/level-12-verification/).
 - **أوامر التحقق المرجعية:** شغّل `proptest` عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification` أو `cargo kani -Z function-contracts -Z stubbing` (مطابقًا لـ [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)).
-- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق دوال الحساب المحدود الخالي من الفيضان (`safe_midpoint` و`clamp_u32`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق دوال الحساب المحدود الخالي من الفيضان (`safe_midpoint` و`clamp_u32`) في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -362,20 +360,18 @@ fn snap_to_step(val: u32, step: u32) -> u32 {
     val - (val % step)
 }
 
-fn main() {
-    for (v, step, exp) in [
-        (0, 8, 0),
-        (15, 8, 8),
-        (16, 8, 16),
-        (u32::MAX, 16, u32::MAX - 15),
-        (u32::MAX, u32::MAX, u32::MAX),
-    ] {
-        let r = snap_to_step(v, step);
-        assert!(r <= v && r % step == 0 && (v - r) < step && r == exp);
-    }
-    println!("snap_to_step properties verified");
-    // snap_to_step properties verified
+for (v, step, exp) in [
+    (0, 8, 0),
+    (15, 8, 8),
+    (16, 8, 16),
+    (u32::MAX, 16, u32::MAX - 15),
+    (u32::MAX, u32::MAX, u32::MAX),
+] {
+    let r = snap_to_step(v, step);
+    assert!(r <= v && r % step == 0 && (v - r) < step && r == exp);
 }
+println!("snap_to_step properties verified");
+// snap_to_step properties verified
 ```
 
 </details>

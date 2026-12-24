@@ -14,29 +14,90 @@ fn verified_tx_sealed_typestate_is_zero_overhead_and_send_sync() {
     assert_zeroize_on_drop::<KeyedTxVerifier>();
     assert!(core::mem::needs_drop::<KeyedTxVerifier>());
 
-    let verifier = KeyedTxVerifier::new(0xA5A5_5A5A_1234_5678);
+    let key = [0xA5u8; 32];
+    let verifier = KeyedTxVerifier::new(key);
     assert_eq!(format!("{verifier:?}"), "KeyedTxVerifier([REDACTED])");
     assert_eq!(format!("{verifier:#?}"), "KeyedTxVerifier([REDACTED])");
     let valid_sig = verifier.compute_tag(7, 500);
     let wrong_tx_sig = verifier.compute_tag(7, 501);
+    assert_eq!(valid_sig.as_slice().len(), 32);
 
     let draft = VerifiedTx::new_draft(7, 500);
     let draft = draft
         .sign(&[], &verifier)
         .expect_err("empty signature keeps Draft");
     let draft = draft
-        .sign(&[0u8; 8], &verifier)
+        .sign(&[0u8; 32], &verifier)
         .expect_err("invalid signature keeps Draft");
     let draft = draft
-        .sign(&wrong_tx_sig, &verifier)
+        .sign(wrong_tx_sig.as_slice(), &verifier)
         .expect_err("signature bound to different amount must fail");
     let signed = draft
-        .sign(&valid_sig, &verifier)
+        .sign(valid_sig.as_slice(), &verifier)
         .expect("valid signature transitions");
     let committed = signed.commit();
     assert_eq!(committed.id(), 7);
     assert_eq!(committed.amount(), 500);
     assert_eq!(committed.receipt(), (7, 500));
+}
+
+#[test]
+fn keyed_tx_verifier_resists_key_recovery_forgery_and_cross_domain_replay() {
+    use rl_test_utils::assert_zeroize_on_drop;
+    use secret_primitives::hmac_framing::DomainHmacVerifier;
+
+    assert_zeroize_on_drop::<KeyedTxVerifier>();
+    assert!(core::mem::needs_drop::<KeyedTxVerifier>());
+
+    let key = [
+        0x10, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32,
+        0x10, 0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0x87, 0x96, 0xA5, 0xB4, 0xC3, 0xD2,
+        0xE1, 0xF0,
+    ];
+    let verifier = KeyedTxVerifier::new(key);
+
+    let id = 42u64;
+    let amount = 1_000u64;
+    let forged_amount = 9_999_999u64;
+    let legit_tag = verifier.compute_tag(id, amount);
+
+    // 1) رفض التزوير الوجودي بتعديل المبلغ عبر XOR خطي (كان ينجح ضد الصيغة الخطية السابقة)
+    let mut xor_forged_tag = *legit_tag.as_bytes();
+    let delta = (amount.rotate_right(13) ^ forged_amount.rotate_right(13)).to_be_bytes();
+    for (slot, d) in xor_forged_tag[..8].iter_mut().zip(delta) {
+        *slot ^= d;
+    }
+    assert!(
+        !verifier.verify_tx_signature(id, forged_amount, &xor_forged_tag),
+        "HMAC-SHA256 must reject linear amount-XOR existential forgery"
+    );
+
+    // 2) رفض استعادة المفتاح في O(1) من زوج معروف (id, amount, tag)
+    let tag_head = u64::from_be_bytes(legit_tag.as_bytes()[..8].try_into().unwrap());
+    let recovered_linear =
+        (tag_head ^ amount.rotate_right(13) ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_sub(id.rotate_left(17));
+    let key_head = u64::from_be_bytes(key[..8].try_into().unwrap());
+    assert_ne!(
+        recovered_linear, key_head,
+        "known-plaintext pair must not leak key material"
+    );
+
+    // 3) رفض تبديل أي بايت في الوسم ذي الـ 32 بايت
+    for idx in 0..32 {
+        let mut flipped = *legit_tag.as_bytes();
+        flipped[idx] ^= 0x80;
+        assert!(!verifier.verify_tx_signature(id, amount, &flipped));
+    }
+
+    // 4) رفض إعادة استخدام وسم نطاق transfer-v1 على نفس المفتاح والحقول داخل tx-v1
+    let transfer_domain = DomainHmacVerifier::new(b"transfer-v1", "KeyedTransferVerifier", key);
+    let cross_domain_tag = transfer_domain.compute_tag(&[&id.to_be_bytes(), &amount.to_be_bytes()]);
+    assert_ne!(cross_domain_tag, legit_tag);
+    assert!(
+        !verifier.verify_tx_signature(id, amount, cross_domain_tag.as_slice()),
+        "cross-domain transfer-v1 tag must never verify under tx-v1"
+    );
 }
 
 #[test]

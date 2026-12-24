@@ -63,14 +63,13 @@ impl HardwareSigner for MockVault {
         Ok(acc.to_be_bytes())
     }
 }
-fn main() {
-    let vault = MockVault { internal_secret: 0xCAFE_BABE_1337_0001 };
-    let key_ref = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
-    let sig = vault.attest_digest(&key_ref, &[0x42u8; 32]).unwrap();
-    assert_eq!(sig.len(), 8);
-    println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig);
-    // Vault signed via slot 1: [13, 37, 00, 02, CA, FE, BA, BC]
-}
+
+let vault = MockVault { internal_secret: 0xCAFE_BABE_1337_0001 };
+let key_ref = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
+let sig = vault.attest_digest(&key_ref, &[0x42u8; 32]).unwrap();
+assert_eq!(sig.len(), 8);
+println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig);
+// Vault signed via slot 1: [13, 37, 00, 02, CA, FE, BA, BC]
 ```
 
 ### ربط `rustls::sign::SigningKey` بوحدة `HSM` عبر `cryptoki` (`PKCS#11`)
@@ -244,7 +243,7 @@ println!("{} | {}", verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 4]), verify_pinn
 
 ## تحدي
 
-أضف حدًا أقصى للتوقيعات (`max_ops: u32`) لمنع استغلال الـ HSM كـ **Signing Oracle** بحيث يُرجع `Err("rate limit exceeded")` عند تجاوز السقف، واختبر نجاح توقيعين وفشل الثالث في `main`.
+أضف حدًا أقصى للتوقيعات (`max_ops: u32`) لمنع استغلال الـ HSM كـ **Signing Oracle** بحيث يُرجع `Err("rate limit exceeded")` عند تجاوز السقف، واختبر نجاح توقيعين وفشل الثالث.
 
 <details><summary>الحل المقترح</summary>
 
@@ -259,14 +258,13 @@ impl RateLimitedHsm {
         Ok(folded.wrapping_mul(folded.rotate_left(29) | 1) ^ (folded >> 31))
     }
 }
-fn main() {
-    let mut hsm = RateLimitedHsm { secret: 0xAA55, ops: 0, max_ops: 2 };
-    let sig0 = hsm.sign(0).unwrap();
-    assert!(sig0 != 0 && sig0 != hsm.secret && hsm.sign(2).is_ok());
-    assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
-    println!("rate-limited HSM verified");
-    // rate-limited HSM verified
-}
+
+let mut hsm = RateLimitedHsm { secret: 0xAA55, ops: 0, max_ops: 2 };
+let sig0 = hsm.sign(0).unwrap();
+assert!(sig0 != 0 && sig0 != hsm.secret && hsm.sign(2).is_ok());
+assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
+println!("rate-limited HSM verified");
+// rate-limited HSM verified
 ```
 </details>
 

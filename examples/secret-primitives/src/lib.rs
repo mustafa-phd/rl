@@ -66,7 +66,8 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 pub use subtle::Choice;
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::Zeroize;
+pub use zeroize::ZeroizeOnDrop;
 
 /// مقارنة ثابتة الزمن لشريحتَي بايت عبر `subtle::ConstantTimeEq` تُعيد [`Choice`] دون تفريع مبكر.
 ///

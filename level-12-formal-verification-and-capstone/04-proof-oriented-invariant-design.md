@@ -118,16 +118,18 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // خطأ ترجمة E0603: t
 - **حزمة مرجعية للمقارنة بعد الحل:** توفر [`level-12-verification`](../examples/level-12-verification/) تطبيقًا كاملًا لطبقات التحقق:
   - **`proptest` و Kani:** دوال `safe_midpoint` و `clamp_u32` و `rle_encode` وآلة `VerifiedTx<State>` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
   - **Verus و Creusot:** المواصفات الاستنتاجية في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
-- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و`PositiveBalance::sub` و`ValidRange` وآلة الحالة المختومة `SealedTx<S>` مع **4 تدريبات تشخيص أخطاء مترجم** في `drills/` دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و`PositiveBalance::sub` و`ValidRange` وآلة الحالة المختومة `SealedTx<S>` (مع مدقّق `HMAC-SHA256` الموحّد من `secret-primitives`) و **4 تدريبات تشخيص أخطاء مترجم** في `drills/` داخل [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
 
 ---
 
-## تطبيق `Sealed Typestate` بمدقّق تشفيري بدل العمى المنطقي (`Session<P>`)
+## تطبيق `Sealed Typestate` بمدقّق `HMAC-SHA256` مفصول النطاق بدل العمى المنطقي (`Session<P>`)
 
-بتطبيق قواعد `Typestate` المختوم على بروتوكول مصافحة اتصال (`Disconnected → Handshaking → Authenticated`)، يُغلق المترجم تلقائيًا جميع المسارات غير الشرعية؛ لكن **لا يكفي الختم وحده** إذا قبلت دالة الانتقال معاملًا منطقيًا خامًا مثل `authenticate(self, key_ok: bool)`!
+بتطبيق قواعد `Typestate` المختوم على بروتوكول مصافحة اتصال (`Disconnected → Handshaking → Authenticated`)، يُغلق المترجم تلقائيًا جميع المسارات غير الشرعية؛ لكن **لا يكفي الختم وحده** إذا قبلت بوابة الانتقال معاملًا منطقيًا خامًا مثل `authenticate(self, key_ok: bool)` أو اعتمدت وسمًا خطيًا قابلًا للعكس!
 
-- **العمى المنطقي (`Boolean Blindness`):** القيمة `true` لا تحمل أي دليل على **ماذا** فُحص أو **بأي** مفتاح؛ يمكن لأي مستدعٍ تمرير `session.authenticate(true)` مباشرةً وتزوير حالة `Authenticated` دون لمس أي توقيع أو `MAC`!
-- **الانتقال المربوط بمدقّق (`Verifier-Bound Transition`):** بقبول `(mac: &[u8], verifier: &impl HandshakeVerifier)` تُجبر بوابة الانتقال على ربط التحقق فعليًا بحقول الجلسة `(session_id, peer_nonce)` وببايتات الوسم؛ وعند الرفض تُعيد `Err(self)` لإبقاء الجلسة في `Handshaking` دون فقدانها.
+- **العمى المنطقي (`Boolean Blindness`):** القيمة `true` لا تحمل أي دليل على **ماذا** فُحص أو **بأي** مفتاح؛ يمكن لأي مستدعٍ تمرير `session.authenticate(true)` وتزوير حالة `Authenticated` دون لمس أي توقيع أو `MAC`.
+- **تزوير الرسائل المختارة (`Chosen-Message Forgery`) ضد الوسوم الخطية:** لو حسب المدقّق وسمًا بصيغة خطية مثل `key.wrapping_add(id.rotate_left(17)) ^ amount.rotate_right(13)`، فستنهار الحماية بالكامل أمام زوج واحد معروف `(id, amount, tag)`: يستطيع المهاجم عكس المعادلة في **`O(1)`** لاستعادة `key`، بل وتزوير وسم لأي مبلغ جديد `amount'` دون معرفة المفتاح عبر `tag ^ amount.rotate_right(13) ^ amount'.rotate_right(13)`!
+- **مصادقة `HMAC-SHA256` مفصولة النطاق (`Domain Separation`):** توفّر `DomainHmacVerifier` في `examples/secret-primitives` مفتاحًا بطول **32 بايت** (`SecretKeyBytes<32>`) وتحسب وسم **`HMAC-SHA256`** (`CtDigest32`) فوق بادئة نطاق مسبوقة بالطول (`b"tx-v1"` مقابل `b"transfer-v1"`) وحقول `Big-Endian` بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`)، فتمنع التزوير وإعادة التشغيل عبر النطاقات.
+- **التصفير المتطاير (`Volatile Zeroization`) بدل `black_box`:** كتابة `self.key = 0; core::hint::black_box(&self.key);` داخل `Drop` ليست كتابةً متطايرةً مضمونة، وقد يُزيل المحسّن (Dead-Store Elimination) المسح قبل تحرير المكدس. بدلًا من ذلك تُسند الإزالة الحتمية إلى `ZeroizeOnDrop` (أو `stack_buf_primitives::volatile_zeroize` الموثّقة بـ Miri) مع حجب `Debug` (`[REDACTED]`) وحذف `Clone`/`Copy`/`PartialEq`/`Eq` وقت الترجمة.
 
 ```text
   تدفق المصافحة المختوم والمربوط بمدقّق (Verifier-Gated Move Semantics):
@@ -143,7 +145,37 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // خطأ ترجمة E0603: t
   ✘ impl Phase for Forged          => خطأ ترجمة E0277 (mod sealed يمنع التزوير)
 ```
 
-وفيما يلي التنفيذ الكامل لآلة المصافحة `Session<P>` بصفر كلفة تشغيل للعلامة (`size_of == 16` بايت فقط) وتحت `#![forbid(unsafe_code)]`:
+هكذا تُبنى بوابة التحقق الإنتاجية الموحّدة في `examples/level-12-verification/src/lib.rs` و `exercises/ex-12-invariants/src/lib.rs` فوق `DomainHmacVerifier` (بمفتاح 32 بايت، وتصفير `ZeroizeOnDrop`، ونطاق صريح `tx-v1`):
+
+```rust,ignore
+// [خارجي: يتطلب حزمة secret-primitives بميزة hmac-framing (انظر examples/level-12-verification)]
+use secret_primitives::{CtDigest32, hmac_framing::DomainHmacVerifier};
+use zeroize::ZeroizeOnDrop;
+
+pub const TX_MAC_DOMAIN: &[u8] = b"tx-v1";
+
+#[derive(ZeroizeOnDrop)]
+pub struct KeyedTxVerifier {
+    inner: DomainHmacVerifier, // SecretKeyBytes<32> + Debug محجوب + مقارنة ثابتة الزمن
+}
+
+impl KeyedTxVerifier {
+    pub const fn new(key: [u8; 32]) -> Self {
+        Self { inner: DomainHmacVerifier::new(TX_MAC_DOMAIN, "KeyedTxVerifier", key) }
+    }
+
+    pub fn compute_tag(&self, id: u64, amount: u64) -> CtDigest32 {
+        self.inner.compute_tag(&[&id.to_be_bytes(), &amount.to_be_bytes()])
+    }
+}
+```
+
+ولاختبار آلة الحالة المختومة `Session<P>` مباشرةً دون تبعيات خارجية، نُبقي بوابة `HandshakeVerifier` المختومة نفسها ونستبدل حساب `HMAC-SHA256` مؤقتًا بمدقّق يطابق وسمًا محضّرًا بطول 32 بايت (`BoundDigestVerifier`) بدل أي صيغة خطية قابلة للعكس.
+
+تأكّد أثناء القراءة من ثلاث ضمانات يفرضها المترجم هنا:
+1. حجم `Session<P>` يبقى **`16` بايت** فقط لأن `PhantomData<fn() -> P>` صفري الحجم ولا يسرّب `!Send`.
+2. الرفض في `authenticate` يُعيد `Err(self)` لإبقاء الجلسة في `Handshaking` دون فقدانها.
+3. نجاح التحقق يستهلك `Handshaking` بالنقل الخطّي (`Move`) ويُصدر `Session<Authenticated>` وحدها.
 
 ```rust
 #![forbid(unsafe_code)]
@@ -164,33 +196,35 @@ mod handshake {
     impl Phase for Handshaking {}
     impl Phase for Authenticated {}
 
-    // مدقّق مصافحة مختوم يربط الانتقال فعليًا بـ (session_id, peer_nonce) ويمنع تزوير مدقّقات خارجية
+    // مدقّق مصافحة مختوم يربط الانتقال فعليًا بـ (session_id, peer_nonce) وبوسم 32 بايت
     pub trait HandshakeVerifier: sealed::Sealed {
         fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool;
     }
 
-    pub struct KeyedMacVerifier { secret: u64 }
+    // في المختبر المستقل نثبّت الوسم المتوقّع بطول 32 بايت؛ وفي الإنتاج استخدم DomainHmacVerifier
+    pub struct BoundDigestVerifier {
+        expected_session: u64,
+        expected_nonce: u64,
+        expected_mac: [u8; 32],
+    }
 
-    impl KeyedMacVerifier {
-        pub const fn new(secret: u64) -> Self { Self { secret } }
-
-        pub const fn compute_mac(&self, session_id: u64, peer_nonce: u64) -> [u8; 8] {
-            let tag = self.secret.wrapping_add(session_id.rotate_left(13))
-                ^ peer_nonce.rotate_right(11)
-                ^ session_id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            tag.to_be_bytes()
+    impl BoundDigestVerifier {
+        pub const fn new(expected_session: u64, expected_nonce: u64, expected_mac: [u8; 32]) -> Self {
+            Self { expected_session, expected_nonce, expected_mac }
         }
     }
 
-    impl sealed::Sealed for KeyedMacVerifier {}
+    impl sealed::Sealed for BoundDigestVerifier {}
 
-    impl HandshakeVerifier for KeyedMacVerifier {
+    impl HandshakeVerifier for BoundDigestVerifier {
         fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool {
-            if mac.len() != 8 { return false; }
-            let expected = self.compute_mac(session_id, peer_nonce);
-            // مقارنة تجميعية للتوضيح؛ في الإنتاج استخدم subtle::ConstantTimeEq مع HMAC/AEAD
+            if session_id != self.expected_session || peer_nonce != self.expected_nonce || mac.len() != 32 {
+                return false;
+            }
             let mut diff = 0u8;
-            for (e, m) in expected.iter().zip(mac.iter()) { diff |= e ^ m; }
+            for (e, m) in self.expected_mac.iter().zip(mac.iter()) {
+                diff |= e ^ m;
+            }
             diff == 0
         }
     }
@@ -234,11 +268,11 @@ fn main() {
     assert_eq!(size_of::<handshake::Session<handshake::Disconnected>>(), 16);
     assert_eq!(size_of::<handshake::Session<handshake::Authenticated>>(), 16);
 
-    let verifier = handshake::KeyedMacVerifier::new(0xA11C_E501_2026);
+    let expected_mac = [0x5Au8; 32];
+    let verifier = handshake::BoundDigestVerifier::new(42, 9001, expected_mac);
     let hs = handshake::Session::new(42).begin_handshake(9001);
-    let hs = hs.authenticate(b"forged!!", &verifier).err().expect("invalid MAC must fail");
-    let valid_mac = verifier.compute_mac(42, 9001);
-    let auth = hs.authenticate(&valid_mac, &verifier).ok().expect("valid MAC must succeed");
+    let hs = hs.authenticate(&[0u8; 32], &verifier).err().expect("invalid MAC must fail");
+    let auth = hs.authenticate(&expected_mac, &verifier).ok().expect("valid MAC must succeed");
     assert_eq!(auth.channel_binding(), (42, 9001));
     println!("verifier-gated sealed typestate verified (0B overhead)");
     // verifier-gated sealed typestate verified (0B overhead)
