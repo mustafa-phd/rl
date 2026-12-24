@@ -10278,5 +10278,220 @@ class TestSharedCrateMetadataDiscoveryAndCiParity(unittest.TestCase):
             self.assertEqual(ok_errors, [])
 
 
+class TestCrossLevelPermanentGuardrails(unittest.TestCase):
+    def test_verify_drill_harness_guard_coverage_pass_and_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # 1) Crate with with_source_guard -> passes
+            ex1 = root / "exercises" / "ex-01-ok"
+            (ex1 / "drills").mkdir(parents=True)
+            (ex1 / "src").mkdir(parents=True)
+            (ex1 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex1 / "src" / "lib.rs").write_text(
+                "fn t() { DrillSuite::new(\"x\", \".\").with_source_guard(g).run(); }\n",
+                encoding="utf-8",
+            )
+            # 2) Crate with add_lib_with_driver -> passes
+            ex2 = root / "exercises" / "ex-02-driver"
+            (ex2 / "drills").mkdir(parents=True)
+            (ex2 / "tests").mkdir(parents=True)
+            (ex2 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex2 / "tests" / "drills.rs").write_text(
+                "fn t() { DrillSuite::new(\"x\", \".\").add_lib_with_driver(\"01_demo.rs\", \"c\", true, \"\").run(); }\n",
+                encoding="utf-8",
+            )
+            # 3) Crate with compile_and_run_driver -> passes
+            ex3 = root / "exercises" / "ex-03-custom"
+            (ex3 / "drills").mkdir(parents=True)
+            (ex3 / "tests").mkdir(parents=True)
+            (ex3 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex3 / "tests" / "drills.rs").write_text(
+                "fn t() { let _ = DrillSuite::compile_and_run_driver(d, \"n\", \"\", &[]); }\n",
+                encoding="utf-8",
+            )
+
+            pass_errors: list[str] = []
+            verify_course.verify_drill_harness_guard_coverage(root, pass_errors)
+            self.assertEqual(pass_errors, [])
+
+            # 4) Crate with unguarded drills (only comment mentioning with_source_guard) -> fails
+            ex4 = root / "exercises" / "ex-04-unguarded"
+            (ex4 / "drills").mkdir(parents=True)
+            (ex4 / "src").mkdir(parents=True)
+            (ex4 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex4 / "src" / "lib.rs").write_text(
+                "// with_source_guard(fake)\nfn t() { DrillSuite::new(\"x\", \".\").binary_drills(&[\"01_demo.rs\"]).run(); }\n",
+                encoding="utf-8",
+            )
+            fail_errors: list[str] = []
+            verify_course.verify_drill_harness_guard_coverage(root, fail_errors)
+            self.assertEqual(len(fail_errors), 1)
+            self.assertIn("exercises/ex-04-unguarded", fail_errors[0])
+            self.assertIn("drill-stub-guard lint", fail_errors[0])
+
+    def test_verify_drill_stub_rejection_replaces_stubs_and_checks_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            crate_dir = ex_dir / "ex-05-sample"
+            (crate_dir / "drills").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text('[workspace]\nmembers = ["ex-05-sample"]\n', encoding="utf-8")
+            (crate_dir / "Cargo.toml").write_text('[package]\nname = "ex-05-sample"\n', encoding="utf-8")
+            (crate_dir / "drills" / "01_bin.rs").write_text("fn main() { panic!(); }\n", encoding="utf-8")
+            (crate_dir / "drills" / "02_nostd.rs").write_text("#![no_std]\npub fn f() {}\n", encoding="utf-8")
+
+            observed_stubs: dict[str, str] = {}
+
+            def fake_run_fail(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                manifest = pathlib.Path(cmd[cmd.index("--manifest-path") + 1])
+                drills_dir = manifest.parent / "ex-05-sample" / "drills"
+                for df in sorted(drills_dir.glob("*.rs")):
+                    observed_stubs[df.name] = df.read_text(encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, returncode=101, stdout="", stderr="failed as expected")
+
+            errors_ok: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run_fail):
+                verify_course.verify_drill_stub_rejection(root, errors_ok)
+            self.assertEqual(errors_ok, [])
+            self.assertEqual(observed_stubs.get("01_bin.rs"), "fn main() {}\n")
+            self.assertEqual(observed_stubs.get("02_nostd.rs"), "#![no_std]\n")
+
+            def fake_run_pass(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, returncode=0, stdout="ok", stderr="")
+
+            errors_bad: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run_pass):
+                verify_course.verify_drill_stub_rejection(root, errors_bad)
+            self.assertEqual(len(errors_bad), 1)
+            self.assertIn("drill-stub-rejection lint", errors_bad[0])
+            self.assertIn("ex-05-sample", errors_bad[0])
+
+    def test_verify_scientific_claims_hashdos_and_nested_niche(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_md = root / "level-06-web-and-application-security" / "demo.md"
+            bad_md.parent.mkdir(parents=True)
+            bad_md.write_text(
+                "# Demo\n"
+                "- **HashDoS:** يحوّل البحث من `O(1)` إلى `O(n²)` ويشلّ المعالج.\n"
+                "- In `HashDoS`, lookup degrades from O(1) to O(n^2).\n"
+                "- `Option<Option<bool>>` يستخدم `2` لـ `Some(None)` و `3` لـ `None`!\n"
+                "- `Option<Option<bool>>` has guaranteed discriminant 2 for Some(None).\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_scientific_claims(
+                bad_md, bad_md.read_text(encoding="utf-8"), root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 4, bad_errors)
+            self.assertEqual(
+                sum("inaccurate HashDoS complexity" in e for e in bad_errors), 2, bad_errors
+            )
+            self.assertEqual(
+                sum("unverified hardcoded nested niche" in e for e in bad_errors), 2, bad_errors
+            )
+
+            good_md = root / "level-06-web-and-application-security" / "good.md"
+            good_md.write_text(
+                "# Good\n"
+                "- **HashDoS:** يرفع كلفة البحث الواحد من `O(1)` إلى `O(n)` والتكلفة الإجمالية لإدراج `n` مفاتيح إلى `O(n²)`.\n"
+                "- In `HashDoS`, a single lookup degrades from O(1) to O(n), making n colliding keys O(n²).\n"
+                "- `Option<Option<bool>>` يظل بحجم 1 بايت باستخدام فجوات `2..=255` وقيمتها الدقيقة غير مضمونة في مواصفة التخطيط.\n"
+                "- `Option<Option<bool>>` uses unused niche values (exact discriminant 2/3 is unspecified by Rust layout guarantees).\n",
+                encoding="utf-8",
+            )
+            good_errors: list[str] = []
+            verify_course.verify_scientific_claims(
+                good_md, good_md.read_text(encoding="utf-8"), root, good_errors
+            )
+            self.assertEqual(good_errors, [])
+
+    def test_verify_json_redaction_validity_pass_and_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_rs = root / "exercises" / "ex-07-unsafe-ffi" / "src" / "obs.rs"
+            bad_rs.parent.mkdir(parents=True)
+            bad_rs.write_text(
+                'pub fn bad1() -> String { format!("{{\\"secret\\":[REDACTED]}}") }\n'
+                'pub fn bad2() -> &\'static str { r#"{"secret":[REDACTED]}"# }\n',
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_json_redaction_validity(
+                bad_rs, bad_rs.read_text(encoding="utf-8"), root, bad_errors
+            )
+            self.assertEqual(len(bad_errors), 2, bad_errors)
+            self.assertTrue(all("json-redaction-validity lint" in e for e in bad_errors))
+
+            good_rs = root / "examples" / "demo" / "src" / "obs.rs"
+            good_rs.parent.mkdir(parents=True)
+            good_rs.write_text(
+                '// comment "secret":[REDACTED] ignored\n'
+                'pub fn ok1() -> String { format!("{{\\"secret\\":\\"[REDACTED]\\"}}") }\n'
+                'pub fn ok2() -> &\'static str { "SecretBuffer([REDACTED])" }\n',
+                encoding="utf-8",
+            )
+            good_errors: list[str] = []
+            verify_course.verify_json_redaction_validity(
+                good_rs, good_rs.read_text(encoding="utf-8"), root, good_errors
+            )
+            self.assertEqual(good_errors, [])
+
+    def test_verify_cross_level_drill_anti_spoilers_pass_and_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lvl_dir = root / "level-05-web-and-databases"
+            ex_src = root / "exercises" / "ex-05-web-db" / "src"
+            drills_dir = root / "exercises" / "ex-05-web-db" / "drills"
+            lvl_dir.mkdir(parents=True)
+            ex_src.mkdir(parents=True)
+            drills_dir.mkdir(parents=True)
+
+            (drills_dir / "04_hrtb_from_row_lifetime.rs").write_text(
+                "trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }\n"
+                "fn fetch_one<T: for<'r> FromRow<'r>>(b: &[u8]) -> Option<T> { None }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+
+            # Positive block with matching trait + fn pair -> fails
+            spoiler_md = lvl_dir / "02-databases.md"
+            spoiler_md.write_text(
+                "# Lesson\n\n"
+                "```rust\n"
+                "trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }\n"
+                "fn fetch_one<T: for<'r> FromRow<'r>>(_b: &[u8]) -> Option<T> { None }\n"
+                "fn main() {}\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            fail_errors: list[str] = []
+            verify_course.verify_cross_level_drill_anti_spoilers(root, fail_errors)
+            self.assertEqual(len(fail_errors), 1, fail_errors)
+            self.assertIn("cross-level drill anti-spoiler lint", fail_errors[0])
+            self.assertIn("FromRow", fail_errors[0])
+            self.assertIn("fetch_one", fail_errors[0])
+
+            # Distinct domain + compile_fail block -> passes
+            spoiler_md.write_text(
+                "# Lesson\n\n"
+                "```rust\n"
+                "trait DecodeHeader<'r>: Sized { fn decode(raw: &'r str) -> Option<Self>; }\n"
+                "fn decode_header<T: for<'r> DecodeHeader<'r>>(_b: &[u8]) -> Option<T> { None }\n"
+                "fn main() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "// ❌ compile_fail block may reference FromRow\n"
+                "trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }\n"
+                "fn fetch_one<'a, T: FromRow<'a>>(_b: &[u8]) -> Option<T> { None }\n"
+                "fn main() {}\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            pass_errors: list[str] = []
+            verify_course.verify_cross_level_drill_anti_spoilers(root, pass_errors)
+            self.assertEqual(pass_errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
