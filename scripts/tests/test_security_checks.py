@@ -6035,6 +6035,125 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
                 [e for e in errors if "shared-primitive-dedup lint" in e], []
             )
 
+    def test_ed25519_dedup_l6_drift_stack_buf_utf8_and_secret_trait_impl_guardrails(
+        self,
+    ) -> None:
+        repo_root = SCRIPTS_DIR.parent
+
+        # (a) Duplicate is_canonical_ed25519_y rejected outside examples/token-primitives/, allowed inside
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            dup_rs = root / "examples" / "level-05-web-db" / "src" / "auth" / "jwks.rs"
+            dup_rs.parent.mkdir(parents=True)
+            dup_code = "fn is_canonical_ed25519_y(b: &[u8; 32]) -> bool { b[0] < 0xed }\n"
+            dup_rs.write_text(dup_code, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                dup_rs, dup_code, root, errors
+            )
+            ed_hits = [e for e in errors if "is_canonical_ed25519_y" in e]
+            self.assertEqual(len(ed_hits), 1, errors)
+            self.assertIn("CanonicalEd25519Key", ed_hits[0])
+
+            canon_rs = root / "examples" / "token-primitives" / "src" / "ed25519.rs"
+            canon_rs.parent.mkdir(parents=True)
+            canon_rs.write_text(dup_code, encoding="utf-8")
+            canon_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                canon_rs, dup_code, root, canon_errors
+            )
+            self.assertEqual(
+                [e for e in canon_errors if "is_canonical_ed25519_y" in e], []
+            )
+
+            # (b) Drifted AuthIssuer::new() and StoredPasskey { ... } rejected in Level 6 lessons
+            l6_lesson = (
+                root
+                / "level-06-web-and-application-security"
+                / "01b-passkeys-argon2id-and-mfa-hardening.md"
+            )
+            l6_lesson.parent.mkdir(parents=True)
+            drifted_block = verify_course.CodeBlock(
+                file_path=l6_lesson,
+                line_no=100,
+                fence_len=3,
+                info="rust,ignore",
+                body=(
+                    "let issuer = AuthIssuer::new();\n"
+                    "let pk = StoredPasskey { owner_user_id: 1, frozen: false };\n"
+                ),
+            )
+            l6_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(drifted_block, root, l6_errors)
+            self.assertTrue(
+                any("AuthIssuer::new()" in e and "AuthIssuer::try_new()" in e for e in l6_errors),
+                l6_errors,
+            )
+            self.assertTrue(
+                any("StoredPasskey" in e and "StoredPasskey::try_new" in e for e in l6_errors),
+                l6_errors,
+            )
+
+            clean_block = verify_course.CodeBlock(
+                file_path=l6_lesson,
+                line_no=120,
+                fence_len=3,
+                info="rust,ignore",
+                body=(
+                    "let issuer = AuthIssuer::try_new()?;\n"
+                    "let pk = StoredPasskey::try_new(1, key_bytes, 0, false)?;\n"
+                ),
+            )
+            clean_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(clean_block, root, clean_errors)
+            self.assertEqual(clean_errors, [])
+
+            # (c) stack-buf-primitives in _UTF8_NO_PANIC_CRATES rejects from_utf8(...).unwrap()
+            sb_rs = root / "examples" / "stack-buf-primitives" / "src" / "lib.rs"
+            sb_rs.parent.mkdir(parents=True)
+            sb_code = 'pub fn bad_str(b: &[u8]) -> &str { core::str::from_utf8(b).unwrap() }\n'
+            sb_rs.write_text(sb_code, encoding="utf-8")
+            sb_errors: list[str] = []
+            verify_course.verify_stack_buf_and_zeroization_guardrails(root, sb_errors)
+            self.assertTrue(
+                any("nostd-utf8-panic lint" in e and "stack-buf-primitives" in e for e in sb_errors),
+                sb_errors,
+            )
+
+            # (d) forbidden_secret_trait_impl diagnostic formatting in verify_verifier_sealing_and_secret_derives
+            mock_rs = root / "examples" / "level-06-web-security" / "src" / "secret.rs"
+            mock_rs.parent.mkdir(parents=True)
+            mock_rs.write_text("pub struct ApiSecret;\n", encoding="utf-8")
+            fake_payload = {
+                "findings": [
+                    {
+                        "audit": "verifier",
+                        "file": "examples/level-06-web-security/src/secret.rs",
+                        "line": 12,
+                        "kind": "forbidden_secret_trait_impl",
+                        "item_name": "ApiSecret",
+                        "forbidden_derives": ["Serialize", "PartialEq"],
+                    }
+                ]
+            }
+            trait_errors: list[str] = []
+            with mock.patch(
+                "verifier.security_checks.run_ex_guard_audit",
+                return_value=fake_payload,
+            ):
+                verify_course.verify_verifier_sealing_and_secret_derives(root, trait_errors)
+            self.assertEqual(len(trait_errors), 1, trait_errors)
+            self.assertIn("secret-derive lint", trait_errors[0])
+            self.assertIn("ApiSecret", trait_errors[0])
+            self.assertIn("manually implement Serialize, PartialEq", trait_errors[0])
+
+        # Verify real workspace stack-buf-primitives passes UTF-8 no-panic guardrail
+        real_sb_errors: list[str] = []
+        verify_course.verify_stack_buf_and_zeroization_guardrails(repo_root, real_sb_errors)
+        self.assertEqual(
+            [e for e in real_sb_errors if "stack-buf-primitives" in e], []
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

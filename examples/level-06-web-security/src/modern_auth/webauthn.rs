@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use token_primitives::CanonicalEd25519Key;
 use ttl_store::keyed::KeyedTtlStore;
 use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -109,18 +110,6 @@ pub fn compute_rp_id_hash(rp_id: &str) -> [u8; 32] {
     Sha256::digest(rp_id.as_bytes()).into()
 }
 
-fn is_canonical_ed25519_y(bytes: &[u8; 32]) -> bool {
-    // في Ed25519 (RFC 8032)، الإحداثي y بترميز little-endian (مع تجاهل بت الإشارة 255)
-    // يجب أن يكون أصغر تمامًا من p = 2^255 - 19 (= [0xed, 0xff, ..., 0xff, 0x7f]).
-    let top = bytes[31] & 0x7f;
-    if top < 0x7f {
-        return true;
-    }
-    if bytes[1..31].iter().any(|&b| b != 0xff) {
-        return true;
-    }
-    bytes[0] < 0xed
-}
 /// يبني ترويسة `authenticatorData` القياسية بطول 37 بايت (`rpIdHash[32] || flags[1] || signCount_be[4]`).
 pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u32) -> [u8; 37] {
     let mut out = [0u8; 37];
@@ -132,7 +121,7 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
 
 /// سجل مفتاح `WebAuthn` / `Passkey` المخزَّن لدى الخادم.
 ///
-/// الحقول خاصة ويُحقَّق ويُخزَّن [`VerifyingKey`] مرة واحدة عند البناء عبر [`StoredPasskey::try_new`]
+/// الحقول خاصة ويُحقَّق ويُخزَّن [`CanonicalEd25519Key`] مرة واحدة عند البناء عبر [`StoredPasskey::try_new`]
 /// لمنع تمرير نقاط ضعيفة الرتبة أو غير قياسية ومنع إعادة فك ضغط المفتاح في كل تأكيد:
 ///
 /// ```compile_fail,E0451
@@ -141,8 +130,7 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
 /// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة لتجاوز فحص المفتاح العام
 /// let _forged = StoredPasskey {
 ///     owner_user_id: 7,
-///     public_key: [0u8; 32],
-///     verifying_key: todo!(),
+///     public_key: todo!(),
 ///     last_sign_count: 0,
 ///     is_synced_passkey: false,
 ///     frozen: false,
@@ -152,11 +140,9 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
 pub struct StoredPasskey {
     /// معرّف المستخدم المالك للمفتاح لمنع الربط العابر للحسابات.
     owner_user_id: u64,
-    /// مفتاح التحقق العام `Ed25519` (32 بايت) المتحقق من صلاحيته عند البناء.
-    public_key: [u8; 32],
-    /// مفتاح التحقق المفكوك والمخزَّن مؤقتًا لتفادي إعادة فك الضغط في مسار `verify_assertion_at`.
+    /// مفتاح التحقق العام `Ed25519` المحقَّق قياسيًا والمفكوك مرة واحدة عبر [`CanonicalEd25519Key`].
     #[zeroize(skip)]
-    verifying_key: VerifyingKey,
+    public_key: CanonicalEd25519Key,
     /// آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
     last_sign_count: u32,
     /// يميّز مفاتيح Passkeys المتزامنة سحابيًا (التي تُبقي `signCount == 0`) عن المفاتيح العتادية.
@@ -167,25 +153,18 @@ pub struct StoredPasskey {
 
 impl StoredPasskey {
     /// ينشئ سجل مفتاح `WebAuthn` محقَّقًا مرة واحدة (يتحقق من التمثيل القياسي `y < p`
-    /// وصلاحية نقطة `Ed25519` وعدم ضعف رتبتها `!is_weak()` ويخزّن [`VerifyingKey`] مؤقتًا).
+    /// وصلاحية نقطة `Ed25519` وعدم ضعف رتبتها `!is_weak()` عبر [`CanonicalEd25519Key`]).
     pub fn try_new(
         owner_user_id: u64,
         public_key: [u8; 32],
         last_sign_count: u32,
         is_synced_passkey: bool,
     ) -> Result<Self, WebAuthnError> {
-        if !is_canonical_ed25519_y(&public_key) {
-            return Err(WebAuthnError::InvalidPublicKey);
-        }
-        let verifying_key =
-            VerifyingKey::from_bytes(&public_key).map_err(|_| WebAuthnError::InvalidPublicKey)?;
-        if verifying_key.is_weak() {
-            return Err(WebAuthnError::InvalidPublicKey);
-        }
+        let public_key = CanonicalEd25519Key::try_from_bytes(&public_key)
+            .map_err(|_| WebAuthnError::InvalidPublicKey)?;
         Ok(Self {
             owner_user_id,
             public_key,
-            verifying_key,
             last_sign_count,
             is_synced_passkey,
             frozen: false,
@@ -199,12 +178,12 @@ impl StoredPasskey {
 
     /// يعيد بايتات المفتاح العام `Ed25519` (32 بايت).
     pub const fn public_key(&self) -> &[u8; 32] {
-        &self.public_key
+        self.public_key.as_bytes()
     }
 
     /// يعيد مرجعًا لمفتاح التحقق المفكوك `Ed25519`.
     pub const fn verifying_key(&self) -> &VerifyingKey {
-        &self.verifying_key
+        self.public_key.verifying_key()
     }
 
     /// يعيد آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
@@ -533,7 +512,7 @@ impl WebAuthnVerifier {
             stack_buf[..auth_len].copy_from_slice(input.authenticator_data);
             stack_buf[auth_len..total_len].copy_from_slice(&client_data_hash);
             stored
-                .verifying_key
+                .verifying_key()
                 .verify_strict(&stack_buf[..total_len], &signature)
                 .map_err(|_| WebAuthnError::InvalidSignature)?;
         } else {
@@ -541,7 +520,7 @@ impl WebAuthnVerifier {
             signed_payload.extend_from_slice(input.authenticator_data);
             signed_payload.extend_from_slice(&client_data_hash);
             stored
-                .verifying_key
+                .verifying_key()
                 .verify_strict(&signed_payload, &signature)
                 .map_err(|_| WebAuthnError::InvalidSignature)?;
         }

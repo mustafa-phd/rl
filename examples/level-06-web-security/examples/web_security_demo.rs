@@ -15,8 +15,8 @@ use level_06_web_security::auth::{
     JwtValidationPolicy, LoginRateLimiter, SafeJwtHeader, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
-    CsrfTokenManager, SecurityHeaders, require_json_content_type, validate_origin_or_referer,
-    verify_fetch_metadata,
+    AllowedOriginSet, CsrfTokenManager, SecurityHeaders, require_json_content_type,
+    validate_origin_or_referer, verify_fetch_metadata,
 };
 use level_06_web_security::injection::{
     OrderByClause, escape_html, safe_join_relative_path, strip_jpeg_exif_metadata,
@@ -171,11 +171,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         csrf_token.as_str(),
     )?;
     verify_fetch_metadata("POST", Some("same-origin"), Some("cors"))?;
-    validate_origin_or_referer(
-        Some("https://app.example.com"),
-        None,
-        &["https://app.example.com"],
-    )?;
+    let allowed_origins = AllowedOriginSet::try_new(&["https://app.example.com"])?;
+    validate_origin_or_referer(Some("https://app.example.com"), None, &allowed_origins)?;
     require_json_content_type(Some("application/json; charset=utf-8"))?;
     let sec_headers = SecurityHeaders::strict_default();
     println!(

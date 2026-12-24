@@ -194,13 +194,13 @@ println!("GraphQL iterative fragment-bomb guard verified");
 // GraphQL iterative fragment-bomb guard verified
 ```
 
-### 2. سياق الفاعل المختوم (`mod sealed` + `SessionVerifier`) بمهلة صلاحية (`TTL`)
+### 2. سياق الفاعل المختوم (`mod sealed` + `AuthIssuer::try_new`) بمهلة صلاحية (`TTL`)
 
 يمنع الختم عبر `mod sealed` أي حزمة خارجية من تزوير أعلام مثل `is_admin: bool` أو انتحال معرّف مالك داخل محلّلات `GraphQL`.
 
-غير أن الختم وحده لا يكفي إذا تجاهلت المصادقة عمر الجلسة؛ لأن رمزًا مسروقًا أو منتهيًا سيظل يُنتج `ActorContext<'a>` صالحًا إلى الأبد.
+غير أن الختم وحده لا يكفي إذا أُنشئ مُصدِر الجلسات بحقول عامة مكشوفة أو تجاهلت المصادقة عمر الجلسة؛ لأن غياب تهيئة قابلة للفشل (`AuthIssuer::try_new()`) يخفي أخطاء مولّد العشوائية (`CSPRNG`)، وتجاهل وقت الانتهاء يُبقي الرمز المسروق صالحًا إلى الأبد.
 
-لذلك نمرّر الطابع الزمني `now_unix` صراحةً إلى `verify_actor_at` و`ActorContext::authenticate_at` بحيث تُرفض أي جلسة بلغت لحظة انتهائها (`now_unix >= expires_at_unix`) فورًا وبفشل مغلق دون تخصيصات كومة:
+لذلك نحصر بناء المُصدِر في الباني القابل للفشل `AuthIssuer::try_new` (الذي يرفض القيم غير الصالحة بفشل مغلق بدل الهلع)، ونمرّر الطابع الزمني `now_unix` صراحةً إلى `verify_actor_at` و`ActorContext::authenticate_at` بحيث تُرفض أي جلسة بلغت لحظة انتهائها (`now_unix >= expires_at_unix`) فورًا وبصفر تخصيصات كومة:
 
 ```rust
 mod authz {
@@ -210,9 +210,15 @@ mod authz {
     pub trait SessionVerifier: sealed::Sealed {
         fn verify_actor_at<'a>(&'a self, tok: &str, now_unix: u64) -> Result<ActorContext<'a>, &'static str>;
     }
-    pub struct StaticIssuer { pub expires_at_unix: u64 }
-    impl sealed::Sealed for StaticIssuer {}
-    impl SessionVerifier for StaticIssuer {
+    pub struct AuthIssuer { expires_at_unix: u64 }
+    impl AuthIssuer {
+        pub fn try_new(expires_at_unix: u64) -> Result<Self, &'static str> {
+            if expires_at_unix == 0 { return Err("invalid session expiry"); }
+            Ok(Self { expires_at_unix })
+        }
+    }
+    impl sealed::Sealed for AuthIssuer {}
+    impl SessionVerifier for AuthIssuer {
         fn verify_actor_at<'a>(&'a self, tok: &str, now_unix: u64) -> Result<ActorContext<'a>, &'static str> {
             match tok {
                 "tok-alice" if now_unix < self.expires_at_unix => {
@@ -236,12 +242,11 @@ mod authz {
     }
 }
 
-let issuer = authz::StaticIssuer { expires_at_unix: 1_060 };
+let issuer = authz::AuthIssuer::try_new(1_060).unwrap();
 let alice = authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_059).unwrap();
 let admin = authz::ActorContext::authenticate_at("tok-admin", &issuer, 1_059).unwrap();
 assert!(!alice.is_admin() && alice.owns("alice") && admin.is_admin());
 assert!(authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_060).is_err()); // انتهت الصلاحية عند الحد تمامًا
-assert!(authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_061).is_err());
 assert!(authz::ActorContext::authenticate_at("forged", &issuer, 1_059).is_err());
 println!("Sealed ActorContext verifier with TTL verified");
 // Sealed ActorContext verifier with TTL verified
@@ -264,7 +269,9 @@ fn authorize_field(rule: Option<FieldRule>, is_admin: bool, is_owner: bool) -> R
     }
 }
 
+assert!(authorize_field(Some(FieldRule::Public), false, false).is_ok());
 assert!(authorize_field(Some(FieldRule::OwnerOrAdmin), false, true).is_ok());
+assert!(authorize_field(Some(FieldRule::AdminOnly), false, true).is_err());
 assert!(authorize_field(None, true, true).is_err()); // فشل مغلق لأي حقل غير مسجّل
 println!("GraphQL per-field Fail-Closed authz verified");
 // GraphQL per-field Fail-Closed authz verified

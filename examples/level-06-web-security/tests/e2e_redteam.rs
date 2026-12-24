@@ -29,7 +29,7 @@ use level_06_web_security::auth::{
     constant_time_eq, dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
-    CsrfTokenManager, require_json_content_type, verify_fetch_metadata_or_origin,
+    AllowedOriginSet, CsrfTokenManager, require_json_content_type, verify_fetch_metadata_or_origin,
 };
 use level_06_web_security::injection::{safe_join_relative_path, validate_image_upload};
 use level_06_web_security::protocol::{
@@ -54,6 +54,7 @@ struct AppState {
     jwt_issuer: String,
     jwt_audience: String,
     csrf: CsrfTokenManager,
+    allowed_origins: AllowedOriginSet,
     login_limiter: Mutex<LoginRateLimiter>,
     users: HashMap<String, (String, Actor)>,
     existing_emails: HashSet<String>,
@@ -143,6 +144,8 @@ fn build_app() -> (Router, Arc<AppState>) {
         jwt_audience: "api.example.com".to_string(),
         csrf: CsrfTokenManager::try_new(b"redteam-csrf-hmac-secret-32bytes!".to_vec())
             .expect("valid 32-byte CSRF secret"),
+        allowed_origins: AllowedOriginSet::try_new(ALLOWED_ORIGINS)
+            .expect("valid pre-parsed CSRF allowed origins"),
         login_limiter: Mutex::new(
             LoginRateLimiter::try_with_ip_and_account_limits(
                 3, 60, 300, 4, // small account cap to prove non-existent flood never fills it
@@ -288,7 +291,7 @@ async fn transfer_handler(
         header_str(&headers, "sec-fetch-mode"),
         header_str(&headers, "origin"),
         header_str(&headers, "referer"),
-        ALLOWED_ORIGINS,
+        &state.allowed_origins,
     )
     .map_err(|_| StatusCode::FORBIDDEN)?;
 
