@@ -154,7 +154,7 @@ println!("port={port}, status={status}");
 - **تحويل `Option` إلى `Result` (`.ok_or(err)`):** تحوّل `Some(v)` إلى `Ok(v)` وتحوّل `None` إلى `Err(err)` حتى تحمل رسالة سبب الفشل وتمكّنك من تمريرها بعامل `?`.
 - **لماذا `?` أفضل من `.unwrap()`؟** استدعاء `.unwrap()` يُطلق `panic!` ويُسقط البرنامج فورًا عند الفشل؛ أما عامل **`?`** فيُخرج قيمة `Ok(v)` عند النجاح أو يُعيد `Err(e)` تلقائيًا إلى الدالة المستدعية (ويعمل بالمنطق نفسه مع `Option` لإعادة `None` مبكرًا).
 
-في المثال التالي نستعمل ثلاث دوال قياسية تُعيد `Option` أو `Result` مباشرةً: **`split_once(':')`** تقسم النص عند أول `':'` وتُعيد `Option<(&str, &str)>` (`None` إن غاب الفاصل)، و **`parse::<u16>()`** تحوّل النص إلى عدد من النوع المحدّد بصيغة Turbofish وتُعيد `Result<u16, ...>`، بينما تفحص **`.is_err()`** هل النتيجة خطأ (`bool`) دون استهلاك القيمة:
+في المثال التالي نستعمل دالتَين قياسيتَين تُعيدان `Option` أو `Result` مباشرةً: **`split_once(':')`** تقسم النص عند أول `':'` وتُعيد `Option<(&str, &str)>` (`None` إن غاب الفاصل)، و **`parse::<u16>()`** تحوّل النص إلى عدد من النوع المحدّد بصيغة Turbofish وتُعيد `Result<u16, ...>`؛ كما نفحص فشل `u8::try_from(300u16)` باستخدام **`matches!(..., Err(_))`** التي تعلّمناها للتو:
 
 ```rust
 fn normalize_level(tag: &str) -> Result<&str, &str> {
@@ -181,7 +181,7 @@ assert_eq!(parse_entry("WARN:8080"), Ok(("warn", 8080)));
 assert_eq!(parse_entry("DEBUG:80"), Err("unknown_level"));
 assert_eq!(parse_entry("INFO:abc"), Err("invalid_port"));
 assert_eq!(250u8.checked_add(10).unwrap_or(u8::MAX), 255);
-assert!(u8::try_from(300u16).is_err());
+assert!(matches!(u8::try_from(300u16), Err(_)));
 println!("parsed={:?}", parse_entry("WARN:8080"));
 // parsed=Ok(("warn", 8080))
 ```
@@ -192,7 +192,7 @@ println!("parsed={:?}", parse_entry("WARN:8080"));
 
 - **`if let`:** اختصار لـ `match` عندما تهتم بحالة واحدة فقط (مثل `Some(v)`).
 - **`let ... else`:** حارس مبكر يفك النمط أو يتباعد (`return` / `break` / `continue` بنوع `!`)؛ مثالي لإبقاء المسار السعيد بلا تداخل.
-- **`while let`:** يكرّر التنفيذ طالما يطابق التعبير النمط المطلوب؛ مثل سحب العناصر واحدًا تلو الآخر عبر **`.next()`** (التي تُعيد `Some(v)` ثم `None` عند الانتهاء) من مكرّر ننشئه باستدعاء **`.into_iter()`** على مصفوفة.
+- **`while let`:** يكرّر التنفيذ طالما يطابق التعبير النمط المطلوب؛ مثل استدعاء دالة تُعيد `Some(v)` في كل خطوة ثم تُعيد `None` عند انتهاء الخطوات.
 
 كما سنستخدم الدالة النصية **`.strip_prefix("PORT=")`** التي تزيل البادئة إن وُجدت وتُعيد ما تبقّى داخل `Some(&str)` أو `None` عند عدم تطابقها:
 
@@ -205,6 +205,15 @@ fn parse_port_or_default(line: &str) -> u16 {
     raw.parse::<u16>().unwrap_or(8080)
 }
 
+fn next_weight(step: u8) -> Option<u8> {
+    match step {
+        0 => Some(10),
+        1 => Some(20),
+        2 => Some(30),
+        _ => None,
+    }
+}
+
 assert_eq!(parse_port_or_default("PORT=443"), 443);
 assert_eq!(parse_port_or_default("INVALID"), 8080);
 
@@ -213,11 +222,12 @@ if let Some(raw) = "PORT=9000".strip_prefix("PORT=") {
     assert_eq!(raw, "9000");
 }
 
-// while let يسحب العناصر من المكرّر طالما الناتج Some(v) حتى ينتهي بـ None
-let mut iter = [10u8, 20, 30].into_iter();
+// while let يواصل السحب طالما تُعيد الدالة Some(v) ويتوقف تلقائيًا عند None
+let mut step = 0u8;
 let mut total = 0u8;
-while let Some(v) = iter.next() {
+while let Some(v) = next_weight(step) {
     total += v;
+    step += 1;
 }
 assert_eq!(total, 60);
 println!("total={total}");
@@ -253,7 +263,7 @@ println!("found_pos={found_pos:?}");
 
 ## التكرار على المصفوفات: بالقيمة وبالفهرسة (`for x in arr` و `0..arr.len()`)
 
-كما رأينا مع `.into_iter()` داخل `while let` أعلاه، تُترجم Rust كل حلقة `for x in expr` داخليًا إلى استدعاء `IntoIterator::into_iter(expr)`. مع المصفوفات البدائية التي تعلّمناها حتى الآن، تملك أسلوبين واضحين ومباشرين:
+مع المصفوفات البدائية التي تعلّمناها حتى الآن، تمنحك حلقة `for` أسلوبين واضحين ومباشرين للمرور على العناصر دون أخطاء حدود:
 
 - **القراءة بالقيمة (`for x in arr`):** تمرّ على كل عنصر مباشرةً دون إدارة فهرس يدوي؛ ولأن الأعداد البدائية تُنسخ على المكدّس تبقى المصفوفة `arr` صالحةً بعد الحلقة.
 - **التعديل بالفهرس (`for i in 0..ports.len()`):** عندما تريد تحديث عناصر مصفوفة معرّفة بـ `let mut` في مكانها، مرّ على نطاق الفهارس وعدّل `ports[i]` مباشرةً.
@@ -292,7 +302,7 @@ println!("arr={arr:?}, doubled={doubled}, ports={ports:?}");
 | **`match` / `if let` / `let ... else`** | مطابقة أنماط شاملة أو فكّ مبكّر لـ `Option`/`Result` | نعم (`match` و `if let`؛ أما `let ... else` فتربط متغيرات أو تتباعد بـ `!`) |
 | **`loop` / `'blk: { ... }`** | تكرار غير محدد أو خروج مبكّر بقيمة من كتلة/حلقات متداخلة | نعم عبر `break value;` أو `break 'label value;` |
 | **`while` / `while let`** | تكرار طالما شرط منطقي أو نمط متحقق | لا (`()` فقط) |
-| **`for x in iter`** | المرور عبر `IntoIterator` على نطاقات أو مصفوفات أو مجموعات (بلا فهارس يدوية) | لا (`()` فقط) |
+| **`for x in arr`** | المرور المتسلسل على نطاقات أو مصفوفات أو مجموعات (بلا فهارس يدوية) | لا (`()` فقط) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -360,7 +370,8 @@ println!("val = {val}, picked = {picked}");
 <summary>الحل المقترح</summary>
 
 ```rust
-fn first_multiple_of_7(mut n: u32) -> Option<u32> {
+fn first_multiple_of_7(start: u32) -> Option<u32> {
+    let mut n = start;
     loop {
         if n.is_multiple_of(7) { // الدالة القياسية لفحص قابلية القسمة في rustc 1.100.1+
             break Some(n);

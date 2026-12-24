@@ -28,8 +28,8 @@
 | --- | --- | --- |
 | 3.1 | [Cargo ومساحات العمل (`Workspaces`)](./01-cargo-and-workspaces.md) | توحيد التبعيات، `Feature Flags` الإضافية، `Profiles`، `Cargo.lock`، ووراثة إعدادات Workspace. |
 | 3.2 | [هندسة الأخطاء ومعماريتها](./02-error-engineering.md) | عامل `?`، سمة `Error`، والفصل المعماري بين `thiserror` للمكتبات و `anyhow` للتطبيقات. |
-| 3.3 | [الاختبارات، المحاكاة (`Mocking`)، والتوثيق](./03-testing-and-documentation.md) | اختبارات الوحدة والتكامل و `rustdoc`، حقن الاعتماديات عبر السمات (`Clock` وغيرها)، وبناء `Fixtures`. |
-| 3.4 | [الماكروز التصريحية والإجرائية (`DSLs` & Proc Macros)](./04-macros-declarative-and-procedural.md) | `macro_rules!` و `Hygiene`، وبناء `Derive`/`Attribute`/`Function-Like` عبر `syn`/`quote`/`proc_macro2`. |
+| 3.3 | [الاختبارات، المحاكاة (`Mocking`)، والتوثيق](./03-testing-and-documentation.md) | اختبارات الوحدة والتكامل و `rustdoc`، حقن الاعتماديات عبر السمات (`Clock` وغيرها)، اختبار الطفرات (`mutation_lab.rs`)، وبناء `Fixtures`. |
+| 3.4 | [الماكروز التصريحية والإجرائية (`DSLs` & Proc Macros)](./04-macros-declarative-and-procedural.md) | `macro_rules!` و `Hygiene`، وبناء `Derive`/`Attribute`/`Function-Like` عبر `proc_macro::TokenTree` (`ex-03-proc-macro`) و`syn`/`quote`. |
 | 3.5 | [سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](./05-cli-streams-files-and-processes.md) | `BufReader`/`BufWriter`، `std::fs`/`Command` والأنابيب، `clap`، والتسلسل الآمن عبر `serde`. |
 | 3.6 | [النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](./06-publishing-crates-and-semver.md) | تجهيز `Cargo.toml`، التحقق بـ `cargo publish --dry-run`، حماية التوافق بـ `#[non_exhaustive]`، و `docs.rs`. |
 
@@ -57,7 +57,10 @@ printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.t
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 25 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **25 اختبارًا فاشلًا عمدًا** (تمارين الرؤية والميزات `tenant_registry`، `RetryBudgetError`، المحاكاة عبر `QuotaMeter`، التدفقات، `sum_squared!`/`header_rules!`، تقييم ترقيات `ReleaseVer` و `HealthProbe`، **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **25 اختبارًا فاشلًا عمدًا**:
+  - **التمارين الأساسية والتدفقات:** `tenant_registry`، `RetryBudgetError`، المحاكاة عبر `QuotaMeter`، `sum_squared!`/`header_rules!`، وتقييم ترقيات `ReleaseVer` و `HealthProbe`.
+  - **مختبر اختبار الطفرات والماكروز الإجرائية:** [`src/mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs) (`verify_record_parser` و `MUTANT_PARSERS`)، وحزمة [`ex-03-proc-macro/`](../exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs) (`#[derive(AuditFields)]` و `#[trace_tag]`).
+  - **التدريبات ومشروع المرحلة:** **5 تدريبات تشخيص أخطاء مترجم** في `drills/` وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros
@@ -81,7 +84,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 - [ ] تجتاز جميع الاختبارات الـ 25 (التمارين الأساسية، `drills_compile_and_pass`، `milestone::tests::*`، و `semver_boundary`) بالوضعين الافتراضي و `--all-features` بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0271`/`E0597`/`E0117`/`private_interfaces`).
 - [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror` مع `Error::source()`) وأخطاء التطبيقات (`anyhow`) دون تكرار نص السبب أو تسريب تفاصيل داخلية.
-- [ ] تكتب ماكرو تصريحيًا نظيف المسارات (`$crate::`) وبلا تقييم مزدوج، وماكرو إجرائيًا بتشخيصات `syn::Error::new_spanned` واختبارات `trybuild`.
+- [ ] تكتب مجموعة اختبارات تقتل جميع الطفرات المعيبة في `exercises/ex-03-errors-and-macros/src/mutation_lab.rs` (`verify_record_parser` و `MUTANT_PARSERS`).
+- [ ] تكتب ماكرو تصريحيًا نظيف المسارات (`$crate::`) وبلا تقييم مزدوج، وتُكمل الماكروز الإجرائية في `ex-03-proc-macro` (`#[derive(AuditFields)]` و `#[trace_tag]`) مع تشخيصات دقيقة واختبارات `compile_fail`/`trybuild`.
 - [ ] تفهم قواعد التغييرات الكاسرة في `SemVer`، و `#[non_exhaustive]`، وقاعدة اليتيم (`Orphan Rule`)، وحارس `Send + Sync`.
 
 ---
