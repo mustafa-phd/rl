@@ -35,7 +35,7 @@ fn main() {
     assert_eq!(ceil_div_u32(0, 7), Some(0));
     assert_eq!(ceil_div_u32(u32::MAX, 2), Some((u32::MAX / 2) + 1));
     assert_eq!(ceil_div_u32(u32::MAX, u32::MAX), Some(1));
-    println!("ceil_div_u32 verified on boundary values");
+    println!("ceil_div_u32 verified on boundary values"); // ceil_div_u32 verified on boundary values
 }
 ```
 
@@ -97,10 +97,8 @@ fn naive_midpoint(a: u32, b: u32) -> u32 {
     (a + b) / 2 // فيضان u32 عندما يكون a + b > u32::MAX!
 }
 
-fn main() {
-    assert_eq!(naive_midpoint(10, 20), 15); // ينجح في اختبار وحدة بسيط
-    let _ = naive_midpoint(2_147_483_648, 2_147_483_648); // يفيض ويطلق panic! وقت التشغيل
-}
+assert_eq!(naive_midpoint(10, 20), 15); // ينجح في اختبار وحدة بسيط
+let _ = naive_midpoint(2_147_483_648, 2_147_483_648); // يفيض ويطلق panic! وقت التشغيل
 ```
 
 **لماذا يفشل؟** الصيغة `(a + b) / 2` تفيض عند **`(2_147_483_648, 2_147_483_648)`** فتُسقط البرنامج بـ `panic!` في وضع التطوير (أو تلتف صامتًا إلى `0` في `release`). يفحص **Kani** كل أزواج `u32` رمزيًا ويُخرج المثال المضاد فورًا.
@@ -330,9 +328,7 @@ fn is_power_of_two_buggy(x: u32) -> bool {
     (x & (x.wrapping_sub(1))) == 0 // نسيان شرط x != 0!
 }
 
-fn main() {
-    println!("buggy(0)={}, std(0)={}", is_power_of_two_buggy(0), 0u32.is_power_of_two());
-}
+println!("buggy(0)={}, std(0)={}", is_power_of_two_buggy(0), 0u32.is_power_of_two());
 ```
 
 <details>
@@ -366,7 +362,7 @@ fn main() {
         let r = snap_to_step(v, step);
         assert!(r <= v && r % step == 0 && (v - r) < step && r == exp);
     }
-    println!("snap_to_step properties verified");
+    println!("snap_to_step properties verified"); // snap_to_step properties verified
 }
 ```
 

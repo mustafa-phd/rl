@@ -15,12 +15,10 @@
 تُعيد `chunks_exact(8)` شرائح ديناميكية `&[f32]` قد تُعيق إثبات الطول في LLVM، أما **`a.as_chunks::<8>()`** (المستقرة منذ Rust 1.88) فتُعيد زوجًا `(&[[f32; 8]], &[f32])` حيث يثبت النوع نفسه وجود `8` عناصر بالضبط في كل كتلة فيُحذف فحص الحدود تمامًا:
 
 ```rust
-fn main() {
-    let data = [1.0f32, 2.0, 3.0, 4.0, 5.0];
-    let (chunks, rem) = data.as_chunks::<4>();
-    assert_eq!(chunks, &[[1.0, 2.0, 3.0, 4.0]]);
-    assert_eq!(rem, &[5.0]);
-}
+let data = [1.0f32, 2.0, 3.0, 4.0, 5.0];
+let (chunks, rem) = data.as_chunks::<4>();
+assert_eq!(chunks, &[[1.0, 2.0, 3.0, 4.0]]);
+assert_eq!(rem, &[5.0]);
 ```
 
 بهذا الفصل الصريح بين الكتل الثابتة (`chunks`) والذيل (`rem`)، يرى المترجم طولًا مضمونًا لكل دورة.
@@ -65,6 +63,7 @@ fn main() {
     let b = [2.0f32; 10];
     assert_eq!(dot_product_auto_simd(&a, &b), 20.0);
     println!("dot={}", dot_product_auto_simd(&a, &b));
+    // dot=20
 }
 ```
 
@@ -208,7 +207,7 @@ fn main() {
     add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]); // شريحة غير محاذية!
     add_slices_i32_scalar(&a[1..], &b[1..], &mut out_scalar[1..]);
     assert_eq!(out_simd, out_scalar);
-    println!("hoisted_simd_ok={:?}", &out_simd[1..5]);
+    println!("hoisted_simd_ok={:?}", &out_simd[1..5]); // hoisted_simd_ok=[2147483647, 11, 22, 33]
 }
 ```
 
@@ -318,11 +317,9 @@ fn main() {
 ماذا ترجع `data.as_chunks::<4>()` عند استدعائها على مصفوفة بطول 10 عناصر؟
 
 ```rust
-fn main() {
-    let data = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    let (chunks, remainder) = data.as_chunks::<4>();
-    println!("chunks={}, remainder={remainder:?}", chunks.len());
-}
+let data = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+let (chunks, remainder) = data.as_chunks::<4>();
+println!("chunks={}, remainder={remainder:?}", chunks.len());
 ```
 
 <details>
@@ -361,6 +358,7 @@ fn main() {
     xor_slices_fast(&mut buf, &mask);
     assert_eq!(buf, [0x55u8; 19]);
     println!("xor 19 bytes ok");
+    // xor 19 bytes ok
 }
 ```
 

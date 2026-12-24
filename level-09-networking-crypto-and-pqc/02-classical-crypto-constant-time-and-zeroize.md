@@ -60,10 +60,8 @@ fn mask_from_bit(bit: u8) -> u8 {
     0u8.wrapping_sub(std::hint::black_box(bit & 1))
 }
 
-fn main() {
-    assert_eq!(mask_from_bit(0), 0x00);
-    assert_eq!(mask_from_bit(1), 0xFF);
-}
+assert_eq!(mask_from_bit(0), 0x00);
+assert_eq!(mask_from_bit(1), 0xFF);
 ```
 
 ### 2. مسح السرّ حتميًا عند الخروج من النطاق (`Drop` + `write_volatile`)
@@ -161,6 +159,7 @@ fn main() {
     ct_cswap_u32(1, &mut left, &mut right);
     assert_eq!((left, right), (0xAABB_CCDD, 0x1122_3344));
     println!("constant-time tag mask & cswap passed; schedule will zeroize on drop");
+    // constant-time tag mask & cswap passed; schedule will zeroize on drop
 } // هنا يُستدعى Drop وتُمسح كلمات الجولات والوسم حتميًا
 ```
 
@@ -174,14 +173,12 @@ struct TlsClientConfig {
     alpn_port: u16,
 }
 
-fn main() {
-    let cfg = TlsClientConfig {
-        server_name: "vault.internal",
-        ticket_key: [0x55; 16],
-        alpn_port: 8443,
-    };
-    println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't implement `Debug`
-}
+let cfg = TlsClientConfig {
+    server_name: "vault.internal",
+    ticket_key: [0x55; 16],
+    alpn_port: 8443,
+};
+println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't implement `Debug`
 ```
 
 **لماذا يفشل (وهي ميزة أمنية!)؟** إزالة `#[derive(Debug)]` (أو تطبيق `fmt::Debug` يدويًا عبر `DebugStruct::finish_non_exhaustive` لإخفاء الحقول الحساسة) ومنع `Clone`/`Copy` عن هياكل الإعدادات والأسرار يمنع تسريب المفاتيح في السجلات (`tracing`/`log`) أو مضاعفة نسخها غير المصفَّرة في الذاكرة.
@@ -661,7 +658,7 @@ fn main() {
     let s = SecretKeyWords(vec![0xDEAD_BEEF_CAFE_BABEu64, 0x0123_4567_89AB_CDEF]);
     let dbg = format!("{s:?}");
     assert_eq!(dbg, "SecretKeyWords { word_count: 2, .. }");
-    println!("{dbg}");
+    println!("{dbg}"); // SecretKeyWords { word_count: 2, .. }
 }
 ```
 

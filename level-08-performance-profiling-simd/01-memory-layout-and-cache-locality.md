@@ -135,6 +135,7 @@ fn main() {
     // Niche Optimization: Option<&T> حجمه نفس &T بالضبط لأن المرجع لا يكون null أبدًا
     assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
     println!("LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B");
+    // LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B
 }
 ```
 
@@ -188,6 +189,7 @@ fn main() {
     // خطوة 4160B (65 * 64B): توزيع كامل على جميع المجموعات الـ 64
     assert_eq!(unique_sets_touched(4160, 64), 64);
     println!("stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)");
+    // stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)
 }
 ```
 
@@ -252,6 +254,7 @@ fn main() {
     transpose_tiled(&src, &mut dst_tiled, n, 16);
     assert_eq!(dst_naive, dst_tiled);
     println!("tiled transpose {n}x{n} verified");
+    // tiled transpose 64x64 verified
 }
 ```
 
@@ -315,11 +318,9 @@ fn main() {
 use std::mem::size_of;
 use std::num::NonZeroU32;
 
-fn main() {
-    println!("Option<u32>={}, Option<NonZeroU32>={}",
-        size_of::<Option<u32>>(),
-        size_of::<Option<NonZeroU32>>());
-}
+println!("Option<u32>={}, Option<NonZeroU32>={}",
+    size_of::<Option<u32>>(),
+    size_of::<Option<NonZeroU32>>());
 ```
 
 <details>
@@ -364,6 +365,7 @@ fn main() {
     assert_eq!(size_of::<DmaDescRaw>(), 24);
     assert_eq!(size_of::<DmaDescCompact>(), 16);
     println!("DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)");
+    // DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)
 }
 ```
 

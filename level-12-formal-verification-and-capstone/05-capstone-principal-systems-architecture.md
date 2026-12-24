@@ -56,13 +56,11 @@
 - **لماذا `core::array::from_fn(|_| None)` بدل `[None; N]`؟** لأن الصيغة `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما الإطارات الإنتاجية تملك `Vec<u8>` أو `String` (ليست `Copy`). الدالة `from_fn` تُنشئ كل خانة `None` مستقلة دون اشتراط `Copy` أو `Default`:
 
 ```rust
-fn main() {
-    // [None; 3] تفشل هنا لأن Option<String> ليست Copy؛ بينما from_fn تبني كل خانة مستقلة
-    let mut slots: [Option<String>; 3] = core::array::from_fn(|_| None);
-    slots[0] = Some(String::from("frame-0"));
-    assert_eq!(slots[0].as_deref(), Some("frame-0"));
-    assert_eq!(slots[1], None);
-}
+// [None; 3] تفشل هنا لأن Option<String> ليست Copy؛ بينما from_fn تبني كل خانة مستقلة
+let mut slots: [Option<String>; 3] = core::array::from_fn(|_| None);
+slots[0] = Some(String::from("frame-0"));
+assert_eq!(slots[0].as_deref(), Some("frame-0"));
+assert_eq!(slots[1], None);
 ```
 
 بعد أن رأيت كيف تهيّئ `core::array::from_fn` مصفوفة مكدس ثابتة السعة دون اشتراط `Copy`، نجمع الآن الركائز الثلاث في نواة مصغّرة قابلة للبرهان الصوري.
@@ -128,7 +126,7 @@ fn main() {
     assert_eq!(stack.push(9), Err(9)); // رفض صريح بدل OOM أو panic!
     assert_eq!(stack.pop(), Some(8));
     assert_eq!(stack.pop(), Some(7));
-    println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len());
+    println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len()); // capstone core ok: seq=7 payload_len=2
 }
 ```
 
@@ -286,11 +284,9 @@ fn admit(closed: bool) -> Admission {
     if closed { Admission::ShuttingDown } else { Admission::Accepted }
 }
 
-fn main() {
-    let buffered = 3usize;
-    let late_submit = admit(true);
-    println!("late={late_submit:?}, drained={buffered}");
-}
+let buffered = 3usize;
+let late_submit = admit(true);
+println!("late={late_submit:?}, drained={buffered}");
 ```
 
 <details>
@@ -336,7 +332,7 @@ fn main() {
     assert_eq!(encode_and_push(2, b"ok", &mut q, 2), Ok(()));
     assert_eq!(encode_and_push(3, b"ok", &mut q, 2), Err("backpressure: full"));
     assert_eq!(q, vec![1, 2]);
-    println!("capstone admission invariants verified");
+    println!("capstone admission invariants verified"); // capstone admission invariants verified
 }
 ```
 

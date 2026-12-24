@@ -43,10 +43,8 @@ fn index_mask(idx: usize, len: usize) -> usize {
     !((idx | diff) as isize >> (usize::BITS - 1)) as usize
 }
 
-fn main() {
-    assert_eq!(index_mask(2, 5), usize::MAX); // داخل الحدود -> يمرّر الفهرس كما هو
-    assert_eq!(index_mask(5, 5), 0);          // خارج الحدود -> يصفّر الفهرس تخمينيًا
-}
+assert_eq!(index_mask(2, 5), usize::MAX); // داخل الحدود -> يمرّر الفهرس كما هو
+assert_eq!(index_mask(5, 5), 0);          // خارج الحدود -> يصفّر الفهرس تخمينيًا
 ```
 
 الآن نجمع بين المسح الكامل ثابت الزمن (`ct_lookup`) وحارس النافذة المقاوم للتنفيذ التخميني (`spectre_read_window`) مع إخفاء `offset` و `len` عبر `black_box`:
@@ -92,7 +90,7 @@ fn main() {
     assert_eq!(spectre_read_window(&frame, 2, 5), None);
     assert_eq!(spectre_read_window(&frame, 2, sign_bit), None);
     assert_eq!(spectre_read_window(&frame, 2, usize::MAX), None);
-    println!("spectre window guard & constant-time lookup verified");
+    println!("spectre window guard & constant-time lookup verified"); // spectre window guard & constant-time lookup verified
 }
 ```
 
@@ -175,7 +173,7 @@ fn main() {
         assert_eq!(format!("{secret:#?}"), "WipedSliceGuard([REDACTED])");
     } // هنا يُنفَّذ Drop تلقائيًا فيُصفّر `backing` ويمنع DSE
     assert_eq!(backing, [0u8; 4]);
-    println!("WipedSliceGuard redaction & drop zeroization verified");
+    println!("WipedSliceGuard redaction & drop zeroization verified"); // WipedSliceGuard redaction & drop zeroization verified
 }
 ```
 
@@ -212,7 +210,7 @@ fn verify_tag_and_select(expected: &[u8; 32], actual: &[u8; 32], secret: u32, fa
 fn corrupt_rodata(ro: &[u8]) {
     ro[0] = 0x90; // خطأ ترجمة E0594: cannot assign to `ro[_]`, which is behind a `&` reference
 }
-fn main() { corrupt_rodata(b"CONST"); }
+corrupt_rodata(b"CONST");
 ```
 
 **لماذا يفشل؟** `&[u8]` يمنع التعديل وقت الترجمة بالخطأ **`E0594`**، وعلى مستوى العتاد تُوسم صفحات الثوابت للقراءة فقط وصفحات البيانات بـ **`NX/DEP`** لمنع حقن الشيفرة.
@@ -334,7 +332,7 @@ fn ct_select(cond: bool, a: u32, b: u32) -> u32 {
     let mask = 0u32.wrapping_sub(std::hint::black_box(cond as u32));
     (a & mask) | (b & !mask)
 }
-fn main() { println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99)); }
+println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99));
 ```
 
 <details>
@@ -362,7 +360,7 @@ fn main() {
     let (mut x, mut y) = (11, 22);
     ct_swap(false, &mut x, &mut y); assert_eq!((x, y), (11, 22));
     ct_swap(true, &mut x, &mut y);  assert_eq!((x, y), (22, 11));
-    println!("ct_swap verified");
+    println!("ct_swap verified"); // ct_swap verified
 }
 ```
 

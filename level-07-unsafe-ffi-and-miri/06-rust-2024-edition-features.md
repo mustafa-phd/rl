@@ -47,10 +47,8 @@ POSIX env   :   env::set_var(...) (آمنة!)    ===>   unsafe { env::set_var(..
 - **حرفيات نصوص C (`c"rust2024"`):** تُنتج مرجع `&'static CStr` منتهيًا ببايت `\0` وقت الترجمة بصفر تخصيص:
 
 ```rust
-fn main() {
-    let label = c"rust2024";
-    assert_eq!(label.to_bytes(), b"rust2024");
-}
+let label = c"rust2024";
+assert_eq!(label.to_bytes(), b"rust2024");
 ```
 
 والآن نجمع التصدير والاستيراد الآمن والمشروط وحرفية `c"..."` في مثال واحد متكامل:
@@ -98,6 +96,7 @@ fn main() {
 
     assert_eq!((pct, clamped, c_len), (100, c_int::MAX, 8));
     println!("pct={pct} | clamped={clamped} | c_len={c_len}");
+    // pct=100 | clamped=2147483647 | c_len=8
 }
 ```
 
@@ -140,6 +139,7 @@ fn main() {
     assert_eq!(SAFE_REQUESTS.load(Ordering::Relaxed), 1);
     assert_eq!(raw_val, 1);
     println!("safe_requests=1 | raw_counter={raw_val}");
+    // safe_requests=1 | raw_counter=1
 }
 ```
 
@@ -174,6 +174,7 @@ fn main() {
     let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() };
     assert_eq!(zeroed_u32, 0);
     println!("never-fallback-safe: val={val}, zeroed={zeroed_u32}");
+    // never-fallback-safe: val=0, zeroed=0
 }
 ```
 
@@ -207,9 +208,7 @@ fn main() {
 
 ```rust
 // ❌ في Rust 2024 أصبحت std::env::set_var و std::env::remove_var دوال unsafe fn!
-fn main() {
-    std::env::set_var("APP_MODE", "prod"); // خطأ ترجمة E0133: call to unsafe function `std::env::set_var` is unsafe
-}
+std::env::set_var("APP_MODE", "prod"); // خطأ ترجمة E0133: call to unsafe function `std::env::set_var` is unsafe
 ```
 
 **لماذا يفشل؟** على أنظمة POSIX يقرأ كل من `getenv` (في مكتبات C وFFI) و`std::env::var` مؤشّر **`environ`** العام دون قفل متزامن؛ فاستدعاء `setenv`/`unsetenv` من خيط بينما يقرأ خيط آخر أو مكتبة C يسبّب **سباق بيانات (Data Race = UB)** وتحطمًا عشوائيًا في الذاكرة.
@@ -281,6 +280,7 @@ fn main() {
     let observed = unsafe { *p_const };
     assert_eq!((updated, observed), (0b0110, 0b0110));
     println!("flags={updated:#06b}");
+    // flags=0b0110
 }
 ```
 

@@ -49,12 +49,10 @@ fn main() {
 ```rust
 use std::ffi::{CStr, CString};
 
-fn main() {
-    let owned = CString::new("rust-ffi").expect("بلا بايت NUL داخلي");
-    // SAFETY: `owned` حيّ و`as_ptr()` يشير إلى نص صالح منتهٍ ببايت NUL.
-    let borrowed = unsafe { CStr::from_ptr(owned.as_ptr()) };
-    assert_eq!(borrowed.to_bytes(), b"rust-ffi");
-}
+let owned = CString::new("rust-ffi").expect("بلا بايت NUL داخلي");
+// SAFETY: `owned` حيّ و`as_ptr()` يشير إلى نص صالح منتهٍ ببايت NUL.
+let borrowed = unsafe { CStr::from_ptr(owned.as_ptr()) };
+assert_eq!(borrowed.to_bytes(), b"rust-ffi");
 ```
 
 بفضل `CString`/`CStr` نضمن أن حدود النص واضحة تمامًا للطرفين دون قراءة خارج المخزن.
@@ -125,6 +123,7 @@ fn main() {
     // SAFETY: الدالة `abs` من libc صالحة لأي `c_int` ما عدا `c_int::MIN` (فيضان بإشارة = UB)، وهنا `-42 != c_int::MIN`.
     let positive = unsafe { abs(-42) }; // استدعاء دالة C
     println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
+    // status=0, digits=5, abs=42
 }
 ```
 
@@ -274,6 +273,7 @@ fn main() {
     let cb: NullableCb = Some(scale_by_two);
     let _portable_ch: c_char = b'A' as c_char;
     println!("flag={flag}, cb={}", cb.map_or(-1, |f| f(21)));
+    // flag=true, cb=42
 }
 ```
 
@@ -384,9 +384,7 @@ cbindgen --config cbindgen.toml --crate my_ffi_crate --output include/my_ffi.h
 ```rust
 use std::ffi::CString;
 
-fn main() {
-    println!("{:?}", CString::new("abc\0def").is_err());
-}
+println!("{:?}", CString::new("abc\0def").is_err());
 ```
 
 <details>
@@ -431,6 +429,7 @@ fn main() {
     // SAFETY: `&mut res` مؤشر صالح ومحاذًى لمتغير `c_int` حيّ قابل للكتابة.
     assert_eq!(unsafe { rust_add_checked(c_int::MAX, 1, &mut res) }, -1);
     println!("res={res}");
+    // res=42
 }
 ```
 

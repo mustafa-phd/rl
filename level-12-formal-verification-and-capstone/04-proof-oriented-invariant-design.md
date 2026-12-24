@@ -21,10 +21,8 @@ impl<const N: usize> Bank<N> {
     fn capacity(&self) -> usize { N }
 }
 
-fn main() {
-    let small = Bank([1, 2, 3, 4]);
-    assert_eq!(small.capacity(), 4);
-}
+let small = Bank([1, 2, 3, 4]);
+assert_eq!(small.capacity(), 4);
 ```
 
 ### اللبنة 2: بوابة البناء (`Smart Constructor`) عبر `bool::then_some` مقابل `bool::then`
@@ -36,10 +34,8 @@ fn parse_slot(raw: u8, max_slots: usize) -> Option<u8> {
     (usize::from(raw) < max_slots).then_some(raw)
 }
 
-fn main() {
-    assert_eq!(parse_slot(2, 4), Some(2));
-    assert_eq!(parse_slot(4, 4), None);
-}
+assert_eq!(parse_slot(2, 4), Some(2));
+assert_eq!(parse_slot(4, 4), None);
 ```
 
 الآن نجمع `Const Generics` مع بوابة البناء في النوع المضغوط `RegisterId<BANKS>` بحجم بايت واحد فقط:
@@ -79,7 +75,7 @@ fn main() {
     assert_eq!(core::mem::size_of::<RegisterId<4>>(), 1);
     assert_eq!(load_register(&regs, id), 0x30);
     assert!(RegisterId::<4>::from_wire(4).is_none());
-    println!("proof-oriented RegisterId verified");
+    println!("proof-oriented RegisterId verified"); // proof-oriented RegisterId verified
 }
 ```
 
@@ -112,10 +108,8 @@ mod kernel {
     }
 }
 
-fn main() {
-    // ❌ محاولة تجاوز بوابة الإنشاء وبناء النوع مباشرةً بقائمة فارغة!
-    let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // خطأ ترجمة E0603: tuple struct constructor `NonEmptyVec` is private
-}
+// ❌ محاولة تجاوز بوابة الإنشاء وبناء النوع مباشرةً بقائمة فارغة!
+let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // خطأ ترجمة E0603: tuple struct constructor `NonEmptyVec` is private
 ```
 
 **لماذا يفشل؟** إخفاء الحقل الداخلي داخل وحدة (`mod kernel`) يجعل **دوال البناء (`new`) هي الحارس الوحيد للثابت (`Representation Invariant`)**؛ لو كان الحقل `pub` لاُخترق الثابت من أي مكان وانهار البرهان!
@@ -245,7 +239,7 @@ fn main() {
     let valid_mac = verifier.compute_mac(42, 9001);
     let auth = hs.authenticate(&valid_mac, &verifier).ok().expect("valid MAC must succeed");
     assert_eq!(auth.channel_binding(), (42, 9001));
-    println!("verifier-gated sealed typestate verified (0B overhead)");
+    println!("verifier-gated sealed typestate verified (0B overhead)"); // verifier-gated sealed typestate verified (0B overhead)
 }
 ```
 
@@ -291,7 +285,7 @@ fn main() {
     assert_eq!(auth::ApiToken::parse("bad_12345678"), Err(auth::ParseErr::BadPrefix));
     let tok = auth::ApiToken::parse("tok_9f2a77bc").unwrap();
     assert!(authorize(&tok));
-    println!("parse-dont-validate token verified: id={}", tok.key_id());
+    println!("parse-dont-validate token verified: id={}", tok.key_id()); // parse-dont-validate token verified: id=9f2a
 }
 ```
 
@@ -369,7 +363,7 @@ fn main() {
     assert!(!handle_request(&mut state, 50, &mut audit_log)); // يرفض بلا فيضان ولا كسر للثابت
     assert_eq!(state.used(), 60);
     assert_eq!(audit_log.len(), 2);
-    println!("functional core + imperative shell verified");
+    println!("functional core + imperative shell verified"); // functional core + imperative shell verified
 }
 ```
 
@@ -460,7 +454,7 @@ fn main() {
     assert!(interval::ClosedInterval::new(10, 5).is_none());
     let iv = interval::ClosedInterval::new(10, 25).unwrap();
     assert_eq!(iv.span(), 15);
-    println!("ClosedInterval span={} invariant preserved", iv.span());
+    println!("ClosedInterval span={} invariant preserved", iv.span()); // ClosedInterval span=15 invariant preserved
 }
 ```
 

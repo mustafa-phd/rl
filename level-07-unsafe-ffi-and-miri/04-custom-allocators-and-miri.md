@@ -50,13 +50,11 @@
 ```rust
 use std::mem::MaybeUninit;
 
-fn main() {
-    let mut slot: MaybeUninit<u32> = MaybeUninit::uninit();
-    slot.write(42);
-    // SAFETY: كتبنا قيمة `u32` صالحة في `slot` في السطر السابق مباشرة.
-    let val = unsafe { slot.assume_init() };
-    assert_eq!(val, 42);
-}
+let mut slot: MaybeUninit<u32> = MaybeUninit::uninit();
+slot.write(42);
+// SAFETY: كتبنا قيمة `u32` صالحة في `slot` في السطر السابق مباشرة.
+let val = unsafe { slot.assume_init() };
+assert_eq!(val, 42);
 ```
 
 بذلك نتجنب أي تهيئة مزدوجة مع بقاء نوع `MaybeUninit<u32>` حاجزًا يمنع القراءة العرضية قبل الكتابة.
@@ -68,10 +66,8 @@ fn main() {
 ```rust
 use std::alloc::Layout;
 
-fn main() {
-    let layout = Layout::new::<u64>();
-    assert_eq!((layout.size(), layout.align()), (8, 8));
-}
+let layout = Layout::new::<u64>();
+assert_eq!((layout.size(), layout.align()), (8, 8));
 ```
 
 الآن نجمع `MaybeUninit` و`Layout` مع `alloc`/`ptr.write`/`ptr.read`/`dealloc` في المثال العملي الكامل.
@@ -111,6 +107,7 @@ fn manual_alloc_demo() -> u64 {
 
 fn main() {
     println!("squares={:?}, manual={:#X}", init_squares(), manual_alloc_demo());
+    // squares=[1, 4, 9, 16], manual=0x1337
 }
 ```
 
@@ -120,11 +117,9 @@ fn main() {
 use std::mem::MaybeUninit;
 
 // ❌ محاولة قراءة MaybeUninit مباشرة كـ u32 بدون استدعاء assume_init داخل unsafe
-fn main() {
-    let x: MaybeUninit<u32> = MaybeUninit::uninit();
-    let y: u32 = x; // خطأ ترجمة E0308: متوقع u32 ووُجد MaybeUninit<u32>
-    println!("{y}");
-}
+let x: MaybeUninit<u32> = MaybeUninit::uninit();
+let y: u32 = x; // خطأ ترجمة E0308: متوقع u32 ووُجد MaybeUninit<u32>
+println!("{y}");
 ```
 
 **لماذا يفشل؟** `MaybeUninit<T>` يغلّف القيمة لحمايتك من قراءة ذاكرة غير مهيأة (وهو **UB فوري** حتى لـ `u8` أو `bool`) ويمنع تشغيل `Drop` تلقائيًا على ذاكرة غير مهيأة.
@@ -195,6 +190,7 @@ fn main() {
     let (_ok_a, ok_b) = init_pair(|| DropCount(&drops), || 7u8);
     assert_eq!(ok_b, 7);
     println!("unwind_drops={}", drops.get());
+    // unwind_drops=1
 }
 ```
 
@@ -296,6 +292,7 @@ fn main() {
     assert!(res.is_err());
     assert_eq!(drops.get(), 1);
     println!("record={}, panic_drops={}", rec.as_ref(), drops.get());
+    // record=42, panic_drops=1
 }
 ```
 
@@ -379,17 +376,15 @@ first: MaybeUninit<A>
 ```rust
 use std::alloc::{alloc, dealloc, Layout};
 
-fn main() {
-    let layout = Layout::new::<String>();
-    // SAFETY: `layout` غير صفري لـ `String`؛ نتحقق من `!ptr.is_null()` قبل `write`، ونستدعي `drop_in_place` قبل `dealloc` بنفس `layout`.
-    unsafe {
-        let ptr = alloc(layout) as *mut String;
-        assert!(!ptr.is_null(), "فشل تخصيص الذاكرة");
-        ptr.write(String::from("hi"));
-        println!("{}", &*ptr);
-        ptr.drop_in_place(); // تحرير String الداخلي قبل تحرير الـ Heap
-        dealloc(ptr as *mut u8, layout);
-    }
+let layout = Layout::new::<String>();
+// SAFETY: `layout` غير صفري لـ `String`؛ نتحقق من `!ptr.is_null()` قبل `write`، ونستدعي `drop_in_place` قبل `dealloc` بنفس `layout`.
+unsafe {
+    let ptr = alloc(layout) as *mut String;
+    assert!(!ptr.is_null(), "فشل تخصيص الذاكرة");
+    ptr.write(String::from("hi"));
+    println!("{}", &*ptr);
+    ptr.drop_in_place(); // تحرير String الداخلي قبل تحرير الـ Heap
+    dealloc(ptr as *mut u8, layout);
 }
 ```
 
@@ -423,6 +418,7 @@ fn make_zero_to_n() -> [usize; 5] {
 fn main() {
     assert_eq!(make_zero_to_n(), [0, 1, 2, 3, 4]);
     println!("{:?}", make_zero_to_n());
+    // [0, 1, 2, 3, 4]
 }
 ```
 

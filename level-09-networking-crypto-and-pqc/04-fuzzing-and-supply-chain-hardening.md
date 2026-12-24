@@ -124,10 +124,8 @@ fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
     Some((tag, value))
 }
 
-fn main() {
-    assert_eq!(parse_tlv_fast(&[0x0A, 2, 0xCA, 0xFE]), Some((0x0A, &[0xCA, 0xFE][..])));
-    assert_eq!(parse_tlv_fast(&[0x0A, 9, 0xCA]), None);
-}
+assert_eq!(parse_tlv_fast(&[0x0A, 2, 0xCA, 0xFE]), Some((0x0A, &[0xCA, 0xFE][..])));
+assert_eq!(parse_tlv_fast(&[0x0A, 9, 0xCA]), None);
 ```
 
 #### 2. الجمع المفحوص `checked_add` وتوحيد شرائح العيّنات (`&[][..]`)
@@ -354,9 +352,7 @@ fn safe_slice(body: &[u8], len: usize) -> Option<&[u8]> {
     body.get(..len) // آمن تمامًا بدل &body[..len]
 }
 
-fn main() {
-    println!("{:?}", safe_slice(&[0xAA], 200));
-}
+println!("{:?}", safe_slice(&[0xAA], 200));
 ```
 
 <details>
@@ -398,7 +394,7 @@ fn main() {
     regression_from_fuzz_artifacts();
     assert_eq!(parse_frame_safe(&[]), None);
     assert_eq!(parse_frame_safe(&[0x00, 0x02, 0xAA, 0xBB]), Some((2, &[0xAA, 0xBB][..])));
-    println!("hardened frame parser + fuzz regressions ok");
+    println!("hardened frame parser + fuzz regressions ok"); // hardened frame parser + fuzz regressions ok
 }
 ```
 
