@@ -55,7 +55,7 @@ pub fn fuzz_target_bytes(data: &[u8]) -> FuzzReport {
 
     // 1) فحص decode_exact + Roundtrip لأي إطار كامل صالح
     if let Ok(frame) = decode_exact(data) {
-        let reencoded = encode_frame(frame).expect("valid decoded frame must always re-encode");
+        let reencoded = encode_frame(frame);
         assert_eq!(reencoded.as_slice(), data);
     }
 
@@ -71,8 +71,7 @@ pub fn fuzz_target_bytes(data: &[u8]) -> FuzzReport {
                 assert!(consumed <= slice.len());
                 report.frames_decoded += 1;
 
-                let owned = frame_ref.to_owned_frame();
-                match queue.try_push(owned) {
+                match queue.try_push_with(|| frame_ref.to_owned_frame()) {
                     Ok(()) => report.frames_enqueued += 1,
                     Err(_) => report.backpressure_rejects += 1,
                 }
@@ -130,11 +129,8 @@ fn edge_case_seeds() -> Vec<Vec<u8>> {
         vec![b'R', b'L', 1, 1, 0, 0, 0, 1, 0xFF, 0xFF, 0, 0], // طول مبالغ فيه
     ];
 
-    if let Ok(f1) =
-        Frame::new(FrameKind::Telemetry, 1, b"temp=42".to_vec()).and_then(|f| f.encode())
-    {
-        if let Ok(f2) =
-            Frame::new(FrameKind::Command, 2, b"throttle".to_vec()).and_then(|f| f.encode())
+    if let Ok(f1) = Frame::new(FrameKind::Telemetry, 1, b"temp=42".to_vec()).map(|f| f.encode()) {
+        if let Ok(f2) = Frame::new(FrameKind::Command, 2, b"throttle".to_vec()).map(|f| f.encode())
         {
             let mut concat = f1.clone();
             concat.extend_from_slice(&f2);
@@ -221,8 +217,7 @@ mod tests {
             if i % 4 == 0 {
                 let wire = Frame::new(FrameKind::Telemetry, i, vec![(i & 0xFF) as u8; 4])
                     .unwrap()
-                    .encode()
-                    .unwrap();
+                    .encode();
                 if handle.submit_raw(&wire).await.is_ok() {
                     valid_submitted += 1;
                 }

@@ -285,11 +285,25 @@ pub struct CapstoneService<const N: usize> {
 
 impl<const N: usize> CapstoneService<N> {
     /// تشغيل الخدمة مع معالج إطارات غير متزامن `handler`.
+    ///
+    /// تفرض السعة `N > 0` وقت الترجمة عبر `const { assert!(N > 0, ...) }`
+    /// لمنع إنشاء خدمة بطابور صفري يرفض أو يعلّق جميع الطلبات:
+    ///
+    /// ```compile_fail,E0080
+    /// use level_12_verification::service::{CapstoneService, ServiceConfig};
+    ///
+    /// // ❌ خطأ ترجمة E0080: السعة N يجب أن تكون أكبر من الصفر
+    /// let _svc = CapstoneService::<0>::spawn(ServiceConfig::default(), |_frame| async {});
+    /// ```
     pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self
     where
         F: FnMut(Frame) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send,
     {
+        const {
+            assert!(N > 0, "CapstoneService capacity N must be greater than 0");
+        }
+
         let shared = Arc::new(SharedState {
             lifecycle: AtomicU8::new(LIFECYCLE_RUNNING),
             counters: ServiceCounters::default(),
@@ -399,7 +413,7 @@ mod tests {
                 async move {
                     sink.lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push(frame.seq);
+                        .push(frame.seq());
                 }
             },
         );
@@ -415,8 +429,7 @@ mod tests {
         for seq in 1..=6u32 {
             let wire = Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
                 .expect("valid")
-                .encode()
-                .expect("encode");
+                .encode();
             handle.submit_raw(&wire).await.expect("accepted");
         }
 
@@ -445,7 +458,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let release = Arc::clone(&release_clone);
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         release.notified().await;
                     }
@@ -455,10 +468,7 @@ mod tests {
         let handle = service.handle();
 
         // الإطار 1 يسحبه العامل ويتوقف عند الحاجز
-        let f1 = Frame::new(FrameKind::Command, 1, vec![1])
-            .unwrap()
-            .encode()
-            .unwrap();
+        let f1 = Frame::new(FrameKind::Command, 1, vec![1]).unwrap().encode();
         handle.submit_raw(&f1).await.unwrap();
         worker_started.notified().await;
 
@@ -466,17 +476,13 @@ mod tests {
         for seq in 2..=3u32 {
             let wire = Frame::new(FrameKind::Command, seq, vec![seq as u8])
                 .unwrap()
-                .encode()
-                .unwrap();
+                .encode();
             handle.submit_raw(&wire).await.unwrap();
         }
         assert_eq!(handle.queued_len(), 2);
 
         // الإطار 4 يُرفض فورًا بضغط عكسي صريح
-        let f4 = Frame::new(FrameKind::Command, 4, vec![4])
-            .unwrap()
-            .encode()
-            .unwrap();
+        let f4 = Frame::new(FrameKind::Command, 4, vec![4]).unwrap().encode();
         assert_eq!(
             handle.submit_raw(&f4).await,
             Err(ServiceError::BackpressureFull)
@@ -505,7 +511,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let release = Arc::clone(&release_clone);
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         release.notified().await;
                     }
@@ -518,7 +524,6 @@ mod tests {
             Frame::new(FrameKind::Heartbeat, seq, vec![])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         handle.submit_raw(&mk(1)).await.unwrap();
@@ -556,8 +561,7 @@ mod tests {
         for seq in 0..4u32 {
             let wire = Frame::new(FrameKind::Telemetry, seq, vec![0x55])
                 .unwrap()
-                .encode()
-                .unwrap();
+                .encode();
             handle.submit_raw(&wire).await.unwrap();
         }
 
@@ -568,8 +572,7 @@ mod tests {
         // أي إرسال بعد الإغلاق يُرفض بوضوح دون جمود
         let late = Frame::new(FrameKind::Heartbeat, 99, vec![])
             .unwrap()
-            .encode()
-            .unwrap();
+            .encode();
         assert_eq!(
             handle.submit_raw(&late).await,
             Err(ServiceError::ShuttingDown)
@@ -582,7 +585,6 @@ mod tests {
             Frame::new(FrameKind::Command, seq, vec![seq as u8])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         // 1) سياسة RejectWhenFull: لا تقبل إطارات جديدة في طابور عامل منهار
@@ -591,7 +593,7 @@ mod tests {
                 backpressure: BackpressurePolicy::RejectWhenFull,
             },
             |frame| async move {
-                if frame.seq == 1 {
+                if frame.seq() == 1 {
                     panic!("simulated worker panic under RejectWhenFull");
                 }
             },
@@ -631,7 +633,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let trigger = Arc::clone(&panic_clone);
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         trigger.notified().await;
                         panic!("simulated worker panic under WaitWithTimeout");
@@ -711,8 +713,7 @@ mod tests {
 
         let late = Frame::new(FrameKind::Heartbeat, 1, vec![])
             .unwrap()
-            .encode()
-            .unwrap();
+            .encode();
         assert!(matches!(
             handle.submit_raw(&late).await,
             Err(ServiceError::ShuttingDown | ServiceError::WorkerExited)
@@ -725,7 +726,6 @@ mod tests {
             Frame::new(FrameKind::Command, seq, vec![seq as u8])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         let worker_started = Arc::new(Notify::new());
@@ -745,7 +745,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let _keep_alive = &drop_signal;
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         std::future::pending::<()>().await;
                     }
@@ -794,7 +794,6 @@ mod tests {
             Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         let worker_started = Arc::new(Notify::new());
@@ -810,7 +809,7 @@ mod tests {
             let started = Arc::clone(&started_clone);
             let _keep_alive = &drop_signal;
             async move {
-                if frame.seq == 1 {
+                if frame.seq() == 1 {
                     started.notify_one();
                     std::future::pending::<()>().await;
                 }
@@ -847,7 +846,6 @@ mod tests {
             Frame::new(FrameKind::Heartbeat, seq, vec![])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         let worker_started = Arc::new(Notify::new());
@@ -863,7 +861,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let release = Arc::clone(&release_clone);
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         release.notified().await;
                     }
@@ -902,7 +900,6 @@ mod tests {
             Frame::new(FrameKind::Command, seq, vec![seq as u8])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         // 1) الإيقاظ عند الإغلاق المنظّم (shutdown)
@@ -919,7 +916,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let release = Arc::clone(&release_clone);
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         release.notified().await;
                     }
@@ -968,7 +965,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let trigger = Arc::clone(&panic_clone);
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         trigger.notified().await;
                         panic!("simulated worker panic under WaitWithTimeout(Duration::MAX)");
@@ -1004,7 +1001,6 @@ mod tests {
             Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         let worker_started = Arc::new(Notify::new());
@@ -1020,7 +1016,7 @@ mod tests {
                 let started = Arc::clone(&started_clone);
                 let release = Arc::clone(&release_clone);
                 async move {
-                    if frame.seq == 1 {
+                    if frame.seq() == 1 {
                         started.notify_one();
                         release.notified().await;
                     }
@@ -1055,8 +1051,7 @@ mod tests {
 
         let valid = Frame::new(FrameKind::Heartbeat, 1, vec![])
             .unwrap()
-            .encode()
-            .unwrap();
+            .encode();
         handle.submit_raw(&valid).await.unwrap();
 
         let report = service.shutdown().await.unwrap();
@@ -1076,7 +1071,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_submit_after_worker_panic_returns_worker_exited_without_mutating_metrics() {
         let service = CapstoneService::<2>::spawn(ServiceConfig::default(), |frame| async move {
-            if frame.seq == 1 {
+            if frame.seq() == 1 {
                 panic!("simulated worker panic before malformed submit");
             }
         });
@@ -1084,8 +1079,7 @@ mod tests {
 
         let trigger = Frame::new(FrameKind::Command, 1, vec![0xAA])
             .unwrap()
-            .encode()
-            .unwrap();
+            .encode();
         handle.submit_raw(&trigger).await.unwrap();
 
         while !service.worker.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -1143,7 +1137,7 @@ mod tests {
             let started = Arc::clone(&started_clone);
             let release = Arc::clone(&release_clone);
             async move {
-                if frame.seq == 1 {
+                if frame.seq() == 1 {
                     started.notify_one();
                     release.notified().await;
                 }
@@ -1155,7 +1149,6 @@ mod tests {
             Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         handle.submit_raw(&mk(1)).await.unwrap();
@@ -1182,7 +1175,6 @@ mod tests {
             Frame::new(FrameKind::Command, seq, vec![seq as u8; 64])
                 .unwrap()
                 .encode()
-                .unwrap()
         };
 
         // 1) RejectWhenFull: لا يُستدعى المُغلق عند الامتلاء
@@ -1200,7 +1192,7 @@ mod tests {
                     let started = Arc::clone(&started_clone);
                     let release = Arc::clone(&release_clone);
                     async move {
-                        if frame.seq == 1 {
+                        if frame.seq() == 1 {
                             started.notify_one();
                             release.notified().await;
                         }
@@ -1250,7 +1242,7 @@ mod tests {
                     let started = Arc::clone(&started_clone);
                     let release = Arc::clone(&release_clone);
                     async move {
-                        if frame.seq == 1 {
+                        if frame.seq() == 1 {
                             started.notify_one();
                             release.notified().await;
                         }
@@ -1331,7 +1323,7 @@ mod tests {
                     let started = Arc::clone(&started_clone);
                     let trigger = Arc::clone(&panic_clone);
                     async move {
-                        if frame.seq == 1 {
+                        if frame.seq() == 1 {
                             started.notify_one();
                             trigger.notified().await;
                             panic!("simulated worker panic for lazy enqueue test");
