@@ -8,7 +8,7 @@
 
 ## مثال عملي متدرّج: محاكاة **Raft** الحتمية (`DST`) في 3 خطوات
 
-نبني نواة المحاكاة الحتمية تدريجيًا من الأسفل للأعلى، بحيث تتحقّق من كل طبقة وحدها قبل دمجها في عنقود متعدد الدورات (وللمختبر الكامل مع `Pre-Vote` و`InstallSnapshot` و`ReadIndex` راجع [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs)):
+نبني نواة المحاكاة الحتمية تدريجيًا من الأسفل للأعلى، بحيث تتحقّق من كل طبقة وحدها قبل دمجها في عنقود متعدد الدورات (وللمختبر الكامل مع `Pre-Vote` و`InstallSnapshot` و`ReadIndex` راجع الواجهة [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) ووحداتها `src/raft_dst/{cluster,node,sim_kernel}.rs`):
 
 ### الخطوة 1: عزل الساعة والعشوائية وطابور الأحداث الحتمي (`Clock` / `Rng` / `BinaryHeap<Reverse<Event>>`)
 
@@ -185,7 +185,7 @@ fn main() {
 }
 ```
 
-> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين لضبط النسخ والضغط في [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs):
+> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين لضبط النسخ والضغط في `src/raft_dst/node.rs` (المُعاد تصديرها عبر [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs)):
 
 - **`next_index[peer]` و `match_index[peer]`:** يبدأ `next_index` عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين، بينما يسجّل `match_index` أعلى فهرس مؤكَّد.
 - **التقدّم الرتيب وبوابة `InstallSnapshot`:** تحوّل `.copied()` المرجع `Option<&usize>` إلى `Option<usize>` لحماية `matched` من الردود المتأخرة، وتُعيد `entry(from).or_insert(floor)` مرجعًا `&mut usize` لتقليص `*next` دون النزول أسفل `floor = match_index + 1`؛ وعندما يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`**.
@@ -314,7 +314,7 @@ let mut sim = turmoil::Builder::new()
 // يعمل المحاكي في خيط واحد وبساعة افتراضية: ساعات من الزمن المحاكى تُختبر في ملي ثوانٍ
 ```
 
-> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدتَي [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (`Pre-Vote`، وضغط السجل `InstallSnapshot`، وتسييج القراءة `ReadIndex`، واختبارات 50 بذرة) و[`bft_dst`](../examples/level-04-tokio/src/bft_dst.rs) (محاكي تعليمي مبسّط ثنائي المرحلة مستوحًى من **HotStuff** وكشف الازدواجية) عبر:
+> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدتَي [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (`src/raft_dst/{cluster,node,sim_kernel}.rs`: `Pre-Vote` و`InstallSnapshot` و`ReadIndex` و50 بذرة) و[`bft_dst`](../examples/level-04-tokio/src/bft_dst.rs) (محاكي تعليمي مبسّط ثنائي المرحلة مستوحًى من **HotStuff** وكشف الازدواجية) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
 
 **توقّع الخطأ القريب قبل القراءة:** في عنقود زوجي مكوَّن من `4` عقد، ماذا يحدث لثابت `Election Safety` إذا عرّفت النصاب بـ `n / 2` بدلًا من `n / 2 + 1` عند انقسام الشبكة إلى نصفين؟
@@ -449,8 +449,8 @@ fn main() {
 
 - **لماذا يتفوق DST على اختبارات التكامل بالشبكة الحقيقية؟** اختبار الشبكة الحقيقي بطيء وغير متكرر؛ أما DST فيضغط ساعات من الانقسامات وإعادة الترتيب في ملي ثوانٍ، وعند فشل ثابت أمان عند `seed=2026` تعيد تشغيل نفس البذرة حتميًا حتى إصلاح العلة.
 - **حدود الحتمية بصراحة:** تكون إعادة الإنتاج حتمية **فقط داخل بيئة المحاكاة أحادية الخيط**؛ تنكسر الحتمية فورًا إذا تسرّب أي مصدر عشوائية خارجي مثل `SystemTime::now()` أو `thread::spawn` غير المُجدوَل أو التكرار على **`HashMap`** (بسبب بذرة `SipHash` العشوائية في كل تشغيل) أو إدخال/إخراج حقيقي من نظام التشغيل.
-- **غياب محاكاة الانهيار وإعادة التشغيل والقرص الدائم (`Crash / Restart` و `fsync`) في `raft_dst.rs`:**
-  - **حدود المحاكي التعليمي:** يحاكي [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) إسقاط الحزم وتأخيرها وإعادة ترتيبها وانقسامات الشبكة في الذاكرة فقط، **لكنه لا يحاكي انهيار العقدة وإعادة تشغيلها مع نموذج قرص دائم مقابل ذاكرة متطايرة (`fsync`)**.
+- **غياب محاكاة الانهيار وإعادة التشغيل والقرص الدائم (`Crash / Restart` و `fsync`) في `raft_dst.rs` و`src/raft_dst/{cluster,node,sim_kernel}.rs`:**
+  - **حدود المحاكي التعليمي:** يحاكي [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) (ووحداته `src/raft_dst/{cluster,node,sim_kernel}.rs`) إسقاط الحزم وتأخيرها وإعادة ترتيبها وانقسامات الشبكة في الذاكرة فقط، **لكنه لا يحاكي انهيار العقدة وإعادة تشغيلها مع نموذج قرص دائم مقابل ذاكرة متطايرة (`fsync`)**.
   - **لماذا `fsync` إلزامي في الإنتاج؟** كما كشفت تقارير **Jepsen** الكلاسيكية مرارًا، نسيان استدعاء **`fsync`** لحفظ `current_term` و **`voted_for`** (ومداخل السجل) على القرص قبل إرسال رد `RequestVote` يسمح لعقدة منهارة بعد إعادة التشغيل بنسيان صوتها السابق والتصويت لمرشّح ثانٍ في **نفس الدورة (`term`)** — مما يكسر **Election Safety** ويسبّب **Split-Brain**! لذلك تتطلب محاكيات DST الإنتاجية (مثل FoundationDB و TigerBeetle) حقن أعطال قرص وإعادة تشغيل وحذف للكتابة غير المُزامَنة بـ `fsync`.
 
 ## خطأ شائع

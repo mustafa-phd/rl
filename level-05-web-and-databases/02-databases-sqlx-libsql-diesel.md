@@ -257,7 +257,7 @@ fn main() { let _ = bad_fetch::<Row>(b"x"); }
 | النمط | الآلية | سلوك التزامن والعزل |
 | --- | --- | --- |
 | **اتصال مشترك بلا قفل (خاطئ)** | حقل `conn: Connection` واحد خلف `Arc` | تداخل `BEGIN`، قراءات وسخة، ومحو كتابات مُقرَّة عند أي `ROLLBACK` |
-| **قاعدة ملف (`File(Database)`)** | فتح `db.connect()` وتطبيق `PRAGMA` (`busy_timeout`، `foreign_keys`، `synchronous`) لكل عملية | عزل `WAL` حقيقي: قراءات على لقطات معتمدة، و`BEGIN IMMEDIATE` ينتظر بنظام، والتراجع معزول تمامًا |
+| **قاعدة ملف (`StoreBackend::File(FilePool)`)** | مجمّع محدود (`8` اتصالات عبر `Semaphore` وحارس RAII `PooledConnection`) يطبّق `PRAGMA` مرة واحدة لكل اتصال جديد ويعيد الاتصالات السليمة | عزل `WAL` حقيقي: قراءات على لقطات معتمدة، و`BEGIN IMMEDIATE` ينتظر بنظام، وإسقاط أي اتصال ملوّث أو ذي معاملة مفتوحة |
 | **قاعدة ذاكرة (`InMemory(tokio::sync::Mutex<Connection>)`)** | قفل `tokio::sync::Mutex` طوال عمر كل استعلام أو كتابة أو معاملة | تسلسل حتمي عبر نقاط `.await` بلا تداخل؛ ويُرفَض `open_connection()` بخطأ صريح لأن كل `connect()` جديد على `:memory:` يفتح قاعدة فارغة منفصلة بلا جدول `items` |
 
 #### لماذا **`BEGIN IMMEDIATE`** يمنع اختناق الترقية (`Write-Upgrade Deadlock`)؟
