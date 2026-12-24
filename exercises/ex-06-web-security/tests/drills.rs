@@ -186,10 +186,12 @@ pub fn upgrade_websocket_origin() {}
             "03_zero_copy_header_lifetime.rs",
             r#"
 pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
-    let _copy = raw_headers.to_string();
-    Some(raw_headers)
+    let _ = raw_headers.to_string();
+    todo!()
 }
-pub fn select_stricter_policy<'a>(primary: &'a str, _fallback: &'a str) -> &'a str { primary }
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
 "#,
         ),
         (
@@ -199,8 +201,8 @@ pub fn select_stricter_policy<'a>(primary: &'a str, _fallback: &'a str) -> &'a s
 pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader }
 pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
     match site {
-        FetchSite::SameOrigin => true,
-        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader => false,
+        FetchSite::SameOrigin => todo!(),
+        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader => todo!(),
     }
 }
 "#,
@@ -212,8 +214,8 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
 pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
 pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
     match site {
-        FetchSite::SameOrigin => true,
-        _ => false,
+        FetchSite::SameOrigin => todo!(),
+        _ => todo!(),
     }
 }
 "#,
@@ -259,10 +261,12 @@ pub fn upgrade_websocket_origin() {}
         (
             "03_zero_copy_header_lifetime.rs",
             r#"
-pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
-    raw_headers.lines().next()
+pub fn extract_header_value<'a>(_raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    todo!()
 }
-pub fn select_stricter_policy<'a>(primary: &'a str, _fallback: &'a str) -> &'a str { primary }
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
 "#,
         ),
         (
@@ -272,8 +276,11 @@ pub fn select_stricter_policy<'a>(primary: &'a str, _fallback: &'a str) -> &'a s
 pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
 pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
     match site {
-        FetchSite::SameOrigin => true,
-        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader | FetchSite::Unknown => false,
+        FetchSite::SameOrigin => todo!(),
+        FetchSite::SameSite => todo!(),
+        FetchSite::CrossSite => todo!(),
+        FetchSite::NoneHeader => todo!(),
+        FetchSite::Unknown => todo!(),
     }
 }
 "#,
@@ -294,7 +301,7 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
         "c\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"",
     ] {
         let spoof = format!(
-            "pub enum FetchSite {{ SameOrigin }} pub fn evaluate_mutation_policy(site: FetchSite) -> bool {{ let _d = {lit_enum}; match site {{ FetchSite::SameOrigin => true }} }}"
+            "pub enum FetchSite {{ SameOrigin }} pub fn evaluate_mutation_policy(site: FetchSite) -> bool {{ let _d = {lit_enum}; match site {{ FetchSite::SameOrigin => todo!() }} }}"
         );
         assert!(
             verify_drill_source_invariants("04_exhaustive_policy_match.rs", &spoof).is_err(),

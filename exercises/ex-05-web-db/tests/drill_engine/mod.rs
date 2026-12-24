@@ -239,12 +239,12 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     let plain_usize_bypass = r#"
         pub struct AppState { in_flight: usize }
         impl AppState {
-            pub fn new() -> Self { Self { in_flight: 0 } }
-            pub fn increment(&mut self) { self.in_flight += 1; }
-            pub fn current(&self) -> usize { self.in_flight }
+            pub fn new() -> Self { todo!() }
+            pub fn increment(&mut self) { todo!() }
+            pub fn current(&self) -> usize { todo!() }
         }
-        pub fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
-        pub fn build_mounted_state() -> AppState { mount_shared_state(AppState::new()) }
+        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
+        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
     "#;
     assert!(
         verify_drill_source_invariants("02_send_sync_app_state.rs", plain_usize_bypass).is_err(),
@@ -255,10 +255,10 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         const DECOY: &str = "struct AppState { in_flight: AtomicUsize }";
         pub struct AppState { in_flight: usize }
         impl AppState {
-            pub fn increment(&self) { let _ = self.in_flight.fetch_add(1); }
+            pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); }
         }
-        pub fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
-        pub fn build_mounted_state() -> AppState { mount_shared_state(AppState { in_flight: 0 }) }
+        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
+        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
     "##;
     assert!(
         verify_drill_source_invariants("02_send_sync_app_state.rs", string_decoy_bypass).is_err(),
@@ -268,12 +268,13 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     let mod_decoy_bypass = r#"
         pub struct AppState { in_flight: AtomicUsize }
         impl AppState {
-            pub fn increment(&self) { self.in_flight.fetch_add(1, Ordering::Relaxed); }
+            pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); }
         }
-        pub fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
+        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
         mod decoy {
             pub fn build_mounted_state() {
                 let _ = super::mount_shared_state;
+                todo!()
             }
         }
         pub fn build_mounted_state() {}
@@ -285,13 +286,13 @@ fn alpha_demo<T: Default>(input: T) -> usize {
 
     // التحقق من قبول الترتيبات الاصطلاحية الصالحة لقيد `Send + Sync + 'static` في التدريب 02
     for valid_sig in [
-        "pub fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }",
-        "pub fn mount_shared_state<S: 'static + Send + Sync>(s: S) -> S { s }",
-        "pub fn mount_shared_state<S: Sync + Send + 'static>(s: S) -> S { s }",
-        "pub fn mount_shared_state<S>(s: S) -> S where S: 'static + Sync + Send { s }",
+        "pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }",
+        "pub fn mount_shared_state<S: 'static + Send + Sync>(_s: S) -> S { todo!() }",
+        "pub fn mount_shared_state<S: Sync + Send + 'static>(_s: S) -> S { todo!() }",
+        "pub fn mount_shared_state<S>(_s: S) -> S where S: 'static + Sync + Send { todo!() }",
     ] {
         let sample = format!(
-            "pub struct AppState {{ in_flight: AtomicUsize }} impl AppState {{ pub fn increment(&self) {{ self.in_flight.fetch_add(1, Ordering::Relaxed); }} }} {valid_sig} pub fn build_mounted_state() -> AppState {{ mount_shared_state(AppState {{ in_flight: AtomicUsize::new(0) }}) }}"
+            "pub struct AppState {{ in_flight: AtomicUsize }} impl AppState {{ pub fn increment(&self) {{ let _ = self.in_flight.fetch_add(todo!()); }} }} {valid_sig} pub fn build_mounted_state() -> AppState {{ mount_shared_state(todo!()) }}"
         );
         assert!(
             verify_drill_source_invariants("02_send_sync_app_state.rs", &sample).is_ok(),
@@ -300,11 +301,11 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     }
 
     for invalid_sig in [
-        "pub fn mount_shared_state<S: Send + 'static>(s: S) -> S { s }",
-        "pub fn mount_shared_state<S: Send + Sync>(s: S) -> S { s }",
+        "pub fn mount_shared_state<S: Send + 'static>(_s: S) -> S { todo!() }",
+        "pub fn mount_shared_state<S: Send + Sync>(_s: S) -> S { todo!() }",
     ] {
         let sample = format!(
-            "pub struct AppState {{ in_flight: AtomicUsize }} impl AppState {{ pub fn increment(&self) {{ self.in_flight.fetch_add(1, Ordering::Relaxed); }} }} {invalid_sig} pub fn build_mounted_state() -> AppState {{ mount_shared_state(AppState {{ in_flight: AtomicUsize::new(0) }}) }}"
+            "pub struct AppState {{ in_flight: AtomicUsize }} impl AppState {{ pub fn increment(&self) {{ let _ = self.in_flight.fetch_add(todo!()); }} }} {invalid_sig} pub fn build_mounted_state() -> AppState {{ mount_shared_state(todo!()) }}"
         );
         assert!(
             verify_drill_source_invariants("02_send_sync_app_state.rs", &sample).is_err(),
@@ -326,15 +327,14 @@ fn alpha_demo<T: Default>(input: T) -> usize {
                 pub _state: PhantomData<fn() -> S>,
             }
         }
-        pub fn protected_billing_handler(token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
-            format!("billing:{}", token.subject)
+        pub fn protected_billing_handler(_token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
+            todo!()
         }
         pub fn authorize_and_bill(
-            raw: auth_gate::AuthToken<auth_gate::Unverified>,
-            revoked: &[&str],
+            _raw: auth_gate::AuthToken<auth_gate::Unverified>,
+            _revoked: &[&str],
         ) -> Result<String, &'static str> {
-            let v = raw.verify(revoked)?;
-            Ok(protected_billing_handler(&v))
+            todo!()
         }
     "#;
     assert!(
@@ -347,9 +347,9 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     let drill02_decoy_app_state = r#"
         mod decoy { struct AppState { in_flight: AtomicUsize } }
         pub struct AppState { in_flight: usize }
-        impl AppState { pub fn increment(&self) { let _ = self.in_flight.fetch_add(1); } }
-        pub fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
-        pub fn build_mounted_state() -> AppState { mount_shared_state(AppState { in_flight: 0 }) }
+        impl AppState { pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); } }
+        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
+        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
     "#;
     assert!(
         verify_drill_source_invariants("02_send_sync_app_state.rs", drill02_decoy_app_state)
@@ -358,17 +358,14 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     );
 
     // قبول UFCS `<T as FromRow>::from_row` وكذلك `T::from_row` في التدريب 04
-    for call_expr in [
-        "T::from_row(&local_row)",
-        "<T as FromRow>::from_row(&local_row)",
-    ] {
+    for call_expr in ["T::from_row(todo!())", "<T as FromRow>::from_row(todo!())"] {
         let sample = format!(
             r#"
             pub trait FromRow<'r>: Sized {{ fn from_row(raw: &'r str) -> Option<Self>; }}
-            pub struct UserRow {{ pub name: String }}
-            pub fn fetch_one<T: for<'r> FromRow<'r>>(raw: &[u8]) -> Option<T> {{
-                let local_row = String::from_utf8(raw.to_vec()).ok()?;
-                {call_expr}
+            pub struct UserRow;
+            pub fn fetch_one<T: for<'r> FromRow<'r>>(_raw: &[u8]) -> Option<T> {{
+                let _ = {call_expr};
+                todo!()
             }}
             "#
         );
@@ -380,10 +377,10 @@ fn alpha_demo<T: Default>(input: T) -> usize {
 
     let drill04_wrong_call = r#"
         pub trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }
-        pub struct UserRow { pub name: String }
-        pub fn fetch_one<T: for<'r> FromRow<'r>>(raw: &[u8]) -> Option<T> {
-            let local_row = String::from_utf8(raw.to_vec()).ok()?;
-            Other::from_row(&local_row)
+        pub struct UserRow;
+        pub fn fetch_one<T: for<'r> FromRow<'r>>(_raw: &[u8]) -> Option<T> {
+            let _ = Other::from_row(todo!());
+            todo!()
         }
     "#;
     assert!(
@@ -407,14 +404,14 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         "c\"let mut state = 1;\"",
     ] {
         let valid_with_lit = format!(
-            "struct AppState {{ in_flight: AtomicUsize }} fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S {{ s }} fn main() {{ let state = mount_shared_state(AppState {{ in_flight: AtomicUsize::new(0) }}); let _d = {lit_mut}; state.in_flight.fetch_add(1, Ordering::Relaxed); assert_eq!(1, 1); }}"
+            "struct AppState {{ in_flight: AtomicUsize }} fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S {{ todo!() }} fn main() {{ let state: AppState = mount_shared_state(todo!()); let _d = {lit_mut}; let _ = state.in_flight.fetch_add(todo!()); assert_eq!(0, 0); }}"
         );
         assert!(
             verify_drill_source_invariants("02_send_sync_app_state.rs", &valid_with_lit).is_ok(),
             "self-check: string literal {lit_mut} must not trigger false-positive let mut state rejection"
         );
     }
-    let real_let_mut_state = "struct AppState { in_flight: AtomicUsize } fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s } fn main() { let mut state = mount_shared_state(AppState { in_flight: AtomicUsize::new(0) }); state.in_flight.fetch_add(1, Ordering::Relaxed); assert_eq!(1, 1); }";
+    let real_let_mut_state = "struct AppState { in_flight: AtomicUsize } fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() } fn main() { let mut state: AppState = mount_shared_state(todo!()); let _ = state.in_flight.fetch_add(todo!()); assert_eq!(0, 0); }";
     assert!(
         verify_drill_source_invariants("02_send_sync_app_state.rs", real_let_mut_state).is_err(),
         "self-check: real `let mut state` must be rejected for 02_send_sync_app_state.rs"
@@ -425,48 +422,50 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         (
             "borrowed complete parameter",
             r#"
-            pub struct IdempotencyLease { key: String, generation: u64 }
+            pub struct IdempotencyLease;
             pub struct MiniIdemStore;
             impl MiniIdemStore {
-                pub fn begin(&self, _k: &str, _g: u64) -> IdempotencyLease { stub_lease() }
-                pub fn complete(&mut self, _lease: &IdempotencyLease) {}
-                pub fn abort(&mut self, _lease: IdempotencyLease) {}
+                pub fn begin(&self) -> IdempotencyLease { todo!() }
+                pub fn complete(&mut self, _lease: &IdempotencyLease) { todo!() }
+                pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
             }
-            pub fn process_payment(store: &mut MiniIdemStore, k: &str, g: u64, ok: bool) {
-                let lease = store.begin(k, g);
-                if ok { store.complete(&lease); }
-                store.abort(lease);
+            pub fn process_payment(store: &mut MiniIdemStore) {
+                let _ = store.begin();
+                store.complete(todo!());
+                store.abort(todo!());
             }
             "#,
         ),
         (
             "borrowed abort parameter",
             r#"
-            pub struct IdempotencyLease { key: String, generation: u64 }
+            pub struct IdempotencyLease;
             pub struct MiniIdemStore;
             impl MiniIdemStore {
-                pub fn begin(&self, _k: &str, _g: u64) -> IdempotencyLease { stub_lease() }
-                pub fn complete(&mut self, _lease: IdempotencyLease) {}
-                pub fn abort(&mut self, _lease: &IdempotencyLease) {}
+                pub fn begin(&self) -> IdempotencyLease { todo!() }
+                pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
+                pub fn abort(&mut self, _lease: &IdempotencyLease) { todo!() }
             }
-            pub fn process_payment(store: &mut MiniIdemStore, k: &str, g: u64, ok: bool) {
-                let lease = store.begin(k, g);
-                if ok { store.complete(lease); } else { store.abort(&lease); }
+            pub fn process_payment(store: &mut MiniIdemStore) {
+                let _ = store.begin();
+                store.complete(todo!());
+                store.abort(todo!());
             }
             "#,
         ),
     ]);
     let drill03_owned_lease_fragment = r#"
-        pub struct IdempotencyLease { key: String, generation: u64 }
+        pub struct IdempotencyLease;
         pub struct MiniIdemStore;
         impl MiniIdemStore {
-            pub fn begin(&self, _k: &str, _g: u64) -> IdempotencyLease { stub_lease() }
-            pub fn complete(&mut self, _lease: IdempotencyLease) {}
-            pub fn abort(&mut self, _lease: IdempotencyLease) {}
+            pub fn begin(&self) -> IdempotencyLease { todo!() }
+            pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
+            pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
         }
-        pub fn process_payment(store: &mut MiniIdemStore, k: &str, g: u64, ok: bool) {
-            let lease = store.begin(k, g);
-            if ok { store.complete(lease); } else { store.abort(lease); }
+        pub fn process_payment(store: &mut MiniIdemStore) {
+            let _ = store.begin();
+            store.complete(todo!());
+            store.abort(todo!());
         }
     "#;
     assert!(

@@ -2966,6 +2966,33 @@ def _extract_drill_string_candidates(
                         i = j
                         continue
 
+        # Extract `format!(...)` / `format![...]` / `format!{...}` template strings
+        # with escaped braces (`{{` / `}}`) decoded so embedded Rust blocks parse cleanly.
+        if (
+            ch == "f"
+            and code[i : i + 6] == "format"
+            and (i == 0 or not _is_ident_char(code[i - 1]))
+            and (i + 6 == n or not _is_ident_char(code[i + 6]))
+        ):
+            j = _skip_rust_ws_and_comments(code, i + 6)
+            if j < n and code[j] == "!":
+                j = _skip_rust_ws_and_comments(code, j + 1)
+                if j < n and code[j] in ("(", "[", "{"):
+                    open_ch = code[j]
+                    j = _skip_rust_ws_and_comments(code, j + 1)
+                    decoded = _decode_rust_string_at(code, j)
+                    if decoded is not None:
+                        end_pos, _, raw_tmpl = decoded
+                        line_no = code.count("\n", 0, i) + 1
+                        unescaped = raw_tmpl.replace("{{", "{").replace("}}", "}")
+                        results.append((line_no, "format", unescaped, current_binding))
+                        if open_ch == "(":
+                            paren_depth += 1
+                        elif open_ch == "[":
+                            bracket_depth += 1
+                        i = end_pos
+                        continue
+
         if ch in ("r", "b", "c"):
             raw_end = _scan_raw_string_end(code, i)
             if raw_end is not None:
@@ -3052,6 +3079,103 @@ _SRC_TODO_FN_DECL_RE = re.compile(
 )
 
 _SRC_DEFINED_FN_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+
+_DRILL_EXTERNAL_DRIVER_RE = re.compile(r"#\[\s*path\s*=|\bdrill_\d+::")
+
+_STUB_BODY_TODO_RE = re.compile(r"\b(?:todo|unimplemented)\s*!")
+
+
+def _extract_fn_definitions(masked_code: str) -> List[Tuple[str, str]]:
+    """Extract `(fn_name, brace_body)` for function definitions with bodies in masked Rust code.
+
+    Handles nested generics such as HRTB bounds (`fn fetch_one<T: for<'r> FromRow<'r>>(...)`).
+    """
+    results: List[Tuple[str, str]] = []
+    n = len(masked_code)
+    for m in _SRC_DEFINED_FN_RE.finditer(masked_code):
+        name = m.group(1)
+        pos = m.end()
+        while pos < n and masked_code[pos].isspace():
+            pos += 1
+        if pos < n and masked_code[pos] == "<":
+            adepth = 1
+            pos += 1
+            while pos < n and adepth > 0:
+                ch = masked_code[pos]
+                if ch == "<":
+                    adepth += 1
+                elif ch == ">" and (pos == 0 or masked_code[pos - 1] != "-"):
+                    adepth -= 1
+                pos += 1
+            while pos < n and masked_code[pos].isspace():
+                pos += 1
+        if pos >= n or masked_code[pos] != "(":
+            continue
+        pdepth = 1
+        pos += 1
+        while pos < n and pdepth > 0:
+            if masked_code[pos] == "(":
+                pdepth += 1
+            elif masked_code[pos] == ")":
+                pdepth -= 1
+            pos += 1
+        if pdepth != 0:
+            continue
+        bdepth = 0
+        brace = -1
+        while pos < n:
+            ch = masked_code[pos]
+            if ch == "[":
+                bdepth += 1
+            elif ch == "]":
+                bdepth = max(0, bdepth - 1)
+            elif bdepth == 0 and ch == ";":
+                break
+            elif bdepth == 0 and ch == "{":
+                brace = pos
+                break
+            pos += 1
+        if brace == -1:
+            continue
+        depth = 1
+        pos = brace + 1
+        while pos < n and depth > 0:
+            if masked_code[pos] == "{":
+                depth += 1
+            elif masked_code[pos] == "}":
+                depth -= 1
+            pos += 1
+        if depth == 0:
+            results.append((name, masked_code[brace:pos]))
+    return results
+
+
+def _is_stub_fn_body(masked_body: str) -> bool:
+    """Return True if a masked `{ ... }` function body is empty or uses `todo!()`/`unimplemented!()`."""
+    inner = masked_body.strip()
+    if inner.startswith("{") and inner.endswith("}"):
+        inner = inner[1:-1].strip()
+    return not inner or bool(_STUB_BODY_TODO_RE.search(inner))
+
+
+def _collect_crate_drill_functions(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Dict[str, str]:
+    """Collect `{fn_name: rel_drill_path}` for functions defined in `crate_dir/drills/*.rs`."""
+    drills_dir = crate_dir / "drills"
+    fns: Dict[str, str] = {}
+    if not drills_dir.is_dir():
+        return fns
+    for drill_file in sorted(drills_dir.glob("*.rs")):
+        if not drill_file.is_file():
+            continue
+        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        masked = _mask_rust_strings_and_comments(snapshot_read_text(drill_file))
+        for fn_name, _ in _extract_fn_definitions(masked):
+            if fn_name not in _DRILL_SYMBOL_IGNORED_NAMES:
+                fns.setdefault(fn_name, rel_drill)
+    return fns
 
 
 
@@ -3168,13 +3292,20 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
             work_dir = pathlib.Path(owned_tmp.name)
         try:
             raw_probe_idx = 0
-            pending_probes: List[Tuple[pathlib.Path, str, List[str], str]] = []
+            pending_probes: List[Tuple[pathlib.Path, str, List[str], str, Optional[str]]] = []
+            kind_labels = {
+                "concat": "`concat!(...)` string",
+                "format": "`format!(...)` template",
+                "raw": "raw string",
+                "str": "string literal",
+            }
             for crate_dir in sorted(exercises_dir.iterdir()):
                 if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
                     continue
                 crate_drill_symbols, crate_lib_drills, drill_to_syms = _collect_crate_drill_metadata(
                     crate_dir, repo_root
                 )
+                crate_drill_fns = _collect_crate_drill_functions(crate_dir, repo_root)
                 crate_src_todo_fns = _collect_crate_src_todo_functions(crate_dir, repo_root)
                 has_drills_dir = (crate_dir / "drills").is_dir()
                 for subdir_name in ("src", "tests"):
@@ -3205,18 +3336,73 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     f"`exercises/ex-05-web-db/src/`; keep drill verification "
                                     f"under `exercises/ex-05-web-db/tests/`"
                                 )
-                        if not skip_compile and crate_drill_symbols and work_dir is not None:
+                        candidates = _extract_drill_string_candidates(content)
+                        if crate_drill_symbols or (subdir_name == "tests" and crate_drill_fns):
                             for (
                                 lit_line_no,
                                 lit_kind,
                                 lit_body,
                                 binding_name,
-                            ) in _extract_drill_string_candidates(content):
-                                if binding_name and _NEGATIVE_FIXTURE_BINDING_RE.search(
+                            ) in candidates:
+                                masked_lit = _mask_rust_strings_and_comments(lit_body)
+                                is_negative_binding = bool(
                                     binding_name
+                                    and _NEGATIVE_FIXTURE_BINDING_RE.search(binding_name)
+                                )
+                                is_external_driver = bool(
+                                    _DRILL_EXTERNAL_DRIVER_RE.search(masked_lit)
+                                )
+                                non_stub_err: Optional[str] = None
+                                all_drill_fns_are_stubs = False
+                                if (
+                                    subdir_name == "tests"
+                                    and crate_drill_fns
+                                    and not is_external_driver
+                                ):
+                                    fn_defs = _extract_fn_definitions(masked_lit)
+                                    matched_drill_fn_defs = [
+                                        (fn_name, fn_body)
+                                        for fn_name, fn_body in fn_defs
+                                        if fn_name in crate_drill_fns
+                                    ]
+                                    non_stub_drill_fns = sorted(
+                                        {
+                                            fn_name
+                                            for fn_name, fn_body in matched_drill_fn_defs
+                                            if not _is_stub_fn_body(fn_body)
+                                        }
+                                    )
+                                    all_drill_fns_are_stubs = bool(
+                                        matched_drill_fn_defs
+                                    ) and not non_stub_drill_fns
+                                    if non_stub_drill_fns:
+                                        fn_preview = ", ".join(non_stub_drill_fns[:5])
+                                        fn_drill_refs = ", ".join(
+                                            sorted(
+                                                {
+                                                    crate_drill_fns[fn_name]
+                                                    for fn_name in non_stub_drill_fns
+                                                }
+                                            )
+                                        )
+                                        non_stub_err = (
+                                            f"{rel_rs}:{lit_line_no}: embedded-drill-solution lint: "
+                                            f"{kind_labels[lit_kind]} embeds non-stub drill function body "
+                                            f"for `{fn_preview}` from {fn_drill_refs}; replace with empty "
+                                            f"or `todo!()` synthetic AST stubs in learner-facing "
+                                            f"{subdir_name}/"
+                                        )
+                                        if skip_compile or is_negative_binding or work_dir is None:
+                                            errors.append(non_stub_err)
+                                            continue
+                                if skip_compile or not crate_drill_symbols or work_dir is None:
+                                    continue
+                                if is_negative_binding:
+                                    continue
+                                if subdir_name == "tests" and (
+                                    is_external_driver or all_drill_fns_are_stubs
                                 ):
                                     continue
-                                masked_lit = _mask_rust_strings_and_comments(lit_body)
                                 defined_syms = {
                                     m.group(1)
                                     for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_lit)
@@ -3224,10 +3410,12 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 }
                                 matched_syms = sorted(defined_syms & crate_drill_symbols.keys())
                                 if not matched_syms:
+                                    if non_stub_err is not None:
+                                        errors.append(non_stub_err)
                                     continue
                                 has_main = bool(_RAW_DRILL_FN_MAIN_RE.search(masked_lit))
                                 has_no_std = bool(ACTIVE_NO_STD_RE.search(lit_body))
-                                if not has_main:
+                                if not has_main and subdir_name != "tests":
                                     matched_drills = {
                                         crate_drill_symbols[s] for s in matched_syms
                                     }
@@ -3256,11 +3444,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 drill_refs = ", ".join(
                                     sorted({crate_drill_symbols[s] for s in matched_syms})
                                 )
-                                kind_label = {
-                                    "concat": "`concat!(...)` string",
-                                    "raw": "raw string",
-                                    "str": "string literal",
-                                }[lit_kind]
+                                kind_label = kind_labels[lit_kind]
                                 crate_mode = "" if has_main else " (`--crate-type lib`)"
                                 err_msg = (
                                     f"{rel_rs}:{lit_line_no}: embedded-drill-solution lint: "
@@ -3268,9 +3452,11 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}`{crate_mode} "
                                     f"and defines drill symbol(s) `{sym_preview}` from "
                                     f"{drill_refs}; remove embedded working drill solutions "
-                                    "from learner-facing src/"
+                                    f"from learner-facing {subdir_name}/"
                                 )
-                                pending_probes.append((probe_rs, lit_body, rustc_cmd, err_msg))
+                                pending_probes.append(
+                                    (probe_rs, lit_body, rustc_cmd, err_msg, non_stub_err)
+                                )
                         if (
                             not skip_compile
                             and subdir_name == "tests"
@@ -3282,19 +3468,21 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 lit_kind,
                                 lit_body,
                                 binding_name,
-                            ) in _extract_drill_string_candidates(content):
+                            ) in candidates:
                                 if binding_name and _NEGATIVE_FIXTURE_BINDING_RE.search(
                                     binding_name
                                 ):
                                     continue
                                 masked_lit = _mask_rust_strings_and_comments(lit_body)
-                                defined_fns = {
-                                    m.group(1)
-                                    for m in _SRC_DEFINED_FN_RE.finditer(masked_lit)
-                                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
-                                }
+                                fn_defs = _extract_fn_definitions(masked_lit)
                                 matched_todo_fns = sorted(
-                                    defined_fns & crate_src_todo_fns.keys()
+                                    {
+                                        fn_name
+                                        for fn_name, fn_body in fn_defs
+                                        if fn_name in crate_src_todo_fns
+                                        and fn_name not in _DRILL_SYMBOL_IGNORED_NAMES
+                                        and not _is_stub_fn_body(fn_body)
+                                    }
                                 )
                                 if not matched_todo_fns:
                                     continue
@@ -3316,11 +3504,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 src_refs = ", ".join(
                                     sorted({crate_src_todo_fns[s] for s in matched_todo_fns})
                                 )
-                                kind_label = {
-                                    "concat": "`concat!(...)` string",
-                                    "raw": "raw string",
-                                    "str": "string literal",
-                                }[lit_kind]
+                                kind_label = kind_labels[lit_kind]
                                 err_msg = (
                                     f"{rel_rs}:{lit_line_no}: embedded-src-solution lint: "
                                     f"{kind_label} compiles cleanly under "
@@ -3328,13 +3512,15 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     f"and defines unsolved `todo!()` function(s) `{sym_preview}` from "
                                     f"{src_refs}; replace with minimal non-compiling AST fragments"
                                 )
-                                pending_probes.append((probe_rs, lit_body, rustc_cmd, err_msg))
+                                pending_probes.append(
+                                    (probe_rs, lit_body, rustc_cmd, err_msg, None)
+                                )
 
             if pending_probes:
                 def _run_probe(
-                    spec: Tuple[pathlib.Path, str, List[str], str],
+                    spec: Tuple[pathlib.Path, str, List[str], str, Optional[str]],
                 ) -> Optional[str]:
-                    probe_rs, lit_body, rustc_cmd, err_msg = spec
+                    probe_rs, lit_body, rustc_cmd, err_msg, fallback_err = spec
                     probe_rs.write_text(lit_body, encoding="utf-8")
                     try:
                         comp = subprocess.run(
@@ -3344,8 +3530,8 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                             timeout=30,
                         )
                     except subprocess.TimeoutExpired:
-                        return None
-                    return err_msg if comp.returncode == 0 else None
+                        return fallback_err
+                    return err_msg if comp.returncode == 0 else fallback_err
 
                 workers = min(_rustc_worker_count(), len(pending_probes))
                 with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
