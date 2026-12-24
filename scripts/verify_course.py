@@ -1359,21 +1359,98 @@ def _verify_typestate_code(
                         "(or tag intentional demos with `// typestate-lint: allow`)"
                     )
 
-        has_mod_sealed = any(
-            (
-                name == "sealed"
-                or (
-                    name == "private"
-                    and bool(SEALED_MOD_TRAIT_DECL_RE.search(code[start:end]))
-                )
-            )
+        sealed_mod_spans = [
+            (name, start, end)
+            for name, start, end in mod_spans
+            if name in ("sealed", "private")
             and (
                 enclosing_mod is None
                 or (enclosing_mod[1] <= start and end <= enclosing_mod[2])
             )
-            for name, start, end in mod_spans
-        )
-        if not has_trait_bound or not has_mod_sealed:
+        ]
+        sealed_inner_pairs: Set[Tuple[str, str]] = set()
+        for mod_name, start, end in sealed_mod_spans:
+            mod_traits = SEALED_MOD_TRAIT_DECL_RE.findall(code[start:end])
+            for tname in mod_traits:
+                sealed_inner_pairs.add((mod_name, tname))
+
+        has_resolved_sealed_bound = False
+        if has_trait_bound and sealed_inner_pairs:
+            mod_alt = "|".join(re.escape(m) for m in sorted({m for m, _ in sealed_inner_pairs}))
+            inner_trait_alt = "|".join(
+                re.escape(t) for t in sorted({t for _, t in sealed_inner_pairs})
+            )
+            direct_sealed_re = re.compile(
+                rf"\b(?:(?:self|super|crate)::)*(?:{mod_alt})::(?:{inner_trait_alt})\b"
+            )
+
+            scope_start = enclosing_mod[1] if enclosing_mod is not None else 0
+            scope_end = enclosing_mod[2] if enclosing_mod is not None else len(code)
+
+            def _in_sealed_submod(abs_pos: int) -> bool:
+                return any(s <= abs_pos < e for _, s, e in sealed_mod_spans)
+
+            # Collect outer trait headers in the enclosing module scope
+            outer_trait_headers: Dict[str, str] = {}
+            for tm in SEALED_MOD_TRAIT_DECL_RE.finditer(code, scope_start, scope_end):
+                if _in_sealed_submod(tm.start()):
+                    continue
+                tname = tm.group(1)
+                tpos = tm.end()
+                while tpos < scope_end and code[tpos].isspace():
+                    tpos += 1
+                if tpos < scope_end and code[tpos] == "<":
+                    close_lt = find_balanced_angle_end(code, tpos)
+                    if close_lt is None or close_lt >= scope_end:
+                        continue
+                    tpos = close_lt + 1
+                brace_pos = code.find("{", tpos, scope_end)
+                semi_pos = code.find(";", tpos, scope_end)
+                if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
+                    continue
+                outer_trait_headers[tname] = code[tpos:brace_pos]
+
+            sealed_traits: Set[str] = set()
+            scope_text = code[scope_start:scope_end]
+            for mod_name, tname in sealed_inner_pairs:
+                if re.search(
+                    rf"\buse\s+(?:self::)?{re.escape(mod_name)}::(?:\*|[^;]*\b{re.escape(tname)}\b)",
+                    scope_text,
+                ):
+                    sealed_traits.add(tname)
+
+            for tname, header in outer_trait_headers.items():
+                if direct_sealed_re.search(header):
+                    sealed_traits.add(tname)
+
+            changed = True
+            while changed and sealed_traits:
+                changed = False
+                sealed_alt = "|".join(re.escape(t) for t in sorted(sealed_traits))
+                sealed_ref_re = re.compile(rf"\b(?:{sealed_alt})\b")
+                for tname, header in outer_trait_headers.items():
+                    if tname not in sealed_traits and sealed_ref_re.search(header):
+                        sealed_traits.add(tname)
+                        changed = True
+
+            sealed_outer_re = (
+                re.compile(
+                    rf"\b(?:{'|'.join(re.escape(t) for t in sorted(sealed_traits))})\b"
+                )
+                if sealed_traits
+                else None
+            )
+            for p in phantom_params:
+                bound = type_params[p]
+                if not bound:
+                    continue
+                if direct_sealed_re.search(bound) or (
+                    sealed_outer_re is not None and sealed_outer_re.search(bound)
+                ):
+                    has_resolved_sealed_bound = True
+                    break
+
+        if not has_resolved_sealed_bound:
             errors.append(
                 f"{loc}: typestate struct '{struct_name}' must bind its state parameter to a "
                 "`mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)"
@@ -2128,6 +2205,8 @@ def verify_security_drift_guardrails(
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
     verify_constant_time_helper_guardrails(code, loc, errors)
+    verify_auth_extractor_encapsulation_guardrails(code, loc, errors)
+    verify_session_auth_security_drift_guardrails(code, loc, errors)
 
 
 def _strip_rust_file_exemptions(
@@ -4679,10 +4758,31 @@ def verify_lesson_code_block_governance(
                 )
             continue
 
-        if should_skip_block(block) is not None:
+        skip_reason = should_skip_block(block)
+        expectation, _ = classify_block(block)
+        if skip_reason is not None:
+            first_nonempty = next(
+                (line.strip() for line in block.body.splitlines() if line.strip()),
+                "",
+            )
+            if first_nonempty.startswith("// [no_std:") and expectation in (
+                "positive",
+                "positive_norun",
+            ):
+                lex = _scan_rust2024_source(block.body)
+                masked = lex.masked_code
+                if "unsafe" in masked:
+                    for match in UNSAFE_BLOCK_RE.finditer(masked):
+                        inner_line = block.body.count("\n", 0, match.start()) + 1
+                        col = match.start() - (block.body.rfind("\n", 0, match.start()) + 1)
+                        if not _has_preceding_safety_comment(lex, inner_line, col):
+                            errors.append(
+                                f"{rel}:{block.line_no} (block line {inner_line}): "
+                                "lesson-governance lint: conceptual `no_std` positive Rust block "
+                                "contains `unsafe {` without a preceding '// SAFETY:' comment"
+                            )
             continue
 
-        expectation, _ = classify_block(block)
         if expectation in ("positive", "positive_norun"):
             lex = _scan_rust2024_source(block.body)
             masked = lex.masked_code
@@ -4697,13 +4797,13 @@ def verify_lesson_code_block_governance(
                             "`unsafe {` without a preceding '// SAFETY:' comment"
                         )
 
-        if "compile_fail" in tokens and expectation == "compile_fail":
+        if expectation == "compile_fail":
             expected_codes = extract_block_expected_error_codes(block)
             if not expected_codes and not _has_lesson_uncoded_compile_fail_marker(
                 text_lines, block
             ):
                 errors.append(
-                    f"{rel}:{block.line_no}: lesson-governance lint: `compile_fail` fence "
+                    f"{rel}:{block.line_no}: lesson-governance lint: `compile_fail` block "
                     "must pin an explicit E#### error code (e.g. ```rust,compile_fail,E0308) "
                     "or declare `<!-- verify: uncoded-compile-fail -->` immediately above the fence"
                 )
@@ -4855,6 +4955,76 @@ def _parse_struct_after_name(
     return None
 
 
+def _mask_cfg_test_items(masked: str) -> str:
+    """Replace `#[cfg(test)]` modules (via `_collect_cfg_test_spans`) and item-level
+    `#[cfg(test)]` declarations with spaces while preserving newlines for exact line numbers."""
+    chars = list(masked)
+    n = len(chars)
+
+    def _blank_span(start: int, end: int) -> None:
+        for idx in range(max(0, start), min(n, end)):
+            if chars[idx] != "\n":
+                chars[idx] = " "
+
+    # 1) Mask `#[cfg(test)] mod ... { ... }` modules using `_collect_cfg_test_spans`.
+    for brace_start, brace_end in _collect_cfg_test_spans(masked):
+        _blank_span(brace_start, brace_end)
+    for mod_match in _CFG_TEST_MOD_START_RE.finditer(masked):
+        _blank_span(mod_match.start(), mod_match.end())
+
+    # 2) Mask remaining item-level `#[cfg(test)]` items (e.g. `use`, `fn`, `struct`, `trait`, `impl`).
+    intermediate = "".join(chars)
+    cfg_test_attr_re = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+    for m in cfg_test_attr_re.finditer(intermediate):
+        pos = m.end()
+        # Skip whitespace and any stacked attributes `#[...]` on the same item.
+        while pos < n:
+            while pos < n and intermediate[pos].isspace():
+                pos += 1
+            if pos + 1 < n and intermediate[pos] == "#" and intermediate[pos + 1] == "[":
+                after_attr = _skip_balanced(intermediate, pos + 1, "[", "]")
+                if after_attr == -1:
+                    break
+                pos = after_attr
+                continue
+            break
+
+        # Scan forward at top level to find the item's terminating `;` or `{ ... }` body.
+        depth_paren = depth_bracket = depth_angle = 0
+        item_end = pos
+        i = pos
+        while i < n:
+            ch = intermediate[i]
+            if ch == "(":
+                depth_paren += 1
+            elif ch == ")" and depth_paren > 0:
+                depth_paren -= 1
+            elif ch == "[":
+                depth_bracket += 1
+            elif ch == "]" and depth_bracket > 0:
+                depth_bracket -= 1
+            elif depth_paren == 0 and depth_bracket == 0:
+                if ch == "<":
+                    depth_angle += 1
+                elif ch == ">":
+                    if i > 0 and intermediate[i - 1] in ("-", "="):
+                        pass
+                    elif depth_angle > 0:
+                        depth_angle -= 1
+                elif depth_angle == 0:
+                    if ch == ";":
+                        item_end = i + 1
+                        break
+                    if ch == "{":
+                        close_brace = _skip_balanced(intermediate, i, "{", "}")
+                        item_end = close_brace if close_brace != -1 else n
+                        break
+            i += 1
+        _blank_span(m.start(), item_end)
+
+    return "".join(chars)
+
+
 def verify_verifier_sealing_and_secret_derives(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -4881,9 +5051,9 @@ def verify_verifier_sealing_and_secret_derives(
             raw = rs_file.read_text(encoding="utf-8")
             masked = _scan_rust2024_source(raw).masked_code
 
-            # Exclude unit-test modules (`#[cfg(test)]`) from production surface checks.
-            cfg_test_match = re.search(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", masked)
-            prod_masked = masked[: cfg_test_match.start()] if cfg_test_match else masked
+            # Mask `#[cfg(test)]` modules and item-level test declarations while preserving
+            # newlines so production items after top-level `#[cfg(test)]` are 100% scanned.
+            prod_masked = _mask_cfg_test_items(masked)
 
             # 1) Public `*Verifier` traits must be sealed via `private::Sealed` or `sealed::Sealed`.
             for m in _PUB_VERIFIER_TRAIT_RE.finditer(prod_masked):
@@ -5045,6 +5215,75 @@ def verify_no_duplicate_compile_fail_blocks(
                 )
             elif prev is None:
                 seen[normalized] = (rel, block.line_no)
+
+
+_POSITIVE_BLOCK_TOKEN_RE = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|::|->|=>|&&|\|\||[{}()\[\];,.:=<>+\-*/!&|^%?]"
+)
+
+
+def verify_no_near_duplicate_positive_blocks(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+    *,
+    min_lines: int = 10,
+    min_tokens: int = 25,
+    similarity_threshold: float = 0.65,
+) -> None:
+    """Detect copied or near-duplicate positive Rust lesson blocks across distinct lessons
+    using comment/string-masked 5-gram token Jaccard similarity."""
+    if lesson_files is None:
+        _, resolved_lessons = collect_markdown_files(repo_root)
+    else:
+        resolved_lessons = list(lesson_files)
+
+    indexed: List[Tuple[str, int, Set[Tuple[str, ...]]]] = []
+    for md_file in resolved_lessons:
+        if not md_file.is_file():
+            continue
+        rel = md_file.relative_to(repo_root).as_posix()
+        text = md_file.read_text(encoding="utf-8")
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust" or "ignore" in tokens:
+                continue
+            if should_skip_block(block) is not None:
+                continue
+            expectation, _ = classify_block(block)
+            if expectation not in ("positive", "positive_norun"):
+                continue
+            masked = _mask_rust_strings_and_comments(block.body)
+            non_empty_lines = [ln.strip() for ln in masked.splitlines() if ln.strip()]
+            if len(non_empty_lines) < min_lines:
+                continue
+            code_tokens = _POSITIVE_BLOCK_TOKEN_RE.findall(masked)
+            if len(code_tokens) < min_tokens:
+                continue
+            shingles = {
+                tuple(code_tokens[i : i + 5]) for i in range(len(code_tokens) - 4)
+            }
+            if not shingles:
+                continue
+            indexed.append((rel, block.line_no, shingles))
+
+    for i in range(len(indexed)):
+        rel_a, line_a, shingles_a = indexed[i]
+        for j in range(i + 1, len(indexed)):
+            rel_b, line_b, shingles_b = indexed[j]
+            if rel_a == rel_b:
+                continue
+            inter = len(shingles_a & shingles_b)
+            if inter == 0:
+                continue
+            union = len(shingles_a | shingles_b)
+            sim = inter / union
+            if sim >= similarity_threshold:
+                errors.append(
+                    f"{rel_b}:{line_b}: near-duplicate-positive lint: positive Rust block "
+                    f"is {sim:.0%} similar to {rel_a}:{line_a}; deduplicate or differentiate "
+                    "cross-lesson teaching examples to prevent security/pedagogical drift"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -6060,60 +6299,103 @@ def verify_invariant_secret_zeroize_guard(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce that invariant-bearing secret/nonce/verifier types under `examples/` do not
-    expose live-mutation `Zeroize` (`impl Zeroize` or `#[derive(Zeroize)]`), which would allow
-    callers to zeroize a live value and violate construction invariants (such as nonce uniqueness,
-    minimum secret length, CSPRNG blinder keys, or non-empty verifier/token material).
+    """Enforce that invariant-bearing secret/nonce/verifier types under `examples/` and positive
+    fenced Rust blocks across `level-*/*.md` lessons do not expose live-mutation `Zeroize`
+    (`impl Zeroize` or `#[derive(Zeroize)]`), which would allow callers to zeroize a live value
+    and violate construction invariants (such as nonce uniqueness, minimum secret length, CSPRNG
+    blinder keys, or non-empty verifier/token material).
     Protected types must scrub memory via `Drop` and `ZeroizeOnDrop` instead.
     """
     examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
-        return
-    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
-        scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
-        for scan_dir in scan_dirs:
-            for rs_file in sorted(scan_dir.rglob("*.rs")):
-                rel_path = rs_file.relative_to(repo_root)
-                if any(part in (".git", "target") for part in rel_path.parts):
+    if examples_dir.is_dir():
+        for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+            scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+            for scan_dir in scan_dirs:
+                for rs_file in sorted(scan_dir.rglob("*.rs")):
+                    rel_path = rs_file.relative_to(repo_root)
+                    if any(part in (".git", "target") for part in rel_path.parts):
+                        continue
+                    rel_posix = rel_path.as_posix()
+                    raw = rs_file.read_text(encoding="utf-8")
+                    masked = _mask_rust_strings_and_comments(raw)
+                    cfg_test_spans = _collect_cfg_test_spans(masked)
+
+                    def _in_cfg_test(pos: int) -> bool:
+                        return any(start <= pos < end for start, end in cfg_test_spans)
+
+                    for match in _IMPL_ZEROIZE_FOR_RE.finditer(masked):
+                        pos = match.start()
+                        if _in_cfg_test(pos):
+                            continue
+                        type_name = match.group(1)
+                        if type_name in _PROTECTED_INVARIANT_SECRET_TYPES:
+                            line_no = raw.count("\n", 0, pos) + 1
+                            errors.append(
+                                f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
+                                f"protected invariant-bearing type `{type_name}` must not implement "
+                                "`Zeroize` (live-mutation zeroing breaks construction invariants); "
+                                "use `Drop` and `ZeroizeOnDrop` instead"
+                            )
+
+                    for match in _TYPE_DECL_WITH_ATTRS_RE.finditer(masked):
+                        pos = match.start(2)
+                        if _in_cfg_test(pos):
+                            continue
+                        type_name = match.group(2)
+                        if type_name not in _PROTECTED_INVARIANT_SECRET_TYPES:
+                            continue
+                        derived = _extract_derive_traits(match.group(1))
+                        if "Zeroize" in derived:
+                            line_no = raw.count("\n", 0, pos) + 1
+                            errors.append(
+                                f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
+                                f"protected invariant-bearing type `{type_name}` must not derive "
+                                "`Zeroize` (live-mutation zeroing breaks construction invariants); "
+                                "use `Drop` and `ZeroizeOnDrop` instead"
+                            )
+
+    _, lesson_files = collect_markdown_files(repo_root)
+    for md_file in lesson_files:
+        if not md_file.is_file():
+            continue
+        rel_posix = md_file.relative_to(repo_root).as_posix()
+        text = md_file.read_text(encoding="utf-8")
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            if (
+                ("// ❌" in block.body)
+                or ("compile_fail" in tokens)
+                or (classify_block(block)[0] == "compile_fail")
+            ):
+                continue
+            masked = _mask_rust_strings_and_comments(block.body)
+            for match in _IMPL_ZEROIZE_FOR_RE.finditer(masked):
+                pos = match.start()
+                type_name = match.group(1)
+                if type_name in _PROTECTED_INVARIANT_SECRET_TYPES:
+                    line_no = block.line_no + block.body.count("\n", 0, pos) + 1
+                    errors.append(
+                        f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
+                        f"protected invariant-bearing type `{type_name}` must not implement "
+                        "`Zeroize` (live-mutation zeroing breaks construction invariants); "
+                        "use `Drop` and `ZeroizeOnDrop` instead"
+                    )
+            for match in _TYPE_DECL_WITH_ATTRS_RE.finditer(masked):
+                pos = match.start(2)
+                type_name = match.group(2)
+                if type_name not in _PROTECTED_INVARIANT_SECRET_TYPES:
                     continue
-                rel_posix = rel_path.as_posix()
-                raw = rs_file.read_text(encoding="utf-8")
-                masked = _mask_rust_strings_and_comments(raw)
-                cfg_test_spans = _collect_cfg_test_spans(masked)
-
-                def _in_cfg_test(pos: int) -> bool:
-                    return any(start <= pos < end for start, end in cfg_test_spans)
-
-                for match in _IMPL_ZEROIZE_FOR_RE.finditer(masked):
-                    pos = match.start()
-                    if _in_cfg_test(pos):
-                        continue
-                    type_name = match.group(1)
-                    if type_name in _PROTECTED_INVARIANT_SECRET_TYPES:
-                        line_no = raw.count("\n", 0, pos) + 1
-                        errors.append(
-                            f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
-                            f"protected invariant-bearing type `{type_name}` must not implement "
-                            "`Zeroize` (live-mutation zeroing breaks construction invariants); "
-                            "use `Drop` and `ZeroizeOnDrop` instead"
-                        )
-
-                for match in _TYPE_DECL_WITH_ATTRS_RE.finditer(masked):
-                    pos = match.start(2)
-                    if _in_cfg_test(pos):
-                        continue
-                    type_name = match.group(2)
-                    if type_name not in _PROTECTED_INVARIANT_SECRET_TYPES:
-                        continue
-                    derived = _extract_derive_traits(match.group(1))
-                    if "Zeroize" in derived:
-                        line_no = raw.count("\n", 0, pos) + 1
-                        errors.append(
-                            f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
-                            f"protected invariant-bearing type `{type_name}` must not derive "
-                            "`Zeroize` (live-mutation zeroing breaks construction invariants); "
-                            "use `Drop` and `ZeroizeOnDrop` instead"
-                        )
+                derived = _extract_derive_traits(match.group(1))
+                if "Zeroize" in derived:
+                    line_no = block.line_no + block.body.count("\n", 0, pos) + 1
+                    errors.append(
+                        f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
+                        f"protected invariant-bearing type `{type_name}` must not derive "
+                        "`Zeroize` (live-mutation zeroing breaks construction invariants); "
+                        "use `Drop` and `ZeroizeOnDrop` instead"
+                    )
 
 
 def verify_ex05_module_readme_parity(
@@ -7508,14 +7790,6 @@ _NESTED_NICHE_HARDCODED_RE = re.compile(
 _NICHE_UNSPECIFIED_DISCLAIMER_RE = re.compile(
     r"(?:unspecified|not\s+guaranteed|layout\s+guarantee|غير\s+مضمون|غير\s+محد[ّ]?د|لا\s+يضمن|دون\s+ضمان)",
     re.I,
-)
-SCIENTIFIC_CLAIMS_LEVEL2_PENDING_EXEMPTIONS: frozenset[str] = frozenset(
-    {
-        # Pending parallel Level 2 fix (file-disjoint PR scope); once fixed in Level 2,
-        # these entries match 0 lines and can be removed cleanly.
-        "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
-        "level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md",
-    }
 )
 
 
@@ -9531,28 +9805,157 @@ def _cargo_command_matches_no_default_features_test(
     )
 
 
+def discover_featured_std_exercise_crates(
+    repo_root: pathlib.Path,
+    nostd_crates: Optional[Sequence[Tuple[str, str, pathlib.Path, bool]]] = None,
+) -> List[Tuple[str, pathlib.Path]]:
+    """Discover non-`no_std` crates in `exercises/` that declare a non-empty `[features]` table."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return []
+    resolved_nostd = (
+        discover_nostd_crates(repo_root) if nostd_crates is None else nostd_crates
+    )
+    nostd_exercise_pkgs = {pkg for ws, pkg, _, _ in resolved_nostd if ws == "exercises"}
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    candidate_dirs = (
+        [exercises_dir / m for m in members]
+        if members
+        else [
+            d
+            for d in sorted(exercises_dir.iterdir())
+            if d.is_dir() and d.name not in ("target", ".git")
+        ]
+    )
+    found: List[Tuple[str, pathlib.Path]] = []
+    for crate_dir in candidate_dirs:
+        manifest = crate_dir / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        pkg_name = _crate_package_name(crate_dir)
+        if pkg_name in nostd_exercise_pkgs:
+            continue
+        if _crate_declares_features(manifest):
+            found.append((pkg_name, manifest))
+    return found
+
+
+def _cargo_command_matches_fetch(cargo_args: List[str], manifest_path: str) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "fetch":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    return "--locked" in sub_args and _cargo_args_has_option_value(
+        sub_args, ("--manifest-path",), manifest_path
+    )
+
+
+def _cargo_command_matches_workspace_clippy(
+    cargo_args: List[str],
+    ws_name: str,
+    *,
+    all_features: bool,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "clippy":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if not _cargo_args_has_option_value(
+        sub_args, ("--manifest-path",), f"{ws_name}/Cargo.toml"
+    ):
+        return False
+    if "--workspace" not in sub_args:
+        return False
+    if all_features:
+        return "--all-features" in sub_args
+    return (
+        "--all-features" not in sub_args
+        and "--no-default-features" not in sub_args
+        and not any(a == "--features" or a.startswith("--features=") for a in sub_args)
+    )
+
+
+def _cargo_command_matches_exercises_workspace_doc(
+    cargo_args: List[str],
+    *,
+    all_features: bool,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "test":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if "--doc" not in sub_args or "--no-run" in sub_args:
+        return False
+    if not _cargo_args_has_option_value(
+        sub_args, ("--manifest-path",), "exercises/Cargo.toml"
+    ):
+        return False
+    if "--workspace" not in sub_args:
+        return False
+    if all_features:
+        return "--all-features" in sub_args
+    return (
+        "--all-features" not in sub_args
+        and "--no-default-features" not in sub_args
+        and not any(a == "--features" or a.startswith("--features=") for a in sub_args)
+    )
+
+
+def _cargo_command_matches_exercise_no_default_features(
+    cargo_args: List[str],
+    pkg_name: str,
+    mode: str,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx:
+        return False
+    subcmd = cargo_args[subcmd_idx]
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if not (
+        _cargo_args_has_option_value(sub_args, ("--manifest-path",), "exercises/Cargo.toml")
+        and _cargo_args_has_option_value(sub_args, ("-p", "--package"), pkg_name)
+        and "--no-default-features" in sub_args
+    ):
+        return False
+    if mode == "no_run":
+        return subcmd == "test" and "--no-run" in sub_args and "--doc" not in sub_args
+    if mode == "doc":
+        return subcmd == "test" and "--doc" in sub_args and "--no-run" not in sub_args
+    if mode == "clippy":
+        return subcmd == "clippy"
+    return False
+
+
 def verify_ci_shared_crate_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     """Ensure `.github/workflows/verify-lessons.yml` covers every discovered helper exercise crate,
     Miri-eligible unsafe example crate, `no_std` crate across `examples/` and `exercises/`,
-    default + `--all-features` `examples/` workspace test steps, and per-crate
-    `--no-default-features` test steps for every non-`no_std` featured crate in `examples/`."""
+    default + `--all-features` `examples/` workspace test steps, per-crate `--no-default-features`
+    checks for featured non-`no_std` crates in both `examples/` and `exercises/`, pre-fetch ordering
+    before unit tests, `--check-drill-stub-rejection`, default-feature Clippy for both workspaces,
+    and default-feature `exercises/` doctests."""
     helper_crates = discover_helper_exercise_crates(repo_root)
     miri_crates = discover_miri_eligible_unsafe_crates(repo_root)
     nostd_crates = discover_nostd_crates(repo_root)
     featured_std_crates = discover_featured_std_example_crates(
         repo_root, nostd_crates=nostd_crates
     )
+    featured_std_exercise_crates = discover_featured_std_exercise_crates(
+        repo_root, nostd_crates=nostd_crates
+    )
     has_examples_workspace = (repo_root / "examples" / "Cargo.toml").is_file()
+    has_exercises_workspace = (repo_root / "exercises" / "Cargo.toml").is_file()
 
     if (
         not helper_crates
         and not miri_crates
         and not nostd_crates
         and not featured_std_crates
+        and not featured_std_exercise_crates
         and not has_examples_workspace
+        and not has_exercises_workspace
     ):
         return
 
@@ -9562,15 +9965,61 @@ def verify_ci_shared_crate_parity(
         errors.append(
             f"{workflow_rel}: ci-parity lint: workflow file is missing while workspace defines "
             f"{len(helper_crates)} helper crate(s), {len(miri_crates)} Miri-eligible unsafe "
-            f"crate(s), {len(nostd_crates)} no_std crate(s), and "
-            f"{len(featured_std_crates)} featured std example crate(s)"
+            f"crate(s), {len(nostd_crates)} no_std crate(s), "
+            f"{len(featured_std_crates)} featured std example crate(s), and "
+            f"{len(featured_std_exercise_crates)} featured std exercise crate(s)"
         )
         return
 
     step_runs = _extract_workflow_step_runs(workflow_path.read_text(encoding="utf-8"))
     all_cargo_commands: List[Tuple[Dict[str, str], List[str]]] = []
-    for effective_env, run_script in step_runs:
-        all_cargo_commands.extend(_iter_step_cargo_commands_with_env(effective_env, run_script))
+    indexed_cargo_commands: List[Tuple[int, Dict[str, str], List[str]]] = []
+    unittest_step_indices: List[int] = []
+    verify_course_runs: List[str] = []
+
+    for step_idx, (effective_env, run_script) in enumerate(step_runs):
+        step_cargo = _iter_step_cargo_commands_with_env(effective_env, run_script)
+        all_cargo_commands.extend(step_cargo)
+        for cmd_env, cargo_args in step_cargo:
+            indexed_cargo_commands.append((step_idx, cmd_env, cargo_args))
+        if re.search(r"\bunittest\b", run_script):
+            unittest_step_indices.append(step_idx)
+        for line in run_script.splitlines():
+            stripped = line.strip()
+            if "scripts/verify_course.py" in stripped and "--miri-only" not in stripped:
+                verify_course_runs.append(stripped)
+
+    if unittest_step_indices:
+        first_unittest_idx = min(unittest_step_indices)
+        if has_examples_workspace:
+            has_prefetch_examples = any(
+                step_idx < first_unittest_idx
+                and _cargo_command_matches_fetch(cargo_args, "examples/Cargo.toml")
+                for step_idx, _cmd_env, cargo_args in indexed_cargo_commands
+            )
+            if not has_prefetch_examples:
+                errors.append(
+                    f"{workflow_rel}: ci-parity lint: missing pre-fetch step "
+                    "`cargo fetch --locked --manifest-path examples/Cargo.toml` before unit tests"
+                )
+        if has_exercises_workspace:
+            has_prefetch_exercises = any(
+                step_idx < first_unittest_idx
+                and _cargo_command_matches_fetch(cargo_args, "exercises/Cargo.toml")
+                for step_idx, _cmd_env, cargo_args in indexed_cargo_commands
+            )
+            if not has_prefetch_exercises:
+                errors.append(
+                    f"{workflow_rel}: ci-parity lint: missing pre-fetch step "
+                    "`cargo fetch --locked --manifest-path exercises/Cargo.toml` before unit tests"
+                )
+
+    if verify_course_runs and (repo_root / "exercises").is_dir():
+        if not any("--check-drill-stub-rejection" in cmd for cmd in verify_course_runs):
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: `scripts/verify_course.py` step must pass "
+                "`--check-drill-stub-rejection`"
+            )
 
     if has_examples_workspace:
         has_default_ws_test = any(
@@ -9591,6 +10040,54 @@ def verify_ci_shared_crate_parity(
                 f"{workflow_rel}: ci-parity lint: missing all-features workspace test step "
                 "`cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features`"
             )
+        has_any_examples_clippy = any(
+            (
+                len(cargo_args) > (2 if cargo_args[1].startswith("+") else 1)
+                and cargo_args[2 if cargo_args[1].startswith("+") else 1] == "clippy"
+                and _cargo_args_has_option_value(
+                    cargo_args[(3 if cargo_args[1].startswith("+") else 2) :],
+                    ("--manifest-path",),
+                    "examples/Cargo.toml",
+                )
+            )
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if has_exercises_workspace or has_any_examples_clippy:
+            has_default_examples_clippy = any(
+                _cargo_command_matches_workspace_clippy(
+                    cargo_args, "examples", all_features=False
+                )
+                for _cmd_env, cargo_args in all_cargo_commands
+            )
+            if not has_default_examples_clippy:
+                errors.append(
+                    f"{workflow_rel}: ci-parity lint: missing default-features Clippy step "
+                    "`cargo clippy --locked --manifest-path examples/Cargo.toml --workspace "
+                    "--all-targets -- -D warnings`"
+                )
+
+    if has_exercises_workspace:
+        has_default_exercises_clippy = any(
+            _cargo_command_matches_workspace_clippy(
+                cargo_args, "exercises", all_features=False
+            )
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_default_exercises_clippy:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing default-features Clippy step "
+                "`cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace "
+                "--all-targets -- -D warnings`"
+            )
+        has_default_exercises_doc = any(
+            _cargo_command_matches_exercises_workspace_doc(cargo_args, all_features=False)
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_default_exercises_doc:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing default-features exercises doctest step "
+                "`cargo test --locked --manifest-path exercises/Cargo.toml --workspace --doc`"
+            )
 
     for pkg_name, manifest in featured_std_crates:
         rel_manifest = manifest.relative_to(repo_root).as_posix()
@@ -9603,6 +10100,39 @@ def verify_ci_shared_crate_parity(
                 f"{workflow_rel}: ci-parity lint: missing minimal-features test step "
                 f"`cargo test --locked --manifest-path examples/Cargo.toml -p {pkg_name} "
                 f"--no-default-features` for {rel_manifest}"
+            )
+
+    for pkg_name, manifest in featured_std_exercise_crates:
+        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        has_ex_no_run = any(
+            _cargo_command_matches_exercise_no_default_features(cargo_args, pkg_name, "no_run")
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        has_ex_doc = any(
+            _cargo_command_matches_exercise_no_default_features(cargo_args, pkg_name, "doc")
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        has_ex_clippy = any(
+            _cargo_command_matches_exercise_no_default_features(cargo_args, pkg_name, "clippy")
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_ex_no_run:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing minimal-features compile step "
+                f"`cargo test --locked --manifest-path exercises/Cargo.toml -p {pkg_name} "
+                f"--no-default-features --no-run` for {rel_manifest}"
+            )
+        if not has_ex_doc:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing minimal-features doctest step "
+                f"`cargo test --locked --manifest-path exercises/Cargo.toml -p {pkg_name} "
+                f"--no-default-features --doc` for {rel_manifest}"
+            )
+        if not has_ex_clippy:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing minimal-features Clippy step "
+                f"`cargo clippy --locked --manifest-path exercises/Cargo.toml -p {pkg_name} "
+                f"--no-default-features --all-targets -- -D warnings` for {rel_manifest}"
             )
 
     for pkg_name, manifest in helper_crates:
@@ -11560,6 +12090,67 @@ def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
     return symbols
 
 
+def _extract_linked_example_formal_files(
+    line: str,
+    file_path: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> List[pathlib.Path]:
+    """Return resolved `examples/<crate>/formal/*.rs` file paths linked via Markdown links on `line`."""
+    resolved_root = repo_root.resolve()
+    formal_files: List[pathlib.Path] = []
+    for m in LINK_RE.finditer(line):
+        raw_target = m.group(1).strip()
+        if not raw_target:
+            continue
+        target = raw_target.split()[0].strip("<>")
+        if target.startswith(("http://", "https://", "mailto:")):
+            continue
+        raw_path = target.split("#", 1)[0]
+        target_path = urllib.parse.unquote(raw_path)
+        if not target_path:
+            continue
+        resolved = (file_path.parent / target_path).resolve()
+        try:
+            resolved_rel = resolved.relative_to(resolved_root)
+        except ValueError:
+            continue
+        if (
+            len(resolved_rel.parts) >= 4
+            and resolved_rel.parts[0] == "examples"
+            and resolved_rel.parts[2] == "formal"
+            and resolved.suffix == ".rs"
+            and resolved.is_file()
+            and resolved not in formal_files
+        ):
+            formal_files.append(resolved)
+    return formal_files
+
+
+def _collect_formal_file_symbols(
+    formal_file: pathlib.Path,
+    cache: Optional[Dict[pathlib.Path, CrateSymbolIndex]] = None,
+) -> CrateSymbolIndex:
+    if cache is not None and formal_file in cache:
+        return cache[formal_file]
+    index = CrateSymbolIndex()
+    if formal_file.is_file():
+        if _CANDIDATE_IDENT_RE.fullmatch(formal_file.stem):
+            index.all_tokens.add(formal_file.stem)
+        masked = _mask_rust_strings_and_comments(formal_file.read_text(encoding="utf-8"))
+        _index_rust_source_into(masked, index, track_visibility=False)
+    if cache is not None:
+        cache[formal_file] = index
+    return index
+
+
+_FORMAL_DECL_TYPE_RE = re.compile(
+    r"\b(?:struct|enum|trait)\s+([A-Z][A-Za-z0-9_]*)\b"
+)
+_FORMAL_BLOCK_REF_RE = re.compile(
+    r"(?:examples/[A-Za-z0-9_-]+/)?formal/([A-Za-z0-9_-]+\.rs)\b"
+)
+
+
 def verify_example_link_symbol_parity(
     file_path: pathlib.Path,
     text: str,
@@ -11570,7 +12161,9 @@ def verify_example_link_symbol_parity(
 ) -> None:
     """Verify backticked crate-local Rust symbols on lesson lines linking to `examples/<crate>`
     exist as non-deprecated public items in the linked example crate (including workspace path deps)
-    or inline lesson Rust blocks."""
+    or inline lesson Rust blocks. For lines or fenced blocks referencing `examples/<crate>/formal/*.rs`,
+    validate symbols strictly against the linked formal `.rs` file(s) without masking drift via
+    inline lesson blocks."""
     rel = file_path.relative_to(repo_root)
     if (
         len(rel.parts) != 2
@@ -11581,7 +12174,37 @@ def verify_example_link_symbol_parity(
         return
 
     lesson_rust_syms = _collect_lesson_rust_block_symbols(text)
+    formal_file_cache: Dict[pathlib.Path, CrateSymbolIndex] = {}
+
     for line_no, line in strip_fenced_blocks_for_links(text):
+        formal_files = _extract_linked_example_formal_files(line, file_path, repo_root)
+        if formal_files:
+            formal_syms = CrateSymbolIndex()
+            for fpath in formal_files:
+                formal_syms.merge(_collect_formal_file_symbols(fpath, formal_file_cache))
+            formal_label = ", ".join(
+                f.relative_to(repo_root.resolve()).as_posix() for f in formal_files
+            )
+            for sym in _extract_candidate_rust_symbols(
+                line, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
+            ):
+                if not _symbol_exists_in_crate(sym, formal_syms, strict_visibility=False):
+                    errors.append(
+                        f"{rel}:{line_no}: example-symbol-drift lint: line references `{sym}` "
+                        f"which was not found in linked formal verification file `{formal_label}`"
+                    )
+            cleaned_line = _MARKDOWN_LINK_SPAN_RE.sub("", line)
+            for m in INLINE_CODE_RE.finditer(cleaned_line):
+                span = m.group(0)[1:-1]
+                for decl_type in _FORMAL_DECL_TYPE_RE.findall(span):
+                    if decl_type not in formal_syms.all_tokens:
+                        errors.append(
+                            f"{rel}:{line_no}: example-symbol-drift lint: inline declaration "
+                            f"references `{decl_type}` which was not found in linked formal "
+                            f"verification file `{formal_label}`"
+                        )
+            continue
+
         example_crates = _extract_linked_example_crates(line, file_path, repo_root)
         if not example_crates:
             continue
@@ -11607,6 +12230,46 @@ def verify_example_link_symbol_parity(
                     f"which is missing, private-only, deprecated, or has an invalid enum variant "
                     f"in linked example crate `{crate_label}`"
                 )
+
+    # Also validate fenced Rust blocks whose header comment explicitly references `formal/<file>.rs`.
+    examples_dir = repo_root / "examples"
+    if examples_dir.is_dir():
+        for block in extract_fenced_blocks(file_path, text):
+            if not block.info_tokens or block.info_tokens[0] != "rust":
+                continue
+            if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
+                continue
+            first_nonempty = next(
+                (ln.strip() for ln in block.body.splitlines() if ln.strip()), ""
+            )
+            if not first_nonempty.startswith("//"):
+                continue
+            fm = _FORMAL_BLOCK_REF_RE.search(first_nonempty)
+            if fm is None:
+                continue
+            formal_filename = fm.group(1)
+            matching_files = sorted(examples_dir.glob(f"*/formal/{formal_filename}"))
+            if not matching_files:
+                continue
+            formal_syms = CrateSymbolIndex()
+            for fpath in matching_files:
+                formal_syms.merge(_collect_formal_file_symbols(fpath.resolve(), formal_file_cache))
+            formal_label = ", ".join(
+                f.relative_to(repo_root).as_posix() for f in matching_files
+            )
+            masked_body = _mask_rust_strings_and_comments(block.body)
+            seen_types: Set[str] = set()
+            for tm in _FORMAL_DECL_TYPE_RE.finditer(masked_body):
+                decl_type = tm.group(1)
+                if decl_type in seen_types:
+                    continue
+                seen_types.add(decl_type)
+                if decl_type not in formal_syms.all_tokens:
+                    line_no = block.line_no + block.body.count("\n", 0, tm.start(1)) + 1
+                    errors.append(
+                        f"{rel}:{line_no}: example-symbol-drift lint: formal snippet declares "
+                        f"`{decl_type}` which was not found in `{formal_label}`"
+                    )
 
 
 def _crate_optional_non_default_features(crate_dir: pathlib.Path) -> List[str]:
@@ -14019,7 +14682,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                     text,
                     repo_root,
                     errors,
-                    exempt_files=SCIENTIFIC_CLAIMS_LEVEL2_PENDING_EXEMPTIONS,
                 )
                 verify_standalone_framing(md_file, text, repo_root, errors)
                 verify_toolchain_policy_prose(md_file, text, repo_root, errors)
@@ -14247,6 +14909,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_unsafe_code_governance(repo_root, errors)
             verify_verifier_sealing_and_secret_derives(repo_root, errors)
             verify_no_duplicate_compile_fail_blocks(
+                repo_root, errors, lesson_files=lesson_files
+            )
+            verify_no_near_duplicate_positive_blocks(
                 repo_root, errors, lesson_files=lesson_files
             )
             verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errors)
