@@ -20,7 +20,7 @@
 //! - [`redirect`]: حارس Open Redirect (`RedirectError`).
 //! - [`smuggling`]: إنفاذ تأطير HTTP/1.1 وHTTP/2 ضد التهريب (`SmugglingError`).
 //! - [`cache`]: تطبيع مفتاح الكاش وسياسة `Cache-Control`/`Vary` (`CacheError`).
-//! - [`graphql`]: محلّل وميزانية وتفويض حقول GraphQL (`GraphQlError`).
+//! - [`graphql`]: محلّل وميزانية وتفويض حقول GraphQL (`GraphQlGuardError`).
 //! - [`concurrency`]: حراس الحجز الذرّي والحصص (`ReservationError`).
 //! - [`webhook`]: التحقق من توقيعات Webhooks ومنع إعادة التشغيل (`WebhookError`).
 //! - [`encoding`]: بدائيات فك ترميز `%XX` المشتركة داخليًا.
@@ -44,9 +44,10 @@ pub use concurrency::{
     AtomicQuotaGuard, IdempotentReservationGuard, ReservationError, ReservationOutcome,
 };
 pub use graphql::{
-    ActorContext, ActorRole, FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport, GraphQlError,
-    GraphQlLimits, GraphQlPolicy, GraphQlStats, check_graphql_budget, sanitize_graphql_error,
-    validate_graphql_batch, validate_graphql_document, validate_graphql_document_with_variables,
+    ActorContext, ActorRole, FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport, GraphQlGuardError,
+    GraphQlGuardPolicy, GraphQlStats, SelectionNode, check_graphql_budget, detect_cyclic_fragments,
+    require_field_scope, sanitize_graphql_error, validate_fragment_graph, validate_graphql_batch,
+    validate_graphql_document, validate_graphql_document_with_variables, validate_selection_tree,
 };
 pub use redirect::{RedirectError, validate_safe_redirect, validate_safe_redirect_with_ports};
 pub use smuggling::{
@@ -68,7 +69,7 @@ pub enum ProtocolError {
     #[error(transparent)]
     Cache(#[from] CacheError),
     #[error(transparent)]
-    GraphQl(#[from] GraphQlError),
+    GraphQl(#[from] GraphQlGuardError),
     #[error(transparent)]
     Reservation(#[from] ReservationError),
     #[error(transparent)]

@@ -7,9 +7,9 @@ use level_06_web_security::csrf::{
 };
 use level_06_web_security::modern_auth::{OAuthMixUpGuard, RememberMeStore};
 use level_06_web_security::protocol::{
-    CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, IdempotentReservationGuard, ReservationOutcome,
-    WebhookError, WebhookVerifier, canonicalize_cache_key, sanitize_graphql_error,
-    validate_cache_response_headers, validate_graphql_document,
+    CacheKeyPolicy, CacheKeyRequest, GraphQlGuardPolicy, IdempotentReservationGuard,
+    ReservationOutcome, WebhookError, WebhookVerifier, canonicalize_cache_key,
+    sanitize_graphql_error, validate_cache_response_headers, validate_graphql_document,
     validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
@@ -168,13 +168,14 @@ fn assert_canonicalize_cache_key_budget() {
 }
 
 fn assert_graphql_zero_per_identifier_allocs() {
-    let policy = GraphQlPolicy {
+    let policy = GraphQlGuardPolicy {
         max_depth: 8,
         max_aliases: 32,
         max_cost: 512,
         max_batch_size: 10,
         allow_introspection: false,
         allow_field_suggestions: false,
+        ..GraphQlGuardPolicy::default()
     };
 
     let small_query = "query GetUser { user { id name } }";
