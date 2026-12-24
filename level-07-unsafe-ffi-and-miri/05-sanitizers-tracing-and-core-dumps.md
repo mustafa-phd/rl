@@ -104,6 +104,7 @@ impl<'a> Span<'a> {
     fn new(name: &'a str, req_id: u64) -> Self { Self { name, req_id } }
     fn event(&self, level: &str, msg: &str, fields: impl fmt::Display) {
         println!("[{level}] span={} req_id={} msg=\"{msg}\" {fields}", self.name, self.req_id);
+        // [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
     }
 }
 

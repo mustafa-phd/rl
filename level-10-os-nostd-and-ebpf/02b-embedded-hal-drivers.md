@@ -328,7 +328,8 @@ fn main() {
     assert_eq!(dev.last_tx, vec![0x0F]);
     assert_eq!(dev.total_delay_ns, 500);
     assert_eq!(dev.events, vec!["cs_low", "write", "delay", "read", "cs_high"]);
-    println!("spi transaction ok: {:?}", dev.events); // spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
+    println!("spi transaction ok: {:?}", dev.events);
+    // spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
 }
 ```
 
@@ -459,7 +460,8 @@ fn main() {
     let mut pin = MockPin(Vec::new());
     strobe_latch(&mut pin).unwrap();
     assert_eq!(pin.0, vec![true, false, true]);
-    println!("strobe={:?}", pin.0); // strobe=[true, false, true]
+    println!("strobe={:?}", pin.0);
+    // strobe=[true, false, true]
 }
 ```
 

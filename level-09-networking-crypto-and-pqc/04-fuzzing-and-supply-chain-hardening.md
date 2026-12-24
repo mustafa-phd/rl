@@ -391,7 +391,8 @@ fn regression_from_fuzz_artifacts() {
 regression_from_fuzz_artifacts();
 assert_eq!(parse_frame_safe(&[]), None);
 assert_eq!(parse_frame_safe(&[0x00, 0x02, 0xAA, 0xBB]), Some((2, &[0xAA, 0xBB][..])));
-println!("hardened frame parser + fuzz regressions ok"); // hardened frame parser + fuzz regressions ok
+println!("hardened frame parser + fuzz regressions ok");
+// hardened frame parser + fuzz regressions ok
 ```
 
 </details>

@@ -328,7 +328,8 @@ let nist_abc = [
 ];
 assert_eq!(sha256(b"abc"), nist_abc);
 assert_ne!(sha256(b"tls13-hybrid-v1"), sha256(b"tls13-hybrid-v2"));
-println!("hybrid SHA-256 verified (32 bytes)"); // hybrid SHA-256 verified (32 bytes)
+println!("hybrid SHA-256 verified (32 bytes)");
+// hybrid SHA-256 verified (32 bytes)
 ```
 
 > **ملاحظة إنتاجية حاسمة:** في الإنتاج لا تكتب SHA-256 يدويًا، بل اعتمد الحزم المدقَّقة **`hmac` (`0.13`) + `sha2` (`0.11`) + `zeroize` (`1.9`)** لبناء **`HKDF-SHA256`** مع تصفير مفتاح الاستخلاص PRK (بدلًا من `hkdf 0.12` غير المتوافقة مع `digest 0.11` والتي تُبقي PRK بلا تصفير عند `Drop`) كما هو مختبَر في [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs).
@@ -523,7 +524,8 @@ assert_eq!(downgrade.accept(), Err("pqc downgrade rejected"));
 assert!(pqc_only.is_quantum_safe());
 assert_eq!(pqc_only.accept(), Err("incomplete hybrid handshake"));
 assert_eq!(hybrid.accept(), Ok(()));
-println!("hybrid downgrade-resistant policy verified"); // hybrid downgrade-resistant policy verified
+println!("hybrid downgrade-resistant policy verified");
+// hybrid downgrade-resistant policy verified
 ```
 
 </details>

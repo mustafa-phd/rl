@@ -119,7 +119,8 @@ ct_cswap_u32(0, &mut left, &mut right);
 assert_eq!((left, right), (0x1122_3344, 0xAABB_CCDD));
 ct_cswap_u32(1, &mut left, &mut right);
 assert_eq!((left, right), (0xAABB_CCDD, 0x1122_3344));
-println!("constant-time tag mask & cswap passed"); // constant-time tag mask & cswap passed
+println!("constant-time tag mask & cswap passed");
+// constant-time tag mask & cswap passed
 ```
 
 ### 2. جدول مفاتيح الجولات المُصفَّر حتميًا عند `Drop` (`RoundKeySchedule`)
@@ -149,7 +150,8 @@ impl Drop for RoundKeySchedule {
 
 let schedule = RoundKeySchedule { round_words: [0x1122_3344, 0xAABB_CCDD, 0, 0, 0, 0, 0, 0], auth_tag: [0xAA; 16] };
 assert_eq!((schedule.round_words[0], schedule.auth_tag[0]), (0x1122_3344, 0xAA));
-println!("schedule will zeroize on drop"); // schedule will zeroize on drop
+println!("schedule will zeroize on drop");
+// schedule will zeroize on drop
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -702,7 +704,8 @@ impl fmt::Debug for SecretKeyWords {
 let s = SecretKeyWords(vec![0xDEAD_BEEF_CAFE_BABEu64, 0x0123_4567_89AB_CDEF]);
 let dbg = format!("{s:?}");
 assert_eq!(dbg, "SecretKeyWords { word_count: 2, .. }");
-println!("{dbg}"); // SecretKeyWords { word_count: 2, .. }
+println!("{dbg}");
+// SecretKeyWords { word_count: 2, .. }
 ```
 
 </details>
