@@ -2,46 +2,54 @@
 //!
 //! المهمة: لا يجوز تشغيل دالة `run_isolated_worker` إلا بعد إسقاط الصلاحيات وتفعيل العزل
 //! (`WorkerContext<Unverified>` -> `WorkerContext<Sandboxed>`).
-//! أصلح `main` لتمرير السياق عبر `apply_sandbox` أولًا دون إضعاف توقيع `run_isolated_worker`
-//! أو إزالة `#[must_use]`.
+//! أصلح `main` لتمرير السياق عبر `apply_sandbox` أولًا دون إضعاف رؤية حقول `WorkerContext`
+//! داخل `mod sandbox` أو إضعاف توقيع `run_isolated_worker` أو إزالة `#[must_use]`.
 
-use core::marker::PhantomData;
+mod sandbox {
+    use core::marker::PhantomData;
 
-mod sealed {
-    pub trait Sealed {}
-}
+    mod sealed {
+        pub trait Sealed {}
+    }
 
-pub struct Unverified(());
-pub struct Sandboxed(());
+    pub trait SandboxState: sealed::Sealed {}
 
-impl sealed::Sealed for Unverified {}
-impl sealed::Sealed for Sandboxed {}
+    pub struct Unverified(());
+    pub struct Sandboxed(());
 
-struct WorkerContext<S: sealed::Sealed> {
-    worker_id: u16,
-    _state: PhantomData<fn() -> S>,
-}
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Sandboxed {}
+    impl SandboxState for Unverified {}
+    impl SandboxState for Sandboxed {}
 
-impl WorkerContext<Unverified> {
-    fn new(worker_id: u16) -> Self {
-        Self {
-            worker_id,
-            _state: PhantomData,
+    pub struct WorkerContext<S: SandboxState> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+
+    impl WorkerContext<Unverified> {
+        pub fn new(worker_id: u16) -> Self {
+            Self {
+                worker_id,
+                _state: PhantomData,
+            }
+        }
+
+        #[must_use]
+        pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
+            WorkerContext {
+                worker_id: self.worker_id,
+                _state: PhantomData,
+            }
         }
     }
 
-    #[must_use]
-    fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
-        WorkerContext {
-            worker_id: self.worker_id,
-            _state: PhantomData,
-        }
+    pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 {
+        ctx.worker_id
     }
 }
 
-fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 {
-    ctx.worker_id
-}
+use sandbox::{WorkerContext, run_isolated_worker};
 
 fn main() {
     let ctx = WorkerContext::new(7);
