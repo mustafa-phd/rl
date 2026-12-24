@@ -78,10 +78,8 @@ mod tests {
 
 ```rust
 // ❌ محاولة طباعة مصفوفة بمحدّد Display `{}` بدلًا من Debug `{:?}`
-fn main() {
-    let ports: [i32; 3] = [80, 443, 8080];
-    println!("{ports}"); // خطأ ترجمة E0277: `[i32; 3]` doesn't implement `std::fmt::Display`
-}
+let ports: [i32; 3] = [80, 443, 8080];
+println!("{ports}"); // خطأ ترجمة E0277: `[i32; 3]` doesn't implement `std::fmt::Display`
 ```
 
 **لماذا يفشل؟** المحدّد `{}` يتطلب سمة العرض للمستخدم **`Display`**، والمصفوفات لا تطبّقها لأن Rust لا تفرض شكل عرض واحدًا لها؛ بينما تطبّق سمة التنقيح **`Debug`** (`{:?}`). اقرأ سطر `note:` في رسالة `rustc` — سيقترح عليك مباشرةً استخدام `{ports:?}` أو `dbg!(ports)`.
@@ -207,11 +205,9 @@ fn main() -> ExitCode {
 هل يترجم الكود التالي أم يفشل؟ ولماذا؟
 
 ```rust
-fn main() {
-    let name = String::from("Rust");
-    let _ = dbg!(&name);
-    println!("still owned: {name}");
-}
+let name = String::from("Rust");
+let _ = dbg!(&name);
+println!("still owned: {name}");
 ```
 
 <details>

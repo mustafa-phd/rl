@@ -30,12 +30,10 @@
 تضع العلامة **`&`** قبل المتغير لاستعارته للقراءة دون نقل ملكيته؛ ويمكن وجود عدة مراجع قراءة معًا (`r1` و `r2`)، وينتهي عمرها تلقائيًا عند **آخر استخدام فعلي لها** (الاستعارات غير المعجمية **`NLL`**):
 
 ```rust
-fn main() {
-    let title = String::from("Rust Systems");
-    let r1 = &title; // ✅ عدة مراجع قراءة معًا
-    let r2 = &title;
-    println!("النص: {r1} | الطول: {}", r2.len());
-}
+let title = String::from("Rust Systems");
+let r1 = &title; // ✅ عدة مراجع قراءة معًا
+let r2 = &title;
+println!("النص: {r1} | الطول: {}", r2.len());
 ```
 
 ### 2. الاستعارة الحصرية للتعديل (`&mut T`) وإعادة الاستعارة التلقائية
@@ -85,12 +83,10 @@ fn main() {
 
 ```rust
 // ❌ الجمع بين مرجع قراءة (&) ومرجع تعديل (&mut) في نفس الفترة النشطة
-fn main() {
-    let mut data = vec![10, 20, 30];
-    let first = &data[0];     // استعارة قراءة تشير إلى مخزن الـ Vec
-    data.push(40);            // خطأ ترجمة E0502: استعارة &mut قد تعيد تخصيص الـ Vec!
-    println!("{first}");      // لو سُمح به لأصبح first مؤشرًا معلقًا (Dangling Pointer)
-}
+let mut data = vec![10, 20, 30];
+let first = &data[0];     // استعارة قراءة تشير إلى مخزن الـ Vec
+data.push(40);            // خطأ ترجمة E0502: استعارة &mut قد تعيد تخصيص الـ Vec!
+println!("{first}");      // لو سُمح به لأصبح first مؤشرًا معلقًا (Dangling Pointer)
 ```
 
 **لماذا يفشل؟** `data.push(40)` قد ينقل مخزن `Vec` لمكان جديد في Heap ويحرّر القديم، فيصبح `first` مؤشرًا لذاكرة محرّرة (**Use-After-Free**). قاعدة الاستعارة تمنع ذلك وقت الترجمة بخطأ `E0502`.
@@ -221,10 +217,8 @@ fn main() {
 
 ```rust
 // ❌ Two-Phase Borrows لا تسمح باستعارة &mut ثانية أثناء تقييم المعاملات
-fn main() {
-    let mut v = vec![1usize, 2];
-    v.push(v.pop().unwrap_or(0)); // خطأ ترجمة E0499: cannot borrow `v` as mutable more than once at a time
-}
+let mut v = vec![1usize, 2];
+v.push(v.pop().unwrap_or(0)); // خطأ ترجمة E0499: cannot borrow `v` as mutable more than once at a time
 ```
 
 **لماذا يفشل؟** حجز `v.push(...)` استعارة `&mut v` في طور الحجز، وهو يقبل استعارات قراءة `&v` فقط أثناء تقييم الوسائط؛ أما `v.pop()` فيطلب `&mut v` ثانية فتصطدم بالحجز بخطأ `E0499`. افصلها إلى `let last = v.pop().unwrap_or(0); v.push(last);`.
@@ -253,13 +247,11 @@ fn main() {
 هل يترجم هذا الكود بنجاح أم يفشل؟ وما الذي سيطبعه؟
 
 ```rust
-fn main() {
-    let mut nums = vec![10usize, 20];
-    let r1 = &nums;
-    println!("قبل: len={}", r1.len());
-    nums.push(nums.len());
-    println!("بعد: {nums:?}");
-}
+let mut nums = vec![10usize, 20];
+let r1 = &nums;
+println!("قبل: len={}", r1.len());
+nums.push(nums.len());
+println!("بعد: {nums:?}");
 ```
 
 <details>

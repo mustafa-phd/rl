@@ -2621,31 +2621,32 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
                 "# 1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية\n\n"
                 "## المتغيرات والثبات\n\n"
                 "```rust\n"
-                "fn main() {\n"
-                "    let mut retries = 3;\n"
-                "    retries = 2;\n"
-                "    println!(\"{retries}\");\n"
-                "}\n"
+                "let mut retries = 3;\n"
+                "retries = 2;\n"
+                "println!(\"{retries}\");\n"
                 "```\n\n"
                 "## الأنواع الأساسية والمركّبة\n\n"
                 "```rust\n"
-                "fn main() {\n"
-                "    let port: u16 = 8080;\n"
-                "    println!(\"{port}\");\n"
-                "}\n"
+                "let port: u16 = 8080;\n"
+                "println!(\"{port}\");\n"
                 "```\n\n"
                 "## التظليل و `const` مقابل `static`\n\n"
                 "```rust\n"
                 "const MAX_CONN: u16 = 4_096;\n"
                 "static TAG: &str = \"rx\";\n"
-                "fn main() { println!(\"{MAX_CONN} {TAG}\"); }\n"
+                "println!(\"{MAX_CONN} {TAG}\");\n"
                 "```\n\n"
                 "## صيغة Turbofish (`::<T>`)\n\n"
                 "```rust\n"
+                "let _ = std::mem::size_of::<u64>();\n"
+                "let _ = std::mem::size_of::<(u8, u64, u8)>();\n"
+                "let _ = std::mem::size_of::<[u8; 3]>();\n"
+                "```\n\n"
+                "## كيف تشغّل أول برنامج؟\n\n"
+                "```rust\n"
                 "fn main() {\n"
-                "    let _ = std::mem::size_of::<u64>();\n"
-                "    let _ = std::mem::size_of::<(u8, u64, u8)>();\n"
-                "    let _ = std::mem::size_of::<[u8; 3]>();\n"
+                "    let x = 5;\n"
+                "    println!(\"x = {x}\");\n"
                 "}\n"
                 "```\n"
             )
@@ -2688,6 +2689,7 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             self.assertTrue(any("mod net" in e for e in errors), errors)
             self.assertTrue(any("Vec::" in e for e in errors), errors)
             self.assertTrue(any("String" in e for e in errors), errors)
+            self.assertTrue(any("`fn main()`" in e for e in errors), errors)
 
             bad_l1_2 = (
                 "# 1.2 الدوال\n\n"
@@ -2734,31 +2736,38 @@ class TestLesson01PedagogicalOrdering(unittest.TestCase):
         good_md = (
             "# 1.1\n\n"
             "```rust\n"
+            "let x = 5;\n"
+            'println!("x = {x}");\n'
+            "```\n\n"
+            "```rust\n"
+            "let port = 300u16;\n"
+            "let wide = port as u32;\n"
+            "// struct/enum/Vec in comment and string are ignored\n"
+            'let _note = "struct Foo { x: Vec<u8> } += -=";\n'
+            'println!("{wide}");\n'
+            "```\n"
+        )
+        self.assertEqual(self._run_check(good_md), [])
+
+    def test_rejects_fn_main_in_lesson_01_opening_block(self) -> None:
+        bad_opening = (
+            "# 1.1\n\n"
+            "```rust\n"
             "fn main() {\n"
             "    let x = 5;\n"
             '    println!("x = {x}");\n'
             "}\n"
-            "```\n\n"
-            "```rust\n"
-            "fn main() {\n"
-            "    let port = 300u16;\n"
-            "    let wide = port as u32;\n"
-            "    // struct/enum/Vec in comment and string are ignored\n"
-            '    let _note = "struct Foo { x: Vec<u8> } += -=";\n'
-            '    println!("{wide}");\n'
-            "}\n"
             "```\n"
         )
-        self.assertEqual(self._run_check(good_md), [])
+        errors = self._run_check(bad_opening)
+        self.assertTrue(any("fn main()" in e for e in errors), errors)
 
     def test_rejects_premature_constructs_in_lesson_01_blocks(self) -> None:
         bad_md = (
             "# 1.1\n\n"
             "```rust\n"
-            "fn main() {\n"
-            "    let x = 5;\n"
-            '    println!("{x}");\n'
-            "}\n"
+            "let x = 5;\n"
+            'println!("{x}");\n'
             "```\n\n"
             "```rust\n"
             "mod net {}\n"

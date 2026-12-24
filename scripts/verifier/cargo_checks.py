@@ -106,6 +106,7 @@ from verifier.core import (  # noqa: E402
     find_disallowed_block_editions,
     find_redundant_block_editions,
     first_diagnostic_line,
+    prepare_rust_block_source,
     resolve_block_edition,
     should_skip_block,
     strip_fenced_blocks_for_links,
@@ -152,7 +153,8 @@ def verify_rust_block(
 
     src_path = tmp_dir / "snippet.rs"
     out_path = tmp_dir / ("libsnippet.rlib" if compile_mode == "nostd_lib" else "snippet_bin")
-    src_path.write_text(block.body, encoding="utf-8")
+    prepared_src = prepare_rust_block_source(block.body, compile_mode, block.info_tokens)
+    src_path.write_text(prepared_src, encoding="utf-8")
 
     edition = resolve_block_edition(block)
     cmd = ["rustc", "--edition", edition, str(src_path), "-o", str(out_path)]
@@ -2951,7 +2953,8 @@ def verify_miri_block(
         _miri_manifest_text(edition),
         encoding="utf-8",
     )
-    (miri_crate_dir / "src" / "main.rs").write_text(block.body, encoding="utf-8")
+    prepared_src = prepare_rust_block_source(block.body, compile_mode, block.info_tokens)
+    (miri_crate_dir / "src" / "main.rs").write_text(prepared_src, encoding="utf-8")
 
     subcmd = "test" if compile_mode == "test" else "run"
     cmd = ["cargo", "+nightly", "miri", subcmd, "--quiet"]

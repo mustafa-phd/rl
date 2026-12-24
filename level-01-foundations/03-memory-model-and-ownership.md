@@ -33,11 +33,9 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 القيم البسيطة ذات الحجم الثابت على الـ Stack (مثل `i32` و `bool`) تطبّق `Copy`؛ لذا فإن إسناد `let b = a;` ينسخ البايتات فقط ويبقي المتغيرَين صالحَين معًا:
 
 ```rust
-fn main() {
-    let a: i32 = 42;
-    let b = a; // نسخ بتّي (Copy)
-    println!("a={a}, b={b}");
-}
+let a: i32 = 42;
+let b = a; // نسخ بتّي (Copy)
+println!("a={a}, b={b}");
 ```
 
 ### 2. نقل الملكية (`Move`) والنسخ الصريح (`.clone()`) لقيم الكومة
@@ -60,14 +58,12 @@ fn main() {
 
 ### 3. التحرير المبكّر الصريح عبر `std::mem::drop`
 
-ينشئ ماكرو التكرار `vec![0u8; 1024]` متجهًا على الـ Heap بطول `1024` بايتًا. ولتحريره قبل نهاية `main` نمرّره إلى الدالة الحرة **`std::mem::drop`** (توقيعها `pub fn drop<T>(_x: T) {}`) التي تأخذ ملكيته وتُنهي عمره فورًا:
+ينشئ ماكرو التكرار `vec![0u8; 1024]` متجهًا على الـ Heap بطول `1024` بايتًا. ولتحريره قبل نهاية النطاق نمرّره إلى الدالة الحرة **`std::mem::drop`** (توقيعها `pub fn drop<T>(_x: T) {}`) التي تأخذ ملكيته وتُنهي عمره فورًا:
 
 ```rust
-fn main() {
-    let temp_buf = vec![0u8; 1024];
-    println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
-    std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
-}
+let temp_buf = vec![0u8; 1024];
+println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
+std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
 ```
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
@@ -76,11 +72,9 @@ fn main() {
 
 ```rust
 // ❌ استخدام قيمة بعد نقل ملكيتها (Use-after-move)
-fn main() {
-    let s1 = String::from("secret");
-    let s2 = s1;       // انتقلت الملكية إلى s2
-    println!("{s1}");  // خطأ ترجمة E0382: borrow of moved value: `s1`
-}
+let s1 = String::from("secret");
+let s2 = s1;       // انتقلت الملكية إلى s2
+println!("{s1}");  // خطأ ترجمة E0382: borrow of moved value: `s1`
 ```
 
 **لماذا يفشل؟** لو بقي `s1` و `s2` مالكَين لنفس مؤشر Heap، لحرّر كل منهما الذاكرة نفسها عند الخروج من النطاق (**Double Free** — ثغرة أمنية خطيرة). النقل يمنع ذلك وقت الترجمة بصفر تكلفة تشغيل.
@@ -136,10 +130,8 @@ fn main() {
 
 ```rust
 // ❌ محاولة استدعاء دالة الهدم `.drop()` مباشرةً على القيمة
-fn main() {
-    let mut v = vec![1u8, 2, 3];
-    v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
-}
+let mut v = vec![1u8, 2, 3];
+v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
 ```
 
 **لماذا يفشل؟** لو سمح المترجم باستدعاء `v.drop()` مباشرةً، لتحرّرت ذاكرة الـ Heap عند ذلك السطر بينما يبقى المتغير `v` حيًا في النطاق، ثم يستدعي المترجم `Drop` **مرة ثانية** تلقائيًا عند قوس الإغلاق `}` فيقع **Double Free** حتمي! لذلك تمنع Rust استدعاء `.drop()` المباشر بخطأ `E0040` وتفرض استخدام `std::mem::drop(v)` التي تنقل الملكية وتُبطل المتغير.

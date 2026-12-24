@@ -4,19 +4,17 @@
 
 في Rust، **المتغير** اسم مرتبط بقيمة في الذاكرة، وهو **ثابت افتراضيًا (Immutable)** بنوعٍ يُحسم وقت الترجمة؛ لتعديل قيمته نضيف `mut`، ولإعادة ربط الاسم بقيمة أو نوع جديد نستخدم **التظليل (`Shadowing`)**، وللثوابت نفرّق بين **`const`** و **`static`**.
 
-**خريطة الدرس:** نبدأ بأول برنامج وتعريف المتغيرات (`let` و `let mut` والتظليل)، ثم ندرس الأنواع البدائية والتصريح الصريح بالنوع، تليها اللواحق النوعية والفاصل البصري، ثم الأنواع المركّبة (`Tuples` و `Arrays`) والثوابت (`const` و `static`)، ثم تحويل الأنواع (`as` ثم فخاخه والبدائل الآمنة والفيضان) والذاكرة والمحاذاة وصيغة تحديد النوع للدوال، ونختم بتشغيل أول برنامج بـ Cargo.
+**خريطة الدرس:** نبدأ بتعريف المتغيرات (`let` و `let mut` والتظليل)، ثم ندرس الأنواع البدائية والتصريح الصريح بالنوع، تليها اللواحق النوعية والفاصل البصري، ثم الأنواع المركّبة (`Tuples` و `Arrays`) والثوابت (`const` و `static`)، ثم تحويل الأنواع (`as` ثم فخاخه والبدائل الآمنة والفيضان) والذاكرة والمحاذاة وصيغة تحديد النوع للدوال، ونختم بتشغيل أول برنامج بـ Cargo.
 
-## مثال عملي: أول برنامج والمتغيرات (`let` والثبات الافتراضي)
+## مثال عملي: المتغيرات (`let` والثبات الافتراضي)
 
-كل برنامج تنفيذي في Rust يبدأ من دالة تُسمّى **`fn main()`**، ويضع أوامره داخل القوسين `{ ... }`. لطباعة نص على الشاشة نستخدم ماكرو الطباعة **`println!`** (علامة `!` تعني أنه ماكرو)، ويمكننا طباعة قيمة متغير مباشرةً بوضع اسمه داخل `{اسم_المتغير}`.
+في Rust، لتعريف **متغير** جديد نكتب الكلمة المفتاحية **`let`** متبوعةً باسم المتغير ثم `=` ثم القيمة، وتنتهي الجملة بفاصلة منقوطة `;`. ولطباعة نص على الشاشة نستخدم ماكرو الطباعة **`println!`** (علامة `!` تعني أنه ماكرو)، ونضع اسم المتغير داخل قوسين معقوفين `{اسم_المتغير}` لطباعة قيمته مباشرةً.
 
-لتعريف متغير جديد نكتب كلمة **`let`** متبوعةً باسم المتغير ثم `=` ثم القيمة، وتنتهي الجملة بفاصلة منقوطة `;`. القاعدة الذهبية في Rust أن **كل متغير ثابت افتراضيًا**: بمجرد ربط `x` بالقيمة `5`، يمنع المترجم تغيير قيمته لاحقًا كي لا تتغيّر البيانات بالخطأ في مكان غير متوقّع.
+القاعدة الذهبية في Rust أن **كل متغير ثابت افتراضيًا**: بمجرد ربط `x` بالقيمة `5`، يمنع المترجم تغيير قيمته لاحقًا كي لا تتغيّر البيانات بالخطأ في مكان غير متوقّع:
 
 ```rust
-fn main() {
-    let x = 5;
-    println!("x = {x}");
-}
+let x = 5;
+println!("x = {x}");
 ```
 
 ## القابلية للتعديل (`let mut`)
@@ -24,12 +22,10 @@ fn main() {
 عندما تحتاج فعلًا إلى تغيير قيمة المتغير لاحقًا (مثل عدّاد محاولات يتناقص)، أضف الكلمة المفتاحية **`mut`** (اختصار *mutable*) بعد `let` لتُخبر المترجم والقارئ صراحةً أن هذه القيمة ستتغيّر. عندها يمكنك إسناد قيمة جديدة للمتغير مباشرةً باستخدام `=` دون تكرار `let`:
 
 ```rust
-fn main() {
-    let mut retries = 3;
-    println!("قبل: {retries}");
-    retries = 2;
-    println!("بعد: {retries}");
-}
+let mut retries = 3;
+println!("قبل: {retries}");
+retries = 2;
+println!("بعد: {retries}");
 ```
 
 تسمح `mut` بتغيير **القيمة فقط** مع بقاء **نوع المتغير ثابتًا**؛ فإذا أنشأت متغيرًا يحمل رقمًا، لا يمكنك لاحقًا إسناد نص إليه باستخدام `mut` وحدها.
@@ -39,11 +35,9 @@ fn main() {
 أحيانًا تريد الاحتفاظ بالاسم نفسه لكن مع **ربط جديد تمامًا** — مثل أخذ قيمة قديمة وحساب قيمة جديدة منها (كالجمع بعلامة `+`)، ثم إبقاء النتيجة ثابتةً دون `mut`. في Rust نكتب **`let`** مرةً ثانية بالاسم نفسه؛ يُسمّى هذا **التظليل (`Shadowing`)** لأن المتغير الجديد يُخفي القديم، ويقتصر أثره على النطاق `{ ... }` الذي عُرّف فيه:
 
 ```rust
-fn main() {
-    let count = 5;
-    let count = count + 1;
-    println!("count = {count}");
-}
+let count = 5;
+let count = count + 1;
+println!("count = {count}");
 ```
 
 الفرق الجوهري بين `let mut` والتظليل أن التظليل ينشئ **متغيرًا جديدًا** (ثابتًا افتراضيًا ما لم تكتب `let mut` مجددًا)، ولذلك يسمح لاحقًا بتغيير **النوع** أيضًا (مثل تحويل نص إلى رقم مع الاحتفاظ بالاسم نفسه).
@@ -61,11 +55,9 @@ fn main() {
 الرقم بعد الحرف يحدّد **عرض العدد بالبتّات**؛ فمثلًا **`u16`** عدد غير سالب بعرض **16 بت** (2 بايت، من 0 إلى 65535)، و **`u8`** بعرض 8 بت (من 0 إلى 255)، و **`i8`** بعرض 8 بت (من -128 إلى 127). أما **`usize`** و **`isize`** فيأخذان حجم مؤشر المنصة (8 بايت على أنظمة 64-بت) ويُستخدم `usize` للفهارس والأحجام، كما يوفّر كل نوع ثابتًا لحدّه الأقصى مثل `u8::MAX` و `u32::MAX`.
 
 ```rust
-fn main() {
-    let port: u16 = 300;
-    let delta: i8 = -1;
-    println!("port = {port}, delta = {delta}");
-}
+let port: u16 = 300;
+let delta: i8 = -1;
+println!("port = {port}, delta = {delta}");
 ```
 
 ### 2. اللواحق النوعية (`Type Suffixes`)، الفاصل البصري (`_`)، والنظام الست عشري (`0x`)
@@ -73,13 +65,11 @@ fn main() {
 بدل كتابة `: u16` بعد اسم المتغير، تتيح Rust كتابة **لاحقة نوعية (`Type Suffix`)** ملتصقة بالرقم نفسه مثل `300u16` و `3u8` و `250u8` و `-1i8` لتحديد نوع الرقم الحرفي مباشرةً. كما يمكنك وضع الشرطة السفلية **`_`** كفاصل بصري داخل الأرقام الكبيرة مثل `4_096` و `65_535` (يتجاهلها المترجم تمامًا)، واستخدام البادئة **`0x`** لكتابة الأعداد بالنظام الست عشري مثل `0xFF` (وتساوي 255):
 
 ```rust
-fn main() {
-    let port = 300u16;
-    let retries = 3u8;
-    let max_conn: u16 = 4_096;
-    let mask: u8 = 0xFF;
-    println!("port = {port}, retries = {retries}, max_conn = {max_conn}, mask = {mask}");
-}
+let port = 300u16;
+let retries = 3u8;
+let max_conn: u16 = 4_096;
+let mask: u8 = 0xFF;
+println!("port = {port}, retries = {retries}, max_conn = {max_conn}, mask = {mask}");
 ```
 
 ### 3. الأعداد العشرية (`f32`, `f64`)، المنطقية (`bool`)، المحارف (`char`)، والشرائح النصية (`&str`)
@@ -88,22 +78,18 @@ fn main() {
 - **المنطقية (`bool`):** تأخذ قيمتين فقط: `true` أو `false` (بحجم بايت واحد).
 
 ```rust
-fn main() {
-    let ratio: f64 = 0.75;
-    let active: bool = true;
-    println!("ratio = {ratio}, active = {active}");
-}
+let ratio: f64 = 0.75;
+let active: bool = true;
+println!("ratio = {ratio}, active = {active}");
 ```
 
 - **المحارف (`char`):** تُكتب بين علامتي اقتباس مفردتين مثل `'A'` أو `'م'`. في Rust حجم `char` هو **4 بايت دائمًا** لأنه يمثّل قيمة Unicode قياسية (**Unicode Scalar Value**)، وليس بايت ASCII واحدًا كما في C (للبايت الخام نستخدم `u8`).
 - **الشرائح النصية (`&str`):** النصوص الحرفية المكتوبة بين علامتي اقتباس مزدوجتين مثل `"hello"` تحمل النوع **`&str`** (شريحة نصية مرمّزة بـ `UTF-8` للقراءة فقط، ويمكن معرفة طولها بالبايتات عبر `.len()`؛ وعند طباعة ناتج تعبير داخل `println!` نضع الموضعي `{}` ونمرّر التعبير بعد النص).
 
 ```rust
-fn main() {
-    let letter: char = 'م';
-    let label: &str = "core-rx";
-    println!("letter = {letter}, label = {label}, bytes = {}", label.len());
-}
+let letter: char = 'م';
+let label: &str = "core-rx";
+println!("letter = {letter}, label = {label}, bytes = {}", label.len());
 ```
 
 > **أدوات تحقق وطباعة ستظهر في الأمثلة التالية:** ماكرو **`assert!(cond)`** يتحقق أن الشرط صحيح، وماكرو **`assert_eq!(a, b)`** يتحقق أن `a == b` (وكلاهما يُوقف البرنامج فورًا عبر **`panic!`** عند الفشل)، ومحدّد التنسيق **`{val:?}`** يطبع تمثيل التنقيح (`Debug`) للأنواع المركّبة كالمصفوفات والصفوف التي لا تقبل `{val}` العادية.
@@ -117,10 +103,8 @@ fn main() {
 **الصفّ (`Tuple`)** يجمع عددًا ثابتًا من القيم قد تكون من **أنواع مختلفة** داخل قوسين دائريين مثل `(u16, bool)`. نصل إلى عناصره بالنقطة ورقم الموضع بدءًا من الصفر: `endpoint.0` للعنصر الأول و `endpoint.1` للثاني:
 
 ```rust
-fn main() {
-    let endpoint: (u16, bool) = (8080, true);
-    println!("port = {}, active = {}", endpoint.0, endpoint.1);
-}
+let endpoint: (u16, bool) = (8080, true);
+println!("port = {}, active = {}", endpoint.0, endpoint.1);
 ```
 
 ### 2. المصفوفة (`Array`)
@@ -128,15 +112,13 @@ fn main() {
 **المصفوفة (`Array`)** تجمع عددًا ثابتًا من العناصر من **النوع نفسه** داخل قوسين معقوفين. صيغة النوع **`[u8; 3]`** تعني حرفيًا: «مصفوفة من **3 عناصر**، نوع كل عنصر فيها **`u8`**». نصل إلى العنصر الأول بالفهرس `bytes[0]`، ونطبع المصفوفة كاملةً عبر `{bytes:?}`:
 
 ```rust
-fn main() {
-    let bytes: [u8; 3] = [65, 66, 67];
-    println!("first = {}, all = {bytes:?}", bytes[0]);
-}
+let bytes: [u8; 3] = [65, 66, 67];
+println!("first = {}, all = {bytes:?}", bytes[0]);
 ```
 
 ## الثوابت (`const` و `static`)
 
-عندما تملك قيمة ثابتة على مستوى البرنامج كله (خارج `fn main` أو داخلها)، توفر Rust أداتين مختلفتين تمامًا في تمثيلهما بالذاكرة:
+عندما تملك قيمة ثابتة على مستوى البرنامج كله أو داخل أي نطاق، توفر Rust أداتين مختلفتين تمامًا في تمثيلهما بالذاكرة:
 
 - **`const`:** ثابت يُحسب **وقت الترجمة**، ويُشترط معه التصريح الصريح بالنوع (`const MAX_CONN: u16 = 4_096;`). يقوم المترجم بتضمين قيمته في كل موضع استخدام، لذا **لا يوجد له عنوان ذاكرة ثابت مضمون**.
 - **`static`:** متغير ساكن له **عنوان ذاكرة واحد ثابت** يعيش طوال عمر البرنامج، ويُشترط معه التصريح بالنوع أيضًا. يكون **ثابتًا افتراضيًا (Immutable)**، أما تعديل الحالة المشتركة الآمن بين الخيوط فله أدوات تزامن مخصّصة ندرسها بالتفصيل في **المستوى 4 (التزامن)**.
@@ -144,10 +126,7 @@ fn main() {
 ```rust
 const MAX_CONN: u16 = 4_096;
 static SERVICE_TAG: &str = "core-rx";
-
-fn main() {
-    println!("max = {MAX_CONN}, tag = {SERVICE_TAG}");
-}
+println!("max = {MAX_CONN}, tag = {SERVICE_TAG}");
 ```
 
 | الأداة | تعديل القيمة | تغيير النوع | التصريح بالنوع | أين تعيش القيمة؟ |
@@ -164,11 +143,9 @@ fn main() {
 في Rust، **لا يتحوّل أي نوع عددي إلى نوع آخر تلقائيًا** — حتى لو كان النوع الجديد أكبر! فلو حاولت جمع `u8` مع `u16`، يرفض المترجم الكود حتى تقرّر بنفسك كيف تريد التحويل. أبسط طريقة للتحويل الصريح بين الأنواع البدائية هي الكلمة المفتاحية **`as`** (تُقرأ: «حوّل هذه القيمة كـ...»). عندما نحوّل من نوع أضيق إلى نوع أوسع من نفس الإشارة (مثل `u8` إلى `u16`)، يكون التحويل آمنًا تمامًا لأن كل قيم `u8` تتسع داخل `u16`:
 
 ```rust
-fn main() {
-    let small: u8 = 42;
-    let wide: u16 = small as u16;
-    println!("small = {small}, wide = {wide}");
-}
+let small: u8 = 42;
+let wide: u16 = small as u16;
+println!("small = {small}, wide = {wide}");
 ```
 
 ### 2. فخاخ `as`: ماذا يحدث عند التضييق أو تغيير الإشارة؟
@@ -179,15 +156,13 @@ fn main() {
 3. **تشبّع العشري إلى صحيح (`Float-to-Int Saturation`):** تحويل `f64` عبر `as` إلى عدد صحيح يحوّل **`f64::NAN` إلى `0`** و `f64::INFINITY` إلى `u32::MAX` صامتًا.
 
 ```rust
-fn main() {
-    let truncated = 300u16 as u8;
-    let extended = -1i8 as u16;
-    let nan_to_int = f64::NAN as u32;
-    assert_eq!(truncated, 44);
-    assert_eq!(extended, 65_535);
-    assert_eq!(nan_to_int, 0);
-    println!("truncated={truncated}, extended={extended}, nan={nan_to_int}");
-}
+let truncated = 300u16 as u8;
+let extended = -1i8 as u16;
+let nan_to_int = f64::NAN as u32;
+assert_eq!(truncated, 44);
+assert_eq!(extended, 65_535);
+assert_eq!(nan_to_int, 0);
+println!("truncated={truncated}, extended={extended}, nan={nan_to_int}");
 ```
 
 ### 3. البدائل الآمنة: `TryFrom` ودوال الفيضان الصريحة
@@ -197,16 +172,14 @@ fn main() {
 بالمثل، بدل ترك الجمع `+` أو الضرب `*` يفيض بصمت في وضع `--release` (بينما يتوقف بـ `panic!` في وضع `debug`)، توفر الأعداد الصحيحة دوالًا صريحة السلوك (`checked_*` و `saturating_*` و `wrapping_*` و `overflowing_*` و `strict_*`) مثل **`checked_add`** التي تُرجع نوعًا قياسيًا اسمه **`Option`**: إما **`Some(الناتج)`** أو **`None`** عند حدوث فيضان.
 
 ```rust
-fn main() {
-    let wide = 300u16;
-    assert!(u8::try_from(wide).is_err());
-    let clamped = u8::try_from(wide).unwrap_or(u8::MAX);
-    assert_eq!(clamped, 255);
-    assert_eq!(250u8.checked_add(10), None);
-    assert_eq!(250u8.saturating_add(10), 255);
-    assert_eq!(250u8.wrapping_add(10), 4);
-    println!("clamped = {clamped}");
-}
+let wide = 300u16;
+assert!(u8::try_from(wide).is_err());
+let clamped = u8::try_from(wide).unwrap_or(u8::MAX);
+assert_eq!(clamped, 255);
+assert_eq!(250u8.checked_add(10), None);
+assert_eq!(250u8.saturating_add(10), 255);
+assert_eq!(250u8.wrapping_add(10), 4);
+println!("clamped = {clamped}");
 ```
 
 | العملية | سلوك `debug` | سلوك `--release` | متى تستخدمها؟ |
@@ -226,13 +199,11 @@ fn main() {
 **لماذا نكتب `::<u64>` بنقطتين قبل `<u64>`؟** تُلقّب الصيغة **`::<T>`** بـ **Turbofish**؛ لأن العلامتين `<` و `>` تُستخدمان للمقارنة (`a < b`) أيضًا، فتفصل النقطتان `::` معامل النوع بوضوح وتُخبر الدالة أي نوع بالضبط تريد قياسه عندما لا تستقبل الدالة أي وسائط.
 
 ```rust
-fn main() {
-    let size = std::mem::size_of::<u64>();
-    let align = std::mem::align_of::<u64>();
-    assert_eq!(size, 8);
-    assert_eq!(align, 8);
-    println!("u64: size = {size}B, align = {align}B");
-}
+let size = std::mem::size_of::<u64>();
+let align = std::mem::align_of::<u64>();
+assert_eq!(size, 8);
+assert_eq!(align, 8);
+println!("u64: size = {size}B, align = {align}B");
 ```
 
 هناك تفصيلان عمليان مهمان على مستوى البايتات:
@@ -240,28 +211,24 @@ fn main() {
 - **ترتيب البايتات (`Endianness`):** عند إرسال رقم عبر الشبكة أو حفظه في ملف، لا تفترض ترتيب جهازك؛ حوّله صراحةً عبر **`to_be_bytes()`** (ترتيب الشبكة Big-Endian) أو **`to_le_bytes()`** (الترتيب الصغير Little-Endian).
 
 ```rust
-fn main() {
-    assert_eq!(std::mem::size_of::<char>(), 4);
-    assert_eq!(std::mem::size_of::<[u8; 3]>(), 3);
-    assert_eq!(std::mem::align_of::<(u8, u32)>(), 4);
-    assert_eq!(std::mem::size_of::<(u8, u32)>(), 8);
+assert_eq!(std::mem::size_of::<char>(), 4);
+assert_eq!(std::mem::size_of::<[u8; 3]>(), 3);
+assert_eq!(std::mem::align_of::<(u8, u32)>(), 4);
+assert_eq!(std::mem::size_of::<(u8, u32)>(), 8);
 
-    let port: u16 = 0x1F90; // 8080
-    assert_eq!(port.to_be_bytes(), [0x1F, 0x90]);
-    assert_eq!(port.to_le_bytes(), [0x90, 0x1F]);
-    assert_eq!(u16::from_be_bytes([0x1F, 0x90]), 8080);
-    println!("port bytes (BE) = {:?}", port.to_be_bytes());
-}
+let port: u16 = 0x1F90; // 8080
+assert_eq!(port.to_be_bytes(), [0x1F, 0x90]);
+assert_eq!(port.to_le_bytes(), [0x90, 0x1F]);
+assert_eq!(u16::from_be_bytes([0x1F, 0x90]), 8080);
+println!("port bytes (BE) = {:?}", port.to_be_bytes());
 ```
 
 ### خطأ قريب (Near-Miss): محاولة تغيير نوع متغير `mut` دون التظليل
 
 ```rust
 // ❌ `mut` تسمح بتغيير القيمة فقط، لا تغيير النوع
-fn main() {
-    let mut input = "42";
-    input = input.len(); // خطأ ترجمة E0308: متوقع &str ووُجد usize
-}
+let mut input = "42";
+input = input.len(); // خطأ ترجمة E0308: متوقع &str ووُجد usize
 ```
 
 **لماذا يفشل؟** أُنشئ `input` بنوع `&str`، بينما `input.len()` يُرجع `usize`. كلمة `mut` لا تسمح بتبديل نوع المتغير؛ لإعادة ربط الاسم نفسه بنوع جديد استخدم التظليل: `let input = input.len();`.
@@ -281,16 +248,14 @@ fn main() {
 ما القيم التي سيطبعها هذا البرنامج؟
 
 ```rust
-fn main() {
-    let x = 10u8;
-    {
-        let x = x.checked_add(250);
-        println!("داخل النطاق: {x:?}");
-    }
-    let narrowed = 260u16 as u8;
-    let sign_ext = -1i8 as u16;
-    println!("خارج النطاق: x={x}, narrowed={narrowed}, sign_ext={sign_ext}");
+let x = 10u8;
+{
+    let x = x.checked_add(250);
+    println!("داخل النطاق: {x:?}");
 }
+let narrowed = 260u16 as u8;
+let sign_ext = -1i8 as u16;
+println!("خارج النطاق: x={x}, narrowed={narrowed}, sign_ext={sign_ext}");
 ```
 
 <details>
@@ -324,21 +289,28 @@ fn main() {
 const TIMEOUT_MS: u32 = 1_500;
 static APP_NAME: &str = "edge-gw";
 
-fn main() {
-    let u32_size = std::mem::size_of::<u32>();
-    let u32_align = std::mem::align_of::<u32>();
-    let retries = "###";
-    let retries: u32 = u32::try_from(retries.len()).unwrap_or(u32::MAX);
-    let total = retries.saturating_mul(TIMEOUT_MS);
-    println!("app={APP_NAME}, u32={u32_size}B (align={u32_align}B), total={total}ms");
-}
+let u32_size = std::mem::size_of::<u32>();
+let u32_align = std::mem::align_of::<u32>();
+let retries = "###";
+let retries: u32 = u32::try_from(retries.len()).unwrap_or(u32::MAX);
+let total = retries.saturating_mul(TIMEOUT_MS);
+println!("app={APP_NAME}, u32={u32_size}B (align={u32_align}B), total={total}ms");
 ```
 
 </details>
 
 ## كيف تشغّل أول برنامج؟
 
-لتجربة أي مثال من هذا الدرس على جهازك، أنشئ مشروعًا جديدًا وشغّله عبر أداة **`cargo`** (سندرس `Cargo.toml` ومساحات العمل وأدوات سلسلة التوريد بالتفصيل في **المستوى 3**):
+كل المقاطع القصيرة أعلاه ركّزت على الفكرة مباشرةً دون حشو. لكن عندما تشغّل برنامجًا تنفيذيًا كاملًا على جهازك عبر أداة **`cargo`**، يحتاج Rust إلى نقطة بداية واحدة داخل الملف `src/main.rs` تُسمّى **`fn main()`** (وسنشرح الدوال وكلمة `fn` بالتفصيل في **الدرس 1.2**):
+
+```rust
+fn main() {
+    let x = 5;
+    println!("x = {x}");
+}
+```
+
+لإنشاء المشروع ووضع الكود داخل `src/main.rs` ثم تشغيله (وسندرس `Cargo.toml` ومساحات العمل بالتفصيل في **المستوى 3**):
 
 ```bash
 cargo new hello_rust

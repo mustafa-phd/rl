@@ -11,12 +11,10 @@
 في ترميز `UTF-8` يأخذ الحرف العربي بايتين والإيموجي 4 بايتات؛ لذلك تُرجع **`s.len()`** عدد البايتات، بينما تُنتج **`s.char_indices()`** أزواجًا `(byte_idx, ch)` حيث `byte_idx` مضمون كحدّ حرف صالح:
 
 ```rust
-fn main() {
-    let s = "ع🦀";
-    println!("bytes={} | chars={}", s.len(), s.chars().count());
-    for (byte_idx, ch) in s.char_indices() {
-        println!("  byte[{byte_idx}] => '{ch}'");
-    }
+let s = "ع🦀";
+println!("bytes={} | chars={}", s.len(), s.chars().count());
+for (byte_idx, ch) in s.char_indices() {
+    println!("  byte[{byte_idx}] => '{ch}'");
 }
 ```
 
@@ -43,11 +41,9 @@ fn main() {
 
 ```rust
 // ❌ محاولة فهرسة &str برقم صحيح كما في C/Python
-fn main() {
-    let word = "مرحبا";
-    let first = word[0]; // خطأ ترجمة E0277: نوع `str` لا يقبل الفهرسة بـ `{integer}`
-    println!("{first}");
-}
+let word = "مرحبا";
+let first = word[0]; // خطأ ترجمة E0277: نوع `str` لا يقبل الفهرسة بـ `{integer}`
+println!("{first}");
 ```
 
 **لماذا يفشل؟** الفهرسة بـ `word[0]` غامضة في UTF-8: هل تريد البايت الأول (`0xD9` غير صالح كحرف)، أم حرفًا عند موضع محدد (حيث يتطلب الوصول إلى حرف عشوائي بالفهرس زمن `O(n)` لعدم ثبات طول الحرف)؟ ترفضها Rust وقت الترجمة وتُجبرك على اختيار `.as_bytes()[0]` للبايت أو `.chars().next()` للحرف الأول.
@@ -369,11 +365,9 @@ fn main() {
 ما ناتج الطباعة في الكود التالي؟
 
 ```rust
-fn main() {
-    let s = "مَ"; // حرف ميم + فتحة
-    println!("bytes={} | chars={}", s.len(), s.chars().count());
-    println!("slice={:?}", s.get(0..1));
-}
+let s = "مَ"; // حرف ميم + فتحة
+println!("bytes={} | chars={}", s.len(), s.chars().count());
+println!("slice={:?}", s.get(0..1));
 ```
 
 <details>

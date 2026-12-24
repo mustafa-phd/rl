@@ -283,16 +283,14 @@ fn main() {
 - **`.sum()`:** يستهلك السلسلة الكسولة ويجمع نتائجها في النوع المستهدف (`u16`).
 
 ```rust
-fn main() {
-    let ports = [22u16, 80, 443, 8080, 9090];
-    let high_sum: u16 = ports
-        .iter()
-        .filter(|&&p| p >= 1024)
-        .map(|&p| p + 1)
-        .sum();
-    assert_eq!(high_sum, 8081 + 9091);
-    println!("high_sum={high_sum}");
-}
+let ports = [22u16, 80, 443, 8080, 9090];
+let high_sum: u16 = ports
+    .iter()
+    .filter(|&&p| p >= 1024)
+    .map(|&p| p + 1)
+    .sum();
+assert_eq!(high_sum, 8081 + 9091);
+println!("high_sum={high_sum}");
 ```
 
 ## مقارنة أدوات التكرار والتحكم

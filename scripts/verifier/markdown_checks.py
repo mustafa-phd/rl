@@ -2334,6 +2334,10 @@ _L1_1_CONST_STATIC_HEADING_RE = re.compile(
     r"^##\s+.*(?:const|static|الثوابت)", re.I
 )
 _L1_1_TURBOFISH_HEADING_RE = re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I)
+_L1_1_CARGO_RUN_HEADING_RE = re.compile(
+    r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل أول برنامج)", re.I
+)
+_PEDAGOGICAL_L1_1_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
 _L1_2_OPERATORS_HEADING_RE = re.compile(
     r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
 )
@@ -2365,6 +2369,7 @@ def verify_pedagogical_ordering(
     suffix_heading_line: Optional[int] = None
     const_static_heading_line: Optional[int] = None
     turbofish_heading_line: Optional[int] = None
+    cargo_run_heading_line: Optional[int] = None
     operators_heading_line: Optional[int] = None
     closures_heading_line: Optional[int] = None
 
@@ -2395,6 +2400,8 @@ def verify_pedagogical_ordering(
                     const_static_heading_line = line_no
                 if turbofish_heading_line is None and _L1_1_TURBOFISH_HEADING_RE.match(line):
                     turbofish_heading_line = line_no
+                if cargo_run_heading_line is None and _L1_1_CARGO_RUN_HEADING_RE.match(line):
+                    cargo_run_heading_line = line_no
                 if types_heading_line is None and line_no > 1:
                     m = _PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE.search(line)
                     if m:
@@ -2516,6 +2523,13 @@ def verify_pedagogical_ordering(
                             f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_tf.group(0)}` "
                             "used before the Turbofish section"
                         )
+                if cargo_run_heading_line is None or abs_line < cargo_run_heading_line:
+                    if _PEDAGOGICAL_L1_1_FN_MAIN_RE.search(code_line):
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: Lesson 1.1 early "
+                            "concept snippet wraps code in `fn main()` before the closing Cargo run "
+                            "section; omit `fn main()` boilerplate and rely on background auto-wrapping"
+                        )
             elif is_l1_2:
                 m_fc2 = _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE.search(code_line)
                 if m_fc2:
@@ -2608,6 +2622,12 @@ def verify_lesson_01_pedagogical_ordering(
         )
 
     first_masked = _mask_rust_strings_and_comments(first_block.body)
+    if _PEDAGOGICAL_L1_1_FN_MAIN_RE.search(first_masked):
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            "must not wrap the opening snippet in `fn main()`; start directly with `let` and rely "
+            "on background auto-wrapping"
+        )
     suffix_match = _LESSON_01_NUMERIC_SUFFIX_RE.search(first_masked)
     if suffix_match:
         errors.append(
