@@ -18,6 +18,10 @@ use super::primitives::{
     SecretBuffer, SecretKey, SecretKeyBytes, derive_inbound_nonce,
 };
 
+/// السقف الافتراضي لطول النص الواضح المقبول في [`AeadOpener::open`] (`64 KiB`)
+/// لرفض الحمولات المتضخمة **قبل** أي تخصيص على الكومة (`OOM DoS`) بضبط مغلق على الفشل (`Fail-Closed`).
+pub const DEFAULT_MAX_PLAINTEXT_LEN: usize = 64 * 1024;
+
 /// دور الطرف في القناة الثنائية الاتجاه لاشتقاق مفاتيح إرسال واستقبال مستقلة عبر `HKDF-SHA256`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerRole {
@@ -451,10 +455,16 @@ impl ReplayWindow {
 }
 
 /// قناة فتح اتجاهية (`AES-256-GCM`) تمتلك مفتاح الاستقبال و`static_iv` ونافذة منزلقة (64 بت)
-/// مضادة لإعادة التشغيل، وتكشف فقط `open_in_place` و`open` و`rekey`.
+/// مضادة لإعادة التشغيل، وتكشف فقط `open_in_place` و`open_bounded` و`open` و`rekey`.
 ///
-/// لا تتقدّم نافذة منع إعادة التشغيل إلا **بعد** نجاح التحقق من وسم `AES-256-GCM`، لمنع المهاجم
-/// غير المصادَق من إزاحة النافذة وإسقاط الإطارات الصالحة اللاحقة.
+/// تفرض القناة ضبطًا دفاعيًا مغلقًا على الفشل (`Fail-Closed`) **قبل** أي تخصيص على الكومة:
+/// - تتحقق `open_in_place` من نافذة منع إعادة التشغيل ومن أن `buffer.len() >= AES_GCM_TAG_LEN`
+///   قبل اشتقاق الـ `Nonce` وفك التشفير.
+/// - تتحقق `open_bounded` من نافذة منع إعادة التشغيل ومن أن
+///   `AES_GCM_TAG_LEN <= ciphertext.len() <= max_plaintext.saturating_add(AES_GCM_TAG_LEN)`
+///   قبل حجز مخزن فك التشفير، بينما تفوّض `open` إليها بسقف افتراضي [`DEFAULT_MAX_PLAINTEXT_LEN`].
+/// - لا تتقدّم نافذة منع إعادة التشغيل إلا **بعد** نجاح التحقق من وسم `AES-256-GCM`، لمنع المهاجم
+///   غير المصادَق من إزاحة النافذة وإسقاط الإطارات الصالحة اللاحقة.
 ///
 /// # منع استدعاء `seal` على قناة الفتح `AeadOpener` وقت الترجمة (`E0599`)
 ///
@@ -512,7 +522,9 @@ impl AeadOpener {
     }
 
     /// يفك التشفير ويصادق على `AAD` في الموضع (`In-Place`) داخل مخزن يملكه المستدعي بصفر تخصيص على الكومة؛
-    /// يزيل وسم المصادقة (`16` بايت) من ذيل المخزن عند النجاح، ولا تتقدّم نافذة منع إعادة التشغيل إلا بعد نجاح المصادقة.
+    /// يتحقق أولًا من نافذة منع إعادة التشغيل ومن أن `buffer.len() >= AES_GCM_TAG_LEN`
+    /// (`AeadError::CiphertextTooShort`) قبل اشتقاق الـ `Nonce` وفك التشفير،
+    /// ويزيل وسم المصادقة (`16` بايت) من ذيل المخزن عند النجاح، ولا تتقدّم النافذة إلا بعد نجاح المصادقة.
     pub fn open_in_place(
         &mut self,
         seq: u64,
@@ -520,6 +532,12 @@ impl AeadOpener {
         buffer: &mut impl Buffer,
     ) -> Result<(), AeadError> {
         self.replay_window.check(seq)?;
+        if buffer.len() < AES_GCM_TAG_LEN {
+            return Err(AeadError::CiphertextTooShort {
+                ciphertext_len: buffer.len(),
+                min_ciphertext_len: AES_GCM_TAG_LEN,
+            });
+        }
         let inbound = derive_inbound_nonce(self.static_iv.as_bytes(), seq);
         self.cipher
             .decrypt_in_place(&Nonce::from(*inbound.as_bytes()), aad, buffer)
@@ -528,19 +546,49 @@ impl AeadOpener {
         Ok(())
     }
 
-    /// غلاف مريح يتحقق من نافذة منع إعادة التشغيل ثم يفوّض فك التشفير إلى [`Self::open_in_place`]
-    /// ويعيد النص الواضح داخل [`SecretBuffer`].
+    /// يفك التشفير ويصادق على `AAD` بسقف صريح لطول النص الواضح (`max_plaintext`) ويعيد الناتج داخل [`SecretBuffer`].
+    ///
+    /// **ضبط دفاعي مغلق على الفشل (`Fail-Closed`) قبل تخصيص الذاكرة:**
+    /// يتحقق بالترتيب من نافذة منع إعادة التشغيل، ثم من أن
+    /// `AES_GCM_TAG_LEN <= ciphertext.len() <= max_plaintext.saturating_add(AES_GCM_TAG_LEN)`
+    /// بإرجاع [`AeadError::CiphertextTooShort`] أو [`AeadError::CiphertextTooLarge`]
+    /// **قبل** أي حجز عبر `Vec::with_capacity`، ولا تتقدّم نافذة منع إعادة التشغيل إلا بعد نجاح المصادقة.
+    pub fn open_bounded(
+        &mut self,
+        seq: u64,
+        aad: &[u8],
+        ciphertext: &[u8],
+        max_plaintext: usize,
+    ) -> Result<SecretBuffer, AeadError> {
+        self.replay_window.check(seq)?;
+        if ciphertext.len() < AES_GCM_TAG_LEN {
+            return Err(AeadError::CiphertextTooShort {
+                ciphertext_len: ciphertext.len(),
+                min_ciphertext_len: AES_GCM_TAG_LEN,
+            });
+        }
+        let max_ciphertext_len = max_plaintext.saturating_add(AES_GCM_TAG_LEN);
+        if ciphertext.len() > max_ciphertext_len {
+            return Err(AeadError::CiphertextTooLarge {
+                ciphertext_len: ciphertext.len(),
+                max_ciphertext_len,
+            });
+        }
+        let mut buf = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
+        buf.extend_from_slice(ciphertext);
+        self.open_in_place(seq, aad, &mut *buf)?;
+        Ok(SecretBuffer::new(std::mem::take(&mut *buf)))
+    }
+
+    /// غلاف مريح مغلق على الفشل يفوّض إلى [`Self::open_bounded`] بسقف افتراضي [`DEFAULT_MAX_PLAINTEXT_LEN`]
+    /// (`64 KiB`) ويعيد النص الواضح داخل [`SecretBuffer`].
     pub fn open(
         &mut self,
         seq: u64,
         aad: &[u8],
         ciphertext: &[u8],
     ) -> Result<SecretBuffer, AeadError> {
-        self.replay_window.check(seq)?;
-        let mut buf = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
-        buf.extend_from_slice(ciphertext);
-        self.open_in_place(seq, aad, &mut *buf)?;
-        Ok(SecretBuffer::new(std::mem::take(&mut *buf)))
+        self.open_bounded(seq, aad, ciphertext, DEFAULT_MAX_PLAINTEXT_LEN)
     }
 
     /// يدوّر مفتاح الاستقبال و`static_iv` المحمي بـ [`SecretKeyBytes<12>`] مع تصفير القناة القديمة

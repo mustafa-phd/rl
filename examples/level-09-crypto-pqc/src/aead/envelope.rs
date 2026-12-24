@@ -323,9 +323,11 @@ pub fn seal_record(
 /// 3. التحقق من أن `env.wrapped_dek` غير فارغ ولا يتجاوز [`DEFAULT_MAX_WRAPPED_DEK_LEN`].
 /// 4. التحقق من أن `AES_GCM_TAG_LEN <= env.ciphertext.len() <= max_plaintext.saturating_add(16)`
 ///    لرفض النصوص المبتورة ومنع تخصيص ذاكرة غير محدود (`OOM DoS`) قبل أي نداء `KMS`.
-/// 5. اشتقاق `(enc_key, expected_commitment)` عبر `HKDF-SHA256` فوق `(dek, env.nonce, domain)`
+/// 5. التحقق من عدم فيضان طول الـ `AAD` عبر `envelope_aad_len` (`EnvelopeError::AadLengthOverflow`)
+///    **قبل** استدعاء `KMS` لتفادي فك تغليف `DEK` مهدور.
+/// 6. اشتقاق `(enc_key, expected_commitment)` عبر `HKDF-SHA256` فوق `(dek, env.nonce, domain)`
 ///    والتحقق ثابت الزمن من [`CtDigest32`] ضد `env.key_commitment` **قبل** استدعاء `Aes256Gcm::decrypt`.
-/// 6. المصادقة على `key_commitment` و`slot_id` و`key_version` و`record_id` و`wrapped_dek` داخل `AAD` مع [`AesGcmInboundNonce`].
+/// 7. المصادقة على `key_commitment` و`slot_id` و`key_version` و`record_id` و`wrapped_dek` داخل `AAD` مع [`AesGcmInboundNonce`].
 pub fn open_record(
     kms: &impl KekProvider,
     kek: &KekHandle,
@@ -367,6 +369,7 @@ pub fn open_record(
             max_ciphertext_len,
         });
     }
+    envelope_aad_len(record_id.len(), env.wrapped_dek.len())?;
 
     let dek = kms
         .unwrap_dek(kek, &env.wrapped_dek)

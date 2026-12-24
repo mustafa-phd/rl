@@ -189,9 +189,9 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 - **تطبيق عملي قابل للتشغيل في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):**
   - اختبر `AES-256-GCM` أحادي اللقطة في [`src/aead/oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs) وبدائيات `SecretKey`/`SecretBuffer`/المقارنة ثابتة الزمن في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs).
   - راجع قنوات الجلسة `AeadSealer`/`AeadOpener` في [`src/aead/session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **توجيه استدعاء `open_aes_256_gcm` و`AeadOpener::open`:**
+- **توجيه استدعاء `open_aes_256_gcm` و`AeadOpener::open` / `open_bounded`:**
   - تقبل `open_aes_256_gcm` المعامل `&AesGcmInboundNonce` مع سقف إلزامي `max_plaintext: usize`، وتفرض `AES_GCM_TAG_LEN <= ciphertext.len() <= max_plaintext.saturating_add(AES_GCM_TAG_LEN)` بإرجاع `AeadError::CiphertextTooShort` أو `AeadError::CiphertextTooLarge` قبل فك التشفير.
-  - تقبل `AeadOpener::open` رقم التسلسل `seq: u64` وتشتق `AesGcmInboundNonce` بعد نافذة منع إعادة التشغيل (64 بت)، وتعيد كلتاهما `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`).
+  - تقبل `AeadOpener::open` رقم التسلسل `seq: u64` وتفرض نافذة منع إعادة التشغيل (64 بت) وحدود طول النص المشفّر بسقف افتراضي مغلق على الفشل (`DEFAULT_MAX_PLAINTEXT_LEN = 64 KiB`) **قبل** أي تخصيص على الكومة، بينما تتيح `AeadOpener::open_bounded` تمرير سقف `max_plaintext: usize` مخصّص؛ وتعيد الدوال جميعها `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات (للتدريب قبل استخدام `subtle` و`zeroize` في الإنتاج) في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### 1. ماذا يربط حقل `AAD` (`Associated Authenticated Data`) فعليًا؟
@@ -343,23 +343,33 @@ pub mod sealer {
 }
 ```
 
-#### ج) قناة الفتح الصفري التخصيص ونافذة منع الإعادة ذات الـ 64 بت (`AeadOpener`)
+#### ج) قناة الفتح الصفري التخصيص وحدود الحجم قبل التخصيص (`AeadOpener`)
 
-على الجانب المستقبِل، يفحص المستدعي سقف `MAX_PLAINTEXT` (`16 <= ct.len() <= MAX_PLAINTEXT + 16`) أولًا لمنع `OOM DoS`، ثم تتحقق `open_in_place` من نافذة منع إعادة التشغيل (`replay_bitmap: u64`) **دون تحديث النافذة إلا بعد نجاح مصادقة `AES-256-GCM`**:
+ترك فحص طول النص المشفّر لمسؤولية المستدعي يفتح ثغرة استنزاف ذاكرة (`OOM DoS`) عند أول نسيان؛ لذلك تفرض قناة الاستقبال `AeadOpener` ضبطًا مغلقًا على الفشل (`Fail-Closed`) **قبل** أي تخصيص على الكومة أو اشتقاق للـ `Nonce`.
+
+تتحقق `open_in_place` أولًا من نافذة منع إعادة التشغيل (64 بت) ومن وجود وسم المصادقة (`16` بايت)، ثم تفحص `open_bounded` سقف `max_plaintext.saturating_add(AES_GCM_TAG_LEN)` قبل حجز `Vec::with_capacity`، بينما تفوّض `open` إليها بسقف افتراضي (`64 KiB`). ولا تتقدّم `replay_bitmap` إلا **بعد** نجاح مصادقة `AES-256-GCM`:
 
 ```rust
 // [خارجي: يتطلب حزمتي aes-gcm (0.11 مع zeroize) و zeroize (1.9)]
 use aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce};
 use zeroize::Zeroizing;
 
+const AES_GCM_TAG_LEN: usize = 16;
+const DEFAULT_MAX_PLAINTEXT_LEN: usize = 64 * 1024;
+
 struct AeadOpener { cipher: Aes256Gcm, static_iv: [u8; 12], highest_seq: Option<u64>, replay_bitmap: u64 }
 
 impl AeadOpener {
-    fn open_in_place(&mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>) -> Result<(), &'static str> {
+    fn check_replay(&self, seq: u64) -> Result<(), &'static str> {
         if let Some(hi) = self.highest_seq && seq <= hi {
             let delta = hi - seq;
             if delta >= 64 || (self.replay_bitmap & (1u64 << delta)) != 0 { return Err("replay detected"); }
         }
+        Ok(())
+    }
+    fn open_in_place(&mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>) -> Result<(), &'static str> {
+        self.check_replay(seq)?;
+        if buf.len() < AES_GCM_TAG_LEN { return Err("ciphertext too short"); }
         let mut nonce = self.static_iv;
         for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
         self.cipher.decrypt_in_place(&Nonce::from(nonce), aad, buf).map_err(|_| "auth failed")?;
@@ -370,10 +380,17 @@ impl AeadOpener {
         }
         Ok(())
     }
-    fn open(&mut self, seq: u64, aad: &[u8], ct: &[u8]) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-        let mut buf = Zeroizing::new(ct.to_vec());
+    fn open_bounded(&mut self, seq: u64, aad: &[u8], ct: &[u8], max_plaintext: usize) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        self.check_replay(seq)?;
+        if ct.len() < AES_GCM_TAG_LEN { return Err("ciphertext too short"); }
+        if ct.len() > max_plaintext.saturating_add(AES_GCM_TAG_LEN) { return Err("ciphertext too large"); }
+        let mut buf = Zeroizing::new(Vec::with_capacity(ct.len()));
+        buf.extend_from_slice(ct);
         self.open_in_place(seq, aad, &mut buf)?;
         Ok(buf)
+    }
+    fn open(&mut self, seq: u64, aad: &[u8], ct: &[u8]) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        self.open_bounded(seq, aad, ct, DEFAULT_MAX_PLAINTEXT_LEN)
     }
 }
 ```
