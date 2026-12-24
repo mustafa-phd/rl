@@ -1485,6 +1485,7 @@ dependencies = [
 name = "level-02-auth-fsm"
 version = "0.1.0"
 dependencies = [
+ "rl-alloc-counter",
  "secret-primitives",
 ]
 

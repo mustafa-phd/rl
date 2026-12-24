@@ -5704,18 +5704,15 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
             verify_course.resolve_block_edition(self._make_block(root, "rust", "")),
             verify_course.REQUIRED_WORKSPACE_EDITION,
         )
-        self.assertEqual(
-            verify_course.resolve_block_edition(self._make_block(root, "rust,edition2024", "")),
-            "2024",
-        )
-        for legacy_info in (
+        for disallowed_info in (
+            "rust,edition2024",
             "rust,edition2021",
             "rust,edition2018",
             "rust,edition2015",
             "rust,edition2021,edition2024",
         ):
             with self.assertRaises(ValueError):
-                verify_course.resolve_block_edition(self._make_block(root, legacy_info, ""))
+                verify_course.resolve_block_edition(self._make_block(root, disallowed_info, ""))
 
     def test_verify_rust_block_enforces_2024_only_and_unsafe_op_lint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -5735,7 +5732,7 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual(stats.positive_ok, 1)
 
-            # Explicit edition2024 tag continues to pass.
+            # Redundant edition2024 fence tag is rejected (Rust 2024 is the sole course edition).
             stats_explicit_2024 = verify_course.Stats()
             errors_explicit_2024: list[str] = []
             block_explicit_2024 = self._make_block(
@@ -5746,8 +5743,9 @@ class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
             verify_course.verify_rust_block(
                 block_explicit_2024, root, work, stats_explicit_2024, errors_explicit_2024, False
             )
-            self.assertEqual(errors_explicit_2024, [])
-            self.assertEqual(stats_explicit_2024.positive_ok, 1)
+            self.assertEqual(len(errors_explicit_2024), 1)
+            self.assertIn("redundant Rust edition", errors_explicit_2024[0])
+            self.assertEqual(stats_explicit_2024.positive_ok, 0)
 
             # Legacy edition2021 fence tag is rejected outright (Rust 2024 only).
             stats_2021 = verify_course.Stats()
@@ -10645,6 +10643,62 @@ class TestSingleGlobalAllocHarness(unittest.TestCase):
                 errors,
             )
 
+    def test_rejects_multi_test_and_path_imported_global_alloc_integration_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # 1. Multi-test #[global_allocator] binary + #[path] import must both fail
+            bad_tests = root / "examples" / "level-02-auth-fsm" / "tests"
+            bad_tests.mkdir(parents=True)
+            (bad_tests / "allocation_budgets.rs").write_text(
+                '#[path = "../../rl-alloc-counter/src/lib.rs"]\n'
+                "mod rl_alloc_counter;\n"
+                "#[global_allocator]\n"
+                "static ALLOC: rl_alloc_counter::CountingAllocator = rl_alloc_counter::CountingAllocator::new();\n"
+                "#[test]\n"
+                "fn first_budget() {}\n"
+                "#[test]\n"
+                "fn second_budget() {}\n",
+                encoding="utf-8",
+            )
+            # 2. Single-test #[global_allocator] binary with commented/string attributes must pass
+            good_tests = root / "examples" / "level-01-log-scanner" / "tests"
+            good_tests.mkdir(parents=True)
+            (good_tests / "allocation_budgets.rs").write_text(
+                '// #[path = "../../rl-alloc-counter/src/lib.rs"]\n'
+                'const NOTE: &str = "#[test] #[path = \\"../../rl-alloc-counter/src/lib.rs\\"]";\n'
+                "use rl_alloc_counter::CountingAllocator;\n"
+                "#[global_allocator]\n"
+                "static ALLOC: CountingAllocator = CountingAllocator::new();\n"
+                "/* #[test] fn commented_out() {} */\n"
+                "#[test]\n"
+                "fn single_sequential_budget() {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_single_global_alloc_harness(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any(
+                    "examples/level-02-auth-fsm/tests/allocation_budgets.rs:7:" in e
+                    and "defines 2 `#[test]` functions" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "examples/level-02-auth-fsm/tests/allocation_budgets.rs:1:" in e
+                    and "`#[path = ...]`" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertFalse(
+                any("level-01-log-scanner/tests/allocation_budgets.rs" in e for e in errors),
+                errors,
+            )
+
     def test_real_repo_passes_single_global_alloc_harness(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parent.parent
         errors: list[str] = []
@@ -14148,6 +14202,148 @@ class AuthorityPrimitivesBoundaryTests(unittest.TestCase):
             self.assertIn("examples/level-06-web-security/src/auth/email.rs", joined)
             self.assertIn("exercises/ex-05-web-db/src/grpc_web.rs", joined)
             self.assertGreaterEqual(len(errors), 6, errors)
+
+
+class TestBlockingInAsyncAndParallelRustc(unittest.TestCase):
+    def _make_block(self, root: pathlib.Path, info: str, body: str, line_no: int = 10) -> verify_course.CodeBlock:
+        return verify_course.CodeBlock(
+            file_path=root / "level-03-tooling-errors-testing-macros" / "02-error-engineering.md",
+            line_no=line_no,
+            info=info,
+            body=body,
+            fence_len=3,
+        )
+
+    def test_blocking_in_async_guardrails_rejects_blocking_and_allows_exemptions(self) -> None:
+        root = pathlib.Path("/tmp")
+
+        # 1. Positive external async fn calling std::fs::read_to_string must fail
+        bad_fs = self._make_block(
+            root,
+            "rust",
+            "// [خارجي: يتطلب حزم tokio]\n"
+            "async fn load_policy() -> std::io::Result<String> {\n"
+            '    std::fs::read_to_string("policy.toml")\n'
+            "}\n",
+        )
+        errors: list[str] = []
+        verify_course.verify_security_drift_guardrails(bad_fs, root, errors)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("std::fs::*", errors[0])
+
+        # 2. Positive async fn calling std::thread::sleep and std::net::TcpListener must fail
+        bad_sleep_tcp = self._make_block(
+            root,
+            "rust",
+            "pub async fn bad_worker() {\n"
+            "    std::thread::sleep(std::time::Duration::from_millis(5));\n"
+            '    let _ = std::net::TcpListener::bind("127.0.0.1:0");\n'
+            "}\n",
+        )
+        errors_multi: list[str] = []
+        verify_course.verify_security_drift_guardrails(bad_sleep_tcp, root, errors_multi)
+        self.assertEqual(len(errors_multi), 2, errors_multi)
+        self.assertTrue(any("std::thread::sleep" in e for e in errors_multi), errors_multi)
+        self.assertTrue(any("std::net::Tcp*" in e for e in errors_multi), errors_multi)
+
+        # 3. Async Tokio equivalents (tokio::fs / tokio::net::TcpListener) must pass
+        good_tokio = self._make_block(
+            root,
+            "rust",
+            "// [خارجي: يتطلب حزم tokio]\n"
+            "async fn serve_with_drain() -> std::io::Result<()> {\n"
+            '    let _cfg = tokio::fs::read_to_string("policy.toml").await?;\n'
+            '    let _listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;\n'
+            "    Ok(())\n"
+            "}\n",
+        )
+        errors_good: list[str] = []
+        verify_course.verify_security_drift_guardrails(good_tokio, root, errors_good)
+        self.assertEqual(errors_good, [])
+
+        # 4. Blocking calls inside spawn_blocking closures must pass
+        good_spawn_blocking = self._make_block(
+            root,
+            "rust",
+            "// [خارجي: يتطلب حزم tokio]\n"
+            "async fn load_in_pool() -> std::io::Result<String> {\n"
+            "    tokio::task::spawn_blocking(|| {\n"
+            "        std::thread::sleep(std::time::Duration::from_millis(1));\n"
+            '        std::fs::read_to_string("policy.toml")\n'
+            "    }).await.unwrap()\n"
+            "}\n",
+        )
+        errors_pool: list[str] = []
+        verify_course.verify_security_drift_guardrails(good_spawn_blocking, root, errors_pool)
+        self.assertEqual(errors_pool, [])
+
+        # 5. Intentional negative demos (// ❌ and compile_fail) must remain exempt
+        neg_comment = self._make_block(
+            root,
+            "rust",
+            "// ❌ حظر الخيط داخل async fn\n"
+            "async fn bad_demo() {\n"
+            "    std::thread::sleep(std::time::Duration::from_secs(1));\n"
+            "}\n",
+        )
+        neg_compile_fail = self._make_block(
+            root,
+            "rust,compile_fail,E0308",
+            "async fn bad_compile_fail() {\n"
+            '    let _ = std::fs::read_to_string("policy.toml");\n'
+            "}\n",
+        )
+        errors_exempt: list[str] = []
+        verify_course.verify_security_drift_guardrails(neg_comment, root, errors_exempt)
+        verify_course.verify_security_drift_guardrails(neg_compile_fail, root, errors_exempt)
+        self.assertEqual(errors_exempt, [])
+
+    def test_skip_compile_invokes_zero_rustc_subprocesses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # Minimal valid layout with an exercise crate that has a drill and a string literal
+            drills_dir = root / "exercises" / "ex-01-demo" / "drills"
+            src_dir = root / "exercises" / "ex-01-demo" / "src"
+            drills_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+            (drills_dir / "01_demo.rs").write_text(
+                "//! E0382\nfn demo_drill_fn() { let s = String::new(); drop(s); println!(\"{s}\"); }\n",
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                'pub const FIXTURE: &str = "fn demo_drill_fn() {} fn main() { demo_drill_fn(); }";\n',
+                encoding="utf-8",
+            )
+
+            with unittest.mock.patch.object(verify_course.subprocess, "run") as mock_run:
+                errors: list[str] = []
+                verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(
+                    root, errors, skip_compile=True
+                )
+                self.assertEqual(mock_run.call_count, 0)
+                self.assertEqual(errors, [])
+
+    def test_parallel_exercise_drills_preserve_deterministic_error_order(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            work = root / "work"
+            work.mkdir()
+            drills_dir = root / "exercises" / "ex-01-demo" / "drills"
+            drills_dir.mkdir(parents=True)
+            # Three drills that all unexpectedly compile cleanly so each produces an error
+            for idx in (1, 2, 3):
+                (drills_dir / f"0{idx}_clean.rs").write_text(
+                    "//! E0382\nfn main() {}\n",
+                    encoding="utf-8",
+                )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            verify_course.verify_exercise_drills(root, work, stats, errors, verbose=False)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertIn("01_clean.rs:1:", errors[0])
+            self.assertIn("02_clean.rs:1:", errors[1])
+            self.assertIn("03_clean.rs:1:", errors[2])
 
 
 if __name__ == "__main__":

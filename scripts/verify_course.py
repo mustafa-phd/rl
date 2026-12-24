@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import concurrent.futures
 import dataclasses
 import functools
 import os
@@ -336,6 +337,7 @@ REQUIRED_WORKSPACE_EDITION = "2024"
 REQUIRED_WORKSPACE_RUST_VERSION = "1.100.1"
 REQUIRED_WORKSPACE_RESOLVER = "3"
 DISALLOWED_BLOCK_EDITIONS = frozenset({"edition2015", "edition2018", "edition2021"})
+REDUNDANT_BLOCK_EDITIONS = frozenset({"edition2024"})
 ALLOWED_UNSAFE_OP_LINT_LEVELS = frozenset({"deny", "forbid"})
 ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS = frozenset({"deny", "forbid"})
 ALLOWED_UNSAFE_CRATES = frozenset(
@@ -424,6 +426,26 @@ class Stats:
     starter_loom_tests_failed: int = 0
     miri_ok: int = 0
     miri_skipped: int = 0
+
+    def merge(self, other: "Stats") -> None:
+        self.files_checked += other.files_checked
+        self.policy_files_checked += other.policy_files_checked
+        self.positive_ok += other.positive_ok
+        self.nostd_lib_ok += other.nostd_lib_ok
+        self.test_ok += other.test_ok
+        self.nearmiss_ok += other.nearmiss_ok
+        self.skipped += other.skipped
+        self.links_checked += other.links_checked
+        self.drills_ok += other.drills_ok
+        self.compile_fail_doctests_ok += other.compile_fail_doctests_ok
+        self.starter_tests_failed += other.starter_tests_failed
+        self.starter_loom_tests_failed += other.starter_loom_tests_failed
+        self.miri_ok += other.miri_ok
+        self.miri_skipped += other.miri_skipped
+
+
+def _rustc_worker_count() -> int:
+    return min(os.cpu_count() or 4, 8)
 
 
 def _is_ident_char(ch: str) -> bool:
@@ -953,16 +975,27 @@ def find_disallowed_block_editions(block: CodeBlock) -> List[str]:
     return sorted(tok for tok in set(block.info_tokens) if tok in DISALLOWED_BLOCK_EDITIONS)
 
 
+def find_redundant_block_editions(block: CodeBlock) -> List[str]:
+    """Return any redundant `edition2024` fence tags present on a code block."""
+    return sorted(tok for tok in set(block.info_tokens) if tok in REDUNDANT_BLOCK_EDITIONS)
+
+
 def resolve_block_edition(block: CodeBlock) -> str:
     """Return the required Rust edition ("2024") for a Markdown code block.
 
-    Legacy edition opt-outs (`edition2021`, `edition2018`, `edition2015`) are
-    disallowed; the course targets Rust 2024 Edition exclusively.
+    Legacy edition opt-outs (`edition2021`, `edition2018`, `edition2015`) and
+    redundant `edition2024` fence tags are disallowed because the course targets
+    Rust 2024 Edition exclusively.
     """
     disallowed = find_disallowed_block_editions(block)
     if disallowed:
         raise ValueError(
             f"legacy Rust edition tag(s) {disallowed} are disallowed; only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+        )
+    redundant = find_redundant_block_editions(block)
+    if redundant:
+        raise ValueError(
+            f"redundant Rust edition tag(s) {redundant} are disallowed; use plain ```rust fences (Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition)"
         )
     return REQUIRED_WORKSPACE_EDITION
 
@@ -1059,6 +1092,14 @@ def verify_rust_block(
         errors.append(
             f"{loc}: disallowed legacy Rust edition fence tag(s) {disallowed_editions}; "
             f"only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+        )
+        return
+
+    redundant_editions = find_redundant_block_editions(block)
+    if redundant_editions:
+        errors.append(
+            f"{loc}: redundant Rust edition fence tag(s) {redundant_editions}; "
+            f"use plain ```rust fences because Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
         )
         return
 
@@ -2197,12 +2238,95 @@ def verify_duplicate_ct_eq_definitions(
         )
 
 
+_ASYNC_FN_DECL_RE = re.compile(
+    r"\basync\s+(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_SPAWN_BLOCKING_CALL_RE = re.compile(r"\bspawn_blocking\s*\(")
+_BLOCKING_IN_ASYNC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bstd\s*::\s*fs\s*::"), "std::fs::*"),
+    (re.compile(r"\bstd\s*::\s*thread\s*::\s*sleep\b"), "std::thread::sleep"),
+    (re.compile(r"\bstd\s*::\s*net\s*::\s*Tcp\w*\b"), "std::net::Tcp*"),
+)
+
+
+def _find_async_fn_body_open_brace(masked: str, start_idx: int) -> Optional[int]:
+    """Scan past an `async fn` signature in masked Rust source and return its `{` index."""
+    n = len(masked)
+    pos = start_idx
+    paren_depth = 0
+    bracket_depth = 0
+    angle_depth = 0
+    while pos < n:
+        ch = masked[pos]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "<" and paren_depth == 0 and bracket_depth == 0:
+            angle_depth += 1
+        elif ch == ">" and paren_depth == 0 and bracket_depth == 0:
+            if pos > 0 and masked[pos - 1] == "-":
+                # `->` return type arrow, not closing generic angle bracket.
+                pass
+            else:
+                angle_depth = max(0, angle_depth - 1)
+        elif paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
+            if ch == "{":
+                return pos
+            if ch == ";":
+                return None
+        pos += 1
+    return None
+
+
+def _mask_spawn_blocking_calls(body: str) -> str:
+    """Replace argument spans of `spawn_blocking(...)` calls with spaces."""
+    spans: List[Tuple[int, int]] = []
+    for m in _SPAWN_BLOCKING_CALL_RE.finditer(body):
+        open_paren = m.end() - 1
+        close_end = _skip_balanced(body, open_paren, "(", ")")
+        if close_end > open_paren:
+            spans.append((open_paren, close_end))
+    if not spans:
+        return body
+    return _mask_spans(body, spans)
+
+
+def verify_blocking_in_async_guardrails(
+    raw_code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject blocking `std::fs::*`, `std::thread::sleep`, and `std::net::Tcp*` calls inside positive `async fn` bodies."""
+    masked = _mask_rust_strings_and_comments(raw_code)
+    for fn_match in _ASYNC_FN_DECL_RE.finditer(masked):
+        fn_name = fn_match.group(1)
+        open_brace = _find_async_fn_body_open_brace(masked, fn_match.end())
+        if open_brace is None:
+            continue
+        body = _extract_brace_body(masked, open_brace)
+        if body is None:
+            continue
+        sanitized_body = _mask_spawn_blocking_calls(body)
+        for pattern, label in _BLOCKING_IN_ASYNC_PATTERNS:
+            if pattern.search(sanitized_body):
+                errors.append(
+                    f"{loc}: security-drift lint: positive `async fn {fn_name}` calls blocking "
+                    f"`{label}` directly on the async runtime; use async Tokio I/O (`tokio::fs` / "
+                    "`tokio::time::sleep` / `tokio::net`) or offload via `tokio::task::spawn_blocking`"
+                )
+
+
 def verify_security_drift_guardrails(
     block: CodeBlock,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject known auth/JWT, GraphQL, and constant-time regressions in positive lesson blocks.
+    """Reject known auth/JWT, GraphQL, async blocking-I/O, and constant-time regressions in positive lesson blocks.
 
     Intentional negative demos tagged as near-miss blocks (`// ❌` or `compile_fail`)
     are exempt.
@@ -2214,6 +2338,7 @@ def verify_security_drift_guardrails(
     loc = f"{rel}:{block.line_no}"
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
+    verify_blocking_in_async_guardrails(block.body, loc, errors)
     verify_constant_time_helper_guardrails(code, loc, errors)
     verify_auth_extractor_encapsulation_guardrails(code, loc, errors)
     verify_session_auth_security_drift_guardrails(code, loc, errors)
@@ -6044,11 +6169,19 @@ _UNSAFE_IMPL_GLOBAL_ALLOC_RE = re.compile(
 )
 
 
+_GLOBAL_ALLOCATOR_ATTR_RE = re.compile(r"#\s*\[\s*global_allocator\s*\]")
+_INTEGRATION_TEST_ATTR_RE = re.compile(
+    r"#\s*\[\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*test\s*(?:\([^)]*\))?\s*\]"
+)
+_PATH_ATTR_RE = re.compile(r"#\s*\[\s*path\s*=\s*[^\]]+\]")
+_RL_ALLOC_COUNTER_PATH_RE = re.compile(r"rl[-_]alloc[-_]counter")
+
+
 def verify_single_global_alloc_harness(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject any `unsafe impl GlobalAlloc` in `examples/` outside `examples/rl-alloc-counter/src/lib.rs`."""
+    """Enforce single `GlobalAlloc` implementation and single-test dev-dependency harness hygiene in `examples/`."""
     examples_dir = repo_root / "examples"
     if not examples_dir.is_dir():
         return
@@ -6061,15 +6194,41 @@ def verify_single_global_alloc_harness(
             continue
         raw = rs_file.read_text(encoding="utf-8")
         masked = _mask_rust_strings_and_comments(raw)
-        if "GlobalAlloc" not in masked or "unsafe" not in masked:
-            continue
-        for match in _UNSAFE_IMPL_GLOBAL_ALLOC_RE.finditer(masked):
-            line_no = raw.count("\n", 0, match.start()) + 1
-            errors.append(
-                f"{rel_posix}:{line_no}: global-alloc-harness lint: "
-                f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
-                f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
-            )
+        if "GlobalAlloc" in masked and "unsafe" in masked:
+            for match in _UNSAFE_IMPL_GLOBAL_ALLOC_RE.finditer(masked):
+                line_no = raw.count("\n", 0, match.start()) + 1
+                errors.append(
+                    f"{rel_posix}:{line_no}: global-alloc-harness lint: "
+                    f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
+                    f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
+                )
+
+        is_example_integration_test = (
+            len(rel_path.parts) >= 4
+            and rel_path.parts[0] == "examples"
+            and rel_path.parts[2] == "tests"
+        )
+        if is_example_integration_test and _GLOBAL_ALLOCATOR_ATTR_RE.search(masked):
+            if rel_path.parts[1] != "rl-alloc-counter":
+                test_matches = list(_INTEGRATION_TEST_ATTR_RE.finditer(masked))
+                if len(test_matches) > 1:
+                    second_line = raw.count("\n", 0, test_matches[1].start()) + 1
+                    errors.append(
+                        f"{rel_posix}:{second_line}: global-alloc-harness lint: "
+                        f"`#[global_allocator]` integration test binary defines {len(test_matches)} "
+                        "`#[test]` functions; combine all allocation-budget checks into a single "
+                        "sequential `#[test]` function so lock-free `CountingAllocator` counters "
+                        "cannot race under parallel `cargo test`"
+                    )
+            for path_match in _PATH_ATTR_RE.finditer(masked):
+                raw_attr = raw[path_match.start() : path_match.end()]
+                if _RL_ALLOC_COUNTER_PATH_RE.search(raw_attr):
+                    line_no = raw.count("\n", 0, path_match.start()) + 1
+                    errors.append(
+                        f"{rel_posix}:{line_no}: global-alloc-harness lint: "
+                        "`#[global_allocator]` integration test must import `rl-alloc-counter` "
+                        "via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`"
+                    )
 
 
 _PUB_FN_START_RE = re.compile(
@@ -8920,6 +9079,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
     tmp_dir: Optional[pathlib.Path] = None,
+    skip_compile: bool = False,
 ) -> None:
     """Reject embedded drill solution bindings (`valid_*` / `*_valid` / `*_ok` in drill
     contexts) across `exercises/*/{src,tests}/`, detect working `rustc --edition 2024`
@@ -8931,11 +9091,12 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     if exercises_dir.is_dir():
         owned_tmp: Optional[tempfile.TemporaryDirectory[str]] = None
         work_dir = tmp_dir
-        if work_dir is None:
+        if not skip_compile and work_dir is None:
             owned_tmp = tempfile.TemporaryDirectory(prefix="verify_raw_drills_")
             work_dir = pathlib.Path(owned_tmp.name)
         try:
             raw_probe_idx = 0
+            pending_probes: List[Tuple[pathlib.Path, str, List[str], str]] = []
             for crate_dir in sorted(exercises_dir.iterdir()):
                 if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
                     continue
@@ -8972,7 +9133,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     f"`exercises/ex-05-web-db/src/`; keep drill verification "
                                     f"under `exercises/ex-05-web-db/tests/`"
                                 )
-                        if crate_drill_symbols:
+                        if not skip_compile and crate_drill_symbols and work_dir is not None:
                             for (
                                 lit_line_no,
                                 lit_kind,
@@ -9011,7 +9172,6 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 raw_probe_idx += 1
                                 probe_rs = work_dir / f"raw_drill_probe_{raw_probe_idx}.rs"
                                 probe_out = work_dir / f"raw_drill_probe_{raw_probe_idx}"
-                                probe_rs.write_text(lit_body, encoding="utf-8")
                                 rustc_cmd = [
                                     "rustc",
                                     "--edition",
@@ -9020,35 +9180,31 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 if not has_main:
                                     rustc_cmd.extend(["--crate-type", "lib"])
                                 rustc_cmd.extend([str(probe_rs), "-o", str(probe_out)])
-                                try:
-                                    comp = subprocess.run(
-                                        rustc_cmd,
-                                        capture_output=True,
-                                        text=True,
-                                        timeout=30,
-                                    )
-                                except subprocess.TimeoutExpired:
-                                    continue
-                                if comp.returncode == 0:
-                                    sym_preview = ", ".join(matched_syms[:5])
-                                    drill_refs = ", ".join(
-                                        sorted({crate_drill_symbols[s] for s in matched_syms})
-                                    )
-                                    kind_label = {
-                                        "concat": "`concat!(...)` string",
-                                        "raw": "raw string",
-                                        "str": "string literal",
-                                    }[lit_kind]
-                                    crate_mode = "" if has_main else " (`--crate-type lib`)"
-                                    errors.append(
-                                        f"{rel_rs}:{lit_line_no}: embedded-drill-solution lint: "
-                                        f"{kind_label} compiles cleanly under "
-                                        f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}`{crate_mode} "
-                                        f"and defines drill symbol(s) `{sym_preview}` from "
-                                        f"{drill_refs}; remove embedded working drill solutions "
-                                        "from learner-facing src/"
-                                    )
-                        if subdir_name == "tests" and crate_src_todo_fns:
+                                sym_preview = ", ".join(matched_syms[:5])
+                                drill_refs = ", ".join(
+                                    sorted({crate_drill_symbols[s] for s in matched_syms})
+                                )
+                                kind_label = {
+                                    "concat": "`concat!(...)` string",
+                                    "raw": "raw string",
+                                    "str": "string literal",
+                                }[lit_kind]
+                                crate_mode = "" if has_main else " (`--crate-type lib`)"
+                                err_msg = (
+                                    f"{rel_rs}:{lit_line_no}: embedded-drill-solution lint: "
+                                    f"{kind_label} compiles cleanly under "
+                                    f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}`{crate_mode} "
+                                    f"and defines drill symbol(s) `{sym_preview}` from "
+                                    f"{drill_refs}; remove embedded working drill solutions "
+                                    "from learner-facing src/"
+                                )
+                                pending_probes.append((probe_rs, lit_body, rustc_cmd, err_msg))
+                        if (
+                            not skip_compile
+                            and subdir_name == "tests"
+                            and crate_src_todo_fns
+                            and work_dir is not None
+                        ):
                             for (
                                 lit_line_no,
                                 lit_kind,
@@ -9075,7 +9231,6 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 raw_probe_idx += 1
                                 probe_rs = work_dir / f"raw_src_probe_{raw_probe_idx}.rs"
                                 probe_out = work_dir / f"raw_src_probe_{raw_probe_idx}.rmeta"
-                                probe_rs.write_text(lit_body, encoding="utf-8")
                                 rustc_cmd = [
                                     "rustc",
                                     "--edition",
@@ -9087,32 +9242,46 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     "-o",
                                     str(probe_out),
                                 ]
-                                try:
-                                    comp = subprocess.run(
-                                        rustc_cmd,
-                                        capture_output=True,
-                                        text=True,
-                                        timeout=30,
-                                    )
-                                except subprocess.TimeoutExpired:
-                                    continue
-                                if comp.returncode == 0:
-                                    sym_preview = ", ".join(matched_todo_fns[:5])
-                                    src_refs = ", ".join(
-                                        sorted({crate_src_todo_fns[s] for s in matched_todo_fns})
-                                    )
-                                    kind_label = {
-                                        "concat": "`concat!(...)` string",
-                                        "raw": "raw string",
-                                        "str": "string literal",
-                                    }[lit_kind]
-                                    errors.append(
-                                        f"{rel_rs}:{lit_line_no}: embedded-src-solution lint: "
-                                        f"{kind_label} compiles cleanly under "
-                                        f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}` (`--crate-type lib`) "
-                                        f"and defines unsolved `todo!()` function(s) `{sym_preview}` from "
-                                        f"{src_refs}; replace with minimal non-compiling AST fragments"
-                                    )
+                                sym_preview = ", ".join(matched_todo_fns[:5])
+                                src_refs = ", ".join(
+                                    sorted({crate_src_todo_fns[s] for s in matched_todo_fns})
+                                )
+                                kind_label = {
+                                    "concat": "`concat!(...)` string",
+                                    "raw": "raw string",
+                                    "str": "string literal",
+                                }[lit_kind]
+                                err_msg = (
+                                    f"{rel_rs}:{lit_line_no}: embedded-src-solution lint: "
+                                    f"{kind_label} compiles cleanly under "
+                                    f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}` (`--crate-type lib`) "
+                                    f"and defines unsolved `todo!()` function(s) `{sym_preview}` from "
+                                    f"{src_refs}; replace with minimal non-compiling AST fragments"
+                                )
+                                pending_probes.append((probe_rs, lit_body, rustc_cmd, err_msg))
+
+            if pending_probes:
+                def _run_probe(
+                    spec: Tuple[pathlib.Path, str, List[str], str],
+                ) -> Optional[str]:
+                    probe_rs, lit_body, rustc_cmd, err_msg = spec
+                    probe_rs.write_text(lit_body, encoding="utf-8")
+                    try:
+                        comp = subprocess.run(
+                            rustc_cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                    except subprocess.TimeoutExpired:
+                        return None
+                    return err_msg if comp.returncode == 0 else None
+
+                workers = min(_rustc_worker_count(), len(pending_probes))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+                    for probe_err in executor.map(_run_probe, pending_probes):
+                        if probe_err is not None:
+                            errors.append(probe_err)
         finally:
             if owned_tmp is not None:
                 owned_tmp.cleanup()
@@ -11322,6 +11491,14 @@ def verify_miri_block(
         errors.append(
             f"{loc}: disallowed legacy Rust edition fence tag(s) {disallowed_editions}; "
             f"only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+        )
+        return
+
+    redundant_editions = find_redundant_block_editions(block)
+    if redundant_editions:
+        errors.append(
+            f"{loc}: redundant Rust edition fence tag(s) {redundant_editions}; "
+            f"use plain ```rust fences because Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
         )
         return
 
@@ -14473,8 +14650,24 @@ def verify_exercise_drills(
     verbose: bool = False,
 ) -> None:
     """Compile every `exercises/*/drills/*.rs` file and verify claimed diagnostic codes."""
-    for drill_path in collect_exercise_drill_files(repo_root):
-        verify_drill_file(drill_path, repo_root, tmp_dir, stats, errors, verbose=verbose)
+    drill_files = collect_exercise_drill_files(repo_root)
+    if not drill_files:
+        return
+
+    def _run_drill(task: Tuple[int, pathlib.Path]) -> Tuple[Stats, List[str]]:
+        idx, drill_path = task
+        drill_tmp = tmp_dir / f"drill_{idx}"
+        drill_tmp.mkdir(parents=True, exist_ok=True)
+        local_stats = Stats()
+        local_errors: List[str] = []
+        verify_drill_file(drill_path, repo_root, drill_tmp, local_stats, local_errors, verbose=verbose)
+        return local_stats, local_errors
+
+    workers = min(_rustc_worker_count(), len(drill_files))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        for local_stats, local_errors in executor.map(_run_drill, enumerate(drill_files)):
+            stats.merge(local_stats)
+            errors.extend(local_errors)
 
 
 def extract_compile_fail_doctests(
@@ -14847,9 +15040,6 @@ def verify_compile_fail_doctests(
             manifest_path, pkg_name, lib_name = owner
             grouped.setdefault(manifest_path, []).append((dt, (pkg_name, lib_name)))
 
-    src_path = tmp_dir / "doctest_check.rs"
-    out_path = tmp_dir / "doctest_check.rmeta"
-
     for ws_idx, (manifest_path, items) in enumerate(
         sorted(grouped.items(), key=lambda kv: "" if kv[0] is None else str(kv[0]))
     ):
@@ -14870,8 +15060,14 @@ def verify_compile_fail_doctests(
                 )
                 continue
 
-        for dt, owner in items:
+        def _run_doctest(
+            task: Tuple[int, Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]],
+        ) -> Tuple[int, List[str], Optional[str]]:
+            item_idx, (dt, owner) = task
             rel = dt.file_path.relative_to(repo_root).as_posix()
+            local_errors: List[str] = []
+            src_path = tmp_dir / f"doctest_check_{ws_idx}_{item_idx}.rs"
+            out_path = tmp_dir / f"doctest_check_{ws_idx}_{item_idx}.rmeta"
             src_path.write_text(prepare_doctest_source(dt.body), encoding="utf-8")
             cmd = [
                 "rustc",
@@ -14887,11 +15083,11 @@ def verify_compile_fail_doctests(
                 pkg_name, lib_name = owner
                 artifact = artifacts.get(lib_name)
                 if artifact is None:
-                    errors.append(
+                    local_errors.append(
                         f"{rel}:{dt.line_no}: could not locate compiled library metadata for "
                         f"crate '{lib_name}'"
                     )
-                    continue
+                    return 0, local_errors, None
                 cmd.extend(["--extern", f"{lib_name}={artifact}"])
                 for dep_name, dep_artifact in sorted(direct_dep_externs.get(pkg_name, {}).items()):
                     if dep_name == lib_name:
@@ -14903,17 +15099,17 @@ def verify_compile_fail_doctests(
             try:
                 comp = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             except subprocess.TimeoutExpired:
-                errors.append(
+                local_errors.append(
                     f"{rel}:{dt.line_no}: rustc timed out after 30s while verifying compile_fail doctest"
                 )
-                continue
+                return 0, local_errors, None
 
             if comp.returncode == 0:
-                errors.append(
+                local_errors.append(
                     f"{rel}:{dt.line_no}: compile_fail doctest declaring "
                     f"{','.join(dt.expected_codes)} unexpectedly compiled cleanly"
                 )
-                continue
+                return 0, local_errors, None
 
             emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
             emitted_set = set(emitted)
@@ -14921,7 +15117,7 @@ def verify_compile_fail_doctests(
             for expected_code in dt.expected_codes:
                 if expected_code not in emitted_set:
                     observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
-                    errors.append(
+                    local_errors.append(
                         f"{rel}:{dt.line_no}: compile_fail doctest declares {expected_code}, but "
                         f"rustc --edition {REQUIRED_WORKSPACE_EDITION} emitted {observed} "
                         f"({first_diagnostic_line(comp.stderr)})"
@@ -14929,9 +15125,17 @@ def verify_compile_fail_doctests(
                     failed = True
 
             if not failed:
-                stats.compile_fail_doctests_ok += 1
-                if verbose:
-                    print(f"  [OK compile_fail doctest] {rel}:{dt.line_no}")
+                msg = f"  [OK compile_fail doctest] {rel}:{dt.line_no}" if verbose else None
+                return 1, local_errors, msg
+            return 0, local_errors, None
+
+        workers = min(_rustc_worker_count(), len(items))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            for ok_inc, local_errors, verbose_msg in executor.map(_run_doctest, enumerate(items)):
+                stats.compile_fail_doctests_ok += ok_inc
+                errors.extend(local_errors)
+                if verbose_msg is not None:
+                    print(verbose_msg)
 
 
 def setup_miri_crate(tmp_dir: pathlib.Path) -> pathlib.Path:
@@ -15272,6 +15476,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     with tempfile.TemporaryDirectory(prefix="verify_course_") as tmp:
         tmp_dir = pathlib.Path(tmp)
         miri_crate_dir = setup_miri_crate(tmp_dir) if run_miri else None
+        pending_rust_blocks: List[CodeBlock] = []
 
         for md_file in all_files:
             text = md_file.read_text(encoding="utf-8")
@@ -15407,7 +15612,23 @@ def main(argv: Optional[List[str]] = None) -> int:
                 rust_blocks.append(block)
                 if run_standard:
                     if not args.skip_compile:
-                        verify_rust_block(block, repo_root, tmp_dir, stats, errors, args.verbose)
+                        pending_rust_blocks.append(block)
+                    else:
+                        rel_block = block.file_path.relative_to(repo_root)
+                        block_loc = f"{rel_block}:{block.line_no}"
+                        disallowed_editions = find_disallowed_block_editions(block)
+                        if disallowed_editions:
+                            errors.append(
+                                f"{block_loc}: disallowed legacy Rust edition fence tag(s) "
+                                f"{disallowed_editions}; only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
+                            )
+                        redundant_editions = find_redundant_block_editions(block)
+                        if redundant_editions:
+                            errors.append(
+                                f"{block_loc}: redundant Rust edition fence tag(s) "
+                                f"{redundant_editions}; use plain ```rust fences because "
+                                f"Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
+                            )
                     if is_lesson:
                         verify_rust_block_length(
                             block,
@@ -15452,6 +15673,26 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
 
         if run_standard:
+            if not args.skip_compile and pending_rust_blocks:
+                def _run_rust_block(task: Tuple[int, CodeBlock]) -> Tuple[Stats, List[str]]:
+                    idx, block = task
+                    block_tmp = tmp_dir / f"snippet_{idx}"
+                    block_tmp.mkdir(parents=True, exist_ok=True)
+                    local_stats = Stats()
+                    local_errors: List[str] = []
+                    verify_rust_block(
+                        block, repo_root, block_tmp, local_stats, local_errors, args.verbose
+                    )
+                    return local_stats, local_errors
+
+                workers = min(_rustc_worker_count(), len(pending_rust_blocks))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+                    for local_stats, local_errors in executor.map(
+                        _run_rust_block, enumerate(pending_rust_blocks)
+                    ):
+                        stats.merge(local_stats)
+                        errors.extend(local_errors)
+
             for extra_file in policy_extra_files:
                 extra_text = extra_file.read_text(encoding="utf-8")
                 verify_course_exclusions(extra_file, extra_text, repo_root, errors)
@@ -15480,7 +15721,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
                 verify_no_exercise_test_fallback_engines(repo_root, errors)
                 verify_embedded_drill_solutions_and_l05_anti_spoilers(
-                    repo_root, errors, tmp_dir=tmp_dir
+                    repo_root, errors, tmp_dir=tmp_dir, skip_compile=args.skip_compile
                 )
                 verify_level08_abi_and_anti_spoilers(repo_root, errors)
                 verify_level09_structural_anti_spoilers(repo_root, errors)

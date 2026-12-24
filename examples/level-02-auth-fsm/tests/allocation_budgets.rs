@@ -1,13 +1,5 @@
 //! اختبارات ميزانية التخصيص الصفرية (`rl-alloc-counter`) لمسار تسجيل أحداث التدقيق (`AuditEvent`)
-//! وانتقالات `Session` و `IncidentStore` الساخنة دون تعديل `examples/Cargo.lock`.
-
-#[expect(
-    dead_code,
-    clippy::wrong_self_convention,
-    reason = "reuses workspace rl-alloc-counter module without altering Cargo.lock"
-)]
-#[path = "../../rl-alloc-counter/src/lib.rs"]
-mod rl_alloc_counter;
+//! وانتقالات `Session` و `IncidentStore` الساخنة.
 
 use level_02_auth_fsm::incident::{IncidentId, IncidentRecord, IncidentSeverity, IncidentStore};
 use level_02_auth_fsm::{
@@ -19,7 +11,16 @@ use rl_alloc_counter::{AllocDelta, CountingAllocator};
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
 
+/// Runs all zero-allocation checks sequentially in a single test thread so the
+/// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
+fn level_02_auth_fsm_hot_paths_perform_zero_heap_allocations()
+-> Result<(), Box<dyn std::error::Error>> {
+    audit_log_record_performs_zero_heap_allocations_when_pre_reserved()?;
+    hot_path_auth_session_and_incident_transitions_perform_zero_heap_allocations()?;
+    Ok(())
+}
+
 fn audit_log_record_performs_zero_heap_allocations_when_pre_reserved()
 -> Result<(), Box<dyn std::error::Error>> {
     let user_id = UserId::new(42)?;
@@ -81,7 +82,6 @@ fn audit_log_record_performs_zero_heap_allocations_when_pre_reserved()
     Ok(())
 }
 
-#[test]
 fn hot_path_auth_session_and_incident_transitions_perform_zero_heap_allocations()
 -> Result<(), Box<dyn std::error::Error>> {
     let editor_id = UserId::new(1)?;

@@ -12,7 +12,7 @@
 
 ## مثال عملي: `unsafe extern "C"` وسمات الرابط `#[unsafe(...)]`
 
-```rust,edition2024
+```rust
 use std::ffi::{c_char, c_int};
 
 mod c_abi {
@@ -60,7 +60,7 @@ fn main() {
 
 ### مثال عملي: `unsafe_op_in_unsafe_fn`، `static_mut_refs`، والترحيل إلى `&raw` و`Atomic*`
 
-```rust,edition2024
+```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // الخيار الأوّل (المفضّل دائمًا للحالة العالمية المشتركة): نوع متزامن آمن بلا `static mut`
@@ -103,7 +103,7 @@ fn main() {
   - إذا استدعيت دالة معمّمة خطرة مثل `unsafe { std::mem::zeroed() }` أو `unsafe { ptr.read() }` في سياق يرتدّ فيه نوع الإرجاع إلى **`!`** بدل `()`، فإن تصنيع قيمة من نوع غير مسكون `!` يُعدّ **UB فوريًا** (أو يطلق ذعرًا فوريًا في `zeroed::<!>()`!).
   - وبالمثل، إذا اعتمدت دالة FFI معمّمة على سمة مثل `FromRaw` أو `Default` في فرع متفرّع، فإن ارتداد النوع إلى `!` يمنع تصنيع قيمة `()` صامتًا ويجبرك على تحديد النوع صراحةً (مثل `foo::<()>()`) لتفادي أخطاء متانة خفية.
 
-```rust,edition2024
+```rust
 // في Rust 2024: دالة معمّمة تقبل نوعًا محدّدًا (أو متفرّعًا) دون الاعتماد على ارتداد `()` الضمني
 fn decode_or_abort<T: Default>(ok: bool) -> T {
     if ok {
@@ -132,7 +132,7 @@ fn main() {
 ### خطأ قريب (Near-Miss): رفض `extern "C"` و`#[no_mangle]` و`&mut STATIC_MUT` في Rust 2024
 
 <!-- verify: uncoded-compile-fail -->
-```rust,edition2024
+```rust
 // ❌ في Rust 2024 تُرفض سمات الرابط العارية و extern بلا unsafe ومراجع static mut!
 #[no_mangle]
 pub extern "C" fn bad_export() -> i32 { 1 }
@@ -157,7 +157,7 @@ fn main() {
 
 ### خطأ قريب إضافي (Near-Miss): استدعاء `std::env::set_var` بلا `unsafe` في Rust 2024
 
-```rust,edition2024
+```rust
 // ❌ في Rust 2024 أصبحت std::env::set_var و std::env::remove_var دوال unsafe fn!
 fn main() {
     std::env::set_var("APP_MODE", "prod"); // خطأ ترجمة E0133: call to unsafe function `std::env::set_var` is unsafe
@@ -209,7 +209,7 @@ POSIX env   :   env::set_var(...) (آمنة!)    ===>   unsafe { env::set_var(..
 
 ما الفرق عند ترجمة الدالة التالية في `edition = "2024"` مع العلم أن `unsafe_op_in_unsafe_fn` مفعّل كتحذير افتراضي (`-D warnings` يرفضه)؟
 
-```rust,edition2024
+```rust
 /// # Safety
 /// يجب أن يشير `p` إلى `i32` مهيّأ ومحاذٍ وصالح للقراءة.
 unsafe fn read_i32(p: *const i32) -> i32 {
@@ -237,7 +237,7 @@ fn main() {
 
 <details><summary>الحل المقترح</summary>
 
-```rust,edition2024
+```rust
 /// # Safety
 /// يجب أن يكون `flags` مؤشّرًا محاذًى وصالحًا للقراءة والكتابة لقيمة `u32` مهيّأة
 /// دون أي مرجع أو مؤشّر متداخل نشط طوال الاستدعاء.
