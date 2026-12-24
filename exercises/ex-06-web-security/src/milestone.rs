@@ -258,17 +258,30 @@ pub fn evaluate_gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth_access::{ConstantTimeOtpVerifier, ConstantTimePasswordVerifier};
+    use crate::auth_access::{CountingMfaVerifier, CountingPasswordVerifier, dynamic_test_secret};
     use std::str::FromStr;
 
     fn verified_mfa_session() -> AuthSession<MfaVerified> {
-        let pwd = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
-        let otp = ConstantTimeOtpVerifier::new("482910");
-        AuthSession::new("sess-milestone")
-            .verify_password("correct-horse-battery-staple", &pwd)
+        let expected_pwd = dynamic_test_secret("milestone-pwd");
+        let expected_otp = dynamic_test_secret("milestone-otp");
+        let pwd = CountingPasswordVerifier::new(&expected_pwd);
+        let otp = CountingMfaVerifier::new(&expected_otp);
+        let session = AuthSession::new("sess-milestone")
+            .verify_password(&expected_pwd, &pwd)
             .expect("test password must verify")
-            .verify_mfa("482910", &otp)
-            .expect("test MFA must verify")
+            .verify_mfa(&expected_otp, &otp)
+            .expect("test MFA must verify");
+        assert_eq!(
+            pwd.calls(),
+            1,
+            "verify_password must invoke PasswordVerifier exactly once"
+        );
+        assert_eq!(
+            otp.calls(),
+            1,
+            "verify_mfa must invoke MfaVerifier exactly once"
+        );
+        session
     }
 
     fn test_policy() -> GatewayPolicy<'static> {

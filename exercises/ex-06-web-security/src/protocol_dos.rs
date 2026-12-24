@@ -1055,13 +1055,28 @@ mod tests {
             Err(ProtocolError::CachePolicyViolation)
         );
 
-        // Unkeyed poison headers rejected when trusted_proxy == false
+        // All 10 documented unkeyed poison headers (including mixed-case variants) rejected when trusted_proxy == false
         for bad_hdr in [
-            ("X-Forwarded-Host", "evil.com"),
-            ("X-Original-URL", "/admin"),
-            ("X-Forwarded-Scheme", "http"),
+            ("forwarded", "host=evil.com"),
             ("Forwarded", "host=evil.com"),
+            ("x-forwarded-host", "evil.com"),
+            ("X-Forwarded-Host", "evil.com"),
+            ("x-forwarded-proto", "http"),
+            ("X-FoRwArDeD-PrOtO", "http"),
+            ("x-forwarded-port", "8080"),
+            ("X-Forwarded-Port", "8080"),
+            ("x-original-url", "/admin"),
+            ("X-Original-URL", "/admin"),
+            ("x-rewrite-url", "/admin"),
+            ("X-ReWrItE-UrL", "/admin"),
+            ("x-forwarded-scheme", "http"),
+            ("X-Forwarded-Scheme", "http"),
+            ("x-host", "evil.com"),
+            ("X-Host", "evil.com"),
+            ("x-http-method-override", "POST"),
             ("X-HTTP-Method-Override", "POST"),
+            ("x-method-override", "DELETE"),
+            ("X-Method-Override", "DELETE"),
         ] {
             let poisoned = CacheKeyRequest {
                 headers: &[bad_hdr],
@@ -1069,7 +1084,9 @@ mod tests {
             };
             assert_eq!(
                 canonicalize_cache_key(&poisoned, &policy),
-                Err(ProtocolError::CachePolicyViolation)
+                Err(ProtocolError::CachePolicyViolation),
+                "must reject unkeyed poison header {:?}",
+                bad_hdr.0
             );
         }
 

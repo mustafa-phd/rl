@@ -541,10 +541,26 @@ mod tests {
         let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
         assert_eq!(validate_image_magic_bytes(png, 1024), Ok(ImageFormat::Png));
 
+        let mut png_benign_lt = Vec::from(png.as_slice());
+        png_benign_lt.extend_from_slice(b"note: a < b on Monday; version=1");
+        assert_eq!(
+            validate_image_magic_bytes(&png_benign_lt, 1024),
+            Ok(ImageFormat::Png),
+            "valid PNG containing benign '<' and non-handler 'on' text must be accepted"
+        );
+
         let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
         assert_eq!(
             validate_image_magic_bytes(&jpeg, 1024),
             Ok(ImageFormat::Jpeg)
+        );
+
+        let mut jpeg_benign_lt = Vec::from(jpeg.as_slice());
+        jpeg_benign_lt.extend_from_slice(b"version=1; note: a < b on Monday");
+        assert_eq!(
+            validate_image_magic_bytes(&jpeg_benign_lt, 1024),
+            Ok(ImageFormat::Jpeg),
+            "valid JPEG containing benign '<' and non-handler 'on' text must be accepted"
         );
 
         assert_eq!(
