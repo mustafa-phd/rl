@@ -183,7 +183,7 @@ pub mod ring_buffer {
 }
 ```
 
-### الخطوة 2: لمّة عدم التصادم (`lemma_tail_distinct`) وتخصيص التسلسل الرتيب (`allocate_seq`)
+### الخطوة 2: لمّة عدم التصادم (`lemma_tail_distinct_from_live_slots`) وتخصيص التسلسل الرتيب (`allocate_seq`)
 
 **نقطة فحص على الثابت التمثيلي قبل البرهان غير الخطي:**
 - **لماذا نغلق دوال المواصفات (`pub closed spec fn`)؟** إخفاء الحقول الخاصة وراء `view()` و`id_spec()` يمنع العقود الخارجية من الاعتماد على تفاصيل التمثيل الداخلي مع إبقاء `#[trigger]` جاهزًا لـ Z3.
@@ -193,7 +193,7 @@ pub mod ring_buffer {
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang) — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]
 /// لمّة برهان (proof fn): تبرهن أن خانة الذيل لا تصطدم بأي خانة حيّة عند len < cap
-proof fn lemma_tail_distinct(&self, i: int)
+proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
     requires
         self.well_formed(),
         self.len < self.cap,

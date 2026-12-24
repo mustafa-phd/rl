@@ -888,6 +888,74 @@ fn main() {
     }
 }
 
+fn test_tuple_struct_privacy_and_reference_param_helpers() {
+    // 1) struct_all_fields_private على هياكل الصف (tuple structs)
+    let valid_tuple = r#"
+mod policy {
+    pub struct NonZeroRate(u32);
+}
+"#;
+    let p_valid = ParsedSource::parse(valid_tuple).unwrap();
+    assert!(p_valid.struct_all_fields_private("NonZeroRate", &[]));
+    assert!(p_valid.struct_all_fields_private("NonZeroRate", &["0"]));
+    assert!(!p_valid.struct_all_fields_private("NonZeroRate", &["1"]));
+    assert!(!p_valid.struct_all_fields_private("NonZeroRate", &["rate"]));
+
+    for bad_tuple in [
+        "mod policy { pub struct NonZeroRate(pub u32); }",
+        "mod policy { pub struct NonZeroRate(pub(crate) u32); }",
+        "mod policy { pub struct NonZeroRate(pub(super) u32); }",
+        "mod policy { pub struct NonZeroRate(pub(in super) u32); }",
+        "mod policy { pub struct NonZeroRate(u32, pub u32); }",
+        "mod policy { pub struct NonZeroRate(); }",
+        "mod policy { pub struct NonZeroRate; }",
+    ] {
+        let p = ParsedSource::parse(bad_tuple).unwrap();
+        assert!(
+            !p.struct_all_fields_private("NonZeroRate", &[]),
+            "expected struct_all_fields_private(&[]) to reject: {bad_tuple}"
+        );
+        assert!(
+            !p.struct_all_fields_private("NonZeroRate", &["0"]),
+            "expected struct_all_fields_private(&[\"0\"]) to reject: {bad_tuple}"
+        );
+    }
+
+    // 2) has_reference_param_to: رفض كل أشكال المراجع وقبول التمرير بالقيمة
+    for ref_sig in [
+        "impl AuditLog { pub fn append_entry(&mut self, _p: &WritePermit, seq: u64) {} }",
+        "impl AuditLog { pub fn append_entry(&mut self, _p: &mut WritePermit, seq: u64) {} }",
+        "impl AuditLog { pub fn append_entry<'a>(&mut self, _p: &'a WritePermit, seq: u64) {} }",
+        "impl AuditLog { pub fn append_entry<'a>(&mut self, _p: &'a mut WritePermit, seq: u64) {} }",
+        "impl AuditLog { pub fn append_entry<'a>(&mut self, _p: &(&'a mut audit::WritePermit), seq: u64) {} }",
+        "impl AuditLog { pub fn append_entry(&mut self, _p: Option<&mut WritePermit>, seq: u64) {} }",
+    ] {
+        let p = ParsedSource::parse(ref_sig).unwrap();
+        let body = p.method_body("AuditLog", "append_entry").unwrap();
+        assert!(
+            body.has_reference_param_to("WritePermit"),
+            "expected has_reference_param_to to detect reference in: {ref_sig}"
+        );
+    }
+
+    for owned_sig in [
+        "impl AuditLog { pub fn append_entry(&mut self, _p: WritePermit, seq: u64) {} }",
+        "impl AuditLog { pub fn append_entry(&mut self, _p: audit::WritePermit, seq: u64) {} }",
+        "impl AuditLog { pub fn append_entry(&mut self, _p: (WritePermit), seq: u64) {} }",
+    ] {
+        let p = ParsedSource::parse(owned_sig).unwrap();
+        let body = p.method_body("AuditLog", "append_entry").unwrap();
+        assert!(
+            !body.has_reference_param_to("WritePermit"),
+            "expected has_reference_param_to to accept owned param in: {owned_sig}"
+        );
+        assert!(
+            body.param_is_owned_type("WritePermit"),
+            "expected param_is_owned_type to accept owned param in: {owned_sig}"
+        );
+    }
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -901,5 +969,6 @@ fn main() {
     test_lexical_safety_comment_bypasses();
     test_hardened_ast_primitives();
     test_struct_privacy_generic_calls_and_unsafe_extern_safe_fn();
-    println!("ex-guard-kit self-tests: all 12 groups passed.");
+    test_tuple_struct_privacy_and_reference_param_helpers();
+    println!("ex-guard-kit self-tests: all 13 groups passed.");
 }
