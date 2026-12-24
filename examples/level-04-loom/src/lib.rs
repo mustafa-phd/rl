@@ -2,8 +2,10 @@
 //!
 //! توفّر هذه الحزمة المعزولة عن `tokio` تطبيقات عملية قابلة للتنفيذ والتحقق الشامل بـ `loom`:
 //! 1. [`BoundedCounter`]: عدّاد خالٍ من الأقفال بحلقة `compare_exchange_weak` (`AcqRel`/`Acquire`).
-//! 2. [`oneshot`]: قناة نشر لمرة واحدة لبيانات غير ذرّية عبر `UnsafeCell<Option<T>>`
-//!    و `AtomicU8` (`EMPTY` / `READY` / `CLOSED` بترتيب `Release`/`Acquire`) مع حدود `Send` و `Sync` السليمة.
+//! 2. [`oneshot`]: قناة نشر لمرة واحدة لبيانات غير ذرّية عبر `UnsafeCell<MaybeUninit<T>>`
+//!    و `AtomicU8` (`EMPTY` / `READY` / `CLOSED` / `TAKEN` بترتيب `Release`/`Acquire`) مع
+//!    ملكية خطّية في [`Receiver::try_recv`] و [`Receiver::recv`]، و `ManuallyDrop<Arc<_>>`
+//!    في [`Sender`] لإلغاء حقل `sent: bool`، وحدود `Send` و `Sync` السليمة.
 //!
 //! شغّل اختبارات `std` الافتراضية:
 //! ```text
@@ -50,6 +52,7 @@ mod sync {
 }
 
 use crate::sync::{Arc, AtomicU8, AtomicUsize, Ordering, UnsafeCell, thread};
+use std::mem::{ManuallyDrop, MaybeUninit};
 
 /// عدّاد ذرّي خالٍ من الأقفال لا يتجاوز السقف `max` أبدًا تحت تزاحم الخيوط.
 #[derive(Debug)]
@@ -103,6 +106,7 @@ impl BoundedCounter {
 const STATE_EMPTY: u8 = 0;
 const STATE_READY: u8 = 1;
 const STATE_CLOSED: u8 = 2;
+const STATE_TAKEN: u8 = 3;
 
 /// خطأ يُعاد من [`Receiver::recv`] عند إسقاط [`Sender`] دون استدعاء [`Sender::send`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,9 +120,56 @@ impl std::fmt::Display for RecvError {
 
 impl std::error::Error for RecvError {}
 
+/// خطأ يُعاد من [`Receiver::try_recv`] مع الحفاظ على الملكية الخطّية لـ [`Receiver`].
+///
+/// - [`TryRecvError::Empty`]: لم تُنشر القيمة بعد، وتُعاد ملكية [`Receiver<T>`] للمستدعي لإعادة المحاولة أو استدعاء [`Receiver::recv`].
+/// - [`TryRecvError::Closed`]: أُسقط [`Sender`] دون إرسال قيمة واستُهلك [`Receiver`].
+pub enum TryRecvError<T> {
+    /// القناة ما زالت فارغة؛ استعد [`Receiver<T>`] لإعادة الفحص أو الانتظار عبر [`Receiver::recv`].
+    Empty(Receiver<T>),
+    /// أُسقط [`Sender`] دون إرسال قيمة.
+    Closed,
+}
+
+impl<T> std::fmt::Debug for TryRecvError<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty(rx) => f.debug_tuple("Empty").field(rx).finish(),
+            Self::Closed => f.write_str("Closed"),
+        }
+    }
+}
+
+impl<T> std::fmt::Display for TryRecvError<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty(_) => f.write_str("oneshot channel is currently empty"),
+            Self::Closed => f.write_str("oneshot sender dropped without sending a value"),
+        }
+    }
+}
+
+impl<T> std::error::Error for TryRecvError<T> {}
+
 struct OneShotInner<T> {
-    data: UnsafeCell<Option<T>>,
+    data: UnsafeCell<MaybeUninit<T>>,
     state: AtomicU8,
+}
+
+impl<T> Drop for OneShotInner<T> {
+    fn drop(&mut self) {
+        if self.state.load(Ordering::Relaxed) == STATE_READY {
+            self.data.with_mut(|ptr| {
+                // SAFETY: عند تشغيل `OneShotInner::drop` يمتلك هذا الخيط المرجع الأخير لـ `Arc`
+                // بشكل حصري بعد تزامن `Release`/`Acquire` في `Arc::drop`، وحالة `STATE_READY`
+                // تثبت أن `Sender::send` هيّأ `MaybeUninit<T>` ولم يستهلكه `Receiver` بعد،
+                // لذا يجب إسقاط القيمة مرة واحدة فقط.
+                unsafe {
+                    (*ptr).assume_init_drop();
+                }
+            });
+        }
+    }
 }
 
 // SAFETY: يمتلك `Sender` حق الكتابة الوحيدة داخل `data` قبل `state.store(STATE_READY, Release)`،
@@ -129,64 +180,97 @@ unsafe impl<T: Send> Sync for OneShotInner<T> {}
 
 /// طرف الإرسال الحصري لقناة النشر لمرة واحدة (يُستهلك بالقيمة عند `send`).
 pub struct Sender<T> {
-    inner: Arc<OneShotInner<T>>,
-    sent: bool,
+    inner: ManuallyDrop<Arc<OneShotInner<T>>>,
 }
 
-/// طرف الاستقبال الحصري لقناة النشر لمرة واحدة.
+/// طرف الاستقبال الحصري لقناة النشر لمرة واحدة (يُستهلك بالقيمة عند `try_recv` أو `recv`).
 pub struct Receiver<T> {
     inner: Arc<OneShotInner<T>>,
 }
 
-/// ينشئ زوجًا `(Sender<T>, Receiver<T>)` لنشر قيمة غير ذرّية عبر `UnsafeCell` و `Release`/`Acquire`.
+impl<T> std::fmt::Debug for Receiver<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Receiver").finish_non_exhaustive()
+    }
+}
+
+/// ينشئ زوجًا `(Sender<T>, Receiver<T>)` لنشر قيمة غير ذرّية عبر `UnsafeCell<MaybeUninit<T>>`
+/// و `Release`/`Acquire`.
 pub fn oneshot<T>() -> (Sender<T>, Receiver<T>) {
     let inner = Arc::new(OneShotInner {
-        data: UnsafeCell::new(None),
+        data: UnsafeCell::new(MaybeUninit::uninit()),
         state: AtomicU8::new(STATE_EMPTY),
     });
     (
         Sender {
-            inner: Arc::clone(&inner),
-            sent: false,
+            inner: ManuallyDrop::new(Arc::clone(&inner)),
         },
         Receiver { inner },
     )
 }
 
 impl<T> Sender<T> {
-    /// يكتب القيمة غير الذرّية في `UnsafeCell` ثم ينشرها بترتيب `Ordering::Release`.
+    /// يكتب القيمة غير الذرّية في `UnsafeCell<MaybeUninit<T>>` ثم ينشرها بترتيب `Ordering::Release`.
     pub fn send(mut self, value: T) {
         self.inner.data.with_mut(|ptr| {
             // SAFETY: يمتلك `Sender` وحده صلاحية الكتابة قبل ضبط `state = STATE_READY`،
             // و `send(self)` تستهلك `Sender` فتمنع الكتابة مرتين وقت الترجمة.
             unsafe {
-                *ptr = Some(value);
+                *ptr = MaybeUninit::new(value);
             }
         });
         self.inner.state.store(STATE_READY, Ordering::Release);
-        self.sent = true;
+        // SAFETY: لم يُسقط `self.inner` من قبل، واستدعاء `std::mem::forget(self)` مباشرة بعد
+        // هذا السطر يمنع تنفيذ `Sender::drop` فلا يحدث إسقاط مزدوج ولا تسريب لـ `Arc`.
+        unsafe {
+            ManuallyDrop::drop(&mut self.inner);
+        }
+        std::mem::forget(self);
     }
 }
 
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
-        if !self.sent {
-            self.inner.state.store(STATE_CLOSED, Ordering::Release);
+        self.inner.state.store(STATE_CLOSED, Ordering::Release);
+        // SAFETY: لا يصل التنفيذ إلى `Sender::drop` إلا إذا لم تُستدعَ `Sender::send`،
+        // لذا فإن `self.inner` ما زال مهيّأً ولم يُسقط من قبل ولن يُستخدم بعد هذا السطر.
+        unsafe {
+            ManuallyDrop::drop(&mut self.inner);
         }
     }
 }
 
 impl<T> Receiver<T> {
-    /// يحاول استلام القيمة دون حجب إذا كانت قد نُشرت بالفعل.
-    pub fn try_recv(&mut self) -> Option<T> {
-        if self.inner.state.load(Ordering::Acquire) != STATE_READY {
-            return None;
+    /// يحاول استلام القيمة دون حجب مع استهلاك [`Receiver`] خطّيًا.
+    ///
+    /// - يعيد `Ok(value)` عند توفر القيمة ويستهلك `self` بحيث يصبح أي استدعاء لاحق خطأ ترجمة.
+    /// - يعيد `Err(TryRecvError::Empty(self))` إذا لم تُنشر القيمة بعد لإعادة الملكية للمستدعي.
+    /// - يعيد `Err(TryRecvError::Closed)` إذا أُسقط [`Sender`] دون إرسال قيمة.
+    ///
+    /// ```compile_fail,E0382
+    /// use level_04_loom::oneshot;
+    ///
+    /// let (tx, rx) = oneshot::<u64>();
+    /// tx.send(42);
+    /// let _ = rx.try_recv();
+    /// // خطأ ترجمة (E0382): استُهلك `rx` عند استدعاء `try_recv`
+    /// let _ = rx.recv();
+    /// ```
+    pub fn try_recv(self) -> Result<T, TryRecvError<T>> {
+        match self.inner.state.load(Ordering::Acquire) {
+            STATE_READY => {
+                let value = self.inner.data.with_mut(|ptr| {
+                    // SAFETY: رؤية `state == STATE_READY` عبر `Acquire` تؤسس Happens-Before
+                    // بعد `Release` في `Sender::send` فتضمن تهيئة `MaybeUninit<T>`،
+                    // واستهلاك `self` بالقيمة يمنع أي قراءة متزامنة أو لاحقة.
+                    unsafe { (*ptr).assume_init_read() }
+                });
+                self.inner.state.store(STATE_TAKEN, Ordering::Relaxed);
+                Ok(value)
+            }
+            STATE_CLOSED => Err(TryRecvError::Closed),
+            _ => Err(TryRecvError::Empty(self)),
         }
-        self.inner.data.with_mut(|ptr| {
-            // SAFETY: رؤية `state == STATE_READY` عبر `Acquire` تؤسس Happens-Before بعد `Release`
-            // في `Sender::send`، و `&mut self` تضمن وصولًا حصريًا من طرف المستهلك.
-            unsafe { (*ptr).take() }
-        })
     }
 
     /// ينتظر نشر القيمة ثم ينقل ملكيتها إلى المستهلك، أو يعيد `Err(RecvError)` إذا أُسقط [`Sender`]
@@ -195,11 +279,14 @@ impl<T> Receiver<T> {
         loop {
             match self.inner.state.load(Ordering::Acquire) {
                 STATE_READY => {
-                    return self.inner.data.with_mut(|ptr| {
+                    let value = self.inner.data.with_mut(|ptr| {
                         // SAFETY: رؤية `state == STATE_READY` عبر `Acquire` تؤسس Happens-Before
-                        // بعد `Release` في `Sender::send`، و `self` تضمن استهلاكًا وحيدًا.
-                        unsafe { (*ptr).take().ok_or(RecvError) }
+                        // بعد `Release` في `Sender::send` فتضمن تهيئة `MaybeUninit<T>`،
+                        // واستهلاك `self` بالقيمة يضمن استهلاكًا وحيدًا.
+                        unsafe { (*ptr).assume_init_read() }
                     });
+                    self.inner.state.store(STATE_TAKEN, Ordering::Relaxed);
+                    return Ok(value);
                 }
                 STATE_CLOSED => return Err(RecvError),
                 _ => thread::yield_now(),
@@ -254,6 +341,102 @@ mod std_tests {
         assert_eq!(rx.recv(), Err(RecvError));
         producer.join().unwrap();
     }
+
+    #[test]
+    fn oneshot_try_recv_empty_returns_receiver_for_retry_and_recv() {
+        let (tx, rx) = oneshot::<String>();
+        let err = rx.try_recv().unwrap_err();
+        assert_eq!(err.to_string(), "oneshot channel is currently empty");
+        assert!(format!("{err:?}").contains("Empty"));
+        let rx = match err {
+            TryRecvError::Empty(rx) => rx,
+            TryRecvError::Closed => panic!("sender is still alive"),
+        };
+
+        let producer = thread::spawn(move || {
+            tx.send(String::from("retried-after-empty"));
+        });
+        assert_eq!(rx.recv().unwrap(), "retried-after-empty");
+        producer.join().unwrap();
+    }
+
+    #[test]
+    fn oneshot_try_recv_closed_and_ready_paths() {
+        let (tx, rx) = oneshot::<u64>();
+        tx.send(99);
+        assert_eq!(rx.try_recv().unwrap(), 99);
+
+        let (tx, rx) = oneshot::<u64>();
+        drop(tx);
+        let err = rx.try_recv().unwrap_err();
+        assert!(matches!(err, TryRecvError::Closed));
+        assert_eq!(
+            err.to_string(),
+            "oneshot sender dropped without sending a value"
+        );
+        let as_error: &dyn std::error::Error = &err;
+        assert!(as_error.source().is_none());
+    }
+
+    #[test]
+    fn oneshot_drop_soundness_counts_drops_exactly_once() {
+        struct DropCounter(Arc<AtomicUsize>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        // 1. Sender يرسل ثم يُسقط Receiver دون استلام: يجب إسقاط القيمة مرة واحدة عبر OneShotInner::drop.
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = oneshot::<DropCounter>();
+        tx.send(DropCounter(Arc::clone(&drops)));
+        assert_eq!(drops.load(Ordering::Acquire), 0);
+        drop(rx);
+        assert_eq!(drops.load(Ordering::Acquire), 1);
+
+        // 2. Receiver يُسقط قبل send: يجب إسقاط القيمة مرة واحدة عند إنهاء Sender::send.
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = oneshot::<DropCounter>();
+        drop(rx);
+        tx.send(DropCounter(Arc::clone(&drops)));
+        assert_eq!(drops.load(Ordering::Acquire), 1);
+
+        // 3. استلام عبر recv: لا إسقاط مزدوج عند سقوط OneShotInner.
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = oneshot::<DropCounter>();
+        tx.send(DropCounter(Arc::clone(&drops)));
+        let received = rx.recv().expect("value was sent");
+        assert_eq!(drops.load(Ordering::Acquire), 0);
+        drop(received);
+        assert_eq!(drops.load(Ordering::Acquire), 1);
+
+        // 4. استلام عبر try_recv: لا إسقاط مزدوج عند سقوط OneShotInner.
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = oneshot::<DropCounter>();
+        tx.send(DropCounter(Arc::clone(&drops)));
+        let received = rx.try_recv().expect("value was sent");
+        assert_eq!(drops.load(Ordering::Acquire), 0);
+        drop(received);
+        assert_eq!(drops.load(Ordering::Acquire), 1);
+
+        // 5. إغلاق دون إرسال: لا محاولة لإسقاط ذاكرة غير مهيّأة.
+        let (tx, rx) = oneshot::<DropCounter>();
+        drop(tx);
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn oneshot_layout_eliminates_sent_flag_and_option_discriminant() {
+        assert_eq!(
+            std::mem::size_of::<Sender<u64>>(),
+            std::mem::size_of::<Arc<()>>()
+        );
+        assert!(
+            std::mem::size_of::<OneShotInner<u64>>()
+                < std::mem::size_of::<UnsafeCell<Option<u64>>>() + std::mem::size_of::<AtomicU8>()
+        );
+    }
 }
 
 #[cfg(all(loom, test))]
@@ -295,17 +478,21 @@ mod loom_tests {
     #[test]
     fn loom_oneshot_release_acquire_publishes_payload() {
         loom::model(|| {
-            let (tx, mut rx) = oneshot::<u64>();
+            let (tx, rx) = oneshot::<u64>();
             let producer = thread::spawn(move || {
                 tx.send(0xCAFE_BABE);
             });
 
-            if let Some(val) = rx.try_recv() {
-                assert_eq!(val, 0xCAFE_BABE);
-                producer.join().unwrap();
-            } else {
-                producer.join().unwrap();
-                assert_eq!(rx.recv(), Ok(0xCAFE_BABE));
+            match rx.try_recv() {
+                Ok(val) => {
+                    assert_eq!(val, 0xCAFE_BABE);
+                    producer.join().unwrap();
+                }
+                Err(TryRecvError::Empty(rx)) => {
+                    producer.join().unwrap();
+                    assert_eq!(rx.recv(), Ok(0xCAFE_BABE));
+                }
+                Err(TryRecvError::Closed) => panic!("sender sent a value"),
             }
         });
     }
@@ -320,6 +507,49 @@ mod loom_tests {
 
             assert_eq!(rx.recv(), Err(RecvError));
             producer.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn loom_oneshot_try_recv_closed_when_sender_dropped() {
+        loom::model(|| {
+            let (tx, rx) = oneshot::<u64>();
+            let producer = thread::spawn(move || {
+                drop(tx);
+            });
+
+            match rx.try_recv() {
+                Ok(_) => panic!("sender never sent a value"),
+                Err(TryRecvError::Closed) => producer.join().unwrap(),
+                Err(TryRecvError::Empty(rx)) => {
+                    producer.join().unwrap();
+                    assert!(matches!(rx.try_recv(), Err(TryRecvError::Closed)));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn loom_oneshot_drop_receiver_after_send_drops_payload_once() {
+        struct DropCounter(Arc<AtomicUsize>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        loom::model(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let producer_drops = Arc::clone(&drops);
+            let (tx, rx) = oneshot::<DropCounter>();
+
+            let producer = thread::spawn(move || {
+                tx.send(DropCounter(producer_drops));
+            });
+
+            drop(rx);
+            producer.join().unwrap();
+            assert_eq!(drops.load(Ordering::Acquire), 1);
         });
     }
 
