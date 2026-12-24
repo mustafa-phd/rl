@@ -3,6 +3,7 @@
 
 mod expr_taint;
 mod flow;
+mod reachability;
 mod short_circuit;
 mod short_circuit_helpers;
 mod walker;
@@ -12,6 +13,7 @@ pub(super) use flow::{
     block_has_loop_ptr_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
     block_has_unsafe_call_with_all_tainted_args,
 };
+pub(super) use reachability::block_contains_reachable_call;
 pub(super) use short_circuit::{
     has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
     has_short_circuit_on_tainted_bindings_with_source,

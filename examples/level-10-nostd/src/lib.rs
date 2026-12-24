@@ -70,6 +70,7 @@
 //! let mut v6_telnet = [0u8; 58];
 //! v6_telnet[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
 //! v6_telnet[14] = 6 << 4;
+//! v6_telnet[18..20].copy_from_slice(&4u16.to_be_bytes());
 //! v6_telnet[20] = IPPROTO_TCP;
 //! v6_telnet[56..58].copy_from_slice(&23u16.to_be_bytes());
 //! assert_eq!(xdp_filter_packet(&v6_telnet), XdpAction::Drop);
@@ -101,9 +102,10 @@ pub use sandbox::{
     WORKER_ALLOWED_SYSCALLS, X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,
 };
 pub use xdp::{
-    BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_AH,
-    IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_TCP,
-    IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_FRAG_HLEN, IPV6_HLEN, L3Info, L4_PORTS_LEN,
-    MAX_IPV6_EXT_HEADERS, MAX_VLAN_TAGS, ParseError, ParsedPacket, VLAN_TAG_LEN, XdpAction,
-    parse_xdp_packet, xdp_filter_packet,
+    BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_ARP, ETH_P_IPV4, ETH_P_IPV6,
+    ETH_P_QINQ1, ICMP_MIN_HLEN, IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_FRAGMENT,
+    IPPROTO_HOPOPTS, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP,
+    IPV4_MIN_HLEN, IPV6_FRAG_HLEN, IPV6_HLEN, L3Info, L4_PORTS_LEN, MAX_IPV6_EXT_HEADERS,
+    MAX_VLAN_TAGS, ParseError, ParsedPacket, VLAN_TAG_LEN, XdpAction, parse_xdp_packet,
+    xdp_filter_packet,
 };

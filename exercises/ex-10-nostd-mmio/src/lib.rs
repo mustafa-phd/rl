@@ -54,10 +54,11 @@ pub use sandbox::{
     WORKER_ALLOWED_SYSCALLS, X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,
 };
 pub use xdp::{
-    BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_AH,
-    IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_TCP,
-    IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_FRAG_HLEN, IPV6_HLEN, L4_PORTS_LEN, MAX_IPV6_EXT_HEADERS,
-    MAX_VLAN_TAGS, VLAN_TAG_LEN, XdpAction, xdp_filter_packet,
+    BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_ARP, ETH_P_IPV4, ETH_P_IPV6,
+    ETH_P_QINQ1, ICMP_MIN_HLEN, IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_FRAGMENT,
+    IPPROTO_HOPOPTS, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_ROUTING, IPPROTO_TCP, IPPROTO_UDP,
+    IPV4_MIN_HLEN, IPV6_FRAG_HLEN, IPV6_HLEN, L4_PORTS_LEN, MAX_IPV6_EXT_HEADERS, MAX_VLAN_TAGS,
+    VLAN_TAG_LEN, XdpAction, xdp_filter_packet,
 };
 
 /// يتحقق من الحفاظ على `#![cfg_attr(not(test), no_std)]` و`#[forbid(unsafe_code)]`
@@ -85,7 +86,8 @@ pub(crate) fn assert_crate_safety_invariants() {
 }
 
 /// يتحقق من وجود تعريف إنتاجي وحيد للدالة `fn_name` داخل `parsed` (رافضًا الدوال
-/// الوهمية المكررة) ومن أنها تحتوي على تعبيرات استدعاء حقيقية لكل دالة مطلوبة.
+/// الوهمية المكررة) ومن أنها تحتوي على استدعاءات قابلة للوصول (خارج `if false` والفروع
+/// الميتة ساكنًا) لكل دالة مطلوبة.
 #[cfg(test)]
 pub(crate) fn verify_unique_fn_calls(
     parsed: &ex_guard_kit::ParsedSource,
@@ -95,7 +97,7 @@ pub(crate) fn verify_unique_fn_calls(
 ) -> Result<(), String> {
     let body = parsed.unique_fn_body(file_label, fn_name)?;
     for &(callee, err_msg) in required_calls {
-        if !body.contains_call(callee) {
+        if !body.contains_reachable_call(callee) {
             return Err(err_msg.to_string());
         }
     }
