@@ -81,6 +81,12 @@ pub const DEFAULT_MAX_PASETO_BODY_BYTES: usize = 64 * 1024;
 /// السقف الأقصى الافتراضي لطول تذييل `PASETO v4.local` المرمَّز بـ `Base64url` قبل فك الترميز (4 KiB).
 pub const DEFAULT_MAX_PASETO_FOOTER_BYTES: usize = 4 * 1024;
 
+/// السقف الأقصى الافتراضي لطول رمز `PASETO v4.local` كاملًا قبل التقسيم (`v4.local.<body>` أو `v4.local.<body>.<footer>`).
+pub const DEFAULT_MAX_PASETO_TOKEN_BYTES: usize = PASETO_V4_LOCAL_HEADER.len()
+    + DEFAULT_MAX_PASETO_BODY_BYTES
+    + 1
+    + DEFAULT_MAX_PASETO_FOOTER_BYTES;
+
 /// طول وسم المصادقة `BLAKE2b-256` في `PASETO v4.local` (32 بايت = 256-bit).
 const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
 
@@ -811,6 +817,13 @@ pub fn open_paseto_v4_local(
     token: &str,
     implicit_assertion: &[u8],
 ) -> Result<(SecretBuffer, Vec<u8>), PrimitiveError> {
+    if token.len() > DEFAULT_MAX_PASETO_TOKEN_BYTES {
+        return Err(PrimitiveError::TokenTooLarge {
+            actual: token.len(),
+            max: DEFAULT_MAX_PASETO_TOKEN_BYTES,
+        });
+    }
+
     let rest = token
         .strip_prefix(PASETO_V4_LOCAL_HEADER)
         .ok_or(PrimitiveError::InvalidPasetoHeader)?;
@@ -1335,6 +1348,114 @@ mod tests {
         let footer_tok = format!("{PASETO_V4_LOCAL_HEADER}AAAA.{oversized_footer}");
         assert_eq!(
             open_paseto_v4_local(&key, &footer_tok, b"").unwrap_err(),
+            PrimitiveError::TokenTooLarge {
+                actual: DEFAULT_MAX_PASETO_FOOTER_BYTES + 1,
+                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
+            }
+        );
+    }
+
+    #[test]
+    fn open_paseto_v4_local_enforces_o1_total_token_cap_and_exact_boundary() {
+        let key = PasetoLocalKey::new([0x77u8; 32]);
+
+        // 1. Oversized dotless body exceeding DEFAULT_MAX_PASETO_TOKEN_BYTES
+        let dotless_body_len = DEFAULT_MAX_PASETO_TOKEN_BYTES - PASETO_V4_LOCAL_HEADER.len() + 1;
+        let giant_dotless = format!("{PASETO_V4_LOCAL_HEADER}{}", "A".repeat(dotless_body_len));
+        assert_eq!(giant_dotless.len(), DEFAULT_MAX_PASETO_TOKEN_BYTES + 1);
+        assert_eq!(
+            open_paseto_v4_local(&key, &giant_dotless, b"").unwrap_err(),
+            PrimitiveError::TokenTooLarge {
+                actual: DEFAULT_MAX_PASETO_TOKEN_BYTES + 1,
+                max: DEFAULT_MAX_PASETO_TOKEN_BYTES,
+            }
+        );
+
+        // 2. Oversized footer pushing total token length above DEFAULT_MAX_PASETO_TOKEN_BYTES
+        let giant_footer_len = DEFAULT_MAX_PASETO_TOKEN_BYTES - PASETO_V4_LOCAL_HEADER.len() - 4;
+        let giant_footer_tok = format!(
+            "{PASETO_V4_LOCAL_HEADER}AAAA.{}",
+            "A".repeat(giant_footer_len)
+        );
+        assert_eq!(giant_footer_tok.len(), DEFAULT_MAX_PASETO_TOKEN_BYTES + 1);
+        assert_eq!(
+            open_paseto_v4_local(&key, &giant_footer_tok, b"").unwrap_err(),
+            PrimitiveError::TokenTooLarge {
+                actual: DEFAULT_MAX_PASETO_TOKEN_BYTES + 1,
+                max: DEFAULT_MAX_PASETO_TOKEN_BYTES,
+            }
+        );
+
+        // 3. Oversized invalid-header input returns TokenTooLarge before InvalidPasetoHeader
+        let giant_invalid_header = format!(
+            "v2.public.{}",
+            "B".repeat(DEFAULT_MAX_PASETO_TOKEN_BYTES - "v2.public.".len() + 1)
+        );
+        assert_eq!(
+            giant_invalid_header.len(),
+            DEFAULT_MAX_PASETO_TOKEN_BYTES + 1
+        );
+        assert_eq!(
+            open_paseto_v4_local(&key, &giant_invalid_header, b"").unwrap_err(),
+            PrimitiveError::TokenTooLarge {
+                actual: DEFAULT_MAX_PASETO_TOKEN_BYTES + 1,
+                max: DEFAULT_MAX_PASETO_TOKEN_BYTES,
+            }
+        );
+
+        // 4. Exact-boundary valid PASETO v4.local token of length DEFAULT_MAX_PASETO_TOKEN_BYTES
+        // Base64url(49_152 bytes) == 65_536 == DEFAULT_MAX_PASETO_BODY_BYTES (64 bytes nonce+tag + 49_088 plaintext)
+        // Base64url(3_072 bytes)  == 4_096  == DEFAULT_MAX_PASETO_FOOTER_BYTES
+        let max_plaintext = vec![
+            0x42u8;
+            (DEFAULT_MAX_PASETO_BODY_BYTES / 4) * 3
+                - PASETO_V4_LOCAL_NONCE_LEN
+                - PASETO_V4_LOCAL_TAG_LEN
+        ];
+        let max_footer = vec![0x24u8; (DEFAULT_MAX_PASETO_FOOTER_BYTES / 4) * 3];
+        let boundary_tok = seal_paseto_v4_local(
+            &key,
+            PasetoLocalOutboundNonce::from_bytes([0x11u8; PASETO_V4_LOCAL_NONCE_LEN]),
+            &max_plaintext,
+            &max_footer,
+            b"boundary-aad",
+        )
+        .unwrap();
+        assert_eq!(boundary_tok.as_str().len(), DEFAULT_MAX_PASETO_TOKEN_BYTES);
+        let (opened_pt, opened_footer) =
+            open_paseto_v4_local(&key, boundary_tok.as_str(), b"boundary-aad").unwrap();
+        assert_eq!(opened_pt.as_bytes(), max_plaintext.as_slice());
+        assert_eq!(opened_footer, max_footer);
+
+        // 5. Exact-boundary total length still enforces per-segment body and footer caps
+        let exact_total_oversized_body = format!(
+            "{PASETO_V4_LOCAL_HEADER}{}.{}",
+            "A".repeat(DEFAULT_MAX_PASETO_BODY_BYTES + 1),
+            "A".repeat(DEFAULT_MAX_PASETO_FOOTER_BYTES - 1)
+        );
+        assert_eq!(
+            exact_total_oversized_body.len(),
+            DEFAULT_MAX_PASETO_TOKEN_BYTES
+        );
+        assert_eq!(
+            open_paseto_v4_local(&key, &exact_total_oversized_body, b"").unwrap_err(),
+            PrimitiveError::TokenTooLarge {
+                actual: DEFAULT_MAX_PASETO_BODY_BYTES + 1,
+                max: DEFAULT_MAX_PASETO_BODY_BYTES,
+            }
+        );
+
+        let exact_total_oversized_footer = format!(
+            "{PASETO_V4_LOCAL_HEADER}{}.{}",
+            "A".repeat(DEFAULT_MAX_PASETO_BODY_BYTES - 1),
+            "A".repeat(DEFAULT_MAX_PASETO_FOOTER_BYTES + 1)
+        );
+        assert_eq!(
+            exact_total_oversized_footer.len(),
+            DEFAULT_MAX_PASETO_TOKEN_BYTES
+        );
+        assert_eq!(
+            open_paseto_v4_local(&key, &exact_total_oversized_footer, b"").unwrap_err(),
             PrimitiveError::TokenTooLarge {
                 actual: DEFAULT_MAX_PASETO_FOOTER_BYTES + 1,
                 max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
