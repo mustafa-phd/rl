@@ -199,6 +199,12 @@ fn drill_contract(file_name: &str) -> DrillContract {
                             .to_string(),
                     );
                 }
+                if xdp_fn.has_unsafe_block() || xdp_fn.is_unsafe_fn() {
+                    return Err(
+                        "انتهاك عزل `unsafe`: يُمنع استخدام كتلة `unsafe { ... }` أو `unsafe fn` داخل `xdp_status_code` في التدريب 02؛ المطلوب فقط سمات الرابط `#[unsafe(...)]`."
+                            .to_string(),
+                    );
+                }
                 Ok(())
             }),
         "03_unsafe_op_in_unsafe_fn_mmio.rs" => {
@@ -293,6 +299,38 @@ fn drill_contract(file_name: &str) -> DrillContract {
                     {
                         return Err(
                             "انتهاك مسار التنفيذ: يُمنع إخفاء `read_volatile`/`write_volatile` خلف تفرّع شرطي أو حلقة في التدريب 03."
+                                .to_string(),
+                        );
+                    }
+                    let read_params = read_body.param_names();
+                    let Some(read_addr_param) = read_params.first().map(String::as_str) else {
+                        return Err(
+                            "انتهاك تدفّق MMIO: يجب أن تستقبل `mmio_read_u32` معامل عنوان مُسمّى وتمرّره إلى `read_volatile` داخل كتلة `unsafe { ... }` في التدريب 03."
+                                .to_string(),
+                        );
+                    };
+                    if !read_body.has_unsafe_call_with_all_tainted_args(
+                        &["read_volatile"],
+                        &[&[read_addr_param]],
+                    ) {
+                        return Err(
+                            "انتهاك تدفّق MMIO: يجب أن يتدفّق معامل العنوان (`addr`) إلى استدعاء `read_volatile` داخل كتلة `unsafe { ... }` في `mmio_read_u32` بالتدريب 03."
+                                .to_string(),
+                        );
+                    }
+                    let write_params = write_body.param_names();
+                    if write_params.len() < 2 {
+                        return Err(
+                            "انتهاك تدفّق MMIO: يجب أن تستقبل `mmio_write_u32` معاملَي العنوان والقيمة مُسمّيَين لتمريرهما إلى `write_volatile` داخل كتلة `unsafe { ... }` في التدريب 03."
+                                .to_string(),
+                        );
+                    }
+                    if !write_body.has_unsafe_call_with_all_tainted_args(
+                        &["write_volatile"],
+                        &[&[write_params[0].as_str()], &[write_params[1].as_str()]],
+                    ) {
+                        return Err(
+                            "انتهاك تدفّق MMIO: يجب أن يتدفّق كلٌّ من معامل العنوان (`addr`) ومعامل القيمة (`val`) معًا إلى استدعاء `write_volatile` واحد داخل كتلة `unsafe { ... }` في `mmio_write_u32` بالتدريب 03."
                                 .to_string(),
                         );
                     }
@@ -565,6 +603,29 @@ extern "C" fn xdp_status_code(_allow: bool) -> u32 {
 "#,
         ),
         (
+            "02_rust2024_unsafe_attr.rs",
+            "arbitrary unsafe block inside xdp_status_code",
+            r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
+    // SAFETY: bypass attempt
+    unsafe { if allow { 2 } else { 1 } }
+}
+"#,
+        ),
+        (
+            "02_rust2024_unsafe_attr.rs",
+            "unsafe fn xdp_status_code",
+            r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub unsafe extern "C" fn xdp_status_code(allow: bool) -> u32 {
+    if allow { 2 } else { 1 }
+}
+"#,
+        ),
+        (
             "03_unsafe_op_in_unsafe_fn_mmio.rs",
             "cfg(test) comment before undocumented unsafe",
             r#"
@@ -761,6 +822,90 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     unsafe {}
     core::ptr::write_volatile(addr, val);
     todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "dummy read_volatile without addr dataflow",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    let dummy = 0u32;
+    // SAFETY: decoy read_volatile on dummy local
+    let _ = unsafe { core::ptr::read_volatile(&raw const dummy) };
+    // SAFETY: non-volatile deref
+    unsafe { *addr }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "dummy write_volatile without addr dataflow",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    unsafe { core::ptr::read_volatile(addr) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    let mut dummy = 0u32;
+    // SAFETY: decoy write_volatile on dummy local
+    unsafe { core::ptr::write_volatile(&raw mut dummy, val) };
+    // SAFETY: non-volatile store
+    unsafe { *addr = val; }
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "dummy write_volatile without val dataflow",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    unsafe { core::ptr::read_volatile(addr) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: decoy write_volatile with constant 0
+    unsafe { core::ptr::write_volatile(addr, 0u32) };
+    // SAFETY: non-volatile store
+    unsafe { *addr = val; }
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "split write_volatile calls separating addr and val",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    unsafe { core::ptr::read_volatile(addr) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    let mut dummy = 0u32;
+    // SAFETY: split decoy calls
+    unsafe {
+        core::ptr::write_volatile(addr, 0u32);
+        core::ptr::write_volatile(&raw mut dummy, val);
+    }
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "packed single-arg write_volatile bypass",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    unsafe { core::ptr::read_volatile(addr) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    let mut dummy = 0u32;
+    let mixed = (addr as usize) as u32 ^ val;
+    // SAFETY: packed single-arg decoy
+    unsafe { core::ptr::write_volatile(&raw mut dummy, mixed) };
 }
 "#,
         ),

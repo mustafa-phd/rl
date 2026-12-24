@@ -10,6 +10,7 @@ mod walker;
 pub(super) use flow::{
     block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
     block_has_loop_ptr_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
+    block_has_unsafe_call_with_all_tainted_args,
 };
 pub(super) use short_circuit::{
     has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,

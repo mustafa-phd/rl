@@ -1,6 +1,8 @@
 //! محلّل تدفّق الأسرار إلى وسطاء الاستدعاءات (`SecretArgFlowAnalyzer`) ومحلّل الكتابات
 //! غير المتطايرة (`NonVolatileWritePolicy`) فوق المحرّك الموحّد `ScopedExprWalker`.
 
+use std::collections::HashMap;
+
 use syn::{BinOp, Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprMethodCall};
 
 use super::super::unwrap_transparent_expr;
@@ -21,6 +23,9 @@ struct SecretArgFlowAnalyzer<'a> {
     require_loop: bool,
     require_buf_bound_loop: bool,
     first_arg_or_receiver_only: bool,
+    require_unsafe: bool,
+    unsafe_depth: usize,
+    matched_call_slots: Option<HashMap<usize, Vec<usize>>>,
 }
 
 fn expr_int_lit_u128(expr: &Expr) -> Option<u128> {
@@ -167,6 +172,28 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
         }
     }
 
+    fn on_unsafe_block(&mut self, env: &mut WalkEnv<'_>, block: &Block) -> bool {
+        let mut inner_taint = env.taint.push_scope();
+        let mut inner_aux = env.aux.push_scope();
+        let mut inner_env = WalkEnv {
+            taint: &mut inner_taint,
+            aux: &mut inner_aux,
+            loop_depth: env.loop_depth,
+        };
+        self.unsafe_depth += 1;
+        let hit = self.walk_block(&mut inner_env, block);
+        self.unsafe_depth -= 1;
+        hit
+    }
+
+    fn on_closure_body(&mut self, env: &mut WalkEnv<'_>, body: &Expr) -> bool {
+        let saved_unsafe_depth = self.unsafe_depth;
+        self.unsafe_depth = 0;
+        let hit = walk_expr(self, env, body);
+        self.unsafe_depth = saved_unsafe_depth;
+        hit
+    }
+
     fn on_binary_post(&self, bin: &ExprBinary, taint: &mut TaintScope, _loop_depth: usize) {
         if matches!(
             bin.op,
@@ -183,18 +210,33 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
 
     fn on_call(&mut self, env: &mut WalkEnv<'_>, ec: &ExprCall) -> bool {
         let loop_ok = !self.require_loop || env.loop_depth > 0;
-        if loop_ok && expr_call_last_ident_in(ec, self.target_calls) {
-            let arg_hit = if self.first_arg_or_receiver_only {
-                ec.args
-                    .first()
-                    .is_some_and(|arg| self.expr_is_secret(arg, env.taint))
+        let unsafe_ok = !self.require_unsafe || self.unsafe_depth > 0;
+        if loop_ok && unsafe_ok && expr_call_last_ident_in(ec, self.target_calls) {
+            if self.matched_call_slots.is_some() {
+                let mut slots = Vec::new();
+                for (idx, arg) in ec.args.iter().enumerate() {
+                    if self.expr_is_secret(arg, env.taint) {
+                        slots.push(idx);
+                    }
+                }
+                if !slots.is_empty()
+                    && let Some(map) = self.matched_call_slots.as_mut()
+                {
+                    map.insert(std::ptr::from_ref(ec) as usize, slots);
+                }
             } else {
-                ec.args
-                    .iter()
-                    .any(|arg| self.expr_is_secret(arg, env.taint))
-            };
-            if arg_hit {
-                return true;
+                let arg_hit = if self.first_arg_or_receiver_only {
+                    ec.args
+                        .first()
+                        .is_some_and(|arg| self.expr_is_secret(arg, env.taint))
+                } else {
+                    ec.args
+                        .iter()
+                        .any(|arg| self.expr_is_secret(arg, env.taint))
+                };
+                if arg_hit {
+                    return true;
+                }
             }
         }
         walk_expr(self, env, &ec.func) || ec.args.iter().any(|arg| walk_expr(self, env, arg))
@@ -202,18 +244,36 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
 
     fn on_method_call(&mut self, env: &mut WalkEnv<'_>, mc: &ExprMethodCall) -> bool {
         let loop_ok = !self.require_loop || env.loop_depth > 0;
-        if loop_ok && self.target_calls.iter().any(|&c| mc.method == c) {
-            let hit = if self.first_arg_or_receiver_only {
-                self.expr_is_secret(&mc.receiver, env.taint)
+        let unsafe_ok = !self.require_unsafe || self.unsafe_depth > 0;
+        if loop_ok && unsafe_ok && self.target_calls.iter().any(|&c| mc.method == c) {
+            if self.matched_call_slots.is_some() {
+                let mut slots = Vec::new();
+                if self.expr_is_secret(&mc.receiver, env.taint) {
+                    slots.push(0);
+                }
+                for (idx, arg) in mc.args.iter().enumerate() {
+                    if self.expr_is_secret(arg, env.taint) {
+                        slots.push(idx + 1);
+                    }
+                }
+                if !slots.is_empty()
+                    && let Some(map) = self.matched_call_slots.as_mut()
+                {
+                    map.insert(std::ptr::from_ref(mc) as usize, slots);
+                }
             } else {
-                self.expr_is_secret(&mc.receiver, env.taint)
-                    || mc
-                        .args
-                        .iter()
-                        .any(|arg| self.expr_is_secret(arg, env.taint))
-            };
-            if hit {
-                return true;
+                let hit = if self.first_arg_or_receiver_only {
+                    self.expr_is_secret(&mc.receiver, env.taint)
+                } else {
+                    self.expr_is_secret(&mc.receiver, env.taint)
+                        || mc
+                            .args
+                            .iter()
+                            .any(|arg| self.expr_is_secret(arg, env.taint))
+                };
+                if hit {
+                    return true;
+                }
             }
         }
         if mc.method == "for_each"
@@ -240,7 +300,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 aux: &mut closure_aux,
                 loop_depth: env.loop_depth + 1,
             };
-            return walk_expr(self, &mut closure_env, &closure.body);
+            return self.on_closure_body(&mut closure_env, &closure.body);
         }
         walk_expr(self, env, &mc.receiver) || mc.args.iter().any(|arg| walk_expr(self, env, arg))
     }
@@ -265,6 +325,9 @@ pub(in crate::ast) fn block_has_call_with_tainted_arg(
         require_loop: false,
         require_buf_bound_loop: false,
         first_arg_or_receiver_only: false,
+        require_unsafe: false,
+        unsafe_depth: 0,
+        matched_call_slots: None,
     };
     let mut env = WalkEnv {
         taint: &mut secret_locals,
@@ -291,6 +354,9 @@ pub(in crate::ast) fn block_has_loop_ptr_call_with_tainted_arg(
         require_loop: true,
         require_buf_bound_loop: true,
         first_arg_or_receiver_only: true,
+        require_unsafe: false,
+        unsafe_depth: 0,
+        matched_call_slots: None,
     };
     let mut env = WalkEnv {
         taint: &mut secret_locals,
@@ -307,6 +373,89 @@ pub(in crate::ast) fn block_has_call_with_secret_arg(
     source_fields: &[&str],
 ) -> bool {
     block_has_call_with_tainted_arg(block, target_calls, &[], source_calls, source_fields)
+}
+
+fn has_distinct_slot_assignment(
+    group_slots: &[Vec<usize>],
+    group_idx: usize,
+    used_slots: &mut Vec<usize>,
+) -> bool {
+    if group_idx == group_slots.len() {
+        return true;
+    }
+    for &slot in &group_slots[group_idx] {
+        if !used_slots.contains(&slot) {
+            used_slots.push(slot);
+            if has_distinct_slot_assignment(group_slots, group_idx + 1, used_slots) {
+                return true;
+            }
+            used_slots.pop();
+        }
+    }
+    false
+}
+
+/// يتحقق من وجود استدعاء واحد (حرّ أو أسلوب مؤشر) لإحدى الدوال في `target_calls`
+/// داخل كتلة `unsafe { ... }` فعلية بحيث يتلقّى وسائط متمايزة (بما فيها المُستقبِل
+/// في استدعاءات الأساليب) ملوّثة من كل مجموعة بذور مطلوبة في `required_seed_groups`.
+pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args(
+    block: &Block,
+    target_calls: &[&str],
+    required_seed_groups: &[&[&str]],
+) -> bool {
+    if required_seed_groups.is_empty() || required_seed_groups.iter().any(|g| g.is_empty()) {
+        return false;
+    }
+
+    let mut candidates: HashMap<usize, Vec<Vec<usize>>> = HashMap::new();
+    for (group_idx, &seeds) in required_seed_groups.iter().enumerate() {
+        let mut secret_locals: TaintScope = ScopeStack::new();
+        let mut len_locals: ScopeStack<bool> = ScopeStack::new();
+        for &ident in seeds {
+            secret_locals.bind(ident.to_string(), Some(TaintKind::SecretSlice));
+        }
+        let mut analyzer = SecretArgFlowAnalyzer {
+            target_calls,
+            source_calls: &[],
+            source_fields: &[],
+            require_loop: false,
+            require_buf_bound_loop: false,
+            first_arg_or_receiver_only: false,
+            require_unsafe: true,
+            unsafe_depth: 0,
+            matched_call_slots: Some(HashMap::new()),
+        };
+        let mut env = WalkEnv {
+            taint: &mut secret_locals,
+            aux: &mut len_locals,
+            loop_depth: 0,
+        };
+        let _ = analyzer.walk_block(&mut env, block);
+        let group_hits = analyzer.matched_call_slots.unwrap_or_default();
+        if group_idx == 0 {
+            for (call_ptr, slots) in group_hits {
+                candidates.insert(call_ptr, vec![slots]);
+            }
+        } else {
+            candidates.retain(|call_ptr, all_slots| {
+                if let Some(slots) = group_hits.get(call_ptr) {
+                    all_slots.push(slots.clone());
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        if candidates.is_empty() {
+            return false;
+        }
+    }
+
+    let mut used_slots = Vec::with_capacity(required_seed_groups.len());
+    candidates.values().any(|group_slots| {
+        used_slots.clear();
+        has_distinct_slot_assignment(group_slots, 0, &mut used_slots)
+    })
 }
 
 // ============================================================================
