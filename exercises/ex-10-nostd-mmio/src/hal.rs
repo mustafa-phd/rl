@@ -1,4 +1,8 @@
-//! التمرين 3 (درس 10.2ب): تجريد العتاد المحمول (`embedded-hal`-style) مع Mock.
+//! التمرين 3 (درس 10.2ب): تجريد العتاد المحمول (`embedded-hal`-style) مع Mock
+//! والاحتفاظ الكامل بأخطاء الطرفيات عبر `DriverError<SpiE, PinE>`.
+
+use core::error::Error;
+use core::fmt;
 
 /// سمة دبوس إخراج رقمي محمولة على غرار `embedded_hal::digital::OutputPin`.
 pub trait OutputPin {
@@ -15,11 +19,36 @@ pub trait SpiDevice {
     fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
 }
 
-/// أخطاء مشغّل المستشعر المحمول.
+/// أخطاء مشغّل المستشعر المحمول مفصولة حسب المصدر العتادي (`SPI` مقابل دبوس الإخراج)
+/// مع الاحتفاظ الكامل بقيمة الخطأ الأصلية لكل طرفية دون محوها.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverError {
-    Spi,
-    Pin,
+pub enum DriverError<SpiE, PinE> {
+    /// فشل الاتصال عبر ناقل `SPI` مع الاحتفاظ بالخطأ الأصلي للناقل.
+    Spi(SpiE),
+    /// فشل ضبط حالة دبوس الإخراج `GPIO` مع الاحتفاظ بالخطأ الأصلي للدبوس.
+    Pin(PinE),
+}
+
+impl<SpiE: fmt::Display, PinE: fmt::Display> fmt::Display for DriverError<SpiE, PinE> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Spi(err) => write!(f, "فشل ناقل SPI: {err}"),
+            Self::Pin(err) => write!(f, "فشل دبوس GPIO: {err}"),
+        }
+    }
+}
+
+impl<SpiE, PinE> Error for DriverError<SpiE, PinE>
+where
+    SpiE: Error + 'static,
+    PinE: Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Spi(err) => Some(err),
+            Self::Pin(err) => Some(err),
+        }
+    }
 }
 
 /// مشغّل مستشعر حرارة محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO،
@@ -39,14 +68,14 @@ impl<SPI: SpiDevice, LED: OutputPin> TempSensor<SPI, LED> {
     ///
     /// العقد البروتوكولي:
     /// 1. أرسل أمر القراءة ذي البايتَين `[0x01, 0x00]` واستقبل بايتَين عبر `SpiDevice::transfer`
-    ///    (حوّل أي عطل ناقل إلى `DriverError::Spi`).
+    ///    (غلّف أي عطل ناقل داخل `DriverError::Spi(err)` دون فقدان الخطأ الأصلي).
     /// 2. درجة الحرارة المقروءة تقع في البايت الثاني من الاستجابة (`rx[1]`):
     ///    - فعّل الإنذار (`high`) عند بلوغ أو تجاوز العتبة `limit` (`>=`)، وإلا أطفئه (`low`)،
-    ///      مع تحويل أي عطل دبوس إلى `DriverError::Pin`.
+    ///      مع تغليف أي عطل دبوس داخل `DriverError::Pin(err)`.
     /// 3. أعد درجة الحرارة المقروءة عند النجاح.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-    pub fn poll_and_alert(&mut self, limit: u8) -> Result<u8, DriverError> {
-        todo!("نفّذ قراءة المستشعر عبر SPI والتحكم بدبوس الإنذار وفق العقد البروتوكولي")
+    pub fn poll_and_alert(&mut self, limit: u8) -> Result<u8, DriverError<SPI::Error, LED::Error>> {
+        todo!("نفّذ قراءة المستشعر عبر SPI والتحكم بدبوس الإنذار مع حفظ أخطاء الطرفيات")
     }
 }
 
@@ -61,6 +90,42 @@ pub fn pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixed_buf::FixedStr;
+    use core::fmt::Write;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum MockSpiError {
+        BusBusy,
+        FrameLenMismatch,
+    }
+
+    impl fmt::Display for MockSpiError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::BusBusy => f.write_str("الناقل مشغول"),
+                Self::FrameLenMismatch => f.write_str("طول الإطار غير متطابق"),
+            }
+        }
+    }
+
+    impl Error for MockSpiError {}
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum MockPinError {
+        LowFault,
+        HighFault,
+    }
+
+    impl fmt::Display for MockPinError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::LowFault => f.write_str("تعذّر خفض الدبوس"),
+                Self::HighFault => f.write_str("تعذّر رفع الدبوس"),
+            }
+        }
+    }
+
+    impl Error for MockPinError {}
 
     struct MockSpi {
         temp: u8,
@@ -79,14 +144,14 @@ mod tests {
     }
 
     impl SpiDevice for MockSpi {
-        type Error = ();
+        type Error = MockSpiError;
 
         fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error> {
             if self.fail {
-                return Err(());
+                return Err(MockSpiError::BusBusy);
             }
             if write.len() != 2 || read.len() != 2 {
-                return Err(());
+                return Err(MockSpiError::FrameLenMismatch);
             }
             self.last_tx = [write[0], write[1]];
             read[0] = 0x00;
@@ -118,11 +183,11 @@ mod tests {
     }
 
     impl OutputPin for MockPin {
-        type Error = ();
+        type Error = MockPinError;
 
         fn set_high(&mut self) -> Result<(), Self::Error> {
             if self.fail_on_high {
-                return Err(());
+                return Err(MockPinError::HighFault);
             }
             if self.count < self.history.len() {
                 self.history[self.count] = true;
@@ -133,7 +198,7 @@ mod tests {
 
         fn set_low(&mut self) -> Result<(), Self::Error> {
             if self.fail_on_low {
-                return Err(());
+                return Err(MockPinError::LowFault);
             }
             if self.count < self.history.len() {
                 self.history[self.count] = false;
@@ -141,6 +206,10 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    fn assert_core_error<E: Error>(err: &E) {
+        assert!(err.source().is_some());
     }
 
     #[test]
@@ -162,18 +231,32 @@ mod tests {
         let mut spi_err = MockSpi::new(82);
         spi_err.fail = true;
         let mut broken_spi = TempSensor::new(spi_err, MockPin::new());
-        assert_eq!(broken_spi.poll_and_alert(75), Err(DriverError::Spi));
+        let err_spi = broken_spi.poll_and_alert(75).unwrap_err();
+        assert_eq!(err_spi, DriverError::Spi(MockSpiError::BusBusy));
+        assert_core_error(&err_spi);
         assert_eq!(broken_spi.alert_led.states(), &[]);
+
+        let mut msg = FixedStr::<64>::new();
+        write!(&mut msg, "{err_spi}").unwrap();
+        assert_eq!(msg.as_str(), "فشل ناقل SPI: الناقل مشغول");
 
         let mut pin_err = MockPin::new();
         pin_err.fail_on_low = true;
         let mut broken_pin = TempSensor::new(MockSpi::new(60), pin_err);
-        assert_eq!(broken_pin.poll_and_alert(75), Err(DriverError::Pin));
+        let err_low = broken_pin.poll_and_alert(75).unwrap_err();
+        assert_eq!(err_low, DriverError::Pin(MockPinError::LowFault));
+        assert_core_error(&err_low);
 
         let mut pin_high_err = MockPin::new();
         pin_high_err.fail_on_high = true;
         let mut broken_high = TempSensor::new(MockSpi::new(80), pin_high_err);
-        assert_eq!(broken_high.poll_and_alert(75), Err(DriverError::Pin));
+        let err_high = broken_high.poll_and_alert(75).unwrap_err();
+        assert_eq!(err_high, DriverError::Pin(MockPinError::HighFault));
+        assert_core_error(&err_high);
+
+        msg.clear();
+        write!(&mut msg, "{err_high}").unwrap();
+        assert_eq!(msg.as_str(), "فشل دبوس GPIO: تعذّر رفع الدبوس");
     }
 
     #[test]
@@ -184,12 +267,12 @@ mod tests {
 
         let mut failing = MockPin::new();
         failing.fail_on_low = true;
-        assert_eq!(pulse_reset(&mut failing), Err(()));
+        assert_eq!(pulse_reset(&mut failing), Err(MockPinError::LowFault));
         assert_eq!(failing.states(), &[]);
 
         let mut failing_high = MockPin::new();
         failing_high.fail_on_high = true;
-        assert_eq!(pulse_reset(&mut failing_high), Err(()));
+        assert_eq!(pulse_reset(&mut failing_high), Err(MockPinError::HighFault));
         assert_eq!(failing_high.states(), &[false]);
     }
 }

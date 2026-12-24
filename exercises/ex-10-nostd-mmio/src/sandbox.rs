@@ -1,4 +1,5 @@
-//! التمرين 4 (درس 10.3): عزل `seccomp-bpf` (فحص `AUDIT_ARCH` أولًا) واحتواء مسارات Landlock.
+//! التمرين 4 (درس 10.3): عزل `seccomp-bpf` (فحص `AUDIT_ARCH` أولًا) واحتواء مسارات Landlock
+//! عبر نوع المسار المُثبَت [`LandlockRelPath`].
 
 /// معمارية استدعاء النظام المسجّلة في `seccomp_data.arch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +62,42 @@ pub enum PathError {
     ParentTraversal,
 }
 
-/// تحقّق من أن المسار نسبي وآمن للاحتواء داخل مجلد جذري بأسلوب Landlock (`#![no_std]` نقي).
+/// مسار نسبي مُتحقَّق منه للاحتواء داخل مجلد جذري بأسلوب `Landlock` / `RESOLVE_BENEATH`.
+///
+/// الحقل الداخلي خاص، لذا لا يمكن بناء قيمة من هذا النوع إلا عبر [`validate_landlock_rel_path`]،
+/// ما يمنع الواجهات اللاحقة من قبول سلاسل `&str` غير مفحوصة بالخطأ:
+///
+/// ```compile_fail,E0423
+/// use ex_10_nostd_mmio::LandlockRelPath;
+///
+/// // ❌ خطأ ترجمة E0423: حقل داخلي خاص يمنع تزوير مسار Landlock دون المرور عبر `validate_landlock_rel_path`
+/// let _forged = LandlockRelPath("../etc/shadow");
+/// ```
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LandlockRelPath<'a>(&'a str);
+
+impl<'a> LandlockRelPath<'a> {
+    /// يعيد المسار النسبي المُتحقَّق منه كـ `&'a str`.
+    pub const fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl AsRef<str> for LandlockRelPath<'_> {
+    fn as_ref(&self) -> &str {
+        self.0
+    }
+}
+
+impl core::fmt::Display for LandlockRelPath<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// تحقّق من أن المسار نسبي وآمن للاحتواء داخل مجلد جذري بأسلوب Landlock (`#![no_std]` نقي)،
+/// وأعِد دليل التحقق على مستوى النوع [`LandlockRelPath`].
 ///
 /// أولوية الرفض المطلوبة:
 /// 1. المسار الفارغ → `Err(PathError::Empty)`.
@@ -74,8 +110,8 @@ pub enum PathError {
 /// **ملاحظة نطاق:** تفترض هذه الدالة بيئة **Linux فقط** (لا تفحص بادئات أقراص Windows مثل `C:`
 /// كما في `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه**.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
-pub fn validate_landlock_rel_path(path: &str) -> Result<&str, PathError> {
-    todo!("نفّذ فحص احتواء المسار النسبي وفق أولوية الرفض المحددة")
+pub fn validate_landlock_rel_path(path: &str) -> Result<LandlockRelPath<'_>, PathError> {
+    todo!("نفّذ فحص احتواء المسار النسبي وفق أولوية الرفض المحددة وأعد Ok(LandlockRelPath(path))")
 }
 
 #[cfg(test)]
@@ -155,22 +191,19 @@ mod tests {
 
     #[test]
     fn landlock_rel_path_rejects_absolute_traversal_and_nul_bytes() {
-        assert_eq!(validate_landlock_rel_path("a.txt"), Ok("a.txt"));
-        assert_eq!(
-            validate_landlock_rel_path("pub/docs/readme.md"),
-            Ok("pub/docs/readme.md")
-        );
-        assert_eq!(
-            validate_landlock_rel_path("report..v1.txt"),
-            Ok("report..v1.txt")
-        );
-        assert_eq!(validate_landlock_rel_path("..hidden"), Ok("..hidden"));
-        assert_eq!(validate_landlock_rel_path("notes.."), Ok("notes.."));
-        assert_eq!(
-            validate_landlock_rel_path("pub/..hidden"),
-            Ok("pub/..hidden")
-        );
-        assert_eq!(validate_landlock_rel_path("pub/./a.txt"), Ok("pub/./a.txt"));
+        for valid in [
+            "a.txt",
+            "pub/docs/readme.md",
+            "report..v1.txt",
+            "..hidden",
+            "notes..",
+            "pub/..hidden",
+            "pub/./a.txt",
+        ] {
+            let checked = validate_landlock_rel_path(valid).unwrap();
+            assert_eq!(checked.as_str(), valid);
+            assert_eq!(checked.as_ref(), valid);
+        }
 
         assert_eq!(validate_landlock_rel_path(""), Err(PathError::Empty));
         assert_eq!(

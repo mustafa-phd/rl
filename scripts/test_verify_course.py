@@ -2065,6 +2065,19 @@ pub struct JwtClaimsView {
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
                 encoding="utf-8",
             )
+            ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
+            ex10_file.parent.mkdir(parents=True, exist_ok=True)
+            ex10_file.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n",
+                encoding="utf-8",
+            )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
             ex11_file.parent.mkdir(parents=True, exist_ok=True)
             ex11_file.write_text(
@@ -2417,6 +2430,19 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
                 encoding="utf-8",
             )
+            ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
+            ex10_file.parent.mkdir(parents=True, exist_ok=True)
+            ex10_file.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n",
+                encoding="utf-8",
+            )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
             ex11_file.parent.mkdir(parents=True, exist_ok=True)
             ex11_file.write_text(
@@ -2467,6 +2493,19 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
             ex09_file.write_text(
                 "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
+            ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
+            ex10_file.parent.mkdir(parents=True, exist_ok=True)
+            ex10_file.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -2567,6 +2606,19 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
                 encoding="utf-8",
             )
+            ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
+            ex10_file.parent.mkdir(parents=True, exist_ok=True)
+            ex10_file.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n",
+                encoding="utf-8",
+            )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
             ex11_file.parent.mkdir(parents=True, exist_ok=True)
             ex11_file.write_text(
@@ -2619,6 +2671,20 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 encoding="utf-8",
             )
 
+            ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
+            ex10_file.parent.mkdir(parents=True, exist_ok=True)
+            ex10_file.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n",
+                encoding="utf-8",
+            )
+
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
             ex11_file.parent.mkdir(parents=True, exist_ok=True)
             ex11_file.write_text(
@@ -2638,6 +2704,71 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
             verify_course.verify_exercise_security_parity(root, bad_errors)
             self.assertEqual(len(bad_errors), 1)
             for vec in verify_course.EX11_HARDENING_PARITY_VECTORS:
+                self.assertIn(vec, bad_errors[0])
+
+    def test_exercise_ex10_nostd_parity_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            csrf_file = root / "exercises" / "ex-06-web-security" / "src" / "injection_csrf.rs"
+            csrf_file.parent.mkdir(parents=True, exist_ok=True)
+            csrf_file.write_text('let bad = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
+
+            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_file.parent.mkdir(parents=True, exist_ok=True)
+            ex05_file.write_text(
+                'pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];\n'
+                "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = JwksResolveError::UnsupportedAlgorithm;\n"
+                'let _ = cache.resolve_and_pin_alg("unknown-attacker", "HS256", 0, || None);\n'
+                'let _ = (" none ", JwtHeaderError::AlgNoneRejected);\n'
+                "let _ = (policy.max_token_age_secs, OidcError::MissingAuthorizedParty, "
+                "OidcError::InvalidAuthorizedParty, OidcError::ExcessiveLeeway, "
+                "OidcError::InvalidTimeWindow, OidcError::InvalidIssuedAt, "
+                "OidcError::TokenLifetimeExceeded, iat: None);\n",
+                encoding="utf-8",
+            )
+
+            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "tokens.rs"
+            ex09_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file.write_text(
+                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n"
+                "let _ = (policy.max_token_age_secs, TokenValidationError::TokenLifetimeExceeded);\n",
+                encoding="utf-8",
+            )
+
+            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex11_file.parent.mkdir(parents=True, exist_ok=True)
+            ex11_file.write_text(
+                "pub fn verify_pinned_fingerprint(_a: &[u8], _b: &[u8]) -> bool { todo!() }\n"
+                "pub fn array_index_mask_nospec(_i: usize, _s: usize) -> usize { todo!() }\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const REDACTED: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
+
+            ex10_file = root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs"
+            ex10_file.parent.mkdir(parents=True, exist_ok=True)
+            ex10_file.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            ex10_file.write_text("pub struct FixedBuf<const N: usize>;\n", encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1)
+            for vec in verify_course.EX10_NOSTD_PARITY_VECTORS:
                 self.assertIn(vec, bad_errors[0])
 
     def test_nearmiss_blocks_are_exempt(self) -> None:
@@ -4002,6 +4133,20 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            ex10_nested = root / "exercises" / "ex-10-nostd-mmio" / "src" / "nostd" / "mod.rs"
+            ex10_nested.parent.mkdir(parents=True, exist_ok=True)
+            ex10_nested.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n",
+                encoding="utf-8",
+            )
+
             ex11_nested = root / "exercises" / "ex-11-hardening" / "src" / "hardening" / "mod.rs"
             ex11_nested.parent.mkdir(parents=True, exist_ok=True)
             ex11_nested.write_text(
@@ -4022,21 +4167,24 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
             root = pathlib.Path(tmp)
             errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, errors)
-            self.assertEqual(len(errors), 4)
+            self.assertEqual(len(errors), 5)
             self.assertTrue(any("ex-06-web-security/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-05-web-db/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-09-constant-time/src" in e and "missing" in e for e in errors))
+            self.assertTrue(any("ex-10-nostd-mmio/src" in e and "missing" in e for e in errors))
             self.assertTrue(any("ex-11-hardening/src" in e and "missing" in e for e in errors))
 
             # Empty src dirs (no .rs files) also fail closed.
             (root / "exercises" / "ex-06-web-security" / "src").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-09-constant-time" / "src").mkdir(parents=True, exist_ok=True)
+            (root / "exercises" / "ex-10-nostd-mmio" / "src").mkdir(parents=True, exist_ok=True)
             (root / "exercises" / "ex-11-hardening" / "src").mkdir(parents=True, exist_ok=True)
             empty_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, empty_errors)
-            self.assertEqual(len(empty_errors), 4)
+            self.assertEqual(len(empty_errors), 5)
             self.assertTrue(any("ex-06-web-security/src" in e for e in empty_errors))
             self.assertTrue(any("ex-09-constant-time/src" in e for e in empty_errors))
+            self.assertTrue(any("ex-10-nostd-mmio/src" in e for e in empty_errors))
             self.assertTrue(any("ex-11-hardening/src" in e for e in empty_errors))
 
 
@@ -12943,6 +13091,88 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
                 any("tests/guard_kit_tests.rs" in e and "verifier_audit" in e for e in errors),
                 errors,
             )
+
+    def test_rejects_inline_parsed_source_parse_in_drill_suite_guard_callbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+            crate_lib = root / "exercises" / "ex-10-demo" / "src" / "lib.rs"
+            crate_lib.parent.mkdir(parents=True, exist_ok=True)
+            crate_lib.write_text(
+                "fn run() {\n"
+                "    let _ = DrillSuite::new()\n"
+                "        .with_source_guard(|_, raw| {\n"
+                "            let parsed = ParsedSource::parse(raw)?;\n"
+                "            Ok(())\n"
+                "        })\n"
+                "        .with_parsed_guard(|_, raw, _parsed| {\n"
+                "            let _ = ParsedSource::parse_or_panic(raw);\n"
+                "            Ok(())\n"
+                "        });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any(".with_source_guard(...)" in e for e in errors), errors)
+            self.assertTrue(any(".with_parsed_guard(...)" in e for e in errors), errors)
+
+    def test_rejects_named_local_helper_calling_parsed_source_parse_in_drill_suite_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+            crate_lib = root / "exercises" / "ex-10-demo" / "src" / "lib.rs"
+            crate_lib.parent.mkdir(parents=True, exist_ok=True)
+            crate_lib.write_text(
+                "fn reparse_guard(_name: &str, raw: &str) -> Result<(), String> {\n"
+                "    let _ = ParsedSource::parse(raw);\n"
+                "    Ok(())\n"
+                "}\n"
+                "fn run() {\n"
+                "    let _ = DrillSuite::new().with_source_guard(reparse_guard);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("reparse_guard", errors[0])
+            self.assertIn("ParsedSource::parse*", errors[0])
+
+    def test_accepts_single_pass_drill_suite_guards_and_ignores_ex_guard_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+            # ex-guard-kit's own tests may exercise with_source_guard + ParsedSource::parse directly.
+            gk_tests = root / "exercises" / "ex-guard-kit" / "tests" / "guard_kit_tests.rs"
+            gk_tests.write_text(
+                "fn test_ws() {\n"
+                "    let _ = ex_guard_kit::audit_parsed_verifiers(&parsed, \"a.rs\");\n"
+                "    let _ = DrillSuite::new().with_source_guard(|_, raw| {\n"
+                "        let _ = ParsedSource::parse(raw)?;\n"
+                "        Ok(())\n"
+                "    });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Learner crate using contract_backed_source_guard and single-pass with_parsed_guard.
+            crate_lib = root / "exercises" / "ex-10-demo" / "src" / "lib.rs"
+            crate_lib.parent.mkdir(parents=True, exist_ok=True)
+            crate_lib.write_text(
+                "fn run() {\n"
+                "    let _ = DrillSuite::new()\n"
+                "        .with_source_guard(ex_guard_kit::contract_backed_source_guard)\n"
+                "        .with_parsed_guard(|_, _, parsed| {\n"
+                "            let _ = parsed.find_fn(\"foo\");\n"
+                "            Ok(())\n"
+                "        });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(errors, [])
 
     def test_real_repo_passes_exercise_guard_anti_regression(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parent.parent
