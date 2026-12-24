@@ -66,6 +66,29 @@ impl<K> SpanEntry<K> {
 /// شريط إزاحات مسطّح خالٍ من مدد الصلاحية قابل لإعادة الاستخدام عبر `clear()` مع الاحتفاظ بالسعة المحجوزة.
 pub type SpanTape<K> = Vec<SpanEntry<K>>;
 
+/// مصرف صفري الكلفة (`Zero-Cost Sink`) لاستقبال إزاحات الرموز (`kind`, `pos`, `len`)
+/// وتوجيهها أحاديًا (`Monomorphization`) إما إلى شريط إزاحات معاد استخدامه [`SpanTape<K>`]
+/// أو مباشرةً إلى شريط رموز مستعارة في تمريرة واحدة دون تخصيص وسيط أو إرسال ديناميكي (`dyn`).
+pub trait SpanSink<K> {
+    /// تهيئة المصرف قبل بدء مسح جديد (تفريغ المخزن المعاد استخدامه دون تحرير سعته).
+    fn clear(&mut self);
+
+    /// تسجيل رمز جديد من النوع `kind` عند الإزاحة `pos` وطول الشريحة الدلالية `len`.
+    fn push_span(&mut self, kind: K, pos: usize, len: usize);
+}
+
+impl<K> SpanSink<K> for SpanTape<K> {
+    #[inline(always)]
+    fn clear(&mut self) {
+        Vec::clear(self);
+    }
+
+    #[inline(always)]
+    fn push_span(&mut self, kind: K, pos: usize, len: usize) {
+        self.push(SpanEntry::new(kind, pos, len));
+    }
+}
+
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;

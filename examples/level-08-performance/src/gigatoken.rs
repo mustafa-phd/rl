@@ -62,15 +62,41 @@ impl PreTokenSpan {
     }
 }
 
-#[inline]
-fn spans_to_tape<'a>(spans: &[PreTokenSpan], input: &'a [u8]) -> TokenTape<'a> {
-    spans
-        .iter()
-        .map(|span| {
-            span.to_token(input)
-                .expect("internal tokenizer invariant: span within input")
-        })
-        .collect()
+/// مصرف مباشر يبني [`TokenTape`] من شرائح مستعارة `&'a [u8]` في تمريرة واحدة دون شريط إزاحات وسيط.
+struct TokenTapeSink<'a> {
+    input: &'a [u8],
+    tape: TokenTape<'a>,
+}
+
+impl<'a> TokenTapeSink<'a> {
+    #[inline]
+    fn for_input(input: &'a [u8]) -> Self {
+        let cap = if input.is_empty() {
+            0
+        } else {
+            input.len() / 3 + 1
+        };
+        Self {
+            input,
+            tape: TokenTape::with_capacity(cap),
+        }
+    }
+}
+
+impl crate::SpanSink<PreTokenKind> for TokenTapeSink<'_> {
+    #[inline(always)]
+    fn clear(&mut self) {
+        self.tape.clear();
+    }
+
+    #[inline(always)]
+    fn push_span(&mut self, class: PreTokenKind, pos: usize, len: usize) {
+        self.tape.push(PreToken {
+            class,
+            pos,
+            slice: &self.input[pos..pos + len],
+        });
+    }
 }
 
 /// فحص ما إذا كان البايت بايت استمرار في `UTF-8` (`0x80..=0xBF`).
@@ -108,8 +134,8 @@ pub const fn classify_byte(byte: u8) -> TokenClass {
     BYTE_CLASS_LUT[byte as usize]
 }
 
-/// خط الأساس الساذج مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`] دون تخصيص جديد على الكومة.
-pub fn tokenize_naive_into(input: &[u8], out: &mut PreTokenSpanTape) {
+#[inline]
+fn tokenize_naive_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut S) {
     out.clear();
     if input.is_empty() {
         return;
@@ -121,33 +147,27 @@ pub fn tokenize_naive_into(input: &[u8], out: &mut PreTokenSpanTape) {
     for (pos, &b) in input.iter().enumerate().skip(1) {
         let class = classify_byte(b);
         if class != prev_class && !is_utf8_continuation(b) {
-            out.push(PreTokenSpan::new(
-                classify_byte(input[start]),
-                start,
-                pos - start,
-            ));
+            out.push_span(classify_byte(input[start]), start, pos - start);
             start = pos;
         }
         prev_class = class;
     }
 
-    out.push(PreTokenSpan::new(
-        classify_byte(input[start]),
-        start,
-        input.len() - start,
-    ));
+    out.push_span(classify_byte(input[start]), start, input.len() - start);
+}
+
+/// خط الأساس الساذج مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`] دون تخصيص جديد على الكومة.
+pub fn tokenize_naive_into(input: &[u8], out: &mut PreTokenSpanTape) {
+    tokenize_naive_sink(input, out);
 }
 
 /// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
 ///
 /// يُستخدم كمرجع حتمي (`Scalar Oracle`) للتحقق من تطابق المسار المحمول ومسار AVX2 بايتًا لبايت.
 pub fn tokenize_naive(input: &[u8]) -> TokenTape<'_> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let mut spans = PreTokenSpanTape::with_capacity(input.len() / 4 + 1);
-    tokenize_naive_into(input, &mut spans);
-    spans_to_tape(&spans, input)
+    let mut sink = TokenTapeSink::for_input(input);
+    tokenize_naive_sink(input, &mut sink);
+    sink.tape
 }
 
 /// أقنعة تصنيف كتلة 64 بايت واحدة في المرحلة 1.
@@ -161,18 +181,18 @@ struct ClassMasks64 {
 }
 
 /// حالة الترحيل عبر حدود كتل 64 بايت لاستخراج `boundary_mask` دون تمزيق أي محرف `UTF-8`.
-struct GigaState<'a> {
+struct GigaState<'a, S> {
     prev_word_bit: u64,
     prev_digit_bit: u64,
     prev_ws_bit: u64,
     prev_punct_bit: u64,
     current_start: Option<usize>,
-    out: &'a mut PreTokenSpanTape,
+    out: &'a mut S,
 }
 
-impl<'a> GigaState<'a> {
+impl<'a, S: crate::SpanSink<PreTokenKind>> GigaState<'a, S> {
     #[inline]
-    fn new(out: &'a mut PreTokenSpanTape) -> Self {
+    fn new(out: &'a mut S) -> Self {
         Self {
             prev_word_bit: 0,
             prev_digit_bit: 0,
@@ -183,7 +203,7 @@ impl<'a> GigaState<'a> {
         }
     }
 
-    /// المرحلة 1.5 (حساب `boundary_mask` مع الترحيل عبر الكتل) والمرحلة 2 (تسجيل إزاحات `PreTokenSpan`).
+    /// المرحلة 1.5 (حساب `boundary_mask` مع الترحيل عبر الكتل) والمرحلة 2 (تغذية المصرف `SpanSink`).
     #[inline(always)]
     fn process_masks(&mut self, m: ClassMasks64, valid_mask: u64, base: usize, input: &[u8]) {
         // إزاحة كل قناع يسارًا بمقدار بت واحد مع إدخال البت 63 المرحَّل من الكتلة السابقة
@@ -217,11 +237,8 @@ impl<'a> GigaState<'a> {
             boundary &= boundary - 1;
             let pos = base + bit;
             if let Some(start) = self.current_start {
-                self.out.push(PreTokenSpan::new(
-                    classify_byte(input[start]),
-                    start,
-                    pos - start,
-                ));
+                self.out
+                    .push_span(classify_byte(input[start]), start, pos - start);
             }
             self.current_start = Some(pos);
         }
@@ -230,11 +247,8 @@ impl<'a> GigaState<'a> {
     #[inline]
     fn finish(self, input: &[u8]) {
         if let Some(start) = self.current_start {
-            self.out.push(PreTokenSpan::new(
-                classify_byte(input[start]),
-                start,
-                input.len() - start,
-            ));
+            self.out
+                .push_span(classify_byte(input[start]), start, input.len() - start);
         }
     }
 }
@@ -312,41 +326,73 @@ fn utf8_continuation_mask_64_avx2(_token: crate::simd_ops::Avx2Token, block: &[u
     c0 | (c1 << 32)
 }
 
-/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`].
-pub fn tokenize_simd_portable_into(input: &[u8], out: &mut PreTokenSpanTape) {
+#[inline]
+fn tokenize_simd_portable_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut S) {
     out.clear();
     if input.is_empty() {
         return;
     }
 
     let mut state = GigaState::new(out);
-    let (chunks, remainder) = input.as_chunks::<64>();
-
-    for (idx, chunk) in chunks.iter().enumerate() {
+    crate::simd_ops::for_each_block_64!(input, |chunk, valid_mask, base| {
         let masks = classify_block_64_portable(chunk);
-        state.process_masks(masks, u64::MAX, idx * 64, input);
-    }
-
-    if !remainder.is_empty() {
-        let mut tail = [0u8; 64];
-        tail[..remainder.len()].copy_from_slice(remainder);
-        let valid_mask = (1u64 << remainder.len()) - 1;
-        let masks = classify_block_64_portable(&tail);
-        state.process_masks(masks, valid_mask, chunks.len() * 64, input);
-    }
-
+        state.process_masks(masks, valid_mask, base, input);
+    });
     state.finish(input);
+}
+
+/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`].
+pub fn tokenize_simd_portable_into(input: &[u8], out: &mut PreTokenSpanTape) {
+    tokenize_simd_portable_sink(input, out);
 }
 
 /// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
 pub fn tokenize_simd_portable(input: &[u8]) -> TokenTape<'_> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let mut spans = PreTokenSpanTape::with_capacity(input.len() / 4 + 1);
-    tokenize_simd_portable_into(input, &mut spans);
-    spans_to_tape(&spans, input)
+    let mut sink = TokenTapeSink::for_input(input);
+    tokenize_simd_portable_sink(input, &mut sink);
+    sink.tape
 }
+
+// تصميم جدولَي Nibble مشتركَين (7 مستويات بتّية مستقلة = 0 إيجابيات كاذبة):
+// bit 0 (0x01): \t(0x09), \n(0x0A), \r(0x0D)  -> hi = 0,       lo in {9, A, D}
+// bit 1 (0x02): ' ' (0x20)                     -> hi = 2,       lo = 0
+// bit 2 (0x04): '0'..='9' (0x30..=0x39)        -> hi = 3,       lo in {0..=9}
+// bit 3 (0x08): A..=O (0x41..=0x4F), a..=o     -> hi in {4, 6}, lo in {1..=F}
+// bit 4 (0x10): P..=Z (0x50..=0x5A), p..=z     -> hi in {5, 7}, lo in {0..=A}
+// bit 5 (0x20): '_' (0x5F)                     -> hi = 5,       lo = F
+// bit 6 (0x40): non-ASCII (0x80..=0xFF)        -> hi in {8..=F},lo in {0..=F}
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const CLASS_LO_LANE: [u8; 16] = [
+    0x56, // 0: ' '(0x02) | digit(0x04) | P-Z/p-z(0x10) | utf8(0x40)
+    0x5C, // 1: digit(0x04) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
+    0x5C, // 2
+    0x5C, // 3
+    0x5C, // 4
+    0x5C, // 5
+    0x5C, // 6
+    0x5C, // 7
+    0x5C, // 8
+    0x5D, // 9: \t(0x01) | digit(0x04) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
+    0x59, // A: \n(0x01) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
+    0x48, // B: A-O/a-o(0x08) | utf8(0x40)
+    0x48, // C
+    0x49, // D: \r(0x01) | A-O/a-o(0x08) | utf8(0x40)
+    0x48, // E
+    0x68, // F: A-O/a-o(0x08) | '_'(0x20) | utf8(0x40)
+];
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const CLASS_HI_LANE: [u8; 16] = [
+    0x01, // 0: \t, \n, \r
+    0x00, // 1
+    0x02, // 2: ' '
+    0x04, // 3: '0'..='9'
+    0x08, // 4: 'A'..='O'
+    0x30, // 5: 'P'..='Z' (0x10) | '_' (0x20)
+    0x08, // 6: 'a'..='o'
+    0x10, // 7: 'p'..='z'
+    0x40, // 8..=F: non-ASCII UTF-8
+    0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+];
 
 /// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)**:
 /// - `_mm256_cmpgt_epi8(neg64, v)` لكشف بايتات استمرار `UTF-8` (`i8 < -64`) دفعة واحدة.
@@ -354,10 +400,10 @@ pub fn tokenize_simd_portable(input: &[u8]) -> TokenTape<'_> {
 ///   والحروف والبايتات غير ASCII بلا أي إيجابيات كاذبة عبر جميع القيم `0x00..=0xFF`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn tokenize_simd_avx2_into(
+fn tokenize_simd_avx2_sink<S: crate::SpanSink<PreTokenKind>>(
     _token: crate::simd_ops::Avx2Token,
     input: &[u8],
-    out: &mut PreTokenSpanTape,
+    out: &mut S,
 ) {
     use std::arch::x86_64::*;
 
@@ -366,113 +412,8 @@ fn tokenize_simd_avx2_into(
         return;
     }
 
-    // تصميم جدولَي Nibble (7 مستويات بتّية مستقلة = 0 إيجابيات كاذبة):
-    // bit 0 (0x01): \t(0x09), \n(0x0A), \r(0x0D)  -> hi = 0,       lo in {9, A, D}
-    // bit 1 (0x02): ' ' (0x20)                     -> hi = 2,       lo = 0
-    // bit 2 (0x04): '0'..='9' (0x30..=0x39)        -> hi = 3,       lo in {0..=9}
-    // bit 3 (0x08): A..=O (0x41..=0x4F), a..=o     -> hi in {4, 6}, lo in {1..=F}
-    // bit 4 (0x10): P..=Z (0x50..=0x5A), p..=z     -> hi in {5, 7}, lo in {0..=A}
-    // bit 5 (0x20): '_' (0x5F)                     -> hi = 5,       lo = F
-    // bit 6 (0x40): non-ASCII (0x80..=0xFF)        -> hi in {8..=F},lo in {0..=F}
-    const LO_LANE: [i8; 16] = [
-        0x56, // 0: ' '(0x02) | digit(0x04) | P-Z/p-z(0x10) | utf8(0x40)
-        0x5C, // 1: digit(0x04) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
-        0x5C, // 2
-        0x5C, // 3
-        0x5C, // 4
-        0x5C, // 5
-        0x5C, // 6
-        0x5C, // 7
-        0x5C, // 8
-        0x5D, // 9: \t(0x01) | digit(0x04) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
-        0x59, // A: \n(0x01) | A-O/a-o(0x08) | P-Z/p-z(0x10) | utf8(0x40)
-        0x48, // B: A-O/a-o(0x08) | utf8(0x40)
-        0x48, // C
-        0x49, // D: \r(0x01) | A-O/a-o(0x08) | utf8(0x40)
-        0x48, // E
-        0x68, // F: A-O/a-o(0x08) | '_'(0x20) | utf8(0x40)
-    ];
-    const HI_LANE: [i8; 16] = [
-        0x01, // 0: \t, \n, \r
-        0x00, // 1
-        0x02, // 2: ' '
-        0x04, // 3: '0'..='9'
-        0x08, // 4: 'A'..='O'
-        0x30, // 5: 'P'..='Z' (0x10) | '_' (0x20)
-        0x08, // 6: 'a'..='o'
-        0x10, // 7: 'p'..='z'
-        0x40, // 8..=F: non-ASCII UTF-8
-        0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
-    ];
-
-    let lo_tbl = _mm256_setr_epi8(
-        LO_LANE[0],
-        LO_LANE[1],
-        LO_LANE[2],
-        LO_LANE[3],
-        LO_LANE[4],
-        LO_LANE[5],
-        LO_LANE[6],
-        LO_LANE[7],
-        LO_LANE[8],
-        LO_LANE[9],
-        LO_LANE[10],
-        LO_LANE[11],
-        LO_LANE[12],
-        LO_LANE[13],
-        LO_LANE[14],
-        LO_LANE[15],
-        LO_LANE[0],
-        LO_LANE[1],
-        LO_LANE[2],
-        LO_LANE[3],
-        LO_LANE[4],
-        LO_LANE[5],
-        LO_LANE[6],
-        LO_LANE[7],
-        LO_LANE[8],
-        LO_LANE[9],
-        LO_LANE[10],
-        LO_LANE[11],
-        LO_LANE[12],
-        LO_LANE[13],
-        LO_LANE[14],
-        LO_LANE[15],
-    );
-    let hi_tbl = _mm256_setr_epi8(
-        HI_LANE[0],
-        HI_LANE[1],
-        HI_LANE[2],
-        HI_LANE[3],
-        HI_LANE[4],
-        HI_LANE[5],
-        HI_LANE[6],
-        HI_LANE[7],
-        HI_LANE[8],
-        HI_LANE[9],
-        HI_LANE[10],
-        HI_LANE[11],
-        HI_LANE[12],
-        HI_LANE[13],
-        HI_LANE[14],
-        HI_LANE[15],
-        HI_LANE[0],
-        HI_LANE[1],
-        HI_LANE[2],
-        HI_LANE[3],
-        HI_LANE[4],
-        HI_LANE[5],
-        HI_LANE[6],
-        HI_LANE[7],
-        HI_LANE[8],
-        HI_LANE[9],
-        HI_LANE[10],
-        HI_LANE[11],
-        HI_LANE[12],
-        HI_LANE[13],
-        HI_LANE[14],
-        HI_LANE[15],
-    );
+    let lo_tbl = crate::simd_ops::broadcast_lut_128(&CLASS_LO_LANE);
+    let hi_tbl = crate::simd_ops::broadcast_lut_128(&CLASS_HI_LANE);
     let mask_0f = _mm256_set1_epi8(0x0F);
     let zero = _mm256_setzero_si256();
     let neg64 = _mm256_set1_epi8(-64);
@@ -545,9 +486,7 @@ fn tokenize_simd_avx2_into(
     }
 
     let mut state = GigaState::new(out);
-    let (chunks, remainder) = input.as_chunks::<64>();
-
-    for (idx, chunk) in chunks.iter().enumerate() {
+    crate::simd_ops::for_each_block_64!(input, |chunk, valid_mask, base| {
         let masks = classify_64(
             chunk,
             lo_tbl,
@@ -559,39 +498,17 @@ fn tokenize_simd_avx2_into(
             digit_plane,
             word_planes,
         );
-        state.process_masks(masks, u64::MAX, idx * 64, input);
-    }
-
-    if !remainder.is_empty() {
-        let mut tail = [0u8; 64];
-        tail[..remainder.len()].copy_from_slice(remainder);
-        let valid_mask = (1u64 << remainder.len()) - 1;
-        let masks = classify_64(
-            &tail,
-            lo_tbl,
-            hi_tbl,
-            mask_0f,
-            zero,
-            neg64,
-            ws_planes,
-            digit_plane,
-            word_planes,
-        );
-        state.process_masks(masks, valid_mask, chunks.len() * 64, input);
-    }
-
+        state.process_masks(masks, valid_mask, base, input);
+    });
     state.finish(input);
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 fn tokenize_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> TokenTape<'_> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let mut spans = PreTokenSpanTape::with_capacity(input.len() / 4 + 1);
-    tokenize_simd_avx2_into(token, input, &mut spans);
-    spans_to_tape(&spans, input)
+    let mut sink = TokenTapeSink::for_input(input);
+    tokenize_simd_avx2_sink(token, input, &mut sink);
+    sink.tape
 }
 
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)**:
@@ -599,10 +516,10 @@ fn tokenize_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> TokenT
 /// - جدولَي Nibble عبر `vqtbl1q_u8` و `vshrq_n_u8::<4>` و `vtstq_u8` ثم اختزال المسارات عبر `vpaddq_u8`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn tokenize_simd_neon_into(
+fn tokenize_simd_neon_sink<S: crate::SpanSink<PreTokenKind>>(
     _token: crate::simd_ops::NeonToken,
     input: &[u8],
-    out: &mut PreTokenSpanTape,
+    out: &mut S,
 ) {
     use std::arch::aarch64::*;
 
@@ -611,17 +528,8 @@ fn tokenize_simd_neon_into(
         return;
     }
 
-    const LO_LANE: [u8; 16] = [
-        0x56, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5D, 0x59, 0x48, 0x48, 0x49, 0x48,
-        0x68,
-    ];
-    const HI_LANE: [u8; 16] = [
-        0x01, 0x00, 0x02, 0x04, 0x08, 0x30, 0x08, 0x10, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
-        0x40,
-    ];
-
-    let lo_tbl = crate::simd_ops::load_u8x16(&LO_LANE);
-    let hi_tbl = crate::simd_ops::load_u8x16(&HI_LANE);
+    let lo_tbl = crate::simd_ops::load_u8x16(&CLASS_LO_LANE);
+    let hi_tbl = crate::simd_ops::load_u8x16(&CLASS_HI_LANE);
     let mask_0f = vdupq_n_u8(0x0F);
     let neg64 = vdupq_n_s8(-64);
     let ws_planes = vdupq_n_u8(0x03);
@@ -696,9 +604,7 @@ fn tokenize_simd_neon_into(
     }
 
     let mut state = GigaState::new(out);
-    let (chunks, remainder) = input.as_chunks::<64>();
-
-    for (idx, chunk) in chunks.iter().enumerate() {
+    crate::simd_ops::for_each_block_64!(input, |chunk, valid_mask, base| {
         let masks = classify_64(
             chunk,
             lo_tbl,
@@ -709,27 +615,26 @@ fn tokenize_simd_neon_into(
             digit_plane,
             word_planes,
         );
-        state.process_masks(masks, u64::MAX, idx * 64, input);
-    }
-
-    if !remainder.is_empty() {
-        let mut tail = [0u8; 64];
-        tail[..remainder.len()].copy_from_slice(remainder);
-        let valid_mask = (1u64 << remainder.len()) - 1;
-        let masks = classify_64(
-            &tail,
-            lo_tbl,
-            hi_tbl,
-            mask_0f,
-            neg64,
-            ws_planes,
-            digit_plane,
-            word_planes,
-        );
-        state.process_masks(masks, valid_mask, chunks.len() * 64, input);
-    }
-
+        state.process_masks(masks, valid_mask, base, input);
+    });
     state.finish(input);
+}
+
+#[inline]
+fn tokenize_simd_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut S) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(token) = crate::simd_ops::Avx2Token::summon() {
+        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
+        unsafe { tokenize_simd_avx2_sink(token, input, out) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(token) = crate::simd_ops::NeonToken::summon() {
+        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
+        unsafe { tokenize_simd_neon_sink(token, input, out) };
+        return;
+    }
+    tokenize_simd_portable_sink(input, out);
 }
 
 /// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`]
@@ -739,19 +644,7 @@ fn tokenize_simd_neon_into(
 /// تحقّق من صلاحية `UTF-8` عبر [`crate::utf8::validate_utf8_simd`] أولًا على أي مدخل غير موثوق
 /// قبل تمريره إلى هذه الدالة.
 pub fn tokenize_simd_into(input: &[u8], out: &mut PreTokenSpanTape) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
-        unsafe { tokenize_simd_avx2_into(token, input, out) };
-        return;
-    }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(token) = crate::simd_ops::NeonToken::summon() {
-        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
-        unsafe { tokenize_simd_neon_into(token, input, out) };
-        return;
-    }
-    tokenize_simd_portable_into(input, out);
+    tokenize_simd_sink(input, out);
 }
 
 /// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
@@ -762,12 +655,9 @@ pub fn tokenize_simd_into(input: &[u8], out: &mut PreTokenSpanTape) {
 /// قبل تمريره إلى هذه الدالة؛ وإلا فقد تُعامل بايتات `UTF-8` غير الصالحة (مثل `0x80` بعد رقم)
 /// كبايتات استمرار وتلتصق بالرمز السابق.
 pub fn tokenize_simd(input: &[u8]) -> TokenTape<'_> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let mut spans = PreTokenSpanTape::with_capacity(input.len() / 4 + 1);
-    tokenize_simd_into(input, &mut spans);
-    spans_to_tape(&spans, input)
+    let mut sink = TokenTapeSink::for_input(input);
+    tokenize_simd_sink(input, &mut sink);
+    sink.tape
 }
 
 /// توليد حمولة نصية حتمية مختلطة (عربية + إنجليزية + أرقام + ترقيم + إيموجي) للاختبارات وقياسات `criterion`.

@@ -5,15 +5,15 @@ use std::hint::black_box;
 
 use level_08_performance::gigatoken::{
     PreTokenSpan, PreTokenSpanTape, sample_gigatoken_payload, tokenize_naive, tokenize_naive_into,
-    tokenize_simd_into, tokenize_simd_portable_into,
+    tokenize_simd, tokenize_simd_into, tokenize_simd_portable_into,
 };
 use level_08_performance::scanner::{
-    TokenSpan, TokenSpanTape, sample_json_payload, scan_naive, scan_naive_into, scan_simd_into,
-    scan_simd_portable_into, scan_swar_into,
+    TokenSpan, TokenSpanTape, sample_json_payload, scan_naive, scan_naive_into, scan_simd,
+    scan_simd_into, scan_simd_portable_into, scan_swar_into,
 };
 use level_08_performance::simdxml::{
     XmlSpanTape, XmlTokenSpan, sample_xml_payload, scan_xml_naive, scan_xml_naive_into,
-    scan_xml_simd_into, scan_xml_simd_portable_into,
+    scan_xml_simd, scan_xml_simd_into, scan_xml_simd_portable_into,
 };
 use rl_alloc_counter::CountingAllocator;
 
@@ -167,6 +167,72 @@ fn verify_gigatoken_zero_alloc() {
     assert_eq!(tape.capacity(), initial_cap);
 }
 
+fn verify_returning_tape_single_pass_alloc() {
+    // 1) المدخلات الفارغة لا تُجري أي تخصيص على الكومة إطلاقًا
+    ALLOC.assert_zero_allocs("returning-tape APIs on empty input", || {
+        assert!(scan_simd(black_box(b"")).is_empty());
+        assert!(tokenize_simd(black_box(b"")).is_empty());
+        assert!(scan_xml_simd(black_box(b"")).is_empty());
+    });
+
+    // 2) `scan_simd`: تمريرة واحدة بتخصيص متجه واحد فقط وصفر تحريرات وسيطة (`spans_to_tape` محذوفة)
+    let json_payload = sample_json_payload(12);
+    let json_expected = scan_naive(&json_payload);
+    let (json_tape, json_stats) = ALLOC.measure_stats(|| scan_simd(black_box(&json_payload)));
+    assert_eq!(
+        json_stats.allocs, 1,
+        "scan_simd must perform a single vector allocation: {json_stats:?}"
+    );
+    assert_eq!(
+        json_stats.reallocs, 0,
+        "scan_simd must not reallocate on typical JSON payload: {json_stats:?}"
+    );
+    assert_eq!(
+        json_stats.deallocs, 0,
+        "scan_simd must not allocate/drop an intermediate SpanTape: {json_stats:?}"
+    );
+    assert_eq!(json_tape, json_expected);
+    drop(json_tape);
+
+    // 3) `tokenize_simd`: تمريرة واحدة بتخصيص متجه واحد فقط وصفر تحريرات وسيطة
+    let tok_payload = sample_gigatoken_payload(12);
+    let tok_expected = tokenize_naive(&tok_payload);
+    let (tok_tape, tok_stats) = ALLOC.measure_stats(|| tokenize_simd(black_box(&tok_payload)));
+    assert_eq!(
+        tok_stats.allocs, 1,
+        "tokenize_simd must perform a single vector allocation: {tok_stats:?}"
+    );
+    assert_eq!(
+        tok_stats.reallocs, 0,
+        "tokenize_simd must not reallocate on typical payload: {tok_stats:?}"
+    );
+    assert_eq!(
+        tok_stats.deallocs, 0,
+        "tokenize_simd must not allocate/drop an intermediate SpanTape: {tok_stats:?}"
+    );
+    assert_eq!(tok_tape, tok_expected);
+    drop(tok_tape);
+
+    // 4) `scan_xml_simd`: تمريرة واحدة بتخصيص متجه واحد فقط وصفر تحريرات وسيطة
+    let xml_payload = sample_xml_payload(10);
+    let xml_expected = scan_xml_naive(&xml_payload);
+    let (xml_tape, xml_stats) = ALLOC.measure_stats(|| scan_xml_simd(black_box(&xml_payload)));
+    assert_eq!(
+        xml_stats.allocs, 1,
+        "scan_xml_simd must perform a single vector allocation: {xml_stats:?}"
+    );
+    assert_eq!(
+        xml_stats.reallocs, 0,
+        "scan_xml_simd must not reallocate on typical XML payload: {xml_stats:?}"
+    );
+    assert_eq!(
+        xml_stats.deallocs, 0,
+        "scan_xml_simd must not allocate/drop an intermediate SpanTape: {xml_stats:?}"
+    );
+    assert_eq!(xml_tape, xml_expected);
+    drop(xml_tape);
+}
+
 /// تشغيل جميع إثباتات الصفر-تخصيص بالتتابع داخل اختبار واحد لمنع تداخل خيوط الاختبار
 /// المتوازية على عدّاد [`CountingAllocator`] العام.
 #[test]
@@ -174,4 +240,5 @@ fn all_scanners_reuse_span_tapes_with_zero_heap_allocations() {
     verify_scanner_zero_alloc();
     verify_simdxml_zero_alloc();
     verify_gigatoken_zero_alloc();
+    verify_returning_tape_single_pass_alloc();
 }
