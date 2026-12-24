@@ -227,7 +227,7 @@ impl TransferAuthVerifier for KeyedTransferVerifier {
         for (e, t) in expected.iter().zip(token.iter()) {
             diff |= e ^ t;
         }
-        diff == 0
+        core::hint::black_box(diff) == 0
     }
 }
 

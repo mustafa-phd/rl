@@ -475,17 +475,26 @@ impl AeadSealer<Active> {
         }
     }
 
+    fn encrypt_in_place_with_nonce(
+        &self,
+        nonce: AesGcmOutboundNonce,
+        aad: &[u8],
+        buffer: &mut impl Buffer,
+    ) -> Result<(), AeadError> {
+        nonce.consume_with(|nonce_bytes| {
+            self.cipher
+                .encrypt_in_place(&Nonce::from(*nonce_bytes), aad, buffer)
+                .map_err(|_| AeadError::EncryptionFailed)
+        })
+    }
+
     fn seal_in_place_raw(
         &mut self,
         aad: &[u8],
         buffer: &mut impl Buffer,
     ) -> Result<u64, AeadError> {
         let (nonce, seq) = self.nonces.next_nonce()?;
-        nonce.consume_with(|nonce_bytes| {
-            self.cipher
-                .encrypt_in_place(&Nonce::from(*nonce_bytes), aad, buffer)
-                .map_err(|_| AeadError::EncryptionFailed)
-        })?;
+        self.encrypt_in_place_with_nonce(nonce, aad, buffer)?;
         Ok(seq)
     }
 
@@ -508,21 +517,16 @@ impl AeadSealer<Active> {
         Ok((seq, step))
     }
 
-    /// غلاف مريح يتحقق من حدود إعادة التوليد وفيضان العداد قبل أي تخصيص، ثم يغلّف المخزن الوسيط
+    /// غلاف مريح يتحقق من حدود إعادة التوليد وفيضان العداد عبر إصدار `Nonce` أولًا قبل أي تخصيص، ثم يغلّف المخزن الوسيط
     /// بـ [`Zeroizing`] ويُفوّض التشفير للمسار الموضعي (`AeadInOut::encrypt_in_place`) ويعيد `(ciphertext, seq)`.
     /// لمسارات الأداء الحرجة والانتقال الأفيني الإلزامي إلى [`RekeyNeeded`] استخدم [`Self::seal_in_place`].
     pub fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<(Vec<u8>, u64), AeadError> {
-        if self.needs_rekey() {
-            return Err(AeadError::RekeyRequired);
-        }
-        if self.nonces.next_seq().is_none() {
-            return Err(AeadError::NonceOverflow);
-        }
+        let (nonce, seq) = self.nonces.next_nonce()?;
         let mut buf = Zeroizing::new(Vec::with_capacity(
             plaintext.len().saturating_add(AES_GCM_TAG_LEN),
         ));
         buf.extend_from_slice(plaintext);
-        let seq = self.seal_in_place_raw(aad, &mut *buf)?;
+        self.encrypt_in_place_with_nonce(nonce, aad, &mut *buf)?;
         Ok((std::mem::take(&mut *buf), seq))
     }
 

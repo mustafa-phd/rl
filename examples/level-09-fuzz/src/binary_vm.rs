@@ -537,10 +537,34 @@ fn pe_section_headers_oracle(
     Some(out)
 }
 
-/// هدف اختبار تفاضلي (`Differential Fuzzing`) يقارن محلّلات `ELF64` و `PE/COFF`
-/// (بما في ذلك جداول `Program Headers` و `Section Table` ومداخل مقاطع `PE` وصيغة `OptionalHeader`)
-/// بالمحلّلات المرجعية المستقلة لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
-pub fn fuzz_differential_binary(data: &[u8]) {
+struct BinaryFuzzBuffers {
+    elf_phdrs: Vec<binary_vm::Elf64ProgramHeader>,
+    pe_sections: Vec<binary_vm::PeSectionHeader>,
+    scratch: binary_vm::HeaderParseScratch,
+}
+
+impl BinaryFuzzBuffers {
+    const fn new() -> Self {
+        Self {
+            elf_phdrs: Vec::new(),
+            pe_sections: Vec::new(),
+            scratch: binary_vm::HeaderParseScratch::new(),
+        }
+    }
+}
+
+thread_local! {
+    static BINARY_FUZZ_BUFFERS: std::cell::RefCell<BinaryFuzzBuffers> =
+        const { std::cell::RefCell::new(BinaryFuzzBuffers::new()) };
+}
+
+fn fuzz_differential_binary_with(data: &[u8], bufs: &mut BinaryFuzzBuffers) {
+    let BinaryFuzzBuffers {
+        elf_phdrs,
+        pe_sections,
+        scratch,
+    } = bufs;
+
     let elf_hdr = binary_vm::parse_elf64_header(data).ok();
     assert_eq!(
         elf_hdr,
@@ -559,9 +583,14 @@ pub fn fuzz_differential_binary(data: &[u8]) {
             }),
             "ELF64 resolved table counts differential mismatch"
         );
+        let parsed_phdrs =
+            binary_vm::parse_elf64_program_headers_into(data, &hdr, elf_phdrs, scratch)
+                .ok()
+                .map(|()| elf_phdrs.as_slice());
+        let oracle_phdrs = elf64_program_headers_oracle(data, &hdr);
         assert_eq!(
-            binary_vm::parse_elf64_program_headers(data, &hdr).ok(),
-            elf64_program_headers_oracle(data, &hdr),
+            parsed_phdrs,
+            oracle_phdrs.as_deref(),
             "ELF64 program headers differential mismatch"
         );
         assert_eq!(
@@ -593,185 +622,211 @@ pub fn fuzz_differential_binary(data: &[u8]) {
             pe_section_table_oracle(data, &coff),
             "PE/COFF section table differential mismatch"
         );
+        let parsed_sections =
+            binary_vm::parse_pe_section_headers_into(data, &coff, pe_sections, scratch)
+                .ok()
+                .map(|()| pe_sections.as_slice());
+        let oracle_sections = pe_section_headers_oracle(data, &coff);
         assert_eq!(
-            binary_vm::parse_pe_section_headers(data, &coff).ok(),
-            pe_section_headers_oracle(data, &coff),
+            parsed_sections,
+            oracle_sections.as_deref(),
             "PE/COFF section headers differential mismatch"
         );
     }
 }
 
+/// هدف اختبار تفاضلي (`Differential Fuzzing`) يقارن محلّلات `ELF64` و `PE/COFF`
+/// (بما في ذلك جداول `Program Headers` و `Section Table` ومداخل مقاطع `PE` وصيغة `OptionalHeader`)
+/// بالمحلّلات المرجعية المستقلة لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
+pub fn fuzz_differential_binary(data: &[u8]) {
+    BINARY_FUZZ_BUFFERS.with(|cell| {
+        let mut bufs = cell.borrow_mut();
+        fuzz_differential_binary_with(data, &mut bufs);
+    });
+}
+
 /// دالة هدف Fuzzing على بايتات خام `&[u8]` لمحلّلات الصيغ الثنائية (`ELF64` و `PE/COFF`).
 pub fn fuzz_parse_binary(data: &[u8]) {
-    if let Ok(hdr) = binary_vm::parse_elf64_header(data) {
-        assert!(data.len() >= binary_vm::ELF64_HEADER_LEN);
-        assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
-        assert_eq!(data.get(6), Some(&1));
-        let counts = hdr
-            .resolve_table_counts(data)
-            .expect("validated ELF64 header must resolve table counts");
-        if counts.phnum > 0 {
-            assert!(hdr.e_phoff >= binary_vm::ELF64_HEADER_LEN as u64);
-            assert_eq!(hdr.e_phentsize, 56);
-        }
-        assert!(counts.shstrndx == 0 || u64::from(counts.shstrndx) < counts.shnum);
-        assert!(hdr.program_table(data).is_ok());
-        if let Ok(phdrs) = binary_vm::parse_elf64_program_headers(data, &hdr) {
-            assert_eq!(phdrs.len() as u64, counts.phnum);
-            assert!(phdrs.iter().all(|phdr| !phdr.is_rwx()));
-            let mut load_pages: Vec<(u64, u64)> = phdrs
-                .iter()
-                .filter(|phdr| phdr.p_type == binary_vm::PT_LOAD && phdr.p_memsz > 0)
-                .map(|phdr| {
-                    let page_start = phdr.p_vaddr & !(binary_vm::ELF64_PAGE_SIZE - 1);
-                    let vaddr_end = phdr
-                        .p_vaddr
-                        .checked_add(phdr.p_memsz)
-                        .expect("validated PT_LOAD vaddr_end");
-                    let page_end = vaddr_end
-                        .checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)
-                        .expect("validated PT_LOAD page_end");
-                    (page_start, page_end)
-                })
-                .collect();
-            load_pages.sort_unstable();
-            for pair in load_pages.windows(2) {
-                assert!(
-                    pair[1].0 >= pair[0].1,
-                    "validated PT_LOAD page ranges must not overlap"
-                );
+    BINARY_FUZZ_BUFFERS.with(|cell| {
+        let mut bufs = cell.borrow_mut();
+        if let Ok(hdr) = binary_vm::parse_elf64_header(data) {
+            assert!(data.len() >= binary_vm::ELF64_HEADER_LEN);
+            assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
+            assert_eq!(data.get(6), Some(&1));
+            let counts = hdr
+                .resolve_table_counts(data)
+                .expect("validated ELF64 header must resolve table counts");
+            if counts.phnum > 0 {
+                assert!(hdr.e_phoff >= binary_vm::ELF64_HEADER_LEN as u64);
+                assert_eq!(hdr.e_phentsize, 56);
+            }
+            assert!(counts.shstrndx == 0 || u64::from(counts.shstrndx) < counts.shnum);
+            assert!(hdr.program_table(data).is_ok());
+            let BinaryFuzzBuffers {
+                elf_phdrs, scratch, ..
+            } = &mut *bufs;
+            if binary_vm::parse_elf64_program_headers_into(data, &hdr, elf_phdrs, scratch).is_ok() {
+                assert_eq!(elf_phdrs.len() as u64, counts.phnum);
+                assert!(elf_phdrs.iter().all(|phdr| !phdr.is_rwx()));
+                let mut load_pages: Vec<(u64, u64)> = elf_phdrs
+                    .iter()
+                    .filter(|phdr| phdr.p_type == binary_vm::PT_LOAD && phdr.p_memsz > 0)
+                    .map(|phdr| {
+                        let page_start = phdr.p_vaddr & !(binary_vm::ELF64_PAGE_SIZE - 1);
+                        let vaddr_end = phdr
+                            .p_vaddr
+                            .checked_add(phdr.p_memsz)
+                            .expect("validated PT_LOAD vaddr_end");
+                        let page_end = vaddr_end
+                            .checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)
+                            .expect("validated PT_LOAD page_end");
+                        (page_start, page_end)
+                    })
+                    .collect();
+                load_pages.sort_unstable();
+                for pair in load_pages.windows(2) {
+                    assert!(
+                        pair[1].0 >= pair[0].1,
+                        "validated PT_LOAD page ranges must not overlap"
+                    );
+                }
+            }
+            if let Ok(sec_table) = hdr.section_table(data) {
+                if hdr.e_shnum > 0 {
+                    assert_eq!(
+                        sec_table.len(),
+                        usize::from(hdr.e_shnum) * usize::from(hdr.e_shentsize)
+                    );
+                    assert!(hdr.e_shoff >= binary_vm::ELF64_HEADER_LEN as u64);
+                    assert!(hdr.e_shentsize >= binary_vm::ELF64_SHDR_MIN_SIZE);
+                } else if !sec_table.is_empty() {
+                    assert!(hdr.e_shoff >= binary_vm::ELF64_HEADER_LEN as u64);
+                    assert!(hdr.e_shentsize >= binary_vm::ELF64_SHDR_MIN_SIZE);
+                    assert_eq!(sec_table.len() % usize::from(hdr.e_shentsize), 0);
+                }
             }
         }
-        if let Ok(sec_table) = hdr.section_table(data) {
-            if hdr.e_shnum > 0 {
+        if let Ok(pe_off) = binary_vm::parse_pe_signature(data) {
+            assert!(pe_off >= binary_vm::PE_DOS_HEADER_MIN_LEN);
+            let pe_end = pe_off.checked_add(4).expect("validated PE offset");
+            assert_eq!(data.get(pe_off..pe_end), Some(b"PE\0\0".as_slice()));
+        }
+        if let Ok(coff) = binary_vm::parse_pe_coff_header(data) {
+            assert_eq!(binary_vm::parse_pe_signature(data), Ok(coff.pe_offset));
+            let min_end = coff
+                .pe_offset
+                .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
+                .expect("validated COFF end");
+            assert!(min_end <= data.len());
+            if let Ok(fmt) = coff.optional_header_format(data) {
+                let opt_len = usize::from(coff.size_of_optional_header);
+                match fmt {
+                    binary_vm::PeFormat::Pe32 => {
+                        assert!(opt_len >= binary_vm::PE32_OPTIONAL_HEADER_MIN_LEN);
+                    }
+                    binary_vm::PeFormat::Pe32Plus => {
+                        assert!(opt_len >= binary_vm::PE32_PLUS_OPTIONAL_HEADER_MIN_LEN);
+                    }
+                }
+            }
+            if let Ok(sec_table) = coff.section_table(data) {
                 assert_eq!(
                     sec_table.len(),
-                    usize::from(hdr.e_shnum) * usize::from(hdr.e_shentsize)
+                    usize::from(coff.number_of_sections) * binary_vm::PE_SECTION_HEADER_LEN
                 );
-                assert!(hdr.e_shoff >= binary_vm::ELF64_HEADER_LEN as u64);
-                assert!(hdr.e_shentsize >= binary_vm::ELF64_SHDR_MIN_SIZE);
-            } else if !sec_table.is_empty() {
-                assert!(hdr.e_shoff >= binary_vm::ELF64_HEADER_LEN as u64);
-                assert!(hdr.e_shentsize >= binary_vm::ELF64_SHDR_MIN_SIZE);
-                assert_eq!(sec_table.len() % usize::from(hdr.e_shentsize), 0);
             }
-        }
-    }
-    if let Ok(pe_off) = binary_vm::parse_pe_signature(data) {
-        assert!(pe_off >= binary_vm::PE_DOS_HEADER_MIN_LEN);
-        let pe_end = pe_off.checked_add(4).expect("validated PE offset");
-        assert_eq!(data.get(pe_off..pe_end), Some(b"PE\0\0".as_slice()));
-    }
-    if let Ok(coff) = binary_vm::parse_pe_coff_header(data) {
-        assert_eq!(binary_vm::parse_pe_signature(data), Ok(coff.pe_offset));
-        let min_end = coff
-            .pe_offset
-            .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
-            .expect("validated COFF end");
-        assert!(min_end <= data.len());
-        if let Ok(fmt) = coff.optional_header_format(data) {
-            let opt_len = usize::from(coff.size_of_optional_header);
-            match fmt {
-                binary_vm::PeFormat::Pe32 => {
-                    assert!(opt_len >= binary_vm::PE32_OPTIONAL_HEADER_MIN_LEN);
-                }
-                binary_vm::PeFormat::Pe32Plus => {
-                    assert!(opt_len >= binary_vm::PE32_PLUS_OPTIONAL_HEADER_MIN_LEN);
-                }
-            }
-        }
-        if let Ok(sec_table) = coff.section_table(data) {
-            assert_eq!(
-                sec_table.len(),
-                usize::from(coff.number_of_sections) * binary_vm::PE_SECTION_HEADER_LEN
-            );
-        }
-        if let Ok(sections) = binary_vm::parse_pe_section_headers(data, &coff) {
-            assert_eq!(sections.len(), usize::from(coff.number_of_sections));
-            assert!(sections.iter().all(|s| !s.is_rwx()));
-            let section_table_end = coff
-                .pe_offset
-                .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
-                .and_then(|v| v.checked_add(usize::from(coff.size_of_optional_header)))
-                .and_then(|v| {
-                    v.checked_add(
-                        usize::from(coff.number_of_sections) * binary_vm::PE_SECTION_HEADER_LEN,
-                    )
-                })
-                .expect("validated PE section_table_end");
-            const PE_PAGE_SIZE_U32: u32 = 0x1000;
-            let opt_start = coff
-                .pe_offset
-                .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
-                .expect("validated PE opt_start");
-            let opt_header = if coff.size_of_optional_header == 0 {
-                assert_eq!(coff.optional_header(data), Ok(None));
-                None
-            } else {
-                let opt = coff
-                    .optional_header(data)
-                    .expect("validated PE optional header when size_of_optional_header > 0")
-                    .expect("Some(PeOptionalHeader) when size_of_optional_header > 0");
-                let soh_bytes: [u8; 4] = data[opt_start + 60..opt_start + 64]
-                    .try_into()
-                    .expect("validated SizeOfHeaders slice");
-                let raw_soh = u32::from_le_bytes(soh_bytes);
-                assert_eq!(opt.size_of_headers, raw_soh);
-                assert!(opt.section_alignment.is_power_of_two());
-                assert!(opt.file_alignment.is_power_of_two());
-                assert!(opt.file_alignment <= opt.section_alignment);
-                assert!(opt.size_of_image > 0);
-                assert!(opt.size_of_image.is_multiple_of(opt.section_alignment));
-                assert!(opt.size_of_headers as usize >= section_table_end);
-                assert!(opt.size_of_headers as usize <= data.len());
-                Some(opt)
-            };
-            let header_bytes = u32::try_from(section_table_end)
-                .expect("validated section_table_end u32")
-                .max(opt_header.map_or(0, |opt| opt.size_of_headers));
-            let header_pages_end = header_bytes
-                .checked_next_multiple_of(PE_PAGE_SIZE_U32)
-                .expect("validated PE header_pages_end");
-            let mut pe_pages: Vec<(u32, u32)> = Vec::new();
-            for s in &sections {
-                let mapped_size = if s.virtual_size == 0 {
-                    s.size_of_raw_data
+            let BinaryFuzzBuffers {
+                pe_sections,
+                scratch,
+                ..
+            } = &mut *bufs;
+            if binary_vm::parse_pe_section_headers_into(data, &coff, pe_sections, scratch).is_ok() {
+                assert_eq!(pe_sections.len(), usize::from(coff.number_of_sections));
+                assert!(pe_sections.iter().all(|s| !s.is_rwx()));
+                let section_table_end = coff
+                    .pe_offset
+                    .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
+                    .and_then(|v| v.checked_add(usize::from(coff.size_of_optional_header)))
+                    .and_then(|v| {
+                        v.checked_add(
+                            usize::from(coff.number_of_sections) * binary_vm::PE_SECTION_HEADER_LEN,
+                        )
+                    })
+                    .expect("validated PE section_table_end");
+                const PE_PAGE_SIZE_U32: u32 = 0x1000;
+                let opt_start = coff
+                    .pe_offset
+                    .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
+                    .expect("validated PE opt_start");
+                let opt_header = if coff.size_of_optional_header == 0 {
+                    assert_eq!(coff.optional_header(data), Ok(None));
+                    None
                 } else {
-                    s.virtual_size
+                    let opt = coff
+                        .optional_header(data)
+                        .expect("validated PE optional header when size_of_optional_header > 0")
+                        .expect("Some(PeOptionalHeader) when size_of_optional_header > 0");
+                    let soh_bytes: [u8; 4] = data[opt_start + 60..opt_start + 64]
+                        .try_into()
+                        .expect("validated SizeOfHeaders slice");
+                    let raw_soh = u32::from_le_bytes(soh_bytes);
+                    assert_eq!(opt.size_of_headers, raw_soh);
+                    assert!(opt.section_alignment.is_power_of_two());
+                    assert!(opt.file_alignment.is_power_of_two());
+                    assert!(opt.file_alignment <= opt.section_alignment);
+                    assert!(opt.size_of_image > 0);
+                    assert!(opt.size_of_image.is_multiple_of(opt.section_alignment));
+                    assert!(opt.size_of_headers as usize >= section_table_end);
+                    assert!(opt.size_of_headers as usize <= data.len());
+                    Some(opt)
                 };
-                let vaddr_end = s
-                    .virtual_address
-                    .checked_add(mapped_size)
-                    .expect("validated PE section mapped RVA range");
-                if s.size_of_raw_data > 0 {
-                    assert!(s.pointer_to_raw_data >= header_bytes);
-                }
-                if mapped_size > 0 {
-                    let page_start = s.virtual_address & !(PE_PAGE_SIZE_U32 - 1);
-                    let page_end = vaddr_end
-                        .checked_next_multiple_of(PE_PAGE_SIZE_U32)
-                        .expect("validated PE section 32-bit page_end");
-                    assert!(
-                        page_start >= header_pages_end,
-                        "validated PE section must not overlap reserved header RVA pages"
-                    );
-                    if let Some(opt) = opt_header {
-                        assert!(s.virtual_address.is_multiple_of(opt.section_alignment));
-                        assert!(vaddr_end <= opt.size_of_image);
+                let header_bytes = u32::try_from(section_table_end)
+                    .expect("validated section_table_end u32")
+                    .max(opt_header.map_or(0, |opt| opt.size_of_headers));
+                let header_pages_end = header_bytes
+                    .checked_next_multiple_of(PE_PAGE_SIZE_U32)
+                    .expect("validated PE header_pages_end");
+                let mut pe_pages: Vec<(u32, u32)> = Vec::new();
+                for s in pe_sections.iter() {
+                    let mapped_size = if s.virtual_size == 0 {
+                        s.size_of_raw_data
+                    } else {
+                        s.virtual_size
+                    };
+                    let vaddr_end = s
+                        .virtual_address
+                        .checked_add(mapped_size)
+                        .expect("validated PE section mapped RVA range");
+                    if s.size_of_raw_data > 0 {
+                        assert!(s.pointer_to_raw_data >= header_bytes);
                     }
-                    pe_pages.push((page_start, page_end));
+                    if mapped_size > 0 {
+                        let page_start = s.virtual_address & !(PE_PAGE_SIZE_U32 - 1);
+                        let page_end = vaddr_end
+                            .checked_next_multiple_of(PE_PAGE_SIZE_U32)
+                            .expect("validated PE section 32-bit page_end");
+                        assert!(
+                            page_start >= header_pages_end,
+                            "validated PE section must not overlap reserved header RVA pages"
+                        );
+                        if let Some(opt) = opt_header {
+                            assert!(s.virtual_address.is_multiple_of(opt.section_alignment));
+                            assert!(vaddr_end <= opt.size_of_image);
+                        }
+                        pe_pages.push((page_start, page_end));
+                    }
                 }
-            }
-            pe_pages.sort_unstable();
-            for pair in pe_pages.windows(2) {
-                assert!(
-                    pair[1].0 >= pair[0].1,
-                    "validated PE section 4 KiB page ranges must not overlap"
-                );
+                pe_pages.sort_unstable();
+                for pair in pe_pages.windows(2) {
+                    assert!(
+                        pair[1].0 >= pair[0].1,
+                        "validated PE section 4 KiB page ranges must not overlap"
+                    );
+                }
             }
         }
-    }
-    fuzz_differential_binary(data);
+        fuzz_differential_binary_with(data, &mut bufs);
+    });
 }
 
 /// طفرات مهيكَلة لصور `ELF64` وجداول `Elf64_Phdr` بترتيبَي البايتات (`Little-Endian` و`Big-Endian`)

@@ -5,14 +5,20 @@ use level_09_crypto_pqc::aead::{
     SecretKeyBytes, derive_directional_channels_with_limit, open_record, seal_record,
 };
 use level_09_crypto_pqc::binary_vm::{
-    CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP,
-    OP_JNZ, OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, VerifiedProgram, VmError,
+    BinaryParseError, CAP_EMIT, ELF64_HEADER_LEN, ELF64_PHDR_MIN_SIZE, Elf64ProgramHeader,
+    HeaderParseScratch, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
+    MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ,
+    OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, PE_COFF_HEADER_LEN, PE_SECTION_HEADER_LEN,
+    PE32_PLUS_OPTIONAL_HEADER_MIN_LEN, PE32_PLUS_OPTIONAL_MAGIC, PF_R, PF_W, PF_X, PT_GNU_STACK,
+    PT_LOAD, PeSectionHeader, VerifiedProgram, VmError, parse_elf64_header,
+    parse_elf64_program_headers_into, parse_pe_coff_header, parse_pe_section_headers_into,
 };
 use level_09_crypto_pqc::framing::{
     FrameDecoder, PROTOCOL_VERSION, QUIC_VARINT_MAX, QuicVarintError, decode_quic_varint,
     encode_frame, encode_quic_varint,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use std::fmt::Write as _;
 use std::num::NonZeroU64;
 
 #[global_allocator]
@@ -420,6 +426,207 @@ fn assert_aead_in_place_zero_allocs() {
     }
 }
 
+fn build_sample_elf64_with_phdrs() -> Vec<u8> {
+    let mut elf = vec![0u8; 0x3000];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2; // ELFCLASS64
+    elf[5] = 1; // ELFDATA2LSB
+    elf[6] = 1; // EI_VERSION
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
+    elf[32..40].copy_from_slice(&(ELF64_HEADER_LEN as u64).to_le_bytes()); // e_phoff
+    elf[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_le_bytes()); // e_ehsize
+    elf[54..56].copy_from_slice(&ELF64_PHDR_MIN_SIZE.to_le_bytes()); // e_phentsize
+    elf[56..58].copy_from_slice(&3u16.to_le_bytes()); // e_phnum
+
+    let phdr_len = usize::from(ELF64_PHDR_MIN_SIZE);
+    let write_phdr = |buf: &mut [u8],
+                      index: usize,
+                      p_type: u32,
+                      p_flags: u32,
+                      p_offset: u64,
+                      p_vaddr: u64,
+                      p_filesz: u64,
+                      p_memsz: u64,
+                      p_align: u64| {
+        let base = ELF64_HEADER_LEN + index * phdr_len;
+        buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
+        buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
+        buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+        buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
+        buf[base + 24..base + 32].copy_from_slice(&p_vaddr.to_le_bytes());
+        buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+        buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+        buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
+    };
+
+    write_phdr(
+        &mut elf,
+        0,
+        PT_LOAD,
+        PF_R | PF_X,
+        0x1000,
+        0x40_1000,
+        0x200,
+        0x200,
+        0x1000,
+    );
+    write_phdr(
+        &mut elf,
+        1,
+        PT_LOAD,
+        PF_R | PF_W,
+        0x2000,
+        0x40_2000,
+        0x100,
+        0x400,
+        0x1000,
+    );
+    write_phdr(&mut elf, 2, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0, 16);
+    elf
+}
+
+fn build_sample_pe_with_sections() -> Vec<u8> {
+    let opt_start = 80 + 4 + PE_COFF_HEADER_LEN;
+    let sec_start = opt_start + PE32_PLUS_OPTIONAL_HEADER_MIN_LEN;
+    let mut pe = vec![0u8; 0x600];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+    pe[80..84].copy_from_slice(b"PE\0\0");
+    pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+    pe[86..88].copy_from_slice(&2u16.to_le_bytes());
+    pe[100..102].copy_from_slice(&(PE32_PLUS_OPTIONAL_HEADER_MIN_LEN as u16).to_le_bytes());
+
+    pe[opt_start..opt_start + 2].copy_from_slice(&PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
+    pe[opt_start + 32..opt_start + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    pe[opt_start + 36..opt_start + 40].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[opt_start + 56..opt_start + 60].copy_from_slice(&0x4000u32.to_le_bytes());
+    pe[opt_start + 60..opt_start + 64].copy_from_slice(&0x200u32.to_le_bytes());
+
+    let write_section = |buf: &mut [u8],
+                         index: usize,
+                         name: &[u8; 8],
+                         vsize: u32,
+                         vaddr: u32,
+                         raw_size: u32,
+                         raw_ptr: u32,
+                         chars: u32| {
+        let base = sec_start + index * PE_SECTION_HEADER_LEN;
+        buf[base..base + 8].copy_from_slice(name);
+        buf[base + 8..base + 12].copy_from_slice(&vsize.to_le_bytes());
+        buf[base + 12..base + 16].copy_from_slice(&vaddr.to_le_bytes());
+        buf[base + 16..base + 20].copy_from_slice(&raw_size.to_le_bytes());
+        buf[base + 20..base + 24].copy_from_slice(&raw_ptr.to_le_bytes());
+        buf[base + 36..base + 40].copy_from_slice(&chars.to_le_bytes());
+    };
+
+    write_section(
+        &mut pe,
+        0,
+        b".text\0\0\0",
+        0x200,
+        0x1000,
+        0x200,
+        0x200,
+        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+    );
+    write_section(
+        &mut pe,
+        1,
+        b".data\0\0\0",
+        0x200,
+        0x2000,
+        0x200,
+        0x400,
+        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+    );
+    pe
+}
+
+fn assert_binary_header_parsers_and_display_zero_allocs() {
+    // 1) BinaryParseError::InvalidSectionStringIndex Display must allocate zero bytes.
+    let mut formatted = String::with_capacity(256);
+
+    let err_zero = BinaryParseError::InvalidSectionStringIndex {
+        shstrndx: 1,
+        shnum: 0,
+    };
+    formatted.clear();
+    let (fmt_zero_res, fmt_zero_delta) = measure_allocs(|| write!(&mut formatted, "{err_zero}"));
+    fmt_zero_res.expect("formatting into pre-allocated String must succeed");
+    assert_eq!(
+        formatted,
+        "invalid ELF64 e_shstrndx 1 (must be 0 / SHN_UNDEF, < shdr[0].sh_size, or 0xFFFF / SHN_XINDEX when e_shnum == 0)"
+    );
+    assert_eq!(
+        fmt_zero_delta,
+        AllocDelta::ZERO,
+        "BinaryParseError::InvalidSectionStringIndex (shnum == 0) Display must perform zero heap allocations: {fmt_zero_delta:?}"
+    );
+
+    let err_nonzero = BinaryParseError::InvalidSectionStringIndex {
+        shstrndx: 5,
+        shnum: 3,
+    };
+    formatted.clear();
+    let (fmt_nonzero_res, fmt_nonzero_delta) =
+        measure_allocs(|| write!(&mut formatted, "{err_nonzero}"));
+    fmt_nonzero_res.expect("formatting into pre-allocated String must succeed");
+    assert_eq!(
+        formatted,
+        "invalid ELF64 e_shstrndx 5 (must be < e_shnum 3)"
+    );
+    assert_eq!(
+        fmt_nonzero_delta,
+        AllocDelta::ZERO,
+        "BinaryParseError::InvalidSectionStringIndex (shnum > 0) Display must perform zero heap allocations: {fmt_nonzero_delta:?}"
+    );
+
+    // 2) Steady-state parse_elf64_program_headers_into with warm buffers must allocate zero bytes.
+    let elf_raw = build_sample_elf64_with_phdrs();
+    let elf_hdr = parse_elf64_header(&elf_raw).expect("sample ELF64 header must parse");
+    let mut phdrs: Vec<Elf64ProgramHeader> = Vec::with_capacity(4);
+    let mut scratch = HeaderParseScratch::with_capacity(4);
+    parse_elf64_program_headers_into(&elf_raw, &elf_hdr, &mut phdrs, &mut scratch)
+        .expect("warmup ELF64 program header parse must succeed");
+    assert_eq!(phdrs.len(), 3);
+
+    let (elf_res, elf_delta) = measure_allocs(|| {
+        for _ in 0..32 {
+            parse_elf64_program_headers_into(&elf_raw, &elf_hdr, &mut phdrs, &mut scratch)?;
+            assert_eq!(phdrs.len(), 3);
+        }
+        Ok::<(), level_09_crypto_pqc::binary_vm::PhdrError>(())
+    });
+    elf_res.expect("steady-state ELF64 program header parsing must succeed");
+    assert_eq!(
+        elf_delta,
+        AllocDelta::ZERO,
+        "steady-state parse_elf64_program_headers_into must perform zero heap allocations: {elf_delta:?}"
+    );
+
+    // 3) Steady-state parse_pe_section_headers_into with warm buffers must allocate zero bytes.
+    let pe_raw = build_sample_pe_with_sections();
+    let pe_coff = parse_pe_coff_header(&pe_raw).expect("sample PE COFF header must parse");
+    let mut sections: Vec<PeSectionHeader> = Vec::with_capacity(4);
+    parse_pe_section_headers_into(&pe_raw, &pe_coff, &mut sections, &mut scratch)
+        .expect("warmup PE section header parse must succeed");
+    assert_eq!(sections.len(), 2);
+
+    let (pe_res, pe_delta) = measure_allocs(|| {
+        for _ in 0..32 {
+            parse_pe_section_headers_into(&pe_raw, &pe_coff, &mut sections, &mut scratch)?;
+            assert_eq!(sections.len(), 2);
+        }
+        Ok::<(), level_09_crypto_pqc::binary_vm::PeSectionError>(())
+    });
+    pe_res.expect("steady-state PE section header parsing must succeed");
+    assert_eq!(
+        pe_delta,
+        AllocDelta::ZERO,
+        "steady-state parse_pe_section_headers_into must perform zero heap allocations: {pe_delta:?}"
+    );
+}
+
 /// Runs all level-09-crypto-pqc allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -427,6 +634,7 @@ fn framing_allocation_budgets() {
     assert_quic_varint_zero_allocs();
     assert_frame_decoder_zero_allocs();
     assert_binary_vm_zero_allocs();
+    assert_binary_header_parsers_and_display_zero_allocs();
     assert_aead_in_place_zero_allocs();
     assert_envelope_aad_zero_allocs();
 }
