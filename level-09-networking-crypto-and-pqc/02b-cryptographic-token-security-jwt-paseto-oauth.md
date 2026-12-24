@@ -163,7 +163,12 @@ enum KeyError { AlgorithmMismatch, UnknownKeyId, KeyAlgorithmConflict }
 trait KeyResolver { fn resolve(&self, kid: &str) -> Option<&PinnedKeyEntry>; }
 
 struct JwksStore(HashMap<&'static str, PinnedKeyEntry>);
-impl KeyResolver for JwksStore { fn resolve(&self, kid: &str) -> Option<&PinnedKeyEntry> { self.0.get(kid) } }
+
+impl KeyResolver for JwksStore {
+    fn resolve(&self, kid: &str) -> Option<&PinnedKeyEntry> {
+        self.0.get(kid)
+    }
+}
 
 fn parse_pinned_alg(alg: &str) -> Option<PinnedAlg> {
     match alg { "EdDSA" => Some(PinnedAlg::EdDsa), "HS256" => Some(PinnedAlg::Hs256), _ => None }
@@ -181,10 +186,15 @@ let store = JwksStore(HashMap::from([
     ("ed-2026-01", PinnedKeyEntry { alg: PinnedAlg::EdDsa, byte_len: 32 }),
     ("hs-legacy", PinnedKeyEntry { alg: PinnedAlg::Hs256, byte_len: 32 }),
 ]));
-let key = resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap();
+let ok_hdr = JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" };
+let key = resolve_pinned_key(&ok_hdr, PinnedAlg::EdDsa, &store).unwrap();
 assert_eq!((key.alg, key.byte_len), (PinnedAlg::EdDsa, 32));
-assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "none", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
-assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
+let none_hdr = JwtHeaderView { alg: "none", kid: "ed-2026-01" };
+let none_err = resolve_pinned_key(&none_hdr, PinnedAlg::EdDsa, &store).unwrap_err();
+assert_eq!(none_err, KeyError::AlgorithmMismatch);
+let conflict_hdr = JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" };
+let conflict_err = resolve_pinned_key(&conflict_hdr, PinnedAlg::EdDsa, &store).unwrap_err();
+assert_eq!(conflict_err, KeyError::KeyAlgorithmConflict);
 println!("key pinning resolver verified");
 // key pinning resolver verified
 ```
@@ -211,21 +221,13 @@ impl ServiceScope<'_> {
 
 #[derive(Clone, Copy)]
 struct CapabilityLease<'a> {
-    principal: &'a str,
-    authority: &'a str,
-    scope: ServiceScope<'a>,
-    granted_at: u64,
-    activates_at: Option<u64>,
-    expires_at: u64,
+    principal: &'a str, authority: &'a str, scope: ServiceScope<'a>,
+    granted_at: u64, activates_at: Option<u64>, expires_at: u64,
 }
 struct LeasePolicy<'a> {
-    trusted_authority: &'a str,
-    service_name: &'a str,
-    current_epoch: u64,
-    skew_budget_secs: u64,
-    ttl_cap_secs: u64,
+    trusted_authority: &'a str, service_name: &'a str,
+    current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64,
 }
-
 #[derive(Debug, PartialEq, Eq)]
 enum LeaseError {
     SkewBudgetExceeded, UntrustedAuthority, ScopeDenied, InvertedWindow,
@@ -259,11 +261,16 @@ let valid = CapabilityLease {
     activates_at: Some(1_750_000_100), expires_at: 1_750_000_700,
 };
 assert_eq!(verify_capability_lease(&valid, &policy), Ok(valid.principal));
-assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::AllowList(&["ledger-rpc"]), ..valid }, &policy), Ok(valid.principal));
-assert_eq!(verify_capability_lease(&valid, &LeasePolicy { skew_budget_secs: 16, ..policy }), Err(LeaseError::SkewBudgetExceeded));
-assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_185, ..valid }, &policy), Err(LeaseError::LeaseExpired));
-assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid }, &policy), Err(LeaseError::InvertedWindow));
-assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
+let list = CapabilityLease { scope: ServiceScope::AllowList(&["ledger-rpc"]), ..valid };
+assert_eq!(verify_capability_lease(&list, &policy), Ok(valid.principal));
+let bad_skew = LeasePolicy { skew_budget_secs: 16, ..policy };
+assert_eq!(verify_capability_lease(&valid, &bad_skew), Err(LeaseError::SkewBudgetExceeded));
+let expired = CapabilityLease { expires_at: 1_750_000_185, ..valid };
+assert_eq!(verify_capability_lease(&expired, &policy), Err(LeaseError::LeaseExpired));
+let inv = CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid };
+assert_eq!(verify_capability_lease(&inv, &policy), Err(LeaseError::InvertedWindow));
+let future = CapabilityLease { granted_at: 1_750_000_216, ..valid };
+assert_eq!(verify_capability_lease(&future, &policy), Err(LeaseError::FutureGrant));
 println!("mTLS capability lease validation passed");
 // mTLS capability lease validation passed
 ```

@@ -172,7 +172,20 @@ pub fn fuzz_parse_raw(data: &[u8]) {
         assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
         assert!(frame.payload.len() <= usize::from(MAX_PAYLOAD));
     }
-    let _ = framing::parse_tlv(data);
+    match framing::parse_tlv(data) {
+        Some((tag, value, tail)) => {
+            assert!(data.len() >= 2);
+            assert_eq!(tag, data[0]);
+            let len = usize::from(data[1]);
+            assert_eq!(value.len(), len);
+            assert_eq!(value, &data[2..2 + len]);
+            assert_eq!(tail, &data[2 + len..]);
+            assert_eq!(2 + value.len() + tail.len(), data.len());
+        }
+        None => {
+            assert!(data.len() < 2 || data.len() - 2 < usize::from(data[1]));
+        }
+    }
     if let Ok((val, rest)) = framing::decode_quic_varint(data) {
         assert!(val <= framing::QUIC_VARINT_MAX);
         let consumed = data.len() - rest.len();

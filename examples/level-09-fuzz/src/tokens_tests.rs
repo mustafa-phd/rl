@@ -712,3 +712,40 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
     rev_excessive.push(0); // in_bounds = false -> 31 > 30
     fuzz_tokens(&rev_excessive);
 }
+
+#[test]
+fn fuzz_tokens_accepts_mixed_case_https_urls_and_covers_ed25519_and_paseto_edges() {
+    // اختبارات تراجع RFC 3986 §3.1: مخطط HTTPS بحروف كبيرة أو مختلطة لا يسبب panic
+    for url in [
+        "HTTPS://auth.example.com/jwks.json",
+        "HtTpS://auth.example.com:8443/jwks.json",
+        "HTTPS://[2001:db8::1]/jwks.json",
+        "hTtPs://[2001:db8::1]:8443/certs",
+        "HTTPS://auth.example.com:0/jwks.json",
+    ] {
+        fuzz_tokens(url.as_bytes());
+    }
+
+    // تغطية جميع المسارات الحدودية لـ CanonicalEd25519Key (y >= p ونقاط الرتبة الضعيفة)
+    for selector in 0u8..5u8 {
+        let mut seed = vec![selector];
+        seed.extend_from_slice(&[0x42u8; 31]);
+        fuzz_tokens(&seed);
+    }
+
+    // تغطية جميع طفرات PASETO v4.local (nonce/ciphertext/tag/footer) على نص وتذييل فارغين وغير فارغين
+    for mut_sel in 0u8..4u8 {
+        let mut empty_pt_empty_footer = vec![0x55u8; tokens::PASETO_V4_LOCAL_NONCE_LEN];
+        empty_pt_empty_footer.extend_from_slice(&[0, 0, 0, mut_sel, 7]);
+        fuzz_tokens(&empty_pt_empty_footer);
+
+        let mut non_empty = vec![0x66u8; tokens::PASETO_V4_LOCAL_NONCE_LEN];
+        non_empty.extend_from_slice(&[
+            5, b'h', b'e', b'l', b'l', b'o', // plaintext
+            3, b'k', b'i', b'd', // footer
+            4, b'b', b'i', b'n', b'd', // implicit_assertion
+            mut_sel, 2,
+        ]);
+        fuzz_tokens(&non_empty);
+    }
+}

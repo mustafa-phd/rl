@@ -61,7 +61,9 @@ ELF64 File (&'a [u8]):
 
 1. **ترويسة DOS ومؤشّر `e_lfanew`:** تبدأ الترويسة بالبايتين `MZ` (`0..2`)، ويحمل الحقل `e_lfanew` (`u32` Little-Endian عند `60..64`) إزاحة ترويسات NT. نحوّله عبر `usize::try_from` ونرفض أي قيمة `< 64` لمنع تداخل توقيع `PE\0\0` وترويسة COFF مع ترويسة DOS، ثم نتحقق عبر `checked_add(4)` و `raw.get(...)` من تطابق `b"PE\0\0"`.
 2. **ترويسة COFF (`20` بايت بعد `PE\0\0`):** تقرأ `Machine` و `NumberOfSections` (بسقف `<= 96` مقطعًا مطابقًا لمحمّل Windows لمنع جداول وهمية ضخمة) و `SizeOfOptionalHeader`.
-3. **الترويسة الاختيارية بنهج `Fail-Closed`:** لا تغيب إلا عند `SizeOfOptionalHeader == 0`؛ وإذا وُجدت نتحقق من رقم السحر (`PE32` بحد `96` بايت أو `PE32+` بحد `112` بايت)، وكون `SectionAlignment` و `FileAlignment` قوتين لـ `2` متوافقتين، واتساع `SizeOfHeaders <= SizeOfImage <= raw` ومضاعفة `SizeOfImage` لـ `SectionAlignment`، وبقاء جدول الأدلة `NumberOfRvaAndSizes * 8` ضمن الترويسة.
+3. **الترويسة الاختيارية بنهج `Fail-Closed`:** لا تغيب إلا عند `SizeOfOptionalHeader == 0`؛ وإذا وُجدت نفرض طبقتين من التحقق الصارم:
+   - **السحر والمحاذاة والأدلة:** التحقق من رقم السحر (`PE32` بحد `96` بايت أو `PE32+` بحد `112` بايت)، وكون `SectionAlignment` و `FileAlignment` قوتين لـ `2` متوافقتين، ومضاعفة `SizeOfImage` لـ `SectionAlignment`، وبقاء جدول الأدلة `NumberOfRvaAndSizes * 8` ضمن الترويسة.
+   - **حدود الترويسات مقابل الصورة الافتراضية:** نتحقق من **`SizeOfHeaders <= raw.len()`** و **`SizeOfHeaders <= SizeOfImage`** و **`header_pages_end <= SizeOfImage`** (حيث `header_pages_end` هو تقريب `SizeOfHeaders` إلى صفحة `4 KiB`). **ولا** نشترط `SizeOfImage <= raw.len()` لأن المقاطع الافتراضية المصفَّرة مثل **`.bss`** تشغل حيّزًا في الذاكرة الافتراضية دون أن توجد بايتاتها على القرص، فيتجاوز `SizeOfImage` حجم الملف الخام بصورة مشروعة.
 4. **جدول المقاطع وحجز صفحات الترويسات:** نفحص حدود جدول المقاطع و `SizeOfHeaders` قبل فحص فراغ الجدول، ونحجز نطاق العناوين الافتراضية للترويسات مقربًا إلى صفحات `4 KiB` (`checked_next_multiple_of(0x1000)`) بحيث لا يطأ أي مقطع — حتى لو كان حجمه الصفري — صفحات الترويسات أو يتجاوز `SizeOfImage` أو يُخالف محاذاة `SectionAlignment`.
 5. **حدود الملف وعزل صفحات `W^X`:** لكل مقطع يحوي بيانات خام (`SizeOfRawData > 0`) نتحقق أنه يبدأ بعد الترويسات ويقع بالكامل داخل الملف عبر `checked_add`؛ كما نرفض أي مقطع يجمع علمي الكتابة والتنفيذ معًا، ونفرز نطاقات صفحات `4 KiB` للمقاطع المعيَّنة لمنع تجاور مقطع قابل للكتابة مع مقطع قابل للتنفيذ على الصفحة نفسها.
 
@@ -575,17 +577,25 @@ fn run_vm(code: &[u8], mut fuel: u32) -> Result<i64, &'static str> {
     while let Some(&op) = code.get(ip) {
         fuel = fuel.checked_sub(1).ok_or("OutOfFuel")?;
         match op {
-            0 => return Ok(stack[sp.checked_sub(1).ok_or("Underflow")?]),
+            0 => {
+                let top = sp.checked_sub(1).ok_or("Underflow")?;
+                return stack.get(top).copied().ok_or("Underflow");
+            }
             1 => {
                 let imm = *code.get(ip.checked_add(1).ok_or("BadOp")?).ok_or("BadOp")?;
-                stack[sp] = i64::from(imm);
+                let slot = stack.get_mut(sp).ok_or("StackOverflow")?;
+                *slot = i64::from(imm);
                 sp += 1;
                 ip = ip.checked_add(2).ok_or("BadOp")?;
             }
             2 => {
-                let (b, a) = (stack[sp - 1], stack[sp - 2]);
-                stack[sp - 2] = a.checked_add(b).ok_or("Overflow")?;
-                sp -= 1;
+                let top = sp.checked_sub(1).ok_or("Underflow")?;
+                let prev = sp.checked_sub(2).ok_or("Underflow")?;
+                let a = *stack.get(prev).ok_or("Underflow")?;
+                let b = *stack.get(top).ok_or("Underflow")?;
+                let dst = stack.get_mut(prev).ok_or("Underflow")?;
+                *dst = a.checked_add(b).ok_or("Overflow")?;
+                sp = top;
                 ip = ip.checked_add(1).ok_or("BadOp")?;
             }
             _ => return Err("BadOp"),

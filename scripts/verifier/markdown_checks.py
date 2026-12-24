@@ -1084,8 +1084,6 @@ JAMMED_RUST_LINE_RATCHET: Dict[str, int] = {
     "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md": 1,
     "level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md": 3,
     "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md": 1,
-    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md": 1,
-    "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md": 5,
     "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 1,
     "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md": 1,
 }
