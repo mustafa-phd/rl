@@ -879,11 +879,13 @@ mod tests {
                 }
             }
             "02_tt_muncher_order.rs" => {
-                if !parsed.macro_rules_contains_tokens("cron_tasks", &["@", "munch"])
-                    || !parsed.macro_rules_contains_tokens("cron_tasks", &["stringify", "!"])
-                {
+                if !parsed.macro_rules_arm_precedes_catchall(
+                    "cron_tasks",
+                    &["@", "munch"],
+                    &["stringify", "!"],
+                ) {
                     return Err(
-                        "انتهاك بنية ملتهم الرموز في التدريب 02: يجب الإبقاء على قواعد `@munch` و`stringify!` داخل `macro_rules! cron_tasks`."
+                        "انتهاك ترتيب قواعد ملتهم الرموز في التدريب 02: يجب أن تسبق جميع قواعد `@munch` داخل `macro_rules! cron_tasks` القاعدة الشاملة `($($tokens:tt)*)` مع الإبقاء على `stringify!` داخل جسم إحدى قواعد `@munch`."
                             .to_string(),
                     );
                 }
@@ -939,18 +941,15 @@ mod tests {
                 }
             }
             "04_orphan_rule_newtype.rs" => {
-                if !parsed.contains_ident("BTreeSet")
-                    || !parsed.contains_ident("Display")
-                    || parsed.fn_body("fmt").is_none()
-                {
-                    return Err(
-                        "انتهاك قاعدة اليتيم في التدريب 04: يجب تغليف `BTreeSet` في نوع محلي (Newtype) وتطبيق `fmt::Display` (`fn fmt`) عليه."
-                            .to_string(),
-                    );
-                }
                 if parsed.has_trait_impl_for("Display", "BTreeSet") {
                     return Err(
                         "انتهاك قاعدة اليتيم في التدريب 04: لا يجوز تطبيق `Display` مباشرةً على النوع الأجنبي `BTreeSet`."
+                            .to_string(),
+                    );
+                }
+                if !parsed.has_local_newtype_trait_impl("Display", "BTreeSet", "fmt") {
+                    return Err(
+                        "انتهاك قاعدة اليتيم في التدريب 04: يجب تطبيق `fmt::Display` (`fn fmt`) على بنية محلية تغلّف حقل `BTreeSet` وتقرأ `self` داخل `fn fmt`."
                             .to_string(),
                     );
                 }
@@ -1050,11 +1049,44 @@ mod tests {
                 "01_macro_path_hygiene.rs",
                 "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = \"$crate::render_metric\"; \"rps=42\".to_string() }; } mod caller { pub fn run() -> String { assert_eq!(\"caller_local\", \"caller_local\"); format_metric!(\"rps\", 42) } } fn main() { assert_eq!(caller::run(), \"rps=42\"); }",
             ),
+            (
+                "02_tt_muncher_order.rs",
+                "macro_rules! cron_tasks { ($($tokens:tt)*) => {{ vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { $out.push((stringify!($job), 0)); }; } fn main() { assert_eq!(cron_tasks! { once bootstrap; }, vec![(\"bootstrap\", 0), (\"heartbeat\", 60)]); }",
+            ),
+            (
+                "02_tt_muncher_order.rs",
+                "macro_rules! cron_tasks { (@munch $out:ident;) => {}; ($($tokens:tt)*) => {{ let _ = stringify!(bootstrap); vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }}; } fn main() { assert_eq!(cron_tasks! { once bootstrap; }, vec![(\"bootstrap\", 0), (\"heartbeat\", 60)]); }",
+            ),
+            (
+                "04_orphan_rule_newtype.rs",
+                "use std::collections::BTreeSet; use std::fmt; struct TagList; impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"alpha | beta | gamma\") } } fn main() { let _ = BTreeSet::from([\"alpha\"]); assert_eq!(TagList.to_string(), \"alpha | beta | gamma\"); }",
+            ),
+            (
+                "04_orphan_rule_newtype.rs",
+                "use std::collections::BTreeSet; use std::fmt; struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"alpha | beta | gamma\") } } fn main() { let t = TagList(BTreeSet::from([\"alpha\"])); assert_eq!(t.to_string(), \"alpha | beta | gamma\"); }",
+            ),
         ];
         for (drill, bypass) in bypass_cases {
             assert!(
                 verify_drill_source_invariants(drill, bypass).is_err(),
                 "self-check: trivial bypass must be rejected for {drill}"
+            );
+        }
+
+        // التحقق من قبول الحلول الاصطلاحية الصالحة للتدريبين 02 و04
+        let valid_drill_02 = "macro_rules! cron_tasks { (@munch $out:ident;) => {}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { $out.push((stringify!($job), 0)); cron_tasks!(@munch $out; $($rest)*); }; (@munch $out:ident; every $secs:expr => $job:ident; $($rest:tt)*) => { $out.push((stringify!($job), $secs)); cron_tasks!(@munch $out; $($rest)*); }; ($($tokens:tt)*) => {{ let mut schedule = Vec::new(); cron_tasks!(@munch schedule; $($tokens)*); schedule }}; } fn main() { let jobs = cron_tasks! { once bootstrap; every 60 => heartbeat; }; assert_eq!(jobs, vec![(\"bootstrap\", 0), (\"heartbeat\", 60)]); }";
+        assert!(
+            verify_drill_source_invariants("02_tt_muncher_order.rs", valid_drill_02).is_ok(),
+            "self-check: valid TT-muncher arm order must be accepted"
+        );
+
+        for valid_04 in [
+            "use std::collections::BTreeSet; use std::fmt; struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { for (i, tag) in self.0.iter().enumerate() { if i > 0 { write!(f, \" | \")?; } write!(f, \"{tag}\")?; } Ok(()) } } fn main() { let tags = TagList(BTreeSet::from([\"gamma\", \"alpha\", \"beta\"])); assert_eq!(tags.to_string(), \"alpha | beta | gamma\"); }",
+            "use std::collections::BTreeSet; use std::fmt; struct TagList { inner: BTreeSet<&'static str> } impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"{}\", self.inner.iter().copied().collect::<Vec<_>>().join(\" | \")) } } fn main() { let tags = TagList { inner: BTreeSet::from([\"gamma\", \"alpha\", \"beta\"]) }; let rendered = format!(\"{tags}\"); assert_eq!(rendered, \"alpha | beta | gamma\"); }",
+        ] {
+            assert!(
+                verify_drill_source_invariants("04_orphan_rule_newtype.rs", valid_04).is_ok(),
+                "self-check: valid local newtype Display solution must be accepted: {valid_04}"
             );
         }
 

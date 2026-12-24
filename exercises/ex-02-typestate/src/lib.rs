@@ -1000,13 +1000,11 @@ mod tests {
                 }
             }
             "03_phantom_unused_and_send.rs" => {
-                if !parsed.contains_ident("LocalOnly")
-                    || !parsed.contains_ident("Rc")
-                    || !parsed.contains_ident("Ticket")
-                    || !parsed.contains_ident("PhantomData")
+                if !parsed.struct_has_field_referencing_ident("LocalOnly", "Rc")
+                    || !parsed.struct_has_field_referencing_ident("Ticket", "PhantomData")
                 {
                     return Err(
-                        "انتهاك بنية التدريب 03: يجب الإبقاء على `LocalOnly(Rc<u8>)` واستخدام `PhantomData` داخل `Ticket<State>`."
+                        "انتهاك بنية التدريب 03: يجب أن تحتوي البنية `LocalOnly` حقلًا يشير إلى `Rc` (مثل `LocalOnly(Rc<u8>)`) وأن تحتوي `Ticket<State>` حقل `PhantomData` فعليًا."
                             .to_string(),
                     );
                 }
@@ -1091,6 +1089,14 @@ mod tests {
                 "use std::marker::PhantomData; use std::rc::Rc; pub struct LocalOnly(pub Rc<u8>); pub struct Ticket<S>(u64, PhantomData<S>); unsafe impl<S> Send for Ticket<S> {}",
             ),
             (
+                "03_phantom_unused_and_send.rs",
+                "use std::marker::PhantomData; use std::rc::Rc; pub struct LocalOnly; fn _decoy() { let _ = Rc::new(0u8); } pub struct Ticket<S> { id: u64, _marker: PhantomData<S> }",
+            ),
+            (
+                "03_phantom_unused_and_send.rs",
+                "use std::marker::PhantomData; use std::rc::Rc; pub struct LocalOnly(pub Rc<u8>); fn _decoy() { let _ = PhantomData::<u8>; } pub struct Ticket<S> { id: u64 }",
+            ),
+            (
                 "04_fnonce_vs_fnmut_capture.rs",
                 "pub fn apply_twice<F: FnOnce(&str)>(f: F) { f(\"first\"); } pub fn collect_tagged_events(_t: String) -> Vec<String> { vec![] }",
             ),
@@ -1105,6 +1111,12 @@ mod tests {
                 "self-check: trivial bypass must be rejected for {drill}"
             );
         }
+
+        let valid_drill_03 = "use std::marker::PhantomData; use std::rc::Rc; pub struct LocalOnly(pub Rc<u8>); pub struct Ticket<State> { id: u64, _marker: PhantomData<fn() -> State> }";
+        assert!(
+            verify_drill_source_invariants("03_phantom_unused_and_send.rs", valid_drill_03).is_ok(),
+            "self-check: valid PhantomData<fn() -> State> solution must be accepted"
+        );
     }
 
     #[test]

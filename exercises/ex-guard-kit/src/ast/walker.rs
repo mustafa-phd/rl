@@ -762,3 +762,189 @@ impl<'ast> Visit<'ast> for LoopEarlyExitFinder {
         visit::visit_expr_break(self, node);
     }
 }
+
+fn unwrap_paren_group(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Paren(p) => expr = &p.expr,
+            Expr::Group(g) => expr = &g.expr,
+            _ => return expr,
+        }
+    }
+}
+
+fn expr_is_shared_slice_borrow_of(expr: &Expr, source_idents: &[&str]) -> bool {
+    let Expr::Reference(er) = unwrap_paren_group(expr) else {
+        return false;
+    };
+    if er.mutability.is_some() {
+        return false;
+    }
+    let Expr::Index(ix) = unwrap_paren_group(&er.expr) else {
+        return false;
+    };
+    let base_ok = super::expr_plain_ident(&ix.expr)
+        .is_some_and(|id| source_idents.iter().any(|&src| id == src));
+    let index_is_range = matches!(unwrap_paren_group(&ix.index), Expr::Range(_));
+    base_ok && index_is_range
+}
+
+struct SliceBorrowAssertFinder<'a, 's> {
+    source_idents: &'a [&'a str],
+    bound_locals: &'s mut ScopeStack,
+    found: &'s mut bool,
+}
+
+impl<'a> SliceBorrowAssertFinder<'a, '_> {
+    fn with_scoped(&mut self, f: impl FnOnce(&mut SliceBorrowAssertFinder<'a, '_>)) {
+        let mut guard = self.bound_locals.push_scope();
+        let mut inner = SliceBorrowAssertFinder {
+            source_idents: self.source_idents,
+            bound_locals: &mut guard,
+            found: self.found,
+        };
+        f(&mut inner);
+    }
+}
+
+impl<'ast> Visit<'ast> for SliceBorrowAssertFinder<'_, '_> {
+    fn visit_block(&mut self, node: &'ast Block) {
+        if *self.found {
+            return;
+        }
+        self.with_scoped(|inner| visit::visit_block(inner, node));
+    }
+
+    fn visit_arm(&mut self, node: &'ast syn::Arm) {
+        if *self.found {
+            return;
+        }
+        self.with_scoped(|inner| {
+            let mut names = Vec::new();
+            super::collect_pat_idents(&node.pat, &mut names);
+            for name in names {
+                inner.bound_locals.bind(name, false);
+            }
+            visit::visit_arm(inner, node);
+        });
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        if *self.found {
+            return;
+        }
+        self.with_scoped(|inner| {
+            let mut names = Vec::new();
+            for pat in &node.inputs {
+                super::collect_pat_idents(pat, &mut names);
+            }
+            for name in names {
+                inner.bound_locals.bind(name, false);
+            }
+            inner.visit_expr(&node.body);
+        });
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        if *self.found {
+            return;
+        }
+        if let Some(init) = &node.init {
+            self.visit_expr(&init.expr);
+            if *self.found {
+                return;
+            }
+            if let Some((_, diverge)) = &init.diverge {
+                self.with_scoped(|inner| inner.visit_expr(diverge));
+                if *self.found {
+                    return;
+                }
+            }
+        }
+        let binds_slice = node
+            .init
+            .as_ref()
+            .is_some_and(|init| expr_is_shared_slice_borrow_of(&init.expr, self.source_idents));
+        let mut names = Vec::new();
+        super::collect_pat_idents(&node.pat, &mut names);
+        for name in names {
+            self.bound_locals.bind(name, binds_slice);
+        }
+    }
+
+    fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+        if *self.found {
+            return;
+        }
+        self.visit_expr(&node.right);
+        if *self.found {
+            return;
+        }
+        if let Some(id) = super::expr_plain_ident(&node.left) {
+            let is_slice = expr_is_shared_slice_borrow_of(&node.right, self.source_idents);
+            self.bound_locals.assign(&id.to_string(), is_slice);
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if *self.found {
+            return;
+        }
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "assert_eq")
+        {
+            let _ = walk_macro_tokens(
+                &node.tokens,
+                MacroWalkOptions {
+                    parse_stmts: false,
+                    fallback_chunks_and_trees: false,
+                },
+                &mut |item| {
+                    if let MacroTokenItem::Expr(expr) = item {
+                        let uses_bound = any_in_expr(expr, |ev| {
+                            matches!(
+                                ev,
+                                AstEvent::Path(p)
+                                    if p.get_ident()
+                                        .is_some_and(|id| self.bound_locals.is_ident_active(id))
+                            )
+                        });
+                        if uses_bound {
+                            *self.found = true;
+                            return ControlFlow::Break(());
+                        }
+                    }
+                    ControlFlow::Continue(())
+                },
+            );
+            if *self.found {
+                return;
+            }
+        }
+        visit::visit_macro(self, node);
+    }
+}
+
+/// يتحقق من أن الكتلة تنشئ ربطًا لاستعارة شريحة مشتركة من أحد المعرّفات في `source_idents`
+/// (مثل `let prefix = &r[..4];` أو `let p = &log[0..4];`) وتستخدم ذلك المتغيّر المربوط
+/// داخل استدعاء `assert_eq!` ضمن نطاقه النشط.
+pub(super) fn block_has_shared_slice_borrow_in_assert_eq(
+    block: &Block,
+    source_idents: &[&str],
+) -> bool {
+    if source_idents.is_empty() {
+        return false;
+    }
+    let mut bound_locals = ScopeStack::new();
+    let mut found = false;
+    let mut finder = SliceBorrowAssertFinder {
+        source_idents,
+        bound_locals: &mut bound_locals,
+        found: &mut found,
+    };
+    finder.visit_block(block);
+    found
+}
