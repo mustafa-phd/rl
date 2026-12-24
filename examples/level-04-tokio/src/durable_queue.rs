@@ -207,6 +207,12 @@ pub enum JobError {
     /// إلغاء تعاوني استجابةً لإيقاف المجمّع الآمن (`Graceful Shutdown`) لتحرير عقد الإيجار مبكرًا.
     #[error("job cancelled for graceful shutdown")]
     CancelledForShutdown,
+    /// استنفاد حيّز معرّفات المهام (`JobId` بلغ `u64::MAX`).
+    #[error("job id space exhausted (u64::MAX)")]
+    JobIdExhausted,
+    /// استنفاد حيّز رموز التسييج (`LeaseToken` بلغ `u64::MAX`).
+    #[error("lease token space exhausted (u64::MAX)")]
+    LeaseTokenExhausted,
 }
 
 struct StoreInner {
@@ -232,22 +238,24 @@ impl Default for StoreInner {
 }
 
 impl StoreInner {
-    fn mint_job_id(&mut self) -> JobId {
-        let id = JobId::from_non_zero(self.next_id);
-        self.next_id = self
+    fn mint_job_id(&mut self) -> Result<JobId, JobError> {
+        let next = self
             .next_id
             .checked_add(1)
-            .expect("JobId space exhausted (u64::MAX)");
-        id
+            .ok_or(JobError::JobIdExhausted)?;
+        let id = JobId::from_non_zero(self.next_id);
+        self.next_id = next;
+        Ok(id)
     }
 
-    fn mint_lease_token(&mut self) -> LeaseToken {
-        let token = LeaseToken::from_non_zero(self.next_lease_token);
-        self.next_lease_token = self
+    fn mint_lease_token(&mut self) -> Result<LeaseToken, JobError> {
+        let next = self
             .next_lease_token
             .checked_add(1)
-            .expect("LeaseToken space exhausted (u64::MAX)");
-        token
+            .ok_or(JobError::LeaseTokenExhausted)?;
+        let token = LeaseToken::from_non_zero(self.next_lease_token);
+        self.next_lease_token = next;
+        Ok(token)
     }
 }
 
@@ -281,17 +289,17 @@ impl DurableJobStore {
         payload: impl Into<Arc<str>>,
         max_attempts: NonZeroU32,
         now: Instant,
-    ) -> EnqueueOutcome {
+    ) -> Result<EnqueueOutcome, JobError> {
         let id = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
 
             if let Some(&existing_id) = inner.by_idempotency_key.get(idempotency_key.as_ref()) {
-                return EnqueueOutcome::Duplicate(existing_id);
+                return Ok(EnqueueOutcome::Duplicate(existing_id));
             }
 
+            let id = inner.mint_job_id()?;
             let key: Arc<str> = idempotency_key.into();
             let payload: Arc<str> = payload.into();
-            let id = inner.mint_job_id();
             let record = JobRecord {
                 id,
                 idempotency_key: Arc::clone(&key),
@@ -307,7 +315,7 @@ impl DurableJobStore {
             id
         };
         self.notify.notify_one();
-        EnqueueOutcome::Enqueued(id)
+        Ok(EnqueueOutcome::Enqueued(id))
     }
 
     /// سحب ذرّي للمهمة التالية الجاهزة (`Queued` مع `run_at <= now` أو `Leased` منتهي الإيجار `locked_until <= now`
@@ -319,17 +327,17 @@ impl DurableJobStore {
         worker_id: impl Into<Arc<str>>,
         lease_duration: Duration,
         now: Instant,
-    ) -> Option<LeasedJob> {
+    ) -> Result<Option<LeasedJob>, JobError> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut candidate_id = None;
+        let mut candidate: Option<(bool, JobId)> = None;
 
         // 1) فحص العقود النشطة المنتهية أولًا (تُسترد أو تُنقل نهائيًا إلى DLQ وتُزال من الفهرس النشط)
         while let Some(&(locked_until, id)) = inner.leased_index.first() {
             if locked_until > now {
                 break;
             }
-            inner.leased_index.pop_first();
             let Some(job) = inner.jobs.get_mut(&id) else {
+                inner.leased_index.pop_first();
                 continue;
             };
             if job.attempts >= job.max_attempts.get() {
@@ -339,26 +347,32 @@ impl DurableJobStore {
                         job.max_attempts
                     ),
                 };
+                inner.leased_index.pop_first();
             } else {
-                candidate_id = Some(id);
+                candidate = Some((true, id));
                 break;
             }
         }
 
-        // 2) إذا لم يوجد عقد منتهٍ قابل للاسترداد، نسحب أقرب مهمة جاهزة من الفهرس النشط للطابور
-        if candidate_id.is_none()
+        // 2) إذا لم يوجد عقد منتهٍ قابل للاسترداد، نعاين أقرب مهمة جاهزة من الفهرس النشط للطابور
+        if candidate.is_none()
             && let Some(&(run_at, id)) = inner.queued_index.first()
             && run_at <= now
         {
-            inner.queued_index.pop_first();
-            candidate_id = Some(id);
+            candidate = Some((false, id));
         }
 
-        let candidate_id = candidate_id?;
-        let lease_token = inner.mint_lease_token();
+        let Some((from_leased, candidate_id)) = candidate else {
+            return Ok(None);
+        };
+        let lease_token = inner.mint_lease_token()?;
+        if from_leased {
+            inner.leased_index.pop_first();
+        } else {
+            inner.queued_index.pop_first();
+        }
         let locked_until = now + lease_duration;
-        let leased_job = {
-            let job = inner.jobs.get_mut(&candidate_id)?;
+        let Some(leased_job) = inner.jobs.get_mut(&candidate_id).map(|job| {
             job.attempts += 1;
             job.status = JobStatus::Leased {
                 owner: worker_id.into(),
@@ -373,10 +387,12 @@ impl DurableJobStore {
                 attempt: job.attempts,
                 max_attempts: job.max_attempts,
             }
+        }) else {
+            return Ok(None);
         };
         inner.leased_index.insert((locked_until, candidate_id));
 
-        Some(leased_job)
+        Ok(Some(leased_job))
     }
 
     /// دالة انتقال موحّدة تحت القفل تفحص ملكية العقد عبر `lease_token` ببحث واحد في `inner.jobs`
@@ -445,8 +461,8 @@ impl DurableJobStore {
     ///
     /// let store = DurableJobStore::new();
     /// let now = Instant::now();
-    /// store.enqueue("k", "p", const { NonZeroU32::new(1).unwrap() }, now);
-    /// let leased = store.claim_next("w", Duration::from_secs(5), now).unwrap();
+    /// store.enqueue("k", "p", const { NonZeroU32::new(1).unwrap() }, now).unwrap();
+    /// let leased = store.claim_next("w", Duration::from_secs(5), now).unwrap().unwrap();
     /// let _ = store.ack_completed(leased.lease_token, leased.id);
     /// ```
     pub fn ack_completed(&self, job_id: JobId, lease_token: LeaseToken) -> bool {
@@ -598,8 +614,8 @@ pub fn full_jitter_backoff(
     }
     // خلط حتمي عبر SplitMix64 المشترك لتوزيع التشتيت في النطاق [0, max_millis]
     let mixed = crate::dst_primitives::SplitMix64::new(jitter_seed).next_u64();
-    let jitter_ms = u64::try_from(u128::from(mixed) % (u128::from(max_millis) + 1))
-        .expect("remainder modulo u128::from(max_millis) + 1 always fits in u64");
+    let jitter_ms =
+        u64::try_from(u128::from(mixed) % (u128::from(max_millis) + 1)).unwrap_or(max_millis);
     Duration::from_millis(jitter_ms)
 }
 
@@ -783,29 +799,37 @@ where
         tokio::pin!(notified);
         notified.as_mut().enable();
 
-        let Some(job) = ctx.store.claim_next(
+        let job = match ctx.store.claim_next(
             Arc::clone(&ctx.config.worker_id),
             ctx.config.lease_duration.get(),
             Instant::now(),
-        ) else {
-            // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا وننتظر Notify أو أقرب موعد استحقاق دون polling ثابت
-            drop(permit);
-            match ctx.store.next_wake_deadline() {
-                Some(deadline) => {
-                    tokio::select! {
-                        biased;
-                        _ = ctx.cancel.cancelled() => break,
-                        _ = &mut notified => continue,
-                        _ = tokio::time::sleep_until(deadline) => continue,
+        ) {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا وننتظر Notify أو أقرب موعد استحقاق دون polling ثابت
+                drop(permit);
+                match ctx.store.next_wake_deadline() {
+                    Some(deadline) => {
+                        tokio::select! {
+                            biased;
+                            _ = ctx.cancel.cancelled() => break,
+                            _ = &mut notified => continue,
+                            _ = tokio::time::sleep_until(deadline) => continue,
+                        }
+                    }
+                    None => {
+                        tokio::select! {
+                            biased;
+                            _ = ctx.cancel.cancelled() => break,
+                            _ = &mut notified => continue,
+                        }
                     }
                 }
-                None => {
-                    tokio::select! {
-                        biased;
-                        _ = ctx.cancel.cancelled() => break,
-                        _ = &mut notified => continue,
-                    }
-                }
+            }
+            Err(_) => {
+                // استنفاد حيّز رموز التسييج: نوقف سحب عقود جديدة بنظافة دون ذعر
+                drop(permit);
+                break;
             }
         };
 
@@ -889,6 +913,16 @@ where
                         TaskOutcome::FencedStaleLease
                     } else {
                         match ctx.store.dead_letter(job_id, lease_token, err) {
+                            DeadLetterOutcome::MovedToDlq => TaskOutcome::DeadLettered,
+                            DeadLetterOutcome::StaleLeaseIgnored => TaskOutcome::FencedStaleLease,
+                        }
+                    }
+                }
+                Err(err @ (JobError::JobIdExhausted | JobError::LeaseTokenExhausted)) => {
+                    if lease_lost {
+                        TaskOutcome::FencedStaleLease
+                    } else {
+                        match ctx.store.dead_letter(job_id, lease_token, err.to_string()) {
                             DeadLetterOutcome::MovedToDlq => TaskOutcome::DeadLettered,
                             DeadLetterOutcome::StaleLeaseIgnored => TaskOutcome::FencedStaleLease,
                         }
@@ -1004,6 +1038,7 @@ mod tests {
                 Duration::from_secs(10),
                 Instant::now() + Duration::from_secs(60),
             )
+            .unwrap()
             .expect(expect_msg)
     }
 
@@ -1144,8 +1179,12 @@ mod tests {
         let store = DurableJobStore::new();
         let now = Instant::now();
 
-        let first = store.enqueue("order:1001:receipt", "payload-a", ATTEMPTS_3, now);
-        let second = store.enqueue("order:1001:receipt", "payload-a-dup", ATTEMPTS_3, now);
+        let first = store
+            .enqueue("order:1001:receipt", "payload-a", ATTEMPTS_3, now)
+            .unwrap();
+        let second = store
+            .enqueue("order:1001:receipt", "payload-a-dup", ATTEMPTS_3, now)
+            .unwrap();
 
         assert_eq!(first, EnqueueOutcome::Enqueued(jid(1)));
         assert_eq!(second, EnqueueOutcome::Duplicate(jid(1)));
@@ -1172,20 +1211,24 @@ mod tests {
         let initial_key: Arc<str> = Arc::from("order:zero-alloc");
         let initial_payload: Arc<str> = Arc::from("payload-original");
 
-        let first = store.enqueue(
-            Arc::clone(&initial_key),
-            Arc::clone(&initial_payload),
-            ATTEMPTS_3,
-            now,
-        );
+        let first = store
+            .enqueue(
+                Arc::clone(&initial_key),
+                Arc::clone(&initial_payload),
+                ATTEMPTS_3,
+                now,
+            )
+            .unwrap();
         assert_eq!(first, EnqueueOutcome::Enqueued(jid(1)));
 
-        let duplicate = store.enqueue(
-            ForbidArcConversion("order:zero-alloc"),
-            ForbidArcConversion("payload-ignored"),
-            ATTEMPTS_3,
-            now,
-        );
+        let duplicate = store
+            .enqueue(
+                ForbidArcConversion("order:zero-alloc"),
+                ForbidArcConversion("payload-ignored"),
+                ATTEMPTS_3,
+                now,
+            )
+            .unwrap();
         assert_eq!(duplicate, EnqueueOutcome::Duplicate(jid(1)));
 
         let stored = store.get_job(jid(1)).unwrap();
@@ -1199,22 +1242,28 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(10);
 
-        store.enqueue("invoice:42", "send-email", ATTEMPTS_3, t0);
+        store
+            .enqueue("invoice:42", "send-email", ATTEMPTS_3, t0)
+            .unwrap();
 
         // 1) العامل الأول يسحب المهمة ثم "يتعطل" دون ACK
-        let lease1 = store.claim_next("worker-a", lease, t0).unwrap();
+        let lease1 = store.claim_next("worker-a", lease, t0).unwrap().unwrap();
         assert_eq!(lease1.attempt, 1);
 
         // قبل انتهاء الإيجار لا يمكن لعامل آخر سحبها
         assert!(
             store
                 .claim_next("worker-b", lease, t0 + Duration::from_secs(5))
+                .unwrap()
                 .is_none()
         );
 
         // 2) بعد انتهاء locked_until يستردها العامل الثاني برمز تسييج جديد
         let t_reclaim = t0 + Duration::from_secs(11);
-        let lease2 = store.claim_next("worker-b", lease, t_reclaim).unwrap();
+        let lease2 = store
+            .claim_next("worker-b", lease, t_reclaim)
+            .unwrap()
+            .unwrap();
         assert_eq!(lease2.id, lease1.id);
         assert_eq!(lease2.attempt, 2);
         assert_ne!(lease2.lease_token, lease1.lease_token);
@@ -1237,8 +1286,10 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(10);
 
-        store.enqueue("video:transcode:9", "4k.mp4", ATTEMPTS_3, t0);
-        let claimed = store.claim_next("worker-slow", lease, t0).unwrap();
+        store
+            .enqueue("video:transcode:9", "4k.mp4", ATTEMPTS_3, t0)
+            .unwrap();
+        let claimed = store.claim_next("worker-slow", lease, t0).unwrap().unwrap();
 
         // عند الثانية 7 يمدّد العامل الحي إيجاره 10 ثوانٍ إضافية (حتى الثانية 17)
         let t_hb = t0 + Duration::from_secs(7);
@@ -1248,6 +1299,7 @@ mod tests {
         assert!(
             store
                 .claim_next("worker-other", lease, t0 + Duration::from_secs(12))
+                .unwrap()
                 .is_none()
         );
     }
@@ -1258,10 +1310,12 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(5);
 
-        store.enqueue("poison:7", "malformed-json", ATTEMPTS_2, t0);
+        store
+            .enqueue("poison:7", "malformed-json", ATTEMPTS_2, t0)
+            .unwrap();
 
         // المحاولة 1: تفشل فتُعاد جدولتها مع تراجع أُسّي
-        let j1 = store.claim_next("worker-1", lease, t0).unwrap();
+        let j1 = store.claim_next("worker-1", lease, t0).unwrap().unwrap();
         let backoff = full_jitter_backoff(
             Duration::from_millis(100),
             Duration::from_secs(5),
@@ -1276,7 +1330,10 @@ mod tests {
 
         // المحاولة 2 (الأخيرة): تفشل فتنتقل إلى DLQ
         let t_retry = t0 + backoff + Duration::from_millis(1);
-        let j2 = store.claim_next("worker-1", lease, t_retry).unwrap();
+        let j2 = store
+            .claim_next("worker-1", lease, t_retry)
+            .unwrap()
+            .unwrap();
         assert_eq!(j2.attempt, 2);
         assert_eq!(
             store.fail_or_dlq(
@@ -1299,6 +1356,7 @@ mod tests {
         assert!(
             store
                 .claim_next("worker-1", lease, t_retry + Duration::from_secs(60))
+                .unwrap()
                 .is_none()
         );
     }
@@ -1307,7 +1365,9 @@ mod tests {
     async fn paused_clock_heartbeat_renewal_keeps_slow_job_alive_past_initial_lease() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:slow-hb", "transcode", ATTEMPTS_3, now);
+        store
+            .enqueue("job:slow-hb", "transcode", ATTEMPTS_3, now)
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1344,6 +1404,7 @@ mod tests {
             assert!(
                 store
                     .claim_next("node-other", Duration::from_secs(5), Instant::now())
+                    .unwrap()
                     .is_none(),
                 "active heartbeat must keep lease renewed past initial lease_duration"
             );
@@ -1369,8 +1430,10 @@ mod tests {
     async fn graceful_shutdown_drains_inflight_and_releases_cancelled_leases() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:ok", "fast", ATTEMPTS_3, now);
-        store.enqueue("job:slow-cancel", "wait-for-shutdown", ATTEMPTS_3, now);
+        store.enqueue("job:ok", "fast", ATTEMPTS_3, now).unwrap();
+        store
+            .enqueue("job:slow-cancel", "wait-for-shutdown", ATTEMPTS_3, now)
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let started_slow = Arc::new(Notify::new());
@@ -1429,7 +1492,9 @@ mod tests {
     async fn aborted_worker_after_shutdown_grace_stops_heartbeat_and_allows_reclaim() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:hung-abort", "hang", ATTEMPTS_3, now);
+        store
+            .enqueue("job:hung-abort", "hang", ATTEMPTS_3, now)
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1471,6 +1536,7 @@ mod tests {
         tokio::time::advance(lease_duration + Duration::from_millis(60)).await;
         let reclaimed = store
             .claim_next("node-recovery", Duration::from_secs(5), Instant::now())
+            .unwrap()
             .expect("aborted job lease should expire once heartbeat stops");
         assert_eq!(reclaimed.id, jid(1));
         assert_eq!(reclaimed.attempt, 2);
@@ -1480,7 +1546,9 @@ mod tests {
     async fn panicking_handler_stops_heartbeat_and_allows_reclaim() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:panic-handler", "boom", ATTEMPTS_3, now);
+        store
+            .enqueue("job:panic-handler", "boom", ATTEMPTS_3, now)
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1521,6 +1589,7 @@ mod tests {
         tokio::time::advance(lease_duration + Duration::from_millis(60)).await;
         let reclaimed = store
             .claim_next("node-recovery", Duration::from_secs(5), Instant::now())
+            .unwrap()
             .expect("panicked job lease should expire once heartbeat stops");
         assert_eq!(reclaimed.id, jid(1));
         assert_eq!(reclaimed.attempt, 2);
@@ -1532,28 +1601,32 @@ mod tests {
         let t0 = Instant::now();
         let lease = Duration::from_secs(5);
 
-        store.enqueue("poison:expired", "crash-loop", ATTEMPTS_2, t0);
-        store.enqueue(
-            "healthy:next",
-            "ok",
-            ATTEMPTS_2,
-            t0 + Duration::from_secs(12),
-        );
+        store
+            .enqueue("poison:expired", "crash-loop", ATTEMPTS_2, t0)
+            .unwrap();
+        store
+            .enqueue(
+                "healthy:next",
+                "ok",
+                ATTEMPTS_2,
+                t0 + Duration::from_secs(12),
+            )
+            .unwrap();
 
         // المحاولة 1: يُسحب العقد ثم ينهار العامل دون fail_or_dlq
-        let j1 = store.claim_next("worker-1", lease, t0).unwrap();
+        let j1 = store.claim_next("worker-1", lease, t0).unwrap().unwrap();
         assert_eq!(j1.id, jid(1));
         assert_eq!(j1.attempt, 1);
 
         // المحاولة 2 (الأخيرة): ينتهي العقد فتُسترد المهمة ثم ينهار العامل مجددًا
         let t1 = t0 + Duration::from_secs(6);
-        let j2 = store.claim_next("worker-2", lease, t1).unwrap();
+        let j2 = store.claim_next("worker-2", lease, t1).unwrap().unwrap();
         assert_eq!(j2.id, jid(1));
         assert_eq!(j2.attempt, 2);
 
         // المحاولة 3: انتهى العقد وقد بلغت attempts == max_attempts (2)، فتنتقل إلى DLQ ويستمر المسح للمهمة التالية
         let t2 = t1 + Duration::from_secs(6);
-        let next = store.claim_next("worker-3", lease, t2).unwrap();
+        let next = store.claim_next("worker-3", lease, t2).unwrap().unwrap();
         assert_eq!(next.id, jid(2));
         assert_eq!(next.attempt, 1);
 
@@ -1568,6 +1641,7 @@ mod tests {
         assert!(
             store
                 .claim_next("worker-3", lease, t2 + Duration::from_secs(60))
+                .unwrap()
                 .is_none()
         );
     }
@@ -1576,8 +1650,12 @@ mod tests {
     async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
         let store = DurableJobStore::new();
         let now = Instant::now();
-        store.enqueue("job:victim", "victim", ATTEMPTS_3, now);
-        store.enqueue("job:sibling", "sibling", ATTEMPTS_3, now);
+        store
+            .enqueue("job:victim", "victim", ATTEMPTS_3, now)
+            .unwrap();
+        store
+            .enqueue("job:sibling", "sibling", ATTEMPTS_3, now)
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let victim_started = Arc::new(Notify::new());
@@ -1668,7 +1746,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stale_lease_on_ack_completed_counts_as_fenced_only() {
         let store = DurableJobStore::new();
-        store.enqueue("job:stale-ack", "ack", ATTEMPTS_3, Instant::now());
+        store
+            .enqueue("job:stale-ack", "ack", ATTEMPTS_3, Instant::now())
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1709,6 +1789,7 @@ mod tests {
                 Duration::from_secs(10),
                 Instant::now() + Duration::from_secs(200),
             )
+            .unwrap()
             .expect("job should be reclaimed before stale ack");
         assert_eq!(reclaimed.id, jid(1));
 
@@ -1723,7 +1804,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stale_lease_on_release_lease_counts_as_fenced_not_released_on_shutdown() {
         let store = DurableJobStore::new();
-        store.enqueue("job:stale-release", "release", ATTEMPTS_3, Instant::now());
+        store
+            .enqueue("job:stale-release", "release", ATTEMPTS_3, Instant::now())
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1756,6 +1839,7 @@ mod tests {
                 Duration::from_secs(10),
                 Instant::now() + Duration::from_secs(200),
             )
+            .unwrap()
             .expect("job should be reclaimed before shutdown release");
         assert_eq!(reclaimed.id, jid(1));
 
@@ -1767,7 +1851,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn stale_lease_on_fail_or_dlq_counts_as_fenced_not_retried() {
         let store = DurableJobStore::new();
-        store.enqueue("job:stale-fail", "fail", ATTEMPTS_3, Instant::now());
+        store
+            .enqueue("job:stale-fail", "fail", ATTEMPTS_3, Instant::now())
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
@@ -1810,6 +1896,7 @@ mod tests {
                 Duration::from_secs(10),
                 Instant::now() + Duration::from_secs(200),
             )
+            .unwrap()
             .expect("job should be reclaimed before stale fail_or_dlq");
         assert_eq!(reclaimed.id, jid(1));
 
@@ -1863,9 +1950,11 @@ mod tests {
         for i in 0..10_000u64 {
             let key = format!("history:{i}");
             let expected_id = jid(i + 1);
-            let outcome = store.enqueue(key, "completed-payload", ATTEMPTS_2, t0);
+            let outcome = store
+                .enqueue(key, "completed-payload", ATTEMPTS_2, t0)
+                .unwrap();
             assert_eq!(outcome, EnqueueOutcome::Enqueued(expected_id));
-            let claimed = store.claim_next("worker-hist", lease, t0).unwrap();
+            let claimed = store.claim_next("worker-hist", lease, t0).unwrap().unwrap();
             assert_eq!(claimed.id, expected_id);
             assert!(store.ack_completed(claimed.id, claimed.lease_token));
         }
@@ -1888,7 +1977,7 @@ mod tests {
         // 2) إضافة مهمة نشطة واحدة والتحقق من عمل O(log M) ومشاركة Arc<str> دون نسخ سلسل نصية
         let active_key: Arc<str> = Arc::from("active:after-10k");
         let active_payload: Arc<str> = Arc::from("zero-copy-payload");
-        let EnqueueOutcome::Enqueued(active_id) = store.enqueue(
+        let Ok(EnqueueOutcome::Enqueued(active_id)) = store.enqueue(
             Arc::clone(&active_key),
             Arc::clone(&active_payload),
             ATTEMPTS_2,
@@ -1897,7 +1986,10 @@ mod tests {
             panic!("expected new active job to be enqueued");
         };
 
-        let claimed = store.claim_next("worker-active", lease, t0).unwrap();
+        let claimed = store
+            .claim_next("worker-active", lease, t0)
+            .unwrap()
+            .unwrap();
         assert_eq!(claimed.id, active_id);
         assert!(Arc::ptr_eq(&claimed.idempotency_key, &active_key));
         assert!(Arc::ptr_eq(&claimed.payload, &active_payload));
@@ -1950,7 +2042,9 @@ mod tests {
 
         // 1) الإيقاظ الفوري عند enqueue
         let t_enq = Instant::now();
-        store.enqueue("wake:enqueue", "p1", ATTEMPTS_3, t_enq);
+        store
+            .enqueue("wake:enqueue", "p1", ATTEMPTS_3, t_enq)
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
             .await
             .expect("idle worker must wake immediately on enqueue");
@@ -1961,18 +2055,21 @@ mod tests {
 
         // 2) الإيقاظ الفوري عند release_lease (مهمة مؤجّرة مسبقًا تُحرَّر الآن)
         let t_rel = Instant::now();
-        store.enqueue(
-            "wake:release",
-            "p2",
-            ATTEMPTS_3,
-            t_rel + Duration::from_secs(60),
-        );
+        store
+            .enqueue(
+                "wake:release",
+                "p2",
+                ATTEMPTS_3,
+                t_rel + Duration::from_secs(60),
+            )
+            .unwrap();
         let manual_lease = store
             .claim_next(
                 "external-worker",
                 Duration::from_secs(60),
                 t_rel + Duration::from_secs(60),
             )
+            .unwrap()
             .expect("manual lease for release test");
         assert_eq!(manual_lease.id, jid(2));
         assert!(store.release_lease(manual_lease.id, manual_lease.lease_token, Instant::now()));
@@ -1986,18 +2083,21 @@ mod tests {
 
         // 3) الإيقاظ الفوري عند fail_or_dlq (إعادة جدولة بتأخير 0)
         let t_fail = Instant::now();
-        store.enqueue(
-            "wake:fail",
-            "p3",
-            ATTEMPTS_3,
-            t_fail + Duration::from_secs(60),
-        );
+        store
+            .enqueue(
+                "wake:fail",
+                "p3",
+                ATTEMPTS_3,
+                t_fail + Duration::from_secs(60),
+            )
+            .unwrap();
         let manual_lease2 = store
             .claim_next(
                 "external-worker",
                 Duration::from_secs(60),
                 t_fail + Duration::from_secs(60),
             )
+            .unwrap()
             .expect("manual lease for fail_or_dlq test");
         assert_eq!(manual_lease2.id, jid(3));
         assert_eq!(
@@ -2029,12 +2129,13 @@ mod tests {
         let now = Instant::now();
         let worker_id: Arc<str> = Arc::from("worker-zero-alloc");
 
-        store.enqueue("arc:1", "p1", ATTEMPTS_3, now);
-        store.enqueue("arc:2", "p2", ATTEMPTS_3, now);
+        store.enqueue("arc:1", "p1", ATTEMPTS_3, now).unwrap();
+        store.enqueue("arc:2", "p2", ATTEMPTS_3, now).unwrap();
 
         // 1) تحقق مباشر عبر claim_next مع Arc<str>
         let lease1 = store
             .claim_next(Arc::clone(&worker_id), Duration::from_secs(5), now)
+            .unwrap()
             .expect("first job should be claimed");
         let owner1 = match store.get_job(lease1.id).unwrap().status {
             JobStatus::Leased { owner, .. } => owner,
@@ -2089,9 +2190,12 @@ mod tests {
         // 1) اختبار مباشر على المخزن: dead_letter يحترم التسييج وينقل مباشرةً إلى DLQ من المحاولة الأولى
         let store = DurableJobStore::new();
         let t0 = Instant::now();
-        store.enqueue("perm:direct", "bad-schema", ATTEMPTS_3, t0);
+        store
+            .enqueue("perm:direct", "bad-schema", ATTEMPTS_3, t0)
+            .unwrap();
         let lease = store
             .claim_next("worker-1", Duration::from_secs(5), t0)
+            .unwrap()
             .unwrap();
         assert_eq!(lease.attempt, 1);
         assert_eq!(
@@ -2117,12 +2221,15 @@ mod tests {
                     Duration::from_secs(5),
                     t0 + Duration::from_secs(60)
                 )
+                .unwrap()
                 .is_none()
         );
 
         // 2) اختبار عبر مجمّع العمّال: JobError::Permanent ينقل إلى DLQ من المحاولة 1 رغم max_attempts == 3
         let pool_store = DurableJobStore::new();
-        pool_store.enqueue("perm:pool", "malformed", ATTEMPTS_3, Instant::now());
+        pool_store
+            .enqueue("perm:pool", "malformed", ATTEMPTS_3, Instant::now())
+            .unwrap();
         let cancel = CancellationToken::new();
         let handled = Arc::new(Notify::new());
         let handled_h = Arc::clone(&handled);
@@ -2163,7 +2270,9 @@ mod tests {
 
         // 3) تسييج JobError::Permanent عند استرداد العقد من عامل آخر قبل عودة المعالج
         let fence_store = DurableJobStore::new();
-        fence_store.enqueue("perm:fenced", "malformed", ATTEMPTS_3, Instant::now());
+        fence_store
+            .enqueue("perm:fenced", "malformed", ATTEMPTS_3, Instant::now())
+            .unwrap();
         let fence_cancel = CancellationToken::new();
         let started = Arc::new(Notify::new());
         let proceed = Arc::new(Notify::new());
@@ -2208,6 +2317,7 @@ mod tests {
                 Duration::from_secs(10),
                 Instant::now() + Duration::from_secs(200),
             )
+            .unwrap()
             .expect("job should be reclaimed before stale permanent error");
 
         proceed.notify_one();
@@ -2221,12 +2331,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cancelled_for_shutdown_outside_pool_shutdown_retries_and_exhausts_attempts() {
         let store = DurableJobStore::new();
-        store.enqueue(
-            "buggy:cancel",
-            "spurious-cancel",
-            ATTEMPTS_2,
-            Instant::now(),
-        );
+        store
+            .enqueue(
+                "buggy:cancel",
+                "spurious-cancel",
+                ATTEMPTS_2,
+                Instant::now(),
+            )
+            .unwrap();
 
         let cancel = CancellationToken::new();
         let attempts_seen = Arc::new(AtomicUsize::new(0));
@@ -2289,5 +2401,49 @@ mod tests {
         let secs = NonZeroDuration::from_secs(3).expect("3s is non-zero");
         assert_eq!(secs.get(), Duration::from_secs(3));
         assert!(one_ns < ms && ms < secs);
+    }
+
+    #[test]
+    fn mint_job_id_and_mint_lease_token_return_overflow_errors_at_u64_max() {
+        let mut inner = StoreInner {
+            next_id: NonZeroU64::MAX,
+            next_lease_token: NonZeroU64::MAX,
+            ..Default::default()
+        };
+        assert_eq!(inner.mint_job_id(), Err(JobError::JobIdExhausted));
+        assert_eq!(inner.next_id, NonZeroU64::MAX);
+
+        assert_eq!(inner.mint_lease_token(), Err(JobError::LeaseTokenExhausted));
+        assert_eq!(inner.next_lease_token, NonZeroU64::MAX);
+
+        // التحقق من تمرير الأخطاء عبر واجهتَي DurableJobStore::enqueue و claim_next دون فقدان المهمة
+        let store = DurableJobStore::new();
+        let now = Instant::now();
+        store.inner.lock().unwrap().next_id = NonZeroU64::MAX;
+        assert_eq!(
+            store.enqueue("overflow:job", "payload", ATTEMPTS_2, now),
+            Err(JobError::JobIdExhausted)
+        );
+
+        // إعادة ضبط next_id لإدراج مهمة صالحة ثم استنفاد next_lease_token عند claim_next
+        store.inner.lock().unwrap().next_id = NonZeroU64::MIN;
+        let outcome = store
+            .enqueue("overflow:lease", "payload", ATTEMPTS_2, now)
+            .expect("enqueue must succeed after resetting next_id");
+        let EnqueueOutcome::Enqueued(job_id) = outcome else {
+            panic!("expected fresh job");
+        };
+        store.inner.lock().unwrap().next_lease_token = NonZeroU64::MAX;
+        assert_eq!(
+            store.claim_next("worker-overflow", Duration::from_secs(5), now),
+            Err(JobError::LeaseTokenExhausted)
+        );
+        // يجب أن تبقى المهمة في الفهرس النشط قابلة للسحب بعد استعادة الرموز
+        store.inner.lock().unwrap().next_lease_token = NonZeroU64::MIN;
+        let claimed = store
+            .claim_next("worker-recovery", Duration::from_secs(5), now)
+            .expect("claim must succeed")
+            .expect("job must remain queued after lease token exhaustion");
+        assert_eq!(claimed.id, job_id);
     }
 }

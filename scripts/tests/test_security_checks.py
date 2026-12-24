@@ -5786,6 +5786,63 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
         self.assertIn("`aud`", joined, errors)
         self.assertIn("`exp: usize`", joined, errors)
 
+    def test_level04_tokio_no_production_panics_guardrail(self) -> None:
+        repo_root = SCRIPTS_DIR.parent
+        # 1) Real examples/level-04-tokio/src/ files must pass with zero panic violations
+        src_root = repo_root / "examples" / "level-04-tokio" / "src"
+        real_errors: list[str] = []
+        for rs_file in sorted(src_root.rglob("*.rs")):
+            text = rs_file.read_text(encoding="utf-8")
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, text, repo_root, real_errors
+            )
+        panic_errors = [e for e in real_errors if "level04-tokio-no-panic lint" in e]
+        self.assertEqual(panic_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "level-04-tokio" / "src" / "sample.rs"
+            target.parent.mkdir(parents=True)
+
+            # 2) Negative: production .expect() and assert_eq! must be rejected
+            bad_code = (
+                "pub fn bad_fn(x: Option<u32>, a: u32, b: u32) -> u32 {\n"
+                '    assert_eq!(a, b, "conflict");\n'
+                '    x.expect("must exist")\n'
+                "}\n"
+            )
+            target.write_text(bad_code, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                target, bad_code, root, errors
+            )
+            panic_hits = [e for e in errors if "level04-tokio-no-panic lint" in e]
+            self.assertEqual(len(panic_hits), 2, panic_hits)
+            self.assertTrue(any("assert_eq!(...)" in e for e in panic_hits))
+            self.assertTrue(any(".expect(...)" in e for e in panic_hits))
+
+            # 3) Positive: Result propagation in production, expect/assert_eq! only inside #[cfg(test)]
+            good_code = (
+                "pub fn good_fn(x: Option<u32>) -> Result<u32, &'static str> {\n"
+                '    x.ok_or("missing")\n'
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n"
+                "    #[test]\n"
+                "    fn test_good() {\n"
+                '        assert_eq!(good_fn(Some(7)).expect("ok"), 7);\n'
+                "    }\n"
+                "}\n"
+            )
+            target.write_text(good_code, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                target, good_code, root, errors
+            )
+            panic_hits = [e for e in errors if "level04-tokio-no-panic lint" in e]
+            self.assertEqual(panic_hits, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -595,7 +595,7 @@ impl BftCluster {
     }
 
     /// يُشغّل جولة صادقة يقترح فيها القائد كتلة واحدة لجميع النسخ الصادقة.
-    pub fn run_honest_view(&mut self, proposal: &Proposal) -> ViewOutcome {
+    pub fn run_honest_view(&mut self, proposal: &Proposal) -> Result<ViewOutcome, BftError> {
         let mut prepare_signers = SignerSet::new();
         let mut new_equivocations = Vec::new();
 
@@ -628,8 +628,7 @@ impl BftCluster {
                 prepare_signers,
                 self.quorum_size,
                 node_count,
-            )
-            .expect("cluster prepare votes satisfy quorum and replica bounds");
+            )?;
             let mut commit_signers = SignerSet::new();
             for replica in &mut self.replicas {
                 if replica.behavior == ReplicaBehavior::Honest
@@ -653,8 +652,7 @@ impl BftCluster {
                     commit_signers,
                     self.quorum_size,
                     node_count,
-                )
-                .expect("cluster commit votes satisfy quorum and replica bounds");
+                )?;
                 for replica in &mut self.replicas {
                     replica.observe_commit_qc(&commit_qc);
                 }
@@ -662,17 +660,20 @@ impl BftCluster {
             }
         }
 
-        ViewOutcome {
+        Ok(ViewOutcome {
             view: proposal.view,
             prepare_qcs,
             commit_qcs,
             equivocations: new_equivocations,
             safety_preserved: true,
-        }
+        })
     }
 
     /// يُنفّذ تسلسلًا متعدد الجولات من المقترحات الصادقة بالترتيب (مع تمرير `justify_qc` لكل جولة).
-    pub fn run_view_sequence(&mut self, proposals: &[Proposal]) -> Vec<ViewOutcome> {
+    pub fn run_view_sequence(
+        &mut self,
+        proposals: &[Proposal],
+    ) -> Result<Vec<ViewOutcome>, BftError> {
         proposals
             .iter()
             .map(|proposal| self.run_honest_view(proposal))
@@ -900,7 +901,9 @@ mod tests {
             justify_qc: None,
         };
 
-        let outcome = cluster.run_honest_view(&proposal);
+        let outcome = cluster
+            .run_honest_view(&proposal)
+            .expect("honest view must succeed");
         assert!(outcome.safety_preserved);
         assert_eq!(outcome.prepare_qcs.len(), 1);
         assert_eq!(outcome.commit_qcs.len(), 1);
@@ -1012,7 +1015,9 @@ mod tests {
             justify_qc: None,
         };
 
-        let out_v1 = cluster.run_honest_view(&v1_proposal);
+        let out_v1 = cluster
+            .run_honest_view(&v1_proposal)
+            .expect("v1 honest view must succeed");
         assert_eq!(out_v1.commit_qcs.len(), 1);
         let lock_qc_v1 = out_v1.prepare_qcs[0];
         for id in 0..3 {
@@ -1026,7 +1031,9 @@ mod tests {
             payload: Arc::from("tx:conflict:b"),
             justify_qc: None,
         };
-        let out_v2_none = cluster.run_honest_view(&v2_no_justify);
+        let out_v2_none = cluster
+            .run_honest_view(&v2_no_justify)
+            .expect("v2 no-justify view must succeed");
         assert!(out_v2_none.prepare_qcs.is_empty());
         assert!(out_v2_none.commit_qcs.is_empty());
 
@@ -1037,7 +1044,9 @@ mod tests {
             payload: Arc::from("tx:conflict:b"),
             justify_qc: Some(lock_qc_v1),
         };
-        let out_v2_stale = cluster.run_honest_view(&v2_stale_justify);
+        let out_v2_stale = cluster
+            .run_honest_view(&v2_stale_justify)
+            .expect("v2 stale-justify view must succeed");
         assert!(out_v2_stale.prepare_qcs.is_empty());
         assert!(out_v2_stale.commit_qcs.is_empty());
 
@@ -1060,27 +1069,29 @@ mod tests {
             4,
         )
         .expect("valid commit QC");
-        let rejected = cluster.run_view_sequence(&[
-            Proposal {
-                view: v(3),
-                block_id: b(0xBB),
-                payload: Arc::from("under-quorum"),
-                justify_qc: Some(smaller_quorum_qc),
-            },
-            Proposal {
-                view: v(3),
-                block_id: b(0xBB),
-                payload: Arc::from("wrong-phase"),
-                justify_qc: Some(wrong_phase_qc),
-            },
-            // جولة أقدم من locked_qc.view تُرفض حتى لنفس الكتلة
-            Proposal {
-                view: v(0),
-                block_id: b(0xAA),
-                payload: Arc::from("stale-view"),
-                justify_qc: None,
-            },
-        ]);
+        let rejected = cluster
+            .run_view_sequence(&[
+                Proposal {
+                    view: v(3),
+                    block_id: b(0xBB),
+                    payload: Arc::from("under-quorum"),
+                    justify_qc: Some(smaller_quorum_qc),
+                },
+                Proposal {
+                    view: v(3),
+                    block_id: b(0xBB),
+                    payload: Arc::from("wrong-phase"),
+                    justify_qc: Some(wrong_phase_qc),
+                },
+                // جولة أقدم من locked_qc.view تُرفض حتى لنفس الكتلة
+                Proposal {
+                    view: v(0),
+                    block_id: b(0xAA),
+                    payload: Arc::from("stale-view"),
+                    justify_qc: None,
+                },
+            ])
+            .expect("view sequence must succeed");
         for out in rejected {
             assert!(out.prepare_qcs.is_empty());
             assert!(out.commit_qcs.is_empty());
@@ -1101,12 +1112,14 @@ mod tests {
             BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(3)])).expect("valid cluster");
 
         // جولة 1: تقفل النسخ الصادقة على الكتلة 0xAA عند view = 1
-        let out_v1 = cluster.run_honest_view(&Proposal {
-            view: v(1),
-            block_id: b(0xAA),
-            payload: Arc::from("tx:v1:a"),
-            justify_qc: None,
-        });
+        let out_v1 = cluster
+            .run_honest_view(&Proposal {
+                view: v(1),
+                block_id: b(0xAA),
+                payload: Arc::from("tx:v1:a"),
+                justify_qc: None,
+            })
+            .expect("v1 honest view must succeed");
         assert_eq!(out_v1.commit_qcs.len(), 1);
         assert_eq!(cluster.replicas()[0].locked_qc().unwrap().view(), v(1));
 
@@ -1120,12 +1133,14 @@ mod tests {
             4,
         )
         .expect("valid higher prepare QC");
-        let out_v3 = cluster.run_honest_view(&Proposal {
-            view: v(3),
-            block_id: b(0xBB),
-            payload: Arc::from("tx:v3:b"),
-            justify_qc: Some(higher_prepare_qc),
-        });
+        let out_v3 = cluster
+            .run_honest_view(&Proposal {
+                view: v(3),
+                block_id: b(0xBB),
+                payload: Arc::from("tx:v3:b"),
+                justify_qc: Some(higher_prepare_qc),
+            })
+            .expect("v3 honest view must succeed");
         assert!(out_v3.safety_preserved);
         assert_eq!(out_v3.prepare_qcs.len(), 1);
         assert_eq!(out_v3.commit_qcs.len(), 1);
@@ -1240,12 +1255,14 @@ mod tests {
             BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(3)])).expect("valid cluster");
 
         // جولة 1: تقفل النسخ الصادقة على الكتلة 0xAA عند view = 1
-        let out_v1 = cluster.run_honest_view(&Proposal {
-            view: v(1),
-            block_id: b(0xAA),
-            payload: Arc::from("tx:v1:a"),
-            justify_qc: None,
-        });
+        let out_v1 = cluster
+            .run_honest_view(&Proposal {
+                view: v(1),
+                block_id: b(0xAA),
+                payload: Arc::from("tx:v1:a"),
+                justify_qc: None,
+            })
+            .expect("v1 honest view must succeed");
         assert_eq!(out_v1.commit_qcs.len(), 1);
         let lock_qc_v1 = out_v1.prepare_qcs[0];
 
@@ -1266,7 +1283,9 @@ mod tests {
             justify_qc: Some(mismatched_justify_qc),
         };
 
-        let out_v3 = cluster.run_honest_view(&adversarial_proposal);
+        let out_v3 = cluster
+            .run_honest_view(&adversarial_proposal)
+            .expect("adversarial honest view must succeed");
         assert!(
             out_v3.prepare_qcs.is_empty(),
             "replicas must reject a proposal whose block_id differs from justify_qc.block_id"
@@ -1378,12 +1397,14 @@ mod tests {
         assert!(delayed_prepare_qc_v1.matches_cluster(Phase::Prepare, cluster.quorum_size(), 4));
 
         // في الأثناء تقدّمت الجولة 2 وأقفلت جميع النسخ الصادقة على الكتلة 0x22
-        let out_v2 = cluster.run_honest_view(&Proposal {
-            view: v(2),
-            block_id: b(0x22),
-            payload: Arc::from("tx:v2:locked"),
-            justify_qc: None,
-        });
+        let out_v2 = cluster
+            .run_honest_view(&Proposal {
+                view: v(2),
+                block_id: b(0x22),
+                payload: Arc::from("tx:v2:locked"),
+                justify_qc: None,
+            })
+            .expect("v2 honest view must succeed");
         assert_eq!(out_v2.commit_qcs.len(), 1);
         let lock_qc_v2 = out_v2.prepare_qcs[0];
 
@@ -1655,6 +1676,26 @@ mod tests {
                 min_nodes: BftCluster::MIN_NODES,
                 max_nodes: SignerSet::MAX_NODES,
             }
+        );
+    }
+
+    #[test]
+    fn run_honest_view_propagates_typed_bft_error_without_panicking() {
+        let mut cluster =
+            BftCluster::try_with_standard_quorum(4, BTreeSet::new()).expect("valid 4-node cluster");
+        // حقن حالة داخلية مخالفة لحدود الموقّعين لاختبار تمرير خطأ QuorumCertificate::try_new عبر Result
+        cluster.replicas[0].id = r(99);
+
+        let proposal = Proposal {
+            view: v(1),
+            block_id: b(0x42),
+            payload: Arc::from("tx:err:propagation"),
+            justify_qc: None,
+        };
+
+        assert_eq!(
+            cluster.run_honest_view(&proposal),
+            Err(BftError::SignerOutOfRange { node_count: 4 })
         );
     }
 }

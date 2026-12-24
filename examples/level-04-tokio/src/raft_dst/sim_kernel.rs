@@ -67,8 +67,7 @@ pub trait Rng {
     fn gen_range_inclusive(&mut self, low: u64, high: u64) -> u64 {
         assert!(low <= high, "gen_range_inclusive requires low <= high");
         let span = u128::from(high - low) + 1;
-        let offset = u64::try_from(u128::from(self.next_u64()) % span)
-            .expect("offset modulo inclusive span always fits in u64");
+        let offset = u64::try_from(u128::from(self.next_u64()) % span).unwrap_or(high - low);
         low + offset
     }
 

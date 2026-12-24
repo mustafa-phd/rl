@@ -910,6 +910,10 @@ def verify_rust_file_security_drift_guardrails(
         verify_blocking_in_async_guardrails(
             filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
         )
+        if rel.as_posix().startswith("examples/level-04-tokio/src/"):
+            verify_level04_tokio_no_production_panics(
+                filtered_raw, code, rel.as_posix(), errors
+            )
 
 
 def verify_jwt_claims_guardrails(
@@ -2561,6 +2565,30 @@ _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
 )
 
 _PROD_PANIC_METHOD_RE = re.compile(r"\.\s*(expect|unwrap)\s*\(")
+
+
+_LEVEL04_TOKIO_PROD_PANIC_RE = re.compile(
+    r"\.\s*(expect)\s*\(|\b(assert_eq!)\s*[\(\[\{]"
+)
+
+
+def verify_level04_tokio_no_production_panics(
+    filtered_raw: str,
+    masked_code: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Reject production `.expect()` and `assert_eq!` panics in `examples/level-04-tokio/src/`
+    outside `#[cfg(test)]` items."""
+    prod_masked = _strip_cfg_test_items(masked_code)
+    for m in _LEVEL04_TOKIO_PROD_PANIC_RE.finditer(prod_masked):
+        line_no = filtered_raw.count("\n", 0, m.start()) + 1
+        token = f".{m.group(1)}(...)" if m.group(1) else f"{m.group(2)}(...)"
+        errors.append(
+            f"{rel_posix}:{line_no}: level04-tokio-no-panic lint: production code in "
+            f"`examples/level-04-tokio/src/` calls `{token}` outside `#[cfg(test)]`; "
+            "return a typed `Result` error instead of panicking"
+        )
 
 
 def verify_canonical_encoder_no_panics(

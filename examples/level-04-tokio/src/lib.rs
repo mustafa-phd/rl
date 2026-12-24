@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 /// أمر يُرسل إلى عامل خلفي عبر `mpsc` مع قناة `oneshot` لإرجاع الرد مباشرة.
@@ -206,15 +206,50 @@ impl Drop for ActiveCountGuard {
     }
 }
 
-/// تشغيل مهام Tokio متزامنة بسقف صارم عبر `Semaphore::acquire_owned`.
+/// أخطاء تنفيذ المهام المتزامنة المقيّدة عبر [`run_with_semaphore_limit`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BoundedRunError {
+    /// أُغلق الـ `Semaphore` قبل الحصول على تصريح تنفيذ جديد.
+    #[error("semaphore closed while acquiring permit")]
+    SemaphoreClosed,
+    /// أطلقت إحدى المهام المتزامنة ذعرًا (`panic`)، فأُلغيت المهام الشقيقة تلقائيًا عبر `JoinSet`.
+    #[error("bounded task panicked: {message}")]
+    TaskPanicked { message: String },
+    /// أُلغيت إحدى المهام المتزامنة قبل اكتمالها.
+    #[error("bounded task was cancelled")]
+    TaskCancelled,
+}
+
+fn map_bounded_join<T>(
+    joined: Result<(usize, T), JoinError>,
+) -> Result<(usize, T), BoundedRunError> {
+    match joined {
+        Ok(item) => Ok(item),
+        Err(err) if err.is_panic() => {
+            let payload = err.into_panic();
+            let message = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "non-string panic payload".to_string()
+            };
+            Err(BoundedRunError::TaskPanicked { message })
+        }
+        Err(_) => Err(BoundedRunError::TaskCancelled),
+    }
+}
+
+/// تشغيل مهام Tokio متزامنة بسقف صارم عبر `Semaphore::acquire_owned` وتزامن مهيكل عبر `JoinSet`.
 ///
 /// يُحرَّر التصريح (`OwnedSemaphorePermit`) ويُنقص عدّاد النشاط تلقائيًا عبر RAII عند انتهاء المهمة
-/// أو إلغائها أو حدوث panic داخل `work(item).await`.
+/// أو إلغائها أو حدوث `panic` داخل `work(item).await`. وعند فشل أي مهمة أو إسقاط المستقبل من المستدعي،
+/// يُلغي `JoinSet` جميع المهام الشقيقة تلقائيًا دون ترك مهام زومبي منفصلة.
 pub async fn run_with_semaphore_limit<I, F, Fut, T>(
     items: I,
     max_concurrent: NonZeroUsize,
     work: F,
-) -> BoundedRunStats<T>
+) -> Result<BoundedRunStats<T>, BoundedRunError>
 where
     I: IntoIterator,
     I::Item: Send + 'static,
@@ -227,33 +262,63 @@ where
     let peak = Arc::new(AtomicUsize::new(0));
     let work = Arc::new(work);
 
-    let mut handles = Vec::new();
-    for item in items {
-        let permit = Arc::clone(&semaphore)
-            .acquire_owned()
-            .await
-            .expect("semaphore closed unexpectedly");
+    let mut join_set = JoinSet::new();
+    let mut indexed_results = Vec::new();
+
+    for (idx, item) in items.into_iter().enumerate() {
+        let permit = loop {
+            tokio::select! {
+                biased;
+                Some(joined) = join_set.join_next(), if !join_set.is_empty() => {
+                    match map_bounded_join(joined) {
+                        Ok(res) => indexed_results.push(res),
+                        Err(err) => {
+                            join_set.shutdown().await;
+                            return Err(err);
+                        }
+                    }
+                }
+                acquired = Arc::clone(&semaphore).acquire_owned() => {
+                    match acquired {
+                        Ok(permit) => break permit,
+                        Err(_) => {
+                            join_set.shutdown().await;
+                            return Err(BoundedRunError::SemaphoreClosed);
+                        }
+                    }
+                }
+            }
+        };
+
         let active = Arc::clone(&active);
         let peak = Arc::clone(&peak);
         let work = Arc::clone(&work);
 
-        handles.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             let _permit = permit; // يُحرَّر تلقائيًا عند خروج النطاق بعد حارس العدّاد
             let _active_guard = ActiveCountGuard::enter(active, &peak);
 
-            work(item).await
-        }));
+            (idx, work(item).await)
+        });
     }
 
-    let mut results = Vec::with_capacity(handles.len());
-    for handle in handles {
-        results.push(handle.await.expect("bounded task panicked"));
+    while let Some(joined) = join_set.join_next().await {
+        match map_bounded_join(joined) {
+            Ok(res) => indexed_results.push(res),
+            Err(err) => {
+                join_set.shutdown().await;
+                return Err(err);
+            }
+        }
     }
 
-    BoundedRunStats {
+    indexed_results.sort_unstable_by_key(|(idx, _)| *idx);
+    let results = indexed_results.into_iter().map(|(_, val)| val).collect();
+
+    Ok(BoundedRunStats {
         results,
         max_observed_concurrency: peak.load(Ordering::Acquire),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -452,10 +517,99 @@ mod tests {
                 n * 2
             }
         })
-        .await;
+        .await
+        .expect("bounded run must succeed");
 
         assert_eq!(stats.results, vec![0, 2, 4, 6, 8, 10]);
         assert_eq!(stats.max_observed_concurrency, limit.get());
+    }
+
+    #[tokio::test]
+    async fn run_with_semaphore_limit_aborts_siblings_on_task_panic() {
+        struct DropTracker(Arc<AtomicUsize>);
+        impl Drop for DropTracker {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        let limit = const { NonZeroUsize::new(2).unwrap() };
+        let sibling_entered = Arc::new(tokio::sync::Notify::new());
+        let sibling_dropped = Arc::new(AtomicUsize::new(0));
+
+        let err = run_with_semaphore_limit([0u32, 1u32], limit, {
+            let sibling_entered = Arc::clone(&sibling_entered);
+            let sibling_dropped = Arc::clone(&sibling_dropped);
+            move |id| {
+                let sibling_entered = Arc::clone(&sibling_entered);
+                let sibling_dropped = Arc::clone(&sibling_dropped);
+                async move {
+                    if id == 0 {
+                        let _tracker = DropTracker(sibling_dropped);
+                        sibling_entered.notify_one();
+                        std::future::pending::<u32>().await
+                    } else {
+                        sibling_entered.notified().await;
+                        panic!("boom in sibling");
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            err,
+            BoundedRunError::TaskPanicked {
+                message: "boom in sibling".to_string(),
+            }
+        );
+        assert_eq!(sibling_dropped.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn run_with_semaphore_limit_aborts_siblings_on_early_drop() {
+        let limit = const { NonZeroUsize::new(2).unwrap() };
+        let (started_tx, mut started_rx) = mpsc::channel::<()>(2);
+        let (drop_tx, mut drop_rx) = mpsc::channel::<()>(2);
+
+        struct DropSignal(Option<mpsc::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.try_send(());
+                }
+            }
+        }
+
+        {
+            let fut = run_with_semaphore_limit([0u32, 1u32], limit, move |_| {
+                let started_tx = started_tx.clone();
+                let drop_tx = drop_tx.clone();
+                async move {
+                    let _signal = DropSignal(Some(drop_tx));
+                    let _ = started_tx.send(()).await;
+                    std::future::pending::<()>().await;
+                }
+            });
+            tokio::pin!(fut);
+
+            // استطلاع المستقبل حتى تبدأ المهمتان فعليًا، ثم إسقاطه مبكرًا
+            tokio::select! {
+                _ = &mut fut => panic!("pending tasks must not complete"),
+                _ = async {
+                    started_rx.recv().await.unwrap();
+                    started_rx.recv().await.unwrap();
+                } => {}
+            }
+        } // إسقاط fut هنا يُسقط JoinSet ويلغي المهمتين الشقيقتين تلقائيًا
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            drop_rx.recv().await.unwrap();
+            drop_rx.recv().await.unwrap();
+        })
+        .await
+        .expect("all sibling tasks must be aborted on early drop");
     }
 
     #[tokio::test]
