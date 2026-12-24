@@ -50,7 +50,8 @@ impl Error for TimeoutError {
 let err = TimeoutError("abc".parse::<u32>().unwrap_err());
 let cause = err.source().expect("يوجد سبب داخلي");
 assert!(cause.downcast_ref::<ParseIntError>().is_some());
-println!("{err} -> {cause}"); // فشل تحليل المهلة -> invalid digit found in string
+println!("{err} -> {cause}");
+// فشل تحليل المهلة -> invalid digit found in string
 ```
 
 ## مثال عملي: هرمية أخطاء مكتبة متكاملة مع `From` وعامل `?`
@@ -396,7 +397,8 @@ let bt_state = match err.backtrace.status() {
     BacktraceStatus::Unsupported => "unsupported",
     _ => "other",
 };
-println!("chain={} | backtrace={bt_state}", chain.len()); // chain=2 | backtrace=disabled
+println!("chain={} | backtrace={bt_state}", chain.len());
+// chain=2 | backtrace=disabled
 ```
 
 ### مثال عملي (2): ربط `take_hook` و `set_hook` لقياس الانهيارات بأمان
@@ -423,7 +425,8 @@ panic::set_hook(Box::new(move |info| {
 assert!(panic::catch_unwind(|| panic!("فشل فحص التوقيع")).is_err());
 let records = telemetry.lock().expect("القفل سليم");
 assert!(records.len() == 1 && records[0].contains("فشل فحص التوقيع"));
-println!("hook={}", records[0]); // hook=<file>:<line> | فشل فحص التوقيع
+println!("hook={}", records[0]);
+// hook=<file>:<line> | فشل فحص التوقيع
 ```
 
 ### د) تشخيصات النطاق المصدري للمترجمات والمحلّلات (`miette` و `ariadne`)
@@ -568,7 +571,8 @@ fn validate_token(t: &str) -> Result<&str, AuthError> {
 assert_eq!(validate_token(""), Err(AuthError::EmptyToken));
 assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
 assert_eq!(validate_token("token1234"), Ok("token1234"));
-println!("auth errors ok"); // auth errors ok
+println!("auth errors ok");
+// auth errors ok
 ```
 
 </details>
