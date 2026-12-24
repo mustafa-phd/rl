@@ -69,6 +69,8 @@ from verifier.core import (  # noqa: E402
     DEFAULT_MAX_LIST_BLOCK_ITEMS,
     DEFAULT_MAX_README_TABLE_ROW_CHARS,
     DEFAULT_MAX_RUST_BLOCK_LINES,
+    DEFAULT_MAX_RUST_LINE_CHARS,
+    DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
     DEFAULT_MAX_UNLINKED_SOURCE_CHARS,
     DEFAULT_MIN_INTERLEAVED_PROSE_LINES,
     DEFAULT_POST_TABLE_HIGH_MIN_SHARED_TOKENS,
@@ -1057,6 +1059,137 @@ def verify_rust_block_length(
             f"{rel}:{block.line_no}: rust code block has {line_count} lines "
             f"(exceeds len guardrail limit of {max_lines} lines); split into smaller "
             "progressive chunks interleaved with explanations"
+        )
+
+
+SINGLE_LINE_RUST_ITEM_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|struct)\b.*\{(.+)\}\s*$"
+)
+
+# Ratchet table for pre-existing legacy lessons outside Level 10 so they cannot regress
+# while every clean lesson (including all of Level 10) enforces zero jammed lines strictly.
+JAMMED_RUST_LINE_RATCHET: Dict[str, int] = {
+    "level-02-domain-and-abstractions/02-typestate-and-invariants.md": 1,
+    "level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md": 1,
+    "level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md": 8,
+    "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md": 2,
+    "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md": 1,
+    "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md": 13,
+    "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md": 2,
+    "level-06-web-and-application-security/01-authentication-identity-and-ato.md": 1,
+    "level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md": 2,
+    "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 1,
+    "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md": 6,
+    "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 1,
+    "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md": 1,
+    "level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md": 3,
+    "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md": 1,
+    "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md": 4,
+    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md": 7,
+    "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md": 10,
+    "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md": 4,
+    "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 1,
+    "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md": 1,
+}
+
+
+def _strip_trailing_rust_line_comment(line: str) -> str:
+    """Strip a trailing `// ...` comment outside double-quoted string literals."""
+    in_str = False
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "/" and i + 1 < n and line[i + 1] == "/":
+                return line[:i].rstrip()
+        i += 1
+    return line.rstrip()
+
+
+def verify_rust_block_line_length(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
+    max_single_line_item_chars: int = DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
+) -> None:
+    """Enforce jammed-line and single-line `impl`/`struct` guardrails on a Rust block."""
+    if max_chars <= 0 and max_single_line_item_chars <= 0:
+        return
+    rel = block.file_path.relative_to(repo_root)
+    for offset, raw_line in enumerate(block.body.splitlines(), start=1):
+        code = _strip_trailing_rust_line_comment(raw_line)
+        line_no = block.line_no + offset
+        if max_chars > 0 and len(code) > max_chars:
+            errors.append(
+                f"{rel}:{line_no}: jammed-rust-line lint: Rust code line has {len(code)} chars "
+                f"(exceeds guardrail limit of {max_chars} chars); wrap across readable lines"
+            )
+            continue
+        stripped = code.strip()
+        if max_single_line_item_chars > 0 and len(stripped) > max_single_line_item_chars:
+            m = SINGLE_LINE_RUST_ITEM_RE.match(stripped)
+            if m and m.group(1).strip():
+                errors.append(
+                    f"{rel}:{line_no}: jammed-rust-line lint: single-line `impl`/`struct` block "
+                    f"has {len(stripped)} chars (exceeds {max_single_line_item_chars} chars); "
+                    "format across multiple readable lines"
+                )
+
+
+def verify_lesson_rust_line_lengths(
+    file_path: pathlib.Path,
+    rust_blocks: List[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
+    max_single_line_item_chars: int = DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
+    ratchet_table: Optional[Dict[str, int]] = None,
+) -> None:
+    """Run jammed-line checks across a lesson's Rust blocks with legacy ratchet enforcement."""
+    if max_chars <= 0 and max_single_line_item_chars <= 0:
+        return
+    table = JAMMED_RUST_LINE_RATCHET if ratchet_table is None else ratchet_table
+    rel = file_path.relative_to(repo_root).as_posix()
+    findings: List[str] = []
+    for block in rust_blocks:
+        verify_rust_block_line_length(
+            block,
+            repo_root,
+            findings,
+            max_chars=max_chars,
+            max_single_line_item_chars=max_single_line_item_chars,
+        )
+    actual = len(findings)
+    baseline = table.get(rel, 0)
+    if actual > baseline:
+        if baseline == 0:
+            errors.extend(findings)
+        else:
+            errors.append(
+                f"{rel}: jammed-rust-line lint: {actual} violation(s) exceed ratchet baseline "
+                f"of {baseline}; first new violation: {findings[0]}"
+            )
+    elif actual < baseline and rel in table:
+        action = (
+            "remove its entry from JAMMED_RUST_LINE_RATCHET"
+            if actual == 0
+            else f"lower its baseline in JAMMED_RUST_LINE_RATCHET from {baseline} to {actual}"
+        )
+        errors.append(
+            f"{rel}: jammed-rust-line lint: violations improved to {actual} (< baseline {baseline}); "
+            f"{action}"
         )
 
 

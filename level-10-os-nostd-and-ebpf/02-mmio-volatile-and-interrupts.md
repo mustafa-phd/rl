@@ -56,86 +56,26 @@ assert_eq!(ctrl, 0b11);
 
 ## مثال عملي
 
+يجمع المثال التالي `UnsafeCell<T>` و`volatile` وأوضاع الوصول المختومة (`RoCell` و`WoCell` و`RwCell`) مع دالة التحديث `update` المقيّدة بـ `CanRead + CanWrite` في وحدة `mod hw` واحدة تعتمد على `core::*` فقط:
+
 ```rust
 mod hw {
     use core::cell::UnsafeCell;
     use core::marker::PhantomData;
     use core::ptr;
 
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
+
     pub trait CellMode: sealed::Sealed {}
     pub trait CanRead: CellMode {}
     pub trait CanWrite: CellMode {}
-    pub struct RoCell(());
-    pub struct RwCell(());
-    impl sealed::Sealed for RoCell {}
-    impl sealed::Sealed for RwCell {}
-    impl CellMode for RoCell {}
-    impl CellMode for RwCell {}
-    impl CanRead for RoCell {}
-    impl CanRead for RwCell {}
-    impl CanWrite for RwCell {}
 
-    // محاكاة سجل MMIO في RAM مع وضع وصول مختوم (`RoCell` / `RwCell`) بصفر بايت إضافي
-    #[repr(transparent)]
-    pub struct HwCell<T, M: CellMode = RwCell> { inner: UnsafeCell<T>, _mode: PhantomData<fn() -> M> }
-
-    impl<T: Copy> HwCell<T, RwCell> {
-        pub fn new(init: T) -> Self { Self { inner: UnsafeCell::new(init), _mode: PhantomData } }
-    }
-    impl<T: Copy> HwCell<T, RoCell> {
-        pub fn new_ro(init: T) -> Self { Self { inner: UnsafeCell::new(init), _mode: PhantomData } }
-    }
-    impl<T: Copy, M: CanRead> HwCell<T, M> {
-        pub fn load(&self) -> T {
-            let addr: *const T = self.inner.get();
-            // SAFETY: `UnsafeCell<T>` يوفّر مؤشرًا محاذى وصالحًا للقراءة المتطايرة لـ `T: Copy`.
-            unsafe { ptr::read_volatile(addr) }
-        }
-    }
-    impl<T: Copy, M: CanWrite> HwCell<T, M> {
-        pub fn store(&mut self, val: T) {
-            let addr: *mut T = self.inner.get();
-            // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشر `UnsafeCell<T>` محاذى وصالح للكتابة.
-            unsafe { ptr::write_volatile(addr, val); }
-        }
-    }
-}
-
-use hw::HwCell;
-const TX_READY: u32 = 1 << 0;
-const ENABLE_IRQ: u32 = 1 << 1;
-
-fn main() {
-    let status = HwCell::new_ro(TX_READY); // سجل حالة للقراءة فقط (يُرفض `store` وقت الترجمة)
-    let mut ctrl = HwCell::new(status.load());
-    assert_ne!(ctrl.load() & TX_READY, 0);
-    ctrl.store(ctrl.load() | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
-    println!("UART CTRL = {:#06b}", ctrl.load()); // UART CTRL = 0b0011
-}
-```
-
-### نسخة مكتبة `#![no_std]` حقيقية (`HwCell<T, M>` بدون `std`)
-
-- **عزل الوحدة (`mod hw`):** يمنع أي كود خارجي من بناء `HwCell<T, M>` مباشرةً أو تجاوز أوضاع الوصول المختومة (`RoCell` / `WoCell` / `RwCell`).
-- **صفر كلفة للتمييز:** `PhantomData<fn() -> M>` لا يضيف أي بايت بفضل `#[repr(transparent)]`، بينما يرفض المترجم `load()` على سجل كتابة-فقط أو `store()` على قراءة-فقط.
-- **حماية RMW:** تقتصر `update()` على الأوضاع التي تجمع `CanRead + CanWrite` فقط.
-
-```rust
-#![no_std]
-
-pub mod hw {
-    use core::cell::UnsafeCell;
-    use core::marker::PhantomData;
-    use core::ptr;
-
-    mod sealed { pub trait Sealed {} }
-    pub trait CellMode: sealed::Sealed {}
-    pub trait CanRead: CellMode {}
-    pub trait CanWrite: CellMode {}
     pub struct RoCell(());
     pub struct WoCell(());
     pub struct RwCell(());
+
     impl sealed::Sealed for RoCell {}
     impl sealed::Sealed for WoCell {}
     impl sealed::Sealed for RwCell {}
@@ -147,32 +87,56 @@ pub mod hw {
     impl CanWrite for WoCell {}
     impl CanWrite for RwCell {}
 
+    // محاكاة سجل MMIO في RAM مع وضع وصول مختوم (`RoCell`/`WoCell`/`RwCell`) بصفر بايت إضافي
     #[repr(transparent)]
     pub struct HwCell<T, M: CellMode = RwCell> {
         inner: UnsafeCell<T>,
         _mode: PhantomData<fn() -> M>,
     }
 
-    impl<T: Copy> HwCell<T, RwCell> { pub const fn new(init: T) -> Self { Self::with_mode(init) } }
-    impl<T: Copy> HwCell<T, RoCell> { pub const fn new_ro(init: T) -> Self { Self::with_mode(init) } }
-    impl<T: Copy> HwCell<T, WoCell> { pub const fn new_wo(init: T) -> Self { Self::with_mode(init) } }
     impl<T: Copy, M: CellMode> HwCell<T, M> {
-        pub const fn with_mode(init: T) -> Self { Self { inner: UnsafeCell::new(init), _mode: PhantomData } }
+        pub const fn with_mode(init: T) -> Self {
+            Self {
+                inner: UnsafeCell::new(init),
+                _mode: PhantomData,
+            }
+        }
     }
+
+    impl<T: Copy> HwCell<T, RwCell> {
+        pub const fn new(init: T) -> Self {
+            Self::with_mode(init)
+        }
+    }
+
+    impl<T: Copy> HwCell<T, RoCell> {
+        pub const fn new_ro(init: T) -> Self {
+            Self::with_mode(init)
+        }
+    }
+
+    impl<T: Copy> HwCell<T, WoCell> {
+        pub const fn new_wo(init: T) -> Self {
+            Self::with_mode(init)
+        }
+    }
+
     impl<T: Copy, M: CanRead> HwCell<T, M> {
         pub fn load(&self) -> T {
             let addr: *const T = self.inner.get();
-            // SAFETY: `self.inner.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
+            // SAFETY: `UnsafeCell<T>` يوفّر مؤشرًا محاذى وصالحًا للقراءة المتطايرة لـ `T: Copy`.
             unsafe { ptr::read_volatile(addr) }
         }
     }
+
     impl<T: Copy, M: CanWrite> HwCell<T, M> {
         pub fn store(&mut self, val: T) {
             let addr: *mut T = self.inner.get();
-            // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.inner.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
+            // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشر `UnsafeCell<T>` محاذى وصالح للكتابة.
             unsafe { ptr::write_volatile(addr, val) };
         }
     }
+
     impl<T: Copy, M: CanRead + CanWrite> HwCell<T, M> {
         pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
             let next = f(self.load());
@@ -180,7 +144,27 @@ pub mod hw {
         }
     }
 }
+
+use hw::HwCell;
+
+fn main() {
+    const TX_READY: u32 = 1 << 0;
+    const ENABLE_IRQ: u32 = 1 << 1;
+
+    let status = HwCell::new_ro(TX_READY); // سجل حالة للقراءة فقط (يُرفض `store` وقت الترجمة)
+    let mut tx_cmd = HwCell::new_wo(0u32); // سجل أوامر للكتابة فقط (يُرفض `load` وقت الترجمة)
+    let mut ctrl = HwCell::new(status.load());
+    assert_ne!(ctrl.load() & TX_READY, 0);
+    ctrl.update(|v| v | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
+    tx_cmd.store(0x55);
+    println!("UART CTRL = {:#06b}", ctrl.load()); // UART CTRL = 0b0011
+}
 ```
+
+**لماذا تعمل وحدة `mod hw` نفسها مباشرةً في مكتبة `#![no_std]`؟**
+
+- **عزل الوحدة وصفر تبعية على `std`:** لا تستورد `mod hw` إلا `core::cell::UnsafeCell` و`core::marker::PhantomData` و`core::ptr`، لذا يكفي وضع `#![no_std]` في جذر المكتبة لتعمل بلا تعديل على المتحكمات المجردة، بينما يمنع إغلاق الحقول بناء `HwCell` من الخارج أو تجاوز أوضاع `RoCell`/`WoCell`/`RwCell`.
+- **صفر كلفة وحماية `RMW`:** لا يضيف `PhantomData<fn() -> M>` أي بايت بفضل `#[repr(transparent)]`، وتقتصر `update()` على الأوضاع التي تجمع `CanRead + CanWrite` فقط.
 
 > **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` بأوضاع الوصول المختومة (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و `clear_bits` و `wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
@@ -460,81 +444,53 @@ unsafe {
 
 ## تحدي
 
-باستخدام دالة `HwCell::update` المقيّدة بـ `CanRead + CanWrite`، أضف كتلة `impl<M: CanRead + CanWrite> HwCell<u32, M>` بدالتين آمنتين لتعديل بتات سجل التحكم: `fn enable_mask(&mut self, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
+ابنِ غلاف سجل مصغّر `CtrlReg(UnsafeCell<u32>)` بدوال `load` و`store` و`update` عبر `read_volatile`/`write_volatile`، ثم أضف دالتين آمنتين لتعديل بتّات التحكم: `enable_mask(&mut self, mask: u32)` لتفعيل البتّات بـ `|`، و`disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس ببقية البتّات، وتحقق منهما في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-mod hw {
-    use core::cell::UnsafeCell;
-    use core::marker::PhantomData;
-    use core::ptr;
+use core::cell::UnsafeCell;
+use core::ptr;
 
-    mod sealed { pub trait Sealed {} }
-    pub trait CellMode: sealed::Sealed {}
-    pub trait CanRead: CellMode {}
-    pub trait CanWrite: CellMode {}
-    pub struct RwCell(());
-    impl sealed::Sealed for RwCell {}
-    impl CellMode for RwCell {}
-    impl CanRead for RwCell {}
-    impl CanWrite for RwCell {}
+#[repr(transparent)]
+struct CtrlReg(UnsafeCell<u32>);
 
-    #[repr(transparent)]
-    pub struct HwCell<T, M: CellMode = RwCell> {
-        inner: UnsafeCell<T>,
-        _mode: PhantomData<fn() -> M>,
+impl CtrlReg {
+    const fn new(init: u32) -> Self {
+        Self(UnsafeCell::new(init))
     }
 
-    impl<T: Copy> HwCell<T, RwCell> {
-        pub const fn new(init: T) -> Self {
-            Self { inner: UnsafeCell::new(init), _mode: PhantomData }
-        }
+    fn load(&self) -> u32 {
+        // SAFETY: `self.0.get()` مؤشر محاذى وصالح لـ `u32` طوال مدة `&self`.
+        unsafe { ptr::read_volatile(self.0.get()) }
     }
 
-    impl<T: Copy, M: CanRead> HwCell<T, M> {
-        pub fn load(&self) -> T {
-            let addr: *const T = self.inner.get();
-            // SAFETY: `self.inner.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
-            unsafe { ptr::read_volatile(addr) }
-        }
+    fn store(&mut self, val: u32) {
+        // SAFETY: `&mut self` يضمن ملكية حصرية لمؤشر `u32` محاذى وصالح.
+        unsafe { ptr::write_volatile(self.0.get(), val) };
     }
 
-    impl<T: Copy, M: CanWrite> HwCell<T, M> {
-        pub fn store(&mut self, val: T) {
-            let addr: *mut T = self.inner.get();
-            // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.inner.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
-            unsafe { ptr::write_volatile(addr, val); }
-        }
+    fn update<F: FnOnce(u32) -> u32>(&mut self, f: F) {
+        let next = f(self.load());
+        self.store(next);
     }
 
-    impl<T: Copy, M: CanRead + CanWrite> HwCell<T, M> {
-        pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
-            let next = f(self.load());
-            self.store(next);
-        }
+    fn enable_mask(&mut self, mask: u32) {
+        self.update(|val| val | mask);
     }
 
-    impl<M: CanRead + CanWrite> HwCell<u32, M> {
-        pub fn enable_mask(&mut self, mask: u32) {
-            self.update(|val| val | mask);
-        }
-
-        pub fn disable_mask(&mut self, mask: u32) {
-            self.update(|val| val & !mask);
-        }
+    fn disable_mask(&mut self, mask: u32) {
+        self.update(|val| val & !mask);
     }
 }
-
-use hw::HwCell;
 
 fn main() {
     const TX_READY: u32 = 1 << 0;
     const ENABLE_IRQ: u32 = 1 << 1;
     const DMA_EN: u32 = 1 << 2;
 
-    let mut ctrl = HwCell::new(TX_READY);
+    let mut ctrl = CtrlReg::new(TX_READY);
     ctrl.enable_mask(ENABLE_IRQ | DMA_EN);
     assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ | DMA_EN);
     ctrl.disable_mask(ENABLE_IRQ);

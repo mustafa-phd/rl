@@ -3939,5 +3939,79 @@ class TestCrossLevelDuplicateRustBlocks(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
+    def _make_block(self, root: pathlib.Path, body: str) -> verify_course.CodeBlock:
+        md = root / "level-10-os-nostd-and-ebpf" / "99-demo.md"
+        md.parent.mkdir(parents=True, exist_ok=True)
+        return verify_course.CodeBlock(
+            file_path=md,
+            line_no=10,
+            info="rust",
+            body=body,
+            fence_len=3,
+            end_line=10 + len(body.splitlines()) + 1,
+        )
+
+    def test_catches_150_char_jammed_rust_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jammed = "let dst = " + "a" * 140 + ";"
+            self.assertGreaterEqual(len(jammed), 150)
+            block = self._make_block(root, f"{jammed}\n")
+            errors: list[str] = []
+            verify_course.verify_rust_block_line_length(block, root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("jammed-rust-line lint", errors[0])
+            self.assertIn("exceeds guardrail limit", errors[0])
+
+    def test_catches_jammed_single_line_impl_and_struct(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            body = (
+                "pub struct HwCell<T, M: CellMode = RwCell> { inner: UnsafeCell<T>, _mode: PhantomData<fn() -> M> }\n"
+                "impl<T: Copy> HwCell<T, RoCell> { pub const fn new_ro(init: T) -> Self { Self::with_mode(init) } }\n"
+            )
+            block = self._make_block(root, body)
+            errors: list[str] = []
+            verify_course.verify_rust_block_line_length(block, root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("single-line `impl`/`struct`" in e for e in errors))
+
+    def test_allows_clean_multiline_code_empty_marker_impls_and_trailing_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            body = (
+                "impl sealed::Sealed for RoCell {}\n"
+                'let url = "https://example.com/ok"; // ' + "تعليق عربي طويل " * 12 + "\n"
+                "struct Clean {\n"
+                "    value: u32,\n"
+                "}\n"
+            )
+            block = self._make_block(root, body)
+            errors: list[str] = []
+            verify_course.verify_rust_block_line_length(block, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_real_repository_passes_jammed_line_guardrail_and_level10_is_clean(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        for key in verify_course.JAMMED_RUST_LINE_RATCHET:
+            self.assertFalse(
+                key.startswith("level-10-"),
+                f"Level 10 must not be ratcheted in JAMMED_RUST_LINE_RATCHET: {key}",
+            )
+        errors: list[str] = []
+        for md in sorted(repo_root.glob("level-*/*.md")):
+            if md.name == "README.md":
+                continue
+            text = md.read_text(encoding="utf-8")
+            rust_blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(md, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            verify_course.verify_lesson_rust_line_lengths(md, rust_blocks, repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
