@@ -129,7 +129,8 @@ pub struct IdempotencyStore {
 impl Drop for IdempotencyStore {
     fn drop(&mut self) {
         self.fingerprint_key.zeroize();
-        self.blinder.zeroize();
+        // `self.blinder` is scrubbed automatically by `KeyBlinder`'s `Drop` + `ZeroizeOnDrop`
+        // immediately after `IdempotencyStore::drop` completes.
         if let Ok(state) = self.state.get_mut() {
             state.store.clear();
         }

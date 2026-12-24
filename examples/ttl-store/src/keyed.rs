@@ -241,15 +241,24 @@ impl<D: KeyDomain> fmt::Debug for BlindedKey<D> {
 ///
 /// يتيح للمخازن المتزامنة (`Mutex` / `RwLock`) حساب `BlindedKey<D>` خارج القفل (`Lock-Free`)
 /// مع الحفاظ على `Send + Sync` و`ZeroizeOnDrop` وحجب `Debug`.
+///
+/// لا يطبّق `Zeroize` علنًا عمدًا حتى لا يتمكّن المستدعي من تصفير مفتاح `HMAC-SHA256` العشوائي
+/// إلى `[0u8; 32]` مع بقاء [`KeyBlinder`] حيًا؛ بدلًا من ذلك يُصفَّر المفتاح حتميًا عند الإسقاط
+/// عبر `Drop` ووسم `ZeroizeOnDrop`.
+///
+/// # منع استدعاء `zeroize()` على `KeyBlinder` حيّ وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use ttl_store::keyed::{JwtRevocationDomain, KeyBlinder};
+/// use zeroize::Zeroize;
+///
+/// let mut blinder = KeyBlinder::<JwtRevocationDomain>::try_new().unwrap();
+/// // ❌ خطأ ترجمة E0599: KeyBlinder لا يطبّق Zeroize لمنع تصفير مفتاح HMAC-SHA256 وهو حي
+/// blinder.zeroize();
+/// ```
 pub struct KeyBlinder<D: KeyDomain> {
     hmac_key: SecretKeyBytes<32>,
     _domain: PhantomData<fn() -> D>,
-}
-
-impl<D: KeyDomain> Zeroize for KeyBlinder<D> {
-    fn zeroize(&mut self) {
-        self.hmac_key.zeroize();
-    }
 }
 
 impl<D: KeyDomain> Drop for KeyBlinder<D> {
@@ -402,14 +411,14 @@ pub struct KeyedTtlStore<D: KeyDomain, V> {
 
 impl<D: KeyDomain, V: ZeroizeOnDrop> Zeroize for KeyedTtlStore<D, V> {
     fn zeroize(&mut self) {
-        self.blinder.zeroize();
+        self.blinder.hmac_key.zeroize();
         self.store.clear();
     }
 }
 
 impl<D: KeyDomain, V> Drop for KeyedTtlStore<D, V> {
     fn drop(&mut self) {
-        self.blinder.zeroize();
+        self.blinder.hmac_key.zeroize();
         // `BoundedTtlStore::clear` drops every `BlindedKey<D>` key in-place inside both the
         // `HashMap` table and slot buffer, triggering `CtDigest32`'s `ZeroizeOnDrop`.
         self.store.clear();

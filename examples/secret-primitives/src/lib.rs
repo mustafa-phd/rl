@@ -541,6 +541,10 @@ impl NonceDomain for CsrfNonceDomain {
 /// - لا تكشف أي قارئ مستعار (`as_bytes`/`as_slice`)؛ تُستهلك بايتاتها مرة واحدة فقط عبر
 ///   [`Self::consume_with`] بنطاق إعارة محدود وتُصفَّر فورًا بعد انتهاء الإغلاق.
 /// - تُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`) وتحجب بايتاتها في `Debug`.
+/// - لا تطبّق `Zeroize` علنًا عمدًا حتى لا يتمكّن المستدعي من تصفير `OutboundNonce` حيّ إلى
+///   بايتات صفرية (`[0u8; N]`) قبل تمريره إلى واجهات الختم وتكرار nonce صفري؛ بدلًا من ذلك
+///   تُصفَّر البايتات حتميًا عند الاستهلاك عبر [`Self::consume_with`] وعند الإسقاط عبر `Drop`
+///   ووسم `ZeroizeOnDrop`.
 /// - في بناء الإنتاج الافتراضي لا تُنشأ إلا من `CSPRNG` نظام التشغيل ([`Self::generate`])
 ///   أو من مولّد العدّاد الرتيب المختوم ([`AesGcmNonceCounter`])؛ أما منشئات البايتات
 ///   الحتمية (`from_bytes` و`new` و`try_from_writer`) فمحجوبة خلف `#[cfg(any(test, feature = "test-vectors"))]`.
@@ -568,6 +572,17 @@ impl NonceDomain for CsrfNonceDomain {
 /// let nonce = OutboundNonce::<PasetoLocalNonceDomain>::generate().unwrap();
 /// // ❌ خطأ ترجمة E0599: OutboundNonce لا يطبّق Clone لمنع تكرار الـ Nonce
 /// let _dup = nonce.clone();
+/// ```
+///
+/// # منع استدعاء `zeroize()` على `OutboundNonce` حيّ وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use secret_primitives::{AesGcmNonceDomain, OutboundNonce};
+/// use zeroize::Zeroize;
+///
+/// let mut nonce = OutboundNonce::<AesGcmNonceDomain>::generate().unwrap();
+/// // ❌ خطأ ترجمة E0599: OutboundNonce لا يطبّق Zeroize لمنع تصفيره إلى [0u8; 12] وهو حي قبل الختم
+/// nonce.zeroize();
 /// ```
 ///
 /// # منع استنساخ البايتات عبر قارئ مستعار `as_bytes()` وقت الترجمة (`E0599`)
@@ -760,15 +775,9 @@ impl AesGcmNonceCounter {
     }
 }
 
-impl<D: NonceDomain> Zeroize for OutboundNonce<D> {
-    fn zeroize(&mut self) {
-        self.bytes.zeroize();
-    }
-}
-
 impl<D: NonceDomain> Drop for OutboundNonce<D> {
     fn drop(&mut self) {
-        self.zeroize();
+        self.bytes.zeroize();
     }
 }
 
@@ -1049,7 +1058,12 @@ mod tests {
         assert_eq!(core::mem::size_of::<PasetoLocalNonceDomain>(), 0);
         assert_eq!(core::mem::size_of::<CsrfNonceDomain>(), 0);
 
-        let mut aes_a = AesGcmOutboundNonce::from_bytes([0x42u8; 12]);
+        assert_zeroize_on_drop::<AesGcmOutboundNonce>();
+        assert_zeroize_on_drop::<PasetoLocalOutboundNonce>();
+        assert_zeroize_on_drop::<CsrfOutboundNonce>();
+        assert_zeroize_on_drop::<AesGcmNonceCounter>();
+
+        let aes_a = AesGcmOutboundNonce::from_bytes([0x42u8; 12]);
         let aes_b = AesGcmOutboundNonce::try_from_writer::<&str>(|out| {
             out.fill(0x42);
             Ok(())
@@ -1071,8 +1085,9 @@ mod tests {
         assert!(!rendered.contains("66"));
         assert!(!rendered.contains("42"));
 
-        aes_a.zeroize();
-        assert_eq!(aes_a.consume_with(|b| *b), [0u8; 12]);
+        // OutboundNonce لا يطبّق Zeroize على القيم الحية لمنع تزوير [0u8; 12]؛ يُستهلك ببايتاته
+        // الأصلية عبر consume_with ويُصفَّر حتميًا عند الاستهلاك أو الإسقاط (Drop + ZeroizeOnDrop).
+        assert_eq!(aes_a.consume_with(|b| *b), [0x42u8; 12]);
         assert_eq!(aes_b.consume_with(|b| *b), [0x42u8; 12]);
 
         let paseto = PasetoLocalOutboundNonce::new([0x11u8; 32]);

@@ -11,7 +11,7 @@ use ttl_store::keyed::{
     RecoverySessionVersionDomain, RecoveryUsedTokenDomain,
 };
 use ttl_store::{OverflowPolicy, TtlEntry};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// السقف الافتراضي لعدد السجلات في كل مخزن داخلي لخدمة [`RecoveryService`].
 pub const DEFAULT_MAX_RECOVERY_ENTRIES: usize = 10_000;
@@ -79,7 +79,8 @@ impl TokenScope for PasswordResetScope {}
 ///
 /// غير قابل للاستنساخ (`!Clone` / `!Copy`) ليُستهلك بالقيمة مرة واحدة فقط عند التنفيذ،
 /// ويغلّف معرّف الرمز داخل [`SecretString`] لضمان التصفير التلقائي (`ZeroizeOnDrop`) وحجب `Debug`.
-#[derive(Zeroize, ZeroizeOnDrop)]
+/// لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ `token_id` إلى سلسلة فارغة وهو حيّ.
+#[derive(ZeroizeOnDrop)]
 pub struct ScopedToken<S: TokenScope> {
     #[zeroize(skip)]
     user_id: u64,
