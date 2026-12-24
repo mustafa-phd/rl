@@ -538,7 +538,7 @@ fn main() {
 
 **لماذا يفشل وقت التشغيل؟** إزالة الصف من الطابور (`DELETE` / `pop_front`) قبل إتمام الأثر الجانبي يعني أن أي انهيار (`OOMKill`/`SIGKILL`) بعد السحب يمحو المهمة بلا أثر ولا إعادة محاولة.
 
-الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي (جرّب التنفيذ الكامل مع التسييج و `Heartbeat` و `DLQ` و `Graceful Shutdown` في [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs)).
+الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي (جرّب التنفيذ الكامل مع التسييج و `Heartbeat` مضمّن عبر `select!` وأخطاء `JobError` المُنمَّطة و `DLQ` و `Graceful Shutdown` في [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs)).
 
 ---
 

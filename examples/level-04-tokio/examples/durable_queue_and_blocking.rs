@@ -6,7 +6,7 @@
 
 use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
-    DurableJobStore, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
+    DurableJobStore, JobError, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
 };
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -55,7 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let attempts_seen_h = Arc::clone(&attempts_seen);
 
     let config = WorkerPoolConfig {
-        worker_id: "worker-primary".to_string(),
+        worker_id: Arc::from("worker-primary"),
         max_concurrency: const { NonZeroUsize::new(2).unwrap() },
         lease_duration: Duration::from_secs(2),
         heartbeat_interval: Duration::from_millis(50),
@@ -74,12 +74,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             async move {
                 let count = attempts_seen.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
                 let res = if job.payload.as_ref() == "poison-payload" {
-                    Err("malformed payload".to_string())
+                    Err(JobError::Permanent("malformed payload".to_string()))
                 } else {
                     Ok(())
                 };
-                // 1 محاولة للناجحة + 2 محاولتان للمهمة السامة حتى تنتقل إلى DLQ
-                if count >= 3 {
+                // 1 محاولة للناجحة + 1 محاولة للمهمة السامة تُنقل مباشرةً إلى DLQ عبر JobError::Permanent
+                if count >= 2 {
                     done_notify.notify_one();
                 }
                 res
