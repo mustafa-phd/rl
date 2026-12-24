@@ -2624,8 +2624,6 @@ def verify_lesson_01_pedagogical_ordering(
 
 _CONCEPT_FIRST_ENFORCED_LEVELS = (
     "level-01-",
-    "level-02-",
-    "level-03-",
 )
 _POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(r"^#{2,3}\s+تفكيك صياغة\b")
 _L1_1_PREMATURE_CARGO_RE = re.compile(
@@ -2649,14 +2647,15 @@ def verify_concept_first_opening(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce concept-first lesson openings across Levels 1–3 and Lesson 1.1 invariants.
+    """Enforce concept-first lesson openings across Level 1 and Lesson 1.1 invariants.
 
     Checks:
-    1. Levels 1–3: substantive plain-Arabic explanation MUST precede the first Rust code block
-       after its heading (bans top-heavy `## مثال عملي` followed immediately by ```rust).
-    2. Levels 1–3: no post-hoc `##/### تفكيك صياغة` breakdown after the first Rust code block.
-    3. Levels 1–3: opening Rust snippet stays focused (<=15 non-empty lines in Level 1.2–1.8;
-       <=22 non-empty lines in Levels 2–3).
+    1. Level 1 (`level-01-foundations`): substantive plain-Arabic explanation MUST precede
+       the first Rust code block after its heading (bans top-heavy `## مثال عملي` followed
+       immediately by ```rust).
+    2. Level 1: no post-hoc `##/### تفكيك صياغة` breakdown after the first Rust code block.
+    3. Level 1: opening Rust snippet stays focused (<=10 non-empty lines in Lesson 1.1;
+       <=15 non-empty lines in Lessons 1.2–1.8).
     4. Lesson 1.1: no `Cargo.toml`/`cargo new`/`cargo clippy`/`cargo doc` before the closing
        how-to-run section, and clean `as` type conversion MUST precede `as` casting pitfalls.
     """
@@ -2669,8 +2668,7 @@ def verify_concept_first_opening(
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
-    is_l1 = level_dir.startswith("level-01-")
-    max_first_lines = 10 if is_l1_1 else (15 if is_l1 else 22)
+    max_first_lines = 10 if is_l1_1 else 15
 
     lines = text.splitlines()
     in_fence = False

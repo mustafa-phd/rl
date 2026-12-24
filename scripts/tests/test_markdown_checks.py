@@ -2852,31 +2852,30 @@ class TestConceptFirstOpening(unittest.TestCase):
             verify_course.verify_concept_first_opening(md_file, md_body, root, errors)
             return errors
 
-    def test_accepts_concept_first_level_2_lesson(self) -> None:
+    def test_accepts_concept_first_level_1_lesson(self) -> None:
         good_md = (
-            "# 2.1 الهياكل\n\n"
+            "# 1.2 الدوال\n\n"
             "## مثال عملي\n\n"
             "شرح مبسّط للمفهوم قبل الكود.\n\n"
             "```rust\n"
-            "struct Point { x: i32 }\n"
-            "fn main() { let _ = Point { x: 1 }; }\n"
+            "fn main() { let x = 5; println!(\"{x}\"); }\n"
             "```\n"
         )
         self.assertEqual(
-            self._run("level-02-domain-and-abstractions/01-structs-enums-and-adts.md", good_md),
+            self._run("level-01-foundations/02-functions-and-control-flow.md", good_md),
             [],
         )
 
     def test_rejects_zero_prose_and_post_code_breakdown(self) -> None:
         bad_md = (
-            "# 2.1 الهياكل\n\n"
+            "# 1.2 الدوال\n\n"
             "## مثال عملي\n\n"
             "```rust\n"
             "fn main() {}\n"
             "```\n\n"
             "### تفكيك صياغة Rust من المبادئ الأولى\n"
         )
-        errors = self._run("level-02-domain-and-abstractions/01-structs-enums-and-adts.md", bad_md)
+        errors = self._run("level-01-foundations/02-functions-and-control-flow.md", bad_md)
         self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
         self.assertTrue(any("post-code syntax breakdown" in e for e in errors), errors)
 
