@@ -4406,6 +4406,236 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
             verify_course.verify_exercise_guard_anti_regression(root, errors)
             self.assertEqual(errors, [])
 
+    def test_rejects_repeated_uncached_include_str_parses_and_allows_cached_or_inline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+
+            # Compliant file: cached parses repeated on the same include_str!, single uncached
+            # include_str! parse, inline synthetic fixture parses, and commented-out parse calls.
+            compliant_mod = root / "exercises" / "ex-08-demo" / "src" / "swar.rs"
+            compliant_mod.parent.mkdir(parents=True, exist_ok=True)
+            compliant_mod.write_text(
+                "fn cached_helper() -> ParsedSource {\n"
+                "    ParsedSource::parse_cached_or_panic(include_str!(\"swar.rs\"))\n"
+                "}\n"
+                "fn cached_again() -> ParsedSource {\n"
+                "    ParsedSource::parse_cached(include_str!(\"swar.rs\")).unwrap()\n"
+                "}\n"
+                "fn single_uncached_other() {\n"
+                "    let _ = ParsedSource::parse_or_panic(include_str!(\"other.rs\"));\n"
+                "    // ParsedSource::parse_or_panic(include_str!(\"other.rs\"));\n"
+                "}\n"
+                "fn inline_fixtures() {\n"
+                "    let _ = ParsedSource::parse_or_panic(\"fn a() {}\");\n"
+                "    let _ = ParsedSource::parse_or_panic(\"fn b() {}\");\n"
+                "    let src = \"fn c() {}\";\n"
+                "    let _ = ParsedSource::parse(src);\n"
+                "    let _ = ParsedSource::parse_or_panic(src);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # ex-guard-kit itself is exempt from the repeated uncached include_str! lint.
+            gk_mod = root / "exercises" / "ex-guard-kit" / "tests" / "raw_parse_test.rs"
+            gk_mod.write_text(
+                "fn raw_parse_twice() {\n"
+                "    let _ = ParsedSource::parse(include_str!(\"../src/lib.rs\"));\n"
+                "    let _ = ParsedSource::parse_or_panic(include_str!(\"../src/lib.rs\"));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(errors, [])
+
+            # Regression 1: repeated direct uncached parse / parse_or_panic / parse_for_test_harness_drill
+            reg_direct = root / "exercises" / "ex-08-demo" / "src" / "repeated_direct.rs"
+            reg_direct.write_text(
+                "fn t1() {\n"
+                "    let _ = ex_guard_kit::ParsedSource::parse(include_str!(\"repeated_direct.rs\"));\n"
+                "}\n"
+                "fn t2() {\n"
+                "    let _ = ex_guard_kit::ParsedSource::parse_or_panic(include_str!(\"repeated_direct.rs\"));\n"
+                "}\n"
+                "fn t3() {\n"
+                "    let _ = ex_guard_kit::ParsedSource::parse_for_test_harness_drill(\n"
+                "        include_str!(\"repeated_direct.rs\"),\n"
+                "    );\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Regression 2: repeated uncached parse via a module-level const include_str! binding
+            reg_const = root / "exercises" / "ex-08-demo" / "tests" / "repeated_const.rs"
+            reg_const.parent.mkdir(parents=True, exist_ok=True)
+            reg_const.write_text(
+                "const SRC: &str = include_str!(\"../src/swar.rs\");\n"
+                "fn t1() { let _ = ParsedSource::parse(SRC); }\n"
+                "fn t2() { let _ = ParsedSource::parse_or_panic(SRC); }\n",
+                encoding="utf-8",
+            )
+
+            errors = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any(
+                    "repeated_direct.rs" in e
+                    and "repeated-uncached-parse lint" in e
+                    and "3 uncached" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "repeated_const.rs" in e
+                    and "repeated-uncached-parse lint" in e
+                    and "2 uncached" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_rejects_drill_guard_contracts_and_self_tests_in_learner_lib_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+
+            # Compliant guarded crate: doc comment in src/lib.rs mentions drills_compile_and_pass,
+            # while actual drill contract + self-checks live cleanly in tests/drills.rs.
+            guarded = root / "exercises" / "ex-07-demo"
+            (guarded / "drills").mkdir(parents=True)
+            (guarded / "drills" / "01_sample.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (guarded / "src").mkdir(parents=True)
+            (guarded / "src" / "lib.rs").write_text(
+                "//! Run `cargo test -p ex-07-demo drills_compile_and_pass`.\n"
+                "pub fn add(a: u32, b: u32) -> u32 { a + b }\n",
+                encoding="utf-8",
+            )
+            (guarded / "tests").mkdir(parents=True)
+            (guarded / "tests" / "drills.rs").write_text(
+                "#[test]\n"
+                "fn drills_compile_and_pass() {\n"
+                "    let suite = DrillSuite::new();\n"
+                "    suite.assert_contract_self_checks(&[]);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Exempt ex-04-atomics crate may keep drills_compile_and_pass in src/lib.rs.
+            ex04 = root / "exercises" / "ex-04-atomics"
+            (ex04 / "drills").mkdir(parents=True)
+            (ex04 / "drills" / "01_rc_not_send.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex04 / "src").mkdir(parents=True)
+            (ex04 / "src" / "lib.rs").write_text(
+                "#[test]\nfn drills_compile_and_pass() {}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(errors, [])
+
+            # Regression: leak drill_contract, verify_drill_source_invariants, drills_compile_and_pass,
+            # and assert_drill_contract_self_checks back into learner src/lib.rs.
+            (guarded / "src" / "lib.rs").write_text(
+                "fn drill_contract(_name: &str) {}\n"
+                "fn verify_drill_source_invariants(_name: &str, _src: &str) {}\n"
+                "fn assert_drill_contract_self_checks() {}\n"
+                "#[test]\n"
+                "fn drills_compile_and_pass() {}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("drill-harness-isolation lint", errors[0])
+            for sym in (
+                "drill_contract",
+                "verify_drill_source_invariants",
+                "drills_compile_and_pass",
+                "assert_drill_contract_self_checks",
+            ):
+                self.assertIn(sym, errors[0])
+
+    def test_requires_uniform_tests_harness_and_assert_contract_self_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+
+            # Compliant ex-05-web-db split harness (tests/drill_engine/mod.rs + tests/drill_harness.rs)
+            ex05 = root / "exercises" / "ex-05-web-db"
+            (ex05 / "drills").mkdir(parents=True)
+            (ex05 / "drills" / "01_typestate.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex05 / "src").mkdir(parents=True)
+            (ex05 / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (ex05 / "tests" / "drill_engine").mkdir(parents=True)
+            (ex05 / "tests" / "drill_engine" / "mod.rs").write_text(
+                "pub fn assert_drill_contract_self_checks(suite: &DrillSuite) {\n"
+                "    suite.assert_contract_self_checks(&[]);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex05 / "tests" / "drill_harness.rs").write_text(
+                "#[test]\nfn drills_compile_and_pass() {}\n",
+                encoding="utf-8",
+            )
+
+            # Compliant standard guarded crate using DrillSuite::assert_contract_self_checks UFCS
+            ex09 = root / "exercises" / "ex-09-demo"
+            (ex09 / "drills").mkdir(parents=True)
+            (ex09 / "drills" / "01_ct.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex09 / "src").mkdir(parents=True)
+            (ex09 / "src" / "lib.rs").write_text("pub fn ct() {}\n", encoding="utf-8")
+            (ex09 / "tests").mkdir(parents=True)
+            (ex09 / "tests" / "drills.rs").write_text(
+                "#[test]\n"
+                "fn drills_compile_and_pass() {\n"
+                "    DrillSuite::assert_contract_self_checks(&suite, &[]);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(errors, [])
+
+            # Regression 1: drop assert_contract_self_checks (only mentioned in a comment) in ex-09
+            (ex09 / "tests" / "drills.rs").write_text(
+                "#[test]\n"
+                "fn drills_compile_and_pass() {\n"
+                "    // suite.assert_contract_self_checks(&[]);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Regression 2: remove tests/drill_engine/mod.rs from ex-05-web-db
+            (ex05 / "tests" / "drill_engine" / "mod.rs").unlink()
+
+            errors = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any(
+                    "ex-09-demo" in e
+                    and "drill-self-check-coverage lint" in e
+                    and "assert_contract_self_checks" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "ex-05-web-db" in e
+                    and "drill-harness-uniformity lint" in e
+                    and "tests/drill_engine/mod.rs" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
     def test_real_repo_passes_exercise_guard_anti_regression(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         errors: list[str] = []
