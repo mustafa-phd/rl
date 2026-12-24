@@ -31,6 +31,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
@@ -237,29 +238,124 @@ impl CgroupV2 {
     }
 }
 
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ [`super::PolicyState`] أو [`super::ArtifactState`] لحالة مزوّرة.
+    pub trait Sealed {}
+}
+
 /// مخالفة سياسة العزل أو قائمة `seccomp` البيضاء.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PolicyViolation {
+pub enum PolicyViolation<'a> {
     CapabilitiesNotDropped,
     WritableRootfs,
     UnboundedMemory,
     UnboundedPids,
     EmptySyscallAllowlist,
-    DeniedSyscall(String),
+    DeniedSyscall(Cow<'a, str>),
 }
 
-/// سياسة عزل أساسية لعملية Linux (`Capabilities` + `rootfs` + `Cgroups v2` + `seccomp`).
+impl PolicyViolation<'_> {
+    /// يحوّل المخالفة المستعارة إلى نسخة مملوكة بعمر `'static`.
+    pub fn into_owned(self) -> PolicyViolation<'static> {
+        match self {
+            Self::CapabilitiesNotDropped => PolicyViolation::CapabilitiesNotDropped,
+            Self::WritableRootfs => PolicyViolation::WritableRootfs,
+            Self::UnboundedMemory => PolicyViolation::UnboundedMemory,
+            Self::UnboundedPids => PolicyViolation::UnboundedPids,
+            Self::EmptySyscallAllowlist => PolicyViolation::EmptySyscallAllowlist,
+            Self::DeniedSyscall(syscall) => {
+                PolicyViolation::DeniedSyscall(Cow::Owned(syscall.into_owned()))
+            }
+        }
+    }
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`IsolationPolicy`] في الحالات الشرعية المعرّفة داخل الحزمة فقط.
+pub trait PolicyState: sealed::Sealed {}
+
+/// حالة سياسة عزل قبل اجتياز التحقق من الحد الأدنى للتحصين (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unvalidated(());
+
+/// حالة سياسة عزل اجتازت [`IsolationPolicy::validate_baseline`] (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use ex_11_hardening::Validated;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Validated(());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Validated(());
+
+impl sealed::Sealed for Unvalidated {}
+impl sealed::Sealed for Validated {}
+
+impl PolicyState for Unvalidated {}
+impl PolicyState for Validated {}
+
+/// سياسة عزل أساسية لعملية Linux (`Capabilities` + `rootfs` + `Cgroups v2` + `seccomp`)
+/// بآلة حالة مختومة (`Unvalidated` -> `Validated`) تمنع فحص `seccomp` قبل التحقق من خط الأساس.
+///
+/// ```compile_fail,E0599
+/// use ex_11_hardening::IsolationPolicy;
+///
+/// let unvalidated = IsolationPolicy::hardened_default();
+/// // ❌ خطأ ترجمة E0599: check_syscall متاحة فقط على IsolationPolicy<Validated>
+/// let _ = unvalidated.check_syscall("read");
+/// ```
+///
+/// ```compile_fail,E0277
+/// use ex_11_hardening::PolicyState;
+///
+/// struct ForgedPolicyState;
+/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر `mod sealed` الخاص لمنع تزوير حالات جديدة
+/// impl PolicyState for ForgedPolicyState {}
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IsolationPolicy {
-    pub allowed_syscalls: BTreeSet<String>,
-    pub drop_all_caps: bool,
-    pub read_only_rootfs: bool,
-    pub memory_limit_bytes: u64,
-    pub pids_limit: u32,
+pub struct IsolationPolicy<State: PolicyState = Unvalidated> {
+    allowed_syscalls: BTreeSet<Cow<'static, str>>,
+    drop_all_caps: bool,
+    read_only_rootfs: bool,
+    memory_limit_bytes: u64,
+    pids_limit: u32,
+    _state: PhantomData<fn() -> State>,
 }
 
-impl IsolationPolicy {
-    /// سياسة تحصين افتراضية بأقل صلاحيات ممكنة.
+impl<State: PolicyState> IsolationPolicy<State> {
+    /// قائمة استدعاءات النظام المسموحة في `seccomp`.
+    #[inline]
+    pub fn allowed_syscalls(&self) -> &BTreeSet<Cow<'static, str>> {
+        &self.allowed_syscalls
+    }
+
+    /// هل تم إسقاط جميع قدرات Linux (`Capabilities`) أم لا.
+    #[inline]
+    pub fn drop_all_caps(&self) -> bool {
+        self.drop_all_caps
+    }
+
+    /// هل نظام الملفات الجذري مثبّت للقراءة فقط (`read-only rootfs`) أم لا.
+    #[inline]
+    pub fn read_only_rootfs(&self) -> bool {
+        self.read_only_rootfs
+    }
+
+    /// سقف ذاكرة `Cgroups v2` بالبايت.
+    #[inline]
+    pub fn memory_limit_bytes(&self) -> u64 {
+        self.memory_limit_bytes
+    }
+
+    /// سقف عدد العمليات/الخيوط (`pids.max`).
+    #[inline]
+    pub fn pids_limit(&self) -> u32 {
+        self.pids_limit
+    }
+}
+
+impl IsolationPolicy<Unvalidated> {
+    /// سياسة تحصين افتراضية بأقل صلاحيات ممكنة تستعير أسماء الـ syscalls الثابتة دون تخصيص نصي.
     pub fn hardened_default() -> Self {
         let allowed_syscalls = [
             "read",
@@ -271,7 +367,7 @@ impl IsolationPolicy {
             "exit_group",
         ]
         .into_iter()
-        .map(String::from)
+        .map(Cow::Borrowed)
         .collect();
 
         Self {
@@ -280,31 +376,63 @@ impl IsolationPolicy {
             read_only_rootfs: true,
             memory_limit_bytes: 256 * 1024 * 1024,
             pids_limit: 64,
+            _state: PhantomData,
         }
     }
 
-    /// تحقّق من استيفاء جميع ضوابط العزل الأساسية قبل تشغيل الخدمة.
+    /// يضبط قائمة استدعاءات النظام المسموحة قبل التحقق من خط الأساس.
+    pub fn with_allowed_syscalls(mut self, allowed_syscalls: BTreeSet<Cow<'static, str>>) -> Self {
+        self.allowed_syscalls = allowed_syscalls;
+        self
+    }
+
+    /// يضبط خيار إسقاط قدرات Linux قبل التحقق من خط الأساس.
+    pub fn with_drop_all_caps(mut self, drop_all_caps: bool) -> Self {
+        self.drop_all_caps = drop_all_caps;
+        self
+    }
+
+    /// يضبط خيار تثبيت نظام الملفات الجذري للقراءة فقط قبل التحقق من خط الأساس.
+    pub fn with_read_only_rootfs(mut self, read_only_rootfs: bool) -> Self {
+        self.read_only_rootfs = read_only_rootfs;
+        self
+    }
+
+    /// يضبط سقف الذاكرة بالبايت قبل التحقق من خط الأساس.
+    pub fn with_memory_limit_bytes(mut self, memory_limit_bytes: u64) -> Self {
+        self.memory_limit_bytes = memory_limit_bytes;
+        self
+    }
+
+    /// يضبط سقف عدد العمليات قبل التحقق من خط الأساس.
+    pub fn with_pids_limit(mut self, pids_limit: u32) -> Self {
+        self.pids_limit = pids_limit;
+        self
+    }
+
+    /// يستهلك السياسة غير المتحقق منها ويتحقق من استيفاء جميع ضوابط العزل الأساسية
+    /// للانتقال إلى [`IsolationPolicy<Validated>`].
     ///
     /// الترتيب الإلزامي للتحقق: إسقاط القدرات، نظام ملفات جذري للقراءة فقط، سقف ذاكرة غير صفري،
     /// سقف عمليات غير صفري، وقائمة `seccomp` غير فارغة.
-    pub fn validate_baseline(&self) -> Result<(), PolicyViolation> {
-        todo!("تحقق من ضوابط العزل الخمسة بالترتيب المحدّد")
+    pub fn validate_baseline(self) -> Result<IsolationPolicy<Validated>, PolicyViolation<'static>> {
+        todo!("تحقق من ضوابط العزل الخمسة بالترتيب المحدّد ثم انتقل إلى IsolationPolicy<Validated>")
     }
+}
 
-    /// افحص هل استدعاء النظام (`syscall`) موجود في قائمة `seccomp` البيضاء أم مرفوض.
-    pub fn check_syscall(&self, _syscall: &str) -> Result<(), PolicyViolation> {
-        todo!("افحص استدعاء النظام مقابل قائمة seccomp البيضاء")
+impl IsolationPolicy<Validated> {
+    /// افحص هل استدعاء النظام (`syscall`) موجود في قائمة `seccomp` البيضاء أم مرفوض بصفر تخصيص
+    /// (متاح فقط بعد [`IsolationPolicy::validate_baseline`]).
+    pub fn check_syscall<'a>(&self, _syscall: &'a str) -> Result<(), PolicyViolation<'a>> {
+        todo!(
+            "افحص استدعاء النظام مقابل قائمة seccomp البيضاء وأعد DeniedSyscall مستعارة عند الرفض"
+        )
     }
 }
 
 // ============================================================================
 // الركيزة 4 (درس 11.5): إثبات مصدر `SLSA` بـ Typestate ومحلّل W3C `traceparent`
 // ============================================================================
-
-mod sealed {
-    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ [`super::ArtifactState`] لحالة مزوّرة.
-    pub trait Sealed {}
-}
 
 /// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الحزمة فقط.
 ///
@@ -745,51 +873,62 @@ mod tests {
 
     #[test]
     fn isolation_policy_validates_baseline_and_seccomp_allowlist() {
-        let policy = IsolationPolicy::hardened_default();
-        assert_eq!(policy.validate_baseline(), Ok(()));
+        use rl_test_utils::assert_send_sync;
+        assert_send_sync::<IsolationPolicy<Unvalidated>>();
+        assert_send_sync::<IsolationPolicy<Validated>>();
+        assert_eq!(std::mem::size_of::<Unvalidated>(), 0);
+        assert_eq!(std::mem::size_of::<Validated>(), 0);
+
+        let unvalidated = IsolationPolicy::hardened_default();
+        assert!(
+            unvalidated
+                .allowed_syscalls()
+                .iter()
+                .all(|s| matches!(s, Cow::Borrowed(_)))
+        );
+
+        let policy = unvalidated
+            .validate_baseline()
+            .expect("يجب أن تجتاز السياسة الافتراضية المحصّنة فحص خط الأساس");
         assert_eq!(policy.check_syscall("read"), Ok(()));
         assert_eq!(policy.check_syscall("exit_group"), Ok(()));
         assert_eq!(
             policy.check_syscall("ptrace"),
-            Err(PolicyViolation::DeniedSyscall(String::from("ptrace")))
+            Err(PolicyViolation::DeniedSyscall(Cow::Borrowed("ptrace")))
         );
         assert_eq!(
             policy.check_syscall("io_uring_setup"),
-            Err(PolicyViolation::DeniedSyscall(String::from(
+            Err(PolicyViolation::DeniedSyscall(Cow::Borrowed(
                 "io_uring_setup"
             )))
         );
 
-        let mut no_caps = IsolationPolicy::hardened_default();
-        no_caps.drop_all_caps = false;
+        let no_caps = IsolationPolicy::hardened_default().with_drop_all_caps(false);
         assert_eq!(
             no_caps.validate_baseline(),
             Err(PolicyViolation::CapabilitiesNotDropped)
         );
 
-        let mut writable = IsolationPolicy::hardened_default();
-        writable.read_only_rootfs = false;
+        let writable = IsolationPolicy::hardened_default().with_read_only_rootfs(false);
         assert_eq!(
             writable.validate_baseline(),
             Err(PolicyViolation::WritableRootfs)
         );
 
-        let mut unbounded_mem = IsolationPolicy::hardened_default();
-        unbounded_mem.memory_limit_bytes = 0;
+        let unbounded_mem = IsolationPolicy::hardened_default().with_memory_limit_bytes(0);
         assert_eq!(
             unbounded_mem.validate_baseline(),
             Err(PolicyViolation::UnboundedMemory)
         );
 
-        let mut unbounded_pids = IsolationPolicy::hardened_default();
-        unbounded_pids.pids_limit = 0;
+        let unbounded_pids = IsolationPolicy::hardened_default().with_pids_limit(0);
         assert_eq!(
             unbounded_pids.validate_baseline(),
             Err(PolicyViolation::UnboundedPids)
         );
 
-        let mut empty_seccomp = IsolationPolicy::hardened_default();
-        empty_seccomp.allowed_syscalls.clear();
+        let empty_seccomp =
+            IsolationPolicy::hardened_default().with_allowed_syscalls(BTreeSet::new());
         assert_eq!(
             empty_seccomp.validate_baseline(),
             Err(PolicyViolation::EmptySyscallAllowlist)

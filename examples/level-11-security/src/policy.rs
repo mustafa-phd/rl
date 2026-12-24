@@ -12,7 +12,7 @@ use thiserror::Error;
 
 /// أخطاء مخالفة سياسة العزل أو سلسلة التوريد.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub enum PolicyViolation {
+pub enum PolicyViolation<'a> {
     #[error("Linux capabilities must be dropped before running untrusted workloads")]
     CapabilitiesNotDropped,
     #[error("root filesystem must be mounted read-only")]
@@ -24,7 +24,7 @@ pub enum PolicyViolation {
     #[error("syscall allowlist cannot be empty")]
     EmptySyscallAllowlist,
     #[error("syscall '{0}' is denied by seccomp allowlist")]
-    DeniedSyscall(String),
+    DeniedSyscall(Cow<'a, str>),
     #[error("untrusted SLSA builder: expected '{expected}', got '{actual}'")]
     UntrustedBuilder { expected: String, actual: String },
     #[error("SLSA artifact name mismatch: expected '{expected}', got '{actual}'")]
@@ -33,6 +33,33 @@ pub enum PolicyViolation {
     DigestMismatch,
     #[error("SBOM must include at least one audited component")]
     EmptySbom,
+    #[error("invalid SBOM component at index {index}")]
+    InvalidSbomComponent { index: usize },
+}
+
+impl PolicyViolation<'_> {
+    /// يحوّل المخالفة المستعارة إلى نسخة مملوكة بعمر `'static`.
+    pub fn into_owned(self) -> PolicyViolation<'static> {
+        match self {
+            Self::CapabilitiesNotDropped => PolicyViolation::CapabilitiesNotDropped,
+            Self::WritableRootfs => PolicyViolation::WritableRootfs,
+            Self::UnboundedMemory => PolicyViolation::UnboundedMemory,
+            Self::UnboundedPids => PolicyViolation::UnboundedPids,
+            Self::EmptySyscallAllowlist => PolicyViolation::EmptySyscallAllowlist,
+            Self::DeniedSyscall(syscall) => {
+                PolicyViolation::DeniedSyscall(Cow::Owned(syscall.into_owned()))
+            }
+            Self::UntrustedBuilder { expected, actual } => {
+                PolicyViolation::UntrustedBuilder { expected, actual }
+            }
+            Self::ArtifactNameMismatch { expected, actual } => {
+                PolicyViolation::ArtifactNameMismatch { expected, actual }
+            }
+            Self::DigestMismatch => PolicyViolation::DigestMismatch,
+            Self::EmptySbom => PolicyViolation::EmptySbom,
+            Self::InvalidSbomComponent { index } => PolicyViolation::InvalidSbomComponent { index },
+        }
+    }
 }
 
 mod sealed {
@@ -208,7 +235,7 @@ impl IsolationPolicy<Unvalidated> {
 
     /// يستهلك السياسة غير المتحقق منها ويتحقق من استيفاء الحد الأدنى لمتطلبات العزل
     /// للانتقال إلى [`IsolationPolicy<Validated>`].
-    pub fn validate_baseline(self) -> Result<IsolationPolicy<Validated>, PolicyViolation> {
+    pub fn validate_baseline(self) -> Result<IsolationPolicy<Validated>, PolicyViolation<'static>> {
         if !self.drop_all_caps {
             return Err(PolicyViolation::CapabilitiesNotDropped);
         }
@@ -236,12 +263,12 @@ impl IsolationPolicy<Unvalidated> {
 }
 
 impl IsolationPolicy<Validated> {
-    /// فحص هل استدعاء النظام مسموح في قائمة `seccomp` البيضاء أم لا (متاح فقط بعد [`IsolationPolicy::validate_baseline`]).
-    pub fn check_syscall(&self, syscall: &str) -> Result<(), PolicyViolation> {
+    /// فحص هل استدعاء النظام مسموح في قائمة `seccomp` البيضاء أم لا بصفر تخصيص (متاح فقط بعد [`IsolationPolicy::validate_baseline`]).
+    pub fn check_syscall<'a>(&self, syscall: &'a str) -> Result<(), PolicyViolation<'a>> {
         if self.allowed_syscalls.contains(syscall) {
             Ok(())
         } else {
-            Err(PolicyViolation::DeniedSyscall(syscall.to_string()))
+            Err(PolicyViolation::DeniedSyscall(Cow::Borrowed(syscall)))
         }
     }
 }
@@ -308,9 +335,17 @@ fn verify_artifact_provenance_digest(
     artifact_bytes: &[u8],
     builder_id: &str,
     provenance: &SlsaProvenance,
-) -> Result<[u8; 32], PolicyViolation> {
+) -> Result<[u8; 32], PolicyViolation<'static>> {
     if provenance.sbom.is_empty() {
         return Err(PolicyViolation::EmptySbom);
+    }
+    for (index, component) in provenance.sbom.iter().enumerate() {
+        if component.name.trim().is_empty()
+            || component.version.trim().is_empty()
+            || decode_sha256_hex(&component.sha256_hex).is_none()
+        {
+            return Err(PolicyViolation::InvalidSbomComponent { index });
+        }
     }
     if provenance.trusted_builder.is_empty() || builder_id != provenance.trusted_builder {
         return Err(PolicyViolation::UntrustedBuilder {
@@ -328,17 +363,21 @@ fn verify_artifact_provenance_digest(
     Ok(actual)
 }
 
-/// التحقق من إثبات مصدر الثنائي (`SLSA`) وبصمته بـ SHA-256 (مقارنة ثابتة الزمن على 32 بايت بصفر تخصيص) ووجود SBOM.
+/// التحقق من إثبات مصدر الثنائي (`SLSA`) وبصمته بـ SHA-256 (مقارنة ثابتة الزمن على 32 بايت بصفر تخصيص) ووجود SBOM صالح.
 pub fn verify_artifact_provenance(
     artifact_bytes: &[u8],
     builder_id: &str,
     provenance: &SlsaProvenance,
-) -> Result<(), PolicyViolation> {
+) -> Result<(), PolicyViolation<'static>> {
     verify_artifact_provenance_digest(artifact_bytes, builder_id, provenance).map(|_| ())
 }
 
-/// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الوحدة فقط.
-pub trait ArtifactState: sealed::Sealed {}
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الوحدة فقط
+/// وتحدّد نوع البصمة المملوك لكل حالة (`()` قبل التحقق، و `[u8; 32]` بعده).
+pub trait ArtifactState: sealed::Sealed {
+    /// نوع البصمة المخزَّنة في هذه الحالة.
+    type Digest: std::fmt::Debug + PartialEq + Eq;
+}
 
 /// حالة ثنائي قبل التحقق من إثبات مصدر `SLSA` وقائمة `SBOM` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,8 +397,13 @@ pub struct ProvenanceVerified(());
 impl sealed::Sealed for Unverified {}
 impl sealed::Sealed for ProvenanceVerified {}
 
-impl ArtifactState for Unverified {}
-impl ArtifactState for ProvenanceVerified {}
+impl ArtifactState for Unverified {
+    type Digest = ();
+}
+
+impl ArtifactState for ProvenanceVerified {
+    type Digest = [u8; 32];
+}
 
 /// ثنائي محروس بآلة حالة مختومة (`Sealed Typestate`) تمنع نشره قبل اجتياز [`verify_artifact_provenance`].
 ///
@@ -370,7 +414,9 @@ impl ArtifactState for ProvenanceVerified {}
 /// use level_11_security::policy::ArtifactState;
 ///
 /// struct ForgedState;
-/// impl ArtifactState for ForgedState {} // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
+/// impl ArtifactState for ForgedState {
+///     type Digest = ();
+/// } // ❌ خطأ ترجمة: السمة مختومة عبر mod sealed الخاص
 /// ```
 ///
 /// ```compile_fail,E0308
@@ -384,7 +430,7 @@ impl ArtifactState for ProvenanceVerified {}
 pub struct Artifact<State: ArtifactState> {
     name: String,
     bytes: Vec<u8>,
-    sha256_digest: [u8; 32],
+    digest: State::Digest,
     _state: PhantomData<fn() -> State>,
 }
 
@@ -406,7 +452,7 @@ impl Artifact<Unverified> {
         Self {
             name: name.into(),
             bytes: bytes.into(),
-            sha256_digest: [0u8; 32],
+            digest: (),
             _state: PhantomData,
         }
     }
@@ -417,18 +463,18 @@ impl Artifact<Unverified> {
         self,
         builder_id: &str,
         provenance: &SlsaProvenance,
-    ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation> {
+    ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation<'static>> {
         if self.name != provenance.artifact_name {
             return Err(PolicyViolation::ArtifactNameMismatch {
                 expected: provenance.artifact_name.clone(),
                 actual: self.name,
             });
         }
-        let sha256_digest = verify_artifact_provenance_digest(&self.bytes, builder_id, provenance)?;
+        let digest = verify_artifact_provenance_digest(&self.bytes, builder_id, provenance)?;
         Ok(Artifact {
             name: self.name,
             bytes: self.bytes,
-            sha256_digest,
+            digest,
             _state: PhantomData,
         })
     }
@@ -438,12 +484,12 @@ impl Artifact<ProvenanceVerified> {
     /// يعيد بصمة `SHA-256` المعتمدة المخزَّنة (32 بايت) بصفر تخصيص ودون إعادة تجزئة `bytes`.
     #[inline]
     pub fn sha256_digest(&self) -> &[u8; 32] {
-        &self.sha256_digest
+        &self.digest
     }
 
     /// يعيد بصمة `SHA-256` المعتمدة للثنائي بصيغة ست عشرية صغيرة انطلاقًا من البصمة المخزَّنة.
     pub fn sha256_hex(&self) -> String {
-        format_sha256_hex(&self.sha256_digest)
+        format_sha256_hex(&self.digest)
     }
 }
 
@@ -619,12 +665,64 @@ mod tests {
     }
 
     #[test]
+    fn slsa_provenance_rejects_malformed_sbom_components() {
+        let empty_name = sample_provenance_with(SAMPLE_BINARY, |p| {
+            p.sbom[0].name.clear();
+        });
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &empty_name),
+            Err(PolicyViolation::InvalidSbomComponent { index: 0 })
+        );
+
+        let whitespace_name = sample_provenance_with(SAMPLE_BINARY, |p| {
+            p.sbom[0].name = " \t\n ".into();
+        });
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &whitespace_name),
+            Err(PolicyViolation::InvalidSbomComponent { index: 0 })
+        );
+
+        let empty_version = sample_provenance_with(SAMPLE_BINARY, |p| {
+            p.sbom[0].version.clear();
+        });
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &empty_version),
+            Err(PolicyViolation::InvalidSbomComponent { index: 0 })
+        );
+
+        let whitespace_version = sample_provenance_with(SAMPLE_BINARY, |p| {
+            p.sbom[0].version = "   ".into();
+        });
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &whitespace_version),
+            Err(PolicyViolation::InvalidSbomComponent { index: 0 })
+        );
+
+        let bad_sha = sample_provenance_with(SAMPLE_BINARY, |p| {
+            p.sbom.push(SbomComponent {
+                name: "sha2".into(),
+                version: "0.10".into(),
+                sha256_hex: "not-valid-sha256-hex".into(),
+            });
+        });
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, TRUSTED_BUILDER, &bad_sha),
+            Err(PolicyViolation::InvalidSbomComponent { index: 1 })
+        );
+    }
+
+    #[test]
     fn sealed_artifact_typestate_delegates_provenance_and_preserves_send_sync() {
         use rl_test_utils::assert_send_sync;
         assert_send_sync::<Artifact<Unverified>>();
         assert_send_sync::<Artifact<ProvenanceVerified>>();
         assert_eq!(std::mem::size_of::<Unverified>(), 0);
         assert_eq!(std::mem::size_of::<ProvenanceVerified>(), 0);
+        assert!(
+            std::mem::size_of::<Artifact<Unverified>>()
+                < std::mem::size_of::<Artifact<ProvenanceVerified>>(),
+            "Artifact<Unverified> must not carry placeholder [0u8; 32] digest bytes"
+        );
 
         let expected_digest: [u8; 32] = Sha256::digest(SAMPLE_BINARY).into();
         let expected_sha = compute_sha256_hex(SAMPLE_BINARY);

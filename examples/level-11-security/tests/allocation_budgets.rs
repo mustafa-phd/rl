@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use level_11_security::noise_transport::establish_xx_session_pair;
 use level_11_security::policy::{
     Artifact, IsolationPolicy, PolicyViolation, SbomComponent, SlsaProvenance, compute_sha256_hex,
@@ -91,6 +93,44 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(mismatch) must perform zero heap allocations: {mismatch_delta:?}"
     );
 
+    let mut bad_sbom_name_prov = prov.clone();
+    bad_sbom_name_prov.sbom[0].name = "   ".into();
+    let (bad_name_res, bad_name_delta) = ALLOC.measure_allocs(|| {
+        verify_artifact_provenance(
+            binary,
+            "https://github.com/actions/runner",
+            &bad_sbom_name_prov,
+        )
+    });
+    assert_eq!(
+        bad_name_res,
+        Err(PolicyViolation::InvalidSbomComponent { index: 0 })
+    );
+    assert_eq!(
+        bad_name_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(invalid SBOM name) must perform zero heap allocations: {bad_name_delta:?}"
+    );
+
+    let mut bad_sbom_sha_prov = prov.clone();
+    bad_sbom_sha_prov.sbom[0].sha256_hex = "not-a-valid-sha256-digest".into();
+    let (bad_sha_res, bad_sha_delta) = ALLOC.measure_allocs(|| {
+        verify_artifact_provenance(
+            binary,
+            "https://github.com/actions/runner",
+            &bad_sbom_sha_prov,
+        )
+    });
+    assert_eq!(
+        bad_sha_res,
+        Err(PolicyViolation::InvalidSbomComponent { index: 0 })
+    );
+    assert_eq!(
+        bad_sha_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(invalid SBOM sha256_hex) must perform zero heap allocations: {bad_sha_delta:?}"
+    );
+
     let verified = Artifact::new("edge-gateway", binary.to_vec())
         .verify("https://github.com/actions/runner", &prov)
         .expect("artifact provenance must verify");
@@ -112,6 +152,17 @@ fn assert_policy_zero_allocs() {
         check_delta,
         AllocDelta::ZERO,
         "IsolationPolicy<Validated>::check_syscall(allowed) must perform zero heap allocations: {check_delta:?}"
+    );
+
+    let (denied, deny_delta) = ALLOC.measure_allocs(|| policy.check_syscall("ptrace"));
+    assert_eq!(
+        denied,
+        Err(PolicyViolation::DeniedSyscall(Cow::Borrowed("ptrace")))
+    );
+    assert_eq!(
+        deny_delta,
+        AllocDelta::ZERO,
+        "IsolationPolicy<Validated>::check_syscall(denied) must perform zero heap allocations: {deny_delta:?}"
     );
 }
 
