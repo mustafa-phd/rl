@@ -90,8 +90,8 @@ fn main() {
     assert_eq!(st.in_flight.load(Ordering::Acquire), 2);
     st.in_flight.store(0, Ordering::Release);
     println!("router & backpressure verified");
+    // router & backpressure verified
 }
-// router & backpressure verified
 ```
 
 ### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع إنتاجي حقيقي
@@ -558,8 +558,8 @@ fn main() {
     assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v1,a""#), Ok(()));
     assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v2,b""#), Err(412)); // If-Match يرفض ETag الضعيف!
     println!("REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified");
+    // REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified
 }
-// REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified
 ```
 
 #### خطأ قريب: السماح لـ `If-Match` بقبول `ETag` ضعيف أو تجاهل اختلاف حمولة `Idempotency-Key`
