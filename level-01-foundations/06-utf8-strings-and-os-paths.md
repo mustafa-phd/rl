@@ -230,15 +230,20 @@ fn main() {
 
 ## أخطاء مهيكَلة لتمرير `?`: `Display` و `std::error::Error` و `From`
 
-عند دمج التحقق من المسار (`resolve_static_asset`) مع قراءة الملفات (`std::fs::read_to_string`)، تواجه نوعَي فشل مختلفَين: خطأ منطقي (`InvalidPath`) وخطأ نظام (`std::io::Error`). لجمعهما في تعداد واحد مع تمرير نظيف بعامل **`?`**، نطبّق ثلاث سمات قياسية (وهي نفسها المستخدمة في `milestone.rs`):
+عند دمج التحقق من المسار (`resolve_static_asset`) مع قراءة الملفات (`std::fs::read_to_string`)، تواجه نوعَي فشل مختلفَين: خطأ منطقي (`InvalidPath`) وخطأ نظام (`std::io::Error`). لجمعهما في نوع واحد مع تمرير نظيف بعامل **`?`**، نحتاج مفتاحَي صياغة بسيطَين فوق ما تعلّمناه في [1.5](05-lifetimes.md):
+
+### تمهيد سريع: التعدادات (`enum`) والاشتقاق التلقائي (`#[derive(Debug)]`)
+
+- **التعداد (`enum`):** تمامًا مثل `Option<T>` (`Some`/`None`) و `Result<T, E>` (`Ok`/`Err`) اللذين استخدمتهما منذ [1.2](02-functions-and-control-flow.md)، تتيح لك كلمة **`enum`** تعريف نوع خاص يحمل **حالة واحدة فقط من عدة بدائل (`Variants`)**، ويمكن لكل بديل أن يحمل بيانات مرفقة مثل `Io(io::Error)` (وسنتعمّق في تصميم التعدادات في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)).
+- **سمة الاشتقاق التلقائي (`#[derive(Debug)]`):** سطر يوضع مباشرةً فوق تعريف `enum` أو `struct` ليطلب من المترجم توليد تطبيق سمة **`Debug`** تلقائيًا (اللازمة للطباعة بـ `{:?}` ولتطبيق `std::error::Error`) دون كتابته يدويًا. على تعدادات الأخطاء نكتفي بـ `#[derive(Debug)]` لأن `io::Error` لا يطبّق `Clone` ولا `PartialEq`، بينما على هياكل التقارير النقية (مثل `ScanReport` في [`milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs)) نضيف `Clone, PartialEq, Eq`.
+
+الآن نربط بتعدادنا `PathLoadError` ثلاث سمات قياسية عبر `impl Trait for Type` (التي تعلّمناها في [1.5](05-lifetimes.md)):
 
 | السمة | التوقيع الجوهري | دورها العملي |
 | --- | --- | --- |
 | **`std::fmt::Display`** | `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` | نص خطأ مقروء للمستخدم عبر `write!(f, ...)` (وسيط `{}`) |
 | **`std::error::Error`** | `fn source(&self) -> Option<&(dyn std::error::Error + 'static)>` | يعرّف النوع كخطأ قياسي (يشترط `Debug + Display`) ويربط السبب الجذري المغلَّف (`Some(err)` أو `None`) |
 | **`From<io::Error>`** | `fn from(err: io::Error) -> Self` | يستدعيه عامل **`?`** تلقائيًا لتحويل `io::Error` إلى خطئك المخصّص دون `.map_err(...)` |
-
-- **ملاحظة على `#[derive(...)]`:** تكتب عادةً `#[derive(Debug)]` على تعداد الخطأ (لأن `io::Error` لا يطبّق `Clone` ولا `PartialEq`)، بينما تكتب `#[derive(Debug, Clone, PartialEq, Eq)]` على هياكل التقارير النقية (مثل `ScanReport` في [`exercises/ex-01-ownership/src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs)) لتمكين الطباعة بـ `{:?}` والنسخ والمقارنة في `assert_eq!`.
 
 ```rust
 use std::fmt;

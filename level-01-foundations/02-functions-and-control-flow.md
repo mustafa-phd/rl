@@ -2,7 +2,7 @@
 
 Rust لغة **مبنية على التعبيرات (Expression-oriented)**؛ كل كتلة `{ ... }` و `if` و `match` و `loop` تُنتج قيمة، وإضافة فاصلة منقوطة `;` تحوّل التعبير إلى عبارة (Statement) تُرجع الوحدة الفارغة `()`، بينما التعبيرات التي لا تعود أبدًا تحمل **النوع المتباعد `!` (Never Type)** الذي يتوافق مع أي نوع متوقع.
 
-**خريطة الدرس:** نبدأ بالعوامل الأساسية وعوامل الإسناد المركّب ثم الدوال والتعبيرات و `if/else` والحلقات خطوةً بخطوة، ثم نفكّك النوع المتباعد `!` والكتل المُسمّاة، ثم نغطّي النوعين القياسيين `Option<T>` و `Result<T, E>` مع `?` ومطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`/`matches!`)، ونختم بصيغ حلقة `for` ومحولات المكرّرات والإغلاقات المختصرة (`.iter().filter().map().sum()`).
+**خريطة الدرس:** نبدأ بالعوامل الأساسية وعوامل الإسناد المركّب ثم الدوال والتعبيرات و `if/else` والحلقات خطوةً بخطوة، ثم نفكّك النوع المتباعد `!`، ثم نتعلّم مطابقة الأنماط بـ `match` و `matches!`، تليها `Option<T>` و `Result<T, E>` (مع `.unwrap_or()` و `.ok_or()` و `?` و `if let` و `let ... else` و `while let`)، ثم الحلقات والكتل المُسمّاة، ونختم بالتكرار على المصفوفات بالقيمة والفهرسة.
 
 ## العوامل الأساسية وعوامل الإسناد المركّب
 
@@ -129,10 +129,106 @@ fn main() {
 }
 ```
 
+## مطابقة الأنماط بـ `match` و `matches!`
+
+بدل سلاسل `if / else if` الطويلة، توفّر Rust أداة تفريع أقوى وأأمن تُسمّى **`match`**. تخيّلها كآلة فرز صارمة تقارن قيمةً واحدةً بقائمة أنماط من الأعلى إلى الأسفل، وتنفّذ أول فرع يتطابق معها. الميزة الجوهرية في `match` هي **الشمولية (`Exhaustiveness`)**: يُجبرك المترجم على تغطية كل حالة ممكنة (وإلا استعمل النمط الشامل **`_`** لالتقاط بقية الحالات)، كما يمكنك إضافة شرط حارس بعد النمط باستخدام `if` (مثل `p if p >= 1024`).
+
+ولأن `match` تعبير أيضًا، يمكنه إرجاع قيمة مباشرةً إلى متغير. أما إذا كنت تريد فحص مطابقة نمط معيّن والحصول على `bool` فقط دون كتابة `match` كامل، فاستخدم الماكرو القياسي **`matches!(val, Pattern)`**:
+
+```rust
+let port: u16 = 443;
+let status = match port {
+    443 => "HTTPS",
+    80 => "HTTP",
+    p if p >= 1024 => "custom",
+    _ => "privileged",
+};
+assert_eq!(status, "HTTPS");
+assert!(matches!(port, 80 | 443));
+println!("port={port}, status={status}");
+```
+
+## `Option<T>` و `Result<T, E>` وعامل التمرير `?`
+
+توفّر المكتبة القياسية في Rust نوعين أساسيين لتمثيل الغياب والأخطاء بصراحة وقت الترجمة دون قيم `null` أو استثناءات خفية: **`Option<T>`** (لغياب قيمة اختيارية: `Some(T)` أو `None`) و **`Result<T, E>`** (لأخطاء قابلة للاسترداد تحمل سبب الفشل: `Ok(T)` أو `Err(E)`؛ وستتعلم بناء أنواعك الخاصة بها في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)).
+
+- **متى `Option` ومتى `Result`؟** استخدم `Option<T>` عندما يكون الغياب طبيعيًا بلا سبب خطأ (مثل البحث في نص أو الجمع المفحوص `250u8.checked_add(10)` الذي يُرجع `None` عند الفيضان بدل `panic!`)، واستخدم `Result<T, E>` عندما يحتاج المستدعي معرفة **سبب الفشل** (مثل `u8::try_from(300u16)` أو تحليل منفذ غير صالح).
+- **فكّ القيمة بقيمة بديلة (`.unwrap_or(default)`):** تُخرج القيمة الداخلية من `Some(v)` أو `Ok(v)`، وإن كانت `None` أو `Err(_)` تُرجع القيمة البديلة التي تمرّرها لها دون أي `panic!`.
+- **تحويل `Option` إلى `Result` (`.ok_or(err)`):** تحوّل `Some(v)` إلى `Ok(v)` وتحوّل `None` إلى `Err(err)` حتى تحمل رسالة سبب الفشل وتمكّنك من تمريرها بعامل `?`.
+- **لماذا `?` أفضل من `.unwrap()`؟** استدعاء `.unwrap()` يُطلق `panic!` ويُسقط البرنامج فورًا عند الفشل؛ أما عامل **`?`** فيُخرج قيمة `Ok(v)` عند النجاح أو يُعيد `Err(e)` تلقائيًا إلى الدالة المستدعية (ويعمل بالمنطق نفسه مع `Option` لإعادة `None` مبكرًا).
+
+```rust
+fn normalize_level(tag: &str) -> Result<&str, &str> {
+    match tag {
+        "INFO" => Ok("info"),
+        "WARN" => Ok("warn"),
+        "ERROR" => Ok("error"),
+        _ => Err("unknown_level"),
+    }
+}
+
+fn parse_entry(line: &str) -> Result<(&str, u16), &str> {
+    let (tag, port_str) = line.split_once(':').ok_or("missing_delimiter")?;
+    let level = normalize_level(tag)?; // يمرّر Err تلقائيًا دون unwrap!
+    let port = match port_str.parse::<u16>() {
+        Ok(p) => p,
+        Err(_) => return Err("invalid_port"),
+    };
+    Ok((level, port))
+}
+
+fn main() {
+    assert_eq!(parse_entry("INFO:443"), Ok(("info", 443)));
+    assert_eq!(parse_entry("WARN:8080"), Ok(("warn", 8080)));
+    assert_eq!(parse_entry("DEBUG:80"), Err("unknown_level"));
+    assert_eq!(parse_entry("INFO:abc"), Err("invalid_port"));
+    assert_eq!(250u8.checked_add(10).unwrap_or(u8::MAX), 255);
+    assert!(u8::try_from(300u16).is_err());
+    println!("parsed={:?}", parse_entry("WARN:8080"));
+}
+```
+
+### أنماط الفكّ المختصرة (`if let`, `let ... else`, `while let`)
+
+عندما تتعامل مع `Option` أو `Result` ولا تحتاج لتفريع `match` كامل، تمنحك Rust ثلاث صيغ مختصرة تبقِي الكود نظيفًا وقصيرًا:
+
+- **`if let`:** اختصار لـ `match` عندما تهتم بحالة واحدة فقط (مثل `Some(v)`).
+- **`let ... else`:** حارس مبكر يفك النمط أو يتباعد (`return` / `break` / `continue` بنوع `!`)؛ مثالي لإبقاء المسار السعيد بلا تداخل.
+- **`while let`:** يكرّر التنفيذ طالما يطابق التعبير النمط المطلوب (مثل سحب العناصر المتتابعة من مكرّر عبر `.next()` حتى يُرجع `None`).
+
+```rust
+fn parse_port_or_default(line: &str) -> u16 {
+    // let ... else: إن لم يتطابق النمط يتباعد فورًا بقيمة افتراضية دون تداخل
+    let Some(raw) = line.strip_prefix("PORT=") else {
+        return 8080;
+    };
+    raw.parse::<u16>().unwrap_or(8080)
+}
+
+fn main() {
+    assert_eq!(parse_port_or_default("PORT=443"), 443);
+    assert_eq!(parse_port_or_default("INVALID"), 8080);
+
+    // if let لالتقاط حالة واحدة فقط من Option
+    if let Some(raw) = "PORT=9000".strip_prefix("PORT=") {
+        assert_eq!(raw, "9000");
+    }
+
+    // while let يسحب العناصر من المكرّر طالما الناتج Some(v) حتى ينتهي بـ None
+    let mut iter = [10u8, 20, 30].into_iter();
+    let mut total = 0u8;
+    while let Some(v) = iter.next() {
+        total += v;
+    }
+    assert_eq!(total, 60);
+    println!("total={total}");
+}
+```
+
 ## الحلقات المُسمّاة والكتل المُسمّاة (`'outer: loop` و `'blk: { ... }`)
 
 - **الحلقات المُسمّاة (`'outer: loop`):** يسبق الملصق بعلامة اقتباس مفردة ونقطتين (`'outer: loop { ... }`)، ويمكن استخدام `break 'outer value;` لإيقاف الحلقة الخارجية مباشرةً وإرجاع `value` كنتيجة لتعبير `'outer: loop` بالكامل، أو `continue 'outer;` للانتقال مباشرةً للتكرار التالي من الحلقة الخارجية. وإرجاع قيمة مع `break` يعمل مع **`loop` فقط** (لأن المترجم يضمن دخول جسم `loop` حتمًا)، بينما `while` و `for` قد لا ينفذان أي تكرار فيُرجعان `()` فقط.
-- **الكتل المُسمّاة (`'blk: { break 'blk val; }`):** يمكنك تسمية أي كتلة عادية `{ ... }` والخروج منها مبكرًا بقيمة عبر `break 'blk val;` دون الحاجة لحلقة وهمية أو متغيرات مؤقتة (وتنتهي الكتلة بـ `;` لأن `let ... = ...;` عبارة)؛ وهي مثالية للتحقق المتسلسل أو البحث داخل حلقات `for` متداخلة:
+- **الكتل المُسمّاة (`'blk: { break 'blk val; }`):** يمكنك تسمية أي كتلة عادية `{ ... }` والخروج منها مبكرًا بقيمة عبر `break 'blk val;` دون الحاجة لحلقة وهمية أو متغيرات مؤقتة (وتنتهي الكتلة بـ `;` لأن `let ... = ...;` عبارة)؛ وهي مثالية للتحقق المتسلسل أو البحث داخل حلقات `for` متداخلة مع `Option`:
 
 ```rust
 fn main() {
@@ -157,97 +253,14 @@ fn main() {
 }
 ```
 
-## `Option<T>` و `Result<T, E>` وعامل التمرير `?`
+## التكرار على المصفوفات: بالقيمة وبالفهرسة (`for x in arr` و `0..arr.len()`)
 
-توفّر المكتبة القياسية في Rust نوعين أساسيين لتمثيل الغياب والأخطاء بصراحة وقت الترجمة دون قيم `null` أو استثناءات خفية: **`Option<T>`** (لغياب قيمة اختيارية: `Some(T)` أو `None`) و **`Result<T, E>`** (لأخطاء قابلة للاسترداد تحمل سبب الفشل: `Ok(T)` أو `Err(E)`؛ وستتعلم بناء أنواعك الخاصة بها في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)).
+تُترجم Rust كل حلقة `for x in expr` داخليًا إلى استدعاء `IntoIterator::into_iter(expr)`. مع المصفوفات البدائية التي تعلّمناها حتى الآن، تملك أسلوبين واضحين ومباشرين:
 
-- **متى `Option` ومتى `Result`؟** استخدم `Option<T>` عندما يكون الغياب طبيعيًا بلا سبب خطأ (مثل البحث في جدول)، واستخدم `Result<T, E>` عندما يحتاج المستدعي معرفة **سبب الفشل** (مثل منفذ غير صالح أو خطأ تحليل).
-- **لماذا `?` أفضل من `.unwrap()`؟** استدعاء `.unwrap()` يُطلق `panic!` ويُسقط البرنامج فورًا عند الفشل؛ أما عامل **`?`** فيُخرج قيمة `Ok(v)` عند النجاح أو يُعيد `Err(e)` تلقائيًا إلى الدالة المستدعية (ويعمل بالمنطق نفسه مع `Option` لإعادة `None` مبكرًا).
-- **تفريع `match` الشامل:** تفكّ عبارة **`match`** القيم بتغطية شاملة لكل الحالات (مع `_` لبقية الحالات) كما نفصّل في القسم التالي مباشرةً؛ وتُشير الصيغة **`&'static str`** في التوقيع أدناه إلى نص حرفي ثابت مدمج في البرنامج (سندرس مدد الصلاحية `'static` و `'a` بالتفصيل في [1.5](05-lifetimes.md)).
+- **القراءة بالقيمة (`for x in arr`):** تمرّ على كل عنصر مباشرةً دون إدارة فهرس يدوي؛ ولأن الأعداد البدائية تُنسخ على المكدّس تبقى المصفوفة `arr` صالحةً بعد الحلقة.
+- **التعديل بالفهرس (`for i in 0..ports.len()`):** عندما تريد تحديث عناصر مصفوفة معرّفة بـ `let mut` في مكانها، مرّ على نطاق الفهارس وعدّل `ports[i]` مباشرةً.
 
-```rust
-fn normalize_level(tag: &str) -> Result<&'static str, &'static str> {
-    match tag {
-        "INFO" => Ok("info"),
-        "WARN" => Ok("warn"),
-        "ERROR" => Ok("error"),
-        _ => Err("unknown_level"),
-    }
-}
-
-fn parse_entry(line: &str) -> Result<(&'static str, u16), &'static str> {
-    let (tag, port_str) = line.split_once(':').ok_or("missing_delimiter")?;
-    let level = normalize_level(tag)?; // يمرّر Err تلقائيًا دون unwrap!
-    let port = match port_str.parse::<u16>() {
-        Ok(p) => p,
-        Err(_) => return Err("invalid_port"),
-    };
-    Ok((level, port))
-}
-
-fn main() {
-    assert_eq!(parse_entry("INFO:443"), Ok(("info", 443)));
-    assert_eq!(parse_entry("WARN:8080"), Ok(("warn", 8080)));
-    assert_eq!(parse_entry("ERROR:22"), Ok(("error", 22)));
-    assert_eq!(parse_entry("DEBUG:80"), Err("unknown_level"));
-    assert_eq!(parse_entry("INFO:abc"), Err("invalid_port"));
-    println!("parsed={:?}", parse_entry("WARN:8080"));
-}
-```
-
-## مطابقة الأنماط في التحكم بالمسار (`match`, `if let`, `let ... else`, `while let`, `matches!`)
-
-بدلًا من سلاسل `if/else` الطويلة وفحص القيم الفارغة يدويًا، توفر Rust خمس أدوات نمطية متدرجة (سنفصّلها بعمق مع الأنواع المخصّصة في [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)):
-
-- **`match`:** تفريع شامل (Exhaustive) يُجبرك المترجم فيه على تغطية جميع الحالات الممكنة.
-- **`if let`:** اختصار لـ `match` عندما تهتم بنمط واحد فقط (مثل `Some(v)`).
-- **`let ... else`:** حارس مبكر يفك النمط أو يتباعد (`return` / `break` / `continue` بنوع `!`)؛ مثالي لإبقاء المسار السعيد بلا تداخل.
-- **`while let`:** يكرّر التنفيذ طالما يطابق التعبير النمط المطلوب (مثل سحب العناصر المتتابعة من مكرّر عبر `.next()` حتى يُرجع `None`).
-- **`matches!(val, Pattern)`:** ماكرو قياسي يُرجع `bool` يفحص مطابقة قيمة لنمط معيّن دون كتابة `match` كامل.
-
-```rust
-fn parse_port_or_default(line: &str) -> u16 {
-    // let ... else: إن لم يتطابق النمط يتباعد فورًا بقيمة افتراضية دون تداخل
-    let Some(raw) = line.strip_prefix("PORT=") else {
-        return 8080;
-    };
-    raw.parse::<u16>().unwrap_or(8080)
-}
-
-fn main() {
-    let status = match parse_port_or_default("PORT=443") {
-        443 => "HTTPS",
-        p if p >= 1024 => "custom",
-        _ => "privileged",
-    };
-    assert_eq!(status, "HTTPS");
-    assert!(matches!(parse_port_or_default("INVALID"), 8080));
-
-    // if let لالتقاط حالة واحدة فقط من Option
-    if let Some(raw) = "PORT=9000".strip_prefix("PORT=") {
-        assert_eq!(raw, "9000");
-    }
-
-    // while let يسحب العناصر من المكرّر طالما الناتج Some(v) حتى ينتهي بـ None
-    let mut iter = [10u8, 20, 30].into_iter();
-    let mut total = 0u8;
-    while let Some(v) = iter.next() {
-        total += v;
-    }
-    assert_eq!(total, 60);
-    println!("status={status}, total={total}");
-}
-```
-
-## صيغ التكرار و `IntoIterator` في حلقة `for`
-
-تُترجم Rust كل حلقة `for x in expr` داخليًا إلى استدعاء `IntoIterator::into_iter(expr)`؛ وبناءً على كيفية تمرير المجموعة (بالقيمة أم بالمرجع `&` أم بالمرجع القابل للتعديل `&mut`) يتحدّد نوع `x` وما إذا كان بإمكانك تعديل العناصر في مكانها (وستفصّل أثر ذلك على ملكية مجموعات الـ Heap في [1.3](03-memory-model-and-ownership.md) والاستعارة في [1.4](04-borrowing-and-slices.md)):
-
-| صيغة الحلقة | ما يستدعيه المترجم (`IntoIterator`) | نوع المتغير `x` | متى تستخدمها؟ |
-| --- | --- | --- | --- |
-| **`for x in items`** | `items.into_iter()` | قيمة (`T`) | للقراءة المباشرة للمصفوفات الصغيرة (وتنقل ملكية مجموعات الـ Heap التي ستتعلمها في `1.3`) |
-| **`for x in &items`** | `(&items).into_iter()` (أي `items.iter()`) | مرجع قراءة (`&T`) | القراءة والفحص دون نسخ أو استهلاك المجموعة (الأكثر شيوعًا) |
-| **`for x in &mut items`** | `(&mut items).into_iter()` (أي `items.iter_mut()`) | مرجع تعديل (`&mut T`) | تعديل عناصر المجموعة في موقعها عبر `*x` دون تخصيص جديد |
+> **مسار التعلّم:** سنتعلّم في [1.4 الاستعارة والشرائح](04-borrowing-and-slices.md) كيف تمرّ على المجموعات بالمراجع دون نسخ أو فهرسة، وسنتعلّم في [2.4 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md) سلاسل المكرّرات الوظيفية.
 
 ```rust
 // 1) تمرير بالقيمة لمصفوفة أعداد: تُنسخ القيم وتبقى `arr` صالحة
@@ -258,40 +271,18 @@ for x in arr {
 }
 assert_eq!(doubled, 12);
 
-// 2) القراءة بالمرجع `&` ثم التعديل في المكان بـ `&mut` عبر `*p`
+// 2) القراءة والتعديل في المكان عبر الفهارس
 let mut ports: [u16; 3] = [80, 443, 8080];
 let mut count = 0usize;
-for p in &ports {
-    if *p >= 443 {
+for i in 0..ports.len() {
+    if ports[i] >= 443 {
         count += 1;
     }
-}
-for p in &mut ports {
-    *p += 1;
+    ports[i] += 1;
 }
 assert_eq!(count, 2);
 assert_eq!(ports, [81, 444, 8081]);
 println!("arr={arr:?}, doubled={doubled}, ports={ports:?}");
-```
-
-### محولات المكرّرات الأساسية والإغلاقات المختصرة (`.iter()`, `.filter()`, `.map()`, `.sum()`)
-
-بدل كتابة حلقة `for` يدوية لترشيح البيانات وتحويلها وجمعها، تتيح Rust سلسلة مكرّرات كسولة (تُنفّذ خطوةً بخطوة دون تخصيص مصفوفات وسطية) تُمرَّر لها **إغلاقات (`Closures`)** — وهي دوال مختصرة مجهولة تُكتب بصيغة `|معامل| تعبير` في موضع الاستدعاء (وسنفصّلها في [2.4 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md)):
-
-- **`.iter()`:** ينشئ مكرّرًا يستعير العناصر بالقراءة (`&T`) دون استهلاك المصفوفة الأصلية.
-- **`.filter(|&&x| ...)`:** يُبقي فقط العناصر التي يحقق الإغلاق معها `true`.
-- **`.map(|&x| ...)`:** يحوّل كل عنصر إلى قيمة جديدة.
-- **`.sum()`:** يستهلك السلسلة الكسولة ويجمع نتائجها في النوع المستهدف (`u16`).
-
-```rust
-let ports = [22u16, 80, 443, 8080, 9090];
-let high_sum: u16 = ports
-    .iter()
-    .filter(|&&p| p >= 1024)
-    .map(|&p| p + 1)
-    .sum();
-assert_eq!(high_sum, 8081 + 9091);
-println!("high_sum={high_sum}");
 ```
 
 ## مقارنة أدوات التكرار والتحكم
@@ -312,8 +303,8 @@ println!("high_sum={high_sum}");
 
 ## خطأ شائع
 
-> **الخطأ:** كتابة `if cond { 1 } else { "one" }` ظنًا أن Rust تقبل نوعين مختلفين في نفس `if`، أو نسيان `*x` عند تعديل عناصر مصفوفة داخل `for x in &mut items`، أو الاعتماد على العودية العميقة ظنًا أن المترجم يضمن TCO.
-> **التصحيح:** كل فروع `if` غير المتباعدة يجب أن تُرجع **نفس النوع بالضبط** (يُستثنى فقط الفرع المتباعد بنوع `!`)؛ استخدم `&items` للقراءة و `&mut items` مع `*x` للتعديل في المكان؛ وفضّل الحلقات الصريحة على العودية العميقة لأن **TCO غير مضمون**.
+> **الخطأ:** كتابة `if cond { 1 } else { "one" }` ظنًا أن Rust تقبل نوعين مختلفين في نفس `if`، أو استخدام `.unwrap()` على مدخلات غير مضمونة، أو الاعتماد على العودية العميقة ظنًا أن المترجم يضمن TCO.
+> **التصحيح:** كل فروع `if` غير المتباعدة يجب أن تُرجع **نفس النوع بالضبط** (يُستثنى فقط الفرع المتباعد بنوع `!`)؛ استخدم `.unwrap_or(...)` أو `.ok_or(...)` مع `?` بدل `.unwrap()`؛ وفضّل الحلقات الصريحة على العودية العميقة لأن **TCO غير مضمون**.
 
 ## توقّع النتيجة
 
@@ -348,13 +339,13 @@ println!("val = {val}, picked = {picked}");
 ### تحقق ذاتي سريع
 
 1. لماذا يُترجم `let x: u16 = if cond { return; } else { 42 };` دون خطأ رغم اختلاف الفرعين؟
-2. متى تستخدم `for x in &mut items` بدلًا من `for x in &items`؟
+2. ما الفرق العملي بين `.unwrap_or(8080)` وبين `.ok_or("missing")` عند التعامل مع `Option<u16>`؟
 
 <details>
 <summary>تحقق من إجاباتك</summary>
 
 1. لأن `return` يحمل النوع المتباعد **`!`** الذي يُطوَّع ضمنيًا إلى أي نوع متوقع (`u16`).
-2. عندما تريد تعديل عناصر المجموعة في موقعها (`*x = ...`) دون إنشاء مصفوفة جديدة؛ بينما `&items` مخصّصة للقراءة فقط.
+2. `.unwrap_or(8080)` تفكّ القيمة أو تُرجع قيمةً بديلةً (`u16`) فورًا، بينما `.ok_or("missing")` تحوّل `Option<u16>` إلى `Result<u16, &str>` كي تحمل سبب الفشل وتُمرَّر بعامل `?`.
 
 </details>
 
@@ -362,7 +353,7 @@ println!("val = {val}, picked = {picked}");
 
 اكتب دالة `first_multiple_of_7(start: u32) -> Option<u32>` تستخدم `loop` للبحث عن أول عدد أكبر من أو يساوي `start` ويقبل القسمة على `7` وتُرجعه عبر `break Some(n)`، مع معالجة حالة الحد الأقصى `u32::MAX` بأمان عبر `checked_add(1)` لإرجاع `None` دون فيضان أو `panic!`.
 
-ثم في `main` أنشئ مصفوفة `let mut nums = [22u32, 30, 41];` وعدّل كل عنصر فيها في مكانه باستخدام `for x in &mut nums` و `if let Some(next)`، وتحقق أيضًا من أن `first_multiple_of_7(u32::MAX)` يُرجع `None`.
+ثم في `main` أنشئ مصفوفة `let mut nums = [22u32, 30, 41];` وعدّل كل عنصر فيها في مكانه باستخدام حلقة فهارس `for i in 0..nums.len()` و `if let Some(next)`، وتحقق أيضًا من أن `first_multiple_of_7(u32::MAX)` يُرجع `None`.
 
 > **تلميح قياسي (`rustc 1.100.1+`):** استخدم الدالة القياسية `n.is_multiple_of(7)` (المعتمدة والموصى بها في `clippy`) لفحص قابلية القسمة بوضوح ودون الحاجة لصياغة الباقي اليدوية.
 
@@ -381,9 +372,9 @@ fn first_multiple_of_7(mut n: u32) -> Option<u32> {
 
 fn main() {
     let mut nums = [22u32, 30, 41];
-    for x in &mut nums {
-        if let Some(next) = first_multiple_of_7(*x) {
-            *x = next;
+    for i in 0..nums.len() {
+        if let Some(next) = first_multiple_of_7(nums[i]) {
+            nums[i] = next;
         }
     }
     assert_eq!(nums, [28, 35, 42]);
@@ -398,7 +389,7 @@ fn main() {
 
 - حذف `;` من آخر سطر في الكتلة أو الدالة يجعله قيمة الإرجاع؛ إضافتها تحوّله إلى `()`.
 - التعبيرات المتباعدة (`panic!`, `break`, `continue`, `return`, و `loop {}` بلا `break`) تحمل النوع `!` المتاح مباشرةً في `rustc 1.100.1+` وتتوافق تلقائيًا مع أي نوع في الفرع المقابل.
-- الحلقات والكتل المُسمّاة (`'outer: loop` و `'blk: { break 'blk val; }`) ومطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`) تغنيك عن القيم الوهمية والتداخل المعقّد؛ وتذكّر أن **TCO غير مضمون** ففضّل الحلقات على العودية العميقة.
-- `for x in items` تستدعي `IntoIterator::into_iter`؛ استخدم `&items` للقراءة و `&mut items` للتعديل في المكان؛ وجرّب تدفق التحكم عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+- استخدم `match` الشامل، ثم `Option<T>` و `Result<T, E>` مع `.unwrap_or()` و `.ok_or()` و `?` و `if let`/`let ... else`/`while let` للتعامل الآمن مع الغياب والأخطاء بلا `panic!`.
+- الحلقات والكتل المُسمّاة (`'outer: loop` و `'blk: { break 'blk val; }`) والمرور بـ `for` يغنيانك عن العودية العميقة (**TCO غير مضمون**)؛ وجرّب تدفق التحكم عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rust Programming Language (Ch. 3.3–3.5)](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)، [The Rust Reference (Expressions & Never Type)](https://doc.rust-lang.org/reference/types/never.html)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/) | **السابق:** [1.1 المتغيرات، الثبات، والأنواع الأساسية](01-cargo-variables-and-types.md) | **التالي:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md) | **الدليل:** [دليل المستوى](./README.md)

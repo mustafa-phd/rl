@@ -90,38 +90,35 @@ println!("{s1}");  // خطأ ترجمة E0382: borrow of moved value: `s1`
 | **المتغيرات المحلية داخل نطاق `{ ... }`** | **عكسي (`LIFO`)** — آخر متغير يُعرَّف يُحرَّر أولًا (`third ← second ← first`) | المتغيرات اللاحقة قد تعتمد على موارد السابقة أو تستعير منها؛ ويطابق تفكيك إطارات المكدّس |
 | **حقول `struct` وعناصر `tuple` وعناصر المصفوفة `[T; N]`** | **بترتيب التصريح (`FIFO`)** — الحقل الأول يُحرَّر أولًا ثم الثاني فالثالث | إذا كان حقل تابع (مثل `session`/`cursor`) يحتاج بقاء حقل أساس (مثل `connection`/`pool`) حيًا أثناء هدمه، **صرّح بالتابع قبل الأساس** ليهدم التابع أولًا قبل إغلاق الأساس |
 
-لإثبات هذا الترتيب عمليًا، نعرّف هيكلًا بسيطًا **`struct Guard(String)`** (بنية مركّبة تغلّف قيمة `String`) ونربط به سلوك الهدم عبر **`impl Drop for Guard`** لطباعة رسالة عند لحظة التحرير (وسنفصّل الهياكل والسمات في المستوى 2):
+تأمّل كيف تتداخل القاعدتان معًا عند استخدام نطاقات متداخلة مع قيم `String` وصفّ `(String, String)` ومصفوفة `[String; 2]` (وسنتعلّم لاحقًا في المستوى 2 كيف نكتب تنفيذ `Drop` مخصّصًا على هياكلنا لطباعة لحظة الهدم وقت التشغيل):
+
+```text
+لحظة خروج النطاق الداخلي `}` (ترتيب الهدم الحتمي):
+  1) `batch` (آخر متغير محلي — LIFO) → يُهدم `[0]` ثم `[1]` (FIFO داخل المصفوفة)
+  2) `pair`  (المتغير المحلي السابق — LIFO) → يُهدم `.0` (`child_tx`) ثم `.1` (`parent_conn`) (FIFO داخل الصفّ)
+لحظة خروج `main` `}` (LIFO للمتغيرات المحلية):
+  3) `local_second` ثم `local_first`
+```
+
+لاحظ كيف تنعكس هذه القاعدة مباشرةً في الكود التالي باستخدام نطاق داخلي وصفّ ومصفوفة:
 
 ```rust
-struct Guard(String);
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        println!("drop: {}", self.0);
-    }
-}
-
-struct SessionBundle {
-    // FIFO: يُحرَّر `child_tx` أولًا قبل إغلاق `parent_conn`
-    child_tx: Guard,
-    parent_conn: Guard,
-}
-
 fn main() {
-    let _local_first = Guard(String::from("local_1"));
-    let _local_second = Guard(String::from("local_2"));
+    let local_first = String::from("local_1");
+    let local_second = String::from("local_2");
     {
-        // حقول struct تُحرَّر بترتيب التصريح (FIFO): child_tx ثم parent_conn
-        let bundle = SessionBundle {
-            child_tx: Guard(String::from("field_1_child_tx")),
-            parent_conn: Guard(String::from("field_2_parent_conn")),
-        };
-        println!("نشط: {} / {}", bundle.child_tx.0, bundle.parent_conn.0);
-        // عناصر tuple والمصفوفة أيضًا بترتيب التصريح (FIFO)
-        let _pair = (Guard(String::from("tuple_0")), Guard(String::from("tuple_1")));
-        // يخرج `_pair` أولًا (LIFO للمحليات: tuple_0 ثم tuple_1)، ثم `bundle` (field_1 ثم field_2)
+        // عناصر الصفّ تُحرَّر بترتيب التصريح (FIFO): child_tx (.0) ثم parent_conn (.1)
+        let pair = (
+            String::from("child_tx"),
+            String::from("parent_conn"),
+        );
+        // عناصر المصفوفة تُحرَّر بترتيب التصريح (FIFO): العنصر 0 ثم 1
+        let batch = [String::from("job_0"), String::from("job_1")];
+        println!("نشط: {} / {} | الدفعة: {batch:?}", pair.0, pair.1);
+        // عند نهاية هذا النطاق: يُحرَّر `batch` أولًا (0 ثم 1)، ثم `pair` (.0 ثم .1)
     }
-    // عند نهاية main: يُحرَّر `_local_second` ثم `_local_first` (LIFO)
+    println!("ما زال حيًا: {local_first}, {local_second}");
+    // عند نهاية main: يُحرَّر `local_second` ثم `local_first` (LIFO)
 }
 ```
 
@@ -171,7 +168,7 @@ v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
 
 - **`Vec<T>`:** مصفوفة ديناميكية متلاصقة في الذاكرة تنمو بـ `.push(val)`؛ نقلها ينقل ترويستها فقط (24 بايت)، وتُعير عناصرها كشريحة `&[T]`.
 - **`String`:** مخزن نصي مملوك مضمون الصلاحية كـ `UTF-8` (في جوهره غلاف آمن فوق `Vec<u8>`)؛ يُوسّع بـ `.push_str(&str)` ويُعار كشريحة `&str`.
-- **`HashMap<K, V>` (`std::collections::HashMap`):** جدول تجزئة يربط كل مفتاح `K` بقيمة `V` في زمن متوسط `O(1)`؛ ونستورده إلى النطاق الحالي بسطر `use std::collections::HashMap;` لاختصار كتابة مساره الكامل. نمط التجميع القياسي للعدّ هو **واجهة الإدخال (`Entry API`)**: `*map.entry(key).or_insert(0) += 1;` لتجنّب البحث المزدوج.
+- **`HashMap<K, V>` (`std::collections::HashMap`):** جدول تجزئة يربط كل مفتاح `K` بقيمة `V` في زمن متوسط `O(1)`. لجلب نوع غير موجود تلقائيًا في النطاق مثل `HashMap` دون تكرار مساره الكامل كل مرة، نكتب في أعلى الملف سطر الاستيراد **`use std::collections::HashMap;`**. لاحظ كيف نستهلك `services` بالقيمة في الحلقة وننقل ملكية كل `String` مباشرةً إلى الجدول دون نسخ إضافي:
 
 ```rust
 use std::collections::HashMap;
@@ -181,16 +178,18 @@ fn main() {
     services.push(String::from("auth"));
     services.push(String::from("billing"));
     services.push(String::from("auth"));
+    let total = services.len();
 
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for svc in &services {
-        // نمط Entry القياسي: يُدرج 0 إن لم يوجد المفتاح ثم يُعيد &mut usize
-        *counts.entry(svc.clone()).or_insert(0) += 1;
+    for svc in services {
+        // نستهلك services بالقيمة وننقل ملكية كل String مباشرةً إلى الجدول
+        let next = counts.get(svc.as_str()).copied().unwrap_or(0) + 1;
+        counts.insert(svc, next);
     }
 
-    assert_eq!(counts.get("auth"), Some(&2));
-    assert_eq!(counts.get("billing"), Some(&1));
-    println!("total={}, counts={counts:?}", services.len());
+    assert_eq!(counts.get("auth").copied(), Some(2));
+    assert_eq!(counts.get("billing").copied(), Some(1));
+    println!("total={total}, counts={counts:?}");
 }
 ```
 
