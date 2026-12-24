@@ -4921,19 +4921,25 @@ def _find_owning_crate_and_workspace(
 
 
 
+POST_MONOMORPHIZATION_DOCTEST_ERROR_CODES = frozenset({"E0080"})
+
+
 def _build_crate_metadata_for_doctests(
     manifest_path: pathlib.Path,
     package_names: List[str],
     target_dir: pathlib.Path,
+    require_mir: bool = False,
 ) -> Tuple[Dict[str, pathlib.Path], Dict[str, Dict[str, pathlib.Path]], List[pathlib.Path], Optional[str]]:
-    """Run `cargo check --lib --all-features` into `target_dir` and resolve direct non-build
-    dependency extern artifacts via `cargo metadata --format-version 1`.
+    """Run `cargo check` (or `cargo build` when `require_mir=True`) `--lib --all-features` into
+    `target_dir` and resolve direct non-build dependency extern artifacts via
+    `cargo metadata --format-version 1`.
 
     Returns `({lib_name: artifact}, {pkg_name: {dep_crate_name: artifact}}, dep_dirs, err)`.
     """
     has_lockfile = (manifest_path.parent / "Cargo.lock").is_file()
     unique_pkgs = sorted(set(package_names))
-    cmd = ["cargo", "check"]
+    cargo_subcmd = "build" if require_mir else "check"
+    cmd = ["cargo", cargo_subcmd]
     if has_lockfile:
         cmd.append("--locked")
     cmd.extend(
@@ -4953,7 +4959,7 @@ def _build_crate_metadata_for_doctests(
     try:
         comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
-        return {}, {}, [], "cargo check timed out after 300s"
+        return {}, {}, [], f"cargo {cargo_subcmd} timed out after 300s"
 
     if comp.returncode != 0:
         detail = first_diagnostic_line(comp.stderr or comp.stdout)
@@ -4993,6 +4999,14 @@ def _build_crate_metadata_for_doctests(
                     break
             if chosen_artifact is None and filenames:
                 chosen_artifact = pathlib.Path(filenames[0])
+        elif require_mir:
+            for ext in (".rlib", ".rmeta"):
+                for fname in filenames:
+                    if fname.endswith(ext):
+                        chosen_artifact = pathlib.Path(fname)
+                        break
+                if chosen_artifact is not None:
+                    break
         else:
             for fname in filenames:
                 if fname.endswith((".rmeta", ".rlib")):
@@ -5113,40 +5127,37 @@ def verify_compile_fail_doctests(
             manifest_path, pkg_name, lib_name = owner
             grouped.setdefault(manifest_path, []).append((dt, (pkg_name, lib_name)))
 
+    def _needs_mir(dt: CompileFailDoctest) -> bool:
+        return any(code in POST_MONOMORPHIZATION_DOCTEST_ERROR_CODES for code in dt.expected_codes)
+
     for ws_idx, (manifest_path, items) in enumerate(
         sorted(grouped.items(), key=lambda kv: "" if kv[0] is None else str(kv[0]))
     ):
-        artifacts: Dict[str, pathlib.Path] = {}
-        direct_dep_externs: Dict[str, Dict[str, pathlib.Path]] = {}
-        dep_dirs: List[pathlib.Path] = []
-        if manifest_path is not None:
-            target_dir = tmp_dir / f"doctest_target_{ws_idx}"
-            pkg_names = [owner[0] for _, owner in items if owner is not None]
-            artifacts, direct_dep_externs, dep_dirs, build_err = _build_crate_metadata_for_doctests(
-                manifest_path, pkg_names, target_dir
-            )
-            if build_err is not None:
-                rel_manifest = manifest_path.relative_to(repo_root).as_posix()
-                errors.append(
-                    f"{rel_manifest}: failed to build library metadata for compile_fail doctests "
-                    f"({build_err})"
-                )
-                continue
+        indexed_items = list(enumerate(items))
+        meta_tasks = [(idx, item) for idx, item in indexed_items if not _needs_mir(item[0])]
+        mir_tasks = [(idx, item) for idx, item in indexed_items if _needs_mir(item[0])]
 
-        def _run_doctest(
+        def _execute_doctest(
             task: Tuple[int, Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]],
-        ) -> Tuple[int, List[str], Optional[str]]:
+            *,
+            emit_mir: bool,
+            artifacts: Dict[str, pathlib.Path],
+            direct_dep_externs: Dict[str, Dict[str, pathlib.Path]],
+            dep_dirs: List[pathlib.Path],
+        ) -> Tuple[int, List[str], Optional[str], bool]:
             item_idx, (dt, owner) = task
             rel = dt.file_path.relative_to(repo_root).as_posix()
             local_errors: List[str] = []
-            src_path = tmp_dir / f"doctest_check_{ws_idx}_{item_idx}.rs"
-            out_path = tmp_dir / f"doctest_check_{ws_idx}_{item_idx}.rmeta"
+            suffix = "_mir" if emit_mir else ""
+            src_path = tmp_dir / f"doctest_check_{ws_idx}_{item_idx}{suffix}.rs"
+            out_ext = "mir" if emit_mir else "rmeta"
+            out_path = tmp_dir / f"doctest_check_{ws_idx}_{item_idx}{suffix}.{out_ext}"
             src_path.write_text(prepare_doctest_source(dt.body), encoding="utf-8")
             cmd = [
                 "rustc",
                 "--edition",
                 REQUIRED_WORKSPACE_EDITION,
-                "--emit=metadata",
+                "--emit=mir" if emit_mir else "--emit=metadata",
                 "--crate-type=bin",
                 str(src_path),
                 "-o",
@@ -5160,7 +5171,7 @@ def verify_compile_fail_doctests(
                         f"{rel}:{dt.line_no}: could not locate compiled library metadata for "
                         f"crate '{lib_name}'"
                     )
-                    return 0, local_errors, None
+                    return 0, local_errors, None, False
                 cmd.extend(["--extern", f"{lib_name}={artifact}"])
                 for dep_name, dep_artifact in sorted(direct_dep_externs.get(pkg_name, {}).items()):
                     if dep_name == lib_name:
@@ -5175,14 +5186,16 @@ def verify_compile_fail_doctests(
                 local_errors.append(
                     f"{rel}:{dt.line_no}: rustc timed out after 30s while verifying compile_fail doctest"
                 )
-                return 0, local_errors, None
+                return 0, local_errors, None, False
 
             if comp.returncode == 0:
+                if not emit_mir:
+                    return 0, [], None, True
                 local_errors.append(
                     f"{rel}:{dt.line_no}: compile_fail doctest declaring "
                     f"{','.join(dt.expected_codes)} unexpectedly compiled cleanly"
                 )
-                return 0, local_errors, None
+                return 0, local_errors, None, False
 
             emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
             emitted_set = set(emitted)
@@ -5199,16 +5212,107 @@ def verify_compile_fail_doctests(
 
             if not failed:
                 msg = f"  [OK compile_fail doctest] {rel}:{dt.line_no}" if verbose else None
-                return 1, local_errors, msg
-            return 0, local_errors, None
+                return 1, local_errors, msg, False
+            return 0, local_errors, None, False
 
-        workers = min(_rustc_worker_count(), len(items))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            for ok_inc, local_errors, verbose_msg in executor.map(_run_doctest, enumerate(items)):
-                stats.compile_fail_doctests_ok += ok_inc
-                errors.extend(local_errors)
-                if verbose_msg is not None:
-                    print(verbose_msg)
+        escalated_tasks: List[Tuple[int, Tuple[CompileFailDoctest, Optional[Tuple[str, str]]]]] = []
+
+        if meta_tasks:
+            meta_artifacts: Dict[str, pathlib.Path] = {}
+            meta_direct_dep_externs: Dict[str, Dict[str, pathlib.Path]] = {}
+            meta_dep_dirs: List[pathlib.Path] = []
+            meta_build_ok = True
+            if manifest_path is not None:
+                target_dir = tmp_dir / f"doctest_target_{ws_idx}"
+                meta_pkg_names = [owner[0] for _, (_, owner) in meta_tasks if owner is not None]
+                (
+                    meta_artifacts,
+                    meta_direct_dep_externs,
+                    meta_dep_dirs,
+                    build_err,
+                ) = _build_crate_metadata_for_doctests(
+                    manifest_path, meta_pkg_names, target_dir, require_mir=False
+                )
+                if build_err is not None:
+                    rel_manifest = manifest_path.relative_to(repo_root).as_posix()
+                    errors.append(
+                        f"{rel_manifest}: failed to build library metadata for compile_fail doctests "
+                        f"({build_err})"
+                    )
+                    meta_build_ok = False
+
+            if meta_build_ok:
+                workers = min(_rustc_worker_count(), len(meta_tasks))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+                    meta_results = list(
+                        executor.map(
+                            lambda task: (
+                                task,
+                                _execute_doctest(
+                                    task,
+                                    emit_mir=False,
+                                    artifacts=meta_artifacts,
+                                    direct_dep_externs=meta_direct_dep_externs,
+                                    dep_dirs=meta_dep_dirs,
+                                ),
+                            ),
+                            meta_tasks,
+                        )
+                    )
+                for task, (ok_inc, local_errors, verbose_msg, needs_escalation) in meta_results:
+                    if needs_escalation:
+                        escalated_tasks.append(task)
+                        continue
+                    stats.compile_fail_doctests_ok += ok_inc
+                    errors.extend(local_errors)
+                    if verbose_msg is not None:
+                        print(verbose_msg)
+
+        all_mir_tasks = mir_tasks + escalated_tasks
+        if all_mir_tasks:
+            mir_artifacts: Dict[str, pathlib.Path] = {}
+            mir_direct_dep_externs: Dict[str, Dict[str, pathlib.Path]] = {}
+            mir_dep_dirs: List[pathlib.Path] = []
+            mir_build_ok = True
+            if manifest_path is not None:
+                mir_target_dir = tmp_dir / f"doctest_target_{ws_idx}_mir"
+                mir_pkg_names = [owner[0] for _, (_, owner) in all_mir_tasks if owner is not None]
+                (
+                    mir_artifacts,
+                    mir_direct_dep_externs,
+                    mir_dep_dirs,
+                    build_err,
+                ) = _build_crate_metadata_for_doctests(
+                    manifest_path, mir_pkg_names, mir_target_dir, require_mir=True
+                )
+                if build_err is not None:
+                    rel_manifest = manifest_path.relative_to(repo_root).as_posix()
+                    errors.append(
+                        f"{rel_manifest}: failed to build library rlib artifacts for MIR compile_fail doctests "
+                        f"({build_err})"
+                    )
+                    mir_build_ok = False
+
+            if mir_build_ok:
+                workers = min(_rustc_worker_count(), len(all_mir_tasks))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+                    mir_results = list(
+                        executor.map(
+                            lambda task: _execute_doctest(
+                                task,
+                                emit_mir=True,
+                                artifacts=mir_artifacts,
+                                direct_dep_externs=mir_direct_dep_externs,
+                                dep_dirs=mir_dep_dirs,
+                            ),
+                            all_mir_tasks,
+                        )
+                    )
+                for ok_inc, local_errors, verbose_msg, _ in mir_results:
+                    stats.compile_fail_doctests_ok += ok_inc
+                    errors.extend(local_errors)
+                    if verbose_msg is not None:
+                        print(verbose_msg)
 
 
 

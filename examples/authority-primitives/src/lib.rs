@@ -657,13 +657,13 @@ impl Hash for OwnedAuthorityHost {
 ///
 /// يستحيل تزوير قيمة [`OwnedAuthority`] مباشرة من خارج الحزمة عبر البناء الهيكلي:
 ///
-/// verify: uncoded-compile-fail
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use authority_primitives::{HttpOrigin, OwnedAuthority};
 ///
-/// // ❌ خطأ ترجمة: الحقول خاصة ولا يمكن إنشاء OwnedAuthority إلا عبر بوابات التحليل
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة ولا يمكن إنشاء OwnedAuthority إلا عبر بوابات التحليل
 /// let _forged: OwnedAuthority<HttpOrigin> = OwnedAuthority {
 ///     scheme: None,
+///     host: todo!(),
 ///     explicit_port: None,
 ///     effective_port: None,
 ///     _policy: core::marker::PhantomData,
@@ -864,13 +864,13 @@ impl OwnedAuthority<HttpOrigin> {
 ///
 /// يمنع البناء الخارجي لقيمة `Exact` بأصل غير محقَّق لأن [`OwnedAuthority<HttpOrigin>`] مختوم بحقول خاصة:
 ///
-/// verify: uncoded-compile-fail
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use authority_primitives::{CorsAllowOrigin, HttpOrigin, OwnedAuthority};
 ///
-/// // ❌ خطأ ترجمة: لا يمكن تزوير OwnedAuthority<HttpOrigin> داخل CorsAllowOrigin::Exact
+/// // ❌ خطأ ترجمة E0451: لا يمكن تزوير OwnedAuthority<HttpOrigin> داخل CorsAllowOrigin::Exact
 /// let _forged = CorsAllowOrigin::Exact(OwnedAuthority::<HttpOrigin> {
 ///     scheme: None,
+///     host: todo!(),
 ///     explicit_port: None,
 ///     effective_port: None,
 ///     _policy: core::marker::PhantomData,
