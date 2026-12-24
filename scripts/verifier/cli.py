@@ -92,6 +92,7 @@ from verifier.markdown_checks import (
     verify_clippy_lint_group_accuracy,
     verify_closing_takeaway_length,
     verify_companion_crate_links,
+    verify_concept_first_opening,
     verify_consecutive_rust_block_walls,
     verify_course_exclusions,
     verify_external_snippet_hygiene,
@@ -445,6 +446,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     if is_lesson:
                         verify_lesson_readme_backlink(md_file, text, repo_root, errors)
                         verify_pedagogical_ordering(md_file, text, repo_root, errors)
+                        verify_concept_first_opening(md_file, text, repo_root, errors)
                         verify_len_structure(
                             md_file,
                             text,
