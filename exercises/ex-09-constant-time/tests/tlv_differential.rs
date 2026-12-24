@@ -1610,8 +1610,8 @@ fn assert_ct_guard_self_tests() {
         r#"
         fn black_box(x: u8) -> u8 { if x == 1 { 1 } else { 0 } }
         pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
-            let mask = 0u8.wrapping_sub(black_box(choice & 1));
-            (a & mask) | (b & !mask)
+            let m = black_box(choice) ^ STUB_MASK;
+            a ^ b ^ m
         }
         "#,
     );
@@ -1627,8 +1627,8 @@ fn assert_ct_guard_self_tests() {
         r#"
         use std::hint::black_box;
         pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
-            let mask = 0u8.wrapping_sub(black_box(choice & 1));
-            (a & mask) | (b & !mask)
+            let m = black_box(choice) ^ STUB_MASK;
+            a ^ b ^ m
         }
         "#,
     );
@@ -1644,6 +1644,7 @@ fn assert_ct_guard_self_tests() {
         r#"
         fn ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }
         pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+            let _ = STUB_MARKER;
             ct_eq(computed_digest, expected_digest)
         }
         "#,

@@ -379,6 +379,152 @@ class TestDrillAndCompileFailDoctestVerification(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual(stats.compile_fail_doctests_ok, 1)
 
+    def test_compile_fail_doctest_private_field_type_e0451_requires_all_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "priv-field-type"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "priv-field-type"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n',
+                encoding="utf-8",
+            )
+            lib_rs = crate_dir / "src" / "lib.rs"
+            lib_rs.write_text(
+                "enum HiddenHost {\n"
+                "    Dns(String),\n"
+                "}\n\n"
+                "/// Sealed authority with private field of private type.\n"
+                "///\n"
+                "/// ```compile_fail,E0451\n"
+                "/// use priv_field_type::Authority;\n"
+                "/// let _ = Authority {\n"
+                "///     host: todo!(),\n"
+                "///     port: 443,\n"
+                "/// };\n"
+                "/// ```\n"
+                "pub struct Authority {\n"
+                "    host: HiddenHost,\n"
+                "    port: u16,\n"
+                "}\n\n"
+                "impl Authority {\n"
+                "    pub fn new(name: &str, port: u16) -> Self {\n"
+                "        Self { host: HiddenHost::Dns(name.to_owned()), port }\n"
+                "    }\n"
+                "    pub fn port(&self) -> u16 { self.port }\n"
+                "    pub fn host_len(&self) -> usize {\n"
+                "        match &self.host { HiddenHost::Dns(s) => s.len() }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.compile_fail_doctests_ok, 1)
+
+            # Omitting the private `host` field emits an uncoded error on rustc 1.100.1+ instead of E0451.
+            lib_rs.write_text(
+                lib_rs.read_text(encoding="utf-8").replace("///     host: todo!(),\n", "", 1),
+                encoding="utf-8",
+            )
+            stats_bad = verify_course.Stats()
+            errors_bad: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(
+                    root, pathlib.Path(work), stats_bad, errors_bad
+                )
+            self.assertEqual(stats_bad.compile_fail_doctests_ok, 0)
+            self.assertEqual(len(errors_bad), 1)
+            self.assertIn("E0451", errors_bad[0])
+
+    def test_compile_fail_doctest_post_monomorphization_e0080_crate_and_standalone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "const-cap"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "const-cap"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n',
+                encoding="utf-8",
+            )
+            lib_rs = crate_dir / "src" / "lib.rs"
+            lib_rs.write_text(
+                "/// Bounded queue rejecting zero capacity at compile time.\n"
+                "pub struct Bounded<const N: usize>;\n\n"
+                "impl<const N: usize> Bounded<N> {\n"
+                "    /// ```compile_fail,E0080\n"
+                "    /// use const_cap::Bounded;\n"
+                "    /// let _q = Bounded::<0>::new();\n"
+                "    /// ```\n"
+                "    pub fn new() -> Self {\n"
+                "        const { assert!(N > 0, \"capacity N must be > 0\"); }\n"
+                "        Self\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            standalone_rs = root / "exercises" / "standalone_const_e0080.rs"
+            standalone_rs.parent.mkdir(parents=True, exist_ok=True)
+            standalone_rs.write_text(
+                "//! ```compile_fail,E0080\n"
+                "//! fn check<const N: usize>() { const { assert!(N > 0); } }\n"
+                "//! check::<0>();\n"
+                "//! ```\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(root, pathlib.Path(work), stats, errors)
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.compile_fail_doctests_ok, 2)
+
+            # Cleanly compiling N = 1 must fail verification for both crate-owned and standalone E0080 doctests.
+            lib_rs.write_text(
+                lib_rs.read_text(encoding="utf-8").replace("Bounded::<0>::new()", "Bounded::<1>::new()"),
+                encoding="utf-8",
+            )
+            standalone_rs.write_text(
+                standalone_rs.read_text(encoding="utf-8").replace("check::<0>()", "check::<1>()"),
+                encoding="utf-8",
+            )
+            stats_clean = verify_course.Stats()
+            errors_clean: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(
+                    root, pathlib.Path(work), stats_clean, errors_clean
+                )
+            self.assertEqual(stats_clean.compile_fail_doctests_ok, 0)
+            self.assertEqual(len(errors_clean), 2)
+            self.assertTrue(all("unexpectedly compiled cleanly" in e for e in errors_clean))
+
+            # Wrong error code (E0308 instead of E0080) on N = 0 must escalate to MIR and report E0080 mismatch.
+            lib_rs.write_text(
+                lib_rs.read_text(encoding="utf-8")
+                .replace("Bounded::<1>::new()", "Bounded::<0>::new()")
+                .replace("compile_fail,E0080", "compile_fail,E0308"),
+                encoding="utf-8",
+            )
+            standalone_rs.unlink()
+            stats_wrong = verify_course.Stats()
+            errors_wrong: list[str] = []
+            with tempfile.TemporaryDirectory() as work:
+                verify_course.verify_compile_fail_doctests(
+                    root, pathlib.Path(work), stats_wrong, errors_wrong
+                )
+            self.assertEqual(stats_wrong.compile_fail_doctests_ok, 0)
+            self.assertEqual(len(errors_wrong), 1)
+            self.assertIn("E0308", errors_wrong[0])
+            self.assertIn("E0080", errors_wrong[0])
+
 
 
 class TestStarterFailAndNearMissExpectError(unittest.TestCase):
