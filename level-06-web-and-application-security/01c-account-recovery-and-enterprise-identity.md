@@ -54,14 +54,18 @@ mod ticket_auth {
     impl TicketKind for InviteAccept {}
     impl TicketKind for MfaReset {}
 
-    pub struct ActionTicket<K: TicketKind> { pub account_id: u64, _kind: PhantomData<fn() -> K> }
+    pub struct ActionTicket<K: TicketKind> { account_id: u64, _kind: PhantomData<fn() -> K> }
+    impl<K: TicketKind> ActionTicket<K> {
+        pub fn account_id(&self) -> u64 { self.account_id }
+    }
     pub fn issue_invite(account_id: u64) -> ActionTicket<InviteAccept> {
         ActionTicket { account_id, _kind: PhantomData }
     }
 }
 
 let inv = ticket_auth::issue_invite(7);
-println!("sealed ActionTicket issued for account {}", inv.account_id);
+assert_eq!((size_of::<ticket_auth::InviteAccept>(), size_of::<ticket_auth::MfaReset>()), (0, 0));
+println!("sealed ActionTicket issued for account {}", inv.account_id());
 // sealed ActionTicket issued for account 7
 ```
 

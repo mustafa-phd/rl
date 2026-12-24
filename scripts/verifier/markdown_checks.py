@@ -96,6 +96,7 @@ from verifier.core import (  # noqa: E402
     README_OUT_OF_SCOPE_DISCLAIMER_RE,
     README_TABLE_ROW_GUARDRAIL_PATHS,
     REQUIRED_LEN_PATTERNS,
+    RUST2024_LEGACY_ADDR_OF_MACRO_RE,
     SKIP_COMMENT_PREFIXES,
     SOURCE_BOILERPLATE_RE,
     Stats,
@@ -876,7 +877,8 @@ def verify_toolchain_policy_prose(
     errors: List[str],
 ) -> None:
     """Reject stale pre-1.100.1 MSRV fallback advice, resolver = "2" baseline framing,
-    and stale rustc 1.8x+/1.9x+ toolchain pins across Markdown prose and fenced code comments.
+    stale rustc 1.8x+/1.9x+ toolchain pins, and leaked prompt-meta labels across
+    Markdown prose and fenced code comments.
     """
     rel = file_path.relative_to(repo_root)
     scope_label = describe_exclusion_scope(rel)
@@ -1862,6 +1864,18 @@ def verify_lesson_code_block_governance(
         if not tokens or tokens[0] != "rust":
             continue
 
+        expectation, _ = classify_block(block)
+        if expectation != "compile_fail":
+            masked_body = _mask_rust_strings_and_comments(block.body)
+            for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(masked_body):
+                inner_line = masked_body.count("\n", 0, match.start()) + 1
+                macro_name = re.sub(r"\s+", "", match.group(0))
+                errors.append(
+                    f"{rel}:{block.line_no} (block line {inner_line}): "
+                    f"lesson-governance lint: legacy Rust 2021 macro `{macro_name}` "
+                    "is forbidden in Rust 2024 code blocks; use `&raw const` / `&raw mut` instead"
+                )
+
         if "ignore" in tokens:
             first_nonempty = next(
                 (line.strip() for line in block.body.splitlines() if line.strip()),
@@ -1876,7 +1890,6 @@ def verify_lesson_code_block_governance(
             continue
 
         skip_reason = should_skip_block(block)
-        expectation, _ = classify_block(block)
         if skip_reason is not None:
             first_nonempty = next(
                 (line.strip() for line in block.body.splitlines() if line.strip()),

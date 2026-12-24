@@ -6,7 +6,7 @@
 
 **خريطة الدرس:** نبدأ بتأسيس `Const Generics` وبوابات البناء (`bool::then_some`) قبل مثال `RegisterId<BANKS>`، ثم نؤسّس لـ `Sealed Typestate` (`PhantomData<fn() -> P>` و`mod sealed`) ونطبّق مدقّقًا تشفيريًا يقضي على العمى المنطقي، يليه مبدأ `Parse, Don't Validate`، ثم ثوابت السلامة والصلاحية، ونختم بالنواة الوظيفية والغلاف الإمرائي.
 
-## التأسيس التدريجي (من سالب المطلق): `Const Generics` وبوابات البناء (`Smart Constructors`)
+## التأسيس التدريجي: `Const Generics` وبوابات البناء (`Smart Constructors`)
 
 قبل قراءة مثال `RegisterId<BANKS>` الكامل، لنبنِ التركيبين اللذين يحوّلان فحوصات الحدود إلى ثوابت مضمونة بنظام الأنواع:
 
