@@ -9,7 +9,10 @@
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
-use authority_primitives::{HttpOrigin, OwnedAuthority, ValidatedAuthority};
+use authority_primitives::{
+    AuthorityError, CorsAllowOrigin, CorsCredentialsMode, HttpOrigin, OwnedAuthority,
+    ValidatedAuthority,
+};
 #[allow(deprecated)]
 pub use secret_primitives::CsrfNonce;
 pub use secret_primitives::{CsrfInboundNonce, CsrfOutboundNonce};
@@ -301,30 +304,36 @@ pub fn validate_origin_or_referer(
     }
 }
 
-/// يمنع أخطاء تهيئة CORS الكارثية:
-/// - يرفض الأصل الفارغ أو المحتوي على أحرف تحكم.
-/// - يرفض `*` (حتى مع مسافات طرفية) عند `allow_credentials == true`، ويسمح بـ `"*"` الحرفية فقط عند `allow_credentials == false`.
-/// - يرفض `"null"` بغض النظر عن `allow_credentials`.
-/// - يفرض أن تكون أي قيمة أخرى أصل HTTP(S) مجردًا وصالحًا عبر [`ValidatedAuthority`]
-///   (فيرفض القوائم متعددة الأصول، والمسارات، ومخطط `javascript:`).
+/// يمنع أخطاء تهيئة CORS الكارثية عبر التفويض المباشر وبصفر تخصيص إلى
+/// [`CorsAllowOrigin::validate_with_credentials`] في `authority-primitives`:
+/// - يرفض الأصل الفارغ أو المحتوي على أحرف تحكم أو مسافات.
+/// - يرفض `*` (حتى مع مسافات طرفية) عند [`CorsCredentialsMode::AllowCredentials`]، ويسمح بـ `"*"`
+///   الحرفية فقط عند [`CorsCredentialsMode::DisallowCredentials`].
+/// - يرفض `"null"` بغض النظر عن وضع بيانات الاعتماد.
+/// - يفرض أن تكون أي قيمة أخرى أصل HTTP(S) مجردًا وصالحًا (فيرفض القوائم متعددة الأصول، والمسارات، ومخطط `javascript:`).
+pub fn validate_cors_policy_with_mode(
+    allow_origin: &str,
+    mode: CorsCredentialsMode,
+) -> Result<(), CsrfError> {
+    CorsAllowOrigin::validate_with_credentials(allow_origin, mode)
+        .map(|_| ())
+        .map_err(|err| match err {
+            AuthorityError::WildcardWithCredentials => {
+                CsrfError::InsecureCorsWildcardWithCredentials
+            }
+            _ => CsrfError::UntrustedOrigin,
+        })
+}
+
+/// يمنع أخطاء تهيئة CORS الكارثية مع الحفاظ على التوافق الخلفي للواجهة المنطقية (`bool`)
+/// عبر التفويض المباشر إلى [`validate_cors_policy_with_mode`].
 pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Result<(), CsrfError> {
-    let trimmed = allow_origin.trim();
-    if trimmed.is_empty() || allow_origin.chars().any(char::is_control) {
-        return Err(CsrfError::UntrustedOrigin);
-    }
-    if allow_credentials && (trimmed == "*" || trimmed.eq_ignore_ascii_case("null")) {
-        return Err(CsrfError::InsecureCorsWildcardWithCredentials);
-    }
-    if allow_origin == "*" {
-        return Ok(());
-    }
-    if trimmed.eq_ignore_ascii_case("null") {
-        return Err(CsrfError::UntrustedOrigin);
-    }
-    if ValidatedAuthority::<HttpOrigin>::parse_origin(allow_origin).is_err() {
-        return Err(CsrfError::UntrustedOrigin);
-    }
-    Ok(())
+    let mode = if allow_credentials {
+        CorsCredentialsMode::AllowCredentials
+    } else {
+        CorsCredentialsMode::DisallowCredentials
+    };
+    validate_cors_policy_with_mode(allow_origin, mode)
 }
 
 /// يفرض `Content-Type: application/json` بدقة لمنع هجمات `text/plain` JSON CSRF.
@@ -450,7 +459,21 @@ mod tests {
         );
         assert_eq!(
             validate_cors_policy(" null ", true),
+            Err(CsrfError::UntrustedOrigin)
+        );
+        assert_eq!(
+            validate_cors_policy_with_mode("*", CorsCredentialsMode::AllowCredentials),
             Err(CsrfError::InsecureCorsWildcardWithCredentials)
+        );
+        assert!(
+            validate_cors_policy_with_mode("*", CorsCredentialsMode::DisallowCredentials).is_ok()
+        );
+        assert!(
+            validate_cors_policy_with_mode(
+                "https://app.example.com",
+                CorsCredentialsMode::AllowCredentials
+            )
+            .is_ok()
         );
         assert!(validate_cors_policy("https://app.example.com", true).is_ok());
 
