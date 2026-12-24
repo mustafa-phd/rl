@@ -332,15 +332,17 @@ mod tests {
                 to: "Resolved",
             })
         );
-        assert_eq!(
-            audit.events(),
-            vec![
-                AuditEvent::IncidentDetected { incident_id: id },
-                AuditEvent::IncidentTriaged { incident_id: id },
-                AuditEvent::IncidentContained { incident_id: id },
-                AuditEvent::IncidentResolved { incident_id: id },
-            ]
-        );
+        audit.with_events(|events| {
+            assert_eq!(
+                events,
+                &[
+                    AuditEvent::IncidentDetected { incident_id: id },
+                    AuditEvent::IncidentTriaged { incident_id: id },
+                    AuditEvent::IncidentContained { incident_id: id },
+                    AuditEvent::IncidentResolved { incident_id: id },
+                ]
+            );
+        });
         assert_eq!(
             audit.entries(),
             vec![

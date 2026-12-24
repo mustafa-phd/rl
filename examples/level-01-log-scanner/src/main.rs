@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
+use std::error::Error;
 use std::ffi::OsString;
+use std::fmt;
+use std::num::ParseIntError;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -10,6 +13,73 @@ use level_01_log_scanner::{
 };
 
 const DEFAULT_PREVIEW_BYTES: usize = 32;
+
+/// أخطاء تحليل وسائط سطر الأوامر وبناء المسارات الآمنة.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliError {
+    /// خيار يتطلب قيمة لاحقة لكنها مفقودة.
+    MissingOptionValue(&'static str),
+    /// قيمة خيار تحتوي على بايتات غير صالحة في UTF-8.
+    InvalidUtf8(&'static str),
+    /// قيمة `--max-preview` ليست عددًا صحيحًا موجبًا (`usize`).
+    InvalidPreviewBytes {
+        value: String,
+        source: ParseIntError,
+    },
+    /// خيار يبدأ بـ `-` وغير معروف.
+    UnknownFlag(String),
+    /// وسيط مسار موضعي إضافي غير متوقع.
+    UnexpectedPositional(PathBuf),
+    /// تعارض بين مسار موضعي وخيارات المسار الآمن (`--base`/`--service`/`--file`).
+    ConflictingModes,
+    /// أحد خيارات المسار الآمن مفقود عند استخدام خيار آخر من المجموعة.
+    MissingRequiredOption(&'static str),
+    /// تمرير `--max-preview` دون تحديد ملف هدف.
+    MaxPreviewRequiresTarget,
+    /// رفض `build_log_path` لمقاطع مسار غير آمنة (مثل `..` أو جذور مطلقة).
+    UnsafePath { service: String, file: String },
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingOptionValue(opt) => write!(f, "الخيار {opt} يتطلب قيمة"),
+            Self::InvalidUtf8(opt) => write!(f, "قيمة {opt} يجب أن تكون نص UTF-8 صالحًا"),
+            Self::InvalidPreviewBytes { value, source } => {
+                write!(f, "قيمة --max-preview غير صالحة ({value}): {source}")
+            }
+            Self::UnknownFlag(flag) => write!(f, "خيار غير معروف: {flag}"),
+            Self::UnexpectedPositional(path) => {
+                write!(f, "وسيط مسار إضافي غير متوقع: {}", path.display())
+            }
+            Self::ConflictingModes => {
+                f.write_str("لا يمكن الجمع بين مسار موضعي وخيارات --base/--service/--file")
+            }
+            Self::MissingRequiredOption(opt) => {
+                write!(
+                    f,
+                    "الخيار {opt} مطلوب عند استخدام خيارات --base/--service/--file"
+                )
+            }
+            Self::MaxPreviewRequiresTarget => f.write_str(
+                "الخيار --max-preview يتطلب تحديد مسار ملف أو خيارات --base/--service/--file",
+            ),
+            Self::UnsafePath { service, file } => write!(
+                f,
+                "تم رفض المسار غير الآمن: service=\"{service}\" file=\"{file}\" (تحقق Path::components())"
+            ),
+        }
+    }
+}
+
+impl Error for CliError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidPreviewBytes { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 /// أوامر سطر الأوامر المدعومة.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +101,7 @@ fn print_char_boundaries(s: &str) {
 }
 
 /// يحلّل وسائط سطر الأوامر (بدون اسم البرنامج) إلى أمر تشغيل واضح دون `unwrap()`.
-fn parse_cli_args<I>(args: I) -> Result<CliCommand, String>
+fn parse_cli_args<I>(args: I) -> Result<CliCommand, CliError>
 where
     I: IntoIterator<Item = OsString>,
 {
@@ -55,55 +125,54 @@ where
         if let Some(flag) = arg.to_str() {
             match flag {
                 "--base" => {
-                    let val = iter
-                        .next()
-                        .ok_or_else(|| "الخيار --base يتطلب مسار مجلد أساسي".to_string())?;
+                    let val = iter.next().ok_or(CliError::MissingOptionValue("--base"))?;
                     base = Some(PathBuf::from(val));
                 }
                 "--service" => {
                     let val = iter
                         .next()
-                        .ok_or_else(|| "الخيار --service يتطلب اسم خدمة".to_string())?;
+                        .ok_or(CliError::MissingOptionValue("--service"))?;
                     let val_str = val
                         .into_string()
-                        .map_err(|_| "قيمة --service يجب أن تكون نص UTF-8 صالحًا".to_string())?;
+                        .map_err(|_| CliError::InvalidUtf8("--service"))?;
                     service = Some(val_str);
                 }
                 "--file" => {
-                    let val = iter
-                        .next()
-                        .ok_or_else(|| "الخيار --file يتطلب اسم ملف".to_string())?;
+                    let val = iter.next().ok_or(CliError::MissingOptionValue("--file"))?;
                     let val_str = val
                         .into_string()
-                        .map_err(|_| "قيمة --file يجب أن تكون نص UTF-8 صالحًا".to_string())?;
+                        .map_err(|_| CliError::InvalidUtf8("--file"))?;
                     file_name = Some(val_str);
                 }
                 "--max-preview" => {
                     let val = iter
                         .next()
-                        .ok_or_else(|| "الخيار --max-preview يتطلب عدد بايتات".to_string())?;
+                        .ok_or(CliError::MissingOptionValue("--max-preview"))?;
                     let val_str = val
                         .into_string()
-                        .map_err(|_| "قيمة --max-preview يجب أن تكون عددًا صحيحًا".to_string())?;
-                    let parsed = val_str
-                        .parse::<usize>()
-                        .map_err(|_| format!("قيمة --max-preview غير صالحة: {val_str}"))?;
+                        .map_err(|_| CliError::InvalidUtf8("--max-preview"))?;
+                    let parsed = val_str.parse::<usize>().map_err(|source| {
+                        CliError::InvalidPreviewBytes {
+                            value: val_str,
+                            source,
+                        }
+                    })?;
                     max_preview_bytes = Some(parsed);
                 }
                 "-h" | "--help" => return Ok(CliCommand::Help),
                 other if other.starts_with('-') => {
-                    return Err(format!("خيار غير معروف: {other}"));
+                    return Err(CliError::UnknownFlag(other.to_owned()));
                 }
                 _ => {
                     if positional.is_some() {
-                        return Err(format!("وسيط مسار إضافي غير متوقع: {flag}"));
+                        return Err(CliError::UnexpectedPositional(PathBuf::from(arg)));
                     }
                     positional = Some(PathBuf::from(arg));
                 }
             }
         } else {
             if positional.is_some() {
-                return Err("وسيط مسار إضافي غير متوقع".to_string());
+                return Err(CliError::UnexpectedPositional(PathBuf::from(arg)));
             }
             positional = Some(PathBuf::from(arg));
         }
@@ -112,18 +181,16 @@ where
 
     let has_safe_flags = base.is_some() || service.is_some() || file_name.is_some();
     if has_safe_flags && positional.is_some() {
-        return Err("لا يمكن الجمع بين مسار موضعي وخيارات --base/--service/--file".to_string());
+        return Err(CliError::ConflictingModes);
     }
 
     if has_safe_flags {
-        let base_dir = base.ok_or_else(|| "الخيار --base مطلوب مع --service/--file".to_string())?;
-        let svc = service.ok_or_else(|| "الخيار --service مطلوب مع --base/--file".to_string())?;
-        let fname =
-            file_name.ok_or_else(|| "الخيار --file مطلوب مع --base/--service".to_string())?;
-        let safe_path = build_log_path(&base_dir, &svc, &fname).ok_or_else(|| {
-            format!(
-                "تم رفض المسار غير الآمن: service=\"{svc}\" file=\"{fname}\" (تحقق Path::components())"
-            )
+        let base_dir = base.ok_or(CliError::MissingRequiredOption("--base"))?;
+        let svc = service.ok_or(CliError::MissingRequiredOption("--service"))?;
+        let fname = file_name.ok_or(CliError::MissingRequiredOption("--file"))?;
+        let safe_path = build_log_path(&base_dir, &svc, &fname).ok_or(CliError::UnsafePath {
+            service: svc,
+            file: fname,
         })?;
         return Ok(CliCommand::ScanFile {
             path: safe_path,
@@ -136,10 +203,7 @@ where
             path,
             max_preview_bytes: max_preview_bytes.unwrap_or(DEFAULT_PREVIEW_BYTES),
         }),
-        None if max_preview_bytes.is_some() => Err(
-            "الخيار --max-preview يتطلب تحديد مسار ملف أو خيارات --base/--service/--file"
-                .to_string(),
-        ),
+        None if max_preview_bytes.is_some() => Err(CliError::MaxPreviewRequiresTarget),
         None => Ok(CliCommand::Demo),
     }
 }
@@ -150,7 +214,7 @@ fn print_usage() {
     );
 }
 
-fn run_demo() {
+fn run_demo() -> Result<(), CliError> {
     // 1. سطور سجل بصيغة LEVEL|SERVICE|MESSAGE تجمع العربية والإيموجي والأسرار وسطرًا تالفًا
     let owned_alert = String::from("WARN|net-svc|تنبيه: خطأ في الشبكة 🦀");
     let _ = dbg!(&owned_alert);
@@ -206,22 +270,30 @@ fn run_demo() {
     // 5. بناء مسار آمن عبر التحقق من المقاطع بـ Path::components() وعرضه بـ Path::display()
     let base_dir = PathBuf::from("/var/log");
     let expected_path = base_dir.join("auth-svc").join("سجل-2026.log");
-    let built_path =
-        build_log_path(&base_dir, "auth-svc", "سجل-2026.log").expect("مقاطع مسار صالحة");
+    let built_path = build_log_path(&base_dir, "auth-svc", "سجل-2026.log").ok_or_else(|| {
+        CliError::UnsafePath {
+            service: String::from("auth-svc"),
+            file: String::from("سجل-2026.log"),
+        }
+    })?;
     assert_eq!(built_path, expected_path);
     assert!(build_log_path(&base_dir, "../etc", "passwd").is_none());
     println!("log_path={}", built_path.display());
 
     assert_eq!(owned_alert.chars().count(), 35);
     println!("level-01-log-scanner: all checks passed.");
+    Ok(())
 }
 
 fn main() -> ExitCode {
     match parse_cli_args(std::env::args_os().skip(1)) {
-        Ok(CliCommand::Demo) => {
-            run_demo();
-            ExitCode::SUCCESS
-        }
+        Ok(CliCommand::Demo) => match run_demo() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("خطأ في العرض التوضيحي: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(CliCommand::Help) => {
             print_usage();
             ExitCode::SUCCESS
@@ -488,10 +560,132 @@ mod tests {
         ]
         .into_iter()
         .map(OsString::from);
-        assert!(parse_cli_args(traversal_args).is_err());
+        assert_eq!(
+            parse_cli_args(traversal_args),
+            Err(CliError::UnsafePath {
+                service: String::from("../etc"),
+                file: String::from("passwd"),
+            })
+        );
 
-        assert!(parse_cli_args([OsString::from("--bogus")]).is_err());
-        assert!(parse_cli_args(["--max-preview", "3"].into_iter().map(OsString::from)).is_err());
+        assert_eq!(
+            parse_cli_args([OsString::from("--bogus")]),
+            Err(CliError::UnknownFlag(String::from("--bogus")))
+        );
+        assert_eq!(
+            parse_cli_args(["--max-preview", "3"].into_iter().map(OsString::from)),
+            Err(CliError::MaxPreviewRequiresTarget)
+        );
+    }
+
+    #[test]
+    fn parse_cli_args_returns_typed_cli_error_for_every_failure_mode() {
+        let to_os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+
+        // 1) MissingOptionValue
+        for flag in ["--base", "--service", "--file", "--max-preview"] {
+            let err = parse_cli_args(to_os(&[flag])).unwrap_err();
+            assert_eq!(err, CliError::MissingOptionValue(flag));
+            assert!(err.to_string().contains(flag));
+            assert!(err.source().is_none());
+        }
+
+        // 2) InvalidPreviewBytes (with std::error::Error::source)
+        let err = parse_cli_args(to_os(&["/tmp/a.log", "--max-preview", "abc"])).unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::InvalidPreviewBytes { ref value, .. } if value == "abc"
+        ));
+        assert!(err.to_string().contains("abc"));
+        assert!(err.source().is_some());
+
+        // 3) UnknownFlag
+        let err = parse_cli_args(to_os(&["--unknown-flag"])).unwrap_err();
+        assert_eq!(err, CliError::UnknownFlag(String::from("--unknown-flag")));
+        assert!(err.to_string().contains("--unknown-flag"));
+
+        // 4) UnexpectedPositional
+        let err = parse_cli_args(to_os(&["/tmp/first.log", "/tmp/second.log"])).unwrap_err();
+        assert_eq!(
+            err,
+            CliError::UnexpectedPositional(PathBuf::from("/tmp/second.log"))
+        );
+        assert!(err.to_string().contains("/tmp/second.log"));
+
+        // 5) ConflictingModes
+        let err = parse_cli_args(to_os(&["/tmp/first.log", "--base", "/var/log"])).unwrap_err();
+        assert_eq!(err, CliError::ConflictingModes);
+        assert!(!err.to_string().is_empty());
+
+        // 6) MissingRequiredOption
+        assert_eq!(
+            parse_cli_args(to_os(&["--service", "auth", "--file", "a.log"])),
+            Err(CliError::MissingRequiredOption("--base"))
+        );
+        assert_eq!(
+            parse_cli_args(to_os(&["--base", "/var/log", "--file", "a.log"])),
+            Err(CliError::MissingRequiredOption("--service"))
+        );
+        assert_eq!(
+            parse_cli_args(to_os(&["--base", "/var/log", "--service", "auth"])),
+            Err(CliError::MissingRequiredOption("--file"))
+        );
+
+        // 7) MaxPreviewRequiresTarget
+        let err = parse_cli_args(to_os(&["--max-preview", "16"])).unwrap_err();
+        assert_eq!(err, CliError::MaxPreviewRequiresTarget);
+        assert!(err.to_string().contains("--max-preview"));
+
+        // 8) UnsafePath
+        let err = parse_cli_args(to_os(&[
+            "--base",
+            "/var/log",
+            "--service",
+            "auth",
+            "--file",
+            "../shadow",
+        ]))
+        .unwrap_err();
+        assert_eq!(
+            err,
+            CliError::UnsafePath {
+                service: String::from("auth"),
+                file: String::from("../shadow"),
+            }
+        );
+        assert!(err.to_string().contains("../shadow"));
+
+        // 9) Help flag short-circuits cleanly
+        assert_eq!(parse_cli_args(to_os(&["--help"])), Ok(CliCommand::Help));
+        assert_eq!(
+            parse_cli_args(to_os(&["/tmp/a.log", "-h"])),
+            Ok(CliCommand::Help)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_cli_args_rejects_non_utf8_option_values_and_extra_positionals() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad_utf8 = || OsString::from_vec(vec![0xFF, 0xFE]);
+
+        for flag in ["--service", "--file", "--max-preview"] {
+            let err = parse_cli_args([OsString::from(flag), bad_utf8()]).unwrap_err();
+            assert_eq!(err, CliError::InvalidUtf8(flag));
+            assert!(err.to_string().contains(flag));
+        }
+
+        let err = parse_cli_args([OsString::from("/tmp/first.log"), bad_utf8()]).unwrap_err();
+        assert_eq!(
+            err,
+            CliError::UnexpectedPositional(PathBuf::from(bad_utf8()))
+        );
+    }
+
+    #[test]
+    fn run_demo_succeeds_without_panicking() {
+        assert_eq!(run_demo(), Ok(()));
     }
 
     #[test]

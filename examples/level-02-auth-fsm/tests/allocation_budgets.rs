@@ -61,7 +61,13 @@ fn audit_log_record_performs_zero_heap_allocations_when_pre_reserved()
         "recording all 13 AuditEvent variants into a pre-reserved AuditLog must not allocate: {delta:?}"
     );
     assert_eq!(audit.len(), 13);
-    assert_eq!(audit.events(), all_events);
+    ALLOC.assert_zero_allocs("AuditLog::with_events", || {
+        audit.with_events(|events| assert_eq!(events, &all_events));
+    });
+    ALLOC.assert_zero_allocs("AuditLog::borrow_events", || {
+        let events = audit.borrow_events();
+        assert_eq!(&*events, &all_events);
+    });
     assert_eq!(
         audit.entries(),
         vec![
@@ -165,27 +171,31 @@ fn hot_path_auth_session_and_incident_transitions_perform_zero_heap_allocations(
         incidents.contain(incident_id, 1_735_200_000, &audit)
     })?;
 
-    assert_eq!(
-        audit.events(),
-        vec![
-            AuditEvent::SessionAuthenticated { user_id: editor_id },
-            AuditEvent::SessionAuthenticated { user_id: viewer_id },
-            AuditEvent::SessionAuthFailed { user_id: editor_id },
-            AuditEvent::SessionAuthFailed {
-                user_id: missing_id,
-            },
-            AuditEvent::TaskRead { task_id },
-            AuditEvent::TaskStatusUpdated {
-                task_id,
-                status: TaskStatus::Done,
-            },
-            AuditEvent::TaskCreateDenied { task_id },
-            AuditEvent::TaskStatusUpdateDenied { task_id },
-            AuditEvent::SessionRevoked { user_id: editor_id },
-            AuditEvent::IncidentTriaged { incident_id },
-            AuditEvent::IncidentContained { incident_id },
-        ]
-    );
+    ALLOC.assert_zero_allocs("AuditLog::with_events transition verification", || {
+        audit.with_events(|events| {
+            assert_eq!(
+                events,
+                &[
+                    AuditEvent::SessionAuthenticated { user_id: editor_id },
+                    AuditEvent::SessionAuthenticated { user_id: viewer_id },
+                    AuditEvent::SessionAuthFailed { user_id: editor_id },
+                    AuditEvent::SessionAuthFailed {
+                        user_id: missing_id,
+                    },
+                    AuditEvent::TaskRead { task_id },
+                    AuditEvent::TaskStatusUpdated {
+                        task_id,
+                        status: TaskStatus::Done,
+                    },
+                    AuditEvent::TaskCreateDenied { task_id },
+                    AuditEvent::TaskStatusUpdateDenied { task_id },
+                    AuditEvent::SessionRevoked { user_id: editor_id },
+                    AuditEvent::IncidentTriaged { incident_id },
+                    AuditEvent::IncidentContained { incident_id },
+                ]
+            );
+        });
+    });
     Ok(())
 }
 

@@ -123,14 +123,15 @@ pub mod incident;
 
 use secret_primitives::{Choice, SecretString, constant_time_eq_choice};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
-use std::ops::RangeBounds;
+use std::ops::{Bound, RangeBounds};
+use std::sync::Arc;
 
 /// معرّف مستخدم موجب (`Newtype` بتمثيل شفاف وفجوة صفرية `NonZeroU64` يمنع خلطه مع `TaskId`).
 #[repr(transparent)]
@@ -355,7 +356,20 @@ impl AuditLog {
         self.events.borrow().is_empty()
     }
 
-    /// يعيد لقطة مستقلة ومرتّبة زمنيًا من جميع الأحداث المهيكَلة المسجّلة.
+    /// يمنح وصولًا مستعارًا لشريحة الأحداث المسجّلة دون نسخ المتجه الداخلي (`Vec<AuditEvent>`).
+    pub fn borrow_events(&self) -> Ref<'_, [AuditEvent]> {
+        Ref::map(self.events.borrow(), Vec::as_slice)
+    }
+
+    /// يمرّر شريحة الأحداث المسجّلة إلى دالة مغلقة دون نسخ المتجه الداخلي (`Vec<AuditEvent>`).
+    pub fn with_events<R>(&self, f: impl FnOnce(&[AuditEvent]) -> R) -> R {
+        let events = self.events.borrow();
+        f(events.as_slice())
+    }
+
+    /// يعيد لقطة مملوكة مستقلة ومرتّبة زمنيًا من جميع الأحداث المهيكَلة المسجّلة.
+    ///
+    /// يُفضَّل استخدام [`Self::with_events`] أو [`Self::borrow_events`] لتجنّب نسخ المتجه الكامل.
     pub fn events(&self) -> Vec<AuditEvent> {
         self.events.borrow().clone()
     }
@@ -695,7 +709,7 @@ impl Session<Revoked> {
     }
 }
 
-/// مهمة نطاقية محفوظة داخل الفهرس مع وسوم مرتّبة وفريدة (`BTreeSet`).
+/// مهمة نطاقية محفوظة داخل الفهرس مع وسوم مرتّبة وفريدة ومشتركة التخصيص (`BTreeSet<Arc<str>>`).
 ///
 /// جميع الحقول خاصة لفرض مبدأ "حلّل ولا تتحقق فقط" (`Parse, don't validate`) عبر `Task::new`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -705,11 +719,11 @@ pub struct Task {
     title: String,
     priority: u8,
     status: TaskStatus,
-    tags: BTreeSet<String>,
+    tags: BTreeSet<Arc<str>>,
 }
 
 impl Task {
-    /// يبني مهمة جديدة مع تطبيع العنوان والوسوم عبر `Cow<'_, str>`.
+    /// يبني مهمة جديدة مع تطبيع العنوان والوسوم عبر `Cow<'_, str>` وتخزين الوسوم كـ `Arc<str>`.
     pub fn new(
         id: TaskId,
         owner: UserId,
@@ -721,11 +735,11 @@ impl Task {
         if title.is_empty() {
             return Err(AuthError::EmptyInput("title"));
         }
-        let mut tags = BTreeSet::new();
+        let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
         for &raw in raw_tags {
             let normalized = normalize_label(raw);
-            if !normalized.is_empty() {
-                tags.insert(normalized.into_owned());
+            if !normalized.is_empty() && !tags.contains(normalized.as_ref()) {
+                tags.insert(Arc::<str>::from(normalized.as_ref()));
             }
         }
         Ok(Self {
@@ -763,8 +777,8 @@ impl Task {
         self.status
     }
 
-    /// يعيد مجموعة الوسوم المرتّبة والفريدة للمهمة.
-    pub fn tags(&self) -> &BTreeSet<String> {
+    /// يعيد مجموعة الوسوم المرتّبة والفريدة للمهمة بمؤشرات `Arc<str>` مشتركة.
+    pub fn tags(&self) -> &BTreeSet<Arc<str>> {
         &self.tags
     }
 }
@@ -784,12 +798,12 @@ pub trait TaskRepository {
 
 /// فهرس مهام يجمع `BTreeMap` (ترتيب حتمي واستعلامات مجال)، وفهرسًا ثانويًا
 /// `HashMap<UserId, BTreeSet<TaskId>>` (عدّ `O(1)` واسترجاع مهام المستخدم بترتيب حتمي دون مسح كامل)،
-/// و `BTreeSet` (وسوم مرتّبة وفريدة).
+/// و `BTreeSet<Arc<str>>` لتوحيد الوسوم (`interning`) ومشاركة تخصيصاتها مع المهام دون نسخ سلاسل مكرّرة.
 #[derive(Debug, Default)]
 pub struct TaskIndex {
     tasks: BTreeMap<TaskId, Task>,
     tasks_by_user: HashMap<UserId, BTreeSet<TaskId>>,
-    tags: BTreeSet<String>,
+    tags: BTreeSet<Arc<str>>,
 }
 
 impl TaskIndex {
@@ -798,17 +812,45 @@ impl TaskIndex {
         Self::default()
     }
 
-    /// يدرج مهمة جديدة ويرفض التكرار ببحث واحد عبر `Entry API`، مع تحديث فهرس المستخدم وتفادي نسخ الوسوم المعروفة.
-    pub fn insert(&mut self, task: Task) -> Result<(), AuthError> {
+    /// يدرج مهمة جديدة ويرفض التكرار ببحث واحد عبر `Entry API`، مع تحديث فهرس المستخدم
+    /// وتوحيد وسوم المهمة (`Arc<str>` interning) بحيث تشترك `Task.tags` و `TaskIndex.tags`
+    /// في نفس التخصيص على الكومة دون نسخ سلاسل مكرّرة.
+    pub fn insert(&mut self, mut task: Task) -> Result<(), AuthError> {
         let id = task.id;
         match self.tasks.entry(id) {
             Entry::Occupied(_) => Err(AuthError::DuplicateTask(id)),
             Entry::Vacant(slot) => {
                 let owner = task.owner;
-                for tag in &task.tags {
-                    if !self.tags.contains(tag.as_str()) {
-                        self.tags.insert(tag.clone());
+                // نمرّ على وسوم المهمة بترتيب تصاعدي ونوحّد كل وسم مقابل `self.tags`:
+                // - إن كان الوسم موجودًا مسبقًا، نبدّل المؤشر في مكانه عبر `BTreeSet::replace` (صفر تخصيصات).
+                // - إن كان الوسم جديدًا، نشارك نفس `Arc<str>` داخل `self.tags` عبر `Arc::clone` (صفر تخصيص نصي).
+                let mut cursor: Option<Arc<str>> = None;
+                loop {
+                    let (shared, needs_replace) = {
+                        let next_tag = match &cursor {
+                            None => task.tags.first(),
+                            Some(prev) => task
+                                .tags
+                                .range::<str, _>((Bound::Excluded(prev.as_ref()), Bound::Unbounded))
+                                .next(),
+                        };
+                        let Some(tag) = next_tag else {
+                            break;
+                        };
+                        if let Some(interned) = self.tags.get(tag.as_ref()) {
+                            let shared = Arc::clone(interned);
+                            let needs_replace = !Arc::ptr_eq(interned, tag);
+                            (shared, needs_replace)
+                        } else {
+                            let shared = Arc::clone(tag);
+                            self.tags.insert(Arc::clone(&shared));
+                            (shared, false)
+                        }
+                    };
+                    if needs_replace {
+                        task.tags.replace(Arc::clone(&shared));
                     }
+                    cursor = Some(shared);
                 }
                 slot.insert(task);
                 self.tasks_by_user.entry(owner).or_default().insert(id);
@@ -865,7 +907,12 @@ impl TaskIndex {
 
     /// يعيد كل الوسوم الفريدة مرتّبة أبجديًا عبر `BTreeSet`.
     pub fn all_tags(&self) -> impl Iterator<Item = &str> {
-        self.tags.iter().map(String::as_str)
+        self.tags.iter().map(Arc::as_ref)
+    }
+
+    /// يعيد المؤشر الموحَّد (`Arc<str>`) لوسم مسجَّل في الفهرس للتحقق من مشاركة التخصيص.
+    pub fn interned_tag(&self, tag: &str) -> Option<&Arc<str>> {
+        self.tags.get(tag)
     }
 }
 
@@ -963,11 +1010,7 @@ mod tests {
         assert_eq!(fetched.priority(), 9);
         assert_eq!(fetched.status(), TaskStatus::InProgress);
         assert_eq!(
-            fetched
-                .tags()
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
+            fetched.tags().iter().map(Arc::as_ref).collect::<Vec<_>>(),
             vec!["rust", "security"]
         );
 
@@ -1110,9 +1153,77 @@ mod tests {
                 .entries()
                 .contains(&String::from("task:denied_create:1"))
         );
-        assert!(audit.events().contains(&AuditEvent::TaskCreateDenied {
+        let denied_event = AuditEvent::TaskCreateDenied {
             task_id: TaskId::new(1)?,
-        }));
+        };
+        assert!(audit.with_events(|events| events.contains(&denied_event)));
+        assert!(audit.borrow_events().contains(&denied_event));
+        Ok(())
+    }
+
+    #[test]
+    fn audit_log_borrows_event_slice_without_cloning() -> Result<(), AuthError> {
+        let uid = UserId::new(3)?;
+        let tid = TaskId::new(11)?;
+        let audit = AuditLog::with_capacity(4);
+        audit.record(AuditEvent::SessionCreated { user_id: uid });
+        audit.record(AuditEvent::TaskRead { task_id: tid });
+
+        let expected = [
+            AuditEvent::SessionCreated { user_id: uid },
+            AuditEvent::TaskRead { task_id: tid },
+        ];
+
+        let borrowed_ptr = {
+            let borrowed = audit.borrow_events();
+            assert_eq!(&*borrowed, &expected);
+            borrowed.as_ptr()
+        };
+
+        let visitor_ptr = audit.with_events(|events| {
+            assert_eq!(events, &expected);
+            events.as_ptr()
+        });
+
+        // كلا الأسلوبين يعيران الشريحة الداخلية نفسها مباشرة دون نسخ Vec.
+        assert_eq!(borrowed_ptr, visitor_ptr);
+        Ok(())
+    }
+
+    #[test]
+    fn task_index_interns_and_shares_arc_str_tags_across_tasks() -> Result<(), AuthError> {
+        let alice = UserId::new(1)?;
+        let bob = UserId::new(2)?;
+        let t1 = TaskId::new(100)?;
+        let t2 = TaskId::new(200)?;
+
+        let mut index = TaskIndex::new();
+        index.insert(Task::new(t1, alice, "مهمة أولى", 5, &["Security", "rust"])?)?;
+        index.insert(Task::new(t2, bob, "مهمة ثانية", 3, &["RUST", "ops"])?)?;
+
+        let task1 = index.get(t1)?;
+        let task2 = index.get(t2)?;
+
+        let idx_rust = index.interned_tag("rust").expect("rust tag must exist");
+        let idx_security = index
+            .interned_tag("security")
+            .expect("security tag must exist");
+        let idx_ops = index.interned_tag("ops").expect("ops tag must exist");
+
+        let t1_rust = task1.tags().get("rust").expect("task1 rust tag");
+        let t1_security = task1.tags().get("security").expect("task1 security tag");
+        let t2_rust = task2.tags().get("rust").expect("task2 rust tag");
+        let t2_ops = task2.tags().get("ops").expect("task2 ops tag");
+
+        // Task.tags و TaskIndex.tags والمهام المتعددة تشترك في نفس مؤشر Arc<str> على الكومة.
+        assert!(Arc::ptr_eq(idx_rust, t1_rust));
+        assert!(Arc::ptr_eq(idx_rust, t2_rust));
+        assert!(Arc::ptr_eq(t1_rust, t2_rust));
+        assert!(Arc::ptr_eq(idx_security, t1_security));
+        assert!(Arc::ptr_eq(idx_ops, t2_ops));
+        assert_eq!(Arc::strong_count(idx_rust), 3);
+        assert_eq!(Arc::strong_count(idx_security), 2);
+        assert_eq!(Arc::strong_count(idx_ops), 2);
         Ok(())
     }
 
