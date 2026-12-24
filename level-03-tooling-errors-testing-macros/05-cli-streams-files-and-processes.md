@@ -1,6 +1,6 @@
 # 3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`
 
-برامج الأنظمة الحقيقية تتفاعل مع البيئة عبر 5 ركائز: قراءة الوسيطات والمتغيرات (**`std::env`** و **`clap`**)، الإدخال/الإخراج المخزَّن مؤقتًا (**`BufReader`/`BufWriter`**)، نظام الملفات (**`std::fs`**)، تشغيل العمليات الفرعية وربط الأنابيب (**`std::process::Command`**)، والتسلسل الآمن للبيانات (**`serde`** لـ JSON/TOML/Bincode).
+برامج الأنظمة الحقيقية تتفاعل مع البيئة عبر 5 ركائز: قراءة الوسيطات والمتغيرات (**`std::env`** و **`clap`**)، الإدخال/الإخراج المخزَّن مؤقتًا (**`BufReader`/`BufWriter`**)، نظام الملفات (**`std::fs`**)، تشغيل العمليات الفرعية وربط الأنابيب (**`std::process::Command`**)، والتسلسل الآمن للبيانات (**`serde`** لـ JSON/TOML/Postcard وبدائل ثنائية مُصانة مثل `rkyv`/`borsh`).
 
 **خريطة الدرس:** نبدأ بالمثال العملي لـ `CLI` والتدفقات والملفات، ثم نقارن أدوات `I/O` والعمليات و`Serde`، ونغطّي نظافة عمليات نظام التشغيل (تفادي الـ Zombies وإغلاق المقابض)، ونختم بالتحدي والأخطاء الشائعة.
 
@@ -141,7 +141,7 @@ fn main() -> io::Result<()> {
 }
 ```
 
-### واجهة CLI احترافية بـ `clap` + تسلسل بـ `serde` (JSON / TOML / Bincode)
+### واجهة CLI احترافية بـ `clap` + تسلسل بـ `serde` (JSON / TOML / Postcard)
 
 ```rust
 // [خارجي: يتطلب clap = { version = "4", features = ["derive"] } و serde = { version = "1", features = ["derive"] } و serde_json]
@@ -159,7 +159,7 @@ struct Cli {
 
 #[derive(Serialize, Deserialize)]
 struct Report { matched: usize, status: String }
-// نفس الهيكل يُحفظ بصيغ متعددة: serde_json::to_string(&r) أو toml::to_string(&r) أو bincode::serialize(&r)
+// نفس الهيكل يُحفظ بصيغ متعددة: serde_json::to_string(&r) أو toml::to_string(&r) أو postcard::to_allocvec(&r)
 ```
 
 > **تطبيق عملي قابل للتشغيل:** شغّل أداة CLI الكاملة بـ `clap` و `BufReader`/`BufWriter` و `serde_json` في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
@@ -194,7 +194,7 @@ fn main() {}
 | **قراءة/كتابة سطر بسطر أو ملف ضخم** | **`BufReader`** / **`BufWriter`** | يجمع آلاف الاستدعاءات في Syscall واحد (تسريع 10×–100×!) |
 | **وسيطات سطر الأوامر** | `std::env::args_os()` (بسيط) / **`clap`** (إنتاجي) | `clap` يولّد `--help`، التحقق من الأنواع، والإكمال التلقائي تلقائيًا |
 | **تشغيل أوامر خارجية وربط أنابيب** | **`Command::new(prog).arg(...)`** + `Stdio::piped()` | يستدعي `execve` مباشرة **دون `sh -c`** فيمنع ثغرات **Command Injection** |
-| **تبادل البيانات (`serde`)** | **JSON** (واجهات ويب) / **TOML** (إعدادات) / **Bincode** (ثنائي فائق السرعة) | فصل كامل بين بنية البيانات وصيغة الترميز؛ انتبه أن **`bincode` غير ذاتي الوصف (Non-Self-Describing)** ويتطلب **تقييد حجم التخصيص صراحةً** عند فك تسلسل مدخلات غير موثوقة لمنع هجمات OOM DoS عبر بادئات الطول المزوّرة |
+| **تبادل البيانات (`serde` والبدائل الثنائية)** | **JSON** (ويب) / **TOML** (إعدادات) / **`postcard`** أو **`rkyv`** أو **`borsh`** (ثنائي) | تجنّب **`bincode`** (**`RUSTSEC-2025-0141`** — توقّف تطويره نهائيًا في ديسمبر 2025)؛ اختر `postcard` المدمج لـ `serde`/`no_std` أو `rkyv` لفك التسلسل الصفري النسخ أو `borsh` للترميز الحتمي، وقيّد دائمًا حجم التخصيص عند فك تسلسل مدخلات غير موثوقة لمنع OOM DoS |
 
 ## نظافة عمليات نظام التشغيل (OS Process Hygiene)
 
@@ -202,7 +202,8 @@ fn main() {}
 
 - **`stdin` / `stdout` / `stderr`:** اطبع المخرجات القابلة للتحليل (مثل JSON) على `stdout` (`println!`)، ووجّه التحذيرات والأخطاء فقط إلى `stderr` (`eprintln!`).
 - **معالجة `BrokenPipe` (`SIGPIPE`):** عند تمرير مخرجات أداتك عبر أنبوب يغلق القراءة مبكرًا (مثل `my-cli | head -n 5`)، تُعيد الكتابة إلى `stdout` الخطأ `io::ErrorKind::BrokenPipe` (بينما ينهار `println!` بـ `panic!`). اكتب عبر `writeln!(stdout.lock(), ...)` وعالج `Err(e) if e.kind() == io::ErrorKind::BrokenPipe` بالخروج النظيف برمز **`ExitCode::SUCCESS` (`0`)**.
-- **الكتابة الذرّية للملفات (`Atomic File Writes`):** لا تستبدل ملفات الإعدادات أو الحالة الحرجة بـ `fs::write` مباشرةً (فهو يفرّغ الملف أولًا، وأي انقطاع أثناء الكتابة يتركه تالفًا). النمط الآمن: أنشئ ملفًا مؤقتًا **في نفس المجلد** (نفس نظام الملفات)، اكتب البيانات ثم استدعِ `flush()` و **`file.sync_all()`** (`fsync`)، ثم بدّله ذرّيًا عبر **`std::fs::rename(tmp_path, target_path)`**.
+- **الكتابة الذرّية للملفات (`Atomic File Writes`):** لا تستبدل ملفًا حرجًا بـ `fs::write` مباشرةً (أداة قصّ تتركه تالفًا عند الانقطاع).
+  - **خطوات المتانة:** أنشئ ملفًا مؤقتًا **في نفس المجلد**، اكتب ثم استدعِ `flush()` و **`file.sync_all()`** (`fsync` للملف)، ثم بدّله ذرّيًا بـ **`std::fs::rename(tmp_path, target_path)`**، ثم استدعِ **`File::open(parent_dir)?.sync_all()?`** (`fsync` للمجلد الأب) لضمان بقاء قيد المجلد بعد انقطاع الكهرباء على Unix.
 - **رموز الخروج (`ExitCode`):** أعِد `ExitCode::SUCCESS` (`0`) عند النجاح، و`ExitCode::FAILURE` (`1`) أو رمزًا مخصصًا عند الخطأ (تعتمد عليه السكربتات عبر `&&` و `$?`).
 - **البيئة والأذونات:** اقرأ الأسرار من متغيرات البيئة (`std::env::var_os`) بدل وسيطات سطر الأوامر المكشوفة في `ps`، وعالج `io::ErrorKind::PermissionDenied` برسالة واضحة على `stderr`.
 
@@ -254,7 +255,43 @@ fn main() {
 
 - **منع OS Command Injection و Argument Injection:** استخدام `Command::new("grep").arg(user_input)` بدل `sh -c` يمنع حقن أوامر الصدفة (`; rm -rf /`)، لكنه **لا يمنع وحده ثغرة حقن الوسيطات (`Argument Injection`)** إذا مرّر المهاجم قيمة تبدأ بشرطة مثل `"--file=/etc/passwd"` أو `"-f"`! القاعدة الأمنية الإلزامية: مرّر دائمًا الفاصل **`"--"`** قبل أي وسيط موضعي غير موثوق (`Command::new("grep").arg("--").arg(user_pattern).arg(user_path)`).
 - **ثغرة ملفات `.bat`/`.cmd` على Windows (`CVE-2024-24576` — BatBadBut):** على Windows يستدعي تشغيل ملفات `.bat`/`.cmd` مترجم `cmd.exe` ضمنيًا مما أتاح حقن أوامر عبر الوسيطات؛ عالجتها Rust بتشديد الهروب والرفض في **Rust 1.77.2** ثم تحصين إضافي في **Rust 1.81.0** — ومع ذلك تجنّب تشغيل سكربتات batch بمدخلات غير موثوقة.
-- **فخّ الـ Deadlock في الأنابيب (`Stdio::piped()`):** إذا أرسلت بيانات ضخمة إلى `child.stdin` قبل قراءة `child.stdout`، قد يمتلئ مخزن النواة (64KB) فيتوقف الأب والابن بانتظار بعضهما! استخدم `child.wait_with_output()` أو خيطًا منفصلًا للكتابة.
+- **فخّ الـ Deadlock في الأنابيب (`Stdio::piped()`):** استدعاء `child.wait_with_output()` وحده **لا يمنع الـ Deadlock** إذا كتبت حمولة ضخمة (مثل 1 MiB إلى `cat`) إلى `child.stdin` *قبله*؛ لأنه لا يفرّغ `stdout`/`stderr` إلا بعد انتهاء الكتابة فيمتلئ مخزن النواة (~64 KiB).
+  - **الحل المتزامن:** انقل `child.stdin.take()` إلى خيط محصور عبر **`std::thread::scope`** وأسقطه لإرسال `EOF` بينما يقرأ الخيط الرئيسي عبر `wait_with_output()` (أو استخدم `tokio::process` في `async`):
+
+```rust
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
+
+fn pipe_through_cat(payload: &[u8]) -> io::Result<Vec<u8>> {
+    // ملاحظة منصة: `cat` أداة قياسية على Unix
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+
+    let mut stdin = child.stdin.take().expect("stdin مفعّل بـ Stdio::piped()");
+    let output = std::thread::scope(|s| -> io::Result<std::process::Output> {
+        let writer = s.spawn(move || -> io::Result<()> {
+            stdin.write_all(payload)?;
+            // إسقاط `stdin` هنا يُغلق الأنبوب ويرسل EOF إلى العملية الفرعية
+            Ok(())
+        });
+        let out = child.wait_with_output()?;
+        writer.join().expect("خيط الكتابة لم يذعر")?;
+        Ok(out)
+    })?;
+
+    assert!(output.status.success());
+    Ok(output.stdout)
+}
+
+fn main() -> io::Result<()> {
+    let big = vec![b'x'; 256 * 1024]; // أكبر بكثير من مخزن الأنبوب (64 KiB) — بلا Deadlock!
+    let echoed = pipe_through_cat(&big)?;
+    assert_eq!(echoed.len(), big.len());
+    Ok(())
+}
+```
 
 ## خطأ شائع
 
@@ -326,6 +363,6 @@ fn main() -> io::Result<()> {
 
 - صمّم دوال I/O بسمتَي `BufRead` و `Write`، واستخدم حلقة `read_line(&mut buf)` + `buf.clear()` بدل `reader.lines()` للملفات الضخمة؛ واختر بين `<R, W>` و`impl Write` و`&mut dyn Write` حسب الحاجة للـ Turbofish أو اختيار المخرج وقت التشغيل.
 - مرّر الوسيطات دائمًا عبر `Command::new(prog).arg(...)` ولا تستخدم `sh -c` مع مدخلات المستخدم أبدًا.
-- استخدم `clap` لواجهات CLI و `serde` لفصل نموذج البيانات عن صيغ JSON/TOML/Bincode.
+- استخدم `clap` لواجهات CLI و `serde` مع JSON/TOML أو البدائل الثنائية المُصانة (`postcard`/`rkyv`/`borsh`) بدل `bincode` المتوقف (`RUSTSEC-2025-0141`).
 
-**المصادر:** [توثيق `std::io`](https://doc.rust-lang.org/std/io/index.html) و [`std::process::Command`](https://doc.rust-lang.org/std/process/struct.Command.html)، [The Rust Reference (Trait objects, `impl Trait`)](https://doc.rust-lang.org/reference/)، [Effective Rust (Item 12–13)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 2)](https://rust-for-rustaceans.com/)، [`clap` Docs](https://docs.rs/clap/)، [`serde.rs`](https://serde.rs/) | **السابق:** [3.4 الماكروز التصريحية والإجرائية](04-macros-declarative-and-procedural.md) | **التالي:** [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](06-publishing-crates-and-semver.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [توثيق `std::io`](https://doc.rust-lang.org/std/io/index.html) و [`std::process::Command`](https://doc.rust-lang.org/std/process/struct.Command.html)، [The Rust Reference (Trait objects, `impl Trait`)](https://doc.rust-lang.org/reference/)، [Effective Rust (Item 12–13)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 2)](https://rust-for-rustaceans.com/)، [`clap` Docs](https://docs.rs/clap/)، [`serde.rs`](https://serde.rs/)، [RustSec Advisory Database](https://rustsec.org/) | **السابق:** [3.4 الماكروز التصريحية والإجرائية](04-macros-declarative-and-procedural.md) | **التالي:** [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](06-publishing-crates-and-semver.md) | **الدليل:** [دليل المستوى](./README.md)

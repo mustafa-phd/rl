@@ -54,7 +54,9 @@ serde = { version = "1.0", features = ["derive"] }
 lto = "thin"               # تحسين عبر الحزم (Link-Time Optimization)
 codegen-units = 1          # تحسين أعلى مقابل زمن بناء أطول قليلًا
 strip = "symbols"          # يزيل رموز التصحيح كليًا لتصغير حجم الثنائي النهائي
-# بديل للإنتاج القابل للتشخيص: split-debuginfo = "packed" يفصل الرموز في ملف جانبي بدل حذفها
+# بديل للإنتاج القابل للتشخيص (يجب تفعيل debug صراحةً لأن الافتراضي في release هو debug = false):
+# debug = true                     # أو debug = "line-tables-only" لتصغير حجم الرموز
+# split-debuginfo = "packed"       # يفصل الرموز في ملف جانبي (.dwp/.dSYM/.pdb) بدل تضخيم الثنائي
 ```
 
 في ملف الحزمة العضو داخل الـ Workspace، نرث الإصدار والتبعية من الجذر ونعرّف ميزة اختيارية إضافية:
@@ -111,7 +113,7 @@ fn main() {
 | **`Cargo.lock`** | تثبيت شجرة التبعيات الدقيقة لإعادة بناء متطابقة | يُحفظ في Git **افتراضيًا** للتطبيقات والمكتبات ومساحات العمل لضمان حتمية CI وMSRV (كما في [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md))، بينما يتجاهله Cargo لمكتباتك عند استيرادها كتبعية |
 | **Feature Flags** | تفعيل قدرات اختيارية وقت الترجمة (`#[cfg(feature = "...")]`) | يجب أن تكون **إضافية (Additive)** فقط — لا تجعل ميزة تُعطّل ميزة أخرى |
 | **Feature Unification** | دمج Cargo لكل الـ Features المفعّلة لنفس التبعية عبر الـ Workspace | إذا فعّلت حزمة A ميزة `x` في `serde`، تُفعَّل أيضًا لحزمة B تلقائيًا؛ افحصها عبر **`cargo tree -e features`** |
-| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل سرعة التنفيذ وحجم الثنائي | `strip = "symbols"` يحذف رموز التصحيح لتقليص الحجم، أما **`split-debuginfo = "packed"`** (أو `"unpacked"`) فيفصلها في ملف مستقل (`.dwp`/`.dSYM`/`.pdb`) لتشخيص الأعطال لاحقًا دون تضخيم الثنائي المنشور |
+| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل سرعة التنفيذ وحجم الثنائي | `strip = "symbols"` يحذف الرموز؛ أما **`debug = true`** (أو `"line-tables-only"`) مع **`split-debuginfo = "packed"`** فيفصلها في ملف مستقل (`.dwp`/`.dSYM`/`.pdb`) — دون `debug` لا يُنتج `release` أي ملف رموز! |
 | **`rust-toolchain.toml`** | تثبيت إصدار `rustc` والمكوّنات (`rustfmt`, `clippy`) لكل الفريق و CI | يمنع انحراف سلوك المترجم والتحذيرات بين أجهزة المطوّرين وخوادم البناء |
 
 ## 1. سكربتات البناء (`build.rs`): نموذج التنفيذ ومخاطر سلسلة التوريد
@@ -119,8 +121,8 @@ fn main() {
 ملف **`build.rs`** في جذر الحزمة هو برنامج Rust عادي يُترجم ويُنفَّذ على **جهاز المضيف (Host)** *قبل* ترجمة الحزمة نفسها، لتوليد كود داخل `OUT_DIR` أو ربط مكتبات C/النظام أو تمرير أعلام `#[cfg(...)]` عبر طباعة توجيهات `cargo::` على `stdout`.
 
 - **نموذج التنفيذ والتبعيات:** تبعيات `build.rs` تُعلن تحت **`[build-dependencies]`** فقط (تُبنى للمضيف ولا تُدمج في الملف التنفيذي النهائي).
-- **مُحفّزات إعادة البناء وتوجيهات `cargo::` الحديثة (منذ Rust 1.77.0):** صيغة النقطتين المزدوجتين **`cargo::`** (`cargo::rerun-if-changed`، `cargo::rerun-if-env-changed`، `cargo::error`) استقرّت في **Rust 1.77.0** (بدلًا من `cargo:` القديمة). افتراضيًا يعيد Cargo تشغيل `build.rs` عند تغيّر **أي ملف**؛ بمجرد طباعة `cargo::rerun-if-changed=...` يتوقف عن المراقبة الشاملة، لذا أدرِج `build.rs` نفسه مع أي ملف تعتمد عليه.
-- **التحقق من أعلام `cfg` وأخطاء البناء المنظّمة:** استخدم **`cargo::rustc-check-cfg=cfg(custom_flag)`** (منذ **Rust 1.80.0**) لتعريف أعلام `#[cfg(...)]` المخصصة وإسكات تحذير `unexpected_cfgs` دون تعطيل الفحص، واستخدم **`cargo::error=...`** (منذ **Rust 1.77.0**) لإصدار رسالة خطأ نظيفة إلى Cargo بدل `panic!` الصاخب.
+- **مُحفّزات إعادة البناء وتوجيهات `cargo::` الحديثة (منذ Rust 1.77.0):** صيغة النقطتين المزدوجتين **`cargo::`** (`cargo::rerun-if-changed`، `cargo::rerun-if-env-changed`، `cargo::warning`) استقرّت في **Rust 1.77.0** (بدلًا من `cargo:` القديمة). افتراضيًا يعيد Cargo تشغيل `build.rs` عند تغيّر **أي ملف**؛ بمجرد طباعة `cargo::rerun-if-changed=...` يتوقف عن المراقبة الشاملة، لذا أدرِج `build.rs` نفسه مع أي ملف تعتمد عليه.
+- **التحقق من أعلام `cfg` وأخطاء البناء المنظّمة:** استخدم **`cargo::rustc-check-cfg=cfg(custom_flag)`** (منذ **Rust 1.80.0**) لتعريف أعلام `#[cfg(...)]` المخصصة وإسكات تحذير `unexpected_cfgs` دون تعطيل الفحص، واستخدم **`cargo::error=...`** (منذ **Rust 1.84.0**) لإصدار رسالة خطأ نظيفة إلى Cargo بدل `panic!` الصاخب.
 - **خطر سلسلة التوريد (Supply-Chain Risk):** يعمل `build.rs` (ومثله حزم `proc-macro`) **بصلاحيات المطور كاملة دون عزل (Unsandboxed)** أثناء `cargo build` أو `cargo check` أو حتى فهرسة `rust-analyzer`؛ أي تبعية خبيثة تستطيع قراءة مفاتيح SSH أو متغيرات البيئة أو الاتصال بالشبكة **وقت الترجمة** قبل أن تشغّل برنامجك أصلًا!
   - **التخفيف العملي:** قلّل الاعتماد على الحزم ذات `build.rs` متى توفّر بديل Rust نقي، راجعها بأدوات مثل `cargo-vet` و `cargo-deny`، واعزل بيئة بناء CI بلا أسرار غير لازمة.
 
@@ -138,7 +140,7 @@ fn main() {
 
     let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
     if tag.trim().is_empty() {
-        // 3) خطأ بناء منظّم إلى Cargo بدل panic! (منذ Rust 1.77.0)
+        // 3) خطأ بناء منظّم إلى Cargo بدل panic! (استقرّ في Rust 1.84.0)
         println!("cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا");
         std::process::exit(1);
     }
@@ -163,8 +165,9 @@ unsafe_code = "forbid"          # منع unsafe إلا في الحزم التي 
 elided_lifetimes_in_paths = "warn"
 
 [workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 } # priority = -1 يسمح بتخصيص قواعد فردية دون تعارض
-unwrap_used = "deny"                         # منع .unwrap() العشوائي في كود الإنتاج
+pedantic = { level = "warn", priority = -1 } # priority = -1 يسمح بتخصيص قواعد pedantic الفردية دون تعارض
+missing_errors_doc = "allow"                 # قاعدة داخل clippy::pedantic نُعدّلها بفضل priority = -1
+unwrap_used = "deny"                         # قاعدة انتقائية من clippy::restriction (لا تُفعَّل كمجموعة كاملة)
 ```
 
 ثم ترث كل حزمة عضو سياسة التدقيق هذه بسطر واحد داخل `Cargo.toml` الخاص بها:
@@ -175,7 +178,7 @@ unwrap_used = "deny"                         # منع .unwrap() العشوائي
 workspace = true
 ```
 
-- **لماذا `priority = -1` لمجموعات Clippy؟** عند تفعيل مجموعة واسعة مثل `pedantic` مع استثناء أو تشديد قاعدة فرعية داخلها (مثل `unwrap_used = "deny"` أو `module_name_repetitions = "allow"`)، يمنح `priority = -1` الأولوية للقواعد الفردية ويمنع خطأ تعارض الأولويات في Cargo.
+- **لماذا `priority = -1` وما الفرق بين `pedantic` و `restriction`؟** عند تفعيل مجموعة مثل `pedantic` مع استثناء أو تشديد قاعدة تنتمي إليها فعلًا (مثل `missing_errors_doc = "allow"` أو `must_use_candidate = "allow"`)، يمنح `priority = -1` الأولوية للقواعد الفردية ويمنع تعارض الأولويات في Cargo. أما قواعد مثل **`unwrap_used`** و **`module_name_repetitions`** فتنتمي إلى **`clippy::restriction`** (مجموعة قواعد انتقائية تُفعَّل بالاسم فقط ولا تُفعَّل كمجموعة كاملة).
 
 ## 3. محلّل التبعيات `resolver = "3"` في Edition 2024 (ومقارنته بالإصدارات السابقة)
 

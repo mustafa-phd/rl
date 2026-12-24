@@ -160,6 +160,14 @@ pub enum ConfigError {
     Io(#[from] std::io::Error),
 }
 
+pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConfigError::EmptyInput);
+    }
+    Ok(trimmed.parse()?)
+}
+
 // 2) داخل التطبيق (cli-app): anyhow يجمع أي Error + Send + Sync + 'static ويضيف سياقًا بشريًا عبر .context()
 use anyhow::Context;
 
@@ -515,6 +523,8 @@ async fn load_policy(tenant: &str) -> Result<String> {
         .wrap_err("تعذّر قراءة ملف السياسة")
 }
 ```
+
+- **لماذا `tokio::fs` بدل `std::fs` داخل `async fn`؟** استدعاء `std::fs::read_to_string` الحاجز داخل `async fn` يجمّد **خيط العامل في المُجدوِل (Executor Worker Thread)** ويمنعه من تنفيذ مئات المهام الأخرى حتى يكتمل القرص؛ استخدم **`tokio::fs`** أو **`tokio::task::spawn_blocking`** داخل الكود غير المتزامن، أو اجعل الدالة متزامنة (`fn`) إذا لم تحتاج `async` أصلًا.
 
 ### و) مقارنة أدوات التشخيص المتقدمة في Rust
 

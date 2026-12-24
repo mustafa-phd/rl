@@ -93,7 +93,7 @@ fn main() {
 | --- | --- | --- | --- |
 | **افتراضي (` ``` ` أو ` ```rust `)** | **نعم** | **نعم** | القاعدة الافتراضية لكل مثال نقي وسريع بلا شبكة أو قرص |
 | **`no_run`** | **نعم** | **لا** | أمثلة تفتح مقبس TCP أو تحذف ملفًا أو تدخل حلقة خادم لا تنتهي؛ تضمن أن المثال **يُترجم دائمًا** دون إتلاف بيئة الاختبار |
-| **`compile_fail`** | **يجب أن يفشل** | **لا** | إثبات أن سوء استخدام الواجهة (كسر Typestate أو بناء حقل خاص) **يفشل في الترجمة**؛ على `rustdoc 1.100.1` المستقرة تُتجاهَل لاحقة E0xxx صامتًا دون `-Z unstable-options` (nightly)، لذا استخدم `trybuild` (انظر [`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)) أو مسخّر `rustc` مخصص لفرض رمز الخطأ الدقيق في CI |
+| **`compile_fail`** | **يجب أن يفشل** | **لا** | إثبات فشل سوء استخدام الواجهة وقت الترجمة؛ على `rustc 1.100.1` المستقرة يتحقق `cargo test --doc` من الفشل فقط ويتجاهل رمز E0xxx — لفرض رمز خطأ دقيق استخدم `trybuild` ([`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)) أو `scripts/verify_course.py` أو nightly (`-Z unstable-options`) |
 | **`ignore`** | **لا** | **لا** | الملاذ الأخير فقط (أكواد شبه برمجية أو منصات غير متاحة) لأن الأمثلة المُتجاهلة تتقادم صامتًا |
 
 - **الأسطر المخفية بـ `# `:** أي سطر داخل كتلة توثيق يبدأ بـ `# ` (علامة `#` متبوعة بمسافة) **يُخفيه `rustdoc` من صفحة HTML المعروضة للقارئ** لكنه **يُضمّنه كاملًا عند الترجمة والتشغيل** في `cargo test --doc`. يُستخدم لإخفاء التجهيز الروتيني مثل `# fn main() -> std::io::Result<()> {` و `# Ok(()) }` حتى يرى القارئ الجوهر فقط مع دعم عامل `?`.
@@ -105,8 +105,9 @@ fn main() {
 /// # إثبات منع البناء المباشر (`compile_fail`)
 /// ```compile_fail
 /// use my_crate::SessionToken;
-/// // على rustdoc المستقرة يثبت `compile_fail` فشل الترجمة فقط (المتوقّع هنا E0423 لهيكل صف بحقل خاص،
-/// // أو E0451 لهيكل مسمّى `{ .. }`)؛ ولضمان رمز الخطأ الدقيق في CI استخدم `trybuild` أو مسخّر `rustc` مخصص.
+/// // على `rustc 1.100.1` المستقرة يتحقق `cargo test --doc` من فشل الترجمة فقط ويتجاهل `E0xxx`
+/// // (المتوقّع هنا E0423 لهيكل صف بحقل خاص، أو E0451 لهيكل مسمّى `{ .. }`)؛
+/// // لفرض رمز الخطأ أو نص التشخيص بدقة استخدم `trybuild` أو `scripts/verify_course.py` (أو nightly `-Z unstable-options`).
 /// let _bad = SessionToken(String::from("forged"));
 /// ```
 ///
@@ -231,7 +232,50 @@ mod tests {
 | **Unit Tests** | داخل الملف نفسه (`#[cfg(test)] mod tests`) | الدوال والوحدات الداخلية والمنطق الدقيق | **نعم** (يصل للدوال الخاصة) |
 | **Integration Tests** | مجلد `tests/*.rs` في جذر الحزمة | الواجهة العامة (`pub`) كمستخدم خارجي حقيقي | **لا** (`pub` فقط) |
 | **Doc-Tests** | تعليقات `///` فوق العناصر العامة | أمثلة التوثيق داخل `cargo test --doc` | **لا** (`pub` فقط) |
-| **Property Tests** | `#[test]` أو `proptest!` (المستوى 12) | ثوابت رياضية عبر مئات المدخلات العشوائية | حسب مكان الاختبار |
+| **Property Tests & Miri** | `#[test]` / `proptest!` + `cargo +nightly miri test` | ثوابت رياضية عبر مئات المدخلات + كشف UB في الذاكرة | حسب مكان الاختبار |
+
+## كشف السلوك غير المعرَّف (`Miri`) والاختبار الخصائصي (`Property-Based Testing`)
+
+اختبارات الأمثلة الثابتة لا تكفي وحدها عند كتابة كود `unsafe` أو محلّلات وبروتوكولات ذات فضاء مدخلات ضخم؛ هنا تكمل أداتان أساسيتان هرم الاختبارات (كما يفصّل *Rust for Rustaceans* و *Trail of Bits Testing Handbook*):
+
+- **`Miri` (`cargo +nightly miri test`):** مفسّر ينفّذ اختباراتك على تمثيل `MIR` لاكتشاف **السلوك غير المعرَّف (`UB`)** فورًا: القراءة خارج الحدود، الذاكرة غير المُهيَّأة، انتهاك قواعد الترادف (`Stacked/Tree Borrows`)، سباقات البيانات، وتسرّب الذاكرة. **حدّه العملي:** يعمل في بيئة معزولة افتراضيًا فلا ينفّذ استدعاءات `FFI` لـ C أو نداءات نظام تشغيل عشوائية (توسّع كامل في [المستوى 7](../level-07-unsafe-ffi-and-miri/README.md)).
+- **الاختبار الخصائصي (`Property-Based Testing`):** بدل فحص مثالين ثابتين، تصوغ **ثابتًا عامًا (Invariant)** مثل «التشفير ثم الفك يعيد الأصل» أو «الفرز لا يغيّر الطول ويُخرج ترتيبًا غير متناقص» وتختبره على مئات المدخلات المولَّدة. توفّر حزمة **`proptest`** توليدًا عشوائيًا مع **تقليص تلقائي (`Shrinking`)** يصغّر أي مدخل فاشل إلى أصغر مثال مضاد؛ ويمكنك أيضًا بناء مسخّر خصائصي حتمي بلا تبعيات خارجية كما يلي:
+
+```rust
+fn normalize_percent(part: u64, total: u64) -> Option<u64> {
+    let scaled = u128::from(part) * 100;
+    let ratio = scaled.checked_div(u128::from(total))?;
+    u64::try_from(ratio).ok()
+}
+
+// مولّد حتمي خفيف بلا تبعيات (SplitMix64) لاختبار الثوابت عبر مئات المدخلات القابلة لإعادة الإنتاج
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+#[test]
+fn property_percent_within_bounds_and_monotonic() {
+    let mut rng = SplitMix64(0xCAFE_BABE_1234_5678);
+    for _ in 0..500 {
+        let total = (rng.next_u64() % 10_000).saturating_add(1);
+        let a = rng.next_u64() % (total + 1);
+        let b = a + (rng.next_u64() % (total - a + 1));
+        let pa = normalize_percent(a, total).expect("ضمن النطاق");
+        let pb = normalize_percent(b, total).expect("ضمن النطاق");
+        assert!(pa <= 100 && pb <= 100); // ثابت الحد الأعلى
+        assert!(pa <= pb);               // ثابت الرتابة (Monotonicity)
+    }
+}
+```
+
+- **التوسّع المتقدم:** للاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`/`AFL++`) راجع [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، وللـ `proptest` المتقدم والتحقق الصوري (`Kani`/`Verus`/`Creusot`) راجع [الدرس 12.1](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) و [المستوى 12](../level-12-formal-verification-and-capstone/README.md).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -313,4 +357,4 @@ fn returns_zero_when_missing() {
 - استخدم `compile_fail` لإثبات رفض سوء الاستخدام وقت الترجمة، و`no_run` لأمثلة الشبكة/الملفات، والبادئة `# ` لإخفاء أسطر التجهيز في `rustdoc`.
 - اعزل I/O والوقت خلف Traits صغيرة (`&dyn Clock`) لكتابة اختبارات سريعة وحتمية، واستخدم `Drop` لتنظيف الـ Fixtures.
 
-**المصادر:** [The Rust Programming Language (Ch. 11)](https://doc.rust-lang.org/book/)، [The rustdoc Book (Documentation tests: Attributes & Hiding lines)](https://doc.rust-lang.org/rustdoc/)، [Effective Rust (Item 30)](https://effective-rust.com/) | **السابق:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md) | **التالي:** [3.4 الماكروز التصريحية والإجرائية](04-macros-declarative-and-procedural.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 11)](https://doc.rust-lang.org/book/)، [The rustdoc Book](https://doc.rust-lang.org/rustdoc/)، [Effective Rust (Item 30)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 12)](https://rust-for-rustaceans.com/)، [Miri](https://github.com/rust-lang/miri)، [Proptest Book](https://proptest-rs.github.io/proptest/intro.html) | **السابق:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md) | **التالي:** [3.4 الماكروز التصريحية والإجرائية](04-macros-declarative-and-procedural.md) | **الدليل:** [دليل المستوى](./README.md)
