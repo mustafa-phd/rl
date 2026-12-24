@@ -636,20 +636,21 @@ println!("Send future verified");
 </details>
 
 ## تحدي
-اكتب دالة `async fn fetch_with_lock(data: Arc<Mutex<Vec<u32>>>) -> usize` تقرأ طول المتجه وتضيف إليه `99` **دون** الإمساك بـ `MutexGuard` عبر `.await`، وتحقّق بـ `assert_send` أنها تحقق `Send` وقت الترجمة.
+في مجمّع الحجب المقيّد، لماذا ينكسر سقف التزامن إذا كُتبت الدالة `run_with_permit` بالسطر `let _ = permit;` قبل تنفيذ العمل الحاجب؟ أصلح الربط في دالة محاكاة محلية بـ `std` تُبقي مقعد التصريح محجوزًا (`in_flight == 1`) طوال تنفيذ الإغلاق الحاجب ولا تُحرّره (`in_flight == 0`) إلا بعد اكتماله.
 <details><summary>الحل المقترح</summary>
 
+`let _ = permit;` يُسقِط التصريح فورًا قبل بدء العمل (لأن `_` لا يربط متغيّرًا)، بينما ربطه باسم مُسمّى مثل `let _permit = permit;` يُبقي حارس `Drop` حيًا حتى نهاية نطاق الدالة:
+
 ```rust
-use std::sync::{Arc, Mutex};
-async fn fetch_with_lock(data: Arc<Mutex<Vec<u32>>>) -> usize {
-    let len = { let mut guard = data.lock().unwrap(); guard.push(99); guard.len() }; // سقوط القفل قبل .await
-    std::future::ready(len).await
-}
-fn assert_send<F: std::future::Future + Send>(f: F) -> F { f }
-let data = Arc::new(Mutex::new(vec![1, 2]));
-let _fut = assert_send(fetch_with_lock(data));
-println!("lock-safe async fn compiled");
-// lock-safe async fn compiled
+use std::sync::atomic::{AtomicUsize, Ordering};
+struct Permit<'a>(&'a AtomicUsize);
+impl Drop for Permit<'_> { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Release); } }
+fn run_with_permit(permit: Permit<'_>, work: impl FnOnce()) { let _permit = permit; work(); }
+let in_flight = AtomicUsize::new(1);
+run_with_permit(Permit(&in_flight), || assert_eq!(in_flight.load(Ordering::Acquire), 1));
+assert_eq!(in_flight.load(Ordering::Acquire), 0);
+println!("permit held across blocking work");
+// permit held across blocking work
 ```
 </details>
 

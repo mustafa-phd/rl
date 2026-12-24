@@ -4559,19 +4559,42 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Exempt ex-04-atomics crate may keep drills_compile_and_pass in src/lib.rs.
+            # ex-04-atomics must also isolate drills_compile_and_pass under tests/drills.rs.
             ex04 = root / "exercises" / "ex-04-atomics"
             (ex04 / "drills").mkdir(parents=True)
             (ex04 / "drills" / "01_rc_not_send.rs").write_text("fn main() {}\n", encoding="utf-8")
             (ex04 / "src").mkdir(parents=True)
             (ex04 / "src" / "lib.rs").write_text(
-                "#[test]\nfn drills_compile_and_pass() {}\n",
+                "//! Run `cargo test -p ex-04-atomics drills_compile_and_pass`.\n"
+                "pub fn ok() {}\n",
+                encoding="utf-8",
+            )
+            (ex04 / "tests").mkdir(parents=True)
+            (ex04 / "tests" / "drills.rs").write_text(
+                "#[test]\n"
+                "fn drills_compile_and_pass() {\n"
+                "    let suite = DrillSuite::new();\n"
+                "    suite.assert_contract_self_checks(&[]);\n"
+                "}\n",
                 encoding="utf-8",
             )
 
             errors: list[str] = []
             verify_course.verify_exercise_guard_anti_regression(root, errors)
             self.assertEqual(errors, [])
+
+            # Regression: placing drills_compile_and_pass in ex-04-atomics/src/lib.rs must fail.
+            (ex04 / "src" / "lib.rs").write_text(
+                "#[test]\nfn drills_compile_and_pass() {}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("ex-04-atomics/src/lib.rs", errors[0])
+            self.assertIn("drill-harness-isolation lint", errors[0])
+            self.assertIn("drills_compile_and_pass", errors[0])
+            (ex04 / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
 
             # Regression: leak drill_contract, verify_drill_source_invariants, drills_compile_and_pass,
             # and assert_drill_contract_self_checks back into learner src/lib.rs.
@@ -4594,6 +4617,56 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
                 "assert_drill_contract_self_checks",
             ):
                 self.assertIn(sym, errors[0])
+
+    def test_rejects_deprecated_fetch_update_guard_without_try_update(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+
+            crate_dir = root / "exercises" / "ex-05-web-db"
+            (crate_dir / "drills").mkdir(parents=True)
+            (crate_dir / "drills" / "02_send_sync_app_state.rs").write_text(
+                "fn main() {}\n", encoding="utf-8"
+            )
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (crate_dir / "tests" / "drill_engine").mkdir(parents=True)
+            (crate_dir / "tests" / "drill_harness.rs").write_text(
+                "#[test]\nfn drills_compile_and_pass() {}\n",
+                encoding="utf-8",
+            )
+
+            # Clean pass: guard checks `try_update` alongside `fetch_update`.
+            guard_mod = crate_dir / "tests" / "drill_engine" / "mod.rs"
+            guard_mod.write_text(
+                "pub fn check(body: &FnBody) -> bool {\n"
+                "    body.contains_call(\"try_update\") || body.contains_call(\"fetch_update\")\n"
+                "}\n"
+                "pub fn self_checks(suite: &DrillSuite) {\n"
+                "    suite.assert_contract_self_checks(&[]);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(errors, [])
+
+            # Regression: guard checks deprecated `fetch_update` without accepting `try_update`.
+            guard_mod.write_text(
+                "pub fn check(body: &FnBody) -> bool {\n"
+                "    body.contains_call(\"fetch_add\") || body.contains_call(\"fetch_update\")\n"
+                "}\n"
+                "pub fn self_checks(suite: &DrillSuite) {\n"
+                "    suite.assert_contract_self_checks(&[]);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("deprecated-atomic-guard lint", errors[0])
+            self.assertIn("fetch_update", errors[0])
+            self.assertIn("try_update", errors[0])
 
     def test_requires_uniform_tests_harness_and_assert_contract_self_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
