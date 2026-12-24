@@ -7,7 +7,7 @@
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**.
 
 - **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
-- **الحزمة المرجعية:** راجع `WebAuthnVerifier` (`StoredPasskey` وتوقيع Ed25519 والأصل عبر `OwnedAuthority` و`ValidatedAuthority` في [`authority-primitives`](../examples/authority-primitives/)) داخل [`src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و`TotpReplayGuard` في [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) و`KeyedTtlStore<D, V>` في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs).
+- **الحزمة المرجعية:** راجع `WebAuthnVerifier` و`StoredPasskey` ([`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)) و`TotpReplayGuard` ([`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs)) و`AuthSession` (`NonEmptySecret`، `SessionId`) في [`session.rs`](../examples/level-06-web-security/src/auth/session.rs) و`KeyedTtlStore<D, V>` في [`keyed.rs`](../examples/ttl-store/src/keyed.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## لماذا يُحرق تحدّي `WebAuthn` ذرّيًا قبل فحص `origin` و`UP`/`UV`؟
@@ -291,6 +291,30 @@ let _ = FLAG_UV;
   - **آلية الهجوم:** يبدأ المهاجم تدفق `Device Code` على عميل شرعي (مثل `Azure CLI` أو `GitHub CLI`)، فيحصل على `user_code` ورابط تحقق رسمي (`https://login.microsoftonline.com/devicelogin`). يُقنع الضحية بإدخال الرمز في الرابط **الرسمي الحقيقي** (فلا تكتشفه فلاتر التصيّد، بل وتتجاوزه حتى مفاتيح `Passkeys`/`FIDO2` لأن الضحية يوقّع على الأصل الحقيقي!). فور موافقة الضحية، يستلم جهاز المهاجم `access_token` و`refresh_token`.
   - **الدفاع:** تعطيل `Device Code Flow` كليًا عبر سياسات `Conditional Access` للمستخدمين الذين لا يحتاجون أجهزة محدودة الإدخال، وحصره بنطاقات/أجهزة مسجّلة ومُدارة فقط، مع تقليص عمر `device_code` وعرض تحذير واضح باسم التطبيق وموقع الطالب.
 
+#### ج. تدوير معرّف الجلسة عند كل انتقال مصادقة وحظر الأسرار الفارغة (`OWASP ASVS V3.2.1`)
+
+حتى لو اجتاز المستخدم `Argon2id` ثم `WebAuthn` أو `TOTP` بنجاح، تبقى فجوة خفية بين الخطوتين: إذا أبقى الخادم معرّف الجلسة الأولي كما هو بعد نجاح كلمة المرور وأجّل التدوير حتى نهاية `MFA`، فإن أي مهاجم زرع معرّف الجلسة قبل الدخول يكتسب فورًا جلسة مصادَقة جزئيًا يستطيع منها استغلال مسارات التحدّي أو شنّ إرهاق `MFA`.
+
+لذلك نفرض قاعدتين متكاملتين على آلة حالة الجلسة في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs):
+
+- **التدوير المزدوج بـ `256-bit OS CSPRNG`:** كل انتقال امتياز — التحقق من كلمة المرور **ثم** التحقق من `MFA` — يستهلك الجلسة السابقة بالقيمة ويولّد معرّفًا جديدًا مستقلًا عبر `getrandom::fill` داخل مخزن `Zeroizing<[u8; 32]>` (`64` محرفًا سداسيًا صغيرًا) بحيث يكون `initial_id != pwd_id != mfa_id`.
+- **رفض الأسرار والمعرّفات الفارغة عند البناء:** نُغلّف أسرار المدقّقات ومعرّف الجلسة داخل `NonEmptySecret` و`SessionId` (فوق `SecretString` مع `ZeroizeOnDrop` وحجب `Debug`)؛ أي متغيّر بيئة فارغ أو سلسلة مسافات فقط يفشل فورًا بخطأ صريح (`SessionError::EmptySecret` أو `SessionError::EmptySessionId`) قبل وجود أي مدقّق أو جلسة في الذاكرة.
+
+```rust
+fn require_non_empty(val: &str) -> Result<&str, &'static str> {
+    if val.trim().is_empty() { return Err("empty secret or session id"); }
+    Ok(val)
+}
+
+assert!(require_non_empty("").is_err());
+assert!(require_non_empty("   ").is_err());
+let pre_id = require_non_empty("pre-auth-01").unwrap();
+let (pwd_id, mfa_id) = ("c0ffee01-after-pwd", "deadbeef-after-mfa");
+assert!(pre_id != pwd_id && pwd_id != mfa_id && pre_id != mfa_id);
+println!("ASVS V3.2.1 transition ids: distinct=true");
+// ASVS V3.2.1 transition ids: distinct=true
+```
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -368,6 +392,6 @@ println!("Password spraying detector verified");
 
 - احمِ `WebAuthn`/`Passkeys` بتحقق خادمي شامل (استهلاك `challenge` ذرّيًا أولًا، مطابقة `origin`/`rpIdHash` و`UP`/`UV`، التحقق الصارم من توقيع `Ed25519` على `authenticatorData || SHA-256(clientDataJSON)` قبل تحديث/تجميد `signCount`، وربط المالك) بلا بدائل `SMS` أو `Device Code`.
 - خزّن كلمات المرور بـ `Argon2id + Pepper (KMS/HSM)` مع فحص `HIBP k-Anonymity` وتحييد توقيت الدخول بـ `Dummy Hash`، وكافح `Password Spraying` بإشارات متعددة الأبعاد بدل القفل على الحساب أو IP فقط.
-- قيّد `TOTP` بنافذة انحراف مشبَعة `now_slot ± skew` فوق `high_water_slot`، واستبدل أزرار موافقة Push البسيطة بـ `Number Matching`.
+- قيّد `TOTP` بنافذة انحراف مشبَعة `now_slot ± skew` فوق `high_water_slot`، واستبدل أزرار موافقة Push البسيطة بـ `Number Matching`، ودوّر معرّف الجلسة بـ `256-bit CSPRNG` عند **كل** انتقال (`verify_password` و`verify_mfa`) مع رفض الأسرار الفارغة عند البناء (`OWASP ASVS V3.2.1`).
 
 **المصادر:** [W3C WebAuthn Specification](https://www.w3.org/TR/webauthn-2/)، [FIDO2 Specifications](https://fidoalliance.org/specifications/)، [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)، [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/)، [HIBP Pwned Passwords k-Anonymity API](https://haveibeenpwned.com/API/v3#PwnedPasswords)، [RFC 6238 — TOTP](https://datatracker.ietf.org/doc/html/rfc6238)، [RFC 8628 — OAuth 2.0 Device Authorization Grant](https://datatracker.ietf.org/doc/html/rfc8628)، [RFC 9106 — Argon2](https://datatracker.ietf.org/doc/html/rfc9106) | **السابق:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](01-authentication-identity-and-ato.md) | **التالي:** [6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)](01c-account-recovery-and-enterprise-identity.md) | **الدليل:** [دليل المستوى](./README.md)

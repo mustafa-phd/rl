@@ -5,7 +5,10 @@
 
 #[cfg(not(test))]
 mod auth {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
     use std::marker::PhantomData;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     mod sealed {
         pub trait Sealed {}
@@ -30,6 +33,16 @@ mod auth {
         _state: PhantomData<fn() -> State>,
     }
 
+    fn rotate_session_id() -> String {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u64(seq);
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        format!("{:016x}{:016x}", h1.finish(), h2.finish())
+    }
+
     fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         if a.len() != b.len() {
             return false;
@@ -52,8 +65,12 @@ mod auth {
     pub struct ConstantTimePasswordVerifier(String);
 
     impl ConstantTimePasswordVerifier {
-        pub fn new(expected: impl Into<String>) -> Self {
-            Self(expected.into())
+        pub fn new(expected: impl Into<String>) -> Result<Self, &'static str> {
+            let expected = expected.into();
+            if expected.trim().is_empty() {
+                return Err("empty password");
+            }
+            Ok(Self(expected))
         }
     }
 
@@ -68,8 +85,12 @@ mod auth {
     pub struct ConstantTimeOtpVerifier(String);
 
     impl ConstantTimeOtpVerifier {
-        pub fn new(expected: impl Into<String>) -> Self {
-            Self(expected.into())
+        pub fn new(expected: impl Into<String>) -> Result<Self, &'static str> {
+            let expected = expected.into();
+            if expected.trim().is_empty() {
+                return Err("empty otp");
+            }
+            Ok(Self(expected))
         }
     }
 
@@ -82,11 +103,15 @@ mod auth {
     }
 
     impl AuthSession<Unauthenticated> {
-        pub fn new(session_id: impl Into<String>) -> Self {
-            Self {
-                session_id: session_id.into(),
-                _state: PhantomData,
+        pub fn new(session_id: impl Into<String>) -> Result<Self, &'static str> {
+            let session_id = session_id.into();
+            if session_id.trim().is_empty() {
+                return Err("empty session id");
             }
+            Ok(Self {
+                session_id,
+                _state: PhantomData,
+            })
         }
 
         pub fn verify_password(
@@ -94,9 +119,10 @@ mod auth {
             password: &str,
             verifier: &impl PasswordVerifier,
         ) -> Result<AuthSession<PasswordVerified>, &'static str> {
+            let _ = self.session_id;
             if verifier.verify_password(password) {
                 Ok(AuthSession {
-                    session_id: self.session_id,
+                    session_id: rotate_session_id(),
                     _state: PhantomData,
                 })
             } else {
@@ -111,20 +137,30 @@ mod auth {
             otp_code: &str,
             verifier: &impl MfaVerifier,
         ) -> Result<AuthSession<MfaVerified>, &'static str> {
+            let _ = self.session_id;
             if verifier.verify_mfa(otp_code) {
                 Ok(AuthSession {
-                    session_id: format!("rot-{}", self.session_id),
+                    session_id: rotate_session_id(),
                     _state: PhantomData,
                 })
             } else {
                 Err("invalid mfa")
             }
         }
+
+        #[allow(dead_code)]
+        pub fn session_id(&self) -> &str {
+            &self.session_id
+        }
     }
 
     impl AuthSession<MfaVerified> {
+        pub fn session_id(&self) -> &str {
+            &self.session_id
+        }
+
         pub fn rotate_signing_keys(&self) -> String {
-            format!("rotated:{}", self.session_id)
+            String::from("rotated:[REDACTED]")
         }
     }
 }
@@ -154,15 +190,16 @@ pub fn complete_mfa_flow(
 
 #[cfg(not(test))]
 fn main() {
-    let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass");
-    let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+    let pwd_verifier = ConstantTimePasswordVerifier::new("s3cr3t-pass").expect("non-empty pwd");
+    let mfa_verifier = ConstantTimeOtpVerifier::new("482910").expect("non-empty otp");
     let verified = complete_mfa_flow(
-        AuthSession::new("sess-42"),
+        AuthSession::new("sess-42").expect("non-empty session id"),
         "s3cr3t-pass",
         &pwd_verifier,
         "482910",
         &mfa_verifier,
     )
     .expect("mfa flow ok");
-    assert_eq!(verified.rotate_signing_keys(), "rotated:rot-sess-42");
+    assert_ne!(verified.session_id(), "sess-42");
+    assert_eq!(verified.rotate_signing_keys(), "rotated:[REDACTED]");
 }

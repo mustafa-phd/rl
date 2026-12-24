@@ -43,6 +43,10 @@ pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
 pub enum AuthError {
     /// صيغة البريد الإلكتروني غير صالحة أو تحتوي على أحرف تحكم/مسافات داخلية.
     InvalidEmail,
+    /// السرّ المُمرَّر (كلمة مرور أو رمز `OTP`) فارغ أو مكوَّن من مسافات فقط.
+    EmptySecret,
+    /// معرّف الجلسة فارغ أو مكوَّن من مسافات فقط.
+    EmptySessionId,
     /// بيانات الدخول الأولية (كلمة المرور) غير صحيحة.
     InvalidCredentials,
     /// رمز التحقق متعدد العوامل (`MFA`) غير صحيح.
@@ -53,6 +57,10 @@ impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidEmail => f.write_str("invalid email address"),
+            Self::EmptySecret => f.write_str("secret must not be empty or whitespace-only"),
+            Self::EmptySessionId => {
+                f.write_str("session identifier must not be empty or whitespace-only")
+            }
             Self::InvalidCredentials => f.write_str("invalid credentials"),
             Self::InvalidMfaCode => f.write_str("invalid MFA code"),
         }
@@ -149,7 +157,7 @@ impl SessionState for MfaVerified {}
 /// ```compile_fail,E0599
 /// use ex_06_web_security::auth_access::AuthSession;
 ///
-/// let session = AuthSession::new("sid-1");
+/// let session = AuthSession::new("sid-1").unwrap();
 /// // ❌ خطأ ترجمة E0599: لا يمكن تنفيذ عملية حساسة على جلسة لم تجتز كلمة المرور و `MFA`
 /// let _ = session.perform_privileged_action("delete-account");
 /// ```
@@ -157,8 +165,8 @@ impl SessionState for MfaVerified {}
 /// ```compile_fail,E0599
 /// use ex_06_web_security::auth_access::{AuthSession, ConstantTimeOtpVerifier};
 ///
-/// let session = AuthSession::new("sid-1");
-/// let otp = ConstantTimeOtpVerifier::new("123456");
+/// let session = AuthSession::new("sid-1").unwrap();
+/// let otp = ConstantTimeOtpVerifier::new("123456").unwrap();
 /// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `verify_mfa` قبل اجتياز `verify_password`
 /// let _ = session.verify_mfa("123456", &otp);
 /// ```
@@ -222,11 +230,13 @@ pub struct ConstantTimePasswordVerifier {
 }
 
 impl ConstantTimePasswordVerifier {
-    /// يُنشئ مدقّق كلمة مرور ثابت الزمن.
-    pub fn new(expected_password: impl Into<String>) -> Self {
-        Self {
-            expected_password: expected_password.into(),
+    /// يُنشئ مدقّق كلمة مرور ثابت الزمن، ويرفض النص الفارغ أو المكوَّن من مسافات فقط بـ [`AuthError::EmptySecret`].
+    pub fn new(expected_password: impl Into<String>) -> Result<Self, AuthError> {
+        let expected_password = expected_password.into();
+        if expected_password.trim().is_empty() {
+            return Err(AuthError::EmptySecret);
         }
+        Ok(Self { expected_password })
     }
 }
 
@@ -250,11 +260,13 @@ pub struct ConstantTimeOtpVerifier {
 }
 
 impl ConstantTimeOtpVerifier {
-    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن.
-    pub fn new(expected_code: impl Into<String>) -> Self {
-        Self {
-            expected_code: expected_code.into(),
+    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن، ويرفض النص الفارغ أو المكوَّن من مسافات فقط بـ [`AuthError::EmptySecret`].
+    pub fn new(expected_code: impl Into<String>) -> Result<Self, AuthError> {
+        let expected_code = expected_code.into();
+        if expected_code.trim().is_empty() {
+            return Err(AuthError::EmptySecret);
         }
+        Ok(Self { expected_code })
     }
 }
 
@@ -273,12 +285,16 @@ impl MfaVerifier for ConstantTimeOtpVerifier {
 }
 
 impl AuthSession<Unauthenticated> {
-    /// يُنشئ جلسة جديدة في حالة `Unauthenticated`.
-    pub fn new(_session_id: impl Into<String>) -> Self {
+    /// يُنشئ جلسة جديدة في حالة `Unauthenticated`، ويرفض معرّف الجلسة الفارغ أو المكوَّن من مسافات فقط
+    /// بـ [`AuthError::EmptySessionId`].
+    pub fn new(_session_id: impl Into<String>) -> Result<Self, AuthError> {
         todo!("أكمل AuthSession::new وفق المواصفة")
     }
 
     /// ينقل الجلسة إلى `PasswordVerified` فقط إذا نجح `verifier.verify_password(password)`،
+    /// مع تدوير فوري لمعرّف الجلسة إلى معرّف جديد غير فارغ ومختلف عن المعرّف السابق ولا يضمّنه
+    /// ومختلف عبر الاستدعاءات المتكررة (مثل توليد رمز سداسي عبر `RandomState` + عدّاد `AtomicU64`
+    /// في التمرين بصفر تبعيات، و`getrandom::fill` بطول 256 بت في الإنتاج وفق `OWASP ASVS V3.2.1`)؛
     /// وإلا يعيد `Err(AuthError::InvalidCredentials)`.
     pub fn verify_password(
         self,
@@ -290,8 +306,9 @@ impl AuthSession<Unauthenticated> {
 }
 
 impl AuthSession<PasswordVerified> {
-    /// ينقل الجلسة إلى `MfaVerified` فقط إذا نجح `verifier.verify_mfa(otp_code)`
-    /// مع تدوير معرّف الجلسة إلى `format!("rot-{}", self.session_id)` لمنع تثبيت الجلسة،
+    /// ينقل الجلسة إلى `MfaVerified` فقط إذا نجح `verifier.verify_mfa(otp_code)`،
+    /// مع تدوير ثانٍ مستقل لمعرّف الجلسة إلى معرّف جديد غير فارغ ومختلف عن معرّف `PasswordVerified`
+    /// وعن المعرّف الأولي ولا يضمّن أيًّا منهما ومختلف عبر الاستدعاءات المتكررة لمنع تثبيت الجلسة؛
     /// وإلا يعيد `Err(AuthError::InvalidMfaCode)`.
     pub fn verify_mfa(
         self,
@@ -300,10 +317,16 @@ impl AuthSession<PasswordVerified> {
     ) -> Result<AuthSession<MfaVerified>, AuthError> {
         todo!("أكمل AuthSession::verify_mfa وفق المواصفة")
     }
+
+    /// يعيد معرّف الجلسة المُدوَّر بعد اجتياز كلمة المرور (قبل إتمام `MFA`).
+    pub fn session_id(&self) -> &str {
+        todo!("أكمل AuthSession<PasswordVerified>::session_id وفق المواصفة")
+    }
 }
 
 impl AuthSession<MfaVerified> {
-    /// ينفّذ عملية حساسة متاحة **فقط** بعد اجتياز `MFA` ويعيد `"{session_id}:{action}"`.
+    /// ينفّذ عملية حساسة متاحة **فقط** بعد اجتياز `MFA` ويعيد إيصالًا محجوبًا `"[REDACTED]:{action}"`
+    /// لا يحتوي أبدًا على معرّف الجلسة الخام.
     pub fn perform_privileged_action(&self, _action: &str) -> String {
         todo!("أكمل perform_privileged_action وفق المواصفة")
     }
@@ -432,7 +455,8 @@ pub(crate) struct CountingPasswordVerifier {
 impl CountingPasswordVerifier {
     pub(crate) fn new(expected_password: impl Into<String>) -> Self {
         Self {
-            inner: ConstantTimePasswordVerifier::new(expected_password),
+            inner: ConstantTimePasswordVerifier::new(expected_password)
+                .expect("test password must be non-empty"),
             calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -463,7 +487,8 @@ pub(crate) struct CountingMfaVerifier {
 impl CountingMfaVerifier {
     pub(crate) fn new(expected_code: impl Into<String>) -> Self {
         Self {
-            inner: ConstantTimeOtpVerifier::new(expected_code),
+            inner: ConstantTimeOtpVerifier::new(expected_code)
+                .expect("test OTP code must be non-empty"),
             calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }

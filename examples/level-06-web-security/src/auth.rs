@@ -24,7 +24,8 @@ pub use otp::{dummy_credential_work, verify_otp_constant_time};
 pub use rate_limit::{LoginRateLimiter, RateLimitError};
 pub use session::{
     AuthSession, AuthState, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, MfaVerified,
-    MfaVerifier, PasswordVerified, PasswordVerifier, SessionError, Unauthenticated,
+    MfaVerifier, NonEmptySecret, PasswordVerified, PasswordVerifier, SessionError, SessionId,
+    Unauthenticated,
 };
 pub use token_primitives::{
     AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,

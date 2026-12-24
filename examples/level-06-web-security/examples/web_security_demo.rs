@@ -65,11 +65,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let token = sign_jwt_hs256(&jwt_key, &header, &claims)?;
     let verified = validate_jwt_hs256(token.as_str(), &jwt_key, &policy)?;
-    let pwd_verifier = ConstantTimePasswordVerifier::new("demo-strong-password");
-    let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
-    let session = AuthSession::new("sess-06")
-        .verify_password("demo-strong-password", &pwd_verifier)?
-        .verify_mfa("482910", &mfa_verifier)?;
+    let pwd_verifier = ConstantTimePasswordVerifier::new("demo-strong-password")?;
+    let mfa_verifier = ConstantTimeOtpVerifier::new("482910")?;
+    let pwd_session =
+        AuthSession::new("sess-06")?.verify_password("demo-strong-password", &pwd_verifier)?;
+    let pwd_session_id = pwd_session.session_id().to_string();
+    assert_ne!(pwd_session_id, "sess-06");
+    let session = pwd_session.verify_mfa("482910", &mfa_verifier)?;
+    assert_ne!(session.session_id(), pwd_session_id);
     let limiter = LoginRateLimiter::try_new(3, 60, 300)?;
     limiter.check_allowed(email.as_str(), 1_500)?;
     let mfa_receipt = session.perform_privileged_action("rotate_api_key");
