@@ -289,18 +289,28 @@ fn pe_section_table_oracle<'a>(raw: &'a [u8], coff: &binary_vm::PeCoffHeader) ->
 }
 
 /// محلّل مرجعي مستقل لمداخل `IMAGE_SECTION_HEADER` (40 بايت) في `PE/COFF` للاختبار التفاضلي:
-/// يتحقق من حدود البيانات الخام في الملف ويرفض أي مقطع يحمل `W^X` (`0xA000_0000`).
+/// يتحقق من عدم فيضان `virtual_address + virtual_size`، وعدم تداخل البيانات الخام مع ترويسات `PE`
+/// أو جدول المقاطع، وحدود البيانات الخام في الملف، وعزل صفحات 4 KiB الافتراضية، ويرفض `W^X` (`0xA000_0000`).
 fn pe_section_headers_oracle(
     raw: &[u8],
     coff: &binary_vm::PeCoffHeader,
 ) -> Option<Vec<binary_vm::PeSectionHeader>> {
     const PE_SCN_WX: u32 = 0x8000_0000 | 0x2000_0000;
+    const PAGE_SIZE: u64 = 0x1000;
     let table = pe_section_table_oracle(raw, coff)?;
     if coff.number_of_sections == 0 {
         return Some(Vec::new());
     }
+    let section_table_end = coff
+        .pe_offset
+        .checked_add(4)?
+        .checked_add(binary_vm::PE_COFF_HEADER_LEN)?
+        .checked_add(usize::from(coff.size_of_optional_header))?
+        .checked_add(table.len())?;
+
     let (entries, _) = table.as_chunks::<40>();
     let mut out = Vec::with_capacity(usize::from(coff.number_of_sections));
+    let mut section_pages: Vec<(u64, u64)> = Vec::new();
     for entry in entries {
         let name: [u8; 8] = entry[0..8].try_into().ok()?;
         let virtual_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
@@ -309,10 +319,20 @@ fn pe_section_headers_oracle(
         let pointer_to_raw_data = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
         let characteristics = u32::from_le_bytes([entry[36], entry[37], entry[38], entry[39]]);
 
+        let vaddr_end = virtual_address.checked_add(virtual_size)?;
+        if virtual_size > 0 {
+            let page_start = u64::from(virtual_address) & !(PAGE_SIZE - 1);
+            let page_end = u64::from(vaddr_end).checked_next_multiple_of(PAGE_SIZE)?;
+            section_pages.push((page_start, page_end));
+        }
+
         if (characteristics & PE_SCN_WX) == PE_SCN_WX {
             return None;
         }
         if size_of_raw_data > 0 {
+            if u64::from(pointer_to_raw_data) < section_table_end as u64 {
+                return None;
+            }
             let start = usize::try_from(pointer_to_raw_data).ok()?;
             let len = usize::try_from(size_of_raw_data).ok()?;
             let end = start.checked_add(len)?;
@@ -327,6 +347,14 @@ fn pe_section_headers_oracle(
             characteristics,
         });
     }
+
+    section_pages.sort_unstable();
+    for pair in section_pages.windows(2) {
+        if pair[1].0 < pair[0].1 {
+            return None;
+        }
+    }
+
     Some(out)
 }
 
@@ -463,6 +491,41 @@ pub fn fuzz_parse_binary(data: &[u8]) {
         if let Ok(sections) = binary_vm::parse_pe_section_headers(data, &coff) {
             assert_eq!(sections.len(), usize::from(coff.number_of_sections));
             assert!(sections.iter().all(|s| !s.is_rwx()));
+            let section_table_end = coff
+                .pe_offset
+                .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
+                .and_then(|v| v.checked_add(usize::from(coff.size_of_optional_header)))
+                .and_then(|v| {
+                    v.checked_add(
+                        usize::from(coff.number_of_sections) * binary_vm::PE_SECTION_HEADER_LEN,
+                    )
+                })
+                .expect("validated PE section_table_end");
+            let mut pe_pages: Vec<(u64, u64)> = Vec::new();
+            for s in &sections {
+                let vaddr_end = s
+                    .virtual_address
+                    .checked_add(s.virtual_size)
+                    .expect("validated PE section RVA range");
+                if s.size_of_raw_data > 0 {
+                    assert!(u64::from(s.pointer_to_raw_data) >= section_table_end as u64);
+                }
+                if s.virtual_size > 0 {
+                    let page_start =
+                        u64::from(s.virtual_address) & !(binary_vm::ELF64_PAGE_SIZE - 1);
+                    let page_end = u64::from(vaddr_end)
+                        .checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)
+                        .expect("validated PE section page_end");
+                    pe_pages.push((page_start, page_end));
+                }
+            }
+            pe_pages.sort_unstable();
+            for pair in pe_pages.windows(2) {
+                assert!(
+                    pair[1].0 >= pair[0].1,
+                    "validated PE section 4 KiB page ranges must not overlap"
+                );
+            }
         }
     }
     fuzz_differential_binary(data);
@@ -1063,5 +1126,91 @@ mod tests {
         );
         fuzz_differential_binary(&oversized_phent);
         fuzz_parse_binary(&oversized_phent);
+    }
+
+    #[test]
+    fn fuzz_differential_binary_covers_pe_rva_overflow_header_overlap_and_4k_page_wx_collision() {
+        let headers_end = 80 + 4 + binary_vm::PE_COFF_HEADER_LEN + 112;
+        let section_table_end = headers_end + 2 * binary_vm::PE_SECTION_HEADER_LEN;
+        let build_two_section_pe =
+            |s0: (u32, u32, u32, u32, u32), s1: (u32, u32, u32, u32, u32)| {
+                let mut pe = vec![0u8; section_table_end + 128];
+                pe[0..2].copy_from_slice(b"MZ");
+                pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+                pe[80..84].copy_from_slice(b"PE\0\0");
+                pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+                pe[86..88].copy_from_slice(&2u16.to_le_bytes());
+                pe[100..102].copy_from_slice(&112u16.to_le_bytes());
+                pe[104..106].copy_from_slice(&binary_vm::PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
+                for (idx, (vsize, vaddr, raw_size, raw_ptr, chars)) in
+                    [s0, s1].into_iter().enumerate()
+                {
+                    let base = headers_end + idx * binary_vm::PE_SECTION_HEADER_LEN;
+                    pe[base..base + 5].copy_from_slice(if idx == 0 { b".text" } else { b".data" });
+                    pe[base + 8..base + 12].copy_from_slice(&vsize.to_le_bytes());
+                    pe[base + 12..base + 16].copy_from_slice(&vaddr.to_le_bytes());
+                    pe[base + 16..base + 20].copy_from_slice(&raw_size.to_le_bytes());
+                    pe[base + 20..base + 24].copy_from_slice(&raw_ptr.to_le_bytes());
+                    pe[base + 36..base + 40].copy_from_slice(&chars.to_le_bytes());
+                }
+                pe
+            };
+
+        let rx = binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE;
+        let rw = binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_WRITE;
+        let sec_end_u32 = section_table_end as u32;
+
+        // 1) فيضان RVA (u32::MAX - 15 + 32) يرفضه المحلّل والأوراكل معًا
+        let rva_overflow = build_two_section_pe(
+            (32, u32::MAX - 15, 32, sec_end_u32, rx),
+            (64, 0x2000, 32, sec_end_u32 + 32, rw),
+        );
+        let coff = binary_vm::parse_pe_coff_header(&rva_overflow).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&rva_overflow, &coff),
+            Err(binary_vm::PeSectionError::VirtualAddressOverflow { index: 0 })
+        );
+        fuzz_parse_binary(&rva_overflow);
+
+        // 2) تداخل البيانات الخام مع جدول المقاطع (pointer_to_raw_data < section_table_end)
+        let header_overlap = build_two_section_pe(
+            (64, 0x1000, 32, sec_end_u32 - 4, rx),
+            (64, 0x2000, 32, sec_end_u32 + 32, rw),
+        );
+        let coff = binary_vm::parse_pe_coff_header(&header_overlap).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&header_overlap, &coff),
+            Err(binary_vm::PeSectionError::SectionOverlapsHeaders { index: 0 })
+        );
+        fuzz_parse_binary(&header_overlap);
+
+        // 3) تداخل صفحي 4 KiB يكسر W^X (.text R+X عند 0x1100 و .data R+W عند 0x1200)
+        let page_overlap = build_two_section_pe(
+            (64, 0x1100, 32, sec_end_u32, rx),
+            (64, 0x1200, 32, sec_end_u32 + 32, rw),
+        );
+        let coff = binary_vm::parse_pe_coff_header(&page_overlap).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&page_overlap, &coff),
+            Err(binary_vm::PeSectionError::OverlappingSections {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+        fuzz_parse_binary(&page_overlap);
+
+        // 4) مقطعان متلامسان على حدود 4 KiB مع مقطع .bss صفري البيانات الخام يُقبلان في المحلّل والأوراكل
+        let valid_touching = build_two_section_pe(
+            (0x1000, 0x1000, 32, sec_end_u32, rx),
+            (0x1000, 0x2000, 0, 0, rw),
+        );
+        let coff = binary_vm::parse_pe_coff_header(&valid_touching).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&valid_touching, &coff)
+                .unwrap()
+                .len(),
+            2
+        );
+        fuzz_parse_binary(&valid_touching);
     }
 }

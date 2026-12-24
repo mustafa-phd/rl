@@ -5,10 +5,8 @@
 
 use crate::aead::{SecretKey, constant_time_eq};
 use hmac::{Hmac, KeyInit, Mac, digest::FixedOutput};
-use ml_dsa::{
-    ExpandedSigningKey, Generate, MlDsa65, Signature, SigningKey, VerifyingKey,
-    common::getrandom::SysRng,
-};
+pub use ml_dsa::{EncodedSignature, MlDsa65, Signature};
+use ml_dsa::{ExpandedSigningKey, Generate, SigningKey, VerifyingKey, common::getrandom::SysRng};
 use ml_kem::{
     MlKem768,
     kem::{Decapsulate, Encapsulate, Kem},
@@ -418,6 +416,52 @@ impl<'a> HybridKeyBinding<'a> {
 /// عن مخرجات [`derive_hybrid_session_key`] الخام.
 const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
 
+/// مدخلات مشتقّ المفتاح الهجين بعد التحقق الموحّد من وسم النطاق وفحص RFC 7748 الصفري
+/// وطول النص المغلّف القياسي وتجميع `IKM` داخل [`Zeroizing`].
+struct ValidatedHybridKdfInputs<'a> {
+    ikm: Zeroizing<[u8; 64]>,
+    kem_ciphertext: MlKem768Ciphertext<'a>,
+}
+
+/// مدقّق داخلي مشترك لجميع نقاط اشتقاق ودمج المفاتيح الهجينة:
+/// 1) يرفض وسم فصل النطاق أو السياق الفارغ بـ [`PqcError::EmptyDomainLabel`]،
+/// 2) يرفض السرّ المشترك أو أي مفتاح عام صفري لـ `X25519` بزمن ثابت وفق RFC 7748 القسم 6.1
+///    بـ [`PqcError::AllZeroX25519Input`]،
+/// 3) يتحقق من طول النص المغلّف القياسي لـ `ML-KEM-768` (`1088` بايت بالضبط)،
+/// 4) يجمع `IKM = classical_shared || pqc_shared` داخل [`Zeroizing<[u8; 64]>`].
+fn validate_hybrid_kdf_inputs<'a>(
+    suite: SuiteId,
+    classical_shared: &[u8; 32],
+    pqc_shared: &[u8; 32],
+    kem_ciphertext: &'a [u8],
+    domain_label: &[u8],
+    extra_x25519_keys: &[&[u8; 32]],
+) -> Result<ValidatedHybridKdfInputs<'a>, PqcError> {
+    if domain_label.is_empty() {
+        return Err(PqcError::EmptyDomainLabel);
+    }
+    if suite == SuiteId::X25519MlKem768 {
+        let zero = [0u8; 32];
+        let mut any_zero = classical_shared.ct_eq(&zero);
+        for key in extra_x25519_keys {
+            any_zero |= key.ct_eq(&zero);
+        }
+        if bool::from(any_zero) {
+            return Err(PqcError::AllZeroX25519Input);
+        }
+    }
+    let kem_ciphertext = MlKem768Ciphertext::try_from_bytes(kem_ciphertext)?;
+
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(classical_shared);
+    ikm[32..].copy_from_slice(pqc_shared);
+
+    Ok(ValidatedHybridKdfInputs {
+        ikm,
+        kem_ciphertext,
+    })
+}
+
 /// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بترتيب أدوار ثابت ومفروض بالنوع:
 /// يقرأ معرّف المجموعة مباشرةً من [`HybridKeyBinding::suite_id`]، ويربط المفتاح العام للمبادر
 /// (`ct_X`) قبل المفتاح العام للمستجيب (`pk_X`) مع `kem_ciphertext` و `transcript_context`
@@ -433,40 +477,40 @@ pub fn derive_hybrid_session_key_with_roles(
     binding: HybridKeyBinding<'_>,
 ) -> Result<SecretKey, PqcError> {
     let (initiator_public, responder_public, kem_ciphertext, transcript_context) = binding.parts();
-
-    if domain_label.is_empty() {
-        return Err(PqcError::EmptyDomainLabel);
-    }
-    if let HybridKeyBinding::X25519MlKem768 {
-        initiator_public,
-        responder_public,
-        ..
-    } = binding
-    {
-        let zero = [0u8; 32];
-        let any_zero = classical_shared.ct_eq(&zero)
-            | initiator_public.ct_eq(&zero)
-            | responder_public.ct_eq(&zero);
-        if bool::from(any_zero) {
-            return Err(PqcError::AllZeroX25519Input);
+    let extra_x25519_keys: [&[u8; 32]; 2];
+    let extra_slice: &[&[u8; 32]] = match binding {
+        HybridKeyBinding::X25519MlKem768 {
+            initiator_public,
+            responder_public,
+            ..
+        } => {
+            extra_x25519_keys = [initiator_public, responder_public];
+            &extra_x25519_keys
         }
-    }
+        HybridKeyBinding::SecP256r1MlKem768 { .. } => &[],
+    };
 
-    let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(classical_shared);
-    ikm[32..].copy_from_slice(pqc_shared);
+    let validated = validate_hybrid_kdf_inputs(
+        binding.suite_id(),
+        classical_shared,
+        pqc_shared,
+        kem_ciphertext,
+        domain_label,
+        extra_slice,
+    )?;
+    let kem_ct_bytes = validated.kem_ciphertext.as_bytes().as_slice();
 
     let suite_be = (binding.suite_id() as u16).to_be_bytes();
     let ct_x_len_be = (initiator_public.len() as u64).to_be_bytes();
     let pk_x_len_be = (responder_public.len() as u64).to_be_bytes();
-    let kem_ct_len_be = (kem_ciphertext.len() as u64).to_be_bytes();
+    let kem_ct_len_be = (kem_ct_bytes.len() as u64).to_be_bytes();
     let ctx_len_be = (transcript_context.len() as u64).to_be_bytes();
 
     // ترتيب الأدوار ثابت قياسيًا: ct_X (المبادر) أولًا ثم pk_X (المستجيب) ثانيًا.
     SecretKey::try_from_writer(|okm| {
         hkdf_sha256_single_block(
             domain_label,
-            &ikm[..],
+            &validated.ikm[..],
             &[
                 ROLE_PINNED_EXPAND_TAG,
                 &suite_be,
@@ -475,7 +519,7 @@ pub fn derive_hybrid_session_key_with_roles(
                 &pk_x_len_be,
                 responder_public,
                 &kem_ct_len_be,
-                kem_ciphertext,
+                kem_ct_bytes,
                 &ctx_len_be,
                 transcript_context,
             ],
@@ -502,19 +546,15 @@ pub fn derive_hybrid_session_key(
     domain_label: &[u8],
     info: &[u8],
 ) -> Result<SecretKey, PqcError> {
-    if domain_label.is_empty() {
-        return Err(PqcError::EmptyDomainLabel);
-    }
-    if suite == SuiteId::X25519MlKem768 && bool::from(classical_shared.ct_eq(&[0u8; 32])) {
-        return Err(PqcError::AllZeroX25519Input);
-    }
-    let kem_ciphertext = MlKem768Ciphertext::try_from_bytes(kem_ciphertext)?;
-    let kem_ct_bytes = kem_ciphertext.as_bytes().as_slice();
-
-    // Zeroizing يضمن تصفير مادة المفتاح المدمجة فور انتهاء الدالة حتى في حال الخطأ.
-    let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(classical_shared);
-    ikm[32..].copy_from_slice(pqc_shared);
+    let validated = validate_hybrid_kdf_inputs(
+        suite,
+        classical_shared,
+        pqc_shared,
+        kem_ciphertext,
+        domain_label,
+        &[],
+    )?;
+    let kem_ct_bytes = validated.kem_ciphertext.as_bytes().as_slice();
 
     let suite_be = (suite as u16).to_be_bytes();
     let info_len_be = (info.len() as u64).to_be_bytes();
@@ -525,7 +565,7 @@ pub fn derive_hybrid_session_key(
     SecretKey::try_from_writer(|okm| {
         hkdf_sha256_single_block(
             domain_label,
-            &ikm[..],
+            &validated.ikm[..],
             &[&suite_be, &info_len_be, info, &ct_len_be, kem_ct_bytes],
             okm,
         )
@@ -545,15 +585,15 @@ pub fn combine_hybrid_sha256(
     kem_ciphertext: &[u8],
     context: &[u8],
 ) -> Result<SecretKey, PqcError> {
-    if context.is_empty() {
-        return Err(PqcError::EmptyDomainLabel);
-    }
-    let kem_ciphertext = MlKem768Ciphertext::try_from_bytes(kem_ciphertext)?;
-    let kem_ct_bytes = kem_ciphertext.as_bytes().as_slice();
-
-    let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(classical_shared);
-    ikm[32..].copy_from_slice(pqc_shared);
+    let validated = validate_hybrid_kdf_inputs(
+        suite,
+        classical_shared,
+        pqc_shared,
+        kem_ciphertext,
+        context,
+        &[],
+    )?;
+    let kem_ct_bytes = validated.kem_ciphertext.as_bytes().as_slice();
 
     let mut hasher = Sha256::new();
     hasher.update(b"hybrid-kdf-sha256-v1");
@@ -563,9 +603,9 @@ pub fn combine_hybrid_sha256(
     hasher.update((kem_ct_bytes.len() as u64).to_be_bytes());
     hasher.update(kem_ct_bytes);
     hasher.update((classical_shared.len() as u64).to_be_bytes());
-    hasher.update(&ikm[..32]);
+    hasher.update(&validated.ikm[..32]);
     hasher.update((pqc_shared.len() as u64).to_be_bytes());
-    hasher.update(&ikm[32..]);
+    hasher.update(&validated.ikm[32..]);
 
     let digest = Zeroizing::new(hasher.finalize());
     Ok(SecretKey::from_writer(|out| {
@@ -1098,6 +1138,30 @@ mod tests {
                 PqcError::AllZeroX25519Input
             );
         }
+
+        // 3) combine_hybrid_sha256 يرفض السرّ المشترك الصفري لـ X25519 (عبر المدقّق المشترك)
+        assert_eq!(
+            combine_hybrid_sha256(
+                SuiteId::X25519MlKem768,
+                &zero,
+                &pqc_ss,
+                &kem_ct,
+                b"X25519-MLKEM768-v1",
+            )
+            .unwrap_err(),
+            PqcError::AllZeroX25519Input
+        );
+        // مع SecP256r1MlKem768 يبقى فحص RFC 7748 خاصًا بـ X25519 فقط
+        assert!(
+            combine_hybrid_sha256(
+                SuiteId::SecP256r1MlKem768,
+                &zero,
+                &pqc_ss,
+                &kem_ct,
+                b"SecP256r1-MLKEM768-v1",
+            )
+            .is_ok()
+        );
     }
 
     #[test]
