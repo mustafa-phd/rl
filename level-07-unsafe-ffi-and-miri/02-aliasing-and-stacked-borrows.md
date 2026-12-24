@@ -2,7 +2,16 @@
 
 مترجم Rust يمرّر لمحسّن LLVM ضمانًا صارمًا (**`noalias`**): كل مرجع `&mut T` **فريد وحصري** لا يشير إليه أي مؤشر نشط آخر، وكل `&T` **ثابت لا يتغيّر** ما لم يكن داخل **`UnsafeCell<T>`** — وخرق هذا العقد عبر المؤشرات الخام هو **UB فوري** حتى في خيط واحد!
 
-**خريطة الدرس:** نبدأ بالمثال العملي للترادف و`UnsafeCell`، ثم نشرح قواعد `Stacked`/`Tree Borrows` وواجهات `Strict Provenance`، ونتتبّع مكدّس الاستعارة مع **Miri** وسمات LLVM IR، ونختم بـ `PhantomPinned` و`UnsafePinned`.
+**خريطة الدرس:** نبدأ بتفكيك صياغة `UnsafeCell` واشتقاق المؤشّرات الخام قبل المثال العملي، ثم نشرح قواعد `Stacked`/`Tree Borrows` وواجهات `Strict Provenance`، ونتتبّع مكدّس الاستعارة مع **Miri** وسمات LLVM IR، ونختم بـ `PhantomPinned` و`UnsafePinned`.
+
+## تفكيك صياغة Rust من المبادئ الأولى (`UnsafeCell::get`، `ptr::from_ref`، `map_addr`، و `&raw mut`)
+
+قبل المثال العملي، تعرّف على التراكيب الأربع التي تنظّم التعديل الداخلي واشتقاق المؤشّرات الخام دون خرق عقد `noalias`:
+
+- **`UnsafeCell<T>` و `self.reading.get() -> *mut T`:** `UnsafeCell<T>` هو النوع الوحيد في اللغة الذي يوقف ضمان ثبات `&T` (`noalias` / `readonly`) لدى LLVM؛ لذا تُعيد `.get(&self)` مؤشّرًا قابلًا للتعديل `*mut T` من مرجع مشترك `&self`.
+- **`arr.as_mut_ptr()` مقابل `&mut arr[0] as *mut i32`:** الأوّل يشتق مؤشّرًا يحمل **Provenance لكامل المصفوفة** `[10, 20]` (فيسمح بـ `base.add(1)` بأمان)، بينما الثاني يحصر الـ Provenance في العنصر `0` وحده فيُعدّ الوصول لـ `arr[1]` منه UB تحت Miri.
+- **`ptr::from_ref(&node)` و `base.map_addr(|addr| addr | 0b101)`:** تحوّل `from_ref` المرجع إلى `*const T` صراحةً دون `as`، وتطبّق `map_addr` إغلاقًا على العنوان `usize` مع الحفاظ التام على Provenance الأصلي (Strict Provenance).
+- **`&raw const h.len` و `&raw mut h.len` (مقابل `&h.len as *const _`):** تُنشئ مؤشّرًا خامًا لحقل داخل `#[repr(packed)]` مباشرةً **دون إنشاء مرجع وسيط `&`/`&mut`**، لأن مجرد إنشاء مرجع غير محاذى هو UB فوري حتى لو لم يُقرأ.
 
 ## مثال عملي
 
@@ -45,13 +54,6 @@ fn main() {
     println!("arr={arr:?}");
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`UnsafeCell::get`، `ptr::from_ref`، `map_addr`، و `&raw mut`)
-
-- **`self.reading.get() -> *mut i64` داخل `fn record_delta(&self, delta: i64)`:** `UnsafeCell<T>` هو النوع الوحيد في اللغة الذي يوقف ضمان ثبات `&T` (`noalias` / `readonly`) لدى LLVM؛ لذا تُعيد `.get(&self)` مؤشّرًا قابلًا للتعديل `*mut T` من مرجع مشترك `&self`.
-- **`arr.as_mut_ptr()` مقابل `&mut arr[0] as *mut i32`:** الأوّل يشتق مؤشّرًا يحمل **Provenance لكامل المصفوفة** `[10, 20]` (فيسمح بـ `base.add(1)` بأمان)، بينما الثاني يحصر الـ Provenance في العنصر `0` وحده فيُعدّ الوصول لـ `arr[1]` منه UB تحت Miri.
-- **`ptr::from_ref(&node)` و `base.map_addr(|addr| addr | 0b101)`:** تحوّل `from_ref` المرجع إلى `*const T` صراحةً دون `as`، وتطبّق `map_addr` إغلاقًا على العنوان `usize` مع الحفاظ التام على Provenance الأصلي (Strict Provenance).
-- **`&raw const h.len` و `&raw mut h.len` (مقابل `&h.len as *const _`):** تُنشئ مؤشّرًا خامًا لحقل داخل `#[repr(packed)]` مباشرةً **دون إنشاء مرجع وسيط `&`/`&mut`**، لأن مجرد إنشاء مرجع غير محاذى هو UB فوري حتى لو لم يُقرأ.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و`TaggedPtr` و`TaggedRef<'a, T>` (بواجهات Strict Provenance) واختباراتها تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs):
 > `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
@@ -98,7 +100,7 @@ fn main() {
 | **`ptr::without_provenance(addr)`** | إنشاء مؤشر بلا Provenance (وكذلك `without_provenance_mut`) | للقيم الحارسة أو العناوين المعلّقة التي **لا يُفكّ إشارتها أبدًا** |
 | **`expose_provenance()` / `with_exposed_provenance(addr)`** | مخرج طوارئ لتحويل مؤشر ↔ `usize` عبر حدود C (`uintptr_t`) | يُضعف تحسينات LLVM ويرفضه `-Zmiri-strict-provenance` — تجنّبه داخل Rust النقي |
 
-مثال عملي قابل للتشغيل لتخزين 3 بتّات وسم في البتّات الدنيا لمؤشر محاذٍ على 8 بايت باستخدام `addr` و `map_addr` دون أي تحويل `as usize as *const T`:
+قبل تطبيق المثال، لاحظ كيف نُنشئ مجال الوسم: تفرض السمة **`#[repr(align(8))]`** أن يبدأ عنوان الهيكل بمضاعف للعدد `8` (تعود به الدالة القياسية `align_of::<T>()`، فتكون البتّات الثلاث الدنيا صفرية دائمًا `TAG_MASK = 8 - 1 = 0b111`). وبذلك ندمج الوسم عبر المعامل البتّي **`|`** (`addr | 0b101`)، ونقرؤه عبر **`&`** (`addr & TAG_MASK`)، ونمسحه قبل فكّ الإشارة عبر **`& !`** (`addr & !TAG_MASK`) مع الحفاظ التام على Provenance عبر `map_addr`:
 
 ```rust
 use std::ptr;
@@ -412,7 +414,7 @@ impl IntrusiveNode {
 
 ## توقّع النتيجة
 
-لماذا يجب استخدام `&raw mut` / `&raw const` (أو `addr_of_mut!`) مع `write_unaligned` و `std::ptr::read_unaligned` بدل `&mut` / `&` عند الوصول إلى حقل داخل هيكل `#[repr(packed)]` غير محاذى؟
+لماذا يجب استخدام `&raw mut` / `&raw const` مع `write_unaligned` و`std::ptr::read_unaligned` بدل `&mut` / `&` عند الوصول إلى حقل داخل هيكل موسوم بـ **`#[repr(C, packed)]`** (تخطيط بترتيب C يُزيل حشو المحاذاة بين الحقول، كما سنفصّل في [7.3](03-c-ffi-and-abi.md))؟
 
 ```rust
 use std::ptr;
