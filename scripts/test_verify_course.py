@@ -3749,9 +3749,27 @@ pub struct AuthorizedScope(pub String);
             self.assertEqual(len(errors), 5)
             self.assertTrue(any("`AuthenticatedUser`" in e and "FromRequestParts" in e for e in errors))
             self.assertTrue(any("`SessionActor`" in e and "FromRequestParts" in e for e in errors))
-            self.assertTrue(any("`VerifiedToken`" in e and "tuple struct" in e for e in errors))
-            self.assertTrue(any("`ValidatedOrigin`" in e and "tuple struct" in e for e in errors))
-            self.assertTrue(any("`AuthorizedScope`" in e and "tuple struct" in e for e in errors))
+            self.assertTrue(any("`VerifiedToken`" in e and "public security struct" in e for e in errors))
+            self.assertTrue(any("`ValidatedOrigin`" in e and "public security struct" in e for e in errors))
+            self.assertTrue(any("`AuthorizedScope`" in e and "public security struct" in e for e in errors))
+
+            bad_named_text = """
+pub struct VerifiedApiKey<'a> {
+    pub key_id: &'a str,
+    pub scopes: Vec<String>,
+}
+
+pub struct VerifiedGatewayRequest<'a> {
+    pub tenant: &'a str,
+}
+"""
+            named_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, bad_named_text, root, named_errors
+            )
+            self.assertEqual(len(named_errors), 2)
+            self.assertTrue(any("`VerifiedApiKey`" in e and "public security struct" in e for e in named_errors))
+            self.assertTrue(any("`VerifiedGatewayRequest`" in e and "public security struct" in e for e in named_errors))
 
     def test_rs_file_allows_private_extractors_non_extractor_results_and_exemptions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3780,12 +3798,12 @@ pub struct Verified(());
 pub struct VerifiedOrigin(String);
 
 pub struct VerifiedApiKey<'a> {
-    pub key_id: &'a str,
-    pub scopes: Vec<String>,
+    key_id: &'a str,
+    scopes: Vec<String>,
 }
 
 pub struct VerifiedGatewayRequest<'a> {
-    pub tenant: &'a str,
+    tenant: &'a str,
 }
 
 pub struct VerifiedExemptTuple(pub String); // security-drift-lint: allow
@@ -3801,6 +3819,121 @@ impl FromRequestParts<Arc<AppState>> for ExemptExtractor {
             errors: list[str] = []
             verify_course.verify_rust_file_security_drift_guardrails(rs_file, good_text, root, errors)
             self.assertEqual(errors, [])
+
+    def test_rs_file_security_drift_rejects_expected_secret_unauth_role_and_session_refcell_audit(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-02-auth-fsm" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+
+            bad_text = """
+use std::cell::RefCell;
+use std::marker::PhantomData;
+
+pub struct Session<S> {
+    user_id: u64,
+    audit_log: RefCell<Vec<String>>,
+    _state: PhantomData<fn() -> S>,
+}
+
+impl Session<Unauthenticated> {
+    pub fn new(user_id: u64, role: Role) -> Self {
+        todo!()
+    }
+
+    pub fn authenticate(self, token: &str, expected_token: &str) -> Result<Session<Authenticated>, ()> {
+        todo!()
+    }
+}
+
+pub fn verify_api_key(presented: &[u8], expected_secret: &[u8]) -> bool {
+    false
+}
+"""
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(rs_file, bad_text, root, bad_errors)
+            self.assertTrue(any("expected_token" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("expected_secret" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("Session::new" in e and "Role" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("RefCell<Vec<String>>" in e and "Session" in e for e in bad_errors), bad_errors)
+
+            good_text = """
+use std::cell::RefCell;
+use std::marker::PhantomData;
+
+pub struct AuditLog {
+    entries: RefCell<Vec<String>>,
+}
+
+pub struct Session<S> {
+    user_id: u64,
+    _state: PhantomData<fn() -> S>,
+}
+
+impl Session<Unauthenticated> {
+    pub fn new(user_id: u64, audit: &dyn AuditSink) -> Self {
+        todo!()
+    }
+
+    pub fn authenticate(self, verifier: &impl CredentialVerifier, token: &[u8], audit: &dyn AuditSink) -> Result<Session<Authenticated>, ()> {
+        todo!()
+    }
+}
+
+pub fn verify_demo(token: &str, expected_token: &str) -> bool { // security-drift-lint: allow
+    false
+}
+"""
+            good_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(rs_file, good_text, root, good_errors)
+            self.assertEqual(good_errors, [])
+
+    def test_typestate_structural_sealed_traits_reject_custom_and_arbitrary_unit_markers(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-09-crypto-pqc" / "src" / "custom_sealed.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+
+            bad_custom_sealed = """
+use std::marker::PhantomData;
+
+mod sealed {
+    pub trait SealedSessionState {}
+    pub trait ArbitraryDomainMarker {}
+}
+
+pub trait SessionState: sealed::SealedSessionState {}
+pub trait KeyDomain: sealed::ArbitraryDomainMarker {}
+
+pub struct Active;
+pub struct Hs256Domain;
+
+impl sealed::SealedSessionState for Active {}
+impl sealed::ArbitraryDomainMarker for Hs256Domain {}
+
+pub struct SessionKey<S: SessionState> {
+    _state: PhantomData<fn() -> S>,
+}
+"""
+            bad_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, bad_custom_sealed, root, bad_errors
+            )
+            self.assertTrue(any("'Active'" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("'Hs256Domain'" in e for e in bad_errors), bad_errors)
+
+            good_custom_sealed = bad_custom_sealed.replace(
+                "pub struct Active;", "pub struct Active(());"
+            ).replace("pub struct Hs256Domain;", "pub struct Hs256Domain(());")
+            good_errors: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_file, good_custom_sealed, root, good_errors
+            )
+            self.assertEqual(good_errors, [])
 
     def test_rs_file_masks_string_decoys_while_preserving_at_jwt_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -8154,6 +8287,114 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
             self.assertTrue(any("missing_macro!" in e for e in bad_errors))
             self.assertTrue(any("GhostType" in e for e in bad_errors))
 
+    def test_structured_symbol_index_rejects_enum_mismatch_private_deprecated_and_missing_all_features(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["secret-primitives", "ttl-store", "level-06-web-security"]\n',
+                encoding="utf-8",
+            )
+            # 1. Shared crate with deprecated alias + public alias + test-only feature
+            sp_dir = root / "examples" / "secret-primitives"
+            (sp_dir / "src").mkdir(parents=True)
+            (sp_dir / "Cargo.toml").write_text(
+                '[package]\nname = "secret-primitives"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[features]\ntest-vectors = []\n",
+                encoding="utf-8",
+            )
+            (sp_dir / "src" / "lib.rs").write_text(
+                "pub struct CsrfOutboundNonce;\n"
+                '#[deprecated(note = "use CsrfOutboundNonce")]\n'
+                "pub type CsrfNonce = CsrfOutboundNonce;\n",
+                encoding="utf-8",
+            )
+
+            # 2. Feature-gated crate with optional non-default feature `keyed`
+            ttl_dir = root / "examples" / "ttl-store"
+            (ttl_dir / "src").mkdir(parents=True)
+            (ttl_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ttl-store"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[features]\ndefault = []\nkeyed = []\n",
+                encoding="utf-8",
+            )
+            (ttl_dir / "src" / "lib.rs").write_text(
+                "pub struct KeyedTtlStore;\n",
+                encoding="utf-8",
+            )
+
+            # 3. Consumer crate with two enums, private helper, and pub use re-export
+            l6_dir = root / "examples" / "level-06-web-security"
+            (l6_dir / "src").mkdir(parents=True)
+            (l6_dir / "Cargo.toml").write_text(
+                '[package]\nname = "level-06-web-security"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                '[dependencies]\nsecret-primitives = { path = "../secret-primitives" }\n',
+                encoding="utf-8",
+            )
+            (l6_dir / "src" / "lib.rs").write_text(
+                "pub use secret_primitives::CsrfOutboundNonce;\n"
+                "pub enum ProtocolError { SsrfBlocked }\n"
+                "pub enum CacheError { CachePolicyViolation }\n"
+                "fn parse_cache_control() {}\n"
+                "pub fn validate_cache_response_headers() {}\n",
+                encoding="utf-8",
+            )
+
+            # Lesson checks: invalid Enum::Variant, private fn, deprecated alias all rejected
+            lesson = root / "level-06-web-and-application-security" / "05b-cache.md"
+            lesson.parent.mkdir(parents=True)
+            bad_lesson = (
+                "راجع [`level-06-web-security`](../examples/level-06-web-security/src/lib.rs): "
+                "`ProtocolError::CachePolicyViolation` و`parse_cache_control` و`CsrfNonce`.\n"
+            )
+            bad_lesson_errors: list[str] = []
+            verify_course.verify_example_link_symbol_parity(
+                lesson, bad_lesson, root, bad_lesson_errors
+            )
+            self.assertEqual(len(bad_lesson_errors), 3, bad_lesson_errors)
+            self.assertTrue(any("ProtocolError::CachePolicyViolation" in e for e in bad_lesson_errors))
+            self.assertTrue(any("parse_cache_control" in e for e in bad_lesson_errors))
+            self.assertTrue(any("CsrfNonce" in e for e in bad_lesson_errors))
+
+            # Clean lesson with valid Enum::Variant, pub fn, and pub use re-export passes
+            good_lesson = (
+                "راجع [`level-06-web-security`](../examples/level-06-web-security/src/lib.rs): "
+                "`CacheError::CachePolicyViolation` و`validate_cache_response_headers` و`CsrfOutboundNonce`.\n"
+            )
+            good_lesson_errors: list[str] = []
+            verify_course.verify_example_link_symbol_parity(
+                lesson, good_lesson, root, good_lesson_errors
+            )
+            self.assertEqual(good_lesson_errors, [])
+
+            # README checks: missing `--all-features` on `ttl-store` fails, `test-vectors` does not require it
+            readme = root / "examples" / "README.md"
+            readme.write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`secret-primitives`** | مشترك | `CsrfOutboundNonce` | `cargo test -p secret-primitives` |\n"
+                "| **`ttl-store`** | مشترك | `KeyedTtlStore` | `cargo test -p ttl-store` |\n",
+                encoding="utf-8",
+            )
+            missing_feat_errors: list[str] = []
+            verify_course.verify_examples_readme_symbol_parity(root, missing_feat_errors)
+            self.assertEqual(len(missing_feat_errors), 1, missing_feat_errors)
+            self.assertIn("--all-features", missing_feat_errors[0])
+            self.assertIn("ttl-store", missing_feat_errors[0])
+
+            readme.write_text(
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`secret-primitives`** | مشترك | `CsrfOutboundNonce` | `cargo test -p secret-primitives` |\n"
+                "| **`ttl-store`** | مشترك | `KeyedTtlStore` | `cargo test -p ttl-store --all-features` |\n",
+                encoding="utf-8",
+            )
+            ok_readme_errors: list[str] = []
+            verify_course.verify_examples_readme_symbol_parity(root, ok_readme_errors)
+            self.assertEqual(ok_readme_errors, [])
+
     def test_workspace_primitive_coverage_enforces_all_shared_crates_without_exemptions(
         self,
     ) -> None:
@@ -8957,11 +9198,74 @@ fn main() {
                     f"reference solution {fname} failed at runtime:\n{run.stderr}",
                 )
 
-            # 2. Verify drill_engine accepts all 4 reference solutions and rejects bypasses.
-            driver_rs = tmp_path / "harness_regression_driver.rs"
-            driver_bin = tmp_path / "harness_regression_driver"
+            # 2. Verify drill_engine (single `ex_guard_kit::ParsedSource` AST verifier)
+            #    via an offline, locked Cargo package on Rust 2024 sharing `exercises/target`.
+            driver_pkg = tmp_path / "driver_pkg"
+            (driver_pkg / "src").mkdir(parents=True)
+            guard_kit_path = (repo_root / "exercises" / "ex-guard-kit").resolve()
+            guard_kit_toml = str(guard_kit_path).replace("\\", "\\\\")
+            (driver_pkg / "Cargo.toml").write_text(
+                "[package]\n"
+                'name = "ex-05-drill-regression-driver"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n\n'
+                "[dependencies]\n"
+                f'ex-guard-kit = {{ path = "{guard_kit_toml}" }}\n',
+                encoding="utf-8",
+            )
+
+            # Derive a locked `Cargo.lock` from `exercises/Cargo.lock` containing the exact
+            # reachable closure of `ex-guard-kit` plus the temporary driver package.
+            ws_lock_path = repo_root / "exercises" / "Cargo.lock"
+            self.assertTrue(ws_lock_path.is_file(), f"missing lockfile at {ws_lock_path}")
+            ws_lock_data = verify_course.tomllib.loads(ws_lock_path.read_text(encoding="utf-8"))
+            pkgs_by_name = {
+                pkg["name"]: pkg
+                for pkg in ws_lock_data.get("package", [])
+                if isinstance(pkg, dict) and isinstance(pkg.get("name"), str)
+            }
+            reachable: dict[str, dict] = {}
+            stack = ["ex-guard-kit"]
+            while stack:
+                cur = stack.pop()
+                if cur in reachable or cur not in pkgs_by_name:
+                    continue
+                pkg_entry = pkgs_by_name[cur]
+                reachable[cur] = pkg_entry
+                for dep in pkg_entry.get("dependencies", []):
+                    dep_name = dep.split()[0]
+                    if dep_name not in reachable:
+                        stack.append(dep_name)
+            reachable["ex-05-drill-regression-driver"] = {
+                "name": "ex-05-drill-regression-driver",
+                "version": "0.1.0",
+                "dependencies": ["ex-guard-kit"],
+            }
+            lock_lines = [
+                "# This file is automatically @generated by Cargo.",
+                "# It is not intended for manual editing.",
+                f"version = {ws_lock_data.get('version', 4)}",
+                "",
+            ]
+            for pkg_name in sorted(reachable):
+                pkg_entry = reachable[pkg_name]
+                lock_lines.append("[[package]]")
+                lock_lines.append(f'name = "{pkg_entry["name"]}"')
+                lock_lines.append(f'version = "{pkg_entry["version"]}"')
+                if "source" in pkg_entry:
+                    lock_lines.append(f'source = "{pkg_entry["source"]}"')
+                if "checksum" in pkg_entry:
+                    lock_lines.append(f'checksum = "{pkg_entry["checksum"]}"')
+                if pkg_entry.get("dependencies"):
+                    lock_lines.append("dependencies = [")
+                    for dep in pkg_entry["dependencies"]:
+                        lock_lines.append(f' "{dep}",')
+                    lock_lines.append("]")
+                lock_lines.append("")
+            (driver_pkg / "Cargo.lock").write_text("\n".join(lock_lines), encoding="utf-8")
+
             engine_path_escaped = str(engine_path).replace("\\", "\\\\")
-            driver_rs.write_text(
+            (driver_pkg / "src" / "main.rs").write_text(
                 f'#[path = "{engine_path_escaped}"]\n'
                 "mod drill_engine;\n\n"
                 "fn main() {\n"
@@ -8985,28 +9289,20 @@ fn main() {
                 "}\n",
                 encoding="utf-8",
             )
-            comp_drv = subprocess.run(
-                [
-                    "rustc",
-                    "--edition",
-                    "2024",
-                    "-D",
-                    "warnings",
-                    str(driver_rs),
-                    "-o",
-                    str(driver_bin),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(
-                comp_drv.returncode,
-                0,
-                f"harness regression driver failed to compile:\n{comp_drv.stderr}",
-            )
+
+            cargo_env = dict(verify_course.os.environ)
+            cargo_env["CARGO_TARGET_DIR"] = str((repo_root / "exercises" / "target").resolve())
+            cargo_env["RUSTFLAGS"] = "-D warnings"
             run_drv = subprocess.run(
-                [str(driver_bin)],
+                [
+                    "cargo",
+                    "run",
+                    "--offline",
+                    "--locked",
+                    "--manifest-path",
+                    str(driver_pkg / "Cargo.toml"),
+                ],
+                env=cargo_env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -9014,8 +9310,48 @@ fn main() {
             self.assertEqual(
                 run_drv.returncode,
                 0,
-                f"harness regression driver failed:\n{run_drv.stderr}",
+                f"offline locked Cargo harness regression driver failed:\n{run_drv.stderr}",
             )
+
+    def test_verify_no_exercise_test_fallback_engines_rejects_cfg_not_test_and_standalone_fallback(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tests_dir = root / "exercises" / "ex-05-web-db" / "tests"
+            tests_dir.mkdir(parents=True)
+
+            # Clean test file with #[cfg(not(test))] only inside a raw string fixture passes
+            (tests_dir / "drill_harness.rs").write_text(
+                'const FIXTURE: &str = r#"#[cfg(not(test))] mod decoy {}"#;\n'
+                "#[test]\nfn ok() {}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_no_exercise_test_fallback_engines(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Synthetic #[cfg(not(test))] fallback module is rejected
+            bad_mod = tests_dir / "drill_engine" / "mod.rs"
+            bad_mod.parent.mkdir(parents=True)
+            bad_mod.write_text(
+                "#[cfg(not(test))]\nmod fallback_engine {}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_no_exercise_test_fallback_engines(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1, bad_errors)
+            self.assertIn("exercise-test-fallback lint", bad_errors[0])
+
+            # Synthetic standalone_fallback module is rejected
+            bad_mod.write_text(
+                "mod standalone_fallback {}\n",
+                encoding="utf-8",
+            )
+            bad_errors2: list[str] = []
+            verify_course.verify_no_exercise_test_fallback_engines(root, bad_errors2)
+            self.assertEqual(len(bad_errors2), 1, bad_errors2)
+            self.assertIn("standalone_fallback", bad_errors2[0])
 
 
 class TestWorkflowPolicyGuard(unittest.TestCase):
