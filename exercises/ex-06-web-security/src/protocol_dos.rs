@@ -53,9 +53,10 @@ pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
 ///
 /// القواعد المطلوبة:
 /// - ارفض (`false`) الهدف الفارغ، أو المحتوي على أحرف تحكم/مسافات، أو المحتوي على `\`.
-/// - **لماذا نرفض `%5c` و `%5C` و `%2f`؟** وفق معيار **WHATWG URL Standard** تطبّع المتصفحات
-///   الشرطة المائلة العكسية `\` إلى `/` في مخططات الويب الخاصة (`http`/`https`)، فإذا فكّ وكيل
-///   أو إطار عمل الترميز لاحقًا يتحول `/%5cevil.com` إلى `/\evil.com` ثم `//evil.com` (إعادة توجيه مفتوحة!).
+/// - **لماذا نرفض `%5c` و `%5C` وبادئة `/%2f` (مع السماح بـ `%2F` داخل قيم الاستعلام مثل `next=%2Fhome`)؟**
+///   وفق معيار **WHATWG URL Standard** تطبّع المتصفحات الشرطة المائلة العكسية `\` إلى `/` في مخططات الويب الخاصة
+///   (`http`/`https`)، فإذا فكّ وكيل أو إطار عمل الترميز لاحقًا يتحول `/%5cevil.com` إلى `/\evil.com` ثم `//evil.com`
+///   كما تتحول بادئة `/%2f` إلى `//` (إعادة توجيه مفتوحة!)، بينما يبقى `%2F` داخل قيم الاستعلام آمنًا بعد اجتياز فحص البادئة.
 /// - لذلك: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه أو UTF-8 غير صالح،
 ///   وفشل مغلق بـ `false` إذا بقي `%XX` قابلًا للفك بعد 4 جولات مثل الترميز ذي 5 طبقات `/%2525252561`)
 ///   وافحص كل طبقة مفكّكة؛ ارفض إن ظهرت `\` أو أحرف تحكم ASCII أو Unicode (`char::is_control()`) أو أي
@@ -968,7 +969,15 @@ mod tests {
             assert!(is_admin_path(bypass), "must detect admin bypass: {bypass}");
         }
 
-        for safe in ["/", "/public/admin", "/users/profile"] {
+        for safe in [
+            "/",
+            "/public/admin",
+            "/users/profile",
+            "/public/%61lpha/ok",
+            "/public/../users/profile",
+            "/users/profile?next=/admin",
+            "/files;v=1/ok",
+        ] {
             assert!(!is_admin_path(safe), "must not flag non-admin path: {safe}");
         }
     }
@@ -1063,6 +1072,24 @@ mod tests {
                 Err(ProtocolError::CachePolicyViolation)
             );
         }
+
+        // Trusted reverse proxy: proxy headers are allowed without entering the canonical cache key
+        let trusted_policy = CacheKeyPolicy {
+            trusted_proxy: true,
+            ..policy
+        };
+        let proxied_req = CacheKeyRequest {
+            headers: &[
+                ("X-Forwarded-Host", "evil.com"),
+                ("X-Original-URL", "/admin"),
+                ("Forwarded", "host=evil.com;proto=http"),
+            ],
+            ..ok_req
+        };
+        assert_eq!(
+            canonicalize_cache_key(&proxied_req, &trusted_policy).unwrap(),
+            "GET https://app.example.com/docs/rust?lang=ar&page=2"
+        );
 
         // Parameter Cloaking, HPP duplicates, double-encoding, and delimiter collision prevention
         for bad_query in [

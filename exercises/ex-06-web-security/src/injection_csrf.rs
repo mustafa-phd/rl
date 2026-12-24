@@ -299,6 +299,26 @@ mod tests {
             Some("cors")
         ));
         assert!(!verify_fetch_metadata(
+            "POST",
+            Some("same-site"),
+            Some("no-cors")
+        ));
+        assert!(!verify_fetch_metadata(
+            "GET",
+            Some("same-site"),
+            Some("no-cors")
+        ));
+        assert!(!verify_fetch_metadata(
+            "POST",
+            Some("same-site"),
+            Some("navigate")
+        ));
+        assert!(!verify_fetch_metadata(
+            "GET",
+            Some("same-site"),
+            Some("cors")
+        ));
+        assert!(!verify_fetch_metadata(
             "GET",
             Some("cross-site"),
             Some("no-cors")
@@ -396,6 +416,47 @@ mod tests {
                     "must reject invalid CORS origin {bad_origin:?} (allow_credentials={allow_credentials})"
                 );
             }
+        }
+
+        // حدود RFC 1035: طول المقطع (63 مقابل 64 بايتًا) وطول اسم المضيف الإجمالي (253 مقابل 254 بايتًا)
+        let max_label_origin = format!("https://{}.example.com", "a".repeat(63));
+        let over_label_origin = format!("https://{}.example.com", "a".repeat(64));
+        let max_host = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61)
+        );
+        assert_eq!(max_host.len(), 253);
+        let over_host = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(62)
+        );
+        assert_eq!(over_host.len(), 254);
+        let max_host_origin = format!("https://{max_host}");
+        let over_host_origin = format!("https://{over_host}");
+
+        for allow_credentials in [false, true] {
+            assert!(
+                validate_cors_policy(&max_label_origin, allow_credentials),
+                "63-byte RFC 1035 label must be accepted (allow_credentials={allow_credentials})"
+            );
+            assert!(
+                !validate_cors_policy(&over_label_origin, allow_credentials),
+                "64-byte RFC 1035 label must be rejected (allow_credentials={allow_credentials})"
+            );
+            assert!(
+                validate_cors_policy(&max_host_origin, allow_credentials),
+                "253-byte RFC 1035 host must be accepted (allow_credentials={allow_credentials})"
+            );
+            assert!(
+                !validate_cors_policy(&over_host_origin, allow_credentials),
+                "254-byte RFC 1035 host must be rejected (allow_credentials={allow_credentials})"
+            );
         }
     }
 
