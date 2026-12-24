@@ -148,11 +148,62 @@ mod tests {
             Err(GraphQlGuardError::CyclicFragment(_))
         ));
 
+        let mut issuer = AuthIssuer::try_new().unwrap();
+        issuer
+            .register_session_with_scopes(
+                "tok-profile-only",
+                "user-alice",
+                ActorRole::Member,
+                ["profile:read"],
+            )
+            .unwrap();
+        issuer
+            .register_session_with_scopes(
+                "tok-pii-reader",
+                "user-bob",
+                ActorRole::Member,
+                ["profile:read", "pii:read"],
+            )
+            .unwrap();
+        let anon = ActorContext::anonymous();
+        let alice = ActorContext::authenticate("tok-profile-only", &issuer).unwrap();
+        let bob = ActorContext::authenticate("tok-pii-reader", &issuer).unwrap();
+
+        let mut authz = FieldAuthzPolicy::new();
+        authz.register("User", "ssn", FieldAuthzRule::RequiredScope("pii:read"));
+
         assert_eq!(
-            require_field_scope("User.ssn", "pii:read", &["profile:read"]),
+            authz.authorize_field("User", "ssn", &alice, Some("user-alice")),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.ssn".into(),
                 required_scope: "pii:read".into(),
+            })
+        );
+        assert_eq!(
+            authz.authorize_field("User", "ssn", &bob, Some("user-bob")),
+            Ok(())
+        );
+        assert_eq!(
+            authz.authorize_field("User", "ssn", &anon, None),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            require_field_scope("User.ssn", "pii:read", &alice),
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
+                field: "User.ssn".into(),
+                required_scope: "pii:read".into(),
+            })
+        );
+        assert_eq!(require_field_scope("User.ssn", "pii:read", &bob), Ok(()));
+        assert_eq!(
+            require_field_scope("User.ssn", "pii:read", &anon),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            require_field_scope("User.ssn", "   ", &bob),
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
+                field: "User.ssn".into(),
+                required_scope: "   ".into(),
             })
         );
     }

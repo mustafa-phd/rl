@@ -59,8 +59,9 @@ pub use db_tx::{
     validate_startup_pragmas,
 };
 pub use graphql_guard::{
-    GraphqlGuardError, QueryGuardConfig, RequestBatchLoader, SelectionNode,
-    detect_cyclic_fragments, require_field_scope, validate_fragment_graph, validate_selection_tree,
+    ActorContext, ActorRole, AuthIssuer, GraphqlGuardError, QueryGuardConfig, RequestBatchLoader,
+    SelectionNode, SessionVerifier, detect_cyclic_fragments, require_field_scope,
+    validate_fragment_graph, validate_selection_tree,
 };
 pub use grpc_web::{
     GRPC_WEB_DATA_FLAG, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy,

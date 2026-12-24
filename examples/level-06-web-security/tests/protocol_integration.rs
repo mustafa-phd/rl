@@ -555,6 +555,7 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     authz.register("User", "name", FieldAuthzRule::Public);
     authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
     authz.register("Admin", "auditLogs", FieldAuthzRule::AdminOnly);
+    authz.register("User", "ssn", FieldAuthzRule::RequiredScope("pii:read"));
 
     let mut gql_issuer = level_06_web_security::protocol::AuthIssuer::try_new().unwrap();
     gql_issuer
@@ -566,11 +567,20 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     gql_issuer
         .register_session("tok-admin-1", "admin-1", ActorRole::Admin)
         .unwrap();
+    gql_issuer
+        .register_session_with_scopes(
+            "tok-pii-reader",
+            "user-pii",
+            ActorRole::Member,
+            ["profile:read", "pii:read"],
+        )
+        .unwrap();
 
     let anon = ActorContext::anonymous();
     let owner = ActorContext::authenticate("tok-user-42", &gql_issuer).unwrap();
     let other = ActorContext::authenticate("tok-user-99", &gql_issuer).unwrap();
     let admin = ActorContext::authenticate("tok-admin-1", &gql_issuer).unwrap();
+    let pii_reader = ActorContext::authenticate("tok-pii-reader", &gql_issuer).unwrap();
 
     assert!(
         authz
@@ -594,6 +604,43 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     assert_eq!(
         authz.authorize_field("Admin", "auditLogs", &owner, Some("user-42")),
         Err(GraphQlGuardError::FieldUnauthorized)
+    );
+    assert_eq!(
+        authz.authorize_field("User", "ssn", &owner, Some("user-42")),
+        Err(GraphQlGuardError::FieldScopeUnauthorized {
+            field: "User.ssn".into(),
+            required_scope: "pii:read".into(),
+        })
+    );
+    assert_eq!(
+        authz.authorize_field("User", "ssn", &pii_reader, None),
+        Ok(())
+    );
+    assert_eq!(
+        authz.authorize_field("User", "ssn", &anon, None),
+        Err(GraphQlGuardError::FieldUnauthorized)
+    );
+    assert_eq!(
+        require_field_scope("User.ssn", "pii:read", &owner),
+        Err(GraphQlGuardError::FieldScopeUnauthorized {
+            field: "User.ssn".into(),
+            required_scope: "pii:read".into(),
+        })
+    );
+    assert_eq!(
+        require_field_scope("User.ssn", "pii:read", &pii_reader),
+        Ok(())
+    );
+    assert_eq!(
+        require_field_scope("User.ssn", "pii:read", &anon),
+        Err(GraphQlGuardError::FieldUnauthorized)
+    );
+    assert_eq!(
+        require_field_scope("User.ssn", "   ", &pii_reader),
+        Err(GraphQlGuardError::FieldScopeUnauthorized {
+            field: "User.ssn".into(),
+            required_scope: "   ".into(),
+        })
     );
     assert_eq!(
         authz.authorize_field("User", "unregisteredSecret", &admin, Some("admin-1")),

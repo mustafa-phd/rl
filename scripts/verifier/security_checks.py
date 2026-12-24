@@ -1055,6 +1055,16 @@ _REFCELL_VEC_STRING_RE = re.compile(
     r"\b(?:(?:std|core)::cell::)?RefCell\s*<\s*Vec\s*<\s*String\s*>\s*>"
 )
 
+_SCOPE_AUTHZ_FN_SIG_RE = re.compile(
+    r"\bfn\s+(?P<name>(?:authorize(?:_[a-z0-9_]+)?|require_[a-z0-9_]*scopes?))\s*(?:<[^>]*>)?\s*\("
+)
+
+_CALLER_SCOPE_SLICE_PARAM_RE = re.compile(
+    r"\b(?P<param>_?(?:caller_scopes|user_scopes|scopes|permissions|grants))\s*:\s*"
+    r"(?P<ty>&\s*(?:'[a-zA-Z_][a-zA-Z0-9_]*\s+)?\[\s*(?:&\s*(?:'[a-zA-Z_][a-zA-Z0-9_]*\s+)?str|String)\s*\]"
+    r"|Vec\s*<\s*String\s*>)"
+)
+
 
 
 def _struct_body_has_pub_field(body: str) -> bool:
@@ -1227,6 +1237,22 @@ def verify_session_auth_security_drift_guardrails(
                     "must not mint `Role`/`ActorRole` privileges publicly; mint authenticated "
                     "actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
                 )
+
+    # 5. Caller-supplied scope or permission slice parameters on authorize_* / require_*_scope helpers
+    for fm in _SCOPE_AUTHZ_FN_SIG_RE.finditer(code):
+        fn_name = fm.group("name")
+        open_paren = fm.end() - 1
+        close_paren = _skip_balanced_delims(code, open_paren, "(", ")")
+        if close_paren is None:
+            continue
+        params = code[open_paren + 1 : close_paren - 1]
+        for pm in _CALLER_SCOPE_SLICE_PARAM_RE.finditer(params):
+            param_name = pm.group("param")
+            errors.append(
+                f"{loc}: security-drift lint: authorization helper `{fn_name}` must not accept "
+                f"caller-supplied scope/permission slice parameter `{param_name}`; bind issued "
+                "scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
+            )
 
 
 
