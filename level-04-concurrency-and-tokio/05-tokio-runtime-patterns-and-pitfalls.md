@@ -449,7 +449,7 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts, j.max_a
 1. **التسليم مرة واحدة على الأقل (`At-Least-Once`) + مفاتيح عدم التكرار (`Idempotency Keys`):** التسليم «مرة واحدة بالضبط» عبر الشبكة مستحيل نظريًا عند سقوط العقد بعد تنفيذ الأثر الجانبي وقبل وصول `ACK`. لذلك يضمن الطابور **At-Least-Once** وتُحقِّق الخدمة أثرًا جانبيًا **فعليًا مرة واحدة (`Effectively-Once`)** عبر مفتاح عدم تكرار حتمي محمي بقيد **`UNIQUE`** (مثل `UNIQUE(idempotency_key)` في جدول الفواتير أو المدفوعات).
 2. **عقد الإيجار (`Lease` / `locked_until`) + تمديد دوري (`Heartbeat`) + رمز تسييج (`lease_token`):**
    - لا تحذف المهمة عند السحب؛ بل احجزها بعقد إيجار ينتهي عند `locked_until`. إذا قُتل العامل بـ `SIGKILL`/`OOMKill` ينتهي الإيجار ويستردّها عامل آخر تلقائيًا.
-   - للمهام البطيئة المشروعة، تشغّل مهمة خلفية **نبض قلب (`Heartbeat`)** يمدّد `locked_until` دوريًا بشرط تطابق `lease_token` (التسييج). إذا تجمّد عامل قديم (GC/توقّف شبكة) ثم استيقظ متأخرًا (**Zombie Worker**)، يرفض الطابور تجديده أو تأكيده لأن `lease_token` لم يعد يطابق العقد الجديد — فلا تتلف النتيجة ولا يتكرّر الالتزام.
+   - للمهام البطيئة المشروعة، يُشغِّل العامل **نبض قلب (`Heartbeat`)** مضمّنًا داخل مهمّته عبر `tokio::select!` يمدّد `locked_until` دوريًا بشرط تطابق `lease_token` (التسييج). إذا تجمّد عامل قديم (GC/توقّف شبكة) ثم استيقظ متأخرًا (**Zombie Worker**)، يرفض الطابور تجديده أو تأكيده لأن `lease_token` لم يعد يطابق العقد الجديد — فلا تتلف النتيجة ولا يتكرّر الالتزام.
 3. **التراجع الأُسّي مع التشتيت الكامل (`Exponential Backoff + Full Jitter`):** عند خطأ مؤقت (مثل `503` من خدمة خارجية)، أعد الجدولة بمهلة عشوائية في النطاق $[0, \min(\text{cap}, \text{base} \cdot 2^{\text{attempt}-1})]$ لمنع عاصفة المحاولات المتزامنة (**Thundering Herd**) عند تعافي الخدمة المستهدفة.
 4. **طابور الرسائل الميتة (`Dead-Letter Queue — DLQ`) للرسائل السامة (`Poison Pills`):** إذا بلغت المهمة `attempts >= max_attempts` (أو فشلت بخطأ دائم كبيانات تالفة)، انقلها إلى حالة `dead` (أو جدول `dead_letter_jobs`) مع حفظ `last_error` للتشخيص اليدوي حتى لا تستنزف الرسائل السامة العمّال وتُجوّع المهام السليمة.
 
@@ -482,7 +482,7 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
         let job_cancel = cancel.child_token(); // رمز فرعي للمهمة: يُلغى مع إيقاف المجمّع أو عند فقدان الإيجار وحده
         join_set.spawn(async move {
             let _permit = permit;
-            // نفّذ المهمة مع مهمة Heartbeat لتمديد locked_until (وعند renew_lease == false تُلغي job_cancel فقط)؛
+            // نفّذ المهمة مع نبض Heartbeat مضمّن عبر tokio::select! داخل نفس مهمة JoinSet لتمديد locked_until (وعند renew_lease == false يُلغي job_cancel فقط)؛
             // عند النجاح -> ACK بعد الحفظ؛ عند إلغاء إيقاف المجمّع -> release_lease()؛ وأي رفض تسييج يُسجّل في fenced_stale_lease
             let _ = job_cancel.is_cancelled();
         });
@@ -500,9 +500,9 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
 #### تفكيك الصياغة (`JoinSet<T>` و `CancellationToken`)
 
 - **`tokio::task::JoinSet<T>`:** مجموعة مهام متزامنة مملوكة تسمح بإطلاق العمّال عبر `join_set.spawn(...)`، وحصد المكتملين دوريًا دون حجب عبر `try_join_next()`، ثم انتظار كل المهام الجارية عند الإيقاف عبر `while let Some(res) = join_set.join_next().await`، وإلغاء المتأخرين قسرًا بـ `abort_all()` (بل وتُلغي تلقائيًا جميع المهام عند `drop(join_set)`).
-- **`CancellationToken`، الرموز الفرعية (`child_token`)، وحارس الإسقاط (`DropGuard`) لنبض القلب:**
-  - **الإلغاء المتدرّج بـ `child_token()`:** رمز إلغاء آمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()`. لكل عقد مسحوب، أنشئ رمزًا فرعيًا عبر **`cancel.child_token()`** ومرّره للمعالج: فإيقاف المجمّع العام يُلغي جميع الرموز الفرعية تلقائيًا، أمّا إذا أعاد `renew_lease` القيمة `false` (فقدان العقد لعامل آخر) فتُلغي مهمة النبض **الرمز الفرعي لتلك المهمة وحدها** ليتوقف المعالج مبكرًا دون المساس بالمهام الشقيقة.
-  - **حارس الإسقاط (`DropGuard`) لنبض القلب:** اربط `let _hb_guard = hb_stop.clone().drop_guard();` قبل `await` المعالج؛ فلو أوقفت `join_set.abort_all()` المهمة بعد `shutdown_grace` أو حدث `panic!` داخل المعالج، يُلغي `DropGuard` مهمة النبض تلقائيًا عبر RAII حتى ينتهي العقد وتُسترد المهمة بأمان.
+- **`CancellationToken`، الرموز الفرعية (`child_token`)، ونبض القلب المضمّن (`Inline Heartbeat`):**
+  - **الإلغاء المتدرّج بـ `child_token()`:** رمز إلغاء آمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()`. لكل عقد مسحوب، أنشئ رمزًا فرعيًا عبر **`cancel.child_token()`** ومرّره للمعالج: فإيقاف المجمّع العام يُلغي جميع الرموز الفرعية تلقائيًا، أمّا إذا أعاد `renew_lease` القيمة `false` (فقدان العقد لعامل آخر) فيستدعي فرع النبض المضمّن **`job_cancel.cancel()`** لإلغاء **الرمز الفرعي لتلك المهمة وحدها** ليتوقف المعالج مبكرًا دون المساس بالمهام الشقيقة.
+  - **نبض القلب المضمّن داخل `JoinSet`:** ثبّت المعالج بـ **`tokio::pin!(handler_fut)`** وراوح بينه وبين `heartbeat.tick()` داخل **`tokio::select!`** بـ **`biased;`** وحارس **`if !lease_lost`** (لإيقاف التجديد فور فقدان العقد أثناء تصفية المعالج)، مع **`MissedTickBehavior::Delay`** لمنع رشقات التجديد عند بطء الاستطلاع. وبما أنه داخل نفس مهمة `JoinSet`، يتوقف النبض تلقائيًا عند الاكتمال أو `panic!` أو `join_set.abort_all()` دون مهام يتيمة.
 - **محاسبة النتائج المسيَّجة (`Fenced Outcome Accounting`):** لا تُهمِل القيم المرتجعة من عمليات المخزن؛ أي رفض بسبب رمز تسييج قديم (`ack_completed == false`، أو `release_lease == false`، أو `FailOutcome::StaleLeaseIgnored`) يُحتسب في عدّاد مستقل (`fenced_stale_lease`) بدل تضخيم `completed` أو `retried`، ولا تُسجَّل المهمة في `released_on_shutdown` إلا إذا كان رمز المجمّع العام `cancel` مُلغًى **ونجح** `release_lease == true`.
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب (`ACK-before-commit`) يسبّب فقدانًا صامتًا دائمًا عند الانهيار
