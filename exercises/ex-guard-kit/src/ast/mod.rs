@@ -24,7 +24,7 @@ use generics::{
 use macros::{token_stream_contains_sequence, tokens_contain_lit_byte_str, tokens_contain_lit_str};
 use taint::{
     event_is_short_circuit_method, expr_targets_call, expr_targets_ident,
-    has_short_circuit_on_secret_bindings,
+    has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
 };
 use walker::{
     AstEvent, CallCounter, DropImplCollector, FnCollector, InherentImplCollector,
@@ -899,15 +899,48 @@ impl<'a> FnBody<'a> {
         })
     }
 
-    /// يتحقق من وجود فهرسة مصفوفة/شريحة (`Expr::Index`) أو حلقة (`for`/`while`/`loop`)
-    /// أو رابط منطقي قصير الدائرة (`&&` / `||`) داخل جسم الدالة.
+    /// يتحقق من وجود فهرسة مصفوفة/شريحة (`Expr::Index`) أو أساليب الفهرسة والتقطيع
+    /// (`.get`/`.get_unchecked`/`.first`/`.last`/`.split_at`) أو حلقة (`for`/`while`/`loop`)
+    /// أو رابط منطقي قصير الدائرة (`&&` / `||`) أو مركّبات `bool::then` / `bool::then_some`
+    /// داخل جسم الدالة.
     pub fn has_index_or_loop_or_bool_combinator(&self) -> bool {
+        const FORBIDDEN_SELECT_METHODS: &[&str] = &[
+            "then",
+            "then_some",
+            "get",
+            "get_unchecked",
+            "first",
+            "last",
+            "split_at",
+        ];
+
         any_in_block(self.block, |ev| match ev {
             AstEvent::ExprIndex(_)
             | AstEvent::ExprForLoop
             | AstEvent::ExprWhile
             | AstEvent::ExprLoop => true,
             AstEvent::ExprBinary(node) => matches!(node.op, BinOp::And(_) | BinOp::Or(_)),
+            AstEvent::ExprMethodCall(node) => {
+                FORBIDDEN_SELECT_METHODS.iter().any(|&m| node.method == m)
+            }
+            AstEvent::ExprCall(node) => match node.func.as_ref() {
+                Expr::Path(ep) => {
+                    path_ends_with(&ep.path, &["bool", "then"])
+                        || path_ends_with(&ep.path, &["bool", "then_some"])
+                        || (ep.qself.is_some()
+                            && ep.path.segments.last().is_some_and(|seg| {
+                                FORBIDDEN_SELECT_METHODS.iter().any(|&m| seg.ident == m)
+                            }))
+                        || (ep.path.segments.len() >= 2
+                            && ep.path.segments.last().is_some_and(|seg| {
+                                matches!(
+                                    seg.ident.to_string().as_str(),
+                                    "get" | "get_unchecked" | "first" | "last" | "split_at"
+                                )
+                            }))
+                }
+                _ => false,
+            },
             _ => false,
         })
     }
@@ -989,11 +1022,42 @@ impl<'a> FnBody<'a> {
         })
     }
 
-    /// يتحقق من وجود أي مقارنة قصيرة الدائرة (`==`/`!=`/`.eq`/`.all`/`.any`/`PartialEq::eq`)
+    /// يتحقق من وجود أي مقارنة قصيرة الدائرة (`==`/`!=`/`.eq`/`.ne`/`.cmp`/`.partial_cmp`/
+    /// `.all`/`.any`/`.try_for_each`/`.try_fold`/`.find`/`.position` والصيغ المؤهّلة/UFCS)
+    /// على المعرّفات البذرية `seed_idents` أو مصادر الأسرار (`source_calls`, `source_fields`)
+    /// أو المتغيّرات المحلية المربوطة أو المُعاد تعيينها (`Stmt::Local` و`Expr::Assign`)
+    /// عبر النطاقات المتداخلة مع استثناء المصارف ثابتة الزمن `safe_ct_calls` وفحص `.len()`.
+    pub fn has_short_circuit_on_tainted_bindings(
+        &self,
+        seed_idents: &[&str],
+        source_calls: &[&str],
+        source_fields: &[&str],
+        safe_ct_calls: &[&str],
+    ) -> bool {
+        has_short_circuit_on_tainted_bindings(
+            self.block,
+            seed_idents,
+            source_calls,
+            source_fields,
+            safe_ct_calls,
+        )
+    }
+
+    /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة على معاملات الدالة المسماة
+    /// أو أي متغيّر محلي يُنسخ منها أو يُعاد تعيينه بها، مع استثناء المصارف ثابتة الزمن `safe_ct_calls`.
+    pub fn has_short_circuit_on_params(&self, safe_ct_calls: &[&str]) -> bool {
+        let params = self.param_names();
+        let param_refs: Vec<&str> = params.iter().map(String::as_str).collect();
+        self.has_short_circuit_on_tainted_bindings(&param_refs, &[], &[], safe_ct_calls)
+    }
+
+    /// يتحقق من وجود أي مقارنة قصيرة الدائرة (`==`/`!=`/`.eq`/`.ne`/`.cmp`/`.partial_cmp`/
+    /// `.all`/`.any`/`.try_for_each`/`.try_fold`/`.find`/`.position` والصيغ المؤهّلة/UFCS)
     /// على مصادر سرية (استدعاءات مثل `compute_educational_gateway_tag` أو حقول مثل `expected_pkce_digest`)
-    /// أو على المتغيّرات المحلية المربوطة بها لاحقًا في النطاقات المتداخلة (`Block`, `if`, `else`,
-    /// `match`, `loop`, `while`, `for`) بما في ذلك تفكيك الأنماط (Tuple/Struct/Slice/Reference/Or)،
-    /// دون الإنذار الكاذب على المتغيّرات السابقة للإعلان أو حقول البنى مثل `rec.tag`.
+    /// أو على المتغيّرات المحلية المربوطة أو المُعاد تعيينها بها لاحقًا في النطاقات المتداخلة
+    /// (`Block`, `Unsafe`, `if`, `else`, `match`, `loop`, `while`, `for`, `Closure`) بما في ذلك
+    /// تفكيك الأنماط (Tuple/Struct/Slice/Reference/Or)، دون الإنذار الكاذب على المتغيّرات السابقة
+    /// للإعلان أو حقول البنى مثل `rec.tag`.
     pub fn has_short_circuit_on_secret_bindings(
         &self,
         source_calls: &[&str],
