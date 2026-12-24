@@ -18,7 +18,7 @@
 //!   `iat <= now + iat_leeway`، `exp`، `nbf`، وسقف عمر الرمز `max_token_age_secs` بحسابات مشبعة وهامش `<= 30s`).
 
 use crate::{
-    CtDigest32, Hs256Key, PrimitiveError, base64url_decode, base64url_decode_fixed,
+    CtDigest32, Hs256Key, PrimitiveError, SecretString, base64url_decode, base64url_decode_fixed,
     base64url_encode_into, base64url_encoded_len, compute_hs256_mac,
 };
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,12 @@ pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
 /// الحد الأدنى الموحّد لإنتروبيا معامل `state` في `OAuth 2.0`/`OIDC` (256 بت = 32 بايت).
 pub const MIN_OAUTH_STATE_ENTROPY_BITS: usize = 256;
+
+/// السقف الأقصى الافتراضي لطول ترويسة `JWT` المرمَّزة بـ `Base64url` قبل فك الترميز (4 KiB).
+pub const DEFAULT_MAX_JWT_HEADER_BYTES: usize = 4 * 1024;
+
+/// السقف الأقصى الافتراضي لطول مطالبات `JWT` المرمَّزة بـ `Base64url` قبل فك الترميز (16 KiB).
+pub const DEFAULT_MAX_JWT_CLAIMS_BYTES: usize = 16 * 1024;
 
 /// محلّل `serde` مخصّص لحقل `crit` يرفض القيمة الصريحة `"crit": null` بفشل مغلق،
 /// بينما يحافظ على غياب الحقل كـ `None` عبر `#[serde(default)]` (RFC 7515 §4.1.11).
@@ -100,11 +106,92 @@ pub struct JwtHeader {
     pub crit: Option<Vec<String>>,
 }
 
+/// ترويسة `JWT HS256` مُتحقَّق منها وقت البناء تثبّت `alg = "HS256"` وتفحص `kid` عبر
+/// [`validate_safe_kid`] وتمنع حقول `jku` و`x5u` و`crit` في إصدارات الإنتاج.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SafeJwtHeader {
+    alg: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    typ: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kid: Option<String>,
+}
+
+impl SafeJwtHeader {
+    /// ينشئ ترويسة `JWT` آمنة بخوارزمية مثبّتة `"HS256"` دون `jku`/`x5u`/`crit`.
+    pub const fn hs256() -> Self {
+        Self {
+            alg: "HS256",
+            typ: None,
+            kid: None,
+        }
+    }
+
+    /// يضبط حقل `typ` (مثل `"JWT"` أو `"at+jwt"`).
+    pub fn with_typ(mut self, typ: impl Into<String>) -> Self {
+        self.typ = Some(typ.into());
+        self
+    }
+
+    /// يضبط حقل `kid` بعد التحقق الصارم منه عبر [`validate_safe_kid`].
+    pub fn with_kid(mut self, kid: impl Into<String>) -> Result<Self, JwtError> {
+        let kid = kid.into();
+        validate_safe_kid(&kid)?;
+        self.kid = Some(kid);
+        Ok(self)
+    }
+
+    /// يحوّل [`JwtHeader`] عامًا إلى [`SafeJwtHeader`] بعد التحقق من تثبيت `alg == "HS256"`
+    /// ورفض `jku` و`x5u` و`crit` وفحص أمان `kid`.
+    pub fn try_from_header(header: &JwtHeader) -> Result<Self, JwtError> {
+        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
+        validate_jwt_header(header, &policy)?;
+        Ok(Self {
+            alg: "HS256",
+            typ: header.typ.clone(),
+            kid: header.kid.clone(),
+        })
+    }
+
+    /// يعيد الخوارزمية المثبّتة (`"HS256"` دائمًا).
+    pub const fn alg(&self) -> &'static str {
+        self.alg
+    }
+
+    /// يعير حقل `typ` إن وُجد.
+    pub fn typ(&self) -> Option<&str> {
+        self.typ.as_deref()
+    }
+
+    /// يعير معرّف المفتاح الآمن `kid` إن وُجد.
+    pub fn kid(&self) -> Option<&str> {
+        self.kid.as_deref()
+    }
+}
+
+impl TryFrom<&JwtHeader> for SafeJwtHeader {
+    type Error = JwtError;
+
+    fn try_from(header: &JwtHeader) -> Result<Self, Self::Error> {
+        Self::try_from_header(header)
+    }
+}
+
+impl TryFrom<JwtHeader> for SafeJwtHeader {
+    type Error = JwtError;
+
+    fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
+        Self::try_from_header(&header)
+    }
+}
+
 /// أخطاء التحقق الموحّد من ترويسة `JWT` وسياستها.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JwtError {
     #[error("malformed JWT structure")]
     MalformedToken,
+    #[error("encoded JWT segment length {actual} exceeds maximum allowed {max} bytes")]
+    TokenTooLarge { actual: usize, max: usize },
     #[error("invalid unpadded base64url encoding")]
     InvalidBase64Url,
     #[error("invalid JSON in JWT header")]
@@ -401,7 +488,7 @@ fn sign_jwt_hs256_serializable_header<H: Serialize>(
     key: &Hs256Key,
     header: &H,
     claims: &JwtClaims,
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
     serde_json::to_writer(&mut *json_buf, header).map_err(|_| JwtError::InvalidJson)?;
     let header_json_end = json_buf.len();
@@ -428,25 +515,40 @@ fn sign_jwt_hs256_serializable_header<H: Serialize>(
     base64url_encode_into(tag.as_slice(), &mut out[signing_input_len + 1..])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
-    String::from_utf8(out).map_err(|_| JwtError::InvalidBase64Url)
+    String::from_utf8(out)
+        .map(SecretString::new)
+        .map_err(|_| JwtError::InvalidBase64Url)
 }
 
-/// يوقّع ترويسة ومطالبات `JWT` مخصّصة بخوارزمية `HS256` باستخدام مفتاح [`Hs256Key`] محمي بـ `ZeroizeOnDrop`.
+/// يوقّع ترويسة [`SafeJwtHeader`] ومطالبات `JWT` بخوارزمية `HS256` مثبّتة باستخدام مفتاح [`Hs256Key`]
+/// محمي بـ `ZeroizeOnDrop` ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jwt_hs256_with_header(
     key: &Hs256Key,
-    header: &JwtHeader,
+    header: &SafeJwtHeader,
     claims: &JwtClaims,
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     sign_jwt_hs256_serializable_header(key, header, claims)
 }
 
-/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة مع معرّف مفتاح اختياري `kid` (مفحوص الأمان) ونوع رمز اختياري `typ`.
+/// دالة اختبارية فقط لتوقيع ترويسة [`JwtHeader`] غير مفحوصة لاختبار مسارات الرفض؛
+/// غير متاحة في إصدارات الإنتاج إلا عند تفعيل الميزة الصريحة `test-forged-headers`.
+#[cfg(any(test, feature = "test-forged-headers"))]
+pub fn sign_jwt_hs256_with_unvalidated_header(
+    key: &Hs256Key,
+    header: &JwtHeader,
+    claims: &JwtClaims,
+) -> Result<SecretString, JwtError> {
+    sign_jwt_hs256_serializable_header(key, header, claims)
+}
+
+/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة مع معرّف مفتاح اختياري `kid` (مفحوص الأمان) ونوع رمز اختياري `typ`
+/// ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jwt_hs256(
     key: &Hs256Key,
     kid: Option<&str>,
     typ: Option<&str>,
     claims: &JwtClaims,
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     if let Some(kid) = kid {
         validate_safe_kid(kid)?;
     }
@@ -463,6 +565,12 @@ pub fn decode_and_validate_jwt_claims(
     claims_b64: &str,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
+    if claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: claims_b64.len(),
+            max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+        });
+    }
     let claims_bytes = base64url_decode(claims_b64).map_err(|_| JwtError::InvalidBase64Url)?;
     let claims: JwtClaims =
         serde_json::from_slice(&claims_bytes).map_err(|_| JwtError::InvalidJson)?;
@@ -513,6 +621,18 @@ pub fn verify_jwt_hs256(
     validate_jwt_leeway(policy.iat_leeway_secs)?;
 
     let parts = split_jwt_parts(token, false)?;
+    if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: parts.header_b64.len(),
+            max: DEFAULT_MAX_JWT_HEADER_BYTES,
+        });
+    }
+    if parts.claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: parts.claims_b64.len(),
+            max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+        });
+    }
     let header = decode_jwt_header(parts.header_b64)?;
 
     let header_policy = JwtHeaderPolicy {
@@ -555,6 +675,12 @@ pub fn verify_jwt_hs256(
 pub fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, JwtError> {
     if header_b64.is_empty() {
         return Err(JwtError::InvalidBase64Url);
+    }
+    if header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: header_b64.len(),
+            max: DEFAULT_MAX_JWT_HEADER_BYTES,
+        });
     }
     let header_bytes = base64url_decode(header_b64).map_err(|_| JwtError::InvalidBase64Url)?;
     serde_json::from_slice(&header_bytes).map_err(|_| JwtError::InvalidJson)
@@ -1809,16 +1935,20 @@ mod tests {
         .with_pinned_kid("k-2026-01");
 
         let token = sign_jwt_hs256(&key, Some("k-2026-01"), Some("JWT"), &claims).unwrap();
-        assert_eq!(verify_jwt_hs256(&token, &key, &policy), Ok(claims.clone()));
+        assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
+        assert_eq!(
+            verify_jwt_hs256(token.as_str(), &key, &policy),
+            Ok(claims.clone())
+        );
 
         // Wrong key
         assert_eq!(
-            verify_jwt_hs256(&token, &wrong_key, &policy),
+            verify_jwt_hs256(token.as_str(), &wrong_key, &policy),
             Err(JwtError::InvalidSignature)
         );
 
         // Tampered signature byte
-        let parts = split_jwt_parts(&token, true).unwrap();
+        let parts = split_jwt_parts(token.as_str(), true).unwrap();
         let mut sig = base64url_decode(parts.sig_b64).unwrap();
         sig[0] ^= 0x01;
         let tampered_sig = format!("{}.{}", parts.signing_input, base64url_encode(&sig));
@@ -1881,9 +2011,9 @@ mod tests {
                 x5u: None,
                 crit: None,
             };
-            let forged = sign_jwt_hs256_with_header(&key, &hdr, &claims).unwrap();
+            let forged = sign_jwt_hs256_with_unvalidated_header(&key, &hdr, &claims).unwrap();
             assert_eq!(
-                verify_jwt_hs256(&forged, &key, &policy),
+                verify_jwt_hs256(forged.as_str(), &key, &policy),
                 Err(JwtError::DisallowedAlgorithm(bad_alg.to_string()))
             );
         }
@@ -1891,7 +2021,7 @@ mod tests {
         // Unpinned kid and missing kid
         let wrong_kid_tok = sign_jwt_hs256(&key, Some("k-other"), Some("JWT"), &claims).unwrap();
         assert_eq!(
-            verify_jwt_hs256(&wrong_kid_tok, &key, &policy),
+            verify_jwt_hs256(wrong_kid_tok.as_str(), &key, &policy),
             Err(JwtError::UnpinnedKeyId {
                 expected: "k-2026-01".to_string(),
                 actual: "k-other".to_string(),
@@ -1899,7 +2029,7 @@ mod tests {
         );
         let no_kid_tok = sign_jwt_hs256(&key, None, Some("JWT"), &claims).unwrap();
         assert_eq!(
-            verify_jwt_hs256(&no_kid_tok, &key, &policy),
+            verify_jwt_hs256(no_kid_tok.as_str(), &key, &policy),
             Err(JwtError::MissingKeyId)
         );
     }
@@ -1950,7 +2080,7 @@ mod tests {
         bad_iss.iss = "https://evil.example".to_string();
         let bad_iss_tok = sign_jwt_hs256(&key, None, Some("JWT"), &bad_iss).unwrap();
         assert_eq!(
-            verify_jwt_hs256(&bad_iss_tok, &key, &policy),
+            verify_jwt_hs256(bad_iss_tok.as_str(), &key, &policy),
             Err(JwtError::InvalidIssuer {
                 expected: "https://auth.example.test".to_string(),
                 actual: "https://evil.example".to_string(),
@@ -1961,7 +2091,7 @@ mod tests {
         bad_aud.aud = JwtAudience::from("other-api");
         let bad_aud_tok = sign_jwt_hs256(&key, None, Some("JWT"), &bad_aud).unwrap();
         assert_eq!(
-            verify_jwt_hs256(&bad_aud_tok, &key, &policy),
+            verify_jwt_hs256(bad_aud_tok.as_str(), &key, &policy),
             Err(JwtError::InvalidAudience {
                 expected: "api.example.test".to_string(),
                 actual: "other-api".to_string(),
@@ -1976,7 +2106,7 @@ mod tests {
         ]);
         let multi_aud_tok = sign_jwt_hs256(&key, None, Some("JWT"), &multi_aud).unwrap();
         assert_eq!(
-            verify_jwt_hs256(&multi_aud_tok, &key, &policy),
+            verify_jwt_hs256(multi_aud_tok.as_str(), &key, &policy),
             Ok(multi_aud)
         );
     }
@@ -1987,9 +2117,169 @@ mod tests {
         let claims = sample_hs256_claims();
         for bad_kid in ["", ".", "..", "../secret", "a/b", "a\\b", "k\0id"] {
             assert_eq!(
-                sign_jwt_hs256(&key, Some(bad_kid), Some("JWT"), &claims),
-                Err(JwtError::UnsafeKid)
+                sign_jwt_hs256(&key, Some(bad_kid), Some("JWT"), &claims).unwrap_err(),
+                JwtError::UnsafeKid
             );
         }
+    }
+
+    #[test]
+    fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
+        let safe = SafeJwtHeader::hs256()
+            .with_typ("JWT")
+            .with_kid("k-2026-01")
+            .unwrap();
+        assert_eq!(safe.alg(), "HS256");
+        assert_eq!(safe.typ(), Some("JWT"));
+        assert_eq!(safe.kid(), Some("k-2026-01"));
+
+        let key = Hs256Key::new([0x5Au8; 32]);
+        let claims = sample_hs256_claims();
+        let policy = JwtValidationPolicy::strict(
+            "https://auth.example.test",
+            "api.example.test",
+            Some("JWT"),
+            1_700_000_100,
+            0,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        )
+        .with_pinned_kid("k-2026-01");
+        let signed = sign_jwt_hs256_with_header(&key, &safe, &claims).unwrap();
+        assert_eq!(format!("{signed:?}"), "SecretString([REDACTED])");
+        assert_eq!(verify_jwt_hs256(signed.as_str(), &key, &policy), Ok(claims));
+
+        // Unsafe kid via builder
+        assert_eq!(
+            SafeJwtHeader::hs256().with_kid("../etc/passwd"),
+            Err(JwtError::UnsafeKid)
+        );
+
+        // Non-HS256 algorithm via try_from_header
+        let alg_none = JwtHeader {
+            alg: "none".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        assert_eq!(
+            SafeJwtHeader::try_from_header(&alg_none),
+            Err(JwtError::AlgNoneForbidden("none".to_string()))
+        );
+
+        let rs256 = JwtHeader {
+            alg: "RS256".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        assert_eq!(
+            SafeJwtHeader::try_from_header(&rs256),
+            Err(JwtError::DisallowedAlgorithm("RS256".to_string()))
+        );
+
+        // jku / x5u / crit rejected
+        let with_jku = JwtHeader {
+            alg: "HS256".to_string(),
+            typ: None,
+            kid: None,
+            jku: Some("https://auth.example.test/jwks.json".to_string()),
+            x5u: None,
+            crit: None,
+        };
+        assert_eq!(
+            SafeJwtHeader::try_from_header(&with_jku),
+            Err(JwtError::UntrustedKeyUrl)
+        );
+
+        let with_x5u = JwtHeader {
+            alg: "HS256".to_string(),
+            typ: None,
+            kid: None,
+            jku: None,
+            x5u: Some("https://auth.example.test/cert.pem".to_string()),
+            crit: None,
+        };
+        assert_eq!(
+            SafeJwtHeader::try_from_header(&with_x5u),
+            Err(JwtError::UntrustedKeyUrl)
+        );
+
+        let with_crit = JwtHeader {
+            alg: "HS256".to_string(),
+            typ: None,
+            kid: None,
+            jku: None,
+            x5u: None,
+            crit: Some(vec!["b64".to_string()]),
+        };
+        assert_eq!(
+            SafeJwtHeader::try_from_header(&with_crit),
+            Err(JwtError::UnsupportedCriticalHeader(vec!["b64".to_string()]))
+        );
+
+        let with_bad_kid = JwtHeader {
+            alg: "HS256".to_string(),
+            typ: None,
+            kid: Some("a/b".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        assert_eq!(
+            SafeJwtHeader::try_from_header(&with_bad_kid),
+            Err(JwtError::UnsafeKid)
+        );
+    }
+
+    #[test]
+    fn jwt_decoders_and_verifier_reject_oversized_segments_before_decode() {
+        let key = Hs256Key::new([0x5Au8; 32]);
+        let policy = JwtValidationPolicy::strict(
+            "https://auth.example.test",
+            "api.example.test",
+            Some("JWT"),
+            1_700_000_100,
+            0,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        );
+
+        let oversized_hdr = "A".repeat(DEFAULT_MAX_JWT_HEADER_BYTES + 1);
+        assert_eq!(
+            decode_jwt_header(&oversized_hdr),
+            Err(JwtError::TokenTooLarge {
+                actual: DEFAULT_MAX_JWT_HEADER_BYTES + 1,
+                max: DEFAULT_MAX_JWT_HEADER_BYTES,
+            })
+        );
+        let oversized_hdr_tok = format!("{oversized_hdr}.AAAA.BBBB");
+        assert_eq!(
+            verify_jwt_hs256(&oversized_hdr_tok, &key, &policy),
+            Err(JwtError::TokenTooLarge {
+                actual: DEFAULT_MAX_JWT_HEADER_BYTES + 1,
+                max: DEFAULT_MAX_JWT_HEADER_BYTES,
+            })
+        );
+
+        let oversized_claims = "A".repeat(DEFAULT_MAX_JWT_CLAIMS_BYTES + 1);
+        assert_eq!(
+            decode_and_validate_jwt_claims(&oversized_claims, &policy),
+            Err(JwtError::TokenTooLarge {
+                actual: DEFAULT_MAX_JWT_CLAIMS_BYTES + 1,
+                max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+            })
+        );
+        let valid_hdr = base64url_encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let oversized_claims_tok = format!("{valid_hdr}.{oversized_claims}.BBBB");
+        assert_eq!(
+            verify_jwt_hs256(&oversized_claims_tok, &key, &policy),
+            Err(JwtError::TokenTooLarge {
+                actual: DEFAULT_MAX_JWT_CLAIMS_BYTES + 1,
+                max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+            })
+        );
     }
 }

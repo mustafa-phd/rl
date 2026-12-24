@@ -2,7 +2,8 @@
 
 use std::net::Ipv6Addr;
 use token_primitives::{
-    Hs256Key, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy,
+    Hs256Key, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy, SafeJwtHeader,
+    SecretString,
 };
 
 fn is_valid_bare_allowlist_host(host: &str) -> bool {
@@ -40,13 +41,13 @@ pub fn validate_jwt_header(
     token_primitives::validate_jwt_header(header, policy)
 }
 
-/// ينشئ JWT موقَّعًا بـ `HS256` باستخدام مفتاح [`Hs256Key`] محمي بـ `ZeroizeOnDrop`
-/// عبر التفويض إلى [`token_primitives::sign_jwt_hs256_with_header`].
+/// ينشئ JWT موقَّعًا بـ `HS256` باستخدام [`SafeJwtHeader`] ومفتاح [`Hs256Key`] محمي بـ `ZeroizeOnDrop`
+/// عبر التفويض إلى [`token_primitives::sign_jwt_hs256_with_header`] ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jwt_hs256(
     key: &Hs256Key,
-    header: &JwtHeader,
+    header: &SafeJwtHeader,
     claims: &JwtClaims,
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     token_primitives::sign_jwt_hs256_with_header(key, header, claims)
 }
 

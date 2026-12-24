@@ -10,7 +10,7 @@
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
 pub use secret_primitives::CsrfNonce;
-use secret_primitives::{CtDigest32, SecretBuffer};
+use secret_primitives::{CtDigest32, MinLenSecret};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -47,7 +47,7 @@ pub enum CsrfError {
 /// مدير رموز CSRF بنمط HMAC-Signed Session-Bound Double-Submit Cookie.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CsrfTokenManager {
-    secret: SecretBuffer,
+    secret: MinLenSecret<MIN_CSRF_SECRET_LEN>,
 }
 
 impl fmt::Debug for CsrfTokenManager {
@@ -63,10 +63,8 @@ impl CsrfTokenManager {
     ///
     /// هذه بوابة البناء الوحيدة بحيث يستحيل وجود [`CsrfTokenManager`] بمفتاح ضعيف.
     pub fn try_new(secret: Vec<u8>) -> Result<Self, CsrfError> {
-        let secret = SecretBuffer::new(secret);
-        if secret.len() < MIN_CSRF_SECRET_LEN {
-            return Err(CsrfError::WeakSecret);
-        }
+        let secret = MinLenSecret::<MIN_CSRF_SECRET_LEN>::try_new(secret)
+            .map_err(|_| CsrfError::WeakSecret)?;
         Ok(Self { secret })
     }
 

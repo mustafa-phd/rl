@@ -1,6 +1,6 @@
 //! مدقّق توقيعات `Webhooks` بـ `HMAC-SHA256` المسبوق بالطول ومنع إعادة التشغيل (`WebhookVerifier`).
 
-use secret_primitives::{CtDigest32, SecretBuffer};
+use secret_primitives::{CtDigest32, MinLenSecret};
 use std::sync::Mutex;
 use thiserror::Error;
 use token_primitives::{compute_hs256_mac_framed, hex_decode_fixed, hex_encode};
@@ -60,7 +60,7 @@ fn i64_to_ordered_u64(ts: i64) -> u64 {
 ///   مع قيد `UNIQUE` و `TTL > max_skew_secs`.
 #[derive(Debug)]
 pub struct WebhookVerifier {
-    secret: SecretBuffer,
+    secret: MinLenSecret<MIN_WEBHOOK_SECRET_LEN>,
     max_skew_secs: u64,
     state: Mutex<WebhookNonceState>,
 }
@@ -77,10 +77,8 @@ impl WebhookVerifier {
         max_skew_secs: u64,
         max_nonces: usize,
     ) -> Result<Self, WebhookError> {
-        let secret = SecretBuffer::new(secret);
-        if secret.len() < MIN_WEBHOOK_SECRET_LEN {
-            return Err(WebhookError::WeakSecret);
-        }
+        let secret = MinLenSecret::<MIN_WEBHOOK_SECRET_LEN>::try_new(secret)
+            .map_err(|_| WebhookError::WeakSecret)?;
         let store = KeyedTtlStore::try_new(max_nonces.max(1), OverflowPolicy::RejectOnFull)
             .map_err(|_| WebhookError::RngUnavailable)?;
         Ok(Self {

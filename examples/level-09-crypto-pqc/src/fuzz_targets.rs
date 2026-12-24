@@ -951,7 +951,7 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         )
     {
         let (opened_pt, opened_footer) =
-            tokens::open_paseto_v4_local(&paseto_key, &sealed, implicit_assertion)
+            tokens::open_paseto_v4_local(&paseto_key, sealed.as_str(), implicit_assertion)
                 .expect("sealed PASETO v4.local token must open with matching assertion");
         assert_eq!(opened_pt.as_slice(), plaintext);
         assert_eq!(opened_footer.as_slice(), footer);
@@ -959,7 +959,8 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         let mut tampered_assertion = implicit_assertion.to_vec();
         tampered_assertion.push(0xFF);
         assert_eq!(
-            tokens::open_paseto_v4_local(&paseto_key, &sealed, &tampered_assertion).unwrap_err(),
+            tokens::open_paseto_v4_local(&paseto_key, sealed.as_str(), &tampered_assertion)
+                .unwrap_err(),
             tokens::PrimitiveError::PasetoDecryptionFailed
         );
     }
