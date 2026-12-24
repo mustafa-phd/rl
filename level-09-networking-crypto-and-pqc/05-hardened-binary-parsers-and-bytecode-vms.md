@@ -32,9 +32,9 @@ ELF64 File (&'a [u8]):
 | `40..48` | `e_shoff` | `u64` | إزاحة **جدول ترويسات المقاطع (`Section Headers`)** في الملف (قد يكون `0`!) |
 | `48..52` | `e_flags` | `u32` | أعلام خاصة بالمعمارية (`Processor-Specific Flags`؛ غالبًا `0` على `x86_64`) |
 | `52..54` | `e_ehsize` | `u16` | حجم ترويسة ELF نفسها بالبايت — تحقق إلزامي **`e_ehsize == 64`** في ELF64 (متطابق مع `binary_vm.rs` في الأمثلة والتمارين) |
-| `54..58` | `e_phentsize`, `e_phnum` | `u16`, `u16` | حجم المدخل (`56` في ELF64) وعددها؛ افحص `e_phoff + e_phentsize * e_phnum` بـ `checked_*` |
-| `58..62` | `e_shentsize`, `e_shnum` | `u16`, `u16` | حجم مدخل المقطع (`64` في ELF64) وعددها؛ عرضة لفيضان `u64` والتمويه |
-| `62..64` | `e_shstrndx` | `u16` | فهرس مقطع أسماء المقاطع (`.shstrtab`)؛ يقبل `0` (`SHN_UNDEF`) أو `0xFFFF` (`SHN_XINDEX`) عند `e_shnum == 0`، ويجب أن يكون `< e_shnum` عند `e_shnum > 0` |
+| `54..58` | `e_phentsize`, `e_phnum` | `u16`, `u16` | حجم المدخل (`56` في ELF64) وعددها؛ عند `e_phnum == 0xFFFF` (`PN_XNUM`) يُقرأ العدد الفعلي من `shdr[0].sh_info` (`44..48`) بعد فحص حدود `shdr[0]`، ثم يُفحص `e_phoff + e_phentsize * phnum` بـ `checked_*` |
+| `58..62` | `e_shentsize`, `e_shnum` | `u16`, `u16` | حجم مدخل المقطع (`64` في ELF64) وعددها؛ عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد الفعلي `ext_shnum` من `shdr[0].sh_size` (`32..40`) |
+| `62..64` | `e_shstrndx` | `u16` | فهرس `.shstrtab`: عند `e_shnum > 0` يلزم `< e_shnum`؛ عند `e_shnum == 0` و`e_shoff == 0` يقبل `0` (`SHN_UNDEF`) فقط (ملف مجرَّد)، وعند `e_shoff != 0` يقبل فهرسًا مباشرًا `< shdr[0].sh_size` أو `0xFFFF` (`SHN_XINDEX`) بشرط `0 < shdr[0].sh_link < shdr[0].sh_size` |
 
 #### الفخ الأمني الأخطر: **رؤية المحمّل (`Program Headers`) مقابل رؤية الرابط (`Section Headers`)**
 - **نواة نظام التشغيل (`execve` / `ld.so`) لا تقرأ `Section Headers` إطلاقًا!** هي تعتمد حصريًا على **`Program Headers` (`PT_LOAD`)** لنسخ المقاطع إلى الذاكرة وتنفيذها.
@@ -47,26 +47,32 @@ ELF64 File (&'a [u8]):
 ##### فحوصات الإنتاج الإضافية في `ELF64`
 
 - **حدود مختبر `ELF64` الأساسي وفحوصات الإنتاج الإضافية:** يقتصر مختبر البداية في [`ex-09-constant-time/src/binary_vm.rs`](../exercises/ex-09-constant-time/src/binary_vm.rs) على التحقق من الترويسة (`e_version == 1`، `e_ehsize == 64`) وحدود جدول `Program Headers`؛ أما في محلّل ELF64 إنتاجي فيجب فرض أربعة فحوص إضافية:
-  1. **فهرس جدول أسماء المقاطع:** قبول **`e_shstrndx == 0`** (`SHN_UNDEF`) أو **`0xFFFF`** (`SHN_XINDEX` لترقيم المقاطع الموسَّع) عند `e_shnum == 0`، وفرض **`e_shstrndx < e_shnum`** عند `e_shnum > 0` (ورفض أي قيمة أخرى) قبل فهرسة `.shstrtab`.
-  2. **تطابق محاذاة `PT_LOAD` وتطابق صفحة 4 KiB الإلزامي:** التحقق دائمًا من **`p_offset % 0x1000 == p_vaddr % 0x1000`** أيًا كانت قيمة `p_align` (فقيمتا `0` و`1` تعفيان من المحاذاة الإضافية فحسب ولا تلغيان تطابق صفحة النظام الأساسي)، وعند كون `p_align > 1` نتحقق أيضًا من كونها قوة للعدد 2 ومن **`p_offset % p_align == p_vaddr % p_align`** لضمان إمكانية التعيين (`mmap`) بلا تعارض.
+  1. **الترقيم الموسَّع الموحّد عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):**
+     - **حالة التجريد و `shdr[0]`:** عند `e_shnum == 0` و `e_shoff == 0` يقبل `e_shstrndx == 0` فقط (ملف مجرَّد). وعند `e_shnum == 0` مع `e_shoff != 0` أو `SHN_XINDEX` أو `PN_XNUM` يشترط **`e_shoff >= 64`** و **`e_shentsize >= 64`** واقتطاع `shdr[0]` داخل الملف.
+     - **قراءة الحقول الموسَّعة:** يقرأ **`ext_shnum = shdr[0].sh_size`** (`32..40`) لقبول فهرس مباشر `< ext_shnum` أو حلّ `SHN_XINDEX` عبر **`shdr[0].sh_link`** (`40..44`) بشرط **`0 < ext_shstrndx < ext_shnum`**، ويقرأ عدد `PN_XNUM` من **`shdr[0].sh_info`** (`44..48`).
+  2. **تطابق محاذاة `PT_LOAD` وتطابق صفحة 4 KiB الإلزامي:** التحقق دائمًا من **`p_offset % 0x1000 == p_vaddr % 0x1000`** أيًا كانت قيمة `p_align` (فقيمتا `0` و `1` تعفيان من المحاذاة الإضافية فحسب ولا تلغيان تطابق صفحة النظام الأساسي)، وعند كون `p_align > 1` نتحقق أيضًا من كونها قوة للعدد 2 ومن **`p_offset % p_align == p_vaddr % p_align`** لضمان إمكانية التعيين (`mmap`) بلا تعارض.
   3. **فيضان العناوين الافتراضية:** فحص **`p_vaddr.checked_add(p_memsz)`** لمنع التفاف نطاق الذاكرة الافتراضية للمقطع.
   4. **رفض تداخل صفحات `PT_LOAD` وتداخل الترويسة:**
      - قرّب كل نطاق `PT_LOAD` غير فارغ إلى حدود صفحات **4 KiB (`0x1000`)** `[page_start, page_end)` — **لا** إلى `p_align` (لأن ثنائيات `x86_64` الصالحة تستخدم غالبًا `p_align = 2 MiB` لشرائح منفصلة على مستوى 4 KiB، وتقريبها بـ `p_align` يولّد تداخلًا وهميًا أو فيضانًا عند `p_align = 1 << 63`).
-     - افحص فيضان التقريب للأعلى وافرز النطاقات لرفض أي تداخل صفحي (لمنع تجاور `PF_R|PF_X` و`PF_R|PF_W` على الصفحة نفسها وكسر `W^X`)، وارفض `e_phoff < 64` عند `e_phnum > 0` و`e_shoff < 64` عند `e_shnum > 0`.
+     - افحص فيضان التقريب للأعلى وافرز النطاقات لرفض أي تداخل صفحي (لمنع تجاور `PF_R|PF_X` و `PF_R|PF_W` على الصفحة نفسها وكسر `W^X`)، وارفض `e_phoff < 64` عند وجود ترويسات برنامج (`phnum > 0`)، و **`e_shoff < 64`** متى كان `e_shnum > 0` أو `e_shstrndx == 0xFFFF` أو `e_phnum == 0xFFFF` (`PN_XNUM`) أو `e_shoff != 0` مع `e_shnum == 0`.
 
 ### ب. تشريح `PE/COFF` (Windows) وحماية الإزاحات المتسلسلة
 يتكوّن ملف **PE** من سلسلة مؤشرات إزاحة متتابعة؛ أي كسر أو فيضان في حلقة واحدة يفتح ثغرة قراءة خارج الحدود أو هجوم **ملفات متعددة الوجوه (Polyglot Binaries)**:
 1. **ترويسة DOS (`0..64`):** تبدأ بالبايتين السحريين `MZ` (`0..2`)، وتحتوي عند الإزاحة **`60..64` (`0x3C`)** الحقل **`e_lfanew` (`u32` Little-Endian)** الذي يشير إلى بداية ترويسات NT.
 2. **توقيع NT (`e_lfanew .. e_lfanew + 4`):** يجب تحويل `e_lfanew` بـ `usize::try_from` ورفض **`e_lfanew < 64`** فورًا عند الدخول (`OverlappingHeaderRegion`) لمنع تداخل توقيع `PE\0\0` وترويسة COFF مع ترويسة DOS، ثم حساب النهاية بـ **`checked_add(4)`** والتحقق عبر `raw.get(off..end)? == b"PE\0\0"`.
 3. **ترويسة COFF (`20` بايت بعد `PE\0\0`):** تحتوي `Machine` (`u16`)، و`NumberOfSections` (`u16` — يفرض محمّل Windows عمليًا سقفًا قدره **`<= 96`** مقطعًا؛ تقييده مبكرًا يمنع تضخم معالجة جداول وهمية)، و`SizeOfOptionalHeader` (`u16`).
-4. **الترويسة الاختيارية (`Optional Header`):** طولها `SizeOfOptionalHeader` وتبدأ بـ `Magic` الذي يميّز بين **`PE32` (`0x010B`)** (32-bit، بحد أدنى **`>= 96`** بايت للجزء الثابت Standard + Windows-Specific) و **`PE32+` (`0x020B`)** (64-bit، بحد أدنى **`>= 112`** بايت) — وهو تمييز وفحص طول إلزاميان لأن `PE32+` يوسّع حقولًا مثل `ImageBase` و`SizeOfStackReserve` إلى `u64` ويزيل حقل `BaseOfData`، وأي طول أقصر يُرفض بـ `Truncated`.
+4. **الترويسة الاختيارية (`Optional Header`) بنهج Fail-Closed:** طولها `SizeOfOptionalHeader` وتغيب **فقط** عندما يكون `SizeOfOptionalHeader == 0` (ملف COFF صرف)؛ وعند أي قيمة `> 0` يجب التحقق من `Magic` لتمييز **`PE32` (`0x010B`)** (بحد أدنى **`>= 96`** بايت) و **`PE32+` (`0x020B`)** (بحد أدنى **`>= 112`** بايت) واستخراج `SizeOfHeaders` عند الإزاحة `+60` قبل قبول المقاطع (حتى عند `NumberOfSections == 0`) — وأي سحر تالف أو طول أقصر يُرفض فورًا بدل التراجع الصامت إلى `SizeOfHeaders = 0`.
 
-#### جدول المقاطع وترجمة العنوان النسبي (`RVA`)
+#### جدول المقاطع وعزل صفحات 4 KiB وترجمة العنوان النسبي (`RVA`)
 
-5. **جدول المقاطع (`Section Table`):** يبدأ مباشرة بعد الترويسة الاختيارية بطول `NumberOfSections × 40` بايت؛ لكل مقطع `PointerToRawData` و `SizeOfRawData` يجب فحصهما بـ `checked_add` والتأكد من بقاء جدول المقاطع وبياناته ضمن حدود الملف **دون أي تداخل مع ترويسات DOS/NT/COFF/Optional** (كما في ملفات PE المشوَّهة والـ Polyglots).
+5. **جدول المقاطع (`Section Table`)، حجز صفحات الترويسات، وعزل صفحات 4 KiB (`W^X`):**
+   - **حدود البيانات الخام (`Raw Bounds`):** يبدأ الجدول مباشرة بعد الترويسة الاختيارية بطول `NumberOfSections × 40` بايت؛ لكل مقطع بـ `SizeOfRawData > 0` نرفض `PointerToRawData < section_table_end` (`SectionOverlapsHeaders`) ونتحقق من `PointerToRawData + SizeOfRawData` بـ `checked_add` داخل `raw` (`SectionOutOfBounds`).
+   - **حجم التعيين الافتراضي (`mapped_size` لتخطيط الصفحات):** نعرّف الحجم الافتراضي الفعلي لكل مقطع بـ **`mapped_size = if VirtualSize == 0 { SizeOfRawData } else { VirtualSize }`** لمنع مقاطع COFF ذات `VirtualSize == 0` من تجاوز فحص الصفحات، ونفحص فيضان `VirtualAddress + mapped_size` وتقريبه لأعلى مضاعف `0x1000` بدقة **`u32`** (`VirtualAddressOverflow`).
+   - **حجز صفحات ترويسات PE الافتراضية (`VirtualHeaderOverlap`):** نحجز نطاق RVA **`[0, align_up_4k(max(section_table_end, SizeOfHeaders)))`** عبر `checked_next_multiple_of(0x1000)` (مع الاعتماد على `section_table_end` فقط عند `SizeOfOptionalHeader == 0`) ونرفض أي مقطع ذي `mapped_size > 0` يبدأ قبل نهاية صفحات الترويسات.
+   - **عزل صفحات 4 KiB ورفض `W^X`:** نرفض أي مقطع يجمع `IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE` (`WritableExecutableSection`)، ونفرز نطاقات صفحات 4 KiB لجميع المقاطع المعيَّنة لرفض أي تداخل صفحي (`OverlappingSections`) يمنع كسر `W^X` على مستوى الصفحة.
 6. **ترجمة العنوان النسبي الافتراضي (`RVA`) إلى إزاحة الملف (`File Offset`):**
-   - **حساب الحدّ القابل للتعيين (`mapped_size`):** للوصول إلى أي جدول داخل PE (مثل `Import/Export Directory`) من عنوانه `rva`، نحسب أولًا `mapped_size = if VirtualSize > 0 { VirtualSize.min(SizeOfRawData) } else { SizeOfRawData }` (لأن مقاطع COFF قد تضع `VirtualSize == 0` رغم احتوائها على بيانات خام، بينما يمنع `min` تعيين عناوين RVA داخل ذيل حشو محاذاة الملف `File-Alignment Padding`).
-   - **فحص النطاق والإزاحة:** نحسب `end = VirtualAddress.checked_add(mapped_size)?` ونتحقق من `VirtualAddress <= rva && rva < end` قبل `PointerToRawData.checked_add(rva.checked_sub(VirtualAddress)?)?`.
+   - **حدّ القراءة من الملف (`file_mapped_size` — مختلف عن `mapped_size` الصفحي أعلاه):** للوصول إلى جدول داخل PE (مثل `Import/Export Directory`) من عنوانه `rva`، نحسب `file_mapped_size = if VirtualSize > 0 { VirtualSize.min(SizeOfRawData) } else { SizeOfRawData }` لمنع القراءة من ذيل حشو محاذاة الملف (`File-Alignment Padding`).
+   - **فحص النطاق والإزاحة:** نحسب `end = VirtualAddress.checked_add(file_mapped_size)?` ونتحقق من `VirtualAddress <= rva && rva < end` قبل `PointerToRawData.checked_add(rva.checked_sub(VirtualAddress)?)?`.
    - **منطقة `.bss` المصفَّرة (`Zero-Fill`):** إذا كان `VirtualSize > SizeOfRawData` ووقع `rva` بينهما، فهذه منطقة **`.bss` مُصفَّرة عند التحميل** لا وجود لبايتاتها في الملف، ويجب عدم قراءتها من شريحة الملف أبدًا.
 
 ---
@@ -424,8 +430,8 @@ fn main() {}
 
 | المكوّن | التوقيع السحري (Magic) والخطر الأكبر | التحصين الإجباري في Rust |
 | --- | --- | --- |
-| **ELF (Linux/Unix)** | `\x7FELF`؛ جداول المقاطع (`e_shoff + e_shentsize * e_shnum`) عرضة لفيضان `u64` والتمويه عن `Program Headers` | اعتمد `Program Headers` أولًا + `checked_mul` + `checked_add` + `usize::try_from` + `slice.get()` |
-| **PE (Windows)** | `MZ` ثم مؤشر `e_lfanew` إلى `PE\0\0`؛ إزاحة `e_lfanew` أو مقاطع Section Table قد تشير خارج الملف أو تتداخل | فحص `e_lfanew` بـ `checked_add(4)` ثم `get(off..end)` دون أي فهرسة مباشرة، وفحص كل `PointerToRawData + SizeOfRawData` |
+| **ELF (Linux/Unix)** | `\x7FELF`؛ جداول المقاطع (`e_shoff + e_shentsize * e_shnum`) وترقيم `shdr[0]` عرضة لفيضان `u64` والتمويه عن `Program Headers` | اعتمد `Program Headers` أولًا + تحقق موحّد لـ `shdr[0]` (`SHN_XINDEX`/`PN_XNUM`) + عزل صفحات 4 KiB لشرائح `PT_LOAD` و`W^X` + `checked_*` و`usize::try_from` و`slice.get()` |
+| **PE (Windows)** | `MZ` ثم مؤشر `e_lfanew` إلى `PE\0\0`؛ ترويسات اختيارية مشوَّهة أو مقاطع تتداخل مع صفحات الترويسات أو تكسر `W^X` | فحص `e_lfanew >= 64` + تحقق Fail-Closed من `OptionalHeader` + حجز صفحات RVA للترويسات + عزل صفحات 4 KiB و`W^X` + فحص `PointerToRawData + SizeOfRawData` بـ `checked_*` |
 | **آلة البايت كود (VM)** | حلقات لا نهائية، تعمّق المكدس، تجاوز الذاكرة، استغلال استدعاءات المضيف، وفيضان حسابي | **`fuel`** + **`MAX_STACK` / `MAX_MEM`** + **صلاحيات Hostcall صريحة** + `checked_*` + `code.get(ip)` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟

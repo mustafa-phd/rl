@@ -566,8 +566,69 @@ pub(crate) mod tests {
         );
         fuzz_parse_binary(&zero_vsize_wx_pe);
 
-        // 6) تغطية حتمية لجميع متغيرات Elf64PhdrMutation بترتيبَي Little-Endian و Big-Endian
-        for variant in 0u8..6u8 {
+        // 6) اختبارات تراجع fail-closed لترويسة PE الاختيارية (سحر تالف، أطوال مبتورة 1/2/95/111، و0 مقاطع)
+        let build_pe_opt = |num_sections: u16, opt_size: u16, magic: Option<u16>| -> Vec<u8> {
+            let opt_start = 80 + 4 + 20;
+            let headers_end = opt_start + usize::from(opt_size);
+            let section_table_end = headers_end + usize::from(num_sections) * 40;
+            let mut pe = vec![0u8; section_table_end + 128];
+            pe[0..2].copy_from_slice(b"MZ");
+            pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+            pe[80..84].copy_from_slice(b"PE\0\0");
+            pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+            pe[86..88].copy_from_slice(&num_sections.to_le_bytes());
+            pe[100..102].copy_from_slice(&opt_size.to_le_bytes());
+            if let Some(m) = magic
+                && usize::from(opt_size) >= 2
+            {
+                pe[opt_start..opt_start + 2].copy_from_slice(&m.to_le_bytes());
+            }
+            if num_sections > 0 {
+                let s = headers_end;
+                pe[s..s + 8].copy_from_slice(b".text\0\0\0");
+                pe[s + 8..s + 12].copy_from_slice(&64u32.to_le_bytes());
+                pe[s + 12..s + 16].copy_from_slice(&0x2000u32.to_le_bytes());
+                pe[s + 16..s + 20].copy_from_slice(&32u32.to_le_bytes());
+                pe[s + 20..s + 24].copy_from_slice(&(section_table_end as u32).to_le_bytes());
+                pe[s + 36..s + 40].copy_from_slice(
+                    &(binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE)
+                        .to_le_bytes(),
+                );
+            }
+            pe
+        };
+
+        for num_sections in [0u16, 1u16] {
+            let bad_magic_pe = build_pe_opt(num_sections, 112, Some(0x0107));
+            let coff = binary_vm::parse_pe_coff_header(&bad_magic_pe).unwrap();
+            assert_eq!(
+                binary_vm::parse_pe_section_headers(&bad_magic_pe, &coff),
+                Err(binary_vm::PeSectionError::Parse(
+                    binary_vm::BinaryParseError::InvalidOptionalHeaderMagic(0x0107)
+                ))
+            );
+            fuzz_parse_binary(&bad_magic_pe);
+
+            for (opt_size, magic) in [
+                (1u16, None),
+                (2, Some(binary_vm::PE32_OPTIONAL_MAGIC)),
+                (95, Some(binary_vm::PE32_OPTIONAL_MAGIC)),
+                (111, Some(binary_vm::PE32_PLUS_OPTIONAL_MAGIC)),
+            ] {
+                let trunc_pe = build_pe_opt(num_sections, opt_size, magic);
+                let coff = binary_vm::parse_pe_coff_header(&trunc_pe).unwrap();
+                assert_eq!(
+                    binary_vm::parse_pe_section_headers(&trunc_pe, &coff),
+                    Err(binary_vm::PeSectionError::Parse(
+                        binary_vm::BinaryParseError::Truncated
+                    ))
+                );
+                fuzz_parse_binary(&trunc_pe);
+            }
+        }
+
+        // 7) تغطية حتمية لجميع متغيرات Elf64PhdrMutation الثمانية بترتيبَي Little-Endian و Big-Endian
+        for variant in 0u8..8u8 {
             for endian_byte in [0u8, 1u8] {
                 let mut seed = vec![variant, endian_byte];
                 seed.extend_from_slice(&[

@@ -19,6 +19,9 @@ pub const ELF64_SHDR_MIN_SIZE: u16 = 64;
 /// قيمة `SHN_XINDEX` القياسية (`0xFFFF`) التي تشير إلى ترقيم المقاطع الموسَّع عند `e_shnum == 0`.
 pub const SHN_XINDEX: u16 = 0xFFFF;
 
+/// قيمة `PN_XNUM` القياسية (`0xFFFF`) التي تشير إلى قراءة عدد ترويسات البرنامج الفعلي من `shdr[0].sh_info`.
+pub const PN_XNUM: u16 = 0xFFFF;
+
 /// حجم الصفحة الافتراضية الأساسي (4 KiB) لعزل شرائح `PT_LOAD` وسياسة `W^X` على مستوى الصفحة.
 pub const ELF64_PAGE_SIZE: u64 = PAGE_SIZE_4K;
 
@@ -56,12 +59,107 @@ pub struct Elf64Header {
     pub e_shstrndx: u16,
 }
 
+/// الأعداد والفهارس المحسومة لجداول `ELF64` بعد حلّ الترقيم الموسَّع عبر `shdr[0]`
+/// (`PN_XNUM` من `shdr[0].sh_info`، و`e_shnum == 0` من `shdr[0].sh_size`، و`SHN_XINDEX` من `shdr[0].sh_link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedElf64TableCounts {
+    pub phnum: u64,
+    pub shnum: u64,
+    pub shstrndx: u32,
+}
+
 impl Elf64Header {
-    /// يقتطع شريحة جدول ترويسات البرنامج (`Program Header Table`) صفري النسخ
-    /// مع التحقق من عدم تداخله مع ترويسة `ELF64` (`e_phoff >= 64`) ومن `e_phentsize == 56`
-    /// بالضبط عند `e_phnum > 0` ومن حدود الملف.
-    pub fn program_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
-        if self.e_phnum == 0 {
+    /// يحلّ أعداد وفهارس جداول `ELF64` وفق معيار ELF gABI بقراءة `shdr[0]` مرةً واحدةً على الأكثر:
+    /// - عند `e_phnum == PN_XNUM` (`0xFFFF`): يقرأ عدد ترويسات البرنامج الفعلي من `shdr[0].sh_info` (`44..48`).
+    /// - عند `e_shnum == 0` مع `e_shoff != 0` أو `e_shstrndx == SHN_XINDEX`: يقرأ `shdr[0].sh_size` (`32..40`)،
+    ///   ويتحقق من `e_shstrndx` سواء كان فهرسًا مباشرًا `< ext_shnum` أو `SHN_XINDEX` عبر `shdr[0].sh_link` (`40..44`).
+    /// - عند `e_shnum == 0` مع `e_shoff == 0`: يقبل فقط `e_shstrndx == 0` (ملف مجرَّد) ويرفض أي قيمة أخرى.
+    pub fn resolve_table_counts(
+        &self,
+        raw: &[u8],
+    ) -> Result<ResolvedElf64TableCounts, BinaryParseError> {
+        let need_shdr0 = self.e_phnum == PN_XNUM
+            || (self.e_shnum == 0 && (self.e_shoff != 0 || self.e_shstrndx == SHN_XINDEX));
+        let shdr0 = if need_shdr0 {
+            if self.e_shoff < ELF64_HEADER_LEN as u64 {
+                return Err(BinaryParseError::OverlappingHeaderRegion);
+            }
+            if self.e_shentsize < ELF64_SHDR_MIN_SIZE {
+                return Err(BinaryParseError::InvalidSectionHeaderSize(self.e_shentsize));
+            }
+            Some(slice_checked_region(
+                raw,
+                self.e_shoff,
+                1,
+                u64::from(self.e_shentsize),
+            )?)
+        } else {
+            None
+        };
+
+        let phnum = if self.e_phnum == PN_XNUM {
+            let sh0 = shdr0.ok_or(BinaryParseError::OverlappingHeaderRegion)?;
+            u64::from(read_u32_endian(sh0, 44, self.is_little_endian)?)
+        } else {
+            u64::from(self.e_phnum)
+        };
+
+        let (shnum, shstrndx) = if self.e_shnum == 0 {
+            if let Some(sh0) = shdr0 {
+                let ext_shnum = read_u64_endian(sh0, 32, self.is_little_endian)?;
+                let resolved_shstrndx = if self.e_shstrndx == SHN_XINDEX {
+                    let ext_shstrndx = read_u32_endian(sh0, 40, self.is_little_endian)?;
+                    if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
+                        return Err(BinaryParseError::InvalidSectionStringIndex {
+                            shstrndx: self.e_shstrndx,
+                            shnum: self.e_shnum,
+                        });
+                    }
+                    ext_shstrndx
+                } else if self.e_shstrndx != 0 {
+                    if u64::from(self.e_shstrndx) >= ext_shnum {
+                        return Err(BinaryParseError::InvalidSectionStringIndex {
+                            shstrndx: self.e_shstrndx,
+                            shnum: self.e_shnum,
+                        });
+                    }
+                    u32::from(self.e_shstrndx)
+                } else {
+                    0
+                };
+                (ext_shnum, resolved_shstrndx)
+            } else {
+                if self.e_shstrndx != 0 {
+                    return Err(BinaryParseError::InvalidSectionStringIndex {
+                        shstrndx: self.e_shstrndx,
+                        shnum: self.e_shnum,
+                    });
+                }
+                (0, 0)
+            }
+        } else {
+            if self.e_shstrndx != 0 && self.e_shstrndx >= self.e_shnum {
+                return Err(BinaryParseError::InvalidSectionStringIndex {
+                    shstrndx: self.e_shstrndx,
+                    shnum: self.e_shnum,
+                });
+            }
+            (u64::from(self.e_shnum), u32::from(self.e_shstrndx))
+        };
+
+        Ok(ResolvedElf64TableCounts {
+            phnum,
+            shnum,
+            shstrndx,
+        })
+    }
+
+    fn program_table_for_count<'a>(
+        &self,
+        raw: &'a [u8],
+        phnum: u64,
+    ) -> Result<&'a [u8], BinaryParseError> {
+        if phnum == 0 {
             return Ok(&[]);
         }
         if self.e_phoff < ELF64_HEADER_LEN as u64 {
@@ -70,12 +168,15 @@ impl Elf64Header {
         if self.e_phentsize != ELF64_PHDR_MIN_SIZE {
             return Err(BinaryParseError::InvalidProgramHeaderSize(self.e_phentsize));
         }
-        slice_checked_region(
-            raw,
-            self.e_phoff,
-            u64::from(self.e_phnum),
-            u64::from(self.e_phentsize),
-        )
+        slice_checked_region(raw, self.e_phoff, phnum, u64::from(self.e_phentsize))
+    }
+
+    /// يقتطع شريحة جدول ترويسات البرنامج (`Program Header Table`) صفري النسخ
+    /// مع دعم `PN_XNUM` (`0xFFFF` عبر `shdr[0].sh_info`) والتحقق من عدم تداخله مع ترويسة `ELF64`
+    /// (`e_phoff >= 64`) ومن `e_phentsize == 56` بالضبط عند وجود ترويسات برنامج ومن حدود الملف.
+    pub fn program_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
+        let counts = self.resolve_table_counts(raw)?;
+        self.program_table_for_count(raw, counts.phnum)
     }
 
     /// يقتطع شريحة جدول المقاطع (`Section Header Table`) صفري النسخ بعد التحقق
@@ -83,31 +184,9 @@ impl Elf64Header {
     /// ومن عدم حدوث فيضان في `shnum * e_shentsize`، مع دعم ترقيم المقاطع الموسَّع
     /// عبر `shdr[0].sh_size` و`shdr[0].sh_link` عند `e_shnum == 0`.
     pub fn section_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
-        if self.e_shnum == 0 {
-            if self.e_shoff == 0 && self.e_shstrndx != SHN_XINDEX {
-                return Ok(&[]);
-            }
-            if self.e_shoff < ELF64_HEADER_LEN as u64 {
-                return Err(BinaryParseError::OverlappingHeaderRegion);
-            }
-            if self.e_shentsize < ELF64_SHDR_MIN_SIZE {
-                return Err(BinaryParseError::InvalidSectionHeaderSize(self.e_shentsize));
-            }
-            let shdr0 = slice_checked_region(raw, self.e_shoff, 1, u64::from(self.e_shentsize))?;
-            let ext_shnum = read_u64_endian(shdr0, 32, self.is_little_endian)?;
-            if self.e_shstrndx == SHN_XINDEX {
-                let ext_shstrndx = read_u32_endian(shdr0, 40, self.is_little_endian)?;
-                if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
-                    return Err(BinaryParseError::InvalidSectionStringIndex {
-                        shstrndx: self.e_shstrndx,
-                        shnum: self.e_shnum,
-                    });
-                }
-            }
-            if ext_shnum == 0 {
-                return Ok(&[]);
-            }
-            return slice_checked_region(raw, self.e_shoff, ext_shnum, u64::from(self.e_shentsize));
+        let counts = self.resolve_table_counts(raw)?;
+        if counts.shnum == 0 {
+            return Ok(&[]);
         }
         if self.e_shoff < ELF64_HEADER_LEN as u64 {
             return Err(BinaryParseError::OverlappingHeaderRegion);
@@ -115,12 +194,7 @@ impl Elf64Header {
         if self.e_shentsize < ELF64_SHDR_MIN_SIZE {
             return Err(BinaryParseError::InvalidSectionHeaderSize(self.e_shentsize));
         }
-        slice_checked_region(
-            raw,
-            self.e_shoff,
-            u64::from(self.e_shnum),
-            u64::from(self.e_shentsize),
-        )
+        slice_checked_region(raw, self.e_shoff, counts.shnum, u64::from(self.e_shentsize))
     }
 }
 
@@ -168,33 +242,11 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
         e_shstrndx: read_u16_endian(hdr, 62, is_little_endian)?,
     };
 
-    if parsed.e_shnum == 0 && parsed.e_shstrndx == SHN_XINDEX {
-        if parsed.e_shoff < ELF64_HEADER_LEN as u64 {
-            return Err(BinaryParseError::OverlappingHeaderRegion);
-        }
-        if parsed.e_shentsize < ELF64_SHDR_MIN_SIZE {
-            return Err(BinaryParseError::InvalidSectionHeaderSize(
-                parsed.e_shentsize,
-            ));
-        }
-        let shdr0 = slice_checked_region(raw, parsed.e_shoff, 1, u64::from(parsed.e_shentsize))?;
-        let ext_shnum = read_u64_endian(shdr0, 32, is_little_endian)?;
-        let ext_shstrndx = read_u32_endian(shdr0, 40, is_little_endian)?;
-        if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
-            return Err(BinaryParseError::InvalidSectionStringIndex {
-                shstrndx: parsed.e_shstrndx,
-                shnum: parsed.e_shnum,
-            });
-        }
-    } else if parsed.e_shstrndx != 0 && parsed.e_shstrndx >= parsed.e_shnum {
-        return Err(BinaryParseError::InvalidSectionStringIndex {
-            shstrndx: parsed.e_shstrndx,
-            shnum: parsed.e_shnum,
-        });
-    }
+    // حلّ موحّد للترقيم الموسَّع (PN_XNUM و e_shnum == 0 و SHN_XINDEX) بقراءة واحدة لـ shdr[0]
+    let counts = parsed.resolve_table_counts(raw)?;
 
     // التحقق الإجباري من حدود جدول Program Headers (رؤية المحمّل الفعلية في النواة)
-    let _ = parsed.program_table(raw)?;
+    let _ = parsed.program_table_for_count(raw, counts.phnum)?;
     Ok(parsed)
 }
 
@@ -265,13 +317,13 @@ pub fn parse_elf64_program_headers(
     hdr: &Elf64Header,
 ) -> Result<Vec<Elf64ProgramHeader>, PhdrError> {
     let table = hdr.program_table(raw)?;
-    if hdr.e_phnum == 0 {
+    if table.is_empty() {
         return Ok(Vec::new());
     }
     let entry_size = usize::from(hdr.e_phentsize);
     let is_le = hdr.is_little_endian;
 
-    let mut out = Vec::with_capacity(usize::from(hdr.e_phnum));
+    let mut out = Vec::with_capacity(table.len() / entry_size);
     let mut load_ranges: Vec<PageInterval> = Vec::new();
     for (index, entry) in table.chunks_exact(entry_size).enumerate() {
         let phdr = Elf64ProgramHeader {
@@ -474,6 +526,179 @@ mod tests {
             let hdr_trunc = parse_elf64_header(&truncated_ext_table).unwrap();
             assert_eq!(
                 hdr_trunc.section_table(&truncated_ext_table),
+                Err(BinaryParseError::OutOfBounds)
+            );
+        }
+    }
+
+    #[test]
+    fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
+        for is_le in [true, false] {
+            let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
+                let b = if is_le {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                };
+                buf[off..off + 2].copy_from_slice(&b);
+            };
+            let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
+                let b = if is_le {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                };
+                buf[off..off + 4].copy_from_slice(&b);
+            };
+            let put_u64 = |buf: &mut [u8], off: usize, v: u64| {
+                let b = if is_le {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                };
+                buf[off..off + 8].copy_from_slice(&b);
+            };
+            let write_phdr = |buf: &mut [u8],
+                              base: usize,
+                              p_type: u32,
+                              p_flags: u32,
+                              p_offset: u64,
+                              p_vaddr: u64,
+                              p_filesz: u64,
+                              p_memsz: u64,
+                              p_align: u64| {
+                put_u32(buf, base, p_type);
+                put_u32(buf, base + 4, p_flags);
+                put_u64(buf, base + 8, p_offset);
+                put_u64(buf, base + 16, p_vaddr);
+                put_u64(buf, base + 32, p_filesz);
+                put_u64(buf, base + 40, p_memsz);
+                put_u64(buf, base + 48, p_align);
+            };
+
+            // 1) e_shnum == 0 مع فهرس e_shstrndx مباشر (1 < shdr[0].sh_size == 2) يُقبل ويقتطع جدول المقاطع
+            let mut direct_shstrndx = build_xindex_elf(is_le, 64, 64, 2, 0, 64 + 128);
+            put_u16(&mut direct_shstrndx, 62, 1);
+            let hdr = parse_elf64_header(&direct_shstrndx).unwrap();
+            assert_eq!(
+                hdr.resolve_table_counts(&direct_shstrndx),
+                Ok(ResolvedElf64TableCounts {
+                    phnum: 0,
+                    shnum: 2,
+                    shstrndx: 1,
+                })
+            );
+            assert_eq!(hdr.section_table(&direct_shstrndx).unwrap().len(), 128);
+
+            // فهرس مباشر >= shdr[0].sh_size يُرفض بـ InvalidSectionStringIndex
+            let mut bad_direct = direct_shstrndx.clone();
+            put_u16(&mut bad_direct, 62, 2);
+            assert_eq!(
+                parse_elf64_header(&bad_direct),
+                Err(BinaryParseError::InvalidSectionStringIndex {
+                    shstrndx: 2,
+                    shnum: 0,
+                })
+            );
+
+            // 2) PN_XNUM (e_phnum == 0xFFFF) يقرأ عدد ترويسات البرنامج من shdr[0].sh_info
+            //    ويفحص W^X والمحاذاة وعزل الصفحات دون تخصيص 65,535 مدخلًا
+            let mut pn_xnum_elf = vec![0u8; 0x3000];
+            pn_xnum_elf[0..4].copy_from_slice(b"\x7fELF");
+            pn_xnum_elf[4] = 2;
+            pn_xnum_elf[5] = if is_le { 1 } else { 2 };
+            pn_xnum_elf[6] = 1;
+            put_u16(&mut pn_xnum_elf, 16, 3);
+            put_u16(&mut pn_xnum_elf, 18, if is_le { 0x3E } else { 0x16 });
+            put_u32(&mut pn_xnum_elf, 20, 1);
+            put_u64(&mut pn_xnum_elf, 32, 64); // e_phoff = 64
+            put_u64(&mut pn_xnum_elf, 40, 0x2000); // e_shoff = 0x2000
+            put_u16(&mut pn_xnum_elf, 52, ELF64_HEADER_LEN as u16);
+            put_u16(&mut pn_xnum_elf, 54, ELF64_PHDR_MIN_SIZE);
+            put_u16(&mut pn_xnum_elf, 56, PN_XNUM);
+            put_u16(&mut pn_xnum_elf, 58, ELF64_SHDR_MIN_SIZE);
+            put_u16(&mut pn_xnum_elf, 60, 0); // e_shnum = 0
+            put_u16(&mut pn_xnum_elf, 62, 1); // direct e_shstrndx = 1
+            // shdr[0] عند 0x2000: sh_size = 2, sh_link = 0, sh_info = 2 (عدد Program Headers)
+            put_u64(&mut pn_xnum_elf, 0x2000 + 32, 2);
+            put_u32(&mut pn_xnum_elf, 0x2000 + 44, 2);
+            write_phdr(
+                &mut pn_xnum_elf,
+                64,
+                PT_LOAD,
+                PF_R | PF_X,
+                0x1000,
+                0x40_1000,
+                64,
+                64,
+                0x1000,
+            );
+            write_phdr(
+                &mut pn_xnum_elf,
+                64 + 56,
+                PT_LOAD,
+                PF_R | PF_W,
+                0x1800,
+                0x40_2800,
+                64,
+                64,
+                0x1000,
+            );
+
+            let hdr_pn = parse_elf64_header(&pn_xnum_elf).unwrap();
+            assert_eq!(hdr_pn.e_phnum, PN_XNUM);
+            assert_eq!(
+                hdr_pn.resolve_table_counts(&pn_xnum_elf),
+                Ok(ResolvedElf64TableCounts {
+                    phnum: 2,
+                    shnum: 2,
+                    shstrndx: 1,
+                })
+            );
+            assert_eq!(hdr_pn.program_table(&pn_xnum_elf).unwrap().len(), 112);
+            assert_eq!(
+                parse_elf64_program_headers(&pn_xnum_elf, &hdr_pn)
+                    .unwrap()
+                    .len(),
+                2
+            );
+
+            // انتهاك W^X داخل جدول PN_XNUM يُرفض
+            let mut pn_rwx = pn_xnum_elf.clone();
+            put_u32(&mut pn_rwx, 64 + 4, PF_R | PF_W | PF_X);
+            assert_eq!(
+                parse_elf64_program_headers(&pn_rwx, &hdr_pn),
+                Err(PhdrError::WritableExecutableSegment {
+                    index: 0,
+                    p_type: PT_LOAD,
+                })
+            );
+
+            // shdr[0].sh_info == 0 يعيد جدول ترويسات برنامج فارغًا حتى لو كان e_phoff == 0
+            let mut pn_zero_info = pn_xnum_elf.clone();
+            put_u64(&mut pn_zero_info, 32, 0);
+            put_u16(&mut pn_zero_info, 54, 0);
+            put_u32(&mut pn_zero_info, 0x2000 + 44, 0);
+            let hdr_zero_info = parse_elf64_header(&pn_zero_info).unwrap();
+            assert_eq!(hdr_zero_info.program_table(&pn_zero_info), Ok(&[][..]));
+            assert!(
+                parse_elf64_program_headers(&pn_zero_info, &hdr_zero_info)
+                    .unwrap()
+                    .is_empty()
+            );
+
+            // PN_XNUM دون shdr[0] صالح (e_shoff == 0 أو < 64 أو مبتور) يُرفض
+            let mut pn_no_shdr0 = pn_xnum_elf.clone();
+            put_u64(&mut pn_no_shdr0, 40, 0);
+            put_u16(&mut pn_no_shdr0, 62, 0);
+            assert_eq!(
+                parse_elf64_header(&pn_no_shdr0),
+                Err(BinaryParseError::OverlappingHeaderRegion)
+            );
+            let mut pn_trunc_shdr0 = pn_xnum_elf;
+            pn_trunc_shdr0.truncate(0x2000 + 48);
+            assert_eq!(
+                parse_elf64_header(&pn_trunc_shdr0),
                 Err(BinaryParseError::OutOfBounds)
             );
         }
