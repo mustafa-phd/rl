@@ -782,12 +782,13 @@ pub trait TaskRepository {
     fn count(&self) -> usize;
 }
 
-/// فهرس مهام يجمع `BTreeMap` (ترتيب حتمي واستعلامات مجال)، و `HashMap` مع `Entry API` (عدّ لكل مستخدم)،
+/// فهرس مهام يجمع `BTreeMap` (ترتيب حتمي واستعلامات مجال)، وفهرسًا ثانويًا
+/// `HashMap<UserId, BTreeSet<TaskId>>` (عدّ `O(1)` واسترجاع مهام المستخدم بترتيب حتمي دون مسح كامل)،
 /// و `BTreeSet` (وسوم مرتّبة وفريدة).
 #[derive(Debug, Default)]
 pub struct TaskIndex {
     tasks: BTreeMap<TaskId, Task>,
-    counts_by_user: HashMap<UserId, usize>,
+    tasks_by_user: HashMap<UserId, BTreeSet<TaskId>>,
     tags: BTreeSet<String>,
 }
 
@@ -797,7 +798,7 @@ impl TaskIndex {
         Self::default()
     }
 
-    /// يدرج مهمة جديدة ويرفض التكرار ببحث واحد عبر `Entry API`، مع تحديث عدّاد المستخدم.
+    /// يدرج مهمة جديدة ويرفض التكرار ببحث واحد عبر `Entry API`، مع تحديث فهرس المستخدم وتفادي نسخ الوسوم المعروفة.
     pub fn insert(&mut self, task: Task) -> Result<(), AuthError> {
         let id = task.id;
         match self.tasks.entry(id) {
@@ -805,10 +806,12 @@ impl TaskIndex {
             Entry::Vacant(slot) => {
                 let owner = task.owner;
                 for tag in &task.tags {
-                    self.tags.insert(tag.clone());
+                    if !self.tags.contains(tag.as_str()) {
+                        self.tags.insert(tag.clone());
+                    }
                 }
                 slot.insert(task);
-                *self.counts_by_user.entry(owner).or_insert(0) += 1;
+                self.tasks_by_user.entry(owner).or_default().insert(id);
                 Ok(())
             }
         }
@@ -821,9 +824,9 @@ impl TaskIndex {
         Ok(())
     }
 
-    /// يعيد عدد مهام مستخدم محدد بـ `O(1)` متوقّع عبر `HashMap`.
+    /// يعيد عدد مهام مستخدم محدد بـ `O(1)` متوقّع عبر الفهرس الثانوي `tasks_by_user`.
     pub fn user_task_count(&self, user: UserId) -> usize {
-        self.counts_by_user.get(&user).copied().unwrap_or(0)
+        self.tasks_by_user.get(&user).map_or(0, BTreeSet::len)
     }
 
     /// يعيد مكررًا كسولًا ومرتّبًا حتميًا للمهام ضمن مجال معرّفات عبر `BTreeMap::range`.
@@ -842,9 +845,14 @@ impl TaskIndex {
         self.tasks.values().filter(move |task| predicate(task))
     }
 
-    /// يعيد مكررًا للمهام المملوكة لمستخدم معيّن.
+    /// يعيد مكررًا كسولًا ومرتّبًا حتميًا حسب `TaskId` للمهام المملوكة لمستخدم معيّن عبر الفهرس الثانوي
+    /// (`O(k_user log N)` و `O(1)` عند غياب مهام للمستخدم دون مسح كامل للفهرس).
     pub fn tasks_for_user(&self, user: UserId) -> impl Iterator<Item = &Task> {
-        self.filter_tasks(move |task| task.owner == user)
+        self.tasks_by_user
+            .get(&user)
+            .into_iter()
+            .flat_map(|ids| ids.iter())
+            .filter_map(|id| self.tasks.get(id))
     }
 
     /// يعدّ المهام المطابقة لشرط محدّد باستخدام مكرر صفري التكلفة.

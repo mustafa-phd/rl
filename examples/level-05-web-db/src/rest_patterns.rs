@@ -207,23 +207,28 @@ impl IdempotencyStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         guard.store.prune_expired(now_unix);
-        if let Some(occ) = guard.store.occupied_entry(&blinded_key) {
-            if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
-                occ.remove();
-            } else {
-                let existing = occ.get();
-                if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
-                    return Err(RestPatternError::PayloadMismatch);
-                }
-                return match &existing.state {
-                    EntryState::InFlight => Err(RestPatternError::InFlightConflict),
-                    EntryState::Completed(resp) => Ok(IdempotencyDecision::Replay(resp.clone())),
-                };
-            }
-        }
-
         let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
         let generation = match guard.store.entry(blinded_key.clone()) {
+            TtlEntry::Occupied(mut occ) => {
+                if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
+                    *occ.get_mut() = IdempotencyRecord {
+                        request_fingerprint: fp,
+                        state: EntryState::InFlight,
+                    };
+                    occ.update_expiry(Some(expires_at_unix))
+                } else {
+                    let existing = occ.get();
+                    if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
+                        return Err(RestPatternError::PayloadMismatch);
+                    }
+                    return match &existing.state {
+                        EntryState::InFlight => Err(RestPatternError::InFlightConflict),
+                        EntryState::Completed(resp) => {
+                            Ok(IdempotencyDecision::Replay(resp.clone()))
+                        }
+                    };
+                }
+            }
             TtlEntry::Vacant(vac) => vac
                 .insert(
                     IdempotencyRecord {
@@ -233,7 +238,6 @@ impl IdempotencyStore {
                     expires_at_unix,
                 )
                 .map_err(|_| RestPatternError::StoreCapacityExceeded)?,
-            TtlEntry::Occupied(_) => unreachable!("key was verified absent or removed above"),
         };
 
         Ok(IdempotencyDecision::Proceed(IdempotencyLease {

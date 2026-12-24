@@ -18,6 +18,7 @@ fn level_02_auth_fsm_hot_paths_perform_zero_heap_allocations()
 -> Result<(), Box<dyn std::error::Error>> {
     audit_log_record_performs_zero_heap_allocations_when_pre_reserved()?;
     hot_path_auth_session_and_incident_transitions_perform_zero_heap_allocations()?;
+    secondary_indexes_and_repeated_tag_insert_perform_zero_heap_allocations()?;
     Ok(())
 }
 
@@ -185,5 +186,104 @@ fn hot_path_auth_session_and_incident_transitions_perform_zero_heap_allocations(
             AuditEvent::IncidentContained { incident_id },
         ]
     );
+    Ok(())
+}
+
+fn secondary_indexes_and_repeated_tag_insert_perform_zero_heap_allocations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let alice = UserId::new(10)?;
+    let bob = UserId::new(20)?;
+    let ghost = UserId::new(999)?;
+
+    let mut index = TaskIndex::new();
+    // Seed tasks and tags so BTreeMap/BTreeSet leaf nodes and HashMap entry for `alice` are warmed.
+    index.insert(Task::new(
+        TaskId::new(30)?,
+        alice,
+        "seed-alice-1",
+        5,
+        &["security", "rust", "auth"],
+    )?)?;
+    index.insert(Task::new(
+        TaskId::new(10)?,
+        alice,
+        "seed-alice-2",
+        4,
+        &["ops"],
+    )?)?;
+    index.insert(Task::new(
+        TaskId::new(20)?,
+        bob,
+        "seed-bob-1",
+        3,
+        &["security"],
+    )?)?;
+
+    // 1. TaskIndex::tasks_for_user performs zero allocations and preserves deterministic TaskId order.
+    let mut observed_ids = [0u64; 2];
+    let matched_count = ALLOC.assert_zero_allocs("tasks_for_user matching", || {
+        let mut count = 0usize;
+        for task in index.tasks_for_user(alice) {
+            observed_ids[count] = task.id().get();
+            count += 1;
+        }
+        count
+    });
+    assert_eq!(matched_count, 2);
+    assert_eq!(observed_ids, [10, 30]);
+
+    let absent_count = ALLOC.assert_zero_allocs("tasks_for_user absent", || {
+        index.tasks_for_user(ghost).count()
+    });
+    assert_eq!(absent_count, 0);
+
+    // 2. Repeated-tag TaskIndex::insert performs zero allocations when tags already exist
+    //    and underlying BTreeMap/BTreeSet leaf nodes have capacity.
+    let repeated_tag_task = Task::new(
+        TaskId::new(15)?,
+        alice,
+        "repeated-tag-task",
+        6,
+        &["security", "rust", "auth", "ops"],
+    )?;
+    ALLOC.assert_zero_allocs("TaskIndex::insert with repeated tags", || {
+        index.insert(repeated_tag_task)
+    })?;
+    assert_eq!(index.user_task_count(alice), 3);
+
+    // 3. IncidentStore::active_incidents performs zero allocations (both non-empty and empty).
+    let audit = AuditLog::with_capacity(16);
+    let mut incidents = IncidentStore::new();
+    let i1 = IncidentId::new(300)?;
+    let i2 = IncidentId::new(100)?;
+    let i3 = IncidentId::new(200)?;
+    incidents.insert(IncidentRecord::new(i1, "gw", "alert-1", "siem")?, &audit)?;
+    incidents.insert(IncidentRecord::new(i2, "gw", "alert-2", "siem")?, &audit)?;
+    incidents.insert(IncidentRecord::new(i3, "gw", "alert-3", "siem")?, &audit)?;
+    incidents.triage(i3, alice, IncidentSeverity::Low, &audit)?;
+    incidents.contain(i3, 1_735_200_000, &audit)?;
+    incidents.resolve(i3, "false positive", &audit)?;
+
+    let mut active_ids = [0u64; 2];
+    let active_count = ALLOC.assert_zero_allocs("active_incidents non-empty", || {
+        let mut count = 0usize;
+        for rec in incidents.active_incidents() {
+            active_ids[count] = rec.id().get();
+            count += 1;
+        }
+        count
+    });
+    assert_eq!(active_count, 2);
+    assert_eq!(active_ids, [100, 300]);
+
+    for id in [i1, i2] {
+        incidents.triage(id, alice, IncidentSeverity::Low, &audit)?;
+        incidents.contain(id, 1_735_200_001, &audit)?;
+        incidents.resolve(id, "resolved", &audit)?;
+    }
+    let empty_active = ALLOC.assert_zero_allocs("active_incidents empty", || {
+        incidents.active_incidents().count()
+    });
+    assert_eq!(empty_active, 0);
     Ok(())
 }

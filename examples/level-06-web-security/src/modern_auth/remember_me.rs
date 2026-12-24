@@ -2,7 +2,7 @@
 
 use secret_primitives::{CtDigest32, SecretString};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -72,7 +72,7 @@ impl fmt::Debug for RememberMeRecord {
 ///   جلسات «تذكّرني» لهذا المستخدم فورًا.
 pub struct RememberMeStore {
     records: KeyedTtlStore<RememberMeSelectorDomain, RememberMeRecord>,
-    user_sessions: HashMap<u64, Vec<BlindedKey<RememberMeSelectorDomain>>>,
+    user_sessions: HashMap<u64, HashSet<BlindedKey<RememberMeSelectorDomain>>>,
 }
 
 impl Drop for RememberMeStore {
@@ -112,14 +112,12 @@ impl RememberMeStore {
     }
 
     fn remove_from_user_index(
-        user_sessions: &mut HashMap<u64, Vec<BlindedKey<RememberMeSelectorDomain>>>,
+        user_sessions: &mut HashMap<u64, HashSet<BlindedKey<RememberMeSelectorDomain>>>,
         user_id: u64,
         key: &BlindedKey<RememberMeSelectorDomain>,
     ) {
         if let Some(keys) = user_sessions.get_mut(&user_id) {
-            if let Some(pos) = keys.iter().position(|k| k == key) {
-                keys.swap_remove(pos);
-            }
+            keys.remove(key);
             if keys.is_empty() {
                 user_sessions.remove(&user_id);
             }
@@ -185,29 +183,49 @@ impl RememberMeStore {
         }
         self.prune_expired(now_unix);
         let blinded = self.records.blinder().blind(selector);
-        if let Some(occ) = self.records.occupied_entry(&blinded) {
-            if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
-                let expired = occ.remove();
-                Self::remove_from_user_index(&mut self.user_sessions, expired.user_id, &blinded);
-            } else {
-                return Err(RememberMeError::DuplicateSelector);
-            }
-        }
-
+        let expires_at_unix = now_unix.saturating_add(ttl_secs);
         match self.records.entry(&blinded) {
-            TtlEntry::Occupied(_) => Err(RememberMeError::DuplicateSelector),
+            TtlEntry::Occupied(mut occ) => {
+                if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
+                    let old_user_id = occ.get().user_id;
+                    let validator_hash = Self::hash_validator(validator);
+                    *occ.get_mut() = RememberMeRecord {
+                        user_id,
+                        validator_hash,
+                    };
+                    occ.update_expiry(Some(expires_at_unix));
+                    let cookie = SecretString::new(format!("{selector}:{validator}"));
+                    if old_user_id != user_id {
+                        Self::remove_from_user_index(
+                            &mut self.user_sessions,
+                            old_user_id,
+                            &blinded,
+                        );
+                        self.user_sessions
+                            .entry(user_id)
+                            .or_default()
+                            .insert(blinded);
+                    }
+                    Ok(cookie)
+                } else {
+                    Err(RememberMeError::DuplicateSelector)
+                }
+            }
             TtlEntry::Vacant(vac) => {
                 let validator_hash = Self::hash_validator(validator);
-                let cookie = SecretString::new(format!("{selector}:{validator}"));
                 vac.insert(
                     RememberMeRecord {
                         user_id,
                         validator_hash,
                     },
-                    now_unix.saturating_add(ttl_secs),
+                    expires_at_unix,
                 )
                 .map_err(|_| RememberMeError::CapacityExceeded)?;
-                self.user_sessions.entry(user_id).or_default().push(blinded);
+                let cookie = SecretString::new(format!("{selector}:{validator}"));
+                self.user_sessions
+                    .entry(user_id)
+                    .or_default()
+                    .insert(blinded);
                 Ok(cookie)
             }
         }
@@ -285,7 +303,7 @@ impl RememberMeStore {
 
     /// يعيد عدد جلسات «تذكّرني» المخزّنة للمستخدم بزمن `O(1)` (بغض النظر عن الساعة).
     pub fn active_sessions_for_user(&self, user_id: u64) -> usize {
-        self.user_sessions.get(&user_id).map_or(0, Vec::len)
+        self.user_sessions.get(&user_id).map_or(0, HashSet::len)
     }
 
     /// يعيد عدد جلسات «تذكّرني» الحية للمستخدم عند اللحظة `now_unix` بزمن `O(k_user)`.
