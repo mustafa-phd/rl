@@ -1,6 +1,6 @@
 use authority_primitives::{
-    AuthorityError, AuthorityHost, HostHeader, HttpOrigin, HttpsUrl, ValidatedAuthority,
-    parse_strict_port,
+    AuthorityError, AuthorityHost, HostHeader, HttpOrigin, HttpsIssuer, HttpsUrl,
+    ValidatedAuthority, parse_strict_port,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -51,4 +51,34 @@ fn authority_validation_performs_zero_heap_allocations() {
     let (port, d7) = measure_allocs(|| parse_strict_port("8443"));
     assert_eq!(port, Some(8443));
     assert_eq!(d7, AllocDelta::ZERO);
+}
+
+#[test]
+fn https_issuer_cached_accessors_perform_zero_heap_allocations() {
+    let owned_dns = String::from("https://idp.example.com:8443/realms/prod");
+    let (dns_issuer, d_from_string) = measure_allocs(|| HttpsIssuer::from_string(owned_dns));
+    let dns_issuer = dns_issuer.unwrap();
+    assert_eq!(d_from_string, AllocDelta::ZERO);
+
+    let ((dns_port, dns_path), d_dns_access) = measure_allocs(|| {
+        let auth = dns_issuer.authority();
+        (auth.port(), dns_issuer.path().len())
+    });
+    assert_eq!(dns_port, 8443);
+    assert_eq!(dns_path, "/realms/prod".len());
+    assert_eq!(d_dns_access, AllocDelta::ZERO);
+
+    let ipv6_issuer = HttpsIssuer::parse("https://[2001:db8::01]/oauth2").unwrap();
+    let ((v6_port, v6_path), d_v6_access) = measure_allocs(|| {
+        let auth = ipv6_issuer.authority();
+        (auth.port(), ipv6_issuer.path().len())
+    });
+    assert_eq!(v6_port, 443);
+    assert_eq!(v6_path, "/oauth2".len());
+    assert_eq!(d_v6_access, AllocDelta::ZERO);
+
+    let (matched, d_match) =
+        measure_allocs(|| dns_issuer.matches_str("https://idp.example.com:8443/realms/prod"));
+    assert_eq!(matched, Ok(true));
+    assert_eq!(d_match, AllocDelta::ZERO);
 }
