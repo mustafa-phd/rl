@@ -172,18 +172,35 @@ fn pkce_has_constant_time_impl(pkce_body: &ex_guard_kit::FnBody<'_>) -> bool {
     delegates_to_ct_eq || inline_ct
 }
 
-fn assert_gateway_anti_shortcut_invariants(gateway_body: &ex_guard_kit::FnBody<'_>) {
-    assert!(
-        !gateway_uses_short_circuit_eq(gateway_body),
-        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `.ne()` أو `.cmp()` أو `.partial_cmp()` أو `PartialEq::eq`/`ne` أو `Ord::cmp` أو `PartialOrd::partial_cmp` أو `.all()` أو `.any()` أو `.try_for_each()` أو `.try_fold()` أو `.find()` أو `.position()`) على وسم MAC أو بصمة PKCE"
-    );
-
+fn gateway_has_required_ct_secret_flows(gateway_body: &ex_guard_kit::FnBody<'_>) -> bool {
     let ct_eq_calls =
         gateway_body.count_calls("ct_eq") + gateway_body.count_calls("constant_time_eq");
     let pkce_ct_calls = gateway_body.count_calls("ct_verify_pkce_s256_digest");
+    let mac_flows_to_ct = gateway_body.has_call_with_secret_arg(
+        &["ct_eq", "constant_time_eq"],
+        &["compute_educational_gateway_tag"],
+        &[],
+    );
+    let pkce_flows_to_ct = gateway_body.has_call_with_secret_arg(
+        &["ct_eq", "constant_time_eq", "ct_verify_pkce_s256_digest"],
+        &[],
+        &["expected_pkce_digest"],
+    );
+    ct_eq_calls >= 1
+        && (ct_eq_calls >= 2 || pkce_ct_calls >= 1)
+        && mac_flows_to_ct
+        && pkce_flows_to_ct
+}
+
+fn assert_gateway_anti_shortcut_invariants(gateway_body: &ex_guard_kit::FnBody<'_>) {
     assert!(
-        ct_eq_calls >= 1 && (ct_eq_calls >= 2 || pkce_ct_calls >= 1),
-        "verify_gateway_packet يجب أن تتحقّق من وسم MAC عبر `ct_eq` أو `SecretBuf::constant_time_eq` ومن بصمة PKCE عبر `ct_eq` أو `SecretBuf::constant_time_eq` أو `ct_verify_pkce_s256_digest`"
+        !gateway_uses_short_circuit_eq(gateway_body),
+        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()`/`.ne()`/`.cmp()`/`.partial_cmp()`/`starts_with`/`ends_with`/`strip_prefix`/`strip_suffix`/`rfind`/`rposition`/`filter`/`take_while`/`skip_while`/`all`/`any`/`try_for_each`/`try_fold`/`find`/`position` أو تفرّع شرطي على بايتات سرّية داخل حلقة) على وسم MAC أو بصمة PKCE"
+    );
+
+    assert!(
+        gateway_has_required_ct_secret_flows(gateway_body),
+        "verify_gateway_packet يجب أن تمرّر وسم MAC المحسوب من `compute_educational_gateway_tag` فعليًا إلى `ct_eq` أو `SecretBuf::constant_time_eq` وأن تمرّر `expected_pkce_digest` فعليًا إلى `ct_eq` أو `SecretBuf::constant_time_eq` أو `ct_verify_pkce_s256_digest` (دون استدعاءات وهمية)"
     );
 }
 
@@ -202,7 +219,7 @@ fn assert_anti_shortcut_invariants() {
         .expect("تعذّر العثور على الدالة ct_eq في src/lib.rs");
     assert!(
         !eq_guard_uses_short_circuit(&ct_eq_body),
-        "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `.ne()` أو `.cmp()` أو `.partial_cmp()` أو `.all()` أو `.any()` أو `.try_for_each()` أو `.try_fold()` أو `.find()` أو `.position()`) على المعاملات أو أسمائها البديلة"
+        "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()`/`.ne()`/`.cmp()`/`.partial_cmp()`/`starts_with`/`ends_with`/`strip_prefix`/`strip_suffix`/`rfind`/`rposition`/`filter`/`take_while`/`skip_while`/`all`/`any`/`try_for_each`/`try_fold`/`find`/`position` أو تفرّع شرطي على بايتات سرّية داخل حلقة) على المعاملات أو أسمائها البديلة"
     );
     assert!(
         !ct_eq_body.has_loop_early_exit(),
@@ -221,7 +238,7 @@ fn assert_anti_shortcut_invariants() {
         .expect("تعذّر العثور على الدالة ct_select في src/lib.rs");
     assert!(
         !select_guard_has_forbidden_branching(&ct_select_body),
-        "ct_select يجب أن تكون بلا تفرّع شرطي (`if`/`match`) وبلا فهرسة مصفوفة/شريحة (`[]`/`.get()`/`.get_unchecked()`/`.first()`/`.last()`/`.split_at()`) أو حلقات أو `&&`/`||` أو `bool::then`/`bool::then_some`"
+        "ct_select يجب أن تكون بلا تفرّع شرطي (`if`/`match`) وبلا فهرسة مصفوفة/شريحة (`[]`/`.get()`/`.get_unchecked()`/`.first()`/`.last()`/`.split_at()`) أو حلقات أو `&&`/`||` أو `bool::then`/`bool::then_some` أو مركّبات `Option`/`Result`/المكررات (`checked_sub`/`map_or`/`map_or_else`/`unwrap_or`/`unwrap_or_else`/`nth`/`into_iter`/`iter`)"
     );
     assert!(
         (ct_select_body.has_bitwise_op("&")
@@ -315,6 +332,20 @@ fn anti_shortcut_invariants_hold() {
 
 #[test]
 fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
+    assert_gateway_guard_self_tests();
+
+    // تطبيق الحارس على جسم `verify_gateway_packet` الفعلي في `src/milestone.rs`.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let milestone_raw = fs::read_to_string(manifest_dir.join("src/milestone.rs"))
+        .expect("قراءة src/milestone.rs للفحص البنيوي");
+    let milestone_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&milestone_raw);
+    let gateway_body = milestone_parsed
+        .fn_body("verify_gateway_packet")
+        .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
+    assert_gateway_anti_shortcut_invariants(&gateway_body);
+}
+
+fn assert_gateway_guard_self_tests() {
     // 1) آمن: الوصول إلى حقل البنية `rec.tag == TAG_MAC` و `TAG_MAC == rec.tag` و `rec.tag.eq(&TAG_MAC)`
     //    مع ربط محلي `let tag = compute_educational_gateway_tag(...)` ومقارنة الأسرار بـ `ct_eq`.
     let safe_field_access = ex_guard_kit::ParsedBlock::parse(
@@ -452,6 +483,44 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
                 if std::cmp::Ord::cmp(&tag, mac).is_ne() { return Err(GatewayError::AuthenticationFailed); }
             "#,
         ),
+        (
+            "tag.starts_with(mac)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !tag.starts_with(mac) { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "tag.strip_prefix(mac)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if tag.strip_prefix(mac).is_none() { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "policy.expected_pkce_digest.ends_with(pkce)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !ct_eq(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+                if !policy.expected_pkce_digest.ends_with(pkce) { return Err(GatewayError::PkceMismatch); }
+            "#,
+        ),
+        (
+            "tag.iter().zip(mac).filter(...).next()",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if tag.iter().zip(mac).filter(|(x, y)| x != y).next().is_some() {
+                    return Err(GatewayError::AuthenticationFailed);
+                }
+            "#,
+        ),
+        (
+            "black_box(tag) == *mac",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if std::hint::black_box(tag) != *mac { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
     ];
     for (label, snippet) in unsafe_cases {
         let parsed_snippet =
@@ -462,15 +531,97 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
         );
     }
 
-    // 4) تطبيق الحارس على جسم `verify_gateway_packet` الفعلي في `src/milestone.rs`.
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let milestone_raw = fs::read_to_string(manifest_dir.join("src/milestone.rs"))
-        .expect("قراءة src/milestone.rs للفحص البنيوي");
-    let milestone_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&milestone_raw);
-    let gateway_body = milestone_parsed
-        .fn_body("verify_gateway_packet")
-        .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
-    assert_gateway_anti_shortcut_invariants(&gateway_body);
+    // 4) استدعاءات `ct_eq` الوهمية: يجب رفض أي جسم لا يمرّر وسم MAC أو `expected_pkce_digest` فعليًا.
+    let decoy_cases = [
+        (
+            "decoy ct_eq for MAC only",
+            r#"
+                let _tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                let _ = ct_eq(&[0u8; 32], &[0u8; 32]);
+                if !ct_eq(pkce, policy.expected_pkce_digest) {
+                    return Err(GatewayError::PkceMismatch);
+                }
+            "#,
+        ),
+        (
+            "decoy ct_eq for PKCE only",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !ct_eq(&tag, mac) {
+                    return Err(GatewayError::AuthenticationFailed);
+                }
+                let _ = ct_eq(&[1u8; 32], &[1u8; 32]);
+            "#,
+        ),
+        (
+            "two decoy ct_eq calls",
+            r#"
+                let _ = ct_eq(&[0u8; 32], &[0u8; 32]);
+                let _ = ct_eq(&[1u8; 32], &[1u8; 32]);
+            "#,
+        ),
+        (
+            "shadowed non-secret tag passed to ct_eq",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                {
+                    let tag = [0u8; 32];
+                    let _ = ct_eq(&tag, &[0u8; 32]);
+                }
+                if !ct_verify_pkce_s256_digest(pkce, policy.expected_pkce_digest) {
+                    return Err(GatewayError::PkceMismatch);
+                }
+            "#,
+        ),
+    ];
+    for (label, snippet) in decoy_cases {
+        let parsed_snippet =
+            ex_guard_kit::ParsedBlock::parse(snippet).expect("تحليل عيّنة ct_eq الوهمية");
+        assert!(
+            !gateway_has_required_ct_secret_flows(&parsed_snippet.as_body()),
+            "decoy gateway snippet `{label}` must be rejected by secret-flow guard"
+        );
+    }
+
+    // 5) تدفّق سليم للأسرار عبر SecretBuf::constant_time_eq و ct_verify_pkce_s256_digest
+    let valid_flow_cases = [
+        (
+            "SecretBuf::constant_time_eq + ct_verify_pkce_s256_digest",
+            r#"
+                let expected_mac = SecretBuf::new(compute_educational_gateway_tag(hybrid.session_key, &transcript));
+                let received_mac = SecretBuf::new(mac);
+                if !expected_mac.constant_time_eq(&received_mac) {
+                    return Err(GatewayError::AuthenticationFailed);
+                }
+                if !ct_verify_pkce_s256_digest(pkce, policy.expected_pkce_digest) {
+                    return Err(GatewayError::PkceMismatch);
+                }
+            "#,
+        ),
+        (
+            "Expr::Assign MAC + local alias PKCE",
+            r#"
+                let mut expected_mac = [0u8; 32];
+                expected_mac = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if !ct_eq(&expected_mac, mac) {
+                    return Err(GatewayError::AuthenticationFailed);
+                }
+                let expected_pkce = policy.expected_pkce_digest;
+                if !ct_eq(pkce, expected_pkce) {
+                    return Err(GatewayError::PkceMismatch);
+                }
+            "#,
+        ),
+    ];
+    for (label, snippet) in valid_flow_cases {
+        let parsed_snippet =
+            ex_guard_kit::ParsedBlock::parse(snippet).expect("تحليل عيّنة التدفّق السليم");
+        assert!(
+            !gateway_uses_short_circuit_eq(&parsed_snippet.as_body())
+                && gateway_has_required_ct_secret_flows(&parsed_snippet.as_body()),
+            "valid gateway secret-flow snippet `{label}` must pass"
+        );
+    }
 }
 
 fn assert_pae_encode_guard_self_tests() {
@@ -656,6 +807,77 @@ fn assert_ct_guard_self_tests() {
             "iterator .position()",
             "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).position(|(x, y)| x != y).is_none() }",
         ),
+        (
+            "slice .starts_with()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.starts_with(b) }",
+        ),
+        (
+            "slice .ends_with()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.ends_with(b) }",
+        ),
+        (
+            "slice .strip_prefix()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.strip_prefix(b) == Some(&[][..]) }",
+        ),
+        (
+            "slice .strip_suffix()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.strip_suffix(b) == Some(&[][..]) }",
+        ),
+        (
+            "iterator .rfind()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).rfind(|(x, y)| x != y).is_none() }",
+        ),
+        (
+            "iterator .rposition()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).rposition(|(x, y)| x != y).is_none() }",
+        ),
+        (
+            "iterator .filter().next()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).filter(|(x, y)| x != y).next().is_none() }",
+        ),
+        (
+            "iterator .take_while()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).take_while(|(x, y)| x == y).count() == a.len() }",
+        ),
+        (
+            "iterator .skip_while()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).skip_while(|(x, y)| x == y).next().is_none() }",
+        ),
+        (
+            "loop branch on compound XOR",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() { return false; }
+                let mut diff = 0u8;
+                for i in 0..a.len() {
+                    if (a[i] ^ b[i]) != 0 {
+                        diff |= 1;
+                    }
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "loop match on XORed bytes",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() { return false; }
+                let mut diff = 0u8;
+                for i in 0..a.len() {
+                    match a[i] ^ b[i] {
+                        0 => {}
+                        _ => diff |= 1,
+                    }
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "black_box(secret_slice) == other",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { std::hint::black_box(a) == b }",
+        ),
     ];
     for (label, src) in ct_eq_unsafe {
         let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
@@ -666,23 +888,57 @@ fn assert_ct_guard_self_tests() {
         );
     }
 
-    let ct_eq_safe = r#"
-    pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-        if a.len() != b.len() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for i in 0..a.len() {
-            diff |= a[i] ^ b[i];
-        }
-        std::hint::black_box(diff) == 0
+    let ct_eq_safe_cases = [
+        (
+            "classic bitwise |= loop with black_box(diff) == 0",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() {
+                    return false;
+                }
+                let mut diff = 0u8;
+                for i in 0..a.len() {
+                    diff |= a[i] ^ b[i];
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "explicit diff = diff | (x ^ y) with black_box(diff) == 0",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() {
+                    return false;
+                }
+                let mut diff = 0u8;
+                for (&x, &y) in a.iter().zip(b.iter()) {
+                    diff = diff | (x ^ y);
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "iterator .fold() bitwise reduction with black_box(diff).eq(&0)",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() {
+                    return false;
+                }
+                let diff = a.iter().zip(b.iter()).fold(0u8, |acc, (&x, &y)| acc | (x ^ y));
+                std::hint::black_box(diff).eq(&0)
+            }
+            "#,
+        ),
+    ];
+    for (label, src) in ct_eq_safe_cases {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        assert!(
+            !eq_guard_uses_short_circuit(&parsed.fn_body("ct_eq").unwrap()),
+            "valid constant-time ct_eq `{label}` must pass"
+        );
     }
-    "#;
-    let parsed_ct_eq_safe = ex_guard_kit::ParsedSource::parse_or_panic(ct_eq_safe);
-    assert!(
-        !eq_guard_uses_short_circuit(&parsed_ct_eq_safe.fn_body("ct_eq").unwrap()),
-        "valid constant-time ct_eq with .len() check and bitwise loop must pass"
-    );
 
     // 2) ct_select: رفض bool::then/then_some وأساليب الفهرسة والتقطيع .get/.get_unchecked/.first/.last/.split_at
     let ct_select_unsafe = [
@@ -717,6 +973,22 @@ fn assert_ct_guard_self_tests() {
         (
             "[b, a].split_at(idx)",
             "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { let (_, right) = [b, a].split_at((choice & 1) as usize); right[0] }",
+        ),
+        (
+            "checked_sub + map_or",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { (choice & 1).checked_sub(1).map_or(b, |_| a) }",
+        ),
+        (
+            "checked_sub + map_or_else",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { (choice & 1).checked_sub(1).map_or_else(|| b, |_| a) }",
+        ),
+        (
+            "into_iter + nth",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { [b, a].into_iter().nth(usize::from(choice & 1)).unwrap_or(b) }",
+        ),
+        (
+            "iter + nth + unwrap_or_else",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { *[b, a].iter().nth(usize::from(choice & 1)).unwrap_or_else(|| &b) }",
         ),
     ];
     for (label, src) in ct_select_unsafe {
@@ -771,6 +1043,30 @@ fn assert_ct_guard_self_tests() {
             }
             "#,
         ),
+        (
+            "inline .fold() bitwise reduction with black_box(diff) == 0",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                let diff = computed_digest
+                    .iter()
+                    .zip(expected_digest.iter())
+                    .fold(0u8, |acc, (&x, &y)| acc | (x ^ y));
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "inline diff = diff | (x ^ y) with black_box(diff) == 0",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                let mut diff = 0u8;
+                for i in 0..32 {
+                    diff = diff | (computed_digest[i] ^ expected_digest[i]);
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
     ];
     for (label, src) in pkce_safe_cases {
         let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
@@ -799,6 +1095,28 @@ fn assert_ct_guard_self_tests() {
             r#"
             pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
                 !PartialEq::ne(computed_digest, expected_digest)
+            }
+            "#,
+        ),
+        (
+            "starts_with bypass",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                computed_digest.starts_with(expected_digest)
+            }
+            "#,
+        ),
+        (
+            "loop XOR branch bypass",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                let mut diff = 0u8;
+                for i in 0..32 {
+                    if (computed_digest[i] ^ expected_digest[i]) != 0 {
+                        diff |= 1;
+                    }
+                }
+                std::hint::black_box(diff) == 0
             }
             "#,
         ),
