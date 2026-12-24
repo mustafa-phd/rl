@@ -32,6 +32,7 @@ pub mod drills;
 pub mod exercise_inspect;
 pub mod json_mini;
 pub mod lex_export;
+pub mod lifetime_audit;
 pub mod safety;
 pub mod security_audit;
 pub mod streaming;
@@ -43,6 +44,9 @@ pub use contract::{DrillContract, assert_guard_rejects_bypasses};
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use exercise_inspect::{DrillStringCandidate, ExerciseInspection, inspect_exercise_ast};
 pub use lex_export::{ExportedCommentSpan, RustLexExport, lex_rust2024_for_export};
+pub use lifetime_audit::{
+    UnboundedLifetimeFinding, audit_unbounded_unsafe_lifetimes, check_unbounded_unsafe_lifetimes,
+};
 pub use safety::{
     SafetyAuditFinding, audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
     check_safety_comments_cfg_agnostic, check_safety_comments_for_parsed,

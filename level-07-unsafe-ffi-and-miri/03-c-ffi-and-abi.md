@@ -147,7 +147,7 @@ println!("{v}");
 في الأنظمة الإنتاجية، تتكرر خمس ثغرات **UB** صامتة على حدود FFI رغم صحة `#[repr(C)]`:
 
 1. **فك ترميز التعدادات (`enum`) و`bool` بدل قبولها مباشرةً:** استقبال `enum` أو `bool` مباشرةً عبر `extern "C"` يُحدث **UB فوريًا** عند دخول الدالة إذا مرّر كود C قيمة مميّز (`discriminant`) خارج النطاق أو بايتًا غير `0`/`1`. استقبل دائمًا عددًا خامًا (`c_int` أو `u8`) ثم حوّله بـ **`TryFrom`** للتعدادات وبـ **`raw != 0`** لـ `bool`.
-2. **قاعدة الشريحة الفارغة `(NULL, 0)` وعقد `slice::from_raw_parts` الكامل:** تشترط `std::slice::from_raw_parts(ptr, len)` مؤشرًا **غير صفري ومحاذًى حتى عندما يكون `len == 0`**، بينما تُمرّر مكتبات C الزوج `(NULL, 0)` لتمثيل مخزن فارغ. افحص `if len == 0 { return Ok(&[]); }` قبل `ptr.is_null()` وقبل `len > isize::MAX as usize` — وهو العقد نفسه المطلوب في تمرين `safe_slice_from_ffi` داخل [`exercises/ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs).
+2. **قاعدة `(NULL, 0)` و `slice::from_raw_parts` داخل إغلاق مقيّد النطاق:** تشترط `from_raw_parts` مؤشرًا غير صفري ومحاذًى حتى عند `len == 0`، بينما تمرّر C الزوج `(NULL, 0)` لمخزن فارغ. افحص `if len == 0 { return Ok(f(&[])); }` قبل `is_null()` و `isize::MAX` ومرّر الشريحة لإغلاق `for<'a> FnOnce(&'a [u8]) -> R` كما في `with_ffi_bytes` داخل [`ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs).
    - **تعميم العقد على `*const T`:** مع `u8` المحاذاة تساوي `1` وحجم العنصر `1` بايت، أما لأي `*const T` عام فيلزم أيضًا فحص المحاذاة (`ptr.is_aligned()`) وحساب الحجم الكلي بالبايت عبر `len.checked_mul(size_of::<T>())` بحيث لا يتجاوز `isize::MAX as usize`.
 3. **المقابض المعتمة (`Opaque Handles`) بغلاف RAII (`NonNull` + `Drop` + `#[repr(transparent)]`):**
    - لتمثيل هيكل C مجهول التخطيط، عرّفه وفق Rustonomicon بـ `#[repr(C)] pub struct OpaqueTimer { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }` (حجم صفري مع إلغاء `Send`/`Sync`/`Unpin`).
@@ -173,10 +173,29 @@ println!("{v}");
   - **الشرط الصارم وفخ قريب:** يجب أن يحوي الهيكل **حقلًا واحدًا فقط غير صفري الحجم** (مع إمكانية وجود أي عدد من الحقول صفرية الحجم بمحاذاة `1` مثل `PhantomData`)؛ إضافة حقل ثانٍ غير صفري مثل `struct Bad(NonNull<OpaqueTimer>, usize)` مع `#[repr(transparent)]` يرفضه المترجم فورًا بخطأ `E0690`.
   - **نقل الملكية للخارج بـ `ManuallyDrop::new(self)` (`into_raw`):** عندما تحتاج إلى إرجاع المؤشّر الخام `*mut OpaqueTimer` إلى كود C دون تشغيل `Drop::drop` (لمنع التحرير المزدوج)، غلّف `self` داخل **`std::mem::ManuallyDrop::new(self)`** ثم استخرج `this.0.as_ptr()` فيتوقف الإسقاط التلقائي وتنتقل مسؤولية التحرير إلى المستدعي.
 
-### ج. فخ مدة الصلاحية غير المقيدة `'a` (Unbounded Lifetime)
+### ج. فخ مدة الصلاحية غير المقيدة `'a` وكيف تغلقه إغلاقات الرتبة العليا (`for<'a>`)
 
-- **سبب الخطر في `read_c_u16_samples<'a>`:** في التوقيع `unsafe fn read_c_u16_samples<'a>(ptr: *const u16, count: usize) -> Result<&'a [u16], &'static str>` يظهر `'a` في **الإرجاع فقط** ولا يرتبط بأي مرجع مُدخل؛ لذا يسمح المترجم للمستدعي باختيار **أي** مدة صلاحية بما فيها **`'static`** حتى لو كان `ptr` يشير إلى مخزن محلي مؤقت سيتحرّر فورًا، مُنتجًا **Use-After-Free** صامتًا!
-- **القاعدة:** لا تُعرّض `'a` غير مقيدة إلا في `unsafe fn` مع عقد `# Safety` صريح يُلزم المستدعي بتقييد `'a` بعمر التخصيص الفعلي، أو غلّفها في دالة آمنة تربط `'a` بمرجع مالك مثل `fn as_bytes<'a>(&'a self) -> &'a [u8]`.
+إرجاع شريحة `&'a [u8]` مباشرةً من مؤشّر خام `*const u8` يفتح ثغرة سلامة صامتة تُسمّى **مدة الصلاحية غير المقيدة (Unbounded Lifetime)**، والحل الجذري الذي يغلقها وقت الترجمة هو حصر الشريحة داخل **إغلاق رتبة عليا مقيّد النطاق (`for<'a> FnOnce(&'a [u8]) -> R`)**.
+
+**لماذا يفشل إرجاع `&'a [u8]` مباشرةً؟** عندما يظهر `'a` في نوع الإرجاع فقط (`unsafe fn f<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], FfiError>`) دون أي مرجع مُدخل يربطه به، فإن **المستدعي** — لا الدالة — هو من يختار قيمة `'a`. يستطيع المستدعي حينها اختيار **`'static`** حتى لو كان `ptr` يشير إلى مخزن محلي مؤقت سيُحرَّر بنهاية الدالة، فينتج **Use-After-Free** صامتًا دون أن يعترض المترجم.
+
+**كيف يغلق توقيع الرتبة العليا (**HRTB**) هذا المنفذ؟** عندما نستبدل الإرجاع المباشر بالمعامل **`f: impl for<'a> FnOnce(&'a [u8]) -> R`**، تنقلب المعادلة تمامًا: العبارة `for<'a>` تعني «اقبل إغلاقًا يصلح **لأي** مدة صلاحية `'a` تختارها الدالة نفسها». بما أن الإغلاق يجب أن يعمل لأقصر عمر ممكن، يمنع مدقّق الاستعارة فورًا (بخطأ **`E0521`**) تهريب الشريحة إلى متغير خارجي أو ترقيتها إلى `'static`؛ فلا تعيش الشريحة لحظةً واحدةً بعد انتهاء استدعاء `f`.
+
+| النمط | من يختار مدة الصلاحية `'a`؟ | النتيجة عند محاولة التهريب أو الترقية إلى `'static` |
+| --- | --- | --- |
+| إرجاع مباشر `-> Result<&'a [u8], E>` | **المستدعي** (مدة غير مقيدة) | ينجح الترجمة ويحدث **Use-After-Free** صامت بعد تحرير المخزن |
+| إغلاق مقيّد النطاق `f: impl for<'a> FnOnce(&'a [u8]) -> R` | **الدالة نفسها** (عمر محصور بزمن `f`) | يرفضه المترجم فورًا بخطأ **`E0521`** وقت الترجمة |
+
+لاحظ كيف يقيّد `for<'a> FnOnce(&'a [u8]) -> R` الاستعارة بحدود الاستدعاء في أربعة أسطر فقط:
+
+```rust
+fn with_local_slice<R>(buf: &[u8], f: impl for<'a> FnOnce(&'a [u8]) -> R) -> R {
+    f(buf)
+}
+assert_eq!(with_local_slice(&[10, 20, 30], |s| s.len()), 3);
+```
+
+وبالآلية نفسها تعمل الدالة **`with_c_u16_samples`** في التطبيق العملي التالي (وكذلك دوال الشرائح والمؤشرات الموسومة في مختبر البداية [`exercises/ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/ffi.rs)): تحقّق من ثوابت المؤشّر الخام أولًا، ثم مرّر المرجع إلى الإغلاق `f` وأعِد القيمة المملوكة `R` فقط دون أي مرجع هارب.
 
 ### تطبيق عملي يجمع الأنماط الخمسة
 
@@ -200,16 +219,21 @@ impl TryFrom<c_int> for CodecMode {
 
 /// # Safety
 /// إذا كان `count > 0`، يجب أن يشير `ptr` إلى تخصيص متصل واحد يحوي `count` عنصر `u16`
-/// مهيّأ ومحاذٍ وثابت (غير معدَّل) طوال مدة الصلاحية `'a`.
-unsafe fn read_c_u16_samples<'a>(ptr: *const u16, count: usize) -> Result<&'a [u16], &'static str> {
-    if count == 0 { return Ok(&[]); } // يمنع UB في from_raw_parts(NULL, 0)
+/// مهيّأ ومحاذٍ وثابت (غير معدَّل) طوال تنفيذ الإغلاق `f`.
+unsafe fn with_c_u16_samples<R>(
+    ptr: *const u16,
+    count: usize,
+    f: impl for<'a> FnOnce(&'a [u16]) -> R,
+) -> Result<R, &'static str> {
+    if count == 0 { return Ok(f(&[])); } // يمنع UB في from_raw_parts(NULL, 0)
     if ptr.is_null() { return Err("null"); }
     if !ptr.is_aligned() { return Err("unaligned"); }
     if !count.checked_mul(size_of::<u16>()).is_some_and(|b| b <= isize::MAX as usize) {
         return Err("overflow");
     }
-    // SAFETY: تحققنا من عدم الفراغ والمحاذاة وسلامة الحجم، ويضمن `# Safety` تخصيصًا متصلًا وثابتًا.
-    Ok(unsafe { slice::from_raw_parts(ptr, count) })
+    // SAFETY: تحققنا من عدم الفراغ والمحاذاة وسلامة الحجم، ويضمن `# Safety` تخصيصًا متصلًا وثابتًا طوال `f`.
+    let samples = unsafe { slice::from_raw_parts(ptr, count) };
+    Ok(f(samples))
 }
 
 #[repr(C)]
@@ -251,8 +275,8 @@ fn main() {
     assert_eq!(CodecMode::try_from(0), Ok(CodecMode::Fast));
     assert_eq!(CodecMode::try_from(99), Err(99));
     let flag: bool = 2u8 != 0; // تحويل آمن بدل قبول bool عبر FFI
-    // SAFETY: (NULL, 0) يُعاد كشريحة فارغة قبل استدعاء from_raw_parts.
-    assert_eq!(unsafe { read_c_u16_samples(ptr::null(), 0) }, Ok(&[][..]));
+    // SAFETY: (NULL, 0) يُمرَّر كشريحة فارغة للإغلاق قبل استدعاء from_raw_parts.
+    assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
 
     // تحسين المؤشر الصفري (NPO): Option<TimerGuard> يطابق حجم *mut OpaqueTimer بالضبط
     assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
@@ -429,12 +453,12 @@ println!("res={res}");
 
 > **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/ffi.rs`](../exercises/ex-07-unsafe-ffi/src/ffi.rs):**
 
-- **التمارين (بصفر تبعيات ومتوافقة مع Miri):** طبّق `safe_slice_from_ffi`، `FfiInspectResult`، `ffi_inspect_cstr` (`CStr::from_ptr`)، `ffi_guarded_div` (`catch_unwind` و`out.write`)، `FfiStatus` (`TryFrom<c_int>`)، و`OpaqueHandle` (`#[repr(transparent)]` حول `NonNull<OpaqueCContext>` مع `Drop` و NPO).
-- **أوامر التحقق:** `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
+- **التمارين (بصفر تبعيات ومتوافقة مع Miri):** طبّق `with_ffi_bytes` (إغلاق الرتبة العليا المقيّد النطاق `for<'a> FnOnce(&'a [u8]) -> R` المحمي باختبارَي توثيق لمنع تهريب الشريحة أو ترقيتها إلى `'static`)، و`FfiInspectResult`، و`ffi_inspect_cstr` (`CStr::from_ptr`)، و`ffi_guarded_div` (`catch_unwind` و`out.write`)، و`FfiStatus` (`TryFrom<c_int>`)، و`OpaqueHandle` (`#[repr(transparent)]` حول `NonNull<OpaqueCContext>` مع `Drop` و NPO).
+- **أوامر التحقق:** `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi --doc` للتحقق من اختبارات المنع وقت الترجمة، ثم `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` و `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---
 
-- واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + `catch_unwind`.
+- واجهة FFI السليمة تتطلب: `#[repr(C)]` + `unsafe extern "C"` مع توثيق `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` داخل إغلاق مقيّد النطاق `for<'a> FnOnce(&'a [u8]) -> R` + `TryFrom`/`u8 != 0` + `out.write(...)` + `catch_unwind`.
 - مثّل المقابض المعتمة بـ `PhantomData<(*mut u8, PhantomPinned)>` (لإلغاء `Send`/`Sync`/`Unpin` فقط على النوع غير العام) وغلّفها بـ `#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)` مع `Drop` (RAII) و`Option<TimerGuard>` (NPO)، واستخدم `Option<extern "C" fn(...)>` لردود النداء القابلة للفراغ و`c_char` لقابلية النقل بين `x86_64` و`aarch64`.
 - حرّر كل ذاكرة في نفس الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة، واستخدم `bindgen`/`cbindgen` لتوليد التواقيع آليًا.
 

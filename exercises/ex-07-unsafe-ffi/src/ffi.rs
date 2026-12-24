@@ -30,20 +30,59 @@ pub struct FfiInspectResult {
     pub len: usize,
 }
 
-/// تحقّق من ثوابت حدود FFI ثم أنشئ شريحة `&'a [u8]`.
+/// تحقّق من ثوابت حدود FFI ثم مرّر شريحة `&[u8]` مقيّدة النطاق إلى الإغلاق `f`.
+///
+/// يمنع توقيع الرتبة العليا (**HRTB**: `for<'a> FnOnce(&'a [u8]) -> R`) تهريب الشريحة
+/// خارج الإغلاق أو ترقيتها إلى `'static` في وقت الترجمة.
 ///
 /// العقد المطلوب:
-/// - إذا كان `len == 0`، أعد شريحة فارغة `Ok(&[])` حتى لو كان `ptr` صفريًا.
+/// - إذا كان `len == 0`، استدعِ `f(&[])` وأعد `Ok(...)` حتى لو كان `ptr` صفريًا.
 /// - إذا كان `ptr` صفريًا مع `len > 0`، أعد `Err(FfiError::NullPointer)`.
 /// - إذا تجاوز `len` الحد الأقصى المسموح به للشرائح (`isize::MAX as usize`)، أعد `Err(FfiError::LengthOverflow)`.
-/// - خلاف ذلك، أعد شريحة `&'a [u8]` تغطي البايتات الصالحة.
+/// - خلاف ذلك، أنشئ شريحة `&[u8]` تغطي البايتات الصالحة ومرّرها إلى `f` ثم أعد `Ok(f(slice))`.
 ///
 /// # Safety
 /// إذا كان `ptr` غير فارغ و `len > 0`، يجب أن يشير `ptr` إلى `len` بايت مهيّأ
-/// ومتجاور وصالح للقراءة وغير معدَّل طوال مدة الصلاحية `'a`.
+/// ومتجاور وصالح للقراءة وغير معدَّل طوال تنفيذ الإغلاق `f`.
+///
+/// يمنع المترجم تهريب الشريحة `&[u8]` خارج إغلاق `with_ffi_bytes`:
+///
+/// ```compile_fail,E0521
+/// use ex_07_unsafe_ffi::with_ffi_bytes;
+///
+/// let data = [1u8, 2, 3];
+/// let mut escaped: Option<&[u8]> = None;
+/// // SAFETY: `data` مصفوفة صالحة طوال الاستدعاء.
+/// let _ = unsafe {
+///     with_ffi_bytes(data.as_ptr(), data.len(), |bytes| {
+///         escaped = Some(bytes);
+///     })
+/// };
+/// let _ = escaped;
+/// ```
+///
+/// كما يمنع ترقية الشريحة إلى `'static`:
+///
+/// ```compile_fail,E0521
+/// use ex_07_unsafe_ffi::with_ffi_bytes;
+///
+/// let data = [1u8, 2, 3];
+/// let mut escaped: &'static [u8] = &[];
+/// // SAFETY: `data` مصفوفة صالحة طوال الاستدعاء.
+/// let _ = unsafe {
+///     with_ffi_bytes(data.as_ptr(), data.len(), |bytes| {
+///         escaped = bytes;
+///     })
+/// };
+/// let _ = escaped;
+/// ```
 #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
-pub unsafe fn safe_slice_from_ffi<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], FfiError> {
-    todo!("تحقق من حدود FFI ثم ابنِ الشريحة بأمان")
+pub unsafe fn with_ffi_bytes<R>(
+    ptr: *const u8,
+    len: usize,
+    f: impl for<'a> FnOnce(&'a [u8]) -> R,
+) -> Result<R, FfiError> {
+    todo!("تحقق من حدود FFI ثم مرّر الشريحة إلى الإغلاق المقيّد النطاق")
 }
 
 #[cfg(test)]
@@ -218,52 +257,56 @@ mod tests {
     }
 
     #[test]
-    fn safe_slice_from_ffi_validates_boundaries() {
+    fn with_ffi_bytes_validates_boundaries() {
         let ast = parsed_ffi_source();
         ast.assert_non_exhaustive("src/ffi.rs", &["FfiError"])
             .expect("حارس #[non_exhaustive] على FfiError");
         ast.assert_newtype_private("src/ffi.rs", "OpaqueHandle")
             .expect("حارس خصوصية الحقل الداخلي في OpaqueHandle");
+        assert!(
+            ex_guard_kit::audit_unbounded_unsafe_lifetimes(&ast).is_empty(),
+            "لا يجوز تعريض أي دالة pub unsafe fn بمدة صلاحية غير مقيدة في src/ffi.rs"
+        );
 
         let data = [10u8, 20, 30, 40];
 
         assert_eq!(
-            // SAFETY: (NULL, 0) يجب أن يعيد شريحة فارغة دون تفكيك.
-            unsafe { safe_slice_from_ffi(std::ptr::null(), 0) },
-            Ok(&[][..])
+            // SAFETY: (NULL, 0) يجب أن يمرّر شريحة فارغة دون تفكيك.
+            unsafe { with_ffi_bytes(std::ptr::null(), 0, <[u8]>::len) },
+            Ok(0)
         );
         assert_eq!(
-            // SAFETY: (non-null, 0) يجب أن يعيد شريحة فارغة دون تفكيك.
-            unsafe { safe_slice_from_ffi(data.as_ptr(), 0) },
-            Ok(&[][..])
+            // SAFETY: (non-null, 0) يجب أن يمرّر شريحة فارغة دون تفكيك.
+            unsafe { with_ffi_bytes(data.as_ptr(), 0, <[u8]>::to_vec) },
+            Ok(Vec::new())
         );
 
         assert_eq!(
             // SAFETY: ptr null مع len > 0 يُرفض قبل أي قراءة.
-            unsafe { safe_slice_from_ffi(std::ptr::null(), 4) },
+            unsafe { with_ffi_bytes(std::ptr::null(), 4, <[u8]>::len) },
             Err(FfiError::NullPointer)
         );
         assert_eq!(
             // SAFETY: ptr null مع len == 1 يُرفض قبل أي قراءة.
-            unsafe { safe_slice_from_ffi(std::ptr::null(), 1) },
+            unsafe { with_ffi_bytes(std::ptr::null(), 1, <[u8]>::len) },
             Err(FfiError::NullPointer)
         );
 
         assert_eq!(
             // SAFETY: الطول الأكبر من isize::MAX يُرفض قبل إنشاء الشريحة.
-            unsafe { safe_slice_from_ffi(data.as_ptr(), (isize::MAX as usize) + 1) },
+            unsafe { with_ffi_bytes(data.as_ptr(), (isize::MAX as usize) + 1, <[u8]>::len) },
             Err(FfiError::LengthOverflow)
         );
         assert_eq!(
             // SAFETY: الطول usize::MAX يُرفض قبل إنشاء الشريحة.
-            unsafe { safe_slice_from_ffi(data.as_ptr(), usize::MAX) },
+            unsafe { with_ffi_bytes(data.as_ptr(), usize::MAX, <[u8]>::len) },
             Err(FfiError::LengthOverflow)
         );
 
         assert_eq!(
-            // SAFETY: data مصفوفة صالحة ومهيأة بطول 4.
-            unsafe { safe_slice_from_ffi(data.as_ptr(), data.len()) },
-            Ok(&data[..])
+            // SAFETY: data مصفوفة صالحة ومهيأة بطول 4 طوال تنفيذ الإغلاق.
+            unsafe { with_ffi_bytes(data.as_ptr(), data.len(), <[u8]>::to_vec) },
+            Ok(data.to_vec())
         );
     }
 
