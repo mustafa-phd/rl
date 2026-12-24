@@ -1,0 +1,153 @@
+use super::RestPatternError;
+
+/// يتحقق من مطابقة البايت لقواعد `etagc` في RFC 9110 §8.8.3 (`0x21`, `0x23..=0x7E`, `0x80..=0xFF`).
+fn is_valid_etagc(byte: u8) -> bool {
+    byte == 0x21 || (0x23..=0x7E).contains(&byte) || byte >= 0x80
+}
+
+/// وسم كيان HTTP (`ETag`) وفق RFC 9110 §8.8.3: قوي (`"v1"`) أو ضعيف (`W/"v1"`).
+///
+/// الحقول خاصة لمنع تجاوز التحقق من بايتات `etagc`:
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::rest_patterns::EntityTag;
+///
+/// // ❌ خطأ ترجمة E0451: حقول EntityTag خاصة ولا يمكن بناؤها مباشرة
+/// let _forged = EntityTag {
+///     weak: false,
+///     tag: "v1\"\r\nX-Injected: 1".to_string(),
+/// };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityTag {
+    weak: bool,
+    tag: String,
+}
+
+impl EntityTag {
+    /// ينشئ `ETag` بعد التحقق من مطابقة كل بايت لقواعد `etagc` في RFC 9110 §8.8.3.
+    pub fn try_new(weak: bool, tag: impl Into<String>) -> Result<Self, RestPatternError> {
+        let tag = tag.into();
+        if !tag.bytes().all(is_valid_etagc) {
+            return Err(RestPatternError::InvalidEntityTag);
+        }
+        Ok(Self { weak, tag })
+    }
+
+    /// ينشئ `ETag` قويًا مناسبًا لـ `If-Match` والتحكم بالتزامن التفاؤلي بعد التحقق من `etagc`.
+    pub fn try_strong(tag: impl Into<String>) -> Result<Self, RestPatternError> {
+        Self::try_new(false, tag)
+    }
+
+    /// ينشئ `ETag` ضعيفًا مناسبًا لـ `If-None-Match` والتكافؤ الدلالي بعد التحقق من `etagc`.
+    pub fn try_weak(tag: impl Into<String>) -> Result<Self, RestPatternError> {
+        Self::try_new(true, tag)
+    }
+
+    /// يعيد `true` إذا كان الوسم ضعيفًا (`W/"..."`).
+    pub const fn is_weak(&self) -> bool {
+        self.weak
+    }
+
+    /// يعيد قيمة الوسم المحقَّقة دون علامتَي الاقتباس.
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+
+    /// يطبع قيمة ترويسة `ETag` القياسية (`"..."` أو `W/"..."`).
+    pub fn to_header_value(&self) -> String {
+        if self.weak {
+            format!("W/\"{}\"", self.tag)
+        } else {
+            format!("\"{}\"", self.tag)
+        }
+    }
+
+    /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) بعد قصّ المسافات، وفق RFC 9110 §8.8.3:
+    ///
+    /// 1. البادئة الضعيفة حساسة لحالة الأحرف (`"W/"` فقط؛ تُرفض `"w/"`).
+    /// 2. يجب أن يكون الوسم محاطًا بعلامتَي اقتباس مزدوجتَين (`"..."`).
+    /// 3. تحقّق من كل بايت داخل الاقتباس وفق قواعد `etagc` (`0x21`، أو `0x23..=0x7E`، أو `0x80..=0xFF`)
+    ///    لرفض علامات الاقتباس الداخلية (`0x22`) والمسافات (`0x20`) ومحارف التحكم (`0x00..=0x1F` و`0x7F`).
+    pub fn parse(_raw: &str) -> Option<Self> {
+        todo!("implement EntityTag::parse")
+    }
+
+    /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
+    pub fn strong_eq(&self, _other: &Self) -> bool {
+        todo!("implement EntityTag::strong_eq")
+    }
+
+    /// المقارنة الضعيفة وفق RFC 9110 §8.8.3.2: تتطابق قيمة `tag` بغض النظر عن علم `weak`.
+    pub fn weak_eq(&self, _other: &Self) -> bool {
+        todo!("implement EntityTag::weak_eq")
+    }
+}
+
+/// يقيّم ترويسة `If-None-Match` (المقارنة الضعيفة): يعيد `true` لإرجاع `304 Not Modified`.
+///
+/// - القيمة `"*"` تطابق دائمًا.
+/// - وإلا قسّم قائمة الوسوم بوعي علامات الاقتباس (قسّم على `','` **خارج** `"..."` فقط حتى لا تُفسَد
+///   الوسوم المحتوية على فواصل مثل `"v1,a", W/"v2,b"`) وتحقّق من وجود أي تطابق بالمقارنة الضعيفة.
+pub fn is_not_modified(_if_none_match: &str, _current: &EntityTag) -> bool {
+    todo!("implement is_not_modified")
+}
+
+/// يقيّم ترويسة `If-Match` (المقارنة القوية) للتزامن التفاؤلي:
+///
+/// - القيمة `"*"` تنجح بـ `Ok(())`.
+/// - وإلا قسّم القائمة بوعي علامات الاقتباس وتحقّق من تطابق أحد الوسوم بالمقارنة القوية
+///   (يرفض الوسوم الضعيفة `W/"..."`)؛ وإلا أعد `Err(RestPatternError::PreconditionFailed)` (`412`).
+pub fn enforce_if_match(_if_match: &str, _current: &EntityTag) -> Result<(), RestPatternError> {
+    todo!("implement enforce_if_match")
+}
+
+/// مؤشر ترقيم صفحات بالمفتاح (`Keyset Cursor`) بصيغة نصية حتمية `"<created_at_unix>:<id>"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysetCursor {
+    pub created_at_unix: u64,
+    pub id: u64,
+}
+
+impl KeysetCursor {
+    /// يرمّز المؤشر إلى الصيغة `"<created_at_unix>:<id>"`.
+    pub fn encode(&self) -> String {
+        format!("{}:{}", self.created_at_unix, self.id)
+    }
+
+    /// يفك ترميز المؤشر من الصيغة `"<created_at_unix>:<id>"` ويرفض أي صيغة فاسدة بـ `InvalidCursor`.
+    pub fn decode(_token: &str) -> Result<Self, RestPatternError> {
+        todo!("implement KeysetCursor::decode")
+    }
+}
+
+/// سجل زمني مرتّب تنازليًا بـ `(created_at_unix, id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineEvent {
+    pub id: u64,
+    pub created_at_unix: u64,
+    pub title: String,
+}
+
+/// صفحة نتائج مع مؤشر الصفحة التالية الاختياري.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorPage<T> {
+    pub items: Vec<T>,
+    pub next_cursor: Option<String>,
+}
+
+/// ينفّذ ترقيم الصفحات بالمؤشر (`Keyset Pagination`) مع فرض حدود حجم الصفحة (من `1` حتى الحد الأقصى `max_limit` بحد أدنى `1`):
+///
+/// - قصّ `limit` داخل النطاق الصالح لحجم الصفحة.
+/// - إذا وُجد `after_cursor` ففكّ ترميزه عبر `KeysetCursor::decode` وصفِّ العناصر الأصغر صرامةً
+///   وفق الترتيب الزوجي `(created_at_unix, id)`.
+/// - التقط عنصرًا إضافيًا فوق حجم الصفحة لمعرفة هل توجد صفحة تالية، ثم اقتطع النتائج إلى حجم الصفحة فقط.
+/// - اضبط `next_cursor` من آخر عنصر في الصفحة فقط عند وجود عناصر إضافية تالية.
+pub fn paginate_keyset(
+    _sorted_desc: &[TimelineEvent],
+    _after_cursor: Option<&str>,
+    _limit: usize,
+    _max_limit: usize,
+) -> Result<CursorPage<TimelineEvent>, RestPatternError> {
+    todo!("implement paginate_keyset")
+}

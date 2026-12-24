@@ -1,0 +1,129 @@
+#![forbid(unsafe_code)]
+
+#[path = __DRILL_PATH__]
+mod student_drill;
+
+fn assert_slice_within(parent: &str, child: &str, label: &str) {
+    let base_start = parent.as_ptr() as usize;
+    let base_end = base_start + parent.len();
+    let child_start = child.as_ptr() as usize;
+    let child_end = child_start + child.len();
+    assert!(
+        child_start >= base_start && child_end <= base_end,
+        "{label}: returned slice is not zero-copy borrowed from runtime input buffer"
+    );
+}
+
+fn main() {
+    let run_id = std::process::id();
+    let dyn_cc = format!("no-store, private, x-run={run_id}");
+    let dyn_callback = format!("https://app.example.com:8443/cb?run={run_id}");
+    let headers = format!(
+        "Host: app.example.com\r\nCache-Control: {dyn_cc}\r\nX-Callback-Url: {dyn_callback}\r\nVary: Accept-Encoding"
+    );
+
+    let cc = {
+        let short_lived_name = String::from("cache-control");
+        student_drill::extract_header_value(&headers, &short_lived_name)
+            .expect("Cache-Control header must be found")
+    };
+    assert_eq!(cc, dyn_cc);
+    assert_slice_within(&headers, cc, "extract_header_value");
+
+    let cb = {
+        let short_lived_cb_name = String::from("x-callback-url");
+        student_drill::extract_header_value(&headers, &short_lived_cb_name)
+            .expect("X-Callback-Url header containing ':' must be found")
+    };
+    assert_eq!(cb, dyn_callback);
+    assert_slice_within(&headers, cb, "extract_header_value(colon value)");
+
+    assert!(
+        student_drill::extract_header_value(&headers, &String::from("x-missing")).is_none(),
+        "missing header must return None"
+    );
+
+    let primary = format!("public, max-age={}", 60 + (run_id % 10));
+    let chosen = student_drill::select_stricter_policy(&primary, cc);
+    assert_eq!(chosen, dyn_cc);
+    assert_slice_within(&headers, chosen, "select_stricter_policy(fallback)");
+
+    let chosen_primary = student_drill::select_stricter_policy(cc, &primary);
+    assert_eq!(chosen_primary, dyn_cc);
+    assert_slice_within(&headers, chosen_primary, "select_stricter_policy(primary)");
+
+    // صدّ تهريب التوجيهات داخل السلاسل المقتبسة وفق RFC 9111 §5.2
+    let smuggled = format!("no-cache=\"X-Foo, no-store, private\", max-age={run_id}");
+    let hardened = student_drill::select_stricter_policy(&smuggled, cc);
+    assert_eq!(hardened, dyn_cc);
+    assert_slice_within(&headers, hardened, "select_stricter_policy(rfc9111 quoted-string)");
+
+    let escaped_quote_smuggle = format!(
+        "no-cache=\"a\\\"b, no-store\", private, x-id={run_id}"
+    );
+    let hardened_escaped = student_drill::select_stricter_policy(&escaped_quote_smuggle, cc);
+    assert_eq!(hardened_escaped, dyn_cc);
+    assert_slice_within(&headers, hardened_escaped, "select_stricter_policy(escaped quote)");
+
+    // توجيه no-store غير أول وبأحرف مختلطة في primary و fallback
+    let non_first_primary = format!("private, No-Store, max-age={run_id}");
+    let chosen_non_first_primary = student_drill::select_stricter_policy(&non_first_primary, &primary);
+    assert_eq!(chosen_non_first_primary, non_first_primary);
+    assert_slice_within(
+        &non_first_primary,
+        chosen_non_first_primary,
+        "select_stricter_policy(non-first mixed-case primary)",
+    );
+
+    let non_first_fallback = format!("private, nO-StOrE, x-run={run_id}");
+    let chosen_non_first_fallback =
+        student_drill::select_stricter_policy(&primary, &non_first_fallback);
+    assert_eq!(chosen_non_first_fallback, non_first_fallback);
+    assert_slice_within(
+        &non_first_fallback,
+        chosen_non_first_fallback,
+        "select_stricter_policy(non-first mixed-case fallback)",
+    );
+
+    // غياب no-store في كلتا الترويستين يعيد primary
+    let neither_primary = format!("private, max-age={}", 30 + (run_id % 10));
+    let neither_fallback = format!("public, max-age={}", 90 + (run_id % 10));
+    let chosen_neither = student_drill::select_stricter_policy(&neither_primary, &neither_fallback);
+    assert_eq!(chosen_neither, neither_primary);
+    assert_slice_within(
+        &neither_primary,
+        chosen_neither,
+        "select_stricter_policy(neither has no-store)",
+    );
+
+    // تهريب no-store داخل سلسلة مقتبسة في fallback لا يُعدّ توجيهًا حقيقيًا
+    let smuggled_fallback = format!("no-cache=\"X-Bar, no-store\", max-age={run_id}");
+    let chosen_smuggled_fallback =
+        student_drill::select_stricter_policy(&neither_primary, &smuggled_fallback);
+    assert_eq!(chosen_smuggled_fallback, neither_primary);
+    assert_slice_within(
+        &neither_primary,
+        chosen_smuggled_fallback,
+        "select_stricter_policy(quoted no-store in fallback)",
+    );
+
+    // توجيه no-store=1 المقيَّد بقيمة لا يُعدّ توجيه no-store صالحًا وفق RFC 9111
+    let param_primary = format!("no-store=1, private, x-run={run_id}");
+    let chosen_param_primary = student_drill::select_stricter_policy(&param_primary, cc);
+    assert_eq!(chosen_param_primary, dyn_cc);
+    assert_slice_within(
+        &headers,
+        chosen_param_primary,
+        "select_stricter_policy(parameterized no-store=1 in primary)",
+    );
+
+    let param_fallback = format!("public, no-store=1, x-run={run_id}");
+    let chosen_param_fallback =
+        student_drill::select_stricter_policy(&neither_primary, &param_fallback);
+    assert_eq!(chosen_param_fallback, neither_primary);
+    assert_slice_within(
+        &neither_primary,
+        chosen_param_fallback,
+        "select_stricter_policy(parameterized no-store=1 in fallback)",
+    );
+}

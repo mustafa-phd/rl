@@ -1,0 +1,172 @@
+use level_12_verification::*;
+use proptest::prelude::*;
+
+#[test]
+fn verified_tx_sealed_typestate_is_zero_overhead_and_send_sync() {
+    use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
+    assert_send_sync::<VerifiedTx<Draft>>();
+    assert_send_sync::<VerifiedTx<Signed>>();
+    assert_send_sync::<VerifiedTx<Committed>>();
+
+    assert_eq!(core::mem::size_of::<VerifiedTx<Draft>>(), 16);
+    assert_eq!(core::mem::size_of::<VerifiedTx<Committed>>(), 16);
+
+    assert_zeroize_on_drop::<KeyedTxVerifier>();
+    assert!(core::mem::needs_drop::<KeyedTxVerifier>());
+
+    let verifier = KeyedTxVerifier::new(0xA5A5_5A5A_1234_5678);
+    assert_eq!(format!("{verifier:?}"), "KeyedTxVerifier([REDACTED])");
+    assert_eq!(format!("{verifier:#?}"), "KeyedTxVerifier([REDACTED])");
+    let valid_sig = verifier.compute_tag(7, 500);
+    let wrong_tx_sig = verifier.compute_tag(7, 501);
+
+    let draft = VerifiedTx::new_draft(7, 500);
+    let draft = draft
+        .sign(&[], &verifier)
+        .expect_err("empty signature keeps Draft");
+    let draft = draft
+        .sign(&[0u8; 8], &verifier)
+        .expect_err("invalid signature keeps Draft");
+    let draft = draft
+        .sign(&wrong_tx_sig, &verifier)
+        .expect_err("signature bound to different amount must fail");
+    let signed = draft
+        .sign(&valid_sig, &verifier)
+        .expect("valid signature transitions");
+    let committed = signed.commit();
+    assert_eq!(committed.id(), 7);
+    assert_eq!(committed.amount(), 500);
+    assert_eq!(committed.receipt(), (7, 500));
+}
+
+#[test]
+fn rle_decode_handles_empty_and_zero_count_runs_with_exact_capacity() {
+    let empty = rle_decode(&[], 0).expect("empty slice fits zero budget");
+    assert!(empty.is_empty());
+    assert_eq!(empty.capacity(), 0);
+
+    let decoded = rle_decode(&[(0xAA, 0), (0xBB, 3), (0xCC, 0), (0xDD, 2)], 5)
+        .expect("decoded length equals exact budget");
+    assert_eq!(decoded, vec![0xBB, 0xBB, 0xBB, 0xDD, 0xDD]);
+    assert_eq!(decoded.capacity(), 5);
+}
+
+#[test]
+fn rle_decode_rejects_expansion_bomb_before_allocation() {
+    let bomb = [(0xFFu8, u8::MAX); 64]; // 16_320 bytes if expanded
+    assert_eq!(
+        rle_decode(&bomb, 1024),
+        Err(RleDecodeError::OutputTooLarge { max_output: 1024 })
+    );
+    assert_eq!(
+        rle_decode(&[(0xAA, 10), (0xBB, 1)], 10),
+        Err(RleDecodeError::OutputTooLarge { max_output: 10 })
+    );
+    assert_eq!(rle_decode(&[(0xAA, 10), (0xBB, 0)], 10), Ok(vec![0xAA; 10]));
+
+    let err: &dyn core::error::Error = &RleDecodeError::LengthOverflow;
+    assert!(err.to_string().contains("overflow"));
+    assert!(
+        RleDecodeError::OutputTooLarge { max_output: 64 }
+            .to_string()
+            .contains("64")
+    );
+}
+
+#[test]
+fn normalize_spaces_handles_unicode_whitespace() {
+    // مسافة غير قابلة للكسر (\u{00A0})، مسافة عريضة (\u{2003})، ومسافة أيديوغرافية (\u{3000})
+    let samples = [
+        "\u{00A0}rust\u{00A0}\u{00A0}lang\u{00A0}",
+        "\u{2003}\tمرحبا\u{3000}\u{00A0}بالعالم\n\u{00A0}",
+        "\u{00A0}\u{2003}\u{3000}",
+    ];
+    let expected = ["rust lang", "مرحبا بالعالم", ""];
+    for (input, exp) in samples.into_iter().zip(expected) {
+        let once = normalize_spaces(input);
+        assert_eq!(once, exp);
+        assert_eq!(normalize_spaces(&once), once);
+    }
+}
+
+/// استراتيجية موزونة تضمن زيارة القيم الحدية (`0`, `1`, `u32::MAX - 1`, `u32::MAX`)
+/// اتساقًا مع تحذير الدرس 12.1 أن `any::<u32>()` سحب عشوائي منتظم لا يضمن إصابتها
+/// ضمن 256 حالة افتراضية (بينما تغطي حزم **Kani** في وحدة `verification` أدناه
+/// البرهان الشامل على جميع قيم `u32`).
+fn boundary_weighted_u32() -> impl Strategy<Value = u32> {
+    prop_oneof![
+        1 => Just(0u32),
+        1 => Just(1u32),
+        1 => Just(u32::MAX - 1),
+        1 => Just(u32::MAX),
+        8 => any::<u32>(),
+    ]
+}
+
+proptest! {
+    // 1) خاصية الرحلة الكاملة (Roundtrip): decode(encode(x)) == x
+    #[test]
+    fn prop_u32_codec_roundtrip(x in boundary_weighted_u32()) {
+        prop_assert_eq!(decode_u32(encode_u32(x)), x);
+    }
+
+    // 2) خاصية الرحلة الكاملة على ترميز RLE لأي شريحة بايتات ضمن سقف صريح
+    #[test]
+    fn prop_rle_roundtrip(bytes in prop::collection::vec(0u8..8, 0..300)) {
+        let encoded = rle_encode(&bytes);
+        prop_assert_eq!(rle_decode(&encoded, bytes.len()), Ok(bytes.clone()));
+        if let Some(smaller) = bytes.len().checked_sub(1) {
+            prop_assert_eq!(
+                rle_decode(&encoded, smaller),
+                Err(RleDecodeError::OutputTooLarge { max_output: smaller })
+            );
+        }
+    }
+
+    // 3) خاصية عدم التغير بالتكرار (Idempotence): f(f(s)) == f(s) شاملة مسافات Unicode
+    #[test]
+    fn prop_normalize_spaces_is_idempotent(s in "[a-z \\t\\n\\u{00A0}\\u{2003}\\u{3000}]{0,64}") {
+        let once = normalize_spaces(&s);
+        prop_assert_eq!(normalize_spaces(&once), once);
+    }
+
+    // 4) خصائص safe_midpoint: ضمن الحدود + تبديلية دون فيضان (والبرهان الشامل في Kani أدناه)
+    #[test]
+    fn prop_safe_midpoint_bounds_and_symmetry(
+        a in boundary_weighted_u32(),
+        b in boundary_weighted_u32()
+    ) {
+        let m = safe_midpoint(a, b);
+        let expected = ((u64::from(a) + u64::from(b)) / 2) as u32;
+        prop_assert_eq!(m, expected);
+        prop_assert!(m >= a.min(b));
+        prop_assert!(m <= a.max(b));
+        prop_assert_eq!(m, safe_midpoint(b, a));
+    }
+
+    // 5) خصائص clamp_u32 والخصم الآمن بالتشبع (والبرهان الشامل في Kani أدناه)
+    #[test]
+    fn prop_clamp_and_saturating_discount(
+        val in boundary_weighted_u32(),
+        a in boundary_weighted_u32(),
+        b in boundary_weighted_u32()
+    ) {
+        let lo = a.min(b);
+        let hi = a.max(b);
+        let clamped = clamp_u32(val, lo, hi);
+        prop_assert!(clamped >= lo && clamped <= hi);
+        if val < lo {
+            prop_assert_eq!(clamped, lo);
+        } else if val > hi {
+            prop_assert_eq!(clamped, hi);
+        } else {
+            prop_assert_eq!(clamped, val);
+        }
+
+        let discounted = saturating_discount(a, b);
+        prop_assert!(discounted <= a);
+        if b >= a {
+            prop_assert_eq!(discounted, 0);
+        }
+    }
+}

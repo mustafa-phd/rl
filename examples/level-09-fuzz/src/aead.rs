@@ -14,7 +14,7 @@ pub fn fuzz_aead_open(data: &[u8]) {
     let fixed_nonce_bytes = [0x01u8; 12];
     let fixed_inbound = aead::AesGcmInboundNonce::from_bytes(fixed_nonce_bytes);
 
-    if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, b"", data) {
+    if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, b"", data, data.len()) {
         let sealer = aead::AeadSealer::new(
             aead::SecretKey::new([0x42u8; 32]),
             aead::SecretKeyBytes::new(fixed_nonce_bytes),
@@ -26,7 +26,7 @@ pub fn fuzz_aead_open(data: &[u8]) {
         assert_eq!(seq, 0);
         assert_eq!(buf.as_slice(), data);
     }
-    let _ = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, data, data);
+    let _ = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, data, data, data.len());
 
     let mut u = Unstructured::new(data);
     if let (Ok(key_bytes), Ok(nonce_bytes)) = (u.arbitrary::<[u8; 32]>(), u.arbitrary::<[u8; 12]>())
@@ -39,7 +39,9 @@ pub fn fuzz_aead_open(data: &[u8]) {
             if let Ok(ciphertext) = u.bytes(ct_len) {
                 let key = aead::SecretKey::new(key_bytes);
                 let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);
-                if let Ok(pt) = aead::open_aes_256_gcm(&key, &inbound, aad, ciphertext) {
+                if let Ok(pt) =
+                    aead::open_aes_256_gcm(&key, &inbound, aad, ciphertext, ciphertext.len())
+                {
                     let sealer = aead::AeadSealer::new(key, aead::SecretKeyBytes::new(nonce_bytes));
                     let mut buf = pt.as_slice().to_vec();
                     let (seq, _step) = sealer
@@ -176,13 +178,14 @@ impl FuzzKms {
 }
 
 impl aead::KekProvider for FuzzKms {
-    fn wrap_dek(
+    fn wrap_dek_into(
         &self,
         kek: &aead::KekHandle,
         dek: &aead::SecretKey,
-    ) -> Result<Vec<u8>, &'static str> {
+        out: &mut aead::FixedBuf<{ aead::DEFAULT_MAX_WRAPPED_DEK_LEN }>,
+    ) -> Result<(), aead::KmsError> {
         if self.fail_wrap {
-            return Err("simulated kms wrap failure");
+            return Err(aead::KmsError::BackendUnavailable);
         }
         let (pad, _) = self.keystream_and_mac(kek, &[0u8; 32]);
         let dek_bytes = dek.as_bytes();
@@ -191,28 +194,36 @@ impl aead::KekProvider for FuzzKms {
             ct[i] = dek_bytes[i] ^ pad[i];
         }
         let (_, mac) = self.keystream_and_mac(kek, &ct);
-        let mut out = Vec::with_capacity(64);
-        out.extend_from_slice(&ct);
-        out.extend_from_slice(&mac);
-        Ok(out)
+        out.clear();
+        out.push_slice(&ct)
+            .map_err(|_| aead::KmsError::BufferTooSmall {
+                capacity: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
+            })?;
+        out.push_slice(&mac)
+            .map_err(|_| aead::KmsError::BufferTooSmall {
+                capacity: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
+            })?;
+        Ok(())
     }
 
     fn unwrap_dek(
         &self,
         kek: &aead::KekHandle,
         wrapped: &[u8],
-    ) -> Result<aead::SecretKey, &'static str> {
+    ) -> Result<aead::SecretKey, aead::KmsError> {
         if self.fail_unwrap {
-            return Err("simulated kms unwrap failure");
+            return Err(aead::KmsError::BackendUnavailable);
         }
         if wrapped.len() != 64 {
-            return Err("invalid wrapped dek length");
+            return Err(aead::KmsError::InvalidWrappedDek);
         }
-        let ct: [u8; 32] = wrapped[..32].try_into().map_err(|_| "invalid slice")?;
+        let ct: [u8; 32] = wrapped[..32]
+            .try_into()
+            .map_err(|_| aead::KmsError::InvalidWrappedDek)?;
         let tag = &wrapped[32..64];
         let (pad, expected_mac) = self.keystream_and_mac(kek, &ct);
         if !aead::constant_time_eq(tag, &expected_mac) {
-            return Err("wrapped dek integrity check failed");
+            return Err(aead::KmsError::InvalidWrappedDek);
         }
         Ok(aead::SecretKey::from_writer(|dek| {
             for i in 0..32 {
@@ -481,7 +492,8 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             let bad_inbound = aead::AesGcmInboundNonce::from_bytes(mutated_nonce);
             let key = aead::SecretKey::new(key_bytes);
             assert_eq!(
-                aead::open_aes_256_gcm(&key, &bad_inbound, aad, &ciphertext).unwrap_err(),
+                aead::open_aes_256_gcm(&key, &bad_inbound, aad, &ciphertext, plaintext.len())
+                    .unwrap_err(),
                 aead::AeadError::AuthenticationFailed
             );
         }
@@ -515,7 +527,8 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             wrong_key_bytes[usize::from(idx) % 32] ^= mask | 1;
             let wrong_key = aead::SecretKey::new(wrong_key_bytes);
             assert_eq!(
-                aead::open_aes_256_gcm(&wrong_key, &inbound, aad, &ciphertext).unwrap_err(),
+                aead::open_aes_256_gcm(&wrong_key, &inbound, aad, &ciphertext, plaintext.len())
+                    .unwrap_err(),
                 aead::AeadError::AuthenticationFailed
             );
         }
@@ -548,68 +561,5 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             limited_sealer.seal(aad, plaintext).unwrap_err(),
             aead::AeadError::RekeyRequired
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fuzz_nonce_sequence_covers_monotonic_rekey_and_overflow() {
-        // 1) mode=0 (with_limit): limit=0 و limit=3 مع 10 خطوات لتغطية RekeyRequired
-        for limit in [0u8, 3u8] {
-            let mut input = vec![0x11u8; 12]; // static_iv
-            input.push(0); // mode = 0 (with_limit)
-            input.push(10); // steps = 10
-            input.push(limit); // limit
-            fuzz_nonce_sequence(&input);
-        }
-
-        // 2) mode=1 (starting_at near u64::MAX): يبلغ u64::MAX ثم يطلق NonceOverflow
-        let mut overflow_input = vec![0x22u8; 12];
-        overflow_input.push(1); // mode = 1 (near u64::MAX)
-        overflow_input.push(10); // steps = 10
-        overflow_input.push(2); // start = u64::MAX - 2
-        fuzz_nonce_sequence(&overflow_input);
-
-        // 3) mode=2 (starting_at arbitrary) ومدخل قصير فارغ
-        let mut arbitrary_start = vec![0x33u8; 12];
-        arbitrary_start.push(2);
-        arbitrary_start.push(6);
-        arbitrary_start.extend_from_slice(&42u64.to_le_bytes());
-        fuzz_nonce_sequence(&arbitrary_start);
-        fuzz_nonce_sequence(&[]);
-    }
-
-    #[test]
-    fn fuzz_envelope_encryption_covers_flip_key_commitment_and_all_mutations() {
-        for mut_variant in 0u8..=11u8 {
-            let mut input = vec![0x42u8; 32]; // master_secret
-            input.extend_from_slice(&7u32.to_le_bytes()); // slot_id
-            input.extend_from_slice(&3u32.to_le_bytes()); // key_version
-            input.push(mut_variant); // EnvelopeMutation variant (includes FlipKeyCommitment)
-            input.push(19); // idx byte for tuple variants
-            input.push(6); // record_id len
-            input.extend_from_slice(b"rec-01");
-            input.push(11); // plaintext len
-            input.extend_from_slice(b"secret-body");
-            fuzz_envelope_encryption(&input);
-        }
-    }
-
-    #[test]
-    fn fuzz_aead_roundtrip_mutation_covers_nonzero_sealer_limit_and_exhausted_seal() {
-        for (limit_seed, mut_variant) in [(0u8, 0u8), (1, 1), (2, 2), (3, 3), (0, 4), (1, 5)] {
-            let mut input = vec![limit_seed; 32]; // key_bytes (key_bytes[0] % 4 + 1 -> 1..=4)
-            input.extend_from_slice(&[0x24u8; 12]); // static_iv
-            input.push(mut_variant); // AeadMutation variant
-            input.extend_from_slice(&[0x03, 0x00, 0x05]); // mutation payload bytes
-            input.push(5); // aad len
-            input.extend_from_slice(b"hdr-1");
-            input.push(9); // plaintext len
-            input.extend_from_slice(b"plaintext");
-            fuzz_aead_roundtrip_mutation(&input);
-        }
     }
 }

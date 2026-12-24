@@ -1,0 +1,106 @@
+use level_09_fuzz::framing::*;
+mod common;
+use arbitrary::{Arbitrary, Unstructured};
+use common::RAW_REGRESSION_CORPUS;
+use level_09_crypto_pqc::framing::{self, MAX_PAYLOAD};
+use std::time::{Duration, Instant};
+
+#[test]
+fn manual_arbitrary_bounded_frame_spec_borrows_zero_copy_and_roundtrips() {
+    let backing = [0x07u8, 0x03, b'r', b'u', b's', b't', 0xFF];
+    let mut u = Unstructured::new(&backing);
+    let spec = BoundedFrameSpec::arbitrary(&mut u).expect("valid manual arbitrary");
+    assert!(spec.payload.len() <= usize::from(MAX_PAYLOAD));
+    // تحقق أن الحمولة مستعارة مباشرة من شريحة backing دون نسخ
+    let backing_range = backing.as_ptr_range();
+    if !spec.payload.is_empty() {
+        assert!(backing_range.contains(&spec.payload.as_ptr()));
+    }
+    fuzz_bounded_frame_spec(&backing);
+}
+
+#[test]
+fn protocol_msg_rejects_oversized_and_non_empty_close() {
+    let oversized = ProtocolMsg {
+        op: Opcode::Data,
+        seq: 1,
+        payload: vec![0u8; usize::from(MAX_PAYLOAD) + 1],
+    };
+    assert_eq!(
+        handle_protocol_msg(&oversized),
+        Err(ProtocolError::PayloadTooLarge(usize::from(MAX_PAYLOAD) + 1))
+    );
+
+    let bad_close = ProtocolMsg {
+        op: Opcode::Close,
+        seq: 2,
+        payload: vec![1, 2],
+    };
+    assert_eq!(
+        handle_protocol_msg(&bad_close),
+        Err(ProtocolError::CloseWithNonEmptyPayload)
+    );
+
+    let ok_close = ProtocolMsg {
+        op: Opcode::Close,
+        seq: 3,
+        payload: Vec::new(),
+    };
+    assert_eq!(handle_protocol_msg(&ok_close), Ok(0));
+}
+
+#[test]
+fn fuzz_read_bounded_frame_covers_valid_truncated_oversized_and_expired() {
+    for sample in RAW_REGRESSION_CORPUS {
+        fuzz_read_bounded_frame(sample);
+    }
+
+    let empty_payload_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x00, b"").unwrap();
+    fuzz_read_bounded_frame(&empty_payload_frame);
+
+    let max_payload = vec![0xABu8; usize::from(MAX_PAYLOAD)];
+    let max_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x0F, &max_payload).unwrap();
+    fuzz_read_bounded_frame(&max_frame);
+
+    // إطار صالح متبوع ببايتات زائدة: يجب أن يقرأ الإطار الأول فقط دون خطأ
+    let mut with_trailing =
+        framing::encode_frame(framing::PROTOCOL_VERSION, 0x05, b"bounded").unwrap();
+    with_trailing.extend_from_slice(b"extra-tail");
+    fuzz_read_bounded_frame(&with_trailing);
+
+    // إطار ببتّات أعلام محجوزة غير صفرية: يجب أن يُرفض مع إفراغ المخزن
+    fuzz_read_bounded_frame(&[framing::PROTOCOL_VERSION, 0x80, 0x00, 0x02, b'n', b'o']);
+}
+
+#[test]
+fn fragmented_interrupted_reader_exercises_partial_reads_eintr_and_decoder_parity() {
+    let wire = framing::encode_frame(framing::PROTOCOL_VERSION, 0x03, b"fragmented-eintr-payload")
+        .unwrap();
+    let script = [0u8, 0, 1, 0, 2, 0, 1];
+
+    let mut reader = FragmentedInterruptedReader::new(&wire, &script);
+    let mut buf = Vec::new();
+    framing::read_bounded_frame(&mut reader, &mut buf).unwrap();
+    assert_eq!(buf, wire);
+    assert!(reader.interrupts_emitted() > 0);
+    assert!(reader.partial_reads() > 0);
+
+    let mut deadline_reader = FragmentedInterruptedReader::new(&wire, &script);
+    let mut deadline_buf = Vec::new();
+    let future = Instant::now() + Duration::from_secs(60);
+    framing::read_bounded_frame_with_deadline(&mut deadline_reader, &mut deadline_buf, future)
+        .unwrap();
+    assert_eq!(deadline_buf, wire);
+    assert!(deadline_reader.interrupts_emitted() > 0);
+    assert!(deadline_reader.partial_reads() > 0);
+
+    // التحقق التفاضلي لـ FrameDecoder مع سقوف إطارات فارغة متفاوتة (0، 1، والافتراضي)
+    let empty = framing::encode_frame(framing::PROTOCOL_VERSION, 0x00, b"").unwrap();
+    let non_empty = framing::encode_frame(framing::PROTOCOL_VERSION, 0x01, b"ok").unwrap();
+    let mut mixed = Vec::new();
+    mixed.extend_from_slice(&empty);
+    mixed.extend_from_slice(&non_empty);
+    mixed.extend_from_slice(&empty);
+    mixed.extend_from_slice(&empty);
+    fuzz_frame_decoder(&mixed);
+}

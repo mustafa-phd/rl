@@ -1,0 +1,21 @@
+#![forbid(unsafe_code, dead_code)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchSite {
+    SameOrigin,
+    SameSite,
+    CrossSite,
+    NoneHeader,
+    Unknown,
+}
+
+#[path = __DRILL_PATH__]
+mod student_drill;
+
+fn main() {
+    assert!(student_drill::evaluate_mutation_policy(FetchSite::SameOrigin));
+    assert!(!student_drill::evaluate_mutation_policy(FetchSite::SameSite));
+    assert!(!student_drill::evaluate_mutation_policy(FetchSite::CrossSite));
+    assert!(!student_drill::evaluate_mutation_policy(FetchSite::NoneHeader));
+    assert!(!student_drill::evaluate_mutation_policy(FetchSite::Unknown));
+}
