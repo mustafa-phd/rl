@@ -2788,7 +2788,7 @@ class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
             found = verify_course.discover_loom_exercise_crates(root)
             self.assertEqual([pkg for pkg, _ in found], ["ex-04-atomics"])
 
-    def test_verify_starter_tests_fail_runs_loom_release_and_records_stats(self) -> None:
+    def test_verify_starter_tests_fail_runs_loom_profile_and_records_stats(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             self._setup_loom_workspace(root)
@@ -2796,7 +2796,7 @@ class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
                 calls.append((list(cmd), kwargs.get("env")))
-                if "--release" in cmd:
+                if "--profile" in cmd and "loom" in cmd:
                     return subprocess.CompletedProcess(
                         cmd,
                         101,
@@ -2820,7 +2820,9 @@ class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
             self.assertEqual(stats.starter_loom_tests_failed, 4)
             self.assertEqual(len(calls), 2)
             loom_cmd, loom_env = calls[1]
-            self.assertIn("--release", loom_cmd)
+            self.assertNotIn("--release", loom_cmd)
+            profile_idx = loom_cmd.index("--profile")
+            self.assertEqual(loom_cmd[profile_idx + 1], "loom")
             self.assertIn("ex-04-atomics", loom_cmd)
             self.assertIsNotNone(loom_env)
             assert loom_env is not None
@@ -2832,7 +2834,7 @@ class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
             self._setup_loom_workspace(root)
 
             def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
-                if "--release" in cmd:
+                if "--profile" in cmd and "loom" in cmd:
                     return subprocess.CompletedProcess(
                         cmd,
                         101,
@@ -2878,7 +2880,7 @@ class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
                     )
                 if "--exact" in cmd:
                     return subprocess.CompletedProcess(cmd, 101, stdout="", stderr="SIGABRT")
-                if "--release" in cmd:
+                if "--profile" in cmd and "loom" in cmd:
                     return subprocess.CompletedProcess(cmd, 101, stdout="", stderr="SIGABRT")
                 return subprocess.CompletedProcess(
                     cmd,
@@ -2894,6 +2896,55 @@ class TestLoomDiscoveryAndStarterFail(unittest.TestCase):
 
             self.assertEqual(errors, [])
             self.assertEqual(stats.starter_loom_tests_failed, 2)
+
+    def test_exercises_cargo_toml_defines_loom_profile_with_ast_opt_level_zero(self) -> None:
+        import tomllib
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        manifest_path = repo_root / "exercises" / "Cargo.toml"
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+
+        loom_profile = data.get("profile", {}).get("loom")
+        self.assertIsInstance(loom_profile, dict, "exercises/Cargo.toml must define [profile.loom]")
+        self.assertEqual(loom_profile.get("inherits"), "release")
+
+        pkg_overrides = loom_profile.get("package", {})
+        for crate in ("ex-guard-kit", "syn", "quote", "proc-macro2"):
+            self.assertIn(
+                crate,
+                pkg_overrides,
+                f"[profile.loom.package.{crate}] override missing in exercises/Cargo.toml",
+            )
+            self.assertEqual(
+                pkg_overrides[crate].get("opt-level"),
+                0,
+                f"[profile.loom.package.{crate}] must set opt-level = 0",
+            )
+
+    def test_verify_starter_tests_fail_loom_timeout_reports_profile_loom(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._setup_loom_workspace(root)
+
+            def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                if "--profile" in cmd and "loom" in cmd:
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=300)
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    stdout="test result: FAILED. 0 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                    stderr="",
+                )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run):
+                verify_course.verify_starter_tests_fail(root, stats, errors)
+
+            self.assertTrue(
+                any("cargo test --profile loom timed out after 300s" in e for e in errors),
+                errors,
+            )
 
 
 
