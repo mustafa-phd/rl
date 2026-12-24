@@ -102,8 +102,28 @@ impl<S: TransferState, const ACCOUNTS: usize> TransferRequest<S, ACCOUNTS> {
 }
 
 /// سمة التحقق من تفويض طلب التحويل [`TransferRequest`] المرتبطة بـ `(from, to, amount, seq)`
-/// وشريحة رمز التفويض، لمنع العمى المنطقي (`authorized: bool`) وقت الترجمة.
-pub trait TransferAuthVerifier {
+/// وشريحة رمز التفويض، لمنع العمى المنطقي (`authorized: bool`) وقت الترجمة،
+/// وهي مختومة عبر `mod sealed` لمنع الحزم الخارجية من تزوير مدقّق تفويض متساهل:
+///
+/// ```compile_fail,E0277
+/// use ex_12_invariants::milestone::TransferAuthVerifier;
+///
+/// struct ForgedVerifier;
+/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر mod sealed الخاص لمنع تزوير مدقّق التفويض
+/// impl TransferAuthVerifier for ForgedVerifier {
+///     fn verify_transfer_auth(
+///         &self,
+///         _from: usize,
+///         _to: usize,
+///         _amount: u64,
+///         _seq: u64,
+///         _token: &[u8],
+///     ) -> bool {
+///         true
+///     }
+/// }
+/// ```
+pub trait TransferAuthVerifier: sealed::Sealed {
     /// يتحقق من صحة `token` لتفويض التحويل من `from` إلى `to` بمبلغ `amount` ورقم تسلسل `seq`.
     fn verify_transfer_auth(
         &self,
@@ -116,14 +136,15 @@ pub trait TransferAuthVerifier {
 }
 
 /// مدقّق تفويض حتمي بصفر تبعيات خارجية يربط رمز التفويض بـ `(from, to, amount, seq)` ومفتاح سري،
-/// مع حجب المفتاح في `Debug` (`KeyedTransferVerifier([REDACTED])`) وحذف `PartialEq`/`Eq` المشتقين
-/// لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري.
+/// مع حجب المفتاح في `Debug` (`KeyedTransferVerifier([REDACTED])`) وحذف `Clone`/`Copy`/`PartialEq`/`Eq`
+/// المشتقة لتجنّب نسخ المفتاح أو مقارنته بوقت غير ثابت، ومسح المفتاح عند الإسقاط عبر `Drop`.
 ///
 /// ```
 /// use ex_12_invariants::milestone::KeyedTransferVerifier;
 ///
 /// let key: u64 = 0x1234_5678_9876_5432;
 /// let verifier = KeyedTransferVerifier::new(key);
+/// assert!(core::mem::needs_drop::<KeyedTransferVerifier>());
 /// let compact = format!("{verifier:?}");
 /// let pretty = format!("{verifier:#?}");
 /// assert_eq!(compact, "KeyedTransferVerifier([REDACTED])");
@@ -148,9 +169,17 @@ pub trait TransferAuthVerifier {
 /// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
 /// let _ = a == b;
 /// ```
-#[derive(Clone, Copy)]
 pub struct KeyedTransferVerifier {
     key: u64,
+}
+
+impl sealed::Sealed for KeyedTransferVerifier {}
+
+impl Drop for KeyedTransferVerifier {
+    fn drop(&mut self) {
+        self.key = 0;
+        core::hint::black_box(&self.key);
+    }
 }
 
 impl core::fmt::Debug for KeyedTransferVerifier {

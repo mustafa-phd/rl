@@ -1655,8 +1655,10 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rl-test-utils",
+ "secret-primitives",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

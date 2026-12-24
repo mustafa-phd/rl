@@ -394,21 +394,35 @@ impl<S: TxState> SealedTx<S> {
 
 /// سمة التحقق من توقيع معاملة [`SealedTx`] المرتبطة مباشرةً بـ `(id, amount)` وشريحة التوقيع.
 ///
-/// تمنع العمى المنطقي (`bool` خام) وتفرض التحقق الفعلي من التوقيع قبل إصدار `SealedTx<Signed>`.
-pub trait TxSignatureVerifier {
+/// تمنع العمى المنطقي (`bool` خام) وتفرض التحقق الفعلي من التوقيع قبل إصدار `SealedTx<Signed>`،
+/// كما أنها مختومة عبر `mod sealed` لمنع الحزم الخارجية من تزوير مدقّق توقيع متساهل:
+///
+/// ```compile_fail,E0277
+/// use ex_12_invariants::TxSignatureVerifier;
+///
+/// struct ForgedVerifier;
+/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر mod sealed الخاص لمنع تزوير مدقّق التوقيع
+/// impl TxSignatureVerifier for ForgedVerifier {
+///     fn verify_tx_signature(&self, _id: u64, _amount: u64, _signature: &[u8]) -> bool {
+///         true
+///     }
+/// }
+/// ```
+pub trait TxSignatureVerifier: sealed::Sealed {
     /// يتحقق من صحة `signature` للمعاملة ذات المعرّف `id` والقيمة `amount`.
     fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool;
 }
 
 /// مدقّق توقيع حتمي بصفر تبعيات خارجية يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول،
-/// مع حجب المفتاح في `Debug` (`KeyedTxVerifier([REDACTED])`) وحذف `PartialEq`/`Eq` المشتقين
-/// لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري.
+/// مع حجب المفتاح في `Debug` (`KeyedTxVerifier([REDACTED])`) وحذف `Clone`/`Copy`/`PartialEq`/`Eq`
+/// المشتقة لتجنّب نسخ المفتاح أو مقارنته بوقت غير ثابت، ومسح المفتاح عند الإسقاط عبر `Drop`.
 ///
 /// ```
 /// use ex_12_invariants::KeyedTxVerifier;
 ///
 /// let key: u64 = 0x1234_5678_9876_5432;
 /// let verifier = KeyedTxVerifier::new(key);
+/// assert!(core::mem::needs_drop::<KeyedTxVerifier>());
 /// let compact = format!("{verifier:?}");
 /// let pretty = format!("{verifier:#?}");
 /// assert_eq!(compact, "KeyedTxVerifier([REDACTED])");
@@ -433,9 +447,17 @@ pub trait TxSignatureVerifier {
 /// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
 /// let _ = a == b;
 /// ```
-#[derive(Clone, Copy)]
 pub struct KeyedTxVerifier {
     key: u64,
+}
+
+impl sealed::Sealed for KeyedTxVerifier {}
+
+impl Drop for KeyedTxVerifier {
+    fn drop(&mut self) {
+        self.key = 0;
+        core::hint::black_box(&self.key);
+    }
 }
 
 impl core::fmt::Debug for KeyedTxVerifier {
