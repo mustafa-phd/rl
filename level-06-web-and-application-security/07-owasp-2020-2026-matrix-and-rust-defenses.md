@@ -90,17 +90,12 @@ fn main() { let _ = primary_rust_control(RiskDomain::Web2025); }
 تعتمد أنماط الدفاع المعماري في مصفوفة `OWASP` أدناه على ثلاثة تراكيب أساسية في نظام أنواع Rust تفرض الانضباط الأمني وقت الترجمة بصفر كلفة تشغيلية:
 
 - **`PolicyToken<State>` المحصّن بـ `Typestate` (`mod sealed` + `pub struct State(());` + `PhantomData<fn() -> State>`):** يغلق `mod sealed { pub trait Sealed {} }` تنفيذ `PolicyState` على أنواع الوحدة فقط، ويمنع الحقل الخاص `()` في `pub struct Verified(());` إنشاء الحالة خارجيًا بحجم `0` بايت، بينما يربط `PhantomData<fn() -> State>` الرمز بالحالة دون امتلاك قيمة منها أو فرض قيود `Drop`/`Send`/`Sync`، فيستحيل تجاوز التحقق (`A06:2025/A07:2025`) وقت الترجمة.
-- **`impl Trait` (تعدد أشكال ساكن بلا تخصيص كومة — `APIT` و `RPIT`):** في موضع المعامل (`rule: impl SecurityRule`) يُولّد المترجم نسخة مخصّصة لكل نوع ملموس (**Monomorphization**) بلا كلفة `Box<dyn Trait>` أو جدول افتراضي؛ وفي موضع الإرجاع (`-> impl SecurityRule`) يُخفي النوع الملموس خلف عقد السمة فقط، ما يمنع المستدعي من الاعتماد على تفاصيل داخلية حساسة.
+- **`impl Trait` (تعدد أشكال ساكن بلا تخصيص كومة — `APIT` و `RPIT`):** في موضع المعامل (`rule: impl SecurityRule`) يُولّد المترجم نسخة مخصّصة لكل نوع ملموس (**Monomorphization**) بلا كلفة `Box<dyn Trait>` أو جدول افتراضي؛ وختم `pub trait SecurityRule: sealed::Sealed` داخل `mod policy` يمنع أي شيفرة خارجية من تزوير قاعدة تحقق وهمية، بينما يُخفي `-> impl SecurityRule` النوع الملموس خلف عقد السمة فقط.
 - **عامل Turbofish (`::<T>`):** عندما لا يظهر معامل النوع العام في معاملات الدالة (مثل `.parse::<u64>()` لتحليل `order_id` في تحدي `LLM06` أدناه، أو `decode::<Claims>(...)`)، قد يعجز استنتاج الأنواع عن حسم النوع الملموس وحده؛ فتُمرِّر الصيغة `::<T>` النوع صراحةً للمترجم وتُغلق التحليل على حدود رقمية أو هيكلية دقيقة قبل وصول المدخل إلى منطق الأعمال.
 
 ```rust
-trait SecurityRule {
-    fn check(&self, tenant_id: u64) -> Result<(), &'static str>;
-}
-
 mod policy {
     use std::marker::PhantomData;
-    use super::SecurityRule;
 
     mod sealed {
         pub trait Sealed {}
@@ -108,6 +103,24 @@ mod policy {
 
     // سمة مختومة تمنع تزوير حالات خارجية لـ PolicyToken
     pub trait PolicyState: sealed::Sealed {}
+
+    // سمة قاعدة أمنية مختومة تمنع أي حزمة خارجية من حقن قاعدة تُعيد Ok(()) دائمًا
+    pub trait SecurityRule: sealed::Sealed {
+        fn check(&self, tenant_id: u64) -> Result<(), &'static str>;
+    }
+
+    pub struct ActiveTenantRule(());
+    impl sealed::Sealed for ActiveTenantRule {}
+    impl SecurityRule for ActiveTenantRule {
+        fn check(&self, tenant_id: u64) -> Result<(), &'static str> {
+            if tenant_id <= 10_000 { Ok(()) } else { Err("tenant suspended") }
+        }
+    }
+
+    // impl Trait في موضع الإرجاع (RPIT): إخفاء النوع الملموس خلف عقد السمة المختومة فقط
+    pub fn default_tenant_rule() -> impl SecurityRule {
+        ActiveTenantRule(())
+    }
 
     pub struct Unverified(());
     pub struct Verified(());
@@ -150,19 +163,7 @@ mod policy {
     }
 }
 
-use policy::{PolicyToken, Verified};
-
-struct ActiveTenantRule;
-impl SecurityRule for ActiveTenantRule {
-    fn check(&self, tenant_id: u64) -> Result<(), &'static str> {
-        if tenant_id <= 10_000 { Ok(()) } else { Err("tenant suspended") }
-    }
-}
-
-// impl Trait في موضع الإرجاع (RPIT): إخفاء النوع الملموس خلف عقد السمة فقط
-fn default_tenant_rule() -> impl SecurityRule {
-    ActiveTenantRule
-}
+use policy::{PolicyToken, Verified, default_tenant_rule};
 
 fn execute_sensitive_action(tok: &PolicyToken<Verified>) -> u64 {
     tok.tenant_id()

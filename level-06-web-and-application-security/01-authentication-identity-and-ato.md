@@ -117,8 +117,28 @@ mod step_up {
     impl TrustTier for PrimaryTier {}
     impl TrustTier for StepUpTier {}
 
-    pub trait PrimaryFactorVerifier { fn verify_primary(&self, secret: &str) -> bool; }
-    pub trait StepUpVerifier { fn verify_step_up(&self, code: &str) -> bool; }
+    pub trait PrimaryFactorVerifier: sealed::Sealed { fn verify_primary(&self, secret: &str) -> bool; }
+    pub trait StepUpVerifier: sealed::Sealed { fn verify_step_up(&self, code: &str) -> bool; }
+
+    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() { return false; }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
+        std::hint::black_box(diff) == 0
+    }
+
+    pub struct DemoVerifier(&'static str);
+    impl DemoVerifier {
+        pub const fn new(expected: &'static str) -> Self { Self(expected) }
+    }
+    impl sealed::Sealed for DemoVerifier {}
+    impl PrimaryFactorVerifier for DemoVerifier {
+        fn verify_primary(&self, secret: &str) -> bool { ct_eq(self.0.as_bytes(), secret.as_bytes()) }
+    }
+    impl StepUpVerifier for DemoVerifier {
+        fn verify_step_up(&self, code: &str) -> bool { ct_eq(self.0.as_bytes(), code.as_bytes()) }
+    }
 
     pub struct ElevatedSession<Tier: TrustTier> {
         token: String, // يُدوَّر عند الترقية لمنع Session Fixation
@@ -155,29 +175,13 @@ mod step_up {
     }
 }
 
-// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
-    std::hint::black_box(diff) == 0
-}
-
-struct DemoVerifier(&'static str);
-impl step_up::PrimaryFactorVerifier for DemoVerifier {
-    fn verify_primary(&self, secret: &str) -> bool { ct_eq(self.0.as_bytes(), secret.as_bytes()) }
-}
-impl step_up::StepUpVerifier for DemoVerifier {
-    fn verify_step_up(&self, code: &str) -> bool { ct_eq(self.0.as_bytes(), code.as_bytes()) }
-}
-
 fn rotate_signing_key(session: &step_up::ElevatedSession<step_up::StepUpTier>, key_id: &str) -> String {
     format!("{}:{key_id}", session.token())
 }
 
 fn main() {
-    let pw = DemoVerifier("correct-horse-battery");
-    let otp = DemoVerifier("482910");
+    let pw = step_up::DemoVerifier::new("correct-horse-battery");
+    let otp = step_up::DemoVerifier::new("482910");
     let guest = step_up::ElevatedSession::start("sess-42");
     let primary = guest.pass_primary("correct-horse-battery", &pw).unwrap();
     let elevated = primary.elevate("482910", &otp).unwrap();
@@ -192,7 +196,7 @@ fn main() {
 
 | التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
 | --- | --- | --- |
-| `mod sealed { pub trait Sealed {} }` | يختم السمة `TrustTier: sealed::Sealed` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية كتابة `impl TrustTier for FakeStepUp {}` وتجاوز `MFA` |
+| `mod sealed { pub trait Sealed {} }` | يختم `TrustTier` و`PrimaryFactorVerifier` و`StepUpVerifier` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية تزوير حالة `FakeStepUp` أو مدقّق وهمي يُعيد `true` دائمًا لتجاوز `MFA` |
 | `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
 | `PhantomData<fn() -> Tier>` | يربط النوع `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
 | `fmt::Debug` و `fmt::Display` على `Redacted<T>` | يطبعان `"[REDACTED]"` دائمًا لحجب الأسرار في السجلات ورسائل الخطأ | `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و`panic!` |
@@ -270,8 +274,17 @@ mod step_up {
     impl TrustTier for PrimaryTier {}
     impl TrustTier for StepUpTier {}
 
-    pub trait PrimaryFactorVerifier { fn verify_primary(&self, secret: &str) -> bool; }
-    pub trait StepUpVerifier { fn verify_step_up(&self, code: &str) -> bool; }
+    pub trait PrimaryFactorVerifier: sealed::Sealed { fn verify_primary(&self, secret: &str) -> bool; }
+    pub trait StepUpVerifier: sealed::Sealed { fn verify_step_up(&self, code: &str) -> bool; }
+
+    pub struct FixedPrimaryVerifier(());
+    impl FixedPrimaryVerifier {
+        pub const fn new() -> Self { Self(()) }
+    }
+    impl sealed::Sealed for FixedPrimaryVerifier {}
+    impl PrimaryFactorVerifier for FixedPrimaryVerifier {
+        fn verify_primary(&self, secret: &str) -> bool { secret == "s3cr3t!" }
+    }
 
     pub struct ElevatedSession<Tier: TrustTier> {
         token: String,
@@ -293,17 +306,12 @@ mod step_up {
     }
 }
 
-use step_up::{ElevatedSession, PrimaryFactorVerifier, StepUpTier};
-
-struct FixedPrimaryVerifier;
-impl PrimaryFactorVerifier for FixedPrimaryVerifier {
-    fn verify_primary(&self, secret: &str) -> bool { secret == "s3cr3t!" }
-}
+use step_up::{ElevatedSession, FixedPrimaryVerifier, StepUpTier};
 
 fn perform_privileged_action(_session: &ElevatedSession<StepUpTier>) {}
 
 fn main() {
-    let step1 = ElevatedSession::start("sess-42").pass_primary("s3cr3t!", &FixedPrimaryVerifier).unwrap();
+    let step1 = ElevatedSession::start("sess-42").pass_primary("s3cr3t!", &FixedPrimaryVerifier::new()).unwrap();
     // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة PrimaryTier مباشرة للعملية الحساسة
     perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUpTier>`, found `&ElevatedSession<PrimaryTier>`
 }

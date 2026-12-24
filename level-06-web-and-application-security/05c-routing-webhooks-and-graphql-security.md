@@ -212,15 +212,68 @@ fn main() {
 **نقطة فحص على مدقّق المقاطع التكراري قبل التفويض الحقلي:**
 - **إثبات `O(1)` لمكدس الخيط:** اجتياز سلسلة من `20,000` مقطع داخل خيط بمكدس `512 KiB` ينجح دون `Stack Overflow` لأن الإطارات تعيش على `Vec` في الكومة.
 - **صدّ القنبلة الماسية بزمن خطي (`memo`):** حساب عدد العقد الموسَّعة لكل مقطع مرة واحدة بالجمع المشبَع (`saturating_add`) يوقف التضخم الأسي `2^11` فور تجاوز `max_expanded_nodes`.
-- **ما الذي يبقى مفتوحًا بعد فحص المقاطع؟** التفويض على مستوى كل حقل (`Fail-Closed` في كل `Resolver`) وكبح التكلفة الضربية للترقيم المتداخل (`10_000 * 10_000`) اللذين نطبّقهما الآن:
+- **ما الذي يبقى مفتوحًا بعد فحص المقاطع؟** التفويض على مستوى كل حقل (`Fail-Closed` داخل كل محلّل) وكبح التكلفة الضربية للترقيم المتداخل (`10_000 * 10_000`)؛ وبدل تمرير أعلام `is_admin: bool` و`is_owner: bool` خام (عمى منطقي قابل للتزوير أو عكس المعاملات)، نُصدر سياق `ActorContext` مختومًا عبر `AuthIssuer`/`SessionVerifier` ثم تفحص `FieldAuthzPolicy` الدور والملكية داخليًا:
 
 ```rust
-fn authorize_field(type_name: &str, field: &str, is_admin: bool, is_owner: bool) -> Result<(), &'static str> {
-    match (type_name, field) {
-        ("User", "name") => Ok(()),
-        ("User", "salary") if is_owner || is_admin => Ok(()),
-        ("Admin", "auditLogs") if is_admin => Ok(()),
-        _ => Err("GraphQL field authorization denied (fail-closed)"),
+mod authz {
+    use std::collections::HashMap;
+
+    mod sealed { pub trait Sealed {} }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ActorRole { Anonymous, Member, Admin }
+
+    // سمة مختومة تمنع الشيفرة الخارجية من تنفيذ مدقّق يزوّر سياق مدير أو مالك
+    pub trait SessionVerifier: sealed::Sealed {
+        fn verify_actor<'a>(&'a self, token: &str) -> Result<ActorContext<'a>, &'static str>;
+    }
+
+    pub struct AuthIssuer { sessions: HashMap<&'static str, (&'static str, ActorRole)> }
+    impl AuthIssuer {
+        pub fn new() -> Self { Self { sessions: HashMap::new() } }
+        pub fn register_session(&mut self, tok: &'static str, id: &'static str, role: ActorRole) -> Result<(), &'static str> {
+            if matches!(role, ActorRole::Anonymous) || id.trim().is_empty() { return Err("invalid actor"); }
+            self.sessions.insert(tok, (id, role));
+            Ok(())
+        }
+    }
+    impl sealed::Sealed for AuthIssuer {}
+    impl SessionVerifier for AuthIssuer {
+        fn verify_actor<'a>(&'a self, token: &str) -> Result<ActorContext<'a>, &'static str> {
+            let &(id, role) = self.sessions.get(token).ok_or("unauthenticated")?;
+            Ok(ActorContext { actor_id: Some(id), role })
+        }
+    }
+
+    // سياق فاعل مغلَّف بحقول خاصة؛ لا يُسكّ إلا عبر SessionVerifier مختوم
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ActorContext<'a> { actor_id: Option<&'a str>, role: ActorRole }
+    impl<'a> ActorContext<'a> {
+        pub const fn anonymous() -> Self { Self { actor_id: None, role: ActorRole::Anonymous } }
+        pub fn authenticate(token: &str, v: &'a impl SessionVerifier) -> Result<Self, &'static str> { v.verify_actor(token) }
+        pub const fn is_admin(&self) -> bool { matches!(self.role, ActorRole::Admin) }
+        pub fn owns_resource(&self, owner: Option<&str>) -> bool {
+            matches!((self.actor_id, owner), (Some(a), Some(o)) if !a.is_empty() && a == o)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FieldAuthzRule { Public, OwnerOrAdmin, AdminOnly }
+
+    pub struct FieldAuthzPolicy { rules: HashMap<(&'static str, &'static str), FieldAuthzRule> }
+    impl FieldAuthzPolicy {
+        pub fn new() -> Self { Self { rules: HashMap::new() } }
+        pub fn register(&mut self, ty: &'static str, field: &'static str, rule: FieldAuthzRule) {
+            self.rules.insert((ty, field), rule);
+        }
+        pub fn authorize_field(&self, ty: &str, field: &str, actor: &ActorContext<'_>, owner: Option<&str>) -> Result<(), &'static str> {
+            match self.rules.get(&(ty, field)).copied() {
+                Some(FieldAuthzRule::Public) => Ok(()),
+                Some(FieldAuthzRule::OwnerOrAdmin) if actor.is_admin() || actor.owns_resource(owner) => Ok(()),
+                Some(FieldAuthzRule::AdminOnly) if actor.is_admin() => Ok(()),
+                _ => Err("GraphQL field authorization denied (fail-closed)"),
+            }
+        }
     }
 }
 
@@ -229,20 +282,34 @@ fn graphql_multiplicative_cost(list_limits: &[u64], max_cost: u64) -> Result<u64
     for &limit in list_limits {
         mult = mult.saturating_mul(limit.max(1));
         total = total.saturating_add(mult);
-        if total > max_cost {
-            return Err("GraphQL multiplicative pagination cost exceeded");
-        }
+        if total > max_cost { return Err("GraphQL multiplicative pagination cost exceeded"); }
     }
     Ok(total)
 }
 
 fn main() {
-    assert!(authorize_field("User", "name", false, false).is_ok());
-    assert!(authorize_field("User", "salary", false, true).is_ok());
-    assert!(authorize_field("User", "salary", false, false).is_err());
+    use authz::{ActorContext, ActorRole, AuthIssuer, FieldAuthzPolicy, FieldAuthzRule};
+    let mut issuer = AuthIssuer::new();
+    issuer.register_session("tok-alice", "user-alice", ActorRole::Member).unwrap();
+    issuer.register_session("tok-admin", "admin-root", ActorRole::Admin).unwrap();
+
+    let mut policy = FieldAuthzPolicy::new();
+    policy.register("User", "name", FieldAuthzRule::Public);
+    policy.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
+    policy.register("Admin", "auditLogs", FieldAuthzRule::AdminOnly);
+
+    let anon = ActorContext::anonymous();
+    let alice = ActorContext::authenticate("tok-alice", &issuer).unwrap();
+    let admin = ActorContext::authenticate("tok-admin", &issuer).unwrap();
+    assert!(ActorContext::authenticate("forged-token", &issuer).is_err());
+    assert!(policy.authorize_field("User", "name", &anon, Some("user-alice")).is_ok());
+    assert!(policy.authorize_field("User", "salary", &alice, Some("user-alice")).is_ok());
+    assert!(policy.authorize_field("User", "salary", &alice, Some("user-bob")).is_err());
+    assert!(policy.authorize_field("Admin", "auditLogs", &alice, None).is_err());
+    assert!(policy.authorize_field("Admin", "auditLogs", &admin, None).is_ok());
     assert!(graphql_multiplicative_cost(&[20, 10], 10_000).is_ok());
     assert!(graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err());
-    println!("GraphQL per-resolver field authz & multiplicative cost verified");
+    println!("GraphQL sealed ActorContext field authz & multiplicative cost verified");
 }
 ```
 

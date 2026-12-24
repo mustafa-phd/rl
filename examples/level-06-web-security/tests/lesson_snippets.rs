@@ -2,6 +2,7 @@
 
 //! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.3، 6.4، 6.5ب، 6.5ج، و6.6).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
@@ -11,6 +12,7 @@ use axum::{
     http::{Request, StatusCode, header, request::Parts},
     routing::post,
 };
+use level_06_web_security::access::{Actor, AuthIssuer, Role};
 use serde::Deserialize;
 use tower::{ServiceBuilder, ServiceExt, limit::ConcurrencyLimitLayer};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
@@ -25,27 +27,35 @@ struct UpdateProfileRequest {
 }
 
 struct AuthenticatedUser {
-    user_id: u64,
-    tenant_id: u64,
+    actor: Actor,
 }
 
-impl<S: Send + Sync> FromRequestParts<S> for AuthenticatedUser {
+impl AuthenticatedUser {
+    const fn user_id(&self) -> u64 {
+        self.actor.user_id()
+    }
+
+    const fn tenant_id(&self) -> u64 {
+        self.actor.tenant_id()
+    }
+}
+
+impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let user_id = parts
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AuthIssuer>,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
             .headers
-            .get("x-user-id")
+            .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(StatusCode::UNAUTHORIZED)?;
-        let tenant_id = parts
-            .headers
-            .get("x-tenant-id")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-        Ok(Self { user_id, tenant_id })
+        let actor =
+            Actor::authenticate(token, state.as_ref()).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        Ok(Self { actor })
     }
 }
 
@@ -53,7 +63,12 @@ async fn update_profile(
     actor: AuthenticatedUser,
     Json(req): Json<UpdateProfileRequest>,
 ) -> StatusCode {
-    let _ = (actor.user_id, actor.tenant_id, req.display_name, req.bio);
+    let _ = (
+        actor.user_id(),
+        actor.tenant_id(),
+        req.display_name,
+        req.bio,
+    );
     StatusCode::NO_CONTENT
 }
 
@@ -75,15 +90,20 @@ fn hardened_router() -> Router {
 
 #[tokio::test]
 async fn lesson_6_2_update_profile_dto_denies_unknown_fields_and_requires_auth() {
-    let app = Router::new().route("/api/profile", post(update_profile));
+    let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
+    issuer
+        .register_session("tok-nadia-42", 7, 42, Role::Member)
+        .expect("session registration must succeed");
+    let app = Router::new()
+        .route("/api/profile", post(update_profile))
+        .with_state(Arc::new(issuer));
 
-    // 1. طلب صالح بهوية موثَّقة وحقول مسموحة فقط -> 204 No Content
+    // 1. طلب صالح برمز جلسة مسجَّل وحقول مسموحة فقط -> 204 No Content
     let valid_req = Request::builder()
         .method("POST")
         .uri("/api/profile")
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-user-id", "42")
-        .header("x-tenant-id", "7")
+        .header(header::AUTHORIZATION, "Bearer tok-nadia-42")
         .body(Body::from(r#"{"display_name":"Nadia","bio":"Rust dev"}"#))
         .unwrap();
     let valid_resp = app.clone().oneshot(valid_req).await.unwrap();
@@ -94,8 +114,7 @@ async fn lesson_6_2_update_profile_dto_denies_unknown_fields_and_requires_auth()
         .method("POST")
         .uri("/api/profile")
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-user-id", "42")
-        .header("x-tenant-id", "7")
+        .header(header::AUTHORIZATION, "Bearer tok-nadia-42")
         .body(Body::from(r#"{"display_name":"Nadia","role":"admin"}"#))
         .unwrap();
     let extra_field_resp = app.clone().oneshot(extra_field_req).await.unwrap();
@@ -110,6 +129,53 @@ async fn lesson_6_2_update_profile_dto_denies_unknown_fields_and_requires_auth()
         .unwrap();
     let unauth_resp = app.oneshot(unauth_req).await.unwrap();
     assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn lesson_6_2_rejects_raw_identity_headers_and_forged_bearer_tokens() {
+    let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
+    issuer
+        .register_session("tok-nadia-42", 7, 42, Role::Member)
+        .expect("session registration must succeed");
+    let app = Router::new()
+        .route("/api/profile", post(update_profile))
+        .with_state(Arc::new(issuer));
+
+    // 1. ترويسات هوية خام (x-user-id / x-tenant-id) بلا رمز جلسة صالح -> 401 Unauthorized
+    let raw_headers_req = Request::builder()
+        .method("POST")
+        .uri("/api/profile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-user-id", "42")
+        .header("x-tenant-id", "7")
+        .body(Body::from(r#"{"display_name":"Nadia"}"#))
+        .unwrap();
+    let raw_headers_resp = app.clone().oneshot(raw_headers_req).await.unwrap();
+    assert_eq!(raw_headers_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. رمز Bearer مزوَّر غير مسجَّل في AuthIssuer -> 401 Unauthorized
+    let forged_token_req = Request::builder()
+        .method("POST")
+        .uri("/api/profile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer forged-token-999")
+        .body(Body::from(r#"{"display_name":"Nadia"}"#))
+        .unwrap();
+    let forged_token_resp = app.clone().oneshot(forged_token_req).await.unwrap();
+    assert_eq!(forged_token_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. الجمع بين رمز مزوَّر وترويسات خام لا يتجاوز التحقق -> 401 Unauthorized
+    let forged_with_headers_req = Request::builder()
+        .method("POST")
+        .uri("/api/profile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-user-id", "42")
+        .header("x-tenant-id", "7")
+        .header(header::AUTHORIZATION, "Bearer forged-token-999")
+        .body(Body::from(r#"{"display_name":"Nadia"}"#))
+        .unwrap();
+    let forged_with_headers_resp = app.oneshot(forged_with_headers_req).await.unwrap();
+    assert_eq!(forged_with_headers_resp.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
