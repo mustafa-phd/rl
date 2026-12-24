@@ -77,6 +77,16 @@ fn main() {
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
 use proptest::prelude::*;
 
+fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
+fn decode_u32(b: [u8; 4]) -> u32 { u32::from_be_bytes(b) }
+fn canonicalize_slug(s: &str) -> String {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 // استراتيجية موزونة تضمن زيارة الحواف الحرجة (0، 1، u32::MAX) مع تغطية عشوائية شاملة
 fn boundary_weighted_u32() -> impl Strategy<Value = u32> {
     prop_oneof![
@@ -283,6 +293,7 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
+use super::{verify_trace, Op}; // مُعرَّفان في مثال آلة الحالات أعلاه داخل نفس الوحدة
 use proptest::prelude::*;
 
 fn op_strategy() -> impl Strategy<Value = Op> {

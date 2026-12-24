@@ -232,8 +232,10 @@ impl<T: MmioWord> MmioReg<T> {
 
 ```rust
 // [خارجي: نموذج استخدام PAC مولَّد عبر svd2rust مثل stm32f4]
-let dp = stm32f4::stm32f407::Peripherals::take().unwrap(); // Singleton: لن ينجح الاستدعاء الثاني
-dp.USART1.cr1().modify(|_, w| w.ue().set_bit().te().set_bit()); // read_volatile -> modify -> write_volatile
+fn enable_usart1() {
+    let dp = stm32f4::stm32f407::Peripherals::take().unwrap(); // Singleton: لن ينجح الاستدعاء الثاني
+    dp.USART1.cr1().modify(|_, w| w.ue().set_bit().te().set_bit()); // read_volatile -> modify -> write_volatile
+}
 ```
 
 ## المقاطعات العتادية (`ISR`) والأقسام الحرجة (`Critical Sections`)

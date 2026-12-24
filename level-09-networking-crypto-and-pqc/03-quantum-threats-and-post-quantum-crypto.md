@@ -342,44 +342,53 @@ fn main() {
 use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
 use sha2::Sha256;
+use x25519_dalek::{PublicKey, SharedSecret};
 use zeroize::Zeroizing;
 
-// 1) توليد مفتاحَي ML-KEM-768 وتغليف/فك تغليف السرّ الكمّي المشترك
-let (dk, ek) = MlKem768::generate_keypair();
-let (ct, sender_ss) = ek.encapsulate();
-let sender_ss = Zeroizing::new(sender_ss); // SharedKey يطبّق Zeroize دون ZeroizeOnDrop
-let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
+fn hybrid_kex_demo(
+    initiator_x25519_public: &PublicKey,
+    responder_x25519_public: &PublicKey,
+    x25519_shared: &SharedSecret,
+) -> Zeroizing<[u8; 32]> {
+    // 1) توليد مفتاحَي ML-KEM-768 وتغليف/فك تغليف السرّ الكمّي المشترك
+    let (dk, ek) = MlKem768::generate_keypair();
+    let (ct, sender_ss) = ek.encapsulate();
+    let sender_ss = Zeroizing::new(sender_ss); // SharedKey يطبّق Zeroize دون ZeroizeOnDrop
+    let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
+    assert_eq!(sender_ss.as_slice(), receiver_ss.as_slice());
 
-// 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر RFC 5869 HKDF-SHA256 فوق Hmac<Sha256> مع تصفير IKM و PRK و OKM
-let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
-ikm[..32].copy_from_slice(x25519_shared.as_bytes());
-ikm[32..].copy_from_slice(sender_ss.as_slice());
+    // 2) دمج السرّ الكلاسيكي (X25519) + الكمّي (ML-KEM-768) عبر RFC 5869 HKDF-SHA256 فوق Hmac<Sha256> مع تصفير IKM و PRK و OKM
+    let mut ikm = Zeroizing::new([0u8; 64]); // يُصفَّر تلقائيًا عند الخروج من النطاق
+    ikm[..32].copy_from_slice(x25519_shared.as_bytes());
+    ikm[32..].copy_from_slice(sender_ss.as_slice());
 
-// Extract: استخلاص PRK داخل Zeroizing<[u8; 32]> لتصفيره فور انتهاء الدالة
-let mut prk = Zeroizing::new([0u8; 32]);
-let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
-extract.update(&ikm[..]);
-FixedOutput::finalize_into(extract, (&mut *prk).into());
+    // Extract: استخلاص PRK داخل Zeroizing<[u8; 32]> لتصفيره فور انتهاء الدالة
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
+    extract.update(&ikm[..]);
+    FixedOutput::finalize_into(extract, (&mut *prk).into());
 
-// Expand (كتلة واحدة 32 بايت): يطابق derive_hybrid_session_key_with_roles بايتًا ببايت
-const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
-let suite_be = 0x11ECu16.to_be_bytes(); // SuiteId::X25519MlKem768
-let transcript_context = b"level-09-session-key";
-let mut session_key = Zeroizing::new([0u8; 32]); // يُصفَّر تلقائيًا عند Drop
-let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
-expand.update(ROLE_PINNED_EXPAND_TAG);
-expand.update(&suite_be);
-for field in [
-    initiator_x25519_public.as_bytes().as_slice(), // ct_X: المفتاح العام للمبادر أولًا
-    responder_x25519_public.as_bytes().as_slice(), // pk_X: المفتاح العام للمستجيب ثانيًا
-    ct.as_slice(),                                 // النص المغلّف لـ ML-KEM-768
-    transcript_context.as_slice(),                 // سياق المصافحة / وسم الغرض
-] {
-    expand.update(&(field.len() as u64).to_be_bytes());
-    expand.update(field);
+    // Expand (كتلة واحدة 32 بايت): يطابق derive_hybrid_session_key_with_roles بايتًا ببايت
+    const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
+    let suite_be = 0x11ECu16.to_be_bytes(); // SuiteId::X25519MlKem768
+    let transcript_context = b"level-09-session-key";
+    let mut session_key = Zeroizing::new([0u8; 32]); // يُصفَّر تلقائيًا عند Drop
+    let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
+    expand.update(ROLE_PINNED_EXPAND_TAG);
+    expand.update(&suite_be);
+    for field in [
+        initiator_x25519_public.as_bytes().as_slice(), // ct_X: المفتاح العام للمبادر أولًا
+        responder_x25519_public.as_bytes().as_slice(), // pk_X: المفتاح العام للمستجيب ثانيًا
+        ct.as_slice(),                                 // النص المغلّف لـ ML-KEM-768
+        transcript_context.as_slice(),                 // سياق المصافحة / وسم الغرض
+    ] {
+        expand.update(&(field.len() as u64).to_be_bytes());
+        expand.update(field);
+    }
+    expand.update(&[0x01u8]);
+    FixedOutput::finalize_into(expand, (&mut *session_key).into());
+    session_key
 }
-expand.update(&[0x01u8]);
-FixedOutput::finalize_into(expand, (&mut *session_key).into());
 ```
 
 **فخ شائع — لماذا تتجنب `hkdf 0.12` وتبني `Extract + Expand` فوق `Hmac<Sha256>`؟**
@@ -415,21 +424,23 @@ FixedOutput::finalize_into(expand, (&mut *session_key).into());
 use ml_dsa::common::getrandom::SysRng;
 use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
 
-// 1) توليد مفتاح توقيع (يُصفَّر تلقائيًا عبر ZeroizeOnDrop) وتوسيعه للتوقيع مع سياق
-let sk = SigningKey::<MlDsa65>::generate();
-let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
-let vk = expanded.verifying_key();
+fn sign_and_verify_ml_dsa_65() {
+    // 1) توليد مفتاح توقيع (يُصفَّر تلقائيًا عبر ZeroizeOnDrop) وتوسيعه للتوقيع مع سياق
+    let sk = SigningKey::<MlDsa65>::generate();
+    let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
+    let vk = expanded.verifying_key();
 
-// 2) التوقيع بالوضع المُحصَّن (FIPS 204 Hedged Mode) عبر SysRng مع سياق فصل النطاق (حتى 255 بايت)
-let msg = b"release-manifest-v1";
-let ctx = b"firmware-sign-v1";
-let sig = expanded
-    .sign_randomized(msg, ctx, &mut SysRng)
-    .expect("ctx <= 255 bytes and OS RNG available");
+    // 2) التوقيع بالوضع المُحصَّن (FIPS 204 Hedged Mode) عبر SysRng مع سياق فصل النطاق (حتى 255 بايت)
+    let msg = b"release-manifest-v1";
+    let ctx = b"firmware-sign-v1";
+    let sig = expanded
+        .sign_randomized(msg, ctx, &mut SysRng)
+        .expect("ctx <= 255 bytes and OS RNG available");
 
-// 3) التحقق من التوقيع بنفس الرسالة والسياق؛ أي تغيير في الرسالة أو السياق يُبطل التحقق
-assert!(vk.verify_with_context(msg, ctx, &sig));
-assert!(!vk.verify_with_context(msg, b"other-context", &sig));
+    // 3) التحقق من التوقيع بنفس الرسالة والسياق؛ أي تغيير في الرسالة أو السياق يُبطل التحقق
+    assert!(vk.verify_with_context(msg, ctx, &sig));
+    assert!(!vk.verify_with_context(msg, b"other-context", &sig));
+}
 ```
 
 > **ملاحظة أمنية (`sign_randomized` مقابل `sign_deterministic`):** يطبّق `sign_randomized` الوضع **المُحصَّن (`Hedged`)** الموصى به في الإنتاج وفق FIPS 204 بخلط عشوائية `SysRng` مع الرسالة والمفتاح لصدّ هجمات حقن الأعطال؛ أما `sign_deterministic` فيُحجَز لمتجهات الاختبار المتكررة (`KATs`) أو البيئات التي لا يتوفر فيها مولّد عشوائية (`RNG`).

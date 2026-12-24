@@ -67,6 +67,8 @@ async fn insert_item_libsql(conn: &libsql::Connection, name: &str, role: &str) -
     row.get(0)
 }
 
+diesel::table! { users (id) { id -> BigInt, name -> Text, } }
+
 fn fetch_diesel(conn: &mut diesel::PgConnection, uid: i64) -> diesel::QueryResult<String> {
     use diesel::prelude::*;
     users::table.filter(users::id.eq(uid)).select(users::name).first(conn)

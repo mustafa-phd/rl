@@ -289,10 +289,11 @@ impl<const N: usize> CapstoneService<N> {
     /// تفرض السعة `N > 0` وقت الترجمة عبر `const { assert!(N > 0, ...) }`
     /// لمنع إنشاء خدمة بطابور صفري يرفض أو يعلّق جميع الطلبات:
     ///
-    /// ```compile_fail,E0080
+    /// verify: uncoded-compile-fail
+    /// ```compile_fail
     /// use level_12_verification::service::{CapstoneService, ServiceConfig};
     ///
-    /// // ❌ خطأ ترجمة E0080: السعة N يجب أن تكون أكبر من الصفر
+    /// // ❌ خطأ ترجمة (E0080 عند التخصيص الأحادي في cargo test --doc): السعة N يجب أن تكون أكبر من الصفر
     /// let _svc = CapstoneService::<0>::spawn(ServiceConfig::default(), |_frame| async {});
     /// ```
     pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self

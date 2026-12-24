@@ -51,6 +51,10 @@ fn main() {
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 
+fn sum_squares(xs: &[u64]) -> u64 {
+    xs.iter().map(|&x| x.saturating_mul(x)).sum()
+}
+
 fn bench_sum(c: &mut Criterion) {
     let data: Vec<u64> = (1..=10_000).collect();
     c.bench_function("sum_squares_10k", |b| {

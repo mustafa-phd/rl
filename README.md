@@ -68,7 +68,7 @@
 2. [3.2 هندسة الأخطاء ومعماريتها](level-03-tooling-errors-testing-macros/02-error-engineering.md) — `Result`، `?`، هرمية الأخطاء، و `thiserror` (للمكتبات) مقابل `anyhow` (للتطبيقات)
 3. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، الـ Fixtures، وتمهيد الاختبار الخصائصي
 4. [3.4 الماكروز التصريحية والإجرائية (`DSLs` & Proc Macros)](level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md) — `macro_rules!` (Hygiene وبناء `DSLs`) و Proc Macros (`Derive`, Attribute, Function-Like)
-5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/Bincode)
+5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/`postcard`)
 6. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 3](level-03-tooling-errors-testing-macros/README.md) · المشاريع المرجعية: [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و[`examples/level-03-derive/`](examples/level-03-derive/) و[`examples/level-03-cli/`](examples/level-03-cli/) · مختبر البداية: [`exercises/ex-03-errors-and-macros/`](exercises/ex-03-errors-and-macros/)
