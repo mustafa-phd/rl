@@ -920,11 +920,13 @@ pub fn scan_xml_simd(input: &[u8]) -> XmlTape<'_> {
 
 /// توليد حمولة XML حتمية تحتوي وسومًا وسمات مقتبَسة و `CDATA` وتعليقات للاختبارات وقياسات `criterion`.
 pub fn sample_xml_payload(records: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+
     let mut out = String::with_capacity(records * 140 + 16);
     out.push_str("<root>");
     for i in 0..records {
         out.push_str(r#"<item id=""#);
-        out.push_str(&i.to_string());
+        let _ = write!(&mut out, "{i}");
         out.push_str(r#"" expr="a>b">hello world<!-- skip <fake> & <![CDATA[x]]> --><![CDATA[<raw>1>2</raw>]]></item>"#);
     }
     out.push_str("</root>");

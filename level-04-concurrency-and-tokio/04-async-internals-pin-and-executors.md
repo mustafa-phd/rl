@@ -82,89 +82,51 @@ assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready("done"));
 
 تُقرأ الحقول المشتركة بين المراحل (مثل `tag`) من المتغير المحفوظ داخل الحالة نفسها دون تخصيص إضافي على الكومة، ثم تُنقل إلى الحالة التالية عند جهوزية كل خطوة.
 
-إليك ما يولّده `rustc` مكافئًا لدالة المصافحة `handshake_frame` ذات نقطتَي `.await` (قابلة للتشغيل والتحقق مباشرةً بـ `rustc`):
+إليك نموذجًا مركّزًا يكافئ ما يولّده `rustc` لدالة مصافحة إطار بروتوكول، ثم نستطلعه يدويًا بـ `std::pin::pin!` و `Waker::noop()` (للمثال الكامل متعدد المراحل مع اختبارات الانتقالات راجع `TwoPhaseStateMachine` في [`examples/level-04-tokio/src/async_internals.rs`](../examples/level-04-tokio/src/async_internals.rs)):
 
 ```rust
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-// تمثيل مكافئ لما يولّده rustc لدالة مصافحة إطار بروتوكول ذات نقطتَي .await
-enum FrameHandshakeMachine {
-    Init { client_nonce: u16 },
-    WaitingHeader { tag: u16, header_arrived: bool },
-    WaitingAck { tag: u16, header_len: u16, ack_arrived: bool },
+enum HandshakeMachine {
+    Init { nonce: u16 },
+    WaitingAck { tag: u16, arrived: bool },
     Closed,
 }
 
-impl Future for FrameHandshakeMachine {
+impl Future for HandshakeMachine {
     type Output = u16;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u16> {
         let this = self.get_mut(); // آمن لأن جميع الحقول هنا Unpin
         loop {
             match this {
-                FrameHandshakeMachine::Init { client_nonce } => {
-                    let tag = *client_nonce ^ 0xA5A5;
-                    *this = FrameHandshakeMachine::WaitingHeader {
-                        tag,
-                        header_arrived: false,
-                    };
+                HandshakeMachine::Init { nonce } => {
+                    *this = HandshakeMachine::WaitingAck { tag: *nonce ^ 0xA5A5, arrived: false };
                 }
-                FrameHandshakeMachine::WaitingHeader {
-                    tag,
-                    header_arrived,
-                } => {
-                    if !*header_arrived {
-                        *header_arrived = true;
-                        cx.waker().wake_by_ref(); // تنازل تعاوني بانتظار الترويسة
-                        return Poll::Pending;
-                    }
-                    let header_len = (*tag & 0x00FF) + 16;
-                    *this = FrameHandshakeMachine::WaitingAck {
-                        tag: *tag,
-                        header_len,
-                        ack_arrived: false,
-                    };
+                HandshakeMachine::WaitingAck { tag, arrived } if !*arrived => {
+                    *arrived = true;
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
                 }
-                FrameHandshakeMachine::WaitingAck {
-                    tag,
-                    header_len,
-                    ack_arrived,
-                } => {
-                    if !*ack_arrived {
-                        *ack_arrived = true;
-                        cx.waker().wake_by_ref(); // تنازل تعاوني بانتظار تأكيد الإطار
-                        return Poll::Pending;
-                    }
-                    let session_token = *tag ^ *header_len;
-                    *this = FrameHandshakeMachine::Closed;
-                    return Poll::Ready(session_token);
+                HandshakeMachine::WaitingAck { tag, .. } => {
+                    let token = *tag ^ 0x0010;
+                    *this = HandshakeMachine::Closed;
+                    return Poll::Ready(token);
                 }
-                FrameHandshakeMachine::Closed => {
-                    panic!("FrameHandshakeMachine resumed after completion")
-                }
+                HandshakeMachine::Closed => panic!("polled after completion"),
             }
         }
     }
 }
 
-fn main() {
-    // 1) بناء الـ Future كسول تمامًا: لا تنفيذ ولا تغيير حالة قبل أول poll
-    let mut fut = std::pin::pin!(FrameHandshakeMachine::Init {
-        client_nonce: 0x1234,
-    });
-    let mut cx = Context::from_waker(Waker::noop());
-
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // Init -> WaitingHeader
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending); // WaitingHeader -> WaitingAck
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(0xB730)); // 0xB791 ^ 0x00A1
-    println!(
-        "handshake state machine size={} bytes",
-        std::mem::size_of_val(&*fut)
-    );
-    // handshake state machine size=6 bytes
-}
+let mut fut = std::pin::pin!(HandshakeMachine::Init { nonce: 0x1234 });
+let mut cx = Context::from_waker(Waker::noop());
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(0xB781));
+println!("handshake state machine size={} bytes", std::mem::size_of_val(&*fut));
+// handshake state machine size=6 bytes
 ```
 
 **نتيجة معمارية حاسمة لحجم الـ `Future`:** حجم آلة الحالات (`std::mem::size_of_val(&fut)`) يساوي **حجم أكبر متغيّر (`variant`)** في الـ `enum` (وليس مجموع كل المتغيرات). أي مصفوفة ضخمة مثل `[u8; 8192]` تبقى حيةً عبر `.await` تُضخّم حجم الـ `Future` على المكدّس وتُنسخ عند تحريكه قبل التثبيت؛ لذلك تُقلّص المتغيرات الحية عبر `.await` أو تُنقل إلى `Box` عند ضخامتها.
@@ -218,51 +180,37 @@ pub trait Future {
 └─────────────────────────────────────────────┘
 ```
 
-بمجرد أن تبدأ آلة الحالات التنفيذ (`poll`) وتُنشئ هذا المؤشر الداخلي، يصبح نقلها إلى عنوان جديد **سلوكًا غير معرَّف (`UB`)**. الحل في Rust بلا جامع قمامة (GC) وبلا فرض تخصيص Heap لكل `Future` هو دمج **`Pin<&mut T>`** مع سمة التمييز **`!Unpin`** (عبر `PhantomPinned`):
+بمجرد أن تبدأ آلة الحالات التنفيذ (`poll`) وتُنشئ مرجعًا داخليًا، يصبح نقلها إلى عنوان جديد **سلوكًا غير معرَّف (`UB`)**. الحل في Rust بلا جامع قمامة (GC) وبلا فرض تخصيص Heap لكل `Future` هو دمج **`Pin<&mut T>`** مع سمة التمييز **`!Unpin`** (عبر `PhantomPinned`): بعد التثبيت بـ `std::pin::pin!` يظل عنوان الحقل الداخلي `buf` ثابتًا طوال حياة الهيكل، ويرفض المترجم استخراج `&mut Self` لنقله بـ `std::mem::swap`:
 
 ```rust
-use std::cell::Cell;
 use std::marker::PhantomPinned;
 use std::pin::Pin;
 
-// هيكل ذاتي المرجع (!Unpin): يربط مؤشرًا داخليًا بحقله `buf` بعد التثبيت فقط
-struct SelfRefFrame {
+struct PinnedFrame {
     buf: [u8; 4],
-    ptr_to_buf: Cell<*const u8>,
-    _pin: PhantomPinned, // يجعل النوع !Unpin -> يمنع Pin::get_mut و std::mem::swap!
+    _pin: PhantomPinned, // يُسقط Unpin فيمنع Pin::get_mut و std::mem::swap!
 }
 
-impl SelfRefFrame {
-    fn new(data: [u8; 4]) -> Self {
-        Self {
-            buf: data,
-            ptr_to_buf: Cell::new(std::ptr::null()), // لا يُربط قبل التثبيت لأن القيمة قابلة للنقل
-            _pin: PhantomPinned,
-        }
+impl PinnedFrame {
+    fn buf_addr(self: Pin<&Self>) -> usize {
+        self.buf.as_ptr() as usize
     }
 
-    fn init(self: Pin<&Self>) {
-        // ربط آمن بعد التثبيت: عنوان self.buf ثابت طوال حياة الهيكل المثبّت
-        self.ptr_to_buf.set(self.buf.as_ptr());
-    }
-
-    fn as_slice(self: Pin<&Self>) -> &[u8] {
-        let ptr = self.ptr_to_buf.get();
-        assert!(!ptr.is_null(), "يجب استدعاء init بعد التثبيت");
-        // SAFETY: العنوان ثابت بموجب عقد Pin، ولم يُنشأ أي &mut Self بعد init، والطول مطابق لـ self.buf
-        unsafe { std::slice::from_raw_parts(ptr, self.buf.len()) }
+    fn bytes(self: Pin<&Self>) -> &[u8] {
+        &self.get_ref().buf
     }
 }
 
-fn main() {
-    let frame = std::pin::pin!(SelfRefFrame::new(*b"rust"));
-    let pinned = frame.as_ref();
-    pinned.init();
-    assert_eq!(pinned.as_slice(), b"rust");
-    println!("self-referential Pin invariant verified: {:?}", pinned.as_slice());
-    // self-referential Pin invariant verified: [114, 117, 115, 116]
-}
+let frame = std::pin::pin!(PinnedFrame { buf: *b"rust", _pin: PhantomPinned });
+let pinned = frame.as_ref();
+let first_addr = pinned.buf_addr();
+assert_eq!(pinned.buf_addr(), first_addr);
+assert_eq!(pinned.bytes(), b"rust");
+println!("pinned frame verified: {:?}", pinned.bytes());
+// pinned frame verified: [114, 117, 115, 116]
 ```
+
+> **إثبات سلامة المؤشرات الخام:** تحويل عنوان مثبت إلى شريحة عبر `std::slice::from_raw_parts` يتطلب إثبات قواعد `unsafe` وتدقيقها تحت **Miri**؛ ندرس ذلك تفصيلًا في [7.1 الكود غير الآمن (`unsafe`) والمؤشرات الخام](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md).
 
 ### خطأ قريب (Near-Miss 1): استدعاء `poll` على `Future` غير مثبّت
 
@@ -372,71 +320,86 @@ assert!(saved.as_ref().is_some_and(|w| w.will_wake(current)));
 
 عند حدوث `panic` أو إلغاء مبكر، يُجهض `JoinSet` جميع المهام الشقيقة تلقائيًا ويعيد خطأً مكتوب النوع `BoundedRunError` دون ترك أي مهمة شبحية في الخلفية.
 
-والآن نجمع الآليتَين معًا في مفاعل مؤقّت كامل يعمل بصفر `unsafe` وبصفر دوران نشط (`0% CPU`)، يطابق تصميم [`TimerFuture`](../examples/level-04-tokio/src/async_internals.rs) في المختبر المرجعي:
+والآن نفصل المفاعل الكامل إلى قطعتين واضحتين (وللتنفيذ الإنتاجي الكامل مع `Condvar` واختبارات `Re-entrant Waker` راجع [`TimerFuture`](../examples/level-04-tokio/src/async_internals.rs) وشغّل `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`).
+
+**أولًا — المنفّذ المصغّر بصفر دوران نشط (`std::task::Wake` + `thread::park`):** يطبّق `ThreadUnparker` سمة `Wake` القياسية بصفر `unsafe`، فيركن الخيط بـ `thread::park()` عند `Poll::Pending` ولا يستيقظ إلا عندما يضبط المفاعل علم `ready` ويستدعي `unpark()`:
+
+```rust
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread;
+
+struct ThreadUnparker {
+    thread: thread::Thread,
+    ready: AtomicBool,
+}
+
+impl Wake for ThreadUnparker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.ready.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+}
+
+fn block_on_mini<F: Future>(fut: F) -> F::Output {
+    let unparker = Arc::new(ThreadUnparker {
+        thread: thread::current(),
+        ready: AtomicBool::new(false),
+    });
+    let waker = Waker::from(Arc::clone(&unparker));
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(val) => return val,
+            Poll::Pending => {
+                while !unparker.ready.swap(false, Ordering::Acquire) {
+                    thread::park();
+                }
+            }
+        }
+    }
+}
+
+assert_eq!(block_on_mini(std::future::ready(42)), 42);
+println!("mini_executor_ready=42");
+// mini_executor_ready=42
+```
+
+**ثانيًا — مستقبل المؤقّت مع إلغاء `Drop` + `Condvar` وحراسة `will_wake`:** عند سقوط `TimerFuture` يضبط `Drop` العلم `cancelled` ويوقظ خيط المفاعل فورًا، وعند انتهاء المهلة يسحب الخيط الـ `Waker` ويُحرّر القفل **قبل** استدعاء `waker.wake()`:
 
 ```rust
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::task::{Context, Poll, Wake, Waker};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::task::{Context, Poll, Waker};
 
 struct TimerState {
     completed: bool,
     cancelled: bool,
     waker: Option<Waker>,
 }
-
-struct TimerFuture {
-    shared: Arc<(Mutex<TimerState>, Condvar)>,
-}
-
-impl TimerFuture {
-    fn new(delay: Duration) -> Self {
-        let shared = Arc::new((
-            Mutex::new(TimerState { completed: false, cancelled: false, waker: None }),
-            Condvar::new(),
-        ));
-        let reactor = Arc::clone(&shared);
-        thread::spawn(move || {
-            let (lock, cvar) = &*reactor;
-            let deadline = Instant::now() + delay;
-            let waker = {
-                let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                loop {
-                    if st.cancelled { return; }
-                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                        st.completed = true;
-                        break st.waker.take();
-                    };
-                    if rem.is_zero() { st.completed = true; break st.waker.take(); }
-                    st = cvar.wait_timeout(st, rem).unwrap_or_else(PoisonError::into_inner).0;
-                }
-            }; // سقوط MutexGuard قبل wake() لتفادي الجمود الذاتي
-            if let Some(waker) = waker { waker.wake(); }
-        });
-        Self { shared }
-    }
-}
+struct TimerFuture(Arc<(Mutex<TimerState>, Condvar)>);
 
 impl Drop for TimerFuture {
     fn drop(&mut self) {
-        let (lock, cvar) = &*self.shared;
-        {
-            let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            st.cancelled = true;
-            st.waker = None;
-        }
+        let (lock, cvar) = &*self.0;
+        let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        st.cancelled = true;
+        st.waker = None;
+        drop(st);
         cvar.notify_one();
     }
 }
-
 impl Future for TimerFuture {
     type Output = &'static str;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut st = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut st = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         if st.completed {
             Poll::Ready("استيقظت المهمة من الـ Reactor!")
         } else {
@@ -448,30 +411,13 @@ impl Future for TimerFuture {
     }
 }
 
-struct ThreadUnparker { thread: thread::Thread, ready: AtomicBool }
-impl Wake for ThreadUnparker {
-    fn wake(self: Arc<Self>) { self.wake_by_ref(); }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.ready.store(true, Ordering::Release);
-        self.thread.unpark();
-    }
-}
-
-fn main() {
-    let unparker = Arc::new(ThreadUnparker { thread: thread::current(), ready: AtomicBool::new(false) });
-    let waker = Waker::from(Arc::clone(&unparker));
-    let mut cx = Context::from_waker(&waker);
-    let mut timer = std::pin::pin!(TimerFuture::new(Duration::from_millis(15)));
-
-    let msg = loop {
-        match timer.as_mut().poll(&mut cx) {
-            Poll::Ready(val) => break val,
-            Poll::Pending => while !unparker.ready.swap(false, Ordering::Acquire) { thread::park(); },
-        }
-    };
-    println!("{msg}");
-    // استيقظت المهمة من الـ Reactor!
-}
+let shared = Arc::new((
+    Mutex::new(TimerState { completed: true, cancelled: false, waker: None }),
+    Condvar::new(),
+));
+let mut fut = std::pin::pin!(TimerFuture(shared));
+let mut cx = Context::from_waker(Waker::noop());
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready("استيقظت المهمة من الـ Reactor!"));
 ```
 
 > **تنبيه قفل المفاعل (`Drop Lock Before Wake`):** حرّر `MutexGuard` دائمًا **قبل** استدعاء `waker.wake()`. بعض المنفّذات المتداخلة (**Inline / Re-entrant Executors**) تستطلع الـ `Future` فورًا داخل `wake()` على الخيط نفسه؛ فإذا بقي القفل ممسوكًا، يدخل الخيط في **جمود ذاتي فوري (`Self-Deadlock`)**.
@@ -606,21 +552,19 @@ impl Future for BackoffTicksFuture {
     }
 }
 
-fn main() {
-    let mut cx = Context::from_waker(Waker::noop());
-    let mut fut = std::pin::pin!(BackoffTicksFuture {
-        remaining: 3,
-        next_delay_ms: 10,
-        schedule: Vec::new(),
-    });
+let mut cx = Context::from_waker(Waker::noop());
+let mut fut = std::pin::pin!(BackoffTicksFuture {
+    remaining: 3,
+    next_delay_ms: 10,
+    schedule: Vec::new(),
+});
 
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(vec![10, 20, 40]));
-    println!("backoff=[10, 20, 40]");
-    // backoff=[10, 20, 40]
-}
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(vec![10, 20, 40]));
+println!("backoff=[10, 20, 40]");
+// backoff=[10, 20, 40]
 ```
 
 - **لماذا `cx.waker().wake_by_ref()` قبل `Poll::Pending`؟** لأن أي منفّذ حقيقي ينام بعد `Poll::Pending` ولن يستطلع المهمة مجددًا إلا إذا أُبلغ بجهوزيتها عبر الـ `Waker`.

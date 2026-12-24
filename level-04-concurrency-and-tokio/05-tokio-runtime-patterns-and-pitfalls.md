@@ -237,13 +237,15 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), tokio:
 | `AsyncReadExt::read_exact` / `read_to_end` | **لا (غير آمن)** | قد تقرأ جزءًا من البايتات ثم تُسقَط فيضيع العدّاد ويتلف التأطير؛ **البديل:** `read_buf` في `BytesMut` أو `tokio_util::codec::Framed` |
 | `AsyncWriteExt::write_all` | **لا (غير آمن)** | قد تكتب جزءًا من البايتات للمقبس قبل الإلغاء؛ **البديل:** تتبّع الإزاحة بـ `write()` أو فصل الكاتب في مهمة مستقلة |
 
-#### مثال مقارنة: `read_exact` (غير آمن للإلغاء) مقابل `read_buf` + `BytesMut` و `tokio::pin!` (آمن للإلغاء)
+#### مثال مقارنة: `read_exact` (غير آمن للإلغاء) مقابل `read_buf` + `BytesMut` و `Bytes` الصفري النسخ
 
-في النمط غير الآمن، لو وصلت أول 2 بايت من إطار طوله 4 بايت ثم فاز فرع `heartbeat.tick()`، يُسقَط `read_exact` فتتبخّر الـ 2 بايت الأولى نهائيًا وتنحرف حدود الإطارات التالية. في النمط الآمن نُبقي **`BytesMut`** (والمهلة المثبّتة عبر **`tokio::pin!`**) **خارج `tokio::select!`** فلا تُفقد بايت واحدة عند الإلغاء:
+في النمط غير الآمن، لو وصلت أول 2 بايت من إطار طوله 4 بايت ثم فاز فرع `heartbeat.tick()`، يُسقَط `read_exact` فتتبخّر الـ 2 بايت الأولى نهائيًا وتنحرف حدود الإطارات التالية.
+
+في النمط الآمن نُبقي **`BytesMut`** والمهلة المثبّتة عبر **`tokio::pin!`** **خارج `tokio::select!`** فلا تُفقد بايت واحدة عند الإلغاء، ثم نُعيد الإطار كـ **`Bytes`** عبر **`buf.split_to(frame_len).freeze()`** بصفر نسخ بدل `.to_vec()`:
 
 ```rust
-// [خارجي: يتطلب حزم tokio و bytes] نمط Cancel-Safe في select! عبر read_buf + BytesMut و tokio::pin!
-use bytes::BytesMut;
+// [خارجي: يتطلب حزم tokio و bytes] نمط Cancel-Safe صفري النسخ عبر read_buf + BytesMut و split_to().freeze()
+use bytes::{Bytes, BytesMut};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -251,7 +253,7 @@ async fn read_frame_cancel_safe<R: AsyncRead + Unpin>(
     reader: &mut R,
     buf: &mut BytesMut, // مخزن دائم خارج select! يحفظ البايتات الجزئية عبر الإلغاءات
     frame_len: usize,
-) -> std::io::Result<Option<Vec<u8>>> {
+) -> std::io::Result<Option<Bytes>> {
     let deadline = tokio::time::sleep(Duration::from_secs(2));
     tokio::pin!(deadline); // تثبيت المهلة خارج الحلقة حتى لا تُعاد من الصفر في كل دورة!
 
@@ -268,11 +270,12 @@ async fn read_frame_cancel_safe<R: AsyncRead + Unpin>(
             }
         }
     }
-    Ok(Some(buf.split_to(frame_len).to_vec()))
+    // split_to + freeze يفصل شريحة الإطار بصفر نسخ بايتات (مشاركة عدّاد مراجع داخلية)
+    Ok(Some(buf.split_to(frame_len).freeze()))
 }
 ```
 
-> **تطبيق عملي واختبارات حتمية لسلامة الإلغاء:** قارن اختبار فقدان البايتات في `read_exact` مقابل حفظها الكامل بـ `read_buf` + `BytesMut` واختبار `tokio::pin!` خارج الحلقة في [`examples/level-04-tokio/src/async_internals.rs`](../examples/level-04-tokio/src/async_internals.rs) وشغّل المثال عبر:
+> **تطبيق عملي واختبارات حتمية لسلامة الإلغاء وصفر النسخ:** قارن اختبار فقدان البايتات في `read_exact` مقابل حفظها الكامل وتأطير `Bytes` الصفري النسخ في [`examples/level-04-tokio/src/async_internals.rs`](../examples/level-04-tokio/src/async_internals.rs) واختبار ميزانية التخصيص في [`examples/level-04-tokio/tests/allocation_budgets.rs`](../examples/level-04-tokio/tests/allocation_budgets.rs)، وشغّل المثال عبر:
 > `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`
 
 - **متى يسبّب `biased;` في `tokio::select!` مجاعةً للفروع السفلى (`Starvation`)؟** افتراضيًا يُعشوائي `tokio::select!` ترتيب استطلاع الفروع في كل دورة لضمان العدالة. إضافة **`biased;`** تفرض استطلاعًا صارمًا من الأعلى للأسفل (مفيدة لإعطاء أولوية قصوى لفرع الإلغاء `cancel.cancelled()` قبل قبول عمل جديد)، **لكن** إذا وُضع فرع ساخن جاهز دائمًا في الأعلى (مثل قناة `mpsc` تحت ضغط مستمر)، فلن يصل الدور أبدًا إلى الفروع السفلى فتدخل في **مجاعة كاملة (`Starvation`)**.
@@ -424,62 +427,43 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
 
-struct Permit {
-    release_tx: mpsc::SyncSender<()>,
-}
+struct Permit(mpsc::SyncSender<()>);
 impl Drop for Permit {
     fn drop(&mut self) {
-        let _ = self.release_tx.send(());
+        let _ = self.0.send(());
     }
 }
 
-fn acquire(rx: &mpsc::Receiver<()>, tx: &mpsc::SyncSender<()>) -> Permit {
-    rx.recv().unwrap(); // ينتظر توفر مقعد واحد فقط (سقف التزامن = 1)
-    Permit { release_tx: tx.clone() }
-}
+let (tx, rx) = mpsc::sync_channel(1);
+tx.send(()).unwrap();
+let (active, peak, started) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(Barrier::new(2)));
 
-fn main() {
-    let (tx, rx) = mpsc::sync_channel(1);
-    tx.send(()).unwrap();
-    let active = Arc::new(AtomicUsize::new(0));
-    let peak = Arc::new(AtomicUsize::new(0));
-    let started = Arc::new(Barrier::new(2));
-    let mut handles = Vec::new();
+let h1 = {
+    rx.recv().unwrap();
+    let _outer_permit = Permit(tx.clone()); // ❌ بقي في النطاق الخارجي بدل نقله إلى الخيط!
+    let (a, p, s) = (Arc::clone(&active), Arc::clone(&peak), Arc::clone(&started));
+    let h = thread::spawn(move || {
+        p.fetch_max(a.fetch_add(1, Ordering::AcqRel) + 1, Ordering::AcqRel);
+        s.wait();
+        thread::sleep(Duration::from_millis(60));
+        a.fetch_sub(1, Ordering::AcqRel);
+    });
+    started.wait(); // سقط `_outer_permit` هنا فور خروج النطاق بينما الخيط 1 ما زال يعمل!
+    h
+};
 
-    {
-        // ❌ التصريح بقي في نطاق المهمة الخارجية بدل نقله إلى `thread::spawn`
-        let _outer_permit = acquire(&rx, &tx);
-        let (active_c, peak_c, started_c) = (Arc::clone(&active), Arc::clone(&peak), Arc::clone(&started));
-        handles.push(thread::spawn(move || {
-            let cur = active_c.fetch_add(1, Ordering::AcqRel) + 1;
-            peak_c.fetch_max(cur, Ordering::AcqRel);
-            started_c.wait();
-            thread::sleep(Duration::from_millis(80));
-            active_c.fetch_sub(1, Ordering::AcqRel);
-        }));
-        started.wait(); // دخل الخيط الحاجب العمل فعليًا، ثم أُلغيت المهمة الخارجية فسقط `_outer_permit`!
-    }
-
-    // لأن التصريح تحرّر مبكرًا عند إلغاء المهمة الخارجية، ينجح طلب ثانٍ بينما الأول ما زال يعمل!
-    let permit2 = acquire(&rx, &tx);
-    let (active_c, peak_c) = (Arc::clone(&active), Arc::clone(&peak));
-    handles.push(thread::spawn(move || {
-        let _hold = permit2;
-        let cur = active_c.fetch_add(1, Ordering::AcqRel) + 1;
-        peak_c.fetch_max(cur, Ordering::AcqRel);
-        thread::sleep(Duration::from_millis(40));
-        active_c.fetch_sub(1, Ordering::AcqRel);
-    }));
-
-    for h in handles {
-        h.join().unwrap();
-    }
-    assert!(
-        peak.load(Ordering::Acquire) <= 1,
-        "تجاوز سقف التزامن: {} > 1 لأن التصريح أُسقط في النطاق الخارجي أثناء عمل الخيط الحاجب!",
-        peak.load(Ordering::Acquire)
-    );
-}
+rx.recv().unwrap();
+let permit2 = Permit(tx.clone());
+let (a, p) = (Arc::clone(&active), Arc::clone(&peak));
+let h2 = thread::spawn(move || {
+    let _hold = permit2;
+    p.fetch_max(a.fetch_add(1, Ordering::AcqRel) + 1, Ordering::AcqRel);
+    thread::sleep(Duration::from_millis(30));
+    a.fetch_sub(1, Ordering::AcqRel);
+});
+h1.join().unwrap();
+h2.join().unwrap();
+assert!(peak.load(Ordering::Acquire) <= 1, "تجاوز سقف التزامن بسبب سقوط التصريح مبكرًا!");
 ```
 
 **لماذا يفشل وقت التشغيل؟** لأن ملكية `permit` لم تنتقل إلى الخيط الحاجب؛ فعند خروج النطاق الخارجي (المحاكِي لإلغاء `Future` عبر `select!` أو `timeout`) سقط `_outer_permit` فورًا رغم استمرار الخيط الأول، فدخل الطلب الثاني بالتوازي.

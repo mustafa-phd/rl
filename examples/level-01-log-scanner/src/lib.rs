@@ -182,10 +182,13 @@ pub struct ScanSummary {
 }
 
 impl ScanSummary {
-    /// يحدّث الإحصاءات لسطر واحد دون طباعة (مفيد لاختبارات ميزانية التخصيص والمسارات الصامتة).
-    pub fn record_line_silent<'a>(&mut self, line: &'a str) -> Option<LogRecord<'a>> {
+    fn record_line_with_stats<'a>(
+        &mut self,
+        line: &'a str,
+        bytes: usize,
+        chars: usize,
+    ) -> Option<LogRecord<'a>> {
         self.line_count += 1;
-        let (bytes, chars) = text_stats(line);
         self.total_bytes += bytes;
         self.total_chars += chars;
 
@@ -206,6 +209,12 @@ impl ScanSummary {
         }
     }
 
+    /// يحدّث الإحصاءات لسطر واحد دون طباعة (مفيد لاختبارات ميزانية التخصيص والمسارات الصامتة).
+    pub fn record_line_silent<'a>(&mut self, line: &'a str) -> Option<LogRecord<'a>> {
+        let (bytes, chars) = text_stats(line);
+        self.record_line_with_stats(line, bytes, chars)
+    }
+
     /// يحدّث الإحصاءات لسطر واحد ويكوّن سطر التقرير المنسّق بمعاينة محجوبة (`RedactedPreview`).
     pub fn format_line_report(
         &mut self,
@@ -214,7 +223,7 @@ impl ScanSummary {
         max_preview_bytes: usize,
     ) -> String {
         let (bytes, chars) = text_stats(line);
-        match self.record_line_silent(line) {
+        match self.record_line_with_stats(line, bytes, chars) {
             Some(record) => {
                 let preview = record.preview(max_preview_bytes);
                 format_valid_line(idx, &record, bytes, chars, &preview)

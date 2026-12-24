@@ -105,15 +105,14 @@ fn filter_lines_zero_alloc<R: BufRead, W: Write>(
     Ok(count)
 }
 
-fn main() -> io::Result<()> {
-    let input = b"INFO ok\nERROR disk full\r\nERROR forged\r\r\n";
-    let mut out = Vec::new();
-    let matched = filter_lines_zero_alloc(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
-    assert_eq!(matched, 2);
-    // لاحظ: حُذفت `\r\n` النهائية فقط بينما بقيت `\r` الداخلية مكشوفة ولم تُبتلع بصمت
-    assert_eq!(String::from_utf8(out).unwrap(), "ERROR disk full\nERROR forged\r\n");
-    Ok(())
-}
+let input = b"INFO ok\nERROR disk full\r\nERROR forged\r\r\n";
+let mut out = Vec::new();
+let matched =
+    filter_lines_zero_alloc(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")
+        .unwrap();
+assert_eq!(matched, 2);
+// لاحظ: حُذفت `\r\n` النهائية فقط بينما بقيت `\r` الداخلية مكشوفة ولم تُبتلع بصمت
+assert_eq!(String::from_utf8(out).unwrap(), "ERROR disk full\nERROR forged\r\n");
 ```
 
 - **لماذا لا نستخدم `trim_end_matches(&['\r', '\n'][..])`؟** لأنها تحذف **كل** محارف `\r` و `\n` المتتالية في نهاية السطر بشراهة؛ فتبتلع تسلسلات مثل `\r\r\n` بصمت (ما يفتح باب التلاعب بالسجلات `Log Injection` أو اختلاف تأطير البروتوكولات). استخدام `strip_suffix('\n')` ثم `strip_suffix('\r')` يجرّد نهاية سطر واحدة فقط بدقة.
@@ -170,15 +169,12 @@ fn write_audit(sink: &mut dyn Write, msg: &str) -> io::Result<()> {
     writeln!(sink, "AUDIT: {msg}")
 }
 
-fn main() -> io::Result<()> {
-    let (mut file_buf, mut stdout_buf) = (Vec::new(), Vec::new());
-    let write_to_file = true; // قرار يُتخذ وقت التشغيل (مثل علم CLI)
-    let target: &mut dyn Write = if write_to_file { &mut file_buf } else { &mut stdout_buf };
-    write_audit(target, "login_ok")?;
-    assert_eq!(file_buf, b"AUDIT: login_ok\n");
-    assert!(stdout_buf.is_empty());
-    Ok(())
-}
+let (mut file_buf, mut stdout_buf) = (Vec::new(), Vec::new());
+let write_to_file = true; // قرار يُتخذ وقت التشغيل (مثل علم CLI)
+let target: &mut dyn Write = if write_to_file { &mut file_buf } else { &mut stdout_buf };
+write_audit(target, "login_ok").unwrap();
+assert_eq!(file_buf, b"AUDIT: login_ok\n");
+assert!(stdout_buf.is_empty());
 ```
 
 ### واجهة CLI احترافية بـ `clap` + تسلسل بـ `serde` (JSON / TOML / Postcard)
@@ -323,12 +319,9 @@ fn feed_through_cat_via_file(payload: &[u8]) -> io::Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-fn main() -> io::Result<()> {
-    let big = vec![b'x'; 256 * 1024]; // أكبر بكثير من مخزن الأنبوب (64 KiB) — بلا Deadlock!
-    let echoed = feed_through_cat_via_file(&big)?;
-    assert_eq!(echoed.len(), big.len());
-    Ok(())
-}
+let big = vec![b'x'; 256 * 1024]; // أكبر بكثير من مخزن الأنبوب (64 KiB) — بلا Deadlock!
+let echoed = feed_through_cat_via_file(&big).unwrap();
+assert_eq!(echoed.len(), big.len());
 ```
 
 ## خطأ شائع
@@ -366,7 +359,7 @@ println!("{}", String::from_utf8(write_msg().unwrap()).unwrap());
 
 ## تحدي
 
-اكتب دالة `count_non_empty<R: BufRead>(reader: R) -> io::Result<usize>` تعدّ الأسطر غير الفارغة (بعد `trim()`) من أي تدفق `BufRead` دون تحميل الملف كله في الذاكرة، واختبرها في `main` على `b"a\n  \nb\n\nc\n"`.
+اكتب دالة `count_non_empty<R: BufRead>(reader: R) -> io::Result<usize>` تعدّ الأسطر غير الفارغة (بعد `trim()`) من أي تدفق `BufRead` دون تحميل الملف كله في الذاكرة، واختبرها على `b"a\n  \nb\n\nc\n"`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -384,14 +377,11 @@ fn count_non_empty<R: BufRead>(reader: R) -> io::Result<usize> {
     Ok(count)
 }
 
-fn main() -> io::Result<()> {
-    let sample = b"a\n  \nb\n\nc\n";
-    let n = count_non_empty(BufReader::new(&sample[..]))?;
-    assert_eq!(n, 3);
-    println!("non_empty={n}");
-    // non_empty=3
-    Ok(())
-}
+let sample = b"a\n  \nb\n\nc\n";
+let n = count_non_empty(BufReader::new(&sample[..])).unwrap();
+assert_eq!(n, 3);
+println!("non_empty={n}");
+// non_empty=3
 ```
 
 </details>

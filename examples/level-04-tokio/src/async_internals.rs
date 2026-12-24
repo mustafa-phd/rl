@@ -6,7 +6,7 @@
 //!    `AsyncReadExt::read_buf` + `BytesMut` وتثبيت المستقبل خارج الحلقة عبر `tokio::pin!`.
 //! 4. مقارنة `std::sync::Mutex` (يُسقَط قبل `.await`) مقابل `tokio::sync::Mutex` (يحفظ `Send` عبر `.await`).
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex as StdMutex, PoisonError, mpsc as std_mpsc};
@@ -234,7 +234,7 @@ pub async fn read_frame_cancel_safe<R: AsyncRead + Unpin>(
     buf: &mut BytesMut,
     frame_len: usize,
     total_timeout: Duration,
-) -> std::io::Result<Option<Vec<u8>>> {
+) -> std::io::Result<Option<Bytes>> {
     let deadline = tokio::time::sleep(total_timeout);
     tokio::pin!(deadline);
 
@@ -250,7 +250,7 @@ pub async fn read_frame_cancel_safe<R: AsyncRead + Unpin>(
             }
         }
     }
-    Ok(Some(buf.split_to(frame_len).to_vec()))
+    Ok(Some(buf.split_to(frame_len).freeze()))
 }
 
 /// مثال للاستخدام المشروع لـ `tokio::sync::Mutex` عند الحاجة الفعلية لإمساك القفل عبر `.await`
@@ -374,7 +374,7 @@ mod tests {
             .await
             .unwrap()
             .expect("complete 4-byte frame");
-        assert_eq!(&frame, b"ABCD");
+        assert_eq!(frame.as_ref(), b"ABCD");
         assert!(buf.is_empty());
     }
 

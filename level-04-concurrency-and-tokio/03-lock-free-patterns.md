@@ -36,8 +36,8 @@ fn atomic_max(target: &AtomicU64, candidate: u64) {
         match target.compare_exchange_weak(
             cur,
             candidate,
-            Ordering::Relaxed, // ترتيب عند النجاح
-            Ordering::Relaxed, // ترتيب عند الفشل
+            Ordering::Relaxed,
+            Ordering::Relaxed,
         ) {
             Ok(_) => break,
             Err(actual) => cur = actual, // خيط آخر عدّل القيمة → أعد المحاولة بالقيمة الفعلية
@@ -45,131 +45,83 @@ fn atomic_max(target: &AtomicU64, candidate: u64) {
     }
 }
 
-fn main() {
-    static PEAK: AtomicU64 = AtomicU64::new(0);
-    thread::scope(|s| {
-        for v in [15u64, 92, 41, 77] {
-            s.spawn(move || atomic_max(&PEAK, v));
-        }
-    });
-    assert_eq!(PEAK.load(Ordering::Relaxed), 92);
-    println!("peak={}", PEAK.load(Ordering::Relaxed));
-    // peak=92
-}
+static PEAK: AtomicU64 = AtomicU64::new(0);
+thread::scope(|s| {
+    for v in [15u64, 92, 41, 77] {
+        s.spawn(move || atomic_max(&PEAK, v));
+    }
+});
+assert_eq!(PEAK.load(Ordering::Relaxed), 92);
+println!("peak={}", PEAK.load(Ordering::Relaxed));
+// peak=92
 ```
 
 - **لماذا تُعدّ `atomic_max` خوارزمية `Lock-Free` حقيقية؟** لأن فشل `CAS` في خيط يعني حتمًا أن خيطًا آخر قد أنجز تقدّمًا فعليًا، فلا يمكن لتوقف خيط واحد أن يجمّد بقية الخيوط.
 - **الفرق الجوهري مع `SpinLock<T>` التالي:** رغم استخدام الذرّيات، يظل `SpinLock<T>` خوارزمية **حاجزة (Blocking)**؛ فإذا أوقف نظام التشغيل الخيط المالك للقفل، تدور بقية الخيوط في انتظار `Release`.
 
-### 2) قفل دوراني بنمط `TTAS` وحارس `RAII` (`SpinLock<T>`)
+### 2) قفل دوراني بنمط `TTAS` وحارس `RAII` (بـ `std` الآمن)
 
-يعتمد **`SpinLock<T>`** على الدوران بقراءة `Relaxed` (`TTAS`) لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل بـ `Ordering::Release` حتى عند `panic!`. قبل قراءة التنفيذ، لاحظ أربع لبنات صياغية تضمن سلامة الذاكرة في هذا البناء:
-
-- **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
-- **`_marker: PhantomData<&'a mut T>` في `SpinGuard<'a, T>`:** بدونها يجعل `&'a SpinLock<T>` الحارس `Sync` حتى لو كان `T: !Sync` (مثل `RefCell<i32>`). إضافتها تُلزم المترجم ببقاء `SpinGuard` `Sync` فقط عند `T: Sync` (مثل `std::sync::MutexGuard`)، لكنه يبقى **`Send` عند `T: Send`** لأن تحرير القفل الذرّي بـ `Release` بلا ارتباط بخيط مالك — بخلاف **`std::sync::MutexGuard<'_, T>`** الذي يكون **`!Send`** لأن أقفال النظام تشترط الفكّ على الخيط نفسه.
-- **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
-- **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
+يعتمد نمط **TTAS (Test-And-Test-And-Set)** على خطوتين ذكيتين لتقليل ارتداد سطر الكاش (`Cache Line Bouncing`): يحاول الخيط حجز العلم الذرّي بـ `compare_exchange_weak(false, true, Acquire, Relaxed)`، وإذا كان القفل مشغولًا يدور على **قراءة `Relaxed` فقط** (تُبقي سطر الكاش في حالة `Shared` بين النوى) مع `std::hint::spin_loop()`. ثم يتكفّل حارس RAII (`SpinGuard<'a>`) بتحرير العلم بـ `Ordering::Release` تلقائيًا في `Drop` حتى عند `panic!`:
 
 ```rust
-use std::cell::UnsafeCell;
-use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 
-struct SpinLock<T> {
-    locked: AtomicBool,
-    value: UnsafeCell<T>,
-}
+struct TtasFlag(AtomicBool);
+struct FlagGuard<'a>(&'a AtomicBool);
 
-// SAFETY: القفل الحصري يضمن أن خيطًا واحدًا فقط يصل إلى `T` في أي لحظة،
-// ويكفي `T: Send` لنقل الوصول الحصري بين الخيوط بأمان.
-unsafe impl<T: Send> Sync for SpinLock<T> {}
-
-struct SpinGuard<'a, T> {
-    lock: &'a SpinLock<T>,
-    _marker: PhantomData<&'a mut T>,
-}
-
-impl<T> SpinLock<T> {
-    const fn new(value: T) -> Self {
-        Self { locked: AtomicBool::new(false), value: UnsafeCell::new(value) }
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
-    fn lock(&self) -> SpinGuard<'_, T> {
+}
+
+impl TtasFlag {
+    const fn new() -> Self { Self(AtomicBool::new(false)) }
+    fn lock(&self) -> FlagGuard<'_> {
         loop {
-            if self
-                .locked
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return SpinGuard { lock: self, _marker: PhantomData };
+            if self.0.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return FlagGuard(&self.0);
             }
-            // الدوران على قراءة فقط (Relaxed) يُبقي سطر الكاش في حالة Shared ويقلّل Cache Line Bouncing
-            while self.locked.load(Ordering::Relaxed) {
+            while self.0.load(Ordering::Relaxed) {
                 std::hint::spin_loop();
             }
         }
     }
 }
 
-impl<T> Deref for SpinGuard<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        // SAFETY: وجود الحارس يثبت امتلاك القفل حصريًا لهذا الخيط.
-        unsafe { &*self.lock.value.get() }
+let flag = TtasFlag::new();
+let total = AtomicU64::new(0);
+let (flag_ref, total_ref) = (&flag, &total);
+thread::scope(|s| {
+    for v in [15u64, 92, 41, 77] {
+        s.spawn(move || {
+            let _guard = flag_ref.lock();
+            total_ref.store(total_ref.load(Ordering::Relaxed) + v, Ordering::Relaxed);
+        });
     }
-}
-
-impl<T> DerefMut for SpinGuard<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: وجود الحارس يثبت امتلاك القفل حصريًا، و `&mut self` يمنع الترادف.
-        unsafe { &mut *self.lock.value.get() }
-    }
-}
-
-impl<T> Drop for SpinGuard<'_, T> {
-    fn drop(&mut self) {
-        // يُحرَّر القفل تلقائيًا بـ Release حتى لو حدث panic! أثناء التفاف المكدس (Unwinding)
-        self.lock.locked.store(false, Ordering::Release);
-    }
-}
-
-fn main() {
-    let total = SpinLock::new(0u64);
-    thread::scope(|s| {
-        for v in [15u64, 92, 41, 77] {
-            let total_ref = &total;
-            s.spawn(move || { *total_ref.lock() += v; });
-        }
-    });
-    let sum = *total.lock();
-    assert_eq!(sum, 225);
-    println!("sum={sum}");
-    // sum=225
-}
+});
+assert_eq!(total.load(Ordering::Acquire), 225);
+println!("sum={}", total.load(Ordering::Acquire));
+// sum=225
 ```
 
-### خطأ قريب (Near-Miss): مشاركة `&SpinGuard<'_, Cell<u64>>` عبر الخيوط (`E0277`)
+- **كيف نُغلّف بيانات غير ذرّية `T` داخل `SpinLock<T>` عام؟** في مساحة المستخدم استخدم `std::sync::Mutex<T>` (الذي ينام عبر النظام دون حرق CPU). أما لبناء `SpinLock<T>` مخصّص للنوى أو الأنظمة المدمجة فستحتاج إلى `UnsafeCell<T>`، وتصريح `unsafe impl<T: Send> Sync`، وعلامة `PhantomData<&'a mut T>` لمنع مشاركة حارس يحوي `T: !Sync` — وندرس إثبات سلامتها الكامل مع Miri في [7.1 الكود غير الآمن (`unsafe`) والمؤشرات الخام](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md).
+
+### خطأ قريب (Near-Miss): مشاركة نوع `!Sync` (`Cell<u64>`) عبر مرجع مشترك (`E0277`)
 
 ```rust
-use std::cell::{Cell, UnsafeCell};
-use std::marker::PhantomData;
-use std::sync::atomic::AtomicBool;
-
-struct SpinLock<T> { locked: AtomicBool, value: UnsafeCell<T> }
-unsafe impl<T: Send> Sync for SpinLock<T> {}
-struct SpinGuard<'a, T> { lock: &'a SpinLock<T>, _marker: PhantomData<&'a mut T> }
+use std::cell::Cell;
 
 fn require_sync<T: Sync>(_: &T) {}
 
-// ❌ تمرير &SpinGuard<'_, Cell<u64>> إلى دالة تتطلب Sync رغم أن Cell<u64> هو !Sync
-let lock = SpinLock { locked: AtomicBool::new(true), value: UnsafeCell::new(Cell::new(0u64)) };
-let guard = SpinGuard { lock: &lock, _marker: PhantomData };
+// ❌ Cell<u64> يتيح تعديلًا داخليًا غير ذرّي؛ لذا فهو !Sync ويرفض المترجم مشاركة مرجعه بين الخيوط
+let shared = Cell::new(0u64);
 // خطأ ترجمة E0277: `Cell<u64>` cannot be shared between threads safely
-require_sync(&guard);
+require_sync(&shared);
 ```
 
-**لماذا يفشل؟** رغم أن `SpinLock<Cell<u64>>` يطبّق `Sync` (لأن `Cell<u64>: Send`)، فإن وجود `_marker: PhantomData<&'a mut T>` داخل `SpinGuard<'a, T>` يُسقط سمة `Sync` عن الحارس متى كان `T: !Sync`، فيرفض المترجم مشاركة `&guard` بين الخيوط بخطأ `E0277` (`Cell<u64>` cannot be shared between threads safely) ويمنع سباق البيانات عبر `Deref`.
+**لماذا يفشل؟** رغم أن `Cell<u64>` يحقق `Send` (يمكن نقل ملكيته لخيط واحد آخر)، فإنه **`!Sync`** لأن تعديلاته غير ذرّية؛ مشاركة `&Cell<u64>` بين خيطين تسبّب سباق بيانات فوريًا، ولذلك يرفضها المترجم وقت الترجمة بخطأ `E0277`.
 
 ## هرمية ضمانات التقدّم (`Progress Guarantees`)
 
@@ -228,25 +180,17 @@ require_sync(&guard);
 يقرأ القارئ `s1` (ويتحقق أنه زوجي)، ثم يقرأ الحقول **دون أي كتابة في الكاش**، ثم يقرأ `seq` مجددًا: إن بقي مساويًا لـ `s1` فاللقطة سليمة؛ وإلا يعيد المحاولة. وفي Rust الآمن، يجب أن تكون الحقول نفسها ذرّية (`AtomicU64`) لأن القراءة المتفائلة قد تتداخل مع كتابة متزامنة — ولو كانت الحقول غير ذرّية لوقع سباق بيانات (`Data Race UB`) حتى لو تجاهلنا النتيجة الممزّقة لاحقًا:
 
 ```rust
-use std::sync::atomic::{fence, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::{AtomicU64, Ordering, fence}};
 use std::thread;
-
 struct SeqPoint {
-    seq: AtomicU64,         // AtomicU64 بدل AtomicUsize لمنع التفاف ABA على 32-bit
+    seq: AtomicU64,         // AtomicU64 يمنع التفاف ABA على الأنظمة 32-bit
     writer_lock: Mutex<()>, // يُسلسل الكتّاب في Rust الآمن لمنع إفساد `seq`
     x: AtomicU64,
     y: AtomicU64,
 }
-
 impl SeqPoint {
     const fn new(x: u64, y: u64) -> Self {
-        Self {
-            seq: AtomicU64::new(0),
-            writer_lock: Mutex::new(()),
-            x: AtomicU64::new(x),
-            y: AtomicU64::new(y),
-        }
+        Self { seq: AtomicU64::new(0), writer_lock: Mutex::new(()), x: AtomicU64::new(x), y: AtomicU64::new(y) }
     }
     fn write(&self, x: u64, y: u64) {
         let _guard = self.writer_lock.lock().unwrap();
@@ -264,8 +208,7 @@ impl SeqPoint {
                 std::hint::spin_loop();
                 continue;
             }
-            let x = self.x.load(Ordering::Relaxed);
-            let y = self.y.load(Ordering::Relaxed);
+            let (x, y) = (self.x.load(Ordering::Relaxed), self.y.load(Ordering::Relaxed));
             fence(Ordering::Acquire); // يمنع إعادة ترتيب القراءات بعد فحص seq الثاني
             if self.seq.load(Ordering::Relaxed) == s1 {
                 return (x, y);
@@ -273,22 +216,14 @@ impl SeqPoint {
         }
     }
 }
-
-fn main() {
-    let pt = SeqPoint::new(1, 10);
-    thread::scope(|s| {
-        s.spawn(|| {
-            for i in 2..=50 {
-                pt.write(i, i * 10);
-            }
-        });
-        let (x, y) = pt.read();
-        assert_eq!(y, x * 10); // دائمًا لقطة متسقة بلا تمزّق
-    });
-    assert_eq!(pt.read(), (50, 500));
-    println!("seqlock={:?}", pt.read());
-    // seqlock=(50, 500)
-}
+let pt = SeqPoint::new(1, 10);
+thread::scope(|s| {
+    s.spawn(|| for i in 2..=50 { pt.write(i, i * 10); });
+    let (x, y) = pt.read();
+    assert_eq!(y, x * 10);
+});
+println!("seqlock={:?}", pt.read());
+// seqlock=(50, 500)
 ```
 
 الآن نطبّق **اختبار الخيط المنفرد** على `SeqPoint::read`:

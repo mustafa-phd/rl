@@ -128,29 +128,27 @@ let _k = internal::create_key();
 - **خطر سلسلة التوريد (Supply-Chain Risk):** يعمل `build.rs` (ومثله `proc-macro`) **بصلاحيات المطور كاملة دون عزل (Unsandboxed)** أثناء `cargo build` أو `cargo check` أو فهرسة `rust-analyzer`؛ فتستطيع أي تبعية خبيثة قراءة مفاتيح SSH أو متغيرات البيئة أو الاتصال بالشبكة **وقت الترجمة**. قلّل الاعتماد عليه متى توفّر بديل Rust نقي، وراجعه عبر `cargo-vet` و`cargo-deny`، واعزل بيئة CI بلا أسرار غير لازمة.
 
 ```rust
-// [أداة: ملف build.rs في جذر الحزمة — يُترجم ويُشغَّل على المضيف قبل src/lib.rs]
+// [أداة: جسم دالة build.rs في جذر الحزمة — يُترجم ويُشغَّل على المضيف قبل src/lib.rs]
 use std::{env, fs, path::PathBuf};
 
-fn main() {
-    // 1) إعادة البناء فقط عند تغيّر السكربت أو ملف المخطط أو متغير البيئة (صيغة `cargo::` منذ Rust 1.77.0)
-    println!("cargo::rerun-if-changed=build.rs");
-    println!("cargo::rerun-if-changed=schema/protocol.txt");
-    println!("cargo::rerun-if-env-changed=BUILD_PROFILE_TAG");
-    // 2) تسجيل علم cfg مخصّص حتى لا يُطلق rustc تحذير unexpected_cfgs (منذ Rust 1.80.0)
-    println!("cargo::rustc-check-cfg=cfg(strict_audit)");
+// 1) إعادة البناء فقط عند تغيّر السكربت أو ملف المخطط أو متغير البيئة (صيغة `cargo::` منذ Rust 1.77.0)
+println!("cargo::rerun-if-changed=build.rs");
+println!("cargo::rerun-if-changed=schema/protocol.txt");
+println!("cargo::rerun-if-env-changed=BUILD_PROFILE_TAG");
+// 2) تسجيل علم cfg مخصّص حتى لا يُطلق rustc تحذير unexpected_cfgs (منذ Rust 1.80.0)
+println!("cargo::rustc-check-cfg=cfg(strict_audit)");
 
-    let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
-    if tag.trim().is_empty() {
-        // 3) خطأ بناء منظّم إلى Cargo بدل panic! (استقرّ في Rust 1.84.0)
-        println!("cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا");
-        std::process::exit(1);
-    }
-
-    // 4) توليد كود Rust وقت الترجمة داخل مجلد OUT_DIR المعزول (لا تكتب أبدًا داخل src/)
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("Cargo يضبط OUT_DIR دائمًا"));
-    fs::write(out_dir.join("build_info.rs"), format!("pub const BUILD_TAG: &str = {tag:?};\n"))
-        .expect("فشل كتابة الملف المولَّد");
+let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
+if tag.trim().is_empty() {
+    // 3) خطأ بناء منظّم إلى Cargo بدل panic! (استقرّ في Rust 1.84.0)
+    println!("cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا");
+    std::process::exit(1);
 }
+
+// 4) توليد كود Rust وقت الترجمة داخل مجلد OUT_DIR المعزول (لا تكتب أبدًا داخل src/)
+let out_dir = PathBuf::from(env::var("OUT_DIR").expect("Cargo يضبط OUT_DIR دائمًا"));
+fs::write(out_dir.join("build_info.rs"), format!("pub const BUILD_TAG: &str = {tag:?};\n"))
+    .expect("فشل كتابة الملف المولَّد");
 ```
 
 > **قاعدة أمان:** لا يكتب `build.rs` أبدًا داخل مجلد `src/`؛ اكتب كل المخرجات المولّدة داخل `OUT_DIR` وضمّنها عبر **`include!(concat!(env!("OUT_DIR"), "/build_info.rs"));`** — حيث يقرأ `env!` المسار وقت الترجمة، ويدمجه `concat!` نصيًا، ويحقن `include!` الكود في شجرة AST لتنجح حزم النشر والبناءات المتوازية.
