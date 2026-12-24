@@ -573,8 +573,11 @@ pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], Pr
 fn init_hmac_sha256(key: &[u8]) -> HmacSha256 {
     let mut key_block = Zeroizing::new([0u8; 64]);
     if key.len() > key_block.len() {
-        let digest = Sha256::digest(key);
-        key_block[..digest.len()].copy_from_slice(&digest);
+        let mut hasher = Sha256::new();
+        hasher.update(key);
+        if let Some((digest_slot, _)) = key_block.split_first_chunk_mut::<32>() {
+            FixedOutput::finalize_into(hasher, digest_slot.into());
+        }
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
@@ -1363,6 +1366,53 @@ mod tests {
                 "mismatch for key length {key_len}"
             );
         }
+    }
+
+    #[test]
+    fn hs256_mac_matches_rfc4231_tc7_and_all_four_helpers_agree_for_oversized_key() {
+        // RFC 4231 Test Case 7: 131-byte key (0xaa * 131) and 152-byte message
+        let key_bytes = vec![0xAAu8; 131];
+        let key_131 = MinLenSecret::<32>::try_new(key_bytes.clone()).unwrap();
+        let msg_7 = b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.";
+        let expected_7 = CtDigest32::new(
+            hex_decode_fixed::<32>(
+                "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+            )
+            .unwrap(),
+        );
+        assert_eq!(compute_hs256_mac(&key_131, msg_7), expected_7);
+
+        // Parity across all four public HMAC helpers with the 131-byte oversized key
+        let parts: &[&[u8]] = &[b"header-part", msg_7, b"trailer-part"];
+        let prefix = 0x0102_0304_0506_0708u64.to_be_bytes();
+
+        let mut lp_wire = Vec::new();
+        for part in parts {
+            lp_wire.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            lp_wire.extend_from_slice(part);
+        }
+        let mut ref_lp = HmacSha256::new_from_slice(&key_bytes).unwrap();
+        ref_lp.update(&lp_wire);
+        assert_eq!(
+            compute_hs256_mac_length_prefixed(&key_131, parts).as_slice(),
+            ref_lp.finalize().into_bytes().as_slice()
+        );
+
+        let mut framed_wire = Vec::from(prefix);
+        framed_wire.extend_from_slice(&lp_wire);
+        let mut ref_framed = HmacSha256::new_from_slice(&key_bytes).unwrap();
+        ref_framed.update(&framed_wire);
+        assert_eq!(
+            compute_hs256_mac_framed(&key_131, &prefix, parts).as_slice(),
+            ref_framed.finalize().into_bytes().as_slice()
+        );
+
+        let mut ref_pae = HmacSha256::new_from_slice(&key_bytes).unwrap();
+        pae_update(&mut ref_pae, parts);
+        assert_eq!(
+            compute_hs256_mac_pae(&key_131, parts).as_slice(),
+            ref_pae.finalize().into_bytes().as_slice()
+        );
     }
 
     #[test]

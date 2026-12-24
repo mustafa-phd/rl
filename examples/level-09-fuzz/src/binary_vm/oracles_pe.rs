@@ -80,10 +80,18 @@ pub(super) fn pe_optional_header_oracle(
     let size_of_headers = read_u32(60)?;
     let number_of_rva_and_sizes = read_u32(rva_count_off)?;
 
-    // ثوابت معيار PE32/PE32+: المحاذاتان قوتان غير صفريتين للعدد 2 مع FileAlignment <= SectionAlignment
+    // ثوابت معيار Microsoft PE/COFF:
+    // - SectionAlignment و FileAlignment قوتان غير صفريتين للعدد 2.
+    // - عند SectionAlignment < 0x1000 يجب أن يساوي FileAlignment == SectionAlignment.
+    // - عند SectionAlignment >= 0x1000 يجب أن يقع FileAlignment ضمن 512..=65536 مع FileAlignment <= SectionAlignment.
+    let file_align_valid = if section_alignment < PAGE_4K {
+        file_alignment == section_alignment
+    } else {
+        (512..=65_536).contains(&file_alignment) && file_alignment <= section_alignment
+    };
     if !section_alignment.is_power_of_two()
         || !file_alignment.is_power_of_two()
-        || file_alignment > section_alignment
+        || !file_align_valid
     {
         return None;
     }
@@ -91,10 +99,14 @@ pub(super) fn pe_optional_header_oracle(
     if size_of_image == 0 || !size_of_image.is_multiple_of(section_alignment) {
         return None;
     }
-    // تقريب SizeOfHeaders لأقرب صفحة 4 KiB لا يفيض u32، ويقع ضمن [opt_end..=raw.len()]
-    let _ = size_of_headers.checked_next_multiple_of(PAGE_4K)?;
+    // تقريب SizeOfHeaders لأقرب صفحة 4 KiB لا يفيض u32، ويقع ضمن [opt_end..=raw.len()] وضمن SizeOfImage
+    let header_pages_end = size_of_headers.checked_next_multiple_of(PAGE_4K)?;
     let soh_usize = usize::try_from(size_of_headers).ok()?;
-    if soh_usize < opt_end || soh_usize > raw.len() {
+    if soh_usize < opt_end
+        || soh_usize > raw.len()
+        || size_of_headers > size_of_image
+        || header_pages_end > size_of_image
+    {
         return None;
     }
     // جدول دلائل البيانات (8 بايت لكل مدخل) يتسع داخل SizeOfOptionalHeader بلا فيضان
@@ -169,7 +181,10 @@ pub(super) fn pe_section_headers_oracle(
 
     let size_of_headers = if let Some(opt) = opt_header {
         let soh_usize = usize::try_from(opt.size_of_headers).ok()?;
-        if soh_usize < section_table_end || soh_usize > raw.len() {
+        if soh_usize < section_table_end
+            || soh_usize > raw.len()
+            || opt.size_of_headers > opt.size_of_image
+        {
             return None;
         }
         opt.size_of_headers
@@ -179,6 +194,11 @@ pub(super) fn pe_section_headers_oracle(
     let section_table_end_u32 = u32::try_from(section_table_end).ok()?;
     let header_bytes = section_table_end_u32.max(size_of_headers);
     let header_pages_end = header_bytes.checked_next_multiple_of(PAGE_SIZE_U32)?;
+    if let Some(opt) = opt_header
+        && header_pages_end > opt.size_of_image
+    {
+        return None;
+    }
 
     if coff.number_of_sections == 0 {
         return Some(Vec::new());
@@ -201,18 +221,22 @@ pub(super) fn pe_section_headers_oracle(
             virtual_size
         };
         let vaddr_end = virtual_address.checked_add(mapped_size)?;
-        if mapped_size > 0 {
-            let page_start = virtual_address & !(PAGE_SIZE_U32 - 1);
-            let page_end = vaddr_end.checked_next_multiple_of(PAGE_SIZE_U32)?;
-            if page_start < header_pages_end {
-                return None;
-            }
-            if let Some(opt) = opt_header
-                && (!virtual_address.is_multiple_of(opt.section_alignment)
-                    || vaddr_end > opt.size_of_image)
-            {
-                return None;
-            }
+        let page_start = virtual_address & !(PAGE_SIZE_U32 - 1);
+        let page_end = if mapped_size > 0 {
+            Some(vaddr_end.checked_next_multiple_of(PAGE_SIZE_U32)?)
+        } else {
+            None
+        };
+        if page_start < header_pages_end {
+            return None;
+        }
+        if let Some(opt) = opt_header
+            && (!virtual_address.is_multiple_of(opt.section_alignment)
+                || vaddr_end > opt.size_of_image)
+        {
+            return None;
+        }
+        if let Some(page_end) = page_end {
             section_pages.push((page_start, page_end));
         }
 

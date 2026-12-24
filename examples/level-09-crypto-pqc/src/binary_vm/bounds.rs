@@ -50,7 +50,7 @@ pub enum BinaryParseError {
     #[error("unsupported PE OptionalHeader magic 0x{0:04x} (expected PE32 0x010b or PE32+ 0x020b)")]
     InvalidOptionalHeaderMagic(u16),
     #[error(
-        "invalid PE alignments: SectionAlignment={section_alignment}, FileAlignment={file_alignment} (both must be non-zero powers of two with FileAlignment <= SectionAlignment)"
+        "invalid PE alignments: SectionAlignment={section_alignment}, FileAlignment={file_alignment} (both must be powers of two; FileAlignment must be in 512..=65536 and <= SectionAlignment when SectionAlignment >= 0x1000, or equal to SectionAlignment when SectionAlignment < 0x1000)"
     )]
     InvalidPeAlignment {
         section_alignment: u32,
@@ -64,7 +64,7 @@ pub enum BinaryParseError {
         section_alignment: u32,
     },
     #[error(
-        "invalid PE SizeOfHeaders {size_of_headers} (must satisfy {min_headers} <= SizeOfHeaders <= {file_len})"
+        "invalid PE SizeOfHeaders {size_of_headers} (must satisfy {min_headers} <= SizeOfHeaders <= {file_len} and align_up_4k(SizeOfHeaders) <= SizeOfImage)"
     )]
     InvalidSizeOfHeaders {
         size_of_headers: u32,
@@ -119,6 +119,44 @@ impl HeaderParseScratch {
 
     pub(crate) fn page_intervals_mut(&mut self) -> &mut Vec<PageInterval> {
         &mut self.page_intervals
+    }
+}
+
+/// حارس RAII صفري التكلفة لمخزن إخراج `Vec<T>` قابل لإعادة الاستخدام:
+/// يفرّغ المخزن عند الإنشاء، وإذا غادرت الدالة عبر أي مسار خطأ (أو عودة مبكرة)
+/// دون استدعاء [`Self::commit`] يفرّغ المخزن تلقائيًا داخل `Drop` مع الحفاظ على السعة المحجوزة (`capacity`).
+pub(crate) struct ClearOnDropVec<'a, T> {
+    vec: &'a mut Vec<T>,
+    committed: bool,
+}
+
+impl<'a, T> ClearOnDropVec<'a, T> {
+    pub(crate) fn new(vec: &'a mut Vec<T>) -> Self {
+        vec.clear();
+        Self {
+            vec,
+            committed: false,
+        }
+    }
+
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        self.vec.reserve(additional);
+    }
+
+    pub(crate) fn push(&mut self, value: T) {
+        self.vec.push(value);
+    }
+
+    pub(crate) fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl<T> Drop for ClearOnDropVec<'_, T> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.vec.clear();
+        }
     }
 }
 
@@ -435,6 +473,58 @@ mod tests {
         assert_eq!(
             msg,
             "invalid ELF64 program header entry size 64 (expected 56)"
+        );
+    }
+
+    #[test]
+    fn clear_on_drop_vec_clears_uncommitted_entries_while_preserving_capacity() {
+        let mut buf: Vec<u32> = Vec::with_capacity(8);
+        buf.extend_from_slice(&[10, 20]);
+        let initial_cap = buf.capacity();
+
+        // عند المغادرة دون commit يُفرَّغ المخزن وتبقى السعة كما هي
+        {
+            let mut guard = ClearOnDropVec::new(&mut buf);
+            guard.reserve(4);
+            guard.push(1);
+            guard.push(2);
+        }
+        assert!(buf.is_empty());
+        assert_eq!(buf.capacity(), initial_cap);
+
+        // عند استدعاء commit تُحفَظ المدخلات دون مسح
+        {
+            let mut guard = ClearOnDropVec::new(&mut buf);
+            guard.push(42);
+            guard.push(99);
+            guard.commit();
+        }
+        assert_eq!(buf, vec![42, 99]);
+        assert_eq!(buf.capacity(), initial_cap);
+    }
+
+    #[test]
+    fn pe_alignment_and_size_of_headers_display_describe_microsoft_pe_rules() {
+        let align_msg = BinaryParseError::InvalidPeAlignment {
+            section_alignment: 0x1000,
+            file_alignment: 0x100,
+        }
+        .to_string();
+        assert!(align_msg.contains("512..=65536"), "unexpected: {align_msg}");
+        assert!(
+            align_msg.contains("SectionAlignment < 0x1000"),
+            "unexpected: {align_msg}"
+        );
+
+        let soh_msg = BinaryParseError::InvalidSizeOfHeaders {
+            size_of_headers: 0x2000,
+            min_headers: 0x100,
+            file_len: 0x3000,
+        }
+        .to_string();
+        assert!(
+            soh_msg.contains("SizeOfImage"),
+            "unexpected message: {soh_msg}"
         );
     }
 }
