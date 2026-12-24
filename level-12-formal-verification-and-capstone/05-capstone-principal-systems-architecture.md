@@ -155,7 +155,7 @@ fn main() {
 | `const N: usize` و `from_fn` | `RingQueue<T, const N: usize>`، `CapstoneService<const N: usize>` | إدماج السعة الثابتة داخل النوع نفسه لتخصيص مصفوفة بلا `Heap` وبلا اشتراط `Copy` |
 | `Send` و `Sync` | `spawn<F, Fut>`، `Arc<SharedState<N>>` | وسمان آليان يضمنان أمان نقل الملكية (`Send`) أو مشاركة المراجع (`Sync`) بين خيوط النظام |
 | `FnMut(Frame) -> Fut` | `CapstoneService::spawn<F, Fut>` | فصل نوع الدالة المغلقة `F` عن نوع آلة الحالة غير المتزامنة `Fut` التي تُعيدها |
-| `Pin` و `tokio::pin!` | `enqueue_frame` وعامل `service.rs` | تثبيت عنوان `Future` في الذاكرة ومنع نقله بعد تسجيله في قائمة الانتظار لمنع سباق `Lost Wakeup` |
+| `Pin` و `tokio::pin!` | `enqueue_with` وعامل `service.rs` | تثبيت عنوان `Future` في الذاكرة ومنع نقله بعد تسجيله في قائمة الانتظار لمنع سباق `Lost Wakeup` |
 | `PhantomData<fn() -> S>` + `mod sealed` | أنماط `Typestate` في الدورة (مثل `VerifiedTx<State>` في `level-12-verification` و `SecureFrame<'a, S>` في `level-10-nostd`) | علامة صفرية الحجم (`0` بايت) تربط حالة النوع المختومة بالمترجم بلا تكلفة تشغيل ودون تسرّب `!Send`/`!Sync` |
 | `#[kani::proof]` / `unwind` / `any` / `assume` | `protocol.rs` و `queue.rs` | تحويل الدالة إلى معادلة منطقية تثبت خلوّها من `panic!` لكل المدخلات ضمن حدّ معيّن |
 

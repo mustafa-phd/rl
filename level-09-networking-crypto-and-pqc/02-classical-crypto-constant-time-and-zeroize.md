@@ -229,7 +229,7 @@ fn main() {
 لمنع تكرار الـ `Nonce` وانعكاس النص المشفّر (Reflection) وإعادة التشغيل (Replay) على مستوى نظام الأنواع، نجمع ثلاثة ضوابط متكاملة مطابقة لـ [`aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) و[`secret-primitives`](../examples/secret-primitives/src/lib.rs):
 - **فصل الاتجاه والنطاق في الـ `Nonce`:** نوع `OutboundNonce<AesGcmNonceDomain>` الصادر للختم (بلا `Copy`/`Clone` ولا `as_bytes()`، يُنشأ في الإنتاج عبر `generate()` أو `AesGcmNonceCounter` ويُستهلك مرة واحدة داخل نطاق `consume_with(...)` مع تصفير فوري) مقابل `InboundNonce<AesGcmNonceDomain>` الوارد لفك التشفير فقط؛ مع حجب `from_bytes` و`try_from_writer` و`starting_at` خلف ميزة `test-vectors`.
 - **فصل قناتي الختم والفتح (`AeadSealer<Active>` / `AeadSealer<RekeyNeeded>` مقابل `AeadOpener`):** يشتق `derive_directional_channels(SecretKey, PeerRole)` عبر `HKDF-SHA256` مفاتيح و`static_iv` مستقلة لكل اتجاه (`i2r`/`r2i`)؛ فتكشف `AeadSealer` عمليات `seal` و`into_rekey_needed` و`rekey`/`rekey_with_limit` فقط (بلا `open`)، بينما تكشف `AeadOpener` عمليات `open` و`rekey` فقط (بلا `seal`) مع نافذة منزلقة 64 بت ترفض إعادة التشغيل ولا تتقدّم إلا بعد نجاح المصادقة.
-- **حماية الذاكرة عند الفتح:** فحص `16 <= ciphertext.len() <= max_plaintext + 16` قبل فك التشفير وتغليف النص المفكوك داخل `SecretBuffer` / `Zeroizing<Vec<u8>>`:
+- **حماية الذاكرة عند الفتح:** يفرض المستدعي سقف `MAX_PLAINTEXT` (`16 <= ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل استدعاء `AeadOpener::open(seq, aad, ct)` لمنع `OOM DoS`، بينما تغلّف `open` النص المفكوك داخل `SecretBuffer` / `Zeroizing<Vec<u8>>`:
 
 ```rust
 // [خارجي: يتطلب حزمتي aes-gcm (مع zeroize) و zeroize (مع derive)]
@@ -308,8 +308,8 @@ struct AeadOpener {
     replay_bitmap: u64, // نافذة 64 بت لا تتقدّم إلا بعد نجاح مصادقة AES-256-GCM
 }
 impl AeadOpener {
-    fn open(&mut self, seq: u64, aad: &[u8], ct: &[u8], max_pt: usize) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-        if ct.len() < 16 || ct.len() > max_pt.saturating_add(16) { return Err("invalid ciphertext len"); }
+    fn open(&mut self, seq: u64, aad: &[u8], ct: &[u8]) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        // في الإنتاج يفرض المستدعي سقف MAX_PLAINTEXT (16 <= ct.len() <= MAX_PLAINTEXT + 16) قبل الاستدعاء
         if let Some(hi) = self.highest_seq && seq <= hi {
             let delta = hi - seq;
             if delta >= 64 || (self.replay_bitmap & (1u64 << delta)) != 0 { return Err("replay detected"); }

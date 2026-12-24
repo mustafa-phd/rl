@@ -74,12 +74,22 @@ fn main() {
 - **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` كما في `resolve_pinned_key` أدناه:
 
 ```rust
-use std::{collections::HashMap, fmt};
+use std::{collections::HashMap, fmt, ptr};
+use std::sync::atomic::{compiler_fence, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
 
 enum KeyKind { Ed25519Public([u8; 32]), HmacSecret([u8; 32]) }
+impl Drop for KeyKind {
+    fn drop(&mut self) {
+        if let Self::HmacSecret(secret) = self {
+            // SAFETY: `secret` مرجع صالح وحصري؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store.
+            unsafe { ptr::write_volatile(secret, [0u8; 32]); }
+            compiler_fence(Ordering::SeqCst);
+        }
+    }
+}
 impl fmt::Debug for KeyKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self { Self::Ed25519Public(pk) => f.debug_tuple("Ed25519Public").field(pk).finish(), Self::HmacSecret(_) => f.write_str("HmacSecret([REDACTED])") }
@@ -301,9 +311,9 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 
 - **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
 - **نظافة المفاتيح والتشفير المصادَق:** طبّق حجب `Debug` والتصفير التلقائي (`ZeroizeOnDrop`) لأسرار التوقيع والتشفير كما في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) (`SecretKey` و`SecretBuffer`).
-- **تشديد `sign_jws_hs256` و`verify_jws_hs256` في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):**
-  - **فحص `kid` ورفض `crit`:** يفرض `sign_jws_hs256` و`sign_jws_hs256_with_typ` التحقق عبر **`validate_safe_kid`** قبل التوقيع، ويرفض `verify_jws_hs256` و`verify_jws_hs256_with_typ` **أي** ترويسة تحتوي حقل **`crit`** بما في ذلك **`crit: []`** (RFC 7515 §4.1.11).
-  - **تقييد `header.typ`:** يوفّر `verify_jws_hs256_with_typ` التحقق الاختياري من **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068) لمنع خلط أنواع الرموز.
+- **تشديد `sign_jws_hs256` و `verify_jws_hs256` في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):**
+  - **مخرجات `SecretString` وترويسة `SafeJwtHeader`:** تعيد دوال التوقيع (`sign_jws_hs256` و `sign_jws_hs256_with_typ`) الرمز داخل **`SecretString`** (`ZeroizeOnDrop` مع حجب `Debug`) وتبني الترويسة عبر **`SafeJwtHeader`** (تثبّت `alg = "HS256"` وتفحص `kid` بـ `validate_safe_kid` وتمنع `jku`/`x5u`/`crit`).
+  - **تحقق بأولوية المصادقة (`MAC-First`) وفك ترويسة على المكدس (`JwtHeaderRef`):** يفحص `verify_jws_hs256` و `verify_jws_hs256_with_typ` وسم `HMAC-SHA256` بزمن ثابت **قبل** فك JSON، ثم يفك الترويسة المصادَق عليها على المكدس عبر **`JwtHeaderRef`** مع رفض أي `crit` (بما فيها `crit: []` وفق RFC 7515 §4.1.11) وتقييد **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068).
 
 ### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
 
