@@ -95,7 +95,7 @@ pub enum GatewayAuth {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GatewayPayload {
     /// شجرة اختيار `GraphQL` تُفحَص بـ `validate_selection_tree`.
-    Graphql { roots: Vec<SelectionNode> },
+    Graphql { roots: Vec<SelectionNode<'static>> },
     /// إطارات `gRPC-Web` سلكية تُفحَص عبر `GrpcWebContentType::parse` و `decode_grpc_web_frames`.
     GrpcWeb {
         content_type: String,

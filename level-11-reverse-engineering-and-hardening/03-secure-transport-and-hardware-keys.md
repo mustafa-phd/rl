@@ -4,7 +4,9 @@
 
 **خريطة الدرس:** سنبدأ بمثال عملي لمقبض مفتاح عتادي معتم وربطه بـ `rustls` عبر `cryptoki`، ثم نفكّك صياغة Rust من المبادئ الأولى (`Box<dyn Signer>`، `Arc<Mutex<Session>>`، `&'static str`، ودلالات النقل `E0382`)، ثم نغوص في معمارية بروتوكولات النقل الثلاثة (**TLS 1.3**، **QUIC**، و **Noise**)، وأخيرًا نحلّل حفظ المفاتيح العتادية (**PKCS#11**، **TPM 2.0 Sealing & Attestation**، **Envelope Encryption**، ونموذج تهديد **Signing Oracle**).
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**11.3**) هو المرجع الأساسي لبروتوكولات النقل الآمن (**TLS 1.3**، **QUIC**، **Noise**) والمفاتيح العتادية (`HSM`/`TPM 2.0`/`PKCS#11`). أما تأطير السلك الثنائي، `Cursor<'a>`/`zerocopy`، وآلات حالة TCP و`MTU`/`MSS` فمرجعها في [9.1 البروتوكولات الثنائية والتحليل الصفري النسخ](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md).
+> **حدود الملكية والترابط المنهجي:**
+> - **نطاق `11.3`:** المرجع القياسي للنقل الآمن (**TLS 1.3**، **QUIC**، **Noise**) وداخليات المفاتيح العتادية (`HSM`/`TPM 2.0`/`PKCS#11`).
+> - **مراجع المستوى 9:** لتأطير السلك و`Cursor<'a>` و`MTU`/`MSS` راجع [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md)، ولتشفير `AEAD` المغلَّف (`Wrap-Before-Encrypt`) راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
 ## مثال عملي: مقبض مفتاح عتادي معتم (`HSM`/`PKCS#11`) يمنع خروج المفتاح إلى RAM
 
@@ -252,7 +254,7 @@ fn main() {
 ---
 
 - اعتمد حزم Rust النقية للنقل: **`rustls`** (TLS 1.3 بـ `1-RTT` و `Transcript Hash` و mTLS)، **`quinn`** (QUIC بلا HoL Blocking مع `CID Migration`)، و **`snow`** (`Noise_XX` و `Noise_IK` بمقاومة KCI بعد اكتمال المصافحة، و `Noise_NK` لعميل مجهول الهوية).
-- أبقِ المفاتيح الخاصة داخل **`HSM`/`TPM 2.0`/`PKCS#11`** (`CKA_EXTRACTABLE=FALSE`، `CKA_SENSITIVE=TRUE`، `PCR Sealing`، و `Envelope Encryption`) عبر مقابض معتمة (`Box<dyn Signer>` و `Arc<Mutex<Session>>`) بلا تصدير لـ RAM.
+- أبقِ المفاتيح الخاصة داخل **`HSM`/`TPM 2.0`/`PKCS#11`** (`CKA_EXTRACTABLE=FALSE`، `CKA_SENSITIVE=TRUE`، `PCR Sealing`، و`Envelope Encryption`) عبر مقابض معتمة (`Box<dyn Signer>`) بلا تصدير لـ RAM، واستبدل `Arc<Mutex<Session>>` بـ **`Session Pool`** في الإنتاج مع تجنّب `fork()` بعد `C_Initialize`.
 - لا تستخدم `0-RTT` للعمليات غير المتكافئة التكرار، وطبّق سقوف معدل التوقيع وسياسات TPM وسجلات التدقيق للحد من خطر **Signing Oracle**.
 
 **المصادر:** [`rustls`](https://github.com/rustls/rustls) ([RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446))، [`quinn`](https://github.com/quinn-rs/quinn) ([RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000))، [Noise Protocol](https://noiseprotocol.org/) ([`snow`](https://docs.rs/snow/))، [`cryptoki`](https://docs.rs/cryptoki/) ([`PKCS#11`](https://docs.oasis-open.org/pkcs11/pkcs11-base/v3.0/pkcs11-base-v3.0.html)) & [`tss-esapi`](https://docs.rs/tss-esapi/) ([TPM 2.0](https://trustedcomputinggroup.org/resource/tpm-library-specification/))، [`zeroize`](https://docs.rs/zeroize/) | **السابق:** [11.2 دفاعات الذاكرة والقنوات الجانبية](02-memory-mitigations-and-side-channels.md) | **التالي:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **الدليل:** [دليل المستوى](./README.md)

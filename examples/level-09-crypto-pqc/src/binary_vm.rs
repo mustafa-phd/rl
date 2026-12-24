@@ -17,12 +17,14 @@ pub use bounds::{BinaryParseError, slice_checked_region};
 pub use elf64::{
     ELF64_HEADER_LEN, ELF64_PAGE_SIZE, ELF64_PHDR_MIN_SIZE, ELF64_SHDR_MIN_SIZE, Elf64Header,
     Elf64ProgramHeader, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, PhdrError,
-    parse_elf64_header, parse_elf64_program_headers,
+    SHN_XINDEX, parse_elf64_header, parse_elf64_program_headers,
 };
 pub use pe_coff::{
-    PE_COFF_HEADER_LEN, PE_DOS_HEADER_MIN_LEN, PE_MAX_SECTIONS, PE_SECTION_HEADER_LEN,
-    PE32_OPTIONAL_HEADER_MIN_LEN, PE32_OPTIONAL_MAGIC, PE32_PLUS_OPTIONAL_HEADER_MIN_LEN,
-    PE32_PLUS_OPTIONAL_MAGIC, PeCoffHeader, PeFormat, parse_pe_coff_header, parse_pe_signature,
+    IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE, PE_COFF_HEADER_LEN,
+    PE_DOS_HEADER_MIN_LEN, PE_MAX_SECTIONS, PE_SECTION_HEADER_LEN, PE32_OPTIONAL_HEADER_MIN_LEN,
+    PE32_OPTIONAL_MAGIC, PE32_PLUS_OPTIONAL_HEADER_MIN_LEN, PE32_PLUS_OPTIONAL_MAGIC, PeCoffHeader,
+    PeFormat, PeSectionError, PeSectionHeader, parse_pe_coff_header, parse_pe_section_headers,
+    parse_pe_signature,
 };
 pub use vm::{
     CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_DIV, OP_HALT, OP_HOST_EMIT,

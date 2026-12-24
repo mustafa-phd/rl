@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 axum = "0.8"
 ed25519-dalek = "2"
+graphql-guard-primitives = { path = "../graphql-guard-primitives" }
 libsql = { version = "0.10", default-features = false, features = ["core"] }
 prost = "0.13"
 redb = "2"
