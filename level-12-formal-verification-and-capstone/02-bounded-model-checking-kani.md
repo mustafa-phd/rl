@@ -45,7 +45,8 @@ fn main() {
     assert_eq!(ceil_div_u32(0, 7), Some(0));
     assert_eq!(ceil_div_u32(u32::MAX, 2), Some((u32::MAX / 2) + 1));
     assert_eq!(ceil_div_u32(u32::MAX, u32::MAX), Some(1));
-    println!("ceil_div_u32 verified on boundary values"); // ceil_div_u32 verified on boundary values
+    println!("ceil_div_u32 verified on boundary values");
+    // ceil_div_u32 verified on boundary values
 }
 ```
 
@@ -372,7 +373,8 @@ fn main() {
         let r = snap_to_step(v, step);
         assert!(r <= v && r % step == 0 && (v - r) < step && r == exp);
     }
-    println!("snap_to_step properties verified"); // snap_to_step properties verified
+    println!("snap_to_step properties verified");
+    // snap_to_step properties verified
 }
 ```
 

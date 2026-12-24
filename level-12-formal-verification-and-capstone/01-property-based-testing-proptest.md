@@ -77,7 +77,8 @@ fn main() {
         let twice = canonicalize_slug(&once);
         assert_eq!(once, twice);
     }
-    println!("roundtrip & idempotence properties verified"); // roundtrip & idempotence properties verified
+    println!("roundtrip & idempotence properties verified");
+    // roundtrip & idempotence properties verified
 }
 ```
 
@@ -330,7 +331,8 @@ fn main() {
         Op::Pop, Op::Push(50), Op::Pop, Op::Pop, Op::Pop, Op::Pop,
     ];
     verify_trace::<3>(&trace);
-    println!("stateful model-based trace verified"); // stateful model-based trace verified
+    println!("stateful model-based trace verified");
+    // stateful model-based trace verified
 }
 ```
 
@@ -442,7 +444,8 @@ fn main() {
         assert_eq!(enc.len(), sample.len());
         assert_eq!(delta_decode(&enc), sample);
     }
-    println!("delta roundtrip & length invariants ok"); // delta roundtrip & length invariants ok
+    println!("delta roundtrip & length invariants ok");
+    // delta roundtrip & length invariants ok
 }
 ```
 

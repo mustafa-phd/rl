@@ -108,7 +108,6 @@ mod hw {
             Self::with_mode(init)
         }
     }
-
     impl<T: Copy> HwCell<T, RoCell> {
         pub const fn new_ro(init: T) -> Self {
             Self::with_mode(init)
@@ -157,7 +156,8 @@ fn main() {
     assert_ne!(ctrl.load() & TX_READY, 0);
     ctrl.update(|v| v | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
     tx_cmd.store(0x55);
-    println!("UART CTRL = {:#06b}", ctrl.load()); // UART CTRL = 0b0011
+    println!("UART CTRL = {:#06b}", ctrl.load());
+    // UART CTRL = 0b0011
 }
 ```
 
@@ -367,7 +367,8 @@ fn main() {
     }
     assert_eq!(&out, b"UART");
     assert_eq!(RX_QUEUE.pop_in_main(), None);
-    println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap()); // spsc isr->main ok: UART
+    println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
+    // spsc isr->main ok: UART
 }
 ```
 
@@ -495,7 +496,8 @@ fn main() {
     assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ | DMA_EN);
     ctrl.disable_mask(ENABLE_IRQ);
     assert_eq!(ctrl.load(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
-    println!("mmio bits = {:#06b}", ctrl.load()); // mmio bits = 0b0101
+    println!("mmio bits = {:#06b}", ctrl.load());
+    // mmio bits = 0b0101
 }
 ```
 

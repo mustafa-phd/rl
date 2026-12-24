@@ -493,7 +493,8 @@ pe[86..88].copy_from_slice(&5u16.to_le_bytes());      // 5 sections
 assert_eq!(parse_pe_coff_summary(&pe), Some((80, 0x8664, 5)));
 assert_eq!(parse_pe_coff_summary(&pe[..64]), None); // إزاحة خارج الملف -> None بلا panic
 assert_eq!(parse_pe_coff_summary(&pe[..90]), None); // ترويسة COFF مقطوعة -> None بلا panic
-println!("PE/COFF summary verified: {:?}", parse_pe_coff_summary(&pe)); // PE/COFF summary verified: Some((80, 34404, 5))
+println!("PE/COFF summary verified: {:?}", parse_pe_coff_summary(&pe));
+// PE/COFF summary verified: Some((80, 34404, 5))
 ```
 
 </details>

@@ -68,7 +68,8 @@ fn main() {
     let key_ref = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
     let sig = vault.attest_digest(&key_ref, &[0x42u8; 32]).unwrap();
     assert_eq!(sig.len(), 8);
-    println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig); // Vault signed via slot 1: [13, 37, 00, 02, CA, FE, BA, BC]
+    println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig);
+    // Vault signed via slot 1: [13, 37, 00, 02, CA, FE, BA, BC]
 }
 ```
 
@@ -263,7 +264,8 @@ fn main() {
     let sig0 = hsm.sign(0).unwrap();
     assert!(sig0 != 0 && sig0 != hsm.secret && hsm.sign(2).is_ok());
     assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
-    println!("rate-limited HSM verified"); // rate-limited HSM verified
+    println!("rate-limited HSM verified");
+    // rate-limited HSM verified
 }
 ```
 </details>

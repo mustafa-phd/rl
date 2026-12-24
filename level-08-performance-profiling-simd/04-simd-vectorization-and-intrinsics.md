@@ -182,7 +182,6 @@ fn add_slices_i32_neon(_token: neon_ops::NeonToken, a: &[i32], b: &[i32], out: &
     }
     add_slices_i32_scalar(ar, br, or);
 }
-
 fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
     let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
@@ -205,7 +204,8 @@ fn main() {
     add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]); // شريحة غير محاذية!
     add_slices_i32_scalar(&a[1..], &b[1..], &mut out_scalar[1..]);
     assert_eq!(out_simd, out_scalar);
-    println!("hoisted_simd_ok={:?}", &out_simd[1..5]); // hoisted_simd_ok=[2147483647, 11, 22, 33]
+    println!("hoisted_simd_ok={:?}", &out_simd[1..5]);
+    // hoisted_simd_ok=[2147483647, 11, 22, 33]
 }
 ```
 

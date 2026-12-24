@@ -82,8 +82,8 @@ fn log_field(label: &str, value: impl fmt::Display) {
 }
 
 log_field("range", "1..3");
-log_field("req_id", 9042u64);
 // range=1..3
+log_field("req_id", 9042u64);
 // req_id=9042
 ```
 
@@ -104,6 +104,7 @@ impl<'a> Span<'a> {
     fn new(name: &'a str, req_id: u64) -> Self { Self { name, req_id } }
     fn event(&self, level: &str, msg: &str, fields: impl fmt::Display) {
         println!("[{level}] span={} req_id={} msg=\"{msg}\" {fields}", self.name, self.req_id);
+        // [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
     }
 }
 
@@ -119,7 +120,6 @@ match checked_ffi_extent(packet.len(), 1, 2) {
     Some(end) => span.event("INFO", "extent verified", format!("range=1..{end}")),
     None => span.event("ERROR", "out of bounds rejected", "offset=1 len=2"),
 }
-// [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
 ```
 
 ### تشغيل معقّمات LLVM و `tracing` و `Core Dumps` عمليًا
