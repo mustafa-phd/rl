@@ -105,10 +105,8 @@ fn manual_alloc_demo() -> u64 {
     }
 }
 
-fn main() {
-    println!("squares={:?}, manual={:#X}", init_squares(), manual_alloc_demo());
-    // squares=[1, 4, 9, 16], manual=0x1337
-}
+println!("squares={:?}, manual={:#X}", init_squares(), manual_alloc_demo());
+// squares=[1, 4, 9, 16], manual=0x1337
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -176,22 +174,20 @@ impl Drop for DropCount<'_> {
     fn drop(&mut self) { self.0.set(self.0.get() + 1); }
 }
 
-fn main() {
-    let drops = Cell::new(0usize);
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        let _pair: (DropCount<'_>, u8) = init_pair(
-            || DropCount(&drops),
-            || panic!("فشل متعمد في المرحلة الثانية"),
-        );
-    }));
-    assert!(res.is_err());
-    assert_eq!(drops.get(), 1); // نُظّفت المرحلة الأولى فقط دون تسريب
+let drops = Cell::new(0usize);
+let res = catch_unwind(AssertUnwindSafe(|| {
+    let _pair: (DropCount<'_>, u8) = init_pair(
+        || DropCount(&drops),
+        || panic!("فشل متعمد في المرحلة الثانية"),
+    );
+}));
+assert!(res.is_err());
+assert_eq!(drops.get(), 1); // نُظّفت المرحلة الأولى فقط دون تسريب
 
-    let (_ok_a, ok_b) = init_pair(|| DropCount(&drops), || 7u8);
-    assert_eq!(ok_b, 7);
-    println!("unwind_drops={}", drops.get());
-    // unwind_drops=1
-}
+let (_ok_a, ok_b) = init_pair(|| DropCount(&drops), || 7u8);
+assert_eq!(ok_b, 7);
+println!("unwind_drops={}", drops.get());
+// unwind_drops=1
 ```
 
 الآن نطبّق مبدأ **`PhantomData<T>`** وحارس التفكيك **`DeallocGuard`** على غلاف تخصيص مخصّص بمحاذاة خط الكاش (**64 بايت**) عبر `Layout::from_size_align`:
@@ -398,7 +394,7 @@ unsafe {
 
 ## تحدي
 
-اكتب دالة `make_zero_to_n()` تبني مصفوفة `[usize; 5]` قيمها `[0, 1, 2, 3, 4]` باستخدام `[const { MaybeUninit::uninit() }; 5]` و `slot.write(i)` ثم `assume_init()`، وتحقّق من النتيجة في `main`.
+اكتب دالة `make_zero_to_n()` تبني مصفوفة `[usize; 5]` قيمها `[0, 1, 2, 3, 4]` باستخدام `[const { MaybeUninit::uninit() }; 5]` و `slot.write(i)` ثم `assume_init()`، وتحقّق من النتيجة بـ `assert_eq!`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -415,11 +411,9 @@ fn make_zero_to_n() -> [usize; 5] {
     arr.map(|s| unsafe { s.assume_init() })
 }
 
-fn main() {
-    assert_eq!(make_zero_to_n(), [0, 1, 2, 3, 4]);
-    println!("{:?}", make_zero_to_n());
-    // [0, 1, 2, 3, 4]
-}
+assert_eq!(make_zero_to_n(), [0, 1, 2, 3, 4]);
+println!("{:?}", make_zero_to_n());
+// [0, 1, 2, 3, 4]
 ```
 
 </details>

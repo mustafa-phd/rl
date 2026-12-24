@@ -64,10 +64,8 @@ fn check_range(cap: usize, offset: usize, len: usize) -> Option<usize> {
     (end <= cap).then_some(end)
 }
 
-fn main() {
-    assert_eq!(check_range(4, 1, 2), Some(3));
-    assert_eq!(check_range(4, usize::MAX, 1), None);
-}
+assert_eq!(check_range(4, 1, 2), Some(3));
+assert_eq!(check_range(4, usize::MAX, 1), None);
 ```
 
 بهذين السطرين نُغلق ثغرة القراءة خارج الحدود التي يلتقطها `ASan` قبل أن تصل إلى كود C أصلًا.
@@ -83,12 +81,10 @@ fn log_field(label: &str, value: impl fmt::Display) {
     println!("{label}={value}");
 }
 
-fn main() {
-    log_field("range", "1..3");
-    log_field("req_id", 9042u64);
-    // range=1..3
-    // req_id=9042
-}
+log_field("range", "1..3");
+log_field("req_id", 9042u64);
+// range=1..3
+// req_id=9042
 ```
 
 الآن ندمج حارس الحدود مع سياق `Span<'a>` وأوامر تشغيل المعقّمات و`Core Dumps` في المثال العملي الكامل.
@@ -117,15 +113,13 @@ fn checked_ffi_extent(cap: usize, offset: usize, len: usize) -> Option<usize> {
     (end <= cap).then_some(end)
 }
 
-fn main() {
-    let span = Span::new("ffi_decode", 9042);
-    let packet = [0x10u8, 0x20, 0x30, 0x40];
-    match checked_ffi_extent(packet.len(), 1, 2) {
-        Some(end) => span.event("INFO", "extent verified", format!("range=1..{end}")),
-        None => span.event("ERROR", "out of bounds rejected", "offset=1 len=2"),
-    }
-    // [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
+let span = Span::new("ffi_decode", 9042);
+let packet = [0x10u8, 0x20, 0x30, 0x40];
+match checked_ffi_extent(packet.len(), 1, 2) {
+    Some(end) => span.event("INFO", "extent verified", format!("range=1..{end}")),
+    None => span.event("ERROR", "out of bounds rejected", "offset=1 len=2"),
 }
+// [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
 ```
 
 ### تشغيل معقّمات LLVM و `tracing` و `Core Dumps` عمليًا
@@ -234,7 +228,7 @@ println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
 
 ## تحدي
 
-اكتب هيكلًا `AuditSpan<'a> { op: &'a str, id: u64 }` مع دالة `record(&self, ok: bool, detail: &str) -> String` تُعيد سجلًا بصيغة JSON مهيكَلة (`{"op":"...","id":...,"ok":...,"detail":"..."}`)، واختبرها في `main` لعملية ناجحة وأخرى فاشلة.
+اكتب هيكلًا `AuditSpan<'a> { op: &'a str, id: u64 }` مع دالة `record(&self, ok: bool, detail: &str) -> String` تُعيد سجلًا بصيغة JSON مهيكَلة (`{"op":"...","id":...,"ok":...,"detail":"..."}`)، واختبرها لعملية ناجحة وأخرى فاشلة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -254,16 +248,14 @@ impl<'a> AuditSpan<'a> {
     }
 }
 
-fn main() {
-    let span = AuditSpan { op: "verify_sig", id: 77 };
-    let ok_log = span.record(true, "valid");
-    let err_log = span.record(false, "bad_mac");
-    assert!(ok_log.contains("\"ok\":true"));
-    assert!(err_log.contains("\"ok\":false"));
-    println!("{ok_log}\n{err_log}");
-    // {"op":"verify_sig","id":77,"ok":true,"detail":"valid"}
-    // {"op":"verify_sig","id":77,"ok":false,"detail":"bad_mac"}
-}
+let span = AuditSpan { op: "verify_sig", id: 77 };
+let ok_log = span.record(true, "valid");
+let err_log = span.record(false, "bad_mac");
+assert!(ok_log.contains("\"ok\":true"));
+assert!(err_log.contains("\"ok\":false"));
+println!("{ok_log}\n{err_log}");
+// {"op":"verify_sig","id":77,"ok":true,"detail":"valid"}
+// {"op":"verify_sig","id":77,"ok":false,"detail":"bad_mac"}
 ```
 
 </details>

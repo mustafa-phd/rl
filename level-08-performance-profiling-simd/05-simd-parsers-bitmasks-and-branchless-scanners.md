@@ -23,9 +23,7 @@ fn eq_mask_8(word: [u8; 8], target: u8) -> u8 {
     (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
 
-fn main() {
-    assert_eq!(eq_mask_8(*b"[1,-2]  ", b','), 0b0000_0100); // البت 2 فقط
-}
+assert_eq!(eq_mask_8(*b"[1,-2]  ", b','), 0b0000_0100); // البت 2 فقط
 ```
 
 سنبرهن بعد المثال العملي لماذا تتفوّق هذه الصيغة على صيغة Mycroft التقليدية التي تُنتج إيجابية كاذبة على `-` بعد `,`.
@@ -85,12 +83,10 @@ fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
     lines
 }
 
-fn main() {
-    let hdrs = b"Host: example.com\r\nAccept: */*\r\n";
-    let lines = scan_http_lines(hdrs);
-    assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
-    println!("http_lines={}", lines.len()); // http_lines=2
-}
+let hdrs = b"Host: example.com\r\nAccept: */*\r\n";
+let lines = scan_http_lines(hdrs);
+assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
+println!("http_lines={}", lines.len()); // http_lines=2
 ```
 
 #### التطبيق العملي ومختبر البداية
@@ -106,11 +102,9 @@ fn combine_masks_buggy(lo32: i32, hi32: i32) -> u64 {
     (lo32 as u64) | ((hi32 as u64) << 32)
 }
 
-fn main() {
-    let lo32 = i32::MIN; // البت 31 فقط مضاء (0x8000_0000) -> قيمة سالبة في i32
-    let hi32 = 0i32;
-    assert_eq!(combine_masks_buggy(lo32, hi32), 1u64 << 31); // يفشل لأن النتيجة 0xFFFF_FFFF_8000_0000!
-}
+let lo32 = i32::MIN; // البت 31 فقط مضاء (0x8000_0000) -> قيمة سالبة في i32
+let hi32 = 0i32;
+assert_eq!(combine_masks_buggy(lo32, hi32), 1u64 << 31); // يفشل لأن النتيجة 0xFFFF_FFFF_8000_0000!
 ```
 
 **لماذا يفشل؟** تُعيد تعليمة `_mm256_movemask_epi8` قيمة من النوع `i32`؛ فإذا طابق البايت `31` يصبح `lo32` سالبًا، ويُمدّد التحويل المباشر `lo32 as u64` بتّ الإشارة إلى البتات العليا `32..63` بالآحاد. مرّر القيمة عبر `as u32 as u64` أولًا لضمان التوسيع الصفري (`Zero-Extension`).
@@ -162,11 +156,9 @@ fn mycroft_eq_mask(w: u64, target: u8) -> u8 {
     (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
 
-fn main() {
-    let w = u64::from_le_bytes(*b"[1,-2]  ");
-    // المتوقع البت 2 فقط (`,`) = 0b0000_0100، لكن Mycroft تضيء البت 3 (`-`) أيضًا = 0b0000_1100!
-    assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
-}
+let w = u64::from_le_bytes(*b"[1,-2]  ");
+// المتوقع البت 2 فقط (`,`) = 0b0000_0100، لكن Mycroft تضيء البت 3 (`-`) أيضًا = 0b0000_1100!
+assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
 ```
 
 ---
@@ -324,24 +316,22 @@ fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
     escaped | prev
 }
 
-fn main() {
-    // 1) داخل نفس الكتلة: `\` عند بت 0 يهرّب بت 1، و `\\` عند 4..=5 تهرّب بت 5 فقط ولا تهرّب بت 6
-    let mut prev = 0u64;
-    let esc = compute_escaped_mask_u64((1 << 0) | (0b11 << 4), &mut prev);
-    assert_eq!(esc, (1 << 1) | (1 << 5));
-    assert_eq!(prev, 0);
+// 1) داخل نفس الكتلة: `\` عند بت 0 يهرّب بت 1، و `\\` عند 4..=5 تهرّب بت 5 فقط ولا تهرّب بت 6
+let mut prev = 0u64;
+let esc = compute_escaped_mask_u64((1 << 0) | (0b11 << 4), &mut prev);
+assert_eq!(esc, (1 << 1) | (1 << 5));
+assert_eq!(prev, 0);
 
-    // 2) عبور حد 64 بايت: 3 شرطات `\\\` عند البتات 61..=63 (طول فردي -> يرحّل prev=1 للكتلة التالية)
-    let mut carry = 0u64;
-    let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry);
-    assert_eq!(carry, 1);
+// 2) عبور حد 64 بايت: 3 شرطات `\\\` عند البتات 61..=63 (طول فردي -> يرحّل prev=1 للكتلة التالية)
+let mut carry = 0u64;
+let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry);
+assert_eq!(carry, 1);
 
-    // في الكتلة التالية: البت 0 هو `\` لكنه مُهرَّب بواسطة carry=1، لذا لا يهرّب البت 1 (`"`)!
-    let next_esc = compute_escaped_mask_u64(1u64 << 0, &mut carry);
-    assert_eq!(next_esc, 1u64 << 0);
-    assert_eq!(carry, 0);
-    println!("boundary_escape_ok"); // boundary_escape_ok
-}
+// في الكتلة التالية: البت 0 هو `\` لكنه مُهرَّب بواسطة carry=1، لذا لا يهرّب البت 1 (`"`)!
+let next_esc = compute_escaped_mask_u64(1u64 << 0, &mut carry);
+assert_eq!(next_esc, 1u64 << 0);
+assert_eq!(carry, 0);
+println!("boundary_escape_ok"); // boundary_escape_ok
 ```
 
 ---
@@ -427,15 +417,13 @@ fn string_mask_u64(unescaped_quotes: u64, prev_in_string: &mut u64) -> u64 {
     mask
 }
 
-fn main() {
-    let quotes = (1u64 << 2) | (1u64 << 6) | (1u64 << 60); // فتح عند 2، إغلاق عند 6، فتح مفتوح عند 60
-    let mut prev = 0u64;
-    let hw_or_portable = string_mask_u64(quotes, &mut prev);
-    assert_eq!(hw_or_portable, prefix_xor_u64(quotes));
-    assert_eq!(prev, u64::MAX); // الكتلة التالية تبدأ داخل النص!
-    println!("string_mask={hw_or_portable:#018x}, carry={prev:#x}");
-    // string_mask=0xf00000000000003c, carry=0xffffffffffffffff
-}
+let quotes = (1u64 << 2) | (1u64 << 6) | (1u64 << 60); // فتح عند 2، إغلاق عند 6، فتح مفتوح عند 60
+let mut prev = 0u64;
+let hw_or_portable = string_mask_u64(quotes, &mut prev);
+assert_eq!(hw_or_portable, prefix_xor_u64(quotes));
+assert_eq!(prev, u64::MAX); // الكتلة التالية تبدأ داخل النص!
+println!("string_mask={hw_or_portable:#018x}, carry={prev:#x}");
+// string_mask=0xf00000000000003c, carry=0xffffffffffffffff
 ```
 
 ---
@@ -505,12 +493,10 @@ fn pretokenize_64(input: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-fn main() {
-    let text = "مرحبا 2026!".as_bytes();
-    let toks = pretokenize_64(text);
-    assert_eq!(toks, vec!["مرحبا".as_bytes(), b" 2026!"]); // لم تنقسم أي نقطة UTF-8 عربية
-    println!("gigatoken_slices={}", toks.len()); // gigatoken_slices=2
-}
+let text = "مرحبا 2026!".as_bytes();
+let toks = pretokenize_64(text);
+assert_eq!(toks, vec!["مرحبا".as_bytes(), b" 2026!"]); // لم تنقسم أي نقطة UTF-8 عربية
+println!("gigatoken_slices={}", toks.len()); // gigatoken_slices=2
 ```
 
 > **التطبيق الكامل واختبارات حدود 64 بايت:** راجع [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs) (جدولَي Nibble للفئات الأربع مع ترحيل عبر الكتل ومقارنة بايتًا لبايت ضد `tokenize_naive`) وقياسات الإنتاجية في [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs).
@@ -574,15 +560,13 @@ fn validate_utf8_3lut(input: &[u8]) -> bool {
     err == 0 && p1 < 0xC0 && p2 < 0xE0 && p3 < 0xF0
 }
 
-fn main() {
-    assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()));
-    assert!(!validate_utf8_3lut(&[0xC0, 0x80]));             // Overlong 2-byte
-    assert!(!validate_utf8_3lut(&[0xE0, 0x9F, 0xBF]));       // Overlong 3-byte
-    assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]));       // UTF-16 Surrogate
-    assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80])); // > U+10FFFF
-    assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));       // مبتور عند النهاية
-    println!("keiser_lemire_3lut_utf8_ok"); // keiser_lemire_3lut_utf8_ok
-}
+assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()));
+assert!(!validate_utf8_3lut(&[0xC0, 0x80]));             // Overlong 2-byte
+assert!(!validate_utf8_3lut(&[0xE0, 0x9F, 0xBF]));       // Overlong 3-byte
+assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]));       // UTF-16 Surrogate
+assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80])); // > U+10FFFF
+assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));       // مبتور عند النهاية
+println!("keiser_lemire_3lut_utf8_ok"); // keiser_lemire_3lut_utf8_ok
 ```
 
 > **التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و `validate_utf8_portable` واختبارات التطابق مع `std::str::from_utf8`).
@@ -616,27 +600,25 @@ fn cdata_end_mask(gt: u64, rbracket: u64, prev_rbracket_hi2: &mut u64) -> u64 {
     gt & rb_prev1 & rb_prev2 // البت i مضاء فقط عندما تكون البايتات [i-2, i-1, i] هي "]]>"
 }
 
-fn main() {
-    // `<![CDATA[...` مع `]]` عند نهاية الكتلة 0 (الموضعان 62..=63) و `>` عند بداية الكتلة 1 (الموضع 64)
-    let mut input = vec![b'x'; 64];
-    input[0..9].copy_from_slice(b"<![CDATA[");
-    input[20..26].copy_from_slice(b"<fake>"); // وسم داخل CDATA يجب تجاهله
-    input[62] = b']';
-    input[63] = b']';
-    input.extend_from_slice(b"><ok/>");
+// `<![CDATA[...` مع `]]` عند نهاية الكتلة 0 (الموضعان 62..=63) و `>` عند بداية الكتلة 1 (الموضع 64)
+let mut input = vec![b'x'; 64];
+input[0..9].copy_from_slice(b"<![CDATA[");
+input[20..26].copy_from_slice(b"<fake>"); // وسم داخل CDATA يجب تجاهله
+input[62] = b']';
+input[63] = b']';
+input.extend_from_slice(b"><ok/>");
 
-    let mut carry = 0u64;
-    let b0: [u8; 64] = input[..64].try_into().unwrap();
-    let mut b1 = [0u8; 64];
-    b1[..6].copy_from_slice(&input[64..]);
+let mut carry = 0u64;
+let b0: [u8; 64] = input[..64].try_into().unwrap();
+let mut b1 = [0u8; 64];
+b1[..6].copy_from_slice(&input[64..]);
 
-    assert_eq!(cdata_end_mask(eq_bitmask_64(&b0, b'>'), eq_bitmask_64(&b0, b']'), &mut carry), 0);
-    let end_mask = cdata_end_mask(eq_bitmask_64(&b1, b'>'), eq_bitmask_64(&b1, b']'), &mut carry);
-    let end_pos = 64 + end_mask.trailing_zeros() as usize; // الموضع 64 (`>`)
-    let cdata_slice = &input[9..end_pos - 2]; // شريحة صفرية النسخ دون تخصيص String
-    assert!(cdata_slice.windows(6).any(|w| w == b"<fake>"));
-    println!("cdata_len={}", cdata_slice.len()); // cdata_len=53
-}
+assert_eq!(cdata_end_mask(eq_bitmask_64(&b0, b'>'), eq_bitmask_64(&b0, b']'), &mut carry), 0);
+let end_mask = cdata_end_mask(eq_bitmask_64(&b1, b'>'), eq_bitmask_64(&b1, b']'), &mut carry);
+let end_pos = 64 + end_mask.trailing_zeros() as usize; // الموضع 64 (`>`)
+let cdata_slice = &input[9..end_pos - 2]; // شريحة صفرية النسخ دون تخصيص String
+assert!(cdata_slice.windows(6).any(|w| w == b"<fake>"));
+println!("cdata_len={}", cdata_slice.len()); // cdata_len=53
 ```
 
 - **التطبيق الكامل وقياسات `criterion`:** راجع [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (تصنيف AVX2 + المحمول، أقنعة `prefix_xor_u64` للاقتباسات، وترحيل `<![CDATA[`/`]]>`/`<!--`/`-->` عبر حدود 64 بايت) وشغّل [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
@@ -687,12 +669,10 @@ fn scan_borrowed<'a>(input: &'a [u8], out: &mut Vec<Token<'a>>) {
     out.push(Token { slice: input });
 }
 
-fn main() {
-    let mut tape: Vec<Token<'_>> = Vec::with_capacity(8);
-    for i in 0..3u8 {
-        let frame = [b'a' + i; 4]; // إطار قصير العمر يُسقَط في نهاية كل دورة
-        scan_borrowed(&frame, &mut tape); // E0597: `frame` does not live long enough
-    }
+let mut tape: Vec<Token<'_>> = Vec::with_capacity(8);
+for i in 0..3u8 {
+    let frame = [b'a' + i; 4]; // إطار قصير العمر يُسقَط في نهاية كل دورة
+    scan_borrowed(&frame, &mut tape); // E0597: `frame` does not live long enough
 }
 ```
 
@@ -717,17 +697,15 @@ fn scan_into(input: &[u8], out: &mut Vec<SpanEntry<Kind>>) {
     if !input.is_empty() { out.push(SpanEntry { kind: Kind::Word, pos: 0, len: input.len() }); }
 }
 
-fn main() {
-    let mut tape: Vec<SpanEntry<Kind>> = Vec::with_capacity(8);
-    let cap = tape.capacity();
-    for i in 0..3u8 {
-        let frame = [b'a' + i; 4];
-        scan_into(&frame, &mut tape);
-        assert_eq!(tape[0].slice(&frame), &frame[..]);
-    }
-    assert_eq!(tape.capacity(), cap); // نفس السعة بلا أي تخصيص جديد
-    println!("reused_cap={cap}"); // reused_cap=8
+let mut tape: Vec<SpanEntry<Kind>> = Vec::with_capacity(8);
+let cap = tape.capacity();
+for i in 0..3u8 {
+    let frame = [b'a' + i; 4];
+    scan_into(&frame, &mut tape);
+    assert_eq!(tape[0].slice(&frame), &frame[..]);
 }
+assert_eq!(tape.capacity(), cap); // نفس السعة بلا أي تخصيص جديد
+println!("reused_cap={cap}"); // reused_cap=8
 ```
 
 - **التطبيق المشترك والواجهات:** يوفّر [`lib.rs`](../examples/level-08-performance/src/lib.rs) النوع `SpanEntry<K>` و `SpanTape<K>`، وتكشف [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) (`scan_simd_into`) و [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (`scan_xml_simd_into`) و [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs) (`tokenize_simd_into`) واجهات إعادة الاستخدام.
@@ -786,11 +764,9 @@ fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
     (valid_colons != 0).then_some(valid_colons.trailing_zeros() as usize)
 }
 
-fn main() {
-    assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
-    assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
-    println!("http_colon_ok"); // http_colon_ok
-}
+assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
+assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
+println!("http_colon_ok"); // http_colon_ok
 ```
 </details>
 

@@ -113,7 +113,7 @@ const MAX_PAYLOAD: u16 = 1024;
 struct FrameHeader { version: u8, flags: u8, payload_len: u16 }
 
 #[derive(Debug, PartialEq)]
-enum ParseError { Truncated, UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16) }
+enum ParseError { UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16) }
 
 impl FrameHeader {
     fn parse(raw: [u8; HEADER_LEN]) -> Result<Self, ParseError> {

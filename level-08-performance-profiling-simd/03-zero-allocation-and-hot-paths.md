@@ -23,10 +23,8 @@ fn trim_leading_slash(s: &str) -> Cow<'_, str> {
     }
 }
 
-fn main() {
-    assert!(matches!(trim_leading_slash("/ok"), Cow::Borrowed("/ok")));
-    assert_eq!(trim_leading_slash("//ok"), "/ok");
-}
+assert!(matches!(trim_leading_slash("/ok"), Cow::Borrowed("/ok")));
+assert_eq!(trim_leading_slash("//ok"), "/ok");
 ```
 
 بفضل تطبيق `Deref<Target = str>`، يتعامل المستدعي مع النتيجة كـ `&str` واحد سواء جاءت من استعارة مجانية أو من `String` مملوك.
@@ -84,15 +82,13 @@ fn format_batch(ids: &[u32]) -> usize {
     total_bytes
 }
 
-fn main() {
-    assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
-    let normalized = normalize_path("/api//v1///health");
-    assert!(matches!(normalized, Cow::Owned(_)));
-    assert_eq!(normalized.as_ref(), "/api/v1/health");
-    assert_eq!(format_batch(&[1, 22, 333]), 15);
-    println!("zero-alloc hot path verified");
-    // zero-alloc hot path verified
-}
+assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
+let normalized = normalize_path("/api//v1///health");
+assert!(matches!(normalized, Cow::Owned(_)));
+assert_eq!(normalized.as_ref(), "/api/v1/health");
+assert_eq!(format_batch(&[1, 22, 333]), 15);
+println!("zero-alloc hot path verified");
+// zero-alloc hot path verified
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب دوال `format_batch_alloc` و `format_batch_reuse` و `append_csv` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات إعادة استخدام المخازن في [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs):
@@ -113,11 +109,9 @@ fn fill_buf(mut buf: Vec<u8>, n: u8) -> usize {
     buf.len()
 }
 
-fn main() {
-    let buf = Vec::with_capacity(16);
-    for i in 0..3 {
-        let _ = fill_buf(buf, i); // خطأ ترجمة E0382: use of moved value `buf` في التكرار الثاني!
-    }
+let buf = Vec::with_capacity(16);
+for i in 0..3 {
+    let _ = fill_buf(buf, i); // خطأ ترجمة E0382: use of moved value `buf` في التكرار الثاني!
 }
 ```
 
@@ -200,22 +194,20 @@ impl BumpArena {
     fn reset(&mut self) { self.cursor = 0; }
 }
 
-fn main() {
-    let mut key = StackBuf::<32>::new();
-    write!(&mut key, "req:{}:ok", 42).unwrap();
-    assert_eq!(key.as_str(), "req:42:ok");
+let mut key = StackBuf::<32>::new();
+write!(&mut key, "req:{}:ok", 42).unwrap();
+assert_eq!(key.as_str(), "req:42:ok");
 
-    let mut arena = BumpArena::with_capacity(256);
-    {
-        let s1 = arena.alloc_bytes(b"header", 8).unwrap();
-        assert_eq!(s1, b"header");
-    }
-    let used_before = arena.cursor;
-    arena.reset(); // تحرير O(1) لكل ما خُصّص في الطلب!
-    assert!(used_before >= 6 && arena.cursor == 0);
-    println!("stack_key={}, arena_reset_from={}B", key.as_str(), used_before);
-    // stack_key=req:42:ok, arena_reset_from=6B
+let mut arena = BumpArena::with_capacity(256);
+{
+    let s1 = arena.alloc_bytes(b"header", 8).unwrap();
+    assert_eq!(s1, b"header");
 }
+let used_before = arena.cursor;
+arena.reset(); // تحرير O(1) لكل ما خُصّص في الطلب!
+assert!(used_before >= 6 && arena.cursor == 0);
+println!("stack_key={}, arena_reset_from={}B", key.as_str(), used_before);
+// stack_key=req:42:ok, arena_reset_from=6B
 ```
 
 > **ملاحظة سلامة (`BumpArena::alloc_bytes`):** محاذاة عنوان الأساس لـ `Vec<u8>` تساوي **`1` بايت فقط**؛ لذا فإن محاذاة الإزاحة `self.cursor` تحاذي الإزاحة داخل شريحة البايتات فحسب ولا تضمن محاذاة مؤشرات لأنواع تتطلب محاذاة أكبر من `1` (مثل `u64` أو `T`). عند تخصيص أنواع ذات محاذاة `> 1` يجب محاذاة عنوان البداية الفعلي (`storage.as_ptr() as usize + cursor`) أو بناء الساحة فوق تخزين محاذًى صراحةً.
@@ -251,13 +243,11 @@ fn secure_zeroize(buf: &mut [u8]) {
     compiler_fence(Ordering::SeqCst);
 }
 
-fn main() {
-    let mut secret_buf = *b"top-secret-session-token";
-    secure_zeroize(&mut secret_buf);
-    assert!(secret_buf.iter().all(|&b| b == 0));
-    println!("zeroized {} bytes safely", secret_buf.len());
-    // zeroized 24 bytes safely
-}
+let mut secret_buf = *b"top-secret-session-token";
+secure_zeroize(&mut secret_buf);
+assert!(secret_buf.iter().all(|&b| b == 0));
+println!("zeroized {} bytes safely", secret_buf.len());
+// zeroized 24 bytes safely
 ```
 
 وفي شيفرة الإنتاج، تختصر حزمة `zeroize` هذا النمط تلقائيًا عند إسقاط المفتاح دون كتابة أي `unsafe` يدوي:
@@ -317,12 +307,10 @@ fn sum_u64_ilp4(xs: &[u64]) -> u64 {
     a0.wrapping_add(a1).wrapping_add(a2).wrapping_add(a3).wrapping_add(tail)
 }
 
-fn main() {
-    let data: Vec<u64> = (1..=100).collect();
-    assert_eq!(sum_u64_ilp4(&data), 5050);
-    println!("ilp4_sum={}", sum_u64_ilp4(&data));
-    // ilp4_sum=5050
-}
+let data: Vec<u64> = (1..=100).collect();
+assert_eq!(sum_u64_ilp4(&data), 5050);
+println!("ilp4_sum={}", sum_u64_ilp4(&data));
+// ilp4_sum=5050
 ```
 
 - **فكّ الحلقات (`Loop Unrolling`):** يقلّل عبء عدّاد الحلقة والقفزات الشرطية ويكشف لـ LLVM وجدولة المعالج تعليمات مستقلة للتنفيذ المتوازي. لكن **المبالغة في الفكّ (مثل عامل 16× أو 32×)** تُغرق السجلات المعمارية فتسبّب تسريبًا إلى المكدّس (`Register Spilling`) وتضخّمًا يُخرج الحلقة من كاش التعليمات الدقيقة (`uOp Cache` / `L1 I-Cache`)، فيتحوّل التسريع إلى تباطؤ `Frontend Bound`.
@@ -373,7 +361,7 @@ println!("len={}, cap={}", v.len(), v.capacity());
 
 ## تحدي
 
-اكتب دالة `append_csv(buf: &mut String, items: &[u32])` تفرّغ `buf` (`clear()`) ثم تكتب العناصر مفصولة بفاصلة باستخدام `std::fmt::Write` دون أي تخصيص جديد إذا كانت السعة كافية، وتحقّق في `main` أن `buf.capacity()` لم تتغير بعد استدعائها مرتين!
+اكتب دالة `append_csv(buf: &mut String, items: &[u32])` تفرّغ `buf` (`clear()`) ثم تكتب العناصر مفصولة بفاصلة باستخدام `std::fmt::Write` دون أي تخصيص جديد إذا كانت السعة كافية، وتحقّق بـ `assert_eq!` أن `buf.capacity()` لم تتغير بعد استدعائها مرتين!
 
 <details>
 <summary>الحل المقترح</summary>
@@ -389,17 +377,15 @@ fn append_csv(buf: &mut String, items: &[u32]) {
     }
 }
 
-fn main() {
-    let mut buf = String::with_capacity(64);
-    let initial_cap = buf.capacity();
-    append_csv(&mut buf, &[10, 20, 30]);
-    assert_eq!(buf, "10,20,30");
-    append_csv(&mut buf, &[1, 2]);
-    assert_eq!(buf, "1,2");
-    assert_eq!(buf.capacity(), initial_cap); // صفر إعادة تخصيص!
-    println!("cap preserved = {initial_cap}");
-    // cap preserved = 64
-}
+let mut buf = String::with_capacity(64);
+let initial_cap = buf.capacity();
+append_csv(&mut buf, &[10, 20, 30]);
+assert_eq!(buf, "10,20,30");
+append_csv(&mut buf, &[1, 2]);
+assert_eq!(buf, "1,2");
+assert_eq!(buf.capacity(), initial_cap); // صفر إعادة تخصيص!
+println!("cap preserved = {initial_cap}");
+// cap preserved = 64
 ```
 
 </details>

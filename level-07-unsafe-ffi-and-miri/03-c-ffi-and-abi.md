@@ -34,10 +34,8 @@ struct PairC {
     count: u32,
 }
 
-fn main() {
-    let p = PairC { status: 0, count: 3 };
-    assert_eq!((p.status, p.count), (0, 3));
-}
+let p = PairC { status: 0, count: 3 };
+assert_eq!((p.status, p.count), (0, 3));
 ```
 
 هكذا نضمن أن يقرأ C وRust الحقلين `status` و`count` عند نفس الإزاحات بالضبط.
@@ -68,11 +66,9 @@ unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }
 
-fn main() {
-    // SAFETY: `-7 != c_int::MIN` لذا لا يحدث فيضان عدد صحيح بإشارة في `libc::abs`.
-    let positive = unsafe { abs(-7) };
-    assert_eq!(positive, 7);
-}
+// SAFETY: `-7 != c_int::MIN` لذا لا يحدث فيضان عدد صحيح بإشارة في `libc::abs`.
+let positive = unsafe { abs(-7) };
+assert_eq!(positive, 7);
 ```
 
 الآن نجمع الخطوات الثلاث معًا في مثال عملي متكامل يصدّر دالة محمية بـ `catch_unwind` ويستدعي `libc::abs`.
@@ -116,15 +112,13 @@ unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }
 
-fn main() {
-    let tag = CString::new("node-2024-v7").expect("لا يحتوي بايت NUL داخلي");
-    // SAFETY: `tag` كائن `CString` حيّ، لذا `tag.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
-    let audit = unsafe { rust_count_c_digits(tag.as_ptr()) };
-    // SAFETY: الدالة `abs` من libc صالحة لأي `c_int` ما عدا `c_int::MIN` (فيضان بإشارة = UB)، وهنا `-42 != c_int::MIN`.
-    let positive = unsafe { abs(-42) }; // استدعاء دالة C
-    println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
-    // status=0, digits=5, abs=42
-}
+let tag = CString::new("node-2024-v7").expect("لا يحتوي بايت NUL داخلي");
+// SAFETY: `tag` كائن `CString` حيّ، لذا `tag.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
+let audit = unsafe { rust_count_c_digits(tag.as_ptr()) };
+// SAFETY: الدالة `abs` من libc صالحة لأي `c_int` ما عدا `c_int::MIN` (فيضان بإشارة = UB)، وهنا `-42 != c_int::MIN`.
+let positive = unsafe { abs(-42) }; // استدعاء دالة C
+println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
+// status=0, digits=5, abs=42
 ```
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
@@ -142,10 +136,8 @@ unsafe extern "C" {
 }
 
 // ❌ استدعاء دالة extern "C" بدون كتلة unsafe
-fn main() {
-    let v = abs(-7); // خطأ ترجمة E0133: call to extern function `abs` is unsafe
-    println!("{v}");
-}
+let v = abs(-7); // خطأ ترجمة E0133: call to extern function `abs` is unsafe
+println!("{v}");
 ```
 
 **لماذا يفشل؟** المترجم لا يستطيع التحقق من كود C الخارجي (تجاوز حدود، مؤشرات معلقة، سباقات بيانات)، لذا كل استدعاء لدالة `extern` يكون `unsafe` إجباريًا.
@@ -397,7 +389,7 @@ println!("{:?}", CString::new("abc\0def").is_err());
 
 ## تحدي
 
-اكتب دالة `pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int` مع توثيق `# Safety` تتحقق من أن `out` غير صفري ومن عدم فيضان `a.checked_add(b)`، وتكتب النتيجة في `*out` وتعيد `0` عند النجاح أو `-1` عند الخطأ، ثم اختبرها داخل `unsafe` في `main`.
+اكتب دالة `pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int` مع توثيق `# Safety` تتحقق من أن `out` غير صفري ومن عدم فيضان `a.checked_add(b)`، وتكتب النتيجة في `*out` وتعيد `0` عند النجاح أو `-1` عند الخطأ، ثم اختبرها داخل `unsafe` بـ `assert_eq!`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -421,16 +413,14 @@ pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -
     }
 }
 
-fn main() {
-    let mut res: c_int = 0;
-    // SAFETY: `&mut res` مؤشر صالح ومحاذًى لمتغير `c_int` حيّ قابل للكتابة.
-    assert_eq!(unsafe { rust_add_checked(10, 32, &mut res) }, 0);
-    assert_eq!(res, 42);
-    // SAFETY: `&mut res` مؤشر صالح ومحاذًى لمتغير `c_int` حيّ قابل للكتابة.
-    assert_eq!(unsafe { rust_add_checked(c_int::MAX, 1, &mut res) }, -1);
-    println!("res={res}");
-    // res=42
-}
+let mut res: c_int = 0;
+// SAFETY: `&mut res` مؤشر صالح ومحاذًى لمتغير `c_int` حيّ قابل للكتابة.
+assert_eq!(unsafe { rust_add_checked(10, 32, &mut res) }, 0);
+assert_eq!(res, 42);
+// SAFETY: `&mut res` مؤشر صالح ومحاذًى لمتغير `c_int` حيّ قابل للكتابة.
+assert_eq!(unsafe { rust_add_checked(c_int::MAX, 1, &mut res) }, -1);
+println!("res={res}");
+// res=42
 ```
 
 > **لماذا `out.write(sum)` بدل `*out = sum`؟** الإسناد `*out = val` يُشغّل `Drop` على القيمة السابقة في `*out` قبل الكتابة؛ إذا مرّر كود C مؤشر مخرج غير مهيأ (`uninitialized out-pointer`) لنوع غير بدائي يملك `Drop` فسيقع **UB فوريًا**! استخدام `out.write(...)` (المطبَّق أيضًا في `ffi_add_checked` داخل [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)) يكتب القيمة مباشرةً دون إسقاط محتوى قديم غير مهيأ.
