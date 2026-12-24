@@ -8,10 +8,128 @@
 //! المستويات خالية تمامًا من كتل `unsafe` المكرَّرة.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::cmp::Ordering as CmpOrdering;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// عدّادات التخصيص المحلية للخيط المستخدمة في نوافذ القياس (`measure_stats` / `measure_allocs`).
+///
+/// تعتمد حصريًا على `Cell<usize>` و `Cell<bool>` بلا `Drop` وتُهيّأ عبر `const { ... }`
+/// داخل `thread_local!`، فلا تُجري أي تخصيص على الكومة ولا أي قفل ولا أي تهيئة كسولة.
+struct ThreadScope {
+    allocs: Cell<usize>,
+    allocs_zeroed: Cell<usize>,
+    reallocs: Cell<usize>,
+    deallocs: Cell<usize>,
+    bytes_allocated: Cell<usize>,
+    bytes_deallocated: Cell<usize>,
+    active_depth: Cell<usize>,
+    active_allocator: Cell<usize>,
+    in_hook: Cell<bool>,
+}
+
+impl ThreadScope {
+    const fn new() -> Self {
+        Self {
+            allocs: Cell::new(0),
+            allocs_zeroed: Cell::new(0),
+            reallocs: Cell::new(0),
+            deallocs: Cell::new(0),
+            bytes_allocated: Cell::new(0),
+            bytes_deallocated: Cell::new(0),
+            active_depth: Cell::new(0),
+            active_allocator: Cell::new(0),
+            in_hook: Cell::new(false),
+        }
+    }
+
+    fn reset_counters(&self) {
+        self.allocs.set(0);
+        self.allocs_zeroed.set(0);
+        self.reallocs.set(0);
+        self.deallocs.set(0);
+        self.bytes_allocated.set(0);
+        self.bytes_deallocated.set(0);
+    }
+
+    fn snapshot(&self) -> AllocStats {
+        AllocStats {
+            allocs: self.allocs.get(),
+            allocs_zeroed: self.allocs_zeroed.get(),
+            reallocs: self.reallocs.get(),
+            deallocs: self.deallocs.get(),
+            bytes_allocated: self.bytes_allocated.get(),
+            bytes_deallocated: self.bytes_deallocated.get(),
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_SCOPE: ThreadScope = const { ThreadScope::new() };
+}
+
+/// حارس RAII يفعّل نطاق القياس المحلي للخيط ويستعيد الحالة السابقة حتى عند وقوع `panic!`.
+struct MeasureGuard {
+    prev_depth: usize,
+    prev_allocator: usize,
+    active: bool,
+}
+
+impl MeasureGuard {
+    fn enter(allocator: &CountingAllocator) -> Self {
+        let allocator_addr = std::ptr::from_ref(allocator).addr();
+        THREAD_SCOPE
+            .try_with(|scope| {
+                let prev_depth = scope.active_depth.get();
+                let prev_allocator = scope.active_allocator.get();
+                if prev_depth == 0 {
+                    scope.reset_counters();
+                }
+                scope.active_depth.set(prev_depth.saturating_add(1));
+                scope.active_allocator.set(allocator_addr);
+                Self {
+                    prev_depth,
+                    prev_allocator,
+                    active: true,
+                }
+            })
+            .unwrap_or(Self {
+                prev_depth: 0,
+                prev_allocator: 0,
+                active: false,
+            })
+    }
+
+    fn snapshot(&self) -> AllocStats {
+        if !self.active {
+            return AllocStats::default();
+        }
+        THREAD_SCOPE
+            .try_with(ThreadScope::snapshot)
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for MeasureGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let prev_depth = self.prev_depth;
+        let prev_allocator = self.prev_allocator;
+        let _ = THREAD_SCOPE.try_with(|scope| {
+            scope.active_depth.set(prev_depth);
+            scope.active_allocator.set(prev_allocator);
+        });
+    }
+}
+
 /// مخصّص ذاكرة يلتف حول [`System`] ويُسجّل عدد العمليات والبايتات بعدّادات ذرّية خالية من الأقفال.
+///
+/// - تُرجع [`Self::snapshot`] المجاميع **العامة على مستوى العملية** عبر جميع الخيوط.
+/// - تقيس [`Self::measure_stats`] و [`Self::measure_allocs`] و [`Self::assert_zero_allocs`]
+///   التخصيصات المنفَّذة **على الخيط المستدعي فقط**، لعزل القياسات عن ضجيج الخيوط المتزامنة
+///   (مثل خيط `libtest` الرئيسي أو خيوط العمل الخلفية).
 pub struct CountingAllocator {
     allocs: AtomicUsize,
     allocs_zeroed: AtomicUsize,
@@ -34,7 +152,11 @@ impl CountingAllocator {
         }
     }
 
-    /// يلتقط لقطة فورية متسقة لجميع عدّادات التخصيص والتحرير والبايتات.
+    /// يلتقط لقطة فورية للمجاميع **العامة على مستوى العملية** (عبر جميع الخيوط) لعدّادات
+    /// التخصيص والتحرير والبايتات.
+    ///
+    /// للقياس المعزول على الخيط المستدعي فقط دون تأثّر بالخيوط المتزامنة، استخدم
+    /// [`Self::measure_stats`] أو [`Self::measure_allocs`] أو [`Self::assert_zero_allocs`].
     pub fn snapshot(&self) -> AllocStats {
         AllocStats {
             allocs: self.allocs.load(Ordering::SeqCst),
@@ -46,21 +168,28 @@ impl CountingAllocator {
         }
     }
 
-    /// ينفّذ الدالة `f` ويُرجع نتيجتها مع فرق الإحصاءات الكاملة ([`AllocStats`]) خلال النطاق.
+    /// ينفّذ الدالة `f` ويُرجع نتيجتها مع فرق الإحصاءات الكاملة ([`AllocStats`]) للتخصيصات
+    /// التي نُفِّذت **على الخيط المستدعي فقط** خلال النطاق.
+    ///
+    /// يدعم الاستدعاء المتداخل والمتتابع ويستعيد حالة الخيط تلقائيًا عبر RAII حتى عند وقوع `panic!`.
     pub fn measure_stats<T>(&self, f: impl FnOnce() -> T) -> (T, AllocStats) {
-        let before = self.snapshot();
+        let guard = MeasureGuard::enter(self);
+        let before = guard.snapshot();
         let result = f();
-        let after = self.snapshot();
+        let after = guard.snapshot();
+        drop(guard);
         (result, after.delta_since(before))
     }
 
-    /// ينفّذ الدالة `f` ويُرجع نتيجتها مع فرق التخصيصات وإعادات التخصيص ([`AllocDelta`]).
+    /// ينفّذ الدالة `f` ويُرجع نتيجتها مع فرق التخصيصات وإعادات التخصيص ([`AllocDelta`])
+    /// المنفَّذة **على الخيط المستدعي فقط** خلال النطاق.
     pub fn measure_allocs<T>(&self, f: impl FnOnce() -> T) -> (T, AllocDelta) {
         let (result, stats) = self.measure_stats(f);
         (result, stats.to_delta())
     }
 
-    /// يتحقق من أن الدالة `f` لا تُجري أي تخصيص أو إعادة تخصيص على الكومة، وإلا يُطلق panic واضحًا.
+    /// يتحقق من أن الدالة `f` لا تُجري أي تخصيص أو إعادة تخصيص على الكومة **على الخيط المستدعي**،
+    /// وإلا يُطلق panic واضحًا.
     pub fn assert_zero_allocs<T>(&self, label: &str, f: impl FnOnce() -> T) -> T {
         let (result, delta) = self.measure_allocs(f);
         assert_eq!(
@@ -69,6 +198,81 @@ impl CountingAllocator {
             "{label} must perform zero heap allocations: {delta:?}"
         );
         result
+    }
+
+    fn record_thread_alloc(&self, size: usize, zeroed: bool) {
+        let self_addr = std::ptr::from_ref(self).addr();
+        let _ = THREAD_SCOPE.try_with(|scope| {
+            if scope.active_depth.get() == 0
+                || scope.active_allocator.get() != self_addr
+                || scope.in_hook.get()
+            {
+                return;
+            }
+            scope.in_hook.set(true);
+            scope.allocs.set(scope.allocs.get().wrapping_add(1));
+            if zeroed {
+                scope
+                    .allocs_zeroed
+                    .set(scope.allocs_zeroed.get().wrapping_add(1));
+            }
+            scope
+                .bytes_allocated
+                .set(scope.bytes_allocated.get().wrapping_add(size));
+            scope.in_hook.set(false);
+        });
+    }
+
+    fn record_thread_realloc(&self, old_size: usize, new_size: usize) {
+        let self_addr = std::ptr::from_ref(self).addr();
+        let _ = THREAD_SCOPE.try_with(|scope| {
+            if scope.active_depth.get() == 0
+                || scope.active_allocator.get() != self_addr
+                || scope.in_hook.get()
+            {
+                return;
+            }
+            scope.in_hook.set(true);
+            scope.reallocs.set(scope.reallocs.get().wrapping_add(1));
+            match new_size.cmp(&old_size) {
+                CmpOrdering::Greater => {
+                    scope.bytes_allocated.set(
+                        scope
+                            .bytes_allocated
+                            .get()
+                            .wrapping_add(new_size - old_size),
+                    );
+                }
+                CmpOrdering::Less => {
+                    scope.bytes_deallocated.set(
+                        scope
+                            .bytes_deallocated
+                            .get()
+                            .wrapping_add(old_size - new_size),
+                    );
+                }
+                CmpOrdering::Equal => {}
+            }
+            scope.in_hook.set(false);
+        });
+    }
+
+    fn record_thread_dealloc(&self, size: usize) {
+        let self_addr = std::ptr::from_ref(self).addr();
+        let _ = THREAD_SCOPE.try_with(|scope| {
+            if scope.active_depth.get() == 0
+                || scope.active_allocator.get() != self_addr
+                || scope.in_hook.get()
+            {
+                return;
+            }
+            scope.in_hook.set(true);
+            scope.deallocs.set(scope.deallocs.get().wrapping_add(1));
+            scope
+                .bytes_deallocated
+                .set(scope.bytes_deallocated.get().wrapping_add(size));
+            scope.in_hook.set(false);
+        });
     }
 }
 
@@ -138,17 +342,20 @@ impl AllocDelta {
     }
 }
 
-/// دالة مساعدة حرة لقياس [`AllocDelta`] باستخدام مخصّص [`CountingAllocator`] مُمرَّر.
+/// دالة مساعدة حرة لقياس [`AllocDelta`] **على الخيط المستدعي فقط** باستخدام مخصّص
+/// [`CountingAllocator`] مُمرَّر.
 pub fn measure_allocs<T>(allocator: &CountingAllocator, f: impl FnOnce() -> T) -> (T, AllocDelta) {
     allocator.measure_allocs(f)
 }
 
-/// دالة مساعدة حرة لقياس [`AllocStats`] الكاملة باستخدام مخصّص [`CountingAllocator`] مُمرَّر.
+/// دالة مساعدة حرة لقياس [`AllocStats`] الكاملة **على الخيط المستدعي فقط** باستخدام مخصّص
+/// [`CountingAllocator`] مُمرَّر.
 pub fn measure_stats<T>(allocator: &CountingAllocator, f: impl FnOnce() -> T) -> (T, AllocStats) {
     allocator.measure_stats(f)
 }
 
-/// دالة مساعدة حرة لتأكيد انعدام التخصيص على الكومة باستخدام مخصّص [`CountingAllocator`] مُمرَّر.
+/// دالة مساعدة حرة لتأكيد انعدام التخصيص على الكومة **على الخيط المستدعي** باستخدام مخصّص
+/// [`CountingAllocator`] مُمرَّر.
 pub fn assert_zero_allocs<T>(
     allocator: &CountingAllocator,
     label: &str,
@@ -159,8 +366,11 @@ pub fn assert_zero_allocs<T>(
 
 // SAFETY: Delegates `alloc`, `alloc_zeroed`, `realloc`, and `dealloc` directly to
 // `std::alloc::System` with identical `Layout`, pointer, and size arguments, without
-// performing any heap allocation, formatting, or locking inside any `GlobalAlloc` hook;
-// only lock-free `AtomicUsize` operations are executed to prevent re-entrancy or deadlocks.
+// performing any heap allocation, formatting, or locking inside any `GlobalAlloc` hook.
+// Process-wide totals use lock-free `AtomicUsize` operations, and thread-scoped counters
+// use `const`-initialized `thread_local!` storage (`Cell<usize>`/`Cell<bool>` with no
+// destructor) accessed via `try_with` and guarded by `in_hook` so hooks never panic,
+// deadlock, or allocate recursively even during thread teardown (`AccessError`).
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: Caller guarantees a valid non-zero `layout`; delegated directly to `System`.
@@ -169,6 +379,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
             self.allocs.fetch_add(1, Ordering::SeqCst);
             self.bytes_allocated
                 .fetch_add(layout.size(), Ordering::SeqCst);
+            self.record_thread_alloc(layout.size(), false);
         }
         ptr
     }
@@ -182,6 +393,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
             self.allocs_zeroed.fetch_add(1, Ordering::SeqCst);
             self.bytes_allocated
                 .fetch_add(layout.size(), Ordering::SeqCst);
+            self.record_thread_alloc(layout.size(), true);
         }
         ptr
     }
@@ -204,6 +416,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
                 }
                 CmpOrdering::Equal => {}
             }
+            self.record_thread_realloc(layout.size(), new_size);
         }
         new_ptr
     }
@@ -212,6 +425,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.deallocs.fetch_add(1, Ordering::SeqCst);
         self.bytes_deallocated
             .fetch_add(layout.size(), Ordering::SeqCst);
+        self.record_thread_dealloc(layout.size());
         // SAFETY: Caller guarantees `ptr` was allocated by this allocator with `layout`.
         unsafe { System.dealloc(ptr, layout) };
     }
