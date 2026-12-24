@@ -6,7 +6,7 @@
 
 > **المرجع التأسيسي والمختبر:** يغطي [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader`؛ ويفوّض كلّ من `level-05-web-db` و`level-06-web-security` حراسة `GraphQL` إلى [`graphql-guard-primitives`](../examples/graphql-guard-primitives/).
 
-- **الاستغلال الهجومي والمختبر:** يبني هذا الدرس عليها بمدقّق `WebhookVerifier` في [`src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) (تخزين السر في `SecretBuffer` بـ `ZeroizeOnDrop` وتوقيع `compute_hs256_mac_framed` المؤطّر) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
+- **الاستغلال الهجومي والمختبر:** يبني الدرس عليها بمدقّق `WebhookVerifier` في [`src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) (سر `MinLenSecret<32>` بـ `ZeroizeOnDrop` وتوقيع `compute_hs256_mac_framed` ومخزن `KeyBlinder`/`BlindedKey` بجانب `KeyedTtlStore`) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
 
 ## مثال عملي: تحصين التوجيه والـ `Webhooks` (`Host Injection`, `Open Redirect`, `HPP`/`SSPP` & `HMAC`)
 

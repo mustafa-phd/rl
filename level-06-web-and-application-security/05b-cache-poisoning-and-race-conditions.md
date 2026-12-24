@@ -376,7 +376,7 @@ fn main() {
 **لماذا يفشل وكيف نغلقه بـ `RFC 9111 §5.2`؟**
 - **تهريب الفواصل داخل `quoted-string`:** يقطع `split(',')` سلسلة `no-cache="X-Foo, no-store, private, X-Bar"` فيقرأ `no-store` و`private` كتوجيهين مستقلّين رغم وجودهما داخل قيمة نصية مقتبسة؛ الحل هو محلّل بايتات يتتبّع حالة الاقتباس وأزواج الهروب `quoted-pair` (`\"` و`\\`) ويرفض الاقتباس غير المغلق وبايتات التحكم.
 - **التقييد بحقل (`private="Set-Cookie"`):** وفق **RFC 9111 §5.2.2.7**، وجود قيمة لـ `private` يقيّد الحجب بالحقل المذكور فقط لا بالاستجابة كاملة؛ يجب اشتراط `no-store` و`private` **غير مقيّدَين بقيمة** (`has_value == false`) في الاستجابات المصادَق عليها.
-- **التوجيهات المتعارضة (`public` / `s-maxage` / `max-age`):** وجود أي توجيه يسمح بالتخزين المشترك بجانب `no-store, private` يُربك تقييم الوكلاء الوسيطين ويجب رفضه بفشل مغلق (`ProtocolError::CachePolicyViolation`) كما في `parse_cache_control` و`validate_cache_response_headers` ضمن [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
+- **التوجيهات المتعارضة (`public` / `s-maxage` / `max-age`):** وجود أي توجيه يسمح بالتخزين المشترك بجانب `no-store, private` يُربك تقييم الوكلاء الوسيطين ويجب رفضه بفشل مغلق (`CacheError::CachePolicyViolation`) عبر `validate_cache_response_headers` ضمن [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs).
 
 ---
 
@@ -387,7 +387,7 @@ fn main() {
   1. **التحديث الذرّي بـ CAS (`AtomicU64::compare_exchange_weak`)** في الذاكرة المحلية، أو **`UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`** في قاعدة البيانات (عملية ذرّية واحدة بلا نافذة TOCTOU).
   2. **مفاتيح التكافؤ (`Idempotency Keys`) وحدود الإخلاء بالذاكرة:**
      - عمود `UNIQUE(tenant_id, idempotency_key)` يمنع الخصم المزدوج عند إعادة المحاولة أو الإرسال المتوازي.
-     - **تنبيه معماري حاسم:** حارس الذاكرة المحدود بإخلاء **`FIFO`** (مثل `IdempotentReservationGuard` في المختبر) مناسب للتوضيح المحلي فقط؛ إذ لو تسبّبت ذروة مرور في إخلاء مفتاح قبل انتهاء نافذة إعادة المحاولة (`Retry Window`) فستنجح إعادة الإرسال في خصم الرصيد مرتين! في الإنتاج اربط التكافؤ بقيد **`DB UNIQUE`** (أو `Redis SET NX EX`) بـ **`TTL` أطول صراحةً من نافذة إعادة المحاولة** (مثل 24–72 ساعة).
+     - **تنبيه معماري حاسم:** حارس الذاكرة المحدود بإخلاء **`FIFO`** (مثل `IdempotentReservationGuard` في المختبر المعتمد على `KeyBlinder`/`BlindedKey` في `ttl-store` إلى جانب `KeyedTtlStore`) مناسب للتوضيح المحلي فقط؛ إذ يُعيد إخلاء مفتاح قبل انتهاء `Retry Window` فتح الخصم المزدوج. في الإنتاج اربط التكافؤ بقيد **`DB UNIQUE`** (أو `Redis SET NX EX`) بـ **`TTL` أطول من نافذة إعادة المحاولة** (24–72 ساعة).
   3. **تفكيك صياغة `compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)`:** تقارن القيمة الذرّية الحالية بـ `current` وتستبدلها بـ `next` في تعليمة عتاد واحدة (مثل `LOCK CMPXCHG` على x86)؛ إن سبقها خيط آخر تعيد `Err(observed)` فتعيد الحلقة الفحص على القيمة الجديدة دون أي تجاوز للحد!
 
 ### تمهيد تزامن مستقل: `Arc` و`Barrier` و`thread::spawn` وترتيبات `AtomicU64`
