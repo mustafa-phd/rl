@@ -259,8 +259,10 @@ struct Packet { id: u16, payload: String }
 
 let mut pkt = Packet { id: 404, payload: String::from("not-found") };
 match pkt {
-    Packet { id: code @ 400..=499, ref payload } => println!("client {code}: {payload}"),
-    // client 404: not-found
+    Packet { id: code @ 400..=499, ref payload } => {
+        println!("client {code}: {payload}");
+        // client 404: not-found
+    }
     Packet { id, ref payload } => println!("ok {id}: {payload}"),
 }
 if let Packet { id: 404, ref mut payload } = pkt { payload.push_str("!"); }

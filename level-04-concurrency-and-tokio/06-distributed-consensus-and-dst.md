@@ -317,8 +317,10 @@ fn simulate(seed: u64) -> usize {
     let c: Vec<&Entry> = nodes.iter().filter(|n| n.commit >= 1).map(|n| &n.log[0]).collect();
     assert!(!c.is_empty() && c.windows(2).all(|w| w[0] == w[1]), "State Machine Safety"); c.len()
 }
-fn main() { println!("DST verified 40 deterministic multi-term seeds | committed_replicas={}", (1..=40).map(simulate).sum::<usize>()); }
-// DST verified 40 deterministic multi-term seeds | committed_replicas=200
+fn main() {
+    println!("DST verified 40 deterministic multi-term seeds | committed_replicas={}", (1..=40).map(simulate).sum::<usize>());
+    // DST verified 40 deterministic multi-term seeds | committed_replicas=200
+}
 ```
 
 ### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
