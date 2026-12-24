@@ -15,6 +15,9 @@ members = [
     "ex-12-invariants",
     "ex-guard-kit",
 ]
+exclude = [
+    "ex-03-errors-and-macros/ex-03-proc-macro",
+]
 
 [workspace.package]
 edition = "2024"

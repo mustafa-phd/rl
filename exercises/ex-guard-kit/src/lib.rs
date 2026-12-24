@@ -30,6 +30,7 @@ pub mod ast;
 pub mod contract;
 pub mod drills;
 pub mod safety;
+pub mod streaming;
 pub mod verifier_audit;
 
 pub use ast::{FnBody, ImplQuery, ParsedBlock, ParsedSource};
@@ -38,6 +39,10 @@ pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use safety::{
     SafetyAuditFinding, audit_safety_comments_for_parsed, check_safety_comments_for_parsed,
     check_safety_comments_for_unsafe_blocks,
+};
+pub use streaming::{
+    ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingStats,
+    StreamingViolation,
 };
 pub use verifier_audit::{
     VerifierAuditFinding, VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing,

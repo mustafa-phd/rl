@@ -34,6 +34,7 @@ pub struct PolicyRule {
 ///   يجب ألا تُكرّر نص الخطأ الداخلي لأن `Error::source()` يعرّضه بالفعل.
 /// - `Error::source()`: يعيد السبب الأصلي لـ `InvalidPort` و `Io`، و `None` لبقية الحالات.
 /// - `From<io::Error>`: يغلّف أخطاء I/O داخل `PolicyError::Io`.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum PolicyError {
     /// صيغة السطر لا تطابق `ACTION|SERVICE|PORT` أو الإجراء غير معروف أو اسم الخدمة فارغ.
@@ -182,6 +183,11 @@ mod tests {
     #[test]
     fn milestone_error_hierarchy_implements_display_source_from_and_send_sync() {
         assert_send_sync_static::<PolicyError>();
+        let milestone_ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        milestone_ast
+            .assert_non_exhaustive("src/milestone.rs", &["PolicyError"])
+            .expect("حارس #[non_exhaustive] على PolicyError");
 
         let raw_parse = "xyz".parse::<u16>().unwrap_err();
         let parse_err = PolicyError::InvalidPort {
@@ -301,6 +307,27 @@ mod tests {
             String::from_utf8(out.buf).unwrap().trim(),
             r#"{"valid":2,"invalid":0,"allowed":1,"denied":1}"#
         );
+
+        // حارس بث O(1): يمنع استدعاء read_to_string/read_to_end في validate_policy_stream
+        let mut spy_reader =
+            ex_guard_kit::StreamingBudgetReader::from_record_generator(256, 256, |idx| {
+                if idx % 2 == 0 {
+                    format!("allow|svc-{idx}|{}\n", 2000 + idx)
+                } else {
+                    format!("deny|svc-{idx}|{}\n", 3000 + idx)
+                }
+            });
+        let mut stream_out = TrackingWriter::new();
+        let mut stream_err = TrackingWriter::new();
+        let stream_report =
+            validate_policy_stream(&mut spy_reader, &mut stream_out, &mut stream_err)
+                .expect("المعالجة التدفقية في validate_policy_stream يجب أن تنجح");
+        assert_eq!(stream_report.rules.len(), 256);
+        assert!(stream_report.diagnostics.is_empty());
+        assert_eq!(stream_report.exit_code, ExitCode::SUCCESS);
+        spy_reader
+            .check_streaming_compliant()
+            .expect("يجب أن تعالج validate_policy_stream التدفق دون read_to_string/read_to_end");
     }
 
     #[test]
