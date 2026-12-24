@@ -400,10 +400,48 @@ pub trait TxSignatureVerifier {
     fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool;
 }
 
-/// مدقّق توقيع حتمي بصفر تبعيات خارجية يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// مدقّق توقيع حتمي بصفر تبعيات خارجية يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول،
+/// مع حجب المفتاح في `Debug` (`KeyedTxVerifier([REDACTED])`) وحذف `PartialEq`/`Eq` المشتقين
+/// لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري.
+///
+/// ```
+/// use ex_12_invariants::KeyedTxVerifier;
+///
+/// let key: u64 = 0x1234_5678_9876_5432;
+/// let verifier = KeyedTxVerifier::new(key);
+/// let compact = format!("{verifier:?}");
+/// let pretty = format!("{verifier:#?}");
+/// assert_eq!(compact, "KeyedTxVerifier([REDACTED])");
+/// assert_eq!(pretty, "KeyedTxVerifier([REDACTED])");
+/// for output in [&compact, &pretty] {
+///     assert!(!output.contains(&key.to_string()));
+///     assert!(!output.contains(&format!("{key:x}")));
+///     assert!(!output.contains(&format!("{key:X}")));
+///     for byte in key.to_be_bytes() {
+///         assert!(!output.contains(&byte.to_string()));
+///         assert!(!output.contains(&format!("{byte:02x}")));
+///         assert!(!output.contains(&format!("{byte:02X}")));
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0369
+/// use ex_12_invariants::KeyedTxVerifier;
+///
+/// let a = KeyedTxVerifier::new(1);
+/// let b = KeyedTxVerifier::new(1);
+/// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
+/// let _ = a == b;
+/// ```
+#[derive(Clone, Copy)]
 pub struct KeyedTxVerifier {
     key: u64,
+}
+
+impl core::fmt::Debug for KeyedTxVerifier {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("KeyedTxVerifier([REDACTED])")
+    }
 }
 
 impl KeyedTxVerifier {
@@ -977,7 +1015,17 @@ mod tests {
             core::mem::size_of::<(u64, u64)>()
         );
 
-        let verifier = KeyedTxVerifier::new(0x5EED_CAFE_1204_2026);
+        let verifier_key: u64 = 0x5EED_CAFE_1204_2026;
+        let verifier = KeyedTxVerifier::new(verifier_key);
+        let compact_debug = format!("{verifier:?}");
+        let pretty_debug = format!("{verifier:#?}");
+        assert_eq!(compact_debug, "KeyedTxVerifier([REDACTED])");
+        assert_eq!(pretty_debug, "KeyedTxVerifier([REDACTED])");
+        for output in [&compact_debug, &pretty_debug] {
+            assert!(!output.contains(&verifier_key.to_string()));
+            assert!(!output.contains(&format!("{verifier_key:x}")));
+            assert!(!output.contains(&format!("{verifier_key:X}")));
+        }
         let draft = SealedTx::new_draft(7, 500);
 
         let draft = draft

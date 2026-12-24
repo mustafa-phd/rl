@@ -115,10 +115,48 @@ pub trait TransferAuthVerifier {
     ) -> bool;
 }
 
-/// مدقّق تفويض حتمي بصفر تبعيات خارجية يربط رمز التفويض بـ `(from, to, amount, seq)` ومفتاح سري.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// مدقّق تفويض حتمي بصفر تبعيات خارجية يربط رمز التفويض بـ `(from, to, amount, seq)` ومفتاح سري،
+/// مع حجب المفتاح في `Debug` (`KeyedTransferVerifier([REDACTED])`) وحذف `PartialEq`/`Eq` المشتقين
+/// لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري.
+///
+/// ```
+/// use ex_12_invariants::milestone::KeyedTransferVerifier;
+///
+/// let key: u64 = 0x1234_5678_9876_5432;
+/// let verifier = KeyedTransferVerifier::new(key);
+/// let compact = format!("{verifier:?}");
+/// let pretty = format!("{verifier:#?}");
+/// assert_eq!(compact, "KeyedTransferVerifier([REDACTED])");
+/// assert_eq!(pretty, "KeyedTransferVerifier([REDACTED])");
+/// for output in [&compact, &pretty] {
+///     assert!(!output.contains(&key.to_string()));
+///     assert!(!output.contains(&format!("{key:x}")));
+///     assert!(!output.contains(&format!("{key:X}")));
+///     for byte in key.to_be_bytes() {
+///         assert!(!output.contains(&byte.to_string()));
+///         assert!(!output.contains(&format!("{byte:02x}")));
+///         assert!(!output.contains(&format!("{byte:02X}")));
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0369
+/// use ex_12_invariants::milestone::KeyedTransferVerifier;
+///
+/// let a = KeyedTransferVerifier::new(1);
+/// let b = KeyedTransferVerifier::new(1);
+/// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
+/// let _ = a == b;
+/// ```
+#[derive(Clone, Copy)]
 pub struct KeyedTransferVerifier {
     key: u64,
+}
+
+impl core::fmt::Debug for KeyedTransferVerifier {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("KeyedTransferVerifier([REDACTED])")
+    }
 }
 
 impl KeyedTransferVerifier {
@@ -394,7 +432,17 @@ mod tests {
             Err(LedgerError::SameAccount)
         );
 
-        let verifier = KeyedTransferVerifier::new(0xA070_1212_5EED_9999);
+        let verifier_key: u64 = 0xA070_1212_5EED_9999;
+        let verifier = KeyedTransferVerifier::new(verifier_key);
+        let compact_debug = format!("{verifier:?}");
+        let pretty_debug = format!("{verifier:#?}");
+        assert_eq!(compact_debug, "KeyedTransferVerifier([REDACTED])");
+        assert_eq!(pretty_debug, "KeyedTransferVerifier([REDACTED])");
+        for output in [&compact_debug, &pretty_debug] {
+            assert!(!output.contains(&verifier_key.to_string()));
+            assert!(!output.contains(&format!("{verifier_key:x}")));
+            assert!(!output.contains(&format!("{verifier_key:X}")));
+        }
         let pending = TransferRequest::new(a0, a1, amt30, 10).expect("طلب تحويل صالح");
         let pending = pending
             .authorize(&[], &verifier)
