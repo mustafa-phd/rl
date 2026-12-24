@@ -406,7 +406,8 @@ assert_eq!(g.verify(b"930174"), VerifyResult::LockedOrConsumed);
 let mut locked = OtpGuard::new(*b"930174", 3);
 for _ in 0..3 { assert_eq!(locked.verify(b"000000"), VerifyResult::Invalid); }
 assert_eq!(locked.verify(b"930174"), VerifyResult::LockedOrConsumed);
-println!("OtpGuard verified"); // OtpGuard verified
+println!("OtpGuard verified");
+// OtpGuard verified
 ```
 
 </details>
