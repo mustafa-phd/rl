@@ -28,11 +28,10 @@ fn add_offset(port: u16, offset: u16) -> u16 {
     port + offset // تعبير بلا `;` → قيمة الإرجاع مباشرةً
 }
 
-fn main() {
-    let chosen = add_offset(8000, 80);
-    assert_eq!(chosen, 8080);
-    println!("chosen = {chosen}");
-}
+let chosen = add_offset(8000, 80);
+assert_eq!(chosen, 8080);
+println!("chosen = {chosen}");
+// chosen = 8080
 ```
 
 ### التفرّع الشرطي `if / else` كتعبير
@@ -48,11 +47,10 @@ fn clamp_port(port: u16) -> u16 {
     }
 }
 
-fn main() {
-    let chosen = clamp_port(80);
-    assert_eq!(chosen, 1024);
-    println!("chosen = {chosen}");
-}
+let chosen = clamp_port(80);
+assert_eq!(chosen, 1024);
+println!("chosen = {chosen}");
+// chosen = 1024
 ```
 
 ### الحلقات الأساسية (`while` و `for` والنطاقات `1..=3`)
@@ -75,6 +73,7 @@ for n in 1..=3 {
 assert_eq!(retries, 0);
 assert_eq!(sum, 6);
 println!("retries={retries}, sum={sum}");
+// retries=0, sum=6
 ```
 
 ### خطأ قريب (Near-Miss): فاصلة منقوطة زائدة
@@ -85,9 +84,7 @@ fn double(n: i32) -> i32 {
     n * 2; // خطأ ترجمة E0308: الدالة تُرجع `()` بدلًا من `i32`
 }
 
-fn main() {
-    println!("{}", double(4));
-}
+println!("{}", double(4));
 ```
 
 **لماذا يفشل؟** الفاصلة المنقوطة تلغي قيمة التعبير وتجعله يُرجع `()`، فيصطدم بتوقيع الدالة `-> i32` بخطأ `E0308`. احذف `;` أو اكتب `return n * 2;`.
@@ -114,19 +111,18 @@ fn validated_port(port: u16) -> u16 {
     }
 }
 
-fn main() {
-    let raw = [0u16, 443, 8080];
-    let mut active_sum = 0u16;
+let raw = [0u16, 443, 8080];
+let mut active_sum = 0u16;
 
-    for p in raw {
-        // `continue` نوعه `!` → يتوافق مع `u16` في فرع `else`
-        let valid: u16 = if p == 0 { continue } else { validated_port(p) };
-        active_sum += valid;
-    }
-
-    assert_eq!(active_sum, 8523);
-    println!("active_sum={active_sum}");
+for p in raw {
+    // `continue` نوعه `!` → يتوافق مع `u16` في فرع `else`
+    let valid: u16 = if p == 0 { continue } else { validated_port(p) };
+    active_sum += valid;
 }
+
+assert_eq!(active_sum, 8523);
+println!("active_sum={active_sum}");
+// active_sum=8523
 ```
 
 ## مطابقة الأنماط بـ `match` و `matches!`
@@ -146,6 +142,7 @@ let status = match port {
 assert_eq!(status, "HTTPS");
 assert!(matches!(port, 80 | 443));
 println!("port={port}, status={status}");
+// port=443, status=HTTPS
 ```
 
 ## `Option<T>` و `Result<T, E>` وعامل التمرير `?`
@@ -177,15 +174,14 @@ fn parse_entry(line: &str) -> Result<(&str, u16), &str> {
     Ok((level, port))
 }
 
-fn main() {
-    assert_eq!(parse_entry("INFO:443"), Ok(("info", 443)));
-    assert_eq!(parse_entry("WARN:8080"), Ok(("warn", 8080)));
-    assert_eq!(parse_entry("DEBUG:80"), Err("unknown_level"));
-    assert_eq!(parse_entry("INFO:abc"), Err("invalid_port"));
-    assert_eq!(250u8.checked_add(10).unwrap_or(u8::MAX), 255);
-    assert!(u8::try_from(300u16).is_err());
-    println!("parsed={:?}", parse_entry("WARN:8080"));
-}
+assert_eq!(parse_entry("INFO:443"), Ok(("info", 443)));
+assert_eq!(parse_entry("WARN:8080"), Ok(("warn", 8080)));
+assert_eq!(parse_entry("DEBUG:80"), Err("unknown_level"));
+assert_eq!(parse_entry("INFO:abc"), Err("invalid_port"));
+assert_eq!(250u8.checked_add(10).unwrap_or(u8::MAX), 255);
+assert!(u8::try_from(300u16).is_err());
+println!("parsed={:?}", parse_entry("WARN:8080"));
+// parsed=Ok(("warn", 8080))
 ```
 
 ### أنماط الفكّ المختصرة (`if let`, `let ... else`, `while let`)
@@ -205,24 +201,23 @@ fn parse_port_or_default(line: &str) -> u16 {
     raw.parse::<u16>().unwrap_or(8080)
 }
 
-fn main() {
-    assert_eq!(parse_port_or_default("PORT=443"), 443);
-    assert_eq!(parse_port_or_default("INVALID"), 8080);
+assert_eq!(parse_port_or_default("PORT=443"), 443);
+assert_eq!(parse_port_or_default("INVALID"), 8080);
 
-    // if let لالتقاط حالة واحدة فقط من Option
-    if let Some(raw) = "PORT=9000".strip_prefix("PORT=") {
-        assert_eq!(raw, "9000");
-    }
-
-    // while let يسحب العناصر من المكرّر طالما الناتج Some(v) حتى ينتهي بـ None
-    let mut iter = [10u8, 20, 30].into_iter();
-    let mut total = 0u8;
-    while let Some(v) = iter.next() {
-        total += v;
-    }
-    assert_eq!(total, 60);
-    println!("total={total}");
+// if let لالتقاط حالة واحدة فقط من Option
+if let Some(raw) = "PORT=9000".strip_prefix("PORT=") {
+    assert_eq!(raw, "9000");
 }
+
+// while let يسحب العناصر من المكرّر طالما الناتج Some(v) حتى ينتهي بـ None
+let mut iter = [10u8, 20, 30].into_iter();
+let mut total = 0u8;
+while let Some(v) = iter.next() {
+    total += v;
+}
+assert_eq!(total, 60);
+println!("total={total}");
+// total=60
 ```
 
 ## الحلقات المُسمّاة والكتل المُسمّاة (`'outer: loop` و `'blk: { ... }`)
@@ -231,26 +226,25 @@ fn main() {
 - **الكتل المُسمّاة (`'blk: { break 'blk val; }`):** يمكنك تسمية أي كتلة عادية `{ ... }` والخروج منها مبكرًا بقيمة عبر `break 'blk val;` دون الحاجة لحلقة وهمية أو متغيرات مؤقتة (وتنتهي الكتلة بـ `;` لأن `let ... = ...;` عبارة)؛ وهي مثالية للتحقق المتسلسل أو البحث داخل حلقات `for` متداخلة مع `Option`:
 
 ```rust
-fn main() {
-    let matrix = [[10u16, 20, 30], [40, 55, 60]];
-    let mut row_idx = 0usize;
-    let found_pos: Option<(usize, usize)> = 'outer: {
-        for row in matrix {
-            let mut col_idx = 0usize;
-            for cell in row {
-                if cell == 55 {
-                    break 'outer Some((row_idx, col_idx)); // يخرج من `'outer` فورًا بقيمة
-                }
-                col_idx += 1;
+let matrix = [[10u16, 20, 30], [40, 55, 60]];
+let mut row_idx = 0usize;
+let found_pos: Option<(usize, usize)> = 'outer: {
+    for row in matrix {
+        let mut col_idx = 0usize;
+        for cell in row {
+            if cell == 55 {
+                break 'outer Some((row_idx, col_idx)); // يخرج من `'outer` فورًا بقيمة
             }
-            row_idx += 1;
+            col_idx += 1;
         }
-        None
-    };
+        row_idx += 1;
+    }
+    None
+};
 
-    assert_eq!(found_pos, Some((1, 1)));
-    println!("found_pos={found_pos:?}");
-}
+assert_eq!(found_pos, Some((1, 1)));
+println!("found_pos={found_pos:?}");
+// found_pos=Some((1, 1))
 ```
 
 ## التكرار على المصفوفات: بالقيمة وبالفهرسة (`for x in arr` و `0..arr.len()`)
@@ -283,6 +277,7 @@ for i in 0..ports.len() {
 assert_eq!(count, 2);
 assert_eq!(ports, [81, 444, 8081]);
 println!("arr={arr:?}, doubled={doubled}, ports={ports:?}");
+// arr=[1, 2, 3], doubled=12, ports=[81, 444, 8081]
 ```
 
 ## مقارنة أدوات التكرار والتحكم
@@ -370,17 +365,16 @@ fn first_multiple_of_7(mut n: u32) -> Option<u32> {
     }
 }
 
-fn main() {
-    let mut nums = [22u32, 30, 41];
-    for i in 0..nums.len() {
-        if let Some(next) = first_multiple_of_7(nums[i]) {
-            nums[i] = next;
-        }
+let mut nums = [22u32, 30, 41];
+for i in 0..nums.len() {
+    if let Some(next) = first_multiple_of_7(nums[i]) {
+        nums[i] = next;
     }
-    assert_eq!(nums, [28, 35, 42]);
-    assert_eq!(first_multiple_of_7(u32::MAX), None);
-    println!("{nums:?}");
 }
+assert_eq!(nums, [28, 35, 42]);
+assert_eq!(first_multiple_of_7(u32::MAX), None);
+println!("{nums:?}");
+// [28, 35, 42]
 ```
 
 </details>

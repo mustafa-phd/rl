@@ -36,6 +36,7 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 let a: i32 = 42;
 let b = a; // نسخ بتّي (Copy)
 println!("a={a}, b={b}");
+// a=42, b=42
 ```
 
 ### 2. نقل الملكية (`Move`) والنسخ الصريح (`.clone()`) لقيم الكومة
@@ -49,13 +50,13 @@ fn consume(buf: String) {
     println!("استلمت: {buf}");
 } // يخرج buf من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap
 
-fn main() {
-    let s1 = String::from("kernel");
-    let s2 = s1;          // Move: أصبحت الملكية عند s2 وأُبطِل s1
-    let s3 = s2.clone();  // Clone: نسخ عميق صريح على Heap
-    consume(s2);          // تنتقل ملكية s2 للدالة وتُحرّر عند نهايتها
-    println!("النسخة الباقية: {s3}");
-}
+let s1 = String::from("kernel");
+let s2 = s1;          // Move: أصبحت الملكية عند s2 وأُبطِل s1
+let s3 = s2.clone();  // Clone: نسخ عميق صريح على Heap
+consume(s2);          // تنتقل ملكية s2 للدالة وتُحرّر عند نهايتها
+println!("النسخة الباقية: {s3}");
+// استلمت: kernel
+// النسخة الباقية: kernel
 ```
 
 ### 3. التحرير المبكّر الصريح عبر `std::mem::drop`
@@ -66,6 +67,7 @@ fn main() {
 let temp_buf = vec![0u8; 1024];
 println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
 std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
+// حجم المخزن قبل التحرير: 1024 بايت
 ```
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
@@ -103,23 +105,23 @@ println!("{s1}");  // خطأ ترجمة E0382: borrow of moved value: `s1`
 لاحظ كيف تنعكس هذه القاعدة مباشرةً في الكود التالي باستخدام نطاق داخلي وصفّ ومصفوفة:
 
 ```rust
-fn main() {
-    let local_first = String::from("local_1");
-    let local_second = String::from("local_2");
-    {
-        // عناصر الصفّ تُحرَّر بترتيب التصريح (FIFO): child_tx (.0) ثم parent_conn (.1)
-        let pair = (
-            String::from("child_tx"),
-            String::from("parent_conn"),
-        );
-        // عناصر المصفوفة تُحرَّر بترتيب التصريح (FIFO): العنصر 0 ثم 1
-        let batch = [String::from("job_0"), String::from("job_1")];
-        println!("نشط: {} / {} | الدفعة: {batch:?}", pair.0, pair.1);
-        // عند نهاية هذا النطاق: يُحرَّر `batch` أولًا (0 ثم 1)، ثم `pair` (.0 ثم .1)
-    }
-    println!("ما زال حيًا: {local_first}, {local_second}");
-    // عند نهاية main: يُحرَّر `local_second` ثم `local_first` (LIFO)
+let local_first = String::from("local_1");
+let local_second = String::from("local_2");
+{
+    // عناصر الصفّ تُحرَّر بترتيب التصريح (FIFO): child_tx (.0) ثم parent_conn (.1)
+    let pair = (
+        String::from("child_tx"),
+        String::from("parent_conn"),
+    );
+    // عناصر المصفوفة تُحرَّر بترتيب التصريح (FIFO): العنصر 0 ثم 1
+    let batch = [String::from("job_0"), String::from("job_1")];
+    println!("نشط: {} / {} | الدفعة: {batch:?}", pair.0, pair.1);
+    // عند نهاية هذا النطاق: يُحرَّر `batch` أولًا (0 ثم 1)، ثم `pair` (.0 ثم .1)
 }
+println!("ما زال حيًا: {local_first}, {local_second}");
+// عند نهاية النطاق: يُحرَّر `local_second` ثم `local_first` (LIFO)
+// نشط: child_tx / parent_conn | الدفعة: ["job_0", "job_1"]
+// ما زال حيًا: local_1, local_2
 ```
 
 - **كيف تعمل `std::mem::drop(x)`؟** توقيعها في المكتبة القياسية أبسط مما تتخيل: دالة فارغة تأخذ الملكية بالقيمة (`pub fn drop<T>(_x: T) {}`). بمجرد استدعاء `std::mem::drop(temp_buf)` (أو `drop(temp_buf)` الموجودة تلقائيًا في الـ Prelude)، تنتقل ملكية `temp_buf` إلى الدالة، وعند قوس إغلاقها `}` يُشغّل المترجم `Drop` فورًا ويُبطِل `temp_buf` في النطاق المستدعي فلا يمكن استخدامه أو تحريره مرة ثانية.
@@ -139,7 +141,7 @@ v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
 
 في Rust **يستحيل** على أي نوع أن يجمع بين **`Copy`** و **`Drop`** في آنٍ واحد:
 
-- **`Copy`** سمة فرعية من `Clone` (**`pub trait Copy: Clone`**)، وتعني أن نسخ القيمة مجرد **نسخ بتّي خام (`memcpy`)** على الـ Stack دون أي منطق إضافي، وأن كلتا النسختين مستقلتان تمامًا (مثل `i32`, `u64`, `bool`, `f64`, `[u8; 16]`).
+- **`Copy`** تفترض دعم `Clone` تلقائيًا، وتعني أن نسخ القيمة مجرد **نسخ بتّي خام (`memcpy`)** على الـ Stack دون أي منطق إضافي، وأن كلتا النسختين مستقلتان تمامًا (مثل `i32`, `u64`, `bool`, `f64`, `[u8; 16]`).
 - **`Drop`** يعني أن القيمة **تملك موردًا فريدًا** (ذاكرة Heap مثل `String`/`Vec`، أو ملفًا، أو قفلًا) يجب تحريره **مرة واحدة بالضبط** عند نهاية العمر.
 - **التمييز الدقيق (`non-Copy` ≠ `Drop`):** ليس كل نوع غير `Copy` يطبّق `Drop`! فمثلًا المرجع الحصري **`&mut T`** هو **`non-Copy`** (لمنع وجود مرجعَين حصرِيَّين لنفس الذاكرة) لكنه **لا يطبّق `Drop`** ولا يحرّر شيئًا عند انتهاء عمره. كما أن استدعاء `drop(x)` على نوع `Copy` أو مرجع يُعد خطأً منطقيًا يرصده مترجم **`rustc`** افتراضيًا بتحذيرَي **`dropping_copy_types`** و **`dropping_references`**.
 - **النتيجة المنطقية:** لو سُمح لنوع يملك `Drop` أن يكون `Copy`، لأنتج كل إسناد نسخة بتّية تحمل نفس مؤشر المورد، ثم شغّل كلٌّ من الأصل والنسخة دالة `Drop` على نفس المورد → **Double Free** مؤكد.
@@ -153,14 +155,14 @@ v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
 | **`Clone`** | صراحةً باستدعاء `.clone()` | قد يخصص Heap وينسخ كل البيانات (أو يزيد عدادًا ذرّيًا في `Arc`) | **نعم** |
 | **`Drop`** | تلقائيًا عند الخروج من النطاق (LIFO للمحليات، FIFO للحقول) أو مبكرًا عبر `std::mem::drop` | تحرير المورد (ذاكرة/ملف/قفل) | **لا** (ينتهي عمر القيمة) |
 
-> **تنبيه تخطيط الذاكرة (`size_of` / `align_of`):** تكلفة النقل والنسخ على Stack تتبع `size_of::<T>()` شاملةً بايتات **الحشو (`Padding`)** الناتجة عن محاذاة الحقول (`align_of::<T>()`). لذا إذا كان لديك نوع ضخم على Stack (مثل `[u8; 65536]`) يُنقل كثيرًا بين الدوال، مرّره بالاستعارة (`&[u8]`) أو ضعه داخل `Box<[u8; 65536]>` ليصبح النقل 8 بايت فقط.
+> **تنبيه تخطيط الذاكرة (`size_of` / `align_of`):** تكلفة النقل والنسخ على Stack تتبع `size_of::<T>()` شاملةً بايتات **الحشو (`Padding`)** الناتجة عن المحاذاة (`align_of::<T>()`). لذا مع نوع ضخم مثل `[u8; 65536]`، مرّره بالاستعارة (`&[u8]`) أو خزّنه على الكومة (راجع `Box` في [2.5 المؤشرات الذكية](../level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md)).
 
 ## أربع قواعد أمنية وهندسية لا يضمنها `Drop` وحده
 
 1. **Rust الآمنة لا تمنع تسريب الذاكرة (`Memory Leaks are Safe`):** أمان الذاكرة يمنع UB (مثل Use-After-Free و Double Free)، لكنه لا يضمن تشغيل `Drop` دائمًا؛ إذ يمكن في Safe Rust منع تشغيل `Drop` عبر **`std::mem::forget(x)`** أو **`ManuallyDrop<T>`** أو عبر **دورات مراجع دائرية في `Rc`/`Arc`**. لذلك لا تبنِ سلامة الذاكرة في كود `unsafe` على افتراض أن `Drop` سيعمل حتمًا.
 2. **تأثير `panic = "abort"` على `Drop`:** تفعيل **`[profile.release] panic = "abort"`** (لتقليل حجم الثنائي أو في أنظمة معينة) يعطّل **تفكيك المكدّس (`Stack Unwinding`)** ويوقف العملية فورًا **متخطيًا تشغيل `Drop`** لكل المتغيرات الحية — فلا تُفرَّغ المخازن المؤقتة (`BufWriter`) ولا تُحذف الملفات المؤقتة ولا تُصفَّر الأسرار عند حدوث `panic!`.
 3. **تصفير الأسرار (`Zeroizing Secrets`):** تحرير `String` أو `Vec<u8>` عبر `Drop` يعيد الذاكرة للمخصّص **دون مسح بايتاتها**؛ فتبقى كلمات المرور ومفاتيح التشفير مكشوفة في RAM أو في تفريغ النواة (`Core Dump`). في الأنظمة الأمنية استخدم حزمة **`zeroize`** (`ZeroizeOnDrop`) لمسح البايتات الحساسة بكتابة غير قابلة للحذف بالتحسين (سنفصّلها في [9.2 التشفير وتصفير الأسرار](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)).
-4. **التمييز بين `non-Copy` و `Drop`:** تذكّر أن عدم تطبيق `Copy` لا يعني وجود `Drop` (مثل `&mut T`)، وأن `Copy` تشترط `Clone` (`pub trait Copy: Clone`)، وتنبيهات **`rustc`** المدمجة **`dropping_copy_types`** و **`dropping_references`** (المُفعّلة افتراضيًا) تكشف استدعاءات `drop()` غير المجدية.
+4. **التمييز بين `non-Copy` و `Drop`:** تذكّر أن عدم تطبيق `Copy` لا يعني وجود `Drop` (مثل `&mut T`)، وأن `Copy` تشترط `Clone`، وتنبيهات **`rustc`** المدمجة **`dropping_copy_types`** و **`dropping_references`** (المُفعّلة افتراضيًا) تكشف استدعاءات `drop()` غير المجدية.
 
 ## المجموعات الأساسية على الـ Heap: `Vec<T>` و`String` و`HashMap<K, V>`
 
@@ -173,24 +175,23 @@ v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
 ```rust
 use std::collections::HashMap;
 
-fn main() {
-    let mut services: Vec<String> = Vec::new();
-    services.push(String::from("auth"));
-    services.push(String::from("billing"));
-    services.push(String::from("auth"));
-    let total = services.len();
+let mut services: Vec<String> = Vec::new();
+services.push(String::from("auth"));
+services.push(String::from("billing"));
+services.push(String::from("auth"));
+let total = services.len();
 
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for svc in services {
-        // نستهلك services بالقيمة وننقل ملكية كل String مباشرةً إلى الجدول
-        let next = counts.get(svc.as_str()).copied().unwrap_or(0) + 1;
-        counts.insert(svc, next);
-    }
-
-    assert_eq!(counts.get("auth").copied(), Some(2));
-    assert_eq!(counts.get("billing").copied(), Some(1));
-    println!("total={total}, counts={counts:?}");
+let mut counts: HashMap<String, usize> = HashMap::new();
+for svc in services {
+    // نستهلك services بالقيمة وننقل ملكية كل String مباشرةً إلى الجدول
+    let next = counts.get(svc.as_str()).copied().unwrap_or(0) + 1;
+    counts.insert(svc, next);
 }
+
+assert_eq!(counts.get("auth").copied(), Some(2));
+assert_eq!(counts.get("billing").copied(), Some(1));
+println!("total={total}, auth={:?}", counts.get("auth"));
+// total=3, auth=Some(2)
 ```
 
 ## هرمية الذاكرة العتادية: لماذا الـ Stack أسرع من الـ Heap؟
@@ -269,15 +270,15 @@ fn append_tag(mut s: String) -> String {
     s
 }
 
-fn main() {
-    let scratch = vec![1u8; 64];
-    println!("حجم المخزن المؤقت: {}", scratch.len());
-    std::mem::drop(scratch); // تحرير مبكر فوري قبل متابعة العمل
+let scratch = vec![1u8; 64];
+println!("حجم المخزن المؤقت: {}", scratch.len());
+std::mem::drop(scratch); // تحرير مبكر فوري قبل متابعة العمل
 
-    let name = String::from("service");
-    let name = append_tag(name);
-    println!("{name}");
-}
+let name = String::from("service");
+let name = append_tag(name);
+println!("{name}");
+// حجم المخزن المؤقت: 64
+// service-v1
 ```
 
 </details>
