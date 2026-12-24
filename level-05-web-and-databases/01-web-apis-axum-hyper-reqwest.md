@@ -70,6 +70,7 @@ fn main() {
     st.in_flight.store(0, Ordering::Release);
     println!("router & backpressure verified");
 }
+// router & backpressure verified
 ```
 
 ### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع إنتاجي حقيقي
@@ -166,9 +167,11 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 
 ```rust
 use std::rc::Rc;
+
 fn require_send_sync<T: Send + Sync>(_: T) {}
+
 // ❌ تمرير Rc<T> كحالة مشتركة لخادم Axum متعدد الخيوط بدل Arc<T>
-fn main() { require_send_sync(Rc::new(String::from("cfg"))); } // E0277: `Rc<String>` is not Send/Sync
+require_send_sync(Rc::new(String::from("cfg"))); // E0277: `Rc<String>` is not Send/Sync
 ```
 
 **لماذا يفشل؟** معالجات `Axum` تعمل فوق `tokio` متعدد الخيوط وتشترط `Send + Sync + 'static`؛ استخدم **`Arc<T>`** (أو `Arc<RwLock<T>>` عند التعديل) بدل `Rc<T>`.
@@ -253,11 +256,9 @@ struct HttpRequest { body: Vec<u8> }
 fn extract_body(req: HttpRequest) -> Vec<u8> { req.body }
 
 // ❌ محاولة تمرير مستخرجَين يستهلكان جسم الطلب (مثل Json<T> ثم String)
-fn main() {
-    let req = HttpRequest { body: b"{}".to_vec() };
-    let _first = extract_body(req);
-    let _second = extract_body(req); // E0382: use of moved value: `req`
-}
+let req = HttpRequest { body: b"{}".to_vec() };
+let _first = extract_body(req);
+let _second = extract_body(req); // E0382: use of moved value: `req`
 ```
 
 **لماذا يفشل؟** أول مستخرج `FromRequest` ينقل ملكية `Request` (`Move`) ويستهلك دفق البايتات، فيستحيل استدعاء أي مستخرج لاحق يقرأ من `req` (`E0382`). إن أردت فحص التوقيع الخام **و** تحليل JSON معًا، اكتب مستخرجًا واحدًا يقرأ `Bytes` ثم يتحقق من HMAC ويفك `serde_json::from_slice`.
@@ -307,7 +308,8 @@ impl IntoResp for &'static str { fn into_resp(self) -> HttpResp { HttpResp(200) 
 fn bad_handler(ok: bool) -> impl IntoResp {
     if ok { "ok" } else { 500u16 } // E0308: `if` and `else` have incompatible types
 }
-fn main() { let _ = bad_handler(true).into_resp(); }
+
+let _ = bad_handler(true).into_resp();
 ```
 
 **لماذا يفشل؟** `impl IntoResponse` يتطلّب نوعًا ملموسًا واحدًا لكل مسارات الدالة (`E0308`). الحل الإنتاجي الأنقى هو إرجاع **`Result<Json<T>, AppError>`** مع تطبيق `IntoResponse` لـ `AppError` في مكان واحد، فتتخلص من تكرار `into_response()` وتحصل على `?` نظيف.
@@ -521,6 +523,7 @@ fn main() {
     assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v2,b""#), Err(412)); // If-Match يرفض ETag الضعيف!
     println!("REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified");
 }
+// REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified
 ```
 
 #### خطأ قريب: السماح لـ `If-Match` بقبول `ETag` ضعيف أو تجاهل اختلاف حمولة `Idempotency-Key`
@@ -530,9 +533,8 @@ fn main() {
 fn buggy_if_match(header: &str, current: &str) -> bool {
     header.trim_start_matches("W/") == current // خطأ: المقارنة الضعيفة لا تصلح لـ If-Match!
 }
-fn main() {
-    assert!(!buggy_if_match("W/\"v2\"", "\"v2\""), "If-Match must reject weak ETags with 412");
-}
+
+assert!(!buggy_if_match("W/\"v2\"", "\"v2\""), "If-Match must reject weak ETags with 412");
 ```
 
 **لماذا يفشل؟** معيار **RFC 9110** يشترط **المقارنة القوية** لـ `If-Match` (يرفض `W/"..."` بـ `412`) لأن وسمًا ضعيفًا لا يضمن تطابق البايتات، بينما يستخدم **المقارنة الضعيفة** في `If-None-Match` (`304`) فقط.
@@ -595,10 +597,9 @@ fn main() {
 fn from_env_or(var: &str, fallback: &str) -> String {
     std::env::var(var).unwrap_or_else(|_| fallback.to_string())
 }
-fn main() {
-    let secret = from_env_or("MISSING_PROD_JWT_SECRET", "dev-secret");
-    assert_ne!(secret, "dev-secret", "CWE-798: missing env var silently fell back to hardcoded secret!");
-}
+
+let secret = from_env_or("MISSING_PROD_JWT_SECRET", "dev-secret");
+assert_ne!(secret, "dev-secret", "CWE-798: missing env var silently fell back to hardcoded secret!");
 ```
 
 وعلى مستوى وقت الترجمة، يوضح المثال التالي كيف يمنع غلاف النوع الجديد (`EnvSecret`) تمرير سر نصي خام مباشرةً في الشيفرة:
@@ -606,10 +607,9 @@ fn main() {
 ```rust
 struct EnvSecret(String);
 fn connect(_token: &EnvSecret) {}
+
 // ❌ كتابة سر مباشر في الكود (Hardcoded Secret) بدل حقنه عبر البيئة أو Secret Manager
-fn main() {
-    connect("sk_live_hardcoded_secret"); // E0308: مرفوض وقت الترجمة؛ الأسرار تُحقن عبر البيئة/IAM فقط
-}
+connect("sk_live_hardcoded_secret"); // E0308: مرفوض وقت الترجمة؛ الأسرار تُحقن عبر البيئة/IAM فقط
 ```
 
 **لماذا يفشل؟** في المثال الأول (`// ❌ [runtime]`)، يُخفي `unwrap_or_else` غياب متغير البيئة ويُشغّل الإنتاج بسرّ ثابت قابل للتخمين (**CWE-798 / Fail-Open Auth Bypass**) بدل إيقاف الإقلاع فورًا. وفي المثال الثاني (`E0308`)، يفرض نوع الغلاف `EnvSecret` ألا تقبل دالة الاتصال نصًا خامًا `&str` مكتوبًا في الشيفرة، فيُلزم كل مستدعٍ بالمرور عبر `EnvSecret::from_env` ذات الفشل المغلق.
@@ -631,7 +631,8 @@ fn main() {
 
 ```rust
 fn admit(in_flight: usize, max: usize) -> u16 { if in_flight >= max { 503 } else { 200 } }
-fn main() { println!("req1={} | req2={}", admit(0, 1), admit(1, 1)); }
+
+println!("req1={} | req2={}", admit(0, 1), admit(1, 1));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -664,6 +665,7 @@ fn main() {
     );
     println!("content-type extractor ok");
 }
+// content-type extractor ok
 ```
 
 </details>

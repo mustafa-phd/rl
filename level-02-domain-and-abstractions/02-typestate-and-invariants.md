@@ -18,11 +18,9 @@ impl ValidPort {
     fn get(self) -> u16 { self.0 }
 }
 
-fn main() {
-    assert!(ValidPort::new(80).is_none());
-    let port = ValidPort::new(8080).unwrap();
-    assert_eq!(port.get(), 8080);
-}
+assert!(ValidPort::new(80).is_none());
+let port = ValidPort::new(8080).unwrap();
+assert_eq!(port.get(), 8080);
 ```
 
 ## لبنات `Typestate` المحصَّن (`mod sealed` و `PhantomData<fn() -> State>`)
@@ -110,6 +108,7 @@ fn main() {
     let port = ValidPort::new(8080).unwrap();
     let plan = deployment::ReleasePlan::new("edge-api").approve("release-ok").unwrap();
     println!("port={} | {}", port.get(), plan.read_manifest());
+    // port=8080 | خطة نشر معتمدة للخدمة edge-api
     let _archived = plan.archive(); // يستهلك خطة النشر نهائيًا ويمنع أي read_manifest بعدها
 }
 ```
@@ -177,7 +176,7 @@ fn main() {
 struct BrokenPlan<State> {
     service: String, // خطأ ترجمة E0392: type parameter `State` is never used
 }
-fn main() { let _ = BrokenPlan::<()> { service: "edge-api".into() }; }
+let _ = BrokenPlan::<()> { service: "edge-api".into() };
 ```
 
 إضافة الحقل `_state: PhantomData<State>` تخبر المترجم «عامل الهيكل كأنه يحمل علاقة منطقية مع `State`» مع تكلفة **0 بايت** في الذاكرة (**ZST — Zero-Sized Type**).
@@ -207,10 +206,8 @@ struct LeakyPlan<State> {
 fn assert_send<T: Send>(_: &T) {}
 
 // ❌ تسرّب !Send من العلامة الوهمية إلى خطة النشر رغم أن الحقل الوحيد هو String
-fn main() {
-    let p: LeakyPlan<ThreadPinned> = LeakyPlan { service: "edge-api".into(), _state: PhantomData };
-    assert_send(&p); // خطأ ترجمة E0277: `Rc<u8>` cannot be sent between threads safely
-}
+let p: LeakyPlan<ThreadPinned> = LeakyPlan { service: "edge-api".into(), _state: PhantomData };
+assert_send(&p); // خطأ ترجمة E0277: `Rc<u8>` cannot be sent between threads safely
 ```
 
 **الإصلاح النظيف:** استبدال `PhantomData<State>` بـ **`PhantomData<fn() -> State>`** يجعل `State` **متغيرًا طرديًا (`Covariant`)** مع فصل العلامة تمامًا عن الملكية وفحص `Drop` وتسرّب السمات التلقائية (`Send`/`Sync`):
@@ -228,12 +225,11 @@ struct SafePlan<State> {
 }
 fn assert_send<T: Send>(_: &T) {}
 
-fn main() {
-    let p: SafePlan<ThreadPinned> = SafePlan { service: "edge-api".into(), _state: PhantomData };
-    assert_send(&p); // ينجح! لأن fn() -> ThreadPinned يحقق Send + Sync دائمًا
-    let pinned = ThreadPinned(Rc::new(1));
-    println!("safe send plan for {} (pinned={})", p.service, pinned.0);
-}
+let p: SafePlan<ThreadPinned> = SafePlan { service: "edge-api".into(), _state: PhantomData };
+assert_send(&p); // ينجح! لأن fn() -> ThreadPinned يحقق Send + Sync دائمًا
+let pinned = ThreadPinned(Rc::new(1));
+println!("safe send plan for {} (pinned={})", p.service, pinned.0);
+// safe send plan for edge-api (pinned=1)
 ```
 
 ---
@@ -273,12 +269,11 @@ impl<Tag> TaggedPort<Tag> {
     fn raw(&self) -> u16 { self.raw }
 }
 
-fn main() {
-    let p = TaggedPort::<Tls>::new(443);
-    assert_eq!(size_of::<TaggedPort<Tls>>(), size_of::<u16>());
-    assert_eq!(align_of::<TaggedPort<Tls>>(), align_of::<u16>());
-    println!("tls_port={} ({}B)", p.raw(), size_of::<TaggedPort<Tls>>());
-}
+let p = TaggedPort::<Tls>::new(443);
+assert_eq!(size_of::<TaggedPort<Tls>>(), size_of::<u16>());
+assert_eq!(align_of::<TaggedPort<Tls>>(), align_of::<u16>());
+println!("tls_port={} ({}B)", p.raw(), size_of::<TaggedPort<Tls>>());
+// tls_port=443 (2B)
 ```
 
 ---
@@ -372,6 +367,7 @@ mod pipeline {
 fn main() {
     let p = pipeline::Pipeline::new("edge-api");
     println!("{p:?}");
+    // Pipeline { service: "edge-api", .. }
 }
 ```
 
@@ -510,6 +506,7 @@ fn main() {
     let mut f = fs_handle::FileHandle::new().open();
     f.write("OK");
     println!("saved={}", f.close().buf());
+    // saved=OK
 }
 ```
 </details>

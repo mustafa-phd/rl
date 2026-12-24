@@ -11,13 +11,11 @@
 ```rust
 use std::thread;
 
-fn main() {
-    let nums = [10, 20, 30, 40];
-    thread::scope(|s| {
-        s.spawn(|| assert_eq!(nums[..2].iter().sum::<i32>(), 30));
-        s.spawn(|| assert_eq!(nums[2..].iter().sum::<i32>(), 70));
-    }); // يُضمن انتهاء الخيطين هنا قبل إسقاط `nums`
-}
+let nums = [10, 20, 30, 40];
+thread::scope(|s| {
+    s.spawn(|| assert_eq!(nums[..2].iter().sum::<i32>(), 30));
+    s.spawn(|| assert_eq!(nums[2..].iter().sum::<i32>(), 70));
+}); // يُضمن انتهاء الخيطين هنا قبل إسقاط `nums`
 ```
 
 إلى جانب الخيوط المقيدة، تعتمد أنماط التزامن الحية بين الخيوط المستقلة على أربع لبنات صياغية:
@@ -65,6 +63,11 @@ fn main() {
     for h in handles { h.join().unwrap(); }
     println!("العدّاد={}", *counter.lock().unwrap());
 }
+// مجموع النصف الأول: 30 (قد يسبق الثاني أو يليه)
+// مجموع النصف الثاني: 70
+// معالجة: job-1
+// معالجة: job-2
+// العدّاد=4
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -74,12 +77,10 @@ use std::rc::Rc;
 use std::thread;
 
 // ❌ محاولة إرسال Rc<T> عبر خيط آخر (Rc لا يطبّق Send!)
-fn main() {
-    let shared = Rc::new(99);
-    thread::spawn(move || {
-        println!("{shared}"); // خطأ ترجمة E0277: `Rc<i32>` cannot be sent between threads safely
-    }).join().unwrap();
-}
+let shared = Rc::new(99);
+thread::spawn(move || {
+    println!("{shared}"); // خطأ ترجمة E0277: `Rc<i32>` cannot be sent between threads safely
+}).join().unwrap();
 ```
 
 **لماذا يفشل؟** `Rc<T>` يحدّث عدّاد المراجع بعمليات غير ذرّية لأجل سرعة الخيط الواحد؛ نقله لخيطين معًا يتلف العدّاد ويسبّب Use-After-Free. البديل هو **`Arc<T>`**.
@@ -136,10 +137,8 @@ use std::cell::RefCell;
 
 fn assert_send<T: Send>() {}
 
-fn main() {
-    assert_send::<RefCell<i32>>();
-    println!("تم التحقق بنجاح");
-}
+assert_send::<RefCell<i32>>();
+println!("تم التحقق بنجاح");
 ```
 
 <details>
@@ -182,6 +181,7 @@ fn main() {
     assert_eq!(total_errors, 3);
     println!("errors={total_errors}");
 }
+// errors=3
 ```
 
 </details>

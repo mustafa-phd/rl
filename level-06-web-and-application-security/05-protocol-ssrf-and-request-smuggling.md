@@ -20,10 +20,8 @@ fn unwrap_mapped_v4(v6: Ipv6Addr) -> bool {
     v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
 }
 
-fn main() {
-    let mapped = Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe); // ::ffff:169.254.169.254
-    assert!(unwrap_mapped_v4(mapped)); // يُكشف كعنوان IMDS محظور
-}
+let mapped = Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe); // ::ffff:169.254.169.254
+assert!(unwrap_mapped_v4(mapped)); // يُكشف كعنوان IMDS محظور
 ```
 
 ## مثال عملي: حارس `SSRF` (رفض النطاقات الخاصة و`IPv4-mapped IPv6`) وتثبيت `PinnedPublicEndpoint`
@@ -119,6 +117,7 @@ fn main() {
     assert_eq!(ep.host, "example.com");
     assert_eq!(ep.addr.port(), 443);
     println!("SSRF pinned endpoint guard verified");
+    // SSRF pinned endpoint guard verified
 }
 ```
 
@@ -173,11 +172,9 @@ async fn fetch_webhook_safely(
 struct PinnedPublicEndpoint(std::net::SocketAddr);
 fn dispatch_webhook(_ep: PinnedPublicEndpoint) {}
 
-fn main() {
-    let user_url = "http://169.254.169.254/latest/meta-data/";
-    // ❌ تمرير رابط المستخدم النصي مباشرة إلى مرسل الـ Webhook دون Resolve-Once + IP Check
-    dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&str`
-}
+let user_url = "http://169.254.169.254/latest/meta-data/";
+// ❌ تمرير رابط المستخدم النصي مباشرة إلى مرسل الـ Webhook دون Resolve-Once + IP Check
+dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&str`
 ```
 
 **لماذا يفشل؟** إجبار طبقة الشبكة على قبول `PinnedPublicEndpoint` فقط يمنع المطورين من تمرير روابط المستخدمين الخام مباشرة إلى `reqwest::get(url)` ويكفل مرور كل اتصال خارجي عبر فحص النطاقات الخاصة وتثبيت DNS.
@@ -292,6 +289,7 @@ fn main() {
     assert!(!is_valid_http_host_header("[::1]:00080"));
     assert!(!is_valid_http_host_header("api.example.com:+443"));
     println!("RFC 9110 Host & canonical port validator verified");
+    // RFC 9110 Host & canonical port validator verified
 }
 ```
 
@@ -393,6 +391,7 @@ fn main() {
     }
     assert_eq!(validate_http1_framing("GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"), Ok("no-body"));
     println!("RFC 9112 HTTP/1.1 framing invariants verified");
+    // RFC 9112 HTTP/1.1 framing invariants verified
 }
 ```
 
@@ -486,6 +485,7 @@ fn main() {
     }
     assert!(validate_h2_downgrade(&[("host", "api.example.com:443"), ("te", "trailers"), ("content-length", "5")], 5).is_ok());
     println!("RFC 9113 H2 downgrade smuggling invariants verified");
+    // RFC 9113 H2 downgrade smuggling invariants verified
 }
 ```
 
@@ -520,16 +520,14 @@ fn is_public_ip_mini(ip: IpAddr) -> bool {
     }
 }
 
-fn main() {
-    let cases = [
-        IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe)), // ::ffff:169.254.169.254
-        "64:ff9b::169.254.169.254".parse().unwrap(),                       // NAT64
-        "93.184.216.34".parse().unwrap(),                                  // Public IPv4
-        "2606:4700:4700::1111".parse().unwrap(),                           // Global Unicast IPv6
-    ];
-    for ip in cases {
-        println!("{ip} => {}", is_public_ip_mini(ip));
-    }
+let cases = [
+    IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe)), // ::ffff:169.254.169.254
+    "64:ff9b::169.254.169.254".parse().unwrap(),                       // NAT64
+    "93.184.216.34".parse().unwrap(),                                  // Public IPv4
+    "2606:4700:4700::1111".parse().unwrap(),                           // Global Unicast IPv6
+];
+for ip in cases {
+    println!("{ip} => {}", is_public_ip_mini(ip));
 }
 ```
 
@@ -572,6 +570,7 @@ fn main() {
     assert!(check_smuggling_headers(&[("Content-Length", "6"), ("Transfer-Encoding", "chunked")]).is_err());
     assert!(check_smuggling_headers(&[("Transfer-Encoding", "xchunked")]).is_err());
     println!("HTTP smuggling header guard verified");
+    // HTTP smuggling header guard verified
 }
 ```
 

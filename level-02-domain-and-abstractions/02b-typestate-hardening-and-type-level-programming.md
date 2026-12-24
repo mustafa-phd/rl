@@ -24,10 +24,8 @@ impl<Unit, const N: usize> VecN<Unit, N> {
     }
 }
 
-fn main() {
-    let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
-    assert_eq!(d.vals, [4.0, 6.0]);
-}
+let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
+assert_eq!(d.vals, [4.0, 6.0]);
 ```
 
 ## مثال عملي: بوابة النشر المحصَّنة بـ `mod sealed` والحقول الخاصة
@@ -89,6 +87,7 @@ fn main() {
     assert_eq!(approved.manifest(), "release:edge-api");
     assert_eq!(std::mem::size_of::<release_hardened::Approved>(), 0);
     println!("hardened={}", approved.manifest());
+    // hardened=release:edge-api
 }
 ```
 
@@ -120,8 +119,6 @@ mod release_hardened {
 // ❌ محاولة تنفيذ السمة المختومة لنوع خارجي
 struct ForgedOverride;
 impl release_hardened::ReleaseState for ForgedOverride {} // خطأ ترجمة E0277: `ForgedOverride: Sealed` غير متحقق!
-
-fn main() {}
 ```
 
 ثانيًا، تمنع الحقول الخاصة داخل `ReleaseGate` بناء `ReleaseGate<Approved>` حرفيًا من خارج الوحدة:
@@ -221,6 +218,7 @@ fn main() {
     };
     assert_eq!(forged.manifest(), "release:prod-db"); // تم تجاوز الاعتماد بالكامل!
     println!("bypassed={}", forged.manifest());
+    // bypassed=release:prod-db
 }
 ```
 
@@ -314,6 +312,7 @@ fn main() {
         .build();
     assert_eq!(cfg.endpoint(), "api.internal:443");
     println!("tls={}", cfg.endpoint());
+    // tls=api.internal:443
 }
 ```
 
@@ -384,11 +383,9 @@ impl<Unit, const N: usize> VecN<Unit, N> {
     fn add(self, rhs: Self) -> Self { Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i])) }
 }
 // ❌ جمع متجه ثنائي الأبعاد مع متجه ثلاثي الأبعاد
-fn main() {
-    let a = VecN::<Meters, 2>::new([1.0, 2.0]);
-    let b = VecN::<Meters, 3>::new([3.0, 4.0, 5.0]);
-    let _ = a.add(b); // خطأ ترجمة E0308: expected `VecN<Meters, 2>`, found `VecN<Meters, 3>`
-}
+let a = VecN::<Meters, 2>::new([1.0, 2.0]);
+let b = VecN::<Meters, 3>::new([3.0, 4.0, 5.0]);
+let _ = a.add(b); // خطأ ترجمة E0308: expected `VecN<Meters, 2>`, found `VecN<Meters, 3>`
 ```
 
 **لماذا يفشل؟** لأن `const N` جزء من هوية النوع، فيرى المترجم `VecN<Meters, 2>` و `VecN<Meters, 3>` نوعين متنافرين تمامًا (**`E0308`**) دون أي فحص طول وقت التشغيل.
@@ -415,11 +412,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-fn main() {
-    assert!(constant_time_eq(b"s3cr3t", b"s3cr3t"));
-    assert!(!constant_time_eq(b"s3cr3t", b"s3cr3x"));
-    println!("ct_eq_verified=true");
-}
+assert!(constant_time_eq(b"s3cr3t", b"s3cr3t"));
+assert!(!constant_time_eq(b"s3cr3t", b"s3cr3x"));
+println!("ct_eq_verified=true");
+// ct_eq_verified=true
 ```
 
 2. **خطر اشتقاق `Clone` أو `Copy` أو `Default` على مقابض `Typestate` الأفينية:** تعتمد سلامة `Typestate` على استهلاك المقبض مرة واحدة عبر `self`؛ فاشتقاق `Clone` أو `Copy` يسمح باستنساخه قبل الانتقال وتكرار العملية (**Replay / State Duplication**)، بينما قد يبني `Default` حالة غير صالحة متجاوزًا `new`.
@@ -502,16 +498,14 @@ struct VecN<Unit, const N: usize> {
     _u: PhantomData<fn() -> Unit>,
 }
 
-fn main() {
-    let v = VecN::<Meters, 3> { vals: [1.0, 2.0, 3.0], _u: PhantomData };
-    println!(
-        "marker={} | VecN={} | array={} | first={}",
-        size_of::<release_hardened::Approved>(),
-        size_of::<VecN<Meters, 3>>(),
-        size_of::<[f64; 3]>(),
-        v.vals[0]
-    );
-}
+let v = VecN::<Meters, 3> { vals: [1.0, 2.0, 3.0], _u: PhantomData };
+println!(
+    "marker={} | VecN={} | array={} | first={}",
+    size_of::<release_hardened::Approved>(),
+    size_of::<VecN<Meters, 3>>(),
+    size_of::<[f64; 3]>(),
+    v.vals[0]
+);
 ```
 <details><summary>تحقق من توقعك</summary>
 
@@ -598,6 +592,7 @@ fn main() {
         .build();
     assert_eq!(client.summary(), "audit://siem.corp:8443");
     println!("{}", client.summary());
+    // audit://siem.corp:8443
 }
 ```
 </details>

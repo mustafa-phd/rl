@@ -30,10 +30,8 @@ fn split_subject(raw: &str) -> Result<(String, &str), &'static str> {
     Ok((iss.trim_end_matches('/').to_ascii_lowercase(), sub))
 }
 
-fn main() {
-    assert_eq!(split_subject(" IdP.Example/#Usr_1 "), Ok(("idp.example".into(), "Usr_1")));
-    assert!(split_subject("idp.example#usr\u{200B}1").is_err());
-}
+assert_eq!(split_subject(" IdP.Example/#Usr_1 "), Ok(("idp.example".into(), "Usr_1")));
+assert!(split_subject("idp.example#usr\u{200B}1").is_err());
 ```
 
 ## مثال عملي: تطبيع معرّف الهوية الموحَّد وخط أنابيب مصادقة `MFA` بـ `Typestate`
@@ -99,6 +97,7 @@ fn main() {
     assert!(CanonicalSubjectId::parse(&format!("{}#sub", "a".repeat(129))).is_err()); // issuer > 128
     assert!(CanonicalSubjectId::parse(&format!("idp.corp#{}", "x".repeat(193))).is_err()); // sub > 192
     println!("CanonicalSubjectId verified: {}", id.composite);
+    // CanonicalSubjectId verified: idp.corp.example#usr_9A2f-41
 }
 ```
 
@@ -220,6 +219,7 @@ fn main() {
     let elevated = primary.elevate("482910", &otp).unwrap();
     assert_eq!(rotate_signing_key(&elevated, "kms-2026"), "rot-sess-42:kms-2026");
     println!("three-state verifier-gated typestate verified: {}", elevated.token());
+    // three-state verifier-gated typestate verified: rot-sess-42
 }
 ```
 
@@ -253,12 +253,10 @@ impl<T> fmt::Display for Redacted<T> {
     }
 }
 
-fn main() {
-    let tok = Redacted::wrap("sk_live_secret_token");
-    assert_eq!(format!("{tok:?}"), "[REDACTED]");
-    assert_eq!(format!("{tok}"), "[REDACTED]");
-    assert_eq!(*tok.reveal(), "sk_live_secret_token");
-}
+let tok = Redacted::wrap("sk_live_secret_token");
+assert_eq!(format!("{tok:?}"), "[REDACTED]");
+assert_eq!(format!("{tok}"), "[REDACTED]");
+assert_eq!(*tok.reveal(), "sk_live_secret_token");
 ```
 
 - **مقارنة `OTP` الإنتاجية بـ `subtle` وثوابت فك تشفير `JWT` الصارم:**
@@ -433,11 +431,9 @@ fn is_safe_strict(uri: &str, allowlist: &[&str]) -> bool {
     allowlist.contains(&uri)
 }
 
-fn main() {
-    let evil = "https://app.example.com/callback.evil.com/steal";
-    let allow = ["https://app.example.com/callback"];
-    println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow));
-}
+let evil = "https://app.example.com/callback.evil.com/steal";
+let allow = ["https://app.example.com/callback"];
+println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -505,6 +501,7 @@ fn main() {
     let mut g3 = OtpGuard::new(*b"930174", 3);
     assert_eq!(g3.verify(&long_candidate), VerifyResult::Invalid);
     println!("OtpGuard verified");
+    // OtpGuard verified
 }
 ```
 

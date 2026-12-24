@@ -19,11 +19,9 @@ impl<T> Scoped<T> {
     }
 }
 
-fn main() {
-    let inv = Scoped { tenant_id: 1, inner: "Q4-Invoice" };
-    assert_eq!(inv.get_for(1), Some(&"Q4-Invoice"));
-    assert_eq!(inv.get_for(2), None); // مستأجر آخر لا يرى البيانات أبدًا
-}
+let inv = Scoped { tenant_id: 1, inner: "Q4-Invoice" };
+assert_eq!(inv.get_for(1), Some(&"Q4-Invoice"));
+assert_eq!(inv.get_for(2), None); // مستأجر آخر لا يرى البيانات أبدًا
 ```
 
 ## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Redacted<T>`، وتصنيف محفّزات صيغ `TSV`/`CSV`
@@ -130,6 +128,7 @@ fn main() {
     assert!(fetch_invoice(&db, &actor, 102).is_none());
     assert_eq!(fetch_invoice(&db, &actor, 101).unwrap().memo, "Q4");
     println!("TenantScoped BOLA & sealed Actor verified");
+    // TenantScoped BOLA & sealed Actor verified
 }
 ```
 
@@ -189,6 +188,7 @@ fn main() {
     assert_eq!(classify_tsv_audit_cell("\x00@SUM(A1)"), AuditCellRisk::FormulaTrigger('@'));
     assert_eq!(classify_tsv_audit_cell("\u{200F}مرحبا"), AuditCellRisk::Safe);
     println!("TSV audit formula-trigger classifier verified");
+    // TSV audit formula-trigger classifier verified
 }
 ```
 
@@ -272,10 +272,8 @@ struct AuthConfig {
     db_password: Redacted<String>, // ❌ خطأ ترجمة E0277: `Redacted<String>` doesn't implement `Debug`
 }
 
-fn main() {
-    let cfg = AuthConfig { db_password: Redacted("s3cr3t!".into()) };
-    println!("{cfg:?}");
-}
+let cfg = AuthConfig { db_password: Redacted("s3cr3t!".into()) };
+println!("{cfg:?}");
 ```
 
 **لماذا يفشل؟** عدم اشتقاق `Debug` لنوع `Redacted<T>` (أو تطبيقه يدويًا لإرجاع `"[REDACTED]"`) يجبر المترجم على منع طباعة أي هيكل يحتوي أسرارًا في السجلات أو رسائل الخطأ عن طريق الخطأ!
@@ -351,16 +349,14 @@ fn is_public_asset_allowed(rel_path: &str) -> bool {
     !has_hidden_segment && !has_blocked_ext
 }
 
-fn main() {
-    println!(
-        "{} {} {} {} {}",
-        is_public_asset_allowed("images/logo.png"),
-        is_public_asset_allowed(".git/HEAD"),
-        is_public_asset_allowed("static/.env"),
-        is_public_asset_allowed(r"static\.git\HEAD"),
-        is_public_asset_allowed("downloads/db-backup.tar.gz"),
-    );
-}
+println!(
+    "{} {} {} {} {}",
+    is_public_asset_allowed("images/logo.png"),
+    is_public_asset_allowed(".git/HEAD"),
+    is_public_asset_allowed("static/.env"),
+    is_public_asset_allowed(r"static\.git\HEAD"),
+    is_public_asset_allowed("downloads/db-backup.tar.gz"),
+);
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -392,6 +388,7 @@ fn main() {
     assert!(PageLimit::try_new(0).is_err());
     assert_eq!(PageLimit::try_new(10_000).unwrap().get(), 50);
     println!("PageLimit verified");
+    // PageLimit verified
 }
 ```
 
@@ -490,6 +487,7 @@ fn main() {
     trailing.extend_from_slice(b"junk");
     assert!(strip_jpeg_exif_segments(&trailing).is_err());
     println!("EXIF stripper verified");
+    // EXIF stripper verified
 }
 ```
 

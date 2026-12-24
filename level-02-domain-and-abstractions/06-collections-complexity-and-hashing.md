@@ -11,13 +11,11 @@
 ```rust
 use std::collections::HashMap;
 
-fn main() {
-    let mut freq: HashMap<&str, u32> = HashMap::new();
-    for word in ["rust", "sys", "rust", "sec", "rust"] {
-        *freq.entry(word).or_insert(0) += 1;
-    }
-    assert_eq!(freq["rust"], 3);
+let mut freq: HashMap<&str, u32> = HashMap::new();
+for word in ["rust", "sys", "rust", "sec", "rust"] {
+    *freq.entry(word).or_insert(0) += 1;
 }
+assert_eq!(freq["rust"], 3);
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -26,10 +24,8 @@ fn main() {
 use std::collections::HashMap;
 
 // ❌ استخدام f64 كمفتاح في HashMap
-fn main() {
-    let mut scores: HashMap<f64, &str> = HashMap::new();
-    scores.insert(9.5, "alice"); // خطأ ترجمة E0599: `f64` لا يطبّق `Eq` ولا `Hash` (بسبب NaN != NaN)
-}
+let mut scores: HashMap<f64, &str> = HashMap::new();
+scores.insert(9.5, "alice"); // خطأ ترجمة E0599: `f64` لا يطبّق `Eq` ولا `Hash` (بسبب NaN != NaN)
 ```
 
 **لماذا يفشل؟** مفاتيح `HashMap` تتطلب `Eq + Hash`؛ والعدد العشري `f64` يخرق الانعكاس لأن `NaN != NaN`، مما يفسد جدول التجزئة. استخدم أعدادًا صحيحة مُقاسة (مثل السنتات `u64`) أو غلافًا مرتّبًا للـ floats.
@@ -65,6 +61,7 @@ fn main() {
     let top = alerts.pop();
 
     println!("well_known={well_known:?} | mid={mid_ports:?} | first={first:?} | top={top:?}");
+    // well_known=[(22, "ssh"), (80, "http"), (443, "https")] | mid=[80, 443] | first=Some("req1") | top=Some((9, "critical"))
 }
 ```
 
@@ -96,14 +93,13 @@ impl Borrow<str> for ServiceName {
     fn borrow(&self) -> &str { &self.0 }
 }
 
-fn main() {
-    let mut ports: HashMap<ServiceName, u16> = HashMap::new();
-    ports.insert(ServiceName("auth".into()), 8443);
+let mut ports: HashMap<ServiceName, u16> = HashMap::new();
+ports.insert(ServiceName("auth".into()), 8443);
 
-    // بحث بـ &str مباشرةً: 0 تخصيصات Heap!
-    assert_eq!(ports.get("auth"), Some(&8443));
-    println!("auth_port={:?}", ports.get("auth"));
-}
+// بحث بـ &str مباشرةً: 0 تخصيصات Heap!
+assert_eq!(ports.get("auth"), Some(&8443));
+println!("auth_port={:?}", ports.get("auth"));
+// auth_port=Some(8443)
 ```
 
 ### خطأ قريب: غياب `Borrow<str>` يمنع البحث بـ `&str`
@@ -115,11 +111,9 @@ use std::collections::HashMap;
 struct RawKey(String); // لا يطبّق Borrow<str>
 
 // ❌ محاولة البحث بـ &str على مفتاح مخصص دون Borrow<str>
-fn main() {
-    let mut map: HashMap<RawKey, u16> = HashMap::new();
-    map.insert(RawKey("auth".into()), 443);
-    println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: Borrow<str>` is not satisfied
-}
+let mut map: HashMap<RawKey, u16> = HashMap::new();
+map.insert(RawKey("auth".into()), 443);
+println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: Borrow<str>` is not satisfied
 ```
 
 **لماذا يفشل؟** دون تطبيق `Borrow<str>` على `RawKey`، لا يضمن المترجم أن تجزئة `"auth"` تطابق تجزئة `RawKey("auth")` فيرفض الاستدعاء بـ **`E0277`**.
@@ -193,13 +187,12 @@ impl Hasher for FnvHasher {
     fn finish(&self) -> u64 { self.0 }
 }
 
-fn main() {
-    let mut internal: HashMap<u64, &str, BuildHasherDefault<FnvHasher>> =
-        HashMap::with_hasher(BuildHasherDefault::default());
-    internal.insert(101, "worker-a");
-    internal.insert(202, "worker-b");
-    println!("101 -> {:?}", internal.get(&101));
-}
+let mut internal: HashMap<u64, &str, BuildHasherDefault<FnvHasher>> =
+    HashMap::with_hasher(BuildHasherDefault::default());
+internal.insert(101, "worker-a");
+internal.insert(202, "worker-b");
+println!("101 -> {:?}", internal.get(&101));
+// 101 -> Some("worker-a")
 ```
 
 ---
@@ -233,13 +226,11 @@ fn main() {
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-fn main() {
-    let mut min_heap = BinaryHeap::from([Reverse(30), Reverse(10), Reverse(20)]);
-    while let Some(Reverse(v)) = min_heap.pop() {
-        print!("{v} ");
-    }
-    println!();
+let mut min_heap = BinaryHeap::from([Reverse(30), Reverse(10), Reverse(20)]);
+while let Some(Reverse(v)) = min_heap.pop() {
+    print!("{v} ");
 }
+println!();
 ```
 <details>
 <summary>تحقق من توقعك</summary>
@@ -282,6 +273,7 @@ fn main() {
     assert_eq!(sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3), Some(19));
     assert_eq!(sliding_window_max_sum(&[1, 2], 5), None);
     println!("max_sum={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
+    // max_sum=Some(19)
 }
 ```
 </details>

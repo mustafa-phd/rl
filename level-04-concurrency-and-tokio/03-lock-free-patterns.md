@@ -11,11 +11,9 @@
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn main() {
-    let state = AtomicU64::new(1);
-    assert_eq!(state.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst), Ok(1));
-    assert_eq!(state.compare_exchange(1, 3, Ordering::SeqCst, Ordering::SeqCst), Err(2));
-}
+let state = AtomicU64::new(1);
+assert_eq!(state.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst), Ok(1));
+assert_eq!(state.compare_exchange(1, 3, Ordering::SeqCst, Ordering::SeqCst), Err(2));
 ```
 
 عند وضع `CAS` داخل حلقة إعادة محاولة، نفضّل **`compare_exchange_weak`** لأنها أسرع على معماريات `LL/SC` مثل ARM64 (حيث تسمح بفشل عارض `Spurious Failure` تتولى الحلقة إعادته تلقائيًا). ولأن فشل `CAS` الحقيقي يعني أن خيطًا آخر قد عدّل القيمة بنجاح، فإن الخوارزمية المبنية على حلقة `CAS` الخالصة تُعدّ **`Lock-Free`** حقيقية (لا يجمّد توقف خيط واحد بقية الخيوط)، بخلاف القفل الدوراني **`SpinLock<T>`** الذي يظل حاجزًا (`Blocking`).
@@ -57,6 +55,7 @@ fn main() {
     assert_eq!(PEAK.load(Ordering::Relaxed), 92);
     println!("peak={}", PEAK.load(Ordering::Relaxed));
 }
+// peak=92
 ```
 
 - **`target.compare_exchange_weak(cur, candidate, success, failure) -> Result<u64, u64>`:** تُعيد `Ok(prev)` عند نجاح الاستبدال الذرّي أو `Err(actual)` بالقيمة الفعلية الحالية في الذاكرة لتحديث `cur` فورًا دون قراءة `load` إضافية.
@@ -148,6 +147,7 @@ fn main() {
     assert_eq!(sum, 225);
     println!("sum={sum}");
 }
+// sum=225
 ```
 
 ### خطأ قريب (Near-Miss): مشاركة `&SpinGuard<'_, Cell<u64>>` عبر الخيوط (`E0277`)
@@ -277,6 +277,7 @@ fn main() {
     assert_eq!(pt.read(), (50, 500));
     println!("seqlock={:?}", pt.read());
 }
+// seqlock=(50, 500)
 ```
 
 - **أمان الكاتب وحجم العدّاد وخطر مجاعة القارئ في `Seqlock`:**
@@ -302,13 +303,11 @@ fn main() {
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn main() {
-    let x = AtomicU64::new(10);
-    let res = x.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
-        (v >= 5).then_some(v - 5)
-    });
-    println!("res={res:?}, now={}", x.load(Ordering::Relaxed));
-}
+let x = AtomicU64::new(10);
+let res = x.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+    (v >= 5).then_some(v - 5)
+});
+println!("res={res:?}, now={}", x.load(Ordering::Relaxed));
 ```
 
 <details>
@@ -346,6 +345,7 @@ fn main() {
     assert_eq!(balance.load(Ordering::Relaxed), 10);
     println!("successes={successes}, remaining={}", balance.load(Ordering::Relaxed));
 }
+// successes=3, remaining=10
 ```
 
 </details>

@@ -22,11 +22,9 @@ fn burn_challenge(pending: &mut HashSet<&'static str>, ch: &str) -> Result<(), &
     Ok(())
 }
 
-fn main() {
-    let mut pending = HashSet::from(["ch-1"]);
-    assert_eq!(burn_challenge(&mut pending, "ch-1"), Ok(()));
-    assert!(burn_challenge(&mut pending, "ch-1").is_err()); // محترق فور أول استخدام
-}
+let mut pending = HashSet::from(["ch-1"]);
+assert_eq!(burn_challenge(&mut pending, "ch-1"), Ok(()));
+assert!(burn_challenge(&mut pending, "ch-1").is_err()); // محترق فور أول استخدام
 ```
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
@@ -110,6 +108,7 @@ fn main() {
     assert_eq!(gate.verify_and_burn(&bad_origin), Err("origin mismatch"));
     assert_eq!(gate.verify_and_burn(&AssertionHeader { challenge: "ch-2", ..ok }), Err("unknown or replayed challenge"));
     println!("WebAuthn challenge burn & origin/UV gate passed");
+    // WebAuthn challenge burn & origin/UV gate passed
 }
 ```
 
@@ -171,6 +170,7 @@ fn main() {
         Err("credential is frozen due to suspected cloning")
     );
     println!("WebAuthn signCount freeze & synced passkey check passed");
+    // WebAuthn signCount freeze & synced passkey check passed
 }
 ```
 
@@ -228,6 +228,7 @@ fn main() {
     );
     assert_eq!(tracker.record_slot("dev-a", 58_000_101, 58_000_100, 1), Ok(()));
     println!("OTP window tracker verified");
+    // OTP window tracker verified
 }
 ```
 
@@ -294,14 +295,12 @@ fn accept_sensitive_webauthn_naive(flags: u8, require_uv: bool) -> bool {
     (flags & FLAG_UP) != 0 // خطأ: تجاهل require_uv يخفض Passkey إلى عامل حيازة فقط!
 }
 
-fn main() {
-    let touch_only_flags = FLAG_UP;
-    assert!(
-        !accept_sensitive_webauthn_naive(touch_only_flags, true),
-        "Accepted UP-only assertion when UV was required!"
-    );
-    let _ = FLAG_UV;
-}
+let touch_only_flags = FLAG_UP;
+assert!(
+    !accept_sensitive_webauthn_naive(touch_only_flags, true),
+    "Accepted UP-only assertion when UV was required!"
+);
+let _ = FLAG_UV;
 ```
 
 **لماذا يفشل؟** عند إلزام `require_uv = true` (مثل تحويل مالي أو تعديل إعدادات الأمان)، فإن الاكتفاء بعلم `UP` (`0x01`) يعني أن أي شخص سرق المفتاح العتادي أو الجهاز المفتوح يكفيه لمسة زر دون بصمة أو `PIN` (`FLAG_UV = 0x04`)؛ يجب فرض `(flags & FLAG_UV) != 0` صراحةً كلما كانت السياسة تتطلب تحقق المستخدم.
@@ -394,14 +393,12 @@ fn check_sign_count(last: u32, incoming: u32, is_synced: bool) -> &'static str {
     }
 }
 
-fn main() {
-    println!(
-        "{} | {} | {}",
-        check_sign_count(0, 0, true),
-        check_sign_count(5, 6, false),
-        check_sign_count(6, 6, false),
-    );
-}
+println!(
+    "{} | {} | {}",
+    check_sign_count(0, 0, true),
+    check_sign_count(5, 6, false),
+    check_sign_count(6, 6, false),
+);
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -444,6 +441,7 @@ fn main() {
     assert!(!detector.record_failed_login(102, 0xDEAD_BEEF));
     assert!(detector.record_failed_login(103, 0xDEAD_BEEF));
     println!("Password spraying detector verified");
+    // Password spraying detector verified
 }
 ```
 

@@ -52,29 +52,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### محاكاة محلية (بـ `std` فقط) للضغط العكسي والإيقاف النظيف
 ```rust
 use std::sync::mpsc;
-fn main() {
-    let (tx, rx) = mpsc::sync_channel::<&str>(2); // سعة 2 تفرض Backpressure
-    tx.try_send("req-1").unwrap(); tx.try_send("req-2").unwrap();
-    assert!(tx.try_send("req-3").is_err()); // القناة ممتلئة: لا تخصيص غير محدود!
-    drop(tx); // إغلاق المرسل يُنهي حلقة المستقبِل بنظافة (Graceful Drain)
-    let drained: Vec<_> = rx.iter().collect();
-    assert_eq!(drained, vec!["req-1", "req-2"]);
-    println!("drained={} (clean shutdown)", drained.len());
-}
+
+let (tx, rx) = mpsc::sync_channel::<&str>(2); // سعة 2 تفرض Backpressure
+tx.try_send("req-1").unwrap(); tx.try_send("req-2").unwrap();
+assert!(tx.try_send("req-3").is_err()); // القناة ممتلئة: لا تخصيص غير محدود!
+drop(tx); // إغلاق المرسل يُنهي حلقة المستقبِل بنظافة (Graceful Drain)
+let drained: Vec<_> = rx.iter().collect();
+assert_eq!(drained, vec!["req-1", "req-2"]);
+println!("drained={} (clean shutdown)", drained.len());
+// drained=2 (clean shutdown)
 ```
 
 ### خطأ قريب (Near-Miss 1): تمرير نوع غير `Send` (`Rc`) عبر حدود مهمة متزامنة
 <!-- verify: uncoded-compile-fail -->
 ```rust
 use std::rc::Rc;
+
 fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
-fn main() {
-    let shared = Rc::new(10); // Rc غير آمن للنقل بين خيوط العمل (!Send)
-    spawn_like(async move {
-        // ❌ خطأ ترجمة: future cannot be sent between threads safely (future created by async block is not Send)
-        println!("{}", shared);
-    });
-}
+
+let shared = Rc::new(10); // Rc غير آمن للنقل بين خيوط العمل (!Send)
+spawn_like(async move {
+    // ❌ خطأ ترجمة: future cannot be sent between threads safely (future created by async block is not Send)
+    println!("{}", shared);
+});
 ```
 **لماذا يفشل؟** في **Work-Stealing Multi-Thread Runtime** قد تُنقل المهمة لتنفيذها أو استكمالها على خيط آخر؛ لذا يشترط `tokio::spawn` أن تكون كل القيم الملتقطة داخل `async move` أو المحتجزة عبر `.await` محقِّقةً لقيد **`Send + 'static`** (راجع شرح `Send` و `T: 'static` في [الدرس 4.1](01-threads-channels-and-sync.md)). هنا التُقطت `Rc<i32>` داخل `async move` ففشل الـ `Future` في تحقيق `Send`؛ استبدل `Rc` بـ `Arc`.
 
@@ -90,16 +90,14 @@ use std::sync::{Arc, Mutex};
 
 fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
 
-fn main() {
-    let counter = Arc::new(Mutex::new(0u32));
-    spawn_like(async move {
-        let mut guard = counter.lock().unwrap(); // MutexGuard<'_, u32> هو !Send
-        *guard += 1;
-        // ❌ خطأ ترجمة: future cannot be sent between threads safely لأن guard حيّ عبر .await!
-        std::future::ready(()).await;
-        drop(guard); // متأخر جدًا: guard ما زال مخزّنًا في حالة الـ enum أثناء التعليق
-    });
-}
+let counter = Arc::new(Mutex::new(0u32));
+spawn_like(async move {
+    let mut guard = counter.lock().unwrap(); // MutexGuard<'_, u32> هو !Send
+    *guard += 1;
+    // ❌ خطأ ترجمة: future cannot be sent between threads safely لأن guard حيّ عبر .await!
+    std::future::ready(()).await;
+    drop(guard); // متأخر جدًا: guard ما زال مخزّنًا في حالة الـ enum أثناء التعليق
+});
 ```
 
 **التصحيح الدقيق وقواعد عمر المؤقّتات (`Temporary Lifetime Extension` في Rust 2024):**
@@ -515,29 +513,27 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
 // ❌ [runtime] حذف المهمة فور سحبها قبل حفظ الأثر الجانبي يُضيعها نهائيًا عند سقوط العامل!
 use std::collections::VecDeque;
 
-fn main() {
-    let mut queue = VecDeque::from(["charge-order-101", "charge-order-102"]);
-    let mut committed_orders = Vec::new();
+let mut queue = VecDeque::from(["charge-order-101", "charge-order-102"]);
+let mut committed_orders = Vec::new();
 
-    // العامل يسحب المهمة الأولى ويحذفها من الطابور قبل التنفيذ (ACK-before-commit)
-    let job1 = queue.pop_front().unwrap();
-    let worker_crashed_before_commit = true;
-    if !worker_crashed_before_commit {
-        committed_orders.push(job1);
-    }
-    // بعد إعادة التشغيل يكمل عامل جديد ما تبقى في الطابور فقط
-    while let Some(job) = queue.pop_front() {
-        committed_orders.push(job);
-    }
-
-    // ❌ يفشل وقت التشغيل: "charge-order-101" اختفت للأبد ولم تُنفَّذ!
-    assert_eq!(
-        committed_orders.len(),
-        2,
-        "فقدان صامت للمهمة: نُفّذت {} من أصل 2 فقط!",
-        committed_orders.len()
-    );
+// العامل يسحب المهمة الأولى ويحذفها من الطابور قبل التنفيذ (ACK-before-commit)
+let job1 = queue.pop_front().unwrap();
+let worker_crashed_before_commit = true;
+if !worker_crashed_before_commit {
+    committed_orders.push(job1);
 }
+// بعد إعادة التشغيل يكمل عامل جديد ما تبقى في الطابور فقط
+while let Some(job) = queue.pop_front() {
+    committed_orders.push(job);
+}
+
+// ❌ يفشل وقت التشغيل: "charge-order-101" اختفت للأبد ولم تُنفَّذ!
+assert_eq!(
+    committed_orders.len(),
+    2,
+    "فقدان صامت للمهمة: نُفّذت {} من أصل 2 فقط!",
+    committed_orders.len()
+);
 ```
 
 **لماذا يفشل وقت التشغيل؟** إزالة الصف من الطابور (`DELETE` / `pop_front`) قبل إتمام الأثر الجانبي يعني أن أي انهيار (`OOMKill`/`SIGKILL`) بعد السحب يمحو المهمة بلا أثر ولا إعادة محاولة.
@@ -563,16 +559,16 @@ fn main() {
 لماذا ينجح هذا الكود الذي يستخدم `std::sync::Mutex` داخل `async` مع شرط `Send`؟
 ```rust
 use std::sync::{Arc, Mutex};
+
 fn assert_send<F: std::future::Future + Send>(_f: F) {}
-fn main() {
-    let counter = Arc::new(Mutex::new(0u32));
-    let c = Arc::clone(&counter);
-    assert_send(async move {
-        { let mut guard = c.lock().unwrap(); *guard += 1; }
-        std::future::ready(()).await;
-    });
-    println!("Send future verified");
-}
+
+let counter = Arc::new(Mutex::new(0u32));
+let c = Arc::clone(&counter);
+assert_send(async move {
+    { let mut guard = c.lock().unwrap(); *guard += 1; }
+    std::future::ready(()).await;
+});
+println!("Send future verified");
 ```
 <details><summary>تحقق من توقعك</summary>
 
@@ -595,6 +591,7 @@ fn main() {
     let _fut = assert_send(fetch_with_lock(data));
     println!("lock-safe async fn compiled");
 }
+// lock-safe async fn compiled
 ```
 </details>
 

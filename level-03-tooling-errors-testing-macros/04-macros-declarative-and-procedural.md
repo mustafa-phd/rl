@@ -6,7 +6,7 @@
 
 ## نحو التكرار في `macro_rules!`: تفكيك `$( $k:expr => $v:expr ),* $(,)?`
 
-قبل قراءة أول ماكرو، ثبّت العناصر النحوية الستة التي يتألف منها أي نمط تكرار في `macro_rules!`:
+على عكس `#define` في لغة C الذي يلصق النصوص بلا وعي بالنحو، يعمل `macro_rules!` كمطابق أنماط فوق **شجرة الرموز (`Token Tree`)**: كل قاعدة تأخذ الشكل `(النمط) => { التوسعة }`، ثم يفحص `rustc` الكود المُولَّد كاملًا بنظام الأنواع والملكية. قبل قراءة أول ماكرو، ثبّت العناصر النحوية الستة التي يتألف منها أي نمط تكرار:
 
 | الرمز / المقطع | الدور النحوي | مثال مطابق أو توضيح |
 | --- | --- | --- |
@@ -45,6 +45,7 @@ fn main() {
     let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
     assert!(ports["https"] == 443 && allow("admin", "write") && !allow("guest", "write"));
     println!("{map} | https={} | guest_read={}", ports["https"], allow("guest", "read"));
+    // لا يتصادم مع المتغير الداخلي للماكرو! | https=443 | guest_read=true
 }
 ```
 
@@ -93,7 +94,7 @@ mod caller {
     }
 }
 
-fn main() { let _ = caller::run(); }
+let _ = caller::run();
 ```
 
 أمّا **رؤية الماكرو وإعادة تصديره** فتخضع لقواعد مختلفة عن الدوال العادية لأن `macro_rules!` يكون خاصًا بالحزمة افتراضيًا:
@@ -110,8 +111,6 @@ mod inner {
     }
     pub use helper; // خطأ ترجمة E0364: `helper` is only public within the crate, and cannot be re-exported outside
 }
-
-fn main() {}
 ```
 
 ### 3. ملتهم الرموز (`TT-Muncher`) في `macro_rules!` وحدّ العودية وتكلفة الترجمة
@@ -155,6 +154,7 @@ fn main() {
         ]
     );
     println!("parsed {} entries", cfg.len());
+    // parsed 3 entries
 }
 ```
 
@@ -409,7 +409,6 @@ macro_rules! make_fn {
     ($name:expr) => { fn $name() -> u32 { 1 } }; // error: expected identifier, found metavariable
 }
 make_fn!(hello);
-fn main() {}
 ```
 
 **لماذا يفشل؟** المحدّد `$name:expr` يُعامل كتعبير قيمي لا كمُعرّف اسمي؛ لتوليد اسم دالة أو متغير أو هيكل استخدم **`$name:ident`**.
@@ -444,12 +443,10 @@ fn main() {}
 
 ```rust
 macro_rules! twice_sum { ($x:expr) => { $x + $x }; }
-fn main() {
-    let mut n = 0;
-    let mut inc = || { n += 1; n };
-    let res = twice_sum!(inc());
-    println!("res={res}, n={n}");
-}
+let mut n = 0;
+let mut inc = || { n += 1; n };
+let res = twice_sum!(inc());
+println!("res={res}, n={n}");
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -480,6 +477,7 @@ fn main() {
     assert_eq!(sum_all!(10, 20, 30,), Some(60));
     assert_eq!(sum_all!(u64::MAX, 1), None); // حماية صريحة ضد فيضان الجمع
     println!("sum={:?}", sum_all!(1, 2, 3, 4));
+    // sum=Some(10)
 }
 ```
 

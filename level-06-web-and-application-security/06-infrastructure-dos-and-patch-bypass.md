@@ -17,10 +17,8 @@ fn read_header(frame: &[u8]) -> Result<&[u8], &'static str> {
     Ok(hdr)
 }
 
-fn main() {
-    assert!(read_header(&[0x10, 0x01]).is_err()); // لا panic! مع حزمة قصيرة
-    assert_eq!(read_header(&[1, 2, 3, 4, 5]), Ok(&[1, 2, 3, 4][..]));
-}
+assert!(read_header(&[0x10, 0x01]).is_err()); // لا panic! مع حزمة قصيرة
+assert_eq!(read_header(&[1, 2, 3, 4, 5]), Ok(&[1, 2, 3, 4][..]));
 ```
 
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
@@ -103,6 +101,7 @@ fn main() {
     let mut capped = StreamingInflationGuard::new(16_384, 100);
     assert_eq!(capped.record_chunk(2_048, 20_000), Err(InflationError::ByteCeilingExceeded));
     println!("Zero-panic TLV parser & StreamingInflationGuard verified");
+    // Zero-panic TLV parser & StreamingInflationGuard verified
 }
 ```
 
@@ -210,6 +209,7 @@ fn main() {
     assert_eq!(classify_route("/%ZZ/ok"), RouteDecision::Rejected(RejectReason::MalformedEncoding));
     assert_eq!(classify_route("/ok\r\n"), RouteDecision::Rejected(RejectReason::ControlByte));
     println!("RouteDecision diagnostic classifier verified");
+    // RouteDecision diagnostic classifier verified
 }
 ```
 
@@ -259,10 +259,8 @@ fn parse_unsafe(raw: &[u8]) -> &[u8] {
     &raw[2..2 + declared_len] // panic: range end index 1002 out of range for slice of length 4
 }
 
-fn main() {
-    let malicious_packet = [0x03, 0xE8, b'A', b'B']; // يدّعي طول 1000 بايت لكنه 4 بايتات فقط!
-    let _ = parse_unsafe(&malicious_packet);
-}
+let malicious_packet = [0x03, 0xE8, b'A', b'B']; // يدّعي طول 1000 بايت لكنه 4 بايتات فقط!
+let _ = parse_unsafe(&malicious_packet);
 ```
 
 **لماذا يفشل؟** في خادم ويب غير مصادَق عليه، طلب واحد بحجم 4 بايتات يُطلق `panic!` في المهمة (أو يُسقط الخادم بأكمله إن كان `panic = "abort"` في ملف الإطلاق). استبدال `[..]` بـ `.get(..)` و`split_at_checked` يحوّل الانهيار إلى `Err` رخيص وآمن.
@@ -339,10 +337,8 @@ fn safe_prealloc(declared_len: usize) -> Vec<u8> {
     Vec::with_capacity(declared_len.min(MAX_INITIAL_CAP))
 }
 
-fn main() {
-    let v = safe_prealloc(usize::MAX);
-    println!("allocated_cap={}", v.capacity());
-}
+let v = safe_prealloc(usize::MAX);
+println!("allocated_cap={}", v.capacity());
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -427,6 +423,7 @@ fn main() {
     assert!(!is_ca_authorized("letsencrypt.org", &critical_unknown));
     assert!(is_ca_authorized("letsencrypt.org", &non_critical_unknown));
     println!("CAA issuer policy validator verified");
+    // CAA issuer policy validator verified
 }
 ```
 

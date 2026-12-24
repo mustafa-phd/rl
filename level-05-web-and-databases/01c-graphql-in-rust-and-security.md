@@ -91,6 +91,7 @@ fn main() {
     assert_eq!(check_query_budget(9, 1, 40), Err("depth limit exceeded"));
     println!("GraphQL DataLoader & guard verified (db_queries={})", loader.db_queries);
 }
+// GraphQL DataLoader & guard verified (db_queries=1)
 ```
 
 ### خادم `async-graphql` محصَّن فوق `Axum` في مشروع إنتاجي حقيقي
@@ -422,11 +423,10 @@ fn fetch_for_user(cache: &mut GlobalUnsafeCache, tenant: &str, doc_id: u64) -> &
     cache.map.insert(doc_id, val);
     val
 }
-fn main() {
-    let mut shared = GlobalUnsafeCache { map: HashMap::new() };
-    let _ = fetch_for_user(&mut shared, "tenant-a", 10);
-    assert_eq!(fetch_for_user(&mut shared, "tenant-b", 10), "denied", "cross-tenant cache leak!");
-}
+
+let mut shared = GlobalUnsafeCache { map: HashMap::new() };
+let _ = fetch_for_user(&mut shared, "tenant-a", 10);
+assert_eq!(fetch_for_user(&mut shared, "tenant-b", 10), "denied", "cross-tenant cache leak!");
 ```
 
 **لماذا يفشل؟** يجب إنشاء مثيل **`DataLoader` جديد لكل طلب HTTP/GraphQL** داخل معالج `Axum` (وإدراجه في `req.data(DataLoader::new(...))`) وليس في حالة التطبيق المشتركة `Arc<AppState>`، وإلا تحوّل كاش التجميع إلى ثغرة **Cross-Tenant Data Leak** وتسريب ذاكرة غير محدود!
@@ -541,12 +541,10 @@ fn main() {
 في استعلام يجلب `10` طلبات (`orders`)، ولكل طلب يوجد حقل `customer` يُحلّ عبر Resolver منفصل؛ كم استعلام قاعدة بيانات يُنفَّذ **بدون `DataLoader`** مقابل **مع `DataLoader`** (بافتراض وجود 4 عملاء فريدين)؟
 
 ```rust
-fn main() {
-    let orders = 10usize;
-    let without_dataloader = 1 + orders; // 1 لجلب الطلبات + N لجلب العميل لكل طلب
-    let with_dataloader = 1 + 1;         // 1 لجلب الطلبات + 1 استعلام دفعي WHERE id IN (...)
-    println!("without={without_dataloader} | with={with_dataloader}");
-}
+let orders = 10usize;
+let without_dataloader = 1 + orders; // 1 لجلب الطلبات + N لجلب العميل لكل طلب
+let with_dataloader = 1 + 1;         // 1 لجلب الطلبات + 1 استعلام دفعي WHERE id IN (...)
+println!("without={without_dataloader} | with={with_dataloader}");
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -616,6 +614,7 @@ fn main() {
     );
     println!("GraphQL complexity budget guard verified");
 }
+// GraphQL complexity budget guard verified
 ```
 
 </details>

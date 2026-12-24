@@ -19,11 +19,9 @@ fn allow_fetch_site(sec_fetch_site: &str) -> bool {
     matches!(sec_fetch_site, "same-origin" | "none")
 }
 
-fn main() {
-    assert!(allow_fetch_site("same-origin"));
-    assert!(!allow_fetch_site("cross-site"));
-    assert!(!allow_fetch_site("same-site")); // يمنع هجمات النطاقات الفرعية أيضًا
-}
+assert!(allow_fetch_site("same-origin"));
+assert!(!allow_fetch_site("cross-site"));
+assert!(!allow_fetch_site("same-site")); // يمنع هجمات النطاقات الفرعية أيضًا
 ```
 
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
@@ -54,6 +52,7 @@ fn main() {
     assert_ne!(m1, m2); // منع تصادم الحدود
     assert_eq!(m1, compute_mac(secret, "a|b", "c"));
     println!("Length-prefixed MAC boundary separation verified");
+    // Length-prefixed MAC boundary separation verified
 }
 ```
 
@@ -122,6 +121,7 @@ fn main() {
     assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("same-site"), Some("https://app.example.com"), &token, &token), Err(CsrfError::CrossSiteFetchMetadata));
     assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("none"), None, &token, &token), Err(CsrfError::OriginMismatch));
     println!("Signed Double-Submit + Fetch Metadata verified");
+    // Signed Double-Submit + Fetch Metadata verified
 }
 ```
 
@@ -177,11 +177,9 @@ struct TrustedSseOrigin(String); // يُبنى فقط عبر دالة تحقق �
 
 fn accept_sse_stream(_origin: TrustedSseOrigin) {}
 
-fn main() {
-    let raw_origin_header = "https://evil.com".to_string();
-    // ❌ محاولة فتح قناة بث أحداث (SSE) بتمرير ترويسة Origin الخام دون التحقق منها!
-    accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, found `String`
-}
+let raw_origin_header = "https://evil.com".to_string();
+// ❌ محاولة فتح قناة بث أحداث (SSE) بتمرير ترويسة Origin الخام دون التحقق منها!
+accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, found `String`
 ```
 
 **لماذا يفشل؟** إجبار نقطة فتح قناة البث على قبول نوع `TrustedSseOrigin` فقط يجعل نسيان فحص ترويسة `Origin` — وهو المبدأ الدفاعي نفسه ضد **CSWSH** عند ترقية `WebSocket` — خطأ ترجمة لا يمكن نشره!
@@ -303,15 +301,13 @@ fn is_cors_origin_allowed(origin: &str) -> bool {
     ALLOWED.contains(&origin)
 }
 
-fn main() {
-    for candidate in [
-        "https://app.example.com",
-        "null",
-        "https://app.example.com.evil.com",
-        "https://evilapp.example.com",
-    ] {
-        println!("{candidate} => {}", is_cors_origin_allowed(candidate));
-    }
+for candidate in [
+    "https://app.example.com",
+    "null",
+    "https://app.example.com.evil.com",
+    "https://evilapp.example.com",
+] {
+    println!("{candidate} => {}", is_cors_origin_allowed(candidate));
 }
 ```
 
@@ -366,6 +362,7 @@ fn main() {
     // طلب JSON شرعي مع charset
     assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json; charset=utf-8"), true).is_ok());
     println!("CSRF/CSWSH/JSON-CSRF guard verified");
+    // CSRF/CSWSH/JSON-CSRF guard verified
 }
 ```
 

@@ -37,10 +37,8 @@ fn is_fresh_timestamp(now_unix: i64, ts: i64, window_secs: u64) -> bool {
     now_unix.abs_diff(ts) <= window_secs
 }
 
-fn main() {
-    assert!(is_fresh_timestamp(1_760_000_020, 1_760_000_000, 300));
-    assert!(!is_fresh_timestamp(1_760_000_000, i64::MIN, 300)); // بلا فيضان طرح
-}
+assert!(is_fresh_timestamp(1_760_000_020, 1_760_000_000, 300));
+assert!(!is_fresh_timestamp(1_760_000_000, i64::MIN, 300)); // بلا فيضان طرح
 ```
 
 ## مثال عملي: تحصين الـ `Webhooks` (`WebhookGuard`) ومنع إعادة التوجيه المفتوحة
@@ -106,6 +104,7 @@ fn main() {
     let extreme_tag = framed_mac(secret, extreme_ts, "evt_3", body);
     assert_eq!(guard.verify_webhook(ts, extreme_ts, "evt_3", body, &extreme_tag), Err(WebhookReject::StaleTimestamp));
     println!("WebhookGuard threat-model replay & constant-time MAC hardening verified");
+    // WebhookGuard threat-model replay & constant-time MAC hardening verified
 }
 ```
 
@@ -117,12 +116,10 @@ fn naive_redirect_ok(next: &str) -> bool {
     next.starts_with('/') && !next.starts_with("//") && !next.contains('\\')
 }
 
-fn main() {
-    assert!(
-        !naive_redirect_ok("/%5cevil.com"),
-        "Naive redirect check accepted percent-encoded backslash /%5cevil.com!"
-    );
-}
+assert!(
+    !naive_redirect_ok("/%5cevil.com"),
+    "Naive redirect check accepted percent-encoded backslash /%5cevil.com!"
+);
 ```
 
 **لماذا يفشل؟** السلسلة `/%5cevil.com` لا تحتوي الحرف `\` حرفيًا قبل فك الترميز، فتجتاز الفحص السطحي؛ لكن فور فك الترميز تصبح `/\evil.com` ويحوّلها المتصفح وفق **WHATWG URL** إلى `//evil.com`!
@@ -219,6 +216,7 @@ fn main() {
         assert!(validate_fragment_graph("C0", &deep_chain, 1_000).is_err());
     }).unwrap().join().unwrap();
     println!("GraphQL iterative fragment-bomb guard verified");
+    // GraphQL iterative fragment-bomb guard verified
 }
 ```
 
@@ -325,6 +323,7 @@ fn main() {
     assert!(graphql_multiplicative_cost(&[20, 10], 10_000).is_ok());
     assert!(graphql_multiplicative_cost(&[10_000, 10_000], 10_000).is_err());
     println!("GraphQL sealed ActorContext field authz & multiplicative cost verified");
+    // GraphQL sealed ActorContext field authz & multiplicative cost verified
 }
 ```
 
@@ -455,6 +454,7 @@ fn main() {
     assert!(check_graphql_limits(12, 5, 8, 10).is_err());
     assert!(check_graphql_limits(3, 50, 8, 10).is_err());
     println!("GraphQL depth & alias limits verified");
+    // GraphQL depth & alias limits verified
 }
 ```
 
