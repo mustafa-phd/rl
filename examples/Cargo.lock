@@ -1653,6 +1653,7 @@ name = "level-10-nostd"
 version = "0.1.0"
 dependencies = [
  "rl-test-utils",
+ "stack-buf-primitives",
 ]
 
 [[package]]
@@ -1667,6 +1668,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "snow",
+ "stack-buf-primitives",
  "subtle",
  "thiserror 2.0.21",
  "zeroize",
@@ -2720,6 +2722,10 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stack-buf-primitives"
+version = "0.1.0"
 
 [[package]]
 name = "string_cache"

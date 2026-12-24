@@ -465,6 +465,8 @@ ALLOWED_UNSAFE_CRATES = frozenset(
         "examples/level-10-nostd",
         # Holds the single audited `unsafe impl GlobalAlloc for CountingAllocator` dev-only harness.
         "examples/rl-alloc-counter",
+        # Holds the audited `volatile_zeroize` and `FixedStr`/`FixedAscii` `from_utf8_unchecked` boundary.
+        "examples/stack-buf-primitives",
         "exercises/ex-04-atomics",
         "exercises/ex-07-unsafe-ffi",
         "exercises/ex-08-perf-swar",

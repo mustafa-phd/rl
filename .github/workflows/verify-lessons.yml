@@ -126,6 +126,9 @@ jobs:
       - name: Run level-09-crypto-pqc secure_session example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
 
+      - name: Check stack-buf-primitives pure no_std build
+        run: cargo check --locked --manifest-path examples/Cargo.toml -p stack-buf-primitives
+
       - name: Check level-10-nostd pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 
@@ -235,6 +238,14 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p rl-alloc-counter
+
+      - name: Run Miri on stack-buf-primitives
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p stack-buf-primitives
+
+      - name: Run Miri on stack-buf-primitives (Tree Borrows + Strict Provenance)
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p stack-buf-primitives
 
   formal-kani:
     name: Formal Verification (Kani — Strict)

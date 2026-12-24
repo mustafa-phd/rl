@@ -67,17 +67,13 @@ pub struct SlsaProvenance {
 }
 
 mod serde_signature64 {
-    use super::{HEX_LOWER, decode_hex_nibble};
-    use serde::{Deserializer, Serializer, de, ser};
+    use super::decode_hex_nibble;
+    use serde::{Deserializer, Serializer, de};
+    use stack_buf_primitives::FixedAscii;
 
     pub fn serialize<S: Serializer>(sig: &[u8; 64], serializer: S) -> Result<S::Ok, S::Error> {
-        let mut hex = [0u8; 128];
-        for (i, &byte) in sig.iter().enumerate() {
-            hex[2 * i] = HEX_LOWER[(byte >> 4) as usize];
-            hex[2 * i + 1] = HEX_LOWER[(byte & 0x0f) as usize];
-        }
-        let s = std::str::from_utf8(&hex).map_err(ser::Error::custom)?;
-        serializer.serialize_str(s)
+        let hex = FixedAscii::<128>::from_lower_hex(sig);
+        serializer.serialize_str(hex.as_str())
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 64], D::Error> {

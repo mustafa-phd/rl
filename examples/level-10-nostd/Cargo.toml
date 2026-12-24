@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+stack-buf-primitives = { workspace = true }
+
 [dev-dependencies]
 rl-test-utils = { path = "../rl-test-utils" }
 

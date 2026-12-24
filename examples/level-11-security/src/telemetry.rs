@@ -8,15 +8,17 @@
 use core::fmt;
 use core::ops::Deref;
 
+use stack_buf_primitives::FixedAscii;
+
 /// ترويسة `traceparent` بطول ثابت (55 بايت ASCII) محفوظة بالكامل على المكدّس دون تخصيص كومة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TraceparentHeader([u8; 55]);
+pub struct TraceparentHeader(FixedAscii<55>);
 
 impl TraceparentHeader {
-    /// يعيد الترويسة كشريحة نصية `&str` بصفر تخصيص وبلا `unsafe`.
+    /// يعيد الترويسة كشريحة نصية `&str` بزمن `O(1)` وبصفر تخصيص وبلا `unsafe` أو `panic!`.
     #[inline]
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.0).expect("validated ASCII W3C traceparent header")
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
     }
 }
 
@@ -52,9 +54,9 @@ impl PartialEq<&str> for TraceparentHeader {
 /// سياق تتبّع موزَّع وفق معيار **W3C Trace Context Level 1 (`traceparent`)** محفوظ بالكامل على المكدّس (`Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceContext {
-    trace_id: [u8; 32],
-    parent_id: [u8; 16],
-    flags: [u8; 2],
+    trace_id: FixedAscii<32>,
+    parent_id: FixedAscii<16>,
+    flags: FixedAscii<2>,
 }
 
 #[inline]
@@ -99,34 +101,34 @@ pub fn parse_traceparent(header: &str) -> Option<TraceContext> {
         return None;
     }
 
-    let trace_id_bytes: [u8; 32] = trace_id.as_bytes().try_into().ok()?;
-    let parent_id_bytes: [u8; 16] = parent_id.as_bytes().try_into().ok()?;
-    let flags_bytes: [u8; 2] = flags.as_bytes().try_into().ok()?;
+    let trace_id = FixedAscii::<32>::from_str_exact(trace_id).ok()?;
+    let parent_id = FixedAscii::<16>::from_str_exact(parent_id).ok()?;
+    let flags = FixedAscii::<2>::from_str_exact(flags).ok()?;
 
     Some(TraceContext {
-        trace_id: trace_id_bytes,
-        parent_id: parent_id_bytes,
-        flags: flags_bytes,
+        trace_id,
+        parent_id,
+        flags,
     })
 }
 
 impl TraceContext {
-    /// يعيد معرّف التتبّع (`trace-id`) كشريحة `&str` بطول 32 محرفًا دون تخصيص.
+    /// يعيد معرّف التتبّع (`trace-id`) كشريحة `&str` بطول 32 محرفًا بزمن `O(1)` دون تخصيص أو `panic!`.
     #[inline]
-    pub fn trace_id(&self) -> &str {
-        core::str::from_utf8(&self.trace_id).expect("validated ASCII lowercase hex trace_id")
+    pub const fn trace_id(&self) -> &str {
+        self.trace_id.as_str()
     }
 
-    /// يعيد معرّف المقطع الأب (`parent-id`) كشريحة `&str` بطول 16 محرفًا دون تخصيص.
+    /// يعيد معرّف المقطع الأب (`parent-id`) كشريحة `&str` بطول 16 محرفًا بزمن `O(1)` دون تخصيص أو `panic!`.
     #[inline]
-    pub fn parent_id(&self) -> &str {
-        core::str::from_utf8(&self.parent_id).expect("validated ASCII lowercase hex parent_id")
+    pub const fn parent_id(&self) -> &str {
+        self.parent_id.as_str()
     }
 
-    /// يعيد أعلام التتبّع (`trace-flags`) كشريحة `&str` بطول محرفين دون تخصيص.
+    /// يعيد أعلام التتبّع (`trace-flags`) كشريحة `&str` بطول محرفين بزمن `O(1)` دون تخصيص أو `panic!`.
     #[inline]
-    pub fn flags(&self) -> &str {
-        core::str::from_utf8(&self.flags).expect("validated ASCII lowercase hex flags")
+    pub const fn flags(&self) -> &str {
+        self.flags.as_str()
     }
 
     /// ينشئ ترويسة `traceparent` لمقطع فرعي جديد على المكدّس ([`TraceparentHeader`])
@@ -139,12 +141,14 @@ impl TraceContext {
         }
         let mut buf = [0u8; 55];
         buf[0..3].copy_from_slice(b"00-");
-        buf[3..35].copy_from_slice(&self.trace_id);
+        buf[3..35].copy_from_slice(self.trace_id.as_bytes());
         buf[35] = b'-';
         buf[36..52].copy_from_slice(child_span_id.as_bytes());
         buf[52] = b'-';
-        buf[53..55].copy_from_slice(&self.flags);
-        Some(TraceparentHeader(buf))
+        buf[53..55].copy_from_slice(self.flags.as_bytes());
+        FixedAscii::<55>::from_array(buf)
+            .ok()
+            .map(TraceparentHeader)
     }
 }
 
