@@ -75,7 +75,8 @@ fn main() {
     assert_eq!(core::mem::size_of::<RegisterId<4>>(), 1);
     assert_eq!(load_register(&regs, id), 0x30);
     assert!(RegisterId::<4>::from_wire(4).is_none());
-    println!("proof-oriented RegisterId verified"); // proof-oriented RegisterId verified
+    println!("proof-oriented RegisterId verified");
+    // proof-oriented RegisterId verified
 }
 ```
 
@@ -239,7 +240,8 @@ fn main() {
     let valid_mac = verifier.compute_mac(42, 9001);
     let auth = hs.authenticate(&valid_mac, &verifier).ok().expect("valid MAC must succeed");
     assert_eq!(auth.channel_binding(), (42, 9001));
-    println!("verifier-gated sealed typestate verified (0B overhead)"); // verifier-gated sealed typestate verified (0B overhead)
+    println!("verifier-gated sealed typestate verified (0B overhead)");
+    // verifier-gated sealed typestate verified (0B overhead)
 }
 ```
 
@@ -285,7 +287,8 @@ fn main() {
     assert_eq!(auth::ApiToken::parse("bad_12345678"), Err(auth::ParseErr::BadPrefix));
     let tok = auth::ApiToken::parse("tok_9f2a77bc").unwrap();
     assert!(authorize(&tok));
-    println!("parse-dont-validate token verified: id={}", tok.key_id()); // parse-dont-validate token verified: id=9f2a
+    println!("parse-dont-validate token verified: id={}", tok.key_id());
+    // parse-dont-validate token verified: id=9f2a
 }
 ```
 
@@ -363,7 +366,8 @@ fn main() {
     assert!(!handle_request(&mut state, 50, &mut audit_log)); // يرفض بلا فيضان ولا كسر للثابت
     assert_eq!(state.used(), 60);
     assert_eq!(audit_log.len(), 2);
-    println!("functional core + imperative shell verified"); // functional core + imperative shell verified
+    println!("functional core + imperative shell verified");
+    // functional core + imperative shell verified
 }
 ```
 
@@ -452,7 +456,8 @@ fn main() {
     assert!(interval::ClosedInterval::new(10, 5).is_none());
     let iv = interval::ClosedInterval::new(10, 25).unwrap();
     assert_eq!(iv.span(), 15);
-    println!("ClosedInterval span={} invariant preserved", iv.span()); // ClosedInterval span=15 invariant preserved
+    println!("ClosedInterval span={} invariant preserved", iv.span());
+    // ClosedInterval span=15 invariant preserved
 }
 ```
 

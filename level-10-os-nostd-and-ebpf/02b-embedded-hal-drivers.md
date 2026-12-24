@@ -242,17 +242,17 @@ let mut ops = [
 for op in &mut ops {
     match op {
         Operation::Write(tx) => println!("write {}B", tx.len()),
+        // write 1B
         Operation::DelayNs(ns) => println!("delay {ns}ns"),
+        // delay 500ns
         Operation::Read(buf) => {
             buf.copy_from_slice(&[0x12, 0x34]);
             println!("read {:02X?}", buf);
+            // read [12, 34]
         }
     }
 }
 assert_eq!(rx, [0x12, 0x34]);
-// write 1B
-// delay 500ns
-// read [12, 34]
 ```
 
 الآن نبني المحاكي **`SharedSpiMock`** الذي يطبّق `SpiDeviceTx::transaction`: يفعّل خط `CS` (`cs_low`) قبل أول خطوة، ثم ينفّذ كل `Operation` بالترتيب ويسجّل أحداث الناقل، ثم يحرّر `CS` (`cs_high`) تلقائيًا فور انتهاء المعاملة:
@@ -328,7 +328,8 @@ fn main() {
     assert_eq!(dev.last_tx, vec![0x0F]);
     assert_eq!(dev.total_delay_ns, 500);
     assert_eq!(dev.events, vec!["cs_low", "write", "delay", "read", "cs_high"]);
-    println!("spi transaction ok: {:?}", dev.events); // spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
+    println!("spi transaction ok: {:?}", dev.events);
+    // spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
 }
 ```
 
@@ -459,7 +460,8 @@ fn main() {
     let mut pin = MockPin(Vec::new());
     strobe_latch(&mut pin).unwrap();
     assert_eq!(pin.0, vec![true, false, true]);
-    println!("strobe={:?}", pin.0); // strobe=[true, false, true]
+    println!("strobe={:?}", pin.0);
+    // strobe=[true, false, true]
 }
 ```
 

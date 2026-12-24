@@ -97,7 +97,8 @@ fn main() {
     triple[20..22].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
     triple[24..26].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
     assert_eq!(peel_vlan_headers(&triple), None);
-    println!("bounded VLAN/QinQ peeling verified"); // bounded VLAN/QinQ peeling verified
+    println!("bounded VLAN/QinQ peeling verified");
+    // bounded VLAN/QinQ peeling verified
 }
 ```
 
@@ -288,7 +289,8 @@ fn main() {
     (v6_ext[14], v6_ext[19], v6_ext[20], v6_ext[54]) = (6 << 4, 16, 0, 17);
     v6_ext[64..66].copy_from_slice(&11211u16.to_be_bytes());
     assert_eq!((xdp_guard_udp_amp(&v4), xdp_guard_udp_amp(&v6_ext)), (XdpVerdict::Drop, XdpVerdict::Drop));
-    println!("hardened XDP guard verified"); // hardened XDP guard verified
+    println!("hardened XDP guard verified");
+    // hardened XDP guard verified
 }
 ```
 
@@ -739,7 +741,8 @@ fn main() {
     // 4) إطار يتجاوز max_len -> Drop، وإطار قياسي صالح -> Pass
     assert_eq!(xdp_allow_or_drop(&[0x00; 2000], 1500), XdpAction::Drop);
     assert_eq!(xdp_allow_or_drop(&[0x00; 64], 1500), XdpAction::Pass);
-    println!("xdp_allow_or_drop verified"); // xdp_allow_or_drop verified
+    println!("xdp_allow_or_drop verified");
+    // xdp_allow_or_drop verified
 }
 ```
 

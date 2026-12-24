@@ -84,32 +84,42 @@ println!("IPv4 public allowlist verified");
 
 ### 2. فك تغليف `IPv4-mapped IPv6` وحصر `IPv6` في النطاق العالمي `2000::/3`
 
-حماية `IPv4` وحدها لا تكفي لأن المهاجم يستطيع تغليف `169.254.169.254` داخل عنوان `IPv6` (`::ffff:169.254.169.254`) أو استخدام `NAT64` (`64:ff9b::/96`) أو `6to4` (`2002::/16`).
+حماية `IPv4` وحدها لا تكفي لأن المهاجم يستطيع تغليف `169.254.169.254` أو `0.0.0.0` أو `100.64.0.1` داخل عنوان `IPv6` (`::ffff:100.64.0.1`) أو استخدام `NAT64` (`64:ff9b::/96`) أو `6to4` (`2002::/16`) أو `Teredo` (`2001::/32`).
 
-لذلك نفكّ التغليف عبر `to_ipv4_mapped()` أولًا ونطبّق فحص `IPv4` على العنوان الداخلي.
+لذلك نفكّ التغليف عبر `to_ipv4_mapped()` أولًا ونفوّض التحقق بالكامل إلى `is_public_ipv4` (لا فحص جزئي يغفل `0.0.0.0` و`CGNAT`).
 
-بعدها نحصر بقية عناوين `IPv6` في نطاق `Global Unicast (2000::/3)` مع استثناء النطاقات الانتقالية والتوثيقية:
+بعدها نحصر بقية عناوين `IPv6` في نطاق `Global Unicast (2000::/3)` مع حظر النطاقات الانتقالية (`2002::/16` و`2001::/32`) والتوثيقية (`2001:db8::/32` و`3fff::/20`):
 
 ```rust
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    let reserved = a == 0 || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local()
+        || ip.is_broadcast() || ip.is_documentation() || ip.is_unspecified()
+        || ip.is_multicast() || reserved)
+}
 
 fn is_public_ipv6(v6: Ipv6Addr) -> bool {
-    if let Some(mapped) = v6.to_ipv4_mapped() {
-        return !(mapped.is_private() || mapped.is_loopback() || mapped.is_link_local());
-    }
+    if let Some(mapped) = v6.to_ipv4_mapped() { return is_public_ipv4(mapped); }
     let s = v6.segments();
     if (s[0] & 0xe000) != 0x2000 { return false; } // يحظر ::1 وULA وNAT64 وLink-Local
-    let reserved = (s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8))
-        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000)
-        || (s[0] == 0x2001 && matches!(s[1] & 0xfff0, 0x0010 | 0x0020))
-        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0x0000)
-        || s[0] == 0x2002; // 6to4
+    let reserved = (s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8)) // Teredo + Docs
+        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000)        // Benchmarking
+        || (s[0] == 0x2001 && matches!(s[1] & 0xfff0, 0x0010 | 0x0020)) // ORCHID
+        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0x0000)               // Docs RFC 9637
+        || s[0] == 0x2002;                                             // 6to4
     !reserved
 }
 
-let mapped_imds = Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xa9fe, 0xa9fe);
-assert!(!is_public_ipv6(mapped_imds));
-assert!(!is_public_ipv6("64:ff9b::a9fe:a9fe".parse().unwrap()));
+assert!(!is_public_ipv6("::ffff:0.0.0.0".parse().unwrap()));
+assert!(!is_public_ipv6("::ffff:100.64.0.1".parse().unwrap()));
+assert!(!is_public_ipv6("2002::1".parse().unwrap()));
+assert!(!is_public_ipv6("2001::1".parse().unwrap()));
+assert!(!is_public_ipv6("2001:db8::1".parse().unwrap()));
+assert!(!is_public_ipv6("3fff::1".parse().unwrap()));
 assert!(is_public_ipv6("2606:4700:4700::1111".parse().unwrap()));
 println!("IPv6 Global Unicast & mapped-v4 guard verified");
 // IPv6 Global Unicast & mapped-v4 guard verified
@@ -117,31 +127,54 @@ println!("IPv6 Global Unicast & mapped-v4 guard verified");
 
 ### 3. تثبيت العنوان المفحوص (`PinnedPublicEndpoint`) وربطه بـ `reqwest`
 
-فحص عنوان `IP` وحده لا يغلق هجوم `DNS Rebinding` إذا أعادت مكتبة الاتصال حلّ الاسم ثانيةً.
+فحص عنوان `IP` وحده لا يغلق هجوم **`DNS Rebinding`** إذا أعادت مكتبة الاتصال حلّ الاسم ثانيةً.
 
-لذلك نُغلّف المضيف و`SocketAddr` المفحوص داخل نوع `PinnedPublicEndpoint` بحقول خاصة.
+في هذا الهجوم يُرجع خادم DNS الخبيث عنوانًا عامًا صالحًا أثناء الفحص الأول، ثم يبدّل السجل إلى `169.254.169.254` عند إنشاء الاتصال الفعلي.
 
-بهذا يستحيل تمرير رابط نصي خام غير مفحوص إلى طبقة الاتصال:
+لذلك نُغلّف المضيف و`SocketAddr` المفحوص داخل نوع `PinnedPublicEndpoint` بحقول خاصة، ونفوّض التحقق داخله إلى نفس دالتَي `is_public_ipv4` و`is_public_ipv6` الكاملتين حتى لا يتسلل `0.0.0.0` أو `::ffff:100.64.0.1` أو `2002::/16` أو `2001::/32` أو نطاقات التوثيق:
 
 ```rust
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    let reserved = a == 0 || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local()
+        || ip.is_broadcast() || ip.is_documentation() || ip.is_unspecified()
+        || ip.is_multicast() || reserved)
+}
+
+fn is_public_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(mapped) = v6.to_ipv4_mapped() { return is_public_ipv4(mapped); }
+    let s = v6.segments();
+    if (s[0] & 0xe000) != 0x2000 { return false; }
+    let reserved = (s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8))
+        || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000)
+        || (s[0] == 0x2001 && matches!(s[1] & 0xfff0, 0x0010 | 0x0020))
+        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0x0000)
+        || s[0] == 0x2002;
+    !reserved
+}
 
 struct PinnedPublicEndpoint { host: String, addr: SocketAddr }
 
 impl PinnedPublicEndpoint {
     fn from_resolved(host: &str, resolved: SocketAddr) -> Result<Self, &'static str> {
         let ok = match resolved.ip() {
-            IpAddr::V4(v4) => !(v4.is_private() || v4.is_loopback() || v4.is_link_local()),
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().is_none() && (v6.segments()[0] & 0xe000) == 0x2000,
+            IpAddr::V4(v4) => is_public_ipv4(v4),
+            IpAddr::V6(v6) => is_public_ipv6(v6),
         };
         if !ok { return Err("SSRF blocked: non-public IP"); }
         Ok(Self { host: host.to_string(), addr: resolved })
     }
 }
 
-let imds: IpAddr = "169.254.169.254".parse().unwrap();
+for blocked in ["0.0.0.0", "169.254.169.254", "::ffff:100.64.0.1", "2002::1", "2001::1", "2001:db8::1"] {
+    let ip: IpAddr = blocked.parse().unwrap();
+    assert!(PinnedPublicEndpoint::from_resolved("x", SocketAddr::new(ip, 80)).is_err());
+}
 let pub_ip: IpAddr = "93.184.216.34".parse().unwrap();
-assert!(PinnedPublicEndpoint::from_resolved("meta", SocketAddr::new(imds, 80)).is_err());
 let ep = PinnedPublicEndpoint::from_resolved("example.com", SocketAddr::new(pub_ip, 443)).unwrap();
 println!("Pinned {} -> {}", ep.host, ep.addr);
 // Pinned example.com -> 93.184.216.34:443
@@ -254,30 +287,47 @@ println!("RFC 9112 request-line validator verified");
 
 الآن نفحص كتلة الترويسات نفسها وفق `RFC 9112`.
 
-نرفض `obs-fold` (السطر الذي يبدأ بمسافة) ونرفض المسافة قبل `:` ونرفض تكرار `Content-Length` أو تمويه `Transfer-Encoding`.
+نرفض `obs-fold` (السطر الذي يبدأ بمسافة)، ونتحقق من اسم كل ترويسة بقاعدة `is_http_token` القياسية (التي تقبل ترويسات صالحة مثل `X_Custom` وترفض المسافات قبل `:`)، ونرفض أي بايت تحكم (`< 0x20` عدا `\t`، أو `0x7f`) داخل قيمة الترويسة.
 
-والأهم أننا **نرفض فورًا اجتماع `CL` مع `TE`** لصدّ `CL.TE` و`TE.CL`:
+والأهم أننا نرفض تكرار `Content-Length` أو تمويه `Transfer-Encoding` و**نرفض فورًا اجتماع `CL` مع `TE`** لصدّ `CL.TE` و`TE.CL`:
 
 ```rust
+fn is_http_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
 fn validate_framing_headers(lines: &[&str]) -> Result<&'static str, &'static str> {
     let (mut has_cl, mut has_te) = (false, false);
     for &line in lines {
         if line.starts_with([' ', '\t']) { return Err("obs-fold rejected"); }
         let (name, raw_val) = line.split_once(':').ok_or("malformed header")?;
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err("bad name"); }
+        if name.is_empty() || !name.bytes().all(is_http_token) { return Err("bad name"); }
+        if raw_val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+            return Err("control byte in header value");
+        }
         let val = raw_val.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("content-length") {
-            if has_cl || val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) || val.parse::<usize>().is_err() { return Err("bad CL"); }
+            if has_cl || val.is_empty()
+                || !val.bytes().all(|b| b.is_ascii_digit()) || val.parse::<usize>().is_err()
+            {
+                return Err("bad CL");
+            }
             has_cl = true;
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             if has_te || !val.eq_ignore_ascii_case("chunked") { return Err("TE.TE rejected"); }
             has_te = true;
         }
     }
-    match (has_cl, has_te) { (true, true) => Err("CL.TE rejected"), (false, true) => Ok("chunked"), (true, false) => Ok("content-length"), (false, false) => Ok("no-body") }
+    match (has_cl, has_te) {
+        (true, true) => Err("CL.TE rejected"),
+        (false, true) => Ok("chunked"),
+        (true, false) => Ok("content-length"),
+        (false, false) => Ok("no-body"),
+    }
 }
 
-assert_eq!(validate_framing_headers(&["Host: api.example.com", "Content-Length: 4"]), Ok("content-length"));
+assert_eq!(validate_framing_headers(&["X_Custom: ok", "Content-Length: 4"]), Ok("content-length"));
+assert!(validate_framing_headers(&["X-Val: bad\x00byte"]).is_err());
 assert!(validate_framing_headers(&["Content-Length: 6", "Transfer-Encoding: chunked"]).is_err());
 println!("RFC 9112 HTTP/1.1 framing invariants verified");
 // RFC 9112 HTTP/1.1 framing invariants verified
@@ -285,35 +335,94 @@ println!("RFC 9112 HTTP/1.1 framing invariants verified");
 
 ### 6. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — `H2.CL`، `H2.TE` وتطابق `:authority` مع `Host`)
 
-عندما يُخفض وكيل حافة طلب `HTTP/2` إلى `HTTP/1.1`، تفتح ثلاث ثغرات كلاسيكية.
+عندما يُخفض وكيل حافة طلب `HTTP/2` إلى `HTTP/1.1`، نحتاج خمسة ضوابط صارمة وفق `RFC 9113`:
 
-الأولى تمرير ترويسات `hop-by-hop` (`transfer-encoding`/`connection`)، والثانية حقن `\r\n` داخل قيمة ترويسة.
-
-والثالثة اختلاف الترويسة الزائفة `:authority` عن ترويسة `host` (مما يوجّه الوكيل لنطاق والخادم الخلفي لنطاق آخر وفق `RFC 9113 §8.3.1`):
+1. أسماء الترويسات بأحرف صغيرة فقط وضمن `is_http_token` (مع استثناء `:authority`)، ورفض بايتات التحكم والمسافات الطرفية في القيم.
+2. حظر ترويسات `hop-by-hop` (`transfer-encoding`/`connection`/`upgrade`) وأي `te` غير `trailers`.
+3. فحص صيغة `:authority` و`host` عبر `is_valid_http_host_header` وتطابقهما عند حضورهما معًا.
+4. قبول `content-length` المكونة من أرقام ASCII صافية فقط (`is_ascii_digit` لرفض `+5`) ومطابقتها لطول الجسم، و**رفض وجود جسم غير فارغ بلا `content-length`** (`H2.CL`):
 
 ```rust
+use std::net::Ipv6Addr;
+
+fn is_http_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn is_valid_http_port(p: &str) -> bool {
+    !p.is_empty() && !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit())
+        && matches!(p.parse::<u16>(), Ok(n) if n > 0)
+}
+
+fn is_valid_http_host_header(val: &str) -> bool {
+    if val.is_empty() || !val.is_ascii() || val.bytes().any(|b| {
+        b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+    }) { return false; }
+    if let Some(rest_v6) = val.strip_prefix('[') {
+        let Some((ip, rest)) = rest_v6.split_once(']') else { return false; };
+        return ip.parse::<Ipv6Addr>().is_ok()
+            && (rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port));
+    }
+    let host = match val.split_once(':') {
+        Some((h, p)) if is_valid_http_port(p) => h,
+        Some(_) => return false,
+        None => val,
+    };
+    !host.is_empty() && host.len() <= 253 && !host.starts_with('.') && !host.ends_with('.')
+        && !host.contains("..") && host.split('.').all(|l| {
+            !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
     let (mut cl, mut auth, mut host) = (None, None, None);
     for &(name, val) in headers {
-        let ok_name = name == ":authority" || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
-        if !ok_name || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) || val.starts_with([' ', '\t']) || val.ends_with([' ', '\t']) {
+        let ok_name = name == ":authority"
+            || (!name.is_empty() && name.bytes().all(|b| !b.is_ascii_uppercase() && is_http_token(b)));
+        if !ok_name || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+            || val.starts_with([' ', '\t']) || val.ends_with([' ', '\t'])
+        {
             return Err("H2 malformed header or CRLF smuggling");
         }
         match name {
-            "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => return Err("H2.TE hop-by-hop"),
+            "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => {
+                return Err("H2.TE hop-by-hop");
+            }
             "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
-            ":authority" => { if auth.replace(val).is_some() { return Err("dup :authority"); } }
-            "host" => { if host.replace(val).is_some() { return Err("dup host"); } }
-            "content-length" => { if cl.replace(val.parse::<usize>().map_err(|_| "bad CL")?).is_some() { return Err("dup CL"); } }
+            ":authority" => {
+                if !is_valid_http_host_header(val) || auth.replace(val).is_some() {
+                    return Err("bad or dup :authority");
+                }
+            }
+            "host" => {
+                if !is_valid_http_host_header(val) || host.replace(val).is_some() {
+                    return Err("bad or dup host");
+                }
+            }
+            "content-length" => {
+                if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("bad CL");
+                }
+                let parsed = val.parse::<usize>().map_err(|_| "bad CL")?;
+                if cl.replace(parsed).is_some() { return Err("dup CL"); }
+            }
             _ => {}
         }
     }
-    if let (Some(a), Some(h)) = (auth, host) && !a.eq_ignore_ascii_case(h) { return Err("H2 :authority vs Host mismatch"); }
-    if cl.is_some_and(|n| n != actual_body_len) { return Err("H2.CL mismatch"); }
-    Ok(())
+    if let (Some(a), Some(h)) = (auth, host) && !a.eq_ignore_ascii_case(h) {
+        return Err("H2 :authority vs Host mismatch");
+    }
+    match cl {
+        Some(n) if n != actual_body_len => Err("H2.CL mismatch"),
+        None if actual_body_len > 0 => Err("H2.CL missing content-length for body"),
+        _ => Ok(()),
+    }
 }
 
-assert!(validate_h2_downgrade(&[(":authority", "api.example.com"), ("host", "evil.example.com")], 0).is_err());
+assert!(validate_h2_downgrade(&[(":authority", "api.example.com"), ("content-length", "+5")], 5).is_err());
+assert!(validate_h2_downgrade(&[(":authority", "api.example.com")], 5).is_err());
+assert!(validate_h2_downgrade(&[(":authority", "evil@api.example.com")], 0).is_err());
 assert!(validate_h2_downgrade(&[(":authority", "api.example.com"), ("host", "api.example.com"), ("content-length", "5")], 5).is_ok());
 println!("RFC 9113 H2 downgrade & :authority/Host consistency verified");
 // RFC 9113 H2 downgrade & :authority/Host consistency verified

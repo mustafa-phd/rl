@@ -139,7 +139,7 @@ println!("NFKC ASCII normalizer verified");
 // NFKC ASCII normalizer verified
 ```
 
-ثانيًا نُصنّف المسار المطبَّع عبر `classify_route` بحيث نرفض الترميز المزدوج والفاصل المهرَّب.
+ثانيًا نُصنّف المسار المطبَّع عبر `classify_route` بحيث نحول النص إلى أحرف صغيرة أولًا ونرفض دون حساسية لحالة الأحرف الترميز المزدوج والبايت الصفري وفواصل الاستعلام والمسار والعبور المرمَّزة (`%25`، `%00`، `%3f`، `%2e%2e`، `%2f`، `%5c`، `%3b`).
 
 وعند ظهور أي مقطع `..` نرفض الطلب فورًا بـ `RejectReason::TraversalSegment` بفشل مغلق بدل حذفه صمتًا بـ `pop()`.
 
@@ -152,21 +152,31 @@ enum RejectReason { TraversalSegment, EncodedDelimiter }
 enum RouteDecision { Public, Internal, Rejected(RejectReason) }
 
 fn classify_route(norm_path: &str) -> RouteDecision {
-    if norm_path.contains("%25") || norm_path.contains("%00") || norm_path.contains("%3f") {
+    let lower = norm_path.to_ascii_lowercase();
+    let blocked = ["%25", "%00", "%3f", "%2e%2e", "%2f", "%5c", "%3b"];
+    if blocked.iter().any(|pat| lower.contains(pat)) {
         return RouteDecision::Rejected(RejectReason::EncodedDelimiter);
     }
     let mut segs = Vec::new();
-    for part in norm_path.split(['/', '\\']) {
+    for part in lower.split(['/', '\\']) {
         match part.split(';').next().unwrap_or("") {
             "" | "." => {}
             ".." => return RouteDecision::Rejected(RejectReason::TraversalSegment), // فشل مغلق بدل pop()!
-            clean => segs.push(clean.to_ascii_lowercase()),
+            clean => segs.push(clean),
         }
     }
-    if segs.first().is_some_and(|s| s == "metrics" || s == "debug") { RouteDecision::Internal } else { RouteDecision::Public }
+    if segs.first().is_some_and(|&s| s == "metrics" || s == "debug") {
+        RouteDecision::Internal
+    } else {
+        RouteDecision::Public
+    }
 }
 
 assert_eq!(classify_route("/health/../metrics"), RouteDecision::Rejected(RejectReason::TraversalSegment));
+assert_eq!(classify_route("/metrics%3Ffoo=1"), RouteDecision::Rejected(RejectReason::EncodedDelimiter));
+assert_eq!(classify_route("/health/%2e%2e/metrics"), RouteDecision::Rejected(RejectReason::EncodedDelimiter));
+assert_eq!(classify_route("/metrics%2fsecret"), RouteDecision::Rejected(RejectReason::EncodedDelimiter));
+assert_eq!(classify_route("/metrics%3braw=1"), RouteDecision::Rejected(RejectReason::EncodedDelimiter));
 assert_eq!(classify_route("/metrics;raw=1"), RouteDecision::Internal);
 println!("Fail-closed traversal RouteDecision verified");
 // Fail-closed traversal RouteDecision verified
@@ -194,6 +204,7 @@ fn has_critical_unknown_tag(records: &[CaaRecord<'_>]) -> bool {
 
 let safe = [CaaRecord { flags: 0x00, tag: "futureext", value: "hint=1" }];
 let critical = [CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" }];
+assert_eq!(safe[0].value, "hint=1");
 assert!(!has_critical_unknown_tag(&safe));
 assert!(has_critical_unknown_tag(&critical)); // بتّ 0x80 يفرض الرفض المغلق
 println!("RFC 8659 CAA critical-flag check verified");

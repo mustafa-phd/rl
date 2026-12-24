@@ -74,7 +74,9 @@ impl LocalGauge {
 
 let g = LocalGauge::new(10);
 println!("1) {}", g.record_delta(5));
+// 1) 15
 println!("2) {}", g.record_delta(-3));
+// 2) 12
 
 // اشتقاق مؤشرين خام من أصل واحد عبر &mut ثم استخدامهما دون إعادة إنشاء &mut متداخل
 let mut arr = [10, 20];
@@ -86,8 +88,6 @@ unsafe {
     *base.add(1) += 2;
 }
 println!("arr={arr:?}");
-// 1) 15
-// 2) 12
 // arr=[11, 22]
 ```
 

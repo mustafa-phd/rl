@@ -50,7 +50,8 @@ impl Error for TimeoutError {
 let err = TimeoutError("abc".parse::<u32>().unwrap_err());
 let cause = err.source().expect("يوجد سبب داخلي");
 assert!(cause.downcast_ref::<ParseIntError>().is_some());
-println!("{err} -> {cause}"); // فشل تحليل المهلة -> invalid digit found in string
+println!("{err} -> {cause}");
+// فشل تحليل المهلة -> invalid digit found in string
 ```
 
 ## مثال عملي: هرمية أخطاء مكتبة متكاملة مع `From` وعامل `?`
@@ -245,9 +246,11 @@ pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> std::thread::Resu
 
 ### د) مثال عملي: `catch_unwind`، تسميم `Mutex`، واستئناف الذعر عبر `resume_unwind`
 
+في الجزء الثاني من المثال نستخدم عدّادًا أحادي الخيط **`Cell<usize>`** (الذي درسناه في [2.5 المؤشرات الذكية](../level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md))؛ ولأن `Cell<T>` من الأنواع **`!RefUnwindSafe`** كما يوضّح الجدول أعلاه، نغلّف الإغلاق بـ **`AssertUnwindSafe`** لأن زيادة عدّاد تشخيصي بسيط قبل `resume_unwind` لا تُخلّ بأي ثابت منطقي:
+
 ```rust
+use std::cell::Cell;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn extract_panic_msg(payload: &(dyn std::any::Any + Send)) -> String {
@@ -270,20 +273,20 @@ let caught = panic::catch_unwind(move || {
 });
 assert!(caught.is_err() && shared.is_poisoned() && shared.lock().is_err());
 
-// 2) التقاط الذعر عند حدٍّ وسيط لتحديث عدّاد ثم إعادة إطلاقه نظيفًا بـ resume_unwind
-let panic_counter = AtomicUsize::new(0);
+// 2) التقاط الذعر عند حدٍّ وسيط لتحديث عدّاد أحادي الخيط ثم إعادة إطلاقه نظيفًا بـ resume_unwind
+let panic_counter = Cell::new(0usize);
 let outer = panic::catch_unwind(AssertUnwindSafe(|| {
     let inner: std::thread::Result<()> = panic::catch_unwind(|| {
         panic!("خطأ معالج طلب");
     });
     if let Err(payload) = inner {
-        panic_counter.fetch_add(1, Ordering::Relaxed);
+        panic_counter.set(panic_counter.get() + 1);
         panic::resume_unwind(payload); // لا يُعيد تشغيل panic hook كما يفعل panic!()
     }
 }));
 
 let err_payload = outer.expect_err("يجب أن يصل الذعر المُستأنف إلى الحد الخارجي");
-assert_eq!(panic_counter.load(Ordering::Relaxed), 1);
+assert_eq!(panic_counter.get(), 1);
 assert_eq!(extract_panic_msg(err_payload.as_ref()), "خطأ معالج طلب");
 println!("catch_unwind + poisoning + resume_unwind ok");
 // catch_unwind + poisoning + resume_unwind ok
@@ -394,7 +397,8 @@ let bt_state = match err.backtrace.status() {
     BacktraceStatus::Unsupported => "unsupported",
     _ => "other",
 };
-println!("chain={} | backtrace={bt_state}", chain.len()); // chain=2 | backtrace=disabled
+println!("chain={} | backtrace={bt_state}", chain.len());
+// chain=2 | backtrace=disabled
 ```
 
 ### مثال عملي (2): ربط `take_hook` و `set_hook` لقياس الانهيارات بأمان
@@ -421,7 +425,8 @@ panic::set_hook(Box::new(move |info| {
 assert!(panic::catch_unwind(|| panic!("فشل فحص التوقيع")).is_err());
 let records = telemetry.lock().expect("القفل سليم");
 assert!(records.len() == 1 && records[0].contains("فشل فحص التوقيع"));
-println!("hook={}", records[0]); // hook=<file>:<line> | فشل فحص التوقيع
+println!("hook={}", records[0]);
+// hook=<file>:<line> | فشل فحص التوقيع
 ```
 
 ### د) تشخيصات النطاق المصدري للمترجمات والمحلّلات (`miette` و `ariadne`)
@@ -566,7 +571,8 @@ fn validate_token(t: &str) -> Result<&str, AuthError> {
 assert_eq!(validate_token(""), Err(AuthError::EmptyToken));
 assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
 assert_eq!(validate_token("token1234"), Ok("token1234"));
-println!("auth errors ok"); // auth errors ok
+println!("auth errors ok");
+// auth errors ok
 ```
 
 </details>

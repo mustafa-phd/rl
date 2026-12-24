@@ -186,7 +186,8 @@ fn main() {
     let root = OtelSpan { trace_id: 0x4bf92f3577b34da6a3ce929d0e0e4736_u128, span_id: 1, parent_id: None, op: "release" };
     let child = promote(&signed, &root);
     assert_eq!((child.trace_id, child.parent_id, child.op), (0x4bf92f3577b34da6a3ce929d0e0e4736_u128, Some(1), "edge-gw"));
-    println!("SLSA attested & OTLP child span={} parent={:?}", child.span_id, child.parent_id); // SLSA attested & OTLP child span=2 parent=Some(1)
+    println!("SLSA attested & OTLP child span={} parent={:?}", child.span_id, child.parent_id);
+    // SLSA attested & OTLP child span=2 parent=Some(1)
 }
 ```
 
@@ -356,7 +357,8 @@ fn main() {
     assert_eq!(parse_span_link("v1:0000000000000000:1a2b3c4d:1"), None);
     assert_eq!(parse_span_link("v1:00f067aa0ba902b7:00000000:0"), None);
     assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:2"), None);
-    println!("structured span link parser verified"); // structured span link parser verified
+    println!("structured span link parser verified");
+    // structured span link parser verified
 }
 ```
 </details>

@@ -55,7 +55,8 @@ macro_rules! policy {
 
 let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
 assert!(allow("admin", "write") && !allow("guest", "write"));
-println!("guest_read={}", allow("guest", "read")); // guest_read=true
+println!("guest_read={}", allow("guest", "read"));
+// guest_read=true
 ```
 
 ### نظافة المسارات عبر `$crate::` والفرق بين `#[macro_export]` و `pub(crate) use`
@@ -82,7 +83,8 @@ mod caller {
     }
 }
 
-fn main() {
+#[test]
+fn tagged_resolves_via_crate_path() {
     assert_eq!(caller::run(), "v=42");
 }
 ```
@@ -161,7 +163,8 @@ assert_eq!(
         ("audit_log", "true".to_string()),
     ]
 );
-println!("parsed {} entries", cfg.len()); // parsed 3 entries
+println!("parsed {} entries", cfg.len());
+// parsed 3 entries
 ```
 
 - **حدّ العودية (`#![recursion_limit]`):** الحد الافتراضي في `rustc` هو **`128`** استدعاءً متداخلًا للماكرو. كل خطوة في TT-Muncher تستهلك مستوى عودية؛ لذا إذا تجاوزت المدخلات 128 بندًا سيتوقف المترجم طالبًا رفع الحد (`#![recursion_limit = "256"]`).
@@ -230,7 +233,7 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
 #### ب) ماكرو السمة (`#[proc_macro_attribute]`)
 
-يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). يولّد هنا عدّادًا ذريًا (`::core::sync::atomic::AtomicUsize`) بمسارات مطلقة نظيفة ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع تمرير سمات `#[cfg(...)]` ورفض `const fn`:
+يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). نطبّق هنا تحويلًا عديم الحالة (`Stateless`) وأحادي الخيط يولّد دالة وسم مرافقة `<fn_name>_audit_tag() -> &'static str` ويحقن سجل تدقيق بمسار مطلق نظيف (`::std::eprintln!`) قبل جسم الدالة، مع تمرير سمات `#[cfg(...)]` ورفض `const fn`:
 
 ```rust
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
@@ -247,13 +250,13 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
             .into();
     }
     let func = parse_macro_input!(item as ItemFn);
-    // رفض const fn صراحةً لأن AtomicUsize::fetch_add لا يعمل في سياق const
+    // رفض const fn صراحةً لأن التسجيل عبر eprintln! يعمل وقت التشغيل فقط
     if let Some(constness) = &func.sig.constness {
         return syn::Error::new_spanned(constness, "audit_call لا يدعم const fn")
             .to_compile_error()
             .into();
     }
-    // تمرير سمات #[cfg(...)] إلى static و info_fn حتى لا تبقى عناصر يتيمة عند تعطيل الميزة
+    // تمرير سمات #[cfg(...)] إلى الدالة المرافقة حتى لا تبقى عناصر يتيمة عند تعطيل الميزة
     let cfg_attrs: Vec<_> = func
         .attrs
         .iter()
@@ -266,27 +269,18 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let fn_name = &sig.ident;
     let raw_fn_name = fn_name.to_string();
     let clean_fn_name = raw_fn_name.strip_prefix("r#").unwrap_or(&raw_fn_name);
-    let audit_mod = format_ident!("__audit_call_state_{}", clean_fn_name);
-    let info_fn = format_ident!("{}_audit_info", clean_fn_name);
+    let tag_fn = format_ident!("{}_audit_tag", clean_fn_name);
 
     quote! {
         #(#cfg_attrs)*
-        #[doc(hidden)]
-        #[allow(non_snake_case)]
-        mod #audit_mod {
-            pub(super) static COUNT: ::core::sync::atomic::AtomicUsize =
-                ::core::sync::atomic::AtomicUsize::new(0);
-        }
-
-        #(#cfg_attrs)*
         #[allow(dead_code)]
-        #vis fn #info_fn() -> (&'static str, usize) {
-            (#tag, #audit_mod::COUNT.load(::core::sync::atomic::Ordering::Relaxed))
+        #vis const fn #tag_fn() -> &'static str {
+            #tag
         }
 
         #(#attrs)*
         #vis #sig {
-            #audit_mod::COUNT.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
+            ::std::eprintln!("[audit:{}]", #tag);
             #block
         }
     }
@@ -295,9 +289,9 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
 ```
 
 - **حدود هندسية حرجة في `#[audit_call]`:**
-  - **نطاق الوحدة المولَّدة ودوال `impl`:** عزل العدّاد داخل `mod __audit_call_state_<name>` يمنع تصادم الأحرف الكبيرة، لكنه لا يصلح داخل كتل `impl` (لأن الوحدات والدوال الحرة غير مسموحة داخل `impl`؛ لدعم دوال `impl` يُوضع `static` داخل جسم الدالة نفسها).
-  - **سلوك `async fn`:** في الدوال غير المتزامنة، يُحقَن `fetch_add` داخل جسم الـ `Future` المُولَّد؛ لذا يزداد العدّاد عند **أول `poll()`** وليس عند مجرد إنشاء الـ `Future` (فإذا أُسقط الـ `Future` دون `poll` فلن يتغير العدّاد).
-  - **تحذير الاختبارات المتوازية:** لأن العدّاد `static` عالمي مشترك عبر العملية، لا تعتمد في اختبارات `cargo test` المتوازية على قيمة مطلقة (`assert_eq!(count, 1)`)؛ قِس الفارق النسبي (`after - before`) أو اعزل كل اختبار بدالة مستقلة.
+  - **نطاق الدالة المرافقة ودوال `impl`:** توليد دالة حرة `<fn>_audit_tag()` يعمل مع الدوال الحرة فقط ولا يصلح داخل كتل `impl`؛ لدعم دوال `impl` يُكتفى بالحقن داخل جسم الدالة أو توليد دالة مرتبطة مناسبة.
+  - **سلوك `async fn`:** في الدوال غير المتزامنة، يُحقَن `::std::eprintln!` داخل جسم الـ `Future` المُولَّد؛ لذا يُطبع سطر التدقيق عند **أول `poll()`** وليس عند مجرد إنشاء الـ `Future` (فإذا أُسقط الـ `Future` دون `poll` فلن يُطبع شيء).
+  - **التوسّع إلى عدّادات مشتركة بين الخيوط:** إذا احتجت لاحقًا إلى عدّاد استدعاءات عالمي آمن عبر عدة خيوط، فستبنيه بالمتغيرات الذرّية التي ندرسها في [4.2 الذرّيات وترتيب الذاكرة](../level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md).
 
 #### ج) الماكرو الدالّي (`#[proc_macro]` — Function-Like)
 
@@ -399,7 +393,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
   ```
   عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` المرجعية عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
 
-> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة (`#[derive(TypeName)]`، `#[audit_call]` بـ `AtomicUsize`، و `route_table!`) مع `syn::Error::new_spanned` و`trybuild` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) و[`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs) و[`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs):
+> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة (`#[derive(TypeName)]`، `#[audit_call]`، و `route_table!`) مع `syn::Error::new_spanned` و`trybuild` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) و[`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs) و[`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
@@ -481,7 +475,8 @@ macro_rules! sum_all {
 assert_eq!(sum_all!(), Some(0));
 assert_eq!(sum_all!(10, 20, 30,), Some(60));
 assert_eq!(sum_all!(u64::MAX, 1), None); // حماية صريحة ضد فيضان الجمع
-println!("sum={:?}", sum_all!(1, 2, 3, 4)); // sum=Some(10)
+println!("sum={:?}", sum_all!(1, 2, 3, 4));
+// sum=Some(10)
 ```
 
 </details>

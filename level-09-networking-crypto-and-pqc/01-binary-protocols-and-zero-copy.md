@@ -230,7 +230,8 @@ assert_eq!(decode_quic_varint(&[0x25, 0xFF]), Some((37, &[0xFF][..])));
 assert_eq!(decode_quic_varint(&[0x7B, 0xBD]), Some((15_293, &[][..])));
 assert_eq!(decode_quic_varint(&[0x40, 0x00]), None); // 0 مرمَّز ببايتين -> مرفوض!
 assert_eq!(decode_quic_varint(&[0x40, 0x3F]), None); // 63 مرمَّز ببايتين -> مرفوض!
-println!("canonical QUIC varint ok"); // canonical QUIC varint ok
+println!("canonical QUIC varint ok");
+// canonical QUIC varint ok
 ```
 
 ### 3. المحاذاة (`Alignment`) والتحليل الصفري النسخ عبر `zerocopy`
@@ -352,7 +353,8 @@ let mut c2 = TcpStream::connect(addr).unwrap();
 c2.write_all(&[b'T', b'M', 2, 0, 8, 0x04, 0x00]).unwrap(); // len = 1024 > MAX_BODY
 drop(c2);
 server.join().unwrap();
-println!("tcp telemetry framing ok"); // tcp telemetry framing ok
+println!("tcp telemetry framing ok");
+// tcp telemetry framing ok
 ```
 
 - **توحيد المهلة الإجمالية (`deadline: Instant`):** مرّر `deadline` واحدًا إلى `read_telemetry_packet` (عبر `read_exact_with_deadline` أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس.
@@ -550,7 +552,8 @@ fn read_exact_with_deadline(stream: &mut TcpStream, mut dst: &mut [u8], deadline
 let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
 assert!(past.checked_duration_since(Instant::now()).is_none());
 let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
-println!("slowloris deadline helper verified"); // slowloris deadline helper verified
+println!("slowloris deadline helper verified");
+// slowloris deadline helper verified
 ```
 
 ## مكدّس الشبكة، أمن النقل الحديث، وهندسة `MTU`/`MSS`
@@ -671,7 +674,8 @@ let mut buf = Vec::new();
 let err = read_checked(&mut peer, &mut buf).unwrap_err();
 assert_eq!((err.kind(), buf.capacity()), (ErrorKind::InvalidData, 0)); // لم يُخصَّص أي بايت!
 client.join().unwrap();
-println!("tlv + bounded tcp ok"); // tlv + bounded tcp ok
+println!("tlv + bounded tcp ok");
+// tlv + bounded tcp ok
 ```
 
 </details>

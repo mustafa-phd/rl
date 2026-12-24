@@ -280,7 +280,7 @@ let _ = FLAG_UV;
 
 - **إعادة استخدام `TOTP` وتسميم الخطوة المستقبلية (`RFC 6238`):**
   - **آلية الخطر:** رمز `TOTP` مشتق من خطوة زمنية `floor(unix_time / 30)` ويبقى صالحًا طوال 30 ثانية (وأكثر عند السماح بانحراف `±1 step`). التقاطه يتيح فتح جلسة ثانية، كما أن قبول خطوة مستقبلية غير مقيَّدة يسمح بتسميم `high_water_slot` وقفل حساب الضحية.
-  - **الدفاع (`OtpWindowTracker`):** احصر `slot` أولًا داخل نافذة مشبَعة `[now_slot - skew, now_slot + skew]` عبر `saturating_sub`/`saturating_add`، ثم خزّن `high_water_slot` لكل جهاز وارفض في `record_slot` أي رمز بخطوة `<= high_water_slot`.
+  - **الدفاع (`record_totp_slot` و`TotpReplayGuard::accept_step`):** احصر `slot` أولًا داخل نافذة مشبَعة `[now_slot - skew, now_slot + skew]` عبر `saturating_sub`/`saturating_add`، ثم خزّن آخر خطوة مقبولة لكل جهاز وارفض أي رمز بخطوة `<= prev` كما في `record_totp_slot` أعلاه وفي `TotpReplayGuard::accept_step` ضمن [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs).
 - **رموز النسخ الاحتياطي (`Backup Codes`):** تُولَّد بإنتروبيا عالية (`>= 80` بت، مثل 10 رموز من 8–10 أحرف أبجدية رقمية غير ملتبسة)، **تُخزَّن مجزّأةً (`SHA-256`/`Argon2id`) لا نصًا خامًا**، يُستهلك كل رمز **لمرة واحدة فقط**، وإعادة توليد مجموعة جديدة تُبطل كل الرموز السابقة فورًا.
 
 #### ب. إرهاق المصادقة (`Push Bombing`)، `SMS`، وتصيّد رمز الجهاز (`RFC 8628`)
