@@ -26,12 +26,12 @@ ELF64 File (&'a [u8]):
 | `0..16` | `e_ident` | `[u8; 16]` | `0..4`: `\x7FELF`؛ `4`: `EI_CLASS` (`2` = 64-bit)؛ `5`: `EI_DATA` (`1` = LE، `2` = BE)؛ `6`: `EI_VERSION` (`1`) |
 | `16..18` | `e_type` | `u16` | نوع الملف (`2` = `ET_EXEC`، `3` = `ET_DYN` PIE/SO، `1` = `ET_REL`) |
 | `18..20` | `e_machine` | `u16` | المعمارية المستهدفة (`0x3E` = `x86_64`، `0xB7` = `AArch64`) |
-| `20..24` | `e_version` | `u32` | نسخة ELF — تحقق إلزامي **`e_version == 1`** (`EV_CURRENT`)، متطابق مع `examples/level-09-crypto-pqc/src/binary_vm.rs` و`exercises/ex-09-constant-time/src/binary_vm.rs` |
+| `20..24` | `e_version` | `u32` | نسخة ELF — تحقق إلزامي **`e_version == 1`** (`EV_CURRENT`)، متطابق مع `examples/level-09-crypto-pqc/src/binary_vm/elf64.rs` و`exercises/ex-09-constant-time/src/binary_vm.rs` |
 | `24..32` | `e_entry` | `u64` | العنوان الافتراضي لنقطة الدخول (`Entry Point`) |
 | `32..40` | `e_phoff` | `u64` | إزاحة **جدول ترويسات البرنامج (`Program Headers`)** في الملف |
 | `40..48` | `e_shoff` | `u64` | إزاحة **جدول ترويسات المقاطع (`Section Headers`)** في الملف (قد يكون `0`!) |
 | `48..52` | `e_flags` | `u32` | أعلام خاصة بالمعمارية (`Processor-Specific Flags`؛ غالبًا `0` على `x86_64`) |
-| `52..54` | `e_ehsize` | `u16` | حجم ترويسة ELF نفسها بالبايت — تحقق إلزامي **`e_ehsize == 64`** في ELF64 (متطابق مع `binary_vm.rs` في الأمثلة والتمارين) |
+| `52..54` | `e_ehsize` | `u16` | حجم ترويسة ELF نفسها بالبايت — تحقق إلزامي **`e_ehsize == 64`** في ELF64 (متطابق مع `binary_vm/elf64.rs` في الأمثلة و`binary_vm.rs` في التمارين) |
 | `54..58` | `e_phentsize`, `e_phnum` | `u16`, `u16` | حجم المدخل (`56` في ELF64) وعددها؛ عند `e_phnum == 0xFFFF` (`PN_XNUM`) يُقرأ العدد الفعلي من `shdr[0].sh_info` (`44..48`) بعد فحص حدود `shdr[0]`، ثم يُفحص `e_phoff + e_phentsize * phnum` بـ `checked_*` |
 | `58..62` | `e_shentsize`, `e_shnum` | `u16`, `u16` | حجم مدخل المقطع (`64` في ELF64) وعددها؛ عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد الفعلي `ext_shnum` من `shdr[0].sh_size` (`32..40`) |
 | `62..64` | `e_shstrndx` | `u16` | فهرس `.shstrtab`: عند `e_shnum > 0` يلزم `< e_shnum`؛ عند `e_shnum == 0` و`e_shoff == 0` يقبل `0` (`SHN_UNDEF`) فقط (ملف مجرَّد)، وعند `e_shoff != 0` يقبل فهرسًا مباشرًا `< shdr[0].sh_size` أو `0xFFFF` (`SHN_XINDEX`) بشرط `0 < shdr[0].sh_link < shdr[0].sh_size` |
@@ -42,7 +42,7 @@ ELF64 File (&'a [u8]):
 - **ثوابت تحليل كل مدخل `Elf64_Phdr` (`56` بايت):**
   - `p_type` (`0..4`): يشمل **`PT_LOAD`** (`1`) للتحميل الفعلي، **`PT_GNU_STACK`** (`0x6474e551`) للتحقق من عدم قابلية المكدس للتنفيذ (`NX`)، و **`PT_GNU_RELRO`** (`0x6474e552`) لقفل جدول `GOT` للقراءة فقط بعد الربط.
   - `p_flags` (`4..8`): فرض سياسة **`W^X` (`Write XOR Execute`)** — رفض أي مقطع يجمع علمي الكتابة والتنفيذ معًا (`PF_W (0x2) | PF_X (0x1)`).
-  - `p_offset` (`8..16`)، `p_filesz` (`32..40`)، `p_memsz` (`40..48`): شرط إجباري **`p_filesz <= p_memsz`** (حيث يُصفَّر الفرق `p_memsz - p_filesz` في الذاكرة كـ `.bss`)، مع التحقق عبر `p_offset.checked_add(p_filesz)` أن المقطع بأكمله داخل حدود الملف (مُطبَّق في `examples/level-09-crypto-pqc/src/binary_vm.rs`).
+  - `p_offset` (`8..16`)، `p_filesz` (`32..40`)، `p_memsz` (`40..48`): شرط إجباري **`p_filesz <= p_memsz`** (حيث يُصفَّر الفرق `p_memsz - p_filesz` في الذاكرة كـ `.bss`)، مع التحقق عبر `p_offset.checked_add(p_filesz)` أن المقطع بأكمله داخل حدود الملف (مُطبَّق في `examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`).
 
 ##### فحوصات الإنتاج الإضافية في `ELF64`
 
@@ -100,7 +100,7 @@ ELF64 File (&'a [u8]):
    - **حدود التعليمات (`Jump Target Verification`) ومنع `Pre-Fuel DoS`:** فحص `target < code.len()` وحده لا يمنع القفز إلى **منتصف تعليمة متعددة البايتات** (مثل بايت المعامل المباشر بعد `OP_PUSH_U8` لتفسيره كـ Opcode خبيث)؛ لذا نشغّل `verify_jump_targets` قبل حلقة التنفيذ. ولأنه يعمل **قبل خصم الوقود (`fuel`)**، فإن تخصيص `Vec` بحجم المدخل أو مسح شريحة غير مقيَّدة يتيح هجوم DoS بتضخيم الذاكرة حتى عند `fuel == 0`.
    - **الحل الجذري وحفظ البرهان في `VerifiedProgram<'a>`:** نفرض سقفًا صريحًا **`MAX_CODE_LEN = 4096`** (`CodeTooLarge`) ونستبدل `[bool; 256]` بخريطتي بتّات **`[u64; 4]`** (`64` بايت فقط) نفحصهما بـ **`(jump_targets[w] & !valid_offsets[w]) != 0`** بصفر تخصيصات.
    - **تجنّب إعادة التحقق وتوسيع مدى القفز:** يحفظ `VerifiedProgram<'a>` الشريحة `&'a [u8]` في حقل خاص فلا يُعاد التحقق عند التنفيذ المتكرر؛ وللقفز أبعد من `255` يلزم توسيع المعامل إلى `u16` أو `i32` (مع `checked_add_signed`).
-   - **فخ `i64::MIN / -1` (`#DE` / `SIGFPE`):** على معماريات `x86_64`، تُطلق تعليمة العتاد `idiv` استثناء **`#DE` (`SIGFPE`)** ليس عند القسمة على `0` فحسب، بل أيضًا عند `i64::MIN / -1` لأن الناتج `+2^63` يفيض عن `i64::MAX`! وفي Rust تُحدث `a / b` انهيار `panic!`؛ لذا نفصل الحالتين صراحةً: `if b == 0 { return Err(VmError::DivisionByZero); }` ثم `a.checked_div(b).ok_or(VmError::IntOverflow)?` (مُطبَّقان بالكامل في `examples/level-09-crypto-pqc/src/binary_vm.rs`).
+   - **فخ `i64::MIN / -1` (`#DE` / `SIGFPE`):** على معماريات `x86_64`، تُطلق تعليمة العتاد `idiv` استثناء **`#DE` (`SIGFPE`)** ليس عند القسمة على `0` فحسب، بل أيضًا عند `i64::MIN / -1` لأن الناتج `+2^63` يفيض عن `i64::MAX`! وفي Rust تُحدث `a / b` انهيار `panic!`؛ لذا نفصل الحالتين صراحةً: `if b == 0 { return Err(VmError::DivisionByZero); }` ثم `a.checked_div(b).ok_or(VmError::IntOverflow)?` (مُطبَّقان بالكامل في `examples/level-09-crypto-pqc/src/binary_vm/vm.rs`).
 
 ---
 
@@ -300,7 +300,7 @@ fn main() {
 **نقطة فحص بين التحقق السكوني وحلقة التنفيذ:**
 - **لماذا نتخلّص من `Vec<i64>` داخل الآلة؟** ما دام المكدس محصورًا بـ `MAX_STACK = 64` والمخرجات محصورة بـ `MAX_EMIT = 16`، فإن استخدام `Vec` يفرض تخصيصين على الكومة في كل تشغيل بلا داعٍ؛ استبدالهما بمكدس داخلي ثابت السعة (`[i64; MAX_STACK]` + `len`) ومخزن مخرجات مضمَّن **`VmOutput`** (`[i64; MAX_EMIT]` + `len` مع `as_slice`/`len`/`is_empty`/`Deref<Target = [i64]>`) يحقق **`0` تخصيصات على الكومة** (`AllocDelta::ZERO`).
 - **لا إعادة تحقق ولا فحص حدود قفز مكرر:** بما أن `execute(&self, fuel, caps)` لا تُستدعى إلا على `VerifiedProgram<'a>`، فإنها تتخطى إعادة التحقق السكوني وتزيل فحص `target >= code.len()` المكرر داخل `OP_JMP`/`OP_JZ`/`OP_JNZ`، بينما تبقى `run_vm` غلاف توافق خفيفًا للاستدعاء الأحادي.
-- **المرجع التنفيذي الكامل:** تجد محلّل `ELF64`/`PE` وآلة البايت كود (`VerifiedProgram` و `VmOutput`) واختبارات التراجع وميزانيات التخصيص في [`examples/level-09-crypto-pqc/src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs).
+- **المرجع التنفيذي الكامل:** تجد محلّل `ELF64`/`PE` وآلة البايت كود (`VerifiedProgram` و`VmOutput`) واختبارات التراجع في وحدات `binary_vm/`: [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs)، [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)، [`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs)، و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs).
 
 ```rust
 #![forbid(unsafe_code)]
@@ -407,7 +407,7 @@ fn main() {
 - **`while let Some(&op) = code.get(ip)`:** حلقة مطابقة نمط تخرج نظيفًا عند وصول `ip` لنهاية البايت كود دون فحص `ip < code.len()` ثم فهرسة مزدوجة، ويفك `&op` المرجع `&u8` إلى بايت `u8`.
 - **`*mem.get_mut(slot).ok_or(VmError::MemoryOutOfBounds)? = val;`:** يُرجع `get_mut(slot)` القيمة `Option<&mut i64>`؛ بعد تحويل `None` إلى خطأ مهيكل عبر `ok_or(...)?`، يكتب `*` القيمة الجديدة مباشرةً في الخانة المفحوصة بلا أي `unsafe`.
 
-- **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود المحصَّنة تحت `#![forbid(unsafe_code)]` في [`src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود تحت `#![forbid(unsafe_code)]` في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و[`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و[`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs) و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **أهداف الاختبار العشوائي والتراجع (`level-09-fuzz`):** راجع `fuzz_parse_binary` و`fuzz_differential_binary` و`fuzz_elf64_phdrs_structured` و`fuzz_pe_sections_structured` و`fuzz_run_vm` و`fuzz_vm_structured` في [`examples/level-09-fuzz/src/binary_vm.rs`](../examples/level-09-fuzz/src/binary_vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_elf64_magic_and_class` (فحص حدود `Program Headers` عبر `checked_mul`/`checked_add`/`usize::try_from`) و`Vm::exec_bounded` (سقف وقود ومكدس و`checked_add`/`checked_sub` بلا `panic!`) بصفر تبعيات في [`ex-09-constant-time/src/binary_vm.rs`](../exercises/ex-09-constant-time/src/binary_vm.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 

@@ -64,72 +64,6 @@ pub use pointers::{
 mod tests {
     use ex_guard_kit::DrillSuite;
 
-    fn strip_comments_for_field_scan(raw_src: &str) -> String {
-        let bytes = raw_src.as_bytes();
-        let mut out = String::with_capacity(raw_src.len());
-        let mut i = 0usize;
-        let mut block_depth = 0usize;
-        while i < bytes.len() {
-            if block_depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                i += 2;
-            } else {
-                let ch = raw_src[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-        out
-    }
-
-    fn read_only_slot_marker_has_mut_ptr(raw_src: &str) -> bool {
-        let stripped = strip_comments_for_field_scan(raw_src);
-        let mut rest = stripped.as_str();
-        while let Some(pos) = rest.find("struct ReadOnlySlot") {
-            rest = &rest[pos + "struct ReadOnlySlot".len()..];
-            let Some(open) = rest.find('{') else {
-                continue;
-            };
-            let body_start = &rest[open + 1..];
-            let Some(close) = body_start.find('}') else {
-                continue;
-            };
-            let fields = &body_start[..close];
-            if let Some(mpos) = fields.find("_marker") {
-                let after_name = &fields[mpos + "_marker".len()..];
-                if let Some(colon) = after_name.find(':') {
-                    let field_ty = after_name[colon + 1..]
-                        .split(',')
-                        .next()
-                        .unwrap_or("")
-                        .chars()
-                        .filter(|c| !c.is_ascii_whitespace())
-                        .collect::<String>();
-                    if field_ty.contains("*mut") {
-                        return true;
-                    }
-                }
-            }
-            rest = &body_start[close + 1..];
-        }
-        false
-    }
-
     fn shrink_slot_narrows_static_to_generic_lifetime(sig_compact: &str) -> bool {
         let Some(after_name) = sig_compact.strip_prefix("fnshrink_slot<'") else {
             return false;
@@ -231,12 +165,12 @@ mod tests {
                     .require_field_type_ident("ReadOnlySlot", "NonNull")
                     .require_field_type_ident("ReadOnlySlot", "PhantomData")
                     .require_unsafe_safety_comments()
-                    .custom(|parsed, raw_src| {
+                    .custom(|parsed, _raw| {
                         if !parsed.struct_field_type_contains_any_ident(
                             "ReadOnlySlot",
                             "_marker",
                             &["PhantomData"],
-                        ) || read_only_slot_marker_has_mut_ptr(raw_src)
+                        ) || parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker")
                         {
                             return Err(
                                 "انتهاك التغاير في التدريب 04: يجب أن يستخدم حقل `_marker` في `ReadOnlySlot` علامة متغايرة (`PhantomData<*const T>` أو `PhantomData<T>`) خالية من `*mut`."
@@ -643,6 +577,84 @@ fn main() {
                 .is_err(),
             "يجب رفض إبقاء `PhantomData<*mut T>` في `ReadOnlySlot::_marker` في التدريب 04"
         );
+
+        let block_comment_in_str_bypass = concat!(
+            "const FAKE: &str = \"/*\";\n",
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
+            "impl<T> ReadOnlySlot<T> {\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T {\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { stub_deref(self.ptr) }\n",
+            "    }\n",
+            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
+        );
+        let err = verify_drill_source_invariants(
+            "04_phantom_variance_lifetime.rs",
+            block_comment_in_str_bypass,
+        )
+        .expect_err(
+            "يجب رفض `PhantomData<*mut T>` حتى عند وجود `/*` داخل نص قبل `struct ReadOnlySlot`",
+        );
+        assert!(err.contains("*mut"), "unexpected error: {err}");
+
+        let line_comment_in_str_bypass = concat!(
+            "const FAKE: &str = \"//\";\n",
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
+            "impl<T> ReadOnlySlot<T> {\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T {\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { stub_deref(self.ptr) }\n",
+            "    }\n",
+            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
+        );
+        let err = verify_drill_source_invariants(
+            "04_phantom_variance_lifetime.rs",
+            line_comment_in_str_bypass,
+        )
+        .expect_err(
+            "يجب رفض `PhantomData<*mut T>` حتى عند وجود `//` داخل نص قبل `struct ReadOnlySlot`",
+        );
+        assert!(err.contains("*mut"), "unexpected error: {err}");
+
+        let nested_tuple_mut_bypass = concat!(
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<(*mut T,)> }\n",
+            "impl<T> ReadOnlySlot<T> {\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T {\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { stub_deref(self.ptr) }\n",
+            "    }\n",
+            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
+        );
+        let err = verify_drill_source_invariants(
+            "04_phantom_variance_lifetime.rs",
+            nested_tuple_mut_bypass,
+        )
+        .expect_err("يجب رفض `*mut T` المتداخل داخل `PhantomData<(*mut T,)>` في التدريب 04");
+        assert!(err.contains("*mut"), "unexpected error: {err}");
+
+        let nested_fn_mut_bypass = concat!(
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<fn() -> *mut T> }\n",
+            "impl<T> ReadOnlySlot<T> {\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T {\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { stub_deref(self.ptr) }\n",
+            "    }\n",
+            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
+        );
+        let err =
+            verify_drill_source_invariants("04_phantom_variance_lifetime.rs", nested_fn_mut_bypass)
+                .expect_err(
+                    "يجب رفض `*mut T` المتداخل داخل `PhantomData<fn() -> *mut T>` في التدريب 04",
+                );
+        assert!(err.contains("*mut"), "unexpected error: {err}");
     }
 
     fn drill04_guard_accepts_covariant_phantom_markers() {
@@ -700,6 +712,28 @@ fn main() {
             verify_drill_source_invariants("04_phantom_variance_lifetime.rs", decoy_nonnull_bypass)
                 .is_err(),
             "يجب رفض غياب NonNull من حقول ReadOnlySlot حتى عند ذكره في دالة تمويهية"
+        );
+
+        // قبول العلامة المتغايرة حتى عند وجود نص تمويهي يحتوي على PhantomData<*mut T>
+        let decoy_str_with_covariant = concat!(
+            "const DOC_HINT: &str = \"struct ReadOnlySlot<T> { _marker: PhantomData<*mut T> }\";\n",
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*const T> }\n",
+            "impl<T> ReadOnlySlot<T> {\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T {\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { stub_deref(self.ptr) }\n",
+            "    }\n",
+            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
+        );
+        assert_eq!(
+            verify_drill_source_invariants(
+                "04_phantom_variance_lifetime.rs",
+                decoy_str_with_covariant
+            ),
+            Ok(()),
+            "يجب عدم الرفض الكاذب بسبب وجود `PhantomData<*mut T>` داخل سلسلة نصية مع علامة متغايرة صالحة"
         );
     }
 

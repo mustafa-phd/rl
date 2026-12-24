@@ -42,7 +42,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجع مقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بحل مختبر البداية `ex-11-hardening` وتدريبات `drills/` ومشروع المرحلة `src/milestone.rs` بنفسك قبل مراجعتها.
 
-- حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع `compile_fail`، ومحلّل `W3C traceparent`؛ وتعتمد على حزمة مساحة العمل المشتركة [`secret-primitives`](../examples/secret-primitives/) لنظافة الأسرار وتصفيرها تلقائيًا — مرجع مقارنة): [`../examples/level-11-security/`](../examples/level-11-security/)
+- حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع توقيع `Ed25519` عبر `SignedSlsaProvenance` و`compile_fail`، ومحلّل `W3C traceparent`؛ وتعتمد على [`secret-primitives`](../examples/secret-primitives/) لنظافة الأسرار — مرجع مقارنة): [`../examples/level-11-security/`](../examples/level-11-security/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-11-security

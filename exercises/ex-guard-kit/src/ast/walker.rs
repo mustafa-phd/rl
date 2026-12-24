@@ -9,7 +9,7 @@ use syn::{
     ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprRange, ExprRawAddr, ExprReference,
     ExprRepeat, ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum, ItemFn,
     ItemForeignMod, ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse, Lifetime,
-    Local, Macro, Path, Signature, TraitItemFn, Type, TypeArray, TypeParamBound,
+    Local, Macro, Path, Signature, TraitItemFn, Type, TypeArray, TypeParamBound, TypePtr,
 };
 
 use super::macros::{
@@ -188,6 +188,7 @@ pub(super) enum AstEvent<'ast> {
     Lifetime(&'ast Lifetime),
     TypeArray(&'ast TypeArray),
     TypeParamBound(&'ast TypeParamBound),
+    TypePtr(&'ast TypePtr),
 }
 
 struct AstWalker<F> {
@@ -645,6 +646,13 @@ where
             return;
         }
         visit::visit_type_param_bound(self, node);
+    }
+
+    fn visit_type_ptr(&mut self, node: &'ast TypePtr) {
+        if self.matched || self.check(AstEvent::TypePtr(node)) {
+            return;
+        }
+        visit::visit_type_ptr(self, node);
     }
 }
 

@@ -722,6 +722,38 @@ impl ParsedSource {
         found_any && !failed
     }
 
+    /// يتحقق مما إذا كان نوع الحقل `field_name` (مسمّى أو فهرسيًا مثل `"0"`) داخل أي تعريف
+    /// إنتاجي للبنية `struct <struct_name>` يحتوي مؤشرًا خامًا قابلًا للتعديل (`*mut T`)، بما في ذلك
+    /// الأنواع المتداخلة مثل `PhantomData<(*mut T,)>` أو `PhantomData<fn() -> *mut T>` أو `*const *mut T`.
+    pub fn struct_field_type_contains_mut_ptr(&self, struct_name: &str, field_name: &str) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            let target_field = match &node.fields {
+                syn::Fields::Named(fields) => fields
+                    .named
+                    .iter()
+                    .find(|f| f.ident.as_ref().is_some_and(|id| id == field_name)),
+                syn::Fields::Unnamed(fields) => field_name
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| fields.unnamed.get(idx)),
+                syn::Fields::Unit => None,
+            };
+            let Some(field) = target_field else {
+                return false;
+            };
+            any_in_type(
+                &field.ty,
+                |ty_ev| matches!(ty_ev, AstEvent::TypePtr(ptr) if ptr.mutability.is_some()),
+            )
+        })
+    }
+
     /// يتحقق من أن جميع تعريفات `struct <struct_name>` الإنتاجية (دون استثناء، بما في ذلك داخل
     /// الوحدات المتداخلة) تعلن معامل مدة صلاحية واحدًا على الأقل (مثل `<'a>` أو `<'hdr>`)،
     /// وأن كل حقل في `required_fields` معرّف كمرجع مستعار للنوع `target_type` (مثل `&'a str`)

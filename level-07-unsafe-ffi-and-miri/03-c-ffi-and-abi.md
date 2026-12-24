@@ -55,7 +55,7 @@ fn main() {
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
-- **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` و`is_valid_ffi_slice_len` و`with_ffi_bytes` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs) عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
+- **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` و`is_valid_ffi_slice_len` و`with_ffi_bytes` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
 - **مثال حدود C FFI المعزول (`libc::abs`):** شغّل [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`.
 
 ### خطأ قريب (Near-Miss)
@@ -364,7 +364,7 @@ fn main() {
 }
 ```
 
-> **لماذا `out.write(sum)` بدل `*out = sum`؟** الإسناد `*out = val` يُشغّل `Drop` على القيمة السابقة في `*out` قبل الكتابة؛ إذا مرّر كود C مؤشر مخرج غير مهيأ (`uninitialized out-pointer`) لنوع غير بدائي يملك `Drop` فسيقع **UB فوريًا**! استخدام `out.write(...)` (المطبَّق أيضًا في `ffi_add_checked` داخل [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs)) يكتب القيمة مباشرةً دون إسقاط محتوى قديم غير مهيأ.
+> **لماذا `out.write(sum)` بدل `*out = sum`؟** الإسناد `*out = val` يُشغّل `Drop` على القيمة السابقة في `*out` قبل الكتابة؛ إذا مرّر كود C مؤشر مخرج غير مهيأ (`uninitialized out-pointer`) لنوع غير بدائي يملك `Drop` فسيقع **UB فوريًا**! استخدام `out.write(...)` (المطبَّق أيضًا في `ffi_add_checked` داخل [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)) يكتب القيمة مباشرةً دون إسقاط محتوى قديم غير مهيأ.
 
 </details>
 

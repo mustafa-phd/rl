@@ -80,7 +80,9 @@ fn main() {
   | **`-Zmiri-preemption-rate=<0.0..=1.0>`** | يزيد وتيرة تبديل الخيوط العشوائي أثناء التنفيذ (مثل `0.5`) | زيادة فرص كشف سباقات البيانات وأخطاء ترتيب الذاكرة الذرّية في كود التزامن `unsafe` |
   | **`-Zmiri-disable-isolation`** | يعطّل العزل الافتراضي في Miri ليسمح بالوصول المؤقت لنظام الملفات أو الساعة الحقيقية أو متغيرات البيئة | اختبارات تحتاج I/O أو وقتًا حقيقيًا (مع تذكّر أنه يكسر حتمية الاختبار) |
 
-- **تطبيق عملي جاهز في المستودع:** جرّب مخصّص `GlobalAlloc` الكامل في [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs) واختبارات `MaybeUninit`/`RawBox`/`MiniCell`/`TaggedPtr` ومساعدات سلامة FFI تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
+- **تطبيق عملي جاهز في المستودع:**
+  - **مخصّص `GlobalAlloc`:** جرّب [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs).
+  - **وحدات Miri:** [`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs)، [`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs)، [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs)، [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)، [`pinned.rs`](../examples/level-07-unsafe-miri/src/pinned.rs)، و[`ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs):
   ```bash
   cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
   cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib
@@ -92,7 +94,7 @@ fn main() {
 
 غطّينا في [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) المبادئ الأولى لكلٍّ من **`NonNull<T>`** (ثابت عدم الفراغ، تحسين النيش **NPO**، التغاير المشترك، `NonNull::dangling()` للأنواع `ZST`، وكونه `!Send + !Sync` افتراضيًا) و **`MaybeUninit<T>`**.
 
-عند بناء مخصّص أو غلاف مالك على الكومة مثل **`RawBox<T>`** في [`src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs)، تبقى مسؤولية إثبات التزامن يدويًا عبر `// SAFETY:` على عاتقك:
+عند بناء مخصّص أو غلاف مالك على الكومة مثل **`RawBox<T>`** في [`src/raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs)، تبقى مسؤولية إثبات التزامن يدويًا عبر `// SAFETY:` على عاتقك:
 
 - **`unsafe impl<T: Send> Send for RawBox<T> {}`** — سليم فقط لأن `RawBox<T>` يملك `T` **ملكية حصرية فريدة** (بلا ترادف مخفي)، و`Drop` يحرّر الكومة عبر المخصّص العام الآمن للخيوط، و`T: Send` يضمن سلامة نقل `T` وإسقاطه على خيط آخر.
 - **`unsafe impl<T: Sync> Sync for RawBox<T> {}`** — سليم فقط لأن `&RawBox<T>` لا يمنح إلا `&T` عبر `Deref` دون تعديل داخلي غير متزامن، فـ `T: Sync` يضمن أمان القراءة المشتركة.
@@ -293,7 +295,7 @@ impl<T> Drop for LeakySlot<T> {
 
 - عندما يُطلق `drop_in_place` ذعرًا أثناء التفكيك، يتوقف تنفيذ بقية جسم `Drop::drop` فورًا وتُستدعى دوال `Drop` للمتغيرات المحلية الحيّة فقط.
 - وضع `dealloc` كسطر عادي بعد `drop_in_place` يترك الكومة مخصّصة للأبد، فيكشفه Miri فورًا كتسريب ذاكرة.
-- الحل الحتمي هو إنشاء حارس محلي **`DeallocGuard`** قبل `drop_in_place`، كما في `CacheLineRecord` أعلاه وفي `RawBox` داخل [`examples/level-07-unsafe-miri/src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs).
+- الحل الحتمي هو إنشاء حارس محلي **`DeallocGuard`** قبل `drop_in_place`، كما في `CacheLineRecord` أعلاه وفي `RawBox` داخل [`examples/level-07-unsafe-miri/src/raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs).
 
 ### مخطط دورة حياة `MaybeUninit<A>` مع حارس التفكيك `StageGuard`
 

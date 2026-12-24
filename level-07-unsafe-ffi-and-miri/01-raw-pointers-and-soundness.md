@@ -48,7 +48,7 @@ fn main() {
 - **`std::slice::from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T]`:** دالة خطرة تعيد بناء مرجع شريحة من مؤشّر خام وطول؛ لاحظ أن `'a` **غير مقيد** في التوقيع الخام، لذا تربطه دالتنا الآمنة `split_at_mut_safe` بعمر المدخل `slice: &mut [i32]` عبر Elision حتى لا يعيش الناتج بعد `data`.
 - **تعليق `// SAFETY:` فوق كتلة `unsafe { ... }`:** توثيق هندسي يربط كل شرط مسبق (Precondition) مطلوب من الدوال المستدعاة داخل الكتلة بالبرهان الذي تحقق قبلها (`assert!(mid <= len)` وعدم التداخل).
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` واختبارات `NonNull<T>` و`MaybeUninit<T>` تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
+> **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
 > `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
 
 ### خطأ قريب (Near-Miss)
