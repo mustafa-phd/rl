@@ -33,8 +33,8 @@
 | --- | --- | --- |
 | 2.1 | [الهياكل، التعدادات، والأنواع الجبرية (`ADTs`)](./01-structs-enums-and-adts.md) | نمذجة البيانات بـ `struct`/`enum` وفرض الشمولية بـ `match` و `if let` و `let...else`. |
 | 2.2 | [نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](./02-typestate-and-invariants.md) | قاعدة `Parse, don't validate`، تفكيك `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، ضمان `#[repr(transparent)]`، والانتقالات الأفينية. |
-| 2.2ب | [تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](./02b-typestate-hardening-and-type-level-programming.md) | إغلاق حدود الرؤية بـ `mod sealed`، `Typestate Builder`، `const generics`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس). |
-| 2.3أ | [التعميم وقيود السمات](./03a-generics-and-trait-bounds.md) | الدوال العامة، `where`، `impl Trait`، صيغة `::<T>`، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم. |
+| 2.2ب | [تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](./02b-typestate-hardening-and-type-level-programming.md) | إغلاق حدود الرؤية بـ `mod sealed`، `Typestate Builder`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس). |
+| 2.3أ | [التعميم وقيود السمات](./03a-generics-and-trait-bounds.md) | الدوال العامة، `where`، `const generics`، `impl Trait`، صيغة `::<T>`، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم. |
 | 2.3ب | [الأنواع المرتبطة وكائنات السمات](./03b-associated-types-and-trait-objects.md) | متى تختار `type Item` مقابل `Trait<T>`، وكيف يعمل `dyn Trait` و `vtable` وشروط `Dyn-Compatibility`. |
 | 2.4 | [المكررات والدوال المغلقة](./04-iterators-and-closures.md) | خطوط المعالجة الكسولة عبر `Iterator` بلا تخصيصات وسيطة، وفروق الالتقاط في `Fn`/`FnMut`/`FnOnce`. |
 | 2.5 | [المؤشرات الذكية والتعديل الداخلي](./05-smart-pointers-and-interior-mutability.md) | `Deref`، `Box`، `Rc`/`Weak` لمنع دورات التسريب، `Cell`/`RefCell`/`UnsafeCell`، وتجنّب النسخ بـ `Cow<'a, T>`. |

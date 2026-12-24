@@ -2,9 +2,9 @@
 
 الماكرو في Rust ليس استبدال نصوص أعمى كما في `#define` بلغة C؛ هو **توليد شجرة كود (Token Tree / AST) وقت الترجمة** يُفحص كاملًا بنظام الأنواع والملكية — ويأتي بصورتين: **ماكرو تصريحي (`macro_rules!`)** لمطابقة الأنماط وبناء **لغات خاصة بالمجال (DSLs)**، و**ماكرو إجرائي (Procedural Macro)** يعالج الكود كدالة Rust كاملة.
 
-**خريطة الدرس:** نبدأ بتفكيك نحو التكرار في `macro_rules!` (`$(...)*`) قبل المثال العملي والنظافة النطاقية وبناء `DSL` مصغّرة، ثم نقارن الماكروز التصريحية بالإجرائية (`Derive`، `Attribute`، `Function-like`)، ونختم بحدود الاستخدام والأخطاء الشائعة.
+**خريطة الدرس:** نبدأ بنحو التكرار في `macro_rules!` (`$(...)*`) عبر مثالين متدرّجين (النظافة النطاقية ثم `DSL` مصغّرة)، ثم ننتقل إلى `$crate::` و`TT-Muncher` والماكروز الإجرائية (`Derive`، `Attribute`، `Function-like`)، ونختم بحدود الاستخدام والأخطاء الشائعة.
 
-## نحو التكرار في `macro_rules!`: تفكيك `$( $k:expr => $v:expr ),* $(,)?`
+## نحو التكرار في `macro_rules!`: `$( $k:expr => $v:expr ),* $(,)?`
 
 على عكس `#define` في لغة C الذي يلصق النصوص بلا وعي بالنحو، يعمل `macro_rules!` كمطابق أنماط فوق **شجرة الرموز (`Token Tree`)**: كل قاعدة تأخذ الشكل `(النمط) => { التوسعة }`، ثم يفحص `rustc` الكود المُولَّد كاملًا بنظام الأنواع والملكية. قبل قراءة أول ماكرو، ثبّت العناصر النحوية الستة التي يتألف منها أي نمط تكرار:
 
@@ -17,10 +17,13 @@
 | **`*`** | مُكمِّم التكرار: **صفر أو أكثر** (مقابل `+` لـ **واحد أو أكثر**، و`?` لـ **صفر أو واحد**) | يسمح باستدعاء `str_map! {}` فارغًا دون خطأ |
 | **`$(,)?`** | فاصلة ختامية اختيارية (Optional Trailing Comma) | يسمح بكتابة فاصلة بعد آخر عنصر (`443u16,`) لتسهيل الفروق في Git |
 
-## مثال عملي: `macro_rules!` مع التكرار (`$(...)*`)، النظافة النطاقية، ولغة مصغّرة (`DSL`)
+## مثال عملي: `macro_rules!` بالنظافة النطاقية ولغة مصغّرة (`DSL`)
+
+### 1. بناء `HashMap` مع التكرار والنظافة النطاقية (`Hygiene`)
+
+لاحظ أن المتغير الداخلي `map` داخل `str_map!` **لا يتصادم** مع المتغير `map` في نطاق المستدعي بفضل النظافة النطاقية في Rust:
 
 ```rust
-// 1) ماكرو تصريحي يبني HashMap بنظافة نطاقية (Hygiene) تمنع تصادم المتغيرات
 macro_rules! str_map {
     ( $( $k:expr => $v:expr ),* $(,)? ) => {{
         let mut map = ::std::collections::HashMap::new();
@@ -29,7 +32,18 @@ macro_rules! str_map {
     }};
 }
 
-// 2) لغة خاصة بالمجال (DSL) عبر macro_rules!: قواعد صلاحيات تُترجَم إلى match صفري التكلفة
+let map = "لا يتصادم مع المتغير الداخلي للماكرو!";
+let ports = str_map! { "http" => 80u16, "https" => 443u16, };
+assert_eq!(ports["https"], 443);
+println!("{map} | https={}", ports["https"]);
+// لا يتصادم مع المتغير الداخلي للماكرو! | https=443
+```
+
+### 2. لغة خاصة بالمجال (`DSL`) صفرية التكلفة عبر `macro_rules!`
+
+يمكن تحويل قواعد صلاحيات مقروءة مباشرةً إلى تعبير `match` صفري التكلفة وقت الترجمة:
+
+```rust
 macro_rules! policy {
     ( $( allow $role:literal => $action:literal );* $(;)? ) => {
         |role: &str, action: &str| match (role, action) {
@@ -39,14 +53,9 @@ macro_rules! policy {
     };
 }
 
-fn main() {
-    let map = "لا يتصادم مع المتغير الداخلي للماكرو!";
-    let ports = str_map! { "http" => 80u16, "https" => 443u16, };
-    let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
-    assert!(ports["https"] == 443 && allow("admin", "write") && !allow("guest", "write"));
-    println!("{map} | https={} | guest_read={}", ports["https"], allow("guest", "read"));
-    // لا يتصادم مع المتغير الداخلي للماكرو! | https=443 | guest_read=true
-}
+let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
+assert!(allow("admin", "write") && !allow("guest", "write"));
+println!("guest_read={}", allow("guest", "read")); // guest_read=true
 ```
 
 ### نظافة المسارات عبر `$crate::` والفرق بين `#[macro_export]` و `pub(crate) use`
@@ -139,23 +148,20 @@ macro_rules! kv_spec {
     }};
 }
 
-fn main() {
-    let cfg = kv_spec! {
-        flag strict_tls;
-        set max_conns = 128u16;
-        flag audit_log;
-    };
-    assert_eq!(
-        cfg,
-        vec![
-            ("strict_tls", "true".to_string()),
-            ("max_conns", "128".to_string()),
-            ("audit_log", "true".to_string()),
-        ]
-    );
-    println!("parsed {} entries", cfg.len());
-    // parsed 3 entries
-}
+let cfg = kv_spec! {
+    flag strict_tls;
+    set max_conns = 128u16;
+    flag audit_log;
+};
+assert_eq!(
+    cfg,
+    vec![
+        ("strict_tls", "true".to_string()),
+        ("max_conns", "128".to_string()),
+        ("audit_log", "true".to_string()),
+    ]
+);
+println!("parsed {} entries", cfg.len()); // parsed 3 entries
 ```
 
 - **حدّ العودية (`#![recursion_limit]`):** الحد الافتراضي في `rustc` هو **`128`** استدعاءً متداخلًا للماكرو. كل خطوة في TT-Muncher تستهلك مستوى عودية؛ لذا إذا تجاوزت المدخلات 128 بندًا سيتوقف المترجم طالبًا رفع الحد (`#![recursion_limit = "256"]`).
@@ -472,13 +478,10 @@ macro_rules! sum_all {
         })()
     }};
 }
-fn main() {
-    assert_eq!(sum_all!(), Some(0));
-    assert_eq!(sum_all!(10, 20, 30,), Some(60));
-    assert_eq!(sum_all!(u64::MAX, 1), None); // حماية صريحة ضد فيضان الجمع
-    println!("sum={:?}", sum_all!(1, 2, 3, 4));
-    // sum=Some(10)
-}
+assert_eq!(sum_all!(), Some(0));
+assert_eq!(sum_all!(10, 20, 30,), Some(60));
+assert_eq!(sum_all!(u64::MAX, 1), None); // حماية صريحة ضد فيضان الجمع
+println!("sum={:?}", sum_all!(1, 2, 3, 4)); // sum=Some(10)
 ```
 
 </details>

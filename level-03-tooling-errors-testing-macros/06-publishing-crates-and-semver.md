@@ -18,18 +18,30 @@
 - **مقارنة الصفوف `(next.minor, next.patch) >= (self.minor, self.patch)`:** تُقارن العناصر معجميًا (Lexicographical Order): تُقارَن `minor` أولًا، وعند التساوي تُقارَن `patch` تلقائيًا دون كتابة شروط `||` متداخلة.
 - **`pub trait HashAlg: private::Sealed` (السمة العليا المختومة — Supertrait):** النقطتان `:` تعنيان «لا يمكن لأي نوع تطبيق `HashAlg` ما لم يطبّق `private::Sealed` أولًا»؛ ولأن `mod private` خاص، يستحيل تطبيقها خارج الحزمة مع بقاء `HashAlg` عامة للاستدعاء والقيود.
 
-## مثال عملي: واجهة قابلة للتطور بـ `#[non_exhaustive]` + فحص توافق `SemVer`
+## مثال عملي: `#[non_exhaustive]` وفحص توافق `SemVer`
+
+### 1. حماية التعدادات والهياكل بـ `#[non_exhaustive]`
+
+تُجبر السمة `#[non_exhaustive]` المستهلكين **خارج الحزمة** على إضافة ذراع `_ => ...` في `match`، ما يجعل إضافة حالات جديدة تغييرًا غير كاسر (`MINOR`):
 
 ```rust
-#[non_exhaustive] // يسمح بإضافة حالات مستقبلية في إصدار MINOR دون كسر مستخدمي المكتبة
+#[non_exhaustive]
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApiError { Timeout, Unauthorized }
 
+assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
+println!("err={:?}", ApiError::Timeout); // err=Timeout
+```
+
+### 2. نموذج قواعد التوافق الدلالي (`SemVer`) في Cargo
+
+لإصدارات `>=1.0.0` يكسر تغيير `major` التوافق؛ وفي `0.x.y` يكسره تغيير `minor`؛ وفي `0.0.x` يكسره أي تغيير:
+
+```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SemVer { major: u32, minor: u32, patch: u32 }
 
 impl SemVer {
-    // في Cargo: لـ >=1.0.0 تغيير major يكسر التوافق؛ وفي 0.x.y تغيير minor يكسره؛ وفي 0.0.x أي تغيير يكسره!
     fn compatible(self, next: Self) -> bool {
         if self.major > 0 { next.major == self.major && (next.minor, next.patch) >= (self.minor, self.patch) }
         else if self.minor > 0 { next.major == 0 && next.minor == self.minor && next.patch >= self.patch }
@@ -37,15 +49,11 @@ impl SemVer {
     }
 }
 
-fn main() {
-    let v1 = SemVer { major: 1, minor: 2, patch: 0 };
-    assert!(v1.compatible(SemVer { major: 1, minor: 3, patch: 0 }));
-    assert!(!v1.compatible(SemVer { major: 2, minor: 0, patch: 0 }));
-    assert!(SemVer { major: 0, minor: 2, patch: 1 }.compatible(SemVer { major: 0, minor: 2, patch: 5 }));
-    assert!(!SemVer { major: 0, minor: 0, patch: 1 }.compatible(SemVer { major: 0, minor: 0, patch: 2 }));
-    println!("semver ok | err={:?}", ApiError::Timeout);
-    // semver ok | err=Timeout
-}
+let v1 = SemVer { major: 1, minor: 2, patch: 0 };
+assert!(v1.compatible(SemVer { major: 1, minor: 3, patch: 0 }));
+assert!(!v1.compatible(SemVer { major: 2, minor: 0, patch: 0 }));
+assert!(SemVer { major: 0, minor: 2, patch: 1 }.compatible(SemVer { major: 0, minor: 2, patch: 5 }));
+assert!(!SemVer { major: 0, minor: 0, patch: 1 }.compatible(SemVer { major: 0, minor: 0, patch: 2 }));
 ```
 
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
@@ -120,9 +128,7 @@ fn describe_alg<A: crypto_api::HashAlg>(alg: &A) -> &'static str {
     alg.alg_name()
 }
 
-fn main() {
-    assert_eq!(describe_alg(&crypto_api::Sha256), "SHA-256");
-}
+assert_eq!(describe_alg(&crypto_api::Sha256), "SHA-256");
 ```
 
 في المقابل، يثبت الخطأ القريب التالي كيف يمنع المترجم أي حزمة أو وحدة خارجية من تطبيق `HashAlg` بسبب غياب الوصول إلى `private::Sealed`:
@@ -206,10 +212,8 @@ impl fmt::Display for PortList {
     }
 }
 
-fn main() {
-    let ports = PortList(vec![8080, 8443]);
-    assert_eq!(ports.to_string(), "8080,8443");
-}
+let ports = PortList(vec![8080, 8443]);
+assert_eq!(ports.to_string(), "8080,8443");
 ```
 
 بالمقابل، يرفض المترجم تطبيق سمة أجنبية (`fmt::Display`) مباشرةً على نوع أجنبي (`Vec<u16>`):
@@ -269,11 +273,8 @@ mod api { #[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance } }
 fn describe(s: api::Status) -> &'static str {
     match s { api::Status::Ok => "ok", api::Status::RateLimited => "retry", _ => "other" }
 }
-fn main() {
-    assert_eq!((describe(api::Status::RateLimited), describe(api::Status::Maintenance)), ("retry", "other"));
-    println!("{}", describe(api::Status::Ok));
-    // ok
-}
+assert_eq!((describe(api::Status::RateLimited), describe(api::Status::Maintenance)), ("retry", "other"));
+println!("{}", describe(api::Status::Ok)); // ok
 ```
 
 </details>

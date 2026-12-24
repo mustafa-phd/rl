@@ -13,13 +13,13 @@
 - **`BufReader::new(&input[..])`:** `input` نوعه `&[u8; N]` (مرجع مصفوفة ثابتة لا يطبّق `Read` مباشرةً)، بينما الشريحة **`&[u8]`** تطبّق `Read`؛ اللاحقة `[..]` تحوّله إلى شريحة `&[u8]` جاهزة للاختبار في الذاكرة.
 - **`let line = line?;` و `writeln!(writer, "{line}")?;`:** المكرّر `reader.lines()` يُنتج `io::Result<String>` لكل سطر (لأن قراءة I/O قد تفشل بأي لحظة)؛ يُفكّ `?` القيمة أو يُعيد الخطأ، وتعمل `writeln!` مع أي نوع يطبّق `std::io::Write`.
 
-## مثال عملي
+## مثال عملي (1): معالجة تدفق عبر `BufRead` و `Write`
+
+تعمل الدالة نفسها مع ملف حقيقي أو `stdin` أو شريحة بايتات في الذاكرة (`&input[..]`) دون تعديل سطر واحد:
 
 ```rust
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use std::process::{Command, Stdio};
 
-// 1) معالجة تدفق (Stream) عبر BufRead/Write: تعمل مع ملف أو stdin أو شريحة بايتات في الاختبارات!
 fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize> {
     let mut count = 0;
     for line in reader.lines() {
@@ -34,21 +34,27 @@ fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) ->
 }
 
 fn main() -> io::Result<()> {
-    // اختبار التدفق بذاكرة محلية (Cursor/Slice) بلا ملفات مؤقتة
     let input = b"INFO ok\nERROR disk full\nERROR timeout\n";
     let mut out = Vec::new();
     let matched = filter_lines(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
     assert_eq!(matched, 2);
-
-    // 2) تشغيل عملية فرعية بأمان عبر Command (تمرير الوسيطات كمصفوفة يمنع Shell Injection!)
-    // ملاحظة منصة: `true` أداة قياسية خاصة بـ Unix (غير متوفرة أصالةً على Windows)
-    let status = Command::new("true")
-        .stdin(Stdio::null())
-        .status()?;
-    println!("matched={matched} | exit_ok={} | env_set={}", status.success(), std::env::var_os("PATH").is_some());
-    // matched=2 | exit_ok=true | env_set=true
+    println!("matched={matched}"); // matched=2
     Ok(())
 }
+```
+
+## مثال عملي (2): تشغيل عملية فرعية بأمان عبر `Command`
+
+تمرير اسم البرنامج ووسيطاته عبر `Command::new` يستدعي نظام التشغيل مباشرةً دون `sh -c` فيمنع حقن الأوامر (**Shell Injection**)، وتقرأ `std::env::var_os` متغيرات البيئة بأمان:
+
+```rust
+use std::process::{Command, Stdio};
+
+// ملاحظة منصة: `true` أداة قياسية على Unix
+let status = Command::new("true").stdin(Stdio::null()).status().unwrap();
+assert!(status.success());
+println!("exit_ok={} | env_set={}", status.success(), std::env::var_os("PATH").is_some());
+// exit_ok=true | env_set=true
 ```
 
 ### 1. القراءة الصفرية التخصيص عبر `BufRead::read_line` وإعادة استخدام المخزن (`buf.clear()`)
@@ -225,12 +231,10 @@ fn emit_report(mut stdout: impl Write, mut stderr: impl Write) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn main() {
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = emit_report(&mut out, &mut err);
-    assert_eq!(code, ExitCode::SUCCESS);
-    assert!(std::str::from_utf8(&out).unwrap().starts_with('{')); // JSON صافٍ جاهز للأنبوب
-}
+let (mut out, mut err) = (Vec::new(), Vec::new());
+let code = emit_report(&mut out, &mut err);
+assert_eq!(code, ExitCode::SUCCESS);
+assert!(std::str::from_utf8(&out).unwrap().starts_with('{')); // JSON صافٍ جاهز للأنبوب
 ```
 
 بالمقابل، يوضح المثال القريب التالي كيف يُفسد خلط التحذيرات مع مخرجات `stdout` أدوات التحليل في الأنابيب مثل `jq`:
@@ -313,9 +317,7 @@ fn write_msg() -> io::Result<Vec<u8>> {
     Ok(inner)
 }
 
-fn main() {
-    println!("{}", String::from_utf8(write_msg().unwrap()).unwrap());
-}
+println!("{}", String::from_utf8(write_msg().unwrap()).unwrap());
 ```
 
 <details>

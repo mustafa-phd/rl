@@ -33,14 +33,54 @@ enum BadList { Cons(i32, BadList), Nil } // خطأ ترجمة E0072: recursive t
 
 ## الملكية المشتركة والتعديل الداخلي (`Rc<RefCell<T>>`، `Weak<T>`) و `Cow<'a, str>`
 
-عندما تحتاج أكثر من مالك أو تعديلًا مرنًا أو تجنّب نسخ غير ضروري، توفر المكتبة القياسية ثلاث أدوات متكاملة:
-- **`Rc<RefCell<T>>`:** يجمع الملكية المشتركة بعدّاد مراجع (`Rc::clone` بـ `O(1)` داخل خيط واحد) مع التعديل الداخلي المفحوص وقت التشغيل (`borrow()`/`borrow_mut()`).
-- **`Weak<T>`:** مرجع ضعيف يُنشأ بـ `Rc::downgrade` ولا يمنع تحرير الأصل؛ نرقّيه مؤقتًا بـ `.upgrade()` التي تعيد `None` بعد إسقاط الأصل.
-- **`Cow<'a, str>`:** غلاف «النسخ عند الكتابة» يعيد `Cow::Borrowed` بلا تخصيص عند القراءة أو `Cow::Owned` عند التعديل فقط.
+عندما تحتاج أكثر من مالك أو تعديلًا داخليًا أو تجنّب نسخ غير ضروري، توفر المكتبة القياسية ثلاث أدوات متكاملة نبنيها خطوة بخطوة:
+
+### 1. `Rc<RefCell<T>>`: ملكية مشتركة وتعديل داخلي في خيط واحد
+
+يجمع **`Rc<RefCell<T>>`** عدّاد المراجع (`Rc::clone` بتكلفة `O(1)` داخل خيط واحد) مع التعديل الداخلي المفحوص وقت التشغيل عبر `borrow()` و `borrow_mut()`:
+
+```rust
+use std::{cell::RefCell, rc::Rc};
+
+let log = Rc::new(RefCell::new(Vec::<&str>::new()));
+let (a, b) = (Rc::clone(&log), Rc::clone(&log));
+a.borrow_mut().push("init");
+b.borrow_mut().push("ready");
+assert_eq!(*log.borrow(), vec!["init", "ready"]);
+```
+
+### 2. `Weak<T>`: مرجع ضعيف يكسر الحلقات
+
+يُنشأ **`Weak<T>`** عبر `Rc::downgrade` ولا يمنع تحرير الأصل؛ نرقّيه مؤقتًا بـ `.upgrade()` التي تعيد `None` بمجرد إسقاط الأصل:
+
+```rust
+use std::rc::{Rc, Weak};
+
+let parent = Rc::new("root");
+let weak: Weak<&str> = Rc::downgrade(&parent);
+assert_eq!(weak.upgrade().as_deref(), Some(&"root"));
+drop(parent);
+assert!(weak.upgrade().is_none());
+```
+
+### 3. `Cow<'a, str>`: النسخ عند الكتابة فقط
+
+تُعيد **`Cow<'a, str>`** القيمة المستعارة `Cow::Borrowed` بصفر تخصيص عند القراءة، وتخصّص `Cow::Owned` فقط عند الحاجة إلى تعديل النص:
+
+```rust
+use std::borrow::Cow;
+
+fn sanitize<'a>(s: &'a str) -> Cow<'a, str> {
+    if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
+}
+
+assert!(matches!(sanitize("safe-line"), Cow::Borrowed(_)));
+assert_eq!(sanitize("win\r\nline").trim(), "win\nline");
+```
 
 ## مثال عملي: دمج `Rc<RefCell<T>>` و `Weak<T>` و `Cow<'a, str>`
 
-الآن نجمع الملكية المشتركة وكسر الحلقات والنسخ عند الكتابة في برنامج واحد متكامل:
+الآن نجمع الأدوات الثلاث في مسار تدقيق واحد يسجّل سطورًا معقّمة بـ `Cow` داخل سجل مشترك `Rc<RefCell<_>>` مع مراقب ضعيف `Weak`:
 
 ```rust
 use std::{borrow::Cow, cell::RefCell, rc::{Rc, Weak}};
@@ -49,28 +89,14 @@ fn sanitize<'a>(s: &'a str) -> Cow<'a, str> {
     if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
 }
 
-fn main() {
-    // 1) Rc<RefCell<T>>: ملكية مشتركة + تعديل داخلي داخل خيط واحد
-    let log = Rc::new(RefCell::new(Vec::<&str>::new()));
-    let (a, b) = (Rc::clone(&log), Rc::clone(&log));
-    a.borrow_mut().push("init");
-    b.borrow_mut().push("ready");
-    println!("log={:?}", log.borrow());
+let log: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+let observer: Weak<RefCell<Vec<String>>> = Rc::downgrade(&log);
+let (clean, fixed) = (sanitize("safe-line"), sanitize("win\r\nline"));
 
-    // 2) Weak<T>: مرجع ضعيف يكسر الحلقات ويعيد None بعد الإسقاط
-    let parent = Rc::new("root");
-    let weak: Weak<&str> = Rc::downgrade(&parent);
-    assert_eq!(weak.upgrade().as_deref(), Some(&"root"));
-    drop(parent);
-    assert!(weak.upgrade().is_none());
-
-    // 3) Cow<'a, str>: صفر تخصيص دون تعديل، وتخصيص String فقط عند التعديل
-    let (clean, fixed) = (sanitize("safe-line"), sanitize("win\r\nline"));
-    println!("borrowed={} | owned={}", matches!(clean, Cow::Borrowed(_)), fixed.trim());
-    // log=["init", "ready"]
-    // borrowed=true | owned=win
-    // line
-}
+log.borrow_mut().push(clean.as_ref().to_owned());
+log.borrow_mut().push(fixed.trim().to_owned());
+println!("entries={} | borrowed={}", observer.upgrade().unwrap().borrow().len(), matches!(clean, Cow::Borrowed(_)));
+// entries=2 | borrowed=true
 ```
 
 ---
@@ -108,17 +134,15 @@ impl<T> Drop for Guarded<T> {
 
 fn len_of(s: &str) -> usize { s.len() }
 
-fn main() {
-    let first = Guarded { name: "first", value: String::from("rust") };
-    let mut second = Guarded { name: "second", value: String::from("ok") };
-    second.push('!'); // DerefMut: &mut Guarded<String> -> &mut String
-    assert_eq!(len_of(&first), 4); // Deref Coercion: &Guarded<String> -> &String -> &str
-    drop(first); // تحرير مبكر آمن بدل first.drop() الممنوعة (E0040)
-    println!("second={}", &*second);
-    // drop first
-    // second=ok!
-    // drop second
-}
+let first = Guarded { name: "first", value: String::from("rust") };
+let mut second = Guarded { name: "second", value: String::from("ok") };
+second.push('!'); // DerefMut: &mut Guarded<String> -> &mut String
+assert_eq!(len_of(&first), 4); // Deref Coercion: &Guarded<String> -> &String -> &str
+drop(first); // تحرير مبكر آمن بدل first.drop() الممنوعة (E0040)
+println!("second={}", &*second);
+// drop first
+// second=ok!
+// drop second
 ```
 
 ---
@@ -341,7 +365,7 @@ println!("3) {}", Rc::strong_count(&a));
 اكتب دالة `sanitize_log_line(line: &str) -> Cow<'_, str>` تمنع حقن السطور (**Log Injection**) في سجلات الخادم:
 - تعيد `Cow::Borrowed(line)` بصفر تخصيص على Heap إذا خلا السطر من أي محرف تحكّم ASCII (`0x00..=0x1F` أو `0x7F` مثل `\r` و `\n` و `\x1b`).
 - وتعيد `Cow::Owned` بمرور خطي واحد `O(n)` يستبدل كل محرف تحكّم ASCII بمسافة `' '` عند وجوده.
-- تحقّق في `main` عبر `assert!` أن السطر النظيف يُعاد داخل `Cow::Borrowed` وأن السطر الملوّث يُعاد داخل `Cow::Owned` بالقيمة المعقّمة المتوقّعة.
+- تحقّق بتأكيدات `assert!` أن السطر النظيف يُعاد داخل `Cow::Borrowed` وأن السطر الملوّث يُعاد داخل `Cow::Owned` بالقيمة المعقّمة المتوقّعة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -362,18 +386,16 @@ fn sanitize_log_line(line: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn main() {
-    let clean = sanitize_log_line("GET /health 200 OK");
-    let dirty = sanitize_log_line("user=alice\r\nFAKE=admin\x1b[31m");
-    assert!(matches!(clean, Cow::Borrowed("GET /health 200 OK")));
-    assert!(matches!(dirty, Cow::Owned(_)));
-    assert_eq!(dirty.as_ref(), "user=alice  FAKE=admin [31m");
-    println!(
-        "clean_borrowed={} | dirty={dirty}",
-        matches!(clean, Cow::Borrowed(_))
-    );
-    // clean_borrowed=true | dirty=user=alice  FAKE=admin [31m
-}
+let clean = sanitize_log_line("GET /health 200 OK");
+let dirty = sanitize_log_line("user=alice\r\nFAKE=admin\x1b[31m");
+assert!(matches!(clean, Cow::Borrowed("GET /health 200 OK")));
+assert!(matches!(dirty, Cow::Owned(_)));
+assert_eq!(dirty.as_ref(), "user=alice  FAKE=admin [31m");
+println!(
+    "clean_borrowed={} | dirty={dirty}",
+    matches!(clean, Cow::Borrowed(_))
+);
+// clean_borrowed=true | dirty=user=alice  FAKE=admin [31m
 ```
 
 </details>
