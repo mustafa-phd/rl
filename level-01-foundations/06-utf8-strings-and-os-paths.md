@@ -243,7 +243,7 @@ fn main() {
 | **`std::error::Error`** | `fn source(&self) -> Option<&(dyn std::error::Error + 'static)>` | يعرّف النوع كخطأ قياسي (يشترط `Debug + Display`) ويربط السبب الجذري المغلَّف (`Some(err)` أو `None`) |
 | **`From<io::Error>`** | `fn from(err: io::Error) -> Self` | يستدعيه عامل **`?`** تلقائيًا لتحويل `io::Error` إلى خطئك المخصّص دون `.map_err(...)` |
 
-- **ملاحظة على `#[derive(...)]`:** تكتب عادةً `#[derive(Debug)]` على تعداد الخطأ (لأن `io::Error` لا يطبّق `Clone` ولا `PartialEq`)، بينما تكتب `#[derive(Debug, Clone, PartialEq, Eq)]` على هياكل التقارير النقية (مثل `ScanReport`) لتمكين الطباعة بـ `{:?}` والنسخ والمقارنة في `assert_eq!`.
+- **ملاحظة على `#[derive(...)]`:** تكتب عادةً `#[derive(Debug)]` على تعداد الخطأ (لأن `io::Error` لا يطبّق `Clone` ولا `PartialEq`)، بينما تكتب `#[derive(Debug, Clone, PartialEq, Eq)]` على هياكل التقارير النقية (مثل `ScanReport` في [`exercises/ex-01-ownership/src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs)) لتمكين الطباعة بـ `{:?}` والنسخ والمقارنة في `assert_eq!`.
 
 ```rust
 use std::fmt;
@@ -334,7 +334,7 @@ fn main() {
 كل تطبيق لـ `From<T> for U` يمنحك تلقائيًا `Into<U> for T` عبر تطبيق عام في المكتبة القياسية؛ لذلك تكتب الدوال الوسيط **`impl Into<String>`** لقبول `&str` و `String` بمرونة دون إجبار المستدعي على `.to_string()`.
 
 - **متى `From` ومتى `Into`؟** طبّق **`From`** دائمًا على أنواعك، واكتب **`Into`** في قيود وسائط الدوال؛ فاستدعاء `.into()` ينسخ `&str` إلى `String` ويحرّك `String` المملوكة **بلا أي تخصيص إضافي**.
-- **صيغة موضع الوسيط (`Argument-Position impl Trait`):** كتابة `fn push(&mut self, label: impl Into<String>)` اختصار مباشر لدالة عامة `fn push<S: Into<String>>(&mut self, label: S)`، وهي الصيغة المستخدمة في `IndexArena::push` داخل `ex-01-ownership`.
+- **صيغة موضع الوسيط (`Argument-Position impl Trait`):** كتابة `fn push(&mut self, label: impl Into<String>)` اختصار مباشر لدالة عامة `fn push<S: Into<String>>(&mut self, label: S)`، وهي الصيغة المستخدمة في `IndexArena::push` داخل مختبر [`exercises/ex-01-ownership/src/lib.rs`](../exercises/ex-01-ownership/src/lib.rs).
 
 ```rust
 fn push_label(items: &mut Vec<String>, label: impl Into<String>) {

@@ -179,12 +179,12 @@ fn main() { let _ = duplicate_key(VaultKeyRef { slot_id: 1 }); }
 2. يرسل `DEK` الصغير (32 بايت) إلى HSM/TPM/KMS لتغليفه بمفتاح التشفير الرئيسي غير القابل للتصدير (**`KEK`**) فتنتج `wrapped_dek`.
 3. يُخزَّن `wrapped_dek` بجوار النص المشفّر، ويُصفَّر `DEK` فورًا من RAM عبر `zeroize` (`Zeroizing`).
 
-### 4. حراسة الأسرار العابرة في RAM (`SecretBuf<'a>` و `SecretMaterial`)
+### 4. حراسة الأسرار العابرة في RAM (التصفير المقاوم لـ `DSE` وحجب `Debug`)
 
 حتى مع إبقاء `KEK` داخل HSM/TPM، تمرّ أسرار مؤقتة عبر ذاكرة العملية — مثل مفتاح البيانات **`DEK`** أثناء التشفير المغلَّف، والنص المفكوك بعد مصافحة **`Noise_XX`**، ورموز التفويض العابرة. حماية هذه الشرائح تتطلّب قاعدتين متلازمتين (تتعمّق فيهما أيضًا في [الدرس 11.2](02-memory-mitigations-and-side-channels.md)):
 
-- **حارس النطاق المستعار `SecretBuf<'a>` (`&'a mut [u8]`):** يغلف شريحة المستدعي بعمر حصري `'a`؛ عند خروج الحارس من النطاق — سواء نجحت المصافحة أو فشلت مبكرًا بـ `?` — يُشغّل `Drop::drop` لتصفير الشريحة بـ `fill(0)` متبوعةً بـ **`std::hint::black_box(&*self.bytes)`** و **`std::sync::atomic::compiler_fence(Ordering::SeqCst)`** لمنع **حذف الكتابة الميتة (`DSE`)** تحت `#![forbid(unsafe_code)]`.
-- **حجب `fmt::Debug` الإلزامي:** تنفيذ `fmt::Debug` يدويًا لإخراج `"SecretBuf([REDACTED])"` في مختبر البداية (أو `"SecretBuffer([REDACTED])"` في الحزمة المرجعية لأن `SecretMaterial` اسم مستعار للنوع `SecretBuffer` فيطبع تنسيق `Debug` اسم البنية الأساسية) يمنع تسريب `DEK` أو رموز الجلسات في سجلات أخطاء TLS أو مقاطع `tracing`/`OTLP`.
+- **حارس النطاق المستعار في المختبر (`SecretBuf<'a>` داخل [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) بمرجع `&'a mut [u8]`):** يغلف شريحة المستدعي بعمر حصري `'a`؛ عند خروج الحارس من النطاق — سواء نجحت المصافحة أو فشلت مبكرًا بـ `?` — يُشغّل `Drop::drop` لتصفير الشريحة بـ `fill(0)` متبوعةً بـ **`std::hint::black_box(&*self.bytes)`** و **`std::sync::atomic::compiler_fence(Ordering::SeqCst)`** لمنع **حذف الكتابة الميتة (`DSE`)** تحت `#![forbid(unsafe_code)]`.
+- **حجب `fmt::Debug` الإلزامي:** تنفيذ `fmt::Debug` يدويًا لإخراج `"SecretBuf([REDACTED])"` في المختبر (`exercises/ex-11-hardening`) — أو `"SecretBuffer([REDACTED])"` في الحزمة المرجعية لأن `SecretMaterial` اسم مستعار للنوع `SecretBuffer` فيطبع تنسيق `Debug` اسم البنية الأساسية — يمنع تسريب `DEK` أو رموز الجلسات في سجلات أخطاء TLS أو مقاطع `tracing`/`OTLP`.
 - **الحدّ الإنتاجي:** يوضّح `SecretBuf<'a>` نمط الحارس المستعار بصفر تبعيات في مختبر [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)، بينما تعتمد شيفرة الإنتاج **`zeroize::Zeroizing`** (كما في `SecretMaterial` داخل [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)) الذي يكتب عبر `write_volatile` مع `compiler_fence(Ordering::SeqCst)` ويصفّر سعة `Vec` الاحتياطية عند التحرير.
 
 ### 5. نموذج تهديد **Signing Oracle** (حدود الحماية العتادية)
@@ -199,7 +199,7 @@ fn main() { let _ = duplicate_key(VaultKeyRef { slot_id: 1 }); }
 
 - **لماذا `rustls::sign::SigningKey` + `PKCS#11` أفضل من ملف `.pem`؟** يُرسَل للـ HSM **مدخل التوقيع المُركَّب لرسالة `CertificateVerify` المتضمِّن بصمة المصافحة (Transcript Hash)** وليس مجرّد بصمة خام بطول 32 بايت؛ وحتى لو اخترق المهاجم ذاكرة العملية لا يستطيع سرقة المفتاح الخاص وتشغيل خادم مزوّر!
 - **حدود HSM/TPM:** العتاد يمنع **استخراج المفتاح (Key Exfiltration)**، لكنه لا يمنع عملية مخترَقة من طلب توقيعات (**Signing Oracle**)؛ لذا قيّد الوصول بسياسات TPM وسقوف المعدل والتدقيق المستقل.
-- **متى لا يكفي `Noise_XX` وحده؟** `Noise_XX` يشفّر القناة ويكشف المفتاح العام الثابت للطرف المقابل، لكنه **لا يتحقق من هويته تلقائيًا** ما لم تقارن `remote_static_public_key()` بقائمة مفاتيح مثبّتة (`verify_pinned_fingerprint`) بزمن ثابت!
+- **متى لا يكفي `Noise_XX` وحده؟** `Noise_XX` يشفّر القناة ويكشف المفتاح العام الثابت للطرف المقابل، لكنه **لا يتحقق من هويته تلقائيًا** ما لم تقارن `remote_static_public_key()` بقائمة مفاتيح مثبّتة (`verify_pinned_key` أدناه، أو `verify_pinned_fingerprint` في مختبر [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs)) بزمن ثابت!
 
 ## خطأ شائع
 

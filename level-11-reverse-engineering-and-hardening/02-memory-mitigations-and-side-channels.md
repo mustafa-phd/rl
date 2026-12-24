@@ -2,15 +2,15 @@
 
 أمان الذاكرة في Rust يغلق معظم ثغرات التجاوز، لكن عند الربط مع **C/FFI** أو `unsafe` أو مقاومة **القنوات الجانبية للمعالج (`Spectre v1/v2` وتوقيت الكاش)** تظل دفاعات المترجم والرابط والعتاد ضرورية.
 
-يتطلب ذلك تفعيل **`PIE`/`ASLR`** و **`NX`** و **`Full RELRO`** و **Stack-Clash Probing** و **`Stack Canaries`** و **`CFI`/`KCFI`** و **`Intel CET`** و **`ARM PAC+BTI`** و **`Retpoline`/`eIBRS`**، إلى جانب كتابة الفهرسة الحساسة بقناع نواة Linux (**`array_index_mask_nospec`**) والبحث ثابت الزمن.
+يتطلب ذلك تفعيل **`PIE`/`ASLR`** و **`NX`** و **`Full RELRO`** و **Stack-Clash Probing** و **`Stack Canaries`** و **`CFI`/`KCFI`** و **`Intel CET`** و **`ARM PAC+BTI`** و **`Retpoline`/`eIBRS`**، إلى جانب كتابة الفهرسة الحساسة بقناع الفهرس الخالي من التفرّع (**`spectre_read_window`** المستوحى من قناع نواة Linux) والبحث ثابت الزمن.
 
-**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل يطبّق `ct_lookup` وخوارزمية نواة Linux الكاملة `array_index_mask_nospec` داخل `spectre_safe_get`، ثم نُثبت رياضيات بتّ الإشارة بالمتمّم الثنائي وحواجز اعتمادية البيانات (`black_box` / `sbb` / `csdb`).
+**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل يطبّق `ct_lookup` وقناع بتّ الإشارة المقاوم لـ Spectre v1 داخل `spectre_read_window`، ثم نُثبت رياضيات بتّ الإشارة بالمتمّم الثنائي وحواجز اعتمادية البيانات (`black_box` / `sbb` / `csdb`).
 
 بعدها نفصّل مصفوفة أعلام المترجم والعتاد (بتمييز صريح بين **المستقر `-C`** و **الليلي `-Z`**) وأوامر التحقق (`readelf`, `checksec`, `objdump`)، وأخيرًا نغوص في ميكانيكا `Spectre v1/v2` وقنوات الكاش (`Flush+Reload`, `Prime+Probe`).
 
-> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.2**) على بدائيات `subtle` و`zeroize` في [9.2 التشفير الكلاسيكي والعمليات ثابتة الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، ويركّز هنا على **دفاعات المترجم والرابط والعتاد** و**القنوات الجانبية المعمارية الدقيقة** (`array_index_mask_nospec`, `Spectre v1/v2`, `Flush+Reload`, `Prime+Probe`, `lfence`/`csdb`).
+> **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.2**) على بدائيات `subtle` و`zeroize` في [9.2 التشفير الكلاسيكي والعمليات ثابتة الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، ويركّز هنا على **دفاعات المترجم والرابط والعتاد** و**القنوات الجانبية المعمارية الدقيقة** (`spectre_read_window`, `Spectre v1/v2`, `Flush+Reload`, `Prime+Probe`, `lfence`/`csdb`).
 
-## مثال عملي: بحث ثابت الزمن + قناع نواة Linux الكامل `array_index_mask_nospec` ضد Spectre v1
+## مثال عملي: بحث ثابت الزمن + قناع الفهرس المقاوم لـ Spectre v1 (`spectre_read_window`)
 
 ```rust
 use std::hint::black_box;
@@ -57,7 +57,7 @@ fn main() {
 
 > **تنبيه إنتاجي (`ct_lookup`):** دوال القناع اليدوية المبنية على `bool` أو المقارنات (مثل `((i ^ secret_idx) == 0) as u8`) توضّح فكرة المسح البتّي بلا تبعيات، **لكنّ LLVM قد يُعيد تحويلها إلى فروع شرطية** أثناء التحسين؛ في الإنتاج استخدم `subtle::Choice` و `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` كما في التنفيذ المرجعي [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).
 
-### إثبات رياضيات بتّ الإشارة في `array_index_mask_nospec` خطوة بخطوة
+### إثبات رياضيات بتّ الإشارة في قناع `spectre_read_window` خطوة بخطوة
 
 لماذا تَعمل الصيغة `!((index | size.wrapping_sub(1).wrapping_sub(index)) as isize >> (usize::BITS - 1)) as usize` **بلا أي تفرّع** وعلى **أي طول شريحة**؟
 
@@ -84,7 +84,7 @@ fn main() {
 
 ### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `&[u8]`، `Drop`، و `E0594`)
 
-يوضّح المخطط التالي تدفّق البيانات الخالي من الفروع في `array_index_mask_nospec` و`ct_select`، وكيف يمنع حاجز `black_box` اختزال القناع قبل الفهرسة:
+يوضّح المخطط التالي تدفّق البيانات الخالي من الفروع في قناع `spectre_read_window` و`ct_select`، وكيف يمنع حاجز `black_box` اختزال القناع قبل الفهرسة:
 
 ```text
   idx, size ──▶ black_box() ──▶ diff = size.wrapping_sub(1).wrapping_sub(idx)
@@ -103,7 +103,7 @@ fn main() {
 ```
 
 - **الطرح الدائري (`wrapping_sub`):** في `0u8.wrapping_sub(cond as u8)` وفي `size.wrapping_sub(1).wrapping_sub(index)` نحتاج التفاف المتمّم الثنائي (modulo $2^W$) عن قصد، بينما المشغّل `-` العادي يُحدث `panic!` في بناء Debug عند الفيضان السفلي.
-- **الانتقال من `&[u8; 8]` إلى `&[u8]`:** القناع الساذج `idx & (buf.len() - 1)` لا يصلح إلا لمصفوفة بطول **قوة للعدد 2** غير فارغة (`8`, `16`, ...)؛ أما `array_index_mask_nospec` فيعمل على أي شريحة `&[u8]` (مؤشر سمين `(ptr, len)` بحجم 16B على 64-بت) مهما كان طولها.
+- **الانتقال من `&[u8; 8]` إلى `&[u8]`:** القناع الساذج `idx & (buf.len() - 1)` لا يصلح إلا لمصفوفة بطول **قوة للعدد 2** غير فارغة (`8`, `16`, ...)؛ أما قناع `spectre_read_window` فيعمل على أي شريحة `&[u8]` (مؤشر سمين `(ptr, len)` بحجم 16B على 64-بت) مهما كان طولها.
 - **منع التعديل وقت الترجمة (`E0594`):** المرجع المشترك `&[u8]` يمنع أي كتابة في الثوابت وقت الترجمة، مكملًا حماية العتاد لصفحات `.rodata` (للقراءة فقط) وصفحات البيانات بـ `NX`.
 
 ### نظافة الأسرار في الذاكرة: حارس النطاق المستعار `WipedSliceGuard<'a>`، حذف الكتابة الميتة (`DSE`)، وحجب `Debug`
@@ -299,7 +299,7 @@ checksec --file=target/release/my_app                        # تقرير موح
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `array_index_mask_nospec` يتفوّق على `idx & (len - 1)`؟** القناع `len - 1` ينكسر فورًا عند أي شريحة طولها ليس قوة للعدد 2 أو فارغة؛ بينما قناع نواة Linux يضمن إرجاع `usize::MAX` لـ `index < size` و `0` لـ `index >= size` أو `size == 0` لأي `size <= isize::MAX`.
+- **لماذا يتفوّق قناع `spectre_read_window` على `idx & (len - 1)`؟** القناع `len - 1` ينكسر فورًا عند أي شريحة طولها ليس قوة للعدد 2 أو فارغة؛ بينما قناع بتّ الإشارة المستوحى من نواة Linux يضمن إرجاع `usize::MAX` لـ `index < size` و `0` لـ `index >= size` أو `size == 0` لأي `size <= isize::MAX`.
 - **حدود `core::hint::black_box`:** يمنع المُحسِّن من اختزال القناع (`OPTIMIZER_HIDE_VAR`) بأفضل جهد، لكنه لا يُصدر تعليمة عتادية مانعة للتخمين؛ في الأنوية والمسارات التشفيرية الحرجة أقرنه بـ `subtle` أو حاجز عتادي (`sbb`/`cmov`/`lfence` على `x86_64`، `csdb` على `AArch64`) وتعليمات التشفير العتادية (`AES-NI`/`ARMv8 AES`).
 - **لماذا `-C embed-bitcode=yes` و `--target` مع `-Z sanitizer=cfi`؟** يمرّر Cargo الخيار `-C embed-bitcode=no` افتراضيًا فيتعارض مع `-C lto`، كما يعزل `--target` أعلام `RUSTFLAGS` عن `build.rs` والماكرو الإجرائية (`proc-macros`).
 
@@ -355,7 +355,7 @@ fn main() {
 
 ---
 
-- استعمل خوارزمية نواة Linux الكاملة `array_index_mask_nospec` (مع فحص `buf.is_empty()` وحاجز اعتمادية بيانات `black_box` / `sbb` / `csdb`) لحماية أي شريحة `&[u8]` ضد **Spectre v1**، وتذكّر أن `index |` هو ما يغلق ثغرة التفاف `usize::MAX`.
+- استعمل قناع بتّ الإشارة الخالي من التفرّع كما في `spectre_read_window` (مع فحص `window.is_empty()` وحاجز اعتمادية بيانات `black_box` / `sbb` / `csdb`) لحماية أي شريحة `&[u8]` ضد **Spectre v1**، وتذكّر أن `off |` (أو `index |`) هو ما يغلق ثغرة التفاف `usize::MAX`.
 - ميّز بين أعلام التحصين المستقرة (`PIE`, `NX`, `Full RELRO`, و Stack-Clash probing الافتراضي) وأعلام `nightly` (`-Z retpoline`, `-Z stack-protector`, `-Z sanitizer=cfi/kcfi`, `-Z cf-protection=full`, `-Z branch-protection=bti,pac-ret`)، وتحقّق من الثنائي الناتج فعليًا بـ `readelf` (مع `-lW`) و `objdump` و `checksec`.
 - تذكّر أن دفاعات تدفق التحكم لا توقف **Data-Only Attacks**، وأن المسارات التشفيرية الحساسة تتطلب `subtle` وتعليمات العتاد (`AES-NI`/`ARMv8 AES`) لا `black_box` وحده.
 

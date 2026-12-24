@@ -6431,35 +6431,6 @@ PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS: frozenset[str] = frozenset(
     }
 )
 
-# Pre-existing cross-section / companion-lab prose references in lessons outside
-# the Level 6 and Level 10 reconciliation scope. Levels 6 and 10 have zero
-# entries here; any new prose-to-code symbol drift in any level fails immediately.
-PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
-    {
-        ("level-01-foundations/06-utf8-strings-and-os-paths.md", "IndexArena"),
-        ("level-01-foundations/06-utf8-strings-and-os-paths.md", "ScanReport"),
-        ("level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md", "IdempotencyLease"),
-        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "JwksCache"),
-        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "OidcAudience"),
-        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "RequestBatchLoader"),
-        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "retry_idempotent"),
-        ("level-05-web-and-databases/01c-graphql-in-rust-and-security.md", "validate_fragment_graph"),
-        ("level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md", "VerifiedApiKey"),
-        ("level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md", "TaggedPtr"),
-        ("level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md", "OpaqueHandle"),
-        ("level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md", "ManglingScheme"),
-        ("level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md", "classify_rust_symbol"),
-        ("level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md", "array_index_mask_nospec"),
-        ("level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md", "SecretBuf"),
-        ("level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md", "verify_pinned_fingerprint"),
-        ("level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md", "CgroupV2"),
-        ("level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md", "SecretBuf"),
-        ("level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md", "RingQueue"),
-        ("level-12-formal-verification-and-capstone/02-bounded-model-checking-kani.md", "safe_midpoint"),
-        ("level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md", "RingQueue"),
-    }
-)
-
 
 def _collect_exercise_public_types(
     exercise_src_dir: pathlib.Path,
@@ -6545,7 +6516,6 @@ def verify_lesson_prose_symbol_drift(
     repo_root: pathlib.Path,
     errors: List[str],
     level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
-    exempt_pairs: Optional[frozenset[Tuple[str, str]]] = None,
 ) -> None:
     """Flag exercise-crate type names and unsolved `todo!` function names that appear
     in lesson prose, Markdown tables, or `text` diagram fences when absent from the
@@ -6558,8 +6528,6 @@ def verify_lesson_prose_symbol_drift(
         resolved_mappings = level_mappings
 
     generic_exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
-    legacy_exempt = exempt_pairs or frozenset()
-    used_exemptions: Set[Tuple[str, str]] = set()
 
     for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel
@@ -6636,9 +6604,6 @@ def verify_lesson_prose_symbol_drift(
                             or ident in active_idents
                         ):
                             continue
-                        if (rel_md, ident) in legacy_exempt:
-                            used_exemptions.add((rel_md, ident))
-                            continue
                         seen_on_line.add(ident)
                         kind, rel_src = watched[ident]
                         errors.append(
@@ -6666,9 +6631,6 @@ def verify_lesson_prose_symbol_drift(
                             or ident in active_idents
                         ):
                             continue
-                        if (rel_md, ident) in legacy_exempt:
-                            used_exemptions.add((rel_md, ident))
-                            continue
                         seen_on_line.add(ident)
                         kind, rel_src = watched[ident]
                         errors.append(
@@ -6676,13 +6638,6 @@ def verify_lesson_prose_symbol_drift(
                             f"{kind} `{ident}` (from {rel_src}) absent from lesson Rust blocks; "
                             f"align with the lesson snippet or annotate as an exercises/examples diagram"
                         )
-
-    for rel_md, ident in sorted(legacy_exempt - used_exemptions):
-        errors.append(
-            f"{rel_md}: prose-symbol-drift lint: stale legacy exemption `{ident}` in "
-            "PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS no longer matches any drift occurrence; "
-            "remove it"
-        )
 
 
 _L08_REPR_C_STRUCT_RE = re.compile(
@@ -12618,11 +12573,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
                 verify_level08_abi_and_anti_spoilers(repo_root, errors)
                 verify_level09_structural_anti_spoilers(repo_root, errors)
-                verify_lesson_prose_symbol_drift(
-                    repo_root,
-                    errors,
-                    exempt_pairs=PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS,
-                )
+                verify_lesson_prose_symbol_drift(repo_root, errors)
                 if not args.skip_compile:
                     verify_exercise_drills(
                         repo_root, tmp_dir, stats, errors, verbose=args.verbose
