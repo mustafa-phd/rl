@@ -27,13 +27,62 @@ async fn handshake_frame(client_nonce: u16) -> u16 {
 }
 ```
 
-قبل قراءة آلة الحالات المكافئة التي يولّدها `rustc`، تعرّف على المفاتيح الأربعة التي تعتمد عليها سمة `Future`:
+قبل رؤية آلة الحالات الكاملة التي يولّدها `rustc`، نبني لبناتها خطوةً بخطوة من أبسط وحدة:
 
-- **`fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>`:** توقيع الاستطلاع؛ يأخذ مرجعًا مثبّتًا `Pin<&mut Self>` وسياقًا `cx` يحمل الـ `Waker` (`cx.waker().wake_by_ref()`) لتنبيه المنفّذ عند جهوزية الخطوة التالية.
-- **`Poll::Pending` مقابل `Poll::Ready(val)`:** تعيد `poll` القيمة `Poll::Pending` عند التعلّق بانتظار حدث، و `Poll::Ready(val)` عند اكتمال آلة الحالات نهائيًا.
-- **`std::pin::pin!(fut)` و `fut.as_mut().poll(&mut cx)`:** يثبّت الماكرو `pin!` القيمة على المكدّس دون تخصيص كومة، بينما ينشئ `.as_mut()` مرجعًا مثبّتًا مؤقتًا في كل جولة استطلاع (وسنفصّل قواعد `Pin` و `!Unpin` في القسم التالي).
+### أ) عقد الاستطلاع: `Future::poll` و `Poll::Pending` مقابل `Poll::Ready`
 
-في المقابل، يولّد `rustc` ما يكافئ هذه الآلة الحالتية الصريحة (قابلة للتشغيل والتحقق مباشرةً بـ `rustc`):
+كل قيمة تطبّق `Future` تُستطلَع عبر دالة **`Future::poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>`**. إذا لم يجهز العمل بعد تعيد **`Poll::Pending`** وتنتظر إيقاظًا؛ وإذا اكتمل تعيد **`Poll::Ready(val)`** مرةً واحدة أخيرة.
+
+### ب) التثبيت في الذاكرة (`Pin<&mut Self>` و `Unpin` و `std::pin::pin!`) وسياق الإيقاظ (`Waker::noop()`)
+
+تطلب `poll` المستقبلَ مثبّتًا داخل **`Pin<&mut Self>`** لأن آلة الحالات قد تحمل مراجع داخلية لحقولها يفسدها النقل في الذاكرة. الأنواع العادية الخالية من المراجع الذاتية تطبّق سمة **`Unpin`** تلقائيًا فتتيح استخراج `&mut Self` بأمان عبر `self.get_mut()`، بينما يثبّت الماكرو **`std::pin::pin!(fut)`** أي `Future` على المكدّس بصفر تخصيص كومة.
+
+لإجراء استطلاع يدوي في الاختبارات دون مفاعل حقيقي، نبني سياقًا خفيفًا عبر **`Context::from_waker(Waker::noop())`** ثم نستدعي `fut.as_mut().poll(&mut cx)`؛ حيث ينشئ `.as_mut()` مرجعًا مثبّتًا مؤقتًا صالحًا لجولة واحدة:
+
+```rust
+use std::future::{Future, ready};
+use std::task::{Context, Poll, Waker};
+
+let mut fut = std::pin::pin!(ready(42u16));
+let mut cx = Context::from_waker(Waker::noop());
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(42));
+```
+
+أما عندما تحتاج آلة الحالات إلى التعليق لخطوة واحدة قبل الإكمال، فإنها تعيد `Poll::Pending` في الجولة الأولى بعد تنبيه المنفّذ عبر `cx.waker().wake_by_ref()`، ثم تعيد `Poll::Ready` في الجولة الثانية:
+
+```rust
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+struct OneYield(bool); // جميع حقوله Unpin -> يسمح بـ self.get_mut()
+impl Future for OneYield {
+    type Output = &'static str;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if !this.0 {
+            this.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready("done")
+        }
+    }
+}
+
+let mut fut = std::pin::pin!(OneYield(false));
+let mut cx = Context::from_waker(Waker::noop());
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready("done"));
+```
+
+### ج) تجميع اللبنات في آلة حالات متعددة المراحل (`FrameHandshakeMachine`)
+
+في التطبيقات الواقعية تمرّ الدالة غير المتزامنة بأكثر من نقطة `.await` متتالية، فيحتاج المترجم إلى `enum` يحفظ رقم المرحلة والمتغيرات الحية عبر كل نقطة تعليق فقط.
+
+تُقرأ الحقول المشتركة بين المراحل (مثل `tag`) من المتغير المحفوظ داخل الحالة نفسها دون تخصيص إضافي على الكومة، ثم تُنقل إلى الحالة التالية عند جهوزية كل خطوة.
+
+إليك ما يولّده `rustc` مكافئًا لدالة المصافحة `handshake_frame` ذات نقطتَي `.await` (قابلة للتشغيل والتحقق مباشرةً بـ `rustc`):
 
 ```rust
 use std::future::Future;
@@ -506,16 +555,14 @@ async fn work() {
     println!("بدأ التنفيذ");
 }
 
-fn main() {
-    let _fut = work();
-    println!("انتهى main");
-}
+let _fut = work();
+println!("انتهى التشغيل");
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`انتهى main` فقط** ولن يطبع `"بدأ التنفيذ"` أبدًا!
+سيطبع **`انتهى التشغيل` فقط** ولن يطبع `"بدأ التنفيذ"` أبدًا!
 لأن `work()` يبني آلة حالات `Future` كسولةً فقط دون استدعاء `poll` عليها (استدعاء `work();` وحده دون ربط يُطلق تحذير `unused_must_use` من المترجم، بينما ربطه بالمتغير `_fut` هنا يُسكت التحذير ويُسقط الـ `Future` دون تشغيله).
 
 </details>

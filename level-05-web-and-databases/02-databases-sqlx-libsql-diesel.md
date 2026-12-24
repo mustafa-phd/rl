@@ -468,11 +468,9 @@ fn build_filter(min_age: Option<i64>, role: Option<&str>) -> (String, Vec<String
     if let Some(r) = role { params.push(r.to_string()); clauses.push(format!("role = ${}", params.len())); }
     (clauses.join(" AND "), params)
 }
-fn main() {
-    assert_eq!(build_filter(Some(21), Some("admin")), ("age >= $1 AND role = $2".into(), vec!["21".into(), "admin".into()]));
-    assert_eq!(build_filter(None, Some("user")), ("role = $1".into(), vec!["user".into()]));
-    println!("parameterized builder ok");
-}
+assert_eq!(build_filter(Some(21), Some("admin")), ("age >= $1 AND role = $2".into(), vec!["21".into(), "admin".into()]));
+assert_eq!(build_filter(None, Some("user")), ("role = $1".into(), vec!["user".into()]));
+println!("parameterized builder ok");
 // parameterized builder ok
 ```
 

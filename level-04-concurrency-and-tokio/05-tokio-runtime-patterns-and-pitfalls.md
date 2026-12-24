@@ -9,17 +9,77 @@
 
 **خريطة الدرس:** نبدأ بلبنات صياغة `Tokio` ونموذج التشغيل (Work-Stealing والـ Reactor)، ثم نعرض مثال الخدمة الإنتاجية (`Spawn` + `Channels` + `select!` + إيقاف سلس)، ثم نقارن `Tokio` و`smol` ونعالج عزل المهام الحاجبة (`spawn_blocking`/`rayon`) وطوابير المهام الدائمة ونمط `Transactional Outbox`.
 
-## لبنات صياغة `Tokio` ونموذج التشغيل (`#[tokio::main]`، `async move`، و `select!`)
+## لبنات `Tokio` الأساسية خطوةً بخطوة
 
-قبل كتابة خدمة `Tokio` كاملة، نضع أمامك المفاتيح الصياغية الخمسة التي تحكم إنشاء وقت التشغيل وجدولة المهام والإيقاف السلس:
+قبل تركيب خدمة `Tokio` إنتاجية كاملة، نبني كل لبنة على حدة في خطوة صافية واحدة حتى تتضح مسؤوليتها وحدودها قبل دمجها مع غيرها.
 
-- **`#[tokio::main(flavor = "multi_thread", worker_threads = 4)]`:** ماكرو سمة (Attribute Macro) يُعيد كتابة `async fn main()` إلى `fn main()` عادية تبني `tokio::runtime::Builder::new_multi_thread().worker_threads(4)` ثم تستدعي `block_on(...)` على جسم الدالة.
-- **`Result<(), Box<dyn std::error::Error>>`:** كائن سمة (`Trait Object`) يجمع أخطاءً متباينة الأنواع (`SendError` و `io::Error` و `JoinError`) خلف نوع خطأ موحّد ليقبلها مشغّل `?` في دالة `main`.
-- **`fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F)`:** هذا هو بالضبط قيد `tokio::spawn`: يجب أن ينتج الـ `Future` القيمة `()` (أو `T: Send + 'static`) وأن يكون قابلًا للنقل بين خيوط Work-Stealing (`Send`) وخاليًا من مراجع محلية قصيرة العمر (`'static`).
-- **`tokio::spawn(async move { ... })` و `let _permit = permit;`:** تنقل `move` ملكية `rx` و `w_cancel` (أو `OwnedSemaphorePermit`) إلى آلة حالات الـ `Future`؛ وتُبقي `let _permit = permit;` التصريح حيًا حتى نهاية الكتلة (خلافًا لـ `let _ = permit;` التي تُسقطه فورًا في نفس السطر!).
-- **`tokio::select! { pat = fut => body, ... }`:** ماكرو يستطلع عدة `Future`s متزامنًا على نفس المهمة، يربط ناتج أول فرع مكتمل بالنمط `pat`، ثم يُسقط (`drop`) بقية الفروع فورًا.
+### 1) قناة محدودة للضغط العكسي (`tokio::sync::mpsc::channel`)
 
-## مثال عملي: نمط خدمة Tokio الإنتاجية (Spawn + Channels + `select!` + Graceful Shutdown)
+تُنشئ **`mpsc::channel::<T>(capacity)`** قناة متعددة المرسِلين ومستقبِل واحد بسعة محدودة. عندما تمتلئ السعة يعلّق `tx.send(...).await` المرسِل تعاونيًا بدل تضخيم الذاكرة بلا سقف (`Backpressure`):
+
+```rust
+// [خارجي: يتطلب حزمة tokio]
+async fn send_bounded() -> Result<(), tokio::sync::mpsc::error::SendError<String>> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(128);
+    tx.send("طلب-1".into()).await?;
+    let _first = rx.recv().await;
+    Ok(())
+}
+```
+
+### 2) رمز الإلغاء التعاوني (`tokio_util::sync::CancellationToken`)
+
+لإيقاف المهام الخلفية بنظافة دون بتر مفاجئ، نمرّر نسخة مستنسَخة من **`CancellationToken`** لكل مهمة عاملة. عند استدعاء `cancel.cancel()` من المنسّق، يكتمل المستقبل `w_cancel.cancelled()` لدى جميع المستمعين فورًا:
+
+```rust
+// [خارجي: يتطلب حزمة tokio-util]
+async fn signal_cancel() {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let w_cancel = cancel.clone();
+    cancel.cancel(); // يُوقظ كل من ينتظر w_cancel.cancelled().await
+    w_cancel.cancelled().await;
+}
+```
+
+### 3) جدولة المهام ونقل الملكية (`tokio::spawn` و `async move`)
+
+يُرسل **`tokio::spawn`** مهمة مستقلة إلى مُجدوِل **Work-Stealing** متعدد الخيوط؛ لذا يفرض قيد **`Future<Output = T> + Send + 'static`** حتى يمكن ترحيلها بين الخيوط بأمان. تنقل الكتلة **`async move { ... }`** ملكية `rx` و `w_cancel` داخل آلة حالات الـ `Future` بدل استعارة مراجع مكدّس مؤقتة:
+
+```rust
+// [خارجي: يتطلب حزمة tokio]
+async fn spawn_worker(msg: String) -> Result<(), tokio::task::JoinError> {
+    let handle = tokio::spawn(async move {
+        println!("معالجة مستقلة: {msg}");
+    });
+    handle.await
+}
+```
+
+### 4) السباق التعاوني وإشارة الإيقاف (`tokio::select!` و `tokio::signal::ctrl_c`)
+
+يستطلع الماكرو **`tokio::select!`** عدة `Future`s متزامنًا على المهمة نفسها، وينفّذ فرع أول مستقبل يكتمل ثم يُسقط بقية الفروع فورًا. نجمع بينه وبين **`tokio::signal::ctrl_c()`** لالتقاط `SIGINT` وإبلاغ العامل عبر `CancellationToken` قبل انتظار اكتماله:
+
+```rust
+// [خارجي: يتطلب حزم tokio و tokio-util]
+async fn race_shutdown(
+    mut rx: tokio::sync::mpsc::Receiver<String>,
+    w_cancel: tokio_util::sync::CancellationToken,
+) {
+    tokio::select! {
+        _ = w_cancel.cancelled() => println!("إيقاف سلس"),
+        maybe_msg = rx.recv() => println!("رسالة: {maybe_msg:?}"),
+    }
+}
+```
+
+### 5) نقطة الدخول غير المتزامنة (`#[tokio::main]`) وتوحيد الأخطاء
+
+يُعيد ماكرو السمة **`#[tokio::main(flavor = "multi_thread", worker_threads = 4)]`** كتابة `async fn main()` إلى `fn main()` عادية تبني `tokio::runtime::Builder::new_multi_thread().worker_threads(4)` وتستدعي `block_on(...)`، بينما يجمع `Result<(), Box<dyn std::error::Error>>` أخطاء `SendError` و `io::Error` و `JoinError` خلف نوع خطأ موحّد ليعمل مشغّل `?`.
+
+## مثال عملي: نمط خدمة `Tokio` الإنتاجية (Spawn + Channels + `select!` + Graceful Shutdown)
+
+نجمع الآن اللبنات الخمس السابقة في خدمة واحدة متكاملة تُعالج الطلبات بضغط عكسي وتُغلق بنظافة عند وصول `Ctrl+C`:
+
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util]
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
@@ -586,11 +646,9 @@ async fn fetch_with_lock(data: Arc<Mutex<Vec<u32>>>) -> usize {
     std::future::ready(len).await
 }
 fn assert_send<F: std::future::Future + Send>(f: F) -> F { f }
-fn main() {
-    let data = Arc::new(Mutex::new(vec![1, 2]));
-    let _fut = assert_send(fetch_with_lock(data));
-    println!("lock-safe async fn compiled");
-}
+let data = Arc::new(Mutex::new(vec![1, 2]));
+let _fut = assert_send(fetch_with_lock(data));
+println!("lock-safe async fn compiled");
 // lock-safe async fn compiled
 ```
 </details>

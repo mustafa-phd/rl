@@ -29,14 +29,29 @@
 - **`#[derive(InputObject)]`:** لهياكل الإدخال الصارمة (بديل آمن عن حقول حرة، مع تحققات طول ونطاق).
 - **`#[Subscription]`:** للتدفقات اللحظية فوق **WebSocket (`graphql-transport-ws`)** أو **Server-Sent Events (`SSE`)**.
 
-## مثال عملي: حل مشكلة `N+1` عبر `DataLoader` (تجميع دفعي + كاش على نطاق الطلب) مع حارس تعقيد وعمق
+## 1) حارس ميزانية الاستعلام (`check_query_budget`) قبل التنفيذ
 
-المثال التالي يعمل بـ `std` فقط ليُثبت آلية **`DataLoader`** (تحويل 5 استدعاءات مؤلفين مكررين إلى **استعلام دفعي واحد فقط**) مع فحص سقف العمق والأسماء المستعارة قبل التنفيذ:
+لأن العميل يتحكّم في شكل استعلام `GraphQL`، قد يرسل شجرة متداخلة بعمق مفرط أو عشرات الأسماء المستعارة (`Aliases`) لاستنزاف المعالج. لذلك نرفض الاستعلام مبكرًا بمجرد تجاوزه سقوف العمق أو الأسماء المستعارة أو التعقيد الكلي:
+
+```rust
+fn check_query_budget(depth: usize, aliases: usize, complexity: usize) -> Result<(), &'static str> {
+    if depth > 6 { return Err("depth limit exceeded"); }
+    if aliases > 10 { return Err("alias limit exceeded"); }
+    if complexity > 250 { return Err("complexity budget exceeded"); }
+    Ok(())
+}
+
+assert_eq!(check_query_budget(4, 2, 40), Ok(()));
+assert_eq!(check_query_budget(9, 1, 40), Err("depth limit exceeded"));
+```
+
+## مثال عملي: حل مشكلة `N+1` عبر `DataLoader` (تجميع دفعي + كاش على نطاق الطلب)
+
+عندما يعيد الاستعلام 5 منشورات تشير إلى مؤلفين مكررين، يستدعي الـ Resolver البسيط قاعدة البيانات 5 مرات منفصلة (**مشكلة `N+1`**). يجمع **`DataLoader`** المفاتيح المفقودة بعد إزالة تكرارها بـ `HashSet` وينفّذ استعلامًا دفعيًا واحدًا (`WHERE id IN (...)`)، ثم يخدم أي طلب لاحق داخل **نفس الطلب فقط** من كاش `HashMap`:
 
 ```rust
 use std::collections::{HashMap, HashSet};
 
-// محاكاة DataLoader على نطاق طلب واحد (Request-Scoped): يجمع المفاتيح المفقودة ويُخزّنها مؤقتًا
 struct MiniDataLoader {
     db: HashMap<u64, &'static str>,
     cache: HashMap<u64, Option<&'static str>>,
@@ -67,37 +82,25 @@ impl MiniDataLoader {
     }
 }
 
-fn check_query_budget(depth: usize, aliases: usize, complexity: usize) -> Result<(), &'static str> {
-    if depth > 6 { return Err("depth limit exceeded"); }
-    if aliases > 10 { return Err("alias limit exceeded"); }
-    if complexity > 250 { return Err("complexity budget exceeded"); }
-    Ok(())
-}
+let db = HashMap::from([(1, "Nadia"), (2, "Tariq"), (3, "Salma")]);
+let mut loader = MiniDataLoader::new(db);
 
-fn main() {
-    let db = HashMap::from([(1, "Nadia"), (2, "Tariq"), (3, "Salma")]);
-    let mut loader = MiniDataLoader::new(db);
+// 5 منشورات تشير إلى مؤلفين مكررين: بدون DataLoader = 5 استعلامات (N+1)؛ معه = استعلام واحد!
+let res = loader.load_many(&[1, 2, 1, 3, 2]);
+assert_eq!(res, vec![Some("Nadia"), Some("Tariq"), Some("Nadia"), Some("Salma"), Some("Tariq")]);
+assert_eq!(loader.db_queries, 1);
 
-    // 5 منشورات تشير إلى مؤلفين مكررين: بدون DataLoader = 5 استعلامات (N+1)؛ معه = استعلام واحد!
-    let res = loader.load_many(&[1, 2, 1, 3, 2]);
-    assert_eq!(res, vec![Some("Nadia"), Some("Tariq"), Some("Nadia"), Some("Salma"), Some("Tariq")]);
-    assert_eq!(loader.db_queries, 1);
-
-    // جلب لاحق داخل نفس الطلب يُخدَم من الكاش بصفر استعلامات إضافية
-    assert_eq!(loader.load_many(&[1, 3]), vec![Some("Nadia"), Some("Salma")]);
-    assert_eq!(loader.db_queries, 1);
-
-    assert_eq!(check_query_budget(4, 2, 40), Ok(()));
-    assert_eq!(check_query_budget(9, 1, 40), Err("depth limit exceeded"));
-    println!("GraphQL DataLoader & guard verified (db_queries={})", loader.db_queries);
-}
-// GraphQL DataLoader & guard verified (db_queries=1)
+// جلب لاحق داخل نفس الطلب يُخدَم من الكاش بصفر استعلامات إضافية
+assert_eq!(loader.load_many(&[1, 3]), vec![Some("Nadia"), Some("Salma")]);
+assert_eq!(loader.db_queries, 1);
+println!("GraphQL DataLoader verified (db_queries={})", loader.db_queries);
+// GraphQL DataLoader verified (db_queries=1)
 ```
 
 ### خادم `async-graphql` محصَّن فوق `Axum` في مشروع إنتاجي حقيقي
 
 **نقطة فحص ذهنية قبل الانتقال إلى امتداد `async-graphql`:**
-- **لماذا `DataLoader` على نطاق الطلب فقط؟** التخزين المؤقت داخل `MiniDataLoader` يمنع `N+1`، لكن مشاركته عبر الطلبات يفتح تسريب بيانات بين المستأجرين (كما سنثبت في الخطأ القريب أدناه).
+- **لماذا `DataLoader` على نطاق الطلب فقط؟** التخزين المؤقت داخل `MiniDataLoader` يمنع `N+1`، لكن مشاركته عبر الطلبات تفتح تسريب بيانات بين المستأجرين لأن الكاش يحتفظ بقيم غير مرتبطة بهوية المستخدم الجديد.
 - **لماذا يُمنع الاستدعاء العودي داخل `parse_query`؟** يعمل `AliasLimitExtension::parse_query` **قبل** `.limit_depth(6)` في `async-graphql`؛ لذا فإن استعلامًا خطيًا عميقًا قد يستنزف مكدس خيط `Tokio` (`2 MiB` افتراضيًا) ويُسقط الخادم بهجوم **Stack-Overflow DoS** قبل وصوله لقواعد التحقق.
 - **البديل الجذري (`O(V + E)` على الكومة):** اجتياز تكراري على مكدس عمل صريح (`Vec<EvalFrame>`) يفرض `max_depth` و`max_aliases` ورفض الدورات (`visiting`) و`max_expanded_nodes` مع `memoization` — وتجد النسخة الكاملة المختبرة في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
 
