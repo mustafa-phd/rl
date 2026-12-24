@@ -48,7 +48,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-07-unsafe-ffi` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- مختبر `unsafe` و `C FFI` و `Miri` و `GlobalAlloc` و `tracing` (مرجع مقارنة): [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/)
+- مختبر `unsafe` و `C FFI` و `Miri` و `GlobalAlloc` و `tracing` (مرجع مقارنة؛ يستخدم حزمة مساحة العمل المشتركة [`rl-alloc-counter`](../examples/rl-alloc-counter/) في `[dev-dependencies]` لمثال `counting_allocator`): [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
@@ -67,7 +67,7 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 37 اختبارًا)
 
-- الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) وتضم **37 اختبارًا** بصفر تبعيات خارجية ومتوافقة مع `Rust 2024` و `Miri` (27 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص أخطاء مترجم وثوابت** في `drills/` + 9 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) وتضم **37 اختبارًا** بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` و `Miri` (27 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص أخطاء مترجم وثوابت** في `drills/` + 9 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi

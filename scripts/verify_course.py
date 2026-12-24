@@ -2681,8 +2681,13 @@ ADDITIVE_CLAUSE_LINE_RE = re.compile(
 ZERO_DEPENDENCY_CLAIM_RE = re.compile(
     r"(?:صفر\s+تبعيات|بدون\s+تبعيات|zero[- ]dependenc(?:y|ies))", re.IGNORECASE
 )
+ZERO_DEP_RUNTIME_SCOPE_RE = re.compile(
+    r"(?:وقت\s+التشغيل|\[dependencies\]|runtime\s+(?:zero[- ]dependenc|dependenc|\[dependencies\])|zero\s+runtime\s+dependenc)",
+    re.IGNORECASE,
+)
 ZERO_DEP_DEFAULT_SCOPE_RE = re.compile(
-    r"(?:افتراضي|الوضع الافتراضي|default\s+(?:mode|build|offline)|cfg\(loom\)|--cfg(?:=|\s+)loom|\bloom\b)",
+    r"(?:وقت\s+التشغيل|\[dependencies\]|runtime\s+(?:zero[- ]dependenc|dependenc|\[dependencies\])|zero\s+runtime\s+dependenc"
+    r"|افتراضي|الوضع الافتراضي|default\s+(?:mode|build|offline)|cfg\(loom\)|--cfg(?:=|\s+)loom|\bloom\b)",
     re.IGNORECASE,
 )
 EX_CRATE_NAME_RE = re.compile(r"\bex-\d{2}-[A-Za-z0-9_-]+\b")
@@ -7491,46 +7496,231 @@ def _is_in_repo_zero_dep_path_dependency(
     return True
 
 
+def _find_workspace_manifest(
+    manifest_path: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Optional[pathlib.Path]:
+    """Walk up from a crate manifest to find the enclosing `[workspace]` Cargo.toml."""
+    cur = manifest_path.resolve().parent
+    stop = repo_root.resolve() if repo_root is not None else None
+    while True:
+        candidate = cur / "Cargo.toml"
+        if candidate.is_file():
+            try:
+                data = tomllib.loads(candidate.read_text(encoding="utf-8"))
+            except (tomllib.TOMLDecodeError, OSError):
+                data = {}
+            if isinstance(data.get("workspace"), dict):
+                return candidate
+        if (stop is not None and cur == stop) or cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def _expand_enabled_features(
+    dep_data: dict,
+    spec: object,
+    ws_spec: object = None,
+) -> Set[str]:
+    """Compute the transitive set of enabled features and `dep:<name>` tokens for a path dep."""
+    enabled: Set[str] = set()
+    default_enabled = True
+    if isinstance(ws_spec, dict) and ws_spec.get("default-features") is False:
+        default_enabled = False
+    if isinstance(spec, dict) and spec.get("default-features") is False:
+        default_enabled = False
+
+    features_table = dep_data.get("features")
+    if isinstance(features_table, dict) and default_enabled:
+        default_list = features_table.get("default")
+        if isinstance(default_list, list):
+            enabled.update(f for f in default_list if isinstance(f, str))
+
+    for src in (ws_spec, spec):
+        if isinstance(src, dict) and isinstance(src.get("features"), list):
+            enabled.update(f for f in src["features"] if isinstance(f, str))
+
+    if isinstance(features_table, dict):
+        queue = list(enabled)
+        while queue:
+            feat = queue.pop()
+            targets = features_table.get(feat)
+            if isinstance(targets, list):
+                for item in targets:
+                    if isinstance(item, str) and item not in enabled:
+                        enabled.add(item)
+                        queue.append(item)
+    return enabled
+
+
 def _crate_external_dependency_names(
     manifest_path: pathlib.Path,
     workspace_pkgs: Set[str],
     repo_root: Optional[pathlib.Path] = None,
+    *,
+    include_dev: bool = True,
+    include_cfg_targets: bool = True,
+    walk_workspace_members: bool = True,
+    enabled_features: Optional[Set[str]] = None,
+    _visited: Optional[Set[pathlib.Path]] = None,
+    _workspace_root: Optional[pathlib.Path] = None,
+    _workspace_deps: Optional[Dict[str, object]] = None,
+    _workspace_member_manifests: Optional[Dict[str, pathlib.Path]] = None,
 ) -> Set[str]:
-    """Return external dependency names declared in a Cargo.toml (including target-specific tables)."""
+    """Return external dependency names declared in a Cargo.toml (including transitive
+    local `path` and `.workspace = true` workspace dependencies with cycle detection)."""
     if not manifest_path.is_file():
         return set()
+    resolved = manifest_path.resolve()
+    visited = set() if _visited is None else _visited
+    if resolved in visited:
+        return set()
+    next_visited = visited | {resolved}
+
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError:
+        data = tomllib.loads(resolved.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError):
         return set()
 
-    ext: Set[str] = set()
-    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+    ws_root = _workspace_root
+    ws_deps = _workspace_deps
+    ws_members = _workspace_member_manifests
+    if ws_root is None:
+        ws_manifest = _find_workspace_manifest(resolved, repo_root)
+        if ws_manifest is not None:
+            ws_root = ws_manifest.parent
+            try:
+                ws_data = tomllib.loads(ws_manifest.read_text(encoding="utf-8"))
+            except (tomllib.TOMLDecodeError, OSError):
+                ws_data = {}
+            ws_section = ws_data.get("workspace")
+            raw_ws_deps = ws_section.get("dependencies") if isinstance(ws_section, dict) else None
+            ws_deps = raw_ws_deps if isinstance(raw_ws_deps, dict) else {}
+            ws_members = {}
+            for member in _parse_workspace_members(ws_manifest):
+                member_dir = ws_root / member
+                member_manifest = member_dir / "Cargo.toml"
+                if member_manifest.is_file():
+                    ws_members[member] = member_manifest
+                    ws_members[_crate_package_name(member_dir)] = member_manifest
+        else:
+            ws_deps = {}
+            ws_members = {}
+
+    sections: Tuple[str, ...] = (
+        ("dependencies", "dev-dependencies", "build-dependencies")
+        if include_dev
+        else ("dependencies", "build-dependencies")
+    )
+
+    dep_tables: List[dict] = []
+    for section in sections:
         table = data.get(section)
         if isinstance(table, dict):
-            ext.update(
-                k
-                for k, spec in table.items()
-                if k not in workspace_pkgs
-                and not _is_in_repo_zero_dep_path_dependency(manifest_path, spec, repo_root)
-            )
+            dep_tables.append(table)
 
-    targets = data.get("target")
-    if isinstance(targets, dict):
-        for cfg_table in targets.values():
-            if not isinstance(cfg_table, dict):
+    if include_cfg_targets:
+        targets = data.get("target")
+        if isinstance(targets, dict):
+            for cfg_table in targets.values():
+                if not isinstance(cfg_table, dict):
+                    continue
+                for section in sections:
+                    table = cfg_table.get(section)
+                    if isinstance(table, dict):
+                        dep_tables.append(table)
+
+    ext: Set[str] = set()
+    for table in dep_tables:
+        for dep_name, spec in table.items():
+            if enabled_features is not None:
+                is_optional = isinstance(spec, dict) and spec.get("optional") is True
+                if (
+                    is_optional
+                    and dep_name not in enabled_features
+                    and f"dep:{dep_name}" not in enabled_features
+                ):
+                    continue
+
+            lookup_name = (
+                spec.get("package")
+                if isinstance(spec, dict) and isinstance(spec.get("package"), str)
+                else dep_name
+            )
+            dep_manifest: Optional[pathlib.Path] = None
+            matched_ws_spec: object = None
+            is_workspace_dep = isinstance(spec, dict) and spec.get("workspace") is True
+
+            if is_workspace_dep:
+                matched_ws_spec = (ws_deps or {}).get(lookup_name)
+                if (
+                    isinstance(matched_ws_spec, dict)
+                    and isinstance(matched_ws_spec.get("path"), str)
+                    and not any(k in matched_ws_spec for k in ("version", "git", "registry"))
+                    and ws_root is not None
+                ):
+                    dep_manifest = (ws_root / matched_ws_spec["path"] / "Cargo.toml").resolve()
+                elif lookup_name in (ws_members or {}):
+                    dep_manifest = ws_members[lookup_name].resolve()  # type: ignore[index]
+                elif lookup_name in workspace_pkgs:
+                    if not walk_workspace_members:
+                        continue
+                    continue
+                else:
+                    ext.add(dep_name)
+                    continue
+            elif (
+                isinstance(spec, dict)
+                and isinstance(spec.get("path"), str)
+                and not any(k in spec for k in ("version", "git", "registry"))
+            ):
+                dep_manifest = (resolved.parent / spec["path"] / "Cargo.toml").resolve()
+            elif lookup_name in workspace_pkgs:
+                if not walk_workspace_members:
+                    continue
+                if lookup_name in (ws_members or {}):
+                    dep_manifest = ws_members[lookup_name].resolve()  # type: ignore[index]
+                else:
+                    continue
+            else:
+                ext.add(dep_name)
                 continue
-            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-                table = cfg_table.get(section)
-                if isinstance(table, dict):
-                    ext.update(
-                        k
-                        for k, spec in table.items()
-                        if k not in workspace_pkgs
-                        and not _is_in_repo_zero_dep_path_dependency(
-                            manifest_path, spec, repo_root
-                        )
+
+            if dep_manifest is not None:
+                is_ws_member = lookup_name in workspace_pkgs or dep_name in workspace_pkgs
+                if is_ws_member and not walk_workspace_members:
+                    continue
+                if repo_root is not None:
+                    try:
+                        dep_manifest.relative_to(repo_root.resolve())
+                    except ValueError:
+                        ext.add(dep_name)
+                        continue
+                if not dep_manifest.is_file():
+                    ext.add(dep_name)
+                    continue
+                try:
+                    dep_data = tomllib.loads(dep_manifest.read_text(encoding="utf-8"))
+                except (tomllib.TOMLDecodeError, OSError):
+                    ext.add(dep_name)
+                    continue
+                child_features = _expand_enabled_features(dep_data, spec, matched_ws_spec)
+                ext.update(
+                    _crate_external_dependency_names(
+                        dep_manifest,
+                        workspace_pkgs,
+                        repo_root,
+                        include_dev=False,
+                        include_cfg_targets=include_cfg_targets,
+                        walk_workspace_members=walk_workspace_members,
+                        enabled_features=child_features,
+                        _visited=next_visited,
+                        _workspace_root=ws_root,
+                        _workspace_deps=ws_deps,
+                        _workspace_member_manifests=ws_members,
                     )
+                )
     return ext
 
 
@@ -7564,14 +7754,22 @@ def verify_exercise_zero_dependency_claims(
     errors: List[str],
 ) -> None:
     """Reject blanket zero-dependency claims about `exercises/` (or any exercise crate that
-    declares external dependencies) unless scoped to default offline mode vs optional `cfg(loom)`."""
+    declares direct or transitive external dependencies).
+
+    Crates with unconditional external dev-dependencies (including transitive workspace
+    members such as `ex-guard-kit` -> `proc-macro2`/`quote`/`syn`) require explicit
+    runtime scoping (e.g., runtime `[dependencies]` are empty) in READMEs rather than
+    blanket zero-dependency or default-offline wording. Crates with only `cfg(...)`-gated
+    external dependencies (such as `cfg(loom)`) may scope to default mode vs `cfg(loom)`."""
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return
 
     members = _parse_workspace_members(exercises_dir / "Cargo.toml")
     workspace_pkgs: Set[str] = set()
-    crates_with_deps: Set[str] = set()
+    crates_with_any_deps: Set[str] = set()
+    crates_with_unconditional_deps: Set[str] = set()
+    crates_with_direct_deps: Set[str] = set()
 
     for member in members:
         crate_dir = exercises_dir / member
@@ -7582,25 +7780,60 @@ def verify_exercise_zero_dependency_claims(
     for member in members:
         crate_dir = exercises_dir / member
         manifest = crate_dir / "Cargo.toml"
-        if _crate_external_dependency_names(manifest, workspace_pkgs, repo_root):
-            crates_with_deps.add(member)
-            crates_with_deps.add(_crate_package_name(crate_dir))
+        pkg_name = _crate_package_name(crate_dir)
+        all_ext = _crate_external_dependency_names(
+            manifest,
+            workspace_pkgs,
+            repo_root,
+            include_dev=True,
+            include_cfg_targets=True,
+            walk_workspace_members=True,
+        )
+        if all_ext:
+            crates_with_any_deps.add(member)
+            crates_with_any_deps.add(pkg_name)
+        uncond_ext = _crate_external_dependency_names(
+            manifest,
+            workspace_pkgs,
+            repo_root,
+            include_dev=True,
+            include_cfg_targets=False,
+            walk_workspace_members=True,
+        )
+        if uncond_ext:
+            crates_with_unconditional_deps.add(member)
+            crates_with_unconditional_deps.add(pkg_name)
+        direct_ext = _crate_external_dependency_names(
+            manifest,
+            workspace_pkgs,
+            repo_root,
+            include_dev=True,
+            include_cfg_targets=True,
+            walk_workspace_members=False,
+        )
+        if direct_ext:
+            crates_with_direct_deps.add(member)
+            crates_with_direct_deps.add(pkg_name)
 
     lock_has_ext = _lockfile_has_external_packages(
         exercises_dir / "Cargo.lock", workspace_pkgs
     )
-    if not crates_with_deps and not lock_has_ext:
+    if not crates_with_any_deps and not lock_has_ext:
         return
 
+    workspace_has_unconditional_ext = bool(crates_with_unconditional_deps)
     doc_files, lesson_files = collect_markdown_files(repo_root)
+    doc_file_set = set(doc_files)
     for md_file in [*doc_files, *lesson_files]:
+        is_readme = md_file in doc_file_set
         rel = md_file.relative_to(repo_root)
         text = md_file.read_text(encoding="utf-8")
         for line_no, line in strip_fenced_blocks_for_links(text):
             if not ZERO_DEPENDENCY_CLAIM_RE.search(line):
                 continue
             mentioned_crates = set(EX_CRATE_NAME_RE.findall(line))
-            applies_to_dep_crate = bool(mentioned_crates & crates_with_deps)
+            checked_crates = crates_with_any_deps if is_readme else crates_with_direct_deps
+            applies_to_dep_crate = bool(mentioned_crates & checked_crates)
             applies_to_workspace = (not mentioned_crates) and (
                 rel.as_posix() == "exercises/README.md"
                 or bool(
@@ -7612,11 +7845,25 @@ def verify_exercise_zero_dependency_claims(
             )
             if not (applies_to_dep_crate or applies_to_workspace):
                 continue
-            if not ZERO_DEP_DEFAULT_SCOPE_RE.search(line):
+
+            requires_runtime_scope = (
+                bool(mentioned_crates & crates_with_unconditional_deps)
+                if applies_to_dep_crate
+                else workspace_has_unconditional_ext
+            )
+            if is_readme and requires_runtime_scope:
+                if not ZERO_DEP_RUNTIME_SCOPE_RE.search(line):
+                    errors.append(
+                        f"{rel.as_posix()}:{line_no}: exercise-deps lint: blanket or offline "
+                        "zero-dependency claim for `exercises/` (or crate with transitive "
+                        "external dev-dependencies) must explicitly scope the claim to runtime "
+                        "`[dependencies]`"
+                    )
+            elif not ZERO_DEP_DEFAULT_SCOPE_RE.search(line):
                 errors.append(
                     f"{rel.as_posix()}:{line_no}: exercise-deps lint: blanket zero-dependency claim "
                     "for `exercises/` (or crate with external dependencies) must scope the claim to "
-                    "default offline mode vs optional `cfg(loom)`"
+                    "runtime `[dependencies]` or default mode vs optional `cfg(loom)`"
                 )
 
 
@@ -8159,17 +8406,11 @@ _NON_CRATE_EXAMPLE_PROSE_SYMBOLS = frozenset(
     }
 )
 
-# Level 11 docs sync is out of scope for the current auth/security parity bundle.
-WORKSPACE_PRIMITIVE_COVERAGE_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
-    {
-        ("level-11-security", "secret-primitives"),
-    }
-)
-
-
 def _iter_local_workspace_path_deps(
     crate_dir: pathlib.Path,
     repo_root: pathlib.Path,
+    *,
+    include_dev: bool = True,
 ) -> List[pathlib.Path]:
     """Return resolved directories for sibling `examples/*` path dependencies in `Cargo.toml`."""
     manifest = crate_dir / "Cargo.toml"
@@ -8181,8 +8422,13 @@ def _iter_local_workspace_path_deps(
         return []
 
     examples_root = (repo_root / "examples").resolve()
+    sections: Tuple[str, ...] = (
+        ("dependencies", "dev-dependencies", "build-dependencies")
+        if include_dev
+        else ("dependencies", "build-dependencies")
+    )
     dep_tables: List[dict] = []
-    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+    for key in sections:
         tbl = data.get(key)
         if isinstance(tbl, dict):
             dep_tables.append(tbl)
@@ -8190,7 +8436,7 @@ def _iter_local_workspace_path_deps(
     if isinstance(target_tbl, dict):
         for cfg_val in target_tbl.values():
             if isinstance(cfg_val, dict):
-                for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for key in sections:
                     tbl = cfg_val.get(key)
                     if isinstance(tbl, dict):
                         dep_tables.append(tbl)
@@ -8682,10 +8928,10 @@ def verify_examples_readme_symbol_parity(
 def verify_workspace_primitive_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
-    exempt_pairs: frozenset[Tuple[str, str]] = frozenset(),
 ) -> None:
-    """Verify every `examples/level-NN-*` dependency on `examples/*-primitives` is documented
-    in at least one Markdown file inside the corresponding `level-NN-*` directory."""
+    """Verify every `examples/level-NN-*` runtime dependency on any shared (non-`level-NN-*`)
+    workspace crate under `examples/` is documented in at least one Markdown file inside
+    the corresponding `level-NN-*` directory."""
     examples_dir = repo_root / "examples"
     if not examples_dir.is_dir():
         return
@@ -8710,11 +8956,11 @@ def verify_workspace_primitive_coverage(
         if level_dir is None:
             continue
 
-        for dep_dir in _iter_local_workspace_path_deps(crate_dir, repo_root):
-            prim_name = dep_dir.name
-            if not prim_name.endswith("-primitives"):
-                continue
-            if (crate_dir.name, prim_name) in exempt_pairs:
+        for dep_dir in _iter_local_workspace_path_deps(
+            crate_dir, repo_root, include_dev=False
+        ):
+            shared_name = dep_dir.name
+            if _LEVEL_PREFIX_RE.match(shared_name) is not None:
                 continue
             if level_num not in level_text_cache:
                 level_text_cache[level_num] = "\n".join(
@@ -8723,12 +8969,12 @@ def verify_workspace_primitive_coverage(
                     if md.is_file()
                 )
             combined = level_text_cache[level_num]
-            prim_ident = prim_name.replace("-", "_")
-            if prim_name not in combined and prim_ident not in combined:
+            shared_ident = shared_name.replace("-", "_")
+            if shared_name not in combined and shared_ident not in combined:
                 errors.append(
                     f"{level_dir.name}: workspace-primitive-coverage lint: example crate "
-                    f"`examples/{crate_dir.name}` depends on `examples/{prim_name}` "
-                    f"but no lesson/README in `{level_dir.name}/` documents `{prim_name}`"
+                    f"`examples/{crate_dir.name}` depends on `examples/{shared_name}` "
+                    f"but no lesson/README in `{level_dir.name}/` documents `{shared_name}`"
                 )
 
 
@@ -10850,11 +11096,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 errors,
                 example_symbols_cache=example_symbol_cache,
             )
-            verify_workspace_primitive_coverage(
-                repo_root,
-                errors,
-                exempt_pairs=WORKSPACE_PRIMITIVE_COVERAGE_EXEMPTIONS,
-            )
+            verify_workspace_primitive_coverage(repo_root, errors)
             verify_canonical_auth_ownership(repo_root, errors)
             verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)

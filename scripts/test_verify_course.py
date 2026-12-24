@@ -7151,8 +7151,112 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             )
             feat_dep_errors: list[str] = []
             verify_course.verify_exercise_zero_dependency_claims(root, feat_dep_errors)
-            self.assertEqual(len(feat_dep_errors), 1)
-            self.assertIn("level-09-demo/01-framing.md:1:", feat_dep_errors[0])
+            self.assertEqual(len(feat_dep_errors), 3)
+            self.assertTrue(any("level-09-demo/01-framing.md:1:" in e for e in feat_dep_errors))
+            self.assertTrue(any("exercises/README.md:1:" in e for e in feat_dep_errors))
+            self.assertTrue(any("examples/README.md:1:" in e for e in feat_dep_errors))
+
+    def test_exercise_zero_dependency_claims_walks_transitive_workspace_dev_deps_and_cycles(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            (ex_dir / "ex-05-web-db" / "src").mkdir(parents=True)
+            (ex_dir / "ex-guard-kit" / "src").mkdir(parents=True)
+            (ex_dir / "ex-cycle-a" / "src").mkdir(parents=True)
+            (ex_dir / "ex-cycle-b" / "src").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'members = ["ex-05-web-db", "ex-guard-kit", "ex-cycle-a", "ex-cycle-b"]\n\n'
+                '[workspace.dependencies]\n'
+                'ex-guard-kit = { path = "ex-guard-kit" }\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-05-web-db" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-05-web-db"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dev-dependencies]\n"
+                "ex-guard-kit.workspace = true\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-guard-kit" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-guard-kit"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dependencies]\n"
+                'proc-macro2 = "1"\n'
+                'quote = "1"\n'
+                'syn = "2"\n',
+                encoding="utf-8",
+            )
+            # Mutual path cycle must terminate cleanly without infinite recursion
+            (ex_dir / "ex-cycle-a" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-cycle-a"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dependencies]\n"
+                'ex-cycle-b = { path = "../ex-cycle-b" }\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-cycle-b" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-cycle-b"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[dependencies]\n"
+                'ex-cycle-a = { path = "../ex-cycle-a" }\n',
+                encoding="utf-8",
+            )
+
+            ws_pkgs = {"ex-05-web-db", "ex-guard-kit", "ex-cycle-a", "ex-cycle-b"}
+            transitive_deps = verify_course._crate_external_dependency_names(
+                ex_dir / "ex-05-web-db" / "Cargo.toml",
+                ws_pkgs,
+                root,
+            )
+            self.assertEqual(transitive_deps, {"proc-macro2", "quote", "syn"})
+            cycle_deps = verify_course._crate_external_dependency_names(
+                ex_dir / "ex-cycle-a" / "Cargo.toml",
+                ws_pkgs,
+                root,
+            )
+            self.assertEqual(cycle_deps, set())
+
+            (root / "examples").mkdir(parents=True)
+            lvl5 = root / "level-05-web-and-databases"
+            lvl5.mkdir(parents=True)
+
+            # Both blanket claims and default-offline claims must fail when transitive external dev-deps exist
+            (lvl5 / "README.md").write_text(
+                "الحزمة `ex-05-web-db` تبدأ فاشلة عمدًا بصفر تبعيات خارجية.\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "> تصفّح مختبرات البداية (بصفر تبعيات خارجية في الوضع الافتراضي دون إنترنت) في `exercises/README.md`.\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "README.md").write_text(
+                "مساحة عمل بصفر تبعيات خارجية في الوضع الافتراضي.\n",
+                encoding="utf-8",
+            )
+
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, bad_errors)
+            self.assertEqual(len(bad_errors), 3)
+            self.assertTrue(any("level-05-web-and-databases/README.md:1:" in e for e in bad_errors))
+            self.assertTrue(any("examples/README.md:1:" in e for e in bad_errors))
+            self.assertTrue(any("exercises/README.md:1:" in e for e in bad_errors))
+
+            # Explicit runtime scoping passes cleanly
+            (lvl5 / "README.md").write_text(
+                "الحزمة `ex-05-web-db` تبدأ فاشلة عمدًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ).\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "> تصفّح مختبرات البداية (بصفر تبعيات خارجية وقت التشغيل، مع `ex-guard-kit` في `[dev-dependencies]`) في `exercises/README.md`.\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "README.md").write_text(
+                "مساحة عمل بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ).\n",
+                encoding="utf-8",
+            )
+
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
     def test_exercise_test_counts_rejects_additive_phrasing_and_allows_inclusive_wording(
         self,
@@ -8050,9 +8154,10 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
             self.assertTrue(any("missing_macro!" in e for e in bad_errors))
             self.assertTrue(any("GhostType" in e for e in bad_errors))
 
-    def test_workspace_primitive_coverage_enforces_docs_mention_and_supports_exemptions(
+    def test_workspace_primitive_coverage_enforces_all_shared_crates_without_exemptions(
         self,
     ) -> None:
+        self.assertFalse(hasattr(verify_course, "WORKSPACE_PRIMITIVE_COVERAGE_EXEMPTIONS"))
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "examples" / "secret-primitives" / "src").mkdir(parents=True)
@@ -8060,11 +8165,24 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
                 '[package]\nname = "secret-primitives"\nversion = "0.1.0"\nedition = "2024"\n',
                 encoding="utf-8",
             )
+            (root / "examples" / "ttl-store" / "src").mkdir(parents=True)
+            (root / "examples" / "ttl-store" / "Cargo.toml").write_text(
+                '[package]\nname = "ttl-store"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "rl-test-utils" / "src").mkdir(parents=True)
+            (root / "examples" / "rl-test-utils" / "Cargo.toml").write_text(
+                '[package]\nname = "rl-test-utils"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
             (root / "examples" / "level-06-web-security" / "src").mkdir(parents=True)
             (root / "examples" / "level-06-web-security" / "Cargo.toml").write_text(
                 '[package]\nname = "level-06-web-security"\nversion = "0.1.0"\nedition = "2024"\n\n'
                 "[dependencies]\n"
-                'secret-primitives = { path = "../secret-primitives" }\n',
+                'secret-primitives = { path = "../secret-primitives" }\n'
+                'ttl-store = { path = "../ttl-store" }\n\n'
+                "[dev-dependencies]\n"
+                'rl-test-utils = { path = "../rl-test-utils" }\n',
                 encoding="utf-8",
             )
             lvl6 = root / "level-06-web-and-application-security"
@@ -8074,20 +8192,16 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
 
             missing_errors: list[str] = []
             verify_course.verify_workspace_primitive_coverage(root, missing_errors)
-            self.assertEqual(len(missing_errors), 1)
-            self.assertIn("secret-primitives", missing_errors[0])
+            self.assertEqual(len(missing_errors), 2)
+            self.assertTrue(any("secret-primitives" in e for e in missing_errors))
+            self.assertTrue(any("ttl-store" in e for e in missing_errors))
+            self.assertFalse(any("rl-test-utils" in e for e in missing_errors))
 
-            # Exempting the pair suppresses the error
-            exempt_errors: list[str] = []
-            verify_course.verify_workspace_primitive_coverage(
-                root,
-                exempt_errors,
-                exempt_pairs=frozenset({("level-06-web-security", "secret-primitives")}),
+            # Documenting both runtime shared crates passes cleanly (dev-only rl-test-utils not required)
+            lesson.write_text(
+                "# 6.2\n\nUses `secret-primitives` and `ttl-store`.\n",
+                encoding="utf-8",
             )
-            self.assertEqual(exempt_errors, [])
-
-            # Documenting `secret-primitives` in a lesson passes without exemption
-            lesson.write_text("# 6.2\n\nUses `secret-primitives`.\n", encoding="utf-8")
             ok_errors: list[str] = []
             verify_course.verify_workspace_primitive_coverage(root, ok_errors)
             self.assertEqual(ok_errors, [])

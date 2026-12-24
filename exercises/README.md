@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** مستقلة بأسلوب **Rustlings** (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضمّ **(13 حزمة)**: 12 مختبرًا بصفر تبعيات خارجية وقت التشغيل، وحزمة أدوات الاختبار والحراس الداخلية **`ex-guard-kit`** (`[dev-dependencies]` فقط)، إضافةً إلى `loom = "0.7"` اختياريًا تحت `RUSTFLAGS="--cfg loom"` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، لكن اختباراته تفشل عمدًا عبر `todo!()` أو ثابت مكسور حتى تُصلحه بنفسك.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(13 حزمة)**: 12 مختبرًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، مع **`ex-guard-kit`** (`proc-macro2`/`quote`/`syn`) و`rl-test-utils` في `[dev-dependencies]`، و`loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
 ## كيف تعمل المختبرات؟
 
@@ -64,5 +64,5 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 ---
 
 - هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
-- جميع المختبرات تعمل بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، بينما تُستخدم حزمة **`ex-guard-kit`** داخليًا ضمن `[dev-dependencies]` فقط لتوحيد حراس الـ AST وتشغيل `drills/`، ويسحب خيار فحص النماذج الاختياري `RUSTFLAGS="--cfg loom"` في `ex-04-atomics` حزمة `loom = "0.7"` فقط.
+- جميع المختبرات تعمل بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، بينما تعتمد في `[dev-dependencies]` فقط على حزمة **`ex-guard-kit`** الداخلية (التي تسحب `proc-macro2` و`quote` و`syn` لتوحيد حراس الـ AST وتشغيل `drills/`) وحزمة `rl-test-utils` في اختبارات التحقق وقت الترجمة، ويسحب خيار فحص النماذج الاختياري `RUSTFLAGS="--cfg loom"` في `ex-04-atomics` حزمة `loom = "0.7"` فقط.
 - بعد نجاح `cargo test --manifest-path exercises/Cargo.toml -p <crate>`، شغّل `cargo clippy --manifest-path exercises/Cargo.toml -p <crate> --all-targets -- -D warnings` (ولمختبر `ex-07-unsafe-ffi` جرّب `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` عند توفر Miri).
