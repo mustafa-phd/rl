@@ -5536,6 +5536,216 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             )
             self.assertEqual(errors, [])
 
+    def test_no_verifier_wildcard_imports_passes_real_repo_and_catches_reintroduction(
+        self,
+    ) -> None:
+        # Positive: real repo has zero wildcard imports under scripts/verifier/
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_no_verifier_wildcard_imports(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        # Negative & positive synthetic repos
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vdir = root / "scripts" / "verifier"
+            vdir.mkdir(parents=True)
+            (vdir / "good.py").write_text(
+                "from verifier.core import Stats, CodeBlock\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_no_verifier_wildcard_imports(root, errors)
+            self.assertEqual(errors, [])
+
+            (vdir / "bad.py").write_text(
+                "from verifier.core import *\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_no_verifier_wildcard_imports(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("wildcard-import lint", errors[0])
+            self.assertIn("scripts/verifier/bad.py:1", errors[0])
+
+    def test_stack_buf_and_zeroization_guardrails_catch_non_volatile_fill_and_utf8_panics(
+        self,
+    ) -> None:
+        # Positive: real repo passes
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_stack_buf_and_zeroization_guardrails(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            nostd_src = root / "examples" / "level-10-nostd" / "src"
+            nostd_src.mkdir(parents=True)
+            sec_src = root / "examples" / "level-11-security" / "src"
+            sec_src.mkdir(parents=True)
+            nostd_tests = root / "examples" / "level-10-nostd" / "tests"
+            nostd_tests.mkdir(parents=True)
+
+            # Negative: non-volatile .fill(0) in *zeroize* prod fn + from_utf8().expect()/unwrap()
+            (nostd_src / "buf.rs").write_text(
+                "pub fn clear_zeroize(buf: &mut [u8]) {\n"
+                "    buf.fill(0);\n"
+                "}\n"
+                "pub fn as_str(b: &[u8]) -> &str {\n"
+                '    core::str::from_utf8(b).expect("utf8")\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (sec_src / "telemetry.rs").write_text(
+                "pub fn decode(b: &[u8]) -> &str {\n"
+                "    std::str::from_utf8(b).unwrap()\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Allowed: tests/ directory and #[cfg(test)] blocks
+            (nostd_tests / "integration.rs").write_text(
+                "pub fn test_zeroize(buf: &mut [u8]) { buf.fill(0); }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_stack_buf_and_zeroization_guardrails(root, errors)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(any("stack-buf-zeroize lint" in e and "clear_zeroize" in e for e in errors))
+            self.assertTrue(any("nostd-utf8-panic lint" in e and "level-10-nostd" in e for e in errors))
+            self.assertTrue(any("nostd-utf8-panic lint" in e and "level-11-security" in e for e in errors))
+
+            # Positive: volatile_zeroize + Result-returning from_utf8 + #[cfg(test)] exemptions
+            (nostd_src / "buf.rs").write_text(
+                "pub fn clear_zeroize(buf: &mut [u8]) {\n"
+                "    volatile_zeroize(buf);\n"
+                "}\n"
+                "pub fn try_as_str(b: &[u8]) -> Result<&str, core::str::Utf8Error> {\n"
+                "    core::str::from_utf8(b)\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn helper_zeroize(b: &mut [u8]) { b.fill(0); }\n"
+                "    fn parse(b: &[u8]) -> &str { core::str::from_utf8(b).unwrap() }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (sec_src / "telemetry.rs").write_text(
+                "pub fn decode(b: &[u8]) -> Result<&str, core::str::Utf8Error> {\n"
+                "    std::str::from_utf8(b)\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                '    fn ok(b: &[u8]) -> &str { std::str::from_utf8(b).expect("test utf8") }\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_stack_buf_and_zeroization_guardrails(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_from_request_parts_rejects_raw_identity_headers_and_permits_negative_tests(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            snippet_file = (
+                root / "examples" / "level-06-web-security" / "tests" / "lesson_snippets.rs"
+            )
+            snippet_file.parent.mkdir(parents=True)
+
+            # Negative: impl FromRequestParts trusting raw x-user-id / x-tenant-id / x-role
+            bad_code = (
+                "struct AuthenticatedUser { user_id: u64, tenant_id: u64 }\n"
+                "impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {\n"
+                "    type Rejection = StatusCode;\n"
+                "    async fn from_request_parts(parts: &mut Parts, _state: &Arc<AppState>) -> Result<Self, Self::Rejection> {\n"
+                '        let uid = parts.headers.get("x-user-id").ok_or(StatusCode::UNAUTHORIZED)?;\n'
+                '        let tid = parts.headers.get("x-tenant-id").ok_or(StatusCode::UNAUTHORIZED)?;\n'
+                '        let _role = parts.headers.get("x-role");\n'
+                "        Ok(Self { user_id: 1, tenant_id: 2 })\n"
+                "    }\n"
+                "}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                snippet_file, bad_code, root, errors
+            )
+            self.assertTrue(
+                any("trusts raw identity header(s)" in e and "x-user-id" in e for e in errors),
+                errors,
+            )
+
+            # Positive: impl FromRequestParts calls Actor::authenticate AND negative test sends raw headers
+            ok_code = (
+                "struct AuthenticatedUser { actor: Actor }\n"
+                "impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {\n"
+                "    type Rejection = StatusCode;\n"
+                "    async fn from_request_parts(parts: &mut Parts, state: &Arc<AuthIssuer>) -> Result<Self, Self::Rejection> {\n"
+                '        let token = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).ok_or(StatusCode::UNAUTHORIZED)?;\n'
+                "        let actor = Actor::authenticate(token, state.as_ref()).map_err(|_| StatusCode::UNAUTHORIZED)?;\n"
+                "        Ok(Self { actor })\n"
+                "    }\n"
+                "}\n"
+                "#[tokio::test]\n"
+                "async fn rejects_raw_headers_with_401() {\n"
+                '    let req = Request::builder().header("x-user-id", "42").header("x-tenant-id", "7").header("x-role", "admin");\n'
+                "    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);\n"
+                "}\n"
+            )
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                snippet_file, ok_code, root, errors
+            )
+            self.assertEqual(errors, [])
+
+    def test_canonical_encoder_no_panics_passes_real_repo_and_catches_prod_unwraps(
+        self,
+    ) -> None:
+        # Positive: real repo L9/L11 canonical encoders have zero prod .expect()/.unwrap()
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_canonical_encoder_no_panics(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            prov = root / "examples" / "level-11-security" / "src" / "policy" / "provenance.rs"
+            prov.parent.mkdir(parents=True)
+
+            # Negative: production .expect() and .unwrap()
+            prov.write_text(
+                "fn encode_dsse_pae(payload: &[u8]) -> Vec<u8> {\n"
+                '    let mut out = Vec::new();\n'
+                '    write_len(&mut out, payload).expect("write");\n'
+                "    write_len(&mut out, payload).unwrap();\n"
+                "    out\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_canonical_encoder_no_panics(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("canonical-encoder-no-panic lint" in e for e in errors))
+
+            # Positive: Result propagation in prod, expect/unwrap only inside #[cfg(test)]
+            prov.write_text(
+                "fn encode_dsse_pae<S: ByteSink>(sink: &mut S, payload: &[u8]) -> Result<(), S::Error> {\n"
+                "    write_len(sink, payload)?;\n"
+                "    Ok(())\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn roundtrip() {\n"
+                '        let _ = serde_json::to_string(&1).expect("ok");\n'
+                "        let _ = Some(1).unwrap();\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_canonical_encoder_no_panics(root, errors)
+            self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

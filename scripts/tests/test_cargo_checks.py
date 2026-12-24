@@ -3065,6 +3065,90 @@ class TestWave3CargoGuardrails(unittest.TestCase):
             verify_course.verify_manifest_split_debuginfo(root, errors)
             self.assertEqual(errors, [])
 
+    def test_protocol_struct_encapsulation_passes_real_repo_and_catches_regressions(
+        self,
+    ) -> None:
+        # Positive: real repo passes for EntityTag, EntityTagRef, JwkEntry, StoredPasskey, GrpcWebCorsPolicy
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_protocol_struct_encapsulation(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rest = root / "examples" / "level-05-web-db" / "src" / "rest_patterns.rs"
+            jwks = root / "examples" / "level-05-web-db" / "src" / "auth" / "jwks.rs"
+            grpc = root / "examples" / "level-05-web-db" / "src" / "grpc_web.rs"
+            webauthn = (
+                root / "examples" / "level-06-web-security" / "src" / "modern_auth" / "webauthn.rs"
+            )
+            for p in (rest, jwks, grpc, webauthn):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            # Positive synthetic structs with private fields + compile_fail,E0451 doctests
+            rest.write_text(
+                "/// ```compile_fail,E0451\n"
+                "/// let _ = EntityTag { weak: false, tag: String::new() };\n"
+                "/// ```\n"
+                "#[derive(Debug)]\n"
+                "pub struct EntityTag { weak: bool, tag: String }\n\n"
+                "/// ```compile_fail,E0451\n"
+                '/// let _ = EntityTagRef { weak: false, tag: "" };\n'
+                "/// ```\n"
+                "#[derive(Debug)]\n"
+                "pub struct EntityTagRef<'a> { weak: bool, tag: &'a str }\n",
+                encoding="utf-8",
+            )
+            jwks.write_text(
+                "/// ```compile_fail,E0451\n"
+                "/// let _ = JwkEntry { kid: String::new() };\n"
+                "/// ```\n"
+                "pub struct JwkEntry { kid: String }\n",
+                encoding="utf-8",
+            )
+            grpc.write_text(
+                "/// ```compile_fail,E0451\n"
+                "/// let _ = GrpcWebCorsPolicy { allow_credentials: false };\n"
+                "/// ```\n"
+                "pub struct GrpcWebCorsPolicy { allow_credentials: bool }\n",
+                encoding="utf-8",
+            )
+            webauthn.write_text(
+                "/// ```compile_fail,E0451\n"
+                "/// let _ = StoredPasskey { owner_user_id: 1 };\n"
+                "/// ```\n"
+                "pub struct StoredPasskey { owner_user_id: u64 }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_protocol_struct_encapsulation(root, errors)
+            self.assertEqual(errors, [])
+
+            # Negative: expose `pub` field on JwkEntry and drop compile_fail,E0451 doctest on StoredPasskey
+            jwks.write_text(
+                "/// ```compile_fail,E0451\n"
+                "/// let _ = JwkEntry { kid: String::new() };\n"
+                "/// ```\n"
+                "pub struct JwkEntry { pub kid: String }\n",
+                encoding="utf-8",
+            )
+            webauthn.write_text(
+                "/// Plain doc without E0451 doctest.\n"
+                "pub struct StoredPasskey { owner_user_id: u64 }\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_protocol_struct_encapsulation(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any("JwkEntry" in e and "fields private" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("StoredPasskey" in e and "compile_fail,E0451" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

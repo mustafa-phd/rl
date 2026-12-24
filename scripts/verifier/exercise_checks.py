@@ -52,7 +52,56 @@ from verifier.snapshot import (  # noqa: E402
     snapshot_read_text,
     use_snapshot,
 )
-from verifier.core import *  # noqa: F401,F403,E402
+from verifier.core import (  # noqa: E402
+    ACTIVE_NO_STD_RE,
+    ADDITIVE_AFTER_COUNT_RE,
+    ADDITIVE_CLAUSE_LINE_RE,
+    ALL_MILESTONE_COVERAGE_RE,
+    ANTI_SPOILER_EXERCISE_DIR_RE,
+    ANTI_SPOILER_LEVEL_DIR_RE,
+    ARABIC_EXERCISE_COUNT_RE,
+    BLOCKQUOTE_PREFIX_RE,
+    CARGO_TOML_PACKAGE_NAME_RE,
+    CompileFailDoctest,
+    EX05_PUB_MOD_RE,
+    EX_CRATE_LEVEL_RE,
+    EX_CRATE_NAME_RE,
+    HTML_DETAILS_SUMMARY_RE,
+    LEVEL_DIR_NUM_RE,
+    MARKDOWN_HEADING_RE,
+    MARKDOWN_HR_RE,
+    MARKDOWN_LIST_ITEM_RE,
+    REQUIRED_WORKSPACE_EDITION,
+    RUSTC_EMITTED_ERROR_CODE_RE,
+    RUSTC_ERROR_CODE_RE,
+    Stats,
+    TEST_ATTR_LINE_RE,
+    ZERO_DEPENDENCY_CLAIM_RE,
+    ZERO_DEP_DEFAULT_SCOPE_RE,
+    ZERO_DEP_RUNTIME_SCOPE_RE,
+    _WAVE2_STATE_BOUND_RE,
+    _crate_package_name,
+    _extract_fn_body_spans,
+    _find_matching_angle,
+    _find_matching_paren_end,
+    _is_fence_close,
+    _is_ident_char,
+    _mask_rust_literals,
+    _mask_rust_strings_and_comments,
+    _parse_fence_open,
+    _parse_workspace_members,
+    _rustc_worker_count,
+    _scan_char_literal_end,
+    _scan_normal_string_end,
+    _scan_raw_string_end,
+    _scan_rust2024_source,
+    classify_block,
+    collect_markdown_files,
+    extract_fenced_blocks,
+    first_diagnostic_line,
+    strip_fenced_blocks_for_links,
+    strip_line_comments,
+)
 from verifier.cargo_checks import (  # noqa: E402
     CrateSymbolIndex,
     _NON_CRATE_RUST_SYMBOLS,
@@ -4532,4 +4581,165 @@ def verify_exercise_structural_and_level3_parity(
                     "exercises/ex-03-errors-and-macros/src/lib.rs: level3-parity lint: "
                     "lib test suite must invoke `mutation_lab::assert_fault_catching_suite_kills_all_mutants()`"
                 )
+
+
+_EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS: Tuple[Tuple[str, str], ...] = (
+    ("sandbox.rs", "PathError"),
+    ("milestone.rs", "GateError"),
+    ("hal.rs", "DriverError"),
+)
+
+_EX10_PUB_ERROR_ENUM_RE = re.compile(
+    r"\bpub\s+enum\s+([A-Z][A-Za-z0-9_]*Error)\b"
+)
+
+_EX10_NON_EXHAUSTIVE_ATTR_RE = re.compile(r"#\s*\[\s*non_exhaustive\s*\]")
+
+_EX10_CLEAR_ZEROIZE_FN_RE = re.compile(
+    r"\bpub\s+fn\s+clear_zeroize\s*\(\s*&mut\s+self\s*\)"
+)
+
+_EX10_CLEAR_ZEROIZE_CALL_RE = re.compile(r"\.\s*clear_zeroize\s*\(\s*\)")
+
+_EX10_CFG_TEST_ITEM_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]"
+    r"(?:\s*#\[[^\]]*\])*\s*"
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:(?:async|unsafe|const)\s+)*(?:mod|fn)\b"
+)
+
+
+def _strip_cfg_test_blocks_for_ex10(masked: str) -> str:
+    """Replace `#[cfg(test)]` `mod`/`fn` items with spaces while preserving offsets."""
+    n = len(masked)
+    chars = list(masked)
+    for m in _EX10_CFG_TEST_ITEM_RE.finditer(masked):
+        pos = m.end()
+        brace_idx = -1
+        while pos < n:
+            if masked[pos] == "{":
+                brace_idx = pos
+                break
+            if masked[pos] == ";":
+                break
+            pos += 1
+        if brace_idx == -1:
+            continue
+        depth = 0
+        i = brace_idx
+        end_idx = -1
+        while i < n:
+            if masked[i] == "{":
+                depth += 1
+            elif masked[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end_idx = i + 1
+                    break
+            i += 1
+        if end_idx != -1:
+            for k in range(m.start(), end_idx):
+                if chars[k] != "\n":
+                    chars[k] = " "
+    return "".join(chars)
+
+
+def _preceding_attr_block_has_non_exhaustive(masked: str, enum_start: int) -> bool:
+    """Return True if the contiguous `#[...]` attribute lines immediately above `enum_start` include `#[non_exhaustive]`."""
+    prefix_lines = masked[:enum_start].splitlines()
+    # If `pub enum` is not at column 0, check the text on the same line before `pub enum` too.
+    last_nl = masked.rfind("\n", 0, enum_start)
+    same_line_prefix = masked[last_nl + 1 : enum_start]
+    if _EX10_NON_EXHAUSTIVE_ATTR_RE.search(same_line_prefix):
+        return True
+    # Drop the partial current line from prefix_lines if enum_start wasn't right after '\n'.
+    if last_nl != enum_start - 1 and prefix_lines:
+        prefix_lines = prefix_lines[:-1]
+
+    collected: List[str] = []
+    for line in reversed(prefix_lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#[") or stripped.startswith("]"):
+            collected.append(stripped)
+            continue
+        # Allow multi-line attribute continuations inside `#[ ... ]`.
+        if collected and not stripped.endswith(";") and not stripped.endswith("}"):
+            collected.append(stripped)
+            continue
+        break
+    return bool(_EX10_NON_EXHAUSTIVE_ATTR_RE.search("\n".join(reversed(collected))))
+
+
+def verify_ex10_nostd_mmio_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `exercises/ex-10-nostd-mmio` error enums retain `#[non_exhaustive]` and
+    `fixed_buf.rs` retains `clear_zeroize` API and test parity."""
+    ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
+    if not ex10_src.is_dir():
+        return
+
+    found_non_exhaustive: Set[Tuple[str, str]] = set()
+    for rs_file in snapshot_iter_rs_files(ex10_src):
+        if not rs_file.is_file():
+            continue
+        rel_posix = rs_file.relative_to(repo_root).as_posix()
+        raw = snapshot_read_text(rs_file)
+        masked = _mask_rust_strings_and_comments(raw)
+        prod_masked = _strip_cfg_test_blocks_for_ex10(masked)
+
+        for em in _EX10_PUB_ERROR_ENUM_RE.finditer(prod_masked):
+            enum_name = em.group(1)
+            if _preceding_attr_block_has_non_exhaustive(prod_masked, em.start()):
+                found_non_exhaustive.add((rs_file.name, enum_name))
+            else:
+                line_no = raw.count("\n", 0, em.start()) + 1
+                errors.append(
+                    f"{rel_posix}:{line_no}: ex10-parity lint: public error enum "
+                    f"`{enum_name}` in `ex-10-nostd-mmio` must retain `#[non_exhaustive]`"
+                )
+
+    for fname, enum_name in _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS:
+        target = ex10_src / fname
+        if not target.is_file():
+            errors.append(
+                f"exercises/ex-10-nostd-mmio/src/{fname}: ex10-parity lint: missing required "
+                f"source file defining `#[non_exhaustive] pub enum {enum_name}`"
+            )
+        elif (fname, enum_name) not in found_non_exhaustive:
+            # Avoid duplicate error if enum existed without #[non_exhaustive] (already reported above).
+            raw = snapshot_read_text(target)
+            prod_masked = _strip_cfg_test_blocks_for_ex10(_mask_rust_strings_and_comments(raw))
+            if not re.search(rf"\bpub\s+enum\s+{re.escape(enum_name)}\b", prod_masked):
+                errors.append(
+                    f"exercises/ex-10-nostd-mmio/src/{fname}: ex10-parity lint: missing required "
+                    f"`#[non_exhaustive] pub enum {enum_name}`"
+                )
+
+    fixed_buf_path = ex10_src / "fixed_buf.rs"
+    if not fixed_buf_path.is_file():
+        errors.append(
+            "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing required "
+            "`fixed_buf.rs` module with `clear_zeroize` parity"
+        )
+    else:
+        fb_raw = snapshot_read_text(fixed_buf_path)
+        fb_masked = _mask_rust_strings_and_comments(fb_raw)
+        fb_prod = _strip_cfg_test_blocks_for_ex10(fb_masked)
+        fn_defs = list(_EX10_CLEAR_ZEROIZE_FN_RE.finditer(fb_prod))
+        if len(fn_defs) < 2:
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: both `FixedBuf` "
+                "and `FixedStr` must define `pub fn clear_zeroize(&mut self)` "
+                f"(found {len(fn_defs)})"
+            )
+        # Verify test suite exercises `.clear_zeroize()`
+        if not _EX10_CLEAR_ZEROIZE_CALL_RE.search(fb_masked):
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing "
+                "`clear_zeroize()` parity test coverage in `fixed_buf.rs`"
+            )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import bisect
 import concurrent.futures
 import dataclasses
@@ -53,7 +54,97 @@ from verifier.snapshot import (  # noqa: E402
     snapshot_read_text,
     use_snapshot,
 )
-from verifier.core import *  # noqa: F401,F403,E402
+from verifier.core import (  # noqa: E402
+    ALLOWED_UNSAFE_CRATES,
+    BARE_BLACK_BOX_CALL_RE,
+    CANONICAL_PORT_REJECTION_VECTORS,
+    CHECKED_ARITH_OPTION_ORD_RE,
+    CONDITIONAL_SELECT_CALL_RE,
+    CT_EQ_HELPER_NAME_RE,
+    CT_SELECT_SWAP_HELPER_NAME_RE,
+    CodeBlock,
+    EX05_ALG_NONE_WHITESPACE_VECTORS,
+    EX05_JWKS_COOLDOWN_VECTORS,
+    EX05_OIDC_AZP_TEMPORAL_VECTORS,
+    EX09_TOKEN_LIFETIME_VECTORS,
+    EX10_NOSTD_PARITY_VECTORS,
+    EX11_HARDENING_PARITY_VECTORS,
+    EXTERNAL_HEADER_SERDE_RE,
+    FORBID_UNSAFE_CODE_RE,
+    GRAPHQL_RECURSIVE_DFS_RE,
+    GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE,
+    HINT_BLACK_BOX_CALL_RE,
+    IMPORTED_BLACK_BOX_RE,
+    IMPORTED_HINT_MOD_RE,
+    IMPORTED_SUBTLE_CT_EQ_RE,
+    IMPORTED_SUBTLE_SELECT_RE,
+    IN_FILE_CT_DELEGATION_RE,
+    JWT_AUD_STRING_RE,
+    JWT_CASE_SENSITIVE_TYP_RE,
+    JWT_CLAIMS_FIELD_RE,
+    JWT_CLAIMS_STRUCT_RE,
+    JWT_LEEWAY_ASSIGN_RE,
+    JWT_LIFETIME_BOUND_GUARD_RE,
+    JWT_NBF_EXP_WINDOW_GUARD_RE,
+    JWT_TIMESTAMP_USIZE_RE,
+    JWT_VALIDATE_NBF_RE,
+    JWT_VALIDATION_NEW_RE,
+    MAX_JWT_LEEWAY_SECS,
+    METHOD_CT_EQ_CALL_RE,
+    PASETORS_IMPLICIT_ASSERTION_RE,
+    PUB_FIELD_RE,
+    PUB_UNIT_STRUCT_DECL_RE,
+    RETENTION_LEEWAY_FN_RE,
+    REVOCATION_STORE_TRAIT_RE,
+    SEALED_IMPL_FOR_RE,
+    SEALED_MOD_TRAIT_DECL_RE,
+    SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
+    SECURITY_DRIFT_LINT_ALLOW_RE,
+    SERDE_DERIVE_RE,
+    SIMPLE_STRUCT_DECL_RE,
+    STD_HINT_BLACK_BOX_CALL_RE,
+    SUBTLE_CONDITIONAL_SELECT_RE,
+    SUBTLE_CT_EQ_RE,
+    TYPESTATE_LINT_ALLOW_FILE_RE,
+    TYPESTATE_LINT_ALLOW_RE,
+    UNIMPLEMENTED_STUB_RE,
+    UNQUALIFIED_SEALED_IMPL_FOR_RE,
+    WEBHOOK_MAC_CALL_RE,
+    WEBHOOK_MAC_UPDATE_CALL_RE,
+    WEBHOOK_NONCE_IDENT_RE,
+    WEBHOOK_NONCE_PARAM_RE,
+    ZST_STRUCT_DECL_RE,
+    _WAVE2_STATE_BOUND_RE,
+    _collect_rust_literal_ranges,
+    _enclosing_non_sealed_mod,
+    _extract_brace_body,
+    _extract_brace_span,
+    _extract_fn_body_spans,
+    _extract_fn_decl_and_body_spans,
+    _extract_phantom_data_inners,
+    _find_matching_angle,
+    _find_matching_brace,
+    _find_matching_paren_end,
+    _find_mod_spans,
+    _has_test_attribute,
+    _is_fence_close,
+    _mask_rust_literals,
+    _mask_rust_strings_and_comments,
+    _mask_spans,
+    _parse_fence_open,
+    _parse_workspace_members,
+    _scan_char_literal_end,
+    _scan_normal_string_end,
+    _scan_raw_string_end,
+    _scan_rust2024_source,
+    _skip_balanced_delims,
+    _split_top_level_commas,
+    classify_block,
+    collect_markdown_files,
+    extract_fenced_blocks,
+    should_skip_block,
+    strip_line_comments,
+)
 
 
 
@@ -1324,6 +1415,9 @@ def verify_rust_file_security_drift_guardrails(
     verify_auth_extractor_encapsulation_guardrails(code, rel.as_posix(), errors)
     verify_session_auth_security_drift_guardrails(code, rel.as_posix(), errors)
     if rel.parts and rel.parts[0] == "examples":
+        verify_from_request_parts_raw_header_guardrails(
+            filtered_raw, code, rel.as_posix(), errors
+        )
         verify_no_self_attesting_provenance_structs(code, rel.as_posix(), errors)
         verify_blocking_in_async_guardrails(
             filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
@@ -2817,4 +2911,206 @@ def verify_verifier_sealing_and_secret_derives(
             detail = finding.get("detail", "audit error")
             errors.append(
                 f"{file_rel}:{line_no}: verifier-sealing lint: {detail}"
+            )
+
+
+_RAW_IDENTITY_HEADER_RE = re.compile(r"\b(x-(?:user-id|tenant-id|role))\b", re.I)
+
+_AUTH_VERIFICATION_CALL_RE = re.compile(
+    r"\bActor\s*::\s*authenticate\b|\bAuthIssuer\s*::|\.\s*authenticate\s*\("
+)
+
+
+def verify_from_request_parts_raw_header_guardrails(
+    raw_text: str,
+    masked_code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `impl FromRequestParts` blocks in `examples/` that trust raw `x-user-id` /
+    `x-tenant-id` / `x-role` headers without calling `Actor::authenticate` / `AuthIssuer`
+    verification. Negative tests outside `impl FromRequestParts` (e.g. asserting 401 on raw
+    headers) remain permitted."""
+    if "FromRequestParts" not in masked_code:
+        return
+    n = len(masked_code)
+    for impl_match in FROM_REQUEST_PARTS_IMPL_RE.finditer(masked_code):
+        extractor_name = impl_match.group(1)
+        brace_idx = _find_async_fn_body_open_brace(masked_code, impl_match.end())
+        if brace_idx is None:
+            continue
+        end_idx = _skip_balanced(masked_code, brace_idx, "{", "}")
+        if end_idx == -1 or end_idx > n:
+            continue
+        raw_impl_body = raw_text[brace_idx + 1 : end_idx - 1]
+        masked_impl_body = masked_code[brace_idx + 1 : end_idx - 1]
+
+        found_headers: Set[str] = set()
+        for lit_start, lit_end in _collect_rust_literal_ranges(raw_impl_body):
+            lit_text = raw_impl_body[lit_start:lit_end]
+            for hm in _RAW_IDENTITY_HEADER_RE.finditer(lit_text):
+                found_headers.add(hm.group(1).lower())
+
+        if found_headers and not _AUTH_VERIFICATION_CALL_RE.search(masked_impl_body):
+            line_no = raw_text.count("\n", 0, impl_match.start()) + 1
+            headers_str = ", ".join(f"`{h}`" for h in sorted(found_headers))
+            errors.append(
+                f"{loc}:{line_no}: security-drift lint: `impl FromRequestParts` for "
+                f"`{extractor_name}` trusts raw identity header(s) ({headers_str}) without "
+                "calling `Actor::authenticate` / `AuthIssuer` verification"
+            )
+
+
+def verify_no_verifier_wildcard_imports(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if any Python module under `scripts/verifier/` uses a wildcard `import *` statement."""
+    verifier_dir = repo_root / "scripts" / "verifier"
+    if not verifier_dir.is_dir():
+        return
+    py_files: List[pathlib.Path] = []
+    for dirpath, dirnames, filenames in os.walk(verifier_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".pytest_cache"))
+        for fname in sorted(filenames):
+            if fname.endswith(".py"):
+                py_files.append(pathlib.Path(dirpath) / fname)
+    for py_file in sorted(py_files):
+        if not py_file.is_file():
+            continue
+        rel_posix = py_file.relative_to(repo_root).as_posix()
+        try:
+            source = snapshot_read_text(py_file)
+            tree = ast.parse(source, filename=rel_posix)
+        except (OSError, SyntaxError) as exc:
+            errors.append(
+                f"{rel_posix}: wildcard-import lint: failed to parse verifier module ({exc})"
+            )
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and any(
+                alias.name == "*" for alias in node.names
+            ):
+                module_prefix = "." * node.level + (node.module or "")
+                errors.append(
+                    f"{rel_posix}:{node.lineno}: wildcard-import lint: forbidden wildcard import "
+                    f"`from {module_prefix} import *` in `scripts/verifier/`; use explicit named "
+                    "imports instead"
+                )
+
+
+_NON_VOLATILE_ZERO_FILL_RE = re.compile(r"\.\s*fill\s*\(\s*0(?:_?u8)?\s*\)")
+
+_FROM_UTF8_CALL_RE = re.compile(r"\bfrom_utf8(?:_mut)?\s*\(")
+
+_PANIC_CHAIN_CALL_RE = re.compile(r"^\s*\.\s*(expect|unwrap)\s*\(")
+
+_UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
+    "level-10-nostd",
+    "level-11-security",
+)
+
+
+def verify_stack_buf_and_zeroization_guardrails(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce stack-buffer and zeroization anti-regression invariants in `examples/`:
+    1. Production `*zeroize*` functions (outside `#[cfg(test)]` / `tests/`) must not use
+       non-volatile `.fill(0)` which LLVM can remove via Dead Store Elimination (DSE).
+    2. Non-test code in `examples/level-10-nostd/src/**` and `examples/level-11-security/src/**`
+       must not call `from_utf8(...).expect(...)` or `from_utf8(...).unwrap()`.
+    """
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+
+    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+        scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+        for scan_dir in scan_dirs:
+            for rs_file in snapshot_iter_rs_files(scan_dir):
+                rel_path = rs_file.relative_to(repo_root)
+                if any(part in (".git", "target", "tests") for part in rel_path.parts):
+                    continue
+                rel_posix = rel_path.as_posix()
+                raw = snapshot_read_text(rs_file)
+                if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
+                    continue
+                filtered = _strip_rust_file_exemptions(raw)
+                masked = _mask_rust_strings_and_comments(filtered)
+                prod_masked = _strip_cfg_test_items(masked)
+
+                if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
+                    literal_ranges = _collect_rust_literal_ranges(prod_masked)
+                    for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(
+                        prod_masked
+                    ):
+                        if "zeroize" not in fn_name.lower():
+                            continue
+                        if _has_test_attribute(prod_masked, decl_start, literal_ranges):
+                            continue
+                        fn_body = prod_masked[body_start:body_end]
+                        for fm in _NON_VOLATILE_ZERO_FILL_RE.finditer(fn_body):
+                            abs_pos = body_start + fm.start()
+                            line_no = filtered.count("\n", 0, abs_pos) + 1
+                            errors.append(
+                                f"{rel_posix}:{line_no}: stack-buf-zeroize lint: production "
+                                f"zeroization function `fn {fn_name}` uses non-volatile `.fill(0)` "
+                                "(vulnerable to Dead Store Elimination); use `volatile_zeroize` / "
+                                "`core::ptr::write_volatile` or `zeroize::Zeroize` instead"
+                            )
+
+                if (
+                    crate_dir.name in _UTF8_NO_PANIC_CRATES
+                    and scan_dir.name == "src"
+                    and "from_utf8" in prod_masked
+                ):
+                    for um in _FROM_UTF8_CALL_RE.finditer(prod_masked):
+                        close_end = _find_matching_paren_end(prod_masked, um.end() - 1)
+                        if close_end is None:
+                            continue
+                        chain = _PANIC_CHAIN_CALL_RE.match(prod_masked[close_end:])
+                        if chain:
+                            line_no = filtered.count("\n", 0, um.start()) + 1
+                            errors.append(
+                                f"{rel_posix}:{line_no}: nostd-utf8-panic lint: non-test code "
+                                f"calls `from_utf8(...).{chain.group(1)}(...)` in "
+                                f"`examples/{crate_dir.name}/src/`; propagate UTF-8 errors via "
+                                "`Result` / `try_as_str` instead of panicking"
+                            )
+
+
+_CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
+    "examples/level-11-security/src/policy/provenance.rs",
+    "examples/level-09-crypto-pqc/src/framing.rs",
+    "examples/level-09-crypto-pqc/src/tokens.rs",
+    "examples/level-09-crypto-pqc/src/aead/envelope.rs",
+    "examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs",
+)
+
+_PROD_PANIC_METHOD_RE = re.compile(r"\.\s*(expect|unwrap)\s*\(")
+
+
+def verify_canonical_encoder_no_panics(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify L9/L11 canonical encoder modules contain zero `.expect()`/`.unwrap()` panic paths
+    outside `#[cfg(test)]`."""
+    for rel_posix in _CANONICAL_ENCODER_FILES:
+        rs_file = repo_root / rel_posix
+        if not rs_file.is_file():
+            continue
+        raw = snapshot_read_text(rs_file)
+        if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
+            continue
+        filtered = _strip_rust_file_exemptions(raw)
+        masked = _mask_rust_strings_and_comments(filtered)
+        prod_masked = _strip_cfg_test_items(masked)
+        for m in _PROD_PANIC_METHOD_RE.finditer(prod_masked):
+            line_no = filtered.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: canonical-encoder-no-panic lint: production canonical "
+                f"encoder calls `.{m.group(1)}(...)` outside `#[cfg(test)]`; propagate errors "
+                "via `Result` instead of panicking"
             )
