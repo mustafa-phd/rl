@@ -956,6 +956,79 @@ mod policy {
     }
 }
 
+fn test_has_pub_sealed_unit_struct_universal() {
+    for valid in [
+        "pub struct Sandboxed(());",
+        "mod sandbox { pub struct Sandboxed(()); }",
+        r#"
+mod sandbox {
+    pub struct Sandboxed(());
+}
+#[cfg(test)]
+mod tests {
+    struct Sandboxed;
+}
+"#,
+    ] {
+        let parsed = ParsedSource::parse(valid).unwrap();
+        assert!(
+            parsed.has_pub_sealed_unit_struct("Sandboxed"),
+            "expected has_pub_sealed_unit_struct to accept: {valid}"
+        );
+    }
+
+    for invalid in [
+        "pub struct Other(());",
+        "struct Sandboxed(());",
+        "pub(crate) struct Sandboxed(());",
+        "pub struct Sandboxed(pub ());",
+        "pub struct Sandboxed(pub(crate) ());",
+        "pub struct Sandboxed(pub(super) ());",
+        "pub struct Sandboxed;",
+        "pub struct Sandboxed();",
+        "pub struct Sandboxed(u8);",
+        "pub struct Sandboxed((), ());",
+        "pub struct Sandboxed { _x: () }",
+        // تحايل البنية الوهمية داخل وحدة متداخلة قبل أو بعد البنية المكشوفة
+        r#"
+mod decoy {
+    pub struct Sandboxed(());
+}
+pub struct Sandboxed(pub ());
+"#,
+        r#"
+pub struct Sandboxed(pub ());
+mod decoy {
+    pub struct Sandboxed(());
+}
+"#,
+        r#"
+mod decoy {
+    pub struct Sandboxed(());
+}
+pub struct Sandboxed;
+"#,
+        r#"
+mod decoy {
+    pub struct Sandboxed(());
+}
+pub struct Sandboxed(u8);
+"#,
+        r#"
+mod decoy {
+    pub struct Sandboxed(());
+}
+struct Sandboxed(());
+"#,
+    ] {
+        let parsed = ParsedSource::parse(invalid).unwrap();
+        assert!(
+            !parsed.has_pub_sealed_unit_struct("Sandboxed"),
+            "expected has_pub_sealed_unit_struct to reject: {invalid}"
+        );
+    }
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -970,5 +1043,6 @@ fn main() {
     test_hardened_ast_primitives();
     test_struct_privacy_generic_calls_and_unsafe_extern_safe_fn();
     test_tuple_struct_privacy_and_reference_param_helpers();
-    println!("ex-guard-kit self-tests: all 13 groups passed.");
+    test_has_pub_sealed_unit_struct_universal();
+    println!("ex-guard-kit self-tests: all 14 groups passed.");
 }

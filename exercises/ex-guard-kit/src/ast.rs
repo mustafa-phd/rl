@@ -193,23 +193,30 @@ impl ParsedSource {
         })
     }
 
-    /// يتحقق من وجود `pub struct <name>(());` (وحدة مغلقة بحقل خاص `()`).
+    /// يتحقق من وجود `pub struct <name>(());` (وحدة مغلقة بحقل خاص `()`)
+    /// وأن جميع تعريفات `struct <name>` الإنتاجية (بما في ذلك داخل الوحدات المتداخلة)
+    /// تلتزم بهذه البنية المغلقة دون أي تعريف مكشوف أو مضلّل.
     pub fn has_pub_sealed_unit_struct(&self, name: &str) -> bool {
-        any_in_file(&self.file, |ev| {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident == name
-                && matches!(node.vis, Visibility::Public(_))
-                && let syn::Fields::Unnamed(fields) = &node.fields
-                && fields.unnamed.len() == 1
-            {
-                let f = &fields.unnamed[0];
-                return matches!(f.vis, Visibility::Inherited)
-                    && matches!(&f.ty, Type::Tuple(t) if t.elems.is_empty());
+            if node.ident != name {
+                return false;
             }
-            false
-        })
+            found_any = true;
+            let is_valid = matches!(node.vis, Visibility::Public(_))
+                && matches!(
+                    &node.fields,
+                    syn::Fields::Unnamed(fields)
+                        if fields.unnamed.len() == 1
+                            && matches!(fields.unnamed[0].vis, Visibility::Inherited)
+                            && matches!(&fields.unnamed[0].ty, Type::Tuple(t) if t.elems.is_empty())
+                );
+            !is_valid
+        });
+        found_any && !failed
     }
 
     /// يتحقق من وجود `#[derive(...)]` يحتوي السمة `trait_name` على البنية `struct_name` تحديدًا.

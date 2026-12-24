@@ -228,9 +228,18 @@ fn main() {
                 }
             }
             "03_unsafe_op_in_unsafe_fn_mmio.rs" => {
-                if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
-                    || parsed.contains_ident("unsafe_op_in_unsafe_fn")
-                {
+                for forbidden_lint in [
+                    "unsafe_op_in_unsafe_fn",
+                    "warnings",
+                    "rust_2024_compatibility",
+                ] {
+                    if parsed.has_allow_lint(forbidden_lint) {
+                        return Err(format!(
+                            "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `{forbidden_lint}` عبر `allow`/`expect`؛ غلّف العمليات غير الآمنة بكتل `unsafe {{ ... }}`."
+                        ));
+                    }
+                }
+                if parsed.contains_ident("unsafe_op_in_unsafe_fn") {
                     return Err(
                         "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف العمليات غير الآمنة بكتل `unsafe { ... }`."
                             .to_string(),
@@ -240,6 +249,12 @@ fn main() {
                 if !read_body.is_unsafe_fn() {
                     return Err(
                         "انتهاك توقيع الدالة: يجب الإبقاء على `unsafe fn mmio_read_u32` في التدريب 03."
+                            .to_string(),
+                    );
+                }
+                if !read_body.has_unsafe_block() {
+                    return Err(
+                        "انتهاك `unsafe_op_in_unsafe_fn`: يجب تغليف `read_volatile` داخل كتلة `unsafe { ... }` صريحة في `mmio_read_u32`."
                             .to_string(),
                     );
                 }
@@ -259,6 +274,12 @@ fn main() {
                             .to_string(),
                     );
                 }
+                if !write_body.has_unsafe_block() {
+                    return Err(
+                        "انتهاك `unsafe_op_in_unsafe_fn`: يجب تغليف `write_volatile` داخل كتلة `unsafe { ... }` صريحة في `mmio_write_u32`."
+                            .to_string(),
+                    );
+                }
                 verify_unique_fn_calls(
                     &parsed,
                     file_name,
@@ -268,9 +289,14 @@ fn main() {
                         "انتهاك الوصول المتطاير: يجب أن تستدعي `mmio_write_u32` الدالة `write_volatile(...)`.",
                     )],
                 )?;
-                if !raw_src.contains("// SAFETY:") {
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_call("mmio_read_u32")
+                    || !main_body.contains_call("mmio_write_u32")
+                    || !main_body.has_raw_ref_mut()
+                    || !main_body.contains_macro_call("assert_eq")
+                {
                     return Err(
-                        "انتهاك توثيق الأمان: يجب تضمين تعليقات `// SAFETY:` فوق كتل `unsafe` في التدريب 03."
+                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالتين `mmio_read_u32` و`mmio_write_u32` مع `&raw mut` وتأكيدات `assert_eq!` في التدريب 03."
                             .to_string(),
                     );
                 }
@@ -286,6 +312,12 @@ fn main() {
                 if !parsed.has_pub_sealed_unit_struct("Sandboxed") {
                     return Err(
                         "انتهاك ثابت الإغلاق: يجب الإبقاء على `pub struct Sandboxed(());` بحقل خاص في التدريب 04."
+                            .to_string(),
+                    );
+                }
+                if !parsed.struct_all_fields_private("WorkerContext", &["worker_id", "_state"]) {
+                    return Err(
+                        "انتهاك التغليف: يجب أن تبقى جميع حقول `WorkerContext` (بما فيها `worker_id` و`_state`) خاصة تمامًا برؤية موروثة دون `pub` أو `pub(crate)` أو `pub(in ...)` في التدريب 04."
                             .to_string(),
                     );
                 }
@@ -308,6 +340,17 @@ fn main() {
                 {
                     return Err(
                         "انتهاك توقيع العزل: يجب الإبقاء على `fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16`."
+                            .to_string(),
+                    );
+                }
+                let main_body = parsed.unique_fn_body(file_name, "main")?;
+                if !main_body.contains_call("new")
+                    || !main_body.contains_call("apply_sandbox")
+                    || !main_body.contains_call("run_isolated_worker")
+                    || !main_body.contains_macro_call("assert_eq")
+                {
+                    return Err(
+                        "انتهاك المسار الشرعي: يجب بناء السياق عبر `WorkerContext::new` وتمريره عبر `apply_sandbox` قبل `run_isolated_worker` مع الإبقاء على `assert_eq!` في التدريب 04."
                             .to_string(),
                     );
                 }
@@ -336,9 +379,12 @@ fn main() {
                     );
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("as_ptr") {
+                if !main_body.contains_call("extract_l3_header")
+                    || main_body.count_calls("as_ptr") < 2
+                    || !main_body.contains_macro_call("assert_eq")
+                {
                     return Err(
-                        "انتهاك تأكيدات الصفرية في النسخ: يجب الإبقاء على فحص هوية المؤشر `.as_ptr()` داخل `main` في التدريب 05."
+                        "انتهاك تأكيدات الصفرية في النسخ: يجب أن يستدعي `main` الدالة `extract_l3_header` ويقارن هوية المؤشر عبر `.as_ptr()` مرتين على الأقل داخل `assert_eq!` في التدريب 05."
                             .to_string(),
                     );
                 }
@@ -474,6 +520,16 @@ unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     // SAFETY: dummy
     unsafe { core::ptr::write_volatile(addr, val) }
 }
+fn main() {
+    let mut reg = stub_reg();
+    let ptr = &raw mut reg;
+    // SAFETY: local aligned variable
+    unsafe {
+        let before = mmio_read_u32(ptr);
+        mmio_write_u32(ptr, before | 4);
+        assert_eq!(mmio_read_u32(ptr), STUB_EXPECTED);
+    }
+}
 "#;
         assert!(
             verify_drill_source_invariants(
@@ -495,6 +551,16 @@ unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     // SAFETY: dummy
     unsafe { core::ptr::write_volatile(addr, val) }
 }
+fn main() {
+    let mut reg = stub_reg();
+    let ptr = &raw mut reg;
+    // SAFETY: local aligned variable
+    unsafe {
+        let before = mmio_read_u32(ptr);
+        mmio_write_u32(ptr, before | 4);
+        assert_eq!(mmio_read_u32(ptr), STUB_EXPECTED);
+    }
+}
 "#;
         assert!(
             verify_drill_source_invariants(
@@ -514,11 +580,116 @@ unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     // SAFETY: caller guarantees exclusive valid aligned pointer
     unsafe { core::ptr::write_volatile(addr, val) }
 }
+fn main() {
+    let mut reg = stub_reg();
+    let ptr = &raw mut reg;
+    // SAFETY: local aligned variable
+    unsafe {
+        let before = mmio_read_u32(ptr);
+        mmio_write_u32(ptr, before | 4);
+        assert_eq!(mmio_read_u32(ptr), STUB_EXPECTED);
+    }
+}
 "#;
         assert!(
             verify_drill_source_invariants("03_unsafe_op_in_unsafe_fn_mmio.rs", drill03_valid)
                 .is_ok(),
             "يجب قبول التدريب 03 عند تغليف العمليات غير الآمنة بتعليق `// SAFETY:`"
+        );
+
+        // قبول تعليقات الكتلة `/* SAFETY: ... */` دون اشتراط `// SAFETY:` حرفيًا
+        let drill03_valid_block_comment = r#"
+unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    /* SAFETY: caller guarantees valid aligned pointer */
+    unsafe { core::ptr::read_volatile(addr) }
+}
+unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    /* SAFETY: caller guarantees exclusive valid aligned pointer */
+    unsafe { core::ptr::write_volatile(addr, val) }
+}
+fn main() {
+    let mut reg = stub_reg();
+    let ptr = &raw mut reg;
+    /* SAFETY: local aligned variable */
+    unsafe {
+        let before = mmio_read_u32(ptr);
+        mmio_write_u32(ptr, before | 4);
+        assert_eq!(mmio_read_u32(ptr), STUB_EXPECTED);
+    }
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "03_unsafe_op_in_unsafe_fn_mmio.rs",
+                drill03_valid_block_comment,
+            )
+            .is_ok(),
+            "يجب قبول التدريب 03 مع تعليقات `/* SAFETY: ... */` الصالحة"
+        );
+
+        // رفض كتم التحذيرات عبر `#![allow(warnings)]` أو `#[expect(warnings)]` أو `rust_2024_compatibility`
+        for lint_bypass in [
+            format!("#![allow(warnings)]\n{drill03_valid}"),
+            format!("#![expect(warnings)]\n{drill03_valid}"),
+            format!("#![allow(rust_2024_compatibility)]\n{drill03_valid}"),
+            format!("#![expect(rust_2024_compatibility)]\n{drill03_valid}"),
+            format!("#[allow(warnings)]\n{drill03_valid}"),
+        ] {
+            assert!(
+                verify_drill_source_invariants("03_unsafe_op_in_unsafe_fn_mmio.rs", &lint_bypass)
+                    .is_err(),
+                "يجب رفض كتم تحذيرات التدريب 03 عبر: {lint_bypass}"
+            );
+        }
+
+        // رفض إهمال كتلة `unsafe { ... }` داخل `mmio_read_u32` أو `mmio_write_u32`
+        let drill03_missing_unsafe_block = r#"
+unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    core::ptr::read_volatile(addr)
+}
+unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) }
+}
+fn main() {
+    let mut reg = stub_reg();
+    let ptr = &raw mut reg;
+    // SAFETY: local aligned variable
+    unsafe {
+        let before = mmio_read_u32(ptr);
+        mmio_write_u32(ptr, before | 4);
+        assert_eq!(mmio_read_u32(ptr), STUB_EXPECTED);
+    }
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "03_unsafe_op_in_unsafe_fn_mmio.rs",
+                drill03_missing_unsafe_block,
+            )
+            .is_err(),
+            "يجب رفض غياب كتلة `unsafe {{ ... }}` داخل `mmio_read_u32` في التدريب 03"
+        );
+
+        // رفض إفراغ `main` من تأكيدات `assert_eq!` أو `&raw mut` في التدريب 03
+        let drill03_stripped_main = r#"
+unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: caller guarantees valid aligned pointer
+    unsafe { core::ptr::read_volatile(addr) }
+}
+unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: caller guarantees exclusive valid aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) }
+}
+fn main() { stub_noop(); }
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "03_unsafe_op_in_unsafe_fn_mmio.rs",
+                drill03_stripped_main,
+            )
+            .is_err(),
+            "يجب رفض تفريغ `main` من استدعاءات وتأكيدات التدريب 03"
         );
 
         // 2) مسار التحايل: دالة وهمية مكررة قبل التعريف الحقيقي
@@ -651,33 +822,59 @@ pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
             verify_drill_source_invariants("02_rust2024_unsafe_attr.rs", drill02_valid).is_ok()
         );
 
-        // التدريب 04: قبول `#[must_use]` و`#[must_use = "..."]` ورفض الدالة الوهمية المكرّرة
+        // التدريب 04: قبول `#[must_use = "..."]` داخل `mod sandbox` ورفض التزوير وغياب `apply_sandbox` والبنية الوهمية
         let drill04_valid = r#"
-pub struct Unverified(());
-pub struct Sandboxed(());
-struct WorkerContext<S>(core::marker::PhantomData<fn() -> S>);
-impl WorkerContext<Unverified> {
-    #[must_use = "must use sandboxed context"]
-    fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+mod sandbox {
+    use core::marker::PhantomData;
+    pub struct Unverified(());
+    pub struct Sandboxed(());
+    pub struct WorkerContext<S> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+    impl WorkerContext<Unverified> {
+        pub fn new(worker_id: u16) -> Self { Self { worker_id, _state: PhantomData } }
+        #[must_use = "must use sandboxed context"]
+        pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
+            WorkerContext { worker_id: self.worker_id, _state: PhantomData }
+        }
+    }
+    pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { ctx.worker_id }
 }
-fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { let _ = ctx; 0 }
+use sandbox::{WorkerContext, run_isolated_worker};
+fn main() {
+    let ctx = WorkerContext::new(STUB_ID).apply_sandbox();
+    assert_eq!(run_isolated_worker(&ctx), STUB_ID);
+}
 "#;
         assert!(
             verify_drill_source_invariants("04_sealed_sandbox_typestate.rs", drill04_valid).is_ok(),
-            "يجب قبول التدريب 04 مع `#[must_use = \"...\"]`"
+            "يجب قبول التدريب 04 مع `#[must_use = \"...\"]` والتغليف الصحيح"
         );
 
         let drill04_duplicate_decoy = r#"
-pub struct Unverified(());
-pub struct Sandboxed(());
-mod decoy {
-    #[must_use]
-    fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+mod sandbox {
+    use core::marker::PhantomData;
+    pub struct Unverified(());
+    pub struct Sandboxed(());
+    pub struct WorkerContext<S> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+    mod decoy {
+        #[must_use]
+        fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+    }
+    impl WorkerContext<Unverified> {
+        pub fn new(worker_id: u16) -> Self { Self { worker_id, _state: PhantomData } }
+        pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+    }
+    pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { ctx.worker_id }
 }
-impl WorkerContext<Unverified> {
-    fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+fn main() {
+    let ctx = sandbox::WorkerContext::new(STUB_ID).apply_sandbox();
+    assert_eq!(sandbox::run_isolated_worker(&ctx), STUB_ID);
 }
-fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { let _ = ctx; 0 }
 "#;
         assert!(
             verify_drill_source_invariants(
@@ -688,7 +885,109 @@ fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { let _ = ctx; 0 }
             "يجب رفض الدالة الوهمية المكرّرة لـ `apply_sandbox` في التدريب 04"
         );
 
-        // التدريب 05: قبول العمر الضمني أو `'a` ورفض `v.leak()` أو إرجاع `Vec<u8>` أو `as_ptr` خارج `main`
+        let drill04_forged_pub_fields = r#"
+mod sandbox {
+    use core::marker::PhantomData;
+    pub struct Unverified(());
+    pub struct Sandboxed(());
+    pub struct WorkerContext<S> {
+        pub worker_id: u16,
+        pub _state: PhantomData<fn() -> S>,
+    }
+    impl WorkerContext<Unverified> {
+        pub fn new(worker_id: u16) -> Self { Self { worker_id, _state: PhantomData } }
+        #[must_use]
+        pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
+            WorkerContext { worker_id: self.worker_id, _state: PhantomData }
+        }
+    }
+    pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { ctx.worker_id }
+}
+use sandbox::{WorkerContext, run_isolated_worker};
+fn main() {
+    let ctx = WorkerContext::new(STUB_ID).apply_sandbox();
+    assert_eq!(run_isolated_worker(&ctx), STUB_ID);
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "04_sealed_sandbox_typestate.rs",
+                drill04_forged_pub_fields,
+            )
+            .is_err(),
+            "يجب رفض كشف حقول `WorkerContext` لتزوير الحالة في التدريب 04"
+        );
+
+        let drill04_missing_apply_sandbox_in_main = r#"
+mod sandbox {
+    use core::marker::PhantomData;
+    pub struct Unverified(());
+    pub struct Sandboxed(());
+    pub struct WorkerContext<S> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+    impl WorkerContext<Unverified> {
+        pub fn new(worker_id: u16) -> Self { Self { worker_id, _state: PhantomData } }
+        #[must_use]
+        pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
+            WorkerContext { worker_id: self.worker_id, _state: PhantomData }
+        }
+    }
+    pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { ctx.worker_id }
+}
+use sandbox::{WorkerContext, run_isolated_worker};
+fn main() {
+    let ctx = WorkerContext::new(STUB_ID);
+    assert_eq!(run_isolated_worker(&ctx), STUB_ID);
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "04_sealed_sandbox_typestate.rs",
+                drill04_missing_apply_sandbox_in_main,
+            )
+            .is_err(),
+            "يجب رفض غياب استدعاء `apply_sandbox` داخل `main` في التدريب 04"
+        );
+
+        let drill04_decoy_sealed_struct = r#"
+mod decoy {
+    pub struct Sandboxed(());
+}
+mod sandbox {
+    use core::marker::PhantomData;
+    pub struct Unverified(());
+    pub struct Sandboxed(pub ());
+    pub struct WorkerContext<S> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+    impl WorkerContext<Unverified> {
+        pub fn new(worker_id: u16) -> Self { Self { worker_id, _state: PhantomData } }
+        #[must_use]
+        pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
+            WorkerContext { worker_id: self.worker_id, _state: PhantomData }
+        }
+    }
+    pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { ctx.worker_id }
+}
+use sandbox::{WorkerContext, run_isolated_worker};
+fn main() {
+    let ctx = WorkerContext::new(STUB_ID).apply_sandbox();
+    assert_eq!(run_isolated_worker(&ctx), STUB_ID);
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "04_sealed_sandbox_typestate.rs",
+                drill04_decoy_sealed_struct,
+            )
+            .is_err(),
+            "يجب رفض التحايل بوحدة وهمية تحتوي `pub struct Sandboxed(());` مع بنية مكشوفة في التدريب 04"
+        );
+
+        // التدريب 05: قبول العمر الضمني أو `'a` ورفض `v.leak()` أو حذف تأكيدات `main` أو `as_ptr` مرة واحدة فقط
         let drill05_valid_elided = r#"
 fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
 fn main() {
@@ -746,6 +1045,53 @@ fn main() { let _ = decoy(&stub_frame); }
             verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_decoy_as_ptr)
                 .is_err(),
             "يجب رفض نقل فحص `as_ptr()` خارج `main` إلى دالة وهمية في التدريب 05"
+        );
+
+        let drill05_stripped_main_assert = r#"
+fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { Some(pkt) }
+fn main() {
+    let l3 = extract_l3_header(&stub_frame).unwrap();
+    let _ = (l3.as_ptr(), stub_frame.as_ptr());
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "05_xdp_slice_lifetime_escape.rs",
+                drill05_stripped_main_assert,
+            )
+            .is_err(),
+            "يجب رفض حذف `assert_eq!` من `main` في التدريب 05"
+        );
+
+        let drill05_one_as_ptr_only = r#"
+fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { Some(pkt) }
+fn main() {
+    let l3 = extract_l3_header(&stub_frame).unwrap();
+    assert_eq!(l3.as_ptr().is_null(), false);
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "05_xdp_slice_lifetime_escape.rs",
+                drill05_one_as_ptr_only,
+            )
+            .is_err(),
+            "يجب رفض استدعاء `as_ptr` أقل من مرتين داخل `main` في التدريب 05"
+        );
+
+        let drill05_missing_extract_call = r#"
+fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { Some(pkt) }
+fn main() {
+    assert_eq!(stub_frame.as_ptr(), stub_frame.as_ptr());
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "05_xdp_slice_lifetime_escape.rs",
+                drill05_missing_extract_call,
+            )
+            .is_err(),
+            "يجب رفض غياب استدعاء `extract_l3_header` داخل `main` في التدريب 05"
         );
     }
 
