@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use level_01_log_scanner::{LogLevel, LogRecord, ScanSummary, record_service_hit, redact_secrets};
+use level_01_log_scanner::{
+    LogLevel, LogRecord, RedactedPreview, ScanSummary, record_service_hit, redact_secrets,
+};
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
 #[global_allocator]
@@ -55,4 +57,15 @@ fn clean_lines_and_repeated_service_keys_perform_zero_heap_allocations() {
     assert_eq!(summary.valid_lines, 9);
     assert_eq!(summary.counts_by_service.get("auth-svc"), Some(&9));
     assert_eq!(d4, AllocDelta::ZERO);
+
+    // Verify RedactedPreview preserves zero heap allocations on clean malformed and valid lines.
+    let clean_malformed = "plain_malformed_line_without_secrets 🦀";
+    let (raw_preview, d5) = measure_allocs(|| RedactedPreview::from_raw(clean_malformed, 24));
+    assert_eq!(raw_preview.as_str(), "plain_malformed_line_wit");
+    assert_eq!(d5, AllocDelta::ZERO);
+
+    let (redacted_preview, d6) =
+        measure_allocs(|| RedactedPreview::from_redacted(Cow::Borrowed(clean_msg), 16));
+    assert_eq!(redacted_preview.as_str(), "user=alice notas");
+    assert_eq!(d6, AllocDelta::ZERO);
 }
