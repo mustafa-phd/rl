@@ -47,6 +47,7 @@ fn main() {
     let tag = CString::new("node-2024-v7").expect("لا يحتوي بايت NUL داخلي");
     // SAFETY: `tag` كائن `CString` حيّ، لذا `tag.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
     let audit = unsafe { rust_count_c_digits(tag.as_ptr()) };
+    // SAFETY: الدالة `abs` من libc صالحة لأي `c_int` ما عدا `c_int::MIN` (فيضان بإشارة = UB)، وهنا `-42 != c_int::MIN`.
     let positive = unsafe { abs(-42) }; // استدعاء دالة C
     println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
 }

@@ -17,124 +17,124 @@ impl ValidPort {
 }
 
 // 2) Typestate: حالات صفرية الحجم (0 بايت) محصَّنة داخل وحدة وسمة مختومة تتحكم في العمليات وقت الترجمة
-mod auth {
+mod deployment {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
 
-    pub trait SessionState: sealed::Sealed {}
+    pub trait DeployState: sealed::Sealed {}
 
-    pub struct Unauthenticated(());
-    pub struct Authenticated(());
-    pub struct Revoked(());
-    impl sealed::Sealed for Unauthenticated {}
-    impl sealed::Sealed for Authenticated {}
-    impl sealed::Sealed for Revoked {}
-    impl SessionState for Unauthenticated {}
-    impl SessionState for Authenticated {}
-    impl SessionState for Revoked {}
+    pub struct Draft(());
+    pub struct Approved(());
+    pub struct Archived(());
+    impl sealed::Sealed for Draft {}
+    impl sealed::Sealed for Approved {}
+    impl sealed::Sealed for Archived {}
+    impl DeployState for Draft {}
+    impl DeployState for Approved {}
+    impl DeployState for Archived {}
 
-    pub struct Session<State: SessionState> {
-        user: String,
+    pub struct ReleasePlan<State: DeployState> {
+        service: String,
         _state: PhantomData<fn() -> State>,
     }
 
-    impl Session<Unauthenticated> {
-        pub fn new(user: &str) -> Self {
-            Self { user: user.into(), _state: PhantomData }
+    impl ReleasePlan<Draft> {
+        pub fn new(service: &str) -> Self {
+            Self { service: service.into(), _state: PhantomData }
         }
 
-        pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
-            // ملاحظة أمنية: `==` هنا للتوضيح التعليمي فقط؛ في الإنتاج استخدم مخزن هوية ومقارنة ثابتة الزمن (انظر 2.2ب)
-            if token == "s3cr3t" {
-                Ok(Session { user: self.user, _state: PhantomData })
+        pub fn approve(self, signoff_code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
+            // ملاحظة أمنية: `==` هنا للتوضيح التعليمي فقط؛ في الإنتاج استخدم مخزن اعتماد ومقارنة ثابتة الزمن (انظر 2.2ب)
+            if signoff_code == "release-ok" {
+                Ok(ReleasePlan { service: self.service, _state: PhantomData })
             } else {
-                Err("رمز غير صالح")
+                Err("رمز اعتماد غير صالح")
             }
         }
     }
 
-    impl Session<Authenticated> {
-        pub fn read_secret(&self) -> String {
-            format!("بيانات حساسة للمستخدم {}", self.user)
+    impl ReleasePlan<Approved> {
+        pub fn read_manifest(&self) -> String {
+            format!("خطة نشر معتمدة للخدمة {}", self.service)
         }
 
-        pub fn revoke(self) -> Session<Revoked> {
-            Session { user: self.user, _state: PhantomData }
+        pub fn archive(self) -> ReleasePlan<Archived> {
+            ReleasePlan { service: self.service, _state: PhantomData }
         }
     }
 }
 
 fn main() {
     let port = ValidPort::new(8080).unwrap();
-    let sess = auth::Session::new("alice").authenticate("s3cr3t").unwrap();
-    println!("port={} | {}", port.get(), sess.read_secret());
-    let _revoked = sess.revoke(); // يستهلك الجلسة نهائيًا ويمنع أي read_secret بعدها
+    let plan = deployment::ReleasePlan::new("edge-api").approve("release-ok").unwrap();
+    println!("port={} | {}", port.get(), plan.read_manifest());
+    let _archived = plan.archive(); // يستهلك خطة النشر نهائيًا ويمنع أي read_manifest بعدها
 }
 ```
 
 - `ValidPort(u16)` مع `#[repr(transparent)]` يفرض قاعدة النطاق (`p >= 1024`) عند نقطة الإنشاء الوحيدة (*Parse, don't validate*)، فلا تحتاج الدوال المستهلِكة إلى إعادة التحقق.
-- `mod sealed` و`PhantomData<fn() -> State>` يغلقان الحالات الثلاث (`Unauthenticated` → `Authenticated` → `Revoked`) بصفر بايت إضافية، ويحصران `read_secret()` و`revoke()` على `Session<Authenticated>` فقط (وللتحصين الإنتاجي بمخزن هوية `AuthStore` وسجل تدقيق خارجي `AuditSink` راجع [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md) و[`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)).
+- `mod sealed` و`PhantomData<fn() -> State>` يغلقان الحالات الثلاث (`Draft` → `Approved` → `Archived`) بصفر بايت إضافية، ويحصران `read_manifest()` و`archive()` على `ReleasePlan<Approved>` فقط (وللتحصين الإنتاجي بمخزن هوية `AuthStore` وسجل تدقيق خارجي `AuditSink` راجع [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md) و[`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)).
 
 يوضح المخطط التالي كيف يفرض `Typestate` المختوم انتقالًا خطيًا أحادي الاتجاه يستهلك الحالة السابقة بالملكية (`self`) ويمنع القفز أو التزوير وقت الترجمة:
 
 ```text
-  Session::new(user)          authenticate(self, token)         revoke(self)
-  ──────────────────► ┌─────────────────────────┐ ───────────► ┌───────────────────────┐ ──────────► ┌──────────────────┐
-                      │ Session<Unauthenticated>│              │ Session<Authenticated>│             │ Session<Revoked> │
-                      └─────────────────────────┘              └───────────────────────┘             └──────────────────┘
-                        ✗ read_secret()  -> E0599                ✓ read_secret(&self)                  ✗ read_secret() -> E0599
-                        ✗ تزوير الحقول   -> E0451                ✗ إعادة authenticate -> E0382         ✗ إعادة استخدام  -> E0382
+  ReleasePlan::new(svc)        approve(self, code)             archive(self)
+  ─────────────────────► ┌───────────────────────┐ ─────────► ┌────────────────────────┐ ────────► ┌────────────────────────┐
+                         │ ReleasePlan<Draft>    │            │ ReleasePlan<Approved>  │           │ ReleasePlan<Archived>  │
+                         └───────────────────────┘            └────────────────────────┘           └────────────────────────┘
+                           ✗ read_manifest() -> E0599           ✓ read_manifest(&self)               ✗ read_manifest() -> E0599
+                           ✗ تزوير الحقول    -> E0451           ✗ إعادة approve   -> E0382           ✗ إعادة استخدام   -> E0382
 ```
 
-- **توقّع قبل القراءة:** ماذا يحدث عند استدعاء `read_secret()` مباشرةً على `auth::Session::new()` قبل المرور بـ `authenticate(...)`؟
+- **توقّع قبل القراءة:** ماذا يحدث عند استدعاء `read_manifest()` مباشرةً على `deployment::ReleasePlan::new()` قبل المرور بـ `approve(...)`؟
 
 ### خطأ قريب (Near-Miss)
 
 ```rust
-mod auth {
+mod deployment {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
 
-    pub trait SessionState: sealed::Sealed {}
+    pub trait DeployState: sealed::Sealed {}
 
-    pub struct Unauthenticated(());
-    pub struct Authenticated(());
-    impl sealed::Sealed for Unauthenticated {}
-    impl sealed::Sealed for Authenticated {}
-    impl SessionState for Unauthenticated {}
-    impl SessionState for Authenticated {}
+    pub struct Draft(());
+    pub struct Approved(());
+    impl sealed::Sealed for Draft {}
+    impl sealed::Sealed for Approved {}
+    impl DeployState for Draft {}
+    impl DeployState for Approved {}
 
-    pub struct Session<S: SessionState> {
+    pub struct ReleasePlan<S: DeployState> {
         _s: PhantomData<fn() -> S>,
     }
 
-    impl Session<Unauthenticated> {
+    impl ReleasePlan<Draft> {
         pub fn new() -> Self {
             Self { _s: PhantomData }
         }
     }
 
-    impl Session<Authenticated> {
-        pub fn read_secret(&self) -> &'static str {
-            "top-secret"
+    impl ReleasePlan<Approved> {
+        pub fn read_manifest(&self) -> &'static str {
+            "signed-release-manifest"
         }
     }
 }
 
-// ❌ محاولة استدعاء read_secret على جلسة لم تُصادَق بعد
+// ❌ محاولة استدعاء read_manifest على خطة نشر لم تُعتمد بعد
 fn main() {
-    let raw = auth::Session::new();
-    println!("{}", raw.read_secret()); // خطأ ترجمة E0599: الدالة غير موجودة لهذا النوع!
+    let raw = deployment::ReleasePlan::new();
+    println!("{}", raw.read_manifest()); // خطأ ترجمة E0599: الدالة غير موجودة لهذا النوع!
 }
 ```
 
-**لماذا يفشل؟** الدالة `read_secret` معرّفة فقط على `Session<Authenticated>`؛ يستحيل نسيان المصادقة أو تجاوزها في أي مسار كود لأن البرنامج لن يُترجم أصلًا (**`E0599`**).
+**لماذا يفشل؟** الدالة `read_manifest` معرّفة فقط على `ReleasePlan<Approved>`؛ يستحيل نسيان الاعتماد أو تجاوزه في أي مسار كود لأن البرنامج لن يُترجم أصلًا (**`E0599`**).
 
 ---
 
@@ -142,15 +142,15 @@ fn main() {
 
 ### 1. لماذا يرفض المترجم معامل النوع غير المستخدم (`E0392`)؟
 
-يحتاج مترجم Rust لمعرفة علاقة كل معامل نوع `State` بالهيكل `Session<State>` كي يحدد ثلاث خصائص جوهرية: **التباين (Variance)**، وفحص التدمير (**Drop Check**)، وتوريث السمات التلقائية (**`Send`/`Sync`**). إذا أعلنت `struct Session<State>` دون استخدام `State` في أي حقل، يرفضه المترجم فورًا بالخطأ **`E0392`**:
+يحتاج مترجم Rust لمعرفة علاقة كل معامل نوع `State` بالهيكل `ReleasePlan<State>` كي يحدد ثلاث خصائص جوهرية: **التباين (Variance)**، وفحص التدمير (**Drop Check**)، وتوريث السمات التلقائية (**`Send`/`Sync`**). إذا أعلنت `struct ReleasePlan<State>` دون استخدام `State` في أي حقل، يرفضه المترجم فورًا بالخطأ **`E0392`**:
 - لا يستنتج المترجم هذه الخصائص افتراضيًا لأن أي تخمين خاطئ قد يفتح ثغرة سلامة ذاكرة في أعمار المراجع (`Variance`) أو نقلًا غير آمن بين الخيوط (`Send`/`Sync`).
 
 ```rust
 // ❌ معامل النوع State غير مستخدم في أي حقل داخل الهيكل
-struct BrokenSession<State> {
-    user: String, // خطأ ترجمة E0392: type parameter `State` is never used
+struct BrokenPlan<State> {
+    service: String, // خطأ ترجمة E0392: type parameter `State` is never used
 }
-fn main() { let _ = BrokenSession::<()> { user: "alice".into() }; }
+fn main() { let _ = BrokenPlan::<()> { service: "edge-api".into() }; }
 ```
 
 إضافة الحقل `_state: PhantomData<State>` تخبر المترجم «عامل الهيكل كأنه يحمل علاقة منطقية مع `State`» مع تكلفة **0 بايت** في الذاكرة (**ZST — Zero-Sized Type**).
@@ -172,40 +172,40 @@ fn main() { let _ = BrokenSession::<()> { user: "alice".into() }; }
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-struct LocalOnly(Rc<u8>); // Rc غير آمن للنقل بين الخيوط (!Send)
-struct LeakySession<State> {
-    user: String,
+struct ThreadPinned(Rc<u8>); // Rc غير آمن للنقل بين الخيوط (!Send)
+struct LeakyPlan<State> {
+    service: String,
     _state: PhantomData<State>, // يعامل الهيكل كأنه يملك State فعليًا!
 }
 fn assert_send<T: Send>(_: &T) {}
 
-// ❌ تسرّب !Send من العلامة الوهمية إلى الجلسة رغم أن الحقل الوحيد هو String
+// ❌ تسرّب !Send من العلامة الوهمية إلى خطة النشر رغم أن الحقل الوحيد هو String
 fn main() {
-    let s: LeakySession<LocalOnly> = LeakySession { user: "alice".into(), _state: PhantomData };
-    assert_send(&s); // خطأ ترجمة E0277: `Rc<u8>` cannot be sent between threads safely
+    let p: LeakyPlan<ThreadPinned> = LeakyPlan { service: "edge-api".into(), _state: PhantomData };
+    assert_send(&p); // خطأ ترجمة E0277: `Rc<u8>` cannot be sent between threads safely
 }
 ```
 
 **الإصلاح النظيف:** استبدال `PhantomData<State>` بـ **`PhantomData<fn() -> State>`** يجعل `State` **متغيرًا طرديًا (`Covariant`)** مع فصل العلامة تمامًا عن الملكية وفحص `Drop` وتسرّب السمات التلقائية (`Send`/`Sync`):
-- **سبب الفشل في `LeakySession`:** الصيغة `PhantomData<State>` تعلن ملكية منطقية لـ `LocalOnly(Rc<u8>)` فيُورّث `!Send` ويُفعّل فحص `Drop` رغم أن `State` لا يُخزَّن فعليًا.
-- **سبب النجاح في `SafeSession`:** مؤشر الدالة `fn() -> State` يحقق `Send + Sync` دائمًا بغض النظر عن `State`، فيعزل خصائص التزامن لـ `SafeSession` عن علامة الحالة.
+- **سبب الفشل في `LeakyPlan`:** الصيغة `PhantomData<State>` تعلن ملكية منطقية لـ `ThreadPinned(Rc<u8>)` فيُورّث `!Send` ويُفعّل فحص `Drop` رغم أن `State` لا يُخزَّن فعليًا.
+- **سبب النجاح في `SafePlan`:** مؤشر الدالة `fn() -> State` يحقق `Send + Sync` دائمًا بغض النظر عن `State`، فيعزل خصائص التزامن لـ `SafePlan` عن علامة الحالة.
 
 ```rust
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-struct LocalOnly(Rc<u8>);
-struct SafeSession<State> {
-    user: String,
+struct ThreadPinned(Rc<u8>);
+struct SafePlan<State> {
+    service: String,
     _state: PhantomData<fn() -> State>, // لا ملكية -> لا تسرّب لـ !Send
 }
 fn assert_send<T: Send>(_: &T) {}
 
 fn main() {
-    let s: SafeSession<LocalOnly> = SafeSession { user: "alice".into(), _state: PhantomData };
-    assert_send(&s); // ينجح! لأن fn() -> LocalOnly يحقق Send + Sync دائمًا
-    let local = LocalOnly(Rc::new(1));
-    println!("safe send session for {} (local={})", s.user, local.0);
+    let p: SafePlan<ThreadPinned> = SafePlan { service: "edge-api".into(), _state: PhantomData };
+    assert_send(&p); // ينجح! لأن fn() -> ThreadPinned يحقق Send + Sync دائمًا
+    let pinned = ThreadPinned(Rc::new(1));
+    println!("safe send plan for {} (pinned={})", p.service, pinned.0);
 }
 ```
 
@@ -307,44 +307,44 @@ fn main() {
 
 ### 2. فخ `#[derive(Debug)]` الزائف على هياكل `Typestate`
 
-تقع كثير من المشاريع في فخ دقيق عند كتابة `#[derive(Debug)]` على `Session<State>`: يولّد ماكرو الاشتقاق تلقائيًا قيدًا زائفًا **`impl<State: Debug> Debug for Session<State>`** رغم أن الحقل `_state: PhantomData<fn() -> State>` صفري الحجم ولا يطبع أي قيمة وقت التشغيل! والنتيجة أن أي علامة حالة لا تطبّق `Debug` تعجز عن طباعة `Session<State>`، بل وقد يطبع `#[derive(Debug)]` حقولًا حساسة (مثل رموز الجلسة) في السجلات.
+تقع كثير من المشاريع في فخ دقيق عند كتابة `#[derive(Debug)]` على `Pipeline<State>`: يولّد ماكرو الاشتقاق تلقائيًا قيدًا زائفًا **`impl<State: Debug> Debug for Pipeline<State>`** رغم أن الحقل `_state: PhantomData<fn() -> State>` صفري الحجم ولا يطبع أي قيمة وقت التشغيل! والنتيجة أن أي علامة حالة لا تطبّق `Debug` تعجز عن طباعة `Pipeline<State>`، بل وقد يطبع `#[derive(Debug)]` حقولًا حساسة (مثل مفاتيح التوقيع) في السجلات.
 
 **الحل الصحيح:** نفّذ `std::fmt::Debug` **يدويًا** بدون اشتراط `State: Debug` (مع حجب الحقول السرية إن وُجدت):
-- استخدام `finish_non_exhaustive()` يوضّح صراحةً وجود حقول مخفية دون تسريب أي أسرار أو رموز جلسة إلى سجلات الأعطال و`tracing`.
+- استخدام `finish_non_exhaustive()` يوضّح صراحةً وجود حقول مخفية دون تسريب أي أسرار أو رموز تشغيل إلى سجلات الأعطال و`tracing`.
 
 ```rust
-mod session {
+mod pipeline {
     use std::fmt;
     use std::marker::PhantomData;
 
     mod sealed { pub trait Sealed {} }
-    pub trait SessionState: sealed::Sealed {}
-    pub struct Active(()); // لا يطبّق Debug عمدًا!
-    impl sealed::Sealed for Active {}
-    impl SessionState for Active {}
+    pub trait PipeState: sealed::Sealed {}
+    pub struct Live(()); // لا يطبّق Debug عمدًا!
+    impl sealed::Sealed for Live {}
+    impl PipeState for Live {}
 
-    pub struct Session<S: SessionState> {
-        user: String,
+    pub struct Pipeline<S: PipeState> {
+        service: String,
         _state: PhantomData<fn() -> S>,
     }
 
-    impl Session<Active> {
-        pub fn new(user: &str) -> Self {
-            Self { user: user.into(), _state: PhantomData }
+    impl Pipeline<Live> {
+        pub fn new(service: &str) -> Self {
+            Self { service: service.into(), _state: PhantomData }
         }
     }
 
     // تطبيق يدوي لـ Debug لا يفرض قيد `S: Debug` الزائف
-    impl<S: SessionState> fmt::Debug for Session<S> {
+    impl<S: PipeState> fmt::Debug for Pipeline<S> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("Session").field("user", &self.user).finish_non_exhaustive()
+            f.debug_struct("Pipeline").field("service", &self.service).finish_non_exhaustive()
         }
     }
 }
 
 fn main() {
-    let s = session::Session::new("alice");
-    println!("{s:?}");
+    let p = pipeline::Pipeline::new("edge-api");
+    println!("{p:?}");
 }
 ```
 
@@ -371,55 +371,55 @@ fn main() {
 
 ## توقّع النتيجة
 
-ما حجم `Session<Authenticated>` مقارنة بحجم `String` وحده؟
+ما حجم `ReleasePlan<Approved>` مقارنة بحجم `String` وحده؟
 ```rust
 use std::mem::size_of_val;
 
-mod auth {
+mod deployment {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
 
-    pub trait SessionState: sealed::Sealed {}
+    pub trait DeployState: sealed::Sealed {}
 
-    pub struct Unauthenticated(());
-    pub struct Authenticated(());
-    impl sealed::Sealed for Unauthenticated {}
-    impl sealed::Sealed for Authenticated {}
-    impl SessionState for Unauthenticated {}
-    impl SessionState for Authenticated {}
+    pub struct Draft(());
+    pub struct Approved(());
+    impl sealed::Sealed for Draft {}
+    impl sealed::Sealed for Approved {}
+    impl DeployState for Draft {}
+    impl DeployState for Approved {}
 
-    pub struct Session<S: SessionState> {
-        user: String,
+    pub struct ReleasePlan<S: DeployState> {
+        service: String,
         _s: PhantomData<fn() -> S>,
     }
 
-    impl Session<Unauthenticated> {
-        pub fn new(user: &str) -> Self {
-            Self { user: user.into(), _s: PhantomData }
+    impl ReleasePlan<Draft> {
+        pub fn new(service: &str) -> Self {
+            Self { service: service.into(), _s: PhantomData }
         }
 
-        pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
-            if token == "s3cr3t" {
-                Ok(Session { user: self.user, _s: PhantomData })
+        pub fn approve(self, signoff_code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
+            if signoff_code == "release-ok" {
+                Ok(ReleasePlan { service: self.service, _s: PhantomData })
             } else {
-                Err("invalid token")
+                Err("invalid signoff")
             }
         }
     }
 
-    impl Session<Authenticated> {
-        pub fn user(&self) -> &String {
-            &self.user
+    impl ReleasePlan<Approved> {
+        pub fn service_name(&self) -> &String {
+            &self.service
         }
     }
 }
 
 fn main() {
-    let s = auth::Session::new("alice").authenticate("s3cr3t").unwrap();
-    println!("String={} | Session={}", size_of_val(s.user()), size_of_val(&s));
+    let plan = deployment::ReleasePlan::new("edge-api").approve("release-ok").unwrap();
+    println!("String={} | ReleasePlan={}", size_of_val(plan.service_name()), size_of_val(&plan));
 }
 ```
 <details><summary>تحقق من توقعك</summary>

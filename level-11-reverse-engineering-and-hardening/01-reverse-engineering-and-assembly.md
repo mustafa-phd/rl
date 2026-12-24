@@ -66,12 +66,12 @@ RUSTFLAGS="-C strip=symbols -C panic=abort --remap-path-prefix=$HOME=/build --re
 
 ### خطأ قريب (Near-Miss)
 
-```rust
+```rust,compile_fail,E0038
 trait RawInspect {
     fn decode<T>(&self, x: T); // دالة عامة (Generic) لا يمكن وضعها في Vtable ثابت!
 }
 
-// ❌ محاولة بناء مؤشر &dyn (يحتاج Vtable) لسمة غير متوافقة مع Dyn (Not Dyn-Compatible)
+// ❌ خطأ ترجمة E0038: محاولة بناء مؤشر &dyn (يحتاج Vtable) لسمة غير متوافقة مع Dyn (Not Dyn-Compatible)
 fn inspect(v: &dyn RawInspect) { let _ = v; }
 
 fn main() {}

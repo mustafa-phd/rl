@@ -33,14 +33,14 @@ Incoming HTTP Request
 ```rust
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
-struct AppState { in_flight: AtomicUsize, max_concurrent: usize } // نمط State<Arc<AppState>>
+struct RouterState { in_flight: AtomicUsize, max_concurrent: usize } // نمط State<Arc<RouterState>>
 
 struct InFlightGuard<'a>(&'a AtomicUsize); // حارس RAII يضمن fetch_sub حتى عند حدوث panic!
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
 }
 
-fn handle(state: &Arc<AppState>, method: &str, path: &str) -> (u16, &'static str) {
+fn handle(state: &Arc<RouterState>, method: &str, path: &str) -> (u16, &'static str) {
     // عزل مسبار الصحة خارج حدّ التزامن (كما في Router::merge أدناه) لمنع عواصف CrashLoopBackOff تحت التشبع
     if (method, path) == ("GET", "/health") { return (200, "ok"); }
     let prev = state.in_flight.fetch_add(1, Ordering::AcqRel);
@@ -50,7 +50,7 @@ fn handle(state: &Arc<AppState>, method: &str, path: &str) -> (u16, &'static str
 }
 
 fn main() {
-    let st = Arc::new(AppState { in_flight: AtomicUsize::new(0), max_concurrent: 2 });
+    let st = Arc::new(RouterState { in_flight: AtomicUsize::new(0), max_concurrent: 2 });
     assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
     assert_eq!(handle(&st, "GET", "/items"), (200, "[]"));
     assert_eq!(handle(&st, "POST", "/x").0, 404);
@@ -462,12 +462,12 @@ fn fnv64(tenant: &str, body: &[u8]) -> u64 {
         .fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
 }
 
-struct MiniIdemStore {
+struct DedupJournal {
     max_entries: usize,
     map: HashMap<(&'static str, &'static str), (u64, u16, &'static str)>,
 }
 
-impl MiniIdemStore {
+impl DedupJournal {
     fn check_or_store(&mut self, tenant: &'static str, key: &'static str, body: &[u8], status: u16, resp: &'static str) -> IdemOutcome {
         let fp = fnv64(tenant, body);
         if let Some(&(saved_fp, s, r)) = self.map.get(&(tenant, key)) {
@@ -502,7 +502,7 @@ fn check_if_match(if_match: &str, current_strong_etag: &str) -> Result<(), u16> 
 }
 
 fn main() {
-    let mut store = MiniIdemStore { max_entries: 2, map: HashMap::new() };
+    let mut store = DedupJournal { max_entries: 2, map: HashMap::new() };
     assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
     assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
     assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":999}"#, 201, "pay_x"), IdemOutcome::ConflictPayloadMismatch);

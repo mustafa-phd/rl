@@ -28,6 +28,7 @@ fn manual_alloc_demo() -> u64 {
     if ptr.is_null() {
         handle_alloc_error(layout); // بدل panic!/unwrap() التي قد تعيد الدخول إلى alloc عند نفاد الذاكرة
     }
+    // SAFETY: تحققنا من `!ptr.is_null()` و`ptr` محاذى ومخصّص بـ `layout`؛ نهيّئ عبر `write` ثم نقرأ ونحرّر بنفس `layout`.
     unsafe {
         ptr.write(0x1337);          // write وليس `*ptr = ...` لتفادي drop لقيمة غير مهيأة!
         let val = ptr.read();
@@ -339,6 +340,7 @@ use std::alloc::{alloc, dealloc, Layout};
 
 fn main() {
     let layout = Layout::new::<String>();
+    // SAFETY: `layout` غير صفري لـ `String`؛ نتحقق من `!ptr.is_null()` قبل `write`، ونستدعي `drop_in_place` قبل `dealloc` بنفس `layout`.
     unsafe {
         let ptr = alloc(layout) as *mut String;
         assert!(!ptr.is_null(), "فشل تخصيص الذاكرة");

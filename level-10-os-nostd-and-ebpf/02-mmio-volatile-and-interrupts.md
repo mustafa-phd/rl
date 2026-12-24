@@ -349,6 +349,7 @@ fn main() {
 fn main() {
     let mut reg = 0u8;
     let p: *mut u8 = &mut reg;
+    // SAFETY: `p` مشتق من `&mut reg` الحيّ والمحاذى والحصري داخل الدالة دون أي ترادف متزامن.
     unsafe {
         core::ptr::write_volatile(p, b'A');
         core::ptr::write_volatile(p, b'A');

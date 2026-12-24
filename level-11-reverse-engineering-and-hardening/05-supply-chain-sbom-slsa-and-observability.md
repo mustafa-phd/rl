@@ -36,11 +36,11 @@
                         │                                      │
                         └──────────────┬───────────────────────┘
                                        ▼
-                     Artifact<Unverified>::verify(att, builder)
+                     ReleaseBundle<PendingCheck>::attest(att, builder)
                      [فحص الاسم + الباني + SHA-256 بزمن ثابت]
                                        │
                                        ▼
-                     Artifact<ProvenanceVerified> ──▶ deploy_verified()
+                     ReleaseBundle<Attested> ──▶ publish()
 ```
 
 إدارة مفاتيح توقيع خاصة طويلة الأمد داخل خوادم CI مخاطرة كبرى (تسرّبها يتيح توقيع برمجيات خبيثة). يحلّ **`Sigstore`** ذلك بتوقيع قصير الأمد مبني على الهوية (**Keyless Signing**):
@@ -191,12 +191,12 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 ## 3. تفكيك صياغة Rust من المبادئ الأولى
 
 ### لماذا `PhantomData<fn() -> S>` و`mod sealed` داخل وحدة خاصة؟
-- **`struct Artifact<S: ArtifactState> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
-- **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `Artifact<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
-- **حدود الوحدة الخاصة و`mod sealed` و `E0423`:** وضع حقول `Artifact` الخاصة داخل `mod supply_chain` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct ProvenanceVerified(())`) يمنع أي شيفرة خارجية من اصطناع `ProvenanceVerified(())` (**`E0423`**) أو بناء `Artifact<ProvenanceVerified>` مباشرةً، كما تمنع `ArtifactState: sealed::Sealed` حقن حالات مزوّرة.
+- **`struct ReleaseBundle<S: BundleStage> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
+- **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `ReleaseBundle<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
+- **حدود الوحدة الخاصة و`mod sealed` و `E0423`:** وضع حقول `ReleaseBundle` الخاصة داخل `mod release_gate` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct Attested(())`) يمنع أي شيفرة خارجية من اصطناع `Attested(())` (**`E0423`**) أو بناء `ReleaseBundle<Attested>` مباشرةً، كما تمنع `BundleStage: sealed::Sealed` حقن حالات مزوّرة.
 
-### صياغة الـ Turbofish: `Artifact::<Unverified>::new(...)`
-- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = Unverified` صراحةً عند استدعاء الباني `Artifact::<Unverified>::new(...)`.
+### صياغة الـ Turbofish: `ReleaseBundle::<PendingCheck>::new(...)`
+- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = PendingCheck` صراحةً عند استدعاء الباني `ReleaseBundle::<PendingCheck>::new(...)`.
 
 ### ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
 - **`#[instrument(...)]`:** ماكرو إجرائي من حزمة `tracing` يولّد تلقائيًا مقطع (`Span`) يدخل عند بداية الدالة ويخرج عند نهايتها، ويسجّل معاملات الدالة افتراضيًا كحقول مهيكلة تُصدَّر إلى `OTLP`.
@@ -206,40 +206,40 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 ### خطأ قريب (Near-Miss)
 
 ```rust
-mod supply_chain {
+mod release_gate {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
-    pub trait ArtifactState: sealed::Sealed {}
+    pub trait BundleStage: sealed::Sealed {}
 
-    pub struct Unverified(());
-    pub struct ProvenanceVerified(());
-    impl sealed::Sealed for Unverified {}
-    impl sealed::Sealed for ProvenanceVerified {}
-    impl ArtifactState for Unverified {}
-    impl ArtifactState for ProvenanceVerified {}
+    pub struct PendingCheck(());
+    pub struct Attested(());
+    impl sealed::Sealed for PendingCheck {}
+    impl sealed::Sealed for Attested {}
+    impl BundleStage for PendingCheck {}
+    impl BundleStage for Attested {}
 
-    pub struct Artifact<S: ArtifactState> {
+    pub struct ReleaseBundle<S: BundleStage> {
         _s: PhantomData<fn() -> S>,
     }
 
-    impl Artifact<Unverified> {
+    impl ReleaseBundle<PendingCheck> {
         pub fn new() -> Self {
             Self { _s: PhantomData }
         }
     }
 }
 
-use supply_chain::{Artifact, ProvenanceVerified};
+use release_gate::{Attested, ReleaseBundle};
 
-fn deploy(_: &Artifact<ProvenanceVerified>) {}
-// ❌ محاولة نشر ثنائي لم يجتَز التحقق من إثبات مصدر SLSA بعد!
-fn main() { deploy(&Artifact::new()); } // E0308: mismatched types
+fn publish(_: &ReleaseBundle<Attested>) {}
+// ❌ محاولة نشر حزمة إصدار لم تجتَز التحقق من إثبات مصدر SLSA بعد!
+fn main() { publish(&ReleaseBundle::new()); } // E0308: mismatched types
 ```
 
-**لماذا يفشل؟** بوابة `Typestate` المختومة عبر `mod sealed` والمدعومة بـ `PhantomData<fn() -> S>` داخل وحدة خاصة تجعل تجاوز التحقق من توقيع `SLSA`/Sigstore أو اصطناع `Artifact<ProvenanceVerified>` مستحيلًا برمجيًا وقت الترجمة (`E0308: mismatched types`) دون أي كلفة فحص إضافية وقت التشغيل.
+**لماذا يفشل؟** بوابة `Typestate` المختومة عبر `mod sealed` والمدعومة بـ `PhantomData<fn() -> S>` داخل وحدة خاصة تجعل تجاوز التحقق من توقيع `SLSA`/Sigstore أو اصطناع `ReleaseBundle<Attested>` مستحيلًا برمجيًا وقت الترجمة (`E0308: mismatched types`) دون أي كلفة فحص إضافية وقت التشغيل.
 
 ---
 
@@ -266,7 +266,7 @@ fn main() { deploy(&Artifact::new()); } // E0308: mismatched types
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نتحقق من `provenance.artifact_name == self.name` داخل `Artifact::verify`؟** فحص البصمة والباني وحدهما لا يكفي إذا أعيد استخدام إثبات مصدر صالح لثنائي آخر عبر **استبدال الإثبات (`Provenance Substitution`)**؛ ربط اسم الثنائي في `SlsaProvenance` بـ `self.name` يُحكم التطابق بين الهوية والبصمة.
+- **لماذا نتحقق من `provenance.artifact_name == self.name` عند توثيق `ReleaseBundle`؟** فحص البصمة والباني وحدهما لا يكفي إذا أعيد استخدام إثبات مصدر صالح لثنائي آخر عبر **استبدال الإثبات (`Provenance Substitution`)**؛ ربط اسم الحزمة في `SlsaProvenance` بـ `self.name` يُحكم التطابق بين الهوية والبصمة.
 - **لماذا `cargo-auditable` مهم بعد النشر — وما حدوده؟** عند ظهور ثغرة CVE جديدة لاحقًا، تفحص الثنائيات المنشورة في الإنتاج مباشرةً (`cargo audit bin`) بقراءة القسم `.dep-v0` (الذي **لا يُزال مع `strip = true`**، وتثبت بقاءه بـ `readelf -S`) دون الوصول لمجلد البناء أو `Cargo.lock`؛ لكنه يغطي حزم Rust فقط، فتظل أدوات مستوى الحاوية مثل **`Trivy`** و **`Syft`** لازمة لرصد مكتبات C الديناميكية (`libssl`/`glibc`).
 - **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع SLSA يثبت أن الثنائي بُني بأمان من Commit محدَّد في CI معزول، لكنه **لا يضمن خلو الكود المصدري نفسه من ثغرات أو تبعيات خبيثة** — لذا يتكامل مع مراجعة التبعيات (`cargo-vet`/`cargo-deny`) والاختبار العشوائي ([درس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
 - **توازن كلفة المراقبة (Sampling & Batching):** تصدير 100% من مقاطع `OTLP` بشكل متزامن في مسار ساخن يرهق الشبكة ويزيد الكمون؛ استخدم **Head/Tail Sampling** و **`BatchSpanProcessor`** بطابور محدود خارج الخيط الحرج.

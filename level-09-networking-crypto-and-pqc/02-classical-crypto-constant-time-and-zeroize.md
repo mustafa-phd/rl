@@ -53,10 +53,11 @@ impl RoundKeySchedule {
 
 impl Drop for RoundKeySchedule {
     fn drop(&mut self) {
-        // SAFETY: كل مرجع حصري وصالح؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store!
         for word in &mut self.round_words {
+            // SAFETY: `word` مرجع حصري ومحاذى وصالح لعنصر `u32` داخل `self.round_words`؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
             unsafe { ptr::write_volatile(word, 0u32); }
         }
+        // SAFETY: `&mut self.auth_tag` مرجع حصري ومحاذى وصالح لمصفوفة `[u8; 16]`؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
         unsafe { ptr::write_volatile(&mut self.auth_tag, [0u8; 16]); }
         compiler_fence(Ordering::SeqCst); // يمنع إعادة ترتيب التصفير قبل انتهاء الاستخدام
     }
@@ -261,7 +262,7 @@ impl NonceSequence {
     fn with_limit(static_iv: [u8; 12], max_messages: u64) -> Self {
         Self { static_iv, next_seq: Some(0), emitted: 0, max_messages }
     }
-    fn next_nonce(&mut self) -> Result<(OutboundNonce, u64), &'static str> {
+    fn mint_outbound_nonce(&mut self) -> Result<(OutboundNonce, u64), &'static str> {
         if self.emitted >= self.max_messages { return Err("rekey required"); }
         let seq = self.next_seq.ok_or("nonce overflow")?;
         self.next_seq = seq.checked_add(1);
@@ -285,7 +286,7 @@ impl AeadSealer<Active> {
         Self { cipher: Aes256Gcm::new((&key.0).into()), nonces: NonceSequence::with_limit(static_iv, max_messages), _state: PhantomData }
     }
     fn seal(&mut self, aad: &[u8], pt: &[u8]) -> Result<(Vec<u8>, u64), &'static str> {
-        let (nonce, seq) = self.nonces.next_nonce()?;
+        let (nonce, seq) = self.nonces.mint_outbound_nonce()?;
         let ct = nonce.consume_with(|raw| self.cipher.encrypt(&Nonce::from(*raw), Payload { msg: pt, aad }).map_err(|_| "encrypt failed"))?;
         Ok((ct, seq))
     }
@@ -469,7 +470,7 @@ fn with_envelope_aad<R>(
     }
 }
 
-fn seal_record(
+fn wrap_envelope_payload(
     kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], plaintext: &[u8],
 ) -> Result<SealedEnvelope, &'static str> {
     let dek = SecretKey::try_from_writer(|out| getrandom::fill(out).map_err(|_| "os rng failed"))?;

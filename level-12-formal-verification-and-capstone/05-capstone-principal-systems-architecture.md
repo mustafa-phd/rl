@@ -177,6 +177,7 @@ fn main() {
 ### 3. `Send + Sync` وتوقيع `CapstoneService::spawn<F, Fut>`
 
 ```rust,ignore
+// [خارجي: مقتطف توقيع من examples/level-12-verification (يتطلب tokio)]
 pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self
 where
     F: FnMut(Frame) -> Fut + Send + 'static,
@@ -194,6 +195,7 @@ where
 ### 4. التثبيت في الذاكرة (`Pin`) واستدعاء `tokio::pin!(notified)`
 
 ```rust,ignore
+// [خارجي: مقتطف من service.rs داخل examples/level-12-verification (يتطلب tokio)]
 let notified = self.shared.space_available.notified();
 tokio::pin!(notified);
 notified.as_mut().enable();
@@ -225,6 +227,7 @@ notified.as_mut().enable();
 ### 6. تواقيع البرهان الصوري (`Kani`)
 
 ```rust,ignore
+// [أداة: يتطلب cargo-kani — الملف الكامل في examples/level-12-verification]
 #[cfg(kani)]
 mod verification {
     #[kani::proof]
