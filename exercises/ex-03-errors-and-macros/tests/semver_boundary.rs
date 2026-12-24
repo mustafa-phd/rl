@@ -17,6 +17,17 @@ fn external_is_serving(probe: HealthProbe) -> bool {
 
 #[test]
 fn non_exhaustive_enum_requires_wildcard_across_crate_boundary() {
+    let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("../src/lib.rs"))
+        .expect("src/lib.rs must parse cleanly");
+    lib_ast
+        .assert_non_exhaustive("src/lib.rs", &["HealthProbe", "RetryBudgetError"])
+        .expect("حارس #[non_exhaustive] عبر حدود الحزمة");
+    let milestone_ast = ex_guard_kit::ParsedSource::parse(include_str!("../src/milestone.rs"))
+        .expect("src/milestone.rs must parse cleanly");
+    milestone_ast
+        .assert_non_exhaustive("src/milestone.rs", &["PolicyError"])
+        .expect("حارس #[non_exhaustive] على PolicyError");
+
     assert!(external_is_serving(HealthProbe::Healthy));
     assert!(external_is_serving(HealthProbe::Degraded));
     assert!(!external_is_serving(HealthProbe::Overloaded));

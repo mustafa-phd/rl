@@ -4897,6 +4897,167 @@ pub unsafe fn documented(p: *const u8) -> u8 {
     let _ = fs::remove_dir_all(&tmp_root);
 }
 
+fn test_non_exhaustive_newtype_privacy_and_streaming_budget_guards() {
+    use ex_guard_kit::{
+        ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingViolation,
+    };
+    use std::io::{self, BufRead, Read, Write};
+
+    // 1) #[non_exhaustive] AST guard (positive, negative, spoofs, decoys)
+    let valid_ne = r#"
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum ApiError {
+    NotFound,
+}
+
+pub mod nested {
+    #[non_exhaustive]
+    pub struct Config {
+        pub retries: u32,
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(valid_ne).expect("valid non_exhaustive source");
+    assert!(parsed.type_has_non_exhaustive("ApiError"));
+    assert!(parsed.type_has_non_exhaustive("Config"));
+    assert!(!parsed.type_has_non_exhaustive("MissingType"));
+    assert!(
+        parsed
+            .assert_non_exhaustive("sample.rs", &["ApiError", "Config"])
+            .is_ok()
+    );
+
+    let ne_contract = DrillContract::new("ne.rs")
+        .require_non_exhaustive("ApiError")
+        .require_non_exhaustive("Config");
+    assert!(ne_contract.verify(valid_ne).is_ok());
+
+    let ne_bypasses = [
+        (
+            "removed #[non_exhaustive]",
+            "pub enum ApiError { NotFound } pub struct Config { pub retries: u32 }",
+        ),
+        (
+            "commented out #[non_exhaustive]",
+            "// #[non_exhaustive]\npub enum ApiError { NotFound } #[non_exhaustive] pub struct Config { pub retries: u32 }",
+        ),
+        (
+            "string literal spoof",
+            "const S: &str = \"#[non_exhaustive]\"; pub enum ApiError { NotFound } #[non_exhaustive] pub struct Config { pub retries: u32 }",
+        ),
+        (
+            "cfg_attr(any(), non_exhaustive) spoof",
+            "#[cfg_attr(any(), non_exhaustive)] pub enum ApiError { NotFound } #[non_exhaustive] pub struct Config { pub retries: u32 }",
+        ),
+        (
+            "decoy duplicate without #[non_exhaustive]",
+            "#[non_exhaustive] pub enum ApiError { NotFound } mod decoy { pub enum ApiError { Bad } } #[non_exhaustive] pub struct Config { pub retries: u32 }",
+        ),
+    ];
+    ne_contract.assert_rejects_bypasses(&ne_bypasses);
+
+    // 2) Newtype field privacy AST guard
+    let valid_newtype = r#"
+pub mod tenant_registry {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TenantId(String);
+}
+"#;
+    let parsed_nt = ParsedSource::parse(valid_newtype).expect("valid newtype");
+    assert!(parsed_nt.newtype_field_is_private("TenantId"));
+    assert!(
+        parsed_nt
+            .assert_newtype_private("lib.rs", "TenantId")
+            .is_ok()
+    );
+
+    let nt_contract = DrillContract::new("nt.rs").require_newtype_private("TenantId");
+    assert!(nt_contract.verify(valid_newtype).is_ok());
+    nt_contract.assert_rejects_bypasses(&[
+        ("pub inner field", "pub struct TenantId(pub String);"),
+        (
+            "pub(crate) inner field",
+            "pub struct TenantId(pub(crate) String);",
+        ),
+        (
+            "pub(super) inner field",
+            "mod m { pub struct TenantId(pub(super) String); }",
+        ),
+        ("multi-field tuple", "pub struct TenantId(String, u32);"),
+        ("named struct", "pub struct TenantId { inner: String }"),
+        ("unit struct", "pub struct TenantId;"),
+        (
+            "decoy duplicate with pub field",
+            "mod a { pub struct TenantId(String); } mod b { pub struct TenantId(pub String); }",
+        ),
+    ]);
+
+    // 3) StreamingBudgetReader: compliant O(1) streaming passes
+    let progress = StreamingProgress::new();
+    let mut reader = StreamingBudgetReader::from_record_generator(400, 128, |i| {
+        format!("ALERT: record-{i:04}-payload-0123456789abcdef\n")
+    })
+    .with_max_lead_bytes(1024, progress.clone());
+    let mut writer = ProgressTrackingWriter::new(Vec::<u8>::new(), progress);
+
+    let mut line = String::new();
+    let mut count = 0usize;
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).expect("streaming read_line ok");
+        if n == 0 {
+            break;
+        }
+        writer.write_all(line.as_bytes()).expect("write ok");
+        count += 1;
+    }
+    writer.flush().expect("flush ok");
+    assert_eq!(count, 400);
+    assert!(writer.is_flushed());
+    assert!(reader.check_streaming_compliant().is_ok());
+    let stats = reader.stats();
+    assert!(stats.total_bytes_read > 10_000);
+    assert!(stats.peak_lead_bytes <= 1024);
+    assert!(!stats.read_to_end_called);
+
+    // 4) StreamingBudgetReader: read_to_string fails
+    let mut reader_rts = StreamingBudgetReader::from_bytes(b"ALERT: one\nALERT: two\n", 64);
+    let mut all = String::new();
+    assert!(reader_rts.read_to_string(&mut all).is_err());
+    assert_eq!(
+        reader_rts.stats().violation,
+        Some(StreamingViolation::ReadToEndCalled {
+            method: "read_to_string"
+        })
+    );
+    assert!(reader_rts.check_streaming_compliant().is_err());
+
+    // 5) StreamingBudgetReader: read_to_end fails
+    let mut reader_rte = StreamingBudgetReader::from_bytes(b"ALERT: one\n", 64);
+    let mut raw = Vec::new();
+    assert!(reader_rte.read_to_end(&mut raw).is_err());
+    assert_eq!(
+        reader_rte.stats().violation,
+        Some(StreamingViolation::ReadToEndCalled {
+            method: "read_to_end"
+        })
+    );
+    assert!(reader_rte.check_streaming_compliant().is_err());
+
+    // 6) StreamingBudgetReader: buffering all lines via lines().collect() before writing fails
+    let bad_progress = StreamingProgress::new();
+    let reader_collect = StreamingBudgetReader::from_record_generator(200, 128, |i| {
+        format!("ALERT: record-{i:04}-payload-0123456789abcdef\n")
+    })
+    .with_max_lead_bytes(1024, bad_progress);
+    let collected: io::Result<Vec<String>> = reader_collect.lines().collect();
+    assert!(
+        collected.is_err(),
+        "collecting entire stream into Vec before producing output must exceed lead budget"
+    );
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -4933,5 +5094,6 @@ fn main() {
     test_branchless_select_allowlist_and_depth_independent_taint();
     test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening();
     test_ex_guard_audit_cli_json_and_inline_cfg_test_regression();
-    println!("ex-guard-kit self-tests: all 35 groups passed.");
+    test_non_exhaustive_newtype_privacy_and_streaming_budget_guards();
+    println!("ex-guard-kit self-tests: all 36 groups passed.");
 }

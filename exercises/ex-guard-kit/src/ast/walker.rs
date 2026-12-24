@@ -7,9 +7,9 @@ use syn::visit::{self, Visit};
 use syn::{
     Attribute, Block, Expr, ExprArray, ExprBinary, ExprCall, ExprCast, ExprForLoop, ExprIndex,
     ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprRange, ExprRawAddr, ExprReference,
-    ExprRepeat, ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemForeignMod,
-    ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse, Lifetime, Local, Macro, Path,
-    Signature, TraitItemFn, Type, TypeArray, TypeParamBound,
+    ExprRepeat, ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum, ItemFn,
+    ItemForeignMod, ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse, Lifetime,
+    Local, Macro, Path, Signature, TraitItemFn, Type, TypeArray, TypeParamBound,
 };
 
 use super::macros::{

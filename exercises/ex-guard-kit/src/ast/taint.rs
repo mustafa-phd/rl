@@ -1128,8 +1128,7 @@ impl<'a> TaintAnalyzer<'a> {
                                 t
                             };
                             if tainted {
-                                helper_scope
-                                    .bind("self".to_string(), Some(TaintKind::SecretSlice));
+                                helper_scope.bind("self".to_string(), Some(TaintKind::SecretSlice));
                             }
                         }
                         syn::FnArg::Typed(pat_ty) => {
@@ -1621,11 +1620,7 @@ impl<'a> TaintAnalyzer<'a> {
                 } else if matches!(bin.op, BinOp::BitAndAssign(_))
                     && self.classify_expr(&bin.right, secret_locals).is_some()
                 {
-                    apply_assign_lhs_taint(
-                        secret_locals,
-                        &bin.left,
-                        Some(TaintKind::SecretSlice),
-                    );
+                    apply_assign_lhs_taint(secret_locals, &bin.left, Some(TaintKind::SecretSlice));
                 }
                 false
             }
@@ -2278,11 +2273,7 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                         | BinOp::SubAssign(_)
                 ) && self.expr_is_secret(&bin.right, secret_locals)
                 {
-                    apply_assign_lhs_taint(
-                        secret_locals,
-                        &bin.left,
-                        Some(TaintKind::SecretSlice),
-                    );
+                    apply_assign_lhs_taint(secret_locals, &bin.left, Some(TaintKind::SecretSlice));
                 }
                 false
             }

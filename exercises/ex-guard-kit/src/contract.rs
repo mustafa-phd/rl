@@ -99,6 +99,12 @@ enum ContractRule {
         fn_name: &'static str,
         callee: &'static str,
     },
+    RequireNonExhaustive {
+        type_name: &'static str,
+    },
+    RequireNewtypePrivate {
+        struct_name: &'static str,
+    },
     Custom(CustomRuleFn),
 }
 
@@ -456,6 +462,23 @@ impl DrillContract {
         self
     }
 
+    /// يفرض وجود السمة `#[non_exhaustive]` على جميع تعريفات النوع `type_name` (`enum` أو `struct`).
+    #[must_use]
+    pub fn require_non_exhaustive(mut self, type_name: &'static str) -> Self {
+        self.rules
+            .push(ContractRule::RequireNonExhaustive { type_name });
+        self
+    }
+
+    /// يفرض أن تكون جميع تعريفات `struct <struct_name>` بنية Newtype أحادية الحقل
+    /// بحقل داخلي خاص تمامًا (`Visibility::Inherited`).
+    #[must_use]
+    pub fn require_newtype_private(mut self, struct_name: &'static str) -> Self {
+        self.rules
+            .push(ContractRule::RequireNewtypePrivate { struct_name });
+        self
+    }
+
     /// يضيف قاعدة تحقق مخصصة تستلم `(&ParsedSource, raw_src)`.
     #[must_use]
     pub fn custom<F>(mut self, rule: F) -> Self
@@ -699,6 +722,12 @@ impl DrillContract {
                             "انتهاك حصر `unsafe` في `{label}`: يجب استدعاء `{callee}` فعليًا داخل كتلة `unsafe {{ ... }}` صريحة في الدالة `{fn_name}` (لا يكفي وجود كتلة `unsafe {{}}` تمويهية منفصلة)."
                         ));
                     }
+                }
+                ContractRule::RequireNonExhaustive { type_name } => {
+                    parsed.assert_non_exhaustive(label, &[type_name])?;
+                }
+                ContractRule::RequireNewtypePrivate { struct_name } => {
+                    parsed.assert_newtype_private(label, struct_name)?;
                 }
                 ContractRule::Custom(check) => check(parsed, raw_src)?,
             }

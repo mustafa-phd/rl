@@ -375,6 +375,84 @@ impl ParsedSource {
         found_any && !failed
     }
 
+    /// يتحقق بشكل كليّ من أن جميع تعريفات النوع العام `enum <type_name>` أو `struct <type_name>`
+    /// الإنتاجية (بما في ذلك داخل الوحدات المتداخلة) تحمل السمة غير المشروطة `#[non_exhaustive]`.
+    ///
+    /// يرفض التعريفات التمويهية المكرّرة التي يفتقد أيٌّ منها السمة، كما يتجاهل التعليقات
+    /// والنصوص ووحدات `#[cfg(test)]`.
+    pub fn type_has_non_exhaustive(&self, type_name: &str) -> bool {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| match ev {
+            AstEvent::ItemEnum(node) if node.ident == type_name => {
+                found_any = true;
+                !attrs_have_non_exhaustive(&node.attrs)
+            }
+            AstEvent::ItemStruct(node) if node.ident == type_name => {
+                found_any = true;
+                !attrs_have_non_exhaustive(&node.attrs)
+            }
+            _ => false,
+        });
+        found_any && !failed
+    }
+
+    /// يتحقق من أن جميع أسماء الأنواع المحددة في `type_names` تحمل السمة `#[non_exhaustive]`
+    /// ويعيد أول انتهاك برسالة عربية واضحة.
+    pub fn assert_non_exhaustive(
+        &self,
+        file_label: &str,
+        type_names: &[&str],
+    ) -> Result<(), String> {
+        for &type_name in type_names {
+            if !self.type_has_non_exhaustive(type_name) {
+                return Err(format!(
+                    "انتهاك قابلية التطور (`SemVer`) في `{file_label}`: يجب أن تحمل جميع تعريفات النوع `{type_name}` السمة `#[non_exhaustive]`."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// يتحقق بشكل كليّ من أن جميع تعريفات `struct <struct_name>` الإنتاجية هي بنية صفّية
+    /// أحادية الحقل (Newtype: `struct T(Inner);`) وأن حقلها الداخلي يحمل رؤية موروثة خاصة تمامًا
+    /// (`Visibility::Inherited`)، فيرفض `pub` و`pub(crate)` و`pub(super)` و`pub(in ...)`
+    /// والبنى المسمّاة أو متعددة الحقول أو التعريفات التمويهية المكرّرة.
+    pub fn newtype_field_is_private(&self, struct_name: &str) -> bool {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            found_any = true;
+            let is_private_newtype = matches!(
+                &node.fields,
+                syn::Fields::Unnamed(fields)
+                    if fields.unnamed.len() == 1
+                        && matches!(fields.unnamed[0].vis, Visibility::Inherited)
+            );
+            !is_private_newtype
+        });
+        found_any && !failed
+    }
+
+    /// يتحقق من أن البنية `struct_name` تحافظ على تغليف Newtype بحقل داخلي خاص تمامًا
+    /// ويعيد رسالة خطأ عربية واضحة عند الانتهاك.
+    pub fn assert_newtype_private(
+        &self,
+        file_label: &str,
+        struct_name: &str,
+    ) -> Result<(), String> {
+        if !self.newtype_field_is_private(struct_name) {
+            return Err(format!(
+                "انتهاك تغليف Newtype في `{file_label}`: يجب أن تبقى البنية `{struct_name}` صفّية أحادية الحقل بحقل داخلي خاص تمامًا (`Visibility::Inherited` دون `pub` أو `pub(crate)` أو `pub(super)`)."
+            ));
+        }
+        Ok(())
+    }
+
     /// يتحقق بشكل كليّ من أن جميع تعريفات البنية `struct <struct_name>` الإنتاجية
     /// معرّفة داخل وحدة متداخلة (`mod ... { ... }`) وليست في جذر الحزمة بجوار `main`.
     pub fn struct_is_encapsulated_in_mod(&self, struct_name: &str) -> bool {
@@ -2063,8 +2141,11 @@ impl<'a> FnBody<'a> {
     }
 
     fn has_receiver_param(&self) -> bool {
-        self.sig
-            .is_some_and(|sig| sig.inputs.iter().any(|arg| matches!(arg, FnArg::Receiver(_))))
+        self.sig.is_some_and(|sig| {
+            sig.inputs
+                .iter()
+                .any(|arg| matches!(arg, FnArg::Receiver(_)))
+        })
     }
 
     /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة على معاملات الدالة المسماة
@@ -2998,6 +3079,12 @@ pub(crate) fn attrs_have_derive_with_aliases(
     })
 }
 
+fn attrs_have_non_exhaustive(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| matches!(&attr.meta, Meta::Path(path) if path.is_ident("non_exhaustive")))
+}
+
 fn attrs_have_repr(attrs: &[Attribute], expected_compact: &str) -> bool {
     attrs.iter().any(|attr| {
         any_effective_meta(&attr.meta, &mut |meta| {
@@ -3387,9 +3474,10 @@ fn type_is_primitive_int(ty: &Type) -> bool {
     match unwrap_transparent_type(ty) {
         Type::Path(tp) => {
             tp.qself.is_none()
-                && tp.path.get_ident().is_some_and(|id| {
-                    PRIMITIVE_INT_IDENTS.iter().any(|&want| id == want)
-                })
+                && tp
+                    .path
+                    .get_ident()
+                    .is_some_and(|id| PRIMITIVE_INT_IDENTS.iter().any(|&want| id == want))
         }
         _ => false,
     }
@@ -3400,9 +3488,7 @@ fn pat_is_simple_select_binding(pat: &Pat) -> bool {
         Pat::Wild(_) => true,
         Pat::Ident(pi) => pi.subpat.is_none() && pi.by_ref.is_none(),
         Pat::Paren(pp) => pat_is_simple_select_binding(&pp.pat),
-        Pat::Type(pt) => {
-            pat_is_simple_select_binding(&pt.pat) && type_is_primitive_int(&pt.ty)
-        }
+        Pat::Type(pt) => pat_is_simple_select_binding(&pt.pat) && type_is_primitive_int(&pt.ty),
         _ => false,
     }
 }
@@ -3438,12 +3524,9 @@ fn is_branchless_select_expr(expr: &Expr) -> bool {
         Expr::Lit(ExprLit {
             lit: Lit::Int(_), ..
         }) => true,
-        Expr::Cast(ec) => {
-            type_is_primitive_int(&ec.ty) && is_branchless_select_expr(&ec.expr)
-        }
+        Expr::Cast(ec) => type_is_primitive_int(&ec.ty) && is_branchless_select_expr(&ec.expr),
         Expr::Unary(eu) => {
-            matches!(eu.op, UnOp::Not(_) | UnOp::Neg(_))
-                && is_branchless_select_expr(&eu.expr)
+            matches!(eu.op, UnOp::Not(_) | UnOp::Neg(_)) && is_branchless_select_expr(&eu.expr)
         }
         Expr::Binary(eb) => {
             matches!(
@@ -3473,10 +3556,7 @@ fn is_branchless_select_expr(expr: &Expr) -> bool {
                 Expr::Path(ep) if ep.qself.is_none() && ep.path.get_ident().is_some()
             ) && is_branchless_select_expr(&ea.right)
         }
-        Expr::Return(er) => er
-            .expr
-            .as_deref()
-            .is_some_and(is_branchless_select_expr),
+        Expr::Return(er) => er.expr.as_deref().is_some_and(is_branchless_select_expr),
         Expr::MethodCall(mc) => {
             mc.turbofish.is_none()
                 && ALLOWED_BRANCHLESS_INT_METHODS
@@ -3537,8 +3617,5 @@ fn is_branchless_select_call(call: &syn::ExprCall) -> bool {
         false
     };
 
-    receiver_ok
-        && !call.args.is_empty()
-        && call.args.iter().all(is_branchless_select_expr)
+    receiver_ok && !call.args.is_empty() && call.args.iter().all(is_branchless_select_expr)
 }
-

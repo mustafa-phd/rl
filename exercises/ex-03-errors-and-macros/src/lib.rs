@@ -18,7 +18,42 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli_framing;
 pub mod milestone;
+pub mod mutation_lab;
+
+/// ماكرو اشتقاق إجرائي (`proc-macro = true` بصفر تبعيات خارجية) يولّد `field_names()` و `field_count()`
+/// للبنى المسمّاة ويرفض `union` و `enum` والبنى الصفّية/الوحدوية بـ `compile_error!`.
+///
+/// # رفض `union` وقت الترجمة عبر `compile_error!`
+/// verify: uncoded-compile-fail
+/// ```compile_fail
+/// use ex_03_errors_and_macros::AuditFields;
+///
+/// #[derive(AuditFields)]
+/// union RawPayload {
+///     as_u32: u32,
+///     as_bytes: [u8; 4],
+/// }
+/// ```
+pub use ex_03_proc_macro::AuditFields;
+
+/// ماكرو سمة إجرائي (`#[trace_tag("...")]`) يتحقق من أن الوسم نص غير فارغ ويولّد `<fn>_tag()`.
+///
+/// # رفض وسم فارغ أو مسافات فقط وقت الترجمة عبر `compile_error!`
+/// verify: uncoded-compile-fail
+/// ```compile_fail
+/// use ex_03_errors_and_macros::trace_tag;
+///
+/// #[trace_tag("   ")]
+/// fn bad_op() -> u32 {
+///     1
+/// }
+/// fn main() {
+///     let _ = bad_op();
+/// }
+/// ```
+pub use ex_03_proc_macro::trace_tag;
 
 use std::fmt;
 use std::io::{self, BufRead, Write};
@@ -30,6 +65,20 @@ use std::process::ExitCode;
 // ============================================================================
 
 /// هرمية أخطاء مكتبة مُنمَّطة لتحليل مهلة إعادة المحاولة بالملي ثانية (`50..=30_000`).
+///
+/// تحمل السمة `#[non_exhaustive]` لحماية التوافق المستقبلي وفق `SemVer`:
+/// ```compile_fail,E0004
+/// use ex_03_errors_and_macros::RetryBudgetError;
+///
+/// fn classify(err: RetryBudgetError) -> u8 {
+///     match err {
+///         RetryBudgetError::MissingDuration => 1,
+///         RetryBudgetError::MalformedMillis(_) => 2,
+///         RetryBudgetError::OutOfBounds { .. } => 3,
+///     }
+/// }
+/// ```
+#[non_exhaustive]
 #[derive(Debug, PartialEq, Eq)]
 pub enum RetryBudgetError {
     /// المدخل فارغ أو يحتوي مسافات فقط.
@@ -214,6 +263,15 @@ pub mod tenant_registry {
     }
 
     /// معرّف مستأجر عام بحقل خاص يحافظ على التغليف ويمنع البناء العشوائي خارج الوحدة.
+    ///
+    /// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+    /// ```compile_fail,E0451
+    /// use ex_03_errors_and_macros::tenant_registry::TenantId;
+    ///
+    /// fn bypass() -> TenantId {
+    ///     TenantId { 0: String::from("forged/tenant") }
+    /// }
+    /// ```
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TenantId(String);
 
@@ -243,6 +301,15 @@ pub fn resolve_additive_features<'a>(
     allowed: &[&'a str],
 ) -> Result<Vec<&'a str>, &'a str> {
     todo!("نفّذ توحيد والتحقق من الميزات الإضافية")
+}
+
+/// يعيد بيانات التعريف المُحقَنة وقت الترجمة من `build.rs` عبر `cargo::rustc-env`:
+/// `(schema_version, build_profile, build_target)` من متغيرات البيئة
+/// `EX03_SCHEMA_VERSION` و `EX03_BUILD_PROFILE` و `EX03_BUILD_TARGET`.
+pub fn build_metadata_summary() -> (&'static str, &'static str, &'static str) {
+    todo!(
+        "أعد (env!(\"EX03_SCHEMA_VERSION\"), env!(\"EX03_BUILD_PROFILE\"), env!(\"EX03_BUILD_TARGET\"))"
+    )
 }
 
 /// دالة اختيارية إضافية لا تُترجم إلا عند تفعيل الميزة `audit-tags`.
@@ -298,6 +365,20 @@ impl ReleaseVer {
 }
 
 /// نتيجة فحص صحة خدمة قابلة للتطور المستقبلي دون كسر `SemVer`.
+///
+/// حذف ذراع `_ => ...` عند المطابقة من خارج الحزمة يفشل وقت الترجمة (`E0004`):
+/// ```compile_fail,E0004
+/// use ex_03_errors_and_macros::HealthProbe;
+///
+/// fn score(probe: HealthProbe) -> u8 {
+///     match probe {
+///         HealthProbe::Healthy => 0,
+///         HealthProbe::Degraded => 1,
+///         HealthProbe::Overloaded => 2,
+///         HealthProbe::Draining => 3,
+///     }
+/// }
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthProbe {
@@ -388,6 +469,27 @@ mod tests {
     #[test]
     fn retry_budget_error_display_from_and_source_chain() {
         assert_send_sync_static::<RetryBudgetError>();
+        assert_send_sync_static::<cli_framing::ConfigLoadError>();
+
+        // حارس بنيوي: التحقق من بقاء #[non_exhaustive] على تعدادات الأخطاء والتكوين
+        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
+            .expect("lib.rs must parse cleanly");
+        lib_ast
+            .assert_non_exhaustive("src/lib.rs", &["RetryBudgetError", "HealthProbe"])
+            .expect("حارس #[non_exhaustive] في src/lib.rs");
+        let cli_ast = ex_guard_kit::ParsedSource::parse(include_str!("cli_framing.rs"))
+            .expect("cli_framing.rs must parse cleanly");
+        cli_ast
+            .assert_non_exhaustive(
+                "src/cli_framing.rs",
+                &["ConfigLoadError", "CliParseError", "FrameError"],
+            )
+            .expect("حارس #[non_exhaustive] في src/cli_framing.rs");
+        let mut_ast = ex_guard_kit::ParsedSource::parse(include_str!("mutation_lab.rs"))
+            .expect("mutation_lab.rs must parse cleanly");
+        mut_ast
+            .assert_non_exhaustive("src/mutation_lab.rs", &["RecordParseError"])
+            .expect("حارس #[non_exhaustive] في src/mutation_lab.rs");
 
         let missing = RetryBudgetError::MissingDuration;
         assert!(!missing.to_string().is_empty());
@@ -420,6 +522,33 @@ mod tests {
                 .is_some(),
             "يجب أن يعيد Error::source() السبب الأصلي ParseIntError القابل لـ downcast_ref"
         );
+
+        // سلسلة أخطاء من 3 مستويات: ConfigLoadError -> RetryBudgetError -> ParseIntError
+        let pairs = [("RETRY_MS", "not_a_number"), ("TIMEOUT_MS", "250")];
+        assert_eq!(
+            cli_framing::load_retry_delay_from_pairs(&pairs, "TIMEOUT_MS"),
+            Ok(250)
+        );
+        assert_eq!(
+            cli_framing::load_retry_delay_from_pairs(&pairs, "MISSING_KEY"),
+            Err(cli_framing::ConfigLoadError::MissingKey {
+                key: String::from("MISSING_KEY"),
+            })
+        );
+        let chained = cli_framing::load_retry_delay_from_pairs(&pairs, "RETRY_MS")
+            .expect_err("القيمة غير الرقمية يجب أن تعيد ConfigLoadError::InvalidRetryBudget");
+        assert!(chained.to_string().contains("RETRY_MS"));
+        let level1 = chained
+            .source()
+            .and_then(|s| s.downcast_ref::<RetryBudgetError>())
+            .expect("يجب أن تشير source() الأولى إلى RetryBudgetError");
+        assert!(
+            level1
+                .source()
+                .and_then(|s| s.downcast_ref::<ParseIntError>())
+                .is_some(),
+            "يجب أن تشير source() الثانية إلى ParseIntError"
+        );
     }
 
     // ------------------------------------------------------------------------
@@ -450,6 +579,9 @@ mod tests {
         for consumed in [96, 100, 500, u64::MAX] {
             assert!(!can_admit_request(100, 5, &StubMeter(consumed)));
         }
+
+        // تمرين اختبار الطفرات (درس 3.3): يجب أن تنجح verify_record_parser على المرجع وتقتل جميع الطفرات
+        mutation_lab::assert_fault_catching_suite_kills_all_mutants();
     }
 
     // ------------------------------------------------------------------------
@@ -521,6 +653,27 @@ mod tests {
         );
         let output = String::from_utf8(writer.buf).expect("UTF-8 صالح");
         assert_eq!(output, "disk full\ntimeout\n");
+
+        // حارس بث O(1): يفشل إذا استخدم المتعلّم read_to_string / read_to_end أو lines().collect()
+        let progress = ex_guard_kit::StreamingProgress::new();
+        let mut spy_reader =
+            ex_guard_kit::StreamingBudgetReader::from_record_generator(512, 256, |idx| {
+                if idx % 2 == 0 {
+                    format!("ALERT:   event-{idx:04}-payload-0123456789abcdef  \n")
+                } else {
+                    format!("INFO noise-{idx:04}-0123456789abcdef\n")
+                }
+            })
+            .with_max_lead_bytes(2048, progress.clone());
+        let mut spy_writer = ex_guard_kit::ProgressTrackingWriter::new(Vec::<u8>::new(), progress);
+
+        let streamed = extract_tagged_records(&mut spy_reader, &mut spy_writer, "ALERT:")
+            .expect("المعالجة التدفقية O(1) يجب أن تنجح ضمن الميزانية");
+        assert_eq!(streamed, 256);
+        assert!(spy_writer.is_flushed(), "يجب تفريغ الكاتب صراحةً بعد البث");
+        spy_reader
+            .check_streaming_compliant()
+            .expect("يجب معالجة التدفق بذاكرة O(1) دون read_to_string/read_to_end");
     }
 
     #[test]
@@ -542,6 +695,33 @@ mod tests {
         )
         .expect_err("يجب تمرير خطأ flush() دون تجاهله");
         assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+
+        // تمرين التأطير الثنائي المحدود بطول بادئ (درس 3.5)
+        let encoded = cli_framing::encode_length_prefixed(b"hello", 16).expect("ترميز إطار صالح");
+        assert_eq!(encoded, b"\x00\x00\x00\x05hello");
+        assert_eq!(
+            cli_framing::decode_length_prefixed(&encoded, 16),
+            Ok(&b"hello"[..])
+        );
+        assert_eq!(
+            cli_framing::encode_length_prefixed(b"0123456789", 4),
+            Err(cli_framing::FrameError::PayloadTooLarge {
+                len: 10,
+                max_payload: 4,
+            })
+        );
+        assert_eq!(
+            cli_framing::decode_length_prefixed(b"\x00\x00", 16),
+            Err(cli_framing::FrameError::Truncated)
+        );
+        assert_eq!(
+            cli_framing::decode_length_prefixed(b"\x00\x00\x00\x05hi", 16),
+            Err(cli_framing::FrameError::Truncated)
+        );
+        assert_eq!(
+            cli_framing::decode_length_prefixed(b"\x00\x00\x00\x02ok!", 16),
+            Err(cli_framing::FrameError::TrailingBytes { extra: 1 })
+        );
     }
 
     #[test]
@@ -572,6 +752,51 @@ mod tests {
             r#"{"accepted":7,"rejected":0}"#
         );
         assert!(err_clean.buf.is_empty());
+
+        // تمرين تحليل رايات CLI المحدود (درس 3.5)
+        let parsed =
+            cli_framing::parse_cli_args(&["--pattern", "ERROR", "--max-records", "250", "--json"])
+                .expect("رايات CLI صالحة");
+        assert_eq!(
+            parsed,
+            cli_framing::CliOptions {
+                pattern: String::from("ERROR"),
+                max_records: 250,
+                json: true,
+            }
+        );
+        let defaults =
+            cli_framing::parse_cli_args(&["--pattern", "WARN"]).expect("القيم الافتراضية لـ CLI");
+        assert_eq!(defaults.max_records, 1000);
+        assert!(!defaults.json);
+        assert_eq!(
+            cli_framing::parse_cli_args(&["--json"]),
+            Err(cli_framing::CliParseError::MissingPattern)
+        );
+        assert_eq!(
+            cli_framing::parse_cli_args(&["--pattern", "ERR", "--bogus"]),
+            Err(cli_framing::CliParseError::UnknownFlag(String::from(
+                "--bogus"
+            )))
+        );
+        assert_eq!(
+            cli_framing::parse_cli_args(&["--pattern"]),
+            Err(cli_framing::CliParseError::MissingValue("--pattern"))
+        );
+        assert_eq!(
+            cli_framing::parse_cli_args(&["--pattern", "ERR", "--max-records", "0"]),
+            Err(cli_framing::CliParseError::InvalidMaxRecords(String::from(
+                "0"
+            )))
+        );
+        let too_many = ["--json"; 17];
+        assert_eq!(
+            cli_framing::parse_cli_args(&too_many),
+            Err(cli_framing::CliParseError::TooManyArgs {
+                count: 17,
+                limit: 16,
+            })
+        );
     }
 
     #[test]
@@ -671,6 +896,19 @@ mod tests {
         }
     }
 
+    #[derive(AuditFields)]
+    #[allow(dead_code)]
+    struct ProcMacroAuditEvent {
+        tenant: String,
+        r#type: u8,
+        bytes: usize,
+    }
+
+    #[trace_tag("level3.audit.emit")]
+    fn sample_traced_handler(x: u32) -> u32 {
+        x + 1
+    }
+
     #[test]
     fn header_rules_tt_muncher_parses_mixed_drop_and_append_directives() {
         let (built, evals) = nested_macro_caller::run_headers();
@@ -688,6 +926,15 @@ mod tests {
 
         let empty = header_rules! {};
         assert!(empty.is_empty());
+
+        // تمرين الماكرو الإجرائي (درس 3.4): #[derive(AuditFields)] و #[trace_tag("...")]
+        assert_eq!(
+            ProcMacroAuditEvent::field_names(),
+            &["tenant", "type", "bytes"]
+        );
+        assert_eq!(ProcMacroAuditEvent::field_count(), 3);
+        assert_eq!(sample_traced_handler(41), 42);
+        assert_eq!(sample_traced_handler_tag(), "level3.audit.emit");
     }
 
     // ------------------------------------------------------------------------
@@ -697,6 +944,14 @@ mod tests {
     #[test]
     fn tenant_registry_encapsulates_visibility_and_registers_ids() {
         assert_send_sync_static::<tenant_registry::TenantId>();
+
+        // حارس بنيوي: تغيير struct TenantId(String) إلى struct TenantId(pub String) يجب أن يفشل الاختبار
+        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
+            .expect("lib.rs must parse cleanly");
+        lib_ast
+            .assert_newtype_private("src/lib.rs", "TenantId")
+            .expect("حارس خصوصية الحقل الداخلي في TenantId");
+
         assert_eq!(
             tenant_registry::format_namespace("eu", "acme-corp"),
             "eu/acme-corp"
@@ -730,6 +985,12 @@ mod tests {
             resolve_additive_features(&["json", "json", "unknown-feat", "also-unknown"], &allowed),
             Err("unknown-feat")
         );
+
+        // تمرين build.rs (درس 3.1): التحقق من متغيرات cargo::rustc-env المحقونة وقت الترجمة
+        let (schema_ver, build_profile, build_target) = build_metadata_summary();
+        assert_eq!(schema_ver, "3.1.0");
+        assert!(!build_profile.is_empty() && build_profile != "unknown");
+        assert!(!build_target.is_empty() && build_target != "unknown");
     }
 
     #[cfg(feature = "audit-tags")]
@@ -820,6 +1081,12 @@ mod tests {
 
     #[test]
     fn probe_severity_handles_known_and_fallback_variants() {
+        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
+            .expect("lib.rs must parse cleanly");
+        lib_ast
+            .assert_non_exhaustive("src/lib.rs", &["HealthProbe", "RetryBudgetError"])
+            .expect("حارس #[non_exhaustive] على HealthProbe و RetryBudgetError");
+
         assert_eq!(probe_severity(HealthProbe::Healthy), 0);
         assert_eq!(probe_severity(HealthProbe::Degraded), 1);
         assert_eq!(probe_severity(HealthProbe::Overloaded), 2);
