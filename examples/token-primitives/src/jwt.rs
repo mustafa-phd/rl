@@ -19,9 +19,11 @@
 
 use crate::{
     CtDigest32, Hs256Key, PrimitiveError, SecretString, base64url_decode, base64url_decode_fixed,
-    base64url_encode_into, base64url_encoded_len, compute_hs256_mac,
+    base64url_decode_into, base64url_encode_into, base64url_encoded_len, compute_hs256_mac,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::fmt;
 use std::net::Ipv6Addr;
 use std::str::FromStr;
 use zeroize::Zeroizing;
@@ -37,6 +39,9 @@ pub const MIN_OAUTH_STATE_ENTROPY_BITS: usize = 256;
 
 /// السقف الأقصى الافتراضي لطول ترويسة `JWT` المرمَّزة بـ `Base64url` قبل فك الترميز (4 KiB).
 pub const DEFAULT_MAX_JWT_HEADER_BYTES: usize = 4 * 1024;
+
+/// السقف الأقصى بالبايتات لترويسة `JWT` بعد فك ترميز `Base64url` (مخزن مكدسي ثابت بطول 3 KiB).
+pub const MAX_DECODED_JWT_HEADER_BYTES: usize = (DEFAULT_MAX_JWT_HEADER_BYTES / 4) * 3;
 
 /// السقف الأقصى الافتراضي لطول مطالبات `JWT` المرمَّزة بـ `Base64url` قبل فك الترميز (16 KiB).
 pub const DEFAULT_MAX_JWT_CLAIMS_BYTES: usize = 16 * 1024;
@@ -66,6 +71,162 @@ where
     D: serde::Deserializer<'de>,
 {
     u64::deserialize(deserializer).map(Some)
+}
+
+/// ترويسة `JWT`/`JWS` مستعارة تُفك على المكدس دون تخصيص كومة على الترويسات الصالحة غير المهروبة.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JwtHeaderRef<'a> {
+    #[serde(borrow, deserialize_with = "deserialize_borrowed_str")]
+    pub alg: Cow<'a, str>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub typ: Option<Cow<'a, str>>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kid: Option<Cow<'a, str>>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub jku: Option<Cow<'a, str>>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub x5u: Option<Cow<'a, str>>,
+    /// قائمة معاملات الترويسة الحرجة وفق RFC 7515 §4.1.11 (تُرفض أي قيمة غير مدعومة أو فارغة أو `null`).
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_crit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crit: Option<Vec<Cow<'a, str>>>,
+}
+
+impl<'a> JwtHeaderRef<'a> {
+    /// يعير حقل `alg`.
+    pub fn alg(&self) -> &str {
+        self.alg.as_ref()
+    }
+
+    /// يعير حقل `typ` إن وُجد.
+    pub fn typ(&self) -> Option<&str> {
+        self.typ.as_deref()
+    }
+
+    /// يعير حقل `kid` إن وُجد.
+    pub fn kid(&self) -> Option<&str> {
+        self.kid.as_deref()
+    }
+
+    /// يعير حقل `jku` إن وُجد.
+    pub fn jku(&self) -> Option<&str> {
+        self.jku.as_deref()
+    }
+
+    /// يعير حقل `x5u` إن وُجد.
+    pub fn x5u(&self) -> Option<&str> {
+        self.x5u.as_deref()
+    }
+}
+
+struct BorrowedCowStrVisitor;
+
+impl<'de> serde::de::Visitor<'de> for BorrowedCowStrVisitor {
+    type Value = Cow<'de, str>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON string")
+    }
+
+    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Cow::Borrowed(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Cow::Owned(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Cow::Owned(v))
+    }
+}
+
+fn deserialize_borrowed_str<'de, D>(deserializer: D) -> Result<Cow<'de, str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_str(BorrowedCowStrVisitor)
+}
+
+fn deserialize_non_null_borrowed_str<'de, D>(
+    deserializer: D,
+) -> Result<Option<Cow<'de, str>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer
+        .deserialize_str(BorrowedCowStrVisitor)
+        .map(Some)
+}
+
+struct BorrowedCritVisitor;
+
+impl<'de> serde::de::Visitor<'de> for BorrowedCritVisitor {
+    type Value = Vec<Cow<'de, str>>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON array of strings")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct BorrowedElem<'a>(
+            #[serde(borrow, deserialize_with = "deserialize_borrowed_str")] Cow<'a, str>,
+        );
+
+        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(elem) = seq.next_element::<BorrowedElem<'de>>()? {
+            out.push(elem.0);
+        }
+        Ok(out)
+    }
+}
+
+fn deserialize_non_null_borrowed_crit<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<Cow<'de, str>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_seq(BorrowedCritVisitor).map(Some)
 }
 
 /// ترويسة `JWT`/`JWS` الموحّدة والمحصَّنة ضد `crit: null` والقيم الصريحة `null` والحقول غير المعروفة وروابط `jku`/`x5u`.
@@ -484,11 +645,13 @@ struct BorrowedJwtHeader<'a> {
     kid: Option<&'a str>,
 }
 
-fn sign_jwt_hs256_serializable_header<H: Serialize>(
-    key: &Hs256Key,
+/// يرمّز ترويسة ومطالبات `JWS`/`JWT` بتنسيق مدمج (`header.claims.sig`) بتوقيع ثابت الطول `SIG_LEN`،
+/// مع حجز مخزن الإخراج بدقة مسبقة وتصفير مخزن JSON الوسيط (`Zeroizing<Vec<u8>>`) دون تخصيص إضافي لمدخل التوقيع.
+pub fn sign_jws_compact<const SIG_LEN: usize, H: Serialize, C: Serialize>(
     header: &H,
-    claims: &JwtClaims,
-) -> Result<SecretString, JwtError> {
+    claims: &C,
+    sign: impl FnOnce(&[u8]) -> [u8; SIG_LEN],
+) -> Result<String, JwtError> {
     let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
     serde_json::to_writer(&mut *json_buf, header).map_err(|_| JwtError::InvalidJson)?;
     let header_json_end = json_buf.len();
@@ -498,10 +661,10 @@ fn sign_jwt_hs256_serializable_header<H: Serialize>(
     let claims_json = &json_buf[header_json_end..];
     let header_b64_len = base64url_encoded_len(header_json.len());
     let claims_b64_len = base64url_encoded_len(claims_json.len());
-    const SIG_B64_LEN: usize = base64url_encoded_len(32);
+    let sig_b64_len = base64url_encoded_len(SIG_LEN);
 
     let signing_input_len = header_b64_len + 1 + claims_b64_len;
-    let total_len = signing_input_len + 1 + SIG_B64_LEN;
+    let total_len = signing_input_len + 1 + sig_b64_len;
     let mut out = vec![0u8; total_len];
 
     base64url_encode_into(header_json, &mut out[..header_b64_len])
@@ -510,14 +673,26 @@ fn sign_jwt_hs256_serializable_header<H: Serialize>(
     base64url_encode_into(claims_json, &mut out[header_b64_len + 1..signing_input_len])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
-    let tag = compute_hs256_mac(key, &out[..signing_input_len]);
+    let sig_bytes = Zeroizing::new(sign(&out[..signing_input_len]));
     out[signing_input_len] = b'.';
-    base64url_encode_into(tag.as_slice(), &mut out[signing_input_len + 1..])
+    base64url_encode_into(sig_bytes.as_slice(), &mut out[signing_input_len + 1..])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
-    String::from_utf8(out)
-        .map(SecretString::new)
-        .map_err(|_| JwtError::InvalidBase64Url)
+    String::from_utf8(out).map_err(|_| JwtError::InvalidBase64Url)
+}
+
+fn sign_jwt_hs256_serializable_header<H: Serialize>(
+    key: &Hs256Key,
+    header: &H,
+    claims: &JwtClaims,
+) -> Result<SecretString, JwtError> {
+    sign_jws_compact::<32, _, _>(header, claims, |signing_input| {
+        let tag = compute_hs256_mac(key, signing_input);
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(tag.as_slice());
+        bytes
+    })
+    .map(SecretString::new)
 }
 
 /// يوقّع ترويسة [`SafeJwtHeader`] ومطالبات `JWT` بخوارزمية `HS256` مثبّتة باستخدام مفتاح [`Hs256Key`]
@@ -606,11 +781,12 @@ pub fn decode_and_validate_jwt_claims(
     Ok(claims)
 }
 
-/// يتحقق بصرامة ومن دون نسخ لمدخل التوقيع من رمز `JWT HS256`:
+/// يتحقق بصرامة ومن دون نسخ لمدخل التوقيع من رمز `JWT HS256` بأولوية المصادقة (`MAC-First`):
 /// 1. يفحص حدود هامش الساعة (`<= 30s`).
-/// 2. يقسّم الرمز عبر [`split_jwt_parts`] مستعيرًا `signing_input` مباشرةً دون `format!`.
-/// 3. يفحص الترويسة (`alg == "HS256"`، رفض `alg: none` و`crit`، فحص `kid` و`jku`/`x5u` و`typ`).
-/// 4. يتحقق من وسم `HMAC-SHA256` بزمن ثابت (`constant_time_eq`) قبل تحليل المطالبات.
+/// 2. يقسّم الرمز عبر [`split_jwt_parts`] (رافضًا التوقيع الفارغ) ويفحص حدود طول المقاطع دون تخصيص.
+/// 3. يفك ترميز الوسم (32 بايت) على المكدس ويتحقق من وسم `HMAC-SHA256` بزمن ثابت **قبل** تحليل الترويسة.
+/// 4. يفك ترميز الترويسة المصادَق عليها على المكدس عبر [`decode_jwt_header_into`] ويفحصها عبر
+///    [`validate_jwt_header_ref`] (`alg == "HS256"`، رفض `alg: none` و`crit`، فحص `kid` و`jku`/`x5u` و`typ`).
 /// 5. يفحص `iss` و `aud` والثوابت الزمنية عبر [`decode_and_validate_jwt_claims`].
 pub fn verify_jwt_hs256(
     token: &str,
@@ -620,7 +796,7 @@ pub fn verify_jwt_hs256(
     validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
     validate_jwt_leeway(policy.iat_leeway_secs)?;
 
-    let parts = split_jwt_parts(token, false)?;
+    let parts = split_jwt_parts(token, true)?;
     if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
         return Err(JwtError::TokenTooLarge {
             actual: parts.header_b64.len(),
@@ -633,30 +809,6 @@ pub fn verify_jwt_hs256(
             max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
         });
     }
-    let header = decode_jwt_header(parts.header_b64)?;
-
-    let header_policy = JwtHeaderPolicy {
-        algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
-        expected_typ: policy.expected_typ,
-        allowed_jku_hosts: policy.allowed_jku_hosts,
-        validate_kid_chars: policy.pinned_kid.is_none(),
-    };
-    validate_jwt_header(&header, &header_policy)?;
-
-    if let Some(pinned_kid) = policy.pinned_kid {
-        let actual_kid = header.kid.ok_or(JwtError::MissingKeyId)?;
-        if actual_kid != pinned_kid {
-            return Err(JwtError::UnpinnedKeyId {
-                expected: pinned_kid.to_string(),
-                actual: actual_kid,
-            });
-        }
-        validate_safe_kid(&actual_kid)?;
-    }
-
-    if parts.sig_b64.is_empty() {
-        return Err(JwtError::MalformedToken);
-    }
 
     let sig_bytes = match base64url_decode_fixed::<32>(parts.sig_b64) {
         Ok(bytes) => bytes,
@@ -668,7 +820,49 @@ pub fn verify_jwt_hs256(
         return Err(JwtError::InvalidSignature);
     }
 
+    let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+    let header = decode_jwt_header_into(parts.header_b64, &mut header_buf)?;
+
+    let header_policy = JwtHeaderPolicy {
+        algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
+        expected_typ: policy.expected_typ,
+        allowed_jku_hosts: policy.allowed_jku_hosts,
+        validate_kid_chars: policy.pinned_kid.is_none(),
+    };
+    validate_jwt_header_ref(&header, &header_policy)?;
+
+    if let Some(pinned_kid) = policy.pinned_kid {
+        let actual_kid = header.kid().ok_or(JwtError::MissingKeyId)?;
+        if actual_kid != pinned_kid {
+            return Err(JwtError::UnpinnedKeyId {
+                expected: pinned_kid.to_string(),
+                actual: actual_kid.to_string(),
+            });
+        }
+        validate_safe_kid(actual_kid)?;
+    }
+
     decode_and_validate_jwt_claims(parts.claims_b64, policy)
+}
+
+/// يفك ترميز مقطع ترويسة `JWT` إلى مخزن `buf` مستعار (على المكدس عادةً) دون أي تخصيص `Vec<u8>`
+/// أو تخصيص سلاسل كومة للترويسات الصالحة غير المهروبة.
+pub fn decode_jwt_header_into<'a>(
+    header_b64: &str,
+    buf: &'a mut [u8],
+) -> Result<JwtHeaderRef<'a>, JwtError> {
+    if header_b64.is_empty() {
+        return Err(JwtError::InvalidBase64Url);
+    }
+    if header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: header_b64.len(),
+            max: DEFAULT_MAX_JWT_HEADER_BYTES,
+        });
+    }
+    let header_bytes =
+        base64url_decode_into(header_b64, buf).map_err(|_| JwtError::InvalidBase64Url)?;
+    serde_json::from_slice(header_bytes).map_err(|_| JwtError::InvalidJson)
 }
 
 /// يفك ترميز مقطع ترويسة `JWT` (`Base64url` غير مبطَّن + JSON صارم يرفض `crit: null` والحقول المجهولة).
@@ -682,8 +876,10 @@ pub fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, JwtError> {
             max: DEFAULT_MAX_JWT_HEADER_BYTES,
         });
     }
-    let header_bytes = base64url_decode(header_b64).map_err(|_| JwtError::InvalidBase64Url)?;
-    serde_json::from_slice(&header_bytes).map_err(|_| JwtError::InvalidJson)
+    let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+    let header_bytes = base64url_decode_into(header_b64, &mut header_buf)
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+    serde_json::from_slice(header_bytes).map_err(|_| JwtError::InvalidJson)
 }
 
 /// يتحقق من أن هامش انحراف الساعة `leeway_secs` لا يتجاوز السقف القياسي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
@@ -868,29 +1064,60 @@ impl AuthorityHost<'_> {
     }
 }
 
+fn parse_https_url_authority(url: &str) -> Option<(AuthorityHost<'_>, u16)> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let rest = url.strip_prefix("https://")?;
+    if rest.is_empty() || rest.contains('@') || rest.contains('\\') {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    parse_authority_host(authority)
+}
+
+fn parse_bare_allowlist_host(host: &str) -> Option<AuthorityHost<'_>> {
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return Ipv6Addr::from_str(inner).ok().map(AuthorityHost::Ipv6);
+    }
+    if host.is_empty() || host.contains([':', '[', ']', '@']) {
+        return None;
+    }
+    Some(AuthorityHost::Name(host))
+}
+
 /// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم ومنفذه المسموح
 /// دون تهريب `authority`:
 /// - قيد المضيف فقط (`"auth.example.com"` أو `"[2001:db8::1]"`) يطابق المنفذ `443` فقط (ضمنيًا أو `:443`).
 /// - قيد `host:port` الصريح (`"auth.example.com:8443"` أو `"[2001:db8::1]:8443"`) يطابق ذلك المضيف وذلك المنفذ حصرًا.
 /// - تُقارن عناوين IPv6 المحصورة بأقواس مربعة (`RFC 3986`) بصورتها القياسية، وتُرفض المنافذ الصفرية أو ذات الأصفار البادئة مثل `:000443`.
-pub fn is_allowed_https_url(url: &str, allowed_hosts: &[String]) -> bool {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return false;
-    }
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    if rest.is_empty() || rest.contains('@') || rest.contains('\\') {
-        return false;
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let Some((host, port)) = parse_authority_host(authority) else {
+pub fn is_allowed_https_url(url: &str, allowed_hosts: &[impl AsRef<str>]) -> bool {
+    let Some((host, port)) = parse_https_url_authority(url) else {
         return false;
     };
     allowed_hosts.iter().any(|entry| {
-        parse_authority_host(entry).is_some_and(|(allowed_host, allowed_port)| {
+        parse_authority_host(entry.as_ref()).is_some_and(|(allowed_host, allowed_port)| {
             allowed_host.matches(host) && allowed_port == port
         })
+    })
+}
+
+/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المجردين (دون منفذ مضمّن)
+/// وأحد المنافذ غير الصفرية المصرّح بها دون أي تخصيص كومة.
+pub fn is_allowed_https_url_with_ports(
+    url: &str,
+    allowed_hosts: &[impl AsRef<str>],
+    allowed_ports: &[u16],
+) -> bool {
+    let Some((host, port)) = parse_https_url_authority(url) else {
+        return false;
+    };
+    if !allowed_ports.iter().any(|&p| p != 0 && p == port) {
+        return false;
+    }
+    allowed_hosts.iter().any(|entry| {
+        parse_bare_allowlist_host(entry.as_ref())
+            .is_some_and(|allowed_host| allowed_host.matches(host))
     })
 }
 
@@ -955,6 +1182,81 @@ pub fn normalize_jwt_typ(typ: &str) -> Option<&str> {
     }
 }
 
+#[cold]
+fn alg_none_error(alg: &str) -> JwtError {
+    JwtError::AlgNoneForbidden(alg.to_owned())
+}
+
+#[cold]
+fn disallowed_alg_error(alg: &str) -> JwtError {
+    JwtError::DisallowedAlgorithm(alg.to_owned())
+}
+
+#[cold]
+fn unsupported_crit_error(crit: &[impl AsRef<str>]) -> JwtError {
+    JwtError::UnsupportedCriticalHeader(crit.iter().map(|s| s.as_ref().to_owned()).collect())
+}
+
+#[cold]
+fn invalid_typ_error(expected: &str, actual: Option<&str>) -> JwtError {
+    JwtError::InvalidTokenType {
+        expected: expected.to_owned(),
+        actual: actual.map(str::to_owned),
+    }
+}
+
+fn validate_jwt_header_fields(
+    alg: &str,
+    typ: Option<&str>,
+    kid: Option<&str>,
+    jku: Option<&str>,
+    x5u: Option<&str>,
+    crit: Option<&[impl AsRef<str>]>,
+    policy: &JwtHeaderPolicy<'_>,
+) -> Result<(), JwtError> {
+    if alg.trim().eq_ignore_ascii_case("none") {
+        return Err(alg_none_error(alg));
+    }
+    if alg.is_empty() || alg.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(disallowed_alg_error(alg));
+    }
+
+    let AlgorithmPolicy::AllowList(algs) = policy.algorithm_policy;
+    if algs.is_empty() || !algs.contains(&alg) {
+        return Err(disallowed_alg_error(alg));
+    }
+
+    // RFC 7515 §4.1.11: أي معامل حرج غير مفهوم (أو قائمة crit فارغة) يجب أن يرفض الرمز فورًا
+    if let Some(crit) = crit {
+        return Err(unsupported_crit_error(crit));
+    }
+
+    if policy.validate_kid_chars
+        && let Some(kid) = kid
+    {
+        validate_safe_kid(kid)?;
+    }
+
+    for url in [jku, x5u].into_iter().flatten() {
+        if !is_allowed_https_url(url, policy.allowed_jku_hosts) {
+            return Err(JwtError::UntrustedKeyUrl);
+        }
+    }
+
+    if let Some(expected_typ) = policy.expected_typ {
+        let matched = match (typ, normalize_jwt_typ(expected_typ)) {
+            (Some(actual), Some(norm_expected)) => normalize_jwt_typ(actual)
+                .is_some_and(|norm_actual| norm_actual.eq_ignore_ascii_case(norm_expected)),
+            _ => false,
+        };
+        if !matched {
+            return Err(invalid_typ_error(expected_typ, typ));
+        }
+    }
+
+    Ok(())
+}
+
 /// يتحقق بصرامة من ترويسة `JWT` وفق `RFC 7515` و `RFC 8725` و `RFC 9068`:
 /// 1. يرفض `alg: none` (بأي حالة أحرف) أولًا، ثم يطبّق `policy.algorithm_policy` بفشل مغلق.
 /// 2. يرفض أي حقل `crit` (سواء قائمة غير مدعومة أو مصفوفة فارغة `crit: []`).
@@ -965,55 +1267,31 @@ pub fn validate_jwt_header(
     header: &JwtHeader,
     policy: &JwtHeaderPolicy<'_>,
 ) -> Result<(), JwtError> {
-    if header.alg.trim().eq_ignore_ascii_case("none") {
-        return Err(JwtError::AlgNoneForbidden(header.alg.clone()));
-    }
-    if header.alg.is_empty()
-        || header
-            .alg
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
-    }
+    validate_jwt_header_fields(
+        &header.alg,
+        header.typ.as_deref(),
+        header.kid.as_deref(),
+        header.jku.as_deref(),
+        header.x5u.as_deref(),
+        header.crit.as_deref(),
+        policy,
+    )
+}
 
-    let AlgorithmPolicy::AllowList(algs) = policy.algorithm_policy;
-    if algs.is_empty() || !algs.contains(&header.alg.as_str()) {
-        return Err(JwtError::DisallowedAlgorithm(header.alg.clone()));
-    }
-
-    // RFC 7515 §4.1.11: أي معامل حرج غير مفهوم (أو قائمة crit فارغة) يجب أن يرفض الرمز فورًا
-    if let Some(ref crit) = header.crit {
-        return Err(JwtError::UnsupportedCriticalHeader(crit.clone()));
-    }
-
-    if policy.validate_kid_chars
-        && let Some(ref kid) = header.kid
-    {
-        validate_safe_kid(kid)?;
-    }
-
-    for url in [&header.jku, &header.x5u].into_iter().flatten() {
-        if !is_allowed_https_url(url, policy.allowed_jku_hosts) {
-            return Err(JwtError::UntrustedKeyUrl);
-        }
-    }
-
-    if let Some(expected_typ) = policy.expected_typ {
-        let matched = match (header.typ.as_deref(), normalize_jwt_typ(expected_typ)) {
-            (Some(actual), Some(norm_expected)) => normalize_jwt_typ(actual)
-                .is_some_and(|norm_actual| norm_actual.eq_ignore_ascii_case(norm_expected)),
-            _ => false,
-        };
-        if !matched {
-            return Err(JwtError::InvalidTokenType {
-                expected: expected_typ.to_string(),
-                actual: header.typ.clone(),
-            });
-        }
-    }
-
-    Ok(())
+/// يتحقق بصرامة من ترويسة `JWT` مستعارة ([`JwtHeaderRef`]) دون أي تخصيص كومة على الترويسات الصالحة.
+pub fn validate_jwt_header_ref(
+    header: &JwtHeaderRef<'_>,
+    policy: &JwtHeaderPolicy<'_>,
+) -> Result<(), JwtError> {
+    validate_jwt_header_fields(
+        header.alg(),
+        header.typ(),
+        header.kid(),
+        header.jku(),
+        header.x5u(),
+        header.crit.as_deref(),
+        policy,
+    )
 }
 
 #[cfg(test)]
@@ -1983,7 +2261,8 @@ mod tests {
         )
         .with_pinned_kid("k-2026-01");
 
-        // alg: none with empty signature -> AlgNoneForbidden (checked before empty sig)
+        // MAC-first: unsigned or forged alg: none is rejected before header decoding
+        let dummy_sig = base64url_encode(b"forged-signature");
         for none_alg in ["none", "None", "NONE"] {
             let hdr = JwtHeader {
                 alg: none_alg.to_string(),
@@ -1994,9 +2273,20 @@ mod tests {
                 crit: None,
             };
             let hdr_b64 = base64url_encode(&serde_json::to_vec(&hdr).unwrap());
-            let forged = format!("{hdr_b64}.{claims_b64}.");
+            let unsigned = format!("{hdr_b64}.{claims_b64}.");
             assert_eq!(
-                verify_jwt_hs256(&forged, &key, &policy),
+                verify_jwt_hs256(&unsigned, &key, &policy),
+                Err(JwtError::MalformedToken)
+            );
+            let forged_sig = format!("{hdr_b64}.{claims_b64}.{dummy_sig}");
+            assert_eq!(
+                verify_jwt_hs256(&forged_sig, &key, &policy),
+                Err(JwtError::InvalidSignature)
+            );
+            // Validly HMAC-signed alg: none still fails closed at header validation
+            let signed_none = sign_jwt_hs256_with_unvalidated_header(&key, &hdr, &claims).unwrap();
+            assert_eq!(
+                verify_jwt_hs256(signed_none.as_str(), &key, &policy),
                 Err(JwtError::AlgNoneForbidden(none_alg.to_string()))
             );
         }
@@ -2281,5 +2571,81 @@ mod tests {
                 max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
             })
         );
+    }
+
+    #[test]
+    fn decode_jwt_header_into_borrows_unescaped_handles_escapes_and_rejects_nulls() {
+        let mut buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+
+        // Unescaped JSON borrows directly from the stack buffer
+        let plain_b64 = base64url_encode(br#"{"alg":"HS256","typ":"JWT","kid":"k1"}"#);
+        let plain = decode_jwt_header_into(&plain_b64, &mut buf).unwrap();
+        assert!(matches!(plain.alg, Cow::Borrowed("HS256")));
+        assert!(matches!(plain.typ, Some(Cow::Borrowed("JWT"))));
+        assert!(matches!(plain.kid, Some(Cow::Borrowed("k1"))));
+
+        // Escaped JSON strings still deserialize cleanly
+        let escaped_b64 = base64url_encode(br#"{"alg":"HS256","typ":"\u004aWT"}"#);
+        let escaped = decode_jwt_header_into(&escaped_b64, &mut buf).unwrap();
+        assert_eq!(escaped.alg(), "HS256");
+        assert_eq!(escaped.typ(), Some("JWT"));
+
+        // Explicit nulls and unknown fields fail closed
+        for bad in [
+            br#"{"alg":"HS256","crit":null}"#.as_slice(),
+            br#"{"alg":"HS256","typ":null}"#.as_slice(),
+            br#"{"alg":"HS256","unknown":"x"}"#.as_slice(),
+        ] {
+            let b64 = base64url_encode(bad);
+            assert_eq!(
+                decode_jwt_header_into(&b64, &mut buf),
+                Err(JwtError::InvalidJson)
+            );
+        }
+    }
+
+    #[test]
+    fn is_allowed_https_url_with_ports_matches_bare_hosts_and_rejects_invalid_entries() {
+        assert!(is_allowed_https_url_with_ports(
+            "https://auth.example.com:8443/jwks.json",
+            &["auth.example.com"],
+            &[443, 8443]
+        ));
+        assert!(is_allowed_https_url_with_ports(
+            "https://auth.example.com/jwks.json",
+            &["auth.example.com"],
+            &[443]
+        ));
+        assert!(is_allowed_https_url_with_ports(
+            "https://[2001:db8::1]:8443/jwks.json",
+            &["[2001:0db8::1]"],
+            &[8443]
+        ));
+        // Port 0 in allowlist must be ignored
+        assert!(!is_allowed_https_url_with_ports(
+            "https://auth.example.com:0/jwks.json",
+            &["auth.example.com"],
+            &[0, 443]
+        ));
+        // Host entry with embedded port is rejected as non-bare
+        assert!(!is_allowed_https_url_with_ports(
+            "https://auth.example.com:8443/jwks.json",
+            &["auth.example.com:8443"],
+            &[8443]
+        ));
+    }
+
+    #[test]
+    fn sign_jws_compact_frames_custom_signature_lengths() {
+        let header = BorrowedJwtHeader {
+            alg: "EdDSA",
+            typ: Some("JWT"),
+            kid: Some("ed-1"),
+        };
+        let claims = sample_hs256_claims();
+        let token = sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xABu8; 64]).unwrap();
+        let parts = split_jwt_parts(&token, true).unwrap();
+        let decoded_sig = base64url_decode_fixed::<64>(parts.sig_b64).unwrap();
+        assert_eq!(decoded_sig, [0xABu8; 64]);
     }
 }

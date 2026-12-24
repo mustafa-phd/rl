@@ -3,11 +3,10 @@
 use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::Serialize;
 use token_primitives::{
-    AlgorithmPolicy, Hs256Key, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims,
-    JwtTemporalPolicy, JwtValidationPolicy, PrimitiveError, SecretString, SplitJwtParts,
-    base64url_decode_fixed, base64url_encode_into, base64url_encoded_len,
+    AlgorithmPolicy, Hs256Key, JwtClaims, JwtError, JwtHeaderPolicy, JwtHeaderRef,
+    JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy, PrimitiveError, SecretString,
+    SplitJwtParts, base64url_decode_fixed,
 };
-use zeroize::Zeroizing;
 
 use super::AuthError;
 use super::revocation::{RevocationStore, enforce_jti_revocation};
@@ -20,15 +19,14 @@ pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<SecretString
 /// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة مع تضمين معرّف المفتاح `kid` في الترويسة عبر `token-primitives`.
 pub fn sign_jwt_hs256_with_kid(
     key: &Hs256Key,
-    kid: impl Into<String>,
+    kid: impl AsRef<str>,
     claims: &JwtClaims,
 ) -> Result<SecretString, JwtError> {
-    let kid = kid.into();
-    token_primitives::sign_jwt_hs256(key, Some(&kid), Some("JWT"), claims)
+    token_primitives::sign_jwt_hs256(key, Some(kid.as_ref()), Some("JWT"), claims)
 }
 
-pub(super) fn validate_jwt_header(
-    header: &JwtHeader,
+pub(super) fn validate_jwt_header_ref(
+    header: &JwtHeaderRef<'_>,
     allowed_algorithms: &[&str],
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<(), JwtError> {
@@ -40,7 +38,7 @@ pub(super) fn validate_jwt_header(
         allowed_jku_hosts: policy.allowed_jku_hosts,
         validate_kid_chars: policy.pinned_kid.is_none(),
     };
-    token_primitives::validate_jwt_header(header, &header_policy)
+    token_primitives::validate_jwt_header_ref(header, &header_policy)
 }
 
 pub(super) fn validate_temporal_and_max_ttl(
@@ -79,11 +77,10 @@ pub fn sign_jwt_eddsa(key: &SigningKey, claims: &JwtClaims) -> Result<String, Jw
 /// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مع تضمين معرّف المفتاح `kid` في الترويسة.
 pub fn sign_jwt_eddsa_with_kid(
     key: &SigningKey,
-    kid: impl Into<String>,
+    kid: impl AsRef<str>,
     claims: &JwtClaims,
 ) -> Result<String, JwtError> {
-    let kid = kid.into();
-    sign_jwt_eddsa_internal(key, Some(&kid), claims)
+    sign_jwt_eddsa_internal(key, Some(kid.as_ref()), claims)
 }
 
 fn sign_jwt_eddsa_internal(
@@ -101,34 +98,9 @@ fn sign_jwt_eddsa_internal(
         kid,
     };
 
-    let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
-    serde_json::to_writer(&mut *json_buf, &header).map_err(|_| JwtError::InvalidJson)?;
-    let header_json_end = json_buf.len();
-    serde_json::to_writer(&mut *json_buf, claims).map_err(|_| JwtError::InvalidJson)?;
-
-    let header_json = &json_buf[..header_json_end];
-    let claims_json = &json_buf[header_json_end..];
-    let header_b64_len = base64url_encoded_len(header_json.len());
-    let claims_b64_len = base64url_encoded_len(claims_json.len());
-    const SIG_B64_LEN: usize = base64url_encoded_len(64);
-
-    let signing_input_len = header_b64_len + 1 + claims_b64_len;
-    let total_len = signing_input_len + 1 + SIG_B64_LEN;
-    let mut out = vec![0u8; total_len];
-
-    base64url_encode_into(header_json, &mut out[..header_b64_len])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
-    out[header_b64_len] = b'.';
-    base64url_encode_into(claims_json, &mut out[header_b64_len + 1..signing_input_len])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
-
-    let signature = key.sign(&out[..signing_input_len]);
-    let sig_bytes = signature.to_bytes();
-    out[signing_input_len] = b'.';
-    base64url_encode_into(&sig_bytes, &mut out[signing_input_len + 1..])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
-
-    String::from_utf8(out).map_err(|_| JwtError::InvalidBase64Url)
+    token_primitives::sign_jws_compact::<64, _, _>(&header, claims, |signing_input| {
+        key.sign(signing_input).to_bytes()
+    })
 }
 
 pub(super) fn verify_eddsa_signature_and_claims(

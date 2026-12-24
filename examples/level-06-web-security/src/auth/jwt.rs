@@ -1,36 +1,18 @@
 //! التحقق الصارم من ترويسة ومطالبات `JWT HS256` وتفويض البدائيات إلى `token-primitives`.
 
-use std::net::Ipv6Addr;
 use token_primitives::{
     Hs256Key, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy, SafeJwtHeader,
     SecretString,
 };
 
-fn is_valid_bare_allowlist_host(host: &str) -> bool {
-    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return inner.parse::<Ipv6Addr>().is_ok();
-    }
-    !host.is_empty() && !host.contains([':', '[', ']'])
-}
-
 /// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين والمنافذ المصرّح بهم
-/// عبر التفويض إلى [`token_primitives::is_allowed_https_url`].
+/// عبر التفويض المباشر إلى [`token_primitives::is_allowed_https_url_with_ports`] دون أي تخصيص كومة.
 pub fn is_allowed_https_url_with_ports(
     url: &str,
-    allowed_hosts: &[String],
+    allowed_hosts: &[impl AsRef<str>],
     allowed_ports: &[u16],
 ) -> bool {
-    let expanded: Vec<String> = allowed_hosts
-        .iter()
-        .filter(|host| is_valid_bare_allowlist_host(host))
-        .flat_map(|host| {
-            allowed_ports
-                .iter()
-                .filter(|&&port| port != 0)
-                .map(move |port| format!("{host}:{port}"))
-        })
-        .collect();
-    token_primitives::is_allowed_https_url(url, &expanded)
+    token_primitives::is_allowed_https_url_with_ports(url, allowed_hosts, allowed_ports)
 }
 
 /// يتحقق من أمان ترويسة JWT عبر التفويض المباشر إلى [`token_primitives::validate_jwt_header`].
