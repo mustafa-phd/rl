@@ -4,29 +4,96 @@
 
 **خريطة الدرس:** نبدأ بتفكيك تراكيب حدود `extern "C"` وRust 2024 قبل المثال العملي، ثم نقارن تحويل النصوص والأنواع عبر FFI، وبعدها نشرح `#[repr(i32)]` و`#[repr(transparent)]` و`PhantomData` وفخ `'a` غير المقيدة قبل تطبيق أنماط السلامة الخمسة.
 
-## تفكيك صياغة حدود C FFI من المبادئ الأولى (Rust 2024)
+## التأسيس المتدرّج من الصفر: لبنات حدود C FFI في Rust 2024
 
-قبل كتابة أول دالة تعبر حدود C، اربط هذه التراكيب الخمسة بدورها الثنائي الدقيق:
+قبل كتابة دالة كاملة تعبر حدود C، نعزل كل لبنة من لبنات الـ ABI الأربع في مثال مستقل لا يتجاوز بضعة أسطر.
 
-- **`#[repr(C)]` وأنواع `std::ffi` (`c_char`, `c_int`, `CStr`, `CString`):** يُلزم `#[repr(C)]` المترجم بالحفاظ على ترتيب الحقول وحشو المحاذاة المطابق لـ C بدل إعادة الترتيب الافتراضية في Rust؛ وتوفّر `c_char`/`c_int` أنواع C المحمولة، بينما تُمثّل `CStr` (مستعار) و`CString` (مملوك) نصوصًا منتهية ببايت صفري `\0` كما تتوقع مكتبات C.
-- **`#[unsafe(no_mangle)]` و `extern "C"`:** تمنع `#[unsafe(no_mangle)]` تشويه اسم الرمز عند الربط (وهي `unsafe(...)` إلزاميًا في **Rust 2024** لأن تصادم الرموز يسبّب UB)، بينما تثبّت `extern "C"` اتفاقية الاستدعاء القياسية للنظام.
-- **`unsafe extern "C" { ... }`:** في **Rust 2024** يُشترط وسم كتلة استيراد الدوال الأجنبية نفسها بـ `unsafe` لأن أي خطأ في توقيع الـ ABI يُحدث UB صامتًا.
-- **`catch_unwind(AssertUnwindSafe(|| ...))`:** جدار حماية يلتقط أي `panic!` داخل الدالة المصدَّرة ويحوّله إلى كود خطأ C قبل عبور حدود `extern "C"` (حيث يؤدي التفريغ إلى إجهاض العملية).
+### 1. تثبيت تخطيط الهيكل لـ C بـ `#[repr(C)]`
 
-## مثال عملي
+تعيد Rust ترتيب حقول الـ `struct` افتراضيًا لتقليص الحشو، وهو ما يكسر التوافق الثنائي مع C. تُلزم السمة **`#[repr(C)]`** المترجم بترتيب الحقول وحشو المحاذاة المطابق للغة C، بينما توفّر `std::ffi::{c_int, c_char}` أنواع C المحمولة:
 
 ```rust
-use std::ffi::{c_char, c_int, CStr, CString};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ffi::c_int;
 
-// 1) هيكل بتخطيط مطابق تمامًا لـ C struct
 #[repr(C)]
 pub struct TagAudit {
     status: c_int,
     ascii_digits: u32,
 }
 
-// 2) دالة مصدرة بواجهة C ABI: تتحقق من null وتلتقط أي panic قبل العودة إلى C
+fn main() {
+    let ok = TagAudit { status: 0, ascii_digits: 4 };
+    assert_eq!((ok.status, ok.ascii_digits), (0, 4));
+}
+```
+
+### 2. تحويل النصوص المنتهية ببايت صفري (`CString` و `CStr`)
+
+تُخزّن نصوص Rust (`&str`/`String`) طولًا صريحًا ولا تنتهي بـ `\0`، بينما تتوقّع دوال C مؤشّرًا `*const c_char` ينتهي ببايت صفري (`NUL`). يُنشئ **`CString::new`** نصًا مملوكًا منتهيًا بـ `\0`، وتستعير **`CStr::from_ptr`** قراءته داخل `unsafe` بعد التحقّق من عدم كونه `null`:
+
+```rust
+use std::ffi::{CStr, CString};
+
+fn main() {
+    let owned = CString::new("node-7").expect("بلا NUL داخلي");
+    let ptr = owned.as_ptr();
+    // SAFETY: `owned` حيّ و`ptr` يشير إلى نص C صالح منتهٍ ببايت NUL.
+    let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+    assert_eq!(bytes, b"node-7");
+}
+```
+
+### 3. استيراد دالة من C في Rust 2024 (`unsafe extern "C"`)
+
+في **Rust 2024** يُشترط وسم كتلة الاستيراد نفسها بـ **`unsafe extern "C"`** لأن أي خطأ في توقيع الدالة الأجنبية يسبّب UB صامتًا؛ كما يتطلّب استدعاء الدالة نفسها كتلة `unsafe` وتوثيق شروطها المسبقة:
+
+```rust
+use std::ffi::c_int;
+
+unsafe extern "C" {
+    fn abs(input: c_int) -> c_int;
+}
+
+fn main() {
+    // SAFETY: `-42 != c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
+    let positive = unsafe { abs(-42) };
+    assert_eq!(positive, 42);
+}
+```
+
+### 4. تصدير دالة لـ C وحجز الـ `panic!` بـ `catch_unwind`
+
+تمنع السمة **`#[unsafe(no_mangle)]`** (الموسومة `unsafe(...)` إلزاميًا في Rust 2024) تشويه اسم الرمز عند الربط، وتلتقط **`catch_unwind`** أي `panic!` لتحويله إلى رمز خطأ قبل عبور حدود `extern "C"`:
+
+```rust
+use std::ffi::c_int;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn safe_div_c(a: c_int, b: c_int) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| a.checked_div(b).unwrap_or(-1))).unwrap_or(-2)
+}
+
+fn main() {
+    assert_eq!(safe_div_c(12, 3), 4);
+    assert_eq!(safe_div_c(12, 0), -1);
+}
+```
+
+## مثال عملي: دمج اللبنات في دالة فحص مصدَّرة إلى C
+
+نجمع الآن `#[repr(C)]` و `#[unsafe(no_mangle)]` و `CStr::from_ptr` و `catch_unwind` في حدّ FFI متكامل يتحقّق من `null` ويعيد رمز خطأ بدل تفريغ الـ `panic!`:
+
+```rust
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+#[repr(C)]
+pub struct TagAudit {
+    status: c_int,
+    ascii_digits: u32,
+}
+
 /// # Safety
 /// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ ببايت NUL طوال الاستدعاء.
 #[unsafe(no_mangle)]
@@ -35,30 +102,19 @@ pub unsafe extern "C" fn rust_count_c_digits(ptr: *const c_char) -> TagAudit {
         return TagAudit { status: -1, ascii_digits: 0 };
     }
     let res = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: تحققنا من عدم كونه null؛ ويضمن عقد `# Safety` نصًا صالحًا منتهيًا ببايت NUL.
+        // SAFETY: تحققنا من عدم كونه null، وعقد `# Safety` يضمن نصًا منتهيًا ببايت NUL.
         let cstr = unsafe { CStr::from_ptr(ptr) };
-        let digits = cstr
-            .to_bytes()
-            .iter()
-            .filter(|b| b.is_ascii_digit())
-            .count() as u32;
+        let digits = cstr.to_bytes().iter().filter(|b| b.is_ascii_digit()).count() as u32;
         TagAudit { status: 0, ascii_digits: digits }
     }));
-    res.unwrap_or(TagAudit { status: -2, ascii_digits: 0 }) // تحويل أي panic إلى كود خطأ C
-}
-
-// 3) استدعاء دالة من مكتبة C القياسية (libc)
-unsafe extern "C" {
-    fn abs(input: c_int) -> c_int;
+    res.unwrap_or(TagAudit { status: -2, ascii_digits: 0 })
 }
 
 fn main() {
-    let tag = CString::new("node-2024-v7").expect("لا يحتوي بايت NUL داخلي");
-    // SAFETY: `tag` كائن `CString` حيّ، لذا `tag.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
+    let tag = CString::new("node-2024-v7").expect("بلا NUL داخلي");
+    // SAFETY: `tag` كائن `CString` حيّ ومنتهٍ بـ NUL.
     let audit = unsafe { rust_count_c_digits(tag.as_ptr()) };
-    // SAFETY: الدالة `abs` من libc صالحة لأي `c_int` ما عدا `c_int::MIN` (فيضان بإشارة = UB)، وهنا `-42 != c_int::MIN`.
-    let positive = unsafe { abs(-42) }; // استدعاء دالة C
-    println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
+    assert_eq!((audit.status, audit.ascii_digits), (0, 5));
 }
 ```
 

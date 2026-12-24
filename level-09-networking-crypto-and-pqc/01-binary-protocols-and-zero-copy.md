@@ -6,83 +6,106 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة Rust للتحليل الصفري النسخ (`Cursor<'a>`، `'a` مقابل `&mut self`، `split_at_checked`، `from_be_bytes`، وقناع البتّات المحجوزة)، ثم نطبّقها في مثال عملي، ثم نغطّي هندسة تنسيق السلك والتأطير عبر تجزئة TCP، ونموذج التهديد العدواني ودفاعات DoS، ونختم بمكدّس الشبكة و`MTU`/`MSS` ومقارنة أدوات التحليل.
 
-## تفكيك صياغة Rust من المبادئ الأولى (`Cursor<'a>`، `'a` مقابل `&mut self`، و `split_at_checked`)
+## التأسيس المتدرّج من الصفر: لبنات التحليل الصفري النسخ بلا `panic!`
 
-قبل قراءة المحلّل الصفري النسخ، تحكم ست أدوات لغوية عقد الأمان والذاكرة في كل سطر:
+قبل تجميع محلّل الإطار الكامل، نبني الركائز الثلاث المستقلة التي تمنع النسخ والانهيار عبر الشبكة.
 
-- **`struct Frame<'a>` و `struct Cursor<'a>`:** المعامل `'a` ليس «عمرًا يُحسب وقت التشغيل»، بل قيد ترجمة يثبت أن `Frame` أو `Cursor` لا يمكن أن يعيش أطول من مخزن البايتات الأصلي الذي استُعيرت منه الشريحة `&'a [u8]`.
-- **`impl<'a> Cursor<'a>` و `fn take_bytes(&mut self, n: usize) -> Result<&'a [u8], ParseError>`:** يوجد هنا **عمران منفصلان**: عمر قصير خفيّ للاستعارة الحصرية `&'_ mut self` ينتهي بنهاية الاستدعاء، وعمر أطول `'a` للشريحة المرجَعة المقتطعة من `self.buf`. ربط الناتج بـ `'a` بدل `'_` هو ما يسمح بتعدد الاستدعاءات المتتالية مع الاحتفاظ بكل الشرائح المستخرجة معًا.
-- **`fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError>`:** يُرجع زوجًا `(Frame<'a>, &'a [u8])` يشير كلاهما إلى نفس المخزن `input` بصفر تخصيص Heap: الأول يحمل الحمولة والثاني يحمل البايتات المتبقية لتأطير الإطار التالي.
-- **`self.buf.split_at_checked(n).ok_or(ParseError::Truncated)?`:** تقسّم الشريحة إلى `(head, tail)` وتُعيد `Option` بدل `panic!` عند قصر الحزمة، ثم يحوّل `ok_or(...)` القيمة `None` إلى `Err(ParseError::Truncated)` ويمرّرها `?` مباشرةً للمستدعي.
-- **`u16::from_be_bytes([b[0], b[1]])`، `usize::from(len)`، وقناع البتّات المحجوزة:** الأول يفك ترميز مصفوفة ثابتة `[u8; 2]` بترتيب الشبكة (Big-Endian)، والثاني توسيع آمن بلا فقدان (`u16 → usize`)؛ أما الشرط `flags & !ALLOWED_FLAGS_MASK != 0` فيعكس قناع الأعلام المسموحة (`!0x0F == 0xF0`) ليرفض أي بت محجوز غير صفري.
-- **`#[derive(FromBytes, KnownLayout, Immutable, Unaligned)]` + `#[repr(C)]`:** سمات `zerocopy` التي تثبت وقت الترجمة أن تحويل `&[u8]` إلى `&WireHeader` خالٍ من الحشو الخطير والبتّات المحرّمة ومشاكل المحاذاة (`align = 1`).
+### 1. تقطيع البايتات بلا `panic!` عبر `split_at_checked`
 
-## مثال عملي
-
-يوضح المثال التالي محلّلًا صفري النسخ لإطار ثنائي مؤطَّر بالطول (`Length-Prefixed`) مع مؤشّر قراءة آمن (`Cursor<'a>`) يستهلك الشريحة تدريجيًا دون أي نسخ على الكومة أو فهرسة قد تسبّب `panic!`:
+الفهرسة المباشرة `&buf[..n]` تطلق `panic!` وتُسقط الخادم فور وصول حزمة مقطوعة. الدالة **`split_at_checked(n)`** تعيد `Option<(&[u8], &[u8])>` فترفض الحزمة الناقصة بخطأ مهيكَل دون أي تخصيص:
 
 ```rust
-// إطار ثنائي على السلك: [version: u8][flags: u8][len: u16 big-endian][payload: len bytes]
+fn take_prefix(buf: &[u8], n: usize) -> Option<(&[u8], &[u8])> {
+    buf.split_at_checked(n)
+}
+
+fn main() {
+    assert_eq!(take_prefix(b"ok!", 2), Some((&b"ok"[..], &b"!"[..])));
+    assert_eq!(take_prefix(b"ok", 5), None);
+}
+```
+
+### 2. فك ترميز ترتيب الشبكة (`Big-Endian`) وفحص البتّات المحجوزة
+
+تستخدم بروتوكولات الشبكة ترتيب **`Big-Endian`** عبر `u16::from_be_bytes`. كما يُفحص حقل الأعلام بقناع عكسي **`flags & !ALLOWED_MASK != 0`** لرفض أي بتّ محجوز غير صفري:
+
+```rust
+fn main() {
+    let len = u16::from_be_bytes([0x00, 0x03]);
+    let allowed_mask = 0x0F_u8;
+    assert_eq!(len, 3);
+    assert_eq!(0x04_u8 & !allowed_mask, 0);    // أعلام مسموحة
+    assert_ne!(0x80_u8 & !allowed_mask, 0);    // بتّ محجوز مرفوض
+}
+```
+
+### 3. فصل عمر المخزن `'a` عن عمر الاستعارة `&mut self` في `Cursor<'a>`
+
+عندما يقرأ `Cursor<'a>` شريحةً عبر `take_bytes(&mut self, n) -> Option<&'a [u8]>`، يرتبط الناتج بعمر المخزن الأصلي **`'a`** لا بعمر `&mut self` المؤقت. لذلك ينتهي قفل `&mut cur` فور العودة وتحتفظ بالشرائح المستخرجة معًا (وتثبت سمات `zerocopy` لاحقًا مثل `FromBytes` و `Unaligned` مع `#[repr(C)]` تحويل الترويسات الثابتة بلا حشو خطر):
+
+```rust
+struct Cursor<'a> { buf: &'a [u8] }
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.buf.split_at_checked(n)?;
+        self.buf = tail;
+        Some(head)
+    }
+}
+
+fn main() {
+    let mut cur = Cursor { buf: b"ABCD" };
+    let first = cur.take(2).unwrap();
+    let second = cur.take(2).unwrap(); // لا تعارض استعارة لأن `first` مرتبط بـ `'a`!
+    assert_eq!((first, second), (&b"AB"[..], &b"CD"[..]));
+}
+```
+
+## مثال عملي: دمج اللبنات في محلّل إطار ثنائي صفري النسخ
+
+الآن نجمع `Cursor<'a>` مع `from_be_bytes` وفحص البتّات المحجوزة وسقف الطول `MAX_PAYLOAD` في محلّل إنتاجي يعيد `(Frame<'a>, &'a [u8])`:
+
+```rust
 #[derive(Debug, PartialEq)]
 struct Frame<'a> {
     version: u8,
     flags: u8,
-    payload: &'a [u8], // صفر نسخ: تشير مباشرةً إلى بايتات مخزن الاستقبال الأصلي
+    payload: &'a [u8],
 }
 
 #[derive(Debug, PartialEq)]
-enum ParseError {
-    Truncated,
-    UnsupportedVersion(u8),
-    InvalidFlags(u8),
-    PayloadTooLarge(u16),
-}
+enum ParseError { Truncated, UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16) }
 
 const PROTOCOL_VERSION: u8 = 1;
-const ALLOWED_FLAGS_MASK: u8 = 0x0F; // البتّات الأربعة العليا محجوزة وتُرفَض إن كانت غير صفرية
-const MAX_PAYLOAD: u16 = 1024; // سقف أمني إلزامي ضد هجمات استنزاف الذاكرة
+const ALLOWED_FLAGS_MASK: u8 = 0x0F;
+const MAX_PAYLOAD: u16 = 1024;
 
-// مؤشّر صفري النسخ يقرأ الحقول بالتسلسل من `&'a [u8]` بلا `unsafe` وبلا `panic!`
-struct Cursor<'a> {
-    buf: &'a [u8],
-}
+struct Cursor<'a> { buf: &'a [u8] }
 
 impl<'a> Cursor<'a> {
     fn new(buf: &'a [u8]) -> Self { Self { buf } }
-
     fn take_bytes(&mut self, n: usize) -> Result<&'a [u8], ParseError> {
-        // split_at_checked لا تسبب panic أبدًا مهما كانت الحزمة مقطوعة
         let (head, tail) = self.buf.split_at_checked(n).ok_or(ParseError::Truncated)?;
         self.buf = tail;
         Ok(head)
     }
-
-    fn take_u8(&mut self) -> Result<u8, ParseError> {
-        Ok(self.take_bytes(1)?[0])
-    }
-
+    fn take_u8(&mut self) -> Result<u8, ParseError> { Ok(self.take_bytes(1)?[0]) }
     fn take_u16_be(&mut self) -> Result<u16, ParseError> {
         let b = self.take_bytes(2)?;
-        Ok(u16::from_be_bytes([b[0], b[1]])) // Big-Endian (ترتيب الشبكة)
+        Ok(u16::from_be_bytes([b[0], b[1]]))
     }
-
     fn remaining(&self) -> &'a [u8] { self.buf }
 }
 
 fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
     let mut cur = Cursor::new(input);
     let version = cur.take_u8()?;
-    if version != PROTOCOL_VERSION {
-        return Err(ParseError::UnsupportedVersion(version));
-    }
+    if version != PROTOCOL_VERSION { return Err(ParseError::UnsupportedVersion(version)); }
     let flags = cur.take_u8()?;
-    if flags & !ALLOWED_FLAGS_MASK != 0 {
-        return Err(ParseError::InvalidFlags(flags));
-    }
+    if flags & !ALLOWED_FLAGS_MASK != 0 { return Err(ParseError::InvalidFlags(flags)); }
     let len = cur.take_u16_be()?;
-    if len > MAX_PAYLOAD {
-        return Err(ParseError::PayloadTooLarge(len));
-    }
+    if len > MAX_PAYLOAD { return Err(ParseError::PayloadTooLarge(len)); }
     let payload = cur.take_bytes(usize::from(len))?;
     Ok((Frame { version, flags, payload }, cur.remaining()))
 }
@@ -90,13 +113,10 @@ fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError>
 fn main() {
     let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
     let (frame, remaining) = parse_frame(&raw).unwrap();
-    assert_eq!(frame.version, 1);
-    assert_eq!(frame.flags, 0x04);
-    assert_eq!(frame.payload, b"ok!");
+    assert_eq!((frame.version, frame.flags, frame.payload), (1, 0x04, &b"ok!"[..]));
     assert_eq!(remaining, &[0xFF]);
     assert_eq!(parse_frame(&[0x01, 0x00]), Err(ParseError::Truncated));
     assert_eq!(parse_frame(&[0x01, 0x80, 0x00, 0x00]), Err(ParseError::InvalidFlags(0x80)));
-    println!("frame={frame:?}, remaining={remaining:X?}");
 }
 ```
 

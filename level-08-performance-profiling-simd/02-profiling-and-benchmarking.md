@@ -4,39 +4,69 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة Rust من المبادئ الأولى (آلية التقاط المتغيرات في `FnOnce`/`FnMut`/`Fn`، دلالات حاجز `black_box`، والحساب الالتفافي `wrapping_mul`/`wrapping_add`)، ثم نطبّقها في مثال عملي محمي بـ `black_box` و `criterion`، ثم ننتقل إلى منهجية **Top-Down (TMA)** وفرز عدّادات **`perf`** وضبط ضوضاء القياس، وأخيرًا نقارن أدوات التحليل في Rust.
 
-## تفكيك صياغة Rust من المبادئ الأولى (إغلاقات `FnOnce`/`FnMut`/`Fn` وحاجز `black_box`)
+## التأسيس المتدرّج من الصفر: حاجز `black_box`، الحساب الالتفافي، وإغلاقات القياس
 
-كتابة دوال قياس (`Bencher::iter`) أو دوال عامة عالية الأداء تتطلب فهم ما يولّده المترجم لكل إغلاق (`Closure`) وحاجز تحسين:
+قبل بناء حلقة قياس دقيقة، نبني كل لبنة مستقلة كي تفهم لماذا قد يختفي الكود المقاس تمامًا في وضع `--release`.
 
-- **كيف يترجم المترجم الإغلاق إلى `struct` مجهول؟** يولّد المترجم لكل إغلاق نوعًا فريدًا مجهول الاسم يحوي المتغيرات الملتقَطة كحقول، ويطبّق عليه أوسع سمة ممكنة من الهرمية **`Fn: FnMut: FnOnce`**:
-  - **`FnOnce` (`self` بالملكية):** يستهلك الإغلاق نفسه؛ يلتقط المتغير بالملكية (`Move`) فلا يمكن استدعاؤه إلا **مرة واحدة** (مثل إغلاق ينقل `Vec` إلى `drop` أو دالة مستهلِكة).
-  - **`FnMut` (`&mut self`):** يلتقط المتغير باستعارة حصرية `&mut T` (أو يعدّل حالة داخلية)؛ يمكن استدعاؤه **مرات عديدة متتالية** كما تفعل حلقة القياس `b.iter(...)`، لكنه يمنع نقل ملكية متغير ملتقَط (`E0507`) لأن التكرار الثاني سيجده مُستهلكًا!
-  - **`Fn` (`&self`):** يلتقط المتغيرات باستعارة مشتركة `&T` فقط؛ يمكن استدعاؤه مرارًا وحتى بالتوازي عبر خيوط متعددة.
-- **لماذا `fn sample_loop<F: FnMut() -> u64>(mut f: F)` بالتعميم الساكن بدل `&mut dyn FnMut()`؟**
-  - تمرير **`mut f: F`** يُفعّل **الإرسال الساكن والتخصيص الأحادي (`Static Dispatch & Monomorphization`)**: يولّد المترجم نسخة مخصّصة من `sample_loop` لنوع الإغلاق المحدد ويستطيع **تضمين جسم الإغلاق (`Inlining`)** مباشرةً داخل الحلقة بلا أي تكلفة استدعاء.
-  - أما **`&mut dyn FnMut() -> u64`** فيفرض **إرسالًا ديناميكيًا عبر جدول دوال (`vtable Indirect Call`)** يمنع التضمين ويُضيف عبء قفزة غير مباشرة وتنبؤ تفرّع في كل تكرار، وهو عبء كافٍ لتشويه قياس ميكروي لعمليات تستغرق بضع نانوثوانٍ!
-- **دلالات `std::hint::black_box::<T>(dummy: T) -> T` (وحدود التشبيه):** هي دالة محايدة تُدخل حاجز تحسين مبهم (`Optimization Barrier`) يخبر LLVM: «افترض أن أي كود خارجي قد يقرأ/يكتب هذه القيمة»، فتمنع **Constant Folding** و **Dead-Code Elimination** ورفع الحساب خارج الحلقة (**LICM**).
-  - **أين ينكسر التشبيه؟** `black_box` **ليست** حاجز ذاكرة للمعالج (`Memory Fence` مثل `fence(SeqCst)` أو `mfence`)، و**لا تُفرّغ الكاش**، و**لا تمنع إعادة ترتيب التعليمات داخل المعالج** (`Out-of-Order Execution`)؛ أثرها محصور في محسّن المترجم فقط.
-- **الحساب الالتفافي (`wrapping_mul` / `wrapping_add`):** يُجري الضرب والجمع بمقياس $2^{64}$ دون فحص فيضان ولا `panic!` في وضع `debug`، ما يحفظ حتمية دوال القياس والاختبار عبر وضعَي `debug` و `--release` معًا.
+### 1. لماذا نستخدم `wrapping_mul` و `wrapping_add` في دوال القياس؟
+
+عمليات الضرب والجمع القياسية تطلق `panic!` عند الفيضان في وضع `debug` وتلتفّ في `--release`. استخدام **`wrapping_mul`** و **`wrapping_add`** يحافظ على سلوك حتمي متطابق في الوضعين معًا بلا فحوص فيضان إضافية:
+
+```rust
+fn sum_squares(xs: &[u64]) -> u64 {
+    xs.iter().map(|&x| x.wrapping_mul(x)).fold(0u64, u64::wrapping_add)
+}
+
+fn main() {
+    assert_eq!(sum_squares(&[2, 3, 4]), 29);
+}
+```
+
+### 2. منع خداع المحسّن عبر `std::hint::black_box` (وحدود هذا الحاجز)
+
+في وضع `--release` قد يحسب LLVM دالةً ذات مدخلات ثابتة وقت الترجمة (**Constant Folding**) أو يحذفها تمامًا إن لم تُستخدم نتيجتها (**Dead-Code Elimination**). تُدخل **`black_box`** حاجزًا للمحسّن فقط (ليست حاجز ذاكرة للمعالج ولا تفرّغ الكاش) فيُجبر الكود على التنفيذ الفعلي:
+
+```rust
+use std::hint::black_box;
+
+fn main() {
+    let input = black_box(7u64);
+    let out = black_box(input.wrapping_mul(input));
+    assert_eq!(out, 49);
+}
+```
+
+### 3. إغلاقات القياس: `FnOnce` مقابل `FnMut` والإرسال الساكن `<F: FnMut()>`
+
+يولّد المترجم لكل إغلاق `struct` مجهولًا يطبّق أوسع سمة من **`Fn: FnMut: FnOnce`** (`FnOnce` يستهلك القيمة بالملكية مرة واحدة، بينما **`FnMut`** يُستدعى مرارًا داخل حلقة القياس `b.iter(...)`). وتمرير **`F: FnMut() -> u64`** بالتعميم الساكن يسمح بتضمين الإغلاق (`Inlining`) بدل دفع عبء قفزة غير مباشرة عبر `&mut dyn FnMut()` تشوّه قياس النانوثوانٍ:
+
+```rust
+fn sample_loop<F: FnMut() -> u64>(iters: usize, mut f: F) -> u64 {
+    (0..iters).fold(0u64, |acc, _| acc.wrapping_add(f()))
+}
+
+fn main() {
+    let mut counter = 0u64;
+    let total = sample_loop(3, || { counter += 1; counter });
+    assert_eq!(total, 6);
+}
+```
 
 ## مثال عملي: قياس دقيق يتجنب خداع Dead-Code Elimination عبر `black_box`
+
+نجمع الآن `Instant::now()` مع `sum_squares` وتغليف المدخل والمخرج بـ `black_box` لقياس وقت التنفيذ الحقيقي:
 
 ```rust
 use std::hint::black_box;
 use std::time::Instant;
 
 fn sum_squares(xs: &[u64]) -> u64 {
-    // نستخدم fold مع wrapping_add بدل .sum() لأن .sum() يطلق panic! عند الفيضان في وضع debug
-    xs.iter()
-        .map(|&x| x.wrapping_mul(x))
-        .fold(0u64, u64::wrapping_add)
+    xs.iter().map(|&x| x.wrapping_mul(x)).fold(0u64, u64::wrapping_add)
 }
 
 fn main() {
     let data: Vec<u64> = (1..=10_000).collect();
-
     let start = Instant::now();
-    // black_box يمنع المترجم من حذف الحساب أو حسابه مسبقًا وقت الترجمة (Constant Folding)
     let result = black_box(sum_squares(black_box(&data)));
     let elapsed = start.elapsed();
 

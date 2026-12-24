@@ -9,21 +9,50 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة Rust المستخدمة في التتبع وحراسة الحدود قبل المثال العملي، ثم نقارن **Miri** ومعقّمات LLVM (`ASan`/`TSan`/`MSan`) وتفريغ النواة (`Core Dumps`) ومتى تستخدم كل أداة، ونختم بالأخطاء الشائعة والتحدي.
 
-## تفكيك صياغة Rust من المبادئ الأولى (`impl fmt::Display`، `checked_add?`، و `#[tracing::instrument]`)
+## التأسيس المتدرّج من الصفر: حراسة حدود FFI ثم التتبع المهيكَل
 
-قبل قراءة مثال سياق التتبع وحارس حدود FFI، إليك التراكيب الأربع التي يعتمد عليها الكود:
+قبل ربط حارس الحدود بسياق التتبع (`Span`)، نبني كل فكرة منفصلة في بضعة أسطر.
 
-- **`fields: impl fmt::Display` في `Span::event`:** معامل عام مختصر يقبل أي نوع يطبّق `Display` (سواء كان `&str` مثل `"offset=1 len=2"` أو `String` من `format!(...)`) عبر إرسال ثابت بلا تخصيص `Box<dyn Display>`.
-- **`struct Span<'a>` و `impl<'a> Span<'a>`:** يربط العمر `'a` حقل `name: &'a str` بعمر النص المستعار؛ ويمكن الاستعاضة عن تكراره بتوقيع `Span<'_>` متى لم يحتج الناتج لإرجاع `'a`.
-- **`let end = offset.checked_add(len)?;` + `(end <= cap).then_some(end)`:** تُرجع `checked_add` القيمة `None` عند فيضان `usize` بدل الالتفاف الصامت، ثم يتحقّق `then_some` من عدم تجاوز النهاية لسعة المخزن `cap` ويُرجع `Option<usize>` بلا `panic!`.
-- **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`:** ماكرو سمة يلفّ الدالة بـ `Span` تلقائيًا (كما سنرى في مثال `tracing` أدناه)؛ تحجب `skip(...)` المعاملات الحساسة عن السجلات، والبادئة **`%`** قبل `id` تفرض تنسيقه عبر سمة **`Display`** (بينما **`?`** تستخدم **`Debug`**).
+### 1. حارس حدود مقاوم للفيضان قبل عبور FFI (`checked_add` و `then_some`)
 
-## مثال عملي: سياق تتبع مهيكَل (`Span`) + حارس حدود آمن لبيانات FFI
+أخطر أخطاء الذاكرة التي يصيدها **ASan** عبر حدود C هي القراءة خارج المخزن بسبب فيضان `offset + len`. نمنعها قبل `unsafe` باستخدام **`checked_add`** (تُرجع `None` عند الفيضان) ثم **`then_some`** للتحقّق من بقاء النهاية داخل السعة `cap`:
+
+```rust
+fn checked_ffi_extent(cap: usize, offset: usize, len: usize) -> Option<usize> {
+    let end = offset.checked_add(len)?;
+    (end <= cap).then_some(end)
+}
+
+fn main() {
+    assert_eq!(checked_ffi_extent(4, 1, 2), Some(3));
+    assert_eq!(checked_ffi_extent(4, usize::MAX, 1), None);
+}
+```
+
+### 2. تمرير حقول السجل بلا تخصيص ديناميكي (`impl fmt::Display`)
+
+في التتبع المهيكَل (`tracing`) نربط كل حدث بسياق العملية (`Span<'a>`). بقبول المعامل **`fields: impl fmt::Display`** نمرّر `&str` أو `String` عبر إرسال ثابت بلا `Box<dyn Display>`؛ ولاحقًا في ماكرو `#[tracing::instrument(skip(secret), fields(req_id = %id))]` تحجب `skip` الأسرار وتفرض `%` تنسيق `Display` (بينما `?` تستخدم `Debug`):
 
 ```rust
 use std::fmt;
 
-// نمذجة فكرة Span في `tracing`: ربط كل حدث بسياق العملية (request_id) بدل نصوص مبعثرة
+fn log_event(req_id: u64, fields: impl fmt::Display) {
+    println!("req_id={req_id} {fields}");
+}
+
+fn main() {
+    log_event(9042, "status=ok");
+    log_event(9042, format!("bytes={}", 64));
+}
+```
+
+## مثال عملي: سياق تتبع مهيكَل (`Span`) + حارس حدود آمن لبيانات FFI
+
+نجمع الآن `Span<'a>` مع `checked_ffi_extent` لتسجيل قرار قبول النطاق أو رفضه بوضوح مع معرّف الطلب:
+
+```rust
+use std::fmt;
+
 struct Span<'a> {
     name: &'a str,
     req_id: u64,
@@ -36,7 +65,6 @@ impl<'a> Span<'a> {
     }
 }
 
-// دالة تحقق حدود قبل تمرير نطاق إزاحة وطول إلى مكتبة C عبر FFI (تمنع Buffer Over-read الذي يصيده ASan)
 fn checked_ffi_extent(cap: usize, offset: usize, len: usize) -> Option<usize> {
     let end = offset.checked_add(len)?;
     (end <= cap).then_some(end)

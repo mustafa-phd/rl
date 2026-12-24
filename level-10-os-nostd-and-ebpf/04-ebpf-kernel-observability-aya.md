@@ -33,7 +33,26 @@
   offset=0         offset=14     l3_off=14+4*n    ext_off (IPv6)    l4_off (إثبات ptr+len <= end)
 ```
 
-### 1) تقشير طبقة `Ethernet` ووسوم `802.1Q` / `QinQ` بحلقة محدودة السقف
+### 1أ) قراءة بايتَين من الحزمة بلا `panic!` (شرط مدقّق eBPF الأساسي)
+
+قبل تقشير وسوم `VLAN`، نعزل بدائية قراءة حقل `EtherType` ذي البايتَين بترتيب الشبكة (`Big-Endian`) عبر **`checked_add`** و **`.get(..)`** كي لا يبقى أي مسار `panic!` يرفضه مدقّق النواة:
+
+```rust
+fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
+    let b = pkt.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn main() {
+    let eth = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00];
+    assert_eq!(read_be_u16(&eth, 12), Some(0x0800)); // IPv4
+    assert_eq!(read_be_u16(&eth, 13), None);         // مبتور -> Fail-Closed
+}
+```
+
+### 1ب) تقشير طبقة `Ethernet` ووسوم `802.1Q` / `QinQ` بحلقة محدودة السقف
+
+نبني الآن فوق `read_be_u16` حلقةً محدودة السقف (`0..MAX_VLAN_TAGS`) يثبت مدقّق eBPF توقفها ساكنًا، وترفض أي حزمة مكدّسة بأكثر من وسمَين بـ `None` (سياسة Fail-Closed):
 
 ```rust
 const ETH_HLEN: usize = 14;

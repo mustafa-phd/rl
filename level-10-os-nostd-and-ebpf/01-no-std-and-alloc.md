@@ -4,24 +4,42 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة `#![no_std]` و`core::fmt::Write` وتعميم الثوابت `<const N: usize>`، ثم نطبّقها في مثال `StackLog` وهيكل الإقلاع المجرد، ثم نشرح مخطط الرابط (`Linker Script`) ونقارن `core` و`alloc` و`std`، ونغطي الحزم مزدوجة الوضع ومجموعات `heapless` وآلة الحالة المختومة (`SecureFrame`).
 
-## تفكيك صياغة `#![no_std]` من المبادئ الأولى (`core::fmt::Write`، `<const N: usize>`، و `const fn`)
+## التأسيس المتدرّج من الصفر: بدائيات `core` بلا `Heap` ولا نظام تشغيل
 
-قبل كتابة أول مخزن سجلّات بلا نظام تشغيل، تعتمد شيفرة `no_std` على أربع بدائيات أساسية في `core`:
+في بيئة `#![no_std]` (ومع `#![forbid(unsafe_code)]` لحظر أي `unsafe` على مستوى الحزمة)، لا وجود لـ `String` أو `Vec` من `std`. نبني مخزن السجلّات خطوةً بخطوة من لبنتين في `core`.
 
-- **السمات الداخلية `#![no_std]` و `#![forbid(unsafe_code)]`:** تمنع `#![no_std]` ربط المكتبة القياسية `std` وتبقيك على `core` وحدها، بينما تمنع `#![forbid(unsafe_code)]` أي كتلة `unsafe` في الحزمة كاملةً وقت الترجمة.
-- **سمة `core::fmt::Write`:** واجهة تنسيق نصية خالصة في `core` (بلا `Heap` ولا `io::Error`) تتيح استخدام ماكرو `write!` مباشرةً فوق أي مخزن ذاكري عبر تطبيق دالة واحدة هي `write_str(&mut self, s: &str) -> fmt::Result`.
-- **تعميم الثوابت `<const N: usize>`:** يثبّت سعة المصفوفة `[u8; N]` داخل النوع نفسه وقت الترجمة، فتُخزَّن البيانات بالكامل على المكدّس (`Stack`) أو في `.bss` دون أي مخصّص Heap.
-- **الدالة الثابتة `const fn new() -> Self`:** تتيح تهيئة الهيكل وقت الترجمة داخل متغيّر `static` أو `const` دون تشغيل كود تهيئة قبل الإقلاع.
+### 1. مخزن ثابت السعة على المكدّس (`<const N: usize>` + `const fn`)
 
-## مثال عملي
-
-يوضح المثال التالي مخزن سجلّات ثابت السعة على المكدّس (`StackLog<const N: usize>`) يعتمد على `core` فقط ويدعم ماكرو التنسيق `write!` دون أي تخصيص Heap أو استدعاء نظام تشغيل:
+يثبّت تعميم الثوابت **`<const N: usize>`** سعة المصفوفة `[u8; N]` داخل النوع وقت الترجمة، وتتيح **`const fn new()`** تهيئتها في `.bss` أو على المكدّس بلا أي مخصّص `Heap`:
 
 ```rust
-// كود يعتمد على `core` فقط (صالح للعمل في #![no_std] دون أي Heap أو OS!)
+struct StackLog<const N: usize> {
+    buf: [u8; N],
+    used: usize,
+}
+
+impl<const N: usize> StackLog<N> {
+    const fn new() -> Self { Self { buf: [0; N], used: 0 } }
+    fn as_bytes(&self) -> &[u8] { &self.buf[..self.used] }
+}
+
+fn main() {
+    let log = StackLog::<16>::new();
+    assert_eq!(log.as_bytes().len(), 0);
+}
+```
+
+### 2. تنسيق النصوص بـ `core::fmt::Write` دون تخصيص
+
+توفّر **`core::fmt::Write`** ماكرو `write!` كاملًا فوق أي مخزن يطبّق دالة واحدة هي `write_str(&mut self, s: &str) -> fmt::Result`؛ فإذا امتلأ المخزن تعيد `Err(fmt::Error)` دون `panic!`.
+
+## مثال عملي: مخزن سجلّات `StackLog<const N: usize>` بـ `core` فقط
+
+نجمع الآن المصفوفة الثابتة `StackLog<N>` مع تطبيق `core::fmt::Write` و `core::str::from_utf8` لتنسيق سجل إقلاع كامل بصفر تخصيص:
+
+```rust
 use core::fmt::{self, Write};
 
-// مخزن سجلّات ثابت الحجم على Stack بديل عن String في بيئات no_std
 struct StackLog<const N: usize> {
     buf: [u8; N],
     used: usize,
@@ -46,8 +64,8 @@ impl<const N: usize> Write for StackLog<N> {
 
 fn main() {
     let mut log = StackLog::<32>::new();
-    write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
-    println!("{}", log.try_as_str().unwrap());
+    write!(&mut log, "boot: cpu={} ok", 0).unwrap();
+    assert_eq!(log.try_as_str().unwrap(), "boot: cpu=0 ok");
 }
 ```
 

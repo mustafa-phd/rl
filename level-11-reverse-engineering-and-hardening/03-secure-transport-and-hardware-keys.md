@@ -8,17 +8,78 @@
 > - **نطاق `11.3`:** المرجع القياسي للنقل الآمن (**TLS 1.3**، **QUIC**، **Noise**) وداخليات المفاتيح العتادية (`HSM`/`TPM 2.0`/`PKCS#11`).
 > - **مراجع المستوى 9:** لتأطير السلك و`Cursor<'a>` و`MTU`/`MSS` راجع [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md)، ولتشفير `AEAD` المغلَّف (`Wrap-Before-Encrypt`) راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
-## التأسيس اللغوي: المقابض المعتمة، `Box<dyn Signer>`، و `Arc<Mutex<Session>>`
+## التأسيس التدريجي (من سالب المطلق): المقابض المعتمة، `Box<dyn Signer>`، و `Arc<Mutex<Session>>`
 
-قبل قراءة مثالي المحاكاة وربط `rustls` عبر `cryptoki`، افهم لماذا نختار هذه الأنواع بالذات لحراسة المفاتيح العتادية:
+قبل قراءة مثالي المحاكاة وربط `rustls` عبر `cryptoki`، لنبنِ الأنواع الثلاثة التي تحرس المفاتيح العتادية واحدًا تلو الآخر:
 
-- **`Box<dyn Signer>` (كائن سمة مملوك على الكومة):** الدالة `SigningKey::choose_scheme` تُعيد مُوقِّعًا يختاره التطبيق وقت التشغيل (قد يكون `Pkcs11Key` أو مفتاح `TPM` أو مفتاح برمجي) دون أن تعرف `rustls` حجمه وقت الترجمة. بخلاف `&dyn` المستعار في الدرس 11.1، فإن **`Box<dyn Signer>`** يملك الكائن على الـ Heap مع مؤشر سمين `(data_ptr, vtable_ptr)` فتستطيع `rustls` نقله والاحتفاظ به طوال مدة المصافحة ثم تحريره تلقائيًا عند `Drop`.
-- **`Arc<Mutex<Session>>` (ملكية مشتركة آمنة للخيوط + تعديل داخلي حصري):** خادم `rustls` يعالج مئات مصافحات TLS بالتوازي عبر خيوط متعددة، بينما جلسة PKCS#11 (`Session`) ليست آمنة للاستدعاء المتزامن المباشر (`!Sync`). لذلك نجمع بين طبقتين:
-  - **`Arc`** (عدّاد مراجع ذرّي): يتيح مشاركة الجلسة نفسها عبر كل `Pkcs11Key` يُنشأ في `choose_scheme` عبر `Arc::clone(&self.session)` (نسخ مؤشر وزيادة عدّاد فقط بلا فتح جلسة HSM جديدة).
-  - **`Mutex`**: يضمن دخول خيط واحد فقط في اللحظة الواحدة لتنفيذ `session.sign(...)` داخل العتاد، ويحوّل التعديل المشترك إلى استبعاد متبادل آمن وقت التشغيل.
-  - **تحذير إنتاجي (`Session Pool` و `fork()`):** تغليف جلسة واحدة في `Arc<Mutex<Session>>` يُسلسِل (**serialize**) جميع مصافحات TLS على خيط واحد في اللحظة، ما يخلق عنق زجاجة حادًا في عدد الاتصالات بالثانية (**CPS**). في الإنتاج، استخدم **مجمّع جلسات HSM (`Session Pool`)** لتوزيع التوقيعات بالتوازي عبر جلسات متعددة، واحذر من استدعاء `fork()` بعد `C_Initialize` مع مكتبات `PKCS#11` لأن مواصفة PKCS#11 تُبطل الجلسات والمقابض الموروثة في العملية الابنة وتتطلب إعادة تهيئة نظيفة.
-- **`&'static str`:** مرجع لسلسلة نصية تعيش طوال عمر البرنامج (مخزَّنة في `.rodata` بلا أي تخصيص Heap)، مثالي لتسميات المفاتيح الثابتة (`"tls-server-ed25519"`) ورسائل الأخطاء الثابتة في المسارات الحرجة.
-- **دلالات النقل (`Move Semantics` — `E0382`):** عدم اشتقاق `Copy` أو `Clone` على `VaultKeyRef` يجعل المقبض **موردًا فريدًا** يُنقل مرة واحدة فقط؛ أي محاولة لتكراره عبر مسارين متوازيين يوقفها المترجم فورًا بالخطأ `E0382`.
+### اللبنة 1: المقبض المعتم (`VaultKeyRef`) ودلالات النقل الحصرية
+
+المقبض المعتم لا يحمل أي بايتات سرية في ذاكرة العملية؛ بل يحمل معرّف الخانة (`slot_id`) وتسمية ثابتة من نوع **`&'static str`** (تعيش في قسم `.rodata` بلا تخصيص كومة).
+
+بعدم اشتقاق `Copy` أو `Clone` يصبح المقبض **موردًا فريدًا** يُنقل مرة واحدة فقط، فيوقف المترجم أي محاولة لتكراره بالخطأ `E0382`:
+
+```rust
+struct VaultKeyRef {
+    slot_id: u32,
+    key_label: &'static str, // نص ثابت في .rodata بلا تخصيص Heap
+}
+
+fn consume_handle(handle: VaultKeyRef) -> (u32, &'static str) {
+    (handle.slot_id, handle.key_label)
+}
+
+fn main() {
+    let key_ref = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
+    assert_eq!(consume_handle(key_ref), (1, "tls-server-ed25519"));
+}
+```
+
+### اللبنة 2: كائن السمة المملوك على الكومة (`Box<dyn Signer>`)
+
+في `rustls`، تُعيد الدالة `SigningKey::choose_scheme` مُوقِّعًا يختاره التطبيق وقت التشغيل (مفتاح PKCS#11 أو TPM أو برمجي) دون أن تعرف `rustls` حجمه وقت الترجمة.
+
+بخلاف `&dyn` المستعار في الدرس 11.1، يملك **`Box<dyn Signer>`** الكائن على الكومة عبر مؤشر سمين `(data_ptr, vtable_ptr)` فتستطيع المكتبة الاحتفاظ به طوال المصافحة ثم تحريره تلقائيًا عند `Drop`:
+
+```rust
+trait DigestSigner {
+    fn scheme_name(&self) -> &'static str;
+}
+
+struct Ed25519Handle;
+impl DigestSigner for Ed25519Handle {
+    fn scheme_name(&self) -> &'static str { "ED25519" }
+}
+
+fn choose_signer() -> Box<dyn DigestSigner> {
+    Box::new(Ed25519Handle)
+}
+
+fn main() {
+    let signer = choose_signer();
+    assert_eq!(signer.scheme_name(), "ED25519");
+}
+```
+
+### اللبنة 3: مشاركة جلسة HSM بأمان عبر الخيوط (`Arc<Mutex<Session>>`)
+
+يعالج خادم `rustls` مئات مصافحات TLS بالتوازي، بينما جلسة PKCS#11 (`Session`) ليست آمنة للاستدعاء المتزامن المباشر (`!Sync`). نجمع لذلك طبقتين: **`Arc`** لمشاركة الجلسة عبر عدّاد مراجع ذرّي (`Arc::clone` بلا فتح جلسة HSM جديدة)، و **`Mutex`** لضمان دخول خيط واحد فقط في اللحظة لتنفيذ التوقيع:
+
+```rust
+use std::sync::{Arc, Mutex};
+
+struct MockSession { signed_count: u32 }
+
+fn main() {
+    let session = Arc::new(Mutex::new(MockSession { signed_count: 0 }));
+    let worker_ref = Arc::clone(&session); // نسخ مؤشر وزيادة عدّاد ذرّي فقط
+    worker_ref.lock().unwrap().signed_count += 1;
+    assert_eq!(session.lock().unwrap().signed_count, 1);
+}
+```
+
+> **تحذير إنتاجي (`Session Pool` و `fork()`):** تغليف جلسة واحدة في `Arc<Mutex<Session>>` يُسلسِل (**serialize**) جميع مصافحات TLS على خيط واحد، ما يخلق عنق زجاجة في عدد الاتصالات بالثانية (**CPS**). في الإنتاج استخدم **مجمّع جلسات HSM (`Session Pool`)**، واحذر من `fork()` بعد `C_Initialize` لأن مواصفة PKCS#11 تُبطل الجلسات الموروثة في العملية الابنة وتتطلب إعادة تهيئة نظيفة.
+
+الآن نجمع المقبض المعتم والسمة في مثال متكامل يحاكي توقيع `HSM` دون خروج أي مفتاح إلى RAM:
 
 ## مثال عملي: مقبض مفتاح عتادي معتم (`HSM`/`PKCS#11`) يمنع خروج المفتاح إلى RAM
 

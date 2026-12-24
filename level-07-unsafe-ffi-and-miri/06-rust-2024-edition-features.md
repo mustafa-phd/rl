@@ -10,13 +10,47 @@
 - **سباقات POSIX في البيئة:** لماذا أصبحت `std::env::set_var` و`remove_var` دوال `unsafe fn`.
 - **ارتداد نوع `Never` (`!`) وأثره على المتانة:** لماذا يُغيّر ارتداد `!` بدل `()` سلوك الدوال المعمّمة و`unsafe` (مثل `mem::zeroed` و`ptr::read`).
 
+## التأسيس المتدرّج من الصفر: قواعد Rust 2024 على حدود الرابط و FFI
+
+بدل عرض أربع قواعد جديدة في كتلة واحدة، نختبر كل قاعدة من قواعد **Rust 2024** في أصغر مثال مستقل.
+
+### 1. سمات الرابط الخطرة تتطلّب `#[unsafe(...)]`
+
+تصادم أسماء الرموز عند الربط يسبّب UB صامتًا؛ لذلك يفرض Rust 2024 تغليف **`no_mangle`** و **`export_name`** داخل `#[unsafe(...)]`:
+
+```rust
+use std::ffi::c_int;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn clamp_percent_c(v: c_int) -> c_int {
+    v.clamp(0, 100)
+}
+
+fn main() {
+    assert_eq!(clamp_percent_c(150), 100);
+}
+```
+
+### 2. حرفيات نصوص C وقت الترجمة (`c"..."`)
+
+تُنشئ الحرفية **`c"rust2024"`** مرجع `&'static CStr` منتهيًا ببايت `\0` وقت الترجمة بصفر تخصيص، وجاهزًا للتمرير إلى دوال C عبر `.as_ptr()`:
+
+```rust
+use std::ffi::CStr;
+
+fn main() {
+    let label: &'static CStr = c"rust2024";
+    assert_eq!(label.to_bytes().len(), 8);
+}
+```
+
+### 3. `unsafe extern "C"` مع التمييز بين `safe fn` و `unsafe fn`
+
+تُغلف كتلة الاستيراد نفسها بـ **`unsafe extern "C"`** لأن خطأ توقيع الـ ABI يُحدث UB. وداخلها يمكنك وسم الدوال الكلّية الخالية من الشروط المسبقة بـ **`safe fn`** لتُستدعى بلا كتلة `unsafe`، بينما تبقى الدوال المشروطة (مثل `abs` و `strlen`) **`unsafe fn`**.
+
 ## مثال عملي: `unsafe extern "C"` وسمات الرابط `#[unsafe(...)]`
 
-قبل قراءة المثال، تعرّف على التراكيب الأربع الجديدة التي يفرضها **Rust 2024** على حدود الرابط وFFI:
-
-- **`#[unsafe(no_mangle)]` و `#[unsafe(export_name = "...")]`:** تُصدّران الدالة باسم رمز غير مشوّه أو اسم مخصّص؛ ولأن تصادم الأسماء يسبّب UB وقت الربط، يُشترط وسمهما بـ `unsafe(...)`.
-- **`unsafe extern "C" { ... }` مع `safe fn` و `#[link_name = "..."]`:** تُغلف الكتلة كاملة بـ `unsafe` لأن خطأ التوقيع الثنائي UB، ثم تُعلَّم الدوال الكلّية الخالية من الشروط المسبقة بـ `safe fn` (فتُستدعى بلا كتلة `unsafe`) بينما تبقى الدوال المشروطة `unsafe fn`؛ وتربط `#[link_name]` اسم الدالة في Rust برمز الرابط الفعلي.
-- **حرفيات نصوص C (`c"rust2024"`):** تُنتج مرجع `&'static CStr` منتهيًا ببايت `\0` وقت الترجمة بصفر تخصيص، وجاهزًا للتمرير عبر `.as_ptr()` إلى دوال C مثل `strlen`.
+نجمع الآن التصدير بـ `#[unsafe(no_mangle)]` و `#[unsafe(export_name)]` مع استيراد `safe fn` و `unsafe fn` وحرفية `c"rust2024"`:
 
 ```rust
 use std::ffi::{c_char, c_int};
@@ -24,11 +58,8 @@ use std::ffi::{c_char, c_int};
 mod c_abi {
     use std::ffi::c_int;
 
-    // في Rust 2024: السمات التي تؤثّر في رموز الرابط تتطلب وسم `unsafe(...)` صراحةً
     #[unsafe(no_mangle)]
-    pub extern "C" fn clamp_percent_c(v: c_int) -> c_int {
-        v.clamp(0, 100)
-    }
+    pub extern "C" fn clamp_percent_c(v: c_int) -> c_int { v.clamp(0, 100) }
 
     #[unsafe(export_name = "rl_add_saturating_c")]
     pub extern "C" fn add_saturating_internal(a: c_int, b: c_int) -> c_int {
@@ -36,31 +67,22 @@ mod c_abi {
     }
 }
 
-// في Rust 2024: إعلان كتلة `extern` نفسها يتطلب `unsafe` لأن توقيع ABI خاطئ يسبّب UB
 unsafe extern "C" {
-    // ✅ دالتان كليّتان (Total) بلا شروط مسبقة ولا تفريغ panic عبر C ABI
     safe fn clamp_percent_c(v: c_int) -> c_int;
     #[link_name = "rl_add_saturating_c"]
     safe fn add_saturating_c(a: c_int, b: c_int) -> c_int;
-
-    // ⚠️ تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضان عدد صحيح بإشارة (UB) في ISO C
     unsafe fn abs(x: c_int) -> c_int;
-    // ⚠️ تبقى unsafe لأن strlen تشترط مؤشّرًا غير صفري لبايتات منتهية بـ NUL
     unsafe fn strlen(s: *const c_char) -> usize;
 }
 
 fn main() {
-    // SAFETY: القيمة `-9` ليست `c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
+    // SAFETY: `-9 != c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
     let mag = unsafe { abs(-9) };
-    // استدعاءان آمنان بلا كتلة `unsafe` لأنهما مُعلنان `safe fn` وكلّيان على كل `c_int`
     let pct = clamp_percent_c(mag * 20);
     let clamped = add_saturating_c(c_int::MAX, 10);
-
     // SAFETY: `c"rust2024"` نص C ثابت ومنتهٍ ببايت NUL صالح طوال استدعاء `strlen`.
     let c_len = unsafe { strlen(c"rust2024".as_ptr()) };
-
     assert_eq!((pct, clamped, c_len), (100, c_int::MAX, 8));
-    println!("pct={pct} | clamped={clamped} | c_len={c_len}");
 }
 ```
 
