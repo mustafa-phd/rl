@@ -269,14 +269,28 @@ mod sealed {
 /// سمة مختومة لحالة قناة الختم [`AeadSealer`] تمنع اختلاق حالات خارجية.
 pub trait SessionState: sealed::SealedSessionState {}
 
-/// حالة قناة ختم نشطة تسمح بالختم (`seal`).
-pub struct Active;
+/// حالة قناة ختم نشطة تسمح بالختم (`seal`) — علامة صفرية الحجم غير قابلة للإنشاء خارجيًا.
+///
+/// ```compile_fail,E0423
+/// use level_09_crypto_pqc::aead::Active;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Active(());
+/// ```
+pub struct Active(());
 
 impl sealed::SealedSessionState for Active {}
 impl SessionState for Active {}
 
-/// حالة قناة ختم بلغت حدّ الرسائل وتتطلب تدوير المفتاح (`rekey`) قبل أي تشفير جديد.
-pub struct RekeyNeeded;
+/// حالة قناة ختم بلغت حدّ الرسائل وتتطلب تدوير المفتاح (`rekey`) قبل أي تشفير جديد — علامة صفرية الحجم غير قابلة للإنشاء خارجيًا.
+///
+/// ```compile_fail,E0423
+/// use level_09_crypto_pqc::aead::RekeyNeeded;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = RekeyNeeded(());
+/// ```
+pub struct RekeyNeeded(());
 
 impl sealed::SealedSessionState for RekeyNeeded {}
 impl SessionState for RekeyNeeded {}
@@ -1019,6 +1033,8 @@ mod tests {
         assert_zeroize_on_drop::<NonceSequence>();
         assert_zeroize_on_drop::<AeadSealer<Active>>();
         assert_zeroize_on_drop::<AeadSealer<RekeyNeeded>>();
+        assert_eq!(std::mem::size_of::<Active>(), 0);
+        assert_eq!(std::mem::size_of::<RekeyNeeded>(), 0);
         assert_zeroize_on_drop::<AeadOpener>();
         assert_zeroize_on_drop::<AesGcmOutboundNonce>();
         assert_zeroize_on_drop::<AesGcmInboundNonce>();
