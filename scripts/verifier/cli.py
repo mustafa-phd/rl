@@ -100,6 +100,7 @@ from verifier.markdown_checks import (
     verify_len_structure,
     verify_lesson_bullet_length,
     verify_lesson_code_block_governance,
+    verify_lesson_01_pedagogical_ordering,
     verify_lesson_prose_length,
     verify_lesson_readme_backlink,
     verify_lesson_table_row_length,
@@ -543,6 +544,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if run_standard and is_lesson:
                     verify_lesson_code_block_governance(
                         md_file, text, rust_blocks, repo_root, errors
+                    )
+                    verify_lesson_01_pedagogical_ordering(
+                        md_file, rust_blocks, repo_root, errors
                     )
                     verify_duplicate_ct_eq_definitions(
                         md_file, rust_blocks, repo_root, errors

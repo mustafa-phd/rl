@@ -31,31 +31,39 @@ fn main() {
 }
 ```
 
-## مثال عملي
+## مثال عملي: ربط `'a` صراحةً مقابل الاستنتاج التلقائي (`Elision`)
+
+### 1. دالة تستقبل مرجعَين وتعيد مرجعًا (`<'a>`)
+
+عندما تستقبل الدالة مرجعَين (`a` و `b`) وتعيد مرجعًا واحدًا، لا يعرف المترجم أيهما سيُرجع؛ لذا نعلن معامل مدة صلاحية **`<'a>`** ونضعه على المدخلَين والمخرج لنخبر مدقق الاستعارة أن المرجع المُرجَع صالح في **تقاطع عمرَي `a` و `b`** (الأقصر منهما):
 
 ```rust
-// 'a تعني: المرجع المُرجَع صالح فقط في تقاطع عمرَي a و b (الأقصر منهما)
 fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
     if a.len() >= b.len() { a } else { b }
 }
 
-// معامل مرجعي واحد فقط: يطبّق المترجم القاعدة 2 من Elision ويربط عمر الإرجاع بـ raw تلقائيًا
-// نستخدم get(..len) بدل &raw[..len] لتجنّب panic! إذا كانت len أكبر من طول الحزمة غير الموثوقة
+fn main() {
+    let s1 = String::from("systems");
+    let s2 = "rust"; // &'static str يعيش طوال البرنامج
+    let res = longest(s1.as_str(), s2);
+    println!("الأطول: {res}");
+}
+```
+
+### 2. معامل مرجعي واحد: استنتاج تلقائي (`Elision`) دون كتابة `'a`
+
+أما عندما يوجد **معامل مرجعي واحد فقط** (`raw: &[u8]`)، فيربط المترجم عمر المخرج بعمر `raw` تلقائيًا (القاعدة 2 من Elision) دون الحاجة لكتابة `'a`. ونستخدم `raw.get(..len)` بدل `&raw[..len]` لإرجاع `None` بأمان إذا كانت `len` أكبر من طول الحزمة:
+
+```rust
 fn packet_header(raw: &[u8], len: usize) -> Option<&[u8]> {
     raw.get(..len)
 }
 
 fn main() {
-    let s1 = String::from("systems");
-    let s2 = "rust"; // نوعه &'static str (مُضمّن في .rodata ويعيش طوال عمر البرنامج)
-    let res = longest(s1.as_str(), s2);
-    println!("الأطول: {res}");
-
     let raw = [0xDE, 0xAD, 0xBE, 0xEF];
-    let header = packet_header(&raw, 2);
-    assert_eq!(header, Some(&[0xDE, 0xAD][..]));
-    assert_eq!(packet_header(&raw, 64), None); // حزمة مقطوعة: None بأمان دون panic!
-    println!("الترويسة: {:X?}", header);
+    assert_eq!(packet_header(&raw, 2), Some(&[0xDE, 0xAD][..]));
+    assert_eq!(packet_header(&raw, 64), None); // حزمة مقطوعة بلا panic!
+    println!("الترويسة: {:X?}", packet_header(&raw, 2));
 }
 ```
 

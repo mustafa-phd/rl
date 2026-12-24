@@ -2293,9 +2293,14 @@ _PEDAGOGICAL_COMPOUND_ASSIGN_RE = re.compile(
 _PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE = re.compile(
     r"`(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64|bool|char|&str|\[u8;\s*\d+\]|Vec<[^>]*>|String)`"
 )
+_PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE = re.compile(
+    r"(?<!\w)-?\d+(?:_\d+)*(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)\b"
+)
+_PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE = re.compile(r"\b\d+_\d+(?:_\d+)*\b")
 _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE = re.compile(
     r"(?::\s*(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64|bool|char|&str)\b"
-    r"|\b\d+(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64)\b)"
+    r"|\b\d+(?:_\d+)*(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64)\b"
+    r"|\b\d+_\d+(?:_\d+)*\b)"
 )
 _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE = re.compile(
     r"(?:\bconst\s+[A-Z_]|\bstatic\s+[A-Z_])"
@@ -2319,8 +2324,15 @@ _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE = re.compile(
 )
 _PEDAGOGICAL_L1_2_CLOSURE_RE = re.compile(r"(?:\(\s*|\bmove\s+)\|[^|\n]{0,30}\|")
 
-_L1_1_TYPES_HEADING_RE = re.compile(r"^##\s+.*(?:الأنواع الأساسية|Primitive)", re.I)
-_L1_1_CONST_STATIC_HEADING_RE = re.compile(r"^##\s+.*(?:const|static|التظليل)", re.I)
+_L1_1_TYPES_HEADING_RE = re.compile(
+    r"^##\s+.*(?:الأنواع الأساسية|الأنواع البدائية|Primitive)", re.I
+)
+_L1_1_SUFFIX_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:اللواحق النوعية|اللاحقة النوعية|Type Suffix)", re.I
+)
+_L1_1_CONST_STATIC_HEADING_RE = re.compile(
+    r"^##\s+.*(?:const|static|الثوابت)", re.I
+)
 _L1_1_TURBOFISH_HEADING_RE = re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I)
 _L1_2_OPERATORS_HEADING_RE = re.compile(
     r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
@@ -2339,7 +2351,8 @@ def verify_pedagogical_ordering(
     Bans Level 2+ and later-Level-1 constructs (struct/enum/impl/trait/mod/pub/use,
     Atomic*/Mutex/OnceLock/Ordering::*, raw pointers, Vec/vec!/String, compound
     assignments) from Lesson 1.1, bans Level 2+ and Lesson 1.3 constructs from
-    Lesson 1.2, and enforces intra-lesson section ordering in both lessons.
+    Lesson 1.2, and enforces intra-lesson section ordering (including numeric
+    literal type suffixes and visual digit underscores) in both lessons.
     """
     rel_posix = md_file.relative_to(repo_root).as_posix()
     is_l1_1 = rel_posix == "level-01-foundations/01-cargo-variables-and-types.md"
@@ -2349,6 +2362,7 @@ def verify_pedagogical_ordering(
 
     lines = text.splitlines()
     types_heading_line: Optional[int] = None
+    suffix_heading_line: Optional[int] = None
     const_static_heading_line: Optional[int] = None
     turbofish_heading_line: Optional[int] = None
     operators_heading_line: Optional[int] = None
@@ -2375,6 +2389,8 @@ def verify_pedagogical_ordering(
             if is_l1_1:
                 if types_heading_line is None and _L1_1_TYPES_HEADING_RE.match(line):
                     types_heading_line = line_no
+                if suffix_heading_line is None and _L1_1_SUFFIX_HEADING_RE.match(line):
+                    suffix_heading_line = line_no
                 if const_static_heading_line is None and _L1_1_CONST_STATIC_HEADING_RE.match(line):
                     const_static_heading_line = line_no
                 if turbofish_heading_line is None and _L1_1_TURBOFISH_HEADING_RE.match(line):
@@ -2385,6 +2401,18 @@ def verify_pedagogical_ordering(
                         errors.append(
                             f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose mentions "
                             f"unintroduced type {m.group(0)} before the Primitive Types section"
+                        )
+                    m_suf = _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE.search(line)
+                    if m_suf:
+                        errors.append(
+                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
+                            f"numeric literal type suffix `{m_suf.group(0)}` before suffixes are taught"
+                        )
+                    m_us = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(line)
+                    if m_us:
+                        errors.append(
+                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
+                            f"visual digit separator `{m_us.group(0)}` before underscores are taught"
                         )
                 m_fp = _PEDAGOGICAL_L1_1_FORBIDDEN_PROSE_RE.search(line)
                 if m_fp:
@@ -2406,6 +2434,36 @@ def verify_pedagogical_ordering(
                 fence_body = []
                 continue
             fence_body.append(line)
+
+    if is_l1_1 and suffix_heading_line is not None:
+        # Also verify prose between types_heading_line and suffix_heading_line has no premature
+        # numeric suffixes or visual underscores before the dedicated Suffixes/Underscores heading.
+        in_fence_prose = False
+        f_ch = ""
+        f_ln = 0
+        for line_no, line in enumerate(lines, 1):
+            if not in_fence_prose:
+                opened = _parse_fence_open(line)
+                if opened is not None:
+                    f_ch, f_ln, _ = opened
+                    in_fence_prose = True
+                    continue
+                if types_heading_line is not None and types_heading_line <= line_no < suffix_heading_line:
+                    m_suf = _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE.search(line)
+                    if m_suf:
+                        errors.append(
+                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
+                            f"numeric literal type suffix `{m_suf.group(0)}` before the Suffixes section"
+                        )
+                    m_us = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(line)
+                    if m_us:
+                        errors.append(
+                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
+                            f"visual digit separator `{m_us.group(0)}` before the Suffixes section"
+                        )
+            else:
+                if _is_fence_close(line, f_ch, f_ln):
+                    in_fence_prose = False
 
     for block_start, body in rust_blocks:
         masked_lines = _mask_rust_strings_and_comments(body).splitlines()
@@ -2430,6 +2488,19 @@ def verify_pedagogical_ordering(
                         errors.append(
                             f"{rel_posix}:{abs_line}: pedagogical-ordering lint: explicit type "
                             f"syntax `{m_ty.group(0).strip()}` used before the Primitive Types section"
+                        )
+                if suffix_heading_line is not None and abs_line < suffix_heading_line:
+                    m_suf = _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE.search(code_line)
+                    if m_suf:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: numeric literal "
+                            f"type suffix `{m_suf.group(0)}` used before the Suffixes section"
+                        )
+                    m_us = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(code_line)
+                    if m_us:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: visual digit "
+                            f"separator `{m_us.group(0)}` used before the Suffixes section"
                         )
                 if const_static_heading_line is None or abs_line < const_static_heading_line:
                     m_cs = _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE.search(code_line)
@@ -2466,5 +2537,93 @@ def verify_pedagogical_ordering(
                             f"{rel_posix}:{abs_line}: pedagogical-ordering lint: closure syntax "
                             f"`{m_cl.group(0).strip()}` used before the Closures section"
                         )
+
+
+_LESSON_01_TARGET_REL = "level-01-foundations/01-cargo-variables-and-types.md"
+DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES = 10
+
+_LESSON_01_FORBIDDEN_CONSTRUCTS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("struct ", re.compile(r"\bstruct\s+")),
+    ("enum ", re.compile(r"\benum\s+")),
+    ("impl ", re.compile(r"\bimpl\s+")),
+    ("trait ", re.compile(r"\btrait\s+")),
+    ("mod ", re.compile(r"\bmod\s+")),
+    ("AtomicUsize", re.compile(r"\bAtomicUsize\b")),
+    ("Mutex", re.compile(r"\bMutex\b")),
+    ("OnceLock", re.compile(r"\bOnceLock\b")),
+    ("Vec<", re.compile(r"\bVec\s*<")),
+    ("Vec::<", re.compile(r"\bVec\s*::\s*<")),
+    ("-=", re.compile(r"-=")),
+    ("+=", re.compile(r"\+=")),
+    ("*const ", re.compile(r"\*const\s+")),
+    ("*mut ", re.compile(r"\*mut\s+")),
+)
+
+_LESSON_01_NUMERIC_SUFFIX_RE = re.compile(
+    r"\b\d+(?:_\d+)*(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)\b"
+)
+_LESSON_01_AS_CAST_RE = re.compile(r"\bas\b")
+
+
+def verify_lesson_01_pedagogical_ordering(
+    file_path: pathlib.Path,
+    rust_blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_first_block_lines: int = DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES,
+) -> None:
+    """Anti-regression pedagogical-ordering check for Lesson 1.1 (`01-cargo-variables-and-types.md`).
+
+    Enforces:
+    1. No premature Level 2+ or unintroduced constructs in any Lesson 1.1 Rust code block
+       (`struct `, `enum `, `impl `, `trait `, `mod `, `AtomicUsize`, `Mutex`, `OnceLock`,
+       `Vec<`, `Vec::<`, `-=`, `+=`, `*const `, `*mut `).
+    2. The first Rust code block in Lesson 1.1 is small and focused (`<= max_first_block_lines`
+       non-empty lines) and does not use numeric literal type suffixes (`300u16`/`3u8`), visual
+       digit underscores (`4_096`), or `as ` casts before they are taught.
+    """
+    rel = file_path.relative_to(repo_root).as_posix()
+    if rel != _LESSON_01_TARGET_REL:
+        return
+    if not rust_blocks:
+        return
+
+    for block in rust_blocks:
+        masked = _mask_rust_strings_and_comments(block.body)
+        for label, pattern in _LESSON_01_FORBIDDEN_CONSTRUCTS:
+            if pattern.search(masked):
+                errors.append(
+                    f"{rel}:{block.line_no}: pedagogical-ordering lint: Lesson 1.1 Rust block "
+                    f"contains premature/unintroduced construct `{label.strip()}`"
+                )
+
+    first_block = rust_blocks[0]
+    non_empty_lines = [ln for ln in first_block.body.splitlines() if ln.strip()]
+    if len(non_empty_lines) > max_first_block_lines:
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            f"has {len(non_empty_lines)} non-empty lines (exceeds limit of {max_first_block_lines}); "
+            "keep the opening example tiny and focused"
+        )
+
+    first_masked = _mask_rust_strings_and_comments(first_block.body)
+    suffix_match = _LESSON_01_NUMERIC_SUFFIX_RE.search(first_masked)
+    if suffix_match:
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            f"uses numeric literal type suffix `{suffix_match.group(0)}` before suffixes are taught"
+        )
+    underscore_match = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(first_masked)
+    if underscore_match:
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            f"uses visual digit separator `{underscore_match.group(0)}` before underscores are taught"
+        )
+    if _LESSON_01_AS_CAST_RE.search(first_masked):
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            "uses `as` casting before type conversion is taught"
+        )
 
 

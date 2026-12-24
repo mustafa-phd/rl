@@ -2655,7 +2655,7 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
 
             bad_l1_1 = (
                 "# 1.1 Cargo\n\n"
-                "- القيم على Stack مثل `u16` و `[u8; 3]`.\n"
+                "- القيم على Stack مثل `u16` و `[u8; 3]` و `300u16` و `4_096`.\n"
                 "- للتزامن استخدم `AtomicUsize` أو `Mutex` أو `OnceLock` مع `*const u8`.\n\n"
                 "```rust\n"
                 "struct PacketMeta { a: u8 }\n"
@@ -2668,13 +2668,20 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
                 "    let _s = String::from(\"x\");\n"
                 "}\n"
                 "```\n\n"
-                "## الأنواع الأساسية\n"
-                "## التظليل و `const` مقابل `static`\n"
+                "## الأنواع البدائية\n"
+                "```rust\n"
+                "fn main() { let port = 300u16; let max_conn = 4_096; println!(\"{port} {max_conn}\"); }\n"
+                "```\n"
+                "### 2. اللواحق النوعية (`Type Suffixes`)\n"
+                "## الثوابت (`const` و `static`)\n"
                 "## صيغة Turbofish\n"
             )
             errors = []
             verify_course.verify_pedagogical_ordering(l1_1, bad_l1_1, root, errors)
             self.assertTrue(any("`u16`" in e for e in errors), errors)
+            self.assertTrue(any("`300u16`" in e for e in errors), errors)
+            self.assertTrue(any("`4_096`" in e for e in errors), errors)
+            self.assertTrue(any("before the Suffixes section" in e for e in errors), errors)
             self.assertTrue(any("AtomicUsize" in e for e in errors), errors)
             self.assertTrue(any("struct PacketMeta" in e for e in errors), errors)
             self.assertTrue(any("`-=`" in e for e in errors), errors)
@@ -2702,6 +2709,135 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             self.assertTrue(any("vec!" in e for e in errors), errors)
             self.assertTrue(any("`+=`" in e for e in errors), errors)
             self.assertTrue(any("closure syntax" in e for e in errors), errors)
+
+
+class TestLesson01PedagogicalOrdering(unittest.TestCase):
+    def _run_check(
+        self,
+        md_body: str,
+        rel_path: str = "level-01-foundations/01-cargo-variables-and-types.md",
+    ) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            blocks = verify_course.extract_fenced_blocks(md_file, md_body)
+            rust_blocks = [b for b in blocks if b.info_tokens and b.info_tokens[0] == "rust"]
+            errors: list[str] = []
+            verify_course.verify_lesson_01_pedagogical_ordering(
+                md_file, rust_blocks, root, errors
+            )
+            return errors
+
+    def test_accepts_minimal_absolute_zero_lesson_01(self) -> None:
+        good_md = (
+            "# 1.1\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 5;\n"
+            '    println!("x = {x}");\n'
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let port = 300u16;\n"
+            "    let wide = port as u32;\n"
+            "    // struct/enum/Vec in comment and string are ignored\n"
+            '    let _note = "struct Foo { x: Vec<u8> } += -=";\n'
+            '    println!("{wide}");\n'
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_check(good_md), [])
+
+    def test_rejects_premature_constructs_in_lesson_01_blocks(self) -> None:
+        bad_md = (
+            "# 1.1\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 5;\n"
+            '    println!("{x}");\n'
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "mod net {}\n"
+            "struct Header { id: u8 }\n"
+            "enum Mode { A }\n"
+            "trait Runner {}\n"
+            "impl Runner for Header {}\n"
+            "fn main() {\n"
+            "    let mut n = 3;\n"
+            "    n -= 1;\n"
+            "    n += 1;\n"
+            "    let _v: Vec<u8> = Vec::<u8>::new();\n"
+            "    let _a = AtomicUsize::new(0);\n"
+            "    let _m = Mutex::new(0);\n"
+            "    let _o = OnceLock::new();\n"
+            "    let _p: *const u8 = std::ptr::null();\n"
+            "    let _q: *mut u8 = std::ptr::null_mut();\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_check(bad_md)
+        expected_tokens = (
+            "`struct`",
+            "`enum`",
+            "`impl`",
+            "`trait`",
+            "`mod`",
+            "`AtomicUsize`",
+            "`Mutex`",
+            "`OnceLock`",
+            "`Vec<`",
+            "`Vec::<`",
+            "`-=`",
+            "`+=`",
+            "`*const`",
+            "`*mut`",
+        )
+        for token in expected_tokens:
+            self.assertTrue(
+                any(token in err for err in errors),
+                f"expected error mentioning {token}, got: {errors}",
+            )
+
+    def test_rejects_oversized_first_block_and_premature_suffix_or_as_cast(self) -> None:
+        bad_first_md = (
+            "# 1.1\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let a = 300u16;\n"
+            "    let b = a as u8;\n"
+            "    let c = 1;\n"
+            "    let d = 2;\n"
+            "    let e = 3;\n"
+            "    let f = 4;\n"
+            "    let g = 5;\n"
+            "    let h = 6;\n"
+            '    println!("{b} {c} {d} {e} {f} {g} {h}");\n'
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_check(bad_first_md)
+        self.assertTrue(any("non-empty lines" in e for e in errors), errors)
+        self.assertTrue(any("300u16" in e for e in errors), errors)
+        self.assertTrue(any("uses `as` casting" in e for e in errors), errors)
+
+    def test_ignores_other_lessons(self) -> None:
+        other_md = (
+            "# 1.2\n\n"
+            "```rust\n"
+            "enum Mode { A }\n"
+            "fn main() { let mut x = 3u8; x -= 1; let _y = x as u16; }\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                other_md, rel_path="level-01-foundations/02-functions-and-control-flow.md"
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":

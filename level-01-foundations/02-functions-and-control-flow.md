@@ -2,7 +2,7 @@
 
 Rust لغة **مبنية على التعبيرات (Expression-oriented)**؛ كل كتلة `{ ... }` و `if` و `match` و `loop` تُنتج قيمة، وإضافة فاصلة منقوطة `;` تحوّل التعبير إلى عبارة (Statement) تُرجع الوحدة الفارغة `()`، بينما التعبيرات التي لا تعود أبدًا تحمل **النوع المتباعد `!` (Never Type)** الذي يتوافق مع أي نوع متوقع.
 
-**خريطة الدرس:** نبدأ بالعوامل الأساسية وعوامل الإسناد المركّب ثم المثال العملي للدوال والتعبيرات، ثم نفكّك النوع المتباعد `!` والحلقات والكتل المُسمّاة، ثم نغطّي النوعين القياسيين `Option<T>` و `Result<T, E>` مع `?` ومطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`/`matches!`)، ونختم بصيغ حلقة `for` ومحولات المكرّرات والإغلاقات المختصرة (`.iter().filter().map().sum()`).
+**خريطة الدرس:** نبدأ بالعوامل الأساسية وعوامل الإسناد المركّب ثم الدوال والتعبيرات و `if/else` والحلقات خطوةً بخطوة، ثم نفكّك النوع المتباعد `!` والكتل المُسمّاة، ثم نغطّي النوعين القياسيين `Option<T>` و `Result<T, E>` مع `?` ومطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`/`matches!`)، ونختم بصيغ حلقة `for` ومحولات المكرّرات والإغلاقات المختصرة (`.iter().filter().map().sum()`).
 
 ## العوامل الأساسية وعوامل الإسناد المركّب
 
@@ -15,44 +15,64 @@ Rust لغة **مبنية على التعبيرات (Expression-oriented)**؛ ك�
 | **البتّية (`Bitwise`)** | `&`، `|`، `^`، `<<`، `>>` | تعمل على البتّات مباشرةً (الأقنعة، أعلام الحزم، والعمليات التشفيرية ثابتة الزمن) |
 | **الإسناد المركّب** | `+=`، `-=`، `*=`، `/=`، `%=` و `&=`، `|=`، `^=`، `<<=`، `>>=` | اختصار مباشر لـ `x = x op y` (تتطلب `let mut`، وتعيد تعبير الوحدة `()` لا القيمة الجديدة) |
 
-## مثال عملي
+## مثال عملي: الدوال والتعبيرات مقابل العبارات
+
+تُعرَّف الدالة بكلمة **`fn`** متبوعةً باسمها ومعاملاتها (كل معامل بنوعه الصريح) ثم سهم الإرجاع **`->`** ونوع القيمة المرجَعة. لأن Rust مبنية على التعبيرات، فإن **آخر سطر في الدالة بلا فاصلة منقوطة `;`** هو قيمة الإرجاع نفسها دون الحاجة لكلمة `return`:
+
+```rust
+fn add_offset(port: u16, offset: u16) -> u16 {
+    port + offset // تعبير بلا `;` → قيمة الإرجاع مباشرةً
+}
+
+fn main() {
+    let chosen = add_offset(8000, 80);
+    assert_eq!(chosen, 8080);
+    println!("chosen = {chosen}");
+}
+```
+
+### التفرّع الشرطي `if / else` كتعبير
+
+تشترط `if` شرطًا منطقيًا صريحًا من نوع `bool` (لا تقبل أرقامًا). ولأن `if / else` تعبير أيضًا، يمكن أن يُرجع قيمةً مباشرةً من الدالة أو يُسنَد إلى متغير بشرط تطابق نوع الفرعين:
 
 ```rust
 fn clamp_port(port: u16) -> u16 {
     if port < 1024 {
-        1024        // تعبير بدون `;` → قيمة الإرجاع
+        1024
     } else {
         port
     }
 }
 
 fn main() {
-    let chosen = clamp_port(80); // 1024
+    let chosen = clamp_port(80);
+    assert_eq!(chosen, 1024);
+    println!("chosen = {chosen}");
+}
+```
 
-    // while: تكرار طالما الشرط المنطقي متحقق، مع الإسناد المركّب `-=`
+### الحلقات الأساسية (`while` و `for` والنطاقات `1..=3`)
+
+- **`while`:** تكرّر الكتلة طالما الشرط المنطقي متحقق؛ ومع `let mut` نستخدم عوامل الإسناد المركّب مثل `retries -= 1;` (التي تُرجع `()` فلا يمكن تسلسلها مثل `a = b += 1`).
+- **`for` والنطاقات:** النطاق **`1..=3`** شامل للطرف الأعلى (`1, 2, 3`) بعكس **`1..3`** (`1, 2`)؛ وتتفادى `for` الفهرسة اليدوية المعرّضة لتجاوز الحدود.
+
+```rust
+fn main() {
     let mut retries = 3u8;
     while retries > 0 {
         retries -= 1;
     }
 
-    // for آمن ضد تجاوز الحدود ويعمل على النطاقات (1..=3 شامل 3)
     let mut sum = 0u16;
     for n in 1..=3 {
         sum += n;
     }
 
-    assert_eq!(chosen, 1024);
     assert_eq!(retries, 0);
     assert_eq!(sum, 6);
-    println!("chosen={chosen}, retries={retries}, sum={sum}");
+    println!("retries={retries}, sum={sum}");
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`-> u16`، `if/else` كتعبير، `+=`/`-=`، و `1..=3`)
-
-- **`fn clamp_port(port: u16) -> u16`:** يحدّد السهم `->` نوع القيمة المرجَعة؛ ولأن `if/else` تعبير، فإن آخر سطر بلا فاصلة منقوطة (`1024` أو `port`) هو قيمة الإرجاع نفسها دون الحاجة لكلمة `return`.
-- **`retries -= 1;` و `sum += n;`:** عوامل الإسناد المركّب تُحدّث المتغير القابل للتعديل (`let mut`) في مكانه وتُرجع `()`، فلا يمكن تسلسلها مثل `a = b += 1`.
-- **`1..=3` مقابل `1..3`:** النطاق `1..=3` شامل للطرف الأعلى (`1, 2, 3`) بعكس `1..3` (`1, 2`)؛ وتتفادى `for` الفهرسة اليدوية المعرّضة لتجاوز الحدود.
 
 ### خطأ قريب (Near-Miss): فاصلة منقوطة زائدة
 
@@ -93,19 +113,16 @@ fn validated_port(port: u16) -> u16 {
 
 fn main() {
     let raw = [0u16, 443, 8080];
-    let mut active_ports = [0u16; 2];
-    let mut count = 0usize;
+    let mut active_sum = 0u16;
 
     for p in raw {
         // `continue` نوعه `!` → يتوافق مع `u16` في فرع `else`
         let valid: u16 = if p == 0 { continue } else { validated_port(p) };
-        active_ports[count] = valid;
-        count += 1;
+        active_sum += valid;
     }
 
-    assert_eq!(count, 2);
-    assert_eq!(active_ports, [443, 8080]);
-    println!("active_ports={active_ports:?}");
+    assert_eq!(active_sum, 8523);
+    println!("active_sum={active_sum}");
 }
 ```
 
@@ -387,4 +404,4 @@ fn main() {
 - الحلقات والكتل المُسمّاة (`'outer: loop` و `'blk: { break 'blk val; }`) ومطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`) تغنيك عن القيم الوهمية والتداخل المعقّد؛ وتذكّر أن **TCO غير مضمون** ففضّل الحلقات على العودية العميقة.
 - `for x in items` تستدعي `IntoIterator::into_iter`؛ استخدم `&items` للقراءة و `&mut items` للتعديل في المكان؛ وجرّب تدفق التحكم عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
-**المصادر:** [The Rust Programming Language (Ch. 3.3–3.5)](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)، [The Rust Reference (Expressions & Never Type)](https://doc.rust-lang.org/reference/types/never.html)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/) | **السابق:** [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](01-cargo-variables-and-types.md) | **التالي:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 3.3–3.5)](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)، [The Rust Reference (Expressions & Never Type)](https://doc.rust-lang.org/reference/types/never.html)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/) | **السابق:** [1.1 المتغيرات، الثبات، والأنواع الأساسية](01-cargo-variables-and-types.md) | **التالي:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md) | **الدليل:** [دليل المستوى](./README.md)
