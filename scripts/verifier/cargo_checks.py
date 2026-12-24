@@ -53,6 +53,7 @@ from verifier.snapshot import (  # noqa: E402
     snapshot_iter_rs_files,
     snapshot_iter_sh_files,
     snapshot_read_text,
+    snapshot_resolved_root,
     use_snapshot,
 )
 from verifier.core import *  # noqa: F401,F403,E402
@@ -3585,9 +3586,14 @@ def _extract_linked_exercise_crates(
     line: str,
     file_path: pathlib.Path,
     repo_root: pathlib.Path,
+    *,
+    resolved_root: Optional[pathlib.Path] = None,
 ) -> Tuple[List[str], bool]:
     """Return `(exercise_crate_names, has_examples_link)` for relative links on `line`."""
-    resolved_root = repo_root.resolve()
+    if "](" not in line:
+        return [], False
+    if resolved_root is None:
+        resolved_root = snapshot_resolved_root(repo_root)
     crates: List[str] = []
     has_examples = False
     for m in LINK_RE.finditer(line):
@@ -3642,6 +3648,7 @@ def verify_starter_lab_symbol_parity(
 
     lines = strip_fenced_blocks_for_links(text)
     n = len(lines)
+    resolved_root = snapshot_resolved_root(repo_root)
 
     def _check_line_symbols(line_no: int, line_text: str, target_crates: Sequence[str]) -> None:
         if not target_crates:
@@ -3661,7 +3668,9 @@ def verify_starter_lab_symbol_parity(
         if not _STARTER_LAB_MARKER_RE.search(line):
             continue
 
-        header_crates, _ = _extract_linked_exercise_crates(line, file_path, repo_root)
+        header_crates, _ = _extract_linked_exercise_crates(
+            line, file_path, repo_root, resolved_root=resolved_root
+        )
         if header_crates:
             _check_line_symbols(line_no, line, header_crates)
 
@@ -3698,7 +3707,7 @@ def verify_starter_lab_symbol_parity(
                 break
             saw_continuation = True
             sub_crates, sub_has_examples = _extract_linked_exercise_crates(
-                sub_line, file_path, repo_root
+                sub_line, file_path, repo_root, resolved_root=resolved_root
             )
             if sub_crates:
                 _check_line_symbols(sub_line_no, sub_line, sub_crates)
@@ -3748,9 +3757,14 @@ def _extract_linked_example_crates(
     line: str,
     file_path: pathlib.Path,
     repo_root: pathlib.Path,
+    *,
+    resolved_root: Optional[pathlib.Path] = None,
 ) -> List[str]:
     """Return `examples/<crate>` directory names linked via relative Markdown links on `line`."""
-    resolved_root = repo_root.resolve()
+    if "](" not in line:
+        return []
+    if resolved_root is None:
+        resolved_root = snapshot_resolved_root(repo_root)
     crates: List[str] = []
     for m in LINK_RE.finditer(line):
         raw_target = m.group(1).strip()
@@ -3815,9 +3829,14 @@ def _extract_linked_example_formal_files(
     line: str,
     file_path: pathlib.Path,
     repo_root: pathlib.Path,
+    *,
+    resolved_root: Optional[pathlib.Path] = None,
 ) -> List[pathlib.Path]:
     """Return resolved `examples/<crate>/formal/*.rs` file paths linked via Markdown links on `line`."""
-    resolved_root = repo_root.resolve()
+    if "](" not in line:
+        return []
+    if resolved_root is None:
+        resolved_root = snapshot_resolved_root(repo_root)
     formal_files: List[pathlib.Path] = []
     for m in LINK_RE.finditer(line):
         raw_target = m.group(1).strip()
@@ -3897,15 +3916,18 @@ def verify_example_link_symbol_parity(
 
     lesson_rust_syms = _collect_lesson_rust_block_symbols(text)
     formal_file_cache: Dict[pathlib.Path, CrateSymbolIndex] = {}
+    resolved_root = snapshot_resolved_root(repo_root)
 
     for line_no, line in strip_fenced_blocks_for_links(text):
-        formal_files = _extract_linked_example_formal_files(line, file_path, repo_root)
+        formal_files = _extract_linked_example_formal_files(
+            line, file_path, repo_root, resolved_root=resolved_root
+        )
         if formal_files:
             formal_syms = CrateSymbolIndex()
             for fpath in formal_files:
                 formal_syms.merge(_collect_formal_file_symbols(fpath, formal_file_cache))
             formal_label = ", ".join(
-                f.relative_to(repo_root.resolve()).as_posix() for f in formal_files
+                f.relative_to(resolved_root).as_posix() for f in formal_files
             )
             for sym in _extract_candidate_rust_symbols(
                 line, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
@@ -3927,7 +3949,9 @@ def verify_example_link_symbol_parity(
                         )
             continue
 
-        example_crates = _extract_linked_example_crates(line, file_path, repo_root)
+        example_crates = _extract_linked_example_crates(
+            line, file_path, repo_root, resolved_root=resolved_root
+        )
         if not example_crates:
             continue
         allowed_syms = CrateSymbolIndex()
@@ -3935,7 +3959,9 @@ def verify_example_link_symbol_parity(
             allowed_syms.merge(
                 _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
             )
-        exercise_crates, _ = _extract_linked_exercise_crates(line, file_path, repo_root)
+        exercise_crates, _ = _extract_linked_exercise_crates(
+            line, file_path, repo_root, resolved_root=resolved_root
+        )
         for ex_crate in exercise_crates:
             allowed_syms.merge(
                 _get_exercise_crate_symbols(repo_root, ex_crate, exercise_symbols_cache)

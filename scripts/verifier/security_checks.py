@@ -21,6 +21,7 @@ import tempfile
 import tomllib
 import unicodedata
 import urllib.parse
+import weakref
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -511,6 +512,8 @@ def _verify_webhook_nonce_mac_binding(
     errors: List[str],
 ) -> None:
     """Reject positive `fn verify_webhook` accepting `nonce` when its MAC call omits `nonce`."""
+    if "verify_webhook" not in code:
+        return
     for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(code):
         if fn_name != "verify_webhook":
             continue
@@ -650,12 +653,31 @@ def _verify_security_drift_code(
 
 
 
+_CT_HELPER_SUBSTRINGS: Tuple[str, ...] = (
+    "ct_eq",
+    "constant_time_eq",
+    "verify_pinned_fingerprint",
+    "ct_select",
+    "ct_swap",
+    "ct_lookup",
+    "array_index_mask_nospec",
+)
+
+_CT_EQ_HELPER_SUBSTRINGS: Tuple[str, ...] = (
+    "ct_eq",
+    "constant_time_eq",
+    "verify_pinned_fingerprint",
+)
+
+
 def verify_constant_time_helper_guardrails(
     code: str,
     loc: str,
     errors: List[str],
 ) -> None:
     """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` or `ct_select*`/`ct_swap*` without `black_box` or `subtle`."""
+    if not any(tok in code for tok in _CT_HELPER_SUBSTRINGS):
+        return
     literal_ranges = _collect_rust_literal_ranges(code)
     code_no_literals = _mask_spans(code, literal_ranges)
     has_imported_hint_mod = bool(IMPORTED_HINT_MOD_RE.search(code_no_literals))
@@ -738,6 +760,8 @@ def verify_duplicate_ct_eq_definitions(
         if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
             continue
         code = strip_line_comments(block.body)
+        if not any(tok in code for tok in _CT_EQ_HELPER_SUBSTRINGS):
+            continue
         literal_ranges = _collect_rust_literal_ranges(code)
         for fn_name, decl_start, _start, _end in _extract_fn_decl_and_body_spans(code):
             if _has_test_attribute(code, decl_start, literal_ranges):
@@ -2370,6 +2394,10 @@ def _extract_derive_traits(attrs_text: str) -> Set[str]:
 
 
 _EX_GUARD_AUDIT_BIN_CACHE: Dict[pathlib.Path, pathlib.Path] = {}
+_SNAPSHOT_EX_GUARD_AUDIT_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Tuple[Set[str], Set[str], Dict[str, object]]]" = (
+    weakref.WeakKeyDictionary()
+)
+_EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
 
 
 def _find_exercises_workspace_for_audit(repo_root: pathlib.Path) -> pathlib.Path:
@@ -2413,22 +2441,32 @@ def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path
 def resolve_ex_guard_audit_bin(repo_root: pathlib.Path) -> pathlib.Path:
     """Return path to an up-to-date `ex-guard-audit` binary, building it if missing or stale.
 
-    Always ensures the binary is built and ready even when `--skip-compile` is passed
-    so Rust AST security audits never silently skip.
+    Supports an optional `RL_EX_GUARD_AUDIT_BIN` environment variable for prebuilt binaries
+    while preserving source freshness checks. Builds in `--release` profile so repeated AST
+    audits run at native speed, and always ensures the binary is ready even when
+    `--skip-compile` is passed so Rust AST security audits never silently skip.
     """
     exercises_dir = _find_exercises_workspace_for_audit(repo_root).resolve()
+
+    env_override = os.environ.get(_EX_GUARD_AUDIT_BIN_ENV, "").strip()
+    if env_override:
+        override_path = pathlib.Path(env_override).expanduser()
+        if _is_ex_guard_audit_fresh(override_path, exercises_dir):
+            return override_path
+
     cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
     if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir):
         return cached
 
     exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
-    bin_path = exercises_dir / "target" / "debug" / exe_name
+    bin_path = exercises_dir / "target" / "release" / exe_name
     if not _is_ex_guard_audit_fresh(bin_path, exercises_dir):
         manifest = exercises_dir / "Cargo.toml"
         proc = subprocess.run(
             [
                 "cargo",
                 "build",
+                "--release",
                 "--locked",
                 "--manifest-path",
                 str(manifest),
@@ -2515,12 +2553,71 @@ def audit_rust_snippet_safety(
     return [f for f in findings if isinstance(f, dict)]
 
 
+def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
+    """Collect `.rs` files under `examples/` and `exercises/` eligible for unsafe-governance audit."""
+    audit_files: List[pathlib.Path] = []
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(ws_dir):
+            rel_path = rs_file.relative_to(repo_root)
+            if any(part in (".git", "target", "drills") for part in rel_path.parts):
+                continue
+            raw = snapshot_read_text(rs_file)
+            if "unsafe" not in raw:
+                continue
+            audit_files.append(rs_file)
+    return audit_files
+
+
+def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
+    """Collect `.rs` files under `examples/` and `exercises/` eligible for verifier-sealing/secret-derive audit."""
+    audit_files: List[pathlib.Path] = []
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(ws_dir):
+            rel_in_ws = rs_file.relative_to(ws_dir)
+            if any(
+                part in ("target", ".git", "drills", "tests", "benches", "examples")
+                for part in rel_in_ws.parts
+            ):
+                continue
+            audit_files.append(rs_file)
+    return audit_files
+
+
+def _get_or_run_combined_ex_guard_audit(
+    repo_root: pathlib.Path,
+) -> Optional[Tuple[Set[str], Set[str], Dict[str, object]]]:
+    """When an active `RepoSnapshot` exists, run `ex-guard-audit --mode all` once on the
+    union of safety and verifier audit files and cache the result for the snapshot's lifetime."""
+    snap = get_active_snapshot(repo_root)
+    if snap is None:
+        return None
+    cached = _SNAPSHOT_EX_GUARD_AUDIT_CACHE.get(snap)
+    if cached is not None:
+        return cached
+
+    base_root = snap.resolved_root
+    safety_files = _collect_safety_audit_files(base_root)
+    verifier_files = _collect_verifier_audit_files(base_root)
+    safety_rels = {p.relative_to(base_root).as_posix() for p in safety_files}
+    verifier_rels = {p.relative_to(base_root).as_posix() for p in verifier_files}
+    union_files = sorted(set(safety_files) | set(verifier_files))
+    payload = run_ex_guard_audit(base_root, union_files, mode="all")
+    entry = (safety_rels, verifier_rels, payload)
+    _SNAPSHOT_EX_GUARD_AUDIT_CACHE[snap] = entry
+    return entry
+
+
 def verify_unsafe_code_governance(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     """Cfg-agnostic static unsafe-code governance audit across `examples/` and `exercises/`."""
-    audit_files: List[pathlib.Path] = []
     for ws_name in ("examples", "exercises"):
         ws_dir = repo_root / ws_name
         if not ws_dir.is_dir():
@@ -2561,31 +2658,38 @@ def verify_unsafe_code_governance(
                         "'#![forbid(unsafe_code)]'"
                     )
 
-        for rs_file in snapshot_iter_rs_files(ws_dir):
-            rel_path = rs_file.relative_to(repo_root)
-            if any(part in (".git", "target", "drills") for part in rel_path.parts):
-                continue
-            raw = snapshot_read_text(rs_file)
-            if "unsafe" not in raw:
-                continue
-            audit_files.append(rs_file)
-
-    if audit_files:
+    combined = _get_or_run_combined_ex_guard_audit(repo_root)
+    if combined is not None:
+        safety_rels, _verifier_rels, payload = combined
+        if not safety_rels:
+            return
+        findings = [
+            f
+            for f in payload.get("findings", [])
+            if f.get("file") in safety_rels
+            and f.get("kind", "") not in ("unsealed_verifier_trait", "forbidden_secret_derive")
+        ]
+    else:
+        audit_files = _collect_safety_audit_files(repo_root)
+        if not audit_files:
+            return
         payload = run_ex_guard_audit(repo_root, audit_files, mode="safety")
-        for finding in payload.get("findings", []):
-            file_rel = finding.get("file", "<unknown>")
-            line_no = finding.get("line", 1)
-            kind = finding.get("kind", "")
-            if kind == "missing_safety_comment":
-                errors.append(
-                    f"{file_rel}:{line_no}: unsafe-governance lint: "
-                    "unsafe block is missing a preceding '// SAFETY:' comment"
-                )
-            else:
-                detail = finding.get("detail", "audit error")
-                errors.append(
-                    f"{file_rel}:{line_no}: unsafe-governance lint: {detail}"
-                )
+        findings = payload.get("findings", [])
+
+    for finding in findings:
+        file_rel = finding.get("file", "<unknown>")
+        line_no = finding.get("line", 1)
+        kind = finding.get("kind", "")
+        if kind == "missing_safety_comment":
+            errors.append(
+                f"{file_rel}:{line_no}: unsafe-governance lint: "
+                "unsafe block is missing a preceding '// SAFETY:' comment"
+            )
+        else:
+            detail = finding.get("detail", "audit error")
+            errors.append(
+                f"{file_rel}:{line_no}: unsafe-governance lint: {detail}"
+            )
 
 
 def verify_verifier_sealing_and_secret_derives(
@@ -2593,25 +2697,25 @@ def verify_verifier_sealing_and_secret_derives(
     errors: List[str],
 ) -> None:
     """Cross-level verifier sealing and secret-derive hygiene audit across `examples/` and `exercises/`."""
-    audit_files: List[pathlib.Path] = []
-    for ws_name in ("examples", "exercises"):
-        ws_dir = repo_root / ws_name
-        if not ws_dir.is_dir():
-            continue
-        for rs_file in snapshot_iter_rs_files(ws_dir):
-            rel_in_ws = rs_file.relative_to(ws_dir)
-            if any(
-                part in ("target", ".git", "drills", "tests", "benches", "examples")
-                for part in rel_in_ws.parts
-            ):
-                continue
-            audit_files.append(rs_file)
+    combined = _get_or_run_combined_ex_guard_audit(repo_root)
+    if combined is not None:
+        _safety_rels, verifier_rels, payload = combined
+        if not verifier_rels:
+            return
+        findings = [
+            f
+            for f in payload.get("findings", [])
+            if f.get("file") in verifier_rels
+            and f.get("kind", "") != "missing_safety_comment"
+        ]
+    else:
+        audit_files = _collect_verifier_audit_files(repo_root)
+        if not audit_files:
+            return
+        payload = run_ex_guard_audit(repo_root, audit_files, mode="verifier")
+        findings = payload.get("findings", [])
 
-    if not audit_files:
-        return
-
-    payload = run_ex_guard_audit(repo_root, audit_files, mode="verifier")
-    for finding in payload.get("findings", []):
+    for finding in findings:
         file_rel = finding.get("file", "<unknown>")
         line_no = finding.get("line", 1)
         kind = finding.get("kind", "")
