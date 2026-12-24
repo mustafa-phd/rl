@@ -1,0 +1,177 @@
+//! اختبارات تكاملية لإثبات انعدام التخصيص على الكومة (`AllocDelta::ZERO`) عند إعادة استخدام
+//! أشرطة الإزاحات الخالية من مدد الصلاحية (`SpanTape<K>`) عبر مدخلات قصيرة العمر متمايزة.
+
+use std::hint::black_box;
+
+use level_08_performance::gigatoken::{
+    PreTokenSpan, PreTokenSpanTape, sample_gigatoken_payload, tokenize_naive, tokenize_naive_into,
+    tokenize_simd_into, tokenize_simd_portable_into,
+};
+use level_08_performance::scanner::{
+    TokenSpan, TokenSpanTape, sample_json_payload, scan_naive, scan_naive_into, scan_simd_into,
+    scan_simd_portable_into, scan_swar_into,
+};
+use level_08_performance::simdxml::{
+    XmlSpanTape, XmlTokenSpan, sample_xml_payload, scan_xml_naive, scan_xml_naive_into,
+    scan_xml_simd_into, scan_xml_simd_portable_into,
+};
+use rl_alloc_counter::CountingAllocator;
+
+#[global_allocator]
+static ALLOC: CountingAllocator = CountingAllocator::new();
+
+fn verify_scanner_zero_alloc() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<TokenSpan>(), 24);
+
+    let payloads = [
+        sample_json_payload(8),
+        sample_json_payload(12),
+        br#"{"k":"skip {a,b:[1:2]} \"ok\"","arr":[1,2,3],"nested":{"x":"y"}}"#.to_vec(),
+    ];
+    let expected: Vec<_> = payloads.iter().map(|p| scan_naive(p)).collect();
+    let max_tokens = expected.iter().map(Vec::len).max().unwrap_or(0);
+
+    let mut tape = TokenSpanTape::with_capacity(max_tokens + 16);
+    let initial_cap = tape.capacity();
+
+    // 1) مسح متكرر عبر مخازن مدخلات مختلفة مع التحقق من صفر تخصيصات (`AllocDelta::ZERO`)
+    ALLOC.assert_zero_allocs("scanner *_into across distinct buffers", || {
+        for (idx, payload) in payloads.iter().enumerate() {
+            for scan_fn in [
+                scan_naive_into,
+                scan_swar_into,
+                scan_simd_portable_into,
+                scan_simd_into,
+            ] {
+                scan_fn(black_box(payload.as_slice()), &mut tape);
+                assert_eq!(tape.len(), expected[idx].len());
+                for (span, exp) in tape.iter().zip(&expected[idx]) {
+                    assert_eq!(span.to_token(payload), *exp);
+                }
+            }
+        }
+    });
+
+    // 2) إثبات إعادة الاستخدام عبر إطارات قصيرة العمر مكدسة محليًا داخل حلقة (لا ثبات تباين)
+    ALLOC.assert_zero_allocs("scanner scan_simd_into on short-lived local frames", || {
+        for digit in b'0'..=b'9' {
+            let mut frame = *br#"{"frame":"f0","msg":"{a,b:[1:2]} \"ok\"","n":[1,2,3]}"#;
+            frame[11] = digit;
+            scan_simd_into(black_box(&frame), &mut tape);
+            assert!(!tape.is_empty());
+            assert_eq!(tape[1].slice(&frame), b"frame");
+            assert_eq!(tape[3].slice(&frame), &[b'f', digit]);
+        }
+    });
+
+    assert_eq!(tape.capacity(), initial_cap);
+}
+
+fn verify_simdxml_zero_alloc() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<XmlTokenSpan>(), 24);
+
+    let payloads = [
+        sample_xml_payload(6),
+        sample_xml_payload(10),
+        br#"<doc a="1>2"><!-- skip <fake> -->hi<![CDATA[<raw>1>2</raw>]]></doc>"#.to_vec(),
+    ];
+    let expected: Vec<_> = payloads.iter().map(|p| scan_xml_naive(p)).collect();
+    let max_tokens = expected.iter().map(Vec::len).max().unwrap_or(0);
+
+    let mut tape = XmlSpanTape::with_capacity(max_tokens + 16);
+    let initial_cap = tape.capacity();
+
+    ALLOC.assert_zero_allocs("simdxml *_into across distinct buffers", || {
+        for (idx, payload) in payloads.iter().enumerate() {
+            for scan_fn in [
+                scan_xml_naive_into,
+                scan_xml_simd_portable_into,
+                scan_xml_simd_into,
+            ] {
+                scan_fn(black_box(payload.as_slice()), &mut tape);
+                assert_eq!(tape.len(), expected[idx].len());
+                for (span, exp) in tape.iter().zip(&expected[idx]) {
+                    assert_eq!(span.to_token(payload), *exp);
+                }
+            }
+        }
+    });
+
+    ALLOC.assert_zero_allocs(
+        "simdxml scan_xml_simd_into on short-lived local frames",
+        || {
+            for digit in b'0'..=b'9' {
+                let mut frame = *b"<item id=\"0\">hi<![CDATA[raw]]>ok</item>";
+                frame[10] = digit;
+                scan_xml_simd_into(black_box(&frame), &mut tape);
+                assert_eq!(tape.len(), 5);
+                assert_eq!(tape[1].slice(&frame), b"hi");
+                assert_eq!(tape[2].slice(&frame), b"raw");
+                assert_eq!(tape[4].slice(&frame), b"item");
+            }
+        },
+    );
+
+    assert_eq!(tape.capacity(), initial_cap);
+}
+
+fn verify_gigatoken_zero_alloc() {
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(std::mem::size_of::<PreTokenSpan>(), 24);
+
+    let payloads = [
+        sample_gigatoken_payload(8),
+        sample_gigatoken_payload(12),
+        "مرحبا rust_simd 2026: أمان+أداء=100%! 🦀\n"
+            .as_bytes()
+            .to_vec(),
+    ];
+    let expected: Vec<_> = payloads.iter().map(|p| tokenize_naive(p)).collect();
+    let max_tokens = expected.iter().map(Vec::len).max().unwrap_or(0);
+
+    let mut tape = PreTokenSpanTape::with_capacity(max_tokens + 16);
+    let initial_cap = tape.capacity();
+
+    ALLOC.assert_zero_allocs("gigatoken *_into across distinct buffers", || {
+        for (idx, payload) in payloads.iter().enumerate() {
+            for tok_fn in [
+                tokenize_naive_into,
+                tokenize_simd_portable_into,
+                tokenize_simd_into,
+            ] {
+                tok_fn(black_box(payload.as_slice()), &mut tape);
+                assert_eq!(tape.len(), expected[idx].len());
+                for (span, exp) in tape.iter().zip(&expected[idx]) {
+                    assert_eq!(span.to_token(payload), *exp);
+                }
+            }
+        }
+    });
+
+    ALLOC.assert_zero_allocs(
+        "gigatoken tokenize_simd_into on short-lived local frames",
+        || {
+            for digit in b'0'..=b'9' {
+                let mut frame = *b"rust_simd 2020: fast+safe=100%!";
+                frame[13] = digit;
+                tokenize_simd_into(black_box(&frame), &mut tape);
+                assert!(!tape.is_empty());
+                assert_eq!(tape[0].slice(&frame), b"rust_simd");
+                assert_eq!(tape[2].slice(&frame), &[b'2', b'0', b'2', digit]);
+            }
+        },
+    );
+
+    assert_eq!(tape.capacity(), initial_cap);
+}
+
+/// تشغيل جميع إثباتات الصفر-تخصيص بالتتابع داخل اختبار واحد لمنع تداخل خيوط الاختبار
+/// المتوازية على عدّاد [`CountingAllocator`] العام.
+#[test]
+fn all_scanners_reuse_span_tapes_with_zero_heap_allocations() {
+    verify_scanner_zero_alloc();
+    verify_simdxml_zero_alloc();
+    verify_gigatoken_zero_alloc();
+}

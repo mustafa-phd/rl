@@ -11,6 +11,7 @@ wide = "0.7"
 
 [dev-dependencies]
 criterion = "0.5"
+rl-alloc-counter = { path = "../rl-alloc-counter" }
 
 [[bench]]
 name = "layout_and_hot_path"
