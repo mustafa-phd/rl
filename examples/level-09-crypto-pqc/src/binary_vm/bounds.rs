@@ -6,7 +6,7 @@ use super::pe_coff::PE_MAX_SECTIONS;
 
 fn format_shstrndx_reason(shnum: u16) -> String {
     if shnum == 0 {
-        "must be 0 / SHN_UNDEF when e_shnum == 0".to_string()
+        "must be 0 / SHN_UNDEF or 0xFFFF / SHN_XINDEX when e_shnum == 0".to_string()
     } else {
         format!("must be < e_shnum {shnum}")
     }
@@ -283,6 +283,27 @@ mod tests {
         assert_eq!(
             page_interval_4k(u64::MAX - 0xFFF, 1, 4),
             Err(PageIntervalError::VirtualAddressOverflow { index: 4 })
+        );
+    }
+
+    #[test]
+    fn invalid_section_string_index_display_mentions_shn_xindex_when_shnum_is_zero() {
+        let err_zero = BinaryParseError::InvalidSectionStringIndex {
+            shstrndx: 1,
+            shnum: 0,
+        };
+        let msg_zero = err_zero.to_string();
+        assert!(msg_zero.contains("0 / SHN_UNDEF"));
+        assert!(msg_zero.contains("0xFFFF / SHN_XINDEX"));
+        assert!(msg_zero.contains("e_shnum == 0"));
+
+        let err_nonzero = BinaryParseError::InvalidSectionStringIndex {
+            shstrndx: 5,
+            shnum: 3,
+        };
+        assert_eq!(
+            err_nonzero.to_string(),
+            "invalid ELF64 e_shstrndx 5 (must be < e_shnum 3)"
         );
     }
 }
