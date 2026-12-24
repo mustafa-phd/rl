@@ -20,11 +20,11 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use crate::async_locks::ChunkedStream;
+use crate::sync::{AtomicUsize, Ordering};
 
 /// حارس تصريح `RAII` يُنقص عدد المهام النشطة تلقائيًا عند إسقاطه.
 pub struct PermitGuard<'a> {
@@ -216,7 +216,7 @@ where
     todo!("نفّذ commit_fenced وحرّر MutexGuard قبل _yield_point.await ثم أعد النتيجة")
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
@@ -446,5 +446,73 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, vec!["job-a", "job-b"]);
+    }
+}
+
+#[cfg(all(loom, test))]
+mod loom_tests {
+    use super::*;
+    use crate::sync::{Arc, thread};
+
+    /// يتحقّق `loom` عبر استكشاف جميع التداخلات من عدم تجاوز `BoundedPermitPool` للسقف 1:
+    /// أي تنفيذ ساذج من نوع Check-Then-Act (`load` ثم `fetch_add`) سيمرّ أحيانًا في الاختبارات
+    /// العادية على نواة واحدة لكنه سيفشل حتميًا هنا بتجاوز السقف إلى 2.
+    #[test]
+    fn loom_bounded_permit_pool_catches_check_then_act_race() {
+        loom::model(|| {
+            let pool = Arc::new(BoundedPermitPool::new(1));
+            let in_flight = Arc::new(AtomicUsize::new(0));
+
+            let p1 = Arc::clone(&pool);
+            let f1 = Arc::clone(&in_flight);
+            let t1 = thread::spawn(move || {
+                if let Some(_guard) = p1.try_acquire() {
+                    let active_now = f1.fetch_add(1, Ordering::AcqRel) + 1;
+                    assert!(
+                        active_now <= 1,
+                        "سباق Check-Then-Act: دخل خيطان معًا رغم أن max_in_flight == 1"
+                    );
+                    assert!(
+                        p1.active() <= 1,
+                        "تجاوز عداد المجمّع السقف 1 تحت التزاحم: {}",
+                        p1.active()
+                    );
+                    f1.fetch_sub(1, Ordering::AcqRel);
+                    true
+                } else {
+                    false
+                }
+            });
+
+            let p2 = Arc::clone(&pool);
+            let f2 = Arc::clone(&in_flight);
+            let t2 = thread::spawn(move || {
+                if let Some(_guard) = p2.try_acquire() {
+                    let active_now = f2.fetch_add(1, Ordering::AcqRel) + 1;
+                    assert!(
+                        active_now <= 1,
+                        "سباق Check-Then-Act: دخل خيطان معًا رغم أن max_in_flight == 1"
+                    );
+                    assert!(
+                        p2.active() <= 1,
+                        "تجاوز عداد المجمّع السقف 1 تحت التزاحم: {}",
+                        p2.active()
+                    );
+                    f2.fetch_sub(1, Ordering::AcqRel);
+                    true
+                } else {
+                    false
+                }
+            });
+
+            let r1 = t1.join().unwrap();
+            let r2 = t2.join().unwrap();
+            assert!(r1 || r2, "يجب أن ينجح خيط واحد على الأقل في حجز التصريح");
+            assert_eq!(
+                pool.active(),
+                0,
+                "يجب تحرير جميع التصاريح بعد انتهاء الخيطين"
+            );
+        });
     }
 }
