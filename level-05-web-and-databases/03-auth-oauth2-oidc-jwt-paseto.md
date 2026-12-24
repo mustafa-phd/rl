@@ -59,7 +59,8 @@ fn main() {
     assert!(verify_pkce_s256("too-short", 0).is_err());
     assert_eq!(verify_oidc_callback("st-1", "st-1", "n-77", "n-77"), Ok(()));
     assert!(verify_oidc_callback("st-1", "st-evil", "n-77", "n-77").is_err());
-    println!("PKCE S256 & OIDC state/nonce guard verified"); // PKCE S256 & OIDC state/nonce guard verified
+    println!("PKCE S256 & OIDC state/nonce guard verified");
+    // PKCE S256 & OIDC state/nonce guard verified
 }
 ```
 
@@ -123,7 +124,8 @@ fn main() {
     assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1530, || { fetches += 1; Err("partner 503") }), Err("partner 503"));
     assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1560, || { fetches += 1; Ok(vec![]) }), Err("empty keyring rejected"));
     assert_eq!((fetches, ring.sync_and_resolve("wh-2026-01", "Ed25519", 1565, || unreachable!())), (3, Ok((SigScheme::Ed25519, 9917))));
-    println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified"); // Webhook keyring pre-lookup allowlist & cooldown rotation verified
+    println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified");
+    // Webhook keyring pre-lookup allowlist & cooldown rotation verified
 }
 ```
 
@@ -156,7 +158,8 @@ fn main() {
     let mut guard = DpopReplayGuard::default();
     guard.block_until("dpop-proof-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
     assert_eq!((guard.sweep_expired(1400), guard.is_blocked_at("dpop-proof-1", 1429), guard.sweep_expired(1430)), (0, true, 1));
-    println!("DPoP replay guard with clock-skew leeway retention verified"); // DPoP replay guard with clock-skew leeway retention verified
+    println!("DPoP replay guard with clock-skew leeway retention verified");
+    // DPoP replay guard with clock-skew leeway retention verified
 }
 ```
 
@@ -220,7 +223,8 @@ fn main() {
         assert!(claim_gate::ClaimEnvelope::ingest(&bad).validate(&bad, (Alg::EdDsa, 4242), "n-77", 1500, &[]).is_err());
     }
     assert_eq!(claim_gate::ClaimEnvelope::ingest(&jwt).validate(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &["jti-900"]).err(), Some("token revoked"));
-    println!("sealed typestate auth pipeline verified: {}", protected_handler(&ok)); // sealed typestate auth pipeline verified: user=usr_42 scope=orders:read
+    println!("sealed typestate auth pipeline verified: {}", protected_handler(&ok));
+    // sealed typestate auth pipeline verified: user=usr_42 scope=orders:read
 }
 ```
 
@@ -384,8 +388,6 @@ delete_account(&raw); // E0308: expected `&ClaimEnvelope<CheckedClaim>`, found `
 
 **لماذا يفشل؟** علامة **`PhantomData<fn() -> State>`** تجعل `ClaimEnvelope<RawClaim>` و`ClaimEnvelope<CheckedClaim>` نوعين مختلفين تمامًا وقت الترجمة (`E0308`) بصفر كلفة في الذاكرة ودون ادّعاء ملكية `State`؛ وبدمج الحقول الخاصة مع وحدة **`mod sealed { pub trait Sealed {} }`** وعلامات `RawClaim(())`/`CheckedClaim(())`، يستحيل على أي وحدة خارجية اصطناع `ClaimEnvelope<CheckedClaim>` أو تنفيذ `ClaimStage` لحالة مزوّرة.
 
----
-
 ## تشريح التوقيعات في مصادقة Rust من المبادئ الأولى (Rust Signature Anatomy)
 
 ### 1. `FromRequestParts<S>` وتفكيك `async fn` إلى `Pin<Box<dyn Future>>` (`BoxFuture`)
@@ -434,8 +436,6 @@ let _ = share_auth_state;
 - **قيود `RevocationStore: Send + Sync` و `JwksProvider: Send + Sync` والتحديث غير الحاجب:**
   - **مشاركة حالة `Axum`:** لأن `Arc<AppState>` تُشارَك عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`).
   - **تحديث `JWKS` بلا حجب:** لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async`؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء خلف **`tokio::sync::Mutex<Option<std::time::Instant>>`** بساعة `MonotonicClock` (انظر [`src/auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs)).
-
----
 
 ## المعايير الأربعة للهوية والرموز (OAuth 2.0، OIDC، JWT، PASETO)
 
@@ -503,8 +503,6 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 - **استخدم طبقة `tower::Layer` (`middleware::from_fn_with_state`):** عندما تريد سياسة شاملة على مجموعة مسارات فرعية (`Router::nest("/api", ...).route_layer(...)`) مثل التحقق من المفتاح، حقن `VerifiedUser` في `req.extensions_mut()`، أو ربط تقييد المعدل بمعرّف المستأجر قبل وصول الطلب للمعالج.
 
 > **الخطوة التالية:** لدراسة معمارية مفاتيح API الإنتاجية والتدوير بلا توقف (`src/api_keys.rs`) والمصفوفة المقارنة لأساليب الوصول الحديثة السبعة (`HMAC`، `DPoP`، `mTLS`، `WebAuthn`، و`Webhooks`)، انتقل إلى [الدرس 5.3ب: معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md).
-
----
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -581,7 +579,8 @@ fn main() {
     assert_eq!(g.open(&tok, "tenant-b"), Err("auth tag or implicit assertion mismatch"));
     assert_eq!(g.open(&format!("{tok}{}", "0".repeat(256)), "tenant-a"), Err("invalid-mac"));
     assert_eq!(g.open("v2.public.abc.00", "tenant-a"), Err("unsupported version/purpose"));
-    println!("PasetoGuard verified"); // PasetoGuard verified
+    println!("PasetoGuard verified");
+    // PasetoGuard verified
 }
 ```
 
