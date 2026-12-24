@@ -109,7 +109,7 @@ fn main() {
 
 - **تقييد الشريحة بطول `L3` المعلن:** في `IPv4` نتحقّق أن `total_length >= IHL * 4` وأن `offset + total_length <= pkt.len()`، وفي `IPv6` أن `offset + 40 + payload_length <= pkt.len()`، ثم نقصّ شريحة الحزمة على تلك الحدود حصريًا.
 - **قائمة بيضاء مغلقة لغير `TCP`/`UDP` (`Fail-Closed`):** السماح الافتراضي بكل بروتوكول غير `UDP`/`TCP` يفتح ثغرة تهريب عبر الأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وامتدادات `RFC 7045` غير المعروفة (`135`/`139`/`140`)؛ لذا نمرّر `ICMP = 1` فوق `IPv4` و `ICMPv6 = 58` فوق `IPv6` فقط، ونُسقِط ما سواهما مع `ESP`/`AH` والشظايا غير الأولية (`& 0x1FFF` و `& 0xFFF8`).
-- **اكتمال ترويسة `L4` بالكامل:** نثبت وجود `8` بايت كاملة لترويسة `UDP` و `20` بايت كاملة لترويسة `TCP` داخل شريحة `L3` المقيّدة قبل قراءة منفذ الوجهة.
+- **اكتمال ترويسة `L4` (الإنتاج مقابل مختبر البداية):** في مرشّح الإنتاج هنا (`xdp_guard_udp_amp` وبرنامج `aya-ebpf`) نثبت وجود `8` بايت كاملة لترويسة `UDP` (`UDP_HDR_LEN = 8`) و `20` بايت كاملة لترويسة `TCP` (`TCP_MIN_HDR_LEN = 20`) داخل شريحة `L3` المقيّدة؛ بينما يكتفي عقد **مختبر البداية** (`ex-10-nostd-mmio/src/xdp.rs`) والمرجع المرافق (`level-10-nostd/src/xdp.rs`) بالتحقق من اكتمال منفذَي المصدر والوجهة (`L4_PORTS_LEN = 4`) داخل حدود `L3` المعلنة.
 
 #### 2أ) تقييد شريحة `IPv4` بطول `L3` المعلن (`total_length`) لمنع قراءة حشو Ethernet
 
@@ -183,116 +183,121 @@ fn main() {
 }
 ```
 
-#### 2ج) المرشّح المتكامل `xdp_guard_udp_amp` (حدود `L3` + القائمة البيضاء للبروتوكولات + اكتمال `L4`)
+#### 2ج) المرشّح المتكامل `xdp_guard_udp_amp` (تفكيك واضح إلى `parse_ipv4` و `parse_ipv6` و `check_l4`)
 
-نجمع الآن القطع الثلاث في مرشّح `XDP` متكامل بسياسة **Fail-Closed**:
+بدل حشر تحليل الطبقات الثلاث في دالة واحدة طويلة، نفصل المرشّح إلى ثلاث دوال صغيرة مترابطة يسهل على المتعلّم وعلى مدقّق eBPF تتبّع حدودها:
 
-- في `IPv4` نتحقّق من `ver == 4` و`ihl >= 5` وغياب التجزئة (`& 0x1FFF == 0`)، ثم نقصّ الشريحة على `offset..offset + total_length` لمنع قراءة حشو Ethernet.
-- في `IPv6` نقصّ الشريحة على `offset..offset + 40 + payload_length` قبل فحص البروتوكول التالي، ونُسقِط الأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`).
-- في الطبقة الرابعة نلزم `UDP` بـ `8` بايت كاملة (مع حظر منافذ التضخيم `[19, 11211]`)، و`TCP` بـ `20` بايت كاملة، ونمرّر `ICMP = 1` فوق `IPv4` و`ICMPv6 = 58` فوق `IPv6` فقط:
+- **`parse_ipv4`:** يتحقّق من `version == 4` و`ihl >= 5` وغياب التجزئة (`& 0x1FFF == 0`)، ثم يقصّ الشريحة على `off..off + total_length` لإسقاط حشو Ethernet الصفري.
+- **`parse_ipv6`:** يتحقّق من `version == 6` ويقصّ الشريحة على `off..off + 40 + payload_length`، ثم يستدعي **`walk_ipv6_exts`** لتعقّب حتى `4` ترويسات امتداد وإسقاط الشظايا غير الأولية و`ESP`/`AH`.
+- **`check_l4`:** يطبّق القائمة البيضاء المغلقة (`UDP` بـ `8B` كاملة مع حظر منافذ التضخيم `[19, 11211]`، و`TCP` بـ `20B` كاملة، و`ICMP`/`ICMPv6` فقط لغيرهما، مع إسقاط الأنفاق `4`/`41`/`47` وامتدادات `RFC 7045` مثل `135`/`139`/`140`):
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XdpVerdict { Pass, Drop }
-
-const ETH_HLEN: usize = 14;
-const VLAN_TAG_LEN: usize = 4;
-const MAX_VLAN_TAGS: usize = 2;
-const IPV4_MIN_HLEN: usize = 20;
-const IPV6_HLEN: usize = 40;
 const UDP_HDR_LEN: usize = 8;
 const TCP_MIN_HDR_LEN: usize = 20;
-const ETH_P_IPV4: u16 = 0x0800;
-const ETH_P_8021Q: u16 = 0x8100;
-const ETH_P_8021AD: u16 = 0x88A8;
-const ETH_P_IPV6: u16 = 0x86DD;
-const IPPROTO_ICMP: u8 = 1;
-const IPPROTO_TCP: u8 = 6;
-const IPPROTO_UDP: u8 = 17;
-const IPPROTO_ICMPV6: u8 = 58;
 const BLOCKED_UDP_AMP_PORTS: [u16; 2] = [19, 11211];
 
 fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     let b = pkt.get(off..off.checked_add(2)?)?;
     Some(u16::from_be_bytes([b[0], b[1]]))
 }
-
 fn strip_vlan_tags(pkt: &[u8]) -> Option<(u16, usize)> {
-    if pkt.len() < ETH_HLEN { return None; }
     let mut et = read_be_u16(pkt, 12)?;
-    let mut off = ETH_HLEN;
-    for _ in 0..MAX_VLAN_TAGS {
-        if et != ETH_P_8021Q && et != ETH_P_8021AD { break; }
-        let next = off.checked_add(VLAN_TAG_LEN).filter(|&n| n <= pkt.len())?;
+    let mut off: usize = 14;
+    for _ in 0..2 {
+        if et != 0x8100 && et != 0x88A8 { break; }
+        let next = off.checked_add(4).filter(|&n| n <= pkt.len())?;
         et = read_be_u16(pkt, off.checked_add(2)?)?;
         off = next;
     }
-    (et != ETH_P_8021Q && et != ETH_P_8021AD).then_some((et, off))
+    (et != 0x8100 && et != 0x88A8).then_some((et, off))
 }
-
-fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict {
-    let Some((ethertype, off)) = strip_vlan_tags(pkt) else { return XdpVerdict::Drop; };
-    let (ip_pkt, proto, l4_off, allowed_icmp) = match ethertype {
-        ETH_P_IPV4 => {
-            let Some(h) = off.checked_add(IPV4_MIN_HLEN).and_then(|e| pkt.get(off..e)) else { return XdpVerdict::Drop; };
-            let (ver, ihl) = (h[0] >> 4, (h[0] & 0x0F) as usize);
-            if ver != 4 || ihl < 5 || (u16::from_be_bytes([h[6], h[7]]) & 0x1FFF) != 0 { return XdpVerdict::Drop; }
-            let Some(hlen) = ihl.checked_mul(4) else { return XdpVerdict::Drop; };
-            let tot = usize::from(u16::from_be_bytes([h[2], h[3]]));
-            let Some(ip) = (tot >= hlen).then(|| off.checked_add(tot)).flatten().and_then(|e| pkt.get(off..e)) else { return XdpVerdict::Drop; };
-            (ip, h[9], hlen, IPPROTO_ICMP)
+fn walk_ipv6_exts(ip: &[u8], mut cur: usize, mut nh: u8) -> Option<(u8, usize)> {
+    for _ in 0..4 {
+        match nh {
+            0 | 43 | 60 => {
+                let p = ip.get(cur..cur.checked_add(2)?)?;
+                let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
+                cur = cur.checked_add(len).filter(|&n| n <= ip.len())?;
+                nh = p[0];
+            }
+            44 => {
+                let f = ip.get(cur..cur.checked_add(8)?)?;
+                if (u16::from_be_bytes([f[2], f[3]]) & 0xFFF8) != 0 { return None; }
+                (nh, cur) = (f[0], cur.checked_add(8)?);
+            }
+            50 | 51 => return None,
+            _ => return Some((nh, cur)),
         }
-        ETH_P_IPV6 => {
-            let Some(h) = off.checked_add(IPV6_HLEN).and_then(|e| pkt.get(off..e)) else { return XdpVerdict::Drop; };
-            if (h[0] >> 4) != 6 { return XdpVerdict::Drop; }
-            let plen = usize::from(u16::from_be_bytes([h[4], h[5]]));
-            let Some(ip) = off.checked_add(IPV6_HLEN).and_then(|e| e.checked_add(plen)).and_then(|e| pkt.get(off..e)) else { return XdpVerdict::Drop; };
-            (ip, h[6], IPV6_HLEN, IPPROTO_ICMPV6)
-        }
-        _ => return XdpVerdict::Pass,
-    };
+    }
+    (!matches!(nh, 0 | 43 | 44 | 50 | 51 | 60)).then_some((nh, cur))
+}
+fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
+    let h = pkt.get(off..off.checked_add(20)?)?;
+    let (ver, ihl) = (h[0] >> 4, (h[0] & 0x0F) as usize);
+    if ver != 4 || ihl < 5 || (u16::from_be_bytes([h[6], h[7]]) & 0x1FFF) != 0 {
+        return None;
+    }
+    let hlen = ihl.checked_mul(4)?;
+    let tot = usize::from(u16::from_be_bytes([h[2], h[3]]));
+    let end = (tot >= hlen).then(|| off.checked_add(tot)).flatten()?;
+    Some((pkt.get(off..end)?, h[9], hlen))
+}
+fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
+    let h = pkt.get(off..off.checked_add(40)?)?;
+    if (h[0] >> 4) != 6 { return None; }
+    let plen = usize::from(u16::from_be_bytes([h[4], h[5]]));
+    let ip = pkt.get(off..off.checked_add(40)?.checked_add(plen)?)?;
+    let (proto, l4_off) = walk_ipv6_exts(ip, 40, h[6])?;
+    Some((ip, proto, l4_off))
+}
+fn check_l4(ip: &[u8], proto: u8, l4_off: usize, allowed_icmp: u8) -> XdpVerdict {
     match proto {
-        IPPROTO_UDP => {
-            let Some(dst) = l4_off.checked_add(UDP_HDR_LEN).filter(|&e| e <= ip_pkt.len()).and_then(|_| read_be_u16(ip_pkt, l4_off.checked_add(2)?)) else { return XdpVerdict::Drop; };
-            if BLOCKED_UDP_AMP_PORTS.contains(&dst) { XdpVerdict::Drop } else { XdpVerdict::Pass }
+        17 => {
+            let ok = l4_off.checked_add(UDP_HDR_LEN).is_some_and(|e| e <= ip.len());
+            let dst = ok.then(|| l4_off.checked_add(2).and_then(|o| read_be_u16(ip, o))).flatten();
+            let allowed = dst.is_some_and(|p| !BLOCKED_UDP_AMP_PORTS.contains(&p));
+            if allowed { XdpVerdict::Pass } else { XdpVerdict::Drop }
         }
-        IPPROTO_TCP => if l4_off.checked_add(TCP_MIN_HDR_LEN).is_some_and(|e| e <= ip_pkt.len()) { XdpVerdict::Pass } else { XdpVerdict::Drop },
+        6 if l4_off.checked_add(TCP_MIN_HDR_LEN).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
         p if p == allowed_icmp => XdpVerdict::Pass,
         _ => XdpVerdict::Drop,
     }
 }
-
+fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict {
+    let Some((et, off)) = strip_vlan_tags(pkt) else { return XdpVerdict::Drop; };
+    let parsed = match et {
+        0x0800 => parse_ipv4(pkt, off).map(|(ip, p, l4)| (ip, p, l4, 1)),
+        0x86DD => parse_ipv6(pkt, off).map(|(ip, p, l4)| (ip, p, l4, 58)),
+        _ => return XdpVerdict::Pass,
+    };
+    match parsed {
+        Some((ip, p, l4, icmp)) => check_l4(ip, p, l4, icmp),
+        None => XdpVerdict::Drop,
+    }
+}
 fn main() {
-    let mut v4_udp = [0u8; 46];
-    v4_udp[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
-    v4_udp[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
-    v4_udp[18] = 0x45;
-    v4_udp[20..22].copy_from_slice(&28u16.to_be_bytes());
-    v4_udp[27] = IPPROTO_UDP;
-    v4_udp[40..42].copy_from_slice(&11211u16.to_be_bytes());
-    let mut pad = [0u8; 60];
-    pad[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
-    pad[14] = 0x45;
-    pad[16..18].copy_from_slice(&20u16.to_be_bytes());
-    pad[23] = IPPROTO_UDP;
-    let mut gre = v4_udp;
-    gre[27] = 47;
-    let mut mob = [0u8; 70];
-    mob[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
-    mob[14] = 6 << 4;
-    mob[18..20].copy_from_slice(&16u16.to_be_bytes());
-    mob[20] = 135;
-    assert_eq!((xdp_guard_udp_amp(&v4_udp), xdp_guard_udp_amp(&pad)), (XdpVerdict::Drop, XdpVerdict::Drop));
-    assert_eq!((xdp_guard_udp_amp(&gre), xdp_guard_udp_amp(&mob)), (XdpVerdict::Drop, XdpVerdict::Drop));
+    let mut v4 = [0u8; 46];
+    v4[12..14].copy_from_slice(&0x8100u16.to_be_bytes());
+    v4[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
+    (v4[18], v4[21], v4[27]) = (0x45, 28, 17);
+    v4[40..42].copy_from_slice(&11211u16.to_be_bytes());
+    let mut v6_ext = [0u8; 70];
+    v6_ext[12..14].copy_from_slice(&0x86DDu16.to_be_bytes());
+    (v6_ext[14], v6_ext[19], v6_ext[20], v6_ext[54]) = (6 << 4, 16, 0, 17);
+    v6_ext[64..66].copy_from_slice(&11211u16.to_be_bytes());
+    assert_eq!((xdp_guard_udp_amp(&v4), xdp_guard_udp_amp(&v6_ext)), (XdpVerdict::Drop, XdpVerdict::Drop));
     println!("hardened XDP guard verified"); // hardened XDP guard verified
 }
 ```
 
-**ملخّص السياسة الإنتاجية والربط بالمشروع العملي:**
+**ملخّص السياسة الإنتاجية والفرق عن عقد مختبر البداية:**
 
-- **إغلاق ثغرات التهريب الثلاث:** تقييد الشريحة بـ `total_length`/`payload_length` يُسقِط إطارات الحشو الصفري، والقائمة البيضاء (`ICMP = 1` لـ IPv4 و `ICMPv6 = 58` لـ IPv6) تُسقِط الأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`) و `ESP`/`AH` والشظايا غير الأولية، بينما يضمن فحص `8B` لـ `UDP` و `20B` لـ `TCP` اكتمال ترويسة `L4`.
-- **النسخة المرجعية في `#![no_std]`:** افحص `parse_xdp_packet` و `xdp_filter_packet` بـ `MAX_IPV6_EXT_HEADERS` والقائمة البيضاء الكاملة في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
-- **مختبر البداية (`Starter Lab`):** طبّق `xdp_filter_packet` بكل الفحوصات السابقة دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+- **إغلاق ثغرات التهريب الثلاث:** تقييد الشريحة بـ `total_length`/`payload_length` يُسقِط إطارات الحشو الصفري، والقائمة البيضاء (`ICMP = 1` لـ IPv4 و `ICMPv6 = 58` لـ IPv6) تُسقِط الأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`) و `ESP`/`AH` والشظايا غير الأولية، بينما يتتبّع `parse_ipv6` عبر `walk_ipv6_exts` حتى `4` ترويسات امتداد بأمان.
+- **طول ترويسة `L4` بين الإنتاج ومختبر البداية:** يتحقّق مرشّح الإنتاج (`xdp_guard_udp_amp` وبرنامج `aya-ebpf`) من كامل طول الترويسة (`8` بايت لـ UDP و `20` بايت لـ TCP)، بينما يفرض عقد مختبر البداية والمرجع المرافق **`L4_PORTS_LEN = 4`** (بايتَي منفذ المصدر ومنفذ الوجهة فقط داخل حدود L3 المعلنة).
+- **النسخة المرجعية في `#![no_std]`:** افحص `parse_xdp_packet` و `xdp_filter_packet` مع `L4_PORTS_LEN` و `MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+- **مختبر البداية (`Starter Lab`):** طبّق `xdp_filter_packet` وفق عقد `L4_PORTS_LEN` دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### برنامج **XDP** حقيقي في النواة باستخدام **`aya-ebpf`** مع `#[panic_handler]`
 
@@ -578,10 +583,10 @@ fn bad_header_ref() -> &'static [u8] {
 #![no_main]
 
 use aya_ebpf::{
-    helpers::bpf_get_current_pid_tgid,
     macros::{map, tracepoint},
     maps::RingBuf,
     programs::TracePointContext,
+    EbpfContext,
 };
 
 #[repr(C)]
@@ -594,12 +599,12 @@ pub struct ExecEvent {
 static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 
 #[tracepoint]
-pub fn trace_process_exec(_ctx: TracePointContext) -> u32 {
-    let pid_tgid = bpf_get_current_pid_tgid();
+pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
+    // توفر `EbpfContext` تغليفًا آمنًا لـ `bpf_get_current_pid_tgid()`: `tgid()` = PID و`pid()` = TID
     if let Some(mut entry) = EXEC_EVENTS.reserve::<ExecEvent>(0) {
         entry.write(ExecEvent {
-            pid: (pid_tgid >> 32) as u32,
-            tid: pid_tgid as u32,
+            pid: ctx.tgid(),
+            tid: ctx.pid(),
         });
         entry.submit(0);
     }

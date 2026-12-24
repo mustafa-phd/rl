@@ -58,6 +58,8 @@ assert!(p.set_high().is_ok() && p.0);
 
 وانتبه في `no_std` إلى **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات عبر `Monomorphization`؛ والحل حينها عزل المنطق الحسابي غير المرتبط بالعتاد في دوال غير معمّمة.
 
+وللتحقق من سلامة مسارات الخطأ دون لمس أي لوحة مادية، نصمّم محاكيَي `MockSpi` و`MockValve` بحيث يقبلان حقن العطلَين `BusFault` و`PinFault` حتميًا داخل `main`.
+
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
 ```rust
@@ -99,45 +101,64 @@ impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BusFault;
 
 #[derive(Debug, PartialEq, Eq)]
 struct PinFault;
 
-struct MockSpi(u8);
+struct MockSpi(Result<u8, BusFault>);
 impl SpiDevice for MockSpi {
     type Error = BusFault;
     fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> {
-        r[1] = self.0;
+        r[1] = self.0?;
         Ok(())
     }
 }
 
-struct MockValve(bool);
+struct MockValve {
+    open: bool,
+    fail: bool,
+}
 impl OutputPin for MockValve {
     type Error = PinFault;
     fn set_high(&mut self) -> Result<(), PinFault> {
-        self.0 = true;
+        if self.fail {
+            return Err(PinFault);
+        }
+        self.open = true;
         Ok(())
     }
     fn set_low(&mut self) -> Result<(), PinFault> {
-        self.0 = false;
+        if self.fail {
+            return Err(PinFault);
+        }
+        self.open = false;
         Ok(())
     }
 }
 
 fn main() {
     let mut g = PressureGauge {
-        spi: MockSpi(120),
-        valve_pin: MockValve(false),
+        spi: MockSpi(Ok(120)),
+        valve_pin: MockValve { open: false, fail: false },
     };
-    assert_eq!((g.sample_and_flag(100), g.valve_pin.0), (Ok(120), true));
-    let _ = (
-        GaugeError::<BusFault, PinFault>::Spi(BusFault),
-        GaugeError::<BusFault, PinFault>::Pin(PinFault),
-    );
-    println!("pressure=120kPa | valve_open={}", g.valve_pin.0); // pressure=120kPa | valve_open=true
+    assert_eq!((g.sample_and_flag(100), g.valve_pin.open), (Ok(120), true));
+
+    let mut bus_err = PressureGauge {
+        spi: MockSpi(Err(BusFault)),
+        valve_pin: MockValve { open: false, fail: false },
+    };
+    assert_eq!(bus_err.sample_and_flag(100), Err(GaugeError::Spi(BusFault)));
+
+    let mut pin_err = PressureGauge {
+        spi: MockSpi(Ok(120)),
+        valve_pin: MockValve { open: false, fail: true },
+    };
+    assert_eq!(pin_err.sample_and_flag(100), Err(GaugeError::Pin(PinFault)));
+
+    println!("pressure=120kPa | valve_open={} | faults=ok", g.valve_pin.open);
+    // pressure=120kPa | valve_open=true | faults=ok
 }
 ```
 
@@ -152,15 +173,26 @@ fn main() {
 
 ### الاستخدام الحقيقي مع `embedded-hal` (الإصدار 1.0) في `#![no_std]`
 
+عند ربط الدالة بحزمة **`embedded-hal` 1.0** الحقيقية، نحتفظ بالأخطاء الملموسة **`P::Error`** و **`S::Error`** داخل تعداد خطأ عام بدل محوها إلى `()` حتى يتمكّن المستدعي من فحص `Error::kind()` والتعافي بدقة:
+
 ```rust
 // [خارجي: يتطلب embedded-hal = "1.0" داخل حزمة #![no_std]]
 use embedded_hal::{digital::OutputPin, spi::SpiDevice};
 
-pub fn read_id<P: OutputPin, S: SpiDevice>(led: &mut P, spi: &mut S) -> Result<u8, ()> {
-    led.set_high().map_err(|_| ())?;
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadIdError<P, S> {
+    Pin(P),
+    Spi(S),
+}
+
+pub fn read_id<P: OutputPin, S: SpiDevice>(
+    led: &mut P,
+    spi: &mut S,
+) -> Result<u8, ReadIdError<P::Error, S::Error>> {
+    led.set_high().map_err(ReadIdError::Pin)?;
     let mut buf = [0u8; 2];
-    spi.transfer(&mut buf, &[0x9F, 0x00]).map_err(|_| ())?;
-    led.set_low().map_err(|_| ())?;
+    spi.transfer(&mut buf, &[0x9F, 0x00]).map_err(ReadIdError::Spi)?;
+    led.set_low().map_err(ReadIdError::Pin)?;
     Ok(buf[1])
 }
 ```
@@ -192,7 +224,7 @@ fn activate<P>(pin: &mut P) {
 
 أقوى ميزة في `SpiDevice` هي دالة **`transaction(&mut [Operation])`** التي تُبقي خط `CS` مُفعّلًا (Low) طوال سلسلة عمليات متتابعة (`Write` ثم `DelayNs` ثم `Read` أو `Transfer`) ثم ترفعه تلقائيًا عند النهاية أو عند أي خطأ.
 
-قبل بناء محاكي الناقل الكامل، لاحظ كيف يصف التعداد `Operation<'a>` سلسلة خطوات المعاملة في شريحة واحدة قابلة للتمرير إلى أي مشغّل:
+قبل بناء محاكي الناقل الكامل، لاحظ كيف يصف التعداد `Operation<'a>` سلسلة خطوات المعاملة في شريحة واحدة قابلة للمرور عليها وتنفيذ كل متغيّر (`Write` ثم `DelayNs` ثم `Read`) بالترتيب:
 
 ```rust
 enum Operation<'a> {
@@ -202,12 +234,25 @@ enum Operation<'a> {
 }
 
 let mut rx = [0u8; 2];
-let ops = [
+let mut ops = [
     Operation::Write(&[0x0F]),
     Operation::DelayNs(500),
     Operation::Read(&mut rx),
 ];
-assert_eq!(ops.len(), 3);
+for op in &mut ops {
+    match op {
+        Operation::Write(tx) => println!("write {}B", tx.len()),
+        Operation::DelayNs(ns) => println!("delay {ns}ns"),
+        Operation::Read(buf) => {
+            buf.copy_from_slice(&[0x12, 0x34]);
+            println!("read {:02X?}", buf);
+        }
+    }
+}
+assert_eq!(rx, [0x12, 0x34]);
+// write 1B
+// delay 500ns
+// read [12, 34]
 ```
 
 الآن نبني المحاكي **`SharedSpiMock`** الذي يطبّق `SpiDeviceTx::transaction`: يفعّل خط `CS` (`cs_low`) قبل أول خطوة، ثم ينفّذ كل `Operation` بالترتيب ويسجّل أحداث الناقل، ثم يحرّر `CS` (`cs_high`) تلقائيًا فور انتهاء المعاملة:

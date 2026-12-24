@@ -51,6 +51,7 @@ from verifier.core import (
     DEFAULT_MAX_LIST_BLOCK_ITEMS,
     DEFAULT_MAX_README_TABLE_ROW_CHARS,
     DEFAULT_MAX_RUST_BLOCK_LINES,
+    DEFAULT_MAX_RUST_LINE_CHARS,
     DEFAULT_MIN_INTERLEAVED_PROSE_LINES,
     DEFAULT_SOURCE_URL_LEVELS_STR,
     REQUIRED_WORKSPACE_EDITION,
@@ -104,6 +105,7 @@ from verifier.markdown_checks import (
     verify_lesson_code_block_governance,
     verify_lesson_prose_length,
     verify_lesson_readme_backlink,
+    verify_lesson_rust_line_lengths,
     verify_lesson_table_row_length,
     verify_list_block_limits,
     verify_markdown_bold_delimiters,
@@ -184,6 +186,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         help=(
             "Maximum allowed body lines per fenced Rust block in lessons "
             f"(default: {DEFAULT_MAX_RUST_BLOCK_LINES}; 0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--max-rust-line-chars",
+        type=int,
+        default=DEFAULT_MAX_RUST_LINE_CHARS,
+        help=(
+            "Maximum allowed code chars per line in fenced Rust blocks in lessons "
+            f"(default: {DEFAULT_MAX_RUST_LINE_CHARS}; 0 disables)."
         ),
     )
     parser.add_argument(
@@ -593,6 +604,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         errors,
                         max_lines=args.max_consecutive_rust_lines,
                         min_prose_lines=args.min_interleaved_prose_lines,
+                    )
+                    verify_lesson_rust_line_lengths(
+                        md_file,
+                        rust_blocks,
+                        repo_root,
+                        errors,
+                        max_chars=args.max_rust_line_chars,
                     )
 
             if run_standard:

@@ -59,10 +59,11 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 19 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) وتضم **19 اختبارًا فاشلًا عمدًا** في بناء `#![no_std]` نقي بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`):
+- الحزمة: [`../exercises/ex-10-nostd-mmio/`](../exercises/ex-10-nostd-mmio/) وتضم **19 اختبارًا فاشلًا عمدًا** (18 اختبار وحدة للمتعلّم + اختبار `drills_compile_and_pass`) في بناء `#![no_std]` نقي بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`):
   - **14 تمرينًا أساسيًا** عبر 5 وحدات: [`fixed_buf`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs)، [`mmio`](../exercises/ex-10-nostd-mmio/src/mmio.rs) (الوحدة الوحيدة المسموح لها بـ `unsafe`)، [`hal`](../exercises/ex-10-nostd-mmio/src/hal.rs)، [`sandbox`](../exercises/ex-10-nostd-mmio/src/sandbox.rs)، و [`xdp`](../exercises/ex-10-nostd-mmio/src/xdp.rs).
-  - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-10-nostd-mmio/drills/`](../exercises/ex-10-nostd-mmio/drills/) (يختبرها `drills_compile_and_pass`).
   - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-10-nostd-mmio/src/milestone.rs`](../exercises/ex-10-nostd-mmio/src/milestone.rs) (`TelemetryGate`).
+  - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-10-nostd-mmio/drills/`](../exercises/ex-10-nostd-mmio/drills/) (يختبرها `drills_compile_and_pass`).
+  - **16 اختبار توثيق `compile_fail`** تتحقّق وقت الترجمة من إغلاق `Typestate` والسمات المختومة ومنع تزوير الحالات.
 
 ```bash
 cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
@@ -85,7 +86,7 @@ cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] ينجح بناء `#![no_std]` الصافي (`cargo check`) وتجتاز جميع الاختبارات الـ 19 (التمارين الـ 14 + `drills_compile_and_pass` + اختبارات `milestone.rs`) في `ex-10-nostd-mmio`.
+- [ ] ينجح بناء `#![no_std]` الصافي (`cargo check`) وتجتاز جميع الاختبارات الـ 19 (التمارين الـ 14 + اختبارات `milestone.rs` الـ 4 + `drills_compile_and_pass`) مع اختبارات التوثيق الـ 16 (`compile_fail`) في `ex-10-nostd-mmio`.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-10-nostd-mmio/drills/` (`#![no_std]`، سمات Rust 2024، `unsafe_op_in_unsafe_fn`، Typestate، و`E0515`).
 - [ ] تجتاز الحزمة المرجعية `level-10-nostd` فحص `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
 - [ ] تفسّر لماذا لا تكفي القراءة العادية مع `MMIO` ولماذا لا يغني `volatile` وحده عن الذرّيات بين النوى.
