@@ -209,6 +209,14 @@ mod sealed {
 }
 
 /// سمة مغلقة تحصر نطاقات رموز الاسترداد داخل هذه الوحدة فقط لمنع تزوير نطاق خارجي.
+///
+/// ```compile_fail,E0277
+/// use ex_06_web_security::modern_auth::TokenScope;
+///
+/// struct ForgedScope;
+/// // ❌ خطأ ترجمة E0277: السمة مغلقة عبر `mod sealed` الخاص لمنع تزوير نطاق خارجي
+/// impl TokenScope for ForgedScope {}
+/// ```
 pub trait TokenScope: sealed::Sealed {}
 
 /// نطاق التحقق من البريد الإلكتروني (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
@@ -216,6 +224,13 @@ pub trait TokenScope: sealed::Sealed {}
 pub struct EmailVerifyScope(());
 
 /// نطاق إعادة تعيين كلمة المرور (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use ex_06_web_security::modern_auth::PasswordResetScope;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = PasswordResetScope(());
+/// ```
 #[derive(Debug)]
 pub struct PasswordResetScope(());
 
@@ -225,6 +240,25 @@ impl TokenScope for EmailVerifyScope {}
 impl TokenScope for PasswordResetScope {}
 
 /// رمز استرداد مقترن بغرضه وقت الترجمة (`!Clone` / `!Copy`) ليُستهلك مرة واحدة فقط.
+///
+/// ```compile_fail,E0308
+/// use ex_06_web_security::modern_auth::RecoveryService;
+///
+/// let mut svc = RecoveryService::new();
+/// let email_tok = svc.issue_email_verify(42, "tok-1").unwrap();
+/// // ❌ خطأ ترجمة E0308: يمنع خلط نطاق الرموز (تمرير رمز بريد لمسار إعادة تعيين كلمة المرور)
+/// let _ = svc.complete_password_reset(email_tok);
+/// ```
+///
+/// ```compile_fail,E0382
+/// use ex_06_web_security::modern_auth::RecoveryService;
+///
+/// let mut svc = RecoveryService::new();
+/// let reset_tok = svc.issue_password_reset(42, "tok-2").unwrap();
+/// let _ = svc.complete_password_reset(reset_tok);
+/// // ❌ خطأ ترجمة E0382: الرمز أحادي الاستهلاك (`!Clone`/`!Copy`) ولا يجوز تمريره مرتين
+/// let _ = svc.complete_password_reset(reset_tok);
+/// ```
 pub struct ScopedToken<S: TokenScope> {
     #[allow(dead_code)]
     user_id: u64,

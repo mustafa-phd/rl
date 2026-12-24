@@ -45,7 +45,6 @@ fn main() {
     let n1 = counter.next_nonce().expect("first nonce available");
 
     let c1 = seal_record(n1, b"record-1");
-    // خطأ مقصود (E0382): تم استهلاك `n1` بنقل الملكية؛ لا يجوز إعادة استخدامه لرسالة ثانية!
     let c2 = seal_record(n1, b"record-2");
 
     assert_ne!(&c1[..12], &c2[..12], "يجب أن يختلف Nonce لكل رسالة");

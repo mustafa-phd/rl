@@ -2,11 +2,11 @@
 //!
 //! الخطأ المقصود (`E0308` / ختم السمة):
 //! تمرير `AuthToken<Unverified>` مباشرةً إلى معالج محمي يشترط `&AuthToken<Verified>`
-//! دون المرور عبر بوابة التحقق الأفينية `verify(...)`.
+//! دون المرور عبر بوابة التحقق الأفينية.
 //!
 //! المطلوب إصلاحه:
 //! - لا تعدّل وحدة `auth_gate` ولا توقيع `protected_billing_handler`.
-//! - أصلح `main` بحيث يتحوّل الرمز عبر `verify(...)` قبل تمريره للمعالج المحمي،
+//! - أصلح `main` بحيث يمرّ الرمز بمسار التحقق الشرعي قبل تمريره للمعالج المحمي،
 //!   وتأكّد من رفض الرمز المُلغى.
 //!
 //! للتحقق يدويًا:
@@ -71,7 +71,6 @@ fn main() {
     let revoked = ["jti-stolen-99"];
     let raw = auth_gate::AuthToken::from_raw("svc-payments", "jti-live-01");
 
-    // TODO: أصلح خطأ المترجم (E0308) عبر تحويل `raw` إلى `AuthToken<Verified>` بـ `verify(&revoked)`.
     let out = protected_billing_handler(&raw);
     assert_eq!(out, "billing:svc-payments");
 

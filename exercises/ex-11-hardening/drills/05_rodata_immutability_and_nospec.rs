@@ -8,7 +8,6 @@
 const POLICY_FLAGS: [u8; 5] = [0x10, 0x20, 0x30, 0x40, 0x50];
 
 fn read_rodata_flag(table: &[u8], idx: usize) -> Option<u8> {
-    // خطأ مقصود (E0594): محاولة تعديل شريحة قراءة فقط خلف مرجع مشترك `&[u8]`!
     table[0] = 0x00;
     table.get(idx).copied()
 }

@@ -307,6 +307,14 @@ mod sealed {
 }
 
 /// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الحزمة فقط.
+///
+/// ```compile_fail,E0277
+/// use ex_11_hardening::ArtifactState;
+///
+/// struct ForgedState;
+/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر `mod sealed` الخاص لمنع تزوير حالات جديدة
+/// impl ArtifactState for ForgedState {}
+/// ```
 pub trait ArtifactState: sealed::Sealed {}
 
 /// حالة حزمة برمجية قبل التحقق من إثبات مصدر `SLSA` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
@@ -350,6 +358,14 @@ pub struct SlsaAttestation {
 }
 
 /// ثنائي محروس بنمط `Typestate` مختوم يمنع نشره قبل اجتياز التحقق من `SLSA`.
+///
+/// ```compile_fail,E0599
+/// use ex_11_hardening::Artifact;
+///
+/// let raw = Artifact::new("edge-gw", "abcd");
+/// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `name` على ثنائي لم يجتز التحقق من `SLSA`
+/// let _name = raw.name();
+/// ```
 #[derive(Debug)]
 pub struct Artifact<S: ArtifactState> {
     name: &'static str,
@@ -391,6 +407,14 @@ impl Artifact<ProvenanceVerified> {
 }
 
 /// بوابة نشر لا تقبل وقت الترجمة إلا ثنائيًا في حالة `Artifact<ProvenanceVerified>`.
+///
+/// ```compile_fail,E0308
+/// use ex_11_hardening::{Artifact, deploy_verified};
+///
+/// let raw = Artifact::new("edge-gw", "abcd");
+/// // ❌ خطأ ترجمة E0308: لا يمكن تمرير ثنائي `Unverified` إلى بوابة النشر المحروسة
+/// let _ = deploy_verified(&raw);
+/// ```
 pub const fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &'static str {
     artifact.name()
 }

@@ -1,7 +1,7 @@
 //! تدريب 01 — حراسة الثابت بخصوصية الحقل (`Private Witness Constructor` — خطأ `E0603`).
 //!
 //! المهمة: يحاول `main` تزوير قيمة `NonZeroRate` عبر البناء المباشر متجاوزًا بوابة التحقق،
-//! فيرفضه المترجم (`E0603`). أصلح `main` لاستخدام بوابة الإنشاء `NonZeroRate::new`
+//! فيرفضه المترجم (`E0603`). أصلح `main` لاستخدام بوابة الإنشاء المفحوصة
 //! والتحقق من رفض القيمة `0` وقبول القيمة `5` دون جعل الحقل الداخلي عامًا (`pub`).
 
 mod policy {
@@ -24,7 +24,6 @@ fn burst_budget(rate: policy::NonZeroRate, secs: u32) -> u32 {
 }
 
 fn main() {
-    // خطأ مقصود (E0603): الحقل الداخلي خاص لمنع بناء NonZeroRate(0) خارج وحدة `policy`.
     let invalid = policy::NonZeroRate(0);
     assert_eq!(invalid.per_sec(), 0);
 

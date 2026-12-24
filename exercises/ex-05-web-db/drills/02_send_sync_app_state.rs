@@ -25,7 +25,6 @@ fn mount_shared_state<S: Send + Sync + 'static>(state: S) -> S {
 }
 
 fn main() {
-    // TODO: أصلح خطأ E0277 هنا — يجب أن تحقق `AppState` قيد `Send + Sync + 'static` مع دعم تعديل العدّاد.
     let state = mount_shared_state(AppState {
         in_flight: Rc::new(RefCell::new(0)),
     });

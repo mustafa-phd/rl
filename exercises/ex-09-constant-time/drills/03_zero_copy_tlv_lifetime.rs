@@ -20,7 +20,6 @@ fn parse_first_tlv<'a>(buf: &'a [u8]) -> Option<TlvSlice<'a>> {
 
 fn extract_first_tlv<'a>(raw: &[u8]) -> Option<TlvSlice<'a>> {
     let local_copy = raw.to_vec();
-    // خطأ مقصود (E0515): لا يمكن إرجاع شريحة تستعير من `local_copy` المحلي الذي يُحرَّر هنا!
     parse_first_tlv(&local_copy)
 }
 

@@ -68,7 +68,6 @@ fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &'static str {
 fn main() {
     let raw = Artifact::new("edge-gw", "e3b0c442");
 
-    // خطأ مقصود (E0423 / E0308): لا يمكن اصطناع علامة الحالة ولا نشر ثنائي غير متحقق منه!
     let _forged = ProvenanceVerified(());
     let deployed = deploy_verified(&raw);
     assert_eq!(deployed, "edge-gw");

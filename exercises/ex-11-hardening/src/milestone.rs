@@ -1,8 +1,10 @@
 //! # مشروع المرحلة غير المحلول للمستوى 11 (`HardenedReleaseGate`)
 //!
 //! يدمج هذا المشروع ثوابت المستوى 11 كاملةً بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`:
-//! 1. **آلة حالة مختومة (`Sealed Typestate`):** `Pending` -> `Attested` -> `Admitted` عبر علامات
-//!    صفرية الحجم غير قابلة للاصطناع خارجيًا (`E0423`) مع الحفاظ على `Send + Sync`.
+//! 1. **آلة حالة مختومة (`Sealed Typestate`):** `Pending` -> `Attested` -> `Admitted` بسمة مختومة
+//!    (`E0277`) وهياكل حالة خاصة الحقول غير قابلة للاصطناع خارجيًا (`E0423` / `E0451`) مع حمل
+//!    `VtableHeader` و `child_traceparent` مباشرةً داخل حالتَي `Attested` و `Admitted` بلا `Option`
+//!    ومع الحفاظ على `Send + Sync`.
 //! 2. **مرحلة الإثبات (`attest`):** التحقق من إثبات مصدر `SLSA` (الاسم + الباني الموثوق + بصمة
 //!    `SHA-256` بزمن ثابت)، فك ترويسة `VtableHeader` (`24B` LE ومحاذاة قوة للعدد 2)، وتحليل
 //!    ترويسة `W3C traceparent` وتوليد مقطع فرعي (`child_traceparent`).
@@ -11,8 +13,6 @@
 //! 4. **التنفيذ المحصّن (`lookup_policy_flag` و `dispatch_with_secret`):** قراءة جدول سياسة محمية ضد
 //!    `Spectre v1` عبر `spectre_safe_get`، والتحقق من رمز تفويض عابر مع حجب `Debug` وتصفير الذاكرة
 //!    عبر `SecretBuf` عند انتهاء النطاق.
-
-use std::marker::PhantomData;
 
 use crate::{
     Artifact, CgroupError, CgroupV2, IsolationPolicy, PolicyViolation, ProvenanceError,
@@ -24,27 +24,68 @@ mod sealed {
 }
 
 /// سمة مختومة تحصر حالات [`HardenedReleaseGate`] في المراحل الشرعية فقط.
+///
+/// ```compile_fail,E0277
+/// use ex_11_hardening::milestone::GateState;
+///
+/// struct ForgedGateState;
+/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر `mod sealed` الخاص لمنع تزوير حالات جديدة
+/// impl GateState for ForgedGateState {}
+/// ```
 pub trait GateState: sealed::Sealed {}
 
-/// المرحلة الأولى: طلب نشر وارد قبل التحقق من `SLSA` و `ABI` و `traceparent`.
+/// المرحلة الأولى: طلب نشر وارد قبل التحقق من `SLSA` و `ABI` و `traceparent` (صفري الحجم).
+///
+/// ```compile_fail,E0423
+/// use ex_11_hardening::milestone::Pending;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Pending(());
+/// ```
 #[derive(Debug)]
 pub struct Pending(());
 
 /// المرحلة الثانية: اجتاز الثنائي التحقق من `SLSA` وترويسة `VtableHeader` وسياق التتبّع،
-/// لكنه لم يجتَز بعد فحص العزل وحجز موارد `Cgroups v2`.
-#[derive(Debug)]
-pub struct Attested(());
-
-/// المرحلة النهائية: ثنائي موثَّق ومعزول ومقبول في `Cgroups v2` ومسموح بتشغيله.
+/// ويحمل القيمتين مباشرةً داخل نوع الحالة (بلا `Option`)، لكنه لم يجتَز بعد فحص العزل وحجز `Cgroups v2`.
 ///
-/// ```compile_fail,E0423
-/// use ex_11_hardening::milestone::Admitted;
+/// ```compile_fail,E0451
+/// use ex_11_hardening::VtableHeader;
+/// use ex_11_hardening::milestone::Attested;
 ///
-/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن اصطناع حالة القبول من خارج الوحدة
-/// let _forged = Admitted(());
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع اصطناع حالة الإثبات من خارج الوحدة
+/// let _forged = Attested {
+///     vtable: VtableHeader { drop_ptr: 0, size: 0, align: 8 },
+///     child_traceparent: String::new(),
+/// };
 /// ```
 #[derive(Debug)]
-pub struct Admitted(());
+pub struct Attested {
+    #[allow(dead_code)]
+    vtable: VtableHeader,
+    #[allow(dead_code)]
+    child_traceparent: String,
+}
+
+/// المرحلة النهائية: ثنائي موثَّق ومعزول ومقبول في `Cgroups v2` ومسموح بتشغيله،
+/// ويحمل `vtable` و `child_traceparent` مباشرةً داخل نوع الحالة (بلا `Option`).
+///
+/// ```compile_fail,E0451
+/// use ex_11_hardening::VtableHeader;
+/// use ex_11_hardening::milestone::Admitted;
+///
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع اصطناع حالة القبول من خارج الوحدة
+/// let _forged = Admitted {
+///     vtable: VtableHeader { drop_ptr: 0, size: 0, align: 8 },
+///     child_traceparent: String::new(),
+/// };
+/// ```
+#[derive(Debug)]
+pub struct Admitted {
+    #[allow(dead_code)]
+    vtable: VtableHeader,
+    #[allow(dead_code)]
+    child_traceparent: String,
+}
 
 impl sealed::Sealed for Pending {}
 impl sealed::Sealed for Attested {}
@@ -82,6 +123,10 @@ pub struct DispatchReceipt {
 
 /// بوابة نشر وتحصين متكاملة محروسة بآلة حالة مختومة (`Pending -> Attested -> Admitted`).
 ///
+/// تخزّن البيانات المضمونة بكل مرحلة داخل نوع الحالة `S` مباشرةً بدل `Option<T>`،
+/// فتجعل غياب `vtable` أو `child_traceparent` في حالتَي `Attested`/`Admitted`
+/// مستحيلًا وقت الترجمة دون حاجة لأي `unwrap` أو `unwrap_or_default`.
+///
 /// ```compile_fail,E0599
 /// use ex_11_hardening::milestone::{HardenedReleaseGate, Pending};
 /// use ex_11_hardening::{CgroupV2, IsolationPolicy};
@@ -89,16 +134,31 @@ pub struct DispatchReceipt {
 /// let gate: HardenedReleaseGate<Pending> = HardenedReleaseGate::new("edge-gw", "abcd");
 /// let policy = IsolationPolicy::hardened_default();
 /// let mut cg = CgroupV2::new(65_536, 16);
-/// // ❌ خطأ ترجمة: لا يمكن استدعاء `admit` قبل اجتياز `attest`!
+/// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `admit` قبل اجتياز `attest`!
 /// let _ = gate.admit(&policy, &["read"], &mut cg, 1024, 1);
+/// ```
+///
+/// ```compile_fail,E0599
+/// use ex_11_hardening::milestone::{HardenedReleaseGate, Pending};
+///
+/// let gate: HardenedReleaseGate<Pending> = HardenedReleaseGate::new("edge-gw", "abcd");
+/// // ❌ خطأ ترجمة E0599: لا تتوفّر `vtable_header()` قبل اجتياز `attest`
+/// let _ = gate.vtable_header();
+/// ```
+///
+/// ```compile_fail,E0599
+/// use ex_11_hardening::milestone::{HardenedReleaseGate, Pending};
+///
+/// let gate: HardenedReleaseGate<Pending> = HardenedReleaseGate::new("edge-gw", "abcd");
+/// let mut token = *b"session-key-11";
+/// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `dispatch_with_secret` قبل اجتياز `attest` و `admit`
+/// let _ = gate.dispatch_with_secret(b"session-key-11", &mut token, &[1, 2, 3], 0);
 /// ```
 #[derive(Debug)]
 pub struct HardenedReleaseGate<S: GateState> {
     artifact_name: &'static str,
     sha256: &'static str,
-    vtable: Option<VtableHeader>,
-    child_traceparent: Option<String>,
-    _state: PhantomData<fn() -> S>,
+    state: S,
 }
 
 impl<S: GateState> HardenedReleaseGate<S> {
@@ -111,16 +171,6 @@ impl<S: GateState> HardenedReleaseGate<S> {
     pub const fn sha256(&self) -> &'static str {
         self.sha256
     }
-
-    /// ترويسة `VtableHeader` المستخرجة بعد مرحلة الإثبات.
-    pub const fn vtable_header(&self) -> Option<VtableHeader> {
-        self.vtable
-    }
-
-    /// ترويسة المقطع الفرعي `W3C traceparent` بعد مرحلة الإثبات.
-    pub fn child_traceparent(&self) -> Option<&str> {
-        self.child_traceparent.as_deref()
-    }
 }
 
 impl HardenedReleaseGate<Pending> {
@@ -129,9 +179,7 @@ impl HardenedReleaseGate<Pending> {
         Self {
             artifact_name,
             sha256,
-            vtable: None,
-            child_traceparent: None,
-            _state: PhantomData,
+            state: Pending(()),
         }
     }
 
@@ -144,6 +192,7 @@ impl HardenedReleaseGate<Pending> {
     ///    `Err(GateError::InvalidVtableHeader)`.
     /// 3. حلّل `incoming_traceparent` عبر [`crate::parse_traceparent`] ثم اشتقّ ترويسة المقطع
     ///    الفرعي باستخدام `child_span_id`؛ عند فشل أي منهما أعد `Err(GateError::InvalidTraceContext)`.
+    /// 4. انقل القيمتين مباشرةً داخل `Attested { vtable, child_traceparent }` بلا `Option`.
     pub fn attest(
         self,
         _attestation: &SlsaAttestation,
@@ -152,12 +201,22 @@ impl HardenedReleaseGate<Pending> {
         _incoming_traceparent: &str,
         _child_span_id: &str,
     ) -> Result<HardenedReleaseGate<Attested>, GateError> {
-        let _ = Artifact::new(self.artifact_name, self.sha256);
+        let _ = (&self.state, Artifact::new(self.artifact_name, self.sha256));
         todo!("تحقق من SLSA و VtableHeader و W3C traceparent قبل الانتقال إلى Attested")
     }
 }
 
 impl HardenedReleaseGate<Attested> {
+    /// ترويسة `VtableHeader` المستخرجة والمضمونة بنوع الحالة [`Attested`].
+    pub const fn vtable_header(&self) -> VtableHeader {
+        self.state.vtable
+    }
+
+    /// ترويسة المقطع الفرعي `W3C traceparent` المضمونة بنوع الحالة [`Attested`].
+    pub fn child_traceparent(&self) -> &str {
+        &self.state.child_traceparent
+    }
+
     /// المرحلة 2 (`Attested -> Admitted`):
     ///
     /// الترتيب الإلزامي للتحقق:
@@ -166,6 +225,7 @@ impl HardenedReleaseGate<Attested> {
     ///    استدعاء أعد `Err(GateError::Isolation(e))` **دون تعديل `cgroup`**.
     /// 3. احجز `(mem_kb, pids)` ذرّيًا في `cgroup` عبر `cgroup.try_admit`؛ عند الفشل أعد
     ///    `Err(GateError::Cgroup(e))`.
+    /// 4. انقل `vtable` و `child_traceparent` مباشرةً من `self.state` إلى `Admitted`.
     pub fn admit(
         self,
         _policy: &IsolationPolicy,
@@ -179,6 +239,16 @@ impl HardenedReleaseGate<Attested> {
 }
 
 impl HardenedReleaseGate<Admitted> {
+    /// ترويسة `VtableHeader` المضمونة بنوع الحالة [`Admitted`].
+    pub const fn vtable_header(&self) -> VtableHeader {
+        self.state.vtable
+    }
+
+    /// ترويسة المقطع الفرعي `W3C traceparent` المضمونة بنوع الحالة [`Admitted`].
+    pub fn child_traceparent(&self) -> &str {
+        &self.state.child_traceparent
+    }
+
     /// قراءة علم سياسة من جدول `policy_table` مع حماية ضد `Spectre v1` (بلا `panic!` على أي فهرس).
     pub fn lookup_policy_flag(&self, _policy_table: &[u8], _index: usize) -> Option<u8> {
         todo!("اقرأ من جدول السياسة باستخدام القراءة المقنّعة ضد Spectre v1")
@@ -230,8 +300,6 @@ mod tests {
         assert_send_sync::<HardenedReleaseGate<Attested>>();
         assert_send_sync::<HardenedReleaseGate<Admitted>>();
         assert_eq!(std::mem::size_of::<Pending>(), 0);
-        assert_eq!(std::mem::size_of::<Attested>(), 0);
-        assert_eq!(std::mem::size_of::<Admitted>(), 0);
 
         let att = sample_attestation();
         let vtable = valid_vtable_bytes(8);
@@ -247,10 +315,10 @@ mod tests {
             )
             .expect("يجب أن تنجح مرحلة الإثبات مع مدخلات سليمة");
 
-        assert_eq!(attested.vtable_header().map(|h| h.align), Some(8));
+        assert_eq!(attested.vtable_header().align, 8);
         assert_eq!(
             attested.child_traceparent(),
-            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01")
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"
         );
 
         let policy = IsolationPolicy::hardened_default();

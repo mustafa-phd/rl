@@ -4,7 +4,6 @@
 //! و `every <expr> => <ident>;` بنظافة دون ضرب حدّ العودية في المترجم.
 
 macro_rules! cron_tasks {
-    // خطأ مقصود: القاعدة العامة هنا تبتلع استدعاءات `@munch` العودية قبل وصولها لقواعدها!
     ( $($tokens:tt)* ) => {{
         let mut schedule: Vec<(&'static str, u64)> = Vec::new();
         cron_tasks!(@munch schedule; $($tokens)*);

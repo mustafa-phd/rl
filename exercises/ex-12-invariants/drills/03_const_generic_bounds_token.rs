@@ -39,7 +39,6 @@ mod frame {
 
 fn main() {
     let mut lanes = [100u16, 200, 300, 400];
-    // خطأ مقصود (E0308): عرض مؤشر الإطار (8) لا يطابق عدد قنوات المصفوفة (4).
     let wrong_cursor = frame::FrameCursor::<8>::at(2).expect("valid offset");
     let prev = frame::write_lane(&mut lanes, wrong_cursor, 999);
 

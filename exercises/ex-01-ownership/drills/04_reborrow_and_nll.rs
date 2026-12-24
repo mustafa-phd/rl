@@ -12,11 +12,9 @@ fn main() {
     let mut log = String::from("auth");
     let r: &mut String = &mut log;
 
-    // خطأ مقصود (E0382): تمرير `r` مباشرةً إلى معامل عام `T` ينقل `&mut String` بدل إعادة استعارته.
     apply_generic(r, |s| s.push_str(":ok"));
 
     let prefix = &r[..4];
-    // خطأ مقصود (E0502): `prefix` ما زالت حيّة وتُقرأ بعد التعديل المتغير أدناه.
     r.push_str(":done");
     assert_eq!(prefix, "auth");
 

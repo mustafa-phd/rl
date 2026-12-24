@@ -1,8 +1,8 @@
-//! تدريب 02 — تخطيط ABI بـ `#[repr(C)]` وقاعدة `unsafe_op_in_unsafe_fn` في Rust 2024 (`E0133`).
+//! تدريب 02 — تخطيط ABI الثابت وقاعدة `unsafe_op_in_unsafe_fn` في Rust 2024 (`E0133`).
 //!
-//! المهمة: في إصدار Rust 2024 تُعدّ أي عملية `unsafe` داخل `unsafe fn` دون كتلة `unsafe { ... }`
-//! صريحة تحذيرًا (`unsafe_op_in_unsafe_fn`) يُرفض تحت `-D warnings`.
-//! ثبّت تخطيط `AbiVtableHeader` بـ `#[repr(C)]` واحصر قراءة المؤشر الخام داخل كتلة `unsafe` صريحة
+//! المهمة: في إصدار Rust 2024 لا يعمل جسم الدالة غير الآمنة ككتلة غير آمنة ضمنية
+//! وتُرفض العمليات غير المعزولة تحت `-D warnings`.
+//! ثبّت تخطيط `AbiVtableHeader` ليتوافق مع C ABI واعزل قراءة المؤشر الخام صراحةً
 //! بعد التحقق من أن المؤشر غير صفري ومُحاذًى.
 
 struct AbiVtableHeader {
@@ -17,7 +17,6 @@ unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {
     if ptr.is_null() || !ptr.is_aligned() {
         return None;
     }
-    // خطأ مقصود في Rust 2024 (`unsafe_op_in_unsafe_fn`): عملية غير آمنة بلا كتلة `unsafe {}` صريحة!
     let header = ptr.read();
     header.align.is_power_of_two().then_some(header.align)
 }

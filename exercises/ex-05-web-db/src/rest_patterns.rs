@@ -325,6 +325,20 @@ impl StreamingSha256 {
 
 /// تذكرة ملكية معتمة وأحادية النقل (`Move-Only`) تُعاد من `begin` وتُستهلك في `complete` أو `abort`
 /// لمنع العامل المتعثر بعد انتهاء `TTL` من الكتابة فوق سجل أحدث أو حذفه.
+///
+/// ```compile_fail,E0382
+/// use ex_05_web_db::rest_patterns::{CachedResponse, IdempotencyDecision, IdempotencyStore};
+///
+/// let mut store = IdempotencyStore::new(60, 16);
+/// let IdempotencyDecision::Proceed(lease) =
+///     store.begin("t1", "k1", "POST", "/pay", b"{}", 100).unwrap()
+/// else {
+///     unreachable!();
+/// };
+/// let _ = store.complete(lease, CachedResponse { status: 200, body: Vec::new() });
+/// // ❌ خطأ ترجمة E0382: تذكرة الملكية أحادية الاستهلاك (`!Copy`/`!Clone`) ولا يجوز إعادة استخدامها
+/// let _ = store.abort(lease);
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct IdempotencyLease {
     scoped_key: ScopedIdempotencyKey,

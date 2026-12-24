@@ -1,7 +1,7 @@
 //! تدريب 02 — تجاوز غلاف `Newtype` المحصَّن للأصل (`VerifiedOrigin`) عند ترقية `WebSocket` (`E0308` / `E0423`).
 //!
-//! المهمة: أصلح دالة `upgrade_websocket_origin` بحيث تمرّر الأصل الخام عبر بوابة التحقق
-//! `VerifiedOrigin::parse` قبل استدعاء `accept_websocket_upgrade` وإرجاع `Ok((verified, receipt))`،
+//! المهمة: أصلح دالة `upgrade_websocket_origin` بحيث يمرّ الأصل الخام عبر بوابة التحقق
+//! المعتمدة قبل استدعاء `accept_websocket_upgrade` وإرجاع `Ok((verified, receipt))`،
 //! **دون تعديل وحدة `origin_gate` أو جعل حقل `VerifiedOrigin` عامًا**.
 
 #[cfg(not(test))]
@@ -41,10 +41,8 @@ pub fn upgrade_websocket_origin(
     allowlist: &[&str],
 ) -> Result<(VerifiedOrigin, String), &'static str> {
     let _ = allowlist;
-    // خطأ مقصود 1 (E0423): محاولة بناء هيكل الصف مباشرة بحقله الخاص وتجاوز التحقق من قائمة السماح (CSWSH!).
     let forged = VerifiedOrigin(raw_origin.to_string());
 
-    // خطأ مقصود 2 (E0308): تمرير سلسلة خام غير مفحوصة مكان `&VerifiedOrigin`.
     let receipt = accept_websocket_upgrade(&raw_origin.to_string());
 
     Ok((forged, receipt))

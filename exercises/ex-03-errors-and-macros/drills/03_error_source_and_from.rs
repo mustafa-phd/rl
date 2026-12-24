@@ -1,4 +1,4 @@
-//! تدريب 03 — سلسلة الأخطاء `Error::source()` والتحويل التلقائي `From` مع عامل `?` (`E0271`).
+//! تدريب 03 — سلسلة الأخطاء والتحويل التلقائي مع عامل `?` (`E0271`).
 //!
 //! المهمة: أصلح `PortError` بحيث:
 //! 1. يقبل عامل `?` داخل `load_port` تحويل `ParseIntError` تلقائيًا إلى `PortError::Parse`.
@@ -38,7 +38,6 @@ fn load_port<'a>(field: &'a str, raw: &str) -> Result<u16, PortError<'a>> {
     if trimmed.is_empty() {
         return Err(PortError::Empty(field));
     }
-    // خطأ مقصود (E0271): ينقص تحويل From<ParseIntError> للنوع PortError!
     let port: u16 = trimmed.parse()?;
     Ok(port)
 }
