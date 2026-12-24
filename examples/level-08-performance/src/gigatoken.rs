@@ -62,41 +62,30 @@ impl PreTokenSpan {
     }
 }
 
-/// مصرف مباشر يبني [`TokenTape`] من شرائح مستعارة `&'a [u8]` في تمريرة واحدة دون شريط إزاحات وسيط.
-struct TokenTapeSink<'a> {
+/// بناء مصرف [`crate::SliceTapeSink`] يجمع رموز [`PreToken`] في تمريرة واحدة دون شريط إزاحات وسيط.
+#[inline]
+fn token_tape_sink<'a>(
     input: &'a [u8],
-    tape: TokenTape<'a>,
-}
-
-impl<'a> TokenTapeSink<'a> {
-    #[inline]
-    fn for_input(input: &'a [u8]) -> Self {
-        let cap = if input.is_empty() {
-            0
-        } else {
-            input.len() / 3 + 1
-        };
-        Self {
-            input,
-            tape: TokenTape::with_capacity(cap),
-        }
-    }
-}
-
-impl crate::SpanSink<PreTokenKind> for TokenTapeSink<'_> {
-    #[inline(always)]
-    fn clear(&mut self) {
-        self.tape.clear();
-    }
-
-    #[inline(always)]
-    fn push_span(&mut self, class: PreTokenKind, pos: usize, len: usize) {
-        self.tape.push(PreToken {
+) -> crate::SliceTapeSink<
+    'a,
+    PreTokenKind,
+    PreToken<'a>,
+    impl crate::SliceTokenBuilder<'a, PreTokenKind, PreToken<'a>>,
+> {
+    let cap = if input.is_empty() {
+        0
+    } else {
+        input.len() / 3 + 1
+    };
+    crate::SliceTapeSink::with_capacity(
+        input,
+        cap,
+        |buf: &'a [u8], class: PreTokenKind, pos: usize, len: usize| PreToken {
             class,
             pos,
-            slice: &self.input[pos..pos + len],
-        });
-    }
+            slice: &buf[pos..pos + len],
+        },
+    )
 }
 
 /// فحص ما إذا كان البايت بايت استمرار في `UTF-8` (`0x80..=0xBF`).
@@ -165,9 +154,9 @@ pub fn tokenize_naive_into(input: &[u8], out: &mut PreTokenSpanTape) {
 ///
 /// يُستخدم كمرجع حتمي (`Scalar Oracle`) للتحقق من تطابق المسار المحمول ومسار AVX2 بايتًا لبايت.
 pub fn tokenize_naive(input: &[u8]) -> TokenTape<'_> {
-    let mut sink = TokenTapeSink::for_input(input);
+    let mut sink = token_tape_sink(input);
     tokenize_naive_sink(input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 /// أقنعة تصنيف كتلة 64 بايت واحدة في المرحلة 1.
@@ -287,43 +276,32 @@ fn classify_block_64_portable(block: &[u8; 64]) -> ClassMasks64 {
 /// حساب قناع بايتات استمرار `UTF-8` (`0x80..=0xBF`) لكتلة 64 بايت عبر AVX2 (`x86_64`)
 /// أو NEON (`aarch64`) أو المسار المحمول الآمن.
 pub fn utf8_continuation_mask_64(block: &[u8; 64]) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
-        return unsafe { utf8_continuation_mask_64_avx2(token, block) };
-    }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(token) = crate::simd_ops::NeonToken::summon() {
-        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
-        return unsafe { utf8_continuation_mask_64_neon(token, block) };
-    }
-    classify_block_64_portable(block).cont
+    crate::simd_ops::dispatch_simd!(
+        avx2: utf8_continuation_mask_64_avx2,
+        neon: utf8_continuation_mask_64_neon,
+        fallback: classify_block_64_portable(block).cont,
+        args: (block)
+    )
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 fn utf8_continuation_mask_64_neon(_token: crate::simd_ops::NeonToken, block: &[u8; 64]) -> u64 {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::vdupq_n_s8;
 
     let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(block);
     let neg64 = vdupq_n_s8(-64);
-    let c0 = vcltq_s8(vreinterpretq_s8_u8(v0), neg64);
-    let c1 = vcltq_s8(vreinterpretq_s8_u8(v1), neg64);
-    let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
-    let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
-    crate::neon_movemask_64(c0, c1, c2, c3)
+    crate::simd_ops::lt_i8_mask_64(v0, v1, v2, v3, neg64)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn utf8_continuation_mask_64_avx2(_token: crate::simd_ops::Avx2Token, block: &[u8; 64]) -> u64 {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::_mm256_set1_epi8;
 
     let (v0, v1) = crate::simd_ops::load_u8x64(block);
     let neg64 = _mm256_set1_epi8(-64);
-    let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
-    let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
-    c0 | (c1 << 32)
+    crate::simd_ops::lt_i8_mask_64(v0, v1, neg64)
 }
 
 #[inline]
@@ -348,9 +326,9 @@ pub fn tokenize_simd_portable_into(input: &[u8], out: &mut PreTokenSpanTape) {
 
 /// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
 pub fn tokenize_simd_portable(input: &[u8]) -> TokenTape<'_> {
-    let mut sink = TokenTapeSink::for_input(input);
+    let mut sink = token_tape_sink(input);
     tokenize_simd_portable_sink(input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 // تصميم جدولَي Nibble مشتركَين (7 مستويات بتّية مستقلة = 0 إيجابيات كاذبة):
@@ -436,45 +414,13 @@ fn tokenize_simd_avx2_sink<S: crate::SpanSink<PreTokenKind>>(
         word_planes: __m256i,
     ) -> ClassMasks64 {
         let (v0, v1) = crate::simd_ops::load_u8x64(chunk);
-
         // 1) بايتات استمرار UTF-8 (`0x80..=0xBF` <=> `i8 < -64`)
-        let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
-        let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
-        let cont = c0 | (c1 << 32);
-
-        // 2) تصنيف Nibble لكل متجه 32 بايت
-        let lo0 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v0, mask_0f));
-        let hi0 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), mask_0f));
-        let cls0 = _mm256_and_si256(lo0, hi0);
-
-        let lo1 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v1, mask_0f));
-        let hi1 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v1, 4), mask_0f));
-        let cls1 = _mm256_and_si256(lo1, hi1);
-
-        let non_ws0 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls0, ws_planes), zero)) as u32
-                as u64;
-        let non_ws1 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls1, ws_planes), zero)) as u32
-                as u64;
-        let ws = !(non_ws0 | (non_ws1 << 32));
-
-        let non_dig0 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls0, digit_plane), zero))
-                as u32 as u64;
-        let non_dig1 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls1, digit_plane), zero))
-                as u32 as u64;
-        let digit = !(non_dig0 | (non_dig1 << 32));
-
-        let non_word0 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls0, word_planes), zero))
-                as u32 as u64;
-        let non_word1 =
-            _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls1, word_planes), zero))
-                as u32 as u64;
-        let word = !(non_word0 | (non_word1 << 32));
-
+        let cont = crate::simd_ops::lt_i8_mask_64(v0, v1, neg64);
+        // 2) تصنيف Nibble لكل متجه 32 بايت ثم استخراج أقنعة الفئات
+        let (cls0, cls1) = crate::simd_ops::nibble_classify_64(v0, v1, lo_tbl, hi_tbl, mask_0f);
+        let ws = crate::simd_ops::plane_mask_64(cls0, cls1, ws_planes, zero);
+        let digit = crate::simd_ops::plane_mask_64(cls0, cls1, digit_plane, zero);
+        let word = crate::simd_ops::plane_mask_64(cls0, cls1, word_planes, zero);
         let punct = !(word | digit | ws);
         ClassMasks64 {
             word,
@@ -506,9 +452,9 @@ fn tokenize_simd_avx2_sink<S: crate::SpanSink<PreTokenKind>>(
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 fn tokenize_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> TokenTape<'_> {
-    let mut sink = TokenTapeSink::for_input(input);
+    let mut sink = token_tape_sink(input);
     tokenize_simd_avx2_sink(token, input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)**:
@@ -550,49 +496,12 @@ fn tokenize_simd_neon_sink<S: crate::SpanSink<PreTokenKind>>(
         word_planes: uint8x16_t,
     ) -> ClassMasks64 {
         let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(chunk);
-
-        let c0 = vcltq_s8(vreinterpretq_s8_u8(v0), neg64);
-        let c1 = vcltq_s8(vreinterpretq_s8_u8(v1), neg64);
-        let c2 = vcltq_s8(vreinterpretq_s8_u8(v2), neg64);
-        let c3 = vcltq_s8(vreinterpretq_s8_u8(v3), neg64);
-        let cont = crate::neon_movemask_64(c0, c1, c2, c3);
-
-        let cls0 = vandq_u8(
-            vqtbl1q_u8(lo_tbl, vandq_u8(v0, mask_0f)),
-            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v0)),
-        );
-        let cls1 = vandq_u8(
-            vqtbl1q_u8(lo_tbl, vandq_u8(v1, mask_0f)),
-            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v1)),
-        );
-        let cls2 = vandq_u8(
-            vqtbl1q_u8(lo_tbl, vandq_u8(v2, mask_0f)),
-            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v2)),
-        );
-        let cls3 = vandq_u8(
-            vqtbl1q_u8(lo_tbl, vandq_u8(v3, mask_0f)),
-            vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v3)),
-        );
-
-        let ws = crate::neon_movemask_64(
-            vtstq_u8(cls0, ws_planes),
-            vtstq_u8(cls1, ws_planes),
-            vtstq_u8(cls2, ws_planes),
-            vtstq_u8(cls3, ws_planes),
-        );
-        let digit = crate::neon_movemask_64(
-            vtstq_u8(cls0, digit_plane),
-            vtstq_u8(cls1, digit_plane),
-            vtstq_u8(cls2, digit_plane),
-            vtstq_u8(cls3, digit_plane),
-        );
-        let word = crate::neon_movemask_64(
-            vtstq_u8(cls0, word_planes),
-            vtstq_u8(cls1, word_planes),
-            vtstq_u8(cls2, word_planes),
-            vtstq_u8(cls3, word_planes),
-        );
-
+        let cont = crate::simd_ops::lt_i8_mask_64(v0, v1, v2, v3, neg64);
+        let (cls0, cls1, cls2, cls3) =
+            crate::simd_ops::nibble_classify_64(v0, v1, v2, v3, lo_tbl, hi_tbl, mask_0f);
+        let ws = crate::simd_ops::plane_mask_64(cls0, cls1, cls2, cls3, ws_planes);
+        let digit = crate::simd_ops::plane_mask_64(cls0, cls1, cls2, cls3, digit_plane);
+        let word = crate::simd_ops::plane_mask_64(cls0, cls1, cls2, cls3, word_planes);
         let punct = !(word | digit | ws);
         ClassMasks64 {
             word,
@@ -622,19 +531,12 @@ fn tokenize_simd_neon_sink<S: crate::SpanSink<PreTokenKind>>(
 
 #[inline]
 fn tokenize_simd_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut S) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
-        unsafe { tokenize_simd_avx2_sink(token, input, out) };
-        return;
-    }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(token) = crate::simd_ops::NeonToken::summon() {
-        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
-        unsafe { tokenize_simd_neon_sink(token, input, out) };
-        return;
-    }
-    tokenize_simd_portable_sink(input, out);
+    crate::simd_ops::dispatch_simd!(
+        avx2: tokenize_simd_avx2_sink,
+        neon: tokenize_simd_neon_sink,
+        fallback: tokenize_simd_portable_sink(input, out),
+        args: (input, out)
+    );
 }
 
 /// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`]
@@ -655,9 +557,9 @@ pub fn tokenize_simd_into(input: &[u8], out: &mut PreTokenSpanTape) {
 /// قبل تمريره إلى هذه الدالة؛ وإلا فقد تُعامل بايتات `UTF-8` غير الصالحة (مثل `0x80` بعد رقم)
 /// كبايتات استمرار وتلتصق بالرمز السابق.
 pub fn tokenize_simd(input: &[u8]) -> TokenTape<'_> {
-    let mut sink = TokenTapeSink::for_input(input);
+    let mut sink = token_tape_sink(input);
     tokenize_simd_sink(input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 /// توليد حمولة نصية حتمية مختلطة (عربية + إنجليزية + أرقام + ترقيم + إيموجي) للاختبارات وقياسات `criterion`.
@@ -689,8 +591,7 @@ mod tests {
 
         #[cfg(target_arch = "x86_64")]
         if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-            // SAFETY: `token: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
-            let avx2 = unsafe { tokenize_simd_avx2(token, input) };
+            let avx2 = crate::simd_ops::call_with_token!(token, tokenize_simd_avx2, (input));
             assert_eq!(avx2, naive, "tokenize_simd_avx2 mismatch on {label}");
         }
 

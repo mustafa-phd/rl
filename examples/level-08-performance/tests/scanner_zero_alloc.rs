@@ -233,6 +233,47 @@ fn verify_returning_tape_single_pass_alloc() {
     drop(xml_tape);
 }
 
+fn verify_count_unique_cache_sets_zero_alloc() {
+    use level_08_performance::count_unique_cache_sets;
+
+    // 1) جميع أحجام الكاش ضمن حدود المكدس (`num_sets <= 4096`) تعمل بصفر تخصيصات على الكومة (`AllocDelta::ZERO`)
+    ALLOC.assert_zero_allocs(
+        "count_unique_cache_sets stack bitset (num_sets <= 4096)",
+        || {
+            for num_sets in [64usize, 512, 4096] {
+                let line_bytes = 64;
+                let way_stride = num_sets * line_bytes;
+                assert_eq!(
+                    count_unique_cache_sets(
+                        black_box(0),
+                        black_box(way_stride),
+                        black_box(num_sets),
+                        line_bytes,
+                        num_sets,
+                    ),
+                    1
+                );
+                assert_eq!(
+                    count_unique_cache_sets(
+                        black_box(0),
+                        black_box(way_stride + line_bytes),
+                        black_box(num_sets),
+                        line_bytes,
+                        num_sets,
+                    ),
+                    num_sets
+                );
+            }
+        },
+    );
+
+    // 2) المسار الاحتياطي على الكومة (`num_sets == 8192 > 4096`) ينتج نفس الدقة
+    assert_eq!(
+        count_unique_cache_sets(0, 8192 * 64 + 64, 8192, 64, 8192),
+        8192
+    );
+}
+
 /// تشغيل جميع إثباتات الصفر-تخصيص بالتتابع داخل اختبار واحد لمنع تداخل خيوط الاختبار
 /// المتوازية على عدّاد [`CountingAllocator`] العام.
 #[test]
@@ -241,4 +282,5 @@ fn all_scanners_reuse_span_tapes_with_zero_heap_allocations() {
     verify_simdxml_zero_alloc();
     verify_gigatoken_zero_alloc();
     verify_returning_tape_single_pass_alloc();
+    verify_count_unique_cache_sets_zero_alloc();
 }
