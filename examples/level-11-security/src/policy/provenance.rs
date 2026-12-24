@@ -315,9 +315,9 @@ fn verify_provenance_signature(
 
     // 2. مطابقة البايتات القانونية للحمولة تدفّقيًا بصفر تخصيص ومكدّس ثابت ضد `signed.payload_bytes`
     let mut match_sink = SliceMatchSink::new(&signed.payload_bytes);
-    let canonical_matches =
-        encode_canonical_provenance(&signed.provenance, &mut match_sink).is_ok()
-            && match_sink.is_exact_match();
+    let canonical_matches = encode_canonical_provenance(&signed.provenance, &mut match_sink)
+        .is_ok()
+        && match_sink.is_exact_match();
     if !canonical_matches {
         return Err(PolicyViolation::InvalidSignature);
     }

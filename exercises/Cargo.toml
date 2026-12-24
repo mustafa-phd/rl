@@ -34,3 +34,18 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+
+[profile.loom]
+inherits = "release"
+
+[profile.loom.package.ex-guard-kit]
+opt-level = 0
+
+[profile.loom.package.syn]
+opt-level = 0
+
+[profile.loom.package.quote]
+opt-level = 0
+
+[profile.loom.package.proc-macro2]
+opt-level = 0

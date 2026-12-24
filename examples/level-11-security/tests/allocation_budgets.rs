@@ -175,8 +175,8 @@ fn assert_policy_zero_allocs() {
     let mut untrusted_prov = prov;
     untrusted_prov.builder_id = "https://evil.example/ci".into();
     let untrusted_signed = SignedSlsaProvenance::sign(untrusted_prov, &signing_key);
-    let (untrusted_res, untrusted_delta) =
-        ALLOC.measure_allocs(|| verify_artifact_provenance(binary, &untrusted_signed, &root_policy));
+    let (untrusted_res, untrusted_delta) = ALLOC
+        .measure_allocs(|| verify_artifact_provenance(binary, &untrusted_signed, &root_policy));
     assert_eq!(
         untrusted_res,
         Err(PolicyViolation::UntrustedBuilder {

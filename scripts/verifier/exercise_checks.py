@@ -541,7 +541,8 @@ def verify_starter_tests_fail(
             loom_cmd.append("--locked")
         loom_cmd.extend(
             [
-                "--release",
+                "--profile",
+                "loom",
                 "--manifest-path",
                 str(exercises_manifest),
                 "-p",
@@ -561,7 +562,7 @@ def verify_starter_tests_fail(
         except subprocess.TimeoutExpired:
             errors.append(
                 f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
-                "cargo test --release timed out after 300s"
+                "cargo test --profile loom timed out after 300s"
             )
             continue
 
@@ -603,7 +604,7 @@ def verify_starter_tests_fail(
                 except subprocess.TimeoutExpired:
                     errors.append(
                         f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
-                        "cargo test --release --list timed out after 120s"
+                        "cargo test --profile loom --list timed out after 120s"
                     )
                     continue
                 listed_all = re.findall(r"^([^\s:][^\n]*?): test$", list_comp.stdout, re.MULTILINE)
@@ -658,7 +659,7 @@ def verify_starter_tests_fail(
         if loom_comp.returncode == 0:
             errors.append(
                 f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
-                "cargo test --release unexpectedly exited with status 0 "
+                "cargo test --profile loom unexpectedly exited with status 0 "
                 "(expected all cfg(loom) starter tests to fail)"
             )
             continue
