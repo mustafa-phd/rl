@@ -5168,7 +5168,6 @@ PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS: frozenset[Tuple[str, str]] = frozenset(
         ("level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md", "VerifiedApiKey"),
         ("level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md", "TaggedPtr"),
         ("level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md", "OpaqueHandle"),
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "ct_select"),
         ("level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md", "ManglingScheme"),
         ("level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md", "classify_rust_symbol"),
         ("level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md", "array_index_mask_nospec"),
