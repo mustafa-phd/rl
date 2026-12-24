@@ -101,14 +101,9 @@ impl Drop for TempDirGuard {
 
 type CustomDrillFn = fn(&Path, &Path) -> Result<(), String>;
 type SourceGuardFn = Box<dyn Fn(&str, &str) -> Result<(), String>>;
-type ParsedGuardFn = Box<dyn Fn(&str, &str, &ParsedSource) -> Result<(), String>>;
 
 /// نمط تشغيل تدريب واحد داخل `DrillSuite`.
 pub enum DrillKind {
-    /// ترجمة الملف كبرنامج ثنائي (`rustc --edition 2024 -D warnings`) ثم تشغيله.
-    Binary,
-    /// ترجمة الملف كمكتبة (`--crate-type lib --edition 2024 -D warnings`) دون تشغيل ثنائي (مناسب لـ `#![no_std]`).
-    NoStdLib,
     /// ترجمة الملف كمكتبة (`--crate-type lib` مع خيار `-F unsafe_code`) ثم ترجمة وتشغيل سائق خارجي مرتبط بـ `--extern`.
     LibWithDriver {
         /// اسم المكتبة الممرّر إلى `--crate-name` و`--extern`.
@@ -156,7 +151,6 @@ pub struct DrillSuite {
     drills_dir: PathBuf,
     specs: Vec<DrillSpec>,
     contracts: Vec<DrillContract>,
-    parsed_guard: Option<ParsedGuardFn>,
     source_guard: Option<SourceGuardFn>,
     allow_cfg_not_test: bool,
     negative_trait_proofs: Vec<NegativeTraitProof>,
@@ -170,7 +164,6 @@ impl DrillSuite {
             drills_dir: manifest_dir.as_ref().join("drills"),
             specs: Vec::new(),
             contracts: Vec::new(),
-            parsed_guard: None,
             source_guard: None,
             allow_cfg_not_test: false,
             negative_trait_proofs: Vec::new(),
@@ -187,66 +180,6 @@ impl DrillSuite {
     /// يضبط مسار مجلد التدريبات صراحةً (مفيد للاختبارات الذاتية على مجلدات مؤقتة).
     pub fn with_drills_dir(mut self, drills_dir: impl Into<PathBuf>) -> Self {
         self.drills_dir = drills_dir.into();
-        self
-    }
-
-    /// يضيف قائمة تدريبات ثنائية قياسية.
-    ///
-    /// **مهمل (`Deprecated`):** استخدم [`DrillSuite::add_lib_with_driver_contract`] لعزل السائق الخارجي
-    /// ومنع التلاعب بتأكيدات `fn main()`.
-    pub fn binary_drills(mut self, file_names: &[&'static str]) -> Self {
-        for &file_name in file_names {
-            self.specs.push(DrillSpec {
-                file_name,
-                kind: DrillKind::Binary,
-            });
-        }
-        self
-    }
-
-    /// يضيف تدريبًا ثنائيًا واحدًا.
-    ///
-    /// **مهمل (`Deprecated`):** استخدم [`DrillSuite::add_lib_with_driver_contract`] لعزل السائق الخارجي
-    /// ومنع التلاعب بتأكيدات `fn main()`.
-    pub fn add_binary(mut self, file_name: &'static str) -> Self {
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::Binary,
-        });
-        self
-    }
-
-    /// يضيف تدريبًا ثنائيًا مع عقده التصريحي [`DrillContract`] بمرور تحليل AST واحد.
-    ///
-    /// **مهمل (`Deprecated`):** استخدم [`DrillSuite::add_lib_with_driver_contract`] لعزل السائق الخارجي
-    /// ومنع التلاعب بتأكيدات `fn main()`.
-    pub fn add_binary_contract(mut self, contract: DrillContract) -> Self {
-        let file_name = contract.file_label();
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::Binary,
-        });
-        self.contracts.push(contract);
-        self
-    }
-
-    /// يضيف تدريب مكتبة `#![no_std]` يُفحص بـ `--crate-type lib`.
-    pub fn add_nostd_lib(mut self, file_name: &'static str) -> Self {
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::NoStdLib,
-        });
-        self
-    }
-
-    /// يضيف تدريب مكتبة `#![no_std]` مع عقده التصريحي [`DrillContract`] بمرور تحليل AST واحد.
-    pub fn add_nostd_lib_contract(mut self, contract: DrillContract) -> Self {
-        let file_name = contract.file_label();
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::NoStdLib,
-        });
-        self.contracts.push(contract);
         self
     }
 
@@ -290,15 +223,6 @@ impl DrillSuite {
         self
     }
 
-    /// يضيف تدريبًا بدالة تحقق مخصصة `(drills_dir, out_dir) -> Result<(), String>`.
-    pub fn add_custom(mut self, file_name: &'static str, check: CustomDrillFn) -> Self {
-        self.specs.push(DrillSpec {
-            file_name,
-            kind: DrillKind::Custom(check),
-        });
-        self
-    }
-
     /// يضيف تدريبًا بدالة تحقق مخصصة مع عقده التصريحي [`DrillContract`] بمرور تحليل واحد.
     pub fn add_custom_contract(mut self, contract: DrillContract, check: CustomDrillFn) -> Self {
         let file_name = contract.file_label();
@@ -313,16 +237,6 @@ impl DrillSuite {
     /// يرفق عقد [`DrillContract`] بتدريب مُضاف مسبقًا يطابق اسمه `contract.file_label()`.
     pub fn with_contract(mut self, contract: DrillContract) -> Self {
         self.contracts.push(contract);
-        self
-    }
-
-    /// يضيف حارس ثوابت يستلم الشجرة المحلَّلة مرة واحدة `(file_name, raw_src, &ParsedSource)`
-    /// دون إعادة استدعاء `ParsedSource::parse`.
-    pub fn with_parsed_guard<F>(mut self, guard: F) -> Self
-    where
-        F: Fn(&str, &str, &ParsedSource) -> Result<(), String> + 'static,
-    {
-        self.parsed_guard = Some(Box::new(guard));
         self
     }
 
@@ -411,13 +325,6 @@ impl DrillSuite {
                     if contract_failed {
                         continue;
                     }
-
-                    if let Some(guard) = &self.parsed_guard
-                        && let Err(msg) = guard(file_name, &raw_src, &parsed)
-                    {
-                        failures.push(format!("[{file_name}] {msg}"));
-                        continue;
-                    }
                 }
                 Err(parse_err) => {
                     failures.push(format!("[{file_name}] {parse_err}"));
@@ -433,8 +340,6 @@ impl DrillSuite {
             }
 
             let res = match &spec.kind {
-                DrillKind::Binary => run_binary_drill(&src_path, file_name, out_dir),
-                DrillKind::NoStdLib => run_nostd_lib_drill(&src_path, file_name, out_dir),
                 DrillKind::LibWithDriver {
                     crate_name,
                     forbid_unsafe,
@@ -614,55 +519,6 @@ impl DrillSuite {
 
         Ok(())
     }
-}
-
-fn run_binary_drill(src_path: &Path, file_name: &str, out_dir: &Path) -> Result<(), String> {
-    let bin_name = file_name.trim_end_matches(".rs");
-    let bin_path = out_dir.join(bin_name);
-
-    let compile = Command::new("rustc")
-        .args(DRILL_RUSTC_LINT_FLAGS)
-        .arg(src_path)
-        .arg("-o")
-        .arg(&bin_path)
-        .output()
-        .map_err(|err| format!("فشل تشغيل rustc لترجمة ملف التدريب: {err}"))?;
-
-    if !compile.status.success() {
-        let stderr = String::from_utf8_lossy(&compile.stderr);
-        return Err(format!("فشل الترجمة:\n{stderr}"));
-    }
-
-    let run = Command::new(&bin_path)
-        .output()
-        .map_err(|err| format!("فشل تشغيل الملف الثنائي للتدريب: {err}"))?;
-    if !run.status.success() {
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        return Err(format!("فشل التشغيل:\n{stderr}"));
-    }
-
-    Ok(())
-}
-
-fn run_nostd_lib_drill(src_path: &Path, file_name: &str, out_dir: &Path) -> Result<(), String> {
-    let stem = file_name.trim_end_matches(".rs");
-    let out_path = out_dir.join(format!("lib{stem}.rlib"));
-
-    let compile = Command::new("rustc")
-        .args(DRILL_RUSTC_LINT_FLAGS)
-        .args(["--crate-type", "lib"])
-        .arg(src_path)
-        .arg("-o")
-        .arg(&out_path)
-        .output()
-        .map_err(|err| format!("فشل تشغيل rustc لترجمة ملف التدريب: {err}"))?;
-
-    if !compile.status.success() {
-        let stderr = String::from_utf8_lossy(&compile.stderr);
-        return Err(format!("فشل الترجمة:\n{stderr}"));
-    }
-
-    Ok(())
 }
 
 fn run_lib_with_driver_drill(

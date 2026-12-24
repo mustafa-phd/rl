@@ -73,9 +73,7 @@ impl MacroWalkOptions {
         }
     }
 
-    pub(crate) const EXPRS_ONLY: Self = Self::new(false, false, false, false);
     pub(crate) const EXPRS_AND_STMTS: Self = Self::new(false, true, false, false);
-    pub(crate) const EXPRS_STMTS_AND_TREES: Self = Self::new(false, true, false, true);
     pub(crate) const FULL: Self = Self::new(true, true, true, true);
 }
 
@@ -307,14 +305,6 @@ pub(super) fn tokens_contain_lit_str(tokens: &TokenStream, expected: &str) -> bo
     tokens_contain_literal(tokens, &|lit| {
         syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(lit)))
             .is_ok_and(|lit_str| lit_str.value() == expected)
-    })
-}
-
-/// يتحقق من وجود سلسلة بايتات حرفية `b"..."` تساوي `expected` داخل `&TokenStream`.
-pub(super) fn tokens_contain_lit_byte_str(tokens: &TokenStream, expected: &[u8]) -> bool {
-    tokens_contain_literal(tokens, &|lit| {
-        syn::parse2::<syn::LitByteStr>(TokenStream::from(TokenTree::Literal(lit)))
-            .is_ok_and(|lit_bstr| lit_bstr.value() == expected)
     })
 }
 

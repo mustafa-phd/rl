@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{
-    GenericArgument, Item, ItemImpl, ItemMod, ItemStruct, ItemTrait, ItemUse, PathArguments, Type,
-    UseTree, Visibility,
+    GenericArgument, Item, ItemMod, ItemStruct, ItemTrait, ItemUse, PathArguments, Type, UseTree,
+    Visibility,
 };
 
 use crate::ast::{ParsedSource, attrs_may_have_derive_with_aliases};
@@ -152,28 +152,19 @@ pub fn check_verifier_sealing(raw_src: &str) -> Result<(), String> {
 }
 
 fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
-    struct ImplCollector {
-        structs: HashSet<String>,
-    }
-
-    impl<'ast> Visit<'ast> for ImplCollector {
-        fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-            if let Some((_, trait_path, _)) = &node.trait_
-                && let Some(last) = trait_path.segments.last()
-                && last.ident.to_string().ends_with("Verifier")
-                && let Some(self_name) = extract_type_ident(&node.self_ty)
-            {
-                self.structs.insert(self_name);
-            }
-            visit::visit_item_impl(self, node);
+    let mut structs = HashSet::new();
+    crate::ast::walker::any_in_file(file, |ev| {
+        if let crate::ast::walker::AstEvent::ItemImpl(node) = ev
+            && let Some((_, trait_path, _)) = &node.trait_
+            && let Some(last) = trait_path.segments.last()
+            && last.ident.to_string().ends_with("Verifier")
+            && let Some(self_name) = extract_type_ident(&node.self_ty)
+        {
+            structs.insert(self_name);
         }
-    }
-
-    let mut collector = ImplCollector {
-        structs: HashSet::new(),
-    };
-    collector.visit_file(file);
-    collector.structs
+        false
+    });
+    structs
 }
 
 fn extract_type_ident(ty: &Type) -> Option<String> {
@@ -347,38 +338,27 @@ fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) 
 }
 
 fn collect_private_mods_with_pub_trait(file: &syn::File, trait_name: &str) -> Vec<String> {
-    struct Collector<'a> {
-        trait_name: &'a str,
-        mods: Vec<String>,
-    }
-
-    impl<'ast> Visit<'ast> for Collector<'_> {
-        fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-            if matches!(node.vis, Visibility::Inherited)
-                && let Some((_, items)) = &node.content
-            {
-                let defines_pub_trait = items.iter().any(|item| {
-                    matches!(
-                        item,
-                        Item::Trait(tr)
-                            if tr.ident == self.trait_name
-                                && matches!(tr.vis, Visibility::Public(_))
-                    )
-                });
-                if defines_pub_trait {
-                    self.mods.push(node.ident.to_string());
-                }
+    let mut mods = Vec::new();
+    crate::ast::walker::any_in_file(file, |ev| {
+        if let crate::ast::walker::AstEvent::ItemMod(node) = ev
+            && matches!(node.vis, Visibility::Inherited)
+            && let Some((_, items)) = &node.content
+        {
+            let defines_pub_trait = items.iter().any(|item| {
+                matches!(
+                    item,
+                    Item::Trait(tr)
+                        if tr.ident == trait_name
+                            && matches!(tr.vis, Visibility::Public(_))
+                )
+            });
+            if defines_pub_trait {
+                mods.push(node.ident.to_string());
             }
-            visit::visit_item_mod(self, node);
         }
-    }
-
-    let mut collector = Collector {
-        trait_name,
-        mods: Vec::new(),
-    };
-    collector.visit_file(file);
-    collector.mods
+        false
+    });
+    mods
 }
 
 fn use_tree_leaks_sealed(
@@ -471,42 +451,31 @@ fn file_has_outer_pub_trait(file: &syn::File, trait_name: &str) -> bool {
 }
 
 fn file_has_any_private_mod_with_pub_trait(file: &syn::File, trait_name: &str) -> bool {
-    struct PrivateSealedModFinder<'a> {
-        trait_name: &'a str,
-        found_private: bool,
-        found_non_private: bool,
-    }
-
-    impl<'ast> Visit<'ast> for PrivateSealedModFinder<'_> {
-        fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-            if let Some((_, items)) = &node.content {
-                let defines_pub_sealed = items.iter().any(|item| {
-                    matches!(
-                        item,
-                        Item::Trait(tr)
-                            if tr.ident == self.trait_name
-                                && matches!(tr.vis, Visibility::Public(_))
-                    )
-                });
-                if defines_pub_sealed {
-                    if matches!(node.vis, Visibility::Inherited) {
-                        self.found_private = true;
-                    } else {
-                        self.found_non_private = true;
-                    }
+    let mut found_private = false;
+    let mut found_non_private = false;
+    crate::ast::walker::any_in_file(file, |ev| {
+        if let crate::ast::walker::AstEvent::ItemMod(node) = ev
+            && let Some((_, items)) = &node.content
+        {
+            let defines_pub_sealed = items.iter().any(|item| {
+                matches!(
+                    item,
+                    Item::Trait(tr)
+                        if tr.ident == trait_name
+                            && matches!(tr.vis, Visibility::Public(_))
+                )
+            });
+            if defines_pub_sealed {
+                if matches!(node.vis, Visibility::Inherited) {
+                    found_private = true;
+                } else {
+                    found_non_private = true;
                 }
             }
-            visit::visit_item_mod(self, node);
         }
-    }
-
-    let mut finder = PrivateSealedModFinder {
-        trait_name,
-        found_private: false,
-        found_non_private: false,
-    };
-    finder.visit_file(file);
-    finder.found_private && !finder.found_non_private
+        false
+    });
+    found_private && !found_non_private
 }
 
 #[derive(Clone, Copy, Debug, Default)]
