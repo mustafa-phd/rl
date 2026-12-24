@@ -43,6 +43,7 @@ impl Default for GrpcWebDecodeLimits {
 }
 
 /// أخطاء تأطير وفك إطارات `gRPC-Web` والتحقق من `Content-Type` وسياسة `CORS`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrpcWebError {
     /// ترويسة الإطار ناقصة (أقل من 5 بايت).
@@ -189,6 +190,11 @@ mod tests {
 
     #[test]
     fn grpc_web_roundtrip_data_and_terminal_trailers_frames() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("grpc_web.rs"))
+            .expect("grpc_web.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/grpc_web.rs", &["GrpcWebError"])
+            .expect("حارس #[non_exhaustive] على GrpcWebError");
+
         let frames = vec![
             GrpcWebFrame::Data(vec![0x08, 0x2a, 0x12, 0x04, b'r', b'u', b's', b't']),
             GrpcWebFrame::Trailers(vec![

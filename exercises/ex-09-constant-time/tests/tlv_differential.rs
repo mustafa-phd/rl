@@ -76,6 +76,7 @@ fn assert_fuzz_parse_tlv_matches_reference_oracle() {
             Ok(_) => {}
             Err(TlvError::Truncated) => saw_truncated = true,
             Err(TlvError::TooManyRecords) => saw_too_many = true,
+            Err(_) => {}
         }
     };
 

@@ -50,6 +50,7 @@ pub struct PqcParamSizes {
 }
 
 /// أخطاء بناء دخل اشتقاق المفتاح الهجين (`Hybrid KDF Transcript`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HybridCombinerError {
     /// وسم المجموعة (`suite_label`) فارغ ولا يحقق فصل النطاق.
@@ -109,6 +110,11 @@ mod tests {
 
     #[test]
     fn build_hybrid_kdf_input_encodes_exact_domain_separated_layout() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("pqc.rs"))
+            .expect("pqc.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/pqc.rs", &["HybridCombinerError"])
+            .expect("حارس #[non_exhaustive] على HybridCombinerError");
+
         let label = b"X25519-MLKEM768-v1";
         let classical = [0x11u8; SHARED_SECRET_LEN];
         let pqc = [0x22u8; SHARED_SECRET_LEN];

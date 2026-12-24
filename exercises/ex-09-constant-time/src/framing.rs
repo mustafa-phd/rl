@@ -26,6 +26,7 @@ pub struct BoundedFrame<'a> {
 }
 
 /// أخطاء تحليل الإطار الثنائي (كلها مهيكلة بلا `panic!`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     /// المدخل مقطوع (أقل من الترويسة أو أقل من طول الحمولة المعلَن).
@@ -65,6 +66,11 @@ mod tests {
 
     #[test]
     fn parse_bounded_frame_decodes_valid_frame_and_trailing_bytes() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("framing.rs"))
+            .expect("framing.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/framing.rs", &["FrameError"])
+            .expect("حارس #[non_exhaustive] على FrameError");
+
         // [version=1, flags=0x0A, len=3 (BE), payload="ok!", trailing=0xFE, 0xED]
         let raw = [0x01, 0x0A, 0x00, 0x03, b'o', b'k', b'!', 0xFE, 0xED];
         let (frame, remaining) = parse_bounded_frame(&raw).expect("valid frame should parse");

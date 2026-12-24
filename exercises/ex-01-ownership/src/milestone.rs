@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// أخطاء تشغيل ماسح ملفات السجلات في تحدي الإنجاز.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum ScanError {
     /// أحد مقطعي المسار (`service` أو `file_name`) غير آمن أو فارغ أو يحتوي فواصل مسار.
@@ -64,6 +65,19 @@ pub struct ScanReport {
     pub previews: Vec<String>,
 }
 
+/// يفحص تدفق سجل عبر قارئ متدفق (`io::BufRead`) سطرًا بسطر بذاكرة `O(1)` للقراءة
+/// (دون تحميل الملف كاملًا عبر `read_to_string`/`read_to_end`)، ويُعيد [`ScanReport`].
+///
+/// يمكن لـ [`scan_log_file`] التحقق من المسار ثم فتح الملف داخل `io::BufReader` وتمريره إلى هذه الدالة.
+#[expect(unused_variables, reason = "تحدي بداية غير محلول حتى يكمله المتعلّم")]
+pub fn scan_log_reader<R: io::BufRead>(
+    reader: R,
+    path: PathBuf,
+    max_preview_bytes: usize,
+) -> Result<ScanReport, ScanError> {
+    todo!("نفّذ قراءة التدفق سطرًا بسطر عبر io::BufRead دون read_to_string/read_to_end")
+}
+
 /// يفحص ملف سجل حقيقيًا تحت `base_dir/service/file_name` وفق المتطلبات التالية:
 ///
 /// 1. **التحقق من المسار:** يجب أن يكون كلٌّ من `service` و `file_name` مقطعًا مفردًا طبيعيًا
@@ -106,6 +120,12 @@ mod tests {
 
     #[test]
     fn milestone_rejects_path_traversal_and_missing_files() {
+        let milestone_ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        milestone_ast
+            .assert_non_exhaustive("src/milestone.rs", &["ScanError"])
+            .expect("حارس #[non_exhaustive] على ScanError");
+
         let base = Path::new("/var/log");
         for (svc, file) in [
             ("", "app.log"),
@@ -195,5 +215,23 @@ ERROR|auth-svc|   ";
         // السطر 8: حجب سر داخل JSON مع الحفاظ التام على صلاحية JSON (`"[REDACTED]"`)
         assert!(!report.previews[4].contains("json_tok_77"));
         assert_eq!(report.previews[4], r#"{"secret":"[REDACTED]"}"#);
+
+        // حارس بث O(1): يفشل إذا استخدم المتعلّم read_to_string/read_to_end بدل BufRead التدريجي
+        let mut spy_reader =
+            ex_guard_kit::StreamingBudgetReader::from_record_generator(256, 256, |idx| {
+                if idx % 2 == 0 {
+                    format!("AUDIT|auth-svc|SECRET_KEY=tok_{idx:04}\n")
+                } else {
+                    format!("INFO|gw-svc|event-{idx:04} ok\n")
+                }
+            });
+        let stream_report = scan_log_reader(&mut spy_reader, PathBuf::from("stream.log"), 48)
+            .expect("المعالجة التدفقية في scan_log_reader يجب أن تنجح");
+        assert_eq!(stream_report.valid_lines, 256);
+        assert_eq!(stream_report.redacted_lines, 128);
+        assert!(stream_report.rejected_lines.is_empty());
+        spy_reader
+            .check_streaming_compliant()
+            .expect("يجب معالجة السجلات عبر BufRead دون read_to_string/read_to_end");
     }
 }

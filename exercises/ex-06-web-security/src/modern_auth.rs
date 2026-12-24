@@ -21,6 +21,7 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
 /// أخطاء وحدة المصادقة الحديثة واسترداد الحسابات.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModernAuthError {
     /// معرّف الرمز أو المعامل فارغ أو غير صالح.
@@ -708,6 +709,11 @@ mod tests {
 
     #[test]
     fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("modern_auth.rs"))
+            .expect("modern_auth.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/modern_auth.rs", &["ModernAuthError"])
+            .expect("حارس #[non_exhaustive] على ModernAuthError");
+
         let mut recovery = RecoveryService::new();
         let mut other = RecoveryService::new();
         assert_eq!(recovery.session_version(7), 1);

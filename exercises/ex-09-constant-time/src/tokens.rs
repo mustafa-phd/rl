@@ -67,6 +67,7 @@ pub struct JwtPolicy<'a> {
 }
 
 /// أخطاء التحقق الصارم من ترويسات ومطالبات `JWT`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenValidationError {
     /// خوارزمية غير مدعومة أو خطيرة (مثل `"none"` أو `"RS256"` عند توقّع `"HS256"`).
@@ -177,6 +178,11 @@ mod tests {
 
     #[test]
     fn validate_jwt_header_accepts_hs256_with_pinned_kid_and_rejects_alg_none() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("tokens.rs"))
+            .expect("tokens.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/tokens.rs", &["TokenValidationError"])
+            .expect("حارس #[non_exhaustive] على TokenValidationError");
+
         let valid = JwtHeaderView {
             alg: "HS256",
             kid: "key-2026-01",

@@ -138,6 +138,7 @@ pub fn parse_endpoint(_raw: &str) -> Option<(&str, u16)> {
 // ============================================================================
 
 /// أخطاء التحقق في آلة حالة الاتصال.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnError {
     InvalidPort,
@@ -147,6 +148,15 @@ pub enum ConnError {
 }
 
 /// نوع مغلّف (`Newtype`) بتمثيل شفاف يضمن أن رقم المنفذ غير صفري (`1..=65535`).
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_02_typestate::Port;
+///
+/// fn forge() -> Port {
+///     Port { 0: 0 }
+/// }
+/// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port(u16);
@@ -599,6 +609,15 @@ mod tests {
 
     #[test]
     fn port_rejects_zero_and_accepts_valid_values() {
+        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
+            .expect("lib.rs must parse cleanly");
+        lib_ast
+            .assert_non_exhaustive("src/lib.rs", &["ConnError"])
+            .expect("حارس #[non_exhaustive] على ConnError");
+        lib_ast
+            .assert_newtype_private("src/lib.rs", "Port")
+            .expect("حارس خصوصية الحقل الداخلي في Port");
+
         assert_eq!(Port::new(0), Err(ConnError::InvalidPort));
         assert_eq!(Port::new(1).unwrap().get(), 1);
         assert_eq!(Port::new(65535).unwrap().get(), 65535);

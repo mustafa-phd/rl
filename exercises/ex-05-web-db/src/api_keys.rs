@@ -21,6 +21,7 @@ fn is_valid_key_id(key_id: &str) -> bool {
 }
 
 /// أخطاء تحليل والتحقق وتدوير مفاتيح API.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyError {
     /// صيغة المفتاح أو البادئة أو `key_id` غير صالحة.
@@ -306,6 +307,11 @@ mod tests {
 
     #[test]
     fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("api_keys.rs"))
+            .expect("api_keys.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/api_keys.rs", &["ApiKeyError"])
+            .expect("حارس #[non_exhaustive] على ApiKeyError");
+
         let valid = format!("sk_live_k-01-Prod_{SECRET_V1}");
         let parsed = ParsedApiKey::parse(&valid).unwrap();
         assert_eq!(parsed.env_prefix, "sk_live");

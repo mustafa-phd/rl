@@ -20,6 +20,7 @@ pub struct TlvRecord<'a> {
 }
 
 /// أخطاء تحليل تيار سجلات `TLV`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlvError {
     /// ترويسة السجل (`3` بايتات) أو حمولته مقطوعة قبل اكتمالها.
@@ -49,6 +50,11 @@ mod tests {
 
     #[test]
     fn fuzz_parse_tlv_decodes_empty_and_multi_record_streams() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("fuzzing.rs"))
+            .expect("fuzzing.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/fuzzing.rs", &["TlvError"])
+            .expect("حارس #[non_exhaustive] على TlvError");
+
         assert_eq!(fuzz_parse_tlv(b""), Ok(Vec::new()));
 
         // سجلان: (0x0A, [0xCA, 0xFE]) ثم (0x0B, [])

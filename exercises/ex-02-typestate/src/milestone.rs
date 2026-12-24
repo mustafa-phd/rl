@@ -90,6 +90,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroU64;
 
 /// أخطاء خط أنابيب النشر والتدقيق.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeployError {
     InvalidReleaseId,
@@ -102,6 +103,16 @@ pub enum DeployError {
 }
 
 /// معرّف إصدار موجب مضغوط بفجوة `NonZeroU64` (`size_of::<Option<ReleaseId>>() == 8`).
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_02_typestate::milestone::ReleaseId;
+/// use std::num::NonZeroU64;
+///
+/// fn forge() -> ReleaseId {
+///     ReleaseId { 0: NonZeroU64::new(1).unwrap() }
+/// }
+/// ```
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReleaseId(NonZeroU64);
@@ -404,6 +415,15 @@ mod tests {
 
     #[test]
     fn milestone_typestate_lifecycle_and_dyn_audit_sink() {
+        let milestone_ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        milestone_ast
+            .assert_non_exhaustive("src/milestone.rs", &["DeployError"])
+            .expect("حارس #[non_exhaustive] على DeployError");
+        milestone_ast
+            .assert_newtype_private("src/milestone.rs", "ReleaseId")
+            .expect("حارس خصوصية الحقل الداخلي في ReleaseId");
+
         let id = ReleaseId::new(7).unwrap();
         assert_eq!(
             DeployTicket::new(id, "   ", "prod", 5).unwrap_err(),

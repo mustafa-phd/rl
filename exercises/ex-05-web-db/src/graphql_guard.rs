@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 /// أخطاء التحقق الأمني من استعلام `GraphQL` قبل التنفيذ.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphqlGuardError {
     /// محاولة استخدام حقول استكشاف المخطط (`__schema` / `__type`) عندما تكون معطّلة.
@@ -212,6 +213,11 @@ mod tests {
 
     #[test]
     fn guard_enforces_introspection_typename_depth_aliases_and_scalar_list_complexity() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("graphql_guard.rs"))
+            .expect("graphql_guard.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/graphql_guard.rs", &["GraphqlGuardError"])
+            .expect("حارس #[non_exhaustive] على GraphqlGuardError");
+
         let cfg = QueryGuardConfig {
             max_depth: 3,
             max_aliases: 2,

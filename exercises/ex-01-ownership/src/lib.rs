@@ -707,9 +707,11 @@ mod tests {
         assert_eq!(parse_and_redact_record("INFO| |empty service"), None);
         assert_eq!(parse_and_redact_record("INFO|auth|   "), None);
 
-        // اختبار البثّ المباشر إلى io::Write مع إحصاءات دقيقة
+        // اختبار البثّ المباشر إلى io::Write مع إحصاءات دقيقة وحارس تدفق O(1)
         let batch = "INFO|auth|clean\nAUDIT|auth|SECRET_KEY=hunter2\nWARN|gw|secret=ab,cd\n";
-        let mut sink = Vec::<u8>::new();
+        let progress = ex_guard_kit::StreamingProgress::new();
+        let mut sink =
+            ex_guard_kit::ProgressTrackingWriter::new(Vec::<u8>::new(), progress.clone());
         let stats = redact_stream(batch, &mut sink).expect("الكتابة إلى Vec لا تفشل");
         assert_eq!(
             stats,
@@ -718,7 +720,11 @@ mod tests {
                 lines_redacted: 2,
             }
         );
-        let written = String::from_utf8(sink).expect("مخرج UTF-8 صالح");
+        assert!(
+            progress.output_events() >= 3,
+            "يجب كتابة الأسطر تدريجيًا إلى io::Write دون تجميع كامل المخرج في String وسيط"
+        );
+        let written = String::from_utf8(sink.into_inner()).expect("مخرج UTF-8 صالح");
         assert_eq!(
             written,
             "INFO|auth|clean\nAUDIT|auth|SECRET_KEY=[REDACTED]\nWARN|gw|secret=[REDACTED]\n"

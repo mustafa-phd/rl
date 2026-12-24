@@ -87,6 +87,7 @@ pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
 // ============================================================================
 
 /// أخطاء بروتوكول GraphQL والحجز المتكافئ.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
     /// تجاوز استعلام GraphQL الحد الأقصى لعمق التداخل.
@@ -246,6 +247,7 @@ impl IdempotentReservationGuard {
 // ============================================================================
 
 /// أخطاء حماية التوافر و DoS في الدرس 6.6.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DosError {
     /// الحزمة أقصر من 4 بايتات (ترويسة مبتورة).
@@ -460,6 +462,11 @@ mod tests {
 
     #[test]
     fn test_is_safe_ssrf_ip() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("protocol_dos.rs"))
+            .expect("protocol_dos.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/protocol_dos.rs", &["ProtocolError", "DosError"])
+            .expect("حارس #[non_exhaustive] على ProtocolError و DosError");
+
         let blocked = [
             "127.0.0.1",
             "10.0.0.5",

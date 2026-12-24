@@ -15,6 +15,7 @@ pub const FFI_ERR_NULL: c_int = -1;
 pub const FFI_ERR_PANIC: c_int = -2;
 
 /// أخطاء التحقق عند حدود FFI.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FfiError {
     NullPointer,
@@ -166,6 +167,16 @@ pub fn sim_ctx_destroy_count() -> usize {
 /// - غير قابل للنسخ (`!Copy` و `!Clone`) لمنع التحرير المزدوج.
 /// - يحقّق تحسين المؤشر الصفري (**NPO**): حجم `Option<OpaqueHandle>` يساوي حجم `*mut OpaqueCContext`.
 /// - يحرّر المقبض تلقائيًا مرة واحدة عند الإسقاط عبر [`sim_ctx_destroy`].
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_07_unsafe_ffi::ffi::{OpaqueCContext, OpaqueHandle};
+/// use std::ptr::NonNull;
+///
+/// fn forge() -> OpaqueHandle {
+///     OpaqueHandle { 0: NonNull::<OpaqueCContext>::dangling() }
+/// }
+/// ```
 #[repr(transparent)]
 #[derive(Debug)]
 pub struct OpaqueHandle(NonNull<OpaqueCContext>);
@@ -204,6 +215,13 @@ mod tests {
 
     #[test]
     fn safe_slice_from_ffi_validates_boundaries() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("ffi.rs"))
+            .expect("ffi.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/ffi.rs", &["FfiError"])
+            .expect("حارس #[non_exhaustive] على FfiError");
+        ast.assert_newtype_private("src/ffi.rs", "OpaqueHandle")
+            .expect("حارس خصوصية الحقل الداخلي في OpaqueHandle");
+
         let data = [10u8, 20, 30, 40];
 
         assert_eq!(
