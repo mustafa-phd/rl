@@ -187,7 +187,7 @@ fn main() {
 
 - **تجزئة IPv4:** يرفض هذا المرشّح **شظايا IPv4 غير الأولية** (`frag_offset != 0`) بسياسة **Fail-Closed** (`XdpVerdict::Drop`) لخلوّها من ترويسة L4، مع تحليل الحزم غير المجزّأة (`DF = 0x4000`) والشظايا الأولية (`MF = 0x2000` و`frag_offset == 0`) طبيعيًا.
 - **ترويسات امتداد IPv6:** يُعيد المرشّح التعليمي `xdp_guard_udp_amp` القيمة `XdpVerdict::Pass` لأي `next_header` غير `UDP` (17)، ما يتيح تجاوز حظر منافذ التضخيم عبر `Hop-by-Hop=0` أو `Routing=43` أو `Fragment=44` أو `Destination Options=60`؛ في جدران XDP الإنتاجية تتبّع السلسلة بحلقة محدودة السقف (يقبلها المدقّق) أو طبّق **Fail-Closed** (`XdpVerdict::Drop`).
-- **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية في `#![no_std]` (`parse_xdp_packet` لعناوين IPv6 ذات 128-بت و`xdp_filter_packet`) في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+- **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية في `#![no_std]` (`parse_xdp_packet` لعناوين IPv6 ذات 128-بت مع تتبّع محدود لترويسات امتداد IPv6 بحد `MAX_IPV6_EXT_HEADERS` وإسقاط الشظايا غير الأولية و`IPPROTO_ESP`/`IPPROTO_AH` بسياسة Fail-Closed، و`xdp_filter_packet`) في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `xdp_filter_packet` بدعم 802.1Q/QinQ وIPv4/IPv6 وسياسة Fail-Closed دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### برنامج **XDP** حقيقي في النواة باستخدام **`aya-ebpf`** مع `#[panic_handler]`
