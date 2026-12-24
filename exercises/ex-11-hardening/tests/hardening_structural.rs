@@ -237,29 +237,6 @@ fn assert_hardening_taint_guard_self_tests() {
         "يجب رفض إعادة الربط المحلية `let a = expected; let b = received; a == b` في verify_pinned_fingerprint"
     );
 
-    let valid_fingerprint = ex_guard_kit::ParsedSource::parse_or_panic(
-        r#"
-        pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
-            if expected.len() != received.len() {
-                return false;
-            }
-            let mut diff = 0u8;
-            for (&a, &b) in expected.iter().zip(received.iter()) {
-                diff |= a ^ b;
-            }
-            std::hint::black_box(diff) == 0
-        }
-        "#,
-    );
-    assert!(
-        !verify_pinned_fingerprint_has_short_circuit(
-            &valid_fingerprint
-                .fn_body("verify_pinned_fingerprint")
-                .unwrap()
-        ),
-        "يجب قبول المقارنة ثابتة الزمن السليمة في verify_pinned_fingerprint"
-    );
-
     let alias_dispatch_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
         r#"
         pub fn dispatch_with_secret(expected: &[u8], ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {

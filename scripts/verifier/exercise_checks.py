@@ -2152,16 +2152,9 @@ _DRILL_HARNESS_DRIVER_RE = re.compile(
     r"\b(?:add_lib_with_driver|add_lib_with_driver_contract|compile_and_run_driver)\s*\("
 )
 
-_DRILL_LEGACY_SOURCE_GUARD_RE = re.compile(
-    r"\b(?:with_source_guard|with_parsed_guard|add_with_contract)\s*\("
-)
-
 _DRILL_LEGACY_BINARY_RE = re.compile(
     r"\b(?:add_binary_contract|add_binary|binary_drills)\s*\(|\bDrillKind\s*::\s*Binary\b"
 )
-
-# Temporary allowlist for crates pending migration off legacy binary drill harnesses.
-_DRILL_BINARY_HARNESS_ALLOWLIST = frozenset({"ex-10-nostd-mmio"})
 
 
 
@@ -2173,7 +2166,7 @@ def verify_drill_harness_guard_coverage(
     in an immutable crate-owned driver (`add_lib_with_driver(...)`,
     `add_lib_with_driver_contract(...)`, or `compile_and_run_driver(...)`) and rejects
     legacy self-hosted binary drill APIs (`add_binary_contract`, `add_binary`,
-    `binary_drills`, `DrillKind::Binary`) outside `_DRILL_BINARY_HARNESS_ALLOWLIST`."""
+    `binary_drills`, `DrillKind::Binary`) with zero exemptions."""
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return
@@ -2188,9 +2181,7 @@ def verify_drill_harness_guard_coverage(
         if not drill_files:
             continue
 
-        is_allowlisted = crate_dir.name in _DRILL_BINARY_HARNESS_ALLOWLIST
         has_driver_guard = False
-        has_legacy_source_guard = False
         legacy_binary_hits: List[str] = []
 
         for subdir_name in ("src", "tests"):
@@ -2203,22 +2194,10 @@ def verify_drill_harness_guard_coverage(
                 masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
                 if _DRILL_HARNESS_DRIVER_RE.search(masked):
                     has_driver_guard = True
-                if _DRILL_LEGACY_SOURCE_GUARD_RE.search(masked):
-                    has_legacy_source_guard = True
-                if not is_allowlisted:
-                    match = _DRILL_LEGACY_BINARY_RE.search(masked)
-                    if match:
-                        rel_path = rs_file.relative_to(repo_root).as_posix()
-                        legacy_binary_hits.append(f"{rel_path} ({match.group(0).strip()})")
-
-        if is_allowlisted:
-            if not (has_driver_guard or has_legacy_source_guard):
-                errors.append(
-                    f"exercises/{crate_dir.name}: drill-stub-guard lint: crate has drills/*.rs "
-                    "without wiring `with_source_guard(...)`, `add_lib_with_driver(...)`, or a "
-                    "test-owned driver harness (empty `fn main() {}` or `#![no_std]` stub could silently pass)"
-                )
-            continue
+                match = _DRILL_LEGACY_BINARY_RE.search(masked)
+                if match:
+                    rel_path = rs_file.relative_to(repo_root).as_posix()
+                    legacy_binary_hits.append(f"{rel_path} ({match.group(0).strip()})")
 
         if not has_driver_guard:
             errors.append(
@@ -3074,13 +3053,6 @@ _SRC_TODO_FN_DECL_RE = re.compile(
 
 _SRC_DEFINED_FN_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 
-# Pre-existing legacy positive fixture outside this PR's file lock; tracked for follow-up removal.
-_LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset(
-    {
-        ("exercises/ex-11-hardening/tests/hardening_structural.rs", "verify_pinned_fingerprint"),
-    }
-)
-
 
 
 def _collect_crate_src_todo_functions(
@@ -3322,9 +3294,7 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
                                 }
                                 matched_todo_fns = sorted(
-                                    s
-                                    for s in (defined_fns & crate_src_todo_fns.keys())
-                                    if (rel_rs, s) not in _LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST
+                                    defined_fns & crate_src_todo_fns.keys()
                                 )
                                 if not matched_todo_fns:
                                     continue

@@ -3028,6 +3028,59 @@ class TestRawStringEmbeddedDrillDetector(unittest.TestCase):
             verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, ok_errors)
             self.assertEqual(ok_errors, [])
 
+    def test_legacy_src_todo_allowlist_removed_and_ex11_compiling_fixture_rejected(
+        self,
+    ) -> None:
+        from verifier import exercise_checks
+
+        self.assertFalse(
+            hasattr(exercise_checks, "_LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST"),
+            "_LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST must be retired",
+        )
+        self.assertFalse(
+            hasattr(verify_course, "_LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST"),
+            "_LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST must not be exported on verify_course",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            src_dir = root / "exercises" / "ex-11-hardening" / "src"
+            tests_dir = root / "exercises" / "ex-11-hardening" / "tests"
+            src_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+            (src_dir / "lib.rs").write_text(
+                "pub fn verify_pinned_fingerprint(_expected: &[u8], _received: &[u8]) -> bool {\n"
+                '    todo!("implement constant-time fingerprint verification")\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "hardening_structural.rs").write_text(
+                "fn self_test() {\n"
+                '    let valid_fingerprint = r#"\n'
+                "        pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {\n"
+                "            if expected.len() != received.len() {\n"
+                "                return false;\n"
+                "            }\n"
+                "            let mut diff = 0u8;\n"
+                "            for (&a, &b) in expected.iter().zip(received.iter()) {\n"
+                "                diff |= a ^ b;\n"
+                "            }\n"
+                "            std::hint::black_box(diff) == 0\n"
+                "        }\n"
+                '    "#;\n'
+                "    let _ = valid_fingerprint;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any(
+                    "embedded-src-solution lint" in e and "verify_pinned_fingerprint" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
 
 
 class TestAntiSpoilerParserFixes(unittest.TestCase):
@@ -3215,6 +3268,16 @@ class TestLevel09StructuralAntiSpoilers(unittest.TestCase):
 
 class TestCrossLevelPermanentGuardrails(unittest.TestCase):
     def test_verify_drill_harness_guard_coverage_pass_and_fail(self) -> None:
+        from verifier import exercise_checks
+
+        self.assertFalse(
+            hasattr(exercise_checks, "_DRILL_BINARY_HARNESS_ALLOWLIST"),
+            "_DRILL_BINARY_HARNESS_ALLOWLIST must be retired",
+        )
+        self.assertFalse(
+            hasattr(verify_course, "_DRILL_BINARY_HARNESS_ALLOWLIST"),
+            "_DRILL_BINARY_HARNESS_ALLOWLIST must not be exported on verify_course",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             # 1) Crate with add_lib_with_driver_contract -> passes
@@ -3244,7 +3307,12 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
                 "fn t() { let _ = DrillSuite::compile_and_run_driver(d, \"n\", \"\", &[]); }\n",
                 encoding="utf-8",
             )
-            # 4) Allowlisted ex-10-nostd-mmio with legacy with_source_guard + add_binary_contract -> passes
+
+            pass_errors: list[str] = []
+            verify_course.verify_drill_harness_guard_coverage(root, pass_errors)
+            self.assertEqual(pass_errors, [])
+
+            # 4) ex-10-nostd-mmio with legacy with_source_guard + add_binary_contract -> now fails (zero exemptions)
             ex10 = root / "exercises" / "ex-10-nostd-mmio"
             (ex10 / "drills").mkdir(parents=True)
             (ex10 / "src").mkdir(parents=True)
@@ -3253,12 +3321,18 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
                 "fn t() { DrillSuite::new(\"x\", \".\").with_source_guard(g).add_binary_contract(c).run(); }\n",
                 encoding="utf-8",
             )
+            fail_ex10_legacy: list[str] = []
+            verify_course.verify_drill_harness_guard_coverage(root, fail_ex10_legacy)
+            self.assertTrue(
+                any("exercises/ex-10-nostd-mmio" in e and "drill-stub-guard lint" in e for e in fail_ex10_legacy),
+                fail_ex10_legacy,
+            )
+            self.assertTrue(
+                any("exercises/ex-10-nostd-mmio" in e and "drill-binary-harness lint" in e for e in fail_ex10_legacy),
+                fail_ex10_legacy,
+            )
 
-            pass_errors: list[str] = []
-            verify_course.verify_drill_harness_guard_coverage(root, pass_errors)
-            self.assertEqual(pass_errors, [])
-
-            # 5) Non-allowlisted crate with ONLY with_source_guard -> fails (no driver isolation)
+            # 5) Crate with ONLY with_source_guard -> fails (no driver isolation)
             ex4 = root / "exercises" / "ex-04-source-guard-only"
             (ex4 / "drills").mkdir(parents=True)
             (ex4 / "src").mkdir(parents=True)
@@ -3269,9 +3343,10 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             )
             fail_source_guard_only: list[str] = []
             verify_course.verify_drill_harness_guard_coverage(root, fail_source_guard_only)
-            self.assertEqual(len(fail_source_guard_only), 1)
-            self.assertIn("exercises/ex-04-source-guard-only", fail_source_guard_only[0])
-            self.assertIn("drill-stub-guard lint", fail_source_guard_only[0])
+            self.assertTrue(
+                any("exercises/ex-04-source-guard-only" in e and "drill-stub-guard lint" in e for e in fail_source_guard_only),
+                fail_source_guard_only,
+            )
 
             # 6) Non-allowlisted crate mixing add_lib_with_driver_contract with add_binary_contract -> fails
             ex5 = root / "exercises" / "ex-05-mixed-binary"

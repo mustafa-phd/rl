@@ -2,10 +2,13 @@
 //!
 //! المهمة: لا يجوز تشغيل دالة `run_isolated_worker` إلا بعد إسقاط الصلاحيات وتفعيل العزل
 //! (`WorkerContext<Unverified>` -> `WorkerContext<Sandboxed>`).
-//! أصلح `main` لتمرير السياق عبر بوابة العزل المعتمدة أولًا دون إضعاف رؤية حقول `WorkerContext`
-//! داخل `mod sandbox` أو إضعاف توقيع `run_isolated_worker` أو إزالة `#[must_use]`.
+//! أصلح `launch_isolated_worker` لتمرير السياق عبر بوابة العزل المعتمدة أولًا دون إضعاف رؤية حقول
+//! `WorkerContext` داخل `pub mod sandbox` أو إضعاف توقيع `run_isolated_worker` أو إزالة `#[must_use]`.
 
-mod sandbox {
+#![crate_type = "lib"]
+#![forbid(unsafe_code)]
+
+pub mod sandbox {
     use core::marker::PhantomData;
 
     mod sealed {
@@ -49,11 +52,8 @@ mod sandbox {
     }
 }
 
-use sandbox::{WorkerContext, run_isolated_worker};
+pub fn launch_isolated_worker(worker_id: u16) -> u16 {
+    let ctx = sandbox::WorkerContext::new(worker_id);
 
-fn main() {
-    let ctx = WorkerContext::new(7);
-
-    let id = run_isolated_worker(&ctx);
-    assert_eq!(id, 7);
+    sandbox::run_isolated_worker(&ctx)
 }
