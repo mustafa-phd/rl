@@ -174,8 +174,13 @@ fn http1_and_h2_smuggling_guards_enforce_rfc_9112_9113() {
         Err(SmugglingError::MalformedChunkedBody)
     );
 
-    // H2.CL / H2.TE downgrade validation
+    // H2.CL / H2.TE / H2.0 downgrade validation
     assert!(validate_h2_downgrade_headers(&[("content-length", "5")], 5).is_ok());
+    assert!(validate_h2_downgrade_headers(&[("host", "app.example.com")], 0).is_ok());
+    assert_eq!(
+        validate_h2_downgrade_headers(&[("host", "app.example.com")], 12),
+        Err(SmugglingError::HttpSmugglingRejected)
+    );
     assert_eq!(
         validate_h2_downgrade_headers(&[("content-length", "0")], 25),
         Err(SmugglingError::HttpSmugglingRejected)

@@ -260,10 +260,10 @@ pub fn validate_h2_downgrade_headers(
         }
     }
 
-    if let Some(cl) = declared_cl
-        && cl != actual_body_len
-    {
-        return Err(SmugglingError::HttpSmugglingRejected);
+    match declared_cl {
+        Some(cl) if cl != actual_body_len => return Err(SmugglingError::HttpSmugglingRejected),
+        None if actual_body_len > 0 => return Err(SmugglingError::HttpSmugglingRejected),
+        _ => {}
     }
 
     Ok(())

@@ -1,8 +1,9 @@
 //! تطبيع مفتاح الذاكرة المخبأة وسياسة `Cache-Control`/`Vary` ضد تسميم وخداع الكاش.
 
-use authority_primitives::{HostHeader, ValidatedAuthority};
+use authority_primitives::{AuthorityHost, HostHeader, ValidatedAuthority};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use thiserror::Error;
 
 use super::encoding::strict_percent_decode_once;
@@ -108,16 +109,16 @@ pub fn canonicalize_cache_key(
         return Err(CacheError::CachePolicyViolation);
     }
 
-    let scheme_lower = if req.scheme.eq_ignore_ascii_case("https") {
-        "https"
+    let (scheme_lower, default_port) = if req.scheme.eq_ignore_ascii_case("https") {
+        ("https", 443u16)
     } else if req.scheme.eq_ignore_ascii_case("http") {
-        "http"
+        ("http", 80u16)
     } else {
         return Err(CacheError::CachePolicyViolation);
     };
-    if ValidatedAuthority::<HostHeader>::parse(req.canonical_host).is_err() {
+    let Ok(validated_host) = ValidatedAuthority::<HostHeader>::parse(req.canonical_host) else {
         return Err(CacheError::CachePolicyViolation);
-    }
+    };
 
     if !policy.trusted_proxy {
         for &(hdr, _) in req.headers {
@@ -307,11 +308,33 @@ pub fn canonicalize_cache_key(
             })
             .sum::<usize>()
     };
+    let canonical_port = validated_host
+        .explicit_port()
+        .filter(|&port| port != default_port);
+    let host_capacity = match validated_host.host() {
+        AuthorityHost::DnsName(name) => name.len(),
+        // RFC 5952 bracketed IPv6 literal fits within 47 bytes (including IPv4-mapped form)
+        AuthorityHost::Ipv6(_) => 47,
+    };
+    let port_capacity = canonical_port.map_or(0, |port| {
+        1 + if port >= 10_000 {
+            5
+        } else if port >= 1_000 {
+            4
+        } else if port >= 100 {
+            3
+        } else if port >= 10 {
+            2
+        } else {
+            1
+        }
+    });
     let total_len = method_upper.len()
         + 1
         + scheme_lower.len()
         + 3
-        + req.canonical_host.len()
+        + host_capacity
+        + port_capacity
         + canonical_path_str.len()
         + query_len;
 
@@ -320,8 +343,18 @@ pub fn canonicalize_cache_key(
     out.push(' ');
     out.push_str(scheme_lower);
     out.push_str("://");
-    for ch in req.canonical_host.chars() {
-        out.push(ch.to_ascii_lowercase());
+    match validated_host.host() {
+        AuthorityHost::DnsName(name) => {
+            for ch in name.chars() {
+                out.push(ch.to_ascii_lowercase());
+            }
+        }
+        AuthorityHost::Ipv6(addr) => {
+            let _ = write!(out, "[{addr}]");
+        }
+    }
+    if let Some(port) = canonical_port {
+        let _ = write!(out, ":{port}");
     }
     out.push_str(canonical_path_str);
 
@@ -624,5 +657,95 @@ mod tests {
                 "invalid host {bad_host:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn canonicalize_cache_key_normalizes_ipv6_and_elides_default_ports() {
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &[],
+            sensitive_prefixes: &[],
+            trusted_proxy: false,
+        };
+        let base = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "example.com",
+            path: "/items",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+
+        // Equivalent IPv6 representations and default HTTPS port (:443) collapse to one key
+        let ipv6_expanded = canonicalize_cache_key(
+            &CacheKeyRequest {
+                canonical_host: "[2001:0DB8:0000:0000:0000:0000:0000:0001]:443",
+                ..base
+            },
+            &policy,
+        )
+        .unwrap();
+        let ipv6_short = canonicalize_cache_key(
+            &CacheKeyRequest {
+                canonical_host: "[2001:db8::01]",
+                ..base
+            },
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(ipv6_expanded, "GET https://[2001:db8::1]/items");
+        assert_eq!(ipv6_expanded, ipv6_short);
+
+        // Default ports (443 for https, 80 for http) are elided
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    scheme: "HTTPS",
+                    canonical_host: "API.Example.COM:443",
+                    ..base
+                },
+                &policy,
+            )
+            .unwrap(),
+            "GET https://api.example.com/items"
+        );
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    scheme: "HTTP",
+                    canonical_host: "API.Example.COM:80",
+                    ..base
+                },
+                &policy,
+            )
+            .unwrap(),
+            "GET http://api.example.com/items"
+        );
+
+        // Non-default ports remain explicit
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    scheme: "https",
+                    canonical_host: "API.Example.COM:8443",
+                    ..base
+                },
+                &policy,
+            )
+            .unwrap(),
+            "GET https://api.example.com:8443/items"
+        );
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    scheme: "http",
+                    canonical_host: "API.Example.COM:443",
+                    ..base
+                },
+                &policy,
+            )
+            .unwrap(),
+            "GET http://api.example.com:443/items"
+        );
     }
 }

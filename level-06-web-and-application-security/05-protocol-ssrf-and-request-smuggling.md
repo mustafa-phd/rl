@@ -6,7 +6,7 @@
 
 > **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ](05b-cache-poisoning-and-race-conditions.md) (الكاش وسباقات `Single-Packet`/`TOCTOU` و`Idempotency`) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md) (حقن `Host` و`Open Redirect` و`Webhooks` و`GraphQL`).
 
-- **التطبيق المرجعي المرافق:** راجع حراس `SSRF` وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **التطبيق المرجعي المرافق:** راجع حراس `SSRF` في [`src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) (تستخدم `HostHeader` و`ValidatedAuthority` من [`authority-primitives`](../examples/authority-primitives/)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 1 (`is_safe_ssrf_ip`) وبقية تمارين البروتوكولات في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: حارس `SSRF` (رفض النطاقات الخاصة و`IPv4-mapped IPv6`) وتثبيت `PinnedPublicEndpoint`
@@ -283,7 +283,7 @@ fn main() {
 **لماذا نبدأ بمدقّق `Host` القياسي قبل تحليل تأطير `HTTP/1.1`؟**
 - **رفض المنافذ غير القياسية (`:0443`، `:00080`، `:+443`، `:0`):** بعض المحلّلات تفسّر الأصفار البادئة كأعداد ثمانية أو تقبل إشارة `+`، مما يخلق تباين توجيه بين الوكيل والخادم الخلفي.
 - **ترابط التحصين مع `RFC 9112`:** يضيف `validate_http1_framing` رفض `Bare CR/LF` و`obs-fold` والمسافة قبل `:` وتكرار `Host`/`Content-Length` واجتماع `CL` مع `TE` في خطوة واحدة.
-- **مجموعة متجهات الاختبار الشاملة:** تجد التنفيذ الموحّد واختبارات التوافق الكاملة في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
+- **مجموعة متجهات الاختبار الشاملة:** تجد التنفيذ الموحّد في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) واختبارات التوافق الكاملة في [`tests/protocol_integration.rs`](../examples/level-06-web-security/tests/protocol_integration.rs).
 
 ```rust
 use std::net::Ipv6Addr;
@@ -384,7 +384,7 @@ fn main() {
 **مقارنة سريعة بين سطح هجوم `HTTP/1.1` وسطح تخفيض `HTTP/2`:**
 - **أسماء الترويسات بالأحرف الصغيرة فقط (`RFC 9113`):** أي حرف كبير أو رمز غير `tchar` في اسم ترويسة `HTTP/2` يُعدّ خرقًا فوريًا للبروتوكول يُرفض قبل التحويل.
 - **حظر ترويسات `hop-by-hop` وحقن `CRLF`:** يُمنع تمرير `transfer-encoding` و`connection` و`keep-alive` و`upgrade` وأي قيمة غير `trailers` لترويسة `te`، مع رفض أحرف التحكم `b < 0x20 && b != b'\t'` و`0x7f` التي تهرّب سطر ترويسة ثانٍ عند الخفض إلى `HTTP/1.1`.
-- **مطابقة `content-length` للطول الفعلي:** يفرض `declared_cl == actual_body_len` منع `H2.CL`؛ وتجد الاختبارات المشتركة مع `HTTP/1.1` في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
+- **مطابقة `content-length` للطول الفعلي:** يفرض `declared_cl == actual_body_len` منع `H2.CL`؛ وتجد التنفيذ في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) والاختبارات المشتركة في [`tests/protocol_integration.rs`](../examples/level-06-web-security/tests/protocol_integration.rs).
 
 ```rust
 use std::net::Ipv6Addr;

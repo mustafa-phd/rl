@@ -6,7 +6,7 @@
 
 > **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **أمن الذاكرة المخبأة وشروط السباق والتكافؤ**؛ بينما تغطّي هجمات التوجيه (`Host Injection`/`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` وأمن `GraphQL` [الدرس 6.5ج](05c-routing-webhooks-and-graphql-security.md).
 
-- **التطبيق المرجعي:** راجع تطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` و`AtomicQuotaGuard` في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **التطبيق المرجعي:** راجع تطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) (يستخدم `HostHeader` و`ValidatedAuthority` من [`authority-primitives`](../examples/authority-primitives/)) و`AtomicQuotaGuard` في [`src/protocol/concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق `canonicalize_cache_key` و`validate_cache_response_headers` و`IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`.
 
 ## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
@@ -148,7 +148,7 @@ fn main() {
 **نقطة فحص على حارس المسار قبل تطبيع الاستعلام:**
 - **فك الترميز لكل مقطع وإعادة ترميز `/` إلى `%2F`:** فكّ كل مقطع بين `/` على حدة لطبقة واحدة (`percent_decode_once`) ثم أعد ترميز أي `/` مفكّكة داخل المقطع إلى `%2F` حتى يتوحّد `/docs/user%2Fprofile` و`/docs/user%2fprofile` على `GET /docs/user%2Fprofile` دون تصادم مع فاصل المسار الحرفي `GET /docs/user/profile`، مع رفض الترميز المزدوج ومقاطع `..;`.
 - **تطابق البادئة بحدّ مقطع المسار وحماية `Web Cache Deception`:** لاحظ أن `/accountant/logo.css` يُقبل لأنه ليس ضمن `/account/`، بينما يُرفض `/account/settings/x.css%20` و`/%61ccount/settings/x.css` و`/account/profile%2fstatic.js` بعد فك المقاطع.
-- **الانتقال لمعاملات الاستعلام:** بعد قبول المسار نُطبّع الاستعلام بقائمة سماح (`allowed`) ونرفض `;` (`Parameter Cloaking`) وتكرار المفاتيح (`HPP`)؛ وتجد التنفيذ الموحّد بلا تكرار في [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs).
+- **الانتقال لمعاملات الاستعلام:** بعد قبول المسار نُطبّع الاستعلام بقائمة سماح (`allowed`) ونرفض `;` (`Parameter Cloaking`) وتكرار المفاتيح (`HPP`)؛ وتجد التنفيذ الموحّد بلا تكرار في [`examples/level-06-web-security/src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs).
 
 ```rust
 use std::collections::BTreeMap;

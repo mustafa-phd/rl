@@ -12,9 +12,10 @@ use level_06_web_security::injection::{
 };
 use level_06_web_security::modern_auth::{OAuthMixUpGuard, RememberMeStore};
 use level_06_web_security::protocol::{
-    CacheKeyPolicy, CacheKeyRequest, GraphQlGuardPolicy, IdempotentReservationGuard,
-    ReservationOutcome, WebhookError, WebhookVerifier, canonicalize_cache_key,
-    sanitize_graphql_error, validate_cache_response_headers, validate_graphql_document,
+    CacheKeyPolicy, CacheKeyRequest, GraphQlGuardError, GraphQlGuardPolicy,
+    IdempotentReservationGuard, ReservationOutcome, WebhookError, WebhookVerifier,
+    canonicalize_cache_key, check_graphql_budget, sanitize_graphql_error,
+    validate_cache_response_headers, validate_graphql_document,
     validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
@@ -250,6 +251,28 @@ fn assert_graphql_zero_per_identifier_allocs() {
     assert_eq!(
         frag_large_delta.allocs, frag_small_delta.allocs,
         "fragment & variable validation must not allocate per identifier: small={frag_small_delta:?}, large={frag_large_delta:?}"
+    );
+
+    // check_graphql_budget must scan identifiers and reject introspection with zero heap allocations
+    let (budget_ok, budget_ok_delta) =
+        measure_allocs(|| check_graphql_budget(large_query, &policy));
+    assert!(budget_ok.is_ok());
+    assert_eq!(
+        budget_ok_delta,
+        AllocDelta::ZERO,
+        "check_graphql_budget on valid query must perform zero heap allocations: {budget_ok_delta:?}"
+    );
+
+    let (budget_introspect, budget_introspect_delta) =
+        measure_allocs(|| check_graphql_budget("query { __schema { types { name } } }", &policy));
+    assert_eq!(
+        budget_introspect,
+        Err(GraphQlGuardError::IntrospectionDisabled)
+    );
+    assert_eq!(
+        budget_introspect_delta,
+        AllocDelta::ZERO,
+        "check_graphql_budget introspection rejection must perform zero heap allocations: {budget_introspect_delta:?}"
     );
 }
 

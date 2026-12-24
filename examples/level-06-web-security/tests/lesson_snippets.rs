@@ -535,8 +535,8 @@ fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
     let lesson_src =
         std::fs::read_to_string(&lesson_path).expect("Lesson 6.5c markdown file must exist");
     assert!(
-        lesson_src.contains("examples/level-06-web-security/src/protocol.rs"),
-        "Lesson 6.5c must reference examples/level-06-web-security/src/protocol.rs"
+        lesson_src.contains("examples/level-06-web-security/src/protocol/webhook.rs"),
+        "Lesson 6.5c must reference examples/level-06-web-security/src/protocol/webhook.rs"
     );
     assert!(
         lesson_src.contains("WebhookVerifier"),
@@ -547,11 +547,11 @@ fn lesson_6_5c_webhook_verifier_hmac_length_prefix_and_markdown_parity() {
         "Lesson 6.5c verify_webhook must reject empty nonces"
     );
     assert!(
-        lesson_src.contains("now_unix.abs_diff(timestamp) > 300"),
+        lesson_src.contains("now_unix.abs_diff(timestamp) > self.window_secs"),
         "Lesson 6.5c must use abs_diff for timestamp freshness window"
     );
     assert!(
-        lesson_src.contains("let nonce_len_bytes = (nonce.len() as u64).to_be_bytes();"),
+        lesson_src.contains("let nonce_len = (nonce.len() as u64).to_be_bytes();"),
         "Lesson 6.5c must length-prefix nonce in big-endian bytes"
     );
 }
