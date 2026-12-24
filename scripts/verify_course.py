@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import dataclasses
+import functools
 import os
 import json
 import pathlib
@@ -445,6 +446,14 @@ def _scan_raw_string_end(code: str, start: int) -> Optional[int]:
     return end_idx + len(closing)
 
 
+_NORMAL_STR_BODY_RE = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+_BLOCK_COMMENT_TOKEN_RE = re.compile(r"/\*|\*/")
+_RUST_LEX_OUTER_RE = re.compile(r'//|/\*|(?:[bc]?r)#*"|[bc]?"|b?\'|#\[')
+_RUST_LEX_IN_ATTR_RE = re.compile(r'//|/\*|(?:[bc]?r)#*"|[bc]?"|b?\'|[\[\]]')
+_BRACE_SCAN_RE = re.compile(r'[{}]|(?:[bc]?r)#*"|[bc]?"|b?\'')
+_FN_SIG_SCAN_RE = re.compile(r'[()\[\]<>;{]|(?:[bc]?r)#*"|[bc]?"|b?\'')
+
+
 def _scan_normal_string_end(code: str, start: int) -> Optional[int]:
     """If `code[start:]` starts a Rust string (`\"`, `b\"`, `c\"`), return index after closing `\"`, else None."""
     n = len(code)
@@ -459,15 +468,8 @@ def _scan_normal_string_end(code: str, start: int) -> Optional[int]:
         pos += 1
     else:
         return None
-    while pos < n:
-        ch = code[pos]
-        if ch == "\\" and pos + 1 < n:
-            pos += 2
-            continue
-        if ch == '"':
-            return pos + 1
-        pos += 1
-    return n
+    m = _NORMAL_STR_BODY_RE.match(code, pos)
+    return m.end() if m is not None else n
 
 
 def _scan_char_literal_end(code: str, start: int) -> Optional[int]:
@@ -509,15 +511,15 @@ def _scan_block_comment_end(code: str, start: int) -> Optional[int]:
         return None
     pos = start + 2
     depth = 1
-    while pos < n and depth > 0:
-        if code[pos] == "/" and pos + 1 < n and code[pos + 1] == "*":
+    while depth > 0:
+        m = _BLOCK_COMMENT_TOKEN_RE.search(code, pos)
+        if m is None:
+            return n
+        if code[m.start()] == "/":
             depth += 1
-            pos += 2
-        elif code[pos] == "*" and pos + 1 < n and code[pos + 1] == "/":
-            depth -= 1
-            pos += 2
         else:
-            pos += 1
+            depth -= 1
+        pos = m.end()
     return pos
 
 
@@ -555,6 +557,7 @@ def _mask_segment_preserving_newlines(segment: str) -> str:
     return "\n".join(" " * len(part) for part in segment.split("\n"))
 
 
+@functools.lru_cache(maxsize=2048)
 def _compute_line_ranges(code: str) -> Tuple[Tuple[int, int], ...]:
     """Return `(start, end)` character offsets for each line (excluding `\\n` / `\\r\\n`)."""
     ranges: List[Tuple[int, int]] = []
@@ -572,6 +575,7 @@ def _compute_line_ranges(code: str) -> Tuple[Tuple[int, int], ...]:
     return tuple(ranges)
 
 
+@functools.lru_cache(maxsize=2048)
 def _scan_rust2024_source(code: str) -> RustLexResult:
     """Single-pass Rust 2024 lexical scanner producing synchronized masked code and comment/literal/attr spans.
 
@@ -587,6 +591,7 @@ def _scan_rust2024_source(code: str) -> RustLexResult:
     i = 0
     line_no = 1
     line_start = 0
+    line_pos = 0
 
     masked_parts: List[str] = []
     comment_spans: List[RustCommentSpan] = []
@@ -604,119 +609,163 @@ def _scan_rust2024_source(code: str) -> RustLexResult:
             code_seg_start = end_pos
 
     def _advance_lines(seg_start: int, seg_end: int) -> Tuple[int, int, int, int]:
-        nonlocal line_no, line_start
+        nonlocal line_no, line_start, line_pos
+        if seg_start > line_pos:
+            nl_gap = code.count("\n", line_pos, seg_start)
+            if nl_gap:
+                line_no += nl_gap
+                line_start = code.rfind("\n", line_pos, seg_start) + 1
         start_line = line_no
         start_col = seg_start - line_start
         nl_count = code.count("\n", seg_start, seg_end)
         if nl_count:
             line_no += nl_count
             line_start = code.rfind("\n", seg_start, seg_end) + 1
+        line_pos = seg_end
         end_line = line_no
         end_col = seg_end - line_start
         return start_line, start_col, end_line, end_col
 
+    outer_search = _RUST_LEX_OUTER_RE.search
+    in_attr_search = _RUST_LEX_IN_ATTR_RE.search
+    str_body_match = _NORMAL_STR_BODY_RE.match
+
     while i < n:
-        ch = code[i]
-        # 1. Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#
-        if ch in ("r", "b", "c"):
-            raw_end = _scan_raw_string_end(code, i)
-            if raw_end is not None:
-                _flush_code(i)
-                _advance_lines(i, raw_end)
-                literal_spans.append((i, raw_end))
-                masked_parts.append(_mask_segment_preserving_newlines(code[i:raw_end]))
-                i = raw_end
-                code_seg_start = i
-                continue
-        # 2. Normal / byte / C strings: "...", b"...", c"..."
-        if ch in ('"', "b", "c"):
-            str_end = _scan_normal_string_end(code, i)
-            if str_end is not None:
-                _flush_code(i)
-                _advance_lines(i, str_end)
-                literal_spans.append((i, str_end))
-                masked_parts.append(_mask_segment_preserving_newlines(code[i:str_end]))
-                i = str_end
-                code_seg_start = i
-                continue
-        # 3. Char / byte-char literals (distinct from lifetimes like 'a / 'static)
-        if ch in ("'", "b"):
-            char_end = _scan_char_literal_end(code, i)
+        m = outer_search(code, i) if attr_start is None else in_attr_search(code, i)
+        if m is None:
+            break
+        tok_start = m.start()
+        tok_end = m.end()
+        ch = code[tok_start]
+
+        # 1. Comments: // ... or nested /* ... */
+        if ch == "/":
+            _flush_code(tok_start)
+            if code[tok_start + 1] == "/":
+                end = code.find("\n", tok_start + 2)
+                if end == -1:
+                    end = n
+                s_line, s_col, e_line, e_col = _advance_lines(tok_start, end)
+                comment_spans.append(
+                    RustCommentSpan(
+                        start=tok_start,
+                        end=end,
+                        line_no=s_line,
+                        col_start=s_col,
+                        end_line_no=e_line,
+                        col_end=e_col,
+                        text=code[tok_start:end],
+                        is_block=False,
+                        in_attr=attr_start is not None,
+                    )
+                )
+                masked_parts.append(" " * (end - tok_start))
+            else:
+                end = _scan_block_comment_end(code, tok_start)
+                assert end is not None
+                s_line, s_col, e_line, e_col = _advance_lines(tok_start, end)
+                comment_spans.append(
+                    RustCommentSpan(
+                        start=tok_start,
+                        end=end,
+                        line_no=s_line,
+                        col_start=s_col,
+                        end_line_no=e_line,
+                        col_end=e_col,
+                        text=code[tok_start:end],
+                        is_block=True,
+                        in_attr=attr_start is not None,
+                    )
+                )
+                masked_parts.append(_mask_segment_preserving_newlines(code[tok_start:end]))
+            i = end
+            code_seg_start = i
+            continue
+
+        # 2. Outer attribute start `#[` (only matched when attr_start is None)
+        if ch == "#":
+            attr_start = tok_start
+            attr_bracket_depth = 1
+            i = tok_end
+            continue
+
+        # 3. Attribute bracket tracking `[` / `]` (only matched when attr_start is not None)
+        if ch == "[":
+            attr_bracket_depth += 1
+            i = tok_end
+            continue
+        if ch == "]":
+            attr_bracket_depth -= 1
+            if attr_bracket_depth == 0:
+                assert attr_start is not None
+                attr_spans.append((attr_start, tok_end))
+                attr_start = None
+            i = tok_end
+            continue
+
+        # 4. Normal unprefixed string `"..."`
+        if ch == '"':
+            str_m = str_body_match(code, tok_end)
+            str_end = str_m.end() if str_m is not None else n
+            _flush_code(tok_start)
+            literal_spans.append((tok_start, str_end))
+            masked_parts.append(_mask_segment_preserving_newlines(code[tok_start:str_end]))
+            i = str_end
+            code_seg_start = i
+            continue
+
+        # 5. Unprefixed char literal vs lifetime `'...`
+        if ch == "'":
+            char_end = _scan_char_literal_end(code, tok_start)
             if char_end is not None:
-                _flush_code(i)
-                _advance_lines(i, char_end)
-                literal_spans.append((i, char_end))
-                masked_parts.append(_mask_segment_preserving_newlines(code[i:char_end]))
+                _flush_code(tok_start)
+                literal_spans.append((tok_start, char_end))
+                masked_parts.append(_mask_segment_preserving_newlines(code[tok_start:char_end]))
                 i = char_end
                 code_seg_start = i
                 continue
-        # 4. Line comments: // ... (preserve newline)
-        if ch == "/" and i + 1 < n and code[i + 1] == "/":
-            _flush_code(i)
-            end = code.find("\n", i + 2)
-            if end == -1:
-                end = n
-            s_line, s_col, e_line, e_col = _advance_lines(i, end)
-            comment_spans.append(
-                RustCommentSpan(
-                    start=i,
-                    end=end,
-                    line_no=s_line,
-                    col_start=s_col,
-                    end_line_no=e_line,
-                    col_end=e_col,
-                    text=code[i:end],
-                    is_block=False,
-                    in_attr=attr_start is not None,
-                )
-            )
-            masked_parts.append(" " * (end - i))
-            i = end
-            code_seg_start = i
+            i = tok_start + 1
             continue
-        # 5. Nested block comments: /* ... */
-        if ch == "/" and i + 1 < n and code[i + 1] == "*":
-            _flush_code(i)
-            end = _scan_block_comment_end(code, i)
-            assert end is not None
-            s_line, s_col, e_line, e_col = _advance_lines(i, end)
-            comment_spans.append(
-                RustCommentSpan(
-                    start=i,
-                    end=end,
-                    line_no=s_line,
-                    col_start=s_col,
-                    end_line_no=e_line,
-                    col_end=e_col,
-                    text=code[i:end],
-                    is_block=True,
-                    in_attr=attr_start is not None,
-                )
-            )
-            masked_parts.append(_mask_segment_preserving_newlines(code[i:end]))
-            i = end
-            code_seg_start = i
-            continue
-        # 6. Outer attribute boundaries: #[...]
-        if attr_start is None:
-            if ch == "#" and i + 1 < n and code[i + 1] == "[":
-                attr_start = i
-                attr_bracket_depth = 1
-                i += 2
-                continue
-        else:
-            if ch == "[":
-                attr_bracket_depth += 1
-            elif ch == "]":
-                attr_bracket_depth -= 1
-                if attr_bracket_depth == 0:
-                    attr_spans.append((attr_start, i + 1))
-                    attr_start = None
 
-        if ch == "\n":
-            line_no += 1
-            line_start = i + 1
-        i += 1
+        # 6. Prefixed literals: raw strings (r#*", br#*", cr#*"), byte/C strings (b", c"), byte-char (b')
+        if tok_start > 0 and _is_ident_char(code[tok_start - 1]):
+            i = tok_start + 1
+            continue
+
+        nxt = code[tok_start + 1]
+        if nxt == "'":
+            char_end = _scan_char_literal_end(code, tok_start)
+            if char_end is not None:
+                _flush_code(tok_start)
+                literal_spans.append((tok_start, char_end))
+                masked_parts.append(_mask_segment_preserving_newlines(code[tok_start:char_end]))
+                i = char_end
+                code_seg_start = i
+                continue
+            i = tok_start + 1
+            continue
+
+        if ch in ("b", "c") and nxt == '"':
+            str_m = str_body_match(code, tok_end)
+            str_end = str_m.end() if str_m is not None else n
+            _flush_code(tok_start)
+            literal_spans.append((tok_start, str_end))
+            masked_parts.append(_mask_segment_preserving_newlines(code[tok_start:str_end]))
+            i = str_end
+            code_seg_start = i
+            continue
+
+        # Raw string: r#*", br#*", cr#*"
+        prefix_len = 2 if ch in ("b", "c") else 1
+        hash_count = (tok_end - 1) - (tok_start + prefix_len)
+        closing = '"' + ("#" * hash_count)
+        end_idx = code.find(closing, tok_end)
+        raw_end = n if end_idx == -1 else end_idx + len(closing)
+        _flush_code(tok_start)
+        literal_spans.append((tok_start, raw_end))
+        masked_parts.append(_mask_segment_preserving_newlines(code[tok_start:raw_end]))
+        i = raw_end
+        code_seg_start = i
 
     _flush_code(n)
     return RustLexResult(
@@ -1106,37 +1155,58 @@ def verify_rust_block(
         print(f"  [OK {compile_mode}] {loc}")
 
 
+@functools.lru_cache(maxsize=2048)
 def _find_matching_brace(code: str, open_brace_idx: int) -> Optional[int]:
     """Return index of the matching `}` for `code[open_brace_idx] == '{'`, skipping string/char literals."""
     n = len(code)
     if open_brace_idx < 0 or open_brace_idx >= n or code[open_brace_idx] != "{":
         return None
-    depth = 0
-    pos = open_brace_idx
+    depth = 1
+    pos = open_brace_idx + 1
+    search = _BRACE_SCAN_RE.search
+    str_body_match = _NORMAL_STR_BODY_RE.match
     while pos < n:
-        ch = code[pos]
-        if ch in ("r", "b", "c"):
-            raw_end = _scan_raw_string_end(code, pos)
-            if raw_end is not None:
-                pos = raw_end
-                continue
-        if ch in ('"', "b", "c"):
-            str_end = _scan_normal_string_end(code, pos)
-            if str_end is not None:
-                pos = str_end
-                continue
-        if ch in ("'", "b"):
-            char_end = _scan_char_literal_end(code, pos)
-            if char_end is not None:
-                pos = char_end
-                continue
+        m = search(code, pos)
+        if m is None:
+            return None
+        tok_start = m.start()
+        tok_end = m.end()
+        ch = code[tok_start]
         if ch == "{":
             depth += 1
-        elif ch == "}":
+            pos = tok_end
+            continue
+        if ch == "}":
             depth -= 1
             if depth == 0:
-                return pos
-        pos += 1
+                return tok_start
+            pos = tok_end
+            continue
+        if ch == '"':
+            str_m = str_body_match(code, tok_end)
+            pos = str_m.end() if str_m is not None else n
+            continue
+        if ch == "'":
+            char_end = _scan_char_literal_end(code, tok_start)
+            pos = char_end if char_end is not None else tok_start + 1
+            continue
+        if tok_start > 0 and _is_ident_char(code[tok_start - 1]):
+            pos = tok_start + 1
+            continue
+        nxt = code[tok_start + 1]
+        if nxt == "'":
+            char_end = _scan_char_literal_end(code, tok_start)
+            pos = char_end if char_end is not None else tok_start + 1
+            continue
+        if ch in ("b", "c") and nxt == '"':
+            str_m = str_body_match(code, tok_end)
+            pos = str_m.end() if str_m is not None else n
+            continue
+        prefix_len = 2 if ch in ("b", "c") else 1
+        hash_count = (tok_end - 1) - (tok_start + prefix_len)
+        closing = '"' + ("#" * hash_count)
+        end_idx = code.find(closing, tok_end)
+        pos = n if end_idx == -1 else end_idx + len(closing)
     return None
 
 
@@ -1568,18 +1638,20 @@ def _has_test_attribute(
     return False
 
 
-def _extract_fn_decl_and_body_spans(code: str) -> List[Tuple[str, int, int, int]]:
-    """Extract `(fn_name, decl_start, body_start, body_end)` spans for Rust function definitions."""
-    literal_ranges = _collect_rust_literal_ranges(code)
+@functools.lru_cache(maxsize=2048)
+def _extract_fn_decl_and_body_spans_cached(
+    code: str,
+) -> Tuple[Tuple[str, int, int, int], ...]:
+    """Cached immutable implementation of `_extract_fn_decl_and_body_spans`."""
+    literal_ranges = _scan_rust2024_source(code).literal_spans
+    literal_starts = [start for start, _ in literal_ranges]
     n = len(code)
+    sig_search = _FN_SIG_SCAN_RE.search
+    str_body_match = _NORMAL_STR_BODY_RE.match
 
     def _in_literal(idx: int) -> bool:
-        for start, end in literal_ranges:
-            if start <= idx < end:
-                return True
-            if start > idx:
-                break
-        return False
+        pos = bisect.bisect_right(literal_starts, idx) - 1
+        return pos >= 0 and idx < literal_ranges[pos][1]
 
     spans: List[Tuple[str, int, int, int]] = []
     for m in _FN_DECL_RE.finditer(code):
@@ -1593,50 +1665,80 @@ def _extract_fn_decl_and_body_spans(code: str) -> List[Tuple[str, int, int, int]
         saw_params = False
         brace_idx: Optional[int] = None
         while scan < n:
-            ch = code[scan]
-            if ch in ("r", "b", "c"):
-                raw_end = _scan_raw_string_end(code, scan)
-                if raw_end is not None:
-                    scan = raw_end
-                    continue
-            if ch in ('"', "b", "c"):
-                str_end = _scan_normal_string_end(code, scan)
-                if str_end is not None:
-                    scan = str_end
-                    continue
-            if ch in ("'", "b"):
-                char_end = _scan_char_literal_end(code, scan)
-                if char_end is not None:
-                    scan = char_end
-                    continue
+            sm = sig_search(code, scan)
+            if sm is None:
+                break
+            tok_start = sm.start()
+            tok_end = sm.end()
+            ch = code[tok_start]
             if ch == "(":
                 paren_depth += 1
                 saw_params = True
-            elif ch == ")" and paren_depth > 0:
-                paren_depth -= 1
+                scan = tok_end
+            elif ch == ")":
+                if paren_depth > 0:
+                    paren_depth -= 1
+                scan = tok_end
             elif ch == "[":
                 bracket_depth += 1
-            elif ch == "]" and bracket_depth > 0:
-                bracket_depth -= 1
-            elif ch == "<" and paren_depth == 0 and bracket_depth == 0:
-                angle_depth += 1
-            elif ch == ">" and paren_depth == 0 and bracket_depth == 0:
-                if scan > 0 and code[scan - 1] == "-":
-                    pass
-                elif angle_depth > 0:
-                    angle_depth -= 1
-            elif paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
-                if ch == ";" and saw_params:
+                scan = tok_end
+            elif ch == "]":
+                if bracket_depth > 0:
+                    bracket_depth -= 1
+                scan = tok_end
+            elif ch == "<":
+                if paren_depth == 0 and bracket_depth == 0:
+                    angle_depth += 1
+                scan = tok_end
+            elif ch == ">":
+                if paren_depth == 0 and bracket_depth == 0:
+                    if tok_start > 0 and code[tok_start - 1] == "-":
+                        pass
+                    elif angle_depth > 0:
+                        angle_depth -= 1
+                scan = tok_end
+            elif ch == ";":
+                if paren_depth == 0 and bracket_depth == 0 and angle_depth == 0 and saw_params:
                     break
-                if ch == "{" and saw_params:
-                    brace_idx = scan
+                scan = tok_end
+            elif ch == "{":
+                if paren_depth == 0 and bracket_depth == 0 and angle_depth == 0 and saw_params:
+                    brace_idx = tok_start
                     break
-            scan += 1
+                scan = tok_end
+            elif ch == '"':
+                str_m = str_body_match(code, tok_end)
+                scan = str_m.end() if str_m is not None else n
+            elif ch == "'":
+                char_end = _scan_char_literal_end(code, tok_start)
+                scan = char_end if char_end is not None else tok_start + 1
+            else:
+                if tok_start > 0 and _is_ident_char(code[tok_start - 1]):
+                    scan = tok_start + 1
+                    continue
+                nxt = code[tok_start + 1]
+                if nxt == "'":
+                    char_end = _scan_char_literal_end(code, tok_start)
+                    scan = char_end if char_end is not None else tok_start + 1
+                elif ch in ("b", "c") and nxt == '"':
+                    str_m = str_body_match(code, tok_end)
+                    scan = str_m.end() if str_m is not None else n
+                else:
+                    prefix_len = 2 if ch in ("b", "c") else 1
+                    hash_count = (tok_end - 1) - (tok_start + prefix_len)
+                    closing = '"' + ("#" * hash_count)
+                    end_idx = code.find(closing, tok_end)
+                    scan = n if end_idx == -1 else end_idx + len(closing)
         if brace_idx is not None:
             close_idx = _find_matching_brace(code, brace_idx)
             if close_idx is not None:
                 spans.append((fn_name, m.start(), brace_idx, close_idx + 1))
-    return spans
+    return tuple(spans)
+
+
+def _extract_fn_decl_and_body_spans(code: str) -> List[Tuple[str, int, int, int]]:
+    """Extract `(fn_name, decl_start, body_start, body_end)` spans for Rust function definitions."""
+    return list(_extract_fn_decl_and_body_spans_cached(code))
 
 
 def _extract_fn_body_spans(code: str) -> List[Tuple[str, int, int]]:
