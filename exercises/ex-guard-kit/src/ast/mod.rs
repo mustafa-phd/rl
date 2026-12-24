@@ -1,6 +1,7 @@
 //! استعلامات شجرة الصياغة المجردة (`syn` 2 AST) لفحص الثوابت البنيوية في Rust 2024
 //! بعروض مستعارة خالية من النسخ (`FnBody<'a>`, `ImplQuery<'a>`) ومشّاء موحّد قصير الدائرة (`AstWalker`).
 
+mod cfg;
 mod generics;
 pub(crate) mod macros;
 mod taint;
@@ -22,6 +23,7 @@ use syn::{
     Signature, Token, Type, UnOp, UseTree, Visibility,
 };
 
+use cfg::{CfgPolarity, any_effective_meta_with_polarity, normalize_block_cfg, normalize_file_cfg};
 use generics::{
     block_has_call_with_generic_type_arg, block_has_generic_type_usage, sig_has_hrtb_trait_bound,
     sig_has_type_param_bounds,
@@ -76,8 +78,9 @@ impl ParsedBlock {
         } else {
             format!("{{{raw_stmts}}}")
         };
-        let block = syn::parse_str::<Block>(&wrapped)
+        let mut block = syn::parse_str::<Block>(&wrapped)
             .map_err(|err| format!("فشل تحليل كتلة Rust عبر syn: {err}"))?;
+        normalize_block_cfg(&mut block, false)?;
         Ok(Self { block })
     }
 
@@ -109,7 +112,7 @@ impl ParsedSource {
         PARSE_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut file = syn::parse_file(raw_src)
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
-        validate_and_strip_cfg_items(&mut file.items, allow_cfg_not_test)?;
+        normalize_file_cfg(&mut file, allow_cfg_not_test)?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self { file, use_aliases })
     }
@@ -285,12 +288,27 @@ impl ParsedSource {
     }
 
     /// يتحقق من وجود سمة داخلية على مستوى الحزمة (مثل `#![no_std]` أو `#![cfg_attr(not(test), no_std)]`).
+    ///
+    /// عند البحث عن سمة مباشرة مثل `#![no_std]` أو `#![forbid(unsafe_code)]`، تُفكّ طبقات
+    /// `#![cfg_attr(...)]` بقطبية `MustHold` فقط (أي يجب أن يتحقق الشرط في الإنتاج والاختبار معًا).
     pub fn has_inner_attr(&self, expected_attr: &str) -> bool {
         let expected = strip_ws(expected_attr);
-        self.file
-            .attrs
-            .iter()
-            .any(|attr| strip_ws(&attr.to_token_stream().to_string()) == expected)
+        let expected_inner_meta = expected
+            .strip_prefix("#![")
+            .and_then(|s| s.strip_suffix(']'));
+        self.file.attrs.iter().any(|attr| {
+            if strip_ws(&attr.to_token_stream().to_string()) == expected {
+                return true;
+            }
+            if let Some(expected_meta) = expected_inner_meta {
+                return any_effective_meta_with_polarity(
+                    &attr.meta,
+                    CfgPolarity::MustHold,
+                    &mut |meta| strip_ws(&meta.to_token_stream().to_string()) == expected_meta,
+                );
+            }
+            false
+        })
     }
 
     /// يتحقق من وجود سمة محددة (مثل `#[forbid(unsafe_code)]`) مباشرةً فوق `pub mod <mod_name>;`.
@@ -519,7 +537,7 @@ impl ParsedSource {
                     return;
                 }
                 if node.ident == self.type_name
-                    && attrs_have_derive_with_aliases(
+                    && attrs_may_have_derive_with_aliases(
                         &node.attrs,
                         self.trait_name,
                         self.use_aliases,
@@ -536,7 +554,7 @@ impl ParsedSource {
                     return;
                 }
                 if node.ident == self.type_name
-                    && attrs_have_derive_with_aliases(
+                    && attrs_may_have_derive_with_aliases(
                         &node.attrs,
                         self.trait_name,
                         self.use_aliases,
@@ -553,7 +571,7 @@ impl ParsedSource {
                     return;
                 }
                 if node.ident == self.type_name
-                    && attrs_have_derive_with_aliases(
+                    && attrs_may_have_derive_with_aliases(
                         &node.attrs,
                         self.trait_name,
                         self.use_aliases,
@@ -1140,8 +1158,9 @@ impl ParsedSource {
                 false
             }
             AstEvent::Attribute(attr) => {
-                let has_path = any_effective_meta(
+                let has_path = any_effective_meta_with_polarity(
                     &attr.meta,
+                    CfgPolarity::MayHold,
                     &mut |meta| matches!(meta, Meta::NameValue(nv) if nv.path.is_ident("path")),
                 );
                 if has_path {
@@ -2370,442 +2389,6 @@ fn strip_ws(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-fn is_cfg_test_attr(attr: &Attribute) -> bool {
-    if !attr.path().is_ident("cfg") {
-        return false;
-    }
-    let Meta::List(list) = &attr.meta else {
-        return false;
-    };
-    let Ok(nested) = list.parse_args::<Meta>() else {
-        return false;
-    };
-    meta_is_cfg_test(&nested)
-}
-
-fn meta_is_cfg_test(meta: &Meta) -> bool {
-    meta_is_cfg_test_bounded(meta, 0)
-}
-
-fn meta_is_cfg_test_bounded(meta: &Meta, depth: usize) -> bool {
-    if depth >= MAX_ATTR_UNWRAP_DEPTH {
-        return false;
-    }
-    match meta {
-        Meta::Path(path) => path.is_ident("test"),
-        Meta::List(list) if list.path.is_ident("all") => {
-            let Ok(items) =
-                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
-            else {
-                return false;
-            };
-            !items.is_empty()
-                && items
-                    .iter()
-                    .any(|item| meta_is_cfg_test_bounded(item, depth + 1))
-        }
-        Meta::List(list) if list.path.is_ident("any") => {
-            let Ok(items) =
-                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
-            else {
-                return false;
-            };
-            !items.is_empty()
-                && items
-                    .iter()
-                    .all(|item| meta_is_cfg_test_bounded(item, depth + 1))
-        }
-        Meta::List(list) if list.path.is_ident("not") => {
-            let Ok(inner) = list.parse_args::<Meta>() else {
-                return false;
-            };
-            if let Meta::List(inner_list) = &inner
-                && inner_list.path.is_ident("not")
-                && let Ok(inner2) = inner_list.parse_args::<Meta>()
-            {
-                return meta_is_cfg_test_bounded(&inner2, depth + 1);
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-fn has_cfg_test(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(is_cfg_test_attr)
-}
-
-fn is_cfg_not_test_attr(attr: &Attribute) -> bool {
-    if !attr.path().is_ident("cfg") {
-        return false;
-    }
-    let Meta::List(list) = &attr.meta else {
-        return false;
-    };
-    let Ok(nested) = list.parse_args::<Meta>() else {
-        return false;
-    };
-    meta_has_not_test(&nested)
-}
-
-fn meta_has_not_test(meta: &Meta) -> bool {
-    meta_has_not_test_bounded(meta, 0)
-}
-
-fn meta_implied_by_test_bounded(meta: &Meta, depth: usize) -> bool {
-    if depth >= MAX_ATTR_UNWRAP_DEPTH {
-        return false;
-    }
-    match meta {
-        Meta::Path(path) => path.is_ident("test"),
-        Meta::List(list) if list.path.is_ident("any") => {
-            let Ok(items) =
-                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
-            else {
-                return false;
-            };
-            items
-                .iter()
-                .any(|item| meta_implied_by_test_bounded(item, depth + 1))
-        }
-        Meta::List(list) if list.path.is_ident("all") => {
-            let Ok(items) =
-                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
-            else {
-                return false;
-            };
-            !items.is_empty()
-                && items
-                    .iter()
-                    .all(|item| meta_implied_by_test_bounded(item, depth + 1))
-        }
-        Meta::List(list) if list.path.is_ident("not") => {
-            let Ok(inner) = list.parse_args::<Meta>() else {
-                return false;
-            };
-            if let Meta::List(inner_list) = &inner
-                && inner_list.path.is_ident("not")
-                && let Ok(inner2) = inner_list.parse_args::<Meta>()
-            {
-                return meta_implied_by_test_bounded(&inner2, depth + 1);
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-fn meta_has_not_test_bounded(meta: &Meta, depth: usize) -> bool {
-    if depth >= MAX_ATTR_UNWRAP_DEPTH {
-        return false;
-    }
-    match meta {
-        Meta::List(list) if list.path.is_ident("not") => {
-            let Ok(inner) = list.parse_args::<Meta>() else {
-                return false;
-            };
-            meta_implied_by_test_bounded(&inner, depth + 1)
-        }
-        Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
-            let Ok(items) =
-                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
-            else {
-                return false;
-            };
-            items
-                .iter()
-                .any(|item| meta_has_not_test_bounded(item, depth + 1))
-        }
-        _ => false,
-    }
-}
-
-fn has_cfg_not_test(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(is_cfg_not_test_attr)
-}
-
-fn item_attrs(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(i) => &i.attrs,
-        Item::Enum(i) => &i.attrs,
-        Item::ExternCrate(i) => &i.attrs,
-        Item::Fn(i) => &i.attrs,
-        Item::ForeignMod(i) => &i.attrs,
-        Item::Impl(i) => &i.attrs,
-        Item::Macro(i) => &i.attrs,
-        Item::Mod(i) => &i.attrs,
-        Item::Static(i) => &i.attrs,
-        Item::Struct(i) => &i.attrs,
-        Item::Trait(i) => &i.attrs,
-        Item::TraitAlias(i) => &i.attrs,
-        Item::Type(i) => &i.attrs,
-        Item::Union(i) => &i.attrs,
-        Item::Use(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
-fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
-    match item {
-        ImplItem::Const(i) => &i.attrs,
-        ImplItem::Fn(i) => &i.attrs,
-        ImplItem::Type(i) => &i.attrs,
-        ImplItem::Macro(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
-fn trait_item_attrs(item: &syn::TraitItem) -> &[Attribute] {
-    match item {
-        syn::TraitItem::Const(i) => &i.attrs,
-        syn::TraitItem::Fn(i) => &i.attrs,
-        syn::TraitItem::Type(i) => &i.attrs,
-        syn::TraitItem::Macro(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
-fn foreign_item_attrs(item: &ForeignItem) -> &[Attribute] {
-    match item {
-        ForeignItem::Fn(i) => &i.attrs,
-        ForeignItem::Static(i) => &i.attrs,
-        ForeignItem::Type(i) => &i.attrs,
-        ForeignItem::Macro(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
-fn impl_trait_and_self_key(imp: &ItemImpl) -> Option<(Option<String>, String)> {
-    let self_ty = type_root_ident(&imp.self_ty)?;
-    let trait_name = imp
-        .trait_
-        .as_ref()
-        .and_then(|(_, path, _)| path.segments.last().map(|s| s.ident.to_string()));
-    Some((trait_name, self_ty))
-}
-
-fn validate_no_cfg_not_test_in_items(items: &[Item]) -> Result<(), String> {
-    for item in items {
-        if has_cfg_not_test(item_attrs(item)) {
-            return Err(
-                "انتهاك شرط الترجمة (`#[cfg(not(test))]`): يُمنع استخدام `#[cfg(not(test))]` لتقسيم الشيفرة بين الإنتاج والاختبار والالتفاف على الفحص البنيوي."
-                    .to_string(),
-            );
-        }
-        match item {
-            Item::Mod(m) => {
-                if let Some((_, sub_items)) = &m.content {
-                    validate_no_cfg_not_test_in_items(sub_items)?;
-                }
-            }
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if has_cfg_not_test(impl_item_attrs(ii)) {
-                        return Err(
-                            "انتهاك شرط الترجمة (`#[cfg(not(test))]`): يُمنع استخدام `#[cfg(not(test))]` داخل كتلة `impl` لتقسيم الشيفرة بين الإنتاج والاختبار."
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if has_cfg_not_test(trait_item_attrs(ti)) {
-                        return Err(
-                            "انتهاك شرط الترجمة (`#[cfg(not(test))]`): يُمنع استخدام `#[cfg(not(test))]` داخل `trait` لتقسيم الشيفرة بين الإنتاج والاختبار."
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-            Item::ForeignMod(fm) => {
-                for fi in &fm.items {
-                    if has_cfg_not_test(foreign_item_attrs(fi)) {
-                        return Err(
-                            "انتهاك شرط الترجمة (`#[cfg(not(test))]`): يُمنع استخدام `#[cfg(not(test))]` داخل كتلة `extern`."
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn validate_and_strip_cfg_items(
-    items: &mut Vec<Item>,
-    allow_cfg_not_test: bool,
-) -> Result<(), String> {
-    if !allow_cfg_not_test {
-        validate_no_cfg_not_test_in_items(items)?;
-    }
-
-    let mut prod_fns = HashSet::new();
-    let mut prod_types = HashSet::new();
-    let mut prod_mods = HashSet::new();
-    let mut prod_trait_impls = HashSet::new();
-    let mut prod_methods: HashSet<(String, String)> = HashSet::new();
-
-    for item in items.iter() {
-        if item_has_cfg_test(item) {
-            continue;
-        }
-        match item {
-            Item::Fn(f) => {
-                prod_fns.insert(f.sig.ident.to_string());
-            }
-            Item::Struct(s) => {
-                prod_types.insert(s.ident.to_string());
-            }
-            Item::Enum(e) => {
-                prod_types.insert(e.ident.to_string());
-            }
-            Item::Union(u) => {
-                prod_types.insert(u.ident.to_string());
-            }
-            Item::Mod(m) => {
-                prod_mods.insert(m.ident.to_string());
-            }
-            Item::Impl(imp) => {
-                if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp) {
-                    if let Some(tr) = trait_opt {
-                        prod_trait_impls.insert((tr, self_ty.clone()));
-                    }
-                    for ii in &imp.items {
-                        if !impl_item_has_cfg_test(ii)
-                            && let ImplItem::Fn(m) = ii
-                        {
-                            prod_methods.insert((self_ty.clone(), m.sig.ident.to_string()));
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    for item in items.iter() {
-        if !item_has_cfg_test(item) {
-            continue;
-        }
-        match item {
-            Item::Fn(f) => {
-                let name = f.sig.ident.to_string();
-                if prod_fns.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف دالة `#[cfg(test)] fn {name}` تظلّل الدالة الإنتاجية بالاسم نفسه."
-                    ));
-                }
-            }
-            Item::Struct(s) => {
-                let name = s.ident.to_string();
-                if prod_types.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف بنية `#[cfg(test)] struct {name}` تظلّل نوعًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
-            }
-            Item::Enum(e) => {
-                let name = e.ident.to_string();
-                if prod_types.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف تعداد `#[cfg(test)] enum {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
-            }
-            Item::Union(u) => {
-                let name = u.ident.to_string();
-                if prod_types.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف اتحاد `#[cfg(test)] union {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
-            }
-            Item::Mod(m) => {
-                let name = m.ident.to_string();
-                if prod_mods.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف وحدة `#[cfg(test)] mod {name}` تظلّل وحدة إنتاجية بالاسم نفسه."
-                    ));
-                }
-            }
-            Item::Impl(imp) => {
-                if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp) {
-                    if let Some(tr) = trait_opt {
-                        if prod_trait_impls.contains(&(tr.clone(), self_ty.clone())) {
-                            return Err(format!(
-                                "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف `#[cfg(test)] impl {tr} for {self_ty}` يظلّل تطبيقًا إنتاجيًا."
-                            ));
-                        }
-                    } else {
-                        for ii in &imp.items {
-                            if let ImplItem::Fn(m) = ii {
-                                let mname = m.sig.ident.to_string();
-                                if prod_methods.contains(&(self_ty.clone(), mname.clone())) {
-                                    return Err(format!(
-                                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {self_ty}::{mname}` يظلّل أسلوبًا إنتاجيًا."
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    items.retain(|item| !item_has_cfg_test(item));
-    for item in items.iter_mut() {
-        match item {
-            Item::Mod(m) => {
-                if let Some((_, sub_items)) = &mut m.content {
-                    validate_and_strip_cfg_items(sub_items, allow_cfg_not_test)?;
-                }
-            }
-            Item::Impl(imp) => {
-                let self_ty = type_root_ident(&imp.self_ty);
-                let mut local_prod_methods = HashSet::new();
-                for ii in &imp.items {
-                    if !impl_item_has_cfg_test(ii)
-                        && let ImplItem::Fn(m) = ii
-                    {
-                        local_prod_methods.insert(m.sig.ident.to_string());
-                    }
-                }
-                for ii in &imp.items {
-                    if impl_item_has_cfg_test(ii)
-                        && let ImplItem::Fn(m) = ii
-                    {
-                        let mname = m.sig.ident.to_string();
-                        let shadows_global = self_ty
-                            .as_ref()
-                            .is_some_and(|st| prod_methods.contains(&(st.clone(), mname.clone())));
-                        if local_prod_methods.contains(&mname) || shadows_global {
-                            return Err(format!(
-                                "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {mname}` يظلّل أسلوبًا إنتاجيًا داخل `impl`."
-                            ));
-                        }
-                    }
-                }
-                imp.items.retain(|ii| !impl_item_has_cfg_test(ii));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn item_has_cfg_test(item: &Item) -> bool {
-    has_cfg_test(item_attrs(item))
-}
-
-fn impl_item_has_cfg_test(item: &ImplItem) -> bool {
-    has_cfg_test(impl_item_attrs(item))
-}
-
 fn collect_use_aliases(file: &File) -> HashMap<String, Vec<String>> {
     struct UseAliasCollector {
         aliases: HashMap<String, Vec<String>>,
@@ -3018,34 +2601,6 @@ fn path_starts_with(path: &Path, prefix: &[&str]) -> bool {
 
 const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
 
-/// يفحص سمة `syn::Meta` مع فكّ جميع طبقات `#[cfg_attr(..., inner...)]` المتداخلة بعمق محدود.
-pub(crate) fn any_effective_meta(meta: &Meta, predicate: &mut impl FnMut(&Meta) -> bool) -> bool {
-    any_effective_meta_bounded(meta, 0, predicate)
-}
-
-fn any_effective_meta_bounded(
-    meta: &Meta,
-    depth: usize,
-    predicate: &mut impl FnMut(&Meta) -> bool,
-) -> bool {
-    if depth >= MAX_ATTR_UNWRAP_DEPTH {
-        return false;
-    }
-    if let Meta::List(list) = meta
-        && list.path.is_ident("cfg_attr")
-    {
-        let Ok(items) = Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
-        else {
-            return false;
-        };
-        return items
-            .iter()
-            .skip(1)
-            .any(|nested| any_effective_meta_bounded(nested, depth + 1, predicate));
-    }
-    predicate(meta)
-}
-
 #[allow(dead_code)]
 pub(crate) fn attrs_have_derive(attrs: &[Attribute], trait_name: &str) -> bool {
     attrs_have_derive_with_aliases(attrs, trait_name, &HashMap::new())
@@ -3056,8 +2611,25 @@ pub(crate) fn attrs_have_derive_with_aliases(
     trait_name: &str,
     aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
+    attrs_have_derive_with_aliases_polarity(attrs, trait_name, aliases, CfgPolarity::MustHold)
+}
+
+pub(crate) fn attrs_may_have_derive_with_aliases(
+    attrs: &[Attribute],
+    trait_name: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    attrs_have_derive_with_aliases_polarity(attrs, trait_name, aliases, CfgPolarity::MayHold)
+}
+
+fn attrs_have_derive_with_aliases_polarity(
+    attrs: &[Attribute],
+    trait_name: &str,
+    aliases: &HashMap<String, Vec<String>>,
+    polarity: CfgPolarity,
+) -> bool {
     attrs.iter().any(|attr| {
-        any_effective_meta(&attr.meta, &mut |meta| {
+        any_effective_meta_with_polarity(&attr.meta, polarity, &mut |meta| {
             let Meta::List(list) = meta else {
                 return false;
             };
@@ -3080,14 +2652,18 @@ pub(crate) fn attrs_have_derive_with_aliases(
 }
 
 fn attrs_have_non_exhaustive(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|attr| matches!(&attr.meta, Meta::Path(path) if path.is_ident("non_exhaustive")))
+    attrs.iter().any(|attr| {
+        any_effective_meta_with_polarity(
+            &attr.meta,
+            CfgPolarity::MustHold,
+            &mut |meta| matches!(meta, Meta::Path(path) if path.is_ident("non_exhaustive")),
+        )
+    })
 }
 
 fn attrs_have_repr(attrs: &[Attribute], expected_compact: &str) -> bool {
     attrs.iter().any(|attr| {
-        any_effective_meta(&attr.meta, &mut |meta| {
+        any_effective_meta_with_polarity(&attr.meta, CfgPolarity::MustHold, &mut |meta| {
             let Meta::List(list) = meta else {
                 return false;
             };
@@ -3107,7 +2683,7 @@ fn attrs_have_repr(attrs: &[Attribute], expected_compact: &str) -> bool {
 }
 
 fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
-    any_effective_meta(meta, &mut |effective| {
+    any_effective_meta_with_polarity(meta, CfgPolarity::MayHold, &mut |effective| {
         let Meta::List(list) = effective else {
             return false;
         };
@@ -3172,7 +2748,7 @@ fn attr_matches_unsafe(attr: &Attribute, attr_name: &str, expected_value: Option
 fn foreign_verbatim_is_safe_fn(ts: &TokenStream, fn_name: &str) -> bool {
     let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<bool> {
         let attrs = input.call(Attribute::parse_outer)?;
-        if has_cfg_test(&attrs) {
+        if cfg::attrs_cfg_is_false_in_prod(&attrs) {
             return Ok(false);
         }
         let _vis: Visibility = input.parse()?;

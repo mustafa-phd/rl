@@ -16,7 +16,7 @@ use syn::{
     UseTree, Visibility,
 };
 
-use crate::ast::{ParsedSource, attrs_have_derive_with_aliases};
+use crate::ast::{ParsedSource, attrs_may_have_derive_with_aliases};
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
 const FORBIDDEN_SECRET_DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Eq", "PartialEq"];
@@ -227,13 +227,13 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
         let mut forbidden: Vec<String> = Vec::new();
         if secret_kind.has_owned {
             for &tr in FORBIDDEN_SECRET_DERIVES {
-                if attrs_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
+                if attrs_may_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
                     forbidden.push(tr.to_owned());
                 }
             }
         } else if secret_kind.has_borrowed {
             for &tr in BORROWED_SECRET_FORBIDDEN_DERIVES {
-                if attrs_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
+                if attrs_may_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
                     forbidden.push(tr.to_owned());
                 }
             }
