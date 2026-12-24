@@ -2618,23 +2618,44 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             l1_2 = l1_dir / "02-functions-and-control-flow.md"
 
             good_l1_1 = (
-                "# 1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية\n\n"
+                "# 1.1 المتغيرات، الثبات، والأنواع الأساسية\n\n"
+                "## الطباعة (`println!`)\n\n"
+                "نستخدم ماكرو `println!` للطباعة.\n\n"
+                "```rust\n"
+                "println!(\"Hello, Rust!\");\n"
+                "// Hello, Rust!\n"
+                "```\n\n"
                 "## المتغيرات والثبات\n\n"
                 "```rust\n"
                 "let mut retries = 3;\n"
                 "retries = 2;\n"
                 "println!(\"{retries}\");\n"
+                "// 2\n"
                 "```\n\n"
-                "## الأنواع الأساسية والمركّبة\n\n"
+                "## الأنواع البدائية\n\n"
                 "```rust\n"
                 "let port: u16 = 8080;\n"
                 "println!(\"{port}\");\n"
+                "// 8080\n"
                 "```\n\n"
-                "## التظليل و `const` مقابل `static`\n\n"
+                "## الثوابت (`const` ثم `static`)\n\n"
                 "```rust\n"
                 "const MAX_CONN: u16 = 4_096;\n"
                 "static TAG: &str = \"rx\";\n"
                 "println!(\"{MAX_CONN} {TAG}\");\n"
+                "// 4096 rx\n"
+                "```\n\n"
+                "## المصفوفات (`Arrays`)\n\n"
+                "```rust\n"
+                "let bytes: [u8; 3] = [65, 66, 67];\n"
+                "println!(\"{bytes:?}\");\n"
+                "// [65, 66, 67]\n"
+                "```\n\n"
+                "## الصفوف (`Tuples`)\n\n"
+                "```rust\n"
+                "let endpoint: (u16, bool) = (8080, true);\n"
+                "println!(\"{endpoint:?}\");\n"
+                "// (8080, true)\n"
                 "```\n\n"
                 "## صيغة Turbofish (`::<T>`)\n\n"
                 "```rust\n"
@@ -2648,11 +2669,31 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
                 "    let x = 5;\n"
                 "    println!(\"x = {x}\");\n"
                 "}\n"
+                "// x = 5\n"
                 "```\n"
             )
             errors: list[str] = []
             verify_course.verify_pedagogical_ordering(l1_1, good_l1_1, root, errors)
             self.assertEqual(errors, [])
+
+            bad_order_l1_1 = (
+                "# 1.1\n\n"
+                "```rust\n"
+                "println!(\"unexplained\");\n"
+                "assert_eq!(1, 1);\n"
+                "assert!(true);\n"
+                "```\n\n"
+                "## الصفوف (`Tuples`)\n"
+                "## المصفوفات (`Arrays`)\n"
+                "## الثوابت (`const` و `static`)\n"
+            )
+            errors = []
+            verify_course.verify_pedagogical_ordering(l1_1, bad_order_l1_1, root, errors)
+            self.assertTrue(any("`println!` used in code before" in e for e in errors), errors)
+            self.assertTrue(any("`assert_eq!`" in e for e in errors), errors)
+            self.assertTrue(any("`assert!`" in e for e in errors), errors)
+            self.assertTrue(any("Arrays section must appear AFTER the const/static" in e for e in errors), errors)
+            self.assertTrue(any("Tuples section must appear AFTER the Arrays" in e for e in errors), errors)
 
             bad_l1_1 = (
                 "# 1.1 Cargo\n\n"
@@ -2785,6 +2826,8 @@ class TestLesson01PedagogicalOrdering(unittest.TestCase):
             "    let _o = OnceLock::new();\n"
             "    let _p: *const u8 = std::ptr::null();\n"
             "    let _q: *mut u8 = std::ptr::null_mut();\n"
+            "    assert!(true);\n"
+            "    assert_eq!(1, 1);\n"
             "}\n"
             "```\n"
         )
@@ -2804,6 +2847,8 @@ class TestLesson01PedagogicalOrdering(unittest.TestCase):
             "`+=`",
             "`*const`",
             "`*mut`",
+            "`assert!`",
+            "`assert_eq!`",
         )
         for token in expected_tokens:
             self.assertTrue(
