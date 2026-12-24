@@ -7,11 +7,11 @@
 - **خدمات الويب فوق `Tokio` (`Axum`/`hyper`/`reqwest`):** راجع [5.1 واجهات الويب و HTTP](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md).
 - **خدمات `gRPC` وطبقات الوسيط (`tonic`/`tower::Service`):** راجع [5.1ب خدمات gRPC وطبقات الوسيط](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md).
 
-**خريطة الدرس:** نبدأ بمثال خدمة Tokio الإنتاجية (`Spawn` + `Channels` + `select!` + إيقاف سلس)، ثم نقارن `Tokio` و`smol`، ونعالج عزل المهام الحاجبة (`spawn_blocking`/`rayon`) وطوابير المهام الدائمة ونمط `Transactional Outbox`.
+**خريطة الدرس:** نبدأ بلبنات صياغة `Tokio` ونموذج التشغيل (Work-Stealing والـ Reactor)، ثم نعرض مثال الخدمة الإنتاجية (`Spawn` + `Channels` + `select!` + إيقاف سلس)، ثم نقارن `Tokio` و`smol` ونعالج عزل المهام الحاجبة (`spawn_blocking`/`rayon`) وطوابير المهام الدائمة ونمط `Transactional Outbox`.
 
-### لبنات صياغة Tokio (`#[tokio::main]`، `async move`، `Future + Send + 'static`، و `select!`)
+## لبنات صياغة `Tokio` ونموذج التشغيل (`#[tokio::main]`، `async move`، و `select!`)
 
-قبل قراءة نموذج الخدمة، إليك المفاتيح الصياغية التي يبني عليها `Tokio` التنفيذ المتزامن والإيقاف السلس:
+قبل كتابة خدمة `Tokio` كاملة، نضع أمامك المفاتيح الصياغية الخمسة التي تحكم إنشاء وقت التشغيل وجدولة المهام والإيقاف السلس:
 
 - **`#[tokio::main(flavor = "multi_thread", worker_threads = 4)]`:** ماكرو سمة (Attribute Macro) يُعيد كتابة `async fn main()` إلى `fn main()` عادية تبني `tokio::runtime::Builder::new_multi_thread().worker_threads(4)` ثم تستدعي `block_on(...)` على جسم الدالة.
 - **`Result<(), Box<dyn std::error::Error>>`:** كائن سمة (`Trait Object`) يجمع أخطاءً متباينة الأنواع (`SendError` و `io::Error` و `JoinError`) خلف نوع خطأ موحّد ليقبلها مشغّل `?` في دالة `main`.

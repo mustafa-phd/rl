@@ -2,9 +2,54 @@
 
 في Rust لا توجد استثناءات خفية (Exceptions)؛ كل فشل قابل للاسترداد يُمثَّل صراحةً بـ **`Result<T, E>`** ويُمرَّر للأعلى بعامل **`?`**، والقاعدة المعمارية الذهبية هي: **أخطاء مُنمَّطة هرميًا (`enum` + `thiserror`) للمكتبات، وسياق مرن (`anyhow`) للتطبيقات النهائية** — مع حصر **`catch_unwind`** في حدود العزل الحتمية (FFI/الخيوط/الطلبات) وتجهيز مسار التشخيص الإنتاجي بـ **`Backtrace`** و **`set_hook`** و **`SpanTrace`**.
 
-> **خريطة الدرس:** (1) بناء هرمية `std::error::Error` و `source()` و `From` وتفكيك صياغة `+ 'static`، (2) فصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، (3) احتواء الذعر عبر `catch_unwind` و `UnwindSafe`/`AssertUnwindSafe` و `resume_unwind`، (4) أدوات التشخيص المتقدمة (`Backtrace`، `set_hook`/`take_hook`، `miette`/`ariadne`، و `color-eyre` + `tracing-error`).
+> **خريطة الدرس:** (1) تفكيك صياغة `Display`/`Formatter<'_>` و `Error::source()` مع `+ 'static` في مثال مصغّر ثم بناء هرمية مكتبة نقية في **مثال عملي**، (2) فصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، (3) احتواء الذعر عبر `catch_unwind` و `UnwindSafe`/`AssertUnwindSafe` و `resume_unwind`، (4) أدوات التشخيص المتقدمة (`Backtrace`، `set_hook`/`take_hook`، `miette`/`ariadne`، و `color-eyre` + `tracing-error`).
+
+## لبنات بناء الأخطاء من المبادئ الأولى: `Formatter<'_>` و `Option<&(dyn Error + 'static)>`
+
+لبناء نوع خطأ قياسي في Rust، نطبّق ثلاث سمات مترابطة: **`Display`** لرسالة المستخدم، و **`std::error::Error`** لتعريض السبب الداخلي عبر `source()`، و **`From`** لتمكين التحويل التلقائي بعامل **`?`**. التوقيعان في `Display::fmt` و `Error::source` يجمعان رموزًا محددة يزيل تفكيكها أي التباس:
+
+| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
+| --- | --- | --- |
+| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل **عمرًا مجهولًا (`'_`)** مرتبطًا بمخزن الكتابة الداخلي | `Formatter<'a>` يملك معامل عمر؛ كتابة **`'_` (Anonymous / Elided Lifetime)** تخبر القارئ صراحةً بوجود عمر مستعار وتطلب من المترجم استنتاجه تلقائيًا بدل إخفائه (`elided_lifetimes_in_paths`) |
+| **`Option<...>`** | الخطأ قد يكون **جذرًا** بلا سبب داخلي (`None`) أو **غلافًا** لخطأ أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
+| **`&(...)`** | مرجع مستعار مشترك لسبب الخطأ يعيش بقدر عمر `&self` | يمنع نقل ملكية الخطأ الداخلي أو نسخه عند الفحص أو التسجيل |
+| **`dyn std::error::Error`** | **كائن سمة (Trait Object)** بتوزيع ديناميكي (Dynamic Dispatch) | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ)، فلا يمكن إرجاع نوع ملموس واحد |
+| **`+ 'static`** | قيد عمر كائن السمة: النوع الملموس خلف `dyn Error` **لا يحتوي على مراجع مستعارة مؤقتة** | لسببين حاسمين: (1) الافتراضي في Rust لـ `&'a dyn Trait` هو `&'a (dyn Trait + 'a)`، وهو أضيق من `'static`؛ (2) دالة **`downcast_ref::<T>()`** تعتمد على `Any::TypeId` التي **لا تصح صوتيًا إلا للأنواع `'static`** لأن `TypeId` لا يتضمن الأعمار |
+
+### مثال مصغّر: تتبّع سلسلة `Error::source()` وفحص النوع عبر `downcast_ref`
+
+```rust
+use std::error::Error;
+use std::fmt;
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+struct TimeoutError(ParseIntError);
+
+impl fmt::Display for TimeoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "فشل تحليل مهلة الانتظار بالمللي ثانية")
+    }
+}
+
+impl Error for TimeoutError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0) // ParseIntError يحقق 'static فيسمح بـ downcast_ref لاحقًا
+    }
+}
+
+fn main() {
+    let err = TimeoutError("abc".parse::<u32>().unwrap_err());
+    // السير على سلسلة الأسباب + استرجاع النوع الأصلي بأمان بفضل قيد `+ 'static`
+    let cause = err.source().expect("يجب وجود سبب داخلي");
+    assert!(cause.downcast_ref::<ParseIntError>().is_some());
+    println!("{err} -> السبب الجذري: {cause}");
+}
+```
 
 ## مثال عملي: هرمية أخطاء مكتبة نقية بـ `std::error::Error` و `From`
+
+الآن نجمع `Display` و `Error::source()` و `From<ParseIntError>` في هرمية أخطاء مكتبة متكاملة تعمل مع عامل التمرير `?`:
 
 ```rust
 use std::fmt;
@@ -54,49 +99,6 @@ fn parse_port(raw: &str) -> Result<u16, ConfigError> {
 fn main() {
     assert_eq!(parse_port("8080").unwrap(), 8080);
     println!("خطأ متوقع: {}", parse_port("80").unwrap_err());
-}
-```
-
-### تفكيك الصياغة من المبادئ الأولى: `Formatter<'_>` و `Option<&(dyn Error + 'static)>`
-
-التوقيعان في `Display::fmt` و `Error::source` يجمعان رموزًا خاصة بـ Rust قد تبدو غامضة للوهلة الأولى؛ تفكيك كل رمز يزيل الالتباس نهائيًا:
-
-| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
-| --- | --- | --- |
-| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل **عمرًا مجهولًا (`'_`)** مرتبطًا بمخزن الكتابة الداخلي | `Formatter<'a>` يملك معامل عمر؛ كتابة **`'_` (Anonymous / Elided Lifetime)** تخبر القارئ صراحةً بوجود عمر مستعار وتطلب من المترجم استنتاجه تلقائيًا بدل إخفائه (`elided_lifetimes_in_paths`) |
-| **`Option<...>`** | الخطأ قد يكون **جذرًا** بلا سبب داخلي (`None`) أو **غلافًا** لخطأ أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
-| **`&(...)`** | مرجع مستعار مشترك لسبب الخطأ يعيش بقدر عمر `&self` | يمنع نقل ملكية الخطأ الداخلي أو نسخه عند الفحص أو التسجيل |
-| **`dyn std::error::Error`** | **كائن سمة (Trait Object)** بتوزيع ديناميكي (Dynamic Dispatch) | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ)، فلا يمكن إرجاع نوع ملموس واحد |
-| **`+ 'static`** | قيد عمر كائن السمة: النوع الملموس خلف `dyn Error` **لا يحتوي على مراجع مستعارة مؤقتة** | لسببين حاسمين: (1) الافتراضي في Rust لـ `&'a dyn Trait` هو `&'a (dyn Trait + 'a)`، وهو أضيق من `'static`؛ (2) دالة **`downcast_ref::<T>()`** تعتمد على `Any::TypeId` التي **لا تصح صوتيًا إلا للأنواع `'static`** لأن `TypeId` لا يتضمن الأعمار |
-
-#### تتبّع سلسلة `Error::source()` وفحص النوع عبر `downcast_ref`
-
-```rust
-use std::error::Error;
-use std::fmt;
-use std::num::ParseIntError;
-
-#[derive(Debug)]
-struct TimeoutError(ParseIntError);
-
-impl fmt::Display for TimeoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "فشل تحليل مهلة الانتظار بالمللي ثانية")
-    }
-}
-
-impl Error for TimeoutError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.0) // ParseIntError يحقق 'static فيسمح بـ downcast_ref لاحقًا
-    }
-}
-
-fn main() {
-    let err = TimeoutError("abc".parse::<u32>().unwrap_err());
-    // السير على سلسلة الأسباب + استرجاع النوع الأصلي بأمان بفضل قيد `+ 'static`
-    let cause = err.source().expect("يجب وجود سبب داخلي");
-    assert!(cause.downcast_ref::<ParseIntError>().is_some());
-    println!("{err} -> السبب الجذري: {cause}");
 }
 ```
 

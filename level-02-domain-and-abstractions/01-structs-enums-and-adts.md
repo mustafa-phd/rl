@@ -2,25 +2,38 @@
 
 تجمع Rust بين **الأنواع الجُدائية (Product Types — `struct`)** التي تحمل كل الحقول معًا، و**الأنواع المجموعية (Sum Types — `enum`)** التي تمثّل حالة واحدة بالضبط من عدة احتمالات تحمل بيانات مختلفة، مع **مطابقة شاملة (`match`)** يجبرك المترجم فيها على تغطية كل حالة، وتخطيط ذاكرة مضغوط يستغل **تحسين الفجوات (Niche Optimization)** لإلغاء وسم التعداد عند الإمكان.
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `struct` و `enum` ومطابقة `match`، ثم نغوص في **تخطيط الذاكرة والحشو (Padding)** و**تحسين الفجوات (`Niche Optimization`)** وتقليص الحالات الضخمة بـ `Box<T>`، ثم نعالج **التعدادات التكرارية (Recursive ADTs)**، وبعدها نفكّك روابط الأنماط (`ref` / `ref mut` و `@`)، وتمرير الأخطاء بـ **`?` و `From`**، وأخيرًا نضبط تطوّر الواجهات عبر `#[non_exhaustive]`.
+**خريطة الدرس:** نبدأ من الصفر بالهياكل (`struct`) ودوالها (`&self` مقابل `self`)، ثم التعدادات (`enum`) والمطابقة الشاملة وحارس المطابقة (`Match Guard`) قبل جمعها في **مثال عملي**، ثم نغوص في **تخطيط الذاكرة والحشو (`Padding`)** و**تحسين الفجوات (`Niche Optimization`)** و `Box<T>`، ثم **التعدادات التكرارية** وروابط الأنماط (`ref` / `@`) وتمرير الأخطاء بـ **`?` و `From`**، وأخيرًا `#[non_exhaustive]`.
 
-## مثال عملي
+## الهياكل (`struct`)، `Self`، والفرق بين `&self` و `self`
 
-قبل قراءة الكود، ثبّت أربع قواعد صياغية للهياكل والتعدادات والمطابقة في Rust:
-- **`Self` و`host.into()` واختصار الحقول:** `Self` اختصار لاسم النوع (`Endpoint`)؛ ويحوّل `host.into()` الشريحة `&str` إلى `String` عبر `From<&str>`، بينما تختصر كتابة `port` الحقل `port: port`.
-- **`&self` مقابل `self`:** `&self` يستعير الهيكل للقراءة فقط ويبقيه صالحًا بعد الاستدعاء؛ أما `self` فيستهلك ملكيته كاملةً لنقل حقوله دون نسخ.
-- **حالات `enum` الثلاث:** يجمع التعداد بين حالة وحدة (`Anonymous`)، وحالة هيكلية بحقول مسمّاة (`Token { user_id, scope }`)، وحالة صفّية (`Revoked(u64)`).
-- **حارس المطابقة (`Match Guard`):** عند مطابقة مرجع `ev: &AuthEvent`، يستنتج المترجم `scope: &&'static str`؛ فيفكّ `*scope` طبقة المرجع داخل شرط `if *scope == "admin"`، وإن فشل الشرط ينتقل للذراع التالي.
+الهيكل **`struct`** (نوع جُدائي) يجمع عدة حقول ذات أنواع محددة في كيان واحد، وتُربط به الدوال داخل كتلة **`impl`**. داخل `impl` تظهر ثلاث قواعد أساسية:
+- **`Self` واختصار الحقول:** تشير **`Self`** إلى اسم النوع نفسه (`Endpoint`)، وكتابة `port` تختصر `port: port`، بينما يحوّل **`host.into()`** الشريحة `&str` إلى `String` تلقائيًا عبر `From<&str>`.
+- **`&self` (استعارة للقراءة):** تقرأ الدالة الحقول وتُبقي النسخة صالحة للاستخدام بعد الاستدعاء.
+- **`self` (استهلاك الملكية):** تنقل الدالة ملكية الهيكل كاملًا لتُخرج حقله دون نسخ، ويُبطَل المتغير الأصلي بعدها.
 
 ```rust
 struct Endpoint { host: String, port: u16 }
 
 impl Endpoint {
     fn new(host: &str, port: u16) -> Self { Self { host: host.into(), port } }
-    fn describe(&self) -> String { format!("{}:{}", self.host, self.port) } // &self: استعارة للقراءة
+    fn describe(&self) -> String { format!("{}:{}", self.host, self.port) } // &self: قراءة فقط
     fn into_host(self) -> String { self.host }                              // self: يستهلك الملكية
 }
 
+fn main() {
+    let ep = Endpoint::new("127.0.0.1", 443);
+    assert_eq!(ep.describe(), "127.0.0.1:443");
+    assert_eq!(ep.into_host(), "127.0.0.1"); // استُهلك ep هنا دون نسخ host
+}
+```
+
+## التعدادات (`enum`)، المطابقة الشاملة، وحارس المطابقة (`Match Guard`)
+
+التعداد **`enum`** (نوع مجموعي) يمثّل **حالة واحدة بالضبط** من عدة احتمالات، ويمكن أن يحمل ثلاثة أشكال من المتغيّرات: حالة وحدة بلا بيانات (`Anonymous`)، حالة هيكلية بحقول مسمّاة (`Token { user_id, scope }`)، وحالة صفّية (`Revoked(u64)`).
+
+عند تفريغ `ev: &AuthEvent` عبر **`match`**، يمكنك إضافة **حارس مطابقة (`Match Guard`)** مثل `if *scope == "admin"` (حيث يفكّ `*scope` طبقة المرجع الإضافية لأن `ev` مرجع)، وإذا فشل الشرط ينتقل التنفيذ للذراع التالي:
+
+```rust
 enum AuthEvent {
     Anonymous,
     Token { user_id: u64, scope: &'static str },
@@ -30,18 +43,16 @@ enum AuthEvent {
 fn audit(ev: &AuthEvent) -> String {
     match ev {
         AuthEvent::Anonymous => "زائر".into(),
-        AuthEvent::Token { user_id, scope } if *scope == "admin" => format!("مشرف #{user_id}"), // Match Guard
+        AuthEvent::Token { user_id, scope } if *scope == "admin" => format!("مشرف #{user_id}"),
         AuthEvent::Token { user_id, scope } => format!("مستخدم #{user_id} ({scope})"),
         AuthEvent::Revoked(id) => format!("موقوف #{id}"),
     }
 }
 
 fn main() {
-    let ep = Endpoint::new("127.0.0.1", 443);
-    println!("{} -> host={}", ep.describe(), ep.into_host());
-    for ev in [AuthEvent::Anonymous, AuthEvent::Token { user_id: 7, scope: "admin" }, AuthEvent::Revoked(9)] {
-        println!("{}", audit(&ev));
-    }
+    assert_eq!(audit(&AuthEvent::Anonymous), "زائر");
+    assert_eq!(audit(&AuthEvent::Token { user_id: 7, scope: "admin" }), "مشرف #7");
+    assert_eq!(audit(&AuthEvent::Revoked(9)), "موقوف #9");
 }
 ```
 
@@ -60,6 +71,37 @@ fn main() { println!("{}", label(State::HalfOpen)); }
 ```
 
 **لماذا يفشل؟** `match` في Rust **شامل إجباريًا (Exhaustive)**؛ عند إضافة حالة جديدة إلى `enum` لاحقًا، يكشف لك المترجم فورًا كل مكان في النظام نسيت تحديثه بالخطأ **`E0004`**.
+
+## مثال عملي: دمج `Endpoint` و `AuthEvent` في سجل تدقيق واحد
+
+بعد بناء الهيكل والتعداد والمطابقة على حدة، نجمعها معًا لطباعة نقطة الاتصال مع سلسلة أحداث المصادقة:
+
+```rust
+struct Endpoint { host: String, port: u16 }
+impl Endpoint {
+    fn new(host: &str, port: u16) -> Self { Self { host: host.into(), port } }
+    fn describe(&self) -> String { format!("{}:{}", self.host, self.port) }
+    fn into_host(self) -> String { self.host }
+}
+
+enum AuthEvent { Anonymous, Token { user_id: u64, scope: &'static str }, Revoked(u64) }
+fn audit(ev: &AuthEvent) -> String {
+    match ev {
+        AuthEvent::Anonymous => "زائر".into(),
+        AuthEvent::Token { user_id, scope } if *scope == "admin" => format!("مشرف #{user_id}"),
+        AuthEvent::Token { user_id, scope } => format!("مستخدم #{user_id} ({scope})"),
+        AuthEvent::Revoked(id) => format!("موقوف #{id}"),
+    }
+}
+
+fn main() {
+    let ep = Endpoint::new("127.0.0.1", 443);
+    println!("{} -> host={}", ep.describe(), ep.into_host());
+    for ev in [AuthEvent::Anonymous, AuthEvent::Token { user_id: 7, scope: "admin" }, AuthEvent::Revoked(9)] {
+        println!("{}", audit(&ev));
+    }
+}
+```
 
 ---
 

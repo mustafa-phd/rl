@@ -4,16 +4,20 @@
 
 تتكامل مع `Axum` طبقات **`tower`** للـ **`DefaultBodyLimit`** و **`LoadShedLayer`** و **`ConcurrencyLimitLayer`** و **`with_graceful_shutdown`**، بينما يُعدّ **`reqwest`** العميل القياسي للاتصالات الصادرة مع Connection Pooling.
 
-**خريطة الدرس:** نبدأ بنموذج موجّه `Axum` وحدّ التزامن المعزول عن مسار الصحة، ثم نفكّك المستخرجات وأنماط REST الإنتاجية (`Idempotency-Key`، `ETag`/`If-Match`، `Keyset`، و`RFC 9457`)، ونختم بـ `reqwest`، جاهزية السحابة، وفشل الأسرار المغلق (`Fail-Closed`).
+**خريطة الدرس:** نبدأ ببناء النموذج الذهني لمسار الطلب في `Axum`/`tower` (عزل مسابير الصحة، الضغط العكسي، وترتيب المستخرجات)، ثم نجسّده في المثال العملي، ونفكّك أنماط REST الإنتاجية (`Idempotency-Key`، `ETag`/`If-Match`، `Keyset`، و`RFC 9457`)، ونختم بـ `reqwest` وجاهزية السحابة وفشل الأسرار المغلق (`Fail-Closed`).
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) خدمات `HTTP` (`Axum`/`hyper`/`reqwest`) فوق أساسيات وقت التشغيل غير المتزامن.
 
 - **قراءة تعمّقية اختيارية (وقت التشغيل `Tokio` وحجب الخيوط والإيقاف الآمن):** [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md).
 - **تشريح `tower::Service` و `poll_ready` وخدمات `gRPC` بـ `tonic`:** راجع [5.1ب خدمات gRPC وطبقات الوسيط](01b-grpc-tonic-and-tower-middleware.md).
 
-## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
+## مسار الطلب في `Axum`: عزل مسابير الصحة، الضغط العكسي، وترتيب المستخرجات
 
-يوضّح المخطط التالي مسار الطلب عبر عزل مسابير الصحة (`/healthz`، `/readyz`) عن طبقات الضغط العكسي (`tower`) ثم ترتيب المستخرجات (`FromRequestParts` قبل `FromRequest`):
+قبل كتابة أي موجّه إنتاجي، افهم رحلة الطلب الوارد عبر ثلاث قواعد معمارية متتالية:
+
+1. **عزل مسابير الصحة (`/healthz` و`/readyz`):** تُفصل خارج `LoadShedLayer` و`ConcurrencyLimitLayer` حتى لا يُعيد Kubernetes تشغيل الحاوية (`CrashLoopBackOff`) تحت ذروة الحمل.
+2. **الضغط العكسي بـ `RAII` (`Backpressure`):** يُحجز مقعد التزامن قبل المعالجة ويُحرَّر تلقائيًا عند `Drop` حتى لو انهار الطلب أو أُلغي؛ وعند الامتلاء يُرفض الفائض فورًا بـ `503`.
+3. **ترتيب المستخرجات (`FromRequestParts` ثم `FromRequest`):** مستخرجات الأجزاء (`State`، `Path`، `HeaderMap`) تستعير الطلب فقط ويمكن تكرارها، بينما مستخرج الجسم (`Json`/`Bytes`) يستهلك الطلب بالملكية فيجب أن يكون **الأخير والوحيد**.
 
 ```text
 Incoming HTTP Request
@@ -28,7 +32,9 @@ Incoming HTTP Request
                   ──► Handler -> Result<Json<T>, AppError> (impl IntoResponse)
 ```
 
-يُجسّد النموذج التالي بـ `std` فقط عزل مسار الصحة وحارس `RAII` للضغط العكسي:
+## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
+
+يُجسّد النموذج التالي بـ `std` فقط عزل مسار الصحة وحارس `RAII` للضغط العكسي قبل نقله إلى `Axum`:
 
 ```rust
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};

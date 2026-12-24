@@ -7,11 +7,11 @@
 - **تحصين سلسلة التوريد وقت البناء (`Cargo.lock --locked`، `build.rs`، `cargo-audit`/`cargo-deny`/`cargo-vet`):** راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
 - **توثيق الإصدارات بعد البناء (`SBOM`، `SLSA Level 3`، `Sigstore`):** راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
-**خريطة الدرس:** نبدأ بمثال واجهة قابلة للتطور بـ `#[non_exhaustive]`، ثم نعرض مصفوفة توافق `SemVer`، ونشرح السمة المختومة (`Sealed Trait`) ومخاطر السمات التلقائية (`Auto-Trait SemVer`) مع حارس `assert_send_sync::<T>()`.
+**خريطة الدرس:** نبدأ من الصفر بلبنات التوافق الدلالي (`#[non_exhaustive]` وقواعد `SemVer`) ثم نطبّقها في **مثال عملي**، ثم نعرض مصفوفة توافق `SemVer`، ونشرح السمة المختومة (`Sealed Trait`) ومخاطر السمات التلقائية (`Auto-Trait SemVer`) مع حارس `assert_send_sync::<T>()`.
 
-### لبنات التوافق الدلالي (`#[non_exhaustive]`، `Self`، و `pub trait HashAlg: private::Sealed`)
+## حماية الواجهة العامة (`#[non_exhaustive]`، `Self`، و `private::Sealed`)
 
-قبل قراءة المثال، إليك المفاتيح الصياغية التي تحمي واجهتك العامة من الكسر المفاجئ عبر الإصدارات:
+قبل نشر مكتبة عامة، ثبّت أربع آليات تحمي مستخدميك من الكسر المفاجئ عبر الإصدارات:
 
 - **`#[non_exhaustive]` على `pub enum` أو `pub struct`:** تُجبر المستهلكين **خارج الحزمة** على إضافة ذراع `_ => ...` في `match` (للتعدادات) وتمنع البناء الحرفي `Config { ... }` (للهياكل)، ما يجعل إضافة حالات أو حقول جديدة تغيير `MINOR` غير كاسر لـ `SemVer`.
 - **`fn compatible(self, next: Self) -> bool` مع `#[derive(Clone, Copy)]`:** لأن `SemVer` يطبّق `Copy`، تمرير `self` بالقيمة ينسخ الـ 12 بايت على المكدّس دون نقل ملكية؛ والاسم **`Self`** يشير دائمًا إلى النوع الحالي (`SemVer`).
