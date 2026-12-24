@@ -4484,6 +4484,71 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                 errors,
             )
 
+    def test_ex10_nostd_mmio_non_exhaustive_and_clear_zeroize_parity(self) -> None:
+        # Positive: real repo passes
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_ex10_nostd_mmio_parity(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex10_src.mkdir(parents=True)
+
+            # Positive synthetic ex-10-nostd-mmio
+            (ex10_src / "sandbox.rs").write_text(
+                "#[non_exhaustive]\n#[derive(Debug)]\npub enum PathError { Empty }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "milestone.rs").write_text(
+                "#[non_exhaustive]\n#[derive(Debug)]\npub enum GateError { Denied }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "hal.rs").write_text(
+                "#[non_exhaustive]\n#[derive(Debug)]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "fixed_buf.rs").write_text(
+                "impl FixedBuf {\n"
+                "    pub fn clear_zeroize(&mut self) { todo!() }\n"
+                "}\n"
+                "impl FixedStr {\n"
+                "    pub fn clear_zeroize(&mut self) { todo!() }\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                "    fn clears() { buf.clear_zeroize(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_ex10_nostd_mmio_parity(root, errors)
+            self.assertEqual(errors, [])
+
+            # Negative: drop #[non_exhaustive] on PathError and remove clear_zeroize from FixedStr
+            (ex10_src / "sandbox.rs").write_text(
+                "#[derive(Debug)]\npub enum PathError { Empty }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "fixed_buf.rs").write_text(
+                "impl FixedBuf {\n"
+                "    pub fn clear_zeroize(&mut self) { todo!() }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_ex10_nostd_mmio_parity(root, errors)
+            self.assertTrue(
+                any("PathError" in e and "#[non_exhaustive]" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("fixed_buf.rs" in e and "clear_zeroize" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

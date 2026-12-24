@@ -56,7 +56,61 @@ from verifier.snapshot import (  # noqa: E402
     snapshot_resolved_root,
     use_snapshot,
 )
-from verifier.core import *  # noqa: F401,F403,E402
+from verifier.core import (  # noqa: E402
+    ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS,
+    ALLOWED_UNSAFE_CRATES,
+    ALLOWED_UNSAFE_OP_LINT_LEVELS,
+    BLOCKQUOTE_PREFIX_RE,
+    CARGO_PACKAGE_ARG_RE,
+    CodeBlock,
+    CompileFailDoctest,
+    DOCTEST_CRATE_ATTR_RE,
+    DOCTEST_FN_MAIN_RE,
+    HTML_DETAILS_SUMMARY_RE,
+    INLINE_ASM_RE,
+    INLINE_CODE_RE,
+    LEVEL_CD_INSTRUCTION_RE,
+    LINK_RE,
+    MARKDOWN_HEADING_RE,
+    MARKDOWN_HR_RE,
+    MARKDOWN_LINK_TARGET_SUB_RE,
+    MARKDOWN_LIST_ITEM_RE,
+    MARKDOWN_TABLE_SEP_RE,
+    MIN_LEVEL12_DOCKER_RUST_VERSION,
+    PARENT_EXAMPLES_SCRIPT_RE,
+    REQUIRED_WORKSPACE_EDITION,
+    REQUIRED_WORKSPACE_RESOLVER,
+    REQUIRED_WORKSPACE_RUST_VERSION,
+    ROOT_MANIFEST_PARENT_RE,
+    RUSTC_EMITTED_ERROR_CODE_RE,
+    RUST_BOOKWORM_IMAGE_RE,
+    RUST_DOCKER_IMAGE_OVERRIDE_RE,
+    Stats,
+    UNCODED_COMPILE_FAIL_MARKER_RE,
+    UNSAFE_CODE_RE,
+    ZEROIZE_REQUIRED_CRYPTO_CRATES,
+    _crate_package_name,
+    _extract_brace_body,
+    _extract_brace_span,
+    _is_fence_close,
+    _mask_rust_strings_and_comments,
+    _miri_manifest_text,
+    _parse_fence_open,
+    _parse_workspace_members,
+    _rustc_worker_count,
+    _skip_balanced_delims,
+    _split_top_level_commas,
+    classify_block,
+    extract_block_expected_error_codes,
+    extract_fenced_blocks,
+    find_disallowed_block_editions,
+    find_redundant_block_editions,
+    first_diagnostic_line,
+    resolve_block_edition,
+    should_skip_block,
+    strip_fenced_blocks_for_links,
+    strip_line_comments,
+)
 
 
 
@@ -5493,4 +5547,139 @@ def verify_manifest_split_debuginfo(
     for manifest in manifests:
         rel = manifest.relative_to(repo_root).as_posix()
         _check_profile_release_split_debuginfo(snapshot_read_text(manifest), rel, errors)
+
+
+_ENCAPSULATED_PROTOCOL_STRUCTS: Tuple[Tuple[str, str], ...] = (
+    ("examples/level-05-web-db/src/rest_patterns.rs", "EntityTag"),
+    ("examples/level-05-web-db/src/rest_patterns.rs", "EntityTagRef"),
+    ("examples/level-05-web-db/src/auth/jwks.rs", "JwkEntry"),
+    ("examples/level-06-web-security/src/modern_auth/webauthn.rs", "StoredPasskey"),
+    ("examples/level-05-web-db/src/grpc_web.rs", "GrpcWebCorsPolicy"),
+)
+
+_PROTOCOL_PUB_FIELD_VIS_RE = re.compile(
+    r"^\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\b"
+)
+
+_COMPILE_FAIL_E0451_FENCE_RE = re.compile(
+    r"^\s*///\s*`{3,}\s*(?:rust\s*,\s*)?compile_fail\s*,\s*E0451\b"
+)
+
+
+def _extract_preceding_doc_block(raw_text: str, decl_offset: int) -> str:
+    """Collect the contiguous `///` doc-comment block above a struct declaration (skipping attributes and blank lines)."""
+    prefix = raw_text[:decl_offset]
+    lines = prefix.splitlines()
+    last_nl = raw_text.rfind("\n", 0, decl_offset)
+    if last_nl != decl_offset - 1 and lines:
+        lines = lines[:-1]
+
+    doc_lines: List[str] = []
+    seen_doc = False
+    for line in reversed(lines):
+        stripped = line.strip()
+        if not stripped:
+            if seen_doc:
+                break
+            continue
+        if stripped.startswith("///"):
+            seen_doc = True
+            doc_lines.append(line)
+            continue
+        if not seen_doc and (stripped.startswith("#[") or stripped.startswith("]")):
+            continue
+        if not seen_doc and not stripped.endswith(";") and not stripped.endswith("}"):
+            # Multi-line attribute continuation above the struct declaration.
+            continue
+        break
+    return "\n".join(reversed(doc_lines))
+
+
+def verify_protocol_struct_encapsulation(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify encapsulated L5/L6 protocol structs (`EntityTag`, `EntityTagRef`, `JwkEntry`,
+    `StoredPasskey`, `GrpcWebCorsPolicy`) keep exclusively private fields and retain a
+    `compile_fail,E0451` doctest guarding against direct struct-literal forgery."""
+    for rel_posix, struct_name in _ENCAPSULATED_PROTOCOL_STRUCTS:
+        rel_path = pathlib.Path(rel_posix)
+        crate_dir = repo_root / rel_path.parts[0] / rel_path.parts[1]
+        if not crate_dir.is_dir():
+            continue
+        target_file = repo_root / rel_path
+        if not target_file.is_file():
+            errors.append(
+                f"{rel_posix}: protocol-encapsulation lint: missing required source file "
+                f"defining encapsulated struct `{struct_name}`"
+            )
+            continue
+
+        raw = snapshot_read_text(target_file)
+        masked = _mask_rust_strings_and_comments(raw)
+        decl_re = re.compile(
+            rf"\bpub\s+struct\s+{re.escape(struct_name)}\b"
+        )
+        match = decl_re.search(masked)
+        if match is None:
+            errors.append(
+                f"{rel_posix}: protocol-encapsulation lint: missing required public struct "
+                f"`{struct_name}`"
+            )
+            continue
+
+        line_no = raw.count("\n", 0, match.start()) + 1
+        pos = match.end()
+        n = len(masked)
+        while pos < n and masked[pos].isspace():
+            pos += 1
+        if pos < n and masked[pos] == "<":
+            after_generics = _skip_balanced_delims(masked, pos, "<", ">")
+            if after_generics is not None:
+                pos = after_generics
+                while pos < n and masked[pos].isspace():
+                    pos += 1
+        if masked[pos:].startswith("where") and (
+            pos + 5 == n or not (masked[pos + 5].isalnum() or masked[pos + 5] == "_")
+        ):
+            brace_pos = masked.find("{", pos)
+            if brace_pos != -1:
+                pos = brace_pos
+
+        body: Optional[str] = None
+        if pos < n and masked[pos] == "{":
+            body = _extract_brace_body(masked, pos)
+        elif pos < n and masked[pos] == "(":
+            end_paren = _skip_balanced_delims(masked, pos, "(", ")")
+            if end_paren is not None:
+                body = masked[pos + 1 : end_paren - 1]
+
+        if body is None:
+            errors.append(
+                f"{rel_posix}:{line_no}: protocol-encapsulation lint: could not parse fields "
+                f"of `{struct_name}`"
+            )
+            continue
+
+        has_pub_field = any(
+            _PROTOCOL_PUB_FIELD_VIS_RE.match(raw_field.strip())
+            for raw_field in _split_top_level_commas(body)
+            if raw_field.strip()
+        )
+        if has_pub_field:
+            errors.append(
+                f"{rel_posix}:{line_no}: protocol-encapsulation lint: `{struct_name}` must keep "
+                "all fields private to prevent invariant bypass"
+            )
+
+        doc_block = _extract_preceding_doc_block(raw, match.start())
+        has_e0451_doctest = bool(
+            any(_COMPILE_FAIL_E0451_FENCE_RE.match(ln) for ln in doc_block.splitlines())
+            and re.search(rf"\b{re.escape(struct_name)}\b", doc_block)
+        )
+        if not has_e0451_doctest:
+            errors.append(
+                f"{rel_posix}:{line_no}: protocol-encapsulation lint: `{struct_name}` must "
+                "retain a `compile_fail,E0451` doctest guarding its private fields"
+            )
 

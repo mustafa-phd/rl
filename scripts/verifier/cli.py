@@ -29,6 +29,7 @@ from verifier.cargo_checks import (
     verify_exercise_readme_symbol_parity,
     verify_manifest_split_debuginfo,
     verify_miri_block,
+    verify_protocol_struct_encapsulation,
     verify_root_manifest_paths,
     verify_rust_block,
     verify_starter_lab_symbol_parity,
@@ -66,6 +67,7 @@ from verifier.exercise_checks import (
     verify_drill_harness_guard_coverage,
     verify_drill_stub_rejection,
     verify_embedded_drill_solutions_and_l05_anti_spoilers,
+    verify_ex10_nostd_mmio_parity,
     verify_exercise_drills,
     verify_exercise_guard_anti_regression,
     verify_exercise_readme_inventory,
@@ -114,6 +116,7 @@ from verifier.markdown_checks import (
     verify_toolchain_policy_prose,
 )
 from verifier.security_checks import (
+    verify_canonical_encoder_no_panics,
     verify_duplicate_ct_eq_definitions,
     verify_examples_target_feature_safety,
     verify_exercise_security_parity,
@@ -121,10 +124,12 @@ from verifier.security_checks import (
     verify_json_redaction_validity,
     verify_level1_redaction_hardening,
     verify_no_option_unwrap_or_default_in_typestate_builders,
+    verify_no_verifier_wildcard_imports,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
     verify_security_drift_guardrails,
     verify_single_global_alloc_harness,
+    verify_stack_buf_and_zeroization_guardrails,
     verify_token_issuer_secret_string_returns,
     verify_ttl_store_consumer_hygiene,
     verify_typestate_compliance,
@@ -603,6 +608,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_exercise_security_parity(repo_root, errors)
                     verify_exercise_guard_anti_regression(repo_root, errors)
                     verify_exercise_structural_and_level3_parity(repo_root, errors)
+                    verify_ex10_nostd_mmio_parity(repo_root, errors)
                     verify_lesson_exercise_anti_spoilers(repo_root, errors)
                     verify_cross_level_drill_anti_spoilers(repo_root, errors)
                     verify_drill_harness_guard_coverage(repo_root, errors)
@@ -672,6 +678,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_token_issuer_secret_string_returns(repo_root, errors)
                 verify_ttl_store_consumer_hygiene(repo_root, errors)
                 verify_invariant_secret_zeroize_guard(repo_root, errors)
+                verify_no_verifier_wildcard_imports(repo_root, errors)
+                verify_stack_buf_and_zeroization_guardrails(repo_root, errors)
+                verify_protocol_struct_encapsulation(repo_root, errors)
+                verify_canonical_encoder_no_panics(repo_root, errors)
                 verify_ci_example_parity(repo_root, errors)
                 verify_ci_exercise_loom_parity(repo_root, errors)
                 verify_ci_shared_crate_parity(repo_root, errors)
