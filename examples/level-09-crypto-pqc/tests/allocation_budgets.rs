@@ -263,10 +263,10 @@ fn assert_envelope_aad_zero_allocs() {
     let kek = KekHandle::new(7, 3);
     let plaintext = b"envelope-zero-aad-alloc-budget-payload";
 
-    // Stack fast-path cases: total AAD = 43 + record_id.len() + 32 (wrapped_dek) <= 256.
-    // `seal_record` allocates only `wrapped_dek` (1) + `ciphertext` (1) = 2 allocs (0 AAD allocs).
-    // `open_record` allocates only `plaintext` (1) = 1 alloc (0 AAD allocs).
-    let typical_ids: [Vec<u8>; 2] = [b"tenant-9/invoice-42".to_vec(), vec![0xABu8; 181]];
+    // Stack fast-path cases: total AAD = 75 (v2 domain + slot + ver + 32B key_commitment + lens) + record_id.len() + 32 (wrapped_dek) <= 256.
+    // `seal_record` allocates only `wrapped_dek` (1) + `ciphertext` (1) = 2 allocs (0 HKDF/AAD allocs).
+    // `open_record` allocates only `plaintext` (1) = 1 alloc (0 HKDF/AAD allocs).
+    let typical_ids: [Vec<u8>; 2] = [b"tenant-9/invoice-42".to_vec(), vec![0xABu8; 149]];
     for record_id in &typical_ids {
         let (env, seal_delta) = measure_allocs(|| seal_record(&kms, &kek, record_id, plaintext));
         let env = env.expect("typical envelope seal must succeed");
@@ -276,7 +276,7 @@ fn assert_envelope_aad_zero_allocs() {
                 allocs: 2,
                 reallocs: 0,
             },
-            "seal_record with record_id len {} must perform 0 AAD heap allocations (expected 2 total: wrapped_dek + ciphertext): {seal_delta:?}",
+            "seal_record with record_id len {} must perform 0 HKDF/AAD heap allocations (expected 2 total: wrapped_dek + ciphertext): {seal_delta:?}",
             record_id.len()
         );
 
@@ -290,13 +290,13 @@ fn assert_envelope_aad_zero_allocs() {
                 allocs: 1,
                 reallocs: 0,
             },
-            "open_record with record_id len {} must perform 0 AAD heap allocations (expected 1 total: plaintext): {open_delta:?}",
+            "open_record with record_id len {} must perform 0 HKDF/AAD heap allocations (expected 1 total: plaintext): {open_delta:?}",
             record_id.len()
         );
     }
 
-    // Heap fallback cases: total AAD = 43 + record_id.len() + 32 > 256 (+1 AAD Vec allocation).
-    let oversized_ids: [Vec<u8>; 2] = [vec![0xCDu8; 182], vec![0xEFu8; 512]];
+    // Heap fallback cases: total AAD = 75 + record_id.len() + 32 > 256 (+1 AAD Vec allocation).
+    let oversized_ids: [Vec<u8>; 2] = [vec![0xCDu8; 150], vec![0xEFu8; 512]];
     for record_id in &oversized_ids {
         let (env, seal_delta) = measure_allocs(|| seal_record(&kms, &kek, record_id, plaintext));
         let env = env.expect("oversized envelope seal must succeed");

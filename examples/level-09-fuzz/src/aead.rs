@@ -117,13 +117,15 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
 }
 
 /// طفرة مهيكَلة لتمرين التشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
-/// وكسر جدار وسم GCM بطول 128 بت لاختبار ربط `wrapped_dek` و`slot_id` و`key_version` و`record_id`.
+/// وكسر جدار وسم GCM بطول 128 بت لاختبار الالتزام بالمفتاح `key_commitment` (CMT-4)
+/// وربط `wrapped_dek` و`slot_id` و`key_version` و`record_id`.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvelopeMutation {
     None,
     FlipCiphertext(u16),
     FlipTag(u8),
     FlipNonce(u8),
+    FlipKeyCommitment(u8),
     FlipWrappedDek(u8),
     WrongRecordId,
     WrongSlotId,
@@ -294,6 +296,15 @@ pub fn fuzz_envelope_encryption(data: &[u8]) {
             let mut mutated = env;
             let pos = usize::from(idx) % 12;
             mutated.nonce[pos] ^= 0x01;
+            assert_eq!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::FlipKeyCommitment(idx) => {
+            let mut mutated = env;
+            let pos = usize::from(idx) % 32;
+            mutated.key_commitment[pos] ^= 0x01;
             assert_eq!(
                 aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
                 aead::EnvelopeError::AuthenticationFailed
@@ -518,5 +529,21 @@ mod tests {
         arbitrary_start.extend_from_slice(&42u64.to_le_bytes());
         fuzz_nonce_sequence(&arbitrary_start);
         fuzz_nonce_sequence(&[]);
+    }
+
+    #[test]
+    fn fuzz_envelope_encryption_covers_flip_key_commitment_and_all_mutations() {
+        for mut_variant in 0u8..=11u8 {
+            let mut input = vec![0x42u8; 32]; // master_secret
+            input.extend_from_slice(&7u32.to_le_bytes()); // slot_id
+            input.extend_from_slice(&3u32.to_le_bytes()); // key_version
+            input.push(mut_variant); // EnvelopeMutation variant (includes FlipKeyCommitment)
+            input.push(19); // idx byte for tuple variants
+            input.push(6); // record_id len
+            input.extend_from_slice(b"rec-01");
+            input.push(11); // plaintext len
+            input.extend_from_slice(b"secret-body");
+            fuzz_envelope_encryption(&input);
+        }
     }
 }
