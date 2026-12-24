@@ -14,6 +14,71 @@
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate
 //! ```
+//!
+//! # إثبات `Typestate` وقت الترجمة (`compile_fail` doctests)
+//!
+//! ## 1. استحالة إرسال أمر على اتصال غير متصل (`Disconnected`)
+//! ```compile_fail,E0599
+//! use ex_02_typestate::{ConnError, Connection, Port};
+//!
+//! fn main() -> Result<(), ConnError> {
+//!     let conn = Connection::new("api.internal", Port::new(443)?);
+//!     // ❌ خطأ ترجمة E0599: `send_command` غير معرّفة على `Connection<Disconnected>`
+//!     let _ = conn.send_command("PING");
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 2. استحالة إرسال أمر قبل المصادقة (`Connected`)
+//! ```compile_fail,E0599
+//! use ex_02_typestate::{ConnError, Connection, Port};
+//!
+//! fn main() -> Result<(), ConnError> {
+//!     let conn = Connection::new("api.internal", Port::new(443)?).connect()?;
+//!     // ❌ خطأ ترجمة E0599: `send_command` غير معرّفة على `Connection<Connected>`
+//!     let _ = conn.send_command("PING");
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 3. استحالة المصادقة قبل الاتصال (`Disconnected`)
+//! ```compile_fail,E0599
+//! use ex_02_typestate::{ConnError, Connection, Port};
+//!
+//! fn main() -> Result<(), ConnError> {
+//!     let conn = Connection::new("api.internal", Port::new(443)?);
+//!     // ❌ خطأ ترجمة E0599: `authenticate` غير معرّفة على `Connection<Disconnected>`
+//!     let _ = conn.authenticate("tok_secret");
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 4. استحالة تزوير `Connection<Authenticated>` بحقول خاصة من خارج الحزمة
+//! ```compile_fail,E0451
+//! use std::marker::PhantomData;
+//! use ex_02_typestate::{Authenticated, ConnError, Connection, Port};
+//!
+//! fn main() -> Result<(), ConnError> {
+//!     // ❌ خطأ ترجمة E0451: حقول `Connection` خاصة ولا يمكن بناؤها مباشرةً لتجاوز المصادقة
+//!     let _forged: Connection<Authenticated> = Connection {
+//!         host: String::from("api.internal"),
+//!         port: Port::new(443)?,
+//!         _state: PhantomData,
+//!     };
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## 5. استحالة اختراع حالة اتصال خارجية لسمة `ConnectionState` المختومة
+//! ```compile_fail,E0277
+//! use ex_02_typestate::ConnectionState;
+//!
+//! struct ForgedConnState;
+//! // ❌ خطأ ترجمة E0277: `ConnectionState` مختومة عبر `mod sealed` الخاص
+//! impl ConnectionState for ForgedConnState {}
+//!
+//! fn main() {}
+//! ```
 
 #![forbid(unsafe_code)]
 
