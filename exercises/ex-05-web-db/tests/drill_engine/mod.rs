@@ -341,6 +341,7 @@ mod standalone_fallback {
             fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
             fn main() {
                 let state = mount_shared_state(AppState { in_flight: 2 });
+                let _ = state.in_flight.fetch_add(1);
                 assert_eq!(state.in_flight, 2);
             }
         "##;
@@ -597,7 +598,7 @@ fn alpha_demo<T: Default>(input: T) -> usize {
             fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
             fn main() {
                 let state = mount_shared_state(AppState { in_flight: 2 });
-                let _ = state.in_flight.checked_add(0);
+                let _ = state.in_flight.fetch_add(1);
                 assert_eq!(state.in_flight, 2);
             }
         "##;
@@ -608,15 +609,11 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         );
 
         let mod_decoy_bypass = r#"
-            use std::sync::atomic::{AtomicUsize, Ordering};
             struct AppState { in_flight: AtomicUsize }
             fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }
-            #[allow(dead_code)]
             mod decoy {
                 fn main() {
-                    let state = super::mount_shared_state(super::AppState { in_flight: super::AtomicUsize::new(0) });
-                    state.in_flight.fetch_add(2, super::Ordering::Relaxed);
-                    assert_eq!(2, 2);
+                    let _ = super::mount_shared_state;
                 }
             }
             fn main() {}

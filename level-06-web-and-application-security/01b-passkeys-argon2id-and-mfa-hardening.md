@@ -7,7 +7,7 @@
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**.
 
 - **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
-- **الحزمة المرجعية:** راجع `WebAuthnVerifier` و`TotpReplayGuard` في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ومخزن `KeyedTtlStore<D, V>` (فصل النطاق بـ `KeyDomain` وتخزين `CtDigest32` مع `ZeroizeOnDrop` بدل التحدّيات الخام) في [`src/modern_auth/keyed_store.rs`](../examples/level-06-web-security/src/modern_auth/keyed_store.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`.
+- **الحزمة المرجعية:** راجع `WebAuthnVerifier` و`TotpReplayGuard` في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ومخزن `KeyedTtlStore<D, V>` (فصل النطاق بـ `KeyDomain` وتخزين `CtDigest32` مع `ZeroizeOnDrop` بدل التحدّيات الخام) في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`.
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
