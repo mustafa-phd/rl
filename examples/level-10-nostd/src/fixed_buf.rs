@@ -3,6 +3,7 @@
 
 use core::error::Error;
 use core::fmt::{self, Write};
+use core::hash::{Hash, Hasher};
 use core::str::Utf8Error;
 
 /// خطأ يبيّن امتلاء المخزن الثابت دون حدوث `panic!`.
@@ -22,7 +23,7 @@ impl Error for BufFull {}
 /// لأن [`FixedBuf`] يقبل بايتات خامًا عبر [`push_byte`](Self::push_byte) و[`push_slice`](Self::push_slice)،
 /// فإنه يعرض القراءة النصية عبر [`try_as_str`](Self::try_as_str) بشكل صريح (`Result<&str, Utf8Error>`)
 /// بدل إخفاء أخطاء UTF-8 كسلسلة فارغة. وللنصوص المضمونة UTF-8 استخدم [`FixedStr`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct FixedBuf<const N: usize> {
     data: [u8; N],
     len: usize,
@@ -59,6 +60,12 @@ impl<const N: usize> FixedBuf<N> {
 
     /// يفرّغ المخزن لإعادة استخدامه دون إعادة تخصيص.
     pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// يفرّغ المخزن مع تصفير البايتات النشطة قبل إعادة ضبط الطول إلى الصفر.
+    pub fn clear_zeroize(&mut self) {
+        self.data[..self.len].fill(0);
         self.len = 0;
     }
 
@@ -105,8 +112,34 @@ impl<const N: usize> Write for FixedBuf<N> {
     }
 }
 
+impl<const N: usize> PartialEq for FixedBuf<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl<const N: usize> Eq for FixedBuf<N> {}
+
+impl<const N: usize> PartialEq<[u8]> for FixedBuf<N> {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_bytes() == other
+    }
+}
+
+impl<const N: usize> Hash for FixedBuf<N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
+    }
+}
+
+impl<const N: usize> fmt::Debug for FixedBuf<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("FixedBuf").field(&self.as_bytes()).finish()
+    }
+}
+
 /// مخزن نصي ثابت السعة على المكدس يقبل كتابات UTF-8 صالحة فقط ويوفر [`as_str`](Self::as_str) بلا فشل.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct FixedStr<const N: usize> {
     buf: FixedBuf<N>,
 }
@@ -142,6 +175,11 @@ impl<const N: usize> FixedStr<N> {
     /// يفرّغ المخزن لإعادة استخدامه دون إعادة تخصيص.
     pub fn clear(&mut self) {
         self.buf.clear();
+    }
+
+    /// يفرّغ المخزن مع تصفير البايتات النشطة قبل إعادة ضبط الطول إلى الصفر.
+    pub fn clear_zeroize(&mut self) {
+        self.buf.clear_zeroize();
     }
 
     /// يضيف سلسلة UTF-8 بالكامل أو يرفضها بـ `Err(BufFull)` دون كتابة جزئية.
@@ -191,9 +229,42 @@ impl<const N: usize> AsRef<str> for FixedStr<N> {
     }
 }
 
+impl<const N: usize> PartialEq for FixedStr<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl<const N: usize> Eq for FixedStr<N> {}
+
+impl<const N: usize> PartialEq<str> for FixedStr<N> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl<const N: usize> Hash for FixedStr<N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl<const N: usize> fmt::Debug for FixedStr<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("FixedStr").field(&self.as_str()).finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::hash_map::DefaultHasher;
+
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
 
     #[test]
     fn formats_without_heap_allocation() {
@@ -288,5 +359,102 @@ mod tests {
         assert!(write!(&mut text, "x").is_err());
         assert!(write!(&mut text, "").is_ok());
         assert_eq!(text.as_str(), "");
+
+        let fresh_buf = FixedBuf::<0>::new();
+        buf.clear();
+        buf.clear_zeroize();
+        assert_eq!(buf, fresh_buf);
+        assert_eq!(buf, b""[..]);
+        assert_eq!(hash_of(&buf), hash_of(&fresh_buf));
+        assert_eq!(format!("{buf:?}"), "FixedBuf([])");
+
+        let fresh_text = FixedStr::<0>::new();
+        text.clear();
+        text.clear_zeroize();
+        assert_eq!(text, fresh_text);
+        assert_eq!(text, *"");
+        assert_eq!(hash_of(&text), hash_of(&fresh_text));
+        assert_eq!(format!("{text:?}"), "FixedStr(\"\")");
+    }
+
+    #[test]
+    fn fixed_buf_equality_hash_and_debug_ignore_stale_tail_after_clear() {
+        let mut cleared = FixedBuf::<8>::new();
+        cleared.push_slice(b"SECRET99").unwrap();
+        cleared.clear();
+
+        let fresh = FixedBuf::<8>::new();
+        assert_eq!(cleared, fresh);
+        assert_eq!(cleared, b""[..]);
+        assert_eq!(hash_of(&cleared), hash_of(&fresh));
+        let cleared_dbg = format!("{cleared:?}");
+        assert_eq!(cleared_dbg, format!("{fresh:?}"));
+        assert_eq!(cleared_dbg, "FixedBuf([])");
+        assert!(!cleared_dbg.contains(&b'S'.to_string()));
+
+        // كتابة أقصر فوق ذيل قديم لا تغيّر المساواة ولا التجزئة ولا مخرجات Debug
+        cleared.push_slice(b"ok").unwrap();
+        let mut fresh_ok = FixedBuf::<8>::new();
+        fresh_ok.push_slice(b"ok").unwrap();
+        assert_eq!(cleared, fresh_ok);
+        assert_eq!(cleared, b"ok"[..]);
+        assert_eq!(hash_of(&cleared), hash_of(&fresh_ok));
+        let ok_dbg = format!("{cleared:?}");
+        assert_eq!(ok_dbg, format!("{fresh_ok:?}"));
+        assert_eq!(ok_dbg, "FixedBuf([111, 107])");
+        assert!(!ok_dbg.contains(&b'C'.to_string()));
+        assert!(!ok_dbg.contains(&b'9'.to_string()));
+
+        // clear_zeroize يصفّر البايتات النشطة قبل إعادة ضبط الطول إلى الصفر
+        let mut zeroized = FixedBuf::<8>::new();
+        zeroized.push_slice(b"key!").unwrap();
+        zeroized.clear_zeroize();
+        assert!(zeroized.is_empty());
+        assert_eq!(zeroized, fresh);
+        assert_eq!(zeroized.data, [0; 8]);
+    }
+
+    #[test]
+    fn fixed_str_equality_hash_and_debug_ignore_stale_tail_after_clear() {
+        let mut cleared = FixedStr::<8>::new();
+        cleared.push_str("SECRET99").unwrap();
+        cleared.clear();
+
+        let fresh = FixedStr::<8>::new();
+        assert_eq!(cleared, fresh);
+        assert_eq!(cleared, *"");
+        assert_eq!(hash_of(&cleared), hash_of(&fresh));
+        let cleared_dbg = format!("{cleared:?}");
+        assert_eq!(cleared_dbg, format!("{fresh:?}"));
+        assert_eq!(cleared_dbg, "FixedStr(\"\")");
+        assert!(!cleared_dbg.contains("SECRET"));
+
+        // كتابة أقصر فوق ذيل قديم لا تغيّر المساواة ولا التجزئة ولا مخرجات Debug
+        cleared.push_str("ok").unwrap();
+        let mut fresh_ok = FixedStr::<8>::new();
+        fresh_ok.push_str("ok").unwrap();
+        assert_eq!(cleared, fresh_ok);
+        assert_eq!(cleared, *"ok");
+        assert_eq!(hash_of(&cleared), hash_of(&fresh_ok));
+        let ok_dbg = format!("{cleared:?}");
+        assert_eq!(ok_dbg, format!("{fresh_ok:?}"));
+        assert_eq!(ok_dbg, "FixedStr(\"ok\")");
+        assert!(!ok_dbg.contains("CRET"));
+
+        // clear_zeroize يصفّر البايتات النشطة قبل إعادة ضبط الطول إلى الصفر
+        let mut zeroized = FixedStr::<8>::new();
+        zeroized.push_str("tok!").unwrap();
+        zeroized.clear_zeroize();
+        assert!(zeroized.is_empty());
+        assert_eq!(zeroized, fresh);
+        assert_eq!(zeroized.buf.data, [0; 8]);
+    }
+
+    #[test]
+    fn fixed_buf_debug_formats_invalid_utf8_safely() {
+        let mut buf = FixedBuf::<8>::new();
+        buf.push_slice(&[b'o', b'k', 0xFF, 0xFE]).unwrap();
+        assert!(buf.try_as_str().is_err());
+        assert_eq!(format!("{buf:?}"), "FixedBuf([111, 107, 255, 254])");
     }
 }
