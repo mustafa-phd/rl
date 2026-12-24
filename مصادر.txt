@@ -5,7 +5,7 @@
 - The rustc Book — https://doc.rust-lang.org/rustc/
 - Comprehensive Rust (Google) — https://google.github.io/comprehensive-rust/
 - High Assurance Rust — https://highassurance.rs/
-- Rust By Practice — https://practice-rust.beatai.org/
+- Rust By Practice — https://practice.course.rs/
 - Rust Playground — https://play.rust-lang.org/
 - خارطة طريق مطوّر Rust البصرية (ملف محلي في المستودع) — rust.pdf (خارطة طريق بصرية لمطوّر Rust تعمل دون اتصال بالإنترنت)
 
@@ -14,30 +14,63 @@
 - The Rust Programming Language (Brown University Interactive Edition) — https://rust-book.cs.brown.edu/
 - Rust by Example — https://doc.rust-lang.org/rust-by-example/
 - Rustlings (Official Interactive Exercises) — https://rustlings.rust-lang.org/
-- Tour of Rust — https://tourofrust.com/TOC_en.html
-- Easy Rust — https://dhghomon.github.io/easy_rust/
-- A Half-Hour to Learn Rust (fasterthanlime) — https://fasterthanli.me/articles/a-half-hour-to-learn-rust
 - Common Rust Lifetime Misconceptions — https://github.com/pretzelhammer/rust-blog/blob/master/posts/common-rust-lifetime-misconceptions.md
 - Clippy Documentation (Rust Linter) — https://doc.rust-lang.org/clippy/
+- The Cargo Book (Cargo.toml vs Cargo.lock) — https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html
+- The Rust Programming Language (Ch. 3.3–3.5) — https://doc.rust-lang.org/book/ch03-03-how-functions-work.html
+- The Rust Reference (Expressions & Never Type) — https://doc.rust-lang.org/reference/types/never.html
+- The Rust Programming Language (Ch. 4.1) — https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html
+- The Rust Reference (Destructors) — https://doc.rust-lang.org/reference/destructors.html
+- The Rust Programming Language (Ch. 4.2–4.3) — https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html
+- The Rust Reference (Pointer Types & Behavior) — https://doc.rust-lang.org/reference/types/pointer.html
+- The Rust Programming Language (Ch. 10.3) — https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html
+- The Rustonomicon (Lifetimes & HRTBs) — https://doc.rust-lang.org/nomicon/lifetimes.html
+- The Rust Programming Language (Ch. 8.2) — https://doc.rust-lang.org/book/ch08-02-strings.html
+- توثيق std::path::Path::join — https://doc.rust-lang.org/std/path/struct.Path.html
+- توثيق std::ffi::OsStr — https://doc.rust-lang.org/std/ffi/struct.OsStr.html
+- توثيق std::error::Error — https://doc.rust-lang.org/std/error/trait.Error.html
+- مواصفة WTF-8 Encoding — https://simonsapin.github.io/wtf-8/
+- The Rustc Book (Lint Levels & expect) — https://doc.rust-lang.org/rustc/lints/levels.html
+- std::process::ExitCode — https://doc.rust-lang.org/std/process/struct.ExitCode.html
+- Rust Debugging Guide (rust-lldb/rust-gdb) — https://rustc-dev-guide.rust-lang.org/debugging-support-in-rustc.html
+- LLDB–GDB Command Map — https://lldb.llvm.org/use/map.html
+- The Rustonomicon (Subtyping and Variance) — https://doc.rust-lang.org/nomicon/subtyping.html
+- The Rustonomicon (PhantomData) — https://doc.rust-lang.org/nomicon/phantom-data.html
+- The Rustonomicon (Drop Check & HRTBs) — https://doc.rust-lang.org/nomicon/dropck.html
+- The Rust Reference (Subtyping) — https://doc.rust-lang.org/reference/subtyping.html
 
 ## المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة
 - Effective Rust — https://effective-rust.com/
 - Rust Design Patterns — https://rust-unofficial.github.io/patterns/
 - Learn Rust With Entirely Too Many Linked Lists — https://rust-unofficial.github.io/too-many-lists/index.html
 - Rust std::collections Documentation — https://doc.rust-lang.org/std/collections/index.html
-- Rust std::sync::LazyLock Documentation — https://doc.rust-lang.org/std/sync/struct.LazyLock.html
-- Rust std::sync::OnceLock Documentation — https://doc.rust-lang.org/std/sync/struct.OnceLock.html
-- Exercism (مسار Rust بالعربية) — https://exercism.org/ar/tracks/rust/exercises
+- The Rust Reference — Type Layout & Attributes — https://doc.rust-lang.org/reference/type-layout.html
+- Rust API Guidelines — Sealing Traits (C-SEALED) — https://rust-lang.github.io/api-guidelines/future-proofing.html
+- The Rust Reference — Const Generics — https://doc.rust-lang.org/reference/items/generics.html
+- Serde — Container Attributes (try_from) — https://serde.rs/container-attrs.html
+- The Rust Reference — Impl Trait & Precise Capturing — https://doc.rust-lang.org/reference/types/impl-trait.html
+- The Rust Reference — Trait Objects & Dyn Compatibility — https://doc.rust-lang.org/reference/items/traits.html
+- The Rustonomicon — Higher-Rank Trait Bounds (HRTBs) — https://doc.rust-lang.org/nomicon/hrtb.html
+- The Rust Reference — Closure Types — https://doc.rust-lang.org/reference/types/closure.html
+- std::cell::UnsafeCell Documentation — https://doc.rust-lang.org/std/cell/struct.UnsafeCell.html
+- توثيق std::borrow::Borrow — https://doc.rust-lang.org/std/borrow/trait.Borrow.html
 
 ## المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز
 - The Cargo Book — https://doc.rust-lang.org/cargo/
 - The rustdoc Book — https://doc.rust-lang.org/rustdoc/
 - The Little Book of Rust Macros (tlborm) — https://lukaswirth.dev/tlborm/
 - Serde (Serialization Framework for Rust) — https://serde.rs/
-- thiserror (Derive Error for Rust Libraries) — https://docs.rs/thiserror/
-- anyhow (Flexible Error Handling for Rust Applications) — https://docs.rs/anyhow/
 - clap (Command Line Argument Parser for Rust) — https://docs.rs/clap/
 - Rust API Guidelines — https://rust-lang.github.io/api-guidelines/about.html
+- std::panic (catch_unwind, UnwindSafe, set_hook) — https://doc.rust-lang.org/std/panic/index.html
+- std::backtrace::Backtrace — https://doc.rust-lang.org/std/backtrace/struct.Backtrace.html
+- miette Docs — https://docs.rs/miette/latest/miette/
+- ariadne Docs — https://docs.rs/ariadne/latest/ariadne/
+- color-eyre & tracing-error Docs — https://docs.rs/color-eyre/latest/color_eyre/
+- Rust for Rustaceans (Ch. 4) — https://rust-for-rustaceans.com/
+- توثيق std::io — https://doc.rust-lang.org/std/io/index.html
+- std::process::Command — https://doc.rust-lang.org/std/process/struct.Command.html
+- docs.rs Metadata Docs — https://docs.rs/about/metadata
 
 ## المستوى 4: التزامن النظمي، الذرّيات، Async مع Tokio، والإجماع الموزَّع
 - Rust Atomics and Locks (Mara Bos) — https://mara.nl/atomics/foreword.html
@@ -45,6 +78,22 @@
 - Tokio Tutorial — https://tokio.rs/tokio/tutorial
 - In Search of an Understandable Consensus Algorithm (Raft Paper) — https://raft.github.io/raft.pdf
 - turmoil (Deterministic Simulation Testing for Distributed Systems) — https://docs.rs/turmoil
+- loom crate — https://docs.rs/loom/latest/loom/
+- std::pin Module Docs — https://doc.rust-lang.org/std/pin/index.html
+- std::future::Future Docs — https://doc.rust-lang.org/std/future/trait.Future.html
+- Tokio Builder::max_blocking_threads — https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html
+- Tokio task::spawn_blocking — https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html
+- Tokio task::block_in_place — https://docs.rs/tokio/latest/tokio/task/fn.block_in_place.html
+- PostgreSQL SELECT FOR UPDATE SKIP LOCKED — https://www.postgresql.org/docs/current/sql-select.html
+- AWS Architecture Blog — Exponential Backoff and Jitter — https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
+- docs.rs/smol — https://docs.rs/smol/
+- أطروحة Raft للدكتوراه — Pre-Vote وInstallSnapshot (Ongaro) — https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf
+- ورقة HotStuff BFT (Yin et al.) — https://arxiv.org/abs/1803.05069
+- DDIA Ch. 8–9 (Kleppmann) — https://dataintensive.net/
+- ورقة PBFT (Castro & Liskov) — https://pmg.csail.mit.edu/papers/osdi99.pdf
+- Database Internals (Petrov) — https://www.databass.dev/
+- FoundationDB Simulation & Testing — https://apple.github.io/foundationdb/testing.html
+- TigerBeetle DST (VOPR) — https://docs.tigerbeetle.com/about/vopr/
 
 ## المستوى 5: واجهات الويب، gRPC، GraphQL، وقواعد البيانات
 - Axum Web Framework Documentation — https://docs.rs/axum/
@@ -56,7 +105,6 @@
 - async-graphql (GraphQL Server & DataLoader with Depth & Complexity Limits in Rust) — https://docs.rs/async-graphql/
 - OWASP GraphQL Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html
 - Apollo Persisted Queries — https://www.apollographql.com/docs/apollo-server/performance/apq/
-- SQLx (Async Rust SQL Toolkit) — https://github.com/launchbadge/sqlx
 - libsql (Async Rust SQLite/Turso Engine) — https://docs.rs/libsql
 - Turso (libSQL Database Engine & Sync) — https://github.com/tursodatabase/turso
 - Diesel (Safe, Extensible ORM and Query Builder) — https://diesel.rs/
@@ -75,6 +123,15 @@
 - axum-extra (Extra Utilities and Typed Headers for Axum) — https://docs.rs/axum-extra/
 - IETF RFC 8705 — OAuth 2.0 Mutual-TLS Client Authentication and Certificate-Bound Access Tokens — https://datatracker.ietf.org/doc/html/rfc8705
 - OWASP REST Security Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html
+- RFC 9110 — HTTP Semantics — https://datatracker.ietf.org/doc/html/rfc9110
+- RFC 9457 — Problem Details — https://datatracker.ietf.org/doc/html/rfc9457
+- docs.rs/utoipa — https://docs.rs/utoipa
+- docs.rs/tonic-web — https://docs.rs/tonic-web
+- Protobuf Encoding Spec — https://protobuf.dev/programming-guides/encoding/
+- gRPC-Web Protocol Spec — https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md
+- gRPC Status Codes (tonic::Code) — https://docs.rs/tonic/latest/tonic/enum.Code.html
+- docs.rs/sqlx — https://docs.rs/sqlx
+- SQLite WAL Docs — https://www.sqlite.org/wal.html
 
 ## المستوى 6: أمن الويب وثغرات التطبيقات و OWASP بلغة Rust
 - OWASP Top 10:2021 (Web Application Security Risks) — https://owasp.org/Top10/
@@ -88,7 +145,6 @@
 - OWASP Cheat Sheet Series (Auth, Authz, CSRF, XSS, SSRF, DoS, GraphQL) — https://cheatsheetseries.owasp.org/
 - OWASP Web Security Testing Guide (WSTG) — https://owasp.org/www-project-web-security-testing-guide/
 - MITRE CWE Top 25 Most Dangerous Software Weaknesses — https://cwe.mitre.org/top25/
-- PortSwigger Web Security Academy — https://portswigger.net/web-security
 - W3C WebAuthn Level 2 Specification (Web Authentication / Passkeys) — https://www.w3.org/TR/webauthn-2/
 - FIDO2 Specifications (FIDO Alliance) — https://fidoalliance.org/specifications/
 - Have I Been Pwned (HIBP) Pwned Passwords API (k-Anonymity) — https://haveibeenpwned.com/API/v3#PwnedPasswords
@@ -99,14 +155,54 @@
 - IETF RFC 9449 — OAuth 2.0 Demonstrating Proof of Possession (DPoP) — https://datatracker.ietf.org/doc/html/rfc9449
 - W3C Fetch Metadata Request Headers — https://w3c.github.io/webappsec-fetch-metadata/
 - W3C Content Security Policy Level 3 — https://www.w3.org/TR/CSP3/
-- argon2 (Argon2id Password Hashing in Rust) — https://docs.rs/argon2/
-- webauthn-rs (WebAuthn / FIDO2 / Passkeys Server Library in Rust) — https://docs.rs/webauthn-rs/
 - hmac (Generic-Array HMAC Implementation in Rust) — https://docs.rs/hmac/
 - secrecy (Secret-Keeping Wrapper Types in Rust) — https://docs.rs/secrecy/
 - ammonia (HTML Sanitization in Rust) — https://docs.rs/ammonia/
 - askama (Type-Safe Compile-Time Templates for Rust) — https://docs.rs/askama/
 - regex (Linear-Time NFA/DFA Regular Expressions in Rust) — https://docs.rs/regex/
 - tower-http (HTTP Middleware: Body Limits, CORS, Timeouts) — https://docs.rs/tower-http/
+- OWASP Authentication Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html
+- PortSwigger Authentication & JWT/OAuth Labs — https://portswigger.net/web-security/authentication
+- OWASP Password Storage Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
+- RFC 6238 — TOTP — https://datatracker.ietf.org/doc/html/rfc6238
+- RFC 9106 — Argon2 — https://datatracker.ietf.org/doc/html/rfc9106
+- OWASP Forgot Password Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html
+- RFC 6265 — HTTP State Management Mechanism — https://datatracker.ietf.org/doc/html/rfc6265
+- RFC 8693 — OAuth 2.0 Token Exchange — https://datatracker.ietf.org/doc/html/rfc8693
+- OWASP Authorization Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
+- OWASP IDOR Prevention Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html
+- PortSwigger Access Control & Business Logic Labs — https://portswigger.net/web-security/access-control
+- docs.rs/csv (RFC 4180) — https://docs.rs/csv/
+- OWASP CSRF Prevention Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html
+- OWASP Clickjacking Defense Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html
+- PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs — https://portswigger.net/web-security/csrf
+- XS-Leaks Wiki — https://xsleaks.dev/
+- MDN Cross-Origin-Opener-Policy & Isolation Headers — https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy
+- MDN Window.postMessage() Security Concerns — https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage
+- NVD CVE-2026-28363 (ClawJacked) — https://nvd.nist.gov/vuln/detail/CVE-2026-28363
+- RFC 6265bis — Cookies & SameSite — https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis
+- OWASP Injection & XSS Prevention Cheat Sheets — https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html
+- OWASP File Upload Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html
+- PortSwigger SQLi, SSTI, XSS, XXE & Path Traversal Labs — https://portswigger.net/web-security/all-labs
+- Bishop Fox — An Exploration of JSON Interoperability Vulnerabilities — https://bishopfox.com/blog/json-interoperability-vulnerabilities
+- MDN Subresource Integrity (SRI) — https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity
+- OWASP SSRF Prevention Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html
+- RFC 9113 — HTTP/2 — https://datatracker.ietf.org/doc/html/rfc9113
+- RFC 9114 — HTTP/3 — https://datatracker.ietf.org/doc/html/rfc9114
+- docs.rs/hyper — https://docs.rs/hyper/
+- PortSwigger Web Cache Poisoning & Deception Labs — https://portswigger.net/web-security/web-cache-poisoning
+- PortSwigger Race Conditions & Single-Packet Attack — https://portswigger.net/web-security/race-conditions
+- RFC 9111 — HTTP Caching — https://datatracker.ietf.org/doc/html/rfc9111
+- WHATWG URL Standard — https://url.spec.whatwg.org/
+- PortSwigger Server-Side Parameter Pollution — https://portswigger.net/web-security/api-testing/server-side-parameter-pollution
+- OWASP Denial of Service Cheat Sheet — https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html
+- OWASP Subdomain Takeover Guidance (WSTG) — https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover
+- RFC 8659 (DNS CAA Resource Record) — https://www.rfc-editor.org/rfc/rfc8659
+- NVD CVE-2023-44487 (HTTP/2 Rapid Reset) — https://nvd.nist.gov/vuln/detail/CVE-2023-44487
+- NVD CVE-2024-27316 (HTTP/2 CONTINUATION Flood) — https://nvd.nist.gov/vuln/detail/CVE-2024-27316
+- Kubernetes Pod Security Standards — https://kubernetes.io/docs/concepts/security/pod-security-standards/
+- Rust std::collections::HashMap SipHash Docs — https://doc.rust-lang.org/std/collections/struct.HashMap.html
+- NVD CVE-2025-32711 (EchoLeak) — https://nvd.nist.gov/vuln/detail/CVE-2025-32711
 
 ## المستوى 7: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات
 - The Rustonomicon — https://doc.rust-lang.org/nomicon/
@@ -118,8 +214,12 @@
 - The Rust Unstable Book — Sanitizers — https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html
 - tracing (Application-Level Tracing for Rust) — https://docs.rs/tracing/
 - tracing-subscriber (Utilities for Implementing and Composing tracing Subscribers) — https://docs.rs/tracing-subscriber/
-- bindgen (Rust FFI Bindings Generator from C/C++ Headers) — https://rust-lang.github.io/rust-bindgen/
-- cbindgen (C/C++ Header Generator from Rust) — https://github.com/mozilla/cbindgen
+- std::ptr::NonNull Docs — https://doc.rust-lang.org/std/ptr/struct.NonNull.html
+- std::mem::MaybeUninit Docs — https://doc.rust-lang.org/std/mem/union.MaybeUninit.html
+- The Rust Reference (Behavior Considered Undefined) — https://doc.rust-lang.org/reference/behavior-considered-undefined.html
+- Linux core(5) Manual — https://man7.org/linux/man-pages/man5/core.5.html
+- The Rust Reference (External Blocks & Attributes) — https://doc.rust-lang.org/reference/items/external-blocks.html
+- std::env::set_var Docs — https://doc.rust-lang.org/std/env/fn.set_var.html
 
 ## المستوى 8: الأداء، التحليل (Profiling)، و SIMD
 - The Rust Performance Book — https://nnethercote.github.io/perf-book/
@@ -127,11 +227,18 @@
 - cargo-flamegraph — https://github.com/flamegraph-rs/flamegraph
 - Rust core::arch Documentation (Platform-Specific SIMD Intrinsics) — https://doc.rust-lang.org/core/arch/
 - Rust std::simd Documentation (Portable SIMD) — https://doc.rust-lang.org/std/simd/
-- wide (Portable SIMD for Stable Rust) — https://docs.rs/wide/
 - Intel Intrinsics Guide — https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html
 - simdjson (Parsing Gigabytes of JSON per Second) — https://github.com/simdjson/simdjson
 - Parsing Gigabytes of JSON per Second (Langdale & Lemire, VLDB 2019) — https://arxiv.org/abs/1902.08318
 - Bit Twiddling Hacks (SWAR & Bitmask Techniques) — https://graphics.stanford.edu/~seander/bithacks.html
+- Ulrich Drepper — What Every Programmer Should Know About Memory — https://people.freebsd.org/~lstewart/articles/cpumemory.pdf
+- Hennessy & Patterson — Computer Architecture: A Quantitative Approach — https://www.elsevier.com/books-and-journals/book-companion/9780128119051
+- Brendan Gregg — Systems Performance (2nd ed.) — https://www.brendangregg.com/systems-performance-2nd-edition-book.html
+- Ahmad Yasin — A Top-Down Method for Performance Analysis and Counters Architecture (ISPASS 2014) — https://ieeexplore.ieee.org/document/6844459
+- jemalloc (Jason Evans) — https://people.freebsd.org/~jasone/jemalloc/bsdcan2006/jemalloc.pdf
+- mimalloc (Daan Leijen) — https://www.microsoft.com/en-us/research/publication/mimalloc-free-list-sharding-in-action/
+- Intel 64 and IA-32 Architectures Optimization Reference Manual — https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html
+- ARM Cortex-A Series Programmer's Guide for ARMv8-A — https://developer.arm.com/documentation/den0024/latest/
 
 ## المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي
 - NIST FIPS 203 — ML-KEM (Post-Quantum Key Encapsulation) — https://csrc.nist.gov/pubs/fips/203/final
@@ -140,12 +247,7 @@
 - IETF RFC 7515 — JSON Web Signature (JWS) — https://datatracker.ietf.org/doc/html/rfc7515
 - IETF RFC 7516 — JSON Web Encryption (JWE) — https://datatracker.ietf.org/doc/html/rfc7516
 - IETF RFC 7517 — JSON Web Key (JWK) — https://datatracker.ietf.org/doc/html/rfc7517
-- IETF RFC 7518 — JSON Web Algorithms (JWA) — https://datatracker.ietf.org/doc/html/rfc7518
 - PASETO v4 Specification (PAE, v4.local, v4.public) — https://github.com/paseto-standard/paseto-spec/blob/master/docs/01-Protocol-Versions/Version4.md
-- ed25519-dalek (Ed25519 Digital Signatures in Rust) — https://docs.rs/ed25519-dalek/
-- chacha20poly1305 (XChaCha20-Poly1305 AEAD in Rust) — https://docs.rs/chacha20poly1305/
-- blake2 (BLAKE2b/BLAKE2s Cryptographic Hashing in Rust) — https://docs.rs/blake2/
-- base64ct (Constant-Time Base64/Base64URL Encoding in Rust) — https://docs.rs/base64ct/
 - subtle (Constant-Time Cryptographic Comparisons in Rust) — https://docs.rs/subtle/
 - zeroize (Secure Memory Zeroing in Rust) — https://docs.rs/zeroize/
 - RustCrypto Organization — https://github.com/RustCrypto
@@ -157,16 +259,30 @@
 - Reproducible Builds — https://reproducible-builds.org/
 - object (Unified ELF/PE/Mach-O Binary Parsing in Rust) — https://docs.rs/object/
 - goblin (ELF, Mach-O, and PE Binary Parser in Rust) — https://docs.rs/goblin/
+- rustls — https://docs.rs/rustls/
+- quinn — https://docs.rs/quinn/
+- zerocopy — https://docs.rs/zerocopy/
+- RFC 5869 (HKDF) — https://datatracker.ietf.org/doc/html/rfc5869
+- NIST SP 800-38D (GCM) — https://csrc.nist.gov/pubs/sp/800/38/d/final
+- RFC 9001 §6.6 (QUIC Limits) — https://datatracker.ietf.org/doc/html/rfc9001
+- RFC 8452 (AES-GCM-SIV) — https://datatracker.ietf.org/doc/html/rfc8452
+- tss-esapi — https://docs.rs/tss-esapi/
+- مسودة IETF X25519MLKEM768 — https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/
+- مسودة X-Wing — https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
+- بحث KyberSlash — https://kyberslash.cr.yp.to/
+- ml-kem — https://docs.rs/ml-kem/
+- ml-dsa — https://docs.rs/ml-dsa/
+- slh-dsa — https://docs.rs/slh-dsa/
+- cargo-afl / AFL++ — https://rust-fuzz.github.io/book/afl.html
+- مواصفات ELF64 (TIS) — https://refspecs.linuxfoundation.org/elf/elf.pdf
+- Microsoft PE/COFF Format — https://learn.microsoft.com/en-us/windows/win32/debug/pe-format
 
 ## المستوى 10: أنظمة التشغيل، no_std، و eBPF
-- The Rust Core Library (core) — https://doc.rust-lang.org/core/
 - The Embedded Rust Book — https://docs.rust-embedded.org/book/
-- The Embedonomicon — https://docs.rust-embedded.org/embedonomicon/
 - embedded-hal API Documentation — https://docs.rs/embedded-hal/
 - nrf-hal (Nordic nRF Microcontroller HAL) — https://docs.rs/nrf-hal/
 - rppal (Raspberry Pi Peripheral Access Library) — https://docs.rs/rppal/
 - Writing an OS in Rust (Philipp Oppermann) — https://os.phil-opp.com/
-- Rust for Linux — https://rust-for-linux.com/
 - Rust RFC 3128 — I/O Safety — https://rust-lang.github.io/rfcs/3128-io-safety.html
 - Linux Kernel Documentation — Seccomp BPF — https://docs.kernel.org/userspace-api/seccomp_filter.html
 - Linux Kernel Documentation — Landlock LSM — https://docs.kernel.org/userspace-api/landlock.html
@@ -175,6 +291,13 @@
 - seccompiler (Rust Seccomp-BPF Filter Library) — https://docs.rs/seccompiler/
 - The Aya Book (eBPF in Rust) — https://aya-rs.dev/book/
 - Linux Kernel Documentation — BPF (eBPF) — https://docs.kernel.org/bpf/index.html
+- docs.rs/critical-section — https://docs.rs/critical-section/
+- docs.rs/embedded-hal-bus — https://docs.rs/embedded-hal-bus/
+- docs.rs/embedded-hal-async — https://docs.rs/embedded-hal-async/
+- docs.rs/embedded-hal-mock — https://docs.rs/embedded-hal-mock/
+- docs.rs/aya — https://docs.rs/aya/
+- docs.rs/aya-ebpf — https://docs.rs/aya-ebpf/
+- BPF Performance Tools (Brendan Gregg) — https://www.brendangregg.com/bpf-performance-tools-book.html
 
 ## المستوى 11: الهندسة العكسية، التحصين العتادي، داخليات Linux، وسلسلة التوريد
 - The Rust Reference — Inline Assembly — https://doc.rust-lang.org/reference/inline-assembly.html
@@ -199,6 +322,20 @@
 - SLSA (Supply-chain Levels for Software Artifacts) — https://slsa.dev/
 - Sigstore Documentation — https://docs.sigstore.dev/
 - OpenTelemetry Rust Documentation — https://opentelemetry.io/docs/languages/rust/
+- System V AMD64 ABI — https://gitlab.com/x86-psABIs/x86-64-ABI
+- ARM64 AAPCS64 Spec — https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst
+- Linux Kernel nospec.h & Spectre Mitigation — https://docs.kernel.org/admin-guide/hw-vuln/spectre.html
+- ARMv8.3-A PAC & ARMv8.5-A BTI in Linux — https://docs.kernel.org/arch/arm64/pointer-authentication.html
+- Intel CET Shadow Stack in Linux — https://docs.kernel.org/arch/x86/shstk.html
+- snow — https://docs.rs/snow/
+- tokio-uring — https://docs.rs/tokio-uring/
+- pivot_root(2) — https://man7.org/linux/man-pages/man2/pivot_root.2.html
+- capabilities(7) — https://man7.org/linux/man-pages/man7/capabilities.7.html
+- prctl(2) — https://man7.org/linux/man-pages/man2/prctl.2.html
+- cosign — https://docs.sigstore.dev/cosign/overview/
+- Fulcio — https://docs.sigstore.dev/certificate_authority/overview/
+- Rekor — https://docs.sigstore.dev/logging/overview/
+- W3C Trace Context — https://www.w3.org/TR/trace-context/
 
 ## المستوى 12: التحقق الصوري، البرهان الرياضي، ومشروع التخرج المعماري
 - Proptest Book (Property-Based Testing) — https://proptest-rs.github.io/proptest/intro.html

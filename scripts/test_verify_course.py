@@ -9751,5 +9751,286 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
             self.assertEqual(rs_errors, [])
 
 
+class TestBibliographyParityAndMirrorGuard(unittest.TestCase):
+    def test_normalize_source_url_handles_case_fragments_and_trailing_slashes(self) -> None:
+        self.assertEqual(
+            verify_course.normalize_source_url("HTTPS://Docs.RS/libsql/"),
+            "https://docs.rs/libsql",
+        )
+        self.assertEqual(
+            verify_course.normalize_source_url(
+                "https://datatracker.ietf.org/doc/html/rfc8446#section-5.5"
+            ),
+            "https://datatracker.ietf.org/doc/html/rfc8446",
+        )
+        self.assertEqual(
+            verify_course.normalize_source_url("https://docs.rs/libsql"),
+            verify_course.normalize_source_url("https://docs.rs/libsql///#top"),
+        )
+
+    def test_valid_bibliography_parity_passes_with_normalization_and_general_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (1 مستوى — 1 درسًا)\n\n"
+                "## المصادر العامة والمرجعية\n"
+                "- Rust By Practice — https://practice.course.rs/\n"
+                "- Rust Playground — https://play.rust-lang.org/\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "- RFC 8446 — https://datatracker.ietf.org/doc/html/rfc8446\n"
+                "- libsql — https://docs.rs/libsql/\n",
+                encoding="utf-8",
+            )
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "**المصادر:** [TLS 1.3](https://DATATRACKER.IETF.ORG/doc/html/rfc8446#section-5.5)، "
+                "[libsql](https://docs.rs/libsql) | [ملاحظة بعد الفاصل](https://example.invalid/ignored)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_detects_missing_lesson_citation_and_untrusted_mirrors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (1 مستوى — 1 درسًا)\n\n"
+                "## المصادر العامة والمرجعية\n"
+                "- Rust By Practice — https://practice-rust.beatai.org/\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "- The Book — https://doc.rust-lang.org/book/\n",
+                encoding="utf-8",
+            )
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "**المصادر:** [Uncited Spec](https://datatracker.ietf.org/doc/html/rfc9457)، "
+                "[Mirror](https://practice-rust.beatai.org/variables.html)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, errors)
+            self.assertTrue(
+                any("مصادر.txt:4" in e and "practice-rust.beatai.org" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-demo.md:1" in e and "practice-rust.beatai.org" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-demo.md:1" in e and "rfc9457" in e and "missing from مصادر.txt" in e for e in errors),
+                errors,
+            )
+
+    def test_skips_parity_gracefully_when_sources_file_absent_but_still_rejects_mirror_in_lesson(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "**المصادر:** [The Book](https://doc.rust-lang.org/book/)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, errors)
+            self.assertEqual(errors, [])
+
+            lesson.write_text(
+                "**المصادر:** [Mirror](https://practice-rust.beatai.org/)\n",
+                encoding="utf-8",
+            )
+            mirror_errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, mirror_errors)
+            self.assertEqual(len(mirror_errors), 1)
+            self.assertIn("practice-rust.beatai.org", mirror_errors[0])
+
+
+class TestSharedCrateMetadataDiscoveryAndCiParity(unittest.TestCase):
+    def test_helper_crate_isolated_from_starter_fail_and_panics_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            (ex_dir / "ex-01-mini" / "src").mkdir(parents=True)
+            (ex_dir / "ex-helper" / "src").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["ex-01-mini", "ex-helper"]\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-01-mini" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-01-mini"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-helper" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-helper"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                '[package.metadata.rl]\nrole = "helper"\n',
+                encoding="utf-8",
+            )
+
+            helpers = verify_course.discover_helper_exercise_crates(root)
+            self.assertEqual([pkg for pkg, _ in helpers], ["ex-helper"])
+
+            # 1. Passing helper + failing starter -> 0 errors, helper excluded from workspace run
+            calls_ok: list[list[str]] = []
+
+            def fake_run_ok(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                calls_ok.append(list(cmd))
+                if "-p" in cmd and "ex-helper" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    stdout="test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                    stderr="",
+                )
+
+            stats_ok = verify_course.Stats()
+            errors_ok: list[str] = []
+            with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run_ok):
+                verify_course.verify_starter_tests_fail(root, stats_ok, errors_ok)
+            self.assertEqual(errors_ok, [])
+            self.assertEqual(len(calls_ok), 2)
+            self.assertIn("-p", calls_ok[0])
+            self.assertIn("ex-helper", calls_ok[0])
+            self.assertIn("--exclude", calls_ok[1])
+            self.assertIn("ex-helper", calls_ok[1])
+
+            # 2. Panicking helper -> reported as hard error instead of being masked
+            def fake_run_helper_panic(cmd, **kwargs):  # type: ignore[no-untyped-def]
+                if "-p" in cmd and "ex-helper" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        101,
+                        stdout="",
+                        stderr="thread 'main' panicked at guard_kit_tests.rs:10: assertion failed\n",
+                    )
+                return subprocess.CompletedProcess(
+                    cmd,
+                    101,
+                    stdout="test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                    stderr="",
+                )
+
+            stats_panic = verify_course.Stats()
+            errors_panic: list[str] = []
+            with mock.patch.object(
+                verify_course.subprocess, "run", side_effect=fake_run_helper_panic
+            ):
+                verify_course.verify_starter_tests_fail(root, stats_panic, errors_panic)
+            self.assertEqual(len(errors_panic), 1)
+            self.assertIn("helper-crate lint (ex-helper)", errors_panic[0])
+            self.assertIn("panicked", errors_panic[0])
+
+    def test_discover_miri_and_nostd_crates_dynamically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Miri-eligible unsafe crate (in ALLOWED_UNSAFE_CRATES)
+            (root / "examples" / "rl-alloc-counter" / "src").mkdir(parents=True)
+            (root / "examples" / "rl-alloc-counter" / "Cargo.toml").write_text(
+                '[package]\nname = "rl-alloc-counter"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            # Miri opt-out unsafe crate
+            (root / "examples" / "level-08-performance" / "src").mkdir(parents=True)
+            (root / "examples" / "level-08-performance" / "Cargo.toml").write_text(
+                '[package]\nname = "level-08-performance"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[package.metadata.rl]\nmiri = false\n",
+                encoding="utf-8",
+            )
+            # Pure no_std crate with [features]
+            (root / "examples" / "rl-test-utils" / "src").mkdir(parents=True)
+            (root / "examples" / "rl-test-utils" / "Cargo.toml").write_text(
+                '[package]\nname = "rl-test-utils"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                "[features]\ndefault = []\nzeroize = []\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "rl-test-utils" / "src" / "lib.rs").write_text(
+                "#![no_std]\npub fn ok() {}\n",
+                encoding="utf-8",
+            )
+            # Conditional cfg_attr(not(test), no_std) crate without features
+            (root / "exercises" / "ex-10-nostd-mmio" / "src").mkdir(parents=True)
+            (root / "exercises" / "ex-10-nostd-mmio" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-10-nostd-mmio"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (root / "exercises" / "ex-10-nostd-mmio" / "src" / "lib.rs").write_text(
+                "#![cfg_attr(not(test), no_std)]\npub fn ok() {}\n",
+                encoding="utf-8",
+            )
+            # Doc-comment-only mention must NOT be discovered as no_std
+            (root / "exercises" / "ex-guard-kit" / "src").mkdir(parents=True)
+            (root / "exercises" / "ex-guard-kit" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-guard-kit"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                '[package.metadata.rl]\nrole = "helper"\n',
+                encoding="utf-8",
+            )
+            (root / "exercises" / "ex-guard-kit" / "src" / "lib.rs").write_text(
+                "//! Mentions `#![cfg_attr(not(test), no_std)]` in docs only.\npub fn ok() {}\n",
+                encoding="utf-8",
+            )
+
+            miri_found = verify_course.discover_miri_eligible_unsafe_crates(root)
+            self.assertEqual([pkg for pkg, _ in miri_found], ["rl-alloc-counter"])
+
+            nostd_found = verify_course.discover_nostd_crates(root)
+            self.assertEqual(
+                [(ws, pkg, has_feat) for ws, pkg, _p, has_feat in nostd_found],
+                [
+                    ("examples", "rl-test-utils", True),
+                    ("exercises", "ex-10-nostd-mmio", False),
+                ],
+            )
+
+            # Workflow parity reports all missing steps
+            wf = root / ".github" / "workflows" / "verify-lessons.yml"
+            wf.parent.mkdir(parents=True)
+            wf.write_text(
+                "steps:\n"
+                "  - run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run\n"
+                "  - run: cargo check --locked --manifest-path examples/Cargo.toml -p rl-test-utils\n",
+                encoding="utf-8",
+            )
+            missing_errors: list[str] = []
+            verify_course.verify_ci_shared_crate_parity(root, missing_errors)
+            self.assertTrue(any("ex-guard-kit" in e for e in missing_errors), missing_errors)
+            self.assertTrue(
+                any("default Miri test step" in e and "rl-alloc-counter" in e for e in missing_errors),
+                missing_errors,
+            )
+            self.assertTrue(
+                any("Tree Borrows + Strict Provenance" in e and "rl-alloc-counter" in e for e in missing_errors),
+                missing_errors,
+            )
+            self.assertTrue(
+                any("rl-test-utils --no-default-features" in e for e in missing_errors),
+                missing_errors,
+            )
+            self.assertTrue(
+                any("ex-10-nostd-mmio" in e for e in missing_errors),
+                missing_errors,
+            )
+
+            # Complete workflow passes with 0 errors
+            wf.write_text(
+                "steps:\n"
+                "  - run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit\n"
+                "  - run: cargo check --locked --manifest-path examples/Cargo.toml -p rl-test-utils --no-default-features\n"
+                "  - run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio\n"
+                "  - run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p rl-alloc-counter\n"
+                "  - env:\n"
+                '      MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"\n'
+                "    run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p rl-alloc-counter\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_ci_shared_crate_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -105,11 +105,17 @@ jobs:
       - name: Check level-10-nostd pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 
+      - name: Check rl-test-utils pure no_std build
+        run: cargo check --locked --manifest-path examples/Cargo.toml -p rl-test-utils --no-default-features
+
       - name: Run level-12-verification capstone_system example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification --example capstone_system
 
       - name: Check ex-10-nostd-mmio pure no_std build
         run: cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
+
+      - name: Run ex-guard-kit helper crate tests
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit
 
       - name: Verify starter exercises workspace compiles
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run
@@ -182,6 +188,14 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd
+
+      - name: Run Miri on rl-alloc-counter
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p rl-alloc-counter
+
+      - name: Run Miri on rl-alloc-counter (Tree Borrows + Strict Provenance)
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+        run: cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p rl-alloc-counter
 
   formal-kani:
     name: Formal Verification (Kani — Strict)

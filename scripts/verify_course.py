@@ -2593,6 +2593,78 @@ def verify_index_and_manifest_parity(
     verify_ex05_module_readme_parity(repo_root, errors)
 
 
+UNTRUSTED_MIRROR_DOMAINS: frozenset[str] = frozenset({"practice-rust.beatai.org"})
+PLAIN_HTTP_URL_RE = re.compile(r"https?://[^\s<>)\]]+")
+MARKDOWN_HTTP_LINK_URL_RE = re.compile(r"\[[^\]]+\]\((https?://[^)\s]+)\)")
+
+
+def normalize_source_url(url: str) -> str:
+    """Normalize a source URL: lowercase scheme & host, strip `#fragment`, trim trailing path slashes."""
+    parsed = urllib.parse.urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+    return urllib.parse.urlunsplit((scheme, netloc, path, parsed.query, ""))
+
+
+def _untrusted_mirror_domain(url: str) -> Optional[str]:
+    """Return the matched untrusted mirror domain if `url` references a disallowed mirror, else None."""
+    host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower()
+    for domain in UNTRUSTED_MIRROR_DOMAINS:
+        if host == domain or host.endswith(f".{domain}"):
+            return domain
+    return None
+
+
+def verify_bibliography_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every lesson `**المصادر:**` URL appears in `مصادر.txt` and reject untrusted mirror domains."""
+    sources_file = repo_root / "مصادر.txt"
+    has_sources_file = sources_file.is_file()
+    bib_urls: Set[str] = set()
+
+    if has_sources_file:
+        sources_text = sources_file.read_text(encoding="utf-8")
+        for line_no, line in enumerate(sources_text.splitlines(), start=1):
+            for match in PLAIN_HTTP_URL_RE.finditer(line):
+                raw_url = match.group(0).rstrip(".,;:")
+                mirror = _untrusted_mirror_domain(raw_url)
+                if mirror is not None:
+                    errors.append(
+                        f"مصادر.txt:{line_no}: bibliography-parity lint: untrusted mirror domain "
+                        f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
+                    )
+                bib_urls.add(normalize_source_url(raw_url))
+
+    for level_dir in sorted(repo_root.glob("level-*")):
+        if not level_dir.is_dir():
+            continue
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            rel = md_file.relative_to(repo_root).as_posix()
+            text = md_file.read_text(encoding="utf-8")
+            for line_no, line in strip_fenced_blocks_for_links(text):
+                if "**المصادر:**" not in line:
+                    continue
+                sources_segment = line.split("**المصادر:**", 1)[1].split("|", 1)[0]
+                for match in MARKDOWN_HTTP_LINK_URL_RE.finditer(sources_segment):
+                    raw_url = match.group(1)
+                    mirror = _untrusted_mirror_domain(raw_url)
+                    if mirror is not None:
+                        errors.append(
+                            f"{rel}:{line_no}: bibliography-parity lint: untrusted mirror domain "
+                            f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
+                        )
+                    if has_sources_file and normalize_source_url(raw_url) not in bib_urls:
+                        errors.append(
+                            f"{rel}:{line_no}: bibliography-parity lint: lesson citation URL "
+                            f"'{raw_url}' is missing from مصادر.txt"
+                        )
+
+
 ROOT_MANIFEST_PARENT_RE = re.compile(r"--manifest-path(?:\s+|=)\.\./")
 PARENT_EXAMPLES_SCRIPT_RE = re.compile(r"(?:^|[\s`&;|(])\.\./examples/[^\s`'\")]+\.sh\b")
 LEVEL_CD_INSTRUCTION_RE = re.compile(r"\bcd\s+level-\d{2}(?:-[A-Za-z0-9_-]+)?\b")
@@ -2898,14 +2970,49 @@ def verify_starter_tests_fail(
     errors: List[str],
     verbose: bool = False,
 ) -> None:
-    """Verify every starter crate in `exercises/` compiles its tests and produces 0 passing tests."""
+    """Verify every starter crate in `exercises/` compiles its tests and produces 0 passing tests,
+    while running helper crates (`[package.metadata.rl] role = "helper"`) directly expecting exit 0."""
     exercises_dir = repo_root / "exercises"
     exercises_manifest = exercises_dir / "Cargo.toml"
     if not exercises_manifest.is_file():
         return
 
+    helper_crates = discover_helper_exercise_crates(repo_root)
+    has_lockfile = (exercises_dir / "Cargo.lock").is_file()
+
+    for helper_pkg, _helper_manifest in helper_crates:
+        helper_cmd = ["cargo", "test"]
+        if has_lockfile:
+            helper_cmd.append("--locked")
+        helper_cmd.extend(
+            [
+                "--manifest-path",
+                str(exercises_manifest),
+                "-p",
+                helper_pkg,
+            ]
+        )
+        try:
+            helper_comp = subprocess.run(
+                helper_cmd, capture_output=True, text=True, timeout=300
+            )
+        except subprocess.TimeoutExpired:
+            errors.append(
+                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                "cargo test timed out after 300s"
+            )
+            continue
+        if helper_comp.returncode != 0:
+            detail = first_diagnostic_line(helper_comp.stderr or helper_comp.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                f"helper crate tests failed (exit {helper_comp.returncode}: {detail})"
+            )
+        elif verbose:
+            print(f"  [OK helper-crate] exercises/Cargo.toml ({helper_pkg}): tests passed")
+
     cmd = ["cargo", "test"]
-    if (exercises_dir / "Cargo.lock").is_file():
+    if has_lockfile:
         cmd.append("--locked")
     cmd.extend(
         [
@@ -2917,6 +3024,8 @@ def verify_starter_tests_fail(
             "--no-fail-fast",
         ]
     )
+    for helper_pkg, _helper_manifest in helper_crates:
+        cmd.extend(["--exclude", helper_pkg])
 
     try:
         comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -6419,14 +6528,14 @@ def _split_shell_logical_commands(script: str) -> List[str]:
     return commands
 
 
-def _iter_step_cargo_commands(
+def _iter_step_cargo_commands_with_env(
     effective_env: Dict[str, str],
     run_script: str,
-) -> List[Tuple[str, List[str]]]:
-    """Return `(effective_rustflags, cargo_args_before_double_dash)` for each `cargo` command in a step."""
-    active_rustflags = effective_env.get("RUSTFLAGS", "")
-    cargo_commands: List[Tuple[str, List[str]]] = []
-    env_assign_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$", re.S)
+) -> List[Tuple[Dict[str, str], List[str]]]:
+    """Return `(effective_env_dict, cargo_args_before_double_dash)` for each `cargo` command in a step."""
+    active_env: Dict[str, str] = dict(effective_env)
+    cargo_commands: List[Tuple[Dict[str, str], List[str]]] = []
+    env_assign_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
 
     for cmd in _split_shell_logical_commands(run_script):
         try:
@@ -6438,25 +6547,26 @@ def _iter_step_cargo_commands(
 
         if tokens[0] == "export":
             for tok in tokens[1:]:
-                if tok.startswith("RUSTFLAGS="):
-                    active_rustflags = tok.split("=", 1)[1]
+                m = env_assign_re.match(tok)
+                if m:
+                    active_env[m.group(1)] = m.group(2)
             continue
 
         if tokens[0] == "unset":
-            if "RUSTFLAGS" in tokens[1:]:
-                active_rustflags = ""
+            for tok in tokens[1:]:
+                active_env.pop(tok, None)
             continue
 
-        inline_rustflags: Optional[str] = None
+        inline_env: Dict[str, str] = {}
         idx = 0
         while idx < len(tokens):
             tok = tokens[idx]
             if tok == "env" and idx + 1 < len(tokens):
                 idx += 1
                 continue
-            if env_assign_re.match(tok):
-                if tok.startswith("RUSTFLAGS="):
-                    inline_rustflags = tok.split("=", 1)[1]
+            m = env_assign_re.match(tok)
+            if m:
+                inline_env[m.group(1)] = m.group(2)
                 idx += 1
                 continue
             break
@@ -6470,10 +6580,22 @@ def _iter_step_cargo_commands(
         else:
             cargo_args = rest
 
-        cmd_rustflags = active_rustflags if inline_rustflags is None else inline_rustflags
-        cargo_commands.append((cmd_rustflags, cargo_args))
+        cmd_env = dict(active_env)
+        cmd_env.update(inline_env)
+        cargo_commands.append((cmd_env, cargo_args))
 
     return cargo_commands
+
+
+def _iter_step_cargo_commands(
+    effective_env: Dict[str, str],
+    run_script: str,
+) -> List[Tuple[str, List[str]]]:
+    """Return `(effective_rustflags, cargo_args_before_double_dash)` for each `cargo` command in a step."""
+    return [
+        (cmd_env.get("RUSTFLAGS", ""), cargo_args)
+        for cmd_env, cargo_args in _iter_step_cargo_commands_with_env(effective_env, run_script)
+    ]
 
 
 def _cargo_args_has_option_value(
@@ -6583,6 +6705,264 @@ def verify_ci_exercise_loom_parity(
             errors.append(
                 f"{workflow_rel}: ci-parity lint: missing `RUSTFLAGS=\"--cfg loom\" cargo clippy "
                 f"... --manifest-path exercises/Cargo.toml -p {pkg_name} --all-targets ...` step for {rel_manifest}"
+            )
+
+
+NO_STD_ATTR_RE = re.compile(
+    r"^\s*#!\s*\[\s*(?:no_std|cfg_attr\s*\([^[\]]*,\s*no_std\s*\))\s*\]",
+    re.M,
+)
+
+
+def _load_crate_rl_metadata(manifest_path: pathlib.Path) -> Dict[str, object]:
+    """Return `[package.metadata.rl]` from a crate `Cargo.toml`, or `{}` if absent."""
+    if not manifest_path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return {}
+    pkg = data.get("package")
+    if not isinstance(pkg, dict):
+        return {}
+    metadata = pkg.get("metadata")
+    if not isinstance(metadata, dict):
+        return {}
+    rl_meta = metadata.get("rl")
+    return rl_meta if isinstance(rl_meta, dict) else {}
+
+
+def _crate_declares_features(manifest_path: pathlib.Path) -> bool:
+    """Return True if a crate `Cargo.toml` declares a non-empty `[features]` table."""
+    if not manifest_path.is_file():
+        return False
+    try:
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        return False
+    features = data.get("features")
+    return isinstance(features, dict) and bool(features)
+
+
+def discover_helper_exercise_crates(
+    repo_root: pathlib.Path,
+) -> List[Tuple[str, pathlib.Path]]:
+    """Discover all `exercises/*` crates declaring `[package.metadata.rl] role = "helper"`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return []
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    candidate_dirs = (
+        [exercises_dir / m for m in members]
+        if members
+        else [
+            d
+            for d in sorted(exercises_dir.iterdir())
+            if d.is_dir() and d.name not in ("target", ".git")
+        ]
+    )
+    helpers: List[Tuple[str, pathlib.Path]] = []
+    for crate_dir in candidate_dirs:
+        manifest = crate_dir / "Cargo.toml"
+        meta = _load_crate_rl_metadata(manifest)
+        if meta.get("role") == "helper":
+            helpers.append((_crate_package_name(crate_dir), manifest))
+    return helpers
+
+
+def discover_miri_eligible_unsafe_crates(
+    repo_root: pathlib.Path,
+) -> List[Tuple[str, pathlib.Path]]:
+    """Discover Miri-eligible `examples/*` unsafe crates from `ALLOWED_UNSAFE_CRATES`,
+    skipping crates with `[package.metadata.rl] miri = false`."""
+    miri_crates: List[Tuple[str, pathlib.Path]] = []
+    for rel_crate in sorted(ALLOWED_UNSAFE_CRATES):
+        if not rel_crate.startswith("examples/"):
+            continue
+        crate_dir = repo_root / rel_crate
+        manifest = crate_dir / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        meta = _load_crate_rl_metadata(manifest)
+        if meta.get("miri") is False:
+            continue
+        miri_crates.append((_crate_package_name(crate_dir), manifest))
+    return miri_crates
+
+
+def discover_nostd_crates(
+    repo_root: pathlib.Path,
+) -> List[Tuple[str, str, pathlib.Path, bool]]:
+    """Discover `no_std` crates across `examples/` and `exercises/` by scanning
+    comment/string-stripped `src/lib.rs` for `#![no_std]` or `#![cfg_attr(..., no_std)]`.
+    Returns `[(workspace_name, package_name, lib_rs_path, has_features), ...]`."""
+    found: List[Tuple[str, str, pathlib.Path, bool]] = []
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        members = _parse_workspace_members(ws_dir / "Cargo.toml")
+        candidate_dirs = (
+            [ws_dir / m for m in members]
+            if members
+            else [
+                d
+                for d in sorted(ws_dir.iterdir())
+                if d.is_dir() and d.name not in ("target", ".git")
+            ]
+        )
+        for crate_dir in candidate_dirs:
+            lib_rs = crate_dir / "src" / "lib.rs"
+            manifest = crate_dir / "Cargo.toml"
+            if not lib_rs.is_file() or not manifest.is_file():
+                continue
+            masked = _mask_rust_strings_and_comments(lib_rs.read_text(encoding="utf-8"))
+            if NO_STD_ATTR_RE.search(masked):
+                found.append(
+                    (
+                        ws_name,
+                        _crate_package_name(crate_dir),
+                        lib_rs,
+                        _crate_declares_features(manifest),
+                    )
+                )
+    return found
+
+
+def _cargo_command_matches_helper_test(cargo_args: List[str], pkg_name: str) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "test":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if "--no-run" in sub_args or "--doc" in sub_args:
+        return False
+    return _cargo_args_has_option_value(
+        sub_args, ("--manifest-path",), "exercises/Cargo.toml"
+    ) and _cargo_args_has_option_value(sub_args, ("-p", "--package"), pkg_name)
+
+
+def _cargo_command_matches_miri_test(
+    cmd_env: Dict[str, str],
+    cargo_args: List[str],
+    pkg_name: str,
+    tree_borrows_strict_provenance: bool,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if (
+        len(cargo_args) <= subcmd_idx + 1
+        or cargo_args[subcmd_idx] != "miri"
+        or cargo_args[subcmd_idx + 1] != "test"
+    ):
+        return False
+    sub_args = cargo_args[subcmd_idx + 2 :]
+    if not (
+        _cargo_args_has_option_value(sub_args, ("--manifest-path",), "examples/Cargo.toml")
+        and _cargo_args_has_option_value(sub_args, ("-p", "--package"), pkg_name)
+    ):
+        return False
+    miriflags = cmd_env.get("MIRIFLAGS", "")
+    has_tb = "-Zmiri-tree-borrows" in miriflags
+    has_sp = "-Zmiri-strict-provenance" in miriflags
+    if tree_borrows_strict_provenance:
+        return has_tb and has_sp
+    return not has_tb
+
+
+def _cargo_command_matches_nostd_check(
+    cargo_args: List[str],
+    ws_name: str,
+    pkg_name: str,
+    require_no_default_features: bool,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "check":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if not (
+        _cargo_args_has_option_value(sub_args, ("--manifest-path",), f"{ws_name}/Cargo.toml")
+        and _cargo_args_has_option_value(sub_args, ("-p", "--package"), pkg_name)
+    ):
+        return False
+    if require_no_default_features and "--no-default-features" not in sub_args:
+        return False
+    return True
+
+
+def verify_ci_shared_crate_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure `.github/workflows/verify-lessons.yml` covers every discovered helper exercise crate,
+    Miri-eligible unsafe example crate, and `no_std` crate across `examples/` and `exercises/`."""
+    helper_crates = discover_helper_exercise_crates(repo_root)
+    miri_crates = discover_miri_eligible_unsafe_crates(repo_root)
+    nostd_crates = discover_nostd_crates(repo_root)
+
+    if not helper_crates and not miri_crates and not nostd_crates:
+        return
+
+    workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
+    workflow_rel = ".github/workflows/verify-lessons.yml"
+    if not workflow_path.is_file():
+        errors.append(
+            f"{workflow_rel}: ci-parity lint: workflow file is missing while workspace defines "
+            f"{len(helper_crates)} helper crate(s), {len(miri_crates)} Miri-eligible unsafe "
+            f"crate(s), and {len(nostd_crates)} no_std crate(s)"
+        )
+        return
+
+    step_runs = _extract_workflow_step_runs(workflow_path.read_text(encoding="utf-8"))
+    all_cargo_commands: List[Tuple[Dict[str, str], List[str]]] = []
+    for effective_env, run_script in step_runs:
+        all_cargo_commands.extend(_iter_step_cargo_commands_with_env(effective_env, run_script))
+
+    for pkg_name, manifest in helper_crates:
+        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        has_test = any(
+            _cargo_command_matches_helper_test(cargo_args, pkg_name)
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_test:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing helper crate test step "
+                f"`cargo test ... --manifest-path exercises/Cargo.toml -p {pkg_name}` for {rel_manifest}"
+            )
+
+    for pkg_name, manifest in miri_crates:
+        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        has_default = any(
+            _cargo_command_matches_miri_test(cmd_env, cargo_args, pkg_name, False)
+            for cmd_env, cargo_args in all_cargo_commands
+        )
+        has_tb_sp = any(
+            _cargo_command_matches_miri_test(cmd_env, cargo_args, pkg_name, True)
+            for cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_default:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing default Miri test step "
+                f"`cargo +nightly miri test ... --manifest-path examples/Cargo.toml -p {pkg_name}` "
+                f"for {rel_manifest}"
+            )
+        if not has_tb_sp:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing Tree Borrows + Strict Provenance Miri "
+                f"test step (`MIRIFLAGS=\"-Zmiri-tree-borrows -Zmiri-strict-provenance\"`) for "
+                f"`{pkg_name}` ({rel_manifest})"
+            )
+
+    for ws_name, pkg_name, lib_rs, has_features in nostd_crates:
+        rel_lib = lib_rs.relative_to(repo_root).as_posix()
+        has_check = any(
+            _cargo_command_matches_nostd_check(cargo_args, ws_name, pkg_name, has_features)
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_check:
+            extra_flag = " --no-default-features" if has_features else ""
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing no_std check step "
+                f"`cargo check ... --manifest-path {ws_name}/Cargo.toml -p {pkg_name}{extra_flag}` "
+                f"for {rel_lib}"
             )
 
 
@@ -10457,6 +10837,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)
             verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
             verify_index_and_manifest_parity(repo_root, errors)
+            verify_bibliography_parity(repo_root, errors)
             verify_exercise_test_counts(repo_root, errors)
             verify_exercise_readme_inventory(repo_root, errors)
             verify_exercise_readme_symbol_parity(
@@ -10482,6 +10863,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_single_global_alloc_harness(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
             verify_ci_exercise_loom_parity(repo_root, errors)
+            verify_ci_shared_crate_parity(repo_root, errors)
             verify_workflow_policy(repo_root, errors)
 
     print("=== Course Verification Summary ===")
