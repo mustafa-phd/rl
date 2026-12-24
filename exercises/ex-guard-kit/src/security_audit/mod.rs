@@ -52,7 +52,7 @@ pub fn audit_jwt_claims(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
         let Fields::Named(named) = &st.fields else {
             return;
         };
-        let mut claim_field_names: HashSet<String> = HashSet::new();
+        let mut claim_field_names: HashSet<&'static str> = HashSet::new();
         let mut aud_is_string = false;
         let mut aud_line = st.ident.span().start().line;
         let mut usize_ts: Vec<String> = Vec::new();
@@ -63,8 +63,8 @@ pub fn audit_jwt_claims(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
                 continue;
             };
             let fname = ident.to_string();
-            if JWT_CLAIM_FIELDS.contains(&fname.as_str()) {
-                claim_field_names.insert(fname.clone());
+            if let Some(&claim_field) = JWT_CLAIM_FIELDS.iter().find(|&&f| f == fname) {
+                claim_field_names.insert(claim_field);
             }
             if fname == "aud" && type_is_string_or_str_ref(&field.ty, aliases) {
                 aud_is_string = true;
@@ -81,13 +81,38 @@ pub fn audit_jwt_claims(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
             return;
         }
         if aud_is_string {
+            let item_name = if usize_ts.is_empty() {
+                name
+            } else {
+                st.ident.to_string()
+            };
             findings.push(SecurityAuditFinding {
                 audit: "jwt",
                 kind: "jwt_aud_string",
                 line: aud_line,
-                item_name: name.clone(),
+                item_name,
                 detail: "security-drift lint: JWT `Claims` struct must model `aud` as an RFC 7519 `Audience` enum (`Single`/`Multiple` or `One`/`Many`), not `aud: String`, `aud: &'a str`, or `aud: &str`".to_owned(),
             });
+            if usize_ts.is_empty() {
+                return;
+            }
+            usize_ts.sort();
+            usize_ts.dedup();
+            let fields_str = usize_ts
+                .iter()
+                .map(|f| format!("`{f}: usize`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            findings.push(SecurityAuditFinding {
+                audit: "jwt",
+                kind: "jwt_timestamp_usize",
+                line: ts_line,
+                item_name: st.ident.to_string(),
+                detail: format!(
+                    "security-drift lint: JWT `Claims` struct must use `u64` for Unix timestamps instead of {fields_str}"
+                ),
+            });
+            return;
         }
         if !usize_ts.is_empty() {
             usize_ts.sort();
@@ -155,24 +180,26 @@ pub fn audit_auth_extractor_encapsulation(parsed: &ParsedSource) -> Vec<Security
         if has_pub_field {
             let line = st.ident.span().start().line;
             if is_extractor {
+                let detail = format!(
+                    "security-drift lint: `FromRequestParts` extractor struct `{name}` must not expose `pub` fields; keep inner fields private and expose read-only/consuming accessors instead"
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security",
                     kind: "auth_extractor_pub_field",
                     line,
-                    item_name: name.clone(),
-                    detail: format!(
-                        "security-drift lint: `FromRequestParts` extractor struct `{name}` must not expose `pub` fields; keep inner fields private and expose read-only/consuming accessors instead"
-                    ),
+                    item_name: name,
+                    detail,
                 });
             } else {
+                let detail = format!(
+                    "security-drift lint: public security struct `{name}` must not expose `pub` fields; keep inner fields private to prevent external forgery"
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security",
                     kind: "security_struct_pub_field",
                     line,
-                    item_name: name.clone(),
-                    detail: format!(
-                        "security-drift lint: public security struct `{name}` must not expose `pub` fields; keep inner fields private to prevent external forgery"
-                    ),
+                    item_name: name,
+                    detail,
                 });
             }
         }
@@ -249,7 +276,7 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                             audit: "security",
                             kind: "caller_expected_secret_param",
                             line,
-                            item_name: fn_name.clone(),
+                            item_name: sig.ident.to_string(),
                             detail: format!(
                                 "security-drift lint: auth/verify function `{fn_name}` must not accept caller-supplied expected secret parameter `{pname}`; verify credentials against an authoritative verifier/store instead"
                             ),
@@ -272,7 +299,7 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                             audit: "security",
                             kind: "caller_scope_slice_param",
                             line,
-                            item_name: fn_name.clone(),
+                            item_name: sig.ident.to_string(),
                             detail: format!(
                                 "security-drift lint: authorization helper `{fn_name}` must not accept caller-supplied scope/permission slice parameter `{pname}`; bind issued scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
                             ),
@@ -355,14 +382,15 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
         };
         for field in &named.named {
             if type_is_refcell_vec_string(&field.ty, aliases) {
+                let detail = format!(
+                    "security-drift lint: `{name}` must not embed an ephemeral `RefCell<Vec<String>>` audit log field (makes Session `!Send + !Sync` and drops audit history on drop); use an external `AuditSink` instead"
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security",
                     kind: "session_refcell_audit_log",
                     line: field.span().start().line,
-                    item_name: name.clone(),
-                    detail: format!(
-                        "security-drift lint: `{name}` must not embed an ephemeral `RefCell<Vec<String>>` audit log field (makes Session `!Send + !Sync` and drops audit history on drop); use an external `AuditSink` instead"
-                    ),
+                    item_name: name,
+                    detail,
                 });
                 break;
             }
@@ -393,14 +421,15 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
             .any(|f| f.ident.as_ref().is_some_and(|id| id == "trusted_builder"))
         {
             let name = st.ident.to_string();
+            let detail = format!(
+                "security-drift lint: deserializable struct `{name}` must not define a self-attesting `trusted_builder` field; pin the trusted builder identity and verifying key on a non-`Deserialize` server trust root"
+            );
             findings.push(SecurityAuditFinding {
                 audit: "security",
                 kind: "self_attesting_provenance_struct",
                 line: st.ident.span().start().line,
-                item_name: name.clone(),
-                detail: format!(
-                    "security-drift lint: deserializable struct `{name}` must not define a self-attesting `trusted_builder` field; pin the trusted builder identity and verifying key on a non-`Deserialize` server trust root"
-                ),
+                item_name: name,
+                detail,
             });
         }
     });
@@ -507,39 +536,6 @@ pub(super) fn last_type_ident(ty: &Type) -> Option<String> {
     }
 }
 
-pub(super) fn ident_resolves_to(
-    name: &str,
-    target: &str,
-    aliases: &HashMap<String, Vec<String>>,
-) -> bool {
-    if name == target {
-        return true;
-    }
-    let mut visited = HashSet::new();
-    let mut stack = vec![name.to_owned()];
-    let mut steps = 0usize;
-    while let Some(cur) = stack.pop() {
-        if steps >= 32 {
-            break;
-        }
-        steps += 1;
-        if !visited.insert(cur.clone()) {
-            continue;
-        }
-        if let Some(targets) = aliases.get(&cur) {
-            for next in targets {
-                if next == target {
-                    return true;
-                }
-                if !visited.contains(next) {
-                    stack.push(next.clone());
-                }
-            }
-        }
-    }
-    false
-}
-
 fn type_is_ident_resolved(ty: &Type, target: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
     match ty {
         Type::Group(g) => type_is_ident_resolved(&g.elem, target, aliases),
@@ -547,7 +543,8 @@ fn type_is_ident_resolved(ty: &Type, target: &str, aliases: &HashMap<String, Vec
         Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
             let name = seg.ident.to_string();
             name == target
-                || (tp.path.segments.len() == 1 && ident_resolves_to(&name, target, aliases))
+                || (tp.path.segments.len() == 1
+                    && crate::ast::alias_resolves_to(&name, target, aliases))
         }),
         _ => false,
     }
@@ -574,7 +571,8 @@ fn type_is_string_slice_or_vec(ty: &Type, aliases: &HashMap<String, Vec<String>>
         Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
             let name = seg.ident.to_string();
             if (name == "Vec"
-                || (tp.path.segments.len() == 1 && ident_resolves_to(&name, "Vec", aliases)))
+                || (tp.path.segments.len() == 1
+                    && crate::ast::alias_resolves_to(&name, "Vec", aliases)))
                 && let PathArguments::AngleBracketed(ab) = &seg.arguments
             {
                 return ab.args.iter().any(|arg| {
@@ -594,7 +592,8 @@ fn type_is_refcell_vec_string(ty: &Type, aliases: &HashMap<String, Vec<String>>)
         Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
             let name = seg.ident.to_string();
             let is_refcell = name == "RefCell"
-                || (tp.path.segments.len() == 1 && ident_resolves_to(&name, "RefCell", aliases));
+                || (tp.path.segments.len() == 1
+                    && crate::ast::alias_resolves_to(&name, "RefCell", aliases));
             if is_refcell && let PathArguments::AngleBracketed(ab) = &seg.arguments {
                 return ab.args.iter().any(|arg| {
                     matches!(arg, GenericArgument::Type(inner) if type_is_string_slice_or_vec(inner, aliases))

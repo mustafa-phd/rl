@@ -54,6 +54,76 @@ pub(super) fn collect_use_aliases(file: &File) -> HashMap<String, Vec<String>> {
     aliases
 }
 
+/// يتحقق مما إذا كان الاسم المستعار `start` يؤول إلى `target` مباشرةً أو عبر سلسلة `use ... as Alias`
+/// باستعارة `&str` خالصة دون أي نسخ لـ `String` ومع حماية من الحلقات.
+pub(crate) fn alias_resolves_to<'a>(
+    start: &'a str,
+    target: &str,
+    aliases: &'a HashMap<String, Vec<String>>,
+) -> bool {
+    if start == target {
+        return true;
+    }
+    if aliases.is_empty() {
+        return false;
+    }
+    let mut visited: HashSet<&'a str> = HashSet::new();
+    let mut stack: Vec<&'a str> = vec![start];
+    let mut steps = 0usize;
+    while let Some(cur) = stack.pop() {
+        if steps >= 32 {
+            break;
+        }
+        steps += 1;
+        if !visited.insert(cur) {
+            continue;
+        }
+        if let Some(targets) = aliases.get(cur) {
+            for next in targets {
+                let next_str = next.as_str();
+                if next_str == target {
+                    return true;
+                }
+                if !visited.contains(next_str) {
+                    stack.push(next_str);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// يجمع جميع الأسماء المرشّحة التي يؤول إليها `start` عبر سلاسل `use ... as Alias`
+/// باستعارة `&'a str` دون أي نسخ لـ `String` ومع حماية من الحلقات.
+pub(crate) fn collect_alias_candidates<'a>(
+    start: &'a str,
+    aliases: &'a HashMap<String, Vec<String>>,
+) -> Vec<&'a str> {
+    let mut candidates: Vec<&'a str> = vec![start];
+    if aliases.is_empty() {
+        return candidates;
+    }
+    let mut visited: HashSet<&'a str> = HashSet::new();
+    let mut stack: Vec<&'a str> = vec![start];
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur) || visited.len() > 32 {
+            continue;
+        }
+        if let Some(targets) = aliases.get(cur) {
+            for next in targets {
+                let next_str = next.as_str();
+                if !candidates.contains(&next_str) {
+                    candidates.push(next_str);
+                }
+                if !visited.contains(next_str) {
+                    stack.push(next_str);
+                }
+            }
+        }
+    }
+    candidates
+}
+
 /// يتحقق مما إذا كان المعرّف `ident` يطابق `target` مباشرةً أو عبر سلسلة `use ... as Alias`.
 pub(super) fn ident_matches_with_aliases(
     ident: &proc_macro2::Ident,
@@ -67,29 +137,7 @@ pub(super) fn ident_matches_with_aliases(
         return false;
     }
     let start = ident.to_string();
-    let mut visited = HashSet::new();
-    let mut stack = vec![start];
-    let mut steps = 0usize;
-    while let Some(cur) = stack.pop() {
-        if steps >= 32 {
-            break;
-        }
-        steps += 1;
-        if !visited.insert(cur.clone()) {
-            continue;
-        }
-        if let Some(targets) = aliases.get(&cur) {
-            for next in targets {
-                if next == target {
-                    return true;
-                }
-                if !visited.contains(next) {
-                    stack.push(next.clone());
-                }
-            }
-        }
-    }
-    false
+    alias_resolves_to(&start, target, aliases)
 }
 
 pub(super) fn walk_use_tree_prefix<'ast>(

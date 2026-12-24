@@ -1,7 +1,7 @@
 //! فحص تظليل `#[cfg(test)]` عبر العناصر ومفاتيح البحث الزوجية المستعارة بلا تخصيص (`PairKey`).
 
 use std::borrow::Borrow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use syn::{Attribute, Expr, ForeignItem, ImplItem, Item, ItemImpl, Stmt, TraitItem};
@@ -105,8 +105,7 @@ pub(super) fn check_item_ref_slice_shadowing(
     let mut prod_types = HashSet::new();
     let mut prod_traits = HashSet::new();
     let mut prod_mods = HashSet::new();
-    let mut prod_trait_impls: HashSet<OwnedPair> = HashSet::new();
-    let mut prod_methods: HashSet<OwnedPair> = HashSet::new();
+    let mut prod_impls: HashMap<String, (HashSet<String>, HashSet<String>)> = HashMap::new();
 
     for (&item, outcome) in items.iter().zip(outcomes) {
         if outcome.is_false_in_prod() {
@@ -114,9 +113,7 @@ pub(super) fn check_item_ref_slice_shadowing(
         }
         match item {
             Item::Fn(f) => {
-                let name = f.sig.ident.to_string();
-                prod_fns.insert(name.clone());
-                prod_values.insert(name);
+                prod_fns.insert(f.sig.ident.to_string());
             }
             Item::Const(c) => {
                 prod_values.insert(c.ident.to_string());
@@ -137,30 +134,26 @@ pub(super) fn check_item_ref_slice_shadowing(
                 prod_types.insert(t.ident.to_string());
             }
             Item::Trait(tr) => {
-                let name = tr.ident.to_string();
-                prod_traits.insert(name.clone());
-                prod_types.insert(name);
+                prod_traits.insert(tr.ident.to_string());
             }
             Item::TraitAlias(ta) => {
-                let name = ta.ident.to_string();
-                prod_traits.insert(name.clone());
-                prod_types.insert(name);
+                prod_traits.insert(ta.ident.to_string());
             }
             Item::Mod(m) => {
                 prod_mods.insert(m.ident.to_string());
             }
             Item::Impl(imp) => {
                 if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp) {
+                    let (traits, methods) = prod_impls.entry(self_ty).or_default();
                     if let Some(tr) = trait_opt {
-                        prod_trait_impls.insert(OwnedPair(tr, self_ty.clone()));
+                        traits.insert(tr);
                     }
                     for ii in &imp.items {
                         if let Ok(ii_outcome) = eval_attrs_cfg(impl_item_attrs(ii))
                             && !ii_outcome.is_false_in_prod()
                             && let ImplItem::Fn(m) = ii
                         {
-                            prod_methods
-                                .insert(OwnedPair(self_ty.clone(), m.sig.ident.to_string()));
+                            methods.insert(m.sig.ident.to_string());
                         }
                     }
                 }
@@ -184,7 +177,7 @@ pub(super) fn check_item_ref_slice_shadowing(
             }
             Item::Const(c) => {
                 let name = c.ident.to_string();
-                if prod_values.contains(&name) {
+                if prod_values.contains(&name) || prod_fns.contains(&name) {
                     return Err(format!(
                         "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف ثابت `#[cfg(test)] const {name}` يظلّل رمزًا إنتاجيًا بالاسم نفسه."
                     ));
@@ -192,7 +185,7 @@ pub(super) fn check_item_ref_slice_shadowing(
             }
             Item::Static(s) => {
                 let name = s.ident.to_string();
-                if prod_values.contains(&name) {
+                if prod_values.contains(&name) || prod_fns.contains(&name) {
                     return Err(format!(
                         "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف عنصر `#[cfg(test)] static {name}` يظلّل رمزًا إنتاجيًا بالاسم نفسه."
                     ));
@@ -200,7 +193,7 @@ pub(super) fn check_item_ref_slice_shadowing(
             }
             Item::Struct(s) => {
                 let name = s.ident.to_string();
-                if prod_types.contains(&name) {
+                if prod_types.contains(&name) || prod_traits.contains(&name) {
                     return Err(format!(
                         "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف بنية `#[cfg(test)] struct {name}` تظلّل نوعًا إنتاجيًا بالاسم نفسه."
                     ));
@@ -208,7 +201,7 @@ pub(super) fn check_item_ref_slice_shadowing(
             }
             Item::Enum(e) => {
                 let name = e.ident.to_string();
-                if prod_types.contains(&name) {
+                if prod_types.contains(&name) || prod_traits.contains(&name) {
                     return Err(format!(
                         "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف تعداد `#[cfg(test)] enum {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
                     ));
@@ -216,7 +209,7 @@ pub(super) fn check_item_ref_slice_shadowing(
             }
             Item::Union(u) => {
                 let name = u.ident.to_string();
-                if prod_types.contains(&name) {
+                if prod_types.contains(&name) || prod_traits.contains(&name) {
                     return Err(format!(
                         "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف اتحاد `#[cfg(test)] union {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
                     ));
@@ -224,7 +217,7 @@ pub(super) fn check_item_ref_slice_shadowing(
             }
             Item::Type(t) => {
                 let name = t.ident.to_string();
-                if prod_types.contains(&name) {
+                if prod_types.contains(&name) || prod_traits.contains(&name) {
                     return Err(format!(
                         "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف اسم بديل `#[cfg(test)] type {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
                     ));
@@ -255,9 +248,11 @@ pub(super) fn check_item_ref_slice_shadowing(
                 }
             }
             Item::Impl(imp) => {
-                if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp) {
+                if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp)
+                    && let Some((traits, methods)) = prod_impls.get(&self_ty)
+                {
                     if let Some(tr) = trait_opt {
-                        if pair_set_contains(&prod_trait_impls, &tr, &self_ty) {
+                        if traits.contains(&tr) {
                             return Err(format!(
                                 "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف `#[cfg(test)] impl {tr} for {self_ty}` يظلّل تطبيقًا إنتاجيًا."
                             ));
@@ -266,7 +261,7 @@ pub(super) fn check_item_ref_slice_shadowing(
                         for ii in &imp.items {
                             if let ImplItem::Fn(m) = ii {
                                 let mname = m.sig.ident.to_string();
-                                if pair_set_contains(&prod_methods, &self_ty, &mname) {
+                                if methods.contains(&mname) {
                                     return Err(format!(
                                         "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {self_ty}::{mname}` يظلّل أسلوبًا إنتاجيًا."
                                     ));

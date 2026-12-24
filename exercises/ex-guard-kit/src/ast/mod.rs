@@ -19,6 +19,7 @@ mod walker_queries;
 
 pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
 
+pub(crate) use aliases::{alias_resolves_to, collect_alias_candidates};
 pub(crate) use attrs::attrs_may_have_derive_with_aliases;
 pub use fn_body::FnBody;
 pub use impl_query::ImplQuery;

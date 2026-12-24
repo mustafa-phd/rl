@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 
 use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
-use syn::parse::{Parse, Parser};
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{Block, Expr, File, Stmt, Token};
 
@@ -77,8 +77,13 @@ impl MacroWalkOptions {
     pub(crate) const FULL: Self = Self::new(true, true, true, true);
 }
 
-fn parse_with<P: Parser>(parser: P, tokens: &TokenStream) -> Option<P::Output> {
-    parser.parse2(tokens.clone()).ok()
+fn try_fork_parse<T, P>(input: ParseStream<'_>, parser: P) -> Option<T>
+where
+    P: FnOnce(ParseStream<'_>) -> syn::Result<T>,
+{
+    let fork = input.fork();
+    let parsed = parser(&fork).ok()?;
+    fork.is_empty().then_some(parsed)
 }
 
 /// المشّاء الموحّد لرموز الماكرو: يحلّل الرموز مرة واحدة في كل خطوة ويوزّع التعابير أو الكتل
@@ -108,62 +113,122 @@ where
     if tokens.is_empty() || depth >= MAX_MACRO_RECURSION_DEPTH {
         return ControlFlow::Continue(());
     }
+    walk_macro_tokens_owned(tokens.clone(), options, depth, visitor)
+}
 
-    if let Some(exprs) = parse_with(Punctuated::<Expr, Token![,]>::parse_terminated, tokens) {
-        for expr in &exprs {
-            visitor(MacroTokenItem::Expr(expr))?;
-        }
+fn walk_macro_tokens_owned<F>(
+    tokens: TokenStream,
+    options: MacroWalkOptions,
+    depth: usize,
+    visitor: &mut F,
+) -> ControlFlow<()>
+where
+    F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
+{
+    if tokens.is_empty() || depth >= MAX_MACRO_RECURSION_DEPTH {
         return ControlFlow::Continue(());
     }
 
-    if options.parse_block
-        && let Some(block) = parse_with(Block::parse, tokens)
-    {
-        return visitor(MacroTokenItem::Block(&block));
-    }
-
-    if options.parse_stmts
-        && let Some(stmts) = parse_with(Block::parse_within, tokens)
-    {
-        for stmt in &stmts {
-            visitor(MacroTokenItem::Stmt(stmt))?;
-        }
-        return ControlFlow::Continue(());
-    }
-
-    if options.parse_file
-        && let Some(file) = parse_with(File::parse, tokens)
-    {
-        return visitor(MacroTokenItem::File(&file));
-    }
-
-    if !options.fallback_chunks_and_trees {
-        return ControlFlow::Continue(());
-    }
-
-    let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
-    let has_separator = trees
-        .iter()
-        .any(|tt| matches!(tt, TokenTree::Punct(p) if p.as_char() == ',' || p.as_char() == ';'));
-    if has_separator {
-        let chunks = split_token_trees_on_separators(&trees);
-        if chunks.len() > 1 {
-            for chunk in &chunks {
-                walk_macro_tokens_from_depth(chunk, options, depth + 1, visitor)?;
+    let mut flow = ControlFlow::Continue(());
+    let _ = Parser::parse2(
+        |input: ParseStream<'_>| {
+            if let Some(exprs) =
+                try_fork_parse(input, Punctuated::<Expr, Token![,]>::parse_terminated)
+            {
+                for expr in &exprs {
+                    if visitor(MacroTokenItem::Expr(expr)).is_break() {
+                        flow = ControlFlow::Break(());
+                        break;
+                    }
+                }
+                let _ = input.parse::<TokenStream>();
+                return Ok(());
             }
-            return ControlFlow::Continue(());
-        }
-    }
 
-    visitor(MacroTokenItem::TokenTrees(&trees))?;
-    for tt in &trees {
-        if let TokenTree::Group(group) = tt {
-            let inner = group.stream();
-            walk_macro_tokens_from_depth(&inner, options, depth + 1, visitor)?;
-        }
-    }
+            if options.parse_block
+                && let Some(block) = try_fork_parse(input, Block::parse)
+            {
+                flow = visitor(MacroTokenItem::Block(&block));
+                let _ = input.parse::<TokenStream>();
+                return Ok(());
+            }
 
-    ControlFlow::Continue(())
+            if options.parse_stmts
+                && let Some(stmts) = try_fork_parse(input, Block::parse_within)
+            {
+                for stmt in &stmts {
+                    if visitor(MacroTokenItem::Stmt(stmt)).is_break() {
+                        flow = ControlFlow::Break(());
+                        break;
+                    }
+                }
+                let _ = input.parse::<TokenStream>();
+                return Ok(());
+            }
+
+            if options.parse_file
+                && let Some(file) = try_fork_parse(input, File::parse)
+            {
+                flow = visitor(MacroTokenItem::File(&file));
+                let _ = input.parse::<TokenStream>();
+                return Ok(());
+            }
+
+            if !options.fallback_chunks_and_trees {
+                let _ = input.parse::<TokenStream>();
+                return Ok(());
+            }
+
+            let mut trees = Vec::new();
+            let mut has_separator = false;
+            while !input.is_empty() {
+                let Ok(tt) = input.parse::<TokenTree>() else {
+                    break;
+                };
+                if matches!(&tt, TokenTree::Punct(p) if p.as_char() == ',' || p.as_char() == ';') {
+                    has_separator = true;
+                }
+                trees.push(tt);
+            }
+
+            if has_separator {
+                let chunks = split_token_trees_on_separators(trees);
+                if chunks.len() > 1 {
+                    for chunk in chunks {
+                        if walk_macro_tokens_owned(chunk, options, depth + 1, visitor).is_break() {
+                            flow = ControlFlow::Break(());
+                            break;
+                        }
+                    }
+                    return Ok(());
+                }
+                // Single non-empty chunk: recover trees for raw fallback below.
+                trees = chunks
+                    .into_iter()
+                    .next()
+                    .map(|c| c.into_iter().collect())
+                    .unwrap_or_default();
+            }
+
+            if visitor(MacroTokenItem::TokenTrees(&trees)).is_break() {
+                flow = ControlFlow::Break(());
+                return Ok(());
+            }
+            for tt in trees {
+                if let TokenTree::Group(group) = tt
+                    && walk_macro_tokens_owned(group.stream(), options, depth + 1, visitor)
+                        .is_break()
+                {
+                    flow = ControlFlow::Break(());
+                    break;
+                }
+            }
+            Ok(())
+        },
+        tokens,
+    );
+
+    flow
 }
 
 /// يتحقق مما إذا كان العنصر عند `idx` يبدأ كتلة `unsafe { ... }` ويعيد معرّف `unsafe` للحفاظ على موقعه.
@@ -207,7 +272,7 @@ pub(super) fn try_parse_fallback_as_cast(
         let mut ts = TokenStream::new();
         ts.extend([
             TokenTree::Ident(proc_macro2::Ident::new("_", as_ident.span())),
-            trees[as_idx].clone(),
+            TokenTree::Ident(proc_macro2::Ident::new("as", as_ident.span())),
         ]);
         ts.extend(rest[..len].iter().cloned());
         if let Ok(cast) = syn::parse2::<syn::ExprCast>(ts) {
@@ -227,7 +292,11 @@ fn token_tree_matches_str(tt: &TokenTree, expected: &str) -> bool {
 
 /// يتحقق من وجود تسلسل رموز متتالية `expected` داخل `&TokenStream` (بما في ذلك المجموعات المتداخلة).
 pub(super) fn token_stream_contains_sequence(tokens: &TokenStream, expected: &[&str]) -> bool {
-    let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    token_stream_owned_contains_sequence(tokens.clone(), expected)
+}
+
+fn token_stream_owned_contains_sequence(tokens: TokenStream, expected: &[&str]) -> bool {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
     if !expected.is_empty() && trees.len() >= expected.len() {
         for window in trees.windows(expected.len()) {
             if window
@@ -253,8 +322,7 @@ pub(super) fn token_stream_contains_sequence(tokens: &TokenStream, expected: &[&
             if is_non_exec_macro_arg {
                 continue;
             }
-            let inner = group.stream();
-            if token_stream_contains_sequence(&inner, expected) {
+            if token_stream_owned_contains_sequence(group.stream(), expected) {
                 return true;
             }
         }
@@ -262,16 +330,16 @@ pub(super) fn token_stream_contains_sequence(tokens: &TokenStream, expected: &[&
     false
 }
 
-fn split_token_trees_on_separators(trees: &[TokenTree]) -> Vec<TokenStream> {
+fn split_token_trees_on_separators(trees: Vec<TokenTree>) -> Vec<TokenStream> {
     let mut chunks = Vec::new();
     let mut current = Vec::new();
     for tt in trees {
-        if matches!(tt, TokenTree::Punct(p) if p.as_char() == ',' || p.as_char() == ';') {
+        if matches!(&tt, TokenTree::Punct(p) if p.as_char() == ',' || p.as_char() == ';') {
             if !current.is_empty() {
                 chunks.push(current.drain(..).collect());
             }
         } else {
-            current.push(tt.clone());
+            current.push(tt);
         }
     }
     if !current.is_empty() {
@@ -280,12 +348,11 @@ fn split_token_trees_on_separators(trees: &[TokenTree]) -> Vec<TokenStream> {
     chunks
 }
 
-fn tokens_contain_literal(tokens: &TokenStream, matches: &impl Fn(Literal) -> bool) -> bool {
-    for tt in tokens.clone() {
+fn tokens_contain_literal(tokens: TokenStream, matches: &impl Fn(Literal) -> bool) -> bool {
+    for tt in tokens {
         match tt {
             TokenTree::Group(group) => {
-                let inner = group.stream();
-                if tokens_contain_literal(&inner, matches) {
+                if tokens_contain_literal(group.stream(), matches) {
                     return true;
                 }
             }
@@ -302,7 +369,7 @@ fn tokens_contain_literal(tokens: &TokenStream, matches: &impl Fn(Literal) -> bo
 
 /// يتحقق من وجود سلسلة نصية حرفية تساوي `expected` داخل `&TokenStream`.
 pub(super) fn tokens_contain_lit_str(tokens: &TokenStream, expected: &str) -> bool {
-    tokens_contain_literal(tokens, &|lit| {
+    tokens_contain_literal(tokens.clone(), &|lit| {
         syn::parse2::<syn::LitStr>(TokenStream::from(TokenTree::Literal(lit)))
             .is_ok_and(|lit_str| lit_str.value() == expected)
     })
@@ -314,81 +381,65 @@ pub(crate) struct MacroRuleArm {
     pub(crate) transcriber: TokenStream,
 }
 
-/// يحلّل أذرع `macro_rules!` على المستوى الأعلى من شريحة `proc_macro2::TokenTree`
-/// (دون التأثر بالتعليقات أو السلاسل النصية).
+/// يحلّل أذرع `macro_rules!` على المستوى الأعلى عبر `ParseStream`
+/// (دون التأثر بالتعليقات أو السلاسل النصية ودون بناء `Vec<TokenTree>`).
 pub(crate) fn parse_macro_rules_arms(tokens: &TokenStream) -> Option<Vec<MacroRuleArm>> {
-    let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
-    let mut arms = Vec::new();
-    let mut idx = 0;
-
-    while idx < trees.len() {
-        let TokenTree::Group(matcher_group) = trees.get(idx)? else {
-            return None;
-        };
-        idx += 1;
-
-        let TokenTree::Punct(eq) = trees.get(idx)? else {
-            return None;
-        };
-        let TokenTree::Punct(gt) = trees.get(idx + 1)? else {
-            return None;
-        };
-        if eq.as_char() != '=' || gt.as_char() != '>' {
-            return None;
-        }
-        idx += 2;
-
-        let TokenTree::Group(transcriber_group) = trees.get(idx)? else {
-            return None;
-        };
-        idx += 1;
-
-        if matches!(trees.get(idx), Some(TokenTree::Punct(p)) if p.as_char() == ';') {
-            idx += 1;
-        }
-
-        arms.push(MacroRuleArm {
-            matcher: matcher_group.stream(),
-            transcriber: transcriber_group.stream(),
-        });
-    }
-
-    if arms.is_empty() { None } else { Some(arms) }
+    Parser::parse2(
+        |input: ParseStream<'_>| {
+            let mut arms = Vec::new();
+            while !input.is_empty() {
+                let TokenTree::Group(matcher_group) = input.parse::<TokenTree>()? else {
+                    return Err(input.error("expected macro_rules! matcher group"));
+                };
+                input.parse::<Token![=>]>()?;
+                let TokenTree::Group(transcriber_group) = input.parse::<TokenTree>()? else {
+                    return Err(input.error("expected macro_rules! transcriber group"));
+                };
+                let _ = input.parse::<Token![;]>();
+                arms.push(MacroRuleArm {
+                    matcher: matcher_group.stream(),
+                    transcriber: transcriber_group.stream(),
+                });
+            }
+            if arms.is_empty() {
+                Err(input.error("empty macro_rules! body"))
+            } else {
+                Ok(arms)
+            }
+        },
+        tokens.clone(),
+    )
+    .ok()
 }
 
 /// يتحقق مما إذا كان نمط ذراع `macro_rules!` ذراعًا شاملة تلتهم أي رموز
 /// مثل `($($tokens:tt)*)` أو `($($t:tt)+)` دون بادئة رمزية ثابتة.
 pub(super) fn arm_matcher_is_catchall(matcher: &TokenStream) -> bool {
-    let trees: Vec<TokenTree> = matcher.clone().into_iter().collect();
-    if trees.len() != 3 {
-        return false;
-    }
-    let TokenTree::Punct(dollar) = &trees[0] else {
-        return false;
-    };
-    let TokenTree::Group(group) = &trees[1] else {
-        return false;
-    };
-    let TokenTree::Punct(rep) = &trees[2] else {
-        return false;
-    };
-    if dollar.as_char() != '$'
-        || group.delimiter() != proc_macro2::Delimiter::Parenthesis
-        || !matches!(rep.as_char(), '*' | '+')
-    {
-        return false;
-    }
+    use syn::ext::IdentExt;
 
-    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-    matches!(
-        inner.as_slice(),
-        [
-            TokenTree::Punct(inner_dollar),
-            TokenTree::Ident(_),
-            TokenTree::Punct(colon),
-            TokenTree::Ident(frag),
-        ] if inner_dollar.as_char() == '$' && colon.as_char() == ':' && frag == "tt"
+    Parser::parse2(
+        |input: ParseStream<'_>| {
+            input.parse::<Token![$]>()?;
+            let inner;
+            syn::parenthesized!(inner in input);
+            if input.parse::<Token![*]>().is_err() {
+                input.parse::<Token![+]>()?;
+            }
+            if !input.is_empty() {
+                return Err(input.error("trailing tokens in catchall matcher"));
+            }
+            inner.parse::<Token![$]>()?;
+            let _ = Ident::parse_any(&inner)?;
+            inner.parse::<Token![:]>()?;
+            let frag = Ident::parse_any(&inner)?;
+            if frag != "tt" || !inner.is_empty() {
+                return Err(inner.error("expected :tt fragment"));
+            }
+            Ok(())
+        },
+        matcher.clone(),
     )
+    .is_ok()
 }
 
 /// يتحقق من أن جميع الأذرع التي يطابق نمطها التسلسل `required_matcher_tokens` تسبق

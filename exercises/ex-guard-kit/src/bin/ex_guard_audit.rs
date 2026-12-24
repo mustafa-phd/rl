@@ -27,8 +27,8 @@ enum AuditMode {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct JsonFinding {
-    file: String,
+struct JsonFinding<'a> {
+    file: &'a str,
     line: usize,
     kind: &'static str,
     item_name: String,
@@ -161,9 +161,13 @@ fn run() -> Result<bool, String> {
     files.sort();
     files.dedup();
 
-    let mut findings: Vec<JsonFinding> = Vec::new();
-    for path in &files {
-        let display_path = format_display_path(path, root.as_deref());
+    let display_paths: Vec<String> = files
+        .iter()
+        .map(|path| format_display_path(path, root.as_deref()))
+        .collect();
+    let mut findings: Vec<JsonFinding<'_>> = Vec::new();
+    for (path, display_path) in files.iter().zip(&display_paths) {
+        let display_path = display_path.as_str();
         let raw_src = match fs::read_to_string(path) {
             Ok(s) => s,
             Err(err) => {
@@ -185,7 +189,7 @@ fn run() -> Result<bool, String> {
                 Ok(safety_parsed) => {
                     for f in audit_safety_comments_for_parsed(&raw_src, &safety_parsed) {
                         findings.push(JsonFinding {
-                            file: display_path.clone(),
+                            file: display_path,
                             line: f.line,
                             kind: "missing_safety_comment",
                             item_name: String::new(),
@@ -197,7 +201,7 @@ fn run() -> Result<bool, String> {
                 }
                 Err(err) => {
                     findings.push(JsonFinding {
-                        file: display_path.clone(),
+                        file: display_path,
                         line: 1,
                         kind: "parse_error",
                         item_name: String::new(),
@@ -218,7 +222,7 @@ fn run() -> Result<bool, String> {
                             VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
                         };
                         findings.push(JsonFinding {
-                            file: display_path.clone(),
+                            file: display_path,
                             line: f.line,
                             kind,
                             item_name: f.item_name,
@@ -230,7 +234,7 @@ fn run() -> Result<bool, String> {
                 }
                 Err(err) => {
                     findings.push(JsonFinding {
-                        file: display_path.clone(),
+                        file: display_path,
                         line: 1,
                         kind: "parse_error",
                         item_name: String::new(),
@@ -250,10 +254,10 @@ fn run() -> Result<bool, String> {
     Ok(!findings.is_empty())
 }
 
-fn sort_findings(findings: &mut [JsonFinding]) {
+fn sort_findings(findings: &mut [JsonFinding<'_>]) {
     findings.sort_by(|a, b| {
         a.file
-            .cmp(&b.file)
+            .cmp(b.file)
             .then_with(|| a.line.cmp(&b.line))
             .then_with(|| a.kind.cmp(b.kind))
             .then_with(|| a.item_name.cmp(&b.item_name))
@@ -261,7 +265,7 @@ fn sort_findings(findings: &mut [JsonFinding]) {
     });
 }
 
-fn audit_snippet_safety(raw_src: &str) -> Vec<JsonFinding> {
+fn audit_snippet_safety(raw_src: &str) -> Vec<JsonFinding<'static>> {
     let (src_to_audit, line_offset, parsed) = match ParsedSource::parse_preserving_tests(raw_src) {
         Ok(p) => (raw_src.to_owned(), 0usize, p),
         Err(_) => {
@@ -270,7 +274,7 @@ fn audit_snippet_safety(raw_src: &str) -> Vec<JsonFinding> {
                 Ok(p) => (wrapped, 1usize, p),
                 Err(err) => {
                     return vec![JsonFinding {
-                        file: "<stdin>".to_owned(),
+                        file: "<stdin>",
                         line: 1,
                         kind: "parse_error",
                         item_name: String::new(),
@@ -286,7 +290,7 @@ fn audit_snippet_safety(raw_src: &str) -> Vec<JsonFinding> {
     audit_safety_comments_for_parsed(&src_to_audit, &parsed)
         .into_iter()
         .map(|f| JsonFinding {
-            file: "<stdin>".to_owned(),
+            file: "<stdin>",
             line: f.line.saturating_sub(line_offset).max(1),
             kind: "missing_safety_comment",
             item_name: String::new(),
@@ -297,7 +301,7 @@ fn audit_snippet_safety(raw_src: &str) -> Vec<JsonFinding> {
         .collect()
 }
 
-fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding> {
+fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding<'static>> {
     let (line_offset, parsed) = match ParsedSource::parse(raw_src) {
         Ok(p) => (0usize, p),
         Err(orig_err) => {
@@ -306,7 +310,7 @@ fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding> {
                 Ok(p) => (1usize, p),
                 Err(_) => {
                     return vec![JsonFinding {
-                        file: "<stdin>".to_owned(),
+                        file: "<stdin>",
                         line: 1,
                         kind: "parse_error",
                         item_name: String::new(),
@@ -319,7 +323,7 @@ fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding> {
         }
     };
 
-    let mut findings: Vec<JsonFinding> = audit_parsed_verifiers(&parsed)
+    let mut findings: Vec<JsonFinding<'static>> = audit_parsed_verifiers(&parsed)
         .into_iter()
         .map(|f| {
             let kind = match f.kind {
@@ -327,7 +331,7 @@ fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding> {
                 VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
             };
             JsonFinding {
-                file: "<stdin>".to_owned(),
+                file: "<stdin>",
                 line: f.line.saturating_sub(line_offset).max(1),
                 kind,
                 item_name: f.item_name,
@@ -345,9 +349,9 @@ fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding> {
 // Batch manifest mode (`--batch-stdin`)
 // ---------------------------------------------------------------------------
 
-struct BatchItemOutput {
-    id: String,
-    findings: Vec<JsonFinding>,
+struct BatchItemOutput<'a> {
+    id: &'a str,
+    findings: Vec<JsonFinding<'a>>,
     exercise_inspect: Option<ExerciseInspection>,
     lex: Option<RustLexExport>,
 }
@@ -376,8 +380,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         let id = req
             .get("id")
             .and_then(JsonValue::as_str)
-            .ok_or_else(|| "batch request missing string `id`".to_owned())?
-            .to_owned();
+            .ok_or_else(|| "batch request missing string `id`".to_owned())?;
 
         let checks: Vec<&str> = req
             .get("checks")
@@ -402,7 +405,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                 Ok(s) => s,
                 Err(err) => {
                     outputs.push(BatchItemOutput {
-                        id: id.clone(),
+                        id,
                         findings: vec![JsonFinding {
                             file: id,
                             line: 1,
@@ -450,7 +453,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("safety") {
                 for f in audit_safety_comments_for_parsed(&effective_src, &parsed) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: "missing_safety_comment",
                         item_name: String::new(),
@@ -463,7 +466,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("typestate") {
                 for f in audit_typestate(&parsed, require_inline_mod, check_sealed_unit_markers) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: f.kind.as_str(),
                         item_name: f.item_name,
@@ -476,7 +479,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("jwt") {
                 for f in audit_jwt_claims(&parsed) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: f.kind,
                         item_name: f.item_name,
@@ -489,7 +492,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("ct_helpers") {
                 for f in audit_constant_time_helpers(&parsed) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: f.kind,
                         item_name: f.item_name,
@@ -502,7 +505,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("auth_extractor") {
                 for f in audit_auth_extractor_encapsulation(&parsed) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: f.kind,
                         item_name: f.item_name,
@@ -515,7 +518,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("session_auth") {
                 for f in audit_session_auth_drift(&parsed) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: f.kind,
                         item_name: f.item_name,
@@ -528,7 +531,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("provenance") {
                 for f in audit_provenance_structs(&parsed) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: f.kind,
                         item_name: f.item_name,
@@ -541,7 +544,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             if want("from_request_parts") {
                 for f in audit_from_request_parts_raw_headers(&parsed) {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: f.line.saturating_sub(line_offset).max(1),
                         kind: f.kind,
                         item_name: f.item_name,
@@ -579,7 +582,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
                         };
                         findings.push(JsonFinding {
-                            file: id.clone(),
+                            file: id,
                             line: f.line,
                             kind,
                             item_name: f.item_name,
@@ -591,7 +594,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                 }
                 Err(err) => {
                     findings.push(JsonFinding {
-                        file: id.clone(),
+                        file: id,
                         line: 1,
                         kind: "parse_error",
                         item_name: String::new(),
@@ -624,9 +627,9 @@ fn format_display_path(path: &Path, root: Option<&Path>) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
-fn push_json_finding(out: &mut String, f: &JsonFinding) {
+fn push_json_finding(out: &mut String, f: &JsonFinding<'_>) {
     out.push_str("{\"file\":");
-    push_json_str(out, &f.file);
+    push_json_str(out, f.file);
     out.push_str(",\"line\":");
     out.push_str(&f.line.to_string());
     out.push_str(",\"kind\":");
@@ -647,7 +650,7 @@ fn push_json_finding(out: &mut String, f: &JsonFinding) {
     out.push('}');
 }
 
-fn render_json(files_audited: usize, findings: &[JsonFinding]) -> String {
+fn render_json(files_audited: usize, findings: &[JsonFinding<'_>]) -> String {
     let mut out = String::new();
     out.push_str("{\"schema_version\":1,\"files_audited\":");
     out.push_str(&files_audited.to_string());
@@ -688,7 +691,7 @@ fn push_pair_array(out: &mut String, items: &[(String, String)]) {
     out.push(']');
 }
 
-fn render_batch_json(outputs: &[BatchItemOutput]) -> String {
+fn render_batch_json(outputs: &[BatchItemOutput<'_>]) -> String {
     let mut out = String::new();
     out.push_str("{\"schema_version\":1,\"results\":[");
     for (idx, item) in outputs.iter().enumerate() {
@@ -696,7 +699,7 @@ fn render_batch_json(outputs: &[BatchItemOutput]) -> String {
             out.push(',');
         }
         out.push_str("{\"id\":");
-        push_json_str(&mut out, &item.id);
+        push_json_str(&mut out, item.id);
         out.push_str(",\"findings\":[");
         for (f_idx, f) in item.findings.iter().enumerate() {
             if f_idx > 0 {

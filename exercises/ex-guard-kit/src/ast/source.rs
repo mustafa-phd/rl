@@ -2,8 +2,8 @@
 //! واستعلامات الدوال والسمات والـ `use` والماكرو والاستدعاءات وStrict Provenance.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,15 +36,11 @@ use super::walker::{
 
 static PARSE_CALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-enum ParseCfgPolicy {
-    Standard,
-    TestHarnessDrill,
-}
+/// الحد الأقصى لعدد المصادر المخبّأة محليًا للخيط داخل `PARSED_SOURCE_CACHE`.
+pub const MAX_CACHED_SOURCES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 struct SourceCacheKey {
-    policy: ParseCfgPolicy,
     content_hash: u64,
     len: usize,
 }
@@ -54,9 +50,61 @@ struct SourceCacheEntry {
     parsed: ParsedSource,
 }
 
+#[derive(Default)]
+struct BoundedSourceCache {
+    order: VecDeque<SourceCacheKey>,
+    entries: HashMap<SourceCacheKey, Vec<SourceCacheEntry>>,
+    len: usize,
+}
+
+impl BoundedSourceCache {
+    fn get(&self, key: SourceCacheKey, raw_src: &str) -> Option<ParsedSource> {
+        self.entries
+            .get(&key)
+            .and_then(|bucket| {
+                bucket
+                    .iter()
+                    .find(|entry| entry.raw_src.as_ref() == raw_src)
+            })
+            .map(|entry| entry.parsed.clone())
+    }
+
+    fn insert(&mut self, key: SourceCacheKey, raw_src: &str, parsed: ParsedSource) {
+        while self.len >= MAX_CACHED_SOURCES {
+            let Some(oldest_key) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(bucket) = self.entries.get_mut(&oldest_key) {
+                if bucket.len() <= 1 {
+                    self.entries.remove(&oldest_key);
+                } else {
+                    bucket.remove(0);
+                }
+                self.len -= 1;
+            }
+        }
+        self.order.push_back(key);
+        self.entries.entry(key).or_default().push(SourceCacheEntry {
+            raw_src: Rc::from(raw_src),
+            parsed,
+        });
+        self.len += 1;
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.entries.clear();
+        self.len = 0;
+    }
+}
+
 thread_local! {
-    static PARSED_SOURCE_CACHE: RefCell<HashMap<SourceCacheKey, Vec<SourceCacheEntry>>> =
-        RefCell::new(HashMap::new());
+    static PARSED_SOURCE_CACHE: RefCell<BoundedSourceCache> =
+        RefCell::new(BoundedSourceCache::default());
 }
 
 fn hash_source(raw_src: &str) -> u64 {
@@ -120,17 +168,27 @@ impl ParsedSource {
         Self::parse_with_cfg_policy(raw_src, true)
     }
 
-    /// يحلّل شيفرة Rust 2024 مع ذاكرة تخبئة محلية للخيط (`thread_local` + `Rc`) مفهرسة
-    /// بسياسة `#[cfg]` وبصمة المحتوى ومطابقة المصدر الحرفية، بحيث تعيد الضربات المتكررة
-    /// استنساخ `Rc` بزمن ثابت `O(1)` دون إعادة استدعاء `syn::parse_file`.
-    pub fn parse_cached(raw_src: &str) -> Result<Self, String> {
-        Self::parse_cached_with_policy(raw_src, ParseCfgPolicy::Standard)
-    }
+    /// الحد الأقصى لعدد المصادر المخبّأة محليًا للخيط داخل `PARSED_SOURCE_CACHE`.
+    pub const MAX_CACHED_SOURCES: usize = MAX_CACHED_SOURCES;
 
-    /// نسخة مخبّأة محليًا للخيط من [`Self::parse_for_test_harness_drill`] لملفات التدريب
-    /// التي تُترجَم داخل سائق `--cfg test` وتتضمّن `#[cfg(not(test))]`.
-    pub fn parse_cached_for_test_harness(raw_src: &str) -> Result<Self, String> {
-        Self::parse_cached_with_policy(raw_src, ParseCfgPolicy::TestHarnessDrill)
+    /// يحلّل شيفرة Rust 2024 مع ذاكرة تخبئة محدودة محلية للخيط (`thread_local` + `Rc`)
+    /// مفهرسة ببصمة المحتوى ومطابقة المصدر الحرفية وبسعة قصوى [`Self::MAX_CACHED_SOURCES`]
+    /// مع إخلاء حتمي بزمن ثابت `O(1)` عبر `VecDeque` + `HashMap`.
+    pub fn parse_cached(raw_src: &str) -> Result<Self, String> {
+        let key = SourceCacheKey {
+            content_hash: hash_source(raw_src),
+            len: raw_src.len(),
+        };
+
+        if let Some(hit) = PARSED_SOURCE_CACHE.with(|cache| cache.borrow().get(key, raw_src)) {
+            return Ok(hit);
+        }
+
+        let parsed = Self::parse_with_cfg_policy(raw_src, false)?;
+        PARSED_SOURCE_CACHE.with(|cache| {
+            cache.borrow_mut().insert(key, raw_src, parsed.clone());
+        });
+        Ok(parsed)
     }
 
     /// يحلّل شيفرة Rust 2024 عبر الذاكرة المخبّأة للخيط أو يذعر برسالة واضحة عند فشل التحليل.
@@ -150,42 +208,6 @@ impl ParsedSource {
         })
     }
 
-    fn parse_cached_with_policy(raw_src: &str, policy: ParseCfgPolicy) -> Result<Self, String> {
-        let key = SourceCacheKey {
-            policy,
-            content_hash: hash_source(raw_src),
-            len: raw_src.len(),
-        };
-
-        if let Some(hit) = PARSED_SOURCE_CACHE.with(|cache| {
-            cache
-                .borrow()
-                .get(&key)
-                .and_then(|entries| {
-                    entries
-                        .iter()
-                        .find(|entry| entry.raw_src.as_ref() == raw_src)
-                })
-                .map(|entry| entry.parsed.clone())
-        }) {
-            return Ok(hit);
-        }
-
-        let allow_cfg_not_test = matches!(policy, ParseCfgPolicy::TestHarnessDrill);
-        let parsed = Self::parse_with_cfg_policy(raw_src, allow_cfg_not_test)?;
-        PARSED_SOURCE_CACHE.with(|cache| {
-            cache
-                .borrow_mut()
-                .entry(key)
-                .or_default()
-                .push(SourceCacheEntry {
-                    raw_src: Rc::from(raw_src),
-                    parsed: parsed.clone(),
-                });
-        });
-        Ok(parsed)
-    }
-
     fn parse_with_cfg_policy(raw_src: &str, allow_cfg_not_test: bool) -> Result<Self, String> {
         PARSE_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut file = syn::parse_file(raw_src)
@@ -201,6 +223,18 @@ impl ParsedSource {
     #[doc(hidden)]
     pub fn __parse_call_count() -> u64 {
         PARSE_CALL_COUNT.load(Ordering::Relaxed)
+    }
+
+    /// يعيد عدد الإدخالات الحالية في ذاكرة التخبئة المحلية للخيط (مخصص لاختبارات الانحدار).
+    #[doc(hidden)]
+    pub fn __cache_len() -> usize {
+        PARSED_SOURCE_CACHE.with(|cache| cache.borrow().len())
+    }
+
+    /// يفرغ ذاكرة التخبئة المحلية للخيط (مخصص لاختبارات الانحدار الحتمية).
+    #[doc(hidden)]
+    pub fn __clear_cache() {
+        PARSED_SOURCE_CACHE.with(|cache| cache.borrow_mut().clear());
     }
 
     /// يحلّل شيفرة Rust 2024 أو يذعر برسالة واضحة عند فشل التحليل.

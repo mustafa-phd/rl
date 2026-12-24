@@ -126,13 +126,14 @@ fn scan_paired_impls(
                         });
                     }
                     if dst_info.has_pub_field {
+                        let detail = format!(
+                            "typestate target struct '{dst}' must not expose `pub` fields (or tag intentional demos with `// typestate-lint: allow`)"
+                        );
                         findings.push(TypestateAuditFinding {
                             kind: TypestateAuditKind::TransitionTargetPublicField,
                             line: dst_info.line,
-                            item_name: dst.clone(),
-                            detail: format!(
-                                "typestate target struct '{dst}' must not expose `pub` fields (or tag intentional demos with `// typestate-lint: allow`)"
-                            ),
+                            item_name: dst,
+                            detail,
                         });
                     }
                 }
@@ -269,14 +270,15 @@ fn check_public_constructible_markers(
                     }
                 };
                 if publicly_constructible {
+                    let detail = format!(
+                        "sealed typestate marker '{name}' uses a publicly constructible marker struct instead of a private-field zero-byte tuple struct (`pub struct {name}(());`) (or tag intentional demos with `// typestate-lint: allow`)"
+                    );
                     reported.insert(name.clone());
                     findings.push(TypestateAuditFinding {
                         kind: TypestateAuditKind::PubliclyConstructibleMarker,
                         line: st.ident.span().start().line,
-                        item_name: name.clone(),
-                        detail: format!(
-                            "sealed typestate marker '{name}' uses a publicly constructible marker struct instead of a private-field zero-byte tuple struct (`pub struct {name}(());`) (or tag intentional demos with `// typestate-lint: allow`)"
-                        ),
+                        item_name: name,
+                        detail,
                     });
                 }
             }
