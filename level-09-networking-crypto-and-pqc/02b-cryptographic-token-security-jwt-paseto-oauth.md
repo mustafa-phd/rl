@@ -34,7 +34,7 @@
 
 - **تثبيت الخوارزمية والمفتاح خارج الترويسة:** تجاهل `header.alg` في اختيار الخوارزمية وثبّت سياسة سماح صريحة (`Validation::new(Algorithm::EdDSA)` أو `AlgorithmPolicy::AllowList`) مع ربط كل `kid` بنوع مفتاحه قبل لمس `JWKS`، ورفض `alg: none` و`jku`/`x5u` غير المثبّتة بـ `https://` و`jwk` المضمَّنة.
 - **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]` على الترويسة، وارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`) وكذلك `crit: []` أو أي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، مع تطبيع `header.typ` (إزالة بادئة `application/` وفق **RFC 9068**).
-- **الاتساق الزمني والمرجع القياسي للهجمات:** ألزم `iss`/`aud`/`exp`/`nbf`/`iat` بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` (عبر `saturating_add`/`saturating_sub`)؛ وللمصفوفة الكاملة لهجمات `JWT` وتفصيل واجهة [`token-primitives`](../examples/token-primitives/src/jwt.rs) راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+- **الاتساق الزمني والمرجع القياسي للهجمات:** ألزم `iss`/`aud`/`exp`/`nbf`/`iat` بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` (عبر `saturating_add`/`saturating_sub`)؛ وللمصفوفة الكاملة لهجمات `JWT` وتفصيل واجهة [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
 قبل الانتقال إلى مثال `jsonwebtoken` الكامل، تختصر الشيفرة الذرية التالية قاعدة **تثبيت الخوارزمية خارج الترويسة** بـ `std` فقط؛ إذ ترفض `alg: none` وأي خوارزمية تخالف السياسة المثبّتة مسبقًا:
 

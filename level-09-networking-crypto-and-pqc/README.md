@@ -45,11 +45,11 @@
 
 - مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، محلّلات `ELF64`/`PE`، آلة البايت كود `binary_vm`، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
 - مختبر أهداف الاختبار العشوائي الخام والواعية بالبنية (`Arbitrary`) والأوراكل التفاضلية واختبارات التراجع الحتمية (مرجع مقارنة): [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/)
-- مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
-- مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
+- مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle`، و`AesGcmNonceCounter`/`AesGcmOutboundNonce`/`AesGcmInboundNonce`، وميزة `hmac-framing` الاختيارية لوحدة `hmac_framing` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
+- مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، `CanonicalEd25519Key`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
 
 ```bash
-cargo test --manifest-path examples/Cargo.toml -p secret-primitives
+cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives --all-features
 cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc
 cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz
 cargo test --manifest-path examples/Cargo.toml -p token-primitives
@@ -58,7 +58,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 44 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا فاشلًا عمدًا** (تشمل التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و`PAE`/`JWT`/`PKCE`، إلى جانب اختبارات التكامل الـ 3 في `tests/tlv_differential.rs` واختبارات مشروع المرحلة `src/milestone.rs` واختبار ملفات التشخيص الـ 4 في `drills/`).
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا** (40 وحدة و4 تكامل: التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و`PAE`/`JWT`/`PKCE`، مع اختبارات مشروع المرحلة `src/milestone.rs`، واختبار ملفات التشخيص الـ 4 في `tests/drills.rs`، و3 اختبارات تكامل في `tests/tlv_differential.rs` تتضمّن اختبارين ذاتيين لحراس AST يتحققان من الحراس ثم يرفضان الكود الابتدائي).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -79,7 +79,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (بما فيها اختبارات `milestone.rs` و`drills_compile_and_pass` و`tests/tlv_differential.rs`) دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (40 وحدة و4 تكامل تشمل `milestone.rs` و`drills_compile_and_pass` و`tests/tlv_differential.rs` باختبارَي حراس AST الذاتيين) دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.
