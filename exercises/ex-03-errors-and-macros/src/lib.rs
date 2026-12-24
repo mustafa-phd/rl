@@ -1081,20 +1081,24 @@ mod tests {
             );
         }
 
-        // التحقق من قبول الحلول الاصطلاحية الصالحة للتدريبين 02 و04
-        let valid_drill_02 = "macro_rules! cron_tasks { (@munch $out:ident;) => {}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { $out.push((stringify!($job), 0)); cron_tasks!(@munch $out; $($rest)*); }; (@munch $out:ident; every $secs:expr => $job:ident; $($rest:tt)*) => { $out.push((stringify!($job), $secs)); cron_tasks!(@munch $out; $($rest)*); }; ($($tokens:tt)*) => {{ let mut schedule = Vec::new(); cron_tasks!(@munch schedule; $($tokens)*); schedule }}; } fn main() { let jobs = cron_tasks! { once bootstrap; every 60 => heartbeat; }; assert_eq!(jobs, vec![(\"bootstrap\", 0), (\"heartbeat\", 60)]); }";
+        // التحقق من قبول البنى النحوية الصالحة للتدريبين 02 و04 (مقاطع AST تركيبية غير قابلة للترجمة المنفردة)
+        let tt_muncher_fragment = "macro_rules! cron_tasks { (@munch $out:ident;) => {}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { stub_push($out, stringify!($job)); cron_tasks!(@munch $out; $($rest)*); }; (@munch $out:ident; every $secs:expr => $job:ident; $($rest:tt)*) => { stub_push($out, stringify!($job), $secs); cron_tasks!(@munch $out; $($rest)*); }; ($($tokens:tt)*) => {{ let mut schedule = stub_schedule(); cron_tasks!(@munch schedule; $($tokens)*); schedule }}; } fn main() { let jobs = cron_tasks! { once bootstrap; every 60 => heartbeat; }; assert_eq!(jobs, stub_expected(\"bootstrap\", \"heartbeat\")); }";
         assert!(
-            verify_drill_source_invariants("02_tt_muncher_order.rs", valid_drill_02).is_ok(),
-            "self-check: valid TT-muncher arm order must be accepted"
+            verify_drill_source_invariants("02_tt_muncher_order.rs", tt_muncher_fragment).is_ok(),
+            "self-check: valid TT-muncher arm order fragment must be accepted"
         );
 
-        for valid_04 in [
-            "use std::collections::BTreeSet; use std::fmt; struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { for (i, tag) in self.0.iter().enumerate() { if i > 0 { write!(f, \" | \")?; } write!(f, \"{tag}\")?; } Ok(()) } } fn main() { let tags = TagList(BTreeSet::from([\"gamma\", \"alpha\", \"beta\"])); assert_eq!(tags.to_string(), \"alpha | beta | gamma\"); }",
-            "use std::collections::BTreeSet; use std::fmt; struct TagList { inner: BTreeSet<&'static str> } impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"{}\", self.inner.iter().copied().collect::<Vec<_>>().join(\" | \")) } } fn main() { let tags = TagList { inner: BTreeSet::from([\"gamma\", \"alpha\", \"beta\"]) }; let rendered = format!(\"{tags}\"); assert_eq!(rendered, \"alpha | beta | gamma\"); }",
+        for newtype_display_fragment in [
+            "struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { stub_fmt(&self.0, f) } } fn main() { let tags = TagList(stub_tags()); assert_eq!(tags.to_string(), \"alpha | beta | gamma\"); }",
+            "struct TagList { inner: BTreeSet<&'static str> } impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { stub_fmt(&self.inner, f) } } fn main() { let tags = TagList { inner: stub_tags() }; let rendered = format!(\"{tags}\"); assert_eq!(rendered, \"alpha | beta | gamma\"); }",
         ] {
             assert!(
-                verify_drill_source_invariants("04_orphan_rule_newtype.rs", valid_04).is_ok(),
-                "self-check: valid local newtype Display solution must be accepted: {valid_04}"
+                verify_drill_source_invariants(
+                    "04_orphan_rule_newtype.rs",
+                    newtype_display_fragment
+                )
+                .is_ok(),
+                "self-check: valid local newtype Display fragment must be accepted: {newtype_display_fragment}"
             );
         }
 

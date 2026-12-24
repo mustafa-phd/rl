@@ -7367,14 +7367,18 @@ def verify_no_exercise_test_fallback_engines(
                 )
 
 
+_DRILL_SUITE_FAILED_FILE_RE = re.compile(r"\[([^\[\]\s]+\.rs)\]")
+
+
 def verify_drill_stub_rejection(
     repo_root: pathlib.Path,
     errors: List[str],
     verbose: bool = False,
 ) -> None:
-    """Copy `exercises/` to a temp dir, replace every `drills/*.rs` with an empty stub
-    (`fn main() {}` or `#![no_std]`), and assert `cargo test -p <crate> drills_compile_and_pass`
-    fails for every crate with drills."""
+    """Copy `exercises/` to a temp dir, pre-build test binaries once into a shared
+    `--target-dir`, then stub ONE `drills/*.rs` file at a time (`fn main() {}` or
+    `#![no_std]`), restore it in `try/finally`, and assert `cargo test -p <crate>
+    drills_compile_and_pass` rejects that specific stubbed drill."""
     exercises_dir = repo_root / "exercises"
     if not (exercises_dir / "Cargo.toml").is_file():
         return
@@ -7391,7 +7395,7 @@ def verify_drill_stub_rejection(
         tmp_manifest = tmp_exercises / "Cargo.toml"
         has_lockfile = (tmp_exercises / "Cargo.lock").is_file()
 
-        crates_with_drills: List[Tuple[str, str]] = []
+        crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
         for crate_dir in sorted(tmp_exercises.iterdir()):
             if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
                 continue
@@ -7409,14 +7413,36 @@ def verify_drill_stub_rejection(
                 if m:
                     pkg_name = m.group(1)
 
-            for df in drill_files:
-                original = df.read_text(encoding="utf-8")
-                stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
-                df.write_text(stub, encoding="utf-8")
+            crates_with_drills.append((crate_dir.name, pkg_name, drill_files))
 
-            crates_with_drills.append((crate_dir.name, pkg_name))
+        if not crates_with_drills:
+            return
 
-        for crate_dir_name, pkg_name in crates_with_drills:
+        # Pre-build workspace test binaries once into the shared target-dir so the
+        # per-drill stub loop only executes already-compiled test binaries.
+        prebuild_cmd = ["cargo", "test"]
+        if has_lockfile:
+            prebuild_cmd.append("--locked")
+        prebuild_cmd.extend(
+            [
+                "--manifest-path",
+                str(tmp_manifest),
+                "--target-dir",
+                str(shared_target_dir),
+                "--workspace",
+                "--no-run",
+            ]
+        )
+        try:
+            subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            errors.append(
+                "exercises: drill-stub-rejection lint: pre-building workspace test binaries "
+                "with `cargo test --workspace --no-run` timed out after 600s"
+            )
+            return
+
+        for crate_dir_name, pkg_name, drill_files in crates_with_drills:
             cmd = ["cargo", "test"]
             if has_lockfile:
                 cmd.append("--locked")
@@ -7431,26 +7457,43 @@ def verify_drill_stub_rejection(
                     "drills_compile_and_pass",
                 ]
             )
-            try:
-                comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-            except subprocess.TimeoutExpired:
-                errors.append(
-                    f"exercises/{crate_dir_name}: drill-stub-rejection lint: "
-                    "`cargo test drills_compile_and_pass` timed out after 300s"
-                )
-                continue
+            for df in drill_files:
+                original = df.read_text(encoding="utf-8")
+                stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
+                try:
+                    df.write_text(stub, encoding="utf-8")
+                    try:
+                        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                    except subprocess.TimeoutExpired:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            "`cargo test drills_compile_and_pass` timed out after 300s"
+                        )
+                        continue
 
-            if comp.returncode == 0:
-                errors.append(
-                    f"exercises/{crate_dir_name}: drill-stub-rejection lint: "
-                    "`drills_compile_and_pass` unexpectedly passed when all drills/*.rs were "
-                    "replaced with empty stubs"
-                )
-            elif verbose:
-                print(
-                    f"  [OK drill-stub-rejection] exercises/{crate_dir_name} ({pkg_name}): "
-                    "empty stubs rejected as expected"
-                )
+                    if comp.returncode == 0:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            f"`drills_compile_and_pass` unexpectedly passed when `{df.name}` was "
+                            "replaced with an empty stub"
+                        )
+                        continue
+
+                    combined_out = (comp.stdout or "") + "\n" + (comp.stderr or "")
+                    reported_failed = set(_DRILL_SUITE_FAILED_FILE_RE.findall(combined_out))
+                    if reported_failed and df.name not in reported_failed:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            f"unguarded sibling drill `{df.name}` was not rejected when replaced "
+                            f"with an empty stub (only {sorted(reported_failed)} failed)"
+                        )
+                    elif verbose:
+                        print(
+                            f"  [OK drill-stub-rejection] exercises/{crate_dir_name}/drills/{df.name} "
+                            f"({pkg_name}): empty stub rejected as expected"
+                        )
+                finally:
+                    df.write_text(original, encoding="utf-8")
 
 
 _HASH_DOS_LOOKUP_O_N2_RE = re.compile(
@@ -7967,7 +8010,17 @@ def verify_level08_abi_and_anti_spoilers(
 
 
 _EMBEDDED_DRILL_SOLUTION_RE = re.compile(
-    r"\b(?:let|const|static)\s+(valid_0\d+|valid_drill\d+)\b"
+    r"\b(?:let(?:\s+mut)?|const|static|for)\s+"
+    r"(valid_(?:0\d+|drill[A-Za-z0-9_]*|solution[A-Za-z0-9_]*)"
+    r"|(?:drill_?\d+[A-Za-z0-9_]*|[A-Za-z0-9_]*drill[A-Za-z0-9_]*)_(?:valid[A-Za-z0-9_]*|ok)"
+    r"|(?:solution|answer|snippet|sample|fixture|case)_(?:valid|ok))\b"
+)
+_BINDING_START_RE = re.compile(
+    r"\b(?:let(?:\s+mut)?|const|static|for)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_NEGATIVE_FIXTURE_BINDING_RE = re.compile(
+    r"(?:bypass|tamper|invalid|missing|wrong|decoy|spoof|private|forged|broken|bad)",
+    re.I,
 )
 _EX05_SRC_DRILL_HARNESS_RE = re.compile(
     r"\bfn\s+(assert_drill_harness_self_checks|verify_drill_source_invariants)\b"
@@ -7981,11 +8034,112 @@ _DRILL_SYMBOL_IGNORED_NAMES: frozenset[str] = frozenset(
 )
 
 
-def _extract_multiline_raw_strings(code: str) -> List[Tuple[int, str]]:
-    """Extract `(line_no, inner_text)` for multiline Rust raw strings (`r#\"...\"#`), skipping comments."""
-    results: List[Tuple[int, str]] = []
+def _unescape_rust_string_body(inner: str) -> str:
+    """Decode common Rust string literal escapes (`\\n`, `\\r`, `\\t`, `\\\"`, `\\\\`, `\\'`, line continuations)."""
+    out: List[str] = []
+    k = 0
+    length = len(inner)
+    while k < length:
+        if inner[k] == "\\" and k + 1 < length:
+            nxt = inner[k + 1]
+            if nxt == "n":
+                out.append("\n")
+                k += 2
+            elif nxt == "r":
+                out.append("\r")
+                k += 2
+            elif nxt == "t":
+                out.append("\t")
+                k += 2
+            elif nxt == '"':
+                out.append('"')
+                k += 2
+            elif nxt == "\\":
+                out.append("\\")
+                k += 2
+            elif nxt == "'":
+                out.append("'")
+                k += 2
+            elif nxt == "0":
+                out.append("\0")
+                k += 2
+            elif nxt == "\n":
+                k += 2
+                while k < length and inner[k] in " \t\r":
+                    k += 1
+            else:
+                out.append(inner[k : k + 2])
+                k += 2
+        else:
+            out.append(inner[k])
+            k += 1
+    return "".join(out)
+
+
+def _skip_rust_ws_and_comments(code: str, pos: int) -> int:
+    """Advance `pos` past ASCII whitespace, `//` line comments, and nested `/* */` block comments."""
+    n = len(code)
+    while pos < n:
+        ch = code[pos]
+        if ch.isspace():
+            pos += 1
+        elif ch == "/" and pos + 1 < n and code[pos + 1] == "/":
+            pos += 2
+            while pos < n and code[pos] != "\n":
+                pos += 1
+        elif ch == "/" and pos + 1 < n and code[pos + 1] == "*":
+            pos += 2
+            depth = 1
+            while pos < n and depth > 0:
+                if code[pos] == "/" and pos + 1 < n and code[pos + 1] == "*":
+                    depth += 1
+                    pos += 2
+                elif code[pos] == "*" and pos + 1 < n and code[pos + 1] == "/":
+                    depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+        else:
+            break
+    return pos
+
+
+def _decode_rust_string_at(code: str, pos: int) -> Optional[Tuple[int, str, str]]:
+    """Decode a normal (`\"...\"`) or raw (`r#\"...\"#`) Rust string starting at `pos`.
+
+    Returns `(end_pos, kind, decoded_text)` where `kind` is `'raw'` or `'str'`, or `None`.
+    """
+    n = len(code)
+    if pos >= n:
+        return None
+    ch = code[pos]
+    if ch == "r":
+        raw_end = _scan_raw_string_end(code, pos)
+        if raw_end is not None:
+            quote_pos = code.find('"', pos, raw_end)
+            if quote_pos != -1:
+                hash_count = quote_pos - (pos + 1)
+                return raw_end, "raw", code[quote_pos + 1 : raw_end - 1 - hash_count]
+    if ch == '"':
+        str_end = _scan_normal_string_end(code, pos)
+        if str_end is not None:
+            return str_end, "str", _unescape_rust_string_body(code[pos + 1 : str_end - 1])
+    return None
+
+
+def _extract_drill_string_candidates(
+    code: str,
+) -> List[Tuple[int, str, str, Optional[str]]]:
+    """Extract `(line_no, kind, decoded_text, binding_name)` for Rust string literals
+    (single-line/multiline normal strings, raw strings, and folded `concat!(...)` macros),
+    skipping `//` and nested `/* */` comments."""
+    results: List[Tuple[int, str, str, Optional[str]]] = []
     n = len(code)
     i = 0
+    current_binding: Optional[str] = None
+    paren_depth = 0
+    bracket_depth = 0
+
     while i < n:
         ch = code[i]
         if ch == "/" and i + 1 < n and code[i + 1] == "/":
@@ -8006,22 +8160,79 @@ def _extract_multiline_raw_strings(code: str) -> List[Tuple[int, str]]:
                 else:
                     i += 1
             continue
+
+        # Track enclosing `let` / `const` / `static` / `for` binding names at top of statement.
+        if (
+            paren_depth == 0
+            and bracket_depth == 0
+            and ch in ("l", "c", "s", "f")
+            and (i == 0 or not _is_ident_char(code[i - 1]))
+        ):
+            bm = _BINDING_START_RE.match(code, i)
+            if bm is not None:
+                current_binding = bm.group(1)
+                i = bm.end()
+                continue
+
+        # Fold `concat!(...)` / `concat![...]` / `concat!{...}` string literal macros.
+        if (
+            ch == "c"
+            and code[i : i + 6] == "concat"
+            and (i == 0 or not _is_ident_char(code[i - 1]))
+            and (i + 6 == n or not _is_ident_char(code[i + 6]))
+        ):
+            j = _skip_rust_ws_and_comments(code, i + 6)
+            if j < n and code[j] == "!":
+                j = _skip_rust_ws_and_comments(code, j + 1)
+                if j < n and code[j] in ("(", "[", "{"):
+                    close_ch = {"(": ")", "[": "]", "{": "}"}[code[j]]
+                    j += 1
+                    parts: List[str] = []
+                    valid_concat = True
+                    while j < n:
+                        j = _skip_rust_ws_and_comments(code, j)
+                        if j < n and code[j] == close_ch:
+                            j += 1
+                            break
+                        decoded = _decode_rust_string_at(code, j)
+                        if decoded is None:
+                            valid_concat = False
+                            break
+                        j, _, txt = decoded
+                        parts.append(txt)
+                        j = _skip_rust_ws_and_comments(code, j)
+                        if j < n and code[j] == ",":
+                            j += 1
+                        elif j < n and code[j] == close_ch:
+                            j += 1
+                            break
+                        else:
+                            valid_concat = False
+                            break
+                    if valid_concat and parts:
+                        line_no = code.count("\n", 0, i) + 1
+                        results.append((line_no, "concat", "".join(parts), current_binding))
+                        i = j
+                        continue
+
         if ch in ("r", "b", "c"):
             raw_end = _scan_raw_string_end(code, i)
             if raw_end is not None:
                 if ch == "r":
-                    quote_pos = code.find('"', i, raw_end)
-                    if quote_pos != -1:
-                        hash_count = quote_pos - (i + 1)
-                        inner = code[quote_pos + 1 : raw_end - 1 - hash_count]
-                        if "\n" in inner:
-                            line_no = code.count("\n", 0, i) + 1
-                            results.append((line_no, inner))
+                    decoded = _decode_rust_string_at(code, i)
+                    if decoded is not None:
+                        line_no = code.count("\n", 0, i) + 1
+                        results.append((line_no, "raw", decoded[2], current_binding))
                 i = raw_end
                 continue
         if ch in ('"', "b", "c"):
             str_end = _scan_normal_string_end(code, i)
             if str_end is not None:
+                if ch == '"':
+                    decoded = _decode_rust_string_at(code, i)
+                    if decoded is not None:
+                        line_no = code.count("\n", 0, i) + 1
+                        results.append((line_no, "str", decoded[2], current_binding))
                 i = str_end
                 continue
         if ch in ("'", "b"):
@@ -8029,8 +8240,57 @@ def _extract_multiline_raw_strings(code: str) -> List[Tuple[int, str]]:
             if char_end is not None:
                 i = char_end
                 continue
+
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch in (";", "{", "}") and paren_depth == 0 and bracket_depth == 0:
+            current_binding = None
         i += 1
     return results
+
+
+def _extract_multiline_raw_strings(code: str) -> List[Tuple[int, str]]:
+    """Extract `(line_no, inner_text)` for multiline Rust raw strings (`r#\"...\"#`), skipping comments."""
+    return [
+        (line_no, body)
+        for line_no, kind, body, _ in _extract_drill_string_candidates(code)
+        if kind == "raw" and "\n" in body
+    ]
+
+
+def _collect_crate_drill_metadata(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Tuple[Dict[str, str], Set[str], Dict[str, Set[str]]]:
+    """Collect `(symbol_to_drill, lib_drill_paths, drill_to_symbols)` for `crate_dir/drills/*.rs`."""
+    drills_dir = crate_dir / "drills"
+    symbols: Dict[str, str] = {}
+    lib_drills: Set[str] = set()
+    drill_symbols: Dict[str, Set[str]] = {}
+    if not drills_dir.is_dir():
+        return symbols, lib_drills, drill_symbols
+    for drill_file in sorted(drills_dir.glob("*.rs")):
+        if not drill_file.is_file():
+            continue
+        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        raw_text = drill_file.read_text(encoding="utf-8")
+        masked = _mask_rust_strings_and_comments(raw_text)
+        if not _RAW_DRILL_FN_MAIN_RE.search(masked):
+            lib_drills.add(rel_drill)
+        file_syms: Set[str] = set()
+        for match in _DRILL_DEFINED_ITEM_RE.finditer(masked):
+            sym = match.group(1)
+            if sym not in _DRILL_SYMBOL_IGNORED_NAMES:
+                symbols.setdefault(sym, rel_drill)
+                file_syms.add(sym)
+        drill_symbols[rel_drill] = file_syms
+    return symbols, lib_drills, drill_symbols
 
 
 def _collect_crate_drill_symbols(
@@ -8038,19 +8298,7 @@ def _collect_crate_drill_symbols(
     repo_root: pathlib.Path,
 ) -> Dict[str, str]:
     """Collect `{symbol: rel_drill_path}` for non-trivial items defined in `crate_dir/drills/*.rs`."""
-    drills_dir = crate_dir / "drills"
-    symbols: Dict[str, str] = {}
-    if not drills_dir.is_dir():
-        return symbols
-    for drill_file in sorted(drills_dir.glob("*.rs")):
-        if not drill_file.is_file():
-            continue
-        rel_drill = drill_file.relative_to(repo_root).as_posix()
-        masked = _mask_rust_strings_and_comments(drill_file.read_text(encoding="utf-8"))
-        for match in _DRILL_DEFINED_ITEM_RE.finditer(masked):
-            sym = match.group(1)
-            if sym not in _DRILL_SYMBOL_IGNORED_NAMES:
-                symbols.setdefault(sym, rel_drill)
+    symbols, _, _ = _collect_crate_drill_metadata(crate_dir, repo_root)
     return symbols
 
 
@@ -8079,11 +8327,12 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
     errors: List[str],
     tmp_dir: Optional[pathlib.Path] = None,
 ) -> None:
-    """Reject embedded drill solution bindings (`valid_0*` / `valid_drill*`) across
-    `exercises/*/{src,tests}/`, detect working `rustc --edition 2024` raw-string drill
-    solutions in `exercises/*/{src,tests}/`, ensure `exercises/ex-05-web-db/src/` stays free of
-    the drill harness engine, and prevent Level 5 lessons from mirroring `ex-05-web-db`
-    auth stubs or drill solutions."""
+    """Reject embedded drill solution bindings (`valid_*` / `*_valid` / `*_ok` in drill
+    contexts) across `exercises/*/{src,tests}/`, detect working `rustc --edition 2024`
+    drill solutions embedded in single-line strings, raw strings, or `concat!(...)` macros
+    (including `#![no_std]` library drills probed with `--crate-type lib`), ensure
+    `exercises/ex-05-web-db/src/` stays free of the drill harness engine, and prevent
+    Level 5 lessons from mirroring `ex-05-web-db` auth stubs or drill solutions."""
     exercises_dir = repo_root / "exercises"
     if exercises_dir.is_dir():
         owned_tmp: Optional[tempfile.TemporaryDirectory[str]] = None
@@ -8096,7 +8345,10 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
             for crate_dir in sorted(exercises_dir.iterdir()):
                 if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
                     continue
-                crate_drill_symbols = _collect_crate_drill_symbols(crate_dir, repo_root)
+                crate_drill_symbols, crate_lib_drills, drill_to_syms = _collect_crate_drill_metadata(
+                    crate_dir, repo_root
+                )
+                has_drills_dir = (crate_dir / "drills").is_dir()
                 for subdir_name in ("src", "tests"):
                     subdir = crate_dir / subdir_name
                     if not subdir.is_dir():
@@ -8106,16 +8358,18 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                             continue
                         rel_rs = rs_file.relative_to(repo_root).as_posix()
                         content = rs_file.read_text(encoding="utf-8")
-                        for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(content):
-                            line_no = content.count("\n", 0, match.start()) + 1
-                            errors.append(
-                                f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
-                                f"embedded drill solution binding `{match.group(1)}` inside "
-                                f"learner-accessible exercise crate; move reference solutions "
-                                f"to maintainer tests in scripts/test_verify_course.py"
-                            )
+                        masked_content = _mask_rust_strings_and_comments(content)
+                        if has_drills_dir:
+                            for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(masked_content):
+                                line_no = content.count("\n", 0, match.start()) + 1
+                                errors.append(
+                                    f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
+                                    f"embedded drill solution binding `{match.group(1)}` inside "
+                                    f"learner-accessible exercise crate; move reference solutions "
+                                    f"to maintainer tests in scripts/test_verify_course.py"
+                                )
                         if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
-                            for match in _EX05_SRC_DRILL_HARNESS_RE.finditer(content):
+                            for match in _EX05_SRC_DRILL_HARNESS_RE.finditer(masked_content):
                                 line_no = content.count("\n", 0, match.start()) + 1
                                 errors.append(
                                     f"{rel_rs}:{line_no}: drill-harness-isolation lint: "
@@ -8124,32 +8378,56 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     f"under `exercises/ex-05-web-db/tests/`"
                                 )
                         if crate_drill_symbols:
-                            for raw_line_no, raw_body in _extract_multiline_raw_strings(content):
-                                masked_raw = _mask_rust_strings_and_comments(raw_body)
-                                if not _RAW_DRILL_FN_MAIN_RE.search(masked_raw):
+                            for (
+                                lit_line_no,
+                                lit_kind,
+                                lit_body,
+                                binding_name,
+                            ) in _extract_drill_string_candidates(content):
+                                if binding_name and _NEGATIVE_FIXTURE_BINDING_RE.search(
+                                    binding_name
+                                ):
                                     continue
+                                masked_lit = _mask_rust_strings_and_comments(lit_body)
                                 defined_syms = {
                                     m.group(1)
-                                    for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_raw)
+                                    for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_lit)
                                     if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
                                 }
                                 matched_syms = sorted(defined_syms & crate_drill_symbols.keys())
                                 if not matched_syms:
                                     continue
+                                has_main = bool(_RAW_DRILL_FN_MAIN_RE.search(masked_lit))
+                                has_no_std = bool(ACTIVE_NO_STD_RE.search(lit_body))
+                                if not has_main:
+                                    matched_drills = {
+                                        crate_drill_symbols[s] for s in matched_syms
+                                    }
+                                    matches_lib_drill = any(
+                                        d in crate_lib_drills
+                                        and (
+                                            len(matched_syms) >= 2
+                                            or len(drill_to_syms.get(d, set())) <= 1
+                                        )
+                                        for d in matched_drills
+                                    )
+                                    if not has_no_std and not matches_lib_drill:
+                                        continue
                                 raw_probe_idx += 1
                                 probe_rs = work_dir / f"raw_drill_probe_{raw_probe_idx}.rs"
-                                probe_bin = work_dir / f"raw_drill_probe_{raw_probe_idx}"
-                                probe_rs.write_text(raw_body, encoding="utf-8")
+                                probe_out = work_dir / f"raw_drill_probe_{raw_probe_idx}"
+                                probe_rs.write_text(lit_body, encoding="utf-8")
+                                rustc_cmd = [
+                                    "rustc",
+                                    "--edition",
+                                    REQUIRED_WORKSPACE_EDITION,
+                                ]
+                                if not has_main:
+                                    rustc_cmd.extend(["--crate-type", "lib"])
+                                rustc_cmd.extend([str(probe_rs), "-o", str(probe_out)])
                                 try:
                                     comp = subprocess.run(
-                                        [
-                                            "rustc",
-                                            "--edition",
-                                            REQUIRED_WORKSPACE_EDITION,
-                                            str(probe_rs),
-                                            "-o",
-                                            str(probe_bin),
-                                        ],
+                                        rustc_cmd,
                                         capture_output=True,
                                         text=True,
                                         timeout=30,
@@ -8161,12 +8439,19 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     drill_refs = ", ".join(
                                         sorted({crate_drill_symbols[s] for s in matched_syms})
                                     )
+                                    kind_label = {
+                                        "concat": "`concat!(...)` string",
+                                        "raw": "raw string",
+                                        "str": "string literal",
+                                    }[lit_kind]
+                                    crate_mode = "" if has_main else " (`--crate-type lib`)"
                                     errors.append(
-                                        f"{rel_rs}:{raw_line_no}: embedded-drill-solution lint: "
-                                        f"multiline raw string compiles cleanly under "
-                                        f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}` and "
-                                        f"defines drill symbol(s) `{sym_preview}` from {drill_refs}; "
-                                        "remove embedded working drill solutions from learner-facing src/"
+                                        f"{rel_rs}:{lit_line_no}: embedded-drill-solution lint: "
+                                        f"{kind_label} compiles cleanly under "
+                                        f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}`{crate_mode} "
+                                        f"and defines drill symbol(s) `{sym_preview}` from "
+                                        f"{drill_refs}; remove embedded working drill solutions "
+                                        "from learner-facing src/"
                                     )
         finally:
             if owned_tmp is not None:

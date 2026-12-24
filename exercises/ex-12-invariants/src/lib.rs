@@ -1246,7 +1246,7 @@ mod tests {
             );
         }
 
-        let drill02_valid = concat!(
+        let drill02_pipeline_fragment = concat!(
             "#![forbid(unsafe_code)]\n",
             "mod deploy {\n",
             "    use core::marker::PhantomData;\n",
@@ -1268,31 +1268,34 @@ mod tests {
             "    }\n",
             "    impl ReleasePipeline<Staged> {\n",
             "        pub const fn stage(service: &'static str, version: u16) -> Self {\n",
-            "            Self { service, version, _stage: PhantomData }\n",
+            "            stub_stage(service, version)\n",
             "        }\n",
             "        pub fn approve(self, ok: bool) -> Result<ReleasePipeline<Approved>, Self> {\n",
-            "            if ok { Ok(ReleasePipeline { service: self.service, version: self.version, _stage: PhantomData }) } else { Err(self) }\n",
+            "            stub_approve(self, ok)\n",
             "        }\n",
             "    }\n",
             "    impl ReleasePipeline<Approved> {\n",
             "        pub fn promote(self) -> ReleasePipeline<Released> {\n",
-            "            ReleasePipeline { service: self.service, version: self.version, _stage: PhantomData }\n",
+            "            stub_promote(self)\n",
             "        }\n",
             "    }\n",
             "    impl ReleasePipeline<Released> {\n",
-            "        pub const fn summary(&self) -> (&'static str, u16) { (self.service, self.version) }\n",
+            "        pub const fn summary(&self) -> (&'static str, u16) { stub_summary(self) }\n",
             "    }\n",
             "}\n",
             "fn main() {\n",
-            "    let staged = deploy::ReleasePipeline::stage(\"api-gateway\", 14);\n",
+            "    let staged = deploy::ReleasePipeline::stage(STUB_SVC, STUB_VER);\n",
             "    let approved = staged.approve(true).unwrap();\n",
             "    let released = approved.promote();\n",
-            "    assert_eq!(released.summary(), (\"api-gateway\", 14));\n",
+            "    assert_eq!(released.summary(), (STUB_SVC, STUB_VER));\n",
             "}\n",
         );
         assert!(
-            verify_drill_source_invariants("02_sealed_typestate_transition.rs", drill02_valid)
-                .is_ok(),
+            verify_drill_source_invariants(
+                "02_sealed_typestate_transition.rs",
+                drill02_pipeline_fragment
+            )
+            .is_ok(),
             "يجب قبول الحل الصحيح المغلّف لـ `ReleasePipeline` في التدريب 02"
         );
 
@@ -1307,13 +1310,14 @@ mod tests {
             "    assert_eq!(1, 1);\n",
             "}\n",
         );
-        let drill02_pub_field_bypass = drill02_valid.replace("version: u16,", "pub version: u16,");
-        let drill02_pub_crate_field_bypass = drill02_valid.replace(
+        let drill02_pub_field_bypass =
+            drill02_pipeline_fragment.replace("version: u16,", "pub version: u16,");
+        let drill02_pub_crate_field_bypass = drill02_pipeline_fragment.replace(
             "service: &'static str,",
             "pub(crate) service: &'static str,",
         );
         let drill02_decoy_struct_bypass = format!(
-            "{drill02_valid}\n#[allow(dead_code)]\nmod decoy {{\n    pub struct ReleasePipeline {{\n        pub service: &'static str,\n        version: u16,\n        _stage: (),\n    }}\n}}\n"
+            "{drill02_pipeline_fragment}\n#[allow(dead_code)]\nmod decoy {{\n    pub struct ReleasePipeline {{\n        pub service: &'static str,\n        version: u16,\n        _stage: (),\n    }}\n}}\n"
         );
         let drill02_root_level_bypass = concat!(
             "#![forbid(unsafe_code)]\n",
@@ -1360,7 +1364,7 @@ mod tests {
             ],
         );
 
-        let drill03_valid = concat!(
+        let drill03_cursor_fragment = concat!(
             "#![forbid(unsafe_code)]\n",
             "mod frame {\n",
             "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
@@ -1368,37 +1372,36 @@ mod tests {
             "        offset: usize,\n",
             "    }\n",
             "    impl<const WIDTH: usize> FrameCursor<WIDTH> {\n",
-            "        pub const fn at(offset: usize) -> Option<Self> {\n",
-            "            if offset < WIDTH { Some(Self { offset }) } else { None }\n",
-            "        }\n",
-            "        pub const fn offset(self) -> usize { self.offset }\n",
+            "        pub const fn at(offset: usize) -> Option<Self> { stub_at(offset) }\n",
+            "        pub const fn offset(self) -> usize { stub_offset(self) }\n",
             "    }\n",
             "    pub fn write_lane<const WIDTH: usize>(frame: &mut [u16; WIDTH], cursor: FrameCursor<WIDTH>, value: u16) -> u16 {\n",
-            "        let prev = frame[cursor.offset()];\n",
-            "        frame[cursor.offset()] = value;\n",
-            "        prev\n",
+            "        stub_write_lane(frame, cursor, value)\n",
             "    }\n",
             "}\n",
             "fn main() {\n",
-            "    let mut lanes = [100u16, 200, 300, 400];\n",
+            "    let mut lanes = stub_lanes();\n",
             "    let cursor = frame::FrameCursor::<4>::at(2).expect(\"valid\");\n",
-            "    let prev = frame::write_lane(&mut lanes, cursor, 999);\n",
-            "    assert_eq!(prev, 300);\n",
+            "    let prev = frame::write_lane(&mut lanes, cursor, STUB_VAL);\n",
+            "    assert_eq!(prev, STUB_PREV);\n",
             "    assert_eq!(frame::FrameCursor::<4>::at(4), None);\n",
             "}\n",
         );
         assert!(
-            verify_drill_source_invariants("03_const_generic_bounds_token.rs", drill03_valid)
-                .is_ok(),
+            verify_drill_source_invariants(
+                "03_const_generic_bounds_token.rs",
+                drill03_cursor_fragment
+            )
+            .is_ok(),
             "يجب قبول الحل الصحيح المغلّف لـ `FrameCursor` في التدريب 03"
         );
 
         let drill03_pub_offset_bypass =
-            drill03_valid.replace("offset: usize,", "pub offset: usize,");
+            drill03_cursor_fragment.replace("offset: usize,", "pub offset: usize,");
         let drill03_pub_crate_offset_bypass =
-            drill03_valid.replace("offset: usize,", "pub(crate) offset: usize,");
+            drill03_cursor_fragment.replace("offset: usize,", "pub(crate) offset: usize,");
         let drill03_decoy_struct_bypass = format!(
-            "{drill03_valid}\n#[allow(dead_code)]\nmod decoy {{\n    pub struct FrameCursor<const WIDTH: usize> {{\n        pub offset: usize,\n    }}\n}}\n"
+            "{drill03_cursor_fragment}\n#[allow(dead_code)]\nmod decoy {{\n    pub struct FrameCursor<const WIDTH: usize> {{\n        pub offset: usize,\n    }}\n}}\n"
         );
         let drill03_root_level_bypass = concat!(
             "#![forbid(unsafe_code)]\n",
@@ -1556,7 +1559,7 @@ mod tests {
             ],
         );
 
-        let drill04_helper_derive_debug_ok = concat!(
+        let drill04_helper_derive_fragment = concat!(
             "#[derive(Debug)]\n",
             "struct HelperAuditNote {\n",
             "    seq: u64,\n",
@@ -1565,24 +1568,24 @@ mod tests {
             "    pub struct WritePermit(());\n",
             "    pub struct AuditLog;\n",
             "    impl AuditLog {\n",
-            "        pub fn issue_permit(&self, _: bool) -> Option<WritePermit> { Some(WritePermit(())) }\n",
-            "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
+            "        pub fn issue_permit(&self, ok: bool) -> Option<WritePermit> { stub_permit(ok) }\n",
+            "        pub fn append_entry(&mut self, p: WritePermit, v: u64) { stub_append(p, v) }\n",
             "    }\n",
             "}\n",
             "fn main() {\n",
-            "    let note = HelperAuditNote { seq: 1 };\n",
-            "    let mut log = audit::AuditLog;\n",
+            "    let note = HelperAuditNote { seq: STUB_SEQ };\n",
+            "    let mut log = stub_log();\n",
             "    let p1 = log.issue_permit(true).unwrap();\n",
             "    log.append_entry(p1, note.seq);\n",
             "    let p2 = log.issue_permit(true).unwrap();\n",
-            "    log.append_entry(p2, 2);\n",
+            "    log.append_entry(p2, STUB_SEQ);\n",
             "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
             "}\n",
         );
         assert!(
             verify_drill_source_invariants(
                 "04_zero_sized_proof_token_linear.rs",
-                drill04_helper_derive_debug_ok
+                drill04_helper_derive_fragment
             )
             .is_ok(),
             "يجب قبول بنية مساعدة تحمل `#[derive(Debug)]` في التدريب 04 طالما بقي `WritePermit` بلا `Copy`/`Clone`"

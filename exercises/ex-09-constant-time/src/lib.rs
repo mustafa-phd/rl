@@ -530,29 +530,32 @@ mod tests {
             );
         }
 
-        let drill01_helper_derive_ok = concat!(
+        let drill01_helper_derive_fragment = concat!(
             "#[derive(Debug)]\n",
             "struct HelperMeta(u8);\n",
             "struct OneShotNonce([u8; 12]);\n",
             "struct NonceCounter;\n",
-            "impl NonceCounter { fn next_nonce(&mut self) -> Option<OneShotNonce> { Some(OneShotNonce([0; 12])) } }\n",
-            "fn seal_record(n: OneShotNonce, _p: &[u8]) -> Vec<u8> { let _ = HelperMeta(1); n.0.to_vec() }\n",
+            "impl NonceCounter { fn next_nonce(&mut self) -> Option<OneShotNonce> { stub_nonce() } }\n",
+            "fn seal_record(n: OneShotNonce, _p: &[u8]) -> Vec<u8> { let _ = HelperMeta(1); stub_seal(n) }\n",
             "fn main() {\n",
-            "    let mut c = NonceCounter;\n",
+            "    let mut c = stub_counter();\n",
             "    let n1 = c.next_nonce().unwrap();\n",
             "    let n2 = c.next_nonce().unwrap();\n",
-            "    let c1 = seal_record(n1, b\"a\");\n",
-            "    let c2 = seal_record(n2, b\"b\");\n",
+            "    let c1 = seal_record(n1, STUB_A);\n",
+            "    let c2 = seal_record(n2, STUB_B);\n",
             "    assert_ne!(c1, c2);\n",
             "}\n",
         );
         assert!(
-            verify_drill_source_invariants("01_oneshot_nonce_move.rs", drill01_helper_derive_ok)
-                .is_ok(),
+            verify_drill_source_invariants(
+                "01_oneshot_nonce_move.rs",
+                drill01_helper_derive_fragment
+            )
+            .is_ok(),
             "يجب قبول #[derive(Debug)] على بنية مساعدة في التدريب 01"
         );
 
-        let drill02_must_use_msg_ok = concat!(
+        let drill02_must_use_fragment = concat!(
             "mod key_gate {\n",
             "    pub struct Unverified(());\n",
             "    pub struct Verified(());\n",
@@ -562,23 +565,23 @@ mod tests {
             "        _state: core::marker::PhantomData<fn() -> S>,\n",
             "    }\n",
             "    impl KeyEnvelope<Unverified> {\n",
-            "        pub fn new() -> Self { Self { key_bytes: [0; 32], binding_tag: 1, _state: core::marker::PhantomData } }\n",
+            "        pub fn new() -> Self { stub_envelope() }\n",
             "        #[must_use = \"يجب فحص نتيجة التحقق\"]\n",
             "        pub fn verify_binding(self, _: u8) -> Result<KeyEnvelope<Verified>, &'static str> {\n",
-            "            Ok(KeyEnvelope { key_bytes: self.key_bytes, binding_tag: self.binding_tag, _state: core::marker::PhantomData })\n",
+            "            stub_verify(self)\n",
             "        }\n",
             "    }\n",
             "}\n",
             "use key_gate::{KeyEnvelope, Verified};\n",
-            "fn decrypt_with_verified(_: &KeyEnvelope<Verified>, _: &[u8]) -> Vec<u8> { Vec::new() }\n",
+            "fn decrypt_with_verified(_: &KeyEnvelope<Verified>, _: &[u8]) -> Vec<u8> { stub_decrypt() }\n",
             "fn main() {\n",
             "    let e = KeyEnvelope::new();\n",
-            "    let v = e.verify_binding(1).unwrap();\n",
-            "    assert_eq!(decrypt_with_verified(&v, b\"x\"), Vec::<u8>::new());\n",
+            "    let v = e.verify_binding(STUB_TAG).unwrap();\n",
+            "    assert_eq!(decrypt_with_verified(&v, STUB_PT), STUB_OUT);\n",
             "}\n",
         );
         assert!(
-            verify_drill_source_invariants("02_sealed_key_typestate.rs", drill02_must_use_msg_ok)
+            verify_drill_source_invariants("02_sealed_key_typestate.rs", drill02_must_use_fragment)
                 .is_ok(),
             "يجب قبول #[must_use = \"...\"] في التدريب 02"
         );
@@ -611,28 +614,28 @@ mod tests {
         );
 
         let drill02_pub_field_bypass =
-            drill02_must_use_msg_ok.replace("key_bytes: [u8; 32],", "pub key_bytes: [u8; 32],");
+            drill02_must_use_fragment.replace("key_bytes: [u8; 32],", "pub key_bytes: [u8; 32],");
         assert!(
             verify_drill_source_invariants("02_sealed_key_typestate.rs", &drill02_pub_field_bypass)
                 .is_err(),
             "يجب رفض جعل حقل `KeyEnvelope::key_bytes` عامًا في التدريب 02"
         );
 
-        let drill04_helper_derive_ok = concat!(
+        let drill04_helper_derive_fragment = concat!(
             "#[derive(Debug, Clone)]\n",
             "struct HelperTag(u8);\n",
             "struct SessionSecret([u8; 32]);\n",
-            "impl SessionSecret { fn byte_len(&self) -> usize { 32 } }\n",
+            "impl SessionSecret { fn byte_len(&self) -> usize { stub_len() } }\n",
             "impl core::fmt::Debug for SessionSecret {\n",
             "    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n",
-            "        f.write_str(\"SessionSecret([REDACTED])\")\n",
+            "        stub_redact(f)\n",
             "    }\n",
             "}\n",
             "fn main() {\n",
             "    let _h = HelperTag(1);\n",
-            "    let s = SessionSecret([0; 32]);\n",
+            "    let s = stub_secret();\n",
             "    let rendered = format!(\"{s:?}\");\n",
-            "    assert_eq!(s.byte_len(), 32);\n",
+            "    assert_eq!(s.byte_len(), STUB_LEN);\n",
             "    assert_eq!(rendered, \"SessionSecret([REDACTED])\");\n",
             "    assert!(!rendered.contains(\"171\"));\n",
             "}\n",
@@ -640,7 +643,7 @@ mod tests {
         assert!(
             verify_drill_source_invariants(
                 "04_secret_redaction_no_clone.rs",
-                drill04_helper_derive_ok
+                drill04_helper_derive_fragment
             )
             .is_ok(),
             "يجب قبول #[derive(Debug, Clone)] على بنية مساعدة في التدريب 04"

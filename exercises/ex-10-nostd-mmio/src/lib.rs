@@ -441,36 +441,35 @@ fn spoof<'a>(buf: &'a [u8], tag: &'_ str) -> &'static str {
         assert!(bodies[0].contains_ident("buf") && bodies[0].contains_ident("tag"));
 
         // التدريب 01: قبول `use core::fmt::{self, Write}` و`core::fmt::Result` ورفض `std::fmt` أو إسقاط `pub`
-        let drill01_valid_use = r#"
+        let drill01_use_fragment = r#"
 #![no_std]
 use core::fmt::{self, Write};
 pub struct TinyLog;
 impl Write for TinyLog {
-    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+    fn write_str(&mut self, s: &str) -> fmt::Result { stub_write(s) }
 }
 pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
-    let _ = (out, cpu_id);
-    Ok(())
+    stub_format(out, cpu_id)
 }
 "#;
         assert!(
-            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_valid_use).is_ok(),
+            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_use_fragment)
+                .is_ok(),
             "يجب قبول التدريب 01 مع `use core::fmt::{{self, Write}}`"
         );
 
-        let drill01_valid_qualified = r#"
+        let drill01_qualified_fragment = r#"
 #![no_std]
 pub struct TinyLog;
 impl core::fmt::Write for TinyLog {
-    fn write_str(&mut self, _s: &str) -> core::fmt::Result { Ok(()) }
+    fn write_str(&mut self, s: &str) -> core::fmt::Result { stub_write(s) }
 }
 pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> core::fmt::Result {
-    let _ = (out, cpu_id);
-    Ok(())
+    stub_format(out, cpu_id)
 }
 "#;
         assert!(
-            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_valid_qualified)
+            verify_drill_source_invariants("01_nostd_core_not_std.rs", drill01_qualified_fragment)
                 .is_ok(),
             "يجب قبول التدريب 01 مع المسارات المؤهّلة `core::fmt::Result`"
         );
@@ -571,7 +570,7 @@ fn main() {
             "يجب رفض محاولة إخفاء `unsafe` خلف سلسلة نصية متعددة الأسطر تحتوي `#[cfg(test)]`"
         );
 
-        let drill03_valid = r#"
+        let drill03_line_safety_fragment = r#"
 unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     // SAFETY: caller guarantees valid aligned pointer
     unsafe { core::ptr::read_volatile(addr) }
@@ -592,13 +591,16 @@ fn main() {
 }
 "#;
         assert!(
-            verify_drill_source_invariants("03_unsafe_op_in_unsafe_fn_mmio.rs", drill03_valid)
-                .is_ok(),
+            verify_drill_source_invariants(
+                "03_unsafe_op_in_unsafe_fn_mmio.rs",
+                drill03_line_safety_fragment,
+            )
+            .is_ok(),
             "يجب قبول التدريب 03 عند تغليف العمليات غير الآمنة بتعليق `// SAFETY:`"
         );
 
         // قبول تعليقات الكتلة `/* SAFETY: ... */` دون اشتراط `// SAFETY:` حرفيًا
-        let drill03_valid_block_comment = r#"
+        let drill03_block_safety_fragment = r#"
 unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     /* SAFETY: caller guarantees valid aligned pointer */
     unsafe { core::ptr::read_volatile(addr) }
@@ -621,7 +623,7 @@ fn main() {
         assert!(
             verify_drill_source_invariants(
                 "03_unsafe_op_in_unsafe_fn_mmio.rs",
-                drill03_valid_block_comment,
+                drill03_block_safety_fragment,
             )
             .is_ok(),
             "يجب قبول التدريب 03 مع تعليقات `/* SAFETY: ... */` الصالحة"
@@ -629,11 +631,11 @@ fn main() {
 
         // رفض كتم التحذيرات عبر `#![allow(warnings)]` أو `#[expect(warnings)]` أو `rust_2024_compatibility`
         for lint_bypass in [
-            format!("#![allow(warnings)]\n{drill03_valid}"),
-            format!("#![expect(warnings)]\n{drill03_valid}"),
-            format!("#![allow(rust_2024_compatibility)]\n{drill03_valid}"),
-            format!("#![expect(rust_2024_compatibility)]\n{drill03_valid}"),
-            format!("#[allow(warnings)]\n{drill03_valid}"),
+            format!("#![allow(warnings)]\n{drill03_line_safety_fragment}"),
+            format!("#![expect(warnings)]\n{drill03_line_safety_fragment}"),
+            format!("#![allow(rust_2024_compatibility)]\n{drill03_line_safety_fragment}"),
+            format!("#![expect(rust_2024_compatibility)]\n{drill03_line_safety_fragment}"),
+            format!("#[allow(warnings)]\n{drill03_line_safety_fragment}"),
         ] {
             assert!(
                 verify_drill_source_invariants("03_unsafe_op_in_unsafe_fn_mmio.rs", &lint_bypass)
@@ -811,19 +813,20 @@ pub extern "Rust" fn xdp_status_code(allow: bool) -> u32 {
                 .is_err()
         );
 
-        let drill02_valid = r#"
+        let drill02_attr_fragment = r#"
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text")]
 pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
-    if allow { 2 } else { 1 }
+    stub_status(allow)
 }
 "#;
         assert!(
-            verify_drill_source_invariants("02_rust2024_unsafe_attr.rs", drill02_valid).is_ok()
+            verify_drill_source_invariants("02_rust2024_unsafe_attr.rs", drill02_attr_fragment)
+                .is_ok()
         );
 
         // التدريب 04: قبول `#[must_use = "..."]` داخل `mod sandbox` ورفض التزوير وغياب `apply_sandbox` والبنية الوهمية
-        let drill04_valid = r#"
+        let drill04_sandbox_fragment = r#"
 mod sandbox {
     use core::marker::PhantomData;
     pub struct Unverified(());
@@ -848,7 +851,11 @@ fn main() {
 }
 "#;
         assert!(
-            verify_drill_source_invariants("04_sealed_sandbox_typestate.rs", drill04_valid).is_ok(),
+            verify_drill_source_invariants(
+                "04_sealed_sandbox_typestate.rs",
+                drill04_sandbox_fragment,
+            )
+            .is_ok(),
             "يجب قبول التدريب 04 مع `#[must_use = \"...\"]` والتغليف الصحيح"
         );
 
@@ -988,7 +995,7 @@ fn main() {
         );
 
         // التدريب 05: قبول العمر الضمني أو `'a` ورفض `v.leak()` أو حذف تأكيدات `main` أو `as_ptr` مرة واحدة فقط
-        let drill05_valid_elided = r#"
+        let drill05_elided_lt_fragment = r#"
 fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
 fn main() {
     let l3 = extract_l3_header(&stub_frame).unwrap();
@@ -996,12 +1003,15 @@ fn main() {
 }
 "#;
         assert!(
-            verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_valid_elided)
-                .is_ok(),
+            verify_drill_source_invariants(
+                "05_xdp_slice_lifetime_escape.rs",
+                drill05_elided_lt_fragment,
+            )
+            .is_ok(),
             "يجب قبول التدريب 05 بالعمر الضمني واستدعاء `as_ptr` داخل `assert_eq!`"
         );
 
-        let drill05_valid_explicit_lt = r#"
+        let drill05_explicit_lt_fragment = r#"
 fn extract_l3_header<'a>(pkt: &'a [u8]) -> Option<&'a [u8]> { stub_body(pkt) }
 fn main() {
     let l3 = extract_l3_header(&stub_frame).unwrap();
@@ -1011,7 +1021,7 @@ fn main() {
         assert!(
             verify_drill_source_invariants(
                 "05_xdp_slice_lifetime_escape.rs",
-                drill05_valid_explicit_lt,
+                drill05_explicit_lt_fragment,
             )
             .is_ok(),
             "يجب قبول التدريب 05 بالعمر الصريح `'a`"
