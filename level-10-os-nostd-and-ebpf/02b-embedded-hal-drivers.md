@@ -38,18 +38,20 @@
 بدل تمرير معامل عام ثانٍ للخطأ أو تخصيص `Box<dyn Error>` على الكومة، يحدّد كل طرف عتادي نوع خطئه داخل السمة (وفي `embedded-hal` 1.0 الحقيقية عبر السمة العليا `ErrorType` مع `Error::kind()`). بذلك تمرّر الدالة العامة `<P: OutputPin>` خطأ العتاد الأصلي بدقة عبر `Result<(), P::Error>` وبصفر كلفة بفضل **التخصيص الساكن (`Monomorphization`)**:
 
 ```rust
-trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; }
-fn pulse_once<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> { pin.set_high() }
-
+trait OutputPin {
+    type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>;
+}
 struct DummyPin(bool);
 impl OutputPin for DummyPin {
     type Error = ();
-    fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) }
+    fn set_high(&mut self) -> Result<(), ()> {
+        self.0 = true;
+        Ok(())
+    }
 }
-
 let mut p = DummyPin(false);
-pulse_once(&mut p).unwrap();
-assert!(p.0);
+assert!(p.set_high().is_ok() && p.0);
 ```
 
 عند دمج طرفيتين (`SPI` و `PIN`) في مشغّل واحد، نُبقي تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود ونضعها فقط على كتلة التنفيذ `impl<SPI: SpiDevice, PIN: OutputPin>`، مع تغليف خطأ كل طرفية في `enum GaugeError<S, P>` كي لا تضيع معلومة العطل.
@@ -60,36 +62,81 @@ assert!(p.0);
 
 ```rust
 // نمذجة مبسطة لسمتَي embedded-hal 1.0 (OutputPin و SpiDevice) قابلة للتشغيل بـ std
-trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
-trait SpiDevice { type Error; fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>; }
+trait OutputPin {
+    type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>;
+    fn set_low(&mut self) -> Result<(), Self::Error>;
+}
+
+trait SpiDevice {
+    type Error;
+    fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
+}
 
 // خطأ مشغّل عام يحفظ أخطاء الطرفيات الملموسة دون محوها إلى نص ثابت
 #[derive(Debug, PartialEq, Eq)]
-enum GaugeError<S, P> { Spi(S), Pin(P) }
+enum GaugeError<S, P> {
+    Spi(S),
+    Pin(P),
+}
 
 // مشغّل مستشعر ضغط محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO!
-struct PressureGauge<SPI, PIN> { spi: SPI, valve_pin: PIN }
+struct PressureGauge<SPI, PIN> {
+    spi: SPI,
+    valve_pin: PIN,
+}
+
 impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
     fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
         let mut rx = [0u8; 2];
         self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(GaugeError::Spi)?;
-        if rx[1] > max_kpa { self.valve_pin.set_high().map_err(GaugeError::Pin)?; }
-        else { self.valve_pin.set_low().map_err(GaugeError::Pin)?; }
+        if rx[1] > max_kpa {
+            self.valve_pin.set_high().map_err(GaugeError::Pin)?;
+        } else {
+            self.valve_pin.set_low().map_err(GaugeError::Pin)?;
+        }
         Ok(rx[1])
     }
 }
+
 #[derive(Debug, PartialEq, Eq)]
 struct BusFault;
+
 #[derive(Debug, PartialEq, Eq)]
 struct PinFault;
+
 struct MockSpi(u8);
-impl SpiDevice for MockSpi { type Error = BusFault; fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> { r[1] = self.0; Ok(()) } }
+impl SpiDevice for MockSpi {
+    type Error = BusFault;
+    fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> {
+        r[1] = self.0;
+        Ok(())
+    }
+}
+
 struct MockValve(bool);
-impl OutputPin for MockValve { type Error = PinFault; fn set_high(&mut self) -> Result<(), PinFault> { self.0 = true; Ok(()) } fn set_low(&mut self) -> Result<(), PinFault> { self.0 = false; Ok(()) } }
+impl OutputPin for MockValve {
+    type Error = PinFault;
+    fn set_high(&mut self) -> Result<(), PinFault> {
+        self.0 = true;
+        Ok(())
+    }
+    fn set_low(&mut self) -> Result<(), PinFault> {
+        self.0 = false;
+        Ok(())
+    }
+}
+
 fn main() {
-    let mut g = PressureGauge { spi: MockSpi(120), valve_pin: MockValve(false) };
+    let mut g = PressureGauge {
+        spi: MockSpi(120),
+        valve_pin: MockValve(false),
+    };
     assert_eq!((g.sample_and_flag(100), g.valve_pin.0), (Ok(120), true));
-    let _ = (GaugeError::<BusFault, PinFault>::Spi(BusFault), GaugeError::<BusFault, PinFault>::Pin(PinFault));
+    let _ = (
+        GaugeError::<BusFault, PinFault>::Spi(BusFault),
+        GaugeError::<BusFault, PinFault>::Pin(PinFault),
+    );
     println!("pressure=120kPa | valve_open={}", g.valve_pin.0); // pressure=120kPa | valve_open=true
 }
 ```
@@ -108,20 +155,26 @@ fn main() {
 ```rust
 // [خارجي: يتطلب embedded-hal = "1.0" داخل حزمة #![no_std]]
 use embedded_hal::{digital::OutputPin, spi::SpiDevice};
+
 pub fn read_id<P: OutputPin, S: SpiDevice>(led: &mut P, spi: &mut S) -> Result<u8, ()> {
     led.set_high().map_err(|_| ())?;
     let mut buf = [0u8; 2];
     spi.transfer(&mut buf, &[0x9F, 0x00]).map_err(|_| ())?;
-    led.set_low().map_err(|_| ())?; Ok(buf[1])
+    led.set_low().map_err(|_| ())?;
+    Ok(buf[1])
 }
 ```
 
 ### خطأ قريب (Near-Miss)
 
 ```rust
-trait OutputPin { fn set_high(&mut self); }
+trait OutputPin {
+    fn set_high(&mut self);
+}
 // ❌ نسيان قيد السمة OutputPin على النوع العام P عند استدعاء set_high
-fn activate<P>(pin: &mut P) { pin.set_high(); } // E0599: no method named `set_high` found
+fn activate<P>(pin: &mut P) {
+    pin.set_high(); // E0599: no method named `set_high` found
+}
 ```
 
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (Monomorphization) بلا `dyn` أو Heap.
@@ -137,10 +190,30 @@ fn activate<P>(pin: &mut P) { pin.set_high(); } // E0599: no method named `set_h
 | **`SpiBus`** | خطوط الناقل الخام فقط (`MOSI`/`MISO`/`SCLK`) **دون** إدارة خط اختيار الشريحة (`CS`) | داخل حزم الـ HAL أو عند كتابة مكيّف ناقل مخصّص؛ **تجنّبها في مشغّلات المستشعرات** لأنها لا تدعم مشاركة الناقل بأمان |
 | **`SpiDevice`** | جهازًا واحدًا على الناقل مع إدارة **تلقائية وذرّية لخط `CS`** طوال المعاملة (`transaction`) | **الخيار الإلزامي لمشغّلات المستشعرات!** تُمكّن عدة مشغّلات من مشاركة نفس وحدة SPI عبر **`embedded-hal-bus`** (`ExclusiveDevice`, `RefCellDevice`, `CriticalSectionDevice`, `MutexDevice`) دون تداخل البايتات أو بقاء `CS` منخفضًا عند خطأ |
 
-أقوى ميزة في `SpiDevice` هي دالة **`transaction(&mut [Operation])`** التي تُبقي خط `CS` مُفعّلًا (Low) طوال سلسلة عمليات متتابعة (`Write` ثم `DelayNs` ثم `Read` أو `Transfer`) ثم ترفعه تلقائيًا عند النهاية أو عند أي خطأ:
+أقوى ميزة في `SpiDevice` هي دالة **`transaction(&mut [Operation])`** التي تُبقي خط `CS` مُفعّلًا (Low) طوال سلسلة عمليات متتابعة (`Write` ثم `DelayNs` ثم `Read` أو `Transfer`) ثم ترفعه تلقائيًا عند النهاية أو عند أي خطأ.
+
+قبل بناء محاكي الناقل الكامل، لاحظ كيف يصف التعداد `Operation<'a>` سلسلة خطوات المعاملة في شريحة واحدة قابلة للتمرير إلى أي مشغّل:
 
 ```rust
-// نمذجة ذاتية لعملية SpiDevice::transaction ذرّية تُبقي خط CS نشطًا عبر عدة خطوات
+enum Operation<'a> {
+    Write(&'a [u8]),
+    Read(&'a mut [u8]),
+    DelayNs(u32),
+}
+
+let mut rx = [0u8; 2];
+let ops = [
+    Operation::Write(&[0x0F]),
+    Operation::DelayNs(500),
+    Operation::Read(&mut rx),
+];
+assert_eq!(ops.len(), 3);
+```
+
+الآن نبني المحاكي **`SharedSpiMock`** الذي يطبّق `SpiDeviceTx::transaction`: يفعّل خط `CS` (`cs_low`) قبل أول خطوة، ثم ينفّذ كل `Operation` بالترتيب ويسجّل أحداث الناقل، ثم يحرّر `CS` (`cs_high`) تلقائيًا فور انتهاء المعاملة:
+
+```rust
+// محاكي ذاتي لمعاملة SpiDevice::transaction ذرّية تُبقي خط CS نشطًا عبر عدة خطوات
 enum Operation<'a> {
     Write(&'a [u8]),
     Read(&'a mut [u8]),
@@ -163,7 +236,7 @@ struct SharedSpiMock {
 impl SpiDeviceTx for SharedSpiMock {
     type Error = ();
     fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), ()> {
-        self.cs_asserted = true; // تفعيل CS تلقائيًا قبل أول عملية
+        self.cs_asserted = true;
         self.events.push("cs_low");
         for op in ops {
             match op {
@@ -181,7 +254,7 @@ impl SpiDeviceTx for SharedSpiMock {
                 }
             }
         }
-        self.cs_asserted = false; // تحرير CS تلقائيًا بعد اكتمال المعاملة
+        self.cs_asserted = false;
         self.events.push("cs_high");
         Ok(())
     }
@@ -269,10 +342,29 @@ fn reads_sensor_over_mock_spi() {
 ماذا يطبع الكود عند تمرير حرارة أقل من الحدّ؟
 
 ```rust
-trait OutputPin { fn set_high(&mut self); fn set_low(&mut self); }
+trait OutputPin {
+    fn set_high(&mut self);
+    fn set_low(&mut self);
+}
+
 struct Led(bool);
-impl OutputPin for Led { fn set_high(&mut self) { self.0 = true; } fn set_low(&mut self) { self.0 = false; } }
-fn check<P: OutputPin>(temp: u8, led: &mut P) { if temp >= 80 { led.set_high(); } else { led.set_low(); } }
+impl OutputPin for Led {
+    fn set_high(&mut self) {
+        self.0 = true;
+    }
+    fn set_low(&mut self) {
+        self.0 = false;
+    }
+}
+
+fn check<P: OutputPin>(temp: u8, led: &mut P) {
+    if temp >= 80 {
+        led.set_high();
+    } else {
+        led.set_low();
+    }
+}
+
 let mut led = Led(true);
 check(60, &mut led);
 println!("led_on={}", led.0);
@@ -293,18 +385,31 @@ println!("led_on={}", led.0);
 <summary>الحل المقترح</summary>
 
 ```rust
-trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
+trait OutputPin {
+    type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>;
+    fn set_low(&mut self) -> Result<(), Self::Error>;
+}
+
 fn strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
     pin.set_high()?;
     pin.set_low()?;
     pin.set_high()
 }
+
 struct MockPin(Vec<bool>);
 impl OutputPin for MockPin {
     type Error = ();
-    fn set_high(&mut self) -> Result<(), ()> { self.0.push(true); Ok(()) }
-    fn set_low(&mut self) -> Result<(), ()> { self.0.push(false); Ok(()) }
+    fn set_high(&mut self) -> Result<(), ()> {
+        self.0.push(true);
+        Ok(())
+    }
+    fn set_low(&mut self) -> Result<(), ()> {
+        self.0.push(false);
+        Ok(())
+    }
 }
+
 fn main() {
     let mut pin = MockPin(Vec::new());
     strobe_latch(&mut pin).unwrap();

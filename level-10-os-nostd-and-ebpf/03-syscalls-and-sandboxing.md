@@ -40,9 +40,9 @@
 
 - **`&'static [Syscall]` (قواعد غير قابلة للتعديل في `.rodata`):** الشريحة `&[T]` هي «مؤشّر سمين» (`(ptr, len)`)، وإضافة العمر `'static` تضع مصفوفة القائمة البيضاء في مقطع القراءة فقط طوال عمر البرنامج بصفر تخصيص على الكومة.
 - **`OwnedFd` مقابل `BorrowedFd<'a>` و `impl AsFd` (RFC 3128):** يمتلك `OwnedFd` واصف الملف حصريًا (بلا `Copy`) ويغلقه مرةً واحدة في `Drop`، وتقيّد `BorrowedFd<'a>` الاستعارة بعمر المالك لمنع **Use-After-Close**، بينما تقبل دوال `rustix` و `landlock` الوسيط `impl AsFd` لتعمل معهما دون النزول إلى `RawFd` (`i32`) الذي تجعل عدم أمانه `FromRawFd::from_raw_fd` دالة `unsafe`.
-- **`Box<dyn std::error::Error>` وانتقال `Typestate`:** يوحّد `Box<dyn Error>` أخطاء `seccompiler` و `rustix` في توقيع دالة واحد عبر `vtable`، بينما يستهلك الانتقال بالقيمة (`self`) في `BootstrapPolicy::drop_privileges(self) -> WorkerPolicy` صلاحيات الإقلاع فلا يمكن إعادة استخدامها بعد التحول لعامل مقيد (`E0382`).
+- **`Box<dyn std::error::Error>` (توحيد أخطاء الواجهات النظمية):** يجمع `Box<dyn Error>` أخطاء حزم مختلفة مثل `seccompiler` و `rustix` في توقيع دالة واحد عبر جدول دوال افتراضي (`vtable`)، فنكتب دوال تهيئة العزل بسلاسة باستخدام معامل `?` دون تعريف نوع خطأ وسيط لكل نداء.
 
-لرؤية فكرة القائمة البيضاء الساكنة (`&'static [Syscall]`) في أبسط صورة قبل تغليفها في سياسة عزل كاملة:
+قبل تغليف القائمة البيضاء في سياسة عزل كاملة (`SandboxPolicy`)، انظر إلى جوهر الفكرة في أربعة أسطر فقط: قائمة ساكنة في `.rodata` تتحقّق إن كان الاستدعاء مسموحًا أم محظورًا:
 
 ```rust
 #[derive(PartialEq, Eq)]
@@ -374,7 +374,9 @@ println!("{:?} | {:?}", safe_relative_join("/srv/pub", "a.txt"), safe_relative_j
 
 ## تحدي
 
-طبّق نمط **Typestate** حقيقيًا بنوعَين منفصلَين لإسقاط الصلاحيات بلا رجعة: `BootstrapPolicy` (يسمح بـ `OpenAt` و`Socket` و`Read` و`Write` و`Exit`) يملك دالة `drop_privileges(self) -> WorkerPolicy` تستهلك `self` وتعيد `WorkerPolicy` (يسمح بـ `Read` و`Write` و`Exit` فقط)، ثم أضف دالة `fn run_worker(policy: &WorkerPolicy)` بحيث يرفض المترجم تمرير `BootstrapPolicy` إلى كود العامل، واختبر الانتقال في `main`.
+لضمان استحالة استخدام صلاحيات الإقلاع بعد التحوّل إلى عامل معزول، نستفيد من نمط **`Typestate`** بانتقال أحادي الاتجاه يستهلك الملكية بالقيمة (`self`) فيمنع المترجم إعادة استخدام الحالة القديمة (`E0382`).
+
+طبّق هذا النمط بنوعَين منفصلَين: `BootstrapPolicy` (يسمح بـ `OpenAt` و`Socket` و`Read` و`Write` و`Exit`) يملك دالة `drop_privileges(self) -> WorkerPolicy` تستهلك `self` وتعيد `WorkerPolicy` (يسمح بـ `Read` و`Write` و`Exit` فقط)، ثم أضف دالة `fn run_worker(policy: &WorkerPolicy)` بحيث يرفض المترجم تمرير `BootstrapPolicy` إلى كود العامل، واختبر الانتقال في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
