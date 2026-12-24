@@ -135,6 +135,24 @@ pub fn complete_mfa_flow() {}
         (
             "01_sealed_mfa_typestate.rs",
             r#"
+#[cfg(not(test))]
+mod auth {
+    use std::marker::PhantomData;
+    pub(crate) mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            r#"
 use std::marker::PhantomData;
 mod sealed { pub trait Sealed {} }
 pub trait SessionState: sealed::Sealed {}

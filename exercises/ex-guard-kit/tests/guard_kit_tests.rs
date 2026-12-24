@@ -4219,6 +4219,400 @@ fn bare_stmt_split(scores: &mut [u32]) {
     );
 }
 
+fn test_branchless_select_allowlist_and_depth_independent_taint() {
+    // 1) Strict branchless integer allowlist for ct_select
+    let select_bypasses = [
+        ("unsafe ptr add", "let pair = [b, a]; unsafe { *pair.as_ptr().add((choice & 1) as usize) }"),
+        ("select_unpredictable", "core::hint::select_unpredictable((choice & 1) != 0, a, b)"),
+        ("tuple destructure", "let (x, y) = (a, b); let m = 0u8.wrapping_sub(std::hint::black_box(choice & 1)); (x & m) | (y & !m)"),
+        ("let else", "let 1 = choice else { return b; }; a"),
+        ("closure", "(|x, y| x | y)(a, b)"),
+        ("comparison eq", "let m = 0u8.wrapping_sub((choice == 1) as u8); (a & m) | (b & !m)"),
+        ("division", "let m = choice / 1; (a & m) | (b & !m)"),
+        ("helper call", "helper(choice, a, b)"),
+        ("macro call", "dbg!(a)"),
+    ];
+    for (label, body_expr) in select_bypasses {
+        let src = format!("fn ct_select(choice: u8, a: u8, b: u8) -> u8 {{ {body_expr} }}");
+        let parsed = ParsedSource::parse(&src).expect("valid bypass sample");
+        let body = parsed.fn_body("ct_select").unwrap();
+        assert!(
+            !body.is_branchless_integer_select(),
+            "is_branchless_integer_select must reject `{label}`"
+        );
+    }
+
+    let select_valid_samples = [
+        "let mask = 0u8.wrapping_sub(std::hint::black_box(choice & 1)); (a & mask) | (b & !mask)",
+        "let mask = -(std::hint::black_box(choice & 1) as i8) as u8; b ^ (mask & (a ^ b))",
+        "let mask = u8::wrapping_neg(core::hint::black_box(choice & 1)); u8::bitor(a & mask, b & !mask)",
+    ];
+    for sample in select_valid_samples {
+        let src = format!("fn ct_select(choice: u8, a: u8, b: u8) -> u8 {{ {sample} }}");
+        let parsed = ParsedSource::parse(&src).unwrap();
+        let body = parsed.fn_body("ct_select").unwrap();
+        assert!(
+            body.is_branchless_integer_select()
+                && body.has_call_with_tainted_param_arg(&["black_box"]),
+            "valid branchless ct_select must pass: {sample}"
+        );
+    }
+
+    // Decoy black_box(0u8) must be rejected by has_call_with_tainted_param_arg
+    let decoy_bb = ParsedSource::parse(
+        r#"
+        fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+            let _ = std::hint::black_box(0u8);
+            let mask = 0u8.wrapping_sub(choice & 1);
+            (a & mask) | (b & !mask)
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !decoy_bb
+            .fn_body("ct_select")
+            .unwrap()
+            .has_call_with_tainted_param_arg(&["black_box"]),
+        "decoy black_box(0u8) must not satisfy has_call_with_tainted_param_arg"
+    );
+
+    // 2) Depth-independent TaintAnalyzer & new bypass vectors
+    let taint_bypasses = [
+        (
+            "top-level if on secret xor",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let d = a[0] ^ b[0];
+                if d != 0 { return false; }
+                true
+            }
+            "#,
+        ),
+        (
+            "top-level match on secret",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                match a[0] ^ b[0] { 0 => true, _ => false }
+            }
+            "#,
+        ),
+        (
+            "top-level let else on secret",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let 0 = (a[0] ^ b[0]) else { return false; };
+                true
+            }
+            "#,
+        ),
+        (
+            "secret-indexed lookup table",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let tbl = [0u8; 256];
+                let mut diff = 0u8;
+                for (&x, &y) in a.iter().zip(b.iter()) {
+                    diff |= tbl[(x ^ y) as usize];
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "secret-bounded for range",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let mut diff = 0u8;
+                for _ in 0..(a[0] ^ b[0]) {
+                    diff |= 1;
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "try operator ? inside loop",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> Option<bool> {
+                let mut diff = 0u8;
+                for (&x, &y) in a.iter().zip(b.iter()) {
+                    let v = (x ^ y).checked_sub(0)?;
+                    diff |= v;
+                }
+                Some(std::hint::black_box(diff) == 0)
+            }
+            "#,
+        ),
+        (
+            "local closure bypass",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let cmp = |x: &[u8], y: &[u8]| x == y;
+                cmp(a, b)
+            }
+            "#,
+        ),
+        (
+            "IIFE closure bypass",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                (|x: &[u8], y: &[u8]| x == y)(a, b)
+            }
+            "#,
+        ),
+        (
+            "slice contains",
+            r#"fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.contains(&b[0]) }"#,
+        ),
+        (
+            "slice binary_search",
+            r#"fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.binary_search(&b[0]).is_ok() }"#,
+        ),
+        (
+            "slice partition_point",
+            r#"fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.partition_point(|&x| x < b[0]) == 0 }"#,
+        ),
+        (
+            "ord min/max/clamp",
+            r#"fn ct_eq(a: &[u8], b: &[u8]) -> bool { a[0].min(b[0]) == 0 }"#,
+        ),
+        (
+            "field recursion on tainted struct",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let w = Wrapper { inner: a };
+                w.inner == b
+            }
+            "#,
+        ),
+        (
+            "nested impl helper inside fn",
+            r#"
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                struct H;
+                impl H { fn run(x: &[u8], y: &[u8]) -> bool { x == y } }
+                H::run(a, b)
+            }
+            "#,
+        ),
+        (
+            "same-file transitive helper",
+            r#"
+            fn leaf(x: &[u8], y: &[u8]) -> bool { x == y }
+            fn mid(x: &[u8], y: &[u8]) -> bool { leaf(x, y) }
+            fn ct_eq(a: &[u8], b: &[u8]) -> bool { mid(a, b) }
+            "#,
+        ),
+    ];
+    for (label, src) in taint_bypasses {
+        let parsed = ParsedSource::parse(src).expect("valid taint bypass sample");
+        let body = parsed.fn_body("ct_eq").unwrap();
+        assert!(
+            parsed.fn_params_have_short_circuit_with_helpers(&body, &[]),
+            "depth-independent / helper-aware taint analyzer must reject `{label}`"
+        );
+    }
+
+    // LoopEarlyExitFinder must also flag `?` inside loops
+    let try_loop = ParsedSource::parse(
+        r#"
+        fn ct_eq(a: &[u8], b: &[u8]) -> Option<bool> {
+            for (&x, &y) in a.iter().zip(b.iter()) {
+                let _ = Some(x ^ y)?;
+            }
+            Some(true)
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        try_loop.fn_body("ct_eq").unwrap().has_loop_early_exit(),
+        "has_loop_early_exit must detect `?` inside loops"
+    );
+
+    // Cycle-safe helper traversal on mutually recursive helpers must terminate cleanly
+    let cyclic = ParsedSource::parse(
+        r#"
+        fn ping(x: &[u8], y: &[u8]) -> bool { pong(x, y) }
+        fn pong(x: &[u8], y: &[u8]) -> bool { ping(x, y) }
+        fn ct_eq(a: &[u8], b: &[u8]) -> bool { ping(a, b) }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !cyclic.fn_params_have_short_circuit_with_helpers(&cyclic.fn_body("ct_eq").unwrap(), &[]),
+        "mutually recursive helpers without short-circuit must terminate cleanly"
+    );
+
+    // Idiomatic Rust 2024 passing patterns: is_empty() + u8::bitor + BitOr::bitor
+    let idiomatic = ParsedSource::parse(
+        r#"
+        fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            if a.len() != b.len() { return false; }
+            if a.is_empty() { return true; }
+            let diff = a.iter().zip(b.iter()).map(|(&x, &y)| x ^ y).fold(0u8, u8::bitor);
+            std::hint::black_box(diff) == 0
+        }
+        "#,
+    )
+    .unwrap();
+    let idiomatic_body = idiomatic.fn_body("ct_eq").unwrap();
+    assert!(
+        !idiomatic.fn_params_have_short_circuit_with_helpers(&idiomatic_body, &[])
+            && idiomatic_body.has_bitwise_op_or_trait_fn("^")
+            && idiomatic_body.has_bitwise_op_or_trait_fn("|")
+            && idiomatic_body.has_call_with_tainted_param_arg(&["black_box"]),
+        "idiomatic ct_eq with is_empty() and u8::bitor must pass"
+    );
+}
+
+fn test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening() {
+    // 1) Recursive cfg(...) combinators
+    let cfg_test_stripped_cases = [
+        "#[cfg(any(test))] fn helper_only_in_test() {}",
+        "#[cfg(all(any(test)))] fn helper_only_in_test() {}",
+        "#[cfg(not(not(test)))] fn helper_only_in_test() {}",
+    ];
+    for src in cfg_test_stripped_cases {
+        let parsed = ParsedSource::parse(src).expect("valid cfg(test)-equivalent item");
+        assert!(
+            parsed.fn_body("helper_only_in_test").is_none(),
+            "cfg(test)-equivalent item must be stripped: {src}"
+        );
+    }
+
+    let cfg_not_test_rejected_cases = [
+        "#[cfg(not(any(test)))] fn prod_only() {}",
+        "#[cfg(not(any(test, unix)))] fn prod_only() {}",
+        "#[cfg(not(all(test)))] fn prod_only() {}",
+        "#[cfg(not(not(not(test))))] fn prod_only() {}",
+    ];
+    for src in cfg_not_test_rejected_cases {
+        assert!(
+            ParsedSource::parse(src).is_err(),
+            "cfg(not(test))-equivalent combinator must be rejected: {src}"
+        );
+    }
+
+    // Legitimate loom shim `cfg(not(all(loom, test)))` must remain allowed
+    let loom_shim = ParsedSource::parse("#[cfg(not(all(loom, test)))] fn std_shim() {}").unwrap();
+    assert!(loom_shim.fn_body("std_shim").is_some());
+
+    // 2) unique_method_body
+    let dup_method_src = ParsedSource::parse(
+        r#"
+        struct S;
+        impl S { fn run(&self) {} }
+        impl S { fn run(&self) {} }
+        "#,
+    )
+    .unwrap();
+    assert!(dup_method_src.unique_method_body("test.rs", "S", "run").is_err());
+    assert!(dup_method_src.unique_method_body("test.rs", "S", "missing").is_err());
+
+    let unique_method_src = ParsedSource::parse(
+        r#"
+        struct S;
+        impl S { fn run(&self) {} }
+        "#,
+    )
+    .unwrap();
+    assert!(unique_method_src.unique_method_body("test.rs", "S", "run").is_ok());
+
+    // 3) verifier_audit: alias-aware derives + private sealed mod enforcement
+    let aliased_derive_src = r#"
+        use std::fmt::Debug as Dbg;
+        #[derive(Dbg)]
+        pub struct LeakyVerifier {
+            secret_key: Vec<u8>,
+        }
+    "#;
+    let alias_findings = audit_verifier_sealing(aliased_derive_src).unwrap();
+    assert!(
+        alias_findings
+            .iter()
+            .any(|f| f.kind == VerifierAuditKind::ForbiddenSecretDerive),
+        "aliased #[derive(Dbg)] on raw secret struct must be flagged"
+    );
+
+    let unsealed_mod_cases = [
+        (
+            "pub mod sealed",
+            r#"
+            pub mod sealed { pub trait Sealed {} }
+            pub trait TokenVerifier: sealed::Sealed {}
+            "#,
+        ),
+        (
+            "pub(crate) mod sealed",
+            r#"
+            pub(crate) mod sealed { pub trait Sealed {} }
+            pub trait TokenVerifier: sealed::Sealed {}
+            "#,
+        ),
+        (
+            "bare top-level pub trait Sealed",
+            r#"
+            pub trait Sealed {}
+            pub trait TokenVerifier: Sealed {}
+            "#,
+        ),
+    ];
+    for (label, src) in unsealed_mod_cases {
+        let findings = audit_verifier_sealing(src).unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == VerifierAuditKind::UnsealedVerifierTrait),
+            "verifier_audit must reject `{label}`"
+        );
+    }
+
+    let valid_bare_sealed = r#"
+        mod sealed { pub trait Sealed {} }
+        use sealed::Sealed;
+        pub trait TokenVerifier: Sealed {}
+    "#;
+    assert!(
+        audit_verifier_sealing(valid_bare_sealed).unwrap().is_empty(),
+        "private mod sealed + use sealed::Sealed must pass verifier_audit"
+    );
+
+    // 4) DrillSuite fails closed on #[cfg(not(test))] even without contracts or parsed_guard
+    let tmp_root = std::env::temp_dir().join(format!(
+        "ex_guard_kit_fail_closed_{}",
+        std::process::id()
+    ));
+    let drills_dir = tmp_root.join("drills");
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(&drills_dir).unwrap();
+    fs::write(
+        drills_dir.join("01_cfg_not_test.rs"),
+        "#[cfg(not(test))] fn sneaky() {}\nfn main() { #[cfg(not(test))] sneaky(); }\n",
+    )
+    .unwrap();
+
+    let strict_errs = DrillSuite::new("fail_closed_strict", &tmp_root)
+        .add_binary("01_cfg_not_test.rs")
+        .run_collecting_errors();
+    assert!(
+        !strict_errs.is_empty(),
+        "DrillSuite must fail closed on #[cfg(not(test))] even without contracts/parsed_guard"
+    );
+
+    let opted_in_errs = DrillSuite::new("fail_closed_opt_in", &tmp_root)
+        .allow_cfg_not_test_drills()
+        .add_binary("01_cfg_not_test.rs")
+        .run_collecting_errors();
+    assert!(
+        opted_in_errs.is_empty(),
+        "DrillSuite with allow_cfg_not_test_drills() must allow #[cfg(not(test))]: {opted_in_errs:?}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -4252,5 +4646,7 @@ fn main() {
     test_semantic_ast_predicates_and_literal_spoofing();
     test_drill_suite_default_verifier_audit_and_workspace_scan();
     test_single_pass_parse_sealed_mod_and_hardened_contracts();
-    println!("ex-guard-kit self-tests: all 32 groups passed.");
+    test_branchless_select_allowlist_and_depth_independent_taint();
+    test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening();
+    println!("ex-guard-kit self-tests: all 34 groups passed.");
 }

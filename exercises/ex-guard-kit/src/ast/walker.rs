@@ -6,8 +6,8 @@ use proc_macro2::{Delimiter, TokenTree};
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, Block, Expr, ExprArray, ExprBinary, ExprCall, ExprCast, ExprForLoop, ExprIndex,
-    ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprRawAddr, ExprReference, ExprRepeat,
-    ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemForeignMod,
+    ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprRange, ExprRawAddr, ExprReference,
+    ExprRepeat, ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemForeignMod,
     ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse, Lifetime, Local, Macro, Path,
     Signature, TraitItemFn, Type, TypeArray, TypeParamBound,
 };
@@ -179,6 +179,7 @@ pub(super) enum AstEvent<'ast> {
     ExprCast(&'ast ExprCast),
     ExprBinary(&'ast ExprBinary),
     ExprIndex(&'ast ExprIndex),
+    ExprRange(&'ast ExprRange),
     ExprCall(&'ast ExprCall),
     ExprMethodCall(&'ast ExprMethodCall),
     ExprRawAddr(&'ast ExprRawAddr),
@@ -590,6 +591,13 @@ where
             return;
         }
         visit::visit_expr_index(self, node);
+    }
+
+    fn visit_expr_range(&mut self, node: &'ast ExprRange) {
+        if self.matched || self.check(AstEvent::ExprRange(node)) {
+            return;
+        }
+        visit::visit_expr_range(self, node);
     }
 
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
@@ -1044,6 +1052,14 @@ impl<'ast> Visit<'ast> for LoopEarlyExitFinder {
             return;
         }
         visit::visit_expr_continue(self, node);
+    }
+
+    fn visit_expr_try(&mut self, node: &'ast syn::ExprTry) {
+        if self.loop_depth > 0 {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_try(self, node);
     }
 }
 

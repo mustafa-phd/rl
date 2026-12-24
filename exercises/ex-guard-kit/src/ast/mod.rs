@@ -31,9 +31,9 @@ use macros::{
     tokens_contain_lit_byte_str, tokens_contain_lit_str,
 };
 use taint::{
-    block_has_call_with_secret_arg, event_is_short_circuit_method, expr_targets_call,
-    expr_targets_ident, has_short_circuit_on_secret_bindings,
-    has_short_circuit_on_tainted_bindings,
+    block_has_call_with_secret_arg, block_has_call_with_tainted_arg, event_is_short_circuit_method,
+    expr_targets_call, expr_targets_ident, has_short_circuit_on_secret_bindings,
+    has_short_circuit_on_tainted_bindings, has_short_circuit_on_tainted_bindings_with_source,
 };
 use walker::{
     AstEvent, CallCounter, DropImplCollector, FnCollector, InherentImplCollector,
@@ -130,6 +130,10 @@ impl ParsedSource {
         &self.file
     }
 
+    pub(crate) fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
+        &self.use_aliases
+    }
+
     /// يستخرج جميع تعريفات `fn <name>` الإنتاجية (سواءً دوال حرة أو أساليب داخل `impl` أو `mod` أو `trait`).
     pub fn fn_bodies(&self, name: &str) -> Vec<FnBody<'_>> {
         let mut collector = FnCollector {
@@ -162,14 +166,88 @@ impl ParsedSource {
         Ok(bodies[0])
     }
 
-    /// يستخرج جسم أسلوب محدّد داخل `impl <type_name>`.
-    pub fn method_body(&self, type_name: &str, method_name: &str) -> Option<FnBody<'_>> {
+    /// يستخرج جميع تعريفات أسلوب محدّد داخل جميع كتل `impl <type_name>` الذاتية.
+    pub fn method_bodies(&self, type_name: &str, method_name: &str) -> Vec<FnBody<'_>> {
+        let mut out = Vec::new();
         for imp in self.inherent_impls(type_name) {
-            if let Some(body) = imp.method_body(method_name) {
-                return Some(body);
+            for item in &imp.item.items {
+                if let ImplItem::Fn(m) = item
+                    && m.sig.ident == method_name
+                {
+                    out.push(FnBody {
+                        vis: Some(&m.vis),
+                        sig: Some(&m.sig),
+                        attrs: &m.attrs,
+                        block: &m.block,
+                    });
+                }
             }
         }
-        None
+        out
+    }
+
+    /// يستخرج جسم أسلوب محدّد داخل `impl <type_name>`.
+    pub fn method_body(&self, type_name: &str, method_name: &str) -> Option<FnBody<'_>> {
+        self.method_bodies(type_name, method_name)
+            .into_iter()
+            .next()
+    }
+
+    /// يستخرج تعريفًا إنتاجيًا وحيدًا للأسلوب `<type_name>::<method_name>` ويرفض التعريفات المكرّرة.
+    pub fn unique_method_body(
+        &self,
+        file_label: &str,
+        type_name: &str,
+        method_name: &str,
+    ) -> Result<FnBody<'_>, String> {
+        let bodies = self.method_bodies(type_name, method_name);
+        if bodies.is_empty() {
+            return Err(format!(
+                "تعذّر استخراج جسم الأسلوب `{type_name}::{method_name}` من `{file_label}`."
+            ));
+        }
+        if bodies.len() > 1 {
+            return Err(format!(
+                "انتهاك بنية `{file_label}`: وُجدت {} تعريفات إنتاجية للأسلوب `{type_name}::{method_name}`؛ يُمنع إضافة تعريفات وهمية مكرّرة للتحايل على فحص البنية.",
+                bodies.len()
+            ));
+        }
+        Ok(bodies[0])
+    }
+
+    /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة داخل `body` أو داخل الدوال
+    /// المساعدة المعرَّفة في الملف نفسه التي تستقبل قيمًا ملوَّثة (مع حماية من الدورات وعمق محدود).
+    pub fn fn_has_short_circuit_with_helpers(
+        &self,
+        body: &FnBody<'_>,
+        seed_idents: &[&str],
+        source_calls: &[&str],
+        source_fields: &[&str],
+        safe_ct_calls: &[&str],
+    ) -> bool {
+        has_short_circuit_on_tainted_bindings_with_source(
+            body.block,
+            Some(self),
+            seed_idents,
+            source_calls,
+            source_fields,
+            safe_ct_calls,
+        )
+    }
+
+    /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة على معاملات الدالة (بما في ذلك `self`)
+    /// سواءً مباشرةً داخل `body` أو عبر دوال مساعدة في الملف نفسه.
+    pub fn fn_params_have_short_circuit_with_helpers(
+        &self,
+        body: &FnBody<'_>,
+        safe_ct_calls: &[&str],
+    ) -> bool {
+        let mut params = body.param_names();
+        if body.has_receiver_param() && !params.iter().any(|p| p == "self") {
+            params.push("self".to_string());
+        }
+        let param_refs: Vec<&str> = params.iter().map(String::as_str).collect();
+        self.fn_has_short_circuit_with_helpers(body, &param_refs, &[], &[], safe_ct_calls)
     }
 
     /// يستخرج جميع كتل التطبيق الذاتي `impl<...> TypeName<...> { ... }` دون تطبيقات السمات.
@@ -1871,56 +1949,19 @@ impl<'a> FnBody<'a> {
         })
     }
 
-    /// يتحقق من وجود فهرسة مصفوفة/شريحة (`Expr::Index`) أو أساليب الفهرسة والتقطيع
-    /// (`.get`/`.get_unchecked`/`.first`/`.last`/`.split_at`) أو مركّبات `Option`/`Result`
-    /// والمكررات (`.checked_sub`/`.map_or`/`.map_or_else`/`.unwrap_or`/`.unwrap_or_else`/
-    /// `.nth`/`.into_iter`/`.iter`) أو حلقة (`for`/`while`/`loop`) أو رابط منطقي قصير الدائرة
-    /// (`&&` / `||`) أو مركّبات `bool::then` / `bool::then_some` داخل جسم الدالة.
-    pub fn has_index_or_loop_or_bool_combinator(&self) -> bool {
-        const FORBIDDEN_SELECT_METHODS: &[&str] = &[
-            "then",
-            "then_some",
-            "get",
-            "get_unchecked",
-            "first",
-            "last",
-            "split_at",
-            "checked_sub",
-            "map_or",
-            "map_or_else",
-            "unwrap_or",
-            "unwrap_or_else",
-            "nth",
-            "into_iter",
-            "iter",
-        ];
+    /// يتحقق وفق قائمة سماح صارمة من أن جسم الدالة يقتصر على حسابات أعداد صحيحة بلا تفرّع
+    /// (`&`, `|`, `^`, `<<`, `>>`, `+`, `-`, `*`, `!`, التحويلات بين الأعداد الصحيحة،
+    /// `wrapping_sub`/`wrapping_add`/`wrapping_neg`/`wrapping_mul`/`bitand`/`bitor`/`bitxor`/`not`،
+    /// وحاجز `black_box`) ويرفض أي تفرّع أو حلقة أو فهرسة أو `unsafe` أو إغلاق أو مصفوفة أو
+    /// استدعاء دالة مساعدة أو ماكرو.
+    pub fn is_branchless_integer_select(&self) -> bool {
+        is_branchless_select_block(self.block)
+    }
 
-        any_in_block(self.block, |ev| match ev {
-            AstEvent::ExprIndex(_)
-            | AstEvent::ExprForLoop
-            | AstEvent::ExprWhile
-            | AstEvent::ExprLoop => true,
-            AstEvent::ExprBinary(node) => matches!(node.op, BinOp::And(_) | BinOp::Or(_)),
-            AstEvent::ExprMethodCall(node) => {
-                FORBIDDEN_SELECT_METHODS.iter().any(|&m| node.method == m)
-            }
-            AstEvent::ExprCall(node) => match node.func.as_ref() {
-                Expr::Path(ep) => {
-                    path_ends_with(&ep.path, &["bool", "then"])
-                        || path_ends_with(&ep.path, &["bool", "then_some"])
-                        || (ep.qself.is_some()
-                            && ep.path.segments.last().is_some_and(|seg| {
-                                FORBIDDEN_SELECT_METHODS.iter().any(|&m| seg.ident == m)
-                            }))
-                        || (ep.path.segments.len() >= 2
-                            && ep.path.segments.last().is_some_and(|seg| {
-                                FORBIDDEN_SELECT_METHODS.iter().any(|&m| seg.ident == m)
-                            }))
-                }
-                _ => false,
-            },
-            _ => false,
-        })
+    /// يتحقق من مخالفة جسم دالة اختيار ثابت الزمن (`ct_select`) لقائمة السماح الصارمة الخالية من
+    /// التفرّعات والفهرسة والحلقات والمركّبات الشرطية والكتل غير الآمنة.
+    pub fn has_index_or_loop_or_bool_combinator(&self) -> bool {
+        !self.is_branchless_integer_select()
     }
 
     /// يتحقق من وجود أي كتلة `unsafe { ... }` داخل جسم الدالة.
@@ -2021,10 +2062,18 @@ impl<'a> FnBody<'a> {
         )
     }
 
+    fn has_receiver_param(&self) -> bool {
+        self.sig
+            .is_some_and(|sig| sig.inputs.iter().any(|arg| matches!(arg, FnArg::Receiver(_))))
+    }
+
     /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة على معاملات الدالة المسماة
-    /// أو أي متغيّر محلي يُنسخ منها أو يُعاد تعيينه بها، مع استثناء المصارف ثابتة الزمن `safe_ct_calls`.
+    /// (بما في ذلك `self`) أو أي متغيّر محلي يُنسخ منها أو يُعاد تعيينه بها، مع استثناء المصارف ثابتة الزمن `safe_ct_calls`.
     pub fn has_short_circuit_on_params(&self, safe_ct_calls: &[&str]) -> bool {
-        let params = self.param_names();
+        let mut params = self.param_names();
+        if self.has_receiver_param() && !params.iter().any(|p| p == "self") {
+            params.push("self".to_string());
+        }
         let param_refs: Vec<&str> = params.iter().map(String::as_str).collect();
         self.has_short_circuit_on_tainted_bindings(&param_refs, &[], &[], safe_ct_calls)
     }
@@ -2055,6 +2104,60 @@ impl<'a> FnBody<'a> {
         source_fields: &[&str],
     ) -> bool {
         block_has_call_with_secret_arg(self.block, target_calls, source_calls, source_fields)
+    }
+
+    /// يتحقق من تدفّق قيمة ملوَّثة (من `seed_idents` أو `source_calls` أو `source_fields` أو
+    /// متغيّرات محلية مشتقة منها) كوسيط أو مُستقبِل لاستدعاء إحدى الدوال في `target_calls`
+    /// (مثل التحقق من مرور التراكم السري عبر `black_box` بدل استدعاء وهمي مثل `black_box(0u8)`).
+    pub fn has_call_with_tainted_arg(
+        &self,
+        target_calls: &[&str],
+        seed_idents: &[&str],
+        source_calls: &[&str],
+        source_fields: &[&str],
+    ) -> bool {
+        block_has_call_with_tainted_arg(
+            self.block,
+            target_calls,
+            seed_idents,
+            source_calls,
+            source_fields,
+        )
+    }
+
+    /// يتحقق من تدفّق أحد معاملات الدالة (بما في ذلك `self`) أو متغيّر مشتق منها كوسيط أو
+    /// مُستقبِل لاستدعاء إحدى الدوال في `target_calls`.
+    pub fn has_call_with_tainted_param_arg(&self, target_calls: &[&str]) -> bool {
+        let mut params = self.param_names();
+        if self.has_receiver_param() && !params.iter().any(|p| p == "self") {
+            params.push("self".to_string());
+        }
+        let param_refs: Vec<&str> = params.iter().map(String::as_str).collect();
+        self.has_call_with_tainted_arg(target_calls, &param_refs, &[], &[])
+    }
+
+    /// يتحقق من وجود معامل بتّي ثنائي (`^`, `|`, `&`, `<<`, `>>`, `^=`, `|=`, `&=`)
+    /// أو استدعاء دالة السمة المكافئة (مثل `u8::bitor`, `BitOr::bitor`, `u8::bitxor`, `.bitor(...)`).
+    pub fn has_bitwise_op_or_trait_fn(&self, op: &str) -> bool {
+        if self.has_bitwise_op(op) {
+            return true;
+        }
+        let trait_methods: &[&str] = match op {
+            "|" | "|=" => &["bitor", "bitor_assign"],
+            "^" | "^=" => &["bitxor", "bitxor_assign"],
+            "&" | "&=" => &["bitand", "bitand_assign"],
+            "<<" | "<<=" => &["shl", "shl_assign"],
+            ">>" | ">>=" => &["shr", "shr_assign"],
+            _ => return false,
+        };
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprMethodCall(mc) => trait_methods.iter().any(|&m| mc.method == m),
+            AstEvent::Path(path) => path
+                .segments
+                .last()
+                .is_some_and(|seg| trait_methods.iter().any(|&m| seg.ident == m)),
+            _ => false,
+        })
     }
 
     /// يتحقق من وجود معامل بتّي ثنائي (`^`, `|`, `&`, `<<`, `>>`, `^=`, `|=`, `&=`)
@@ -2200,17 +2303,48 @@ fn is_cfg_test_attr(attr: &Attribute) -> bool {
 }
 
 fn meta_is_cfg_test(meta: &Meta) -> bool {
+    meta_is_cfg_test_bounded(meta, 0)
+}
+
+fn meta_is_cfg_test_bounded(meta: &Meta, depth: usize) -> bool {
+    if depth >= MAX_ATTR_UNWRAP_DEPTH {
+        return false;
+    }
     match meta {
         Meta::Path(path) => path.is_ident("test"),
         Meta::List(list) if list.path.is_ident("all") => {
-            let mut found = false;
-            let _ = list.parse_nested_meta(|nested| {
-                if nested.path.is_ident("test") {
-                    found = true;
-                }
-                Ok(())
-            });
-            found
+            let Ok(items) =
+                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
+            else {
+                return false;
+            };
+            !items.is_empty()
+                && items
+                    .iter()
+                    .any(|item| meta_is_cfg_test_bounded(item, depth + 1))
+        }
+        Meta::List(list) if list.path.is_ident("any") => {
+            let Ok(items) =
+                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
+            else {
+                return false;
+            };
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| meta_is_cfg_test_bounded(item, depth + 1))
+        }
+        Meta::List(list) if list.path.is_ident("not") => {
+            let Ok(inner) = list.parse_args::<Meta>() else {
+                return false;
+            };
+            if let Meta::List(inner_list) = &inner
+                && inner_list.path.is_ident("not")
+                && let Ok(inner2) = inner_list.parse_args::<Meta>()
+            {
+                return meta_is_cfg_test_bounded(&inner2, depth + 1);
+            }
+            false
         }
         _ => false,
     }
@@ -2234,16 +2368,62 @@ fn is_cfg_not_test_attr(attr: &Attribute) -> bool {
 }
 
 fn meta_has_not_test(meta: &Meta) -> bool {
+    meta_has_not_test_bounded(meta, 0)
+}
+
+fn meta_implied_by_test_bounded(meta: &Meta, depth: usize) -> bool {
+    if depth >= MAX_ATTR_UNWRAP_DEPTH {
+        return false;
+    }
+    match meta {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("any") => {
+            let Ok(items) =
+                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
+            else {
+                return false;
+            };
+            items
+                .iter()
+                .any(|item| meta_implied_by_test_bounded(item, depth + 1))
+        }
+        Meta::List(list) if list.path.is_ident("all") => {
+            let Ok(items) =
+                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
+            else {
+                return false;
+            };
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| meta_implied_by_test_bounded(item, depth + 1))
+        }
+        Meta::List(list) if list.path.is_ident("not") => {
+            let Ok(inner) = list.parse_args::<Meta>() else {
+                return false;
+            };
+            if let Meta::List(inner_list) = &inner
+                && inner_list.path.is_ident("not")
+                && let Ok(inner2) = inner_list.parse_args::<Meta>()
+            {
+                return meta_implied_by_test_bounded(&inner2, depth + 1);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn meta_has_not_test_bounded(meta: &Meta, depth: usize) -> bool {
+    if depth >= MAX_ATTR_UNWRAP_DEPTH {
+        return false;
+    }
     match meta {
         Meta::List(list) if list.path.is_ident("not") => {
-            let mut found = false;
-            let _ = list.parse_nested_meta(|nested| {
-                if nested.path.is_ident("test") {
-                    found = true;
-                }
-                Ok(())
-            });
-            found
+            let Ok(inner) = list.parse_args::<Meta>() else {
+                return false;
+            };
+            meta_implied_by_test_bounded(&inner, depth + 1)
         }
         Meta::List(list) if list.path.is_ident("all") || list.path.is_ident("any") => {
             let Ok(items) =
@@ -2251,7 +2431,9 @@ fn meta_has_not_test(meta: &Meta) -> bool {
             else {
                 return false;
             };
-            items.iter().any(meta_has_not_test)
+            items
+                .iter()
+                .any(|item| meta_has_not_test_bounded(item, depth + 1))
         }
         _ => false,
     }
@@ -2783,11 +2965,12 @@ fn any_effective_meta_bounded(
     predicate(meta)
 }
 
+#[allow(dead_code)]
 pub(crate) fn attrs_have_derive(attrs: &[Attribute], trait_name: &str) -> bool {
     attrs_have_derive_with_aliases(attrs, trait_name, &HashMap::new())
 }
 
-fn attrs_have_derive_with_aliases(
+pub(crate) fn attrs_have_derive_with_aliases(
     attrs: &[Attribute],
     trait_name: &str,
     aliases: &HashMap<String, Vec<String>>,
@@ -3182,3 +3365,180 @@ fn expr_is_mut_slice_borrow_of(expr: &Expr, target_ident: &str) -> bool {
         _ => false,
     }
 }
+
+const ALLOWED_BRANCHLESS_INT_METHODS: &[&str] = &[
+    "wrapping_sub",
+    "wrapping_add",
+    "wrapping_neg",
+    "wrapping_mul",
+    "bitand",
+    "bitor",
+    "bitxor",
+    "not",
+];
+
+const PRIMITIVE_INT_IDENTS: &[&str] = &[
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
+
+const BITWISE_TRAIT_IDENTS: &[&str] = &["BitAnd", "BitOr", "BitXor", "Not"];
+
+fn type_is_primitive_int(ty: &Type) -> bool {
+    match unwrap_transparent_type(ty) {
+        Type::Path(tp) => {
+            tp.qself.is_none()
+                && tp.path.get_ident().is_some_and(|id| {
+                    PRIMITIVE_INT_IDENTS.iter().any(|&want| id == want)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn pat_is_simple_select_binding(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild(_) => true,
+        Pat::Ident(pi) => pi.subpat.is_none() && pi.by_ref.is_none(),
+        Pat::Paren(pp) => pat_is_simple_select_binding(&pp.pat),
+        Pat::Type(pt) => {
+            pat_is_simple_select_binding(&pt.pat) && type_is_primitive_int(&pt.ty)
+        }
+        _ => false,
+    }
+}
+
+fn is_branchless_select_block(block: &Block) -> bool {
+    if block.stmts.is_empty() {
+        return false;
+    }
+    block.stmts.iter().all(is_branchless_select_stmt)
+}
+
+fn is_branchless_select_stmt(stmt: &syn::Stmt) -> bool {
+    match stmt {
+        syn::Stmt::Local(local) => {
+            let Some(init) = &local.init else {
+                return false;
+            };
+            init.diverge.is_none()
+                && pat_is_simple_select_binding(&local.pat)
+                && is_branchless_select_expr(&init.expr)
+        }
+        syn::Stmt::Expr(expr, _) => is_branchless_select_expr(expr),
+        syn::Stmt::Item(_) | syn::Stmt::Macro(_) => false,
+    }
+}
+
+fn is_branchless_select_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(ep) => is_branchless_select_expr(&ep.expr),
+        Expr::Group(eg) => is_branchless_select_expr(&eg.expr),
+        Expr::Block(eb) => eb.label.is_none() && is_branchless_select_block(&eb.block),
+        Expr::Path(ep) => ep.qself.is_none() && ep.path.get_ident().is_some(),
+        Expr::Lit(ExprLit {
+            lit: Lit::Int(_), ..
+        }) => true,
+        Expr::Cast(ec) => {
+            type_is_primitive_int(&ec.ty) && is_branchless_select_expr(&ec.expr)
+        }
+        Expr::Unary(eu) => {
+            matches!(eu.op, UnOp::Not(_) | UnOp::Neg(_))
+                && is_branchless_select_expr(&eu.expr)
+        }
+        Expr::Binary(eb) => {
+            matches!(
+                eb.op,
+                BinOp::BitAnd(_)
+                    | BinOp::BitOr(_)
+                    | BinOp::BitXor(_)
+                    | BinOp::Shl(_)
+                    | BinOp::Shr(_)
+                    | BinOp::Add(_)
+                    | BinOp::Sub(_)
+                    | BinOp::Mul(_)
+                    | BinOp::BitAndAssign(_)
+                    | BinOp::BitOrAssign(_)
+                    | BinOp::BitXorAssign(_)
+                    | BinOp::ShlAssign(_)
+                    | BinOp::ShrAssign(_)
+                    | BinOp::AddAssign(_)
+                    | BinOp::SubAssign(_)
+                    | BinOp::MulAssign(_)
+            ) && is_branchless_select_expr(&eb.left)
+                && is_branchless_select_expr(&eb.right)
+        }
+        Expr::Assign(ea) => {
+            matches!(
+                unwrap_parens_and_groups(&ea.left),
+                Expr::Path(ep) if ep.qself.is_none() && ep.path.get_ident().is_some()
+            ) && is_branchless_select_expr(&ea.right)
+        }
+        Expr::Return(er) => er
+            .expr
+            .as_deref()
+            .is_some_and(is_branchless_select_expr),
+        Expr::MethodCall(mc) => {
+            mc.turbofish.is_none()
+                && ALLOWED_BRANCHLESS_INT_METHODS
+                    .iter()
+                    .any(|&m| mc.method == m)
+                && is_branchless_select_expr(&mc.receiver)
+                && mc.args.iter().all(is_branchless_select_expr)
+        }
+        Expr::Call(ec) => is_branchless_select_call(ec),
+        _ => false,
+    }
+}
+
+fn is_branchless_select_call(call: &syn::ExprCall) -> bool {
+    let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
+        return false;
+    };
+    let Some(last) = ep.path.segments.last() else {
+        return false;
+    };
+    // Allow `black_box(x)` / `hint::black_box(x)` / `core::hint::black_box(x)` / `std::hint::black_box(x)`
+    if last.ident == "black_box" && ep.qself.is_none() {
+        let segs: Vec<String> = ep
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        let valid_black_box_path = matches!(
+            seg_refs.as_slice(),
+            ["black_box"]
+                | ["hint", "black_box"]
+                | ["core", "hint", "black_box"]
+                | ["std", "hint", "black_box"]
+        );
+        return valid_black_box_path
+            && call.args.len() == 1
+            && call.args.iter().all(is_branchless_select_expr);
+    }
+
+    // Allow explicit primitive integer or bitwise trait calls like `u8::wrapping_sub(0, x)`
+    // or `BitOr::bitor(a, b)` or `<u8 as BitXor>::bitxor(a, b)`.
+    if !ALLOWED_BRANCHLESS_INT_METHODS
+        .iter()
+        .any(|&m| last.ident == m)
+    {
+        return false;
+    }
+
+    let receiver_ok = if let Some(qself) = &ep.qself {
+        type_is_primitive_int(&qself.ty)
+    } else if ep.path.segments.len() >= 2 {
+        let prev = &ep.path.segments[ep.path.segments.len() - 2].ident;
+        PRIMITIVE_INT_IDENTS.iter().any(|&p| prev == p)
+            || BITWISE_TRAIT_IDENTS.iter().any(|&t| prev == t)
+    } else {
+        false
+    };
+
+    receiver_ok
+        && !call.args.is_empty()
+        && call.args.iter().all(is_branchless_select_expr)
+}
+

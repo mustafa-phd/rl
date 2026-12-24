@@ -411,10 +411,8 @@ impl DrillSuite {
                     }
                 }
                 Err(parse_err) => {
-                    if !matching_contracts.is_empty() || self.parsed_guard.is_some() {
-                        failures.push(format!("[{file_name}] {parse_err}"));
-                        continue;
-                    }
+                    failures.push(format!("[{file_name}] {parse_err}"));
+                    continue;
                 }
             }
 
