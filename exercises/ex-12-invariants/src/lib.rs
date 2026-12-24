@@ -1011,9 +1011,9 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.struct_field_is_private("NonZeroRate", "0") {
+                if !parsed.struct_all_fields_private("NonZeroRate", &["0"]) {
                     return Err(
-                        "انتهاك الشاهد الخاص: يجب أن يظل الحقل الداخلي لـ `NonZeroRate(u32)` خاصًا (وليس `pub u32`) في التدريب 01."
+                        "انتهاك الشاهد الخاص: يجب أن يظل الحقل الداخلي لـ `NonZeroRate(u32)` خاصًا تمامًا (بلا `pub` أو `pub(crate)`) في التدريب 01."
                             .to_string(),
                     );
                 }
@@ -1128,11 +1128,11 @@ mod tests {
                             .to_string(),
                     );
                 };
-                if !append_body.sig_contains_ident("WritePermit")
-                    || append_body.sig_compact().contains("&WritePermit")
+                if !append_body.param_is_owned_type("WritePermit")
+                    || append_body.has_reference_param_to("WritePermit")
                 {
                     return Err(
-                        "انتهاك استهلاك الإذن: يجب أن يستهلك `append_entry` المعامل `WritePermit` بالقيمة لا بالمرجع."
+                        "انتهاك استهلاك الإذن: يجب أن يستهلك `append_entry` المعامل `WritePermit` بالقيمة لا بالمرجع (`&WritePermit` أو `&mut WritePermit`)."
                             .to_string(),
                     );
                 }
@@ -1238,6 +1238,62 @@ mod tests {
             .is_err(),
             "يجب رفض جعل حقل `NonZeroRate` عامًا في التدريب 01"
         );
+
+        let drill01_pub_crate_field_bypass =
+            drill01_pub_field_bypass.replace("pub u32", "pub(crate) u32");
+        assert!(
+            verify_drill_source_invariants(
+                "01_private_witness_constructor.rs",
+                &drill01_pub_crate_field_bypass
+            )
+            .is_err(),
+            "يجب رفض جعل حقل `NonZeroRate` برؤية `pub(crate)` في التدريب 01"
+        );
+
+        for (label, sig_line) in [
+            (
+                "&WritePermit",
+                "        pub fn append_entry(&mut self, _: &WritePermit, _: u64) {}\n",
+            ),
+            (
+                "&mut WritePermit",
+                "        pub fn append_entry(&mut self, _: &mut WritePermit, _: u64) {}\n",
+            ),
+            (
+                "&'a mut WritePermit",
+                "        pub fn append_entry<'a>(&mut self, _: &'a mut WritePermit, _: u64) {}\n",
+            ),
+        ] {
+            let drill04_ref_bypass = format!(
+                concat!(
+                    "mod audit {{\n",
+                    "    pub struct WritePermit(());\n",
+                    "    pub struct AuditLog;\n",
+                    "    impl AuditLog {{\n",
+                    "        pub fn issue_permit(&self, _: bool) -> Option<WritePermit> {{ Some(WritePermit(())) }}\n",
+                    "{}",
+                    "    }}\n",
+                    "}}\n",
+                    "fn main() {{\n",
+                    "    let mut log = audit::AuditLog;\n",
+                    "    let mut p = log.issue_permit(true).unwrap();\n",
+                    "    let _ = log.issue_permit(false);\n",
+                    "    log.append_entry(&mut p, 1);\n",
+                    "    log.append_entry(&mut p, 2);\n",
+                    "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+                    "}}\n",
+                ),
+                sig_line
+            );
+            assert!(
+                verify_drill_source_invariants(
+                    "04_zero_sized_proof_token_linear.rs",
+                    &drill04_ref_bypass
+                )
+                .is_err(),
+                "يجب رفض تمرير `{label}` بالمرجع إلى `append_entry` في التدريب 04"
+            );
+        }
     }
 
     #[test]

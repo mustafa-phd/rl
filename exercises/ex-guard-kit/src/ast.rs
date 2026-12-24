@@ -272,7 +272,7 @@ impl ParsedSource {
 
     /// يتحقق من أن جميع حقول البنية `struct <struct_name>` (بما في ذلك الوحدات المتداخلة مثل `mod auth`)
     /// تحمل رؤية موروثة خاصة تمامًا (`Visibility::Inherited`؛ فيرفض `pub` و`pub(crate)` و`pub(in crate)` و`pub(in super)`)
-    /// وتحتوي جميع أسماء الحقول المطلوبة في `required_fields`.
+    /// وتحتوي جميع أسماء الحقول (أو فهارس حقول الصف مثل `"0"`) المطلوبة في `required_fields`.
     pub fn struct_all_fields_private(&self, struct_name: &str, required_fields: &[&str]) -> bool {
         let mut found_any = false;
         let failed = any_in_file(&self.file, |ev| {
@@ -283,20 +283,37 @@ impl ParsedSource {
                 return false;
             }
             found_any = true;
-            let syn::Fields::Named(fields) = &node.fields else {
-                return true;
-            };
-            let all_inherited = fields
-                .named
-                .iter()
-                .all(|f| matches!(f.vis, Visibility::Inherited));
-            let has_required = required_fields.iter().all(|req| {
-                fields
-                    .named
-                    .iter()
-                    .any(|f| f.ident.as_ref().is_some_and(|id| id == req))
-            });
-            !(all_inherited && has_required)
+            match &node.fields {
+                syn::Fields::Named(fields) => {
+                    let all_inherited = fields
+                        .named
+                        .iter()
+                        .all(|f| matches!(f.vis, Visibility::Inherited));
+                    let has_required = required_fields.iter().all(|req| {
+                        fields
+                            .named
+                            .iter()
+                            .any(|f| f.ident.as_ref().is_some_and(|id| id == req))
+                    });
+                    !(all_inherited && has_required)
+                }
+                syn::Fields::Unnamed(fields) => {
+                    if fields.unnamed.is_empty() {
+                        return true;
+                    }
+                    let all_inherited = fields
+                        .unnamed
+                        .iter()
+                        .all(|f| matches!(f.vis, Visibility::Inherited));
+                    let has_required = required_fields.iter().all(|req| {
+                        req.parse::<usize>()
+                            .ok()
+                            .is_some_and(|idx| idx < fields.unnamed.len())
+                    });
+                    !(all_inherited && has_required)
+                }
+                syn::Fields::Unit => true,
+            }
         });
         found_any && !failed
     }
@@ -747,6 +764,20 @@ impl<'a> FnBody<'a> {
                 ty,
                 Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == type_name)
             )
+        })
+    }
+
+    /// يتحقق من وجود معامل للدالة يأخذ مرجعًا `Type::Reference` يستهدف `type_name`
+    /// بغضّ النظر عن قابلية التعديل أو مدد الحياة أو التغليف (`&T`, `&mut T`, `&'a mut T`, `Option<&mut T>`, ...).
+    pub fn has_reference_param_to(&self, type_name: &str) -> bool {
+        let Some(sig) = self.sig else {
+            return false;
+        };
+        sig.inputs.iter().any(|input| {
+            let FnArg::Typed(pat_ty) = input else {
+                return false;
+            };
+            type_contains_reference_to(&pat_ty.ty, type_name, false)
         })
     }
 
@@ -1506,6 +1537,42 @@ fn unwrap_transparent_type(mut ty: &Type) -> &Type {
             Type::Paren(p) => ty = &p.elem,
             _ => return ty,
         }
+    }
+}
+
+fn type_contains_reference_to(ty: &Type, type_name: &str, inside_ref: bool) -> bool {
+    match ty {
+        Type::Group(g) => type_contains_reference_to(&g.elem, type_name, inside_ref),
+        Type::Paren(p) => type_contains_reference_to(&p.elem, type_name, inside_ref),
+        Type::Reference(tr) => type_contains_reference_to(&tr.elem, type_name, true),
+        Type::Path(tp) => {
+            if inside_ref
+                && tp
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == type_name)
+            {
+                return true;
+            }
+            tp.path.segments.iter().any(|seg| {
+                if let PathArguments::AngleBracketed(ab) = &seg.arguments {
+                    ab.args.iter().any(|arg| {
+                        matches!(arg, GenericArgument::Type(inner) if type_contains_reference_to(inner, type_name, inside_ref))
+                    })
+                } else {
+                    false
+                }
+            })
+        }
+        Type::Tuple(tt) => tt
+            .elems
+            .iter()
+            .any(|elem| type_contains_reference_to(elem, type_name, inside_ref)),
+        Type::Slice(ts) => type_contains_reference_to(&ts.elem, type_name, inside_ref),
+        Type::Array(ta) => type_contains_reference_to(&ta.elem, type_name, inside_ref),
+        Type::Ptr(tp) => type_contains_reference_to(&tp.elem, type_name, inside_ref),
+        _ => false,
     }
 }
 
