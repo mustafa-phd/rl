@@ -3,7 +3,7 @@
 //! مع ضغط عكسي صريح (`Backpressure`) وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو جمود (`Deadlock`).
 
 use std::future::Future;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,6 +72,7 @@ struct ServiceCounters {
     frames_processed: AtomicU64,
     frames_rejected_backpressure: AtomicU64,
     frames_rejected_protocol: AtomicU64,
+    queued_len: AtomicUsize,
 }
 
 impl ServiceCounters {
@@ -156,11 +157,13 @@ pub struct ServiceHandle<const N: usize> {
 
 impl<const N: usize> ServiceHandle<N> {
     /// فك ترميز إطار ثنائي خام وإدراجه في الطابور الحلقي المحدود وفق سياسة الضغط العكسي.
+    ///
+    /// يبقى العرض `FrameRef` مستعارًا دون تخصيص حتى تثبت وجود سعة فعلية داخل `try_push_with`.
     pub async fn submit_raw(&self, raw: &[u8]) -> Result<(), ServiceError> {
         self.shared.check_open()?;
 
-        let frame = match decode_exact(raw) {
-            Ok(frame_ref) => frame_ref.to_owned_frame(),
+        let frame_ref = match decode_exact(raw) {
+            Ok(frame_ref) => frame_ref,
             Err(err) => {
                 self.shared.check_open()?;
                 self.shared
@@ -171,7 +174,7 @@ impl<const N: usize> ServiceHandle<N> {
             }
         };
 
-        self.enqueue_frame(frame).await
+        self.enqueue_with(|| frame_ref.to_owned_frame()).await
     }
 
     /// قراءة لقطة من عدادات الخدمة الحالية دون حيازة قفل الطابور.
@@ -179,19 +182,26 @@ impl<const N: usize> ServiceHandle<N> {
         self.shared.snapshot()
     }
 
-    /// عدد الإطارات الموجودة حاليًا داخل الطابور الحلقي.
+    /// عدد الإطارات الموجودة حاليًا داخل الطابور الحلقي بقراءة ذرّية خالية من القفل.
     pub fn queued_len(&self) -> usize {
-        self.shared.lock_queue().len()
+        self.shared.counters.queued_len.load(Ordering::Acquire)
     }
 
-    async fn enqueue_frame(&self, mut frame: Frame) -> Result<(), ServiceError> {
+    async fn enqueue_with<F>(&self, mut make: F) -> Result<(), ServiceError>
+    where
+        F: FnOnce() -> Frame,
+    {
         match self.shared.config.backpressure {
             BackpressurePolicy::RejectWhenFull => {
                 let pushed = {
                     let mut queue = self.shared.lock_queue();
                     self.shared.check_open()?;
-                    match queue.try_push(frame) {
+                    match queue.try_push_with(make) {
                         Ok(()) => {
+                            self.shared
+                                .counters
+                                .queued_len
+                                .fetch_add(1, Ordering::Release);
                             self.shared
                                 .counters
                                 .frames_accepted
@@ -223,8 +233,12 @@ impl<const N: usize> ServiceHandle<N> {
                     {
                         let mut queue = self.shared.lock_queue();
                         self.shared.check_open()?;
-                        match queue.try_push(frame) {
+                        match queue.try_push_with(make) {
                             Ok(()) => {
+                                self.shared
+                                    .counters
+                                    .queued_len
+                                    .fetch_add(1, Ordering::Release);
                                 self.shared
                                     .counters
                                     .frames_accepted
@@ -234,7 +248,7 @@ impl<const N: usize> ServiceHandle<N> {
                                 return Ok(());
                             }
                             Err(returned) => {
-                                frame = returned;
+                                make = returned;
                             }
                         }
                     }
@@ -299,6 +313,10 @@ impl<const N: usize> CapstoneService<N> {
                 let next_frame = {
                     let mut queue = worker_shared.lock_queue();
                     if let Some(frame) = queue.try_pop() {
+                        worker_shared
+                            .counters
+                            .queued_len
+                            .fetch_sub(1, Ordering::Release);
                         Some(frame)
                     } else if worker_shared.is_closed() {
                         exit_guard.completed_cleanly = true;
@@ -1112,5 +1130,244 @@ mod tests {
         assert_eq!(report.frames_rejected_protocol, 1);
         assert_eq!(report.frames_accepted, 0);
         assert_eq!(report.frames_processed, 0);
+    }
+
+    #[tokio::test]
+    async fn queued_len_is_lock_free_while_queue_mutex_is_held() {
+        let worker_started = Arc::new(Notify::new());
+        let worker_release = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let release_clone = Arc::clone(&worker_release);
+
+        let service = CapstoneService::<2>::spawn(ServiceConfig::default(), move |frame| {
+            let started = Arc::clone(&started_clone);
+            let release = Arc::clone(&release_clone);
+            async move {
+                if frame.seq == 1 {
+                    started.notify_one();
+                    release.notified().await;
+                }
+            }
+        });
+        let handle = service.handle();
+
+        let mk = |seq: u32| {
+            Frame::new(FrameKind::Telemetry, seq, vec![seq as u8])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        handle.submit_raw(&mk(1)).await.unwrap();
+        worker_started.notified().await;
+        handle.submit_raw(&mk(2)).await.unwrap();
+
+        // احتجاز قفل الطابور صراحةً لإثبات أن queued_len ذرّية خالية من القفل ولا تسبب جمودًا
+        {
+            let guard = service.shared.lock_queue();
+            assert_eq!(guard.len(), 1);
+            assert_eq!(handle.queued_len(), 1);
+        }
+
+        worker_release.notify_one();
+        let report = service.shutdown().await.unwrap();
+        assert_eq!(report.frames_accepted, 2);
+        assert_eq!(report.frames_processed, 2);
+        assert_eq!(handle.queued_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn lazy_enqueue_skips_frame_allocation_on_reject_timeout_and_close() {
+        let mk_wire = |seq: u32| {
+            Frame::new(FrameKind::Command, seq, vec![seq as u8; 64])
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+
+        // 1) RejectWhenFull: لا يُستدعى المُغلق عند الامتلاء
+        {
+            let worker_started = Arc::new(Notify::new());
+            let worker_release = Arc::new(Notify::new());
+            let started_clone = Arc::clone(&worker_started);
+            let release_clone = Arc::clone(&worker_release);
+
+            let service = CapstoneService::<1>::spawn(
+                ServiceConfig {
+                    backpressure: BackpressurePolicy::RejectWhenFull,
+                },
+                move |frame| {
+                    let started = Arc::clone(&started_clone);
+                    let release = Arc::clone(&release_clone);
+                    async move {
+                        if frame.seq == 1 {
+                            started.notify_one();
+                            release.notified().await;
+                        }
+                    }
+                },
+            );
+            let handle = service.handle();
+
+            handle.submit_raw(&mk_wire(1)).await.unwrap();
+            worker_started.notified().await;
+            handle.submit_raw(&mk_wire(2)).await.unwrap();
+            assert_eq!(handle.queued_len(), 1);
+
+            let wire3 = mk_wire(3);
+            let frame_ref3 = decode_exact(&wire3).unwrap();
+            let allocations = Arc::new(AtomicUsize::new(0));
+            let alloc_clone = Arc::clone(&allocations);
+            let res = handle
+                .enqueue_with(move || {
+                    alloc_clone.fetch_add(1, Ordering::Relaxed);
+                    frame_ref3.to_owned_frame()
+                })
+                .await;
+            assert_eq!(res, Err(ServiceError::BackpressureFull));
+            assert_eq!(allocations.load(Ordering::Relaxed), 0);
+
+            worker_release.notify_one();
+            let report = service.shutdown().await.unwrap();
+            assert_eq!(report.frames_accepted, 2);
+            assert_eq!(report.frames_processed, 2);
+            assert_eq!(report.frames_rejected_backpressure, 1);
+            assert_eq!(handle.queued_len(), 0);
+        }
+
+        // 2) WaitWithTimeout: لا يُستدعى المُغلق عند انتهاء المهلة أو الإغلاق، ويُستدعى مرة واحدة عند توفر خانة
+        {
+            let worker_started = Arc::new(Notify::new());
+            let worker_release = Arc::new(Notify::new());
+            let started_clone = Arc::clone(&worker_started);
+            let release_clone = Arc::clone(&worker_release);
+
+            let service = CapstoneService::<1>::spawn(
+                ServiceConfig {
+                    backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_millis(20)),
+                },
+                move |frame| {
+                    let started = Arc::clone(&started_clone);
+                    let release = Arc::clone(&release_clone);
+                    async move {
+                        if frame.seq == 1 {
+                            started.notify_one();
+                            release.notified().await;
+                        }
+                    }
+                },
+            );
+            let handle = service.handle();
+
+            handle.submit_raw(&mk_wire(1)).await.unwrap();
+            worker_started.notified().await;
+            handle.submit_raw(&mk_wire(2)).await.unwrap();
+
+            // انتهاء المهلة -> صفر تخصيص
+            let wire3 = mk_wire(3);
+            let frame_ref3 = decode_exact(&wire3).unwrap();
+            let timeout_allocs = Arc::new(AtomicUsize::new(0));
+            let timeout_allocs_clone = Arc::clone(&timeout_allocs);
+            let timeout_res = handle
+                .enqueue_with(move || {
+                    timeout_allocs_clone.fetch_add(1, Ordering::Relaxed);
+                    frame_ref3.to_owned_frame()
+                })
+                .await;
+            assert_eq!(timeout_res, Err(ServiceError::BackpressureTimeout));
+            assert_eq!(timeout_allocs.load(Ordering::Relaxed), 0);
+
+            // توفر خانة أثناء الانتظار -> تخصيص واحد فقط
+            let wire4 = mk_wire(4);
+            let frame_ref4 = decode_exact(&wire4).unwrap();
+            let ok_allocs = Arc::new(AtomicUsize::new(0));
+            let ok_allocs_clone = Arc::clone(&ok_allocs);
+            let release_task = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                worker_release.notify_one();
+            });
+            let ok_res = handle
+                .enqueue_with(move || {
+                    ok_allocs_clone.fetch_add(1, Ordering::Relaxed);
+                    frame_ref4.to_owned_frame()
+                })
+                .await;
+            release_task.await.unwrap();
+            assert_eq!(ok_res, Ok(()));
+            assert_eq!(ok_allocs.load(Ordering::Relaxed), 1);
+
+            let report = service.shutdown().await.unwrap();
+            assert_eq!(report.frames_accepted, 3);
+            assert_eq!(report.frames_processed, 3);
+            assert_eq!(report.frames_rejected_backpressure, 1);
+
+            // بعد الإغلاق -> صفر تخصيص
+            let wire5 = mk_wire(5);
+            let frame_ref5 = decode_exact(&wire5).unwrap();
+            let closed_allocs = Arc::new(AtomicUsize::new(0));
+            let closed_allocs_clone = Arc::clone(&closed_allocs);
+            let closed_res = handle
+                .enqueue_with(move || {
+                    closed_allocs_clone.fetch_add(1, Ordering::Relaxed);
+                    frame_ref5.to_owned_frame()
+                })
+                .await;
+            assert_eq!(closed_res, Err(ServiceError::ShuttingDown));
+            assert_eq!(closed_allocs.load(Ordering::Relaxed), 0);
+        }
+
+        // 3) WaitWithTimeout عند انهيار العامل -> يستيقظ فورًا بـ WorkerExited بصفر تخصيص
+        {
+            let worker_started = Arc::new(Notify::new());
+            let trigger_panic = Arc::new(Notify::new());
+            let started_clone = Arc::clone(&worker_started);
+            let panic_clone = Arc::clone(&trigger_panic);
+
+            let service = CapstoneService::<1>::spawn(
+                ServiceConfig {
+                    backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_secs(5)),
+                },
+                move |frame| {
+                    let started = Arc::clone(&started_clone);
+                    let trigger = Arc::clone(&panic_clone);
+                    async move {
+                        if frame.seq == 1 {
+                            started.notify_one();
+                            trigger.notified().await;
+                            panic!("simulated worker panic for lazy enqueue test");
+                        }
+                    }
+                },
+            );
+            let handle = service.handle();
+
+            handle.submit_raw(&mk_wire(1)).await.unwrap();
+            worker_started.notified().await;
+            handle.submit_raw(&mk_wire(2)).await.unwrap();
+
+            let wire3 = mk_wire(3);
+            let panic_allocs = Arc::new(AtomicUsize::new(0));
+            let panic_allocs_clone = Arc::clone(&panic_allocs);
+            let waiter_handle = handle.clone();
+            let blocked_enqueue = tokio::spawn(async move {
+                let frame_ref3 = decode_exact(&wire3).unwrap();
+                waiter_handle
+                    .enqueue_with(move || {
+                        panic_allocs_clone.fetch_add(1, Ordering::Relaxed);
+                        frame_ref3.to_owned_frame()
+                    })
+                    .await
+            });
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            trigger_panic.notify_one();
+            let waiter_res = tokio::time::timeout(Duration::from_millis(500), blocked_enqueue)
+                .await
+                .expect("waiter must wake immediately on worker panic")
+                .expect("waiter task should not panic");
+            assert_eq!(waiter_res, Err(ServiceError::WorkerExited));
+            assert_eq!(panic_allocs.load(Ordering::Relaxed), 0);
+            assert_eq!(service.shutdown().await, Err(ServiceError::WorkerExited));
+        }
     }
 }

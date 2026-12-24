@@ -1,7 +1,7 @@
 //! أمثلة واختبارات عملية للمستوى 12: التحقق الصوري (`proptest` و `Kani`) ونظام التخرج المتكامل.
 //!
 //! - **النواة الأساسية (الدروس 12.1–12.4):** `safe_midpoint`، `clamp_u32`، `saturating_discount`،
-//!   `encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`/`rle_decode`، `RingBuffer`،
+//!   `encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`/`rle_decode`، إعادة تصدير [`RingQueue`]،
 //!   وآلة الحالة المختومة `VerifiedTx<State>` (`mod sealed` + `PhantomData<fn() -> State>`).
 //! - **مواصفات التحقق الاستنتاجي (`formal/`):** `verus_ring_buffer.rs` و `creusot_bounded_counter.rs`
 //!   مع سكربت التحقق الموحّد `verify_formal.sh`.
@@ -19,6 +19,8 @@ pub mod fuzz;
 pub mod protocol;
 pub mod queue;
 pub mod service;
+
+pub use crate::queue::RingQueue;
 
 /// حساب نقطة المنتصف بين عددين من نوع `u32` دون أي خطر فيضان (`overflow`).
 ///
@@ -110,79 +112,6 @@ pub fn rle_decode(encoded: &[(u8, u8)]) -> Vec<u8> {
         }
     }
     out
-}
-
-/// طابور حلقي محدود السعة (Bounded Ring Buffer) بثوابت واضحة مناسبة لـ `proptest` و **Kani**.
-///
-/// الثوابت (Invariants):
-/// - `len <= N` دائمًا.
-/// - `head < N` عندما تكون `N > 0`.
-/// - ترتيب الإخراج مطابق لترتيب الإدخال (FIFO).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RingBuffer<T: Copy + Default, const N: usize> {
-    buf: [T; N],
-    head: usize,
-    len: usize,
-}
-
-impl<T: Copy + Default, const N: usize> Default for RingBuffer<T, N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T: Copy + Default, const N: usize> RingBuffer<T, N> {
-    /// إنشاء طابور حلقي فارغ بسعة ثابتة `N`.
-    pub fn new() -> Self {
-        Self {
-            buf: [T::default(); N],
-            head: 0,
-            len: 0,
-        }
-    }
-
-    pub const fn capacity(&self) -> usize {
-        N
-    }
-
-    pub const fn len(&self) -> usize {
-        self.len
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub const fn is_full(&self) -> bool {
-        self.len == N
-    }
-
-    /// إدراج عنصر في نهاية الطابور؛ يعيد `Err(value)` إذا كان ممتلئًا (بدون أي `panic!`).
-    pub fn push(&mut self, value: T) -> Result<(), T> {
-        if self.len == N {
-            return Err(value);
-        }
-        let dist_to_end = N - self.head;
-        let tail = if self.len < dist_to_end {
-            self.head + self.len
-        } else {
-            self.len - dist_to_end
-        };
-        self.buf[tail] = value;
-        self.len += 1;
-        Ok(())
-    }
-
-    /// إخراج أقدم عنصر من مقدمة الطابور؛ يعيد `None` إذا كان فارغًا.
-    pub fn pop(&mut self) -> Option<T> {
-        if self.len == 0 {
-            return None;
-        }
-        let value = self.buf[self.head];
-        self.head = if self.head + 1 == N { 0 } else { self.head + 1 };
-        self.len -= 1;
-        Some(value)
-    }
 }
 
 /// وحدة ختم خاصة تمنع أي حزمة خارجية من تزوير حالة جديدة لـ [`VerifiedTx`].
@@ -359,16 +288,6 @@ impl VerifiedTx<Committed> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::VecDeque;
-
-    #[test]
-    fn ring_buffer_zero_capacity_never_panics() {
-        let mut rb = RingBuffer::<u8, 0>::new();
-        assert!(rb.is_empty());
-        assert!(rb.is_full());
-        assert_eq!(rb.push(7), Err(7));
-        assert_eq!(rb.pop(), None);
-    }
 
     #[test]
     fn verified_tx_sealed_typestate_is_zero_overhead_and_send_sync() {
@@ -415,16 +334,6 @@ mod tests {
             assert_eq!(once, exp);
             assert_eq!(normalize_spaces(&once), once);
         }
-    }
-
-    #[derive(Debug, Clone)]
-    enum Op {
-        Push(u8),
-        Pop,
-    }
-
-    fn op_strategy() -> impl Strategy<Value = Op> {
-        prop_oneof![any::<u8>().prop_map(Op::Push), Just(Op::Pop)]
     }
 
     /// استراتيجية موزونة تضمن زيارة القيم الحدية (`0`, `1`, `u32::MAX - 1`, `u32::MAX`)
@@ -499,36 +408,6 @@ mod tests {
             prop_assert!(discounted <= a);
             if b >= a {
                 prop_assert_eq!(discounted, 0);
-            }
-        }
-
-        // 6) خاصية المرجع القياسي (Oracle) وحفظ الثوابت على RingBuffer مقابل VecDeque
-        #[test]
-        fn prop_ring_buffer_matches_vecdeque_oracle(ops in prop::collection::vec(op_strategy(), 0..100)) {
-            const CAP: usize = 8;
-            let mut rb = RingBuffer::<u8, CAP>::new();
-            let mut oracle = VecDeque::with_capacity(CAP);
-
-            for op in ops {
-                match op {
-                    Op::Push(v) => {
-                        let actual = rb.push(v);
-                        if oracle.len() < CAP {
-                            oracle.push_back(v);
-                            prop_assert_eq!(actual, Ok(()));
-                        } else {
-                            prop_assert_eq!(actual, Err(v));
-                        }
-                    }
-                    Op::Pop => {
-                        prop_assert_eq!(rb.pop(), oracle.pop_front());
-                    }
-                }
-                // فحص الثوابت بعد كل عملية
-                prop_assert_eq!(rb.len(), oracle.len());
-                prop_assert!(rb.len() <= CAP);
-                prop_assert_eq!(rb.is_empty(), oracle.is_empty());
-                prop_assert_eq!(rb.is_full(), oracle.len() == CAP);
             }
         }
     }
@@ -617,85 +496,6 @@ mod verification {
         }
     }
 
-    /// عملية رمزية على `RingBuffer` تُولَّد عبر `kani::Arbitrary` لاختبار كل التسلسلات المحدودة.
-    #[derive(Clone, Copy)]
-    enum RingBufOp {
-        Push(u8),
-        Pop,
-    }
-
-    impl kani::Arbitrary for RingBufOp {
-        fn any() -> Self {
-            if kani::any() {
-                Self::Push(kani::any())
-            } else {
-                Self::Pop
-            }
-        }
-    }
-
-    /// برهان صوري لثوابت الطابور الحلقي `RingBuffer<u8, 3>` وترتيب FIFO عبر حلقة رمزية محدودة ومراجع على المكدس.
-    #[kani::proof]
-    #[kani::unwind(8)]
-    fn prove_ring_buffer_fifo_and_invariants() {
-        const CAP: usize = 3;
-        const STEPS: usize = 6;
-
-        let mut rb = RingBuffer::<u8, CAP>::new();
-        let mut oracle = [0u8; CAP];
-        let mut oracle_len: usize = 0;
-        let mut head_wrapped = false;
-        let mut tail_wrapped = false;
-
-        for _ in 0..STEPS {
-            let op: RingBufOp = kani::any();
-            match op {
-                RingBufOp::Push(v) => {
-                    let tail_wraps = rb.len < CAP && rb.len >= CAP - rb.head;
-                    let res = rb.push(v);
-                    if oracle_len < CAP {
-                        oracle[oracle_len] = v;
-                        oracle_len += 1;
-                        assert_eq!(res, Ok(()));
-                        if tail_wraps {
-                            tail_wrapped = true;
-                        }
-                    } else {
-                        assert_eq!(res, Err(v));
-                    }
-                }
-                RingBufOp::Pop => {
-                    let prev_head = rb.head;
-                    let expected = if oracle_len == 0 {
-                        None
-                    } else {
-                        let front = oracle[0];
-                        let mut i = 1;
-                        while i < oracle_len {
-                            oracle[i - 1] = oracle[i];
-                            i += 1;
-                        }
-                        oracle_len -= 1;
-                        Some(front)
-                    };
-                    let popped = rb.pop();
-                    assert_eq!(popped, expected);
-                    if popped.is_some() && prev_head == CAP - 1 && rb.head == 0 {
-                        head_wrapped = true;
-                    }
-                }
-            }
-
-            assert_eq!(rb.len(), oracle_len);
-            assert!(rb.len() <= CAP);
-            assert_eq!(rb.is_empty(), oracle_len == 0);
-            assert_eq!(rb.is_full(), oracle_len == CAP);
-        }
-
-        kani::cover!(head_wrapped, "RingBuffer head wrap-around is reachable");
-        kani::cover!(tail_wrapped, "RingBuffer tail wrap-around is reachable");
-    }
-
     /// برهان صوري على `saturating_discount` مع فحوص القابلية للوصول (`kani::cover!`).
     #[kani::proof]
     fn prove_saturating_discount_with_reachability() {
@@ -711,32 +511,6 @@ mod verification {
             assert_eq!(out, price - discount);
             kani::cover!(out > 0, "partial discount leaves positive remainder");
         }
-    }
-
-    /// برهان صوري: السعة الصفرية والالتفاف الكامل في `RingBuffer` خاليان من `panic!` والفيضان.
-    #[kani::proof]
-    #[kani::unwind(6)]
-    fn prove_ring_buffer_zero_capacity_and_wraparound() {
-        let mut zero = RingBuffer::<u8, 0>::new();
-        let x: u8 = kani::any();
-        assert_eq!(zero.push(x), Err(x));
-        assert_eq!(zero.pop(), None);
-
-        let mut rb = RingBuffer::<u8, 3>::new();
-        let v0: u8 = kani::any();
-        let v1: u8 = kani::any();
-        let v2: u8 = kani::any();
-        let v3: u8 = kani::any();
-        assert_eq!(rb.push(v0), Ok(()));
-        assert_eq!(rb.push(v1), Ok(()));
-        assert_eq!(rb.push(v2), Ok(()));
-        assert_eq!(rb.push(v3), Err(v3));
-        assert_eq!(rb.pop(), Some(v0));
-        assert_eq!(rb.push(v3), Ok(()));
-        assert_eq!(rb.pop(), Some(v1));
-        assert_eq!(rb.pop(), Some(v2));
-        assert_eq!(rb.pop(), Some(v3));
-        assert!(rb.is_empty());
     }
 
     /// برهان صوري لثوابت آلة الحالة المختومة `VerifiedTx<State>` لكل القيم الرمزية.
