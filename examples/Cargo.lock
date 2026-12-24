@@ -1097,6 +1097,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "graphql-guard-primitives"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1520,6 +1527,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "ed25519-dalek",
+ "graphql-guard-primitives",
  "http-body-util",
  "libsql",
  "prost",
@@ -1548,6 +1556,7 @@ dependencies = [
  "ammonia",
  "axum",
  "getrandom 0.4.4",
+ "graphql-guard-primitives",
  "hmac",
  "http-body-util",
  "rl-alloc-counter",
@@ -1589,7 +1598,6 @@ name = "level-09-crypto-pqc"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.11.1",
- "arbitrary",
  "getrandom 0.4.4",
  "hmac",
  "ml-dsa",
@@ -1604,6 +1612,18 @@ dependencies = [
  "thiserror 2.0.21",
  "token-primitives",
  "zeroize",
+]
+
+[[package]]
+name = "level-09-fuzz"
+version = "0.1.0"
+dependencies = [
+ "arbitrary",
+ "level-09-crypto-pqc",
+ "rl-alloc-counter",
+ "serde_json",
+ "sha2 0.11.3",
+ "token-primitives",
 ]
 
 [[package]]

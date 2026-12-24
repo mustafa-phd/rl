@@ -172,32 +172,32 @@ fn main() {
 - عند كتابة **`where T: for<'r> FromRow<'r>`** (**Higher-Ranked Trait Bound**): نُخبر المترجم أن `T` يستطيع فك الصف **لأي مدة صلاحية `'r` مهما قصرت** يختارها تنفيذ الدالة الداخلي لكل صف يُجلب من الشبكة.
 
 ```rust
-// محاكاة sqlx::FromRow<'r, PgRow>: يستعير بايتات الصف لمدة قصيرة 'r تُخلق داخل دالة الجلب
-trait FromRow<'r>: Sized {
-    fn from_row(raw: &'r str) -> Option<Self>;
+// محاكاة القيد عالي الرتبة for<'r>: يفكّ ترويسة مؤقتة بعمر 'r يُخلق داخل الدالة
+trait DecodeHeader<'r>: Sized {
+    fn decode(raw: &'r str) -> Option<Self>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct User { name: String }
+struct HeaderName { value: String }
 
-impl<'r> FromRow<'r> for User {
-    fn from_row(raw: &'r str) -> Option<Self> {
-        raw.strip_prefix("user:").map(|n| Self { name: n.to_string() })
+impl<'r> DecodeHeader<'r> for HeaderName {
+    fn decode(raw: &'r str) -> Option<Self> {
+        raw.strip_prefix("x-tenant:").map(|v| Self { value: v.to_string() })
     }
 }
 
-// ✅ القيد عالي الرتبة for<'r> يسمح باستعارة المخزن المحلي local_row داخل الدالة
-fn fetch_one<T>(wire_bytes: &[u8]) -> Option<T>
+// ✅ القيد عالي الرتبة for<'r> يسمح باستعارة المخزن المحلي local_buf داخل الدالة
+fn decode_header<T>(wire_bytes: &[u8]) -> Option<T>
 where
-    T: for<'r> FromRow<'r>,
+    T: for<'r> DecodeHeader<'r>,
 {
-    let local_row = String::from_utf8(wire_bytes.to_vec()).ok()?;
-    T::from_row(&local_row)
+    let local_buf = String::from_utf8(wire_bytes.to_vec()).ok()?;
+    T::decode(&local_buf)
 }
 
 fn main() {
-    let u: Option<User> = fetch_one(b"user:tariq");
-    assert_eq!(u, Some(User { name: "tariq".into() }));
+    let h: Option<HeaderName> = decode_header(b"x-tenant:acme");
+    assert_eq!(h, Some(HeaderName { value: "acme".into() }));
 }
 ```
 

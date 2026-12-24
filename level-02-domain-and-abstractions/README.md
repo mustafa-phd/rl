@@ -50,7 +50,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **حزمة مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-02-typestate` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- مكتبة آلة حالة المصادقة (`Typestate` + `Newtype` + `HashMap`/`BTreeMap`/`BTreeSet` + `Cow` + `RefCell` — مرجع مقارنة)، وتعتمد على `examples/secret-primitives` لاستدعاء `constant_time_eq` في `Session::authenticate` بدل المقارنة قصيرة الدائرة: [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
+- مكتبة آلة حالة المصادقة المحصَّنة (`Typestate` بـ `AuthStore` و`SessionState::Claims` + سجل تدقيق خارجي `AuditSink`/`AuditLog` + `incident::IncidentStore` لآلة حالة حوادث أمنية بـ `enum` وقت التشغيل للمقارنة المعمارية — مرجع مقارنة)، وتعتمد على `examples/secret-primitives` لاستدعاء `constant_time_eq` في `AuthStore::verify`: [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
 - حزمة بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (توفّر `constant_time_eq` فوق `subtle::ConstantTimeEq`، وغلاف `Secret<T>` بـ `ZeroizeOnDrop` وحجب `[REDACTED]` في `Debug`/`Display` ومنع `PartialEq`، إلى جانب `SecretKeyBytes` و `SecretBuffer` و `SecretString` و `CtDigest32`): [`../examples/secret-primitives/`](../examples/secret-primitives/)
 
 ```bash
@@ -60,7 +60,7 @@ cargo test --manifest-path examples/Cargo.toml -p secret-primitives
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 23 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **23 اختبارًا فاشلًا عمدًا** (18 اختبارًا لتمارين الدروس `2.1`–`2.6`، واختبار `drills_compile_and_pass` الذي يتحقق من **5 ملفات تشخيص أخطاء مترجم** في `drills/`، و4 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **23 اختبارًا فاشلًا عمدًا** (18 اختبارًا لتمارين الدروس `2.1`–`2.6`، واختبار `drills_compile_and_pass` الذي يفحص **5 تدريبات مكتبية** في `drills/` عبر سائق خارجي مملوك للاختبار لمنع التحايل، و4 اختبارات لمشروع المرحلة في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate

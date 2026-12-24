@@ -75,7 +75,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
 
 > **تنبيه منهجي:** حزمة [`../examples/level-05-web-db/`](../examples/level-05-web-db/) هي **مرجع محلول للمقارنة بعد الحل فقط** (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs` ووحداتها `auth/{jwks,jwt,oidc,paseto,pkce,revocation,typestate}.rs`، `api_keys.rs`، `libsql_store.rs`، و`redb`). أكمِل حلول `ex-05-web-db` أولًا قبل الاطلاع عليها حتى لا تحرق عملية التفكير الهندسي.
 
-- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`ttl-store`](../examples/ttl-store/) (مخزن TTL محصور السعة `BoundedTtlStore` لمفاتيح التكافؤ وإلغاء الرموز) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/).
+- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) (حارس `GraphQL` التكراري والصفري التخصيص) و[`ttl-store`](../examples/ttl-store/) (مخزن TTL محصور السعة `BoundedTtlStore` لمفاتيح التكافؤ وإلغاء الرموز) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/).
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-05-web-db

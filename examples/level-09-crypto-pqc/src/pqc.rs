@@ -14,8 +14,9 @@ use ml_kem::{
     kem::{Decapsulate, Encapsulate, Kem},
 };
 use sha2::{Digest, Sha256};
+use std::fmt;
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// الطول القياسي الثابت للنص المغلّف في `ML-KEM-768` (FIPS 203 — 1088 بايت).
 pub const ML_KEM_768_CIPHERTEXT_LEN: usize = 1088;
@@ -572,9 +573,24 @@ pub fn combine_hybrid_sha256(
     }))
 }
 
-/// حزمة توقيع رقمي ما بعد كمّي بـ `ML-DSA-65` (FIPS 204).
+/// حزمة توقيع رقمي ما بعد كمّي بـ `ML-DSA-65` (FIPS 204) تُصفّر مفتاح التوقيع الموسَّع
+/// تلقائيًا عند الإسقاط (`ZeroizeOnDrop`) وتحجب المادة السرية في `Debug`.
+#[derive(ZeroizeOnDrop)]
 pub struct MlDsa65Signer {
     expanded: ExpandedSigningKey<MlDsa65>,
+    #[zeroize(skip)]
+    verifying_key: VerifyingKey<MlDsa65>,
+}
+
+const _: () = {
+    const fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<MlDsa65Signer>();
+};
+
+impl fmt::Debug for MlDsa65Signer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MlDsa65Signer([REDACTED])")
+    }
 }
 
 impl MlDsa65Signer {
@@ -582,12 +598,16 @@ impl MlDsa65Signer {
     pub fn generate() -> Self {
         let sk = SigningKey::<MlDsa65>::generate();
         let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
-        Self { expanded }
+        let verifying_key = expanded.verifying_key();
+        Self {
+            expanded,
+            verifying_key,
+        }
     }
 
-    /// يعيد المفتاح العام للتحقق من التوقيعات.
-    pub fn verifying_key(&self) -> VerifyingKey<MlDsa65> {
-        self.expanded.verifying_key().clone()
+    /// يعيد مرجعًا صفري النسخ للمفتاح العام للتحقق من التوقيعات دون استنساخ.
+    pub fn verifying_key(&self) -> &VerifyingKey<MlDsa65> {
+        &self.verifying_key
     }
 
     /// يوقّع رسالة بالوضع المُحصَّن (`FIPS 204 Hedged Mode`) عبر `SysRng` مع سياق فصل نطاق
@@ -781,15 +801,15 @@ mod tests {
         let sig1 = signer.sign_with_context(msg, ctx).unwrap();
         let sig2 = signer.sign_with_context(msg, ctx).unwrap();
 
-        assert!(verify_ml_dsa_65(&vk, msg, ctx, &sig1));
-        assert!(verify_ml_dsa_65(&vk, msg, ctx, &sig2));
+        assert!(verify_ml_dsa_65(vk, msg, ctx, &sig1));
+        assert!(verify_ml_dsa_65(vk, msg, ctx, &sig2));
         assert_ne!(sig1.encode(), sig2.encode());
-        assert!(!verify_ml_dsa_65(&vk, b"release-manifest-v2", ctx, &sig1));
-        assert!(!verify_ml_dsa_65(&vk, msg, b"other-context", &sig1));
+        assert!(!verify_ml_dsa_65(vk, b"release-manifest-v2", ctx, &sig1));
+        assert!(!verify_ml_dsa_65(vk, msg, b"other-context", &sig1));
 
         let det1 = signer.sign_deterministic_with_context(msg, ctx).unwrap();
         let det2 = signer.sign_deterministic_with_context(msg, ctx).unwrap();
-        assert!(verify_ml_dsa_65(&vk, msg, ctx, &det1));
+        assert!(verify_ml_dsa_65(vk, msg, ctx, &det1));
         assert_eq!(det1.encode(), det2.encode());
 
         let too_long_ctx = [0xAAu8; 256];
@@ -1425,5 +1445,19 @@ mod tests {
         // both `Hmac<Sha256>`'s internal block buffer and `CtOutput<Hmac<Sha256>>` zeroize on drop.
         assert_zeroize_on_drop::<CtOutput<Hmac<Sha256>>>();
         assert_zeroize_on_drop::<Buffer<<Hmac<Sha256> as CoreProxy>::Core>>();
+    }
+
+    #[test]
+    fn ml_dsa_65_signer_redacts_debug_zeroizes_on_drop_and_borrows_verifying_key() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<MlDsa65Signer>();
+
+        let signer = MlDsa65Signer::generate();
+        assert_eq!(format!("{signer:?}"), "MlDsa65Signer([REDACTED])");
+
+        let vk1 = signer.verifying_key();
+        let vk2 = signer.verifying_key();
+        assert!(std::ptr::eq(vk1, vk2));
     }
 }

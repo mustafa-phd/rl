@@ -236,6 +236,18 @@ mod standalone_fallback {
             || field_ty.contains("RwLock")
     }
 
+    fn mount_shared_state_has_send_sync_static(code_compact: &str) -> bool {
+        let Some(start) = code_compact.find("fnmount_shared_state") else {
+            return false;
+        };
+        let rest = &code_compact[start + "fnmount_shared_state".len()..];
+        let Some(brace) = rest.find('{') else {
+            return false;
+        };
+        let sig = &rest[..brace];
+        sig.contains("Send") && sig.contains("Sync") && sig.contains("'static")
+    }
+
     pub fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         let scanned = scan_rust2024_source(raw_src);
         let c = &scanned.code_compact;
@@ -264,12 +276,16 @@ mod standalone_fallback {
                     "AppState",
                     "in_flight",
                     "fnmount_shared_state",
-                    "Send+Sync+'static",
                     "assert_eq!",
                 ] {
                     if !c.contains(req) {
                         return Err(format!("missing invariant `{req}` in {file_name}"));
                     }
+                }
+                if !mount_shared_state_has_send_sync_static(c) {
+                    return Err(format!(
+                        "missing order-independent `Send + Sync + 'static` bound on `mount_shared_state` in {file_name}"
+                    ));
                 }
                 if !app_state_in_flight_is_thread_safe(c) {
                     return Err(format!(
@@ -349,6 +365,19 @@ mod standalone_fallback {
             verify_drill_source_invariants("02_send_sync_app_state.rs", string_decoy_bypass)
                 .is_err()
         );
+        for valid_sig in [
+            "fn mount_shared_state<S: 'static + Send + Sync>(s: S) -> S { s }",
+            "fn mount_shared_state<S: Sync + Send + 'static>(s: S) -> S { s }",
+            "fn mount_shared_state<S>(s: S) -> S where S: 'static + Sync + Send { s }",
+        ] {
+            let sample = format!(
+                "struct AppState {{ in_flight: AtomicUsize }} {valid_sig} fn main() {{ let state = mount_shared_state(AppState {{ in_flight: AtomicUsize::new(0) }}); state.in_flight.fetch_add(2, Ordering::SeqCst); assert_eq!(state.in_flight.load(Ordering::SeqCst), 2); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("02_send_sync_app_state.rs", &sample).is_ok(),
+                "standalone self-check: order-independent bound must be accepted: {valid_sig}"
+            );
+        }
     }
 }
 
@@ -416,9 +445,9 @@ mod ast_impl {
                     );
                 }
                 let mount = parsed.unique_fn_body(file_name, "mount_shared_state")?;
-                if !mount.sig_compact().contains("Send+Sync+'static") {
+                if !mount.has_type_param_bounds(&["Send", "Sync"], true) {
                     return Err(
-                        "انتهاك توقيع التدريب 02: يجب الإبقاء على قيد `Send + Sync + 'static` في `mount_shared_state`."
+                        "انتهاك توقيع التدريب 02: يجب الإبقاء على قيد `Send + Sync + 'static` (بأي ترتيب) في `mount_shared_state`."
                             .to_string(),
                     );
                 }
@@ -622,5 +651,34 @@ fn alpha_demo<T: Default>(input: T) -> usize {
             verify_drill_source_invariants("02_send_sync_app_state.rs", mod_decoy_bypass).is_err(),
             "self-check: mod decoy main bypass must be rejected for 02_send_sync_app_state.rs"
         );
+
+        // التحقق من قبول الترتيبات الاصطلاحية الصالحة لقيد `Send + Sync + 'static` في التدريب 02
+        for valid_sig in [
+            "fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s }",
+            "fn mount_shared_state<S: 'static + Send + Sync>(s: S) -> S { s }",
+            "fn mount_shared_state<S: Sync + Send + 'static>(s: S) -> S { s }",
+            "fn mount_shared_state<S>(s: S) -> S where S: 'static + Sync + Send { s }",
+        ] {
+            let sample = format!(
+                "struct AppState {{ in_flight: AtomicUsize }} {valid_sig} fn main() {{ let state = mount_shared_state(AppState {{ in_flight: AtomicUsize::new(0) }}); state.in_flight.fetch_add(2, Ordering::SeqCst); assert_eq!(state.in_flight.load(Ordering::SeqCst), 2); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("02_send_sync_app_state.rs", &sample).is_ok(),
+                "self-check: order-independent Send+Sync+'static signature must be accepted: {valid_sig}"
+            );
+        }
+
+        for invalid_sig in [
+            "fn mount_shared_state<S: Send + 'static>(s: S) -> S { s }",
+            "fn mount_shared_state<S: Send + Sync>(s: S) -> S { s }",
+        ] {
+            let sample = format!(
+                "struct AppState {{ in_flight: AtomicUsize }} {invalid_sig} fn main() {{ let state = mount_shared_state(AppState {{ in_flight: AtomicUsize::new(0) }}); state.in_flight.fetch_add(2, Ordering::SeqCst); assert_eq!(state.in_flight.load(Ordering::SeqCst), 2); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("02_send_sync_app_state.rs", &sample).is_err(),
+                "self-check: incomplete Send+Sync+'static signature must be rejected: {invalid_sig}"
+            );
+        }
     }
 }

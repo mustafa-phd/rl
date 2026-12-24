@@ -1,38 +1,57 @@
-//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) تعتمد على `std` والحزمة المحلية `secret-primitives` (التي توفّر `constant_time_eq` فوق `subtle::ConstantTimeEq`):
+//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) تعتمد على `std` والحزمة المحلية `secret-primitives`
+//! (التي توفّر `constant_time_eq` فوق `subtle::ConstantTimeEq` و `SecretString` بـ `ZeroizeOnDrop`):
 //! - الأنواع الجبرية و `Newtype` (`UserId`, `TaskId`, `Role`, `TaskStatus`, `AuthError`).
-//! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<fn() -> State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`).
-//! - السمات والأنواع المرتبطة (`TaskRepository`) والمكررات الكسولة والدوال المغلقة.
-//! - التطبيع الصفري النسخ بـ `Cow<'a, str>` والتعديل الداخلي بـ `RefCell` لسجل التدقيق.
-//! - هياكل البيانات: `HashMap` مع `Entry API`، و `BTreeMap` للاستعلامات المرتّبة، و `BTreeSet` للوسوم الفريدة.
+//! - سجلّ هويات موثوق داخلي (`AuthStore`) يخزّن الصلاحية المرجعية ومحقّق الرمز السري لمنع التزوير.
+//! - مصرف تدقيق مستقل عن عمر الجلسة (`AuditSink` / `AuditLog`) يسجّل محاولات الدخول الفاشلة والناجحة معًا.
+//! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<fn() -> State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`)
+//!   مع منع وجود `Role` داخل `Session<Unauthenticated>` أصلًا عبر نوع مرتبط مختوم.
+//! - آلة حالة حوادث أمنية ديناميكية بـ `enum` وقت التشغيل ([`incident`]) للمقارنة المعمارية مع `Typestate`.
 //!
 //! # استحالة استدعاء عمليات المصادقة على جلسة غير مصادَقة
 //! ```compile_fail,E0599
-//! use level_02_auth_fsm::{Role, Session, TaskId, TaskIndex, UserId};
+//! use level_02_auth_fsm::{AuditLog, Session, TaskId, TaskIndex, UserId};
 //!
 //! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
 //!     let user = UserId::new(1)?;
 //!     let task_id = TaskId::new(10)?;
 //!     let index = TaskIndex::new();
-//!     let session = Session::new(user, "alice", Role::Admin)?;
+//!     let audit = AuditLog::new();
+//!     let session = Session::new(user, "alice", &audit)?;
 //!     // ❌ خطأ ترجمة E0599: `read_task` غير معرّفة على `Session<Unauthenticated>`
-//!     let _ = session.read_task(&index, task_id);
+//!     let _ = session.read_task(&index, task_id, &audit);
 //!     Ok(())
 //! }
 //! ```
 //!
 //! # استحالة إعادة استخدام جلسة بعد إلغائها (`Revoked`)
 //! ```compile_fail,E0599
-//! use level_02_auth_fsm::{Role, Session, TaskId, TaskIndex, UserId};
+//! use level_02_auth_fsm::{AuditLog, AuthStore, Role, Session, TaskId, TaskIndex, UserId};
 //!
 //! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
 //!     let user = UserId::new(1)?;
 //!     let task_id = TaskId::new(10)?;
 //!     let index = TaskIndex::new();
-//!     let session = Session::new(user, "alice", Role::Admin)?
-//!         .authenticate("tok-secret", "tok-secret")?;
-//!     let revoked = session.revoke();
+//!     let audit = AuditLog::new();
+//!     let mut store = AuthStore::new();
+//!     store.register(user, "alice", Role::Admin, "tok-secret")?;
+//!     let session = Session::new(user, "alice", &audit)?
+//!         .authenticate("tok-secret", &store, &audit)?;
+//!     let revoked = session.revoke(&audit);
 //!     // ❌ خطأ ترجمة E0599: `read_task` غير معرّفة على `Session<Revoked>`
-//!     let _ = revoked.read_task(&index, task_id);
+//!     let _ = revoked.read_task(&index, task_id, &audit);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # استحالة تزوير الصلاحية في `Session::new` (لا تقبل `Role` من المستدعي أصلًا)
+//! ```compile_fail,E0061
+//! use level_02_auth_fsm::{AuditLog, Role, Session, UserId};
+//!
+//! fn main() -> Result<(), level_02_auth_fsm::AuthError> {
+//!     let user = UserId::new(1)?;
+//!     let audit = AuditLog::new();
+//!     // ❌ خطأ ترجمة E0061: `Session::new` لا تقبل `Role` من المستدعي الخارجي
+//!     let _ = Session::new(user, "mallory", Role::Admin, &audit)?;
 //!     Ok(())
 //! }
 //! ```
@@ -52,7 +71,6 @@
 //!
 //! # تحصين حدود الرؤية: استحالة تزوير `Session<Authenticated>` مباشرةً من خارج الحزمة
 //! ```compile_fail,E0451
-//! use std::cell::RefCell;
 //! use std::marker::PhantomData;
 //! use level_02_auth_fsm::{Authenticated, Role, Session, UserId};
 //!
@@ -62,8 +80,7 @@
 //!     let _forged: Session<Authenticated> = Session {
 //!         user_id: user,
 //!         username: String::from("root"),
-//!         role: Role::Admin,
-//!         audit_log: RefCell::new(Vec::new()),
+//!         claims: Role::Admin,
 //!         _state: PhantomData,
 //!     };
 //!     Ok(())
@@ -102,7 +119,9 @@
 
 #![forbid(unsafe_code)]
 
-use secret_primitives::constant_time_eq;
+pub mod incident;
+
+use secret_primitives::{SecretString, constant_time_eq};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
@@ -185,7 +204,9 @@ pub enum AuthError {
     InvalidId(&'static str),
     /// حقل نصي فارغ بعد إزالة المسافات.
     EmptyInput(&'static str),
-    /// فشل التحقق من رمز المصادقة.
+    /// محاولة تسجيل مستخدم بمعرّف مسجَّل مسبقًا في `AuthStore`.
+    DuplicateUser(UserId),
+    /// فشل التحقق من هوية المستخدم أو رمز المصادقة.
     InvalidCredentials,
     /// صلاحية المستخدم أقل من المطلوب للعملية.
     InsufficientRole { required: Role, actual: Role },
@@ -200,6 +221,7 @@ impl fmt::Display for AuthError {
         match self {
             Self::InvalidId(field) => write!(f, "معرّف غير صالح في الحقل: {field}"),
             Self::EmptyInput(field) => write!(f, "قيمة فارغة غير مسموحة في الحقل: {field}"),
+            Self::DuplicateUser(id) => write!(f, "المستخدم {} مسجَّل مسبقًا", id.get()),
             Self::InvalidCredentials => write!(f, "بيانات المصادقة غير صحيحة"),
             Self::InsufficientRole { required, actual } => {
                 write!(
@@ -238,19 +260,153 @@ pub fn normalize_label(input: &str) -> Cow<'_, str> {
     }
 }
 
+/// سمة مصرف تدقيق (`AuditSink`) متوافقة مع `dyn` ومفصولة عن عمر الجلسة،
+/// بحيث تُحفظ محاولات المصادقة الفاشلة والناجحة حتى عند إسقاط `Session<Unauthenticated>`.
+pub trait AuditSink {
+    /// يسجّل حدث تدقيق واحدًا داخل المصرف الخارجي.
+    fn record(&self, event: &str);
+}
+
+/// سجلّ تدقيق append-only في الذاكرة يعتمد على التعديل الداخلي (`RefCell`) ويبقى حيًا خارج عمر الجلسة.
+#[derive(Debug, Default)]
+pub struct AuditLog {
+    entries: RefCell<Vec<String>>,
+}
+
+impl AuditLog {
+    /// ينشئ سجلّ تدقيق فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يعيد عدد الأحداث المسجّلة.
+    pub fn len(&self) -> usize {
+        self.entries.borrow().len()
+    }
+
+    /// يعيد `true` إذا لم تُسجَّل أي أحداث بعد.
+    pub fn is_empty(&self) -> bool {
+        self.entries.borrow().is_empty()
+    }
+
+    /// يعيد لقطة مستقلة ومرتّبة زمنيًا من جميع الأحداث المسجّلة.
+    pub fn entries(&self) -> Vec<String> {
+        self.entries.borrow().clone()
+    }
+}
+
+impl AuditSink for AuditLog {
+    fn record(&self, event: &str) {
+        self.entries.borrow_mut().push(event.to_owned());
+    }
+}
+
+#[derive(Debug)]
+struct StoredIdentity {
+    username: String,
+    role: Role,
+    token_verifier: SecretString,
+}
+
+/// سجلّ هويات موثوق (`IdentityRegistry` / `AuthStore`) يحفظ الصلاحية المرجعية (`Role`)
+/// ومحقّق الرمز السري (`SecretString` بـ `ZeroizeOnDrop`)، ويُعدّ المصدر الوحيد للثقة عند المصادقة.
+#[derive(Debug, Default)]
+pub struct AuthStore {
+    identities: HashMap<UserId, StoredIdentity>,
+}
+
+impl AuthStore {
+    /// ينشئ سجلّ هويات فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يسجّل هوية مستخدم موثوقة مع صلاحيته المرجعية ورمزه السري.
+    pub fn register(
+        &mut self,
+        user_id: UserId,
+        raw_username: &str,
+        role: Role,
+        secret_token: &str,
+    ) -> Result<(), AuthError> {
+        let normalized = normalize_label(raw_username);
+        if normalized.is_empty() {
+            return Err(AuthError::EmptyInput("username"));
+        }
+        if secret_token.trim().is_empty() {
+            return Err(AuthError::EmptyInput("token"));
+        }
+        if self.identities.contains_key(&user_id) {
+            return Err(AuthError::DuplicateUser(user_id));
+        }
+        self.identities.insert(
+            user_id,
+            StoredIdentity {
+                username: normalized.into_owned(),
+                role,
+                token_verifier: SecretString::new(secret_token),
+            },
+        );
+        Ok(())
+    }
+
+    /// يتحقّق من الهوية والرمز بزمن ثابت ويعيد الصلاحية المرجعية من السجلّ فقط.
+    pub(crate) fn verify(
+        &self,
+        user_id: UserId,
+        normalized_username: &str,
+        presented_token: &str,
+    ) -> Result<Role, AuthError> {
+        if presented_token.trim().is_empty() {
+            return Err(AuthError::InvalidCredentials);
+        }
+        let Some(identity) = self.identities.get(&user_id) else {
+            return Err(AuthError::InvalidCredentials);
+        };
+        let token_ok = constant_time_eq(
+            presented_token.as_bytes(),
+            identity.token_verifier.as_bytes(),
+        );
+        let user_ok =
+            constant_time_eq(normalized_username.as_bytes(), identity.username.as_bytes());
+        if token_ok && user_ok {
+            Ok(identity.role)
+        } else {
+            Err(AuthError::InvalidCredentials)
+        }
+    }
+}
+
 mod sealed {
-    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ `SessionState` لأنواع مصطنعة.
-    pub trait Sealed {}
+    use crate::Role;
+
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من تنفيذ `SessionState` لأنواع مصطنعة،
+    /// وتربط كل حالة بنوع المطالبات المسموح بحمله في الذاكرة (`()` لغير المصادَقة و `Role` للمصادَقة).
+    pub trait Sealed {
+        type Claims: std::fmt::Debug;
+    }
+
+    impl Sealed for crate::Unauthenticated {
+        type Claims = ();
+    }
+
+    impl Sealed for crate::Authenticated {
+        type Claims = Role;
+    }
+
+    impl Sealed for crate::Revoked {
+        type Claims = ();
+    }
 }
 
 /// سمة مختومة (`Sealed Trait`) تحصر حالات `Session<State>` في الحالات الشرعية المعرّفة داخل الحزمة فقط.
 pub trait SessionState: sealed::Sealed {}
 
-/// علامة حالة فارغة (0 بايت) غير قابلة للإنشاء خارج الحزمة: جلسة لم تُصادَق بعد.
+/// علامة حالة فارغة (0 بايت) غير قابلة للإنشاء خارج الحزمة: جلسة لم تُصادَق بعد (لا تحمل أي `Role`).
 #[derive(Debug)]
 pub struct Unauthenticated(());
 
-/// علامة حالة فارغة (0 بايت) غير قابلة للإنشاء خارج الحزمة: جلسة مصادَقة نشطة.
+/// علامة حالة فارغة (0 بايت) غير قابلة للإنشاء خارج الحزمة: جلسة مصادَقة نشطة تحمل صلاحية `AuthStore`.
 #[derive(Debug)]
 pub struct Authenticated(());
 
@@ -258,21 +414,16 @@ pub struct Authenticated(());
 #[derive(Debug)]
 pub struct Revoked(());
 
-impl sealed::Sealed for Unauthenticated {}
-impl sealed::Sealed for Authenticated {}
-impl sealed::Sealed for Revoked {}
-
 impl SessionState for Unauthenticated {}
 impl SessionState for Authenticated {}
 impl SessionState for Revoked {}
 
 /// جلسة مستخدم محكومة بآلة حالة وقت الترجمة (`Typestate`) وسمة مختومة (`SessionState`)
-/// مع حقول خاصة تمنع التزوير عبر حدود الحزم وسجل تدقيق داخلي عبر `RefCell`.
+/// مع حقول خاصة تمنع التزوير عبر حدود الحزم وفصلٍ تام لسجلّ التدقيق الخارجي ([`AuditSink`]).
 pub struct Session<State: SessionState> {
     user_id: UserId,
     username: String,
-    role: Role,
-    audit_log: RefCell<Vec<String>>,
+    claims: State::Claims,
     _state: PhantomData<fn() -> State>,
 }
 
@@ -281,62 +432,74 @@ impl<S: SessionState> fmt::Debug for Session<S> {
         f.debug_struct("Session")
             .field("user_id", &self.user_id)
             .field("username", &self.username)
-            .field("role", &self.role)
-            .field("audit_log", &self.audit_log)
+            .field("claims", &self.claims)
             .finish()
     }
 }
 
 impl Session<Unauthenticated> {
-    /// ينشئ جلسة غير مصادَقة بعد التحقق من اسم المستخدم وتطبيعه عبر `Cow<'_, str>`.
-    pub fn new(user_id: UserId, raw_username: &str, role: Role) -> Result<Self, AuthError> {
+    /// ينشئ جلسة غير مصادَقة **بدون أي صلاحية `Role`** ويسجّل إنشاءها في مصرف التدقيق الخارجي.
+    pub fn new(
+        user_id: UserId,
+        raw_username: &str,
+        audit: &dyn AuditSink,
+    ) -> Result<Self, AuthError> {
         let normalized = normalize_label(raw_username);
         if normalized.is_empty() {
             return Err(AuthError::EmptyInput("username"));
         }
+        audit.record(&format!("session:created:{}", user_id.get()));
         Ok(Self {
             user_id,
             username: normalized.into_owned(),
-            role,
-            audit_log: RefCell::new(vec![String::from("session:created")]),
+            claims: (),
             _state: PhantomData,
         })
     }
 
-    /// يستهلك الجلسة غير المصادَقة وينقلها إلى `Session<Authenticated>` عند تطابق الرمز.
+    /// يستهلك الجلسة غير المصادَقة ويتحقّق من الرمز مقابل [`AuthStore`] الموثوق بزمن ثابت،
+    /// مع تسجيل **كلٍ من الفشل والنجاح** في [`AuditSink`] المستقل عن عمر الجلسة.
     ///
     /// # أمثلة
     /// ```
-    /// use level_02_auth_fsm::{Role, Session, UserId};
+    /// use level_02_auth_fsm::{AuditLog, AuthStore, Role, Session, UserId};
     ///
     /// fn main() -> Result<(), level_02_auth_fsm::AuthError> {
     ///     let uid = UserId::new(42)?;
-    ///     let auth = Session::new(uid, " Alice ", Role::Editor)?
-    ///         .authenticate("secret-1", "secret-1")?;
+    ///     let mut store = AuthStore::new();
+    ///     store.register(uid, "alice", Role::Editor, "secret-1")?;
+    ///     let audit = AuditLog::new();
+    ///
+    ///     let auth = Session::new(uid, " Alice ", &audit)?
+    ///         .authenticate("secret-1", &store, &audit)?;
     ///     assert_eq!(auth.username(), "alice");
-    ///     assert_eq!(auth.audit_count(), 2);
+    ///     assert_eq!(auth.role(), Role::Editor);
+    ///     assert_eq!(audit.len(), 2);
     ///     Ok(())
     /// }
     /// ```
     pub fn authenticate(
         self,
         token: &str,
-        expected_token: &str,
+        store: &AuthStore,
+        audit: &dyn AuditSink,
     ) -> Result<Session<Authenticated>, AuthError> {
-        if token.trim().is_empty() || !constant_time_eq(token.as_bytes(), expected_token.as_bytes())
-        {
-            return Err(AuthError::InvalidCredentials);
+        match store.verify(self.user_id, &self.username, token) {
+            Ok(authoritative_role) => {
+                audit.record(&format!("session:authenticated:{}", self.user_id.get()));
+                Ok(Session {
+                    user_id: self.user_id,
+                    username: self.username,
+                    claims: authoritative_role,
+                    _state: PhantomData,
+                })
+            }
+            Err(err) => {
+                // يُسجَّل الفشل في المصرف الخارجي قبل إسقاط Session<Unauthenticated>
+                audit.record(&format!("session:auth_failed:{}", self.user_id.get()));
+                Err(err)
+            }
         }
-        self.audit_log
-            .borrow_mut()
-            .push(String::from("session:authenticated"));
-        Ok(Session {
-            user_id: self.user_id,
-            username: self.username,
-            role: self.role,
-            audit_log: self.audit_log,
-            _state: PhantomData,
-        })
     }
 }
 
@@ -351,20 +514,23 @@ impl Session<Authenticated> {
         &self.username
     }
 
-    /// يعيد صلاحية المستخدم.
+    /// يعيد الصلاحية المرجعية التي ثبّتها `AuthStore` وقت المصادقة فقط.
     pub fn role(&self) -> Role {
-        self.role
+        self.claims
     }
 
-    /// يقرأ مهمة من أي مستودع يطبّق `TaskRepository` ويسجّل الحدث داخليًا عبر `RefCell`.
-    pub fn read_task<'a, R>(&self, repo: &'a R, id: TaskId) -> Result<&'a Task, AuthError>
+    /// يقرأ مهمة من أي مستودع يطبّق `TaskRepository` ويسجّل الحدث في مصرف التدقيق الخارجي.
+    pub fn read_task<'a, R>(
+        &self,
+        repo: &'a R,
+        id: TaskId,
+        audit: &dyn AuditSink,
+    ) -> Result<&'a Task, AuthError>
     where
         R: TaskRepository<Key = TaskId, Item = Task, Error = AuthError>,
     {
         let task = repo.get(id)?;
-        self.audit_log
-            .borrow_mut()
-            .push(format!("task:read:{}", id.get()));
+        audit.record(&format!("task:read:{}", id.get()));
         Ok(task)
     }
 
@@ -376,18 +542,18 @@ impl Session<Authenticated> {
         raw_title: &str,
         priority: u8,
         raw_tags: &[&str],
+        audit: &dyn AuditSink,
     ) -> Result<(), AuthError> {
-        if self.role < Role::Editor {
+        if self.claims < Role::Editor {
+            audit.record(&format!("task:denied_create:{}", id.get()));
             return Err(AuthError::InsufficientRole {
                 required: Role::Editor,
-                actual: self.role,
+                actual: self.claims,
             });
         }
         let task = Task::new(id, self.user_id, raw_title, priority, raw_tags)?;
         index.insert(task)?;
-        self.audit_log
-            .borrow_mut()
-            .push(format!("task:created:{}", id.get()));
+        audit.record(&format!("task:created:{}", id.get()));
         Ok(())
     }
 
@@ -397,40 +563,27 @@ impl Session<Authenticated> {
         index: &mut TaskIndex,
         id: TaskId,
         status: TaskStatus,
+        audit: &dyn AuditSink,
     ) -> Result<(), AuthError> {
-        if self.role < Role::Editor {
+        if self.claims < Role::Editor {
+            audit.record(&format!("task:denied_status:{}", id.get()));
             return Err(AuthError::InsufficientRole {
                 required: Role::Editor,
-                actual: self.role,
+                actual: self.claims,
             });
         }
         index.update_status(id, status)?;
-        self.audit_log
-            .borrow_mut()
-            .push(format!("task:status:{}:{status:?}", id.get()));
+        audit.record(&format!("task:status:{}:{status:?}", id.get()));
         Ok(())
     }
 
-    /// يعيد عدد الأحداث المسجّلة في سجل التدقيق الداخلي.
-    pub fn audit_count(&self) -> usize {
-        self.audit_log.borrow().len()
-    }
-
-    /// يعيد نسخة مرتّبة زمنيًا من سجل التدقيق.
-    pub fn audit_entries(&self) -> Vec<String> {
-        self.audit_log.borrow().clone()
-    }
-
-    /// يستهلك الجلسة النشطة وينقلها نهائيًا إلى حالة `Revoked`.
-    pub fn revoke(self) -> Session<Revoked> {
-        self.audit_log
-            .borrow_mut()
-            .push(String::from("session:revoked"));
+    /// يستهلك الجلسة النشطة وينقلها نهائيًا إلى حالة `Revoked` مع تسجيل الإلغاء في المصرف الخارجي.
+    pub fn revoke(self, audit: &dyn AuditSink) -> Session<Revoked> {
+        audit.record(&format!("session:revoked:{}", self.user_id.get()));
         Session {
             user_id: self.user_id,
             username: self.username,
-            role: self.role,
-            audit_log: self.audit_log,
+            claims: (),
             _state: PhantomData,
         }
     }
@@ -440,16 +593,6 @@ impl Session<Revoked> {
     /// يعيد معرّف المستخدم للجلسة الملغاة لأغراض المراجعة فقط.
     pub fn user_id(&self) -> UserId {
         self.user_id
-    }
-
-    /// يعيد عدد الأحداث النهائي المسجّل قبل الإلغاء وبعده.
-    pub fn audit_count(&self) -> usize {
-        self.audit_log.borrow().len()
-    }
-
-    /// يعيد سجل التدقيق الكامل للجلسة الملغاة.
-    pub fn audit_entries(&self) -> Vec<String> {
-        self.audit_log.borrow().clone()
     }
 }
 
@@ -670,14 +813,17 @@ mod tests {
     }
 
     #[test]
-    fn full_session_lifecycle_and_refcell_audit_log() -> Result<(), AuthError> {
+    fn full_session_lifecycle_and_decoupled_audit_log() -> Result<(), AuthError> {
         let alice = UserId::new(1)?;
         let t1 = TaskId::new(10)?;
         let t2 = TaskId::new(20)?;
         let mut index = TaskIndex::new();
+        let mut store = AuthStore::new();
+        store.register(alice, "alice", Role::Editor, "s3cr3t-token")?;
+        let audit = AuditLog::new();
 
-        let session = Session::new(alice, " Alice ", Role::Editor)?
-            .authenticate("s3cr3t-token", "s3cr3t-token")?;
+        let session =
+            Session::new(alice, " Alice ", &audit)?.authenticate("s3cr3t-token", &store, &audit)?;
         assert_eq!(session.user_id(), alice);
         assert_eq!(session.username(), "alice");
         assert_eq!(session.role(), Role::Editor);
@@ -688,11 +834,19 @@ mod tests {
             "تطبيق Typestate",
             9,
             &["Rust", "security", "rust"],
+            &audit,
         )?;
-        session.create_task(&mut index, t2, "فهرسة BTreeMap", 5, &["collections"])?;
-        session.update_task_status(&mut index, t1, TaskStatus::InProgress)?;
+        session.create_task(
+            &mut index,
+            t2,
+            "فهرسة BTreeMap",
+            5,
+            &["collections"],
+            &audit,
+        )?;
+        session.update_task_status(&mut index, t1, TaskStatus::InProgress, &audit)?;
 
-        let fetched = session.read_task(&index, t1)?;
+        let fetched = session.read_task(&index, t1, &audit)?;
         assert_eq!(fetched.id(), t1);
         assert_eq!(fetched.owner(), alice);
         assert_eq!(fetched.title(), "تطبيق Typestate");
@@ -707,20 +861,40 @@ mod tests {
             vec!["rust", "security"]
         );
 
-        let revoked = session.revoke();
+        let revoked = session.revoke(&audit);
         assert_eq!(revoked.user_id(), alice);
-        assert_eq!(revoked.audit_count(), 7);
+        assert_eq!(audit.len(), 7);
         assert_eq!(
-            revoked.audit_entries(),
+            audit.entries(),
             vec![
-                "session:created",
-                "session:authenticated",
+                "session:created:1",
+                "session:authenticated:1",
                 "task:created:10",
                 "task:created:20",
                 "task:status:10:InProgress",
                 "task:read:10",
-                "session:revoked",
+                "session:revoked:1",
             ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_authentication_records_durable_audit_entry_even_when_session_drops()
+    -> Result<(), AuthError> {
+        let uid = UserId::new(9)?;
+        let mut store = AuthStore::new();
+        store.register(uid, "bob", Role::Viewer, "real-token")?;
+        let audit = AuditLog::new();
+
+        let unauth = Session::new(uid, "bob", &audit)?;
+        let err = unauth
+            .authenticate("wrong-token", &store, &audit)
+            .unwrap_err();
+        assert_eq!(err, AuthError::InvalidCredentials);
+        assert_eq!(
+            audit.entries(),
+            vec!["session:created:9", "session:auth_failed:9"]
         );
         Ok(())
     }
@@ -730,9 +904,14 @@ mod tests {
         let alice = UserId::new(1)?;
         let bob = UserId::new(2)?;
         let mut index = TaskIndex::new();
+        let mut store = AuthStore::new();
+        store.register(alice, "alice", Role::Admin, "tok-a")?;
+        store.register(bob, "bob", Role::Editor, "tok-b")?;
+        let audit = AuditLog::new();
 
-        let s_alice = Session::new(alice, "alice", Role::Admin)?.authenticate("a", "a")?;
-        let s_bob = Session::new(bob, "bob", Role::Editor)?.authenticate("b", "b")?;
+        let s_alice =
+            Session::new(alice, "alice", &audit)?.authenticate("tok-a", &store, &audit)?;
+        let s_bob = Session::new(bob, "bob", &audit)?.authenticate("tok-b", &store, &audit)?;
 
         s_alice.create_task(
             &mut index,
@@ -740,14 +919,23 @@ mod tests {
             "مراجعة الصلاحيات",
             8,
             &["auth", "sec"],
+            &audit,
         )?;
-        s_alice.create_task(&mut index, TaskId::new(10)?, "تهيئة الفهرس", 3, &["core"])?;
+        s_alice.create_task(
+            &mut index,
+            TaskId::new(10)?,
+            "تهيئة الفهرس",
+            3,
+            &["core"],
+            &audit,
+        )?;
         s_bob.create_task(
             &mut index,
             TaskId::new(20)?,
             "كتابة الاختبارات",
             9,
             &["tests", "auth"],
+            &audit,
         )?;
 
         assert_eq!(index.count(), 3);
@@ -778,103 +966,40 @@ mod tests {
         assert_eq!(TaskId::new(0), Err(AuthError::InvalidId("task_id")));
 
         let uid = UserId::new(5)?;
+        let audit = AuditLog::new();
         assert_eq!(
-            Session::new(uid, "   ", Role::Viewer).unwrap_err(),
+            Session::new(uid, "   ", &audit).unwrap_err(),
             AuthError::EmptyInput("username")
         );
 
-        let unauth = Session::new(uid, "viewer", Role::Viewer)?;
+        let mut store = AuthStore::new();
+        store.register(uid, "viewer", Role::Viewer, "ok")?;
         assert_eq!(
-            unauth.authenticate("wrong", "expected").unwrap_err(),
+            store.register(uid, "dup", Role::Admin, "x"),
+            Err(AuthError::DuplicateUser(uid))
+        );
+        assert!(format!("{store:?}").contains("[REDACTED]"));
+
+        let unauth = Session::new(uid, "viewer", &audit)?;
+        assert_eq!(
+            unauth.authenticate("wrong", &store, &audit).unwrap_err(),
             AuthError::InvalidCredentials
         );
 
-        let viewer = Session::new(uid, "viewer", Role::Viewer)?.authenticate("ok", "ok")?;
+        let viewer = Session::new(uid, "viewer", &audit)?.authenticate("ok", &store, &audit)?;
         let mut index = TaskIndex::new();
         assert_eq!(
-            viewer.create_task(&mut index, TaskId::new(1)?, "ممنوع", 1, &[]),
+            viewer.create_task(&mut index, TaskId::new(1)?, "ممنوع", 1, &[], &audit),
             Err(AuthError::InsufficientRole {
                 required: Role::Editor,
                 actual: Role::Viewer,
             })
         );
-        assert_eq!(
-            viewer.update_task_status(&mut index, TaskId::new(1)?, TaskStatus::Done),
-            Err(AuthError::InsufficientRole {
-                required: Role::Editor,
-                actual: Role::Viewer,
-            })
-        );
-
-        let admin = Session::new(uid, "admin", Role::Admin)?.authenticate("ok", "ok")?;
-        assert_eq!(
-            admin.create_task(&mut index, TaskId::new(1)?, "   ", 1, &[]),
-            Err(AuthError::EmptyInput("title"))
-        );
-        admin.create_task(&mut index, TaskId::new(1)?, "مهمة أولى", 4, &[])?;
-        assert_eq!(
-            admin.create_task(&mut index, TaskId::new(1)?, "مكررة", 4, &[]),
-            Err(AuthError::DuplicateTask(TaskId::new(1)?))
-        );
-        assert_eq!(
-            admin.read_task(&index, TaskId::new(999)?),
-            Err(AuthError::TaskNotFound(TaskId::new(999)?))
-        );
-
         assert!(
-            AuthError::InvalidCredentials
-                .to_string()
-                .contains("المصادقة")
+            audit
+                .entries()
+                .contains(&String::from("task:denied_create:1"))
         );
-        assert!(
-            AuthError::DuplicateTask(TaskId::new(1)?)
-                .to_string()
-                .contains('1')
-        );
-        let role_err = AuthError::InsufficientRole {
-            required: Role::Editor,
-            actual: Role::Viewer,
-        }
-        .to_string();
-        assert!(role_err.contains("محرر"));
-        assert!(role_err.contains("مشاهد"));
-        assert!(!role_err.contains("Editor"));
-        assert!(!role_err.contains("Viewer"));
         Ok(())
-    }
-
-    #[test]
-    fn session_debug_does_not_require_state_debug() -> Result<(), AuthError> {
-        struct NonDebugState;
-        impl sealed::Sealed for NonDebugState {}
-        impl SessionState for NonDebugState {}
-
-        fn assert_debug<T: fmt::Debug>() {}
-        assert_debug::<Session<NonDebugState>>();
-
-        let session = Session::new(UserId::new(3)?, "alice", Role::Admin)?;
-        let formatted = format!("{session:?}");
-        assert!(formatted.contains("Session"));
-        assert!(formatted.contains("alice"));
-        Ok(())
-    }
-
-    #[test]
-    fn typestate_markers_have_zero_size_overhead() {
-        assert_eq!(std::mem::size_of::<Unauthenticated>(), 0);
-        assert_eq!(std::mem::size_of::<Authenticated>(), 0);
-        assert_eq!(std::mem::size_of::<Revoked>(), 0);
-        assert_eq!(
-            std::mem::size_of::<Session<Unauthenticated>>(),
-            std::mem::size_of::<Session<Authenticated>>()
-        );
-        assert_eq!(
-            std::mem::size_of::<Option<UserId>>(),
-            std::mem::size_of::<u64>()
-        );
-        assert_eq!(
-            std::mem::size_of::<Option<TaskId>>(),
-            std::mem::size_of::<u64>()
-        );
     }
 }

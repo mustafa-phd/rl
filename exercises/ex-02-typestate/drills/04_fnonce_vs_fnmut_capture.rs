@@ -1,10 +1,11 @@
 //! تدريب 04 — الفرق بين `FnOnce` و `FnMut` عند التقاط البيئة (`E0507`).
 //!
 //! المهمة: الدالة `apply_twice` تتطلب دالة مغلقة تحقق `FnMut` لاستدعائها مرتين،
-//! لكن الإغلاق الحالي يستهلك `tag` بالملكية فيرفض المترجم النقل من داخل `FnMut` (`E0507`).
-//! أصلح الإغلاق في `main` ليلتقط `tag` دون استهلاكه ويحقق جميع التأكيدات.
+//! لكن الإغلاق الحالي داخل `collect_tagged_events` يستهلك `tag` بالملكية فيرفض المترجم
+//! النقل من داخل `FnMut` (`E0507`). أصلح الإغلاق ليلتقط `tag` دون استهلاكه.
+#![crate_type = "lib"]
 
-fn apply_twice<F>(mut f: F)
+pub fn apply_twice<F>(mut f: F)
 where
     F: FnMut(&str),
 {
@@ -12,9 +13,8 @@ where
     f("second");
 }
 
-fn main() {
+pub fn collect_tagged_events(tag: String) -> Vec<String> {
     let mut events = Vec::new();
-    let tag = String::from("audit");
 
     apply_twice(|item| {
         let mut line = tag;
@@ -23,5 +23,5 @@ fn main() {
         events.push(line);
     });
 
-    assert_eq!(events, vec!["audit:first", "audit:second"]);
+    events
 }

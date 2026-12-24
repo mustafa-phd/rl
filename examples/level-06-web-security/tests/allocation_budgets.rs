@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use level_06_web_security::auth::LoginRateLimiter;
 use level_06_web_security::protocol::{
     CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, IdempotentReservationGuard, ReservationOutcome,
-    WebhookError, WebhookVerifier, canonicalize_cache_key, validate_cache_response_headers,
-    validate_graphql_document, validate_graphql_document_with_variables, validate_safe_redirect,
+    WebhookError, WebhookVerifier, canonicalize_cache_key, sanitize_graphql_error,
+    validate_cache_response_headers, validate_graphql_document,
+    validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -346,6 +347,41 @@ fn assert_login_rate_limiter_zero_key_allocs() {
     );
 }
 
+fn assert_sanitize_graphql_error_zero_allocs() {
+    let leaked = r#"Cannot query field "salry" on type "User". Did you mean "salary"?"#;
+    let clean = r#"Variable "$id" of required type "ID!" was not provided."#;
+
+    // 1) Allowed path (allow_field_suggestions = true)
+    let (allowed_out, allowed_delta) = measure_allocs(|| sanitize_graphql_error(leaked, true));
+    assert_eq!(allowed_out, leaked);
+    assert_eq!(
+        allowed_delta,
+        AllocDelta::ZERO,
+        "sanitize_graphql_error (allowed) must perform zero heap allocations: {allowed_delta:?}"
+    );
+
+    // 2) Unchanged path (no "Did you mean" suffix)
+    let (unchanged_out, unchanged_delta) = measure_allocs(|| sanitize_graphql_error(clean, false));
+    assert_eq!(unchanged_out, clean);
+    assert_eq!(
+        unchanged_delta,
+        AllocDelta::ZERO,
+        "sanitize_graphql_error (unchanged) must perform zero heap allocations: {unchanged_delta:?}"
+    );
+
+    // 3) Redacted path ("Did you mean ..." stripped)
+    let (redacted_out, redacted_delta) = measure_allocs(|| sanitize_graphql_error(leaked, false));
+    assert_eq!(
+        redacted_out,
+        r#"Cannot query field "salry" on type "User"."#
+    );
+    assert_eq!(
+        redacted_delta,
+        AllocDelta::ZERO,
+        "sanitize_graphql_error (redacted) must perform zero heap allocations: {redacted_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -354,6 +390,7 @@ fn protocol_allocation_budgets() {
     assert_safe_redirect_unencoded_zero_allocs();
     assert_canonicalize_cache_key_budget();
     assert_graphql_zero_per_identifier_allocs();
+    assert_sanitize_graphql_error_zero_allocs();
     assert_webhook_verifier_zero_key_allocs();
     assert_reservation_guard_zero_key_allocs();
     assert_login_rate_limiter_zero_key_allocs();

@@ -3,33 +3,22 @@
 //! المهمة: الهيكل `Ticket<State>` يعلن معامل نوع غير مستخدم (`E0392`).
 //! أضف حقل `PhantomData` بالصيغة التي تحافظ على حجم 0 بايت للعلامة وتبقي `Ticket<LocalOnly>`
 //! يحقق `Send` رغم أن `LocalOnly` يحتوي `Rc<u8>` (`!Send`).
+#![crate_type = "lib"]
 
 use std::rc::Rc;
 
-struct LocalOnly(#[expect(dead_code, reason = "علامة اختبار غير Send")] Rc<u8>);
+pub struct LocalOnly(pub Rc<u8>);
 
-struct Ticket<State> {
+pub struct Ticket<State> {
     id: u64,
 }
 
 impl<State> Ticket<State> {
-    fn new(id: u64) -> Self {
+    pub fn new(id: u64) -> Self {
         Self { id }
     }
 
-    fn id(&self) -> u64 {
+    pub fn id(&self) -> u64 {
         self.id
     }
-}
-
-fn assert_send<T: Send>(_: &T) {}
-
-fn main() {
-    let ticket: Ticket<LocalOnly> = Ticket::new(42);
-    assert_send(&ticket);
-    assert_eq!(ticket.id(), 42);
-    assert_eq!(
-        std::mem::size_of::<Ticket<LocalOnly>>(),
-        std::mem::size_of::<u64>()
-    );
 }

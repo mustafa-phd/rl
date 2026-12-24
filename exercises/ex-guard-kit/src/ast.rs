@@ -13,7 +13,7 @@ use syn::{
     ImplItem, ImplItemFn, Item, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemStatic,
     ItemStruct, ItemTrait, ItemUse, Lifetime, Lit, Local, Macro, Member, Meta, Pat, Path,
     PathArguments, Signature, Stmt, Token, TraitItemFn, Type, TypeParamBound, UnOp, UseTree,
-    Visibility,
+    Visibility, WherePredicate,
 };
 
 /// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` والاحتفاظ بالأسطر الخام.
@@ -855,6 +855,80 @@ impl<'a> FnBody<'a> {
                 .last()
                 .is_some_and(|seg| seg.ident == trait_name)
         })
+    }
+
+    /// يتحقق بشكل مستقل عن الترتيب من وجود جميع قيود السمات المطلوبة (ومدة `'static` اختياريًا)
+    /// على أحد معاملات النوع في التوقيع (سواء ضمن قائمة المعاملات العامة، أو جملة `where`، أو `impl Trait`).
+    pub fn has_type_param_bounds(&self, required_traits: &[&str], require_static: bool) -> bool {
+        let Some(sig) = self.sig else {
+            return false;
+        };
+
+        let bounds_satisfy = |bounds: &[&TypeParamBound]| -> bool {
+            let has_all_traits = required_traits.iter().all(|req| {
+                bounds.iter().any(|b| match b {
+                    TypeParamBound::Trait(tb) => {
+                        tb.path.segments.last().is_some_and(|seg| seg.ident == req)
+                    }
+                    _ => false,
+                })
+            });
+            let has_static = !require_static
+                || bounds.iter().any(|b| match b {
+                    TypeParamBound::Lifetime(lt) => lt.ident == "static",
+                    _ => false,
+                });
+            has_all_traits && has_static
+        };
+
+        // 1) فحص كل معامل نوع عام (بدمج قيوده المضمَّنة وقيود `where` الخاصة به)
+        for gp in &sig.generics.params {
+            let GenericParam::Type(tp) = gp else {
+                continue;
+            };
+            let mut combined: Vec<&TypeParamBound> = tp.bounds.iter().collect();
+            if let Some(wc) = &sig.generics.where_clause {
+                for pred in &wc.predicates {
+                    if let WherePredicate::Type(pt) = pred
+                        && let Type::Path(tp_path) = &pt.bounded_ty
+                        && tp_path.qself.is_none()
+                        && tp_path.path.is_ident(&tp.ident)
+                    {
+                        combined.extend(pt.bounds.iter());
+                    }
+                }
+            }
+            if bounds_satisfy(&combined) {
+                return true;
+            }
+        }
+
+        // 2) فحص معاملات `impl Trait` (مباشرةً أو خلف `&` / `&mut` / أقواس)
+        fn check_impl_trait_ty(
+            ty: &Type,
+            bounds_satisfy: &impl Fn(&[&TypeParamBound]) -> bool,
+        ) -> bool {
+            match ty {
+                Type::ImplTrait(it) => {
+                    let collected: Vec<&TypeParamBound> = it.bounds.iter().collect();
+                    bounds_satisfy(&collected)
+                }
+                Type::Reference(r) => check_impl_trait_ty(&r.elem, bounds_satisfy),
+                Type::Paren(p) => check_impl_trait_ty(&p.elem, bounds_satisfy),
+                Type::Group(g) => check_impl_trait_ty(&g.elem, bounds_satisfy),
+                _ => false,
+            }
+        }
+
+        for arg in &sig.inputs {
+            if let FnArg::Typed(pt) = arg
+                && check_impl_trait_ty(&pt.ty, &bounds_satisfy)
+            {
+                return true;
+            }
+        }
+
+        false
     }
 
     /// يتحقق من وجود معرّف مستقل داخل جسم الدالة.

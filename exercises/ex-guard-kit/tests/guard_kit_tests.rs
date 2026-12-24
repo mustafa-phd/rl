@@ -1029,6 +1029,82 @@ struct Sandboxed(());
     }
 }
 
+fn test_drill_suite_rejects_empty_main_stub_with_guard_and_driver() {
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_guard_kit_empty_stub_test");
+    let drills_dir: PathBuf = scratch.path().join("drills");
+    fs::create_dir_all(&drills_dir).unwrap();
+
+    fs::write(drills_dir.join("stub_guarded.rs"), "fn main() {}\n").unwrap();
+    fs::write(drills_dir.join("stub_driver.rs"), "fn main() {}\n").unwrap();
+
+    // 1) رفض القالب الفارغ `fn main() {}` عبر `with_source_guard`
+    let guarded_suite = DrillSuite::new("empty_stub_guard", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_binary("stub_guarded.rs")
+        .with_source_guard(|file, raw| {
+            let parsed = ParsedSource::parse(raw)?;
+            if file == "stub_guarded.rs" && !parsed.contains_ident("RequiredContract") {
+                return Err("missing RequiredContract".to_string());
+            }
+            Ok(())
+        });
+    let guarded_failures = guarded_suite.run_collecting_errors();
+    assert_eq!(
+        guarded_failures.len(),
+        1,
+        "DrillSuite with with_source_guard must reject empty fn main() {{}} stub"
+    );
+    assert!(guarded_failures[0].contains("missing RequiredContract"));
+
+    // 2) رفض القالب الفارغ `fn main() {}` عبر `add_lib_with_driver`
+    let driver_suite = DrillSuite::new("empty_stub_driver", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_lib_with_driver(
+            "stub_driver.rs",
+            "stub_driver_crate",
+            true,
+            "fn main() { assert_eq!(stub_driver_crate::required_fn(), 42); }\n",
+        );
+    let driver_failures = driver_suite.run_collecting_errors();
+    assert_eq!(
+        driver_failures.len(),
+        1,
+        "DrillSuite with add_lib_with_driver must reject empty fn main() {{}} stub"
+    );
+}
+
+fn test_has_type_param_bounds_order_independent() {
+    for valid in [
+        "fn f<E: std::error::Error + Send + Sync + 'static>(_: &E) {}",
+        "fn f<E: 'static + std::error::Error + Send + Sync>(_: &E) {}",
+        "fn f<E: Error + Sync + Send + 'static>(_: &E) {}",
+        "fn f<E>(_: &E) where E: Sync + 'static + std::error::Error + Send {}",
+        "fn f<E: Send + Error>(_: &E) where E: 'static + Sync {}",
+        "fn f(_: &(impl 'static + Sync + Error + Send)) {}",
+    ] {
+        let p = ParsedSource::parse(valid).unwrap();
+        let body = p.fn_body("f").unwrap();
+        assert!(
+            body.has_type_param_bounds(&["Error", "Send", "Sync"], true),
+            "expected has_type_param_bounds to accept: {valid}"
+        );
+    }
+
+    for invalid in [
+        "fn f<E: Error + Send + Sync>(_: &E) {}",
+        "fn f<E: Error + Send + 'static>(_: &E) {}",
+        "fn f<E: Send + Sync + 'static>(_: &E) {}",
+        "fn f<E: Send, F: Sync + 'static + Error>(_: &E, _: &F) {}",
+    ] {
+        let p = ParsedSource::parse(invalid).unwrap();
+        let body = p.fn_body("f").unwrap();
+        assert!(
+            !body.has_type_param_bounds(&["Error", "Send", "Sync"], true),
+            "expected has_type_param_bounds to reject: {invalid}"
+        );
+    }
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -1044,5 +1120,7 @@ fn main() {
     test_struct_privacy_generic_calls_and_unsafe_extern_safe_fn();
     test_tuple_struct_privacy_and_reference_param_helpers();
     test_has_pub_sealed_unit_struct_universal();
-    println!("ex-guard-kit self-tests: all 14 groups passed.");
+    test_drill_suite_rejects_empty_main_stub_with_guard_and_driver();
+    test_has_type_param_bounds_order_independent();
+    println!("ex-guard-kit self-tests: all 16 groups passed.");
 }

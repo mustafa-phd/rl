@@ -944,7 +944,7 @@ mod tests {
         assert_eq!(top_k_priorities(&[], 3), vec![]);
     }
 
-    // --- اختبار تدريبات تشخيص أخطاء المترجم (drills/) ---
+    // --- اختبار تدريبات تشخيص أخطاء المترجم (drills/ كمكتبات + سائق خارجي مملوك للاختبار) ---
 
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
@@ -973,23 +973,12 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("new")
-                    || !main_body.contains_call("authenticate")
-                    || !main_body.contains_call("user")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
+                let login_fn = parsed.unique_fn_body(file_name, "login_alice")?;
+                if !login_fn.contains_call("new") || !login_fn.contains_call("authenticate") {
                     return Err(
-                        "انتهاك المسار الشرعي في التدريب 01: يجب بناء الجلسة عبر `Session::new` ثم `.authenticate(...)` مع الإبقاء على `assert_eq!`."
+                        "انتهاك المسار الشرعي في التدريب 01: يجب بناء الجلسة داخل `login_alice` عبر `Session::new` ثم `.authenticate(...)`."
                             .to_string(),
                     );
-                }
-                for required in ["alice", "tok_valid"] {
-                    if !parsed.has_string_literal(required) {
-                        return Err(format!(
-                            "انتهاك تأكيدات التدريب 01: يجب الإبقاء على التحقق من \"{required}\"."
-                        ));
-                    }
                 }
             }
             "02_dyn_compat_where_self_sized.rs" => {
@@ -1009,23 +998,6 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("sum_all")
-                    || main_body.count_calls("formatted_with") < 2
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 02: يجب استدعاء `sum_all` و`formatted_with` مرتين مع الإبقاء على `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-                for required in ["req=30ops", "cpu=70%"] {
-                    if !parsed.has_string_literal(required) {
-                        return Err(format!(
-                            "انتهاك تأكيدات التدريب 02: يجب الإبقاء على التحقق من \"{required}\"."
-                        ));
-                    }
-                }
             }
             "03_phantom_unused_and_send.rs" => {
                 if !parsed.contains_ident("LocalOnly")
@@ -1044,36 +1016,6 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let send_fn = parsed.unique_fn_body(file_name, "assert_send")?;
-                if !send_fn.sig_contains_ident("Send") {
-                    return Err(
-                        "انتهاك توقيع التدريب 03: يجب أن تشترط `assert_send` القيد `T: Send`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("assert_send")
-                    || !main_body.contains_call("size_of")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 03: يجب استدعاء `assert_send` و`size_of` مع الإبقاء على `assert_eq!` داخل `main`."
-                            .to_string(),
-                    );
-                }
-                if !main_body.has_generic_type_usage("Ticket", "LocalOnly")
-                    || !main_body.has_call_with_generic_type_arg(
-                        "assert_send",
-                        "Ticket",
-                        "LocalOnly",
-                    )
-                    || !main_body.has_call_with_generic_type_arg("size_of", "Ticket", "LocalOnly")
-                {
-                    return Err(
-                        "انتهاك ربط النوع في التدريب 03: يجب بناء `Ticket<LocalOnly>` داخل `main` وتمريره إلى `assert_send` و`size_of` (يُرفض ترك `LocalOnly` ككود ميت مع `Ticket<()>`)."
-                            .to_string(),
-                    );
-                }
             }
             "04_fnonce_vs_fnmut_capture.rs" => {
                 let apply_fn = parsed.unique_fn_body(file_name, "apply_twice")?;
@@ -1083,21 +1025,12 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("apply_twice")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
+                let collect_fn = parsed.unique_fn_body(file_name, "collect_tagged_events")?;
+                if !collect_fn.contains_call("apply_twice") {
                     return Err(
-                        "انتهاك تأكيدات التدريب 04: يجب استدعاء `apply_twice` والإبقاء على `assert_eq!` داخل `main`."
+                        "انتهاك بنية التدريب 04: يجب أن تستدعي `collect_tagged_events` الدالة `apply_twice`."
                             .to_string(),
                     );
-                }
-                for required in ["audit", "audit:first", "audit:second"] {
-                    if !parsed.has_string_literal(required) {
-                        return Err(format!(
-                            "انتهاك تأكيدات التدريب 04: يجب الإبقاء على التحقق من \"{required}\"."
-                        ));
-                    }
                 }
             }
             "05_hrtb_for_lifetime.rs" => {
@@ -1115,23 +1048,6 @@ mod tests {
                 {
                     return Err(
                         "انتهاك ثابت HRTB في التدريب 05: يجب تقييد `inspect_local_frame` بـ `for<'a> SliceValidator<'a>` واستدعاء `validator.validate(...)`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if main_body.count_calls("inspect_local_frame") < 2
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 05: يجب استدعاء `inspect_local_frame` مرتين مع الإبقاء على `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_byte_string_literal(b"hdr:")
-                    || !parsed.has_byte_string_literal(b"  HDR: payload  ")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 05: يجب الإبقاء على التحقق من `b\"hdr:\"` و`b\"  HDR: payload  \"`."
                             .to_string(),
                     );
                 }
@@ -1160,39 +1076,27 @@ mod tests {
         let bypass_cases = [
             (
                 "01_sealed_typestate_private_field.rs",
-                "mod auth { mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(pub ()); pub struct Session<S> { pub user: String, pub _state: S } } fn main() {}",
+                "pub mod auth { mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(pub ()); pub struct Session<S> { pub user: String, pub _state: S } }",
             ),
             (
                 "01_sealed_typestate_private_field.rs",
-                "mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { pub(in crate) user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } impl Session<Authenticated> { pub fn user(&self) -> &str { &self.user } } } fn main() { let s = auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap(); assert_eq!(s.user(), \"alice\"); }",
-            ),
-            (
-                "01_sealed_typestate_private_field.rs",
-                "mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { user: String, pub(in super) _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } impl Session<Authenticated> { pub fn user(&self) -> &str { &self.user } } } fn main() { let s = auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap(); assert_eq!(s.user(), \"alice\"); }",
+                "pub mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { pub(crate) user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } } pub fn login_alice() -> auth::Session<auth::Authenticated> { auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap() }",
             ),
             (
                 "02_dyn_compat_where_self_sized.rs",
-                "trait Metric { fn formatted_with<T: std::fmt::Display>(&self, _: T) -> String { String::new() } } fn sum_all<M: Metric>(_: &[&M]) -> u64 { 0 } fn main() { assert_eq!(\"req=30ops\", \"cpu=70%\"); }",
+                "pub trait Metric { fn formatted_with<T: std::fmt::Display>(&self, _: T) -> String { String::new() } } pub fn sum_all<M: Metric>(_: &[&M]) -> u64 { 0 }",
             ),
             (
                 "03_phantom_unused_and_send.rs",
-                "use std::marker::PhantomData; use std::rc::Rc; struct LocalOnly(Rc<u8>); struct Ticket<S>(u64, PhantomData<S>); unsafe impl<S> Send for Ticket<S> {} fn assert_send<T: Send>(_: &T) {} fn main() { let t: Ticket<LocalOnly> = Ticket(1, PhantomData); assert_send(&t); assert_eq!(std::mem::size_of::<Ticket<LocalOnly>>(), 8); }",
-            ),
-            (
-                "03_phantom_unused_and_send.rs",
-                "use std::marker::PhantomData; use std::rc::Rc; struct LocalOnly(Rc<u8>); struct Ticket<S> { id: u64, _s: PhantomData<S> } impl<S> Ticket<S> { fn new(id: u64) -> Self { Self { id, _s: PhantomData } } } fn assert_send<T: Send>(_: &T) {} fn main() { let t: Ticket<()> = Ticket::new(42); assert_send(&t); assert_eq!(std::mem::size_of::<Ticket<()>>(), std::mem::size_of::<u64>()); }",
+                "use std::marker::PhantomData; use std::rc::Rc; pub struct LocalOnly(pub Rc<u8>); pub struct Ticket<S>(u64, PhantomData<S>); unsafe impl<S> Send for Ticket<S> {}",
             ),
             (
                 "04_fnonce_vs_fnmut_capture.rs",
-                "fn apply_twice<F: FnOnce(&str)>(f: F) { f(\"audit\"); } fn main() { apply_twice(|_| {}); assert_eq!(\"audit:first\", \"audit:second\"); }",
+                "pub fn apply_twice<F: FnOnce(&str)>(f: F) { f(\"first\"); } pub fn collect_tagged_events(_t: String) -> Vec<String> { vec![] }",
             ),
             (
                 "05_hrtb_for_lifetime.rs",
-                "trait SliceValidator<'a> { fn validate(&self, _: &'a [u8]) -> Result<usize, &'static str>; } struct AsciiPrefixValidator; fn inspect_local_frame<'a, V: SliceValidator<'a>>(raw: &'a [u8], v: &V) -> Result<usize, &'static str> { v.validate(raw) } fn main() { assert_eq!(b\"hdr:\", b\"  HDR: payload  \"); }",
-            ),
-            (
-                "04_fnonce_vs_fnmut_capture.rs",
-                "fn apply_twice<F: FnMut(&str)>(mut f: F) { f(\"audit\"); f(\"audit\"); } #[allow(dead_code)] mod decoy { fn main() { super::apply_twice(|_| {}); assert_eq!(\"audit:first\", \"audit:second\"); } } fn main() {}",
+                "pub trait SliceValidator<'a> { fn validate(&self, _: &'a [u8]) -> Result<usize, &'static str>; } pub struct AsciiPrefixValidator; pub fn inspect_local_frame<'a, V: SliceValidator<'a>>(raw: &'a [u8], v: &V) -> Result<usize, &'static str> { v.validate(raw) }",
             ),
         ];
         for (drill, bypass) in bypass_cases {
@@ -1207,15 +1111,113 @@ mod tests {
     fn drills_compile_and_pass() {
         assert_drill_harness_self_checks();
 
-        ex_guard_kit::DrillSuite::new("ex_02", env!("CARGO_MANIFEST_DIR"))
-            .binary_drills(&[
+        let drill_specs: &[(&str, &str, &str)] = &[
+            (
                 "01_sealed_typestate_private_field.rs",
+                "ex02_drill_01",
+                r#"
+extern crate ex02_drill_01;
+
+fn assert_sealed<S: ex02_drill_01::auth::SessionState>() {}
+
+fn main() {
+    assert_sealed::<ex02_drill_01::auth::Unauthenticated>();
+    assert_sealed::<ex02_drill_01::auth::Authenticated>();
+    assert_eq!(std::mem::size_of::<ex02_drill_01::auth::Authenticated>(), 0);
+
+    let authed = ex02_drill_01::login_alice();
+    assert_eq!(authed.user(), "alice");
+
+    let rejected = ex02_drill_01::auth::Session::new("bob").authenticate("wrong");
+    assert!(rejected.is_err());
+}
+"#,
+            ),
+            (
                 "02_dyn_compat_where_self_sized.rs",
+                "ex02_drill_02",
+                r#"
+extern crate ex02_drill_02;
+use ex02_drill_02::{Counter, Gauge, Metric, sum_all};
+
+struct ExternalMetric(u64);
+impl Metric for ExternalMetric {
+    fn name(&self) -> &'static str { "ext" }
+    fn value(&self) -> u64 { self.0 }
+}
+
+fn main() {
+    let c = Counter("req", 30);
+    let g = Gauge("cpu", 70);
+    let e = ExternalMetric(5);
+    assert_eq!(sum_all(&[&c, &g, &e]), 105);
+    assert_eq!(c.formatted_with("ops"), "req=30ops");
+    assert_eq!(g.formatted_with('%'), "cpu=70%");
+    assert_eq!(e.formatted_with("ms"), "ext=5ms");
+}
+"#,
+            ),
+            (
                 "03_phantom_unused_and_send.rs",
+                "ex02_drill_03",
+                r#"
+extern crate ex02_drill_03;
+use ex02_drill_03::{LocalOnly, Ticket};
+
+fn assert_send<T: Send>(_: &T) {}
+
+fn main() {
+    let ticket: Ticket<LocalOnly> = Ticket::new(42);
+    assert_send(&ticket);
+    assert_eq!(ticket.id(), 42);
+    assert_eq!(
+        std::mem::size_of::<Ticket<LocalOnly>>(),
+        std::mem::size_of::<u64>()
+    );
+}
+"#,
+            ),
+            (
                 "04_fnonce_vs_fnmut_capture.rs",
+                "ex02_drill_04",
+                r#"
+extern crate ex02_drill_04;
+
+fn main() {
+    assert_eq!(
+        ex02_drill_04::collect_tagged_events(String::from("audit")),
+        vec![String::from("audit:first"), String::from("audit:second")]
+    );
+    let mut seen = Vec::new();
+    ex02_drill_04::apply_twice(|s| seen.push(s.to_owned()));
+    assert_eq!(seen, vec!["first", "second"]);
+}
+"#,
+            ),
+            (
                 "05_hrtb_for_lifetime.rs",
-            ])
-            .with_source_guard(verify_drill_source_invariants)
-            .run();
+                "ex02_drill_05",
+                r#"
+extern crate ex02_drill_05;
+use ex02_drill_05::{AsciiPrefixValidator, inspect_local_frame};
+
+fn main() {
+    let validator = AsciiPrefixValidator { prefix: b"hdr:" };
+    assert_eq!(inspect_local_frame(b"  HDR: payload  ", &validator), Ok(7));
+    assert_eq!(
+        inspect_local_frame(b"BAD: data", &validator),
+        Err("بادئة الإطار غير صالحة")
+    );
+}
+"#,
+            ),
+        ];
+
+        let mut suite = ex_guard_kit::DrillSuite::new("ex_02", env!("CARGO_MANIFEST_DIR"))
+            .with_source_guard(verify_drill_source_invariants);
+        for &(file_name, crate_name, driver_src) in drill_specs {
+            suite = suite.add_lib_with_driver(file_name, crate_name, true, driver_src);
+        }
+        suite.run();
     }
 }
