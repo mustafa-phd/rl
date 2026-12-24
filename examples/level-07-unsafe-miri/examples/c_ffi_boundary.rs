@@ -1,5 +1,5 @@
 //! مثال قابل للتشغيل: حدود C FFI (`unsafe extern "C"`, `#[repr(C)]`, `CStr`, `catch_unwind`,
-//! `FfiStatus`/`TryFrom`, `ffi_bool_from_u8`, `ffi_bytes_from_raw`, `OpaqueHandle`, و `Option<extern "C" fn>`).
+//! `FfiStatus`/`TryFrom`, `ffi_bool_from_u8`, `is_valid_ffi_slice_len`, `with_ffi_bytes`, `OpaqueHandle`, و `Option<extern "C" fn>`).
 //!
 //! شغّله عبر:
 //! `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`
@@ -13,9 +13,9 @@ use std::ptr;
 
 use level_07_unsafe_miri::{
     FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK, FfiCallback, FfiSliceError, FfiStatus,
-    OpaqueCContext, OpaqueHandle, PacketStat, ffi_add_checked, ffi_bool_from_u8,
-    ffi_bytes_from_raw, ffi_ctx_create, ffi_ctx_destroy, ffi_ctx_destroy_count, ffi_guarded_div,
-    ffi_inspect_cstr, ffi_invoke_callback,
+    OpaqueCContext, OpaqueHandle, PacketStat, ffi_add_checked, ffi_bool_from_u8, ffi_ctx_create,
+    ffi_ctx_destroy, ffi_ctx_destroy_count, ffi_guarded_div, ffi_inspect_cstr, ffi_invoke_callback,
+    is_valid_ffi_slice_len, with_ffi_bytes,
 };
 
 // إعلان دالة من مكتبة C القياسية (libc) بصيغة Rust 2024 الصريحة `unsafe extern "C"`.
@@ -76,11 +76,13 @@ fn main() {
     assert_eq!(quotient, 42);
 
     // 5) فك ترميز تعداد الحالة `FfiStatus` عبر `TryFrom<c_int>` بدل قبول `enum` مباشرةً عبر FFI
-    let status_ok = FfiStatus::try_from(0);
+    let status_ok = FfiStatus::try_from(FFI_OK);
     let status_denied = FfiStatus::try_from(2);
+    let status_null = FfiStatus::try_from(FFI_ERR_NULL);
     let status_invalid = FfiStatus::try_from(99);
     assert_eq!(status_ok, Ok(FfiStatus::Ok));
     assert_eq!(status_denied, Ok(FfiStatus::Denied));
+    assert_eq!(status_null, Ok(FfiStatus::ErrNull));
     assert_eq!(status_invalid, Err(99));
 
     // 6) تحويل بايت C (`u8`) إلى `bool` بأمان عبر `ffi_bool_from_u8` لتفادي UB مع القيم غير 0/1
@@ -91,19 +93,26 @@ fn main() {
     assert!(bool_one);
     assert!(bool_nonzero);
 
-    // 7) تحويل زوج `(ptr, len)` إلى `&[u8]` مع معالجة `(NULL, 0)` ورفض `(NULL, 4)`
-    // SAFETY: زوج `(NULL, 0)` مدعوم صراحةً ويعيد شريحة فارغة دون استدعاء `slice::from_raw_parts`.
-    let empty_slice = unsafe { ffi_bytes_from_raw(ptr::null(), 0) };
-    assert_eq!(empty_slice, Ok(&[][..]));
+    // 7) التحقق من طول شرائح FFI وتمرير زوج `(ptr, len)` بنطاق مقيد عبر `with_ffi_bytes`
+    assert!(is_valid_ffi_slice_len::<u64>(16));
+    assert!(!is_valid_ffi_slice_len::<u64>(usize::MAX));
+
+    // SAFETY: زوج `(NULL, 0)` مدعوم صراحةً ويمرّر شريحة فارغة إلى الإغلاق دون استدعاء `slice::from_raw_parts`.
+    let empty_len = unsafe { with_ffi_bytes(ptr::null(), 0, |bytes| bytes.len()) };
+    assert_eq!(empty_len, Ok(0));
 
     // SAFETY: المؤشر الصفري مع طول موجب يُرفض قبل أي قراءة ويعيد `FfiSliceError::NullPointer`.
-    let null_slice_err = unsafe { ffi_bytes_from_raw(ptr::null(), 4) };
+    let null_slice_err = unsafe { with_ffi_bytes(ptr::null(), 4, |bytes| bytes.len()) };
     assert_eq!(null_slice_err, Err(FfiSliceError::NullPointer));
 
     let payload = [10u8, 20, 30, 40];
-    // SAFETY: `payload` مصفوفة حية ومهيأة بطول 4 بايتات متجاورة طوال الاستدعاء.
-    let valid_slice = unsafe { ffi_bytes_from_raw(payload.as_ptr(), payload.len()) };
-    assert_eq!(valid_slice, Ok(&payload[..]));
+    // SAFETY: `payload` مصفوفة حية ومهيأة بطول 4 بايتات متجاورة طوال تنفيذ الإغلاق.
+    let valid_summary = unsafe {
+        with_ffi_bytes(payload.as_ptr(), payload.len(), |bytes| {
+            (bytes.len(), bytes.iter().sum::<u8>())
+        })
+    };
+    assert_eq!(valid_summary, Ok((4, 100)));
 
     // 8) مقبض C معتم مملوك `OpaqueHandle` (`NonNull` + `Drop` + `#[repr(transparent)]` + NPO)
     assert_eq!(
@@ -145,16 +154,16 @@ fn main() {
     assert_eq!(cb_some, 42);
     assert_eq!(cb_none, FFI_ERR_NULL);
 
+    let (valid_len, valid_sum) = valid_summary.expect("شريحة صالحة");
     println!(
         "=== التحقق من حدود C FFI ===\n\
          libc abs(-42)={positive}, cstr_len={}, sum={sum}, quotient={quotient}\n\
-         FfiStatus: ok={status_ok:?}, denied={status_denied:?}, invalid={status_invalid:?}\n\
+         FfiStatus: ok={status_ok:?}, denied={status_denied:?}, err_null={status_null:?}, invalid={status_invalid:?}\n\
          ffi_bool_from_u8: 0=>{bool_zero}, 1=>{bool_one}, 42=>{bool_nonzero}\n\
-         ffi_bytes_from_raw: (null,0)=>{empty_slice:?}, (null,4)=>{null_slice_err:?}, valid_len={}\n\
+         with_ffi_bytes: (null,0)=>{empty_len:?}, (null,4)=>{null_slice_err:?}, valid_len={valid_len}, valid_sum={valid_sum}\n\
          OpaqueHandle (RAII+NPO): null.is_none()={}, valid_non_null={valid_non_null}, destroys={}\n\
          ffi_invoke_callback: Some(21)={cb_some}, None(21)={cb_none}",
         stat.len,
-        valid_slice.expect("شريحة صالحة").len(),
         null_handle.is_none(),
         ffi_ctx_destroy_count() - drops_before,
     );
