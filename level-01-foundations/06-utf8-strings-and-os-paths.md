@@ -117,7 +117,9 @@ println!("cut={cut} | prefix='{}'", &text[..cut]);
 
 ### `CString` و `&CStr` (سلاسل حدود C)
 
-على عكس `String`/`&str` (UTF-8 بطول صريح تسمح بوجود `0x00` داخليًا)، يمثّل **`CString`** و **`&CStr`** سلاسل C المنتهية بـ `0x00` مع حظر أي `0x00` داخلي. ويدعم Rust النصوص الحرفية **`c"..."`** من نوع `&'static CStr` بلا تخصيص Heap (وتُكتب شرائح البايتات الحرفية بالبادئة `b"..."`):
+على عكس `String`/`&str` (UTF-8 بطول صريح تسمح بوجود `0x00` داخليًا)، يمثّل **`CString`** و **`&CStr`** سلاسل C المنتهية بـ `0x00` مع حظر أي `0x00` داخلي. ويدعم Rust النصوص الحرفية **`c"..."`** من نوع `&'static CStr` بلا تخصيص Heap (وتُكتب شرائح البايتات الحرفية بالبادئة `b"..."`).
+
+في المثال التالي نستخدم **`.expect("رسالة")`** لفكّ `Ok(v)` — وهي تشبه `.unwrap()` لكنها ترفق رسالة توضح الثابت المضمون (وهو آمن هنا لأن النص الحرفي ثابت وخالٍ من `\0`):
 
 ```rust
 use std::ffi::{CStr, CString};
@@ -141,7 +143,7 @@ println!("cstr={owned:?}");
 ```rust
 use std::borrow::Cow;
 
-fn normalize_tabs(line: &str) -> Cow<'_, str> {
+fn normalize_tabs<'a>(line: &'a str) -> Cow<'a, str> {
     if line.contains('\t') {
         Cow::Owned(line.replace('\t', "  "))
     } else {
@@ -227,7 +229,7 @@ fn load_safe(base: &Path, untrusted: &Path) -> Result<String, String> {
     }
     match std::fs::read_to_string(&full) {
         Ok(content) => Ok(content),
-        Err(err) => Err(format!("فشل I/O: {err}")),
+        Err(err) => Err(err.to_string()),
     }
 }
 
