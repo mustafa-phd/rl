@@ -96,14 +96,17 @@ pub(crate) fn fuzz_tokens_with_outcomes(
         algorithm_policy: token_primitives::AlgorithmPolicy::AllowList(&["HS256", "EdDSA"]),
         expected_typ: Some("at+jwt"),
         allowed_jku_hosts: &allowed_hosts,
-        validate_kid_chars: true,
+        kid_validation: token_primitives::KidValidationMode::EnforceSafeChars,
     };
     let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
 
     let raw_b64 = tokens::base64url_encode(data);
-    let first_part = token_primitives::split_jwt_parts(&text, false)
-        .ok()
-        .map(|parts| parts.header_b64);
+    let first_part = token_primitives::split_jwt_parts(
+        &text,
+        token_primitives::SignatureRequirement::AllowEmpty,
+    )
+    .ok()
+    .map(|parts| parts.header_b64);
     for candidate in [Some(text.as_ref()), Some(raw_b64.as_str()), first_part]
         .into_iter()
         .flatten()

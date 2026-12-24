@@ -44,11 +44,11 @@ pub use concurrency::{
     AtomicQuotaGuard, IdempotentReservationGuard, ReservationError, ReservationOutcome,
 };
 pub use graphql::{
-    ActorContext, ActorRole, AuthIssuer, FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport,
-    GraphQlGuardError, GraphQlGuardPolicy, GraphQlStats, SelectionNode, SessionVerifier,
-    check_graphql_budget, detect_cyclic_fragments, require_field_scope, sanitize_graphql_error,
-    validate_fragment_graph, validate_graphql_batch, validate_graphql_document,
-    validate_graphql_document_with_variables, validate_selection_tree,
+    ActorContext, ActorRole, AuthIssuer, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy,
+    GraphQlDocReport, GraphQlGuardError, GraphQlGuardPolicy, GraphQlStats, IntrospectionPolicy,
+    SelectionNode, SessionVerifier, check_graphql_budget, detect_cyclic_fragments,
+    require_field_scope, sanitize_graphql_error, validate_fragment_graph, validate_graphql_batch,
+    validate_graphql_document, validate_graphql_document_with_variables, validate_selection_tree,
 };
 pub use redirect::{RedirectError, validate_safe_redirect, validate_safe_redirect_with_ports};
 pub use smuggling::{

@@ -7,7 +7,7 @@
 > **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md).
 
 - **الاستغلال الهجومي المتقدم (Batching/Introspection Recon/Fragment Bombs/Race):** راجع [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
-- **الحزمة العملية المرافقة:** يعيد [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) تصدير [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) (`SelectionNode<'a>` بـ `Cow<'a, str>`، و`validate_selection_tree`، و`validate_fragment_graph`، و`AuthIssuer`/`ActorContext` المختوم مع `require_field_scope`) و`RequestBatchLoader` عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
+- **الحزمة العملية المرافقة:** يعيد [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) تصدير [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) (`GraphQlGuardPolicy` بتعدادَي `IntrospectionPolicy` و `FieldSuggestionPolicy`، و `SelectionNode<'a>`، و `validate_selection_tree`، و `AuthIssuer`/`ActorContext`) و `RequestBatchLoader` عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 
 **خريطة الدرس:** نبدأ بمقارنة النموذج الذهني بين `GraphQL` و`REST` و`gRPC`، ثم نقارن `Schema-First` بـ `Code-First` في `async-graphql`، ونحلّ مشكلة `N+1` عبر `DataLoader` مع حارس العمق والتعقيد، ونختم بمصفوفة التحصين الإنتاجي.
 
@@ -29,9 +29,24 @@
 - **`#[derive(InputObject)]`:** لهياكل الإدخال الصارمة (بديل آمن عن حقول حرة، مع تحققات طول ونطاق).
 - **`#[Subscription]`:** للتدفقات اللحظية فوق **WebSocket (`graphql-transport-ws`)** أو **Server-Sent Events (`SSE`)**.
 
-## 1) حارس ميزانية الاستعلام (`check_query_budget`) قبل التنفيذ
+## 1) سياسة الحارس بتعدادات صريحة وميزانية الاستعلام قبل التنفيذ
 
-لأن العميل يتحكّم في شكل استعلام `GraphQL`، قد يرسل شجرة متداخلة بعمق مفرط أو عشرات الأسماء المستعارة (`Aliases`) لاستنزاف المعالج. لذلك نرفض الاستعلام مبكرًا بمجرد تجاوزه سقوف العمق أو الأسماء المستعارة أو التعقيد الكلي:
+قبل فحص شجرة الاستعلام، كيف نضبط خيارات الأمان الحساسة مثل تعطيل `Introspection` أو حجب تلميحات الحقول (`Did you mean ...`)؟ تمرير قيمة منطقية خام مثل `sanitize_error(msg, false)` يفتح باب **أخطاء القيم المنطقية المعكوسة (Inverted-Boolean Bugs)**؛ لأن القارئ والمترجم لا يعرفان إن كانت `false` تعني «احجب التلميحات» أم «عطّل الحجب».
+
+عندما نستبدل بالعلم المنطقي تعدادًا صريحًا (`enum`) يطبّق `Copy` — مثل `IntrospectionPolicy` و `FieldSuggestionPolicy` في حزمة `graphql-guard-primitives` — يصبح كل موقع استدعاء واضح المعنى، ويرفض المترجم الخلط بين سياستين مختلفتين وقت الترجمة:
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntrospectionPolicy { Disabled, Enabled }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldSuggestionPolicy { Redact, Allow }
+
+let (intro, suggest) = (IntrospectionPolicy::Disabled, FieldSuggestionPolicy::Redact);
+println!("intro_off={} redact={}", intro != IntrospectionPolicy::Enabled, suggest != FieldSuggestionPolicy::Allow);
+// intro_off=true redact=true
+```
+
+بجانب السياسة الصريحة، يتحكّم العميل في شكل استعلام `GraphQL` وقد يرسل شجرة متداخلة بعمق مفرط أو عشرات الأسماء المستعارة (`Aliases`) لاستنزاف المعالج. لذلك نرفض الاستعلام مبكرًا بمجرد تجاوزه سقوف العمق أو الأسماء المستعارة أو التعقيد الكلي:
 
 ```rust
 fn check_query_budget(depth: usize, aliases: usize, complexity: usize) -> Result<(), &'static str> {

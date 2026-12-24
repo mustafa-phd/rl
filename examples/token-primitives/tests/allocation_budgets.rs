@@ -5,13 +5,13 @@ use token_primitives::{
     DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
     Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy,
     MAX_DECODED_JWT_CLAIMS_BYTES, MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret,
-    PASETO_V4_LOCAL_HEADER, PasetoLocalKey, PrimitiveError, SafeJwtHeader, base64url_decode_fixed,
-    base64url_decoded_len_validated, base64url_encode, compute_hs256_mac, compute_hs256_mac_framed,
-    compute_hs256_mac_length_prefixed, compute_hs256_mac_pae, decode_and_validate_jwt_claims,
-    decode_jwt_header, decode_jwt_header_into, derive_pkce_s256_challenge, hex_encode_into,
-    is_allowed_https_url, is_allowed_https_url_with_ports, open_paseto_v4_local,
-    seal_paseto_v4_local, sign_jwt_hs256, split_jwt_parts, validate_jwt_header_ref,
-    verify_jwt_hs256, verify_pkce_s256,
+    PASETO_V4_LOCAL_HEADER, PasetoLocalKey, PrimitiveError, SafeJwtHeader, SignatureRequirement,
+    base64url_decode_fixed, base64url_decoded_len_validated, base64url_encode, compute_hs256_mac,
+    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
+    decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
+    derive_pkce_s256_challenge, hex_encode_into, is_allowed_https_url,
+    is_allowed_https_url_with_ports, open_paseto_v4_local, seal_paseto_v4_local, sign_jwt_hs256,
+    split_jwt_parts, validate_jwt_header_ref, verify_jwt_hs256, verify_pkce_s256,
 };
 
 #[global_allocator]
@@ -316,7 +316,7 @@ fn assert_oversized_tokens_reject_with_zero_allocs() {
     assert_eq!(verify_huge_delta, AllocDelta::ZERO);
 
     let (split_huge_res, split_huge_delta) =
-        measure_allocs(|| split_jwt_parts(&one_mib_sig_tok, true));
+        measure_allocs(|| split_jwt_parts(&one_mib_sig_tok, SignatureRequirement::Required));
     assert_eq!(
         split_huge_res,
         Err(JwtError::TokenTooLarge {
@@ -381,7 +381,7 @@ fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
 
     let valid_token = sign_jwt_hs256(&key, Some("hs256-k1"), Some("JWT"), &claims)
         .expect("sign_jwt_hs256 should succeed");
-    let parts = split_jwt_parts(valid_token.as_str(), true).unwrap();
+    let parts = split_jwt_parts(valid_token.as_str(), SignatureRequirement::Required).unwrap();
 
     // 1. Forged/unsigned HS256 tokens must reject with ZERO heap allocations (MAC-first).
     let alg_none_hdr = base64url_encode(br#"{"alg":"none","typ":"JWT","kid":"hs256-k1"}"#);

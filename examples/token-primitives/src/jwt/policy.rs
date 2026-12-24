@@ -10,6 +10,15 @@ pub enum AlgorithmPolicy<'a> {
     AllowList(&'a [&'a str]),
 }
 
+/// سياسة التحقق من أمان محارف معرّف المفتاح `kid` في ترويسة `JWT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KidValidationMode {
+    /// فرض فحص محارف `kid` الآمنة داخل `validate_jwt_header` (منع اجتياز المسار ومحارف التحكم).
+    EnforceSafeChars,
+    /// تأجيل فحص `kid` عندما تتحقق السياسة الأعلى من مطابقة `pinned_kid` الصريحة ثم تفحصه.
+    SkipWhenPinned,
+}
+
 /// سياسة التحقق الموحّدة لترويسة `JWT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwtHeaderPolicy<'a> {
@@ -19,8 +28,8 @@ pub struct JwtHeaderPolicy<'a> {
     pub expected_typ: Option<&'a str>,
     /// قائمة المضيفين (أو `host:port`) المسموح بهم في `jku`/`x5u` (فارغة افتراضيًا لرفض أي رابط خارجي).
     pub allowed_jku_hosts: &'a [String],
-    /// هل يُفرض فحص محارف `kid` الآمنة داخل `validate_jwt_header`؟
-    pub validate_kid_chars: bool,
+    /// وضع فحص محارف `kid` الآمنة داخل `validate_jwt_header`.
+    pub kid_validation: KidValidationMode,
 }
 
 impl<'a> JwtHeaderPolicy<'a> {
@@ -41,7 +50,7 @@ impl<'a> JwtHeaderPolicy<'a> {
             algorithm_policy: AlgorithmPolicy::AllowList(allowed_algorithms),
             expected_typ,
             allowed_jku_hosts: &[],
-            validate_kid_chars: true,
+            kid_validation: KidValidationMode::EnforceSafeChars,
         }
     }
 }
@@ -173,7 +182,7 @@ fn validate_jwt_header_fields(
         return Err(unsupported_crit_error(crit));
     }
 
-    if policy.validate_kid_chars
+    if policy.kid_validation == KidValidationMode::EnforceSafeChars
         && let Some(kid) = kid
     {
         validate_safe_kid(kid)?;
@@ -202,7 +211,7 @@ fn validate_jwt_header_fields(
 /// يتحقق بصرامة من ترويسة `JWT` وفق `RFC 7515` و `RFC 8725` و `RFC 9068`:
 /// 1. يرفض `alg: none` (بأي حالة أحرف) أولًا، ثم يطبّق `policy.algorithm_policy` بفشل مغلق.
 /// 2. يرفض أي حقل `crit` (سواء قائمة غير مدعومة أو مصفوفة فارغة `crit: []`).
-/// 3. يفحص `kid` الآمن (بما في ذلك رفض `"."`) عند تفعيل `policy.validate_kid_chars`.
+/// 3. يفحص `kid` الآمن (بما في ذلك رفض `"."`) عند ضبط `policy.kid_validation` على [`KidValidationMode::EnforceSafeChars`].
 /// 4. يرفض روابط `jku`/`x5u` غير المدرجة في `policy.allowed_jku_hosts` مع تثبيت المنفذ.
 /// 5. يطبّع `typ` (`application/` اختيارية) ويقارنه دون حساسية لحالة الأحرف.
 pub fn validate_jwt_header(

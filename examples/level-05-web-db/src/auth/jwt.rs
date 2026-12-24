@@ -5,8 +5,8 @@ use serde::Serialize;
 use token_primitives::{
     AlgorithmPolicy, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Hs256Key,
     JwtClaims, JwtError, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy,
-    JwtValidationPolicy, PrimitiveError, SecretString, SplitJwtParts, base64url_decode_fixed,
-    base64url_encoded_len,
+    JwtValidationPolicy, KidValidationMode, PrimitiveError, SecretString, SplitJwtParts,
+    base64url_decode_fixed, base64url_encoded_len,
 };
 
 use super::AuthError;
@@ -47,7 +47,11 @@ pub(super) fn validate_jwt_header_ref(
         algorithm_policy: AlgorithmPolicy::AllowList(allowed_algorithms),
         expected_typ: policy.expected_typ,
         allowed_jku_hosts: policy.allowed_jku_hosts,
-        validate_kid_chars: policy.pinned_kid.is_none(),
+        kid_validation: if policy.pinned_kid.is_some() {
+            KidValidationMode::SkipWhenPinned
+        } else {
+            KidValidationMode::EnforceSafeChars
+        },
     };
     token_primitives::validate_jwt_header_ref(header, &header_policy)
 }

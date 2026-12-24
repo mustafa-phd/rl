@@ -6239,6 +6239,143 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             )
             self.assertEqual(real_errs, [], f"unexpected errors on {rel}: {real_errs}")
 
+    def test_primitive_security_policy_enums_and_https_issuer_guardrails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # 1) Negative: raw bool on all 5 targeted APIs must fail.
+            token_policy_rs = root / "examples" / "token-primitives" / "src" / "jwt" / "policy.rs"
+            token_policy_rs.parent.mkdir(parents=True, exist_ok=True)
+            errs: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                token_policy_rs,
+                "pub struct JwtHeaderPolicy<'a> { pub validate_kid_chars: bool, pub expected_typ: Option<&'a str> }\n",
+                root,
+                errs,
+            )
+            self.assertTrue(
+                any("JwtHeaderPolicy" in e and "KidValidationMode" in e for e in errs),
+                errs,
+            )
+
+            token_verify_rs = root / "examples" / "token-primitives" / "src" / "jwt" / "verify.rs"
+            errs = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                token_verify_rs,
+                "pub fn split_jwt_parts(token: &str, require_non_empty_sig: bool) -> Result<(), ()> { Ok(()) }\n",
+                root,
+                errs,
+            )
+            self.assertTrue(
+                any("split_jwt_parts" in e and "SignatureRequirement" in e for e in errs),
+                errs,
+            )
+
+            cors_rs = root / "examples" / "authority-primitives" / "src" / "cors.rs"
+            cors_rs.parent.mkdir(parents=True, exist_ok=True)
+            for fn_name in ("validate_with_credentials", "parse_with_credentials"):
+                errs = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    cors_rs,
+                    f"impl CorsAllowOrigin {{\n    pub fn {fn_name}(raw: &str, allow_credentials: bool) {{}}\n}}\n",
+                    root,
+                    errs,
+                )
+                self.assertTrue(
+                    any(f"CorsAllowOrigin::{fn_name}" in e and "CorsCredentialsMode" in e for e in errs),
+                    f"expected failure for {fn_name}, got {errs}",
+                )
+
+            gql_policy_rs = root / "examples" / "graphql-guard-primitives" / "src" / "policy.rs"
+            gql_policy_rs.parent.mkdir(parents=True, exist_ok=True)
+            errs = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                gql_policy_rs,
+                "pub struct GraphQlGuardPolicy { pub allow_introspection: bool }\n",
+                root,
+                errs,
+            )
+            self.assertTrue(
+                any("GraphQlGuardPolicy" in e and "IntrospectionPolicy" in e for e in errs),
+                errs,
+            )
+
+            gql_doc_rs = root / "examples" / "graphql-guard-primitives" / "src" / "document.rs"
+            errs = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                gql_doc_rs,
+                "pub fn sanitize_graphql_error(message: &str, allow_field_suggestions: bool) -> &str { message }\n",
+                root,
+                errs,
+            )
+            self.assertTrue(
+                any("sanitize_graphql_error" in e and "FieldSuggestionPolicy" in e for e in errs),
+                errs,
+            )
+
+            # 2) Negative: `.expect(` inside `impl HttpsIssuer` must fail.
+            issuer_rs = root / "examples" / "authority-primitives" / "src" / "issuer.rs"
+            errs = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                issuer_rs,
+                "impl HttpsIssuer {\n    pub fn authority(&self) -> &str { self.raw.split_once(\"://\").expect(\"valid\").1 }\n}\n",
+                root,
+                errs,
+            )
+            self.assertTrue(
+                any("impl HttpsIssuer" in e and ".expect(" in e for e in errs),
+                errs,
+            )
+
+            # 3) Positive + comment/string/#[cfg(test)] exclusions must pass with 0 errors.
+            ok_issuer = (
+                "// Previously used .expect(\"validated\") before caching offsets.\n"
+                "impl HttpsIssuer {\n"
+                "    pub fn authority(&self) -> &str { let _doc = \".expect(\"; &self.raw[8..] }\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                "    fn test_issuer() {\n"
+                "        let _ = Some(1).expect(\"allowed in cfg(test)\");\n"
+                "    }\n"
+                "}\n"
+            )
+            errs = []
+            verify_course.verify_rust_file_security_drift_guardrails(issuer_rs, ok_issuer, root, errs)
+            self.assertEqual(errs, [])
+
+            ok_token = (
+                "// validate_kid_chars: bool replaced by KidValidationMode\n"
+                "pub struct JwtHeaderPolicy<'a> { pub kid_validation: KidValidationMode, pub expected_typ: Option<&'a str> }\n"
+                "pub fn split_jwt_parts(token: &str, signature_requirement: SignatureRequirement) -> Result<(), ()> { Ok(()) }\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    pub struct JwtHeaderPolicy { pub flag: bool }\n"
+                "    fn split_jwt_parts(_t: &str, _req: bool) {}\n"
+                "}\n"
+            )
+            errs = []
+            verify_course.verify_rust_file_security_drift_guardrails(token_policy_rs, ok_token, root, errs)
+            self.assertEqual(errs, [])
+
+        # 4) Verify all real workspace `.rs` files under the 3 primitive crates pass with 0 errors.
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        for crate in ("token-primitives", "authority-primitives", "graphql-guard-primitives"):
+            src_dir = repo_root / "examples" / crate / "src"
+            rs_files = sorted(src_dir.rglob("*.rs"))
+            self.assertTrue(rs_files, f"expected .rs files under {src_dir}")
+            for rs_file in rs_files:
+                real_errs: list[str] = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    rs_file, rs_file.read_text(encoding="utf-8"), repo_root, real_errs
+                )
+                self.assertEqual(
+                    real_errs,
+                    [],
+                    f"unexpected guardrail errors on {rs_file.relative_to(repo_root)}: {real_errs}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

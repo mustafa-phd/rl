@@ -5,6 +5,15 @@ use crate::host::AuthorityError;
 use crate::owned::OwnedAuthority;
 use crate::policy::HttpOrigin;
 
+/// سياسة السماح ببيانات الاعتماد (`Access-Control-Allow-Credentials`) عند فحص أصل `CORS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CorsCredentialsMode {
+    /// تعطيل بيانات الاعتماد (`Access-Control-Allow-Credentials` غير مفعَّل): يسمح بالبدل `*` أو أصل محدد.
+    DisallowCredentials,
+    /// تفعيل بيانات الاعتماد (`Access-Control-Allow-Credentials: true`): يرفض البدل `*` ويلزم أصلًا محددًا.
+    AllowCredentials,
+}
+
 /// قيمة محقَّقة لترويسة `Access-Control-Allow-Origin`: إما البدل `*` أو أصل HTTP/HTTPS مجرد محقَّق.
 ///
 /// يمنع البناء الخارجي لقيمة `Exact` بأصل غير محقَّق لأن [`OwnedAuthority<HttpOrigin>`] مختوم بحقول خاصة:
@@ -23,7 +32,7 @@ use crate::policy::HttpOrigin;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CorsAllowOrigin {
-    /// البدل العام `*` (مسموح به فقط عند تعطيل `allow_credentials`).
+    /// البدل العام `*` (مسموح به فقط مع [`CorsCredentialsMode::DisallowCredentials`]).
     Wildcard,
     /// أصل HTTP/HTTPS مجرد ومحقَّق (`http://host[:port]` أو `https://host[:port]`).
     Exact(OwnedAuthority<HttpOrigin>),
@@ -31,12 +40,13 @@ pub enum CorsAllowOrigin {
 
 impl CorsAllowOrigin {
     /// يتحقق من قيمة `Access-Control-Allow-Origin` بصفر تخصيص على الكومة:
-    /// يعيد `Ok(None)` للبدل `*` (عند `allow_credentials == false`) أو `Ok(Some(ValidatedAuthority<HttpOrigin>))`
-    /// لأصل HTTP/HTTPS مجرد وصالح، ويرفض البدل `*` مع `allow_credentials == true` والسلاسل الفارغة و`"null"`
+    /// يعيد `Ok(None)` للبدل `*` (مع [`CorsCredentialsMode::DisallowCredentials`]) أو
+    /// `Ok(Some(ValidatedAuthority<HttpOrigin>))` لأصل HTTP/HTTPS مجرد وصالح، ويرفض البدل `*`
+    /// مع [`CorsCredentialsMode::AllowCredentials`] والسلاسل الفارغة و`"null"`
     /// و`javascript:` ومحارف التحكم والمسافات والمسارات والقوائم متعددة الأصول.
     pub fn validate_with_credentials(
         raw: &str,
-        allow_credentials: bool,
+        credentials_mode: CorsCredentialsMode,
     ) -> Result<Option<ValidatedAuthority<'_, HttpOrigin>>, AuthorityError> {
         if raw.chars().any(char::is_control) {
             return Err(AuthorityError::InvalidCharacters);
@@ -45,7 +55,7 @@ impl CorsAllowOrigin {
         if trimmed.is_empty() {
             return Err(AuthorityError::EmptyInput);
         }
-        if allow_credentials && trimmed == "*" {
+        if credentials_mode == CorsCredentialsMode::AllowCredentials && trimmed == "*" {
             return Err(AuthorityError::WildcardWithCredentials);
         }
         if raw.chars().any(char::is_whitespace) {
@@ -63,15 +73,15 @@ impl CorsAllowOrigin {
     /// يحلّل قيمة `Access-Control-Allow-Origin` مع رفض السلاسل الفارغة، `"null"`،
     /// محارف التحكم، المسافات، المسارات، مخطط `javascript:`، والقوائم متعددة الأصول.
     pub fn parse(raw: &str) -> Result<Self, AuthorityError> {
-        Self::parse_with_credentials(raw, false)
+        Self::parse_with_credentials(raw, CorsCredentialsMode::DisallowCredentials)
     }
 
-    /// يحلّل قيمة `Access-Control-Allow-Origin` مع فرض منع البدل `*` عند `allow_credentials == true`.
+    /// يحلّل قيمة `Access-Control-Allow-Origin` مع فرض منع البدل `*` عند [`CorsCredentialsMode::AllowCredentials`].
     pub fn parse_with_credentials(
         raw: &str,
-        allow_credentials: bool,
+        credentials_mode: CorsCredentialsMode,
     ) -> Result<Self, AuthorityError> {
-        match Self::validate_with_credentials(raw, allow_credentials)? {
+        match Self::validate_with_credentials(raw, credentials_mode)? {
             None => Ok(Self::Wildcard),
             Some(origin) => Ok(Self::Exact(origin.to_owned_authority())),
         }

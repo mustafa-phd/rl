@@ -4,8 +4,9 @@ use token_primitives::{
     DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtValidationPolicy,
-    base64url_decode, base64url_encode, compute_hs256_mac, decode_and_validate_jwt_claims,
-    decode_jwt_header, sign_jwt_hs256, split_jwt_parts, verify_jwt_hs256,
+    SignatureRequirement, base64url_decode, base64url_encode, compute_hs256_mac,
+    decode_and_validate_jwt_claims, decode_jwt_header, sign_jwt_hs256, split_jwt_parts,
+    verify_jwt_hs256,
 };
 
 fn sample_hs256_claims() -> JwtClaims {
@@ -23,22 +24,28 @@ fn sample_hs256_claims() -> JwtClaims {
 #[test]
 fn split_jwt_parts_borrows_contiguous_signing_input_without_allocation() {
     let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig123";
-    let parts = split_jwt_parts(token, true).unwrap();
+    let parts = split_jwt_parts(token, SignatureRequirement::Required).unwrap();
     assert_eq!(parts.header_b64, "eyJhbGciOiJIUzI1NiJ9");
     assert_eq!(parts.claims_b64, "eyJzdWIiOiJ1MSJ9");
     assert_eq!(parts.sig_b64, "sig123");
     assert_eq!(parts.signing_input, "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9");
     assert_eq!(parts.signing_input.as_ptr(), token.as_ptr());
 
-    // Empty signature allowed only when require_non_empty_sig == false
-    assert_eq!(split_jwt_parts("a.b.", true), Err(JwtError::MalformedToken));
-    let empty_sig = split_jwt_parts("a.b.", false).unwrap();
+    // Empty signature allowed only with SignatureRequirement::AllowEmpty
+    assert_eq!(
+        split_jwt_parts("a.b.", SignatureRequirement::Required),
+        Err(JwtError::MalformedToken)
+    );
+    let empty_sig = split_jwt_parts("a.b.", SignatureRequirement::AllowEmpty).unwrap();
     assert_eq!(empty_sig.sig_b64, "");
     assert_eq!(empty_sig.signing_input, "a.b");
 
     // Reject malformed segment counts or empty header/claims
     for bad in ["", "a", "a.b", "a.b.c.d", ".b.c", "a..c", ".."] {
-        assert_eq!(split_jwt_parts(bad, false), Err(JwtError::MalformedToken));
+        assert_eq!(
+            split_jwt_parts(bad, SignatureRequirement::AllowEmpty),
+            Err(JwtError::MalformedToken)
+        );
     }
 }
 
@@ -71,7 +78,7 @@ fn hs256_sign_and_verify_roundtrip_and_tamper_rejection() {
     );
 
     // Tampered signature byte
-    let parts = split_jwt_parts(token.as_str(), true).unwrap();
+    let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
     let mut sig = base64url_decode(parts.sig_b64).unwrap();
     sig[0] ^= 0x01;
     let tampered_sig = format!("{}.{}", parts.signing_input, base64url_encode(&sig));
@@ -251,7 +258,7 @@ fn verify_jwt_hs256_and_split_jwt_parts_reject_oversized_signature_in_o1() {
         })
     );
     assert_eq!(
-        split_jwt_parts(&one_mib_sig, true),
+        split_jwt_parts(&one_mib_sig, SignatureRequirement::Required),
         Err(JwtError::TokenTooLarge {
             actual: one_mib_sig.len(),
             max: DEFAULT_MAX_JWT_TOKEN_BYTES,

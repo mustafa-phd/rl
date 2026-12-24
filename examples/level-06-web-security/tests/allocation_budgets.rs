@@ -20,10 +20,11 @@ use level_06_web_security::modern_auth::{
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
-    CacheKeyRequest, GraphQlGuardError, GraphQlGuardPolicy, IdempotentReservationGuard,
-    ReservationOutcome, WebhookError, WebhookVerifier, canonicalize_cache_key,
-    check_graphql_budget, sanitize_graphql_error, validate_cache_response_headers,
-    validate_graphql_document, validate_graphql_document_with_variables, validate_safe_redirect,
+    CacheKeyRequest, FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy,
+    IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome, WebhookError,
+    WebhookVerifier, canonicalize_cache_key, check_graphql_budget, sanitize_graphql_error,
+    validate_cache_response_headers, validate_graphql_document,
+    validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use sha2::{Digest, Sha256};
@@ -216,8 +217,8 @@ fn assert_graphql_zero_per_identifier_allocs() {
         max_aliases: 32,
         max_cost: 512,
         max_batch_size: 10,
-        allow_introspection: false,
-        allow_field_suggestions: false,
+        introspection: IntrospectionPolicy::Disabled,
+        field_suggestions: FieldSuggestionPolicy::Redact,
         ..GraphQlGuardPolicy::default()
     };
 
@@ -423,8 +424,9 @@ fn assert_sanitize_graphql_error_zero_allocs() {
     let leaked = r#"Cannot query field "salry" on type "User". Did you mean "salary"?"#;
     let clean = r#"Variable "$id" of required type "ID!" was not provided."#;
 
-    // 1) Allowed path (allow_field_suggestions = true)
-    let (allowed_out, allowed_delta) = measure_allocs(|| sanitize_graphql_error(leaked, true));
+    // 1) Allowed path (FieldSuggestionPolicy::Allow)
+    let (allowed_out, allowed_delta) =
+        measure_allocs(|| sanitize_graphql_error(leaked, FieldSuggestionPolicy::Allow));
     assert_eq!(allowed_out, leaked);
     assert_eq!(
         allowed_delta,
@@ -433,7 +435,8 @@ fn assert_sanitize_graphql_error_zero_allocs() {
     );
 
     // 2) Unchanged path (no "Did you mean" suffix)
-    let (unchanged_out, unchanged_delta) = measure_allocs(|| sanitize_graphql_error(clean, false));
+    let (unchanged_out, unchanged_delta) =
+        measure_allocs(|| sanitize_graphql_error(clean, FieldSuggestionPolicy::Redact));
     assert_eq!(unchanged_out, clean);
     assert_eq!(
         unchanged_delta,
@@ -442,7 +445,8 @@ fn assert_sanitize_graphql_error_zero_allocs() {
     );
 
     // 3) Redacted path ("Did you mean ..." stripped)
-    let (redacted_out, redacted_delta) = measure_allocs(|| sanitize_graphql_error(leaked, false));
+    let (redacted_out, redacted_delta) =
+        measure_allocs(|| sanitize_graphql_error(leaked, FieldSuggestionPolicy::Redact));
     assert_eq!(
         redacted_out,
         r#"Cannot query field "salry" on type "User"."#

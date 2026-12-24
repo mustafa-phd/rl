@@ -6,7 +6,9 @@ use std::num::NonZeroU32;
 
 use crate::fragment_graph::validate_fragment_graph_with;
 use crate::is_blocked_introspection_field;
-use crate::policy::{GraphQlGuardError, GraphQlGuardPolicy};
+use crate::policy::{
+    FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy,
+};
 use crate::stack::HybridStack;
 
 const MAX_FRAGMENT_CHAIN_DEPTH: usize = 64;
@@ -44,8 +46,8 @@ pub fn validate_graphql_batch(
 /// لمنع تعداد المخطط (Schema Enumeration) حتى بعد تعطيل Introspection.
 ///
 /// تعيد شريحة مستعارة `&'a str` بصفر تخصيصات كومة عبر جميع المسارات الثلاثة.
-pub fn sanitize_graphql_error(message: &str, allow_field_suggestions: bool) -> &str {
-    if allow_field_suggestions {
+pub fn sanitize_graphql_error(message: &str, field_suggestions: FieldSuggestionPolicy) -> &str {
+    if field_suggestions == FieldSuggestionPolicy::Allow {
         return message;
     }
     if let Some(idx) = message.find("Did you mean") {
@@ -237,7 +239,9 @@ fn scan_and_tokenize<'a>(
                 }
                 let ident = std::str::from_utf8(&bytes[start..i])
                     .map_err(|_| GraphQlGuardError::Malformed)?;
-                if !policy.allow_introspection && is_blocked_introspection_field(ident) {
+                if policy.introspection == IntrospectionPolicy::Disabled
+                    && is_blocked_introspection_field(ident)
+                {
                     return Err(GraphQlGuardError::IntrospectionDisabled);
                 }
                 if collect_tokens {
@@ -1277,8 +1281,8 @@ mod tests {
             max_aliases: 4,
             max_cost: 20,
             max_batch_size: 5,
-            allow_introspection: false,
-            allow_field_suggestions: false,
+            introspection: IntrospectionPolicy::Disabled,
+            field_suggestions: FieldSuggestionPolicy::Redact,
             ..GraphQlGuardPolicy::default()
         };
 
@@ -1306,11 +1310,11 @@ mod tests {
             );
         }
 
-        // check_graphql_budget يسمح بـ __typename ويرفض الاستكشاف، ويسمح به فقط عند allow_introspection = true
+        // check_graphql_budget يسمح بـ __typename ويرفض الاستكشاف، ويسمح به فقط عند IntrospectionPolicy::Enabled
         let budget_ok = check_graphql_budget(ok, &policy).unwrap();
         assert_eq!(budget_ok.max_depth_seen, 2);
         let allow_policy = GraphQlGuardPolicy {
-            allow_introspection: true,
+            introspection: IntrospectionPolicy::Enabled,
             ..policy
         };
         assert!(
@@ -1321,14 +1325,20 @@ mod tests {
     #[test]
     fn sanitize_graphql_error_returns_borrowed_subslices() {
         let leaked = r#"Cannot query field "salry" on type "User". Did you mean "salary"?"#;
-        assert_eq!(sanitize_graphql_error(leaked, true), leaked);
         assert_eq!(
-            sanitize_graphql_error(leaked, false),
+            sanitize_graphql_error(leaked, FieldSuggestionPolicy::Allow),
+            leaked
+        );
+        assert_eq!(
+            sanitize_graphql_error(leaked, FieldSuggestionPolicy::Redact),
             r#"Cannot query field "salry" on type "User"."#
         );
 
         let clean = r#"Variable "$id" of required type "ID!" was not provided."#;
-        assert_eq!(sanitize_graphql_error(clean, false), clean);
+        assert_eq!(
+            sanitize_graphql_error(clean, FieldSuggestionPolicy::Redact),
+            clean
+        );
     }
 
     #[test]

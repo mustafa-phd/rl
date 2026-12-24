@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crate::is_blocked_introspection_field;
-use crate::policy::{GraphQlGuardError, GraphQlGuardPolicy};
+use crate::policy::{GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy};
 use crate::stack::HybridStack;
 
 /// عقدة حقل في شجرة اختيار `GraphQL` للتحليل الساكن قبل التنفيذ.
@@ -96,7 +96,9 @@ pub fn validate_selection_tree(
         while let Some(frame) = stack.pop() {
             match frame {
                 Frame::Enter { node, depth } => {
-                    if !policy.allow_introspection && is_blocked_introspection_field(&node.field) {
+                    if policy.introspection == IntrospectionPolicy::Disabled
+                        && is_blocked_introspection_field(&node.field)
+                    {
                         return Err(GraphQlGuardError::IntrospectionDisabled);
                     }
                     if depth > policy.max_depth {
@@ -186,7 +188,7 @@ mod tests {
             max_depth: 3,
             max_aliases: 2,
             max_cost: 50,
-            allow_introspection: false,
+            introspection: IntrospectionPolicy::Disabled,
             ..GraphQlGuardPolicy::default()
         };
 
@@ -242,7 +244,7 @@ mod tests {
             max_depth: 4,
             max_aliases: 5,
             max_cost: 50,
-            allow_introspection: false,
+            introspection: IntrospectionPolicy::Disabled,
             ..GraphQlGuardPolicy::default()
         };
 
@@ -271,7 +273,7 @@ mod tests {
             max_depth: 4,
             max_aliases: 5,
             max_cost: 50,
-            allow_introspection: false,
+            introspection: IntrospectionPolicy::Disabled,
             ..GraphQlGuardPolicy::default()
         };
 
@@ -301,7 +303,7 @@ mod tests {
             max_depth: 5,
             max_aliases: 3,
             max_cost: 100,
-            allow_introspection: false,
+            introspection: IntrospectionPolicy::Disabled,
             ..GraphQlGuardPolicy::default()
         };
 
@@ -349,7 +351,7 @@ mod tests {
                     max_depth: DEPTH - 1,
                     max_aliases: 10,
                     max_cost: 100_000,
-                    allow_introspection: false,
+                    introspection: IntrospectionPolicy::Disabled,
                     ..GraphQlGuardPolicy::default()
                 };
                 assert_eq!(
@@ -365,7 +367,7 @@ mod tests {
                     max_depth: DEPTH,
                     max_aliases: 10,
                     max_cost: 100_000,
-                    allow_introspection: false,
+                    introspection: IntrospectionPolicy::Disabled,
                     ..GraphQlGuardPolicy::default()
                 };
                 assert_eq!(

@@ -493,8 +493,8 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
         max_aliases: 3,
         max_cost: 6,
         max_batch_size: 5,
-        allow_introspection: false,
-        allow_field_suggestions: false,
+        introspection: IntrospectionPolicy::Disabled,
+        field_suggestions: FieldSuggestionPolicy::Redact,
         ..GraphQlGuardPolicy::default()
     };
 
@@ -544,11 +544,17 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
 
     // حجب تلميحات الحقول (Field Suggestions) بصفر تخصيصات (شريحة مستعارة &str)
     let leaked = r#"Cannot query field "salry" on type "User". Did you mean "salary"?"#;
-    let redacted: &str = sanitize_graphql_error(leaked, false);
+    let redacted: &str = sanitize_graphql_error(leaked, FieldSuggestionPolicy::Redact);
     assert_eq!(redacted, r#"Cannot query field "salry" on type "User"."#);
-    assert_eq!(sanitize_graphql_error(leaked, true), leaked);
+    assert_eq!(
+        sanitize_graphql_error(leaked, FieldSuggestionPolicy::Allow),
+        leaked
+    );
     let clean = r#"Variable "$id" missing"#;
-    assert_eq!(sanitize_graphql_error(clean, false), clean);
+    assert_eq!(
+        sanitize_graphql_error(clean, FieldSuggestionPolicy::Redact),
+        clean
+    );
 
     // تفويض مستوى الحقل لكل محلّل (Per-Resolver Field Authz)
     let mut authz = FieldAuthzPolicy::new();
@@ -853,8 +859,8 @@ fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives(
         max_aliases: 4,
         max_cost: 20,
         max_batch_size: 5,
-        allow_introspection: false,
-        allow_field_suggestions: false,
+        introspection: IntrospectionPolicy::Disabled,
+        field_suggestions: FieldSuggestionPolicy::Redact,
         ..GraphQlGuardPolicy::default()
     };
 
@@ -1136,8 +1142,8 @@ fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
         max_aliases: 4,
         max_cost: 500,
         max_batch_size: 5,
-        allow_introspection: false,
-        allow_field_suggestions: false,
+        introspection: IntrospectionPolicy::Disabled,
+        field_suggestions: FieldSuggestionPolicy::Redact,
         ..GraphQlGuardPolicy::default()
     };
 

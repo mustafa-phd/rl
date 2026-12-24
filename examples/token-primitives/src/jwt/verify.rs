@@ -6,7 +6,7 @@ use super::{
     AlgorithmPolicy, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, JwtClaims, JwtError, JwtHeaderPolicy, JwtValidationPolicy,
-    MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader, decode_and_validate_jwt_claims,
+    KidValidationMode, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader, decode_and_validate_jwt_claims,
     decode_jwt_header_into, validate_jwt_header_ref, validate_jwt_leeway, validate_safe_kid,
 };
 use crate::encoding::{base64url_decode_fixed, base64url_encode_into, base64url_encoded_len};
@@ -14,6 +14,15 @@ use crate::hmac::compute_hs256_mac;
 use crate::{CtDigest32, Hs256Key, PrimitiveError, SecretString};
 use serde::Serialize;
 use zeroize::Zeroizing;
+
+/// سياسة اشتراط وجود مقطع توقيع غير فارغ عند تقسيم رمز `JWT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignatureRequirement {
+    /// يشترط مقطع توقيع غير فارغ (الوضع الإنتاجي الإلزامي للتحقق من الرموز الموقَّعة).
+    Required,
+    /// يسمح بمقطع توقيع فارغ (لأدوات الفحص أو الاختبار العشوائي للترويسات فقط).
+    AllowEmpty,
+}
 
 /// الأجزاء المستعارة لرمز `JWT` مقسَّم دون أي تخصيص (`header.claims.sig`) مع شريحة مدخل التوقيع المتجاورة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,10 +36,10 @@ pub struct SplitJwtParts<'a> {
 /// يقسّم رمز `JWT` إلى أجزائه الثلاثة مع شريحة `signing_input` المستعارة مباشرةً عبر `rsplit_once('.')`.
 ///
 /// يرفض أي رمز لا يتكوّن من 3 مقاطع بالضبط أو يحوي مقطع ترويسة أو مطالبات فارغًا.
-/// إذا كان `require_non_empty_sig` يساوي `true` يُرفض أيضًا مقطع التوقيع الفارغ.
+/// عند تمرير [`SignatureRequirement::Required`] يُرفض أيضًا مقطع التوقيع الفارغ.
 pub fn split_jwt_parts(
     token: &str,
-    require_non_empty_sig: bool,
+    signature_requirement: SignatureRequirement,
 ) -> Result<SplitJwtParts<'_>, JwtError> {
     if token.len() > DEFAULT_MAX_JWT_TOKEN_BYTES {
         return Err(JwtError::TokenTooLarge {
@@ -47,7 +56,7 @@ pub fn split_jwt_parts(
     if claims_b64.contains('.')
         || header_b64.is_empty()
         || claims_b64.is_empty()
-        || (require_non_empty_sig && sig_b64.is_empty())
+        || (signature_requirement == SignatureRequirement::Required && sig_b64.is_empty())
     {
         return Err(JwtError::MalformedToken);
     }
@@ -183,7 +192,7 @@ pub fn verify_jwt_hs256(
         });
     }
 
-    let parts = split_jwt_parts(token, true)?;
+    let parts = split_jwt_parts(token, SignatureRequirement::Required)?;
     if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
         return Err(JwtError::TokenTooLarge {
             actual: parts.header_b64.len(),
@@ -220,7 +229,11 @@ pub fn verify_jwt_hs256(
         algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
         expected_typ: policy.expected_typ,
         allowed_jku_hosts: policy.allowed_jku_hosts,
-        validate_kid_chars: policy.pinned_kid.is_none(),
+        kid_validation: if policy.pinned_kid.is_some() {
+            KidValidationMode::SkipWhenPinned
+        } else {
+            KidValidationMode::EnforceSafeChars
+        },
     };
     validate_jwt_header_ref(&header, &header_policy)?;
 
@@ -343,7 +356,7 @@ mod tests {
         };
         let claims = sample_hs256_claims();
         let token = sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xABu8; 64]).unwrap();
-        let parts = split_jwt_parts(token.as_str(), true).unwrap();
+        let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
         let decoded_sig = base64url_decode_fixed::<64>(parts.sig_b64).unwrap();
         assert_eq!(decoded_sig, [0xABu8; 64]);
     }
