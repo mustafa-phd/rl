@@ -2286,3 +2286,152 @@ def verify_clippy_lint_group_accuracy(
                 )
                 break
 
+
+_PEDAGOGICAL_COMPOUND_ASSIGN_RE = re.compile(
+    r"(?:\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=)"
+)
+_PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE = re.compile(
+    r"`(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64|bool|char|&str|\[u8;\s*\d+\]|Vec<[^>]*>|String)`"
+)
+_PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE = re.compile(
+    r"(?::\s*(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64|bool|char|&str)\b"
+    r"|\b\d+(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64)\b)"
+)
+_PEDAGOGICAL_L1_1_PREMATURE_MOD_CONST_RE = re.compile(
+    r"(?:\bmod\s+\w+|\bpub\s+const\b|\bconst\s+[A-Z_]|\bstatic\s+[A-Z_]|\buse\s+\w)"
+)
+_PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_VEC_RE = re.compile(
+    r"(?:::<|\bVec(?:\s*::|\s*<))"
+)
+_PEDAGOGICAL_L1_2_CLOSURE_RE = re.compile(r"(?:\(\s*|\bmove\s+)\|[^|\n]{0,30}\|")
+
+_L1_1_TYPES_HEADING_RE = re.compile(r"^##\s+.*(?:الأنواع الأساسية|Primitive)", re.I)
+_L1_1_CONST_MOD_HEADING_RE = re.compile(r"^##\s+.*(?:const|static|الوحدات|mod)", re.I)
+_L1_1_TURBOFISH_HEADING_RE = re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I)
+_L1_2_OPERATORS_HEADING_RE = re.compile(
+    r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
+)
+_L1_2_CLOSURES_HEADING_RE = re.compile(r"^#{2,3}\s+.*(?:الإغلاقات|Closures)", re.I)
+
+
+def verify_pedagogical_ordering(
+    md_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce first-principles pedagogical ordering in foundational Level 1 lessons.
+
+    Ensures early sections of Lessons 1.1 and 1.2 do not use compound assignments,
+    unintroduced primitive/compound type tokens, modules/constants, Turbofish/Vec,
+    or closures before their teaching headings.
+    """
+    rel_posix = md_file.relative_to(repo_root).as_posix()
+    is_l1_1 = rel_posix == "level-01-foundations/01-cargo-variables-and-types.md"
+    is_l1_2 = rel_posix == "level-01-foundations/02-functions-and-control-flow.md"
+    if not (is_l1_1 or is_l1_2):
+        return
+
+    lines = text.splitlines()
+    types_heading_line: Optional[int] = None
+    const_mod_heading_line: Optional[int] = None
+    turbofish_heading_line: Optional[int] = None
+    operators_heading_line: Optional[int] = None
+    closures_heading_line: Optional[int] = None
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_is_rust = False
+    fence_start_line = 0
+    fence_body: List[str] = []
+    rust_blocks: List[Tuple[int, str]] = []
+
+    for line_no, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, info = opened
+                in_fence = True
+                fence_is_rust = is_rust_fence_info(info)
+                fence_start_line = line_no
+                fence_body = []
+                continue
+            if is_l1_1:
+                if types_heading_line is None and _L1_1_TYPES_HEADING_RE.match(line):
+                    types_heading_line = line_no
+                if const_mod_heading_line is None and _L1_1_CONST_MOD_HEADING_RE.match(line):
+                    const_mod_heading_line = line_no
+                if turbofish_heading_line is None and _L1_1_TURBOFISH_HEADING_RE.match(line):
+                    turbofish_heading_line = line_no
+                if types_heading_line is None and line_no > 1:
+                    m = _PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE.search(line)
+                    if m:
+                        errors.append(
+                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose mentions "
+                            f"unintroduced type {m.group(0)} before the Primitive Types section"
+                        )
+            elif is_l1_2:
+                if operators_heading_line is None and _L1_2_OPERATORS_HEADING_RE.match(line):
+                    operators_heading_line = line_no
+                if closures_heading_line is None and _L1_2_CLOSURES_HEADING_RE.match(line):
+                    closures_heading_line = line_no
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                if fence_is_rust:
+                    rust_blocks.append((fence_start_line, "\n".join(fence_body)))
+                in_fence = False
+                fence_is_rust = False
+                fence_body = []
+                continue
+            fence_body.append(line)
+
+    for block_start, body in rust_blocks:
+        masked_lines = _mask_rust_strings_and_comments(body).splitlines()
+        for offset, code_line in enumerate(masked_lines, 1):
+            abs_line = block_start + offset
+            if is_l1_1:
+                m_op = _PEDAGOGICAL_COMPOUND_ASSIGN_RE.search(code_line)
+                if m_op:
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: compound assignment "
+                        f"`{m_op.group(0)}` used in Lesson 1.1 before operators are taught in Lesson 1.2"
+                    )
+                if types_heading_line is None or abs_line < types_heading_line:
+                    m_ty = _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE.search(code_line)
+                    if m_ty:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: explicit type "
+                            f"syntax `{m_ty.group(0).strip()}` used before the Primitive Types section"
+                        )
+                if const_mod_heading_line is None or abs_line < const_mod_heading_line:
+                    m_mc = _PEDAGOGICAL_L1_1_PREMATURE_MOD_CONST_RE.search(code_line)
+                    if m_mc:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_mc.group(0)}` "
+                            "used before the const/static/mod section"
+                        )
+                if turbofish_heading_line is None or abs_line < turbofish_heading_line:
+                    m_tv = _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_VEC_RE.search(code_line)
+                    if m_tv:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_tv.group(0)}` "
+                            "used before the Turbofish/Vec section"
+                        )
+            elif is_l1_2:
+                if operators_heading_line is None or abs_line < operators_heading_line:
+                    m_op = _PEDAGOGICAL_COMPOUND_ASSIGN_RE.search(code_line)
+                    if m_op:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: compound assignment "
+                            f"`{m_op.group(0)}` used before the Operators section"
+                        )
+                if closures_heading_line is None or abs_line < closures_heading_line:
+                    m_cl = _PEDAGOGICAL_L1_2_CLOSURE_RE.search(code_line)
+                    if m_cl:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: closure syntax "
+                            f"`{m_cl.group(0).strip()}` used before the Closures section"
+                        )
+
+
