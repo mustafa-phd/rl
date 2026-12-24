@@ -1564,3 +1564,193 @@ fn webauthn_handles_escaped_client_data_json_and_oversized_authenticator_data_fa
     );
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(12));
 }
+
+#[test]
+fn modern_auth_non_at_methods_use_live_wall_clock_and_reject_u64_max_overflow() {
+    use level_06_web_security::modern_auth::{
+        DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_OAUTH_STATE_TTL_SECS, DEFAULT_RECOVERY_TOKEN_TTL_SECS,
+        DEFAULT_REMEMBER_ME_TTL_SECS,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    // 1. OAuthMixUpGuard: non-_at start_flow uses live clock (still live now, expired after TTL)
+    let mut oauth = OAuthMixUpGuard::try_new().unwrap();
+    oauth
+        .start_flow("st-live", "sess-1", "https://idp.example.com")
+        .unwrap();
+    assert_eq!(oauth.prune_expired(now), 0);
+    assert_eq!(
+        oauth.verify_callback_at(
+            "st-live",
+            "sess-1",
+            Some("https://idp.example.com"),
+            now.saturating_add(DEFAULT_OAUTH_STATE_TTL_SECS)
+                .saturating_add(5),
+        ),
+        Err(OAuthMixUpError::UnknownState)
+    );
+    assert_eq!(
+        oauth.start_flow_at("st-ovf", "sess-1", "https://idp.example.com", u64::MAX, 10),
+        Err(OAuthMixUpError::InvalidTtl)
+    );
+
+    // 2. RecoveryService: non-_at uses live clock, u64::MAX overflows cleanly
+    let mut recovery = RecoveryService::try_new().unwrap();
+    let email_tok = recovery.issue_email_verify(10, "ev-live").unwrap();
+    assert_eq!(
+        recovery.complete_email_verify_at(
+            email_tok,
+            now.saturating_add(DEFAULT_RECOVERY_TOKEN_TTL_SECS)
+                .saturating_add(5),
+        ),
+        Err(RecoveryError::TokenRevokedOrUnknown)
+    );
+    assert_eq!(
+        recovery
+            .issue_email_verify_at(10, "ev-ovf", u64::MAX, 10)
+            .err(),
+        Some(RecoveryError::InvalidTtl)
+    );
+    assert_eq!(
+        recovery
+            .issue_password_reset_at(10, "pr-ovf", u64::MAX, 10)
+            .err(),
+        Some(RecoveryError::InvalidTtl)
+    );
+    let ev_edge = recovery
+        .issue_email_verify_at(11, "ev-edge", u64::MAX - 5, 5)
+        .unwrap();
+    assert_eq!(
+        recovery.complete_email_verify_at(ev_edge, u64::MAX - 1),
+        Err(RecoveryError::InvalidTtl)
+    );
+    let pr_edge = recovery
+        .issue_password_reset_at(12, "pr-edge", u64::MAX - 5, 5)
+        .unwrap();
+    assert_eq!(
+        recovery.complete_password_reset_at(pr_edge, u64::MAX - 1),
+        Err(RecoveryError::InvalidTtl)
+    );
+
+    // 3. RememberMeStore: non-_at uses live clock, u64::MAX overflows cleanly
+    let mut rm = RememberMeStore::try_new().unwrap();
+    let cookie = rm.issue(7, "sel-live", "val-live").unwrap();
+    assert_eq!(
+        rm.verify_and_rotate_at(
+            cookie.as_str(),
+            "val-next",
+            now.saturating_add(DEFAULT_REMEMBER_ME_TTL_SECS)
+                .saturating_add(5),
+        )
+        .err(),
+        Some(RememberMeError::UnknownSelector)
+    );
+    assert_eq!(
+        rm.issue_at(7, "sel-ovf", "val-ovf", u64::MAX, 10).err(),
+        Some(RememberMeError::InvalidTtl)
+    );
+
+    // 4. WebAuthnVerifier: non-_at uses live clock, u64::MAX overflows cleanly
+    let rp_hash = compute_rp_id_hash("auth.example.com");
+    let mut wa = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash).unwrap();
+    wa.issue_challenge("ch-live", 7, true).unwrap();
+    assert_eq!(wa.prune_expired_challenges(now), 0);
+    assert_eq!(
+        wa.prune_expired_challenges(
+            now.saturating_add(DEFAULT_CHALLENGE_TTL_SECS)
+                .saturating_add(5)
+        ),
+        1
+    );
+    assert_eq!(
+        wa.issue_challenge_at("ch-ovf", 7, true, u64::MAX, 10),
+        Err(WebAuthnError::InvalidTtl)
+    );
+}
+
+#[test]
+fn webauthn_rejects_oversized_payloads_and_consumes_pending_challenge() {
+    use level_06_web_security::modern_auth::{
+        MAX_AUTHENTICATOR_DATA_BYTES, MAX_CLIENT_DATA_JSON_BYTES,
+    };
+
+    let rp_hash = compute_rp_id_hash("auth.example.com");
+    let mut verifier = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash).unwrap();
+    let auth_data = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 1);
+    let dummy_sig = [0u8; 64];
+
+    // 1. Oversized clientDataJSON is rejected before JSON parsing AND consumes the challenge
+    verifier
+        .issue_challenge_at("ch-big-cdj", 7, true, 100, 300)
+        .unwrap();
+    let big_client_data = vec![b' '; MAX_CLIENT_DATA_JSON_BYTES + 1];
+    assert_eq!(
+        verifier.verify_assertion_at(
+            &AssertionInput {
+                claimed_user_id: 7,
+                credential_id: "cred-1",
+                origin: "https://auth.example.com",
+                rp_id_hash: rp_hash,
+                challenge: "ch-big-cdj",
+                flags: FLAG_UP | FLAG_UV,
+                sign_count: 1,
+                authenticator_data: &auth_data,
+                client_data_json: &big_client_data,
+                signature: &dummy_sig,
+            },
+            101,
+        ),
+        Err(WebAuthnError::MalformedClientData)
+    );
+    assert_eq!(verifier.pending_challenges_len(), 0);
+    assert_eq!(
+        verifier.verify_assertion_at(
+            &AssertionInput {
+                claimed_user_id: 7,
+                credential_id: "cred-1",
+                origin: "https://auth.example.com",
+                rp_id_hash: rp_hash,
+                challenge: "ch-big-cdj",
+                flags: FLAG_UP | FLAG_UV,
+                sign_count: 1,
+                authenticator_data: &auth_data,
+                client_data_json: b"{}",
+                signature: &dummy_sig,
+            },
+            101,
+        ),
+        Err(WebAuthnError::UnknownOrReplayedChallenge)
+    );
+
+    // 2. Oversized authenticatorData is rejected before heap allocation AND consumes the challenge
+    verifier
+        .issue_challenge_at("ch-big-ad", 7, true, 100, 300)
+        .unwrap();
+    let big_auth_data = vec![0u8; MAX_AUTHENTICATOR_DATA_BYTES + 1];
+    let ok_client_data =
+        br#"{"type":"webauthn.get","challenge":"ch-big-ad","origin":"https://auth.example.com"}"#;
+    assert_eq!(
+        verifier.verify_assertion_at(
+            &AssertionInput {
+                claimed_user_id: 7,
+                credential_id: "cred-1",
+                origin: "https://auth.example.com",
+                rp_id_hash: rp_hash,
+                challenge: "ch-big-ad",
+                flags: FLAG_UP | FLAG_UV,
+                sign_count: 1,
+                authenticator_data: &big_auth_data,
+                client_data_json: ok_client_data,
+                signature: &dummy_sig,
+            },
+            102,
+        ),
+        Err(WebAuthnError::MalformedAuthenticatorData)
+    );
+    assert_eq!(verifier.pending_challenges_len(), 0);
+}

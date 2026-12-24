@@ -901,3 +901,8 @@ fn login_rate_limiter_preserves_locked_ips_during_partial_lockout_flood_and_fall
         Err(RateLimitError::IpRateLimited { unlock_at: 1_042 })
     );
 }
+
+#[test]
+fn login_rate_limiter_implements_zeroize_on_drop() {
+    rl_test_utils::assert_zeroize_on_drop::<LoginRateLimiter>();
+}

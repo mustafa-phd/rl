@@ -11,7 +11,6 @@ authority-primitives = { path = "../authority-primitives" }
 ed25519-dalek = { workspace = true }
 getrandom = "0.4"
 graphql-guard-primitives = { path = "../graphql-guard-primitives" }
-hmac = { workspace = true }
 secret-primitives = { path = "../secret-primitives" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -25,6 +24,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 ammonia = "4"
 axum = "0.8"
+hmac = { workspace = true }
 http-body-util = "0.1"
 rl-alloc-counter = { path = "../rl-alloc-counter" }
 rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }

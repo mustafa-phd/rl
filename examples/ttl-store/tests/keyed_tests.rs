@@ -255,3 +255,32 @@ fn blinded_session_registry_enforces_bounds_ttl_duplicates_revocation_and_redact
     assert_eq!(reg.prune_expired(1_200), 1);
     assert!(reg.is_empty());
 }
+
+#[test]
+fn blinded_session_registry_rejects_u64_max_deadline_overflow_without_evicting_live_sessions() {
+    let mut registry = BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_new(
+        1,
+        OverflowPolicy::EvictSoonest,
+        60,
+    )
+    .expect("OS CSPRNG available");
+    registry
+        .register_with_ttl("live-session", Zeroizing::new(42), 1_000, 500)
+        .expect("live session registration must succeed");
+
+    // Overflow at u64::MAX must fail closed with InvalidTtl before touching or evicting the live slot.
+    assert_eq!(
+        registry.register_with_ttl("overflow-session", Zeroizing::new(99), u64::MAX, 1),
+        Err(SessionRegistryError::InvalidTtl)
+    );
+    assert_eq!(
+        registry.register_with_ttl("overflow-ttl", Zeroizing::new(99), u64::MAX - 5, 10),
+        Err(SessionRegistryError::InvalidTtl)
+    );
+    assert_eq!(registry.len(), 1);
+    assert_eq!(
+        registry.verify("live-session", 1_100).map(|v| **v),
+        Some(42)
+    );
+    assert!(registry.verify("overflow-session", 1_100).is_none());
+}

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use zeroize::ZeroizeOnDrop;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 
@@ -53,6 +54,16 @@ pub struct IdempotentReservationGuard {
     blinder: KeyBlinder<ReservationKeyDomain>,
     state: Mutex<GuardState>,
 }
+
+impl Drop for IdempotentReservationGuard {
+    fn drop(&mut self) {
+        if let Ok(state) = self.state.get_mut() {
+            state.seen_keys.clear();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for IdempotentReservationGuard {}
 
 impl IdempotentReservationGuard {
     /// ينشئ حارسًا برصيد أولي محدد وسقف افتراضي لعدد المفاتيح المخزَّنة دون `panic!`.

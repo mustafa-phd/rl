@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
-use ttl_store::{OverflowPolicy, TtlEntry};
+use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// السقف الافتراضي لعدد السجلات في كل مخزن داخلي لخدمة [`RecoveryService`].
@@ -212,9 +212,8 @@ impl RecoveryService {
         S: TokenScope,
         D: KeyDomain,
     {
-        if ttl_secs == 0 {
-            return Err(RecoveryError::InvalidTtl);
-        }
+        let deadline =
+            FutureDeadline::after(now_unix, ttl_secs).ok_or(RecoveryError::InvalidTtl)?;
         let trimmed = id.trim();
         if trimmed.is_empty() {
             return Err(RecoveryError::EmptyTokenOrParameter);
@@ -228,21 +227,27 @@ impl RecoveryService {
             return Err(RecoveryError::TokenAlreadyConsumed);
         }
 
-        let expires_at = now_unix.saturating_add(ttl_secs);
         match active_tokens.entry_live(&user_key, now_unix) {
             TtlEntry::Occupied(mut occ) => {
                 if bool::from(occ.get().ct_eq(&token_digest)) {
                     return Err(RecoveryError::DuplicateRecoveryToken);
                 }
-                let used_exp = now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs));
+                let used_deadline =
+                    FutureDeadline::after(now_unix, DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs))
+                        .ok_or(RecoveryError::InvalidTtl)?;
                 used_tokens
-                    .insert(occ.get().as_slice(), Zeroizing::new(()), used_exp, now_unix)
+                    .insert(
+                        occ.get().as_slice(),
+                        Zeroizing::new(()),
+                        used_deadline.as_unix(),
+                        now_unix,
+                    )
                     .map_err(|_| RecoveryError::CapacityExceeded)?;
                 *occ.get_mut() = token_digest;
-                occ.update_expiry(Some(expires_at));
+                occ.update_expiry(Some(deadline.as_unix()));
             }
             TtlEntry::Vacant(vac) => {
-                vac.insert(token_digest, expires_at)
+                vac.insert_deadline(token_digest, deadline)
                     .map_err(|_| RecoveryError::CapacityExceeded)?;
             }
         }
@@ -261,7 +266,8 @@ impl RecoveryService {
         user_id: u64,
         id: &str,
     ) -> Result<ScopedToken<EmailVerifyScope>, RecoveryError> {
-        self.issue_email_verify_at(user_id, id, 0, DEFAULT_RECOVERY_TOKEN_TTL_SECS)
+        let now_unix = crate::modern_auth::current_unix_secs().ok_or(RecoveryError::InvalidTtl)?;
+        self.issue_email_verify_at(user_id, id, now_unix, DEFAULT_RECOVERY_TOKEN_TTL_SECS)
     }
 
     /// يُصدر رمزًا مقصورًا على التحقق من البريد الإلكتروني بمهلة صلاحية صريحة (`ttl_secs`) عند `now_unix`.
@@ -290,7 +296,8 @@ impl RecoveryService {
         user_id: u64,
         id: &str,
     ) -> Result<ScopedToken<PasswordResetScope>, RecoveryError> {
-        self.issue_password_reset_at(user_id, id, 0, DEFAULT_RECOVERY_TOKEN_TTL_SECS)
+        let now_unix = crate::modern_auth::current_unix_secs().ok_or(RecoveryError::InvalidTtl)?;
+        self.issue_password_reset_at(user_id, id, now_unix, DEFAULT_RECOVERY_TOKEN_TTL_SECS)
     }
 
     /// يُصدر رمزًا مقصورًا على إعادة تعيين كلمة المرور بمهلة صلاحية صريحة (`ttl_secs`) عند `now_unix`.
@@ -317,7 +324,9 @@ impl RecoveryService {
         &mut self,
         token: ScopedToken<EmailVerifyScope>,
     ) -> Result<u64, RecoveryError> {
-        self.complete_email_verify_at(token, 0)
+        let now_unix =
+            crate::modern_auth::current_unix_secs().ok_or(RecoveryError::TokenRevokedOrUnknown)?;
+        self.complete_email_verify_at(token, now_unix)
     }
 
     /// يستهلك رمز [`EmailVerifyScope`] النشط عند اللحظة `now_unix` مع رفض الرموز المنتهية صلاحيتها.
@@ -345,11 +354,10 @@ impl RecoveryService {
             return Err(RecoveryError::TokenAlreadyConsumed);
         };
 
+        let used_deadline = FutureDeadline::after(now_unix, DEFAULT_USED_TOKEN_TTL_SECS)
+            .ok_or(RecoveryError::InvalidTtl)?;
         used_vac
-            .insert(
-                Zeroizing::new(()),
-                now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS),
-            )
+            .insert_deadline(Zeroizing::new(()), used_deadline)
             .map_err(|_| RecoveryError::CapacityExceeded)?;
         active_occ.remove();
 
@@ -362,7 +370,9 @@ impl RecoveryService {
         &mut self,
         token: ScopedToken<PasswordResetScope>,
     ) -> Result<u64, RecoveryError> {
-        self.complete_password_reset_at(token, 0)
+        let now_unix =
+            crate::modern_auth::current_unix_secs().ok_or(RecoveryError::TokenRevokedOrUnknown)?;
+        self.complete_password_reset_at(token, now_unix)
     }
 
     /// يستهلك رمز [`PasswordResetScope`] النشط عند اللحظة `now_unix` مع رفض الرموز المنتهية صلاحيتها.
@@ -396,11 +406,10 @@ impl RecoveryService {
             return Err(RecoveryError::CapacityExceeded);
         }
 
+        let used_deadline = FutureDeadline::after(now_unix, DEFAULT_USED_TOKEN_TTL_SECS)
+            .ok_or(RecoveryError::InvalidTtl)?;
         used_vac
-            .insert(
-                Zeroizing::new(()),
-                now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS),
-            )
+            .insert_deadline(Zeroizing::new(()), used_deadline)
             .map_err(|_| RecoveryError::CapacityExceeded)?;
         active_occ.remove();
 

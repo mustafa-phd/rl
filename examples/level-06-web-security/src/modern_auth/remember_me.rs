@@ -8,7 +8,7 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use ttl_store::keyed::{BlindedKey, KeyedTtlStore};
-use ttl_store::{OverflowPolicy, TtlEntry};
+use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد سجلات جلسات «تذكّرني» النشطة في الذاكرة.
@@ -157,11 +157,13 @@ impl RememberMeStore {
         selector: &str,
         validator: &str,
     ) -> Result<SecretString, RememberMeError> {
+        let now_unix =
+            crate::modern_auth::current_unix_secs().ok_or(RememberMeError::InvalidTtl)?;
         self.issue_at(
             user_id,
             selector,
             validator,
-            0,
+            now_unix,
             DEFAULT_REMEMBER_ME_TTL_SECS,
         )
     }
@@ -175,16 +177,15 @@ impl RememberMeStore {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<SecretString, RememberMeError> {
-        if ttl_secs == 0 {
-            return Err(RememberMeError::InvalidTtl);
-        }
+        let deadline =
+            FutureDeadline::after(now_unix, ttl_secs).ok_or(RememberMeError::InvalidTtl)?;
         if !Self::is_valid_cookie_component(selector) || !Self::is_valid_cookie_component(validator)
         {
             return Err(RememberMeError::MalformedCookie);
         }
         self.prune_expired(now_unix);
         let blinded = self.records.blinder().blind(selector);
-        let expires_at_unix = now_unix.saturating_add(ttl_secs);
+        let expires_at_unix = deadline.as_unix();
         match self.records.entry(&blinded) {
             TtlEntry::Occupied(mut occ) => {
                 if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
@@ -239,7 +240,9 @@ impl RememberMeStore {
         cookie: &str,
         new_validator: &str,
     ) -> Result<(u64, SecretString), RememberMeError> {
-        self.verify_and_rotate_at(cookie, new_validator, 0)
+        let now_unix =
+            crate::modern_auth::current_unix_secs().ok_or(RememberMeError::UnknownSelector)?;
+        self.verify_and_rotate_at(cookie, new_validator, now_unix)
     }
 
     /// يتحقق من كوكي `selector:validator` عند اللحظة `now_unix` مع رفض السجلات المنتهية صلاحيتها

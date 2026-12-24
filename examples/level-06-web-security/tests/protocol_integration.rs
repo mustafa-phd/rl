@@ -96,8 +96,9 @@ fn open_redirect_validator_blocks_bypasses() {
         "https://evil.com/phish",
         "https://app.example.com@evil.com",
         "https://app.example.com%40evil.com",
+        "https://user@app.example.com/home",
+        "https://user%40app.example.com/home",
         "https://app.example.com/%5cevil.com",
-        "https://app.example.com?@evil.com",
         "https://evil.com?app.example.com",
         "https://evil.com#app.example.com",
         "https://app.example.com:notaport/guide",
@@ -119,6 +120,15 @@ fn open_redirect_validator_blocks_bypasses() {
     assert_eq!(
         validate_safe_redirect("/search?q=rust%20security&next=%2Fhome", &allowed).unwrap(),
         "/search?q=rust%20security&next=%2Fhome"
+    );
+    // `@` الشرعية داخل المسار أو الاستعلام (خارج مكوّن الـ authority) تُقبل بأمان
+    assert_eq!(
+        validate_safe_redirect("https://app.example.com/@alice", &allowed).unwrap(),
+        "https://app.example.com/@alice"
+    );
+    assert_eq!(
+        validate_safe_redirect("https://app.example.com/reset?email=a@b.com", &allowed).unwrap(),
+        "https://app.example.com/reset?email=a@b.com"
     );
 }
 
@@ -1867,4 +1877,10 @@ fn webhook_verifier_prunes_expired_nonces_via_bounded_ttl_store() {
     let sig3 = verifier.sign(1_100, "n3", body).unwrap();
     assert_eq!(verifier.verify(1_100, 1_100, "n3", body, &sig3), Ok(()));
     assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+}
+
+#[test]
+fn protocol_guards_implement_zeroize_on_drop() {
+    rl_test_utils::assert_zeroize_on_drop::<WebhookVerifier>();
+    rl_test_utils::assert_zeroize_on_drop::<IdempotentReservationGuard>();
 }

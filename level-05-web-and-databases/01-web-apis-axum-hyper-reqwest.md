@@ -15,13 +15,14 @@
 
 قبل كتابة أي موجّه إنتاجي، افهم رحلة الطلب الوارد عبر ثلاث قواعد معمارية متتالية:
 
-1. **عزل مسابير الصحة (`/healthz` و`/readyz`):** تُفصل خارج `LoadShedLayer` و`ConcurrencyLimitLayer` حتى لا يُعيد Kubernetes تشغيل الحاوية (`CrashLoopBackOff`) تحت ذروة الحمل.
+1. **عزل مسابير الصحة (`/healthz` و`/readyz`):** يُفصل مسبار الحياة (`/healthz` بلا قفل ولا قاعدة بيانات) ومسبار الجاهزية (`/readyz` بفحص `SELECT 1` بزمن $O(1)$ مع حدّ تزامن ومهلة مستقلّين خاصّين به) خارج حوض `LoadShedLayer` الخاص بمسارات الأعمال حتى لا يُعيد Kubernetes تشغيل الحاوية (`CrashLoopBackOff`) تحت ذروة الحمل، ولا يستنزف طوفان المسابير اتصالات قاعدة البيانات.
 2. **الضغط العكسي بـ `RAII` (`Backpressure`):** يُحجز مقعد التزامن قبل المعالجة ويُحرَّر تلقائيًا عند `Drop` حتى لو انهار الطلب أو أُلغي؛ وعند الامتلاء يُرفض الفائض فورًا بـ `503`.
 3. **ترتيب المستخرجات (`FromRequestParts` ثم `FromRequest`):** مستخرجات الأجزاء (`State`، `Path`، `HeaderMap`) تستعير الطلب فقط ويمكن تكرارها، بينما مستخرج الجسم (`Json`/`Bytes`) يستهلك الطلب بالملكية فيجب أن يكون **الأخير والوحيد**.
 
 ```text
 Incoming HTTP Request
-  ├─► GET /healthz | /readyz ──► Probes Router (معزول خارج LoadShed لمنع CrashLoopBackOff)
+  ├─► GET /healthz         ──► Liveness Probe (بلا قفل ولا قاعدة بيانات)
+  ├─► GET /readyz          ──► Readiness Probe (SELECT 1 بزمن O(1) + حدّ تزامن ومهلة مستقلّان)
   └─► API Routes ──► TraceLayer (OpenTelemetry Span + traceparent)
                   ──► HandleErrorLayer (BoxError -> 408 / 503 / 500, Error = Infallible)
                   ──► LoadShedLayer (503 فوري عند امتلاء السعة)
@@ -98,7 +99,8 @@ fn main() {
 
 **كيف تنتقل ثوابت نموذج `std` السابق إلى خادم `Axum` إنتاجي؟**
 - **إطلاق التصريح بـ `RAII` عند الانهيار (`InFlightGuard`):** في الإنتاج تتولّى `ConcurrencyLimitLayer` و`LoadShedLayer` حجز السعة وإسقاط الفائض بـ `503` فورًا دون تسريب تصاريح حتى عند إلغاء الـ `Future`.
-- **عزل مسارات فحص الصحة (`/healthz` و`/readyz`):** دمج مسارات الفحص خارج طبقات `LoadShedLayer` عبر `probes.merge(api)` يمنع Kubernetes من إعادة تشغيل الحاويات (`CrashLoopBackOff`) تحت ذروة الحمل.
+- **عزل مسارات فحص الصحة (`/healthz` و`/readyz`) بفحص $O(1)$ محدود:** دمج مسارات الفحص خارج حوض `LoadShedLayer` الخاص بمسارات الأعمال عبر `probes.merge(api)` يمنع `CrashLoopBackOff` تحت ذروة الحمل، بينما ينفّذ `/readyz` استعلامًا ثابت الزمن (`SELECT 1` عبر `LibsqlStore::ping` لا `SELECT COUNT(*)` الماسح للجدول بزمن $O(N)$) تحت طبقة تزامن ومهلة مستقلة تمنع طوفان المسابير من استنزاف قاعدة البيانات.
+- **منع `BOLA` وتعداد المعرّفات في `GET /items/{id}`:** تمرير `AuthenticatedUser` (كمستخرج `FromRequestParts`) ثم دفع شرط الملكية داخل SQL مباشرة (`WHERE id = ?1 AND role = ?2` عبر `get_by_id_for_owner`) مع إرجاع **`404 Not Found`** (وليس `403`) للمعرّف غير الموجود أو المملوك لمستخدم آخر يمنع تسريب وجود المعرّفات المتسلسلة (`i64`).
 - **ترتيب المستخرجات (`FromRequestParts` ثم `FromRequest`):** يجب وضع مستخرج الجسم الوحيد مثل `Json<T>` آخر معامل في المعالج، مع فرض سقف `DefaultBodyLimit::max(64 * 1024)` ضد هجمات `OOM DoS`.
 - **صياغة معالجات `Axum` وطبقات الخطأ:** تفكّ `State(db): State<Arc<String>>` و `Path(id): Path<u64>` و `Json(payload): Json<String>` أغلفة المستخرجات مباشرةً في توقيع الدالة، وتحوّل السمة `#[axum::debug_handler]` أخطاء السمات المعقّدة إلى رسالة تشخيصية مباشرة، بينما تُحوّل `HandleErrorLayer` أخطاء `tower` (`BoxError`) إلى رمز HTTP (`StatusCode`) لأن `Router` يتطلب خدمة لا تفشل (`Error = Infallible`).
 
@@ -146,10 +148,18 @@ fn build_router(db: Arc<String>) -> Router {
         .layer(ConcurrencyLimitLayer::new(256))    // سقف الطلبات النشطة داخل الخادم
         .layer(TimeoutLayer::new(Duration::from_secs(5)));
 
-    // عزل مسارات فحص SRE (/healthz و/readyz) خارج LoadShedLayer وConcurrencyLimitLayer عبر Router::merge
+    // عزل مسارات فحص SRE: /healthz بلا قفل ولا DB، و/readyz بفحص O(1) مع حدّ تزامن ومهلة مستقلّين
+    let readyz_limits = ServiceBuilder::new()
+        .layer(HandleErrorLayer::new(handle_tower_err))
+        .layer(LoadShedLayer::new())
+        .layer(ConcurrencyLimitLayer::new(8))
+        .layer(TimeoutLayer::new(Duration::from_secs(2)));
+    let readyz = Router::new()
+        .route("/readyz", get(|| async { StatusCode::OK }))
+        .layer(readyz_limits);
     let probes = Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
-        .route("/readyz", get(|| async { StatusCode::OK }));
+        .merge(readyz);
 
     let api = Router::new()
         .route("/users/{id}", get(get_user))
@@ -591,11 +601,12 @@ assert!(!buggy_if_match("W/\"v2\"", "\"v2\""), "If-Match must reject weak ETags 
 
 الخدمة السحابية الإنتاجية تكون **عديمة الحالة (Stateless)**، وتفصل فحص الحياة (`/healthz`) عن الجاهزية (`/readyz`)، وتحقن الأسرار عبر البيئة/IAM بأقل صلاحية (**Least Privilege**)، وتُنهي الطلبات الجارية بسلاسة عند `SIGTERM`.
 
-- **`/healthz` (Liveness) مقابل `/readyz` (Readiness) وعزل المسابير (`SRE Probe Isolation`):** `/healthz` يثبت حياة العملية (فشله يُعيد تشغيل الحاوية)، بينما `/readyz` يفحص التبعيات كقاعدة البيانات (فشله يُخرج الحاوية من موازن الأحمال مؤقتًا دون قتلها). **اعزل `/healthz` و `/readyz` دائمًا خارج `LoadShedLayer` و `ConcurrencyLimitLayer`** عبر `Router::merge` أو `Router::nest` حتى لا تعيد المسابير `503` تحت الضغط فتُطلق **عاصفة إعادة تشغيل (`CrashLoop Storm`)**.
+- **`/healthz` (Liveness) مقابل `/readyz` (Readiness):** `/healthz` يثبت حياة العملية بلا قفل أو قاعدة بيانات، بينما يفحص `/readyz` جاهزية القاعدة عبر **`SELECT 1`** بزمن $O(1)$ (`LibsqlStore::ping` لا `SELECT COUNT(*)`) مع عزله خارج حوض `LoadShedLayer` للأعمال وفرض حدّ تزامن ومهلة مستقلّين له لمنع **عاصفة `CrashLoop`** واستنزاف الاتصالات.
 - **Stateless + IAM وأقل صلاحية وحصر مفاتيح الاختبار (`Fail-Closed`):**
   - **فشل مغلق للأسرار:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager مع **فشل مغلق (`Fail-Closed`)** يُوقف بدء التشغيل فورًا إذا كان المتغير مفقودًا أو فارغًا/مسافات فقط.
   - **حظر البدائل الصلبة (CWE-798):** **إياك واستخدام قيمة احتياطية ثابتة** مثل `unwrap_or("dev-secret")`؛ فذلك يفتح ثغرة **Hardcoded Credentials** وتجاوز مصادقة مفتوح الفشل (**Fail-Open Auth Bypass**) في الإنتاج إذا تعذّر حقن السر. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
-  - **بدائيات نظافة الأسرار (`secret-primitives`):** توحّد [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) (وتُعيد `level-05-web-db` تصدير `SecretKeyBytes` و `CtDigest32` منها) أربعة أغلفة تحت `#![forbid(unsafe_code)]`: **`SecretKeyBytes`** (مفتاح ثابت الطول)، **`SecretBuffer`** (مخزن بايتات)، **`SecretString`** (نص سري)، و **`CtDigest32`** (بصمة 32 بايت)؛ جميعها تفرض **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) والمقارنة ثابتة الزمن عبر **`ConstantTimeEq`**.
+  - **بدائيات نظافة الأسرار (`secret-primitives`):** توحّد [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) أربعة أغلفة تحت `#![forbid(unsafe_code)]`: **`SecretKeyBytes`** و **`SecretBuffer`** و **`SecretString`** و **`CtDigest32`**؛ جميعها تفرض **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) و **`ConstantTimeEq`**.
+  - **تصفير حالة الخدمة:** يطبّق كل من `AppState` و`RevocationList` في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) سمة **`ZeroizeOnDrop`** وحجب `fmt::Debug` (`[REDACTED]`) لمسح مفاتيح التوقيع والتعمية عند الإسقاط.
 - **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` فعّل `with_graceful_shutdown` لإيقاف قبول طلبات جديدة وإكمال الطلبات الجارية ضمن مهلة، مع `DefaultBodyLimit` و`LoadShedLayer` و`ConcurrencyLimitLayer` و`TimeoutLayer`.
 
 ```rust

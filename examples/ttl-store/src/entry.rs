@@ -2,22 +2,60 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::hash::{Hash, RandomState};
 
-use hashbrown::hash_table;
+use hashbrown::{HashTable, hash_table};
 
 use crate::eviction::{
-    ExpiryEntry, StoredEntry, compact_expiry_queue_in, pop_stale_heap_top_in, swap_remove_slot,
+    ExpiryEntry, StoredEntry, compact_expiry_queue_in, hash_key, pop_soonest_live_slot_in,
+    pop_stale_heap_top_in, remove_index_entry_in, swap_remove_slot,
 };
-use crate::store::{BoundedTtlStore, CapacityExceeded};
+use crate::store::CapacityExceeded;
 
-/// مدخل أحادي الفحص في [`BoundedTtlStore`] (مشغول أو شاغر).
+/// طابع انتهاء مستقبلي مُتحقَّق منه وقت البناء (`expires_at_unix > now_unix`) عبر `checked_add`.
+///
+/// يمنع قبول `ttl_secs == 0` أو فيضان `now_unix + ttl_secs` عند حافة `u64::MAX` قبل لمس المخزن
+/// أو إخلاء أي سجل حيّ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FutureDeadline(u64);
+
+impl FutureDeadline {
+    /// يبني موعد انتهاء مستقبليًا بعد `ttl_secs` ثانية من `now_unix` عبر `checked_add`.
+    ///
+    /// يعيد `None` إذا كانت `ttl_secs == 0` أو فاض الجمع فوق `u64::MAX`.
+    #[inline]
+    pub const fn after(now_unix: u64, ttl_secs: u64) -> Option<Self> {
+        if ttl_secs == 0 {
+            return None;
+        }
+        match now_unix.checked_add(ttl_secs) {
+            Some(expires_at_unix) => Some(Self(expires_at_unix)),
+            None => None,
+        }
+    }
+
+    /// يعيد الطابع الزمني للانتهاء بالثواني منذ `UNIX_EPOCH`.
+    #[inline]
+    pub const fn as_unix(self) -> u64 {
+        self.0
+    }
+}
+
+/// مدخل أحادي الفحص في [`crate::BoundedTtlStore`] (مشغول أو شاغر).
 pub enum TtlEntry<'a, K, V> {
     /// المفتاح موجود مسبقًا في المخزن.
     Occupied(OccupiedTtlEntry<'a, K, V>),
-    /// المفتاح غير موجود (أو أُزيل لانتهاء صلاحيته عند استخدام [`BoundedTtlStore::entry_live`]).
+    /// المفتاح غير موجود (أو أُزيل لانتهاء صلاحيته عند استخدام [`crate::BoundedTtlStore::entry_live`]).
     Vacant(VacantTtlEntry<'a, K, V>),
 }
 
-/// مقبض لسجل مشغول في [`BoundedTtlStore`] يتيح القراءة والتعديل وتحديث الانتهاء والحذف بفحص واحد.
+/// مدخل أحادي الفحص بمفتاح مُستعار (`&Q`) يؤجّل استنساخ/تملّك المفتاح `K` حتى لحظة الإدراج الفعلي.
+pub enum TtlEntryRef<'a, K, V, Q: ?Sized> {
+    /// المفتاح موجود مسبقًا في المخزن (دون أي استنساخ للمفتاح).
+    Occupied(OccupiedTtlEntry<'a, K, V>),
+    /// المفتاح غير موجود (أو أُزيل لانتهاء صلاحيته عند استخدام [`crate::BoundedTtlStore::entry_live_ref`]).
+    Vacant(VacantTtlEntryRef<'a, K, V, Q>),
+}
+
+/// مقبض لسجل مشغول في [`crate::BoundedTtlStore`] يتيح القراءة والتعديل وتحديث الانتهاء والحذف بفحص واحد.
 pub struct OccupiedTtlEntry<'a, K, V> {
     pub(crate) table_entry: hash_table::OccupiedEntry<'a, usize>,
     pub(crate) hasher: &'a RandomState,
@@ -112,25 +150,172 @@ where
     }
 }
 
-pub(crate) enum VacantInner<'a, K, V> {
+pub(crate) enum VacantInner<'a, K, V, P> {
     Direct {
         table_entry: hash_table::VacantEntry<'a, usize>,
-        key: K,
+        key: P,
         slots: &'a mut Vec<StoredEntry<K, V>>,
         expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
         next_generation: &'a mut u64,
         current_len: usize,
         max_entries: usize,
     },
+    InsertUnique {
+        index: &'a mut HashTable<usize>,
+        hasher: &'a RandomState,
+        slots: &'a mut Vec<StoredEntry<K, V>>,
+        expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
+        next_generation: &'a mut u64,
+        max_entries: usize,
+        key: P,
+        hash: u64,
+    },
     FullEvictSoonest {
-        store: &'a mut BoundedTtlStore<K, V>,
-        key: K,
+        index: &'a mut HashTable<usize>,
+        hasher: &'a RandomState,
+        slots: &'a mut Vec<StoredEntry<K, V>>,
+        expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
+        next_generation: &'a mut u64,
+        max_entries: usize,
+        key: P,
+        hash: u64,
     },
 }
 
-/// مقبض لمفتاح شاغر في [`BoundedTtlStore`] يتيح إدراج سجل مؤقت أو دائم بفحص واحد.
+fn finish_vacant_insert<K, V, P, F>(
+    inner: VacantInner<'_, K, V, P>,
+    live_now_unix: Option<u64>,
+    make_key: F,
+    value: V,
+    expires_at_unix: Option<u64>,
+) -> Result<u64, CapacityExceeded>
+where
+    K: Eq + Hash,
+    F: FnOnce(P) -> K,
+{
+    if let (Some(now), Some(exp)) = (live_now_unix, expires_at_unix)
+        && exp <= now
+    {
+        return Ok(0);
+    }
+
+    match inner {
+        VacantInner::Direct {
+            table_entry,
+            key,
+            slots,
+            expiry_queue,
+            next_generation,
+            current_len,
+            max_entries,
+        } => {
+            if current_len >= max_entries {
+                return Err(CapacityExceeded);
+            }
+            let owned_key = make_key(key);
+            *next_generation = next_generation.wrapping_add(1);
+            let generation = *next_generation;
+            let idx = slots.len();
+            slots.push(StoredEntry {
+                key: owned_key,
+                value,
+                expires_at_unix,
+                generation,
+            });
+            table_entry.insert(idx);
+            if let Some(exp) = expires_at_unix {
+                expiry_queue.push(Reverse(ExpiryEntry {
+                    expires_at_unix: exp,
+                    generation,
+                    slot: idx,
+                }));
+                compact_expiry_queue_in(slots, expiry_queue, max_entries);
+            }
+            pop_stale_heap_top_in(slots, expiry_queue);
+            Ok(generation)
+        }
+        VacantInner::InsertUnique {
+            index,
+            hasher,
+            slots,
+            expiry_queue,
+            next_generation,
+            max_entries,
+            key,
+            hash,
+        } => {
+            if slots.len() >= max_entries {
+                return Err(CapacityExceeded);
+            }
+            let owned_key = make_key(key);
+            *next_generation = next_generation.wrapping_add(1);
+            let generation = *next_generation;
+            let idx = slots.len();
+            slots.push(StoredEntry {
+                key: owned_key,
+                value,
+                expires_at_unix,
+                generation,
+            });
+            index.insert_unique(hash, idx, |&s| hash_key(hasher, &slots[s].key));
+            if let Some(exp) = expires_at_unix {
+                expiry_queue.push(Reverse(ExpiryEntry {
+                    expires_at_unix: exp,
+                    generation,
+                    slot: idx,
+                }));
+                compact_expiry_queue_in(slots, expiry_queue, max_entries);
+            }
+            pop_stale_heap_top_in(slots, expiry_queue);
+            Ok(generation)
+        }
+        VacantInner::FullEvictSoonest {
+            index,
+            hasher,
+            slots,
+            expiry_queue,
+            next_generation,
+            max_entries,
+            key,
+            hash,
+        } => {
+            if max_entries == 0 {
+                return Err(CapacityExceeded);
+            }
+            let Some(idx) = pop_soonest_live_slot_in(slots, expiry_queue) else {
+                return Err(CapacityExceeded);
+            };
+            let owned_key = make_key(key);
+            // Overwrite the evicted slot in place using the precomputed `hash` so no other slot
+            // index shifts, no key is re-hashed, and `index.find` is never called again.
+            remove_index_entry_in(index, hasher, slots, idx);
+            *next_generation = next_generation.wrapping_add(1);
+            let generation = *next_generation;
+            slots[idx] = StoredEntry {
+                key: owned_key,
+                value,
+                expires_at_unix,
+                generation,
+            };
+            index.insert_unique(hash, idx, |&s| hash_key(hasher, &slots[s].key));
+            if let Some(exp) = expires_at_unix {
+                expiry_queue.push(Reverse(ExpiryEntry {
+                    expires_at_unix: exp,
+                    generation,
+                    slot: idx,
+                }));
+                compact_expiry_queue_in(slots, expiry_queue, max_entries);
+            }
+            pop_stale_heap_top_in(slots, expiry_queue);
+            Ok(generation)
+        }
+    }
+}
+
+/// مقبض لمفتاح شاغر في [`crate::BoundedTtlStore`] يتيح إدراج سجل مؤقت أو دائم بفحص واحد.
 pub struct VacantTtlEntry<'a, K, V> {
-    pub(crate) inner: VacantInner<'a, K, V>,
+    pub(crate) inner: VacantInner<'a, K, V, K>,
+    pub(crate) live_now_unix: Option<u64>,
 }
 
 impl<K, V> VacantTtlEntry<'_, K, V>
@@ -140,63 +325,98 @@ where
     /// يعيد مرجعًا للمفتاح الشاغر.
     pub fn key(&self) -> &K {
         match &self.inner {
-            VacantInner::Direct { key, .. } => key,
-            VacantInner::FullEvictSoonest { key, .. } => key,
+            VacantInner::Direct { key, .. }
+            | VacantInner::InsertUnique { key, .. }
+            | VacantInner::FullEvictSoonest { key, .. } => key,
         }
     }
 
     /// يدرج سجلًا مؤقتًا ينتهي عند `expires_at_unix` ويعيد رقم الجيل الجديد.
+    ///
+    /// إذا أُنشئ هذا المقبض عبر [`crate::BoundedTtlStore::entry_live`] وكان `expires_at_unix <= now_unix`،
+    /// يعيد `Ok(0)` فورًا دون إدراج أو إخلاء أي سجل حيّ.
     pub fn insert(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityExceeded> {
-        self.insert_with_expiry(value, Some(expires_at_unix))
+        finish_vacant_insert(
+            self.inner,
+            self.live_now_unix,
+            |key| key,
+            value,
+            Some(expires_at_unix),
+        )
+    }
+
+    /// يدرج سجلًا مؤقتًا بموعد انتهاء مستقبلي مُتحقَّق منه ([`FutureDeadline`]).
+    pub fn insert_deadline(
+        self,
+        value: V,
+        deadline: FutureDeadline,
+    ) -> Result<u64, CapacityExceeded> {
+        self.insert(value, deadline.as_unix())
     }
 
     /// يدرج سجلًا دائمًا لا ينتهي بمرور الزمن (`expires_at_unix = None`) ويعيد رقم الجيل الجديد.
     pub fn insert_permanent(self, value: V) -> Result<u64, CapacityExceeded> {
-        self.insert_with_expiry(value, None)
+        finish_vacant_insert(self.inner, self.live_now_unix, |key| key, value, None)
+    }
+}
+
+/// مقبض لمفتاح شاغر مُستعار (`&Q`) في [`crate::BoundedTtlStore`] يؤجّل تملّك المفتاح `K`
+/// حتى التحقق من السعة وموعد الانتهاء، مما يلغي الاستنساخ تمامًا في مسارات التكرار والامتلاء.
+pub struct VacantTtlEntryRef<'a, K, V, Q: ?Sized> {
+    pub(crate) inner: VacantInner<'a, K, V, &'a Q>,
+    pub(crate) live_now_unix: Option<u64>,
+}
+
+impl<'a, K, V, Q: ?Sized> VacantTtlEntryRef<'a, K, V, Q>
+where
+    K: Eq + Hash,
+{
+    /// يعيد مرجعًا للمفتاح الشاغر المُستعار.
+    pub fn key(&self) -> &'a Q {
+        match &self.inner {
+            VacantInner::Direct { key, .. }
+            | VacantInner::InsertUnique { key, .. }
+            | VacantInner::FullEvictSoonest { key, .. } => key,
+        }
     }
 
-    fn insert_with_expiry(
+    /// يدرج سجلًا مؤقتًا بتملّك المفتاح عبر `Q::to_owned()` فقط بعد التحقق من السعة وموعد الانتهاء.
+    pub fn insert(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityExceeded>
+    where
+        Q: ToOwned<Owned = K>,
+    {
+        finish_vacant_insert(
+            self.inner,
+            self.live_now_unix,
+            ToOwned::to_owned,
+            value,
+            Some(expires_at_unix),
+        )
+    }
+
+    /// يدرج سجلًا مؤقتًا بموعد انتهاء مستقبلي مُتحقَّق منه ([`FutureDeadline`]).
+    pub fn insert_deadline(
         self,
         value: V,
-        expires_at_unix: Option<u64>,
-    ) -> Result<u64, CapacityExceeded> {
-        match self.inner {
-            VacantInner::Direct {
-                table_entry,
-                key,
-                slots,
-                expiry_queue,
-                next_generation,
-                current_len,
-                max_entries,
-            } => {
-                if current_len >= max_entries {
-                    return Err(CapacityExceeded);
-                }
-                *next_generation = next_generation.wrapping_add(1);
-                let generation = *next_generation;
-                let idx = slots.len();
-                slots.push(StoredEntry {
-                    key,
-                    value,
-                    expires_at_unix,
-                    generation,
-                });
-                table_entry.insert(idx);
-                if let Some(exp) = expires_at_unix {
-                    expiry_queue.push(Reverse(ExpiryEntry {
-                        expires_at_unix: exp,
-                        generation,
-                        slot: idx,
-                    }));
-                    compact_expiry_queue_in(slots, expiry_queue, max_entries);
-                }
-                pop_stale_heap_top_in(slots, expiry_queue);
-                Ok(generation)
-            }
-            VacantInner::FullEvictSoonest { store, key } => {
-                store.insert_without_prune(key, value, expires_at_unix)
-            }
-        }
+        deadline: FutureDeadline,
+    ) -> Result<u64, CapacityExceeded>
+    where
+        Q: ToOwned<Owned = K>,
+    {
+        self.insert(value, deadline.as_unix())
+    }
+
+    /// يدرج سجلًا دائمًا بتملّك المفتاح عبر `Q::to_owned()` فقط بعد التحقق من السعة.
+    pub fn insert_permanent(self, value: V) -> Result<u64, CapacityExceeded>
+    where
+        Q: ToOwned<Owned = K>,
+    {
+        finish_vacant_insert(
+            self.inner,
+            self.live_now_unix,
+            ToOwned::to_owned,
+            value,
+            None,
+        )
     }
 }

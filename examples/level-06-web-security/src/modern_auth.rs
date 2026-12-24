@@ -56,7 +56,18 @@ pub mod remember_me;
 pub mod totp;
 pub mod webauthn;
 
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+
+/// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني أو `None` عند خطأ ساعة النظام (ما قبل 1970)
+/// لفرض الفشل المغلق في الدوال المختصرة غير المزوَّدة بـ `now_unix`.
+#[inline]
+pub(crate) fn current_unix_secs() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
 
 pub use oauth_mixup::{
     DEFAULT_MAX_PENDING_OAUTH_STATES, DEFAULT_OAUTH_STATE_TTL_SECS, OAuthMixUpError,
@@ -74,8 +85,9 @@ pub use totp::{DEFAULT_MAX_TOTP_REPLAY_ENTRIES, TotpError, TotpReplayGuard};
 pub use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
 pub use webauthn::{
     AssertionInput, DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_MAX_CREDENTIALS,
-    DEFAULT_MAX_PENDING_CHALLENGES, FLAG_UP, FLAG_UV, StoredPasskey, WebAuthnError,
-    WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
+    DEFAULT_MAX_PENDING_CHALLENGES, FLAG_UP, FLAG_UV, MAX_AUTHENTICATOR_DATA_BYTES,
+    MAX_CLIENT_DATA_JSON_BYTES, StoredPasskey, WebAuthnError, WebAuthnVerifier,
+    build_authenticator_data, compute_rp_id_hash,
 };
 
 /// أخطاء المصادقة الحديثة المجمَّعة من أخطاء الوحدات الفرعية عبر `#[from]`.

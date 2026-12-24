@@ -2,11 +2,13 @@
 //! (`Json`/`Path`/`State`) مع سقف حجم الجسم (`DefaultBodyLimit`) وطبقات وسيط `tower`
 //! (`LoadShedLayer` و `ConcurrencyLimitLayer` و `TimeoutLayer`).
 
+use std::fmt;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use axum::{
     BoxError, Json, Router,
@@ -66,6 +68,25 @@ pub struct AppState {
     auth_audience: String,
     revocations: RevocationList,
     clock: AuthClock,
+}
+
+impl Drop for AppState {
+    fn drop(&mut self) {
+        self.auth_key.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for AppState {}
+
+impl fmt::Debug for AppState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppState")
+            .field("auth_key", &"[REDACTED]")
+            .field("auth_issuer", &self.auth_issuer)
+            .field("auth_audience", &self.auth_audience)
+            .field("revocations_len", &self.revocations.len())
+            .finish()
+    }
 }
 
 impl AppState {
@@ -278,7 +299,7 @@ async fn health() -> Json<HealthResponse> {
 async fn readyz(State(state): State<Arc<AppState>>) -> Result<Json<HealthResponse>, StatusCode> {
     state
         .db
-        .count_items()
+        .ping()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(Json(HealthResponse { status: "ok" }))
@@ -309,11 +330,16 @@ async fn create_item(
 
 async fn get_item(
     State(state): State<Arc<AppState>>,
+    user: AuthenticatedUser,
     Path(id): Path<i64>,
 ) -> Result<Json<Item>, StatusCode> {
+    let actor = user.claims().sub.trim();
+    if actor.is_empty() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let item = state
         .db
-        .get_by_id(id)
+        .get_by_id_for_owner(id, actor)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
@@ -352,14 +378,32 @@ fn with_load_shed_middleware(router: Router, timeout: Duration, max_concurrency:
     router.with_state(()).layer(middleware)
 }
 
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const PROBE_MAX_CONCURRENCY: usize = 16;
+
 /// يبني موجّه فحوصات الحياة والجاهزية (`/health`، `/healthz`، `/readyz`) المعزول عن
-/// `LoadShedLayer` و `ConcurrencyLimitLayer` لمنع عواصف `CrashLoopBackOff` تحت التشبع.
+/// تجمّع وسيط مسارات العمل؛ يبقى `/health` و`/healthz` بلا أقفال أو قاعدة بيانات،
+/// بينما يحصل `/readyz` على حدّ تزامن ومهلة ورفض فوري خفيف ومستقل (`O(1)` عبر `SELECT 1`).
 fn build_probes_router(state: Arc<AppState>) -> Router {
-    Router::new()
+    build_probes_router_with_limits(state, PROBE_TIMEOUT, PROBE_MAX_CONCURRENCY)
+}
+
+fn build_probes_router_with_limits(
+    state: Arc<AppState>,
+    probe_timeout: Duration,
+    probe_max_concurrency: usize,
+) -> Router {
+    let liveness = Router::new()
         .route("/health", get(health))
-        .route("/healthz", get(health))
-        .route("/readyz", get(readyz))
-        .with_state(state)
+        .route("/healthz", get(health));
+    let readiness = with_load_shed_middleware(
+        Router::new()
+            .route("/readyz", get(readyz))
+            .with_state(state),
+        probe_timeout,
+        probe_max_concurrency,
+    );
+    liveness.merge(readiness)
 }
 
 /// يدمج موجّه الفحوصات المعزول مع موجّه مسارات العمل المحمي بطبقات الرفض الفوري وحدّ التزامن والمهلة.
@@ -521,12 +565,12 @@ mod tests {
         assert_eq!(created.name, "sara");
         assert_eq!(created.role, "svc-security-writer");
 
-        let get_resp = send(&app, get_req(&format!("/items/{}", created.id))).await;
+        let get_resp = send(&app, get_bearer(&format!("/items/{}", created.id), &token)).await;
         assert_eq!(get_resp.status(), StatusCode::OK);
         let fetched: Item = read_json(get_resp).await;
         assert_eq!(fetched, created);
 
-        let missing_resp = send(&app, get_req("/items/9999")).await;
+        let missing_resp = send(&app, get_bearer("/items/9999", &token)).await;
         assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
     }
 
@@ -1398,5 +1442,118 @@ mod tests {
                 "revoked token must stay rejected at timestamp {ts}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn app_state_implements_zeroize_on_drop_and_redacts_debug() {
+        rl_test_utils::assert_zeroize_on_drop::<AppState>();
+
+        let state = AppState::in_memory_for_tests().await.unwrap();
+        let rendered = format!("{state:?}");
+        assert!(rendered.contains("AppState"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("90, 90, 90"));
+        assert!(!rendered.contains("0x5A"));
+    }
+
+    #[tokio::test]
+    async fn get_item_enforces_authentication_and_owner_scoped_anti_enumeration() {
+        let state = AppState::in_memory_for_tests().await.unwrap();
+        let alice_token = signed_bearer_for(&state, "alice", "jti-bola-alice");
+        let bob_token = signed_bearer_for(&state, "bob", "jti-bola-bob");
+        let blank_sub_token = signed_bearer_for(&state, "   ", "jti-bola-blank");
+        let app = build_router(Arc::clone(&state));
+
+        let create_resp = send(
+            &app,
+            post_json_bearer("/items", &alice_token, r#"{"name":"alice-secret"}"#),
+        )
+        .await;
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let created: Item = read_json(create_resp).await;
+        let path = format!("/items/{}", created.id);
+
+        // 1. Unauthenticated -> 401 Unauthorized
+        assert_eq!(
+            send(&app, get_req(&path)).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 2. Empty/whitespace subject -> 401 Unauthorized
+        assert_eq!(
+            send(&app, get_bearer(&path, &blank_sub_token))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 3. Another authenticated user -> 404 Not Found (never 403, anti-enumeration)
+        assert_eq!(
+            send(&app, get_bearer(&path, &bob_token)).await.status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // 4. Owner -> 200 OK
+        let owner_resp = send(&app, get_bearer(&path, &alice_token)).await;
+        assert_eq!(owner_resp.status(), StatusCode::OK);
+        let fetched: Item = read_json(owner_resp).await;
+        assert_eq!(fetched, created);
+    }
+
+    #[tokio::test]
+    async fn readyz_uses_select_1_and_enforces_dedicated_concurrency_bound() {
+        let state = AppState::in_memory_for_tests().await.unwrap();
+        state.db().insert_item("row-1", "alice").await.unwrap();
+        state.db().insert_item("row-2", "bob").await.unwrap();
+
+        let app = build_router(Arc::clone(&state));
+        let before = state.db().query_count();
+        let resp = send(&app, get_req("/readyz")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(state.db().query_count() - before, 1);
+
+        // Dedicated probe concurrency bound rejects excess probes with 503 while /healthz stays 200 OK.
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gate_bg = Arc::clone(&gate);
+        let entered_bg = Arc::clone(&entered);
+
+        let slow_readyz = with_load_shed_middleware(
+            Router::new().route(
+                "/readyz",
+                get(move || {
+                    let gate = Arc::clone(&gate_bg);
+                    let entered = Arc::clone(&entered_bg);
+                    async move {
+                        entered.notify_one();
+                        gate.notified().await;
+                        StatusCode::OK
+                    }
+                }),
+            ),
+            Duration::from_secs(5),
+            1,
+        );
+        let probes = Router::new()
+            .route("/healthz", get(health))
+            .merge(slow_readyz);
+
+        let first = tokio::spawn({
+            let probes = probes.clone();
+            async move { send(&probes, get_req("/readyz")).await.status() }
+        });
+        entered.notified().await;
+
+        assert_eq!(
+            send(&probes, get_req("/readyz")).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            send(&probes, get_req("/healthz")).await.status(),
+            StatusCode::OK
+        );
+
+        gate.notify_waiters();
+        assert_eq!(first.await.unwrap(), StatusCode::OK);
     }
 }
