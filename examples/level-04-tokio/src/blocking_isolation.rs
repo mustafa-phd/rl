@@ -224,14 +224,7 @@ impl DedicatedCpuPool {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let (reply_tx, reply_rx) = oneshot::channel::<R>();
-
-        let job: CpuJob = Box::new(move || {
-            let output = f();
-            let _ = reply_tx.send(output);
-        });
-
-        {
+        let reply_rx = {
             let mut guard = self
                 .queue
                 .state
@@ -243,11 +236,23 @@ impl DedicatedCpuPool {
             if guard.queue.len() >= guard.capacity {
                 return Err(BlockingError::Overloaded);
             }
+            let (reply_tx, reply_rx) = oneshot::channel::<R>();
+            let job: CpuJob = Box::new(move || {
+                let output = f();
+                let _ = reply_tx.send(output);
+            });
             guard.queue.push_back(job);
-        }
+            reply_rx
+        };
         self.queue.available.notify_one();
 
         reply_rx.await.map_err(|_| BlockingError::WorkerPanicked)
+    }
+
+    /// يغلق الطابور أمام المهام الجديدة (تعيد `try_compute` فورًا `Err(BlockingError::Closed)`)
+    /// بينما تواصل الخيوط تصريف المهام المقبولة مسبقًا.
+    pub fn close(&self) {
+        self.queue.close();
     }
 
     /// إغلاق الطابور والانتظار النظيف لجميع خيوط المعالج داخل `tokio::task::spawn_blocking` دون حجب مفاعِل Tokio.

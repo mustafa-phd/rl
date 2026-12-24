@@ -26,50 +26,53 @@ thread::scope(|s| {
 - **`Arc::clone(&counter)` مقابل `counter.clone()`:** الصيغة المقرونة بالنوع `Arc::clone(&counter)` توضّح للقارئ أنها مجرد زيادة رخيصة لعدّاد المراجع الذرّي وليست نسخًا عميقًا للبيانات داخل `Mutex`.
 - **`*c.lock().unwrap() += 1;`:** يُرجع `.lock().unwrap()` حارسًا مؤقتًا `MutexGuard<'_, u32>` يطبّق `DerefMut<Target = u32>`؛ يفكّ `*` الحارس لتعديل العدد، ثم يُسقَط الحارس المؤقت فور الفاصلة المنقوطة `;` فيتحرّر القفل تلقائيًا (RAII).
 
-## مثال عملي
+## مثال عملي متدرّج
 
-يجمع المثال التالي الأنماط الثلاثة معًا: خيوط مقيدة تستعير شريحةً محليةً، قناة محدودة تفرض ضغطًا عكسيًا، وحالة مشتركة محمية بـ `Arc<Mutex<u32>>`:
+نبني الأنماط الثلاثة خطوةً بخطوة حتى يرسخ كل نمط في الذهن قبل الانتقال للتالي.
+
+### 1) قناة محدودة (`sync_channel`) للضغط العكسي بين خيطين
+
+تفرض القناة المحدودة بسعة `2` ضغطًا عكسيًا طبيعيًا: إذا امتلأت ينتظر المرسِل حتى يستهلك المستقبِل، وعندما يُسقَط `tx` تنتهي حلقة `for job in rx` تلقائيًا دون رسائل إغلاق يدوية:
 
 ```rust
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::mpsc;
 use std::thread;
 
-fn main() {
-    // 1) Scoped Threads: تستعير بيانات محلية (&data) بأمان لأن النطاق ينتظر انتهاء كل الخيوط تلقائيًا
-    let data = vec![10, 20, 30, 40];
-    thread::scope(|s| {
-        s.spawn(|| println!("مجموع النصف الأول: {}", data[..2].iter().sum::<i32>()));
-        // مجموع النصف الأول: 30 (قد يسبق الثاني أو يليه)
-        s.spawn(|| println!("مجموع النصف الثاني: {}", data[2..].iter().sum::<i32>()));
-        // مجموع النصف الثاني: 70
-    }); // مضمون أن الخيطين انتهيا هنا → لا حاجة لـ Arc أو 'static!
-
-    // 2) قناة محدودة (sync_channel): تفرض ضغطًا عكسيًا (Backpressure) بسعة 2
-    let (tx, rx) = mpsc::sync_channel::<&str>(2);
-    let h = thread::spawn(move || {
-        tx.send("job-1").unwrap();
-        tx.send("job-2").unwrap();
-    });
-    for job in rx {
-        println!("معالجة: {job}");
-        // معالجة: job-1
-        // معالجة: job-2
-    }
-    h.join().unwrap();
-
-    // 3) حالة مشتركة محمية بقفل: البيانات داخل Mutex لا يمكن لمسها إلا عبر .lock()
-    let counter = Arc::new(Mutex::new(0u32));
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        let c = Arc::clone(&counter);
-        handles.push(thread::spawn(move || {
-            *c.lock().unwrap() += 1; // يُحرّر القفل تلقائيًا فور انتهاء السطر
-        }));
-    }
-    for h in handles { h.join().unwrap(); }
-    println!("العدّاد={}", *counter.lock().unwrap());
-    // العدّاد=4
+let (tx, rx) = mpsc::sync_channel::<&str>(2);
+let handle = thread::spawn(move || {
+    tx.send("job-1").unwrap();
+    tx.send("job-2").unwrap();
+});
+for job in rx {
+    println!("معالجة: {job}");
+    // معالجة: job-1
+    // معالجة: job-2
 }
+handle.join().unwrap();
+```
+
+### 2) حالة مشتركة محمية بقفل (`Arc<Mutex<u32>>`)
+
+يشارك `Arc` ملكية القفل بين 4 خيوط، ولا يسمح `Mutex` بلمس العدد الداخلي إلا عبر حارس `.lock().unwrap()` الذي يتحرّر تلقائيًا بـ RAII فور نهاية السطر:
+
+```rust
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+let counter = Arc::new(Mutex::new(0u32));
+let mut handles = Vec::new();
+for _ in 0..4 {
+    let c = Arc::clone(&counter);
+    handles.push(thread::spawn(move || {
+        *c.lock().unwrap() += 1;
+    }));
+}
+for h in handles {
+    h.join().unwrap();
+}
+assert_eq!(*counter.lock().unwrap(), 4);
+println!("العدّاد={}", *counter.lock().unwrap());
+// العدّاد=4
 ```
 
 ### خطأ قريب (Near-Miss)

@@ -233,7 +233,28 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
 #### ب) ماكرو السمة (`#[proc_macro_attribute]`)
 
-يتلقى معاملَين: `attr: TokenStream` (ما داخل الأقواس `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` — يتطلب ميزة `syn` المسماة `"full"`). نطبّق هنا تحويلًا عديم الحالة (`Stateless`) وأحادي الخيط يولّد دالة وسم مرافقة `<fn_name>_audit_tag() -> &'static str` ويحقن سجل تدقيق بمسار مطلق نظيف (`::std::eprintln!`) قبل جسم الدالة، مع تمرير سمات `#[cfg(...)]` ورفض `const fn`:
+يتلقى ماكرو السمة معاملَين: `attr: TokenStream` (مثل `"auth.login"` داخل `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` بميزة `"full"` في `syn`). نبني هذا التحويل عديم الحالة (`Stateless`) على خطوتين واضحتين.
+
+**الخطوة 1 — التحقق الدلالي المبكّر:** نُحلّل الوسم والدالة، ونرفض الوسم الفارغ أو `const fn` فورًا عبر `syn::Error::new_spanned` حتى يظهر خطأ الترجمة تحت الرمز المخالف بدقة:
+
+```rust
+// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] }]
+use proc_macro::TokenStream;
+use syn::{parse_macro_input, ItemFn, LitStr};
+
+fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
+    if tag.value().trim().is_empty() {
+        return Err(syn::Error::new_spanned(tag, "وسم audit_call لا يجوز أن يكون فارغًا"));
+    }
+    // رفض const fn صراحةً لأن التسجيل عبر eprintln! يعمل وقت التشغيل فقط
+    if let Some(constness) = &func.sig.constness {
+        return Err(syn::Error::new_spanned(constness, "audit_call لا يدعم const fn"));
+    }
+    Ok(())
+}
+```
+
+**الخطوة 2 — توليد الدالة المرافقة وحقن سطر التدقيق:** نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `<fn_name>_audit_tag()` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة، ونُجرّد بادئة المعرّفات الخام `r#`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل جسم الدالة الأصلي:
 
 ```rust
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
@@ -244,39 +265,19 @@ use syn::{parse_macro_input, ItemFn, LitStr};
 #[proc_macro_attribute]
 pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let tag = parse_macro_input!(attr as LitStr);
-    if tag.value().trim().is_empty() {
-        return syn::Error::new_spanned(&tag, "وسم audit_call لا يجوز أن يكون فارغًا")
-            .to_compile_error()
-            .into();
-    }
     let func = parse_macro_input!(item as ItemFn);
-    // رفض const fn صراحةً لأن التسجيل عبر eprintln! يعمل وقت التشغيل فقط
-    if let Some(constness) = &func.sig.constness {
-        return syn::Error::new_spanned(constness, "audit_call لا يدعم const fn")
-            .to_compile_error()
-            .into();
+    if let Err(err) = validate_audit_target(&tag, &func) {
+        return err.to_compile_error().into();
     }
-    // تمرير سمات #[cfg(...)] إلى الدالة المرافقة حتى لا تبقى عناصر يتيمة عند تعطيل الميزة
-    let cfg_attrs: Vec<_> = func
-        .attrs
-        .iter()
-        .filter(|a| a.path().is_ident("cfg"))
-        .collect();
-    let attrs = &func.attrs;
-    let vis = &func.vis;
-    let sig = &func.sig;
-    let block = &func.block;
-    let fn_name = &sig.ident;
-    let raw_fn_name = fn_name.to_string();
-    let clean_fn_name = raw_fn_name.strip_prefix("r#").unwrap_or(&raw_fn_name);
-    let tag_fn = format_ident!("{}_audit_tag", clean_fn_name);
+    let cfg_attrs: Vec<_> = func.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
+    let (attrs, vis, sig, block) = (&func.attrs, &func.vis, &func.sig, &func.block);
+    let raw_name = sig.ident.to_string();
+    let clean_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name);
+    let tag_fn = format_ident!("{}_audit_tag", clean_name);
 
     quote! {
         #(#cfg_attrs)*
-        #[allow(dead_code)]
-        #vis const fn #tag_fn() -> &'static str {
-            #tag
-        }
+        #vis const fn #tag_fn() -> &'static str { #tag }
 
         #(#attrs)*
         #vis #sig {
@@ -295,15 +296,15 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 #### ج) الماكرو الدالّي (`#[proc_macro]` — Function-Like)
 
-يحلّل لغة DSL مخصصة بالكامل عبر تنفيذ `syn::parse::Parse` على بنية AST مخصصة، ويتحقق من القواعد الدلالية وقت الترجمة بـ `syn::Error::new_spanned`:
+يحلّل الماكرو الدالّي لغة DSL مخصصة بالكامل عبر خطوتين مستقلتين: بناء شجرة AST وتنفيذ `syn::parse::Parse` أولًا، ثم التحقق الدلالي وتوليد كود Rust النهائي.
+
+**الخطوة 1 — تحليل قواعد DSL إلى شجرة AST:** يقرأ `RouteEntry` طريقة HTTP ثم المسار النصي ثم الرمز `=>` ثم اسم المعالج، ويجمع `RouteTable` قائمةً مفصولةً بـ `;` عبر `Punctuated::parse_terminated`:
 
 ```rust
-// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
-use proc_macro::TokenStream;
-use quote::quote;
+// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] }]
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{parse_macro_input, Ident, LitStr, Token};
+use syn::{Ident, LitStr, Token};
 
 struct RouteEntry {
     method: Ident,
@@ -327,11 +328,18 @@ struct RouteTable {
 
 impl Parse for RouteTable {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        Ok(Self {
-            entries: Punctuated::parse_terminated(input)?,
-        })
+        Ok(Self { entries: Punctuated::parse_terminated(input)? })
     }
 }
+```
+
+**الخطوة 2 — التحقق من المسارات وتوليد موجه `match`:** نتحقّق وقت الترجمة من أن طريقة HTTP مسموح بها وأن المسار يبدأ بـ `'/'`، وإلا نُعيد خطأً محدد الموضع عبر `syn::Error::new_spanned`، ثم نُنتج إغلاق التوجيه بـ `quote!` (للمشروع الكامل القابل للتشغيل والتوسيع عبر `cargo expand` راجع [`examples/level-03-derive`](../examples/level-03-derive/src/lib.rs)):
+
+```rust
+// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
+use proc_macro::TokenStream;
+use quote::quote;
+use syn::parse_macro_input;
 
 #[proc_macro]
 pub fn route_table(input: TokenStream) -> TokenStream {
@@ -340,7 +348,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
     for entry in &table.entries {
         let m = entry.method.to_string();
         if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-            return syn::Error::new_spanned(&entry.method, "طريقة HTTP غير مدعومة (استخدم GET/POST/PUT/DELETE)")
+            return syn::Error::new_spanned(&entry.method, "طريقة HTTP غير مدعومة")
                 .to_compile_error()
                 .into();
         }

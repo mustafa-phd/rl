@@ -2,7 +2,7 @@
 
 العمليات الذرّية (`AtomicUsize`, `AtomicBool`) تنفّذ قراءة/تعديلًا غير قابل للتقسيم على المعالج دون أقفال نظام التشغيل، لكن **المعالج والمترجم يعيدان ترتيب التعليمات**؛ لذلك تحدد **`Ordering`** ما هي التعديلات الأخرى في الذاكرة التي تصبح مرئية عبر الخيوط (علاقة **Happens-Before**).
 
-**خريطة الدرس:** نبدأ بلبنات الذرّيات والنموذج الذهني للتعديل الداخلي وترتيب الذاكرة، ثم نطبّق ذلك في مثال المنتِج والمستهلك بـ `Release`/`Acquire` ونقارن مستويات `Ordering`، ثم نشرح حلقات `compare_exchange` ونشر الذاكرة غير الذرّية عبر `UnsafeCell`، ونختم بفحص نماذج التزامن بـ `loom`.
+**خريطة الدرس:** نبدأ بلبنات الذرّيات والنموذج الذهني للتعديل الداخلي وترتيب الذاكرة، ثم نطبّق ذلك في مثال المنتِج والمستهلك بـ `Release`/`Acquire` ونقارن مستويات `Ordering`، ثم نشرح حلقات `compare_exchange` ونشر البيانات غير الذرّية الآمن بين الخيوط، ونختم بفحص نماذج التزامن بـ `loom`.
 
 ## لبنات الذرّيات والتعديل الداخلي (`Atomic*` و `Ordering`)
 
@@ -36,29 +36,27 @@ use std::thread;
 static DATA: AtomicU64 = AtomicU64::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 
-fn main() {
-    // الخيط المُنتِج: يكتب البيانات ثم ينشرها بـ Release
-    let producer = thread::spawn(|| {
-        DATA.store(0xCAFE_BABE, Ordering::Relaxed);
-        // Release يضمن أن كل كتابة قبله (DATA) لا يمكن إعادة ترتيبها بعده
-        READY.store(true, Ordering::Release);
-    });
+// الخيط المُنتِج: يكتب البيانات ثم ينشرها بـ Release
+let producer = thread::spawn(|| {
+    DATA.store(0xCAFE_BABE, Ordering::Relaxed);
+    // Release يضمن أن كل كتابة قبله (DATA) لا يمكن إعادة ترتيبها بعده
+    READY.store(true, Ordering::Release);
+});
 
-    // الخيط المستهلك: ينتظر العلم بـ Acquire
-    let consumer = thread::spawn(|| {
-        // Acquire يضمن أنه عند رؤية true، كل ما كُتب قبل Release يصبح مرئيًا هنا
-        while !READY.load(Ordering::Acquire) {
-            std::hint::spin_loop(); // تلميح للمعالج لتقليل استهلاك الطاقة أثناء الانتظار
-        }
-        let val = DATA.load(Ordering::Relaxed);
-        assert_eq!(val, 0xCAFE_BABE); // مضمون رياضيًا بفضل Release -> Acquire!
-        println!("تمت القراءة المتزامنة: {val:#X}");
-        // تمت القراءة المتزامنة: 0xCAFEBABE
-    });
+// الخيط المستهلك: ينتظر العلم بـ Acquire
+let consumer = thread::spawn(|| {
+    // Acquire يضمن أنه عند رؤية true، كل ما كُتب قبل Release يصبح مرئيًا هنا
+    while !READY.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
+    let val = DATA.load(Ordering::Relaxed);
+    assert_eq!(val, 0xCAFE_BABE); // مضمون رياضيًا بفضل Release -> Acquire!
+    println!("تمت القراءة المتزامنة: {val:#X}");
+    // تمت القراءة المتزامنة: 0xCAFEBABE
+});
 
-    producer.join().unwrap();
-    consumer.join().unwrap();
-}
+producer.join().unwrap();
+consumer.join().unwrap();
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -113,69 +111,60 @@ READY.store(true, Release) ═══ Synchronizes-With ════════�
 
 دوال `fetch_add` و `fetch_sub` تكفي للتحديث غير المشروط، لكن أي تحديث مشروط (مثل «اخصم تكلفة `cost` من الميزانية المتبقية فقط إن كان الرصيد كافيًا دون التفاف سالب») يتطلب حلقة **CAS (Compare-And-Swap)**: تقرأ القيمة الحالية، تتحقق من الشرط وتحسب القيمة الجديدة، ثم تطلب من المعالج استبدالها ذرّيًا فقط إذا لم يغيّرها خيط آخر في الأثناء.
 
+**1) حلقة `compare_exchange_weak` لحجز الميزانية تحت التزاحم:** داخل حلقة إعادة المحاولة نستخدم `compare_exchange_weak` لأنها أسرع على معماريات `LL/SC` مثل ARM64، مع `AcqRel` عند النجاح و`Acquire` عند الفشل:
+
 ```rust
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 
 fn try_reserve_budget(remaining: &AtomicU64, cost: u64) -> Option<u64> {
     let mut current = remaining.load(Ordering::Acquire);
     loop {
         let next = current.checked_sub(cost)?;
-        // compare_exchange_weak أسرع داخل الحلقات على معماريات LL/SC مثل ARM64
-        match remaining.compare_exchange_weak(
-            current,
-            next,
-            Ordering::AcqRel,  // ترتيب النجاح (قراءة + كتابة)
-            Ordering::Acquire, // ترتيب الفشل (قراءة فقط للقيمة المُلاحظة)
-        ) {
+        match remaining.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return Some(next),
             Err(observed) => current = observed,
         }
     }
 }
 
-fn main() {
-    // 1) حلقة compare_exchange_weak لحجز ميزانية ذرّيًا تحت التزاحم
-    let budget = Arc::new(AtomicU64::new(100));
-    let claimed_once = Arc::new(AtomicBool::new(false));
-    let mut handles = Vec::new();
-
+let budget = AtomicU64::new(100);
+let reserved = AtomicUsize::new(0);
+thread::scope(|s| {
     for _ in 0..4 {
-        let b = Arc::clone(&budget);
-        let flag = Arc::clone(&claimed_once);
-        handles.push(thread::spawn(move || {
-            // 2) محاولة وحيدة بدون حلقة: نستخدم compare_exchange القوي لتفادي الفشل الزائف
-            let won_init = flag
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok();
-            let mut local_reservations = 0usize;
-            while try_reserve_budget(&b, 15).is_some() {
-                local_reservations += 1;
+        s.spawn(|| {
+            while try_reserve_budget(&budget, 15).is_some() {
+                reserved.fetch_add(1, Ordering::Relaxed);
             }
-            (won_init, local_reservations)
-        }));
+        });
     }
+});
+assert_eq!(reserved.load(Ordering::Relaxed), 6);
+assert_eq!(budget.load(Ordering::Acquire), 10);
+println!("reserved={}, remaining={}", reserved.load(Ordering::Relaxed), budget.load(Ordering::Acquire));
+// reserved=6, remaining=10
+```
 
-    let mut init_winners = 0usize;
-    let mut total_reservations = 0usize;
-    for h in handles {
-        let (won, reserved) = h.join().unwrap();
-        if won {
-            init_winners += 1;
-        }
-        total_reservations += reserved;
+**2) محاولة وحيدة خارج حلقة (`compare_exchange` القوي):** عندما تريد فائزًا واحدًا فقط (مثل حجز علم تهيئة `false -> true` دون حلقة)، استخدم `compare_exchange` القوي لتفادي الفشل الزائف:
+
+```rust
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
+
+let claimed = AtomicBool::new(false);
+let winners = AtomicUsize::new(0);
+thread::scope(|s| {
+    for _ in 0..4 {
+        s.spawn(|| {
+            if claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                winners.fetch_add(1, Ordering::Relaxed);
+            }
+        });
     }
-
-    assert_eq!(init_winners, 1);
-    assert_eq!(total_reservations, 6);
-    assert_eq!(budget.load(Ordering::Acquire), 10);
-    println!(
-        "init_winners={init_winners}, total_reservations={total_reservations}, remaining={}",
-        budget.load(Ordering::Acquire)
-    );
-    // init_winners=1, total_reservations=6, remaining=10
-}
+});
+assert_eq!(winners.load(Ordering::Relaxed), 1);
+println!("init_winners={}", winners.load(Ordering::Relaxed));
+// init_winners=1
 ```
 
 ### مقارنة `compare_exchange` مقابل `compare_exchange_weak` وترتيب `(success, failure)`
@@ -200,157 +189,75 @@ let _ = counter.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::AcqRel);
 
 **لماذا يفشل؟** عند فشل المقارنة في `compare_exchange_weak`، لا يكتب المعالج أي قيمة إلى الذاكرة بل يكتفي بقراءة القيمة الفعلية وإرجاعها في `Err(observed)`؛ لذلك فإن أي ترتيب يحمل دلالة `Release` (`Release` أو `AcqRel`) غير صالح لترتيب الفشل ويفشل وقت الترجمة عبر `#[deny(invalid_atomic_ordering)]`.
 
-## نشر ذاكرة غير ذرّية عبر `UnsafeCell<T>` و `Release`/`Acquire`
+## نشر بيانات غير ذرّية عبر آلة حالات `Release`/`Acquire` (بـ `std` الآمن)
 
-المثال الأول في هذا الدرس زامَن `AtomicU64` واحدًا فقط، لكن القوة الحقيقية لزوج **`Release`/`Acquire`** هي نشر بيانات **غير ذرّية كاملة** (مثل `String` أو هيكل متعدد الحقول) مخزّنة داخل **`UnsafeCell<T>`** مع آلة حالات ذرّية صغيرة (`EMPTY` / `READY` / `CLOSED`) تمنع دخول المستقبِل في **تعليق حيّ (Livelock)** إذا أُسقِط `Sender` قبل `send()`.
+المثال الأول زامَن `AtomicU64` واحدًا فقط، لكن القوة الحقيقية لزوج **`Release`/`Acquire`** هي نشر بيانات غير ذرّية كاملة (مثل `String` أو هيكل متعدد الحقول) بآلة حالات من ثلاث حالات تمنع **التعليق الحيّ (`Livelock`)** إذا أُسقِط المرسِل قبل الإرسال:
 
-ولأن `UnsafeCell<T>` يلغي تطبيق `Sync` تلقائيًا، نُصرّح بـ **`unsafe impl<T: Send> Sync`** لنؤكد للمترجم أننا ضمِنّا مزامنة القراءة والكتابة يدويًا عبر `Release`/`Acquire` دون سباق بيانات (كما هو موثّق في تعليقات `// SAFETY:`):
-
-```rust
-use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::thread;
-
-const EMPTY: u8 = 0;
-const READY: u8 = 1;
-const CLOSED: u8 = 2;
-
-#[derive(Debug, PartialEq, Eq)]
-struct RecvError;
-
-struct OneShotSlot<T> {
-    data: UnsafeCell<Option<T>>,
-    state: AtomicU8,
-}
-
-// SAFETY: يكتب `Sender` مرة واحدة قبل `Release` ويأخذ `Receiver` مرة واحدة بعد `Acquire`؛
-// حصرية `&mut self` في `split()` تضمن عدم وجود `Sender`/`Receiver` حيّ أثناء إعادة التهيئة،
-// ونحتاج `T: Send` فقط لأن ملكية `T` تُنقل حصريًا من خيط المُنتِج إلى خيط المستهلك.
-unsafe impl<T: Send> Sync for OneShotSlot<T> {}
-
-struct Sender<'a, T>(&'a OneShotSlot<T>);
-struct Receiver<'a, T>(&'a OneShotSlot<T>);
-
-impl<T> OneShotSlot<T> {
-    fn new() -> Self {
-        Self { data: UnsafeCell::new(None), state: AtomicU8::new(EMPTY) }
-    }
-
-    fn split(&mut self) -> (Sender<'_, T>, Receiver<'_, T>) {
-        // حصرية `&mut self` تضمن عدم وجود `Sender`/`Receiver` حيّ؛ إعادة التهيئة آمنة وبلا تكلفة ذرّية.
-        *self.data.get_mut() = None;
-        *self.state.get_mut() = EMPTY;
-        (Sender(self), Receiver(self))
-    }
-}
-
-impl<T> Sender<'_, T> {
-    fn send(self, value: T) {
-        // SAFETY: `split(&mut self)` أعادت التهيئة إلى `(None, EMPTY)` وأنشأت زوجًا واحدًا؛
-        // `send(self)` تستهلك `Sender` بالقيمة ولا يلمس `Receiver` الحقل `data` قبل `READY`.
-        unsafe { *self.0.data.get() = Some(value); }
-        self.0.state.store(READY, Ordering::Release);
-    }
-}
-
-impl<T> Drop for Sender<'_, T> {
-    fn drop(&mut self) {
-        // إذا أُسقِط `Sender` دون `send()` ننقل الحالة `EMPTY -> CLOSED` لمنع تعليق حيّ (Livelock).
-        let _ = self.0.state.compare_exchange(EMPTY, CLOSED, Ordering::Release, Ordering::Relaxed);
-    }
-}
-
-impl<T> Receiver<'_, T> {
-    fn recv(self) -> Result<T, RecvError> {
-        loop {
-            match self.0.state.load(Ordering::Acquire) {
-                READY => {
-                    // SAFETY: `Acquire` يؤسّس Happens-Before بعد `Release` في `Sender::send`،
-                    // و`recv(self)` تستهلك `Receiver` فتضمن أخذًا حصريًا لمرة واحدة.
-                    return Ok(unsafe { (*self.0.data.get()).take().expect("payload initialized") });
-                }
-                CLOSED => return Err(RecvError),
-                _ => std::hint::spin_loop(),
-            }
-        }
-    }
-}
-
-fn roundtrip(slot: &mut OneShotSlot<String>, msg: &str) -> String {
-    let (tx, rx) = slot.split();
-    thread::scope(|s| {
-        s.spawn(move || tx.send(msg.to_string()));
-        s.spawn(move || rx.recv()).join().unwrap().unwrap()
-    })
-}
-
-fn main() {
-    // جولتان متتاليتان عبر نفس الخانة لإثبات أمان إعادة التهيئة في `split()` بعد READY
-    let mut slot = OneShotSlot::<String>::new();
-    let r1 = roundtrip(&mut slot, "بيانات غير ذرّية منشورة بـ Release/Acquire");
-    assert_eq!(r1, "بيانات غير ذرّية منشورة بـ Release/Acquire");
-    assert_eq!(roundtrip(&mut slot, "جولة ثانية آمنة بعد READY"), "جولة ثانية آمنة بعد READY");
-    println!("تم استلام الحمولة: {r1}");
-    // تم استلام الحمولة: بيانات غير ذرّية منشورة بـ Release/Acquire
-
-    // عقد الإغلاق CLOSED / RecvError ثم إعادة استخدام نفس الخانة بأمان
-    let mut closed_slot = OneShotSlot::<String>::new();
-    let (tx2, rx2) = closed_slot.split();
-    drop(tx2);
-    assert_eq!(rx2.recv(), Err(RecvError));
-    assert_eq!(roundtrip(&mut closed_slot, "جولة ثانية آمنة بعد CLOSED"), "جولة ثانية آمنة بعد CLOSED");
-}
+```text
+EMPTY (0) ──[Sender::send + Release]──► READY (1)  ──[Receiver يقرأ بعد Acquire]
+    │
+    └──[Drop for Sender دون إرسال]────► CLOSED (2) ──[Receiver يعود بـ Err فورًا]
 ```
 
-- **لماذا نُعيد تهيئة `data` و `state` داخل `split(&mut self)` بـ `get_mut()` بدل الاكتفاء بـ `new()`؟**
-  - **تعدّد الجولات:** تهيئة `new()` تُنفَّذ **مرة واحدة فقط** عند الإنشاء، بينما يمكن استدعاء `split(&mut self)` الآمنة **عدة مرات متتالية**؛ إذا لم تُعِد `split()` الحالة إلى `EMPTY` والبيانات إلى `None` في كل جولة، ستبقى `READY` أو `CLOSED` عالقة من الجولة السابقة فيتطابق المستقبِل مع حالة قديمة (سباق بيانات غير متزامن `UB` أو `Err(RecvError)` زائف).
-  - **حصرية `&mut self`:** يثبت المترجم غياب أي `Sender` أو `Receiver` حيّ، لذا تمنح `UnsafeCell::get_mut()` و `AtomicU8::get_mut()` كتابةً عادية آمنة (بلا `unsafe` وبلا أي حاجز أو تعليمة ذرّية).
-- **عقد الحالة `CLOSED` و `RecvError` في `OneShotSlot`:** الاكتفاء بعلم `AtomicBool` (`ready`) يخلق ثغرة **Livelock** إذا أُسقِط `Sender` بسبب خروج مبكر أو `panic!` دون استدعاء `send()`. استخدام `AtomicU8` بثلاث حالات (`EMPTY` → `READY` عند الإرسال، أو `EMPTY` → `CLOSED` في `Drop for Sender` عبر `compare_exchange`) يضمن أن يعود `Receiver::recv()` فورًا بـ `Err(RecvError)` دون تجميد الخيط.
-- **لماذا `UnsafeCell<T>` إلزامية حتى مع وجود تزامن ذرّي؟** يفترض المترجم (`LLVM noalias`) أن أي قيمة خلف مرجع مشترك `&T` غير قابلة للتعديل ما لم تكن داخل `UnsafeCell<T>`؛ لذا فإن تحويل `&T` إلى `*mut T` والكتابة فيه دون `UnsafeCell` يسبّب **سلوكًا غير معرّف (UB)** فورًا (يلتقطه **Miri** تحت Stacked/Tree Borrows) حتى لو استعملت `Ordering::SeqCst`!
-- **لماذا `T: Send` وليس `T: Sync` في `unsafe impl<T: Send> Sync for OneShotSlot<T>`؟** لأن `OneShotSlot<T>` ينقل ملكية `T` كاملة من خيط إلى آخر (`send` ثم `recv` بالاستهلاك) دون مشاركة `&T` بين خيطين في آنٍ واحد. أما لو أتاح `Receiver` استعارة `&T` لعدة خيوط معًا لوجب تشديد القيد إلى `T: Send + Sync`.
+في Rust الآمن تُبنى هذه الفكرة مباشرةً ببدائيات المكتبة القياسية مثل `std::sync::OnceLock<T>` (التي تطبق داخليًا علاقة `Release`/`Acquire` لتهيئة كسولة مرة واحدة) أو `mpsc::sync_channel(1)` لنقل القيمة مع كشف الإغلاق الفوري دون أي `unsafe`:
+
+```rust
+use std::sync::{OnceLock, mpsc};
+use std::thread;
+
+// 1) نشر قيمة غير ذرّية مرة واحدة بضمان Release/Acquire داخليًا عبر OnceLock
+let config: OnceLock<String> = OnceLock::new();
+thread::scope(|s| {
+    s.spawn(|| {
+        let _ = config.set(String::from("بيانات منشورة بـ Release/Acquire"));
+    });
+});
+assert_eq!(config.get().map(String::as_str), Some("بيانات منشورة بـ Release/Acquire"));
+println!("published={}", config.get().unwrap());
+// published=بيانات منشورة بـ Release/Acquire
+
+// 2) قناة رسالة واحدة تمنع Livelock تلقائيًا عند سقوط المرسِل قبل الإرسال
+let (tx, rx) = mpsc::sync_channel::<String>(1);
+drop(tx);
+assert!(rx.recv().is_err());
+```
+
+- **لماذا نستخدم `OnceLock` و `mpsc` هنا بدل بناء قناة يدوية بـ `UnsafeCell`؟** لأن `OnceLock<T>` و `Mutex<T>` و `mpsc` تفرض علاقة `Release`/`Acquire` داخليًا وتثبت للمترجم غياب سباق البيانات بصفر `unsafe`.
+- **كيف تُبنى هذه البدائيات من الصفر داخليًا؟** تتطلب الكتابة في ذاكرة غير ذرّية خلف `&self` تغليف القيمة داخل **`UnsafeCell<T>`** وإثبات قواعد سلامة الاستعارة (`Stacked/Tree Borrows`) وتدقيقها عبر **Miri** — وهو ما ندرسه بالتفصيل مع إثباتات السلامة (`// SAFETY:`) في [7.1 الكود غير الآمن (`unsafe`) والمؤشرات الخام](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md).
 
 ## فحص نماذج التزامن الشامل بـ `loom` (`#[cfg(loom)]`)
 
-اختبارات `std::thread` على معالجات **x86-64** (نموذج TSO القوي) نادرًا ما تكشف أخطاء `Ordering::Relaxed` لأن المعالج لا يعيد ترتيب الكتابات (`Store-Store`) ولا القراءات (`Load-Load`) بنفس حدة **ARM64**. تحل أداة **[`loom`](https://docs.rs/loom/latest/loom/)** هذه الفجوة بمحاكاة نموذج الذاكرة الضعيف واستكشاف **كل التداخلات الممكنة بين الخيوط حتميًا** في أجزاء من الثانية.
+اختبارات `std::thread` على معالجات **x86-64** (نموذج TSO القوي) نادرًا ما تكشف أخطاء `Ordering::Relaxed` لأن المعالج لا يعيد ترتيب الكتابات (`Store-Store`) ولا القراءات (`Load-Load`) بنفس حدة **ARM64**. تحل أداة **[`loom`](https://docs.rs/loom/latest/loom/)** هذه الفجوة بمحاكاة نموذج الذاكرة الضعيف واستكشاف **كل التداخلات الممكنة بين الخيوط حتميًا** في أجزاء من الثانية:
 
 ```rust
 // [أداة: loom] يُشغَّل عبر RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom
 #[cfg(loom)]
-use loom::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(loom))]
-use std::sync::atomic::{AtomicBool, Ordering};
-
+use loom::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
 #[cfg(loom)]
-use loom::{cell::UnsafeCell, sync::Arc, thread};
-#[cfg(not(loom))]
-use std::{cell::UnsafeCell, sync::Arc, thread};
+use loom::thread;
 
 #[cfg(loom)]
 #[test]
 #[should_panic]
 fn loom_catches_relaxed_publication_bug() {
     loom::model(|| {
-        let data = Arc::new(UnsafeCell::new(0u64));
+        let data = Arc::new(AtomicU64::new(0));
         let ready = Arc::new(AtomicBool::new(false));
-
         let (d, r) = (Arc::clone(&data), Arc::clone(&ready));
         let producer = thread::spawn(move || {
-            d.with_mut(|ptr| unsafe { *ptr = 42 });
-            // ❌ Relaxed لا ينشئ Happens-Before: يكتشف loom سباق البيانات حتميًا ويطلق panic!
+            d.store(42, Ordering::Relaxed);
+            // ❌ Relaxed لا ينشئ Happens-Before: قد يرى المستهلك ready=true و data=0!
             r.store(true, Ordering::Relaxed);
         });
-
         if ready.load(Ordering::Relaxed) {
-            let val = data.with_mut(|ptr| unsafe { *ptr });
-            assert_eq!(val, 42);
+            assert_eq!(data.load(Ordering::Relaxed), 42);
         }
         producer.join().unwrap();
     });
 }
 ```
 
-- **مصدر الدالة `d.with_mut(...)`:** الدالة `with_mut` **ليست** جزءًا من `std::cell::UnsafeCell` القياسية (التي توفر `.get() -> *mut T` فقط)، بل هي واجهة **`loom::cell::UnsafeCell`** التي تُحيط كل قراءة وكتابة بتعقّب سببي لاكتشاف سباقات البيانات حتميًا. وفي [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) نُغلّف `std::cell::UnsafeCell` بغلاف رقيق `sync::UnsafeCell` يوفر `with_mut` نفسها عند البناء خارج `cfg(loom)` ليبقى الكود واحدًا في الوضعين.
-- **لماذا نُفرِد حزمة مستقلة لـ `loom` (`examples/level-04-loom`)؟** لأن حزمًا مثل `tokio` تضم بوابات داخلية `#[cfg(loom)]` تغيّر بناءها عند تمرير `RUSTFLAGS="--cfg loom"` على مستوى مساحة العمل؛ لذلك نعزل نماذج الذرّيات في [`examples/level-04-loom`](../examples/level-04-loom/src/lib.rs) ونشغّلها مباشرةً بالأمر:
+- **لماذا نُفرِد حزمة مستقلة لـ `loom` (`examples/level-04-loom`)؟** لأن حزمًا مثل `tokio` تضم بوابات داخلية `#[cfg(loom)]` تغيّر بناءها عند تمرير `RUSTFLAGS="--cfg loom"` على مستوى مساحة العمل؛ لذلك نعزل نماذج الذرّيات الكاملة في [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) ونشغّلها مباشرةً بالأمر:
 
 ```bash
 RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom

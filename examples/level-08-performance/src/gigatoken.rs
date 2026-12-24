@@ -564,10 +564,12 @@ pub fn tokenize_simd(input: &[u8]) -> TokenTape<'_> {
 
 /// توليد حمولة نصية حتمية مختلطة (عربية + إنجليزية + أرقام + ترقيم + إيموجي) للاختبارات وقياسات `criterion`.
 pub fn sample_gigatoken_payload(records: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+
     let mut out = String::with_capacity(records * 72);
     for i in 0..records {
         out.push_str("مرحبا rust_simd ");
-        out.push_str(&i.to_string());
+        let _ = write!(&mut out, "{i}");
         out.push_str(": أمان+أداء=100%! 🦀\n");
     }
     out.into_bytes()

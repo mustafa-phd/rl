@@ -662,6 +662,8 @@ pub fn scan_simd(input: &[u8]) -> Tape<'_> {
 
 /// توليد حمولة JSON حتمية للاختبارات وقياسات الأداء (`criterion`).
 pub fn sample_json_payload(records: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+
     let mut out = String::with_capacity(records * 64 + 2);
     out.push('[');
     for i in 0..records {
@@ -669,7 +671,7 @@ pub fn sample_json_payload(records: usize) -> Vec<u8> {
             out.push(',');
         }
         out.push_str(r#"{"id":"rec_"#);
-        out.push_str(&i.to_string());
+        let _ = write!(&mut out, "{i}");
         out.push_str(r#"","msg":"skip {a,b:[1:2]} \"ok\"","tags":["fast","swar"]}"#);
     }
     out.push(']');
