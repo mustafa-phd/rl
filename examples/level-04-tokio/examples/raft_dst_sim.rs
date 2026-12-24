@@ -43,10 +43,10 @@ fn main() {
     cluster.run_ticks(60);
     cluster.verify_invariants();
 
-    assert_eq!(cluster.nodes()[&initial_leader].role, Role::Follower);
+    assert_eq!(cluster.nodes()[initial_leader].role, Role::Follower);
     let stats = cluster.network_stats();
     let final_leader = cluster.current_leader().expect("final leader");
-    let leader_node = &cluster.nodes()[&final_leader];
+    let leader_node = &cluster.nodes()[final_leader];
     let committed_log_entries = leader_node.applied.len();
     let applied_commands = leader_node.applied_commands();
     assert_eq!(applied_commands, vec!["set x=1", "set x=2"]);
@@ -62,22 +62,19 @@ fn main() {
     );
 
     // 2) حماية Pre-Vote: عزل تابع لا يرفع current_term ولا يُزعزع القائد السليم عند الالتئام
-    let stable_term = cluster.nodes()[&final_leader].current_term;
+    let stable_term = cluster.nodes()[final_leader].current_term;
     let isolated_follower = (0..5).find(|&id| id != final_leader).expect("follower");
     let healthy_group: Vec<NodeId> = (0..5).filter(|&id| id != isolated_follower).collect();
     cluster.partition(&[isolated_follower], &healthy_group);
     cluster.run_ticks(100);
-    assert_eq!(cluster.nodes()[&isolated_follower].role, Role::PreCandidate);
-    assert_eq!(
-        cluster.nodes()[&isolated_follower].current_term,
-        stable_term
-    );
+    assert_eq!(cluster.nodes()[isolated_follower].role, Role::PreCandidate);
+    assert_eq!(cluster.nodes()[isolated_follower].current_term, stable_term);
 
     cluster.heal_partitions();
     cluster.run_ticks(50);
     cluster.verify_invariants();
     assert_eq!(cluster.current_leader(), Some(final_leader));
-    assert_eq!(cluster.nodes()[&final_leader].current_term, stable_term);
+    assert_eq!(cluster.nodes()[final_leader].current_term, stable_term);
     println!(
         "Pre-Vote OK | isolated_follower={isolated_follower} stayed at term={stable_term} | leader={final_leader} kept leadership"
     );
@@ -88,7 +85,7 @@ fn main() {
         assert!(cluster.submit_command(format!("set x={idx}")).is_some());
         cluster.run_ticks(20);
     }
-    let compact_at = cluster.nodes()[&final_leader].last_applied;
+    let compact_at = cluster.nodes()[final_leader].last_applied;
     assert!(cluster.compact_node_log(final_leader, compact_at));
     assert!(cluster.submit_command("set x=7").is_some());
     cluster.run_ticks(30);
@@ -96,15 +93,15 @@ fn main() {
     cluster.heal_partitions();
     cluster.run_ticks(120);
     cluster.verify_invariants();
-    assert!(cluster.nodes()[&isolated_follower].snapshot_index >= compact_at);
+    assert!(cluster.nodes()[isolated_follower].snapshot_index >= compact_at);
     assert_eq!(
-        cluster.nodes()[&isolated_follower].applied_commands(),
-        cluster.nodes()[&final_leader].applied_commands()
+        cluster.nodes()[isolated_follower].applied_commands(),
+        cluster.nodes()[final_leader].applied_commands()
     );
     println!(
         "InstallSnapshot OK | compacted_at={compact_at} | follower={isolated_follower} snapshot_index={} | applied_commands={}",
-        cluster.nodes()[&isolated_follower].snapshot_index,
-        cluster.nodes()[&isolated_follower].applied_commands().len(),
+        cluster.nodes()[isolated_follower].snapshot_index,
+        cluster.nodes()[isolated_follower].applied_commands().len(),
     );
 
     // 4) محاكاة HotStuff BFT: أمان مضمون عند f < n/3 وكسر الأمان عند f >= n/3

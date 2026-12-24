@@ -186,12 +186,12 @@ pub struct BoundedRunStats<T> {
 }
 
 /// حارس RAII يضمن إنقاص عدّاد المهام النشطة `active` حتى عند الذعر (panic) أو إلغاء المستقبل.
-struct ActiveCountGuard {
+pub(crate) struct ActiveCountGuard {
     active: Arc<AtomicUsize>,
 }
 
 impl ActiveCountGuard {
-    fn enter(active: Arc<AtomicUsize>, peak: &AtomicUsize) -> Self {
+    pub(crate) fn enter(active: Arc<AtomicUsize>, peak: &AtomicUsize) -> Self {
         let current = active.fetch_add(1, Ordering::AcqRel) + 1;
         peak.fetch_max(current, Ordering::AcqRel);
         Self { active }

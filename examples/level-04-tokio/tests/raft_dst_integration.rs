@@ -25,7 +25,7 @@ fn multi_seed_raft_safety_under_drop_and_reorder() {
         cluster.verify_invariants();
         let max_committed = cluster
             .nodes()
-            .values()
+            .iter()
             .map(|n| n.commit_index)
             .max()
             .unwrap_or(0);
@@ -52,7 +52,7 @@ fn split_vote_recovers_in_subsequent_term() {
         .current_leader()
         .expect("cluster must recover from split vote and elect a leader");
     assert!(
-        cluster.nodes()[&leader].current_term >= 1,
+        cluster.nodes()[leader].current_term >= 1,
         "elected leader must have a valid term"
     );
     cluster.verify_invariants();
@@ -69,7 +69,7 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     cluster.run_ticks(80);
 
     let old_leader = cluster.current_leader().expect("initial leader");
-    let old_term = cluster.nodes()[&old_leader].current_term;
+    let old_term = cluster.nodes()[old_leader].current_term;
     assert!(cluster.submit_command("before-partition").is_some());
     cluster.run_ticks(30);
 
@@ -91,10 +91,10 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[&id].role == Role::Leader)
+        .find(|&id| cluster.nodes()[id].role == Role::Leader)
         .expect("majority partition must elect a new leader");
     assert_ne!(new_leader, old_leader);
-    assert!(cluster.nodes()[&new_leader].current_term > old_term);
+    assert!(cluster.nodes()[new_leader].current_term > old_term);
 
     // إرسال أمر للقائد الجديد وتأكيد تسييج القراءة عليه
     let new_fence = cluster
@@ -111,11 +111,11 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     cluster.heal_partitions();
     cluster.run_ticks(60);
 
-    assert_eq!(cluster.nodes()[&old_leader].role, Role::Follower);
-    assert!(cluster.nodes()[&old_leader].current_term >= cluster.nodes()[&new_leader].current_term);
+    assert_eq!(cluster.nodes()[old_leader].role, Role::Follower);
+    assert!(cluster.nodes()[old_leader].current_term >= cluster.nodes()[new_leader].current_term);
     assert_eq!(
-        cluster.nodes()[&old_leader].applied,
-        cluster.nodes()[&new_leader].applied
+        cluster.nodes()[old_leader].applied,
+        cluster.nodes()[new_leader].applied
     );
     cluster.verify_invariants();
 }
@@ -197,12 +197,12 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     cluster.run_ticks(60);
 
     let old_leader = cluster.current_leader().expect("seed 5 initial leader");
-    let old_term = cluster.nodes()[&old_leader].current_term;
+    let old_term = cluster.nodes()[old_leader].current_term;
     let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
 
     // عزل القائد القديم وإلحاق أمر متقادم غير ملتزَم به في سجله بعد مدخل No-Op للانتخاب
     cluster.partition(&[old_leader], &majority);
-    let expected_stale_idx = cluster.nodes()[&old_leader].last_log_index() + 1;
+    let expected_stale_idx = cluster.nodes()[old_leader].last_log_index() + 1;
     assert!(
         expected_stale_idx >= 2,
         "initial leader must have appended a no-op entry at index 1"
@@ -218,10 +218,10 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[&id].role == Role::Leader)
+        .find(|&id| cluster.nodes()[id].role == Role::Leader)
         .expect("majority must elect a new leader");
     assert_ne!(new_leader, old_leader);
-    assert!(cluster.nodes()[&new_leader].current_term > old_term);
+    assert!(cluster.nodes()[new_leader].current_term > old_term);
 
     let (real_leader, real_idx) = cluster
         .submit_command("T2:REAL")
@@ -230,7 +230,7 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     assert!(real_idx >= 2);
     cluster.run_ticks(60);
     assert!(
-        cluster.nodes()[&new_leader].commit_index >= real_idx,
+        cluster.nodes()[new_leader].commit_index >= real_idx,
         "majority leader must commit T2:REAL before partition heal"
     );
 
@@ -239,13 +239,13 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     cluster.run_ticks(80);
 
     cluster.verify_invariants();
-    assert_eq!(cluster.nodes()[&old_leader].role, Role::Follower);
+    assert_eq!(cluster.nodes()[old_leader].role, Role::Follower);
     assert_eq!(
-        cluster.nodes()[&old_leader].applied,
-        cluster.nodes()[&new_leader].applied
+        cluster.nodes()[old_leader].applied,
+        cluster.nodes()[new_leader].applied
     );
     assert_eq!(
-        cluster.nodes()[&old_leader].applied_commands(),
+        cluster.nodes()[old_leader].applied_commands(),
         vec!["T2:REAL"]
     );
 }
@@ -261,7 +261,7 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
     cluster.run_ticks(80);
 
     let old_leader = cluster.current_leader().expect("initial leader");
-    let old_term = cluster.nodes()[&old_leader].current_term;
+    let old_term = cluster.nodes()[old_leader].current_term;
     assert!(cluster.submit_command("set x=1").is_some());
     cluster.run_ticks(30);
 
@@ -273,10 +273,10 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[&id].role == Role::Leader)
+        .find(|&id| cluster.nodes()[id].role == Role::Leader)
         .expect("majority must elect a new leader");
     assert_ne!(new_leader, old_leader);
-    assert!(cluster.nodes()[&new_leader].current_term > old_term);
+    assert!(cluster.nodes()[new_leader].current_term > old_term);
 
     // القائد الجديد يؤكد القراءة الخطّية عبر مدخل No-Op التلقائي دون انتظار كتابة عميل
     let round = cluster
@@ -289,7 +289,7 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
         "newly elected leader must confirm linearizable read via no-op on an idle cluster"
     );
     assert_eq!(
-        cluster.nodes()[&new_leader].applied_commands(),
+        cluster.nodes()[new_leader].applied_commands(),
         vec!["set x=1"]
     );
     cluster.verify_invariants();
@@ -317,7 +317,7 @@ fn forced_election_on_leader_with_confirmed_read_fence_preserves_invariants() {
 
     cluster.trigger_simultaneous_elections(&[leader]);
 
-    let candidate = &cluster.nodes()[&leader];
+    let candidate = &cluster.nodes()[leader];
     assert_eq!(candidate.role, Role::Candidate);
     assert_eq!(candidate.read_confirmed_term(), 0);
     assert_eq!(candidate.read_index(), 0);
@@ -340,7 +340,7 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
     cluster.run_ticks(90);
 
     let leader = cluster.current_leader().expect("initial leader");
-    let stable_term = cluster.nodes()[&leader].current_term;
+    let stable_term = cluster.nodes()[leader].current_term;
     let isolated_follower = (0..5).find(|&id| id != leader).expect("a follower");
     let healthy_majority: Vec<NodeId> = (0..5).filter(|&id| id != isolated_follower).collect();
 
@@ -352,7 +352,7 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
     cluster.run_ticks(120);
 
     // التابع المعزول يدخل Role::PreCandidate ولا يرفع دورته current_term إطلاقًا
-    let isolated = &cluster.nodes()[&isolated_follower];
+    let isolated = &cluster.nodes()[isolated_follower];
     assert_eq!(
         isolated.role,
         Role::PreCandidate,
@@ -363,7 +363,7 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
         "Pre-Vote must prevent isolated follower from inflating current_term"
     );
     assert_eq!(cluster.current_leader(), Some(leader));
-    assert_eq!(cluster.nodes()[&leader].current_term, stable_term);
+    assert_eq!(cluster.nodes()[leader].current_term, stable_term);
 
     // التئام الانقسام: الأقران يرفضون PreVoteRequest لأن القائد حي ضمن ELECTION_TIMEOUT_MIN
     cluster.heal_partitions();
@@ -375,11 +375,11 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
         "healthy leader must NOT step down after partitioned follower rejoins"
     );
     assert_eq!(
-        cluster.nodes()[&leader].current_term,
+        cluster.nodes()[leader].current_term,
         stable_term,
         "healthy leader term must remain unchanged after partition heal"
     );
-    assert_eq!(cluster.nodes()[&isolated_follower].role, Role::Follower);
+    assert_eq!(cluster.nodes()[isolated_follower].role, Role::Follower);
     cluster.verify_invariants();
 }
 
@@ -404,7 +404,7 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
         cluster.run_ticks(20);
     }
 
-    let compact_target = cluster.nodes()[&leader].last_applied;
+    let compact_target = cluster.nodes()[leader].last_applied;
     assert!(
         compact_target >= 6,
         "leader should have applied at least 6 entries before compaction"
@@ -413,9 +413,9 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
         cluster.compact_node_log(leader, compact_target),
         "leader log compaction must succeed"
     );
-    assert_eq!(cluster.nodes()[&leader].snapshot_index, compact_target);
+    assert_eq!(cluster.nodes()[leader].snapshot_index, compact_target);
     assert!(
-        cluster.nodes()[&leader].log.is_empty(),
+        cluster.nodes()[leader].log.is_empty(),
         "compacted entries must be drained from leader log"
     );
 
@@ -428,8 +428,8 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
     cluster.run_ticks(120);
     cluster.verify_invariants();
 
-    let follower_node = &cluster.nodes()[&lagging_follower];
-    let leader_node = &cluster.nodes()[&leader];
+    let follower_node = &cluster.nodes()[lagging_follower];
+    let leader_node = &cluster.nodes()[leader];
     assert!(
         follower_node.snapshot_index >= compact_target,
         "lagging follower must install snapshot up to at least {compact_target}, got {}",
@@ -545,8 +545,8 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
         }
 
         if let Some(active_leader) = cluster.current_leader() {
-            let compact_at = cluster.nodes()[&active_leader].last_applied;
-            if compact_at > cluster.nodes()[&active_leader].snapshot_index {
+            let compact_at = cluster.nodes()[active_leader].last_applied;
+            if compact_at > cluster.nodes()[active_leader].snapshot_index {
                 assert!(cluster.compact_node_log(active_leader, compact_at));
             }
             let _ = cluster.submit_command(format!("seed-{seed}-post-compact"));
