@@ -68,8 +68,8 @@ fn print_audit<T>(item: &T) where T: AuditLog + Summarize {
 }
 
 print_audit(&Alert("disk_full"));
-print_audit(&Reading { label: "cpu", sample: 92 });
 // title=disk_full -> [disk_full] :: Alert("disk_full")
+print_audit(&Reading { label: "cpu", sample: 92 });
 // title=cpu -> [cpu=92] :: Reading { label: "cpu", sample: 92 }
 ```
 

@@ -172,7 +172,8 @@ fn main() {
     assert!(quota.reserve_budget(8192, 1).is_ok() && quota.reserve_budget(70_000, 1).is_err());
     assert!(quota.reserve_budget(u64::MAX, 0).is_err() && quota.reserve_budget(u64::MAX - 8191, 0).is_err());
     assert!(quota.reserve_budget(1024, u32::MAX).is_err() && quota.mem_used_kb == 8192);
-    println!("io_uring batch + container quota limits verified"); // io_uring batch + container quota limits verified
+    println!("io_uring batch + container quota limits verified");
+    // io_uring batch + container quota limits verified
 }
 ```
 

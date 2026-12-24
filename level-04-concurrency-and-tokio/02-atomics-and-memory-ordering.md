@@ -53,12 +53,12 @@ fn main() {
         let val = DATA.load(Ordering::Relaxed);
         assert_eq!(val, 0xCAFE_BABE); // مضمون رياضيًا بفضل Release -> Acquire!
         println!("تمت القراءة المتزامنة: {val:#X}");
+        // تمت القراءة المتزامنة: 0xCAFEBABE
     });
 
     producer.join().unwrap();
     consumer.join().unwrap();
 }
-// تمت القراءة المتزامنة: 0xCAFEBABE
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -174,8 +174,8 @@ fn main() {
         "init_winners={init_winners}, total_reservations={total_reservations}, remaining={}",
         budget.load(Ordering::Acquire)
     );
+    // init_winners=1, total_reservations=6, remaining=10
 }
-// init_winners=1, total_reservations=6, remaining=10
 ```
 
 ### مقارنة `compare_exchange` مقابل `compare_exchange_weak` وترتيب `(success, failure)`
@@ -291,6 +291,7 @@ fn main() {
     assert_eq!(r1, "بيانات غير ذرّية منشورة بـ Release/Acquire");
     assert_eq!(roundtrip(&mut slot, "جولة ثانية آمنة بعد READY"), "جولة ثانية آمنة بعد READY");
     println!("تم استلام الحمولة: {r1}");
+    // تم استلام الحمولة: بيانات غير ذرّية منشورة بـ Release/Acquire
 
     // عقد الإغلاق CLOSED / RecvError ثم إعادة استخدام نفس الخانة بأمان
     let mut closed_slot = OneShotSlot::<String>::new();
@@ -299,7 +300,6 @@ fn main() {
     assert_eq!(rx2.recv(), Err(RecvError));
     assert_eq!(roundtrip(&mut closed_slot, "جولة ثانية آمنة بعد CLOSED"), "جولة ثانية آمنة بعد CLOSED");
 }
-// تم استلام الحمولة: بيانات غير ذرّية منشورة بـ Release/Acquire
 ```
 
 - **لماذا نُعيد تهيئة `data` و `state` داخل `split(&mut self)` بـ `get_mut()` بدل الاكتفاء بـ `new()`؟**

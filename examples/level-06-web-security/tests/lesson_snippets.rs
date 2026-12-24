@@ -790,3 +790,911 @@ fn lesson_6_6_caa_critical_flag_and_markdown_parity() {
         "Lesson 6.6 must link RFC 8659 in sources footer"
     );
 }
+
+#[test]
+fn lesson_6_1_to_6_1c_markdown_and_api_parity() {
+    use std::path::Path;
+
+    let level_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
+
+    let l61 = std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md"))
+        .expect("Lesson 6.1 must exist");
+    assert!(
+        l61.contains("verify_otp_ct") && l61.contains("subtle::ConstantTimeEq"),
+        "Lesson 6.1 must teach constant-time OTP verification"
+    );
+    assert!(
+        l61.contains("Validation::new")
+            && l61.contains("leeway = 60")
+            && l61.contains("leeway <= 30")
+            && l61.contains("src/auth/jwt.rs"),
+        "Lesson 6.1 must distinguish Validation::new defaults from explicit JWT checks in src/auth/jwt.rs"
+    );
+
+    let l61b =
+        std::fs::read_to_string(level_dir.join("01b-passkeys-argon2id-and-mfa-hardening.md"))
+            .expect("Lesson 6.1b must exist");
+    assert!(
+        l61b.contains("record_totp_slot") && l61b.contains("TotpReplayGuard::accept_step"),
+        "Lesson 6.1b must cite real record_totp_slot and TotpReplayGuard::accept_step"
+    );
+    assert!(
+        !l61b.contains("OtpWindowTracker") && !l61b.contains("record_slot"),
+        "Lesson 6.1b must not reference nonexistent OtpWindowTracker or record_slot"
+    );
+
+    let l61c =
+        std::fs::read_to_string(level_dir.join("01c-account-recovery-and-enterprise-identity.md"))
+            .expect("Lesson 6.1c must exist");
+    assert!(
+        !l61c.contains("CorsCredentialsMode") && !l61c.contains("split_jwt_parts"),
+        "Lesson 6.1c must not prematurely introduce CorsCredentialsMode or split_jwt_parts"
+    );
+}
+
+#[test]
+fn lesson_6_2_jpeg_exif_stripper_matches_companion_crate_on_real_jpeg() {
+    use level_06_web_security::injection::strip_jpeg_exif_metadata;
+    use std::path::Path;
+
+    fn scan_entropy_data(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
+        while i < data.len() {
+            if data[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let ff_start = i;
+            while i < data.len() && data[i] == 0xFF {
+                i += 1;
+            }
+            let next = *data.get(i).ok_or("truncated scan data")?;
+            if next == 0x00 || (0xD0..=0xD7).contains(&next) {
+                i += 1;
+                continue;
+            }
+            return Ok(ff_start);
+        }
+        Err("missing marker after SOS")
+    }
+
+    fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if data.len() < 4 || data[..2] != [0xFF, 0xD8] {
+            return Err("not a JPEG");
+        }
+        let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
+        while pos < data.len() {
+            let start = pos;
+            if data[pos] != 0xFF {
+                return Err("corrupt marker");
+            }
+            while pos < data.len() && data[pos] == 0xFF {
+                pos += 1;
+            }
+            let marker = *data.get(pos).ok_or("truncated marker")?;
+            pos += 1;
+            if marker == 0x00 || marker == 0xD8 {
+                return Err("invalid marker");
+            }
+            if marker == 0xD9 {
+                if pos != data.len() {
+                    return Err("trailing bytes after EOI");
+                }
+                out.extend_from_slice(&data[start..pos]);
+                return Ok(out);
+            }
+            if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                out.extend_from_slice(&data[start..pos]);
+                continue;
+            }
+            if pos + 2 > data.len() {
+                return Err("truncated segment");
+            }
+            let len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
+            let end = pos.checked_add(len).ok_or("length overflow")?;
+            if len < 2 || end > data.len() {
+                return Err("corrupt segment length");
+            }
+            if marker == 0xDA {
+                let next_pos = scan_entropy_data(data, end)?;
+                out.extend_from_slice(&data[start..next_pos]);
+                pos = next_pos;
+                continue;
+            }
+            if marker != 0xE1 {
+                out.extend_from_slice(&data[start..end]);
+            }
+            pos = end;
+        }
+        Err("missing EOI")
+    }
+
+    // Real JPEG structure: SOI + APP1/EXIF + SOF0 (1x1) + TEM + SOS + 0xFF 0x00 stuffing + RST0 + 0xFF fill + EOI
+    let real_jpeg = [
+        0xFF, 0xD8, // SOI
+        0xFF, 0xE1, 0x00, 0x0A, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', // APP1/EXIF
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
+        0x00, // SOF0 1x1
+        0xFF, 0x01, // standalone TEM
+        0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, // SOS header
+        0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, // entropy scan w/ byte stuffing + RST0
+        0xFF, 0xFF, 0xD9, // 0xFF fill byte + EOI
+    ];
+    let lesson_stripped = strip_jpeg_app1_segments(&real_jpeg).expect("real JPEG must strip");
+    let crate_stripped =
+        strip_jpeg_exif_metadata(&real_jpeg).expect("companion crate must strip real JPEG");
+    assert_eq!(lesson_stripped, crate_stripped);
+    assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md",
+    );
+    let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.2 must exist");
+    assert!(
+        lesson_src.contains("strip_jpeg_app1_segments")
+            && lesson_src.contains("0xDA")
+            && lesson_src.contains("0xD0..=0xD7")
+            && lesson_src.contains("0xFF 0x00"),
+        "Lesson 6.2 must document and implement SOS, RST0..=RST7, and 0xFF 0x00 stuffing"
+    );
+}
+
+#[test]
+fn lesson_6_3_csrf_guard_mac_binding_and_cors_delegation_parity() {
+    use authority_primitives::CorsCredentialsMode;
+    use level_06_web_security::csrf::{
+        CsrfError, validate_cors_policy, validate_cors_policy_with_mode,
+    };
+    use std::path::Path;
+
+    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        let diff = a
+            .iter()
+            .zip(b)
+            .fold(0u8, |d, (&x, &y)| d | std::hint::black_box(x ^ y));
+        a.len() == b.len() && std::hint::black_box(diff) == 0
+    }
+
+    fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
+        let sl = (session_id.len() as u64).to_be_bytes();
+        let nl = (nonce.len() as u64).to_be_bytes();
+        [secret, &sl, session_id.as_bytes(), &nl, nonce.as_bytes()]
+            .into_iter()
+            .flatten()
+            .fold(0xcbf29ce484222325u64, |acc, &b| {
+                (acc ^ u64::from(b)).wrapping_mul(0x100000001b3)
+            })
+    }
+
+    struct CsrfGuard<'a> {
+        server_secret: &'a [u8],
+        allowed_origin: &'a str,
+    }
+
+    impl<'a> CsrfGuard<'a> {
+        fn issue(&self, session_id: &str, nonce: &str) -> String {
+            let mac = compute_mac(self.server_secret, session_id, nonce);
+            format!("{nonce}.{mac:016x}")
+        }
+
+        fn verify(
+            &self,
+            site: Option<&str>,
+            origin: Option<&str>,
+            session_id: &str,
+            cookie_tok: &str,
+            hdr_tok: &str,
+        ) -> Result<(), &'static str> {
+            if matches!(site, Some("cross-site" | "same-site")) {
+                return Err("blocked site");
+            }
+            if origin != Some(self.allowed_origin) {
+                return Err("origin mismatch");
+            }
+            if !ct_eq(cookie_tok.as_bytes(), hdr_tok.as_bytes()) {
+                return Err("token mismatch");
+            }
+            let (nonce, mac_hex) = hdr_tok.split_once('.').ok_or("malformed token")?;
+            if nonce.is_empty() || mac_hex.len() != 16 {
+                return Err("malformed token");
+            }
+            let expected = format!(
+                "{:016x}",
+                compute_mac(self.server_secret, session_id, nonce)
+            );
+            if !ct_eq(expected.as_bytes(), mac_hex.as_bytes()) {
+                return Err("invalid MAC");
+            }
+            Ok(())
+        }
+    }
+
+    let guard = CsrfGuard {
+        server_secret: b"k_prod_32byte_secret_key",
+        allowed_origin: "https://app.example.com",
+    };
+    let valid = guard.issue("sess-victim", "n123");
+    assert_eq!(
+        guard.verify(
+            Some("same-origin"),
+            Some("https://app.example.com"),
+            "sess-victim",
+            &valid,
+            &valid
+        ),
+        Ok(())
+    );
+    // Subdomain Cookie Tossing: forged matching cookie + header must fail MAC verification
+    let tossed = "evil.0000000000000000";
+    assert_eq!(
+        guard.verify(
+            Some("same-origin"),
+            Some("https://app.example.com"),
+            "sess-victim",
+            tossed,
+            tossed
+        ),
+        Err("invalid MAC")
+    );
+    // Cross-session replay must fail MAC verification
+    assert_eq!(
+        guard.verify(
+            Some("same-origin"),
+            Some("https://app.example.com"),
+            "sess-other",
+            &valid,
+            &valid
+        ),
+        Err("invalid MAC")
+    );
+
+    // Companion crate CORS delegation parity
+    assert_eq!(
+        validate_cors_policy_with_mode("*", CorsCredentialsMode::AllowCredentials),
+        Err(CsrfError::InsecureCorsWildcardWithCredentials)
+    );
+    assert!(validate_cors_policy_with_mode("*", CorsCredentialsMode::DisallowCredentials).is_ok());
+    assert_eq!(
+        validate_cors_policy(" null ", true),
+        Err(CsrfError::UntrustedOrigin)
+    );
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md");
+    let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.3 must exist");
+    assert!(
+        lesson_src.contains("server_secret: &'a [u8]")
+            && lesson_src.contains("allowed_origin: &'a str")
+            && lesson_src.contains("CorsCredentialsMode"),
+        "Lesson 6.3 must define session-bound CsrfGuard<'a> and teach CorsCredentialsMode"
+    );
+}
+
+#[test]
+fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
+    use level_06_web_security::protocol::is_safe_ssrf_ip;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::path::Path;
+
+    fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+        let [a, b, c, _] = ip.octets();
+        let reserved = a == 0
+            || (a == 100 && (64..=127).contains(&b))
+            || (a == 192 && b == 0 && c == 0)
+            || (a == 198 && (b == 18 || b == 19))
+            || a >= 240;
+        !(ip.is_private()
+            || ip.is_loopback()
+            || ip.is_link_local()
+            || ip.is_broadcast()
+            || ip.is_documentation()
+            || ip.is_unspecified()
+            || ip.is_multicast()
+            || reserved)
+    }
+
+    fn is_public_ipv6(v6: Ipv6Addr) -> bool {
+        if let Some(mapped) = v6.to_ipv4_mapped() {
+            return is_public_ipv4(mapped);
+        }
+        let s = v6.segments();
+        if (s[0] & 0xe000) != 0x2000 {
+            return false;
+        }
+        let reserved = (s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8))
+            || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0x0000)
+            || (s[0] == 0x2001 && matches!(s[1] & 0xfff0, 0x0010 | 0x0020))
+            || (s[0] == 0x3fff && (s[1] & 0xf000) == 0x0000)
+            || s[0] == 0x2002;
+        !reserved
+    }
+
+    struct PinnedPublicEndpoint {
+        _host: String,
+        _addr: SocketAddr,
+    }
+    impl PinnedPublicEndpoint {
+        fn from_resolved(host: &str, resolved: SocketAddr) -> Result<Self, &'static str> {
+            let ok = match resolved.ip() {
+                IpAddr::V4(v4) => is_public_ipv4(v4),
+                IpAddr::V6(v6) => is_public_ipv6(v6),
+            };
+            if !ok {
+                return Err("SSRF blocked");
+            }
+            Ok(Self {
+                _host: host.to_string(),
+                _addr: resolved,
+            })
+        }
+    }
+
+    for blocked in [
+        "0.0.0.0",
+        "100.64.0.1",
+        "::ffff:0.0.0.0",
+        "::ffff:100.64.0.1",
+        "2002::1",
+        "2001::1",
+        "2001:db8::1",
+        "3fff::1",
+    ] {
+        let ip: IpAddr = blocked.parse().unwrap();
+        assert!(!is_safe_ssrf_ip(ip), "companion crate must block {blocked}");
+        assert!(
+            PinnedPublicEndpoint::from_resolved("x", SocketAddr::new(ip, 80)).is_err(),
+            "lesson PinnedPublicEndpoint must block {blocked}"
+        );
+    }
+
+    fn is_http_token(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+    }
+
+    fn is_valid_http_port(p: &str) -> bool {
+        !p.is_empty()
+            && !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && matches!(p.parse::<u16>(), Ok(n) if n > 0)
+    }
+
+    fn is_valid_http_host_header(val: &str) -> bool {
+        if val.is_empty()
+            || !val.is_ascii()
+            || val.bytes().any(|b| {
+                b.is_ascii_control()
+                    || b.is_ascii_whitespace()
+                    || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+            })
+        {
+            return false;
+        }
+        if let Some(rest_v6) = val.strip_prefix('[') {
+            let Some((ip, rest)) = rest_v6.split_once(']') else {
+                return false;
+            };
+            return ip.parse::<Ipv6Addr>().is_ok()
+                && (rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port));
+        }
+        let host = match val.split_once(':') {
+            Some((h, p)) if is_valid_http_port(p) => h,
+            Some(_) => return false,
+            None => val,
+        };
+        !host.is_empty()
+            && host.len() <= 253
+            && !host.starts_with('.')
+            && !host.ends_with('.')
+            && !host.contains("..")
+            && host.split('.').all(|l| {
+                !l.is_empty()
+                    && l.len() <= 63
+                    && !l.starts_with('-')
+                    && !l.ends_with('-')
+                    && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    }
+
+    fn validate_framing_headers(lines: &[&str]) -> Result<&'static str, &'static str> {
+        let (mut has_cl, mut has_te) = (false, false);
+        for &line in lines {
+            if line.starts_with([' ', '\t']) {
+                return Err("obs-fold rejected");
+            }
+            let (name, raw_val) = line.split_once(':').ok_or("malformed header")?;
+            if name.is_empty() || !name.bytes().all(is_http_token) {
+                return Err("bad name");
+            }
+            if raw_val
+                .bytes()
+                .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+            {
+                return Err("control byte in header value");
+            }
+            let val = raw_val.trim_matches([' ', '\t']);
+            if name.eq_ignore_ascii_case("content-length") {
+                if has_cl
+                    || val.is_empty()
+                    || !val.bytes().all(|b| b.is_ascii_digit())
+                    || val.parse::<usize>().is_err()
+                {
+                    return Err("bad CL");
+                }
+                has_cl = true;
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                if has_te || !val.eq_ignore_ascii_case("chunked") {
+                    return Err("TE.TE rejected");
+                }
+                has_te = true;
+            }
+        }
+        match (has_cl, has_te) {
+            (true, true) => Err("CL.TE rejected"),
+            (false, true) => Ok("chunked"),
+            (true, false) => Ok("content-length"),
+            (false, false) => Ok("no-body"),
+        }
+    }
+
+    fn validate_h2_downgrade(
+        headers: &[(&str, &str)],
+        actual_body_len: usize,
+    ) -> Result<(), &'static str> {
+        let (mut cl, mut auth, mut host) = (None, None, None);
+        for &(name, val) in headers {
+            let ok_name = name == ":authority"
+                || (!name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| !b.is_ascii_uppercase() && is_http_token(b)));
+            if !ok_name
+                || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+                || val.starts_with([' ', '\t'])
+                || val.ends_with([' ', '\t'])
+            {
+                return Err("H2 malformed header or CRLF smuggling");
+            }
+            match name {
+                "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection"
+                | "upgrade" => return Err("H2.TE hop-by-hop"),
+                "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
+                ":authority" => {
+                    if !is_valid_http_host_header(val) || auth.replace(val).is_some() {
+                        return Err("bad or dup :authority");
+                    }
+                }
+                "host" => {
+                    if !is_valid_http_host_header(val) || host.replace(val).is_some() {
+                        return Err("bad or dup host");
+                    }
+                }
+                "content-length" => {
+                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("bad CL");
+                    }
+                    let parsed = val.parse::<usize>().map_err(|_| "bad CL")?;
+                    if cl.replace(parsed).is_some() {
+                        return Err("dup CL");
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let (Some(a), Some(h)) = (auth, host)
+            && !a.eq_ignore_ascii_case(h)
+        {
+            return Err("H2 :authority vs Host mismatch");
+        }
+        match cl {
+            Some(n) if n != actual_body_len => Err("H2.CL mismatch"),
+            None if actual_body_len > 0 => Err("H2.CL missing content-length"),
+            _ => Ok(()),
+        }
+    }
+
+    assert_eq!(
+        validate_framing_headers(&["X_Custom: ok", "Content-Length: 4"]),
+        Ok("content-length")
+    );
+    assert!(validate_framing_headers(&["X-Val: bad\x00byte"]).is_err());
+    assert!(
+        validate_h2_downgrade(
+            &[(":authority", "api.example.com"), ("content-length", "+5")],
+            5
+        )
+        .is_err()
+    );
+    assert!(validate_h2_downgrade(&[(":authority", "api.example.com")], 5).is_err());
+    assert!(validate_h2_downgrade(&[(":authority", "evil@api.example.com")], 0).is_err());
+    assert!(validate_h2_downgrade(&[("host", "api.example.com:0443")], 0).is_err());
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",
+    );
+    let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.5 must exist");
+    assert!(
+        lesson_src.contains("is_public_ipv4(mapped)")
+            && lesson_src.contains("is_valid_http_host_header(val)")
+            && lesson_src.contains("None if actual_body_len > 0"),
+        "Lesson 6.5 must delegate mapped IPv4 and enforce H2.CL & host syntax"
+    );
+}
+
+#[test]
+fn lesson_6_5b_cache_csv_and_checkout_redteam_parity() {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
+        let (b, mut out, mut changed, mut i) =
+            (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
+        while i < b.len() {
+            if b[i] == b'%' {
+                let pair = input.get(i + 1..i + 3).ok_or("truncated %")?;
+                if !pair.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err("bad hex");
+                }
+                out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
+                changed = true;
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        Ok((
+            String::from_utf8(out).map_err(|_| "invalid utf-8")?,
+            changed,
+        ))
+    }
+
+    fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
+        if !raw_path.starts_with('/') || raw_path.contains("//") {
+            return Err("unsafe cache path");
+        }
+        let mut canon_segs = Vec::new();
+        for seg in raw_path[1..].split('/') {
+            let (dec, _) = decode_once(seg)?;
+            if decode_once(&dec)?.1 {
+                return Err("double encoding rejected");
+            }
+            if dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
+                || matches!(dec.split(';').next(), Some("." | ".."))
+            {
+                return Err("unsafe cache segment rejected");
+            }
+            canon_segs.push(dec.replace('/', "%2F"));
+        }
+        let canonical = format!("/{}", canon_segs.join("/"));
+        let lower = canonical.to_ascii_lowercase();
+        let trimmed = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+        let under_account = trimmed == "/account"
+            || (trimmed.starts_with("/account")
+                && matches!(trimmed.as_bytes().get(8), Some(b'/' | b'.' | b';' | b'%')));
+        if under_account
+            && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js"))
+        {
+            return Err("Web Cache Deception rejected");
+        }
+        Ok(canonical)
+    }
+
+    fn encode_component(s: &str) -> String {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut out = String::with_capacity(s.len());
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                out.push(char::from(b));
+            } else {
+                out.push('%');
+                out.push(char::from(HEX[(b >> 4) as usize]));
+                out.push(char::from(HEX[(b & 0x0f) as usize]));
+            }
+        }
+        out
+    }
+
+    fn canonicalize_query(
+        path: &str,
+        query: Option<&str>,
+        allowed: &[&str],
+    ) -> Result<String, &'static str> {
+        let mut kept = BTreeMap::new();
+        if let Some(q) = query {
+            if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                return Err("Parameter Cloaking rejected");
+            }
+            for pair in q.split('&').filter(|s| !s.is_empty()) {
+                let (rk, rv) = pair.split_once('=').unwrap_or((pair, ""));
+                let ((k, _), (v, _)) = (decode_once(rk)?, decode_once(rv)?);
+                if decode_once(&k)?.1
+                    || decode_once(&v)?.1
+                    || k.bytes().any(|b| b < 0x20 || b == 0x7f)
+                    || v.bytes().any(|b| b < 0x20 || b == 0x7f)
+                {
+                    return Err("unsafe encoded query param");
+                }
+                if allowed.contains(&k.as_str()) && kept.insert(k, v).is_some() {
+                    return Err("duplicate HPP param rejected");
+                }
+            }
+        }
+        let qs: Vec<String> = kept
+            .into_iter()
+            .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v)))
+            .collect();
+        Ok(if qs.is_empty() {
+            path.into()
+        } else {
+            format!("{path}?{}", qs.join("&"))
+        })
+    }
+
+    fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
+        let (mut items, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
+        for b in raw.bytes() {
+            if !b.is_ascii() || (b < 0x20 && b != b'\t') || b == 0x7f {
+                return Err("non-ASCII or control byte rejected");
+            }
+            let ch = char::from(b);
+            if esc {
+                cur.push(ch);
+                esc = false;
+                continue;
+            }
+            match b {
+                b'\\' if in_q => esc = true,
+                b'"' => {
+                    in_q = !in_q;
+                    cur.push('"');
+                }
+                b',' if !in_q => {
+                    let item = cur.trim();
+                    if item.is_empty() {
+                        return Err("empty CSV item rejected");
+                    }
+                    items.push(item.to_string());
+                    cur.clear();
+                }
+                _ => cur.push(ch),
+            }
+        }
+        if in_q || esc {
+            return Err("unclosed quote or dangling escape");
+        }
+        let tail = cur.trim();
+        if tail.is_empty() {
+            return Err("trailing comma or empty header rejected");
+        }
+        items.push(tail.to_string());
+        Ok(items)
+    }
+
+    assert_eq!(
+        check_cache_deception("/docs/user%2fprofile"),
+        Ok("/docs/user%2Fprofile".into())
+    );
+    assert_ne!(
+        check_cache_deception("/docs/user%2fprofile"),
+        check_cache_deception("/docs/user/profile")
+    );
+    assert!(check_cache_deception("/account%2fsettings.css").is_err());
+    assert_eq!(
+        canonicalize_query("/docs", Some("lang=ar%26page%3d2"), &["lang"]),
+        Ok("/docs?lang=ar%26page%3D2".into())
+    );
+    assert!(split_quoted_csv("no-store, ").is_err());
+    assert!(split_quoted_csv("no-store, café").is_err());
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md",
+    );
+    let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.5b must exist");
+    assert!(
+        lesson_src.contains("checked_mul(u64::from(p))")
+            && lesson_src.contains("!b.is_ascii()")
+            && lesson_src.contains("encode_component"),
+        "Lesson 6.5b must use checked_mul, reject non-ASCII in CSV, and re-encode query components"
+    );
+}
+
+#[test]
+fn lesson_6_5c_redirect_fourth_decode_and_graphql_policies_parity() {
+    use std::path::Path;
+
+    fn decode_once(input: &str) -> Option<(String, bool)> {
+        let (b, mut out, mut ch, mut i) =
+            (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
+        while i < b.len() {
+            if b[i] == b'%' {
+                out.push(u8::from_str_radix(input.get(i + 1..i + 3)?, 16).ok()?);
+                ch = true;
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        Some((String::from_utf8(out).ok()?, ch))
+    }
+
+    fn is_safe_layer(s: &str) -> bool {
+        s.starts_with('/')
+            && !s.starts_with("//")
+            && !s
+                .chars()
+                .any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
+            && !s
+                .chars()
+                .nth(1)
+                .is_some_and(|c| c == '/' || c == '\\' || c.is_control() || c.is_whitespace())
+    }
+
+    fn safe_relative_redirect(next: &str) -> Option<&str> {
+        if !is_safe_layer(next) {
+            return None;
+        }
+        let mut cur = next.to_string();
+        for _ in 0..4 {
+            let (decoded, ch) = decode_once(&cur)?;
+            if !ch {
+                return Some(next);
+            }
+            if !is_safe_layer(&decoded) {
+                return None;
+            }
+            cur = decoded;
+        }
+        (!decode_once(&cur)?.1).then_some(next)
+    }
+
+    assert_eq!(safe_relative_redirect("/dashboard"), Some("/dashboard"));
+    assert_eq!(safe_relative_redirect("/%25%25%255cevil.com"), None);
+    assert_eq!(safe_relative_redirect("/%5cevil.com"), None);
+    assert_eq!(safe_relative_redirect("/%c2%85/evil.com"), None);
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
+    );
+    let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.5c must exist");
+    assert!(
+        lesson_src.contains("IntrospectionPolicy")
+            && lesson_src.contains("FieldSuggestionPolicy")
+            && lesson_src.contains("/%25%25%255cevil.com"),
+        "Lesson 6.5c must document GraphQL policies and test 4th-pass redirect payload"
+    );
+}
+
+#[test]
+fn lesson_6_6_classify_route_encoded_bypass_redteam_parity() {
+    use std::path::Path;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum RejectReason {
+        TraversalSegment,
+        EncodedDelimiter,
+    }
+    #[derive(Debug, PartialEq, Eq)]
+    enum RouteDecision {
+        Public,
+        Internal,
+        Rejected(RejectReason),
+    }
+
+    fn classify_route(norm_path: &str) -> RouteDecision {
+        let lower = norm_path.to_ascii_lowercase();
+        let blocked = ["%25", "%00", "%3f", "%2e%2e", "%2f", "%5c", "%3b"];
+        if blocked.iter().any(|pat| lower.contains(pat)) {
+            return RouteDecision::Rejected(RejectReason::EncodedDelimiter);
+        }
+        let mut segs = Vec::new();
+        for part in lower.split(['/', '\\']) {
+            match part.split(';').next().unwrap_or("") {
+                "" | "." => {}
+                ".." => return RouteDecision::Rejected(RejectReason::TraversalSegment),
+                clean => segs.push(clean),
+            }
+        }
+        if segs
+            .first()
+            .is_some_and(|&s| s == "metrics" || s == "debug")
+        {
+            RouteDecision::Internal
+        } else {
+            RouteDecision::Public
+        }
+    }
+
+    for payload in [
+        "/metrics%3Ffoo=1",
+        "/health/%2e%2e/metrics",
+        "/metrics%2fsecret",
+        "/metrics%3braw=1",
+    ] {
+        assert_eq!(
+            classify_route(payload),
+            RouteDecision::Rejected(RejectReason::EncodedDelimiter),
+            "classify_route must reject {payload}"
+        );
+    }
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md",
+    );
+    let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.6 must exist");
+    assert!(
+        lesson_src.contains("%2e%2e")
+            && lesson_src.contains("%2f")
+            && lesson_src.contains("%3b")
+            && lesson_src.contains("to_ascii_lowercase()"),
+        "Lesson 6.6 classify_route must match %3f case-insensitively and block %2e%2e/%2f/%3b"
+    );
+}
+
+#[test]
+fn lesson_6_7_supply_chain_and_mcp_registry_parity() {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    struct SupplyChainProof(String);
+    impl SupplyChainProof {
+        fn verify(sha: &str) -> Result<Self, &'static str> {
+            let valid_hex = sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit());
+            valid_hex
+                .then(|| Self(sha.to_string()))
+                .ok_or("A03: bad SHA-256 hex digest")
+        }
+    }
+
+    let proof = SupplyChainProof::verify(&"a".repeat(64)).expect("valid 64-hex SHA-256");
+    assert_eq!(proof.0.len(), 64);
+    assert!(SupplyChainProof::verify(&"z".repeat(64)).is_err());
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Sha256Digest([u8; 32]);
+
+    struct McpToolRegistry {
+        pinned_digests: HashMap<String, Sha256Digest>,
+    }
+    impl McpToolRegistry {
+        fn approve_tool(&mut self, name: &str, digest: Sha256Digest) {
+            self.pinned_digests.insert(name.to_string(), digest);
+        }
+        fn verify_before_invoke(
+            &self,
+            name: &str,
+            current: Sha256Digest,
+        ) -> Result<(), &'static str> {
+            let pinned = self
+                .pinned_digests
+                .get(name)
+                .ok_or("MCP blocked: unapproved tool")?;
+            if *pinned != current {
+                return Err("MCP Rug Pull detected");
+            }
+            Ok(())
+        }
+    }
+
+    let mut reg = McpToolRegistry {
+        pinned_digests: HashMap::new(),
+    };
+    let good = Sha256Digest([0x42; 32]);
+    let bad = Sha256Digest([0x99; 32]);
+    reg.approve_tool("add", good);
+    assert!(reg.verify_before_invoke("add", good).is_ok());
+    assert!(reg.verify_before_invoke("add", bad).is_err());
+
+    let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md");
+    let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.7 must exist");
+    assert!(
+        !lesson_src.contains(".leak()"),
+        "Lesson 6.7 must not call .leak()"
+    );
+    assert!(
+        lesson_src.contains("is_ascii_hexdigit()")
+            && lesson_src.contains("HashMap<String, Sha256Digest>"),
+        "Lesson 6.7 must validate hex digests and wire Sha256Digest into McpToolRegistry"
+    );
+}

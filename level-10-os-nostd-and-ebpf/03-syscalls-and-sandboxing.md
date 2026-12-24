@@ -237,7 +237,8 @@ fn main() {
     assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::Arm32Compat, nr: 64 }), FilterAction::KillProcess);
     // محاولة استدعاء execve(221) على AArch64 تُقتل فورًا:
     assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 221 }), FilterAction::KillProcess);
-    println!("aarch64 seccomp arch+allowlist guard verified"); // aarch64 seccomp arch+allowlist guard verified
+    println!("aarch64 seccomp arch+allowlist guard verified");
+    // aarch64 seccomp arch+allowlist guard verified
 }
 ```
 
@@ -427,7 +428,8 @@ fn main() {
     let worker = bootstrap.drop_privileges(); // انتقال Typestate أحادي الاتجاه
     // تمرير `bootstrap` إلى `run_worker` مستحيل: استُهلك (E0382) ونوعه مختلف (E0308)
     run_worker(&worker);
-    println!("privileges dropped"); // privileges dropped
+    println!("privileges dropped");
+    // privileges dropped
 }
 ```
 

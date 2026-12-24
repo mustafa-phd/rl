@@ -96,25 +96,55 @@ println!("Single-layer percent decoder verified: {once}");
 
 ### 3. حارس مسار الكاش ضد `Web Cache Deception` وتصادم `%2F`
 
-عند فحص المسار بعد فك ترميز كل مقطع طبقة واحدة، نعيد ترميز `/` المفكّكة داخل المقطع إلى `%2F` حتى يتوحّد `/docs/user%2fprofile` و`/docs/user%2Fprofile` دون أن يصطدما بفاصل المسار الحرفي `/docs/user/profile`، ونمنع أي لاحقة ثابتة (`.css`/`.js`/`;`) تحت `/account` مع قبول `/accountant/logo.css`:
+عند فحص المسار، نفكّ ترميز كل مقطع طبقةً واحدةً فقط ونرفض أي ترميز مزدوج (`%252f`) أو بايت تحكم أو `\` أو مقاطع اجتياز `.`/`..`.
+
+ثم نعيد ترميز `/` المفكّكة داخل المقطع إلى `%2F` حتى يتوحّد `/docs/user%2fprofile` و`/docs/user%2Fprofile` دون أن يصطدما بفاصل المسار الحرفي `/docs/user/profile`.
+
+وبعد التوحيد نمنع أي لاحقة ثابتة (`.css`/`.js`/`;`) تحت `/account` مع قبول المسارات الشبيهة البريئة مثل `/accountant/logo.css`:
 
 ```rust
-fn check_cache_deception(decoded_path: &str) -> Result<(), &'static str> {
-    if !decoded_path.starts_with('/') || decoded_path.contains("//")
-        || decoded_path.split('/').any(|s| matches!(s.split(';').next(), Some("." | "..")))
-    {
-        return Err("unsafe cache path rejected");
+fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
+    let (b, mut out, mut changed, mut i) = (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let pair = input.get(i + 1..i + 3).ok_or("truncated %")?;
+            if !pair.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
+            out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
+            changed = true;
+            i += 3;
+        } else { out.push(b[i]); i += 1; }
     }
-    let lower = decoded_path.to_ascii_lowercase();
+    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
+}
+
+fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
+    if !raw_path.starts_with('/') || raw_path.contains("//") { return Err("unsafe cache path"); }
+    let mut canon_segs = Vec::new();
+    for seg in raw_path[1..].split('/') {
+        let (dec, _) = decode_once(seg)?;
+        if decode_once(&dec)?.1 { return Err("double encoding rejected"); }
+        if dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
+            || matches!(dec.split(';').next(), Some("." | ".."))
+        {
+            return Err("unsafe cache segment rejected");
+        }
+        canon_segs.push(dec.replace('/', "%2F"));
+    }
+    let canonical = format!("/{}", canon_segs.join("/"));
+    let lower = canonical.to_ascii_lowercase();
     let trimmed = lower.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
     let under_account = trimmed == "/account"
-        || (trimmed.starts_with("/account") && matches!(trimmed.as_bytes().get(8), Some(b'/' | b'.' | b';')));
+        || (trimmed.starts_with("/account")
+            && matches!(trimmed.as_bytes().get(8), Some(b'/' | b'.' | b';' | b'%')));
     if under_account && (lower.contains(';') || trimmed.ends_with(".css") || trimmed.ends_with(".js")) {
         return Err("Web Cache Deception path confusion rejected");
     }
-    Ok(())
+    Ok(canonical)
 }
 
+assert_eq!(check_cache_deception("/docs/user%2fprofile"), Ok("/docs/user%2Fprofile".into()));
+assert_eq!(check_cache_deception("/docs/user%2Fprofile"), Ok("/docs/user%2Fprofile".into()));
+assert_ne!(check_cache_deception("/docs/user%2fprofile"), check_cache_deception("/docs/user/profile"));
 assert!(check_cache_deception("/account/settings/nonexistent.css").is_err());
 assert!(check_cache_deception("/account;v=1.png").is_err());
 assert!(check_cache_deception("/accountant/logo.css").is_ok());
@@ -124,25 +154,72 @@ println!("Web Cache Deception path guard verified");
 
 ### 4. تطبيع الاستعلام بقائمة سماح ضد `Parameter Cloaking` و`HPP`
 
-بعد قبول المسار، نطبّع معاملات الاستعلام بـ `BTreeMap` لحتمية الترتيب، ونرفض `;` (`Parameter Cloaking`) وتكرار أي مفتاح مسموح (`HPP`)، ونعيد ترميز `&` و`=` داخل القيم حتى لا يتصادم `lang=ar%26page%3D2` مع `lang=ar&page=2`:
+بعد قبول المسار، نطبّع معاملات الاستعلام داخل `BTreeMap` لضمان حتمية الترتيب في مفتاح الكاش.
+
+نفكّ ترميز كل مفتاح وقيمة طبقةً واحدةً فقط، ونرفض `;` و`#` والترميز المزدوج وأحرف التحكم وتكرار أي مفتاح مسموح (`HPP`).
+
+ثم نعيد ترميز المحارف غير المحجوزة (`&` إلى `%26` و`=` إلى `%3D`) حتى لا يتصادم `lang=ar%26page%3D2` مع `lang=ar&page=2`:
 
 ```rust
 use std::collections::BTreeMap;
 
+fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
+    let (b, mut out, mut changed, mut i) = (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let pair = input.get(i + 1..i + 3).ok_or("truncated %")?;
+            if !pair.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
+            out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
+            changed = true;
+            i += 3;
+        } else { out.push(b[i]); i += 1; }
+    }
+    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
+}
+
+fn encode_component(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0x0f) as usize]));
+        }
+    }
+    out
+}
+
 fn canonicalize_query(path: &str, query: Option<&str>, allowed: &[&str]) -> Result<String, &'static str> {
     let mut kept = BTreeMap::new();
     if let Some(q) = query {
-        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("Parameter Cloaking rejected"); }
+        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("Parameter Cloaking rejected");
+        }
         for pair in q.split('&').filter(|s| !s.is_empty()) {
-            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            if allowed.contains(&k) && kept.insert(k, v).is_some() { return Err("duplicate HPP param rejected"); }
+            let (rk, rv) = pair.split_once('=').unwrap_or((pair, ""));
+            let ((k, _), (v, _)) = (decode_once(rk)?, decode_once(rv)?);
+            if decode_once(&k)?.1 || decode_once(&v)?.1
+                || k.bytes().any(|b| b < 0x20 || b == 0x7f) || v.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
+                return Err("unsafe encoded query param");
+            }
+            if allowed.contains(&k.as_str()) && kept.insert(k, v).is_some() {
+                return Err("duplicate HPP param rejected");
+            }
         }
     }
-    let qs: Vec<String> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let qs: Vec<String> = kept
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v)))
+        .collect();
     Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
 }
 
 assert_eq!(canonicalize_query("/docs", Some("utm=1&lang=ar"), &["lang"]), Ok("/docs?lang=ar".into()));
+assert_eq!(canonicalize_query("/docs", Some("lang=ar%26page%3d2"), &["lang"]), Ok("/docs?lang=ar%26page%3D2".into()));
 assert!(canonicalize_query("/docs", Some("utm=1;cb=evil"), &["cb"]).is_err());
 assert!(canonicalize_query("/docs", Some("lang=ar&lang=en"), &["lang"]).is_err());
 println!("Cache query allowlist & HPP guard verified");
@@ -158,28 +235,40 @@ println!("Cache query allowlist & HPP guard verified");
 | **`Cache-Control`** (`RFC 9111 §5.2`) | تتبّع `"..."` والهروب `\"` / `\\`؛ ارفض بايتات التحكم والاقتباس غير المغلق والفاصلة المتدلية والتوكن غير الصالح | للاستجابات المصادَق عليها: اشترط `no-store` و `private` **بلا قيمة** (`has_value == false`)، وارفض `private="Set-Cookie"` و `no-store=1` و `public`/`s-maxage`/`max-age` |
 | **`Vary`** (`RFC 9110 §12.5.5` و `RFC 9111 §4.1`) | ارفض بايتات التحكم والعناصر الفارغة وأي توكن خارج `tchar` أو `*` **قبل** أي مطابقة | إذا صحّت الصيغة واحتوت `*` فإنها تغطي كل الترويسات المؤثّرة؛ وإلا يجب حضور جميع `influencing_headers` دون حساسية لحالة الأحرف؛ وترفض `"*, "` و `"*, Bad\r\nHeader"` |
 
-الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store, private"` جزء من القيمة وليست فاصلًا بين توجيهين؛ لذلك يفصل المحلّل التالي العناصر بتتبّع حالة الاقتباس `in_quotes` وهروب `\` بدل `split(',')`:
+الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store, private"` جزء من القيمة وليست فاصلًا بين توجيهين؛ لذلك يفصل المحلّل التالي العناصر بتتبّع حالة الاقتباس `in_quotes` وهروب `\` بدل `split(',')`، مع رفض بايتات التحكم وأي بايت غير ASCII (بدل التحويل المفسِد `b as char`) ورفض الفواصل المتدلية والعناصر الفارغة:
 
 ```rust
 fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
     let (mut items, mut cur, mut in_q, mut esc) = (Vec::new(), String::new(), false, false);
     for b in raw.bytes() {
-        if (b < 0x20 && b != b'\t') || b == 0x7f { return Err("control byte rejected"); }
-        if esc { cur.push(b as char); esc = false; continue; }
+        if !b.is_ascii() || (b < 0x20 && b != b'\t') || b == 0x7f {
+            return Err("non-ASCII or control byte rejected");
+        }
+        let ch = char::from(b);
+        if esc { cur.push(ch); esc = false; continue; }
         match b {
             b'\\' if in_q => esc = true,
             b'"' => { in_q = !in_q; cur.push('"'); }
-            b',' if !in_q => { items.push(cur.trim().to_string()); cur.clear(); }
-            _ => cur.push(b as char),
+            b',' if !in_q => {
+                let item = cur.trim();
+                if item.is_empty() { return Err("empty CSV item rejected"); }
+                items.push(item.to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
         }
     }
     if in_q || esc { return Err("unclosed quote or dangling escape"); }
-    items.push(cur.trim().to_string());
+    let tail = cur.trim();
+    if tail.is_empty() { return Err("trailing comma or empty header rejected"); }
+    items.push(tail.to_string());
     Ok(items)
 }
 
 let parts = split_quoted_csv(r#"no-cache="X-Foo, no-store, private", max-age=0"#).unwrap();
 assert_eq!(parts.len(), 2);
+assert!(split_quoted_csv("no-store, ").is_err());
+assert!(split_quoted_csv("no-store, café").is_err());
 println!("Quote-aware HTTP header splitter verified");
 // Quote-aware HTTP header splitter verified
 ```
@@ -363,7 +452,7 @@ println!("Pricing, NonZeroU32 & currency invariants verified");
 
 ### ج. منع تكديس القسائم والرصيد (`Coupon & Credit Stacking`)
 
-عند تطبيق الخصومات، يضمن حقل `discount: Option<AppliedDiscount>` وجود قسيمة حصرية واحدة كحد أقصى ويمنع انخفاض الفاتورة تحت الصفر:
+عند تطبيق الخصومات، يضمن حقل `discount: Option<AppliedDiscount>` وجود قسيمة حصرية واحدة كحد أقصى، وتستخدم `payable()` الضرب المفحوص **`checked_mul`** بدل `*` غير المفحوص لمنع أي فيضان عددي مع `saturating_sub` لمنع انخفاض الفاتورة تحت الصفر:
 
 ```rust
 #[derive(Clone, Copy)]
@@ -377,18 +466,24 @@ impl Checkout {
         self.discount = Some(d);
         Ok(())
     }
-    fn payable(&self) -> u64 {
+    fn payable(&self) -> Result<u64, &'static str> {
         match self.discount {
-            None => self.subtotal_cents,
-            Some(AppliedDiscount::ExclusivePercent(p)) => self.subtotal_cents - (self.subtotal_cents * u64::from(p)) / 100,
-            Some(AppliedDiscount::LoyaltyCents(off)) => self.subtotal_cents.saturating_sub(off),
+            None => Ok(self.subtotal_cents),
+            Some(AppliedDiscount::ExclusivePercent(p)) => {
+                let off = self.subtotal_cents.checked_mul(u64::from(p)).ok_or("discount overflow")? / 100;
+                Ok(self.subtotal_cents - off)
+            }
+            Some(AppliedDiscount::LoyaltyCents(off)) => Ok(self.subtotal_cents.saturating_sub(off)),
         }
     }
 }
 
 let mut cart = Checkout { subtotal_cents: 10_000, discount: None };
 assert!(cart.apply(AppliedDiscount::ExclusivePercent(20)).is_ok() && cart.apply(AppliedDiscount::LoyaltyCents(500)).is_err());
-println!("Anti-stacking discount policy verified: payable={}", cart.payable());
+assert_eq!(cart.payable(), Ok(8_000));
+let huge = Checkout { subtotal_cents: u64::MAX, discount: Some(AppliedDiscount::ExclusivePercent(20)) };
+assert!(huge.payable().is_err());
+println!("Anti-stacking discount policy verified: payable={}", cart.payable().unwrap());
 // Anti-stacking discount policy verified: payable=8000
 ```
 

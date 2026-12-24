@@ -29,7 +29,8 @@ for line in reader.lines() {
     }
 }
 assert_eq!(matched, 2);
-println!("matched={matched}"); // matched=2
+println!("matched={matched}");
+// matched=2
 ```
 
 الآن نُعمّم الفكرة نفسها داخل دالة عامة `filter_lines<R: BufRead, W: Write>` تستخدم `io::Result<usize>` و `?` وتفرّغ الكاتب بـ `writer.flush()?`، فتعمل الشيفرة نفسها مع ملف حقيقي أو `stdin` أو `Vec<u8>` في الذاكرة دون تعديل سطر واحد:
@@ -55,7 +56,8 @@ fn main() -> io::Result<()> {
     let mut out = Vec::new();
     let matched = filter_lines(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
     assert_eq!(matched, 2);
-    println!("matched={matched}"); // matched=2
+    println!("matched={matched}");
+    // matched=2
     Ok(())
 }
 ```
@@ -285,34 +287,37 @@ assert!(payload.starts_with('{'), "انكسر محلّل JSON/jq بسبب طبا
 
 - **منع OS Command Injection و Argument Injection:** استخدام `Command::new("grep").arg(user_input)` بدل `sh -c` يمنع حقن أوامر الصدفة (`; rm -rf /`)، لكنه **لا يمنع وحده ثغرة حقن الوسيطات (`Argument Injection`)** إذا مرّر المهاجم قيمة تبدأ بشرطة مثل `"--file=/etc/passwd"` أو `"-f"`! القاعدة الأمنية الإلزامية: مرّر دائمًا الفاصل **`"--"`** قبل أي وسيط موضعي غير موثوق (`Command::new("grep").arg("--").arg(user_pattern).arg(user_path)`).
 - **ثغرة ملفات `.bat`/`.cmd` على Windows (`CVE-2024-24576` — BatBadBut):** على Windows يستدعي تشغيل ملفات `.bat`/`.cmd` مترجم `cmd.exe` ضمنيًا مما أتاح حقن أوامر عبر الوسيطات؛ عالجتها Rust بتشديد الهروب والرفض في **Rust 1.77.2** ثم تحصين إضافي في **Rust 1.81.0** — ومع ذلك تجنّب تشغيل سكربتات batch بمدخلات غير موثوقة.
-### تفادي الـ Deadlock في الأنابيب (`Stdio::piped()` و `wait_with_output()`)
+### تفادي الـ Deadlock في الأنابيب (`Stdio::piped()` مقابل إعادة التوجيه عبر ملف)
 
-مخزن أنبوب النواة محدود (~64 KiB). فإذا كتبت حمولة ضخمة (مثل 1 MiB إلى `cat`) في `child.stdin` *قبل* استدعاء `child.wait_with_output()`، سيعلق الأب والابن في **Deadlock**؛ لأن `wait_with_output()` لا يبدأ تفريغ `stdout`/`stderr` إلا بعد انتهاء الكتابة بينما تمتلئ قناة المخرجات وتوقف العملية الفرعية.
+مخزن أنبوب النواة محدود (~64 KiB). فإذا كتبت حمولة ضخمة (مثل 256 KiB إلى `cat`) في `child.stdin` *قبل* استدعاء `child.wait_with_output()`، سيعلق الأب والابن في **Deadlock**؛ لأن `wait_with_output()` لا يبدأ تفريغ `stdout`/`stderr` إلا بعد انتهاء الكتابة بينما تمتلئ قناة المخرجات وتوقف العملية الفرعية.
 
-الحل المتزامن هو فصل الكتابة عن القراءة: انقل ملكية `child.stdin.take()` إلى خيط محصور عبر **`std::thread::scope`** ليكتب الحمولة ثم يُسقط المقبض مرسِلًا `EOF`، بينما يقرأ الخيط الرئيسي المخرجات بالتوازي عبر `wait_with_output()` (أو استخدم `tokio::process` في الكود غير المتزامن):
+لحل المشكلة على **خيط واحد متزامن** دون أي Deadlock، نكتب الحمولة أولًا في ملف مؤقت ثم نُعيد مؤشر القراءة لبدايته ونمرّره إلى العملية الفرعية عبر **`Stdio::from(file)`**، ثم نستدعي `output()` ليقرأ الابن من الملف مباشرةً بينما نلتقط مخرجاته بالكامل.
+
+أما إذا احتجت لتدفق مباشر عبر `Stdio::piped()` دون ملف وسيط، فستتعلم فصل الكتابة في خيط محصور بـ `std::thread::scope` في [4.1 الخيوط والقنوات](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) أو عبر `tokio::process` في [4.5 أنماط Tokio](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md):
 
 ```rust
-use std::io::{self, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::process::{Command, Stdio};
 
-fn pipe_through_cat(payload: &[u8]) -> io::Result<Vec<u8>> {
+fn feed_through_cat_via_file(payload: &[u8]) -> io::Result<Vec<u8>> {
     // ملاحظة منصة: `cat` أداة قياسية على Unix
-    let mut child = Command::new("cat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+    let path = std::env::temp_dir().join(format!("rl-pipe-demo-{}.bin", std::process::id()));
+    let mut input_file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    input_file.write_all(payload)?;
+    input_file.seek(SeekFrom::Start(0))?;
 
-    let mut stdin = child.stdin.take().expect("stdin مفعّل بـ Stdio::piped()");
-    let output = std::thread::scope(|s| -> io::Result<std::process::Output> {
-        let writer = s.spawn(move || -> io::Result<()> {
-            stdin.write_all(payload)?;
-            // إسقاط `stdin` هنا يُغلق الأنبوب ويرسل EOF إلى العملية الفرعية
-            Ok(())
-        });
-        let out = child.wait_with_output()?;
-        writer.join().expect("خيط الكتابة لم يذعر")?;
-        Ok(out)
-    })?;
+    let output = Command::new("cat")
+        .stdin(Stdio::from(input_file)) // يقرأ الابن من ملف لا من أنبوب 64 KiB ← بلا Deadlock!
+        .stdout(Stdio::piped())
+        .output();
+    let _ = fs::remove_file(&path);
+    let output = output?;
 
     assert!(output.status.success());
     Ok(output.stdout)
@@ -320,7 +325,7 @@ fn pipe_through_cat(payload: &[u8]) -> io::Result<Vec<u8>> {
 
 fn main() -> io::Result<()> {
     let big = vec![b'x'; 256 * 1024]; // أكبر بكثير من مخزن الأنبوب (64 KiB) — بلا Deadlock!
-    let echoed = pipe_through_cat(&big)?;
+    let echoed = feed_through_cat_via_file(&big)?;
     assert_eq!(echoed.len(), big.len());
     Ok(())
 }

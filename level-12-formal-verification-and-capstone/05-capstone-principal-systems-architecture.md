@@ -126,7 +126,8 @@ fn main() {
     assert_eq!(stack.push(9), Err(9)); // رفض صريح بدل OOM أو panic!
     assert_eq!(stack.pop(), Some(8));
     assert_eq!(stack.pop(), Some(7));
-    println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len()); // capstone core ok: seq=7 payload_len=2
+    println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len());
+    // capstone core ok: seq=7 payload_len=2
 }
 ```
 
@@ -330,7 +331,8 @@ fn main() {
     assert_eq!(encode_and_push(2, b"ok", &mut q, 2), Ok(()));
     assert_eq!(encode_and_push(3, b"ok", &mut q, 2), Err("backpressure: full"));
     assert_eq!(q, vec![1, 2]);
-    println!("capstone admission invariants verified"); // capstone admission invariants verified
+    println!("capstone admission invariants verified");
+    // capstone admission invariants verified
 }
 ```
 

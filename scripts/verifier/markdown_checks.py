@@ -3122,7 +3122,7 @@ def verify_pedagogical_ordering(
             and block_has_println
             and not is_error_block
             and not block_in_predict
-            and not _has_trailing_output_comment(body)
+            and not _has_println_output_comment(body)
         ):
             errors.append(
                 f"{rel_posix}:{block_start}: pedagogical-ordering lint: Lesson 1.1 `println!` "

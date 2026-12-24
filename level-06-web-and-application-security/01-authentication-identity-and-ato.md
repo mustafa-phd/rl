@@ -235,9 +235,9 @@ println!("logged token={tok}");
 // logged token=[REDACTED]
 ```
 
-وفي شيفرة الإنتاج، نستبدل المقارنة التعليمية بـ **`subtle::ConstantTimeEq`** (`verify_otp_ct` أدناه) لضمان عدم تسريب أي بايت عبر التوقيت.
+### التحقق ثابت الزمن لرموز `OTP` (إنتاج)
 
-كما يفرض محقّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، مع **`iat: u64` إلزاميًا** و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية (راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)):
+في شيفرة الإنتاج، لا نعتمد على المقارنة النصية العادية أو حلقة يدوية قد يختصرها المترجم؛ بل نستخدم سمة **`subtle::ConstantTimeEq`** لمقارنة رمز التحقق (`OTP`) أو أي سرّ قصير بزمن ثابت يمنع تسريب أي بايت عبر التوقيت:
 
 ```rust,ignore
 // [خارجي: يتطلب subtle = "2"]
@@ -247,6 +247,14 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
 ```
+
+### التحقق الصارم من `JWT` (`Validation::new` مقابل الفحوصات الصريحة)
+
+يخلط كثيرون بين ما يفرضه **`jsonwebtoken::Validation::new(alg)`** افتراضيًا وبين سياسة الإنتاج الكاملة. افتراضيًا، يثبّت `Validation::new` الخوارزمية المصرّح بها ويفحص `exp` فقط (بمهلة انحراف افتراضية `leeway = 60` ثانية)، لكنه **لا يُلزم** حضور `iat` أو `nbf` ولا يفحص `nbf < exp` أو `iat < exp` أو سقف عمر الرمز.
+
+لذلك تفرض سياسة الإنتاج في [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) (المفوَّضة إلى `token-primitives`) فحوصات صريحة إضافية فوق تثبيت الخوارزمية: تطبيع `header.typ` دون حساسية لحالة الأحرف (`at+jwt`)، وإلزام `iat: u64`، وضبط `leeway <= 30`.
+
+كما تتحقق من `nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية؛ راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) للتفاصيل الكاملة.
 
 **توقّع الخطأ القريب:** عند تمرير `&Session<Primary>` (قبل إتمام `MFA`) إلى دالة حساسة تشترط `&Session<StepUp>`، في أي مرحلة يُرفَض الخطأ؟
 
@@ -398,7 +406,8 @@ assert_eq!(g.verify(b"930174"), VerifyResult::LockedOrConsumed);
 let mut locked = OtpGuard::new(*b"930174", 3);
 for _ in 0..3 { assert_eq!(locked.verify(b"000000"), VerifyResult::Invalid); }
 assert_eq!(locked.verify(b"930174"), VerifyResult::LockedOrConsumed);
-println!("OtpGuard verified"); // OtpGuard verified
+println!("OtpGuard verified");
+// OtpGuard verified
 ```
 
 </details>

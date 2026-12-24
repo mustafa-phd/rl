@@ -63,8 +63,8 @@ fn main() {
     assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 10 }), GrpcStatus::DeadlineExceeded);
     assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::ResourceExhausted);
     println!("traces={} | grpc+tower ok", svc.traces.len());
+    // traces=3 | grpc+tower ok
 }
-// traces=3 | grpc+tower ok
 ```
 
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
@@ -542,8 +542,8 @@ fn main() {
     assert_eq!(wire[0], 0x00);
     assert_eq!(wire[5 + proto_msg.len()], 0x80);
     println!("protobuf varint & gRPC-Web framing ok ({} bytes)", wire.len());
+    // protobuf varint & gRPC-Web framing ok (29 bytes)
 }
-// protobuf varint & gRPC-Web framing ok (29 bytes)
 ```
 
 #### خطأ قريب 3: نسيان كشف `grpc-status` في `Access-Control-Expose-Headers` لـ `gRPC-Web`

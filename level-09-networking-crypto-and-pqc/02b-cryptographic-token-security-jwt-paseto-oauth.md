@@ -140,7 +140,8 @@ let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
 let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
 assert_eq!((pub_key.expected_alg(), hmac_key.expected_alg()), (PinnedAlg::EdDsa, PinnedAlg::Hs256));
 assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
-println!("key material redaction & zeroize-on-drop verified"); // key material redaction & zeroize-on-drop verified
+println!("key material redaction & zeroize-on-drop verified");
+// key material redaction & zeroize-on-drop verified
 ```
 
 ### الخطوة 1ب: تثبيت الخوارزمية عبر `KeyResolver` (`<'a, R: KeyResolver>`)
@@ -184,7 +185,8 @@ let key = resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" },
 assert_eq!((key.alg, key.byte_len), (PinnedAlg::EdDsa, 32));
 assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "none", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
 assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
-println!("key pinning resolver verified"); // key pinning resolver verified
+println!("key pinning resolver verified");
+// key pinning resolver verified
 ```
 
 ### الخطوة 2: التحقق الصفري النسخ من النوافذ الزمنية (`CapabilityLease<'a>`) ومطابقة بصمة 128-بت بزمن ثابت
@@ -195,7 +197,6 @@ println!("key pinning resolver verified"); // key pinning resolver verified
 
 ```rust
 #![forbid(unsafe_code)]
-
 #[derive(Clone, Copy)]
 enum ServiceScope<'a> { Exact(&'a str), AllowList(&'a [&'a str]) }
 
@@ -217,7 +218,6 @@ struct CapabilityLease<'a> {
     activates_at: Option<u64>,
     expires_at: u64,
 }
-
 struct LeasePolicy<'a> {
     trusted_authority: &'a str,
     service_name: &'a str,
@@ -263,7 +263,9 @@ assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::Allow
 assert_eq!(verify_capability_lease(&valid, &LeasePolicy { skew_budget_secs: 16, ..policy }), Err(LeaseError::SkewBudgetExceeded));
 assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_185, ..valid }, &policy), Err(LeaseError::LeaseExpired));
 assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid }, &policy), Err(LeaseError::InvertedWindow));
-println!("mTLS capability lease validation passed"); // mTLS capability lease validation passed
+assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
+println!("mTLS capability lease validation passed");
+// mTLS capability lease validation passed
 ```
 
 ولمطابقة بصمة 16 بايت (مثل النصف الأيسر 128-بت لـ `at_hash`/`nonce` في OIDC) دون خروج مبكر، نراكم الفروق عبر `fold` مع `black_box` (وفي الإنتاج نعتمد `subtle::ConstantTimeEq`):
@@ -278,7 +280,8 @@ fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
 
 assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
 assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
-println!("128-bit digest constant-time check passed"); // 128-bit digest constant-time check passed
+println!("128-bit digest constant-time check passed");
+// 128-bit digest constant-time check passed
 ```
 
 ### خطأ قريب (Near-Miss): منع خلط مفاتيح `RS256 -> HS256` وقت الترجمة
@@ -364,7 +367,8 @@ assert_eq!(left, [0x00, 0x02, b'a', b'b', 0x00, 0x01, b'c']);
 assert_eq!(right, [0x00, 0x01, b'a', 0x00, 0x02, b'b', b'c']);
 assert_ne!(left, right);
 assert_ne!(encode_kv_transcript(&[(b"v4.public.", b"admin")]), encode_kv_transcript(&[(b"v4.public.a", b"dmin")]));
-println!("Injective length-prefixed framing verified"); // Injective length-prefixed framing verified
+println!("Injective length-prefixed framing verified");
+// Injective length-prefixed framing verified
 ```
 
 > **حدود القياس:** يبرهن `encode_kv_transcript` مبدأ التباين بأزواج `(key, value)` وبادئة `u16` (`Big-Endian`) للإيجاز؛ أما `PAE` القياسي (`token_primitives::pae_encode` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) فيرمّز عدد القطع وطول كل قطعة بـ `u64` (`Little-Endian`) مع فحص فيضان الطول قبل التخصيص.
@@ -516,7 +520,8 @@ let m3 = frame_aad_envelope(4, b"ab", b"c", b"tenant:2").unwrap();
 assert_eq!(&m1[..2], &4u16.to_be_bytes());
 assert_ne!(m1, m2, "Length-prefixed AAD must prevent field boundary ambiguity");
 assert_ne!(m1, m3, "Context bytes must bind envelope to tenant");
-println!("frame_aad_envelope len = {}", m1.len()); // frame_aad_envelope len = 25
+println!("frame_aad_envelope len = {}", m1.len());
+// frame_aad_envelope len = 25
 ```
 
 </details>

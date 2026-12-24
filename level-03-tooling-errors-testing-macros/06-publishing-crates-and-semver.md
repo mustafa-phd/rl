@@ -30,7 +30,8 @@
 pub enum ApiError { Timeout, Unauthorized }
 
 assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
-println!("err={:?}", ApiError::Timeout); // err=Timeout
+println!("err={:?}", ApiError::Timeout);
+// err=Timeout
 ```
 
 ### 2. نموذج قواعد التوافق الدلالي (`SemVer`) في Cargo
@@ -274,7 +275,8 @@ fn describe(s: api::Status) -> &'static str {
     match s { api::Status::Ok => "ok", api::Status::RateLimited => "retry", _ => "other" }
 }
 assert_eq!((describe(api::Status::RateLimited), describe(api::Status::Maintenance)), ("retry", "other"));
-println!("{}", describe(api::Status::Ok)); // ok
+println!("{}", describe(api::Status::Ok));
+// ok
 ```
 
 </details>

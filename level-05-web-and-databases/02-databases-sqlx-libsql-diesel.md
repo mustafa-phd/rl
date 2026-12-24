@@ -47,8 +47,8 @@ fn main() {
     assert!(stmt.is_ready());
     assert_eq!(stmt.args[0], BindValue::Str("' OR '1'='1".into()));
     println!("safe sql={} | args={}", stmt.template, stmt.args.len());
+    // safe sql=SELECT id FROM accounts WHERE handle = $1 AND tier >= $2 | args=2
 }
-// safe sql=SELECT id FROM accounts WHERE handle = $1 AND tier >= $2 | args=2
 ```
 
 ### الاستخدام الفعلي في `sqlx` و `libsql` (Turso Embedded Replicas) و `Diesel` و `redb`

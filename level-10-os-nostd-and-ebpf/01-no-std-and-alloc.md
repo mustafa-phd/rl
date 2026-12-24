@@ -91,7 +91,8 @@ impl<const N: usize> Write for StackLog<N> {
 fn main() {
     let mut log = StackLog::<32>::new();
     write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
-    println!("{}", log.try_as_str().unwrap()); // boot: cpu=0 ok
+    println!("{}", log.try_as_str().unwrap());
+    // boot: cpu=0 ok
 }
 ```
 
@@ -461,7 +462,8 @@ fn main() {
     assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);
     assert_eq!(size_of::<Verified>(), 0);
     assert_send_sync::<SecureFrame<'_, Verified>>();
-    println!("sealed typestate ok"); // sealed typestate ok
+    println!("sealed typestate ok");
+    // sealed typestate ok
 }
 ```
 
@@ -543,7 +545,8 @@ fn main() {
     assert_eq!(log.as_bytes(), &[]);
     assert!(log.append_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
     assert_eq!(log.as_bytes(), &[0xAA, 0xBB, 0xCC, 0xDD]);
-    println!("stack log slice/reset ok"); // stack log slice/reset ok
+    println!("stack log slice/reset ok");
+    // stack log slice/reset ok
 }
 ```
 

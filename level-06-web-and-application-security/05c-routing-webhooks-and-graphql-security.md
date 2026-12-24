@@ -153,10 +153,12 @@ assert!(
 
 | هجوم `GraphQL` | حمولة الهجوم وآلية الاستغلال | الدفاع المعماري في Rust (`async-graphql` + حارس AST) |
 | --- | --- | --- |
-| **`Introspection` وتلميحات الحقول** | استعلام `__schema` أو حقل محرّف (`salry`) يُرجع `Did you mean "salary"?` لإعادة بناء المخطط | حجب أي حقل يبدأ بـ `__` عدا `__typename` وحجب `Did you mean ...` عبر `sanitize_graphql_error` |
+| **`Introspection` وتلميحات الحقول** | استعلام `__schema` أو حقل محرّف (`salry`) يُرجع `Did you mean "salary"?` لإعادة بناء المخطط | ضبط **`IntrospectionPolicy`** لحجب أي حقل يبدأ بـ `__` عدا `__typename`، وضبط **`FieldSuggestionPolicy`** لحجب `Did you mean ...` عبر `sanitize_graphql_error` |
 | **`Batching` و`Aliasing`** | مصفوفة من 500 عملية أو 500 اسم مستعار (`a1: verifyOtp(...)`) في طلب HTTP واحد لتخمين `OTP` | فرض `max_batch_size` + `max_aliases` + تطبيق Rate Limiting على مستوى **المحلّلات (`Resolvers`)** |
 | **المقاطع الدائرية والماسية والترقيم الضربي** | مقاطع دائرية `A -> B -> A`، أو **قنبلة مقاطع ماسية** تتضاعف إلى $2^{21}-1$ عقدة، أو `users(first: 10000) { posts(first: 10000) }` | فرض سقف العقد الموسَّعة (`max_expanded_nodes`) بمكدس صريح و`memo` بزمن $O(V+E)$ + **التكلفة الضربية** |
 | **غياب تفويض الحقل (`Field-Level Authz`)** | تفويض `user(id: 5)` فقط ونسيان حماية حقل `salary` أو `adminNotes` داخل نفس النوع `User` | تفويض صريح داخل **كل محلّل حقل (`Per-Resolver Guard`)** بمبدأ `Fail-Closed` |
+
+راجع التنفيذ الكامل لسياسات `IntrospectionPolicy` و`FieldSuggestionPolicy` ودالة `sanitize_graphql_error` في [`src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs).
 
 ### 1. كشف المقاطع الدائرية والماسية بمكدس صريح على الكومة ($O(1)$ Stack)
 
@@ -325,28 +327,32 @@ fn decode_once(input: &str) -> Option<(String, bool)> {
     Some((String::from_utf8(out).ok()?, ch))
 }
 
+fn is_safe_layer(s: &str) -> bool {
+    s.starts_with('/') && !s.starts_with("//")
+        && !s.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
+        && !s.chars().nth(1).is_some_and(|c| c == '/' || c == '\\' || c.is_control() || c.is_whitespace())
+}
+
 fn safe_relative_redirect(next: &str) -> Option<&str> {
+    if !is_safe_layer(next) { return None; }
     let mut cur = next.to_string();
     for _ in 0..4 {
-        if !cur.starts_with('/') || cur.starts_with("//")
-            || cur.chars().any(|c| c == '\\' || c.is_control() || (c.is_whitespace() && c != ' '))
-            || cur.chars().nth(1).is_some_and(|c| c == '/' || c == '\\' || c.is_control() || c.is_whitespace())
-        { return None; }
         let (decoded, ch) = decode_once(&cur)?;
         if !ch { return Some(next); }
+        if !is_safe_layer(&decoded) { return None; }
         cur = decoded;
     }
     (!decode_once(&cur)?.1).then_some(next)
 }
 
-for c in ["/dashboard", "/search?q=rust%20sec", "//evil.com", "/%5cevil.com", "/%255cevil.com", "/%c2%85/evil.com"] {
+for c in ["/dashboard", "/search?q=rust%20sec", "//evil.com", "/%5cevil.com", "/%25%25%255cevil.com", "/%c2%85/evil.com"] {
     println!("{c:?} => {:?}", safe_relative_redirect(c));
 }
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-يقبل **`Some("/dashboard")`** و **`Some("/search?q=rust%20sec")`** فقط ويرفض البقية (`None`). السبب: وفق **WHATWG URL Standard** تحوّل المتصفحات `\` إلى `/`، لذلك `/%5cevil.com` و`/%255cevil.com` ينقلبان إلى `//evil.com`، كما يُرفض `/%c2%85/evil.com` (حرف التحكم `U+0085`) عبر `char::is_control()` و`char::is_whitespace()`.
+يقبل **`Some("/dashboard")`** و **`Some("/search?q=rust%20sec")`** فقط ويرفض البقية (`None`). السبب: وفق **WHATWG URL Standard** تحوّل المتصفحات `\` إلى `/`، وبإعادة الفحص **بعد كل جولة `decode_once`** (بما فيها الجولة الرابعة) يُرفض `/%5cevil.com` و`/%25%25%255cevil.com` (الذي يفكّ إلى `/\evil.com` في الجولة الرابعة!)، كما يُرفض `/%c2%85/evil.com` (حرف التحكم `U+0085`) عبر `char::is_control()` و`char::is_whitespace()`.
 </details>
 
 ## تحدي

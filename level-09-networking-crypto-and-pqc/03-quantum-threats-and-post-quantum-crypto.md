@@ -538,7 +538,8 @@ assert_eq!(downgrade.accept(), Err("pqc downgrade rejected"));
 assert!(pqc_only.is_quantum_safe());
 assert_eq!(pqc_only.accept(), Err("incomplete hybrid handshake"));
 assert_eq!(hybrid.accept(), Ok(()));
-println!("hybrid downgrade-resistant policy verified"); // hybrid downgrade-resistant policy verified
+println!("hybrid downgrade-resistant policy verified");
+// hybrid downgrade-resistant policy verified
 ```
 
 </details>

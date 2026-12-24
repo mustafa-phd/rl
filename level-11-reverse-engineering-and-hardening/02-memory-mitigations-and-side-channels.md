@@ -90,7 +90,8 @@ fn main() {
     assert_eq!(spectre_read_window(&frame, 2, 5), None);
     assert_eq!(spectre_read_window(&frame, 2, sign_bit), None);
     assert_eq!(spectre_read_window(&frame, 2, usize::MAX), None);
-    println!("spectre window guard & constant-time lookup verified"); // spectre window guard & constant-time lookup verified
+    println!("spectre window guard & constant-time lookup verified");
+    // spectre window guard & constant-time lookup verified
 }
 ```
 
@@ -331,7 +332,8 @@ ct_swap(false, &mut x, &mut y);
 assert_eq!((x, y), (11, 22));
 ct_swap(true, &mut x, &mut y);
 assert_eq!((x, y), (22, 11));
-println!("ct_swap verified"); // ct_swap verified
+println!("ct_swap verified");
+// ct_swap verified
 ```
 
 > **تنبيه إنتاجي (`ct_swap`):** القناع اليدوي مع `std::hint::black_box` تعليمي فقط لأن LLVM قد يُعيد توليد فروع شرطية؛ راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، وفي الإنتاج اعتمد `subtle::Choice` و`ConditionallySelectable::conditional_swap` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).

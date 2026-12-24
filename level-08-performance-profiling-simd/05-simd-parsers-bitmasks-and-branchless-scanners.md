@@ -86,7 +86,8 @@ fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
 let hdrs = b"Host: example.com\r\nAccept: */*\r\n";
 let lines = scan_http_lines(hdrs);
 assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
-println!("http_lines={}", lines.len()); // http_lines=2
+println!("http_lines={}", lines.len());
+// http_lines=2
 ```
 
 #### التطبيق العملي ومختبر البداية
@@ -274,7 +275,8 @@ fn main() {
     let mask = classify_struct_64(&block);
     assert_eq!(mask, classify_struct_64_portable(&block));
     assert_eq!(mask.count_ones(), 6);
-    println!("struct_mask={mask:#018x}"); // struct_mask=0xc000000180008001
+    println!("struct_mask={mask:#018x}");
+    // struct_mask=0xc000000180008001
 }
 ```
 
@@ -331,7 +333,8 @@ assert_eq!(carry, 1);
 let next_esc = compute_escaped_mask_u64(1u64 << 0, &mut carry);
 assert_eq!(next_esc, 1u64 << 0);
 assert_eq!(carry, 0);
-println!("boundary_escape_ok"); // boundary_escape_ok
+println!("boundary_escape_ok");
+// boundary_escape_ok
 ```
 
 ---
@@ -496,7 +499,8 @@ fn pretokenize_64(input: &[u8]) -> Vec<&[u8]> {
 let text = "مرحبا 2026!".as_bytes();
 let toks = pretokenize_64(text);
 assert_eq!(toks, vec!["مرحبا".as_bytes(), b" 2026!"]); // لم تنقسم أي نقطة UTF-8 عربية
-println!("gigatoken_slices={}", toks.len()); // gigatoken_slices=2
+println!("gigatoken_slices={}", toks.len());
+// gigatoken_slices=2
 ```
 
 > **التطبيق الكامل واختبارات حدود 64 بايت:** راجع [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs) (جدولَي Nibble للفئات الأربع مع ترحيل عبر الكتل ومقارنة بايتًا لبايت ضد `tokenize_naive`) وقياسات الإنتاجية في [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs).
@@ -566,7 +570,8 @@ assert!(!validate_utf8_3lut(&[0xE0, 0x9F, 0xBF]));       // Overlong 3-byte
 assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]));       // UTF-16 Surrogate
 assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80])); // > U+10FFFF
 assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));       // مبتور عند النهاية
-println!("keiser_lemire_3lut_utf8_ok"); // keiser_lemire_3lut_utf8_ok
+println!("keiser_lemire_3lut_utf8_ok");
+// keiser_lemire_3lut_utf8_ok
 ```
 
 > **التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و `validate_utf8_portable` واختبارات التطابق مع `std::str::from_utf8`).
@@ -618,7 +623,8 @@ let end_mask = cdata_end_mask(eq_bitmask_64(&b1, b'>'), eq_bitmask_64(&b1, b']')
 let end_pos = 64 + end_mask.trailing_zeros() as usize; // الموضع 64 (`>`)
 let cdata_slice = &input[9..end_pos - 2]; // شريحة صفرية النسخ دون تخصيص String
 assert!(cdata_slice.windows(6).any(|w| w == b"<fake>"));
-println!("cdata_len={}", cdata_slice.len()); // cdata_len=53
+println!("cdata_len={}", cdata_slice.len());
+// cdata_len=53
 ```
 
 - **التطبيق الكامل وقياسات `criterion`:** راجع [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (تصنيف AVX2 + المحمول، أقنعة `prefix_xor_u64` للاقتباسات، وترحيل `<![CDATA[`/`]]>`/`<!--`/`-->` عبر حدود 64 بايت) وشغّل [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
@@ -705,7 +711,8 @@ for i in 0..3u8 {
     assert_eq!(tape[0].slice(&frame), &frame[..]);
 }
 assert_eq!(tape.capacity(), cap); // نفس السعة بلا أي تخصيص جديد
-println!("reused_cap={cap}"); // reused_cap=8
+println!("reused_cap={cap}");
+// reused_cap=8
 ```
 
 - **التطبيق المشترك والواجهات:** يوفّر [`lib.rs`](../examples/level-08-performance/src/lib.rs) النوع `SpanEntry<K>` و `SpanTape<K>`، وتكشف [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) (`scan_simd_into`) و [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (`scan_xml_simd_into`) و [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs) (`tokenize_simd_into`) واجهات إعادة الاستخدام.
@@ -766,7 +773,8 @@ fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
 
 assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
 assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
-println!("http_colon_ok"); // http_colon_ok
+println!("http_colon_ok");
+// http_colon_ok
 ```
 </details>
 

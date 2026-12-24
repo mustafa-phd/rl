@@ -54,11 +54,10 @@ fn main() {
     });
     assert_eq!(PEAK.load(Ordering::Relaxed), 92);
     println!("peak={}", PEAK.load(Ordering::Relaxed));
+    // peak=92
 }
-// peak=92
 ```
 
-- **`target.compare_exchange_weak(cur, candidate, success, failure) -> Result<u64, u64>`:** تُعيد `Ok(prev)` عند نجاح الاستبدال الذرّي أو `Err(actual)` بالقيمة الفعلية الحالية في الذاكرة لتحديث `cur` فورًا دون قراءة `load` إضافية.
 - **لماذا تُعدّ `atomic_max` خوارزمية `Lock-Free` حقيقية؟** لأن فشل `CAS` في خيط يعني حتمًا أن خيطًا آخر قد أنجز تقدّمًا فعليًا، فلا يمكن لتوقف خيط واحد أن يجمّد بقية الخيوط.
 - **الفرق الجوهري مع `SpinLock<T>` التالي:** رغم استخدام الذرّيات، يظل `SpinLock<T>` خوارزمية **حاجزة (Blocking)**؛ فإذا أوقف نظام التشغيل الخيط المالك للقفل، تدور بقية الخيوط في انتظار `Release`.
 
@@ -67,7 +66,7 @@ fn main() {
 يعتمد **`SpinLock<T>`** على الدوران بقراءة `Relaxed` (`TTAS`) لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل بـ `Ordering::Release` حتى عند `panic!`. قبل قراءة التنفيذ، لاحظ أربع لبنات صياغية تضمن سلامة الذاكرة في هذا البناء:
 
 - **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
-- **`_marker: PhantomData<&'a mut T>` في `SpinGuard<'a, T>`:** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فاحتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`). إضافة `PhantomData<&'a mut T>` تُلزم المترجم بأن يبقى الحارس `Send` متى كان `T: Send` ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لـ `std::sync::MutexGuard`.
+- **`_marker: PhantomData<&'a mut T>` في `SpinGuard<'a, T>`:** بدونها يجعل `&'a SpinLock<T>` الحارس `Sync` حتى لو كان `T: !Sync` (مثل `RefCell<i32>`). إضافتها تُلزم المترجم ببقاء `SpinGuard` `Sync` فقط عند `T: Sync` (مثل `std::sync::MutexGuard`)، لكنه يبقى **`Send` عند `T: Send`** لأن تحرير القفل الذرّي بـ `Release` بلا ارتباط بخيط مالك — بخلاف **`std::sync::MutexGuard<'_, T>`** الذي يكون **`!Send`** لأن أقفال النظام تشترط الفكّ على الخيط نفسه.
 - **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
 - **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
 
@@ -146,8 +145,8 @@ fn main() {
     let sum = *total.lock();
     assert_eq!(sum, 225);
     println!("sum={sum}");
+    // sum=225
 }
-// sum=225
 ```
 
 ### خطأ قريب (Near-Miss): مشاركة `&SpinGuard<'_, Cell<u64>>` عبر الخيوط (`E0277`)
@@ -274,8 +273,8 @@ fn main() {
     });
     assert_eq!(pt.read(), (50, 500));
     println!("seqlock={:?}", pt.read());
+    // seqlock=(50, 500)
 }
-// seqlock=(50, 500)
 ```
 
 - **أمان الكاتب وحجم العدّاد وخطر مجاعة القارئ في `Seqlock`:**

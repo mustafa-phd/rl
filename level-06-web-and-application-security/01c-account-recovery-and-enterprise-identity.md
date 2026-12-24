@@ -209,22 +209,6 @@ redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`, fo
   - **`LDAP`:** فرض `LDAPS` (`TLS 1.3`) أو `StartTLS` مع التحقق من الشهادة، ورفض `Anonymous Bind` و`Unauthenticated Bind` (كلمة مرور فارغة)، وتمرير معاملات البحث عبر تهريب `RFC 4515` لمنع `LDAP Injection`.
 - **ربط الحسابات (`Account Linking`) عبر `(iss, sub)` فقط** (كما فصّلناه في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)): معرّف الهوية الوحيد الثابت في `OIDC` هو الثنائية **`(iss, sub)`** (لأن `sub` فريد داخل `iss` واحد فقط). لا تربط حسابات المستخدمين أبدًا بناءً على `email` غير موثّق أو قابل لإعادة التخصيص في المؤسسات (عند استقالة موظف وإعادة منح بريده لموظف جديد، يرث الجديد حساب القديم إذا كان الربط بالبريد!).
 
-### 4. سياسات الأمان بتعدادات صريحة بدل الأعلام المنطقية (`bool`)
-
-كما منعنا خلط أغراض التذاكر عبر `ActionTicket<K>`، نمنع **أخطاء الأعلام المنطقية المعكوسة** عند حدود التحقق من الرموز والأصول. استدعاء مثل `parse_with_credentials("*", false)` أو `split_jwt_parts(tok, true)` يخفي نية القرار الأمني وراء `true`/`false`؛ إذا عكس المبرمج القيمة بالخطأ، قد يقبل توقيع `JWT` فارغًا أو يسمح بالبدل `*` مع بيانات الاعتماد (`CORS`).
-
-الحل الإنتاجي المطبَّق في `authority-primitives` و `token-primitives` هو استبدال كل علم منطقي أمني بتعداد `Copy` يشرح نفسه (`CorsCredentialsMode` و `SignatureRequirement` و `KidValidationMode`)، فلا يقبل المترجم إلا متغيرًا صريحًا لا لبس فيه:
-
-```rust
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CorsCredentialsMode { DisallowCredentials, AllowCredentials }
-
-fn allow_wildcard(mode: CorsCredentialsMode) -> bool { mode == CorsCredentialsMode::DisallowCredentials }
-
-println!("no_creds={} with_creds={}", allow_wildcard(CorsCredentialsMode::DisallowCredentials), allow_wildcard(CorsCredentialsMode::AllowCredentials));
-// no_creds=true with_creds=false
-```
-
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -311,7 +295,8 @@ assert!(v.register_device(42, "bad:sel", "v1").is_err() && v.register_device(42,
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
 assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
-println!("DeviceTokenVault verified"); // DeviceTokenVault verified
+println!("DeviceTokenVault verified");
+// DeviceTokenVault verified
 ```
 
 </details>

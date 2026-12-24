@@ -385,7 +385,8 @@ assert_eq!(validate_upload("avatar.png", &ok_png, 4096, 25_000_000), Ok(("image/
 assert!(validate_upload("evil.png", b"<svg onload=alert(1)>", 4096, 25_000_000).is_err());
 assert!(validate_upload("../pwn.png", &ok_png, 4096, 25_000_000).is_err());
 assert!(validate_upload("big.png", &ok_png, 16, 25_000_000).is_err());
-println!("Upload validator verified"); // Upload validator verified
+println!("Upload validator verified");
+// Upload validator verified
 ```
 
 </details>

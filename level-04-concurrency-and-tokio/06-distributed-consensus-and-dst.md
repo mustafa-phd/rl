@@ -97,8 +97,8 @@ fn main() {
     assert_eq!(run_a, run_b); // إعادة إنتاج حتمية 100% لنفس البذرة
     assert!(run_a.windows(2).all(|w| w[0].0 <= w[1].0));
     println!("DST schedule verified: delivered={}", run_a.len());
+    // DST schedule verified: delivered=3
 }
-// DST schedule verified: delivered=3
 ```
 
 ### الخطوة 2: آلة حالة عقدة `Raft` (الانتخاب، النسخ التدريجي، واختبار انحدار Fig.2)
@@ -203,8 +203,8 @@ fn main() {
     leader.handle(2, Rpc::AppendResp { term: 4, ok: true, matched: 1 }, 10, &mut out);
     assert_eq!((leader.commit, leader.id), (1, 0));
     println!("Raft Fig.2 & §5.4.2 invariants verified");
+    // Raft Fig.2 & §5.4.2 invariants verified
 }
-// Raft Fig.2 & §5.4.2 invariants verified
 ```
 
 > **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين لضبط النسخ والضغط في `src/raft_dst/node.rs` (المُعاد تصديرها عبر [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs)):
@@ -317,8 +317,10 @@ fn simulate(seed: u64) -> usize {
     let c: Vec<&Entry> = nodes.iter().filter(|n| n.commit >= 1).map(|n| &n.log[0]).collect();
     assert!(!c.is_empty() && c.windows(2).all(|w| w[0] == w[1]), "State Machine Safety"); c.len()
 }
-fn main() { println!("DST verified 40 deterministic multi-term seeds | committed_replicas={}", (1..=40).map(simulate).sum::<usize>()); }
-// DST verified 40 deterministic multi-term seeds | committed_replicas=200
+fn main() {
+    println!("DST verified 40 deterministic multi-term seeds | committed_replicas={}", (1..=40).map(simulate).sum::<usize>());
+    // DST verified 40 deterministic multi-term seeds | committed_replicas=200
+}
 ```
 
 ### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
@@ -558,8 +560,8 @@ fn main() {
     assert_eq!(honest_overlap(6, 5, 5, 1), Some(3)); // نصاب PBFT/HotStuff (n - f = 5)
     assert_eq!(honest_overlap(6, 5, 4, 1), Some(2)); // انقسام غير متماثل آمن
     println!("honest_overlap verified: (6, 5, 5, 1) -> {:?}", honest_overlap(6, 5, 5, 1));
+    // honest_overlap verified: (6, 5, 5, 1) -> Some(3)
 }
-// honest_overlap verified: (6, 5, 5, 1) -> Some(3)
 ```
 
 - **قاعدة الأمان (Safety):** أي نصابين `q_a` و `q_b` يضمنان عدم تضارب القرارات فقط عندما يحققان `q_a + q_b - n >= f + 1`، لأن طرح `f` عقدة بيزنطية يُبقي عقدة صادقة واحدة على الأقل تشهد على القرار السابق.
