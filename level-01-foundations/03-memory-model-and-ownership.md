@@ -86,8 +86,10 @@ fn main() {
 | **المتغيرات المحلية داخل نطاق `{ ... }`** | **عكسي (`LIFO`)** — آخر متغير يُعرَّف يُحرَّر أولًا (`third ← second ← first`) | المتغيرات اللاحقة قد تعتمد على موارد السابقة أو تستعير منها؛ ويطابق تفكيك إطارات المكدّس |
 | **حقول `struct` وعناصر `tuple` وعناصر المصفوفة `[T; N]`** | **بترتيب التصريح (`FIFO`)** — الحقل الأول يُحرَّر أولًا ثم الثاني فالثالث | إذا كان حقل تابع (مثل `session`/`cursor`) يحتاج بقاء حقل أساس (مثل `connection`/`pool`) حيًا أثناء هدمه، **صرّح بالتابع قبل الأساس** ليهدم التابع أولًا قبل إغلاق الأساس |
 
+لإثبات هذا الترتيب عمليًا، نعرّف هيكلًا بسيطًا **`struct Guard(String)`** (بنية مركّبة تغلّف قيمة `String`) ونربط به سلوك الهدم عبر **`impl Drop for Guard`** لطباعة رسالة عند لحظة التحرير (وسنفصّل الهياكل والسمات في المستوى 2):
+
 ```rust
-struct Guard(&'static str);
+struct Guard(String);
 
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -102,17 +104,17 @@ struct SessionBundle {
 }
 
 fn main() {
-    let _local_first = Guard("local_1");
-    let _local_second = Guard("local_2");
+    let _local_first = Guard(String::from("local_1"));
+    let _local_second = Guard(String::from("local_2"));
     {
         // حقول struct تُحرَّر بترتيب التصريح (FIFO): child_tx ثم parent_conn
         let bundle = SessionBundle {
-            child_tx: Guard("field_1_child_tx"),
-            parent_conn: Guard("field_2_parent_conn"),
+            child_tx: Guard(String::from("field_1_child_tx")),
+            parent_conn: Guard(String::from("field_2_parent_conn")),
         };
         println!("نشط: {} / {}", bundle.child_tx.0, bundle.parent_conn.0);
         // عناصر tuple والمصفوفة أيضًا بترتيب التصريح (FIFO)
-        let _pair = (Guard("tuple_0"), Guard("tuple_1"));
+        let _pair = (Guard(String::from("tuple_0")), Guard(String::from("tuple_1")));
         // يخرج `_pair` أولًا (LIFO للمحليات: tuple_0 ثم tuple_1)، ثم `bundle` (field_1 ثم field_2)
     }
     // عند نهاية main: يُحرَّر `_local_second` ثم `_local_first` (LIFO)

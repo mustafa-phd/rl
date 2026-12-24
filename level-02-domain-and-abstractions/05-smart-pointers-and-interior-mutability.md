@@ -246,7 +246,7 @@ fn main() {
 
 الاستثناء الوحيد المعترف به داخل المترجم هو **`std::cell::UnsafeCell<T>`** (بنية لغة خاصة — `lang item` — بصفر تكلفة حجمية `#[repr(transparent)]`):
 - وجود `UnsafeCell<T>` يخبر المترجم و LLVM بإيقاف افتراض «القراءة فقط» لبايتات `T` الداخلية.
-- **كل** أدوات التعديل الداخلي في Rust (`Cell`, `RefCell`, `Mutex`, `RwLock`, `OnceCell`, `Atomic*`) مبنية حصرًا فوق `UnsafeCell<T>`.
+- **كل** أدوات التعديل الداخلي في Rust (`Cell`, `RefCell`, `Mutex`, `RwLock`, `OnceCell`, `Atomic*`) مبنية حصرًا فوق `UnsafeCell<T>`. وفي المثال التعليمي التالي، تُشير كتلة **`unsafe { ... }`** إلى أن المبرمج — لا المترجم — يتحمّل إثبات شرط السلامة الموثّق في تعليق `// SAFETY:` عند فكّ المؤشر الخام `*self.inner.get()` (وسنفصّل قواعد `unsafe` والمؤشرات الخام بعمق في [المستوى 7](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md)).
 
 ```rust
 use std::cell::UnsafeCell;
