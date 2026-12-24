@@ -62,6 +62,7 @@ fn main() {
 ```
 
 ### خطأ قريب (Near-Miss 1): تمرير نوع غير `Send` (`Rc`) عبر حدود مهمة متزامنة
+<!-- verify: uncoded-compile-fail -->
 ```rust
 use std::rc::Rc;
 fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
@@ -81,6 +82,7 @@ fn main() {
 
 #### خطأ قريب (Near-Miss 2): الإمساك بـ `std::sync::MutexGuard` عبر نقطة `.await`
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 use std::sync::{Arc, Mutex};
 

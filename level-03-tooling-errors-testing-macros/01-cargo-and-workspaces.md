@@ -84,6 +84,7 @@ serde = { workspace = true, optional = true }
 
 ### خطأ قريب (Near-Miss)
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 #![deny(private_interfaces)] // منذ Rust 1.74.0 (RFC 2145)، تحذير private_interfaces يكون warn افتراضيًا!
 

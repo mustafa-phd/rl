@@ -384,6 +384,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
 
 ### خطأ قريب (Near-Miss)
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 macro_rules! make_fn {
     // ❌ استخدام محدد خاطئ: اسم الدالة يجب أن يكون `ident` وليس `expr`!

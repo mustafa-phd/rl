@@ -180,7 +180,7 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Reset() -> ! {
-    // SAFETY (نموذج توضيحي): حساب الأطوال بطرح العناوين الصحيحة يتفادى UB الناتج عن
+    // SAFETY: نموذج توضيحي للإقلاع — يحسب الأطوال بطرح العناوين الصحيحة لتفادي UB الناتج عن
     // `offset_from` عبر رموز رابط منفصلة، مع تفادي إنشاء مراجع Rust لذاكرة غير مهيّأة.
     unsafe {
         let data_len = (addr_of_mut!(_edata) as usize) - (addr_of_mut!(_sdata) as usize);
@@ -280,7 +280,10 @@ unsafe impl GlobalAlloc for BumpAlloc {
                 .compare_exchange_weak(cur, new_next, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
-                return unsafe { base_ptr.add(offset) };
+                // SAFETY: `offset + layout.size() <= HEAP_SIZE` محقّق أعلاه، والمؤشر مشتق من `base_ptr`
+                // للحفاظ على أصل المؤشر (Provenance) ضمن مخزن `self.heap` وبمحاذاة `layout.align()`.
+                let ptr = unsafe { base_ptr.add(offset) };
+                return ptr;
             }
         }
     }

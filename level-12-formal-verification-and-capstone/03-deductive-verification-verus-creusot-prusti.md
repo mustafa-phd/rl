@@ -100,11 +100,11 @@ verus! {
 
 ## برهان ثابت نظمي وأمني حقيقي في **Verus**: طابور حلقي + إذن خطّي (`Tracked`) + تسلسل رتيب
 
-في أنظمة الإنتاج والأمن، لا نبرهن دوال رياضية معزولة فحسب؛ بل نربط **الحالة التنفيذية (`exec`)** بـ **نموذج رياضي شبح (`Ghost<Seq<u64>>`)** و **إذن قدرة خطّي (`Tracked<ChannelLease>`)** بحيث يثبت Z3 لكل سعة `cap > 0` استحالة تجاوز الحدود أو الفيضان أو الكتابة دون إذن القناة الصحيح:
+في أنظمة الإنتاج والأمن، لا نبرهن دوال رياضية معزولة فحسب؛ بل نربط **الحالة التنفيذية (`exec`)** بـ **نموذج رياضي شبح (`Ghost<Seq<u64>>`)** و **إذن كتابة خطّي (`Tracked<WritePermit>`)** بحيث يثبت Z3 لكل سعة `cap > 0` استحالة تجاوز الحدود أو الفيضان أو الكتابة دون إذن القناة الصحيح:
 
-### الخطوة 1: إذن القدرة الخطّي (`ChannelLease`) والثابت التمثيلي (`well_formed`) والمُنشئ `new`
+### الخطوة 1: إذن الكتابة الخطّي (`WritePermit`) والثابت التمثيلي (`well_formed`) والمُنشئ `new`
 
-نُغلّف البنية داخل وحدة مغلقة `pub mod ring_buffer` ونخصّص زوج المورد الفريد `GhostVarAuth::new(())` داخليًا حتى يستحيل تزوير الإذن، مع برهان تأسيس الثابت `well_formed` عند البناء:
+نُغلّف البنية داخل وحدة مغلقة `pub mod ring_buffer` ونعرّف إذن الكتابة الخطّي (`pub tracked struct WritePermit { token: GhostVar<()> }` في [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)) ونخصّص زوج المورد الفريد `GhostVarAuth::new(())` داخليًا حتى يستحيل تزوير الإذن، مع برهان تأسيس الثابت `well_formed` عند البناء:
 
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang) — الملف الكامل في examples/level-12-verification/formal/verus_ring_buffer.rs]
@@ -114,11 +114,9 @@ pub mod ring_buffer {
     use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 
     verus! {
-    /// إذن قناة خطّي (0 بايت وقت التشغيل): يحتفظ برمز `GhostVar<()>` خاص داخل الوحدة
-    /// مقترن بسلطة `GhostVarAuth<()>` وحيدة فلا يُنسَخ ولا يُزوَّر ولا يُستنسَخ عبر طابور وهمي
-    pub tracked struct ChannelLease { token: GhostVar<()> }
-
-    impl ChannelLease {
+    // إذن الكتابة الخطّي `WritePermit` (0 بايت وقت التشغيل) يحتفظ برمز `GhostVar<()>` خاص داخل الوحدة
+    // مقترن بسلطة `GhostVarAuth<()>` وحيدة فلا يُنسَخ ولا يُزوَّر ولا يُستنسَخ عبر طابور وهمي
+    impl WritePermit {
         /// دالة مواصفات مغلقة: تتيح مطابقة الهوية في العقود دون كشف `GhostVar<()>` الخاص
         pub closed spec fn id(&self) -> Loc { self.token.id() }
     }
@@ -153,7 +151,7 @@ pub mod ring_buffer {
         pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
 
         /// إنشاء طابور فارغ مع تخصيص زوج قدرة فريد داخليًا (بلا معرف يختاره المستدعي!)
-        pub fn new(cap: usize) -> (res: (Self, Tracked<ChannelLease>))
+        pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
             requires cap > 0,
             ensures
                 res.0.well_formed(),
@@ -171,12 +169,12 @@ pub mod ring_buffer {
                 buf.push(0u64);
                 i += 1;
             }
-            let tracked (auth, lease_token) = GhostVarAuth::new(());
+            let tracked (auth, permit_token) = GhostVarAuth::new(());
             let rb = BoundedRingBuffer {
                 buf, cap, head: 0, len: 0, next_seq: 0,
                 model: Ghost(Seq::empty()), auth: Tracked(auth),
             };
-            (rb, Tracked(ChannelLease { token: lease_token }))
+            (rb, Tracked(WritePermit { token: permit_token }))
         }
     }
     }
@@ -187,7 +185,7 @@ pub mod ring_buffer {
 
 **نقطة فحص على الثابت التمثيلي قبل البرهان غير الخطي:**
 - **لماذا نغلق دوال المواصفات (`pub closed spec fn`)؟** إخفاء الحقول الخاصة وراء `view()` و`id_spec()` يمنع العقود الخارجية من الاعتماد على تفاصيل التمثيل الداخلي مع إبقاء `#[trigger]` جاهزًا لـ Z3.
-- **منع تزوير الإذن بـ `GhostVarAuth::new(())`:** توليد `Loc` فريد داخليًا يضمن استحالة إنشاء طابور وهمي يصدر `ChannelLease` مطابقًا لطابور آخر.
+- **منع تزوير الإذن بـ `GhostVarAuth::new(())`:** توليد `Loc` فريد داخليًا يضمن استحالة إنشاء طابور وهمي يصدر `WritePermit` مطابقًا لطابور آخر.
 - **تفكيك الحساب المعياري بـ `nonlinear_arith`:** داخل الكتلة نفسها `impl BoundedRingBuffer` (الملف الكامل في [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs))، نقسّم `(head + offset) % cap` إلى ثلاث حالات لإثبات عدم تصادم الذيل مع أي خانة حيّة، ثم نبرهن `allocate_seq` بلا فيضان.
 
 ```rust
@@ -217,10 +215,10 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 }
 
 /// دالة تنفيذية (exec fn): تخصيص رقم تسلسل رتيب بلا فيضان ومشروط بإذن خطّي
-pub fn allocate_seq(&mut self, Tracked(lease): Tracked<&ChannelLease>) -> (res: Option<u64>)
+pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
     requires
         old(self).well_formed(),
-        lease.id() == old(self).id_spec(),
+        permit.id() == old(self).id_spec(),
     ensures
         final(self).well_formed(),
         final(self).cap_spec() == old(self).cap_spec(),
@@ -245,9 +243,9 @@ pub fn allocate_seq(&mut self, Tracked(lease): Tracked<&ChannelLease>) -> (res: 
 
 **لماذا يُعد هذا النمط معيارًا في نوى الأنظمة والأمن؟**
 1. **حساب الذيل بلا فيضان (`tail = if len < cap - head { head + len } else { len - (cap - head) }`):** في التنفيذ الكامل داخل [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، لا نكتب `(head + len) % cap` لأن جمع `head + len` قد يفيض عند قيم `usize` القريبة من `usize::MAX`؛ بل نستخدم الطرح الآمن ثم نبرهن في كتلة `proof { ... }` تطابقه مع `slot_index(len)`.
-2. **فصل `Ghost<Seq<u64>>` عن زوج القدرة `GhostVarAuth<()>` / `GhostVar<()>`:** المتغير `model: Ghost<Seq<u64>>` نموذج FIFO قابل للنسخ تُقارَن به كل عملية `try_push`/`try_pop`، بينما يخصّص `BoundedRingBuffer::new(cap)` زوجًا خطيًا فريدًا عبر `GhostVarAuth::new(())` — فيحتفظ الطابور بـ `Tracked<GhostVarAuth<()>>` ويُغلَّف `GhostVar<()>` داخل `ChannelLease` — بحيث تشترط `try_push` و`allocate_seq` تطابق `lease.id() == old(self).id_spec()` مع **0 بايت** في الثنائي النهائي!
+2. **فصل `Ghost<Seq<u64>>` عن زوج القدرة `GhostVarAuth<()>` / `GhostVar<()>`:** المتغير `model: Ghost<Seq<u64>>` نموذج FIFO قابل للنسخ تُقارَن به كل عملية `try_push`/`try_pop`، بينما يخصّص `BoundedRingBuffer::new(cap)` زوجًا خطيًا فريدًا عبر `GhostVarAuth::new(())` — فيحتفظ الطابور بـ `Tracked<GhostVarAuth<()>>` ويُغلَّف `GhostVar<()>` داخل `WritePermit` — بحيث تشترط `try_push` و`allocate_seq` تطابق `permit.id() == old(self).id_spec()` مع **0 بايت** في الثنائي النهائي!
 3. **لماذا لا يكفي إغلاق الوحدة (`pub mod ring_buffer`) وحده لمنع تزوير الإذن؟**
-   - **ثغرة تمرير المعرّف خارجيًا:** لو أُخفي حقل `ghost channel_id: nat` داخل الوحدة لكن ظل المُنشئ يقبل معرفًا يختاره المستدعي (`BoundedRingBuffer::new(cap, Ghost(channel_id))`) مع كشف المعرف عبر `channel_spec()`، لاستطاع أي مستدعٍ خارجي لديه `&mut rb` استدعاء `BoundedRingBuffer::new(1, Ghost(rb.channel_spec()))` لإصدار `ChannelLease` ثانٍ مزوّر يطابق `rb` ويجتاز العقد!
+   - **ثغرة تمرير المعرّف خارجيًا:** لو أُخفي حقل `ghost channel_id: nat` داخل الوحدة لكن ظل المُنشئ يقبل معرفًا يختاره المستدعي (`BoundedRingBuffer::new(cap, Ghost(channel_id))`) مع كشف المعرف عبر `channel_spec()`، لاستطاع أي مستدعٍ خارجي لديه `&mut rb` استدعاء `BoundedRingBuffer::new(1, Ghost(rb.channel_spec()))` لإصدار `WritePermit` ثانٍ مزوّر يطابق `rb` ويجتاز العقد!
    - **الحل بتوليد مورد فريد داخليًا:** إزالة المعامل الخارجي وتوليد زوج `(GhostVarAuth<()>, GhostVar<()>)` داخليًا عبر `GhostVarAuth::new(())` يُنتج موقع مورد فريدًا (`vstd::resource::Loc`) لكل طابور، فلا يستطيع أي طابور وهمي مطابقة `rb.id_spec()`، بينما تضمن خصوصية `token: GhostVar<()>` وخطّية `Tracked` استحالة بناء الإذن أو نسخه خارج الوحدة.
 
 ### خطأ قريب (Near-Miss)

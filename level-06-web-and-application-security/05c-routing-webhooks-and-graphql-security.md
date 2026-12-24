@@ -32,76 +32,64 @@
 ```rust
 use std::collections::HashSet;
 
+#[derive(Debug, PartialEq, Eq)]
+enum WebhookReject { EmptyNonce, StaleTimestamp, InvalidMac, ReplayDetected }
+
+struct WebhookGuard<'a> { secret: &'a [u8], window_secs: u64, seen_nonces: HashSet<String> }
+
 // تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج استخدم
-// `WebhookVerifier` (`HMAC-SHA256` + `subtle` + `zeroize`) في `examples/level-06-web-security/src/protocol.rs`.
-fn webhook_mac(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> u64 {
+// `WebhookVerifier` (`HMAC-SHA256` + `subtle` + `zeroize`) في `examples/level-06-web-security/src/protocol/webhook.rs`.
+fn framed_mac(secret: &[u8], timestamp: i64, nonce: &str, raw_body: &[u8]) -> [u8; 8] {
     let ts_bytes = timestamp.to_be_bytes();
-    let nonce_len_bytes = (nonce.len() as u64).to_be_bytes();
-    let len_bytes = (raw_body.len() as u64).to_be_bytes();
+    let nonce_len = (nonce.len() as u64).to_be_bytes();
+    let body_len = (raw_body.len() as u64).to_be_bytes();
     let mut acc: u64 = 0xcbf29ce484222325;
-    for part in [secret, &ts_bytes, &nonce_len_bytes, nonce.as_bytes(), &len_bytes, raw_body] {
-        for &b in part {
-            acc ^= b as u64;
-            acc = acc.wrapping_mul(0x100000001b3);
-        }
+    for part in [secret, &ts_bytes, &nonce_len, nonce.as_bytes(), &body_len, raw_body] {
+        for &b in part { acc = (acc ^ u64::from(b)).wrapping_mul(0x100000001b3); }
     }
-    acc
+    acc.to_be_bytes()
 }
 
-fn verify_webhook(
-    secret: &[u8],
-    now_unix: i64,
-    timestamp: i64,
-    nonce: &str,
-    raw_body: &[u8],
-    provided_sig_hex: &str,
-    seen_nonces: &mut HashSet<String>,
-) -> Result<(), &'static str> {
-    if nonce.is_empty() {
-        return Err("webhook nonce must not be empty");
+// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
+// لأن `black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا ضد تحسينات LLVM.
+fn ct_eq_tag(expected: &[u8; 8], provided: &[u8]) -> bool {
+    let diff = expected.iter().zip(provided.iter())
+        .fold(0u8, |d, (&a, &b)| d | std::hint::black_box(a ^ b));
+    expected.len() == provided.len() && std::hint::black_box(diff) == 0
+}
+
+impl<'a> WebhookGuard<'a> {
+    fn new(secret: &'a [u8], window_secs: u64) -> Self {
+        Self { secret, window_secs, seen_nonces: HashSet::new() }
     }
-    if now_unix.abs_diff(timestamp) > 300 {
-        return Err("webhook timestamp outside 5m freshness window");
+
+    fn verify_webhook(
+        &mut self, now_unix: i64, timestamp: i64, nonce: &str, raw_body: &[u8], provided_tag: &[u8],
+    ) -> Result<(), WebhookReject> {
+        if nonce.is_empty() { return Err(WebhookReject::EmptyNonce); }
+        // `abs_diff` يتفادى فيضان الطرح عند طوابع زمنية خبيثة مثل `i64::MIN`
+        if now_unix.abs_diff(timestamp) > self.window_secs { return Err(WebhookReject::StaleTimestamp); }
+        let expected = framed_mac(self.secret, timestamp, nonce, raw_body);
+        if !ct_eq_tag(&expected, provided_tag) { return Err(WebhookReject::InvalidMac); }
+        if !self.seen_nonces.insert(nonce.to_string()) { return Err(WebhookReject::ReplayDetected); }
+        Ok(())
     }
-    let expected = format!("{:016x}", webhook_mac(secret, timestamp, nonce, raw_body));
-    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-    // لأن `black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا ضد تحسينات LLVM.
-    let diff = expected
-        .bytes()
-        .zip(provided_sig_hex.bytes())
-        .fold(0u8, |d, (a, b)| d | std::hint::black_box(a ^ b));
-    let ct_match = expected.len() == provided_sig_hex.len() && std::hint::black_box(diff) == 0;
-    if !ct_match {
-        return Err("invalid webhook HMAC over raw body");
-    }
-    if !seen_nonces.insert(nonce.to_string()) {
-        return Err("webhook nonce replay rejected");
-    }
-    Ok(())
 }
 
 fn main() {
-    let secret = b"whsec_prod_key";
-    let body = br#"{"event":"invoice.paid","amount":500}"#;
-    let ts = 1_760_000_000i64;
-    let sig = format!("{:016x}", webhook_mac(secret, ts, "evt_1", body));
-    let mut seen = HashSet::new();
-    let empty_nonce_sig = format!("{:016x}", webhook_mac(secret, ts, "", body));
-    assert_eq!(
-        verify_webhook(secret, ts + 20, ts, "", body, &empty_nonce_sig, &mut seen),
-        Err("webhook nonce must not be empty")
-    );
-    assert!(verify_webhook(secret, ts + 20, ts, "evt_1", body, &sig, &mut seen).is_ok());
-    assert!(verify_webhook(secret, ts + 25, ts, "evt_1", body, &sig, &mut seen).is_err());
-    assert_eq!(
-        verify_webhook(secret, ts + 26, ts, "evt_forged", body, &sig, &mut seen),
-        Err("invalid webhook HMAC over raw body")
-    );
-    assert!(verify_webhook(secret, ts + 400, ts, "evt_2", body, &sig, &mut seen).is_err());
+    let (secret, body, ts) = (b"whsec_prod_key", br#"{"event":"invoice.paid","amount":500}"#, 1_760_000_000i64);
+    let tag = framed_mac(secret, ts, "evt_1", body);
+    let mut guard = WebhookGuard::new(secret, 300);
+    let empty_tag = framed_mac(secret, ts, "", body);
+    assert_eq!(guard.verify_webhook(ts + 20, ts, "", body, &empty_tag), Err(WebhookReject::EmptyNonce));
+    assert_eq!(guard.verify_webhook(ts + 20, ts, "evt_1", body, &tag), Ok(()));
+    assert_eq!(guard.verify_webhook(ts + 25, ts, "evt_1", body, &tag), Err(WebhookReject::ReplayDetected));
+    assert_eq!(guard.verify_webhook(ts + 26, ts, "evt_forged", body, &tag), Err(WebhookReject::InvalidMac));
+    assert_eq!(guard.verify_webhook(ts + 400, ts, "evt_2", body, &tag), Err(WebhookReject::StaleTimestamp));
     let extreme_ts = ts.wrapping_sub(i64::MIN);
-    let extreme_sig = format!("{:016x}", webhook_mac(secret, extreme_ts, "evt_3", body));
-    assert!(verify_webhook(secret, ts, extreme_ts, "evt_3", body, &extreme_sig, &mut seen).is_err());
-    println!("Webhook raw-body HMAC + timestamp + nonce replay guard verified");
+    let extreme_tag = framed_mac(secret, extreme_ts, "evt_3", body);
+    assert_eq!(guard.verify_webhook(ts, extreme_ts, "evt_3", body, &extreme_tag), Err(WebhookReject::StaleTimestamp));
+    println!("WebhookGuard threat-model replay & constant-time MAC hardening verified");
 }
 ```
 
