@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{Fields, GenericArgument, ImplItem, Item, PathArguments, ReturnType, Type, Visibility};
 
-use super::{TypestateAuditFinding, TypestateAuditKind, simple_type_ident};
+use super::{TypestateAuditFinding, TypestateAuditKind, fn_block_items, simple_type_ident};
 
 struct SimpleStructInfo {
     in_non_sealed_mod: bool,
@@ -13,11 +13,11 @@ struct SimpleStructInfo {
 }
 
 fn collect_simple_structs(
-    items: &[Item],
+    items: &[&Item],
     in_non_sealed_mod: bool,
     out: &mut HashMap<String, SimpleStructInfo>,
 ) {
-    for item in items {
+    for &item in items {
         match item {
             Item::Struct(st) => {
                 if st.generics.params.is_empty()
@@ -41,7 +41,14 @@ fn collect_simple_structs(
                 if let Some((_, inner)) = &m.content {
                     let mname = m.ident.to_string();
                     let next_in = in_non_sealed_mod || (mname != "sealed" && mname != "private");
-                    collect_simple_structs(inner, next_in, out);
+                    let inner_refs: Vec<&Item> = inner.iter().collect();
+                    collect_simple_structs(&inner_refs, next_in, out);
+                }
+            }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty() {
+                    collect_simple_structs(&inner_refs, in_non_sealed_mod, out);
                 }
             }
             _ => {}
@@ -50,7 +57,7 @@ fn collect_simple_structs(
 }
 
 pub(super) fn check_paired_transitions(
-    items: &[Item],
+    items: &[&Item],
     require_inline_mod: bool,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
@@ -70,13 +77,13 @@ pub(super) fn check_paired_transitions(
 }
 
 fn scan_paired_impls(
-    items: &[Item],
+    items: &[&Item],
     simple_structs: &HashMap<String, SimpleStructInfo>,
     require_inline_mod: bool,
     reported: &mut HashSet<(String, String)>,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
-    for item in items {
+    for &item in items {
         match item {
             Item::Impl(imp) if imp.trait_.is_none() => {
                 let Some(src) = simple_type_ident(&imp.self_ty) else {
@@ -140,8 +147,21 @@ fn scan_paired_impls(
             }
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
+                    let inner_refs: Vec<&Item> = inner.iter().collect();
                     scan_paired_impls(
-                        inner,
+                        &inner_refs,
+                        simple_structs,
+                        require_inline_mod,
+                        reported,
+                        findings,
+                    );
+                }
+            }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty() {
+                    scan_paired_impls(
+                        &inner_refs,
                         simple_structs,
                         require_inline_mod,
                         reported,
@@ -179,7 +199,7 @@ fn unwrap_result_or_option_ident(ty: &Type) -> Option<String> {
     }
 }
 
-pub(super) fn check_sealed_markers(items: &[Item], findings: &mut Vec<TypestateAuditFinding>) {
+pub(super) fn check_sealed_markers(items: &[&Item], findings: &mut Vec<TypestateAuditFinding>) {
     let mut sealed_traits: HashSet<String> = HashSet::new();
     let mut sealed_impl_types: HashSet<String> = HashSet::new();
     collect_sealed_traits_and_impls(items, false, &mut sealed_traits, &mut sealed_impl_types);
@@ -191,30 +211,50 @@ pub(super) fn check_sealed_markers(items: &[Item], findings: &mut Vec<TypestateA
 }
 
 fn collect_sealed_traits_and_impls(
-    items: &[Item],
+    items: &[&Item],
     in_sealed_mod: bool,
     sealed_traits: &mut HashSet<String>,
     sealed_impl_types: &mut HashSet<String>,
 ) {
     // First pass: gather traits defined in `mod sealed` / `mod private`.
-    for item in items {
-        if let Item::Mod(m) = item {
-            let mname = m.ident.to_string();
-            let is_sealed = in_sealed_mod || mname == "sealed" || mname == "private";
-            if let Some((_, inner)) = &m.content {
-                if is_sealed {
-                    for sub in inner {
-                        if let Item::Trait(tr) = sub {
-                            sealed_traits.insert(tr.ident.to_string());
+    for &item in items {
+        match item {
+            Item::Mod(m) => {
+                let mname = m.ident.to_string();
+                let is_sealed = in_sealed_mod || mname == "sealed" || mname == "private";
+                if let Some((_, inner)) = &m.content {
+                    if is_sealed {
+                        for sub in inner {
+                            if let Item::Trait(tr) = sub {
+                                sealed_traits.insert(tr.ident.to_string());
+                            }
                         }
                     }
+                    let inner_refs: Vec<&Item> = inner.iter().collect();
+                    collect_sealed_traits_and_impls(
+                        &inner_refs,
+                        is_sealed,
+                        sealed_traits,
+                        sealed_impl_types,
+                    );
                 }
-                collect_sealed_traits_and_impls(inner, is_sealed, sealed_traits, sealed_impl_types);
             }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty() {
+                    collect_sealed_traits_and_impls(
+                        &inner_refs,
+                        in_sealed_mod,
+                        sealed_traits,
+                        sealed_impl_types,
+                    );
+                }
+            }
+            _ => {}
         }
     }
     // Second pass: gather `impl <sealed::Trait> for Marker`.
-    for item in items {
+    for &item in items {
         if let Item::Impl(imp) = item
             && let Some((_, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()
@@ -244,12 +284,12 @@ fn collect_sealed_traits_and_impls(
 }
 
 fn check_public_constructible_markers(
-    items: &[Item],
+    items: &[&Item],
     sealed_impl_types: &HashSet<String>,
     reported: &mut HashSet<String>,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
-    for item in items {
+    for &item in items {
         match item {
             Item::Struct(st) => {
                 if matches!(st.vis, Visibility::Inherited) {
@@ -284,8 +324,20 @@ fn check_public_constructible_markers(
             }
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
+                    let inner_refs: Vec<&Item> = inner.iter().collect();
                     check_public_constructible_markers(
-                        inner,
+                        &inner_refs,
+                        sealed_impl_types,
+                        reported,
+                        findings,
+                    );
+                }
+            }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty() {
+                    check_public_constructible_markers(
+                        &inner_refs,
                         sealed_impl_types,
                         reported,
                         findings,

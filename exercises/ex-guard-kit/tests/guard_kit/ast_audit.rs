@@ -385,10 +385,170 @@ fn fixture() {
     assert_eq!(lex.literal_spans.len(), 1);
 }
 
+fn test_unwrapped_snippet_typestate_and_batch_verifier_audits() {
+    // 1. Unwrapped typestate snippet (bare `let` forces wrapper `fn __ex_guard_audit_snippet()`)
+    //    Line 1: let _seed = 1u8;
+    //    Line 2: use std::marker::PhantomData;
+    //    Line 3: pub struct Unverified;
+    //    Line 4: pub struct Token<S> {
+    //    Line 5:     pub raw: String,
+    //    Line 6:     _state: PhantomData<S>,
+    //    Line 7: }
+    let unwrapped_ts = concat!(
+        "let _seed = 1u8;\n",
+        "use std::marker::PhantomData;\n",
+        "pub struct Unverified;\n",
+        "pub struct Token<S> {\n",
+        "    pub raw: String,\n",
+        "    _state: PhantomData<S>,\n",
+        "}\n",
+    );
+
+    // 2. Unwrapped snippet with sibling `mod sealed` inside the wrapper
+    //    Line 1: let _seed = 1u8;
+    //    Line 2: use std::marker::PhantomData;
+    //    Line 3: mod sealed { pub trait Sealed {} impl Sealed for super::Active {} }
+    //    Line 4: use sealed::Sealed;
+    //    Line 5: pub struct Active;
+    //    Line 6: pub struct Handle<S: Sealed> { _s: PhantomData<fn() -> S> }
+    let unwrapped_sealed_sibling = concat!(
+        "let _seed = 1u8;\n",
+        "use std::marker::PhantomData;\n",
+        "mod sealed { pub trait Sealed {} impl Sealed for super::Active {} }\n",
+        "use sealed::Sealed;\n",
+        "pub struct Active;\n",
+        "pub struct Handle<S: Sealed> { _s: PhantomData<fn() -> S> }\n",
+    );
+
+    // 3. Unwrapped verifier snippet (bare `let` + unsealed `*Verifier` trait + forbidden secret derive)
+    //    Line 1: let _seed = 1u8;
+    //    Line 2: pub trait OpenAuthVerifier { fn verify(&self) -> bool; }
+    //    Line 3: #[derive(Debug)]
+    //    Line 4: pub struct ApiCred { secret: String }
+    let unwrapped_verifier = concat!(
+        "let _seed = 1u8;\n",
+        "pub trait OpenAuthVerifier { fn verify(&self) -> bool; }\n",
+        "#[derive(Debug)]\n",
+        "pub struct ApiCred { secret: String }\n",
+    );
+
+    // 4. Truly broken syntax in batch verifier mode still reports `parse_error`.
+    let broken_verifier = "fn broken( { invalid";
+
+    let mut manifest = String::from("{\"requests\":[");
+    for (idx, (id, src, checks)) in [
+        ("unwrapped:ts", unwrapped_ts, "[\"typestate\"]"),
+        (
+            "unwrapped:sealed",
+            unwrapped_sealed_sibling,
+            "[\"typestate\"]",
+        ),
+        ("unwrapped:verifier", unwrapped_verifier, "[\"verifier\"]"),
+        ("broken:verifier", broken_verifier, "[\"verifier\"]"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        if idx > 0 {
+            manifest.push(',');
+        }
+        manifest.push_str("{\"id\":");
+        ex_guard_kit::json_mini::push_json_str(&mut manifest, id);
+        manifest.push_str(",\"source\":");
+        ex_guard_kit::json_mini::push_json_str(&mut manifest, src);
+        manifest.push_str(",\"checks\":");
+        manifest.push_str(checks);
+        manifest.push_str(
+            ",\"options\":{\"require_inline_mod\":true,\"check_sealed_unit_markers\":true}}",
+        );
+    }
+    manifest.push_str("]}");
+
+    let (code, stdout, stderr) = run_cli(&["--batch-stdin"], Some(&manifest));
+    assert_eq!(code, 0, "batch mode failed: {stderr}");
+    let val = parse_json(&stdout).expect("parse batch json");
+    let results = val
+        .get("results")
+        .and_then(JsonValue::as_array)
+        .expect("results array");
+    assert_eq!(results.len(), 4);
+
+    fn finding_pairs(findings: &[JsonValue]) -> Vec<(&str, i64)> {
+        findings
+            .iter()
+            .map(|f| {
+                let kind = f.get("kind").and_then(JsonValue::as_str).unwrap_or("");
+                let line = match f.get("line") {
+                    Some(JsonValue::Number(n)) => *n,
+                    _ => -1,
+                };
+                (kind, line)
+            })
+            .collect()
+    }
+
+    // Check 1: unwrapped typestate findings & exact original line numbers
+    let ts_findings = results[0]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("ts findings");
+    assert_eq!(
+        ts_findings.len(),
+        4,
+        "expected 4 typestate findings on unwrapped snippet: {ts_findings:?}"
+    );
+    let ts_pairs = finding_pairs(ts_findings);
+    assert!(ts_pairs.contains(&("typestate_unencapsulated_struct", 4)));
+    assert!(ts_pairs.contains(&("typestate_public_field", 4)));
+    assert!(ts_pairs.contains(&("typestate_unsealed_bound", 4)));
+    assert!(ts_pairs.contains(&("typestate_covariant_phantom", 6)));
+
+    // Check 2: sibling `mod sealed` inside wrapper is respected, line numbers are exact
+    let sealed_findings = results[1]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("sealed findings");
+    let sealed_pairs = finding_pairs(sealed_findings);
+    assert!(
+        !sealed_pairs
+            .iter()
+            .any(|(k, _)| *k == "typestate_unsealed_bound"),
+        "sibling mod sealed must not emit typestate_unsealed_bound: {sealed_pairs:?}"
+    );
+    assert!(sealed_pairs.contains(&("typestate_public_marker", 5)));
+    assert!(sealed_pairs.contains(&("typestate_unencapsulated_struct", 6)));
+
+    // Check 3: unwrapped batch verifier emits real findings with exact original line numbers
+    let verifier_findings = results[2]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("verifier findings");
+    assert_eq!(
+        verifier_findings.len(),
+        2,
+        "expected 2 verifier findings on unwrapped snippet: {verifier_findings:?}"
+    );
+    let verifier_pairs = finding_pairs(verifier_findings);
+    assert!(verifier_pairs.contains(&("unsealed_verifier_trait", 2)));
+    assert!(verifier_pairs.contains(&("forbidden_secret_derive", 4)));
+
+    // Check 4: truly broken syntax still reports parse_error
+    let broken_findings = results[3]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("broken findings");
+    assert_eq!(broken_findings.len(), 1);
+    assert_eq!(
+        broken_findings[0].get("kind").and_then(JsonValue::as_str),
+        Some("parse_error")
+    );
+}
+
 pub fn run() {
     test_pass_attribution_and_independent_parse_errors();
     test_aliased_phantom_data_typestate_bypasses();
     test_jwt_claims_qualified_string_and_usize();
     test_security_audit_rules();
     test_exercise_ast_inspection_and_batch_mode();
+    test_unwrapped_snippet_typestate_and_batch_verifier_audits();
 }

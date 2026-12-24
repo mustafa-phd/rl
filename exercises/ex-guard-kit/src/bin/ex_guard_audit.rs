@@ -301,25 +301,32 @@ fn audit_snippet_safety(raw_src: &str) -> Vec<JsonFinding<'static>> {
         .collect()
 }
 
-fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding<'static>> {
-    let (line_offset, parsed) = match ParsedSource::parse(raw_src) {
-        Ok(p) => (0usize, p),
+fn parse_lenient_for_verifier(raw_src: &str) -> Result<(usize, ParsedSource), String> {
+    match ParsedSource::parse(raw_src) {
+        Ok(p) => Ok((0usize, p)),
         Err(orig_err) => {
             let wrapped = format!("fn __ex_guard_audit_snippet() {{\n{raw_src}\n}}\n");
             match ParsedSource::parse(&wrapped) {
-                Ok(p) => (1usize, p),
-                Err(_) => {
-                    return vec![JsonFinding {
-                        file: "<stdin>",
-                        line: 1,
-                        kind: "parse_error",
-                        item_name: String::new(),
-                        forbidden_derives: Vec::new(),
-                        detail: orig_err,
-                        audit: "verifier",
-                    }];
-                }
+                Ok(p) => Ok((1usize, p)),
+                Err(_) => Err(orig_err),
             }
+        }
+    }
+}
+
+fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding<'static>> {
+    let (line_offset, parsed) = match parse_lenient_for_verifier(raw_src) {
+        Ok(pair) => pair,
+        Err(orig_err) => {
+            return vec![JsonFinding {
+                file: "<stdin>",
+                line: 1,
+                kind: "parse_error",
+                item_name: String::new(),
+                forbidden_derives: Vec::new(),
+                detail: orig_err,
+                audit: "verifier",
+            }];
         }
     };
 
@@ -574,8 +581,8 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         }
 
         if want("verifier") {
-            match ParsedSource::parse(&raw_src) {
-                Ok(vp) => {
+            match parse_lenient_for_verifier(&raw_src) {
+                Ok((line_offset, vp)) => {
                     for f in audit_parsed_verifiers(&vp) {
                         let kind = match f.kind {
                             VerifierAuditKind::UnsealedVerifierTrait => "unsealed_verifier_trait",
@@ -583,7 +590,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                         };
                         findings.push(JsonFinding {
                             file: id,
-                            line: f.line,
+                            line: f.line.saturating_sub(line_offset).max(1),
                             kind,
                             item_name: f.item_name,
                             forbidden_derives: f.forbidden_derives,
