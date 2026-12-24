@@ -547,19 +547,36 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
     authz.register("Admin", "auditLogs", FieldAuthzRule::AdminOnly);
 
-    assert!(authz.authorize_field("User", "name", false, false).is_ok());
-    assert!(authz.authorize_field("User", "salary", false, true).is_ok());
-    assert!(authz.authorize_field("User", "salary", true, false).is_ok());
+    let anon = ActorContext::anonymous();
+    let owner = ActorContext::member("user-42").unwrap();
+    let other = ActorContext::member("user-99").unwrap();
+    let admin = ActorContext::admin("admin-1").unwrap();
+
+    assert!(
+        authz
+            .authorize_field("User", "name", &anon, Some("user-42"))
+            .is_ok()
+    );
+    assert!(
+        authz
+            .authorize_field("User", "salary", &owner, Some("user-42"))
+            .is_ok()
+    );
+    assert!(
+        authz
+            .authorize_field("User", "salary", &admin, Some("user-42"))
+            .is_ok()
+    );
     assert_eq!(
-        authz.authorize_field("User", "salary", false, false),
+        authz.authorize_field("User", "salary", &other, Some("user-42")),
         Err(GraphQlError::FieldUnauthorized)
     );
     assert_eq!(
-        authz.authorize_field("Admin", "auditLogs", false, true),
+        authz.authorize_field("Admin", "auditLogs", &owner, Some("user-42")),
         Err(GraphQlError::FieldUnauthorized)
     );
     assert_eq!(
-        authz.authorize_field("User", "unregisteredSecret", true, true),
+        authz.authorize_field("User", "unregisteredSecret", &admin, Some("admin-1")),
         Err(GraphQlError::FieldUnauthorized)
     );
 }

@@ -151,23 +151,23 @@ fn strict_cors_layer() -> CorsLayer {
 > **ملاحظة حول التوقيع:** ربط الطول قبل كل حقل (`len(session_id) || session_id || len(nonce) || nonce`) يمنع هجوم دمج الحدود (`Canonicalization Collision` مثل `"ab"+"c"` مقابل `"a"+"bc"`).
 
 - **قاعدة `CORS` الذهبية مع الاعتمادات:** لا تعكس ترويسة `Origin` ديناميكيًا ولا تقبل `"null"` أبدًا عند تفعيل `allow_credentials(true)`.
-- **توقّع الخطأ القريب (`CSWSH`):** لا يفرض المتصفح سياسة `Same-Origin` على مصافحة ترقية `WebSocket`؛ كيف يمنع نوع `VerifiedOrigin` نسيان فحص `Origin` وقت الترجمة؟
+- **توقّع الخطأ القريب (قنوات البث والتدفق عابرة الأصول):** لا يفرض المتصفح سياسة `Same-Origin` على مصافحات القنوات الحية مثل `WebSocket`؛ كيف يمنع نوع مستقل مثل `TrustedSseOrigin` نسيان فحص `Origin` وقت الترجمة قبل فتح قناة أحداث (`SSE`)؟
 
-### خطأ قريب (Near-Miss): تمرير سلسلة غير موثوقة مكان أصل `VerifiedOrigin`
+### خطأ قريب (Near-Miss): تمرير سلسلة غير موثوقة مكان أصل `TrustedSseOrigin`
 
 ```rust
-struct VerifiedOrigin(String); // يُبنى فقط عبر دالة verify_origin بعد الفحص الصارم
+struct TrustedSseOrigin(String); // يُبنى فقط عبر دالة تحقق صارمة من قائمة السماح
 
-fn accept_websocket_upgrade(_origin: VerifiedOrigin) {}
+fn accept_sse_stream(_origin: TrustedSseOrigin) {}
 
 fn main() {
     let raw_origin_header = "https://evil.com".to_string();
-    // ❌ محاولة ترقية اتصال WebSocket بتمرير ترويسة Origin الخام دون التحقق منها (CSWSH!)
-    accept_websocket_upgrade(raw_origin_header); // E0308: expected `VerifiedOrigin`, found `String`
+    // ❌ محاولة فتح قناة بث أحداث (SSE) بتمرير ترويسة Origin الخام دون التحقق منها!
+    accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, found `String`
 }
 ```
 
-**لماذا يفشل؟** إجبار نقطة ترقية `WebSocket` على قبول نوع `VerifiedOrigin` فقط يجعل نسيان فحص ترويسة `Origin` — وهو السبب الجذري لثغرة **CSWSH** — خطأ ترجمة لا يمكن نشره!
+**لماذا يفشل؟** إجبار نقطة فتح قناة البث على قبول نوع `TrustedSseOrigin` فقط يجعل نسيان فحص ترويسة `Origin` — وهو المبدأ الدفاعي نفسه ضد **CSWSH** عند ترقية `WebSocket` — خطأ ترجمة لا يمكن نشره!
 
 ---
 

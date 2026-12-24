@@ -44,9 +44,9 @@ pub use concurrency::{
     AtomicQuotaGuard, IdempotentReservationGuard, ReservationError, ReservationOutcome,
 };
 pub use graphql::{
-    FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport, GraphQlError, GraphQlLimits, GraphQlPolicy,
-    GraphQlStats, check_graphql_budget, sanitize_graphql_error, validate_graphql_batch,
-    validate_graphql_document, validate_graphql_document_with_variables,
+    ActorContext, ActorRole, FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport, GraphQlError,
+    GraphQlLimits, GraphQlPolicy, GraphQlStats, check_graphql_budget, sanitize_graphql_error,
+    validate_graphql_batch, validate_graphql_document, validate_graphql_document_with_variables,
 };
 pub use redirect::{RedirectError, validate_safe_redirect, validate_safe_redirect_with_ports};
 pub use smuggling::{
