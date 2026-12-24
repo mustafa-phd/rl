@@ -1,0 +1,13 @@
+[package]
+name = "redact-primitives"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+rl-alloc-counter = { path = "../rl-alloc-counter" }
+
+[lints]
+workspace = true

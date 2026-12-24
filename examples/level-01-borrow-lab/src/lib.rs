@@ -148,7 +148,7 @@ mod tests {
 
         let colon = redact_token("header token: bearer_secret_42, region=eu");
         assert!(!colon.contains("bearer_secret_42"));
-        assert_eq!(colon, "header token:[REDACTED], region=eu");
+        assert_eq!(colon, "header token: [REDACTED], region=eu");
     }
 
     #[test]
@@ -238,7 +238,10 @@ mod tests {
         let unicode_before_colon = redact_token("header token\u{2009}:\u{00A0}sec456, region=eu");
         assert!(matches!(unicode_before_colon, Cow::Owned(_)));
         assert!(!unicode_before_colon.contains("sec456"));
-        assert_eq!(unicode_before_colon, "header token:[REDACTED], region=eu");
+        assert_eq!(
+            unicode_before_colon,
+            "header token\u{2009}:\u{00A0}[REDACTED], region=eu"
+        );
 
         // لا يجوز عبور نهاية السطر (\n أو \r) لحجب السطر التالي.
         let newline_boundary = redact_token("token=\nnext=ok");
@@ -339,5 +342,67 @@ malformed_line_without_delimiters
         };
         let narrowed: CovariantNonNull<'_, &str> = shrink_covariant(wrapper);
         assert_eq!(narrowed.ptr, NonNull::dangling());
+    }
+
+    #[test]
+    fn redact_token_hardens_json_arrays_nested_objects_multiline_and_quoted_auth() {
+        // 1) مصفوفات JSON وكائنات متداخلة تحت مفاتيح حساسة
+        let arr = redact_token(r#"{"secrets": ["s1", "s2"], "public": "ok"}"#);
+        assert!(!arr.contains("s1"));
+        assert!(!arr.contains("s2"));
+        assert_eq!(arr, r#"{"secrets": "[REDACTED]", "public": "ok"}"#);
+
+        let nested = redact_token(r#"{"secret": {"value": "top_secret"}, "ok": true}"#);
+        assert!(!nested.contains("top_secret"));
+        assert_eq!(nested, r#"{"secret": "[REDACTED]", "ok": true}"#);
+
+        // كائن خارجي غير حساس يستمر بالنزول للمفاتيح الحساسة الداخلية فقط
+        let outer = redact_token(r#"{"outer": {"api_key": "k_99", "user": "alice"}}"#);
+        assert_eq!(
+            outer,
+            r#"{"outer": {"api_key": "[REDACTED]", "user": "alice"}}"#
+        );
+
+        // 2) JSON متعدد الأسطر وهروب الفواصل داخل السلاسل
+        let multiline = redact_token("{\"secret\":\n  \"top_secret\"}");
+        assert!(!multiline.contains("top_secret"));
+        assert_eq!(multiline, "{\"secret\":\n  \"[REDACTED]\"}");
+
+        let escaped =
+            redact_token(r#"{"secrets": ["a]b", "{\"x\": \"y\\\"z\\\\\"}"], "public": "ok"}"#);
+        assert!(!escaped.contains("a]b"));
+        assert_eq!(escaped, r#"{"secrets": "[REDACTED]", "public": "ok"}"#);
+
+        // 3) حاويات تالفة أو غير مغلقة تفشل بأمان دون panic أو تسريب
+        let unclosed = redact_token(r#"{"secrets": ["s1", "s2""#);
+        assert!(!unclosed.contains("s1"));
+        assert!(!unclosed.contains("s2"));
+        assert_eq!(unclosed, r#"{"secrets": "[REDACTED]""#);
+
+        // 4) مخططات المصادقة المقتبسة في الترويسات والمواضع المستقلة
+        assert_eq!(
+            redact_token(r#"Authorization: Bearer "my_secret_token" status=200"#),
+            r#"Authorization: Bearer "[REDACTED]" status=200"#
+        );
+        assert_eq!(
+            redact_token(r#"Authorization: Basic "dXNlcjpwYXNz" ok=1"#),
+            r#"Authorization: Basic "[REDACTED]" ok=1"#
+        );
+        assert_eq!(
+            redact_token("Authorization: Token 'tok_123' ok=1"),
+            "Authorization: Token '[REDACTED]' ok=1"
+        );
+        assert_eq!(
+            redact_token(r#"Authorization: Digest "resp=\"abc\"" ok=1"#),
+            r#"Authorization: Digest "[REDACTED]" ok=1"#
+        );
+        assert_eq!(
+            redact_token(r#"Basic "dXNlcjpwYXNz" retry=1"#),
+            r#"Basic "[REDACTED]" retry=1"#
+        );
+        assert_eq!(
+            redact_token(r#"Bearer "my_secret_token" retry=1"#),
+            r#"Bearer "[REDACTED]" retry=1"#
+        );
     }
 }

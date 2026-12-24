@@ -1469,10 +1469,17 @@ checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 [[package]]
 name = "level-01-borrow-lab"
 version = "0.1.0"
+dependencies = [
+ "redact-primitives",
+]
 
 [[package]]
 name = "level-01-log-scanner"
 version = "0.1.0"
+dependencies = [
+ "redact-primitives",
+ "rl-alloc-counter",
+]
 
 [[package]]
 name = "level-02-auth-fsm"
@@ -2280,6 +2287,13 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "redact-primitives"
+version = "0.1.0"
+dependencies = [
+ "rl-alloc-counter",
 ]
 
 [[package]]
