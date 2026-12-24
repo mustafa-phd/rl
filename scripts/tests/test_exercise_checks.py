@@ -5010,6 +5010,101 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                 bad_errors,
             )
 
+    def test_sloc_and_inline_cfg_test_guardrails(self) -> None:
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_sloc_and_inline_test_guardrails(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # 1. Passing synthetic repo: <15% inline #[cfg(test)], sibling *_tests.rs ignored,
+            #    comments/strings ignored, <= 600 SLOC in guarded dirs, and token-primitives unchecked.
+            ex08_src = root / "examples" / "level-08-performance" / "src"
+            ex08_src.mkdir(parents=True)
+            prod_lines = ["pub fn work() -> usize { 1 }" for _ in range(90)]
+            prod_lines.append('// #[cfg(test)] mod comment_decoy { fn f() {} }')
+            prod_lines.append('pub const DECOY: &str = "#[cfg(test)] mod s { fn a() {} }";')
+            prod_lines.append("#[cfg(test)]")
+            prod_lines.append('#[path = "lib_tests.rs"]')
+            prod_lines.append("mod tests;")
+            (ex08_src / "lib.rs").write_text("\n".join(prod_lines) + "\n", encoding="utf-8")
+            (ex08_src / "lib_tests.rs").write_text(
+                "\n".join(["#[test] fn t() {}" for _ in range(500)]) + "\n",
+                encoding="utf-8",
+            )
+
+            for guarded_rel in (
+                "exercises/ex-05-web-db/src",
+                "exercises/ex-06-web-security/src",
+                "examples/authority-primitives/src",
+                "examples/ttl-store/src",
+            ):
+                gdir = root / guarded_rel
+                gdir.mkdir(parents=True)
+                (gdir / "lib.rs").write_text(
+                    "\n".join(["pub fn ok() {}" for _ in range(600)]) + "\n",
+                    encoding="utf-8",
+                )
+
+            # token-primitives is intentionally excluded from the <= 600 SLOC check
+            tp_dir = root / "examples" / "token-primitives" / "src"
+            tp_dir.mkdir(parents=True)
+            (tp_dir / "lib.rs").write_text(
+                "\n".join(["pub fn big() {}" for _ in range(750)]) + "\n",
+                encoding="utf-8",
+            )
+
+            ok_errors: list[str] = []
+            verify_course.verify_sloc_and_inline_test_guardrails(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # 2. Failing synthetic repo: >= 15% inline #[cfg(test)] in level-10-nostd
+            #    and > 600 SLOC in ex-05-web-db & authority-primitives.
+            ex10_src = root / "examples" / "level-10-nostd" / "src"
+            ex10_src.mkdir(parents=True)
+            bloated_lines = ["pub fn prod() -> u32 { 1 }" for _ in range(80)]
+            bloated_lines.append("#[cfg(test)]")
+            bloated_lines.append("mod tests {")
+            bloated_lines.extend(["    #[test] fn t() { assert_eq!(1, 1); }" for _ in range(18)])
+            bloated_lines.append("}")
+            (ex10_src / "lib.rs").write_text("\n".join(bloated_lines) + "\n", encoding="utf-8")
+
+            (root / "exercises" / "ex-05-web-db" / "src" / "oversized.rs").write_text(
+                "\n".join(["pub fn extra() {}" for _ in range(601)]) + "\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "authority-primitives" / "src" / "oversized.rs").write_text(
+                "\n".join(["pub fn extra() {}" for _ in range(605)]) + "\n",
+                encoding="utf-8",
+            )
+
+            bad_errors: list[str] = []
+            verify_course.verify_sloc_and_inline_test_guardrails(root, bad_errors)
+            self.assertEqual(len(bad_errors), 3, bad_errors)
+            self.assertTrue(
+                any(
+                    "examples/level-10-nostd/src" in e and "inline-cfg-test-budget lint" in e
+                    for e in bad_errors
+                ),
+                bad_errors,
+            )
+            self.assertTrue(
+                any(
+                    "exercises/ex-05-web-db/src/oversized.rs" in e and "601 SLOC" in e
+                    for e in bad_errors
+                ),
+                bad_errors,
+            )
+            self.assertTrue(
+                any(
+                    "examples/authority-primitives/src/oversized.rs" in e and "605 SLOC" in e
+                    for e in bad_errors
+                ),
+                bad_errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,17 +15,8 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
                 &["subject", "jti", "_state"],
                 true,
             )
+            .require_fn_sig_idents("protected_billing_handler", &["AuthToken", "Verified"])
             .custom(|parsed, _raw| {
-                let handler =
-                    parsed.unique_fn_body("01_sealed_auth_typestate.rs", "protected_billing_handler")?;
-                if !handler.sig_contains_ident("AuthToken")
-                    || !handler.sig_contains_ident("Verified")
-                {
-                    return Err(
-                        "انتهاك توقيع التدريب 01: يجب أن يشترط `protected_billing_handler` رمز `AuthToken<...Verified>`."
-                            .to_string(),
-                    );
-                }
                 if parsed.fn_body("authorize_and_bill").is_some() {
                     let entry = parsed
                         .unique_fn_body("01_sealed_auth_typestate.rs", "authorize_and_bill")?;
@@ -61,31 +52,23 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
                 Ok(())
             }),
         "02_send_sync_app_state.rs" => DrillContract::new("02_send_sync_app_state.rs")
+            .require_struct_field_type_any(
+                "AppState",
+                "in_flight",
+                &["AtomicUsize", "Mutex", "RwLock"],
+            )
+            .require_type_param_bounds("mount_shared_state", &["Send", "Sync"], true)
             .custom(|parsed, _raw| {
-                if !parsed.contains_ident("AppState") || !parsed.contains_ident("in_flight") {
-                    return Err(
-                        "انتهاك بنية التدريب 02: يجب الإبقاء على هيكل `AppState` وحقله `in_flight`."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_field_type_contains_any_ident(
-                    "AppState",
-                    "in_flight",
-                    &["AtomicUsize", "Mutex", "RwLock"],
-                ) {
-                    return Err(
-                        "انتهاك التعديل الداخلي الآمن في التدريب 02: يجب استخدام نوع تعديل داخلي آمن بين الخيوط (`AtomicUsize` أو `Mutex` أو `RwLock`) للحقل `AppState::in_flight` بدل `usize` العادي."
-                            .to_string(),
-                    );
-                }
-                let mount =
-                    parsed.unique_fn_body("02_send_sync_app_state.rs", "mount_shared_state")?;
-                if !mount.has_type_param_bounds(&["Send", "Sync"], true) {
-                    return Err(
-                        "انتهاك توقيع التدريب 02: يجب الإبقاء على قيد `Send + Sync + 'static` (بأي ترتيب) في `mount_shared_state`."
-                            .to_string(),
-                    );
-                }
+                const INTERIOR_MUT_OPS: &[&str] = &[
+                    "fetch_add",
+                    "try_update",
+                    "compare_exchange",
+                    "compare_exchange_weak",
+                    "fetch_update",
+                    "store",
+                    "lock",
+                    "write",
+                ];
                 if let Some(increment) = parsed.method_body("AppState", "increment") {
                     let builder = parsed
                         .unique_fn_body("02_send_sync_app_state.rs", "build_mounted_state")?;
@@ -95,15 +78,7 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
                                 .to_string(),
                         );
                     }
-                    let has_interior_mut_op = increment.contains_call("fetch_add")
-                        || increment.contains_call("try_update")
-                        || increment.contains_call("compare_exchange")
-                        || increment.contains_call("compare_exchange_weak")
-                        || increment.contains_call("fetch_update")
-                        || increment.contains_call("store")
-                        || increment.contains_call("lock")
-                        || increment.contains_call("write");
-                    if !has_interior_mut_op {
+                    if !INTERIOR_MUT_OPS.iter().any(|op| increment.contains_call(op)) {
                         return Err(
                             "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `self.in_flight` داخل `AppState::increment` عبر واجهة التعديل الداخلي (`fetch_add`/`try_update`/`compare_exchange`/`store`/`lock`/`write`)."
                                 .to_string(),
@@ -118,15 +93,7 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
                                 .to_string(),
                         );
                     }
-                    let has_interior_mut_op = main_body.contains_call("fetch_add")
-                        || main_body.contains_call("try_update")
-                        || main_body.contains_call("compare_exchange")
-                        || main_body.contains_call("compare_exchange_weak")
-                        || main_body.contains_call("fetch_update")
-                        || main_body.contains_call("store")
-                        || main_body.contains_call("lock")
-                        || main_body.contains_call("write");
-                    if !has_interior_mut_op {
+                    if !INTERIOR_MUT_OPS.iter().any(|op| main_body.contains_call(op)) {
                         return Err(
                             "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `state.in_flight` عبر واجهة التعديل الداخلي (`fetch_add`/`try_update`/`compare_exchange`/`store`/`lock`/`write`)."
                                 .to_string(),
@@ -147,43 +114,14 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
             .require_param_owned_type("complete", "IdempotencyLease")
             .require_param_owned_type("abort", "IdempotencyLease")
             .require_fn_calls("process_payment", &["begin", "complete", "abort"])
-            .custom(|parsed, _raw| {
-                if parsed.contains_ident("Copy")
-                    || parsed.contains_ident("Clone")
-                    || parsed.type_implements_or_derives("IdempotencyLease", "Copy")
-                    || parsed.type_implements_or_derives("IdempotencyLease", "Clone")
-                {
-                    return Err(
-                        "انتهاك ثابت التدريب 03: يُمنع إضافة `Copy` أو `Clone` إلى `IdempotencyLease`."
-                            .to_string(),
-                    );
-                }
-                Ok(())
-            }),
+            .forbid_trait_on_type("IdempotencyLease", "Copy")
+            .forbid_trait_on_type("IdempotencyLease", "Clone")
+            .forbid_idents(&["Copy", "Clone"]),
         "04_hrtb_from_row_lifetime.rs" => DrillContract::new("04_hrtb_from_row_lifetime.rs")
             .require_trait_supertrait("FromRow", "Sized")
-            .custom(|parsed, _raw| {
-                if !parsed.contains_ident("UserRow") {
-                    return Err(
-                        "انتهاك بنية التدريب 04: يجب الإبقاء على `trait FromRow<'r>: Sized` وهيكل `UserRow`."
-                            .to_string(),
-                    );
-                }
-                let fetch = parsed.unique_fn_body("04_hrtb_from_row_lifetime.rs", "fetch_one")?;
-                if !fetch.has_hrtb_trait_bound("FromRow") {
-                    return Err(
-                        "انتهاك ثابت HRTB في التدريب 04: يجب استخدام قيد عالي الرتبة `for<'r> FromRow<'r>` في توقيع `fetch_one`."
-                            .to_string(),
-                    );
-                }
-                if !fetch.contains_associated_call("T", "from_row") {
-                    return Err(
-                        "انتهاك ثابت التدريب 04: يجب الإبقاء على استدعاء `T::from_row(...)` أو `<T as FromRow>::from_row(...)` داخل `fetch_one`."
-                            .to_string(),
-                    );
-                }
-                Ok(())
-            }),
+            .require_ident("UserRow")
+            .require_hrtb_bound("fetch_one", "FromRow")
+            .require_fn_associated_call("fetch_one", "T", "from_row"),
         other => panic!("unexpected drill file name: {other}"),
     }
 }

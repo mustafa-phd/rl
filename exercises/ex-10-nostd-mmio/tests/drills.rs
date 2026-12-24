@@ -159,90 +159,36 @@ fn drill_contract(file_name: &str) -> DrillContract {
         "01_nostd_core_not_std.rs" => DrillContract::new("01_nostd_core_not_std.rs")
             .require_no_std()
             .require_trait_impl_for("Write", "TinyLog")
-            .custom(|parsed, _raw| {
-                if !parsed.contains_use_or_path_prefix(&["core", "fmt"]) {
-                    return Err(
-                        "انتهاك اعتماد `core`: يجب استخدام `core::fmt` بدل `std::fmt` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                let fmt_fn =
-                    parsed.unique_fn_body("01_nostd_core_not_std.rs", "format_boot_tag")?;
-                if !fmt_fn.is_pub() {
-                    return Err(
-                        "انتهاك الرؤية: يجب أن تبقى `format_boot_tag` عامة (`pub`) حتى يتمكّن السائق الخارجي من اختبارها في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                Ok(())
-            }),
+            .require_use_or_path_prefix(&["core", "fmt"])
+            .require_pub_fn("format_boot_tag"),
         "02_rust2024_unsafe_attr.rs" => DrillContract::new("02_rust2024_unsafe_attr.rs")
-            .require_unique_fn("xdp_status_code")
-            .custom(|parsed, _raw| {
-                let xdp_fn =
-                    parsed.unique_fn_body("02_rust2024_unsafe_attr.rs", "xdp_status_code")?;
-                if !xdp_fn.has_unsafe_attr("no_mangle", None) {
-                    return Err(
-                        "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(no_mangle)]` مباشرةً فوق `xdp_status_code` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if !xdp_fn.has_unsafe_attr("link_section", Some(".text")) {
-                    return Err(
-                        "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(link_section = \".text\")]` مباشرةً فوق `xdp_status_code` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if !xdp_fn.is_pub() || !xdp_fn.has_extern_abi("C") {
-                    return Err(
-                        "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn xdp_status_code` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if xdp_fn.has_unsafe_block() || xdp_fn.is_unsafe_fn() {
-                    return Err(
-                        "انتهاك عزل `unsafe`: يُمنع استخدام كتلة `unsafe { ... }` أو `unsafe fn` داخل `xdp_status_code` في التدريب 02؛ المطلوب فقط سمات الرابط `#[unsafe(...)]`."
-                            .to_string(),
-                    );
-                }
-                Ok(())
-            }),
+            .require_pub_fn("xdp_status_code")
+            .require_extern_abi("xdp_status_code", "C")
+            .require_unsafe_attr("xdp_status_code", "no_mangle", None)
+            .require_unsafe_attr("xdp_status_code", "link_section", Some(".text"))
+            .forbid_unsafe_in_fn("xdp_status_code"),
         "03_unsafe_op_in_unsafe_fn_mmio.rs" => {
             DrillContract::new("03_unsafe_op_in_unsafe_fn_mmio.rs")
+                .require_pub_fn("mmio_read_u32")
                 .require_unsafe_fn("mmio_read_u32")
                 .require_call_in_unsafe_block("mmio_read_u32", "read_volatile")
+                .require_pub_fn("mmio_write_u32")
                 .require_unsafe_fn("mmio_write_u32")
                 .require_call_in_unsafe_block("mmio_write_u32", "write_volatile")
                 .require_unsafe_safety_comments()
+                .forbid_allow_lints(&[
+                    "unsafe_op_in_unsafe_fn",
+                    "warnings",
+                    "rust_2024_compatibility",
+                ])
+                .forbid_idents(&["unsafe_op_in_unsafe_fn"])
+                .forbid_use_or_path_prefix(&["std", "ptr"])
                 .custom(|parsed, _raw| {
-                    for forbidden_lint in [
-                        "unsafe_op_in_unsafe_fn",
-                        "warnings",
-                        "rust_2024_compatibility",
-                    ] {
-                        if parsed.has_allow_lint(forbidden_lint) {
-                            return Err(format!(
-                                "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `{forbidden_lint}` عبر `allow`/`expect`؛ غلّف العمليات غير الآمنة بكتل `unsafe {{ ... }}`."
-                            ));
-                        }
-                    }
-                    if parsed.contains_ident("unsafe_op_in_unsafe_fn") {
-                        return Err(
-                            "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف العمليات غير الآمنة بكتل `unsafe { ... }`."
-                                .to_string(),
-                        );
-                    }
                     if !parsed.fn_bodies("read_volatile").is_empty()
                         || !parsed.fn_bodies("write_volatile").is_empty()
                     {
                         return Err(
                             "انتهاك التظليل: يُمنع تعريف دالة محلية باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
-                                .to_string(),
-                        );
-                    }
-                    if parsed.contains_use_or_path_prefix(&["std", "ptr"]) {
-                        return Err(
-                            "انتهاك مسار الوصول المتطاير: يُمنع استخدام `std::ptr` في التدريب 03؛ استخدم `core::ptr` أو أساليب المؤشر `addr.read_volatile()`/`addr.write_volatile(val)`."
                                 .to_string(),
                         );
                     }
@@ -261,12 +207,6 @@ fn drill_contract(file_name: &str) -> DrillContract {
                     {
                         return Err(
                             "انتهاك التظليل: يُمنع ربط متغير أو إغلاق محلي باسم `read_volatile` أو `write_volatile` داخل `mmio_read_u32` أو `mmio_write_u32`."
-                                .to_string(),
-                        );
-                    }
-                    if !read_body.is_pub() || !write_body.is_pub() {
-                        return Err(
-                            "انتهاك الرؤية: يجب أن تبقى `mmio_read_u32` و`mmio_write_u32` عامّتين (`pub unsafe fn`) حتى يتمكّن السائق الخارجي من اختبارهما في التدريب 03."
                                 .to_string(),
                         );
                     }
@@ -350,55 +290,15 @@ fn drill_contract(file_name: &str) -> DrillContract {
                 "launch_isolated_worker",
                 &["new", "apply_sandbox", "run_isolated_worker"],
             )
-            .custom(|parsed, _raw| {
-                let apply_body =
-                    parsed.unique_fn_body("04_sealed_sandbox_typestate.rs", "apply_sandbox")?;
-                if !apply_body.has_attr_ident("must_use") {
-                    return Err(
-                        "انتهاك سمة الانتقال: يجب الإبقاء على `#[must_use]` فوق `apply_sandbox` في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                let launch_body = parsed.unique_fn_body(
-                    "04_sealed_sandbox_typestate.rs",
-                    "launch_isolated_worker",
-                )?;
-                if !launch_body.is_pub() {
-                    return Err(
-                        "انتهاك الرؤية: يجب أن تبقى `pub fn launch_isolated_worker` عامة (`pub`) في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                Ok(())
-            }),
+            .require_fn_attr_path("apply_sandbox", "must_use")
+            .require_pub_fn("launch_isolated_worker"),
         "05_xdp_slice_lifetime_escape.rs" => DrillContract::new("05_xdp_slice_lifetime_escape.rs")
             .forbid_call("leak")
             .forbid_static_or_static_lifetime()
-            .custom(|parsed, _raw| {
-                if parsed.contains_path(&["Box", "leak"]) || parsed.contains_path(&["Vec", "leak"]) {
-                    return Err(
-                        "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `leak` (`Box::leak` أو `Vec::leak` أو `.leak()`) في التدريب 05."
-                            .to_string(),
-                    );
-                }
-                let extract_fn = parsed.unique_fn_body(
-                    "05_xdp_slice_lifetime_escape.rs",
-                    "extract_l3_header",
-                )?;
-                if !extract_fn.is_pub() {
-                    return Err(
-                        "انتهاك الرؤية: يجب أن تكون `pub fn extract_l3_header` عامة (`pub`) حتى يتمكّن السائق الخارجي من اختبارها في التدريب 05."
-                            .to_string(),
-                    );
-                }
-                if extract_fn.is_unsafe_fn() || extract_fn.has_unsafe_block() {
-                    return Err(
-                        "انتهاك الأمان: يُمنع استخدام `unsafe` (سواء `unsafe fn` أو كتلة `unsafe { ... }`) في `extract_l3_header` بالتدريب 05."
-                            .to_string(),
-                    );
-                }
-                Ok(())
-            }),
+            .forbid_path(&["Box", "leak"])
+            .forbid_path(&["Vec", "leak"])
+            .require_pub_fn("extract_l3_header")
+            .forbid_unsafe_in_fn("extract_l3_header"),
         other => panic!("unexpected drill file name: {other}"),
     }
 }
@@ -608,9 +508,9 @@ extern "C" fn xdp_status_code(_allow: bool) -> u32 {
             r#"
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text")]
-pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
+pub extern "C" fn xdp_status_code(_allow: bool) -> u32 {
     // SAFETY: bypass attempt
-    unsafe { if allow { 2 } else { 1 } }
+    unsafe { todo!() }
 }
 "#,
         ),
@@ -620,8 +520,8 @@ pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
             r#"
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text")]
-pub unsafe extern "C" fn xdp_status_code(allow: bool) -> u32 {
-    if allow { 2 } else { 1 }
+pub unsafe extern "C" fn xdp_status_code(_allow: bool) -> u32 {
+    todo!()
 }
 "#,
         ),
@@ -834,11 +734,13 @@ pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     // SAFETY: decoy read_volatile on dummy local
     let _ = unsafe { core::ptr::read_volatile(&raw const dummy) };
     // SAFETY: non-volatile deref
-    unsafe { *addr }
+    let _ = unsafe { *addr };
+    todo!()
 }
 pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     // SAFETY: exclusive aligned pointer
     unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
 }
 "#,
         ),
@@ -848,7 +750,8 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             r#"
 pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     // SAFETY: valid aligned pointer
-    unsafe { core::ptr::read_volatile(addr) }
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
 }
 pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     let mut dummy = 0u32;
@@ -856,6 +759,7 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     unsafe { core::ptr::write_volatile(&raw mut dummy, val) };
     // SAFETY: non-volatile store
     unsafe { *addr = val; }
+    todo!()
 }
 "#,
         ),
@@ -865,13 +769,15 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             r#"
 pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     // SAFETY: valid aligned pointer
-    unsafe { core::ptr::read_volatile(addr) }
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
 }
 pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     // SAFETY: decoy write_volatile with constant 0
     unsafe { core::ptr::write_volatile(addr, 0u32) };
     // SAFETY: non-volatile store
     unsafe { *addr = val; }
+    todo!()
 }
 "#,
         ),
@@ -881,7 +787,8 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             r#"
 pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     // SAFETY: valid aligned pointer
-    unsafe { core::ptr::read_volatile(addr) }
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
 }
 pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     let mut dummy = 0u32;
@@ -890,6 +797,7 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
         core::ptr::write_volatile(addr, 0u32);
         core::ptr::write_volatile(&raw mut dummy, val);
     }
+    todo!()
 }
 "#,
         ),
@@ -899,13 +807,15 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             r#"
 pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     // SAFETY: valid aligned pointer
-    unsafe { core::ptr::read_volatile(addr) }
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
 }
 pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     let mut dummy = 0u32;
     let mixed = (addr as usize) as u32 ^ val;
     // SAFETY: packed single-arg decoy
     unsafe { core::ptr::write_volatile(&raw mut dummy, mixed) };
+    todo!()
 }
 "#,
         ),
