@@ -173,13 +173,35 @@ impl<T> TaggedPtr<T> {
         todo!("أعد المؤشر الخام بعد مسح بتّات الوسم")
     }
 
-    /// فك الإشارة إلى القيمة المستهدفة بعد مسح بتّات الوسم.
+    /// قراءة القيمة المستهدفة داخل إغلاق مقيّد النطاق (`for<'a>`) بعد مسح بتّات الوسم.
+    ///
+    /// يمنع توقيع الرتبة العليا `for<'a> FnOnce(&'a T) -> R` تهريب المرجع خارج الإغلاق أو
+    /// تزوير مدة صلاحية غير مقيدة مثل `'static`.
     ///
     /// # Safety
-    /// يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال `'a`
+    /// يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال تنفيذ الإغلاق `f`،
     /// دون وجود أي مرجع `&mut T` نشط يتداخل معه.
-    pub unsafe fn as_ref<'a>(self) -> &'a T {
-        todo!("أعد المرجع المشترك بعد مسح بتّات الوسم داخل unsafe")
+    ///
+    /// لا يمكن تهريب المرجع `&T` خارج إغلاق `with_ref`:
+    ///
+    /// ```compile_fail,E0521
+    /// use ex_07_unsafe_ffi::TaggedPtr;
+    /// use std::ptr::NonNull;
+    ///
+    /// let value: u64 = 7;
+    /// let tagged = TaggedPtr::new(NonNull::from(&value), 0b010);
+    /// let mut leaked: Option<&u64> = None;
+    /// // SAFETY: `value` حيّ طوال الاستدعاء.
+    /// unsafe {
+    ///     tagged.with_ref(|r| {
+    ///         leaked = Some(r);
+    ///     });
+    /// }
+    /// let _ = leaked;
+    /// ```
+    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
+    pub unsafe fn with_ref<R>(self, f: impl for<'a> FnOnce(&'a T) -> R) -> R {
+        todo!("فكّ الإشارة بعد مسح بتّات الوسم ومرّر المرجع إلى الإغلاق المقيّد النطاق")
     }
 }
 
@@ -335,14 +357,14 @@ mod tests {
 
         let tagged = TaggedPtr::from_ref(&node, 0b101);
         assert_eq!(tagged.tag(), 0b101);
-        // SAFETY: `node` حيّ طوال مدة القراءة ولا يوجد `&mut` متداخل.
-        assert_eq!(unsafe { tagged.as_ref() }.0, 0xCAFE_BABE);
+        // SAFETY: `node` حيّ طوال تنفيذ الإغلاق ولا يوجد `&mut` متداخل.
+        assert_eq!(unsafe { tagged.with_ref(|r| r.0) }, 0xCAFE_BABE);
 
         let retagged = tagged.with_tag(0b111);
         assert_eq!(retagged.tag(), 0b111);
         assert_eq!(retagged.untagged_ptr(), std::ptr::from_ref(&node));
-        // SAFETY: `node` حيّ والمؤشّر يحتفظ بـ Provenance الأصلي.
-        assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE_BABE);
+        // SAFETY: `node` حيّ والمؤشّر يحتفظ بـ Provenance الأصلي طوال تنفيذ الإغلاق.
+        assert_eq!(unsafe { retagged.with_ref(|r| r.0) }, 0xCAFE_BABE);
 
         // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedPtr`
         let parsed = parsed_pointers_source();

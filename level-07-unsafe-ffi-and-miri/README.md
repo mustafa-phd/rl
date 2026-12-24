@@ -65,9 +65,11 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 35 اختبارًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 35 اختبارًا + 6 اختبارات توثيق `compile_fail`)
 
-- الحزمة: [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) وتضم **35 اختبارًا** بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` و `Miri` (25 اختبارًا للتمارين الأساسية + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص أخطاء مترجم وثوابت** في `drills/` + 9 اختبارات لمشروع المرحلة غير المحلول في `src/milestone.rs`).
+- **الحزمة:** [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) بصفر تبعيات وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` و `Miri`:
+  - **25 اختبارًا للتمارين الأساسية** (بما فيها `with_ffi_bytes` و`TaggedPtr::with_ref`) + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/`.
+  - **9 اختبارات لمشروع المرحلة** غير المحلول في `src/milestone.rs` + **6 اختبارات توثيق `compile_fail`** لمنع تهريب المراجع (`E0521`) ومحاذاة البوابة (`E0080`) وخصوصية المقابض (`E0451`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi
@@ -79,7 +81,9 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة إطارات FFI المحصّنة غير المحلولة في [`../exercises/ex-07-unsafe-ffi/src/milestone.rs`](../exercises/ex-07-unsafe-ffi/src/milestone.rs) (`ChannelHandle`، `TaggedMeta<T>`، `build_frame_batch`، و `rl_l7_milestone_gateway_decode`)، وأكمل التمارين الأساسية وأصلح **5 ملفات تشخيص** في `exercises/ex-07-unsafe-ffi/drills/` — ثم قارن حلّك بالحزمة المرجعية في [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/).
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة إطارات FFI المحصّنة في [`../exercises/ex-07-unsafe-ffi/src/milestone.rs`](../exercises/ex-07-unsafe-ffi/src/milestone.rs):
+  - **المكوّنات:** `ChannelHandle`، وإعادة استخدام `TaggedPtr<T>` عبر `tag_gateway_meta` بشرط محاذاة وقت الترجمة `const { assert!(align_of::<T>() >= 4) }` وقراءة `TaggedPtr::with_ref`، و`build_frame_batch`، و`rl_l7_milestone_gateway_decode`.
+  - **التمارين والمقارنة:** أكمل التمارين الأساسية (`with_ffi_bytes` و`TaggedPtr::with_ref`) وأصلح **5 ملفات تشخيص** في `drills/`، ثم قارن حلّك بـ [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
@@ -91,7 +95,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 35 في `ex-07-unsafe-ffi` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتجتاز `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
+- [ ] تجتاز جميع الاختبارات الـ 35 واختبارات التوثيق (`--doc`) في `ex-07-unsafe-ffi` (التمارين الأساسية، `drills_compile_and_pass`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتجتاز `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
 - [ ] تصلح جميع ملفات تشخيص الأخطاء الـ 5 في `exercises/ex-07-unsafe-ffi/drills/` وتشرح سبب كل خطأ (`unsafe_op_in_unsafe_fn`، `unsafe extern`/`#[unsafe(no_mangle)]`، `Pin`/`!Unpin`، التغاير في `PhantomData`، و `OpaqueHandle` المغلق `E0451`).
 - [ ] تبرّر كل كتلة `unsafe` بتعليق `// SAFETY:` يربط الشروط المسبقة بالثوابت المفروضة في النوع.
 - [ ] تمنع عبور أي `panic!` لحدود `extern "C"` وتفحص كل مؤشر وطول قادم من C قبل بناء أي شريحة.

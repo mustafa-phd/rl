@@ -3,7 +3,8 @@
 //! متوافق مع **Rust 2024** و **Miri** (`Stacked/Tree Borrows` + `Strict Provenance`):
 //!
 //! 1. مقبض قناة معتم [`ChannelHandle`] (`#[repr(transparent)]` + `NonNull` + NPO + RAII `Drop` + `into_raw`).
-//! 2. مؤشر بيانات وصفية موسوم [`TaggedMeta<T>`] يحافظ على **Strict Provenance**.
+//! 2. إعادة استخدام مؤشّر البيانات الوصفية الموسوم [`TaggedPtr<T>`] عبر المساعد [`tag_gateway_meta`]
+//!    بشرط محاذاة وقت الترجمة (`const { assert!(align_of::<T>() >= 4) }`) وقراءة مقيّدة النطاق (`with_ref`).
 //! 3. بناء دفعة إطارات بـ `MaybeUninit<T>` آمن ضد `panic!` ([`build_frame_batch`]).
 //! 4. حدّ C ABI محصّن ضد `NULL` والفيضان وعبور `panic!` ([`rl_l7_milestone_gateway_decode`]).
 
@@ -11,6 +12,8 @@ use std::ffi::c_int;
 use std::marker::{PhantomData, PhantomPinned};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::pointers::TaggedPtr;
 
 /// رمز نجاح بوابة FFI.
 pub const GATEWAY_OK: c_int = 0;
@@ -97,60 +100,27 @@ impl Drop for ChannelHandle {
     }
 }
 
-/// مؤشر بيانات وصفية موسوم يلتزم بقواعد **Strict Provenance** (بدون `usize -> *const T`).
+/// بناء مؤشر بيانات وصفية موسوم للبوابة بإعادة استخدام [`TaggedPtr<T>`] الموحّد
+/// (بقواعد **Strict Provenance** وقراءة [`TaggedPtr::with_ref`] المقيّدة بـ HRTB)
+/// مع فرض محاذاة لا تقل عن `4` بايت في وقت الترجمة (`const { assert!(align_of::<T>() >= 4) }`)
+/// لضمان توفر بتّين على الأقل (`0b11`) لوسم الإطارات.
 ///
-/// - يتطلب `align_of::<T>() >= 4` (قناع لا يقل عن `0b11`)؛ وإلا تطلق [`Self::from_ref`]
-///   ذعرًا برسالة تحتوي `"محاذاة البوابة غير كافية"`.
-/// - يطلق ذعرًا برسالة تحتوي `"وسم البوابة خارج النطاق"` إذا تجاوز `tag` القناع المتاح.
-#[derive(Debug)]
-pub struct TaggedMeta<T> {
-    #[expect(dead_code, reason = "غير مستخدم حتى إكمال مشروع المرحلة")]
-    ptr: NonNull<T>,
-}
-
-impl<T> Copy for TaggedMeta<T> {}
-
-impl<T> Clone for TaggedMeta<T> {
-    fn clone(&self) -> Self {
-        *self
+/// محاولة تمرير نوع بمحاذاة أقل من `4` بايت (مثل `u8` أو `u16`) تفشل وقت الترجمة (`E0080`):
+/// ```compile_fail,E0080
+/// use ex_07_unsafe_ffi::milestone::tag_gateway_meta;
+///
+/// let byte: u8 = 0xAB;
+/// let _ = tag_gateway_meta(&byte, 0);
+/// ```
+#[expect(unused_variables, reason = "غير مستخدم حتى إكمال مشروع المرحلة")]
+pub fn tag_gateway_meta<T>(target: &T, tag: usize) -> TaggedPtr<T> {
+    const {
+        assert!(
+            std::mem::align_of::<T>() >= 4,
+            "محاذاة البوابة غير كافية: يلزم align_of::<T>() >= 4"
+        );
     }
-}
-
-impl<T> TaggedMeta<T> {
-    /// القناع البتّي المتاح لبتّات الوسم في البتّات الدنيا لمؤشّر `T`.
-    pub const fn tag_mask() -> usize {
-        panic!("غير مُنفَّذ بعد")
-    }
-
-    /// بناء مؤشر موسوم من مرجع مشترك `&T` محاذٍ (بمحاذاة `>= 4`) ووسم صالح.
-    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال مشروع المرحلة")]
-    pub fn from_ref(target: &T, tag: usize) -> Self {
-        todo!("ابنِ المؤشر الموسوم مع حفظ Provenance وفحص المحاذاة والوسم")
-    }
-
-    /// استخراج بتّات الوسم دون كشف Provenance.
-    pub fn tag(self) -> usize {
-        todo!("استخرج بتّات الوسم")
-    }
-
-    /// تحديث الوسم مع الحفاظ التام على Provenance.
-    #[expect(unused_variables, reason = "غير مستخدم حتى إكمال مشروع المرحلة")]
-    pub fn with_tag(self, new_tag: usize) -> Self {
-        todo!("حدّث بتّات الوسم مع الحفاظ على Provenance")
-    }
-
-    /// استعادة المؤشر الخام غير الموسوم مع الحفاظ على Provenance.
-    pub fn untagged_ptr(self) -> *const T {
-        todo!("أعد المؤشر الخام بعد مسح بتّات الوسم")
-    }
-
-    /// فك الإشارة إلى البيانات الوصفية بعد مسح بتّات الوسم.
-    ///
-    /// # Safety
-    /// يجب أن تبقى القيمة المستهدفة حيّة ومهيّأة وغير متداخلة مع `&mut T` طوال `'a`.
-    pub unsafe fn as_ref<'a>(self) -> &'a T {
-        todo!("أعد المرجع المشترك بعد مسح بتّات الوسم داخل unsafe")
-    }
+    todo!("أعد استخدام TaggedPtr::from_ref لبناء المؤشر الموسوم للبوابة")
 }
 
 /// بناء دفعة إطارات ثابتة الطول `[T; N]` بـ `MaybeUninit<T>` بأمان كامل ضد `panic!`.
@@ -293,60 +263,90 @@ mod tests {
 
     #[test]
     fn milestone_tagged_meta_strict_provenance_roundtrip() {
-        assert_eq!(TaggedMeta::<FrameMeta>::tag_mask(), 0b111);
+        assert_eq!(TaggedPtr::<FrameMeta>::tag_mask(), 0b111);
         let meta = FrameMeta {
             stream_id: 7,
             flags: 0xAA,
         };
-        let tagged = TaggedMeta::from_ref(&meta, 0b011);
+        let tagged = tag_gateway_meta(&meta, 0b011);
         assert_eq!(tagged.tag(), 0b011);
-        // SAFETY: `meta` حيّ بلا تداخل `&mut`.
-        let r = unsafe { tagged.as_ref() };
-        assert_eq!((r.stream_id, r.flags), (7, 0xAA));
+        // SAFETY: `meta` حيّ بلا تداخل `&mut` طوال تنفيذ الإغلاق.
+        let observed = unsafe { tagged.with_ref(|r| (r.stream_id, r.flags)) };
+        assert_eq!(observed, (7, 0xAA));
 
         let updated = tagged.with_tag(0b110);
         assert_eq!(updated.tag(), 0b110);
         assert_eq!(updated.untagged_ptr(), std::ptr::from_ref(&meta));
-        // SAFETY: `meta` حيّ والمؤشر حافظ على Provenance الأصلي.
-        assert_eq!(unsafe { updated.as_ref() }.stream_id, 7);
+        // SAFETY: `meta` حيّ والمؤشر حافظ على Provenance الأصلي طوال تنفيذ الإغلاق.
+        assert_eq!(unsafe { updated.with_ref(|r| r.stream_id) }, 7);
 
-        // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedMeta`
+        // فحص ثوابت المصدر: إعادة استخدام TaggedPtr ومنع مدد الصلاحية غير المقيدة في milestone.rs
         let parsed = parsed_milestone_source();
-        parsed.assert_strict_provenance("TaggedMeta");
+        assert!(
+            ex_guard_kit::audit_unbounded_unsafe_lifetimes(&parsed).is_empty(),
+            "لا يجوز تعريض أي دالة pub unsafe fn بمدة صلاحية غير مقيدة في src/milestone.rs"
+        );
+        let helper_body = parsed
+            .fn_body("tag_gateway_meta")
+            .expect("يجب أن تبقى الدالة tag_gateway_meta معرّفة في milestone.rs");
+        assert!(
+            helper_body.contains_ident("TaggedPtr"),
+            "يجب أن تعيد tag_gateway_meta استخدام TaggedPtr بدل تكرار بنية مؤشر موسوم منفصلة"
+        );
     }
 
     #[test]
-    #[should_panic(expected = "محاذاة البوابة غير كافية")]
-    fn milestone_tagged_meta_rejects_align_one_u8() {
-        let byte: u8 = 0xAB;
-        let _ = TaggedMeta::from_ref(&byte, 0);
+    fn milestone_tag_gateway_meta_accepts_align_four_u32() {
+        let word: u32 = 0x1234_5678;
+        assert_eq!(TaggedPtr::<u32>::tag_mask(), 0b11);
+        let tagged = tag_gateway_meta(&word, 0b10);
+        assert_eq!(tagged.tag(), 0b10);
+        // SAFETY: `word` حيّ طوال تنفيذ الإغلاق ولا يوجد `&mut` متداخل.
+        assert_eq!(unsafe { tagged.with_ref(|r| *r) }, 0x1234_5678);
     }
 
     #[test]
-    #[should_panic(expected = "محاذاة البوابة غير كافية")]
-    fn milestone_tagged_meta_rejects_align_two_u16() {
-        let half: u16 = 0x1234;
-        let _ = TaggedMeta::from_ref(&half, 0);
+    fn milestone_gateway_enforces_const_align_and_no_unbounded_lifetimes() {
+        let parsed = parsed_milestone_source();
+        assert!(
+            ex_guard_kit::audit_unbounded_unsafe_lifetimes(&parsed).is_empty(),
+            "لا يجوز تعريض أي دالة pub unsafe fn بمدة صلاحية غير مقيدة في src/milestone.rs"
+        );
+        let helper_body = parsed
+            .fn_body("tag_gateway_meta")
+            .expect("يجب أن تبقى الدالة tag_gateway_meta معرّفة في milestone.rs");
+        assert!(
+            helper_body.contains_ident("TaggedPtr"),
+            "يجب أن تعيد tag_gateway_meta استخدام TaggedPtr بدل تكرار بنية مؤشر موسوم منفصلة"
+        );
+        assert!(
+            helper_body.contains_ident("align_of"),
+            "يجب أن تفرض tag_gateway_meta شرط المحاذاة `align_of::<T>() >= 4` في وقت الترجمة"
+        );
+        assert!(
+            !parsed.contains_ident("TaggedMeta"),
+            "يجب إزالة البنية المكررة TaggedMeta لصالح TaggedPtr الموحّد"
+        );
     }
 
     #[test]
-    #[should_panic(expected = "وسم البوابة خارج النطاق")]
+    #[should_panic(expected = "tag خارج حدود القناع")]
     fn milestone_tagged_meta_from_ref_rejects_out_of_range_tag() {
         let meta = FrameMeta {
             stream_id: 7,
             flags: 0xAA,
         };
-        let _ = TaggedMeta::from_ref(&meta, 0b1000);
+        let _ = tag_gateway_meta(&meta, 0b1000);
     }
 
     #[test]
-    #[should_panic(expected = "وسم البوابة خارج النطاق")]
+    #[should_panic(expected = "tag خارج حدود القناع")]
     fn milestone_tagged_meta_with_tag_rejects_out_of_range_tag() {
         let meta = FrameMeta {
             stream_id: 7,
             flags: 0xAA,
         };
-        let tagged = TaggedMeta::from_ref(&meta, 0b001);
+        let tagged = tag_gateway_meta(&meta, 0b001);
         let _ = tagged.with_tag(0b1000);
     }
 
@@ -505,7 +505,7 @@ mod tests {
             stream_id: 42,
             flags: 0x05,
         };
-        let tagged = TaggedMeta::from_ref(&meta, 0b101);
+        let tagged = tag_gateway_meta(&meta, 0b101);
         let payloads: [Vec<u8>; 2] = build_frame_batch(|i| format!("frame-{i}").into_bytes());
 
         {
@@ -521,8 +521,8 @@ mod tests {
                 assert_eq!(rc, GATEWAY_OK);
                 assert_eq!(sum, expected_fnv1a(frame));
             }
-            // SAFETY: `meta` حيّ وبلا تداخل `&mut`.
-            assert_eq!(unsafe { tagged.as_ref() }.stream_id, 42);
+            // SAFETY: `meta` حيّ وبلا تداخل `&mut` طوال تنفيذ الإغلاق.
+            assert_eq!(unsafe { tagged.with_ref(|r| r.stream_id) }, 42);
             assert_eq!(tagged.tag(), 0b101);
         }
 

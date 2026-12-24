@@ -6,10 +6,10 @@
 //!    التعديل الداخلي السليم عبر `UnsafeCell<u64>` (`SharedCounter`)، والكتابة/القراءة غير المحاذاة
 //!    على هيكل `#[repr(C, packed)]` (`PackedHeader`, `write_packed_len`, `read_packed_len`)،
 //!    ووسم المؤشّرات بـ **Strict Provenance** (`TaggedPtr`)، والهيكل ذاتي الإشارة المثبَّت (`PinnedSelfRef`).
-//! 2. **درس 7.3 (`ffi`):** فحص حدود شريحة FFI (`safe_slice_from_ffi`)، وهيكل `#[repr(C)]`
-//!    (`FfiInspectResult`) ودوال `extern "C"` تتحقق من `null` وتقرأ `CStr::from_ptr` وتلتقط
-//!    الانهيار بـ `catch_unwind` (`ffi_inspect_cstr`, `ffi_guarded_div`)، وفك ترميز التعدادات بـ `TryFrom`
-//!    (`FfiStatus`)، ومقبض الملكية المعتم `OpaqueHandle` (`NonNull` + `Drop` + NPO).
+//! 2. **درس 7.3 (`ffi`):** فحص حدود شريحة FFI عبر إغلاق الرتبة العليا المقيّد النطاق
+//!    (`with_ffi_bytes`)، وهيكل `#[repr(C)]` (`FfiInspectResult`) ودوال `extern "C"` تتحقق من `null`
+//!    وتقرأ `CStr::from_ptr` وتلتقط الانهيار بـ `catch_unwind` (`ffi_inspect_cstr`, `ffi_guarded_div`)،
+//!    وفك ترميز التعدادات بـ `TryFrom` (`FfiStatus`)، ومقبض الملكية المعتم `OpaqueHandle` (`NonNull` + `Drop` + NPO).
 //! 3. **درس 7.4 (`memory`):** تهيئة مصفوفة بـ `MaybeUninit` (`init_array`)، والتهيئة العامة
 //!    الآمنة ضد الانهيار مع تنظيف `Drop` الجزئي (`try_init_array_panic_safe`)، وغلاف الملكية
 //!    الآمن `OwnedBox<T>` حول `NonNull<T>` و `PhantomData<T>`.
@@ -45,14 +45,14 @@ pub use edition2024::{
 };
 pub use ffi::{
     FFI_ERR_NULL, FFI_ERR_PANIC, FFI_OK, FfiError, FfiInspectResult, FfiStatus, OpaqueCContext,
-    OpaqueHandle, ffi_guarded_div, ffi_inspect_cstr, safe_slice_from_ffi, sim_ctx_create,
-    sim_ctx_destroy, sim_ctx_destroy_count,
+    OpaqueHandle, ffi_guarded_div, ffi_inspect_cstr, sim_ctx_create, sim_ctx_destroy,
+    sim_ctx_destroy_count, with_ffi_bytes,
 };
 pub use memory::{OwnedBox, init_array, try_init_array_panic_safe};
 pub use milestone::{
     ChannelHandle, GATEWAY_ERR_LEN, GATEWAY_ERR_NULL, GATEWAY_ERR_PANIC, GATEWAY_OK, RawChannel,
-    TaggedMeta, build_frame_batch, channel_close, channel_close_count, channel_open,
-    rl_l7_milestone_gateway_decode,
+    build_frame_batch, channel_close, channel_close_count, channel_open,
+    rl_l7_milestone_gateway_decode, tag_gateway_meta,
 };
 pub use observability::{AuditSpan, checked_ffi_slice};
 pub use pointers::{
