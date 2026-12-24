@@ -110,6 +110,49 @@ fn compact_expiry_queue_in<K, V>(
 }
 
 #[inline]
+fn remove_index_entry_in<K, V>(
+    index: &mut HashTable<usize>,
+    hasher: &RandomState,
+    slots: &[StoredEntry<K, V>],
+    slot: usize,
+) where
+    K: Hash,
+{
+    let hash = hash_key(hasher, &slots[slot].key);
+    if let Ok(occ) = index.find_entry(hash, |&s| s == slot) {
+        let _ = occ.remove();
+    }
+}
+
+/// حارس RAII صفريّ `unsafe` يعيد إدراج مدخلات كومة الانتهاء المؤجَّلة والمدخل قيد الفحص
+/// إلى `expiry_queue` سواء عند الخروج الطبيعي أو عند فك المكدس (`unwind`) إثر هلع في `predicate`.
+struct RestoreHeapGuard<'a> {
+    expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
+    in_flight: Option<Reverse<ExpiryEntry>>,
+    deferred: Vec<Reverse<ExpiryEntry>>,
+}
+
+impl<'a> RestoreHeapGuard<'a> {
+    #[inline]
+    fn new(expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>) -> Self {
+        Self {
+            expiry_queue,
+            in_flight: None,
+            deferred: Vec::new(),
+        }
+    }
+}
+
+impl Drop for RestoreHeapGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = self.in_flight.take() {
+            self.expiry_queue.push(entry);
+        }
+        self.expiry_queue.extend(self.deferred.drain(..));
+    }
+}
+
+#[inline]
 fn swap_remove_slot<K, V>(
     index: &mut HashTable<usize>,
     hasher: &RandomState,
@@ -385,10 +428,7 @@ where
 
     #[inline]
     fn remove_index_entry(&mut self, slot: usize) {
-        let hash = hash_key(&self.hasher, &self.slots[slot].key);
-        if let Ok(occ) = self.index.find_entry(hash, |&s| s == slot) {
-            let _ = occ.remove();
-        }
+        remove_index_entry_in(&mut self.index, &self.hasher, &self.slots, slot);
     }
 
     /// يعيد عدد السجلات المخزّنة حاليًا في الخريطة.
@@ -833,39 +873,54 @@ where
 
     /// يُخلي السجل المؤقت الحيّ الأقرب انتهاءً الذي يطابق `predicate` (لا يُخلي السجلات الدائمة أبدًا)،
     /// ويعيد `true` إذا أُخلي سجل بالفعل مع الحفاظ على ثابت قمة الكومة الحيّة.
+    ///
+    /// آمن ضد الهلع (`panic-safe`): إذا هلع `predicate` بعد سحب سجل أو أكثر من الكومة،
+    /// يعيد [`RestoreHeapGuard`] المدخل قيد الفحص وجميع المدخلات المؤجَّلة إلى `expiry_queue`
+    /// أثناء فك المكدس لمنع أي خانات يتيمة (`zombie slots`).
     pub fn evict_soonest_matching<F>(&mut self, mut predicate: F) -> bool
     where
         F: FnMut(&V) -> bool,
     {
-        let mut skipped = Vec::new();
         let mut evicted = false;
 
-        while let Some(Reverse(candidate)) = self.expiry_queue.pop() {
-            let Some(rec) = self.slots.get(candidate.slot) else {
-                continue;
-            };
-            if rec.generation != candidate.generation
-                || rec.expires_at_unix != Some(candidate.expires_at_unix)
-            {
-                continue;
+        {
+            let mut guard = RestoreHeapGuard::new(&mut self.expiry_queue);
+
+            while let Some(Reverse(candidate)) = guard.expiry_queue.pop() {
+                let Some(rec) = self.slots.get(candidate.slot) else {
+                    continue;
+                };
+                if rec.generation != candidate.generation
+                    || rec.expires_at_unix != Some(candidate.expires_at_unix)
+                {
+                    continue;
+                }
+                guard.in_flight = Some(Reverse(candidate));
+                if predicate(&rec.value) {
+                    guard.in_flight = None;
+                    remove_index_entry_in(
+                        &mut self.index,
+                        &self.hasher,
+                        &self.slots,
+                        candidate.slot,
+                    );
+                    let _ = swap_remove_slot(
+                        &mut self.index,
+                        &self.hasher,
+                        &mut self.slots,
+                        guard.expiry_queue,
+                        self.max_entries,
+                        candidate.slot,
+                    );
+                    evicted = true;
+                    break;
+                }
+                if let Some(entry) = guard.in_flight.take() {
+                    guard.deferred.push(entry);
+                }
             }
-            if predicate(&rec.value) {
-                self.remove_index_entry(candidate.slot);
-                let _ = swap_remove_slot(
-                    &mut self.index,
-                    &self.hasher,
-                    &mut self.slots,
-                    &mut self.expiry_queue,
-                    self.max_entries,
-                    candidate.slot,
-                );
-                evicted = true;
-                break;
-            }
-            skipped.push(Reverse(candidate));
         }
 
-        self.expiry_queue.extend(skipped);
         self.pop_stale_heap_top();
         evicted
     }
@@ -1468,5 +1523,103 @@ mod tests {
         assert_eq!(removed, 15);
         assert_eq!(store.len(), 1);
         assert_eq!(store.earliest_live_expiry(), Some(1_600));
+    }
+
+    #[test]
+    fn evict_soonest_matching_restores_deferred_and_in_flight_entries_on_predicate_panic() {
+        let mut store = BoundedTtlStore::new(6, OverflowPolicy::RejectOnFull);
+        store.insert_permanent("perm".to_string(), 0u32).unwrap();
+        store
+            .insert("earliest".to_string(), 1u32, 1_010, 1_000)
+            .unwrap();
+        store
+            .insert("second".to_string(), 2u32, 1_020, 1_000)
+            .unwrap();
+        store
+            .insert("third".to_string(), 3u32, 1_030, 1_000)
+            .unwrap();
+
+        // Predicate skips "earliest" (1_010, pushed to deferred) and panics on "second" (1_020, in-flight).
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.evict_soonest_matching(|&v| {
+                if v == 1 {
+                    false
+                } else if v == 2 {
+                    panic!("simulated predicate panic on second entry");
+                } else {
+                    true
+                }
+            });
+        }));
+        assert!(panic_res.is_err(), "expected predicate panic to unwind");
+
+        // All live entries must remain intact and tracked by expiry_queue (zero zombie slots).
+        assert_eq!(store.len(), 4);
+        assert_eq!(store.get("perm"), Some(&0));
+        assert_eq!(store.get("earliest"), Some(&1));
+        assert_eq!(store.get("second"), Some(&2));
+        assert_eq!(store.get("third"), Some(&3));
+        assert_eq!(store.earliest_live_expiry(), Some(1_010));
+        assert_eq!(
+            store.peek_expiry_key().map(String::as_str),
+            Some("earliest")
+        );
+
+        // Subsequent evict_soonest_matching sees the previously deferred entry ("earliest") first.
+        let mut visited = Vec::new();
+        assert!(store.evict_soonest_matching(|&v| {
+            visited.push(v);
+            v == 1
+        }));
+        assert_eq!(visited, vec![1]);
+        assert_eq!(store.get("earliest"), None);
+        assert_eq!(store.len(), 3);
+        assert_eq!(store.earliest_live_expiry(), Some(1_020));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("second"));
+
+        // evict_one_soonest evicts the previously in-flight entry ("second") next in exact order.
+        assert!(store.evict_one_soonest());
+        assert_eq!(store.get("second"), None);
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.earliest_live_expiry(), Some(1_030));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("third"));
+
+        // prune_expired removes the remaining timed entry ("third"), leaving only permanent "perm".
+        assert_eq!(store.prune_expired(1_030), 1);
+        assert_eq!(store.get("third"), None);
+        assert_eq!(store.get("perm"), Some(&0));
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.earliest_live_expiry(), None);
+        assert!(!store.evict_one_soonest());
+    }
+
+    #[test]
+    fn evict_soonest_matching_restores_first_entry_when_predicate_panics_immediately() {
+        let mut store = BoundedTtlStore::new(4, OverflowPolicy::RejectOnFull);
+        store
+            .insert("first".to_string(), 10u32, 1_010, 1_000)
+            .unwrap();
+        store
+            .insert("second".to_string(), 20u32, 1_020, 1_000)
+            .unwrap();
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.evict_soonest_matching(|_| panic!("immediate panic on first entry"));
+        }));
+        assert!(panic_res.is_err());
+
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.get("first"), Some(&10));
+        assert_eq!(store.get("second"), Some(&20));
+        assert_eq!(store.earliest_live_expiry(), Some(1_010));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("first"));
+
+        // Both entries remain properly evictable by expiry_queue in exact expiry order.
+        assert_eq!(store.prune_expired(1_010), 1);
+        assert_eq!(store.get("first"), None);
+        assert_eq!(store.earliest_live_expiry(), Some(1_020));
+        assert!(store.evict_one_soonest());
+        assert!(store.is_empty());
+        assert_eq!(store.earliest_live_expiry(), None);
     }
 }
