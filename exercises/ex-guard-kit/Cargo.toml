@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.rl]
+role = "helper"
+
 [lib]
 # تُشغَّل اختبارات الحزمة الذاتية عبر `tests/guard_kit_tests.rs` (`harness = false`) واختبارات
 # التوثيق (`doctest`) حتى يظل فحص فشل المختبرات المبدئية (`--workspace --tests`) خاليًا من
