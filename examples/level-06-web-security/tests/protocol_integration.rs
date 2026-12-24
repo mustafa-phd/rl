@@ -504,12 +504,19 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     assert_eq!(report.max_depth_seen, 2);
     assert_eq!(report.estimated_cost, 3);
 
-    // تعطيل Introspection
+    // تعطيل Introspection (حجب __schema و__type وأي حقل محجوز __* مع السماح بـ __typename)
     let introspect = "query { __schema { types { name } } }";
     assert_eq!(
         validate_graphql_document(introspect, &policy),
         Err(GraphQlError::IntrospectionDisabled)
     );
+    let reserved_meta = "query { viewer { __reservedMeta } }";
+    assert_eq!(
+        validate_graphql_document(reserved_meta, &policy),
+        Err(GraphQlError::IntrospectionDisabled)
+    );
+    let typename_ok = "query { viewer { __typename id } }";
+    assert!(validate_graphql_document(typename_ok, &policy).is_ok());
 
     // كشف المقاطع الدائرية (Cyclic Fragments)
     let cyclic =
@@ -526,12 +533,13 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
         Err(GraphQlError::CostExceeded { max_cost: 6 })
     );
 
-    // حجب تلميحات الحقول (Field Suggestions)
+    // حجب تلميحات الحقول (Field Suggestions) بصفر تخصيصات (شريحة مستعارة &str)
     let leaked = r#"Cannot query field "salry" on type "User". Did you mean "salary"?"#;
-    assert_eq!(
-        sanitize_graphql_error(leaked, false),
-        r#"Cannot query field "salry" on type "User"."#
-    );
+    let redacted: &str = sanitize_graphql_error(leaked, false);
+    assert_eq!(redacted, r#"Cannot query field "salry" on type "User"."#);
+    assert_eq!(sanitize_graphql_error(leaked, true), leaked);
+    let clean = r#"Variable "$id" missing"#;
+    assert_eq!(sanitize_graphql_error(clean, false), clean);
 
     // تفويض مستوى الحقل لكل محلّل (Per-Resolver Field Authz)
     let mut authz = FieldAuthzPolicy::new();

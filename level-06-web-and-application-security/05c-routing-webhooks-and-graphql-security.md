@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** نبدأ بتشريح هجمات التوجيه وتحقّق `Webhooks` (توقيع الجسم الخام + الطابع الزمني + `Nonce`)، ثم خطأ قريب لـ `/%5cevil.com`، ثم سطح هجوم `GraphQL` بجزأين متدرجين (حارس المقاطع التكراري بلا عودية، ثم تفويض الحقول والتكلفة الضربية).
 
-> **المرجع التأسيسي والمختبر المرافق:** يغطي [الدرس 5.1ج: `GraphQL` في Rust وتحصينه الإنتاجي](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader` ([`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)).
+> **المرجع التأسيسي والمختبر:** يغطي [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader`؛ ويفوّض كلّ من `level-05-web-db` و`level-06-web-security` حراسة `GraphQL` إلى [`graphql-guard-primitives`](../examples/graphql-guard-primitives/).
 
 - **الاستغلال الهجومي والمختبر:** يبني هذا الدرس عليها بمدقّق `WebhookVerifier` في [`src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) (تخزين السر في `SecretBuffer` بـ `ZeroizeOnDrop` وتوقيع `compute_hs256_mac_framed` المؤطّر) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`exercises/ex-06-web-security/src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
 
@@ -129,7 +129,7 @@ fn main() {
 
 | هجوم `GraphQL` | حمولة الهجوم وآلية الاستغلال | الدفاع المعماري في Rust (`async-graphql` + حارس AST) |
 | --- | --- | --- |
-| **`Introspection` وتلميحات الحقول (`Field Suggestions`)** | استعلام `__schema` يكشف المخطط؛ وحتى بعد تعطيله، إرسال حقل محرّف (`salry`) يُرجع `Did you mean "salary"?` فيُعيد بناء المخطط! | تعطيل Introspection (`.disable_introspection()`) **وحجب** تلميحات `Did you mean ...` في رسائل خطأ الإنتاج |
+| **`Introspection` وتلميحات الحقول (`Field Suggestions`)** | استعلام `__schema` أو أي حقل محجوز يبدأ بـ `__` يكشف المخطط؛ وحتى بعد تعطيله، إرسال حقل محرّف (`salry`) يُرجع `Did you mean "salary"?` فيُعيد بناء المخطط! | حجب أي حقل يبدأ بـ `__` عدا `__typename` (في حارسَي الشجرة والمستند) وحجب تلميحات `Did you mean ...` بصفر تخصيص عبر `sanitize_graphql_error` |
 | **`Batching` و`Aliasing` (تجاوز Rate Limit)** | مصفوفة JSON من 500 عملية أو 500 اسم مستعار (`a1: verifyOtp(...) a2: verifyOtp(...)`) في طلب HTTP واحد لتخمين `OTP` | فرض `max_batch_size` صارم + `max_aliases` + تطبيق Rate Limiting على مستوى **المحلّلات (`Resolvers`)** لا طلبات HTTP |
 | **التداخل العميق والمقاطع الدائرية والماسية ومضاعفات الترقيم** | مقاطع دائرية `fragment A on User { ...B }`، أو **قنبلة مقاطع ماسية لا دائرية (`Acyclic Fragment Bomb`)** تتضاعف إلى $2^{21}-1$ عقدة، أو قنبلة ترقيم بعمق 3 (`users(first: 10000) { posts(first: 10000) { id } }`) | فرض حدود العمق والتكلفة و**سقف العقد الموسَّعة (`max_expanded_nodes`)** بتخزين مؤقت (`memoization`) بزمن خطي $O(V+E)$ مع كشف الدورات + **حساب التكلفة الضربية (`parent_multiplier * list_arg`)** في `validate_graphql_document` |
 | **غياب التفويض على مستوى الحقل (`Field-Level Authz`)** | السماح للمستخدم بقراءة `user(id: 5) { name }` فينسى المطور حماية حقل `salary` أو `adminNotes` داخل نفس النوع `User` | تفويض صريح داخل **كل محلّل حقل (`Per-Resolver Guard`)** بمبدأ `Fail-Closed` (لا يكفي تفويض الاستعلام الجذري فقط!) |

@@ -2,6 +2,9 @@ use level_05_web_db::api_keys::{ApiKeyPepper, compute_api_key_mac};
 use level_05_web_db::auth::{
     Audience, Ed25519SigningKey, JwtClaims, RevocationList, sign_jwt_eddsa,
 };
+use level_05_web_db::graphql_guard::{
+    GraphqlGuardError, QueryGuardConfig, SelectionNode, validate_selection_tree,
+};
 use level_05_web_db::grpc_web::{
     GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebDecodeLimits,
     GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef, decode_grpc_web_frames,
@@ -309,6 +312,46 @@ fn assert_idempotency_store_zero_key_allocs() {
     );
 }
 
+fn assert_graphql_selection_tree_zero_allocs() {
+    let cfg = QueryGuardConfig {
+        max_depth: 4,
+        max_aliases: 4,
+        max_complexity: 100,
+        allow_introspection: false,
+    };
+
+    let (cost, delta) = measure_allocs(|| {
+        let roots = [
+            SelectionNode::field("__typename", 1),
+            SelectionNode::field("orders", 2)
+                .with_alias("recentOrders")
+                .with_list_multiplier(4),
+            SelectionNode::field("tags", 1)
+                .with_alias("popularTags")
+                .with_list_multiplier(3),
+            SelectionNode::field("viewer", 1),
+        ];
+        validate_selection_tree(&roots, &cfg)
+    });
+    assert_eq!(cost, Ok(13));
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "constructing and validating borrowed SelectionNode<'a> tree without dynamic vectors must perform zero heap allocations: {delta:?}"
+    );
+
+    let (rejected, reject_delta) = measure_allocs(|| {
+        let roots = [SelectionNode::field("__schema", 1)];
+        validate_selection_tree(&roots, &cfg)
+    });
+    assert_eq!(rejected, Err(GraphqlGuardError::IntrospectionDisabled));
+    assert_eq!(
+        reject_delta,
+        AllocDelta::ZERO,
+        "rejecting borrowed introspection SelectionNode<'a> must perform zero heap allocations: {reject_delta:?}"
+    );
+}
+
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -321,4 +364,5 @@ fn grpc_web_allocation_budgets() {
     assert_sign_jwt_eddsa_constant_allocs();
     assert_revocation_list_zero_key_allocs();
     assert_idempotency_store_zero_key_allocs();
+    assert_graphql_selection_tree_zero_allocs();
 }
