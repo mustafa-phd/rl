@@ -186,7 +186,7 @@ where
 - **`Send` مقابل `Sync`:**
   - **`T: Send`** تعني أنه آمن **نقل ملكية** قيمة من `T` من خيط إلى آخر (شرط إلزامي لمجدول `Tokio` متعدد الخيوط `Work-Stealing` حيث قد تبدأ المهمة على خيط وتُستأنف بعد `.await` على خيط آخر).
   - **`T: Sync`** تعني أنه آمن **مشاركة مرجع `&T`** بين عدة خيوط بالتوازي (`T: Sync` تكافئ رياضيًا `&T: Send`).
-  - في `service.rs`: القفل `Mutex<QueueState<N>>` يجعل التعديل المتزامن `Sync`، والمؤشر الذكي المشترك بالعد الذري `Arc<SharedState<N>>` يشترط `Send + Sync` لمشاركة الحالة بين كل `ServiceHandle` والعامل الخلفي. أما `MutexGuard` فهو **`!Send`**، ولذلك يُسقَط القفل صراحة (`drop(state)` أو بنهاية النطاق `{ ... }`) قبل أي `.await`.
+  - في `service.rs`: يفصل `SharedState<N>` بين `lifecycle: AtomicU8` وعدادات `ServiceCounters` (`AtomicU64` خالية من القفل + `queued_len: AtomicUsize`) وبين القفل الضيّق `queue: Mutex<RingQueue<Frame, N>>` لمشاركة الحالة عبر `Arc<SharedState<N>>` (`Send + Sync`). أما `MutexGuard` فهو **`!Send`**، ولذلك يُسقَط صراحة (`drop(queue)` أو بنهاية النطاق `{ ... }`) قبل أي `.await`.
 - **لماذا معاملان عامّان `F` و `Fut` في `spawn`؟** كل كتلة `async move { ... }` في Rust تولّد نوعًا مخفيًا فريدًا (آلة حالة تنفّذ `Future`). لذلك نفصل العقد إلى شرطين:
   1. `F: FnMut(Frame) -> Fut + Send + 'static`: دالة قابلة للاستدعاء المتكرر وتعديل حالتها الملتقطة (`FnMut`) مع كل `Frame` مملوك، وقابلة للنقل إلى مهمة الخلفية (`Send + 'static`).
   2. `Fut: Future<Output = ()> + Send`: آلة الحالة التي يعيدها `handler(frame)` يجب أن تكون `Send` كي يتمكن `Tokio` من استئنافها على أي خيط بعد نقاط `.await`.

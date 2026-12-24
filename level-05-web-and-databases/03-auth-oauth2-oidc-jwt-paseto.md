@@ -11,7 +11,7 @@
 - **مفاتيح API وأساليب الوصول الحديثة:** راجع [الدرس 5.3ب: معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md).
 - **البنية السلكية (`JWS`/`JWE`/`PAE`) ومقارنة `JWT` مقابل `PASETO v4`:** ملخَّصة كمرجع ذاتي أدناه، ويملك تفصيلها القياسي [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **مصفوفة هجمات `JWT`/`SAML`/`OAuth`/`ATO` وتجاوز `MFA`:** يملكها [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
-- **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (`src/auth.rs` و`src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/) المُعاد تصديرها من `level-09-crypto-pqc`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
+- **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (واجهة `src/auth.rs` ووحداتها `src/auth/{jwks,jwt,oidc,paseto,pkce,revocation,typestate}.rs` مع `src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 
 ## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWKS` ديناميكي وإلغاء `jti` بـ `Typestate` مختوم
 
@@ -233,7 +233,7 @@ trait RevocationStore: Send + Sync {
 }
 struct AuthState {
     jwks_tx: tokio::sync::watch::Sender<Arc<HashMap<String, JwksEntry>>>, // لقطات قراءة حرة من القفل
-    refresh_gate: tokio::sync::Mutex<Option<tokio::time::Instant>>,        // بوابة بساعة رتيبة ضد قفزات NTP
+    refresh_gate: tokio::sync::Mutex<Option<std::time::Instant>>,          // بوابة بساعة رتيبة ضد قفزات NTP
     jwks_cooldown: std::time::Duration,
     revocations: Arc<dyn RevocationStore>,
     paseto_key: SymmetricKey<V4>,
@@ -422,7 +422,7 @@ fn main() { let _ = bad_extract(); }
 
 - **قيود `RevocationStore: Send + Sync` و `JwksProvider: Send + Sync` والتحديث غير الحاجب:**
   - **مشاركة حالة `Axum`:** لأن `Arc<AppState>` تُشارَك عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`).
-  - **تحديث `JWKS` بلا حجب:** لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async` (لأن ذلك يشلّ خيوط `Tokio` ويحجب كل القارئين)؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء وحده خلف **`tokio::sync::Mutex<Option<tokio::time::Instant>>`** (انظر [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs)).
+  - **تحديث `JWKS` بلا حجب:** لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async`؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء خلف **`tokio::sync::Mutex<Option<std::time::Instant>>`** بساعة `MonotonicClock` (انظر [`src/auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs)).
 
 ---
 
@@ -464,7 +464,7 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 
 - **قاعدة الاختيار السريعة (`JWT` مقابل `PASETO v4`):**
   - اختر **`JWT` (`RFC 7519` / `RFC 8725`)** حصرًا للتكامل الخارجي مع **OIDC** ومزوّدي الهوية (`IdPs`) مع تثبيت الخوارزمية على الخادم.
-  - اختر **`PASETO v4`** (`v4.local` للتشفير الداخلي و `v4.public` للتوقيع بـ `Ed25519` مع `ImplicitAssertion`) للرموز الداخلية (`First-Party`) التي يصدرها نظامك ويتحقق منها لإلغاء مرونة الخوارزمية جذريًا *(جدول المقارنة القياسي الكامل في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
+  - اختر **`PASETO v4`** (`v4.local` بـ `PasetoLocalNonce` خطّي يُستهلك بالملكية في `src/auth/paseto.rs` لمنع إعادة استخدام الـ `nonce` وقت الترجمة، و `v4.public` بـ `Ed25519` مع `ImplicitAssertion`) للرموز الداخلية (`First-Party`) لإلغاء مرونة الخوارزمية جذريًا *(المقارنة الكاملة في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
 
 #### أ) ملخّص عقد `RFC 8725` في `token-primitives`
 
@@ -473,9 +473,9 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 
 #### ب) إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`)
 
-يظل رمز `JWT` مقبولًا لدى المحقّق طوال نافذة `[claims.exp, claims.exp + val.leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إن تُرك افتراضي `jsonwebtoken`). أي مخزن يُقلّم القيد عند `claims.exp` يبعث الرمز الملغى حيًّا خلال تلك النافذة؛ أغلق الفجوة بثلاث خطوات (مطابقة لـ `examples/level-05-web-db/src/auth.rs`):
+يظل رمز `JWT` مقبولًا لدى المحقّق طوال نافذة `[claims.exp, claims.exp + val.leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إن تُرك افتراضي `jsonwebtoken`). أي مخزن يُقلّم القيد عند `claims.exp` يبعث الرمز الملغى حيًّا خلال تلك النافذة؛ أغلق الفجوة بثلاث خطوات (مطابقة لـ `src/auth/revocation.rs`):
 
-1. **الاحتفاظ والتقليم الشامل للهامش في المخزن:** احسب وقت الاحتفاظ بـ `claims.exp.saturating_add(max_leeway_secs)` (عبر `revocation_retain_until_unix` في `token-primitives` و`RevocationList` بسقف `DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) ولا تُقلّم القيد قبل `now_unix >= claims.exp + max_leeway_secs`، مع التصريح بهامش المخزن عبر `RevocationStore::retention_leeway_secs()`.
+1. **الاحتفاظ والتقليم المحدود بـ `ttl-store` والمسار السريع الذرّي:** تحفظ `RevocationList` القيود في `KeyedTtlStore` (مخزن `ttl-store` المحدود مثل `BoundedTtlStore`) حتى `claims.exp.saturating_add(max_leeway_secs)` (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) مع مسار سريع `AtomicU64` خالٍ من الأقفال لحالات القائمة الفارغة أو المتشبّعة بفشل مغلق، وتصرّح بالهامش عبر `RevocationStore::retention_leeway_secs()`.
 2. **فحص تطابق الهامش بفشل مغلق قبل الاستعلام:** إذا كان `revocations.retention_leeway_secs() < val.leeway`، ارفض الطلب فورًا بـ **`RevocationLeewayMismatch`** (أو `500 Internal Server Error` في المستخرج) **قبل** استدعاء `is_revoked_at`؛ فكل مخزن خارجي يجب أن يضمن الاحتفاظ حتى `claims.exp + leeway` أو يفشل مغلقًا.
 3. **الإزاحة الخلفية في المحقّق (`Verifier Lookback`):** اضبط `val.leeway = 30` صراحةً، وارفض أي `jti` فارغ أو ملغًى بفشل مغلق عبر `is_revoked_at(&claims.jti, now_unix.saturating_sub(val.leeway))`.
 
