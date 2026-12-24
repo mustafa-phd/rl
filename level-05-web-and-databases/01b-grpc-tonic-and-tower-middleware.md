@@ -148,7 +148,7 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
 
 > **حزمة عملية:** جرّب خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) في [`examples/level-05-web-db`](../examples/level-05-web-db): `HandleErrorLayer` ([`src/web.rs`](../examples/level-05-web-db/src/web.rs))، `GrpcStatusErrorLayer` ([`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs))، وتأطير `gRPC-Web`/`CORS` ([`src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs)).
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db::retry`](../exercises/ex-05-web-db/src/retry.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -498,7 +498,7 @@ gRPC-Web Response Body (HTTP/1.1 or HTTP/2):
 - **`application/grpc-web-text`:** ترميز **Base64 القياسي المبطَّن (RFC 4648)** باستخدام `+` و`/` وحشو `=` فوق الإطارات (أكبر بـ ~33% لكنه يمر عبر الوكلاء النصيين ويدعم قراءة تدفقات Server Streaming جزئيًا في `XHR`)، ويجب على المفكّك قبول كتل Base64 مبطَّنة متلاصقة — **تنبيه:** لا تستخدم `base64url` غير المبطَّن (`-`/`_`) المخصص لتوكنات `JWT`/`PKCE` لأنه يكسر التوافق السلكي مع عملاء المتصفح و **Envoy**.
 - *حدّ البروتوكول:* `gRPC-Web` يدعم **Unary** و **Server Streaming** فقط؛ أما Client/Bidirectional Streaming فتتطلب WebSockets أو WebTransport.
 - **سياسة `CORS` الإلزامية (`Preflight` و`Expose-Headers`):** لأن `Content-Type: application/grpc-web+proto` ليس نوعًا بسيطًا، يُطلق المتصفح طلب `OPTIONS` مسبقًا (**CORS Preflight**). اضبط في `tower_http::cors::CorsLayer` (مع `tonic_web::GrpcWebLayer` أو **Envoy**) الثلاثية كاملةً:
-  - **`Access-Control-Allow-Origin` عبر [`authority-primitives`](../examples/authority-primitives/):** تحقّق من الأصل عبر `CorsAllowOrigin` و`ValidatedAuthority` (`HttpOrigin`) لمنع البدل `*` مع `CorsCredentialsMode::AllowCredentials` ورفض السلاسل الفارغة و`"null"` و`javascript:` وحقن CRLF والمسارات والقوائم متعددة الأصول (بدل مقارنة نصية خام بـ `"*"` فقط).
+  - **`Access-Control-Allow-Origin` عبر [`authority-primitives`](../examples/authority-primitives/):** تحقّق من الأصل عبر `CorsAllowOrigin` و`ValidatedAuthority` (`HttpOrigin`) وفق تعداد **`CorsCredentialsMode`** لمنع البدل `*` مع `CorsCredentialsMode::AllowCredentials` (وقصره على `CorsCredentialsMode::DisallowCredentials` فقط) ورفض السلاسل الفارغة و`"null"` و`javascript:` وحقن CRLF والمسارات والقوائم متعددة الأصول (بدل مقارنة نصية خام بـ `"*"` فقط).
   - **`Access-Control-Allow-Methods: POST`** (كل نداءات `gRPC-Web` تُرسل بـ `POST`).
   - **`Access-Control-Allow-Headers: x-grpc-web, content-type, x-user-agent, grpc-timeout`** (مع منع البدل `*` في `Allow-Origin` أو `Allow-Headers` عند تفعيل `Access-Control-Allow-Credentials: true`).
   - **`Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`** وإلا سيحجب المتصفح قراءة حالة الخطأ حتى لو نجح الاتصال!

@@ -360,7 +360,7 @@ fn build_auth_router(state: Arc<AuthState>) -> Router {
 
 > **حزمة عملية:** جرّب اختبارات `PKCE S256` و`OIDC` و`JWT` و`PASETO` في [`examples/level-05-web-db`](../examples/level-05-web-db) (راجع `src/auth.rs` ومسار `GET /me` في `src/web.rs`).
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`validate_pkce_verifier` و`verify_pkce_challenge_ct` و`validate_oidc_callback` و`guard_jwt_header` و`RefreshTokenStore` و`JtiRevocationStore` و`JwksCache` و`AuthToken<State>`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`validate_pkce_verifier` و`verify_pkce_challenge_ct` و`validate_oidc_callback` في [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs)، و`guard_jwt_header` و`RefreshTokenStore` و`JtiRevocationStore` و`JwksCache` و`AuthToken<State>` في [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
 **توقّع الخطأ القريب قبل القراءة:** لو حاول معالج استدعاء `delete_account` بمغلف مطالبات خام قبل استدعاء `validate(...)`، هل يُكتشف الخلل في وقت التشغيل أم يرفضه المترجم قبل بناء الثنائي أصلًا؟
 
@@ -434,7 +434,7 @@ let _ = share_auth_state;
 التطبيق الكامل القابل للتشغيل لهذه الركائز — بما فيها التحقق `assert_send_sync::<claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>>()` — موجود في وحدة `mod claim_gate` ضمن المثال العملي أعلاه.
 
 - **قيود `RevocationStore: Send + Sync` و `JwksProvider: Send + Sync` والتحديث غير الحاجب:**
-  - **مشاركة حالة `Axum`:** لأن `Arc<AppState>` تُشارَك عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`).
+  - **مشاركة حالة `Axum` وتصفير الأسرار:** لأن `Arc<AppState>` تُشارَك عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`)؛ كما يطبّق `AppState` (في `src/web.rs`) و`RevocationList` (في `src/auth/revocation.rs`) سمة **`ZeroizeOnDrop`** وحجب `fmt::Debug` (`[REDACTED]`) لمسح مفاتيح التوقيع والتعمية عند الإسقاط ومنع تسريبها في السجلات.
   - **تحديث `JWKS` بلا حجب:** لا تحجز أبدًا `std::sync::RwLock` عبر جلب شبكة `fetch_jwks` داخل مستخرج `async`؛ بل انشر لقطات الكاش كـ **`Arc<HashMap<String, JwkEntry>>`** عبر **`tokio::sync::watch`** للقراءة الحرة من القفل، وسلسِل التحديث البطيء خلف **`tokio::sync::Mutex<Option<std::time::Instant>>`** بساعة `MonotonicClock` (انظر [`src/auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs)).
 
 ## المعايير الأربعة للهوية والرموز (OAuth 2.0، OIDC، JWT، PASETO)
@@ -484,11 +484,12 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 
 #### ب) إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`)
 
-يظل رمز `JWT` مقبولًا لدى المحقّق طوال نافذة `[claims.exp, claims.exp + val.leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إن تُرك افتراضي `jsonwebtoken`). أي مخزن يُقلّم القيد عند `claims.exp` يبعث الرمز الملغى حيًّا خلال تلك النافذة؛ أغلق الفجوة بثلاث خطوات (مطابقة لـ `src/auth/revocation.rs`):
+يظل رمز `JWT` مقبولًا لدى المحقّق طوال نافذة `[claims.exp, claims.exp + val.leeway)` (30 ثانية مع سقفنا القياسي، أو 60 ثانية إن تُرك افتراضي `jsonwebtoken`). أي مخزن يُقلّم القيد عند `claims.exp` يبعث الرمز الملغى حيًّا خلال تلك النافذة؛ أغلق الفجوة بأربع خطوات (مطابقة لـ `src/auth/revocation.rs`):
 
-1. **الاحتفاظ والتقليم المحدود بـ `ttl-store` والمسار السريع الذرّي:** تحفظ `RevocationList` القيود في `KeyedTtlStore` (مخزن `ttl-store` المحدود مثل `BoundedTtlStore`) حتى `claims.exp.saturating_add(max_leeway_secs)` (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) مع مسار سريع `AtomicU64` خالٍ من الأقفال لحالات القائمة الفارغة أو المتشبّعة بفشل مغلق، وتصرّح بالهامش عبر `RevocationStore::retention_leeway_secs()`.
-2. **فحص تطابق الهامش بفشل مغلق قبل الاستعلام:** إذا كان `revocations.retention_leeway_secs() < val.leeway`، ارفض الطلب فورًا بـ **`RevocationLeewayMismatch`** (أو `500 Internal Server Error` في المستخرج) **قبل** استدعاء `is_revoked_at`؛ فكل مخزن خارجي يجب أن يضمن الاحتفاظ حتى `claims.exp + leeway` أو يفشل مغلقًا.
-3. **الإزاحة الخلفية في المحقّق (`Verifier Lookback`):** اضبط `val.leeway = 30` صراحةً، وارفض أي `jti` فارغ أو ملغًى بفشل مغلق عبر `is_revoked_at(&claims.jti, now_unix.saturating_sub(val.leeway))`.
+1. **الاحتفاظ المحدود والتعمية والتصفير:** تحفظ `RevocationList` بصمات `jti` المعمّاة (`BlindedKey<JwtRevocationDomain>` عبر `KeyBlinder`) في `BoundedTtlStore` (`OverflowPolicy::RejectOnFull`) حتى `claims.exp.saturating_add(max_leeway_secs)` (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`)، وتصرّح بالهامش عبر `RevocationStore::retention_leeway_secs()` مع تطبيق **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`).
+2. **اختصار `jti` المنتهي والتعافي من التشبّع:** تختصر `revoke_until_at` أي `jti` انقضت نافذة احتفاظه (`retain_until_unix <= now_unix`) فورًا دون قفل أو استهلاك سعة؛ وعند امتلاء السعة يدخل المسار السريع الذرّي (`AtomicU64`) وضع الفشل المغلق، ويتعافى تلقائيًا من التشبّع المؤقت عند بلوغ `prune_expired(now_unix)` علامة `saturated_until_unix` (بينما يبقى تعذّر الإلغاء الدائم في `permanent_saturated`).
+3. **فحص تطابق الهامش بفشل مغلق قبل الاستعلام:** إذا كان `revocations.retention_leeway_secs() < val.leeway`، ارفض الطلب فورًا بـ **`RevocationLeewayMismatch`** (أو `500 Internal Server Error` في المستخرج) **قبل** استدعاء `is_revoked_at`؛ فكل مخزن خارجي يجب أن يضمن الاحتفاظ حتى `claims.exp + leeway` أو يفشل مغلقًا.
+4. **الإزاحة الخلفية في المحقّق (`Verifier Lookback`):** اضبط `val.leeway = 30` صراحةً، وارفض أي `jti` فارغ أو ملغًى بفشل مغلق عبر `is_revoked_at(&claims.jti, now_unix.saturating_sub(val.leeway))`.
 
 > **تنبيه تعدّد النسخ (`Multi-Replica`):** قائمة `RevocationList` في الذاكرة المحلية لا تتشارك بين نسخ الخدمة المتعددة (Pods/Replicas)؛ في الإنتاج متعدد النسخ انقلها إلى مخزن مشترك سريع (مثل Redis بـ TTL لا يقل عن `claims.exp + max_leeway_secs`) أو زامنها عبر بث أحداث (`Pub/Sub`).
 

@@ -256,7 +256,7 @@ POST /graphql (DefaultBodyLimit)
 | **`Fn`** | تستعير البيئة استعارةً مشتركةً للقراءة فقط (`&self`) | **مرات متزامنة بلا تعديل** | دوال تصفية أو فحص نقية تُشارَك بين عدة خيوط دون تعديل حالة داخلية. |
 
 - **قاعدة التسلسل الهرمي (`Fn: FnMut: FnOnce`):** كل إغلاق يطبّق `Fn` يطبّق تلقائيًا `FnMut` و `FnOnce`، وكل `FnMut` يطبّق `FnOnce`. لذلك اكتب **أضيق قيد يحتاجه المُستدعي** (`FnOnce` إذا كنت تستدعيه مرة واحدة، و `FnMut` إذا كنت تستدعيه في حلقة).
-- **دور `From<T>` مع معامل `?`:** عند تنفيذ `impl From<InnerErr> for OuterErr` يولّد المترجم `Into<OuterErr>` تلقائيًا؛ فيحوّل معامل `?` الخطأ الداخلي إلى خطأ البوابة الموحّد دون كتابة `map_err` متكرر، كما يتيح بناء قيم متعددة الأشكال (مثل `OidcAudience::from("client-1")` في مختبر [`exercises/ex-05-web-db/src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs) أو `Vec<String>`).
+- **دور `From<T>` مع معامل `?`:** عند تنفيذ `impl From<InnerErr> for OuterErr` يولّد المترجم `Into<OuterErr>` تلقائيًا؛ فيحوّل معامل `?` الخطأ الداخلي إلى خطأ البوابة الموحّد دون كتابة `map_err` متكرر، كما يتيح بناء قيم متعددة الأشكال (مثل `OidcAudience::from("client-1")` في مختبر [`exercises/ex-05-web-db/src/pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) أو `Vec<String>`).
 
 يُوضّح المثال القابل للتشغيل أدناه الفرق العملي بين `FnOnce` و `FnMut` ودمج `From` مع معامل `?`:
 
