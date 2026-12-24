@@ -12348,5 +12348,275 @@ class TestWaveBVerifierSealingSecretDerivesAndDuplicateNearMiss(unittest.TestCas
         self.assertEqual(errors, [])
 
 
+class TestWave2AntiRegressionGuardrails(unittest.TestCase):
+    def test_exercise_typestate_compile_fail_coverage_negative_and_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "exercises" / "ex-99-demo" / "src"
+            src.mkdir(parents=True)
+
+            # Negative 1: sealed trait without any compile_fail doctest.
+            (src / "lib.rs").write_text(
+                "pub mod fsm;\n"
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait GateState: sealed::Sealed {}\n"
+                "pub struct Pending(());\n"
+                "impl sealed::Sealed for Pending {}\n"
+                "impl GateState for Pending {}\n",
+                encoding="utf-8",
+            )
+            # Negative 2: generic typestate state-machine struct without any compile_fail doctest.
+            (src / "fsm.rs").write_text(
+                "use std::marker::PhantomData;\n"
+                "pub trait PipeState {}\n"
+                "pub struct Pipeline<S: PipeState> { _s: PhantomData<fn() -> S> }\n",
+                encoding="utf-8",
+            )
+
+            neg_errors: list[str] = []
+            verify_course.verify_exercise_typestate_compile_fail_coverage(root, neg_errors)
+            self.assertEqual(len(neg_errors), 2, neg_errors)
+            self.assertTrue(
+                any(
+                    "ex-99-demo/src/lib.rs" in e
+                    and "GateState" in e
+                    and "exercise-typestate-compile-fail lint" in e
+                    for e in neg_errors
+                ),
+                neg_errors,
+            )
+            self.assertTrue(
+                any(
+                    "ex-99-demo/src/fsm.rs" in e
+                    and "Pipeline" in e
+                    and "exercise-typestate-compile-fail lint" in e
+                    for e in neg_errors
+                ),
+                neg_errors,
+            )
+
+            # Negative 3: bare (unpinned) compile_fail doctest does NOT satisfy coverage,
+            # and an unrelated pinned doctest in lib.rs does NOT cover fsm.rs.
+            (src / "lib.rs").write_text(
+                "pub mod fsm;\n"
+                "mod sealed { pub trait Sealed {} }\n"
+                "/// ```compile_fail,E0277\n"
+                "/// use ex_99_demo::GateState;\n"
+                "/// struct Forged;\n"
+                "/// impl GateState for Forged {}\n"
+                "/// ```\n"
+                "pub trait GateState: sealed::Sealed {}\n",
+                encoding="utf-8",
+            )
+            (src / "fsm.rs").write_text(
+                "use std::marker::PhantomData;\n"
+                "/// ```compile_fail\n"
+                "/// let _ = 1;\n"
+                "/// ```\n"
+                "pub struct Pipeline<S: PipeState> { _s: PhantomData<fn() -> S> }\n"
+                "pub trait PipeState {}\n",
+                encoding="utf-8",
+            )
+            partial_errors: list[str] = []
+            verify_course.verify_exercise_typestate_compile_fail_coverage(root, partial_errors)
+            self.assertEqual(len(partial_errors), 1, partial_errors)
+            self.assertIn("ex-99-demo/src/fsm.rs", partial_errors[0])
+
+            # Positive: parent crate lib.rs referencing Pipeline in a pinned compile_fail,E0451
+            # doctest covers fsm.rs cleanly.
+            (src / "lib.rs").write_text(
+                "pub mod fsm;\n"
+                "mod sealed { pub trait Sealed {} }\n"
+                "/// ```compile_fail,E0277\n"
+                "/// use ex_99_demo::GateState;\n"
+                "/// struct Forged;\n"
+                "/// impl GateState for Forged {}\n"
+                "/// ```\n"
+                "pub trait GateState: sealed::Sealed {}\n"
+                "/// ```compile_fail,E0451\n"
+                "/// use ex_99_demo::fsm::Pipeline;\n"
+                "/// let _ = Pipeline { _s: std::marker::PhantomData };\n"
+                "/// ```\n"
+                "pub fn doc_anchor() {}\n",
+                encoding="utf-8",
+            )
+            pos_errors: list[str] = []
+            verify_course.verify_exercise_typestate_compile_fail_coverage(root, pos_errors)
+            self.assertEqual(pos_errors, [])
+
+    def test_no_option_unwrap_or_default_in_typestate_builders_negative_and_positive(
+        self,
+    ) -> None:
+        bad_builder = (
+            "use std::marker::PhantomData;\n"
+            "pub struct Unset;\n"
+            "pub struct Set;\n"
+            "pub struct Config { pub host: String }\n"
+            "pub struct ConfigBuilder<H> {\n"
+            "    host: Option<String>,\n"
+            "    _state: PhantomData<fn() -> H>,\n"
+            "}\n"
+            "impl ConfigBuilder<Set> {\n"
+            "    pub fn build(self) -> Config {\n"
+            "        Config { host: self.host.unwrap_or_default() }\n"
+            "    }\n"
+            "}\n"
+        )
+        good_builder = (
+            "pub struct Missing(());\n"
+            "pub struct Set<T>(T);\n"
+            "pub struct Config { pub host: String }\n"
+            "pub struct ConfigBuilder<H> {\n"
+            "    host: H,\n"
+            "}\n"
+            "impl ConfigBuilder<Set<String>> {\n"
+            "    // Never use Option<T> + unwrap_or_default() here!\n"
+            "    pub fn build(self) -> Config {\n"
+            '        let _doc = "unwrap_or_default() is only in a string";\n'
+            "        Config { host: self.host.0 }\n"
+            "    }\n"
+            "}\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_src = root / "examples" / "demo-builder" / "src"
+            ex_src.mkdir(parents=True)
+            (ex_src / "lib.rs").write_text(bad_builder, encoding="utf-8")
+
+            exercise_src = root / "exercises" / "ex-02-demo" / "src"
+            exercise_src.mkdir(parents=True)
+            (exercise_src / "lib.rs").write_text(bad_builder, encoding="utf-8")
+
+            lesson_dir = root / "level-02-domain-and-abstractions"
+            lesson_dir.mkdir(parents=True)
+            (lesson_dir / "02b-demo.md").write_text(
+                "# Demo\n\n"
+                "```rust\n"
+                + bad_builder
+                + "fn main() {}\n"
+                "```\n\n"
+                "```rust,compile_fail\n"
+                + bad_builder
+                + "fn main() {}\n"
+                "```\n",
+                encoding="utf-8",
+            )
+
+            neg_errors: list[str] = []
+            verify_course.verify_no_option_unwrap_or_default_in_typestate_builders(
+                root, neg_errors
+            )
+            self.assertEqual(len(neg_errors), 3, neg_errors)
+            for expected_path in (
+                "examples/demo-builder/src/lib.rs",
+                "exercises/ex-02-demo/src/lib.rs",
+                "level-02-domain-and-abstractions/02b-demo.md",
+            ):
+                self.assertTrue(
+                    any(
+                        expected_path in e
+                        and "typestate-builder-option lint" in e
+                        and "Set<T>(T)" in e
+                        for e in neg_errors
+                    ),
+                    f"Missing expected error for {expected_path}: {neg_errors}",
+                )
+
+            # Replace all three with value-carrying Set<T>(T) builders -> 0 errors.
+            (ex_src / "lib.rs").write_text(good_builder, encoding="utf-8")
+            (exercise_src / "lib.rs").write_text(good_builder, encoding="utf-8")
+            (lesson_dir / "02b-demo.md").write_text(
+                "# Demo\n\n```rust\n" + good_builder + "fn main() {}\n```\n",
+                encoding="utf-8",
+            )
+            pos_errors: list[str] = []
+            verify_course.verify_no_option_unwrap_or_default_in_typestate_builders(
+                root, pos_errors
+            )
+            self.assertEqual(pos_errors, [])
+
+    def test_drill_comment_spoilers_negative_and_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drills_dir = root / "exercises" / "ex-99-demo" / "drills"
+            drills_dir.mkdir(parents=True)
+
+            # Negative: multiple spoiler classes across //! and // comments.
+            (drills_dir / "01_spoilers.rs").write_text(
+                "//! تدريب 01 — اختبار (`E0038`).\n"
+                "//! أضف `where Self: Sized` واستخدم `PhantomData<fn() -> S>`.\n"
+                "//! وأيضًا `for<'a>` و `impl Iterator` و `Cow::Borrowed` و `#[repr(C)]`.\n"
+                "fn main() {\n"
+                "    // خطأ مقصود: هذا السطر يفضح الحل\n"
+                "    // TODO: fix by adding #[repr(C)]\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            neg_errors: list[str] = []
+            verify_course.verify_drill_comment_spoilers(root, neg_errors)
+            self.assertGreaterEqual(len(neg_errors), 4, neg_errors)
+            self.assertTrue(
+                any("where Self: Sized" in e for e in neg_errors),
+                neg_errors,
+            )
+            self.assertTrue(
+                any("خطأ مقصود" in e for e in neg_errors),
+                neg_errors,
+            )
+            self.assertTrue(
+                any("TODO:" in e for e in neg_errors),
+                neg_errors,
+            )
+            self.assertTrue(
+                any("for<'...>" in e for e in neg_errors),
+                neg_errors,
+            )
+
+            # Negative: standalone Cow::Borrowed, impl Iterator, PhantomData<fn(, and #[repr(C)].
+            (drills_dir / "01_spoilers.rs").write_text(
+                "//! تدريب 01 (`E0308`).\n"
+                "// Use PhantomData<fn() -> S>\n"
+                "// Return impl Iterator<Item = u8>\n"
+                "// Return Cow::Borrowed(raw)\n"
+                "// Add #[repr(C)]\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            neg2_errors: list[str] = []
+            verify_course.verify_drill_comment_spoilers(root, neg2_errors)
+            self.assertEqual(len(neg2_errors), 4, neg2_errors)
+
+            # Positive: clean drill with E#### header, neutral goal, existing #[repr(C, packed)]
+            # mentioned in //!, /// # Safety and // SAFETY: comments, and spoiler-like strings
+            # inside string literals (must NOT trigger false positives).
+            (drills_dir / "01_spoilers.rs").write_text(
+                "//! تدريب 01 — قراءة حقل غير محاذٍ داخل `#[repr(C, packed)]` (`E0793`).\n"
+                "//!\n"
+                "//! الهدف: أصلح الدالة لتحقيق الثابت دون تكوين مرجع عادي غير محاذٍ.\n"
+                "#[repr(C, packed)]\n"
+                "struct Frame { len: u32 }\n"
+                "/// # Safety\n"
+                "/// Must pass a valid pointer (`read_unaligned` is documented in safety contract).\n"
+                "unsafe fn read_len(p: *const u32) -> u32 {\n"
+                "    // SAFETY: caller guarantees validity for read_unaligned\n"
+                '    let _not_a_comment = "TODO: where Self: Sized خطأ مقصود Cow::Borrowed #[repr(C)]";\n'
+                "    unsafe { p.read_unaligned() }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            pos_errors: list[str] = []
+            verify_course.verify_drill_comment_spoilers(root, pos_errors)
+            self.assertEqual(pos_errors, [])
+
+    def test_real_repo_passes_wave2_anti_regression_guardrails(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        errors: list[str] = []
+        verify_course.verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
+        verify_course.verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errors)
+        verify_course.verify_drill_comment_spoilers(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5047,6 +5047,506 @@ def verify_no_duplicate_compile_fail_blocks(
                 seen[normalized] = (rel, block.line_no)
 
 
+# ---------------------------------------------------------------------------
+# Wave 2 Permanent Anti-Regression Guardrails
+# ---------------------------------------------------------------------------
+
+_WAVE2_SEALED_MOD_RE = re.compile(r"\bmod\s+(?:sealed|private)\b")
+_WAVE2_SEALED_TRAIT_RE = re.compile(
+    r"\bpub\s+trait\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*<[^>{;]*>)?\s*:[^{;]*\bSealed\b"
+)
+_WAVE2_GENERIC_STRUCT_HEAD_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*<"
+)
+_WAVE2_STATE_BOUND_RE = re.compile(
+    r":\s*[^,>{;]*\b(?:[A-Za-z_][A-Za-z0-9_]*State|(?:sealed|private)::Sealed)\b"
+)
+
+
+def _find_matching_angle(code: str, open_lt_idx: int) -> Optional[int]:
+    """Return index of matching `>` for `code[open_lt_idx] == '<'`, ignoring `->` arrows."""
+    n = len(code)
+    if open_lt_idx < 0 or open_lt_idx >= n or code[open_lt_idx] != "<":
+        return None
+    depth = 1
+    i = open_lt_idx + 1
+    while i < n:
+        ch = code[i]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            if i > 0 and code[i - 1] == "-":
+                i += 1
+                continue
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _extract_typestate_symbols_in_source(masked_code: str) -> List[str]:
+    """Return sorted typestate trait/struct names defined in `masked_code`.
+
+    Detects:
+      1. Sealed typestate / capability traits (`mod sealed`/`mod private` +
+         `pub trait ...: ...Sealed`).
+      2. Generic typestate state-machine structs (`struct Foo<..., S: ...State>`
+         or `struct Foo<..., S: sealed::Sealed>` including `where`-clause bounds).
+    """
+    symbols: Set[str] = set()
+    has_sealed_mod = bool(_WAVE2_SEALED_MOD_RE.search(masked_code))
+    if has_sealed_mod:
+        for m in _WAVE2_SEALED_TRAIT_RE.finditer(masked_code):
+            symbols.add(m.group(1))
+
+    for m in _WAVE2_GENERIC_STRUCT_HEAD_RE.finditer(masked_code):
+        struct_name = m.group(1)
+        lt_idx = m.end() - 1
+        gt_idx = _find_matching_angle(masked_code, lt_idx)
+        if gt_idx is None:
+            continue
+        generic_params = masked_code[lt_idx + 1 : gt_idx]
+        # Scan up to the struct body delimiter (`{`, `;`, or `(`) to capture optional `where` clauses.
+        tail_end = len(masked_code)
+        for delim in ("{", ";", "("):
+            idx = masked_code.find(delim, gt_idx + 1)
+            if idx != -1 and idx < tail_end:
+                tail_end = idx
+        where_tail = masked_code[gt_idx + 1 : tail_end]
+        if _WAVE2_STATE_BOUND_RE.search(generic_params) or _WAVE2_STATE_BOUND_RE.search(
+            where_tail
+        ):
+            symbols.add(struct_name)
+
+    return sorted(symbols)
+
+
+def verify_exercise_typestate_compile_fail_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require pinned `compile_fail,E####` doctests for every exercise typestate source file.
+
+    Automatically discovers every `exercises/ex-*/src/**/*.rs` file defining a sealed
+    typestate / capability trait (`mod sealed`/`mod private` + `pub trait ...: ...Sealed`)
+    or generic typestate state-machine struct (`struct Foo<S: ...State>`), and verifies
+    that the file (or its parent exercise crate's `src/lib.rs` public docs referencing
+    the detected symbol) contains at least one pinned `compile_fail,E####` doctest.
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    lib_doctest_cache: Dict[pathlib.Path, List[CompileFailDoctest]] = {}
+
+    for rs_file in sorted(exercises_dir.glob("ex-*/src/**/*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = rs_file.relative_to(repo_root)
+        if any(part in ("target", ".git") for part in rel.parts):
+            continue
+
+        text = rs_file.read_text(encoding="utf-8")
+        masked = _scan_rust2024_source(text).masked_code
+        typestate_symbols = _extract_typestate_symbols_in_source(masked)
+        if not typestate_symbols:
+            continue
+
+        file_coded = [
+            dt for dt in extract_compile_fail_doctests(rs_file, text) if dt.expected_codes
+        ]
+        if file_coded:
+            continue
+
+        # Fallback: check parent exercise crate's `src/lib.rs` public docs for a pinned
+        # `compile_fail,E####` doctest that references at least one detected symbol.
+        crate_dir = repo_root / rel.parts[0] / rel.parts[1]
+        lib_rs = crate_dir / "src" / "lib.rs"
+        covered_in_lib = False
+        if lib_rs.is_file() and lib_rs.resolve() != rs_file.resolve():
+            if lib_rs not in lib_doctest_cache:
+                lib_text = lib_rs.read_text(encoding="utf-8")
+                lib_doctest_cache[lib_rs] = [
+                    dt
+                    for dt in extract_compile_fail_doctests(lib_rs, lib_text)
+                    if dt.expected_codes
+                ]
+            sym_re = re.compile(
+                r"\b(?:" + "|".join(re.escape(sym) for sym in typestate_symbols) + r")\b"
+            )
+            for dt in lib_doctest_cache[lib_rs]:
+                if sym_re.search(dt.body):
+                    covered_in_lib = True
+                    break
+
+        if not covered_in_lib:
+            syms_fmt = ", ".join(f"`{sym}`" for sym in typestate_symbols)
+            errors.append(
+                f"{rel.as_posix()}:1: exercise-typestate-compile-fail lint: defines sealed "
+                f"typestate/capability symbol(s) {syms_fmt} without any pinned "
+                "`/// ```compile_fail,E####` doctest in this file (or referencing it in "
+                "the crate's `src/lib.rs` docs); add at least one pinned `compile_fail,E####` "
+                "doctest proving invalid transitions (`E0599`), encapsulation (`E0451`/`E0423`), "
+                "or trait sealing (`E0277`)"
+            )
+
+
+_WAVE2_BUILDER_STRUCT_HEAD_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*Builder)\s*<"
+)
+_WAVE2_OPTION_FIELD_RE = re.compile(
+    r":\s*(?:(?:std|core)::option::)?Option\s*<"
+)
+_WAVE2_PHANTOM_DATA_RE = re.compile(r"\bPhantomData\b")
+_WAVE2_FN_BUILD_RE = re.compile(r"\bfn\s+build\s*(?:<[^>]*>)?\s*\(")
+_WAVE2_UNWRAP_OR_DEFAULT_RE = re.compile(r"\.\s*unwrap_or_default\s*\(")
+
+
+def _generics_has_type_param(generic_params: str) -> bool:
+    """Return True if a Rust generic parameter list contains at least one type parameter."""
+    depth = 0
+    parts: List[str] = []
+    start = 0
+    for idx, ch in enumerate(generic_params):
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(generic_params[start:idx].strip())
+            start = idx + 1
+    tail = generic_params[start:].strip()
+    if tail:
+        parts.append(tail)
+
+    for param in parts:
+        if not param or param.startswith("'") or param.startswith("const "):
+            continue
+        return True
+    return False
+
+
+def _line_no_at_offset(code: str, offset: int) -> int:
+    return code.count("\n", 0, offset) + 1
+
+
+def _check_typestate_builder_option_antipattern(
+    code: str,
+    loc_path: str,
+    errors: List[str],
+    line_offset: int = 0,
+) -> None:
+    """Detect generic `*Builder<...>` structs using `Option<...>` + `fn build` `.unwrap_or_default()`."""
+    if TYPESTATE_LINT_ALLOW_RE.search(code) or TYPESTATE_LINT_ALLOW_FILE_RE.search(code):
+        return
+
+    masked = _scan_rust2024_source(code).masked_code
+    option_builders: Dict[str, int] = {}
+
+    for m in _WAVE2_BUILDER_STRUCT_HEAD_RE.finditer(masked):
+        builder_name = m.group(1)
+        lt_idx = m.end() - 1
+        gt_idx = _find_matching_angle(masked, lt_idx)
+        if gt_idx is None:
+            continue
+        generic_params = masked[lt_idx + 1 : gt_idx]
+        if not _generics_has_type_param(generic_params):
+            continue
+
+        # Locate the struct `{ ... }` body (skipping tuple/unit structs).
+        semi_idx = masked.find(";", gt_idx + 1)
+        brace_idx = masked.find("{", gt_idx + 1)
+        if brace_idx == -1 or (semi_idx != -1 and semi_idx < brace_idx):
+            continue
+        close_brace = _find_matching_brace(masked, brace_idx)
+        if close_brace is None:
+            continue
+
+        where_tail = masked[gt_idx + 1 : brace_idx]
+        struct_body = masked[brace_idx + 1 : close_brace]
+        has_state_signal = bool(
+            _WAVE2_PHANTOM_DATA_RE.search(struct_body)
+            or _WAVE2_STATE_BOUND_RE.search(generic_params)
+            or _WAVE2_STATE_BOUND_RE.search(where_tail)
+            or _generics_has_type_param(generic_params)
+        )
+        if has_state_signal and _WAVE2_OPTION_FIELD_RE.search(struct_body):
+            option_builders[builder_name] = line_offset + _line_no_at_offset(masked, m.start())
+
+    if not option_builders:
+        return
+
+    for builder_name, struct_line in sorted(option_builders.items()):
+        impl_re = re.compile(
+            r"\bimpl\b(?:\s*<)?[^{;]*\b" + re.escape(builder_name) + r"\b"
+        )
+        reported = False
+        for impl_m in impl_re.finditer(masked):
+            if reported:
+                break
+            search_pos = impl_m.end()
+            # Skip optional `<...>` generic arguments right after the builder name.
+            ws_pos = search_pos
+            while ws_pos < len(masked) and masked[ws_pos].isspace():
+                ws_pos += 1
+            if ws_pos < len(masked) and masked[ws_pos] == "<":
+                gt_idx = _find_matching_angle(masked, ws_pos)
+                if gt_idx is not None:
+                    search_pos = gt_idx + 1
+
+            brace_idx = masked.find("{", search_pos)
+            semi_idx = masked.find(";", search_pos)
+            if brace_idx == -1 or (semi_idx != -1 and semi_idx < brace_idx):
+                continue
+            close_brace = _find_matching_brace(masked, brace_idx)
+            if close_brace is None:
+                continue
+
+            impl_body = masked[brace_idx + 1 : close_brace]
+            for fn_m in _WAVE2_FN_BUILD_RE.finditer(impl_body):
+                fn_brace = impl_body.find("{", fn_m.end())
+                fn_semi = impl_body.find(";", fn_m.end())
+                if fn_brace == -1 or (fn_semi != -1 and fn_semi < fn_brace):
+                    continue
+                fn_close = _find_matching_brace(impl_body, fn_brace)
+                if fn_close is None:
+                    continue
+                fn_body = impl_body[fn_brace + 1 : fn_close]
+                uod_m = _WAVE2_UNWRAP_OR_DEFAULT_RE.search(fn_body)
+                if uod_m is not None:
+                    abs_offset = brace_idx + 1 + fn_brace + 1 + uod_m.start()
+                    uod_line = line_offset + _line_no_at_offset(masked, abs_offset)
+                    errors.append(
+                        f"{loc_path}:{uod_line}: typestate-builder-option lint: generic typestate "
+                        f"builder `{builder_name}` (defined at line {struct_line}) stores fields "
+                        "in `Option<...>` and calls `.unwrap_or_default()` inside `fn build`; "
+                        "carry field values directly in sealed `Set<T>(T)` state types instead "
+                        "of `Option<T>` + `unwrap_or_default()`"
+                    )
+                    reported = True
+                    break
+
+
+def verify_no_option_unwrap_or_default_in_typestate_builders(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> None:
+    """Reject `Option<...>` + `fn build` `.unwrap_or_default()` in generic Typestate Builders.
+
+    Scans all `examples/**/*.rs`, `exercises/**/*.rs`, and compiled Rust code blocks in
+    `level-*/**/*.md`.
+    """
+    for root_name in ("examples", "exercises"):
+        code_root = repo_root / root_name
+        if not code_root.is_dir():
+            continue
+        for rs_file in sorted(code_root.rglob("*.rs")):
+            if not rs_file.is_file():
+                continue
+            rel = rs_file.relative_to(repo_root)
+            if any(part in ("target", ".git") for part in rel.parts):
+                continue
+            if "tests" in rel.parts and "ui" in rel.parts:
+                continue
+            text = rs_file.read_text(encoding="utf-8")
+            _check_typestate_builder_option_antipattern(text, rel.as_posix(), errors)
+
+    if lesson_files is None:
+        md_files = sorted(
+            path
+            for path in repo_root.glob("level-*/**/*.md")
+            if path.is_file()
+        )
+    else:
+        md_files = list(lesson_files)
+
+    for md_file in md_files:
+        if not md_file.is_file():
+            continue
+        rel = md_file.relative_to(repo_root).as_posix()
+        text = md_file.read_text(encoding="utf-8")
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            if should_skip_block(block) is not None:
+                continue
+            expectation, _ = classify_block(block)
+            if expectation in ("compile_fail", "runtime_fail"):
+                continue
+            _check_typestate_builder_option_antipattern(
+                block.body,
+                rel,
+                errors,
+                line_offset=block.line_no,
+            )
+
+
+_WAVE2_DRILL_GIVEAWAY_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"خطأ\s+مقصود|مقصود\s*:"),
+        "explicit Arabic intentional-error giveaway marker (`خطأ مقصود` / `مقصود:`)",
+    ),
+    (
+        re.compile(r"\b(?:TODO|FIXME)\s*:"),
+        "explicit `TODO:` / `FIXME:` fix recipe marker",
+    ),
+)
+
+_WAVE2_DRILL_FIX_SYNTAX_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bwhere\s+Self\s*:\s*Sized\b"),
+        "verbatim Rust fix syntax `where Self: Sized`",
+    ),
+    (
+        re.compile(r"\bPhantomData\s*<\s*fn\s*\("),
+        "verbatim Rust fix syntax `PhantomData<fn(...)>`",
+    ),
+    (
+        re.compile(r"\bfor\s*<\s*'[A-Za-z_][A-Za-z0-9_]*"),
+        "verbatim HRTB fix syntax `for<'...>`",
+    ),
+    (
+        re.compile(r"\bimpl\s+Iterator\b"),
+        "verbatim Rust fix syntax `impl Iterator`",
+    ),
+    (
+        re.compile(r"\bCow::Borrowed\b"),
+        "verbatim Rust fix syntax `Cow::Borrowed`",
+    ),
+    (
+        re.compile(r"\b(?:std::)?thread::scope\b"),
+        "verbatim Rust fix syntax `thread::scope`",
+    ),
+    (
+        re.compile(r"\b(?:std::)?pin::pin!\b"),
+        "verbatim Rust fix syntax `pin::pin!`",
+    ),
+    (
+        re.compile(r"\bread_unaligned\b|\baddr_of!\b"),
+        "verbatim Rust fix syntax `read_unaligned` / `addr_of!`",
+    ),
+    (
+        re.compile(r"\bimpl\s+From\s*<|\bFrom\s*<\s*ParseIntError\s*>"),
+        "verbatim Rust fix syntax `impl From<...>`",
+    ),
+)
+
+_WAVE2_DRILL_REPR_ATTR_RE = re.compile(r"#\[\s*repr\s*\([^)\]]*\)\s*\]|#\[\s*repr\s*\(")
+_WAVE2_DRILL_UNSAFE_ATTR_RE = re.compile(r"#\[\s*unsafe\s*\([^)\]]*\)\s*\]|#\[\s*unsafe\s*\(")
+_WAVE2_SAFETY_COMMENT_RE = re.compile(r"^//\s*SAFETY\s*:", re.IGNORECASE)
+_WAVE2_SAFETY_DOC_HEADING_RE = re.compile(r"^///\s*#\s*Safety\b", re.IGNORECASE)
+_WAVE2_DOC_HEADING_RE = re.compile(r"^///\s*#")
+
+
+def _normalize_rust_attr(raw_attr: str) -> str:
+    return re.sub(r"\s+", " ", raw_attr).strip()
+
+
+def verify_drill_comment_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Scan authentic comment spans in `exercises/ex-*/drills/*.rs` for solution spoilers.
+
+    Uses `_scan_rust2024_source(src).comment_spans` so string literals and code are never
+    misclassified. Allows pinned `E####` error-code headers in `//!` comments, neutral
+    problem goals/invariants, and `/// # Safety` / `// SAFETY:` comments, while rejecting
+    explicit giveaway markers (`خطأ مقصود`, `مقصود:`, `TODO:`/`FIXME:`) and verbatim Rust
+    fix syntax (`where Self: Sized`, `PhantomData<fn(...)>`, `for<'...>`, `impl Iterator`,
+    `Cow::Borrowed`, unpresent `#[repr(...)]`/`#[unsafe(...)]`, etc.).
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for drill_path in sorted(exercises_dir.glob("ex-*/drills/*.rs")):
+        if not drill_path.is_file():
+            continue
+        rel = drill_path.relative_to(repo_root).as_posix()
+        src = drill_path.read_text(encoding="utf-8")
+        lex = _scan_rust2024_source(src)
+
+        code_attrs = {
+            _normalize_rust_attr(src[s:e])
+            for s, e in lex.attr_spans
+        }
+
+        in_safety_doc_section = False
+        last_doc_line = -1
+
+        for span in lex.comment_spans:
+            text = span.text
+            stripped = text.strip()
+            is_inner_doc = stripped.startswith("//!")
+            is_outer_doc = stripped.startswith("///") and not stripped.startswith("////")
+
+            # Track contiguous `/// # Safety` documentation sections.
+            if is_outer_doc:
+                if span.line_no != last_doc_line + 1:
+                    in_safety_doc_section = False
+                if _WAVE2_SAFETY_DOC_HEADING_RE.match(stripped):
+                    in_safety_doc_section = True
+                elif _WAVE2_DOC_HEADING_RE.match(stripped):
+                    in_safety_doc_section = False
+                last_doc_line = span.line_no
+            else:
+                in_safety_doc_section = False
+                last_doc_line = -1
+
+            # 1. Explicit giveaway markers are forbidden in every comment span.
+            giveaway_hit = False
+            for pat, desc in _WAVE2_DRILL_GIVEAWAY_PATTERNS:
+                if pat.search(text):
+                    errors.append(
+                        f"{rel}:{span.line_no}: drill-comment anti-spoiler lint: comment "
+                        f"contains {desc}; state only the pinned E#### code and neutral "
+                        "problem goal without giving away the bug location or fix recipe"
+                    )
+                    giveaway_hit = True
+                    break
+            if giveaway_hit:
+                continue
+
+            # Allow neutral `/// # Safety` doc sections and `// SAFETY:` justifications.
+            if in_safety_doc_section or _WAVE2_SAFETY_COMMENT_RE.match(stripped):
+                continue
+
+            # 2. Verbatim Rust fix-syntax spoilers.
+            syntax_hit = False
+            for pat, desc in _WAVE2_DRILL_FIX_SYNTAX_PATTERNS:
+                if pat.search(text):
+                    errors.append(
+                        f"{rel}:{span.line_no}: drill-comment anti-spoiler lint: comment "
+                        f"prescribes {desc}; describe the requirement or invariant without "
+                        "printing the verbatim Rust fix syntax"
+                    )
+                    syntax_hit = True
+                    break
+            if syntax_hit:
+                continue
+
+            # 3. Attribute fix syntax (`#[repr(...)]` / `#[unsafe(...)]`):
+            #    allow mentioning an attribute in `//!` ONLY if that exact attribute is
+            #    already present in the drill's starter code (describing the problem setup).
+            for attr_re, label in (
+                (_WAVE2_DRILL_REPR_ATTR_RE, "#[repr(...)]"),
+                (_WAVE2_DRILL_UNSAFE_ATTR_RE, "#[unsafe(...)]"),
+            ):
+                for attr_m in attr_re.finditer(text):
+                    norm = _normalize_rust_attr(attr_m.group(0))
+                    if is_inner_doc and norm in code_attrs:
+                        continue
+                    errors.append(
+                        f"{rel}:{span.line_no}: drill-comment anti-spoiler lint: comment "
+                        f"prescribes verbatim attribute fix syntax `{label}`; describe the "
+                        "ABI or Rust 2024 requirement without printing the exact attribute"
+                    )
+                    break
+
+
 _TARGET_FEATURE_UNSAFE_FN_RE = re.compile(
     r"#\[\s*target_feature\s*\([^\]]*\)\s*\]"
     r"(?:\s*#\[[^\]]*\])*"
@@ -13284,6 +13784,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
                 verify_cross_level_drill_anti_spoilers(repo_root, errors)
                 verify_drill_harness_guard_coverage(repo_root, errors)
+                verify_drill_comment_spoilers(repo_root, errors)
+                verify_exercise_typestate_compile_fail_coverage(repo_root, errors)
                 verify_no_exercise_test_fallback_engines(repo_root, errors)
                 verify_embedded_drill_solutions_and_l05_anti_spoilers(
                     repo_root, errors, tmp_dir=tmp_dir
@@ -13327,6 +13829,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_no_duplicate_compile_fail_blocks(
                 repo_root, errors, lesson_files=lesson_files
             )
+            verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errors)
             verify_examples_target_feature_safety(repo_root, errors)
             verify_single_global_alloc_harness(repo_root, errors)
             verify_token_issuer_secret_string_returns(repo_root, errors)
