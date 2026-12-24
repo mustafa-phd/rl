@@ -154,6 +154,72 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 
 > **قابلية النقل (`TaggedPtr` في [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) — CHERI 128-bit مقابل Stacked Borrows):** تكفي **`addr()`** لاستخراج الوسم تحت **Stacked Borrows**، أمّا عند تعديل العنوان فعلى معماريات القدرات العتادية كـ **CHERI** يُعدّ **`map_addr`** (و`with_addr`) السبيل المحمول الوحيد لحفظ **وسم القدرة العتادي (`capability tag`)**.
 
+### متى يصبح المؤشّر الموسوم آمنًا عبر الخيوط؟ لماذا يشترط `TaggedRef<'a, T>` قيد `T: Sync` لكلٍّ من `Send` و `Sync`؟
+
+المؤشّر الخام الموسوم **`TaggedPtr<T>`** يظل **`!Send`** و **`!Sync`** عمدًا لأنه لا يحمل مدة صلاحية ولا يثبت غياب الترادف الكتابي. أما عند تغليفه داخل **`TaggedRef<'a, T>`** مع **`PhantomData<&'a T>`** (كما في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs))، فإنه يكتسب الدلالة الدقيقة للمرجع المشترك **`&'a T`** نفسها — ولذلك يتطلّب **`T: Sync`** لكلٍّ من **`Send`** و **`Sync`**.
+
+لماذا يشترط **`Send`** هنا `T: Sync` بدلًا من `T: Send`؟ لأن `TaggedRef<'a, T>` لا **يملك** القيمة `T` بل **يستعيرها** مع إمكانية نسخه (`Copy`). نقل نسخة من `TaggedRef<'a, T>` إلى خيط ثانٍ يمنح خيطين وصولًا مشتركًا متزامنًا إلى **نفس القيمة `T`**؛ فلو كان `T` نوعًا غير متزامن مثل `Cell<u64>` (`!Sync`)، لوقعت **حالة سباق بيانات (Data Race = UB)** فوريًا!
+
+| النوع | مدة الصلاحية والقراءة | شرط `Send` | شرط `Sync` | السبب الهندسي |
+| --- | --- | --- | --- | --- |
+| **`TaggedPtr<T>`** | مؤشّر خام بلا عمر (`unsafe fn with_ref`) | **`!Send`** | **`!Sync`** | لا يضمن عمر الكائن أو غياب الترادف الكتابي |
+| **`TaggedRef<'a, T>`** | مقيّد بـ `'a` مع قراءة آمنة (`Deref`) | **`T: Sync`** | **`T: Sync`** | يطابق `&'a T`: نقله أو مشاركته يمنح قراءة مشتركة لـ `T` عبر الخيوط |
+| **`&'a T`** (المرجع القياسي) | مقيّد بـ `'a` مع قراءة آمنة | **`T: Sync`** | **`T: Sync`** | المعيار المرجعي الذي تحاكيه واجهة `TaggedRef<'a, T>` |
+
+بهذا القيد الصارم يمكنك تمرير `TaggedRef<'a, T>` عبر **`std::thread::scope`** لقراءة الوسم والقيمة من عدة خيوط بأمان، بينما يرفض المترجم تلقائيًا أي محاولة لنقل أو مشاركة `TaggedRef<'_, Cell<u64>>`:
+
+```rust
+use std::marker::PhantomData;
+use std::ptr::NonNull;
+use std::thread;
+
+#[derive(Clone, Copy)]
+struct TaggedPtr<T>(NonNull<T>); // يظل !Send و !Sync تلقائيًا (يغلّف NonNull<T>)
+
+#[derive(Clone, Copy)]
+struct TaggedRef<'a, T> {
+    inner: TaggedPtr<T>,
+    _marker: PhantomData<&'a T>,
+}
+
+impl<'a, T> TaggedRef<'a, T> {
+    fn from_ref(target: &'a T, tag: usize) -> Self {
+        let mask = align_of::<T>() - 1;
+        assert!(tag <= mask);
+        let tagged = (target as *const T).map_addr(|addr| addr | tag).cast_mut();
+        // SAFETY: `target` مرجع حيّ غير صفري ومحاذٍ، لذا `addr | tag` غير صفري.
+        let ptr = unsafe { NonNull::new_unchecked(tagged) };
+        Self { inner: TaggedPtr(ptr), _marker: PhantomData }
+    }
+
+    fn tag(self) -> usize { self.inner.0.as_ptr().addr() & (align_of::<T>() - 1) }
+
+    fn get(self) -> &'a T {
+        let mask = align_of::<T>() - 1;
+        let clean = self.inner.0.as_ptr().map_addr(|addr| addr & !mask);
+        // SAFETY: بُني من `&'a T` حيّ وخالٍ من الترادف الكتابي واستُعيد العنوان المحاذى مع Provenance.
+        unsafe { &*clean }
+    }
+}
+
+// SAFETY: يطابق `&'a T` (قراءة مشتركة فقط ومقيّدة بـ `'a`)؛ لذا نقله أو مشاركته آمن متى كان `T: Sync`.
+unsafe impl<T: Sync> Send for TaggedRef<'_, T> {}
+// SAFETY: مشاركة `&TaggedRef<'a, T>` لا تمنح إلا `&T` وقراءة وسم ثابت دون تعديل داخلي.
+unsafe impl<T: Sync> Sync for TaggedRef<'_, T> {}
+
+let value: u64 = 42;
+let tagged = TaggedRef::from_ref(&value, 0b101);
+let (t1, t2) = thread::scope(|s| {
+    let a = s.spawn(move || (tagged.tag(), *tagged.get()));
+    let b = s.spawn(|| (tagged.tag(), *tagged.get()));
+    (a.join().unwrap(), b.join().unwrap())
+});
+println!("send={t1:?}, sync={t2:?}");
+// send=(5, 42), sync=(5, 42)
+```
+
+لاحظ أن التوقيعين `unsafe impl<T: Sync> Send` و `unsafe impl<T: Sync> Sync` يمنحان الخيوط قراءة متزامنة بلا تكلفة إضافية مع إغلاق باب سباق البيانات في وقت الترجمة لأي نوع `!Sync` مثل `Cell<u64>`.
+
 ## تتبّع مكدّس الاستعارة خطوة بخطوة (`Borrow Stack Trace`) ومخرج **Miri** الفعلي
 
 في نموذج **Stacked Borrows** يحتفظ المحرّك لكل بايت في الذاكرة بـ **مكدّس صلاحيات (`Borrow Stack`)** مرتّب من القاع (الأصل) إلى القمة (أحدث اشتقاق). يحمل كل مؤشّر أو مرجع **وسمًا فريدًا (`Tag`)** وإحدى أربع حالات صلاحية:

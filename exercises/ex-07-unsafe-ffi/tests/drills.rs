@@ -621,9 +621,37 @@ fn drill04_guard_accepts_covariant_phantom_markers() {
     );
 }
 
+fn assert_all_src_modules_forbid_unbounded_unsafe_lifetimes() {
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut rs_files: Vec<_> = std::fs::read_dir(&src_dir)
+        .expect("قراءة مجلد src في ex-07-unsafe-ffi")
+        .map(|entry| entry.expect("قراءة عنصر في src").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    rs_files.sort();
+    assert!(
+        !rs_files.is_empty(),
+        "يجب وجود ملفات مصدرية في src/ لتدقيق مدد الصلاحية غير المقيدة"
+    );
+
+    for path in rs_files {
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("تعذّرت قراءة {}: {e}", path.display()));
+        let parsed = ex_guard_kit::ParsedSource::parse(&raw)
+            .unwrap_or_else(|e| panic!("تعذّر تحليل {}: {e}", path.display()));
+        let findings = ex_guard_kit::audit_unbounded_unsafe_lifetimes(&parsed);
+        assert!(
+            findings.is_empty(),
+            "لا يجوز تعريض أي دالة pub unsafe fn بمدة صلاحية غير مقيدة في {}: {findings:?}",
+            path.display()
+        );
+    }
+}
+
 #[test]
 #[cfg_attr(miri, ignore)]
 fn drills_compile_and_pass() {
+    assert_all_src_modules_forbid_unbounded_unsafe_lifetimes();
     let suite = DrillSuite::new("ex_07", env!("CARGO_MANIFEST_DIR"))
         .add_lib_with_driver_contract(
             drill_contract("01_unsafe_op_in_unsafe_fn.rs"),

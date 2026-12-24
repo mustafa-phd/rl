@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dev-dependencies]
 rl-alloc-counter = { path = "../rl-alloc-counter" }
+rl-test-utils = { path = "../rl-test-utils" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 

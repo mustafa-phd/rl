@@ -272,6 +272,26 @@ impl<T> TaggedPtr<T> {
 /// let byte: u8 = 1;
 /// let _ = TaggedRef::from_ref(&byte, 0);
 /// ```
+///
+/// لا يحقق `TaggedRef<'_, T>` السمة `Send` عندما يكون `T: !Sync` (مثل `Cell<u64>`):
+///
+/// ```compile_fail,E0277
+/// use core::cell::Cell;
+/// use level_07_unsafe_miri::TaggedRef;
+///
+/// fn assert_send<T: Send>() {}
+/// assert_send::<TaggedRef<'_, Cell<u64>>>();
+/// ```
+///
+/// ولا يحقق `TaggedRef<'_, T>` السمة `Sync` عندما يكون `T: !Sync` (مثل `Cell<u64>`):
+///
+/// ```compile_fail,E0277
+/// use core::cell::Cell;
+/// use level_07_unsafe_miri::TaggedRef;
+///
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<TaggedRef<'_, Cell<u64>>>();
+/// ```
 pub struct TaggedRef<'a, T> {
     inner: TaggedPtr<T>,
     _marker: PhantomData<&'a T>,
@@ -376,6 +396,17 @@ impl<T> Deref for TaggedRef<'_, T> {
         self.as_ref()
     }
 }
+
+// SAFETY: `TaggedRef<'a, T>` يحمل دلالات المرجع المشترك `&'a T` نفسها تمامًا:
+// بُني حصريًا من `&'a T` ومقيّد بمدة الصلاحية `'a` عبر `PhantomData<&'a T>`، ولا يمنح سوى
+// قراءة مشتركة `&T` عبر `as_ref`/`Deref` دون أي تعديل داخلي. وبما أن `T: Sync`، فإن نقل
+// `TaggedRef<'a, T>` إلى خيط آخر يسمح بقراءة مشتركة آمنة للقيمة `T` دون سباق بيانات (مثل `&'a T`).
+unsafe impl<T: Sync> Send for TaggedRef<'_, T> {}
+
+// SAFETY: مشاركة `&TaggedRef<'a, T>` عبر عدة خيوط لا تمنح إلا `&T` ونسخ بتّات الوسم الثابتة
+// عبر `Copy` دون أي تعديل داخلي غير متزامن. وبما أن `T: Sync`، فإن مشاركة `&TaggedRef<'a, T>`
+// عبر عدة خيوط آمنة تمامًا وخالية من سباق البيانات.
+unsafe impl<T: Sync> Sync for TaggedRef<'_, T> {}
 
 #[cfg(test)]
 mod tests {
@@ -514,5 +545,36 @@ mod tests {
             updated.try_with_tag(TaggedRef::<Node>::tag_mask() + 1),
             Err(TaggedPtrError::TagOverflow)
         );
+    }
+
+    #[test]
+    fn tagged_ref_send_and_sync_across_scoped_threads() {
+        #[repr(align(8))]
+        struct Node {
+            value: u64,
+        }
+
+        rl_test_utils::assert_send_sync::<TaggedRef<'_, u64>>();
+        rl_test_utils::assert_send_sync::<TaggedRef<'_, Node>>();
+
+        let node = Node { value: 0xBEEF_CAFE };
+        let tagged = TaggedRef::from_ref(&node, 0b101);
+
+        let (moved_val, shared_val) = std::thread::scope(|s| {
+            // التحقق من `Send`: نقل نسخة `TaggedRef<'_, Node>` إلى خيط عامل وقراءتها مع وسمها.
+            let t_send = s.spawn(move || (tagged.tag(), tagged.value));
+            // التحقق من `Sync`: مشاركة `&TaggedRef<'_, Node>` عبر خيطين متزامنين.
+            let shared_ref = &tagged;
+            let t_sync = s.spawn(move || (shared_ref.tag(), shared_ref.as_ref().value));
+
+            let (tag1, val1) = t_send.join().expect("t_send must not panic");
+            let (tag2, val2) = t_sync.join().expect("t_sync must not panic");
+            assert_eq!(tag1, 0b101);
+            assert_eq!(tag2, 0b101);
+            (val1, val2)
+        });
+
+        assert_eq!(moved_val, 0xBEEF_CAFE);
+        assert_eq!(shared_val, 0xBEEF_CAFE);
     }
 }
