@@ -41,6 +41,8 @@ pub const ETH_P_IPV6: u16 = 0x86DD;
 
 /// رقم ترويسة امتداد IPv6 `Hop-by-Hop Options`.
 pub const IPPROTO_HOPOPTS: u8 = 0;
+/// رقم بروتوكول ICMPv4 (مسموح به صراحةً فوق IPv4 ضمن القائمة البيضاء).
+pub const IPPROTO_ICMP: u8 = 1;
 /// رقم بروتوكول النقل TCP في حقل IPv4 `protocol` أو IPv6 `next_header`.
 pub const IPPROTO_TCP: u8 = 6;
 /// رقم بروتوكول النقل UDP في حقل IPv4 `protocol` أو IPv6 `next_header`.
@@ -53,6 +55,8 @@ pub const IPPROTO_FRAGMENT: u8 = 44;
 pub const IPPROTO_ESP: u8 = 50;
 /// رقم ترويسة IPsec `AH` المعتمة (تُسقَط Fail-Closed).
 pub const IPPROTO_AH: u8 = 51;
+/// رقم بروتوكول ICMPv6 (مسموح به صراحةً فوق IPv6 ضمن القائمة البيضاء).
+pub const IPPROTO_ICMPV6: u8 = 58;
 /// رقم ترويسة امتداد IPv6 `Destination Options`.
 pub const IPPROTO_DSTOPTS: u8 = 60;
 
@@ -89,6 +93,8 @@ pub enum ParseError {
     OpaqueIpv6Ext,
     /// بروتوكول IPsec معتم (`ESP = 50` أو `AH = 51`) فوق IPv4 لا يمكن فحص منافذ L4 خلفه.
     OpaqueIpsec,
+    /// بروتوكول نقل أو نفق أو ترويسة امتداد IPv6 غير مدرجة في القائمة البيضاء (مثل الأنفاق `4`/`41`/`47` أو امتدادات RFC 7045 `135`/`139`/`140`).
+    UnsupportedProtocol,
     /// ترويسة TCP/UDP مبتورة قبل إكمال منفذَي المصدر والوجهة (4 بايت).
     TruncatedL4,
 }
@@ -191,18 +197,31 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         return Err(ParseError::TruncatedIpv4);
     }
 
+    // التحقق من حقل total_length (البايتان 2..4) وتقييد تحليل L4 بحدود حزمة IPv4 المعلنة
+    // لمنع تهريب حزم محشوّة بحشو Ethernet الصفري (60 بايت مع total_length = 20).
+    let total_length = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
+    if total_length < ipv4_hlen {
+        return Err(ParseError::MalformedIpv4);
+    }
+    let ip_end = offset
+        .checked_add(total_length)
+        .ok_or(ParseError::TruncatedIpv4)?;
+    let ip_pkt = pkt.get(offset..ip_end).ok_or(ParseError::TruncatedIpv4)?;
+
     // رفض شظايا IPv4 غير الأولية (`frag_offset != 0`) بسياسة Fail-Closed لأنها لا تحمل ترويسة L4.
     if (u16::from_be_bytes([hdr[6], hdr[7]]) & 0x1FFF) != 0 {
         return Err(ParseError::FragmentedIpv4);
     }
 
     let proto = hdr[9];
-    if proto == IPPROTO_ESP || proto == IPPROTO_AH {
-        return Err(ParseError::OpaqueIpsec);
-    }
     let src = [hdr[12], hdr[13], hdr[14], hdr[15]];
     let dst = [hdr[16], hdr[17], hdr[18], hdr[19]];
-    let l4_ports = parse_l4_ports(pkt, l4_offset, proto)?;
+    let l4_ports = match proto {
+        IPPROTO_TCP | IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, ipv4_hlen)?),
+        IPPROTO_ICMP => None,
+        IPPROTO_ESP | IPPROTO_AH => return Err(ParseError::OpaqueIpsec),
+        _ => return Err(ParseError::UnsupportedProtocol),
+    };
 
     Ok(ParsedPacket {
         vlan_depth,
@@ -212,15 +231,23 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
 }
 
 fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket, ParseError> {
-    let mut cursor = offset
+    let ipv6_end = offset
         .checked_add(IPV6_HLEN)
         .ok_or(ParseError::TruncatedIpv6)?;
-    let hdr = pkt.get(offset..cursor).ok_or(ParseError::TruncatedIpv6)?;
+    let hdr = pkt.get(offset..ipv6_end).ok_or(ParseError::TruncatedIpv6)?;
 
     let version = hdr[0] >> 4;
     if version != 6 {
         return Err(ParseError::MalformedIpv6);
     }
+
+    // التحقق من حقل payload_length (البايتان 4..6) وتقييد تتبّع الامتدادات وتحليل L4
+    // بحدود حزمة IPv6 المعلنة فقط دون قراءة حشو Ethernet اللاحق.
+    let payload_length = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
+    let ip_end = ipv6_end
+        .checked_add(payload_length)
+        .ok_or(ParseError::TruncatedIpv6)?;
+    let ip_pkt = pkt.get(offset..ip_end).ok_or(ParseError::TruncatedIpv6)?;
 
     let mut next_header = hdr[6];
     let mut src = [0u8; 16];
@@ -228,13 +255,15 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
     src.copy_from_slice(&hdr[8..24]);
     dst.copy_from_slice(&hdr[24..40]);
 
+    let mut cursor = IPV6_HLEN;
+
     // حلقة محدودة السقف (حتى MAX_IPV6_EXT_HEADERS = 4) لتتبّع ترويسات امتداد IPv6
-    // بحساب آمن (checked_add / checked_mul) وإغلاق آمن (Fail-Closed) ضد التجاوز.
+    // بحساب آمن (checked_add / checked_mul) داخل شريحة IPv6 المعلنة وبإغلاق آمن (Fail-Closed).
     for _ in 0..MAX_IPV6_EXT_HEADERS {
         match next_header {
             IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_DSTOPTS => {
                 let prefix_end = cursor.checked_add(2).ok_or(ParseError::TruncatedIpv6Ext)?;
-                let prefix = pkt
+                let prefix = ip_pkt
                     .get(cursor..prefix_end)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
                 let ext_units = usize::from(prefix[1])
@@ -246,7 +275,7 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                 let next_cursor = cursor
                     .checked_add(ext_len)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
-                if next_cursor > pkt.len() {
+                if next_cursor > ip_pkt.len() {
                     return Err(ParseError::TruncatedIpv6Ext);
                 }
                 next_header = prefix[0];
@@ -256,7 +285,7 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                 let next_cursor = cursor
                     .checked_add(IPV6_FRAG_HLEN)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
-                let frag = pkt
+                let frag = ip_pkt
                     .get(cursor..next_cursor)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
                 // في ترويسة شظية IPv6 (RFC 8200 §4.5): أعلى 13 بتّ من البايتين [2..4] هي frag_offset
@@ -273,18 +302,18 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         }
     }
 
-    // رفض أي سلسلة امتداد تتجاوز السقف المحدود أو تنتهي بترويسة معتمة (Fail-Closed).
-    match next_header {
+    // رفض أي سلسلة امتداد تتجاوز السقف المحدود أو تنتهي بترويسة معتمة أو بروتوكول غير مدرج بالقائمة البيضاء (Fail-Closed).
+    let l4_ports = match next_header {
         IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_FRAGMENT | IPPROTO_DSTOPTS => {
             return Err(ParseError::TooManyIpv6ExtHeaders);
         }
         IPPROTO_ESP | IPPROTO_AH => {
             return Err(ParseError::OpaqueIpv6Ext);
         }
-        _ => {}
-    }
-
-    let l4_ports = parse_l4_ports(pkt, cursor, next_header)?;
+        IPPROTO_TCP | IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, cursor)?),
+        IPPROTO_ICMPV6 => None,
+        _ => return Err(ParseError::UnsupportedProtocol),
+    };
 
     Ok(ParsedPacket {
         vlan_depth,
@@ -297,31 +326,29 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
     })
 }
 
-fn parse_l4_ports(
-    pkt: &[u8],
-    l4_offset: usize,
-    proto: u8,
-) -> Result<Option<(u16, u16)>, ParseError> {
-    if proto != IPPROTO_TCP && proto != IPPROTO_UDP {
-        return Ok(None);
-    }
+fn parse_l4_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseError> {
     let l4_end = l4_offset
         .checked_add(L4_PORTS_LEN)
         .ok_or(ParseError::TruncatedL4)?;
-    let l4 = pkt.get(l4_offset..l4_end).ok_or(ParseError::TruncatedL4)?;
+    let l4 = ip_pkt
+        .get(l4_offset..l4_end)
+        .ok_or(ParseError::TruncatedL4)?;
     let src_port = u16::from_be_bytes([l4[0], l4[1]]);
     let dst_port = u16::from_be_bytes([l4[2], l4[3]]);
-    Ok(Some((src_port, dst_port)))
+    Ok((src_port, dst_port))
 }
 
-/// مرشّح حزم `XDP` صفري الاعتماديات بسياسة Fail-Closed للترويسات المبتورة/المشوّهة وتجاوز الامتدادات.
+/// مرشّح حزم `XDP` صفري الاعتماديات بسياسة Fail-Closed للترويسات المبتورة/المشوّهة والأنفاق وتجاوز الامتدادات.
 ///
 /// - يُسقط أي إطار مبتور أو مشوّه أو يتجاوز وسمَي VLAN (`XdpAction::Drop`).
-/// - يُسقِط Fail-Closed حزم IPv4 المعتمة بترويسات IPsec (`IPPROTO_ESP = 50` أو `IPPROTO_AH = 51`).
+/// - يتحقّق من طول IPv4 المعلن (`total_length >= IHL * 4` و`offset + total_length <= pkt.len()`)
+///   وطول حمولة IPv6 (`offset + IPV6_HLEN + payload_length <= pkt.len()`) ويقيّد تحليل L4 بالحدود المعلنة فقط.
+/// - يُسقِط Fail-Closed حزم IPv4 المعتمة بترويسات IPsec (`IPPROTO_ESP = 50` أو `IPPROTO_AH = 51`)
+///   والأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وأي بروتوكول غير مدرج بالقائمة البيضاء.
 /// - يتتبّع ترويسات امتداد IPv6 (`Hop-by-Hop` و`Routing` و`Destination Options` والشظية الأولية `Fragment`)
 ///   بحلقة محدودة السقف (`MAX_IPV6_EXT_HEADERS = 4`)، ويُسقِط Fail-Closed الشظايا غير الأولية (`frag_offset != 0`)
-///   وترويسات `ESP` (`50`) و`AH` (`51`) المعتمة والسلاسل التي تتجاوز السقف.
-/// - يمرّر بروتوكولات EtherType غير IP (مثل ARP) وبروتوكولات النقل غير TCP/UDP (مثل ICMP/ICMPv6).
+///   وترويسات `ESP` (`50`) و`AH` (`51`) وامتدادات RFC 7045 غير المعروفة (`135`/`139`/`140`) والأنفاق (`4`/`41`/`47`).
+/// - يمرّر بروتوكولات EtherType غير IP (مثل ARP `0x0806`) وبروتوكول `ICMP` (`1`) فوق IPv4 و`ICMPv6` (`58`) فوق IPv6.
 /// - يُسقط حزم TCP/UDP (فوق IPv4 أو IPv6، بوسوم VLAN أو ترويسات امتداد IPv6 أو دونها) المتجهة إلى أحد `BLOCKED_PORTS`.
 #[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
@@ -365,11 +392,14 @@ mod tests {
         off += 2;
 
         buf[off] = (4 << 4) | (ihl & 0x0F);
+        let ipv4_hlen = (ihl as usize) * 4;
+        let total_len = (ipv4_hlen + L4_PORTS_LEN) as u16;
+        buf[off + 2..off + 4].copy_from_slice(&total_len.to_be_bytes());
         buf[off + 9] = proto;
         buf[off + 12..off + 16].copy_from_slice(&[192, 0, 2, 10]);
         buf[off + 16..off + 20].copy_from_slice(&[198, 51, 100, 20]);
 
-        let l4 = off + (ihl as usize) * 4;
+        let l4 = off + ipv4_hlen;
         buf[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
         buf[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
 
@@ -396,6 +426,7 @@ mod tests {
         off += 2;
 
         buf[off] = 6 << 4;
+        buf[off + 4..off + 6].copy_from_slice(&(L4_PORTS_LEN as u16).to_be_bytes());
         buf[off + 6] = next_header;
         buf[off + 8..off + 24].copy_from_slice(&src_ip);
         buf[off + 24..off + 40].copy_from_slice(&dst_ip);
@@ -555,13 +586,24 @@ mod tests {
             XdpAction::Drop
         );
 
-        // ترويسة L4 مبتورة (بايتان فقط بعد IPv6 TCP)
+        // ترويسة L4 مبتورة: إذا بقي payload_length = 4 أطول من الشريحة -> TruncatedIpv6؛
+        // وإذا طابق payload_length = 2 طول الشريحة المبتورة -> TruncatedL4
         assert_eq!(
             parse_xdp_packet(&v6[..ETH_HLEN + IPV6_HLEN + 2]),
-            Err(ParseError::TruncatedL4)
+            Err(ParseError::TruncatedIpv6)
         );
         assert_eq!(
             xdp_filter_packet(&v6[..ETH_HLEN + IPV6_HLEN + 2]),
+            XdpAction::Drop
+        );
+        let mut v6_short_l4 = v6;
+        v6_short_l4[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&2u16.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&v6_short_l4[..ETH_HLEN + IPV6_HLEN + 2]),
+            Err(ParseError::TruncatedL4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&v6_short_l4[..ETH_HLEN + IPV6_HLEN + 2]),
             XdpAction::Drop
         );
 
@@ -610,7 +652,7 @@ mod tests {
         for vlans in [single_vlan, qinq_vlans] {
             let l3_off = ETH_HLEN + vlans.len() * VLAN_TAG_LEN;
 
-            let (v4_vlan, _) = build_ipv4_frame(vlans, 5, IPPROTO_TCP, 1234, 443);
+            let (mut v4_vlan, _) = build_ipv4_frame(vlans, 5, IPPROTO_TCP, 1234, 443);
             assert_eq!(
                 parse_xdp_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN - 1]),
                 Err(ParseError::TruncatedIpv4)
@@ -621,6 +663,12 @@ mod tests {
             );
             assert_eq!(
                 parse_xdp_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN + L4_PORTS_LEN - 1]),
+                Err(ParseError::TruncatedIpv4)
+            );
+            v4_vlan[l3_off + 2..l3_off + 4]
+                .copy_from_slice(&((IPV4_MIN_HLEN + L4_PORTS_LEN - 1) as u16).to_be_bytes());
+            assert_eq!(
+                parse_xdp_packet(&v4_vlan[..l3_off + IPV4_MIN_HLEN + L4_PORTS_LEN - 1]),
                 Err(ParseError::TruncatedL4)
             );
             assert_eq!(
@@ -628,7 +676,7 @@ mod tests {
                 XdpAction::Drop
             );
 
-            let (v4_opts_vlan, _) = build_ipv4_frame(vlans, 6, IPPROTO_UDP, 1234, 443);
+            let (mut v4_opts_vlan, _) = build_ipv4_frame(vlans, 6, IPPROTO_UDP, 1234, 443);
             assert_eq!(
                 parse_xdp_packet(&v4_opts_vlan[..l3_off + 6 * 4 - 1]),
                 Err(ParseError::TruncatedIpv4)
@@ -639,6 +687,12 @@ mod tests {
             );
             assert_eq!(
                 parse_xdp_packet(&v4_opts_vlan[..l3_off + 6 * 4 + L4_PORTS_LEN - 1]),
+                Err(ParseError::TruncatedIpv4)
+            );
+            v4_opts_vlan[l3_off + 2..l3_off + 4]
+                .copy_from_slice(&((6 * 4 + L4_PORTS_LEN - 1) as u16).to_be_bytes());
+            assert_eq!(
+                parse_xdp_packet(&v4_opts_vlan[..l3_off + 6 * 4 + L4_PORTS_LEN - 1]),
                 Err(ParseError::TruncatedL4)
             );
             assert_eq!(
@@ -646,7 +700,8 @@ mod tests {
                 XdpAction::Drop
             );
 
-            let (v6_vlan, _) = build_ipv6_frame(vlans, IPPROTO_TCP, [0; 16], [0; 16], 1234, 443);
+            let (mut v6_vlan, _) =
+                build_ipv6_frame(vlans, IPPROTO_TCP, [0; 16], [0; 16], 1234, 443);
             assert_eq!(
                 parse_xdp_packet(&v6_vlan[..l3_off + IPV6_HLEN - 1]),
                 Err(ParseError::TruncatedIpv6)
@@ -655,6 +710,12 @@ mod tests {
                 xdp_filter_packet(&v6_vlan[..l3_off + IPV6_HLEN - 1]),
                 XdpAction::Drop
             );
+            assert_eq!(
+                parse_xdp_packet(&v6_vlan[..l3_off + IPV6_HLEN + L4_PORTS_LEN - 1]),
+                Err(ParseError::TruncatedIpv6)
+            );
+            v6_vlan[l3_off + 4..l3_off + 6]
+                .copy_from_slice(&((L4_PORTS_LEN - 1) as u16).to_be_bytes());
             assert_eq!(
                 parse_xdp_packet(&v6_vlan[..l3_off + IPV6_HLEN + L4_PORTS_LEN - 1]),
                 Err(ParseError::TruncatedL4)
@@ -831,6 +892,8 @@ mod tests {
 
         buf[off..off + 2].copy_from_slice(&src_port.to_be_bytes());
         buf[off + 2..off + 4].copy_from_slice(&dst_port.to_be_bytes());
+        let payload_len = (off + 4 - (ip_off + IPV6_HLEN)) as u16;
+        buf[ip_off + 4..ip_off + 6].copy_from_slice(&payload_len.to_be_bytes());
         (buf, off + 4)
     }
 
@@ -980,12 +1043,14 @@ mod tests {
         );
 
         // 4) ترويسة امتداد IPv6 مبتورة (سواء البادئة أو الجسم أو ترويسة Fragment أقصر من 8 بايت)
-        let (pkt_ext, _) =
+        let (mut pkt_ext, _) =
             build_ipv6_with_exts(&[(IPPROTO_HOPOPTS, &ext8)], IPPROTO_TCP, 50000, 443);
+        pkt_ext[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&1u16.to_be_bytes());
         assert_eq!(
             parse_xdp_packet(&pkt_ext[..ETH_HLEN + IPV6_HLEN + 1]),
             Err(ParseError::TruncatedIpv6Ext)
         );
+        pkt_ext[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());
         assert_eq!(
             parse_xdp_packet(&pkt_ext[..ETH_HLEN + IPV6_HLEN + 7]),
             Err(ParseError::TruncatedIpv6Ext)
@@ -996,12 +1061,13 @@ mod tests {
         );
 
         let frag_initial = [0u8, 0, 0x00, 0x00, 0, 0, 0, 1];
-        let (pkt_trunc_frag, _) = build_ipv6_with_exts(
+        let (mut pkt_trunc_frag, _) = build_ipv6_with_exts(
             &[(IPPROTO_FRAGMENT, &frag_initial)],
             IPPROTO_TCP,
             50000,
             443,
         );
+        pkt_trunc_frag[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&4u16.to_be_bytes());
         assert_eq!(
             parse_xdp_packet(&pkt_trunc_frag[..ETH_HLEN + IPV6_HLEN + 4]),
             Err(ParseError::TruncatedIpv6Ext)
@@ -1037,5 +1103,153 @@ mod tests {
             );
             assert_eq!(xdp_filter_packet(&vlan_tagged[..len_v]), XdpAction::Drop);
         }
+    }
+
+    #[test]
+    fn drops_ethernet_padded_zero_payload_and_invalid_l3_lengths() {
+        // 1) إطار Ethernet محشو إلى 60 بايت يحمل IPv4 مع total_length = 20 (صفر بايت حمولة L4)
+        for proto in [IPPROTO_TCP, IPPROTO_UDP] {
+            let mut padded_v4 = [0u8; 60];
+            padded_v4[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+            padded_v4[14] = 0x45;
+            padded_v4[16..18].copy_from_slice(&(IPV4_MIN_HLEN as u16).to_be_bytes());
+            padded_v4[23] = proto;
+            // حتى لو وُضع منفذ مسموح (443) في منطقة حشو Ethernet خارج total_length
+            padded_v4[36..38].copy_from_slice(&443u16.to_be_bytes());
+            assert_eq!(parse_xdp_packet(&padded_v4), Err(ParseError::TruncatedL4));
+            assert_eq!(xdp_filter_packet(&padded_v4), XdpAction::Drop);
+        }
+
+        // 2) IPv4 مع total_length < ipv4_hlen (مشوّه) أو offset + total_length > pkt.len() (مبتور)
+        let (mut bad_tot_len, len) = build_ipv4_frame(&[], 5, IPPROTO_TCP, 50000, 443);
+        bad_tot_len[ETH_HLEN + 2..ETH_HLEN + 4].copy_from_slice(&19u16.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&bad_tot_len[..len]),
+            Err(ParseError::MalformedIpv4)
+        );
+        assert_eq!(xdp_filter_packet(&bad_tot_len[..len]), XdpAction::Drop);
+
+        let (mut oversized_v4, len_ov) = build_ipv4_frame(&[], 5, IPPROTO_TCP, 50000, 443);
+        oversized_v4[ETH_HLEN + 2..ETH_HLEN + 4].copy_from_slice(&100u16.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&oversized_v4[..len_ov]),
+            Err(ParseError::TruncatedIpv4)
+        );
+        assert_eq!(xdp_filter_packet(&oversized_v4[..len_ov]), XdpAction::Drop);
+
+        // 3) إطار IPv6 محشو بحشو Ethernet مع payload_length = 0 (صفر بايت حمولة L4)
+        for proto in [IPPROTO_TCP, IPPROTO_UDP] {
+            let mut padded_v6 = [0u8; 74];
+            padded_v6[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+            padded_v6[14] = 6 << 4;
+            padded_v6[18..20].copy_from_slice(&0u16.to_be_bytes());
+            padded_v6[20] = proto;
+            padded_v6[56..58].copy_from_slice(&443u16.to_be_bytes());
+            assert_eq!(parse_xdp_packet(&padded_v6), Err(ParseError::TruncatedL4));
+            assert_eq!(xdp_filter_packet(&padded_v6), XdpAction::Drop);
+        }
+
+        // 4) IPv6 مع payload_length يتجاوز طول الإطار، وامتداد/L4 يتجاوز حدود payload_length رغم وجود حشو
+        let (mut oversized_v6, len_ov6) =
+            build_ipv6_frame(&[], IPPROTO_TCP, [0; 16], [0; 16], 50000, 443);
+        oversized_v6[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&200u16.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&oversized_v6[..len_ov6]),
+            Err(ParseError::TruncatedIpv6)
+        );
+        assert_eq!(xdp_filter_packet(&oversized_v6[..len_ov6]), XdpAction::Drop);
+
+        let ext8 = [0u8; 8];
+        let (mut padded_ext_overflow, _) =
+            build_ipv6_with_exts(&[(IPPROTO_HOPOPTS, &ext8)], IPPROTO_TCP, 50000, 443);
+        // الإطار الفعلي 80 بايت (حشو Ethernet)، لكن payload_length = 8 فقط فلا مكان لترويسة TCP
+        padded_ext_overflow[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&8u16.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&padded_ext_overflow[..80]),
+            Err(ParseError::TruncatedL4)
+        );
+        assert_eq!(
+            xdp_filter_packet(&padded_ext_overflow[..80]),
+            XdpAction::Drop
+        );
+    }
+
+    #[test]
+    fn fails_closed_on_unrecognized_rfc7045_extensions_and_tunnels() {
+        let ext8 = [0u8; 8];
+
+        // 1) ترويسات امتداد RFC 7045 غير المعروفة (135 Mobility، 139 HIP، 140 Shim6) تُسقَط Fail-Closed
+        for unknown_ext in [135u8, 139, 140] {
+            let (direct, len_d) = build_ipv6_frame(&[], unknown_ext, [0; 16], [0; 16], 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&direct[..len_d]),
+                Err(ParseError::UnsupportedProtocol)
+            );
+            assert_eq!(xdp_filter_packet(&direct[..len_d]), XdpAction::Drop);
+
+            let (chained, len_c) =
+                build_ipv6_with_exts(&[(IPPROTO_HOPOPTS, &ext8)], unknown_ext, 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&chained[..len_c]),
+                Err(ParseError::UnsupportedProtocol)
+            );
+            assert_eq!(xdp_filter_packet(&chained[..len_c]), XdpAction::Drop);
+        }
+
+        // 2) بروتوكولات الأنفاق (4 IP-in-IP، 41 IPv6-in-IPv4، 47 GRE) فوق IPv4 و IPv6 تُسقَط Fail-Closed
+        for tunnel_proto in [4u8, 41, 47] {
+            let (v4_tun, len_v4) = build_ipv4_frame(&[], 5, tunnel_proto, 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&v4_tun[..len_v4]),
+                Err(ParseError::UnsupportedProtocol)
+            );
+            assert_eq!(xdp_filter_packet(&v4_tun[..len_v4]), XdpAction::Drop);
+
+            let (v4_vlan_tun, len_v4v) =
+                build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, tunnel_proto, 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&v4_vlan_tun[..len_v4v]),
+                Err(ParseError::UnsupportedProtocol)
+            );
+            assert_eq!(xdp_filter_packet(&v4_vlan_tun[..len_v4v]), XdpAction::Drop);
+
+            let (v6_tun, len_v6) =
+                build_ipv6_frame(&[], tunnel_proto, [0; 16], [0; 16], 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&v6_tun[..len_v6]),
+                Err(ParseError::UnsupportedProtocol)
+            );
+            assert_eq!(xdp_filter_packet(&v6_tun[..len_v6]), XdpAction::Drop);
+
+            let (v6_ext_tun, len_v6e) =
+                build_ipv6_with_exts(&[(IPPROTO_HOPOPTS, &ext8)], tunnel_proto, 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&v6_ext_tun[..len_v6e]),
+                Err(ParseError::UnsupportedProtocol)
+            );
+            assert_eq!(xdp_filter_packet(&v6_ext_tun[..len_v6e]), XdpAction::Drop);
+        }
+
+        // 3) عدم تطابق العائلة (ICMPv6 فوق IPv4 أو ICMPv4 فوق IPv6) يُسقَط Fail-Closed
+        let (icmpv6_over_v4, len_c4) = build_ipv4_frame(&[], 5, IPPROTO_ICMPV6, 0, 443);
+        assert_eq!(
+            parse_xdp_packet(&icmpv6_over_v4[..len_c4]),
+            Err(ParseError::UnsupportedProtocol)
+        );
+        assert_eq!(
+            xdp_filter_packet(&icmpv6_over_v4[..len_c4]),
+            XdpAction::Drop
+        );
+
+        let (icmpv4_over_v6, len_c6) =
+            build_ipv6_frame(&[], IPPROTO_ICMP, [0; 16], [0; 16], 0, 443);
+        assert_eq!(
+            parse_xdp_packet(&icmpv4_over_v6[..len_c6]),
+            Err(ParseError::UnsupportedProtocol)
+        );
+        assert_eq!(
+            xdp_filter_packet(&icmpv4_over_v6[..len_c6]),
+            XdpAction::Drop
+        );
     }
 }
