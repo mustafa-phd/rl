@@ -54,6 +54,7 @@ from _verifier_parsers import (  # noqa: E402
     collect_all_declared_dep_extra_features,
     expand_feature_activations,
     extract_markdown_http_link_urls,
+    find_balanced_angle_end,
     is_rust_fence_info,
     iter_rust_generic_struct_decls,
     iter_rust_impl_for_generic_struct,
@@ -4517,6 +4518,433 @@ def verify_unsafe_code_governance(
                     )
 
 
+_LESSON_INLINE_UNCODED_MARKER_RE = re.compile(
+    r"^//\s*verify:\s*uncoded-compile-fail\b",
+    re.IGNORECASE,
+)
+
+
+def _has_lesson_uncoded_compile_fail_marker(
+    text_lines: Sequence[str],
+    block: CodeBlock,
+) -> bool:
+    """Return True if a lesson `compile_fail` block is explicitly exempted from E#### pinning."""
+    # 1) HTML or plain `verify: uncoded-compile-fail` marker immediately above the opening fence.
+    prev_idx = block.line_no - 2
+    while prev_idx >= 0 and not text_lines[prev_idx].strip():
+        prev_idx -= 1
+    if prev_idx >= 0 and UNCODED_COMPILE_FAIL_MARKER_RE.fullmatch(text_lines[prev_idx].strip()):
+        return True
+    # 2) Leading `// verify: uncoded-compile-fail` comment inside the block body.
+    first_nonempty = next((ln.strip() for ln in block.body.splitlines() if ln.strip()), "")
+    return bool(_LESSON_INLINE_UNCODED_MARKER_RE.match(first_nonempty))
+
+
+def verify_lesson_code_block_governance(
+    md_file: pathlib.Path,
+    text: str,
+    rust_blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce lesson Rust code block governance across all lessons:
+    1. Every `rust,ignore` fence must carry an approved skip-reason tag from
+       `SKIP_COMMENT_PREFIXES` on its first non-empty line.
+    2. Every compiled positive Rust block containing `unsafe {` (detected via
+       `_scan_rust2024_source`, ignoring comments/strings) must have a preceding
+       `// SAFETY:` comment above each `unsafe {` block.
+    3. Every `compile_fail` fence must pin an explicit `E####` error code unless
+       exempted by an explicit `verify: uncoded-compile-fail` marker.
+    """
+    rel = md_file.relative_to(repo_root).as_posix()
+    text_lines = text.splitlines()
+
+    for block in rust_blocks:
+        tokens = block.info_tokens
+        if not tokens or tokens[0] != "rust":
+            continue
+
+        if "ignore" in tokens:
+            first_nonempty = next(
+                (line.strip() for line in block.body.splitlines() if line.strip()),
+                "",
+            )
+            if not any(first_nonempty.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES):
+                allowed = ", ".join(SKIP_COMMENT_PREFIXES)
+                errors.append(
+                    f"{rel}:{block.line_no}: lesson-governance lint: untagged `rust,ignore` "
+                    f"fence must start with an approved skip-reason tag ({allowed})"
+                )
+            continue
+
+        if should_skip_block(block) is not None:
+            continue
+
+        expectation, _ = classify_block(block)
+        if expectation in ("positive", "positive_norun"):
+            lex = _scan_rust2024_source(block.body)
+            masked = lex.masked_code
+            if "unsafe" in masked:
+                for match in UNSAFE_BLOCK_RE.finditer(masked):
+                    inner_line = block.body.count("\n", 0, match.start()) + 1
+                    col = match.start() - (block.body.rfind("\n", 0, match.start()) + 1)
+                    if not _has_preceding_safety_comment(lex, inner_line, col):
+                        errors.append(
+                            f"{rel}:{block.line_no} (block line {inner_line}): "
+                            "lesson-governance lint: compiled positive Rust block contains "
+                            "`unsafe {` without a preceding '// SAFETY:' comment"
+                        )
+
+        if "compile_fail" in tokens and expectation == "compile_fail":
+            expected_codes = extract_block_expected_error_codes(block)
+            if not expected_codes and not _has_lesson_uncoded_compile_fail_marker(
+                text_lines, block
+            ):
+                errors.append(
+                    f"{rel}:{block.line_no}: lesson-governance lint: `compile_fail` fence "
+                    "must pin an explicit E#### error code (e.g. ```rust,compile_fail,E0308) "
+                    "or declare `<!-- verify: uncoded-compile-fail -->` immediately above the fence"
+                )
+
+
+_FORBIDDEN_SECRET_DERIVES: frozenset[str] = frozenset(
+    {"Debug", "PartialEq", "Eq", "Clone", "Copy"}
+)
+_BORROWED_SECRET_FORBIDDEN_DERIVES: frozenset[str] = frozenset(
+    {"Debug", "PartialEq", "Eq"}
+)
+_REDACTED_SECRET_WRAPPERS: frozenset[str] = frozenset(
+    {
+        "Secret",
+        "SecretKeyBytes",
+        "SecretBuffer",
+        "MinLenSecret",
+        "SecretString",
+        "CtDigest32",
+        "Zeroizing",
+        "SecretBox",
+        "SecretSlice",
+        "BlindedKey",
+        "KeyBlinder",
+    }
+)
+_PUB_VERIFIER_TRAIT_RE = re.compile(
+    r"\bpub\s+trait\s+([A-Za-z_][A-Za-z0-9_]*Verifier)\b"
+)
+_IMPL_VERIFIER_FOR_RE = re.compile(
+    r"\bimpl\s*(?:<[^>]*>\s*)?(?:[A-Za-z_]\w*::)*([A-Za-z_][A-Za-z0-9_]*Verifier)\b"
+    r"(?:\s*<[^>]*>)?\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z][A-Za-z0-9_]*)\b"
+)
+_DERIVE_CALL_RE = re.compile(r"\bderive\s*\(([^)]*)\)")
+_STRUCT_DECL_WITH_ATTRS_RE = re.compile(
+    r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\b"
+)
+_RAW_SECRET_FIELD_NAMES: frozenset[str] = frozenset(
+    {
+        "secret",
+        "secret_key",
+        "private_key",
+        "signing_key",
+        "hmac_key",
+        "mac_key",
+        "master_key",
+        "session_secret",
+        "password",
+        "passwd",
+        "passphrase",
+        "pepper",
+        "shared_secret",
+        "bearer_token",
+        "raw_secret",
+        "key_bytes",
+        "secret_bytes",
+        "expected_password",
+        "expected_otp",
+        "expected_mac",
+        "api_secret",
+        "token_secret",
+        "signing_secret",
+    }
+)
+_SECRET_TUPLE_STRUCT_RE = re.compile(
+    r"(?:^Secret|Secret$|SecretKey$|PrivateKey$|SigningKey$|MasterKey$|HmacKey$|"
+    r"Password$|Passphrase$|Pepper$|Verifier$)"
+)
+_NON_SECRET_STRUCT_SUFFIXES: Tuple[str, ...] = (
+    "PublicKey",
+    "Error",
+    "Scope",
+    "Policy",
+    "ParamSizes",
+    "AuditFinding",
+    "Verified",
+    "ReplayGuard",
+)
+_OWNED_RAW_SECRET_TYPE_RE = re.compile(
+    r"^(?:\[\s*u8\s*;\s*[^\]]+\]|(?:std::vec::|alloc::vec::)?Vec\s*<\s*u8\s*>|"
+    r"(?:std::string::|alloc::string::)?String|"
+    r"(?:std::boxed::|alloc::boxed::)?Box\s*<\s*(?:\[\s*u8\s*\]|str)\s*>)$"
+)
+_BORROWED_RAW_SECRET_TYPE_RE = re.compile(
+    r"^&\s*(?:'[A-Za-z_]\w*\s+)?(?:mut\s+)?(?:str|\[\s*u8\s*\])$"
+)
+
+
+def _extract_derive_traits(attrs_text: str) -> Set[str]:
+    """Extract unqualified trait names from `#[derive(...)]` and `#[cfg_attr(..., derive(...))]`."""
+    traits: Set[str] = set()
+    for m in _DERIVE_CALL_RE.finditer(attrs_text):
+        for tok in m.group(1).split(","):
+            name = tok.strip().split("::")[-1]
+            if name:
+                traits.add(name)
+    return traits
+
+
+def _type_is_redacted_or_phantom(ftype: str) -> bool:
+    """Return True if a Rust field type is `PhantomData` or wrapped in a redacted secret wrapper."""
+    if re.search(r"\bPhantomData\b", ftype):
+        return True
+    return any(re.search(rf"\b{w}\b", ftype) for w in _REDACTED_SECRET_WRAPPERS)
+
+
+def _normalize_rust_type(ftype: str) -> str:
+    return re.sub(r"\s+", " ", ftype).strip()
+
+
+def _parse_struct_after_name(
+    masked: str, name_end: int
+) -> Optional[Tuple[str, str]]:
+    """From `name_end` after `struct Name`, skip optional generics/`where` and return `(kind, body)`."""
+    n = len(masked)
+    pos = name_end
+    while pos < n and masked[pos].isspace():
+        pos += 1
+    if pos < n and masked[pos] == "<":
+        close_angle = find_balanced_angle_end(masked, pos)
+        if close_angle is None:
+            return None
+        pos = close_angle + 1
+        while pos < n and masked[pos].isspace():
+            pos += 1
+    if pos < n and masked[pos] == "(":
+        depth = 1
+        cur = pos + 1
+        while cur < n and depth > 0:
+            if masked[cur] == "(":
+                depth += 1
+            elif masked[cur] == ")":
+                depth -= 1
+            cur += 1
+        if depth != 0:
+            return None
+        return "(", masked[pos + 1 : cur - 1]
+    if pos < n and re.match(r"where\b", masked[pos:]):
+        brace_idx = masked.find("{", pos)
+        semi_idx = masked.find(";", pos)
+        if brace_idx == -1 or (semi_idx != -1 and semi_idx < brace_idx):
+            return None
+        pos = brace_idx
+    if pos < n and masked[pos] == "{":
+        close_brace = _find_matching_brace(masked, pos)
+        if close_brace is None:
+            return None
+        return "{", masked[pos + 1 : close_brace]
+    return None
+
+
+def verify_verifier_sealing_and_secret_derives(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Cross-level verifier sealing and secret-derive hygiene audit across `examples/` and `exercises/`:
+    1. Every public `*Verifier` trait must be sealed via a `private::Sealed` or `sealed::Sealed`
+       supertrait (prevents external crates from forging verifier implementations).
+    2. Structs implementing `*Verifier` traits or holding raw (non-redacted) secret material must
+       not derive `Debug`, `PartialEq`, `Eq`, `Clone`, or `Copy` (except explicitly redacted
+       wrappers such as `MinLenSecret`/`SecretKeyBytes`/`Zeroizing` and borrowed view `Clone`/`Copy`).
+    """
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        for rs_file in sorted(ws_dir.rglob("*.rs")):
+            rel_in_ws = rs_file.relative_to(ws_dir)
+            if any(
+                part in ("target", ".git", "drills", "tests", "benches", "examples")
+                for part in rel_in_ws.parts
+            ):
+                continue
+            rel_path = rs_file.relative_to(repo_root).as_posix()
+            raw = rs_file.read_text(encoding="utf-8")
+            masked = _scan_rust2024_source(raw).masked_code
+
+            # Exclude unit-test modules (`#[cfg(test)]`) from production surface checks.
+            cfg_test_match = re.search(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", masked)
+            prod_masked = masked[: cfg_test_match.start()] if cfg_test_match else masked
+
+            # 1) Public `*Verifier` traits must be sealed via `private::Sealed` or `sealed::Sealed`.
+            for m in _PUB_VERIFIER_TRAIT_RE.finditer(prod_masked):
+                trait_name = m.group(1)
+                pos = m.end()
+                n = len(prod_masked)
+                while pos < n and prod_masked[pos].isspace():
+                    pos += 1
+                if pos < n and prod_masked[pos] == "<":
+                    close_angle = find_balanced_angle_end(prod_masked, pos)
+                    if close_angle is not None:
+                        pos = close_angle + 1
+                brace_idx = prod_masked.find("{", pos)
+                if brace_idx == -1:
+                    continue
+                header_tail = prod_masked[pos:brace_idx]
+                is_sealed = bool(
+                    re.search(r"\b(?:private|sealed)::Sealed\b", header_tail)
+                )
+                if not is_sealed:
+                    line_no = raw.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"{rel_path}:{line_no}: verifier-sealing lint: public trait "
+                        f"`pub trait {trait_name}` must be sealed via a `private::Sealed` "
+                        "or `sealed::Sealed` supertrait"
+                    )
+
+            # 2) Collect structs that implement any `*Verifier` trait in this file.
+            verifier_impl_structs: Set[str] = {
+                m.group(2) for m in _IMPL_VERIFIER_FOR_RE.finditer(prod_masked)
+            }
+
+            # 3) Inspect derived traits on verifier structs and secret-holding structs.
+            for m in _STRUCT_DECL_WITH_ATTRS_RE.finditer(prod_masked):
+                attrs_text = m.group(1)
+                struct_name = m.group(2)
+                derived = _extract_derive_traits(attrs_text)
+                if not derived:
+                    continue
+
+                line_no = raw.count("\n", 0, m.start(2)) + 1
+
+                # Case A: Struct implements a `*Verifier` trait -> forbid all 5 derives.
+                if struct_name in verifier_impl_structs:
+                    bad = sorted(derived & _FORBIDDEN_SECRET_DERIVES)
+                    if bad:
+                        errors.append(
+                            f"{rel_path}:{line_no}: secret-derive lint: verifier struct "
+                            f"`{struct_name}` must not derive {', '.join(bad)}"
+                        )
+                    continue
+
+                parsed_body = _parse_struct_after_name(prod_masked, m.end())
+                if parsed_body is None:
+                    continue
+                kind, body = parsed_body
+
+                if kind == "{":
+                    bad_owned: Set[str] = set()
+                    bad_borrowed: Set[str] = set()
+                    for raw_field in split_rust_top_level_commas(body):
+                        field = raw_field.strip()
+                        if ":" not in field:
+                            continue
+                        lhs, rhs = field.split(":", 1)
+                        # Strip field attributes like `#[zeroize(skip)]`
+                        lhs_clean = re.sub(r"#\[[^\]]*\]", " ", lhs).strip()
+                        tokens = lhs_clean.split()
+                        if not tokens:
+                            continue
+                        fname = tokens[-1].lower()
+                        ftype = _normalize_rust_type(rhs)
+                        if fname not in _RAW_SECRET_FIELD_NAMES:
+                            continue
+                        if _type_is_redacted_or_phantom(ftype):
+                            continue
+                        if _OWNED_RAW_SECRET_TYPE_RE.match(ftype):
+                            bad_owned.update(derived & _FORBIDDEN_SECRET_DERIVES)
+                        elif _BORROWED_RAW_SECRET_TYPE_RE.match(ftype):
+                            bad_borrowed.update(derived & _BORROWED_SECRET_FORBIDDEN_DERIVES)
+                    all_bad = sorted(bad_owned | bad_borrowed)
+                    if all_bad:
+                        errors.append(
+                            f"{rel_path}:{line_no}: secret-derive lint: secret-holding struct "
+                            f"`{struct_name}` has unredacted secret field(s) and must not derive "
+                            f"{', '.join(all_bad)}"
+                        )
+                elif kind == "(":
+                    if (
+                        _SECRET_TUPLE_STRUCT_RE.search(struct_name)
+                        and not struct_name.endswith(_NON_SECRET_STRUCT_SUFFIXES)
+                    ):
+                        inner_items = [
+                            re.sub(r"^(?:pub(?:\([^)]*\))?\s+)", "", item.strip())
+                            for item in split_rust_top_level_commas(body)
+                            if item.strip()
+                        ]
+                        has_raw_owned = any(
+                            not _type_is_redacted_or_phantom(t)
+                            and _OWNED_RAW_SECRET_TYPE_RE.match(_normalize_rust_type(t))
+                            for t in inner_items
+                        )
+                        has_raw_borrowed = any(
+                            not _type_is_redacted_or_phantom(t)
+                            and _BORROWED_RAW_SECRET_TYPE_RE.match(_normalize_rust_type(t))
+                            for t in inner_items
+                        )
+                        all_bad_set: Set[str] = set()
+                        if has_raw_owned:
+                            all_bad_set.update(derived & _FORBIDDEN_SECRET_DERIVES)
+                        if has_raw_borrowed:
+                            all_bad_set.update(derived & _BORROWED_SECRET_FORBIDDEN_DERIVES)
+                        if all_bad_set:
+                            errors.append(
+                                f"{rel_path}:{line_no}: secret-derive lint: secret tuple struct "
+                                f"`{struct_name}` wraps raw secret data and must not derive "
+                                f"{', '.join(sorted(all_bad_set))}"
+                            )
+
+
+def verify_no_duplicate_compile_fail_blocks(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> None:
+    """Ensure no two lessons across the curriculum share an identical `compile_fail` near-miss block."""
+    if lesson_files is None:
+        _, resolved_lessons = collect_markdown_files(repo_root)
+    else:
+        resolved_lessons = list(lesson_files)
+
+    seen: Dict[str, Tuple[str, int]] = {}
+    for md_file in resolved_lessons:
+        if not md_file.is_file():
+            continue
+        rel = md_file.relative_to(repo_root).as_posix()
+        text = md_file.read_text(encoding="utf-8")
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            if should_skip_block(block) is not None:
+                continue
+            expectation, _ = classify_block(block)
+            if expectation != "compile_fail":
+                continue
+            normalized = "\n".join(
+                line.strip() for line in block.body.splitlines() if line.strip()
+            )
+            if not normalized:
+                continue
+            prev = seen.get(normalized)
+            if prev is not None and prev[0] != rel:
+                prev_rel, prev_line = prev
+                errors.append(
+                    f"{rel}:{block.line_no}: duplicate-nearmiss lint: identical `compile_fail` "
+                    f"near-miss block duplicates {prev_rel}:{prev_line}; each lesson must "
+                    "demonstrate a distinct near-miss"
+                )
+            elif prev is None:
+                seen[normalized] = (rel, block.line_no)
+
+
 _TARGET_FEATURE_UNSAFE_FN_RE = re.compile(
     r"#\[\s*target_feature\s*\([^\]]*\)\s*\]"
     r"(?:\s*#\[[^\]]*\])*"
@@ -6053,6 +6481,66 @@ def verify_lesson_challenge_self_spoilers(
 _TRAIT_DEF_RE = re.compile(r"\btrait\s+([A-Z][A-Za-z0-9_]*)\b")
 _CROSS_LEVEL_DRILL_IGNORED_TRAITS: frozenset[str] = frozenset({"Sealed"})
 _CROSS_LEVEL_DRILL_IGNORED_FNS: frozenset[str] = frozenset({"main"})
+_DRILL_TOP_LEVEL_TYPE_RE = re.compile(
+    r"\b(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_UNIFIED_DRILL_IGNORED_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "main",
+        "new",
+        "get",
+        "default",
+        "from",
+        "into",
+        "fmt",
+        "drop",
+        "clone",
+        "len",
+        "byte_len",
+        "Sealed",
+        "Unverified",
+        "run",
+        "assert_send",
+    }
+)
+
+
+def _extract_top_level_rust_symbols(code: str) -> Set[str]:
+    """Extract top-level free `fn`, `struct`, `enum`, and `trait` names from Rust code.
+
+    Ignores methods inside `impl`/`trait` blocks and comments/string literals.
+    """
+    masked = _scan_rust2024_source(code).masked_code
+    free_fns = extract_free_fn_definitions(code)
+    type_or_trait = {m.group(1) for m in _DRILL_TOP_LEVEL_TYPE_RE.finditer(masked)}
+    return (free_fns | type_or_trait) - _UNIFIED_DRILL_IGNORED_SYMBOLS
+
+
+def _collect_unified_drill_symbols(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Dict[str, str]:
+    """Collect `{symbol: rel_drill_path}` for top-level items in `drills/*.rs` and `src/*drill*.rs`."""
+    symbols: Dict[str, str] = {}
+    drill_files: List[pathlib.Path] = []
+    drills_dir = crate_dir / "drills"
+    if drills_dir.is_dir():
+        drill_files.extend(sorted(p for p in drills_dir.glob("*.rs") if p.is_file()))
+    src_dir = crate_dir / "src"
+    if src_dir.is_dir():
+        drill_files.extend(
+            sorted(
+                p
+                for p in src_dir.rglob("*.rs")
+                if p.is_file() and "drill" in p.stem.lower()
+            )
+        )
+    for drill_file in drill_files:
+        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        drill_text = drill_file.read_text(encoding="utf-8")
+        for sym in sorted(_extract_top_level_rust_symbols(drill_text)):
+            symbols.setdefault(sym, rel_drill)
+    return symbols
 
 
 def verify_cross_level_drill_anti_spoilers(
@@ -6060,9 +6548,13 @@ def verify_cross_level_drill_anti_spoilers(
     errors: List[str],
     level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> None:
-    """Fail if any compilable (non-compile_fail/runtime_fail) Rust block in a level's lessons
-    defines the same non-generic `trait` + free `fn` symbol pair as a drill in that level's
-    `exercises/ex-*/drills/*.rs` (e.g., `FromRow` + `fetch_one` in Level 5)."""
+    """Unified 12-level drill anti-spoiler gate.
+
+    Dynamically extracts top-level drill symbols (`fn`, `struct`, `enum`, `trait`) from
+    every level's `exercises/ex-*/drills/*.rs` (and any `exercises/ex-*/src/*drill*.rs`
+    modules) and fails if any compilable (non-`compile_fail`/non-`runtime_fail`) Rust
+    block in that level's lessons defines a colliding drill symbol.
+    """
     if level_mappings is None:
         resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
             repo_root, []
@@ -6072,28 +6564,12 @@ def verify_cross_level_drill_anti_spoilers(
 
     for level_dir_rel, exercise_src_rel in resolved_mappings:
         level_dir = repo_root / level_dir_rel
-        drills_dir = (repo_root / exercise_src_rel).parent / "drills"
-        if not level_dir.is_dir() or not drills_dir.is_dir():
+        crate_dir = (repo_root / exercise_src_rel).parent
+        if not level_dir.is_dir() or not crate_dir.is_dir():
             continue
 
-        drill_signatures: List[Tuple[str, Set[str], Set[str]]] = []
-        for drill_file in sorted(drills_dir.glob("*.rs")):
-            if not drill_file.is_file():
-                continue
-            drill_text = drill_file.read_text(encoding="utf-8")
-            masked_drill = _mask_rust_strings_and_comments(drill_text)
-            drill_traits = {
-                m.group(1)
-                for m in _TRAIT_DEF_RE.finditer(masked_drill)
-                if m.group(1) not in _CROSS_LEVEL_DRILL_IGNORED_TRAITS
-            }
-            drill_fns = extract_free_fn_definitions(drill_text) - _CROSS_LEVEL_DRILL_IGNORED_FNS
-            if drill_traits and drill_fns:
-                drill_signatures.append(
-                    (drill_file.relative_to(repo_root).as_posix(), drill_traits, drill_fns)
-                )
-
-        if not drill_signatures:
+        drill_symbols = _collect_unified_drill_symbols(crate_dir, repo_root)
+        if not drill_symbols:
             continue
 
         for md_file in sorted(level_dir.glob("*.md")):
@@ -6108,31 +6584,22 @@ def verify_cross_level_drill_anti_spoilers(
                 expectation, _ = classify_block(block)
                 if expectation in ("compile_fail", "runtime_fail"):
                     continue
-                masked_block = _mask_rust_strings_and_comments(block.body)
-                block_traits = {
-                    m.group(1)
-                    for m in _TRAIT_DEF_RE.finditer(masked_block)
-                    if m.group(1) not in _CROSS_LEVEL_DRILL_IGNORED_TRAITS
-                }
-                if not block_traits:
+                block_symbols = _extract_top_level_rust_symbols(block.body)
+                if not block_symbols:
                     continue
-                block_fns = (
-                    extract_free_fn_definitions(block.body) - _CROSS_LEVEL_DRILL_IGNORED_FNS
-                )
-                if not block_fns:
+                matched = sorted(block_symbols & drill_symbols.keys())
+                if not matched:
                     continue
-                for rel_drill, drill_traits, drill_fns in drill_signatures:
-                    matched_traits = sorted(block_traits & drill_traits)
-                    matched_fns = sorted(block_fns & drill_fns)
-                    if matched_traits and matched_fns:
-                        traits_str = ", ".join(matched_traits)
-                        fns_str = ", ".join(matched_fns)
-                        errors.append(
-                            f"{rel_md}:{block.line_no}: cross-level drill anti-spoiler lint: "
-                            f"compilable Rust block defines drill trait+fn pair "
-                            f"(`{traits_str}` + `{fns_str}`) from {rel_drill}; "
-                            "refactor lesson example to a distinct domain"
-                        )
+                by_drill: Dict[str, List[str]] = {}
+                for sym in matched:
+                    by_drill.setdefault(drill_symbols[sym], []).append(sym)
+                for rel_drill, syms in sorted(by_drill.items()):
+                    syms_str = ", ".join(f"`{s}`" for s in syms)
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: cross-level drill anti-spoiler lint: "
+                        f"compilable Rust block defines drill symbol(s) {syms_str} "
+                        f"from {rel_drill}; refactor lesson example to an orthogonal domain"
+                    )
 
 
 _DRILL_HARNESS_GUARD_RE = re.compile(
@@ -6643,11 +7110,6 @@ def verify_lesson_prose_symbol_drift(
 _L08_REPR_C_STRUCT_RE = re.compile(
     r"#\[repr\([^)]*\bC\b[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub\s+struct\s+([A-Z][A-Za-z0-9_]*)\b"
 )
-_L08_DRILL_ITEM_RE = re.compile(
-    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:fn|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
-    re.MULTILINE,
-)
-_L08_DRILL_IGNORED_NAMES: frozenset[str] = frozenset({"main", "new", "get"})
 _L08_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"#\[repr\(\s*align\s*\(\s*48\s*\)\s*\)\]"),
@@ -6740,19 +7202,6 @@ def verify_level08_abi_and_anti_spoilers(
     if not level08_dir.is_dir():
         return
 
-    drill_symbols: Dict[str, str] = {}
-    drills_dir = repo_root / "exercises" / "ex-08-perf-swar" / "drills"
-    if drills_dir.is_dir():
-        for drill_file in sorted(drills_dir.glob("*.rs")):
-            if not drill_file.is_file():
-                continue
-            rel_drill = drill_file.relative_to(repo_root).as_posix()
-            drill_text = drill_file.read_text(encoding="utf-8")
-            for m in _L08_DRILL_ITEM_RE.finditer(drill_text):
-                sym = m.group(1)
-                if sym not in _L08_DRILL_IGNORED_NAMES:
-                    drill_symbols.setdefault(sym, rel_drill)
-
     for md_file in sorted(level08_dir.glob("*.md")):
         if not md_file.is_file() or md_file.name == "README.md":
             continue
@@ -6766,17 +7215,6 @@ def verify_level08_abi_and_anti_spoilers(
                     errors.append(
                         f"{rel_md}:{block.line_no}: level-08 anti-spoiler lint: Rust block "
                         f"{reason}; keep lesson examples in an orthogonal domain"
-                    )
-            if drill_symbols:
-                block_items = {
-                    m.group(1)
-                    for m in _L08_DRILL_ITEM_RE.finditer(block.body)
-                    if m.group(1) not in _L08_DRILL_IGNORED_NAMES
-                }
-                for sym in sorted(block_items & drill_symbols.keys()):
-                    errors.append(
-                        f"{rel_md}:{block.line_no}: level-08 anti-spoiler lint: Rust block "
-                        f"defines drill symbol `{sym}` from {drill_symbols[sym]}"
                     )
 
 
@@ -6884,14 +7322,6 @@ _L05_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"\bstruct\s+RevocationStore\b"),
         "mirrors exercises/ex-05-web-db/src/lib.rs (`JtiRevocationStore`)",
-    ),
-    (
-        re.compile(r"\bfn\s+protected_billing_handler\b"),
-        "mirrors exercises/ex-05-web-db/drills/01_sealed_auth_typestate.rs (`protected_billing_handler`)",
-    ),
-    (
-        re.compile(r"\bfn\s+mount_shared_state\b"),
-        "mirrors exercises/ex-05-web-db/drills/02_send_sync_app_state.rs (`mount_shared_state`)",
     ),
 )
 
@@ -7041,9 +7471,6 @@ _L09_SECRET_TUPLE_32_RE = re.compile(
 _L09_DEBUG_IMPL_RE = re.compile(r"\bimpl\b[^\{]*\bDebug\s+for\b")
 
 
-_L09_DRILL_SYMBOL_EXEMPTIONS: frozenset[str] = frozenset({"next_nonce", "seal_record"})
-
-
 def verify_level09_structural_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -7054,17 +7481,6 @@ def verify_level09_structural_anti_spoilers(
     level09_dir = repo_root / "level-09-networking-crypto-and-pqc"
     if not level09_dir.is_dir():
         return
-
-    ex09_dir = repo_root / "exercises" / "ex-09-constant-time"
-    drill_symbols = (
-        {
-            k: v
-            for k, v in _collect_crate_drill_symbols(ex09_dir, repo_root).items()
-            if k not in _L09_DRILL_SYMBOL_EXEMPTIONS
-        }
-        if ex09_dir.is_dir()
-        else {}
-    )
 
     for md_file in sorted(level09_dir.glob("*.md")):
         if not md_file.is_file() or md_file.name == "README.md":
@@ -7144,18 +7560,6 @@ def verify_level09_structural_anti_spoilers(
                     "(tuple struct `[u8; 32]` with manual `Debug` printing `[REDACTED]`); "
                     "use an orthogonal multi-field struct with `finish_non_exhaustive` instead"
                 )
-
-            if drill_symbols:
-                block_items = {
-                    m.group(1)
-                    for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_body)
-                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
-                }
-                for sym in sorted(block_items & drill_symbols.keys()):
-                    errors.append(
-                        f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
-                        f"defines drill symbol `{sym}` from {drill_symbols[sym]}"
-                    )
 
 
 def verify_ci_example_parity(
@@ -8016,17 +8420,107 @@ def _cargo_command_matches_nostd_check(
     return True
 
 
+def discover_featured_std_example_crates(
+    repo_root: pathlib.Path,
+    nostd_crates: Optional[Sequence[Tuple[str, str, pathlib.Path, bool]]] = None,
+) -> List[Tuple[str, pathlib.Path]]:
+    """Discover non-`no_std` crates in `examples/` that declare a non-empty `[features]` table."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return []
+    resolved_nostd = (
+        discover_nostd_crates(repo_root) if nostd_crates is None else nostd_crates
+    )
+    nostd_example_pkgs = {pkg for ws, pkg, _, _ in resolved_nostd if ws == "examples"}
+    members = _parse_workspace_members(examples_dir / "Cargo.toml")
+    candidate_dirs = (
+        [examples_dir / m for m in members]
+        if members
+        else [
+            d
+            for d in sorted(examples_dir.iterdir())
+            if d.is_dir() and d.name not in ("target", ".git")
+        ]
+    )
+    found: List[Tuple[str, pathlib.Path]] = []
+    for crate_dir in candidate_dirs:
+        manifest = crate_dir / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        pkg_name = _crate_package_name(crate_dir)
+        if pkg_name in nostd_example_pkgs:
+            continue
+        if _crate_declares_features(manifest):
+            found.append((pkg_name, manifest))
+    return found
+
+
+def _cargo_command_matches_examples_workspace_test(
+    cargo_args: List[str],
+    *,
+    all_features: bool,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "test":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if "--no-run" in sub_args or "--doc" in sub_args:
+        return False
+    if not _cargo_args_has_option_value(
+        sub_args, ("--manifest-path",), "examples/Cargo.toml"
+    ):
+        return False
+    if "--workspace" not in sub_args:
+        return False
+    if all_features:
+        return "--all-features" in sub_args
+    return (
+        "--all-features" not in sub_args
+        and "--no-default-features" not in sub_args
+        and not any(a == "--features" or a.startswith("--features=") for a in sub_args)
+    )
+
+
+def _cargo_command_matches_no_default_features_test(
+    cargo_args: List[str],
+    pkg_name: str,
+) -> bool:
+    subcmd_idx = 2 if (len(cargo_args) > 1 and cargo_args[1].startswith("+")) else 1
+    if len(cargo_args) <= subcmd_idx or cargo_args[subcmd_idx] != "test":
+        return False
+    sub_args = cargo_args[subcmd_idx + 1 :]
+    if "--no-run" in sub_args or "--doc" in sub_args:
+        return False
+    return (
+        _cargo_args_has_option_value(sub_args, ("--manifest-path",), "examples/Cargo.toml")
+        and _cargo_args_has_option_value(sub_args, ("-p", "--package"), pkg_name)
+        and "--no-default-features" in sub_args
+    )
+
+
 def verify_ci_shared_crate_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
     """Ensure `.github/workflows/verify-lessons.yml` covers every discovered helper exercise crate,
-    Miri-eligible unsafe example crate, and `no_std` crate across `examples/` and `exercises/`."""
+    Miri-eligible unsafe example crate, `no_std` crate across `examples/` and `exercises/`,
+    default + `--all-features` `examples/` workspace test steps, and per-crate
+    `--no-default-features` test steps for every non-`no_std` featured crate in `examples/`."""
     helper_crates = discover_helper_exercise_crates(repo_root)
     miri_crates = discover_miri_eligible_unsafe_crates(repo_root)
     nostd_crates = discover_nostd_crates(repo_root)
+    featured_std_crates = discover_featured_std_example_crates(
+        repo_root, nostd_crates=nostd_crates
+    )
+    has_examples_workspace = (repo_root / "examples" / "Cargo.toml").is_file()
 
-    if not helper_crates and not miri_crates and not nostd_crates:
+    if (
+        not helper_crates
+        and not miri_crates
+        and not nostd_crates
+        and not featured_std_crates
+        and not has_examples_workspace
+    ):
         return
 
     workflow_path = repo_root / ".github" / "workflows" / "verify-lessons.yml"
@@ -8035,7 +8529,8 @@ def verify_ci_shared_crate_parity(
         errors.append(
             f"{workflow_rel}: ci-parity lint: workflow file is missing while workspace defines "
             f"{len(helper_crates)} helper crate(s), {len(miri_crates)} Miri-eligible unsafe "
-            f"crate(s), and {len(nostd_crates)} no_std crate(s)"
+            f"crate(s), {len(nostd_crates)} no_std crate(s), and "
+            f"{len(featured_std_crates)} featured std example crate(s)"
         )
         return
 
@@ -8043,6 +8538,39 @@ def verify_ci_shared_crate_parity(
     all_cargo_commands: List[Tuple[Dict[str, str], List[str]]] = []
     for effective_env, run_script in step_runs:
         all_cargo_commands.extend(_iter_step_cargo_commands_with_env(effective_env, run_script))
+
+    if has_examples_workspace:
+        has_default_ws_test = any(
+            _cargo_command_matches_examples_workspace_test(cargo_args, all_features=False)
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        has_all_features_ws_test = any(
+            _cargo_command_matches_examples_workspace_test(cargo_args, all_features=True)
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_default_ws_test:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing default-features workspace test step "
+                "`cargo test --locked --manifest-path examples/Cargo.toml --workspace`"
+            )
+        if not has_all_features_ws_test:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing all-features workspace test step "
+                "`cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features`"
+            )
+
+    for pkg_name, manifest in featured_std_crates:
+        rel_manifest = manifest.relative_to(repo_root).as_posix()
+        has_minimal_test = any(
+            _cargo_command_matches_no_default_features_test(cargo_args, pkg_name)
+            for _cmd_env, cargo_args in all_cargo_commands
+        )
+        if not has_minimal_test:
+            errors.append(
+                f"{workflow_rel}: ci-parity lint: missing minimal-features test step "
+                f"`cargo test --locked --manifest-path examples/Cargo.toml -p {pkg_name} "
+                f"--no-default-features` for {rel_manifest}"
+            )
 
     for pkg_name, manifest in helper_crates:
         rel_manifest = manifest.relative_to(repo_root).as_posix()
@@ -12520,6 +13048,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_miri_block(block, repo_root, miri_crate_dir, stats, errors, args.verbose)
 
             if run_standard and is_lesson:
+                verify_lesson_code_block_governance(
+                    md_file,
+                    text,
+                    rust_blocks,
+                    repo_root,
+                    errors,
+                )
                 verify_duplicate_ct_eq_definitions(
                     md_file,
                     rust_blocks,
@@ -12606,6 +13141,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_exercise_zero_dependency_claims(repo_root, errors)
             verify_workspace_manifest_hygiene(repo_root, errors)
             verify_unsafe_code_governance(repo_root, errors)
+            verify_verifier_sealing_and_secret_derives(repo_root, errors)
+            verify_no_duplicate_compile_fail_blocks(
+                repo_root, errors, lesson_files=lesson_files
+            )
             verify_examples_target_feature_safety(repo_root, errors)
             verify_single_global_alloc_harness(repo_root, errors)
             verify_token_issuer_secret_string_returns(repo_root, errors)
