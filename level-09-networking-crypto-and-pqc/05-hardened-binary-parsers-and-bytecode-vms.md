@@ -384,9 +384,8 @@ impl<'a> VerifiedProgram<'a> {
     }
 }
 
-fn run_vm(code: &[u8], fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmError> {
-    let (top, out) = VerifiedProgram::verify(code)?.execute(fuel, caps)?;
-    Ok((top, out.as_slice().to_vec()))
+fn run_vm(code: &[u8], fuel: u32, caps: u32) -> Result<(i64, VmOutput), VmError> {
+    VerifiedProgram::verify(code)?.execute(fuel, caps)
 }
 
 fn main() {
@@ -396,7 +395,7 @@ fn main() {
     let (top, out) = verified.execute(100, CAP_EMIT).expect("zero-alloc execute");
     assert_eq!((top, out.len(), out.is_empty(), &*out), (42, 1, false, &[42][..]));
     let loop_sum = [OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1, OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1, OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0, OP_LOAD, 0, OP_JNZ, 8, OP_LOAD, 1, OP_HALT];
-    assert_eq!((run_vm(&loop_sum, 200, 0), run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0)), (Ok((15, vec![])), Err(VmError::InvalidJumpTarget)));
+    assert_eq!((run_vm(&loop_sum, 200, 0), run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0)), (Ok((15, VmOutput::new())), Err(VmError::InvalidJumpTarget)));
     assert_eq!((run_vm(&[], 10, 0), run_vm(&vec![OP_HALT; MAX_CODE_LEN + 1], 0, 0), run_vm(&[OP_JMP, 0], 50, 0)), (Err(VmError::MissingHalt), Err(VmError::CodeTooLarge), Err(VmError::OutOfFuel)));
     assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
     println!("VerifiedProgram + inline buffers passed: Ok(42), loop_sum=15");

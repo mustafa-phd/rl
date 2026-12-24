@@ -50,7 +50,7 @@ fn submodule_paths_match_facade_reexports() {
     );
     assert_eq!(
         vm::run_vm(&[vm::OP_PUSH_U8, 7, vm::OP_HALT], 10, 0),
-        Ok((7, vec![]))
+        Ok((7, VmOutput::new()))
     );
 }
 
@@ -265,7 +265,7 @@ fn vm_executes_arithmetic_memory_and_capabilities_and_enforces_bounds() {
     // Push 10, Push 32, Add, Halt => (42, [])
     assert_eq!(
         run_vm(&[OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_HALT], 100, 0),
-        Ok((42, vec![]))
+        Ok((42, VmOutput::new()))
     );
 
     // (10 - 3) * 6 = 42
@@ -277,7 +277,7 @@ fn vm_executes_arithmetic_memory_and_capabilities_and_enforces_bounds() {
             100,
             0
         ),
-        Ok((42, vec![]))
+        Ok((42, VmOutput::new()))
     );
 
     // الذاكرة الخطية (Store/Load) واستدعاء المضيف المقيَّد بالصلاحية (CAP_EMIT)
@@ -300,7 +300,8 @@ fn vm_executes_arithmetic_memory_and_capabilities_and_enforces_bounds() {
         run_vm(&mem_and_emit, 100, 0),
         Err(VmError::CapabilityDenied)
     );
-    assert_eq!(run_vm(&mem_and_emit, 100, CAP_EMIT), Ok((42, vec![42])));
+    let (top, emitted) = run_vm(&mem_and_emit, 100, CAP_EMIT).unwrap();
+    assert_eq!((top, emitted.as_slice()), (42, &[42][..]));
 
     // تجاوز حدود الذاكرة الخطية MAX_MEM
     assert_eq!(
@@ -371,7 +372,8 @@ fn vm_enforces_max_emit_limit_and_error_precedence() {
         expected.push(i as i64);
     }
     at_limit.extend_from_slice(&[OP_PUSH_U8, 99, OP_HALT]);
-    assert_eq!(run_vm(&at_limit, 100, CAP_EMIT), Ok((99, expected)));
+    let (top, emitted) = run_vm(&at_limit, 100, CAP_EMIT).unwrap();
+    assert_eq!((top, emitted.as_slice()), (99, expected.as_slice()));
 
     // إصدار MAX_EMIT + 1 قيمة يُرفض فورًا بخطأ OutputLimitExceeded
     let mut over_limit = Vec::new();
@@ -414,7 +416,7 @@ fn vm_executes_unconditional_and_conditional_jumps_with_bounded_fuel() {
         OP_PUSH_U8, 42,      // ip 4..6
         OP_HALT, // ip 6
     ];
-    assert_eq!(run_vm(&jmp_skip, 10, 0), Ok((42, vec![])));
+    assert_eq!(run_vm(&jmp_skip, 10, 0), Ok((42, VmOutput::new())));
 
     // 2) تفرّع مشروط (OP_JZ): يقفز عند الصفر ويكمل عند غير الصفر
     let jz_taken = [
@@ -424,7 +426,7 @@ fn vm_executes_unconditional_and_conditional_jumps_with_bounded_fuel() {
         OP_PUSH_U8, 77,      // ip 6..8
         OP_HALT, // ip 8
     ];
-    assert_eq!(run_vm(&jz_taken, 10, 0), Ok((77, vec![])));
+    assert_eq!(run_vm(&jz_taken, 10, 0), Ok((77, VmOutput::new())));
 
     let jz_not_taken = [
         OP_PUSH_U8, 5, // ip 0..2
@@ -434,7 +436,7 @@ fn vm_executes_unconditional_and_conditional_jumps_with_bounded_fuel() {
         OP_PUSH_U8, 99,      // ip 7..9
         OP_HALT, // ip 9
     ];
-    assert_eq!(run_vm(&jz_not_taken, 10, 0), Ok((11, vec![])));
+    assert_eq!(run_vm(&jz_not_taken, 10, 0), Ok((11, VmOutput::new())));
 
     // 3) حلقة عدّ تنازلي حقيقية بـ OP_JNZ: حساب مجموع 5 + 4 + 3 + 2 + 1 = 15
     // mem[0] = n (العدّاد)، mem[1] = sum (المراكم)
@@ -457,7 +459,7 @@ fn vm_executes_unconditional_and_conditional_jumps_with_bounded_fuel() {
         OP_LOAD, 1,       // ip 26..28 stack: [sum]
         OP_HALT, // ip 28
     ];
-    assert_eq!(run_vm(&countdown_sum, 200, 0), Ok((15, vec![])));
+    assert_eq!(run_vm(&countdown_sum, 200, 0), Ok((15, VmOutput::new())));
     // نفس الحلقة بوقود غير كافٍ تتوقف حتميًا بخطأ OutOfFuel
     assert_eq!(run_vm(&countdown_sum, 20, 0), Err(VmError::OutOfFuel));
 
@@ -625,7 +627,7 @@ fn vm_traps_division_by_zero_and_i64_min_div_neg_one_and_verifies_jumps() {
     // قسمة صحيحة طبيعية: 84 / 2 = 42
     assert_eq!(
         run_vm(&[OP_PUSH_U8, 84, OP_PUSH_U8, 2, OP_DIV, OP_HALT], 20, 0),
-        Ok((42, vec![]))
+        Ok((42, VmOutput::new()))
     );
 
     // القسمة على صفر تعيد DivisionByZero دون panic!
@@ -685,7 +687,7 @@ fn vm_bounds_bytecode_len_and_verifies_instructions_at_or_above_256() {
     exact_max[1] = 42;
     exact_max[2] = OP_HALT;
     assert_eq!(verify_jump_targets(&exact_max), Ok(()));
-    assert_eq!(run_vm(&exact_max, 10, 0), Ok((42, vec![])));
+    assert_eq!(run_vm(&exact_max, 10, 0), Ok((42, VmOutput::new())));
 
     // 2) رفض برنامج بطول MAX_CODE_LEN + 1 بـ CodeTooLarge حتى عندما يكون fuel == 0
     let oversized = vec![OP_HALT; MAX_CODE_LEN + 1];
@@ -707,7 +709,7 @@ fn vm_bounds_bytecode_len_and_verifies_instructions_at_or_above_256() {
     assert!(long_prog.len() >= 256);
     long_prog.extend_from_slice(&[OP_PUSH_U8, 99, OP_HALT]);
     assert_eq!(verify_jump_targets(&long_prog), Ok(()));
-    assert_eq!(run_vm(&long_prog, 500, 0), Ok((99, vec![])));
+    assert_eq!(run_vm(&long_prog, 500, 0), Ok((99, VmOutput::new())));
 
     // قفز صالح من ip >= 256 إلى بداية تعليمة صالحة عند ip == 0
     let mut jmp_from_high_ip = vec![OP_HALT; 260];
