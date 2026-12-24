@@ -39,7 +39,22 @@ jobs:
         run: cargo fmt --manifest-path exercises/Cargo.toml --all -- --check
 
       - name: Run Cargo workspace tests
+        run: cargo test --locked --manifest-path examples/Cargo.toml --workspace
+
+      - name: Run Cargo workspace tests (all features)
         run: cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features
+
+      - name: Test ttl-store without default features
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p ttl-store --no-default-features
+
+      - name: Test secret-primitives without default features
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives --no-default-features
+
+      - name: Test token-primitives without default features
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p token-primitives --no-default-features
+
+      - name: Test level-09-crypto-pqc without default features
+        run: cargo test --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --no-default-features
 
       - name: Run Clippy on examples workspace
         run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets --all-features -- -D warnings
