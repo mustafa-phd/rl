@@ -1828,24 +1828,27 @@ pub fn cache_probe_fn(p: &CacheProbe) -> u32 {
     assert!(std::ptr::eq(p1.file(), p3.file()));
     assert!(p2.fn_body("cache_probe_fn").is_some());
 
-    // سياسة CFG مختلفة (parse_cached_for_test_harness) تفتح مفتاحًا منفصلًا وتُخزَّن بدورها
+    // اختبار parse_for_test_harness_drill مع #[cfg(not(test))] مقابل رفض parse_cached لها
+    let harness_drill_src = r#"
+#[cfg(not(test))]
+mod stub_dep {
+    pub fn helper() -> u8 { 1 }
+}
+pub fn harness_probe() -> u8 { 7 }
+"#;
+    assert!(
+        ParsedSource::parse_cached(harness_drill_src).is_err(),
+        "standard parse_cached must reject #[cfg(not(test))]"
+    );
     let harness_before = ParsedSource::__parse_call_count();
-    let h1 = ParsedSource::parse_cached_for_test_harness(unique_src)
-        .expect("cached test-harness parse #1");
-    let harness_after_first = ParsedSource::__parse_call_count();
+    let h1 = ParsedSource::parse_for_test_harness_drill(harness_drill_src)
+        .expect("parse_for_test_harness_drill must accept #[cfg(not(test))]");
     assert_eq!(
-        harness_after_first - harness_before,
+        ParsedSource::__parse_call_count() - harness_before,
         1,
-        "different CFG policy must miss standard cache once"
+        "parse_for_test_harness_drill must parse once without touching standard cache"
     );
-    let h2 = ParsedSource::parse_cached_for_test_harness(unique_src)
-        .expect("cached test-harness parse #2");
-    assert_eq!(
-        ParsedSource::__parse_call_count(),
-        harness_after_first,
-        "second parse_cached_for_test_harness hit must not re-parse"
-    );
-    assert!(std::ptr::eq(h1.file(), h2.file()));
+    assert!(h1.fn_body("harness_probe").is_some());
 
     // مصدر مختلف يخطئ الذاكرة المخبأة مرة واحدة
     let other_src = "pub fn other_cache_probe() -> u8 { 1 }\n";
@@ -1856,6 +1859,107 @@ pub fn cache_probe_fn(p: &CacheProbe) -> u32 {
         ParsedSource::__parse_call_count() - other_before,
         1,
         "distinct source must parse exactly once on same thread"
+    );
+
+    // اختبار الإخلاء الحتمي المحدود لـ PARSED_SOURCE_CACHE عند تجاوز MAX_CACHED_SOURCES (64)
+    ParsedSource::__clear_cache();
+    assert_eq!(ParsedSource::__cache_len(), 0);
+    let cap = ParsedSource::MAX_CACHED_SOURCES;
+    assert_eq!(cap, 64);
+    let sources: Vec<String> = (0..=cap)
+        .map(|i| format!("pub fn bounded_cache_probe_{i}() -> usize {{ {i} }}\n"))
+        .collect();
+
+    let fill_before = ParsedSource::__parse_call_count();
+    for src in &sources[..cap] {
+        let _ = ParsedSource::parse_cached(src).expect("cache fill parse");
+    }
+    assert_eq!(
+        ParsedSource::__cache_len(),
+        cap,
+        "cache must hold exactly MAX_CACHED_SOURCES entries when filled"
+    );
+    assert_eq!(
+        ParsedSource::__parse_call_count() - fill_before,
+        cap as u64,
+        "filling cache with distinct sources must parse each once"
+    );
+
+    // ضربة على العنصر الأول قبل تجاوز السعة لا تزيد عدّاد التحليل
+    let hit_before = ParsedSource::__parse_call_count();
+    let _ = ParsedSource::parse_cached(&sources[0]).expect("hit before eviction");
+    assert_eq!(
+        ParsedSource::__parse_call_count(),
+        hit_before,
+        "entry 0 must still be cached before capacity overflow"
+    );
+
+    // إدراج العنصر رقم 64 يُخلي العنصر الأقدم (0) ويحافظ على الحد الأعلى 64
+    let overflow_before = ParsedSource::__parse_call_count();
+    let _ = ParsedSource::parse_cached(&sources[cap]).expect("overflow parse");
+    assert_eq!(
+        ParsedSource::__cache_len(),
+        cap,
+        "cache size must remain strictly bounded at MAX_CACHED_SOURCES after overflow"
+    );
+    assert_eq!(
+        ParsedSource::__parse_call_count() - overflow_before,
+        1,
+        "overflow source must parse exactly once"
+    );
+
+    // العنصر 1 ما يزال مخبّأً، بينما العنصر 0 أُخليَ ويعيد التحليل
+    let check_1_before = ParsedSource::__parse_call_count();
+    let _ = ParsedSource::parse_cached(&sources[1]).expect("entry 1 still cached");
+    assert_eq!(
+        ParsedSource::__parse_call_count(),
+        check_1_before,
+        "entry 1 must remain cached after only 1 eviction"
+    );
+    let check_0_before = ParsedSource::__parse_call_count();
+    let _ = ParsedSource::parse_cached(&sources[0]).expect("entry 0 re-parse after eviction");
+    assert_eq!(
+        ParsedSource::__parse_call_count() - check_0_before,
+        1,
+        "oldest entry 0 must have been evicted and require re-parsing"
+    );
+    assert_eq!(ParsedSource::__cache_len(), cap);
+
+    // اختبار إنهاء حلقات الأسماء المستعارة الدورية دون تراجع أو دوران لا نهائي
+    let cyclic_alias_src = r#"
+use crate::b as a;
+use crate::c as b;
+use crate::a as c;
+use core::marker::PhantomData as Pd1;
+use Pd1 as Pd2;
+use Pd2 as Pd1;
+
+mod m {
+    pub struct CyclicMachine<S> {
+        _marker: Pd2<S>,
+    }
+}
+
+pub fn cyclic_ct(x: &[u8], y: &[u8]) -> bool {
+    a(x, y)
+}
+"#;
+    let cyclic_parsed = ParsedSource::parse(cyclic_alias_src).expect("cyclic aliases parse");
+    assert!(
+        !cyclic_parsed.struct_has_derive("CyclicMachine", "NonExistentDerive"),
+        "cyclic aliases must terminate cleanly in derive checks"
+    );
+    let typestate_findings = ex_guard_kit::audit_typestate(&cyclic_parsed, true, true);
+    assert!(
+        typestate_findings
+            .iter()
+            .any(|f| f.item_name == "CyclicMachine"),
+        "typestate audit must resolve cyclic PhantomData alias and terminate"
+    );
+    let cyclic_body = cyclic_parsed.fn_body("cyclic_ct").expect("cyclic_ct body");
+    assert!(
+        !cyclic_parsed.fn_has_short_circuit_with_helpers(&cyclic_body, &["x", "y"], &[], &[], &[],),
+        "taint short-circuit helper must terminate on cyclic use aliases"
     );
 
     // 2) الاختبار الإيجابي والسلبي لـ DrillContract::assert_baseline_bypasses و assert_self_checks

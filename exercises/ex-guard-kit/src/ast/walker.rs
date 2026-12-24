@@ -16,8 +16,7 @@ use syn::{
 
 use super::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, is_non_executing_builtin_macro,
-    parse_macro_rules_arms, try_parse_fallback_as_cast, unsafe_block_start_ident,
-    walk_macro_tokens_from_depth,
+    parse_macro_rules_arms, try_parse_fallback_as_cast, walk_macro_tokens_from_depth,
 };
 pub(super) use super::scope::ScopeStack;
 pub(super) use super::walker_queries::{
@@ -158,21 +157,23 @@ where
                     if self.check(AstEvent::TokenTrees(trees)) {
                         return ControlFlow::Break(());
                     }
+                    let fallback_ts: proc_macro2::TokenStream = trees.iter().cloned().collect();
+                    let _ = syn::parse::Parser::parse2(
+                        |input: syn::parse::ParseStream<'_>| {
+                            self.scan_parse_stream_for_attrs_and_directives(input, depth, false);
+                            Ok(())
+                        },
+                        fallback_ts,
+                    );
                     for (idx, tt) in trees.iter().enumerate() {
                         if self.short_circuit && self.matched {
                             break;
                         }
-                        if let Some(attr) = try_parse_attr_at(trees, idx) {
-                            let _ = self.check(AstEvent::Attribute(&attr));
-                        } else if unsafe_block_start_ident(trees, idx).is_some() {
-                            let _ = self.check(AstEvent::ExprUnsafe);
-                        } else if let TokenTree::Ident(id) = tt
+                        if let TokenTree::Ident(id) = tt
                             && id == "as"
                             && let Some(cast) = try_parse_fallback_as_cast(trees, idx)
                         {
                             self.visit_expr_cast(&cast);
-                        } else if let Some(mac) = try_parse_macro_call_at(trees, idx) {
-                            let _ = self.check(AstEvent::Macro(&mac));
                         }
                     }
                 }
@@ -198,23 +199,23 @@ where
             return;
         }
         let Some(arms) = parse_macro_rules_arms(tokens) else {
-            self.scan_token_trees_for_attrs_and_directives(tokens, self.macro_depth);
+            self.scan_token_stream_for_attrs_and_directives(tokens.clone(), self.macro_depth);
             return;
         };
         let depth = self.macro_depth;
         self.macro_depth += 1;
-        for arm in &arms {
+        for arm in arms {
             if self.short_circuit && self.matched {
                 break;
             }
-            self.scan_token_trees_for_attrs_and_directives(&arm.transcriber, depth);
+            self.scan_token_stream_for_attrs_and_directives(arm.transcriber, depth);
         }
         self.macro_depth -= 1;
     }
 
-    fn scan_token_trees_for_attrs_and_directives(
+    fn scan_token_stream_for_attrs_and_directives(
         &mut self,
-        tokens: &proc_macro2::TokenStream,
+        tokens: proc_macro2::TokenStream,
         depth: usize,
     ) where
         F: FnMut(AstEvent<'_>, WalkContext) -> bool,
@@ -225,84 +226,69 @@ where
         {
             return;
         }
-        let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
-        for (idx, tt) in trees.iter().enumerate() {
+        let _ = syn::parse::Parser::parse2(
+            |input: syn::parse::ParseStream<'_>| {
+                self.scan_parse_stream_for_attrs_and_directives(input, depth, true);
+                Ok(())
+            },
+            tokens,
+        );
+    }
+
+    fn scan_parse_stream_for_attrs_and_directives(
+        &mut self,
+        input: syn::parse::ParseStream<'_>,
+        depth: usize,
+        recurse_groups: bool,
+    ) where
+        F: FnMut(AstEvent<'_>, WalkContext) -> bool,
+    {
+        use syn::ext::IdentExt;
+
+        while !input.is_empty() {
             if self.short_circuit && self.matched {
                 break;
             }
-            if let Some(attr) = try_parse_attr_at(&trees, idx) {
-                let _ = self.check(AstEvent::Attribute(&attr));
-            } else if unsafe_block_start_ident(&trees, idx).is_some() {
+            if input.peek(syn::Token![#]) {
+                if let Some(attr) = try_parse_attr_from_stream(input) {
+                    let _ = self.check(AstEvent::Attribute(&attr));
+                }
+            } else if input.peek(syn::Token![unsafe]) && input.peek2(syn::token::Brace) {
                 let _ = self.check(AstEvent::ExprUnsafe);
-            } else if let Some(mac) = try_parse_macro_call_at(&trees, idx) {
-                let _ = self.check(AstEvent::Macro(&mac));
+            } else if input.peek(proc_macro2::Ident::peek_any) && input.peek2(syn::Token![!]) {
+                let fork = input.fork();
+                if let Ok(mac) = fork.parse::<Macro>() {
+                    let _ = self.check(AstEvent::Macro(&mac));
+                }
             }
-            if !(self.short_circuit && self.matched)
+
+            let Ok(tt) = input.parse::<TokenTree>() else {
+                break;
+            };
+            if recurse_groups
+                && !(self.short_circuit && self.matched)
                 && let TokenTree::Group(group) = tt
             {
-                let inner = group.stream();
-                self.scan_token_trees_for_attrs_and_directives(&inner, depth + 1);
+                self.scan_token_stream_for_attrs_and_directives(group.stream(), depth + 1);
             }
         }
     }
 }
 
-fn try_parse_attr_at(trees: &[TokenTree], idx: usize) -> Option<Attribute> {
-    let TokenTree::Punct(hash) = trees.get(idx)? else {
-        return None;
-    };
-    if hash.as_char() != '#' {
-        return None;
+fn try_parse_attr_from_stream(input: syn::parse::ParseStream<'_>) -> Option<Attribute> {
+    if input.peek2(syn::token::Bracket) {
+        let fork = input.fork();
+        Attribute::parse_outer(&fork)
+            .ok()
+            .and_then(|v| v.into_iter().next())
+    } else if input.peek2(syn::Token![!]) {
+        let fork = input.fork();
+        Attribute::parse_inner(&fork)
+            .ok()
+            .and_then(|v| v.into_iter().next())
+    } else {
+        None
     }
-    match trees.get(idx + 1)? {
-        TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
-            let mut ts = proc_macro2::TokenStream::new();
-            ts.extend([trees[idx].clone(), trees[idx + 1].clone()]);
-            syn::parse::Parser::parse2(Attribute::parse_outer, ts)
-                .ok()
-                .and_then(|mut v| v.pop())
-        }
-        TokenTree::Punct(bang) if bang.as_char() == '!' => {
-            let TokenTree::Group(g) = trees.get(idx + 2)? else {
-                return None;
-            };
-            if g.delimiter() != Delimiter::Bracket {
-                return None;
-            }
-            let mut ts = proc_macro2::TokenStream::new();
-            ts.extend([
-                trees[idx].clone(),
-                trees[idx + 1].clone(),
-                trees[idx + 2].clone(),
-            ]);
-            syn::parse::Parser::parse2(Attribute::parse_inner, ts)
-                .ok()
-                .and_then(|mut v| v.pop())
-        }
-        _ => None,
-    }
-}
-
-fn try_parse_macro_call_at(trees: &[TokenTree], idx: usize) -> Option<Macro> {
-    let TokenTree::Ident(_) = trees.get(idx)? else {
-        return None;
-    };
-    let TokenTree::Punct(bang) = trees.get(idx + 1)? else {
-        return None;
-    };
-    if bang.as_char() != '!' {
-        return None;
-    }
-    let TokenTree::Group(_) = trees.get(idx + 2)? else {
-        return None;
-    };
-    let mut ts = proc_macro2::TokenStream::new();
-    ts.extend([
-        trees[idx].clone(),
-        trees[idx + 1].clone(),
-        trees[idx + 2].clone(),
-    ]);
-    syn::parse2::<Macro>(ts).ok()
 }
 
 fn is_assert_macro_path(path: &Path) -> bool {

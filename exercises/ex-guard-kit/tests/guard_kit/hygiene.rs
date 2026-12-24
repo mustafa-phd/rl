@@ -143,6 +143,34 @@ fn test_no_hot_path_clones_or_token_stringification() {
             );
         }
     }
+
+    let audit_bin = fs::read_to_string(src_dir.join("bin/ex_guard_audit.rs"))
+        .expect("read src/bin/ex_guard_audit.rs");
+    for (idx, line) in audit_bin.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        assert!(
+            !trimmed.contains("display_path.clone()") && !trimmed.contains("id.clone()"),
+            "forbidden borrowed-path clone in src/bin/ex_guard_audit.rs:{}",
+            idx + 1
+        );
+    }
+
+    let inspect_src = fs::read_to_string(src_dir.join("exercise_inspect.rs"))
+        .expect("read src/exercise_inspect.rs");
+    for (idx, line) in inspect_src.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        assert!(
+            !trimmed.contains("mac.tokens.clone()"),
+            "forbidden `mac.tokens.clone()` in src/exercise_inspect.rs:{}",
+            idx + 1
+        );
+    }
 }
 
 fn test_forbid_unsafe_code_preserved() {

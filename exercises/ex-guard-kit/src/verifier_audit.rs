@@ -189,14 +189,15 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
             && name.ends_with("Verifier")
             && !trait_has_private_sealed_supertrait(self.parsed, node)
         {
+            let detail = format!(
+                "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
+            );
             self.findings.push(VerifierAuditFinding {
                 kind: VerifierAuditKind::UnsealedVerifierTrait,
                 line: node.ident.span().start().line,
-                item_name: name.clone(),
+                item_name: name,
                 forbidden_derives: Vec::new(),
-                detail: format!(
-                    "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
-                ),
+                detail,
             });
         }
         visit::visit_item_trait(self, node);
@@ -233,14 +234,15 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
         if !forbidden.is_empty() {
             forbidden.sort();
             forbidden.dedup();
+            let detail = format!(
+                "البنية الحاملة للأسرار `{name}` تشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
+                forbidden.join(", ")
+            );
             self.findings.push(VerifierAuditFinding {
                 kind: VerifierAuditKind::ForbiddenSecretDerive,
                 line,
-                item_name: name.clone(),
-                detail: format!(
-                    "البنية الحاملة للأسرار `{name}` تشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
-                    forbidden.join(", ")
-                ),
+                item_name: name,
+                detail,
                 forbidden_derives: forbidden,
             });
         }

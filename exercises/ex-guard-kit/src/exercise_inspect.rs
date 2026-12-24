@@ -105,6 +105,10 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
         &mut string_candidates,
     );
 
+    for fn_name in &free_fns {
+        top_symbols.insert(fn_name.to_owned());
+    }
+
     ExerciseInspection {
         todo_free_fns: todo_free.into_iter().collect(),
         free_fns: free_fns.into_iter().collect(),
@@ -138,10 +142,9 @@ fn collect_recursive(
                     .iter()
                     .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
                 if !is_test && is_ct_equality_helper_name(&name) {
-                    ct_eq_defs.push((name.clone(), f.sig.ident.span().start().line));
+                    ct_eq_defs.push((f.sig.ident.to_string(), f.sig.ident.span().start().line));
                 }
-                free_fns.insert(name.clone());
-                top_symbols.insert(name);
+                free_fns.insert(name);
                 collect_block_items_and_strings(
                     &f.block,
                     raw_src,
@@ -160,13 +163,11 @@ fn collect_recursive(
                 top_symbols.insert(en.ident.to_string());
             }
             Item::Trait(tr) => {
-                let tname = tr.ident.to_string();
-                top_symbols.insert(tname.clone());
                 for ti in &tr.items {
                     if let TraitItem::Fn(m) = ti
                         && let Some(blk) = &m.default
                     {
-                        trait_methods.insert((tname.clone(), m.sig.ident.to_string()));
+                        trait_methods.insert((tr.ident.to_string(), m.sig.ident.to_string()));
                         collect_block_items_and_strings(
                             blk,
                             raw_src,
@@ -179,6 +180,7 @@ fn collect_recursive(
                         );
                     }
                 }
+                top_symbols.insert(tr.ident.to_string());
             }
             Item::Impl(imp) => {
                 let target_opt = extract_type_ident(&imp.self_ty);
@@ -194,13 +196,19 @@ fn collect_recursive(
                             .iter()
                             .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
                         if !is_test && is_ct_equality_helper_name(&mname) {
-                            ct_eq_defs.push((mname.clone(), m.sig.ident.span().start().line));
+                            ct_eq_defs
+                                .push((m.sig.ident.to_string(), m.sig.ident.span().start().line));
                         }
                         if let Some(target) = &target_opt {
-                            impl_methods.insert((target.clone(), mname.clone()));
+                            let m = if trait_opt.is_some() {
+                                m.sig.ident.to_string()
+                            } else {
+                                mname.to_owned()
+                            };
+                            impl_methods.insert((target.to_owned(), m));
                         }
                         if let Some(tname) = &trait_opt {
-                            trait_methods.insert((tname.clone(), mname));
+                            trait_methods.insert((tname.to_owned(), mname));
                         }
                         collect_block_items_and_strings(
                             &m.block,
@@ -567,83 +575,79 @@ fn collect_macro_strings(
     let Some(last) = mac.path.segments.last() else {
         return;
     };
-    let mname = last.ident.to_string();
+    let (is_concat, is_format) = (last.ident == "concat", last.ident == "format");
     let line = mac.path.span().start().line;
-    if mname == "concat" {
-        let mut parts = Vec::new();
-        let mut valid = true;
-        for tt in mac.tokens.clone() {
-            match tt {
-                proc_macro2::TokenTree::Literal(lit) => {
-                    if let Ok(ls) =
-                        syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-                    {
-                        parts.push(ls.value());
-                    } else {
-                        valid = false;
-                        break;
-                    }
-                }
-                proc_macro2::TokenTree::Punct(p) if p.as_char() == ',' => {}
-                _ => {
+
+    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+        if is_concat {
+            let fork = input.fork();
+            let (mut parts, mut valid) = (Vec::new(), true);
+            while !fork.is_empty() {
+                if let Ok(ls) = fork.parse::<syn::LitStr>() {
+                    parts.push(ls.value());
+                } else if fork.parse::<syn::Token![,]>().is_err() {
                     valid = false;
                     break;
                 }
             }
+            if valid && !parts.is_empty() {
+                out.push(DrillStringCandidate {
+                    line,
+                    kind: "concat",
+                    value: parts.concat(),
+                    binding: binding.map(ToOwned::to_owned),
+                });
+                let _ = input.parse::<proc_macro2::TokenStream>();
+                return Ok(());
+            }
         }
-        if valid && !parts.is_empty() {
-            out.push(DrillStringCandidate {
-                line,
-                kind: "concat",
-                value: parts.concat(),
-                binding: binding.map(ToOwned::to_owned),
-            });
-            return;
+        if is_format {
+            let fork = input.fork();
+            if let Ok(ls) = fork.parse::<syn::LitStr>() {
+                out.push(DrillStringCandidate {
+                    line,
+                    kind: "format",
+                    value: ls.value().replace("{{", "{").replace("}}", "}"),
+                    binding: binding.map(ToOwned::to_owned),
+                });
+                collect_parse_stream_strings(&fork, raw_src, binding, out);
+                let _ = input.parse::<proc_macro2::TokenStream>();
+                return Ok(());
+            }
         }
-    }
-    if mname == "format"
-        && let Some(proc_macro2::TokenTree::Literal(lit)) = mac.tokens.clone().into_iter().next()
-        && let Ok(ls) = syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-    {
-        let unescaped = ls.value().replace("{{", "{").replace("}}", "}");
-        out.push(DrillStringCandidate {
-            line,
-            kind: "format",
-            value: unescaped,
-            binding: binding.map(ToOwned::to_owned),
-        });
-        // Also scan remaining tokens for nested string literals.
-        let mut rest = mac.tokens.clone().into_iter();
-        let _ = rest.next();
-        collect_token_stream_strings(rest.collect(), raw_src, binding, out);
-        return;
-    }
-    collect_token_stream_strings(mac.tokens.clone(), raw_src, binding, out);
+        collect_parse_stream_strings(input, raw_src, binding, out);
+        Ok(())
+    });
 }
 
-fn collect_token_stream_strings(
-    ts: proc_macro2::TokenStream,
+fn collect_parse_stream_strings(
+    input: syn::parse::ParseStream<'_>,
     raw_src: &str,
     binding: Option<&str>,
     out: &mut Vec<DrillStringCandidate>,
 ) {
-    for tt in ts {
+    while let Ok(tt) = input.parse::<proc_macro2::TokenTree>() {
         match tt {
             proc_macro2::TokenTree::Group(g) => {
-                collect_token_stream_strings(g.stream(), raw_src, binding, out);
+                let _ = syn::parse::Parser::parse2(
+                    |inner: syn::parse::ParseStream<'_>| {
+                        collect_parse_stream_strings(inner, raw_src, binding, out);
+                        Ok(())
+                    },
+                    g.stream(),
+                );
             }
             proc_macro2::TokenTree::Literal(lit) => {
                 if let Ok(ls) =
                     syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
                 {
-                    let kind = if lit_str_is_raw(&ls, raw_src) {
-                        "raw"
-                    } else {
-                        "str"
-                    };
                     out.push(DrillStringCandidate {
                         line: ls.span().start().line,
-                        kind,
+                        kind: if lit_str_is_raw(&ls, raw_src) {
+                            "raw"
+                        } else {
+                            "str"
+                        },
                         value: ls.value(),
                         binding: binding.map(ToOwned::to_owned),
                     });
@@ -715,13 +719,7 @@ fn block_is_unsolved_stub(block: &Block, raw_src: &str, line_starts: &[usize]) -
     // Also check raw source span of the block for broken-stub comment markers.
     let start = line_col_to_byte(raw_src, line_starts, block.brace_token.span.open().start());
     let end = line_col_to_byte(raw_src, line_starts, block.brace_token.span.close().end());
-    if start < end && end <= raw_src.len() {
-        let slice = &raw_src[start..end];
-        if slice_has_broken_stub_comment(slice) {
-            return true;
-        }
-    }
-    false
+    start < end && end <= raw_src.len() && slice_has_broken_stub_comment(&raw_src[start..end])
 }
 
 fn block_has_stub_macro(block: &Block) -> bool {

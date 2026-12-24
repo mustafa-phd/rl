@@ -5,10 +5,9 @@ use std::collections::{HashMap, HashSet};
 use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Lit, Path, Stmt, UseTree};
 
 use super::{
-    SecurityAuditFinding, ident_resolves_to, impl_is_from_request_parts, last_type_ident,
-    visit_impls_in_items,
+    SecurityAuditFinding, impl_is_from_request_parts, last_type_ident, visit_impls_in_items,
 };
-use crate::ast::ParsedSource;
+use crate::ast::{ParsedSource, alias_resolves_to};
 
 // ---------------------------------------------------------------------------
 // 2. Constant-time helper guardrails
@@ -223,7 +222,7 @@ struct CtBodySignals {
     has_subtle_select_path: bool,
     has_conditional_select_call: bool,
     has_xor: bool,
-    direct_ct_calls: Vec<String>,
+    direct_ct_calls: Vec<&'static str>,
 }
 
 fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
@@ -408,7 +407,7 @@ fn classify_ct_call_path(
     } else if segs.len() == 2 && segs[0] == "hint" && segs[1] == "black_box" {
         sig.has_hint_black_box = true;
     } else if segs.len() == 1
-        && (segs[0] == "black_box" || ident_resolves_to(&segs[0], "black_box", aliases))
+        && (segs[0] == "black_box" || alias_resolves_to(&segs[0], "black_box", aliases))
     {
         sig.has_bare_black_box = true;
     }
@@ -420,10 +419,12 @@ fn classify_ct_call_path(
                 sig.has_subtle_select_path = true;
             }
         }
-        if (segs.len() == 1 || (segs.len() == 2 && segs[0] == "self"))
-            && (last == "ct_eq" || last == "constant_time_eq")
-        {
-            sig.direct_ct_calls.push(last.clone());
+        if segs.len() == 1 || (segs.len() == 2 && segs[0] == "self") {
+            if last == "ct_eq" {
+                sig.direct_ct_calls.push("ct_eq");
+            } else if last == "constant_time_eq" {
+                sig.direct_ct_calls.push("constant_time_eq");
+            }
         }
     }
 }
@@ -436,16 +437,21 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
     let mut fns = Vec::new();
     collect_all_fns(&parsed.file().items, &mut fns);
 
-    let mut ct_eq_counts: HashMap<String, usize> = HashMap::new();
+    let mut ct_eq_count = 0usize;
+    let mut constant_time_eq_count = 0usize;
     for f in &fns {
-        if !f.is_test && is_ct_equality_helper_name(&f.name) {
-            *ct_eq_counts.entry(f.name.clone()).or_default() += 1;
+        if !f.is_test {
+            if f.name == "ct_eq" {
+                ct_eq_count += 1;
+            } else if f.name == "constant_time_eq" {
+                constant_time_eq_count += 1;
+            }
         }
     }
 
     let aliases = parsed.use_aliases();
     let mut findings = Vec::new();
-    for f in &fns {
+    for f in fns {
         if f.is_test {
             continue;
         }
@@ -469,35 +475,41 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
             let uses_subtle =
                 sig.has_subtle_ct_eq_path || (imports.subtle_ct_eq && sig.has_method_ct_eq);
             let delegates = !sig.has_xor
-                && sig.direct_ct_calls.iter().any(|target| {
-                    let count = ct_eq_counts.get(target).copied().unwrap_or(0);
-                    (target != &f.name && count >= 1) || (target == &f.name && count >= 2)
+                && sig.direct_ct_calls.iter().any(|&target| {
+                    let count = if target == "ct_eq" {
+                        ct_eq_count
+                    } else {
+                        constant_time_eq_count
+                    };
+                    (target != f.name && count >= 1) || (target == f.name && count >= 2)
                 });
             if !(uses_black_box || uses_subtle || delegates) {
+                let detail = format!(
+                    "security-drift lint: constant-time helper `fn {}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`",
+                    f.name
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security",
                     kind: "ct_eq_unhardened",
                     line: f.line,
-                    item_name: f.name.clone(),
-                    detail: format!(
-                        "security-drift lint: constant-time helper `fn {}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`",
-                        f.name
-                    ),
+                    item_name: f.name,
+                    detail,
                 });
             }
         } else {
             let uses_subtle_select = sig.has_subtle_select_path
                 || (imports.subtle_select && sig.has_conditional_select_call);
             if !(uses_black_box || uses_subtle_select) {
+                let detail = format!(
+                    "security-drift lint: constant-time helper `fn {}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConditionallySelectable`",
+                    f.name
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security",
                     kind: "ct_select_unhardened",
                     line: f.line,
-                    item_name: f.name.clone(),
-                    detail: format!(
-                        "security-drift lint: constant-time helper `fn {}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConditionallySelectable`",
-                        f.name
-                    ),
+                    item_name: f.name,
+                    detail,
                 });
             }
         }
@@ -537,14 +549,15 @@ pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<Securi
                 .map(|h| format!("`{h}`"))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let detail = format!(
+                "security-drift lint: `impl FromRequestParts` for `{extractor_name}` trusts raw identity header(s) ({headers_str}) without calling `Actor::authenticate` / `AuthIssuer` verification"
+            );
             findings.push(SecurityAuditFinding {
                 audit: "security",
                 kind: "from_request_parts_raw_header",
                 line: imp.impl_token.span.start().line,
-                item_name: extractor_name.clone(),
-                detail: format!(
-                    "security-drift lint: `impl FromRequestParts` for `{extractor_name}` trusts raw identity header(s) ({headers_str}) without calling `Actor::authenticate` / `AuthIssuer` verification"
-                ),
+                item_name: extractor_name,
+                detail,
             });
         }
     });
@@ -567,16 +580,35 @@ fn scan_from_request_parts_block(
                 }
             }
             Stmt::Expr(e, _) => scan_frp_expr(e, found_headers, has_auth_call),
-            Stmt::Macro(m) => scan_frp_tokens(&m.mac.tokens, found_headers),
+            Stmt::Macro(m) => {
+                let _ = m.mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+                    scan_frp_parse_stream(input, found_headers);
+                    Ok(())
+                });
+            }
             Stmt::Item(_) => {}
         }
     }
 }
 
-fn scan_frp_tokens(tokens: &proc_macro2::TokenStream, found_headers: &mut HashSet<&'static str>) {
-    for tt in tokens.clone() {
+fn scan_frp_parse_stream(
+    input: syn::parse::ParseStream<'_>,
+    found_headers: &mut HashSet<&'static str>,
+) {
+    while !input.is_empty() {
+        let Ok(tt) = input.parse::<proc_macro2::TokenTree>() else {
+            break;
+        };
         match tt {
-            proc_macro2::TokenTree::Group(g) => scan_frp_tokens(&g.stream(), found_headers),
+            proc_macro2::TokenTree::Group(g) => {
+                let _ = syn::parse::Parser::parse2(
+                    |inner: syn::parse::ParseStream<'_>| {
+                        scan_frp_parse_stream(inner, found_headers);
+                        Ok(())
+                    },
+                    g.stream(),
+                );
+            }
             proc_macro2::TokenTree::Literal(lit) => {
                 let lower = lit.to_string().to_ascii_lowercase();
                 for &hdr in RAW_IDENTITY_HEADERS {
@@ -631,7 +663,12 @@ fn scan_frp_expr(expr: &Expr, found_headers: &mut HashSet<&'static str>, has_aut
                 scan_frp_expr(arg, found_headers, has_auth_call);
             }
         }
-        Expr::Macro(m) => scan_frp_tokens(&m.mac.tokens, found_headers),
+        Expr::Macro(m) => {
+            let _ = m.mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+                scan_frp_parse_stream(input, found_headers);
+                Ok(())
+            });
+        }
         Expr::Block(b) => scan_from_request_parts_block(&b.block, found_headers, has_auth_call),
         Expr::Async(a) => scan_from_request_parts_block(&a.block, found_headers, has_auth_call),
         Expr::Unsafe(u) => scan_from_request_parts_block(&u.block, found_headers, has_auth_call),

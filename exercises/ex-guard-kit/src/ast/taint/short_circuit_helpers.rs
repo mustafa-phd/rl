@@ -15,6 +15,21 @@ use super::expr_taint::{
 use super::short_circuit::TaintAnalyzer;
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr, walk_macro_tokens_scoped, walk_stmt};
 
+fn push_closure_bindings<'ast>(
+    target: &mut Vec<(String, Vec<&'ast syn::ExprClosure>)>,
+    names: Vec<String>,
+    extracted: Vec<&'ast syn::ExprClosure>,
+) {
+    let mut iter = names.into_iter().peekable();
+    while let Some(name) = iter.next() {
+        if iter.peek().is_none() {
+            target.push((name, extracted));
+            break;
+        }
+        target.push((name, extracted.clone()));
+    }
+}
+
 pub(super) fn walk_block_with_closures(
     analyzer: &mut TaintAnalyzer<'_>,
     env: &mut WalkEnv<'_>,
@@ -38,9 +53,7 @@ pub(super) fn walk_block_with_closures(
                 }
                 let mut bound_names = Vec::new();
                 collect_pat_idents(&local.pat, &mut bound_names);
-                for name in bound_names {
-                    local_closures.push((name, extracted.clone()));
-                }
+                push_closure_bindings(&mut local_closures, bound_names, extracted);
             }
             Stmt::Expr(expr, _) => {
                 if let Expr::Assign(assign) = unwrap_transparent_expr(expr) {
@@ -48,9 +61,7 @@ pub(super) fn walk_block_with_closures(
                     collect_expr_closures(&assign.right, &local_closures, &mut extracted);
                     let mut lhs_names = Vec::new();
                     collect_assign_lhs_idents(&assign.left, &mut lhs_names);
-                    for name in lhs_names {
-                        local_closures.push((name, extracted.clone()));
-                    }
+                    push_closure_bindings(&mut local_closures, lhs_names, extracted);
                 }
             }
             _ => {}
@@ -96,9 +107,7 @@ fn stmt_invokes_local_closure_with_taint(
             }
             let mut bound_names = Vec::new();
             collect_pat_idents(&node.pat, &mut bound_names);
-            for name in bound_names {
-                self.closures.push((name, extracted.clone()));
-            }
+            push_closure_bindings(&mut self.closures, bound_names, extracted);
         }
 
         fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
@@ -113,9 +122,7 @@ fn stmt_invokes_local_closure_with_taint(
             collect_expr_closures(&node.right, &self.closures, &mut extracted);
             let mut lhs_names = Vec::new();
             collect_assign_lhs_idents(&node.left, &mut lhs_names);
-            for name in lhs_names {
-                self.closures.push((name, extracted.clone()));
-            }
+            push_closure_bindings(&mut self.closures, lhs_names, extracted);
         }
 
         fn visit_expr_call(&mut self, ec: &'ast ExprCall) {
@@ -294,24 +301,9 @@ pub(super) fn same_file_helper_has_short_circuit(
         return false;
     }
 
-    let mut candidate_names = vec![callee_name.to_owned()];
-    let mut alias_stack = vec![callee_name.to_owned()];
-    let mut seen_aliases = HashSet::new();
-    while let Some(cur) = alias_stack.pop() {
-        if !seen_aliases.insert(cur.clone()) || seen_aliases.len() > 32 {
-            continue;
-        }
-        if let Some(targets) = parsed.use_aliases().get(&cur) {
-            for next in targets {
-                if !candidate_names.contains(next) {
-                    candidate_names.push(next.clone());
-                }
-                alias_stack.push(next.clone());
-            }
-        }
-    }
+    let candidate_names = crate::ast::collect_alias_candidates(callee_name, parsed.use_aliases());
 
-    for candidate in &candidate_names {
+    for candidate in candidate_names {
         for helper_body in parsed.fn_bodies(candidate) {
             let block_id = std::ptr::from_ref(helper_body.block) as usize;
             if !analyzer.visited.insert(block_id) {
