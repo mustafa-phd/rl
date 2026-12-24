@@ -42,21 +42,29 @@ rustc --explain E0382                     # يشرح رمز الخطأ من ال
 rust-lldb target/debug/my_app             # أو rust-gdb: تنقيح تفاعلي بنقاط التوقف (Breakpoints)
 ```
 
-### أساسيات الاختبار (`#[test]` / `cargo test`) وأدوات مهندس الأنظمة من اليوم الأول
+### أساسيات الوحدات والاختبار (`mod` / `pub` / `#[cfg(test)]` / `#[test]`) وأدوات اليوم الأول
 
-- **اختبارات الوحدة السريعة (`#[test]`):** لا تنتظر حتى نهاية المشروع لكتابة الاختبارات؛ أضف دوال `#[test]` مباشرةً داخل الوحدة (`mod tests`) مع `assert_eq!` و`assert!`, ثم نفّذ `cargo test <filter>` لتشغيل اختبار محدد بالاسم في أجزاء من الثانية:
+- **تنظيم الوحدات والرؤية (`mod` و`pub`):** كل ملف أو كتلة `mod name { ... }` يُنشئ وحدة مستقلة تكون عناصرها **خاصة افتراضيًا**؛ أضف `pub` أمام الدالة أو البنية التي تريد إتاحتها لبقية الحزمة أو لمستخدمي المكتبة.
+- **وحدة الاختبارات المشروطة (`#[cfg(test)]` و`use super::*;`):** السمة `#[cfg(test)]` تخبر المترجم ألا يبني وحدة `mod tests` إلا عند تشغيل `cargo test` (فلا تزيد حجم الملف التنفيذي الإنتاجي). وداخلها يستورد السطر `use super::*;` كل عناصر الوحدة الأب — بما فيها الدوال الخاصة — لاختبارها مباشرةً بدوال موسومة بـ `#[test]`:
 
 ```rust
-fn clamp_port(port: u16) -> u16 {
+pub fn clamp_port(port: u16) -> u16 {
     port.max(1024)
 }
 
-#[test]
-fn clamp_port_enforces_unprivileged_floor() {
-    assert_eq!(clamp_port(80), 1024);
-    assert_eq!(clamp_port(8080), 8080);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_port_enforces_unprivileged_floor() {
+        assert_eq!(clamp_port(80), 1024);
+        assert_eq!(clamp_port(8080), 8080);
+    }
 }
 ```
+
+- **تشغيل اختبار محدد:** نفّذ `cargo test clamp_port` لتصفية الاختبارات بالاسم، وأضف `-- --nocapture` لرؤية مخرجات `println!` أثناء التشخيص.
 
 - **ثلاثي البيئة اليومي:** فعّل **`rust-analyzer`** في محرّرك (عرض الأنواع المستنتجة `Inlay Hints`، توسيع الماكروز، وإصلاحات فورية)، وأدر نسخ المترجم والأهداف بـ **`rustup`** (`rustup toolchain list`، `rustup update`)، وتصفّح توثيق حزمك محليًا بـ **`cargo doc --open`**.
 - **تنقيح نسخ `--release` بلا إبطاء التنفيذ:** أضف في `Cargo.toml` تحت `[profile.release]` السطر **`debug = "line-tables-only"`** (أو `debug = 1`) لتحصل على أسماء الملفات وأرقام الأسطر في الـ Backtraces و`perf` و`lldb` بأقل زيادة ممكنة في حجم الملف التنفيذي دون المساس بتحسينات LLVM.

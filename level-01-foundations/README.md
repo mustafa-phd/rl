@@ -44,7 +44,7 @@ cargo --version
 | **`1.1 – 1.3`** | `append_without_cloning` + `drills/01_move_and_borrow.rs` | `examples/level-01-log-scanner/` |
 | **`1.4`** | `split_key_value`, `parse_kv_records`, `split_borrow_add` + `drills/02_split_borrow.rs` | `examples/level-01-borrow-lab/` (`parser.rs`) |
 | **`1.5`** | `longest_slice`, `take_field`, `measure_transformed_local`, `IndexArena` + `drills/03_write_lifetimes.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
-| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow` + مشروع المرحلة `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
+| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record`, `redact_stream` + مشروع المرحلة `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
 | **`1.8`** | `push_ref`, `QueryCounter`, `reborrow_through_generic` + `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
 
 ---
@@ -55,11 +55,11 @@ cargo --version
 | --- | --- | --- |
 | 1.1 | [Cargo، المتغيرات، الثبات، والأنواع الأساسية](./01-cargo-variables-and-types.md) | الثبات الافتراضي (`let`/`mut`/Shadowing/`const`)، الأعداد الصحيحة والعشرية، وسلوك الفيضان في Debug مقابل Release. |
 | 1.2 | [الدوال، التعبيرات، والتحكم في المسار](./02-functions-and-control-flow.md) | الفرق البنيوي بين Expressions و Statements، وتدفق التحكم عبر `if`/`loop`/`while`/`for` وقيم الإرجاع. |
-| 1.3 | [نموذج الذاكرة والملكية](./03-memory-model-and-ownership.md) | تخطيط `Stack` مقابل `Heap`، دلالات `Move`/`Copy`/`Clone`، وتحرير الموارد الحتمي عبر `Drop` (RAII). |
+| 1.3 | [نموذج الذاكرة والملكية](./03-memory-model-and-ownership.md) | تخطيط `Stack` مقابل `Heap`، دلالات `Move`/`Copy`/`Clone`، المجموعات الأساسية (`Vec`/`String`/`HashMap`)، وتحرير الموارد الحتمي عبر `Drop` (RAII). |
 | 1.4 | [الاستعارة والشرائح والسلاسل](./04-borrowing-and-slices.md) | قاعدة «مراجع مشتركة متعددة أو مرجع متغيّر واحد»، الاستعارات غير المعجمية (`NLL`)، والشرائح `&str`/`&[u8]`. |
 | 1.5 | [مدد الصلاحية (`Lifetimes`)](./05-lifetimes.md) | ربط عمر المراجع عبر `'a`، قواعد `Elision` الثلاث، وتصحيح اللبس الشائع حول `T: 'static`. |
 | 1.6 | [السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](./06-utf8-strings-and-os-paths.md) | `bytes()` مقابل `chars()`، حدود `is_char_boundary`، حماية المسارات بـ `Path::components()`، وبناء أخطاء مهيكَلة (`Display`/`Error`/`From`) لتمرير `?`. |
-| 1.7 | [أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](./07-day-one-tooling-and-debugging.md) | قراءة تشخيصات `rustc`، فرض النظافة بـ `clippy`/`rustfmt`، وتتبع التنفيذ بـ `dbg!` و `lldb`/`gdb`. |
+| 1.7 | [أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](./07-day-one-tooling-and-debugging.md) | تنظيم الوحدات والاختبارات (`mod`/`pub`/`#[cfg(test)]`/`#[test]`)، قراءة تشخيصات `rustc`، فرض النظافة بـ `clippy`/`rustfmt`، وتتبع التنفيذ بـ `dbg!` و`lldb`/`gdb`. |
 | 1.8 | [التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](./08-lifetime-variance.md) | قواعد `Covariant` و `Contravariant` و `Invariant`، ولماذا يمنع `&'a mut T` التباين في `T` لحفظ السلامة. |
 
 ---
@@ -82,9 +82,9 @@ cargo run --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 14 تمرينًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 15 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 اختبارًا فاشلًا عمدًا بالإجمال** (12 في `src/lib.rs` تشمل `drills_compile_and_pass` لـ**5 تمارين تشخيص أخطاء المترجم** في `drills/`، و2 في `src/milestone.rs`): الملكية، الاستعارة، قصّ `UTF-8`، `safe_join` بـ `Path::components()`، `take_field`، `Cow`، `RefCell`، `for<'a>`، و `IndexArena`.
+- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **15 اختبارًا فاشلًا عمدًا بالإجمال** (13 في `src/lib.rs` تشمل `drills_compile_and_pass` لـ **5 تمارين تشخيص أخطاء المترجم** في `drills/`، و2 في `src/milestone.rs`) تغطي **16 تمرينًا أساسيًا**: الملكية، الاستعارة، قصّ `UTF-8`، `safe_join`، `take_field`، الماسح المعجمي لحجب الأسرار `redact_secret_cow`، `parse_and_redact_record`، `redact_stream`، `RefCell`، `for<'a>`، و`IndexArena`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
@@ -95,8 +95,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
 - **المخرج العملي (Standalone Milestone):**
-  - نفّذ ماسح السجلات غير المحلول في `exercises/ex-01-ownership/src/milestone.rs` (فحص نصوص عربية وإيموجي بـ `UTF-8` عبر `len()` و `chars().count()` و `char_indices()` و `is_char_boundary()` وبناء مسارات آمنة عبر `Path::components()` دون `unwrap()` على مدخلات خارجية).
-  - أكمل التمارين الـ 14 وأصلح **5 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-01-ownership/drills/`، ثم قارن حلّك بـ [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) و [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/).
+  - نفّذ ماسح السجلات غير المحلول في `exercises/ex-01-ownership/src/milestone.rs`: تحليل `LEVEL|SERVICE|MESSAGE` مع التعافي من السطور التالفة، حجب معجمي صفري النسخ للأسرار (يدعم `AWS_SECRET_ACCESS_KEY`/`SECRET_KEY`/`secrets`/`secret=ab,cd`/`Authorization: Bearer` ويحفظ صلاحية JSON)، تجميع إحصاءات `counts_by_level` و`counts_by_service` بـ `HashMap`، معاينات `UTF-8` آمنة بـ `is_char_boundary()`، وبناء مسارات آمنة بـ `Path::components()`.
+  - أكمل التمارين الـ 16 وأصلح **5 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-01-ownership/drills/`، ثم قارن حلّك بـ [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) و [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
@@ -104,12 +104,20 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
   && cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings
 ```
 
+### تحدي التصميم المعماري والمفاضلات (Principal Design Challenge — مفتوح النهاية)
+
+قبل الانتقال إلى المستوى 2، صمّم من الصفر — **دون أي تواقيع دوال جاهزة** — وحدة مكتبة مستقلة لمعالجة وحجب تدفّق سجلات متعددة الصيغ (`LEVEL|SERVICE|MESSAGE`، وأزواج `key=value`، وكائنات JSON، وترويسات `Authorization: Bearer`) تحت `#![forbid(unsafe_code)]` وبصفر تبعيات خارجية:
+
+- **تصميم الأنواع وحدود الملكية:** حدّد بنفسك البنى (`structs`)، مدد الصلاحية (`'a`)، وأين تستعير `&'a str` مقابل امتلاك `String` أو استخدام `Cow<'a, str>`؛ واختر نموذج معالجة الأخطاء (هل يتعافى المحلّل من السطور التالفة ويُسجّل أرقامها أم يفشل فورًا؟).
+- **الدفاع عن المفاضلات المعمارية:** وثّق في تعليق أعلى الوحدة متى تتفوّق `Cow<'a, str>` على `String` المملوك، ومتى يُفضَّل التمرير المتدفّق عبر `io::Write` على تجميع السجل كاملًا في الذاكرة، وما كلفة التجزئة والتخصيص في `HashMap` مقارنةً بفرز شرائح مستعارة.
+- **التحقق السلوكي والخصائصي:** اكتب اختبارات `#[test]` تُثبت: صفر تخصيص على الأسطر النظيفة (`Cow::Borrowed`)، إخراج JSON صالح بعد الحجب حتى مع `\"` و`\\`، عدم تسريب أي جزء بعد الفواصل (`secret=ab,cd`) أو مفاتيح مركّبة (`AWS_SECRET_ACCESS_KEY`)، سلامة الاقتطاع عند حدود `UTF-8`، ورفض أي مسار يحاول `Path Traversal`.
+
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 14 في `ex-01-ownership` (12 في `src/lib.rs` تشمل `drills_compile_and_pass`، و2 في `src/milestone.rs`) بلا تعديل على تأكيدات الاختبار.
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0502`/`E0597`).
+- [ ] تجتاز جميع الاختبارات الـ 15 في `ex-01-ownership` (13 في `src/lib.rs` تشمل `drills_compile_and_pass`، و2 في `src/milestone.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
 - [ ] تستطيع شرح لماذا يرفض المترجم `&mut` مزدوجًا، ولماذا `&'a mut T` ثابت (`Invariant`) في `T`.
-- [ ] تكتب شيفرة تقصّ نصوص `UTF-8` وتفحص مسارات الملفات دون أي `panic!` أو ثغرة `Path Traversal`.
+- [ ] تكتب ماسحًا معجميًا يحجب الأسرار دون إفساد JSON أو تسريب القيم، ويقصّ `UTF-8` ويفحص المسارات دون `panic!` أو `Path Traversal`.
 - [ ] يمر مشروعك بـ `cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings` بصفر تحذيرات.
 
 ---

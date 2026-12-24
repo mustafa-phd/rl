@@ -1,8 +1,8 @@
 //! # مختبر المستوى 1: الملكية، الاستعارة، مدد الصلاحية، والقصّ الصفري النسخ
 //!
 //! يضم هذا المختبر ثلاثة مسارات متكاملة بصفر `unsafe` وبصفر تبعيات خارجية:
-//! 1. **14 تمرينًا أساسيًا** في `src/lib.rs` تغطي الملكية، مدد الصلاحية، القصّ الصفري النسخ،
-//!    التحقق من المسارات، حجب الأسرار المحصّن بـ `Cow<'a, str>`، وأنماط مدقق الاستعارة.
+//! 1. **16 تمرينًا أساسيًا** في `src/lib.rs` تغطي الملكية، مدد الصلاحية، القصّ الصفري النسخ،
+//!    التحقق من المسارات، الماسح المعجمي لحجب الأسرار بـ `Cow<'a, str>` والتدفق عبر `Write`، وأنماط مدقق الاستعارة.
 //! 2. **5 تدريبات إصلاح أخطاء المترجم** في مجلد `drills/` بأسلوب Rustlings (يفحصها اختبار
 //!    `drills_compile_and_pass`).
 //! 3. **تحدي الإنجاز (`milestone`)** في `src/milestone.rs` لبناء ماسح ملفات سجلات حقيقي وآمن.
@@ -19,6 +19,7 @@ pub mod milestone;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// أعد الشريحة الأطول بالبايتات بين `a` و `b` دون أي نسخ أو تخصيص.
@@ -97,24 +98,57 @@ pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
     todo!("أكمل take_field وفق المواصفة")
 }
 
-/// احجب قيم مفاتيح `secret` بالنسخ عند الكتابة (`Cow<'a, str>`) بمقاومة كاملة لحالات التسريب الشائعة.
+/// احجب الأسرار والرموز الحساسة بالنسخ عند الكتابة (`Cow<'a, str>`) عبر ماسح معجمي متعدّد الصيغ.
 ///
 /// المتطلبات:
-/// - **المسار السريع الصفري النسخ:** إذا لم يوجد نمط مفتاح-قيمة صالح لـ `secret`، أعد `Cow::Borrowed(line)`
+/// - **المسار السريع الصفري النسخ:** إذا لم يوجد أي سرّ في السطر، أعد `Cow::Borrowed(line)`
 ///   دون أي تخصيص على الكومة.
-/// - **عدم الحساسية لحالة الأحرف وحدود المفتاح:** طابق `secret` بأي حالة أحرف (`secret`, `SECRET`, `Secret`)
-///   عند حدّ كلمة أو لاحقة مفتاح مثل `api_secret` (وارفض الالتصاق الأبجدي مثل `notasecret=1`).
-/// - **المسافات والفواصل والمفاتيح المقتبسة:** ادعم الفاصلين `=` و `:` مع مسافات أفقية اختيارية
-///   (`' '` أو `'\t'`) قبلهما أو بعدهما حتى لا تتسرّب قيمة مثل `"secret= top123"` أو `"secret=\t  xyz"`،
-///   وادعم المفاتيح المقتبسة مثل JSON (`{"secret": "..."}` و `{"api_secret": "..."}` و `{'secret': '...'}`)
-///   عند وجود علامة اقتباس فاتحة مطابقة قبل المفتاح.
-/// - **القيم المقتبسة والمحدَّدة بفواصل:** احجب كامل القيمة داخل `"..."` أو `'...'` (بما فيها المسافات)،
-///   أو استهلك القيمة غير المقتبسة حتى مسافة بيضاء أو أحد الفواصل `;`, `,`, `&`, `)`, `]`, `}`.
-/// - حافظ على حالة أحرف المفتاح وعلامة الاقتباس الختامية (إن وُجدت) والفاصل في الناتج واستبدل القيمة بـ `"[REDACTED]"`.
-/// - تعامل بأمان مع القيم الفارغة مثل `"secret="` و `"secret= "` دون `panic!`.
+/// - **كشف مقاطع المفاتيح الحساسة (غير حسّاس لحالة الأحرف):** طابق مقاطع المفاتيح مثل `secret`, `secrets`,
+///   `secret_key`, `aws_secret_access_key`, `token`, `password`, `api_key`, `authorization` (بما فيها حدود
+///   `_`/`-`/`.` و`camelCase`) وارفض الالتصاق غير الحساس مثل `notasecret=1` أو `notatoken=1` أو `key=id`.
+/// - **صلاحية JSON وحفظ الاقتباس والهروب:** في كائنات JSON (`{"secret":"abc"}` أو المتداخلة مع `\"` و`\\`)
+///   حافظ على علامات الاقتباس الختامية والفاتحة ليخرج JSON صالحًا: `{"secret":"[REDACTED]"}`،
+///   وكذلك مع القيم المقتبسة (`secret="a b"` -> `secret="[REDACTED]"` و`secret='a,b'` -> `secret='[REDACTED]'`).
+/// - **مقاومة تسريب الفواصل وترويسات المصادقة:** في `secret=ab,cd` احجب كامل القيمة `ab,cd` دون تسريب `cd`،
+///   وفي `Authorization: Bearer <tok>` أو `Bearer <tok>` احجب الرمز كاملًا إلى `Bearer [REDACTED]`.
+/// - تعامل بأمان مع القيم الفارغة مثل `"secret="` و`"secret= "` دون `panic!`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
 pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
-    todo!("أكمل redact_secret_cow وفق المتطلبات الأمنية")
+    todo!("أكمل redact_secret_cow بماسح معجمي صفري النسخ وفق المتطلبات الأمنية")
+}
+
+/// سجلّ محلَّل صفري النسخ (`LEVEL|SERVICE|MESSAGE`) بمدة صلاحية صريحة `'a` مرتبطة بالسطر الأصلي.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRecord<'a> {
+    pub level: &'a str,
+    pub service: &'a str,
+    pub message: Cow<'a, str>,
+}
+
+/// حلّل سطرًا بصيغة `LEVEL|SERVICE|MESSAGE` إلى [`LogRecord<'a>`] مع حجب الأسرار في `message`.
+///
+/// - تُفصل `level` و`service` عند أول فاصلَي `'|'` وتُزال المسافات الطرفية منهما ومن `message`.
+/// - أعد `None` إذا نقص فاصل أو كان أحد الحقول الثلاثة فارغًا بعد `trim()`.
+/// - يجب أن تبقى `level` و`service` (و`message` عند خلوّها من الأسرار) مستعارة مباشرةً من `line` دون نسخ.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn parse_and_redact_record<'a>(line: &'a str) -> Option<LogRecord<'a>> {
+    todo!("أكمل parse_and_redact_record بمدد صلاحية صريحة وCow<'a, str>")
+}
+
+/// إحصاءات بثّ وحجب دفعة أسطر مباشرةً إلى وجهة كتابة (`io::Write`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RedactionStats {
+    pub lines_processed: usize,
+    pub lines_redacted: usize,
+}
+
+/// مرّر أسطر `input` إلى الوجهة `out` بعد حجب الأسرار دون تجميع الملف كاملًا في `String` وسيط.
+///
+/// - اكتب كل سطر محجوبًا إلى `out` مع الحفاظ على فواصل الأسطر (`\n` عند وجودها).
+/// - احسب `lines_processed` لكل سطر مُعالج و`lines_redacted` للأسطر التي تطلّبت حجبًا فعليًا (`Cow::Owned`).
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn redact_stream<W: io::Write>(input: &str, out: &mut W) -> io::Result<RedactionStats> {
+    todo!("أكمل redact_stream بالكتابة المتدفّقة إلى io::Write")
 }
 
 /// عدّاد استعلامات يستخدم التعديل الداخلي (`RefCell<usize>`) لتحديث الحالة عبر `&self`.
@@ -519,22 +553,38 @@ mod tests {
         let empty = redact_secret_cow("");
         assert!(matches!(empty, Cow::Borrowed("")));
 
-        let clean_input = "user=alice action=login";
+        let clean_input = "user=alice action=login key=plain_id";
         let clean = redact_secret_cow(clean_input);
-        assert!(matches!(clean, Cow::Borrowed("user=alice action=login")));
+        assert!(matches!(clean, Cow::Borrowed(_)));
         assert!(std::ptr::eq(clean.as_ptr(), clean_input.as_ptr()));
 
         let mention_only = redact_secret_cow("secret rotation completed");
         assert!(matches!(mention_only, Cow::Borrowed(_)));
 
-        let unrelated = redact_secret_cow("notasecret=public");
+        let unrelated = redact_secret_cow("notasecret=public notatoken=ok");
         assert!(matches!(unrelated, Cow::Borrowed(_)));
 
-        let dirty = redact_secret_cow("user=alice secret=s3cr3t! role=admin");
-        assert!(matches!(dirty, Cow::Owned(_)));
-        assert_eq!(dirty, "user=alice secret=[REDACTED] role=admin");
+        // حالات التسريب الحرجة: AWS_SECRET_ACCESS_KEY, SECRET_KEY, secrets, secret=ab,cd
+        let aws = redact_secret_cow("AWS_SECRET_ACCESS_KEY=abc123 region=eu");
+        assert!(matches!(aws, Cow::Owned(_)));
+        assert!(!aws.contains("abc123"));
+        assert_eq!(aws, "AWS_SECRET_ACCESS_KEY=[REDACTED] region=eu");
 
-        // مسافة أو Tab بعد `=` لا يجوز أن تسرّب السر.
+        let secret_key = redact_secret_cow("SECRET_KEY=hunter2 env=prod");
+        assert!(!secret_key.contains("hunter2"));
+        assert_eq!(secret_key, "SECRET_KEY=[REDACTED] env=prod");
+
+        let plural = redact_secret_cow("secrets=abc123 ok=1");
+        assert!(!plural.contains("abc123"));
+        assert_eq!(plural, "secrets=[REDACTED] ok=1");
+
+        // الفاصلة داخل القيمة غير المقتبسة لا يجوز أن تسرّب `cd`
+        let comma_val = redact_secret_cow("secret=ab,cd next=ok");
+        assert!(!comma_val.contains("ab"));
+        assert!(!comma_val.contains("cd"));
+        assert_eq!(comma_val, "secret=[REDACTED] next=ok");
+
+        // مسافة أو Tab بعد `=` لا يجوز أن تسرّب السر
         let with_space = redact_secret_cow("secret= top123 next=ok");
         assert!(!with_space.contains("top123"));
         assert_eq!(with_space, "secret=[REDACTED] next=ok");
@@ -543,53 +593,87 @@ mod tests {
         assert!(!with_tab.contains("xyz_99"));
         assert_eq!(with_tab, "secret=[REDACTED]; ok=1");
 
-        // عدم الحساسية لحالة الأحرف ولواحق المفاتيح والفاصل `:`.
-        let upper = redact_secret_cow("SECRET=AbC api_secret=v2&user=bob Secret: col_val");
-        for leaked in ["AbC", "v2", "col_val"] {
-            assert!(!upper.contains(leaked));
-        }
-        assert_eq!(
-            upper,
-            "SECRET=[REDACTED] api_secret=[REDACTED]&user=bob Secret:[REDACTED]"
-        );
-
-        // القيم المقتبسة (مزدوجة ومفردة) والقيم الفارغة.
+        // القيم المقتبسة (مع الحفاظ على الاقتباس) والقيم الفارغة
         let quoted = redact_secret_cow("secret=\"my top secret\" next=ok");
         assert!(!quoted.contains("my top secret"));
-        assert_eq!(quoted, "secret=[REDACTED] next=ok");
+        assert_eq!(quoted, "secret=\"[REDACTED]\" next=ok");
 
-        let single_quoted = redact_secret_cow("secret='single secret val' next=ok");
-        assert!(!single_quoted.contains("single secret val"));
-        assert_eq!(single_quoted, "secret=[REDACTED] next=ok");
+        let single_quoted = redact_secret_cow("secret='a,b' next=ok");
+        assert!(!single_quoted.contains("a,b"));
+        assert_eq!(single_quoted, "secret='[REDACTED]' next=ok");
 
         assert_eq!(redact_secret_cow("secret="), "secret=[REDACTED]");
         assert_eq!(redact_secret_cow("secret= "), "secret=[REDACTED]");
 
-        // المفاتيح المقتبسة في JSON أو بالاقتباس المفرد مع الحفاظ على Cow::Borrowed للنظيف.
-        let json_secret = redact_secret_cow(r#"{"secret": "my_secret_123"}"#);
-        assert!(matches!(json_secret, Cow::Owned(_)));
-        assert!(!json_secret.contains("my_secret_123"));
-        assert_eq!(json_secret, r#"{"secret":[REDACTED]}"#);
+        // ترويسات Authorization و Bearer
+        let auth_hdr = redact_secret_cow("Authorization: Bearer eyJ.sig.123 status=200");
+        assert!(!auth_hdr.contains("eyJ"));
+        assert_eq!(auth_hdr, "Authorization: Bearer [REDACTED] status=200");
 
-        let json_api_secret =
-            redact_secret_cow(r#"{"api_secret": "eyJhbGciOiJIUzI1NiJ9", "user": "alice"}"#);
-        assert!(matches!(json_api_secret, Cow::Owned(_)));
-        assert!(!json_api_secret.contains("eyJhbGciOiJIUzI1NiJ9"));
+        let standalone_bearer = redact_secret_cow("retry Bearer tok_9988 ok=1");
+        assert!(!standalone_bearer.contains("tok_9988"));
+        assert_eq!(standalone_bearer, "retry Bearer [REDACTED] ok=1");
+
+        // الحفاظ على صلاحية JSON (بما فيها المتداخلة والهروب `\"` و `\\`)
+        let json_compact = redact_secret_cow(r#"{"secret":"abc"}"#);
+        assert!(matches!(json_compact, Cow::Owned(_)));
+        assert_eq!(json_compact, r#"{"secret":"[REDACTED]"}"#);
+
+        let json_nested =
+            redact_secret_cow(r#"{"outer":{"api_key":"a\"b\\c","password":"p1","user":"alice"}}"#);
+        assert!(!json_nested.contains(r#"a\"b\\c"#));
+        assert!(!json_nested.contains("p1"));
         assert_eq!(
-            json_api_secret,
-            r#"{"api_secret":[REDACTED], "user": "alice"}"#
+            json_nested,
+            r#"{"outer":{"api_key":"[REDACTED]","password":"[REDACTED]","user":"alice"}}"#
         );
-
-        let single_quoted_key = redact_secret_cow("{'secret': 'my_secret_123'}");
-        assert!(matches!(single_quoted_key, Cow::Owned(_)));
-        assert!(!single_quoted_key.contains("my_secret_123"));
-        assert_eq!(single_quoted_key, "{'secret':[REDACTED]}");
 
         let clean_json = redact_secret_cow(r#"{"user": "alice", "notasecret": "public"}"#);
         assert!(matches!(clean_json, Cow::Borrowed(_)));
+    }
 
-        let mismatched_quote = redact_secret_cow(r#"'secret": "mismatched""#);
-        assert!(matches!(mismatched_quote, Cow::Borrowed(_)));
+    #[test]
+    fn parse_and_redact_record_and_redact_stream_preserve_borrows_and_stream_safely() {
+        let clean_line = String::from("INFO|auth-svc|سلام 🦀 login ok");
+        let rec = parse_and_redact_record(&clean_line).expect("سطر سجل صالح");
+        assert_eq!(rec.level, "INFO");
+        assert_eq!(rec.service, "auth-svc");
+        assert!(matches!(rec.message, Cow::Borrowed("سلام 🦀 login ok")));
+        // التحقق من الاستعارة المباشرة دون نسخ من السطر الأصلي
+        let base = clean_line.as_ptr() as usize;
+        let end = base + clean_line.len();
+        assert!((base..=end).contains(&(rec.level.as_ptr() as usize)));
+        assert!((base..=end).contains(&(rec.service.as_ptr() as usize)));
+        assert!((base..=end).contains(&(rec.message.as_ptr() as usize)));
+
+        let dirty_line = r#"AUDIT|gw|{"secret":"top_99"} Authorization: Bearer tok_12"#;
+        let dirty_rec = parse_and_redact_record(dirty_line).expect("سطر سجل صالح");
+        assert!(matches!(dirty_rec.message, Cow::Owned(_)));
+        assert_eq!(
+            dirty_rec.message,
+            r#"{"secret":"[REDACTED]"} Authorization: Bearer [REDACTED]"#
+        );
+
+        assert_eq!(parse_and_redact_record("broken_line"), None);
+        assert_eq!(parse_and_redact_record("INFO| |empty service"), None);
+        assert_eq!(parse_and_redact_record("INFO|auth|   "), None);
+
+        // اختبار البثّ المباشر إلى io::Write مع إحصاءات دقيقة
+        let batch = "INFO|auth|clean\nAUDIT|auth|SECRET_KEY=hunter2\nWARN|gw|secret=ab,cd\n";
+        let mut sink = Vec::<u8>::new();
+        let stats = redact_stream(batch, &mut sink).expect("الكتابة إلى Vec لا تفشل");
+        assert_eq!(
+            stats,
+            RedactionStats {
+                lines_processed: 3,
+                lines_redacted: 2,
+            }
+        );
+        let written = String::from_utf8(sink).expect("مخرج UTF-8 صالح");
+        assert_eq!(
+            written,
+            "INFO|auth|clean\nAUDIT|auth|SECRET_KEY=[REDACTED]\nWARN|gw|secret=[REDACTED]\n"
+        );
     }
 
     #[test]
@@ -719,6 +803,57 @@ mod tests {
         assert_eq!(dangling_next.collect_chain(start), vec!["ok"]);
     }
 
+    /// يتحقق من وجود تفكيك نمط شريحة/مصفوفة متغيرة منفصلة على `&mut scores` في التدريب 02
+    /// (مثل `let [a, b, c, d] = &mut scores;` أو `if let [a, b, ..] = &mut scores[..]` أو `match &mut scores { [a, b, c, d] => ... }`)
+    /// مع اشتراط ربط عنصرين غير `_` على الأقل لمنع التحايل بـ `let [_, _, _, _] = &mut scores;`.
+    fn has_disjoint_mut_slice_pattern(compact: &str) -> bool {
+        fn has_two_named_bindings(pat_inner: &str) -> bool {
+            let named = pat_inner
+                .split(',')
+                .map(str::trim)
+                .filter(|seg| !seg.is_empty() && *seg != "_" && *seg != "..")
+                .count();
+            named >= 2
+        }
+
+        // 1) نمط `let [a, b, ...] = &mut scores` أو `if let [a, b, ..] = &mut scores[..]` أو `scores.as_mut_slice()`
+        for target in ["=&mutscores", "=scores.as_mut_slice()"] {
+            let mut search_from = 0;
+            while let Some(rel) = compact[search_from..].find(target) {
+                let eq_pos = search_from + rel;
+                let before = &compact[..eq_pos];
+                if let Some(close_bracket) = before.strip_suffix(']')
+                    && let Some(open_idx) = close_bracket.rfind("let[")
+                {
+                    let pat_inner = &close_bracket[open_idx + "let[".len()..];
+                    if !pat_inner.contains(';') && has_two_named_bindings(pat_inner) {
+                        return true;
+                    }
+                }
+                search_from = eq_pos + target.len();
+            }
+        }
+
+        // 2) نمط `match &mut scores { [a, b, c, d] => ... }` أو `match &mut scores[..] { ... }`
+        for prefix in [
+            "match&mutscores{",
+            "match&mutscores[..]{",
+            "matchscores.as_mut_slice(){",
+        ] {
+            if let Some(start) = compact.find(prefix) {
+                let arm = &compact[start + prefix.len()..];
+                if let Some(after_open) = arm.strip_prefix('[')
+                    && let Some(close_idx) = after_open.find("]=>")
+                    && has_two_named_bindings(&after_open[..close_idx])
+                {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
 
@@ -757,22 +892,30 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !(main_body.contains_call("split_at_mut")
+                let main_compact = main_body.body_compact();
+                let uses_safe_split_api = main_body.contains_call("split_at_mut")
                     || main_body.contains_call("split_at_mut_checked")
+                    || main_body.contains_call("get_disjoint_mut")
                     || main_body.contains_call("chunks_mut")
-                    || main_body.contains_call("chunks_exact_mut"))
-                {
+                    || main_body.contains_call("chunks_exact_mut")
+                    || main_body.contains_call("split_first_mut")
+                    || main_body.contains_call("split_last_mut")
+                    || main_body.contains_call("rchunks_mut")
+                    || main_body.contains_call("rchunks_exact_mut")
+                    || has_disjoint_mut_slice_pattern(&main_compact);
+                if !uses_safe_split_api {
                     return Err(
-                        "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الشريحة بواجهة آمنة مثل `split_at_mut` للحصول على مرجعين `&mut` منفصلين معًا."
+                        "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الاستعارة المتغيرة بواجهة آمنة (`split_at_mut` أو `get_disjoint_mut` أو `chunks_mut`) أو تفكيك نمط شريحة متغيرة مثل `let [a, b, c, d] = &mut scores;`."
                             .to_string(),
                     );
                 }
                 if !main_body.contains_ident("scores")
+                    || !main_compact.contains("[10,20,30,40]")
                     || !main_body.contains_macro_call("assert_eq")
-                    || !main_body.body_compact().contains("[15,25,28,38]")
+                    || !main_compact.contains("[15,25,28,38]")
                 {
                     return Err(
-                        "انتهاك تأكيدات التدريب 02: يجب الإبقاء على `scores` وتأكيد `assert_eq!(scores, [15, 25, 28, 38])`."
+                        "انتهاك تأكيدات التدريب 02: يجب الإبقاء على المصفوفة الأولية `[10, 20, 30, 40]` وتأكيد `assert_eq!(scores, [15, 25, 28, 38])`."
                             .to_string(),
                     );
                 }
@@ -924,13 +1067,40 @@ mod tests {
             ),
             (
                 "02_split_borrow.rs",
-                "#[allow(dead_code)] mod decoy { fn main() { let mut scores = [1, 2, 3, 4]; let _ = scores.split_at_mut(2); assert_eq!(scores, [15, 25, 28, 38]); } } fn main() {}",
+                "#[allow(dead_code)] mod decoy { fn main() { let mut scores = [10, 20, 30, 40]; let _ = scores.split_at_mut(2); assert_eq!(scores, [15, 25, 28, 38]); } } fn main() {}",
+            ),
+            (
+                "02_split_borrow.rs",
+                "fn main() { let mut scores = [10, 20, 30, 40]; unsafe { let _ = scores.as_mut_ptr(); } assert_eq!(scores, [15, 25, 28, 38]); }",
+            ),
+            (
+                "02_split_borrow.rs",
+                "fn main() { let scores = [10, 20, 30, 40]; let [a, b, c, d] = scores; let _ = (a, b, c, d); assert_eq!(scores, [15, 25, 28, 38]); }",
+            ),
+            (
+                "02_split_borrow.rs",
+                "fn main() { let mut scores = [10, 20, 30, 40]; let [_, _, _, _] = &mut scores; assert_eq!(scores, [15, 25, 28, 38]); }",
             ),
         ];
         for (drill, bypass) in bypass_cases {
             assert!(
                 verify_drill_source_invariants(drill, bypass).is_err(),
                 "self-check: trivial bypass must be rejected for {drill}"
+            );
+        }
+
+        // التحقق من قبول جميع أنماط Rust 2024 الآمنة الصالحة للتدريب 02 (بما فيها تفكيك نمط الشريحة `&mut scores`)
+        let valid_drill_02_idioms = [
+            "fn main() { let mut scores = [10, 20, 30, 40]; let [a, b, c, d] = &mut scores; *a += 5; *b += 5; *c -= 2; *d -= 2; assert_eq!(scores, [15, 25, 28, 38]); }",
+            "fn main() { let mut scores = [10, 20, 30, 40]; if let [a, b, rest @ ..] = &mut scores[..] { *a += 5; *b += 5; for x in rest { *x -= 2; } } assert_eq!(scores, [15, 25, 28, 38]); }",
+            "fn main() { let mut scores = [10, 20, 30, 40]; match &mut scores { [a, b, c, d] => { *a += 5; *b += 5; *c -= 2; *d -= 2; } } assert_eq!(scores, [15, 25, 28, 38]); }",
+            "fn main() { let mut scores = [10, 20, 30, 40]; let (left, right) = scores.split_at_mut(2); for x in left { *x += 5; } for x in right { *x -= 2; } assert_eq!(scores, [15, 25, 28, 38]); }",
+            "fn main() { let mut scores = [10, 20, 30, 40]; let [left, right] = scores.get_disjoint_mut([0..2, 2..4]).unwrap(); for x in left { *x += 5; } for x in right { *x -= 2; } assert_eq!(scores, [15, 25, 28, 38]); }",
+        ];
+        for idiom in valid_drill_02_idioms {
+            assert!(
+                verify_drill_source_invariants("02_split_borrow.rs", idiom).is_ok(),
+                "self-check: valid safe Rust 2024 disjoint mutable borrow idiom must be accepted: {idiom}"
             );
         }
     }

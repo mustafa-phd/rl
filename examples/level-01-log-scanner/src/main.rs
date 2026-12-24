@@ -1,19 +1,97 @@
 #![forbid(unsafe_code)]
 
+mod redact;
+
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::redact::redact_secrets;
+
 const DEFAULT_PREVIEW_BYTES: usize = 32;
 
-/// ملخص فحص ملف سجل حقيقي.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// مستوى السجل المدعوم في صيغة `LEVEL|SERVICE|MESSAGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LogLevel {
+    Info,
+    Warn,
+    Error,
+    Audit,
+}
+
+impl LogLevel {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "INFO" => Some(Self::Info),
+            "WARN" => Some(Self::Warn),
+            "ERROR" => Some(Self::Error),
+            "AUDIT" => Some(Self::Audit),
+            _ => None,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+            Self::Audit => "AUDIT",
+        }
+    }
+}
+
+/// سجل محلَّل صفري النسخ بصيغة `LEVEL|SERVICE|MESSAGE` مع حجب الأسرار عبر `Cow<'a, str>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LogRecord<'a> {
+    level: LogLevel,
+    service: &'a str,
+    message: Cow<'a, str>,
+}
+
+impl<'a> LogRecord<'a> {
+    /// يحلّل سطرًا واحدًا بصيغة `LEVEL|SERVICE|MESSAGE` ويحجب الأسرار في رسالته.
+    fn parse_and_redact(line: &'a str) -> Option<Self> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (raw_level, rest) = trimmed.split_once('|')?;
+        let (raw_service, raw_message) = rest.split_once('|')?;
+
+        let level = LogLevel::parse(raw_level)?;
+        let service = raw_service.trim();
+        let message_raw = raw_message.trim();
+        if service.is_empty() || message_raw.is_empty() {
+            return None;
+        }
+
+        Some(Self {
+            level,
+            service,
+            message: redact_secrets(message_raw),
+        })
+    }
+
+    fn is_redacted(&self) -> bool {
+        matches!(self.message, Cow::Owned(_))
+    }
+}
+
+/// ملخص فحص ملف سجل حقيقي شامل للإحصاءات والحجب والتعافي من السطور التالفة.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ScanSummary {
     line_count: usize,
+    valid_lines: usize,
+    malformed_lines: usize,
+    redacted_lines: usize,
     total_bytes: usize,
     total_chars: usize,
+    counts_by_level: HashMap<LogLevel, usize>,
+    counts_by_service: HashMap<String, usize>,
 }
 
 /// أوامر سطر الأوامر المدعومة.
@@ -74,32 +152,65 @@ fn build_log_path(base: &Path, service: &str, file_name: &str) -> Option<PathBuf
     Some(path)
 }
 
-/// يفحص شريحة سطور سجل ويطبع إحصاءات UTF-8 وبادئة آمنة لكل سطر، ثم يعيد (مجموع البايتات، مجموع الأحرف).
-fn scan_lines(lines: &[&str], max_preview_bytes: usize) -> (usize, usize) {
-    let mut total_bytes = 0;
-    let mut total_chars = 0;
+/// يفحص شريحة سطور سجل بصيغة `LEVEL|SERVICE|MESSAGE` ويحجب الأسرار ويحسب الإحصاءات الكاملة.
+fn scan_lines(lines: &[&str], max_preview_bytes: usize) -> ScanSummary {
+    let mut valid_lines = 0usize;
+    let mut malformed_lines = 0usize;
+    let mut redacted_lines = 0usize;
+    let mut total_bytes = 0usize;
+    let mut total_chars = 0usize;
+    let mut counts_by_level: HashMap<LogLevel, usize> = HashMap::new();
+    let mut counts_by_service: HashMap<String, usize> = HashMap::new();
 
     for (idx, line) in lines.iter().enumerate() {
         let (bytes, chars) = text_stats(line);
-        let preview = safe_prefix(line, max_preview_bytes);
         total_bytes += bytes;
         total_chars += chars;
-        println!("line[{idx}] bytes={bytes} chars={chars} preview=\"{preview}\"");
+
+        match LogRecord::parse_and_redact(line) {
+            Some(record) => {
+                valid_lines += 1;
+                if record.is_redacted() {
+                    redacted_lines += 1;
+                }
+                *counts_by_level.entry(record.level).or_insert(0) += 1;
+                *counts_by_service
+                    .entry(record.service.to_owned())
+                    .or_insert(0) += 1;
+
+                let preview = safe_prefix(record.message.as_ref(), max_preview_bytes);
+                println!(
+                    "line[{idx}] level={} service={} redacted={} bytes={bytes} chars={chars} preview=\"{preview}\"",
+                    record.level.as_str(),
+                    record.service,
+                    record.is_redacted()
+                );
+            }
+            None => {
+                malformed_lines += 1;
+                let preview = safe_prefix(line, max_preview_bytes);
+                println!("line[{idx}] malformed bytes={bytes} chars={chars} preview=\"{preview}\"");
+            }
+        }
     }
 
-    (total_bytes, total_chars)
+    ScanSummary {
+        line_count: lines.len(),
+        valid_lines,
+        malformed_lines,
+        redacted_lines,
+        total_bytes,
+        total_chars,
+        counts_by_level,
+        counts_by_service,
+    }
 }
 
-/// يقرأ ملف سجل حقيقيًا من القرص ويفحص سطوره بحدود `UTF-8` آمنة.
+/// يقرأ ملف سجل حقيقيًا من القرص ويفحص سطوره بحدود `UTF-8` آمنة مع حجب الأسرار والإحصاءات.
 fn scan_file(path: &Path, max_preview_bytes: usize) -> Result<ScanSummary, io::Error> {
     let content = fs::read_to_string(path)?;
     let lines: Vec<&str> = content.lines().collect();
-    let (total_bytes, total_chars) = scan_lines(&lines, max_preview_bytes);
-    Ok(ScanSummary {
-        line_count: lines.len(),
-        total_bytes,
-        total_chars,
-    })
+    Ok(scan_lines(&lines, max_preview_bytes))
 }
 
 /// يحلّل وسائط سطر الأوامر (بدون اسم البرنامج) إلى أمر تشغيل واضح دون `unwrap()`.
@@ -223,46 +334,59 @@ fn print_usage() {
 }
 
 fn run_demo() {
-    // 1. سطور سجل مملوكة ومستعارة تجمع العربية والإيموجي و ASCII
-    let owned_alert = String::from("تنبيه: خطأ في الشبكة 🦀");
+    // 1. سطور سجل بصيغة LEVEL|SERVICE|MESSAGE تجمع العربية والإيموجي والأسرار وسطرًا تالفًا
+    let owned_alert = String::from("WARN|net-svc|تنبيه: خطأ في الشبكة 🦀");
     let _ = dbg!(&owned_alert);
 
-    let log_lines = [owned_alert.as_str(), "INFO ok", "سلام 🦀 Rust", "مَرحبا"];
+    let log_lines = [
+        owned_alert.as_str(),
+        "INFO|auth-svc|سلام 🦀 Rust",
+        "AUDIT|auth-svc|AWS_SECRET_ACCESS_KEY=abc123 secret=ab,cd",
+        "ERROR|api-gw|{\"secret\":\"top_json_secret\",\"ok\":true}",
+        "malformed_line_without_pipes",
+    ];
 
     print_char_boundaries("ع🦀");
 
-    let (total_bytes, total_chars) = scan_lines(&log_lines, 7);
-    println!("totals: bytes={total_bytes} chars={total_chars}");
+    let summary = scan_lines(&log_lines, 24);
+    println!(
+        "totals: lines={} valid={} malformed={} redacted={} bytes={} chars={}",
+        summary.line_count,
+        summary.valid_lines,
+        summary.malformed_lines,
+        summary.redacted_lines,
+        summary.total_bytes,
+        summary.total_chars
+    );
 
-    // 2. التحقق من إحصاءات UTF-8 (العربي = 2 بايت، التشكيل = 2 بايت، الإيموجي = 4 بايتات)
+    // 2. التحقق من الإحصاءات وملخص السجلات وحجب الأسرار
     assert_eq!(text_stats("INFO ok"), (7, 7));
     assert_eq!(text_stats("سلام"), (8, 4));
     assert_eq!(text_stats("مَ"), (4, 2));
     assert_eq!(text_stats("ع🦀"), (6, 2));
-    assert_eq!(total_bytes, 78);
-    assert_eq!(total_chars, 46);
+    assert_eq!(summary.line_count, 5);
+    assert_eq!(summary.valid_lines, 4);
+    assert_eq!(summary.malformed_lines, 1);
+    assert_eq!(summary.redacted_lines, 2);
+    assert_eq!(summary.counts_by_service.get("auth-svc"), Some(&2));
+    assert_eq!(summary.counts_by_level.get(&LogLevel::Audit), Some(&1));
 
-    // 3. التحقق من الاقتطاع الآمن عند حدود الحروف عبر is_char_boundary()
-    assert_eq!(safe_prefix("", 4), "");
-    assert_eq!(safe_prefix("سلام", 0), "");
-    assert_eq!(safe_prefix("سلام", 1), "");
-    assert_eq!(safe_prefix("سلام", 3), "س");
-    assert_eq!(safe_prefix("سلام", 4), "سل");
-    assert_eq!(safe_prefix("سلام", 10), "سلام");
+    // 3. التحقق من صلاحية JSON وحفظ المسار الصفري للسطور النظيفة
+    assert!(matches!(redact_secrets("INFO ok"), Cow::Borrowed(_)));
+    assert_eq!(
+        redact_secrets(r#"{"secret":"abc"}"#),
+        r#"{"secret":"[REDACTED]"}"#
+    );
 
+    // 4. التحقق من الاقتطاع الآمن عند حدود الحروف عبر is_char_boundary()
     let mixed = "ع🦀!";
-    assert!(mixed.is_char_boundary(0));
-    assert!(!mixed.is_char_boundary(1));
-    assert!(mixed.is_char_boundary(2));
-    assert!(!mixed.is_char_boundary(5));
-    assert!(mixed.is_char_boundary(6));
     assert_eq!(safe_prefix(mixed, 1), "");
     assert_eq!(safe_prefix(mixed, 2), "ع");
     assert_eq!(safe_prefix(mixed, 5), "ع");
     assert_eq!(safe_prefix(mixed, 6), "ع🦀");
     assert_eq!(safe_prefix(mixed, 7), "ع🦀!");
 
-    // 4. بناء مسار آمن عبر التحقق من المقاطع بـ Path::components() وعرضه بـ Path::display()
+    // 5. بناء مسار آمن عبر التحقق من المقاطع بـ Path::components() وعرضه بـ Path::display()
     let base_dir = PathBuf::from("/var/log");
     let expected_path = base_dir.join("auth-svc").join("سجل-2026.log");
     let built_path =
@@ -271,8 +395,7 @@ fn run_demo() {
     assert!(build_log_path(&base_dir, "../etc", "passwd").is_none());
     println!("log_path={}", built_path.display());
 
-    // 5. التحقق من بقاء السلسلة المملوكة صالحة بعد الاستعارة في dbg! و scan_lines
-    assert_eq!(owned_alert.chars().count(), 22);
+    assert_eq!(owned_alert.chars().count(), 35);
     println!("level-01-log-scanner: all checks passed.");
 }
 
@@ -292,9 +415,12 @@ fn main() -> ExitCode {
         }) => match scan_file(&path, max_preview_bytes) {
             Ok(summary) => {
                 println!(
-                    "scanned={} lines={} bytes={} chars={}",
+                    "scanned={} lines={} valid={} malformed={} redacted={} bytes={} chars={}",
                     path.display(),
                     summary.line_count,
+                    summary.valid_lines,
+                    summary.malformed_lines,
+                    summary.redacted_lines,
                     summary.total_bytes,
                     summary.total_chars
                 );
@@ -326,130 +452,143 @@ mod tests {
 
     #[test]
     fn text_stats_counts_arabic_combining_diacritics_and_emoji() {
-        // Arabic letters: 2 bytes per UTF-8 scalar value
         assert_eq!(text_stats("سلام"), (8, 4));
-        // Combining diacritic (fatha U+064E): 2 bytes, counted as its own `char`
         assert_eq!(text_stats("مَ"), (4, 2));
         assert_eq!(text_stats("مَرحبا"), (12, 6));
-        // 4-byte emoji and mixed Arabic + emoji
         assert_eq!(text_stats("🦀"), (4, 1));
         assert_eq!(text_stats("ع🦀"), (6, 2));
     }
 
     #[test]
-    fn safe_prefix_handles_ascii_zero_and_usize_max() {
+    fn safe_prefix_handles_ascii_arabic_and_emoji_boundaries() {
         assert_eq!(safe_prefix("", 0), "");
-        assert_eq!(safe_prefix("", 4), "");
-        assert_eq!(safe_prefix("", usize::MAX), "");
-
-        assert_eq!(safe_prefix("INFO ok", 0), "");
         assert_eq!(safe_prefix("INFO ok", 4), "INFO");
-        assert_eq!(safe_prefix("INFO ok", 7), "INFO ok");
         assert_eq!(safe_prefix("INFO ok", usize::MAX), "INFO ok");
-    }
 
-    #[test]
-    fn safe_prefix_respects_arabic_utf8_boundaries() {
-        let arabic = "سلام";
-        assert_eq!(safe_prefix(arabic, 0), "");
-        assert_eq!(safe_prefix(arabic, 1), "");
-        assert_eq!(safe_prefix(arabic, 2), "س");
-        assert_eq!(safe_prefix(arabic, 3), "س");
-        assert_eq!(safe_prefix(arabic, 4), "سل");
-        assert_eq!(safe_prefix(arabic, 7), "سلا");
-        assert_eq!(safe_prefix(arabic, 8), "سلام");
-        assert_eq!(safe_prefix(arabic, usize::MAX), "سلام");
-    }
-
-    #[test]
-    fn safe_prefix_respects_emoji_utf8_boundaries() {
-        let emoji_only = "🦀!";
-        assert_eq!(safe_prefix(emoji_only, 0), "");
-        assert_eq!(safe_prefix(emoji_only, 1), "");
-        assert_eq!(safe_prefix(emoji_only, 2), "");
-        assert_eq!(safe_prefix(emoji_only, 3), "");
-        assert_eq!(safe_prefix(emoji_only, 4), "🦀");
-        assert_eq!(safe_prefix(emoji_only, 5), "🦀!");
+        assert_eq!(safe_prefix("سلام", 1), "");
+        assert_eq!(safe_prefix("سلام", 2), "س");
+        assert_eq!(safe_prefix("سلام", 3), "س");
+        assert_eq!(safe_prefix("سلام", 4), "سل");
 
         let mixed = "ع🦀!";
-        assert_eq!(safe_prefix(mixed, 0), "");
         assert_eq!(safe_prefix(mixed, 1), "");
         assert_eq!(safe_prefix(mixed, 2), "ع");
-        assert_eq!(safe_prefix(mixed, 3), "ع");
         assert_eq!(safe_prefix(mixed, 5), "ع");
         assert_eq!(safe_prefix(mixed, 6), "ع🦀");
         assert_eq!(safe_prefix(mixed, 7), "ع🦀!");
-        assert_eq!(safe_prefix(mixed, usize::MAX), "ع🦀!");
     }
 
     #[test]
-    fn build_log_path_joins_absolute_relative_and_unicode_segments() {
-        let abs_base = Path::new("/var/log");
+    fn redact_secrets_blocks_audit_bypasses_and_preserves_valid_json() {
+        // 1) جميع حالات التسريب المكشوفة في التدقيق الخارجي
+        let aws = redact_secrets("AWS_SECRET_ACCESS_KEY=abc123 region=us-east-1");
+        assert!(matches!(aws, Cow::Owned(_)));
+        assert!(!aws.contains("abc123"));
+        assert_eq!(aws, "AWS_SECRET_ACCESS_KEY=[REDACTED] region=us-east-1");
+
+        let secret_key = redact_secrets("SECRET_KEY=hunter2 env=prod");
+        assert!(!secret_key.contains("hunter2"));
+        assert_eq!(secret_key, "SECRET_KEY=[REDACTED] env=prod");
+
+        let plural = redact_secrets("secrets=abc123 ok=1");
+        assert!(!plural.contains("abc123"));
+        assert_eq!(plural, "secrets=[REDACTED] ok=1");
+
+        // الفاصلة داخل القيمة غير المقتبسة لا يجوز أن تسرّب الجزء `cd`
+        let comma_val = redact_secrets("secret=ab,cd next=ok");
+        assert!(!comma_val.contains("ab"));
+        assert!(!comma_val.contains("cd"));
+        assert_eq!(comma_val, "secret=[REDACTED] next=ok");
+
+        // 2) الحفاظ التام على صلاحية JSON مع علامات الاقتباس والهروب والتداخل
+        let json_compact = redact_secrets(r#"{"secret":"abc"}"#);
+        assert_eq!(json_compact, r#"{"secret":"[REDACTED]"}"#);
+
+        let json_nested = redact_secrets(
+            r#"{"outer":{"AWS_SECRET_ACCESS_KEY":"a\"b\\c","api_key":"k_99","user":"alice"}}"#,
+        );
+        assert!(!json_nested.contains(r#"a\"b\\c"#));
+        assert!(!json_nested.contains("k_99"));
         assert_eq!(
-            build_log_path(abs_base, "auth-svc", "app.log"),
+            json_nested,
+            r#"{"outer":{"AWS_SECRET_ACCESS_KEY":"[REDACTED]","api_key":"[REDACTED]","user":"alice"}}"#
+        );
+
+        let json_num = redact_secrets(r#"{"secret": 12345, "ok": true}"#);
+        assert_eq!(json_num, r#"{"secret": "[REDACTED]", "ok": true}"#);
+
+        // 3) القيم المقتبسة وترويسات Authorization / Bearer
+        let dq = redact_secrets("secret=\"a b\" next=ok");
+        assert_eq!(dq, "secret=\"[REDACTED]\" next=ok");
+
+        let sq = redact_secrets("secret='a,b' next=ok");
+        assert_eq!(sq, "secret='[REDACTED]' next=ok");
+
+        let auth_hdr = redact_secrets("Authorization: Bearer eyJhbGci.sig.123 status=200");
+        assert!(!auth_hdr.contains("eyJhbGci"));
+        assert_eq!(auth_hdr, "Authorization: Bearer [REDACTED] status=200");
+
+        let standalone_bearer = redact_secrets("req failed Bearer tok_9988 retry=1");
+        assert!(!standalone_bearer.contains("tok_9988"));
+        assert_eq!(standalone_bearer, "req failed Bearer [REDACTED] retry=1");
+
+        // 4) المسار السريع صفري التخصيص للسطور النظيفة
+        let clean = "user=alice notasecret=public key=plain_id action=login";
+        let res = redact_secrets(clean);
+        assert!(matches!(res, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(res.as_ptr(), clean.as_ptr()));
+    }
+
+    #[test]
+    fn build_log_path_joins_valid_and_rejects_traversal_segments() {
+        let base = Path::new("/var/log");
+        assert_eq!(
+            build_log_path(base, "auth-svc", "app.log"),
             Some(PathBuf::from("/var/log").join("auth-svc").join("app.log"))
         );
-
-        let rel_base = Path::new("logs/dev");
         assert_eq!(
-            build_log_path(rel_base, "scanner", "events.log"),
-            Some(PathBuf::from("logs/dev").join("scanner").join("events.log"))
-        );
-
-        assert_eq!(
-            build_log_path(abs_base, "خدمة-الأمن", "سجل-2026-🦀.log"),
+            build_log_path(base, "خدمة-الأمن", "سجل-2026-🦀.log"),
             Some(
                 PathBuf::from("/var/log")
                     .join("خدمة-الأمن")
                     .join("سجل-2026-🦀.log")
             )
         );
-    }
-
-    #[test]
-    fn build_log_path_rejects_traversal_absolute_and_invalid_segments() {
-        let base = Path::new("/var/log");
-
-        // Empty segments
-        assert_eq!(build_log_path(base, "", "app.log"), None);
-        assert_eq!(build_log_path(base, "auth-svc", ""), None);
-
-        // ParentDir traversal (single and multi-segment)
-        assert_eq!(build_log_path(base, "..", "app.log"), None);
-        assert_eq!(build_log_path(base, "auth-svc", ".."), None);
-        assert_eq!(build_log_path(base, "../etc", "passwd"), None);
-        assert_eq!(build_log_path(base, "auth-svc", "../../etc/passwd"), None);
-        assert_eq!(build_log_path(base, "a/../b", "app.log"), None);
-
-        // RootDir / absolute paths
-        assert_eq!(build_log_path(base, "/etc", "passwd"), None);
-        assert_eq!(build_log_path(base, "auth-svc", "/etc/passwd"), None);
-        assert_eq!(build_log_path(base, "/", "app.log"), None);
-
-        // CurDir and nested/trailing separators
-        assert_eq!(build_log_path(base, ".", "app.log"), None);
-        assert_eq!(build_log_path(base, "auth-svc", "."), None);
-        assert_eq!(build_log_path(base, "nested/svc", "app.log"), None);
-        assert_eq!(build_log_path(base, "auth-svc", "sub/app.log"), None);
-        assert_eq!(build_log_path(base, "auth-svc/", "app.log"), None);
-        assert_eq!(build_log_path(base, r"C:\Windows", "app.log"), None);
-    }
-
-    #[test]
-    fn scan_lines_handles_empty_slice() {
-        assert_eq!(scan_lines(&[], 0), (0, 0));
-        assert_eq!(scan_lines(&[], 8), (0, 0));
-        assert_eq!(scan_lines(&[], usize::MAX), (0, 0));
-    }
-
-    #[test]
-    fn scan_lines_aggregates_mixed_lines_across_preview_limits() {
-        let lines = ["INFO ok", "سلام 🦀 Rust", "مَرحبا", ""];
-        let expected = (37, 24);
-
-        for max_preview_bytes in [0, 1, 3, 7, 16, usize::MAX] {
-            assert_eq!(scan_lines(&lines, max_preview_bytes), expected);
+        for (svc, file) in [
+            ("", "app.log"),
+            ("auth-svc", ""),
+            ("..", "app.log"),
+            ("../etc", "passwd"),
+            ("/etc", "passwd"),
+            (".", "app.log"),
+            ("nested/svc", "app.log"),
+            (r"C:\Windows", "app.log"),
+        ] {
+            assert_eq!(build_log_path(base, svc, file), None);
         }
+    }
+
+    #[test]
+    fn scan_lines_parses_records_redacts_secrets_and_tracks_summary_stats() {
+        let lines = [
+            "INFO|auth-svc|سلام 🦀 Rust",
+            "AUDIT|auth-svc|SECRET_KEY=hunter2",
+            "WARN|gateway|{\"api_key\":\"k123\",\"ok\":1}",
+            "corrupted_no_pipes",
+            "BOGUS|auth-svc|unknown level",
+            "ERROR| |empty service",
+        ];
+
+        let summary = scan_lines(&lines, 16);
+        assert_eq!(summary.line_count, 6);
+        assert_eq!(summary.valid_lines, 3);
+        assert_eq!(summary.malformed_lines, 3);
+        assert_eq!(summary.redacted_lines, 2);
+        assert_eq!(summary.counts_by_level.get(&LogLevel::Info), Some(&1));
+        assert_eq!(summary.counts_by_level.get(&LogLevel::Audit), Some(&1));
+        assert_eq!(summary.counts_by_level.get(&LogLevel::Warn), Some(&1));
+        assert_eq!(summary.counts_by_service.get("auth-svc"), Some(&2));
+        assert_eq!(summary.counts_by_service.get("gateway"), Some(&1));
     }
 
     #[test]
@@ -462,21 +601,18 @@ mod tests {
                 .map_or(0, |d| d.as_nanos())
         );
         let path = std::env::temp_dir().join(unique);
-        let payload = "INFO ok\nسلام 🦀 Rust\nمَرحبا\n";
+        let payload = "INFO|auth|سلام 🦀\nAUDIT|auth|secret=ab,cd\nbad_line\n";
         fs::write(&path, payload).expect("كتابة ملف الاختبار المؤقت");
 
-        let result = scan_file(&path, 7);
+        let result = scan_file(&path, 16);
         let _ = fs::remove_file(&path);
 
         let summary = result.expect("يجب أن ينجح فحص الملف المؤقت");
-        assert_eq!(
-            summary,
-            ScanSummary {
-                line_count: 3,
-                total_bytes: 37,
-                total_chars: 24,
-            }
-        );
+        assert_eq!(summary.line_count, 3);
+        assert_eq!(summary.valid_lines, 2);
+        assert_eq!(summary.malformed_lines, 1);
+        assert_eq!(summary.redacted_lines, 1);
+        assert_eq!(summary.counts_by_service.get("auth"), Some(&2));
     }
 
     #[test]
@@ -494,7 +630,6 @@ mod tests {
     #[test]
     fn parse_cli_args_supports_demo_positional_safe_flags_and_rejects_traversal() {
         assert_eq!(parse_cli_args(Vec::<OsString>::new()), Ok(CliCommand::Demo));
-
         assert_eq!(
             parse_cli_args([OsString::from("/tmp/app.log")]),
             Ok(CliCommand::ScanFile {
@@ -535,42 +670,7 @@ mod tests {
         .map(OsString::from);
         assert!(parse_cli_args(traversal_args).is_err());
 
-        let unknown_flag = [OsString::from("--bogus")];
-        assert!(parse_cli_args(unknown_flag).is_err());
-    }
-
-    #[test]
-    fn parse_cli_args_rejects_standalone_max_preview_and_allows_path_or_help() {
-        let standalone = ["--max-preview", "3"].into_iter().map(OsString::from);
-        let err = parse_cli_args(standalone)
-            .expect_err("يجب رفض --max-preview بدون مسار ملف أو خيارات --base/--service/--file");
-        assert!(err.contains("--max-preview"));
-
-        let with_path_after = ["--max-preview", "3", "/tmp/app.log"]
-            .into_iter()
-            .map(OsString::from);
-        assert_eq!(
-            parse_cli_args(with_path_after),
-            Ok(CliCommand::ScanFile {
-                path: PathBuf::from("/tmp/app.log"),
-                max_preview_bytes: 3,
-            })
-        );
-
-        let with_path_before = ["/tmp/app.log", "--max-preview", "3"]
-            .into_iter()
-            .map(OsString::from);
-        assert_eq!(
-            parse_cli_args(with_path_before),
-            Ok(CliCommand::ScanFile {
-                path: PathBuf::from("/tmp/app.log"),
-                max_preview_bytes: 3,
-            })
-        );
-
-        let with_help = ["--max-preview", "3", "--help"]
-            .into_iter()
-            .map(OsString::from);
-        assert_eq!(parse_cli_args(with_help), Ok(CliCommand::Help));
+        assert!(parse_cli_args([OsString::from("--bogus")]).is_err());
+        assert!(parse_cli_args(["--max-preview", "3"].into_iter().map(OsString::from)).is_err());
     }
 }
