@@ -550,7 +550,7 @@ pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<Securi
                 .collect::<Vec<_>>()
                 .join(", ");
             let detail = format!(
-                "security-drift lint: `impl FromRequestParts` for `{extractor_name}` trusts raw identity header(s) ({headers_str}) without calling `Actor::authenticate` / `AuthIssuer` verification"
+                "security-drift lint: `impl FromRequestParts` for `{extractor_name}` trusts raw identity header(s) ({headers_str}) without calling `Actor::authenticate` / `Actor::authenticate_at` / `AuthIssuer` verification"
             );
             findings.push(SecurityAuditFinding {
                 audit: "security",
@@ -642,14 +642,18 @@ fn scan_frp_expr(expr: &Expr, found_headers: &mut HashSet<&'static str>, has_aut
                 .map(|s| s.ident.to_string())
                 .collect();
             if segs.len() >= 2
-                && ((segs[segs.len() - 2] == "Actor" && segs[segs.len() - 1] == "authenticate")
+                && ((segs[segs.len() - 2] == "Actor"
+                    && matches!(
+                        segs[segs.len() - 1].as_str(),
+                        "authenticate" | "authenticate_at"
+                    ))
                     || segs.iter().any(|s| s == "AuthIssuer"))
             {
                 *has_auth_call = true;
             }
         }
         Expr::MethodCall(mc) => {
-            if mc.method == "authenticate" {
+            if mc.method == "authenticate" || mc.method == "authenticate_at" {
                 *has_auth_call = true;
             }
             scan_frp_expr(&mc.receiver, found_headers, has_auth_call);

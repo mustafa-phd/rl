@@ -3,7 +3,7 @@
 //! اختبارات انحدار مترجمة لمقتطفات الدروس الخارجية في المستوى 6 (الدروس 6.1ب، 6.2، 6.3، 6.4، 6.5ب، 6.5ج، و6.6).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{
     Json, Router,
@@ -53,8 +53,12 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(StatusCode::UNAUTHORIZED)?;
-        let actor =
-            Actor::authenticate(token, state.as_ref()).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| StatusCode::UNAUTHORIZED)?
+            .as_secs();
+        let actor = Actor::authenticate_at(token, state.as_ref(), now_unix)
+            .map_err(|_| StatusCode::UNAUTHORIZED)?;
         Ok(Self { actor })
     }
 }
@@ -176,6 +180,28 @@ async fn lesson_6_2_rejects_raw_identity_headers_and_forged_bearer_tokens() {
         .unwrap();
     let forged_with_headers_resp = app.oneshot(forged_with_headers_req).await.unwrap();
     assert_eq!(forged_with_headers_resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn lesson_6_2_rejects_expired_session_tokens_with_401() {
+    let mut issuer = AuthIssuer::try_new().expect("valid auth issuer");
+    // Register a session in the past (1_000 + 60 = 1_060) that is already expired at wall-clock time
+    issuer
+        .register_session_at("tok-expired-42", 7, 42, Role::Member, 1_000, 60)
+        .expect("expired session registration must succeed");
+    let app = Router::new()
+        .route("/api/profile", post(update_profile))
+        .with_state(Arc::new(issuer));
+
+    let expired_req = Request::builder()
+        .method("POST")
+        .uri("/api/profile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer tok-expired-42")
+        .body(Body::from(r#"{"display_name":"Nadia","bio":"Rust dev"}"#))
+        .unwrap();
+    let expired_resp = app.oneshot(expired_req).await.unwrap();
+    assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

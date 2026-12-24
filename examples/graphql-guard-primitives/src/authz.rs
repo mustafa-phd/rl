@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{BlindedSessionRegistry, SessionRegistryError};
@@ -55,6 +56,15 @@ pub enum ActorRole {
     Admin,
 }
 
+/// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني ويفشل مغلقًا عند خطأ ساعة النظام.
+#[inline]
+fn current_unix_timestamp() -> Result<u64, GraphQlGuardError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| GraphQlGuardError::FieldUnauthorized)
+}
+
 /// سمة مختومة (`Sealed Trait`) للتحقق من جلسة `GraphQL` وإصدار [`ActorContext<'a>`] موثَّق بصفر تخصيصات.
 ///
 /// يمنع الختم عبر `mod sealed` أي حزمة خارجية من تنفيذ مدقّق مزوّر:
@@ -66,6 +76,14 @@ pub enum ActorRole {
 ///
 /// // ❌ خطأ ترجمة E0277: SessionVerifier سمة مختومة عبر mod sealed الخاص
 /// impl SessionVerifier for FakeVerifier {
+///     fn verify_actor_at<'a>(
+///         &'a self,
+///         _session_token: &str,
+///         _now_unix: u64,
+///     ) -> Result<ActorContext<'a>, GraphQlGuardError> {
+///         Err(GraphQlGuardError::FieldUnauthorized)
+///     }
+///
 ///     fn verify_actor<'a>(
 ///         &'a self,
 ///         _session_token: &str,
@@ -75,7 +93,14 @@ pub enum ActorRole {
 /// }
 /// ```
 pub trait SessionVerifier: sealed::Sealed {
-    /// يتحقق من رمز الجلسة ويعيد [`ActorContext<'a>`] مستعارًا من سلطة المصادقة بصفر تخصيصات كومة.
+    /// يتحقق من رمز الجلسة عند اللحظة الزمنية الصريحة `now_unix` ويعيد [`ActorContext<'a>`] مستعارًا بصفر تخصيصات كومة.
+    fn verify_actor_at<'a>(
+        &'a self,
+        session_token: &str,
+        now_unix: u64,
+    ) -> Result<ActorContext<'a>, GraphQlGuardError>;
+
+    /// يتحقق من رمز الجلسة مقابل وقت الساعة الجدارية الحالي ويعيد [`ActorContext<'a>`] مستعارًا بصفر تخصيصات كومة.
     fn verify_actor<'a>(
         &'a self,
         session_token: &str,
@@ -132,15 +157,16 @@ impl AuthIssuer {
         Ok(Self { sessions })
     }
 
-    /// يسجّل جلسة موثوقة بالمهلة الافتراضية دون نطاقات صلاحية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
+    /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي دون نطاقات صلاحية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
     pub fn register_session(
         &mut self,
         session_token: impl AsRef<str>,
         actor_id: impl Into<String>,
         role: ActorRole,
     ) -> Result<(), GraphQlGuardError> {
+        let now_unix = current_unix_timestamp()?;
         let ttl_secs = self.sessions.default_ttl_secs();
-        self.register_session_at(session_token, actor_id, role, 0, ttl_secs)
+        self.register_session_at(session_token, actor_id, role, now_unix, ttl_secs)
     }
 
     /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` دون نطاقات صلاحية.
@@ -162,7 +188,7 @@ impl AuthIssuer {
         )
     }
 
-    /// يسجّل جلسة موثوقة بالمهلة الافتراضية مع نطاقات صلاحية صادرة عن الخادم (يرفض النطاقات الفارغة بفشل مغلق).
+    /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي مع نطاقات صلاحية صادرة عن الخادم (يرفض النطاقات الفارغة بفشل مغلق).
     pub fn register_session_with_scopes<I, S>(
         &mut self,
         session_token: impl AsRef<str>,
@@ -174,8 +200,16 @@ impl AuthIssuer {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
+        let now_unix = current_unix_timestamp()?;
         let ttl_secs = self.sessions.default_ttl_secs();
-        self.register_session_with_scopes_at(session_token, actor_id, role, scopes, 0, ttl_secs)
+        self.register_session_with_scopes_at(
+            session_token,
+            actor_id,
+            role,
+            scopes,
+            now_unix,
+            ttl_secs,
+        )
     }
 
     /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` مع نطاقات صادرة عن الخادم.
@@ -265,11 +299,21 @@ impl sealed::Sealed for AuthIssuer {}
 
 impl SessionVerifier for AuthIssuer {
     #[inline]
+    fn verify_actor_at<'a>(
+        &'a self,
+        session_token: &str,
+        now_unix: u64,
+    ) -> Result<ActorContext<'a>, GraphQlGuardError> {
+        AuthIssuer::verify_actor_at(self, session_token, now_unix)
+    }
+
+    #[inline]
     fn verify_actor<'a>(
         &'a self,
         session_token: &str,
     ) -> Result<ActorContext<'a>, GraphQlGuardError> {
-        self.verify_actor_at(session_token, 0)
+        let now_unix = current_unix_timestamp()?;
+        AuthIssuer::verify_actor_at(self, session_token, now_unix)
     }
 }
 
@@ -341,13 +385,23 @@ impl<'a> ActorContext<'a> {
         }
     }
 
-    /// يُصدِر سياق فاعل مصادَق عليه عبر مدقّق جلسة مختوم ([`SessionVerifier`]) بصفر تخصيصات كومة.
+    /// يُصدِر سياق فاعل مصادَق عليه مقابل وقت الساعة الجدارية الحالي عبر مدقّق جلسة مختوم ([`SessionVerifier`]) بصفر تخصيصات كومة.
     #[inline]
     pub fn authenticate(
         session_token: &str,
         verifier: &'a impl SessionVerifier,
     ) -> Result<Self, GraphQlGuardError> {
         verifier.verify_actor(session_token)
+    }
+
+    /// يُصدِر سياق فاعل مصادَق عليه عند اللحظة الزمنية الصريحة `now_unix` عبر مدقّق جلسة مختوم ([`SessionVerifier`]) بصفر تخصيصات كومة.
+    #[inline]
+    pub fn authenticate_at(
+        session_token: &str,
+        verifier: &'a impl SessionVerifier,
+        now_unix: u64,
+    ) -> Result<Self, GraphQlGuardError> {
+        verifier.verify_actor_at(session_token, now_unix)
     }
 
     /// يعيد معرّف الفاعل للقراءة فقط (`None` للزائر غير المصادَق عليه).
@@ -777,5 +831,42 @@ mod tests {
         );
         assert_eq!(issuer.prune_expired_sessions(1_200), 1);
         assert!(issuer.is_empty());
+    }
+
+    #[test]
+    fn actor_context_authenticate_at_and_authenticate_enforce_session_ttl() {
+        let mut issuer = AuthIssuer::try_with_capacity(4, 60).unwrap();
+        issuer
+            .register_session_with_scopes_at(
+                "tok-gql-expiring",
+                "user-alice",
+                ActorRole::Member,
+                ["pii:read"],
+                1_000,
+                60,
+            )
+            .unwrap();
+
+        // Valid strictly before expires_at_unix (1_000 + 60 = 1_060)
+        let live = ActorContext::authenticate_at("tok-gql-expiring", &issuer, 1_059).unwrap();
+        assert_eq!(live.actor_id(), Some("user-alice"));
+        assert_eq!(live.role(), ActorRole::Member);
+        assert!(live.has_scope("pii:read"));
+
+        // Expired at exact boundary (now_unix == expires_at_unix) and afterwards
+        assert_eq!(
+            ActorContext::authenticate_at("tok-gql-expiring", &issuer, 1_060),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            ActorContext::authenticate_at("tok-gql-expiring", &issuer, 1_061),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+
+        // Default wall-clock authenticate must also reject sessions expired in the past
+        assert_eq!(
+            ActorContext::authenticate("tok-gql-expiring", &issuer),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
     }
 }

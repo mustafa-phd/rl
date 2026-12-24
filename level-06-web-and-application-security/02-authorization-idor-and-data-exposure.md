@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** نبدأ بفكرة تغليف المورد بحدود المستأجر (`TenantScoped<T>`)، ثم نوسّعها مع `Actor` المختوم و`Redacted<T>` وتصنيف محفّزات صيغ `TSV`/`CSV` (`classify_tsv_audit_cell`)، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
 
-- **التطبيق المرجعي المرافق:** راجع عزل المستأجرين `TenantScoped<T>` ورمز القدرة المختوم `Actor` (عبر `AuthIssuer` و`SessionVerifier` و`Actor::authenticate` بواجهات قراءة خاصة فقط) وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **التطبيق المرجعي المرافق:** راجع عزل المستأجرين `TenantScoped<T>` ورمز القدرة المختوم `Actor` (عبر `AuthIssuer` و`SessionVerifier` و`Actor::authenticate` / `Actor::authenticate_at` بمهلة صلاحية فعلية وواجهات قراءة خاصة فقط) وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## لماذا يغلق تغليف المورد (`TenantScoped<T>`) ثغرات `IDOR`/`BOLA`؟
@@ -30,35 +30,45 @@ println!("tenant 1 sees {:?}, tenant 2 sees {:?}", inv.get_for(1), inv.get_for(2
 
 نبني الدفاع على أربع خطوات متدرّجة: سكّ رمز قدرة مختوم للهوية (`Actor`)، ربط المورد بعزل المستأجر والمالك (`TenantScoped<T>`)، تصنيف محفّزات حقن صيغ `CSV`/`TSV`، وفصل مدخلات العميل عبر `DTO` صارم (`#[serde(deny_unknown_fields)]`).
 
-### 1) رمز قدرة مختوم للهوية (`auth::Actor`) لمنع تزوير `tenant_id`
+### 1) رمز قدرة مختوم للهوية (`auth::Actor`) بمهلة صلاحية (`TTL`) لمنع تزوير `tenant_id`
 
-لماذا لا نمرّر `tenant_id: u64` خامًا إلى دوال التفويض؟ لأن أي شيفرة قد تمرّر معرّفًا مقروءًا من جسم الطلب أو ترويسة خام. بدل ذلك نُنشئ `Actor` بحقول خاصة داخل وحدة `auth` مغلقة (`mod sealed`)، فلا يُسكّ إلا عبر `Actor::authenticate` مع مدقّق جلسات موثوق (`AuthIssuer`):
+لا يكفي إغلاق تزوير الهوية وحده؛ بل يجب إغلاق صلاحية الجلسة زمنيًا أيضًا. إذا مرّرنا `tenant_id: u64` خامًا إلى دوال التفويض فقد تقرأ أي شيفرة معرّفًا مزوَّرًا من جسم الطلب أو ترويسة خام، وإذا تحققنا من رمز الجلسة دون مقارنة الوقت الحالي بوقت الانتهاء (`expires_at_unix`) فستبقى الجلسات المسروقة أو المنتهية صالحة إلى الأبد.
+
+لذلك نبني `Actor` بحقول خاصة داخل وحدة `auth` مغلقة (`mod sealed`)، ونربط كل جلسة مسجّلة بلحظة انتهاء صريحة (`expires_at_unix`) بحيث لا يسكّ `Actor::authenticate_at` رمز القدرة إلا إذا كان الرمز معروفًا وكان الوقت الحالي أصغر تمامًا من لحظة الانتهاء (`now_unix < expires_at_unix`)؛ أما عند بلوغ الحد (`now_unix >= expires_at_unix`) فيُرفض الطلب بفشل مغلق (`None`):
 
 ```rust
 mod auth {
     use std::collections::HashMap;
     mod sealed { pub trait Sealed {} }
-    pub trait SessionVerifier: sealed::Sealed { fn verify(&self, tok: &str) -> Option<Actor>; }
+    pub trait SessionVerifier: sealed::Sealed {
+        fn verify_session_at(&self, tok: &str, now_unix: u64) -> Option<Actor>;
+    }
 
     #[derive(Clone, Copy)]
     pub struct Actor { tenant_id: u64, user_id: u64 }
     impl Actor {
-        pub fn authenticate(tok: &str, v: &impl SessionVerifier) -> Option<Self> { v.verify(tok) }
+        pub fn authenticate_at(tok: &str, v: &impl SessionVerifier, now_unix: u64) -> Option<Self> {
+            v.verify_session_at(tok, now_unix)
+        }
         pub const fn tenant_id(&self) -> u64 { self.tenant_id }
         pub const fn user_id(&self) -> u64 { self.user_id }
     }
-    pub struct AuthIssuer(pub HashMap<&'static str, (u64, u64)>);
+    pub struct AuthIssuer(pub HashMap<&'static str, (u64, u64, u64)>); // (tenant_id, user_id, expires_at_unix)
     impl sealed::Sealed for AuthIssuer {}
     impl SessionVerifier for AuthIssuer {
-        fn verify(&self, tok: &str) -> Option<Actor> {
-            self.0.get(tok).map(|&(tenant_id, user_id)| Actor { tenant_id, user_id })
+        fn verify_session_at(&self, tok: &str, now_unix: u64) -> Option<Actor> {
+            self.0
+                .get(tok)
+                .filter(|&&(_, _, expires_at)| now_unix < expires_at)
+                .map(|&(tenant_id, user_id, _)| Actor { tenant_id, user_id })
         }
     }
 }
 
-let issuer = auth::AuthIssuer(std::collections::HashMap::from([("tok-u10", (1, 10))]));
-let actor = auth::Actor::authenticate("tok-u10", &issuer).unwrap();
-assert!(auth::Actor::authenticate("forged", &issuer).is_none());
+let issuer = auth::AuthIssuer(std::collections::HashMap::from([("tok-u10", (1, 10, 1_060))]));
+let actor = auth::Actor::authenticate_at("tok-u10", &issuer, 1_059).unwrap();
+assert!(auth::Actor::authenticate_at("tok-u10", &issuer, 1_060).is_none()); // مرفوض عند لحظة الانتهاء تمامًا
+assert!(auth::Actor::authenticate_at("forged", &issuer, 1_059).is_none());
 println!("sealed actor: tenant={} user={}", actor.tenant_id(), actor.user_id());
 // sealed actor: tenant=1 user=10
 ```
@@ -163,11 +173,14 @@ impl AuthenticatedUser {
 }
 ```
 
-ولأننا لا نثق بترويسات خام مثل `x-user-id`، يستخرج `FromRequestParts<Arc<AuthIssuer>>` رمز `Authorization: Bearer <token>` ويمرّره إلى `Actor::authenticate` المختوم، فتصل هوية المستخدم الموثَّقة وحدها إلى معالج `update_profile`:
+ولأننا لا نثق بترويسات خام مثل `x-user-id` ولا نقبل جلسات منتهية الصلاحية، يستخرج `FromRequestParts<Arc<AuthIssuer>>` رمز `Authorization: Bearer <token>`، ثم يقرأ وقت الساعة الجدارية عبر `SystemTime::now().duration_since(UNIX_EPOCH)`.
+
+عند أي خطأ في ساعة النظام نطبّق **الفشل المغلق** (`401 Unauthorized`) بدل السقوط إلى `0`، ثم نمرّر الرمز والطابع الزمني إلى `Actor::authenticate_at` المختوم فتصل هوية المستخدم النشطة وحدها إلى `update_profile`:
 
 ```rust,ignore
 // [خارجي: يتطلب axum و level_06_web_security]
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use axum::{Json, extract::FromRequestParts, http::{StatusCode, header, request::Parts}};
 use level_06_web_security::access::{Actor, AuthIssuer};
 
@@ -177,7 +190,12 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
         let token = parts.headers.get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(StatusCode::UNAUTHORIZED)?;
-        let actor = Actor::authenticate(token, state.as_ref()).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| StatusCode::UNAUTHORIZED)?
+            .as_secs();
+        let actor = Actor::authenticate_at(token, state.as_ref(), now_unix)
+            .map_err(|_| StatusCode::UNAUTHORIZED)?;
         Ok(Self { actor })
     }
 }
@@ -214,7 +232,7 @@ println!("{cfg:?}");
 
 | الفئة | آلية الهجوم | مثال واقعي خطير | الدفاع المعماري في Rust |
 | --- | --- | --- | --- |
-| **`IDOR` / `BOLA`** (تفويض مستوى الكائن) | تغيير معرّف المورد (`GET /api/invoices/102` أو `PATCH /api/users/5/email`) للوصول لبيانات غيرك أو **الاستيلاء على الحساب (`IDOR → ATO`)** بتغيير بريد الضحية أو مفتاح الاستعادة | تعديل `user_id` في طلب إعادة تعيين كلمة المرور لتغيير كلمة مرور الضحية | **لا تثق بمعرّف المستخدم في المسار أو الجسم أو الترويسات الخام**؛ استخرج `Actor` عبر `Actor::authenticate` (`AuthIssuer`/`SessionVerifier`) واقرأ `actor.user_id()` و`actor.tenant_id()` في شرط `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
+| **`IDOR` / `BOLA`** (تفويض مستوى الكائن) | تغيير معرّف المورد (`GET /api/invoices/102` أو `PATCH /api/users/5/email`) للوصول لبيانات غيرك أو **الاستيلاء على الحساب (`IDOR → ATO`)** بتغيير بريد الضحية أو مفتاح الاستعادة | تعديل `user_id` في طلب إعادة تعيين كلمة المرور لتغيير كلمة مرور الضحية | **لا تثق بمعرّف المستخدم في المسار أو الترويسات الخام**؛ استخرج `Actor` عبر `Actor::authenticate_at` (`AuthIssuer`/`SessionVerifier`) بمهلة صلاحية، واستخدم `actor.user_id()` و`actor.tenant_id()` في `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
 | **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7` أو تغيير `GET` إلى `PUT/DELETE`) | استجابة `200 OK` لطلب `POST /api/v1/approve-payout` من حساب مستخدم عادي | تطبيق RBAC/ABAC عبر **مستخرج نوعي (`AdminPrincipal`)** أو طبقة `tower::Layer` ترفض افتراضيًا (**Deny-by-Default**) لكل مسار إداري |
 | **لوحة الإدارة غير المصادَق عليها** | الوصول لـ `/admin` أو `/internal/metrics` بسبب خطأ ترتيب الطبقات (`Middleware Ordering`) أو تطابق مسار جانبي (`/Admin` أو `/admin/` أو `/api/v1/admin`) | تطبيق طبقة المصادقة على `/api/*` ونسيان `/admin/*` أو تجاوزها بحالة الأحرف | تجميع مسارات الإدارة في `Router::new().nest("/admin", admin_routes.layer(require_admin))`؛ في Axum، كل `layer` تُطبَّق فقط على المسارات المُضافة **قبلها** |
 | **عزل المستأجرين (`Multi-Tenant`)** | قراءة بيانات منظمة أخرى (`Public Access to Any Org Data`) عند نسيان فلتر `tenant_id` أو تسريب مفاتيح التخزين المشتركة | تنزيل تقارير شركة منافسة بتمرير `org_id` مختلف في الاستعلام | تفعيل **PostgreSQL `RLS`** مع `SET LOCAL app.tenant_id` في كل معاملة + فرض `TenantScoped<T>`، وإرجاع **`404 Not Found`** خارجيًا (لا `403`) لمنع **Existence Oracle** مع تسجيل `CrossTenantDenied` في `SIEM` |

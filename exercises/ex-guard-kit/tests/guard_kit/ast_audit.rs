@@ -287,6 +287,22 @@ impl FromRequestParts<AppState> for RawExtractor {
     assert!(sess.iter().any(|f| f.kind == "session_refcell_audit_log"));
     assert_eq!(audit_provenance_structs(&parsed).len(), 1);
     assert_eq!(audit_from_request_parts_raw_headers(&parsed).len(), 1);
+
+    let verified_frp_src = r#"
+impl FromRequestParts<AppState> for VerifiedExtractor {
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ()> {
+        let _ = parts.headers.get("x-user-id");
+        let _ = Actor::authenticate_at("tok", state, 1_000);
+        Ok(VerifiedExtractor)
+    }
+}
+"#;
+    let verified_parsed =
+        ParsedSource::parse_preserving_tests(verified_frp_src).expect("parse verified frp src");
+    assert_eq!(
+        audit_from_request_parts_raw_headers(&verified_parsed).len(),
+        0
+    );
 }
 
 fn test_exercise_ast_inspection_and_batch_mode() {
