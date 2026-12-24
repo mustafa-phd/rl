@@ -199,10 +199,13 @@ PUB_UNIT_STRUCT_DECL_RE = re.compile(
     r"(?:;|\{\s*\}|\(\s*(?:pub(?:\([^)]*\))?\s+\(\s*\)\s*,?\s*)?\)\s*;)"
 )
 SEALED_IMPL_FOR_RE = re.compile(
-    r"\bimpl\s+(?:(?:[A-Za-z_]\w*::)*(?:sealed|private)|super)::Sealed\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
+    r"\bimpl\s+(?:(?:[A-Za-z_]\w*::)*(?:sealed|private)|super)::Sealed[A-Za-z0-9_]*\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
 )
 UNQUALIFIED_SEALED_IMPL_FOR_RE = re.compile(
-    r"\bimpl\s+Sealed\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
+    r"\bimpl\s+Sealed[A-Za-z0-9_]*\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
+)
+SEALED_MOD_TRAIT_DECL_RE = re.compile(
+    r"\b(?:pub(?:\([^)]*\))?\s+)?trait\s+([A-Z][A-Za-z0-9_]*)\b"
 )
 WEBHOOK_NONCE_PARAM_RE = re.compile(r"\bnonce\s*:")
 WEBHOOK_NONCE_IDENT_RE = re.compile(r"\bnonce\b")
@@ -1290,7 +1293,7 @@ def _verify_typestate_code(
                 name == "sealed"
                 or (
                     name == "private"
-                    and bool(re.search(r"\bpub\s+trait\s+Sealed\b", code[start:end]))
+                    and bool(SEALED_MOD_TRAIT_DECL_RE.search(code[start:end]))
                 )
             )
             and (
@@ -1351,10 +1354,26 @@ def _verify_typestate_code(
     # 3. Sealed typestate marker structs must use private-field tuple `pub struct Name(());`
     if check_sealed_unit_markers and has_generic_typestate_struct:
         sealed_impl_types = set(SEALED_IMPL_FOR_RE.findall(code))
+        discovered_sealed_traits: Set[str] = set()
+        sealed_mod_bodies: List[str] = []
         for mod_name, brace_start, brace_end in mod_spans:
             if mod_name in ("sealed", "private"):
                 mod_body = code[brace_start + 1 : brace_end - 1]
+                sealed_mod_bodies.append(mod_body)
                 sealed_impl_types.update(UNQUALIFIED_SEALED_IMPL_FOR_RE.findall(mod_body))
+                discovered_sealed_traits.update(SEALED_MOD_TRAIT_DECL_RE.findall(mod_body))
+        if discovered_sealed_traits:
+            trait_alt = "|".join(re.escape(t) for t in sorted(discovered_sealed_traits))
+            qual_re = re.compile(
+                rf"\bimpl\s+(?:(?:[A-Za-z_]\w*::)*(?:sealed|private)|super)::(?:{trait_alt})\s+"
+                r"for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
+            )
+            unqual_re = re.compile(
+                rf"\bimpl\s+(?:{trait_alt})\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{{"
+            )
+            sealed_impl_types.update(qual_re.findall(code))
+            for mod_body in sealed_mod_bodies:
+                sealed_impl_types.update(unqual_re.findall(mod_body))
         if sealed_impl_types:
             reported_markers: Set[str] = set()
             for um in PUB_UNIT_STRUCT_DECL_RE.finditer(code):
@@ -2066,10 +2085,28 @@ FROM_REQUEST_PARTS_IMPL_RE = re.compile(
 RUST_STRUCT_DECL_RE = re.compile(
     r"(?P<vis>\bpub(?:\s*\([^)]*\))?\s+)?\bstruct\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b"
 )
-SECURITY_TUPLE_STRUCT_PREFIX_RE = re.compile(
+SECURITY_STRUCT_PREFIX_RE = re.compile(
     r"^(?:Authenticated|Verified|Validated|Authorized)"
 )
+SECURITY_TUPLE_STRUCT_PREFIX_RE = SECURITY_STRUCT_PREFIX_RE
 PUB_FIELD_VIS_RE = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\b")
+_AUTH_FN_SIG_RE = re.compile(
+    r"\bfn\s+(?P<name>(?:authenticate|verify(?:_[a-z0-9_]+)?|login|sign_in|authorize(?:_[a-z0-9_]+)?))\s*(?:<[^>]*>)?\s*\("
+)
+_CALLER_EXPECTED_SECRET_PARAM_RE = re.compile(
+    r"\b(_?expected_(?:token|secret|password|passphrase|credential|key|api_key|mac|hmac|signature))\s*:"
+)
+_SESSION_IMPL_HEADER_RE = re.compile(
+    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*::)*Session(?:\s*<\s*(?P<state>[^>]+?)\s*>)?\s*(?:where\b[^{]*)?\{"
+)
+_SESSION_CTOR_FN_RE = re.compile(r"\bfn\s+(?P<name>new|new_unauthenticated|unauthenticated)\s*(?:<[^>]*>)?\s*\(")
+_ROLE_PARAM_RE = re.compile(r"\b[A-Za-z_]\w*\s*:\s*(?:[A-Za-z_]\w*::)*Role\b")
+_SESSION_STRUCT_HEADER_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(?P<name>(?:[A-Za-z0-9_]*Session))\b(?:\s*<[^>]*>)?\s*(?:where\b[^{;]*)?\{"
+)
+_REFCELL_VEC_STRING_RE = re.compile(
+    r"\b(?:(?:std|core)::cell::)?RefCell\s*<\s*Vec\s*<\s*String\s*>\s*>"
+)
 
 
 def _skip_balanced_delims(code: str, start_idx: int, open_ch: str, close_ch: str) -> Optional[int]:
@@ -2142,11 +2179,8 @@ def verify_auth_extractor_encapsulation_guardrails(
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject `pub` fields on `FromRequestParts` extractors and public security-prefixed tuple structs.
-
-    Plain named-field result structs that do not implement `FromRequestParts` (such as
-    `VerifiedApiKey` or `VerifiedGatewayRequest`) are intentionally allowed.
-    """
+    """Reject `pub` fields on `FromRequestParts` extractors and all public security-prefixed structs
+    (`Authenticated*`, `Verified*`, `Validated*`, `Authorized*`), both tuple and named-field."""
     code_no_literals = _mask_rust_literals(code)
     extractor_types = set(FROM_REQUEST_PARTS_IMPL_RE.findall(code_no_literals))
 
@@ -2195,12 +2229,11 @@ def verify_auth_extractor_encapsulation_guardrails(
             continue
 
         is_extractor = name in extractor_types
-        is_security_pub_tuple = (
+        is_security_pub_struct = (
             is_public_struct
-            and kind == "tuple"
-            and bool(SECURITY_TUPLE_STRUCT_PREFIX_RE.match(name))
+            and bool(SECURITY_STRUCT_PREFIX_RE.match(name))
         )
-        if not (is_extractor or is_security_pub_tuple):
+        if not (is_extractor or is_security_pub_struct):
             continue
 
         if _struct_body_has_pub_field(body):
@@ -2212,10 +2245,70 @@ def verify_auth_extractor_encapsulation_guardrails(
                 )
             else:
                 errors.append(
-                    f"{loc}: security-drift lint: public security tuple struct `{name}` "
+                    f"{loc}: security-drift lint: public security struct `{name}` "
                     "must not expose `pub` fields; keep inner fields private to prevent "
                     "external forgery"
                 )
+
+
+def verify_session_auth_security_drift_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Detect caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
+    on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
+    # 1. Caller-supplied expected secret parameters on auth/verify functions
+    for fm in _AUTH_FN_SIG_RE.finditer(code):
+        fn_name = fm.group("name")
+        open_paren = fm.end() - 1
+        close_paren = _skip_balanced_delims(code, open_paren, "(", ")")
+        if close_paren is None:
+            continue
+        params = code[open_paren + 1 : close_paren - 1]
+        pm = _CALLER_EXPECTED_SECRET_PARAM_RE.search(params)
+        if pm is not None:
+            param_name = pm.group(1)
+            errors.append(
+                f"{loc}: security-drift lint: auth/verify function `{fn_name}` must not accept "
+                f"caller-supplied expected secret parameter `{param_name}`; verify credentials "
+                "against an authoritative verifier/store instead"
+            )
+
+    # 2. Unauthenticated caller-supplied Role arguments on Session constructors
+    for im in _SESSION_IMPL_HEADER_RE.finditer(code):
+        state = (im.group("state") or "").strip()
+        if state and "Authenticated" in state and "Unauthenticated" not in state:
+            continue
+        impl_body = _extract_brace_body(code, im.end() - 1)
+        if impl_body is None:
+            continue
+        for cm in _SESSION_CTOR_FN_RE.finditer(impl_body):
+            ctor_name = cm.group("name")
+            open_paren = cm.end() - 1
+            close_paren = _skip_balanced_delims(impl_body, open_paren, "(", ")")
+            if close_paren is None:
+                continue
+            params = impl_body[open_paren + 1 : close_paren - 1]
+            if _ROLE_PARAM_RE.search(params):
+                errors.append(
+                    f"{loc}: security-drift lint: unauthenticated `Session::{ctor_name}` "
+                    "must not accept caller-supplied `Role`; assign authoritative roles only "
+                    "after credential verification"
+                )
+
+    # 3. Ephemeral RefCell<Vec<String>> audit log fields inside Session structs
+    for sm in _SESSION_STRUCT_HEADER_RE.finditer(code):
+        struct_name = sm.group("name")
+        body = _extract_brace_body(code, sm.end() - 1)
+        if body is None:
+            continue
+        if _REFCELL_VEC_STRING_RE.search(body):
+            errors.append(
+                f"{loc}: security-drift lint: `{struct_name}` must not embed an ephemeral "
+                "`RefCell<Vec<String>>` audit log field (makes Session `!Send + !Sync` and "
+                "drops audit history on drop); use an external `AuditSink` instead"
+            )
 
 
 def verify_rust_file_security_drift_guardrails(
@@ -2242,6 +2335,7 @@ def verify_rust_file_security_drift_guardrails(
     )
     verify_constant_time_helper_guardrails(code, rel.as_posix(), errors)
     verify_auth_extractor_encapsulation_guardrails(code, rel.as_posix(), errors)
+    verify_session_auth_security_drift_guardrails(code, rel.as_posix(), errors)
 
 
 def verify_jwt_claims_guardrails(
@@ -6090,6 +6184,40 @@ def verify_drill_harness_guard_coverage(
             )
 
 
+_EXERCISE_TEST_FALLBACK_RE = re.compile(
+    r"(?:\bmod\s+standalone_fallback\b|\bstandalone_fallback\s*::|#\s*\[\s*cfg\s*\(\s*not\s*\(\s*test\s*\)\s*\)\s*\])"
+)
+
+
+def verify_no_exercise_test_fallback_engines(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ban `standalone_fallback` modules and `#[cfg(not(test))]` engine branches in `exercises/ex-*/tests/`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        tests_dir = crate_dir / "tests"
+        if not tests_dir.is_dir():
+            continue
+        for rs_file in sorted(tests_dir.rglob("*.rs")):
+            if not rs_file.is_file():
+                continue
+            masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+            m = _EXERCISE_TEST_FALLBACK_RE.search(masked)
+            if m is not None:
+                rel = rs_file.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"{rel}: exercise-test-fallback lint: forbidden `{m.group(0).strip()}` "
+                    "dual/fallback test engine branch in `exercises/ex-*/tests/`; use a single "
+                    "`ex_guard_kit::ParsedSource` verifier unconditionally"
+                )
+
+
 def verify_drill_stub_rejection(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -9298,32 +9426,231 @@ def _iter_local_workspace_path_deps(
     return resolved_deps
 
 
+@dataclasses.dataclass
+class CrateSymbolIndex:
+    """Structured crate symbol index tracking visibility, deprecation, and enum variants."""
+
+    all_tokens: Set[str] = dataclasses.field(default_factory=set)
+    public_items: Set[str] = dataclasses.field(default_factory=set)
+    private_items: Set[str] = dataclasses.field(default_factory=set)
+    deprecated_items: Set[str] = dataclasses.field(default_factory=set)
+    enum_variants: Dict[str, Set[str]] = dataclasses.field(default_factory=dict)
+
+    def merge(self, other: "CrateSymbolIndex") -> None:
+        self.all_tokens.update(other.all_tokens)
+        self.public_items.update(other.public_items)
+        self.private_items.update(other.private_items)
+        self.deprecated_items.update(other.deprecated_items)
+        for enum_name, variants in other.enum_variants.items():
+            self.enum_variants.setdefault(enum_name, set()).update(variants)
+
+
+_RUST_ITEM_WITH_ATTRS_RE = re.compile(
+    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)*)"
+    r"(?P<vis>\bpub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:(?:default|const|async|unsafe)\s+)*"
+    r"(?:extern\s+)?"
+    r"(?P<kind>\b(?:fn|struct|enum|type|trait|const|static|mod)\b)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_RUST_PUB_USE_RE = re.compile(r"\bpub\s+use\s+(?P<tree>[^;]+);")
+_RUST_ENUM_HEADER_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?enum\s+(?P<name>[A-Z][A-Za-z0-9_]*)\b(?:\s*<[^>]*>)?\s*(?:where\b[^{;]*)?\{"
+)
+_RUST_TRAIT_OR_TRAIT_IMPL_HEADER_RE = re.compile(
+    r"(?:\bpub\s+(?:unsafe\s+)?trait\s+[A-Z][A-Za-z0-9_]*[^{;]*\{|\b(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+[^{;]*?\bfor\s+[^{;]*\{)"
+)
+_RUST_CFG_TEST_MOD_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*(?:test|kani)\s*\)\s*\]\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+)
+_RUST_DEPRECATED_ATTR_RE = re.compile(r"#\s*\[\s*deprecated\b")
+_RUST_TARGET_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*target_feature\b")
+_RUST_MACRO_EXPORT_RE = re.compile(
+    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)*)macro_rules!\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+)
+_RUST_LEADING_ATTRS_RE = re.compile(r"^(?:\s*#\s*\[[^\]]*\]\s*)*")
+_RUST_VARIANT_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+def _extract_pub_use_names(tree: str) -> Set[str]:
+    """Extract exported symbol names from a `pub use ...;` tree."""
+    names: Set[str] = set()
+    cleaned = tree.strip()
+    if not cleaned:
+        return names
+    # Handle nested braces `{A, B as C, inner::{D, self}}`
+    if "{" in cleaned:
+        open_idx = cleaned.find("{")
+        close_idx = _skip_balanced_delims(cleaned, open_idx, "{", "}")
+        if close_idx is not None:
+            inner = cleaned[open_idx + 1 : close_idx - 1]
+            for part in _split_top_level_commas(inner):
+                part = part.strip()
+                if not part:
+                    continue
+                if "{" in part:
+                    names.update(_extract_pub_use_names(part))
+                    continue
+                if " as " in part:
+                    alias = part.rsplit(" as ", 1)[1].strip()
+                    if alias != "_" and _CANDIDATE_IDENT_RE.fullmatch(alias):
+                        names.add(alias)
+                    continue
+                leaf = part.rsplit("::", 1)[-1].strip()
+                if leaf == "self":
+                    prefix = cleaned[:open_idx].rstrip(":").strip()
+                    parent = prefix.rsplit("::", 1)[-1].strip()
+                    if _CANDIDATE_IDENT_RE.fullmatch(parent):
+                        names.add(parent)
+                elif leaf != "*" and _CANDIDATE_IDENT_RE.fullmatch(leaf):
+                    names.add(leaf)
+        return names
+    if " as " in cleaned:
+        alias = cleaned.rsplit(" as ", 1)[1].strip()
+        if alias != "_" and _CANDIDATE_IDENT_RE.fullmatch(alias):
+            names.add(alias)
+        return names
+    leaf = cleaned.rsplit("::", 1)[-1].strip()
+    if leaf != "*" and _CANDIDATE_IDENT_RE.fullmatch(leaf):
+        names.add(leaf)
+    return names
+
+
+def _index_rust_source_into(
+    masked: str,
+    index: CrateSymbolIndex,
+    *,
+    track_visibility: bool,
+) -> None:
+    """Populate `CrateSymbolIndex` from comment/string-masked Rust source."""
+    index.all_tokens.update(_RUST_IDENT_TOKEN_RE.findall(masked))
+    for mm in _RUST_MACRO_EXPORT_RE.finditer(masked):
+        macro_name = mm.group("name")
+        macro_sym = f"{macro_name}!"
+        index.all_tokens.add(macro_sym)
+        attrs = mm.group("attrs") or ""
+        if track_visibility:
+            if _RUST_DEPRECATED_ATTR_RE.search(attrs):
+                index.deprecated_items.add(macro_sym)
+            if "macro_export" in attrs:
+                index.public_items.add(macro_sym)
+    for pm_name in _RUST_PROC_MACRO_DEF_RE.findall(masked):
+        pm_sym = f"{pm_name}!"
+        index.all_tokens.add(pm_sym)
+        if track_visibility:
+            index.public_items.add(pm_sym)
+
+    # Extract enum variants for all enums in the file
+    for em in _RUST_ENUM_HEADER_RE.finditer(masked):
+        enum_name = em.group("name")
+        body = _extract_brace_body(masked, em.end() - 1)
+        if body is None:
+            continue
+        variants = index.enum_variants.setdefault(enum_name, set())
+        for raw_entry in _split_top_level_commas(body):
+            entry = _RUST_LEADING_ATTRS_RE.sub("", raw_entry).strip()
+            if not entry:
+                continue
+            vm = _RUST_VARIANT_IDENT_RE.match(entry)
+            if vm is not None:
+                variants.add(vm.group(1))
+
+    if not track_visibility:
+        return
+
+    # Find spans that should not contribute private-only items:
+    # `#[cfg(test)] mod ... { ... }` and `pub trait ... { ... }` / `impl ... for ... { ... }`
+    cfg_test_spans: List[Tuple[int, int]] = []
+    for tm in _RUST_CFG_TEST_MOD_RE.finditer(masked):
+        bstart = tm.end() - 1
+        bend = _extract_brace_span(masked, bstart)
+        cfg_test_spans.append((bstart, bend))
+
+    trait_impl_spans: List[Tuple[int, int]] = []
+    for tim in _RUST_TRAIT_OR_TRAIT_IMPL_HEADER_RE.finditer(masked):
+        bstart = tim.end() - 1
+        bend = _extract_brace_span(masked, bstart)
+        trait_impl_spans.append((bstart, bend))
+
+    def _in_spans(pos: int, spans: List[Tuple[int, int]]) -> bool:
+        return any(s < pos < e for s, e in spans)
+
+    # Track `pub use` re-exports
+    for um in _RUST_PUB_USE_RE.finditer(masked):
+        if _in_spans(um.start(), cfg_test_spans):
+            continue
+        index.public_items.update(_extract_pub_use_names(um.group("tree")))
+
+    # Collect outer `fn` body spans so local helper items inside function bodies
+    # (e.g. local RAII `struct DeallocGuard`) are not misclassified as module-level private items.
+    fn_body_spans: List[Tuple[int, int]] = []
+    for fm in re.finditer(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>]*>)?\s*\(", masked):
+        if _in_spans(fm.start(), fn_body_spans):
+            continue
+        open_paren = fm.end() - 1
+        close_paren = _skip_balanced_delims(masked, open_paren, "(", ")")
+        if close_paren is None:
+            continue
+        brace_pos = masked.find("{", close_paren)
+        semi_pos = masked.find(";", close_paren)
+        if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
+            continue
+        bend = _extract_brace_span(masked, brace_pos)
+        fn_body_spans.append((brace_pos, bend))
+
+    # Track item visibility and `#[deprecated]` attributes
+    for im in _RUST_ITEM_WITH_ATTRS_RE.finditer(masked):
+        pos = im.start("kind")
+        if _in_spans(pos, cfg_test_spans) or _in_spans(pos, fn_body_spans):
+            continue
+        attrs = im.group("attrs") or ""
+        vis = (im.group("vis") or "").strip()
+        kind = im.group("kind")
+        name = im.group("name")
+        is_deprecated = bool(_RUST_DEPRECATED_ATTR_RE.search(attrs))
+        is_pub = vis.startswith("pub")
+
+        if is_deprecated:
+            index.deprecated_items.add(name)
+        if is_pub:
+            index.public_items.add(name)
+        elif kind in ("fn", "type", "const") and _in_spans(pos, trait_impl_spans):
+            # Associated items inside `pub trait` or `impl Trait for Type` are public.
+            index.public_items.add(name)
+        elif kind == "mod":
+            # Private internal submodules (e.g. `mod sync`) may be referenced as path prefixes.
+            continue
+        elif kind == "fn" and _RUST_TARGET_FEATURE_ATTR_RE.search(attrs):
+            # Arch-specific `#[target_feature]` SIMD kernels are documented internal kernels.
+            continue
+        else:
+            index.private_items.add(name)
+
+
 def _collect_rust_dir_symbols(
     crate_dir: pathlib.Path,
     subdirs: Sequence[str],
-) -> Set[str]:
-    symbols: Set[str] = set()
+) -> CrateSymbolIndex:
+    index = CrateSymbolIndex()
     for subdir_name in subdirs:
         subdir = crate_dir / subdir_name
         if not subdir.is_dir():
             continue
+        track_vis = subdir_name == "src"
         for rs_file in sorted(subdir.rglob("*.rs")):
             if not rs_file.is_file():
                 continue
             if _CANDIDATE_IDENT_RE.fullmatch(rs_file.stem):
-                symbols.add(rs_file.stem)
+                index.all_tokens.add(rs_file.stem)
+                if track_vis:
+                    index.public_items.add(rs_file.stem)
             masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
-            symbols.update(_RUST_IDENT_TOKEN_RE.findall(masked))
-            for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
-                symbols.add(f"{macro_name}!")
-            for pm_name in _RUST_PROC_MACRO_DEF_RE.findall(masked):
-                symbols.add(f"{pm_name}!")
-    return symbols
+            _index_rust_source_into(masked, index, track_visibility=track_vis)
+    return index
 
 
-def collect_exercise_crate_symbols(crate_dir: pathlib.Path) -> Set[str]:
-    """Index Rust identifier and declarative macro tokens from `src/**/*.rs` and `tests/**/*.rs`
-    after stripping comments and string/char literals."""
+def collect_exercise_crate_symbols(crate_dir: pathlib.Path) -> CrateSymbolIndex:
+    """Index Rust symbols from `src/**/*.rs` and `tests/**/*.rs` into a structured `CrateSymbolIndex`."""
     return _collect_rust_dir_symbols(crate_dir, ("src", "tests"))
 
 
@@ -9331,36 +9658,37 @@ def collect_example_crate_symbols(
     crate_dir: pathlib.Path,
     repo_root: Optional[pathlib.Path] = None,
     _visited: Optional[Set[pathlib.Path]] = None,
-) -> Set[str]:
+) -> CrateSymbolIndex:
     """Index Rust symbols across `src/`, `tests/`, `examples/`, `benches/`, and `formal/`
     plus transitively linked sibling `examples/*` workspace path dependencies."""
     resolved = crate_dir.resolve()
     visited = _visited if _visited is not None else set()
     if resolved in visited:
-        return set()
+        return CrateSymbolIndex()
     visited.add(resolved)
 
-    symbols = _collect_rust_dir_symbols(
+    index = _collect_rust_dir_symbols(
         crate_dir, ("src", "tests", "examples", "benches", "formal")
     )
     crate_ident = crate_dir.name.replace("-", "_")
     if _CANDIDATE_IDENT_RE.fullmatch(crate_ident):
-        symbols.add(crate_ident)
+        index.all_tokens.add(crate_ident)
+        index.public_items.add(crate_ident)
     if repo_root is not None:
         for dep_dir in _iter_local_workspace_path_deps(crate_dir, repo_root):
-            symbols.update(collect_example_crate_symbols(dep_dir, repo_root, visited))
-    return symbols
+            index.merge(collect_example_crate_symbols(dep_dir, repo_root, visited))
+    return index
 
 
 def _get_exercise_crate_symbols(
     repo_root: pathlib.Path,
     crate_name: str,
-    cache: Optional[Dict[str, Set[str]]] = None,
-) -> Set[str]:
+    cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+) -> CrateSymbolIndex:
     if cache is not None and crate_name in cache:
         return cache[crate_name]
     crate_dir = repo_root / "exercises" / crate_name
-    syms = collect_exercise_crate_symbols(crate_dir) if crate_dir.is_dir() else set()
+    syms = collect_exercise_crate_symbols(crate_dir) if crate_dir.is_dir() else CrateSymbolIndex()
     if cache is not None:
         cache[crate_name] = syms
     return syms
@@ -9369,15 +9697,15 @@ def _get_exercise_crate_symbols(
 def _get_example_crate_symbols(
     repo_root: pathlib.Path,
     crate_name: str,
-    cache: Optional[Dict[str, Set[str]]] = None,
-) -> Set[str]:
+    cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+) -> CrateSymbolIndex:
     if cache is not None and crate_name in cache:
         return cache[crate_name]
     crate_dir = repo_root / "examples" / crate_name
     syms = (
         collect_example_crate_symbols(crate_dir, repo_root=repo_root)
         if crate_dir.is_dir()
-        else set()
+        else CrateSymbolIndex()
     )
     if cache is not None:
         cache[crate_name] = syms
@@ -9446,12 +9774,49 @@ def _extract_candidate_rust_symbols(
     return candidates
 
 
-def _symbol_exists_in_crate(symbol: str, crate_symbols: Set[str]) -> bool:
+def _symbol_exists_in_crate(
+    symbol: str,
+    crate_symbols: CrateSymbolIndex,
+    *,
+    strict_visibility: bool = True,
+) -> bool:
+    def _is_rejected_visibility(name: str) -> bool:
+        if not strict_visibility:
+            return False
+        if name in crate_symbols.deprecated_items:
+            return True
+        if name in crate_symbols.private_items and name not in crate_symbols.public_items:
+            return True
+        return False
+
     if symbol.endswith("!"):
-        return symbol in crate_symbols
+        if symbol not in crate_symbols.all_tokens:
+            return False
+        return not _is_rejected_visibility(symbol)
+
     if "::" in symbol:
-        return all(part in crate_symbols for part in symbol.split("::"))
-    return symbol in crate_symbols
+        parts = symbol.split("::")
+        if not all(part in crate_symbols.all_tokens for part in parts):
+            return False
+        for lhs, rhs in zip(parts, parts[1:]):
+            if lhs in crate_symbols.enum_variants:
+                # Enforce strict variant ownership for UpperCamelCase variant names.
+                if rhs and rhs[0].isupper() and not rhs.isupper():
+                    if rhs not in crate_symbols.enum_variants[lhs]:
+                        return False
+        if strict_visibility:
+            for idx, part in enumerate(parts):
+                # Allow variant names on a known enum without requiring them in public_items
+                if idx > 0 and parts[idx - 1] in crate_symbols.enum_variants:
+                    if part in crate_symbols.enum_variants[parts[idx - 1]]:
+                        continue
+                if _is_rejected_visibility(part):
+                    return False
+        return True
+
+    if symbol not in crate_symbols.all_tokens:
+        return False
+    return not _is_rejected_visibility(symbol)
 
 
 def _extract_linked_exercise_crates(
@@ -9499,7 +9864,7 @@ def verify_starter_lab_symbol_parity(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
-    crate_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+    crate_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
     """Verify backticked crate-local Rust symbols in `Starter Lab` callouts exist in the
     linked `exercises/<crate>/` crate."""
@@ -9518,12 +9883,12 @@ def verify_starter_lab_symbol_parity(
     def _check_line_symbols(line_no: int, line_text: str, target_crates: Sequence[str]) -> None:
         if not target_crates:
             return
-        union_syms: Set[str] = set()
+        union_syms = CrateSymbolIndex()
         for crate_name in target_crates:
-            union_syms.update(_get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache))
+            union_syms.merge(_get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache))
         crate_label = ", ".join(target_crates)
         for sym in _extract_candidate_rust_symbols(line_text):
-            if not _symbol_exists_in_crate(sym, union_syms):
+            if not _symbol_exists_in_crate(sym, union_syms, strict_visibility=False):
                 errors.append(
                     f"{rel}:{line_no}: exercise-symbol-drift lint: Starter Lab references "
                     f"`{sym}` which was not found in linked exercise crate `{crate_label}`"
@@ -9582,7 +9947,7 @@ def verify_starter_lab_symbol_parity(
 def verify_exercise_readme_symbol_parity(
     repo_root: pathlib.Path,
     errors: List[str],
-    crate_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+    crate_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
     """Verify backticked crate-local Rust symbols in the fix-list column of
     `exercises/README.md` exist in the corresponding exercise crate."""
@@ -9607,7 +9972,7 @@ def verify_exercise_readme_symbol_parity(
         crate_syms = _get_exercise_crate_symbols(repo_root, crate_name, crate_symbols_cache)
         fix_list_cell = cells[3]
         for sym in _extract_candidate_rust_symbols(fix_list_cell):
-            if not _symbol_exists_in_crate(sym, crate_syms):
+            if not _symbol_exists_in_crate(sym, crate_syms, strict_visibility=False):
                 errors.append(
                     f"exercises/README.md:{line_no}: exercise-symbol-drift lint: fix-list column "
                     f"references `{sym}` which was not found in exercise crate `{crate_name}`"
@@ -9684,11 +10049,12 @@ def verify_example_link_symbol_parity(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
-    example_symbols_cache: Optional[Dict[str, Set[str]]] = None,
-    exercise_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+    example_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    exercise_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
     """Verify backticked crate-local Rust symbols on lesson lines linking to `examples/<crate>`
-    exist in the linked example crate (including workspace path deps) or inline lesson Rust blocks."""
+    exist as non-deprecated public items in the linked example crate (including workspace path deps)
+    or inline lesson Rust blocks."""
     rel = file_path.relative_to(repo_root)
     if (
         len(rel.parts) != 2
@@ -9703,34 +10069,62 @@ def verify_example_link_symbol_parity(
         example_crates = _extract_linked_example_crates(line, file_path, repo_root)
         if not example_crates:
             continue
-        allowed_syms: Set[str] = set(lesson_rust_syms)
+        allowed_syms = CrateSymbolIndex()
         for crate_name in example_crates:
-            allowed_syms.update(
+            allowed_syms.merge(
                 _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
             )
         exercise_crates, _ = _extract_linked_exercise_crates(line, file_path, repo_root)
         for ex_crate in exercise_crates:
-            allowed_syms.update(
+            allowed_syms.merge(
                 _get_exercise_crate_symbols(repo_root, ex_crate, exercise_symbols_cache)
             )
+        # Inline lesson Rust blocks provide local symbols only when not private-only/deprecated in the crate.
+        allowed_syms.all_tokens.update(lesson_rust_syms)
         crate_label = ", ".join(example_crates)
         for sym in _extract_candidate_rust_symbols(
             line, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
         ):
-            if not _symbol_exists_in_crate(sym, allowed_syms):
+            if not _symbol_exists_in_crate(sym, allowed_syms, strict_visibility=True):
                 errors.append(
                     f"{rel}:{line_no}: example-symbol-drift lint: line references `{sym}` "
-                    f"which was not found in linked example crate `{crate_label}`"
+                    f"which is missing, private-only, deprecated, or has an invalid enum variant "
+                    f"in linked example crate `{crate_label}`"
                 )
+
+
+def _crate_optional_non_default_features(crate_dir: pathlib.Path) -> List[str]:
+    """Return optional non-default public features declared in `crate_dir/Cargo.toml` `[features]`."""
+    manifest = crate_dir / "Cargo.toml"
+    if not manifest.is_file():
+        return []
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, OSError):
+        return []
+    raw_features = data.get("features")
+    if not isinstance(raw_features, dict):
+        return []
+    raw_default = raw_features.get("default")
+    default_feats = set(raw_default) if isinstance(raw_default, list) else set()
+    return [
+        feat
+        for feat in raw_features
+        if feat != "default"
+        and feat not in default_feats
+        and not feat.startswith("test-")
+    ]
 
 
 def verify_examples_readme_symbol_parity(
     repo_root: pathlib.Path,
     errors: List[str],
-    example_symbols_cache: Optional[Dict[str, Set[str]]] = None,
+    example_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
     """Verify backticked crate-local Rust symbols in `examples/README.md` table rows exist
-    in the corresponding `examples/<crate>/` workspace member."""
+    as non-deprecated public items in the corresponding `examples/<crate>/` workspace member,
+    and require `--all-features` in the milestone `cargo test` column when optional non-default
+    features exist."""
     readme_path = repo_root / "examples" / "README.md"
     if not readme_path.is_file():
         return
@@ -9747,17 +10141,29 @@ def verify_examples_readme_symbol_parity(
         if crate_m is None:
             continue
         crate_name = crate_m.group(1)
-        if not (repo_root / "examples" / crate_name).is_dir():
+        crate_dir = repo_root / "examples" / crate_name
+        if not crate_dir.is_dir():
             continue
         crate_syms = _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
         desc_cell = cells[2]
         for sym in _extract_candidate_rust_symbols(
             desc_cell, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
         ):
-            if not _symbol_exists_in_crate(sym, crate_syms):
+            if not _symbol_exists_in_crate(sym, crate_syms, strict_visibility=True):
                 errors.append(
                     f"examples/README.md:{line_no}: example-symbol-drift lint: table row "
-                    f"references `{sym}` which was not found in example crate `{crate_name}`"
+                    f"references `{sym}` which is missing, private-only, deprecated, or has an "
+                    f"invalid enum variant in example crate `{crate_name}`"
+                )
+        if len(cells) >= 4:
+            cmd_cell = cells[3]
+            opt_features = _crate_optional_non_default_features(crate_dir)
+            if opt_features and "cargo test" in cmd_cell and "--all-features" not in cmd_cell:
+                feat_list = ", ".join(sorted(opt_features))
+                errors.append(
+                    f"examples/README.md:{line_no}: example-features-drift lint: crate "
+                    f"`{crate_name}` defines optional non-default feature(s) ({feat_list}) "
+                    "but its milestone `cargo test` command omits `--all-features`"
                 )
 
 
@@ -11995,8 +12401,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     errors: List[str] = []
     heading_cache: Dict[pathlib.Path, Set[str]] = {}
-    exercise_symbol_cache: Dict[str, Set[str]] = {}
-    example_symbol_cache: Dict[str, Set[str]] = {}
+    exercise_symbol_cache: Dict[str, CrateSymbolIndex] = {}
+    example_symbol_cache: Dict[str, CrateSymbolIndex] = {}
     run_standard = not args.miri_only
     run_miri = args.miri or args.miri_only
     crate_features_map = collect_crate_features_map(repo_root) if run_standard else {}
@@ -12206,6 +12612,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
                 verify_cross_level_drill_anti_spoilers(repo_root, errors)
                 verify_drill_harness_guard_coverage(repo_root, errors)
+                verify_no_exercise_test_fallback_engines(repo_root, errors)
                 verify_embedded_drill_solutions_and_l05_anti_spoilers(
                     repo_root, errors, tmp_dir=tmp_dir
                 )
