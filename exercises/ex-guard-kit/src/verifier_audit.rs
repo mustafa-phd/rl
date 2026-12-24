@@ -257,65 +257,92 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
     }
 }
 
-fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) -> bool {
-    node.supertraits.iter().any(|bound| {
-        if let syn::TypeParamBound::Trait(tb) = bound {
-            let Some(last) = tb.path.segments.last() else {
-                return false;
-            };
-            if last.ident != "Sealed" {
-                return false;
-            }
-            let segs: Vec<String> = tb
-                .path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            if segs.len() >= 2 {
-                let mod_name = &segs[segs.len() - 2];
-                return parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
-                    && !file_publicly_reexports_sealed(
-                        parsed.file(),
-                        std::slice::from_ref(mod_name),
-                        "Sealed",
-                    );
-            }
-            // Bare `Sealed`: require a private sealing module defining `pub trait Sealed`,
-            // reject any non-private/top-level `pub trait Sealed`, and reject any public
-            // re-export of `Sealed` or glob re-export of the sealing module.
+fn type_is_self(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => type_is_self(&g.elem),
+        Type::Paren(p) => type_is_self(&p.elem),
+        Type::Path(tp) => tp.qself.is_none() && tp.path.is_ident("Self"),
+        _ => false,
+    }
+}
+
+fn bound_is_private_sealed(parsed: &ParsedSource, bound: &syn::TypeParamBound) -> bool {
+    if let syn::TypeParamBound::Trait(tb) = bound {
+        let Some(last) = tb.path.segments.last() else {
+            return false;
+        };
+        if last.ident != "Sealed" {
+            return false;
+        }
+        let segs: Vec<String> = tb
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        if segs.len() >= 2 {
+            let mod_name = &segs[segs.len() - 2];
+            return parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
+                && !file_publicly_reexports_sealed(
+                    parsed.file(),
+                    std::slice::from_ref(mod_name),
+                    "Sealed",
+                );
+        }
+        // Bare `Sealed`: require a private sealing module defining `pub trait Sealed`,
+        // reject any non-private/top-level `pub trait Sealed`, and reject any public
+        // re-export of `Sealed` or glob re-export of the sealing module.
+        let private_mods = collect_private_mods_with_pub_trait(parsed.file(), "Sealed");
+        !file_has_outer_pub_trait(parsed.file(), "Sealed")
+            && !private_mods.is_empty()
+            && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
+            && !file_publicly_reexports_sealed(parsed.file(), &private_mods, "Sealed")
+    } else {
+        let compact: String = bound
+            .to_token_stream()
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if compact == "Sealed" {
             let private_mods = collect_private_mods_with_pub_trait(parsed.file(), "Sealed");
             !file_has_outer_pub_trait(parsed.file(), "Sealed")
                 && !private_mods.is_empty()
                 && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
                 && !file_publicly_reexports_sealed(parsed.file(), &private_mods, "Sealed")
+        } else if let Some(prefix) = compact.strip_suffix("::Sealed")
+            && let Some(mod_name) = prefix.rsplit("::").next()
+            && !mod_name.is_empty()
+        {
+            parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
+                && !file_publicly_reexports_sealed(parsed.file(), &[mod_name.to_owned()], "Sealed")
         } else {
-            let compact: String = bound
-                .to_token_stream()
-                .to_string()
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            if compact == "Sealed" {
-                let private_mods = collect_private_mods_with_pub_trait(parsed.file(), "Sealed");
-                !file_has_outer_pub_trait(parsed.file(), "Sealed")
-                    && !private_mods.is_empty()
-                    && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
-                    && !file_publicly_reexports_sealed(parsed.file(), &private_mods, "Sealed")
-            } else if let Some(prefix) = compact.strip_suffix("::Sealed")
-                && let Some(mod_name) = prefix.rsplit("::").next()
-                && !mod_name.is_empty()
-            {
-                parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
-                    && !file_publicly_reexports_sealed(
-                        parsed.file(),
-                        &[mod_name.to_owned()],
-                        "Sealed",
-                    )
-            } else {
-                false
-            }
+            false
         }
+    }
+}
+
+fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) -> bool {
+    if node
+        .supertraits
+        .iter()
+        .any(|bound| bound_is_private_sealed(parsed, bound))
+    {
+        return true;
+    }
+
+    node.generics.where_clause.as_ref().is_some_and(|wc| {
+        wc.predicates.iter().any(|pred| {
+            matches!(
+                pred,
+                syn::WherePredicate::Type(pt)
+                    if type_is_self(&pt.bounded_ty)
+                        && pt
+                            .bounds
+                            .iter()
+                            .any(|bound| bound_is_private_sealed(parsed, bound))
+            )
+        })
     })
 }
 

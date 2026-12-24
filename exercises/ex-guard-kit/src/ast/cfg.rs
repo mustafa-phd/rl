@@ -303,7 +303,8 @@ pub(crate) fn parse_cfg_attr_tokens(tokens: TokenStream) -> Result<(CfgExpr, Vec
         .map_err(|err| format!("انتهاك صياغة سمة `cfg_attr(...)`: {err}"))
 }
 
-/// يتحقق من سلامة سمة `#[cfg(...)]` أو `#[cfg_attr(...)]` بشكل عودي بعمق محدود.
+/// يتحقق من سلامة سمة `#[cfg(...)]` أو `#[cfg_attr(...)]` بشكل عودي بعمق محدود
+/// ويقيّم كل سمة `cfg(...)` ناتجة وفق منطق Kleene ثلاثي القيم مع الإغلاق الآمن.
 fn validate_single_cfg_or_cfg_attr(attr: &Attribute) -> Result<Option<CfgOutcome>, String> {
     if attr.path().is_ident("cfg") {
         let Meta::List(list) = &attr.meta else {
@@ -317,13 +318,18 @@ fn validate_single_cfg_or_cfg_attr(attr: &Attribute) -> Result<Option<CfgOutcome
     }
 
     if attr.path().is_ident("cfg_attr") {
-        validate_cfg_attr_meta(&attr.meta, 0)?;
+        let outcome = validate_cfg_attr_meta(&attr.meta, CfgOutcome::ALWAYS_TRUE, 0)?;
+        return Ok(Some(outcome));
     }
 
     Ok(None)
 }
 
-fn validate_cfg_attr_meta(meta: &Meta, depth: usize) -> Result<(), String> {
+fn validate_cfg_attr_meta(
+    meta: &Meta,
+    accumulated_pred: CfgOutcome,
+    depth: usize,
+) -> Result<CfgOutcome, String> {
     if depth >= MAX_ATTR_UNWRAP_DEPTH {
         return Err(format!(
             "انتهاك عمق `cfg_attr`: تجاوز تداخل `cfg_attr` الحد الأقصى ({MAX_ATTR_UNWRAP_DEPTH})."
@@ -335,10 +341,14 @@ fn validate_cfg_attr_meta(meta: &Meta, depth: usize) -> Result<(), String> {
                 .to_string(),
         );
     };
-    let (_pred, nested_metas) = parse_cfg_attr_tokens(list.tokens.clone())?;
+    let (pred, nested_metas) = parse_cfg_attr_tokens(list.tokens.clone())?;
+    let next_pred = accumulated_pred.and(pred.eval_both());
+    let mut combined = CfgOutcome::ALWAYS_TRUE;
+
     for nested in &nested_metas {
         if nested.path().is_ident("cfg_attr") {
-            validate_cfg_attr_meta(nested, depth + 1)?;
+            let nested_outcome = validate_cfg_attr_meta(nested, next_pred, depth + 1)?;
+            combined = combined.and(nested_outcome);
         } else if nested.path().is_ident("cfg") {
             let Meta::List(cfg_list) = nested else {
                 return Err(
@@ -346,10 +356,26 @@ fn validate_cfg_attr_meta(meta: &Meta, depth: usize) -> Result<(), String> {
                         .to_string(),
                 );
             };
-            let _ = CfgExpr::parse_tokens(cfg_list.tokens.clone())?;
+            let inner_expr = CfgExpr::parse_tokens(cfg_list.tokens.clone())?;
+            let inner_outcome = inner_expr.eval_both();
+
+            if (next_pred.prod == TriBool::Unknown && inner_outcome.prod == TriBool::False)
+                || (next_pred.test == TriBool::Unknown && inner_outcome.test == TriBool::False)
+            {
+                return Err(
+                    "انتهاك شرط الترجمة (`#[cfg_attr(...)]`): يُمنع إصدار `cfg(...)` مُعطِّل تحت شرط `cfg_attr` غير محسوم (`Unknown`) لمنع الكتل التمويهية وتقسيم الإنتاج/الاختبار."
+                        .to_string(),
+                );
+            }
+
+            let effective = CfgOutcome {
+                prod: next_pred.prod.not().or(inner_outcome.prod),
+                test: next_pred.test.not().or(inner_outcome.test),
+            };
+            combined = combined.and(effective);
         }
     }
-    Ok(())
+    Ok(combined)
 }
 
 /// يفحص جميع سمات `#[cfg(...)]` و`#[cfg_attr(...)]` على عقدة واحدة ويعيد النتيجة المجمّعة لـ `cfg`.
