@@ -151,13 +151,74 @@ pub fn decode_grpc_web_frames(
 }
 
 /// سياسة `CORS` الكاملة المطلوبة لعمل عملاء `gRPC-Web` في المتصفح (`Preflight` + `Expose-Headers`).
+///
+/// الحقول خاصة لفرض التحقق من سلامة السياسة عند البناء عبر [`GrpcWebCorsPolicy::try_new`]:
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::grpc_web::GrpcWebCorsPolicy;
+///
+/// // ❌ خطأ ترجمة E0451: حقول GrpcWebCorsPolicy خاصة ولا يمكن بناؤها مباشرة
+/// let _forged = GrpcWebCorsPolicy {
+///     allow_origin: "*".to_string(),
+///     allow_credentials: true,
+///     allow_methods: vec![],
+///     allow_headers: vec![],
+///     expose_headers: vec![],
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrpcWebCorsPolicy {
-    pub allow_origin: String,
-    pub allow_credentials: bool,
-    pub allow_methods: Vec<String>,
-    pub allow_headers: Vec<String>,
-    pub expose_headers: Vec<String>,
+    allow_origin: String,
+    allow_credentials: bool,
+    allow_methods: Vec<String>,
+    allow_headers: Vec<String>,
+    expose_headers: Vec<String>,
+}
+
+impl GrpcWebCorsPolicy {
+    /// ينشئ سياسة `CORS` لـ `gRPC-Web` بعد التحقق الكامل منها عبر [`validate_grpc_web_cors`].
+    pub fn try_new(
+        allow_origin: impl Into<String>,
+        allow_credentials: bool,
+        allow_methods: Vec<String>,
+        allow_headers: Vec<String>,
+        expose_headers: Vec<String>,
+    ) -> Result<Self, GrpcWebError> {
+        let policy = Self {
+            allow_origin: allow_origin.into(),
+            allow_credentials,
+            allow_methods,
+            allow_headers,
+            expose_headers,
+        };
+        validate_grpc_web_cors(&policy)?;
+        Ok(policy)
+    }
+
+    /// يعيد قيمة `Access-Control-Allow-Origin`.
+    pub fn allow_origin(&self) -> &str {
+        &self.allow_origin
+    }
+
+    /// يعيد ما إذا كانت بيانات الاعتماد مفعَّلة.
+    pub const fn allow_credentials(&self) -> bool {
+        self.allow_credentials
+    }
+
+    /// يعيد قائمة طرق HTTP المسموحة.
+    pub fn allow_methods(&self) -> &[String] {
+        &self.allow_methods
+    }
+
+    /// يعيد قائمة ترويسات الطلب المسموحة.
+    pub fn allow_headers(&self) -> &[String] {
+        &self.allow_headers
+    }
+
+    /// يعيد قائمة ترويسات الاستجابة المكشوفة للمتصفح.
+    pub fn expose_headers(&self) -> &[String] {
+        &self.expose_headers
+    }
 }
 
 /// يتحقق من سلامة سياسة `CORS` لـ `gRPC-Web`:
@@ -344,83 +405,109 @@ mod tests {
         );
         assert!(GrpcWebContentType::parse("application/json").is_err());
 
-        let valid_cors = || GrpcWebCorsPolicy {
-            allow_origin: "https://app.example.com".into(),
-            allow_credentials: true,
-            allow_methods: vec!["post".into(), "OPTIONS".into()],
-            allow_headers: vec![
+        let default_methods = || vec!["post".into(), "OPTIONS".into()];
+        let default_headers = || {
+            vec![
                 "X-Grpc-Web".into(),
                 " content-type ".into(),
                 "x-user-agent".into(),
                 "grpc-timeout".into(),
-            ],
-            expose_headers: vec![
+            ]
+        };
+        let default_expose = || {
+            vec![
                 "Grpc-Status".into(),
                 " grpc-message ".into(),
                 "grpc-status-details-bin".into(),
-            ],
+            ]
         };
-        assert_eq!(validate_grpc_web_cors(&valid_cors()), Ok(()));
 
-        let missing_post = GrpcWebCorsPolicy {
-            allow_methods: vec!["GET".into(), "OPTIONS".into()],
-            ..valid_cors()
-        };
+        let valid = GrpcWebCorsPolicy::try_new(
+            "https://app.example.com",
+            true,
+            default_methods(),
+            default_headers(),
+            default_expose(),
+        )
+        .expect("valid CORS policy should construct");
+        assert_eq!(validate_grpc_web_cors(&valid), Ok(()));
+        assert_eq!(valid.allow_origin(), "https://app.example.com");
+        assert!(valid.allow_credentials());
+
         assert_eq!(
-            validate_grpc_web_cors(&missing_post),
+            GrpcWebCorsPolicy::try_new(
+                "https://app.example.com",
+                true,
+                vec!["GET".into(), "OPTIONS".into()],
+                default_headers(),
+                default_expose(),
+            ),
             Err(GrpcWebError::MissingAllowedMethod("POST"))
         );
 
-        let missing_x_grpc_web = GrpcWebCorsPolicy {
-            allow_headers: vec!["content-type".into()],
-            ..valid_cors()
-        };
         assert_eq!(
-            validate_grpc_web_cors(&missing_x_grpc_web),
+            GrpcWebCorsPolicy::try_new(
+                "https://app.example.com",
+                true,
+                default_methods(),
+                vec!["content-type".into()],
+                default_expose(),
+            ),
             Err(GrpcWebError::MissingAllowedHeader("x-grpc-web"))
         );
 
-        let missing_content_type = GrpcWebCorsPolicy {
-            allow_headers: vec!["x-grpc-web".into()],
-            ..valid_cors()
-        };
         assert_eq!(
-            validate_grpc_web_cors(&missing_content_type),
+            GrpcWebCorsPolicy::try_new(
+                "https://app.example.com",
+                true,
+                default_methods(),
+                vec!["x-grpc-web".into()],
+                default_expose(),
+            ),
             Err(GrpcWebError::MissingAllowedHeader("content-type"))
         );
 
-        let wildcard_headers_creds = GrpcWebCorsPolicy {
-            allow_headers: vec!["*".into(), "x-grpc-web".into(), "content-type".into()],
-            ..valid_cors()
-        };
         assert_eq!(
-            validate_grpc_web_cors(&wildcard_headers_creds),
+            GrpcWebCorsPolicy::try_new(
+                "https://app.example.com",
+                true,
+                default_methods(),
+                vec!["*".into(), "x-grpc-web".into(), "content-type".into()],
+                default_expose(),
+            ),
             Err(GrpcWebError::WildcardAllowHeaderWithCredentials)
         );
 
-        let missing_status = GrpcWebCorsPolicy {
-            expose_headers: vec!["grpc-message".into()],
-            ..valid_cors()
-        };
         assert_eq!(
-            validate_grpc_web_cors(&missing_status),
+            GrpcWebCorsPolicy::try_new(
+                "https://app.example.com",
+                true,
+                default_methods(),
+                default_headers(),
+                vec!["grpc-message".into()],
+            ),
             Err(GrpcWebError::MissingExposedHeader("grpc-status"))
         );
 
-        let wildcard_creds = GrpcWebCorsPolicy {
-            allow_origin: "*".into(),
-            ..valid_cors()
-        };
         assert_eq!(
-            validate_grpc_web_cors(&wildcard_creds),
+            GrpcWebCorsPolicy::try_new(
+                "*",
+                true,
+                default_methods(),
+                default_headers(),
+                default_expose(),
+            ),
             Err(GrpcWebError::WildcardWithCredentials)
         );
 
-        let wildcard_no_creds = GrpcWebCorsPolicy {
-            allow_origin: "*".into(),
-            allow_credentials: false,
-            ..valid_cors()
-        };
+        let wildcard_no_creds = GrpcWebCorsPolicy::try_new(
+            "*",
+            false,
+            default_methods(),
+            default_headers(),
+            default_expose(),
+        )
+        .expect("wildcard origin without credentials should be accepted");
         assert_eq!(validate_grpc_web_cors(&wildcard_no_creds), Ok(()));
 
         for bad_origin in [
@@ -434,12 +521,14 @@ mod tests {
             "https://a.example.com, https://b.example.com",
             "https://a.example.com,https://b.example.com",
         ] {
-            let bad = GrpcWebCorsPolicy {
-                allow_origin: bad_origin.into(),
-                ..valid_cors()
-            };
             assert_eq!(
-                validate_grpc_web_cors(&bad),
+                GrpcWebCorsPolicy::try_new(
+                    bad_origin,
+                    true,
+                    default_methods(),
+                    default_headers(),
+                    default_expose(),
+                ),
                 Err(GrpcWebError::InvalidAllowOrigin(bad_origin.into())),
                 "expected invalid allow_origin to fail: {bad_origin:?}"
             );

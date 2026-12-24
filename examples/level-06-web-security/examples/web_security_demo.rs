@@ -92,13 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let passkey_signer = SigningKey::from_bytes(&[0x33u8; 32]);
     webauthn.register_credential(
         "cred-demo-hw",
-        StoredPasskey {
-            owner_user_id: 42,
-            public_key: passkey_signer.verifying_key().to_bytes(),
-            last_sign_count: 10,
-            is_synced_passkey: false,
-            frozen: false,
-        },
+        StoredPasskey::try_new(42, passkey_signer.verifying_key().to_bytes(), 10, false)?,
     )?;
     webauthn.issue_challenge("ch-demo-1", 42, true)?;
     let auth_data = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 11);

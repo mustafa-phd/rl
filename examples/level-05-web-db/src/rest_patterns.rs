@@ -38,6 +38,8 @@ pub enum RestPatternError {
     StaleLease,
     #[error("precondition failed: ETag mismatch (412 Precondition Failed)")]
     PreconditionFailed,
+    #[error("invalid ETag value: bytes must satisfy RFC 9110 etagc")]
+    InvalidEntityTag,
     #[error("invalid opaque pagination cursor")]
     InvalidCursor,
 }
@@ -289,27 +291,52 @@ impl IdempotencyStore {
 }
 
 /// وسم كيان HTTP (`ETag`) وفق RFC 9110 §8.8.3 (قوي `"v1"` أو ضعيف `W/"v1"`).
+///
+/// الحقول خاصة لمنع تجاوز التحقق من بايتات `etagc` (مثل علامات الاقتباس الداخلية أو حقن CRLF):
+///
+/// ```compile_fail,E0451
+/// use level_05_web_db::rest_patterns::EntityTag;
+///
+/// // ❌ خطأ ترجمة E0451: حقول EntityTag خاصة ولا يمكن بناؤها مباشرة دون المرور عبر الباني المفحوص
+/// let _forged = EntityTag {
+///     weak: false,
+///     tag: "v1\"\r\nX-Injected: 1".to_string(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityTag {
-    pub weak: bool,
-    pub tag: String,
+    weak: bool,
+    tag: String,
 }
 
 impl EntityTag {
-    /// ينشئ `ETag` قويًا (مناسب لـ `If-Match` والتحكم بالتزامن التفاؤلي).
-    pub fn strong(tag: impl Into<String>) -> Self {
-        Self {
-            weak: false,
-            tag: tag.into(),
+    /// ينشئ `ETag` بعد التحقق من مطابقة كل بايت لقواعد `etagc` في RFC 9110 §8.8.3.
+    pub fn try_new(weak: bool, tag: impl Into<String>) -> Result<Self, RestPatternError> {
+        let tag = tag.into();
+        if !tag.bytes().all(is_valid_etagc) {
+            return Err(RestPatternError::InvalidEntityTag);
         }
+        Ok(Self { weak, tag })
     }
 
-    /// ينشئ `ETag` ضعيفًا (مناسب للتكافؤ الدلالي في `If-None-Match` والكاش).
-    pub fn weak(tag: impl Into<String>) -> Self {
-        Self {
-            weak: true,
-            tag: tag.into(),
-        }
+    /// ينشئ `ETag` قويًا (مناسب لـ `If-Match` والتحكم بالتزامن التفاؤلي) بعد التحقق من `etagc`.
+    pub fn try_strong(tag: impl Into<String>) -> Result<Self, RestPatternError> {
+        Self::try_new(false, tag)
+    }
+
+    /// ينشئ `ETag` ضعيفًا (مناسب للتكافؤ الدلالي في `If-None-Match` والكاش) بعد التحقق من `etagc`.
+    pub fn try_weak(tag: impl Into<String>) -> Result<Self, RestPatternError> {
+        Self::try_new(true, tag)
+    }
+
+    /// يعيد `true` إذا كان الوسم ضعيفًا (`W/"..."`).
+    pub const fn is_weak(&self) -> bool {
+        self.weak
+    }
+
+    /// يعيد قيمة الوسم المحقَّقة دون علامتَي الاقتباس.
+    pub fn tag(&self) -> &str {
+        &self.tag
     }
 
     /// يطبع قيمة ترويسة `ETag` القياسية (`"..."` أو `W/"..."`).
@@ -350,13 +377,53 @@ impl EntityTag {
 }
 
 /// عرض مستعار صفر التخصيص لوسم كيان HTTP (`ETag`) وفق RFC 9110 §8.8.3.
+///
+/// الحقول خاصة لمنع تجاوز التحقق من بايتات `etagc`:
+///
+/// ```compile_fail,E0451
+/// use level_05_web_db::rest_patterns::EntityTagRef;
+///
+/// // ❌ خطأ ترجمة E0451: حقول EntityTagRef خاصة ولا يمكن بناؤها مباشرة
+/// let _forged = EntityTagRef {
+///     weak: false,
+///     tag: "bad\"tag",
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityTagRef<'a> {
-    pub weak: bool,
-    pub tag: &'a str,
+    weak: bool,
+    tag: &'a str,
 }
 
 impl<'a> EntityTagRef<'a> {
+    /// ينشئ عرضًا مستعارًا لـ `ETag` بصفر تخصيص بعد التحقق من مطابقة كل بايت لقواعد `etagc`.
+    pub fn try_new(weak: bool, tag: &'a str) -> Result<Self, RestPatternError> {
+        if !tag.bytes().all(is_valid_etagc) {
+            return Err(RestPatternError::InvalidEntityTag);
+        }
+        Ok(Self { weak, tag })
+    }
+
+    /// ينشئ عرضًا مستعارًا لـ `ETag` قوي بصفر تخصيص بعد التحقق من `etagc`.
+    pub fn try_strong(tag: &'a str) -> Result<Self, RestPatternError> {
+        Self::try_new(false, tag)
+    }
+
+    /// ينشئ عرضًا مستعارًا لـ `ETag` ضعيف بصفر تخصيص بعد التحقق من `etagc`.
+    pub fn try_weak(tag: &'a str) -> Result<Self, RestPatternError> {
+        Self::try_new(true, tag)
+    }
+
+    /// يعيد `true` إذا كان الوسم ضعيفًا (`W/"..."`).
+    pub const fn is_weak(&self) -> bool {
+        self.weak
+    }
+
+    /// يعيد قيمة الوسم المحقَّقة دون علامتَي الاقتباس.
+    pub const fn tag(&self) -> &'a str {
+        self.tag
+    }
+
     /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) دون تخصيص كومة مع التحقق من بايتات `etagc`.
     pub fn parse(raw: &'a str) -> Option<Self> {
         let s = raw.trim();
@@ -366,10 +433,7 @@ impl<'a> EntityTagRef<'a> {
             (false, s)
         };
         let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
-        if !inner.bytes().all(is_valid_etagc) {
-            return None;
-        }
-        Some(Self { weak, tag: inner })
+        Self::try_new(weak, inner).ok()
     }
 
     /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
@@ -939,8 +1003,12 @@ mod tests {
 
     #[test]
     fn etag_if_none_match_and_if_match_follow_rfc_9110() {
-        let strong = EntityTag::strong("v42");
-        let weak = EntityTag::weak("v42");
+        let strong = EntityTag::try_strong("v42").unwrap();
+        let weak = EntityTag::try_weak("v42").unwrap();
+        assert!(!strong.is_weak());
+        assert_eq!(strong.tag(), "v42");
+        assert!(weak.is_weak());
+        assert_eq!(weak.tag(), "v42");
 
         // If-None-Match يستخدم المقارنة الضعيفة -> 304 حتى مع W/
         assert!(is_not_modified(&weak.to_header_value(), &strong));
@@ -961,30 +1029,65 @@ mod tests {
 
     #[test]
     fn etag_list_parser_preserves_commas_in_quotes_and_validates_etagc_bytes() {
-        let comma_tag = EntityTag::strong("v1,a");
-        let weak_comma_tag = EntityTag::weak("v2,b");
+        let comma_tag = EntityTag::try_strong("v1,a").unwrap();
+        let weak_comma_tag = EntityTag::try_weak("v2,b").unwrap();
         let header_list = r#""v1,a", W/"v2,b""#;
 
         // الفواصل داخل علامات الاقتباس محفوظة في If-None-Match وIf-Match
         assert!(is_not_modified(header_list, &comma_tag));
         assert!(is_not_modified(header_list, &weak_comma_tag));
-        assert!(!is_not_modified(header_list, &EntityTag::strong("v1")));
+        assert!(!is_not_modified(
+            header_list,
+            &EntityTag::try_strong("v1").unwrap()
+        ));
 
         assert_eq!(enforce_if_match(header_list, &comma_tag), Ok(()));
         assert_eq!(
-            enforce_if_match(header_list, &EntityTag::strong("v2,b")),
+            enforce_if_match(header_list, &EntityTag::try_strong("v2,b").unwrap()),
             Err(RestPatternError::PreconditionFailed)
         );
 
         // قبول بايتات etagc الصالحة (0x21، 0x23..=0x7E، 0x80..=0xFF)
         assert_eq!(
             EntityTag::parse(r#""!v1,a~""#),
-            Some(EntityTag::strong("!v1,a~"))
+            Some(EntityTag::try_strong("!v1,a~").unwrap())
         );
         assert_eq!(
             EntityTag::parse("\"v1,\u{00E9}\""),
-            Some(EntityTag::strong("v1,\u{00E9}"))
+            Some(EntityTag::try_strong("v1,\u{00E9}").unwrap())
         );
+
+        // رفض علامات الاقتباس الداخلية ومحارف التحكم والمسافات عند البناء المباشر أيضًا
+        for bad_tag in [
+            "v1\"a",
+            "v1\r\nX-Injected: 1",
+            "v1\ra",
+            "v1\na",
+            "v1\x00a",
+            "v1\x7fa",
+            "v1 a",
+        ] {
+            assert_eq!(
+                EntityTag::try_strong(bad_tag),
+                Err(RestPatternError::InvalidEntityTag),
+                "EntityTag::try_strong must reject invalid etagc {bad_tag:?}"
+            );
+            assert_eq!(
+                EntityTag::try_weak(bad_tag),
+                Err(RestPatternError::InvalidEntityTag),
+                "EntityTag::try_weak must reject invalid etagc {bad_tag:?}"
+            );
+            assert_eq!(
+                EntityTagRef::try_strong(bad_tag),
+                Err(RestPatternError::InvalidEntityTag),
+                "EntityTagRef::try_strong must reject invalid etagc {bad_tag:?}"
+            );
+            assert_eq!(
+                EntityTagRef::try_weak(bad_tag),
+                Err(RestPatternError::InvalidEntityTag),
+                "EntityTagRef::try_weak must reject invalid etagc {bad_tag:?}"
+            );
+        }
 
         // رفض علامات الاقتباس الداخلية ومحارف التحكم والمسافات والبادئة غير القياسية
         for malformed in [
