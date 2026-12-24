@@ -745,29 +745,24 @@ impl<'a> TaintAnalyzer<'a> {
         loop_depth: usize,
     ) -> bool {
         let mut macro_scope = secret_locals.push_scope();
-        walk_macro_tokens(
-            tokens,
-            MacroWalkOptions {
-                parse_stmts: true,
-                fallback_chunks_and_trees: false,
-            },
-            &mut |item| {
-                let matched = match item {
-                    MacroTokenItem::Expr(expr) => {
-                        self.expr_has_short_circuit(expr, &mut macro_scope, loop_depth)
-                    }
-                    MacroTokenItem::Stmt(stmt) => {
-                        self.stmt_has_short_circuit(stmt, &mut macro_scope, loop_depth)
-                    }
-                    MacroTokenItem::TokenTrees(_) => false,
-                };
-                if matched {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
+        walk_macro_tokens(tokens, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
+            let matched = match item {
+                MacroTokenItem::Expr(expr) => {
+                    self.expr_has_short_circuit(expr, &mut macro_scope, loop_depth)
                 }
-            },
-        )
+                MacroTokenItem::Stmt(stmt) => {
+                    self.stmt_has_short_circuit(stmt, &mut macro_scope, loop_depth)
+                }
+                MacroTokenItem::Block(_)
+                | MacroTokenItem::File(_)
+                | MacroTokenItem::TokenTrees(_) => false,
+            };
+            if matched {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
         .is_break()
     }
 
@@ -1142,25 +1137,20 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
         secret_locals: &mut TaintScope,
     ) -> bool {
         let mut macro_scope = secret_locals.push_scope();
-        walk_macro_tokens(
-            tokens,
-            MacroWalkOptions {
-                parse_stmts: true,
-                fallback_chunks_and_trees: false,
-            },
-            &mut |item| {
-                let matched = match item {
-                    MacroTokenItem::Expr(expr) => self.expr_has_flow(expr, &mut macro_scope),
-                    MacroTokenItem::Stmt(stmt) => self.stmt_has_flow(stmt, &mut macro_scope),
-                    MacroTokenItem::TokenTrees(_) => false,
-                };
-                if matched {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            },
-        )
+        walk_macro_tokens(tokens, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
+            let matched = match item {
+                MacroTokenItem::Expr(expr) => self.expr_has_flow(expr, &mut macro_scope),
+                MacroTokenItem::Stmt(stmt) => self.stmt_has_flow(stmt, &mut macro_scope),
+                MacroTokenItem::Block(_)
+                | MacroTokenItem::File(_)
+                | MacroTokenItem::TokenTrees(_) => false,
+            };
+            if matched {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
         .is_break()
     }
 

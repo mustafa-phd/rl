@@ -367,23 +367,78 @@ mod tests {
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
 
+    fn get_req(uri: &str) -> Request<Body> {
+        Request::builder().uri(uri).body(Body::empty()).unwrap()
+    }
+
+    fn get_with_auth(uri: &str, auth: impl AsRef<str>) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, auth.as_ref())
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn get_bearer(uri: &str, token: &str) -> Request<Body> {
+        get_with_auth(uri, format!("Bearer {token}"))
+    }
+
+    fn post_json_req(uri: &str, body: impl Into<Body>) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.into())
+            .unwrap()
+    }
+
+    async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
+        app.clone().oneshot(req).await.unwrap()
+    }
+
+    fn spawn_get_status(
+        app: &Router,
+        uri: &'static str,
+        auth: Option<String>,
+    ) -> tokio::task::JoinHandle<StatusCode> {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let req = match auth {
+                Some(header_val) => get_with_auth(uri, header_val),
+                None => get_req(uri),
+            };
+            app.oneshot(req).await.unwrap().status()
+        })
+    }
+
+    async fn read_json<T: serde::de::DeserializeOwned>(resp: axum::response::Response) -> T {
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn test_claims(sub: &str, iss: &str, aud: &str, jti: &str) -> JwtClaims {
+        JwtClaims {
+            sub: sub.to_string(),
+            iss: iss.to_string(),
+            aud: Audience::Single(aud.to_string()),
+            jti: Some(jti.to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+            exp: DEFAULT_AUTH_NOW_UNIX + 300,
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+        }
+    }
+
+    fn state_claims(state: &AppState, sub: &str, jti: &str) -> JwtClaims {
+        test_claims(sub, &state.auth_issuer, &state.auth_audience, jti)
+    }
+
     #[tokio::test]
     async fn health_endpoint_returns_ok_via_oneshot() {
         let app = build_router(AppState::in_memory_for_tests().await.unwrap());
 
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/health")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
+        let resp = send(&app, get_req("/health")).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let body: serde_json::Value = read_json(resp).await;
         assert_eq!(body, serde_json::json!({ "status": "ok" }));
     }
 
@@ -392,44 +447,23 @@ mod tests {
         let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(state);
 
-        let create_req = Request::builder()
-            .method("POST")
-            .uri("/items")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(r#"{"name":"sara","role":"security"}"#))
-            .unwrap();
-        let create_resp = app.clone().oneshot(create_req).await.unwrap();
+        let create_resp = send(
+            &app,
+            post_json_req("/items", r#"{"name":"sara","role":"security"}"#),
+        )
+        .await;
         assert_eq!(create_resp.status(), StatusCode::CREATED);
 
-        let created_bytes = create_resp.into_body().collect().await.unwrap().to_bytes();
-        let created: Item = serde_json::from_slice(&created_bytes).unwrap();
+        let created: Item = read_json(create_resp).await;
         assert_eq!(created.name, "sara");
         assert_eq!(created.role, "security");
 
-        let get_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/items/{}", created.id))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let get_resp = send(&app, get_req(&format!("/items/{}", created.id))).await;
         assert_eq!(get_resp.status(), StatusCode::OK);
-        let fetched_bytes = get_resp.into_body().collect().await.unwrap().to_bytes();
-        let fetched: Item = serde_json::from_slice(&fetched_bytes).unwrap();
+        let fetched: Item = read_json(get_resp).await;
         assert_eq!(fetched, created);
 
-        let missing_resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/items/9999")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let missing_resp = send(&app, get_req("/items/9999")).await;
         assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
     }
 
@@ -438,19 +472,14 @@ mod tests {
         let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/items")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        r#"{"name":"'; DROP TABLE items; --","role":"tester"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = send(
+            &app,
+            post_json_req(
+                "/items",
+                r#"{"name":"'; DROP TABLE items; --","role":"tester"}"#,
+            ),
+        )
+        .await;
 
         assert_eq!(resp.status(), StatusCode::CREATED);
         let count = state.db.count_items().await.unwrap();
@@ -462,15 +491,9 @@ mod tests {
         let app = build_router(AppState::in_memory_for_tests().await.unwrap());
 
         for path in ["/healthz", "/readyz"] {
-            let resp = app
-                .clone()
-                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-
+            let resp = send(&app, get_req(path)).await;
             assert_eq!(resp.status(), StatusCode::OK, "probe {path} should succeed");
-            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let body: serde_json::Value = read_json(resp).await;
             assert_eq!(body, serde_json::json!({ "status": "ok" }));
         }
     }
@@ -488,19 +511,7 @@ mod tests {
         ];
 
         for payload in invalid_payloads {
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri("/items")
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(payload))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-
+            let resp = send(&app, post_json_req("/items", payload)).await;
             assert_eq!(
                 resp.status(),
                 StatusCode::BAD_REQUEST,
@@ -519,11 +530,7 @@ mod tests {
             4,
         );
 
-        let resp = app
-            .oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-
+        let resp = send(&app, get_req("/slow")).await;
         assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
     }
 
@@ -537,11 +544,7 @@ mod tests {
                 )
             }));
 
-        let resp = svc
-            .oneshot(Request::builder().uri("/fail").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-
+        let resp = svc.oneshot(get_req("/fail")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
@@ -581,34 +584,12 @@ mod tests {
 
         let app = with_middleware(router, Duration::from_secs(5), 1);
 
-        let app1 = app.clone();
-        let req1 = tokio::spawn(async move {
-            app1.oneshot(
-                Request::builder()
-                    .uri("/gated")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-            .status()
-        });
+        let req1 = spawn_get_status(&app, "/gated", None);
 
         // انتظر حتى يدخل الطلب الأول ويحجز التصريح الوحيد.
         entered.notified().await;
 
-        let app2 = app.clone();
-        let req2 = tokio::spawn(async move {
-            app2.oneshot(
-                Request::builder()
-                    .uri("/gated")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-            .status()
-        });
+        let req2 = spawn_get_status(&app, "/gated", None);
 
         // اسمح لجدولة المهام بتمرير الطلب الثاني للتحقق من توقّفه عند حدّ التزامن.
         tokio::task::yield_now().await;
@@ -635,17 +616,7 @@ mod tests {
         let payload = format!(r#"{{"name":"{oversized_name}","role":"engineer"}}"#);
         assert!(payload.len() > 64 * 1024);
 
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/items")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(payload))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = send(&app, post_json_req("/items", payload)).await;
 
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(state.db.count_items().await.unwrap(), 0);
@@ -677,33 +648,13 @@ mod tests {
 
         let app = with_load_shed_middleware(router, Duration::from_secs(5), 1);
 
-        let app1 = app.clone();
-        let req1 = tokio::spawn(async move {
-            app1.oneshot(
-                Request::builder()
-                    .uri("/gated")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-            .status()
-        });
+        let req1 = spawn_get_status(&app, "/gated", None);
 
         // انتظر حتى يدخل الطلب الأول ويحجز التصريح الوحيد.
         entered.notified().await;
 
         // الطلب الثاني يُرفَض فورًا بـ 503 دون انتظار تحرير الطلب الأول.
-        let resp2 = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/gated")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp2 = send(&app, get_req("/gated")).await;
         assert_eq!(resp2.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         // أطلق الطلب الأول وتحقّق من نجاحه.
@@ -719,51 +670,26 @@ mod tests {
         let app = build_router(Arc::clone(&state));
 
         let valid_claims = JwtClaims {
-            sub: "alice-42".to_string(),
-            iss: state.auth_issuer.clone(),
-            aud: Audience::Single(state.auth_audience.clone()),
-            jti: Some("jti-session-1".to_string()),
             iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
-            exp: DEFAULT_AUTH_NOW_UNIX + 300,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            ..state_claims(&state, "alice-42", "jti-session-1")
         };
         let valid_token = sign_jwt_hs256(&state.auth_key, &valid_claims).unwrap();
 
         // 1. رمز صالح -> 200 OK
-        let ok_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/me")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", valid_token.as_str()),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let ok_resp = send(&app, get_bearer("/me", valid_token.as_str())).await;
         assert_eq!(ok_resp.status(), StatusCode::OK);
-        let bytes = ok_resp.into_body().collect().await.unwrap().to_bytes();
-        let body: MeResponse = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            body,
-            MeResponse {
-                sub: "alice-42".to_string(),
-                iss: state.auth_issuer.clone(),
-                aud: state.auth_audience.clone(),
-                jti: "jti-session-1".to_string(),
-            }
-        );
+        let body: MeResponse = read_json(ok_resp).await;
+        assert_eq!(body.sub, "alice-42");
+        assert_eq!(body.iss, state.auth_issuer);
+        assert_eq!(body.aud, state.auth_audience);
+        assert_eq!(body.jti, "jti-session-1");
 
         // 2. غياب الترويسة -> 401 Unauthorized
-        let missing_resp = app
-            .clone()
-            .oneshot(Request::builder().uri("/me").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(missing_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&app, get_req("/me")).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
 
         // 3. مخطط مصادقة غير Bearer أو توقيع فاسد أو alg: none -> 401 Unauthorized
         let none_header = token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT"}"#);
@@ -777,83 +703,49 @@ mod tests {
             "Bearer not-a-jwt".to_string(),
             format!("Bearer {alg_none_token}"),
         ] {
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri("/me")
-                        .header(header::AUTHORIZATION, bad_auth)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+            let resp = send(&app, get_with_auth("/me", bad_auth)).await;
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
 
         // 4. رمز منتهي الصلاحية -> 401 Unauthorized
         let expired_claims = JwtClaims {
-            jti: Some("jti-expired".to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
             exp: DEFAULT_AUTH_NOW_UNIX - 1,
-            ..valid_claims.clone()
+            ..state_claims(&state, "alice-42", "jti-expired")
         };
         let expired_token = sign_jwt_hs256(&state.auth_key, &expired_claims).unwrap();
-        let expired_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/me")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", expired_token.as_str()),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(expired_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&app, get_bearer("/me", expired_token.as_str()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
 
         // 5. رمز بـ jti فارغ -> 401 Unauthorized (فشل مغلق عند تفعيل فحص الإلغاء)
         let empty_jti_claims = JwtClaims {
-            jti: Some(String::new()),
-            ..valid_claims.clone()
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            ..state_claims(&state, "alice-42", "")
         };
         let empty_jti_token = sign_jwt_hs256(&state.auth_key, &empty_jti_claims).unwrap();
-        let empty_jti_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/me")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", empty_jti_token.as_str()),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(empty_jti_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&app, get_bearer("/me", empty_jti_token.as_str()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
 
         // 6. رمز ملغى عبر jti -> 401 Unauthorized
         state
             .revocations
             .revoke_until("jti-session-1", valid_claims.exp);
-        let revoked_resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/me")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", valid_token.as_str()),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(revoked_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&app, get_bearer("/me", valid_token.as_str()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[tokio::test]
@@ -868,7 +760,7 @@ mod tests {
 
         struct DynamicProvider {
             fetches: AtomicUsize,
-            keys: Mutex<Vec<(Ed25519VerifyingKey, String)>>,
+            keys: Mutex<Vec<(Ed25519VerifyingKey, &'static str)>>,
         }
 
         impl JwksProvider for DynamicProvider {
@@ -879,7 +771,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .iter()
-                    .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
+                    .map(|&(vk, kid)| JwkEntry::ed25519(kid, vk))
                     .collect();
                 Ok(entries)
             }
@@ -934,8 +826,8 @@ mod tests {
                 DynamicProvider {
                     fetches: AtomicUsize::new(0),
                     keys: Mutex::new(vec![
-                        (sk1.verifying_key(), "k1".to_string()),
-                        (sk2.verifying_key(), "k2".to_string()),
+                        (sk1.verifying_key(), "k1"),
+                        (sk2.verifying_key(), "k2"),
                     ]),
                 },
             )
@@ -952,28 +844,20 @@ mod tests {
             .with_state(Arc::clone(&state));
 
         let claims = JwtClaims {
-            sub: "bob-7".to_string(),
-            iss: "https://auth.example.test".to_string(),
-            aud: Audience::Single("level-05-api".to_string()),
-            jti: Some("jti-rot-1".to_string()),
             iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
             exp: DEFAULT_AUTH_NOW_UNIX + 600,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+            ..test_claims(
+                "bob-7",
+                "https://auth.example.test",
+                "level-05-api",
+                "jti-rot-1",
+            )
         };
 
         // 1. مفتاح k2 غير موجود في الكاش الأولي -> تحديث واحد -> 200 OK
         let tok_k2 = sign_jwt_eddsa_with_kid(&sk2, "k2", &claims).unwrap();
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {}", tok_k2.as_str()))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = send(&app, get_bearer("/secure", tok_k2.as_str())).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&body[..], b"bob-7");
@@ -985,55 +869,32 @@ mod tests {
             &claims,
         )
         .unwrap();
-        let resp_confused = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/secure")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", confused_hs_tok.as_str()),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp_confused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&app, get_bearer("/secure", confused_hs_tok.as_str()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
 
         // 3. إغراق kid مجهول أثناء فترة التبريد -> 401 دون تكرار التحديث
         let tok_unknown = sign_jwt_eddsa_with_kid(&sk2, "k-evil", &claims).unwrap();
-        let resp_unknown = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/secure")
-                    .header(
-                        header::AUTHORIZATION,
-                        format!("Bearer {}", tok_unknown.as_str()),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp_unknown.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&app, get_bearer("/secure", tok_unknown.as_str()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
 
         // 4. إلغاء jti -> 401 حتى لو كان المفتاح والتوقيع سليمين
         state
             .revocations
             .revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
-        let resp_revoked = app
-            .oneshot(
-                Request::builder()
-                    .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {}", tok_k2.as_str()))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp_revoked.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&app, get_bearer("/secure", tok_k2.as_str()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[tokio::test]
@@ -1050,7 +911,7 @@ mod tests {
             fetches: Arc<AtomicUsize>,
             fetch_started: Arc<Notify>,
             release_fetch: Arc<Notify>,
-            keys: Vec<(Ed25519VerifyingKey, String)>,
+            keys: Vec<(Ed25519VerifyingKey, &'static str)>,
         }
 
         impl JwksProvider for SlowProvider {
@@ -1061,7 +922,7 @@ mod tests {
                 Ok(self
                     .keys
                     .iter()
-                    .map(|(vk, kid)| JwkEntry::ed25519(kid.clone(), *vk))
+                    .map(|&(vk, kid)| JwkEntry::ed25519(kid, vk))
                     .collect())
             }
         }
@@ -1119,10 +980,7 @@ mod tests {
                     fetches: Arc::clone(&fetches),
                     fetch_started: Arc::clone(&fetch_started),
                     release_fetch: Arc::clone(&release_fetch),
-                    keys: vec![
-                        (sk1.verifying_key(), "k1".to_string()),
-                        (sk2.verifying_key(), "k2".to_string()),
-                    ],
+                    keys: vec![(sk1.verifying_key(), "k1"), (sk2.verifying_key(), "k2")],
                 },
             )
             .unwrap(),
@@ -1137,64 +995,32 @@ mod tests {
             .with_state(state);
 
         let claims = JwtClaims {
-            sub: "carol-9".to_string(),
-            iss: "https://auth.example.test".to_string(),
-            aud: Audience::Single("level-05-api".to_string()),
-            jti: Some("jti-slow-1".to_string()),
             iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
             exp: DEFAULT_AUTH_NOW_UNIX + 600,
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+            ..test_claims(
+                "carol-9",
+                "https://auth.example.test",
+                "level-05-api",
+                "jti-slow-1",
+            )
         };
 
         let tok_k1 = sign_jwt_eddsa_with_kid(&sk1, "k1", &claims).unwrap();
         let tok_k2 = sign_jwt_eddsa_with_kid(&sk2, "k2", &claims).unwrap();
 
         // طلبان متزامنان للمفتاح المدوَّر k2 غير الموجود بعد في الكاش.
-        let app_a = app.clone();
-        let tok_a = format!("Bearer {}", tok_k2.as_str());
-        let req_a = tokio::spawn(async move {
-            app_a
-                .oneshot(
-                    Request::builder()
-                        .uri("/secure")
-                        .header(header::AUTHORIZATION, tok_a)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap()
-                .status()
-        });
+        let req_a = spawn_get_status(&app, "/secure", Some(format!("Bearer {}", tok_k2.as_str())));
 
         fetch_started.notified().await;
 
-        let app_b = app.clone();
-        let tok_b = format!("Bearer {}", tok_k2.as_str());
-        let req_b = tokio::spawn(async move {
-            app_b
-                .oneshot(
-                    Request::builder()
-                        .uri("/secure")
-                        .header(header::AUTHORIZATION, tok_b)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap()
-                .status()
-        });
+        let req_b = spawn_get_status(&app, "/secure", Some(format!("Bearer {}", tok_k2.as_str())));
         tokio::task::yield_now().await;
 
         // طلب يحمل المفتاح المخزَّن k1 ينجح فورًا أثناء تعليق التحديث البطيء.
         let cached_resp = tokio::time::timeout(
             Duration::from_millis(200),
-            app.oneshot(
-                Request::builder()
-                    .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {}", tok_k1.as_str()))
-                    .body(Body::empty())
-                    .unwrap(),
-            ),
+            app.oneshot(get_bearer("/secure", tok_k1.as_str())),
         )
         .await
         .expect("cached key Axum request must not stall during slow JWKS refresh")
@@ -1239,43 +1065,19 @@ mod tests {
         let app = assemble_router(probes, business, Duration::from_secs(5), 1);
 
         // 1. نشبع مسار العمل بطلب واحد يستنفد حد التزامن (max_concurrency = 1).
-        let app_busy = app.clone();
-        let busy_req = tokio::spawn(async move {
-            app_busy
-                .oneshot(
-                    Request::builder()
-                        .uri("/gated")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap()
-                .status()
-        });
+        let busy_req = spawn_get_status(&app, "/gated", None);
         entered.notified().await;
 
         // 2. طلب عمل ثانٍ يُرفض فورًا بـ 503 Service Unavailable عبر LoadShedLayer.
-        let shed_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/gated")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(shed_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            send(&app, get_req("/gated")).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
 
         // 3. فحوصات الحياة والجاهزية المعزولة (/healthz و /readyz) تبقى 200 OK رغم تشبّع مسارات العمل!
         for probe in ["/healthz", "/readyz"] {
-            let probe_resp = app
-                .clone()
-                .oneshot(Request::builder().uri(probe).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
             assert_eq!(
-                probe_resp.status(),
+                send(&app, get_req(probe)).await.status(),
                 StatusCode::OK,
                 "{probe} must stay 200 OK under business saturation"
             );
@@ -1293,32 +1095,15 @@ mod tests {
         let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
-        let claims = JwtClaims {
-            sub: "alice-rfc9110".to_string(),
-            iss: state.auth_issuer.clone(),
-            aud: Audience::Single(state.auth_audience.clone()),
-            jti: Some("jti-rfc9110".to_string()),
-            iat: Some(DEFAULT_AUTH_NOW_UNIX - 30),
-            exp: DEFAULT_AUTH_NOW_UNIX + 300,
-            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
-        };
+        let claims = state_claims(&state, "alice-rfc9110", "jti-rfc9110");
         let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
 
         for scheme in ["Bearer", "bearer", "BEARER", "BeArEr"] {
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri("/me")
-                        .header(
-                            header::AUTHORIZATION,
-                            format!("{scheme} {}", token.as_str()),
-                        )
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+            let resp = send(
+                &app,
+                get_with_auth("/me", format!("{scheme} {}", token.as_str())),
+            )
+            .await;
             assert_eq!(
                 resp.status(),
                 StatusCode::OK,
@@ -1332,19 +1117,14 @@ mod tests {
         let state = AppState::in_memory_for_tests().await.unwrap();
         let app = build_router(Arc::clone(&state));
 
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/items")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        r#"{"name":"sara","role":"security","is_admin":true}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let resp = send(
+            &app,
+            post_json_req(
+                "/items",
+                r#"{"name":"sara","role":"security","is_admin":true}"#,
+            ),
+        )
+        .await;
 
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(state.db.count_items().await.unwrap(), 0);
@@ -1451,15 +1231,12 @@ mod tests {
             )
             .with_state(Arc::clone(&state));
 
-        let claims = JwtClaims {
-            sub: "leeway-user".to_string(),
-            iss: "https://auth.example.test".to_string(),
-            aud: Audience::Single("level-05-api".to_string()),
-            jti: Some("jti-leeway-web-1".to_string()),
-            iat: Some(DEFAULT_AUTH_NOW_UNIX - 30),
-            exp: DEFAULT_AUTH_NOW_UNIX + 300,
-            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
-        };
+        let claims = test_claims(
+            "leeway-user",
+            "https://auth.example.test",
+            "level-05-api",
+            "jti-leeway-web-1",
+        );
         let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
 
         // قبل الإلغاء: يُقبل الرمز داخل نافذة الـ leeway عند exp + 29
@@ -1467,18 +1244,12 @@ mod tests {
             claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1,
             Ordering::Relaxed,
         );
-        let ok_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/leeway-me")
-                    .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(
+            send(&app, get_bearer("/leeway-me", token.as_str()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
 
         // بعد الإلغاء بـ claims.exp وتشغيل prune_expired(claims.exp): لا يُبعَث الرمز أبدًا خلال [exp, exp + 30)
         state
@@ -1488,17 +1259,7 @@ mod tests {
 
         for ts in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
             state.now_unix.store(ts, Ordering::Relaxed);
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri("/leeway-me")
-                        .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+            let resp = send(&app, get_bearer("/leeway-me", token.as_str())).await;
             assert_eq!(
                 resp.status(),
                 StatusCode::UNAUTHORIZED,

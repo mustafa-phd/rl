@@ -849,6 +849,66 @@ mod tests {
     const HEARTBEAT_30S: NonZeroDuration = NonZeroDuration::from_secs(30).unwrap();
     const HEARTBEAT_60S: NonZeroDuration = NonZeroDuration::from_secs(60).unwrap();
 
+    fn test_worker_config(worker_id: impl Into<Arc<str>>) -> WorkerPoolConfig {
+        WorkerPoolConfig {
+            worker_id: worker_id.into(),
+            max_concurrency: CONCURRENCY_1,
+            lease_duration: Duration::from_secs(5),
+            heartbeat_interval: HEARTBEAT_30S,
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(1),
+        }
+    }
+
+    fn spawn_test_worker<H, Fut>(
+        store: &DurableJobStore,
+        config: WorkerPoolConfig,
+        cancel: &CancellationToken,
+        handler: H,
+    ) -> tokio::task::JoinHandle<WorkerRunReport>
+    where
+        H: Fn(LeasedJob, CancellationToken) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), JobError>> + Send + 'static,
+    {
+        tokio::spawn(run_bounded_worker_pool(
+            store.clone(),
+            config,
+            cancel.clone(),
+            handler,
+        ))
+    }
+
+    fn reclaim_for_test(store: &DurableJobStore, expect_msg: &str) -> LeasedJob {
+        store
+            .claim_next(
+                "node-reclaimer",
+                Duration::from_secs(10),
+                Instant::now() + Duration::from_secs(60),
+            )
+            .expect(expect_msg)
+    }
+
+    fn assert_fenced_reclaimed(
+        report: WorkerRunReport,
+        store: &DurableJobStore,
+        job_id: JobId,
+        reclaimed: &LeasedJob,
+    ) {
+        assert_eq!(
+            report,
+            WorkerRunReport {
+                fenced_stale_lease: 1,
+                ..WorkerRunReport::default()
+            }
+        );
+        assert!(matches!(
+            store.get_job(job_id).unwrap().status,
+            JobStatus::Leased { ref owner, lease_token, .. }
+                if owner.as_ref() == "node-reclaimer" && lease_token == reclaimed.lease_token
+        ));
+    }
+
     #[test]
     fn idempotency_key_deduplicates_duplicate_enqueues() {
         let store = DurableJobStore::new();
@@ -1030,35 +1090,28 @@ mod tests {
         let seen_h = Arc::clone(&seen);
 
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-1"),
             max_concurrency: CONCURRENCY_2,
-            lease_duration: Duration::from_secs(5),
             heartbeat_interval: HEARTBEAT_20MS,
-            base_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(100),
             shutdown_grace: Duration::from_secs(2),
+            ..test_worker_config("node-1")
         };
 
-        let store_clone = store.clone();
-        let cancel_clone = cancel.clone();
-        let worker_task = tokio::spawn(async move {
-            run_bounded_worker_pool(store_clone, config, cancel_clone, move |job, stop| {
-                let started_slow = Arc::clone(&started_slow_h);
-                let completed_fast = Arc::clone(&completed_fast_h);
-                let seen = Arc::clone(&seen_h);
-                async move {
-                    seen.fetch_add(1, Ordering::AcqRel);
-                    if job.payload.as_ref() == "fast" {
-                        completed_fast.notify_one();
-                        Ok(())
-                    } else {
-                        started_slow.notify_one();
-                        stop.cancelled().await;
-                        Err(JobError::CancelledForShutdown)
-                    }
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |job, stop| {
+            let started_slow = Arc::clone(&started_slow_h);
+            let completed_fast = Arc::clone(&completed_fast_h);
+            let seen = Arc::clone(&seen_h);
+            async move {
+                seen.fetch_add(1, Ordering::AcqRel);
+                if job.payload.as_ref() == "fast" {
+                    completed_fast.notify_one();
+                    Ok(())
+                } else {
+                    started_slow.notify_one();
+                    stop.cancelled().await;
+                    Err(JobError::CancelledForShutdown)
                 }
-            })
-            .await
+            }
         });
 
         // ننتظر اكتمال المهمة السريعة ودخول المهمة البطيئة قيد التنفيذ ثم نُطلق إشارة الإيقاف
@@ -1095,27 +1148,19 @@ mod tests {
 
         let lease_duration = Duration::from_millis(120);
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-hung"),
-            max_concurrency: CONCURRENCY_1,
             lease_duration,
             heartbeat_interval: HEARTBEAT_20MS,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_millis(40),
+            ..test_worker_config("node-hung")
         };
 
-        let store_clone = store.clone();
-        let cancel_clone = cancel.clone();
-        let worker_task = tokio::spawn(async move {
-            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
-                let started = Arc::clone(&started_h);
-                async move {
-                    started.notify_one();
-                    // تجاهل إشارة الإيقاف لمحاكاة مهمة معلّقة تتجاوز shutdown_grace وتُوقف عبر abort_all()
-                    std::future::pending::<Result<(), JobError>>().await
-                }
-            })
-            .await
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
+            let started = Arc::clone(&started_h);
+            async move {
+                started.notify_one();
+                // تجاهل إشارة الإيقاف لمحاكاة مهمة معلّقة تتجاوز shutdown_grace وتُوقف عبر abort_all()
+                std::future::pending::<Result<(), JobError>>().await
+            }
         });
 
         started.notified().await;
@@ -1143,26 +1188,18 @@ mod tests {
 
         let lease_duration = Duration::from_millis(120);
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-panic"),
-            max_concurrency: CONCURRENCY_1,
             lease_duration,
             heartbeat_interval: HEARTBEAT_20MS,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_millis(200),
+            ..test_worker_config("node-panic")
         };
 
-        let store_clone = store.clone();
-        let cancel_clone = cancel.clone();
-        let worker_task = tokio::spawn(async move {
-            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
-                let started = Arc::clone(&started_h);
-                async move {
-                    started.notify_one();
-                    panic!("simulated worker handler panic");
-                }
-            })
-            .await
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
+            let started = Arc::clone(&started_h);
+            async move {
+                started.notify_one();
+                panic!("simulated worker handler panic");
+            }
         });
 
         started.notified().await;
@@ -1245,40 +1282,32 @@ mod tests {
         let sibling_saw_cancel_h = Arc::clone(&sibling_saw_cancel);
 
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-1"),
             max_concurrency: CONCURRENCY_2,
-            lease_duration: Duration::from_secs(5),
             heartbeat_interval: HEARTBEAT_20MS,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
+            ..test_worker_config("node-1")
         };
 
-        let store_clone = store.clone();
-        let cancel_clone = cancel.clone();
-        let worker_task = tokio::spawn(async move {
-            run_bounded_worker_pool(store_clone, config, cancel_clone, move |job, stop| {
-                let victim_started = Arc::clone(&victim_started_h);
-                let sibling_started = Arc::clone(&sibling_started_h);
-                let victim_cancelled = Arc::clone(&victim_cancelled_h);
-                let sibling_done = Arc::clone(&sibling_done_h);
-                let sibling_saw_cancel = Arc::clone(&sibling_saw_cancel_h);
-                async move {
-                    if job.payload.as_ref() == "victim" {
-                        victim_started.notify_one();
-                        stop.cancelled().await;
-                        victim_cancelled.notify_one();
-                        Err(JobError::Transient("lease_lost".to_string()))
-                    } else {
-                        sibling_started.notify_one();
-                        victim_cancelled.notified().await;
-                        sibling_saw_cancel.store(stop.is_cancelled(), Ordering::Release);
-                        sibling_done.notify_one();
-                        Ok(())
-                    }
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |job, stop| {
+            let victim_started = Arc::clone(&victim_started_h);
+            let sibling_started = Arc::clone(&sibling_started_h);
+            let victim_cancelled = Arc::clone(&victim_cancelled_h);
+            let sibling_done = Arc::clone(&sibling_done_h);
+            let sibling_saw_cancel = Arc::clone(&sibling_saw_cancel_h);
+            async move {
+                if job.payload.as_ref() == "victim" {
+                    victim_started.notify_one();
+                    stop.cancelled().await;
+                    victim_cancelled.notify_one();
+                    Err(JobError::Transient("lease_lost".to_string()))
+                } else {
+                    sibling_started.notify_one();
+                    victim_cancelled.notified().await;
+                    sibling_saw_cancel.store(stop.is_cancelled(), Ordering::Release);
+                    sibling_done.notify_one();
+                    Ok(())
                 }
-            })
-            .await
+            }
         });
 
         // ننتظر دخول المهمتين معًا قيد التنفيذ
@@ -1286,13 +1315,7 @@ mod tests {
         sibling_started.notified().await;
 
         // يسترد عامل آخر عقد المهمة الأولى (id=1) فقط برمز تسييج جديد بينما تبقى المهمة الشقيقة (id=2) سليمة
-        let reclaimed = store
-            .claim_next(
-                "node-reclaimer",
-                Duration::from_secs(10),
-                Instant::now() + Duration::from_secs(60),
-            )
-            .expect("victim job should be reclaimed");
+        let reclaimed = reclaim_for_test(&store, "victim job should be reclaimed");
         assert_eq!(reclaimed.id, JobId::new(1));
 
         // نبض القلب يكتشف renew_lease == false ويلغي الرمز الفرعي للضحية فقط، فتكمل الشقيقة بنجاح
@@ -1347,40 +1370,25 @@ mod tests {
         let done_h = Arc::clone(&done);
 
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-1"),
-            max_concurrency: CONCURRENCY_1,
-            lease_duration: Duration::from_secs(5),
             heartbeat_interval: HEARTBEAT_60S,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
+            ..test_worker_config("node-1")
         };
 
-        let store_clone = store.clone();
-        let cancel_clone = cancel.clone();
-        let worker_task = tokio::spawn(async move {
-            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
-                let started = Arc::clone(&started_h);
-                let proceed = Arc::clone(&proceed_h);
-                let done = Arc::clone(&done_h);
-                async move {
-                    started.notify_one();
-                    proceed.notified().await;
-                    done.notify_one();
-                    Ok(())
-                }
-            })
-            .await
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
+            let started = Arc::clone(&started_h);
+            let proceed = Arc::clone(&proceed_h);
+            let done = Arc::clone(&done_h);
+            async move {
+                started.notify_one();
+                proceed.notified().await;
+                done.notify_one();
+                Ok(())
+            }
         });
 
         started.notified().await;
-        let reclaimed = store
-            .claim_next(
-                "node-reclaimer",
-                Duration::from_secs(10),
-                Instant::now() + Duration::from_secs(60),
-            )
-            .expect("job should be reclaimed before stale ack");
+        let reclaimed = reclaim_for_test(&store, "job should be reclaimed before stale ack");
         assert_eq!(reclaimed.id, JobId::new(1));
 
         proceed.notify_one();
@@ -1388,21 +1396,7 @@ mod tests {
         cancel.cancel();
 
         let report = worker_task.await.unwrap();
-        assert_eq!(
-            report,
-            WorkerRunReport {
-                completed: 0,
-                retried: 0,
-                dead_lettered: 0,
-                released_on_shutdown: 0,
-                fenced_stale_lease: 1,
-            }
-        );
-        assert!(matches!(
-            store.get_job(JobId::new(1)).unwrap().status,
-            JobStatus::Leased { ref owner, lease_token, .. }
-                if owner.as_ref() == "node-reclaimer" && lease_token == reclaimed.lease_token
-        ));
+        assert_fenced_reclaimed(report, &store, JobId::new(1), &reclaimed);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1415,56 +1409,27 @@ mod tests {
         let started_h = Arc::clone(&started);
 
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-1"),
-            max_concurrency: CONCURRENCY_1,
-            lease_duration: Duration::from_secs(5),
             heartbeat_interval: HEARTBEAT_60S,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
+            ..test_worker_config("node-1")
         };
 
-        let store_clone = store.clone();
-        let cancel_clone = cancel.clone();
-        let worker_task = tokio::spawn(async move {
-            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, stop| {
-                let started = Arc::clone(&started_h);
-                async move {
-                    started.notify_one();
-                    stop.cancelled().await;
-                    Err(JobError::CancelledForShutdown)
-                }
-            })
-            .await
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, stop| {
+            let started = Arc::clone(&started_h);
+            async move {
+                started.notify_one();
+                stop.cancelled().await;
+                Err(JobError::CancelledForShutdown)
+            }
         });
 
         started.notified().await;
-        let reclaimed = store
-            .claim_next(
-                "node-reclaimer",
-                Duration::from_secs(10),
-                Instant::now() + Duration::from_secs(60),
-            )
-            .expect("job should be reclaimed before shutdown release");
+        let reclaimed = reclaim_for_test(&store, "job should be reclaimed before shutdown release");
         assert_eq!(reclaimed.id, JobId::new(1));
 
         cancel.cancel();
         let report = worker_task.await.unwrap();
-        assert_eq!(
-            report,
-            WorkerRunReport {
-                completed: 0,
-                retried: 0,
-                dead_lettered: 0,
-                released_on_shutdown: 0,
-                fenced_stale_lease: 1,
-            }
-        );
-        assert!(matches!(
-            store.get_job(JobId::new(1)).unwrap().status,
-            JobStatus::Leased { ref owner, lease_token, .. }
-                if owner.as_ref() == "node-reclaimer" && lease_token == reclaimed.lease_token
-        ));
+        assert_fenced_reclaimed(report, &store, JobId::new(1), &reclaimed);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1482,42 +1447,28 @@ mod tests {
         let done_h = Arc::clone(&done);
 
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-1"),
-            max_concurrency: CONCURRENCY_1,
-            lease_duration: Duration::from_secs(5),
             heartbeat_interval: HEARTBEAT_60S,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
             shutdown_grace: Duration::from_secs(2),
+            ..test_worker_config("node-1")
         };
 
-        let store_clone = store.clone();
-        let cancel_clone = cancel.clone();
-        let worker_task = tokio::spawn(async move {
-            run_bounded_worker_pool(store_clone, config, cancel_clone, move |_job, _stop| {
-                let started = Arc::clone(&started_h);
-                let proceed = Arc::clone(&proceed_h);
-                let done = Arc::clone(&done_h);
-                async move {
-                    started.notify_one();
-                    proceed.notified().await;
-                    done.notify_one();
-                    Err(JobError::Transient(
-                        "transient downstream error".to_string(),
-                    ))
-                }
-            })
-            .await
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
+            let started = Arc::clone(&started_h);
+            let proceed = Arc::clone(&proceed_h);
+            let done = Arc::clone(&done_h);
+            async move {
+                started.notify_one();
+                proceed.notified().await;
+                done.notify_one();
+                Err(JobError::Transient(
+                    "transient downstream error".to_string(),
+                ))
+            }
         });
 
         started.notified().await;
-        let reclaimed = store
-            .claim_next(
-                "node-reclaimer",
-                Duration::from_secs(10),
-                Instant::now() + Duration::from_secs(60),
-            )
-            .expect("job should be reclaimed before stale fail_or_dlq");
+        let reclaimed =
+            reclaim_for_test(&store, "job should be reclaimed before stale fail_or_dlq");
         assert_eq!(reclaimed.id, JobId::new(1));
 
         proceed.notify_one();
@@ -1525,21 +1476,7 @@ mod tests {
         cancel.cancel();
 
         let report = worker_task.await.unwrap();
-        assert_eq!(
-            report,
-            WorkerRunReport {
-                completed: 0,
-                retried: 0,
-                dead_lettered: 0,
-                released_on_shutdown: 0,
-                fenced_stale_lease: 1,
-            }
-        );
-        assert!(matches!(
-            store.get_job(JobId::new(1)).unwrap().status,
-            JobStatus::Leased { ref owner, lease_token, .. }
-                if owner.as_ref() == "node-reclaimer" && lease_token == reclaimed.lease_token
-        ));
+        assert_fenced_reclaimed(report, &store, JobId::new(1), &reclaimed);
     }
 
     #[test]
@@ -1646,29 +1583,20 @@ mod tests {
         let processed_count_h = Arc::clone(&processed_count);
 
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-notify"),
-            max_concurrency: CONCURRENCY_1,
             lease_duration: Duration::from_secs(30),
             heartbeat_interval: HEARTBEAT_15S,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
-            shutdown_grace: Duration::from_secs(1),
+            ..test_worker_config("node-notify")
         };
 
-        let worker_task = tokio::spawn(run_bounded_worker_pool(
-            store.clone(),
-            config,
-            cancel.clone(),
-            move |_job, _stop| {
-                let processed_tx = Arc::clone(&processed_tx_h);
-                let processed_count = Arc::clone(&processed_count_h);
-                async move {
-                    processed_count.fetch_add(1, Ordering::AcqRel);
-                    processed_tx.notify_one();
-                    Ok(())
-                }
-            },
-        ));
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
+            let processed_tx = Arc::clone(&processed_tx_h);
+            let processed_count = Arc::clone(&processed_count_h);
+            async move {
+                processed_count.fetch_add(1, Ordering::AcqRel);
+                processed_tx.notify_one();
+                Ok(())
+            }
+        });
 
         // إتاحة الفرصة للمجمّع ليدخل حالة الانتظار الصامت على Notify (لا يوجد أي مؤقّت polling)
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1778,38 +1706,25 @@ mod tests {
         let store_check = store.clone();
         let expected_worker_id = Arc::clone(&worker_id);
 
-        let config = WorkerPoolConfig {
-            worker_id: Arc::clone(&worker_id),
-            max_concurrency: CONCURRENCY_1,
-            lease_duration: Duration::from_secs(5),
-            heartbeat_interval: HEARTBEAT_30S,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
-            shutdown_grace: Duration::from_secs(1),
-        };
+        let config = test_worker_config(Arc::clone(&worker_id));
 
-        let worker_task = tokio::spawn(run_bounded_worker_pool(
-            store.clone(),
-            config,
-            cancel.clone(),
-            move |job, _stop| {
-                let checked = Arc::clone(&checked_h);
-                let store_check = store_check.clone();
-                let expected_worker_id = Arc::clone(&expected_worker_id);
-                async move {
-                    let owner = match store_check.get_job(job.id).unwrap().status {
-                        JobStatus::Leased { owner, .. } => owner,
-                        other => panic!("expected Leased status inside handler, got {other:?}"),
-                    };
-                    assert!(
-                        Arc::ptr_eq(&owner, &expected_worker_id),
-                        "worker pool must pass configured Arc<str> worker_id without reallocating"
-                    );
-                    checked.notify_one();
-                    Ok(())
-                }
-            },
-        ));
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |job, _stop| {
+            let checked = Arc::clone(&checked_h);
+            let store_check = store_check.clone();
+            let expected_worker_id = Arc::clone(&expected_worker_id);
+            async move {
+                let owner = match store_check.get_job(job.id).unwrap().status {
+                    JobStatus::Leased { owner, .. } => owner,
+                    other => panic!("expected Leased status inside handler, got {other:?}"),
+                };
+                assert!(
+                    Arc::ptr_eq(&owner, &expected_worker_id),
+                    "worker pool must pass configured Arc<str> worker_id without reallocating"
+                );
+                checked.notify_one();
+                Ok(())
+            }
+        });
 
         tokio::time::timeout(Duration::from_secs(1), checked.notified())
             .await
@@ -1869,20 +1784,10 @@ mod tests {
         let handled = Arc::new(Notify::new());
         let handled_h = Arc::clone(&handled);
 
-        let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-perm"),
-            max_concurrency: CONCURRENCY_1,
-            lease_duration: Duration::from_secs(5),
-            heartbeat_interval: HEARTBEAT_30S,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
-            shutdown_grace: Duration::from_secs(1),
-        };
-
-        let worker_task = tokio::spawn(run_bounded_worker_pool(
-            pool_store.clone(),
-            config,
-            cancel.clone(),
+        let worker_task = spawn_test_worker(
+            &pool_store,
+            test_worker_config("node-perm"),
+            &cancel,
             move |_job, _stop| {
                 let handled = Arc::clone(&handled_h);
                 async move {
@@ -1890,7 +1795,7 @@ mod tests {
                     Err(JobError::Permanent("invalid json payload".to_string()))
                 }
             },
-        ));
+        );
 
         handled.notified().await;
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1900,11 +1805,8 @@ mod tests {
         assert_eq!(
             report,
             WorkerRunReport {
-                completed: 0,
-                retried: 0,
                 dead_lettered: 1,
-                released_on_shutdown: 0,
-                fenced_stale_lease: 0,
+                ..WorkerRunReport::default()
             }
         );
         let pool_job = pool_store.get_job(JobId::new(1)).unwrap();
@@ -1929,19 +1831,14 @@ mod tests {
         let done_h = Arc::clone(&done);
 
         let fence_config = WorkerPoolConfig {
-            worker_id: Arc::from("node-perm-stale"),
-            max_concurrency: CONCURRENCY_1,
-            lease_duration: Duration::from_secs(5),
             heartbeat_interval: HEARTBEAT_60S,
-            base_backoff: Duration::from_millis(10),
-            max_backoff: Duration::from_millis(50),
-            shutdown_grace: Duration::from_secs(1),
+            ..test_worker_config("node-perm-stale")
         };
 
-        let fence_task = tokio::spawn(run_bounded_worker_pool(
-            fence_store.clone(),
+        let fence_task = spawn_test_worker(
+            &fence_store,
             fence_config,
-            fence_cancel.clone(),
+            &fence_cancel,
             move |_job, _stop| {
                 let started = Arc::clone(&started_h);
                 let proceed = Arc::clone(&proceed_h);
@@ -1953,37 +1850,20 @@ mod tests {
                     Err(JobError::Permanent("stale permanent error".to_string()))
                 }
             },
-        ));
+        );
 
         started.notified().await;
-        let reclaimed = fence_store
-            .claim_next(
-                "node-reclaimer",
-                Duration::from_secs(10),
-                Instant::now() + Duration::from_secs(60),
-            )
-            .expect("job should be reclaimed before stale permanent error");
+        let reclaimed = reclaim_for_test(
+            &fence_store,
+            "job should be reclaimed before stale permanent error",
+        );
 
         proceed.notify_one();
         done.notified().await;
         fence_cancel.cancel();
 
         let fence_report = fence_task.await.unwrap();
-        assert_eq!(
-            fence_report,
-            WorkerRunReport {
-                completed: 0,
-                retried: 0,
-                dead_lettered: 0,
-                released_on_shutdown: 0,
-                fenced_stale_lease: 1,
-            }
-        );
-        assert!(matches!(
-            fence_store.get_job(JobId::new(1)).unwrap().status,
-            JobStatus::Leased { ref owner, lease_token, .. }
-                if owner.as_ref() == "node-reclaimer" && lease_token == reclaimed.lease_token
-        ));
+        assert_fenced_reclaimed(fence_report, &fence_store, JobId::new(1), &reclaimed);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2004,30 +1884,21 @@ mod tests {
         let exhausted_h = Arc::clone(&exhausted);
 
         let config = WorkerPoolConfig {
-            worker_id: Arc::from("node-spurious"),
-            max_concurrency: CONCURRENCY_1,
-            lease_duration: Duration::from_secs(5),
-            heartbeat_interval: HEARTBEAT_30S,
             base_backoff: Duration::ZERO,
             max_backoff: Duration::ZERO,
-            shutdown_grace: Duration::from_secs(1),
+            ..test_worker_config("node-spurious")
         };
 
-        let worker_task = tokio::spawn(run_bounded_worker_pool(
-            store.clone(),
-            config,
-            cancel.clone(),
-            move |_job, _stop| {
-                let attempts_seen = Arc::clone(&attempts_seen_h);
-                let exhausted = Arc::clone(&exhausted_h);
-                async move {
-                    if attempts_seen.fetch_add(1, Ordering::AcqRel) + 1 >= 2 {
-                        exhausted.notify_one();
-                    }
-                    Err(JobError::CancelledForShutdown)
+        let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
+            let attempts_seen = Arc::clone(&attempts_seen_h);
+            let exhausted = Arc::clone(&exhausted_h);
+            async move {
+                if attempts_seen.fetch_add(1, Ordering::AcqRel) + 1 >= 2 {
+                    exhausted.notify_one();
                 }
-            },
-        ));
+                Err(JobError::CancelledForShutdown)
+            }
+        });
 
         tokio::time::timeout(Duration::from_secs(1), exhausted.notified())
             .await

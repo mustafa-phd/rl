@@ -1,75 +1,19 @@
 //! فحص توثيق كتل `unsafe { ... }` بتعليقات `// SAFETY:` عبر شجرة `syn` 2 ومواقع `proc-macro2`
 //! مع محلّل معجمي خفيف لإصدار Rust 2024 يميّز التعليقات الحقيقية عن السلاسل النصية الحرفية.
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use syn::parse::Parser;
-use syn::punctuated::Punctuated;
+use std::ops::ControlFlow;
+
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, File, Token};
 
 use crate::ast::ParsedSource;
-use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
+use crate::ast::macros::{
+    MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, unsafe_block_start_ident,
+    walk_macro_tokens_from_depth,
+};
 
 struct UnsafeBlockCollector {
     starts: Vec<(usize, usize)>,
     macro_depth: usize,
-}
-
-impl UnsafeBlockCollector {
-    fn scan_macro_tokens(&mut self, tokens: &TokenStream) {
-        if tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
-            return;
-        }
-        self.macro_depth += 1;
-
-        if let Ok(expr) = syn::parse2::<Expr>(tokens.clone()) {
-            self.visit_expr(&expr);
-        } else if let Ok(block) = syn::parse2::<Block>(tokens.clone()) {
-            self.visit_block(&block);
-        } else if let Ok(exprs) =
-            Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone())
-        {
-            for expr in &exprs {
-                self.visit_expr(expr);
-            }
-        } else if let Ok(stmts) = Block::parse_within.parse2(tokens.clone()) {
-            for stmt in &stmts {
-                self.visit_stmt(stmt);
-            }
-        } else if let Ok(file) = syn::parse2::<File>(tokens.clone()) {
-            self.visit_file(&file);
-        } else {
-            self.scan_token_trees_fallback(tokens);
-        }
-
-        self.macro_depth -= 1;
-    }
-
-    fn scan_token_trees_fallback(&mut self, tokens: &TokenStream) {
-        if tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
-            return;
-        }
-        let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
-        for (idx, tt) in trees.iter().enumerate() {
-            match tt {
-                TokenTree::Ident(id) if id == "unsafe" => {
-                    if matches!(
-                        trees.get(idx + 1),
-                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace
-                    ) {
-                        let start = id.span().start();
-                        self.starts.push((start.line, start.column));
-                    }
-                }
-                TokenTree::Group(group) => {
-                    self.macro_depth += 1;
-                    self.scan_macro_tokens(&group.stream());
-                    self.macro_depth -= 1;
-                }
-                _ => {}
-            }
-        }
-    }
 }
 
 impl<'ast> Visit<'ast> for UnsafeBlockCollector {
@@ -80,8 +24,32 @@ impl<'ast> Visit<'ast> for UnsafeBlockCollector {
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        if !node.path.is_ident("macro_rules") {
-            self.scan_macro_tokens(&node.tokens);
+        if !node.path.is_ident("macro_rules") && self.macro_depth < MAX_MACRO_RECURSION_DEPTH {
+            let depth = self.macro_depth;
+            self.macro_depth += 1;
+            let _ = walk_macro_tokens_from_depth(
+                &node.tokens,
+                MacroWalkOptions::FULL,
+                depth,
+                &mut |item| {
+                    match item {
+                        MacroTokenItem::Expr(expr) => self.visit_expr(expr),
+                        MacroTokenItem::Block(block) => self.visit_block(block),
+                        MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
+                        MacroTokenItem::File(file) => self.visit_file(file),
+                        MacroTokenItem::TokenTrees(trees) => {
+                            for idx in 0..trees.len() {
+                                if let Some(id) = unsafe_block_start_ident(trees, idx) {
+                                    let start = id.span().start();
+                                    self.starts.push((start.line, start.column));
+                                }
+                            }
+                        }
+                    }
+                    ControlFlow::Continue(())
+                },
+            );
+            self.macro_depth -= 1;
         }
         visit::visit_macro(self, node);
     }

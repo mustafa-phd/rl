@@ -13,7 +13,7 @@ use syn::{
 
 use super::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, try_parse_fallback_as_cast,
-    walk_macro_tokens,
+    unsafe_block_start_ident, walk_macro_tokens, walk_macro_tokens_from_depth,
 };
 use super::{FnBody, ImplQuery, type_root_ident};
 
@@ -210,56 +210,37 @@ impl<F> AstWalker<F> {
         if self.matched || tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
             return;
         }
+        let depth = self.macro_depth;
         self.macro_depth += 1;
 
-        if let Ok(expr) = syn::parse2::<Expr>(tokens.clone()) {
-            self.visit_expr(&expr);
-        } else if let Ok(block) = syn::parse2::<Block>(tokens.clone()) {
-            self.visit_block(&block);
-        } else if let Ok(file) = syn::parse2::<File>(tokens.clone()) {
-            self.visit_file(&file);
-        } else {
-            let _ = walk_macro_tokens(
-                tokens,
-                MacroWalkOptions {
-                    parse_stmts: true,
-                    fallback_chunks_and_trees: true,
-                },
-                &mut |item| {
-                    match item {
-                        MacroTokenItem::Expr(expr) => self.visit_expr(expr),
-                        MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
-                        MacroTokenItem::TokenTrees(trees) => {
-                            for (idx, tt) in trees.iter().enumerate() {
-                                if self.matched {
-                                    break;
-                                }
-                                if let TokenTree::Ident(id) = tt {
-                                    if id == "unsafe"
-                                        && matches!(
-                                            trees.get(idx + 1),
-                                            Some(TokenTree::Group(g))
-                                                if g.delimiter() == Delimiter::Brace
-                                        )
-                                    {
-                                        let _ = self.check(AstEvent::ExprUnsafe);
-                                    } else if id == "as"
-                                        && let Some(cast) = try_parse_fallback_as_cast(trees, idx)
-                                    {
-                                        self.visit_expr_cast(&cast);
-                                    }
-                                }
-                            }
+        let _ = walk_macro_tokens_from_depth(tokens, MacroWalkOptions::FULL, depth, &mut |item| {
+            match item {
+                MacroTokenItem::Expr(expr) => self.visit_expr(expr),
+                MacroTokenItem::Block(block) => self.visit_block(block),
+                MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
+                MacroTokenItem::File(file) => self.visit_file(file),
+                MacroTokenItem::TokenTrees(trees) => {
+                    for (idx, tt) in trees.iter().enumerate() {
+                        if self.matched {
+                            break;
+                        }
+                        if unsafe_block_start_ident(trees, idx).is_some() {
+                            let _ = self.check(AstEvent::ExprUnsafe);
+                        } else if let TokenTree::Ident(id) = tt
+                            && id == "as"
+                            && let Some(cast) = try_parse_fallback_as_cast(trees, idx)
+                        {
+                            self.visit_expr_cast(&cast);
                         }
                     }
-                    if self.matched {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                },
-            );
-        }
+                }
+            }
+            if self.matched {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
 
         self.macro_depth -= 1;
     }
@@ -677,10 +658,7 @@ impl<'ast> Visit<'ast> for CallCounter<'_> {
     fn visit_macro(&mut self, node: &'ast Macro) {
         let _ = walk_macro_tokens(
             &node.tokens,
-            MacroWalkOptions {
-                parse_stmts: true,
-                fallback_chunks_and_trees: true,
-            },
+            MacroWalkOptions::EXPRS_STMTS_AND_TREES,
             &mut |item| {
                 match item {
                     MacroTokenItem::Expr(expr) => self.visit_expr(expr),
@@ -688,6 +666,7 @@ impl<'ast> Visit<'ast> for CallCounter<'_> {
                     MacroTokenItem::TokenTrees(trees) => {
                         self.count += count_token_tree_calls(trees, self.callee);
                     }
+                    MacroTokenItem::Block(_) | MacroTokenItem::File(_) => {}
                 }
                 ControlFlow::Continue(())
             },
@@ -780,10 +759,7 @@ impl<'ast> Visit<'ast> for UnsafeBlockCallFinder<'_> {
         }
         let _ = walk_macro_tokens(
             &node.tokens,
-            MacroWalkOptions {
-                parse_stmts: true,
-                fallback_chunks_and_trees: true,
-            },
+            MacroWalkOptions::EXPRS_STMTS_AND_TREES,
             &mut |item| {
                 match item {
                     MacroTokenItem::Expr(expr) => self.visit_expr(expr),
@@ -793,6 +769,7 @@ impl<'ast> Visit<'ast> for UnsafeBlockCallFinder<'_> {
                             self.found = true;
                         }
                     }
+                    MacroTokenItem::Block(_) | MacroTokenItem::File(_) => {}
                 }
                 if self.found {
                     ControlFlow::Break(())
@@ -990,30 +967,23 @@ impl<'ast> Visit<'ast> for SliceBorrowAssertFinder<'_, '_> {
             .last()
             .is_some_and(|seg| seg.ident == "assert_eq")
         {
-            let _ = walk_macro_tokens(
-                &node.tokens,
-                MacroWalkOptions {
-                    parse_stmts: false,
-                    fallback_chunks_and_trees: false,
-                },
-                &mut |item| {
-                    if let MacroTokenItem::Expr(expr) = item {
-                        let uses_bound = any_in_expr(expr, |ev| {
-                            matches!(
-                                ev,
-                                AstEvent::Path(p)
-                                    if p.get_ident()
-                                        .is_some_and(|id| self.bound_locals.is_ident_active(id))
-                            )
-                        });
-                        if uses_bound {
-                            *self.found = true;
-                            return ControlFlow::Break(());
-                        }
+            let _ = walk_macro_tokens(&node.tokens, MacroWalkOptions::EXPRS_ONLY, &mut |item| {
+                if let MacroTokenItem::Expr(expr) = item {
+                    let uses_bound = any_in_expr(expr, |ev| {
+                        matches!(
+                            ev,
+                            AstEvent::Path(p)
+                                if p.get_ident()
+                                    .is_some_and(|id| self.bound_locals.is_ident_active(id))
+                        )
+                    });
+                    if uses_bound {
+                        *self.found = true;
+                        return ControlFlow::Break(());
                     }
-                    ControlFlow::Continue(())
-                },
-            );
+                }
+                ControlFlow::Continue(())
+            });
             if *self.found {
                 return;
             }
