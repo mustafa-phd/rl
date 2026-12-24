@@ -22,7 +22,9 @@
 //! > في الأنظمة الإنتاجية استخدم مكتبات معيارية مدقَّقة ومواكبة للمواصفات الكاملة
 //! > (مثل `jsonwebtoken` أو `pasetors` أو `oauth2`) مع توليد قيم `nonce` عشوائية تشفيريًا لكل رمز.
 
+pub mod ed25519;
 pub mod jwt;
+pub use ed25519::{CanonicalEd25519Key, Ed25519KeyError};
 #[cfg(any(test, feature = "test-forged-headers"))]
 pub use jwt::sign_jwt_hs256_with_unvalidated_header;
 pub use jwt::{

@@ -7,8 +7,8 @@ use level_06_web_security::access::{
 };
 use level_06_web_security::auth::{CanonicalEmail, LoginRateLimiter};
 use level_06_web_security::csrf::{
-    CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
-    validate_origin_or_referer,
+    AllowedOriginSet, CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
+    validate_origin_or_referer, verify_fetch_metadata_or_origin,
 };
 use level_06_web_security::injection::{
     ImageFormat, InjectionError, escape_html, validate_image_upload,
@@ -454,7 +454,9 @@ fn assert_sanitize_graphql_error_zero_allocs() {
 }
 
 fn assert_csrf_and_security_headers_allocation_budgets() {
-    let allowed = ["https://app.example.com", "https://admin.example.com:8443"];
+    let allowed =
+        AllowedOriginSet::try_new(&["https://app.example.com", "https://admin.example.com:8443"])
+            .unwrap();
 
     let (orig_res, orig_delta) = measure_allocs(|| {
         validate_origin_or_referer(Some("https://app.example.com"), None, &allowed)
@@ -478,6 +480,23 @@ fn assert_csrf_and_security_headers_allocation_budgets() {
         ref_delta,
         AllocDelta::ZERO,
         "validate_origin_or_referer (Referer) must perform zero heap allocations: {ref_delta:?}"
+    );
+
+    let (fetch_res, fetch_delta) = measure_allocs(|| {
+        verify_fetch_metadata_or_origin(
+            "POST",
+            Some("none"),
+            None,
+            Some("https://app.example.com"),
+            None,
+            &allowed,
+        )
+    });
+    assert_eq!(fetch_res, Ok(()));
+    assert_eq!(
+        fetch_delta,
+        AllocDelta::ZERO,
+        "verify_fetch_metadata_or_origin must perform zero heap allocations: {fetch_delta:?}"
     );
 
     let (cors_res, cors_delta) =

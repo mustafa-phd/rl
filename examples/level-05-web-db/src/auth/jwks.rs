@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::VerifyingKey;
 use thiserror::Error;
 use token_primitives::{
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, JwtClaims, JwtError,
-    JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SplitJwtParts,
+    CanonicalEd25519Key, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, JwtClaims,
+    JwtError, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SplitJwtParts,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
@@ -57,45 +57,34 @@ impl JwkAlgorithm {
     }
 }
 
-fn is_canonical_ed25519_y(bytes: &[u8; 32]) -> bool {
-    // في Ed25519 (RFC 8032)، الإحداثي y بترميز little-endian (مع تجاهل بت الإشارة 255)
-    // يجب أن يكون أصغر تمامًا من p = 2^255 - 19 (= [0xed, 0xff, ..., 0xff, 0x7f]).
-    let top = bytes[31] & 0x7f;
-    if top < 0x7f {
-        return true;
-    }
-    if bytes[1..31].iter().any(|&b| b != 0xff) {
-        return true;
-    }
-    bytes[0] < 0xed
-}
-
 /// قيد مفتاح عام واحد داخل `JWKS` يربط `kid` بالخوارزمية المثبّتة ومفتاح التحقق العام `Ed25519` فقط.
 ///
 /// الحقول خاصة لمنع تجاوز التحقق من سلامة `kid` وقوة مفتاح `Ed25519`:
 ///
 /// ```compile_fail,E0451
 /// use level_05_web_db::auth::{Ed25519SigningKey, JwkAlgorithm, JwkEntry};
+/// use token_primitives::CanonicalEd25519Key;
 ///
 /// let sk = Ed25519SigningKey::from_bytes(&[0x11; 32]);
+/// let key = CanonicalEd25519Key::try_from_verifying_key(sk.verifying_key()).unwrap();
 /// // ❌ خطأ ترجمة E0451: حقول JwkEntry خاصة ولا يمكن بناؤها مباشرة دون المرور عبر JwkEntry::try_ed25519
 /// let _forged = JwkEntry {
 ///     kid: "../escape".to_string(),
 ///     alg: JwkAlgorithm::EdDsa,
-///     verifying_key: sk.verifying_key(),
+///     verifying_key: key,
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwkEntry {
     kid: String,
     alg: JwkAlgorithm,
-    verifying_key: VerifyingKey,
+    verifying_key: CanonicalEd25519Key,
 }
 
 impl JwkEntry {
     /// ينشئ قيد مفتاح عام `Ed25519` (`EdDSA`) جديدًا داخل `JWKS` بعد التحقق من:
     /// - عدم فراغ `kid` واجتيازه `token_primitives::validate_safe_kid`،
-    /// - التمثيل القياسي لنقطة `Ed25519` (`y < p`) وعدم ضعف رتبتها (`!verifying_key.is_weak()`).
+    /// - التمثيل القياسي لنقطة `Ed25519` (`y < p`) وعدم ضعف رتبتها عبر [`CanonicalEd25519Key`].
     pub fn try_ed25519(
         kid: impl Into<String>,
         verifying_key: VerifyingKey,
@@ -105,9 +94,8 @@ impl JwkEntry {
             return Err(JwksError::MissingKeyId);
         }
         token_primitives::validate_safe_kid(&kid)?;
-        if !is_canonical_ed25519_y(verifying_key.as_bytes()) || verifying_key.is_weak() {
-            return Err(JwksError::InvalidPublicKey);
-        }
+        let verifying_key = CanonicalEd25519Key::try_from_verifying_key(verifying_key)
+            .map_err(|_| JwksError::InvalidPublicKey)?;
         Ok(Self {
             kid,
             alg: JwkAlgorithm::EdDsa,
@@ -125,14 +113,8 @@ impl JwkEntry {
             return Err(JwksError::MissingKeyId);
         }
         token_primitives::validate_safe_kid(&kid)?;
-        if !is_canonical_ed25519_y(public_key) {
-            return Err(JwksError::InvalidPublicKey);
-        }
-        let verifying_key =
-            VerifyingKey::from_bytes(public_key).map_err(|_| JwksError::InvalidPublicKey)?;
-        if verifying_key.is_weak() {
-            return Err(JwksError::InvalidPublicKey);
-        }
+        let verifying_key = CanonicalEd25519Key::try_from_bytes(public_key)
+            .map_err(|_| JwksError::InvalidPublicKey)?;
         Ok(Self {
             kid,
             alg: JwkAlgorithm::EdDsa,
@@ -152,7 +134,7 @@ impl JwkEntry {
 
     /// يعيد مرجعًا لمفتاح التحقق العام `Ed25519`.
     pub const fn verifying_key(&self) -> &VerifyingKey {
-        &self.verifying_key
+        self.verifying_key.verifying_key()
     }
 }
 
@@ -187,7 +169,7 @@ impl<C: MonotonicClock + ?Sized> MonotonicClock for Arc<C> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct JwkKeyMaterial {
     alg: JwkAlgorithm,
-    verifying_key: VerifyingKey,
+    verifying_key: CanonicalEd25519Key,
 }
 
 /// محقّق `JWT` غير متماثل (`Ed25519`/`EdDSA`) ينشر لقطات الكاش عبر `tokio::sync::watch`
@@ -211,14 +193,6 @@ fn build_validated_jwks_map(
     }
     let mut keys = HashMap::with_capacity(entries.len());
     for entry in entries {
-        if entry.kid.is_empty() {
-            return Err(JwksError::MissingKeyId);
-        }
-        token_primitives::validate_safe_kid(&entry.kid)?;
-        if !is_canonical_ed25519_y(entry.verifying_key.as_bytes()) || entry.verifying_key.is_weak()
-        {
-            return Err(JwksError::InvalidPublicKey);
-        }
         if keys.contains_key(&entry.kid) {
             return Err(JwksError::DuplicateKeyId(entry.kid));
         }
@@ -404,9 +378,11 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         }
 
         let claims = match entry.alg {
-            JwkAlgorithm::EdDsa => {
-                verify_eddsa_signature_and_claims(parts, &entry.verifying_key, policy)?
-            }
+            JwkAlgorithm::EdDsa => verify_eddsa_signature_and_claims(
+                parts,
+                entry.verifying_key.verifying_key(),
+                policy,
+            )?,
         };
 
         if let Some(store) = revocations {

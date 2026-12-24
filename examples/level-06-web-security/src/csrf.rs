@@ -9,7 +9,7 @@
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
-use authority_primitives::{HttpOrigin, ValidatedAuthority};
+use authority_primitives::{HttpOrigin, OwnedAuthority, ValidatedAuthority};
 #[allow(deprecated)]
 pub use secret_primitives::CsrfNonce;
 pub use secret_primitives::{CsrfInboundNonce, CsrfOutboundNonce};
@@ -202,20 +202,63 @@ pub fn verify_fetch_metadata(
     }
 }
 
+/// مجموعة أصول `HTTP(S)` موثوقة محلَّلة ومحقَّقة مسبقًا لمرة واحدة عند التهيئة،
+/// لتفادي إعادة تحليل قائمة السماح أو تخصيص الذاكرة في المسار الساخن للطلبات.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedOriginSet {
+    origins: Box<[OwnedAuthority<HttpOrigin>]>,
+}
+
+impl AllowedOriginSet {
+    /// يحلّل قائمة الأصول المسموح بها مرة واحدة عند التهيئة، ويرفض أي أصل فارغ أو مشوَّه
+    /// أو `null` أو غير قياسي بفشل مغلق (`Err(CsrfError::UntrustedOrigin)`).
+    pub fn try_new(origins: &[&str]) -> Result<Self, CsrfError> {
+        let mut parsed = Vec::with_capacity(origins.len());
+        for &raw in origins {
+            if raw.eq_ignore_ascii_case("null") {
+                return Err(CsrfError::UntrustedOrigin);
+            }
+            let origin = OwnedAuthority::<HttpOrigin>::parse_origin(raw)
+                .map_err(|_| CsrfError::UntrustedOrigin)?;
+            parsed.push(origin);
+        }
+        Ok(Self {
+            origins: parsed.into_boxed_slice(),
+        })
+    }
+
+    /// يعيد عدد الأصول المسجّلة في المجموعة.
+    pub fn len(&self) -> usize {
+        self.origins.len()
+    }
+
+    /// يعيد `true` إذا كانت المجموعة فارغة.
+    pub fn is_empty(&self) -> bool {
+        self.origins.is_empty()
+    }
+
+    /// يتحقق بصفر تخصيص مما إذا كان الأصل المحلَّل `candidate` يطابق أحد الأصول المسموح بها.
+    pub fn contains_validated(&self, candidate: ValidatedAuthority<'_, HttpOrigin>) -> bool {
+        self.origins
+            .iter()
+            .any(|allowed| allowed.as_validated() == candidate)
+    }
+}
+
 /// يوحّد التحقق بين `Fetch Metadata` و `Origin`/`Referer` للطلبات المغيِّرة للحالة:
 ///
 /// - إذا كانت `Sec-Fetch-Site` موجودة وليست `"none"`: تُطبَّق قواعد [`verify_fetch_metadata`] بصرامة.
 /// - إذا كانت `Sec-Fetch-Site` تساوي `Some("none")` أو غائبة (`None`):
 ///   - يُسمح بالطرق الآمنة (`GET`/`HEAD`/`OPTIONS`).
 ///   - تُوجَّه الطرق المغيِّرة للحالة (`POST`/`PUT`/`PATCH`/`DELETE`) إلزاميًا إلى
-///     [`validate_origin_or_referer`] مقابل قائمة السماح `allowed_origins` بدلًا من تجاوز فحص `Origin`.
+///     [`validate_origin_or_referer`] مقابل قائمة السماح المحلَّلة مسبقًا `allowed_origins`.
 pub fn verify_fetch_metadata_or_origin(
     method: &str,
     sec_fetch_site: Option<&str>,
     sec_fetch_mode: Option<&str>,
     origin: Option<&str>,
     referer: Option<&str>,
-    allowed_origins: &[&str],
+    allowed_origins: &AllowedOriginSet,
 ) -> Result<(), CsrfError> {
     match sec_fetch_site {
         Some("none") | None => {
@@ -228,13 +271,13 @@ pub fn verify_fetch_metadata_or_origin(
     }
 }
 
-/// يتحقق من ترويسة `Origin` (أو `Referer` احتياطيًا) مقابل قائمة سماح صارمة.
+/// يتحقق من ترويسة `Origin` (أو `Referer` احتياطيًا) مقابل قائمة سماح محلَّلة مسبقًا بصفر تخصيص.
 ///
-/// يرفض `Origin: null` وأي أصل غير مطابق حرفيًا لقائمة السماح.
+/// يرفض `Origin: null` وأي أصل غير مطابق قياسيًا لقائمة السماح.
 pub fn validate_origin_or_referer(
     origin: Option<&str>,
     referer: Option<&str>,
-    allowed_origins: &[&str],
+    allowed_origins: &AllowedOriginSet,
 ) -> Result<(), CsrfError> {
     let candidate = if let Some(o) = origin {
         if o.eq_ignore_ascii_case("null") {
@@ -251,10 +294,7 @@ pub fn validate_origin_or_referer(
         return Err(CsrfError::UntrustedOrigin);
     };
 
-    if allowed_origins.iter().any(|allowed| {
-        ValidatedAuthority::<HttpOrigin>::parse_origin(allowed)
-            .is_ok_and(|allowed_origin| allowed_origin == extracted)
-    }) {
+    if allowed_origins.contains_validated(extracted) {
         Ok(())
     } else {
         Err(CsrfError::UntrustedOrigin)
@@ -383,7 +423,7 @@ mod tests {
 
     #[test]
     fn origin_cors_content_type_and_headers_enforce_strict_policy() {
-        let allowed = ["https://app.example.com"];
+        let allowed = AllowedOriginSet::try_new(&["https://app.example.com"]).unwrap();
         assert!(
             validate_origin_or_referer(Some("https://app.example.com"), None, &allowed).is_ok()
         );
@@ -479,7 +519,9 @@ mod tests {
 
     #[test]
     fn origin_header_requires_bare_origin_while_referer_allows_full_url() {
-        let allowed = ["https://app.example.com", "https://app.example.com:8443"];
+        let allowed =
+            AllowedOriginSet::try_new(&["https://app.example.com", "https://app.example.com:8443"])
+                .unwrap();
 
         // Bare origins pass
         assert!(
@@ -606,7 +648,7 @@ mod tests {
 
     #[test]
     fn missing_sec_fetch_site_on_post_requires_origin_fallback() {
-        let allowed = ["https://app.example.com"];
+        let allowed = AllowedOriginSet::try_new(&["https://app.example.com"]).unwrap();
 
         // Raw verify_fetch_metadata fails closed on POST when Sec-Fetch-Site is absent
         assert_eq!(
@@ -658,7 +700,7 @@ mod tests {
 
     #[test]
     fn sec_fetch_site_none_allows_safe_methods_and_requires_origin_for_mutations() {
-        let allowed = ["https://app.example.com"];
+        let allowed = AllowedOriginSet::try_new(&["https://app.example.com"]).unwrap();
 
         // Safe methods with Sec-Fetch-Site: none succeed in both helpers
         for safe in ["GET", "HEAD", "OPTIONS"] {
@@ -731,11 +773,12 @@ mod tests {
 
     #[test]
     fn origin_and_cors_reject_leading_zero_and_signed_ports() {
-        let allowed = [
+        let allowed = AllowedOriginSet::try_new(&[
             "https://app.example.com:443",
             "http://app.example.com:80",
             "https://[::1]:443",
-        ];
+        ])
+        .unwrap();
 
         for bad_origin in [
             "https://app.example.com:0443",
@@ -768,7 +811,8 @@ mod tests {
 
     #[test]
     fn origin_matches_canonical_ipv6_and_rejects_bad_dns_labels_and_stray_brackets() {
-        let allowed = ["https://[2001:db8::1]", "http://[::1]:80"];
+        let allowed =
+            AllowedOriginSet::try_new(&["https://[2001:db8::1]", "http://[::1]:80"]).unwrap();
 
         assert!(validate_origin_or_referer(Some("https://[2001:db8::01]"), None, &allowed).is_ok());
         assert!(
@@ -799,7 +843,12 @@ mod tests {
             overlong_label.as_str(),
         ] {
             assert_eq!(
-                validate_origin_or_referer(Some(bad), None, &[bad]),
+                AllowedOriginSet::try_new(&[bad]),
+                Err(CsrfError::UntrustedOrigin),
+                "expected bad Origin to be rejected at AllowedOriginSet construction: {bad}"
+            );
+            assert_eq!(
+                validate_origin_or_referer(Some(bad), None, &allowed),
                 Err(CsrfError::UntrustedOrigin),
                 "expected bad Origin to be rejected: {bad}"
             );
@@ -807,6 +856,39 @@ mod tests {
                 validate_cors_policy(bad, true),
                 Err(CsrfError::UntrustedOrigin),
                 "expected bad CORS origin to be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn allowed_origin_set_try_new_validates_entries_once_and_rejects_malformed() {
+        let set = AllowedOriginSet::try_new(&[
+            "https://app.example.com",
+            "https://admin.example.com:8443",
+        ])
+        .unwrap();
+        assert_eq!(set.len(), 2);
+        assert!(!set.is_empty());
+
+        let empty = AllowedOriginSet::try_new(&[]).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(
+            validate_origin_or_referer(Some("https://app.example.com"), None, &empty),
+            Err(CsrfError::UntrustedOrigin)
+        );
+
+        for invalid in [
+            "",
+            "null",
+            "NULL",
+            "https://app.example.com/",
+            "https://app.example.com/path",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                AllowedOriginSet::try_new(&[invalid]),
+                Err(CsrfError::UntrustedOrigin),
+                "AllowedOriginSet::try_new must reject {invalid:?}"
             );
         }
     }

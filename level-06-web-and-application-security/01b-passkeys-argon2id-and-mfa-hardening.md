@@ -80,31 +80,54 @@ println!("UP/UV and owner gate verified");
 
 > **حدود المثال المدمج (`std` فقط):** يعزل المقطعان أعلاه بوابات التحدّي والأصل والأعلام؛ أما التحقق التشفيري الكامل من توقيع Ed25519 على بيانات المصادقة فيعمل في [`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) ويُنفَّذ دائمًا **قبل** تعديل عدّاد التوقيع أو تجميد المفتاح.
 
-### 3) كشف استنساخ المفتاح عبر `signCount` مع استثناء `Passkeys` المتزامنة
+### 3) التحصين عند البناء (`StoredPasskey::try_new`) وكشف الاستنساخ عبر `signCount`
 
-بعد اجتياز بوابات التحدّي والأصل والأعلام، ننتقل إلى حماية المفتاح نفسه ضد الاستنساخ العتادي.
+قبل تخزين أي مفتاح عام للمستخدم، نحتاج إلى ضمان ثابتٍ واحد: **يستحيل وجود `StoredPasskey` بمفتاح `Ed25519` ضعيف الرتبة أو غير قياسي (`y >= 2^255 - 19`)**.
+
+لو كانت حقول `StoredPasskey` عامة (`pub`)، لاستطاع أي مطوّر بناؤه مباشرةً بقيمة خام وتجاوز فحص المفتاح العام؛ لذلك تبقى الحقول خاصة (بخطأ ترجمة `E0451`)، ويُصبح الباني القابل للفشل **`StoredPasskey::try_new`** البوابة الوحيدة للتحقق مرة واحدة عبر `CanonicalEd25519Key`.
+
+وبذلك يتفادى الخادم إعادة فك ضغط نقطة المنحنى في كل تسجيل دخول، ويضمن أن كل مفتاح مخزَّن صالح تشفيريًا منذ لحظة تسجيله الأولى:
+
+```rust,ignore
+// [خارجي: يتطلب level_06_web_security]
+use level_06_web_security::modern_auth::{StoredPasskey, WebAuthnError, WebAuthnVerifier};
+
+fn register_hw_passkey(v: &mut WebAuthnVerifier, pub_key: [u8; 32]) -> Result<(), WebAuthnError> {
+    let passkey = StoredPasskey::try_new(7, pub_key, 10, false)?;
+    v.register_credential("cred-hw-1", passkey)
+}
+```
+
+بعد التحقق من المفتاح عند البناء واجتياز بوابات التحدّي والأصل والأعلام والتوقيع، تحمي الطبقة التالية المفتاح نفسه من **الاستنساخ العتادي**.
 
 إذا استنسخ مهاجم مفتاحًا عتاديًا (`YubiKey`) واستخدمه بتحدٍّ جديد، يكشفه عدّاد التوقيع **`signCount`** لأنه لا يتقدّم عن آخر قيمة مخزَّنة فنجمّد المفتاح نهائيًا (`frozen = true`).
 
-في المقابل، تُبقي مفاتيح **`Passkeys` المتزامنة سحابيًا** (iCloud/Google) العدّاد عند `0` دائمًا، لذا نستثني حالة `0 -> 0` للمفاتيح المتزامنة فقط:
+في المقابل، تُبقي مفاتيح **`Passkeys` المتزامنة سحابيًا** (iCloud/Google) العدّاد عند `0` دائمًا، لذا نستثني حالة `0 -> 0` للمفاتيح المتزامنة وحدها:
 
 ```rust
-struct Passkey { last_count: u32, is_synced: bool, frozen: bool }
+mod passkey {
+    pub struct CounterGuard { last_count: u32, is_synced: bool, frozen: bool }
 
-impl Passkey {
-    fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
-        if self.frozen { return Err("frozen"); }
-        if self.is_synced && self.last_count == 0 && incoming == 0 { return Ok(()); }
-        if incoming <= self.last_count {
-            self.frozen = true;
-            return Err("cloned suspected");
+    impl CounterGuard {
+        pub fn try_new(last_count: u32, is_synced: bool) -> Result<Self, &'static str> {
+            if is_synced && last_count != 0 { return Err("synced passkey starts at 0"); }
+            Ok(Self { last_count, is_synced, frozen: false })
         }
-        self.last_count = incoming;
-        Ok(())
+
+        pub fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
+            if self.frozen { return Err("frozen"); }
+            if self.is_synced && self.last_count == 0 && incoming == 0 { return Ok(()); }
+            if incoming <= self.last_count {
+                self.frozen = true;
+                return Err("cloned suspected");
+            }
+            self.last_count = incoming;
+            Ok(())
+        }
     }
 }
 
-let mut hw = Passkey { last_count: 10, is_synced: false, frozen: false };
+let mut hw = passkey::CounterGuard::try_new(10, false).unwrap();
 assert_eq!(hw.check_counter(11), Ok(()));
 assert_eq!(hw.check_counter(11), Err("cloned suspected"));
 assert_eq!(hw.check_counter(12), Err("frozen")); // يبقى مجمَّدًا حتى لو وصل عدّاد أعلى

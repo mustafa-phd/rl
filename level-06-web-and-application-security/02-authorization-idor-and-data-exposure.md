@@ -30,11 +30,13 @@ println!("tenant 1 sees {:?}, tenant 2 sees {:?}", inv.get_for(1), inv.get_for(2
 
 نبني الدفاع على أربع خطوات متدرّجة: سكّ رمز قدرة مختوم للهوية (`Actor`)، ربط المورد بعزل المستأجر والمالك (`TenantScoped<T>`)، تصنيف محفّزات حقن صيغ `CSV`/`TSV`، وفصل مدخلات العميل عبر `DTO` صارم (`#[serde(deny_unknown_fields)]`).
 
-### 1) رمز قدرة مختوم للهوية (`auth::Actor`) بمهلة صلاحية (`TTL`) لمنع تزوير `tenant_id`
+### 1) رمز قدرة مختوم للهوية (`auth::Actor`) ومُصدِر جلسات قابل للفشل (`AuthIssuer::try_new`)
 
-لا يكفي إغلاق تزوير الهوية وحده؛ بل يجب إغلاق صلاحية الجلسة زمنيًا أيضًا. إذا مرّرنا `tenant_id: u64` خامًا إلى دوال التفويض فقد تقرأ أي شيفرة معرّفًا مزوَّرًا من جسم الطلب أو ترويسة خام، وإذا تحققنا من رمز الجلسة دون مقارنة الوقت الحالي بوقت الانتهاء (`expires_at_unix`) فستبقى الجلسات المسروقة أو المنتهية صالحة إلى الأبد.
+لا يكفي إغلاق تزوير الهوية وحده؛ بل يجب إغلاق صلاحية الجلسة زمنيًا وتهيئة مُصدِر الجلسات نفسه بفشل مغلق. إذا مرّرنا `tenant_id: u64` خامًا إلى دوال التفويض فقد تقرأ أي شيفرة معرّفًا مزوَّرًا من جسم الطلب أو ترويسة خام، وإذا تحققنا من رمز الجلسة دون مقارنة الوقت الحالي بوقت الانتهاء (`expires_at_unix`) فستبقى الجلسات المسروقة أو المنتهية صالحة إلى الأبد.
 
-لذلك نبني `Actor` بحقول خاصة داخل وحدة `auth` مغلقة (`mod sealed`)، ونربط كل جلسة مسجّلة بلحظة انتهاء صريحة (`expires_at_unix`) بحيث لا يسكّ `Actor::authenticate_at` رمز القدرة إلا إذا كان الرمز معروفًا وكان الوقت الحالي أصغر تمامًا من لحظة الانتهاء (`now_unix < expires_at_unix`)؛ أما عند بلوغ الحد (`now_unix >= expires_at_unix`) فيُرفض الطلب بفشل مغلق (`None`):
+كما أن مُصدِر الجلسات المرجعي **`AuthIssuer`** في الحزمة المحصَّنة يُنشئ مفتاح تعمية عشوائيًا (`CSPRNG`) لحماية رموز الجلسات في الذاكرة؛ ولأن مولّد العشوائية في نظام التشغيل قد يفشل، فإن البناء يمرّ دائمًا عبر الباني القابل للفشل **`AuthIssuer::try_new()`** الذي يعيد `Result` بدل باني `new()` غير قابل للفشل أو حقل عام مكشوف.
+
+نبني إذن `Actor` و`AuthIssuer` بحقول خاصة داخل وحدة `auth` مغلقة (`mod sealed`)، بحيث لا يُسكّ `Actor::authenticate_at` رمز القدرة إلا إذا كان الرمز مسجَّلًا وكان الوقت الحالي أصغر تمامًا من لحظة الانتهاء (`now_unix < expires_at_unix`)؛ أما عند بلوغ الحد (`now_unix >= expires_at_unix`) فيُرفض الطلب بفشل مغلق (`None`):
 
 ```rust
 mod auth {
@@ -53,11 +55,19 @@ mod auth {
         pub const fn tenant_id(&self) -> u64 { self.tenant_id }
         pub const fn user_id(&self) -> u64 { self.user_id }
     }
-    pub struct AuthIssuer(pub HashMap<&'static str, (u64, u64, u64)>); // (tenant_id, user_id, expires_at_unix)
+    pub struct AuthIssuer { sessions: HashMap<&'static str, (u64, u64, u64)> }
+    impl AuthIssuer {
+        pub fn try_new() -> Result<Self, &'static str> {
+            Ok(Self { sessions: HashMap::new() })
+        }
+        pub fn register(&mut self, tok: &'static str, tenant_id: u64, user_id: u64, expires_at: u64) {
+            self.sessions.insert(tok, (tenant_id, user_id, expires_at));
+        }
+    }
     impl sealed::Sealed for AuthIssuer {}
     impl SessionVerifier for AuthIssuer {
         fn verify_session_at(&self, tok: &str, now_unix: u64) -> Option<Actor> {
-            self.0
+            self.sessions
                 .get(tok)
                 .filter(|&&(_, _, expires_at)| now_unix < expires_at)
                 .map(|&(tenant_id, user_id, _)| Actor { tenant_id, user_id })
@@ -65,7 +75,8 @@ mod auth {
     }
 }
 
-let issuer = auth::AuthIssuer(std::collections::HashMap::from([("tok-u10", (1, 10, 1_060))]));
+let mut issuer = auth::AuthIssuer::try_new().unwrap();
+issuer.register("tok-u10", 1, 10, 1_060);
 let actor = auth::Actor::authenticate_at("tok-u10", &issuer, 1_059).unwrap();
 assert!(auth::Actor::authenticate_at("tok-u10", &issuer, 1_060).is_none()); // مرفوض عند لحظة الانتهاء تمامًا
 assert!(auth::Actor::authenticate_at("forged", &issuer, 1_059).is_none());
@@ -173,7 +184,7 @@ impl AuthenticatedUser {
 }
 ```
 
-ولأننا لا نثق بترويسات خام مثل `x-user-id` ولا نقبل جلسات منتهية الصلاحية، يستخرج `FromRequestParts<Arc<AuthIssuer>>` رمز `Authorization: Bearer <token>`، ثم يقرأ وقت الساعة الجدارية عبر `SystemTime::now().duration_since(UNIX_EPOCH)`.
+ولأننا لا نثق بترويسات خام مثل `x-user-id` ولا نقبل جلسات منتهية الصلاحية، يُهيَّأ `Arc<AuthIssuer>` عند بدء التطبيق عبر `AuthIssuer::try_new()`، ثم يستخرج `FromRequestParts<Arc<AuthIssuer>>` رمز `Authorization: Bearer <token>` ويقرأ وقت الساعة الجدارية عبر `SystemTime::now().duration_since(UNIX_EPOCH)`.
 
 عند أي خطأ في ساعة النظام نطبّق **الفشل المغلق** (`401 Unauthorized`) بدل السقوط إلى `0`، ثم نمرّر الرمز والطابع الزمني إلى `Actor::authenticate_at` المختوم فتصل هوية المستخدم النشطة وحدها إلى `update_profile`:
 

@@ -675,6 +675,10 @@ def verify_blocking_in_async_guardrails(
 
 
 
+_DRIFTED_L6_AUTH_ISSUER_NEW_RE = re.compile(r"\bAuthIssuer\s*::\s*new\s*\(")
+_DRIFTED_L6_STORED_PASSKEY_LITERAL_RE = re.compile(r"\bStoredPasskey\s*\{")
+
+
 def verify_security_drift_guardrails(
     block: CodeBlock,
     repo_root: pathlib.Path,
@@ -696,6 +700,18 @@ def verify_security_drift_guardrails(
     verify_constant_time_helper_guardrails(block.body, loc, errors)
     verify_auth_extractor_encapsulation_guardrails(block.body, loc, errors)
     verify_session_auth_security_drift_guardrails(block.body, loc, errors)
+    if rel.parts and rel.parts[0] == "level-06-web-and-application-security":
+        masked_l6 = _mask_rust_strings_and_comments(block.body)
+        if _DRIFTED_L6_AUTH_ISSUER_NEW_RE.search(masked_l6):
+            errors.append(
+                f"{loc}: security-drift lint: Level 6 lesson calls drifted `AuthIssuer::new()`; "
+                "use fallible `AuthIssuer::try_new()` instead"
+            )
+        if _DRIFTED_L6_STORED_PASSKEY_LITERAL_RE.search(masked_l6):
+            errors.append(
+                f"{loc}: security-drift lint: Level 6 lesson constructs `StoredPasskey {{ ... }}` "
+                "via public struct literal; use `StoredPasskey::try_new(...)` instead"
+            )
 
 
 
@@ -2411,6 +2427,23 @@ def verify_verifier_sealing_and_secret_derives(
                 f"{file_rel}:{line_no}: secret-derive lint: secret/verifier struct "
                 f"`{item_name}` must not derive {derives_str}"
             )
+        elif kind == "forbidden_secret_trait_impl":
+            detail = finding.get("detail", "")
+            if derives:
+                traits_str = ", ".join(derives)
+                errors.append(
+                    f"{file_rel}:{line_no}: secret-derive lint: secret/verifier struct "
+                    f"`{item_name}` must not manually implement {traits_str}"
+                )
+            elif detail:
+                errors.append(
+                    f"{file_rel}:{line_no}: secret-derive lint: {detail}"
+                )
+            else:
+                errors.append(
+                    f"{file_rel}:{line_no}: secret-derive lint: secret/verifier struct "
+                    f"`{item_name}` must not manually implement forbidden secret traits"
+                )
         else:
             detail = finding.get("detail", "audit error")
             errors.append(
@@ -2491,6 +2524,7 @@ _PANIC_CHAIN_CALL_RE = re.compile(r"^\s*\.\s*(expect|unwrap)\s*\(")
 _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
     "level-10-nostd",
     "level-11-security",
+    "stack-buf-primitives",
 )
 
 _DUPLICATE_STACK_BUF_RE = re.compile(r"\bstruct\s+StackBuf\b")
@@ -2642,6 +2676,7 @@ _LEVEL03_CLI_DUP_FILTER_FN_RE = re.compile(
 _TTL_STORE_DUP_HMAC_FN_RE = re.compile(
     r"\bfn\s+(init_hmac_sha256|finalize_hmac_digest|compute_hs256_mac_length_prefixed|compute_hs256_mac_framed)\b"
 )
+_DUP_ED25519_CANONICAL_FN_RE = re.compile(r"\bfn\s+is_canonical_ed25519_y\b")
 
 
 def verify_shared_primitive_deduplication(
@@ -2650,12 +2685,14 @@ def verify_shared_primitive_deduplication(
     rel_posix: str,
     errors: List[str],
 ) -> None:
-    """Reject local re-definitions of shared bounded-I/O and HMAC framing primitives:
+    """Reject local re-definitions of shared bounded-I/O, HMAC framing, and Ed25519 primitives:
     1. `examples/level-03-cli/src/main.rs` must delegate to `level_03_core_lib::filter_lines_bounded`
        rather than defining a local `fn filter_lines_bounded`.
     2. `examples/ttl-store/src/**` must delegate to `secret_primitives::hmac_framing`
        rather than duplicating `init_hmac_sha256`, `finalize_hmac_digest`,
        `compute_hs256_mac_length_prefixed`, or `compute_hs256_mac_framed`.
+    3. Workspace files outside `examples/token-primitives/` must reuse
+       `token_primitives::CanonicalEd25519Key` rather than duplicating `fn is_canonical_ed25519_y`.
     """
     prod_masked = _strip_cfg_test_items(masked_code)
     if rel_posix == "examples/level-03-cli/src/main.rs":
@@ -2674,6 +2711,15 @@ def verify_shared_primitive_deduplication(
                 f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
                 f"`examples/ttl-store` must not duplicate `fn {fn_name}`; "
                 "delegate to `secret_primitives::hmac_framing` instead"
+            )
+
+    if not rel_posix.startswith("examples/token-primitives/"):
+        for m in _DUP_ED25519_CANONICAL_FN_RE.finditer(prod_masked):
+            line_no = filtered_raw.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
+                "duplicated `fn is_canonical_ed25519_y` outside `examples/token-primitives/`; "
+                "reuse `token_primitives::CanonicalEd25519Key` instead"
             )
 
 
