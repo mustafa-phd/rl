@@ -7,16 +7,20 @@
 //!    على بنية حاملة للأسرار أو بنية تحقق تحتوي حقول أسرار خام غير مغلَّفة بأنواع `secret-primitives`
 //!    المحجوبة (`Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`, `CtDigest32`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use quote::ToTokens;
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    GenericArgument, Item, ItemMod, ItemStruct, ItemTrait, ItemUse, PathArguments, Type, UseTree,
-    Visibility,
+    BinOp, Expr, GenericArgument, ImplItem, Item, ItemImpl, ItemStruct, ItemTrait, Local, Member,
+    Pat, Path, PathArguments, Token, Type, UnOp, UseName, UseRename, UseTree, Visibility,
 };
 
-use crate::ast::{ParsedSource, attrs_may_have_derive_with_aliases};
+use crate::ast::{
+    ParsedSource, attrs_may_have_derive_with_aliases, collect_pat_idents,
+    ident_matches_with_aliases,
+};
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
 const FORBIDDEN_SECRET_DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Eq", "PartialEq"];
@@ -38,6 +42,8 @@ const REDACTED_SECRET_WRAPPERS: &[&str] = &[
     "SecretSlice",
     "BlindedKey",
     "KeyBlinder",
+    "BlindedSessionRegistry",
+    "KeyedTtlStore",
 ];
 
 /// لواحق أسماء بنى الصفوف غير الحاملة لأسرار (مثل `PublicKey` و`TokenError`).
@@ -50,6 +56,8 @@ const NON_SECRET_STRUCT_SUFFIXES: &[&str] = &[
     "AuditFinding",
     "Verified",
     "ReplayGuard",
+    "KeyId",
+    "LevelToken",
 ];
 
 /// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة على حقول مثل `key_id` أو `allow_credentials` أو `max_keys`).
@@ -101,6 +109,8 @@ pub enum VerifierAuditKind {
     UnsealedVerifierTrait,
     /// اشتقاق محظور (`Debug`/`Clone`/`Copy`/`PartialEq`/`Eq`) على بنية تحمل حقول أسرار خام.
     ForbiddenSecretDerive,
+    /// تنفيذ يدوي محظور أو غير آمن لسمة (`Copy`/`Clone`/`Debug`/`PartialEq`/`Eq`) على بنية تحمل حقول أسرار خام أو بنية تحقق.
+    ForbiddenSecretTraitImpl,
 }
 
 /// نتيجة تدقيق واحدة على عنصر في شجرة الـ AST.
@@ -122,9 +132,13 @@ pub struct VerifierAuditFinding {
 #[must_use]
 pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding> {
     let verifier_impl_structs = collect_verifier_impl_structs(parsed.file());
+    let guarded_structs = collect_guarded_structs(parsed.file(), &verifier_impl_structs);
+    let safe_partial_eq_structs =
+        collect_safe_partial_eq_structs(parsed.file(), &guarded_structs, parsed.use_aliases());
     let mut visitor = VerifierAuditVisitor {
         parsed,
-        verifier_impl_structs,
+        guarded_structs,
+        safe_partial_eq_structs,
         findings: Vec::new(),
     };
     visitor.visit_file(parsed.file());
@@ -167,10 +181,18 @@ fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
     structs
 }
 
+fn unwrap_type(mut ty: &Type) -> &Type {
+    loop {
+        match ty {
+            Type::Group(g) => ty = &g.elem,
+            Type::Paren(p) => ty = &p.elem,
+            _ => return ty,
+        }
+    }
+}
+
 fn extract_type_ident(ty: &Type) -> Option<String> {
-    match ty {
-        Type::Group(g) => extract_type_ident(&g.elem),
-        Type::Paren(p) => extract_type_ident(&p.elem),
+    match unwrap_type(ty) {
         Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
         _ => None,
     }
@@ -178,7 +200,8 @@ fn extract_type_ident(ty: &Type) -> Option<String> {
 
 struct VerifierAuditVisitor<'a> {
     parsed: &'a ParsedSource,
-    verifier_impl_structs: HashSet<String>,
+    guarded_structs: HashMap<String, GuardedStructInfo>,
+    safe_partial_eq_structs: HashSet<String>,
     findings: Vec<VerifierAuditFinding>,
 }
 
@@ -206,30 +229,25 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
         let name = node.ident.to_string();
         let line = node.ident.span().start().line;
-        let is_verifier_impl = self.verifier_impl_structs.contains(&name);
-        let secret_kind = if is_verifier_impl {
-            RawSecretKind {
-                has_owned: true,
-                has_borrowed: false,
-            }
-        } else {
-            struct_raw_secret_kind(node)
-        };
+        let secret_kind = self
+            .guarded_structs
+            .get(&name)
+            .map_or_else(RawSecretKind::default, |info| info.secret_kind);
 
-        let mut forbidden: Vec<String> = Vec::new();
-        if secret_kind.has_owned {
-            for &tr in FORBIDDEN_SECRET_DERIVES {
-                if attrs_may_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
-                    forbidden.push(tr.to_owned());
-                }
-            }
+        let check_derives = if secret_kind.has_owned {
+            FORBIDDEN_SECRET_DERIVES
         } else if secret_kind.has_borrowed {
-            for &tr in BORROWED_SECRET_FORBIDDEN_DERIVES {
-                if attrs_may_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
-                    forbidden.push(tr.to_owned());
-                }
-            }
-        }
+            BORROWED_SECRET_FORBIDDEN_DERIVES
+        } else {
+            &[]
+        };
+        let mut forbidden: Vec<String> = check_derives
+            .iter()
+            .filter(|&&tr| {
+                attrs_may_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases())
+            })
+            .map(|&tr| tr.to_owned())
+            .collect();
 
         if !forbidden.is_empty() {
             forbidden.sort();
@@ -248,48 +266,84 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
         }
         visit::visit_item_struct(self, node);
     }
-}
 
-fn type_is_self(ty: &Type) -> bool {
-    match ty {
-        Type::Group(g) => type_is_self(&g.elem),
-        Type::Paren(p) => type_is_self(&p.elem),
-        Type::Path(tp) => tp.qself.is_none() && tp.path.is_ident("Self"),
-        _ => false,
+    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        if let Some((None, trait_path, _)) = &node.trait_
+            && let Some(struct_name) = extract_type_ident(&node.self_ty)
+            && let Some(info) = self.guarded_structs.get(&struct_name)
+            && let Some(tr) = resolve_audited_secret_trait(trait_path, self.parsed.use_aliases())
+        {
+            let detail = match tr {
+                "Copy" | "Clone" if info.secret_kind.has_owned => Some(format!(
+                    "البنية الحاملة للأسرار `{struct_name}` تنفّذ `{tr}` يدويًا مع حقل سري خام؛ يؤدي النسخ إلى مضاعفة المادة السرية في الذاكرة وإفشال التصفير الحتمي."
+                )),
+                "Debug" if debug_impl_reads_secret_field(node, info) => Some(format!(
+                    "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Debug` يدويًا مع قراءة حقل سري خام داخل `fmt`؛ احجب الحقول السرية بـ `\"[REDACTED]\"` دون قراءة قيمتها."
+                )),
+                "PartialEq" if partial_eq_impl_has_short_circuit_secret_cmp(node, info) => {
+                    Some(format!(
+                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `PartialEq` يدويًا بمقارنة غير ثابتة الزمن (`==`/`!=`/`.eq`/`.ne`) على حقل سري خام؛ استخدم دالة مقارنة ثابتة الزمن."
+                    ))
+                }
+                "Eq" if !self.safe_partial_eq_structs.contains(&struct_name) => Some(format!(
+                    "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Eq` يدويًا دون تنفيذ `PartialEq` ثابت الزمن وآمن في نفس الملف."
+                )),
+                _ => None,
+            };
+            if let Some(detail) = detail {
+                self.findings.push(VerifierAuditFinding {
+                    kind: VerifierAuditKind::ForbiddenSecretTraitImpl,
+                    line: node.impl_token.span.start().line,
+                    item_name: struct_name,
+                    forbidden_derives: vec![tr.to_owned()],
+                    detail,
+                });
+            }
+        }
+        visit::visit_item_impl(self, node);
     }
 }
 
+fn type_is_self(ty: &Type) -> bool {
+    matches!(unwrap_type(ty), Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("Self"))
+}
+
+fn bare_sealed_is_valid(file: &syn::File) -> bool {
+    let has_outer = file.items.iter().any(|i| {
+        matches!(i, Item::Trait(tr) if tr.ident == "Sealed" && !matches!(tr.vis, Visibility::Inherited))
+    });
+    if has_outer {
+        return false;
+    }
+    let (mut private_mods, mut found_non_private) = (Vec::new(), false);
+    crate::ast::walker::any_in_file(file, |ev| {
+        if let crate::ast::walker::AstEvent::ItemMod(node) = ev
+            && let Some((_, items)) = &node.content
+            && items.iter().any(|i| {
+                matches!(i, Item::Trait(tr) if tr.ident == "Sealed" && matches!(tr.vis, Visibility::Public(_)))
+            })
+        {
+            if matches!(node.vis, Visibility::Inherited) {
+                private_mods.push(node.ident.to_string());
+            } else {
+                found_non_private = true;
+            }
+        }
+        false
+    });
+    !private_mods.is_empty()
+        && !found_non_private
+        && !file_publicly_reexports_sealed(&file.items, &private_mods, "Sealed")
+}
+
 fn bound_is_private_sealed(parsed: &ParsedSource, bound: &syn::TypeParamBound) -> bool {
-    if let syn::TypeParamBound::Trait(tb) = bound {
-        let Some(last) = tb.path.segments.last() else {
-            return false;
-        };
-        if last.ident != "Sealed" {
-            return false;
+    let mod_opt: Option<Option<String>> = if let syn::TypeParamBound::Trait(tb) = bound {
+        if tb.path.segments.last().is_none_or(|s| s.ident != "Sealed") {
+            None
+        } else {
+            let n = tb.path.segments.len();
+            Some((n >= 2).then(|| tb.path.segments[n - 2].ident.to_string()))
         }
-        let segs: Vec<String> = tb
-            .path
-            .segments
-            .iter()
-            .map(|s| s.ident.to_string())
-            .collect();
-        if segs.len() >= 2 {
-            let mod_name = &segs[segs.len() - 2];
-            return parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
-                && !file_publicly_reexports_sealed(
-                    parsed.file(),
-                    std::slice::from_ref(mod_name),
-                    "Sealed",
-                );
-        }
-        // Bare `Sealed`: require a private sealing module defining `pub trait Sealed`,
-        // reject any non-private/top-level `pub trait Sealed`, and reject any public
-        // re-export of `Sealed` or glob re-export of the sealing module.
-        let private_mods = collect_private_mods_with_pub_trait(parsed.file(), "Sealed");
-        !file_has_outer_pub_trait(parsed.file(), "Sealed")
-            && !private_mods.is_empty()
-            && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
-            && !file_publicly_reexports_sealed(parsed.file(), &private_mods, "Sealed")
     } else {
         let compact: String = bound
             .to_token_stream()
@@ -298,69 +352,35 @@ fn bound_is_private_sealed(parsed: &ParsedSource, bound: &syn::TypeParamBound) -
             .filter(|c| !c.is_whitespace())
             .collect();
         if compact == "Sealed" {
-            let private_mods = collect_private_mods_with_pub_trait(parsed.file(), "Sealed");
-            !file_has_outer_pub_trait(parsed.file(), "Sealed")
-                && !private_mods.is_empty()
-                && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
-                && !file_publicly_reexports_sealed(parsed.file(), &private_mods, "Sealed")
-        } else if let Some(prefix) = compact.strip_suffix("::Sealed")
-            && let Some(mod_name) = prefix.rsplit("::").next()
-            && !mod_name.is_empty()
-        {
-            parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
-                && !file_publicly_reexports_sealed(parsed.file(), &[mod_name.to_owned()], "Sealed")
+            Some(None)
         } else {
-            false
+            compact
+                .strip_suffix("::Sealed")
+                .and_then(|p| p.rsplit("::").next())
+                .filter(|m| !m.is_empty())
+                .map(|m| Some(m.to_owned()))
+        }
+    };
+    match mod_opt {
+        None => false,
+        Some(None) => bare_sealed_is_valid(parsed.file()),
+        Some(Some(m)) => {
+            parsed.has_private_mod_with_pub_trait(&m, "Sealed")
+                && !file_publicly_reexports_sealed(&parsed.file().items, &[m], "Sealed")
         }
     }
 }
 
 fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) -> bool {
-    if node
-        .supertraits
+    node.supertraits
         .iter()
-        .any(|bound| bound_is_private_sealed(parsed, bound))
-    {
-        return true;
-    }
-
-    node.generics.where_clause.as_ref().is_some_and(|wc| {
-        wc.predicates.iter().any(|pred| {
-            matches!(
-                pred,
-                syn::WherePredicate::Type(pt)
-                    if type_is_self(&pt.bounded_ty)
-                        && pt
-                            .bounds
-                            .iter()
-                            .any(|bound| bound_is_private_sealed(parsed, bound))
-            )
+        .any(|b| bound_is_private_sealed(parsed, b))
+        || node.generics.where_clause.as_ref().is_some_and(|wc| {
+            wc.predicates.iter().any(|p| {
+                matches!(p, syn::WherePredicate::Type(pt) if type_is_self(&pt.bounded_ty)
+                    && pt.bounds.iter().any(|b| bound_is_private_sealed(parsed, b)))
+            })
         })
-    })
-}
-
-fn collect_private_mods_with_pub_trait(file: &syn::File, trait_name: &str) -> Vec<String> {
-    let mut mods = Vec::new();
-    crate::ast::walker::any_in_file(file, |ev| {
-        if let crate::ast::walker::AstEvent::ItemMod(node) = ev
-            && matches!(node.vis, Visibility::Inherited)
-            && let Some((_, items)) = &node.content
-        {
-            let defines_pub_trait = items.iter().any(|item| {
-                matches!(
-                    item,
-                    Item::Trait(tr)
-                        if tr.ident == trait_name
-                            && matches!(tr.vis, Visibility::Public(_))
-                )
-            });
-            if defines_pub_trait {
-                mods.push(node.ident.to_string());
-            }
-        }
-        false
-    });
-    mods
 }
 
 fn use_tree_leaks_sealed(
@@ -371,18 +391,13 @@ fn use_tree_leaks_sealed(
 ) -> bool {
     match tree {
         UseTree::Path(p) => {
-            let now_matched = matched_mod || target_mods.iter().any(|m| p.ident == m.as_str());
-            use_tree_leaks_sealed(&p.tree, target_mods, trait_name, now_matched)
+            let matched = matched_mod || target_mods.iter().any(|m| p.ident == m.as_str());
+            use_tree_leaks_sealed(&p.tree, target_mods, trait_name, matched)
         }
-        UseTree::Name(n) => {
-            n.ident == trait_name
-                || target_mods.iter().any(|m| n.ident == m.as_str())
-                || (matched_mod && n.ident == "self")
-        }
-        UseTree::Rename(r) => {
-            r.ident == trait_name
-                || target_mods.iter().any(|m| r.ident == m.as_str())
-                || (matched_mod && r.ident == "self")
+        UseTree::Name(UseName { ident }) | UseTree::Rename(UseRename { ident, .. }) => {
+            ident == trait_name
+                || target_mods.iter().any(|m| ident == m.as_str())
+                || (matched_mod && ident == "self")
         }
         UseTree::Glob(_) => matched_mod,
         UseTree::Group(g) => g
@@ -393,91 +408,20 @@ fn use_tree_leaks_sealed(
 }
 
 fn file_publicly_reexports_sealed(
-    file: &syn::File,
+    items: &[Item],
     target_mods: &[String],
     trait_name: &str,
 ) -> bool {
-    struct SealedReexportFinder<'a> {
-        target_mods: &'a [String],
-        trait_name: &'a str,
-        private_mod_depth: usize,
-        found_reexport: bool,
-    }
-
-    impl<'ast> Visit<'ast> for SealedReexportFinder<'_> {
-        fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-            if self.found_reexport {
-                return;
-            }
-            let is_private = matches!(node.vis, Visibility::Inherited);
-            if is_private {
-                self.private_mod_depth += 1;
-            }
-            visit::visit_item_mod(self, node);
-            if is_private {
-                self.private_mod_depth -= 1;
-            }
+    items.iter().any(|item| match item {
+        Item::Use(u) if !matches!(u.vis, Visibility::Inherited) => {
+            use_tree_leaks_sealed(&u.tree, target_mods, trait_name, false)
         }
-
-        fn visit_item_use(&mut self, node: &'ast ItemUse) {
-            if self.found_reexport {
-                return;
-            }
-            if self.private_mod_depth == 0
-                && !matches!(node.vis, Visibility::Inherited)
-                && use_tree_leaks_sealed(&node.tree, self.target_mods, self.trait_name, false)
-            {
-                self.found_reexport = true;
-            }
-        }
-    }
-
-    let mut finder = SealedReexportFinder {
-        target_mods,
-        trait_name,
-        private_mod_depth: 0,
-        found_reexport: false,
-    };
-    finder.visit_file(file);
-    finder.found_reexport
-}
-
-fn file_has_outer_pub_trait(file: &syn::File, trait_name: &str) -> bool {
-    file.items.iter().any(|item| {
-        matches!(
-            item,
-            Item::Trait(tr)
-                if tr.ident == trait_name && !matches!(tr.vis, Visibility::Inherited)
-        )
+        Item::Mod(m) if !matches!(m.vis, Visibility::Inherited) => m
+            .content
+            .as_ref()
+            .is_some_and(|(_, sub)| file_publicly_reexports_sealed(sub, target_mods, trait_name)),
+        _ => false,
     })
-}
-
-fn file_has_any_private_mod_with_pub_trait(file: &syn::File, trait_name: &str) -> bool {
-    let mut found_private = false;
-    let mut found_non_private = false;
-    crate::ast::walker::any_in_file(file, |ev| {
-        if let crate::ast::walker::AstEvent::ItemMod(node) = ev
-            && let Some((_, items)) = &node.content
-        {
-            let defines_pub_sealed = items.iter().any(|item| {
-                matches!(
-                    item,
-                    Item::Trait(tr)
-                        if tr.ident == trait_name
-                            && matches!(tr.vis, Visibility::Public(_))
-                )
-            });
-            if defines_pub_sealed {
-                if matches!(node.vis, Visibility::Inherited) {
-                    found_private = true;
-                } else {
-                    found_non_private = true;
-                }
-            }
-        }
-        false
-    });
-    found_private && !found_non_private
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -486,99 +430,427 @@ struct RawSecretKind {
     has_borrowed: bool,
 }
 
-fn struct_raw_secret_kind(node: &ItemStruct) -> RawSecretKind {
-    let struct_name = node.ident.to_string();
-    let struct_name_lower = struct_name.to_ascii_lowercase();
-    let struct_looks_secret = SECRET_STRUCT_KEYWORDS
-        .iter()
-        .any(|kw| struct_name_lower.contains(kw))
-        && !NON_SECRET_STRUCT_SUFFIXES
-            .iter()
-            .any(|suffix| struct_name.ends_with(suffix));
-
-    let mut kind = RawSecretKind::default();
-    match &node.fields {
-        syn::Fields::Named(fields) => {
-            for field in &fields.named {
-                let Some(ident) = &field.ident else {
-                    continue;
-                };
-                if type_is_phantom_data(&field.ty) || type_is_redacted_wrapper(&field.ty) {
-                    continue;
-                }
-                let field_lower = ident.to_string().to_ascii_lowercase();
-                if !RAW_SECRET_FIELD_NAMES.contains(&field_lower.as_str()) {
-                    continue;
-                }
-                classify_raw_secret_type(&field.ty, false, &mut kind);
-            }
-        }
-        syn::Fields::Unnamed(fields) => {
-            if !struct_looks_secret {
-                return kind;
-            }
-            for field in &fields.unnamed {
-                if type_is_phantom_data(&field.ty) || type_is_redacted_wrapper(&field.ty) {
-                    continue;
-                }
-                classify_raw_secret_type(&field.ty, false, &mut kind);
-            }
-        }
-        syn::Fields::Unit => {}
+impl RawSecretKind {
+    const fn is_guarded(self) -> bool {
+        self.has_owned || self.has_borrowed
     }
-    kind
+    const fn record(&mut self, under_ref: bool) {
+        self.has_borrowed |= under_ref;
+        self.has_owned |= !under_ref;
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct GuardedStructInfo {
+    secret_kind: RawSecretKind,
+    /// أسماء الحقول السرية الخام أو فهارسها النصية لبنى الصفوف (`"0"`, `"1"`).
+    secret_fields: HashSet<String>,
+}
+
+fn resolve_audited_secret_trait(
+    trait_path: &Path,
+    aliases: &HashMap<String, Vec<String>>,
+) -> Option<&'static str> {
+    let ident = &trait_path.segments.last()?.ident;
+    ["Copy", "Clone", "Debug", "PartialEq", "Eq"]
+        .into_iter()
+        .find(|&tr| ident_matches_with_aliases(ident, tr, aliases))
+}
+
+fn collect_guarded_structs(
+    file: &syn::File,
+    verifier_impl_structs: &HashSet<String>,
+) -> HashMap<String, GuardedStructInfo> {
+    let mut guarded: HashMap<String, GuardedStructInfo> = HashMap::new();
+    crate::ast::walker::any_in_file(file, |ev| {
+        if let crate::ast::walker::AstEvent::ItemStruct(node) = ev {
+            let name = node.ident.to_string();
+            let info = struct_raw_secret_info(node, verifier_impl_structs.contains(&name));
+            if info.secret_kind.is_guarded() {
+                if let Some(e) = guarded.get_mut(&name) {
+                    e.secret_kind.has_owned |= info.secret_kind.has_owned;
+                    e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
+                    e.secret_fields.extend(info.secret_fields);
+                } else {
+                    guarded.insert(name, info);
+                }
+            }
+        }
+        false
+    });
+    guarded
+}
+
+fn partial_eq_is_for_self(trait_path: &Path, struct_name: &str) -> bool {
+    match trait_path.segments.last().map(|s| &s.arguments) {
+        Some(PathArguments::None) => true,
+        Some(PathArguments::AngleBracketed(ab)) => {
+            let mut tys = ab.args.iter().filter_map(|a| match a {
+                GenericArgument::Type(ty) => Some(ty),
+                _ => None,
+            });
+            match (tys.next(), tys.next()) {
+                (None, _) => true,
+                (Some(ty), None) => {
+                    type_is_self(ty) || extract_type_ident(ty).is_some_and(|id| id == struct_name)
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn collect_safe_partial_eq_structs(
+    file: &syn::File,
+    guarded_structs: &HashMap<String, GuardedStructInfo>,
+    aliases: &HashMap<String, Vec<String>>,
+) -> HashSet<String> {
+    let (mut safe, mut unsafe_set) = (HashSet::new(), HashSet::new());
+    crate::ast::walker::any_in_file(file, |ev| {
+        if let crate::ast::walker::AstEvent::ItemImpl(node) = ev
+            && let Some((None, trait_path, _)) = &node.trait_
+            && resolve_audited_secret_trait(trait_path, aliases) == Some("PartialEq")
+            && let Some(name) = extract_type_ident(&node.self_ty)
+            && let Some(info) = guarded_structs.get(&name)
+            && partial_eq_is_for_self(trait_path, &name)
+        {
+            if partial_eq_impl_has_short_circuit_secret_cmp(node, info) {
+                unsafe_set.insert(name);
+            } else {
+                safe.insert(name);
+            }
+        }
+        false
+    });
+    safe.retain(|name| !unsafe_set.contains(name));
+    safe
+}
+
+fn unwrap_expr(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Group(g) => expr = &g.expr,
+            Expr::Paren(p) => expr = &p.expr,
+            Expr::Reference(r) => expr = &r.expr,
+            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => expr = &u.expr,
+            _ => return expr,
+        }
+    }
+}
+
+fn expr_root_ident(expr: &Expr) -> Option<String> {
+    match unwrap_expr(expr) {
+        Expr::Path(ep) if ep.qself.is_none() => ep.path.get_ident().map(ToString::to_string),
+        _ => None,
+    }
+}
+
+fn field_access_is_secret(
+    ef: &syn::ExprField,
+    info: &GuardedStructInfo,
+    allowed_bases: Option<&HashSet<String>>,
+) -> bool {
+    let base_ok = allowed_bases
+        .is_none_or(|bases| expr_root_ident(&ef.base).is_some_and(|id| bases.contains(&id)));
+    base_ok
+        && match &ef.member {
+            Member::Named(id) => info.secret_fields.contains(&id.to_string()),
+            Member::Unnamed(idx) => info.secret_fields.contains(&idx.index.to_string()),
+        }
+}
+
+fn extend_pat_idents(pat: &Pat, out: &mut HashSet<String>) {
+    let mut bound = Vec::new();
+    collect_pat_idents(pat, &mut bound);
+    out.extend(bound);
+}
+
+enum ScanMode<'a> {
+    DebugRead(HashSet<String>),
+    SecretRef(&'a HashSet<String>, &'a HashSet<String>),
+    ShortCircuitCmp(HashSet<String>, HashSet<String>),
+}
+
+struct SecretBodyScan<'a> {
+    info: &'a GuardedStructInfo,
+    mode: ScanMode<'a>,
+    found: bool,
+}
+
+impl SecretBodyScan<'_> {
+    fn visit_mac(&mut self, mac: &syn::Macro) {
+        if !self.found
+            && matches!(self.mode, ScanMode::DebugRead(_))
+            && let Ok(es) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+        {
+            es.iter().for_each(|e| self.visit_expr(e));
+        }
+    }
+    fn run_block(info: &GuardedStructInfo, mode: ScanMode<'_>, block: &syn::Block) -> bool {
+        let mut s = SecretBodyScan {
+            info,
+            mode,
+            found: false,
+        };
+        s.visit_block(block);
+        s.found
+    }
+}
+
+impl<'ast> Visit<'ast> for SecretBodyScan<'_> {
+    fn visit_local(&mut self, local: &'ast Local) {
+        if !self.found {
+            match &mut self.mode {
+                ScanMode::DebugRead(aliases) => {
+                    if local.init.as_ref().is_some_and(|i| {
+                        expr_root_ident(&i.expr).is_some_and(|id| aliases.contains(&id))
+                    }) {
+                        extend_pat_idents(&local.pat, aliases);
+                    }
+                }
+                ScanMode::ShortCircuitCmp(params, tainted) => {
+                    collect_destructured_secret_idents(&local.pat, self.info, tainted);
+                    if local.init.as_ref().is_some_and(|i| {
+                        expr_references_secret(&i.expr, self.info, params, tainted)
+                    }) {
+                        extend_pat_idents(&local.pat, tainted);
+                    }
+                }
+                ScanMode::SecretRef(_, _) => {}
+            }
+            visit::visit_local(self, local);
+        }
+    }
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        if !self.found {
+            if let ScanMode::ShortCircuitCmp(_, tainted) = &mut self.mode {
+                collect_destructured_secret_idents(&arm.pat, self.info, tainted);
+            }
+            visit::visit_arm(self, arm);
+        }
+    }
+    fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+        if !self.found
+            && !(matches!(self.mode, ScanMode::DebugRead(_))
+                && matches!(
+                    mc.method.to_string().as_str(),
+                    "len" | "is_empty" | "capacity"
+                )
+                && mc.args.is_empty())
+        {
+            visit::visit_expr_method_call(self, mc);
+        }
+    }
+    fn visit_expr_field(&mut self, ef: &'ast syn::ExprField) {
+        if !self.found {
+            let hit = match &self.mode {
+                ScanMode::DebugRead(a) => field_access_is_secret(ef, self.info, Some(a)),
+                ScanMode::SecretRef(p, _) => field_access_is_secret(
+                    ef,
+                    self.info,
+                    matches!(ef.member, Member::Unnamed(_)).then_some(*p),
+                ),
+                ScanMode::ShortCircuitCmp(_, _) => false,
+            };
+            if hit {
+                self.found = true;
+            } else {
+                visit::visit_expr_field(self, ef);
+            }
+        }
+    }
+    fn visit_expr_path(&mut self, ep: &'ast syn::ExprPath) {
+        if !self.found
+            && let ScanMode::SecretRef(_, tainted) = &self.mode
+            && ep.qself.is_none()
+            && ep
+                .path
+                .get_ident()
+                .is_some_and(|id| tainted.contains(&id.to_string()))
+        {
+            self.found = true;
+        }
+    }
+    fn visit_pat(&mut self, pat: &'ast Pat) {
+        if !self.found {
+            let hit = matches!(self.mode, ScanMode::DebugRead(_))
+                && match pat {
+                    Pat::Struct(ps) => ps.fields.iter().any(|fp| {
+                        matches!(&fp.member, Member::Named(id) if self.info.secret_fields.contains(&id.to_string()))
+                            && !matches!(fp.pat.as_ref(), Pat::Wild(_))
+                    }),
+                    Pat::TupleStruct(pts) => pts.elems.iter().enumerate().any(|(i, e)| {
+                        self.info.secret_fields.contains(&i.to_string())
+                            && !matches!(e, Pat::Wild(_) | Pat::Rest(_))
+                    }),
+                    _ => false,
+                };
+            if hit {
+                self.found = true;
+            } else {
+                visit::visit_pat(self, pat);
+            }
+        }
+    }
+    fn visit_expr_macro(&mut self, em: &'ast syn::ExprMacro) {
+        self.visit_mac(&em.mac);
+    }
+    fn visit_stmt_macro(&mut self, sm: &'ast syn::StmtMacro) {
+        self.visit_mac(&sm.mac);
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.found {
+            if let ScanMode::ShortCircuitCmp(params, tainted) = &self.mode {
+                let has = |e: &Expr| expr_references_secret(e, self.info, params, tainted);
+                let is_unsafe = match expr {
+                    Expr::Binary(eb) if matches!(eb.op, BinOp::Eq(_) | BinOp::Ne(_)) => {
+                        has(&eb.left) || has(&eb.right)
+                    }
+                    Expr::MethodCall(mc) if mc.method == "eq" || mc.method == "ne" => {
+                        has(&mc.receiver) || mc.args.iter().any(has)
+                    }
+                    Expr::Call(ec) => {
+                        matches!(unwrap_expr(&ec.func), Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "eq" || s.ident == "ne"))
+                            && ec.args.iter().any(has)
+                    }
+                    _ => false,
+                };
+                if is_unsafe {
+                    self.found = true;
+                    return;
+                }
+            }
+            visit::visit_expr(self, expr);
+        }
+    }
+}
+
+fn debug_impl_reads_secret_field(node: &ItemImpl, info: &GuardedStructInfo) -> bool {
+    node.items.iter().any(|item| {
+        matches!(item, ImplItem::Fn(m) if SecretBodyScan::run_block(info, ScanMode::DebugRead(HashSet::from(["self".to_owned()])), &m.block))
+    })
+}
+
+fn expr_references_secret(
+    expr: &Expr,
+    info: &GuardedStructInfo,
+    params: &HashSet<String>,
+    tainted: &HashSet<String>,
+) -> bool {
+    let mut s = SecretBodyScan {
+        info,
+        mode: ScanMode::SecretRef(params, tainted),
+        found: false,
+    };
+    s.visit_expr(expr);
+    s.found
+}
+
+fn collect_destructured_secret_idents(
+    pat: &Pat,
+    info: &GuardedStructInfo,
+    out: &mut HashSet<String>,
+) {
+    match pat {
+        Pat::Reference(p) => collect_destructured_secret_idents(&p.pat, info, out),
+        Pat::Paren(p) => collect_destructured_secret_idents(&p.pat, info, out),
+        Pat::Type(p) => collect_destructured_secret_idents(&p.pat, info, out),
+        Pat::Tuple(p) => p
+            .elems
+            .iter()
+            .for_each(|e| collect_destructured_secret_idents(e, info, out)),
+        Pat::Struct(ps) => ps.fields.iter().for_each(|fp| {
+            if matches!(&fp.member, Member::Named(id) if info.secret_fields.contains(&id.to_string()))
+            {
+                extend_pat_idents(&fp.pat, out);
+            }
+        }),
+        Pat::TupleStruct(pts) => pts.elems.iter().enumerate().for_each(|(i, e)| {
+            if info.secret_fields.contains(&i.to_string()) {
+                extend_pat_idents(e, out);
+            }
+        }),
+        _ => {}
+    }
+}
+
+fn partial_eq_impl_has_short_circuit_secret_cmp(node: &ItemImpl, info: &GuardedStructInfo) -> bool {
+    node.items.iter().any(|item| {
+        let ImplItem::Fn(m) = item else { return false };
+        let mut params = HashSet::from(["self".to_owned()]);
+        m.sig.inputs.iter().for_each(|i| {
+            if let syn::FnArg::Typed(pt) = i {
+                extend_pat_idents(&pt.pat, &mut params);
+            }
+        });
+        SecretBodyScan::run_block(
+            info,
+            ScanMode::ShortCircuitCmp(params, HashSet::new()),
+            &m.block,
+        )
+    })
+}
+
+fn struct_raw_secret_info(node: &ItemStruct, is_verifier_impl: bool) -> GuardedStructInfo {
+    let name = node.ident.to_string();
+    let looks_secret = SECRET_STRUCT_KEYWORDS
+        .iter()
+        .any(|kw| name.to_ascii_lowercase().contains(kw))
+        && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s));
+    let field_key = |i: usize, f: &syn::Field| {
+        f.ident
+            .as_ref()
+            .map_or_else(|| i.to_string(), ToString::to_string)
+    };
+    let is_plain =
+        |f: &syn::Field| !type_is_phantom_data(&f.ty) && !type_is_redacted_wrapper(&f.ty);
+    let mut info = GuardedStructInfo::default();
+    for (idx, field) in node.fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
+        let check = field.ident.as_ref().map_or(looks_secret, |id| {
+            RAW_SECRET_FIELD_NAMES.contains(&id.to_string().to_ascii_lowercase().as_str())
+        });
+        let mut fk = RawSecretKind::default();
+        if check {
+            classify_raw_secret_type(&field.ty, false, &mut fk);
+        }
+        if fk.is_guarded() {
+            info.secret_kind.has_owned |= fk.has_owned;
+            info.secret_kind.has_borrowed |= fk.has_borrowed;
+            info.secret_fields.insert(field_key(idx, field));
+        }
+    }
+    if is_verifier_impl {
+        info.secret_kind.has_owned = true;
+        if info.secret_fields.is_empty() {
+            info.secret_fields.extend(
+                node.fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| is_plain(f))
+                    .map(|(i, f)| field_key(i, f)),
+            );
+        }
+    }
+    info
 }
 
 fn classify_raw_secret_type(ty: &Type, under_ref: bool, out: &mut RawSecretKind) {
-    match ty {
-        Type::Group(g) => classify_raw_secret_type(&g.elem, under_ref, out),
-        Type::Paren(p) => classify_raw_secret_type(&p.elem, under_ref, out),
+    match unwrap_type(ty) {
         Type::Reference(tr) => classify_raw_secret_type(&tr.elem, true, out),
-        Type::Slice(ts) if type_is_u8(&ts.elem) => {
-            if under_ref {
-                out.has_borrowed = true;
-            } else {
-                out.has_owned = true;
-            }
-        }
-        Type::Array(ta) if type_is_u8(&ta.elem) => {
-            if under_ref {
-                out.has_borrowed = true;
-            } else {
-                out.has_owned = true;
-            }
-        }
-        Type::Path(tp) => {
-            let Some(last) = tp.path.segments.last() else {
-                return;
-            };
-            let ident = last.ident.to_string();
-            match ident.as_str() {
-                "str" => {
-                    if under_ref {
-                        out.has_borrowed = true;
-                    } else {
-                        out.has_owned = true;
-                    }
-                }
-                "String" => {
-                    if under_ref {
-                        out.has_borrowed = true;
-                    } else {
-                        out.has_owned = true;
-                    }
-                }
+        Type::Slice(ts) if type_is_u8(&ts.elem) => out.record(under_ref),
+        Type::Array(ta) if type_is_u8(&ta.elem) => out.record(under_ref),
+        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
+            match last.ident.to_string().as_str() {
+                "str" | "String" => out.record(under_ref),
                 "Vec" => {
                     if let PathArguments::AngleBracketed(ab) = &last.arguments
-                        && ab.args.iter().any(
-                            |arg| matches!(arg, GenericArgument::Type(inner) if type_is_u8(inner)),
-                        )
+                        && ab
+                            .args
+                            .iter()
+                            .any(|a| matches!(a, GenericArgument::Type(i) if type_is_u8(i)))
                     {
-                        if under_ref {
-                            out.has_borrowed = true;
-                        } else {
-                            out.has_owned = true;
-                        }
+                        out.record(under_ref);
                     }
                 }
                 "Option" | "Box" | "Arc" | "Rc" => {
@@ -598,49 +870,26 @@ fn classify_raw_secret_type(ty: &Type, under_ref: bool, out: &mut RawSecretKind)
 }
 
 fn type_is_u8(ty: &Type) -> bool {
-    match ty {
-        Type::Group(g) => type_is_u8(&g.elem),
-        Type::Paren(p) => type_is_u8(&p.elem),
-        Type::Path(tp) => tp.path.is_ident("u8"),
-        _ => false,
-    }
+    matches!(unwrap_type(ty), Type::Path(tp) if tp.path.is_ident("u8"))
 }
 
 fn type_is_phantom_data(ty: &Type) -> bool {
-    match ty {
-        Type::Group(g) => type_is_phantom_data(&g.elem),
-        Type::Paren(p) => type_is_phantom_data(&p.elem),
-        Type::Path(tp) => tp
-            .path
-            .segments
-            .last()
-            .is_some_and(|seg| seg.ident == "PhantomData"),
-        _ => false,
-    }
+    matches!(unwrap_type(ty), Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "PhantomData"))
 }
 
 fn type_is_redacted_wrapper(ty: &Type) -> bool {
-    match ty {
-        Type::Group(g) => type_is_redacted_wrapper(&g.elem),
-        Type::Paren(p) => type_is_redacted_wrapper(&p.elem),
+    match unwrap_type(ty) {
         Type::Reference(tr) => type_is_redacted_wrapper(&tr.elem),
-        Type::Path(tp) => {
-            let Some(last) = tp.path.segments.last() else {
-                return false;
-            };
-            if REDACTED_SECRET_WRAPPERS.iter().any(|&w| last.ident == w) {
-                return true;
-            }
-            if matches!(
-                last.ident.to_string().as_str(),
-                "Option" | "Box" | "Arc" | "Rc"
-            ) && let PathArguments::AngleBracketed(ab) = &last.arguments
-            {
-                return ab.args.iter().any(|arg| {
-                    matches!(arg, GenericArgument::Type(inner) if type_is_redacted_wrapper(inner))
-                });
-            }
-            false
+        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
+            REDACTED_SECRET_WRAPPERS.iter().any(|&w| last.ident == w)
+                || (matches!(
+                    last.ident.to_string().as_str(),
+                    "Option" | "Box" | "Arc" | "Rc"
+                ) && matches!(
+                    &last.arguments,
+                    PathArguments::AngleBracketed(ab)
+                        if ab.args.iter().any(|a| matches!(a, GenericArgument::Type(i) if type_is_redacted_wrapper(i)))
+                ))
         }
         _ => false,
     }

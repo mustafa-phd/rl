@@ -25,5 +25,16 @@ pub use fn_body::FnBody;
 pub use impl_query::ImplQuery;
 pub use source::{ParsedBlock, ParsedSource};
 
-use aliases::ident_matches_with_aliases;
-use pat_expr::{collect_pat_idents, path_ends_with, type_root_ident, unwrap_transparent_expr};
+use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};
+
+pub(crate) fn ident_matches_with_aliases(
+    ident: &proc_macro2::Ident,
+    target: &str,
+    aliases: &std::collections::HashMap<String, Vec<String>>,
+) -> bool {
+    aliases::ident_matches_with_aliases(ident, target, aliases)
+}
+
+pub(crate) fn collect_pat_idents(pat: &syn::Pat, out: &mut Vec<String>) {
+    pat_expr::collect_pat_idents(pat, out);
+}
