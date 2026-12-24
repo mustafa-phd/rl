@@ -5,6 +5,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
 };
+use stack_buf_primitives::FixedBuf;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -18,13 +19,27 @@ use super::primitives::{
 /// السقف الأقصى الافتراضي لطول `wrapped_dek` المقبول قبل استدعاء `KMS::unwrap_dek` (1024 بايت).
 pub const DEFAULT_MAX_WRAPPED_DEK_LEN: usize = 1024;
 
+/// أخطاء مهيكلة لمزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) قابلة للمطابقة البرمجية.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KmsError {
+    #[error("KEK handle (slot {slot_id}, version {key_version}) is unavailable")]
+    KeyUnavailable { slot_id: u32, key_version: u32 },
+    #[error("wrapped DEK is malformed or failed KMS integrity verification")]
+    InvalidWrappedDek,
+    #[error("wrapped DEK output buffer capacity ({capacity} bytes) is insufficient")]
+    BufferTooSmall { capacity: usize },
+    #[error("KMS backend is unavailable or timed out")]
+    BackendUnavailable,
+}
+
 /// أخطاء التشفير المغلَّف (`Envelope Encryption`: `DEK` + `KEK` + `AES-256-GCM`).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EnvelopeError {
     #[error("OS CSPRNG failed while generating DEK or nonce")]
     RngFailed,
     #[error("KEK provider failed to wrap or unwrap DEK: {0}")]
-    KmsFailed(&'static str),
+    KmsFailed(#[from] KmsError),
     #[error("envelope slot_id ({envelope_slot}) does not match KEK handle slot ({kek_slot})")]
     SlotIdMismatch { kek_slot: u32, envelope_slot: u32 },
     #[error(
@@ -82,11 +97,18 @@ impl KekHandle {
     }
 }
 
-/// واجهة مزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) التي تغلّف وتفكّ تغليف `DEK`
-/// عبر [`SecretKey`] دون تصدير `KEK` أو تمرير مصفوفات بايتات خام.
+/// واجهة مزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) التي تغلّف `DEK` مباشرةً داخل مخزن مكدّس
+/// ثابت السعة [`FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>`] بصفر تخصيص على الكومة، وتفكّ تغليفه
+/// إلى [`SecretKey`] مع أخطاء مهيكلة [`KmsError`] دون تصدير `KEK` أو تمرير مصفوفات بايتات خام.
 pub trait KekProvider {
-    fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str>;
-    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str>;
+    fn wrap_dek_into(
+        &self,
+        kek: &KekHandle,
+        dek: &SecretKey,
+        out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
+    ) -> Result<(), KmsError>;
+
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
 }
 
 /// مظروف مشفَّر يحتوي على معرّف فتحة `KMS` (`slot_id`) وإصدار `KEK` والـ `Nonce`
@@ -224,7 +246,7 @@ fn with_envelope_aad<R>(
 /// يشفّر سجلًا بنمط التشفير المغلَّف مع ربط البيانات الوصفية (**Wrap-Before-Encrypt**)
 /// والالتزام بالمفتاح (**HKDF-SHA256 CMT-4**):
 /// 1. يولّد `DEK` عشوائيًا داخل [`SecretKey`] عبر [`SecretKey::try_from_writer`] و[`AesGcmOutboundNonce`] عشوائيًا عبر `getrandom::fill`.
-/// 2. يغلّف `DEK` **أولًا** عبر [`KekProvider::wrap_dek`] لإنتاج `wrapped_dek`.
+/// 2. يغلّف `DEK` **أولًا** عبر [`KekProvider::wrap_dek_into`] داخل مخزن مكدّس ثابت السعة لإنتاج `wrapped_dek`.
 /// 3. يشتق عبر `HKDF-SHA256` فوق `(dek, nonce, domain)` مفتاح تشفير فرعي `enc_key` ووسم التزام بالمفتاح
 ///    `key_commitment` بطول 32 بايت (`CMT-4`) لمنع هجمات تزوير المفاتيح المتعددة (*Invisible Salamanders*).
 /// 4. يبني `AAD` مفصول النطاق (`ENVELOPE_AAD_DOMAIN_V2`) ومسبوق الطول على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`)
@@ -242,8 +264,14 @@ pub fn seal_record(
     })?;
     let nonce = AesGcmOutboundNonce::generate().map_err(|_| EnvelopeError::RngFailed)?;
 
-    // تغليف DEK أولًا (Wrap-Before-Encrypt) لربط wrapped_dek داخل وسم مصادقة AEAD
-    let wrapped_dek = kms.wrap_dek(kek, &dek).map_err(EnvelopeError::KmsFailed)?;
+    // تغليف DEK أولًا داخل مخزن مكدّس ثابت السعة (Wrap-Before-Encrypt) لربط wrapped_dek داخل وسم مصادقة AEAD
+    let mut wrapped_buf = FixedBuf::<DEFAULT_MAX_WRAPPED_DEK_LEN>::new();
+    kms.wrap_dek_into(kek, &dek, &mut wrapped_buf)
+        .map_err(EnvelopeError::KmsFailed)?;
+    if wrapped_buf.is_empty() {
+        return Err(EnvelopeError::EmptyWrappedDek);
+    }
+    let wrapped_dek = wrapped_buf.as_bytes().to_vec();
 
     nonce.consume_with(|nonce_bytes| {
         let (enc_key, key_commitment) = derive_envelope_keys(
@@ -405,20 +433,28 @@ mod tests {
     }
 
     impl KekProvider for MockKms {
-        fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
+        fn wrap_dek_into(
+            &self,
+            kek: &KekHandle,
+            dek: &SecretKey,
+            out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
+        ) -> Result<(), KmsError> {
             self.wrap_calls.set(self.wrap_calls.get() + 1);
-            Ok(dek
-                .as_bytes()
-                .iter()
-                .enumerate()
-                .map(|(i, b)| b ^ Self::mask_byte(kek, i))
-                .collect())
+            out.clear();
+            for (i, &b) in dek.as_bytes().iter().enumerate() {
+                out.push_byte(b ^ Self::mask_byte(kek, i)).map_err(|_| {
+                    KmsError::BufferTooSmall {
+                        capacity: out.capacity(),
+                    }
+                })?;
+            }
+            Ok(())
         }
 
-        fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str> {
+        fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError> {
             self.unwrap_calls.set(self.unwrap_calls.get() + 1);
             if wrapped.len() != 32 {
-                return Err("invalid wrapped DEK length");
+                return Err(KmsError::InvalidWrappedDek);
             }
             Ok(SecretKey::from_writer(|dek| {
                 for (i, dst) in dek.iter_mut().enumerate() {
@@ -593,17 +629,22 @@ mod tests {
         struct PermissiveKms;
 
         impl KekProvider for PermissiveKms {
-            fn wrap_dek(&self, _kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
-                Ok(dek.as_bytes().to_vec())
-            }
-
-            fn unwrap_dek(
+            fn wrap_dek_into(
                 &self,
                 _kek: &KekHandle,
-                wrapped: &[u8],
-            ) -> Result<SecretKey, &'static str> {
+                dek: &SecretKey,
+                out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
+            ) -> Result<(), KmsError> {
+                out.clear();
+                out.push_slice(dek.as_bytes())
+                    .map_err(|_| KmsError::BufferTooSmall {
+                        capacity: out.capacity(),
+                    })
+            }
+
+            fn unwrap_dek(&self, _kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError> {
                 if wrapped.len() < 32 {
-                    return Err("too short");
+                    return Err(KmsError::InvalidWrappedDek);
                 }
                 Ok(SecretKey::from_writer(|dek| {
                     dek.copy_from_slice(&wrapped[..32]);
@@ -712,20 +753,25 @@ mod tests {
         }
 
         impl KekProvider for SwappingKms {
-            fn wrap_dek(&self, _kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
-                Ok(dek.as_bytes().to_vec())
-            }
-
-            fn unwrap_dek(
+            fn wrap_dek_into(
                 &self,
                 _kek: &KekHandle,
-                wrapped: &[u8],
-            ) -> Result<SecretKey, &'static str> {
+                dek: &SecretKey,
+                out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
+            ) -> Result<(), KmsError> {
+                out.clear();
+                out.push_slice(dek.as_bytes())
+                    .map_err(|_| KmsError::BufferTooSmall {
+                        capacity: out.capacity(),
+                    })
+            }
+
+            fn unwrap_dek(&self, _kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError> {
                 if let Some(other) = self.override_dek.get() {
                     return Ok(SecretKey::new(other));
                 }
                 if wrapped.len() != 32 {
-                    return Err("invalid wrapped DEK length");
+                    return Err(KmsError::InvalidWrappedDek);
                 }
                 Ok(SecretKey::from_writer(|dek| dek.copy_from_slice(wrapped)))
             }
@@ -965,6 +1011,55 @@ mod tests {
         assert_eq!(
             envelope_aad_len(0, usize::MAX),
             Err(EnvelopeError::AadLengthOverflow)
+        );
+    }
+
+    #[test]
+    fn envelope_propagates_structured_kms_errors_for_matching() {
+        struct FailingKms;
+
+        impl KekProvider for FailingKms {
+            fn wrap_dek_into(
+                &self,
+                kek: &KekHandle,
+                _dek: &SecretKey,
+                _out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
+            ) -> Result<(), KmsError> {
+                Err(KmsError::KeyUnavailable {
+                    slot_id: kek.slot_id,
+                    key_version: kek.key_version,
+                })
+            }
+
+            fn unwrap_dek(&self, _kek: &KekHandle, _wrapped: &[u8]) -> Result<SecretKey, KmsError> {
+                Err(KmsError::BackendUnavailable)
+            }
+        }
+
+        let kek = KekHandle::new(8, 2);
+        let seal_err = seal_record(&FailingKms, &kek, b"rec-kms", b"secret").unwrap_err();
+        assert_eq!(
+            seal_err,
+            EnvelopeError::KmsFailed(KmsError::KeyUnavailable {
+                slot_id: 8,
+                key_version: 2,
+            })
+        );
+
+        let mock = MockKms::new();
+        let mut env = seal_record(&mock, &kek, b"rec-kms", b"secret").unwrap();
+        let open_err = open_record(&FailingKms, &kek, b"rec-kms", &env, 64).unwrap_err();
+        assert_eq!(
+            open_err,
+            EnvelopeError::KmsFailed(KmsError::BackendUnavailable)
+        );
+
+        // Truncated wrapped_dek triggers structured KmsError::InvalidWrappedDek from MockKms
+        env.wrapped_dek.truncate(16);
+        let invalid_err = open_record(&mock, &kek, b"rec-kms", &env, 64).unwrap_err();
+        assert_eq!(
+            invalid_err,
+            EnvelopeError::KmsFailed(KmsError::InvalidWrappedDek)
         );
     }
 }

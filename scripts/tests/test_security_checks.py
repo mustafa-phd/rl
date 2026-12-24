@@ -5897,6 +5897,67 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             panic_hits = [e for e in errors if "level04-tokio-no-panic lint" in e]
             self.assertEqual(panic_hits, [])
 
+    def test_level12_verification_no_production_expect_guardrail(self) -> None:
+        repo_root = SCRIPTS_DIR.parent
+        # 1) Real examples/level-12-verification/src/ files must pass with zero production .expect() calls
+        src_root = repo_root / "examples" / "level-12-verification" / "src"
+        real_errors: list[str] = []
+        for rs_file in sorted(src_root.rglob("*.rs")):
+            text = rs_file.read_text(encoding="utf-8")
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, text, repo_root, real_errors
+            )
+        expect_errors = [
+            e for e in real_errors if "level12-verification-no-expect lint" in e
+        ]
+        self.assertEqual(expect_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "level-12-verification" / "src" / "sample.rs"
+            target.parent.mkdir(parents=True)
+
+            # 2) Negative: production .expect() must be rejected
+            bad_code = (
+                "pub fn bad_decode(x: Option<usize>) -> usize {\n"
+                '    x.expect("overflow")\n'
+                "}\n"
+            )
+            target.write_text(bad_code, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                target, bad_code, root, errors
+            )
+            expect_hits = [
+                e for e in errors if "level12-verification-no-expect lint" in e
+            ]
+            self.assertEqual(len(expect_hits), 1, expect_hits)
+            self.assertTrue(any(".expect(...)" in e for e in expect_hits))
+
+            # 3) Positive: typed Result in production, .expect() only inside #[cfg(test)]
+            good_code = (
+                "pub fn good_decode(x: Option<usize>) -> Result<usize, &'static str> {\n"
+                '    x.ok_or("overflow")\n'
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n"
+                "    #[test]\n"
+                "    fn test_good() {\n"
+                '        assert_eq!(good_decode(Some(5)).expect("ok"), 5);\n'
+                "    }\n"
+                "}\n"
+            )
+            target.write_text(good_code, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                target, good_code, root, errors
+            )
+            expect_hits = [
+                e for e in errors if "level12-verification-no-expect lint" in e
+            ]
+            self.assertEqual(expect_hits, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 use level_09_crypto_pqc::aead::{
-    AES_GCM_TAG_LEN, AeadError, AeadSealer, KekHandle, KekProvider, PeerRole, SecretKey,
-    SecretKeyBytes, derive_directional_channels_with_limit, open_record, seal_record,
+    AES_GCM_TAG_LEN, AeadError, AeadSealer, DEFAULT_MAX_WRAPPED_DEK_LEN, FixedBuf, KekHandle,
+    KekProvider, KmsError, PeerRole, SecretKey, SecretKeyBytes,
+    derive_directional_channels_with_limit, open_record, seal_record,
 };
 use level_09_crypto_pqc::binary_vm::{
     BinaryParseError, CAP_EMIT, ELF64_HEADER_LEN, ELF64_PHDR_MIN_SIZE, Elf64ProgramHeader,
@@ -248,17 +249,25 @@ impl BudgetKms {
 }
 
 impl KekProvider for BudgetKms {
-    fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
-        let mut out = Vec::with_capacity(32);
+    fn wrap_dek_into(
+        &self,
+        kek: &KekHandle,
+        dek: &SecretKey,
+        out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
+    ) -> Result<(), KmsError> {
+        out.clear();
         for (i, &b) in dek.as_bytes().iter().enumerate() {
-            out.push(b ^ Self::mask(kek, i));
+            out.push_byte(b ^ Self::mask(kek, i))
+                .map_err(|_| KmsError::BufferTooSmall {
+                    capacity: out.capacity(),
+                })?;
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str> {
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError> {
         if wrapped.len() != 32 {
-            return Err("invalid wrapped DEK length");
+            return Err(KmsError::InvalidWrappedDek);
         }
         Ok(SecretKey::from_writer(|dek| {
             for (i, dst) in dek.iter_mut().enumerate() {
@@ -272,6 +281,27 @@ fn assert_envelope_aad_zero_allocs() {
     let kms = BudgetKms;
     let kek = KekHandle::new(7, 3);
     let plaintext = b"envelope-zero-aad-alloc-budget-payload";
+
+    // Direct KekProvider::wrap_dek_into and unwrap_dek must perform zero heap allocations.
+    let dek = SecretKey::new([0x33u8; 32]);
+    let mut wrapped_buf = FixedBuf::<DEFAULT_MAX_WRAPPED_DEK_LEN>::new();
+    let (wrap_res, wrap_delta) = measure_allocs(|| kms.wrap_dek_into(&kek, &dek, &mut wrapped_buf));
+    wrap_res.expect("BudgetKms::wrap_dek_into must succeed");
+    assert_eq!(wrapped_buf.len(), 32);
+    assert_eq!(
+        wrap_delta,
+        AllocDelta::ZERO,
+        "KekProvider::wrap_dek_into must perform zero heap allocations: {wrap_delta:?}"
+    );
+    let (unwrap_res, unwrap_delta) =
+        measure_allocs(|| kms.unwrap_dek(&kek, wrapped_buf.as_bytes()));
+    let unwrapped = unwrap_res.expect("BudgetKms::unwrap_dek must succeed");
+    assert_eq!(unwrapped.as_bytes(), dek.as_bytes());
+    assert_eq!(
+        unwrap_delta,
+        AllocDelta::ZERO,
+        "KekProvider::unwrap_dek must perform zero heap allocations: {unwrap_delta:?}"
+    );
 
     // Stack fast-path cases: total AAD = 75 (v2 domain + slot + ver + 32B key_commitment + lens) + record_id.len() + 32 (wrapped_dek) <= 256.
     // `seal_record` allocates only `wrapped_dek` (1) + `ciphertext` (1) = 2 allocs (0 HKDF/AAD allocs).

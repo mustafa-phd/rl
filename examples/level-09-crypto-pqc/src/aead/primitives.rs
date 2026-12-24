@@ -80,6 +80,18 @@ pub enum AeadError {
     EncryptionFailed,
     #[error("AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong key)")]
     AuthenticationFailed,
+    #[error(
+        "ciphertext length ({ciphertext_len}) is shorter than minimum AES-GCM tag length ({min_ciphertext_len})"
+    )]
+    CiphertextTooShort {
+        ciphertext_len: usize,
+        min_ciphertext_len: usize,
+    },
+    #[error("ciphertext length ({ciphertext_len}) exceeds maximum allowed ({max_ciphertext_len})")]
+    CiphertextTooLarge {
+        ciphertext_len: usize,
+        max_ciphertext_len: usize,
+    },
     #[error("AEAD deterministic nonce sequence counter exhausted (u64::MAX)")]
     NonceOverflow,
     #[error("AEAD key usage limit reached; rekeying required before encrypting more messages")]

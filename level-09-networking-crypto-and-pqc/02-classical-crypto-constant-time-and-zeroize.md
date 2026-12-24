@@ -189,7 +189,9 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 - **تطبيق عملي قابل للتشغيل في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):**
   - اختبر `AES-256-GCM` أحادي اللقطة في [`src/aead/oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs) وبدائيات `SecretKey`/`SecretBuffer`/المقارنة ثابتة الزمن في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs).
   - راجع قنوات الجلسة `AeadSealer`/`AeadOpener` في [`src/aead/session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **توجيه استدعاء `AeadOpener::open` و`open_aes_256_gcm`:** تقبل `open_aes_256_gcm` المعامل `&AesGcmInboundNonce` (`InboundNonce<AesGcmNonceDomain>`) مباشرةً، بينما تقبل `AeadOpener::open` رقم التسلسل `seq: u64` وتشتق `AesGcmInboundNonce` داخليًا بعد فحص نافذة منع إعادة التشغيل (64 بت). تعيد كلتاهما `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`)؛ افرض سقف `MAX_PLAINTEXT` (`16 <= ct.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة.
+- **توجيه استدعاء `open_aes_256_gcm` و`AeadOpener::open`:**
+  - تقبل `open_aes_256_gcm` المعامل `&AesGcmInboundNonce` مع سقف إلزامي `max_plaintext: usize`، وتفرض `AES_GCM_TAG_LEN <= ciphertext.len() <= max_plaintext.saturating_add(AES_GCM_TAG_LEN)` بإرجاع `AeadError::CiphertextTooShort` أو `AeadError::CiphertextTooLarge` قبل فك التشفير.
+  - تقبل `AeadOpener::open` رقم التسلسل `seq: u64` وتشتق `AesGcmInboundNonce` بعد نافذة منع إعادة التشغيل (64 بت)، وتعيد كلتاهما `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات (للتدريب قبل استخدام `subtle` و`zeroize` في الإنتاج) في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### 1. ماذا يربط حقل `AAD` (`Associated Authenticated Data`) فعليًا؟
@@ -468,7 +470,7 @@ fn derive_directional_keys(
 
 #### ب) التشفير المغلَّف: ربط البيانات الوصفية (**Wrap-Before-Encrypt**) مقابل الالتزام الكامل (**CMT-1** مقابل **CMT-4**)
 
-يولّد التطبيق لكل سجل مفتاح **`DEK`** عشوائيًا داخل `SecretKey` ويغلّفه **أولًا** عبر مقبض **`KEK`** العتادي (`wrap_dek`).
+يولّد التطبيق لكل سجل مفتاح **`DEK`** عشوائيًا داخل `SecretKey` ويغلّفه **أولًا** عبر مقبض **`KEK`** العتادي (`wrap_dek_into`) داخل مخزن مكدّس ثابت السعة (`FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>`) بصفر تخصيص على الكومة وأخطاء مهيكلة (`KmsError`).
 
 وفق تصنيف **Bellare & Hoang (EUROCRYPT 2022)**، لا يكفي **CMT-1** (الالتزام بـ `(DEK, nonce)` فقط) لأن خطّية GHASH تسمح بتصادم `AAD` تحت المفتاح نفسه؛ لتحقيق **CMT-4 الحقيقي** نربط `(key, nonce, AAD, message)` بضخّ البيانات الوصفية المؤطَّرة بالطول مباشرةً في `Hmac<Sha256>` بلا تخصيص كومة:
 
@@ -540,20 +542,27 @@ let aad_len = with_envelope_aad(1, 2, &[0xAA; 32], b"rec-1", b"wrapped", <[u8]>:
 assert_eq!(aad_len, 19 + 56 + 5 + 7);
 ```
 
-**3. الختم والفتح (`seal_record` و `open_record`):** في الختم نغلّف `DEK` أولًا (`Wrap-Before-Encrypt`) ثم نشتق `enc_key` و`key_commitment` ونشفّر، وفي الفتح نتحقق من `key_commitment` بزمن ثابت **قبل** فك التشفير:
+**3. الختم والفتح (`seal_record` و `open_record`) عبر `KekProvider` محدود المكدّس ومهيكل الأخطاء:** بدل إرجاع `Vec<u8>` وأخطاء `&'static str`، تكتب `wrap_dek_into` المفتاح المغلَّف داخل `FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>` (1024 بايت) بصفر تخصيص كومة وتعيد `#[non_exhaustive] KmsError`.
+
+في الختم نغلّف `DEK` أولًا (`Wrap-Before-Encrypt`) ثم نشتق `enc_key` و`key_commitment` ونشفّر، وفي الفتح نتحقق من حدود الطول و`key_commitment` بزمن ثابت **قبل** فك التشفير:
 
 ```rust
-// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و getrandom (0.4) و subtle و zeroize (1.9) و secret-primitives]
+// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و getrandom (0.4) و subtle و zeroize (1.9) و secret-primitives و stack-buf-primitives]
 use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
 use secret_primitives::{AesGcmOutboundNonce, CtDigest32, SecretKeyBytes};
+use stack_buf_primitives::FixedBuf;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 type SecretKey = SecretKeyBytes<32>;
+const DEFAULT_MAX_WRAPPED_DEK_LEN: usize = 1024;
 struct KekHandle { slot_id: u32, key_version: u32 }
+#[non_exhaustive]
+#[derive(Debug, PartialEq, Eq)]
+enum KmsError { KeyUnavailable { slot_id: u32, key_version: u32 }, InvalidWrappedDek, BufferTooSmall { capacity: usize }, BackendUnavailable }
 trait KekProvider {
-    fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str>;
-    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str>;
+    fn wrap_dek_into(&self, kek: &KekHandle, dek: &SecretKey, out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>) -> Result<(), KmsError>;
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
 }
 struct SealedEnvelope { slot_id: u32, key_version: u32, nonce: [u8; 12], key_commitment: [u8; 32], wrapped_dek: Vec<u8>, ciphertext: Vec<u8> }
 
@@ -561,7 +570,10 @@ impl SealedEnvelope {
     fn seal_record(kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], plaintext: &[u8]) -> Result<Self, &'static str> {
         let dek = SecretKey::try_from_writer(|out| getrandom::fill(out).map_err(|_| "os rng failed"))?;
         let nonce = AesGcmOutboundNonce::generate().map_err(|_| "os rng failed")?;
-        let wrapped_dek = kms.wrap_dek(kek, &dek)?; // 1) Wrap-Before-Encrypt
+        let mut wrapped_buf = FixedBuf::<DEFAULT_MAX_WRAPPED_DEK_LEN>::new();
+        kms.wrap_dek_into(kek, &dek, &mut wrapped_buf).map_err(|_| "kms wrap failed")?; // 1) Wrap-Before-Encrypt
+        if wrapped_buf.is_empty() { return Err("empty wrapped dek"); }
+        let wrapped_dek = wrapped_buf.as_bytes().to_vec();
         nonce.consume_with(|nb| {
             let (enc_key, commitment) = derive_envelope_keys(&dek, nb, kek.slot_id, kek.key_version, record_id, &wrapped_dek);
             let kc = *commitment.as_bytes();
@@ -573,10 +585,10 @@ impl SealedEnvelope {
     }
     fn open_record(&self, kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], max_pt: usize) -> Result<Zeroizing<Vec<u8>>, &'static str> {
         if kek.slot_id != self.slot_id || kek.key_version != self.key_version { return Err("kek mismatch"); }
-        if self.wrapped_dek.is_empty() || self.wrapped_dek.len() > 1024 || self.ciphertext.len() < 16 || self.ciphertext.len() > max_pt.saturating_add(16) {
+        if self.wrapped_dek.is_empty() || self.wrapped_dek.len() > DEFAULT_MAX_WRAPPED_DEK_LEN || self.ciphertext.len() < 16 || self.ciphertext.len() > max_pt.saturating_add(16) {
             return Err("invalid envelope len");
         }
-        let dek = kms.unwrap_dek(kek, &self.wrapped_dek)?;
+        let dek = kms.unwrap_dek(kek, &self.wrapped_dek).map_err(|_| "kms unwrap failed")?;
         let (enc_key, expected) = derive_envelope_keys(&dek, &self.nonce, self.slot_id, self.key_version, record_id, &self.wrapped_dek);
         if !bool::from(expected.ct_eq(&CtDigest32::new(self.key_commitment))) { return Err("aead auth failed"); }
         let cipher = Aes256Gcm::new(enc_key.as_bytes().into());
