@@ -33,36 +33,64 @@ scores.insert(9.5, "alice"); // خطأ ترجمة E0599: `f64` لا يطبّق `
 ## الترتيب الحتمي (`BTreeMap`/`BTreeSet`)، الطوابير (`VecDeque`)، والأولوية (`BinaryHeap`)
 
 عندما تحتاج ترتيبًا حتميًا أو استعلامات مجال أو طوابير سريعة، اختر الهيكل المطابق لنمط الوصول:
-- **`BTreeMap` و `BTreeSet` مع `range(1..=1024)`:** تحفظ العناصر مرتّبةً دائمًا وتدعم استعلامات المجال بـ `O(log n)`. النطاق الشامل `1..=1024` يطبّق `RangeBounds<u16>`؛ وتُنتج `.range(...)` مراجع يمكن تحويلها لقيم `Copy` بـ `.copied()` ثم تجميعها في `Vec<_>` (حيث يستنتج المترجم نوع العنصر `_`).
-- **`VecDeque`:** طابور FIFO حقيقي بزمن `O(1)` من الطرفين (`push_back` و `pop_front`)، بعكس `Vec::remove(0)` الذي يكلّف `O(n)`.
-- **`BinaryHeap` و `From<[T; N]>`:** مُنشئ `From` يبني المجموعة من مصفوفة حرفية؛ وفي `BinaryHeap` (Max-Heap بـ `O(log n)`) تُقارَن الصفوف `(u8, &str)` بالحقل الأول (الأولوية) أولًا.
 
-## مثال عملي: دمج `BTreeMap` و `BTreeSet` و `VecDeque` و `BinaryHeap`
+### 1. `BTreeMap` و `BTreeSet` مع استعلامات المجال (`.range`)
 
-الآن نجمع الهياكل المرتّبة والطابور وطابور الأولوية في برنامج واحد متكامل:
+تحفظ **`BTreeMap`** و **`BTreeSet`** العناصر مرتّبةً دائمًا وتدعم استعلامات المجال الشامل (`1..=1024`) بزمن `O(log n)`، وتُنتج `.range(...)` مراجع يمكن نسخها بـ `.copied()`:
 
 ```rust
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
-fn main() {
-    let mut ports: BTreeMap<u16, &str> = BTreeMap::from([(443, "https"), (22, "ssh"), (80, "http")]);
-    ports.insert(8080, "alt-http");
-    let well_known: Vec<_> = ports.range(1..=1024).collect();
+let ports = BTreeMap::from([(443u16, "https"), (22, "ssh"), (80, "http"), (8080, "alt")]);
+let well_known: Vec<_> = ports.range(1..=1024).collect();
+let allowed = BTreeSet::from([443u16, 22, 80, 443]);
+let mid: Vec<_> = allowed.range(50..=500).copied().collect();
+assert_eq!((well_known.len(), mid), (3, vec![80, 443]));
+```
 
-    let allowed: BTreeSet<u16> = BTreeSet::from([443, 22, 80, 443]);
-    let mid_ports: Vec<_> = allowed.range(50..=500).copied().collect();
-    assert!(allowed.contains(&443) && mid_ports == vec![80, 443]);
+### 2. `VecDeque`: طابور FIFO حقيقي بزمن `O(1)`
 
-    let mut queue = VecDeque::from(["req1", "req2"]);
-    queue.push_back("req3");
-    let first = queue.pop_front();
+توفّر **`VecDeque`** الإدراج في النهاية والسحب من البداية بزمن `O(1)` (`push_back` و `pop_front`)، بعكس `Vec::remove(0)` الذي يزيح كل العناصر بـ `O(n)`:
 
-    let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
-    let top = alerts.pop();
+```rust
+use std::collections::VecDeque;
 
-    println!("well_known={well_known:?} | mid={mid_ports:?} | first={first:?} | top={top:?}");
-    // well_known=[(22, "ssh"), (80, "http"), (443, "https")] | mid=[80, 443] | first=Some("req1") | top=Some((9, "critical"))
-}
+let mut queue = VecDeque::from(["req1", "req2"]);
+queue.push_back("req3");
+assert_eq!(queue.pop_front(), Some("req1"));
+assert_eq!(queue.len(), 2);
+```
+
+### 3. `BinaryHeap`: طابور الأولوية (`Max-Heap`)
+
+يُبنى **`BinaryHeap`** من مصفوفة عبر `From<[T; N]>` ويُخرج العنصر الأكبر أولًا بـ `O(log n)`؛ ومع الصفوف `(u8, &str)` تُقارن الأولوية الأولى أولًا:
+
+```rust
+use std::collections::BinaryHeap;
+
+let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
+assert_eq!(alerts.pop(), Some((9, "critical")));
+```
+
+## مثال عملي: دمج `BTreeMap` و `VecDeque` و `BinaryHeap`
+
+الآن نجمع الهياكل المرتّبة والطابور وطابور الأولوية في مسار فحص واحد:
+
+```rust
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+
+let ports = BTreeMap::from([(443u16, "https"), (22, "ssh"), (80, "http"), (8080, "alt")]);
+let well_known: Vec<_> = ports.range(1..=1024).collect();
+
+let mut queue = VecDeque::from(["req1", "req2"]);
+queue.push_back("req3");
+let first = queue.pop_front();
+
+let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
+let top = alerts.pop();
+
+println!("well_known={well_known:?} | first={first:?} | top={top:?}");
+// well_known=[(22, "ssh"), (80, "http"), (443, "https")] | first=Some("req1") | top=Some((9, "critical"))
 ```
 
 ---
@@ -240,7 +268,7 @@ println!();
 
 ## تحدي
 
-اكتب دالة `sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32>` تستخدم **`VecDeque<u32>`** لحساب أكبر مجموع لنافذة متجاورة طولها `k` في زمن **`O(n)`** (عبر `push_back` و `pop_front` بدل إعادة جمع النافذة في كل خطوة)، وتعيد `None` إذا كانت `k == 0` أو `k > nums.len()`. اختبرها في `main`.
+اكتب دالة `sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32>` تستخدم **`VecDeque<u32>`** لحساب أكبر مجموع لنافذة متجاورة طولها `k` في زمن **`O(n)`** (عبر `push_back` و `pop_front` بدل إعادة جمع النافذة في كل خطوة)، وتعيد `None` إذا كانت `k == 0` أو `k > nums.len()`. اختبرها بتأكيدات `assert_eq!`.
 <details>
 <summary>الحل المقترح</summary>
 
@@ -269,12 +297,10 @@ fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
     Some(best)
 }
 
-fn main() {
-    assert_eq!(sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3), Some(19));
-    assert_eq!(sliding_window_max_sum(&[1, 2], 5), None);
-    println!("max_sum={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
-    // max_sum=Some(19)
-}
+assert_eq!(sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3), Some(19));
+assert_eq!(sliding_window_max_sum(&[1, 2], 5), None);
+println!("max_sum={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
+// max_sum=Some(19)
 ```
 </details>
 

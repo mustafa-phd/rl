@@ -2,7 +2,7 @@
 
 في Rust لا توجد استثناءات خفية (Exceptions)؛ كل فشل قابل للاسترداد يُمثَّل صراحةً بـ **`Result<T, E>`** ويُمرَّر للأعلى بعامل **`?`**، والقاعدة المعمارية الذهبية هي: **أخطاء مُنمَّطة هرميًا (`enum` + `thiserror`) للمكتبات، وسياق مرن (`anyhow`) للتطبيقات النهائية** — مع حصر **`catch_unwind`** في حدود العزل الحتمية (FFI/الخيوط/الطلبات) وتجهيز مسار التشخيص الإنتاجي بـ **`Backtrace`** و **`set_hook`** و **`SpanTrace`**.
 
-> **خريطة الدرس:** (1) تفكيك صياغة `Display`/`Formatter<'_>` و `Error::source()` مع `+ 'static` في مثال مصغّر ثم بناء هرمية مكتبة نقية في **مثال عملي**، (2) فصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، (3) احتواء الذعر عبر `catch_unwind` و `UnwindSafe`/`AssertUnwindSafe` و `resume_unwind`، (4) أدوات التشخيص المتقدمة (`Backtrace`، `set_hook`/`take_hook`، `miette`/`ariadne`، و `color-eyre` + `tracing-error`).
+> **خريطة الدرس:** (1) بناء نوع خطأ قياسي خطوةً بخطوة (`Display`، `Error::source()` مع `+ 'static`، و `From` مع `?`) ثم جمعها في هرمية مكتبة متكاملة، (2) فصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، (3) احتواء الذعر عبر `catch_unwind` و `UnwindSafe`/`AssertUnwindSafe` و `resume_unwind`، (4) أدوات التشخيص المتقدمة (`Backtrace`، `set_hook`/`take_hook`، `miette`/`ariadne`، و `color-eyre` + `tracing-error`).
 
 ## لبنات بناء الأخطاء من المبادئ الأولى: `Formatter<'_>` و `Option<&(dyn Error + 'static)>`
 
@@ -16,75 +16,69 @@
 | **`dyn std::error::Error`** | **كائن سمة (Trait Object)** بتوزيع ديناميكي (Dynamic Dispatch) | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ)، فلا يمكن إرجاع نوع ملموس واحد |
 | **`+ 'static`** | قيد عمر كائن السمة: النوع الملموس خلف `dyn Error` **لا يحتوي على مراجع مستعارة مؤقتة** | لسببين حاسمين: (1) الافتراضي في Rust لـ `&'a dyn Trait` هو `&'a (dyn Trait + 'a)`، وهو أضيق من `'static`؛ (2) دالة **`downcast_ref::<T>()`** تعتمد على `Any::TypeId` التي **لا تصح صوتيًا إلا للأنواع `'static`** لأن `TypeId` لا يتضمن الأعمار |
 
-### مثال مصغّر: تتبّع سلسلة `Error::source()` وفحص النوع عبر `downcast_ref`
+### 1. تطبيق `Display`: رسالة بشرية واضحة
+
+نبدأ بأصغر خطوة: نوع خطأ يطبّق `Debug` و `Display` لكتابة رسالة واضحة عبر `write!(f, ...)`:
 
 ```rust
-use std::error::Error;
 use std::fmt;
-use std::num::ParseIntError;
+
+#[derive(Debug)]
+struct EmptyInput;
+impl fmt::Display for EmptyInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "الإعداد فارغ") }
+}
+assert_eq!(EmptyInput.to_string(), "الإعداد فارغ");
+```
+
+### 2. تطبيق `Error::source()` وفحص السبب عبر `downcast_ref`
+
+عندما يغلّف خطؤك خطأً أدنى، تُعيد `Error::source()` مرجعًا من نوع `Option<&(dyn Error + 'static)>` يتيح السير على سلسلة الأسباب واسترجاع النوع الأصلي بأمان بفضل قيد `+ 'static`:
+
+```rust
+use std::{error::Error, fmt, num::ParseIntError};
 
 #[derive(Debug)]
 struct TimeoutError(ParseIntError);
-
 impl fmt::Display for TimeoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "فشل تحليل مهلة الانتظار بالمللي ثانية")
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "فشل تحليل المهلة") }
 }
-
 impl Error for TimeoutError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.0) // ParseIntError يحقق 'static فيسمح بـ downcast_ref لاحقًا
-    }
+    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.0) }
 }
 
-fn main() {
-    let err = TimeoutError("abc".parse::<u32>().unwrap_err());
-    // السير على سلسلة الأسباب + استرجاع النوع الأصلي بأمان بفضل قيد `+ 'static`
-    let cause = err.source().expect("يجب وجود سبب داخلي");
-    assert!(cause.downcast_ref::<ParseIntError>().is_some());
-    println!("{err} -> السبب الجذري: {cause}");
-    // فشل تحليل مهلة الانتظار بالمللي ثانية -> السبب الجذري: invalid digit found in string
-}
+let err = TimeoutError("abc".parse::<u32>().unwrap_err());
+let cause = err.source().expect("يوجد سبب داخلي");
+assert!(cause.downcast_ref::<ParseIntError>().is_some());
+println!("{err} -> {cause}"); // فشل تحليل المهلة -> invalid digit found in string
 ```
 
-## مثال عملي: هرمية أخطاء مكتبة نقية بـ `std::error::Error` و `From`
+## مثال عملي: هرمية أخطاء مكتبة متكاملة مع `From` وعامل `?`
 
-الآن نجمع `Display` و `Error::source()` و `From<ParseIntError>` في هرمية أخطاء مكتبة متكاملة تعمل مع عامل التمرير `?`:
+الآن نجمع `Display` و `Error::source()` و `From<ParseIntError>` في هرمية `ConfigError` تعمل تلقائيًا مع عامل التمرير `?`:
 
 ```rust
-use std::fmt;
-use std::num::ParseIntError;
+use std::{fmt, num::ParseIntError};
 
-// هرمية أخطاء مكتبة: كل حالة فشل محددة وقابلة للمطابقة (match) برمجيًا
 #[derive(Debug)]
-enum ConfigError {
-    EmptyInput,
-    InvalidPort(ParseIntError),
-    OutOfRange(u16),
-}
+enum ConfigError { EmptyInput, InvalidPort(ParseIntError), OutOfRange(u16) }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyInput => write!(f, "الإعداد فارغ"),
-            // لا تكرّر `{e}` هنا لأن `Error::source()` يعرّض السبب الداخلي بالفعل!
-            Self::InvalidPort(_) => write!(f, "منفذ غير رقمي"),
-            Self::OutOfRange(p) => write!(f, "المنفذ {p} خارج النطاق المسموح (1024..=65535)"),
+            Self::InvalidPort(_) => write!(f, "منفذ غير رقمي"), // لا تكرّر {e} لأن source() يعرّضه
+            Self::OutOfRange(p) => write!(f, "المنفذ {p} خارج النطاق (1024..=65535)"),
         }
     }
 }
 
 impl std::error::Error for ConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InvalidPort(e) => Some(e), // يحافظ على سلسلة الأسباب (Error Chain)
-            _ => None,
-        }
+        match self { Self::InvalidPort(e) => Some(e), _ => None }
     }
 }
 
-// تحويل تلقائي يتيح استخدام `?` مباشرةً فوق ParseIntError
 impl From<ParseIntError> for ConfigError {
     fn from(e: ParseIntError) -> Self { Self::InvalidPort(e) }
 }
@@ -97,11 +91,9 @@ fn parse_port(raw: &str) -> Result<u16, ConfigError> {
     Ok(port)
 }
 
-fn main() {
-    assert_eq!(parse_port("8080").unwrap(), 8080);
-    println!("خطأ متوقع: {}", parse_port("80").unwrap_err());
-    // خطأ متوقع: المنفذ 80 خارج النطاق المسموح (1024..=65535)
-}
+assert_eq!(parse_port("8080").unwrap(), 8080);
+println!("خطأ متوقع: {}", parse_port("80").unwrap_err());
+// خطأ متوقع: المنفذ 80 خارج النطاق (1024..=65535)
 ```
 
 بالمقابل، يفشل المثال القريب التالي في الترجمة لأن الخطأ الداخلي يستعير مرجعًا مؤقتًا `&'a str` لا يحقق قيد `+ 'static`:
@@ -234,7 +226,7 @@ load_timeout_ms();
 3. **تمزّق الثوابت الداخلية (`Torn Invariants`):** تفكيك المكدّس يوقف التنفيذ في منتصف عملية متعددة الخطوات (مثل خصم رصيد من حساب قبل إضافته للآخر). حتى لو التقطت الذعر، تبقى الحالة المعدَّلة جزئيًا فاسدة ما لم تُرمَ أو تُعَد لحالة متسقة.
 4. **أمان الاستثناءات في `Drop` (الذعر المزدوج يجهض العملية):** إذا أطلقت دالة `Drop::drop` ذعرًا جديدًا **أثناء تفكيك المكدّس** من ذعر سابق، تُجهض Rust **العملية بأكملها فورًا** (`panic in a destructor during cleanup`) ولا تستطيع `catch_unwind` إنقاذها. في الدوال الحساسة داخل `Drop`، تحقّق من **`std::thread::panicking()`** لتجنّب إطلاق ذعر ثانٍ أثناء التنظيف.
 
-### ج) تفكيك الصياغة والسمات من المبادئ الأولى: `UnwindSafe` و `RefUnwindSafe` و `AssertUnwindSafe` و `resume_unwind`
+### ج) سمات `UnwindSafe` و `RefUnwindSafe` و `AssertUnwindSafe` و `resume_unwind`
 
 توقيع الدالة القياسية هو:
 
@@ -268,39 +260,33 @@ fn extract_panic_msg(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-fn main() {
-    // 1) تسميم Mutex تلقائيًا عند الذعر أثناء حيازة القفل
-    let shared = Arc::new(Mutex::new(vec![10u32, 20]));
-    let shared_ref = Arc::clone(&shared);
-    let caught = panic::catch_unwind(move || {
-        let mut guard = shared_ref.lock().expect("القفل سليم قبل الذعر");
-        guard.push(30);
-        panic!("فشل أثناء تحديث السجل");
+// 1) تسميم Mutex تلقائيًا عند الذعر أثناء حيازة القفل
+let shared = Arc::new(Mutex::new(vec![10u32, 20]));
+let shared_ref = Arc::clone(&shared);
+let caught = panic::catch_unwind(move || {
+    let mut guard = shared_ref.lock().expect("القفل سليم قبل الذعر");
+    guard.push(30);
+    panic!("فشل أثناء تحديث السجل");
+});
+assert!(caught.is_err() && shared.is_poisoned() && shared.lock().is_err());
+
+// 2) التقاط الذعر عند حدٍّ وسيط لتحديث عدّاد ثم إعادة إطلاقه نظيفًا بـ resume_unwind
+let panic_counter = AtomicUsize::new(0);
+let outer = panic::catch_unwind(AssertUnwindSafe(|| {
+    let inner: std::thread::Result<()> = panic::catch_unwind(|| {
+        panic!("خطأ معالج طلب");
     });
-    assert!(caught.is_err());
-    assert!(shared.is_poisoned());
-    // استدعاء lock() الآن يُعيد Err(PoisonError) تحذيرًا من احتمال تمزّق الثوابت
-    assert!(shared.lock().is_err());
+    if let Err(payload) = inner {
+        panic_counter.fetch_add(1, Ordering::Relaxed);
+        panic::resume_unwind(payload); // لا يُعيد تشغيل panic hook كما يفعل panic!()
+    }
+}));
 
-    // 2) التقاط الذعر عند حدٍّ وسيط لتحديث عدّاد ثم إعادة إطلاقه نظيفًا بـ resume_unwind
-    let panic_counter = AtomicUsize::new(0);
-    let outer = panic::catch_unwind(AssertUnwindSafe(|| {
-        let inner: std::thread::Result<()> = panic::catch_unwind(|| {
-            panic!("خطأ معالج طلب");
-        });
-        if let Err(payload) = inner {
-            panic_counter.fetch_add(1, Ordering::Relaxed);
-            // لا يُعيد تشغيل panic hook كما يفعل panic!()
-            panic::resume_unwind(payload);
-        }
-    }));
-
-    let err_payload = outer.expect_err("يجب أن يصل الذعر المُستأنف إلى الحد الخارجي");
-    assert_eq!(panic_counter.load(Ordering::Relaxed), 1);
-    assert_eq!(extract_panic_msg(err_payload.as_ref()), "خطأ معالج طلب");
-    println!("catch_unwind + poisoning + resume_unwind ok");
-    // catch_unwind + poisoning + resume_unwind ok
-}
+let err_payload = outer.expect_err("يجب أن يصل الذعر المُستأنف إلى الحد الخارجي");
+assert_eq!(panic_counter.load(Ordering::Relaxed), 1);
+assert_eq!(extract_panic_msg(err_payload.as_ref()), "خطأ معالج طلب");
+println!("catch_unwind + poisoning + resume_unwind ok");
+// catch_unwind + poisoning + resume_unwind ok
 ```
 
 ### هـ) أخطاء قريبة (`Near-Miss`) مع `UnwindSafe` و `AssertUnwindSafe`
@@ -321,37 +307,23 @@ let _ = panic::catch_unwind(|| {
 // ❌ [runtime] خطأ قريب (وقت التشغيل): إساءة استخدام `AssertUnwindSafe` لإسكات المترجم فوق ثابت مقترن (Coupled Invariant)
 use std::panic::{self, AssertUnwindSafe};
 
-struct Ledger {
-    from_balance: u64,
-    to_balance: u64,
-    expected_total: u64,
-}
+struct Ledger { from_balance: u64, to_balance: u64, expected_total: u64 }
 
-fn main() {
-    let mut ledger = Ledger {
-        from_balance: 100,
-        to_balance: 50,
-        expected_total: 150,
-    };
-
-    // إسكات تحذير UnwindSafe عبر AssertUnwindSafe دون خطة استرداد/تراجع للثابت!
-    let res = panic::catch_unwind(AssertUnwindSafe(|| {
-        ledger.from_balance -= 40; // الخطوة 1: خُصم المبلغ
-        panic!("انقطاع قبل إتمام الإيداع"); // ذعر قبل الخطوة 2!
-        #[allow(unreachable_code)]
-        {
-            ledger.to_balance += 40;
-        }
-    }));
-    assert!(res.is_err());
-
-    // الكارثة الصامتة: المتغير ما زال مستخدمًا لكن الثابت المحاسبي (150 == 60 + 50) تمزّق!
-    assert_eq!(
-        ledger.from_balance + ledger.to_balance,
-        ledger.expected_total,
-        "تمزّق الثابت المحاسبي بعد AssertUnwindSafe!"
-    );
-}
+let mut ledger = Ledger { from_balance: 100, to_balance: 50, expected_total: 150 };
+// إسكات تحذير UnwindSafe عبر AssertUnwindSafe دون خطة استرداد/تراجع للثابت!
+let res = panic::catch_unwind(AssertUnwindSafe(|| {
+    ledger.from_balance -= 40; // الخطوة 1: خُصم المبلغ
+    panic!("انقطاع قبل إتمام الإيداع"); // ذعر قبل الخطوة 2!
+    #[allow(unreachable_code)]
+    { ledger.to_balance += 40; }
+}));
+assert!(res.is_err());
+// الكارثة الصامتة: المتغير ما زال مستخدمًا لكن الثابت المحاسبي (150 == 60 + 50) تمزّق!
+assert_eq!(
+    ledger.from_balance + ledger.to_balance,
+    ledger.expected_total,
+    "تمزّق الثابت المحاسبي بعد AssertUnwindSafe!"
+);
 ```
 
 **لماذا يفشل وقت التشغيل؟** غلاف `AssertUnwindSafe` **لا يوفّر تراجعًا تلقائيًا (Rollback)**؛ كل ما فعله هو إسكات فحص المترجم، فخُصم `40` من `from_balance` ولم يُضف إلى `to_balance`. القاعدة الصارمة: بعد `Err` من `catch_unwind(AssertUnwindSafe(...))`، **أتلف الكائن أو أعد بناءه من لقطة متسقة (Snapshot/WAL)** ولا تفترض سلامة ثوابته أبدًا.
@@ -378,14 +350,13 @@ fn main() {
   2. **لا تحاول حجز أقفال `Mutex` قد يكون الخيط المذعور يحوزها أصلًا** (توقف دائم / Deadlock؛ استخدم قنوات غير حاجزة أو `try_lock` أو `stderr` المباشر).
   3. لأن الـ hook **حالة عالمية مشتركة بين كل الخيوط**، لا تعدّله عشوائيًا داخل اختبارات `cargo test` المتوازية دون عزل.
 
-### ج) مثال عملي: المشي على سلسلة `Error::source()` + `Backtrace::capture()` + ربط `take_hook`/`set_hook`
+### ج) مثال عملي (1): المشي على سلسلة `Error::source()` والتقاط `Backtrace::capture()`
+
+تجمع الدالة `collect_error_chain` كل رسائل الأسباب لسجلات JSON المهيكلة، بينما يحترم `Backtrace::capture()` متغيري `RUST_BACKTRACE` و `RUST_LIB_BACKTRACE` دون فرض تكلفة غير مرغوبة:
 
 ```rust
 use std::backtrace::{Backtrace, BacktraceStatus};
-use std::error::Error;
-use std::fmt;
-use std::panic;
-use std::sync::{Arc, Mutex};
+use std::{error::Error, fmt};
 
 #[derive(Debug)]
 struct DbError(&'static str);
@@ -395,11 +366,7 @@ impl fmt::Display for DbError {
 impl Error for DbError {}
 
 #[derive(Debug)]
-struct ServiceError {
-    context: &'static str,
-    source: DbError,
-    backtrace: Backtrace,
-}
+struct ServiceError { context: &'static str, source: DbError, backtrace: Backtrace }
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.context) }
 }
@@ -407,70 +374,54 @@ impl Error for ServiceError {
     fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.source) }
 }
 
-// 1) السير برمجيًا على سلسلة الأسباب كاملةً (مناسب لسجلات JSON المهيكلة)
 fn collect_error_chain(err: &dyn Error) -> Vec<String> {
     let mut chain = vec![err.to_string()];
-    let mut current = err.source();
-    while let Some(cause) = current {
-        chain.push(cause.to_string());
-        current = cause.source();
-    }
+    let mut cur = err.source();
+    while let Some(cause) = cur { chain.push(cause.to_string()); cur = cause.source(); }
     chain
 }
 
-fn main() {
-    let err = ServiceError {
-        context: "فشل تحميل ملف تعريف المستأجر",
-        source: DbError("انقطع الاتصال بقاعدة البيانات"),
-        backtrace: Backtrace::capture(), // يحترم RUST_BACKTRACE و RUST_LIB_BACKTRACE
-    };
-    let chain = collect_error_chain(&err);
-    assert_eq!(
-        chain,
-        vec![
-            "فشل تحميل ملف تعريف المستأجر",
-            "انقطع الاتصال بقاعدة البيانات",
-        ]
-    );
-    let bt_state = match err.backtrace.status() {
-        BacktraceStatus::Captured => "captured",
-        BacktraceStatus::Disabled => "disabled",
-        BacktraceStatus::Unsupported => "unsupported",
-        _ => "other",
-    };
+let err = ServiceError {
+    context: "فشل تحميل ملف تعريف المستأجر",
+    source: DbError("انقطع الاتصال بقاعدة البيانات"),
+    backtrace: Backtrace::capture(),
+};
+let chain = collect_error_chain(&err);
+assert_eq!(chain, vec!["فشل تحميل ملف تعريف المستأجر", "انقطع الاتصال بقاعدة البيانات"]);
+let bt_state = match err.backtrace.status() {
+    BacktraceStatus::Captured => "captured",
+    BacktraceStatus::Disabled => "disabled",
+    BacktraceStatus::Unsupported => "unsupported",
+    _ => "other",
+};
+println!("chain={} | backtrace={bt_state}", chain.len()); // chain=2 | backtrace=disabled
+```
 
-    // 2) خطّاف ذعر مُسلسَل (Chained Panic Hook) يسجّل الموقع والحمولة دون استدعاء unwrap() داخله
-    let prev_hook = panic::take_hook();
-    let telemetry = Arc::new(Mutex::new(Vec::<String>::new()));
-    let sink = Arc::clone(&telemetry);
+### مثال عملي (2): ربط `take_hook` و `set_hook` لقياس الانهيارات بأمان
 
-    panic::set_hook(Box::new(move |info| {
-        let loc = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()))
-            .unwrap_or_else(|| "<unknown>".to_string());
-        let msg = info
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .unwrap_or("<non-str>");
-        // try_lock يتجنب التوقف الدائم (Deadlock) لو كان الخيط المذعور يحوز القفل نفسه
-        if let Ok(mut guard) = sink.try_lock() {
-            guard.push(format!("{loc} | {msg}"));
-        }
-        // في الإنتاج نستدعي prev_hook(info) للحفاظ على السلوك الافتراضي (معلّق هنا لتفادي ضجيج stderr)
-        let _ = &prev_hook;
-    }));
+يسجّل خطّاف الذعر المُسلسَل موقع الانهيار وحمولته باستخدام `try_lock()` لتفادي التوقف الدائم (`Deadlock`)، مع الاحتفاظ بالخطّاف السابق `prev_hook` لسلسلته في الإنتاج:
 
-    let caught = panic::catch_unwind(|| panic!("فشل فحص التوقيع"));
-    assert!(caught.is_err());
+```rust
+use std::panic;
+use std::sync::{Arc, Mutex};
 
-    let records = telemetry.lock().expect("القفل سليم");
-    assert_eq!(records.len(), 1);
-    assert!(records[0].contains("فشل فحص التوقيع"));
-    println!("chain={} | backtrace={bt_state} | hook={}", chain.len(), records[0]);
-    // chain=2 | backtrace=disabled | hook=<file>:<line> | فشل فحص التوقيع
-}
+let prev_hook = panic::take_hook();
+let telemetry = Arc::new(Mutex::new(Vec::<String>::new()));
+let sink = Arc::clone(&telemetry);
+
+panic::set_hook(Box::new(move |info| {
+    let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_else(|| "<unknown>".into());
+    let msg = info.payload().downcast_ref::<&str>().copied().unwrap_or("<non-str>");
+    if let Ok(mut guard) = sink.try_lock() {
+        guard.push(format!("{loc} | {msg}"));
+    }
+    let _ = &prev_hook; // في الإنتاج نستدعي prev_hook(info) للحفاظ على السلوك الافتراضي
+}));
+
+assert!(panic::catch_unwind(|| panic!("فشل فحص التوقيع")).is_err());
+let records = telemetry.lock().expect("القفل سليم");
+assert!(records.len() == 1 && records[0].contains("فشل فحص التوقيع"));
+println!("hook={}", records[0]); // hook=<file>:<line> | فشل فحص التوقيع
 ```
 
 ### د) تشخيصات النطاق المصدري للمترجمات والمحلّلات (`miette` و `ariadne`)
@@ -612,13 +563,10 @@ fn validate_token(t: &str) -> Result<&str, AuthError> {
     Ok(t)
 }
 
-fn main() {
-    assert_eq!(validate_token(""), Err(AuthError::EmptyToken));
-    assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
-    assert_eq!(validate_token("token1234"), Ok("token1234"));
-    println!("auth errors ok");
-    // auth errors ok
-}
+assert_eq!(validate_token(""), Err(AuthError::EmptyToken));
+assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
+assert_eq!(validate_token("token1234"), Ok("token1234"));
+println!("auth errors ok"); // auth errors ok
 ```
 
 </details>

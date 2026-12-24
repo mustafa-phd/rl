@@ -11,43 +11,42 @@
 
 ## عزل التبعيات والاختبار المدمج (`#[test]`، `#[cfg(test)]`، و `&dyn Clock`)
 
-لماذا يضع Rust اختبارات الوحدة داخل الملف نفسه بجوار الكود بدل مجلد منفصل، ولماذا نعزل الوقت والشبكة خلف سمة (`Trait`)؟ لأن قرب الاختبار يتيح فحص الدوال الخاصة دون كشفها للواجهة العامة، بينما يمنحنا عزل I/O خلف سمة صغيرة مثل `Clock` اختبارات **حتمية وسريعة** لا تتعطل بتغيّر ساعة النظام أو انقطاع الشبكة. تعتمد هذه البنية على أربع لبنات مترابطة:
+لماذا يضع Rust اختبارات الوحدة داخل الملف نفسه بجوار الكود بدل مجلد منفصل، ولماذا نعزل الوقت والشبكة خلف سمة (`Trait`)؟ لأن قرب الاختبار يتيح فحص الدوال الخاصة دون كشفها للواجهة العامة، بينما يمنحنا عزل I/O خلف سمة صغيرة مثل `Clock` اختبارات **حتمية وسريعة** لا تتعطل بتغيّر ساعة النظام.
 
-- **`#[test]` و `#[cfg(test)]`:** السمة `#[test]` تُسجّل الدالة في مُشغّل اختبارات `cargo test`، بينما تضمن `#[cfg(test)]` عدم ترجمة وحدات الاختبار وبدائل المحاكاة (`FakeClock`) داخل ثنائي الإنتاج (`cargo build --release`).
-- **`clock: &dyn Clock` (كائن سمة مرجعي):** الكلمة `dyn` تُصرّح بـ **التوزيع الديناميكي** عبر مؤشّر عريض `(data_ptr, vtable_ptr)`، فتُترجم الدالة نسخةً واحدةً تعمل مع `SystemClock` في الإنتاج ومع `FakeClock` في الاختبارات دون توليد نسخ متكررة (`Monomorphization`).
-- **`struct FakeClock(u64);` و `self.0`:** هيكل صفّي (Tuple Struct) خفيف الوزن؛ يحوي حقلًا واحدًا يُقرأ بـ `self.0` ويُبنى مباشرةً كـ `&FakeClock(100)`.
-- **توثيق `///` وسمات الكتل (`no_run` / `compile_fail`):** تعليقات `///` تُولّد توثيق HTML وتُشغّل كـ Doc-Tests؛ وتثبت `compile_fail` أن سوء استخدام الواجهة يفشل ترجمته حتميًا.
+### 1. عزل التبعية خلف `&dyn Clock` وبديل محاكاة خفيف (`FakeClock`)
 
-## مثال عملي: اختبارات وحدة + عزل تبعية عبر Trait (Mocking / Fixture)
+نعرّف سمة صغيرة `Clock` ودالة تستقبل `&dyn Clock`، ثم نمرّر هيكلًا صفّيًا خفيفًا `FakeClock(u64)` للاختبار الحتمي دون أي مكتبة خارجية:
 
 ```rust
-// عزل التبعية الخارجية خلف سمة (Trait) يتيح اختبار المنطق بلا شبكة أو قاعدة بيانات
-trait Clock {
-    fn now_secs(&self) -> u64;
-}
+trait Clock { fn now_secs(&self) -> u64; }
+fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool { clock.now_secs() >= expires_at }
 
-fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
-    clock.now_secs() >= expires_at
-}
-
-// Fixture / Mock خفيف في الاختبار فقط (لا يحتاج أي مكتبة خارجية!)
 struct FakeClock(u64);
-impl Clock for FakeClock {
-    fn now_secs(&self) -> u64 { self.0 }
-}
+impl Clock for FakeClock { fn now_secs(&self) -> u64 { self.0 } }
+
+assert!(!is_expired(100, &FakeClock(99)));
+assert!(is_expired(100, &FakeClock(100)));
+```
+
+## مثال عملي: تسجيل اختبارات الوحدة (`#[test]` و `#[cfg(test)]`)
+
+السمة `#[test]` تُسجّل الدالة في مُشغّل `cargo test`، بينما تضمن `#[cfg(test)]` عدم ترجمة وحدات الاختبار وبدائل المحاكاة داخل ثنائي الإنتاج (`--release`). لاحظ اختبار الحالة الحدية واختبار الرتابة معًا:
+
+```rust
+trait Clock { fn now_secs(&self) -> u64; }
+fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool { clock.now_secs() >= expires_at }
+struct FakeClock(u64);
+impl Clock for FakeClock { fn now_secs(&self) -> u64 { self.0 } }
 
 #[test]
 fn token_expires_at_boundary() {
     assert!(!is_expired(100, &FakeClock(99)));
-    assert!(is_expired(100, &FakeClock(100))); // حالة حدية (Boundary)
+    assert!(is_expired(100, &FakeClock(100)));
 }
 
 #[test]
 fn property_monotonic_expiration() {
-    // تمهيد للاختبار الخصائصي: أي وقت أكبر من expires_at يجب أن يكون منتهيًا
-    for t in [100, 101, 500, u64::MAX] {
-        assert!(is_expired(100, &FakeClock(t)));
-    }
+    for t in [100, 101, 500, u64::MAX] { assert!(is_expired(100, &FakeClock(t))); }
 }
 ```
 
@@ -72,13 +71,10 @@ pub fn percent(part: u64, total: u64) -> Option<u64> {
     u64::try_from(ratio).ok()
 }
 
-fn main() {
-    assert_eq!(percent(25, 100), Some(25));
-    assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
-    assert_eq!(percent(1, 0), None);
-    println!("doc-test logic ok");
-    // doc-test logic ok
-}
+assert_eq!(percent(25, 100), Some(25));
+assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
+assert_eq!(percent(1, 0), None);
+println!("doc-test logic ok"); // doc-test logic ok
 ````
 
 > **ملاحظة:** توسيع البسط والمقام إلى `u128` يمنع فيضان `(part * 100)` عند القيم الكبيرة مثل `u64::MAX`، ويتفادى أيضًا التشويه الحسابي في `saturating_mul(100)` الذي كان سيُرجع `0` أو `1` بدل `100` لـ `percent(u64::MAX, u64::MAX)`. وعند نسخ المثال إلى حزمة مكتبة (`src/lib.rs`)، استبدل `my_crate` باسم حزمتك في `Cargo.toml` (مع استبدال الشرطات `-` بشرطات سفلية `_` إن وُجدت).
@@ -126,11 +122,9 @@ impl SessionToken {
     pub fn as_str(&self) -> &str { &self.0 }
 }
 
-fn main() {
-    let tok = SessionToken::new("sec-token-1").unwrap();
-    assert_eq!(tok.as_str(), "sec-token-1");
-    assert!(SessionToken::new("short").is_none());
-}
+let tok = SessionToken::new("sec-token-1").unwrap();
+assert_eq!(tok.as_str(), "sec-token-1");
+assert!(SessionToken::new("short").is_none());
 ````
 
 لتشغيل اختبارات التوثيق والتحقق من إخفاء الأسطر المبدوءة بـ `# ` عند بناء HTML، نفّذ:
