@@ -216,7 +216,8 @@ impl<'a> VerifiedProgram<'a> {
     /// يتحقق سكونيًا قبل التنفيذ (وبصفر تخصيصات على الكومة `Heap`) باستخدام خريطتي بتّات
     /// `[u64; 4]` (64 بايت فقط) من أن طول البرنامج لا يتجاوز [`MAX_CODE_LEN`]، وأن جميع
     /// التعليمات مكتملة، وأن جميع أهداف القفز (`OP_JMP`، `OP_JZ`، `OP_JNZ`) تستهدف بداية
-    /// تعليمة صالحة لا منتصف معامل فوري.
+    /// تعليمة صالحة لا منتصف معامل فوري، وأن جميع معاملات الذاكرة في `OP_STORE` و `OP_LOAD`
+    /// تقع ضمن حدود الذاكرة الخطية (`slot < MAX_MEM`).
     pub fn verify(code: &'a [u8]) -> Result<Self, VmError> {
         if code.len() > MAX_CODE_LEN {
             return Err(VmError::CodeTooLarge);
@@ -232,7 +233,15 @@ impl<'a> VerifiedProgram<'a> {
             }
             let width = match op {
                 OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
-                OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
+                OP_PUSH_U8 => 2,
+                OP_STORE | OP_LOAD => {
+                    let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                    let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
+                    if slot >= MAX_MEM {
+                        return Err(VmError::MemoryOutOfBounds);
+                    }
+                    2
+                }
                 OP_JMP | OP_JZ | OP_JNZ => {
                     let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
                     let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);

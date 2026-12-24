@@ -14,10 +14,12 @@ use crate::framing::{self, MAX_PAYLOAD};
 use crate::pqc;
 use crate::tokens;
 use arbitrary::{Arbitrary, Unstructured};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::io::{Cursor, ErrorKind};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 fn take_bounded_bytes<'a>(u: &mut Unstructured<'a>, max_len: usize) -> arbitrary::Result<&'a [u8]> {
     let bound = u.len().min(max_len);
@@ -346,7 +348,8 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         }
     }
 
-    // التحقق من رفض الطول غير القياسي أو التسمية الفارغة في derive_hybrid_session_key على الشريحة الخام.
+    // التحقق من رفض الطول غير القياسي أو التسمية الفارغة أو السرّ الصفري لـ X25519 في derive_hybrid_session_key.
+    let zero_32 = [0u8; 32];
     let raw_hkdf_res = pqc::derive_hybrid_session_key(
         suite,
         &classical_shared,
@@ -357,6 +360,8 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     );
     if domain_label.is_empty() {
         assert_eq!(raw_hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+    } else if suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
+        assert_eq!(raw_hkdf_res.unwrap_err(), pqc::PqcError::AllZeroX25519Input);
     } else if kem_ciphertext.len() != pqc::ML_KEM_768_CIPHERTEXT_LEN {
         assert_eq!(
             raw_hkdf_res.unwrap_err(),
@@ -416,6 +421,9 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     let raw_hkdf_pair = if domain_label.is_empty() {
         assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
         None
+    } else if suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
+        assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::AllZeroX25519Input);
+        None
     } else {
         let key1 = hkdf_res.expect("valid 1088-byte HKDF inputs must derive a hybrid session key");
         let key2 = pqc::derive_hybrid_session_key(
@@ -427,25 +435,41 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             info,
         )
         .expect("repeated HKDF derivation must succeed");
-        let key_other_suite = pqc::derive_hybrid_session_key(
-            other_suite,
-            &classical_shared,
-            &pqc_shared,
-            &valid_kem_ct,
-            domain_label,
-            info,
-        )
-        .expect("alternate SuiteId HKDF derivation must succeed");
         assert!(aead::constant_time_eq(key1.as_bytes(), key2.as_bytes()));
-        assert!(!aead::constant_time_eq(
-            key1.as_bytes(),
-            key_other_suite.as_bytes()
-        ));
-        Some(if suite_bit {
-            (key1, key_other_suite)
+        if other_suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
+            assert_eq!(
+                pqc::derive_hybrid_session_key(
+                    other_suite,
+                    &classical_shared,
+                    &pqc_shared,
+                    &valid_kem_ct,
+                    domain_label,
+                    info,
+                )
+                .unwrap_err(),
+                pqc::PqcError::AllZeroX25519Input
+            );
+            None
         } else {
-            (key_other_suite, key1)
-        })
+            let key_other_suite = pqc::derive_hybrid_session_key(
+                other_suite,
+                &classical_shared,
+                &pqc_shared,
+                &valid_kem_ct,
+                domain_label,
+                info,
+            )
+            .expect("alternate SuiteId HKDF derivation must succeed");
+            assert!(!aead::constant_time_eq(
+                key1.as_bytes(),
+                key_other_suite.as_bytes()
+            ));
+            Some(if suite_bit {
+                (key1, key_other_suite)
+            } else {
+                (key_other_suite, key1)
+            })
+        }
     };
 
     // تمرين derive_hybrid_session_key_with_roles لكلا المتغيرَين (X25519MlKem768 و SecP256r1MlKem768).
@@ -459,17 +483,33 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     };
     assert_eq!(x25519_binding.suite_id(), pqc::SuiteId::X25519MlKem768);
 
+    // نقاط قياسية صالحة على منحنى NIST P-256 (المولّد G و 2G) لتمرير فحص عضوية المنحنى.
+    const P256_GX: [u8; 32] = [
+        0x6B, 0x17, 0xD1, 0xF2, 0xE1, 0x2C, 0x42, 0x47, 0xF8, 0xBC, 0xE6, 0xE5, 0x63, 0xA4, 0x40,
+        0xF2, 0x77, 0x03, 0x7D, 0x81, 0x2D, 0xEB, 0x33, 0xA0, 0xF4, 0xA1, 0x39, 0x45, 0xD8, 0x98,
+        0xC2, 0x96,
+    ];
+    const P256_2GX: [u8; 32] = [
+        0x7C, 0xF2, 0x7B, 0x18, 0x8D, 0x03, 0x4F, 0x7E, 0x8A, 0x52, 0x38, 0x03, 0x04, 0xB5, 0x1A,
+        0xC3, 0xC0, 0x89, 0x69, 0xE2, 0x77, 0xF2, 0x1B, 0x35, 0xA6, 0x0B, 0x48, 0xFC, 0x47, 0x66,
+        0x99, 0x78,
+    ];
+    const P256_2GY: [u8; 32] = [
+        0x07, 0x77, 0x55, 0x10, 0xDB, 0x8E, 0xD0, 0x40, 0x29, 0x3D, 0x9A, 0xC6, 0x9F, 0x74, 0x30,
+        0xDB, 0xBA, 0x7D, 0xAD, 0xE6, 0x3C, 0xE9, 0x82, 0x29, 0x9E, 0x04, 0xB7, 0x9D, 0x22, 0x78,
+        0x73, 0xD1,
+    ];
     let mut p256_init_buf = [0u8; 33];
     p256_init_buf[0] = if suite_bit { 0x02 } else { 0x03 };
-    p256_init_buf[1..].copy_from_slice(&initiator_x25519);
+    p256_init_buf[1..].copy_from_slice(&P256_GX);
     let mut p256_resp_buf = [0u8; 65];
     p256_resp_buf[0] = 0x04;
-    p256_resp_buf[1..33].copy_from_slice(&responder_x25519);
-    p256_resp_buf[33..].copy_from_slice(&pqc_shared);
+    p256_resp_buf[1..33].copy_from_slice(&P256_2GX);
+    p256_resp_buf[33..].copy_from_slice(&P256_2GY);
     let p256_init_pk = pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_buf)
-        .expect("33-byte 0x02/0x03 SEC1 key must be accepted");
+        .expect("valid on-curve compressed P-256 generator must be accepted");
     let p256_resp_pk = pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_buf)
-        .expect("65-byte 0x04 SEC1 key must be accepted");
+        .expect("valid on-curve uncompressed P-256 2G point must be accepted");
     let p256_binding = pqc::HybridKeyBinding::SecP256r1MlKem768 {
         initiator_public: p256_init_pk,
         responder_public: p256_resp_pk,
@@ -490,6 +530,8 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         domain_label,
         p256_binding,
     );
+    let any_zero_x25519 =
+        classical_shared == zero_32 || initiator_x25519 == zero_32 || responder_x25519 == zero_32;
     if domain_label.is_empty() {
         assert_eq!(
             role_x25519_res.unwrap_err(),
@@ -497,14 +539,6 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         );
         assert_eq!(role_p256_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
     } else {
-        let kx1 = role_x25519_res.expect("valid X25519 role-pinned derivation must succeed");
-        let kx2 = pqc::derive_hybrid_session_key_with_roles(
-            &classical_shared,
-            &pqc_shared,
-            domain_label,
-            x25519_binding,
-        )
-        .expect("repeated X25519 role-pinned derivation must succeed");
         let kp1 = role_p256_res.expect("valid SecP256r1 role-pinned derivation must succeed");
         let kp2 = pqc::derive_hybrid_session_key_with_roles(
             &classical_shared,
@@ -513,33 +547,51 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             p256_binding,
         )
         .expect("repeated SecP256r1 role-pinned derivation must succeed");
-        assert!(aead::constant_time_eq(kx1.as_bytes(), kx2.as_bytes()));
         assert!(aead::constant_time_eq(kp1.as_bytes(), kp2.as_bytes()));
-        assert!(!aead::constant_time_eq(kx1.as_bytes(), kp1.as_bytes()));
-        if let Some((ref raw_x25519, ref raw_p256)) = raw_hkdf_pair {
-            assert!(!aead::constant_time_eq(
-                kx1.as_bytes(),
-                raw_x25519.as_bytes()
-            ));
+        if let Some((_, ref raw_p256)) = raw_hkdf_pair {
             assert!(!aead::constant_time_eq(kp1.as_bytes(), raw_p256.as_bytes()));
         }
-        if initiator_x25519 != responder_x25519 {
-            let kx_swapped = pqc::derive_hybrid_session_key_with_roles(
+
+        if any_zero_x25519 {
+            assert_eq!(
+                role_x25519_res.unwrap_err(),
+                pqc::PqcError::AllZeroX25519Input
+            );
+        } else {
+            let kx1 = role_x25519_res.expect("valid X25519 role-pinned derivation must succeed");
+            let kx2 = pqc::derive_hybrid_session_key_with_roles(
                 &classical_shared,
                 &pqc_shared,
                 domain_label,
-                pqc::HybridKeyBinding::X25519MlKem768 {
-                    initiator_public: &responder_x25519,
-                    responder_public: &initiator_x25519,
-                    kem_ciphertext: typed_kem_ct,
-                    transcript_context: info,
-                },
+                x25519_binding,
             )
-            .expect("swapped X25519 role-pinned derivation must succeed");
-            assert!(!aead::constant_time_eq(
-                kx1.as_bytes(),
-                kx_swapped.as_bytes()
-            ));
+            .expect("repeated X25519 role-pinned derivation must succeed");
+            assert!(aead::constant_time_eq(kx1.as_bytes(), kx2.as_bytes()));
+            assert!(!aead::constant_time_eq(kx1.as_bytes(), kp1.as_bytes()));
+            if let Some((ref raw_x25519, _)) = raw_hkdf_pair {
+                assert!(!aead::constant_time_eq(
+                    kx1.as_bytes(),
+                    raw_x25519.as_bytes()
+                ));
+            }
+            if initiator_x25519 != responder_x25519 {
+                let kx_swapped = pqc::derive_hybrid_session_key_with_roles(
+                    &classical_shared,
+                    &pqc_shared,
+                    domain_label,
+                    pqc::HybridKeyBinding::X25519MlKem768 {
+                        initiator_public: &responder_x25519,
+                        responder_public: &initiator_x25519,
+                        kem_ciphertext: typed_kem_ct,
+                        transcript_context: info,
+                    },
+                )
+                .expect("swapped X25519 role-pinned derivation must succeed");
+                assert!(!aead::constant_time_eq(
+                    kx1.as_bytes(),
+                    kx_swapped.as_bytes()
+                ));
+            }
         }
     }
 
@@ -854,6 +906,11 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
             } else {
                 None
             };
+            let jti = if u_jws.arbitrary::<bool>().unwrap_or(false) {
+                Some(take_bounded_string(&mut u_jws, 32).unwrap_or_default())
+            } else {
+                None
+            };
             let claims = tokens::JwtClaims {
                 sub,
                 iss,
@@ -861,7 +918,7 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
                 iat,
                 exp,
                 nbf,
-                jti: None,
+                jti,
             };
             serde_json::to_vec(&claims).unwrap_or_default()
         } else {
@@ -1143,14 +1200,15 @@ fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
         e_shstrndx: u16_at(62),
     };
 
-    if hdr.e_shstrndx != 0 && hdr.e_shstrndx >= hdr.e_shnum {
+    let valid_shstrndx = hdr.e_shstrndx == 0
+        || (hdr.e_shnum == 0 && hdr.e_shstrndx == 0xFFFF)
+        || hdr.e_shstrndx < hdr.e_shnum;
+    if !valid_shstrndx {
         return None;
     }
 
     if hdr.e_phnum > 0 {
-        if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64
-            || hdr.e_phentsize < binary_vm::ELF64_PHDR_MIN_SIZE
-        {
+        if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64 || hdr.e_phentsize != 56 {
             return None;
         }
         let ph_bytes = u64::from(hdr.e_phnum).checked_mul(u64::from(hdr.e_phentsize))?;
@@ -1200,9 +1258,7 @@ fn elf64_program_headers_oracle(
     if hdr.e_phnum == 0 {
         return Some(Vec::new());
     }
-    if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64
-        || hdr.e_phentsize < binary_vm::ELF64_PHDR_MIN_SIZE
-    {
+    if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64 || hdr.e_phentsize != 56 {
         return None;
     }
     let table_bytes = u64::from(hdr.e_phnum).checked_mul(u64::from(hdr.e_phentsize))?;
@@ -1364,9 +1420,51 @@ fn pe_section_table_oracle<'a>(raw: &'a [u8], coff: &binary_vm::PeCoffHeader) ->
     raw.get(headers_end..table_end)
 }
 
+/// محلّل مرجعي مستقل لمداخل `IMAGE_SECTION_HEADER` (40 بايت) في `PE/COFF` للاختبار التفاضلي:
+/// يتحقق من حدود البيانات الخام في الملف ويرفض أي مقطع يحمل `W^X` (`0xA000_0000`).
+fn pe_section_headers_oracle(
+    raw: &[u8],
+    coff: &binary_vm::PeCoffHeader,
+) -> Option<Vec<binary_vm::PeSectionHeader>> {
+    const PE_SCN_WX: u32 = 0x8000_0000 | 0x2000_0000;
+    let table = pe_section_table_oracle(raw, coff)?;
+    if coff.number_of_sections == 0 {
+        return Some(Vec::new());
+    }
+    let (entries, _) = table.as_chunks::<40>();
+    let mut out = Vec::with_capacity(usize::from(coff.number_of_sections));
+    for entry in entries {
+        let name: [u8; 8] = entry[0..8].try_into().ok()?;
+        let virtual_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
+        let virtual_address = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
+        let size_of_raw_data = u32::from_le_bytes([entry[16], entry[17], entry[18], entry[19]]);
+        let pointer_to_raw_data = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
+        let characteristics = u32::from_le_bytes([entry[36], entry[37], entry[38], entry[39]]);
+
+        if (characteristics & PE_SCN_WX) == PE_SCN_WX {
+            return None;
+        }
+        if size_of_raw_data > 0 {
+            let start = usize::try_from(pointer_to_raw_data).ok()?;
+            let len = usize::try_from(size_of_raw_data).ok()?;
+            let end = start.checked_add(len)?;
+            raw.get(start..end)?;
+        }
+        out.push(binary_vm::PeSectionHeader {
+            name,
+            virtual_size,
+            virtual_address,
+            size_of_raw_data,
+            pointer_to_raw_data,
+            characteristics,
+        });
+    }
+    Some(out)
+}
+
 /// هدف اختبار تفاضلي (`Differential Fuzzing`) يقارن محلّلات `ELF64` و `PE/COFF`
-/// (بما في ذلك جداول `Program Headers` و `Section Table` وصيغة `OptionalHeader`)
-/// بالمحلّلات المرجعية المبسّطة لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
+/// (بما في ذلك جداول `Program Headers` و `Section Table` ومداخل مقاطع `PE` وصيغة `OptionalHeader`)
+/// بالمحلّلات المرجعية المستقلة لاكتشاف أي خطأ منطقي صامت بلا `panic!`.
 pub fn fuzz_differential_binary(data: &[u8]) {
     let elf_hdr = binary_vm::parse_elf64_header(data).ok();
     assert_eq!(
@@ -1404,6 +1502,11 @@ pub fn fuzz_differential_binary(data: &[u8]) {
             pe_section_table_oracle(data, &coff),
             "PE/COFF section table differential mismatch"
         );
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(data, &coff).ok(),
+            pe_section_headers_oracle(data, &coff),
+            "PE/COFF section headers differential mismatch"
+        );
     }
 }
 
@@ -1415,8 +1518,13 @@ pub fn fuzz_parse_binary(data: &[u8]) {
         assert_eq!(data.get(6), Some(&1));
         if hdr.e_phnum > 0 {
             assert!(hdr.e_phoff >= binary_vm::ELF64_HEADER_LEN as u64);
+            assert_eq!(hdr.e_phentsize, 56);
         }
-        assert!(hdr.e_shstrndx == 0 || hdr.e_shstrndx < hdr.e_shnum);
+        assert!(
+            hdr.e_shstrndx == 0
+                || (hdr.e_shnum == 0 && hdr.e_shstrndx == binary_vm::SHN_XINDEX)
+                || hdr.e_shstrndx < hdr.e_shnum
+        );
         assert!(hdr.program_table(data).is_ok());
         if let Ok(phdrs) = binary_vm::parse_elf64_program_headers(data, &hdr) {
             assert_eq!(phdrs.len(), usize::from(hdr.e_phnum));
@@ -1483,6 +1591,10 @@ pub fn fuzz_parse_binary(data: &[u8]) {
                 sec_table.len(),
                 usize::from(coff.number_of_sections) * binary_vm::PE_SECTION_HEADER_LEN
             );
+        }
+        if let Ok(sections) = binary_vm::parse_pe_section_headers(data, &coff) {
+            assert_eq!(sections.len(), usize::from(coff.number_of_sections));
+            assert!(sections.iter().all(|s| !s.is_rwx()));
         }
     }
     fuzz_differential_binary(data);
@@ -1630,6 +1742,493 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
         tampered_ctx[0] ^= 0x01;
     }
     assert!(!pqc::verify_ml_dsa_65(&vk, message, &tampered_ctx, &sig));
+}
+
+/// طفرة مهيكَلة لتمرين التشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
+/// وكسر جدار وسم GCM بطول 128 بت لاختبار ربط `wrapped_dek` و`slot_id` و`key_version` و`record_id`.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvelopeMutation {
+    None,
+    FlipCiphertext(u16),
+    FlipTag(u8),
+    FlipNonce(u8),
+    FlipWrappedDek(u8),
+    WrongRecordId,
+    WrongSlotId,
+    WrongKeyVersion,
+    TruncateMaxPlaintext,
+    KmsWrapFailure,
+    KmsUnwrapFailure,
+}
+
+/// مزوّد `KekProvider` حتمي داخل الذاكرة لأهداف الاختبار العشوائي لتشفير المظاريف.
+struct FuzzKms {
+    master_secret: [u8; 32],
+    fail_wrap: bool,
+    fail_unwrap: bool,
+}
+
+impl FuzzKms {
+    fn keystream_and_mac(
+        &self,
+        kek: &aead::KekHandle,
+        wrapped_ct: &[u8; 32],
+    ) -> ([u8; 32], [u8; 32]) {
+        let mut pad_h = Sha256::new();
+        pad_h.update(b"fuzz-kms-pad-v1");
+        pad_h.update(self.master_secret);
+        pad_h.update(kek.slot_id.to_be_bytes());
+        pad_h.update(kek.key_version.to_be_bytes());
+        let pad: [u8; 32] = pad_h.finalize().into();
+
+        let mut mac_h = Sha256::new();
+        mac_h.update(b"fuzz-kms-mac-v1");
+        mac_h.update(self.master_secret);
+        mac_h.update(kek.slot_id.to_be_bytes());
+        mac_h.update(kek.key_version.to_be_bytes());
+        mac_h.update(wrapped_ct);
+        let mac: [u8; 32] = mac_h.finalize().into();
+        (pad, mac)
+    }
+}
+
+impl aead::KekProvider for FuzzKms {
+    fn wrap_dek(&self, kek: &aead::KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str> {
+        if self.fail_wrap {
+            return Err("simulated kms wrap failure");
+        }
+        let (pad, _) = self.keystream_and_mac(kek, &[0u8; 32]);
+        let mut ct = [0u8; 32];
+        for i in 0..32 {
+            ct[i] = dek[i] ^ pad[i];
+        }
+        let (_, mac) = self.keystream_and_mac(kek, &ct);
+        let mut out = Vec::with_capacity(64);
+        out.extend_from_slice(&ct);
+        out.extend_from_slice(&mac);
+        Ok(out)
+    }
+
+    fn unwrap_dek(
+        &self,
+        kek: &aead::KekHandle,
+        wrapped: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+        if self.fail_unwrap {
+            return Err("simulated kms unwrap failure");
+        }
+        if wrapped.len() != 64 {
+            return Err("invalid wrapped dek length");
+        }
+        let ct: [u8; 32] = wrapped[..32].try_into().map_err(|_| "invalid slice")?;
+        let tag = &wrapped[32..64];
+        let (pad, expected_mac) = self.keystream_and_mac(kek, &ct);
+        if !aead::constant_time_eq(tag, &expected_mac) {
+            return Err("wrapped dek integrity check failed");
+        }
+        let mut dek = Zeroizing::new([0u8; 32]);
+        for i in 0..32 {
+            dek[i] = ct[i] ^ pad[i];
+        }
+        Ok(dek)
+    }
+}
+
+/// هدف اختبار عشوائي واعي بالبنية للتشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
+/// يتحقق من دورة الختم والفتح (Wrap-Before-Encrypt) ومن رفض كل طفرات العبث بالمظروف أو `KMS`.
+pub fn fuzz_envelope_encryption(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(master_secret) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(slot_id) = u.arbitrary::<u32>() else {
+        return;
+    };
+    let Ok(key_version) = u.arbitrary::<u32>() else {
+        return;
+    };
+    let Ok(mutation) = u.arbitrary::<EnvelopeMutation>() else {
+        return;
+    };
+    let Ok(record_id) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
+        return;
+    };
+
+    let kek = aead::KekHandle::new(slot_id, key_version);
+    if mutation == EnvelopeMutation::KmsWrapFailure {
+        let failing_kms = FuzzKms {
+            master_secret,
+            fail_wrap: true,
+            fail_unwrap: false,
+        };
+        assert!(matches!(
+            aead::seal_record(&failing_kms, &kek, record_id, plaintext),
+            Err(aead::EnvelopeError::KmsFailed(_))
+        ));
+        return;
+    }
+
+    let kms = FuzzKms {
+        master_secret,
+        fail_wrap: false,
+        fail_unwrap: false,
+    };
+    let env = aead::seal_record(&kms, &kek, record_id, plaintext)
+        .expect("valid seal_record must succeed");
+    assert_eq!(env.slot_id, slot_id);
+    assert_eq!(env.key_version, key_version);
+    assert_eq!(env.ciphertext.len(), plaintext.len() + 16);
+
+    // الفتح السليم يعيد النص الواضح مطابقًا تمامًا
+    let opened = aead::open_record(&kms, &kek, record_id, &env, plaintext.len())
+        .expect("unmutated sealed envelope must open");
+    assert_eq!(opened.as_slice(), plaintext);
+
+    // تطبيق الطفرة المهيكَلة والتحقق من الخطأ المتوقع بدقة
+    match mutation {
+        EnvelopeMutation::None => {}
+        EnvelopeMutation::FlipCiphertext(idx) => {
+            let mut mutated = env;
+            if !plaintext.is_empty() {
+                let pos = usize::from(idx) % plaintext.len();
+                mutated.ciphertext[pos] ^= 0x01;
+            } else {
+                mutated.ciphertext[0] ^= 0x01;
+            }
+            assert_eq!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::FlipTag(idx) => {
+            let mut mutated = env;
+            let tag_start = plaintext.len();
+            let pos = tag_start + (usize::from(idx) % 16);
+            mutated.ciphertext[pos] ^= 0x80;
+            assert_eq!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::FlipNonce(idx) => {
+            let mut mutated = env;
+            let pos = usize::from(idx) % 12;
+            mutated.nonce[pos] ^= 0x01;
+            assert_eq!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::FlipWrappedDek(idx) => {
+            let mut mutated = env;
+            let pos = usize::from(idx) % mutated.wrapped_dek.len();
+            mutated.wrapped_dek[pos] ^= 0x01;
+            assert!(matches!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()),
+                Err(aead::EnvelopeError::KmsFailed(_) | aead::EnvelopeError::AuthenticationFailed)
+            ));
+        }
+        EnvelopeMutation::WrongRecordId => {
+            let mut alt_id = record_id.to_vec();
+            alt_id.push(0xFF);
+            assert_eq!(
+                aead::open_record(&kms, &kek, &alt_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::WrongSlotId => {
+            let wrong_kek = aead::KekHandle::new(slot_id.wrapping_add(1), key_version);
+            assert_eq!(
+                aead::open_record(&kms, &wrong_kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::SlotIdMismatch {
+                    kek_slot: slot_id.wrapping_add(1),
+                    envelope_slot: slot_id,
+                }
+            );
+        }
+        EnvelopeMutation::WrongKeyVersion => {
+            let wrong_kek = aead::KekHandle::new(slot_id, key_version.wrapping_add(1));
+            assert_eq!(
+                aead::open_record(&kms, &wrong_kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::KeyVersionMismatch {
+                    kek_version: key_version.wrapping_add(1),
+                    envelope_version: key_version,
+                }
+            );
+        }
+        EnvelopeMutation::TruncateMaxPlaintext => {
+            if let Some(smaller) = plaintext.len().checked_sub(1) {
+                assert_eq!(
+                    aead::open_record(&kms, &kek, record_id, &env, smaller).unwrap_err(),
+                    aead::EnvelopeError::CiphertextTooLarge {
+                        ciphertext_len: env.ciphertext.len(),
+                        max_ciphertext_len: smaller.saturating_add(16),
+                    }
+                );
+            }
+        }
+        EnvelopeMutation::KmsUnwrapFailure => {
+            let failing_kms = FuzzKms {
+                master_secret,
+                fail_wrap: false,
+                fail_unwrap: true,
+            };
+            assert!(matches!(
+                aead::open_record(&failing_kms, &kek, record_id, &env, plaintext.len()),
+                Err(aead::EnvelopeError::KmsFailed(_))
+            ));
+        }
+        EnvelopeMutation::KmsWrapFailure => {}
+    }
+}
+
+/// طفرة مهيكَلة لتجاوز جدار وسم `AES-256-GCM` بطول 128 بت وتمرين مسار الختم والفتح والرفض.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AeadMutation {
+    FlipCiphertextByte(u16, u8),
+    FlipTagByte(u8, u8),
+    FlipNonceByte(u8, u8),
+    FlipAadByte(u16, u8),
+    AppendAadByte(u8),
+    WrongKeyByte(u8, u8),
+}
+
+/// هدف اختبار عشوائي واعي بالبنية لدورة `AeadSession::seal` -> طفرة -> `open`
+/// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم والـ `Nonce` والـ `AAD` والمفتاح.
+pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(mutation) = u.arbitrary::<AeadMutation>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
+        return;
+    };
+
+    let mut session = aead::AeadSession::new(aead::SecretKey::new(key_bytes), static_iv);
+    let (ciphertext, seq) = session
+        .seal(aad, plaintext)
+        .expect("AeadSession::seal must succeed on fresh session");
+    assert_eq!(seq, 0);
+    assert_eq!(ciphertext.len(), plaintext.len() + 16);
+
+    let inbound = session.derive_inbound_nonce(seq);
+    let opened = session
+        .open(&inbound, aad, &ciphertext)
+        .expect("unmutated AeadSession ciphertext must open");
+    assert_eq!(opened.as_slice(), plaintext);
+
+    match mutation {
+        AeadMutation::FlipCiphertextByte(idx, mask) => {
+            let mut mutated_ct = ciphertext;
+            let nonzero_mask = mask | 1;
+            let pos = if plaintext.is_empty() {
+                0
+            } else {
+                usize::from(idx) % plaintext.len()
+            };
+            mutated_ct[pos] ^= nonzero_mask;
+            assert_eq!(
+                session.open(&inbound, aad, &mutated_ct).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::FlipTagByte(idx, mask) => {
+            let mut mutated_ct = ciphertext;
+            let nonzero_mask = mask | 1;
+            let pos = plaintext.len() + (usize::from(idx) % 16);
+            mutated_ct[pos] ^= nonzero_mask;
+            assert_eq!(
+                session.open(&inbound, aad, &mutated_ct).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::FlipNonceByte(idx, mask) => {
+            let mut mutated_nonce = *inbound.as_bytes();
+            mutated_nonce[usize::from(idx) % 12] ^= mask | 1;
+            let bad_inbound = aead::AesGcmInboundNonce::from_bytes(mutated_nonce);
+            assert_eq!(
+                session.open(&bad_inbound, aad, &ciphertext).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::FlipAadByte(idx, mask) => {
+            let mut mutated_aad = aad.to_vec();
+            if mutated_aad.is_empty() {
+                mutated_aad.push(mask | 1);
+            } else {
+                let pos = usize::from(idx) % mutated_aad.len();
+                mutated_aad[pos] ^= mask | 1;
+            }
+            assert_eq!(
+                session
+                    .open(&inbound, &mutated_aad, &ciphertext)
+                    .unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::AppendAadByte(byte) => {
+            let mut mutated_aad = aad.to_vec();
+            mutated_aad.push(byte);
+            assert_eq!(
+                session
+                    .open(&inbound, &mutated_aad, &ciphertext)
+                    .unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::WrongKeyByte(idx, mask) => {
+            let mut wrong_key_bytes = key_bytes;
+            wrong_key_bytes[usize::from(idx) % 32] ^= mask | 1;
+            let wrong_key = aead::SecretKey::new(wrong_key_bytes);
+            assert_eq!(
+                aead::open_aes_256_gcm(&wrong_key, &inbound, aad, &ciphertext).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+    }
+}
+
+/// تعليمة بايت كود مهيكَلة لتوليد برامج آلة البايت كود عبر `#[derive(Arbitrary)]`
+/// وتجاوز الرفض المبكّر للبايتات العشوائية عند التحقق السكوني.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmInsn {
+    Halt,
+    PushU8(u8),
+    PushI64(i64),
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Jmp(u8),
+    Jz(u8),
+    Jnz(u8),
+    Store(u8),
+    Load(u8),
+    HostEmit,
+}
+
+impl VmInsn {
+    const fn encoded_len(self) -> usize {
+        match self {
+            Self::Halt | Self::Add | Self::Sub | Self::Mul | Self::Div | Self::HostEmit => 1,
+            Self::PushU8(_)
+            | Self::Jmp(_)
+            | Self::Jz(_)
+            | Self::Jnz(_)
+            | Self::Store(_)
+            | Self::Load(_) => 2,
+            Self::PushI64(_) => 9,
+        }
+    }
+}
+
+/// يرمّز تسلسل تعليمات [`VmInsn`] إلى بايت كود خام مع خيار تحويل أهداف القفز إلى إزاحات تعليمات
+/// صالحة وخيار حصر معاملات الذاكرة ضمن `MAX_MEM` للوصول إلى مسارات التنفيذ العميقة.
+pub fn encode_vm_program(insns: &[VmInsn], resolve_jumps: bool, clamp_slots: bool) -> Vec<u8> {
+    let mut offsets = Vec::with_capacity(insns.len());
+    let mut cur = 0usize;
+    for &insn in insns {
+        offsets.push(cur);
+        cur += insn.encoded_len();
+    }
+    let valid_jump_offsets: Vec<u8> = offsets
+        .iter()
+        .copied()
+        .filter_map(|off| u8::try_from(off).ok())
+        .collect();
+
+    let resolve_target = |raw: u8| -> u8 {
+        if resolve_jumps && !valid_jump_offsets.is_empty() {
+            valid_jump_offsets[usize::from(raw) % valid_jump_offsets.len()]
+        } else {
+            raw
+        }
+    };
+    let resolve_slot = |raw: u8| -> u8 {
+        if clamp_slots {
+            raw % (binary_vm::MAX_MEM as u8)
+        } else {
+            raw
+        }
+    };
+
+    let mut code = Vec::with_capacity(cur);
+    for &insn in insns {
+        match insn {
+            VmInsn::Halt => code.push(binary_vm::OP_HALT),
+            VmInsn::PushU8(v) => code.extend_from_slice(&[binary_vm::OP_PUSH_U8, v]),
+            VmInsn::PushI64(v) => {
+                code.push(binary_vm::OP_PUSH_I64);
+                code.extend_from_slice(&v.to_le_bytes());
+            }
+            VmInsn::Add => code.push(binary_vm::OP_ADD),
+            VmInsn::Sub => code.push(binary_vm::OP_SUB),
+            VmInsn::Mul => code.push(binary_vm::OP_MUL),
+            VmInsn::Div => code.push(binary_vm::OP_DIV),
+            VmInsn::Jmp(t) => code.extend_from_slice(&[binary_vm::OP_JMP, resolve_target(t)]),
+            VmInsn::Jz(t) => code.extend_from_slice(&[binary_vm::OP_JZ, resolve_target(t)]),
+            VmInsn::Jnz(t) => code.extend_from_slice(&[binary_vm::OP_JNZ, resolve_target(t)]),
+            VmInsn::Store(s) => code.extend_from_slice(&[binary_vm::OP_STORE, resolve_slot(s)]),
+            VmInsn::Load(s) => code.extend_from_slice(&[binary_vm::OP_LOAD, resolve_slot(s)]),
+            VmInsn::HostEmit => code.push(binary_vm::OP_HOST_EMIT),
+        }
+    }
+    code
+}
+
+/// هدف اختبار عشوائي واعي بالبنية لآلة البايت كود يولّد تسلسلات [`VmInsn`]
+/// ويختبرها عبر [`binary_vm::VerifiedProgram::verify`] ثم `execute` دون `panic!`.
+pub fn fuzz_vm_structured(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(resolve_jumps) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(clamp_slots) = u.arbitrary::<bool>() else {
+        return;
+    };
+    let Ok(count) = u.int_in_range(0..=48usize) else {
+        return;
+    };
+    let mut insns = Vec::with_capacity(count);
+    for _ in 0..count {
+        let Ok(insn) = VmInsn::arbitrary(&mut u) else {
+            break;
+        };
+        insns.push(insn);
+    }
+
+    let code = encode_vm_program(&insns, resolve_jumps, clamp_slots);
+    let has_oob_slot = !clamp_slots
+        && insns.iter().any(|insn| match *insn {
+            VmInsn::Store(s) | VmInsn::Load(s) => usize::from(s) >= binary_vm::MAX_MEM,
+            _ => false,
+        });
+
+    if resolve_jumps && !has_oob_slot && code.len() <= binary_vm::MAX_CODE_LEN {
+        assert!(
+            binary_vm::VerifiedProgram::verify(&code).is_ok(),
+            "resolved structured VM program with in-bounds slots must verify"
+        );
+    } else if has_oob_slot && code.len() <= binary_vm::MAX_CODE_LEN {
+        assert!(matches!(
+            binary_vm::VerifiedProgram::verify(&code),
+            Err(binary_vm::VmError::MemoryOutOfBounds | binary_vm::VmError::InvalidJumpTarget)
+        ));
+    }
+
+    fuzz_run_vm(&code);
 }
 
 /// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة البايت كود بميزانية وقود محدودة
@@ -1898,6 +2497,8 @@ mod tests {
             fuzz_pqc_kdf(&buf[..len]);
             fuzz_tokens(&buf[..len]);
             fuzz_aead_open(&buf[..len]);
+            fuzz_aead_roundtrip_mutation(&buf[..len]);
+            fuzz_envelope_encryption(&buf[..len]);
             fuzz_nonce_sequence(&buf[..len]);
             if case < 4 {
                 fuzz_ml_dsa_65(&buf[..len]);
@@ -1906,6 +2507,7 @@ mod tests {
             fuzz_bounded_frame_spec(&buf[..len]);
             fuzz_parse_binary(&buf[..len]);
             fuzz_run_vm(&buf[..len]);
+            fuzz_vm_structured(&buf[..len]);
         }
     }
 
@@ -3165,12 +3767,23 @@ mod tests {
         zero_shnum_elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // x86_64
         zero_shnum_elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version = 1
         zero_shnum_elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
-        // e_shnum = 0, e_shstrndx = 0 (SHN_UNDEF)
+        // e_shnum = 0, e_shstrndx = 0 (SHN_UNDEF) و e_shstrndx = 0xFFFF (SHN_XINDEX) مقبولان
         assert!(binary_vm::parse_elf64_header(&zero_shnum_elf).is_ok());
         fuzz_differential_binary(&zero_shnum_elf);
         fuzz_parse_binary(&zero_shnum_elf);
 
-        for invalid_shstrndx in [1u16, 0xFFFFu16] {
+        let mut xindex_elf = zero_shnum_elf.clone();
+        xindex_elf[62..64].copy_from_slice(&binary_vm::SHN_XINDEX.to_le_bytes());
+        assert_eq!(
+            binary_vm::parse_elf64_header(&xindex_elf)
+                .unwrap()
+                .e_shstrndx,
+            binary_vm::SHN_XINDEX
+        );
+        fuzz_differential_binary(&xindex_elf);
+        fuzz_parse_binary(&xindex_elf);
+
+        for invalid_shstrndx in [1u16, 0xFFFEu16] {
             let mut bad_elf = zero_shnum_elf.clone();
             bad_elf[62..64].copy_from_slice(&invalid_shstrndx.to_le_bytes());
             assert_eq!(
@@ -3183,5 +3796,173 @@ mod tests {
             fuzz_differential_binary(&bad_elf);
             fuzz_parse_binary(&bad_elf);
         }
+
+        // e_phentsize == 64 عندما e_phnum > 0 يُرفض في المحلّل والمرجع المستقل
+        let mut oversized_phent = vec![0u8; 64 + 64];
+        oversized_phent[..64].copy_from_slice(&zero_shnum_elf);
+        oversized_phent[32..40].copy_from_slice(&64u64.to_le_bytes());
+        oversized_phent[54..56].copy_from_slice(&64u16.to_le_bytes());
+        oversized_phent[56..58].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(
+            binary_vm::parse_elf64_header(&oversized_phent),
+            Err(binary_vm::BinaryParseError::InvalidProgramHeaderSize(64))
+        );
+        fuzz_differential_binary(&oversized_phent);
+        fuzz_parse_binary(&oversized_phent);
+    }
+
+    #[test]
+    fn fuzz_envelope_aead_mutation_vm_structured_and_jti_regressions() {
+        // 1) تغطية جميع طفرات التشفير المغلَّف (seal_record / open_record)
+        for mut_variant in 0u8..=10u8 {
+            let mut input = vec![0x42u8; 32]; // master_secret
+            input.extend_from_slice(&7u32.to_le_bytes()); // slot_id
+            input.extend_from_slice(&3u32.to_le_bytes()); // key_version
+            input.push(mut_variant); // EnvelopeMutation variant
+            input.push(6); // record_id len
+            input.extend_from_slice(b"rec-01");
+            input.push(11); // plaintext len
+            input.extend_from_slice(b"secret-body");
+            fuzz_envelope_encryption(&input);
+        }
+
+        // 2) تغطية جميع طفرات AEAD (نص مشفّر، وسم GCM، nonce، AAD، مفتاح خاطئ)
+        for mut_variant in 0u8..=5u8 {
+            let mut input = vec![0x24u8; 32]; // key_bytes
+            input.extend_from_slice(&[0x11u8; 12]); // static_iv
+            input.push(mut_variant); // AeadMutation variant
+            input.extend_from_slice(&[0x03, 0x00, 0x05]); // index + mask bytes
+            input.push(4); // aad len
+            input.extend_from_slice(b"hdr1");
+            input.push(10); // plaintext len
+            input.extend_from_slice(b"hello-aead");
+            fuzz_aead_roundtrip_mutation(&input);
+        }
+
+        // 3) تغطية تسلسلات VmInsn المهيكَلة (صالحة مع قفزات وعمليات حسابية، وخارجة عن حدود الذاكرة)
+        let valid_insns = [
+            VmInsn::PushU8(10),
+            VmInsn::PushU8(32),
+            VmInsn::Add,
+            VmInsn::Store(0),
+            VmInsn::Load(0),
+            VmInsn::HostEmit,
+            VmInsn::Load(0),
+            VmInsn::Halt,
+        ];
+        let encoded_valid = encode_vm_program(&valid_insns, true, true);
+        let prog = binary_vm::VerifiedProgram::verify(&encoded_valid).unwrap();
+        let (top, out) = prog.execute(100, binary_vm::CAP_EMIT).unwrap();
+        assert_eq!(top, 42);
+        assert_eq!(out.as_slice(), &[42]);
+
+        let oob_slot_insns = [VmInsn::PushU8(1), VmInsn::Store(99), VmInsn::Halt];
+        let encoded_oob = encode_vm_program(&oob_slot_insns, true, false);
+        assert_eq!(
+            binary_vm::VerifiedProgram::verify(&encoded_oob),
+            Err(binary_vm::VmError::MemoryOutOfBounds)
+        );
+        fuzz_vm_structured(&[1, 1, 8, 1, 5, 1, 7, 3, 10, 0, 11, 0, 12, 11, 0, 0]);
+        fuzz_vm_structured(&[1, 0, 3, 1, 5, 10, 99, 0]);
+
+        // 4) تغطية حقل jti مأهول في fuzz_tokens (إزالة jti: None الثابت)
+        let mut jti_case = build_structured_jws_fuzz_input(
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            true,
+            false,
+            1_750_000_100,
+            true,
+            15,
+            false,
+            true,
+            15,
+            true,
+            true,
+            3_600,
+            true,
+        );
+        append_structured_claims(
+            &mut jti_case,
+            true,
+            0,
+            None,
+            b"u-jti",
+            Some(1_750_000_000),
+            1_750_000_600,
+            None,
+        );
+        jti_case.push(1); // jti = Some(...)
+        jti_case.push(9); // len = 9
+        jti_case.extend_from_slice(b"jti-42-ab");
+        assert_eq!(
+            fuzz_tokens_with_outcomes(&jti_case),
+            Some(Ok(tokens::JwtClaims {
+                sub: "u-jti".to_string(),
+                iss: "https://auth.example.internal".to_string(),
+                aud: tokens::JwtAudience::Single("billing-api".to_string()),
+                iat: Some(1_750_000_000),
+                exp: 1_750_000_600,
+                nbf: None,
+                jti: Some("jti-42-ab".to_string()),
+            }))
+        );
+
+        // 5) اختبار تفاضلي لمداخل مقاطع PE (صالح، W^X مرفوض، وخارج حدود الملف)
+        let build_pe_with_section = |raw_ptr: u32, raw_size: u32, chars: u32| -> Vec<u8> {
+            let headers_end = 80 + 4 + 20 + 112;
+            let mut pe = vec![0u8; headers_end + 40 + 64];
+            pe[0..2].copy_from_slice(b"MZ");
+            pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+            pe[80..84].copy_from_slice(b"PE\0\0");
+            pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+            pe[86..88].copy_from_slice(&1u16.to_le_bytes());
+            pe[100..102].copy_from_slice(&112u16.to_le_bytes());
+            pe[104..106].copy_from_slice(&binary_vm::PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
+            let s = headers_end;
+            pe[s..s + 5].copy_from_slice(b".text");
+            pe[s + 16..s + 20].copy_from_slice(&raw_size.to_le_bytes());
+            pe[s + 20..s + 24].copy_from_slice(&raw_ptr.to_le_bytes());
+            pe[s + 36..s + 40].copy_from_slice(&chars.to_le_bytes());
+            pe
+        };
+
+        let valid_pe = build_pe_with_section(
+            (80 + 4 + 20 + 112 + 40) as u32,
+            32,
+            binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
+        );
+        fuzz_parse_binary(&valid_pe);
+
+        let rwx_pe = build_pe_with_section(
+            (80 + 4 + 20 + 112 + 40) as u32,
+            32,
+            binary_vm::IMAGE_SCN_MEM_READ
+                | binary_vm::IMAGE_SCN_MEM_WRITE
+                | binary_vm::IMAGE_SCN_MEM_EXECUTE,
+        );
+        let rwx_coff = binary_vm::parse_pe_coff_header(&rwx_pe).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&rwx_pe, &rwx_coff),
+            Err(binary_vm::PeSectionError::WritableExecutableSection { index: 0 })
+        );
+        fuzz_parse_binary(&rwx_pe);
+
+        let oob_pe = build_pe_with_section(
+            (80 + 4 + 20 + 112 + 40) as u32,
+            128,
+            binary_vm::IMAGE_SCN_MEM_READ,
+        );
+        let oob_coff = binary_vm::parse_pe_coff_header(&oob_pe).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&oob_pe, &oob_coff),
+            Err(binary_vm::PeSectionError::SectionOutOfBounds { index: 0 })
+        );
+        fuzz_parse_binary(&oob_pe);
     }
 }
