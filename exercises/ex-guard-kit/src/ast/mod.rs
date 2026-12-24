@@ -94,9 +94,19 @@ impl ParsedSource {
     /// يحلّل شيفرة Rust 2024 مرة واحدة ويرفض تقسيمات `#[cfg(not(test))]` وعناصر `#[cfg(test)]`
     /// التي تظلّل رموزًا إنتاجية، ثم يجرّد وحدات الاختبار المشروعة (مثل `#[cfg(test)] mod tests`).
     pub fn parse(raw_src: &str) -> Result<Self, String> {
+        Self::parse_with_cfg_policy(raw_src, false)
+    }
+
+    /// يحلّل ملف تدريب يُترجَم داخل سائق اختبار بـ `--cfg test` حيث تُستبدل وحدات `#[cfg(not(test))]`
+    /// بنسخة السائق، مع الاستمرار في تجريد `#[cfg(test)]` ومنع تظليل الرموز الإنتاجية.
+    pub fn parse_for_test_harness_drill(raw_src: &str) -> Result<Self, String> {
+        Self::parse_with_cfg_policy(raw_src, true)
+    }
+
+    fn parse_with_cfg_policy(raw_src: &str, allow_cfg_not_test: bool) -> Result<Self, String> {
         let mut file = syn::parse_file(raw_src)
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
-        validate_and_strip_cfg_items(&mut file.items)?;
+        validate_and_strip_cfg_items(&mut file.items, allow_cfg_not_test)?;
         let use_aliases = collect_use_aliases(&file);
         let raw_lines = raw_src.lines().map(ToString::to_string).collect();
         Ok(Self {
@@ -959,6 +969,22 @@ impl ParsedSource {
         self.contains_path(&[enum_name, variant_name])
     }
 
+    /// يتحقق من وجود تعريف تعداد `enum <enum_name>` حقيقي في شجرة الـ AST
+    /// يحتوي جميع المتغيرات المطلوبة في `required_variants` (يتجاهل التعليقات وسلاسل النصوص).
+    pub fn enum_has_variants(&self, enum_name: &str, required_variants: &[&str]) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemEnum(node) = ev else {
+                return false;
+            };
+            if node.ident != enum_name {
+                return false;
+            }
+            required_variants
+                .iter()
+                .all(|want| node.variants.iter().any(|v| v.ident == want))
+        })
+    }
+
     /// يتحقق من وجود سلسلة نصية حرفية تساوي `expected` بالضبط.
     pub fn has_string_literal(&self, expected: &str) -> bool {
         any_in_file(&self.file, |ev| match ev {
@@ -1166,11 +1192,6 @@ impl<'a> FnBody<'a> {
             .map_or_else(String::new, |s| strip_ws(&s.to_token_stream().to_string()))
     }
 
-    /// يعيد النص المرمَّز لجسم الدالة مضغوط المسافات (دون تعليقات وبتمثيل `quote` القياسي).
-    pub fn body_compact(&self) -> String {
-        strip_ws(&self.block.to_token_stream().to_string())
-    }
-
     /// يتحقق من وجود سمة محددة مباشرةً فوق تعريف الدالة (مثل `#[forbid(unsafe_code)]` أو `#[must_use]`).
     pub fn has_attr(&self, expected_attr: &str) -> bool {
         let expected = strip_ws(expected_attr);
@@ -1280,11 +1301,251 @@ impl<'a> FnBody<'a> {
         self.count_calls(callee) > 0
     }
 
+    /// يتحقق من وجود استدعاء حقيقي لدالة بمسار (`callee(...)` أو `Mod::callee(...)`)
+    /// أو أسلوب (`.callee(...)`) داخل جسم الدالة، متجاهلًا جميع السلاسل النصية والتعليقات.
+    pub fn contains_method_or_path_call(&self, callee: &str) -> bool {
+        self.count_calls(callee) > 0
+    }
+
     /// يحسب عدد استدعاءات دالة أو أسلوب داخل جسم الدالة.
     pub fn count_calls(&self, callee: &str) -> usize {
         let mut counter = CallCounter { callee, count: 0 };
         counter.visit_block(self.block);
         counter.count
+    }
+
+    /// يتحقق من وجود عامل التفريغ `?` (`Expr::Try`) حقيقي داخل جسم الدالة.
+    pub fn has_try_operator(&self) -> bool {
+        any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprTry))
+    }
+
+    /// يتحقق من وجود قيمة عددية صحيحة حرفية تساوي `value` داخل جسم الدالة
+    /// (تُفحص عبر `syn::Lit::Int` متجاهلةً جميع السلاسل النصية مثل `"13"` أو `c"13"`).
+    pub fn has_int_literal(&self, value: u128) -> bool {
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprLit(ExprLit { lit: Lit::Int(li), .. })
+                    if li.base10_parse::<u128>().ok() == Some(value)
+            )
+        })
+    }
+
+    /// يتحقق من وجود مصفوفة حرفية من أعداد صحيحة `[v0, v1, ...]` تطابق `expected` داخل جسم الدالة.
+    pub fn has_int_array_literal(&self, expected: &[u128]) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprArray(arr) = ev else {
+                return false;
+            };
+            arr.elems.len() == expected.len()
+                && arr
+                    .elems
+                    .iter()
+                    .zip(expected.iter())
+                    .all(|(elem, &want)| expr_int_literal(elem) == Some(want))
+        })
+    }
+
+    /// يتحقق من وجود عملية إزاحة بتّية (`<<`, `>>`, `<<=`, `>>=`) بمقدار ثابت حرفي `amount` داخل جسم الدالة.
+    pub fn has_shift_by_const(&self, op: &str, amount: u128) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprBinary(node) = ev else {
+                return false;
+            };
+            let op_matches = matches!(
+                (op, &node.op),
+                ("<<", BinOp::Shl(_))
+                    | (">>", BinOp::Shr(_))
+                    | ("<<=", BinOp::ShlAssign(_))
+                    | (">>=", BinOp::ShrAssign(_))
+            );
+            op_matches && expr_int_literal(&node.right) == Some(amount)
+        })
+    }
+
+    /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` مع وسيط نوع `type_name` عبر turbofish
+    /// (مثل `size_of::<ShardCounter>()` أو `align_of::<ShardCounter>()`).
+    pub fn has_call_with_type_arg(&self, callee: &str, type_name: &str) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprCall(call) => {
+                let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
+                    return false;
+                };
+                ep.path.segments.last().is_some_and(|seg| {
+                    seg.ident == callee && path_args_have_type_root(&seg.arguments, type_name)
+                })
+            }
+            AstEvent::ExprMethodCall(call) => {
+                call.method == callee
+                    && call.turbofish.as_ref().is_some_and(|tf| {
+                        tf.args.iter().any(|arg| {
+                            matches!(
+                                arg,
+                                GenericArgument::Type(ty)
+                                    if type_root_ident(ty).as_deref() == Some(type_name)
+                            )
+                        })
+                    })
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` يمرّر عددًا صحيحًا حرفيًا يساوي `value`
+    /// (مثل `.chunks_exact(8)` أو `.chunks(8)`).
+    pub fn has_call_with_int_arg(&self, callee: &str, value: u128) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprCall(call) => {
+                let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
+                    return false;
+                };
+                ep.path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == callee)
+                    && call
+                        .args
+                        .iter()
+                        .any(|arg| expr_int_literal(arg) == Some(value))
+            }
+            AstEvent::ExprMethodCall(call) => {
+                call.method == callee
+                    && call
+                        .args
+                        .iter()
+                        .any(|arg| expr_int_literal(arg) == Some(value))
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` مع معامل `const` عددي يساوي `value`
+    /// عبر turbofish (مثل `.as_chunks::<8>()`).
+    pub fn has_call_with_const_int_generic(&self, callee: &str, value: u128) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprCall(call) => {
+                let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
+                    return false;
+                };
+                ep.path.segments.last().is_some_and(|seg| {
+                    seg.ident == callee && path_args_have_const_int(&seg.arguments, value)
+                })
+            }
+            AstEvent::ExprMethodCall(call) => {
+                call.method == callee
+                    && call.turbofish.as_ref().is_some_and(|tf| {
+                        tf.args.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            GenericArgument::Const(expr) if expr_int_literal(expr) == Some(value)
+                        )
+                    })
+                    })
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود نوع مصفوفة ثابت الطول `[elem_ty; len]` (مثل `[u8; 8]` أو `[f32; 8]`) داخل جسم الدالة.
+    pub fn has_array_type_len(&self, elem_ty: &str, len: u128) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::TypeArray(arr) = ev else {
+                return false;
+            };
+            type_root_ident(&arr.elem).as_deref() == Some(elem_ty)
+                && expr_int_literal(&arr.len) == Some(len)
+        })
+    }
+
+    /// يتحقق من وجود مصفوفة ثابتة الطول `len` سواء في نوع `[T; len]` أو تعبير تكرار `[v; len]` داخل جسم الدالة.
+    pub fn has_array_len_const(&self, len: u128) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::TypeArray(arr) => expr_int_literal(&arr.len) == Some(len),
+            AstEvent::ExprRepeat(rep) => expr_int_literal(&rep.len) == Some(len),
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود تعبير فهرسة `[...]` (`Expr::Index`) حقيقي داخل جسم الدالة.
+    pub fn has_index_expr(&self) -> bool {
+        any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprIndex(_)))
+    }
+
+    /// يتحقق من وجود تعبير فهرسة بثابت صحيح حرفي `[index]` داخل جسم الدالة.
+    pub fn has_index_by_int(&self, index: u128) -> bool {
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprIndex(node) if expr_int_literal(&node.index) == Some(index)
+            )
+        })
+    }
+
+    /// يتحقق من وجود إعادة استعارة متغيّرة صريحة `&mut *ident` (أو `&mut (*ident)`) داخل جسم الدالة.
+    pub fn has_mut_reborrow(&self, ident: &str) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprReference(node) = ev else {
+                return false;
+            };
+            if node.mutability.is_none() {
+                return false;
+            }
+            let Expr::Unary(ExprUnary {
+                op: UnOp::Deref(_),
+                expr: inner,
+                ..
+            }) = unwrap_parens_and_groups(&node.expr)
+            else {
+                return false;
+            };
+            matches!(
+                unwrap_parens_and_groups(inner),
+                Expr::Path(ExprPath { path, .. }) if path.is_ident(ident)
+            )
+        })
+    }
+
+    /// يتحقق من وجود ربط محلّي متغيّر `let mut <ident> = ...` داخل جسم الدالة.
+    pub fn has_mut_local_binding(&self, ident: &str) -> bool {
+        any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::Local(node) if pat_has_mut_binding(&node.pat, ident)
+            )
+        })
+    }
+
+    /// يتحقق من تفكيك نمط شريحة/مصفوفة متغيرة منفصلة على `&mut <target_ident>` أو `&mut <target_ident>[..]`
+    /// أو `<target_ident>.as_mut_slice()` (عبر `let`, `if let`, أو `match`)
+    /// مع اشتراط عدد `min_bindings` على الأقل من الربطات المسماة غير `_` و`..`.
+    pub fn has_disjoint_mut_slice_pattern(&self, target_ident: &str, min_bindings: usize) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::Local(local) => local.init.as_ref().is_some_and(|init| {
+                expr_is_mut_slice_borrow_of(&init.expr, target_ident)
+                    && pat_is_slice_with_named_bindings(&local.pat, min_bindings)
+            }),
+            AstEvent::ExprLet(expr_let) => {
+                expr_is_mut_slice_borrow_of(&expr_let.expr, target_ident)
+                    && pat_is_slice_with_named_bindings(&expr_let.pat, min_bindings)
+            }
+            AstEvent::ExprMatch(expr_match) => {
+                expr_is_mut_slice_borrow_of(&expr_match.expr, target_ident)
+                    && expr_match
+                        .arms
+                        .iter()
+                        .any(|arm| pat_is_slice_with_named_bindings(&arm.pat, min_bindings))
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود سلسلة نصية حرفية تساوي `expected` بالضبط داخل جسم الدالة.
+    pub fn has_string_literal(&self, expected: &str) -> bool {
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::LitStr(node) => node.value() == expected,
+            AstEvent::Macro(node) => tokens_contain_lit_str(&node.tokens, expected),
+            _ => false,
+        })
     }
 
     /// يتحقق من وجود استدعاء ماكرو باسم `macro_name` (مثل `assert_eq` أو `matches`).
@@ -1818,8 +2079,13 @@ fn validate_no_cfg_not_test_in_items(items: &[Item]) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_and_strip_cfg_items(items: &mut Vec<Item>) -> Result<(), String> {
-    validate_no_cfg_not_test_in_items(items)?;
+fn validate_and_strip_cfg_items(
+    items: &mut Vec<Item>,
+    allow_cfg_not_test: bool,
+) -> Result<(), String> {
+    if !allow_cfg_not_test {
+        validate_no_cfg_not_test_in_items(items)?;
+    }
 
     let mut prod_fns = HashSet::new();
     let mut prod_types = HashSet::new();
@@ -1941,7 +2207,7 @@ fn validate_and_strip_cfg_items(items: &mut Vec<Item>) -> Result<(), String> {
         match item {
             Item::Mod(m) => {
                 if let Some((_, sub_items)) = &mut m.content {
-                    validate_and_strip_cfg_items(sub_items)?;
+                    validate_and_strip_cfg_items(sub_items, allow_cfg_not_test)?;
                 }
             }
             Item::Impl(imp) => {
@@ -2453,4 +2719,109 @@ fn expr_plain_ident(expr: &Expr) -> Option<&proc_macro2::Ident> {
 
 fn expr_is_plain_ident(expr: &Expr, ident: &str) -> bool {
     expr_plain_ident(expr).is_some_and(|id| id == ident)
+}
+
+fn unwrap_parens_and_groups(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Paren(p) => expr = &p.expr,
+            Expr::Group(g) => expr = &g.expr,
+            _ => return expr,
+        }
+    }
+}
+
+fn expr_int_literal(expr: &Expr) -> Option<u128> {
+    match unwrap_parens_and_groups(expr) {
+        Expr::Lit(ExprLit {
+            lit: Lit::Int(li), ..
+        }) => li.base10_parse::<u128>().ok(),
+        _ => None,
+    }
+}
+
+fn path_args_have_type_root(args: &PathArguments, type_name: &str) -> bool {
+    let PathArguments::AngleBracketed(ab) = args else {
+        return false;
+    };
+    ab.args.iter().any(|arg| {
+        matches!(
+            arg,
+            GenericArgument::Type(ty) if type_root_ident(ty).as_deref() == Some(type_name)
+        )
+    })
+}
+
+fn path_args_have_const_int(args: &PathArguments, value: u128) -> bool {
+    let PathArguments::AngleBracketed(ab) = args else {
+        return false;
+    };
+    ab.args.iter().any(|arg| {
+        matches!(
+            arg,
+            GenericArgument::Const(expr) if expr_int_literal(expr) == Some(value)
+        )
+    })
+}
+
+fn pat_has_mut_binding(pat: &Pat, ident: &str) -> bool {
+    match pat {
+        Pat::Ident(pi) => {
+            (pi.mutability.is_some() && pi.ident == ident)
+                || pi
+                    .subpat
+                    .as_ref()
+                    .is_some_and(|(_, sub)| pat_has_mut_binding(sub, ident))
+        }
+        Pat::Type(pt) => pat_has_mut_binding(&pt.pat, ident),
+        Pat::Reference(pr) => pat_has_mut_binding(&pr.pat, ident),
+        Pat::Paren(pp) => pat_has_mut_binding(&pp.pat, ident),
+        Pat::Tuple(pt) => pt.elems.iter().any(|e| pat_has_mut_binding(e, ident)),
+        Pat::TupleStruct(pts) => pts.elems.iter().any(|e| pat_has_mut_binding(e, ident)),
+        Pat::Struct(ps) => ps.fields.iter().any(|f| pat_has_mut_binding(&f.pat, ident)),
+        Pat::Slice(ps) => ps.elems.iter().any(|e| pat_has_mut_binding(e, ident)),
+        Pat::Or(po) => po.cases.iter().any(|c| pat_has_mut_binding(c, ident)),
+        _ => false,
+    }
+}
+
+fn pat_is_slice_with_named_bindings(pat: &Pat, min_bindings: usize) -> bool {
+    match pat {
+        Pat::Type(pt) => pat_is_slice_with_named_bindings(&pt.pat, min_bindings),
+        Pat::Reference(pr) => pat_is_slice_with_named_bindings(&pr.pat, min_bindings),
+        Pat::Paren(pp) => pat_is_slice_with_named_bindings(&pp.pat, min_bindings),
+        Pat::Slice(ps) => {
+            let mut named = Vec::new();
+            for elem in &ps.elems {
+                collect_pat_idents(elem, &mut named);
+            }
+            named.len() >= min_bindings
+        }
+        Pat::Or(po) => po
+            .cases
+            .iter()
+            .any(|c| pat_is_slice_with_named_bindings(c, min_bindings)),
+        _ => false,
+    }
+}
+
+fn expr_is_mut_slice_borrow_of(expr: &Expr, target_ident: &str) -> bool {
+    match unwrap_parens_and_groups(expr) {
+        Expr::Reference(er) if er.mutability.is_some() => {
+            match unwrap_parens_and_groups(&er.expr) {
+                Expr::Path(ep) => ep.path.is_ident(target_ident),
+                Expr::Index(idx) => {
+                    matches!(
+                        unwrap_parens_and_groups(&idx.expr),
+                        Expr::Path(ep) if ep.path.is_ident(target_ident)
+                    ) && matches!(unwrap_parens_and_groups(&idx.index), Expr::Range(_))
+                }
+                _ => false,
+            }
+        }
+        Expr::MethodCall(mc) if mc.method == "as_mut_slice" && mc.args.is_empty() => {
+            expr_is_plain_ident(&mc.receiver, target_ident)
+        }
+        _ => false,
+    }
 }

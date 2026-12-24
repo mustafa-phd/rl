@@ -30,24 +30,35 @@ const REDACTED_SECRET_WRAPPERS: &[&str] = &[
     "SecretSlice",
 ];
 
-/// مؤشرات أسماء الحقول الحاملة لمواد سرية.
-const SECRET_FIELD_KEYWORDS: &[&str] = &[
+/// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة على حقول مثل `key_id` أو `allow_credentials` أو `max_keys`).
+const RAW_SECRET_FIELD_NAMES: &[&str] = &[
     "secret",
-    "key",
-    "token",
+    "secret_key",
+    "private_key",
+    "signing_key",
+    "hmac_key",
+    "mac_key",
+    "master_key",
+    "session_secret",
     "password",
     "passwd",
-    "hmac",
-    "mac_key",
-    "signing",
-    "private",
-    "credential",
+    "passphrase",
+    "pepper",
+    "shared_secret",
+    "bearer_token",
+    "raw_secret",
+    "key_bytes",
+    "secret_bytes",
+    "expected_password",
+    "expected_otp",
+    "expected_mac",
+    "api_secret",
+    "token_secret",
+    "signing_secret",
     "digest",
-    "nonce",
+    "hmac",
     "salt",
     "seed",
-    "bearer",
-    "shared",
 ];
 
 /// مؤشرات أسماء البنى الحاملة للأسرار (تُستخدم خاصةً لبنى الصفوف بلا أسماء حقول).
@@ -185,24 +196,70 @@ fn struct_has_raw_secret_field(node: &ItemStruct) -> bool {
             let Some(ident) = &field.ident else {
                 return false;
             };
-            if type_is_phantom_data(&field.ty) {
+            if type_is_phantom_data(&field.ty) || type_is_redacted_wrapper(&field.ty) {
                 return false;
             }
             let field_lower = ident.to_string().to_ascii_lowercase();
-            let field_is_secret = SECRET_FIELD_KEYWORDS
-                .iter()
-                .any(|kw| field_lower.contains(kw));
-            field_is_secret && !type_is_redacted_wrapper(&field.ty)
+            let field_is_secret = RAW_SECRET_FIELD_NAMES.contains(&field_lower.as_str());
+            field_is_secret && type_is_raw_secret_material(&field.ty)
         }),
         syn::Fields::Unnamed(fields) => {
             if !struct_looks_secret {
                 return false;
             }
             fields.unnamed.iter().any(|field| {
-                !type_is_phantom_data(&field.ty) && !type_is_redacted_wrapper(&field.ty)
+                !type_is_phantom_data(&field.ty)
+                    && !type_is_redacted_wrapper(&field.ty)
+                    && type_is_raw_secret_material(&field.ty)
             })
         }
         syn::Fields::Unit => false,
+    }
+}
+
+fn type_is_raw_secret_material(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => type_is_raw_secret_material(&g.elem),
+        Type::Paren(p) => type_is_raw_secret_material(&p.elem),
+        Type::Reference(tr) => type_is_raw_secret_material(&tr.elem),
+        Type::Slice(ts) => type_is_u8(&ts.elem),
+        Type::Array(ta) => type_is_u8(&ta.elem),
+        Type::Path(tp) => {
+            let Some(last) = tp.path.segments.last() else {
+                return false;
+            };
+            let ident = last.ident.to_string();
+            match ident.as_str() {
+                "str" | "String" => true,
+                "Vec" => {
+                    let PathArguments::AngleBracketed(ab) = &last.arguments else {
+                        return false;
+                    };
+                    ab.args
+                        .iter()
+                        .any(|arg| matches!(arg, GenericArgument::Type(inner) if type_is_u8(inner)))
+                }
+                "Option" | "Box" | "Arc" | "Rc" => {
+                    let PathArguments::AngleBracketed(ab) = &last.arguments else {
+                        return false;
+                    };
+                    ab.args.iter().any(|arg| {
+                        matches!(arg, GenericArgument::Type(inner) if type_is_raw_secret_material(inner))
+                    })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn type_is_u8(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => type_is_u8(&g.elem),
+        Type::Paren(p) => type_is_u8(&p.elem),
+        Type::Path(tp) => tp.path.is_ident("u8"),
+        _ => false,
     }
 }
 

@@ -42,7 +42,6 @@ pub enum ApiKeyError {
 }
 
 /// الأجزاء المفكّكة لمفتاح API قادم في الطلب: `<env_prefix>_<key_id>_<secret>`.
-#[derive(Clone, Copy)]
 pub struct ParsedApiKey<'a> {
     pub env_prefix: &'a str,
     pub key_id: &'a str,
@@ -98,7 +97,6 @@ pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {
 
 /// سجل مفتاح API المخزّن (بصمة فقط — دون تخزين السرّ الخام أبدًا).
 /// يحجب البصمة في `Debug` ويقارنها بزمن ثابت عبر [`ct_digest_eq`].
-#[derive(Clone)]
 pub struct ApiKeyRecord {
     pub key_id: String,
     pub owner_id: String,

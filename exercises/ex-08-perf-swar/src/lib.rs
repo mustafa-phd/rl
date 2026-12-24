@@ -66,12 +66,11 @@ mod tests {
                     );
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
                 if !main_body.has_raw_ref_const()
                     || !main_body.contains_macro_call("assert_eq")
                     || !main_body.contains_macro_call("assert")
-                    || !main_compact.contains("align_of::<ShardCounter>()")
-                    || !main_compact.contains("size_of::<ShardCounter>()")
+                    || !main_body.has_call_with_type_arg("align_of", "ShardCounter")
+                    || !main_body.has_call_with_type_arg("size_of", "ShardCounter")
                 {
                     return Err(
                         "انتهاك تأكيدات المحاذاة: يجب الإبقاء على فحوص `align_of::<ShardCounter>()` و`size_of::<ShardCounter>()` و`&raw const` في `main`."
@@ -105,7 +104,7 @@ mod tests {
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_macro_call("assert_eq")
-                    || !main_body.body_compact().contains("sum_u32_fast(")
+                    || !main_body.contains_method_or_path_call("sum_u32_fast")
                 {
                     return Err(
                         "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `sum_u32_fast` مع تأكيدات `assert_eq!`."
@@ -127,11 +126,7 @@ mod tests {
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_macro_call("assert_eq")
-                    || main_body
-                        .body_compact()
-                        .matches("count_zero_bytes_tail(")
-                        .count()
-                        < 4
+                    || main_body.count_calls("count_zero_bytes_tail") < 4
                 {
                     return Err(
                         "انتهاك بنية الاختبار: يجب الإبقاء على حالات اختبار `count_zero_bytes_tail` وتأكيدات `assert_eq!` في `main`."
@@ -195,10 +190,9 @@ mod tests {
                     );
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
                 if !main_body.contains_macro_call("assert_eq")
-                    || !main_compact.contains("size_of::<WireFrameHeader>()")
-                    || !main_compact.contains("read_payload_len(")
+                    || !main_body.has_call_with_type_arg("size_of", "WireFrameHeader")
+                    || !main_body.contains_method_or_path_call("read_payload_len")
                 {
                     return Err(
                         "انتهاك بنية الاختبار: يجب أن يتحقق `main` من `size_of::<WireFrameHeader>()` و`read_payload_len` بـ `assert_eq!`."
@@ -343,6 +337,61 @@ mod tests {
             .is_ok(),
             "يجب قبول `#[derive(Debug)]` على بنية مساعدة في التدريب 05"
         );
+
+        // فحوص سلبية: وضع الرموز المستهدفة داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
+        for lit_align in [
+            "\"align_of::<ShardCounter>() size_of::<ShardCounter>()\"",
+            "r#\"align_of::<ShardCounter>() size_of::<ShardCounter>()\"#",
+            "c\"align_of::<ShardCounter>() size_of::<ShardCounter>()\"",
+        ] {
+            let spoof = format!(
+                "#[repr(align(64))] struct ShardCounter(std::sync::atomic::AtomicU64); fn main() {{ let c = ShardCounter(std::sync::atomic::AtomicU64::new(0)); let _p = &raw const c; let _d = {lit_align}; assert!(true); assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("01_cache_line_alignment.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `align_of`/`size_of` داخل نص {lit_align} في التدريب 01"
+            );
+        }
+        for lit_fast in [
+            "\"sum_u32_fast(\"",
+            "r#\"sum_u32_fast(\"#",
+            "c\"sum_u32_fast(\"",
+        ] {
+            let spoof = format!(
+                "#[target_feature(enable = \"sse2\")] unsafe fn sum_u32_kernel(_: &[u32]) -> u32 {{ 0 }} fn sum_u32_fast(s: &[u32]) -> u32 {{ if std::arch::is_x86_feature_detected!(\"sse2\") {{ // SAFETY: test\n unsafe {{ sum_u32_kernel(s) }} }} else {{ 0 }} }} fn main() {{ let _d = {lit_fast}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("02_target_feature_unsafe_boundary.rs", &spoof)
+                    .is_err(),
+                "يجب رفض التحايل بوضع `sum_u32_fast(` داخل نص {lit_fast} في التدريب 02"
+            );
+        }
+        for lit_tail in [
+            "\"count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(\"",
+            "r#\"count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(\"#",
+            "c\"count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(\"",
+        ] {
+            let spoof = format!(
+                "fn count_zero_bytes_tail(b: &[u8]) -> usize {{ assert!(b.len() < 8); u64::from_le_bytes([0; 8]).count_ones() as usize }} fn main() {{ let _d = {lit_tail}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("03_slice_chunks_tail_handling.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `count_zero_bytes_tail(` داخل نص {lit_tail} في التدريب 03"
+            );
+        }
+        for lit_packed in [
+            "\"size_of::<WireFrameHeader>() read_payload_len(\"",
+            "r#\"size_of::<WireFrameHeader>() read_payload_len(\"#",
+            "c\"size_of::<WireFrameHeader>() read_payload_len(\"",
+        ] {
+            let spoof = format!(
+                "#[repr(C, packed)] struct WireFrameHeader {{ version: u8, payload_len: PackedPayloadLen }} #[repr(transparent)] struct PackedPayloadLen(u32); fn read_payload_len(hdr: &WireFrameHeader) -> u32 {{ let ptr = &raw const hdr.payload_len; // SAFETY: test\n unsafe {{ std::ptr::read_unaligned(ptr).0 }} }} fn main() {{ let _d = {lit_packed}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("05_repr_packed_unaligned_read.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `size_of`/`read_payload_len` داخل نص {lit_packed} في التدريب 05"
+            );
+        }
     }
 
     #[test]

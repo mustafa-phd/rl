@@ -1102,9 +1102,8 @@ mod tests {
                 }
                 let _ = parsed.unique_fn_body(file_name, "burst_budget")?;
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
-                if main_compact.matches("new(").count() < 2
-                    || !main_compact.contains("burst_budget(")
+                if main_body.count_calls("new") < 2
+                    || !main_body.contains_method_or_path_call("burst_budget")
                     || !main_body.contains_macro_call("assert_eq")
                 {
                     return Err(
@@ -1131,11 +1130,10 @@ mod tests {
                         }
                         let main_body =
                             parsed.unique_fn_body("02_sealed_typestate_transition.rs", "main")?;
-                        let main_compact = main_body.body_compact();
                         if !main_body.contains_call("stage")
                             || !main_body.contains_call("approve")
                             || !main_body.contains_call("promote")
-                            || !main_compact.contains(".summary()")
+                            || !main_body.contains_method_or_path_call("summary")
                             || !main_body.contains_macro_call("assert_eq")
                         {
                             return Err(
@@ -1170,9 +1168,8 @@ mod tests {
                         }
                         let main_body =
                             parsed.unique_fn_body("03_const_generic_bounds_token.rs", "main")?;
-                        let main_compact = main_body.body_compact();
                         if !main_body.contains_call("write_lane")
-                            || main_compact.matches("::at(").count() < 2
+                            || main_body.count_calls("at") < 2
                             || !main_body.contains_macro_call("assert_eq")
                         {
                             return Err(
@@ -1215,7 +1212,7 @@ mod tests {
                             .unique_fn_body("04_zero_sized_proof_token_linear.rs", "main")?;
                         if main_body.count_calls("issue_permit") < 2
                             || main_body.count_calls("append_entry") < 2
-                            || !main_body.body_compact().contains("size_of")
+                            || !main_body.contains_method_or_path_call("size_of")
                             || !main_body.contains_macro_call("assert_eq")
                         {
                             return Err(
@@ -1691,6 +1688,51 @@ mod tests {
                 )
                 .is_err(),
                 "يجب رفض تمرير `{label}` بالمرجع إلى `append_entry` في التدريب 04"
+            );
+        }
+
+        // فحوص سلبية: وضع الاستدعاءات المطلوبة داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
+        for lit_d1 in [
+            "\"new( new( burst_budget(\"",
+            "r#\"new( new( burst_budget(\"#",
+            "c\"new( new( burst_budget(\"",
+        ] {
+            let spoof = format!(
+                "#![forbid(unsafe_code)] mod witness {{ pub struct NonZeroRate(u32); impl NonZeroRate {{ pub fn new(v: u32) -> Option<Self> {{ (v > 0).then_some(Self(v)) }} }} }} fn burst_budget(_: witness::NonZeroRate) -> u32 {{ 0 }} fn main() {{ let _d = {lit_d1}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("01_private_witness_constructor.rs", &spoof)
+                    .is_err(),
+                "يجب رفض التحايل بوضع `new`/`burst_budget` داخل نص {lit_d1} في التدريب 01"
+            );
+        }
+        for lit_d2 in ["\".summary()\"", "r#\".summary()\"#", "c\".summary()\""] {
+            let spoof = format!(
+                "#![forbid(unsafe_code)] mod deploy {{ use core::marker::PhantomData; mod sealed {{ pub trait Sealed {{}} }} pub trait DeployStage: sealed::Sealed {{}} pub struct Staged(()); pub struct Approved(()); pub struct Released(()); pub struct ReleasePipeline<S: DeployStage> {{ service: &'static str, version: u32, _stage: PhantomData<fn() -> S> }} impl ReleasePipeline<Staged> {{ pub fn stage() -> Self {{ todo!() }} pub fn approve(self) -> ReleasePipeline<Approved> {{ todo!() }} }} impl ReleasePipeline<Approved> {{ pub fn promote(self) -> ReleasePipeline<Released> {{ todo!() }} }} }} fn main() {{ let _r = deploy::ReleasePipeline::stage().approve().promote(); let _d = {lit_d2}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("02_sealed_typestate_transition.rs", &spoof)
+                    .is_err(),
+                "يجب رفض التحايل بوضع `.summary()` داخل نص {lit_d2} في التدريب 02"
+            );
+        }
+        for lit_d3 in ["\"::at(::at(\"", "r#\"::at(::at(\"#", "c\"::at(::at(\""] {
+            let spoof = format!(
+                "#![forbid(unsafe_code)] mod frame {{ pub struct FrameCursor<const WIDTH: usize> {{ offset: usize }} pub fn write_lane<const WIDTH: usize>(_: &mut [u16; WIDTH], _: FrameCursor<WIDTH>, _: u16) -> u16 {{ 0 }} }} fn main() {{ let mut l = [0u16; 4]; let _ = frame::write_lane(&mut l, todo!(), 1); let _d = {lit_d3}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("03_const_generic_bounds_token.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `::at(` داخل نص {lit_d3} في التدريب 03"
+            );
+        }
+        for lit_d4 in ["\"size_of\"", "r#\"size_of\"#", "c\"size_of\""] {
+            let spoof = format!(
+                "mod audit {{ pub struct WritePermit(()); pub struct AuditLog; impl AuditLog {{ pub fn issue_permit(&self, _: bool) -> Option<WritePermit> {{ Some(WritePermit(())) }} pub fn append_entry(&mut self, _: WritePermit, _: u64) {{}} }} }} fn main() {{ let mut log = audit::AuditLog; let p1 = log.issue_permit(true).unwrap(); let p2 = log.issue_permit(true).unwrap(); log.append_entry(p1, 1); log.append_entry(p2, 2); let _d = {lit_d4}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("04_zero_sized_proof_token_linear.rs", &spoof)
+                    .is_err(),
+                "يجب رفض التحايل بوضع `size_of` داخل نص {lit_d4} في التدريب 04"
             );
         }
     }

@@ -416,12 +416,11 @@ mod tests {
                     );
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
                 if !main_body.contains_macro_call("format")
                     || !main_body.contains_macro_call("assert_eq")
                     || !main_body.contains_macro_call("assert")
-                    || !main_compact.contains(".byte_len()")
-                    || !main_compact.contains("SessionSecret([REDACTED])")
+                    || !main_body.contains_method_or_path_call("byte_len")
+                    || !main_body.has_string_literal("SessionSecret([REDACTED])")
                 {
                     return Err(
                         "انتهاك بنية الاختبار: يجب الإبقاء على فحوص حجب `Debug` (`SessionSecret([REDACTED])`) و`byte_len()` في `main`."
@@ -646,6 +645,17 @@ mod tests {
             .is_ok(),
             "يجب قبول #[derive(Debug, Clone)] على بنية مساعدة في التدريب 04"
         );
+
+        // فحص سلبي: وضع `.byte_len()` داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
+        for lit_byte_len in ["\".byte_len()\"", "r#\".byte_len()\"#", "c\".byte_len()\""] {
+            let spoof = format!(
+                "struct SessionSecret([u8; 32]); impl core::fmt::Debug for SessionSecret {{ fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{ f.write_str(\"SessionSecret([REDACTED])\") }} }} fn main() {{ let s = SessionSecret([0; 32]); let rendered = format!(\"{{s:?}}\"); let _d = {lit_byte_len}; assert_eq!(rendered, \"SessionSecret([REDACTED])\"); assert!(!rendered.contains(\"171\")); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("04_secret_redaction_no_clone.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `.byte_len()` داخل نص {lit_byte_len} في التدريب 04"
+            );
+        }
     }
 
     #[test]

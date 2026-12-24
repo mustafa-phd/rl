@@ -13428,6 +13428,74 @@ def setup_miri_crate(tmp_dir: pathlib.Path) -> pathlib.Path:
     return crate_dir
 
 
+_FORBIDDEN_BODY_COMPACT_RE = re.compile(r"\bbody_compact\b")
+_FORBIDDEN_RAW_COMMENT_STRIPPER_RE = re.compile(
+    r"\bfn\s+(strip_rust_comments|strip_comments|strip_line_comments|enum_decl_has_variants)\b"
+)
+_VERIFIER_AUDIT_CALL_RE = re.compile(r"\baudit_parsed_verifiers\b")
+
+
+def verify_exercise_guard_anti_regression(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce semantic AST guardrails across `exercises/`:
+
+    1. Forbid any reference to the removed `body_compact` text-scanning helper.
+    2. Forbid raw comment strippers / hand-rolled string AST parsers (e.g. `strip_rust_comments`,
+       `enum_decl_has_variants`) in exercise crates.
+    3. Require `ex-guard-kit` to wire `audit_parsed_verifiers` into both `src/drills.rs`
+       (DrillSuite runtime execution) and `tests/guard_kit_tests.rs` (workspace audit).
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for rs_path in sorted(exercises_dir.rglob("*.rs")):
+        rel_parts = rs_path.relative_to(exercises_dir).parts
+        if "target" in rel_parts or ".git" in rel_parts:
+            continue
+        rel = rs_path.relative_to(repo_root).as_posix()
+        try:
+            raw_text = rs_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"{rel}: unable to read Rust file for guard anti-regression check: {exc}")
+            continue
+
+        masked = _mask_rust_strings_and_comments(raw_text)
+        if _FORBIDDEN_BODY_COMPACT_RE.search(masked):
+            errors.append(
+                f"{rel}: forbidden `body_compact` text-scanning reference detected; "
+                "use semantic `syn` AST predicates on `ex_guard_kit::FnBody` instead"
+            )
+        for m in _FORBIDDEN_RAW_COMMENT_STRIPPER_RE.finditer(masked):
+            errors.append(
+                f"{rel}: forbidden raw comment stripper or string-based parser `fn {m.group(1)}` detected; "
+                "use `ex_guard_kit::ParsedSource` semantic AST queries instead"
+            )
+
+    guard_kit_dir = exercises_dir / "ex-guard-kit"
+    if guard_kit_dir.is_dir():
+        required_wiring_files = [
+            (
+                guard_kit_dir / "src" / "drills.rs",
+                "DrillSuite must wire `audit_parsed_verifiers` from `verifier_audit`",
+            ),
+            (
+                guard_kit_dir / "tests" / "guard_kit_tests.rs",
+                "ex-guard-kit test suite must execute `audit_parsed_verifiers` workspace audit",
+            ),
+        ]
+        for target_path, reason in required_wiring_files:
+            rel = target_path.relative_to(repo_root).as_posix()
+            if not target_path.is_file():
+                errors.append(f"{rel}: missing required verifier_audit wiring file ({reason})")
+                continue
+            masked = _mask_rust_strings_and_comments(target_path.read_text(encoding="utf-8"))
+            if not _VERIFIER_AUDIT_CALL_RE.search(masked):
+                errors.append(f"{rel}: missing `verifier_audit` wiring ({reason})")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Verify Rust code blocks, relative links, and len structure across the course."
@@ -13847,6 +13915,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_lesson_challenge_self_spoilers(repo_root, errors)
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
+                verify_exercise_guard_anti_regression(repo_root, errors)
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
                 verify_cross_level_drill_anti_spoilers(repo_root, errors)
                 verify_drill_harness_guard_coverage(repo_root, errors)

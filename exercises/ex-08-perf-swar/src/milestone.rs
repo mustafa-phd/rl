@@ -310,13 +310,12 @@ mod tests {
     }
 
     fn uses_chunked_8_lanes(body: &ex_guard_kit::FnBody<'_>, elem_ty: &str) -> bool {
-        let compact = body.body_compact();
-        let typed_chunks = format!("[{elem_ty};8]");
-        let has_chunk_8 = compact.contains("chunks_exact(8)")
-            || compact.contains("as_chunks::<8>()")
-            || (compact.contains("as_chunks()") && compact.contains(&typed_chunks));
+        let has_chunk_8 = body.has_call_with_int_arg("chunks_exact", 8)
+            || body.has_call_with_const_int_generic("as_chunks", 8)
+            || (body.contains_method_or_path_call("as_chunks")
+                && body.has_array_type_len(elem_ty, 8));
         let has_multi_lane =
-            compact.contains(";8]") || (compact.contains("[0]") && compact.contains("[7]"));
+            body.has_array_len_const(8) || (body.has_index_by_int(0) && body.has_index_by_int(7));
         has_chunk_8 && has_multi_lane
     }
 
@@ -324,14 +323,13 @@ mod tests {
         if body.contains_call("delim_pair_mask_u64") {
             return true;
         }
-        let compact = body.body_compact();
         let has_word_load = body.contains_call("from_le_bytes")
             || body.contains_call("from_ne_bytes")
             || body.contains_call("from_be_bytes");
-        let has_8_byte_chunks = compact.contains("chunks_exact(8)")
-            || compact.contains("as_chunks::<8>()")
-            || compact.contains("chunks(8)")
-            || (compact.contains("as_chunks()") && compact.contains("[u8;8]"));
+        let has_8_byte_chunks = body.has_call_with_int_arg("chunks_exact", 8)
+            || body.has_call_with_const_int_generic("as_chunks", 8)
+            || body.has_call_with_int_arg("chunks", 8)
+            || (body.contains_method_or_path_call("as_chunks") && body.has_array_type_len("u8", 8));
         has_word_load && has_8_byte_chunks && body.contains_call("count_ones")
     }
 }

@@ -913,7 +913,7 @@ mod tests {
                     );
                 }
                 let load_fn = parsed.unique_fn_body(file_name, "load_port")?;
-                if !load_fn.contains_call("parse") || !load_fn.body_compact().contains('?') {
+                if !load_fn.contains_call("parse") || !load_fn.has_try_operator() {
                     return Err(
                         "انتهاك التحويل التلقائي في التدريب 03: يجب استخدام `parse()` مع عامل `?` داخل `load_port`."
                             .to_string(),
@@ -1124,6 +1124,17 @@ mod tests {
             assert!(
                 verify_drill_source_invariants("03_error_source_and_from.rs", &sample).is_err(),
                 "self-check: incomplete trait bound signature must be rejected: {invalid_sig}"
+            );
+        }
+
+        // فحص سلبي: وضع `?` داخل سلسلة نصية ("?", r#"?"#, c"?") يجب أن يفشل الحارس
+        for lit_q in ["\"?\"", "r#\"?\"#", "c\"?\""] {
+            let spoof = format!(
+                "struct PortError; impl From<ParseIntError> for PortError {{ fn from(_: ParseIntError) -> Self {{ Self }} }} impl Display for PortError {{ fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult {{ Ok(()) }} }} impl Error for PortError {{}} fn load_port(r: &str) -> Result<u16, PortError> {{ let _d = {lit_q}; Ok(r.parse().unwrap_or(0)) }} fn assert_error_contract<E: Error + Send + Sync + 'static>(_: &E) {{}} fn main() {{ let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("03_error_source_and_from.rs", &spoof).is_err(),
+                "self-check: string-literal spoof {lit_q} must be rejected for 03_error_source_and_from.rs"
             );
         }
     }

@@ -15,8 +15,8 @@
 
 use ex_guard_kit::{
     DrillContract, DrillSuite, ParsedBlock, ParsedSource, VerifierAuditKind,
-    assert_guard_rejects_bypasses, audit_verifier_sealing, check_safety_comments_for_unsafe_blocks,
-    check_verifier_sealing,
+    assert_guard_rejects_bypasses, audit_parsed_verifiers, audit_verifier_sealing,
+    check_safety_comments_for_unsafe_blocks, check_verifier_sealing,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -3655,6 +3655,244 @@ fn test_part3_taint_let_else_ordering_iterators_closures_nested_fn_and_reduce() 
     );
 }
 
+fn test_semantic_ast_predicates_and_literal_spoofing() {
+    // 1) enum_has_variants
+    let valid_enum = ParsedSource::parse(
+        "pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }",
+    )
+    .unwrap();
+    assert!(valid_enum.enum_has_variants(
+        "FetchSite",
+        &[
+            "SameOrigin",
+            "SameSite",
+            "CrossSite",
+            "NoneHeader",
+            "Unknown"
+        ]
+    ));
+    assert!(!valid_enum.enum_has_variants("FetchSite", &["SameOrigin", "MissingVariant"]));
+
+    for lit in [
+        "\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"",
+        "r#\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"#",
+        "c\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"",
+    ] {
+        let spoof = format!("fn f() {{ let _s = {lit}; }}");
+        let parsed = ParsedSource::parse(&spoof).unwrap();
+        assert!(
+            !parsed.enum_has_variants("FetchSite", &["SameOrigin", "Unknown"]),
+            "enum_has_variants must ignore literal {lit}"
+        );
+    }
+
+    // 2) has_try_operator, has_int_literal, has_int_array_literal, has_shift_by_const
+    let real_fn = ParsedSource::parse(
+        r#"
+        fn real_ops(r: &mut String, x: u64, data: &[u8]) -> Result<usize, ()> {
+            let mut state = [10, 20, 30, 40];
+            let [a, b, c, d] = &mut state;
+            *a += 1;
+            let _ = (b, c, d);
+            let _re = &mut *r;
+            let _v = x << 1;
+            let _w = x >> 4u8;
+            let _t = data[0];
+            let _u = data[7];
+            let _sz = core::mem::size_of::<ShardCounter>();
+            let _ch = data.chunks_exact(8);
+            let (_ac, _): (&[[u8; 8]], _) = data.as_chunks::<8>();
+            let _rep = [0u32; 8];
+            let _q = Ok::<usize, ()>(13)?;
+            assert_eq!(state, [15, 25, 28, 38]);
+            assert_eq!("SessionSecret([REDACTED])", "SessionSecret([REDACTED])");
+            Ok(13)
+        }
+        "#,
+    )
+    .unwrap();
+    let body = real_fn.fn_body("real_ops").unwrap();
+    assert!(body.has_try_operator());
+    assert!(body.has_int_literal(13));
+    assert!(!body.has_int_literal(999));
+    assert!(body.has_int_array_literal(&[10, 20, 30, 40]));
+    assert!(body.has_int_array_literal(&[15, 25, 28, 38]));
+    assert!(!body.has_int_array_literal(&[1, 2, 3, 4]));
+    assert!(body.has_shift_by_const("<<", 1));
+    assert!(body.has_shift_by_const(">>", 4));
+    assert!(!body.has_shift_by_const("<<", 2));
+    assert!(body.contains_method_or_path_call("chunks_exact"));
+    assert!(body.contains_method_or_path_call("size_of"));
+    assert!(body.has_call_with_type_arg("size_of", "ShardCounter"));
+    assert!(!body.has_call_with_type_arg("size_of", "OtherType"));
+    assert!(body.has_call_with_int_arg("chunks_exact", 8));
+    assert!(!body.has_call_with_int_arg("chunks_exact", 4));
+    assert!(body.has_call_with_const_int_generic("as_chunks", 8));
+    assert!(!body.has_call_with_const_int_generic("as_chunks", 4));
+    assert!(body.has_array_type_len("u8", 8));
+    assert!(body.has_array_len_const(8));
+    assert!(body.has_index_expr());
+    assert!(body.has_index_by_int(0));
+    assert!(body.has_index_by_int(7));
+    assert!(!body.has_index_by_int(3));
+    assert!(body.has_mut_reborrow("r"));
+    assert!(!body.has_mut_reborrow("other"));
+    assert!(body.has_mut_local_binding("state"));
+    assert!(!body.has_mut_local_binding("r"));
+    assert!(body.has_disjoint_mut_slice_pattern("state", 2));
+    assert!(!body.has_disjoint_mut_slice_pattern("other", 2));
+    assert!(body.has_string_literal("SessionSecret([REDACTED])"));
+
+    // 3) Negative literal-spoof check for "...", r#"..."#, c"..."
+    let tokens_payload = concat!(
+        "? 13 [10, 20, 30, 40] << 1 >> 4 size_of::<ShardCounter>() ",
+        "chunks_exact(8) as_chunks::<8>() [u8; 8] x[0] x[7] &mut *r ",
+        "let mut state = 1; let [a, b] = &mut state;"
+    );
+    for lit in [
+        format!("\"{tokens_payload}\""),
+        format!("r#\"{tokens_payload}\"#"),
+        format!("c\"{tokens_payload}\""),
+    ] {
+        let spoof = format!("fn spoof() {{ let _d = {lit}; }}");
+        let parsed = ParsedSource::parse(&spoof).unwrap();
+        let b = parsed.fn_body("spoof").unwrap();
+        assert!(!b.has_try_operator());
+        assert!(!b.has_int_literal(13));
+        assert!(!b.has_int_array_literal(&[10, 20, 30, 40]));
+        assert!(!b.has_shift_by_const("<<", 1));
+        assert!(!b.has_shift_by_const(">>", 4));
+        assert!(!b.contains_method_or_path_call("size_of"));
+        assert!(!b.has_call_with_type_arg("size_of", "ShardCounter"));
+        assert!(!b.has_call_with_int_arg("chunks_exact", 8));
+        assert!(!b.has_call_with_const_int_generic("as_chunks", 8));
+        assert!(!b.has_array_type_len("u8", 8));
+        assert!(!b.has_array_len_const(8));
+        assert!(!b.has_index_expr());
+        assert!(!b.has_index_by_int(0));
+        assert!(!b.has_mut_reborrow("r"));
+        assert!(!b.has_mut_local_binding("state"));
+        assert!(!b.has_disjoint_mut_slice_pattern("state", 2));
+    }
+}
+
+fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn test_drill_suite_default_verifier_audit_and_workspace_scan() {
+    // 1) Verify DrillSuite automatically rejects unsealed *Verifier and forbidden secret derives by default
+    let temp = ex_guard_kit::drills::TempDirGuard::new("ex_guard_kit_verifier_audit_default");
+    let drills_dir = temp.path();
+
+    fs::write(
+        drills_dir.join("unsealed_verifier.rs"),
+        "pub trait CustomVerifier { fn ok(&self) -> bool; }\nfn main() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        drills_dir.join("secret_derive.rs"),
+        "#[derive(Clone)]\nstruct KeyHolder { secret: [u8; 32] }\nfn main() { let _ = KeyHolder { secret: [0; 32] }; }\n",
+    )
+    .unwrap();
+
+    let failures = DrillSuite::new("audit_default", drills_dir)
+        .with_drills_dir(drills_dir)
+        .binary_drills(&["unsealed_verifier.rs", "secret_derive.rs"])
+        .run_collecting_errors();
+
+    assert_eq!(
+        failures.len(),
+        2,
+        "DrillSuite must reject both unsealed verifier and forbidden secret derive by default: {failures:?}"
+    );
+    assert!(
+        failures
+            .iter()
+            .any(|m| m.contains("unsealed_verifier.rs") && m.contains("CustomVerifier")),
+        "expected CustomVerifier finding, got: {failures:?}"
+    );
+    assert!(
+        failures
+            .iter()
+            .any(|m| m.contains("secret_derive.rs") && m.contains("KeyHolder")),
+        "expected KeyHolder finding, got: {failures:?}"
+    );
+
+    // 2) Automated workspace audit: scan all exercises/*/src/**/*.rs with audit_parsed_verifiers
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let exercises_dir = manifest_dir
+        .parent()
+        .expect("ex-guard-kit must live directly under exercises/");
+
+    let mut crate_dirs: Vec<PathBuf> = fs::read_dir(exercises_dir)
+        .expect("read exercises/ dir")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("ex-"))
+        })
+        .collect();
+    crate_dirs.sort();
+    assert!(
+        crate_dirs.len() >= 12,
+        "expected at least 12 exercise crates under exercises/, found {}",
+        crate_dirs.len()
+    );
+
+    let mut scanned_files = 0usize;
+    let mut violations = Vec::new();
+    for crate_dir in &crate_dirs {
+        let src_dir = crate_dir.join("src");
+        if !src_dir.is_dir() {
+            continue;
+        }
+        let mut rs_files = Vec::new();
+        collect_rs_files(&src_dir, &mut rs_files);
+        for rs_file in rs_files {
+            let raw = fs::read_to_string(&rs_file)
+                .unwrap_or_else(|e| panic!("failed reading {}: {e}", rs_file.display()));
+            let parsed = ParsedSource::parse(&raw)
+                .unwrap_or_else(|e| panic!("failed parsing {}: {e}", rs_file.display()));
+            let findings = audit_parsed_verifiers(&parsed);
+            for finding in findings {
+                violations.push(format!(
+                    "{}: [{:?}] {} — {}",
+                    rs_file.display(),
+                    finding.kind,
+                    finding.item_name,
+                    finding.detail
+                ));
+            }
+            scanned_files += 1;
+        }
+    }
+
+    assert!(
+        scanned_files >= 12,
+        "expected to audit at least 12 source files, scanned {scanned_files}"
+    );
+    assert!(
+        violations.is_empty(),
+        "workspace audit_parsed_verifiers found violations:\n{}",
+        violations.join("\n")
+    );
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -3685,5 +3923,7 @@ fn main() {
     test_part1_forbid_warnings_custom_drills_includes_and_macro_rules();
     test_part2_cfg_spoofing_use_aliases_and_negative_trait_proof();
     test_part3_taint_let_else_ordering_iterators_closures_nested_fn_and_reduce();
-    println!("ex-guard-kit self-tests: all 29 groups passed.");
+    test_semantic_ast_predicates_and_literal_spoofing();
+    test_drill_suite_default_verifier_audit_and_workspace_scan();
+    println!("ex-guard-kit self-tests: all 31 groups passed.");
 }

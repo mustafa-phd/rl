@@ -320,7 +320,7 @@ mod tests {
         };
         let has_delim_mask = scan_body.contains_call("delim_pair_mask_u64");
         let has_inline_shift_xor =
-            scan_body.body_compact().contains("<<1") && scan_body.has_bitwise_op("^=");
+            scan_body.has_shift_by_const("<<", 1) && scan_body.has_bitwise_op("^=");
         has_delim_mask && has_inline_shift_xor
     }
 
@@ -361,5 +361,15 @@ mod tests {
             }
         "#;
         assert!(!scan_flat_tape_uses_swar(commented_bypass));
+
+        for lit_shift in ["\"<< 1\"", "r#\"<< 1\"#", "c\"<< 1\""] {
+            let spoof = format!(
+                "pub fn scan_flat_tape(_input: &[u8]) -> Tape<'_> {{ let mut m = crate::swar_parsers::delim_pair_mask_u64(0, b'\"', b'\"'); let _d = {lit_shift}; m ^= 1; let _ = m; Vec::new() }}"
+            );
+            assert!(
+                !scan_flat_tape_uses_swar(&spoof),
+                "string-literal spoof {lit_shift} must not satisfy scan_flat_tape SWAR guard"
+            );
+        }
     }
 }

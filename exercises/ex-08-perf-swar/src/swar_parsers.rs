@@ -214,7 +214,7 @@ mod tests {
             .expect("يجب أن تبقى الدالة count_structural_commas معرّفة في swar_parsers.rs");
         assert!(
             body.contains_call("delim_pair_mask_u64")
-                && body.body_compact().contains("<<1")
+                && body.has_shift_by_const("<<", 1)
                 && body.has_bitwise_op("^="),
             "يجب أن تعتمد count_structural_commas على delim_pair_mask_u64 وتنفيذ shift-XOR مضمّن (<< 1 و ^=) بدل حلقة بايت ساذجة"
         );
@@ -353,9 +353,8 @@ mod tests {
             !step_body.has_loop(),
             "يُمنع استخدام حلقة (`for`/`while`/`loop`) داخل http_tchar_2lut_step"
         );
-        let step_compact = step_body.body_compact();
         assert!(
-            step_compact.contains(">>4") && step_compact.contains('['),
+            step_body.has_shift_by_const(">>", 4) && step_body.has_index_expr(),
             "يجب أن تفهرس http_tchar_2lut_step جدولَي Nibble باستخدام الإزاحة `>> 4` وفهرسة المصفوفة `[...]`"
         );
 

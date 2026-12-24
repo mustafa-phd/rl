@@ -3,67 +3,8 @@
 use ex_guard_kit::{DrillSuite, ParsedSource};
 use std::path::Path;
 
-fn strip_rust_comments(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            let mut depth = 1usize;
-            while i + 1 < bytes.len() && depth > 0 {
-                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-        } else {
-            let ch = src[i..].chars().next().expect("valid utf-8 boundary");
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
-}
-
-fn enum_decl_has_variants(raw_src: &str, enum_name: &str, required_variants: &[&str]) -> bool {
-    let cleaned = strip_rust_comments(raw_src);
-    let needle = format!("enum {enum_name}");
-    let Some(start) = cleaned.find(&needle) else {
-        return false;
-    };
-    let rest = &cleaned[start + needle.len()..];
-    let Some(open_brace) = rest.find('{') else {
-        return false;
-    };
-    let body_rest = &rest[open_brace + 1..];
-    let Some(close_brace) = body_rest.find('}') else {
-        return false;
-    };
-    let body = &body_rest[..close_brace];
-    let declared: Vec<&str> = body
-        .split(',')
-        .filter_map(|entry| {
-            entry
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .find(|tok| !tok.is_empty())
-        })
-        .collect();
-    required_variants.iter().all(|want| declared.contains(want))
-}
-
 fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-    let parsed = ParsedSource::parse(raw_src)?;
+    let parsed = ParsedSource::parse_for_test_harness_drill(raw_src)?;
 
     match file_name {
         "01_sealed_mfa_typestate.rs" => {
@@ -116,9 +57,7 @@ fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), 
                 "NoneHeader",
                 "Unknown",
             ];
-            if !parsed.contains_ident("FetchSite")
-                || !enum_decl_has_variants(raw_src, "FetchSite", &required_variants)
-            {
+            if !parsed.enum_has_variants("FetchSite", &required_variants) {
                 return Err(
                     "انتهاك التعداد الأمني في التدريب 04: يجب الإبقاء على جميع حالات `FetchSite` الخمس (`SameOrigin`, `SameSite`, `CrossSite`, `NoneHeader`, `Unknown`)."
                         .to_string(),
@@ -319,6 +258,21 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
         assert!(
             verify_drill_source_invariants(drill, valid_src).is_ok(),
             "self-check: valid drill source must be accepted for {drill}"
+        );
+    }
+
+    // فحص سلبي: وضع تعريف `enum FetchSite { ... }` داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
+    for lit_enum in [
+        "\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"",
+        "r#\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"#",
+        "c\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"",
+    ] {
+        let spoof = format!(
+            "pub enum FetchSite {{ SameOrigin }} pub fn evaluate_mutation_policy(site: FetchSite) -> bool {{ let _d = {lit_enum}; match site {{ FetchSite::SameOrigin => true }} }}"
+        );
+        assert!(
+            verify_drill_source_invariants("04_exhaustive_policy_match.rs", &spoof).is_err(),
+            "self-check: string-literal enum spoof {lit_enum} must be rejected for 04_exhaustive_policy_match.rs"
         );
     }
 }

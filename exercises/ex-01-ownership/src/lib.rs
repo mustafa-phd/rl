@@ -852,57 +852,6 @@ mod tests {
         assert_eq!(dangling_next.collect_chain(start), vec!["ok"]);
     }
 
-    /// يتحقق من وجود تفكيك نمط شريحة/مصفوفة متغيرة منفصلة على `&mut scores` في التدريب 02
-    /// (مثل `let [a, b, c, d] = &mut scores;` أو `if let [a, b, ..] = &mut scores[..]` أو `match &mut scores { [a, b, c, d] => ... }`)
-    /// مع اشتراط ربط عنصرين غير `_` على الأقل لمنع التحايل بـ `let [_, _, _, _] = &mut scores;`.
-    fn has_disjoint_mut_slice_pattern(compact: &str) -> bool {
-        fn has_two_named_bindings(pat_inner: &str) -> bool {
-            let named = pat_inner
-                .split(',')
-                .map(str::trim)
-                .filter(|seg| !seg.is_empty() && *seg != "_" && *seg != "..")
-                .count();
-            named >= 2
-        }
-
-        // 1) نمط `let [a, b, ...] = &mut scores` أو `if let [a, b, ..] = &mut scores[..]` أو `scores.as_mut_slice()`
-        for target in ["=&mutscores", "=scores.as_mut_slice()"] {
-            let mut search_from = 0;
-            while let Some(rel) = compact[search_from..].find(target) {
-                let eq_pos = search_from + rel;
-                let before = &compact[..eq_pos];
-                if let Some(close_bracket) = before.strip_suffix(']')
-                    && let Some(open_idx) = close_bracket.rfind("let[")
-                {
-                    let pat_inner = &close_bracket[open_idx + "let[".len()..];
-                    if !pat_inner.contains(';') && has_two_named_bindings(pat_inner) {
-                        return true;
-                    }
-                }
-                search_from = eq_pos + target.len();
-            }
-        }
-
-        // 2) نمط `match &mut scores { [a, b, c, d] => ... }` أو `match &mut scores[..] { ... }`
-        for prefix in [
-            "match&mutscores{",
-            "match&mutscores[..]{",
-            "matchscores.as_mut_slice(){",
-        ] {
-            if let Some(start) = compact.find(prefix) {
-                let arm = &compact[start + prefix.len()..];
-                if let Some(after_open) = arm.strip_prefix('[')
-                    && let Some(close_idx) = after_open.find("]=>")
-                    && has_two_named_bindings(&after_open[..close_idx])
-                {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
 
@@ -925,7 +874,7 @@ mod tests {
                 if !main_body.contains_call("count_bytes")
                     || !main_body.contains_macro_call("assert_eq")
                     || !parsed.has_string_literal("AUDIT|auth|ok")
-                    || !main_body.body_compact().contains("13")
+                    || !main_body.has_int_literal(13)
                 {
                     return Err(
                         "انتهاك تأكيدات التدريب 01: يجب استدعاء `count_bytes` والإبقاء على تأكيدات `assert_eq!` للنص \"AUDIT|auth|ok\" والطول `13`."
@@ -941,7 +890,6 @@ mod tests {
                             .to_string(),
                     );
                 }
-                let main_compact = main_body.body_compact();
                 let uses_safe_split_api = main_body.contains_call("split_at_mut")
                     || main_body.contains_call("split_at_mut_checked")
                     || main_body.contains_call("get_disjoint_mut")
@@ -951,7 +899,7 @@ mod tests {
                     || main_body.contains_call("split_last_mut")
                     || main_body.contains_call("rchunks_mut")
                     || main_body.contains_call("rchunks_exact_mut")
-                    || has_disjoint_mut_slice_pattern(&main_compact);
+                    || main_body.has_disjoint_mut_slice_pattern("scores", 2);
                 if !uses_safe_split_api {
                     return Err(
                         "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الاستعارة المتغيرة بواجهة آمنة (`split_at_mut` أو `get_disjoint_mut` أو `chunks_mut`) أو تفكيك نمط شريحة متغيرة مثل `let [a, b, c, d] = &mut scores;`."
@@ -959,9 +907,9 @@ mod tests {
                     );
                 }
                 if !main_body.contains_ident("scores")
-                    || !main_compact.contains("[10,20,30,40]")
+                    || !main_body.has_int_array_literal(&[10, 20, 30, 40])
                     || !main_body.contains_macro_call("assert_eq")
-                    || !main_compact.contains("[15,25,28,38]")
+                    || !main_body.has_int_array_literal(&[15, 25, 28, 38])
                 {
                     return Err(
                         "انتهاك تأكيدات التدريب 02: يجب الإبقاء على المصفوفة الأولية `[10, 20, 30, 40]` وتأكيد `assert_eq!(scores, [15, 25, 28, 38])`."
@@ -1018,10 +966,7 @@ mod tests {
                     );
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
-                if !main_body.contains_call("apply_generic")
-                    || !(main_compact.contains("&mut*r") || main_compact.contains("&mut(*r)"))
-                {
+                if !main_body.contains_call("apply_generic") || !main_body.has_mut_reborrow("r") {
                     return Err(
                         "انتهاك إعادة الاستعارة في التدريب 04: يجب تمرير `&mut *r` صراحةً إلى `apply_generic` بدل استهلاك `r`."
                             .to_string(),
@@ -1200,6 +1145,39 @@ mod tests {
             assert!(
                 verify_drill_source_invariants("02_split_borrow.rs", idiom).is_ok(),
                 "self-check: valid safe Rust 2024 disjoint mutable borrow idiom must be accepted: {idiom}"
+            );
+        }
+
+        // فحوص سلبية: وضع الرموز المستهدفة داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
+        for lit_13 in ["\"13\"", "r#\"13\"#", "c\"13\""] {
+            let spoof = format!(
+                "fn count_bytes(s: &str) -> usize {{ s.len() }} fn main() {{ let _ = count_bytes(\"AUDIT|auth|ok\"); let _d = {lit_13}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("01_move_and_borrow.rs", &spoof).is_err(),
+                "self-check: string-literal spoof {lit_13} must be rejected for 01_move_and_borrow.rs"
+            );
+        }
+        for lit_arr in [
+            "\"let [a, b, c, d] = &mut scores; [10,20,30,40] [15,25,28,38]\"",
+            "r#\"let [a, b, c, d] = &mut scores; [10,20,30,40] [15,25,28,38]\"#",
+            "c\"let [a, b, c, d] = &mut scores; [10,20,30,40] [15,25,28,38]\"",
+        ] {
+            let spoof = format!(
+                "fn main() {{ let scores = [0; 4]; let _d = {lit_arr}; assert_eq!(scores, [0; 4]); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("02_split_borrow.rs", &spoof).is_err(),
+                "self-check: string-literal spoof {lit_arr} must be rejected for 02_split_borrow.rs"
+            );
+        }
+        for lit_reborrow in ["\"&mut *r\"", "r#\"&mut *r\"#", "c\"&mut *r\""] {
+            let spoof = format!(
+                "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) {{ f(val); }} fn main() {{ let mut log = String::from(\"auth\"); let r: &mut String = &mut log; let _d = {lit_reborrow}; apply_generic(r, |s| s.push_str(\":ok\")); let prefix = &log[..4]; assert_eq!(prefix, \"auth\"); log.push_str(\":done\"); assert_eq!(log, \"auth:ok:done\"); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("04_reborrow_and_nll.rs", &spoof).is_err(),
+                "self-check: string-literal spoof {lit_reborrow} must be rejected for 04_reborrow_and_nll.rs"
             );
         }
     }

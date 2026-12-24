@@ -1023,12 +1023,11 @@ mod tests {
                 }
                 ex_guard_kit::check_safety_comments_for_unsafe_blocks(raw_src)?;
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
                 if !main_body.contains_call("read_vtable_align")
                     || !main_body.has_raw_ref_const()
                     || !main_body.contains_macro_call("assert_eq")
-                    || !main_compact.contains("offset_of!")
-                    || !main_compact.contains("size_of::<AbiVtableHeader>()")
+                    || !main_body.contains_macro_call("offset_of")
+                    || !main_body.has_call_with_type_arg("size_of", "AbiVtableHeader")
                 {
                     return Err(
                         "انتهاك تأكيدات ABI في `main`: يجب الإبقاء على `offset_of!` و`size_of::<AbiVtableHeader>()` واستدعاء `read_vtable_align(&raw const ...)`."
@@ -1121,11 +1120,7 @@ mod tests {
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
                 if !main_body.contains_macro_call("assert_eq")
-                    || main_body
-                        .body_compact()
-                        .matches("read_rodata_flag(")
-                        .count()
-                        < 5
+                    || main_body.count_calls("read_rodata_flag") < 5
                 {
                     return Err(
                         "انتهاك بنية الاختبار: يجب الإبقاء على حالات اختبار `read_rodata_flag` وتأكيدات `assert_eq!` في `main`."
@@ -1359,6 +1354,35 @@ mod tests {
             .is_err(),
             "يجب رفض غياب `#[repr(C)]` عن `AbiVtableHeader` حتى مع وجود `#[repr(C)]` على بنية أخرى في التدريب 02"
         );
+
+        // فحوص سلبية: وضع `offset_of!`/`size_of` و`read_rodata_flag(` داخل سلاسل نصية ("...", r#"..."#, c"...")
+        for lit_abi in [
+            "\"offset_of! size_of::<AbiVtableHeader>()\"",
+            "r#\"offset_of! size_of::<AbiVtableHeader>()\"#",
+            "c\"offset_of! size_of::<AbiVtableHeader>()\"",
+        ] {
+            let spoof = format!(
+                "#[repr(C)] struct AbiVtableHeader {{ version: u8, drop_ptr: u64, align: u16 }} unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {{ if ptr.is_null() || !ptr.is_aligned() {{ return None; }} // SAFETY: test\n let header = unsafe {{ ptr.read() }}; Some(header.align) }} fn main() {{ let hdr = AbiVtableHeader {{ version: 1, drop_ptr: 0, align: 8 }}; // SAFETY: test\n let _ = unsafe {{ read_vtable_align(&raw const hdr) }}; let _d = {lit_abi}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("02_repr_c_and_rust2024_unsafe.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `offset_of!`/`size_of` داخل نص {lit_abi} في التدريب 02"
+            );
+        }
+        for lit_rodata in [
+            "\"read_rodata_flag(read_rodata_flag(read_rodata_flag(read_rodata_flag(read_rodata_flag(\"",
+            "r#\"read_rodata_flag(read_rodata_flag(read_rodata_flag(read_rodata_flag(read_rodata_flag(\"#",
+            "c\"read_rodata_flag(read_rodata_flag(read_rodata_flag(read_rodata_flag(read_rodata_flag(\"",
+        ] {
+            let spoof = format!(
+                "static POLICY_FLAGS: [u8; 4] = [1, 2, 3, 4]; fn read_rodata_flag(table: &[u8], idx: usize) -> Option<u8> {{ table.get(idx).copied() }} fn main() {{ let _d = {lit_rodata}; assert_eq!(POLICY_FLAGS[0], 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("05_rodata_immutability_and_nospec.rs", &spoof)
+                    .is_err(),
+                "يجب رفض التحايل بوضع `read_rodata_flag(` داخل نص {lit_rodata} في التدريب 05"
+            );
+        }
     }
 
     #[test]
