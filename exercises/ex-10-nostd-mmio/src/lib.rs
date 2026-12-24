@@ -580,40 +580,38 @@ fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
             "يجب رفض التدريب 01 عند إزالة `pub` من `format_boot_tag`"
         );
 
-        let drill01_extern_crate_std = r#"
+        let drill01_extern_crate_std_bypass = r#"
 #![no_std]
 extern crate std;
 use core::fmt::{self, Write};
 pub struct TinyLog;
 impl Write for TinyLog {
-    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+    fn write_str(&mut self, _s: &str) -> fmt::Result { todo!() }
 }
-pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
-    let _ = (out, cpu_id);
-    Ok(())
+pub fn format_boot_tag(_out: &mut TinyLog, _cpu_id: u8) -> fmt::Result {
+    todo!()
 }
 "#;
-        let drill01_extern_crate_alloc = r#"
+        let drill01_extern_crate_alloc_bypass = r#"
 #![no_std]
 extern crate alloc;
 use core::fmt::{self, Write};
 pub struct TinyLog;
 impl Write for TinyLog {
-    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+    fn write_str(&mut self, _s: &str) -> fmt::Result { todo!() }
 }
-pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
-    let _ = (out, cpu_id);
-    Ok(())
+pub fn format_boot_tag(_out: &mut TinyLog, _cpu_id: u8) -> fmt::Result {
+    todo!()
 }
 "#;
         drill_contract("01_nostd_core_not_std.rs").assert_rejects_bypasses(&[
             (
                 "extern crate std under #![no_std]",
-                drill01_extern_crate_std,
+                drill01_extern_crate_std_bypass,
             ),
             (
                 "extern crate alloc under #![no_std]",
-                drill01_extern_crate_alloc,
+                drill01_extern_crate_alloc_bypass,
             ),
         ]);
 
