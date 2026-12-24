@@ -1,0 +1,353 @@
+//! تمثيل وفك ترميز ترويسات `JWT`/`JWS` (`JwtHeader`، `JwtHeaderRef`، و`SafeJwtHeader`).
+
+use super::{
+    DEFAULT_MAX_JWT_HEADER_BYTES, JwtError, JwtHeaderPolicy, MAX_DECODED_JWT_HEADER_BYTES,
+    validate_jwt_header, validate_safe_kid,
+};
+use crate::encoding::base64url_decode_into;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::fmt;
+
+/// محلّل `serde` مخصّص لحقل `crit` يرفض القيمة الصريحة `"crit": null` بفشل مغلق،
+/// بينما يحافظ على غياب الحقل كـ `None` عبر `#[serde(default)]` (RFC 7515 §4.1.11).
+pub fn deserialize_non_null_crit<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<String>::deserialize(deserializer).map(Some)
+}
+
+/// محلّل `serde` مخصّص لحقول الترويسة النصية الاختيارية (`typ`، `kid`، `jku`، `x5u`)
+/// يرفض القيمة الصريحة `null` بفشل مغلق، بينما يحافظ على غياب الحقل كـ `None` عبر `#[serde(default)]`.
+pub fn deserialize_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
+/// محلّل `serde` مخصّص لحقول الطوابع الزمنية الاختيارية (`nbf`) يرفض القيمة الصريحة `null`
+/// بفشل مغلق، بينما يحافظ على غياب الحقل كـ `None` عبر `#[serde(default)]`.
+pub fn deserialize_non_null_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    u64::deserialize(deserializer).map(Some)
+}
+
+/// ترويسة `JWT`/`JWS` مستعارة تُفك على المكدس دون تخصيص كومة على الترويسات الصالحة غير المهروبة.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JwtHeaderRef<'a> {
+    #[serde(borrow, deserialize_with = "deserialize_borrowed_str")]
+    pub alg: Cow<'a, str>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub typ: Option<Cow<'a, str>>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kid: Option<Cow<'a, str>>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub jku: Option<Cow<'a, str>>,
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_str",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub x5u: Option<Cow<'a, str>>,
+    /// قائمة معاملات الترويسة الحرجة وفق RFC 7515 §4.1.11 (تُرفض أي قيمة غير مدعومة أو فارغة أو `null`).
+    #[serde(
+        default,
+        borrow,
+        deserialize_with = "deserialize_non_null_borrowed_crit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crit: Option<Vec<Cow<'a, str>>>,
+}
+
+impl<'a> JwtHeaderRef<'a> {
+    /// يعير حقل `alg`.
+    pub fn alg(&self) -> &str {
+        self.alg.as_ref()
+    }
+
+    /// يعير حقل `typ` إن وُجد.
+    pub fn typ(&self) -> Option<&str> {
+        self.typ.as_deref()
+    }
+
+    /// يعير حقل `kid` إن وُجد.
+    pub fn kid(&self) -> Option<&str> {
+        self.kid.as_deref()
+    }
+
+    /// يعير حقل `jku` إن وُجد.
+    pub fn jku(&self) -> Option<&str> {
+        self.jku.as_deref()
+    }
+
+    /// يعير حقل `x5u` إن وُجد.
+    pub fn x5u(&self) -> Option<&str> {
+        self.x5u.as_deref()
+    }
+}
+
+struct BorrowedCowStrVisitor;
+
+impl<'de> serde::de::Visitor<'de> for BorrowedCowStrVisitor {
+    type Value = Cow<'de, str>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON string")
+    }
+
+    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Cow::Borrowed(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Cow::Owned(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(Cow::Owned(v))
+    }
+}
+
+fn deserialize_borrowed_str<'de, D>(deserializer: D) -> Result<Cow<'de, str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_str(BorrowedCowStrVisitor)
+}
+
+fn deserialize_non_null_borrowed_str<'de, D>(
+    deserializer: D,
+) -> Result<Option<Cow<'de, str>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer
+        .deserialize_str(BorrowedCowStrVisitor)
+        .map(Some)
+}
+
+struct BorrowedCritVisitor;
+
+impl<'de> serde::de::Visitor<'de> for BorrowedCritVisitor {
+    type Value = Vec<Cow<'de, str>>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON array of strings")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct BorrowedElem<'a>(
+            #[serde(borrow, deserialize_with = "deserialize_borrowed_str")] Cow<'a, str>,
+        );
+
+        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(elem) = seq.next_element::<BorrowedElem<'de>>()? {
+            out.push(elem.0);
+        }
+        Ok(out)
+    }
+}
+
+fn deserialize_non_null_borrowed_crit<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<Cow<'de, str>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_seq(BorrowedCritVisitor).map(Some)
+}
+
+/// ترويسة `JWT`/`JWS` الموحّدة والمحصَّنة ضد `crit: null` والقيم الصريحة `null` والحقول غير المعروفة وروابط `jku`/`x5u`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JwtHeader {
+    pub alg: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub typ: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kid: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub jku: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub x5u: Option<String>,
+    /// قائمة معاملات الترويسة الحرجة وفق RFC 7515 §4.1.11 (تُرفض أي قيمة غير مدعومة أو فارغة أو `null`).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_crit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crit: Option<Vec<String>>,
+}
+
+/// ترويسة `JWT HS256` مُتحقَّق منها وقت البناء تثبّت `alg = "HS256"` وتفحص `kid` عبر
+/// [`validate_safe_kid`] وتمنع حقول `jku` و`x5u` و`crit` في إصدارات الإنتاج.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SafeJwtHeader {
+    alg: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    typ: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kid: Option<String>,
+}
+
+impl SafeJwtHeader {
+    /// ينشئ ترويسة `JWT` آمنة بخوارزمية مثبّتة `"HS256"` دون `jku`/`x5u`/`crit`.
+    pub const fn hs256() -> Self {
+        Self {
+            alg: "HS256",
+            typ: None,
+            kid: None,
+        }
+    }
+
+    /// يضبط حقل `typ` (مثل `"JWT"` أو `"at+jwt"`).
+    pub fn with_typ(mut self, typ: impl Into<String>) -> Self {
+        self.typ = Some(typ.into());
+        self
+    }
+
+    /// يضبط حقل `kid` بعد التحقق الصارم منه عبر [`validate_safe_kid`].
+    pub fn with_kid(mut self, kid: impl Into<String>) -> Result<Self, JwtError> {
+        let kid = kid.into();
+        validate_safe_kid(&kid)?;
+        self.kid = Some(kid);
+        Ok(self)
+    }
+
+    /// يحوّل [`JwtHeader`] عامًا إلى [`SafeJwtHeader`] بعد التحقق من تثبيت `alg == "HS256"`
+    /// ورفض `jku` و`x5u` و`crit` وفحص أمان `kid`.
+    pub fn try_from_header(header: &JwtHeader) -> Result<Self, JwtError> {
+        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
+        validate_jwt_header(header, &policy)?;
+        Ok(Self {
+            alg: "HS256",
+            typ: header.typ.clone(),
+            kid: header.kid.clone(),
+        })
+    }
+
+    /// يعيد الخوارزمية المثبّتة (`"HS256"` دائمًا).
+    pub const fn alg(&self) -> &'static str {
+        self.alg
+    }
+
+    /// يعير حقل `typ` إن وُجد.
+    pub fn typ(&self) -> Option<&str> {
+        self.typ.as_deref()
+    }
+
+    /// يعير معرّف المفتاح الآمن `kid` إن وُجد.
+    pub fn kid(&self) -> Option<&str> {
+        self.kid.as_deref()
+    }
+}
+
+impl TryFrom<&JwtHeader> for SafeJwtHeader {
+    type Error = JwtError;
+
+    fn try_from(header: &JwtHeader) -> Result<Self, Self::Error> {
+        Self::try_from_header(header)
+    }
+}
+
+impl TryFrom<JwtHeader> for SafeJwtHeader {
+    type Error = JwtError;
+
+    fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
+        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
+        validate_jwt_header(&header, &policy)?;
+        Ok(Self {
+            alg: "HS256",
+            typ: header.typ,
+            kid: header.kid,
+        })
+    }
+}
+
+/// يفك ترميز مقطع ترويسة `JWT` إلى مخزن `buf` مستعار (على المكدس عادةً) دون أي تخصيص `Vec<u8>`
+/// أو تخصيص سلاسل كومة للترويسات الصالحة غير المهروبة.
+pub fn decode_jwt_header_into<'a>(
+    header_b64: &str,
+    buf: &'a mut [u8],
+) -> Result<JwtHeaderRef<'a>, JwtError> {
+    if header_b64.is_empty() {
+        return Err(JwtError::InvalidBase64Url);
+    }
+    if header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: header_b64.len(),
+            max: DEFAULT_MAX_JWT_HEADER_BYTES,
+        });
+    }
+    let header_bytes =
+        base64url_decode_into(header_b64, buf).map_err(|_| JwtError::InvalidBase64Url)?;
+    serde_json::from_slice(header_bytes).map_err(|_| JwtError::InvalidJson)
+}
+
+/// يفك ترميز مقطع ترويسة `JWT` (`Base64url` غير مبطَّن + JSON صارم يرفض `crit: null` والحقول المجهولة).
+pub fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, JwtError> {
+    if header_b64.is_empty() {
+        return Err(JwtError::InvalidBase64Url);
+    }
+    if header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: header_b64.len(),
+            max: DEFAULT_MAX_JWT_HEADER_BYTES,
+        });
+    }
+    let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+    let header_bytes = base64url_decode_into(header_b64, &mut header_buf)
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+    serde_json::from_slice(header_bytes).map_err(|_| JwtError::InvalidJson)
+}

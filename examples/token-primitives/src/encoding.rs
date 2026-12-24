@@ -1,0 +1,175 @@
+//! بدائيات ترميز وفك ترميز `Base64` و `Base64url` غير المبطَّن (RFC 4648) و `hex`.
+
+use crate::PrimitiveError;
+use base64ct::{Base64, Base64UrlUnpadded, Encoding};
+
+/// يرمّز شريحة بايتات بترميز `Base64` القياسي المبطَّن (RFC 4648 §4).
+pub fn base64_encode(input: &[u8]) -> String {
+    Base64::encode_string(input)
+}
+
+/// يفك ترميز كتلة `Base64` قياسية مبطَّنة (RFC 4648 §4) مباشرةً إلى المخزن `dst`.
+pub fn base64_decode_into<'a>(input: &[u8], dst: &'a mut [u8]) -> Result<&'a [u8], PrimitiveError> {
+    Base64::decode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
+/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`) مباشرةً في المخزن `dst` دون أي تخصيص كومة.
+pub fn hex_encode_into<'a>(bytes: &[u8], dst: &'a mut [u8]) -> Result<&'a str, PrimitiveError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let required = bytes
+        .len()
+        .checked_mul(2)
+        .ok_or(PrimitiveError::MalformedToken)?;
+    if dst.len() < required {
+        return Err(PrimitiveError::MalformedToken);
+    }
+    let out = &mut dst[..required];
+    for (idx, &b) in bytes.iter().enumerate() {
+        out[idx * 2] = HEX[(b >> 4) as usize];
+        out[idx * 2 + 1] = HEX[(b & 0x0F) as usize];
+    }
+    std::str::from_utf8(out).map_err(|_| PrimitiveError::MalformedToken)
+}
+
+/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+/// يحوّل بايت ASCII ست عشريًا (`0-9`, `a-f`, `A-F`) إلى قيمته العددية (`0..=15`).
+pub const fn hex_digit_value(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// يفك ترميز سلسلة ست عشرية بطول دقيق `2 * N` إلى مصفوفة ثابتة `[u8; N]`.
+pub fn hex_decode_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != N * 2 {
+        return None;
+    }
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (slot, &[hi, lo]) in out.iter_mut().zip(pairs) {
+        *slot = (hex_digit_value(hi)? << 4) | hex_digit_value(lo)?;
+    }
+    Some(out)
+}
+
+/// يحسب الطول الدقيق بالبايتات لترميز `Base64url` غير المبطَّن (RFC 4648 §5) لمدخل بطول `input_len`.
+pub const fn base64url_encoded_len(input_len: usize) -> usize {
+    let full_chunks = input_len / 3;
+    let rem_len = match input_len % 3 {
+        0 => 0,
+        1 => 2,
+        _ => 3,
+    };
+    full_chunks * 4 + rem_len
+}
+
+/// يرمّز شريحة بايتات بترميز `Base64url` غير مبطَّن (RFC 4648 §5) مباشرةً إلى المخزن `dst` دون تخصيص.
+pub(crate) fn base64url_encode_into<'a>(
+    input: &[u8],
+    dst: &'a mut [u8],
+) -> Result<&'a str, PrimitiveError> {
+    Base64UrlUnpadded::encode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
+/// يرمّز شريحة بايتات بترميز `Base64url` دون حشو (`=` غير مسموح) وفق RFC 4648 §5.
+pub fn base64url_encode(input: &[u8]) -> String {
+    Base64UrlUnpadded::encode_string(input)
+}
+
+/// يفك ترميز نص `Base64url` غير مبطَّن بصرامة (يرفض الحشو والأحرف غير القياسية والبتات الزائدة غير الصفرية).
+pub fn base64url_decode(input: &str) -> Result<Vec<u8>, PrimitiveError> {
+    Base64UrlUnpadded::decode_vec(input).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
+/// يفك ترميز نص `Base64url` غير مبطَّن (RFC 4648 §5) مباشرةً إلى المخزن `dst` دون أي تخصيص كومة.
+pub fn base64url_decode_into<'a>(
+    input: &str,
+    dst: &'a mut [u8],
+) -> Result<&'a [u8], PrimitiveError> {
+    Base64UrlUnpadded::decode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
+/// يتحقق بصرامة من صلاحية نص `Base64url` غير مبطَّن وفق RFC 4648 §5 (يرفض الحشو والأحرف غير القياسية
+/// والبتات الزائدة غير الصفرية) على كتل مكدسية دون أي تخصيص كومة، ويعيد الطول المفكوك بالبايتات.
+pub fn base64url_decoded_len_validated(input: &str) -> Result<usize, PrimitiveError> {
+    if input.is_empty() {
+        return Ok(0);
+    }
+    if input.len() % 4 == 1 {
+        return Err(PrimitiveError::InvalidBase64Url);
+    }
+    const CHUNK_B64_LEN: usize = 64;
+    const CHUNK_RAW_LEN: usize = 48;
+    let mut scratch = [0u8; CHUNK_RAW_LEN];
+    let mut total_decoded = 0usize;
+    let mut rest = input.as_bytes();
+
+    while rest.len() >= CHUNK_B64_LEN {
+        let (chunk, tail) = rest.split_at(CHUNK_B64_LEN);
+        let decoded = Base64UrlUnpadded::decode(chunk, &mut scratch)
+            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+        total_decoded += decoded.len();
+        rest = tail;
+    }
+
+    if !rest.is_empty() {
+        let decoded = Base64UrlUnpadded::decode(rest, &mut scratch)
+            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+        total_decoded += decoded.len();
+    }
+
+    Ok(total_decoded)
+}
+
+/// يفك ترميز نص `Base64url` غير مبطَّن بطول ثابت `N` على المكدس دون أي تخصيص كومة وبزمن `O(1)` عند رفض الطول.
+///
+/// - عند تطابق الطول (`input.len() == base64url_encoded_len(N)`): يفك الترميز بصرامة عبر `base64ct`
+///   ويرفض الأحرف غير القياسية أو الحشو أو البتات الزائدة غير الصفرية بـ [`PrimitiveError::InvalidBase64Url`].
+/// - عند عدم تطابق الطول: يرفض فورًا بزمن `O(1)` دون مسح المدخل، فيعيد
+///   [`PrimitiveError::InvalidBase64Url`] عندما يكون `input.len() % 4 == 1` (طول مستحيل في Base64url)،
+///   ويحسب `actual` جبريًا ليعيد [`PrimitiveError::InvalidBase64UrlLength`] لبقية الأطوال المخالفة
+///   (لذلك فإن `"AB"` بطول `2` مع `N = 32` يعيد `InvalidBase64UrlLength { expected: 32, actual: 1 }`
+///   عمدًا دون مسح محتوى السلسلة).
+pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], PrimitiveError> {
+    let expected_b64_len = base64url_encoded_len(N);
+    if input.len() == expected_b64_len {
+        let mut out = [0u8; N];
+        let decoded = Base64UrlUnpadded::decode(input, &mut out)
+            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+        debug_assert_eq!(decoded.len(), N);
+        return Ok(out);
+    }
+
+    let rem = input.len() % 4;
+    if rem == 1 {
+        return Err(PrimitiveError::InvalidBase64Url);
+    }
+
+    let actual = (input.len() / 4) * 3
+        + match rem {
+            0 => 0,
+            2 => 1,
+            _ => 2,
+        };
+    Err(PrimitiveError::InvalidBase64UrlLength {
+        expected: N,
+        actual,
+    })
+}

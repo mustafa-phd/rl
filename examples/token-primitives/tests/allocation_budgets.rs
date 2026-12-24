@@ -1,16 +1,17 @@
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use token_primitives::{
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_JWT_HS256_SIG_BYTES,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
-    Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeaderPolicy, JwtValidationPolicy,
-    MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret, PASETO_V4_LOCAL_HEADER, PasetoLocalKey,
-    PrimitiveError, base64url_decode_fixed, base64url_decoded_len_validated, base64url_encode,
-    compute_hs256_mac, compute_hs256_mac_framed, compute_hs256_mac_length_prefixed,
-    compute_hs256_mac_pae, decode_and_validate_jwt_claims, decode_jwt_header,
-    decode_jwt_header_into, derive_pkce_s256_challenge, hex_encode_into, is_allowed_https_url,
-    is_allowed_https_url_with_ports, open_paseto_v4_local, seal_paseto_v4_local, sign_jwt_hs256,
-    split_jwt_parts, validate_jwt_header_ref, verify_jwt_hs256, verify_pkce_s256,
+    Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy,
+    MAX_DECODED_JWT_CLAIMS_BYTES, MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret,
+    PASETO_V4_LOCAL_HEADER, PasetoLocalKey, PrimitiveError, SafeJwtHeader, base64url_decode_fixed,
+    base64url_decoded_len_validated, base64url_encode, compute_hs256_mac, compute_hs256_mac_framed,
+    compute_hs256_mac_length_prefixed, compute_hs256_mac_pae, decode_and_validate_jwt_claims,
+    decode_jwt_header, decode_jwt_header_into, derive_pkce_s256_challenge, hex_encode_into,
+    is_allowed_https_url, is_allowed_https_url_with_ports, open_paseto_v4_local,
+    seal_paseto_v4_local, sign_jwt_hs256, split_jwt_parts, validate_jwt_header_ref,
+    verify_jwt_hs256, verify_pkce_s256,
 };
 
 #[global_allocator]
@@ -438,14 +439,14 @@ fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
         "stack-buffered decode_jwt_header_into + validate_jwt_header_ref must allocate 0 times: {hdr_val_delta:?}"
     );
 
-    // 3. Valid verify_jwt_hs256 avoids header Vec<u8> and header String allocations;
-    //    only claims decoding (1 Vec<u8> + 4 owned String fields in JwtClaims) allocates.
+    // 3. Valid verify_jwt_hs256 avoids both header and claims Vec<u8> decode allocations;
+    //    only the 4 owned String fields in JwtClaims (sub, iss, aud, jti) allocate.
     let (valid_res, valid_delta) =
         measure_allocs(|| verify_jwt_hs256(valid_token.as_str(), &key, &policy));
     assert_eq!(valid_res, Ok(claims));
     assert!(
-        valid_delta.allocs <= 5 && valid_delta.reallocs == 0,
-        "valid verify_jwt_hs256 should only allocate for JwtClaims decoding (<= 5 allocs, 0 reallocs): {valid_delta:?}"
+        valid_delta.allocs <= 4 && valid_delta.reallocs == 0,
+        "valid verify_jwt_hs256 should only allocate for JwtClaims fields (<= 4 allocs, 0 reallocs): {valid_delta:?}"
     );
 }
 
@@ -478,7 +479,8 @@ fn assert_https_url_allowlist_zero_allocs() {
 }
 
 fn assert_pkce_hex_and_base64url_len_zero_allocs() {
-    assert_eq!(DEFAULT_MAX_JWT_HS256_SIG_BYTES, 43);
+    assert_eq!(DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, 43);
+    assert_eq!(MAX_DECODED_JWT_CLAIMS_BYTES, 12 * 1024);
 
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     let challenge = derive_pkce_s256_challenge(verifier).unwrap();
@@ -527,6 +529,106 @@ fn assert_pkce_hex_and_base64url_len_zero_allocs() {
     );
 }
 
+fn assert_decode_and_validate_jwt_claims_stack_decode_budget() {
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        0,
+        Some(3_600),
+    );
+
+    // 1. Invalid base64url and invalid JSON must reject on the stack with ZERO heap allocations.
+    let (bad_b64_res, bad_b64_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims("not!valid!b64", &policy));
+    assert_eq!(bad_b64_res, Err(JwtError::InvalidBase64Url));
+    assert_eq!(
+        bad_b64_delta,
+        AllocDelta::ZERO,
+        "invalid base64url claims must reject with 0 allocations: {bad_b64_delta:?}"
+    );
+
+    let bad_json_b64 = base64url_encode(b"{not-json");
+    let (bad_json_res, bad_json_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims(&bad_json_b64, &policy));
+    assert_eq!(bad_json_res, Err(JwtError::InvalidJson));
+    assert!(
+        bad_json_delta.allocs <= 2 && bad_json_delta.reallocs == 0,
+        "invalid JSON claims should only allocate for serde_json::Error (<= 2 allocs, 0 decode Vec): {bad_json_delta:?}"
+    );
+
+    // 2. Valid claims without jti allocate ONLY the 3 owned String fields (sub, iss, aud);
+    //    zero heap allocations for the base64url decode buffer.
+    let claims_no_jti = JwtClaims {
+        sub: "user-42".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("billing-api"),
+        jti: None,
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    };
+    let no_jti_b64 = base64url_encode(&serde_json::to_vec(&claims_no_jti).unwrap());
+    let (decoded_no_jti, no_jti_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims(&no_jti_b64, &policy));
+    assert_eq!(decoded_no_jti, Ok(claims_no_jti));
+    assert_eq!(
+        no_jti_delta,
+        AllocDelta {
+            allocs: 3,
+            reallocs: 0,
+        },
+        "stack-decoded claims (no jti) should allocate only 3 String fields, 0 decode Vec: {no_jti_delta:?}"
+    );
+
+    // 3. Large valid claims near the 12 KiB stack buffer limit still allocate 0 decode Vecs.
+    let large_sub = "u".repeat(10 * 1024);
+    let large_claims = JwtClaims {
+        sub: large_sub,
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("billing-api"),
+        jti: Some("jti-large".to_string()),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: None,
+    };
+    let large_b64 = base64url_encode(&serde_json::to_vec(&large_claims).unwrap());
+    assert!(large_b64.len() <= DEFAULT_MAX_JWT_CLAIMS_BYTES);
+    let (decoded_large, large_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims(&large_b64, &policy));
+    assert_eq!(decoded_large, Ok(large_claims));
+    assert_eq!(
+        large_delta,
+        AllocDelta {
+            allocs: 4,
+            reallocs: 0,
+        },
+        "large stack-decoded claims should allocate only 4 String fields, 0 decode Vec: {large_delta:?}"
+    );
+}
+
+fn assert_safe_jwt_header_try_from_owned_zero_allocs() {
+    let header = JwtHeader {
+        alg: "HS256".to_string(),
+        typ: Some("JWT".to_string()),
+        kid: Some("hs256-k1".to_string()),
+        jku: None,
+        x5u: None,
+        crit: None,
+    };
+    let (safe_res, delta) = measure_allocs(|| SafeJwtHeader::try_from(header));
+    let safe = safe_res.expect("valid owned JwtHeader should convert to SafeJwtHeader");
+    assert_eq!(safe.alg(), "HS256");
+    assert_eq!(safe.typ(), Some("JWT"));
+    assert_eq!(safe.kid(), Some("hs256-k1"));
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "TryFrom<JwtHeader> for SafeJwtHeader must move typ/kid with 0 heap allocations: {delta:?}"
+    );
+}
+
 /// Runs all token-primitives allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -537,6 +639,8 @@ fn token_primitives_allocation_budgets() {
     assert_sign_jwt_hs256_constant_allocs();
     assert_oversized_tokens_reject_with_zero_allocs();
     assert_verify_jwt_hs256_mac_first_and_valid_budgets();
+    assert_decode_and_validate_jwt_claims_stack_decode_budget();
+    assert_safe_jwt_header_try_from_owned_zero_allocs();
     assert_https_url_allowlist_zero_allocs();
     assert_pkce_hex_and_base64url_len_zero_allocs();
 }
