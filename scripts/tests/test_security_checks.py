@@ -6547,5 +6547,71 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             )
 
 
+class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
+    def test_flags_in_memory_only_durable_queue_and_allows_disk_backed_or_dto(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # 1) Dishonest in-memory-only DurableQueue must be flagged
+            bad_crate = root / "examples" / "fake-durable"
+            (bad_crate / "src").mkdir(parents=True)
+            (bad_crate / "Cargo.toml").write_text(
+                '[package]\nname = "fake-durable"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (bad_crate / "src" / "lib.rs").write_text(
+                "pub struct DurableQueue {\n    items: Vec<String>,\n}\n",
+                encoding="utf-8",
+            )
+
+            # 2) Honest disk-backed DurableStore must pass
+            good_crate = root / "examples" / "real-durable"
+            (good_crate / "src").mkdir(parents=True)
+            (good_crate / "Cargo.toml").write_text(
+                '[package]\nname = "real-durable"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (good_crate / "src" / "lib.rs").write_text(
+                "use std::fs::OpenOptions;\n"
+                "pub struct DurableStore { path: String }\n"
+                "impl DurableStore {\n"
+                "    pub fn flush(&self) -> std::io::Result<()> {\n"
+                "        let f = OpenOptions::new().create(true).write(true).open(&self.path)?;\n"
+                "        f.sync_all()\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # 3) Explicit DTO (`PersistentState`) and opted-in test double must pass
+            dto_crate = root / "examples" / "dto-only"
+            (dto_crate / "src").mkdir(parents=True)
+            (dto_crate / "Cargo.toml").write_text(
+                '[package]\nname = "dto-only"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (dto_crate / "src" / "lib.rs").write_text(
+                "pub struct PersistentState { pub term: u64 }\n",
+                encoding="utf-8",
+            )
+            (dto_crate / "src" / "double.rs").write_text(
+                "// verify: in-memory-test-double\n"
+                "pub struct DurableMockStore { pub rows: Vec<u8> }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_durable_persistent_honesty(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("DurableQueue", errors[0])
+            self.assertIn("durable-naming-honesty lint", errors[0])
+
+    def test_real_repo_passes_durable_persistent_honesty(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_course.verify_durable_persistent_honesty(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

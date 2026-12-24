@@ -5,9 +5,10 @@
 //!    إبقاء البايتات الجزئية في مخزن خارجي (`&mut Vec<u8>`) حتى لا تضيع أي بيانات عند إلغاء
 //!    فرع `recv()` أو إسقاط الـ `Future` في منتصف استقبال إطار.
 //! 2. **نقل ملكية `OwnedSemaphorePermit` إلى داخل `tokio::task::spawn_blocking` (`BoundedBlockingExecutor`):**
-//!    إبقاء التصريح حيًا داخل خيط الحجب (`let _permit = permit;`) بدل إبقائه في الـ `Future` الخارجي
-//!    أو إسقاطه مبكرًا بـ `let _ = permit;`، حتى لا يتحرّر التصريح أثناء استمرار المهمة الحاجبة
-//!    عند إلغاء الـ `Future` الخارجي (`timeout` / `select!` / `abort`).
+//!    انقل التصريح المملوك إلى داخل إغلاق خيط الحجب (`let _permit = permit;`) بدل إبقائه في
+//!    الـ `Future` الخارجي (بما في ذلك كتابة `let _ = permit;` التي **لا** تُسقط `permit` فورًا بل
+//!    تُبقيه في النطاق الخارجي) أو استدعاء `drop(permit)` قبل التشغيل، حتى لا يتحرّر التصريح مبكرًا
+//!    عند إلغاء الـ `Future` الخارجي (`timeout` / `select!` / `abort`) بينما ما زال خيط الحجب يعمل.
 //! 3. **التزامن المحدود والإغلاق الرشيق (`run_bounded_workers`):**
 //!    تقييد عدد المهام المتزامنة عبر `Arc<Semaphore>` و `JoinSet` مع التوقف عن قبول أعمال جديدة
 //!    عند إشارة `watch::Receiver<bool>` وانتظار اكتمال جميع المهام الجارية بنظافة.
@@ -77,9 +78,10 @@ impl BoundedBlockingExecutor {
     /// احجز `OwnedSemaphorePermit` وانقله إلى داخل `tokio::task::spawn_blocking` بحيث يبقى التصريح
     /// محجوزًا طوال تنفيذ `work` حتى لو أُلغي أو أُسقط الـ `Future` الخارجي.
     ///
-    /// - احذر من خطأ `let _ = permit;` (الذي يُسقط التصريح فورًا قبل تشغيل `work`)، ومن إبقاء
-    ///   `permit` خارج `spawn_blocking` (مما يحرّر التصريح عند إلغاء الـ `Future` الخارجي بينما
-    ///   لا يزال خيط الحجب يعمل!).
+    /// - انتبه للتمييز الدقيق: `let _ = permit;` في النطاق الخارجي **لا** تُسقط `permit` فورًا (بل
+    ///   تُبقيه حيًا حتى خروج النطاق الخارجي، فيتحرّر مبكرًا إذا أُلغي الـ `Future` الخارجي بينما لا
+    ///   يزال خيط الحجب يعمل)، أما `drop(permit)` قبل `spawn_blocking` فتُحرّره فورًا قبل تشغيل
+    ///   `work`. الحل الصحيح هو نقل `permit` بالملكية إلى داخل إغلاق `spawn_blocking`.
     pub async fn spawn_with_permit<F, R>(&self, _work: F) -> Result<R, BlockingTaskError>
     where
         F: FnOnce() -> R + Send + 'static,
@@ -113,10 +115,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    fn parsed_tokio_patterns() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("tokio_patterns.rs"))
+    }
+
     #[tokio::test]
     async fn select_frame_or_interrupt_preserves_partial_bytes_on_interrupt_and_drop() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("tokio_patterns.rs"))
-            .expect("tokio_patterns.rs must parse cleanly");
+        let ast = parsed_tokio_patterns();
         ast.assert_non_exhaustive("src/tokio_patterns.rs", &["BlockingTaskError"])
             .expect("حارس #[non_exhaustive] على BlockingTaskError");
 
@@ -224,8 +229,7 @@ mod tests {
         assert_eq!(res, Ok(99));
         assert_eq!(executor.available_permits(), 1);
 
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("tokio_patterns.rs"))
-            .expect("tokio_patterns.rs must parse cleanly");
+        let ast = parsed_tokio_patterns();
         let spawn_body = ast
             .unique_fn_body("src/tokio_patterns.rs", "spawn_with_permit")
             .expect("spawn_with_permit must exist");

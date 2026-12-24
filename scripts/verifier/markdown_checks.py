@@ -1077,17 +1077,15 @@ JAMMED_RUST_LINE_RATCHET: Dict[str, int] = {
     "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md": 13,
     "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md": 2,
     "level-06-web-and-application-security/01-authentication-identity-and-ato.md": 1,
-    "level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md": 2,
+    "level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md": 1,
     "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 1,
-    "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md": 6,
+    "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md": 2,
     "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 1,
     "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md": 1,
     "level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md": 3,
     "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md": 1,
-    "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md": 4,
-    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md": 7,
-    "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md": 10,
-    "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md": 4,
+    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md": 1,
+    "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md": 5,
     "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 1,
     "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md": 1,
 }
@@ -3609,6 +3607,100 @@ def verify_l10_l12_no_typestate_allow_pragmas(
                     "`// typestate-lint: allow` pragma is forbidden in Levels 10–12 lesson Rust "
                     "blocks; fix the typestate design instead of bypassing the lint"
                 )
+
+
+_LET_UNDERSCORE_IDENT_RE = re.compile(
+    r"\blet\s+_\s*=\s*(?!true\b|false\b)([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s*;|\s*(?=`|[\s،,؛)\]\}]|$)(?!\s*(?:\(|::|\.|!|\[|\+|-|\*|/|==|!=|<=|>=|&&|\|\|)))"
+)
+
+_LET_UNDERSCORE_DROP_CLAIM_RE = re.compile(
+    r"(?:"
+    r"(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|إسقاط|يحر[ّ]?ر|تحر[ّ]?ر|تحرير|يفك[ّ]?|تدمير|يدم[ّ]?ر)"
+    r"[^\n]{0,60}"
+    r"(?:فور[ً]?ا|مباشرة[ً]?|مبكر[ً]?ا|لحظي[ً]?ا|قبل\s+تشغيل|على\s+الفور)"
+    r"|(?:فور[ً]?ا|مباشرة[ً]?|مبكر[ً]?ا|على\s+الفور)"
+    r"[^\n]{0,40}"
+    r"(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|إسقاط|يحر[ّ]?ر|تحر[ّ]?ر|تحرير|يفك[ّ]?)"
+    r"|(?:drops?|releases?|unlocks?|frees?)\b[^\n]{0,45}\b"
+    r"(?:immediately|right\s+away|early|at\s+once|on\s+that\s+line)\b"
+    r"|\b(?:immediately|eagerly)\s+(?:drops?|releases?|unlocks?|frees?)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_LET_UNDERSCORE_DROP_NEGATION_RE = re.compile(
+    r"(?:"
+    r"(?<!حتى\s)(?:لا|لم|لن)\s+(?:\*\*)?(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|ينقل|تنقل|يحر[ّ]?ر|تحر[ّ]?ر|يفك[ّ]?|يدم[ّ]?ر)"
+    r"|(?<!حتى\s)(?:\*\*)?لا(?:\*\*)?\s+(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|ينقل|يحر[ّ]?ر|تحر[ّ]?ر)"
+    r"|خرافة|ليس\s+صحيح[ً]?ا|ليست\s+إسقاط[ً]?ا|دون\s+إسقاط|بلا\s+إسقاط"
+    r"|ي[ُ]?خطئ|يظن[ّ]?ون|يعتقدون|اعتقاد\s+خاطئ"
+    r"|\b(?:does\s+not|doesn't|do\s+not|don't|must\s+not|will\s+not|won't|never|cannot|can't)\s+"
+    r"(?:immediately\s+|eagerly\s+)?(?:drop|release|unlock|free|move)\b"
+    r"|\b(?:not|never)\s+(?:drop|release|unlock|free)(?:s|ped|d|ing)?\s+"
+    r"(?:immediately|early|right\s+away)\b"
+    r"|\b(?:myth|misconception|mistakenly)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _check_let_underscore_drop_myth_line(
+    rel_posix: str,
+    line_no: int,
+    text_line: str,
+    errors: List[str],
+) -> None:
+    ident_m = _LET_UNDERSCORE_IDENT_RE.search(text_line)
+    if not ident_m:
+        return
+    # Evaluate negation/claim on the clause containing `let _ = <ident>` so an unrelated
+    # purpose clause (e.g. `حتى لا يتحرّر ...`) does not mask a drop-myth claim.
+    clauses = re.split(r"[،؛]|\s+حتى\s+", text_line)
+    matching_clauses = [c for c in clauses if _LET_UNDERSCORE_IDENT_RE.search(c)]
+    target_clause = matching_clauses[0] if matching_clauses else text_line
+    if not _LET_UNDERSCORE_DROP_CLAIM_RE.search(target_clause):
+        return
+    if _LET_UNDERSCORE_DROP_NEGATION_RE.search(target_clause):
+        return
+    ident_name = ident_m.group(1)
+    errors.append(
+        f"{rel_posix}:{line_no}: let-underscore-drop-myth lint: claims `let _ = {ident_name};` "
+        f"drops or releases `{ident_name}` immediately/early; `_` is a wildcard pattern that does "
+        f"NOT move or drop a local binding immediately (use `drop({ident_name})` for immediate drop)"
+    )
+
+
+def verify_let_underscore_drop_myth(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject claims in `.md` lessons/READMEs or `.rs` comments that `let _ = <ident>;` drops `<ident>` immediately.
+
+    Distinguishes:
+    - Bare local bindings (`let _ = permit;`) from temporary expressions (`let _ = expr();`).
+    - Accurate myth-busting explanations that explicitly state `let _ = <ident>;` does NOT drop immediately.
+    """
+    rel_posix = file_path.relative_to(repo_root).as_posix()
+    suffix = file_path.suffix.lower()
+    if suffix == ".md":
+        for line_no, line in strip_fenced_blocks_for_links(text):
+            _check_let_underscore_drop_myth_line(rel_posix, line_no, line, errors)
+        for block in extract_fenced_blocks(file_path, text):
+            if not is_rust_fence_info(block.info):
+                continue
+            for offset, code_line in enumerate(block.body.splitlines(), 1):
+                if "//" in code_line or "/*" in code_line:
+                    _check_let_underscore_drop_myth_line(
+                        rel_posix, block.line_no + offset, code_line, errors
+                    )
+    elif suffix == ".rs":
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if "//" in line or "/*" in line or 'let _ =' in line:
+                _check_let_underscore_drop_myth_line(rel_posix, line_no, line, errors)
+
 
 
 
