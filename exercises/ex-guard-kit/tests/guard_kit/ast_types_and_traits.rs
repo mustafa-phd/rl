@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use ex_guard_kit::{
-    DrillContract, DrillSuite, ParsedBlock, ParsedSource, VerifierAuditKind,
-    assert_guard_rejects_bypasses, audit_parsed_verifiers, audit_verifier_sealing,
+    DrillContract, DrillSuite, ParsedBlock, ParsedSource, TypestateAuditKind, VerifierAuditKind,
+    assert_guard_rejects_bypasses, audit_parsed_verifiers, audit_typestate, audit_verifier_sealing,
     check_safety_comments_for_unsafe_blocks, check_verifier_sealing,
 };
 #[allow(unused_imports)]
@@ -567,6 +567,125 @@ pub unsafe fn with_method_call(addr: *const u32) -> u32 {
     assert!(method_body.contains_method_call("read_volatile"));
 }
 
+fn test_function_local_typestate_audit() {
+    // 1. Unencapsulated generic typestate inside a function body (as produced by snippet wrapping)
+    let fn_local_bad = r#"
+fn __ex_guard_audit_snippet() {
+    use std::marker::PhantomData;
+    pub struct Draft;
+    pub struct Published;
+    pub struct Doc<S> {
+        pub title: String,
+        _state: PhantomData<S>,
+    }
+    impl Doc<Draft> {
+        pub fn new(title: String) -> Self {
+            Self { title, _state: PhantomData }
+        }
+    }
+    let _d = Doc::<Draft>::new(String::new());
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(fn_local_bad).expect("parse fn_local_bad");
+    let findings = audit_typestate(&parsed, true, true);
+    let kinds: Vec<TypestateAuditKind> = findings.iter().map(|f| f.kind).collect();
+    assert_eq!(findings.len(), 4, "expected 4 findings: {findings:?}");
+    assert!(kinds.contains(&TypestateAuditKind::UnencapsulatedStruct));
+    assert!(kinds.contains(&TypestateAuditKind::PublicField));
+    assert!(kinds.contains(&TypestateAuditKind::CovariantPhantomData));
+    assert!(kinds.contains(&TypestateAuditKind::UnsealedStateBound));
+
+    // 2. Sibling `mod sealed` + `use sealed::Sealed` inside a function body satisfies
+    //    `has_sealed_trait_bound`, while the function itself still does NOT count as a `mod`
+    //    encapsulation boundary, and publicly constructible sealed markers are still caught.
+    let fn_local_sealed_sibling = r#"
+fn demo() {
+    use std::marker::PhantomData;
+    mod sealed {
+        pub trait Sealed {}
+        impl Sealed for super::Open {}
+    }
+    use sealed::Sealed;
+    pub struct Open;
+    pub struct Conn<S: Sealed> {
+        id: u64,
+        _state: PhantomData<fn() -> S>,
+    }
+    let _ = 1;
+}
+"#;
+    let parsed_sibling = ParsedSource::parse_preserving_tests(fn_local_sealed_sibling)
+        .expect("parse fn_local_sealed_sibling");
+    let sibling_findings = audit_typestate(&parsed_sibling, true, true);
+    let sibling_kinds: Vec<TypestateAuditKind> = sibling_findings.iter().map(|f| f.kind).collect();
+    assert!(
+        !sibling_kinds.contains(&TypestateAuditKind::UnsealedStateBound),
+        "sibling mod sealed inside fn must satisfy has_sealed_trait_bound: {sibling_findings:?}"
+    );
+    assert!(
+        sibling_kinds.contains(&TypestateAuditKind::UnencapsulatedStruct),
+        "fn body must not count as a mod encapsulation boundary: {sibling_findings:?}"
+    );
+    assert!(
+        sibling_kinds.contains(&TypestateAuditKind::PubliclyConstructibleMarker),
+        "pub unit marker inside fn must be flagged: {sibling_findings:?}"
+    );
+
+    // 3. Properly encapsulated `mod` inside a function body passes cleanly.
+    let fn_local_good = r#"
+fn demo() {
+    mod conn {
+        use std::marker::PhantomData;
+        mod sealed {
+            pub trait Sealed {}
+            impl Sealed for super::Open {}
+        }
+        pub struct Open(());
+        pub struct Conn<S: sealed::Sealed> {
+            id: u64,
+            _state: PhantomData<fn() -> S>,
+        }
+    }
+}
+"#;
+    let parsed_good =
+        ParsedSource::parse_preserving_tests(fn_local_good).expect("parse fn_local_good");
+    let good_findings = audit_typestate(&parsed_good, true, true);
+    assert!(
+        good_findings.is_empty(),
+        "properly encapsulated mod inside fn must have 0 findings: {good_findings:?}"
+    );
+
+    // 4. Non-generic paired transitions inside a function body are audited.
+    let fn_local_paired = r#"
+fn demo() {
+    pub struct RawInput {
+        data: String,
+    }
+    pub struct ValidatedInput {
+        pub data: String,
+    }
+    impl RawInput {
+        pub fn validate(self) -> ValidatedInput {
+            ValidatedInput { data: self.data }
+        }
+    }
+}
+"#;
+    let parsed_paired =
+        ParsedSource::parse_preserving_tests(fn_local_paired).expect("parse fn_local_paired");
+    let paired_findings = audit_typestate(&parsed_paired, true, true);
+    let paired_kinds: Vec<TypestateAuditKind> = paired_findings.iter().map(|f| f.kind).collect();
+    assert!(
+        paired_kinds.contains(&TypestateAuditKind::UnencapsulatedTransition),
+        "must catch unencapsulated paired transition inside fn: {paired_findings:?}"
+    );
+    assert!(
+        paired_kinds.contains(&TypestateAuditKind::TransitionTargetPublicField),
+        "must catch public field on transition target inside fn: {paired_findings:?}"
+    );
+}
+
 pub fn run() {
     test_struct_privacy_generic_calls_and_unsafe_extern_safe_fn();
     test_tuple_struct_privacy_and_reference_param_helpers();
@@ -575,4 +694,5 @@ pub fn run() {
     test_universal_quantifiers_and_cfg_attr_derives();
     test_struct_field_type_contains_mut_ptr();
     test_require_no_std_use_rename_discard_and_local_bindings();
+    test_function_local_typestate_audit();
 }

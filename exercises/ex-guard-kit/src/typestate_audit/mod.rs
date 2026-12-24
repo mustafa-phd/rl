@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
-    Fields, GenericArgument, GenericParam, Item, ItemImpl, ItemStruct, ItemTrait, Path,
-    PathArguments, ReturnType, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
+    Fields, GenericArgument, GenericParam, Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Path,
+    PathArguments, ReturnType, Stmt, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
 mod paired_and_markers;
@@ -70,14 +70,14 @@ pub fn audit_typestate(
     check_sealed_unit_markers: bool,
 ) -> Vec<TypestateAuditFinding> {
     let aliases = parsed.use_aliases();
-    let file_items = &parsed.file().items;
-    let zst_structs = collect_zst_structs(file_items);
+    let file_items: Vec<&Item> = parsed.file().items.iter().collect();
+    let zst_structs = collect_zst_structs(&file_items);
     let mut findings = Vec::new();
     let mut has_generic_typestate = false;
 
     check_scope_items(
-        file_items,
-        file_items,
+        &file_items,
+        &file_items,
         false,
         aliases,
         &zst_structs,
@@ -87,20 +87,31 @@ pub fn audit_typestate(
     );
 
     // 2. Non-generic paired typestate transitions (Src::fn(self) -> Dst)
-    check_paired_transitions(file_items, require_inline_mod, &mut findings);
+    check_paired_transitions(&file_items, require_inline_mod, &mut findings);
 
     // 3. Sealed typestate markers must use `pub struct Name(());`
     if check_sealed_unit_markers && has_generic_typestate {
-        check_sealed_markers(file_items, &mut findings);
+        check_sealed_markers(&file_items, &mut findings);
     }
 
     findings
 }
 
+pub(super) fn fn_block_items(func: &ItemFn) -> Vec<&Item> {
+    func.block
+        .stmts
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Item(item) => Some(item),
+            _ => None,
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_scope_items(
-    scope_items: &[Item],
-    all_items: &[Item],
+    scope_items: &[&Item],
+    all_items: &[&Item],
     in_non_sealed_mod: bool,
     aliases: &HashMap<String, Vec<String>>,
     zst_structs: &HashSet<String>,
@@ -108,7 +119,7 @@ fn check_scope_items(
     has_generic_typestate: &mut bool,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
-    for item in scope_items {
+    for &item in scope_items {
         match item {
             Item::Struct(st) => {
                 check_generic_typestate_struct(
@@ -128,10 +139,26 @@ fn check_scope_items(
                     let mod_name = m.ident.to_string();
                     let next_in_mod =
                         in_non_sealed_mod || (mod_name != "sealed" && mod_name != "private");
+                    let inner_refs: Vec<&Item> = inner_items.iter().collect();
                     check_scope_items(
-                        inner_items,
+                        &inner_refs,
                         all_items,
                         next_in_mod,
+                        aliases,
+                        zst_structs,
+                        require_inline_mod,
+                        has_generic_typestate,
+                        findings,
+                    );
+                }
+            }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty() {
+                    check_scope_items(
+                        &inner_refs,
+                        all_items,
+                        in_non_sealed_mod,
                         aliases,
                         zst_structs,
                         require_inline_mod,
@@ -148,8 +175,8 @@ fn check_scope_items(
 #[allow(clippy::too_many_arguments)]
 fn check_generic_typestate_struct(
     st: &ItemStruct,
-    scope_items: &[Item],
-    all_items: &[Item],
+    scope_items: &[&Item],
+    all_items: &[&Item],
     in_non_sealed_mod: bool,
     aliases: &HashMap<String, Vec<String>>,
     zst_structs: &HashSet<String>,
@@ -407,9 +434,9 @@ fn compact_type_display(ty: &Type) -> String {
         .replace(" :: ", "::")
 }
 
-fn collect_zst_structs(items: &[Item]) -> HashSet<String> {
+fn collect_zst_structs(items: &[&Item]) -> HashSet<String> {
     let mut out = HashSet::new();
-    for item in items {
+    for &item in items {
         match item {
             Item::Struct(st) => {
                 let is_zst = match &st.fields {
@@ -430,7 +457,14 @@ fn collect_zst_structs(items: &[Item]) -> HashSet<String> {
             }
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
-                    out.extend(collect_zst_structs(inner));
+                    let inner_refs: Vec<&Item> = inner.iter().collect();
+                    out.extend(collect_zst_structs(&inner_refs));
+                }
+            }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty() {
+                    out.extend(collect_zst_structs(&inner_refs));
                 }
             }
             _ => {}
@@ -440,11 +474,11 @@ fn collect_zst_structs(items: &[Item]) -> HashSet<String> {
 }
 
 fn items_have_concrete_state_impl(
-    items: &[Item],
+    items: &[&Item],
     struct_name: &str,
     all_param_names: &HashSet<String>,
 ) -> bool {
-    for item in items {
+    for &item in items {
         match item {
             Item::Impl(imp) => {
                 if impl_has_concrete_arg_for(imp, struct_name, all_param_names) {
@@ -452,8 +486,17 @@ fn items_have_concrete_state_impl(
                 }
             }
             Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content
-                    && items_have_concrete_state_impl(inner, struct_name, all_param_names)
+                if let Some((_, inner)) = &m.content {
+                    let inner_refs: Vec<&Item> = inner.iter().collect();
+                    if items_have_concrete_state_impl(&inner_refs, struct_name, all_param_names) {
+                        return true;
+                    }
+                }
+            }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty()
+                    && items_have_concrete_state_impl(&inner_refs, struct_name, all_param_names)
                 {
                     return true;
                 }
@@ -505,7 +548,7 @@ fn impl_has_concrete_arg_for(
 }
 
 fn items_instantiate_struct_with_zst(
-    items: &[Item],
+    items: &[&Item],
     struct_name: &str,
     zst_structs: &HashSet<String>,
 ) -> bool {
@@ -513,13 +556,31 @@ fn items_instantiate_struct_with_zst(
         return false;
     }
     let mut found = false;
-    for item in items {
+    for &item in items {
         match item {
             Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content
-                    && items_instantiate_struct_with_zst(inner, struct_name, zst_structs)
+                if let Some((_, inner)) = &m.content {
+                    let inner_refs: Vec<&Item> = inner.iter().collect();
+                    if items_instantiate_struct_with_zst(&inner_refs, struct_name, zst_structs) {
+                        return true;
+                    }
+                }
+            }
+            Item::Fn(func) => {
+                let inner_refs = fn_block_items(func);
+                if !inner_refs.is_empty()
+                    && items_instantiate_struct_with_zst(&inner_refs, struct_name, zst_structs)
                 {
                     return true;
+                }
+                let ts = func.to_token_stream().to_string();
+                if ts.contains(struct_name) {
+                    for z in zst_structs {
+                        if ts.contains(z.as_str()) {
+                            found = true;
+                            break;
+                        }
+                    }
                 }
             }
             _ => {
@@ -542,7 +603,7 @@ fn items_instantiate_struct_with_zst(
 }
 
 fn has_sealed_trait_bound(
-    scope_items: &[Item],
+    scope_items: &[&Item],
     type_params: &[(String, Vec<&TypeParamBound>)],
     phantom_params: &[&str],
     aliases: &HashMap<String, Vec<String>>,
@@ -552,7 +613,7 @@ fn has_sealed_trait_bound(
     let mut outer_traits: Vec<(String, &ItemTrait)> = Vec::new();
     let mut imported_sealed: Vec<String> = Vec::new();
 
-    for item in scope_items {
+    for &item in scope_items {
         match item {
             Item::Mod(m) => {
                 let mod_key = if m.ident == "sealed" {
@@ -584,7 +645,7 @@ fn has_sealed_trait_bound(
     }
 
     // Direct `use sealed::Trait` or `use sealed::*` in scope_items.
-    for item in scope_items {
+    for &item in scope_items {
         if let Item::Use(u) = item {
             collect_imported_sealed_traits(&u.tree, None, &sealed_pairs, &mut imported_sealed);
         }
