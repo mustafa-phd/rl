@@ -542,62 +542,6 @@ fn main() {
 | **`Axum`** | إطار ويب مبني على `hyper` + `tower` بمستخرجات مقيّدة بالأنواع | خوادم REST/gRPC الإنتاجية بأقل تعقيد وأعلى أمان أنواع |
 | **`reqwest`** | عميل HTTP غير متزامن/متزامن مع TLS و Connection Pool | استدعاء خدمات خارجية (احفظ `Client` واحدًا ولا تنشئه في كل طلب!) |
 
-## قوالب الخادم (`Askama` مقابل `Tera`) ومعمارية الإضافات الأصلية في Rust
-
-في تطبيقات الويب المُصيَّرة على الخادم وأنظمة إدارة المحتوى (`CMS`)، يعتمد اختيار محرك القوالب على من يُعدّل القالب: هل هو المطوّر وقت البناء أم المحرّر وقت التشغيل؟ كما تتيح كائنات السمات (`Trait Objects`) توسيع خط التصيير بإضافات Rust أصلية آمنة الخيوط دون أي بيئات تشغيل خارجية.
-
-| المحرك | وقت التصريف والتحقق | التهريب التلقائي (`HTML Escaping`) | متى تختاره؟ |
-| --- | --- | --- | --- |
-| **`Askama`** | وقت الترجمة (`#[derive(Template)]`) بفحص كامل لأنواع الحقول | تلقائي افتراضيًا لملفات HTML/XML دون كلفة تحليل وقت التشغيل | لوحات التحكم وصفحات المنتج الثابتة التي يملكها المطوّرون |
-| **`Tera`** | وقت التشغيل (صيغة شبيهة بـ Jinja2) مع إعادة تحميل ديناميكي | تلقائي للامتدادات `.html`/`.htm`/`.xml` عند التفعيل الافتراضي | أنظمة `CMS` وسير عمل المحرّرين حيث تتغيّر القوالب بلا إعادة ترجمة |
-
-لبناء خطافات توسعة (`Hooks`) قابلة للتسجيل داخل `State<Arc<...>>` في `Axum`، احفظ قائمة خطافات عبر **`Vec<Box<dyn Fn(&mut RenderContext) + Send + Sync>>`**. يضمن قيد `Send + Sync` مشاركة سجل الإضافات بين جميع خيوط `tokio` بلا أقفال أثناء القراءة، مع تهريب مخرجات HTML لمنع حقن `XSS`:
-
-```rust
-struct RenderContext {
-    title: String,
-    body_html: String,
-}
-
-type RenderHook = Box<dyn Fn(&mut RenderContext) + Send + Sync>;
-
-struct TemplateEngine {
-    hooks: Vec<RenderHook>,
-}
-
-impl TemplateEngine {
-    fn new() -> Self { Self { hooks: Vec::new() } }
-    fn register_hook<F>(&mut self, hook: F)
-    where
-        F: Fn(&mut RenderContext) + Send + Sync + 'static,
-    {
-        self.hooks.push(Box::new(hook));
-    }
-
-    fn render(&self, raw_title: &str, raw_body: &str) -> String {
-        let mut ctx = RenderContext {
-            title: escape_html(raw_title),
-            body_html: escape_html(raw_body),
-        };
-        for hook in &self.hooks {
-            hook(&mut ctx);
-        }
-        format!("<article><h1>{}</h1><p>{}</p></article>", ctx.title, ctx.body_html)
-    }
-}
-
-fn escape_html(input: &str) -> String {
-    input.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-fn main() {
-    let mut engine = TemplateEngine::new();
-    engine.register_hook(|ctx| ctx.title.push_str(" | Rust"));
-    let html = engine.render("<script>", "safe & fast");
-    assert_eq!(html, "<article><h1>&lt;script&gt; | Rust</h1><p>safe &amp; fast</p></article>");
-}
-```
-
 ## الجاهزية السحابية (Cloud Readiness)
 
 الخدمة السحابية الإنتاجية تكون **عديمة الحالة (Stateless)**، وتفصل فحص الحياة (`/healthz`) عن الجاهزية (`/readyz`)، وتحقن الأسرار عبر البيئة/IAM بأقل صلاحية (**Least Privilege**)، وتُنهي الطلبات الجارية بسلاسة عند `SIGTERM`.
