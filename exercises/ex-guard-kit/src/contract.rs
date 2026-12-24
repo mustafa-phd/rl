@@ -764,6 +764,48 @@ impl DrillContract {
 }
 
 /// مساعد قابل لإعادة الاستخدام في الاختبارات الذاتية للمختبرات للتحقق من رفض قائمة طفرات تحايل.
+///
+/// # مثال anti-regression لعائلات تحايل `cfg` و`cfg_attr` الخمس وقوانين دي مورغان
+///
+/// ```
+/// use ex_guard_kit::{DrillContract, assert_guard_rejects_bypasses};
+///
+/// let contract = DrillContract::new("sample.rs")
+///     .require_struct_repr("Header", "C")
+///     .forbid_trait_on_type("Secret", "Copy")
+///     .require_fn_calls("run", &["work"]);
+///
+/// assert_guard_rejects_bypasses(
+///     "sample.rs",
+///     |_file, src| contract.verify(src),
+///     &[
+///         (
+///             "cfg(not(test)) inside fn body",
+///             "#[repr(C)] struct Header(u8); struct Secret(u8); fn run() { #[cfg(not(test))] { work(); } }",
+///         ),
+///         (
+///             "De Morgan cfg(not(any(test, unix))) inside fn body",
+///             "#[repr(C)] struct Header(u8); struct Secret(u8); fn run() { #[cfg(not(any(test, unix)))] { work(); } }",
+///         ),
+///         (
+///             "always-false cfg(false) / cfg(any()) / cfg(not(all()))",
+///             "#[repr(C)] struct Header(u8); struct Secret(u8); fn run() { #[cfg(false)] work(); #[cfg(any())] work(); #[cfg(not(all()))] work(); }",
+///         ),
+///         (
+///             "dead cfg_attr(not(all()), repr(C))",
+///             "#[cfg_attr(not(all()), repr(C))] struct Header(u8); struct Secret(u8); fn run() { work(); }",
+///         ),
+///         (
+///             "Rust 2024 cfg_attr(true, derive(Copy))",
+///             "#[repr(C)] struct Header(u8); #[cfg_attr(true, derive(Copy))] struct Secret(u8); fn run() { work(); }",
+///         ),
+///         (
+///             "cfg(test) statement in body and cfg(test) trait shadowing",
+///             "#[repr(C)] struct Header(u8); struct Secret(u8); trait Guard {} #[cfg(test)] trait Guard {} fn run() { #[cfg(test)] work(); }",
+///         ),
+///     ],
+/// );
+/// ```
 pub fn assert_guard_rejects_bypasses<F>(file_name: &str, guard: F, cases: &[(&str, &str)])
 where
     F: Fn(&str, &str) -> Result<(), String>,
