@@ -7,7 +7,7 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{OverflowPolicy, TtlEntry};
+use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد حالات `OAuth` المعلّقة في الذاكرة.
@@ -126,11 +126,13 @@ impl OAuthMixUpGuard {
         session_id: impl Into<String>,
         expected_issuer: impl Into<String>,
     ) -> Result<(), OAuthMixUpError> {
+        let now_unix =
+            crate::modern_auth::current_unix_secs().ok_or(OAuthMixUpError::InvalidTtl)?;
         self.start_flow_at(
             state,
             session_id,
             expected_issuer,
-            0,
+            now_unix,
             DEFAULT_OAUTH_STATE_TTL_SECS,
         )
     }
@@ -144,9 +146,8 @@ impl OAuthMixUpGuard {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), OAuthMixUpError> {
-        if ttl_secs == 0 {
-            return Err(OAuthMixUpError::InvalidTtl);
-        }
+        let deadline =
+            FutureDeadline::after(now_unix, ttl_secs).ok_or(OAuthMixUpError::InvalidTtl)?;
         let session_id = SecretString::new(session_id);
         let expected_issuer_raw = expected_issuer.into();
         if state.trim().is_empty()
@@ -160,12 +161,12 @@ impl OAuthMixUpGuard {
         match self.pending_states.entry_live(state, now_unix) {
             TtlEntry::Occupied(_) => Err(OAuthMixUpError::DuplicateState),
             TtlEntry::Vacant(vac) => {
-                vac.insert(
+                vac.insert_deadline(
                     PendingOAuthState {
                         session_id,
                         expected_issuer: Some(expected_issuer),
                     },
-                    now_unix.saturating_add(ttl_secs),
+                    deadline,
                 )
                 .map_err(|_| OAuthMixUpError::CapacityExceeded)?;
                 Ok(())
@@ -181,7 +182,9 @@ impl OAuthMixUpGuard {
         session_id: &str,
         received_iss: Option<&str>,
     ) -> Result<String, OAuthMixUpError> {
-        self.verify_callback_at(state, session_id, received_iss, 0)
+        let now_unix =
+            crate::modern_auth::current_unix_secs().ok_or(OAuthMixUpError::UnknownState)?;
+        self.verify_callback_at(state, session_id, received_iss, now_unix)
     }
 
     /// يستهلك `state` لمرة واحدة عند اللحظة `now_unix` مع رفض الحالات المنتهية صلاحيتها.

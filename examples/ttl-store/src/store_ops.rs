@@ -2,9 +2,11 @@ use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::hash::Hash;
 
+#[cfg(test)]
+use crate::eviction::RestoreHeapGuard;
 use crate::eviction::{
-    ExpiryEntry, RepairExpiryGuard, RestoreHeapGuard, StoredEntry, hash_key, is_live_slot_expiry,
-    remove_index_entry_in, swap_remove_slot,
+    ExpiryEntry, RepairExpiryGuard, StoredEntry, hash_key, is_live_slot_expiry,
+    pop_soonest_live_slot_in, remove_index_entry_in, swap_remove_slot,
 };
 use crate::store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};
 
@@ -226,7 +228,8 @@ where
     /// آمن ضد الهلع (`panic-safe`): إذا هلع `predicate` بعد سحب سجل أو أكثر من الكومة،
     /// يعيد [`RestoreHeapGuard`] المدخل قيد الفحص وجميع المدخلات المؤجَّلة إلى `expiry_queue`
     /// أثناء فك المكدس لمنع أي خانات يتيمة (`zombie slots`).
-    pub fn evict_soonest_matching<F>(&mut self, mut predicate: F) -> bool
+    #[cfg(test)]
+    pub(crate) fn evict_soonest_matching<F>(&mut self, mut predicate: F) -> bool
     where
         F: FnMut(&V) -> bool,
     {
@@ -274,15 +277,6 @@ where
         evicted
     }
 
-    fn pop_soonest_live_slot(&mut self) -> Option<usize> {
-        while let Some(Reverse(candidate)) = self.expiry_queue.pop() {
-            if is_live_slot_expiry(&self.slots, &candidate) {
-                return Some(candidate.slot);
-            }
-        }
-        None
-    }
-
     pub(crate) fn insert_without_prune(
         &mut self,
         key: K,
@@ -326,7 +320,8 @@ where
                     if self.max_entries == 0 {
                         return Err(CapacityExceeded);
                     }
-                    let Some(idx) = self.pop_soonest_live_slot() else {
+                    let Some(idx) = pop_soonest_live_slot_in(&self.slots, &mut self.expiry_queue)
+                    else {
                         return Err(CapacityExceeded);
                     };
                     // Overwrite the evicted slot in place so no other slot index shifts and

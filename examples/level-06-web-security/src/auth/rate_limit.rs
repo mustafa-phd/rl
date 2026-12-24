@@ -4,6 +4,7 @@ use crate::key_domains::{LoginAccountRateLimitDomain, LoginIpRateLimitDomain};
 use thiserror::Error;
 use ttl_store::keyed::{BlindedKey, KeyBlinder, KeyedTtlStore};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[allow(unused_imports)]
 use super::otp::dummy_credential_work;
@@ -21,7 +22,7 @@ pub enum RateLimitError {
     RngUnavailable,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
 struct FailureState {
     window_start: u64,
     failures: u32,
@@ -56,6 +57,16 @@ pub struct LoginRateLimiter {
     unlocked_ip_records: BoundedTtlStore<BlindedKey<LoginIpRateLimitDomain>, FailureState>,
     locked_ip_records: BoundedTtlStore<BlindedKey<LoginIpRateLimitDomain>, FailureState>,
 }
+
+impl Drop for LoginRateLimiter {
+    fn drop(&mut self) {
+        self.records.clear();
+        self.unlocked_ip_records.clear();
+        self.locked_ip_records.clear();
+    }
+}
+
+impl ZeroizeOnDrop for LoginRateLimiter {}
 
 impl LoginRateLimiter {
     /// ينشئ محدِّدًا جديدًا بسقف محاولات ونافذة عدّ ومدة قفل بالثواني وسقف افتراضي للسجلات دون `panic!`.
@@ -389,7 +400,7 @@ impl LoginRateLimiter {
                     self.lockout_secs,
                 );
                 let exp = Self::entry_expires_at(&state, self.window_secs);
-                if vac.insert(state, exp).is_err() {
+                if vac.insert(state.clone(), exp).is_err() {
                     self.prune_expired(now_unix);
                     if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
                         return Err(RateLimitError::AccountLocked { unlock_at });
@@ -500,5 +511,11 @@ mod tests {
             limiter.check_login_allowed("198.51.100.3", "ghost-3", false, 1_041),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_045 })
         );
+    }
+
+    #[test]
+    fn failure_state_and_rate_limiter_implement_zeroize_on_drop() {
+        rl_test_utils::assert_zeroize_on_drop::<FailureState>();
+        rl_test_utils::assert_zeroize_on_drop::<LoginRateLimiter>();
     }
 }

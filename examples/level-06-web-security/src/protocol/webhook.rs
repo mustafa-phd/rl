@@ -7,6 +7,7 @@ use thiserror::Error;
 use token_primitives::{compute_hs256_mac_framed, hex_decode_fixed, hex_encode};
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use zeroize::ZeroizeOnDrop;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 const MIN_WEBHOOK_SECRET_LEN: usize = 32;
@@ -66,6 +67,16 @@ pub struct WebhookVerifier {
     max_skew_secs: u64,
     state: Mutex<WebhookNonceState>,
 }
+
+impl Drop for WebhookVerifier {
+    fn drop(&mut self) {
+        if let Ok(state) = self.state.get_mut() {
+            state.store.clear();
+        }
+    }
+}
+
+impl ZeroizeOnDrop for WebhookVerifier {}
 
 impl WebhookVerifier {
     /// ينشئ مدقّقًا بنافذة حداثة افتراضية (`300` ثانية) وسقف افتراضي للـ `nonces` (`10_000`).

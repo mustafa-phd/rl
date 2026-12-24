@@ -79,7 +79,7 @@ assert!(check(7, &default_rule()));
 
 تجنّبًا لكتابة أي دالة تجزئة غير تشفيرية (مثل `FNV-1a` غير الصالحة للأمن)، نفصل هنا **تأطير الرسالة المسبوق بالطول** (`frame_webhook_payload`) و**بوابة الحداثة ومنع الإعادة** (`WebhookGuard`) عن محرك التشفير خلف سمة `MacVerifier`.
 
-في الإنتاج يُفوَّض التحقق التشفيري بالكامل إلى **`WebhookVerifier`** (`HMAC-SHA256` + `subtle::ConstantTimeEq` + `ZeroizeOnDrop`) في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs):
+في الإنتاج يُفوَّض التحقق التشفيري بالكامل إلى **`WebhookVerifier`** (`HMAC-SHA256` + `subtle::ConstantTimeEq` + حجب `Debug` وتصفير `Drop` و **`ZeroizeOnDrop`** للسر ومخزن الـ nonces المعمّى ومفتاح التعمية) في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs):
 
 ```rust
 fn frame_webhook_payload(timestamp: i64, nonce: &str, raw_body: &[u8]) -> Vec<u8> {
@@ -146,6 +146,8 @@ assert!(
 ```
 
 **لماذا يفشل؟** السلسلة `/%5cevil.com` لا تحتوي الحرف `\` حرفيًا قبل فك الترميز، فتجتاز الفحص السطحي؛ لكن فور فك الترميز تصبح `/\evil.com` ويحوّلها المتصفح وفق **WHATWG URL** إلى `//evil.com`.
+
+وفي المدقّق الإنتاجي **`validate_safe_redirect`** ([`protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs)) نُطبّق فك الترميز التكراري حتى 4 طبقات مع حصر رفض علامة `@` (الخام والمفكوكة من `%40`) في **مكوّن السلطة (authority)** وحده قبل `/` و`?` و`#`، فتُرفض محاولات حقن بيانات المستخدم مثل `https://user@host/` و`https://user%40host/` بينما تبقى المسارات والاستعلامات الشرعية مثل `/@alice` و`/reset?email=a@b.com` مقبولة.
 
 ---
 

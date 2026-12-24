@@ -18,5 +18,7 @@ pub mod keyed;
 mod store;
 mod store_ops;
 
-pub use crate::entry::{OccupiedTtlEntry, TtlEntry, VacantTtlEntry};
+pub use crate::entry::{
+    FutureDeadline, OccupiedTtlEntry, TtlEntry, TtlEntryRef, VacantTtlEntry, VacantTtlEntryRef,
+};
 pub use crate::store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};

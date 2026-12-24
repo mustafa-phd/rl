@@ -312,7 +312,7 @@ assert!(
 
 - **الدفاع المعماري في Rust + قاعدة البيانات:**
   1. **التحديث الذرّي بـ CAS (`AtomicU64::compare_exchange_weak`)** في الذاكرة المحلية، أو **`UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`** في قاعدة البيانات (عملية ذرّية واحدة بلا نافذة TOCTOU).
-  2. **مفاتيح التكافؤ (`Idempotency Keys`):** عمود `UNIQUE(tenant_id, idempotency_key)` يمنع الخصم المزدوج عند إعادة المحاولة؛ أما مخزن الذاكرة المحدود بـ `FIFO` (المبني في حزمة `ttl-store` باستخدام `KeyBlinder`/`BlindedKey`) فهو للتوضيح المحلي فقط، وفي الإنتاج يُربط بـ `DB UNIQUE` أو `Redis SET NX EX` بـ `TTL` أطول من نافذة الإعادة (24–72 ساعة).
+  2. **مفاتيح التكافؤ (`Idempotency Keys`):** عمود `UNIQUE(tenant_id, idempotency_key)` يمنع الخصم المزدوج عند إعادة المحاولة؛ أما مخزن الذاكرة المحدود في [`examples/level-06-web-security/src/protocol/concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs) (مع `KeyBlinder`/`BlindedKey` وحجب `Debug` وتصفير `Drop` و **`ZeroizeOnDrop`**) فهو للتوضيح المحلي فقط، وفي الإنتاج يُربط بـ `DB UNIQUE` أو `Redis SET NX EX` بمهلة أطول من نافذة الإعادة (24–72 ساعة).
 
 ### تمهيد تزامن مستقل: `Arc` و`Barrier` و`thread::spawn` وترتيبات `AtomicU64`
 

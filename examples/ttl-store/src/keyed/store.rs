@@ -133,14 +133,6 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
         self.store.evict_one_soonest()
     }
 
-    /// يُخلي السجل المؤقت الحيّ الأقرب انتهاءً الذي يطابق `predicate` (لا يُخلي السجلات الدائمة أبدًا).
-    pub fn evict_soonest_matching<F>(&mut self, predicate: F) -> bool
-    where
-        F: FnMut(&V) -> bool,
-    {
-        self.store.evict_soonest_matching(predicate)
-    }
-
     /// يحتفظ فقط بالسجلات التي تحقق الشرط `f(&mut V) -> bool`.
     pub fn retain<F>(&mut self, mut f: F)
     where
@@ -152,11 +144,6 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     /// يعيد مكرّرًا على جميع القيم المخزّنة حاليًا (بغض النظر عن الساعة).
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.store.values()
-    }
-
-    /// يعيد مكرّرًا على جميع القيم الحية عند اللحظة `now_unix`.
-    pub fn values_live(&self, now_unix: u64) -> impl Iterator<Item = &V> {
-        self.store.values_live(now_unix)
     }
 
     // ---- واجهة المفاتيح الموحّدة (`KeyInput<D>`) ----
@@ -214,24 +201,6 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     pub fn get_mut(&mut self, key: impl KeyInput<D>) -> Option<&mut V> {
         let blinded = key.into_blinded_key(&self.blinder);
         self.store.get_mut(&blinded)
-    }
-
-    /// يعيد مرجعًا قابلًا للتعديل للقيمة فقط إذا كانت حية عند اللحظة `now_unix`.
-    pub fn get_live_mut(&mut self, key: impl KeyInput<D>, now_unix: u64) -> Option<&mut V> {
-        let blinded = key.into_blinded_key(&self.blinder);
-        self.store.get_live_mut(&blinded, now_unix)
-    }
-
-    /// يعيد القيمة مع وقت الانتهاء الاختياري والجيل `(value, expires_at_unix, generation)`.
-    pub fn get_entry(&self, key: impl KeyInput<D>) -> Option<(&V, Option<u64>, u64)> {
-        let blinded = key.into_blinded_key(&self.blinder);
-        self.store.get_entry(&blinded)
-    }
-
-    /// يعيد مرجعًا قابلًا للتعديل للقيمة مع وقت الانتهاء والجيل `(value, expires_at_unix, generation)`.
-    pub fn get_entry_mut(&mut self, key: impl KeyInput<D>) -> Option<(&mut V, Option<u64>, u64)> {
-        let blinded = key.into_blinded_key(&self.blinder);
-        self.store.get_entry_mut(&blinded)
     }
 
     /// يحدّث وقت انتهاء سجل قائم في مكانه دون إعادة تخصيص، ويُرجع رقم الجيل الجديد.

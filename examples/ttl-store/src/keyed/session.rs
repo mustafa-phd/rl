@@ -6,7 +6,7 @@ use zeroize::ZeroizeOnDrop;
 
 use crate::keyed::blinder::KeyDomain;
 use crate::keyed::store::KeyedTtlStore;
-use crate::{OverflowPolicy, TtlEntry};
+use crate::{FutureDeadline, OverflowPolicy, TtlEntry};
 
 /// أخطاء سجل الجلسات المُعمّى ([`BlindedSessionRegistry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,16 +120,15 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), SessionRegistryError> {
-        if ttl_secs == 0 {
-            return Err(SessionRegistryError::InvalidTtl);
-        }
+        let deadline =
+            FutureDeadline::after(now_unix, ttl_secs).ok_or(SessionRegistryError::InvalidTtl)?;
         if token.trim().is_empty() {
             return Err(SessionRegistryError::EmptyToken);
         }
         match self.store.entry_live(token, now_unix) {
             TtlEntry::Occupied(_) => Err(SessionRegistryError::DuplicateToken),
             TtlEntry::Vacant(vac) => {
-                vac.insert(claims, now_unix.saturating_add(ttl_secs))
+                vac.insert_deadline(claims, deadline)
                     .map_err(|_| SessionRegistryError::CapacityExceeded)?;
                 Ok(())
             }

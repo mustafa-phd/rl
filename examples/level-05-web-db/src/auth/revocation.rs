@@ -7,6 +7,7 @@ use thiserror::Error;
 use token_primitives::{DEFAULT_JWT_MAX_LEEWAY_SECS, JwtError};
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use zeroize::ZeroizeOnDrop;
 
 /// أخطاء قائمة إلغاء الرموز (`jti` Denylist).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -108,6 +109,23 @@ impl RevocationState {
                 .map_or(retain_until_unix, |prev| prev.max(retain_until_unix)),
         );
     }
+
+    #[inline]
+    fn clear_expired_temporary_saturation(&mut self, now_unix: u64) {
+        if !self.permanent_saturated
+            && let Some(until) = self.saturated_until_unix
+            && now_unix >= until
+        {
+            self.saturated_until_unix = None;
+        }
+    }
+
+    #[inline]
+    fn prune_expired_and_clear_saturation(&mut self, now_unix: u64) -> usize {
+        let removed = self.store.prune_expired(now_unix);
+        self.clear_expired_temporary_saturation(now_unix);
+        removed
+    }
 }
 
 /// قائمة رفض في الذاكرة مفهرسة ببصمة معرّف الرمز `jti` (`BlindedKey<JwtRevocationDomain>`)
@@ -122,6 +140,19 @@ pub struct RevocationList {
     /// السقف الأقصى لهامش انحراف الساعة المضاف تلقائيًا لوقت انتهاء الرمز (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`).
     max_leeway_secs: u64,
 }
+
+impl Drop for RevocationList {
+    fn drop(&mut self) {
+        // Dropping every `BlindedKey` in `store` triggers `BlindedKey`'s `ZeroizeOnDrop`,
+        // and `self.blinder` (`KeyBlinder`) automatically zeroizes its HMAC key on drop.
+        match self.state.get_mut() {
+            Ok(state) => state.store.clear(),
+            Err(poisoned) => poisoned.into_inner().store.clear(),
+        }
+    }
+}
+
+impl ZeroizeOnDrop for RevocationList {}
 
 impl RevocationList {
     /// ينشئ قائمة إلغاء فارغة بهامش الاحتفاظ الافتراضي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) دون `panic!`.
@@ -215,7 +246,9 @@ impl RevocationList {
         let blinded = self.blinder.blind(jti.as_ref());
         let mut guard = self.write_state();
         if guard.store.len() >= guard.store.max_entries() && guard.store.get(&blinded).is_none() {
-            guard.store.prune_expired(now_unix);
+            guard.prune_expired_and_clear_saturation(now_unix);
+        } else {
+            guard.clear_expired_temporary_saturation(now_unix);
         }
         if guard.store.insert_permanent(blinded, ()).is_err() {
             guard.permanent_saturated = true;
@@ -240,13 +273,20 @@ impl RevocationList {
 
     fn revoke_until_inner(&self, jti: &str, expires_at_unix: u64, prune_now_unix: Option<u64>) {
         let retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs);
+        if let Some(now_unix) = prune_now_unix
+            && retain_until_unix <= now_unix
+        {
+            return;
+        }
         let blinded = self.blinder.blind(jti);
         let mut guard = self.write_state();
-        if let Some(now_unix) = prune_now_unix
-            && guard.store.len() >= guard.store.max_entries()
-            && guard.store.get(&blinded).is_none()
-        {
-            guard.store.prune_expired(now_unix);
+        if let Some(now_unix) = prune_now_unix {
+            if guard.store.len() >= guard.store.max_entries() && guard.store.get(&blinded).is_none()
+            {
+                guard.prune_expired_and_clear_saturation(now_unix);
+            } else {
+                guard.clear_expired_temporary_saturation(now_unix);
+            }
         }
         match guard.store.entry(blinded) {
             TtlEntry::Occupied(mut occ) => {
@@ -256,7 +296,6 @@ impl RevocationList {
                         occ.update_expiry(Some(merged));
                     }
                 }
-                return;
             }
             TtlEntry::Vacant(vac) => {
                 if vac.insert((), retain_until_unix).is_err() {
@@ -302,13 +341,7 @@ impl RevocationList {
     /// `now_unix >= saturated_until_unix` ما لم يحدث تشبّع دائم، ويعيد عدد القيود التي أُزيلت.
     pub fn prune_expired(&self, now_unix: u64) -> usize {
         let mut guard = self.write_state();
-        let removed = guard.store.prune_expired(now_unix);
-        if !guard.permanent_saturated
-            && let Some(until) = guard.saturated_until_unix
-            && now_unix >= until
-        {
-            guard.saturated_until_unix = None;
-        }
+        let removed = guard.prune_expired_and_clear_saturation(now_unix);
         self.sync_fast_state(&guard);
         removed
     }
@@ -479,5 +512,70 @@ mod tests {
         assert!(list.is_saturated());
         assert!(list.is_revoked("jti-unseen"));
         assert!(list.is_revoked_at("jti-unseen", u64::MAX));
+    }
+
+    #[test]
+    fn revocation_list_implements_zeroize_on_drop() {
+        rl_test_utils::assert_zeroize_on_drop::<RevocationList>();
+    }
+
+    #[test]
+    fn expired_jti_revocation_is_ignored_without_consuming_capacity_or_saturating() {
+        let leeway = DEFAULT_JWT_MAX_LEEWAY_SECS;
+
+        // 1) Empty store: expired jti consumes zero slots.
+        let empty = RevocationList::try_with_max_entries(2).unwrap();
+        empty.revoke_until_at("jti-expired-exact", 1_000, 1_000 + leeway);
+        empty.revoke_until_at("jti-expired-past", 900, 1_000 + leeway);
+        assert!(empty.is_empty());
+        assert!(!empty.is_saturated());
+        assert!(!empty.is_revoked("jti-expired-exact"));
+
+        // 2) Full store: expired jti must NOT set SATURATED_BIT or block valid tokens.
+        let full = RevocationList::try_with_max_entries(1).unwrap();
+        full.revoke_until_at("jti-live", 2_000, 1_000);
+        assert_eq!(full.len(), 1);
+        full.revoke_until_at("jti-expired", 1_000, 1_000 + leeway);
+        assert!(!full.is_saturated());
+        assert_eq!(full.len(), 1);
+        assert!(!full.is_revoked_at("jti-valid-other", 1_000 + leeway));
+
+        // 3) Zero-capacity store: expired jti is a no-op, while live jti still saturates.
+        let zero = RevocationList::try_with_max_entries(0).unwrap();
+        zero.revoke_until_at("jti-expired", 500, 500 + leeway);
+        assert!(!zero.is_saturated());
+        zero.revoke_until_at("jti-live", 2_000, 1_000);
+        assert!(zero.is_saturated());
+    }
+
+    #[test]
+    fn temporary_saturation_recovers_via_revoke_until_at_and_revoke_at() {
+        let leeway = DEFAULT_JWT_MAX_LEEWAY_SECS;
+
+        // Recovery via revoke_until_at on a full store and on an occupied entry.
+        let list = RevocationList::try_with_max_entries(1).unwrap();
+        list.revoke_until_at("jti-1", 1_000, 900);
+        list.revoke_until_at("jti-dropped", 1_200, 950);
+        assert!(list.is_saturated());
+
+        // Re-revoking existing jti-1 after watermark clears temporary saturation and syncs fast_state.
+        let watermark = 1_200 + leeway;
+        list.revoke_until_at("jti-1", 2_000, watermark);
+        assert!(!list.is_saturated());
+        assert!(!list.is_revoked_at("jti-unrelated", watermark));
+        assert!(list.is_revoked_at("jti-1", watermark));
+
+        // Recovery via revoke_at after watermark on a non-full store.
+        let list2 = RevocationList::try_with_max_entries(1).unwrap();
+        list2.revoke_until_at("tmp-1", 1_000, 900);
+        list2.revoke_until_at("tmp-dropped", 1_200, 950);
+        assert!(list2.is_saturated());
+        assert_eq!(list2.prune_expired(1_000 + leeway), 1);
+        assert_eq!(list2.len(), 0);
+        assert!(list2.is_saturated());
+        list2.revoke_at("perm-1", watermark);
+        assert!(!list2.is_saturated());
+        assert!(list2.is_revoked("perm-1"));
+        assert!(!list2.is_revoked("other-valid"));
     }
 }

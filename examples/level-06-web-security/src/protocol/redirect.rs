@@ -97,7 +97,8 @@ pub fn validate_safe_redirect_with_ports<'a>(
     let Some((scheme, rest)) = target.split_once("://") else {
         return Err(RedirectError::UnsafeRedirect);
     };
-    if !scheme.eq_ignore_ascii_case("https") || rest.contains('@') {
+    let raw_authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if !scheme.eq_ignore_ascii_case("https") || raw_authority.contains('@') {
         return Err(RedirectError::UnsafeRedirect);
     }
 

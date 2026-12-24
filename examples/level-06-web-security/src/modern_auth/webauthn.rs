@@ -14,7 +14,7 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::CanonicalEd25519Key;
 use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{OverflowPolicy, TtlEntry};
+use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد تحدّيات `WebAuthn` المعلّقة قبل التفعيل.
@@ -25,6 +25,12 @@ pub const DEFAULT_MAX_CREDENTIALS: usize = 10_000;
 
 /// المهلة الافتراضية لصلاحية تحدّي `WebAuthn` بالثواني (`5` دقائق).
 pub const DEFAULT_CHALLENGE_TTL_SECS: u64 = 300;
+
+/// السقف الأقصى لحجم `clientDataJSON` بالبايت قبل تحليل JSON لمنع استهلاك الذاكرة (`8 KiB`).
+pub const MAX_CLIENT_DATA_JSON_BYTES: usize = 8 * 1024;
+
+/// السقف الأقصى لحجم `authenticatorData` بالبايت قبل التخصيص أو التحقق (`16 KiB`).
+pub const MAX_AUTHENTICATOR_DATA_BYTES: usize = 16 * 1024;
 
 /// أخطاء التحقق من تأكيدات `WebAuthn` / `Passkeys`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -347,18 +353,19 @@ impl WebAuthnVerifier {
     }
 
     /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بمعرّف المستخدم المتوقَّع وسياسة `require_uv`
-    /// بمهلة صلاحية افتراضية.
+    /// بمهلة صلاحية افتراضية باستخدام ساعة النظام الحقيقية.
     pub fn issue_challenge(
         &mut self,
         challenge: &str,
         expected_user_id: u64,
         require_uv: bool,
     ) -> Result<(), WebAuthnError> {
+        let now_unix = crate::modern_auth::current_unix_secs().ok_or(WebAuthnError::InvalidTtl)?;
         self.issue_challenge_at(
             challenge,
             expected_user_id,
             require_uv,
-            0,
+            now_unix,
             DEFAULT_CHALLENGE_TTL_SECS,
         )
     }
@@ -372,21 +379,20 @@ impl WebAuthnVerifier {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), WebAuthnError> {
-        if ttl_secs == 0 {
-            return Err(WebAuthnError::InvalidTtl);
-        }
+        let deadline =
+            FutureDeadline::after(now_unix, ttl_secs).ok_or(WebAuthnError::InvalidTtl)?;
         if challenge.trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
         }
         match self.pending_challenges.entry_live(challenge, now_unix) {
             TtlEntry::Occupied(_) => Err(WebAuthnError::DuplicateChallenge),
             TtlEntry::Vacant(vac) => {
-                vac.insert(
+                vac.insert_deadline(
                     PendingChallenge {
                         expected_user_id,
                         require_uv,
                     },
-                    now_unix.saturating_add(ttl_secs),
+                    deadline,
                 )
                 .map_err(|_| WebAuthnError::CapacityExceeded)?;
                 Ok(())
@@ -416,7 +422,9 @@ impl WebAuthnVerifier {
 
     /// يتحقق من تأكيد `WebAuthn` ويحدّث `last_sign_count` عند النجاح، أو يجمّد المفتاح عند اشتباه الاستنساخ.
     pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
-        self.verify_assertion_at(input, 0)
+        let now_unix = crate::modern_auth::current_unix_secs()
+            .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
+        self.verify_assertion_at(input, now_unix)
     }
 
     /// يتحقق من تأكيد `WebAuthn` عند اللحظة `now_unix` مع رفض التحدّيات المنتهية صلاحيتها.
@@ -430,6 +438,14 @@ impl WebAuthnVerifier {
             .pending_challenges
             .remove_live(input.challenge, now_unix)
             .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
+
+        // 1b. فرض سقوف الحجم قبل فك JSON أو تخصيص الذاكرة لمنع استنزاف الذاكرة (Memory DoS)
+        if input.client_data_json.len() > MAX_CLIENT_DATA_JSON_BYTES {
+            return Err(WebAuthnError::MalformedClientData);
+        }
+        if input.authenticator_data.len() > MAX_AUTHENTICATOR_DATA_BYTES {
+            return Err(WebAuthnError::MalformedAuthenticatorData);
+        }
 
         // 2. فك وربط clientDataJSON (type, challenge, origin) والتحقق الحرفي من الأصل
         let client_data: CollectedClientData<'_> =

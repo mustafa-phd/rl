@@ -1903,3 +1903,45 @@ async fn jwks_verifier_enforces_allowed_jku_hosts_policy() {
     }
     assert_eq!(verifier.provider().fetch_count(), 0);
 }
+
+#[test]
+fn revocation_list_expired_jti_does_not_block_valid_jwt_and_recovers_via_write_path() {
+    let key = Hs256Key::new([0x42; 32]);
+    let list = RevocationList::try_with_max_entries(1).unwrap();
+    let leeway = DEFAULT_JWT_MAX_LEEWAY_SECS;
+    let now = 1_700_000_500;
+
+    let valid_claims = JwtClaims {
+        sub: "alice".to_string(),
+        iss: "https://auth.example.test".to_string(),
+        aud: Audience::Single("level-05-api".to_string()),
+        jti: Some("jti-valid-live".to_string()),
+        iat: Some(now - 10),
+        exp: now + 300,
+        nbf: Some(now - 10),
+    };
+    let valid_token = sign_jwt_hs256(&key, &valid_claims).unwrap();
+    let policy = sample_jwt_policy(now);
+
+    // Fill the 1-slot revocation store with an active jti.
+    list.revoke_until_at("jti-active", now + 200, now);
+    // Revoking an already-expired jti must not saturate the list or reject valid_token.
+    list.revoke_until_at("jti-already-expired", now - leeway, now);
+    assert!(!list.is_saturated());
+    assert!(verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &policy, &list).is_ok());
+
+    // Overflow with a live jti -> temporarily saturates until watermark, rejecting valid_token.
+    let overflow_exp = now + 100;
+    list.revoke_until_at("jti-overflow", overflow_exp, now);
+    assert!(list.is_saturated());
+    assert!(verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &policy, &list).is_err());
+
+    // Once now advances to overflow_exp + leeway, a subsequent revoke_until_at clears saturation.
+    let after_watermark = overflow_exp + leeway;
+    list.revoke_until_at("jti-active", after_watermark + 50, after_watermark);
+    assert!(!list.is_saturated());
+    let later_policy = sample_jwt_policy(after_watermark);
+    assert!(
+        verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &later_policy, &list).is_ok()
+    );
+}

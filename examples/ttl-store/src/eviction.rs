@@ -53,6 +53,19 @@ pub(crate) fn is_live_slot_expiry<K, V>(slots: &[StoredEntry<K, V>], item: &Expi
 }
 
 #[inline]
+pub(crate) fn pop_soonest_live_slot_in<K, V>(
+    slots: &[StoredEntry<K, V>],
+    expiry_queue: &mut BinaryHeap<Reverse<ExpiryEntry>>,
+) -> Option<usize> {
+    while let Some(Reverse(candidate)) = expiry_queue.pop() {
+        if is_live_slot_expiry(slots, &candidate) {
+            return Some(candidate.slot);
+        }
+    }
+    None
+}
+
+#[inline]
 pub(crate) fn pop_stale_heap_top_in<K, V>(
     slots: &[StoredEntry<K, V>],
     expiry_queue: &mut BinaryHeap<Reverse<ExpiryEntry>>,
@@ -94,12 +107,14 @@ pub(crate) fn remove_index_entry_in<K, V>(
 
 /// حارس RAII صفريّ `unsafe` يعيد إدراج مدخلات كومة الانتهاء المؤجَّلة والمدخل قيد الفحص
 /// إلى `expiry_queue` سواء عند الخروج الطبيعي أو عند فك المكدس (`unwind`) إثر هلع في `predicate`.
+#[cfg(test)]
 pub(crate) struct RestoreHeapGuard<'a> {
     pub(crate) expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
     pub(crate) in_flight: Option<Reverse<ExpiryEntry>>,
     pub(crate) deferred: Vec<Reverse<ExpiryEntry>>,
 }
 
+#[cfg(test)]
 impl<'a> RestoreHeapGuard<'a> {
     #[inline]
     pub(crate) fn new(expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>) -> Self {
@@ -111,6 +126,7 @@ impl<'a> RestoreHeapGuard<'a> {
     }
 }
 
+#[cfg(test)]
 impl Drop for RestoreHeapGuard<'_> {
     fn drop(&mut self) {
         if let Some(entry) = self.in_flight.take() {

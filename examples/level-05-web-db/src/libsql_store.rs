@@ -371,6 +371,41 @@ impl LibsqlStore {
         .await
     }
 
+    /// جلب عنصر بالمعرّف مقيَّدًا بالمالك (`role = ?2`) على مستوى SQL لمنع ثغرة BOLA وتعداد المعرّفات.
+    pub async fn get_by_id_for_owner(
+        &self,
+        id: i64,
+        owner: &str,
+    ) -> Result<Option<Item>, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, name, role FROM items WHERE id = ?1 AND role = ?2",
+                    params![id, owner],
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => Ok(Some(Item {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    role: row.get(2)?,
+                })),
+                None => Ok(None),
+            }
+        })
+        .await
+    }
+
+    /// فحص جاهزية اتصال قاعدة البيانات بزمن ثابت `O(1)` (`SELECT 1`) دون مسح أي جدول.
+    pub async fn ping(&self) -> Result<(), LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn.query("SELECT 1", ()).await?;
+            let _ = rows.next().await?;
+            Ok(())
+        })
+        .await
+    }
+
     /// البحث بالاسم باستخدام استعلام معلَّم آمن ضد حقن SQL.
     pub async fn find_by_name(&self, name: &str) -> Result<Option<Item>, LibsqlError> {
         self.with_connection(async |conn| {
@@ -982,5 +1017,43 @@ mod tests {
             matches!(store_err, LibsqlError::PoolClosed),
             "expected LibsqlError::PoolClosed from LibsqlStore::count_items, got: {store_err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn ping_runs_select_1_on_empty_and_populated_tables() {
+        let store = LibsqlStore::open_in_memory().await.unwrap();
+        let before = store.query_count();
+        store.ping().await.unwrap();
+        assert_eq!(store.query_count() - before, 1);
+
+        store.insert_item("item-1", "alice").await.unwrap();
+        store.insert_item("item-2", "bob").await.unwrap();
+        let before_pop = store.query_count();
+        store.ping().await.unwrap();
+        assert_eq!(store.query_count() - before_pop, 1);
+    }
+
+    #[tokio::test]
+    async fn get_by_id_for_owner_enforces_owner_predicate_in_sql() {
+        let store = LibsqlStore::open_in_memory().await.unwrap();
+        let alice_item = store
+            .insert_item_returning("secret-note", "alice")
+            .await
+            .unwrap();
+
+        let owner_hit = store
+            .get_by_id_for_owner(alice_item.id, "alice")
+            .await
+            .unwrap();
+        assert_eq!(owner_hit, Some(alice_item.clone()));
+
+        let foreign_miss = store
+            .get_by_id_for_owner(alice_item.id, "bob")
+            .await
+            .unwrap();
+        assert_eq!(foreign_miss, None);
+
+        let missing_id = store.get_by_id_for_owner(999_999, "alice").await.unwrap();
+        assert_eq!(missing_id, None);
     }
 }
