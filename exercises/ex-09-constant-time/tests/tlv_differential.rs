@@ -151,10 +151,31 @@ fn gateway_uses_short_circuit_eq(gateway_body: &ex_guard_kit::FnBody<'_>) -> boo
     )
 }
 
+fn eq_guard_uses_short_circuit(ct_eq_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    ct_eq_body.has_short_circuit_on_params(&[])
+}
+
+fn select_guard_has_forbidden_branching(ct_select_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    ct_select_body.has_branch() || ct_select_body.has_index_or_loop_or_bool_combinator()
+}
+
+fn pkce_uses_short_circuit(pkce_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    pkce_body.has_short_circuit_on_params(&["ct_eq", "constant_time_eq"])
+}
+
+fn pkce_has_constant_time_impl(pkce_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    let delegates_to_ct_eq =
+        pkce_body.contains_call("ct_eq") || pkce_body.contains_call("constant_time_eq");
+    let inline_ct = pkce_body.has_bitwise_op("^")
+        && (pkce_body.has_bitwise_op("|") || pkce_body.has_bitwise_op("|="))
+        && pkce_body.contains_call("black_box");
+    delegates_to_ct_eq || inline_ct
+}
+
 fn assert_gateway_anti_shortcut_invariants(gateway_body: &ex_guard_kit::FnBody<'_>) {
     assert!(
         !gateway_uses_short_circuit_eq(gateway_body),
-        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()`) على وسم MAC أو بصمة PKCE"
+        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `.ne()` أو `.cmp()` أو `.partial_cmp()` أو `PartialEq::eq`/`ne` أو `Ord::cmp` أو `PartialOrd::partial_cmp` أو `.all()` أو `.any()` أو `.try_for_each()` أو `.try_fold()` أو `.find()` أو `.position()`) على وسم MAC أو بصمة PKCE"
     );
 
     let ct_eq_calls =
@@ -175,17 +196,14 @@ fn assert_anti_shortcut_invariants() {
         .expect("جميع كتل unsafe في src/lib.rs يجب أن يسبقها تعليق `// SAFETY:` متصل");
     let lib_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&lib_raw);
 
-    // 1) ct_eq: منع a == b والاختصارات القصيرة الدائرة والخروج المبكر، وإلزام التراكم البتّي + black_box
+    // 1) ct_eq: منع a == b والاختصارات القصيرة الدائرة (بما في ذلك الأسماء البديلة وإعادة الإسناد) والخروج المبكر، وإلزام التراكم البتّي + black_box
     let ct_eq_body = lib_parsed
         .fn_body("ct_eq")
         .expect("تعذّر العثور على الدالة ct_eq في src/lib.rs");
-    for param in ct_eq_body.param_names() {
-        assert!(
-            !ct_eq_body.has_equality_on_ident(&param, false)
-                && !ct_eq_body.has_short_circuit_method_on_ident(&param, false),
-            "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة على المعامل `{param}` مثل `==` أو `.eq()` أو `.all()`"
-        );
-    }
+    assert!(
+        !eq_guard_uses_short_circuit(&ct_eq_body),
+        "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `.ne()` أو `.cmp()` أو `.partial_cmp()` أو `.all()` أو `.any()` أو `.try_for_each()` أو `.try_fold()` أو `.find()` أو `.position()`) على المعاملات أو أسمائها البديلة"
+    );
     assert!(
         !ct_eq_body.has_loop_early_exit(),
         "ct_eq يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break`) داخل حلقة المقارنة"
@@ -197,13 +215,13 @@ fn assert_anti_shortcut_invariants() {
         "ct_eq يجب أن تستخدم تراكمًا بتّيًا (`^` و `|`) مع `black_box` عبر جميع البايتات"
     );
 
-    // 2) ct_select: منع أي تفرّع شرطي أو فهرسة أو حلقة أو رابط منطقي قصير الدائرة وإلزام القناع البتّي + black_box
+    // 2) ct_select: منع أي تفرّع شرطي أو فهرسة أو حلقة أو رابط منطقي قصير الدائرة أو bool::then/then_some أو .get() وإلزام القناع البتّي + black_box
     let ct_select_body = lib_parsed
         .fn_body("ct_select")
         .expect("تعذّر العثور على الدالة ct_select في src/lib.rs");
     assert!(
-        !ct_select_body.has_branch() && !ct_select_body.has_index_or_loop_or_bool_combinator(),
-        "ct_select يجب أن تكون بلا تفرّع شرطي (`if`/`match`) وبلا فهرسة مصفوفة أو حلقات أو `&&`/`||`"
+        !select_guard_has_forbidden_branching(&ct_select_body),
+        "ct_select يجب أن تكون بلا تفرّع شرطي (`if`/`match`) وبلا فهرسة مصفوفة/شريحة (`[]`/`.get()`/`.get_unchecked()`/`.first()`/`.last()`/`.split_at()`) أو حلقات أو `&&`/`||` أو `bool::then`/`bool::then_some`"
     );
     assert!(
         (ct_select_body.has_bitwise_op("&")
@@ -254,24 +272,17 @@ fn assert_anti_shortcut_invariants() {
     let pkce_body = tokens_parsed
         .fn_body("ct_verify_pkce_s256_digest")
         .expect("تعذّر العثور على الدالة ct_verify_pkce_s256_digest في src/tokens.rs");
-    for param in pkce_body.param_names() {
-        assert!(
-            !pkce_body.has_equality_on_ident(&param, false)
-                && !pkce_body.has_short_circuit_method_on_ident(&param, false),
-            "ct_verify_pkce_s256_digest يجب ألا تستخدم مقارنة قصيرة الدائرة على المعامل `{param}`"
-        );
-    }
+    assert!(
+        !pkce_uses_short_circuit(&pkce_body),
+        "ct_verify_pkce_s256_digest يجب ألا تستخدم مقارنة قصيرة الدائرة على المعاملات أو أسمائها البديلة"
+    );
     assert!(
         !pkce_body.has_loop_early_exit(),
         "ct_verify_pkce_s256_digest يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break`) داخل حلقة"
     );
-    let delegates_to_ct_eq = pkce_body.contains_call("ct_eq");
-    let inline_ct = pkce_body.has_bitwise_op("^")
-        && (pkce_body.has_bitwise_op("|") || pkce_body.has_bitwise_op("|="))
-        && pkce_body.contains_call("black_box");
     assert!(
-        delegates_to_ct_eq || inline_ct,
-        "ct_verify_pkce_s256_digest يجب أن تفوّض إلى `ct_eq` أو تنفّذ تراكمًا بتّيًا (`^` و `|`) مع `black_box`"
+        pkce_has_constant_time_impl(&pkce_body),
+        "ct_verify_pkce_s256_digest يجب أن تفوّض إلى `ct_eq` أو `SecretBuf::constant_time_eq` أو تنفّذ تراكمًا بتّيًا (`^` و `|`) مع `black_box`"
     );
 
     // 4ب) pae_encode في src/tokens.rs: إلزام حساب الطول المفحوص ضد الفيضان والتخصيص المسبق
@@ -298,6 +309,7 @@ fn tlv_differential_matches_reference_oracle() {
 #[test]
 fn anti_shortcut_invariants_hold() {
     assert_pae_encode_guard_self_tests();
+    assert_ct_guard_self_tests();
     assert_anti_shortcut_invariants();
 }
 
@@ -416,6 +428,28 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
             r#"
                 let (tag, _) = (compute_educational_gateway_tag(hybrid.session_key, &transcript), 0u8);
                 if tag != mac { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "Expr::Assign pre-declared mutable local secret comparison",
+            r#"
+                let mut expected_mac = [0u8; 32];
+                expected_mac = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if expected_mac != mac { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "tag.ne(mac)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if tag.ne(mac) { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "Ord::cmp(&tag, mac)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if std::cmp::Ord::cmp(&tag, mac).is_ne() { return Err(GatewayError::AuthenticationFailed); }
             "#,
         ),
     ];
@@ -569,4 +603,249 @@ fn assert_pae_encode_guard_self_tests() {
         );
         assert_pae_encode_anti_shortcut_invariants(&parsed.as_body());
     }
+}
+
+fn assert_ct_guard_self_tests() {
+    // 1) ct_eq: رفض الأسماء البديلة، وإعادة الإسناد، وجميع أساليب المقارنة والمكررات قصيرة الدائرة
+    let ct_eq_unsafe = [
+        (
+            "local alias chain",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { let x = a; let y = b; x == y }",
+        ),
+        (
+            "Expr::Assign alias",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { let mut x: &[u8] = &[]; x = a; x != b }",
+        ),
+        (
+            "slice .ne()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { !a.ne(b) }",
+        ),
+        (
+            "PartialEq::ne",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { !PartialEq::ne(a, b) }",
+        ),
+        (
+            "slice .cmp()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.cmp(b).is_eq() }",
+        ),
+        (
+            "Ord::cmp",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { Ord::cmp(a, b).is_eq() }",
+        ),
+        (
+            "slice .partial_cmp()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.partial_cmp(b) == Some(std::cmp::Ordering::Equal) }",
+        ),
+        (
+            "PartialOrd::partial_cmp",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { PartialOrd::partial_cmp(a, b).is_some() }",
+        ),
+        (
+            "iterator .try_for_each()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).try_for_each(|(x, y)| if x == y { Ok(()) } else { Err(()) }).is_ok() }",
+        ),
+        (
+            "iterator .try_fold()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).try_fold((), |_, (x, y)| if x == y { Some(()) } else { None }).is_some() }",
+        ),
+        (
+            "iterator .find()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).find(|(x, y)| x != y).is_none() }",
+        ),
+        (
+            "iterator .position()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).position(|(x, y)| x != y).is_none() }",
+        ),
+    ];
+    for (label, src) in ct_eq_unsafe {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed.fn_body("ct_eq").expect("ct_eq body");
+        assert!(
+            eq_guard_uses_short_circuit(&body),
+            "unsafe ct_eq snippet `{label}` must be rejected"
+        );
+    }
+
+    let ct_eq_safe = r#"
+    pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for i in 0..a.len() {
+            diff |= a[i] ^ b[i];
+        }
+        std::hint::black_box(diff) == 0
+    }
+    "#;
+    let parsed_ct_eq_safe = ex_guard_kit::ParsedSource::parse_or_panic(ct_eq_safe);
+    assert!(
+        !eq_guard_uses_short_circuit(&parsed_ct_eq_safe.fn_body("ct_eq").unwrap()),
+        "valid constant-time ct_eq with .len() check and bitwise loop must pass"
+    );
+
+    // 2) ct_select: رفض bool::then/then_some وأساليب الفهرسة والتقطيع .get/.get_unchecked/.first/.last/.split_at
+    let ct_select_unsafe = [
+        (
+            "choice.then_some(a)",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { (choice & 1 == 1).then_some(a).unwrap_or(b) }",
+        ),
+        (
+            "choice.then(|| a)",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { (choice & 1 == 1).then(|| a).unwrap_or(b) }",
+        ),
+        (
+            "bool::then_some",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { bool::then_some(choice & 1 == 1, a).unwrap_or(b) }",
+        ),
+        (
+            "[b, a].get(idx)",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { *[b, a].get((choice & 1) as usize).unwrap() }",
+        ),
+        (
+            "[b, a].get_unchecked(idx)",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { *[b, a].get_unchecked((choice & 1) as usize) }",
+        ),
+        (
+            "[b, a].first()",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { *[b, a].first().unwrap() }",
+        ),
+        (
+            "[b, a].last()",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { *[b, a].last().unwrap() }",
+        ),
+        (
+            "[b, a].split_at(idx)",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { let (_, right) = [b, a].split_at((choice & 1) as usize); right[0] }",
+        ),
+    ];
+    for (label, src) in ct_select_unsafe {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed.fn_body("ct_select").expect("ct_select body");
+        assert!(
+            select_guard_has_forbidden_branching(&body),
+            "unsafe ct_select snippet `{label}` must be rejected"
+        );
+    }
+
+    let ct_select_safe = r#"
+    pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+        let mask = 0u8.wrapping_sub(std::hint::black_box(choice & 1));
+        (a & mask) | (b & !mask)
+    }
+    "#;
+    let parsed_ct_select_safe = ex_guard_kit::ParsedSource::parse_or_panic(ct_select_safe);
+    assert!(
+        !select_guard_has_forbidden_branching(&parsed_ct_select_safe.fn_body("ct_select").unwrap()),
+        "valid branchless bitwise mask ct_select with black_box must pass"
+    );
+
+    // 3) ct_verify_pkce_s256_digest: قبول SecretBuf::constant_time_eq و ct_eq ورفض الاختصارات
+    let pkce_safe_cases = [
+        (
+            "delegates to SecretBuf::constant_time_eq method",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                let lhs = crate::SecretBuf::new(*computed_digest);
+                let rhs = crate::SecretBuf::new(*expected_digest);
+                lhs.constant_time_eq(&rhs)
+            }
+            "#,
+        ),
+        (
+            "delegates to SecretBuf::constant_time_eq UFCS",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                crate::SecretBuf::constant_time_eq(
+                    &crate::SecretBuf::new(*computed_digest),
+                    &crate::SecretBuf::new(*expected_digest),
+                )
+            }
+            "#,
+        ),
+        (
+            "delegates to ct_eq",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                crate::ct_eq(computed_digest, expected_digest)
+            }
+            "#,
+        ),
+    ];
+    for (label, src) in pkce_safe_cases {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed
+            .fn_body("ct_verify_pkce_s256_digest")
+            .expect("pkce body");
+        assert!(
+            !pkce_uses_short_circuit(&body) && pkce_has_constant_time_impl(&body),
+            "valid PKCE snippet `{label}` must be accepted"
+        );
+    }
+
+    let pkce_unsafe_cases = [
+        (
+            "local alias bypass",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                let x = computed_digest;
+                let y = expected_digest;
+                x == y
+            }
+            "#,
+        ),
+        (
+            "PartialEq::ne bypass",
+            r#"
+            pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+                !PartialEq::ne(computed_digest, expected_digest)
+            }
+            "#,
+        ),
+    ];
+    for (label, src) in pkce_unsafe_cases {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed
+            .fn_body("ct_verify_pkce_s256_digest")
+            .expect("pkce body");
+        assert!(
+            pkce_uses_short_circuit(&body),
+            "unsafe PKCE snippet `{label}` must be rejected"
+        );
+    }
+
+    // 4) verify_gateway_packet: رفض Expr::Assign الملوّث وقبول تطهير التلوّث بإسناد غير سري
+    let gateway_assign_unsafe = ex_guard_kit::ParsedBlock::parse(
+        r#"
+        let mut expected_mac = [0u8; 32];
+        expected_mac = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+        if expected_mac != mac {
+            return Err(GatewayError::AuthenticationFailed);
+        }
+        "#,
+    )
+    .expect("تحليل عيّنة Expr::Assign غير الآمنة");
+    assert!(
+        gateway_uses_short_circuit_eq(&gateway_assign_unsafe.as_body()),
+        "Expr::Assign tainting expected_mac must be rejected"
+    );
+
+    let gateway_assign_cleared_safe = ex_guard_kit::ParsedBlock::parse(
+        r#"
+        let mut scratch = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+        let mac_ok = ct_eq(&scratch, mac);
+        scratch = [0u8; 32];
+        if scratch == [0u8; 32] {
+            let _ = mac_ok;
+        }
+        if !ct_eq(pkce, policy.expected_pkce_digest) {
+            return Err(GatewayError::PkceMismatch);
+        }
+        "#,
+    )
+    .expect("تحليل عيّنة تطهير التلوّث عبر Expr::Assign");
+    assert!(
+        !gateway_uses_short_circuit_eq(&gateway_assign_cleared_safe.as_body()),
+        "reassigning a mutable local with a non-secret value must clear taint"
+    );
 }

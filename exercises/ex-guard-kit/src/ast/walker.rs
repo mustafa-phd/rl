@@ -23,6 +23,7 @@ use super::{FnBody, ImplQuery, type_root_ident};
 #[derive(Default)]
 pub(super) struct ScopeStack {
     entries: Vec<(String, bool)>,
+    scope_checkpoints: Vec<usize>,
 }
 
 /// حارس RAII يقتطع [`ScopeStack`] عند الخروج من النطاق في زمن O(1) حتى مع العودة المبكرة.
@@ -35,21 +36,50 @@ impl ScopeStack {
     pub(super) fn new() -> Self {
         Self {
             entries: Vec::new(),
+            scope_checkpoints: vec![0],
         }
     }
 
     /// يفتح نطاقًا متداخلًا جديدًا يعيد الحالة تلقائيًا عند سقوط [`ScopeGuard`].
     pub(super) fn push_scope(&mut self) -> ScopeGuard<'_> {
         let checkpoint = self.entries.len();
+        self.scope_checkpoints.push(checkpoint);
         ScopeGuard {
             stack: self,
             checkpoint,
         }
     }
 
+    fn current_checkpoint(&self) -> usize {
+        self.scope_checkpoints.last().copied().unwrap_or(0)
+    }
+
     /// يسجّل ربطًا جديدًا في قمة المكدس (`true` للربط النشط، `false` للتظليل).
     pub(super) fn bind(&mut self, name: String, active: bool) {
         self.entries.push((name, active));
+    }
+
+    /// يحدّث حالة التلوّث لمتغيّر مُعاد تعيينه (`Expr::Assign`):
+    /// - عند التلويث (`active == true`) يحدّث أقرب ربط موجود في مكانه حتى ينفذ التلوّث خارج الكتل/الفروع.
+    /// - عند التطهير (`active == false`) يحدّث في مكانه إن كان الربط في النطاق الحالي،
+    ///   وإلا يضيف تظليلًا موضعيًا داخل النطاق الحالي حتى لا يُطهَّر المتغيّر الخارجي عبر فرع شرطي.
+    pub(super) fn assign(&mut self, name: &str, active: bool) {
+        let current_cp = self.current_checkpoint();
+        if let Some((idx, (_, entry_active))) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find(|(_, (entry_name, _))| entry_name == name)
+        {
+            if active || idx >= current_cp {
+                *entry_active = active;
+            } else {
+                self.entries.push((name.to_string(), false));
+            }
+        } else {
+            self.entries.push((name.to_string(), active));
+        }
     }
 
     /// يتحقق مما إذا كان المعرّف نشطًا حاليًا وفق أحدث ربط غير مظلَّل في المكدس.
@@ -80,6 +110,7 @@ impl DerefMut for ScopeGuard<'_> {
 impl Drop for ScopeGuard<'_> {
     fn drop(&mut self) {
         self.stack.entries.truncate(self.checkpoint);
+        self.stack.scope_checkpoints.pop();
     }
 }
 
