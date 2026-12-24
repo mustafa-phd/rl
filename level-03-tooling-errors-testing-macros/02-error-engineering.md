@@ -77,22 +77,22 @@ use std::fmt;
 use std::num::ParseIntError;
 
 #[derive(Debug)]
-struct PortError(ParseIntError);
+struct TimeoutError(ParseIntError);
 
-impl fmt::Display for PortError {
+impl fmt::Display for TimeoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "فشل تحليل رقم المنفذ")
+        write!(f, "فشل تحليل مهلة الانتظار بالمللي ثانية")
     }
 }
 
-impl Error for PortError {
+impl Error for TimeoutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.0) // ParseIntError يحقق 'static فيسمح بـ downcast_ref لاحقًا
     }
 }
 
 fn main() {
-    let err = PortError("abc".parse::<u16>().unwrap_err());
+    let err = TimeoutError("abc".parse::<u32>().unwrap_err());
     // السير على سلسلة الأسباب + استرجاع النوع الأصلي بأمان بفضل قيد `+ 'static`
     let cause = err.source().expect("يجب وجود سبب داخلي");
     assert!(cause.downcast_ref::<ParseIntError>().is_some());
@@ -182,12 +182,12 @@ fn run_app(raw: &str) -> anyhow::Result<()> {
 
 ```rust
 // ❌ استخدام `?` داخل دالة تُرجع `()` وليس `Result` أو `Option`
-fn load_port() {
-    let _p: u16 = "8080".parse()?; // خطأ ترجمة E0277: عامل `?` لا يعمل في دالة تعيد `()`!
+fn load_timeout_ms() {
+    let _ms: u32 = "2500".parse()?; // خطأ ترجمة E0277: عامل `?` لا يعمل في دالة تعيد `()`!
 }
 
 fn main() {
-    load_port();
+    load_timeout_ms();
 }
 ```
 

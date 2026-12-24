@@ -146,12 +146,12 @@ fn main() {
 }
 ```
 
-### 3) خط أنابيب الرمز بـ `Typestate` المختوم (`Token<Unverified>` ← `Token<Verified>`)
+### 3) خط أنابيب المطالبات بـ `Typestate` المختوم (`ClaimEnvelope<RawClaim>` ← `ClaimEnvelope<CheckedClaim>`)
 
 **ترابط مراحل التحقق قبل تسليم الهوية للمعالج:**
-- **استهلاك `Token<Unverified>` بالقيمة:** لا توجد طريقة عامة لبناء `Token<Verified>` إلا عبر `verify(self, ...)` داخل `mod auth_token` المختوم بـ `mod sealed`.
+- **استهلاك `ClaimEnvelope<RawClaim>` بالقيمة:** لا توجد طريقة عامة لبناء `ClaimEnvelope<CheckedClaim>` إلا عبر `validate(self, ...)` داخل `mod claim_gate` المختوم بـ `mod sealed`.
 - **تثبيت الخوارزمية قبل التوقيع:** رفض `Alg::None` وأي خوارزمية لا تطابق `pinned_key.0` يغلق خلط `EdDSA -> HS256` قبل فحص المطالبات.
-- **قيد `Send + Sync` غير المالك:** استخدام `PhantomData<fn() -> State>` يبقي `Token<Verified>` آمنًا للنقل بين خيوط `Tokio` كما يتحقق `assert_send_sync` أدناه:
+- **قيد `Send + Sync` غير المالك:** استخدام `PhantomData<fn() -> State>` يبقي `ClaimEnvelope<CheckedClaim>` آمنًا للنقل بين خيوط `Tokio` كما يتحقق `assert_send_sync` أدناه:
 
 ```rust
 fn demo_hash(data: &[u8]) -> u64 {
@@ -166,19 +166,19 @@ struct RawJwt {
     nonce: &'static str, scope: &'static str, exp: u64, nbf: u64, jti: &'static str, sig_tag: u64,
 }
 
-mod auth_token {
+mod claim_gate {
     use std::marker::PhantomData;
     use super::{demo_hash, Alg, RawJwt};
     mod sealed { pub trait Sealed {} }
-    pub trait TokenState: sealed::Sealed {}
-    pub struct Unverified(());
-    pub struct Verified(());
-    impl sealed::Sealed for Unverified {} impl sealed::Sealed for Verified {}
-    impl TokenState for Unverified {} impl TokenState for Verified {}
-    pub struct Token<State: TokenState> { sub: String, scope: String, _state: PhantomData<fn() -> State> }
-    impl Token<Unverified> {
-        pub fn from_raw(raw: &RawJwt) -> Self { Self { sub: raw.sub.into(), scope: raw.scope.into(), _state: PhantomData } }
-        pub fn verify(self, raw: &RawJwt, pinned: (Alg, u64), nonce: &str, now: u64, revoked: &[&str]) -> Result<Token<Verified>, &'static str> {
+    pub trait ClaimStage: sealed::Sealed {}
+    pub struct RawClaim(());
+    pub struct CheckedClaim(());
+    impl sealed::Sealed for RawClaim {} impl sealed::Sealed for CheckedClaim {}
+    impl ClaimStage for RawClaim {} impl ClaimStage for CheckedClaim {}
+    pub struct ClaimEnvelope<State: ClaimStage> { sub: String, scope: String, _state: PhantomData<fn() -> State> }
+    impl ClaimEnvelope<RawClaim> {
+        pub fn ingest(raw: &RawJwt) -> Self { Self { sub: raw.sub.into(), scope: raw.scope.into(), _state: PhantomData } }
+        pub fn validate(self, raw: &RawJwt, pinned: (Alg, u64), nonce: &str, now: u64, revoked: &[&str]) -> Result<ClaimEnvelope<CheckedClaim>, &'static str> {
             if raw.alg == Alg::None { return Err("alg:none rejected"); }
             if raw.alg != pinned.0 { return Err("disallowed algorithm"); }
             let sig = demo_hash(format!("{}:{}:{}:{}", raw.iss, raw.sub, raw.jti, pinned.1).as_bytes());
@@ -187,25 +187,25 @@ mod auth_token {
             if now < raw.nbf || now >= raw.exp { return Err("token not active or expired"); }
             if raw.nonce != nonce { return Err("oidc nonce mismatch"); }
             if raw.jti.trim().is_empty() || revoked.contains(&raw.jti) { return Err("token revoked"); }
-            Ok(Token { sub: self.sub, scope: self.scope, _state: PhantomData })
+            Ok(ClaimEnvelope { sub: self.sub, scope: self.scope, _state: PhantomData })
         }
     }
-    impl Token<Verified> { pub fn sub(&self) -> &str { &self.sub } pub fn scope(&self) -> &str { &self.scope } }
+    impl ClaimEnvelope<CheckedClaim> { pub fn sub(&self) -> &str { &self.sub } pub fn scope(&self) -> &str { &self.scope } }
 }
 
-fn protected_handler(tok: &auth_token::Token<auth_token::Verified>) -> String { format!("user={} scope={}", tok.sub(), tok.scope()) }
+fn protected_handler(env: &claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>) -> String { format!("user={} scope={}", env.sub(), env.scope()) }
 fn assert_send_sync<T: Send + Sync>() {}
 
 fn main() {
-    assert_send_sync::<auth_token::Token<auth_token::Verified>>();
+    assert_send_sync::<claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>>();
     let jwt = RawJwt { alg: Alg::EdDsa, iss: "https://idp.example.com", aud: "api.example.com", sub: "usr_42", nonce: "n-77", scope: "orders:read", exp: 2000, nbf: 1000, jti: "jti-900", sig_tag: demo_hash(b"https://idp.example.com:usr_42:jti-900:4242") };
-    let ok = auth_token::Token::from_raw(&jwt).verify(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &[]).unwrap();
+    let ok = claim_gate::ClaimEnvelope::ingest(&jwt).validate(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &[]).unwrap();
     assert_eq!(protected_handler(&ok), "user=usr_42 scope=orders:read");
     for bad_alg in [Alg::None, Alg::Hs256, Alg::Rs256] {
         let bad = RawJwt { alg: bad_alg, ..jwt };
-        assert!(auth_token::Token::from_raw(&bad).verify(&bad, (Alg::EdDsa, 4242), "n-77", 1500, &[]).is_err());
+        assert!(claim_gate::ClaimEnvelope::ingest(&bad).validate(&bad, (Alg::EdDsa, 4242), "n-77", 1500, &[]).is_err());
     }
-    assert_eq!(auth_token::Token::from_raw(&jwt).verify(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &["jti-900"]).err(), Some("token revoked"));
+    assert_eq!(claim_gate::ClaimEnvelope::ingest(&jwt).validate(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &["jti-900"]).err(), Some("token revoked"));
     println!("sealed typestate auth pipeline verified: {}", protected_handler(&ok));
 }
 ```
@@ -344,33 +344,33 @@ fn build_auth_router(state: Arc<AuthState>) -> Router {
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 6 (`validate_pkce_verifier` و`verify_pkce_challenge_ct` و`validate_oidc_callback` و`guard_jwt_header` و`RefreshTokenStore` و`JtiRevocationStore` و`JwksCache` و`AuthToken<State>`) في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
-**توقّع الخطأ القريب قبل القراءة:** لو حاول معالج استدعاء `delete_account` برمز خام قبل استدعاء `verify(...)`، هل يُكتشف الخلل في وقت التشغيل أم يرفضه المترجم قبل بناء الثنائي أصلًا؟
+**توقّع الخطأ القريب قبل القراءة:** لو حاول معالج استدعاء `delete_account` بمغلف مطالبات خام قبل استدعاء `validate(...)`، هل يُكتشف الخلل في وقت التشغيل أم يرفضه المترجم قبل بناء الثنائي أصلًا؟
 
-### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه أو تزوير حالة `Typestate` مختومة
+### خطأ قريب (Near-Miss): تمرير مطالبات غير مُتحقَّق منها أو تزوير حالة `Typestate` مختومة
 
 ```rust
-mod auth_token {
+mod claim_gate {
     use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
-    pub trait TokenState: sealed::Sealed {}
-    pub struct Unverified(());
-    pub struct Verified(());
-    impl sealed::Sealed for Unverified {} impl sealed::Sealed for Verified {}
-    impl TokenState for Unverified {} impl TokenState for Verified {}
-    pub struct Token<State: TokenState> { _sub: String, _state: PhantomData<fn() -> State> }
-    impl Token<Unverified> { pub fn from_raw(sub: &str) -> Self { Self { _sub: sub.into(), _state: PhantomData } } }
+    pub trait ClaimStage: sealed::Sealed {}
+    pub struct RawClaim(());
+    pub struct CheckedClaim(());
+    impl sealed::Sealed for RawClaim {} impl sealed::Sealed for CheckedClaim {}
+    impl ClaimStage for RawClaim {} impl ClaimStage for CheckedClaim {}
+    pub struct ClaimEnvelope<State: ClaimStage> { _sub: String, _state: PhantomData<fn() -> State> }
+    impl ClaimEnvelope<RawClaim> { pub fn ingest(sub: &str) -> Self { Self { _sub: sub.into(), _state: PhantomData } } }
 }
 
-fn delete_account(_tok: &auth_token::Token<auth_token::Verified>) {}
+fn delete_account(_env: &claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>) {}
 
 fn main() {
-    let raw = auth_token::Token::from_raw("attacker");
-    // ❌ تمرير رمز خام مباشرة دون المرور بدالة التحقق من التوقيع والمطالبات
-    delete_account(&raw); // E0308: expected `&Token<Verified>`, found `&Token<Unverified>`
+    let raw = claim_gate::ClaimEnvelope::ingest("attacker");
+    // ❌ تمرير مطالبات خام مباشرة دون المرور بدالة التحقق من التوقيع والمطالبات
+    delete_account(&raw); // E0308: expected `&ClaimEnvelope<CheckedClaim>`, found `&ClaimEnvelope<RawClaim>`
 }
 ```
 
-**لماذا يفشل؟** علامة **`PhantomData<fn() -> State>`** تجعل `Token<Unverified>` و`Token<Verified>` نوعين مختلفين تمامًا وقت الترجمة (`E0308`) بصفر كلفة في الذاكرة ودون ادّعاء ملكية `State`؛ وبدمج الحقول الخاصة مع وحدة **`mod sealed { pub trait Sealed {} }`** وعلامات `Unverified(())`/`Verified(())`، يستحيل على أي وحدة خارجية اصطناع `Token<Verified>` أو تنفيذ `TokenState` لحالة مزوّرة.
+**لماذا يفشل؟** علامة **`PhantomData<fn() -> State>`** تجعل `ClaimEnvelope<RawClaim>` و`ClaimEnvelope<CheckedClaim>` نوعين مختلفين تمامًا وقت الترجمة (`E0308`) بصفر كلفة في الذاكرة ودون ادّعاء ملكية `State`؛ وبدمج الحقول الخاصة مع وحدة **`mod sealed { pub trait Sealed {} }`** وعلامات `RawClaim(())`/`CheckedClaim(())`، يستحيل على أي وحدة خارجية اصطناع `ClaimEnvelope<CheckedClaim>` أو تنفيذ `ClaimStage` لحالة مزوّرة.
 
 ---
 
@@ -413,11 +413,11 @@ fn main() { let _ = share_auth_state; }
 
 | المفهوم | الشكل الآمن في Rust | الخطأ الذي يمنعه وقت الترجمة |
 | --- | --- | --- |
-| **سمة مختومة (`Sealed Trait`)** | `mod sealed { pub trait Sealed {} }` مع `pub trait TokenState: sealed::Sealed {}` | يمنع أي حزمة خارجية من تزوير حالة جديدة عبر `impl TokenState for FakeAdmin {}`. |
-| **علامة حالة خاصة (`Private ZST`)** | `pub struct Verified(());` بدل `pub struct Verified;` | الحقل الخاص `()` يمنع أي كود خارجي من إنشاء `Verified` مباشرة (`E0451`) مع الحفاظ على حجم `0` بايت. |
-| **شاهد التباين (`PhantomData`)** | `PhantomData<fn() -> State>` بدل `PhantomData<State>` | يعرّف شاهدًا غير مالك (متغيرًا طرديًا / Covariant) بلا `Drop Check` ولا يسرّب `!Send`/`!Sync` إلى `Token<State>`. |
+| **سمة مختومة (`Sealed Trait`)** | `mod sealed { pub trait Sealed {} }` مع `pub trait ClaimStage: sealed::Sealed {}` | يمنع أي حزمة خارجية من تزوير حالة جديدة عبر `impl ClaimStage for FakeAdmin {}`. |
+| **علامة حالة خاصة (`Private ZST`)** | `pub struct CheckedClaim(());` بدل `pub struct CheckedClaim;` | الحقل الخاص `()` يمنع أي كود خارجي من إنشاء `CheckedClaim` مباشرة (`E0451`) مع الحفاظ على حجم `0` بايت. |
+| **شاهد التباين (`PhantomData`)** | `PhantomData<fn() -> State>` بدل `PhantomData<State>` | يعرّف شاهدًا غير مالك (متغيرًا طرديًا / Covariant) بلا `Drop Check` ولا يسرّب `!Send`/`!Sync` إلى `ClaimEnvelope<State>`. |
 
-التطبيق الكامل القابل للتشغيل لهذه الركائز — بما فيها التحقق `assert_send_sync::<auth_token::Token<auth_token::Verified>>()` — موجود في وحدة `mod auth_token` ضمن المثال العملي أعلاه.
+التطبيق الكامل القابل للتشغيل لهذه الركائز — بما فيها التحقق `assert_send_sync::<claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>>()` — موجود في وحدة `mod claim_gate` ضمن المثال العملي أعلاه.
 
 - **قيود `RevocationStore: Send + Sync` و `JwksProvider: Send + Sync` والتحديث غير الحاجب:**
   - **مشاركة حالة `Axum`:** لأن `Arc<AppState>` تُشارَك عبر جميع خيوط `Tokio`، يشترط المترجم أن تكون كائنات السمات (`&dyn RevocationStore`) والمزوّدات غير المتزامنة (`P: JwksProvider`) آمنة للنقل والمشاركة المتزامنة (`Send + Sync`).
@@ -439,7 +439,7 @@ fn main() { let _ = share_auth_state; }
 
 ### 2. تدوير `JWKS` غير المتماثل بلقطات `watch` وتحصين التحديث (`Anti-DoS Cooldown`)
 
-يوضح المخطط التالي بوابات التحقق المتسلسلة قبل منح المعالج كائن `Token<Verified>` المختوم:
+يوضح المخطط التالي بوابات التحقق المتسلسلة قبل منح المعالج كائن `ClaimEnvelope<CheckedClaim>` المختوم:
 
 ```text
 Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة الأحرف - RFC 9110)
@@ -449,7 +449,7 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
   │      └─► عند غياب kid -> Slow Path (Single-Flight Mutex + Instant Cooldown)
   ├─► 3. Crypto & Claims: تثبيت entry.alg + iss/aud/azp + nbf<exp + iat + max_age
   ├─► 4. Fail-Closed jti Check: retention_leeway >= val.leeway ثم is_revoked_at(now-leeway)
-  └─► 5. Affine Typestate: Token<Unverified> ──verify()──► Token<Verified> (للمعالج فقط)
+  └─► 5. Affine Typestate: ClaimEnvelope<RawClaim> ──validate()──► ClaimEnvelope<CheckedClaim> (للمعالج فقط)
 ```
 
 - **تدوير `JWKS` غير المتماثل (`Ed25519`/`EdDSA`) بلقطات حرة من القفل وتحصين التحديث (`Anti-DoS Cooldown`):** تخزّن مجموعة `JWKS` **المفاتيح العامة غير المتماثلة فقط** (مثل `Ed25519` مع `alg = EdDSA` — لا تُخزّن مفاتيح `HS256` متماثلة داخل `JWKS` أبدًا) داخل لقطة `Arc<HashMap<String, JwkEntry>>` منشورة عبر **`tokio::sync::watch`**، ويرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق عند الإقلاع. عند ورود طلب:

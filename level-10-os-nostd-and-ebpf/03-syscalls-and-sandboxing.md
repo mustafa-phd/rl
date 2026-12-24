@@ -296,6 +296,7 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 استدعاء **`openat2`** (Linux `>= 5.6`) مع العلم **`RESOLVE_BENEATH`** (ومكملاته `RESOLVE_NO_SYMLINKS` و `RESOLVE_NO_MAGICLINKS`) يفرض داخل طبقة VFS في النواة أن يظل **كل مكون من المسار** محصورًا أسفل واصف المجلد الأساسي (`dirfd`) — وهو بالضبط ما تغلّفه مكتبة **`cap-std::fs::Dir`** بواجهة Rust آمنة.
 
 ```rust,ignore
+// [خارجي: يتطلب حزمة cap-std]
 use std::io;
 use std::path::Path;
 

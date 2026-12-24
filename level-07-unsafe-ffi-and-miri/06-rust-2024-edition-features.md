@@ -122,6 +122,7 @@ fn main() {
     // لو كُتب `let _x = if flag { return; } else { std::mem::zeroed() };`
     // في 2021 يرتدّ إلى `()` (ZST صالح)، أما في 2024 فيرتدّ إلى `!` (غير مسكون -> UB/ذعر فوري!).
     // الحل السليم دائمًا: تقييد النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
+    // SAFETY: جميع البتات الصفرية تمثيل صالح ومهيّأ للنوع البدائي `u32` (مقيّد صراحةً دون ارتداد إلى `!`).
     let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() };
     assert_eq!(zeroed_u32, 0);
     println!("never-fallback-safe: val={val}, zeroed={zeroed_u32}");

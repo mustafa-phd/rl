@@ -18,10 +18,10 @@ struct Alert(&'static str);
 impl Summarize for Alert { fn title(&self) -> &str { self.0 } } // يرث badge()
 
 #[derive(Debug)]
-struct Metric { name: &'static str, value: u32 }
-impl Summarize for Metric {
-    fn title(&self) -> &str { self.name }
-    fn badge(&self) -> String { format!("[{}={}]", self.name, self.value) } // تخصيص
+struct Reading { label: &'static str, sample: u32 }
+impl Summarize for Reading {
+    fn title(&self) -> &str { self.label }
+    fn badge(&self) -> String { format!("[{}={}]", self.label, self.sample) } // تخصيص
 }
 
 // تطبيق شامل (Blanket Impl): كل نوع يحقق Summarize + Debug يكتسب AuditLog تلقائيًا
@@ -35,7 +35,7 @@ fn print_audit<T>(item: &T) where T: AuditLog + Summarize {
 }
 fn main() {
     print_audit(&Alert("disk_full"));
-    print_audit(&Metric { name: "cpu", value: 92 });
+    print_audit(&Reading { label: "cpu", sample: 92 });
 }
 ```
 

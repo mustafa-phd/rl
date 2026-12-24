@@ -11,22 +11,22 @@
 ## مثال عملي: مقبض مفتاح عتادي معتم (`HSM`/`PKCS#11`) يمنع خروج المفتاح إلى RAM
 
 ```rust
-struct HsmKeyHandle { slot_id: u32, key_label: &'static str } // مقبض معتم — بلا بايتات سرية ولا Clone/Copy
-trait HardwareSigner { fn sign_digest(&self, handle: &HsmKeyHandle, digest: &[u8; 32]) -> Result<[u8; 8], &'static str>; }
-struct MockHsm { internal_secret: u64 } // محاكاة HSM/TPM: لا توجد دالة export_key()
-impl HardwareSigner for MockHsm {
-    fn sign_digest(&self, handle: &HsmKeyHandle, digest: &[u8; 32]) -> Result<[u8; 8], &'static str> {
-        if handle.slot_id != 1 || handle.key_label.is_empty() { return Err("unknown HSM slot"); }
+struct VaultKeyRef { slot_id: u32, key_label: &'static str } // مقبض معتم — بلا بايتات سرية ولا Clone/Copy
+trait HardwareSigner { fn attest_digest(&self, handle: &VaultKeyRef, digest: &[u8; 32]) -> Result<[u8; 8], &'static str>; }
+struct MockVault { internal_secret: u64 } // محاكاة HSM/TPM: لا توجد دالة export_key()
+impl HardwareSigner for MockVault {
+    fn attest_digest(&self, handle: &VaultKeyRef, digest: &[u8; 32]) -> Result<[u8; 8], &'static str> {
+        if handle.slot_id != 1 || handle.key_label.is_empty() { return Err("unknown vault slot"); }
         let acc = digest.iter().fold(self.internal_secret ^ handle.slot_id as u64, |a, &b| a.rotate_left(5) ^ b as u64);
         Ok(acc.to_be_bytes())
     }
 }
 fn main() {
-    let hsm = MockHsm { internal_secret: 0xCAFE_BABE_1337_0001 };
-    let handle = HsmKeyHandle { slot_id: 1, key_label: "tls-server-ed25519" };
-    let sig = hsm.sign_digest(&handle, &[0x42u8; 32]).unwrap();
+    let vault = MockVault { internal_secret: 0xCAFE_BABE_1337_0001 };
+    let key_ref = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
+    let sig = vault.attest_digest(&key_ref, &[0x42u8; 32]).unwrap();
     assert_eq!(sig.len(), 8);
-    println!("HSM signed via slot {}: {:02X?}", handle.slot_id, sig);
+    println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig);
 }
 ```
 
@@ -68,7 +68,7 @@ impl SigningKey for Pkcs11Key {
   - **`Mutex`**: يضمن دخول خيط واحد فقط في اللحظة الواحدة لتنفيذ `session.sign(...)` داخل العتاد، ويحوّل التعديل المشترك إلى استبعاد متبادل آمن وقت التشغيل.
   - **تحذير إنتاجي (`Session Pool` و `fork()`):** تغليف جلسة واحدة في `Arc<Mutex<Session>>` يُسلسِل (**serialize**) جميع مصافحات TLS على خيط واحد في اللحظة، ما يخلق عنق زجاجة حادًا في عدد الاتصالات بالثانية (**CPS**). في الإنتاج، استخدم **مجمّع جلسات HSM (`Session Pool`)** لتوزيع التوقيعات بالتوازي عبر جلسات متعددة، واحذر من استدعاء `fork()` بعد `C_Initialize` مع مكتبات `PKCS#11` لأن مواصفة PKCS#11 تُبطل الجلسات والمقابض الموروثة في العملية الابنة وتتطلب إعادة تهيئة نظيفة.
 - **`&'static str`:** مرجع لسلسلة نصية تعيش طوال عمر البرنامج (مخزَّنة في `.rodata` بلا أي تخصيص Heap)، مثالي لتسميات المفاتيح الثابتة (`"tls-server-ed25519"`) ورسائل الأخطاء الثابتة في المسارات الحرجة.
-- **دلالات النقل (`Move Semantics` — `E0382`):** عدم اشتقاق `Copy` أو `Clone` على `HsmKeyHandle` يجعل المقبض **موردًا فريدًا** يُنقل مرة واحدة فقط؛ أي محاولة لتكراره عبر مسارين متوازيين يوقفها المترجم فورًا بالخطأ `E0382`.
+- **دلالات النقل (`Move Semantics` — `E0382`):** عدم اشتقاق `Copy` أو `Clone` على `VaultKeyRef` يجعل المقبض **موردًا فريدًا** يُنقل مرة واحدة فقط؛ أي محاولة لتكراره عبر مسارين متوازيين يوقفها المترجم فورًا بالخطأ `E0382`.
 
 > **حزمة عملية:** جرّب مصافحة `Noise_XX` (`snow`) وتصفير الأسرار في [`examples/level-11-security`](../examples/level-11-security).
 >
@@ -77,10 +77,10 @@ impl SigningKey for Pkcs11Key {
 ### خطأ قريب (Near-Miss)
 
 ```rust
-struct HsmKeyHandle { slot_id: u32 } // غير قابل للاستنساخ (No Clone/Copy)
+struct VaultKeyRef { slot_id: u32 } // غير قابل للاستنساخ (No Clone/Copy)
 // ❌ محاولة استنساخ مقبض المفتاح العتادي أو نقله مرتين
-fn duplicate_key(h: HsmKeyHandle) -> (HsmKeyHandle, HsmKeyHandle) { (h, h) } // E0382: use of moved value
-fn main() { let _ = duplicate_key(HsmKeyHandle { slot_id: 1 }); }
+fn duplicate_key(h: VaultKeyRef) -> (VaultKeyRef, VaultKeyRef) { (h, h) } // E0382: use of moved value
+fn main() { let _ = duplicate_key(VaultKeyRef { slot_id: 1 }); }
 ```
 
 **لماذا يفشل؟** عدم اشتقاق `Copy`/`Clone` يفرض الملكية الحصرية على مسار التوقيع (فيُطلق المترجم **`E0382`** عند ثاني استخدام لـ `h`)، وغياب أي حقل يحمل بايتات المفتاح يمنع استخراجه إلى RAM أو طباعته في السجلات.

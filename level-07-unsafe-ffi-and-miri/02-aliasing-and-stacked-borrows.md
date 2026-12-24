@@ -36,6 +36,8 @@ fn main() {
     // اشتقاق مؤشرين خام من أصل واحد عبر &mut ثم استخدامهما دون إعادة إنشاء &mut متداخل
     let mut arr = [10, 20];
     let base: *mut i32 = arr.as_mut_ptr(); // مصدر واحد بـ Provenance لكامل المصفوفة
+    // SAFETY: `base` مشتق من `arr.as_mut_ptr()` بـ Provenance لكامل `[i32; 2]`،
+    // والإزاحتان `0` و`1` ضمن الحدود والمؤشر محاذى لـ `i32` ولا يوجد مرجع متداخل نشط.
     unsafe {
         *base.add(0) += 1;
         *base.add(1) += 2;

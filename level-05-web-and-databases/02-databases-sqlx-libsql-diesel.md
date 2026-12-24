@@ -204,19 +204,19 @@ fn main() {
 #### خطأ قريب: استبدال `for<'r>` بمدة صلاحية `'a` يختارها المتصل
 
 ```rust
-trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }
-struct Row;
-impl<'r> FromRow<'r> for Row { fn from_row(_: &'r str) -> Option<Self> { Some(Row) } }
+trait DecodeHeader<'r>: Sized { fn decode(raw: &'r str) -> Option<Self>; }
+struct HeaderEntry;
+impl<'r> DecodeHeader<'r> for HeaderEntry { fn decode(_: &'r str) -> Option<Self> { Some(HeaderEntry) } }
 
-// ❌ 'a يختارها المتصل خارج الدالة -> لا يمكن استعارة local_row الذي يُسقَط بنهاية الدالة
-fn bad_fetch<'a, T: FromRow<'a>>(wire_bytes: &[u8]) -> Option<T> {
-    let local_row = String::from_utf8(wire_bytes.to_vec()).ok()?;
-    T::from_row(&local_row) // E0597: `local_row` does not live long enough
+// ❌ 'a يختارها المتصل خارج الدالة -> لا يمكن استعارة local_buf الذي يُسقَط بنهاية الدالة
+fn bad_decode<'a, T: DecodeHeader<'a>>(wire_bytes: &[u8]) -> Option<T> {
+    let local_buf = String::from_utf8(wire_bytes.to_vec()).ok()?;
+    T::decode(&local_buf) // E0597: `local_buf` does not live long enough
 }
-fn main() { let _ = bad_fetch::<Row>(b"x"); }
+fn main() { let _ = bad_decode::<HeaderEntry>(b"x"); }
 ```
 
-**لماذا يفشل؟** المترجم يرفض ربط متغير محلي (`local_row`) بمدة صلاحية `'a` محددة من الخارج (`E0597`)؛ القيد **`for<'r>`** وحده يعبّر بدقة عن أن فك الترميز يعمل على أي صف مؤقت يُولد داخل حلقة الجلب.
+**لماذا يفشل؟** المترجم يرفض ربط متغير محلي (`local_buf`) بمدة صلاحية `'a` محددة من الخارج (`E0597`)؛ القيد **`for<'r>`** وحده يعبّر بدقة عن أن فك الترميز يعمل على أي مخزن مؤقت يُولد داخل الدالة.
 
 ---
 

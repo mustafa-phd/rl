@@ -2,7 +2,7 @@
 
 نمط `Typestate` و`Newtype` **ينهار أمنيًا** عبر حدود الحزم إذا تُرك حقل `pub` أو سمة الحالة مفتوحة؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و **`Typestate Builder`**، و **`const generics`** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن ومنع `Clone`/`Deserialize` غير المحروس).
 
-**خريطة الدرس:** نبدأ بالجلسة المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية بين `Typestate` وقت الترجمة و`enum` FSM وقت التشغيل.
+**خريطة الدرس:** نبدأ ببوابة النشر المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية بين `Typestate` وقت الترجمة و`enum` FSM وقت التشغيل.
 
 ## مثال عملي
 
@@ -10,45 +10,45 @@
 use std::marker::PhantomData;
 
 // 1) Typestate محصَّن: وحدة مغلقة + سمة مختومة (mod sealed) + حقول خاصة + علامات غير قابلة للإنشاء خارجيًا
-mod auth_hardened {
+mod release_hardened {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
 
-    pub trait SessionState: sealed::Sealed {}
+    pub trait ReleaseState: sealed::Sealed {}
 
-    pub struct Unauthenticated(());
-    pub struct Authenticated(());
-    impl sealed::Sealed for Unauthenticated {}
-    impl sealed::Sealed for Authenticated {}
-    impl SessionState for Unauthenticated {}
-    impl SessionState for Authenticated {}
+    pub struct Pending(());
+    pub struct Approved(());
+    impl sealed::Sealed for Pending {}
+    impl sealed::Sealed for Approved {}
+    impl ReleaseState for Pending {}
+    impl ReleaseState for Approved {}
 
-    pub struct Session<S: SessionState> {
-        user: String,
+    pub struct ReleaseGate<S: ReleaseState> {
+        service: String,
         _state: PhantomData<fn() -> S>,
     }
 
-    impl Session<Unauthenticated> {
-        pub fn new(user: &str) -> Self {
-            Self { user: user.into(), _state: PhantomData }
+    impl ReleaseGate<Pending> {
+        pub fn new(service: &str) -> Self {
+            Self { service: service.into(), _state: PhantomData }
         }
 
-        pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {
+        pub fn approve(self, signoff_code: &str) -> Result<ReleaseGate<Approved>, &'static str> {
             // في الإنتاج استخدم مقارنة ثابتة الزمن (انظر قسم التحذيرات الأمنية أدناه)
-            if token == "s3cr3t" {
-                Ok(Session { user: self.user, _state: PhantomData })
+            if signoff_code == "release-ok" {
+                Ok(ReleaseGate { service: self.service, _state: PhantomData })
             } else {
-                Err("invalid token")
+                Err("invalid signoff")
             }
         }
     }
 
-    impl Session<Authenticated> {
-        pub fn read_secret(&self) -> String {
-            format!("secret:{}", self.user)
+    impl ReleaseGate<Approved> {
+        pub fn manifest(&self) -> String {
+            format!("release:{}", self.service)
         }
     }
 }
@@ -67,145 +67,145 @@ impl<Unit, const N: usize> VecN<Unit, N> {
 }
 
 fn main() {
-    let authed = auth_hardened::Session::new("alice")
-        .authenticate("s3cr3t")
-        .expect("valid token");
+    let approved = release_hardened::ReleaseGate::new("edge-api")
+        .approve("release-ok")
+        .expect("valid signoff");
     let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
-    assert_eq!(authed.read_secret(), "secret:alice");
-    assert_eq!(std::mem::size_of::<auth_hardened::Authenticated>(), 0);
-    println!("hardened={} | d={:?}", authed.read_secret(), d.vals);
+    assert_eq!(approved.manifest(), "release:edge-api");
+    assert_eq!(std::mem::size_of::<release_hardened::Approved>(), 0);
+    println!("hardened={} | d={:?}", approved.manifest(), d.vals);
 }
 ```
 
-- `auth_hardened` يغلق أربعة منافذ تزوير معًا: `mod sealed` يمنع تنفيذ `SessionState` خارجيًا، والحقول الخاصة تمنع البناء الحرفي للهيكل، و`Authenticated(())` يمنع إنشاء العلامة من الخارج مع بقاء حجمها `0` بايت.
+- `release_hardened` يغلق أربعة منافذ تزوير معًا: `mod sealed` يمنع تنفيذ `ReleaseState` خارجيًا، والحقول الخاصة تمنع البناء الحرفي للهيكل، و`Approved(())` يمنع إنشاء العلامة من الخارج مع بقاء حجمها `0` بايت.
 - `VecN<Unit, const N: usize>` يدمج العلامة الصفرية (`PhantomData<fn() -> Unit>`) مع طول ثابت في هوية النوع (`const N`)، فيمنع جمع وحدات أو أبعاد مختلفة وقت الترجمة.
-- **توقّع قبل القراءة:** ما الخطآن الدقيقان اللذان سيصدرهما المترجم إذا حاول كود خارجي تنفيذ `SessionState` لـ `ForgedAdmin` أو بناء `Session::<Authenticated>` حرفيًا؟
+- **توقّع قبل القراءة:** ما الخطآن الدقيقان اللذان سيصدرهما المترجم إذا حاول كود خارجي تنفيذ `ReleaseState` لـ `ForgedOverride` أو بناء `ReleaseGate::<Approved>` حرفيًا؟
 
 ### خطأ قريب (Near-Miss): التحصين بالحقول الخاصة و `mod sealed` يرفض التزوير وقت الترجمة
 
-أولًا، تمنع الوحدة الخاصة `mod sealed` أي كود خارجي من تنفيذ `SessionState` لنوع مزوّر:
+أولًا، تمنع الوحدة الخاصة `mod sealed` أي كود خارجي من تنفيذ `ReleaseState` لنوع مزوّر:
 
 ```rust
-mod auth_hardened {
+mod release_hardened {
     mod sealed {
         pub trait Sealed {}
     }
 
     // سمة عامة للقراءة/القيود فقط، لكن يستحيل تنفيذها خارج هذه الوحدة لأن sealed خاص
-    pub trait SessionState: sealed::Sealed {}
+    pub trait ReleaseState: sealed::Sealed {}
 
-    pub struct Unauthenticated(());
-    pub struct Authenticated(());
-    impl sealed::Sealed for Unauthenticated {}
-    impl sealed::Sealed for Authenticated {}
-    impl SessionState for Unauthenticated {}
-    impl SessionState for Authenticated {}
+    pub struct Pending(());
+    pub struct Approved(());
+    impl sealed::Sealed for Pending {}
+    impl sealed::Sealed for Approved {}
+    impl ReleaseState for Pending {}
+    impl ReleaseState for Approved {}
 }
 
 // ❌ محاولة تنفيذ السمة المختومة لنوع خارجي
-struct ForgedAdmin;
-impl auth_hardened::SessionState for ForgedAdmin {} // خطأ ترجمة E0277: `ForgedAdmin: Sealed` غير متحقق!
+struct ForgedOverride;
+impl release_hardened::ReleaseState for ForgedOverride {} // خطأ ترجمة E0277: `ForgedOverride: Sealed` غير متحقق!
 
 fn main() {}
 ```
 
-ثانيًا، تمنع الحقول الخاصة داخل `Session` بناء `Session<Authenticated>` حرفيًا من خارج الوحدة:
+ثانيًا، تمنع الحقول الخاصة داخل `ReleaseGate` بناء `ReleaseGate<Approved>` حرفيًا من خارج الوحدة:
 
 ```rust
-mod auth_hardened {
+mod release_hardened {
     use std::marker::PhantomData;
 
     mod sealed {
         pub trait Sealed {}
     }
 
-    pub trait SessionState: sealed::Sealed {}
+    pub trait ReleaseState: sealed::Sealed {}
 
-    pub struct Unauthenticated(());
-    pub struct Authenticated(());
-    impl sealed::Sealed for Unauthenticated {}
-    impl sealed::Sealed for Authenticated {}
-    impl SessionState for Unauthenticated {}
-    impl SessionState for Authenticated {}
+    pub struct Pending(());
+    pub struct Approved(());
+    impl sealed::Sealed for Pending {}
+    impl sealed::Sealed for Approved {}
+    impl ReleaseState for Pending {}
+    impl ReleaseState for Approved {}
 
-    pub struct Session<S: SessionState> {
-        user: String,
+    pub struct ReleaseGate<S: ReleaseState> {
+        service: String,
         _state: PhantomData<fn() -> S>,
     }
 
-    impl Session<Unauthenticated> {
-        pub fn new(user: &str) -> Self {
-            Self { user: user.into(), _state: PhantomData }
+    impl ReleaseGate<Pending> {
+        pub fn new(service: &str) -> Self {
+            Self { service: service.into(), _state: PhantomData }
         }
     }
 }
 
-// ❌ محاولة بناء Session<Authenticated> حرفيًا متجاوزًا authenticate(...)
+// ❌ محاولة بناء ReleaseGate<Approved> حرفيًا متجاوزًا approve(...)
 fn main() {
-    let _forged = auth_hardened::Session::<auth_hardened::Authenticated> {
-        user: "root".into(),               // خطأ ترجمة E0451: الحقل `user` خاص!
+    let _forged = release_hardened::ReleaseGate::<release_hardened::Approved> {
+        service: "prod-db".into(),         // خطأ ترجمة E0451: الحقل `service` خاص!
         _state: std::marker::PhantomData,  // خطأ ترجمة E0451: الحقل `_state` خاص!
     };
 }
 ```
 
-**لماذا يفشل؟** لأن `mod sealed` وحدة خاصة لا يمكن استيراد `sealed::Sealed` من خارجها (**`E0277`**)، ولأن حقول `Session` خاصة (**`E0451`**)، ولأن `Session::new` معرّفة فقط على `Session<Unauthenticated>`. بذلك يصبح المسار الشرعي الوحيد للوصول إلى `Session<Authenticated>` هو المرور عبر `authenticate(...)`.
+**لماذا يفشل؟** لأن `mod sealed` وحدة خاصة لا يمكن استيراد `sealed::Sealed` من خارجها (**`E0277`**)، ولأن حقول `ReleaseGate` خاصة (**`E0451`**)، ولأن `ReleaseGate::new` معرّفة فقط على `ReleaseGate<Pending>`. بذلك يصبح المسار الشرعي الوحيد للوصول إلى `ReleaseGate<Approved>` هو المرور عبر `approve(...)`.
 
 ---
 
 ## حدود الرؤية (`Visibility Boundaries`) والسمات المختومة (`Sealed Traits`)
 
-> **تحذير أمني ومعماري (Principal-Level):** أي مستدعٍ خارجي يستطيع **تزوير حالة `Authenticated` مباشرةً** أو اختراع حالة مخصّصة `ForgedAdmin` متجاوزًا آلة الحالة بالكامل إذا تُرك حقل واحد `pub` أو سمة الحالة غير مختومة!
+> **تحذير أمني ومعماري (Principal-Level):** أي مستدعٍ خارجي يستطيع **تزوير حالة `Approved` مباشرةً** أو اختراع حالة مخصّصة `ForgedOverride` متجاوزًا آلة الحالة بالكامل إذا تُرك حقل واحد `pub` أو سمة الحالة غير مختومة!
 
 ### أربع آليات إغلاق متكاملة لحدود الثقة
 
 | آلية التحصين | ما الذي تمنعه بالضبط؟ | النمط المحصَّن في Rust |
 | --- | --- | --- |
-| **حقول خاصة (`Private Fields`)** | منع بناء `Session<Authenticated> { user, _state: PhantomData }` أو `ValidPort(0)` مباشرةً من خارج الوحدة | عدم وضع `pub` على حقول الهيكل (بما فيها `_state: PhantomData<...>`) |
-| **مُنشئات خاصة ومقيّدة (`pub(crate)` / Entry-Only `pub fn new`)** | منع قفز المستدعي إلى حالة متقدمة دون المرور بالانتقالات الشرعية | توفير `pub fn new(...)` على الحالة الابتدائية `Session<Unauthenticated>` فقط، وحصر الدوال المساعدة بـ `pub(crate)` |
-| **علامات حالة غير قابلة للإنشاء خارجيًا** | منع المستدعي من تمرير قيم مصطنعة لعلامات الحالة | `pub struct Authenticated(());` (حقل وحدة خاص، يظل حجمه **0 بايت**) |
-| **السمات المختومة (`Sealed Traits`) عبر `mod sealed`** | منع أي حزمة خارجية من كتابة `impl SessionState for ForgedState {}` وحقن حالة غريبة في `Session<State: SessionState>` | `mod sealed { pub trait Sealed {} }` مع `pub trait SessionState: sealed::Sealed {}` |
+| **حقول خاصة (`Private Fields`)** | منع بناء `ReleaseGate<Approved> { service, _state: PhantomData }` أو `ValidPort(0)` مباشرةً من خارج الوحدة | عدم وضع `pub` على حقول الهيكل (بما فيها `_state: PhantomData<...>`) |
+| **مُنشئات خاصة ومقيّدة (`pub(crate)` / Entry-Only `pub fn new`)** | منع قفز المستدعي إلى حالة متقدمة دون المرور بالانتقالات الشرعية | توفير `pub fn new(...)` على الحالة الابتدائية `ReleaseGate<Pending>` فقط، وحصر الدوال المساعدة بـ `pub(crate)` |
+| **علامات حالة غير قابلة للإنشاء خارجيًا** | منع المستدعي من تمرير قيم مصطنعة لعلامات الحالة | `pub struct Approved(());` (حقل وحدة خاص، يظل حجمه **0 بايت**) |
+| **السمات المختومة (`Sealed Traits`) عبر `mod sealed`** | منع أي حزمة خارجية من كتابة `impl ReleaseState for ForgedState {}` وحقن حالة غريبة في `ReleaseGate<State: ReleaseState>` | `mod sealed { pub trait Sealed {} }` مع `pub trait ReleaseState: sealed::Sealed {}` |
 
 ### ثغرة الانهيار بدون تحصين (كيف يُزوَّر `Typestate` عند وجود حقل `pub` أو سمة مفتوحة؟)
 
-في الكود التالي، يظن المطور أنه حمى الجلسة بـ `Typestate`، لكن حقلًا عامًا واحدًا (`pub`) وسمة حالة غير مختومة (`pub trait OpenState`) يسمحان لأي وحدة خارجية بتجاوز المصادقة بالكامل:
+في الكود التالي، يظن المطور أنه حمى بوابة النشر بـ `Typestate`، لكن حقلًا عامًا واحدًا (`pub`) وسمة حالة غير مختومة (`pub trait OpenState`) يسمحان لأي وحدة خارجية بتجاوز الاعتماد بالكامل:
 
 ```rust
 // typestate-lint: allow (intentional unsealed bypass demo)
-mod auth_vulnerable {
+mod release_vulnerable {
     use std::marker::PhantomData;
 
     pub trait OpenState {} // ⚠️ سمة مفتوحة: أي وحدة خارجية تستطيع تنفيذها!
-    pub struct Authenticated;
-    impl OpenState for Authenticated {}
+    pub struct Approved;
+    impl OpenState for Approved {}
 
-    pub struct Session<S: OpenState> {
-        pub user: String,                   // ⚠️ حقل عام يفتح التزوير المباشر!
-        pub _state: PhantomData<fn() -> S>, // ⚠️ يسمح ببناء Session<Authenticated> بلا مصادقة!
+    pub struct ReleaseGate<S: OpenState> {
+        pub service: String,                // ⚠️ حقل عام يفتح التزوير المباشر!
+        pub _state: PhantomData<fn() -> S>, // ⚠️ يسمح ببناء ReleaseGate<Approved> بلا اعتماد!
     }
 
-    impl Session<Authenticated> {
-        pub fn read_secret(&self) -> String {
-            format!("secret:{}", self.user)
+    impl ReleaseGate<Approved> {
+        pub fn manifest(&self) -> String {
+            format!("release:{}", self.service)
         }
     }
 }
 
-// ⚠️ ثغرة معمارية: مستدعٍ خارجي يزوّر Session<Authenticated> ويخترع حالة ForgedState!
+// ⚠️ ثغرة معمارية: مستدعٍ خارجي يزوّر ReleaseGate<Approved> ويخترع حالة ForgedState!
 struct ForgedState;
-impl auth_vulnerable::OpenState for ForgedState {}
+impl release_vulnerable::OpenState for ForgedState {}
 
 fn main() {
-    let forged = auth_vulnerable::Session::<auth_vulnerable::Authenticated> {
-        user: "root".into(),
+    let forged = release_vulnerable::ReleaseGate::<release_vulnerable::Approved> {
+        service: "prod-db".into(),
         _state: std::marker::PhantomData,
     };
-    let _custom: auth_vulnerable::Session<ForgedState> = auth_vulnerable::Session {
-        user: "attacker".into(),
+    let _custom: release_vulnerable::ReleaseGate<ForgedState> = release_vulnerable::ReleaseGate {
+        service: "untrusted".into(),
         _state: std::marker::PhantomData,
     };
-    assert_eq!(forged.read_secret(), "secret:root"); // تم تجاوز المصادقة بالكامل!
-    println!("bypassed={}", forged.read_secret());
+    assert_eq!(forged.manifest(), "release:prod-db"); // تم تجاوز الاعتماد بالكامل!
+    println!("bypassed={}", forged.manifest());
 }
 ```
 
@@ -214,7 +214,7 @@ fn main() {
 ## الباني المؤمَّن بالأنواع (`Typestate Builder`): فرض الحقول الإلزامية وقت الترجمة
 
 في نمط `Builder` التقليدي، تُخزَّن الحقول الإلزامية كـ `Option<T>` وتفشل `build()` وقت التشغيل بـ `Err` أو `panic!` إذا نسي المستدعي ضبط حقل واحد. بدمج **`Typestate`** مع **`mod sealed`**، نجعل دالة `build(self)` **غير موجودة أصلًا** إلا عندما تصبح كل الحقول الإلزامية في حالة `Set`:
-- بعكس `auth_vulnerable` أعلاه، يختم `tls_builder` حالتي `Missing(())` و`Set(())` عبر `mod sealed` ويخفي حقول الباني حتى يستحيل القفز إلى `<Set, Set>` دون تمرير القيم الفعلية.
+- بعكس `release_vulnerable` أعلاه، يختم `tls_builder` حالتي `Missing(())` و`Set(())` عبر `mod sealed` ويخفي حقول الباني حتى يستحيل القفز إلى `<Set, Set>` دون تمرير القيم الفعلية.
 - كل دالة ضبط تستهلك `self` وتنقل معامل نوع واحدًا فقط (`Missing -> Set`)، ما يزيل `Result` و`panic!` من `build(self)` بالكامل.
 
 يعرض المخطط التالي شبكة الانتقالات المسموحة لباني الحقلين الإلزاميين وكيف يحصر المترجم `build(self)` في العقدة النهائية وحدها:
@@ -449,7 +449,7 @@ impl TryFrom<u16> for ValidPort {
 
 | النمط المعماري | أين تتحدد الحالة؟ | مثال عملي في مشروع المستوى الثاني | متى تختاره؟ |
 | --- | --- | --- | --- |
-| **`Typestate` المختوم** | ثابتة خطيًا وقت الترجمة | `Session<Unauthenticated>` → `Session<Authenticated>` → `Session<Revoked>` | بروتوكولات المصادقة والمصافحات ومقابض الموارد التي يجب منع انتقالاتها غير المشروعة وقت الترجمة بصفر تكلفة تشغيلية |
+| **`Typestate` المختوم** | ثابتة خطيًا وقت الترجمة | `ReleaseGate<Pending>` → `ReleaseGate<Approved>` (و`Session` في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)) | بوابات النشر والمصادقة ومقابض الموارد التي يجب منع انتقالاتها غير المشروعة وقت الترجمة بصفر تكلفة تشغيلية |
 | **`enum` FSM ديناميكي** | تُحمَّل وتُفكَّك من التخزين أو الشبكة وقت التشغيل | [`incident::IncidentStore`](../examples/level-02-auth-fsm/src/incident.rs): `Detected` → `Triaged` → `Contained` → `Resolved` | سجلات حوادث أمنية أو جلسات مستعادة أو قواعد جدار ناري/سياسات مختلطة الحالات تعيش معًا داخل `BTreeMap`/`Vec` وتتغير عبر طلبات متعددة |
 
 ---
@@ -458,32 +458,32 @@ impl TryFrom<u16> for ValidPort {
 
 | المعيار | تصميم مفتوح / `Builder` بـ `Option` | تصميم محصَّن بـ `mod sealed` + `Typestate Builder` + `const N` |
 | --- | --- | --- |
-| تزوير حالة `Authenticated` من حزمة خارجية | ممكن عند وجود حقل `pub` أو سمة مفتوحة | **مستحيل وقت الترجمة** (`E0277` + `E0451`) |
+| تزوير حالة `Approved` من حزمة خارجية | ممكن عند وجود حقل `pub` أو سمة مفتوحة | **مستحيل وقت الترجمة** (`E0277` + `E0451`) |
 | نسيان حقل إلزامي في `Builder` | يُكتشف وقت التشغيل (`Err` / `panic!`) | **يُكتشف وقت الترجمة** (`E0599` على `build()`) |
 | خلط الوحدات والأبعاد (`Meters` vs `Seconds`, `N=2` vs `3`) | ممكن بصمت مع `Vec<f64>` أو `u64` | **مستحيل** عبر `PhantomData<fn() -> Unit>` + `const N: usize` |
 | فك تسلسل `Newtype` من مدخل غير موثوق | `#[derive(Deserialize)]` يتجاوز `new()` | **`#[serde(try_from = "...")]`** يفرض التحقق حتميًا |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا يعمل؟** لأن قواعد الرؤية في Rust تُفحص على حدود الوحدة (`mod`)، فتغليف السمة الفائقة `sealed::Sealed` داخل وحدة خاصة وحجب الحقول وعلامات الحالة `pub struct Authenticated(())` يغلق كل طرق الإنشاء غير الشرعية دون أي كلفة تشغيلية.
+- **لماذا يعمل؟** لأن قواعد الرؤية في Rust تُفحص على حدود الوحدة (`mod`)، فتغليف السمة الفائقة `sealed::Sealed` داخل وحدة خاصة وحجب الحقول وعلامات الحالة `pub struct Approved(())` يغلق كل طرق الإنشاء غير الشرعية دون أي كلفة تشغيلية.
 - **متى يتوقف؟**
   - في **`Typestate Builder`:** إذا تجاوز عدد الحقول الإلزامية المستقلة 4–5 حقول، تتضخم معاملات النوع ورسائل الخطأ؛ عندها قسّم الإعداد إلى هياكل فرعية متماسكة أو استخدم `Builder` تقليديًا يُرجع `Result`.
   - في **`const generics`:** عندما يتحدد الطول **ديناميكيًا وقت التشغيل** (مثل حزمة قادمة من الشبكة) أو يتطلب تعبيرات حسابية على `N` غير مستقرة (`N + 1`)؛ عندها استخدم الشرائح `&[T]` أو `Vec<T>`.
 
 ## خطأ شائع
 
-> **الخطأ:** الاكتفاء بإخفاء الحقول داخل `Session<S>` مع ترك `pub trait SessionState {}` مفتوحة، أو إضافة `#[derive(Clone, Deserialize)]` على أنواع `Typestate`/`Newtype` بدافع الراحة.
+> **الخطأ:** الاكتفاء بإخفاء الحقول داخل `ReleaseGate<S>` مع ترك `pub trait ReleaseState {}` مفتوحة، أو إضافة `#[derive(Clone, Deserialize)]` على أنواع `Typestate`/`Newtype` بدافع الراحة.
 > **التصحيح:** اختم السمة دائمًا عبر `mod sealed { pub trait Sealed {} }`، وامنع `Clone`/`Copy`/`Default` على المقابض الأفينية حتى لا تُستنسخ قبل الانتقال، ووجّه `serde` عبر `#[serde(try_from = "...")]` دائمًا.
 
 ## توقّع النتيجة
 
-ما حجم علامة الحالة `auth_hardened::Authenticated` وحجم `VecN<Meters, 3>` مقارنةً بـ `[f64; 3]`؟
+ما حجم علامة الحالة `release_hardened::Approved` وحجم `VecN<Meters, 3>` مقارنةً بـ `[f64; 3]`؟
 ```rust
 use std::marker::PhantomData;
 use std::mem::size_of;
 
-mod auth_hardened {
-    pub struct Authenticated(());
+mod release_hardened {
+    pub struct Approved(());
 }
 
 struct Meters;
@@ -496,7 +496,7 @@ fn main() {
     let v = VecN::<Meters, 3> { vals: [1.0, 2.0, 3.0], _u: PhantomData };
     println!(
         "marker={} | VecN={} | array={} | first={}",
-        size_of::<auth_hardened::Authenticated>(),
+        size_of::<release_hardened::Approved>(),
         size_of::<VecN<Meters, 3>>(),
         size_of::<[f64; 3]>(),
         v.vals[0]
@@ -506,7 +506,7 @@ fn main() {
 <details><summary>تحقق من توقعك</summary>
 
 تطبع الشيفرة: `marker=0 | VecN=24 | array=24 | first=1`.
-- علامة الحالة `pub struct Authenticated(());` تحتوي حقل وحدة خاصًا `()` حجمه **0 بايت** (ZST) فتمنع الإنشاء الخارجي دون أي كلفة في الذاكرة.
+- علامة الحالة `pub struct Approved(());` تحتوي حقل وحدة خاصًا `()` حجمه **0 بايت** (ZST) فتمنع الإنشاء الخارجي دون أي كلفة في الذاكرة.
 - `PhantomData<fn() -> Unit>` حجمه **0 بايت** أيضًا، لذا يتطابق `VecN<Meters, 3>` تمامًا مع `[f64; 3]` (`3 × 8 = 24` بايت).
 </details>
 
