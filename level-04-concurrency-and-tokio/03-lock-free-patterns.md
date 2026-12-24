@@ -164,12 +164,10 @@ struct SpinGuard<'a, T> { lock: &'a SpinLock<T>, _marker: PhantomData<&'a mut T>
 fn require_sync<T: Sync>(_: &T) {}
 
 // ❌ تمرير &SpinGuard<'_, Cell<u64>> إلى دالة تتطلب Sync رغم أن Cell<u64> هو !Sync
-fn main() {
-    let lock = SpinLock { locked: AtomicBool::new(true), value: UnsafeCell::new(Cell::new(0u64)) };
-    let guard = SpinGuard { lock: &lock, _marker: PhantomData };
-    // خطأ ترجمة E0277: `Cell<u64>` cannot be shared between threads safely
-    require_sync(&guard);
-}
+let lock = SpinLock { locked: AtomicBool::new(true), value: UnsafeCell::new(Cell::new(0u64)) };
+let guard = SpinGuard { lock: &lock, _marker: PhantomData };
+// خطأ ترجمة E0277: `Cell<u64>` cannot be shared between threads safely
+require_sync(&guard);
 ```
 
 **لماذا يفشل؟** رغم أن `SpinLock<Cell<u64>>` يطبّق `Sync` (لأن `Cell<u64>: Send`)، فإن وجود `_marker: PhantomData<&'a mut T>` داخل `SpinGuard<'a, T>` يُسقط سمة `Sync` عن الحارس متى كان `T: !Sync`، فيرفض المترجم مشاركة `&guard` بين الخيوط بخطأ `E0277` (`Cell<u64>` cannot be shared between threads safely) ويمنع سباق البيانات عبر `Deref`.
@@ -335,16 +333,14 @@ fn try_debit(balance: &AtomicU64, amount: u64) -> bool {
         .is_ok()
 }
 
-fn main() {
-    let balance = AtomicU64::new(100);
-    let successes: usize = thread::scope(|s| {
-        let hs: Vec<_> = (0..4).map(|_| s.spawn(|| try_debit(&balance, 30))).collect();
-        hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count()
-    });
-    assert_eq!(successes, 3);
-    assert_eq!(balance.load(Ordering::Relaxed), 10);
-    println!("successes={successes}, remaining={}", balance.load(Ordering::Relaxed));
-}
+let balance = AtomicU64::new(100);
+let successes: usize = thread::scope(|s| {
+    let hs: Vec<_> = (0..4).map(|_| s.spawn(|| try_debit(&balance, 30))).collect();
+    hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count()
+});
+assert_eq!(successes, 3);
+assert_eq!(balance.load(Ordering::Relaxed), 10);
+println!("successes={successes}, remaining={}", balance.load(Ordering::Relaxed));
 // successes=3, remaining=10
 ```
 

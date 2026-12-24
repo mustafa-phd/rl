@@ -32,9 +32,30 @@ Incoming HTTP Request
                   ──► Handler -> Result<Json<T>, AppError> (impl IntoResponse)
 ```
 
-## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + حدّ تزامن (`Backpressure`)
+## لبنة الضغط العكسي بـ `RAII` (`InFlightGuard`)
 
-يُجسّد النموذج التالي بـ `std` فقط عزل مسار الصحة وحارس `RAII` للضغط العكسي قبل نقله إلى `Axum`:
+قبل دمج التوجيه ومسارات الصحة، نبدأ باللبنة الجوهرية للضغط العكسي: حارس `RAII` يُنقص عدّاد الطلبات الجارية تلقائيًا داخل `Drop` عند انتهاء المعالجة أو حتى عند حدوث `panic!`:
+
+```rust
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct InFlightGuard<'a>(&'a AtomicUsize);
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); }
+}
+
+let in_flight = AtomicUsize::new(0);
+{
+    in_flight.fetch_add(1, Ordering::AcqRel);
+    let _guard = InFlightGuard(&in_flight);
+    assert_eq!(in_flight.load(Ordering::Acquire), 1);
+}
+assert_eq!(in_flight.load(Ordering::Acquire), 0); // حُرّر تلقائيًا عبر Drop
+```
+
+## مثال عملي: نمذجة موجّه `Axum` + حالة مشتركة `Arc` + عزل مسار الصحة
+
+نركّب الآن الحارس `InFlightGuard` مع حالة مشتركة `Arc<RouterState>` وعزل مسبار الصحة `/health` خارج حدّ التزامن (بـ `std` فقط قبل نقله إلى `Axum`):
 
 ```rust
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -47,7 +68,7 @@ impl Drop for InFlightGuard<'_> {
 }
 
 fn handle(state: &Arc<RouterState>, method: &str, path: &str) -> (u16, &'static str) {
-    // عزل مسبار الصحة خارج حدّ التزامن (كما في Router::merge أدناه) لمنع عواصف CrashLoopBackOff تحت التشبع
+    // عزل مسبار الصحة خارج حدّ التزامن لمنع عواصف CrashLoopBackOff تحت التشبع
     if (method, path) == ("GET", "/health") { return (200, "ok"); }
     let prev = state.in_flight.fetch_add(1, Ordering::AcqRel);
     let _guard = InFlightGuard(&state.in_flight);
@@ -654,17 +675,15 @@ fn require_json_content_type(header: Option<&str>) -> Result<(), u16> {
         _ => Err(415),
     }
 }
-fn main() {
-    assert_eq!(
-        (
-            require_json_content_type(Some("Application/JSON; charset=utf-8")),
-            require_json_content_type(Some("text/plain")),
-            require_json_content_type(None),
-        ),
-        (Ok(()), Err(415), Err(415))
-    );
-    println!("content-type extractor ok");
-}
+assert_eq!(
+    (
+        require_json_content_type(Some("Application/JSON; charset=utf-8")),
+        require_json_content_type(Some("text/plain")),
+        require_json_content_type(None),
+    ),
+    (Ok(()), Err(415), Err(415))
+);
+println!("content-type extractor ok");
 // content-type extractor ok
 ```
 

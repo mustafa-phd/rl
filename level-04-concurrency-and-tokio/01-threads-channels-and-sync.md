@@ -163,24 +163,22 @@ println!("تم التحقق بنجاح");
 ```rust
 use std::thread;
 
-fn main() {
-    let logs = [
-        "INFO boot",
-        "ERROR disk full",
-        "WARN retry",
-        "ERROR timeout",
-        "INFO ok",
-        "ERROR auth failed",
-    ];
-    let (left, right) = logs.split_at(logs.len() / 2);
-    let total_errors = thread::scope(|s| {
-        let h1 = s.spawn(|| left.iter().filter(|line| line.starts_with("ERROR")).count());
-        let h2 = s.spawn(|| right.iter().filter(|line| line.starts_with("ERROR")).count());
-        h1.join().unwrap() + h2.join().unwrap()
-    });
-    assert_eq!(total_errors, 3);
-    println!("errors={total_errors}");
-}
+let logs = [
+    "INFO boot",
+    "ERROR disk full",
+    "WARN retry",
+    "ERROR timeout",
+    "INFO ok",
+    "ERROR auth failed",
+];
+let (left, right) = logs.split_at(logs.len() / 2);
+let total_errors = thread::scope(|s| {
+    let h1 = s.spawn(|| left.iter().filter(|line| line.starts_with("ERROR")).count());
+    let h2 = s.spawn(|| right.iter().filter(|line| line.starts_with("ERROR")).count());
+    h1.join().unwrap() + h2.join().unwrap()
+});
+assert_eq!(total_errors, 3);
+println!("errors={total_errors}");
 // errors=3
 ```
 

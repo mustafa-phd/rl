@@ -623,17 +623,15 @@ fn remaining_attempt_budget_ms(
     let remaining = total_budget_ms.checked_sub(elapsed_ms)?;
     (remaining > 0).then(|| remaining.min(per_attempt_cap_ms))
 }
-fn main() {
-    assert_eq!(
-        (
-            remaining_attempt_budget_ms(500, 120, 200),
-            remaining_attempt_budget_ms(500, 450, 200),
-            remaining_attempt_budget_ms(500, 500, 200),
-        ),
-        (Some(200), Some(50), None)
-    );
-    println!("budget ok");
-}
+assert_eq!(
+    (
+        remaining_attempt_budget_ms(500, 120, 200),
+        remaining_attempt_budget_ms(500, 450, 200),
+        remaining_attempt_budget_ms(500, 500, 200),
+    ),
+    (Some(200), Some(50), None)
+);
+println!("budget ok");
 // budget ok
 ```
 </details>

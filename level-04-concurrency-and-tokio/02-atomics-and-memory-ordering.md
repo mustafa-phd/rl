@@ -6,7 +6,9 @@
 
 ## لبنات الذرّيات والتعديل الداخلي (`Atomic*` و `Ordering`)
 
-بخلاف المتغيرات العادية التي تتطلب `&mut` للتعديل، تتيح الأنواع الذرّية (`AtomicU64`، `AtomicBool`) تعديلًا آمنًا ضد سباقات البيانات عبر مرجع مشترك **`&self`**؛ لكن كل عملية تشترط تمرير مستوى **`Ordering`** يحدّد للمترجم والمعالج قيود إعادة الترتيب:
+بخلاف المتغيرات العادية التي تتطلب `&mut` للتعديل، تتيح الأنواع الذرّية (`AtomicU64`، `AtomicBool`) تعديلًا آمنًا ضد سباقات البيانات عبر مرجع مشترك **`&self`**؛ لكن كل عملية تشترط تمرير مستوى **`Ordering`** يحدّد للمترجم والمعالج قيود إعادة الترتيب.
+
+أخف هذه المستويات هو **`Ordering::Relaxed`**: يضمن ذرّية العملية وتماسُك تعديلات المتغير الذرّي نفسه دون تراجع للخلف، لكنه لا يفرض أي ترتيب بينه وبين متغيرات أخرى — لذا يكفي لعدّاد إحصائي مستقل مثل عدد الطلبات:
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,11 +18,11 @@ hits.fetch_add(1, Ordering::Relaxed);
 assert_eq!(hits.load(Ordering::Relaxed), 1);
 ```
 
-إليك المفاتيح الأربع التي تحتاجها قبل بناء تزامن `Release`/`Acquire` بين خيطين:
+أما عندما نريد نشر بيانات بين خيطَين بحيث يرى القارئ كل ما كتبه المنتِج، فنحتاج إلى أربع لبنات إضافية قبل بناء تزامن `Release`/`Acquire`:
 
 - **`static DATA: AtomicU64 = AtomicU64::new(0);`:** المتغيرات `static` تعيش طوال عمر البرنامج (`'static`) ولها عنوان ذاكري ثابت، ويمكن للخيوط قراءتها مباشرةً دون `Arc` بشرط أن يكون نوعها `Sync` ومُنشأها `const fn` (`AtomicU64::new` هو `const fn` و `AtomicU64: Sync`).
 - **تعديل ذرّي عبر مرجع مشترك `&self` (`store(&self, ...)` / `fetch_add(&self, ...)`):** تسمح الذرّيات بالتعديل عبر `&self` لأنها مبنية على `UnsafeCell` بـ **تعديل داخلي ذرّي (`Interior Mutability`)** آمن ضد سباقات البيانات.
-- **`Ordering::Release` و `Ordering::Acquire` و `Ordering::Relaxed`:** تعداد (`enum`) إلزامي في كل عملية ذرّية يخبر المترجم والمعالج بالحواجز المطلوبة (`barriers`)؛ وهو ما يسمح لـ `rustc` برفض تراكيب مستحيلة مثل `load(Ordering::Release)` وقت الترجمة.
+- **زوج التزامن `Ordering::Release` و `Ordering::Acquire`:** على خلاف `Ordering::Relaxed`، يربط `Release` عند الكتابة بـ `Acquire` عند القراءة ليمنع إعادة الترتيب العابرة للخيوط؛ ويرفض `rustc` تراكيب مستحيلة مثل `load(Ordering::Release)` وقت الترجمة.
 - **`std::hint::spin_loop()` و `{val:#X}`:** الأول يصدر تعليمة عتادية (`PAUSE` على x86 / `YIELD` على ARM) تخفّض استهلاك الطاقة وتقلّل اختناق خط الأنابيب أثناء الانتظار الدوّار، والثاني محدّد تنسيق يطبع العدد بالنظام الست عشري مع البادئة `0x`.
 
 ## مثال عملي
@@ -399,22 +401,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-fn main() {
-    let counter = Arc::new(AtomicUsize::new(0));
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        let c = Arc::clone(&counter);
-        handles.push(thread::spawn(move || {
-            for _ in 0..1_000 {
-                c.fetch_add(1, Ordering::Relaxed);
-            }
-        }));
-    }
-    for h in handles { h.join().unwrap(); }
-    let total = counter.load(Ordering::Relaxed);
-    assert_eq!(total, 4_000);
-    println!("total={total}");
+let counter = Arc::new(AtomicUsize::new(0));
+let mut handles = Vec::new();
+for _ in 0..4 {
+    let c = Arc::clone(&counter);
+    handles.push(thread::spawn(move || {
+        for _ in 0..1_000 {
+            c.fetch_add(1, Ordering::Relaxed);
+        }
+    }));
 }
+for h in handles { h.join().unwrap(); }
+let total = counter.load(Ordering::Relaxed);
+assert_eq!(total, 4_000);
+println!("total={total}");
 // total=4000
 ```
 
