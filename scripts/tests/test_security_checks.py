@@ -3820,6 +3820,166 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
             verify_course.verify_examples_readme_symbol_parity(root, ok_readme_errors)
             self.assertEqual(ok_readme_errors, [])
 
+    def test_shared_workspace_dependency_symbol_indexing_is_memoized_with_exact_parity(
+        self,
+    ) -> None:
+        import verifier.cargo_checks as cargo_checks
+        from verifier.snapshot import RepoSnapshot, use_snapshot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["shared-dep", "crate-a", "crate-b"]\n',
+                encoding="utf-8",
+            )
+
+            shared_dir = root / "examples" / "shared-dep"
+            (shared_dir / "src").mkdir(parents=True)
+            (shared_dir / "tests").mkdir(parents=True)
+            (shared_dir / "Cargo.toml").write_text(
+                '[package]\nname = "shared-dep"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (shared_dir / "src" / "lib.rs").write_text(
+                "pub struct SharedToken;\n"
+                "pub enum SharedError { Expired, Invalid }\n"
+                "fn shared_private_helper() {}\n"
+                '#[deprecated(note = "use SharedToken")]\n'
+                "pub type LegacySharedToken = SharedToken;\n",
+                encoding="utf-8",
+            )
+            (shared_dir / "tests" / "integration.rs").write_text(
+                "fn shared_test_only_helper() {}\n",
+                encoding="utf-8",
+            )
+
+            for crate_name, api_fn in (("crate-a", "crate_a_api"), ("crate-b", "crate_b_api")):
+                cdir = root / "examples" / crate_name
+                (cdir / "src").mkdir(parents=True)
+                (cdir / "Cargo.toml").write_text(
+                    f'[package]\nname = "{crate_name}"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                    '[dependencies]\nshared-dep = { path = "../shared-dep" }\n',
+                    encoding="utf-8",
+                )
+                (cdir / "src" / "lib.rs").write_text(
+                    f"pub use shared_dep::SharedToken;\npub fn {api_fn}() {{}}\n",
+                    encoding="utf-8",
+                )
+
+            lesson = root / "level-06-web-and-application-security" / "09-shared-cache.md"
+            lesson.parent.mkdir(parents=True)
+            bad_lesson = (
+                "راجع [`crate-a`](../examples/crate-a/src/lib.rs): "
+                "`SharedError::MissingVariant` و`shared_private_helper` و`LegacySharedToken`.\n"
+                "راجع [`crate-b`](../examples/crate-b/src/lib.rs): "
+                "`SharedError::MissingVariant` و`shared_private_helper` و`LegacySharedToken`.\n"
+            )
+            good_lesson = (
+                "راجع [`crate-a`](../examples/crate-a/src/lib.rs): "
+                "`SharedToken` و`SharedError::Expired` و`crate_a_api`.\n"
+                "راجع [`crate-b`](../examples/crate-b/src/lib.rs): "
+                "`SharedToken` و`SharedError::Invalid` و`crate_b_api`.\n"
+            )
+
+            real_index_into = cargo_checks._index_rust_source_into
+            index_calls: list[tuple[str, bool]] = []
+
+            def counting_index_into(masked, index, *, track_visibility):
+                index_calls.append((masked, track_visibility))
+                return real_index_into(masked, index, track_visibility=track_visibility)
+
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                with mock.patch.object(
+                    cargo_checks, "_index_rust_source_into", side_effect=counting_index_into
+                ):
+                    syms_a = cargo_checks.collect_example_crate_symbols(
+                        root / "examples" / "crate-a", repo_root=root
+                    )
+                    syms_b = cargo_checks.collect_example_crate_symbols(
+                        root / "examples" / "crate-b", repo_root=root
+                    )
+
+                    shared_src_calls = [
+                        (m, tv) for m, tv in index_calls if "SharedToken" in m and "crate_" not in m
+                    ]
+                    shared_test_calls = [
+                        (m, tv) for m, tv in index_calls if "shared_test_only_helper" in m
+                    ]
+                    self.assertEqual(len(shared_src_calls), 1)
+                    self.assertTrue(shared_src_calls[0][1])
+                    self.assertEqual(len(shared_test_calls), 1)
+                    self.assertFalse(shared_test_calls[0][1])
+
+                    # Mutating a returned CrateSymbolIndex must not pollute cached per-file indexes
+                    syms_a.public_items.add("MutatedSentinel")
+                    syms_a.enum_variants["SharedError"].add("MutatedVariant")
+                    syms_a_fresh = cargo_checks.collect_example_crate_symbols(
+                        root / "examples" / "crate-a", repo_root=root
+                    )
+                    self.assertNotIn("MutatedSentinel", syms_a_fresh.public_items)
+                    self.assertNotIn("MutatedVariant", syms_a_fresh.enum_variants["SharedError"])
+                    self.assertEqual(syms_b.enum_variants["SharedError"], {"Expired", "Invalid"})
+                    self.assertIn("SharedToken", syms_b.public_items)
+                    self.assertIn("shared_private_helper", syms_b.private_items)
+                    self.assertIn("LegacySharedToken", syms_b.deprecated_items)
+
+                    # Symbol parity checks reuse the memoized per-file index with zero extra shared passes
+                    calls_before_parity = len(index_calls)
+                    bad_errors: list[str] = []
+                    verify_course.verify_example_link_symbol_parity(
+                        lesson, bad_lesson, root, bad_errors
+                    )
+                    good_errors: list[str] = []
+                    verify_course.verify_example_link_symbol_parity(
+                        lesson, good_lesson, root, good_errors
+                    )
+                    self.assertEqual(len(index_calls), calls_before_parity)
+                    self.assertEqual(good_errors, [])
+                    self.assertEqual(len(bad_errors), 6, bad_errors)
+                    self.assertEqual(
+                        sum("SharedError::MissingVariant" in e for e in bad_errors), 2
+                    )
+                    self.assertEqual(
+                        sum("shared_private_helper" in e for e in bad_errors), 2
+                    )
+                    self.assertEqual(
+                        sum("LegacySharedToken" in e for e in bad_errors), 2
+                    )
+
+                    # Visibility modes (True vs False) do not collide for the same file
+                    no_vis = cargo_checks._index_rust_file_symbols(
+                        shared_dir / "src" / "lib.rs", track_visibility=False
+                    )
+                    self.assertIn("SharedToken", no_vis.all_tokens)
+                    self.assertEqual(no_vis.public_items, set())
+                    self.assertEqual(no_vis.private_items, set())
+
+            # Without an active snapshot, the bounded content-hash fallback cache also deduplicates
+            cargo_checks._FALLBACK_RUST_FILE_SYMBOL_CACHE.clear()
+            fallback_calls: list[tuple[str, bool]] = []
+
+            def counting_fallback_index_into(masked, index, *, track_visibility):
+                fallback_calls.append((masked, track_visibility))
+                return real_index_into(masked, index, track_visibility=track_visibility)
+
+            with mock.patch.object(
+                cargo_checks, "_index_rust_source_into", side_effect=counting_fallback_index_into
+            ):
+                fb_a = cargo_checks.collect_example_crate_symbols(
+                    root / "examples" / "crate-a", repo_root=root
+                )
+                fb_b = cargo_checks.collect_example_crate_symbols(
+                    root / "examples" / "crate-b", repo_root=root
+                )
+            fb_shared_src_calls = [
+                (m, tv) for m, tv in fallback_calls if "SharedToken" in m and "crate_" not in m
+            ]
+            self.assertEqual(len(fb_shared_src_calls), 1)
+            self.assertEqual(fb_a, syms_a_fresh)
+            self.assertEqual(fb_b, syms_b)
+
     def test_workspace_primitive_coverage_enforces_all_shared_crates_without_exemptions(
         self,
     ) -> None:

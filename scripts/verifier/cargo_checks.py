@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+from collections import OrderedDict
 import concurrent.futures
 import dataclasses
 import difflib
@@ -18,9 +19,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import unicodedata
 import urllib.parse
+import weakref
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -3303,6 +3306,87 @@ def _index_rust_source_into(
 
 
 
+_RUST_FILE_SYMBOL_CACHE_LOCK = threading.Lock()
+_SNAPSHOT_RUST_FILE_SYMBOL_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool], CrateSymbolIndex]]" = (
+    weakref.WeakKeyDictionary()
+)
+_FALLBACK_RUST_FILE_SYMBOL_CACHE_MAX_SIZE = 1024
+_FALLBACK_RUST_FILE_SYMBOL_CACHE: "OrderedDict[Tuple[str, str, bool], CrateSymbolIndex]" = OrderedDict()
+
+
+def _build_rust_file_symbol_index(
+    rs_file: pathlib.Path,
+    source: str,
+    *,
+    track_visibility: bool,
+) -> CrateSymbolIndex:
+    file_index = CrateSymbolIndex()
+    if _CANDIDATE_IDENT_RE.fullmatch(rs_file.stem):
+        file_index.all_tokens.add(rs_file.stem)
+        if track_visibility:
+            file_index.public_items.add(rs_file.stem)
+    masked = _mask_rust_strings_and_comments(source)
+    _index_rust_source_into(masked, file_index, track_visibility=track_visibility)
+    return file_index
+
+
+def _index_rust_file_symbols(
+    rs_file: pathlib.Path,
+    *,
+    track_visibility: bool,
+) -> CrateSymbolIndex:
+    """Mask and index a single `.rs` file once per `(file, track_visibility)` using memoization.
+
+    When an active `RepoSnapshot` covers `rs_file`, cache entries live in a
+    `WeakKeyDictionary` keyed by the snapshot and `(rel_posix, track_visibility)`.
+    Otherwise, fall back to a bounded LRU cache keyed by
+    `(resolved_path, content_hash, track_visibility)`. Callers must treat the
+    returned `CrateSymbolIndex` as read-only and merge it into a fresh index.
+    """
+    snap = get_active_snapshot()
+    if snap is not None:
+        rel_posix = snap._rel_posix(rs_file)
+        if rel_posix is not None:
+            cached_text = snap.text_by_rel.get(rel_posix)
+            if cached_text is not None:
+                snap_key = (rel_posix, track_visibility)
+                with _RUST_FILE_SYMBOL_CACHE_LOCK:
+                    snap_cache = _SNAPSHOT_RUST_FILE_SYMBOL_CACHE.get(snap)
+                    if snap_cache is not None:
+                        hit = snap_cache.get(snap_key)
+                        if hit is not None:
+                            return hit
+                file_index = _build_rust_file_symbol_index(
+                    rs_file, cached_text, track_visibility=track_visibility
+                )
+                with _RUST_FILE_SYMBOL_CACHE_LOCK:
+                    snap_cache = _SNAPSHOT_RUST_FILE_SYMBOL_CACHE.get(snap)
+                    if snap_cache is None:
+                        snap_cache = {}
+                        _SNAPSHOT_RUST_FILE_SYMBOL_CACHE[snap] = snap_cache
+                    snap_cache[snap_key] = file_index
+                return file_index
+
+    source = snapshot_read_text(rs_file)
+    content_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    fallback_key = (str(rs_file.resolve()), content_hash, track_visibility)
+    with _RUST_FILE_SYMBOL_CACHE_LOCK:
+        hit = _FALLBACK_RUST_FILE_SYMBOL_CACHE.get(fallback_key)
+        if hit is not None:
+            _FALLBACK_RUST_FILE_SYMBOL_CACHE.move_to_end(fallback_key)
+            return hit
+
+    file_index = _build_rust_file_symbol_index(
+        rs_file, source, track_visibility=track_visibility
+    )
+    with _RUST_FILE_SYMBOL_CACHE_LOCK:
+        _FALLBACK_RUST_FILE_SYMBOL_CACHE[fallback_key] = file_index
+        _FALLBACK_RUST_FILE_SYMBOL_CACHE.move_to_end(fallback_key)
+        while len(_FALLBACK_RUST_FILE_SYMBOL_CACHE) > _FALLBACK_RUST_FILE_SYMBOL_CACHE_MAX_SIZE:
+            _FALLBACK_RUST_FILE_SYMBOL_CACHE.popitem(last=False)
+    return file_index
+
+
 def _collect_rust_dir_symbols(
     crate_dir: pathlib.Path,
     subdirs: Sequence[str],
@@ -3316,12 +3400,7 @@ def _collect_rust_dir_symbols(
         for rs_file in snapshot_iter_rs_files(subdir):
             if not rs_file.is_file():
                 continue
-            if _CANDIDATE_IDENT_RE.fullmatch(rs_file.stem):
-                index.all_tokens.add(rs_file.stem)
-                if track_vis:
-                    index.public_items.add(rs_file.stem)
-            masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
-            _index_rust_source_into(masked, index, track_visibility=track_vis)
+            index.merge(_index_rust_file_symbols(rs_file, track_visibility=track_vis))
     return index
 
 
@@ -3777,10 +3856,7 @@ def _collect_formal_file_symbols(
         return cache[formal_file]
     index = CrateSymbolIndex()
     if formal_file.is_file():
-        if _CANDIDATE_IDENT_RE.fullmatch(formal_file.stem):
-            index.all_tokens.add(formal_file.stem)
-        masked = _mask_rust_strings_and_comments(snapshot_read_text(formal_file))
-        _index_rust_source_into(masked, index, track_visibility=False)
+        index.merge(_index_rust_file_symbols(formal_file, track_visibility=False))
     if cache is not None:
         cache[formal_file] = index
     return index

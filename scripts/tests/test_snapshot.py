@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import weakref
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
@@ -115,6 +116,99 @@ class TestRepoSnapshot(unittest.TestCase):
             text = (verifier_dir / mod_name).read_text(encoding="utf-8")
             self.assertNotIn(".rglob(", text, f"{mod_name} should use RepoSnapshot helpers")
             self.assertNotIn(".read_text(", text, f"{mod_name} should use snapshot_read_text")
+
+    def test_under_queries_skip_relative_to_on_cached_entries_and_avoid_double_rel_posix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = pathlib.Path(tmp).resolve()
+            outside = pathlib.Path(outside_tmp).resolve()
+
+            (root / "README.md").write_text("# Root\n", encoding="utf-8")
+            (root / "tools").mkdir()
+            (root / "tools" / "root.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+            for crate in ("demo", "demo-extra", "demo_2"):
+                (root / "examples" / crate / "src" / "sub").mkdir(parents=True)
+                (root / "examples" / crate / "Cargo.toml").write_text(
+                    f'[package]\nname = "{crate}"\n', encoding="utf-8"
+                )
+                (root / "examples" / crate / "src" / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+                (root / "examples" / crate / "src" / "sub" / "mod.rs").write_text("pub fn b() {}\n", encoding="utf-8")
+                (root / "examples" / crate / "README.md").write_text(f"# {crate}\n", encoding="utf-8")
+                (root / "examples" / crate / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+            (outside / "ext.rs").write_text("pub fn ext() {}\n", encoding="utf-8")
+            (outside / "Cargo.toml").write_text('[package]\nname = "ext"\n', encoding="utf-8")
+            (outside / "ext.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+            snap = RepoSnapshot.build(root)
+            cached_entries = set(snap.rs_files) | set(snap.cargo_manifests) | set(snap.sh_files) | set(snap.md_files)
+
+            real_relative_to = pathlib.Path.relative_to
+            relative_to_targets: list[pathlib.Path] = []
+
+            def tracking_relative_to(self_path: pathlib.Path, *args, **kwargs):
+                relative_to_targets.append(self_path)
+                return real_relative_to(self_path, *args, **kwargs)
+
+            demo_dir = root / "examples" / "demo"
+            demo_extra_dir = root / "examples" / "demo-extra"
+            with mock.patch.object(pathlib.Path, "relative_to", autospec=True, side_effect=tracking_relative_to):
+                self.assertEqual(
+                    snap.rs_files_under(demo_dir),
+                    (demo_dir / "src" / "lib.rs", demo_dir / "src" / "sub" / "mod.rs"),
+                )
+                self.assertEqual(
+                    snap.rs_files_under(demo_extra_dir),
+                    (demo_extra_dir / "src" / "lib.rs", demo_extra_dir / "src" / "sub" / "mod.rs"),
+                )
+                self.assertEqual(snap.rs_files_under(root), snap.rs_files)
+                self.assertEqual(snap.rs_files_under(outside), ())
+
+                self.assertEqual(snap.manifests_under(demo_dir), (demo_dir / "Cargo.toml",))
+                self.assertEqual(snap.manifests_under(root), snap.cargo_manifests)
+                self.assertEqual(snap.sh_files_under(demo_dir), (demo_dir / "run.sh",))
+                self.assertEqual(snap.sh_files_under(root), snap.sh_files)
+                self.assertEqual(snap.md_files_under(demo_dir), (demo_dir / "README.md",))
+                self.assertEqual(snap.md_files_under(root), snap.md_files)
+
+            # Zero Path.relative_to calls on any cached entry path
+            self.assertEqual(
+                [p for p in relative_to_targets if p in cached_entries],
+                [],
+            )
+
+            # snapshot_iter_* calls _rel_posix once per query (not twice) and preserves fallbacks
+            with use_snapshot(snap):
+                with mock.patch.object(RepoSnapshot, "_rel_posix", wraps=snap._rel_posix) as rel_spy:
+                    self.assertEqual(
+                        snapshot_iter_rs_files(demo_dir),
+                        [demo_dir / "src" / "lib.rs", demo_dir / "src" / "sub" / "mod.rs"],
+                    )
+                    self.assertEqual(rel_spy.call_count, 1)
+                    rel_spy.reset_mock()
+
+                    self.assertEqual(snapshot_iter_manifests(demo_dir), [demo_dir / "Cargo.toml"])
+                    self.assertEqual(rel_spy.call_count, 1)
+                    rel_spy.reset_mock()
+
+                    self.assertEqual(snapshot_iter_sh_files(demo_dir), [demo_dir / "run.sh"])
+                    self.assertEqual(rel_spy.call_count, 1)
+
+                # Outside repo_root falls back to disk walk
+                self.assertEqual(snapshot_iter_rs_files(outside), [outside / "ext.rs"])
+                self.assertEqual(snapshot_iter_manifests(outside), [outside / "Cargo.toml"])
+                self.assertEqual(snapshot_iter_sh_files(outside), [outside / "ext.sh"])
+
+            # Without active snapshot, falls back to disk walk
+            self.assertEqual(
+                snapshot_iter_rs_files(demo_dir),
+                [demo_dir / "src" / "lib.rs", demo_dir / "src" / "sub" / "mod.rs"],
+            )
+
+            # RepoSnapshot is usable as a WeakKeyDictionary key and GC-friendly
+            wk: weakref.WeakKeyDictionary[RepoSnapshot, str] = weakref.WeakKeyDictionary()
+            wk[snap] = "cached"
+            self.assertEqual(wk[snap], "cached")
 
 
 if __name__ == "__main__":
