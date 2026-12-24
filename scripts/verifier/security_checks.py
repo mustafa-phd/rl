@@ -42,6 +42,7 @@ from verifier.parsers import (  # noqa: E402
 )
 from verifier.rust_audit import (  # noqa: E402
     audit_ast_checks_via_audit,
+    crate_id_for_rs_path,
     lex_rust2024_via_audit,
     resolve_ex_guard_audit_bin,
     run_ex_guard_audit_files,
@@ -152,6 +153,9 @@ def _verify_typestate_code(
     *,
     require_inline_mod: bool = True,
     check_sealed_unit_markers: bool = False,
+    crate_id: Optional[str] = None,
+    crate_siblings: Optional[Sequence[Tuple[str, str]]] = None,
+    repo_root: Optional[pathlib.Path] = None,
 ) -> None:
     """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
     findings = audit_ast_checks_via_audit(
@@ -159,6 +163,9 @@ def _verify_typestate_code(
         ["typestate"],
         require_inline_mod=require_inline_mod,
         check_sealed_unit_markers=check_sealed_unit_markers,
+        repo_root=repo_root,
+        crate_id=crate_id,
+        crate_siblings=crate_siblings,
     )
     for finding in findings:
         detail = str(finding.get("detail", ""))
@@ -203,6 +210,28 @@ def verify_typestate_compliance(
 
 
 
+def _collect_crate_typestate_siblings(
+    rs_file: pathlib.Path,
+    crate_id: str,
+    repo_root: pathlib.Path,
+) -> List[Tuple[str, str]]:
+    """Collect sibling `.rs` sources in the same crate for standalone/filtered typestate audits."""
+    crate_src = repo_root / crate_id / "src"
+    if not crate_src.is_dir():
+        return []
+    resolved_target = rs_file.resolve()
+    siblings: List[Tuple[str, str]] = []
+    for sib in snapshot_iter_rs_files(crate_src):
+        if sib.resolve() == resolved_target:
+            continue
+        try:
+            rel_sib = sib.relative_to(repo_root).as_posix()
+        except ValueError:
+            rel_sib = sib.name
+        siblings.append((rel_sib, snapshot_read_text(sib)))
+    return siblings
+
+
 def verify_rust_file_typestate_compliance(
     rs_file: pathlib.Path,
     text: str,
@@ -224,12 +253,19 @@ def verify_rust_file_typestate_compliance(
     if TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
         return
     filtered_raw = _strip_rust_file_exemptions(text, allow_re=TYPESTATE_LINT_ALLOW_RE)
+    cid = crate_id_for_rs_path(rs_file, repo_root)
+    siblings: Optional[List[Tuple[str, str]]] = None
+    if cid is not None and (get_active_snapshot(repo_root) is None or filtered_raw != text):
+        siblings = _collect_crate_typestate_siblings(rs_file, cid, repo_root)
     _verify_typestate_code(
         filtered_raw,
         rel.as_posix(),
         errors,
         require_inline_mod=False,
         check_sealed_unit_markers=True,
+        crate_id=cid,
+        crate_siblings=siblings,
+        repo_root=repo_root,
     )
 
 
@@ -1541,7 +1577,7 @@ def verify_token_issuer_secret_string_returns(
                 continue
             rel_posix = rel_path.as_posix()
             raw = snapshot_read_text(rs_file)
-            if "String" not in raw or "pub " not in raw:
+            if "String" not in raw or "pub" not in raw:
                 continue
             for finding in audit_ast_checks_via_audit(
                 raw,
@@ -1707,10 +1743,15 @@ def verify_invariant_secret_zeroize_guard(
     blinder keys, or non-empty verifier/token material).
     Protected types must scrub memory via `Drop` and `ZeroizeOnDrop` instead.
     """
-    examples_dir = repo_root / "examples"
-    if examples_dir.is_dir():
-        for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
-            scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+    scan_roots = [
+        (repo_root / "examples", ("src", "examples")),
+        (repo_root / "exercises", ("src",)),
+    ]
+    for workspace_dir, subdirs in scan_roots:
+        if not workspace_dir.is_dir():
+            continue
+        for crate_dir in sorted(p for p in workspace_dir.iterdir() if p.is_dir()):
+            scan_dirs = [d for d in (crate_dir / s for s in subdirs) if d.is_dir()]
             for scan_dir in scan_dirs:
                 for rs_file in snapshot_iter_rs_files(scan_dir):
                     rel_path = rs_file.relative_to(repo_root)

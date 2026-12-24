@@ -215,5 +215,6 @@ pub use scoped_token::{
 };
 pub use session_oauth::{OAuthMixUpGuard, RememberMeStore};
 pub use webauthn_totp::{
-    AssertionInput, FLAG_UP, FLAG_UV, StoredPasskey, TotpReplayGuard, WebAuthnVerifier,
+    AssertionInput, FLAG_UP, FLAG_UV, PasskeySyncMode, StoredPasskey, TotpReplayGuard,
+    UserVerificationPolicy, WebAuthnVerifier,
 };

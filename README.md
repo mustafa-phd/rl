@@ -40,7 +40,7 @@
 
 > **تسلسل مستقل ومكتفٍ بذاته (`1.1 ← 1.8`):** صُمِّم المستوى 1 ليكون كورسًا متكاملًا يُدرَس بالتتابع المباشر من **1.1** إلى **1.8** دون أي تأجيل لمستويات لاحقة: تأسيس المتغيرات والذاكرة والملكية والاستعارة (**1.1–1.4**)، ثم مدد الصلاحية مكتفية بذاتها (**1.5**)، ثم نصوص `UTF-8` والمسارات وأدوات التنقيح (**1.6–1.7**)، وختامًا التباين وفحص الإسقاط (**1.8**).
 
-1. [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
+1. [1.1 المتغيرات، الثبات، والأنواع الأساسية](level-01-foundations/01-cargo-variables-and-types.md) — `let`/`mut`/Shadowing/`const`، الأنواع، وفيضان الأعداد
 2. [1.2 الدوال، التعبيرات، والتحكم في المسار](level-01-foundations/02-functions-and-control-flow.md) — Expressions مقابل Statements، و `if`/`loop`/`while`/`for`
 3. [1.3 نموذج الذاكرة والملكية](level-01-foundations/03-memory-model-and-ownership.md) — Stack مقابل Heap، و `Move`/`Copy`/`Clone` و `Drop` (RAII)
 4. [1.4 الاستعارة والشرائح والسلاسل](level-01-foundations/04-borrowing-and-slices.md) — `&T`/`&mut T`، NLL، و `String`/`&str`/`&[u8]`
@@ -116,7 +116,7 @@
 
 ### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات ([`level-07-unsafe-ffi-and-miri/`](level-07-unsafe-ffi-and-miri/README.md))
 1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T` وحدّ `one-past-the-end`، `NonNull<T>` (NPO والتغاير)، `MaybeUninit<T>` (`undef`/`poison`)، قدرات `unsafe` الخمس، و Validity مقابل Safety
-2. [7.2 الترادف ونموذج Stacked/Tree Borrows](level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance وواجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`)، `addr_of_mut!`، و `UnsafeCell<T>`
+2. [7.2 الترادف ونموذج Stacked/Tree Borrows](level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance وواجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`)، `&raw mut`، و `UnsafeCell<T>`
 3. [7.3 التكامل مع C و ABI](level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — `unsafe extern "C"`، `#[repr(C)]`، `CStr`/`CString`، المقابض المعتمة (`OpaqueHandle`)، فك ترميز التعداد بـ `TryFrom`، ردود النداء القابلة للفراغ (`Option<extern "C" fn>`)، و `catch_unwind`
 4. [7.4 المخصصات المخصصة والتحقق بـ Miri](level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف UB بـ `cargo miri`
 5. [7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة](level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — معقّمات LLVM عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps

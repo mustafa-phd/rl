@@ -65,41 +65,107 @@ pub(super) fn item_has_cfg_test(item: &Item) -> bool {
 // 7. Blocking calls inside `async fn` (`blocking_in_async`)
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
-struct AsyncBlockingImports {
-    std_fs: bool,
-    tokio_fs: bool,
-    std_thread: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockingModTarget {
+    StdFs,
+    StdThread,
+    StdNet,
+    NonBlocking,
 }
 
-fn collect_async_blocking_imports(
-    items: &[Item],
-    skip_cfg_test: bool,
-    out: &mut AsyncBlockingImports,
-) {
-    for item in items {
-        if skip_cfg_test && item_has_cfg_test(item) {
-            continue;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockingLeafTarget {
+    StdFs,
+    StdThreadSleep,
+    StdNetTcp,
+    NonBlocking,
+}
+
+#[derive(Clone, Default)]
+struct AsyncBlockingScope {
+    mod_bindings: HashMap<String, BlockingModTarget>,
+    leaf_bindings: HashMap<String, BlockingLeafTarget>,
+    glob_std_fs: bool,
+    glob_std_thread: bool,
+    glob_std_net: bool,
+}
+
+impl AsyncBlockingScope {
+    fn merge_from(&mut self, other: &Self) {
+        for (k, v) in &other.mod_bindings {
+            self.mod_bindings.entry(k.clone()).or_insert(*v);
         }
-        match item {
-            Item::Use(u) => walk_async_blocking_use(&u.tree, &mut Vec::new(), out),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_async_blocking_imports(inner, skip_cfg_test, out);
+        for (k, v) in &other.leaf_bindings {
+            self.leaf_bindings.entry(k.clone()).or_insert(*v);
+        }
+        self.glob_std_fs |= other.glob_std_fs;
+        self.glob_std_thread |= other.glob_std_thread;
+        self.glob_std_net |= other.glob_std_net;
+    }
+}
+
+const STD_FS_GLOB_SYMBOLS: &[&str] = &[
+    "File",
+    "OpenOptions",
+    "canonicalize",
+    "copy",
+    "create_dir",
+    "create_dir_all",
+    "exists",
+    "hard_link",
+    "metadata",
+    "read",
+    "read_dir",
+    "read_link",
+    "read_to_string",
+    "remove_dir",
+    "remove_dir_all",
+    "remove_file",
+    "rename",
+    "set_permissions",
+    "symlink_metadata",
+    "write",
+];
+
+fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut AsyncBlockingScope) {
+    if full_path.len() == 2 {
+        if full_path[0] == "std" {
+            match full_path[1].as_str() {
+                "fs" => {
+                    out.mod_bindings
+                        .insert(alias.to_owned(), BlockingModTarget::StdFs);
                 }
-            }
-            Item::Fn(f) => {
-                for stmt in &f.block.stmts {
-                    if let Stmt::Item(it) = stmt {
-                        collect_async_blocking_imports(
-                            std::slice::from_ref(it),
-                            skip_cfg_test,
-                            out,
-                        );
-                    }
+                "thread" => {
+                    out.mod_bindings
+                        .insert(alias.to_owned(), BlockingModTarget::StdThread);
                 }
+                "net" => {
+                    out.mod_bindings
+                        .insert(alias.to_owned(), BlockingModTarget::StdNet);
+                }
+                _ => {}
             }
-            _ => {}
+        } else if full_path[0] == "tokio"
+            && matches!(full_path[1].as_str(), "fs" | "net" | "time" | "task")
+        {
+            out.mod_bindings
+                .insert(alias.to_owned(), BlockingModTarget::NonBlocking);
+        }
+    } else if full_path.len() == 3 {
+        if full_path[0] == "std" {
+            if full_path[1] == "fs" {
+                out.leaf_bindings
+                    .insert(alias.to_owned(), BlockingLeafTarget::StdFs);
+            } else if full_path[1] == "thread" && full_path[2] == "sleep" {
+                out.leaf_bindings
+                    .insert(alias.to_owned(), BlockingLeafTarget::StdThreadSleep);
+            } else if full_path[1] == "net" && full_path[2].starts_with("Tcp") {
+                out.leaf_bindings
+                    .insert(alias.to_owned(), BlockingLeafTarget::StdNetTcp);
+            }
+        } else if full_path[0] == "tokio" {
+            out.leaf_bindings
+                .insert(alias.to_owned(), BlockingLeafTarget::NonBlocking);
         }
     }
 }
@@ -107,128 +173,88 @@ fn collect_async_blocking_imports(
 fn walk_async_blocking_use(
     tree: &UseTree,
     prefix: &mut Vec<String>,
-    out: &mut AsyncBlockingImports,
+    parent_scope: Option<&AsyncBlockingScope>,
+    out: &mut AsyncBlockingScope,
 ) {
     match tree {
         UseTree::Path(p) => {
-            let seg = p.ident.to_string();
-            if prefix.len() == 1 {
-                if prefix[0] == "std" && seg == "fs" {
-                    out.std_fs = true;
-                } else if prefix[0] == "tokio" && seg == "fs" {
-                    out.tokio_fs = true;
-                } else if prefix[0] == "std" && seg == "thread" {
-                    out.std_thread = true;
-                }
-            }
-            prefix.push(seg);
-            walk_async_blocking_use(&p.tree, prefix, out);
+            prefix.push(p.ident.to_string());
+            walk_async_blocking_use(&p.tree, prefix, parent_scope, out);
             prefix.pop();
         }
         UseTree::Group(g) => {
             for item in &g.items {
-                walk_async_blocking_use(item, prefix, out);
+                walk_async_blocking_use(item, prefix, parent_scope, out);
             }
         }
         UseTree::Name(n) => {
             let leaf = n.ident.to_string();
-            classify_async_blocking_leaf(prefix, &leaf, out);
-        }
-        UseTree::Rename(r) => {
-            if r.rename != "_" {
-                let leaf = r.ident.to_string();
-                classify_async_blocking_leaf(prefix, &leaf, out);
+            if leaf == "self" {
+                if let Some(alias) = prefix.last() {
+                    bind_async_blocking_import(prefix, alias, out);
+                }
+            } else {
+                prefix.push(leaf.clone());
+                bind_async_blocking_import(prefix, &leaf, out);
+                prefix.pop();
             }
         }
-        UseTree::Glob(_) => {}
-    }
-}
-
-fn classify_async_blocking_leaf(prefix: &[String], leaf: &str, out: &mut AsyncBlockingImports) {
-    if prefix.len() == 1 {
-        if prefix[0] == "std" && leaf == "fs" {
-            out.std_fs = true;
-        } else if prefix[0] == "tokio" && leaf == "fs" {
-            out.tokio_fs = true;
-        } else if prefix[0] == "std" && leaf == "thread" {
-            out.std_thread = true;
+        UseTree::Rename(r) => {
+            if r.rename == "_" {
+                return;
+            }
+            let orig = r.ident.to_string();
+            let alias = r.rename.to_string();
+            if orig == "self" {
+                bind_async_blocking_import(prefix, &alias, out);
+            } else {
+                prefix.push(orig);
+                bind_async_blocking_import(prefix, &alias, out);
+                prefix.pop();
+            }
+        }
+        UseTree::Glob(_) => {
+            if prefix.len() == 1 && prefix[0] == "super" {
+                if let Some(parent) = parent_scope {
+                    out.merge_from(parent);
+                }
+            } else if prefix.len() == 2 && prefix[0] == "std" {
+                match prefix[1].as_str() {
+                    "fs" => out.glob_std_fs = true,
+                    "thread" => out.glob_std_thread = true,
+                    "net" => out.glob_std_net = true,
+                    _ => {}
+                }
+            }
         }
     }
 }
 
-struct AsyncFnEntry<'a> {
-    name: String,
-    line: usize,
-    block: &'a Block,
-}
-
-fn collect_async_fns<'a>(items: &'a [Item], skip_cfg_test: bool, out: &mut Vec<AsyncFnEntry<'a>>) {
+fn scope_for_items(
+    items: &[Item],
+    skip_cfg_test: bool,
+    parent_scope: Option<&AsyncBlockingScope>,
+) -> AsyncBlockingScope {
+    let mut scope = parent_scope.cloned().unwrap_or_default();
     for item in items {
         if skip_cfg_test && item_has_cfg_test(item) {
             continue;
         }
-        match item {
-            Item::Fn(f) => {
-                if f.sig.asyncness.is_some() {
-                    out.push(AsyncFnEntry {
-                        name: f.sig.ident.to_string(),
-                        line: f.sig.ident.span().start().line,
-                        block: &f.block,
-                    });
-                }
-                for stmt in &f.block.stmts {
-                    if let Stmt::Item(it) = stmt {
-                        collect_async_fns(std::slice::from_ref(it), skip_cfg_test, out);
-                    }
-                }
-            }
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
-                            continue;
-                        }
-                        if m.sig.asyncness.is_some() {
-                            out.push(AsyncFnEntry {
-                                name: m.sig.ident.to_string(),
-                                line: m.sig.ident.span().start().line,
-                                block: &m.block,
-                            });
-                        }
-                        for stmt in &m.block.stmts {
-                            if let Stmt::Item(it) = stmt {
-                                collect_async_fns(std::slice::from_ref(it), skip_cfg_test, out);
-                            }
-                        }
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if let syn::TraitItem::Fn(m) = ti
-                        && let Some(blk) = &m.default
-                    {
-                        if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
-                            continue;
-                        }
-                        if m.sig.asyncness.is_some() {
-                            out.push(AsyncFnEntry {
-                                name: m.sig.ident.to_string(),
-                                line: m.sig.ident.span().start().line,
-                                block: blk,
-                            });
-                        }
-                    }
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_async_fns(inner, skip_cfg_test, out);
-                }
-            }
-            _ => {}
+        if let Item::Use(u) = item {
+            walk_async_blocking_use(&u.tree, &mut Vec::new(), parent_scope, &mut scope);
         }
     }
+    scope
+}
+
+fn scope_for_block(block: &Block, outer: &AsyncBlockingScope) -> AsyncBlockingScope {
+    let mut local = outer.clone();
+    for stmt in &block.stmts {
+        if let Stmt::Item(Item::Use(u)) = stmt {
+            walk_async_blocking_use(&u.tree, &mut Vec::new(), Some(outer), &mut local);
+        }
+    }
+    local
 }
 
 #[derive(Default)]
@@ -236,32 +262,91 @@ struct BlockingSignals {
     std_fs: bool,
     std_thread_sleep: bool,
     std_net_tcp: bool,
-    imported_fs_call: bool,
-    imported_thread_sleep: bool,
 }
 
-fn check_blocking_path(path: &Path, is_call_callee: bool, sig: &mut BlockingSignals) {
+fn check_blocking_path(
+    path: &Path,
+    is_call_callee: bool,
+    scope: &AsyncBlockingScope,
+    sig: &mut BlockingSignals,
+) {
     let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-    if segs.len() >= 3 && segs[0] == "std" && segs[1] == "fs" {
-        sig.std_fs = true;
-    } else if segs.len() >= 3 && segs[0] == "std" && segs[1] == "thread" && segs[2] == "sleep" {
-        sig.std_thread_sleep = true;
-    } else if segs.len() >= 3 && segs[0] == "std" && segs[1] == "net" && segs[2].starts_with("Tcp")
-    {
-        sig.std_net_tcp = true;
+    if segs.is_empty() {
+        return;
+    }
+    if segs.len() >= 3 && segs[0] == "std" {
+        if segs[1] == "fs" {
+            sig.std_fs = true;
+            return;
+        }
+        if segs[1] == "thread" && segs[2] == "sleep" {
+            sig.std_thread_sleep = true;
+            return;
+        }
+        if segs[1] == "net" && segs[2].starts_with("Tcp") {
+            sig.std_net_tcp = true;
+            return;
+        }
     }
 
-    if is_call_callee && segs.len() == 2 {
-        if segs[0] == "fs"
-            && segs[1]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-        {
-            sig.imported_fs_call = true;
-        } else if segs[0] == "thread" && segs[1] == "sleep" {
-            sig.imported_thread_sleep = true;
+    if segs.len() >= 2
+        && let Some(mod_target) = scope.mod_bindings.get(&segs[0])
+    {
+        match mod_target {
+            BlockingModTarget::StdFs => {
+                if is_call_callee || segs.len() >= 3 {
+                    sig.std_fs = true;
+                }
+            }
+            BlockingModTarget::StdThread => {
+                if segs[1] == "sleep" {
+                    sig.std_thread_sleep = true;
+                }
+            }
+            BlockingModTarget::StdNet => {
+                if segs[1].starts_with("Tcp") {
+                    sig.std_net_tcp = true;
+                }
+            }
+            BlockingModTarget::NonBlocking => {}
         }
+        return;
+    }
+
+    if let Some(leaf_target) = scope.leaf_bindings.get(&segs[0]) {
+        match leaf_target {
+            BlockingLeafTarget::StdFs => {
+                if is_call_callee || segs.len() >= 2 {
+                    sig.std_fs = true;
+                }
+            }
+            BlockingLeafTarget::StdThreadSleep => {
+                if is_call_callee {
+                    sig.std_thread_sleep = true;
+                }
+            }
+            BlockingLeafTarget::StdNetTcp => {
+                if is_call_callee || segs.len() >= 2 {
+                    sig.std_net_tcp = true;
+                }
+            }
+            BlockingLeafTarget::NonBlocking => {}
+        }
+        return;
+    }
+
+    if scope.glob_std_thread && is_call_callee && segs.len() == 1 && segs[0] == "sleep" {
+        sig.std_thread_sleep = true;
+    } else if scope.glob_std_net
+        && (is_call_callee || segs.len() >= 2)
+        && segs[0].starts_with("Tcp")
+    {
+        sig.std_net_tcp = true;
+    } else if scope.glob_std_fs
+        && (is_call_callee || segs.len() >= 2)
+        && STD_FS_GLOB_SYMBOLS.contains(&segs[0].as_str())
+    {
+        sig.std_fs = true;
     }
 }
 
@@ -278,203 +363,302 @@ fn expr_is_spawn_blocking_callee(expr: &Expr) -> bool {
     }
 }
 
-fn scan_blocking_block(block: &Block, sig: &mut BlockingSignals) {
+fn scan_block_blocking(
+    block: &Block,
+    in_async: bool,
+    fn_name: &str,
+    scope: &AsyncBlockingScope,
+    sig: &mut BlockingSignals,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let has_local_use = block
+        .stmts
+        .iter()
+        .any(|s| matches!(s, Stmt::Item(Item::Use(_))));
+    let local_scope;
+    let active = if has_local_use {
+        local_scope = scope_for_block(block, scope);
+        &local_scope
+    } else {
+        scope
+    };
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(l) => {
                 if let Some(init) = &l.init {
-                    scan_blocking_expr(&init.expr, sig);
+                    scan_expr_blocking(&init.expr, in_async, fn_name, active, sig, findings);
                     if let Some((_, div)) = &init.diverge {
-                        scan_blocking_expr(div, sig);
+                        scan_expr_blocking(div, in_async, fn_name, active, sig, findings);
                     }
                 }
             }
-            Stmt::Expr(e, _) => scan_blocking_expr(e, sig),
+            Stmt::Expr(e, _) => scan_expr_blocking(e, in_async, fn_name, active, sig, findings),
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
     }
 }
 
-fn scan_blocking_expr(expr: &Expr, sig: &mut BlockingSignals) {
+fn scan_expr_blocking(
+    expr: &Expr,
+    in_async: bool,
+    fn_name: &str,
+    scope: &AsyncBlockingScope,
+    sig: &mut BlockingSignals,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
     match expr {
+        Expr::Async(a) => {
+            if in_async {
+                scan_block_blocking(&a.block, true, fn_name, scope, sig, findings);
+            } else {
+                let mut inner_sig = BlockingSignals::default();
+                scan_block_blocking(&a.block, true, fn_name, scope, &mut inner_sig, findings);
+                emit_blocking_findings(
+                    fn_name,
+                    a.async_token.span.start().line,
+                    &inner_sig,
+                    findings,
+                );
+            }
+        }
         Expr::Call(c) => {
-            if expr_is_spawn_blocking_callee(&c.func) {
-                return;
+            if in_async {
+                if expr_is_spawn_blocking_callee(&c.func) {
+                    return;
+                }
+                if let Expr::Path(ep) = c.func.as_ref() {
+                    check_blocking_path(&ep.path, true, scope, sig);
+                }
             }
-            if let Expr::Path(ep) = c.func.as_ref() {
-                check_blocking_path(&ep.path, true, sig);
-            }
-            scan_blocking_expr(&c.func, sig);
+            scan_expr_blocking(&c.func, in_async, fn_name, scope, sig, findings);
             for arg in &c.args {
-                scan_blocking_expr(arg, sig);
+                scan_expr_blocking(arg, in_async, fn_name, scope, sig, findings);
             }
         }
         Expr::MethodCall(mc) => {
-            scan_blocking_expr(&mc.receiver, sig);
-            if mc.method == "spawn_blocking" {
+            scan_expr_blocking(&mc.receiver, in_async, fn_name, scope, sig, findings);
+            if in_async && mc.method == "spawn_blocking" {
                 return;
             }
             for arg in &mc.args {
-                scan_blocking_expr(arg, sig);
+                scan_expr_blocking(arg, in_async, fn_name, scope, sig, findings);
             }
         }
-        Expr::Path(ep) => check_blocking_path(&ep.path, false, sig),
-        Expr::Block(b) => scan_blocking_block(&b.block, sig),
-        Expr::Async(a) => scan_blocking_block(&a.block, sig),
-        Expr::Unsafe(u) => scan_blocking_block(&u.block, sig),
+        Expr::Path(ep) if in_async => check_blocking_path(&ep.path, false, scope, sig),
+        Expr::Block(b) => scan_block_blocking(&b.block, in_async, fn_name, scope, sig, findings),
+        Expr::Unsafe(u) => scan_block_blocking(&u.block, in_async, fn_name, scope, sig, findings),
         Expr::If(i) => {
-            scan_blocking_expr(&i.cond, sig);
-            scan_blocking_block(&i.then_branch, sig);
+            scan_expr_blocking(&i.cond, in_async, fn_name, scope, sig, findings);
+            scan_block_blocking(&i.then_branch, in_async, fn_name, scope, sig, findings);
             if let Some((_, eb)) = &i.else_branch {
-                scan_blocking_expr(eb, sig);
+                scan_expr_blocking(eb, in_async, fn_name, scope, sig, findings);
             }
         }
         Expr::Match(m) => {
-            scan_blocking_expr(&m.expr, sig);
+            scan_expr_blocking(&m.expr, in_async, fn_name, scope, sig, findings);
             for arm in &m.arms {
                 if let Some((_, g)) = &arm.guard {
-                    scan_blocking_expr(g, sig);
+                    scan_expr_blocking(g, in_async, fn_name, scope, sig, findings);
                 }
-                scan_blocking_expr(&arm.body, sig);
+                scan_expr_blocking(&arm.body, in_async, fn_name, scope, sig, findings);
             }
         }
-        Expr::Loop(l) => scan_blocking_block(&l.body, sig),
+        Expr::Loop(l) => scan_block_blocking(&l.body, in_async, fn_name, scope, sig, findings),
         Expr::While(w) => {
-            scan_blocking_expr(&w.cond, sig);
-            scan_blocking_block(&w.body, sig);
+            scan_expr_blocking(&w.cond, in_async, fn_name, scope, sig, findings);
+            scan_block_blocking(&w.body, in_async, fn_name, scope, sig, findings);
         }
         Expr::ForLoop(f) => {
-            scan_blocking_expr(&f.expr, sig);
-            scan_blocking_block(&f.body, sig);
+            scan_expr_blocking(&f.expr, in_async, fn_name, scope, sig, findings);
+            scan_block_blocking(&f.body, in_async, fn_name, scope, sig, findings);
         }
-        Expr::Closure(cl) => scan_blocking_expr(&cl.body, sig),
+        Expr::Closure(cl) => scan_expr_blocking(&cl.body, in_async, fn_name, scope, sig, findings),
         Expr::Binary(b) => {
-            scan_blocking_expr(&b.left, sig);
-            scan_blocking_expr(&b.right, sig);
+            scan_expr_blocking(&b.left, in_async, fn_name, scope, sig, findings);
+            scan_expr_blocking(&b.right, in_async, fn_name, scope, sig, findings);
         }
-        Expr::Unary(u) => scan_blocking_expr(&u.expr, sig),
-        Expr::Reference(r) => scan_blocking_expr(&r.expr, sig),
-        Expr::Paren(p) => scan_blocking_expr(&p.expr, sig),
-        Expr::Group(g) => scan_blocking_expr(&g.expr, sig),
-        Expr::Cast(c) => scan_blocking_expr(&c.expr, sig),
-        Expr::Try(t) => scan_blocking_expr(&t.expr, sig),
-        Expr::Await(a) => scan_blocking_expr(&a.base, sig),
-        Expr::Field(f) => scan_blocking_expr(&f.base, sig),
+        Expr::Unary(u) => scan_expr_blocking(&u.expr, in_async, fn_name, scope, sig, findings),
+        Expr::Reference(r) => scan_expr_blocking(&r.expr, in_async, fn_name, scope, sig, findings),
+        Expr::Paren(p) => scan_expr_blocking(&p.expr, in_async, fn_name, scope, sig, findings),
+        Expr::Group(g) => scan_expr_blocking(&g.expr, in_async, fn_name, scope, sig, findings),
+        Expr::Cast(c) => scan_expr_blocking(&c.expr, in_async, fn_name, scope, sig, findings),
+        Expr::Try(t) => scan_expr_blocking(&t.expr, in_async, fn_name, scope, sig, findings),
+        Expr::Await(a) => scan_expr_blocking(&a.base, in_async, fn_name, scope, sig, findings),
+        Expr::Field(f) => scan_expr_blocking(&f.base, in_async, fn_name, scope, sig, findings),
         Expr::Index(ix) => {
-            scan_blocking_expr(&ix.expr, sig);
-            scan_blocking_expr(&ix.index, sig);
+            scan_expr_blocking(&ix.expr, in_async, fn_name, scope, sig, findings);
+            scan_expr_blocking(&ix.index, in_async, fn_name, scope, sig, findings);
         }
         Expr::Assign(a) => {
-            scan_blocking_expr(&a.left, sig);
-            scan_blocking_expr(&a.right, sig);
+            scan_expr_blocking(&a.left, in_async, fn_name, scope, sig, findings);
+            scan_expr_blocking(&a.right, in_async, fn_name, scope, sig, findings);
         }
         Expr::Return(r) => {
             if let Some(e) = &r.expr {
-                scan_blocking_expr(e, sig);
+                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
             }
         }
         Expr::Break(b) => {
             if let Some(e) = &b.expr {
-                scan_blocking_expr(e, sig);
+                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
             }
         }
         Expr::Tuple(t) => {
             for e in &t.elems {
-                scan_blocking_expr(e, sig);
+                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
             }
         }
         Expr::Array(a) => {
             for e in &a.elems {
-                scan_blocking_expr(e, sig);
+                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
             }
         }
         Expr::Repeat(r) => {
-            scan_blocking_expr(&r.expr, sig);
-            scan_blocking_expr(&r.len, sig);
+            scan_expr_blocking(&r.expr, in_async, fn_name, scope, sig, findings);
+            scan_expr_blocking(&r.len, in_async, fn_name, scope, sig, findings);
         }
         Expr::Struct(s) => {
             for f in &s.fields {
-                scan_blocking_expr(&f.expr, sig);
+                scan_expr_blocking(&f.expr, in_async, fn_name, scope, sig, findings);
             }
             if let Some(rest) = &s.rest {
-                scan_blocking_expr(rest, sig);
+                scan_expr_blocking(rest, in_async, fn_name, scope, sig, findings);
             }
         }
-        Expr::Let(l) => scan_blocking_expr(&l.expr, sig),
+        Expr::Let(l) => scan_expr_blocking(&l.expr, in_async, fn_name, scope, sig, findings),
         Expr::Range(r) => {
             if let Some(s) = &r.start {
-                scan_blocking_expr(s, sig);
+                scan_expr_blocking(s, in_async, fn_name, scope, sig, findings);
             }
             if let Some(e) = &r.end {
-                scan_blocking_expr(e, sig);
+                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
             }
         }
         _ => {}
     }
 }
 
-/// يرصد استدعاءات `std::fs::*` و`std::thread::sleep` و`std::net::Tcp*` المحجوبة داخل `async fn`.
+fn emit_blocking_findings(
+    name: &str,
+    line: usize,
+    sig: &BlockingSignals,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    for (hit, label) in [
+        (sig.std_fs, "std::fs::*"),
+        (sig.std_thread_sleep, "std::thread::sleep"),
+        (sig.std_net_tcp, "std::net::Tcp*"),
+    ] {
+        if hit {
+            findings.push(SecurityAuditFinding {
+                audit: "security",
+                kind: "blocking_in_async",
+                line,
+                item_name: name.to_owned(),
+                detail: format!(
+                    "security-drift lint: positive `async fn {name}` calls blocking `{label}` directly on the async runtime; use async Tokio I/O (`tokio::fs` / `tokio::time::sleep` / `tokio::net`) or offload via `tokio::task::spawn_blocking`"
+                ),
+            });
+        }
+    }
+}
+
+fn audit_fn_body_blocking(
+    sig: &syn::Signature,
+    block: &Block,
+    enclosing_scope: &AsyncBlockingScope,
+    skip_cfg_test: bool,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let fn_scope = scope_for_block(block, enclosing_scope);
+    let name = sig.ident.to_string();
+    let is_async = sig.asyncness.is_some();
+    let mut signals = BlockingSignals::default();
+    scan_block_blocking(block, is_async, &name, &fn_scope, &mut signals, findings);
+    if is_async {
+        emit_blocking_findings(&name, sig.ident.span().start().line, &signals, findings);
+    }
+    for stmt in &block.stmts {
+        if let Stmt::Item(it) = stmt {
+            audit_items_blocking_in_async(
+                std::slice::from_ref(it),
+                skip_cfg_test,
+                &fn_scope,
+                true,
+                findings,
+            );
+        }
+    }
+}
+
+fn audit_items_blocking_in_async(
+    items: &[Item],
+    skip_cfg_test: bool,
+    enclosing_scope: &AsyncBlockingScope,
+    inherit_enclosing: bool,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let scope = if inherit_enclosing {
+        enclosing_scope.clone()
+    } else {
+        scope_for_items(items, skip_cfg_test, Some(enclosing_scope))
+    };
+
+    for item in items {
+        if skip_cfg_test && item_has_cfg_test(item) {
+            continue;
+        }
+        match item {
+            Item::Fn(f) => {
+                audit_fn_body_blocking(&f.sig, &f.block, &scope, skip_cfg_test, findings);
+            }
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii {
+                        if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
+                            continue;
+                        }
+                        audit_fn_body_blocking(&m.sig, &m.block, &scope, skip_cfg_test, findings);
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                for ti in &tr.items {
+                    if let syn::TraitItem::Fn(m) = ti
+                        && let Some(blk) = &m.default
+                    {
+                        if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
+                            continue;
+                        }
+                        audit_fn_body_blocking(&m.sig, blk, &scope, skip_cfg_test, findings);
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    audit_items_blocking_in_async(inner, skip_cfg_test, &scope, false, findings);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// يرصد استدعاءات `std::fs::*` و`std::thread::sleep` و`std::net::Tcp*` المحجوبة داخل `async fn` وكتل `async`.
 #[must_use]
 pub fn audit_blocking_in_async(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
 ) -> Vec<SecurityAuditFinding> {
-    let mut imports = AsyncBlockingImports::default();
-    collect_async_blocking_imports(&parsed.file().items, skip_cfg_test, &mut imports);
-    let uses_std_fs = imports.std_fs && !imports.tokio_fs;
-    let uses_std_thread = imports.std_thread;
-
-    let mut async_fns = Vec::new();
-    collect_async_fns(&parsed.file().items, skip_cfg_test, &mut async_fns);
-
     let mut findings = Vec::new();
-    for entry in async_fns {
-        let mut sig = BlockingSignals::default();
-        scan_blocking_block(entry.block, &mut sig);
-
-        for (hit, label) in [
-            (sig.std_fs, "std::fs::*"),
-            (sig.std_thread_sleep, "std::thread::sleep"),
-            (sig.std_net_tcp, "std::net::Tcp*"),
-        ] {
-            if hit {
-                findings.push(SecurityAuditFinding {
-                    audit: "security",
-                    kind: "blocking_in_async",
-                    line: entry.line,
-                    item_name: entry.name.clone(),
-                    detail: format!(
-                        "security-drift lint: positive `async fn {}` calls blocking `{label}` directly on the async runtime; use async Tokio I/O (`tokio::fs` / `tokio::time::sleep` / `tokio::net`) or offload via `tokio::task::spawn_blocking`",
-                        entry.name
-                    ),
-                });
-            }
-        }
-        if uses_std_fs && !sig.std_fs && sig.imported_fs_call {
-            findings.push(SecurityAuditFinding {
-                audit: "security",
-                kind: "blocking_in_async",
-                line: entry.line,
-                item_name: entry.name.clone(),
-                detail: format!(
-                    "security-drift lint: positive `async fn {}` calls blocking `std::fs::*` (via imported `fs::*`) directly on the async runtime; use `tokio::fs` or offload via `tokio::task::spawn_blocking`",
-                    entry.name
-                ),
-            });
-        }
-        if uses_std_thread && !sig.std_thread_sleep && sig.imported_thread_sleep {
-            findings.push(SecurityAuditFinding {
-                audit: "security",
-                kind: "blocking_in_async",
-                line: entry.line,
-                item_name: entry.name.clone(),
-                detail: format!(
-                    "security-drift lint: positive `async fn {}` calls blocking `std::thread::sleep` (via imported `thread::sleep`) directly on the async runtime; use `tokio::time::sleep` or offload via `tokio::task::spawn_blocking`",
-                    entry.name
-                ),
-            });
-        }
-    }
+    let root_scope = AsyncBlockingScope::default();
+    audit_items_blocking_in_async(
+        &parsed.file().items,
+        skip_cfg_test,
+        &root_scope,
+        false,
+        &mut findings,
+    );
     findings
 }
 

@@ -50,11 +50,11 @@ cargo test --manifest-path examples/Cargo.toml -p level-11-security
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 22 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **22 اختبارًا فاشلًا عمدًا** (16 وحدة و6 تكامل) بصفر تبعيات خارجية من `crates.io` وقت التشغيل (تفوّض التصفير المتطاير إلى الحزمة المحلية `stack-buf-primitives`، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
+- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **22 اختبارًا فاشلًا عمدًا** (15 وحدة و7 تكامل) بصفر تبعيات خارجية من `crates.io` وقت التشغيل (تفوّض التصفير المتطاير إلى الحزمة المحلية `stack-buf-primitives`، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
   - **11 تمرينًا أساسيًا** في [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
   - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها `drills_compile_and_pass` عبر `rustc --edition 2024 -D warnings`).
   - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate`).
-  - **6 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض ثوابت الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` وتصفير الذاكرة أثناء `panic unwind`، وتدقّق `lookup_policy_flag` و `dispatch_with_secret` في `src/milestone.rs`.
+  - **7 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض ثوابت الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` وتصفير الذاكرة أثناء `panic unwind`، وتدقّق `lookup_policy_flag` و `dispatch_with_secret` في `src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
@@ -75,7 +75,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 22 (16 وحدة تشمل التمارين الـ 11 و`drills_compile_and_pass` واختبارات `milestone.rs` الأربعة، بالإضافة إلى 6 اختبارات تكامل في `tests/hardening_structural.rs`) واختبارات `compile_fail` في `ex-11-hardening`.
+- [ ] تجتاز جميع الاختبارات الـ 22 (15 وحدة تشمل التمارين الـ 11 واختبارات `milestone.rs` الأربعة، بالإضافة إلى 7 اختبارات تكامل تشمل `drills_compile_and_pass` واختبارات `tests/hardening_structural.rs`) واختبارات `compile_fail` في `ex-11-hardening`.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-11-hardening/drills/` (`E0423`/`E0308`، `#[repr(C)]` و`unsafe_op_in_unsafe_fn`، `E0515`، `E0382`، و`E0594`).
 - [ ] تحلّل بصمات رموز Rust وتخطيط `vtable` وتفسّر أثر `CFI` و `PIE` على استغلال الثغرات.
 - [ ] تشرح كيف يمنع `array_index_mask_nospec` تسريب الذاكرة عبر التنفيذ التخميني (`Spectre v1`).

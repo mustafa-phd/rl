@@ -32,7 +32,7 @@ fn test_policy() -> GatewayPolicy<'static> {
         upload_root: Path::new("/srv/uploads"),
         allowed_cache_query_params: &["lang", "page"],
         sensitive_cache_prefixes: &["/account", "/api/private"],
-        trusted_proxy: false,
+        proxy_trust: ProxyTrust::UntrustedEdge,
     }
 }
 
@@ -78,6 +78,10 @@ fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404
         .expect("حارس خصوصية الحقل الداخلي في TenantId");
     ast.assert_newtype_private("src/milestone.rs", "UserId")
         .expect("حارس خصوصية الحقل الداخلي في UserId");
+    assert!(
+        ast.struct_all_fields_private("ActorContext", &["tenant_id", "user_id", "role", "auth"]),
+        "حارس خصوصية حقول ActorContext (tenant_id, user_id, role, auth)"
+    );
 
     let policy = test_policy();
     let mfa_session = verified_mfa_session();

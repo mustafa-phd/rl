@@ -102,44 +102,53 @@ fn test_verify_fetch_metadata() {
 
 #[test]
 fn test_validate_cors_policy() {
-    assert!(validate_cors_policy("https://app.example.com", true));
-    assert!(validate_cors_policy("https://app.example.com", false));
-    assert!(validate_cors_policy("https://app.example.com:8443", true));
-    assert!(validate_cors_policy("http://localhost:3000", false));
-    assert!(validate_cors_policy("http://[::1]:3000", false));
-    assert!(validate_cors_policy("https://[2001:db8::1]:8443", true));
-    assert!(validate_cors_policy("https://[::1]", false));
-    assert!(validate_cors_policy("*", false));
+    let allow = CorsCredentialsMode::AllowCredentials;
+    let disallow = CorsCredentialsMode::DisallowCredentials;
 
-    assert!(!validate_cors_policy("*", true));
-    assert!(!validate_cors_policy(" * ", true));
-    assert!(!validate_cors_policy(" * ", false));
-    assert!(!validate_cors_policy("null", true));
-    assert!(!validate_cors_policy(" NULL ", true));
-    assert!(!validate_cors_policy("null", false));
-    assert!(!validate_cors_policy(" NULL ", false));
-    assert!(!validate_cors_policy("", false));
-    assert!(!validate_cors_policy("   ", true));
+    assert!(validate_cors_policy("https://app.example.com", allow));
+    assert!(validate_cors_policy("https://app.example.com", disallow));
+    assert!(validate_cors_policy("https://app.example.com:8443", allow));
+    assert!(validate_cors_policy("http://localhost:3000", disallow));
+    assert!(validate_cors_policy("http://[::1]:3000", disallow));
+    assert!(validate_cors_policy("https://[2001:db8::1]:8443", allow));
+    assert!(validate_cors_policy("https://[::1]", disallow));
+    assert!(validate_cors_policy("*", disallow));
+
+    assert!(!validate_cors_policy("*", allow));
+    assert!(!validate_cors_policy(" * ", allow));
+    assert!(!validate_cors_policy(" * ", disallow));
+    assert!(!validate_cors_policy("null", allow));
+    assert!(!validate_cors_policy(" NULL ", allow));
+    assert!(!validate_cors_policy("null", disallow));
+    assert!(!validate_cors_policy(" NULL ", disallow));
+    assert!(!validate_cors_policy("", disallow));
+    assert!(!validate_cors_policy("   ", allow));
     assert!(!validate_cors_policy(
         "https://app.example.com, https://evil.com",
-        false
+        disallow
     ));
     assert!(!validate_cors_policy(
         "https://app.example.com, https://evil.com",
-        true
+        allow
     ));
-    assert!(!validate_cors_policy("https://app.example.com/path", false));
-    assert!(!validate_cors_policy("https://app.example.com/path", true));
-    assert!(!validate_cors_policy("javascript:alert(1)", false));
-    assert!(!validate_cors_policy("javascript:alert(1)", true));
+    assert!(!validate_cors_policy(
+        "https://app.example.com/path",
+        disallow
+    ));
+    assert!(!validate_cors_policy("https://app.example.com/path", allow));
+    assert!(!validate_cors_policy("javascript:alert(1)", disallow));
+    assert!(!validate_cors_policy("javascript:alert(1)", allow));
     assert!(!validate_cors_policy(
         "https://app.example.com\r\nX-Injected: 1",
-        false
+        disallow
     ));
-    assert!(!validate_cors_policy("https://app.example.com\r\n", false));
-    assert!(!validate_cors_policy("https://app.example.com\r\n", true));
-    assert!(!validate_cors_policy("\nhttps://app.example.com", false));
-    assert!(!validate_cors_policy("https://app.example.com\t", false));
+    assert!(!validate_cors_policy(
+        "https://app.example.com\r\n",
+        disallow
+    ));
+    assert!(!validate_cors_policy("https://app.example.com\r\n", allow));
+    assert!(!validate_cors_policy("\nhttps://app.example.com", disallow));
+    assert!(!validate_cors_policy("https://app.example.com\t", disallow));
 
     for bad_origin in [
         " https://app.example.com",
@@ -171,10 +180,10 @@ fn test_validate_cors_policy() {
         "https://[::1]extra",
         "https://[::1]:0",
     ] {
-        for allow_credentials in [false, true] {
+        for credentials in [disallow, allow] {
             assert!(
-                !validate_cors_policy(bad_origin, allow_credentials),
-                "must reject invalid CORS origin {bad_origin:?} (allow_credentials={allow_credentials})"
+                !validate_cors_policy(bad_origin, credentials),
+                "must reject invalid CORS origin {bad_origin:?} (credentials={credentials:?})"
             );
         }
     }
@@ -201,22 +210,22 @@ fn test_validate_cors_policy() {
     let max_host_origin = format!("https://{max_host}");
     let over_host_origin = format!("https://{over_host}");
 
-    for allow_credentials in [false, true] {
+    for credentials in [disallow, allow] {
         assert!(
-            validate_cors_policy(&max_label_origin, allow_credentials),
-            "63-byte RFC 1035 label must be accepted (allow_credentials={allow_credentials})"
+            validate_cors_policy(&max_label_origin, credentials),
+            "63-byte RFC 1035 label must be accepted (credentials={credentials:?})"
         );
         assert!(
-            !validate_cors_policy(&over_label_origin, allow_credentials),
-            "64-byte RFC 1035 label must be rejected (allow_credentials={allow_credentials})"
+            !validate_cors_policy(&over_label_origin, credentials),
+            "64-byte RFC 1035 label must be rejected (credentials={credentials:?})"
         );
         assert!(
-            validate_cors_policy(&max_host_origin, allow_credentials),
-            "253-byte RFC 1035 host must be accepted (allow_credentials={allow_credentials})"
+            validate_cors_policy(&max_host_origin, credentials),
+            "253-byte RFC 1035 host must be accepted (credentials={credentials:?})"
         );
         assert!(
-            !validate_cors_policy(&over_host_origin, allow_credentials),
-            "254-byte RFC 1035 host must be rejected (allow_credentials={allow_credentials})"
+            !validate_cors_policy(&over_host_origin, credentials),
+            "254-byte RFC 1035 host must be rejected (credentials={credentials:?})"
         );
     }
 }

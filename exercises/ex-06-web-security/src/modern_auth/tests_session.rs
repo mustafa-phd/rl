@@ -240,7 +240,13 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
 }
 
 fn parsed_modern_auth_source() -> ex_guard_kit::ParsedSource {
-    ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("session_oauth.rs"))
+    let combined = format!(
+        "{}\n{}",
+        include_str!("../modern_auth.rs"),
+        include_str!("session_oauth.rs")
+    );
+    ex_guard_kit::ParsedSource::parse(&combined)
+        .expect("modern_auth.rs + session_oauth.rs must parse cleanly")
 }
 
 const CT_HELPERS: &[&str] = &["lab_ct_eq", "constant_time_eq"];

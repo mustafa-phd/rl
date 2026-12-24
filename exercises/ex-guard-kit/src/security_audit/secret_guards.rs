@@ -2,11 +2,12 @@
 //! - حظر إرجاع `String` خام من دوال إصدار الرموز/ملفات الارتباط/CSRF العامة (`SecretString` بدلًا منه).
 //! - حظر `impl Zeroize` أو `#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء (`Drop` + `ZeroizeOnDrop` بدلًا منه).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use quote::ToTokens;
 use syn::{
-    GenericArgument, ImplItem, Item, ItemStruct, PathArguments, ReturnType, Stmt, Type, Visibility,
+    GenericArgument, ImplItem, Item, ItemStruct, PathArguments, ReturnType, Stmt, TraitItem, Type,
+    Visibility,
 };
 
 use super::async_blocking::{attrs_have_cfg_test, item_has_cfg_test};
@@ -96,17 +97,32 @@ fn is_token_issuer_method_name(name: &str) -> bool {
         .any(|p| name == *p || name.starts_with(&format!("{p}_")))
 }
 
-fn unwrap_result_ok_type(ty: &Type) -> &Type {
+fn unwrap_result_ok_type<'a>(
+    ty: &'a Type,
+    type_aliases: &HashMap<String, &'a Type>,
+    visiting: &mut HashSet<String>,
+) -> &'a Type {
     match ty {
-        Type::Group(g) => unwrap_result_ok_type(&g.elem),
-        Type::Paren(p) => unwrap_result_ok_type(&p.elem),
+        Type::Group(g) => unwrap_result_ok_type(&g.elem, type_aliases, visiting),
+        Type::Paren(p) => unwrap_result_ok_type(&p.elem, type_aliases, visiting),
         Type::Path(tp) => {
-            if let Some(last) = tp.path.segments.last()
-                && last.ident == "Result"
-                && let PathArguments::AngleBracketed(ab) = &last.arguments
-                && let Some(GenericArgument::Type(ok_ty)) = ab.args.first()
-            {
-                return unwrap_result_ok_type(ok_ty);
+            if let Some(last) = tp.path.segments.last() {
+                if last.ident == "Result"
+                    && let PathArguments::AngleBracketed(ab) = &last.arguments
+                    && let Some(GenericArgument::Type(ok_ty)) = ab.args.first()
+                {
+                    return unwrap_result_ok_type(ok_ty, type_aliases, visiting);
+                }
+                if tp.path.segments.len() == 1 {
+                    let name = last.ident.to_string();
+                    if let Some(&target) = type_aliases.get(&name)
+                        && visiting.insert(name.clone())
+                    {
+                        let res = unwrap_result_ok_type(target, type_aliases, visiting);
+                        visiting.remove(&name);
+                        return res;
+                    }
+                }
             }
             ty
         }
@@ -114,14 +130,22 @@ fn unwrap_result_ok_type(ty: &Type) -> &Type {
     }
 }
 
-fn type_contains_raw_string(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
+fn type_contains_raw_string(
+    ty: &Type,
+    aliases: &HashMap<String, Vec<String>>,
+    type_aliases: &HashMap<String, &Type>,
+    visiting: &mut HashSet<String>,
+) -> bool {
     match ty {
-        Type::Group(g) => type_contains_raw_string(&g.elem, aliases),
-        Type::Paren(p) => type_contains_raw_string(&p.elem, aliases),
-        Type::Reference(r) => type_contains_raw_string(&r.elem, aliases),
-        Type::Slice(s) => type_contains_raw_string(&s.elem, aliases),
-        Type::Array(a) => type_contains_raw_string(&a.elem, aliases),
-        Type::Tuple(t) => t.elems.iter().any(|e| type_contains_raw_string(e, aliases)),
+        Type::Group(g) => type_contains_raw_string(&g.elem, aliases, type_aliases, visiting),
+        Type::Paren(p) => type_contains_raw_string(&p.elem, aliases, type_aliases, visiting),
+        Type::Reference(r) => type_contains_raw_string(&r.elem, aliases, type_aliases, visiting),
+        Type::Slice(s) => type_contains_raw_string(&s.elem, aliases, type_aliases, visiting),
+        Type::Array(a) => type_contains_raw_string(&a.elem, aliases, type_aliases, visiting),
+        Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|e| type_contains_raw_string(e, aliases, type_aliases, visiting)),
         Type::Path(tp) => {
             if let Some(last) = tp.path.segments.last() {
                 let name = last.ident.to_string();
@@ -130,9 +154,19 @@ fn type_contains_raw_string(ty: &Type, aliases: &HashMap<String, Vec<String>>) -
                 {
                     return true;
                 }
+                if tp.path.segments.len() == 1
+                    && let Some(&target) = type_aliases.get(&name)
+                    && visiting.insert(name.clone())
+                {
+                    let hit = type_contains_raw_string(target, aliases, type_aliases, visiting);
+                    visiting.remove(&name);
+                    if hit {
+                        return true;
+                    }
+                }
                 if let PathArguments::AngleBracketed(ab) = &last.arguments {
                     return ab.args.iter().any(|arg| {
-                        matches!(arg, GenericArgument::Type(inner) if type_contains_raw_string(inner, aliases))
+                        matches!(arg, GenericArgument::Type(inner) if type_contains_raw_string(inner, aliases, type_aliases, visiting))
                     });
                 }
             }
@@ -152,30 +186,44 @@ fn compact_type_display(ty: &Type) -> String {
         .replace(" )", ")")
 }
 
+struct IssuerAliasCtx<'a> {
+    use_aliases: &'a HashMap<String, Vec<String>>,
+    type_aliases: &'a HashMap<String, &'a Type>,
+}
+
 fn check_issuer_fn(
     vis: &Visibility,
+    allow_inherited_vis: bool,
     sig: &syn::Signature,
     enclosing_impl: Option<&str>,
-    aliases: &HashMap<String, Vec<String>>,
+    enclosing_trait: Option<&str>,
+    ctx: &IssuerAliasCtx<'_>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    if matches!(vis, Visibility::Inherited) {
+    if !allow_inherited_vis && matches!(vis, Visibility::Inherited) {
         return;
     }
     let fn_name = sig.ident.to_string();
     let is_issuer = is_token_issuer_fn_name(&fn_name)
-        || enclosing_impl.is_some_and(|ty| {
-            is_token_issuer_impl_type(ty) && is_token_issuer_method_name(&fn_name)
-        });
+        || (is_token_issuer_method_name(&fn_name)
+            && (enclosing_impl.is_some_and(is_token_issuer_impl_type)
+                || enclosing_trait.is_some_and(is_token_issuer_impl_type)));
     if !is_issuer {
         return;
     }
     let ReturnType::Type(_, ret_ty) = &sig.output else {
         return;
     };
-    let ok_ty = unwrap_result_ok_type(ret_ty);
-    if type_contains_raw_string(ok_ty, aliases) {
-        let qual_name = match enclosing_impl {
+    let mut unwrap_visiting = HashSet::new();
+    let ok_ty = unwrap_result_ok_type(ret_ty, ctx.type_aliases, &mut unwrap_visiting);
+    let mut check_visiting = HashSet::new();
+    if type_contains_raw_string(
+        ok_ty,
+        ctx.use_aliases,
+        ctx.type_aliases,
+        &mut check_visiting,
+    ) {
+        let qual_name = match enclosing_impl.or(enclosing_trait) {
             Some(ty) => format!("{ty}::{fn_name}"),
             None => fn_name,
         };
@@ -192,38 +240,102 @@ fn check_issuer_fn(
     }
 }
 
-fn scan_token_issuers_in_items(
-    items: &[Item],
+fn collect_local_type_aliases<'a>(items: &'a [Item], out: &mut HashMap<String, &'a Type>) {
+    for item in items {
+        if item_has_cfg_test(item) {
+            continue;
+        }
+        if let Item::Type(ty_item) = item {
+            out.insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
+        }
+    }
+}
+
+fn scan_token_issuers_in_items<'a>(
+    items: &'a [Item],
     aliases: &HashMap<String, Vec<String>>,
+    enclosing_type_aliases: &HashMap<String, &'a Type>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
+    let mut type_aliases = enclosing_type_aliases.clone();
+    collect_local_type_aliases(items, &mut type_aliases);
+    let ctx = IssuerAliasCtx {
+        use_aliases: aliases,
+        type_aliases: &type_aliases,
+    };
+
     for item in items {
         if item_has_cfg_test(item) {
             continue;
         }
         match item {
             Item::Fn(f) => {
-                check_issuer_fn(&f.vis, &f.sig, None, aliases, findings);
+                check_issuer_fn(&f.vis, false, &f.sig, None, None, &ctx, findings);
+                let mut block_type_aliases = type_aliases.clone();
+                for stmt in &f.block.stmts {
+                    if let Stmt::Item(Item::Type(ty_item)) = stmt {
+                        block_type_aliases.insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
+                    }
+                }
                 for stmt in &f.block.stmts {
                     if let Stmt::Item(it) = stmt {
-                        scan_token_issuers_in_items(std::slice::from_ref(it), aliases, findings);
+                        scan_token_issuers_in_items(
+                            std::slice::from_ref(it),
+                            aliases,
+                            &block_type_aliases,
+                            findings,
+                        );
                     }
                 }
             }
             Item::Impl(imp) => {
                 let impl_ty = last_type_ident(&imp.self_ty);
+                let trait_name = imp
+                    .trait_
+                    .as_ref()
+                    .and_then(|(_, path, _)| path.segments.last().map(|s| s.ident.to_string()));
+                let is_trait_impl = imp.trait_.is_some();
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
                         if attrs_have_cfg_test(&m.attrs) {
                             continue;
                         }
-                        check_issuer_fn(&m.vis, &m.sig, impl_ty.as_deref(), aliases, findings);
+                        check_issuer_fn(
+                            &m.vis,
+                            is_trait_impl,
+                            &m.sig,
+                            impl_ty.as_deref(),
+                            trait_name.as_deref(),
+                            &ctx,
+                            findings,
+                        );
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                if !matches!(tr.vis, Visibility::Inherited) {
+                    let trait_name = tr.ident.to_string();
+                    for ti in &tr.items {
+                        if let TraitItem::Fn(m) = ti {
+                            if attrs_have_cfg_test(&m.attrs) {
+                                continue;
+                            }
+                            check_issuer_fn(
+                                &tr.vis,
+                                true,
+                                &m.sig,
+                                None,
+                                Some(&trait_name),
+                                &ctx,
+                                findings,
+                            );
+                        }
                     }
                 }
             }
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
-                    scan_token_issuers_in_items(inner, aliases, findings);
+                    scan_token_issuers_in_items(inner, aliases, &type_aliases, findings);
                 }
             }
             _ => {}
@@ -235,7 +347,13 @@ fn scan_token_issuers_in_items(
 #[must_use]
 pub fn audit_token_issuer_secret(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    scan_token_issuers_in_items(&parsed.file().items, parsed.use_aliases(), &mut findings);
+    let empty_type_aliases = HashMap::new();
+    scan_token_issuers_in_items(
+        &parsed.file().items,
+        parsed.use_aliases(),
+        &empty_type_aliases,
+        &mut findings,
+    );
     findings
 }
 

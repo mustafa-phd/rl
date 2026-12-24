@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{Fields, GenericArgument, ImplItem, Item, PathArguments, ReturnType, Type, Visibility};
 
-use super::{TypestateAuditFinding, TypestateAuditKind, fn_block_items, simple_type_ident};
+use super::{
+    CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, fn_block_items,
+    simple_type_ident,
+};
 
 struct SimpleStructInfo {
     in_non_sealed_mod: bool,
@@ -199,9 +202,17 @@ fn unwrap_result_or_option_ident(ty: &Type) -> Option<String> {
     }
 }
 
-pub(super) fn check_sealed_markers(items: &[&Item], findings: &mut Vec<TypestateAuditFinding>) {
+pub(super) fn check_sealed_markers(
+    items: &[&Item],
+    crate_ctx: Option<&CrateTypestateContext>,
+    findings: &mut Vec<TypestateAuditFinding>,
+) {
     let mut sealed_traits: HashSet<String> = HashSet::new();
     let mut sealed_impl_types: HashSet<String> = HashSet::new();
+    if let Some(ctx) = crate_ctx {
+        sealed_traits.extend(ctx.inner_sealed_trait_names());
+        sealed_impl_types.extend(ctx.sealed_impl_types.iter().cloned());
+    }
     collect_sealed_traits_and_impls(items, false, &mut sealed_traits, &mut sealed_impl_types);
     if sealed_impl_types.is_empty() {
         return;

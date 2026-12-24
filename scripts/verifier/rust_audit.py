@@ -233,6 +233,51 @@ def _decode_lex_result(code: str, raw_lex: Mapping[str, object]) -> RustLexResul
     )
 
 
+def _canonical_cache_key(code: str) -> str:
+    """Normalize trailing newlines so `block.body` and `block.body + '\\n'` share cache entries."""
+    return code.rstrip("\r\n")
+
+
+def _adapt_lex_result(cached: RustLexResult, code: str) -> RustLexResult:
+    """Adapt a canonical-keyed `RustLexResult` to preserve `code`'s exact trailing newline suffix."""
+    if cached.source == code:
+        return cached
+    canon_len = len(_canonical_cache_key(cached.source))
+    trailing = code[canon_len:]
+    base_masked = cached.masked_code[:canon_len]
+    return RustLexResult(
+        source=code,
+        masked_code=base_masked + trailing,
+        comment_spans=cached.comment_spans,
+        literal_spans=cached.literal_spans,
+        attr_spans=cached.attr_spans,
+        line_ranges=compute_line_ranges(code),
+    )
+
+
+def crate_id_for_rs_path(
+    rs_path: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Optional[str]:
+    """Return the owning crate relative POSIX directory for a workspace `.rs` file, or None."""
+    try:
+        resolved_root = repo_root.resolve()
+        resolved_file = rs_path.resolve()
+        rel = resolved_file.relative_to(resolved_root)
+    except ValueError:
+        return None
+    if len(rel.parts) < 3 or rel.parts[0] not in ("examples", "exercises"):
+        return None
+    cur = resolved_file.parent
+    while cur != resolved_root and cur.parent != cur:
+        if (cur / "Cargo.toml").is_file():
+            rel_dir = cur.relative_to(resolved_root)
+            if len(rel_dir.parts) >= 2:
+                return rel_dir.as_posix()
+        cur = cur.parent
+    return f"{rel.parts[0]}/{rel.parts[1]}"
+
+
 # Per-RepoSnapshot caches populated in a single batch call for all workspace `.rs` files
 # (plus optional prewarmed lesson Rust blocks).
 _SNAPSHOT_LEX_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, RustLexResult]]" = (
@@ -241,7 +286,7 @@ _SNAPSHOT_LEX_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, RustLexR
 _SNAPSHOT_EXERCISE_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, Dict[str, object]]]" = (
     weakref.WeakKeyDictionary()
 )
-_SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool, bool, bool], List[Dict[str, object]]]]" = (
+_SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool, bool, bool, Optional[str]], List[Dict[str, object]]]]" = (
     weakref.WeakKeyDictionary()
 )
 
@@ -299,46 +344,51 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
     insp_by_text: Dict[str, Dict[str, object]] = {}
     sec_by_key = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
     requests: List[Dict[str, object]] = []
-    seen_texts: Dict[str, str] = {}
+    seen_entries: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
     rs_checks = list(_RS_BATCH_CHECKS)
     for rs_path in snap.rs_files:
         text = snap.read_text(rs_path)
-        if text in seen_texts:
+        canon = _canonical_cache_key(text)
+        cid = crate_id_for_rs_path(rs_path, snap.resolved_root)
+        entry_key = (canon, cid)
+        if entry_key in seen_entries:
             continue
         req_id = f"rs:{len(requests)}"
-        seen_texts[text] = req_id
-        requests.append(
-            {
-                "id": req_id,
-                "source": text,
-                "checks": rs_checks,
-                "options": {
-                    "require_inline_mod": False,
-                    "check_sealed_unit_markers": True,
-                    "skip_cfg_test": True,
-                },
-            }
-        )
+        seen_entries[entry_key] = (req_id, text)
+        req: Dict[str, object] = {
+            "id": req_id,
+            "source": text,
+            "checks": rs_checks,
+            "options": {
+                "require_inline_mod": False,
+                "check_sealed_unit_markers": True,
+                "skip_cfg_test": True,
+            },
+        }
+        if cid is not None:
+            req["crate_id"] = cid
+        requests.append(req)
     if requests:
         results = run_ex_guard_audit_batch(requests, repo_root=snap.resolved_root)
-        for text, req_id in seen_texts.items():
+        for (canon, cid), (req_id, orig_text) in seen_entries.items():
             item = results.get(req_id)
             if not item:
                 continue
             raw_lex = item.get("lex")
             if isinstance(raw_lex, dict):
-                decoded_lex = _decode_lex_result(text, raw_lex)
-                lex_by_text[text] = decoded_lex
+                decoded_lex = _decode_lex_result(orig_text, raw_lex)
+                lex_by_text.setdefault(canon, decoded_lex)
                 lex_by_text.setdefault(
-                    decoded_lex.masked_code, _make_masked_self_lex(decoded_lex)
+                    _canonical_cache_key(decoded_lex.masked_code),
+                    _make_masked_self_lex(decoded_lex),
                 )
             raw_insp = item.get("exercise_inspect")
             if isinstance(raw_insp, dict):
-                insp_by_text[text] = raw_insp
+                insp_by_text.setdefault(canon, raw_insp)
             raw_findings = item.get("findings", [])
-            sec_by_key[(text, False, True, True)] = [
-                f for f in raw_findings if isinstance(f, dict)
-            ]
+            findings_list = [f for f in raw_findings if isinstance(f, dict)]
+            sec_by_key[(canon, False, True, True, cid)] = findings_list
+            sec_by_key.setdefault((canon, False, True, True, None), findings_list)
     _SNAPSHOT_LEX_CACHE[snap] = lex_by_text
     _SNAPSHOT_EXERCISE_CACHE[snap] = insp_by_text
 
@@ -360,16 +410,19 @@ def prewarm_snapshot_snippets(
         checks.extend(_SNIPPET_SECURITY_CHECKS)
 
     requests: List[Dict[str, object]] = []
-    seen: Dict[str, str] = {}
+    seen: Dict[str, Tuple[str, str]] = {}
     for snip in snippets:
-        if not snip or snip in seen:
+        if not snip:
             continue
-        if snip in lex_cache and snip in insp_cache and (
-            not include_security_checks or (snip, True, True, False) in sec_cache
+        canon = _canonical_cache_key(snip)
+        if not canon or canon in seen:
+            continue
+        if canon in lex_cache and canon in insp_cache and (
+            not include_security_checks or (canon, True, True, False, None) in sec_cache
         ):
             continue
         req_id = f"snip:{len(requests)}"
-        seen[snip] = req_id
+        seen[canon] = (req_id, snip)
         requests.append(
             {
                 "id": req_id,
@@ -385,23 +438,24 @@ def prewarm_snapshot_snippets(
     if not requests:
         return
     results = run_ex_guard_audit_batch(requests, repo_root=snap.resolved_root)
-    for snip, req_id in seen.items():
+    for canon, (req_id, snip) in seen.items():
         item = results.get(req_id)
         if not item:
             continue
         raw_lex = item.get("lex")
         if isinstance(raw_lex, dict):
             decoded_lex = _decode_lex_result(snip, raw_lex)
-            lex_cache[snip] = decoded_lex
+            lex_cache[canon] = decoded_lex
             lex_cache.setdefault(
-                decoded_lex.masked_code, _make_masked_self_lex(decoded_lex)
+                _canonical_cache_key(decoded_lex.masked_code),
+                _make_masked_self_lex(decoded_lex),
             )
         raw_insp = item.get("exercise_inspect")
         if isinstance(raw_insp, dict):
-            insp_cache[snip] = raw_insp
+            insp_cache[canon] = raw_insp
         if include_security_checks:
             raw_findings = item.get("findings", [])
-            sec_cache[(snip, True, True, False)] = [
+            sec_cache[(canon, True, True, False, None)] = [
                 f for f in raw_findings if isinstance(f, dict)
             ]
 
@@ -455,12 +509,15 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
     snap = get_active_snapshot()
     if snap is not None:
         _ensure_snapshot_rs_batch(snap)
-        cached = _SNAPSHOT_LEX_CACHE[snap].get(code)
+        canon = _canonical_cache_key(code)
+        cached = _SNAPSHOT_LEX_CACHE[snap].get(canon)
         if cached is not None:
-            return cached
+            return _adapt_lex_result(cached, code)
         res = _lex_rust2024_standalone(code)
-        _SNAPSHOT_LEX_CACHE[snap][code] = res
-        _SNAPSHOT_LEX_CACHE[snap].setdefault(res.masked_code, _make_masked_self_lex(res))
+        _SNAPSHOT_LEX_CACHE[snap][canon] = res
+        _SNAPSHOT_LEX_CACHE[snap].setdefault(
+            _canonical_cache_key(res.masked_code), _make_masked_self_lex(res)
+        )
         return res
     return _lex_rust2024_standalone(code)
 
@@ -482,11 +539,12 @@ def inspect_exercise_via_audit(code: str) -> Dict[str, object]:
     snap = get_active_snapshot()
     if snap is not None:
         _ensure_snapshot_rs_batch(snap)
-        cached = _SNAPSHOT_EXERCISE_CACHE[snap].get(code)
+        canon = _canonical_cache_key(code)
+        cached = _SNAPSHOT_EXERCISE_CACHE[snap].get(canon)
         if cached is not None:
             return cached
         res = _inspect_exercise_standalone(code)
-        _SNAPSHOT_EXERCISE_CACHE[snap][code] = res
+        _SNAPSHOT_EXERCISE_CACHE[snap][canon] = res
         return res
     return _inspect_exercise_standalone(code)
 
@@ -499,22 +557,33 @@ def _audit_ast_checks_standalone(
     check_sealed_unit_markers: bool,
     skip_cfg_test: bool,
     repo_root: Optional[pathlib.Path] = None,
+    crate_id: Optional[str] = None,
+    crate_siblings: Tuple[Tuple[str, str], ...] = (),
 ) -> Tuple[Dict[str, object], ...]:
-    results = run_ex_guard_audit_batch(
-        [
-            {
-                "id": "ast:0",
-                "source": code,
-                "checks": list(checks_tuple),
-                "options": {
-                    "require_inline_mod": require_inline_mod,
-                    "check_sealed_unit_markers": check_sealed_unit_markers,
-                    "skip_cfg_test": skip_cfg_test,
-                },
-            }
-        ],
-        repo_root=repo_root,
-    )
+    primary_req: Dict[str, object] = {
+        "id": "ast:0",
+        "source": code,
+        "checks": list(checks_tuple),
+        "options": {
+            "require_inline_mod": require_inline_mod,
+            "check_sealed_unit_markers": check_sealed_unit_markers,
+            "skip_cfg_test": skip_cfg_test,
+        },
+    }
+    if crate_id is not None:
+        primary_req["crate_id"] = crate_id
+    batch_reqs: List[Dict[str, object]] = [primary_req]
+    if crate_id is not None and crate_siblings:
+        for idx, (sib_id, sib_src) in enumerate(crate_siblings):
+            batch_reqs.append(
+                {
+                    "id": f"sib:{idx}:{sib_id}",
+                    "crate_id": crate_id,
+                    "source": sib_src,
+                    "checks": ["typestate_context"],
+                }
+            )
+    results = run_ex_guard_audit_batch(batch_reqs, repo_root=repo_root)
     item = results.get("ast:0", {})
     findings = item.get("findings", [])
     return tuple(f for f in findings if isinstance(f, dict))
@@ -576,31 +645,39 @@ def audit_ast_checks_via_audit(
     check_sealed_unit_markers: bool = True,
     skip_cfg_test: bool = False,
     repo_root: Optional[pathlib.Path] = None,
+    crate_id: Optional[str] = None,
+    crate_siblings: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> List[Dict[str, object]]:
     """Run one or more AST security checks via `ex-guard-audit`, reusing snapshot cache when available."""
     if not code or not checks:
         return []
+    canon = _canonical_cache_key(code)
     snap = get_active_snapshot(repo_root)
     if snap is not None:
         _ensure_snapshot_rs_batch(snap)
         sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
         if sec_cache is not None:
-            key = (code, require_inline_mod, check_sealed_unit_markers, skip_cfg_test)
+            key = (canon, require_inline_mod, check_sealed_unit_markers, skip_cfg_test, crate_id)
             cached = sec_cache.get(key)
-            if cached is None and "typestate" not in checks:
+            if cached is None:
                 uses_cfg_opt = (
                     "blocking_in_async" in checks
                     or "invariant_zeroize_guard" in checks
                 )
-                if uses_cfg_opt:
+                if "typestate" in checks:
+                    if not uses_cfg_opt:
+                        cached = sec_cache.get(
+                            (canon, require_inline_mod, check_sealed_unit_markers, not skip_cfg_test, crate_id)
+                        )
+                elif uses_cfg_opt:
                     for rim in (False, True):
-                        cached = sec_cache.get((code, rim, True, skip_cfg_test))
+                        cached = sec_cache.get((canon, rim, True, skip_cfg_test, None))
                         if cached is not None:
                             break
                 else:
                     for fallback_key in (
-                        (code, False, True, True),
-                        (code, True, True, False),
+                        (canon, False, True, True, None),
+                        (canon, True, True, False, None),
                     ):
                         cached = sec_cache.get(fallback_key)
                         if cached is not None:
@@ -615,6 +692,8 @@ def audit_ast_checks_via_audit(
             check_sealed_unit_markers,
             skip_cfg_test,
             repo_root,
+            crate_id,
+            tuple(crate_siblings) if crate_siblings else (),
         )
     )
 
@@ -654,7 +733,7 @@ def run_ex_guard_audit_files(
                     {"id": rel_posix, "path": str(fpath), "checks": checks}
                 )
                 continue
-            cached = sec_cache.get((text, False, True, True))
+            cached = sec_cache.get((_canonical_cache_key(text), False, True, True, None))
             if cached is not None:
                 for finding in _filter_cached_findings(cached, checks):
                     copied = dict(finding)

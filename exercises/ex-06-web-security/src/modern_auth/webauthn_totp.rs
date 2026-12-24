@@ -12,18 +12,36 @@ pub const FLAG_UP: u8 = 0x01;
 /// علم التحقق البيومتري/PIN من المستخدم (`UV`, Bit 2).
 pub const FLAG_UV: u8 = 0x04;
 
+/// وضع مزامنة مفتاح `WebAuthn` (مربوط بعتاد محلي أم `Passkey` متزامن سحابيًا).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasskeySyncMode {
+    /// مفتاح عتادي مربوط بجهاز واحد (يرفض عدم تقدّم `signCount` بما في ذلك `0 -> 0`).
+    DeviceBound,
+    /// `Passkey` متزامن سحابيًا (يسمح بـ `0 -> 0` فقط بينما يرفض عدم تقدّم العدّاد غير الصفري).
+    Synced,
+}
+
+/// سياسة التحقق البيومتري/PIN من المستخدم (`UV`) التي يفرضها الخادم على التحدّي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserVerificationPolicy {
+    /// يكفي وجود المستخدم (`UP`) دون اشتراط `UV`.
+    Optional,
+    /// يشترط الخادم وجود علم `FLAG_UV` إلى جانب `FLAG_UP`.
+    Required,
+}
+
 /// سجل مفتاح `WebAuthn` مخزَّن لدى الخادم.
 ///
 /// الحقول خاصة لمنع تجاوز ثوابت التسجيل أو تعديل حالة التجميد خارج [`WebAuthnVerifier`]:
 ///
 /// ```compile_fail,E0451
-/// use ex_06_web_security::modern_auth::StoredPasskey;
+/// use ex_06_web_security::modern_auth::{PasskeySyncMode, StoredPasskey};
 ///
 /// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة
 /// let _forged = StoredPasskey {
 ///     owner_user_id: 7,
 ///     last_sign_count: 0,
-///     is_synced_passkey: false,
+///     sync_mode: PasskeySyncMode::DeviceBound,
 ///     frozen: false,
 /// };
 /// ```
@@ -31,17 +49,17 @@ pub const FLAG_UV: u8 = 0x04;
 pub struct StoredPasskey {
     owner_user_id: u64,
     last_sign_count: u32,
-    is_synced_passkey: bool,
+    sync_mode: PasskeySyncMode,
     frozen: bool,
 }
 
 impl StoredPasskey {
     /// ينشئ سجل مفتاح `WebAuthn` جديدًا غير مجمَّد (`frozen == false`).
-    pub const fn new(owner_user_id: u64, last_sign_count: u32, is_synced_passkey: bool) -> Self {
+    pub const fn new(owner_user_id: u64, last_sign_count: u32, sync_mode: PasskeySyncMode) -> Self {
         Self {
             owner_user_id,
             last_sign_count,
-            is_synced_passkey,
+            sync_mode,
             frozen: false,
         }
     }
@@ -56,9 +74,14 @@ impl StoredPasskey {
         self.last_sign_count
     }
 
+    /// يعيد وضع مزامنة المفتاح ([`PasskeySyncMode::DeviceBound`] أو [`PasskeySyncMode::Synced`]).
+    pub const fn sync_mode(&self) -> PasskeySyncMode {
+        self.sync_mode
+    }
+
     /// يعيد `true` إذا كان المفتاح `Passkey` متزامنًا سحابيًا.
     pub const fn is_synced_passkey(&self) -> bool {
-        self.is_synced_passkey
+        matches!(self.sync_mode, PasskeySyncMode::Synced)
     }
 
     /// يعيد `true` إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
@@ -67,7 +90,7 @@ impl StoredPasskey {
     }
 }
 
-/// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `require_uv`).
+/// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `UserVerificationPolicy`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct AssertionInput<'a> {
     pub claimed_user_id: u64,
@@ -98,7 +121,7 @@ struct PendingChallenge {
     #[allow(dead_code)]
     expected_user_id: u64,
     #[allow(dead_code)]
-    require_uv: bool,
+    uv_policy: UserVerificationPolicy,
 }
 
 /// مدقّق تأكيدات `WebAuthn` / `Passkeys`.
@@ -145,13 +168,13 @@ impl WebAuthnVerifier {
         todo!("أكمل register_credential وفق المواصفة")
     }
 
-    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة `require_uv`.
+    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة [`UserVerificationPolicy`].
     /// ارفض التحدّي الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`).
     pub fn issue_challenge(
         &mut self,
         _challenge: impl Into<String>,
         _expected_user_id: u64,
-        _require_uv: bool,
+        _uv_policy: UserVerificationPolicy,
     ) -> Result<(), ModernAuthError> {
         todo!("أكمل issue_challenge وفق المواصفة")
     }
@@ -172,7 +195,7 @@ impl WebAuthnVerifier {
     /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند اشتراطه في سياسة الخادم (`UserVerificationRequired`).
     /// 4. تطابق `claimed_user_id` مع المستخدم المرتبط بالتحدّي (`CredentialOwnerMismatch`)، ووجود `credential_id` (`UnknownCredential`)،
     ///    وعدم تجميد المفتاح (`CredentialFrozen`)، وتطابق مالك المفتاح (`CredentialOwnerMismatch`).
-    /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط للمفاتيح المتزامنة (`is_synced_passkey == true`)،
+    /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط للمفاتيح المتزامنة (`sync_mode == PasskeySyncMode::Synced`)،
     ///    وإلا عند عدم تقدّم العدّاد جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
     pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
         todo!("أكمل verify_assertion وفق المواصفة")

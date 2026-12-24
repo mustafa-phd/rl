@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{self, Read};
@@ -12,12 +13,13 @@ use std::process::ExitCode;
 
 use ex_guard_kit::json_mini::{JsonValue, parse_json, push_json_str};
 use ex_guard_kit::{
-    ExerciseInspection, ParsedSource, RustLexExport, SecurityAuditFinding, VerifierAuditKind,
-    audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_constant_time_helpers,
-    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,
-    audit_parsed_verifiers, audit_provenance_structs, audit_safety_comments_for_parsed,
-    audit_session_auth_drift, audit_token_issuer_secret, audit_typestate,
-    audit_typestate_builder_option, inspect_exercise_ast, lex_rust2024_for_export,
+    CrateTypestateContext, ExerciseInspection, ParsedSource, RustLexExport, SecurityAuditFinding,
+    VerifierAuditKind, audit_auth_extractor_encapsulation, audit_blocking_in_async,
+    audit_constant_time_helpers, audit_from_request_parts_raw_headers,
+    audit_invariant_zeroize_guard, audit_jwt_claims, audit_parsed_verifiers,
+    audit_provenance_structs, audit_safety_comments_for_parsed, audit_session_auth_drift,
+    audit_token_issuer_secret, audit_typestate_builder_option, audit_typestate_with_context,
+    inspect_exercise_ast, lex_rust2024_for_export,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,6 +127,18 @@ fn parse_lenient_for_ast(raw_src: &str) -> Result<(String, usize, ParsedSource),
     }
 }
 
+struct PreparedRequest<'a> {
+    id: &'a str,
+    crate_id: Option<&'a str>,
+    checks: Vec<&'a str>,
+    require_inline_mod: bool,
+    check_sealed_unit_markers: bool,
+    skip_cfg_test: bool,
+    io_error: Option<String>,
+    lex_out: Option<RustLexExport>,
+    parsed: Option<Result<(String, usize, ParsedSource), String>>,
+}
+
 fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     let parse_calls_before = ParsedSource::__parse_call_count();
     let root_val = parse_json(raw_manifest)?;
@@ -133,8 +147,31 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         .and_then(JsonValue::as_array)
         .ok_or_else(|| "batch manifest missing `requests` array".to_owned())?;
 
-    let mut outputs = Vec::with_capacity(requests.len());
+    // Phase 1: determine which crate_ids have at least one request running `typestate`.
+    let mut crates_needing_typestate: HashSet<&str> = HashSet::new();
+    for req in requests {
+        let opts = req.get("options");
+        let crate_id = req
+            .get("crate_id")
+            .and_then(JsonValue::as_str)
+            .or_else(|| {
+                opts.and_then(|o| o.get("crate_id"))
+                    .and_then(JsonValue::as_str)
+            })
+            .filter(|s| !s.is_empty());
+        if let Some(cid) = crate_id {
+            let has_typestate = req
+                .get("checks")
+                .and_then(JsonValue::as_array)
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("typestate")));
+            if has_typestate {
+                crates_needing_typestate.insert(cid);
+            }
+        }
+    }
 
+    // Phase 2: read source, run lex if requested, and parse AST at most once per request.
+    let mut prepared = Vec::with_capacity(requests.len());
     for req in requests {
         let id = req
             .get("id")
@@ -148,6 +185,14 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             .unwrap_or_default();
 
         let opts = req.get("options");
+        let crate_id = req
+            .get("crate_id")
+            .and_then(JsonValue::as_str)
+            .or_else(|| {
+                opts.and_then(|o| o.get("crate_id"))
+                    .and_then(JsonValue::as_str)
+            })
+            .filter(|s| !s.is_empty());
         let require_inline_mod = opts
             .and_then(|o| o.get("require_inline_mod"))
             .and_then(JsonValue::as_bool)
@@ -167,19 +212,16 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             match fs::read_to_string(path_str) {
                 Ok(s) => s,
                 Err(err) => {
-                    outputs.push(BatchItemOutput {
+                    prepared.push(PreparedRequest {
                         id,
-                        findings: vec![JsonFinding {
-                            file: id,
-                            line: 1,
-                            kind: "io_error",
-                            item_name: String::new(),
-                            forbidden_derives: Vec::new(),
-                            detail: format!("failed to read file: {err}"),
-                            audit: "io",
-                        }],
-                        exercise_inspect: None,
-                        lex: None,
+                        crate_id,
+                        checks,
+                        require_inline_mod,
+                        check_sealed_unit_markers,
+                        skip_cfg_test,
+                        io_error: Some(format!("failed to read file: {err}")),
+                        lex_out: None,
+                        parsed: None,
                     });
                     continue;
                 }
@@ -198,6 +240,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         };
 
         let needs_ast = want("typestate")
+            || want("typestate_context")
             || want("jwt")
             || want("ct_helpers")
             || want("auth_extractor")
@@ -210,13 +253,70 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             || want("invariant_zeroize_guard")
             || want("exercise_inspect")
             || want("safety")
-            || want("verifier");
+            || want("verifier")
+            || crate_id.is_some_and(|cid| crates_needing_typestate.contains(cid));
 
+        let parsed = if needs_ast {
+            Some(parse_lenient_for_ast(&raw_src))
+        } else {
+            None
+        };
+
+        prepared.push(PreparedRequest {
+            id,
+            crate_id,
+            checks,
+            require_inline_mod,
+            check_sealed_unit_markers,
+            skip_cfg_test,
+            io_error: None,
+            lex_out,
+            parsed,
+        });
+    }
+
+    // Phase 3: build per-crate typestate context from sibling parsed ASTs.
+    let mut crate_files: HashMap<&str, Vec<&ParsedSource>> = HashMap::new();
+    for item in &prepared {
+        if let (Some(cid), Some(Ok((_, _, parsed)))) = (item.crate_id, &item.parsed)
+            && crates_needing_typestate.contains(cid)
+        {
+            crate_files.entry(cid).or_default().push(parsed);
+        }
+    }
+    let crate_contexts: HashMap<&str, CrateTypestateContext> = crate_files
+        .into_iter()
+        .map(|(cid, files)| (cid, CrateTypestateContext::from_parsed_files(files)))
+        .collect();
+
+    // Phase 4: run requested audits.
+    let mut outputs = Vec::with_capacity(prepared.len());
+    for item in prepared {
+        let id = item.id;
+        if let Some(err_detail) = item.io_error {
+            outputs.push(BatchItemOutput {
+                id,
+                findings: vec![JsonFinding {
+                    file: id,
+                    line: 1,
+                    kind: "io_error",
+                    item_name: String::new(),
+                    forbidden_derives: Vec::new(),
+                    detail: err_detail,
+                    audit: "io",
+                }],
+                exercise_inspect: None,
+                lex: None,
+            });
+            continue;
+        }
+
+        let want = |name: &str| item.checks.contains(&name);
         let mut findings = Vec::new();
         let mut exercise_out = None;
 
-        if needs_ast {
-            match parse_lenient_for_ast(&raw_src) {
+        if let Some(parse_res) = item.parsed {
+            match parse_res {
                 Ok((effective_src, line_offset, parsed)) => {
                     if want("safety") {
                         for f in audit_safety_comments_for_parsed(&effective_src, &parsed) {
@@ -271,9 +371,13 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                         }
                     }
                     if want("typestate") {
-                        for f in
-                            audit_typestate(&parsed, require_inline_mod, check_sealed_unit_markers)
-                        {
+                        let crate_ctx = item.crate_id.and_then(|cid| crate_contexts.get(cid));
+                        for f in audit_typestate_with_context(
+                            &parsed,
+                            item.require_inline_mod,
+                            item.check_sealed_unit_markers,
+                            crate_ctx,
+                        ) {
                             findings.push(JsonFinding {
                                 file: id,
                                 line: f.line.saturating_sub(line_offset).max(1),
@@ -338,7 +442,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             &mut findings,
                             id,
                             line_offset,
-                            audit_blocking_in_async(&parsed, skip_cfg_test),
+                            audit_blocking_in_async(&parsed, item.skip_cfg_test),
                         );
                     }
                     if want("typestate_builder_option") {
@@ -362,7 +466,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             &mut findings,
                             id,
                             line_offset,
-                            audit_invariant_zeroize_guard(&parsed, skip_cfg_test),
+                            audit_invariant_zeroize_guard(&parsed, item.skip_cfg_test),
                         );
                     }
                     if want("exercise_inspect") {
@@ -416,7 +520,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             id,
             findings,
             exercise_inspect: exercise_out,
-            lex: lex_out,
+            lex: item.lex_out,
         });
     }
 

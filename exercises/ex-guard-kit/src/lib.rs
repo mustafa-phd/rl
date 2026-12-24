@@ -64,7 +64,10 @@ pub use streaming::{
     ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingStats,
     StreamingViolation,
 };
-pub use typestate_audit::{TypestateAuditFinding, TypestateAuditKind, audit_typestate};
+pub use typestate_audit::{
+    CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, audit_typestate,
+    audit_typestate_with_context,
+};
 pub use verifier_audit::{
     VerifierAuditFinding, VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing,
     check_verifier_sealing,

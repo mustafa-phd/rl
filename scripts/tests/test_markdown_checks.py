@@ -3600,8 +3600,8 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 file_path=dummy_path,
                 line_no=1,
                 info=info,
-                info_tokens=tuple(verify_course.parse_fence_info_tokens(info)),
                 body=body,
+                fence_len=3,
             )
 
         # `fn main(` inside block comments or strings must NOT suppress test / nostd_lib modes.
@@ -4011,6 +4011,39 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             ]
             verify_course.verify_lesson_rust_line_lengths(md, rust_blocks, repo_root, errors)
         self.assertEqual(errors, [])
+
+    def test_prewarm_snapshot_snippets_normalizes_trailing_newlines_and_preserves_lex_len(
+        self,
+    ) -> None:
+        from unittest import mock
+        from verifier import rust_audit
+        from verifier.snapshot import RepoSnapshot, use_snapshot
+
+        body = 'fn sample() -> &\'static str { // note\n    "ok"\n}'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                rust_audit.prewarm_snapshot_snippets(snap, [body], include_security_checks=True)
+                with mock.patch.object(
+                    rust_audit,
+                    "run_ex_guard_audit_batch",
+                    side_effect=AssertionError("unexpected subprocess spawn on cache hit"),
+                ):
+                    lex_nl = rust_audit.lex_rust2024_via_audit(body + "\n")
+                    self.assertEqual(lex_nl.source, body + "\n")
+                    self.assertEqual(len(lex_nl.masked_code), len(body + "\n"))
+                    self.assertTrue(lex_nl.masked_code.endswith("\n"))
+                    insp_nl = rust_audit.inspect_exercise_via_audit(body + "\n")
+                    self.assertIsInstance(insp_nl, dict)
+                    findings_nl = rust_audit.audit_ast_checks_via_audit(
+                        body + "\n",
+                        ["typestate"],
+                        require_inline_mod=True,
+                        check_sealed_unit_markers=True,
+                        skip_cfg_test=False,
+                    )
+                    self.assertEqual(findings_nl, [])
 
 
 if __name__ == "__main__":

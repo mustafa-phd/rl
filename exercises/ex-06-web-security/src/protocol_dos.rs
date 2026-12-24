@@ -21,8 +21,9 @@ mod tests_cache;
 mod tests_ssrf;
 
 pub use parsing_cache::{
-    CacheKeyPolicy, CacheKeyRequest, DosError, canonicalize_cache_key, check_decompression_budget,
-    detect_dangling_cname, is_admin_path, parse_bounded_header, validate_cache_response_headers,
+    CacheKeyPolicy, CacheKeyRequest, DosError, ProxyTrust, ResponseAuthState,
+    canonicalize_cache_key, check_decompression_budget, detect_dangling_cname, is_admin_path,
+    parse_bounded_header, validate_cache_response_headers,
 };
 pub use ssrf_graphql::{
     GraphQlLimits, GraphQlStats, IdempotentReservationGuard, ProtocolError, ReservationOutcome,
