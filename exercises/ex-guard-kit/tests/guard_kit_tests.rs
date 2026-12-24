@@ -5996,6 +5996,97 @@ mod tests {
     );
 }
 
+fn test_struct_field_type_contains_mut_ptr() {
+    let direct_mut = r#"
+use std::marker::PhantomData;
+pub struct ReadOnlySlot<T> {
+    _marker: PhantomData<*mut T>,
+}
+"#;
+    let parsed = ParsedSource::parse(direct_mut).expect("direct *mut T parses");
+    assert!(parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker"));
+
+    let comment_marker_in_str_before_mut = r#"
+use std::marker::PhantomData;
+const FAKE_BLOCK: &str = "/*";
+const FAKE_LINE: &str = "//";
+pub struct ReadOnlySlot<T> {
+    _marker: PhantomData<*mut T>,
+}
+"#;
+    let parsed = ParsedSource::parse(comment_marker_in_str_before_mut)
+        .expect("string literal with comment markers parses");
+    assert!(
+        parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker"),
+        "string literals containing /* or // must not blind AST inspection"
+    );
+
+    let nested_tuple_mut = r#"
+use std::marker::PhantomData;
+pub struct ReadOnlySlot<T> {
+    _marker: PhantomData<(*mut T,)>,
+}
+"#;
+    let parsed = ParsedSource::parse(nested_tuple_mut).expect("nested tuple *mut T parses");
+    assert!(parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker"));
+
+    let nested_fn_ptr_mut = r#"
+use std::marker::PhantomData;
+pub struct ReadOnlySlot<T> {
+    _marker: PhantomData<fn() -> *mut T>,
+}
+"#;
+    let parsed = ParsedSource::parse(nested_fn_ptr_mut).expect("nested fn -> *mut T parses");
+    assert!(parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker"));
+
+    let nested_const_mut_ptr = r#"
+use std::marker::PhantomData;
+pub struct ReadOnlySlot<T> {
+    _marker: PhantomData<*const *mut T>,
+}
+"#;
+    let parsed = ParsedSource::parse(nested_const_mut_ptr).expect("*const *mut T parses");
+    assert!(parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker"));
+
+    let decoy_str_and_cfg_test_with_covariant = r#"
+use std::marker::PhantomData;
+const DECOY: &str = "struct ReadOnlySlot<T> { _marker: PhantomData<*mut T> }";
+pub struct ReadOnlySlot<T> {
+    _marker: PhantomData<*const T>,
+}
+#[cfg(test)]
+mod tests {
+    use std::marker::PhantomData;
+    struct ReadOnlySlot<T> {
+        _marker: PhantomData<*mut T>,
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(decoy_str_and_cfg_test_with_covariant)
+        .expect("covariant struct with decoy string and #[cfg(test)] parses");
+    assert!(
+        !parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker"),
+        "decoy strings and #[cfg(test)] structs must not cause false positives"
+    );
+
+    let covariant_plain_t = r#"
+use std::marker::PhantomData;
+pub struct ReadOnlySlot<T> {
+    _marker: PhantomData<T>,
+}
+"#;
+    let parsed = ParsedSource::parse(covariant_plain_t).expect("PhantomData<T> parses");
+    assert!(!parsed.struct_field_type_contains_mut_ptr("ReadOnlySlot", "_marker"));
+
+    let tuple_struct = r#"
+pub struct MutWrap<T>(*mut T);
+pub struct ConstWrap<T>(*const T);
+"#;
+    let parsed = ParsedSource::parse(tuple_struct).expect("tuple structs parse");
+    assert!(parsed.struct_field_type_contains_mut_ptr("MutWrap", "0"));
+    assert!(!parsed.struct_field_type_contains_mut_ptr("ConstWrap", "0"));
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -6035,5 +6126,6 @@ fn main() {
     test_non_exhaustive_newtype_privacy_and_streaming_budget_guards();
     test_kleene_cfg_and_polarity_cfg_attr_normalization();
     test_unified_visit_taint_shadowing_sealed_reexport_and_cfg_agnostic_safety();
-    println!("ex-guard-kit self-tests: all 38 groups passed.");
+    test_struct_field_type_contains_mut_ptr();
+    println!("ex-guard-kit self-tests: all 39 groups passed.");
 }

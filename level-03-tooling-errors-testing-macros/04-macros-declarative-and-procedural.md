@@ -386,8 +386,10 @@ pub fn route_table(input: TokenStream) -> TokenStream {
       t.pass("tests/ui/valid_macros.rs");
       t.compile_fail("tests/ui/union_unsupported.rs");
       t.compile_fail("tests/ui/empty_audit_tag.rs");
+      t.compile_fail("tests/ui/const_fn_audit_call.rs");
       t.compile_fail("tests/ui/invalid_method.rs");
       t.compile_fail("tests/ui/missing_leading_slash.rs");
+      t.compile_fail("tests/ui/duplicate_route.rs");
   }
   ```
   عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` المرجعية عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
