@@ -8767,41 +8767,20 @@ class TestLessonProseSymbolDrift(unittest.TestCase):
             repo_root,
             errors,
             level_mappings=[("level-10-os-nostd-and-ebpf", "exercises/ex-10-nostd-mmio/src")],
-            exempt_pairs=frozenset(),
         )
         self.assertEqual(errors, [])
 
-    def test_reports_stale_prose_symbol_drift_exemptions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            lesson = (
-                "# Sample Lesson\n\n"
-                "```rust\n"
-                "struct FixedBuf<const N: usize> { used: usize }\n"
-                "fn main() { let _ = FixedBuf::<8> { used: 0 }; }\n"
-                "```\n\n"
-                "Clean prose mentioning `FixedBuf<N>`.\n"
-            )
-            self._create_fixture(root, lesson)
-            errors: list[str] = []
-            verify_course.verify_lesson_prose_symbol_drift(
-                root,
-                errors,
-                exempt_pairs=frozenset(
-                    {("level-10-os-nostd-and-ebpf/01-sample.md", "pulse_reset")}
-                ),
-            )
-            self.assertEqual(len(errors), 1)
-            self.assertIn("stale legacy exemption `pulse_reset`", errors[0])
+    def test_real_repo_has_zero_prose_symbol_drift_and_no_legacy_allowlist(self) -> None:
+        import inspect
 
-    def test_real_repo_prose_symbol_drift_has_zero_stale_exemptions(self) -> None:
+        self.assertFalse(hasattr(verify_course, "PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS"))
+        self.assertNotIn(
+            "exempt_pairs",
+            inspect.signature(verify_course.verify_lesson_prose_symbol_drift).parameters,
+        )
         repo_root = pathlib.Path(__file__).resolve().parent.parent
         errors: list[str] = []
-        verify_course.verify_lesson_prose_symbol_drift(
-            repo_root,
-            errors,
-            exempt_pairs=verify_course.PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS,
-        )
+        verify_course.verify_lesson_prose_symbol_drift(repo_root, errors)
         self.assertEqual(errors, [])
 
 
@@ -8956,7 +8935,6 @@ class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
             level_mappings=[
                 ("level-08-performance-profiling-simd", "exercises/ex-08-perf-swar/src")
             ],
-            exempt_pairs=frozenset(),
         )
         self.assertEqual(drift_errors, [])
 
@@ -9131,12 +9109,8 @@ fn main() {
             level_mappings=[
                 ("level-05-web-and-databases", "exercises/ex-05-web-db/src")
             ],
-            exempt_pairs=verify_course.PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS,
         )
-        l53_drift = [
-            e for e in drift_errors if "03-auth-oauth2-oidc-jwt-paseto.md" in e
-        ]
-        self.assertEqual(l53_drift, [])
+        self.assertEqual(drift_errors, [])
 
     def test_maintainer_level_05_drill_reference_solutions_compile_and_verify_harness(
         self,

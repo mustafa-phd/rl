@@ -179,7 +179,7 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 - **لماذا يفشل المرجع المستعار `&mut [u8]` (`E0505` و `E0515`)؟** في الاستعارة المتزامنة يمنع مدقق الاستعارة (`Borrow Checker`) تحرير المخزن قبل انتهاء المرجع (`E0505`) كما يمنع إرجاع مرجع إلى مخزن محلي سينتهي عمره عند خروج الدالة (`E0515`). وفي `io_uring` غير المتزامن، تبقى النواة تكتب في العنوان حتى بعد إسقاط المرجع عند إلغاء الـ `Future`؛ لذا ينقل `tokio-uring` ملكية `Vec<u8>` بالكامل ثم يعيده بعد `CQE`.
 
 ### سلسلة التركيب الآمن والتراجع الذرّي: `checked_add(...).filter(...).ok_or(...)`
-لاحظ كيف تحقّق `CgroupV2::try_admit` **منع الفيضان العددي** و**التراجع الذرّي (Atomic Rollback)** في سطرين فقط دون `if` متداخلة ولا تعديل جزئي:
+لاحظ كيف تحقّق `CgroupV2::try_admit` (في [`examples/level-11-security/src/cgroup.rs`](../examples/level-11-security/src/cgroup.rs) ومختبر [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs)) **منع الفيضان العددي** و**التراجع الذرّي (Atomic Rollback)** في سطرين فقط دون `if` متداخلة ولا تعديل جزئي:
 1. **`self.mem_used_kb.checked_add(kb)`:** تجمع القيمتين وترجع `Option<u64>`: إذا حدث فيضان (`u64::MAX`) ترجع `None` بدل الالتفاف الصامت (`Wrapping`) الذي كان سيسمح بتجاوز `memory.max`!
 2. **`.filter(|&t| t <= self.mem_max_kb)`:** تفحص القيمة المجمَّعة؛ إذا تجاوزت السقف تحوّل `Some(t)` إلى `None`، وإلا تُبقيها `Some(t)`.
 3. **`.ok_or("ENOMEM (memory.max)")?`:** تحوّل `Option<u64>` إلى `Result<u64, &str>`، ثم يُخرج المعامل **`?`** الدالة فورًا بالخطأ عند الفشل **قبل تعديل أي حقل في `self`**.

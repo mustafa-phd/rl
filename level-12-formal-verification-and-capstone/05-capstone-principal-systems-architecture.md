@@ -18,7 +18,7 @@
                               │ Validated Frame
                               ▼
   ┌──────────────────────────────────────────────────────────┐
-  │ 2. queue (RingQueue<Frame, N>, Bounded FIFO Invariants)  │
+  │ 2. queue (RingQueue<Frame, N> — examples/level-12-verification)│
   │    len <= N, safe wrap-around, N == 0 safe, Err(item)    │
   └───────────────────────────┬──────────────────────────────┘
                               │ Explicit Backpressure / Notify
@@ -43,7 +43,7 @@
 | **L3 الهندسة والتنظيم** | تقسيم الوحدات في `level-12-verification` | حدود وحدات واضحة (`protocol` / `queue` / `service` / `fuzz`) ومثال تشغيل مستقل |
 | **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل قصير الأمد غير عابر لـ `.await` مع `tokio::sync::Notify` وضغط عكسي وإغلاق منظّم |
 | **L6 أمن الويب والتطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية صارمة للمدخلات المشوّهة وغير الموثوقة، سقف حجم الحمولة (`MAX_PAYLOAD_LEN`)، وضغط عكسي ضد هجمات حجب الخدمة (`DoS`) |
-| **L7–L8 السلامة والأداء** | `RingQueue<T, N>` و `encode_into` | تخزين ثابت السعة على المكدس بلا توسّع ذاكرة وبلا أي `unsafe` (`#![forbid(unsafe_code)]`) |
+| **L7–L8 السلامة والأداء** | `RingQueue<T, N>` (`examples/level-12-verification/src/queue.rs`) و `encode_into` | تخزين ثابت السعة على المكدس بلا توسّع ذاكرة وبلا أي `unsafe` (`#![forbid(unsafe_code)]`) |
 | **L9–L10 التشفير و `no_std`** | تخطيط السلك Big-Endian وفحص النزاهة | قابلية فصل المحلّل والطابور كنواة `core`-only، واستبدال مجموع التحقق بـ AEAD/PQC في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي للمدخلات المشوّهة، Oracle للطابور، وبرهان صوري محدود ضد `panic!` |
 
@@ -143,7 +143,7 @@ fn main() {
 }
 ```
 
-**لماذا يفشل؟** لأن `decode_frame(&wire)` تعيد `Frame<'_>` يستعير شريحة `payload: &'a [u8]` مباشرةً من `wire` دون نسخ؛ وعند خروج `wire` من النطاق يُحرَّر المخزن، فيمنع المترجم (`E0597`) ثغرة الاستخدام بعد التحرير (`Use-After-Free`) وقت الترجمة — ولهذا تحوّل `capstone_system` الإطار إلى `Frame` مملوك (`Vec<u8>`) قبل إدراجه في `RingQueue` أو نقله إلى مهام `Tokio`.
+**لماذا يفشل؟** لأن `decode_frame(&wire)` تعيد `Frame<'_>` يستعير شريحة `payload: &'a [u8]` مباشرةً من `wire` دون نسخ؛ وعند خروج `wire` من النطاق يُحرَّر المخزن، فيمنع المترجم (`E0597`) ثغرة الاستخدام بعد التحرير (`Use-After-Free`) وقت الترجمة — ولهذا تحوّل `capstone_system` (في `examples/level-12-verification`) الإطار إلى `Frame` مملوك (`Vec<u8>`) قبل إدراجه في `RingQueue` أو نقله إلى مهام `Tokio`.
 
 ## تفكيك التواقيع والتراكيب المعقّدة في كود التخرج
 
@@ -152,7 +152,7 @@ fn main() {
 | التركيب في كود التخرج | أين يظهر؟ | العقد من المبادئ الأولى |
 | --- | --- | --- |
 | `'a` و `'_` و `T: 'a` / `T: 'static` | `FrameRef<'a>`، `spawn`، `Error::source` | تحديد حدود بقاء المراجع داخل النوع لمنع المؤشرات المعلّقة عبر الخيوط والمكدس |
-| `const N: usize` و `from_fn` | `RingQueue<T, const N: usize>`، `CapstoneService<const N: usize>` | إدماج السعة الثابتة داخل النوع نفسه لتخصيص مصفوفة بلا `Heap` وبلا اشتراط `Copy` |
+| `const N: usize` و `from_fn` | `BoundedStack<T, const N: usize>` أعلاه، و `RingQueue<T, const N: usize>` / `CapstoneService<const N: usize>` في `examples/level-12-verification` | إدماج السعة الثابتة داخل النوع نفسه لتخصيص مصفوفة بلا `Heap` وبلا اشتراط `Copy` |
 | `Send` و `Sync` | `spawn<F, Fut>`، `Arc<SharedState<N>>` | وسمان آليان يضمنان أمان نقل الملكية (`Send`) أو مشاركة المراجع (`Sync`) بين خيوط النظام |
 | `FnMut(Frame) -> Fut` | `CapstoneService::spawn<F, Fut>` | فصل نوع الدالة المغلقة `F` عن نوع آلة الحالة غير المتزامنة `Fut` التي تُعيدها |
 | `Pin` و `tokio::pin!` | `enqueue_with` وعامل `service.rs` | تثبيت عنوان `Future` في الذاكرة ومنع نقله بعد تسجيله في قائمة الانتظار لمنع سباق `Lost Wakeup` |
@@ -171,7 +171,7 @@ fn main() {
 
 ### 2. المعاملات الثابتة في الأنواع (`Const Generics`) وتهيئة مصفوفة بلا `Copy`
 
-- في `queue.rs` و `service.rs` نكتب `RingQueue<T, const N: usize>` و `CapstoneService<const N: usize>`: هنا `N` **قيمة ثابتة وقت الترجمة** وجزء من هوية النوع (`RingQueue<Frame, 4>` و `RingQueue<Frame, 8>` نوعان مختلفان لا يمكن خلطهما)، فيُحجز المخزن `[Option<T>; N]` بحجم معروف ومضمون على المكدس دون أي توسّع في `Heap`.
+- في مثال الدرس أعلاه نكتب `BoundedStack<T, const N: usize>`، وبالمثل في `examples/level-12-verification/src/queue.rs` و `service.rs` نكتب `RingQueue<T, const N: usize>` و `CapstoneService<const N: usize>`: هنا `N` **قيمة ثابتة وقت الترجمة** وجزء من هوية النوع (`BoundedStack<u16, 2>` و `BoundedStack<u16, 4>` نوعان مختلفان لا يمكن خلطهما)، فيُحجز المخزن `[Option<T>; N]` بحجم معروف ومضمون على المكدس دون أي توسّع في `Heap`.
 - **لماذا `core::array::from_fn(|_| None)` بدل `[None; N]`؟** لأن الصيغة `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما `Frame` يملك `Vec<u8>` (ليس `Copy`). الدالة `from_fn` تُنشئ كل خانة `None` مستقلة دون اشتراط `Copy` أو `Default`.
 
 ### 3. `Send + Sync` وتوقيع `CapstoneService::spawn<F, Fut>`
@@ -187,7 +187,7 @@ where
 - **`Send` مقابل `Sync`:**
   - **`T: Send`** تعني أنه آمن **نقل ملكية** قيمة من `T` من خيط إلى آخر (شرط إلزامي لمجدول `Tokio` متعدد الخيوط `Work-Stealing` حيث قد تبدأ المهمة على خيط وتُستأنف بعد `.await` على خيط آخر).
   - **`T: Sync`** تعني أنه آمن **مشاركة مرجع `&T`** بين عدة خيوط بالتوازي (`T: Sync` تكافئ رياضيًا `&T: Send`).
-  - في `service.rs`: يفصل `SharedState<N>` بين `lifecycle: AtomicU8` وعدادات `ServiceCounters` (`AtomicU64` خالية من القفل + `queued_len: AtomicUsize`) وبين القفل الضيّق `queue: Mutex<RingQueue<Frame, N>>` لمشاركة الحالة عبر `Arc<SharedState<N>>` (`Send + Sync`). أما `MutexGuard` فهو **`!Send`**، ولذلك يُسقَط صراحة (`drop(queue)` أو بنهاية النطاق `{ ... }`) قبل أي `.await`.
+  - في `examples/level-12-verification/src/service.rs`: يفصل `SharedState<N>` بين `lifecycle: AtomicU8` وعدادات `ServiceCounters` (`AtomicU64` خالية من القفل + `queued_len: AtomicUsize`) وبين القفل الضيّق `queue: Mutex<RingQueue<Frame, N>>` لمشاركة الحالة عبر `Arc<SharedState<N>>` (`Send + Sync`). أما `MutexGuard` فهو **`!Send`**، ولذلك يُسقَط صراحة (`drop(queue)` أو بنهاية النطاق `{ ... }`) قبل أي `.await`.
 - **لماذا معاملان عامّان `F` و `Fut` في `spawn`؟** كل كتلة `async move { ... }` في Rust تولّد نوعًا مخفيًا فريدًا (آلة حالة تنفّذ `Future`). لذلك نفصل العقد إلى شرطين:
   1. `F: FnMut(Frame) -> Fut + Send + 'static`: دالة قابلة للاستدعاء المتكرر وتعديل حالتها الملتقطة (`FnMut`) مع كل `Frame` مملوك، وقابلة للنقل إلى مهمة الخلفية (`Send + 'static`).
   2. `Fut: Future<Output = ()> + Send`: آلة الحالة التي يعيدها `handler(frame)` يجب أن تكون `Send` كي يتمكن `Tokio` من استئنافها على أي خيط بعد نقاط `.await`.
@@ -215,7 +215,7 @@ notified.as_mut().enable();
 ```text
   آلة حالة الإغلاق المنظّم والتفريغ (Graceful Shutdown / Drain):
 
-  [Running] ── submit() ──► RingQueue (سعة N، ضغط عكسي BackpressureFull)
+  [Running] ── submit() ──► RingQueue (examples/level-12-verification، سعة N، ضغط عكسي BackpressureFull)
       │
       ├── shutdown() ──► [Draining]  (يرفض الجديد بـ ShuttingDown + يوقظ المنتظرين)
       │                      │
@@ -256,11 +256,11 @@ mod verification {
 ## خطأ شائع
 
 > **الخطأ:** استخدام قناة غير محدودة (`unbounded_channel`) أو تمرير شريحة الشبكة بفهرسة مباشرة `raw[..len]` ثم الاعتماد على اختبارات Happy-Path فقط.
-> **التصحيح:** القناة غير المحدودة تحوّل بطء المستهلك إلى استنزاف ذاكرة (OOM)، والفهرسة المباشرة تحوّل حزمة خبيثة إلى `panic!` (DoS)؛ افرض سعة محدودة (`RingQueue<T, N>`) مع فحص حدود صريح (`split_at_checked` / `get`).
+> **التصحيح:** القناة غير المحدودة تحوّل بطء المستهلك إلى استنزاف ذاكرة (OOM)، والفهرسة المباشرة تحوّل حزمة خبيثة إلى `panic!` (DoS)؛ افرض سعة محدودة (`BoundedStack<T, N>` أعلاه، أو `RingQueue<T, N>` في `examples/level-12-verification`) مع فحص حدود صريح (`split_at_checked` / `get`).
 
 ## توقّع النتيجة
 
-في `CapstoneService`، إذا أُغلق النظام عبر `shutdown()` بينما يحتوي `RingQueue` على 3 إطارات مقبولة مسبقًا، ثم حاول منتِج إرسال إطار رابع، ماذا يحدث لكل من الإطارات الثلاثة والإطار الرابع؟
+في `CapstoneService` (`examples/level-12-verification`)، إذا أُغلق النظام عبر `shutdown()` بينما يحتوي `RingQueue` على 3 إطارات مقبولة مسبقًا، ثم حاول منتِج إرسال إطار رابع، ماذا يحدث لكل من الإطارات الثلاثة والإطار الرابع؟
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]

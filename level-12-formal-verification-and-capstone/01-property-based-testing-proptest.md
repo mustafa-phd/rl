@@ -277,7 +277,7 @@ fn main() {
 **حراسة السعة الصفرية (`N == 0`) وقت الترجمة:**
 
 - **لماذا `const { assert!(N > 0, ...); }` داخل `RingBuffer::new()`؟** ترفض أي محاولة لبناء `RingBuffer::<0>::new()` قبل التشغيل لأن العملية `% N` في `push` و`pop` تطلق `panic!` فوريًا (باقي القسمة على صفر) عند `N == 0`؛ وحتى لو أرجعت الشروط `self.len == N` و`self.len == 0` مبكرًا، فالاعتماد على ذلك ضمنيًا يترك الثابت هشًّا أمام أي دالة مساعدة تستخدم `% N`.
-- **النمط المكمّل بلا قسمة:** في [الدرس 12.5](05-capstone-principal-systems-architecture.md) يُلغي `RingQueue` العملية `% N` تمامًا عبر الالتفاف بالمقارنة `if next == N { 0 } else { next }` لدعم حتى `N == 0` بلا مسار قسمة.
+- **النمط المكمّل بلا قسمة:** في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) ومختبر [`exercises/ex-12-invariants/src/lib.rs`](../exercises/ex-12-invariants/src/lib.rs) (المرتبط بـ [الدرس 12.5](05-capstone-principal-systems-architecture.md)) يُلغي `RingQueue` العملية `% N` تمامًا عبر الالتفاف بالمقارنة `if next == N { 0 } else { next }` لدعم حتى `N == 0` بلا مسار قسمة.
 
 وعند ربطه بـ `proptest!`، يتحول السطر الأخير إلى استراتيجية `vec(op_strategy(), 0..100)`؛ وإذا وُجدت علة التفاف بعد 47 عملية، يُقلّصها `proptest` تلقائيًا إلى أقصر تسلسل فاشل (مثل `[Push(0), Push(0), Pop, Push(1), Pop]`)!
 

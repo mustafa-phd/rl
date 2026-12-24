@@ -126,7 +126,7 @@ fn main() {
 }
 ```
 
-> **ملاحظة قابلية النقل في `TaggedPtr` (CHERI 128-bit مقابل Stacked Borrows):** قراءة العنوان عبر **`addr()`** كافية هنا لاستخراج الوسم تحت **Stacked Borrows**، أمّا عند تعديل العنوان مع الحفاظ على المؤشّر فعلى معماريات القدرات العتادية مثل **CHERI** (مؤشّرات 128-بت) يُعدّ **`map_addr`** (و`with_addr`) السبيل المحمول الوحيد للحفاظ على **وسم القدرة العتادي (`hardware capability tag`)** بدل إبطاله.
+> **قابلية النقل (`TaggedPtr` في [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) — CHERI 128-bit مقابل Stacked Borrows):** تكفي **`addr()`** لاستخراج الوسم تحت **Stacked Borrows**، أمّا عند تعديل العنوان فعلى معماريات القدرات العتادية كـ **CHERI** يُعدّ **`map_addr`** (و`with_addr`) السبيل المحمول الوحيد لحفظ **وسم القدرة العتادي (`capability tag`)**.
 
 ## تتبّع مكدّس الاستعارة خطوة بخطوة (`Borrow Stack Trace`) ومخرج **Miri** الفعلي
 
