@@ -202,7 +202,19 @@ pub fn validate_chunked_body(raw_body: &[u8]) -> Result<Vec<u8>, SmugglingError>
     }
 }
 
+fn is_valid_h2_scheme(val: &str) -> bool {
+    let bytes = val.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes[1..].iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
+        })
+}
+
 /// يتحقق من ترويسات `HTTP/2` قبل أي خفض (`Downgrade`) إلى `HTTP/1.1` لمنع `H2.CL` و `H2.TE`:
+/// - يفرض مرحلة الترويسات الزائفة (`:method`، `:scheme`، `:authority`، `:path`) قبل أي ترويسة
+///   عادية وفق `RFC 9113 §8.3`، ويرفض تكرارها أو أي ترويسة زائفة مجهولة/استجابية مثل `:status`.
+/// - يتحقق من `:authority` و `host` عبر `ValidatedAuthority::<HostHeader>::parse`، ويفرض وجود
+///   أحدهما على الأقل وتطابقهما القياسي عند اجتماعهما (`RFC 9113 §8.3.1`).
 /// - يرفض الترويسات المحظورة في RFC 9113 (`transfer-encoding`, `connection`, `keep-alive`, `upgrade`).
 /// - يرفض أحرف `\r` أو `\n` أو `\0` داخل الأسماء أو القيم (حقن CRLF عبر HTTP/2).
 /// - يرفض الأسماء المحتوية على أحرف كبيرة (RFC 9113 §8.2.1).
@@ -211,14 +223,16 @@ pub fn validate_h2_downgrade_headers(
     headers: &[(&str, &str)],
     actual_body_len: usize,
 ) -> Result<(), SmugglingError> {
+    let mut regular_header_seen = false;
+    let mut method_seen = false;
+    let mut scheme_seen = false;
+    let mut path_seen = false;
+    let mut authority: Option<ValidatedAuthority<'_, HostHeader>> = None;
+    let mut host: Option<ValidatedAuthority<'_, HostHeader>> = None;
     let mut declared_cl: Option<usize> = None;
-    let mut host_seen = false;
 
     for &(name, val) in headers {
-        if name.is_empty()
-            || name.bytes().any(|b| b.is_ascii_uppercase())
-            || !name.bytes().all(is_valid_http_token_byte)
-        {
+        if name.is_empty() {
             return Err(SmugglingError::HttpSmugglingRejected);
         }
         // RFC 9113 §8.2.1: رفض أحرف التحكم وكذلك المسافات/الجدولة البادئة أو اللاحقة (OWS) في القيم
@@ -231,6 +245,55 @@ pub fn validate_h2_downgrade_headers(
             return Err(SmugglingError::HttpSmugglingRejected);
         }
 
+        if name.starts_with(':') {
+            // RFC 9113 §8.3: يجب أن تظهر جميع الترويسات الزائفة قبل أي ترويسة عادية
+            if regular_header_seen {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            match name {
+                ":method" => {
+                    if method_seen || val.is_empty() || !val.bytes().all(is_valid_http_token_byte) {
+                        return Err(SmugglingError::HttpSmugglingRejected);
+                    }
+                    method_seen = true;
+                }
+                ":scheme" => {
+                    if scheme_seen || !is_valid_h2_scheme(val) {
+                        return Err(SmugglingError::HttpSmugglingRejected);
+                    }
+                    scheme_seen = true;
+                }
+                ":authority" => {
+                    if authority.is_some() {
+                        return Err(SmugglingError::HttpSmugglingRejected);
+                    }
+                    let parsed = ValidatedAuthority::<HostHeader>::parse(val)
+                        .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
+                    authority = Some(parsed);
+                }
+                ":path" => {
+                    if path_seen
+                        || val.is_empty()
+                        || val
+                            .bytes()
+                            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+                    {
+                        return Err(SmugglingError::HttpSmugglingRejected);
+                    }
+                    path_seen = true;
+                }
+                _ => return Err(SmugglingError::HttpSmugglingRejected),
+            }
+            continue;
+        }
+
+        regular_header_seen = true;
+        if name.bytes().any(|b| b.is_ascii_uppercase())
+            || !name.bytes().all(is_valid_http_token_byte)
+        {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+
         match name {
             "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => {
                 return Err(SmugglingError::HttpSmugglingRejected);
@@ -239,10 +302,12 @@ pub fn validate_h2_downgrade_headers(
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
             "host" => {
-                if host_seen || ValidatedAuthority::<HostHeader>::parse(val).is_err() {
+                if host.is_some() {
                     return Err(SmugglingError::HttpSmugglingRejected);
                 }
-                host_seen = true;
+                let parsed = ValidatedAuthority::<HostHeader>::parse(val)
+                    .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
+                host = Some(parsed);
             }
             "content-length" => {
                 if declared_cl.is_some()
@@ -258,6 +323,15 @@ pub fn validate_h2_downgrade_headers(
             }
             _ => {}
         }
+    }
+
+    // RFC 9113 §8.3.1: يجب حضور :authority أو host على الأقل، وتطابقهما القياسي عند اجتماعهما
+    match (authority, host) {
+        (None, None) => return Err(SmugglingError::HttpSmugglingRejected),
+        (Some(auth), Some(h)) if auth != h => {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        _ => {}
     }
 
     match declared_cl {

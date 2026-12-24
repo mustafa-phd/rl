@@ -185,7 +185,13 @@ fn http1_and_h2_smuggling_guards_enforce_rfc_9112_9113() {
     );
 
     // H2.CL / H2.TE / H2.0 downgrade validation
-    assert!(validate_h2_downgrade_headers(&[("content-length", "5")], 5).is_ok());
+    assert!(
+        validate_h2_downgrade_headers(
+            &[(":authority", "app.example.com"), ("content-length", "5")],
+            5
+        )
+        .is_ok()
+    );
     assert!(validate_h2_downgrade_headers(&[("host", "app.example.com")], 0).is_ok());
     assert_eq!(
         validate_h2_downgrade_headers(&[("host", "app.example.com")], 12),
@@ -1131,16 +1137,281 @@ fn http1_and_h2_hardening_enforces_host_termination_http10_te_and_ows() {
 
     // H2 leading/trailing SP or HTAB on values and duplicate host headers
     for bad_h2 in [
-        vec![("x-foo", " leading")],
-        vec![("x-foo", "trailing ")],
-        vec![("x-foo", "\tleading-tab")],
-        vec![("x-foo", "trailing-tab\t")],
+        vec![("host", "a.example"), ("x-foo", " leading")],
+        vec![("host", "a.example"), ("x-foo", "trailing ")],
+        vec![("host", "a.example"), ("x-foo", "\tleading-tab")],
+        vec![("host", "a.example"), ("x-foo", "trailing-tab\t")],
         vec![("host", "a.example"), ("host", "b.example")],
     ] {
         assert_eq!(
             validate_h2_downgrade_headers(&bad_h2, 0),
             Err(SmugglingError::HttpSmugglingRejected),
             "expected H2 downgrade guard to reject {bad_h2:?}"
+        );
+    }
+}
+
+#[test]
+fn h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parity() {
+    type HeaderSlice<'a> = &'a [(&'a str, &'a str)];
+
+    // 1. Valid :authority-only, host-only, and full RFC 9113 request pseudo-header sets
+    let valid_cases: &[(HeaderSlice<'_>, usize)] = &[
+        (
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "/v1/orders?limit=10"),
+            ],
+            0,
+        ),
+        (
+            &[
+                (":method", "POST"),
+                (":scheme", "http"),
+                (":authority", "api.example.com:8443"),
+                (":path", "/v1/orders"),
+                ("content-length", "5"),
+            ],
+            5,
+        ),
+        (&[(":authority", "api.example.com")], 0),
+        (&[("host", "api.example.com")], 0),
+        // Case-insensitive DNS parity between :authority and host
+        (
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "API.Example.COM:8443"),
+                (":path", "/"),
+                ("host", "api.example.com:8443"),
+            ],
+            0,
+        ),
+        // Canonical IPv6 parity between :authority and host
+        (
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "[2001:0db8::0001]:443"),
+                (":path", "/"),
+                ("host", "[2001:db8::1]:443"),
+            ],
+            0,
+        ),
+        // Custom valid RFC 3986 lowercase scheme
+        (
+            &[
+                (":method", "GET"),
+                (":scheme", "custom+v1.0-x"),
+                (":authority", "api.example.com"),
+                (":path", "*"),
+            ],
+            0,
+        ),
+    ];
+    for &(headers, body_len) in valid_cases {
+        assert_eq!(
+            validate_h2_downgrade_headers(headers, body_len),
+            Ok(()),
+            "expected RFC 9113 H2 downgrade guard to accept {headers:?}"
+        );
+    }
+
+    // 2. Rejected RFC 9113 violations
+    let rejected_cases: &[(&str, HeaderSlice<'_>, usize)] = &[
+        // Missing both :authority and host
+        ("empty headers", &[], 0),
+        (
+            "content-length only without authority/host",
+            &[("content-length", "5")],
+            5,
+        ),
+        (
+            "pseudo-headers without :authority or host",
+            &[(":method", "GET"), (":scheme", "https"), (":path", "/")],
+            0,
+        ),
+        // Pseudo-header after regular header (RFC 9113 §8.3)
+        (
+            ":authority after host",
+            &[
+                ("host", "api.example.com"),
+                (":authority", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            ":method after regular header",
+            &[
+                ("x-req", "1"),
+                (":method", "GET"),
+                ("host", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            ":path after content-length",
+            &[
+                (":authority", "api.example.com"),
+                ("content-length", "0"),
+                (":path", "/"),
+            ],
+            0,
+        ),
+        // Duplicate pseudo-headers and duplicate host
+        (
+            "duplicate :authority",
+            &[
+                (":authority", "api.example.com"),
+                (":authority", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            "duplicate :method",
+            &[
+                (":method", "GET"),
+                (":method", "POST"),
+                (":authority", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            "duplicate :scheme",
+            &[
+                (":scheme", "https"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            "duplicate :path",
+            &[
+                (":path", "/a"),
+                (":path", "/b"),
+                (":authority", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            "duplicate identical host",
+            &[("host", "api.example.com"), ("host", "api.example.com")],
+            0,
+        ),
+        // Unknown or response pseudo-headers
+        (
+            "response pseudo-header :status",
+            &[(":status", "200"), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "unknown pseudo-header :protocol",
+            &[
+                (":protocol", "websocket"),
+                (":authority", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            "uppercase pseudo-header :Authority",
+            &[(":Authority", "api.example.com")],
+            0,
+        ),
+        (
+            "bare colon pseudo-header",
+            &[(":", "x"), ("host", "api.example.com")],
+            0,
+        ),
+        // Mismatched :authority vs host
+        (
+            "mismatched hostnames",
+            &[
+                (":authority", "api.example.com"),
+                ("host", "evil.example.com"),
+            ],
+            0,
+        ),
+        (
+            "mismatched ports",
+            &[
+                (":authority", "api.example.com:8443"),
+                ("host", "api.example.com:443"),
+            ],
+            0,
+        ),
+        (
+            "explicit port vs omitted port",
+            &[
+                (":authority", "api.example.com:443"),
+                ("host", "api.example.com"),
+            ],
+            0,
+        ),
+        (
+            "mismatched IPv6 addresses",
+            &[(":authority", "[2001:db8::1]"), ("host", "[2001:db8::2]")],
+            0,
+        ),
+        // Invalid :method, :scheme, :path, :authority
+        (
+            "empty :method",
+            &[(":method", ""), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "invalid :method token",
+            &[(":method", "GET /"), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "uppercase :scheme",
+            &[(":scheme", "HTTPS"), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "digit-leading :scheme",
+            &[(":scheme", "1http"), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "empty :scheme",
+            &[(":scheme", ""), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "empty :path",
+            &[(":path", ""), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "whitespace in :path",
+            &[(":path", "/a b"), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "tab in :path",
+            &[(":path", "/a\tb"), (":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "userinfo in :authority",
+            &[(":authority", "evil@api.example.com")],
+            0,
+        ),
+        (
+            "leading-zero port in :authority",
+            &[(":authority", "api.example.com:0443")],
+            0,
+        ),
+    ];
+    for &(label, headers, body_len) in rejected_cases {
+        assert_eq!(
+            validate_h2_downgrade_headers(headers, body_len),
+            Err(SmugglingError::HttpSmugglingRejected),
+            "expected RFC 9113 H2 downgrade guard to reject ({label}): {headers:?}"
         );
     }
 }

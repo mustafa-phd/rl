@@ -333,99 +333,103 @@ println!("RFC 9112 HTTP/1.1 framing invariants verified");
 // RFC 9112 HTTP/1.1 framing invariants verified
 ```
 
-### 6. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — `H2.CL`، `H2.TE` وتطابق `:authority` مع `Host`)
+### 6. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — آلة حالة الترويسات الزائفة، `H2.CL`، و`H2.TE`)
 
-عندما يُخفض وكيل حافة طلب `HTTP/2` إلى `HTTP/1.1`، نحتاج خمسة ضوابط صارمة وفق `RFC 9113`:
+عندما يُخفّض وكيل الحافة طلب `HTTP/2` الثنائي إلى طلب `HTTP/1.1` نصي نحو الخادم الخلفي، تتسرب ثغرات التهريب (`H2.CL` و`H2.TE`) والتباس الوجهة (`Authority Confusion`) إذا لم يفرض الوكيل **آلة حالة ثنائية المراحل** وفق `RFC 9113 §8.3` قبل توليد أي سطر `HTTP/1.1`.
 
-1. أسماء الترويسات بأحرف صغيرة فقط وضمن `is_http_token` (مع استثناء `:authority`)، ورفض بايتات التحكم والمسافات الطرفية في القيم.
-2. حظر ترويسات `hop-by-hop` (`transfer-encoding`/`connection`/`upgrade`) وأي `te` غير `trailers`.
-3. فحص صيغة `:authority` و`host` عبر `is_valid_http_host_header` وتطابقهما عند حضورهما معًا.
-4. قبول `content-length` المكونة من أرقام ASCII صافية فقط (`is_ascii_digit` لرفض `+5`) ومطابقتها لطول الجسم، و**رفض وجود جسم غير فارغ بلا `content-length`** (`H2.CL`):
+يفصل معيار `RFC 9113` ترويسات الطلب إلى مرحلتين متتابعتين لا يجوز تداخلهما، ثم يربط السلطة (`:authority` و`host`) وتأطير الجسم (`content-length`) بقواعد صارمة:
+
+| المرحلة / القاعدة | ما يُقبَل (`RFC 9113`) | ما يُرفَض فورًا ولماذا |
+| --- | --- | --- |
+| **1. مرحلة الترويسات الزائفة (`§8.3`)** | الرباعية `:method` و`:scheme` و`:authority` و`:path` فقط، قبل أي ترويسة عادية وبلا تكرار | أي ترويسة زائفة بعد ترويسة عادية، أو مكرّرة، أو مجهولة/استجابية مثل `:status` |
+| **2. صحة قيم الترويسات الزائفة** | `:method` رمز HTTP غير فارغ، `:scheme` مخطط ASCII بأحرف صغيرة (`RFC 3986`)، و`:path` غير فارغ بلا تحكم أو مسافات | `:scheme` بأحرف كبيرة (`HTTPS`)، أو `:path` فارغ أو يحوي مسافة/`Tab`، أو `:method` مشوّه |
+| **3. السلطة والتطابق القياسي (`§8.3.1`)** | حضور `:authority` أو `host` على الأقل، وتطابقهما قياسيًا عند اجتماعهما (DNS غير حساس لحالة الأحرف، IPv6 قياسي، ومنفذ مطابق) | غياب `:authority` و`host` معًا، أو تكرار `host`، أو اختلافهما (`api.example.com` مقابل `evil.example.com`) |
+| **4. الترويسات العادية و`H2.CL`/`H2.TE`** | أسماء بأحرف صغيرة (`is_http_token`)، `te: trailers` فقط، و`content-length` رقمية صافية تطابق `actual_body_len` | `transfer-encoding`/`connection`/`keep-alive`/`proxy-connection`/`upgrade`، بايتات تحكم/OWS، أو جسم غير فارغ بلا `content-length` |
+
+قبل فحص آلة الحالة الكاملة، لاحظ سبب فشل المقارنة النصية المباشرة بين `:authority` و`host`: العنوان `[2001:0db8::0001]:443` يكافئ `[2001:db8::1]:443` قياسيًا، وكذلك `API.Example.com:443` يكافئ `api.example.com:443`، بينما يختلف `api.example.com:443` عن `api.example.com` بلا منفذ.
+
+في الحزمة المرجعية [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) نُفوّض ذلك بصفر تخصيص إلى `ValidatedAuthority::<HostHeader>::parse` من `authority-primitives`.
+
+يُوضّح المقتطف التالي آلية التطبيع والمقارنة القياسية للسلطة (نطاق `DNS` غير حساس لحالة الأحرف، أو عنوان `IPv6` قياسي، مع منفذ صارم بلا أصفار بادئة):
 
 ```rust
 use std::net::Ipv6Addr;
 
-fn is_http_token(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-}
+#[derive(PartialEq, Eq)]
+enum CanonicalHost<'a> { Dns(&'a str), V6(Ipv6Addr) }
 
-fn is_valid_http_port(p: &str) -> bool {
-    !p.is_empty() && !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit())
-        && matches!(p.parse::<u16>(), Ok(n) if n > 0)
-}
-
-fn is_valid_http_host_header(val: &str) -> bool {
-    if val.is_empty() || !val.is_ascii() || val.bytes().any(|b| {
-        b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
-    }) { return false; }
-    if let Some(rest_v6) = val.strip_prefix('[') {
-        let Some((ip, rest)) = rest_v6.split_once(']') else { return false; };
-        return ip.parse::<Ipv6Addr>().is_ok()
-            && (rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port));
+fn parse_authority(val: &str) -> Option<(CanonicalHost<'_>, Option<u16>)> {
+    let bad = val.is_empty() || !val.is_ascii()
+        || val.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b"@/\\?#".contains(&b));
+    if bad { return None; }
+    let port = |p: &str| (!p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| p.parse::<u16>().ok()).flatten().filter(|&n| n > 0);
+    if let Some((ip, rest)) = val.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let p = if rest.is_empty() { None } else { Some(port(rest.strip_prefix(':')?)?) };
+        return Some((CanonicalHost::V6(ip.parse().ok()?), p));
     }
-    let host = match val.split_once(':') {
-        Some((h, p)) if is_valid_http_port(p) => h,
-        Some(_) => return false,
-        None => val,
-    };
-    !host.is_empty() && host.len() <= 253 && !host.starts_with('.') && !host.ends_with('.')
-        && !host.contains("..") && host.split('.').all(|l| {
-            !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+    let (h, p) = match val.split_once(':') { Some((h, p)) => (h, Some(port(p)?)), None => (val, None) };
+    (!h.is_empty() && !h.starts_with('.') && !h.ends_with('.') && !h.contains(".."))
+        .then_some((CanonicalHost::Dns(h), p))
 }
 
+let a = parse_authority("[2001:0db8::0001]:443").unwrap();
+let b = parse_authority("[2001:db8::1]:443").unwrap();
+assert!(a == b && parse_authority("evil@api.example.com").is_none() && parse_authority("a:0443").is_none());
+println!("Canonical RFC 9113 authority parity verified");
+// Canonical RFC 9113 authority parity verified
+```
+
+الآن نركّب **آلة الحالة ثنائية المراحل** في `validate_h2_downgrade`: بمجرد ظهور أول ترويسة عادية يتحول العلم `regular_seen` إلى `true` فتُرفَض أي ترويسة زائفة لاحقة، كما يُفرض وجود `:authority` أو `host` على الأقل وتطابقهما القياسي عند اجتماعهما.
+
+وتُطابق التأكيدات في نهاية المقتطف سلوك الدالة الإنتاجية `validate_h2_downgrade_headers` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) تمامًا:
+
+```rust
 fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
-    let (mut cl, mut auth, mut host) = (None, None, None);
+    let tok = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    let (mut regular_seen, mut m, mut s, mut p, mut auth, mut host, mut cl) = (false, false, false, false, None, None, None::<usize>);
     for &(name, val) in headers {
-        let ok_name = name == ":authority"
-            || (!name.is_empty() && name.bytes().all(|b| !b.is_ascii_uppercase() && is_http_token(b)));
-        if !ok_name || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
-            || val.starts_with([' ', '\t']) || val.ends_with([' ', '\t'])
-        {
-            return Err("H2 malformed header or CRLF smuggling");
-        }
-        match name {
-            "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => {
-                return Err("H2.TE hop-by-hop");
+        let bad = name.is_empty() || val.starts_with([' ', '\t']) || val.ends_with([' ', '\t'])
+            || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f);
+        if bad { return Err("H2 malformed header or OWS/CRLF"); }
+        if name.starts_with(':') {
+            if regular_seen { return Err("pseudo-header after regular header"); }
+            match name {
+                ":method" if !m && !val.is_empty() && val.bytes().all(tok) => m = true,
+                ":scheme" if !s && val.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    && val.bytes().skip(1).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+-.".contains(&b)) => s = true,
+                ":authority" if auth.is_none() && !val.is_empty() && !val.contains('@') => auth = Some(val),
+                ":path" if !p && !val.is_empty() && !val.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) => p = true,
+                _ => return Err("unknown, duplicate, or invalid pseudo-header"),
             }
-            "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
-            ":authority" => {
-                if !is_valid_http_host_header(val) || auth.replace(val).is_some() {
-                    return Err("bad or dup :authority");
-                }
+        } else {
+            regular_seen = true;
+            if !name.bytes().all(|b| !b.is_ascii_uppercase() && tok(b)) { return Err("bad header name"); }
+            match name {
+                "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => return Err("H2.TE hop-by-hop"),
+                "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
+                "host" if host.is_none() && !val.is_empty() && !val.contains('@') => host = Some(val),
+                "content-length" if cl.is_none() && val.bytes().all(|b| b.is_ascii_digit()) => cl = Some(val.parse().map_err(|_| "CL")?),
+                "host" | "content-length" => return Err("bad or duplicate host/CL"),
+                _ => {}
             }
-            "host" => {
-                if !is_valid_http_host_header(val) || host.replace(val).is_some() {
-                    return Err("bad or dup host");
-                }
-            }
-            "content-length" => {
-                if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err("bad CL");
-                }
-                let parsed = val.parse::<usize>().map_err(|_| "bad CL")?;
-                if cl.replace(parsed).is_some() { return Err("dup CL"); }
-            }
-            _ => {}
         }
     }
-    if let (Some(a), Some(h)) = (auth, host) && !a.eq_ignore_ascii_case(h) {
-        return Err("H2 :authority vs Host mismatch");
-    }
+    if auth.is_none() && host.is_none() { return Err("missing :authority and host"); }
+    if let (Some(a), Some(h)) = (auth, host) && !a.eq_ignore_ascii_case(h) { return Err(":authority != host"); }
     match cl {
         Some(n) if n != actual_body_len => Err("H2.CL mismatch"),
-        None if actual_body_len > 0 => Err("H2.CL missing content-length for body"),
+        None if actual_body_len > 0 => Err("H2.CL missing content-length"),
         _ => Ok(()),
     }
 }
-
-assert!(validate_h2_downgrade(&[(":authority", "api.example.com"), ("content-length", "+5")], 5).is_err());
-assert!(validate_h2_downgrade(&[(":authority", "api.example.com")], 5).is_err());
-assert!(validate_h2_downgrade(&[(":authority", "evil@api.example.com")], 0).is_err());
-assert!(validate_h2_downgrade(&[(":authority", "api.example.com"), ("host", "api.example.com"), ("content-length", "5")], 5).is_ok());
-println!("RFC 9113 H2 downgrade & :authority/Host consistency verified");
-// RFC 9113 H2 downgrade & :authority/Host consistency verified
+assert!(validate_h2_downgrade(&[("host", "api.example.com"), (":authority", "api.example.com")], 0).is_err());
+assert!(validate_h2_downgrade(&[(":status", "200"), (":authority", "api.example.com")], 0).is_err());
+assert!(validate_h2_downgrade(&[("content-length", "0")], 0).is_err());
+assert!(validate_h2_downgrade(&[(":method", "POST"), (":scheme", "https"), (":authority", "API.Example.com"),
+    (":path", "/pay"), ("host", "api.example.com"), ("content-length", "5")], 5).is_ok());
+println!("RFC 9113 H2 downgrade state machine & :authority/Host parity verified");
+// RFC 9113 H2 downgrade state machine & :authority/Host parity verified
 ```
 
 ---
