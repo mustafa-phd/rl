@@ -1024,74 +1024,6 @@ _TRAIT_DEF_RE = re.compile(r"trait\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
 
 
 
-def _is_unsolved_stub_body(masked_body: str, raw_body: str) -> bool:
-    """Return True if a function/method body contains `todo!`, `unimplemented!`,
-    an unimplemented-stub `panic!` (e.g. in `const fn`), or an explicit broken-stub comment."""
-    if _TODO_MACRO_RE.search(masked_body):
-        return True
-    closing_for = {"(": ")", "[": "]", "{": "}"}
-    for pm in _PANIC_MACRO_RE.finditer(masked_body):
-        open_ch = pm.group(1)
-        close_ch = closing_for[open_ch]
-        depth = 0
-        pos = pm.end() - 1
-        end_pos = len(masked_body)
-        while pos < len(masked_body):
-            ch = masked_body[pos]
-            if ch == open_ch:
-                depth += 1
-            elif ch == close_ch:
-                depth -= 1
-                if depth == 0:
-                    end_pos = pos + 1
-                    break
-            pos += 1
-        if _PANIC_STUB_PHRASE_RE.search(raw_body[pm.start() : end_pos]):
-            return True
-    for cm in _BROKEN_STUB_MARKER_RE.finditer(raw_body):
-        if _BROKEN_STUB_PHRASE_RE.search(cm.group(0)):
-            return True
-    return False
-
-
-
-def _find_sig_body_brace(masked: str, start: int) -> Tuple[int, int]:
-    """Scan a Rust function/impl/trait header starting at `start` for its `{` or `;`.
-
-    Tracks `paren_depth`, `bracket_depth`, and `angle_depth` (ignoring `>` in `->` and `=>`,
-    clamping all depths at 0) so `[T; N]` / `[u8; 32]` array types never terminate early on `;`.
-    Returns `(brace_pos, end_pos)` where `brace_pos` is `-1` if terminated by `;` or EOF.
-    """
-    n = len(masked)
-    j = start
-    paren_depth = 0
-    bracket_depth = 0
-    angle_depth = 0
-    while j < n:
-        ch = masked[j]
-        if ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-        elif ch == "<":
-            angle_depth += 1
-        elif ch == ">":
-            if j == 0 or masked[j - 1] not in ("-", "="):
-                angle_depth = max(0, angle_depth - 1)
-        elif paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
-            if ch == "{":
-                return j, j
-            if ch == ";":
-                return -1, j
-        j += 1
-    return -1, j
-
-
-
 def collect_exercise_todo_free_fns(
     exercise_src_dir: pathlib.Path,
     repo_root: Optional[pathlib.Path] = None,
@@ -1208,34 +1140,6 @@ def discover_anti_spoiler_level_mappings(
         mappings.append((lvl_dir.name, f"exercises/{ex_dir.name}/src"))
     return mappings
 
-
-
-def _parse_impl_target_type(header: str) -> Optional[str]:
-    """Extract the target type identifier from an `impl` header via `ex-guard-audit` AST."""
-    s = header.strip()
-    if not s:
-        return None
-    insp = inspect_exercise_via_audit(f"impl {s} {{ fn __probe() {{}} }}")
-    methods = insp.get("impl_methods", [])
-    if isinstance(methods, list) and methods:
-        first = methods[0]
-        if isinstance(first, list) and len(first) >= 1 and isinstance(first[0], str):
-            return first[0]
-    return None
-
-
-def _parse_impl_trait_name(header: str) -> Optional[str]:
-    """Extract the trait identifier from a trait `impl Trait for Type` header via `ex-guard-audit` AST."""
-    s = header.strip()
-    if not s:
-        return None
-    insp = inspect_exercise_via_audit(f"impl {s} {{ fn __probe() {{}} }}")
-    methods = insp.get("trait_methods", [])
-    if isinstance(methods, list) and methods:
-        first = methods[0]
-        if isinstance(first, list) and len(first) >= 1 and isinstance(first[0], str):
-            return first[0]
-    return None
 
 
 def collect_exercise_todo_impl_methods(
@@ -2491,16 +2395,6 @@ def _extract_drill_string_candidates(
 
 
 
-def _extract_multiline_raw_strings(code: str) -> List[Tuple[int, str]]:
-    """Extract `(line_no, inner_text)` for multiline Rust raw strings (`r#\"...\"#`), skipping comments."""
-    return [
-        (line_no, body)
-        for line_no, kind, body, _ in _extract_drill_string_candidates(code)
-        if kind == "raw" and "\n" in body
-    ]
-
-
-
 def _collect_crate_drill_metadata(
     crate_dir: pathlib.Path,
     repo_root: pathlib.Path,
@@ -2694,16 +2588,6 @@ def _collect_crate_src_todo_functions(
             if "todo!" in body or "unimplemented!" in body:
                 todo_fns.setdefault(name, rel_src)
     return todo_fns
-
-
-
-def _collect_crate_drill_symbols(
-    crate_dir: pathlib.Path,
-    repo_root: pathlib.Path,
-) -> Dict[str, str]:
-    """Collect `{symbol: rel_drill_path}` for non-trivial items defined in `crate_dir/drills/*.rs`."""
-    symbols, _, _ = _collect_crate_drill_metadata(crate_dir, repo_root)
-    return symbols
 
 
 
@@ -3218,91 +3102,6 @@ def verify_exercise_readme_inventory(
                     f"exercises/README.md: exercise-inventory lint: crate '{member}' defines "
                     "'src/milestone.rs' but is omitted from src/milestone.rs inventory in exercises/README.md"
                 )
-
-
-
-def _is_in_repo_zero_dep_path_dependency(
-    manifest_path: pathlib.Path,
-    spec: object,
-    repo_root: Optional[pathlib.Path],
-) -> bool:
-    """Return True if a dependency entry points to an in-repo path crate with no active external deps."""
-    if repo_root is None or not isinstance(spec, dict):
-        return False
-    rel_path = spec.get("path")
-    if not isinstance(rel_path, str):
-        return False
-    if any(k in spec for k in ("version", "git", "registry")):
-        return False
-    try:
-        dep_manifest = (manifest_path.parent / rel_path / "Cargo.toml").resolve()
-        dep_manifest.relative_to(repo_root.resolve())
-    except (OSError, ValueError):
-        return False
-    if not dep_manifest.is_file():
-        return False
-    try:
-        dep_data = tomllib.loads(snapshot_read_text(dep_manifest))
-    except tomllib.TOMLDecodeError:
-        return False
-
-    enabled_features: Set[str] = set()
-    features_table = dep_data.get("features")
-    if isinstance(features_table, dict):
-        default_enabled = spec.get("default-features", True) is not False
-        if default_enabled and isinstance(features_table.get("default"), list):
-            enabled_features.update(
-                f for f in features_table["default"] if isinstance(f, str)
-            )
-    if isinstance(spec.get("features"), list):
-        enabled_features.update(f for f in spec["features"] if isinstance(f, str))
-
-    deps = dep_data.get("dependencies")
-    if isinstance(deps, dict):
-        for dep_name, dep_spec in deps.items():
-            is_optional = isinstance(dep_spec, dict) and dep_spec.get("optional") is True
-            if (
-                is_optional
-                and dep_name not in enabled_features
-                and f"dep:{dep_name}" not in enabled_features
-            ):
-                continue
-            if not _is_in_repo_zero_dep_path_dependency(dep_manifest, dep_spec, repo_root):
-                return False
-    return True
-
-
-
-def _find_workspace_manifest(
-    manifest_path: pathlib.Path,
-    repo_root: Optional[pathlib.Path] = None,
-) -> Optional[pathlib.Path]:
-    """Walk up from a crate manifest to find the enclosing `[workspace]` Cargo.toml."""
-    cur = manifest_path.resolve().parent
-    stop = repo_root.resolve() if repo_root is not None else None
-    while True:
-        candidate = cur / "Cargo.toml"
-        if candidate.is_file():
-            try:
-                data = tomllib.loads(snapshot_read_text(candidate))
-            except (tomllib.TOMLDecodeError, OSError):
-                data = {}
-            if isinstance(data.get("workspace"), dict):
-                return candidate
-        if (stop is not None and cur == stop) or cur.parent == cur:
-            break
-        cur = cur.parent
-    return None
-
-
-
-def _expand_enabled_features(
-    dep_data: dict,
-    spec: object,
-    ws_spec: object = None,
-) -> Set[str]:
-    """Compute the transitive set of enabled features and `dep:<name>` tokens for a path dep."""
-    return expand_feature_activations(dep_data, spec, ws_spec).enabled_features
 
 
 
@@ -4608,6 +4407,7 @@ _SLOC_GUARDED_SRC_DIRS: Tuple[str, ...] = (
     "exercises/ex-05-web-db/src",
     "exercises/ex-06-web-security/src",
     "examples/authority-primitives/src",
+    "examples/token-primitives/src",
     "examples/ttl-store/src",
 )
 
@@ -4686,8 +4486,8 @@ def verify_sloc_and_inline_test_guardrails(
        the 5 upper-level example crates (`level-08-performance`, `level-09-crypto-pqc`,
        `level-09-fuzz`, `level-10-nostd`, `level-12-verification`).
     2. Maximum `<= 600` SLOC per `src/**/*.rs` file in `exercises/ex-05-web-db/src/`,
-       `exercises/ex-06-web-security/src/`, `examples/authority-primitives/src/`, and
-       `examples/ttl-store/src/`.
+       `exercises/ex-06-web-security/src/`, `examples/authority-primitives/src/`,
+       `examples/token-primitives/src/`, and `examples/ttl-store/src/`.
     """
     for crate_rel in _INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES:
         src_dir = repo_root / crate_rel / "src"

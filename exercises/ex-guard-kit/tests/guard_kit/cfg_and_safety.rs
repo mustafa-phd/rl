@@ -1234,28 +1234,32 @@ mod tests {
     );
 
     let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let mut manifest = String::from("{\"requests\":[{\"id\":\"<stdin>\",\"source\":");
+    ex_guard_kit::json_mini::push_json_str(&mut manifest, cfg_test_unsafe_src);
+    manifest.push_str(",\"checks\":[\"safety\"]}]}");
     let mut child = Command::new(bin)
-        .arg("--stdin-safety")
+        .arg("--batch-stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn ex-guard-audit --stdin-safety");
+        .expect("spawn ex-guard-audit --batch-stdin");
     child
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(cfg_test_unsafe_src.as_bytes())
+        .write_all(manifest.as_bytes())
         .unwrap();
     let out = child.wait_with_output().expect("wait ex-guard-audit");
     assert!(
-        !out.status.success(),
-        "--stdin-safety must exit non-zero on undocumented #[cfg(test)] unsafe"
+        out.status.success(),
+        "--batch-stdin must exit 0: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout).expect("utf-8 json");
     assert!(
         stdout.contains("\"line\":4,\"kind\":\"missing_safety_comment\""),
-        "--stdin-safety must report line 4 missing_safety_comment: {stdout}"
+        "--batch-stdin must report line 4 missing_safety_comment: {stdout}"
     );
 }
 

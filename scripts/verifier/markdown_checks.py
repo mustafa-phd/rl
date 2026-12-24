@@ -1955,7 +1955,7 @@ def verify_lesson_code_block_governance(
     errors: List[str],
 ) -> None:
     """Enforce lesson Rust code block governance across all lessons."""
-    from verifier.security_checks import audit_rust_snippet_safety
+    from verifier.rust_audit import audit_ast_checks_via_audit
 
     rel = md_file.relative_to(repo_root).as_posix()
     text_lines = text.splitlines()
@@ -2001,7 +2001,9 @@ def verify_lesson_code_block_governance(
                 "positive_norun",
             ):
                 if "unsafe" in block.body:
-                    for finding in audit_rust_snippet_safety(repo_root, block.body):
+                    for finding in audit_ast_checks_via_audit(
+                        block.body, ["safety"], repo_root=repo_root
+                    ):
                         inner_line = finding.get("line", 1)
                         if finding.get("kind") == "missing_safety_comment":
                             errors.append(
@@ -2021,7 +2023,9 @@ def verify_lesson_code_block_governance(
 
         if expectation in ("positive", "positive_norun"):
             if "unsafe" in block.body:
-                for finding in audit_rust_snippet_safety(repo_root, block.body):
+                for finding in audit_ast_checks_via_audit(
+                    block.body, ["safety"], repo_root=repo_root
+                ):
                     inner_line = finding.get("line", 1)
                     if finding.get("kind") == "missing_safety_comment":
                         errors.append(

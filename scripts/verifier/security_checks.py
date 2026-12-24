@@ -43,6 +43,8 @@ from verifier.parsers import (  # noqa: E402
 from verifier.rust_audit import (  # noqa: E402
     audit_ast_checks_via_audit,
     lex_rust2024_via_audit,
+    resolve_ex_guard_audit_bin,
+    run_ex_guard_audit_files,
 )
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
@@ -534,20 +536,6 @@ def verify_duplicate_ct_eq_definitions(
 
 
 
-_ASYNC_FN_DECL_RE = re.compile(
-    r"\basync\s+(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-
-_SPAWN_BLOCKING_CALL_RE = re.compile(r"\bspawn_blocking\s*\(")
-
-_BLOCKING_IN_ASYNC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bstd\s*::\s*fs\s*::"), "std::fs::*"),
-    (re.compile(r"\bstd\s*::\s*thread\s*::\s*sleep\b"), "std::thread::sleep"),
-    (re.compile(r"\bstd\s*::\s*net\s*::\s*Tcp\w*\b"), "std::net::Tcp*"),
-)
-
-
-
 def _find_async_fn_body_open_brace(masked: str, start_idx: int) -> Optional[int]:
     """Scan past an `async fn` signature in masked Rust source and return its `{` index."""
     n = len(masked)
@@ -583,25 +571,6 @@ def _find_async_fn_body_open_brace(masked: str, start_idx: int) -> Optional[int]
 
 
 
-def _mask_spawn_blocking_calls(body: str) -> str:
-    """Replace argument spans of `spawn_blocking(...)` calls with spaces."""
-    spans: List[Tuple[int, int]] = []
-    for m in _SPAWN_BLOCKING_CALL_RE.finditer(body):
-        open_paren = m.end() - 1
-        close_end = _skip_balanced(body, open_paren, "(", ")")
-        if close_end > open_paren:
-            spans.append((open_paren, close_end))
-    if not spans:
-        return body
-    return _mask_spans(body, spans)
-
-
-
-_STD_FS_USE_RE = re.compile(r"\buse\s+std\s*::\s*(?:fs\b|\{[^}]*\bfs\b)")
-_TOKIO_FS_USE_RE = re.compile(r"\buse\s+tokio\s*::\s*(?:fs\b|\{[^}]*\bfs\b)")
-_STD_THREAD_USE_RE = re.compile(r"\buse\s+std\s*::\s*(?:thread\b|\{[^}]*\bthread\b)")
-_IMPORTED_FS_CALL_RE = re.compile(r"(?<![:\w])fs\s*::\s*[a-z_]\w*\s*\(")
-_IMPORTED_THREAD_SLEEP_RE = re.compile(r"(?<![:\w])thread\s*::\s*sleep\s*\(")
 _CFG_TEST_ITEM_RE = re.compile(
     r"#\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]"
     r"(?:\s*#\[[^\]]*\])*\s*"
@@ -633,45 +602,16 @@ def verify_blocking_in_async_guardrails(
     skip_cfg_test: bool = False,
 ) -> None:
     """Reject blocking `std::fs::*`, `std::thread::sleep`, and `std::net::Tcp*` calls inside positive `async fn` bodies."""
-    masked = _mask_rust_strings_and_comments(raw_code)
-    if skip_cfg_test:
-        masked = _strip_cfg_test_items(masked)
-    uses_std_fs = bool(_STD_FS_USE_RE.search(masked)) and not bool(_TOKIO_FS_USE_RE.search(masked))
-    uses_std_thread = bool(_STD_THREAD_USE_RE.search(masked))
-    for fn_match in _ASYNC_FN_DECL_RE.finditer(masked):
-        fn_name = fn_match.group(1)
-        open_brace = _find_async_fn_body_open_brace(masked, fn_match.end())
-        if open_brace is None:
-            continue
-        body = _extract_brace_body(masked, open_brace)
-        if body is None:
-            continue
-        sanitized_body = _mask_spawn_blocking_calls(body)
-        reported: Set[str] = set()
-        for pattern, label in _BLOCKING_IN_ASYNC_PATTERNS:
-            if pattern.search(sanitized_body):
-                reported.add(label)
-                errors.append(
-                    f"{loc}: security-drift lint: positive `async fn {fn_name}` calls blocking "
-                    f"`{label}` directly on the async runtime; use async Tokio I/O (`tokio::fs` / "
-                    "`tokio::time::sleep` / `tokio::net`) or offload via `tokio::task::spawn_blocking`"
-                )
-        if uses_std_fs and "std::fs::*" not in reported and _IMPORTED_FS_CALL_RE.search(sanitized_body):
-            errors.append(
-                f"{loc}: security-drift lint: positive `async fn {fn_name}` calls blocking "
-                "`std::fs::*` (via imported `fs::*`) directly on the async runtime; use "
-                "`tokio::fs` or offload via `tokio::task::spawn_blocking`"
-            )
-        if (
-            uses_std_thread
-            and "std::thread::sleep" not in reported
-            and _IMPORTED_THREAD_SLEEP_RE.search(sanitized_body)
-        ):
-            errors.append(
-                f"{loc}: security-drift lint: positive `async fn {fn_name}` calls blocking "
-                "`std::thread::sleep` (via imported `thread::sleep`) directly on the async runtime; "
-                "use `tokio::time::sleep` or offload via `tokio::task::spawn_blocking`"
-            )
+    if "async" not in raw_code:
+        return
+    for finding in audit_ast_checks_via_audit(
+        raw_code,
+        ["blocking_in_async"],
+        skip_cfg_test=skip_cfg_test,
+    ):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 
@@ -835,18 +775,6 @@ _CALLER_SCOPE_SLICE_PARAM_RE = re.compile(
     r"(?P<ty>&\s*(?:'[a-zA-Z_][a-zA-Z0-9_]*\s+)?\[\s*(?:&\s*(?:'[a-zA-Z_][a-zA-Z0-9_]*\s+)?str|String)\s*\]"
     r"|Vec\s*<\s*String\s*>)"
 )
-
-
-
-def _struct_body_has_pub_field(body: str) -> bool:
-    """Return True if any top-level field in a tuple or named struct body has `pub` visibility."""
-    for raw_field in _split_top_level_commas(body):
-        field = raw_field.strip()
-        if not field:
-            continue
-        if PUB_FIELD_VIS_RE.match(field):
-            return True
-    return False
 
 
 
@@ -1251,50 +1179,7 @@ def verify_exercise_security_parity(
 
 
 
-_WAVE2_BUILDER_STRUCT_HEAD_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*Builder)\s*<"
-)
-
-_WAVE2_OPTION_FIELD_RE = re.compile(
-    r":\s*(?:(?:std|core)::option::)?Option\s*<"
-)
-
-_WAVE2_PHANTOM_DATA_RE = re.compile(r"\bPhantomData\b")
-
-_WAVE2_FN_BUILD_RE = re.compile(r"\bfn\s+build\s*(?:<[^>]*>)?\s*\(")
-
-_WAVE2_UNWRAP_OR_DEFAULT_RE = re.compile(r"\.\s*unwrap_or_default\s*\(")
-
-
-
-def _generics_has_type_param(generic_params: str) -> bool:
-    """Return True if a Rust generic parameter list contains at least one type parameter."""
-    depth = 0
-    parts: List[str] = []
-    start = 0
-    for idx, ch in enumerate(generic_params):
-        if ch in "<([":
-            depth += 1
-        elif ch in ">)]":
-            depth = max(0, depth - 1)
-        elif ch == "," and depth == 0:
-            parts.append(generic_params[start:idx].strip())
-            start = idx + 1
-    tail = generic_params[start:].strip()
-    if tail:
-        parts.append(tail)
-
-    for param in parts:
-        if not param or param.startswith("'") or param.startswith("const "):
-            continue
-        return True
-    return False
-
-
-
-def _line_no_at_offset(code: str, offset: int) -> int:
-    return code.count("\n", 0, offset) + 1
-
+_DEFINED_AT_LINE_RE = re.compile(r"\(defined at line (\d+)\)")
 
 
 def _check_typestate_builder_option_antipattern(
@@ -1306,92 +1191,19 @@ def _check_typestate_builder_option_antipattern(
     """Detect generic `*Builder<...>` structs using `Option<...>` + `fn build` `.unwrap_or_default()`."""
     if TYPESTATE_LINT_ALLOW_RE.search(code) or TYPESTATE_LINT_ALLOW_FILE_RE.search(code):
         return
-
-    masked = lex_rust2024_via_audit(code).masked_code
-    option_builders: Dict[str, int] = {}
-
-    for m in _WAVE2_BUILDER_STRUCT_HEAD_RE.finditer(masked):
-        builder_name = m.group(1)
-        lt_idx = m.end() - 1
-        gt_idx = _find_matching_angle(masked, lt_idx)
-        if gt_idx is None:
-            continue
-        generic_params = masked[lt_idx + 1 : gt_idx]
-        if not _generics_has_type_param(generic_params):
-            continue
-
-        # Locate the struct `{ ... }` body (skipping tuple/unit structs).
-        semi_idx = masked.find(";", gt_idx + 1)
-        brace_idx = masked.find("{", gt_idx + 1)
-        if brace_idx == -1 or (semi_idx != -1 and semi_idx < brace_idx):
-            continue
-        close_brace = _find_matching_brace(masked, brace_idx)
-        if close_brace is None:
-            continue
-
-        where_tail = masked[gt_idx + 1 : brace_idx]
-        struct_body = masked[brace_idx + 1 : close_brace]
-        has_state_signal = bool(
-            _WAVE2_PHANTOM_DATA_RE.search(struct_body)
-            or _WAVE2_STATE_BOUND_RE.search(generic_params)
-            or _WAVE2_STATE_BOUND_RE.search(where_tail)
-            or _generics_has_type_param(generic_params)
-        )
-        if has_state_signal and _WAVE2_OPTION_FIELD_RE.search(struct_body):
-            option_builders[builder_name] = line_offset + _line_no_at_offset(masked, m.start())
-
-    if not option_builders:
+    if "Builder" not in code or "unwrap_or_default" not in code:
         return
-
-    for builder_name, struct_line in sorted(option_builders.items()):
-        impl_re = re.compile(
-            r"\bimpl\b(?:\s*<)?[^{;]*\b" + re.escape(builder_name) + r"\b"
-        )
-        reported = False
-        for impl_m in impl_re.finditer(masked):
-            if reported:
-                break
-            search_pos = impl_m.end()
-            # Skip optional `<...>` generic arguments right after the builder name.
-            ws_pos = search_pos
-            while ws_pos < len(masked) and masked[ws_pos].isspace():
-                ws_pos += 1
-            if ws_pos < len(masked) and masked[ws_pos] == "<":
-                gt_idx = _find_matching_angle(masked, ws_pos)
-                if gt_idx is not None:
-                    search_pos = gt_idx + 1
-
-            brace_idx = masked.find("{", search_pos)
-            semi_idx = masked.find(";", search_pos)
-            if brace_idx == -1 or (semi_idx != -1 and semi_idx < brace_idx):
-                continue
-            close_brace = _find_matching_brace(masked, brace_idx)
-            if close_brace is None:
-                continue
-
-            impl_body = masked[brace_idx + 1 : close_brace]
-            for fn_m in _WAVE2_FN_BUILD_RE.finditer(impl_body):
-                fn_brace = impl_body.find("{", fn_m.end())
-                fn_semi = impl_body.find(";", fn_m.end())
-                if fn_brace == -1 or (fn_semi != -1 and fn_semi < fn_brace):
-                    continue
-                fn_close = _find_matching_brace(impl_body, fn_brace)
-                if fn_close is None:
-                    continue
-                fn_body = impl_body[fn_brace + 1 : fn_close]
-                uod_m = _WAVE2_UNWRAP_OR_DEFAULT_RE.search(fn_body)
-                if uod_m is not None:
-                    abs_offset = brace_idx + 1 + fn_brace + 1 + uod_m.start()
-                    uod_line = line_offset + _line_no_at_offset(masked, abs_offset)
-                    errors.append(
-                        f"{loc_path}:{uod_line}: typestate-builder-option lint: generic typestate "
-                        f"builder `{builder_name}` (defined at line {struct_line}) stores fields "
-                        "in `Option<...>` and calls `.unwrap_or_default()` inside `fn build`; "
-                        "carry field values directly in sealed `Set<T>(T)` state types instead "
-                        "of `Option<T>` + `unwrap_or_default()`"
-                    )
-                    reported = True
-                    break
+    for finding in audit_ast_checks_via_audit(code, ["typestate_builder_option"]):
+        detail = str(finding.get("detail", ""))
+        if not detail:
+            continue
+        uod_line = line_offset + int(finding.get("line", 1))
+        if line_offset > 0:
+            detail = _DEFINED_AT_LINE_RE.sub(
+                lambda m: f"(defined at line {int(m.group(1)) + line_offset})",
+                detail,
+            )
+        errors.append(f"{loc_path}:{uod_line}: {detail}")
 
 
 
@@ -1572,32 +1384,9 @@ _PUB_FN_START_RE = re.compile(
     r"\bpub\s+(?:async\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 
-_IMPL_BLOCK_START_RE = re.compile(r"\bimpl\b")
-
 _CFG_TEST_MOD_START_RE = re.compile(
     r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
 )
-
-_TOKEN_ISSUER_FN_NAME_RE = re.compile(
-    r"^(?:"
-    r"sign_(?:jws|jwt|paseto|token|cookie|csrf|session)(?:_[a-z0-9_]+)?"
-    r"|seal_(?:paseto|token|cookie|session)(?:_[a-z0-9_]+)?"
-    r"|(?:issue|mint|create|generate|rotate|verify_and_rotate)_(?:[a-z0-9_]*(?:token|jwt|jws|paseto|cookie|csrf|api_key|remember_me|session_id|recovery|bearer)[a-z0-9_]*)"
-    r")$"
-)
-
-_TOKEN_ISSUER_IMPL_TYPE_RE = re.compile(
-    r"(?:Token|Cookie|Csrf|RememberMe|ApiKey|Session|Recovery|Jwt|Jws|Paseto)",
-    re.I,
-)
-
-_TOKEN_ISSUER_METHOD_NAME_RE = re.compile(
-    r"^(?:issue|mint|generate|rotate|verify_and_rotate|sign|seal)(?:_[a-z0-9_]+)?$"
-)
-
-_RESULT_PREFIX_RE = re.compile(r"^(?:(?:std|core)\s*::\s*result\s*::\s*)?Result\s*<")
-
-_RAW_STRING_TYPE_RE = re.compile(r"\bString\b")
 
 
 
@@ -1631,159 +1420,6 @@ def _collect_cfg_test_spans(masked: str) -> List[Tuple[int, int]]:
 
 
 
-def _collect_impl_spans(masked: str) -> List[Tuple[int, int, str]]:
-    spans: List[Tuple[int, int, str]] = []
-    n = len(masked)
-    for match in _IMPL_BLOCK_START_RE.finditer(masked):
-        i = match.end()
-        while i < n and masked[i].isspace():
-            i += 1
-        # Skip optional generic parameter list `impl<...>`
-        if i < n and masked[i] == "<":
-            next_i = _skip_balanced(masked, i, "<", ">")
-            if next_i == -1:
-                continue
-            i = next_i
-        # Scan header up to opening `{` (abort on `;`)
-        header_start = i
-        depth_angle = 0
-        depth_paren = 0
-        depth_bracket = 0
-        brace_idx = -1
-        while i < n:
-            ch = masked[i]
-            if ch == "<":
-                depth_angle += 1
-            elif ch == ">" and depth_angle > 0:
-                depth_angle -= 1
-            elif ch == "(":
-                depth_paren += 1
-            elif ch == ")" and depth_paren > 0:
-                depth_paren -= 1
-            elif ch == "[":
-                depth_bracket += 1
-            elif ch == "]" and depth_bracket > 0:
-                depth_bracket -= 1
-            elif depth_angle == 0 and depth_paren == 0 and depth_bracket == 0:
-                if ch == "{":
-                    brace_idx = i
-                    break
-                if ch == ";":
-                    break
-            i += 1
-        if brace_idx == -1:
-            continue
-        end_idx = _skip_balanced(masked, brace_idx, "{", "}")
-        if end_idx == -1:
-            continue
-        header = masked[header_start:brace_idx]
-        # Strip `where ...` clause and trait prefix `Trait for Type`
-        header = re.split(r"\bwhere\b", header, maxsplit=1)[0]
-        for_parts = re.split(r"\bfor\b", header)
-        target = for_parts[-1].strip()
-        # Extract base type identifier before `<`
-        base_type = re.split(r"[<\s]", target, maxsplit=1)[0].split("::")[-1]
-        if base_type:
-            spans.append((brace_idx, end_idx, base_type))
-    return spans
-
-
-
-def _extract_result_ok_type(return_type: str) -> str:
-    """For `Result<OkTy, ErrTy>` return `OkTy` (recursively); otherwise return `return_type`."""
-    stripped = return_type.strip()
-    match = _RESULT_PREFIX_RE.match(stripped)
-    if not match:
-        return stripped
-    i = match.end()
-    depth_angle = 1
-    depth_paren = 0
-    depth_bracket = 0
-    ok_start = i
-    ok_end = -1
-    while i < len(stripped):
-        ch = stripped[i]
-        if ch == "<":
-            depth_angle += 1
-        elif ch == ">":
-            depth_angle -= 1
-            if depth_angle == 0:
-                ok_end = i
-                break
-        elif ch == "(":
-            depth_paren += 1
-        elif ch == ")" and depth_paren > 0:
-            depth_paren -= 1
-        elif ch == "[":
-            depth_bracket += 1
-        elif ch == "]" and depth_bracket > 0:
-            depth_bracket -= 1
-        elif ch == "," and depth_angle == 1 and depth_paren == 0 and depth_bracket == 0:
-            ok_end = i
-            break
-        i += 1
-    if ok_end == -1:
-        return stripped
-    return _extract_result_ok_type(stripped[ok_start:ok_end])
-
-
-
-def _extract_pub_fn_return_type(masked: str, name_end: int) -> Optional[str]:
-    """Parse optional generics, params, and `-> ReturnType` starting after fn name."""
-    n = len(masked)
-    i = name_end
-    while i < n and masked[i].isspace():
-        i += 1
-    if i < n and masked[i] == "<":
-        i = _skip_balanced(masked, i, "<", ">")
-        if i == -1:
-            return None
-        while i < n and masked[i].isspace():
-            i += 1
-    if i >= n or masked[i] != "(":
-        return None
-    i = _skip_balanced(masked, i, "(", ")")
-    if i == -1:
-        return None
-    while i < n and masked[i].isspace():
-        i += 1
-    if not masked.startswith("->", i):
-        return None
-    i += 2
-    ret_start = i
-    depth_angle = 0
-    depth_paren = 0
-    depth_bracket = 0
-    while i < n:
-        ch = masked[i]
-        if ch == "<":
-            depth_angle += 1
-        elif ch == ">" and depth_angle > 0:
-            depth_angle -= 1
-        elif ch == "(":
-            depth_paren += 1
-        elif ch == ")" and depth_paren > 0:
-            depth_paren -= 1
-        elif ch == "[":
-            depth_bracket += 1
-        elif ch == "]" and depth_bracket > 0:
-            depth_bracket -= 1
-        elif depth_angle == 0 and depth_paren == 0 and depth_bracket == 0:
-            if ch in "{;":
-                return masked[ret_start:i].strip()
-            if masked.startswith("where", i) and (
-                i == ret_start or not (masked[i - 1].isalnum() or masked[i - 1] == "_")
-            ):
-                after_where = i + 5
-                if after_where >= n or not (
-                    masked[after_where].isalnum() or masked[after_where] == "_"
-                ):
-                    return masked[ret_start:i].strip()
-        i += 1
-    return None
-
-
-
 def verify_token_issuer_secret_string_returns(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -1803,47 +1439,17 @@ def verify_token_issuer_secret_string_returns(
                 continue
             rel_posix = rel_path.as_posix()
             raw = snapshot_read_text(rs_file)
-            masked = _mask_rust_strings_and_comments(raw)
-            if "String" not in masked or "pub " not in masked:
+            if "String" not in raw or "pub " not in raw:
                 continue
-
-            cfg_test_spans = _collect_cfg_test_spans(masked)
-            impl_spans = _collect_impl_spans(masked)
-
-            for match in _PUB_FN_START_RE.finditer(masked):
-                pos = match.start()
-                if any(start <= pos < end for start, end in cfg_test_spans):
-                    continue
-                fn_name = match.group(1)
-                enclosing_impl = None
-                for start, end, impl_type in impl_spans:
-                    if start < pos < end:
-                        enclosing_impl = impl_type
-                        break
-
-                is_issuer = bool(_TOKEN_ISSUER_FN_NAME_RE.match(fn_name))
-                if not is_issuer and enclosing_impl is not None:
-                    is_issuer = bool(
-                        _TOKEN_ISSUER_IMPL_TYPE_RE.search(enclosing_impl)
-                        and _TOKEN_ISSUER_METHOD_NAME_RE.match(fn_name)
-                    )
-                if not is_issuer:
-                    continue
-
-                ret_type = _extract_pub_fn_return_type(masked, match.end())
-                if not ret_type:
-                    continue
-                success_type = _extract_result_ok_type(ret_type)
-                if _RAW_STRING_TYPE_RE.search(success_type):
-                    line_no = raw.count("\n", 0, pos) + 1
-                    qual_name = f"{enclosing_impl}::{fn_name}" if enclosing_impl else fn_name
-                    ret_compact = re.sub(r"\s+", " ", ret_type)
-                    errors.append(
-                        f"{rel_posix}:{line_no}: token-issuer-secret-string lint: "
-                        f"public issuer `{qual_name}` returns raw `String` (`{ret_compact}`); "
-                        "wrap issued credentials in `SecretString` (or an explicit `SecretString` "
-                        "newtype such as `IssuedApiKey`)"
-                    )
+            for finding in audit_ast_checks_via_audit(
+                raw,
+                ["token_issuer_secret"],
+                skip_cfg_test=True,
+            ):
+                detail = str(finding.get("detail", ""))
+                if detail:
+                    line_no = int(finding.get("line", 1))
+                    errors.append(f"{rel_posix}:{line_no}: {detail}")
 
 
 
@@ -1988,29 +1594,6 @@ def verify_ttl_store_consumer_hygiene(
 
 
 
-_PROTECTED_INVARIANT_SECRET_TYPES: frozenset[str] = frozenset(
-    {
-        "OutboundNonce",
-        "MinLenSecret",
-        "AesGcmNonceCounter",
-        "KeyBlinder",
-        "ScopedToken",
-        "ConstantTimePasswordVerifier",
-        "ConstantTimeOtpVerifier",
-    }
-)
-
-_IMPL_ZEROIZE_FOR_RE = re.compile(
-    r"\bimpl\b[^{};]*?(?:\bzeroize\s*::\s*)?\bZeroize\s+for\s+"
-    r"(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-
-_TYPE_DECL_WITH_ATTRS_RE = re.compile(
-    r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b"
-)
-
-
-
 def verify_invariant_secret_zeroize_guard(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -2033,42 +1616,17 @@ def verify_invariant_secret_zeroize_guard(
                         continue
                     rel_posix = rel_path.as_posix()
                     raw = snapshot_read_text(rs_file)
-                    masked = _mask_rust_strings_and_comments(raw)
-                    cfg_test_spans = _collect_cfg_test_spans(masked)
-
-                    def _in_cfg_test(pos: int) -> bool:
-                        return any(start <= pos < end for start, end in cfg_test_spans)
-
-                    for match in _IMPL_ZEROIZE_FOR_RE.finditer(masked):
-                        pos = match.start()
-                        if _in_cfg_test(pos):
-                            continue
-                        type_name = match.group(1)
-                        if type_name in _PROTECTED_INVARIANT_SECRET_TYPES:
-                            line_no = raw.count("\n", 0, pos) + 1
-                            errors.append(
-                                f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
-                                f"protected invariant-bearing type `{type_name}` must not implement "
-                                "`Zeroize` (live-mutation zeroing breaks construction invariants); "
-                                "use `Drop` and `ZeroizeOnDrop` instead"
-                            )
-
-                    for match in _TYPE_DECL_WITH_ATTRS_RE.finditer(masked):
-                        pos = match.start(2)
-                        if _in_cfg_test(pos):
-                            continue
-                        type_name = match.group(2)
-                        if type_name not in _PROTECTED_INVARIANT_SECRET_TYPES:
-                            continue
-                        derived = _extract_derive_traits(match.group(1))
-                        if "Zeroize" in derived:
-                            line_no = raw.count("\n", 0, pos) + 1
-                            errors.append(
-                                f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
-                                f"protected invariant-bearing type `{type_name}` must not derive "
-                                "`Zeroize` (live-mutation zeroing breaks construction invariants); "
-                                "use `Drop` and `ZeroizeOnDrop` instead"
-                            )
+                    if "Zeroize" not in raw:
+                        continue
+                    for finding in audit_ast_checks_via_audit(
+                        raw,
+                        ["invariant_zeroize_guard"],
+                        skip_cfg_test=True,
+                    ):
+                        detail = str(finding.get("detail", ""))
+                        if detail:
+                            line_no = int(finding.get("line", 1))
+                            errors.append(f"{rel_posix}:{line_no}: {detail}")
 
     _, lesson_files = collect_markdown_files(repo_root)
     for md_file in lesson_files:
@@ -2086,32 +1644,17 @@ def verify_invariant_secret_zeroize_guard(
                 or (classify_block(block)[0] == "compile_fail")
             ):
                 continue
-            masked = _mask_rust_strings_and_comments(block.body)
-            for match in _IMPL_ZEROIZE_FOR_RE.finditer(masked):
-                pos = match.start()
-                type_name = match.group(1)
-                if type_name in _PROTECTED_INVARIANT_SECRET_TYPES:
-                    line_no = block.line_no + block.body.count("\n", 0, pos) + 1
-                    errors.append(
-                        f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
-                        f"protected invariant-bearing type `{type_name}` must not implement "
-                        "`Zeroize` (live-mutation zeroing breaks construction invariants); "
-                        "use `Drop` and `ZeroizeOnDrop` instead"
-                    )
-            for match in _TYPE_DECL_WITH_ATTRS_RE.finditer(masked):
-                pos = match.start(2)
-                type_name = match.group(2)
-                if type_name not in _PROTECTED_INVARIANT_SECRET_TYPES:
-                    continue
-                derived = _extract_derive_traits(match.group(1))
-                if "Zeroize" in derived:
-                    line_no = block.line_no + block.body.count("\n", 0, pos) + 1
-                    errors.append(
-                        f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
-                        f"protected invariant-bearing type `{type_name}` must not derive "
-                        "`Zeroize` (live-mutation zeroing breaks construction invariants); "
-                        "use `Drop` and `ZeroizeOnDrop` instead"
-                    )
+            if "Zeroize" not in block.body:
+                continue
+            for finding in audit_ast_checks_via_audit(
+                block.body,
+                ["invariant_zeroize_guard"],
+                skip_cfg_test=False,
+            ):
+                detail = str(finding.get("detail", ""))
+                if detail:
+                    line_no = block.line_no + int(finding.get("line", 1))
+                    errors.append(f"{rel_posix}:{line_no}: {detail}")
 
 
 
@@ -2226,155 +1769,14 @@ def verify_level1_redaction_hardening(
                 )
 
 
-_DERIVE_CALL_RE = re.compile(r"\bderive\s*\(([^)]*)\)")
-
-
-def _extract_derive_traits(attrs_text: str) -> Set[str]:
-    """Extract unqualified trait names from `#[derive(...)]` and `#[cfg_attr(..., derive(...))]`."""
-    traits: Set[str] = set()
-    for m in _DERIVE_CALL_RE.finditer(attrs_text):
-        for tok in m.group(1).split(","):
-            name = tok.strip().split("::")[-1]
-            if name:
-                traits.add(name)
-    return traits
-
-
-_EX_GUARD_AUDIT_BIN_CACHE: Dict[pathlib.Path, pathlib.Path] = {}
-_SNAPSHOT_EX_GUARD_AUDIT_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Tuple[Set[str], Set[str], Dict[str, object]]]" = (
-    weakref.WeakKeyDictionary()
-)
-_EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
-
-
-def _find_exercises_workspace_for_audit(repo_root: pathlib.Path) -> pathlib.Path:
-    """Locate the `exercises/` workspace containing `ex-guard-kit`."""
-    candidate = repo_root / "exercises"
-    if (candidate / "ex-guard-kit" / "Cargo.toml").is_file():
-        return candidate
-    fallback = pathlib.Path(__file__).resolve().parents[2] / "exercises"
-    if (fallback / "ex-guard-kit" / "Cargo.toml").is_file():
-        return fallback
-    raise RuntimeError(
-        f"ex-guard-kit crate not found under {candidate} or {fallback}; "
-        "cannot run ex-guard-audit"
-    )
-
-
-def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path) -> bool:
-    if not bin_path.is_file():
-        return False
-    try:
-        bin_mtime = bin_path.stat().st_mtime
-    except OSError:
-        return False
-    kit_dir = exercises_dir / "ex-guard-kit"
-    tracked = [kit_dir / "Cargo.toml", exercises_dir / "Cargo.toml"]
-    src_dir = kit_dir / "src"
-    if src_dir.is_dir():
-        for dp, _, fnames in os.walk(src_dir):
-            for fn in fnames:
-                if fn.endswith(".rs"):
-                    tracked.append(pathlib.Path(dp) / fn)
-    for src_file in tracked:
-        try:
-            if src_file.is_file() and src_file.stat().st_mtime > bin_mtime:
-                return False
-        except OSError:
-            continue
-    return True
-
-
-def resolve_ex_guard_audit_bin(repo_root: pathlib.Path) -> pathlib.Path:
-    """Return path to an up-to-date `ex-guard-audit` binary, building it if missing or stale.
-
-    Supports an optional `RL_EX_GUARD_AUDIT_BIN` environment variable for prebuilt binaries
-    while preserving source freshness checks. Builds in `--release` profile so repeated AST
-    audits run at native speed, and always ensures the binary is ready even when
-    `--skip-compile` is passed so Rust AST security audits never silently skip.
-    """
-    exercises_dir = _find_exercises_workspace_for_audit(repo_root).resolve()
-
-    env_override = os.environ.get(_EX_GUARD_AUDIT_BIN_ENV, "").strip()
-    if env_override:
-        override_path = pathlib.Path(env_override).expanduser()
-        if _is_ex_guard_audit_fresh(override_path, exercises_dir):
-            return override_path
-
-    cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
-    if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir):
-        return cached
-
-    exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
-    bin_path = exercises_dir / "target" / "release" / exe_name
-    if not _is_ex_guard_audit_fresh(bin_path, exercises_dir):
-        manifest = exercises_dir / "Cargo.toml"
-        proc = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--manifest-path",
-                str(manifest),
-                "-p",
-                "ex-guard-kit",
-                "--bin",
-                "ex-guard-audit",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0 or not bin_path.is_file():
-            detail = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(
-                f"failed to build ex-guard-audit binary (exit {proc.returncode}): {detail}"
-            )
-
-    _EX_GUARD_AUDIT_BIN_CACHE[exercises_dir] = bin_path
-    return bin_path
-
-
 def run_ex_guard_audit(
     repo_root: pathlib.Path,
     files: Sequence[pathlib.Path],
     *,
     mode: str = "all",
 ) -> Dict[str, object]:
-    """Invoke `ex-guard-audit` over `files` and return the parsed JSON payload."""
-    if not files:
-        return {"schema_version": 1, "files_audited": 0, "findings": []}
-    bin_path = resolve_ex_guard_audit_bin(repo_root)
-    stdin_payload = "\n".join(str(p) for p in files) + "\n"
-    proc = subprocess.run(
-        [
-            str(bin_path),
-            "--mode",
-            mode,
-            "--root",
-            str(repo_root),
-            "--files-from-stdin",
-        ],
-        input=stdin_payload,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode not in (0, 1):
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"ex-guard-audit failed (exit {proc.returncode}): {detail}"
-        )
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"ex-guard-audit emitted invalid JSON: {exc}: {proc.stdout!r}"
-        ) from exc
-    if not isinstance(payload, dict) or "findings" not in payload:
-        raise RuntimeError(f"ex-guard-audit emitted unexpected payload: {payload!r}")
-    return payload
+    """Invoke `ex-guard-audit` over `files` via the unified `rust_audit` bridge."""
+    return run_ex_guard_audit_files(repo_root, files, mode=mode)
 
 
 def audit_rust_snippet_safety(
@@ -2382,22 +1784,7 @@ def audit_rust_snippet_safety(
     snippet: str,
 ) -> List[Dict[str, object]]:
     """Audit a Rust code snippet for undocumented `unsafe { ... }` blocks via `ex-guard-audit`."""
-    bin_path = resolve_ex_guard_audit_bin(repo_root)
-    proc = subprocess.run(
-        [str(bin_path), "--stdin-safety"],
-        input=snippet,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode not in (0, 1):
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"ex-guard-audit --stdin-safety failed (exit {proc.returncode}): {detail}"
-        )
-    payload = json.loads(proc.stdout)
-    findings = payload.get("findings", [])
-    return [f for f in findings if isinstance(f, dict)]
+    return audit_ast_checks_via_audit(snippet, ["safety"], repo_root=repo_root)
 
 
 def audit_rust_snippet_verifier(
@@ -2405,22 +1792,7 @@ def audit_rust_snippet_verifier(
     snippet: str,
 ) -> List[Dict[str, object]]:
     """Audit a Rust code snippet for unsealed verifier traits / secret derives via `ex-guard-audit`."""
-    bin_path = resolve_ex_guard_audit_bin(repo_root)
-    proc = subprocess.run(
-        [str(bin_path), "--stdin-verifier"],
-        input=snippet,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode not in (0, 1):
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"ex-guard-audit --stdin-verifier failed (exit {proc.returncode}): {detail}"
-        )
-    payload = json.loads(proc.stdout)
-    findings = payload.get("findings", [])
-    return [f for f in findings if isinstance(f, dict)]
+    return audit_ast_checks_via_audit(snippet, ["verifier"], repo_root=repo_root)
 
 
 def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
@@ -2457,30 +1829,6 @@ def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]
                 continue
             audit_files.append(rs_file)
     return audit_files
-
-
-def _get_or_run_combined_ex_guard_audit(
-    repo_root: pathlib.Path,
-) -> Optional[Tuple[Set[str], Set[str], Dict[str, object]]]:
-    """When an active `RepoSnapshot` exists, run `ex-guard-audit --mode all` once on the
-    union of safety and verifier audit files and cache the result for the snapshot's lifetime."""
-    snap = get_active_snapshot(repo_root)
-    if snap is None:
-        return None
-    cached = _SNAPSHOT_EX_GUARD_AUDIT_CACHE.get(snap)
-    if cached is not None:
-        return cached
-
-    base_root = snap.resolved_root
-    safety_files = _collect_safety_audit_files(base_root)
-    verifier_files = _collect_verifier_audit_files(base_root)
-    safety_rels = {p.relative_to(base_root).as_posix() for p in safety_files}
-    verifier_rels = {p.relative_to(base_root).as_posix() for p in verifier_files}
-    union_files = sorted(set(safety_files) | set(verifier_files))
-    payload = run_ex_guard_audit(base_root, union_files, mode="all")
-    entry = (safety_rels, verifier_rels, payload)
-    _SNAPSHOT_EX_GUARD_AUDIT_CACHE[snap] = entry
-    return entry
 
 
 def verify_unsafe_code_governance(
@@ -2528,22 +1876,11 @@ def verify_unsafe_code_governance(
                         "'#![forbid(unsafe_code)]'"
                     )
 
-    combined = _get_or_run_combined_ex_guard_audit(repo_root)
-    if combined is not None:
-        safety_rels, _verifier_rels, payload = combined
-        if not safety_rels:
-            return
-        findings = [
-            f
-            for f in payload.get("findings", [])
-            if f.get("file") in safety_rels and f.get("audit") in ("safety", "io")
-        ]
-    else:
-        audit_files = _collect_safety_audit_files(repo_root)
-        if not audit_files:
-            return
-        payload = run_ex_guard_audit(repo_root, audit_files, mode="safety")
-        findings = payload.get("findings", [])
+    audit_files = _collect_safety_audit_files(repo_root)
+    if not audit_files:
+        return
+    payload = run_ex_guard_audit(repo_root, audit_files, mode="safety")
+    findings = payload.get("findings", [])
 
     for finding in findings:
         file_rel = finding.get("file", "<unknown>")
@@ -2566,22 +1903,11 @@ def verify_verifier_sealing_and_secret_derives(
     errors: List[str],
 ) -> None:
     """Cross-level verifier sealing and secret-derive hygiene audit across `examples/` and `exercises/`."""
-    combined = _get_or_run_combined_ex_guard_audit(repo_root)
-    if combined is not None:
-        _safety_rels, verifier_rels, payload = combined
-        if not verifier_rels:
-            return
-        findings = [
-            f
-            for f in payload.get("findings", [])
-            if f.get("file") in verifier_rels and f.get("audit") in ("verifier", "io")
-        ]
-    else:
-        audit_files = _collect_verifier_audit_files(repo_root)
-        if not audit_files:
-            return
-        payload = run_ex_guard_audit(repo_root, audit_files, mode="verifier")
-        findings = payload.get("findings", [])
+    audit_files = _collect_verifier_audit_files(repo_root)
+    if not audit_files:
+        return
+    payload = run_ex_guard_audit(repo_root, audit_files, mode="verifier")
+    findings = payload.get("findings", [])
 
     for finding in findings:
         file_rel = finding.get("file", "<unknown>")

@@ -241,8 +241,42 @@ _SNAPSHOT_LEX_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, RustLexR
 _SNAPSHOT_EXERCISE_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, Dict[str, object]]]" = (
     weakref.WeakKeyDictionary()
 )
-_SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool, bool], List[Dict[str, object]]]]" = (
+_SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool, bool, bool], List[Dict[str, object]]]]" = (
     weakref.WeakKeyDictionary()
+)
+
+_RS_BATCH_CHECKS: Tuple[str, ...] = (
+    "lex",
+    "exercise_inspect",
+    "safety",
+    "verifier",
+    "typestate",
+    "jwt",
+    "ct_helpers",
+    "auth_extractor",
+    "session_auth",
+    "provenance",
+    "from_request_parts",
+    "blocking_in_async",
+    "typestate_builder_option",
+    "token_issuer_secret",
+    "invariant_zeroize_guard",
+)
+
+_SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
+    "safety",
+    "verifier",
+    "typestate",
+    "jwt",
+    "ct_helpers",
+    "auth_extractor",
+    "session_auth",
+    "provenance",
+    "from_request_parts",
+    "blocking_in_async",
+    "typestate_builder_option",
+    "token_issuer_secret",
+    "invariant_zeroize_guard",
 )
 
 
@@ -266,17 +300,7 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
     sec_by_key = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
     requests: List[Dict[str, object]] = []
     seen_texts: Dict[str, str] = {}
-    rs_checks = [
-        "lex",
-        "exercise_inspect",
-        "typestate",
-        "jwt",
-        "ct_helpers",
-        "auth_extractor",
-        "session_auth",
-        "provenance",
-        "from_request_parts",
-    ]
+    rs_checks = list(_RS_BATCH_CHECKS)
     for rs_path in snap.rs_files:
         text = snap.read_text(rs_path)
         if text in seen_texts:
@@ -291,6 +315,7 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
                 "options": {
                     "require_inline_mod": False,
                     "check_sealed_unit_markers": True,
+                    "skip_cfg_test": True,
                 },
             }
         )
@@ -311,7 +336,7 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
             if isinstance(raw_insp, dict):
                 insp_by_text[text] = raw_insp
             raw_findings = item.get("findings", [])
-            sec_by_key[(text, False, True)] = [
+            sec_by_key[(text, False, True, True)] = [
                 f for f in raw_findings if isinstance(f, dict)
             ]
     _SNAPSHOT_LEX_CACHE[snap] = lex_by_text
@@ -332,17 +357,7 @@ def prewarm_snapshot_snippets(
 
     checks = ["lex", "exercise_inspect"]
     if include_security_checks:
-        checks.extend(
-            [
-                "typestate",
-                "jwt",
-                "ct_helpers",
-                "auth_extractor",
-                "session_auth",
-                "provenance",
-                "from_request_parts",
-            ]
-        )
+        checks.extend(_SNIPPET_SECURITY_CHECKS)
 
     requests: List[Dict[str, object]] = []
     seen: Dict[str, str] = {}
@@ -350,7 +365,7 @@ def prewarm_snapshot_snippets(
         if not snip or snip in seen:
             continue
         if snip in lex_cache and snip in insp_cache and (
-            not include_security_checks or (snip, True, True) in sec_cache
+            not include_security_checks or (snip, True, True, False) in sec_cache
         ):
             continue
         req_id = f"snip:{len(requests)}"
@@ -363,6 +378,7 @@ def prewarm_snapshot_snippets(
                 "options": {
                     "require_inline_mod": True,
                     "check_sealed_unit_markers": True,
+                    "skip_cfg_test": False,
                 },
             }
         )
@@ -385,7 +401,7 @@ def prewarm_snapshot_snippets(
             insp_cache[snip] = raw_insp
         if include_security_checks:
             raw_findings = item.get("findings", [])
-            sec_cache[(snip, True, True)] = [
+            sec_cache[(snip, True, True, False)] = [
                 f for f in raw_findings if isinstance(f, dict)
             ]
 
@@ -481,6 +497,8 @@ def _audit_ast_checks_standalone(
     checks_tuple: Tuple[str, ...],
     require_inline_mod: bool,
     check_sealed_unit_markers: bool,
+    skip_cfg_test: bool,
+    repo_root: Optional[pathlib.Path] = None,
 ) -> Tuple[Dict[str, object], ...]:
     results = run_ex_guard_audit_batch(
         [
@@ -491,13 +509,63 @@ def _audit_ast_checks_standalone(
                 "options": {
                     "require_inline_mod": require_inline_mod,
                     "check_sealed_unit_markers": check_sealed_unit_markers,
+                    "skip_cfg_test": skip_cfg_test,
                 },
             }
-        ]
+        ],
+        repo_root=repo_root,
     )
     item = results.get("ast:0", {})
     findings = item.get("findings", [])
     return tuple(f for f in findings if isinstance(f, dict))
+
+
+def _filter_cached_findings(
+    cached: Sequence[Dict[str, object]],
+    checks: Sequence[str],
+) -> List[Dict[str, object]]:
+    want_audits = set()
+    want_kinds = set()
+    for c in checks:
+        if c == "safety":
+            want_audits.add("safety")
+        elif c == "verifier":
+            want_audits.add("verifier")
+        elif c == "typestate":
+            want_audits.add("typestate")
+        elif c == "jwt":
+            want_audits.add("jwt")
+        elif c == "ct_helpers":
+            want_kinds.update(("ct_eq_unhardened", "ct_select_unhardened"))
+        elif c == "auth_extractor":
+            want_kinds.update(("auth_extractor_pub_field", "security_struct_pub_field"))
+        elif c == "session_auth":
+            want_kinds.update(
+                (
+                    "caller_expected_secret_param",
+                    "caller_scope_slice_param",
+                    "unauthenticated_session_role_ctor",
+                    "unauthenticated_actor_role_mint",
+                    "session_refcell_audit_log",
+                )
+            )
+        elif c == "provenance":
+            want_kinds.add("self_attesting_provenance_struct")
+        elif c == "from_request_parts":
+            want_kinds.add("from_request_parts_raw_header")
+        elif c == "blocking_in_async":
+            want_kinds.add("blocking_in_async")
+        elif c == "typestate_builder_option":
+            want_kinds.add("typestate_builder_option")
+        elif c == "token_issuer_secret":
+            want_kinds.add("token_issuer_secret")
+        elif c == "invariant_zeroize_guard":
+            want_kinds.update(("invariant_zeroize_impl", "invariant_zeroize_derive"))
+    return [
+        f
+        for f in cached
+        if f.get("audit") in want_audits or f.get("kind") in want_kinds
+    ]
 
 
 def audit_ast_checks_via_audit(
@@ -506,55 +574,145 @@ def audit_ast_checks_via_audit(
     *,
     require_inline_mod: bool = True,
     check_sealed_unit_markers: bool = True,
+    skip_cfg_test: bool = False,
+    repo_root: Optional[pathlib.Path] = None,
 ) -> List[Dict[str, object]]:
     """Run one or more AST security checks via `ex-guard-audit`, reusing snapshot cache when available."""
     if not code or not checks:
         return []
-    snap = get_active_snapshot()
+    snap = get_active_snapshot(repo_root)
     if snap is not None:
         _ensure_snapshot_rs_batch(snap)
         sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
         if sec_cache is not None:
-            key = (code, require_inline_mod, check_sealed_unit_markers)
+            key = (code, require_inline_mod, check_sealed_unit_markers, skip_cfg_test)
             cached = sec_cache.get(key)
+            if cached is None and "typestate" not in checks:
+                uses_cfg_opt = (
+                    "blocking_in_async" in checks
+                    or "invariant_zeroize_guard" in checks
+                )
+                if uses_cfg_opt:
+                    for rim in (False, True):
+                        cached = sec_cache.get((code, rim, True, skip_cfg_test))
+                        if cached is not None:
+                            break
+                else:
+                    for fallback_key in (
+                        (code, False, True, True),
+                        (code, True, True, False),
+                    ):
+                        cached = sec_cache.get(fallback_key)
+                        if cached is not None:
+                            break
             if cached is not None:
-                want_audits = set()
-                want_kinds = set()
-                for c in checks:
-                    if c == "typestate":
-                        want_audits.add("typestate")
-                    elif c == "jwt":
-                        want_audits.add("jwt")
-                    elif c == "ct_helpers":
-                        want_kinds.update(("ct_eq_unhardened", "ct_select_unhardened"))
-                    elif c == "auth_extractor":
-                        want_kinds.update(
-                            ("auth_extractor_pub_field", "security_struct_pub_field")
-                        )
-                    elif c == "session_auth":
-                        want_kinds.update(
-                            (
-                                "caller_expected_secret_param",
-                                "caller_scope_slice_param",
-                                "unauthenticated_session_role_ctor",
-                                "unauthenticated_actor_role_mint",
-                                "session_refcell_audit_log",
-                            )
-                        )
-                    elif c == "provenance":
-                        want_kinds.add("self_attesting_provenance_struct")
-                    elif c == "from_request_parts":
-                        want_kinds.add("from_request_parts_raw_header")
-                return [
-                    f
-                    for f in cached
-                    if f.get("audit") in want_audits or f.get("kind") in want_kinds
-                ]
+                return _filter_cached_findings(cached, checks)
     return list(
         _audit_ast_checks_standalone(
             code,
             tuple(checks),
             require_inline_mod,
             check_sealed_unit_markers,
+            skip_cfg_test,
+            repo_root,
         )
     )
+
+
+def run_ex_guard_audit_files(
+    repo_root: pathlib.Path,
+    files: Sequence[pathlib.Path],
+    *,
+    mode: str = "all",
+) -> Dict[str, object]:
+    """Run `safety` / `verifier` audits over `files` via unified `--batch-stdin` (reusing `RepoSnapshot` cache)."""
+    if not files:
+        return {"schema_version": 1, "files_audited": 0, "findings": []}
+    if mode == "all":
+        checks = ["safety", "verifier"]
+    elif mode in ("safety", "verifier"):
+        checks = [mode]
+    else:
+        raise ValueError(f"unknown ex-guard-audit mode: {mode!r}")
+
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        _ensure_snapshot_rs_batch(snap)
+        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap, {})
+        all_findings: List[Dict[str, object]] = []
+        uncached_requests: List[Dict[str, object]] = []
+        base_root = snap.resolved_root
+        for fpath in sorted(set(files)):
+            try:
+                rel_posix = fpath.relative_to(base_root).as_posix()
+            except ValueError:
+                rel_posix = fpath.relative_to(repo_root).as_posix()
+            try:
+                text = snap.read_text(fpath)
+            except OSError:
+                uncached_requests.append(
+                    {"id": rel_posix, "path": str(fpath), "checks": checks}
+                )
+                continue
+            cached = sec_cache.get((text, False, True, True))
+            if cached is not None:
+                for finding in _filter_cached_findings(cached, checks):
+                    copied = dict(finding)
+                    copied["file"] = rel_posix
+                    all_findings.append(copied)
+            else:
+                uncached_requests.append(
+                    {"id": rel_posix, "source": text, "checks": checks}
+                )
+        if uncached_requests:
+            batch_res = run_ex_guard_audit_batch(uncached_requests, repo_root=base_root)
+            for req in uncached_requests:
+                item = batch_res.get(str(req["id"]), {})
+                for finding in item.get("findings", []):
+                    if isinstance(finding, dict):
+                        all_findings.append(finding)
+        all_findings.sort(
+            key=lambda f: (
+                str(f.get("file", "")),
+                int(f.get("line", 0)),
+                str(f.get("kind", "")),
+                str(f.get("item_name", "")),
+                str(f.get("audit", "")),
+            )
+        )
+        return {
+            "schema_version": 1,
+            "files_audited": len(set(files)),
+            "findings": all_findings,
+        }
+
+    unique_files = sorted(set(files))
+    requests = []
+    for fpath in unique_files:
+        try:
+            rel_posix = fpath.relative_to(repo_root).as_posix()
+        except ValueError:
+            rel_posix = fpath.as_posix()
+        requests.append({"id": rel_posix, "path": str(fpath), "checks": checks})
+
+    batch_res = run_ex_guard_audit_batch(requests, repo_root=repo_root)
+    all_findings = []
+    for req in requests:
+        item = batch_res.get(str(req["id"]), {})
+        for finding in item.get("findings", []):
+            if isinstance(finding, dict):
+                all_findings.append(finding)
+    all_findings.sort(
+        key=lambda f: (
+            str(f.get("file", "")),
+            int(f.get("line", 0)),
+            str(f.get("kind", "")),
+            str(f.get("item_name", "")),
+            str(f.get("audit", "")),
+        )
+    )
+    return {
+        "schema_version": 1,
+        "files_audited": len(unique_files),
+        "findings": all_findings,
+    }
