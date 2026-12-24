@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -53,18 +54,21 @@ impl Default for QueryGuardConfig {
 }
 
 /// عقدة حقل في شجرة اختيار `GraphQL` للتحليل الساكن قبل التنفيذ.
+///
+/// تعتمد `Cow<'a, str>` لحقلَي `field` و`alias` حتى تتيح بناء العقد من الشرائح النصية
+/// المستعارة بصفر تخصيصات كومة مع دعم الملكية (`String`) عند الحاجة.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SelectionNode {
-    pub field: String,
-    pub alias: Option<String>,
+pub struct SelectionNode<'a> {
+    pub field: Cow<'a, str>,
+    pub alias: Option<Cow<'a, str>>,
     pub cost: usize,
     pub list_multiplier: usize,
-    pub children: Vec<SelectionNode>,
+    pub children: Vec<SelectionNode<'a>>,
 }
 
-impl SelectionNode {
+impl<'a> SelectionNode<'a> {
     /// ينشئ عقدة حقل بتكلفة أساسية ومضاعف قائمة افتراضي `1`.
-    pub fn field(name: impl Into<String>, cost: usize) -> Self {
+    pub fn field(name: impl Into<Cow<'a, str>>, cost: usize) -> Self {
         Self {
             field: name.into(),
             alias: None,
@@ -75,7 +79,7 @@ impl SelectionNode {
     }
 
     /// يضيف اسمًا مستعارًا (`alias: field`) للعقدة.
-    pub fn with_alias(mut self, alias: impl Into<String>) -> Self {
+    pub fn with_alias(mut self, alias: impl Into<Cow<'a, str>>) -> Self {
         self.alias = Some(alias.into());
         self
     }
@@ -87,13 +91,27 @@ impl SelectionNode {
     }
 
     /// يضيف حقولًا فرعية متداخلة.
-    pub fn with_children(mut self, children: Vec<SelectionNode>) -> Self {
+    pub fn with_children(mut self, children: Vec<SelectionNode<'a>>) -> Self {
         self.children = children;
         self
     }
 }
 
-/// يفحص شجرة اختيار `GraphQL` ويعيد التكلفة الكلية عند النجاح:
+impl Drop for SelectionNode<'_> {
+    fn drop(&mut self) {
+        if !self.children.is_empty() {
+            let mut stack = std::mem::take(&mut self.children);
+            while let Some(mut node) = stack.pop() {
+                if !node.children.is_empty() {
+                    stack.append(&mut node.children);
+                }
+            }
+        }
+    }
+}
+
+/// يفحص شجرة اختيار `GraphQL` ويعيد التكلفة الكلية عند النجاح بعمق مكدس خيط ثابت `O(1)`
+/// (عبر مكدس عمل صريح `Vec` لتجميع التكلفة بترتيب لاحق دون استدعاء عودي):
 ///
 /// 1. **حجب الاستكشاف (GraphQL Spec §4.1):** عندما يكون الاستكشاف معطّلًا، ارفض أي حقل يبدأ بـ `"__"`
 ///    باستثناء `"__typename"` بخطأ `IntrospectionDisabled`.
@@ -105,7 +123,7 @@ impl SelectionNode {
 ///    - للعقدة غير الورقية: التكلفة هي `cost + children_cost * multiplier` بحساب مشبَع.
 ///    - عند تجاوز تكلفة أي عقدة فرعية أو التكلفة الكلية لسقف `max_complexity` أعد `ComplexityExceeded`.
 pub fn validate_selection_tree(
-    _roots: &[SelectionNode],
+    _roots: &[SelectionNode<'_>],
     _cfg: &QueryGuardConfig,
 ) -> Result<usize, GraphqlGuardError> {
     todo!("implement validate_selection_tree")
@@ -395,12 +413,40 @@ mod tests {
                     detect_cyclic_fragments(&chain),
                     Err(GraphqlGuardError::CyclicFragment(_))
                 ));
+
+                // 4) شجرة اختيار عميقة (20,000 مستوى) تُرفض بـ DepthExceeded بلا تجاوز مكدس
+                let mut node = SelectionNode::field("leaf", 1);
+                for _ in 1..CHAIN_LEN {
+                    node = SelectionNode::field("nested", 1).with_children(vec![node]);
+                }
+                let reject_cfg = QueryGuardConfig {
+                    max_depth: CHAIN_LEN - 1,
+                    max_aliases: 10,
+                    max_complexity: 100_000,
+                    allow_introspection: false,
+                };
+                assert_eq!(
+                    validate_selection_tree(std::slice::from_ref(&node), &reject_cfg),
+                    Err(GraphqlGuardError::DepthExceeded {
+                        depth: CHAIN_LEN,
+                        max: CHAIN_LEN - 1,
+                    })
+                );
+
+                // عقد مستعارة من شرائح محلية (Cow::Borrowed) تعمل بلا تخصيصات نصية
+                let local_field = String::from("viewer");
+                let local_alias = String::from("v1");
+                let borrowed_roots =
+                    [SelectionNode::field(local_field.as_str(), 2)
+                        .with_alias(local_alias.as_str())];
+                assert!(matches!(borrowed_roots[0].field, Cow::Borrowed("viewer")));
+                assert_eq!(validate_selection_tree(&borrowed_roots, &reject_cfg), Ok(2));
             })
             .expect("failed to spawn constrained-stack test thread");
 
         handle
             .join()
-            .expect("deep linear fragment chain overflowed or panicked on 512 KiB stack");
+            .expect("deep linear fragment chain or selection tree overflowed on 512 KiB stack");
     }
 
     #[test]
