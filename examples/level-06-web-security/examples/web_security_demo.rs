@@ -67,11 +67,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .verify_mfa("482910", &mfa_verifier)?;
     let limiter = LoginRateLimiter::try_new(3, 60, 300)?;
     limiter.check_allowed(email.as_str(), 1_500)?;
+    let mfa_receipt = session.perform_privileged_action("rotate_api_key");
+    assert!(!mfa_receipt.contains(session.session_id()));
     println!(
-        "1) Auth: email={}, jwt.sub={}, mfa_action={}, secret={jwt_key:?}",
+        "1) Auth: email={}, jwt.sub={}, mfa_action={mfa_receipt}, secret={jwt_key:?}",
         email.as_str(),
         verified.sub,
-        session.perform_privileged_action("rotate_api_key")
     );
 
     // 1b) Modern Auth, Recovery & Enterprise Identity (6.1b & 6.1c)

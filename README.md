@@ -141,7 +141,7 @@
 5. [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) — libFuzzer، `Cargo.lock`، RustSec/`cargo-audit`/`cargo-deny`/`cargo-vet`، Reproducible Builds، و `#![forbid(unsafe_code)]`
 6. [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md) — تحليل صفري النسخ لـ ELF/PE وآلات بايت كود محمية بسقوف الوقود والمكدس والفيضان
 
-> **الدليل والتطبيق العملي:** [دليل المستوى 9](level-09-networking-crypto-and-pqc/README.md) · المشروع المرجعي: [`examples/level-09-crypto-pqc/`](examples/level-09-crypto-pqc/) · مختبر البداية: [`exercises/ex-09-constant-time/`](exercises/ex-09-constant-time/)
+> **الدليل والتطبيق العملي:** [دليل المستوى 9](level-09-networking-crypto-and-pqc/README.md) · المشروعان المرجعيان: [`examples/level-09-crypto-pqc/`](examples/level-09-crypto-pqc/) و[`examples/level-09-fuzz/`](examples/level-09-fuzz/) · مختبر البداية: [`exercises/ex-09-constant-time/`](exercises/ex-09-constant-time/)
 
 ### المستوى 10: أنظمة التشغيل، `no_std`، و **eBPF** ([`level-10-os-nostd-and-ebpf/`](level-10-os-nostd-and-ebpf/README.md))
 1. [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md) — `core` مقابل `alloc` مقابل `std`، `#[panic_handler]`، و `FixedBuf`

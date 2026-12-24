@@ -45,10 +45,11 @@
 //!     .unwrap()
 //!     .verify_mfa("482910", &mfa_verifier)
 //!     .unwrap();
-//! assert_eq!(
-//!     session.perform_privileged_action("rotate_keys"),
-//!     "rot-sess-101:rotate_keys"
-//! );
+//! assert_ne!(session.session_id(), "sess-101");
+//! assert_eq!(session.session_id().len(), 64);
+//! let receipt = session.perform_privileged_action("rotate_keys");
+//! assert_eq!(receipt, "[REDACTED]:rotate_keys");
+//! assert!(!receipt.contains(session.session_id()));
 //! ```
 //!
 //! التحقق وقت الترجمة من استحالة استدعاء عملية حساسة قبل إتمام `MFA`:

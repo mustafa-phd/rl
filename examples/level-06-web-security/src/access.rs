@@ -6,6 +6,7 @@
 //! - [`sanitize_csv_cell`]: تعقيم خلايا CSV ضد حقن الصيغ (`=`, `+`, `-`, `@`, `\t`, `\r`).
 //! - [`PageRequest`] و [`MAX_PAGE_SIZE`]: سقف آمن لترقيم الصفحات ضد استنزاف الموارد.
 
+use std::borrow::Cow;
 use thiserror::Error;
 
 /// الحد الأقصى المسموح به لعدد العناصر في الصفحة الواحدة.
@@ -134,7 +135,7 @@ fn is_csv_ignorable_leading_char(c: char) -> bool {
 /// تفترض هذه الدالة أن مخرجاتها ستُمرَّر لاحقًا إلى مُسلسِل CSV متوافق مع **RFC 4180**
 /// (مثل حزمة `csv`) يتولّى إحاطة الحقول بعلامات الاقتباس `"` وهروب الفواصل وعلامات الاقتباس
 /// والأسطر الجديدة؛ فهي لا تقوم بالتنصيص أو الهروب البنيوي لـ CSV بنفسها.
-pub fn sanitize_csv_cell(cell: &str) -> String {
+pub fn sanitize_csv_cell<'a>(cell: &'a str) -> Cow<'a, str> {
     let first_significant = cell
         .trim_start_matches(is_csv_ignorable_leading_char)
         .chars()
@@ -144,9 +145,9 @@ pub fn sanitize_csv_cell(cell: &str) -> String {
         Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n')
     ) || matches!(first_significant, Some('=' | '+' | '-' | '@'));
     if needs_prefix {
-        format!("'{cell}")
+        Cow::Owned(format!("'{cell}"))
     } else {
-        cell.to_string()
+        Cow::Borrowed(cell)
     }
 }
 

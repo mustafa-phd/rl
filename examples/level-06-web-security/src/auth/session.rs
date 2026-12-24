@@ -4,8 +4,8 @@ use secret_primitives::SecretString;
 use std::fmt;
 use std::marker::PhantomData;
 use thiserror::Error;
-use token_primitives::constant_time_eq;
-use zeroize::ZeroizeOnDrop;
+use token_primitives::{constant_time_eq, hex_encode};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use super::otp::verify_otp_constant_time;
 
@@ -16,6 +16,8 @@ pub enum SessionError {
     InvalidCredentials,
     #[error("invalid MFA code")]
     InvalidMfaCode,
+    #[error("OS CSPRNG unavailable while rotating session identifier")]
+    RngFailed,
 }
 
 mod sealed {
@@ -215,9 +217,9 @@ impl AuthSession<Unauthenticated> {
 
 impl AuthSession<PasswordVerified> {
     /// ينقل الجلسة إلى `MfaVerified` فقط بعد اجتياز مدقّق [`MfaVerifier`]،
-    /// مع تدوير معرّف الجلسة (`rot-{session_id}`) لمنع هجمات تثبيت الجلسة (`Session Fixation`).
-    ///
-    /// > في الإنتاج يُستبدل التدوير الحتمي بمعرّف عشوائي جديد من `CSPRNG` بطول ≥ 128 بت.
+    /// مع تدوير معرّف الجلسة عبر مولّد عشوائي تشفيري (`CSPRNG` بطول 256 بت عبر `getrandom::fill`)
+    /// وترميزه سداسيًا (64 محرفًا صغيرًا) لمنع هجمات تثبيت الجلسة (`Session Fixation`)،
+    /// مع فشل مغلق ([`SessionError::RngFailed`]) وتصفير المخزن المؤقت للإنتروبيا عند الإسقاط.
     pub fn verify_mfa(
         self,
         otp_code: &str,
@@ -226,21 +228,73 @@ impl AuthSession<PasswordVerified> {
         if !verifier.verify_mfa(otp_code) {
             return Err(SessionError::InvalidMfaCode);
         }
+        let mut raw_token = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *raw_token).map_err(|_| SessionError::RngFailed)?;
+        let rotated_id = hex_encode(raw_token.as_slice());
         Ok(AuthSession {
-            session_id: SecretString::new(format!("rot-{}", self.session_id.as_str())),
+            session_id: SecretString::new(rotated_id),
             _state: PhantomData,
         })
     }
 }
 
 impl AuthSession<MfaVerified> {
-    /// عملية حساسة متاحة **فقط** لجلسة اجتازت `MFA` بالكامل.
+    /// عملية حساسة متاحة **فقط** لجلسة اجتازت `MFA` بالكامل؛ تعيد إيصال تدقيق محجوبًا
+    /// لا يحتوي أبدًا على معرّف الجلسة الخام لمنع تسريبه في السجلات أو المخرجات.
     pub fn perform_privileged_action(&self, action: &str) -> String {
-        format!("{}:{action}", self.session_id.as_str())
+        format!("[REDACTED]:{action}")
     }
 
     /// يعيد معرّف الجلسة الموثَّقة.
     pub fn session_id(&self) -> &str {
         self.session_id.as_str()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_mfa_rotates_to_unpredictable_256bit_hex_and_redacts_audit_receipt() {
+        let pwd = ConstantTimePasswordVerifier::new("strong-pass");
+        let otp = ConstantTimeOtpVerifier::new("482910");
+
+        let pre_id = "pre-auth-sess-01";
+        let s1 = AuthSession::new(pre_id)
+            .verify_password("strong-pass", &pwd)
+            .unwrap()
+            .verify_mfa("482910", &otp)
+            .unwrap();
+        let s2 = AuthSession::new(pre_id)
+            .verify_password("strong-pass", &pwd)
+            .unwrap()
+            .verify_mfa("482910", &otp)
+            .unwrap();
+
+        for id in [s1.session_id(), s2.session_id()] {
+            assert_eq!(id.len(), 64, "rotated session_id must be 64 hex chars");
+            assert!(
+                id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "rotated session_id must be lowercase hex"
+            );
+            assert_ne!(id, pre_id);
+            assert!(!id.contains(pre_id));
+        }
+        assert_ne!(
+            s1.session_id(),
+            s2.session_id(),
+            "repeated verify_mfa calls must yield distinct CSPRNG session IDs"
+        );
+
+        let receipt = s1.perform_privileged_action("rotate_keys");
+        assert!(receipt.contains("rotate_keys"));
+        assert!(receipt.contains("[REDACTED]"));
+        assert!(!receipt.contains(s1.session_id()));
+        assert!(!receipt.contains(pre_id));
+
+        let empty_receipt = s1.perform_privileged_action("");
+        assert_eq!(empty_receipt, "[REDACTED]:");
+        assert!(!empty_receipt.contains(s1.session_id()));
     }
 }

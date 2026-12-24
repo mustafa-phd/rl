@@ -1,8 +1,10 @@
 //! محدِّد محاولات الدخول ثنائي الطبقة (`IP/Subnet` + الحساب) ضد التخمين و`Global Login DoS`.
 
 use thiserror::Error;
-use ttl_store::keyed::{KeyedTtlStore, LoginAccountRateLimitDomain, LoginIpRateLimitDomain};
-use ttl_store::{OverflowPolicy, TtlEntry};
+use ttl_store::keyed::{
+    BlindedKey, KeyBlinder, KeyedTtlStore, LoginAccountRateLimitDomain, LoginIpRateLimitDomain,
+};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 #[allow(unused_imports)]
 use super::otp::dummy_credential_work;
@@ -50,7 +52,10 @@ pub struct LoginRateLimiter {
     ip_max_failures: u32,
     ip_window_secs: u64,
     ip_lockout_secs: u64,
-    ip_records: KeyedTtlStore<LoginIpRateLimitDomain, FailureState>,
+    ip_max_entries: usize,
+    ip_blinder: KeyBlinder<LoginIpRateLimitDomain>,
+    unlocked_ip_records: BoundedTtlStore<BlindedKey<LoginIpRateLimitDomain>, FailureState>,
+    locked_ip_records: BoundedTtlStore<BlindedKey<LoginIpRateLimitDomain>, FailureState>,
 }
 
 impl LoginRateLimiter {
@@ -102,9 +107,11 @@ impl LoginRateLimiter {
         let records =
             KeyedTtlStore::try_new(account_max_entries.max(1), OverflowPolicy::RejectOnFull)
                 .map_err(|_| RateLimitError::RngUnavailable)?;
-        let ip_records =
-            KeyedTtlStore::try_new(ip_max_entries.max(1), OverflowPolicy::RejectOnFull)
-                .map_err(|_| RateLimitError::RngUnavailable)?;
+        let ip_max_entries = ip_max_entries.max(1);
+        let ip_blinder = KeyBlinder::try_new().map_err(|_| RateLimitError::RngUnavailable)?;
+        let unlocked_ip_records =
+            BoundedTtlStore::new(ip_max_entries, OverflowPolicy::RejectOnFull);
+        let locked_ip_records = BoundedTtlStore::new(ip_max_entries, OverflowPolicy::RejectOnFull);
         Ok(Self {
             max_failures: account_max_failures.max(1),
             window_secs: account_window_secs.max(1),
@@ -113,7 +120,10 @@ impl LoginRateLimiter {
             ip_max_failures: ip_max_failures.max(1),
             ip_window_secs: ip_window_secs.max(1),
             ip_lockout_secs: ip_lockout_secs.max(1),
-            ip_records,
+            ip_max_entries,
+            ip_blinder,
+            unlocked_ip_records,
+            locked_ip_records,
         })
     }
 
@@ -126,7 +136,8 @@ impl LoginRateLimiter {
     /// يزيل السجلات المنتهية صلاحيتها عند `now_unix` من جدولي الحسابات و IP بزمن `O(k log n)`.
     pub fn prune_expired(&mut self, now_unix: u64) {
         self.records.prune_expired(now_unix);
-        self.ip_records.prune_expired(now_unix);
+        self.unlocked_ip_records.prune_expired(now_unix);
+        self.locked_ip_records.prune_expired(now_unix);
     }
 
     /// يعيد عدد مفاتيح الحسابات المتتبَّعة حاليًا.
@@ -136,12 +147,12 @@ impl LoginRateLimiter {
 
     /// يعيد عدد مفاتيح `IP/Subnet` المتتبَّعة حاليًا.
     pub fn tracked_ip_keys_len(&self) -> usize {
-        self.ip_records.len()
+        self.unlocked_ip_records.len() + self.locked_ip_records.len()
     }
 
     /// يتحقق مما إذا كان الطلب (بعنوان `client_ip` واسم `account`) مسموحًا له بمحاولة دخول.
     ///
-    /// - يفحص أولًا قفل `client_ip` في جدول `ip_records` (بلا قفل عالمي عند امتلاء الجدول).
+    /// - يفحص أولًا قفل `client_ip` في جدول `locked_ip_records` (بلا قفل عالمي عند امتلاء الجدول).
     /// - إذا كان `account_exists == true` وكان الحساب متتبَّعًا بالفعل في `records`، يفحص قفله
     ///   ويسمح بالمرور إذا لم يكن مقفلًا (حتى أثناء تشبّع الجدول).
     /// - إذا لم يكن الحساب متتبَّعًا في `records` (سواء كان `account_exists` صحيحًا أو خاطئًا)،
@@ -155,7 +166,8 @@ impl LoginRateLimiter {
         account_exists: bool,
         now_unix: u64,
     ) -> Result<(), RateLimitError> {
-        if let Some(ip_state) = self.ip_records.get(client_ip)
+        let blinded_ip = self.ip_blinder.blind(client_ip);
+        if let Some(ip_state) = self.locked_ip_records.get(&blinded_ip)
             && let Some(unlock_at) = ip_state.locked_until
             && now_unix < unlock_at
         {
@@ -177,9 +189,11 @@ impl LoginRateLimiter {
 
     /// يسجّل محاولة دخول فاشلة مع فصل `client_ip` عن `account`:
     ///
-    /// - يسجّل دائمًا ضد `client_ip` في جدول `ip_records` لكبح إغراق المصدر.
+    /// - يسجّل دائمًا ضد `client_ip` عبر جدولي `unlocked_ip_records` و `locked_ip_records`
+    ///   بإخلاء `O(log N)` (غير المقفل أولًا ثم المقفل) لكبح إغراق المصدر دون استنزاف الكومة.
     /// - لا يحجز أي سجل في جدول الحسابات `records` إذا كان `account_exists == false`
-    ///   (يمنع `Global Login DoS` عبر آلاف أسماء المستخدمين الوهمية).
+    ///   (يمنع `Global Login DoS` عبر آلاف أسماء المستخدمين الوهمية)، ويعيد خطأ تشبّع موحّد
+    ///   (`AccountLocked`) عند امتلاء جدول الحسابات لمنع تعداد المستخدمين.
     /// - على المستدعي تنفيذ عمل وهمي ثابت الزمن ([`dummy_credential_work`] أو `Argon2id` وهمي)
     ///   وإرجاع استجابة موحّدة لمنع تعداد المستخدمين.
     pub fn record_login_failure(
@@ -189,51 +203,80 @@ impl LoginRateLimiter {
         account_exists: bool,
         now_unix: u64,
     ) -> Result<(), RateLimitError> {
-        // 1) طبقة IP/Subnet (بصمة HMAC واحدة وفحص واحد في المسار المعتاد)
-        let blinded_ip = self.ip_records.blinder().blind(client_ip);
-        let ip_locked = match self.ip_records.entry(&blinded_ip) {
-            TtlEntry::Occupied(mut occ) => {
-                let locked = Self::increment_failure_state(
-                    occ.get_mut(),
-                    now_unix,
-                    self.ip_max_failures,
-                    self.ip_window_secs,
-                    self.ip_lockout_secs,
-                );
-                let new_exp = Self::entry_expires_at(occ.get(), self.ip_window_secs);
+        // 1) طبقة IP/Subnet (بصمة HMAC واحدة وجدولان منفصلان للمقفل/غير المقفل بإخلاء O(log N))
+        let blinded_ip = self.ip_blinder.blind(client_ip);
+        let ip_locked = if let Some(mut occ) = self.locked_ip_records.occupied_entry(&blinded_ip) {
+            let locked = Self::increment_failure_state(
+                occ.get_mut(),
+                now_unix,
+                self.ip_max_failures,
+                self.ip_window_secs,
+                self.ip_lockout_secs,
+            );
+            let new_exp = Self::entry_expires_at(occ.get(), self.ip_window_secs);
+            if locked.is_some() {
                 occ.update_expiry(Some(new_exp));
-                locked
+            } else {
+                let state = occ.remove();
+                let _ = self
+                    .unlocked_ip_records
+                    .insert(blinded_ip, state, new_exp, now_unix);
             }
-            TtlEntry::Vacant(vac) => {
-                let mut ip_state = FailureState {
-                    window_start: now_unix,
-                    failures: 0,
-                    locked_until: None,
-                };
-                let locked = Self::increment_failure_state(
-                    &mut ip_state,
-                    now_unix,
-                    self.ip_max_failures,
-                    self.ip_window_secs,
-                    self.ip_lockout_secs,
-                );
-                let exp = Self::entry_expires_at(&ip_state, self.ip_window_secs);
-                if vac.insert(ip_state, exp).is_err() {
-                    self.ip_records.prune_expired(now_unix);
-                    if self.ip_records.len() >= self.ip_records.max_entries()
-                        && !self.ip_records.evict_soonest_matching(|s| {
-                            s.locked_until.is_none_or(|u| u <= now_unix)
-                        })
-                    {
-                        let _ = self.ip_records.evict_one_soonest();
-                    }
-                    let _ = self.ip_records.insert(&blinded_ip, ip_state, exp, now_unix);
+            locked
+        } else if let Some(mut occ) = self.unlocked_ip_records.occupied_entry(&blinded_ip) {
+            let locked = Self::increment_failure_state(
+                occ.get_mut(),
+                now_unix,
+                self.ip_max_failures,
+                self.ip_window_secs,
+                self.ip_lockout_secs,
+            );
+            let new_exp = Self::entry_expires_at(occ.get(), self.ip_window_secs);
+            if locked.is_some() {
+                let state = occ.remove();
+                let _ = self
+                    .locked_ip_records
+                    .insert(blinded_ip, state, new_exp, now_unix);
+            } else {
+                occ.update_expiry(Some(new_exp));
+            }
+            locked
+        } else {
+            let mut ip_state = FailureState {
+                window_start: now_unix,
+                failures: 0,
+                locked_until: None,
+            };
+            let locked = Self::increment_failure_state(
+                &mut ip_state,
+                now_unix,
+                self.ip_max_failures,
+                self.ip_window_secs,
+                self.ip_lockout_secs,
+            );
+            let exp = Self::entry_expires_at(&ip_state, self.ip_window_secs);
+            if self.tracked_ip_keys_len() >= self.ip_max_entries {
+                self.unlocked_ip_records.prune_expired(now_unix);
+                self.locked_ip_records.prune_expired(now_unix);
+                if self.tracked_ip_keys_len() >= self.ip_max_entries
+                    && !self.unlocked_ip_records.evict_one_soonest()
+                {
+                    let _ = self.locked_ip_records.evict_one_soonest();
                 }
-                locked
             }
+            if locked.is_some() {
+                let _ = self
+                    .locked_ip_records
+                    .insert(blinded_ip, ip_state, exp, now_unix);
+            } else {
+                let _ = self
+                    .unlocked_ip_records
+                    .insert(blinded_ip, ip_state, exp, now_unix);
+            }
+            locked
         };
 
-        // 2) طبقة الحساب: تُخصَّص فقط للحسابات الموجودة فعليًا
+        // 2) طبقة الحساب: تُخصَّص فقط للحسابات الموجودة فعليًا، مع ردّ تشبّع موحّد لغير الموجودة
         let acct_locked = if account_exists {
             match self.record_failure(account, now_unix) {
                 Ok(()) => None,
@@ -241,7 +284,7 @@ impl LoginRateLimiter {
                 Err(e) => return Err(e),
             }
         } else {
-            None
+            self.saturated_unlock_at(now_unix)
         };
 
         if let Some(unlock_at) = ip_locked {
@@ -391,7 +434,15 @@ mod tests {
             limiter.record_login_failure("203.0.113.10", "alice@example.com", true, 1_001),
             Ok(())
         );
-        assert_eq!(limiter.ip_records.get("203.0.113.10").unwrap().failures, 2);
+        let blinded_ip = limiter.ip_blinder.blind("203.0.113.10");
+        assert_eq!(
+            limiter
+                .unlocked_ip_records
+                .get(&blinded_ip)
+                .unwrap()
+                .failures,
+            2
+        );
         assert_eq!(
             limiter.records.get("alice@example.com").unwrap().failures,
             2
@@ -400,5 +451,55 @@ mod tests {
         assert!(rendered.contains("[REDACTED]"));
         assert!(!rendered.contains("203.0.113.10"));
         assert!(!rendered.contains("alice@example.com"));
+    }
+
+    #[test]
+    fn ip_table_full_locked_eviction_and_single_failure_lockout_stay_bounded() {
+        // ip_max_failures == 1: brand-new IPs go straight into locked_ip_records.
+        let mut limiter =
+            LoginRateLimiter::try_with_ip_and_account_limits(5, 60, 120, 8, 1, 60, 30, 2).unwrap();
+
+        assert_eq!(
+            limiter.record_login_failure("198.51.100.1", "ghost-1", false, 1_000),
+            Err(RateLimitError::IpRateLimited { unlock_at: 1_030 })
+        );
+        assert_eq!(
+            limiter.record_login_failure("198.51.100.2", "ghost-2", false, 1_010),
+            Err(RateLimitError::IpRateLimited { unlock_at: 1_040 })
+        );
+        assert_eq!(limiter.locked_ip_records.len(), 2);
+        assert_eq!(limiter.unlocked_ip_records.len(), 0);
+        assert_eq!(limiter.tracked_ip_keys_len(), 2);
+
+        // Full locked table: fallback evicts soonest-expiring locked IP (198.51.100.1 @ 1030).
+        assert_eq!(
+            limiter.record_login_failure("198.51.100.3", "ghost-3", false, 1_015),
+            Err(RateLimitError::IpRateLimited { unlock_at: 1_045 })
+        );
+        assert_eq!(limiter.tracked_ip_keys_len(), 2);
+        assert!(
+            limiter
+                .check_login_allowed("198.51.100.1", "ghost-1", false, 1_016)
+                .is_ok()
+        );
+        assert_eq!(
+            limiter.check_login_allowed("198.51.100.2", "ghost-2", false, 1_016),
+            Err(RateLimitError::IpRateLimited { unlock_at: 1_040 })
+        );
+        assert_eq!(
+            limiter.check_login_allowed("198.51.100.3", "ghost-3", false, 1_016),
+            Err(RateLimitError::IpRateLimited { unlock_at: 1_045 })
+        );
+
+        // At t=1040, 198.51.100.2 is expired and pruned before fallback eviction, preserving 198.51.100.3.
+        assert_eq!(
+            limiter.record_login_failure("198.51.100.4", "ghost-4", false, 1_040),
+            Err(RateLimitError::IpRateLimited { unlock_at: 1_070 })
+        );
+        assert_eq!(limiter.tracked_ip_keys_len(), 2);
+        assert_eq!(
+            limiter.check_login_allowed("198.51.100.3", "ghost-3", false, 1_041),
+            Err(RateLimitError::IpRateLimited { unlock_at: 1_045 })
+        );
     }
 }

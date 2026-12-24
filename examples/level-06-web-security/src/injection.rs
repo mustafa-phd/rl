@@ -7,6 +7,7 @@
 //! - [`validate_image_upload`]: التحقق من Magic Bytes للصور (PNG/JPEG) ورفض ملفات SVG/HTML المتنكّرة.
 //! - [`has_jpeg_exif_metadata`] و [`strip_jpeg_exif_metadata`]: كشف وتجريد مقاطع EXIF/GPS من صور JPEG.
 
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
 
@@ -169,20 +170,38 @@ pub fn safe_join_relative_path(
     Ok(joined)
 }
 
-/// ترميز HTML سياقي يمنع حقن الوسوم والخصائص (`XSS`).
-pub fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            _ => out.push(ch),
+/// ترميز HTML سياقي صفري التخصيص على المدخلات النظيفة يمنع حقن الوسوم والخصائص (`XSS`).
+pub fn escape_html<'a>(input: &'a str) -> Cow<'a, str> {
+    let bytes = input.as_bytes();
+    let Some(first) = bytes
+        .iter()
+        .position(|&b| matches!(b, b'&' | b'<' | b'>' | b'"' | b'\''))
+    else {
+        return Cow::Borrowed(input);
+    };
+
+    let mut out = String::with_capacity(input.len() + 8);
+    out.push_str(&input[..first]);
+    let mut last = first;
+    for (i, &b) in bytes.iter().enumerate().skip(first) {
+        let escaped = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#x27;",
+            _ => continue,
+        };
+        if last < i {
+            out.push_str(&input[last..i]);
         }
+        out.push_str(escaped);
+        last = i + 1;
     }
-    out
+    if last < input.len() {
+        out.push_str(&input[last..]);
+    }
+    Cow::Owned(out)
 }
 
 /// صيغ الصور المسموح برفعها بعد التحقق من Magic Bytes.
@@ -216,23 +235,32 @@ pub fn validate_image_upload(
         return Err(InjectionError::InvalidUploadSize);
     }
 
-    // فحص كامل المخزن المؤقت (حتى max_bytes) لوسوم HTML/SVG/XML أو معالجات الأحداث المتنكّرة
+    // 1) التحقق من Magic Bytes وبنية التأطير والأبعاد أولًا قبل مسح الـ Polyglots
+    let format = if bytes.starts_with(PNG_MAGIC) {
+        validate_png_framing(bytes)?;
+        ImageFormat::Png
+    } else if bytes.starts_with(JPEG_MAGIC) {
+        validate_jpeg_framing(bytes)?;
+        ImageFormat::Jpeg
+    } else {
+        return Err(InjectionError::UnsupportedImageFormat);
+    };
+
+    // 2) مسح أحادي التمرير صفري التخصيص لوسوم HTML/SVG/XML ومعالجات الأحداث المتنكّرة
     if contains_html_polyglot(bytes) {
         return Err(InjectionError::PolyglotRejected);
     }
 
-    if bytes.starts_with(PNG_MAGIC) {
-        validate_png_framing(bytes)?;
-        Ok(ImageFormat::Png)
-    } else if bytes.starts_with(JPEG_MAGIC) {
-        validate_jpeg_framing(bytes)?;
-        Ok(ImageFormat::Jpeg)
-    } else {
-        Err(InjectionError::UnsupportedImageFormat)
-    }
+    Ok(format)
 }
 
-/// فحص استرشادي لوسوم HTML/SVG/XML ومعالجات الأحداث داخل بايتات الملف المرفوع.
+#[inline]
+fn starts_with_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    haystack.len() >= needle_lower.len()
+        && haystack[..needle_lower.len()].eq_ignore_ascii_case(needle_lower)
+}
+
+/// فحص استرشادي أحادي التمرير وصفري التخصيص لوسوم HTML/SVG/XML ومعالجات الأحداث داخل بايتات الملف المرفوع.
 ///
 /// **تحذير مهم حول الإيجابيات الكاذبة (False Positives):**
 /// البحث عن سلاسل فرعية داخل بايتات مضغوطة عشوائية (مثل دفق `DEFLATE`/`zlib` في PNG أو دفق
@@ -243,60 +271,66 @@ pub fn validate_image_upload(
 /// 3. تقديم ملفات المستخدمين من **أصل معزول (`Isolated Origin`)** مع ترويسة
 ///    `X-Content-Type-Options: nosniff`.
 fn contains_html_polyglot(bytes: &[u8]) -> bool {
-    for needle in [
-        b"<svg".as_slice(),
-        b"<html".as_slice(),
-        b"<script".as_slice(),
-        b"<?xml".as_slice(),
-        b"<!doctype".as_slice(),
-        b"<img".as_slice(),
-        b"<body".as_slice(),
-        b"<iframe".as_slice(),
-        b"<object".as_slice(),
-        b"<embed".as_slice(),
-        b"<style".as_slice(),
-        b"<meta".as_slice(),
-        b"<base".as_slice(),
-        b"<form".as_slice(),
-        b"<link".as_slice(),
-        b"javascript:".as_slice(),
-    ] {
-        if contains_ascii_case_insensitive(bytes, needle) {
-            return true;
-        }
-    }
-    contains_html_event_handler(bytes)
-}
+    const LT_NEEDLES: &[&[u8]] = &[
+        b"<svg",
+        b"<html",
+        b"<script",
+        b"<?xml",
+        b"<!doctype",
+        b"<img",
+        b"<body",
+        b"<iframe",
+        b"<object",
+        b"<embed",
+        b"<style",
+        b"<meta",
+        b"<base",
+        b"<form",
+        b"<link",
+    ];
 
-fn contains_html_event_handler(bytes: &[u8]) -> bool {
-    let Some(first_lt) = bytes.iter().position(|&b| b == b'<') else {
-        return false;
-    };
-    let tail = &bytes[first_lt + 1..];
-    let mut i = 0usize;
-    while i + 4 < tail.len() {
-        let is_attr_boundary =
-            tail[i].is_ascii_whitespace() || matches!(tail[i], b'/' | b'"' | b'\'');
-        if is_attr_boundary
-            && tail[i + 1].eq_ignore_ascii_case(&b'o')
-            && tail[i + 2].eq_ignore_ascii_case(&b'n')
-        {
-            let mut j = i + 3;
-            let mut alpha_len = 0usize;
-            while j < tail.len() && tail[j].is_ascii_alphabetic() && alpha_len < 32 {
-                j += 1;
-                alpha_len += 1;
-            }
-            if alpha_len >= 2 {
-                while j < tail.len() && tail[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if tail.get(j) == Some(&b'=') {
+    let mut seen_lt = false;
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'<' => {
+                seen_lt = true;
+                let tail = &bytes[i..];
+                if LT_NEEDLES
+                    .iter()
+                    .any(|needle| starts_with_ascii_case_insensitive(tail, needle))
+                {
                     return true;
                 }
             }
+            b'j' | b'J' => {
+                if starts_with_ascii_case_insensitive(&bytes[i..], b"javascript:") {
+                    return true;
+                }
+            }
+            _ if seen_lt
+                && (b.is_ascii_whitespace() || matches!(b, b'/' | b'"' | b'\''))
+                && i + 4 < bytes.len()
+                && bytes[i + 1].eq_ignore_ascii_case(&b'o')
+                && bytes[i + 2].eq_ignore_ascii_case(&b'n') =>
+            {
+                let mut j = i + 3;
+                let mut alpha_len = 0usize;
+                while j < bytes.len() && bytes[j].is_ascii_alphabetic() && alpha_len < 32 {
+                    j += 1;
+                    alpha_len += 1;
+                }
+                if alpha_len >= 2 {
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&b'=') {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
         }
-        i += 1;
     }
     false
 }
@@ -504,15 +538,6 @@ fn is_jpeg_sof_marker(marker: u8) -> bool {
     )
 }
 
-fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    !needle_lower.is_empty()
-        && haystack.windows(needle_lower.len()).any(|w| {
-            w.iter()
-                .zip(needle_lower)
-                .all(|(h, n)| h.to_ascii_lowercase() == *n)
-        })
-}
-
 fn is_standalone_jpeg_marker(marker: u8) -> bool {
     marker == 0x01 || (0xD0..=0xD7).contains(&marker)
 }
@@ -667,12 +692,22 @@ mod tests {
         ]
     }
 
+    fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+        buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let crc_start = buf.len();
+        buf.extend_from_slice(chunk_type);
+        buf.extend_from_slice(data);
+        let crc = crc32_ieee(&buf[crc_start..]);
+        buf.extend_from_slice(&crc.to_be_bytes());
+    }
+
     #[test]
     fn html_escaping_and_magic_byte_validation() {
-        assert_eq!(
-            escape_html(r#"<script>alert("x")</script>"#),
-            "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"
-        );
+        let clean = escape_html("plain safe text 123");
+        assert!(matches!(clean, Cow::Borrowed("plain safe text 123")));
+        let escaped = escape_html(r#"<script>alert("x")</script>"#);
+        assert!(matches!(escaped, Cow::Owned(_)));
+        assert_eq!(escaped, "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
 
         let png = minimal_valid_png();
         assert_eq!(validate_image_upload(&png, 1024).unwrap(), ImageFormat::Png);
@@ -689,22 +724,31 @@ mod tests {
             ImageFormat::Jpeg
         );
 
+        // Non-image HTML/SVG fails immediately on magic-byte check before polyglot scan
         let svg_disguised = b"<svg onload=alert(1)></svg>";
         assert_eq!(
             validate_image_upload(svg_disguised, 1024),
-            Err(InjectionError::PolyglotRejected)
+            Err(InjectionError::UnsupportedImageFormat)
         );
 
-        let polyglot = b"\x89PNG\r\n\x1a\n<html><script>alert(1)</script></html>";
+        // Malformed PNG header with HTML fails on PNG framing check first
+        let bad_png_polyglot = b"\x89PNG\r\n\x1a\n<html><script>alert(1)</script></html>";
         assert_eq!(
-            validate_image_upload(polyglot, 1024),
-            Err(InjectionError::PolyglotRejected)
+            validate_image_upload(bad_png_polyglot, 1024),
+            Err(InjectionError::UnsupportedImageFormat)
         );
 
-        // Polyglot payload placed past byte 512 must still be rejected
+        // Validly framed PNG containing HTML/script polyglot past byte 512 is rejected as PolyglotRejected
+        let mut deep_payload = vec![b'A'; 600];
+        deep_payload.extend_from_slice(b"<SCRIPT>alert(1)</SCRIPT>");
         let mut deep_polyglot = Vec::from(PNG_MAGIC.as_slice());
-        deep_polyglot.resize(600, b'A');
-        deep_polyglot.extend_from_slice(b"<SCRIPT>alert(1)</SCRIPT>");
+        append_png_chunk(
+            &mut deep_polyglot,
+            b"IHDR",
+            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+        );
+        append_png_chunk(&mut deep_polyglot, b"tEXt", &deep_payload);
+        append_png_chunk(&mut deep_polyglot, b"IEND", &[]);
         assert_eq!(
             validate_image_upload(&deep_polyglot, 2048),
             Err(InjectionError::PolyglotRejected)
@@ -713,18 +757,45 @@ mod tests {
 
     #[test]
     fn image_upload_rejects_html_event_polyglots_truncated_and_trailing_payloads() {
-        // HTML event-handler polyglots disguised with PNG or JPEG magic bytes
+        // Validly framed PNG and JPEG carrying HTML event-handler / javascript: polyglots
+        for payload in [
+            b"Comment\0<img src=x onerror=alert(1)>".as_slice(),
+            b"Comment\0<div onmouseover = alert(1)>".as_slice(),
+            b"Comment\0JavaScript:alert(1)".as_slice(),
+        ] {
+            let mut polyglot_png = Vec::from(PNG_MAGIC.as_slice());
+            append_png_chunk(
+                &mut polyglot_png,
+                b"IHDR",
+                &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+            );
+            append_png_chunk(&mut polyglot_png, b"tEXt", payload);
+            append_png_chunk(&mut polyglot_png, b"IEND", &[]);
+            assert_eq!(
+                validate_image_upload(&polyglot_png, 1024),
+                Err(InjectionError::PolyglotRejected)
+            );
+        }
+
+        // Validly framed JPEG with HTML body event-handler inside COM segment
+        let com_payload = b"<body onload=alert(1)>";
+        let com_len = (com_payload.len() + 2) as u16;
+        let mut polyglot_jpeg = vec![0xFF, 0xD8, 0xFF, 0xFE];
+        polyglot_jpeg.extend_from_slice(&com_len.to_be_bytes());
+        polyglot_jpeg.extend_from_slice(com_payload);
+        polyglot_jpeg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF,
+            0xD9,
+        ]);
         assert_eq!(
-            validate_image_upload(b"\x89PNG\r\n\x1a\n<img src=x onerror=alert(1)>", 1024),
+            validate_image_upload(&polyglot_jpeg, 1024),
             Err(InjectionError::PolyglotRejected)
         );
+
+        // Truncated JPEG header with HTML fails on JPEG framing check first
         assert_eq!(
             validate_image_upload(b"\xFF\xD8\xFF<body onload=alert(1)>", 1024),
-            Err(InjectionError::PolyglotRejected)
-        );
-        assert_eq!(
-            validate_image_upload(b"\x89PNG\r\n\x1a\n<div onmouseover = alert(1)>", 1024),
-            Err(InjectionError::PolyglotRejected)
+            Err(InjectionError::MalformedJpeg)
         );
 
         // Truncated PNG (missing IHDR payload and IEND)
@@ -1196,15 +1267,6 @@ mod tests {
 
     #[test]
     fn png_framing_verifies_crc32_on_all_chunks_and_blocks_extended_html_polyglots() {
-        fn append_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-            buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            let crc_start = buf.len();
-            buf.extend_from_slice(chunk_type);
-            buf.extend_from_slice(data);
-            let crc = crc32_ieee(&buf[crc_start..]);
-            buf.extend_from_slice(&crc.to_be_bytes());
-        }
-
         // Valid PNG with IHDR + IDAT + tEXt + IEND passes
         let mut valid_png = Vec::from(PNG_MAGIC.as_slice());
         append_png_chunk(
