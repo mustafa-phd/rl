@@ -502,15 +502,41 @@ pub(super) struct CallCounter<'a> {
     pub(super) count: usize,
 }
 
-impl<'ast> Visit<'ast> for CallCounter<'_> {
-    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        if let Expr::Path(ep) = node.func.as_ref()
-            && ep
+fn expr_call_matches(node: &ExprCall, callee: &str) -> bool {
+    matches!(
+        node.func.as_ref(),
+        Expr::Path(ep)
+            if ep
                 .path
                 .segments
                 .last()
-                .is_some_and(|seg| seg.ident == self.callee)
+                .is_some_and(|seg| seg.ident == callee)
+    )
+}
+
+fn count_token_tree_calls(trees: &[TokenTree], callee: &str) -> usize {
+    let mut count = 0;
+    for (idx, tt) in trees.iter().enumerate() {
+        if let TokenTree::Ident(ident) = tt
+            && ident == callee
         {
+            let preceded_by_fn =
+                idx > 0 && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
+            let followed_by_parens = matches!(
+                trees.get(idx + 1),
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+            );
+            if !preceded_by_fn && followed_by_parens {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+impl<'ast> Visit<'ast> for CallCounter<'_> {
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        if expr_call_matches(node, self.callee) {
             self.count += 1;
         }
         visit::visit_expr_call(self, node);
@@ -535,28 +561,124 @@ impl<'ast> Visit<'ast> for CallCounter<'_> {
                     MacroTokenItem::Expr(expr) => self.visit_expr(expr),
                     MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
                     MacroTokenItem::TokenTrees(trees) => {
-                        for (idx, tt) in trees.iter().enumerate() {
-                            if let TokenTree::Ident(ident) = tt
-                                && ident == self.callee
-                            {
-                                let preceded_by_fn = idx > 0
-                                    && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
-                                let followed_by_parens = matches!(
-                                    trees.get(idx + 1),
-                                    Some(TokenTree::Group(g))
-                                        if g.delimiter() == Delimiter::Parenthesis
-                                );
-                                if !preceded_by_fn && followed_by_parens {
-                                    self.count += 1;
-                                }
-                            }
-                        }
+                        self.count += count_token_tree_calls(trees, self.callee);
                     }
                 }
                 ControlFlow::Continue(())
             },
         );
         visit::visit_macro(self, node);
+    }
+}
+
+pub(super) struct UnsafeBlockCallFinder<'a> {
+    pub(super) callee: &'a str,
+    pub(super) unsafe_depth: usize,
+    pub(super) found: bool,
+}
+
+impl<'ast> Visit<'ast> for UnsafeBlockCallFinder<'_> {
+    fn visit_expr_unsafe(&mut self, node: &'ast ExprUnsafe) {
+        if self.found {
+            return;
+        }
+        self.unsafe_depth += 1;
+        visit::visit_expr_unsafe(self, node);
+        self.unsafe_depth -= 1;
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if self.found {
+            return;
+        }
+        let prev = self.unsafe_depth;
+        self.unsafe_depth = 0;
+        visit::visit_item_fn(self, node);
+        self.unsafe_depth = prev;
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        if self.found {
+            return;
+        }
+        let prev = self.unsafe_depth;
+        self.unsafe_depth = 0;
+        visit::visit_impl_item_fn(self, node);
+        self.unsafe_depth = prev;
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        if self.found {
+            return;
+        }
+        let prev = self.unsafe_depth;
+        self.unsafe_depth = 0;
+        visit::visit_trait_item_fn(self, node);
+        self.unsafe_depth = prev;
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        if self.found {
+            return;
+        }
+        let prev = self.unsafe_depth;
+        self.unsafe_depth = 0;
+        visit::visit_expr_closure(self, node);
+        self.unsafe_depth = prev;
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        if self.found {
+            return;
+        }
+        if self.unsafe_depth > 0 && expr_call_matches(node, self.callee) {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+        if self.found {
+            return;
+        }
+        if self.unsafe_depth > 0 && node.method == self.callee {
+            self.found = true;
+            return;
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if self.found {
+            return;
+        }
+        let _ = walk_macro_tokens(
+            &node.tokens,
+            MacroWalkOptions {
+                parse_stmts: true,
+                fallback_chunks_and_trees: true,
+            },
+            &mut |item| {
+                match item {
+                    MacroTokenItem::Expr(expr) => self.visit_expr(expr),
+                    MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
+                    MacroTokenItem::TokenTrees(trees) => {
+                        if self.unsafe_depth > 0 && count_token_tree_calls(trees, self.callee) > 0 {
+                            self.found = true;
+                        }
+                    }
+                }
+                if self.found {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        );
+        if !self.found {
+            visit::visit_macro(self, node);
+        }
     }
 }
 
