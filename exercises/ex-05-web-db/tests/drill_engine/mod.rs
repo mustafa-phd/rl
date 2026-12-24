@@ -2,7 +2,7 @@
 //!
 //! مفصول عن `src/lib.rs` وخالٍ تمامًا من أي حلول مرجعية للتدريبات.
 
-use ex_guard_kit::{DrillContract, ParsedSource};
+use ex_guard_kit::{DrillContract, DrillSuite, ParsedSource};
 
 /// يبني عقد التحقق التصريحي لملف تدريب معيّن من المستوى 5.
 pub fn drill_contract(file_name: &str) -> DrillContract {
@@ -188,9 +188,24 @@ pub fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<
     drill_contract(file_name).verify(raw_src)
 }
 
+/// غلاف توافق خلفي لاستدعاء الفحوصات الذاتية لعقود التدريبات من اختبارات الصيانة.
+#[allow(dead_code)]
+pub fn assert_drill_harness_self_checks() {
+    let suite = DrillSuite::new("ex05_web_db_self_check", env!("CARGO_MANIFEST_DIR"))
+        .add_lib_with_driver("01_sealed_auth_typestate.rs", "drill_01", true, "")
+        .with_contract(drill_contract("01_sealed_auth_typestate.rs"))
+        .add_lib_with_driver("02_send_sync_app_state.rs", "drill_02", true, "")
+        .with_contract(drill_contract("02_send_sync_app_state.rs"))
+        .add_lib_with_driver("03_oneshot_idempotency_lease.rs", "drill_03", true, "")
+        .with_contract(drill_contract("03_oneshot_idempotency_lease.rs"))
+        .add_lib_with_driver("04_hrtb_from_row_lifetime.rs", "drill_04", true, "")
+        .with_contract(drill_contract("04_hrtb_from_row_lifetime.rs"));
+    assert_drill_contract_self_checks(&suite);
+}
+
 /// فحص ذاتي لحارس التدريبات بعيّنات تركيبية مجرّدة لا تنتمي لمجال التدريبات،
 /// للتحقق من دقة التحليل عبر `ex_guard_kit::ParsedSource` ورفض القوالب الفارغة والتحايلات.
-pub fn assert_drill_harness_self_checks() {
+pub fn assert_drill_contract_self_checks(suite: &DrillSuite) {
     let synthetic = r##"
 struct SampleWidget {
     label: &'static str,
@@ -219,24 +234,38 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     assert!(alpha.has_int_literal(42));
     assert!(parsed.fn_body("missing_fn").is_none());
 
-    let all_drills = [
-        "01_sealed_auth_typestate.rs",
-        "02_send_sync_app_state.rs",
-        "03_oneshot_idempotency_lease.rs",
-        "04_hrtb_from_row_lifetime.rs",
-    ];
-    for drill in all_drills {
-        assert!(
-            verify_drill_source_invariants(drill, "fn main() {}").is_err(),
-            "self-check: empty fn main() {{}} must be rejected for {drill}"
-        );
-        assert!(
-            verify_drill_source_invariants(drill, "#![crate_type = \"lib\"]").is_err(),
-            "self-check: empty lib stub must be rejected for {drill}"
-        );
-    }
-
-    let plain_usize_bypass = r#"
+    suite.assert_contract_self_checks(&[
+        (
+            "01_sealed_auth_typestate.rs",
+            "pub fields on AuthToken",
+            r#"
+        pub mod auth_gate {
+            use std::marker::PhantomData;
+            mod sealed { pub trait Sealed {} }
+            pub trait TokenState: sealed::Sealed {}
+            pub struct Unverified(());
+            pub struct Verified(());
+            pub struct AuthToken<S: TokenState> {
+                pub subject: String,
+                pub jti: String,
+                pub _state: PhantomData<fn() -> S>,
+            }
+        }
+        pub fn protected_billing_handler(_token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
+            todo!()
+        }
+        pub fn authorize_and_bill(
+            _raw: auth_gate::AuthToken<auth_gate::Unverified>,
+            _revoked: &[&str],
+        ) -> Result<String, &'static str> {
+            todo!()
+        }
+    "#,
+        ),
+        (
+            "02_send_sync_app_state.rs",
+            "plain mutable usize bypass",
+            r#"
         pub struct AppState { in_flight: usize }
         impl AppState {
             pub fn new() -> Self { todo!() }
@@ -245,13 +274,12 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         }
         pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
         pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
-    "#;
-    assert!(
-        verify_drill_source_invariants("02_send_sync_app_state.rs", plain_usize_bypass).is_err(),
-        "self-check: plain mutable usize bypass must be rejected for 02_send_sync_app_state.rs"
-    );
-
-    let string_decoy_bypass = r##"
+    "#,
+        ),
+        (
+            "02_send_sync_app_state.rs",
+            "string decoy AppState bypass",
+            r##"
         const DECOY: &str = "struct AppState { in_flight: AtomicUsize }";
         pub struct AppState { in_flight: usize }
         impl AppState {
@@ -259,13 +287,12 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         }
         pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
         pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
-    "##;
-    assert!(
-        verify_drill_source_invariants("02_send_sync_app_state.rs", string_decoy_bypass).is_err(),
-        "self-check: string decoy AppState bypass must be rejected for 02_send_sync_app_state.rs"
-    );
-
-    let mod_decoy_bypass = r#"
+    "##,
+        ),
+        (
+            "02_send_sync_app_state.rs",
+            "mod decoy build_mounted_state bypass",
+            r#"
         pub struct AppState { in_flight: AtomicUsize }
         impl AppState {
             pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); }
@@ -278,11 +305,73 @@ fn alpha_demo<T: Default>(input: T) -> usize {
             }
         }
         pub fn build_mounted_state() {}
-    "#;
-    assert!(
-        verify_drill_source_invariants("02_send_sync_app_state.rs", mod_decoy_bypass).is_err(),
-        "self-check: mod decoy build_mounted_state bypass must be rejected for 02_send_sync_app_state.rs"
-    );
+    "#,
+        ),
+        (
+            "02_send_sync_app_state.rs",
+            "decoy AtomicUsize AppState",
+            r#"
+        mod decoy { struct AppState { in_flight: AtomicUsize } }
+        pub struct AppState { in_flight: usize }
+        impl AppState { pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); } }
+        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
+        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
+    "#,
+        ),
+        (
+            "02_send_sync_app_state.rs",
+            "real let mut state bypass",
+            "struct AppState { in_flight: AtomicUsize } fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() } fn main() { let mut state: AppState = mount_shared_state(todo!()); let _ = state.in_flight.fetch_add(todo!()); assert_eq!(0, 0); }",
+        ),
+        (
+            "03_oneshot_idempotency_lease.rs",
+            "borrowed complete parameter",
+            r#"
+            pub struct IdempotencyLease;
+            pub struct MiniIdemStore;
+            impl MiniIdemStore {
+                pub fn begin(&self) -> IdempotencyLease { todo!() }
+                pub fn complete(&mut self, _lease: &IdempotencyLease) { todo!() }
+                pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
+            }
+            pub fn process_payment(store: &mut MiniIdemStore) {
+                let _ = store.begin();
+                store.complete(todo!());
+                store.abort(todo!());
+            }
+            "#,
+        ),
+        (
+            "03_oneshot_idempotency_lease.rs",
+            "borrowed abort parameter",
+            r#"
+            pub struct IdempotencyLease;
+            pub struct MiniIdemStore;
+            impl MiniIdemStore {
+                pub fn begin(&self) -> IdempotencyLease { todo!() }
+                pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
+                pub fn abort(&mut self, _lease: &IdempotencyLease) { todo!() }
+            }
+            pub fn process_payment(store: &mut MiniIdemStore) {
+                let _ = store.begin();
+                store.complete(todo!());
+                store.abort(todo!());
+            }
+            "#,
+        ),
+        (
+            "04_hrtb_from_row_lifetime.rs",
+            "non-T associated call",
+            r#"
+        pub trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }
+        pub struct UserRow;
+        pub fn fetch_one<T: for<'r> FromRow<'r>>(_raw: &[u8]) -> Option<T> {
+            let _ = Other::from_row(todo!());
+            todo!()
+        }
+    "#,
+        ),
+    ]);
 
     // التحقق من قبول الترتيبات الاصطلاحية الصالحة لقيد `Send + Sync + 'static` في التدريب 02
     for valid_sig in [
@@ -313,50 +402,6 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         );
     }
 
-    // رفض جعل حقول AuthToken عامة في التدريب 01
-    let drill01_pub_field_bypass = r#"
-        pub mod auth_gate {
-            use std::marker::PhantomData;
-            mod sealed { pub trait Sealed {} }
-            pub trait TokenState: sealed::Sealed {}
-            pub struct Unverified(());
-            pub struct Verified(());
-            pub struct AuthToken<S: TokenState> {
-                pub subject: String,
-                pub jti: String,
-                pub _state: PhantomData<fn() -> S>,
-            }
-        }
-        pub fn protected_billing_handler(_token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
-            todo!()
-        }
-        pub fn authorize_and_bill(
-            _raw: auth_gate::AuthToken<auth_gate::Unverified>,
-            _revoked: &[&str],
-        ) -> Result<String, &'static str> {
-            todo!()
-        }
-    "#;
-    assert!(
-        verify_drill_source_invariants("01_sealed_auth_typestate.rs", drill01_pub_field_bypass)
-            .is_err(),
-        "self-check: pub fields on AuthToken must be rejected for 01_sealed_auth_typestate.rs"
-    );
-
-    // رفض البنية التمويهية لـ AppState في التدريب 02
-    let drill02_decoy_app_state = r#"
-        mod decoy { struct AppState { in_flight: AtomicUsize } }
-        pub struct AppState { in_flight: usize }
-        impl AppState { pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); } }
-        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
-        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
-    "#;
-    assert!(
-        verify_drill_source_invariants("02_send_sync_app_state.rs", drill02_decoy_app_state)
-            .is_err(),
-        "self-check: decoy AtomicUsize AppState must be rejected for 02_send_sync_app_state.rs"
-    );
-
     // قبول UFCS `<T as FromRow>::from_row` وكذلك `T::from_row` في التدريب 04
     for call_expr in ["T::from_row(todo!())", "<T as FromRow>::from_row(todo!())"] {
         let sample = format!(
@@ -374,19 +419,6 @@ fn alpha_demo<T: Default>(input: T) -> usize {
             "self-check: valid Drill 04 associated call must pass: {call_expr}"
         );
     }
-
-    let drill04_wrong_call = r#"
-        pub trait FromRow<'r>: Sized { fn from_row(raw: &'r str) -> Option<Self>; }
-        pub struct UserRow;
-        pub fn fetch_one<T: for<'r> FromRow<'r>>(_raw: &[u8]) -> Option<T> {
-            let _ = Other::from_row(todo!());
-            todo!()
-        }
-    "#;
-    assert!(
-        verify_drill_source_invariants("04_hrtb_from_row_lifetime.rs", drill04_wrong_call).is_err(),
-        "self-check: non-T associated call must be rejected for 04_hrtb_from_row_lifetime.rs"
-    );
 
     // فحوص سلبية: الرموز المستهدفة داخل سلاسل نصية ("...", r#"..."#, c"...") لا تُعدّ شيفرة حقيقية
     for lit_42 in ["\"42\"", "r#\"42\"#", "c\"42\""] {
@@ -411,49 +443,7 @@ fn alpha_demo<T: Default>(input: T) -> usize {
             "self-check: string literal {lit_mut} must not trigger false-positive let mut state rejection"
         );
     }
-    let real_let_mut_state = "struct AppState { in_flight: AtomicUsize } fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() } fn main() { let mut state: AppState = mount_shared_state(todo!()); let _ = state.in_flight.fetch_add(todo!()); assert_eq!(0, 0); }";
-    assert!(
-        verify_drill_source_invariants("02_send_sync_app_state.rs", real_let_mut_state).is_err(),
-        "self-check: real `let mut state` must be rejected for 02_send_sync_app_state.rs"
-    );
 
-    // التحقق من رفض تمرير `&IdempotencyLease` بدل امتلاك التذكرة في التدريب 03
-    drill_contract("03_oneshot_idempotency_lease.rs").assert_rejects_bypasses(&[
-        (
-            "borrowed complete parameter",
-            r#"
-            pub struct IdempotencyLease;
-            pub struct MiniIdemStore;
-            impl MiniIdemStore {
-                pub fn begin(&self) -> IdempotencyLease { todo!() }
-                pub fn complete(&mut self, _lease: &IdempotencyLease) { todo!() }
-                pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
-            }
-            pub fn process_payment(store: &mut MiniIdemStore) {
-                let _ = store.begin();
-                store.complete(todo!());
-                store.abort(todo!());
-            }
-            "#,
-        ),
-        (
-            "borrowed abort parameter",
-            r#"
-            pub struct IdempotencyLease;
-            pub struct MiniIdemStore;
-            impl MiniIdemStore {
-                pub fn begin(&self) -> IdempotencyLease { todo!() }
-                pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
-                pub fn abort(&mut self, _lease: &IdempotencyLease) { todo!() }
-            }
-            pub fn process_payment(store: &mut MiniIdemStore) {
-                let _ = store.begin();
-                store.complete(todo!());
-                store.abort(todo!());
-            }
-            "#,
-        ),
-    ]);
     let drill03_owned_lease_fragment = r#"
         pub struct IdempotencyLease;
         pub struct MiniIdemStore;

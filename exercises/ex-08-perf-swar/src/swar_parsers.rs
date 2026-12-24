@@ -147,7 +147,7 @@ mod tests {
         }
 
         // فحص ثوابت المصدر: منع الالتفاف بحلقة بايت ببايت أو تحويل word إلى مصفوفة بايتات داخل delim_pair_mask_u64
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let parsed = parsed_swar_parsers_source();
         let body = parsed
             .fn_body("delim_pair_mask_u64")
             .expect("يجب أن تبقى الدالة delim_pair_mask_u64 معرّفة في swar_parsers.rs");
@@ -179,7 +179,7 @@ mod tests {
             );
         }
 
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let parsed = parsed_swar_parsers_source();
         let body = parsed
             .fn_body("prefix_or_u8")
             .expect("يجب أن تبقى الدالة prefix_or_u8 معرّفة في swar_parsers.rs");
@@ -208,7 +208,7 @@ mod tests {
 
         assert_eq!(count_structural_commas(br##"{"a":"#{,}"},-1,-2"##), 2);
 
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let parsed = parsed_swar_parsers_source();
         let body = parsed
             .fn_body("count_structural_commas")
             .expect("يجب أن تبقى الدالة count_structural_commas معرّفة في swar_parsers.rs");
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(comment_span_mask_u64(0, 0, &mut full_carry), u64::MAX);
         assert_eq!(full_carry, 1);
 
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let parsed = parsed_swar_parsers_source();
         let body = parsed
             .fn_body("comment_span_mask_u64")
             .expect("يجب أن تبقى الدالة comment_span_mask_u64 معرّفة في swar_parsers.rs");
@@ -268,6 +268,10 @@ mod tests {
             !body.has_loop(),
             "يُمنع استخدام حلقة (`for`/`while`/`loop`) داخل comment_span_mask_u64؛ نفّذها بلا تفرّع"
         );
+    }
+
+    fn parsed_swar_parsers_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("swar_parsers.rs"))
     }
 
     fn reference_is_rfc9110_tchar(b: u8) -> bool {
@@ -329,7 +333,7 @@ mod tests {
         }
 
         // فحص ثوابت المصدر: منع دوال is_ascii* القياسية واشتراط جدولَي Nibble ومسار SWAR ذي 64-بت
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("swar_parsers.rs"));
+        let parsed = parsed_swar_parsers_source();
         for forbidden_helper in [
             "is_ascii_alphanumeric",
             "is_ascii_alphabetic",

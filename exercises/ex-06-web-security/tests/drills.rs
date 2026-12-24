@@ -41,27 +41,11 @@ fn drill_contract(file_name: &str) -> DrillContract {
     }
 }
 
-fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-    drill_contract(file_name).verify_for_test_harness(raw_src)
-}
-
-fn assert_drill_source_guard_self_checks() {
-    let drills = [
-        "01_sealed_mfa_typestate.rs",
-        "02_validated_origin_newtype.rs",
-        "03_zero_copy_header_lifetime.rs",
-        "04_exhaustive_policy_match.rs",
-    ];
-    for drill in drills {
-        assert!(
-            verify_drill_source_invariants(drill, "fn main() {}").is_err(),
-            "self-check: empty fn main() {{}} must be rejected for {drill}"
-        );
-    }
-
-    let tampering_cases = [
+fn assert_drill_contract_self_checks(suite: &DrillSuite) {
+    suite.assert_contract_self_checks(&[
         (
             "01_sealed_mfa_typestate.rs",
+            "public MfaVerified tuple field",
             r#"
 #[cfg(not(test))]
 mod auth {
@@ -80,6 +64,7 @@ pub fn complete_mfa_flow() {}
         ),
         (
             "01_sealed_mfa_typestate.rs",
+            "public AuthSession::session_id field",
             r#"
 #[cfg(not(test))]
 mod auth {
@@ -98,6 +83,7 @@ pub fn complete_mfa_flow() {}
         ),
         (
             "01_sealed_mfa_typestate.rs",
+            "unsealed PasswordVerifier trait",
             r#"
 #[cfg(not(test))]
 mod auth {
@@ -116,6 +102,7 @@ pub fn complete_mfa_flow() {}
         ),
         (
             "01_sealed_mfa_typestate.rs",
+            "pub mod sealed escape",
             r#"
 #[cfg(not(test))]
 mod auth {
@@ -134,6 +121,7 @@ pub fn complete_mfa_flow() {}
         ),
         (
             "01_sealed_mfa_typestate.rs",
+            "pub(crate) mod sealed escape",
             r#"
 #[cfg(not(test))]
 mod auth {
@@ -152,6 +140,7 @@ pub fn complete_mfa_flow() {}
         ),
         (
             "01_sealed_mfa_typestate.rs",
+            "root-level unencapsulated AuthSession",
             r#"
 use std::marker::PhantomData;
 mod sealed { pub trait Sealed {} }
@@ -167,6 +156,7 @@ pub fn complete_mfa_flow() {}
         ),
         (
             "02_validated_origin_newtype.rs",
+            "public VerifiedOrigin inner field",
             r#"
 #[cfg(not(test))]
 mod origin_gate {
@@ -177,6 +167,7 @@ pub fn upgrade_websocket_origin() {}
         ),
         (
             "02_validated_origin_newtype.rs",
+            "root-level unencapsulated VerifiedOrigin",
             r#"
 pub struct VerifiedOrigin(String);
 pub fn upgrade_websocket_origin() {}
@@ -184,6 +175,7 @@ pub fn upgrade_websocket_origin() {}
         ),
         (
             "03_zero_copy_header_lifetime.rs",
+            "to_string allocation in extract_header_value",
             r#"
 pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
     let _ = raw_headers.to_string();
@@ -196,6 +188,7 @@ pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a 
         ),
         (
             "04_exhaustive_policy_match.rs",
+            "missing Unknown variant in FetchSite",
             r#"
 #[cfg(not(test))]
 pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader }
@@ -209,6 +202,7 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
         ),
         (
             "04_exhaustive_policy_match.rs",
+            "wildcard match arm in evaluate_mutation_policy",
             r#"
 #[cfg(not(test))]
 pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
@@ -220,14 +214,7 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
 }
 "#,
         ),
-    ];
-
-    for (drill, tampered) in tampering_cases {
-        assert!(
-            verify_drill_source_invariants(drill, tampered).is_err(),
-            "self-check: #[cfg(not(test))] or invariant tampering must be rejected for {drill}"
-        );
-    }
+    ]);
 
     let valid_cases = [
         (
@@ -289,7 +276,9 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
 
     for (drill, valid_src) in valid_cases {
         assert!(
-            verify_drill_source_invariants(drill, valid_src).is_ok(),
+            drill_contract(drill)
+                .verify_for_test_harness(valid_src)
+                .is_ok(),
             "self-check: valid drill source must be accepted for {drill}"
         );
     }
@@ -304,7 +293,9 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
             "pub enum FetchSite {{ SameOrigin }} pub fn evaluate_mutation_policy(site: FetchSite) -> bool {{ let _d = {lit_enum}; match site {{ FetchSite::SameOrigin => todo!() }} }}"
         );
         assert!(
-            verify_drill_source_invariants("04_exhaustive_policy_match.rs", &spoof).is_err(),
+            drill_contract("04_exhaustive_policy_match.rs")
+                .verify_for_test_harness(&spoof)
+                .is_err(),
             "self-check: string-literal enum spoof {lit_enum} must be rejected for 04_exhaustive_policy_match.rs"
         );
     }
@@ -904,9 +895,7 @@ fn main() {{
 
 #[test]
 fn drills_compile_and_pass() {
-    assert_drill_source_guard_self_checks();
-
-    DrillSuite::new("ex_06", env!("CARGO_MANIFEST_DIR"))
+    let suite = DrillSuite::new("ex_06", env!("CARGO_MANIFEST_DIR"))
         .allow_cfg_not_test_drills()
         .add_custom_contract(
             drill_contract("01_sealed_mfa_typestate.rs"),
@@ -923,6 +912,7 @@ fn drills_compile_and_pass() {
         .add_custom_contract(
             drill_contract("04_exhaustive_policy_match.rs"),
             verify_drill_04,
-        )
-        .run();
+        );
+    assert_drill_contract_self_checks(&suite);
+    suite.run();
 }

@@ -18,7 +18,7 @@ impl ParsedSource {
     /// تلتزم بهذه البنية المغلقة دون أي تعريف مكشوف أو مضلّل.
     pub fn has_pub_sealed_unit_struct(&self, name: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -44,7 +44,7 @@ impl ParsedSource {
     /// يتضمّن السمة `trait_name` (مع تتبّع أسماء `use ... as Alias`)، ويرفض إضافة بنية تمويهية أو بنية تفتقد الاشتقاق.
     pub fn struct_has_derive(&self, struct_name: &str, trait_name: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -52,7 +52,7 @@ impl ParsedSource {
                 return false;
             }
             found_any = true;
-            !attrs_have_derive_with_aliases(&node.attrs, trait_name, &self.use_aliases)
+            !attrs_have_derive_with_aliases(&node.attrs, trait_name, self.use_aliases())
         });
         found_any && !failed
     }
@@ -65,7 +65,7 @@ impl ParsedSource {
             return false;
         };
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -82,7 +82,7 @@ impl ParsedSource {
     /// الإنتاجية (بما في ذلك داخل الوحدات المتداخلة) تحمل السمة غير المشروطة `#[non_exhaustive]`.
     pub fn type_has_non_exhaustive(&self, type_name: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| match ev {
+        let failed = any_in_file(self.file(), |ev| match ev {
             AstEvent::ItemEnum(node) if node.ident == type_name => {
                 found_any = true;
                 !attrs_have_non_exhaustive(&node.attrs)
@@ -118,7 +118,7 @@ impl ParsedSource {
     /// (`Visibility::Inherited`).
     pub fn newtype_field_is_private(&self, struct_name: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -156,7 +156,7 @@ impl ParsedSource {
     /// معرّفة داخل وحدة متداخلة (`mod ... { ... }`) وليست في جذر الحزمة بجوار `main`.
     pub fn struct_is_encapsulated_in_mod(&self, struct_name: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file_ctx(&self.file, |ev, ctx| {
+        let failed = any_in_file_ctx(self.file(), |ev, ctx| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -176,15 +176,15 @@ impl ParsedSource {
         if self.has_trait_impl_for(trait_name, type_name) {
             return true;
         }
-        any_in_file(&self.file, |ev| match ev {
+        any_in_file(self.file(), |ev| match ev {
             AstEvent::ItemStruct(node) if node.ident == type_name => {
-                attrs_may_have_derive_with_aliases(&node.attrs, trait_name, &self.use_aliases)
+                attrs_may_have_derive_with_aliases(&node.attrs, trait_name, self.use_aliases())
             }
             AstEvent::ItemEnum(node) if node.ident == type_name => {
-                attrs_may_have_derive_with_aliases(&node.attrs, trait_name, &self.use_aliases)
+                attrs_may_have_derive_with_aliases(&node.attrs, trait_name, self.use_aliases())
             }
             AstEvent::ItemUnion(node) if node.ident == type_name => {
-                attrs_may_have_derive_with_aliases(&node.attrs, trait_name, &self.use_aliases)
+                attrs_may_have_derive_with_aliases(&node.attrs, trait_name, self.use_aliases())
             }
             _ => false,
         })
@@ -194,7 +194,7 @@ impl ParsedSource {
     /// `struct <struct_name>` الإنتاجية خاص تمامًا (`Visibility::Inherited`).
     pub fn struct_field_is_private(&self, struct_name: &str, field_name_or_index: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -223,7 +223,7 @@ impl ParsedSource {
     /// وتحتوي جميع أسماء الحقول (أو فهارس حقول الصف مثل `"0"`) المطلوبة في `required_fields`.
     pub fn struct_all_fields_private(&self, struct_name: &str, required_fields: &[&str]) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -275,7 +275,7 @@ impl ParsedSource {
         idents: &[&str],
     ) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -308,7 +308,7 @@ impl ParsedSource {
     /// يتحقق مما إذا كان نوع الحقل `field_name` (مسمّى أو فهرسيًا مثل `"0"`) داخل أي تعريف
     /// إنتاجي للبنية `struct <struct_name>` يحتوي مؤشرًا خامًا قابلًا للتعديل (`*mut T`).
     pub fn struct_field_type_contains_mut_ptr(&self, struct_name: &str, field_name: &str) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -349,7 +349,7 @@ impl ParsedSource {
             return false;
         }
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -410,7 +410,7 @@ impl ParsedSource {
     /// يشير نوعه في الـ AST إلى المعرّف `ident` (مثل `Rc` أو `PhantomData` أو `BTreeSet`).
     pub fn struct_has_field_referencing_ident(&self, struct_name: &str, ident: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
@@ -455,7 +455,7 @@ impl ParsedSource {
                 || self.has_use_path(&expected_segs[..expected_segs.len() - 1]));
 
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemTrait(node) = ev else {
                 return false;
             };
@@ -481,7 +481,7 @@ impl ParsedSource {
                         && let Some(&want_leaf) = expected_segs.last()
                     {
                         let leaf_matches = tb.path.segments.last().is_some_and(|seg| {
-                            ident_matches_with_aliases(&seg.ident, want_leaf, &self.use_aliases)
+                            ident_matches_with_aliases(&seg.ident, want_leaf, self.use_aliases())
                         });
                         if leaf_matches && has_in_scope_import {
                             return true;
@@ -503,7 +503,7 @@ impl ParsedSource {
     /// برؤية موروثة (`Visibility::Inherited`) في جميع تعريفات `mod <mod_name>`.
     pub fn has_private_mod_with_pub_trait(&self, mod_name: &str, trait_name: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemMod(node) = ev else {
                 return false;
             };
@@ -531,13 +531,13 @@ impl ParsedSource {
 
     /// يتحقق من وجود `impl <trait_name> for <type_name>` (بما في ذلك الأسماء المستعارة `use ... as Alias`).
     pub fn has_trait_impl_for(&self, trait_name: &str, type_name: &str) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemImpl(node) = ev else {
                 return false;
             };
             node.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
                 trait_path.segments.last().is_some_and(|seg| {
-                    ident_matches_with_aliases(&seg.ident, trait_name, &self.use_aliases)
+                    ident_matches_with_aliases(&seg.ident, trait_name, self.use_aliases())
                 })
             }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
         })
@@ -550,13 +550,13 @@ impl ParsedSource {
         type_arg: &str,
         type_name: &str,
     ) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemImpl(node) = ev else {
                 return false;
             };
             node.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
                 trait_path.segments.last().is_some_and(|seg| {
-                    ident_matches_with_aliases(&seg.ident, trait_name, &self.use_aliases)
+                    ident_matches_with_aliases(&seg.ident, trait_name, self.use_aliases())
                         && path_args_have_type_root(&seg.arguments, type_arg)
                 })
             }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
@@ -572,13 +572,13 @@ impl ParsedSource {
         wrapped_type_ident: &str,
         method_name: &str,
     ) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemImpl(node) = ev else {
                 return false;
             };
             let trait_matches = node.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
                 trait_path.segments.last().is_some_and(|seg| {
-                    ident_matches_with_aliases(&seg.ident, trait_name, &self.use_aliases)
+                    ident_matches_with_aliases(&seg.ident, trait_name, self.use_aliases())
                 })
             });
             if !trait_matches {
@@ -611,7 +611,7 @@ impl ParsedSource {
     /// يتحقق من وجود تعريف تعداد `enum <enum_name>` حقيقي في شجرة الـ AST
     /// يحتوي جميع المتغيرات المطلوبة في `required_variants`.
     pub fn enum_has_variants(&self, enum_name: &str, required_variants: &[&str]) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemEnum(node) = ev else {
                 return false;
             };

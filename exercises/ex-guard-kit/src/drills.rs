@@ -36,7 +36,7 @@ const DRILL_RUSTC_LINT_FLAGS: &[&str] = &[
     "rust_2024_compatibility",
 ];
 
-fn check_forbidden_lint_suppressions(parsed: &ParsedSource) -> Result<(), String> {
+pub(crate) fn check_forbidden_lint_suppressions(parsed: &ParsedSource) -> Result<(), String> {
     for &lint in FORBIDDEN_BLANKET_LINTS {
         if parsed.has_allow_lint(lint) {
             return Err(format!(
@@ -47,7 +47,7 @@ fn check_forbidden_lint_suppressions(parsed: &ParsedSource) -> Result<(), String
     Ok(())
 }
 
-fn check_forbidden_drill_directives(parsed: &ParsedSource) -> Result<(), String> {
+pub(crate) fn check_forbidden_drill_directives(parsed: &ParsedSource) -> Result<(), String> {
     if let Some(directive) = parsed.forbidden_file_inclusion_directive() {
         return Err(format!(
             "انتهاك حارس تضمين الملفات: يُمنع استخدام `{directive}` داخل ملفات التدريب لمنع تهريب شيفرة خارجية خارج نطاق الفحص البنيوي."
@@ -379,6 +379,47 @@ impl DrillSuite {
         }
 
         failures
+    }
+
+    /// ينفّذ الفحوص الذاتية الموحّدة لجميع عقود [`DrillContract`] المسجّلة داخل المجموعة:
+    /// يتحقق تلقائيًا من مصفوفة التحايلات القياسية (`assert_baseline_bypasses`) لكل عقد مسجّل،
+    /// ثم يتحقق من جميع طفرات التحايل الخاصة بالمختبر `(file_name, description, mutated_src)`.
+    pub fn assert_contract_self_checks(&self, extra_bypasses: &[(&str, &str, &str)]) {
+        assert!(
+            !self.contracts.is_empty(),
+            "فشل الفحص الذاتي لمجموعة `{}`: لم يُسجَّل أي عقد `DrillContract` داخل `DrillSuite`.",
+            self.crate_label
+        );
+
+        for contract in &self.contracts {
+            contract.assert_baseline_bypasses_with_policy(self.allow_cfg_not_test);
+        }
+
+        for &(file_name, desc, mutated_src) in extra_bypasses {
+            let matching: Vec<&DrillContract> = self
+                .contracts
+                .iter()
+                .filter(|c| c.file_label() == file_name)
+                .collect();
+            assert!(
+                !matching.is_empty(),
+                "فشل الفحص الذاتي لمجموعة `{}`: لا يوجد عقد `DrillContract` مسجّل للملف `{file_name}` عند فحص ({desc}).",
+                self.crate_label
+            );
+
+            let rejected = matching.iter().any(|contract| {
+                if self.allow_cfg_not_test {
+                    contract.verify_for_test_harness(mutated_src).is_err()
+                } else {
+                    contract.verify(mutated_src).is_err()
+                }
+            });
+            assert!(
+                rejected,
+                "فشل الفحص الذاتي للعقد `{file_name}` في مجموعة `{}`: كان يجب رفض محاولة التحايل ({desc}).",
+                self.crate_label
+            );
+        }
     }
 
     /// ينفّذ جميع التدريبات ويذعر برسالة عربية واضحة إذا بقي أي تدريب غير مُصلَح.

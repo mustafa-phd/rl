@@ -286,12 +286,7 @@ mod tests {
     }
 
     fn read_milestone_parsed() -> ex_guard_kit::ParsedSource {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("milestone.rs");
-        let raw_src =
-            std::fs::read_to_string(&path).expect("قراءة src/milestone.rs للتحقق من التفويض");
-        ex_guard_kit::ParsedSource::parse_or_panic(&raw_src)
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("milestone.rs"))
     }
 
     const ALLOWED_READ: SeccompData = SeccompData {
@@ -301,8 +296,7 @@ mod tests {
 
     #[test]
     fn milestone_lockdown_and_packet_filtering_integrate_seccomp_xdp_and_fixed_buf() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
-            .expect("milestone.rs must parse cleanly");
+        let ast = read_milestone_parsed();
         ast.assert_non_exhaustive("src/milestone.rs", &["GateError"])
             .expect("حارس #[non_exhaustive] على GateError");
 
