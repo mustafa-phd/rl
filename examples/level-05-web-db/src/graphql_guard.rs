@@ -14,6 +14,8 @@ pub use graphql_guard_primitives::{
     validate_graphql_document_with_variables, validate_selection_tree,
 };
 
+const LINEAR_MISSING_DEDUP_LIMIT: usize = 16;
+
 /// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + كاش داخل الطلب لمنع N+1).
 pub struct RequestBatchLoader<K, V, F> {
     cache: HashMap<K, Option<V>>,
@@ -24,7 +26,6 @@ pub struct RequestBatchLoader<K, V, F> {
 impl<K, V, F> RequestBatchLoader<K, V, F>
 where
     K: Eq + Hash + Clone,
-    V: Clone,
     F: FnMut(&[K]) -> HashMap<K, V>,
 {
     /// ينشئ `DataLoader` جديدًا معزولًا لطلب HTTP/GraphQL واحد (لا يُشارَك بين المستخدمين!).
@@ -36,13 +37,36 @@ where
         }
     }
 
-    /// يجلب مجموعة مفاتيح مع إزالة التكرار والكاش الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
-    pub fn load_many(&mut self, keys: &[K]) -> Vec<Option<V>> {
-        let mut missing = Vec::new();
-        let mut seen_missing: HashSet<&K> = HashSet::new();
-        for key in keys {
-            if !self.cache.contains_key(key) && seen_missing.insert(key) {
+    /// يضمن تخزين جميع المفاتيح المطلوبة في الكاش بمسار سريع صفري التخصيص عند تحقق الإصابة الكاملة (100% cache hit)،
+    /// مع فحص خطي صغير للمفاتيح المفقودة قبل الانسكاب إلى `HashSet`.
+    fn ensure_cached(&mut self, keys: &[K]) {
+        let Some(first_miss_idx) = keys.iter().position(|k| !self.cache.contains_key(k)) else {
+            return;
+        };
+
+        let tail = &keys[first_miss_idx..];
+        let mut missing: Vec<K> = Vec::new();
+        let mut seen_missing: Option<HashSet<&K>> = None;
+
+        for (idx, key) in tail.iter().enumerate() {
+            if self.cache.contains_key(key) {
+                continue;
+            }
+            if let Some(seen) = seen_missing.as_mut() {
+                if seen.insert(key) {
+                    missing.push(key.clone());
+                }
+            } else if !missing.iter().any(|existing| existing == key) {
                 missing.push(key.clone());
+                if missing.len() >= LINEAR_MISSING_DEDUP_LIMIT {
+                    let mut set = HashSet::with_capacity(missing.len() * 2);
+                    for prev in &tail[..=idx] {
+                        if !self.cache.contains_key(prev) {
+                            set.insert(prev);
+                        }
+                    }
+                    seen_missing = Some(set);
+                }
             }
         }
 
@@ -54,15 +78,38 @@ where
                 self.cache.insert(key, val);
             }
         }
+    }
 
-        keys.iter()
-            .map(|k| self.cache.get(k).cloned().flatten())
-            .collect()
+    /// يجلب مجموعة مفاتيح ويعيد مراجع مستعارة (`Option<&V>`) بصفر استنساخ للقيم ودون اشتراط `V: Clone`.
+    pub fn load_many_refs(&mut self, keys: &[K]) -> Vec<Option<&V>> {
+        self.ensure_cached(keys);
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            out.push(self.cache.get(k).and_then(Option::as_ref));
+        }
+        out
     }
 
     /// عدد الاستدعاءات الفعلية لقاعدة البيانات (يثبت القضاء على N+1).
     pub fn batch_calls(&self) -> usize {
         self.batch_calls
+    }
+}
+
+impl<K, V, F> RequestBatchLoader<K, V, F>
+where
+    K: Eq + Hash + Clone,
+    V: Clone,
+    F: FnMut(&[K]) -> HashMap<K, V>,
+{
+    /// يجلب مجموعة مفاتيح مع إزالة التكرار والكاش الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
+    pub fn load_many(&mut self, keys: &[K]) -> Vec<Option<V>> {
+        self.ensure_cached(keys);
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            out.push(self.cache.get(k).and_then(Option::as_ref).cloned());
+        }
+        out
     }
 }
 
@@ -244,5 +291,53 @@ mod tests {
         assert_eq!(loader.batch_calls(), 1);
         assert_eq!(key_clones.load(Ordering::Relaxed), 3);
         assert_eq!(val_clones.load(Ordering::Relaxed), 7);
+    }
+
+    #[test]
+    fn request_batch_loader_supports_non_clone_values_and_large_miss_spill() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct NonCloneRecord {
+            id: u64,
+            payload: String,
+        }
+
+        let mut loader = RequestBatchLoader::new(|ids: &[u64]| {
+            ids.iter()
+                .filter(|&&id| id % 2 == 0)
+                .map(|&id| {
+                    (
+                        id,
+                        NonCloneRecord {
+                            id,
+                            payload: format!("rec-{id}"),
+                        },
+                    )
+                })
+                .collect()
+        });
+
+        // More than LINEAR_MISSING_DEDUP_LIMIT unique misses with duplicates to exercise HashSet spill.
+        let mut batch: Vec<u64> = (0..24).collect();
+        batch.extend(0..12);
+        let refs = loader.load_many_refs(&batch);
+        assert_eq!(refs.len(), 36);
+        assert_eq!(
+            refs[0],
+            Some(&NonCloneRecord {
+                id: 0,
+                payload: "rec-0".into()
+            })
+        );
+        assert_eq!(refs[1], None);
+        assert_eq!(refs[24], refs[0]);
+        assert_eq!(loader.batch_calls(), 1);
+
+        // Second lookup is 100% cache hit (including negative-cached odd keys).
+        let hit_refs = loader.load_many_refs(&[0, 1, 2, 23]);
+        assert_eq!(hit_refs[0].map(|r| r.id), Some(0));
+        assert_eq!(hit_refs[1], None);
+        assert_eq!(hit_refs[2].map(|r| r.id), Some(2));
+        assert_eq!(hit_refs[3], None);
+        assert_eq!(loader.batch_calls(), 1);
     }
 }

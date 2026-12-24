@@ -2,7 +2,6 @@
 
 use authority_primitives::{AuthorityHost, HostHeader, ValidatedAuthority};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use thiserror::Error;
 
@@ -55,6 +54,98 @@ const UNKEYED_POISON_HEADERS: &[&str] = &[
 const STATIC_DECEPTION_EXTENSIONS: &[&str] = &[
     ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".map",
 ];
+
+const INLINE_QUERY_PARAM_CAP: usize = 8;
+
+type QueryParam<'a> = (Cow<'a, str>, Cow<'a, str>);
+
+/// مخزن مؤقت هجين لمعاملات الاستعلام المسموح بها: يخزّن حتى 8 معاملات على المكدس بصفر تخصيص
+/// كومة ثم ينسكب تلقائيًا إلى `Vec` عند تجاوز السعة.
+struct InlineQueryParams<'a> {
+    inline: [Option<QueryParam<'a>>; INLINE_QUERY_PARAM_CAP],
+    inline_len: usize,
+    heap: Vec<QueryParam<'a>>,
+}
+
+impl<'a> InlineQueryParams<'a> {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            inline: [const { None }; INLINE_QUERY_PARAM_CAP],
+            inline_len: 0,
+            heap: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.heap.is_empty() && self.inline_len == 0
+    }
+
+    fn push(&mut self, key: Cow<'a, str>, value: Cow<'a, str>) {
+        if self.heap.is_empty() && self.inline_len < INLINE_QUERY_PARAM_CAP {
+            self.inline[self.inline_len] = Some((key, value));
+            self.inline_len += 1;
+        } else {
+            if self.heap.is_empty() {
+                self.heap.reserve(INLINE_QUERY_PARAM_CAP + 4);
+                for slot in &mut self.inline[..self.inline_len] {
+                    if let Some(entry) = slot.take() {
+                        self.heap.push(entry);
+                    }
+                }
+                self.inline_len = 0;
+            }
+            self.heap.push((key, value));
+        }
+    }
+
+    fn sort_and_reject_duplicates(&mut self) -> Result<(), CacheError> {
+        if !self.heap.is_empty() {
+            self.heap.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            if self.heap.windows(2).any(|w| w[0].0 == w[1].0) {
+                return Err(CacheError::CachePolicyViolation);
+            }
+        } else if self.inline_len > 1 {
+            let active = &mut self.inline[..self.inline_len];
+            active.sort_unstable_by(|a, b| {
+                let ak = a.as_ref().map(|(k, _)| k.as_ref());
+                let bk = b.as_ref().map(|(k, _)| k.as_ref());
+                ak.cmp(&bk)
+            });
+            if active.windows(2).any(|w| {
+                w[0].as_ref().map(|(k, _)| k.as_ref()) == w[1].as_ref().map(|(k, _)| k.as_ref())
+            }) {
+                return Err(CacheError::CachePolicyViolation);
+            }
+        }
+        Ok(())
+    }
+
+    fn iter(&self) -> InlineQueryParamsIter<'_, 'a> {
+        if !self.heap.is_empty() {
+            InlineQueryParamsIter::Heap(self.heap.iter())
+        } else {
+            InlineQueryParamsIter::Inline(self.inline[..self.inline_len].iter())
+        }
+    }
+}
+
+enum InlineQueryParamsIter<'b, 'a> {
+    Inline(std::slice::Iter<'b, Option<QueryParam<'a>>>),
+    Heap(std::slice::Iter<'b, QueryParam<'a>>),
+}
+
+impl<'b, 'a> Iterator for InlineQueryParamsIter<'b, 'a> {
+    type Item = (&'b str, &'b str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Inline(it) => it.next()?.as_ref().map(|(k, v)| (k.as_ref(), v.as_ref())),
+            Self::Heap(it) => it.next().map(|(k, v)| (k.as_ref(), v.as_ref())),
+        }
+    }
+}
 
 fn percent_encoded_query_component_len(input: &str) -> usize {
     input
@@ -250,7 +341,7 @@ pub fn canonicalize_cache_key(
         }
     }
 
-    let mut canonical_params: BTreeMap<Cow<'_, str>, Cow<'_, str>> = BTreeMap::new();
+    let mut canonical_params = InlineQueryParams::new();
     if let Some(q) = req.query {
         // منع Parameter Cloaking عبر الفاصلة المنقوطة `;` أو حقن `#` وأحرف التحكم
         if q.contains(';') || q.contains('#') || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -285,14 +376,13 @@ pub fn canonicalize_cache_key(
             {
                 return Err(CacheError::CachePolicyViolation);
             }
-            if policy.allowed_query_params.contains(&decoded_k.as_ref())
-                && canonical_params.insert(decoded_k, decoded_v).is_some()
-            {
-                // رفض تكرار نفس المعامل بعد فك الترميز (HTTP Parameter Pollution)
-                return Err(CacheError::CachePolicyViolation);
+            if policy.allowed_query_params.contains(&decoded_k.as_ref()) {
+                canonical_params.push(decoded_k, decoded_v);
             }
         }
     }
+    // ترتيب المعاملات ورفض تكرار نفس المفتاح بعد فك الترميز (HTTP Parameter Pollution)
+    canonical_params.sort_and_reject_duplicates()?;
 
     let query_len = if canonical_params.is_empty() {
         0
@@ -746,6 +836,62 @@ mod tests {
             )
             .unwrap(),
             "GET http://api.example.com:443/items"
+        );
+    }
+
+    #[test]
+    fn canonicalize_cache_key_spills_above_inline_cap_and_rejects_hpp_duplicates() {
+        let policy = CacheKeyPolicy {
+            allowed_query_params: &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
+            sensitive_prefixes: &[],
+            trusted_proxy: false,
+        };
+        let base = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "api.example.com",
+            path: "/items",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+
+        // 10 allowed params spill past the 8-slot inline buffer and sort deterministically.
+        let spilled = canonicalize_cache_key(
+            &CacheKeyRequest {
+                query: Some("j=10&i=9&h=8&g=7&f=6&e=5&d=4&c=3&b=2&a=1&utm=drop"),
+                ..base
+            },
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(
+            spilled,
+            "GET https://api.example.com/items?a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10"
+        );
+
+        // Inline duplicate (including percent-encoded alias `%61` == `a`) is rejected.
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some("b=2&a=1&%61=3"),
+                    ..base
+                },
+                &policy,
+            ),
+            Err(CacheError::CachePolicyViolation)
+        );
+
+        // Spilled duplicate (>8 params) is rejected.
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some("j=10&i=9&h=8&g=7&f=6&e=5&d=4&c=3&b=2&a=1&%6a=99"),
+                    ..base
+                },
+                &policy,
+            ),
+            Err(CacheError::CachePolicyViolation)
         );
     }
 }
