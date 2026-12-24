@@ -29,7 +29,8 @@ for line in reader.lines() {
     }
 }
 assert_eq!(matched, 2);
-println!("matched={matched}"); // matched=2
+println!("matched={matched}");
+// matched=2
 ```
 
 الآن نُعمّم الفكرة نفسها داخل دالة عامة `filter_lines<R: BufRead, W: Write>` تستخدم `io::Result<usize>` و `?` وتفرّغ الكاتب بـ `writer.flush()?`، فتعمل الشيفرة نفسها مع ملف حقيقي أو `stdin` أو `Vec<u8>` في الذاكرة دون تعديل سطر واحد:
@@ -55,7 +56,8 @@ fn main() -> io::Result<()> {
     let mut out = Vec::new();
     let matched = filter_lines(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
     assert_eq!(matched, 2);
-    println!("matched={matched}"); // matched=2
+    println!("matched={matched}");
+    // matched=2
     Ok(())
 }
 ```

@@ -54,8 +54,8 @@ fn main() {
     });
     assert_eq!(PEAK.load(Ordering::Relaxed), 92);
     println!("peak={}", PEAK.load(Ordering::Relaxed));
+    // peak=92
 }
-// peak=92
 ```
 
 - **لماذا تُعدّ `atomic_max` خوارزمية `Lock-Free` حقيقية؟** لأن فشل `CAS` في خيط يعني حتمًا أن خيطًا آخر قد أنجز تقدّمًا فعليًا، فلا يمكن لتوقف خيط واحد أن يجمّد بقية الخيوط.
@@ -145,8 +145,8 @@ fn main() {
     let sum = *total.lock();
     assert_eq!(sum, 225);
     println!("sum={sum}");
+    // sum=225
 }
-// sum=225
 ```
 
 ### خطأ قريب (Near-Miss): مشاركة `&SpinGuard<'_, Cell<u64>>` عبر الخيوط (`E0277`)
@@ -273,8 +273,8 @@ fn main() {
     });
     assert_eq!(pt.read(), (50, 500));
     println!("seqlock={:?}", pt.read());
+    // seqlock=(50, 500)
 }
-// seqlock=(50, 500)
 ```
 
 - **أمان الكاتب وحجم العدّاد وخطر مجاعة القارئ في `Seqlock`:**

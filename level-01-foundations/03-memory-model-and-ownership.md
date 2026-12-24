@@ -48,6 +48,7 @@ println!("a={a}, b={b}");
 ```rust
 fn consume(buf: String) {
     println!("استلمت: {buf}");
+    // استلمت: kernel
 } // يخرج buf من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap
 
 let s1 = String::from("kernel");
@@ -55,7 +56,6 @@ let s2 = s1;          // Move: أصبحت الملكية عند s2 وأُبطِ�
 let s3 = s2.clone();  // Clone: نسخ عميق صريح على Heap
 consume(s2);          // تنتقل ملكية s2 للدالة وتُحرّر عند نهايتها
 println!("النسخة الباقية: {s3}");
-// استلمت: kernel
 // النسخة الباقية: kernel
 ```
 
@@ -66,8 +66,8 @@ println!("النسخة الباقية: {s3}");
 ```rust
 let temp_buf = vec![0u8; 1024];
 println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
-std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
 // حجم المخزن قبل التحرير: 1024 بايت
+std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
 ```
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
@@ -116,12 +116,12 @@ let local_second = String::from("local_2");
     // عناصر المصفوفة تُحرَّر بترتيب التصريح (FIFO): العنصر 0 ثم 1
     let batch = [String::from("job_0"), String::from("job_1")];
     println!("نشط: {} / {} | الدفعة: {batch:?}", pair.0, pair.1);
+    // نشط: child_tx / parent_conn | الدفعة: ["job_0", "job_1"]
     // عند نهاية هذا النطاق: يُحرَّر `batch` أولًا (0 ثم 1)، ثم `pair` (.0 ثم .1)
 }
 println!("ما زال حيًا: {local_first}, {local_second}");
-// عند نهاية النطاق: يُحرَّر `local_second` ثم `local_first` (LIFO)
-// نشط: child_tx / parent_conn | الدفعة: ["job_0", "job_1"]
 // ما زال حيًا: local_1, local_2
+// عند نهاية النطاق: يُحرَّر `local_second` ثم `local_first` (LIFO)
 ```
 
 - **كيف تعمل `std::mem::drop(x)`؟** توقيعها في المكتبة القياسية أبسط مما تتخيل: دالة فارغة تأخذ الملكية بالقيمة (`pub fn drop<T>(_x: T) {}`). بمجرد استدعاء `std::mem::drop(temp_buf)` (أو `drop(temp_buf)` الموجودة تلقائيًا في الـ Prelude)، تنتقل ملكية `temp_buf` إلى الدالة، وعند قوس إغلاقها `}` يُشغّل المترجم `Drop` فورًا ويُبطِل `temp_buf` في النطاق المستدعي فلا يمكن استخدامه أو تحريره مرة ثانية.
@@ -274,12 +274,12 @@ fn append_tag(mut s: String) -> String {
 
 let scratch = vec![1u8; 64];
 println!("حجم المخزن المؤقت: {}", scratch.len());
+// حجم المخزن المؤقت: 64
 std::mem::drop(scratch); // تحرير مبكر فوري قبل متابعة العمل
 
 let name = String::from("service");
 let name = append_tag(name);
 println!("{name}");
-// حجم المخزن المؤقت: 64
 // service-v1
 ```
 

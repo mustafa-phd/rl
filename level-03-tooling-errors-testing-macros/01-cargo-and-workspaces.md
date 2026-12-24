@@ -22,7 +22,8 @@ mod core_auth {
 
 let tok = core_auth::build_token("  Admin ");
 assert_eq!(tok, "tok:admin");
-println!("{tok}"); // tok:admin
+println!("{tok}");
+// tok:admin
 ```
 
 ### 2. حصر الرؤية في الوحدة الأب بـ `pub(super)` والميزات الإضافية (`dep:`)
@@ -257,7 +258,8 @@ mod storage {
 }
 
 assert_eq!(storage::save(9), "ID-9");
-println!("{}", storage::save(9)); // ID-9
+println!("{}", storage::save(9));
+// ID-9
 ```
 
 </details>

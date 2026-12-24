@@ -156,8 +156,8 @@ let outer = String::from("long-lived");
     let inner = String::from("short");
     let chosen = pick_or_fallback(&outer, &inner, true);
     println!("static={static_tag} | chosen={chosen}");
+    // static=prod | chosen=long-lived
 }
-// static=prod | chosen=long-lived
 ```
 
 ### خطأ قريب (Near-Miss): تمرير مرجع محلي حيث يُطلب `&'static str` (`E0597`)
@@ -187,10 +187,10 @@ let mut scores = vec![10, 20, 30];
 
 let first = &scores[0];       // بداية استعارة قراءة (&)
 println!("first={first}");    // آخر استخدام لـ first → تنتهي الاستعارة هنا عبر NLL!
+// first=10
 
 scores.push(40);              // ✅ استعارة تعديل (&mut) آمنة في نفس النطاق
 println!("scores={scores:?}");
-// first=10
 // scores=[10, 20, 30, 40]
 ```
 

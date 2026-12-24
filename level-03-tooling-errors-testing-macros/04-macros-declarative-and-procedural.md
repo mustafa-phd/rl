@@ -55,7 +55,8 @@ macro_rules! policy {
 
 let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
 assert!(allow("admin", "write") && !allow("guest", "write"));
-println!("guest_read={}", allow("guest", "read")); // guest_read=true
+println!("guest_read={}", allow("guest", "read"));
+// guest_read=true
 ```
 
 ### نظافة المسارات عبر `$crate::` والفرق بين `#[macro_export]` و `pub(crate) use`
@@ -162,7 +163,8 @@ assert_eq!(
         ("audit_log", "true".to_string()),
     ]
 );
-println!("parsed {} entries", cfg.len()); // parsed 3 entries
+println!("parsed {} entries", cfg.len());
+// parsed 3 entries
 ```
 
 - **حدّ العودية (`#![recursion_limit]`):** الحد الافتراضي في `rustc` هو **`128`** استدعاءً متداخلًا للماكرو. كل خطوة في TT-Muncher تستهلك مستوى عودية؛ لذا إذا تجاوزت المدخلات 128 بندًا سيتوقف المترجم طالبًا رفع الحد (`#![recursion_limit = "256"]`).
@@ -473,7 +475,8 @@ macro_rules! sum_all {
 assert_eq!(sum_all!(), Some(0));
 assert_eq!(sum_all!(10, 20, 30,), Some(60));
 assert_eq!(sum_all!(u64::MAX, 1), None); // حماية صريحة ضد فيضان الجمع
-println!("sum={:?}", sum_all!(1, 2, 3, 4)); // sum=Some(10)
+println!("sum={:?}", sum_all!(1, 2, 3, 4));
+// sum=Some(10)
 ```
 
 </details>
