@@ -1,6 +1,9 @@
-use level_05_web_db::api_keys::{ApiKeyPepper, compute_api_key_mac};
+use level_05_web_db::api_keys::{ApiKeyError, ApiKeyPepper, ParsedApiKey, compute_api_key_mac};
 use level_05_web_db::auth::{
-    Audience, Ed25519SigningKey, JwtClaims, RevocationList, sign_jwt_eddsa,
+    Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
+    DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey,
+    JwkAlgorithm, JwkEntry, JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy,
+    RevocationList, SystemMonotonicClock, sign_jwt_eddsa,
 };
 use level_05_web_db::graphql_guard::{
     GraphqlGuardError, QueryGuardConfig, SelectionNode, validate_selection_tree,
@@ -10,8 +13,12 @@ use level_05_web_db::grpc_web::{
     GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef, decode_grpc_web_frames,
     encode_grpc_web_frames, validate_grpc_web_cors,
 };
-use level_05_web_db::rest_patterns::{CachedResponse, IdempotencyDecision, IdempotencyStore};
+use level_05_web_db::rest_patterns::{
+    CachedResponse, EntityTag, IdempotencyDecision, IdempotencyStore, KeysetCursor,
+    MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, enforce_if_match, is_not_modified,
+};
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use token_primitives::JwtError;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -352,6 +359,162 @@ fn assert_graphql_selection_tree_zero_allocs() {
     );
 }
 
+fn assert_etag_cursor_and_api_key_zero_allocs() {
+    let current = EntityTag::strong("v2,beta");
+    let header = r#"W/"v1,alpha", "v2,beta", "v3""#;
+
+    let (not_mod, inm_delta) = measure_allocs(|| is_not_modified(header, &current));
+    assert!(not_mod);
+    assert_eq!(
+        inm_delta,
+        AllocDelta::ZERO,
+        "is_not_modified must perform zero heap allocations: {inm_delta:?}"
+    );
+
+    let (if_match_ok, im_delta) = measure_allocs(|| enforce_if_match(header, &current));
+    assert_eq!(if_match_ok, Ok(()));
+    assert_eq!(
+        im_delta,
+        AllocDelta::ZERO,
+        "enforce_if_match must perform zero heap allocations: {im_delta:?}"
+    );
+
+    let (if_match_err, im_err_delta) =
+        measure_allocs(|| enforce_if_match(r#"W/"v2,beta""#, &current));
+    assert_eq!(if_match_err, Err(RestPatternError::PreconditionFailed));
+    assert_eq!(im_err_delta, AllocDelta::ZERO);
+
+    let cursor = KeysetCursor {
+        created_at_unix: 1_750_000_123,
+        id: 987_654_321,
+    };
+    let encoded_cursor = cursor.encode().unwrap();
+    let (decoded_cursor, dec_delta) = measure_allocs(|| KeysetCursor::decode(&encoded_cursor));
+    assert_eq!(decoded_cursor, Ok(cursor));
+    assert_eq!(
+        dec_delta,
+        AllocDelta::ZERO,
+        "KeysetCursor::decode must perform zero heap allocations: {dec_delta:?}"
+    );
+
+    let oversized_cursor = "A".repeat(MAX_KEYSET_CURSOR_TOKEN_BYTES + 1);
+    let (oversized_res, oversized_delta) =
+        measure_allocs(|| KeysetCursor::decode(&oversized_cursor));
+    assert_eq!(oversized_res, Err(RestPatternError::InvalidCursor));
+    assert_eq!(
+        oversized_delta,
+        AllocDelta::ZERO,
+        "oversized KeysetCursor::decode must reject with zero heap allocations: {oversized_delta:?}"
+    );
+
+    let raw_key = "sk_live_k01_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let (parsed_key, parse_delta) = measure_allocs(|| ParsedApiKey::parse(raw_key));
+    let parsed_key = parsed_key.expect("valid API key should parse");
+    assert_eq!(parsed_key.key_id, "k01");
+    assert_eq!(
+        parse_delta,
+        AllocDelta::ZERO,
+        "ParsedApiKey::parse must perform zero heap allocations: {parse_delta:?}"
+    );
+
+    let (weak_res, weak_delta) = measure_allocs(|| ParsedApiKey::parse("sk_live_k01_AAAA"));
+    assert_eq!(weak_res.unwrap_err(), ApiKeyError::WeakSecret);
+    assert_eq!(weak_delta, AllocDelta::ZERO);
+
+    let (padded_res, padded_delta) = measure_allocs(|| {
+        ParsedApiKey::parse("sk_live_k01_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    });
+    assert_eq!(padded_res.unwrap_err(), ApiKeyError::MalformedFormat);
+    assert_eq!(padded_delta, AllocDelta::ZERO);
+}
+
+struct DummyJwksProvider;
+
+impl JwksProvider for DummyJwksProvider {
+    async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, JwksError> {
+        Ok(Vec::new())
+    }
+}
+
+fn assert_eddsa_oversized_rejects_with_zero_allocs() {
+    let signing_key = Ed25519SigningKey::from_bytes(&[0x33u8; 32]);
+    let entry = JwkEntry {
+        kid: "ed-k1".to_string(),
+        alg: JwkAlgorithm::EdDsa,
+        verifying_key: signing_key.verifying_key(),
+    };
+    let verifier =
+        JwksVerifier::with_clock(vec![entry], 60, DummyJwksProvider, SystemMonotonicClock).unwrap();
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        0,
+        Some(3_600),
+    );
+
+    let oversized_sig_tok = format!(
+        "AAAA.BBBB.{}",
+        "C".repeat(DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES + 1)
+    );
+    let oversized_hdr_tok = format!("{}.BBBB.CCCC", "A".repeat(DEFAULT_MAX_JWT_HEADER_BYTES + 1));
+    let oversized_claims_tok =
+        format!("AAAA.{}.CCCC", "B".repeat(DEFAULT_MAX_JWT_CLAIMS_BYTES + 1));
+    let huge_tok = format!(
+        "AAAA.BBBB.{}",
+        "C".repeat(DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES)
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+    let (sig_res, sig_delta) =
+        measure_allocs(|| rt.block_on(verifier.verify_jwt(&oversized_sig_tok, &policy, None)));
+    assert_eq!(
+        sig_res,
+        Err(AuthError::Jwt(JwtError::TokenTooLarge {
+            actual: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES + 1,
+            max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
+        }))
+    );
+    assert_eq!(sig_delta, AllocDelta::ZERO);
+
+    let (hdr_res, hdr_delta) =
+        measure_allocs(|| rt.block_on(verifier.verify_jwt(&oversized_hdr_tok, &policy, None)));
+    assert_eq!(
+        hdr_res,
+        Err(AuthError::Jwt(JwtError::TokenTooLarge {
+            actual: DEFAULT_MAX_JWT_HEADER_BYTES + 1,
+            max: DEFAULT_MAX_JWT_HEADER_BYTES,
+        }))
+    );
+    assert_eq!(hdr_delta, AllocDelta::ZERO);
+
+    let (claims_res, claims_delta) =
+        measure_allocs(|| rt.block_on(verifier.verify_jwt(&oversized_claims_tok, &policy, None)));
+    assert_eq!(
+        claims_res,
+        Err(AuthError::Jwt(JwtError::TokenTooLarge {
+            actual: DEFAULT_MAX_JWT_CLAIMS_BYTES + 1,
+            max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+        }))
+    );
+    assert_eq!(claims_delta, AllocDelta::ZERO);
+
+    let (huge_res, huge_delta) =
+        measure_allocs(|| rt.block_on(verifier.verify_jwt(&huge_tok, &policy, None)));
+    assert_eq!(
+        huge_res,
+        Err(AuthError::Jwt(JwtError::TokenTooLarge {
+            actual: huge_tok.len(),
+            max: DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
+        }))
+    );
+    assert_eq!(huge_delta, AllocDelta::ZERO);
+}
+
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -365,4 +528,6 @@ fn grpc_web_allocation_budgets() {
     assert_revocation_list_zero_key_allocs();
     assert_idempotency_store_zero_key_allocs();
     assert_graphql_selection_tree_zero_allocs();
+    assert_etag_cursor_and_api_key_zero_allocs();
+    assert_eddsa_oversized_rejects_with_zero_allocs();
 }

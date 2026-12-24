@@ -49,6 +49,9 @@ pub const DEFAULT_MAX_JWT_CLAIMS_BYTES: usize = 16 * 1024;
 /// السقف الأقصى الافتراضي لطول توقيع `JWT HS256` المرمَّز بـ `Base64url` (32 بايت = 43 حرفًا).
 pub const DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES: usize = base64url_encoded_len(32);
 
+/// مرادف مختصر لـ [`DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES`] (43 بايتًا).
+pub const DEFAULT_MAX_JWT_HS256_SIG_BYTES: usize = DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES;
+
 /// السقف الأقصى الافتراضي لطول رمز `JWT HS256` كاملًا قبل التقسيم (`header.claims.sig`).
 pub const DEFAULT_MAX_JWT_HS256_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
     + 1

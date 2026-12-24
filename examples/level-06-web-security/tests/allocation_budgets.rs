@@ -1,6 +1,10 @@
 use std::collections::HashMap;
 
 use level_06_web_security::auth::LoginRateLimiter;
+use level_06_web_security::csrf::{
+    CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
+    validate_origin_or_referer,
+};
 use level_06_web_security::protocol::{
     CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, IdempotentReservationGuard, ReservationOutcome,
     WebhookError, WebhookVerifier, canonicalize_cache_key, sanitize_graphql_error,
@@ -383,6 +387,68 @@ fn assert_sanitize_graphql_error_zero_allocs() {
     );
 }
 
+fn assert_csrf_and_security_headers_allocation_budgets() {
+    let allowed = ["https://app.example.com", "https://admin.example.com:8443"];
+
+    let (orig_res, orig_delta) = measure_allocs(|| {
+        validate_origin_or_referer(Some("https://app.example.com"), None, &allowed)
+    });
+    assert_eq!(orig_res, Ok(()));
+    assert_eq!(
+        orig_delta,
+        AllocDelta::ZERO,
+        "validate_origin_or_referer (Origin) must perform zero heap allocations: {orig_delta:?}"
+    );
+
+    let (ref_res, ref_delta) = measure_allocs(|| {
+        validate_origin_or_referer(
+            None,
+            Some("https://admin.example.com:8443/settings?tab=security#top"),
+            &allowed,
+        )
+    });
+    assert_eq!(ref_res, Ok(()));
+    assert_eq!(
+        ref_delta,
+        AllocDelta::ZERO,
+        "validate_origin_or_referer (Referer) must perform zero heap allocations: {ref_delta:?}"
+    );
+
+    let (cors_res, cors_delta) =
+        measure_allocs(|| validate_cors_policy("https://app.example.com", true));
+    assert_eq!(cors_res, Ok(()));
+    assert_eq!(
+        cors_delta,
+        AllocDelta::ZERO,
+        "validate_cors_policy must perform zero heap allocations: {cors_delta:?}"
+    );
+
+    const CONST_HEADERS: SecurityHeaders = SecurityHeaders::strict_default();
+    let (headers, headers_delta) = measure_allocs(SecurityHeaders::strict_default);
+    assert_eq!(headers, CONST_HEADERS);
+    assert_eq!(headers.as_slice().len(), 4);
+    assert_eq!(
+        headers_delta,
+        AllocDelta::ZERO,
+        "SecurityHeaders::strict_default must perform zero heap allocations: {headers_delta:?}"
+    );
+
+    let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
+    let nonce = CsrfOutboundNonce::generate().unwrap();
+    let (token, issue_delta) =
+        measure_allocs(|| mgr.issue_token_with_nonce("sess-alloc-budget", nonce));
+    let token = token.expect("CSRF token issuance should succeed");
+    assert_eq!(token.as_str().len(), 97);
+    assert_eq!(
+        issue_delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0
+        },
+        "CsrfTokenManager::issue_token_with_nonce must perform at most 1 heap allocation: {issue_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -395,4 +461,5 @@ fn protocol_allocation_budgets() {
     assert_webhook_verifier_zero_key_allocs();
     assert_reservation_guard_zero_key_allocs();
     assert_login_rate_limiter_zero_key_allocs();
+    assert_csrf_and_security_headers_allocation_budgets();
 }

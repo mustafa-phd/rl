@@ -497,7 +497,7 @@ fn webauthn_supports_synced_passkey_zero_sign_count() {
 
 #[test]
 fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
-    let mut guard = TotpReplayGuard::new();
+    let mut guard = TotpReplayGuard::try_new().unwrap();
     assert_eq!(guard.accept_step(7, 58_000_100, 58_000_100, 1), Ok(()));
     assert_eq!(guard.last_accepted_step(7), Some(58_000_100));
 
@@ -546,6 +546,85 @@ fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
     // حدود الإشباع عند 0 و u64::MAX بلا فيضان أو panic
     assert_eq!(guard.accept_step(9, 0, 0, 1), Ok(()));
     assert_eq!(guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
+    // u64::MAX watermark must remain stored (permanent fallback) and block replay.
+    assert_eq!(guard.last_accepted_step(10), Some(u64::MAX));
+    assert_eq!(
+        guard.accept_step(10, u64::MAX, u64::MAX, 1),
+        Err(TotpError::ReplayDetected {
+            last_accepted_step: u64::MAX,
+            received_step: u64::MAX,
+        })
+    );
+}
+
+#[test]
+fn totp_replay_guard_enforces_capacity_and_window_pruning() {
+    let mut guard = TotpReplayGuard::try_with_capacity(2).unwrap();
+    assert!(guard.is_empty());
+
+    assert_eq!(guard.accept_step(1, 100, 100, 1), Ok(()));
+    assert_eq!(guard.accept_step(2, 100, 100, 1), Ok(()));
+    assert_eq!(guard.len(), 2);
+
+    // At capacity while both entries are still inside their replay window (expires_at = 102).
+    assert_eq!(
+        guard.accept_step(3, 101, 101, 1),
+        Err(TotpError::CapacityExceeded)
+    );
+
+    // Advancing to step 102 expires both user 1 and user 2 watermarks (100 + 1 + 1 = 102 <= 102).
+    assert_eq!(guard.prune_expired(102), 2);
+    assert!(guard.is_empty());
+    assert_eq!(guard.accept_step(3, 102, 102, 1), Ok(()));
+    assert_eq!(guard.len(), 1);
+}
+
+#[test]
+fn modern_auth_stores_reject_zero_ttl_fail_closed() {
+    let mut oauth = OAuthMixUpGuard::try_with_capacity(2).unwrap();
+    assert_eq!(
+        oauth.start_flow_at("st-zero", "sess-1", "https://idp.example.com", 1_000, 0),
+        Err(OAuthMixUpError::InvalidTtl)
+    );
+    assert_eq!(oauth.pending_states_len(), 0);
+
+    let mut webauthn = WebAuthnVerifier::try_with_capacity(
+        "https://app.example.com",
+        compute_rp_id_hash("app.example.com"),
+        2,
+        2,
+    )
+    .unwrap();
+    assert_eq!(
+        webauthn.issue_challenge_at("ch-zero", 42, true, 1_000, 0),
+        Err(WebAuthnError::InvalidTtl)
+    );
+    assert_eq!(webauthn.pending_challenges_len(), 0);
+
+    let mut remember_me = RememberMeStore::try_with_capacity(2).unwrap();
+    assert_eq!(
+        remember_me
+            .issue_at(42, "sel-zero", "val-zero", 1_000, 0)
+            .unwrap_err(),
+        RememberMeError::InvalidTtl
+    );
+    assert_eq!(remember_me.active_sessions_for_user(42), 0);
+
+    let mut recovery = RecoveryService::try_with_capacity(2).unwrap();
+    assert_eq!(
+        recovery
+            .issue_email_verify_at(42, "ev-zero", 1_000, 0)
+            .unwrap_err(),
+        RecoveryError::InvalidTtl
+    );
+    assert_eq!(
+        recovery
+            .issue_password_reset_at(42, "pr-zero", 1_000, 0)
+            .unwrap_err(),
+        RecoveryError::InvalidTtl
+    );
+    assert_eq!(recovery.active_email_verifies_len(), 0);
+    assert_eq!(recovery.active_password_resets_len(), 0);
 }
 
 // ---- 4. RememberMeStore ----

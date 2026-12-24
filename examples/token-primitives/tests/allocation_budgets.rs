@@ -1,16 +1,16 @@
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use token_primitives::{
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_JWT_HS256_SIG_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
     Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeaderPolicy, JwtValidationPolicy,
     MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret, PASETO_V4_LOCAL_HEADER, PasetoLocalKey,
-    PrimitiveError, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
-    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
-    decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
-    is_allowed_https_url, is_allowed_https_url_with_ports, open_paseto_v4_local,
-    seal_paseto_v4_local, sign_jwt_hs256, split_jwt_parts, validate_jwt_header_ref,
-    verify_jwt_hs256,
+    PrimitiveError, base64url_decode_fixed, base64url_decoded_len_validated, base64url_encode,
+    compute_hs256_mac, compute_hs256_mac_framed, compute_hs256_mac_length_prefixed,
+    compute_hs256_mac_pae, decode_and_validate_jwt_claims, decode_jwt_header,
+    decode_jwt_header_into, derive_pkce_s256_challenge, hex_encode_into, is_allowed_https_url,
+    is_allowed_https_url_with_ports, open_paseto_v4_local, seal_paseto_v4_local, sign_jwt_hs256,
+    split_jwt_parts, validate_jwt_header_ref, verify_jwt_hs256, verify_pkce_s256,
 };
 
 #[global_allocator]
@@ -477,6 +477,56 @@ fn assert_https_url_allowlist_zero_allocs() {
     assert_eq!(delta4, AllocDelta::ZERO);
 }
 
+fn assert_pkce_hex_and_base64url_len_zero_allocs() {
+    assert_eq!(DEFAULT_MAX_JWT_HS256_SIG_BYTES, 43);
+
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let challenge = derive_pkce_s256_challenge(verifier).unwrap();
+
+    let (ok, pkce_delta) = measure_allocs(|| verify_pkce_s256(verifier, &challenge));
+    assert_eq!(ok, Ok(true));
+    assert_eq!(
+        pkce_delta,
+        AllocDelta::ZERO,
+        "verify_pkce_s256 must perform zero heap allocations: {pkce_delta:?}"
+    );
+
+    let raw = [0xABu8; 80];
+    let b64 = base64url_encode(&raw);
+    let (decoded_len, len_delta) = measure_allocs(|| base64url_decoded_len_validated(&b64));
+    assert_eq!(decoded_len, Ok(80));
+    assert_eq!(
+        len_delta,
+        AllocDelta::ZERO,
+        "base64url_decoded_len_validated must perform zero heap allocations: {len_delta:?}"
+    );
+
+    // Non-canonical trailing bits and padding must be rejected with zero allocations.
+    let (non_canon, non_canon_delta) = measure_allocs(|| base64url_decoded_len_validated("AB"));
+    assert_eq!(non_canon, Err(PrimitiveError::InvalidBase64Url));
+    assert_eq!(non_canon_delta, AllocDelta::ZERO);
+
+    let (padded, padded_delta) = measure_allocs(|| base64url_decoded_len_validated("AAAA="));
+    assert_eq!(padded, Err(PrimitiveError::InvalidBase64Url));
+    assert_eq!(padded_delta, AllocDelta::ZERO);
+
+    let mut hex_buf = [0u8; 32];
+    let (hex_res, hex_delta) = measure_allocs(|| {
+        hex_encode_into(
+            &[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef],
+            &mut hex_buf,
+        )
+        .map(|s| s.len())
+    });
+    assert_eq!(hex_res, Ok(16));
+    assert_eq!(&hex_buf[..16], b"0123456789abcdef");
+    assert_eq!(
+        hex_delta,
+        AllocDelta::ZERO,
+        "hex_encode_into must perform zero heap allocations: {hex_delta:?}"
+    );
+}
+
 /// Runs all token-primitives allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -488,4 +538,5 @@ fn token_primitives_allocation_budgets() {
     assert_oversized_tokens_reject_with_zero_allocs();
     assert_verify_jwt_hs256_mac_first_and_valid_budgets();
     assert_https_url_allowlist_zero_allocs();
+    assert_pkce_hex_and_base64url_len_zero_allocs();
 }

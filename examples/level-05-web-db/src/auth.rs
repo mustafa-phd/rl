@@ -54,8 +54,9 @@ pub use jwks::{
     SystemMonotonicClock,
 };
 pub use jwt::{
-    sign_jwt_eddsa, sign_jwt_eddsa_with_kid, sign_jwt_hs256, sign_jwt_hs256_with_kid,
-    verify_jwt_hs256, verify_jwt_hs256_with_revocation,
+    DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, sign_jwt_eddsa,
+    sign_jwt_eddsa_with_kid, sign_jwt_hs256, sign_jwt_hs256_with_kid, verify_jwt_hs256,
+    verify_jwt_hs256_with_revocation,
 };
 pub use oidc::{
     OidcError, OidcIdClaims, OidcValidationPolicy, validate_oidc_claims, verify_oidc_state,

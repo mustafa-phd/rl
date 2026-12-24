@@ -84,14 +84,41 @@ impl<State: AuthState> fmt::Debug for AuthSession<State> {
 
 /// مدقّق كلمات المرور لترقية [`AuthSession<Unauthenticated>`] إلى `PasswordVerified`.
 ///
-/// يمنع تزوير الانتقال بقيمة منطقية خام (`bool`) ويفرض تمرير كلمة المرور عبر مدقّق فعلي.
-pub trait PasswordVerifier {
+/// سمة مختومة (`Sealed Trait`) تمنع الحزم الخارجية من تنفيذ مدقّق مزوّر (مثل `fn verify_password(...) -> true`)
+/// لتجاوز بوابة التحقق وتزوير انتقال الحالة.
+///
+/// ```compile_fail,E0277
+/// use level_06_web_security::auth::PasswordVerifier;
+///
+/// struct AlwaysAllowPassword;
+/// // ❌ خطأ ترجمة E0277: السمة PasswordVerifier مختومة عبر mod sealed الخاص
+/// impl PasswordVerifier for AlwaysAllowPassword {
+///     fn verify_password(&self, _password: &str) -> bool {
+///         true
+///     }
+/// }
+/// ```
+pub trait PasswordVerifier: sealed::Sealed {
     /// يتحقق من مطابقة كلمة المرور المقدَّمة بالثوابت الأمنية (مثل المقارنة ثابتة الزمن أو `Argon2id`).
     fn verify_password(&self, password: &str) -> bool;
 }
 
 /// مدقّق رمز التحقق متعدد العوامل (`MFA` / `OTP`) لترقية الجلسة إلى `MfaVerified`.
-pub trait MfaVerifier {
+///
+/// سمة مختومة (`Sealed Trait`) تمنع الحزم الخارجية من تنفيذ مدقّق `MFA` مزوّر لتجاوز التحقق.
+///
+/// ```compile_fail,E0277
+/// use level_06_web_security::auth::MfaVerifier;
+///
+/// struct AlwaysAllowMfa;
+/// // ❌ خطأ ترجمة E0277: السمة MfaVerifier مختومة عبر mod sealed الخاص
+/// impl MfaVerifier for AlwaysAllowMfa {
+///     fn verify_mfa(&self, _otp_code: &str) -> bool {
+///         true
+///     }
+/// }
+/// ```
+pub trait MfaVerifier: sealed::Sealed {
     /// يتحقق من صحة رمز `MFA` المقدَّم بزمن ثابت.
     fn verify_mfa(&self, otp_code: &str) -> bool;
 }
@@ -120,6 +147,8 @@ impl fmt::Debug for ConstantTimePasswordVerifier {
     }
 }
 
+impl sealed::Sealed for ConstantTimePasswordVerifier {}
+
 impl PasswordVerifier for ConstantTimePasswordVerifier {
     fn verify_password(&self, password: &str) -> bool {
         constant_time_eq(self.expected_password.as_bytes(), password.as_bytes())
@@ -147,6 +176,8 @@ impl fmt::Debug for ConstantTimeOtpVerifier {
         f.write_str("ConstantTimeOtpVerifier([REDACTED])")
     }
 }
+
+impl sealed::Sealed for ConstantTimeOtpVerifier {}
 
 impl MfaVerifier for ConstantTimeOtpVerifier {
     fn verify_mfa(&self, otp_code: &str) -> bool {

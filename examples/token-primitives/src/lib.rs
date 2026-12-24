@@ -27,7 +27,7 @@ pub mod jwt;
 pub use jwt::sign_jwt_hs256_with_unvalidated_header;
 pub use jwt::{
     AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_JWT_HS256_SIG_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_SIGNATURE_BYTES, DEFAULT_MAX_JWT_TOKEN_BYTES, JwtAudience, JwtClaims, JwtError,
     JwtHeader, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy,
@@ -364,6 +364,24 @@ pub fn base64_decode_into<'a>(input: &[u8], dst: &'a mut [u8]) -> Result<&'a [u8
     Base64::decode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
 }
 
+/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`) مباشرةً في المخزن `dst` دون أي تخصيص كومة.
+pub fn hex_encode_into<'a>(bytes: &[u8], dst: &'a mut [u8]) -> Result<&'a str, PrimitiveError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let required = bytes
+        .len()
+        .checked_mul(2)
+        .ok_or(PrimitiveError::MalformedToken)?;
+    if dst.len() < required {
+        return Err(PrimitiveError::MalformedToken);
+    }
+    let out = &mut dst[..required];
+    for (idx, &b) in bytes.iter().enumerate() {
+        out[idx * 2] = HEX[(b >> 4) as usize];
+        out[idx * 2 + 1] = HEX[(b & 0x0F) as usize];
+    }
+    std::str::from_utf8(out).map_err(|_| PrimitiveError::MalformedToken)
+}
+
 /// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
 pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -454,6 +472,38 @@ pub fn base64url_decode_into<'a>(
     dst: &'a mut [u8],
 ) -> Result<&'a [u8], PrimitiveError> {
     Base64UrlUnpadded::decode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
+/// يتحقق بصرامة من صلاحية نص `Base64url` غير مبطَّن وفق RFC 4648 §5 (يرفض الحشو والأحرف غير القياسية
+/// والبتات الزائدة غير الصفرية) على كتل مكدسية دون أي تخصيص كومة، ويعيد الطول المفكوك بالبايتات.
+pub fn base64url_decoded_len_validated(input: &str) -> Result<usize, PrimitiveError> {
+    if input.is_empty() {
+        return Ok(0);
+    }
+    if input.len() % 4 == 1 {
+        return Err(PrimitiveError::InvalidBase64Url);
+    }
+    const CHUNK_B64_LEN: usize = 64;
+    const CHUNK_RAW_LEN: usize = 48;
+    let mut scratch = [0u8; CHUNK_RAW_LEN];
+    let mut total_decoded = 0usize;
+    let mut rest = input.as_bytes();
+
+    while rest.len() >= CHUNK_B64_LEN {
+        let (chunk, tail) = rest.split_at(CHUNK_B64_LEN);
+        let decoded = Base64UrlUnpadded::decode(chunk, &mut scratch)
+            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+        total_decoded += decoded.len();
+        rest = tail;
+    }
+
+    if !rest.is_empty() {
+        let decoded = Base64UrlUnpadded::decode(rest, &mut scratch)
+            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+        total_decoded += decoded.len();
+    }
+
+    Ok(total_decoded)
 }
 
 /// يفك ترميز نص `Base64url` غير مبطَّن بطول ثابت `N` على المكدس دون أي تخصيص كومة وبزمن `O(1)` عند رفض الطول.
@@ -841,9 +891,13 @@ pub fn derive_pkce_s256_challenge(verifier: &str) -> Result<String, PrimitiveErr
     Ok(base64url_encode(&digest))
 }
 
-/// يتحقق من مطابقة `code_verifier` لتحدي `PKCE S256` المتوقَّع باستخدام مقارنة ثابتة الزمن (`subtle`).
+/// يتحقق من مطابقة `code_verifier` لتحدي `PKCE S256` المتوقَّع باستخدام مقارنة ثابتة الزمن (`subtle`)
+/// على المكدس دون أي تخصيص كومة.
 pub fn verify_pkce_s256(verifier: &str, expected_challenge: &str) -> Result<bool, PrimitiveError> {
-    let computed = derive_pkce_s256_challenge(verifier)?;
+    validate_pkce_verifier(verifier)?;
+    let digest = Sha256::digest(verifier.as_bytes());
+    let mut encoded = [0u8; base64url_encoded_len(32)];
+    let computed = base64url_encode_into(&digest, &mut encoded)?;
     Ok(bool::from(
         computed.as_bytes().ct_eq(expected_challenge.as_bytes()),
     ))

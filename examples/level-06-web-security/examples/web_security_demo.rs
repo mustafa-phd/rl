@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sign_count: 11,
     })?;
 
-    let mut totp_guard = TotpReplayGuard::new();
+    let mut totp_guard = TotpReplayGuard::try_new()?;
     totp_guard.accept_step(42, 58_000_200, 58_000_200, 1)?;
     assert!(
         totp_guard

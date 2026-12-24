@@ -13,7 +13,7 @@ use secret_primitives::SecretString;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 pub use token_primitives::ApiKeyPepper;
-use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac_pae};
+use token_primitives::{base64url_decoded_len_validated, base64url_encode, compute_hs256_mac_pae};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// الحد الأدنى لإنتروبيا الجزء السري من مفتاح API (32 بايت = 256 بت).
@@ -111,9 +111,9 @@ impl<'a> ParsedApiKey<'a> {
             return Err(ApiKeyError::MalformedFormat);
         }
 
-        let decoded_secret =
-            Zeroizing::new(base64url_decode(secret).map_err(|_| ApiKeyError::MalformedFormat)?);
-        if decoded_secret.len() < MIN_API_KEY_SECRET_BYTES {
+        let decoded_len =
+            base64url_decoded_len_validated(secret).map_err(|_| ApiKeyError::MalformedFormat)?;
+        if decoded_len < MIN_API_KEY_SECRET_BYTES {
             return Err(ApiKeyError::WeakSecret);
         }
 

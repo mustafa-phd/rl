@@ -8,12 +8,16 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::VerifyingKey;
 use thiserror::Error;
 use token_primitives::{
-    JwtClaims, JwtError, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SplitJwtParts,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, JwtClaims, JwtError,
+    JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SplitJwtParts,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::AuthError;
-use super::jwt::{validate_jwt_header_ref, verify_eddsa_signature_and_claims};
+use super::jwt::{
+    DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
+    validate_jwt_header_ref, verify_eddsa_signature_and_claims,
+};
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
 /// أخطاء مخزن ومحقّق مفاتيح `JWKS`.
@@ -195,7 +199,31 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         policy: &JwtValidationPolicy<'_>,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<JwtClaims, AuthError> {
+        if token.len() > DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES {
+            return Err(AuthError::Jwt(JwtError::TokenTooLarge {
+                actual: token.len(),
+                max: DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
+            }));
+        }
         let parts = token_primitives::split_jwt_parts(token, true)?;
+        if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+            return Err(AuthError::Jwt(JwtError::TokenTooLarge {
+                actual: parts.header_b64.len(),
+                max: DEFAULT_MAX_JWT_HEADER_BYTES,
+            }));
+        }
+        if parts.claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
+            return Err(AuthError::Jwt(JwtError::TokenTooLarge {
+                actual: parts.claims_b64.len(),
+                max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+            }));
+        }
+        if parts.sig_b64.len() > DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES {
+            return Err(AuthError::Jwt(JwtError::TokenTooLarge {
+                actual: parts.sig_b64.len(),
+                max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
+            }));
+        }
         let (kid, alg) = {
             let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
             let header =
