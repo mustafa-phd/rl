@@ -5,4 +5,6 @@ ttl_store::define_key_domains! {
     pub(crate) JwtRevocationDomain => b"level05.auth.jwt_revocation",
     /// نطاق مفاتيح التكافؤ المركّبة `(tenant_id, idempotency_key)` في `level-05-web-db::rest_patterns`.
     pub(crate) IdempotencyKeyDomain => b"level05.rest.idempotency_key",
+    /// نطاق معرّفات مفاتيح API (`key_id`) في `level-05-web-db::api_keys`.
+    pub(crate) ApiKeyDomain => b"level05.api_keys.key_id",
 }

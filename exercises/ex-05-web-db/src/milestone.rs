@@ -348,9 +348,7 @@ mod tests {
         let bad_scope_req = base_req(api_auth("admin:delete"), gql_order());
         assert_eq!(
             gw.execute_transactional(&bad_scope_req),
-            Err(GatewayError::ApiKey(ApiKeyError::MissingScope(
-                "admin:delete".into()
-            )))
+            Err(GatewayError::ApiKey(ApiKeyError::MissingScope))
         );
         assert!(gw.kv_log().is_empty());
 

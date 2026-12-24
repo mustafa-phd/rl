@@ -50,8 +50,8 @@ pub mod milestone;
 pub mod rest_patterns;
 
 pub use api_keys::{
-    ApiKeyError, ApiKeyRecord, ApiKeyStore, MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey,
-    ct_digest_eq, educational_keyed_digest,
+    ApiKeyError, ApiKeyRecord, ApiKeyStatus, ApiKeyStore, DEFAULT_MAX_API_KEYS, EnvPrefix,
+    MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey, ct_digest_eq, educational_keyed_digest,
 };
 pub use db_tx::{
     AcidKvLog, AcidWriteTx, DbTxError, LibsqlParam, LibsqlPositionalQuery, LockCoordinator,
