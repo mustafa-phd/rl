@@ -135,8 +135,8 @@ mod handshake {
     impl Phase for Handshaking {}
     impl Phase for Authenticated {}
 
-    // مدقّق مصافحة يربط الانتقال فعليًا بـ (session_id, peer_nonce) بدل bool خام
-    pub trait HandshakeVerifier {
+    // مدقّق مصافحة مختوم يربط الانتقال فعليًا بـ (session_id, peer_nonce) ويمنع تزوير مدقّقات خارجية
+    pub trait HandshakeVerifier: sealed::Sealed {
         fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool;
     }
 
@@ -152,6 +152,8 @@ mod handshake {
             tag.to_be_bytes()
         }
     }
+
+    impl sealed::Sealed for KeyedMacVerifier {}
 
     impl HandshakeVerifier for KeyedMacVerifier {
         fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool {

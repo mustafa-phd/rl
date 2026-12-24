@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** نبدأ بنمذجة `TenantScoped<T>` لعزل المستأجرين و`Redacted<T>` لحجب الأسرار ثم تصنيف محفّزات صيغ `TSV`/`CSV` (`classify_tsv_audit_cell`)، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
 
-- **التطبيق المرجعي المرافق:** راجع عزل المستأجرين وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **التطبيق المرجعي المرافق:** راجع عزل المستأجرين `TenantScoped<T>` ورمز القدرة المختوم `Actor` (عبر `AuthIssuer` و`SessionVerifier` و`Actor::authenticate` بواجهات قراءة خاصة فقط) وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Redacted<T>`، وتصنيف محفّزات صيغ `TSV`/`CSV`
@@ -16,9 +16,43 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TenantId(u64);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UserId(u64);
+
+mod auth {
+    use std::collections::HashMap;
+    use super::{TenantId, UserId};
+
+    mod sealed { pub trait Sealed {} }
+    // سمة مختومة تمنع الشيفرة الخارجية من تزوير مدقّق جلسات وهمي
+    pub trait SessionVerifier: sealed::Sealed {
+        fn verify_session(&self, session_token: &str) -> Option<Actor>;
+    }
+
+    // رمز قدرة بحقول خاصة: لا يُسكّ إلا عبر Actor::authenticate ولا يُقرأ إلا بدوال قراءة فقط
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Actor { tenant_id: TenantId, user_id: UserId }
+    impl Actor {
+        pub fn authenticate(token: &str, v: &impl SessionVerifier) -> Option<Self> { v.verify_session(token) }
+        pub const fn tenant_id(&self) -> TenantId { self.tenant_id }
+        pub const fn user_id(&self) -> UserId { self.user_id }
+    }
+
+    pub struct AuthIssuer { sessions: HashMap<&'static str, (TenantId, UserId)> }
+    impl AuthIssuer {
+        pub fn new() -> Self { Self { sessions: HashMap::new() } }
+        pub fn register_session(&mut self, token: &'static str, tenant_id: TenantId, user_id: UserId) {
+            self.sessions.insert(token, (tenant_id, user_id));
+        }
+    }
+    impl sealed::Sealed for AuthIssuer {}
+    impl SessionVerifier for AuthIssuer {
+        fn verify_session(&self, session_token: &str) -> Option<Actor> {
+            let &(tenant_id, user_id) = self.sessions.get(session_token)?;
+            Some(Actor { tenant_id, user_id })
+        }
+    }
+}
 
 // غلاف سرّي يمنع تسريب كلمات المرور أو مفاتيح API في السجلات عبر Debug/Display
 struct Redacted<T>(T);
@@ -33,23 +67,23 @@ impl<T> fmt::Display for Redacted<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
 }
 
-// غلاف عزل المستأجر: لا يكشف المورد الداخلي إلا عند مطابقة TenantId الموثَّق
+// غلاف عزل المستأجر: لا يكشف المورد الداخلي إلا لـ Actor موثَّق يطابق tenant_id()
 struct TenantScoped<T> { tenant_id: TenantId, inner: T }
 impl<T> TenantScoped<T> {
     fn new(tenant_id: TenantId, inner: T) -> Self { Self { tenant_id, inner } }
-    fn get_for(&self, actor_tenant: TenantId) -> Option<&T> {
-        (self.tenant_id == actor_tenant).then_some(&self.inner)
+    fn get_for(&self, actor: &auth::Actor) -> Option<&T> {
+        (self.tenant_id == actor.tenant_id()).then_some(&self.inner)
     }
 }
 
 struct Invoice { id: u64, owner_id: UserId, memo: String }
 
 fn fetch_invoice<'a>(
-    store: &'a [TenantScoped<Invoice>], actor_tenant: TenantId, actor_user: UserId, invoice_id: u64,
+    store: &'a [TenantScoped<Invoice>], actor: &auth::Actor, invoice_id: u64,
 ) -> Option<&'a Invoice> {
     store.iter().find_map(|scoped| {
-        let inv = scoped.get_for(actor_tenant)?;
-        (inv.id == invoice_id && inv.owner_id == actor_user).then_some(inv)
+        let inv = scoped.get_for(actor)?;
+        (inv.id == invoice_id && inv.owner_id == actor.user_id()).then_some(inv)
     })
 }
 
@@ -59,21 +93,26 @@ fn main() {
     assert_eq!(format!("{api_key}"), "[REDACTED]");
     assert_eq!(api_key.reveal(), &"sk_live_99887766");
 
+    let mut issuer = auth::AuthIssuer::new();
+    issuer.register_session("tok-tenant1-u10", TenantId(1), UserId(10));
+    let actor = auth::Actor::authenticate("tok-tenant1-u10", &issuer).unwrap();
+    assert!(auth::Actor::authenticate("forged-token", &issuer).is_none());
+
     let db = [
         TenantScoped::new(TenantId(1), Invoice { id: 101, owner_id: UserId(10), memo: "Q4".into() }),
         TenantScoped::new(TenantId(2), Invoice { id: 102, owner_id: UserId(20), memo: "Private".into() }),
     ];
-    assert!(db[1].get_for(TenantId(1)).is_none());
-    assert!(fetch_invoice(&db, TenantId(1), UserId(10), 102).is_none());
-    assert_eq!(fetch_invoice(&db, TenantId(1), UserId(10), 101).unwrap().memo, "Q4");
-    println!("TenantScoped BOLA & Redacted secret verified");
+    assert!(db[1].get_for(&actor).is_none());
+    assert!(fetch_invoice(&db, &actor, 102).is_none());
+    assert_eq!(fetch_invoice(&db, &actor, 101).unwrap().memo, "Q4");
+    println!("TenantScoped BOLA & sealed Actor verified");
 }
 ```
 
 ### 2) كشف حقن الصيغ (`Formula Injection`) قبل التصدير الجدولي
 
 **ثوابت عزل المستأجر وحجب الأسرار قبل الانتقال لتصدير البيانات:**
-- **بوابة `TenantScoped::get_for`:** لا يمكن الوصول إلى `Invoice` إلا بمطابقة `actor_tenant` الموثَّق أولًا، ثم مطابقة `owner_id == actor_user` — ما يغلق `BOLA`/`IDOR` عبر المستأجرين.
+- **بوابة `Actor::authenticate` و`TenantScoped::get_for`:** لا يُبنى `Actor` إلا عبر `SessionVerifier` مختوم (`AuthIssuer`) بحقول خاصة؛ وتقرأ `TenantScoped::get_for` و`fetch_invoice` الهوية عبر دالتَي القراءة فقط `actor.tenant_id()` و`actor.user_id()` لمنع `BOLA`/`IDOR` وتزوير الهوية.
 - **تعتيم السجلات عبر `Redacted<T>`:** تغليف السرّ عبر `Redacted::wrap` وتطبيق `Debug` و `Display` لإرجاع `"[REDACTED]"` يضمنان عدم تسرب المفاتيح في `tracing` أو رسائل الانهيار مع إتاحة الوصول الصريح عبر `.reveal()` فقط.
 - **حماية طبقة التصدير الجدولي (`TSV`/`CSV`):** حتى بعد التفويض الصحيح، قد يحقن مستخدم صيغة `=CMD|...` مسبوقة بـ `BOM` أو `ZWSP` أو حرف تحكم لتُنفَّذ عند فتح ملف التصدير في جدول بيانات؛ يوضّح المصنّف التالي (لمصدِّر تدقيق `TSV` قبل تسلسله وفق `RFC 4180` في `CSV`) كيف نكشف البادئات الخطرة بنمط مُنمَّط:
 
@@ -134,11 +173,18 @@ fn main() {
 **من تعقيم المخرجات إلى تحصين المدخلات ضد `Mass Assignment`:**
 - **لماذا نفحص `first_visible` بعد `trim_start_matches`؟** تجاهل المسافات و `BOM` (`\u{FEFF}`) و `ZWSP` (`\u{200B}`) و `\x00` قبل فحص `=`/`+`/`-`/`@` يُحبط حيل إخفاء بداية الصيغة في Excel/LibreOffice.
 - **فصل `DTO` عن نموذج قاعدة البيانات:** عند فك تسلسل `JSON` قادم من العميل، استخدام `UserModel` مباشرةً يسمح بحقن `{"role":"admin","is_verified":true}`؛ لذا نستخدم هيكل `DTO` مخصّصًا مع `#[serde(deny_unknown_fields)]`.
-- **مصدر الهوية الوحيد:** لاحظ في معالج `Axum` أدناه أن `user_id` و`tenant_id` يُستخرجان حصرًا من `AuthenticatedUser` (الجلسة الموقَّعة) ولا يُقرآن أبدًا من جسم الطلب.
+- **مصدر الهوية الوحيد (`AuthIssuer` + `Actor::authenticate`):** في معالج `Axum` أدناه، يستخرج `AuthenticatedUser` رمز `Authorization: Bearer <token>` ويتحقق منه عبر `Arc<AuthIssuer>` المختوم (`Actor::authenticate`)، ويحتفظ بـ `Actor` داخليًا مع دالتَي قراءة فقط `user_id()` و`tenant_id()` — فلا يثق أبدًا بترويسات خام من العميل أو بحقول جسم الطلب.
 
 ```rust,ignore
-// [خارجي: يتطلب serde و axum]
-use axum::{http::StatusCode, Json};
+// [خارجي: يتطلب serde و axum و level_06_web_security]
+use std::sync::Arc;
+
+use axum::{
+    Json,
+    extract::FromRequestParts,
+    http::{StatusCode, header, request::Parts},
+};
+use level_06_web_security::access::{Actor, AuthIssuer};
 use serde::Deserialize;
 
 // ✅ DTO صارم لطلب تعديل الملف الشخصي: لا يحتوي role ولا tenant_id ويرفض أي حقل إضافي
@@ -149,17 +195,40 @@ struct UpdateProfileRequest {
     bio: Option<String>,
 }
 
-// مستخرج هوية المستخدم الموثَّق يُنفَّذ قبل المعالج من الجلسة أو التوكن الموقَّع
+// يغلف Actor الموثَّق داخليًا ويكشف هويته للقراءة فقط عبر دوال الوصول
 struct AuthenticatedUser {
-    user_id: u64,
-    tenant_id: u64,
+    actor: Actor,
+}
+
+impl AuthenticatedUser {
+    const fn user_id(&self) -> u64 { self.actor.user_id() }
+    const fn tenant_id(&self) -> u64 { self.actor.tenant_id() }
+}
+
+impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AuthIssuer>,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let actor =
+            Actor::authenticate(token, state.as_ref()).map_err(|_| StatusCode::UNAUTHORIZED)?;
+        Ok(Self { actor })
+    }
 }
 
 async fn update_profile(
-    actor: AuthenticatedUser, // مستخرج الهوية من الجلسة الموثَّقة، لا من جسم الطلب!
+    actor: AuthenticatedUser, // مستخرج الهوية من الجلسة الموثَّقة عبر AuthIssuer، لا من ترويسات خام!
     Json(req): Json<UpdateProfileRequest>,
 ) -> StatusCode {
-    let _ = (actor.user_id, actor.tenant_id, req.display_name, req.bio);
+    let _ = (actor.user_id(), actor.tenant_id(), req.display_name, req.bio);
     StatusCode::NO_CONTENT
 }
 ```
@@ -195,7 +264,7 @@ fn main() {
 
 | الفئة | آلية الهجوم | مثال واقعي خطير | الدفاع المعماري في Rust |
 | --- | --- | --- | --- |
-| **`IDOR` / `BOLA`** (تفويض مستوى الكائن) | تغيير معرّف المورد (`GET /api/invoices/102` أو `PATCH /api/users/5/email`) للوصول لبيانات غيرك أو **الاستيلاء على الحساب (`IDOR → ATO`)** بتغيير بريد الضحية أو مفتاح الاستعادة | تعديل `user_id` في طلب إعادة تعيين كلمة المرور لتغيير كلمة مرور الضحية | **لا تثق بمعرّف المستخدم في المسار أو الجسم**؛ اقرأ `actor.user_id` و`actor.tenant_id` من الجلسة الموثَّقة وأدرجهما في شرط `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
+| **`IDOR` / `BOLA`** (تفويض مستوى الكائن) | تغيير معرّف المورد (`GET /api/invoices/102` أو `PATCH /api/users/5/email`) للوصول لبيانات غيرك أو **الاستيلاء على الحساب (`IDOR → ATO`)** بتغيير بريد الضحية أو مفتاح الاستعادة | تعديل `user_id` في طلب إعادة تعيين كلمة المرور لتغيير كلمة مرور الضحية | **لا تثق بمعرّف المستخدم في المسار أو الجسم أو الترويسات الخام**؛ استخرج `Actor` عبر `Actor::authenticate` (`AuthIssuer`/`SessionVerifier`) واقرأ `actor.user_id()` و`actor.tenant_id()` في شرط `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
 | **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7` أو تغيير `GET` إلى `PUT/DELETE`) | استجابة `200 OK` لطلب `POST /api/v1/approve-payout` من حساب مستخدم عادي | تطبيق RBAC/ABAC عبر **مستخرج نوعي (`AdminPrincipal`)** أو طبقة `tower::Layer` ترفض افتراضيًا (**Deny-by-Default**) لكل مسار إداري |
 | **لوحة الإدارة غير المصادَق عليها** | الوصول لـ `/admin` أو `/internal/metrics` بسبب خطأ ترتيب الطبقات (`Middleware Ordering`) أو تطابق مسار جانبي (`/Admin` أو `/admin/` أو `/api/v1/admin`) | تطبيق طبقة المصادقة على `/api/*` ونسيان `/admin/*` أو تجاوزها بحالة الأحرف | تجميع مسارات الإدارة في `Router::new().nest("/admin", admin_routes.layer(require_admin))`؛ في Axum، كل `layer` تُطبَّق فقط على المسارات المُضافة **قبلها** |
 | **عزل المستأجرين (`Multi-Tenant`)** | قراءة بيانات منظمة أخرى (`Public Access to Any Org Data`) عند نسيان فلتر `tenant_id` أو تسريب مفاتيح التخزين المشتركة | تنزيل تقارير شركة منافسة بتمرير `org_id` مختلف في الاستعلام | تفعيل **PostgreSQL `RLS`** مع `SET LOCAL app.tenant_id` في كل معاملة + فرض `TenantScoped<T>`، وإرجاع **`404 Not Found`** خارجيًا (لا `403`) لمنع **Existence Oracle** مع تسجيل `CrossTenantDenied` في `SIEM` |
