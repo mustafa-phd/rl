@@ -4,13 +4,15 @@
 //! إنشاء `Vec` محلي يُحرَّر بنهاية الدالة.
 //! أصلح `extract_first_tlv` لتربط مدة صلاحية المخرج بمدخل المستدعي بصفر نسخ وبلا `Vec`.
 
+#![crate_type = "lib"]
+
 #[derive(Debug, PartialEq, Eq)]
-struct TlvSlice<'a> {
-    tag: u8,
-    value: &'a [u8],
+pub struct TlvSlice<'a> {
+    pub tag: u8,
+    pub value: &'a [u8],
 }
 
-fn parse_first_tlv<'a>(buf: &'a [u8]) -> Option<TlvSlice<'a>> {
+pub fn parse_first_tlv<'a>(buf: &'a [u8]) -> Option<TlvSlice<'a>> {
     let (hdr, rest) = buf.split_at_checked(3)?;
     let tag = hdr[0];
     let len = usize::from(u16::from_be_bytes([hdr[1], hdr[2]]));
@@ -18,19 +20,7 @@ fn parse_first_tlv<'a>(buf: &'a [u8]) -> Option<TlvSlice<'a>> {
     Some(TlvSlice { tag, value })
 }
 
-fn extract_first_tlv<'a>(raw: &[u8]) -> Option<TlvSlice<'a>> {
+pub fn extract_first_tlv<'a>(raw: &[u8]) -> Option<TlvSlice<'a>> {
     let local_copy = raw.to_vec();
     parse_first_tlv(&local_copy)
-}
-
-fn main() {
-    let packet = [0x0A, 0x00, 0x03, b't', b'l', b'v', 0xFF];
-    let record = extract_first_tlv(&packet).expect("valid TLV record");
-    assert_eq!(
-        record,
-        TlvSlice {
-            tag: 0x0A,
-            value: b"tlv",
-        }
-    );
 }

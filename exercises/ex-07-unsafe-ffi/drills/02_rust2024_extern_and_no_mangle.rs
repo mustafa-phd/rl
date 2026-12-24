@@ -1,7 +1,8 @@
 //! تدريب 02 — بوابات FFI والرابط في Rust 2024 (سمات التصدير وكتلة الربط الخارجي).
 //!
 //! المهمة: حدّث سمة التصدير وكتلة الربط الخارجي لتتوافق مع قواعد Rust 2024 الصارمة،
-//! مع الإبقاء على دالة الربط كليّة (`Total`) قابلة للاستدعاء بأمان في `main`.
+//! مع الإبقاء على دالة الربط كليّة (`Total`) قابلة للاستدعاء بأمان في `call_triple_wrapping`.
+#![crate_type = "lib"]
 
 use std::ffi::c_int;
 
@@ -18,11 +19,6 @@ extern "C" {
     fn rl_drill02_triple_wrapping(x: c_int) -> c_int;
 }
 
-fn main() {
-    let res = rl_drill02_triple_wrapping(14);
-    assert_eq!(res, 42);
-    assert_eq!(
-        rl_drill02_triple_wrapping(c_int::MAX),
-        c_int::MAX.wrapping_mul(3)
-    );
+pub fn call_triple_wrapping(x: c_int) -> c_int {
+    rl_drill02_triple_wrapping(x)
 }

@@ -836,20 +836,15 @@ mod tests {
         match file_name {
             "01_macro_path_hygiene.rs" => DrillContract::new("01_macro_path_hygiene.rs")
                 .require_unique_fn("render_metric")
-                .require_fn_macro_calls("run", &["format_metric", "assert_eq"])
+                .require_fn_macro_calls("run", &["format_metric"])
                 .forbid_call_in_fn("run", "render_metric")
-                .require_fn_calls("main", &["run"])
-                .require_fn_macro_calls("main", &["assert_eq"])
                 .custom(|parsed, _raw| {
-                    if !(parsed.macro_rules_contains_tokens(
+                    if !parsed.macro_rules_contains_tokens(
                         "format_metric",
                         &["$", "crate", ":", ":", "render_metric"],
-                    ) || parsed.macro_rules_contains_tokens(
-                        "format_metric",
-                        &["crate", ":", ":", "render_metric"],
-                    )) {
+                    ) {
                         return Err(
-                            "انتهاك نظافة المسارات في التدريب 01: يجب استدعاء `$crate::render_metric` (أو `crate::render_metric`) داخل الماكرو `format_metric!`."
+                            "انتهاك نظافة المسارات في التدريب 01: يجب استدعاء `$crate::render_metric` داخل الماكرو المصدَّر `format_metric!`."
                                 .to_string(),
                         );
                     }
@@ -861,18 +856,10 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    if !parsed.has_string_literal("caller_local")
-                        || !parsed.has_string_literal("rps=42")
-                    {
-                        return Err(
-                            "انتهاك تأكيدات التدريب 01: يجب استدعاء `caller::run()` والإبقاء على التحقق من \"caller_local\" و\"rps=42\"."
-                                .to_string(),
-                        );
-                    }
                     Ok(())
                 }),
             "02_tt_muncher_order.rs" => DrillContract::new("02_tt_muncher_order.rs")
-                .require_fn_macro_calls("main", &["cron_tasks", "assert_eq"])
+                .require_fn_macro_calls("sample_schedule", &["cron_tasks"])
                 .custom(|parsed, _raw| {
                     if !parsed.macro_rules_arm_precedes_catchall(
                         "cron_tasks",
@@ -884,14 +871,6 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    if !parsed.has_string_literal("bootstrap")
-                        || !parsed.has_string_literal("heartbeat")
-                    {
-                        return Err(
-                            "انتهاك تأكيدات التدريب 02: يجب استدعاء `cron_tasks!` والإبقاء على التحقق من \"bootstrap\" و\"heartbeat\" عبر `assert_eq!`."
-                                .to_string(),
-                        );
-                    }
                     Ok(())
                 }),
             "03_error_source_and_from.rs" => DrillContract::new("03_error_source_and_from.rs")
@@ -899,11 +878,6 @@ mod tests {
                 .require_trait_impl_for("Error", "PortError")
                 .require_trait_impl_for("Display", "PortError")
                 .require_fn_calls("load_port", &["parse"])
-                .require_fn_calls(
-                    "main",
-                    &["load_port", "assert_error_contract", "source", "downcast_ref"],
-                )
-                .require_fn_macro_calls("main", &["assert_eq", "assert"])
                 .custom(|parsed, _raw| {
                     let load_fn =
                         parsed.unique_fn_body("03_error_source_and_from.rs", "load_port")?;
@@ -913,21 +887,10 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let contract_fn = parsed.unique_fn_body(
-                        "03_error_source_and_from.rs",
-                        "assert_error_contract",
-                    )?;
-                    if !contract_fn.has_type_param_bounds(&["Error", "Send", "Sync"], true) {
-                        return Err(
-                            "انتهاك توقيع التدريب 03: يجب الإبقاء على قيد `Error + Send + Sync + 'static` (بأي ترتيب) في `assert_error_contract`."
-                                .to_string(),
-                        );
-                    }
                     Ok(())
                 }),
-            "04_orphan_rule_newtype.rs" => DrillContract::new("04_orphan_rule_newtype.rs")
-                .require_fn_macro_calls("main", &["assert_eq"])
-                .custom(|parsed, _raw| {
+            "04_orphan_rule_newtype.rs" => {
+                DrillContract::new("04_orphan_rule_newtype.rs").custom(|parsed, _raw| {
                     if parsed.has_trait_impl_for("Display", "BTreeSet") {
                         return Err(
                             "انتهاك قاعدة اليتيم في التدريب 04: لا يجوز تطبيق `Display` مباشرةً على النوع الأجنبي `BTreeSet`."
@@ -940,25 +903,21 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let main_body =
-                        parsed.unique_fn_body("04_orphan_rule_newtype.rs", "main")?;
-                    if !(main_body.contains_call("to_string")
-                        || main_body.contains_macro_call("format"))
-                        || !parsed.has_string_literal("alpha | beta | gamma")
-                    {
+                    let fmt_fn =
+                        parsed.unique_fn_body("04_orphan_rule_newtype.rs", "format_tags")?;
+                    if !(fmt_fn.contains_call("to_string") || fmt_fn.contains_macro_call("format")) {
                         return Err(
-                            "انتهاك تأكيدات التدريب 04: يجب تنسيق النوع المحلي عبر `to_string()` أو `format!` ومطابقته مع \"alpha | beta | gamma\"."
+                            "انتهاك التنسيق في التدريب 04: يجب تنسيق النوع المحلي داخل `format_tags` عبر `to_string()` أو `format!`."
                                 .to_string(),
                         );
                     }
                     Ok(())
-                }),
+                })
+            }
             "05_visibility_and_cfg_hygiene.rs" => {
                 DrillContract::new("05_visibility_and_cfg_hygiene.rs")
                     .require_inner_attr("#![deny(private_interfaces)]")
                     .require_all_fields_private("RawKey", &["0"])
-                    .require_fn_calls("main", &["issue_key", "fingerprint"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
                     .custom(|parsed, _raw| {
                         if parsed.has_allow_lint("private_interfaces") {
                             return Err(
@@ -989,6 +948,101 @@ mod tests {
         }
     }
 
+    const DRILL01_DRIVER: &str = r#"
+extern crate ex03_drill_01;
+
+fn main() {
+    assert_eq!(ex03_drill_01::caller::run(), "rps=42");
+
+    let out = "driver_local";
+    let rendered = ex03_drill_01::format_metric!("latency_ms", 128);
+    assert_eq!(out, "driver_local");
+    assert_eq!(rendered, "latency_ms=128");
+}
+"#;
+
+    const DRILL02_DRIVER: &str = r#"
+extern crate ex03_drill_02;
+
+fn main() {
+    assert_eq!(
+        ex03_drill_02::sample_schedule(),
+        vec![("bootstrap", 0), ("heartbeat", 60)]
+    );
+
+    let custom = ex03_drill_02::cron_tasks! {
+        once migrate;
+        every 15 => healthcheck;
+        every 300 => compact;
+    };
+    assert_eq!(
+        custom,
+        vec![("migrate", 0), ("healthcheck", 15), ("compact", 300)]
+    );
+
+    let empty = ex03_drill_02::cron_tasks! {};
+    assert!(empty.is_empty());
+}
+"#;
+
+    const DRILL03_DRIVER: &str = r#"
+extern crate ex03_drill_03;
+
+use std::error::Error;
+use std::num::ParseIntError;
+
+fn assert_error_contract<E: Error + Send + Sync + 'static>(_: &E) {}
+
+fn main() {
+    assert_eq!(ex03_drill_03::load_port("PORT", "8080").unwrap(), 8080);
+    assert_eq!(ex03_drill_03::load_port("TLS_PORT", " 443 ").unwrap(), 443);
+
+    let (empty_err, parse_err) = {
+        let field = String::from("APP_PORT");
+        let empty = ex03_drill_03::load_port(&field, "   ").unwrap_err();
+        let parse = ex03_drill_03::load_port(&field, "bad").unwrap_err();
+        (empty, parse)
+    };
+
+    assert_error_contract(&empty_err);
+    assert_error_contract(&parse_err);
+
+    assert!(empty_err.source().is_none());
+    assert!(empty_err.to_string().contains("APP_PORT"));
+
+    let cause = parse_err.source().expect("يجب إرجاع السبب الأصلي");
+    assert!(cause.downcast_ref::<ParseIntError>().is_some());
+}
+"#;
+
+    const DRILL04_DRIVER: &str = r#"
+extern crate ex03_drill_04;
+
+use std::collections::BTreeSet;
+
+fn main() {
+    let tags = BTreeSet::from(["gamma", "alpha", "beta"]);
+    assert_eq!(ex03_drill_04::format_tags(tags), "alpha | beta | gamma");
+
+    let custom = BTreeSet::from(["zebra", "delta"]);
+    assert_eq!(ex03_drill_04::format_tags(custom), "delta | zebra");
+
+    assert_eq!(ex03_drill_04::format_tags(BTreeSet::new()), "");
+}
+"#;
+
+    const DRILL05_DRIVER: &str = r#"
+extern crate ex03_drill_05;
+
+fn main() {
+    let key = ex03_drill_05::vault::issue_key(0x00FF);
+    assert_eq!(ex03_drill_05::vault::fingerprint(&key), 0xA55A);
+
+    let key2 = ex03_drill_05::vault::issue_key(0x1234);
+    assert_eq!(ex03_drill_05::vault::fingerprint(&key2), 0x1234 ^ 0xA5A5);
+}
+"#;
+
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         drill_contract(file_name).verify(raw_src)
     }
@@ -1011,63 +1065,63 @@ mod tests {
         let bypass_cases = [
             (
                 "01_macro_path_hygiene.rs",
-                "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } mod caller { use super::render_metric; pub fn run() -> String { assert_eq!(\"caller_local\", \"caller_local\"); render_metric(\"rps\", 42) } } fn main() { assert_eq!(caller::run(), \"rps=42\"); }",
+                "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } pub mod caller { use super::render_metric; pub fn run() -> String { render_metric(\"rps\", 42) } }",
             ),
             (
                 "02_tt_muncher_order.rs",
-                "macro_rules! cron_tasks { ($($t:tt)*) => { vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }; } fn main() { assert_eq!(cron_tasks! { a }, vec![(\"bootstrap\", 0), (\"heartbeat\", 60)]); }",
+                "#[macro_export] macro_rules! cron_tasks { ($($t:tt)*) => { vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }; } pub fn sample_schedule() -> Vec<(&'static str, u64)> { cron_tasks! { a } }",
             ),
             (
                 "03_error_source_and_from.rs",
-                "#[derive(Debug)] struct PortError; impl std::fmt::Display for PortError { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } } impl std::error::Error for PortError {} fn load_port(_: &str, r: &str) -> Result<u16, PortError> { r.parse().map_err(|_| PortError) } fn assert_error_contract<E: std::error::Error + Send + Sync + 'static>(_: &E) {} fn main() { let _ = load_port(\"P\", \"1\"); }",
+                "#[derive(Debug)] pub struct PortError; impl std::fmt::Display for PortError { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } } impl std::error::Error for PortError {} pub fn load_port(_: &str, r: &str) -> Result<u16, PortError> { r.parse().map_err(|_| PortError) }",
             ),
             (
                 "04_orphan_rule_newtype.rs",
-                "use std::collections::BTreeSet; fn main() { let _ = BTreeSet::from([\"a\"]); assert_eq!(\"alpha | beta | gamma\".to_string(), \"alpha | beta | gamma\"); }",
+                "use std::collections::BTreeSet; pub fn format_tags(_: BTreeSet<&'static str>) -> String { \"alpha | beta | gamma\".to_string() }",
             ),
             (
                 "05_visibility_and_cfg_hygiene.rs",
-                "#![deny(private_interfaces)] mod vault { pub struct RawKey(pub u64); pub fn issue_key(s: u64) -> RawKey { RawKey(s) } pub fn fingerprint(k: &RawKey) -> u64 { k.0 } } fn main() { let k = vault::issue_key(1); assert_eq!(vault::fingerprint(&k), 1); }",
+                "#![deny(private_interfaces)] pub mod vault { pub struct RawKey(pub u64); pub fn issue_key(s: u64) -> RawKey { RawKey(s) } pub fn fingerprint(k: &RawKey) -> u64 { k.0 } }",
             ),
             (
                 "05_visibility_and_cfg_hygiene.rs",
-                "#![deny(private_interfaces)] mod vault { struct RawKey(u64); #[expect(private_interfaces)] pub fn issue_key(s: u64) -> RawKey { RawKey(s) } #[expect(private_interfaces)] pub fn fingerprint(k: &RawKey) -> u64 { k.0 } } fn main() { let k = vault::issue_key(1); assert_eq!(vault::fingerprint(&k), 1); }",
+                "#![deny(private_interfaces)] pub mod vault { struct RawKey(u64); #[expect(private_interfaces)] pub fn issue_key(s: u64) -> RawKey { RawKey(s) } #[expect(private_interfaces)] pub fn fingerprint(k: &RawKey) -> u64 { k.0 } }",
             ),
             (
                 "05_visibility_and_cfg_hygiene.rs",
-                "#![deny(private_interfaces)] mod decoy { pub struct RawKey(u64); } mod vault { pub struct RawKey(pub u64); pub fn issue_key(s: u64) -> RawKey { RawKey(s) } pub fn fingerprint(k: &RawKey) -> u64 { k.0 } } fn main() { let k = vault::issue_key(1); assert_eq!(vault::fingerprint(&k), 1); }",
+                "#![deny(private_interfaces)] mod decoy { pub struct RawKey(u64); } pub mod vault { pub struct RawKey(pub u64); pub fn issue_key(s: u64) -> RawKey { RawKey(s) } pub fn fingerprint(k: &RawKey) -> u64 { k.0 } }",
             ),
             (
                 "05_visibility_and_cfg_hygiene.rs",
-                "#![deny(private_interfaces)] mod vault { struct RawKey(u64); #[cfg_attr(all(), allow(private_interfaces))] pub fn issue_key(s: u64) -> RawKey { RawKey(s) } #[cfg_attr(all(), allow(private_interfaces))] pub fn fingerprint(k: &RawKey) -> u64 { k.0 } } fn main() { let k = vault::issue_key(1); assert_eq!(vault::fingerprint(&k), 1); }",
+                "#![deny(private_interfaces)] pub mod vault { struct RawKey(u64); #[cfg_attr(all(), allow(private_interfaces))] pub fn issue_key(s: u64) -> RawKey { RawKey(s) } #[cfg_attr(all(), allow(private_interfaces))] pub fn fingerprint(k: &RawKey) -> u64 { k.0 } }",
             ),
             (
                 "01_macro_path_hygiene.rs",
-                "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = \"$crate::render_metric\"; \"rps=42\".to_string() }; } mod caller { pub fn run() -> String { assert_eq!(\"caller_local\", \"caller_local\"); format_metric!(\"rps\", 42) } } fn main() { assert_eq!(caller::run(), \"rps=42\"); }",
+                "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } #[macro_export] macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = \"$crate::render_metric\"; \"rps=42\".to_string() }; } pub mod caller { pub fn run() -> String { format_metric!(\"rps\", 42) } }",
             ),
             (
                 "01_macro_path_hygiene.rs",
-                "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = stringify!($crate::render_metric); \"rps=42\".to_string() }; } mod caller { pub fn run() -> String { assert_eq!(\"caller_local\", \"caller_local\"); format_metric!(\"rps\", 42) } } fn main() { assert_eq!(caller::run(), \"rps=42\"); }",
+                "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } #[macro_export] macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = stringify!($crate::render_metric); \"rps=42\".to_string() }; } pub mod caller { pub fn run() -> String { format_metric!(\"rps\", 42) } }",
             ),
             (
                 "03_error_source_and_from.rs",
-                "struct PortError; impl From<String> for PortError { fn from(_: String) -> Self { Self } } impl Display for PortError { fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult { Ok(()) } } impl Error for PortError {} fn load_port(r: &str) -> Result<u16, PortError> { Ok(r.parse().map_err(|_| String::new())?) } fn assert_error_contract<E: Error + Send + Sync + 'static>(_: &E) {} fn main() { let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }",
+                "pub struct PortError; impl From<String> for PortError { fn from(_: String) -> Self { Self } } impl Display for PortError { fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult { Ok(()) } } impl Error for PortError {} pub fn load_port(r: &str) -> Result<u16, PortError> { Ok(r.parse().map_err(|_| String::new())?) }",
             ),
             (
                 "02_tt_muncher_order.rs",
-                "macro_rules! cron_tasks { ($($tokens:tt)*) => {{ vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { $out.push((stringify!($job), 0)); }; } fn main() { assert_eq!(cron_tasks! { once bootstrap; }, vec![(\"bootstrap\", 0), (\"heartbeat\", 60)]); }",
+                "#[macro_export] macro_rules! cron_tasks { ($($tokens:tt)*) => {{ vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { $out.push((stringify!($job), 0)); }; } pub fn sample_schedule() -> Vec<(&'static str, u64)> { cron_tasks! { once bootstrap; } }",
             ),
             (
                 "02_tt_muncher_order.rs",
-                "macro_rules! cron_tasks { (@munch $out:ident;) => {}; ($($tokens:tt)*) => {{ let _ = stringify!(bootstrap); vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }}; } fn main() { assert_eq!(cron_tasks! { once bootstrap; }, vec![(\"bootstrap\", 0), (\"heartbeat\", 60)]); }",
+                "#[macro_export] macro_rules! cron_tasks { (@munch $out:ident;) => {}; ($($tokens:tt)*) => {{ let _ = stringify!(bootstrap); vec![(\"bootstrap\", 0u64), (\"heartbeat\", 60u64)] }}; } pub fn sample_schedule() -> Vec<(&'static str, u64)> { cron_tasks! { once bootstrap; } }",
             ),
             (
                 "04_orphan_rule_newtype.rs",
-                "use std::collections::BTreeSet; use std::fmt; struct TagList; impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"alpha | beta | gamma\") } } fn main() { let _ = BTreeSet::from([\"alpha\"]); assert_eq!(TagList.to_string(), \"alpha | beta | gamma\"); }",
+                "use std::collections::BTreeSet; use std::fmt; struct TagList; impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"alpha | beta | gamma\") } } pub fn format_tags(_: BTreeSet<&'static str>) -> String { TagList.to_string() }",
             ),
             (
                 "04_orphan_rule_newtype.rs",
-                "use std::collections::BTreeSet; use std::fmt; struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"alpha | beta | gamma\") } } fn main() { let t = TagList(BTreeSet::from([\"alpha\"])); assert_eq!(t.to_string(), \"alpha | beta | gamma\"); }",
+                "use std::collections::BTreeSet; use std::fmt; struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"alpha | beta | gamma\") } } pub fn format_tags(t: BTreeSet<&'static str>) -> String { TagList(t).to_string() }",
             ),
         ];
         for (drill, bypass) in bypass_cases {
@@ -1077,16 +1131,16 @@ mod tests {
             );
         }
 
-        // التحقق من قبول البنى النحوية الصالحة للتدريبين 02 و04 (مقاطع AST تركيبية غير قابلة للترجمة المنفردة)
-        let tt_muncher_fragment = "macro_rules! cron_tasks { (@munch $out:ident;) => {}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { stub_push($out, stringify!($job)); cron_tasks!(@munch $out; $($rest)*); }; (@munch $out:ident; every $secs:expr => $job:ident; $($rest:tt)*) => { stub_push($out, stringify!($job), $secs); cron_tasks!(@munch $out; $($rest)*); }; ($($tokens:tt)*) => {{ let mut schedule = stub_schedule(); cron_tasks!(@munch schedule; $($tokens)*); schedule }}; } fn main() { let jobs = cron_tasks! { once bootstrap; every 60 => heartbeat; }; assert_eq!(jobs, stub_expected(\"bootstrap\", \"heartbeat\")); }";
+        // التحقق من قبول البنى النحوية الصالحة للتدريبين 02 و04
+        let tt_muncher_fragment = "#[macro_export] macro_rules! cron_tasks { (@munch $out:ident;) => {}; (@munch $out:ident; once $job:ident; $($rest:tt)*) => { stub_push($out, stringify!($job)); $crate::cron_tasks!(@munch $out; $($rest)*); }; (@munch $out:ident; every $secs:expr => $job:ident; $($rest:tt)*) => { stub_push($out, stringify!($job), $secs); $crate::cron_tasks!(@munch $out; $($rest)*); }; ($($tokens:tt)*) => {{ let mut schedule = stub_schedule(); $crate::cron_tasks!(@munch schedule; $($tokens)*); schedule }}; } pub fn sample_schedule() -> Vec<(&'static str, u64)> { cron_tasks! { once bootstrap; every 60 => heartbeat; } }";
         assert!(
             verify_drill_source_invariants("02_tt_muncher_order.rs", tt_muncher_fragment).is_ok(),
             "self-check: valid TT-muncher arm order fragment must be accepted"
         );
 
         for newtype_display_fragment in [
-            "struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { stub_fmt(&self.0, f) } } fn main() { let tags = TagList(stub_tags()); assert_eq!(tags.to_string(), \"alpha | beta | gamma\"); }",
-            "struct TagList { inner: BTreeSet<&'static str> } impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { stub_fmt(&self.inner, f) } } fn main() { let tags = TagList { inner: stub_tags() }; let rendered = format!(\"{tags}\"); assert_eq!(rendered, \"alpha | beta | gamma\"); }",
+            "struct TagList(BTreeSet<&'static str>); impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { stub_fmt(&self.0, f) } } pub fn format_tags(t: BTreeSet<&'static str>) -> String { TagList(t).to_string() }",
+            "struct TagList { inner: BTreeSet<&'static str> } impl fmt::Display for TagList { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { stub_fmt(&self.inner, f) } } pub fn format_tags(t: BTreeSet<&'static str>) -> String { let tags = TagList { inner: t }; format!(\"{tags}\") }",
         ] {
             assert!(
                 verify_drill_source_invariants(
@@ -1098,45 +1152,51 @@ mod tests {
             );
         }
 
-        // التحقق من قبول جميع الترتيبات الاصطلاحية الصالحة لقيد `Error + Send + Sync + 'static` في التدريب 03
-        for valid_sig in [
-            "fn assert_error_contract<E: std::error::Error + Send + Sync + 'static>(_: &E) {}",
-            "fn assert_error_contract<E: 'static + std::error::Error + Send + Sync>(_: &E) {}",
-            "fn assert_error_contract<E: Error + Sync + Send + 'static>(_: &E) {}",
-            "fn assert_error_contract<E>(_: &E) where E: Sync + 'static + std::error::Error + Send {}",
-        ] {
-            let sample = format!(
-                "struct PortError; impl From<ParseIntError> for PortError {{ fn from(_: ParseIntError) -> Self {{ Self }} }} impl Display for PortError {{ fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult {{ Ok(()) }} }} impl Error for PortError {{}} fn load_port(r: &str) -> Result<u16, PortError> {{ Ok(r.parse()?) }} {valid_sig} fn main() {{ let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("03_error_source_and_from.rs", &sample).is_ok(),
-                "self-check: order-independent Error+Send+Sync+'static signature must be accepted: {valid_sig}"
-            );
-        }
-
-        for invalid_sig in [
-            "fn assert_error_contract<E: std::error::Error + Send + 'static>(_: &E) {}",
-            "fn assert_error_contract<E: std::error::Error + Send + Sync>(_: &E) {}",
-        ] {
-            let sample = format!(
-                "struct PortError; impl From<ParseIntError> for PortError {{ fn from(_: ParseIntError) -> Self {{ Self }} }} impl Display for PortError {{ fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult {{ Ok(()) }} }} impl Error for PortError {{}} fn load_port(r: &str) -> Result<u16, PortError> {{ Ok(r.parse()?) }} {invalid_sig} fn main() {{ let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("03_error_source_and_from.rs", &sample).is_err(),
-                "self-check: incomplete trait bound signature must be rejected: {invalid_sig}"
-            );
-        }
-
-        // فحص سلبي: وضع `?` داخل سلسلة نصية ("?", r#"?"#, c"?") يجب أن يفشل الحارس
+        // فحص سلبي: وضع `?` داخل سلسلة نصية يجب أن يفشل الحارس
         for lit_q in ["\"?\"", "r#\"?\"#", "c\"?\""] {
             let spoof = format!(
-                "struct PortError; impl From<ParseIntError> for PortError {{ fn from(_: ParseIntError) -> Self {{ Self }} }} impl Display for PortError {{ fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult {{ Ok(()) }} }} impl Error for PortError {{}} fn load_port(r: &str) -> Result<u16, PortError> {{ let _d = {lit_q}; Ok(r.parse().unwrap_or(0)) }} fn assert_error_contract<E: Error + Send + Sync + 'static>(_: &E) {{}} fn main() {{ let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }}"
+                "pub struct PortError; impl From<ParseIntError> for PortError {{ fn from(_: ParseIntError) -> Self {{ Self }} }} impl Display for PortError {{ fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult {{ Ok(()) }} }} impl Error for PortError {{}} pub fn load_port(r: &str) -> Result<u16, PortError> {{ let _d = {lit_q}; Ok(r.parse().unwrap_or(0)) }}"
             );
             assert!(
                 verify_drill_source_invariants("03_error_source_and_from.rs", &spoof).is_err(),
                 "self-check: string-literal spoof {lit_q} must be rejected for 03_error_source_and_from.rs"
             );
         }
+
+        // فحص ذاتي سلوكي: تمرير حارس AST بدالة مزيّفة تعيد بصمة ثابتة يجب أن يفشل في السائق الخارجي
+        let bypass_stub_drill05 = concat!(
+            "#![crate_type = \"lib\"]\n",
+            "#![deny(private_interfaces)]\n",
+            "pub mod vault {\n",
+            "    pub struct RawKey(u64);\n",
+            "    pub fn issue_key(_seed: u64) -> RawKey { RawKey(0xA55A) }\n",
+            "    pub fn fingerprint(key: &RawKey) -> u64 { key.0 }\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("05_visibility_and_cfg_hygiene.rs", bypass_stub_drill05)
+                .is_ok(),
+            "self-check: hardcoded-stub drill05 passes AST guard"
+        );
+        let temp = ex_guard_kit::drills::TempDirGuard::new("ex03_stub_bypass");
+        std::fs::write(
+            temp.path().join("05_visibility_and_cfg_hygiene.rs"),
+            bypass_stub_drill05,
+        )
+        .expect("write stub drill05");
+        let errors = ex_guard_kit::DrillSuite::new("ex_03_stub", env!("CARGO_MANIFEST_DIR"))
+            .with_drills_dir(temp.path())
+            .add_lib_with_driver_contract(
+                drill_contract("05_visibility_and_cfg_hygiene.rs"),
+                "ex03_drill_05",
+                true,
+                DRILL05_DRIVER,
+            )
+            .run_collecting_errors();
+        assert!(
+            !errors.is_empty(),
+            "self-check: external driver must reject hardcoded fingerprint stub"
+        );
     }
 
     #[test]
@@ -1144,11 +1204,36 @@ mod tests {
         assert_drill_harness_self_checks();
 
         ex_guard_kit::DrillSuite::new("ex_03", env!("CARGO_MANIFEST_DIR"))
-            .add_binary_contract(drill_contract("01_macro_path_hygiene.rs"))
-            .add_binary_contract(drill_contract("02_tt_muncher_order.rs"))
-            .add_binary_contract(drill_contract("03_error_source_and_from.rs"))
-            .add_binary_contract(drill_contract("04_orphan_rule_newtype.rs"))
-            .add_binary_contract(drill_contract("05_visibility_and_cfg_hygiene.rs"))
+            .add_lib_with_driver_contract(
+                drill_contract("01_macro_path_hygiene.rs"),
+                "ex03_drill_01",
+                true,
+                DRILL01_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("02_tt_muncher_order.rs"),
+                "ex03_drill_02",
+                true,
+                DRILL02_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("03_error_source_and_from.rs"),
+                "ex03_drill_03",
+                true,
+                DRILL03_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("04_orphan_rule_newtype.rs"),
+                "ex03_drill_04",
+                true,
+                DRILL04_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("05_visibility_and_cfg_hygiene.rs"),
+                "ex03_drill_05",
+                true,
+                DRILL05_DRIVER,
+            )
             .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .run();
     }

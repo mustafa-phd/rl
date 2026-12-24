@@ -4,7 +4,9 @@
 //! أصلح `count_zero_bytes_tail` لنسخ الذيل إلى مخزن ثابت على المكدّس وتقنيع النتيجة
 //! بطول الذيل الفعلي حتى لا تُحتسب أصفار الحشو كبايتات صفرية من المدخل.
 
-fn count_zero_bytes_tail(rem: &[u8]) -> u32 {
+#![crate_type = "lib"]
+
+pub fn count_zero_bytes_tail(rem: &[u8]) -> u32 {
     assert!(rem.len() < 8);
     let word = u64::from_le_bytes(rem);
     let mut matches = 0u8;
@@ -14,11 +16,4 @@ fn count_zero_bytes_tail(rem: &[u8]) -> u32 {
         }
     }
     matches.count_ones()
-}
-
-fn main() {
-    assert_eq!(count_zero_bytes_tail(&[]), 0);
-    assert_eq!(count_zero_bytes_tail(b"abc"), 0);
-    assert_eq!(count_zero_bytes_tail(&[0, b'x', 0]), 2);
-    assert_eq!(count_zero_bytes_tail(&[1, 2, 3, 4, 5, 6, 0]), 1);
 }

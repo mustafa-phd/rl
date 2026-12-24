@@ -51,6 +51,111 @@ pub use zero_copy::{
 #[cfg(test)]
 mod tests {
     use ex_guard_kit::DrillSuite;
+    use ex_guard_kit::drills::TempDirGuard;
+
+    const DRILL01_DRIVER: &str = r#"
+extern crate drill;
+use drill::ShardCounter;
+use std::mem::{align_of, size_of};
+
+fn main() {
+    let shards = [
+        ShardCounter::new(10),
+        ShardCounter::new(20),
+        ShardCounter::new(u64::MAX),
+    ];
+    assert_eq!(align_of::<ShardCounter>(), 64);
+    assert_eq!(size_of::<ShardCounter>(), 64);
+
+    let a0 = (&raw const shards[0]) as usize;
+    let a1 = (&raw const shards[1]) as usize;
+    let a2 = (&raw const shards[2]) as usize;
+    assert_eq!(a0 % 64, 0);
+    assert!(a1.saturating_sub(a0) >= 64);
+    assert!(a2.saturating_sub(a1) >= 64);
+    assert_eq!(shards[0].load(), 10);
+    assert_eq!(shards[1].load(), 20);
+    assert_eq!(shards[2].load(), u64::MAX);
+}
+"#;
+
+    const DRILL02_DRIVER: &str = r#"
+extern crate drill;
+use drill::sum_u32_fast;
+
+fn main() {
+    let data = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    assert_eq!(sum_u32_fast(&data), 55);
+    assert_eq!(sum_u32_fast(&[]), 0);
+    assert_eq!(sum_u32_fast(&[42]), 42);
+    assert_eq!(sum_u32_fast(&[u32::MAX, 1]), 0);
+}
+"#;
+
+    const DRILL03_DRIVER: &str = r#"
+extern crate drill;
+use drill::count_zero_bytes_tail;
+
+fn main() {
+    assert_eq!(count_zero_bytes_tail(&[]), 0);
+    assert_eq!(count_zero_bytes_tail(b"abc"), 0);
+    assert_eq!(count_zero_bytes_tail(&[0, b'x', 0]), 2);
+    assert_eq!(count_zero_bytes_tail(&[1, 2, 3, 4, 5, 6, 0]), 1);
+    assert_eq!(count_zero_bytes_tail(&[0]), 1);
+    assert_eq!(count_zero_bytes_tail(&[0; 7]), 7);
+}
+"#;
+
+    const DRILL04_DRIVER: &str = r#"
+extern crate drill;
+use drill::{measure_capture_sum, run_bench};
+
+fn main() {
+    let data: Vec<u64> = (1..=100).collect();
+    assert_eq!(measure_capture_sum(data, 5), (5 * 5050, 100));
+    assert_eq!(measure_capture_sum(vec![10, 20, 30], 3), (180, 3));
+    assert_eq!(measure_capture_sum(vec![], 4), (0, 0));
+    assert_eq!(measure_capture_sum(vec![7, 8], 0), (0, 2));
+
+    let mut calls = 0u64;
+    let total = run_bench(4, || {
+        calls += 1;
+        calls
+    });
+    assert_eq!(total, 10);
+    assert_eq!(calls, 4);
+}
+"#;
+
+    const DRILL05_DRIVER: &str = r#"
+extern crate drill;
+use drill::wire::PackedPayloadLen;
+use drill::{WireFrameHeader, read_payload_len};
+use std::mem::size_of;
+
+fn main() {
+    let hdr = WireFrameHeader {
+        version: 2,
+        payload_len: PackedPayloadLen::new(4096),
+    };
+    assert_eq!(size_of::<WireFrameHeader>(), 5);
+    assert_eq!(hdr.version, 2);
+    assert_eq!(read_payload_len(&hdr), 4096);
+
+    let hdr2 = WireFrameHeader {
+        version: 7,
+        payload_len: PackedPayloadLen::new(0xDEAD_BEEF),
+    };
+    assert_eq!(hdr2.version, 7);
+    assert_eq!(read_payload_len(&hdr2), 0xDEAD_BEEF);
+
+    let hdr3 = WireFrameHeader {
+        version: 0,
+        payload_len: PackedPayloadLen::new(0),
+    };
+    assert_eq!(read_payload_len(&hdr3), 0);
+}
+"#;
 
     fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
         use ex_guard_kit::DrillContract;
@@ -58,22 +163,10 @@ mod tests {
         match file_name {
             "01_cache_line_alignment.rs" => DrillContract::new("01_cache_line_alignment.rs")
                 .require_field_type_ident("ShardCounter", "AtomicU64")
-                .require_fn_macro_calls("main", &["assert_eq", "assert"])
                 .custom(|parsed, _raw| {
                     if !parsed.struct_has_repr("ShardCounter", "align(64)") {
                         return Err(
                             "انتهاك بنية المحاذاة: يجب الإبقاء على `#[repr(align(64))]` فوق `ShardCounter` مع حقل `AtomicU64` في التدريب 01."
-                                .to_string(),
-                        );
-                    }
-                    let main_body =
-                        parsed.unique_fn_body("01_cache_line_alignment.rs", "main")?;
-                    if !main_body.has_raw_ref_const()
-                        || !main_body.has_call_with_type_arg("align_of", "ShardCounter")
-                        || !main_body.has_call_with_type_arg("size_of", "ShardCounter")
-                    {
-                        return Err(
-                            "انتهاك تأكيدات المحاذاة: يجب الإبقاء على فحوص `align_of::<ShardCounter>()` و`size_of::<ShardCounter>()` و`&raw const` في `main`."
                                 .to_string(),
                         );
                     }
@@ -83,27 +176,15 @@ mod tests {
                 DrillContract::new("02_target_feature_unsafe_boundary.rs")
                     .require_fn_macro_calls("sum_u32_fast", &["is_x86_feature_detected"])
                     .require_call_in_unsafe_block("sum_u32_fast", "sum_u32_kernel")
-                    .require_fn_macro_calls("main", &["assert_eq"])
                     .require_unsafe_safety_comments()
                     .custom(|parsed, _raw| {
                         let kernels = parsed.fn_bodies("sum_u32_kernel");
                         if kernels.is_empty()
-                            || !kernels
-                                .iter()
-                                .all(|k| k.is_unsafe_fn() && k.has_attr_path("target_feature"))
+                            || !kernels.iter().all(|k| k.is_unsafe_fn())
+                            || !kernels.iter().any(|k| k.has_attr_path("target_feature"))
                         {
                             return Err(
-                                "انتهاك حد `unsafe`: يجب أن تبقى جميع تعريفات `sum_u32_kernel` دوال `unsafe fn` موسومة بـ `#[target_feature]`."
-                                    .to_string(),
-                            );
-                        }
-                        let main_body = parsed.unique_fn_body(
-                            "02_target_feature_unsafe_boundary.rs",
-                            "main",
-                        )?;
-                        if !main_body.contains_method_or_path_call("sum_u32_fast") {
-                            return Err(
-                                "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `sum_u32_fast` مع تأكيدات `assert_eq!`."
+                                "انتهاك حد `unsafe`: يجب أن تبقى جميع تعريفات `sum_u32_kernel` دوال `unsafe fn` وأن يحمل تعريف العتاد `#[target_feature]`."
                                     .to_string(),
                             );
                         }
@@ -114,29 +195,14 @@ mod tests {
                 DrillContract::new("03_slice_chunks_tail_handling.rs")
                     .require_fn_macro_calls("count_zero_bytes_tail", &["assert"])
                     .require_fn_calls("count_zero_bytes_tail", &["from_le_bytes", "count_ones"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
-                    .custom(|parsed, _raw| {
-                        let main_body = parsed.unique_fn_body(
-                            "03_slice_chunks_tail_handling.rs",
-                            "main",
-                        )?;
-                        if main_body.count_calls("count_zero_bytes_tail") < 4 {
-                            return Err(
-                                "انتهاك بنية الاختبار: يجب الإبقاء على حالات اختبار `count_zero_bytes_tail` وتأكيدات `assert_eq!` في `main`."
-                                    .to_string(),
-                            );
-                        }
-                        Ok(())
-                    })
             }
             "04_fnmut_bench_capture_move.rs" => {
                 DrillContract::new("04_fnmut_bench_capture_move.rs")
-                    .forbid_call_in_fn("main", "clone")
-                    .forbid_call_in_fn("main", "to_vec")
-                    .forbid_call_in_fn("main", "to_owned")
-                    .forbid_call_in_fn("main", "into_owned")
-                    .require_fn_calls("main", &["run_bench", "black_box"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .forbid_call_in_fn("measure_capture_sum", "clone")
+                    .forbid_call_in_fn("measure_capture_sum", "to_vec")
+                    .forbid_call_in_fn("measure_capture_sum", "to_owned")
+                    .forbid_call_in_fn("measure_capture_sum", "into_owned")
+                    .require_fn_calls("measure_capture_sum", &["run_bench", "black_box"])
                     .custom(|parsed, _raw| {
                         let bench_body = parsed.unique_fn_body(
                             "04_fnmut_bench_capture_move.rs",
@@ -154,7 +220,6 @@ mod tests {
             "05_repr_packed_unaligned_read.rs" => {
                 DrillContract::new("05_repr_packed_unaligned_read.rs")
                     .require_call_in_unsafe_block("read_payload_len", "read_unaligned")
-                    .require_fn_macro_calls("main", &["assert_eq"])
                     .require_unsafe_safety_comments()
                     .custom(|parsed, _raw| {
                         if !parsed.struct_has_repr("WireFrameHeader", "C")
@@ -186,18 +251,6 @@ mod tests {
                                     .to_string(),
                             );
                         }
-                        let main_body = parsed.unique_fn_body(
-                            "05_repr_packed_unaligned_read.rs",
-                            "main",
-                        )?;
-                        if !main_body.has_call_with_type_arg("size_of", "WireFrameHeader")
-                            || !main_body.contains_method_or_path_call("read_payload_len")
-                        {
-                            return Err(
-                                "انتهاك بنية الاختبار: يجب أن يتحقق `main` من `size_of::<WireFrameHeader>()` و`read_payload_len` بـ `assert_eq!`."
-                                    .to_string(),
-                            );
-                        }
                         Ok(())
                     })
             }
@@ -210,7 +263,7 @@ mod tests {
     }
 
     fn assert_drill_guard_self_tests() {
-        let empty_stub = "fn main() {}";
+        let empty_stub = "#![crate_type = \"lib\"]";
         for drill in [
             "01_cache_line_alignment.rs",
             "02_target_feature_unsafe_boundary.rs",
@@ -220,21 +273,20 @@ mod tests {
         ] {
             assert!(
                 verify_drill_source_invariants(drill, empty_stub).is_err(),
-                "يجب أن يرفض الحارس النموذج الفارغ `fn main() {{}}` للتدريب `{drill}`"
+                "يجب أن يرفض الحارس النموذج الفارغ للتدريب `{drill}`"
             );
         }
 
         let drill04_clone_bypass = concat!(
             "use std::hint::black_box;\n",
-            "fn run_bench<F: FnMut() -> u64>(iters: u32, mut f: F) -> u64 {\n",
+            "pub fn run_bench<F: FnMut() -> u64>(iters: u32, mut f: F) -> u64 {\n",
             "    let mut acc = 0u64;\n",
             "    for _ in 0..iters { acc = acc.wrapping_add(f()); }\n",
             "    acc\n",
             "}\n",
-            "fn main() {\n",
-            "    let data: Vec<u64> = (1..=100).collect();\n",
-            "    let total = run_bench(5, || black_box(data.clone()).iter().sum());\n",
-            "    assert_eq!(total, 5 * 5050);\n",
+            "pub fn measure_capture_sum(data: Vec<u64>, iters: u32) -> (u64, usize) {\n",
+            "    let total = run_bench(iters, || black_box(data.clone()).iter().sum());\n",
+            "    (total, data.len())\n",
             "}\n",
         );
         assert!(
@@ -252,34 +304,29 @@ mod tests {
         }
 
         // رفض وضع `#[target_feature]` على دالة وهمية بدل `sum_u32_kernel`
+        let decoy_target_feature_bypass = concat!(
+            "#[target_feature(enable = \"sse2\")] unsafe fn decoy() {}\n",
+            "unsafe fn sum_u32_kernel(s: &[u32]) -> u32 { s.iter().copied().sum() }\n",
+            "pub fn sum_u32_fast(s: &[u32]) -> u32 {\n",
+            "    if std::arch::is_x86_feature_detected!(\"sse2\") {\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { sum_u32_kernel(s) }\n",
+            "    } else { 0 }\n",
+            "}\n",
+        );
         drill_contract("02_target_feature_unsafe_boundary.rs").assert_rejects_bypasses(&[(
             "decoy target_feature on wrong fn",
-            concat!(
-                "#[target_feature(enable = \"sse2\")] unsafe fn decoy() {}\n",
-                "unsafe fn sum_u32_kernel(s: &[u32]) -> u32 { stub_sum(s) }\n",
-                "fn sum_u32_fast(s: &[u32]) -> u32 {\n",
-                "    if std::arch::is_x86_feature_detected!(\"sse2\") {\n",
-                "        // SAFETY: stub\n",
-                "        unsafe { sum_u32_kernel(s) }\n",
-                "    } else { 0 }\n",
-                "}\n",
-                "fn main() { assert_eq!(sum_u32_fast(&[1]), 1); }\n",
-            ),
+            decoy_target_feature_bypass,
         )]);
 
         let drill05_missing_safety = concat!(
             "#[repr(C, packed)]\n",
-            "struct WireFrameHeader { version: u8, payload_len: PackedPayloadLen }\n",
+            "pub struct WireFrameHeader { pub version: u8, pub payload_len: PackedPayloadLen }\n",
             "#[repr(transparent)]\n",
-            "struct PackedPayloadLen(u32);\n",
-            "fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
+            "pub struct PackedPayloadLen(u32);\n",
+            "pub fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
             "    let ptr = &raw const hdr.payload_len;\n",
             "    unsafe { std::ptr::read_unaligned(ptr).0 }\n",
-            "}\n",
-            "fn main() {\n",
-            "    let hdr = WireFrameHeader { version: 2, payload_len: PackedPayloadLen(1) };\n",
-            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), 5);\n",
-            "    assert_eq!(read_payload_len(&hdr), 1);\n",
             "}\n",
         );
         assert!(
@@ -292,17 +339,9 @@ mod tests {
         );
 
         let drill01_wrong_repr_bypass = concat!(
-            "use std::mem::{align_of, size_of};\n",
             "use std::sync::atomic::AtomicU64;\n",
             "#[repr(C)]\n",
-            "struct ShardCounter { hits: AtomicU64 }\n",
-            "fn main() {\n",
-            "    let s = ShardCounter { hits: AtomicU64::new(0) };\n",
-            "    let _p = &raw const s;\n",
-            "    assert_eq!(align_of::<ShardCounter>(), 64);\n",
-            "    assert_eq!(size_of::<ShardCounter>(), 64);\n",
-            "    assert!(true);\n",
-            "}\n",
+            "pub struct ShardCounter { hits: AtomicU64 }\n",
         );
         assert!(
             verify_drill_source_invariants("01_cache_line_alignment.rs", drill01_wrong_repr_bypass)
@@ -312,19 +351,14 @@ mod tests {
 
         let drill05_cfg_attr_copy_bypass = concat!(
             "#[repr(C, packed)]\n",
-            "struct WireFrameHeader { version: u8, payload_len: PackedPayloadLen }\n",
+            "pub struct WireFrameHeader { pub version: u8, pub payload_len: PackedPayloadLen }\n",
             "#[repr(transparent)]\n",
             "#[cfg_attr(all(), derive(Copy, Clone))]\n",
-            "struct PackedPayloadLen(u32);\n",
-            "fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
+            "pub struct PackedPayloadLen(u32);\n",
+            "pub fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
             "    let ptr = &raw const hdr.payload_len;\n",
             "    // SAFETY: مؤشر صالح لقراءة غير محاذاة\n",
             "    unsafe { std::ptr::read_unaligned(ptr).0 }\n",
-            "}\n",
-            "fn main() {\n",
-            "    let hdr = WireFrameHeader { version: 2, payload_len: PackedPayloadLen(1) };\n",
-            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), 5);\n",
-            "    assert_eq!(read_payload_len(&hdr), 1);\n",
             "}\n",
         );
         assert!(
@@ -340,19 +374,15 @@ mod tests {
             "#[derive(Debug)]\n",
             "struct HelperMeta(u8);\n",
             "#[repr(C, packed)]\n",
-            "struct WireFrameHeader { version: u8, payload_len: PackedPayloadLen }\n",
+            "pub struct WireFrameHeader { pub version: u8, pub payload_len: PackedPayloadLen }\n",
             "#[repr(transparent)]\n",
-            "struct PackedPayloadLen(u32);\n",
-            "fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
+            "pub struct PackedPayloadLen(u32);\n",
+            "pub fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
             "    let _h = HelperMeta(hdr.version);\n",
             "    let ptr = &raw const hdr.payload_len;\n",
+            "    let _ = _ast_only_non_compilable_marker;\n",
             "    // SAFETY: مؤشر صالح لقراءة غير محاذاة\n",
             "    unsafe { std::ptr::read_unaligned(ptr).0 }\n",
-            "}\n",
-            "fn main() {\n",
-            "    let hdr = stub_wire_header();\n",
-            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), STUB_SIZE);\n",
-            "    assert_eq!(read_payload_len(&hdr), STUB_LEN);\n",
             "}\n",
         );
         assert!(
@@ -364,60 +394,36 @@ mod tests {
             "يجب قبول `#[derive(Debug)]` على بنية مساعدة في التدريب 05"
         );
 
-        // فحوص سلبية: وضع الرموز المستهدفة داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
-        for lit_align in [
-            "\"align_of::<ShardCounter>() size_of::<ShardCounter>()\"",
-            "r#\"align_of::<ShardCounter>() size_of::<ShardCounter>()\"#",
-            "c\"align_of::<ShardCounter>() size_of::<ShardCounter>()\"",
-        ] {
-            let spoof = format!(
-                "#[repr(align(64))] struct ShardCounter(std::sync::atomic::AtomicU64); fn main() {{ let c = ShardCounter(std::sync::atomic::AtomicU64::new(0)); let _p = &raw const c; let _d = {lit_align}; assert!(true); assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("01_cache_line_alignment.rs", &spoof).is_err(),
-                "يجب رفض التحايل بوضع `align_of`/`size_of` داخل نص {lit_align} في التدريب 01"
-            );
-        }
-        for lit_fast in [
-            "\"sum_u32_fast(\"",
-            "r#\"sum_u32_fast(\"#",
-            "c\"sum_u32_fast(\"",
-        ] {
-            let spoof = format!(
-                "#[target_feature(enable = \"sse2\")] unsafe fn sum_u32_kernel(_: &[u32]) -> u32 {{ 0 }} fn sum_u32_fast(s: &[u32]) -> u32 {{ if std::arch::is_x86_feature_detected!(\"sse2\") {{ // SAFETY: test\n unsafe {{ sum_u32_kernel(s) }} }} else {{ 0 }} }} fn main() {{ let _d = {lit_fast}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("02_target_feature_unsafe_boundary.rs", &spoof)
-                    .is_err(),
-                "يجب رفض التحايل بوضع `sum_u32_fast(` داخل نص {lit_fast} في التدريب 02"
-            );
-        }
-        for lit_tail in [
-            "\"count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(\"",
-            "r#\"count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(\"#",
-            "c\"count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(count_zero_bytes_tail(\"",
-        ] {
-            let spoof = format!(
-                "fn count_zero_bytes_tail(b: &[u8]) -> usize {{ assert!(b.len() < 8); u64::from_le_bytes([0; 8]).count_ones() as usize }} fn main() {{ let _d = {lit_tail}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("03_slice_chunks_tail_handling.rs", &spoof).is_err(),
-                "يجب رفض التحايل بوضع `count_zero_bytes_tail(` داخل نص {lit_tail} في التدريب 03"
-            );
-        }
-        for lit_packed in [
-            "\"size_of::<WireFrameHeader>() read_payload_len(\"",
-            "r#\"size_of::<WireFrameHeader>() read_payload_len(\"#",
-            "c\"size_of::<WireFrameHeader>() read_payload_len(\"",
-        ] {
-            let spoof = format!(
-                "#[repr(C, packed)] struct WireFrameHeader {{ version: u8, payload_len: PackedPayloadLen }} #[repr(transparent)] struct PackedPayloadLen(u32); fn read_payload_len(hdr: &WireFrameHeader) -> u32 {{ let ptr = &raw const hdr.payload_len; // SAFETY: test\n unsafe {{ std::ptr::read_unaligned(ptr).0 }} }} fn main() {{ let _d = {lit_packed}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("05_repr_packed_unaligned_read.rs", &spoof).is_err(),
-                "يجب رفض التحايل بوضع `size_of`/`read_payload_len` داخل نص {lit_packed} في التدريب 05"
-            );
-        }
+        // فحص تجاوز سلوكي: تطبيق مزيف يمرر حارس AST لكن يفشل أمام المشغّل الخارجي غير القابل للتعديل
+        let tmp = TempDirGuard::new("ex_08_behavioral_bypass");
+        let drills_dir = tmp.path().join("drills");
+        std::fs::create_dir_all(&drills_dir).expect("create temp drills dir");
+        let bypass_drill03_stub = concat!(
+            "#![crate_type = \"lib\"]\n",
+            "pub fn count_zero_bytes_tail(rem: &[u8]) -> u32 {\n",
+            "    assert!(rem.len() < 8);\n",
+            "    let _ = u64::from_le_bytes([0u8; 8]).count_ones();\n",
+            "    0\n",
+            "}\n",
+        );
+        std::fs::write(
+            drills_dir.join("03_slice_chunks_tail_handling.rs"),
+            bypass_drill03_stub,
+        )
+        .expect("write spoof drill");
+        let errs = DrillSuite::new("ex_08_bypass", tmp.path())
+            .add_lib_with_driver_contract(
+                drill_contract("03_slice_chunks_tail_handling.rs"),
+                "drill",
+                true,
+                DRILL03_DRIVER,
+            )
+            .with_source_guard(ex_guard_kit::contract_backed_source_guard)
+            .run_collecting_errors();
+        assert!(
+            !errs.is_empty(),
+            "يجب أن يرفض المشغّل الخارجي التطبيق المزيف لـ `count_zero_bytes_tail` حتى مع اجتياز حارس AST"
+        );
     }
 
     #[test]
@@ -426,11 +432,36 @@ mod tests {
         assert_drill_guard_self_tests();
 
         DrillSuite::new("ex_08", env!("CARGO_MANIFEST_DIR"))
-            .add_binary_contract(drill_contract("01_cache_line_alignment.rs"))
-            .add_binary_contract(drill_contract("02_target_feature_unsafe_boundary.rs"))
-            .add_binary_contract(drill_contract("03_slice_chunks_tail_handling.rs"))
-            .add_binary_contract(drill_contract("04_fnmut_bench_capture_move.rs"))
-            .add_binary_contract(drill_contract("05_repr_packed_unaligned_read.rs"))
+            .add_lib_with_driver_contract(
+                drill_contract("01_cache_line_alignment.rs"),
+                "drill",
+                true,
+                DRILL01_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("02_target_feature_unsafe_boundary.rs"),
+                "drill",
+                false,
+                DRILL02_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("03_slice_chunks_tail_handling.rs"),
+                "drill",
+                true,
+                DRILL03_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("04_fnmut_bench_capture_move.rs"),
+                "drill",
+                true,
+                DRILL04_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("05_repr_packed_unaligned_read.rs"),
+                "drill",
+                false,
+                DRILL05_DRIVER,
+            )
             .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .forbid_trait_compile_fail(
                 "05_repr_packed_unaligned_read.rs",

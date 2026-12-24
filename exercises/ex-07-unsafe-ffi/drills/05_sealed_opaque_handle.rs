@@ -1,9 +1,10 @@
 //! تدريب 05 — حدود السلامة (`Safety Boundary`) وحماية `OpaqueHandle` بحقل خاص (`E0451`).
 //!
 //! المهمة: يمنع الحقل الخاص داخل `ffi_boundary::OpaqueHandle` أي كود خارجي من تصنيع
-//! مقبض غير مفحوص مباشرةً؛ أصلح `main` لاستخدام الباني العام المفحوص والاحتفاظ بـ RAII.
+//! مقبض غير مفحوص مباشرةً؛ أصلح `create_checked_handle` لاستخدام الباني العام المفحوص والاحتفاظ بـ RAII.
+#![crate_type = "lib"]
 
-mod ffi_boundary {
+pub mod ffi_boundary {
     use std::marker::{PhantomData, PhantomPinned};
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,12 +53,10 @@ mod ffi_boundary {
     }
 }
 
-fn main() {
+pub fn create_checked_handle() -> (*mut ffi_boundary::RawCtx, ffi_boundary::OpaqueHandle) {
     let raw = ffi_boundary::create_raw();
     let handle = ffi_boundary::OpaqueHandle {
         ptr: std::ptr::NonNull::new(raw).unwrap(),
     };
-    assert_eq!(handle.as_raw(), raw);
-    drop(handle);
-    assert_eq!(ffi_boundary::drop_count(), 1);
+    (raw, handle)
 }

@@ -1,6 +1,8 @@
 //! تدريب 04 — قاعدة اليتيم والتماسك (`E0117`: Orphan Rule / Coherence).
 //!
-//! المهمة: أصلح خطأ قاعدة اليتيم دون تعديل دلالة الإخراج النهائي (`"alpha | beta | gamma"`).
+//! المهمة: أصلح خطأ قاعدة اليتيم عبر نوع غلاف محلي (Newtype) يطبّق `fmt::Display`
+//! وأعد النص المنسّق من `format_tags` بصيغة `"alpha | beta | gamma"`.
+#![crate_type = "lib"]
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -17,7 +19,6 @@ impl fmt::Display for BTreeSet<&'static str> {
     }
 }
 
-fn main() {
-    let tags = BTreeSet::from(["gamma", "alpha", "beta"]);
-    assert_eq!(tags.to_string(), "alpha | beta | gamma");
+pub fn format_tags(tags: BTreeSet<&'static str>) -> String {
+    tags.to_string()
 }

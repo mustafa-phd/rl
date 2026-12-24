@@ -7744,18 +7744,28 @@ def verify_cross_level_drill_anti_spoilers(
                     )
 
 
-_DRILL_HARNESS_GUARD_RE = re.compile(
-    r"\b(?:with_source_guard|with_parsed_guard|add_lib_with_driver|add_lib_with_driver_contract|add_with_contract|compile_and_run_driver)\s*\("
+_DRILL_HARNESS_DRIVER_RE = re.compile(
+    r"\b(?:add_lib_with_driver|add_lib_with_driver_contract|compile_and_run_driver)\s*\("
 )
+_DRILL_LEGACY_SOURCE_GUARD_RE = re.compile(
+    r"\b(?:with_source_guard|with_parsed_guard|add_with_contract)\s*\("
+)
+_DRILL_LEGACY_BINARY_RE = re.compile(
+    r"\b(?:add_binary_contract|add_binary|binary_drills)\s*\(|\bDrillKind\s*::\s*Binary\b"
+)
+# Temporary allowlist for crates pending migration off legacy binary drill harnesses.
+_DRILL_BINARY_HARNESS_ALLOWLIST = frozenset({"ex-10-nostd-mmio"})
 
 
 def verify_drill_harness_guard_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify every `exercises/ex-*` crate with `drills/*.rs` wires `with_source_guard(...)`,
-    `add_lib_with_driver(...)`, or a test-owned driver harness (`compile_and_run_driver(...)`)
-    so an empty `fn main() {}` or `#![no_std]` stub can never silently pass."""
+    """Verify every `exercises/ex-*` crate with `drills/*.rs` isolates behavioral assertions
+    in an immutable crate-owned driver (`add_lib_with_driver(...)`,
+    `add_lib_with_driver_contract(...)`, or `compile_and_run_driver(...)`) and rejects
+    legacy self-hosted binary drill APIs (`add_binary_contract`, `add_binary`,
+    `binary_drills`, `DrillKind::Binary`) outside `_DRILL_BINARY_HARNESS_ALLOWLIST`."""
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return
@@ -7770,7 +7780,11 @@ def verify_drill_harness_guard_coverage(
         if not drill_files:
             continue
 
-        has_guard = False
+        is_allowlisted = crate_dir.name in _DRILL_BINARY_HARNESS_ALLOWLIST
+        has_driver_guard = False
+        has_legacy_source_guard = False
+        legacy_binary_hits: List[str] = []
+
         for subdir_name in ("src", "tests"):
             subdir = crate_dir / subdir_name
             if not subdir.is_dir():
@@ -7779,17 +7793,38 @@ def verify_drill_harness_guard_coverage(
                 if not rs_file.is_file():
                     continue
                 masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
-                if _DRILL_HARNESS_GUARD_RE.search(masked):
-                    has_guard = True
-                    break
-            if has_guard:
-                break
+                if _DRILL_HARNESS_DRIVER_RE.search(masked):
+                    has_driver_guard = True
+                if _DRILL_LEGACY_SOURCE_GUARD_RE.search(masked):
+                    has_legacy_source_guard = True
+                if not is_allowlisted:
+                    match = _DRILL_LEGACY_BINARY_RE.search(masked)
+                    if match:
+                        rel_path = rs_file.relative_to(repo_root).as_posix()
+                        legacy_binary_hits.append(f"{rel_path} ({match.group(0).strip()})")
 
-        if not has_guard:
+        if is_allowlisted:
+            if not (has_driver_guard or has_legacy_source_guard):
+                errors.append(
+                    f"exercises/{crate_dir.name}: drill-stub-guard lint: crate has drills/*.rs "
+                    "without wiring `with_source_guard(...)`, `add_lib_with_driver(...)`, or a "
+                    "test-owned driver harness (empty `fn main() {}` or `#![no_std]` stub could silently pass)"
+                )
+            continue
+
+        if not has_driver_guard:
             errors.append(
                 f"exercises/{crate_dir.name}: drill-stub-guard lint: crate has drills/*.rs "
-                "without wiring `with_source_guard(...)`, `add_lib_with_driver(...)`, or a "
-                "test-owned driver harness (empty `fn main() {}` or `#![no_std]` stub could silently pass)"
+                "without wiring a driver-isolated harness (`add_lib_with_driver(...)`, "
+                "`add_lib_with_driver_contract(...)`, or `compile_and_run_driver(...)`); "
+                "`with_source_guard(...)` alone does not prevent behavioral assertion tampering"
+            )
+
+        for hit in legacy_binary_hits:
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-binary-harness lint: legacy binary drill API "
+                f"found in {hit}; migrate drills to `add_lib_with_driver_contract(...)` so "
+                "behavioral assertions live in an immutable crate-owned driver"
             )
 
 

@@ -191,6 +191,10 @@ impl DrillSuite {
     }
 
     /// يضيف قائمة تدريبات ثنائية قياسية.
+    ///
+    /// **مهمل (`Deprecated`):** استخدم [`DrillSuite::add_lib_with_driver_contract`] لعزل السائق الخارجي
+    /// ومنع التلاعب بتأكيدات `fn main()`. يُحتفظ بهذه الدالة مؤقتًا فقط من أجل `ex-10-nostd-mmio`
+    /// واختبارات الحزمة الذاتية تحت `-D warnings` حتى استكمال هجرة المستوى 10.
     pub fn binary_drills(mut self, file_names: &[&'static str]) -> Self {
         for &file_name in file_names {
             self.specs.push(DrillSpec {
@@ -202,6 +206,9 @@ impl DrillSuite {
     }
 
     /// يضيف تدريبًا ثنائيًا واحدًا.
+    ///
+    /// **مهمل (`Deprecated`):** استخدم [`DrillSuite::add_lib_with_driver_contract`] لعزل السائق الخارجي
+    /// ومنع التلاعب بتأكيدات `fn main()`.
     pub fn add_binary(mut self, file_name: &'static str) -> Self {
         self.specs.push(DrillSpec {
             file_name,
@@ -211,6 +218,9 @@ impl DrillSuite {
     }
 
     /// يضيف تدريبًا ثنائيًا مع عقده التصريحي [`DrillContract`] بمرور تحليل AST واحد.
+    ///
+    /// **مهمل (`Deprecated`):** استخدم [`DrillSuite::add_lib_with_driver_contract`] لعزل السائق الخارجي
+    /// ومنع التلاعب بتأكيدات `fn main()`.
     pub fn add_binary_contract(mut self, contract: DrillContract) -> Self {
         let file_name = contract.file_label();
         self.specs.push(DrillSpec {
@@ -577,7 +587,13 @@ impl DrillSuite {
             .map_err(|err| format!("فشل كتابة إثبات حظر السمة المؤقت: {err}"))?;
 
         let compile = Command::new("rustc")
-            .args(["--edition", "2024", "--emit=metadata"])
+            .args([
+                "--edition",
+                "2024",
+                "--crate-type",
+                "lib",
+                "--emit=metadata",
+            ])
             .arg(&probe_path)
             .arg("-o")
             .arg(&rmeta_path)
