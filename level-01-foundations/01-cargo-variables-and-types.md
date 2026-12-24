@@ -29,7 +29,8 @@ fn main() {
 
     let port: u16 = DEFAULT_PORT;     // عدد صحيح غير سالب (16 بت) على Stack — ثابت افتراضيًا
     let mut retries = 3u8;            // قابل للتعديل بفضل mut
-    retries -= 1;                     // ✅ تعديل القيمة بنفس النوع
+    assert_eq!(retries, 3);           // القيمة الأولية قبل التعديل
+    retries = 2;                      // ✅ إعادة إسناد مباشرة بنفس النوع
 
     let port = port.to_string();      // ✅ تظليل (Shadowing): ربط جديد بنوع String على Heap
     let ratio: f64 = 0.75;            // عدد عشري 64 بت (IEEE 754)
@@ -42,11 +43,14 @@ fn main() {
     let u64_bytes = std::mem::size_of::<u64>();
     let u64_align = std::mem::align_of::<u64>();
     let mut buf = Vec::<u8>::with_capacity(4);
-    buf.extend_from_slice(&bytes);
+    buf.push(0x41);
 
     println!("max={MAX_CONN}, tag={SERVICE_TAG}, port={port}, retries={retries}");
     println!("ratio={ratio}, active={active}, symbol={symbol}");
-    println!("pair=({}, {}), u64={u64_bytes}B (align={u64_align}B), buf={buf:?}", pair.0, pair.1);
+    println!(
+        "pair=({}, {}), bytes={bytes:?}, u64={u64_bytes}B (align={u64_align}B), buf={buf:?}",
+        pair.0, pair.1
+    );
 }
 ```
 
@@ -132,15 +136,10 @@ fn main() {
 | **`char`** | **4 بايت دائمًا** — يمثّل قيمة Unicode قياسية (**Unicode Scalar Value**: `U+0000..=U+D7FF` و `U+E000..=U+10FFFF`) | ليس بايت ASCII واحدًا كما في C؛ للبايت الخام استخدم `u8` (`b'A'`) لا `char` |
 | **`f32` / `f64` (IEEE-754)** | أعداد عشرية 32/64 بت؛ تدعم `NaN` و `±INFINITY` | **`NaN != NaN` دائمًا**؛ لا تعتمد على `==` لاكتشاف `NaN` بل استخدم `.is_nan()` و `.total_cmp()` للفرز الحتمي |
 | **ترتيب البايتات (`Endianness`)** | `to_le_bytes()` / `from_le_bytes()` (ترتيب x86/ARM الصغير) مقابل `to_be_bytes()` / `from_be_bytes()` (ترتيب الشبكة Big-Endian) | لا تفترض ترتيب المضيف في البروتوكولات والملفات؛ حوّل صراحةً عند حدود الإدخال/الإخراج |
-| **المحاذاة والحشو (`Alignment` & `Padding`)** | `align_of::<T>()` تحدّد مضاعف العنوان المطلوب، و `size_of::<T>()` تشمل الحشو (Padding) | في `struct` قد يضيف المترجم بايتات حشو بين الحقول أو في النهاية لمطابقة أكبر محاذاة |
+| **المحاذاة والحشو (`Alignment` & `Padding`)** | `align_of::<T>()` تحدّد مضاعف العنوان المطلوب، و `size_of::<T>()` تشمل الحشو (Padding) | في الأنواع المركّبة مثل الصفوف `(u8, u32)` (والهياكل `struct` لاحقًا) يضيف المترجم بايتات حشو لمطابقة أكبر محاذاة |
 
 ```rust
 use std::mem::{align_of, size_of};
-
-struct PacketMeta {
-    flags: u8,
-    seq: u32,
-}
 
 fn main() {
     // 1) char = 4 بايت، و u128 = 16 بايت
@@ -160,11 +159,11 @@ fn main() {
     assert_eq!(port.to_le_bytes(), [0x90, 0x1F]);
     assert_eq!(u16::from_be_bytes([0x1F, 0x90]), 8080);
 
-    // 4) المحاذاة والحشو: 1 بايت + 4 بايت → حجم فعلي 8 بايت بمحاذاة 4 بايت (3 بايت حشو)
-    assert_eq!(align_of::<PacketMeta>(), 4);
-    assert_eq!(size_of::<PacketMeta>(), 8);
-    let meta = PacketMeta { flags: 1, seq: 99 };
-    println!("flags={}, seq={}, size={}B", meta.flags, meta.seq, size_of::<PacketMeta>());
+    // 4) المحاذاة والحشو في الصفّ (u8, u32): 1 بايت + 4 بايت → حجم فعلي 8 بايت بمحاذاة 4 بايت (3 بايت حشو)
+    assert_eq!(align_of::<(u8, u32)>(), 4);
+    assert_eq!(size_of::<(u8, u32)>(), 8);
+    let meta: (u8, u32) = (1, 99);
+    println!("flags={}, seq={}, size={}B", meta.0, meta.1, size_of::<(u8, u32)>());
 }
 ```
 
@@ -183,7 +182,7 @@ fn main() {
 2. **تمديد الإشارة (`Sign Extension`)** عند توسيع عدد موقّع إلى عدد غير موقّع أكبر: يُمدَّد بت الإشارة `1` أولًا إلى العرض الجديد ثم يُفسَّر كعدد غير موقّع (`-1i8 as u16 == 65535`، أي `0xFFFF`).
 3. **تشبّع تحويل العشري إلى صحيح (`Float-to-Int Saturation`):** تحويل `f64`/`f32` عبر `as` إلى عدد صحيح يتشبّع صامتًا عند الحدود ويحوّل **`NaN` إلى `0`** (`f64::NAN as u32 == 0` و `f64::INFINITY as u32 == u32::MAX`) بدل السلوك غير المعرّف.
 
-لذلك استبدل `as` في التحويلات الحساسة بـ **`TryFrom` / `TryInto`** (`u8::try_from(wide)`) التي تُرجع `Result` صريحًا عند خروج القيمة عن النطاق.
+لذلك استبدل `as` في التحويلات الحساسة بـ **`TryFrom` / `TryInto`** (`u8::try_from(wide)`) التي تُرجع **`Result`** صريحًا (`Ok(القيمة)` عند النجاح أو `Err(...)` عند الخروج عن النطاق؛ يمكنك فحص الفشل بـ `.is_err()` أو استخراج القيمة مع بديل افتراضي عبر `.unwrap_or(fallback)`). وبالمثل تُرجع الدوال الحسابية المفحوصة مثل `checked_add` النوع **`Option`** (`Some(النتيجة)` أو `None` عند الفيضان).
 
 ```rust
 fn main() {
@@ -200,7 +199,7 @@ fn main() {
     assert_eq!(255u8 as i8, -1);
 
     // 3) تشبّع العشري إلى صحيح عبر `as`: NaN → 0، و +∞ → MAX
-    let nan_val: f64 = "NaN".parse().unwrap_or(0.0);
+    let nan_val: f64 = f64::NAN;
     assert!(nan_val.is_nan());
     assert_eq!(nan_val as u32, 0);
     assert_eq!(f64::INFINITY as u32, u32::MAX);

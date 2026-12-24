@@ -1,0 +1,6 @@
+# Authoring & Contribution Guidelines (`mustafa-phd/rl`)
+
+- **Toolchain & Edition:** All lessons, examples, and exercises target **Rust 2024 Edition** on **`rustc 1.100.1+`**.
+- **Pedagogical Ordering Invariant:** No operator, syntax construct, macro, or language concept (e.g., compound assignment `+=`/`-=`, bitwise operators, `?`, `match`/`if let`/`let ... else`, closures `|x| ...`, iterator adapters, `::<T>`, lifetimes `'a`, `impl Trait`, `dyn Trait`, `unsafe`) may be used in a lesson before it has been explicitly introduced in the curriculum sequence (earlier in the same lesson or in a preceding lesson).
+- **Seamless `len`-Style Rewrites:** Write in concise, clear, zero-fluff Arabic following `len` instructional design. When fixing pedagogical ordering or updating a lesson, rewrite affected paragraphs and code examples completely so the flow reads naturally — never tack on isolated parenthetical notes or band-aid patches.
+- **Verification:** Before committing or opening a PR, run `python3 -m unittest discover -s scripts -p 'test_*.py'`, `python3 scripts/verify_course.py --strict-source-urls --check-drill-stub-rejection`, and relevant `cargo` checks (`fmt`, `test`, `clippy`) on `examples/` and `exercises/`.

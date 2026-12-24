@@ -36,7 +36,6 @@ fn main() {
 - **`fn config_path(base: &Path, name: &str) -> PathBuf`:** زوج `&Path` (مستعار وغير محدد الحجم، مناظر لـ `&str`) و `PathBuf` (مملوك وقابل للتعديل على الـ Heap، مناظر لـ `String`)؛ ودالة `base.join(...)` تقبل أي نوع يطبّق `AsRef<Path>` (مثل `&str` أو `&OsStr` أو `&Path`).
 - **`for (byte_idx, ch) in s.char_indices()`:** تُنتج أزواجًا `(usize, char)` حيث `byte_idx` هو إزاحة البداية بالبايت (مضمون أن يكون حدّ حرف UTF-8 صالحًا) و `ch` هو قيمة Unicode بطول 4 بايتات.
 - **`path.display()` و `path.extension()`:** لا يطبّق `Path` سمة `Display` مباشرةً لأن مسار النظام قد يحوي بايتات غير UTF-8؛ لذا يُرجع `.display()` غلافًا يطبّق `Display` بأمان، بينما تُرجع `.extension()` القيمة `Option<&OsStr>` (ولذا تُطبع بـ `{:?}`).
-- **`0b110` و `0xC0` و `&text[..cut_std]`:** البادئة `0b` للتمثيل الثنائي و `0x` للست عشري لفحص بادئات UTF-8 بالبتّات، والقطع `&text[..cut_std]` آمن بلا `panic!` فقط لأن `cut_std` مضمون كحدّ حرف عبر `floor_char_boundary` / `is_char_boundary`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path::components()` وإرجاع `Option<PathBuf>` لرفض `RootDir`/`Prefix`/`ParentDir` مع حفظ `OsStr` الخام دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
@@ -69,7 +68,7 @@ fn main() {
   1. **الترميزات المفرطة الطول (Overlong Encodings):** مثل تمثيل `'/'` (`0x2F`) ببايتين **`0xC0 0xAF`** لتجاوز مرشّحات تبحث عن البايت `0x2F` فقط ثم يفسّره محلّل لاحق كـ `'/'`.
   2. **البدائل غير المقترنة (Unpaired Surrogates):** النطاق **`U+D800..=U+DFFF`** محجوز لـ UTF-16 وممنوع تمامًا داخل UTF-8 القياسي.
   3. **نقاط الترميز خارج النطاق (`> U+10FFFF`):** أي تسلسل يمثّل قيمة تفوق الحد الأقصى لـ Unicode (`U+10FFFF`).
-- **الاقتطاع الآمن القياسي (`str::floor_char_boundary`):** تُعدّ الدالة `s.floor_char_boundary(index)` قياسية ومتاحة مباشرةً في **`rustc 1.100.1+`** لإرجاع أقرب حدّ حرف صالح يقلّ عن أو يساوي `index` بزمن `O(1)` (تتراجع 3 بايتات على الأكثر)؛ ونعرض `manual_floor_boundary` أدناه لشرح آلية عملها داخليًا عبر `is_char_boundary`.
+- **الاقتطاع الآمن القياسي (`str::floor_char_boundary`):** تُعدّ الدالة `s.floor_char_boundary(index)` قياسية ومتاحة مباشرةً في **`rustc 1.100.1+`** لإرجاع أقرب حدّ حرف صالح يقلّ عن أو يساوي `index` بزمن `O(1)` (تتراجع 3 بايتات على الأكثر). في المثال أدناه نستخدم البادئة `0b` للتمثيل الثنائي و `0x` للست عشري لفحص بادئات البتّات، ويبقى القطع `&text[..cut_std]` آمنًا بلا `panic!` لأن `cut_std` مضمون كحدّ حرف؛ ونعرض `manual_floor_boundary` لشرح الآلية الداخلية عبر `is_char_boundary`.
 
 ```rust
 fn manual_floor_boundary(s: &str, max_bytes: usize) -> usize {
