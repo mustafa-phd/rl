@@ -3,8 +3,9 @@
 
 pub use super::bounds::BinaryParseError;
 use super::bounds::{
-    HeaderParseScratch, PAGE_SIZE_4K_U32, PageIntervalError, checked_slice, page_interval_4k_u32,
-    read_u16_le, read_u32_le, slice_checked_region, validate_disjoint_page_intervals,
+    ClearOnDropVec, HeaderParseScratch, PAGE_SIZE_4K_U32, PageIntervalError, checked_slice,
+    page_interval_4k_u32, read_u16_le, read_u32_le, slice_checked_region,
+    validate_disjoint_page_intervals,
 };
 
 /// الحد الأدنى لترويسة DOS في ملفات `PE` لقراءة `MZ` وإزاحة `e_lfanew` عند `60..64`.
@@ -111,9 +112,14 @@ impl PeCoffHeader {
 
         let section_alignment = read_u32_le(opt, 32)?;
         let file_alignment = read_u32_le(opt, 36)?;
+        let file_align_valid = if section_alignment < PAGE_SIZE_4K_U32 {
+            file_alignment == section_alignment
+        } else {
+            (512..=65_536).contains(&file_alignment) && file_alignment <= section_alignment
+        };
         if !section_alignment.is_power_of_two()
             || !file_alignment.is_power_of_two()
-            || file_alignment > section_alignment
+            || !file_align_valid
         {
             return Err(BinaryParseError::InvalidPeAlignment {
                 section_alignment,
@@ -130,7 +136,7 @@ impl PeCoffHeader {
         }
 
         let size_of_headers = read_u32_le(opt, 60)?;
-        let _ = size_of_headers
+        let header_pages_end = size_of_headers
             .checked_next_multiple_of(PAGE_SIZE_4K_U32)
             .ok_or(BinaryParseError::OffsetOverflow)?;
         let opt_end = opt_start
@@ -138,7 +144,11 @@ impl PeCoffHeader {
             .ok_or(BinaryParseError::OffsetOverflow)?;
         let soh_usize =
             usize::try_from(size_of_headers).map_err(|_| BinaryParseError::OffsetOverflow)?;
-        if soh_usize < opt_end || soh_usize > raw.len() {
+        if soh_usize < opt_end
+            || soh_usize > raw.len()
+            || size_of_headers > size_of_image
+            || header_pages_end > size_of_image
+        {
             return Err(BinaryParseError::InvalidSizeOfHeaders {
                 size_of_headers,
                 min_headers: opt_end,
@@ -379,7 +389,7 @@ pub fn parse_pe_section_headers_into(
     out: &mut Vec<PeSectionHeader>,
     scratch: &mut HeaderParseScratch,
 ) -> Result<(), PeSectionError> {
-    out.clear();
+    let mut out_guard = ClearOnDropVec::new(out);
     let page_intervals = scratch.page_intervals_mut();
     page_intervals.clear();
 
@@ -399,7 +409,10 @@ pub fn parse_pe_section_headers_into(
     let size_of_headers = if let Some(opt) = optional_header {
         let soh_usize =
             usize::try_from(opt.size_of_headers).map_err(|_| BinaryParseError::OffsetOverflow)?;
-        if soh_usize < section_table_end || soh_usize > raw.len() {
+        if soh_usize < section_table_end
+            || soh_usize > raw.len()
+            || opt.size_of_headers > opt.size_of_image
+        {
             return Err(BinaryParseError::InvalidSizeOfHeaders {
                 size_of_headers: opt.size_of_headers,
                 min_headers: section_table_end,
@@ -417,13 +430,24 @@ pub fn parse_pe_section_headers_into(
     let header_pages_end = header_bytes
         .checked_next_multiple_of(PAGE_SIZE_4K_U32)
         .ok_or(BinaryParseError::OffsetOverflow)?;
+    if let Some(opt) = optional_header
+        && header_pages_end > opt.size_of_image
+    {
+        return Err(BinaryParseError::InvalidSizeOfHeaders {
+            size_of_headers: opt.size_of_headers,
+            min_headers: section_table_end,
+            file_len: raw.len(),
+        }
+        .into());
+    }
 
     if coff.number_of_sections == 0 {
+        out_guard.commit();
         return Ok(());
     }
 
     let (entries, _) = table.as_chunks::<PE_SECTION_HEADER_LEN>();
-    out.reserve(usize::from(coff.number_of_sections));
+    out_guard.reserve(usize::from(coff.number_of_sections));
     for (index, entry) in entries.iter().enumerate() {
         let name: [u8; 8] = entry[0..8]
             .try_into()
@@ -438,32 +462,32 @@ pub fn parse_pe_section_headers_into(
         };
 
         let extent = section.mapped_extent();
-        if let Some(interval) =
-            page_interval_4k_u32(extent.virtual_address, extent.mapped_size, index)?
-        {
-            if interval.page_start < u64::from(header_pages_end) {
-                return Err(PeSectionError::VirtualHeaderOverlap { index });
+        let interval = page_interval_4k_u32(extent.virtual_address, extent.mapped_size, index)?;
+        let page_start = extent.virtual_address & !(PAGE_SIZE_4K_U32 - 1);
+        if page_start < header_pages_end {
+            return Err(PeSectionError::VirtualHeaderOverlap { index });
+        }
+        if let Some(opt) = optional_header {
+            if !extent.virtual_address.is_multiple_of(opt.section_alignment) {
+                return Err(PeSectionError::UnalignedVirtualAddress {
+                    index,
+                    virtual_address: extent.virtual_address,
+                    section_alignment: opt.section_alignment,
+                });
             }
-            if let Some(opt) = optional_header {
-                if !extent.virtual_address.is_multiple_of(opt.section_alignment) {
-                    return Err(PeSectionError::UnalignedVirtualAddress {
-                        index,
-                        virtual_address: extent.virtual_address,
-                        section_alignment: opt.section_alignment,
-                    });
-                }
-                let virtual_end = extent
-                    .virtual_address
-                    .checked_add(extent.mapped_size)
-                    .ok_or(PeSectionError::VirtualAddressOverflow { index })?;
-                if virtual_end > opt.size_of_image {
-                    return Err(PeSectionError::VirtualRangeExceedsSizeOfImage {
-                        index,
-                        virtual_end,
-                        size_of_image: opt.size_of_image,
-                    });
-                }
+            let virtual_end = extent
+                .virtual_address
+                .checked_add(extent.mapped_size)
+                .ok_or(PeSectionError::VirtualAddressOverflow { index })?;
+            if virtual_end > opt.size_of_image {
+                return Err(PeSectionError::VirtualRangeExceedsSizeOfImage {
+                    index,
+                    virtual_end,
+                    size_of_image: opt.size_of_image,
+                });
             }
+        }
+        if let Some(interval) = interval {
             page_intervals.push(interval);
         }
 
@@ -483,10 +507,11 @@ pub fn parse_pe_section_headers_into(
             .map_err(|_| PeSectionError::SectionOutOfBounds { index })?;
         }
 
-        out.push(section);
+        out_guard.push(section);
     }
 
     validate_disjoint_page_intervals(page_intervals)?;
+    out_guard.commit();
 
     Ok(())
 }
@@ -1312,5 +1337,299 @@ mod tests {
                 size_of_image: 0x3000,
             })
         );
+    }
+
+    #[test]
+    fn pe_optional_header_enforces_microsoft_file_alignment_and_size_of_image_header_bounds() {
+        let opt_start = 80 + 4 + PE_COFF_HEADER_LEN;
+        let headers_end = opt_start + 112;
+        let sec_end = (headers_end + 2 * PE_SECTION_HEADER_LEN) as u32;
+
+        // 1) FileAlignment خارج 512..=65536 عند SectionAlignment >= 0x1000، أو لا يساوي SectionAlignment عند < 0x1000
+        for (sec_align, file_align) in [
+            (0x1000u32, 0x100u32), // < 512 مع SectionAlignment >= 0x1000
+            (0x2_0000, 0x2_0000),  // > 65536 مع SectionAlignment >= 0x1000
+            (0x2_0000, 0x100),     // < 512 مع SectionAlignment >= 0x1000
+            (0x200, 0x100), // FileAlignment != SectionAlignment عندما SectionAlignment < 0x1000
+            (0x800, 0x200), // FileAlignment != SectionAlignment عندما SectionAlignment < 0x1000
+        ] {
+            let (mut pe, _) = build_pe_with_two_sections(
+                (
+                    b".text\0\0\0",
+                    64,
+                    0x1000,
+                    32,
+                    sec_end,
+                    IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+                ),
+                (
+                    b".data\0\0\0",
+                    64,
+                    0x2000,
+                    32,
+                    sec_end + 32,
+                    IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+                ),
+            );
+            pe[opt_start + 32..opt_start + 36].copy_from_slice(&sec_align.to_le_bytes());
+            pe[opt_start + 36..opt_start + 40].copy_from_slice(&file_align.to_le_bytes());
+            pe[opt_start + 56..opt_start + 60]
+                .copy_from_slice(&(sec_align.max(0x1_0000) * 2).to_le_bytes());
+            let coff = parse_pe_coff_header(&pe).unwrap();
+            assert_eq!(
+                coff.optional_header(&pe),
+                Err(BinaryParseError::InvalidPeAlignment {
+                    section_alignment: sec_align,
+                    file_alignment: file_align,
+                }),
+                "expected InvalidPeAlignment for ({sec_align:#x}, {file_align:#x})"
+            );
+        }
+
+        // الحدود الصالحة: FileAlignment == 512، FileAlignment == 65536، و sub-page متساويان (0x100, 0x100)
+        for (sec_align, file_align, img_size) in [
+            (0x1000u32, 0x200u32, 0x1_0000u32),
+            (0x2_0000, 0x1_0000, 0x4_0000),
+            (0x100, 0x100, 0x1_0000),
+        ] {
+            let (mut pe, _) = build_pe_with_two_sections(
+                (
+                    b".text\0\0\0",
+                    64,
+                    0x1000,
+                    32,
+                    sec_end,
+                    IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+                ),
+                (
+                    b".data\0\0\0",
+                    64,
+                    0x2000,
+                    32,
+                    sec_end + 32,
+                    IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+                ),
+            );
+            pe[opt_start + 32..opt_start + 36].copy_from_slice(&sec_align.to_le_bytes());
+            pe[opt_start + 36..opt_start + 40].copy_from_slice(&file_align.to_le_bytes());
+            pe[opt_start + 56..opt_start + 60].copy_from_slice(&img_size.to_le_bytes());
+            let coff = parse_pe_coff_header(&pe).unwrap();
+            assert!(
+                coff.optional_header(&pe).is_ok(),
+                "expected valid alignments ({sec_align:#x}, {file_align:#x})"
+            );
+        }
+
+        // 2) SizeOfHeaders > SizeOfImage و header_pages_end > SizeOfImage يُرفضان
+        let (mut soh_exceeds_img, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                64,
+                0x2000,
+                32,
+                0x1500,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                64,
+                0x3000,
+                32,
+                0x1520,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        soh_exceeds_img.resize(0x2000, 0);
+        // SizeOfImage = 0x1000 < SizeOfHeaders = 0x1500
+        soh_exceeds_img[opt_start + 56..opt_start + 60].copy_from_slice(&0x1000u32.to_le_bytes());
+        soh_exceeds_img[opt_start + 60..opt_start + 64].copy_from_slice(&0x1500u32.to_le_bytes());
+        let coff = parse_pe_coff_header(&soh_exceeds_img).unwrap();
+        assert_eq!(
+            coff.optional_header(&soh_exceeds_img),
+            Err(BinaryParseError::InvalidSizeOfHeaders {
+                size_of_headers: 0x1500,
+                min_headers: headers_end,
+                file_len: soh_exceeds_img.len(),
+            })
+        );
+
+        // sub-page SectionAlignment = 0x200 مع SizeOfImage = 0x800 و SizeOfHeaders = 0x400:
+        // SizeOfHeaders <= SizeOfImage لكن header_pages_end (0x1000) > SizeOfImage (0x800)
+        let (mut header_pages_exceeds_img, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                64,
+                0x1000,
+                32,
+                sec_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                64,
+                0x2000,
+                32,
+                sec_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        header_pages_exceeds_img[opt_start + 32..opt_start + 36]
+            .copy_from_slice(&0x200u32.to_le_bytes());
+        header_pages_exceeds_img[opt_start + 36..opt_start + 40]
+            .copy_from_slice(&0x200u32.to_le_bytes());
+        header_pages_exceeds_img[opt_start + 56..opt_start + 60]
+            .copy_from_slice(&0x800u32.to_le_bytes());
+        header_pages_exceeds_img[opt_start + 60..opt_start + 64]
+            .copy_from_slice(&0x400u32.to_le_bytes());
+        let coff_hpe = parse_pe_coff_header(&header_pages_exceeds_img).unwrap();
+        assert_eq!(
+            coff_hpe.optional_header(&header_pages_exceeds_img),
+            Err(BinaryParseError::InvalidSizeOfHeaders {
+                size_of_headers: 0x400,
+                min_headers: headers_end,
+                file_len: header_pages_exceeds_img.len(),
+            })
+        );
+    }
+
+    #[test]
+    fn pe_section_headers_validate_zero_extent_rvas_unconditionally_and_clear_out_on_err() {
+        let opt_start = 80 + 4 + PE_COFF_HEADER_LEN;
+        let headers_end = opt_start + 112;
+        let sec_end = (headers_end + 2 * PE_SECTION_HEADER_LEN) as u32;
+
+        // 1) مقطع صفري الامتداد (virtual_size == 0 && size_of_raw_data == 0) متداخل مع صفحة الترويسات
+        let (zero_ext_header_overlap, _) = build_pe_with_two_sections(
+            (b".empty\0\0", 0, 0x0000, 0, 0, IMAGE_SCN_MEM_READ),
+            (
+                b".data\0\0\0",
+                64,
+                0x2000,
+                32,
+                sec_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff = parse_pe_coff_header(&zero_ext_header_overlap).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&zero_ext_header_overlap, &coff),
+            Err(PeSectionError::VirtualHeaderOverlap { index: 0 })
+        );
+
+        // 2) مقطع صفري الامتداد غير محاذٍ لـ SectionAlignment
+        let (zero_ext_unaligned, _) = build_pe_with_two_sections(
+            (b".empty\0\0", 0, 0x1200, 0, 0, IMAGE_SCN_MEM_READ),
+            (
+                b".data\0\0\0",
+                64,
+                0x2000,
+                32,
+                sec_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff = parse_pe_coff_header(&zero_ext_unaligned).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&zero_ext_unaligned, &coff),
+            Err(PeSectionError::UnalignedVirtualAddress {
+                index: 0,
+                virtual_address: 0x1200,
+                section_alignment: 0x1000,
+            })
+        );
+
+        // 3) مقطع صفري الامتداد يتجاوز SizeOfImage (0x1_0000)
+        let (zero_ext_oob, _) = build_pe_with_two_sections(
+            (b".empty\0\0", 0, 0x2_0000, 0, 0, IMAGE_SCN_MEM_READ),
+            (
+                b".data\0\0\0",
+                64,
+                0x2000,
+                32,
+                sec_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff = parse_pe_coff_header(&zero_ext_oob).unwrap();
+        assert_eq!(
+            parse_pe_section_headers(&zero_ext_oob, &coff),
+            Err(PeSectionError::VirtualRangeExceedsSizeOfImage {
+                index: 0,
+                virtual_end: 0x2_0000,
+                size_of_image: 0x1_0000,
+            })
+        );
+
+        // 4) مقطعان صفريا الامتداد محاذيان وداخل SizeOfImage ينجحان دون تصادم صفحي
+        let (zero_ext_valid, _) = build_pe_with_two_sections(
+            (b".empty0\0", 0, 0x1000, 0, 0, IMAGE_SCN_MEM_READ),
+            (b".empty1\0", 0, 0x1000, 0, 0, IMAGE_SCN_MEM_READ),
+        );
+        let coff = parse_pe_coff_header(&zero_ext_valid).unwrap();
+        let mut out = Vec::with_capacity(8);
+        let mut scratch = HeaderParseScratch::with_capacity(8);
+        assert_eq!(
+            parse_pe_section_headers_into(&zero_ext_valid, &coff, &mut out, &mut scratch),
+            Ok(())
+        );
+        assert_eq!(out.len(), 2);
+        let cap_before = out.capacity();
+
+        // 5) خطأ في منتصف الحلقة (W^X على المقطع الثاني) وخطأ بعد الحلقة (OverlappingSections)
+        //    يُفرّغان out تلقائيًا مع الحفاظ على السعة المحجوزة
+        let (mid_loop_rwx, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                64,
+                0x1000,
+                32,
+                sec_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".rwx\0\0\0\0",
+                64,
+                0x2000,
+                32,
+                sec_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE,
+            ),
+        );
+        let coff_rwx = parse_pe_coff_header(&mid_loop_rwx).unwrap();
+        assert_eq!(
+            parse_pe_section_headers_into(&mid_loop_rwx, &coff_rwx, &mut out, &mut scratch),
+            Err(PeSectionError::WritableExecutableSection { index: 1 })
+        );
+        assert!(out.is_empty(), "out must be cleared on mid-loop Err");
+        assert_eq!(out.capacity(), cap_before);
+
+        let (post_loop_overlap, _) = build_pe_with_two_sections(
+            (
+                b".text\0\0\0",
+                64,
+                0x1000,
+                32,
+                sec_end,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+            ),
+            (
+                b".data\0\0\0",
+                64,
+                0x1000,
+                32,
+                sec_end + 32,
+                IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+            ),
+        );
+        let coff_ov = parse_pe_coff_header(&post_loop_overlap).unwrap();
+        assert_eq!(
+            parse_pe_section_headers_into(&post_loop_overlap, &coff_ov, &mut out, &mut scratch),
+            Err(PeSectionError::OverlappingSections {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+        assert!(out.is_empty(), "out must be cleared on post-loop Err");
+        assert_eq!(out.capacity(), cap_before);
     }
 }

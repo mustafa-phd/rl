@@ -3,8 +3,9 @@
 
 pub use super::bounds::BinaryParseError;
 use super::bounds::{
-    HeaderParseScratch, PAGE_SIZE_4K, PageIntervalError, page_interval_4k, read_u16_endian,
-    read_u32_endian, read_u64_endian, slice_checked_region, validate_disjoint_page_intervals,
+    ClearOnDropVec, HeaderParseScratch, PAGE_SIZE_4K, PageIntervalError, page_interval_4k,
+    read_u16_endian, read_u32_endian, read_u64_endian, slice_checked_region,
+    validate_disjoint_page_intervals,
 };
 
 /// الطول الثابت لترويسة `ELF64` بالبايت.
@@ -346,18 +347,19 @@ pub fn parse_elf64_program_headers_into(
     out: &mut Vec<Elf64ProgramHeader>,
     scratch: &mut HeaderParseScratch,
 ) -> Result<(), PhdrError> {
-    out.clear();
+    let mut out_guard = ClearOnDropVec::new(out);
     let load_ranges = scratch.page_intervals_mut();
     load_ranges.clear();
 
     let table = hdr.program_table(raw)?;
     if table.is_empty() {
+        out_guard.commit();
         return Ok(());
     }
     let entry_size = usize::from(hdr.e_phentsize);
     let is_le = hdr.is_little_endian;
 
-    out.reserve(table.len() / entry_size);
+    out_guard.reserve(table.len() / entry_size);
     for (index, entry) in table.chunks_exact(entry_size).enumerate() {
         let phdr = Elf64ProgramHeader {
             p_type: read_u32_endian(entry, 0, is_le)?,
@@ -411,10 +413,11 @@ pub fn parse_elf64_program_headers_into(
             slice_checked_region(raw, phdr.p_offset, 1, phdr.p_filesz)
                 .map_err(|_| PhdrError::SegmentOutOfBounds { index })?;
         }
-        out.push(phdr);
+        out_guard.push(phdr);
     }
 
     validate_disjoint_page_intervals(load_ranges)?;
+    out_guard.commit();
 
     Ok(())
 }
@@ -779,5 +782,121 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parse_elf64_program_headers_into_clears_out_on_mid_and_post_loop_err_preserving_capacity() {
+        let mut elf = vec![0u8; 0x3000];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_le_bytes());
+        elf[54..56].copy_from_slice(&ELF64_PHDR_MIN_SIZE.to_le_bytes());
+        elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+
+        let write_phdr = |buf: &mut [u8],
+                          idx: usize,
+                          p_type: u32,
+                          p_flags: u32,
+                          p_offset: u64,
+                          p_vaddr: u64,
+                          p_filesz: u64,
+                          p_memsz: u64,
+                          p_align: u64| {
+            let base = 64 + idx * 56;
+            buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
+            buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
+            buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
+            buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
+            buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
+            buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
+            buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
+        };
+
+        // 1) نجاح أولي لتسخين السعة
+        write_phdr(
+            &mut elf,
+            0,
+            PT_LOAD,
+            PF_R | PF_X,
+            0x1000,
+            0x40_1000,
+            64,
+            64,
+            0x1000,
+        );
+        write_phdr(
+            &mut elf,
+            1,
+            PT_LOAD,
+            PF_R | PF_W,
+            0x2000,
+            0x40_2000,
+            64,
+            64,
+            0x1000,
+        );
+        let hdr = parse_elf64_header(&elf).unwrap();
+        let mut out = Vec::with_capacity(8);
+        let mut scratch = HeaderParseScratch::with_capacity(8);
+        assert_eq!(
+            parse_elf64_program_headers_into(&elf, &hdr, &mut out, &mut scratch),
+            Ok(())
+        );
+        assert_eq!(out.len(), 2);
+        let cap_before = out.capacity();
+
+        // 2) خطأ في منتصف الحلقة (W^X على الشريحة الثانية) يفرّغ out ويحافظ على السعة
+        let rwx_second = mutate_bytes(&elf, |buf| {
+            write_phdr(
+                buf,
+                1,
+                PT_LOAD,
+                PF_R | PF_W | PF_X,
+                0x2000,
+                0x40_2000,
+                64,
+                64,
+                0x1000,
+            );
+        });
+        assert_eq!(
+            parse_elf64_program_headers_into(&rwx_second, &hdr, &mut out, &mut scratch),
+            Err(PhdrError::WritableExecutableSegment {
+                index: 1,
+                p_type: PT_LOAD,
+            })
+        );
+        assert!(out.is_empty(), "out must be cleared on mid-loop Err");
+        assert_eq!(out.capacity(), cap_before);
+
+        // 3) خطأ بعد الحلقة (تداخل صفحي لـ PT_LOAD) يفرّغ out ويحافظ على السعة
+        let overlap_pages = mutate_bytes(&elf, |buf| {
+            write_phdr(
+                buf,
+                1,
+                PT_LOAD,
+                PF_R | PF_W,
+                0x1200,
+                0x40_1200,
+                64,
+                64,
+                0x1000,
+            );
+        });
+        assert_eq!(
+            parse_elf64_program_headers_into(&overlap_pages, &hdr, &mut out, &mut scratch),
+            Err(PhdrError::OverlappingLoadSegments {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+        assert!(out.is_empty(), "out must be cleared on post-loop Err");
+        assert_eq!(out.capacity(), cap_before);
     }
 }
