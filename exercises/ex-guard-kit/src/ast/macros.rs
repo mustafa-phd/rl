@@ -3,37 +3,66 @@
 
 use std::ops::ControlFlow;
 
-use proc_macro2::{Literal, TokenStream, TokenTree};
-use syn::parse::Parser;
+use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
+use syn::parse::{Parse, Parser};
 use syn::punctuated::Punctuated;
-use syn::{Block, Expr, Stmt, Token};
+use syn::{Block, Expr, File, Stmt, Token};
 
 /// الحد الأقصى الثابت لعمق النزول العودي داخل رموز الماكرو لمنع تجاوز المكدس في الماكروات المخصّصة.
 pub(crate) const MAX_MACRO_RECURSION_DEPTH: usize = 16;
 
 /// عنصر مستخرج أثناء اجتياز جسم ماكرو عبر [`walk_macro_tokens`].
-pub(super) enum MacroTokenItem<'a> {
+pub(crate) enum MacroTokenItem<'a> {
     /// تعبير مفرد محلَّل ضمن قائمة تعابير مفصولة بفواصل.
     Expr(&'a Expr),
+    /// كتلة مفردة محلَّلة عبر `syn::Block`.
+    Block(&'a Block),
     /// جملة مفردة محلَّلة عبر `Block::parse_within`.
     Stmt(&'a Stmt),
-    /// شريحة رموز خام لكتلة لم تُحلَّل كتعابير أو جمل (تُستخدم للتحليل المعجمي الاحتياطي).
+    /// ملف/مجموعة عناصر محلَّلة عبر `syn::File`.
+    File(&'a File),
+    /// شريحة رموز خام لكتلة لم تُحلَّل كتعابير أو جمل أو عناصر (تُستخدم للتحليل المعجمي الاحتياطي).
     TokenTrees(&'a [TokenTree]),
 }
 
 /// خيارات اجتياز رموز الماكرو في [`walk_macro_tokens`].
 #[derive(Clone, Copy)]
-pub(super) struct MacroWalkOptions {
-    /// محاولة تحليل جسم الماكرو كسلسلة جمل (`Block::parse_within`) عند فشل التحليل كتعابير.
-    pub(super) parse_stmts: bool,
-    /// تقسيم الرموز على الفواصل/الفواصل المنقوطة والنزول إلى `TokenTree` والمجموعات المتداخلة.
-    pub(super) fallback_chunks_and_trees: bool,
+pub(crate) struct MacroWalkOptions {
+    parse_block: bool,
+    parse_stmts: bool,
+    parse_file: bool,
+    fallback_chunks_and_trees: bool,
 }
 
-/// المشّاء الموحّد لرموز الماكرو: يحلّل الرموز مرة واحدة في كل خطوة ويوزّع التعابير أو الجمل
-/// أو المقاطع أو شرائح `TokenTree` على المستدعي مع دعم الإيقاف المبكر عبر [`ControlFlow`]
+impl MacroWalkOptions {
+    const fn new(
+        parse_block: bool,
+        parse_stmts: bool,
+        parse_file: bool,
+        fallback_chunks_and_trees: bool,
+    ) -> Self {
+        Self {
+            parse_block,
+            parse_stmts,
+            parse_file,
+            fallback_chunks_and_trees,
+        }
+    }
+
+    pub(crate) const EXPRS_ONLY: Self = Self::new(false, false, false, false);
+    pub(crate) const EXPRS_AND_STMTS: Self = Self::new(false, true, false, false);
+    pub(crate) const EXPRS_STMTS_AND_TREES: Self = Self::new(false, true, false, true);
+    pub(crate) const FULL: Self = Self::new(true, true, true, true);
+}
+
+fn parse_with<P: Parser>(parser: P, tokens: &TokenStream) -> Option<P::Output> {
+    parser.parse2(tokens.clone()).ok()
+}
+
+/// المشّاء الموحّد لرموز الماكرو: يحلّل الرموز مرة واحدة في كل خطوة ويوزّع التعابير أو الكتل
+/// أو الجمل أو الملفات أو شرائح `TokenTree` على المستدعي مع دعم الإيقاف المبكر عبر [`ControlFlow`]
 /// وتحديد عمق العودة بحد ثابت [`MAX_MACRO_RECURSION_DEPTH`].
-pub(super) fn walk_macro_tokens<F>(
+pub(crate) fn walk_macro_tokens<F>(
     tokens: &TokenStream,
     options: MacroWalkOptions,
     visitor: &mut F,
@@ -41,10 +70,11 @@ pub(super) fn walk_macro_tokens<F>(
 where
     F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
 {
-    walk_macro_tokens_bounded(tokens, options, 0, visitor)
+    walk_macro_tokens_from_depth(tokens, options, 0, visitor)
 }
 
-fn walk_macro_tokens_bounded<F>(
+/// نسخة مقيّدة بعمق ابتدائي للمشّاءات التي تتداخل فيها الماكروات عبر عقد الـ AST.
+pub(crate) fn walk_macro_tokens_from_depth<F>(
     tokens: &TokenStream,
     options: MacroWalkOptions,
     depth: usize,
@@ -57,20 +87,32 @@ where
         return ControlFlow::Continue(());
     }
 
-    if let Ok(exprs) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone()) {
+    if let Some(exprs) = parse_with(Punctuated::<Expr, Token![,]>::parse_terminated, tokens) {
         for expr in &exprs {
             visitor(MacroTokenItem::Expr(expr))?;
         }
         return ControlFlow::Continue(());
     }
 
+    if options.parse_block
+        && let Some(block) = parse_with(Block::parse, tokens)
+    {
+        return visitor(MacroTokenItem::Block(&block));
+    }
+
     if options.parse_stmts
-        && let Ok(stmts) = Block::parse_within.parse2(tokens.clone())
+        && let Some(stmts) = parse_with(Block::parse_within, tokens)
     {
         for stmt in &stmts {
             visitor(MacroTokenItem::Stmt(stmt))?;
         }
         return ControlFlow::Continue(());
+    }
+
+    if options.parse_file
+        && let Some(file) = parse_with(File::parse, tokens)
+    {
+        return visitor(MacroTokenItem::File(&file));
     }
 
     if !options.fallback_chunks_and_trees {
@@ -85,7 +127,7 @@ where
         let chunks = split_token_trees_on_separators(&trees);
         if chunks.len() > 1 {
             for chunk in &chunks {
-                walk_macro_tokens_bounded(chunk, options, depth + 1, visitor)?;
+                walk_macro_tokens_from_depth(chunk, options, depth + 1, visitor)?;
             }
             return ControlFlow::Continue(());
         }
@@ -95,11 +137,28 @@ where
     for tt in &trees {
         if let TokenTree::Group(group) = tt {
             let inner = group.stream();
-            walk_macro_tokens_bounded(&inner, options, depth + 1, visitor)?;
+            walk_macro_tokens_from_depth(&inner, options, depth + 1, visitor)?;
         }
     }
 
     ControlFlow::Continue(())
+}
+
+/// يتحقق مما إذا كان العنصر عند `idx` يبدأ كتلة `unsafe { ... }` ويعيد معرّف `unsafe` للحفاظ على موقعه.
+pub(crate) fn unsafe_block_start_ident(trees: &[TokenTree], idx: usize) -> Option<&Ident> {
+    let TokenTree::Ident(id) = trees.get(idx)? else {
+        return None;
+    };
+    if id == "unsafe"
+        && matches!(
+            trees.get(idx + 1),
+            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace
+        )
+    {
+        Some(id)
+    } else {
+        None
+    }
 }
 
 /// يحاول تحليل تحويل `as <Type>` ابتداءً من موضع الكلمة المفتاحية `as` داخل شريحة `TokenTree` خام.

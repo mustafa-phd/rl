@@ -202,15 +202,14 @@ impl<'ast> Visit<'ast> for GenericTypeUsageFinder<'_> {
         }
         let _ = walk_macro_tokens(
             &node.tokens,
-            MacroWalkOptions {
-                parse_stmts: true,
-                fallback_chunks_and_trees: false,
-            },
+            MacroWalkOptions::EXPRS_AND_STMTS,
             &mut |item| {
                 match item {
                     MacroTokenItem::Expr(expr) => self.visit_expr(expr),
                     MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
-                    MacroTokenItem::TokenTrees(_) => {}
+                    MacroTokenItem::Block(_)
+                    | MacroTokenItem::File(_)
+                    | MacroTokenItem::TokenTrees(_) => {}
                 }
                 if self.found {
                     ControlFlow::Break(())
@@ -349,15 +348,14 @@ impl<'ast> Visit<'ast> for GenericCallFinder<'_, '_> {
         self.with_scoped(|inner| {
             let _ = walk_macro_tokens(
                 &node.tokens,
-                MacroWalkOptions {
-                    parse_stmts: true,
-                    fallback_chunks_and_trees: false,
-                },
+                MacroWalkOptions::EXPRS_AND_STMTS,
                 &mut |item| {
                     match item {
                         MacroTokenItem::Expr(expr) => inner.visit_expr(expr),
                         MacroTokenItem::Stmt(stmt) => inner.visit_stmt(stmt),
-                        MacroTokenItem::TokenTrees(_) => {}
+                        MacroTokenItem::Block(_)
+                        | MacroTokenItem::File(_)
+                        | MacroTokenItem::TokenTrees(_) => {}
                     }
                     if *inner.found {
                         ControlFlow::Break(())
