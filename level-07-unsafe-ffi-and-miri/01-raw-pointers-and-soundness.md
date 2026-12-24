@@ -147,6 +147,7 @@ fn main() {
 
 ### خطأ قريب إضافي (Near-Miss): لماذا يرفض المترجم تقليص العمر في `*mut T` (عدم التغاير)؟
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 // ❌ *mut T غير متغاير (Invariant): لا يجوز تقليص *mut &'static str إلى *mut &'a str
 fn shrink_raw_mut<'a>(p: *mut &'static str) -> *mut &'a str {

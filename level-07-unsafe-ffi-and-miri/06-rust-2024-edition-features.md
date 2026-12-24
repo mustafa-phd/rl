@@ -131,6 +131,7 @@ fn main() {
 
 ### خطأ قريب (Near-Miss): رفض `extern "C"` و`#[no_mangle]` و`&mut STATIC_MUT` في Rust 2024
 
+<!-- verify: uncoded-compile-fail -->
 ```rust,edition2024
 // ❌ في Rust 2024 تُرفض سمات الرابط العارية و extern بلا unsafe ومراجع static mut!
 #[no_mangle]

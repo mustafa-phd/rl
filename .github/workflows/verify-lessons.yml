@@ -26,11 +26,17 @@ jobs:
           rustup component add rustfmt
           cargo fmt --version
 
+      - name: Pre-fetch examples workspace dependencies
+        run: cargo fetch --locked --manifest-path examples/Cargo.toml
+
+      - name: Pre-fetch exercises workspace dependencies
+        run: cargo fetch --locked --manifest-path exercises/Cargo.toml
+
       - name: Run course verifier unit tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Run course verification
-        run: python3 scripts/verify_course.py --strict-source-urls
+        run: python3 scripts/verify_course.py --strict-source-urls --check-drill-stub-rejection
 
       - name: Check examples workspace formatting
         run: cargo fmt --manifest-path examples/Cargo.toml --all -- --check
@@ -55,6 +61,9 @@ jobs:
 
       - name: Test level-09-crypto-pqc without default features
         run: cargo test --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --no-default-features
+
+      - name: Run Clippy on examples workspace (default features)
+        run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: Run Clippy on examples workspace
         run: cargo clippy --locked --manifest-path examples/Cargo.toml --workspace --all-targets --all-features -- -D warnings
@@ -138,11 +147,26 @@ jobs:
       - name: Verify starter exercises workspace compiles (all features)
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --no-run
 
+      - name: Verify ex-03-errors-and-macros compiles without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --no-default-features --no-run
+
+      - name: Run ex-03-errors-and-macros doctests without default features
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --no-default-features --doc
+
+      - name: Run Clippy on ex-03-errors-and-macros without default features
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --no-default-features --all-targets -- -D warnings
+
       - name: Verify ex-04-atomics compiles under cfg(loom)
         run: RUSTFLAGS="--cfg loom" cargo test --locked --manifest-path exercises/Cargo.toml -p ex-04-atomics --no-run
 
+      - name: Run starter exercises doctests (default features)
+        run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --doc
+
       - name: Run starter exercises doctests
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --all-features --doc
+
+      - name: Run Clippy on starter exercises workspace (default features)
+        run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: Run Clippy on starter exercises workspace
         run: cargo clippy --locked --manifest-path exercises/Cargo.toml --workspace --all-targets --all-features -- -D warnings
