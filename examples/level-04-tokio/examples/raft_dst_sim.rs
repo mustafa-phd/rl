@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use level_04_tokio::bft_dst::BftCluster;
+use level_04_tokio::bft_dst::{BftCluster, BlockId, ReplicaId, View};
 use level_04_tokio::raft_dst::{FaultConfig, NodeId, Role, SimCluster};
 
 fn main() {
@@ -15,7 +15,7 @@ fn main() {
     };
 
     // 1) انقسام شبكة + رفض تسييج القراءة للقائد القديم + التئام وتقارب
-    let mut cluster = SimCluster::new(seed, 5, faults);
+    let mut cluster = SimCluster::try_new(seed, 5, faults).expect("valid 5-node Raft cluster");
     cluster.run_ticks(90);
 
     let initial_leader = cluster
@@ -43,7 +43,7 @@ fn main() {
     cluster.run_ticks(60);
     cluster.verify_invariants();
 
-    assert_eq!(cluster.nodes()[initial_leader].role, Role::Follower);
+    assert_eq!(cluster.nodes()[initial_leader].role(), Role::Follower);
     let stats = cluster.network_stats();
     let final_leader = cluster.current_leader().expect("final leader");
     let leader_node = &cluster.nodes()[final_leader];
@@ -67,7 +67,10 @@ fn main() {
     let healthy_group: Vec<NodeId> = (0..5).filter(|&id| id != isolated_follower).collect();
     cluster.partition(&[isolated_follower], &healthy_group);
     cluster.run_ticks(100);
-    assert_eq!(cluster.nodes()[isolated_follower].role, Role::PreCandidate);
+    assert_eq!(
+        cluster.nodes()[isolated_follower].role(),
+        Role::PreCandidate
+    );
     assert_eq!(cluster.nodes()[isolated_follower].current_term, stable_term);
 
     cluster.heal_partitions();
@@ -105,14 +108,29 @@ fn main() {
     );
 
     // 4) محاكاة HotStuff BFT: أمان مضمون عند f < n/3 وكسر الأمان عند f >= n/3
-    let mut safe_bft = BftCluster::with_standard_quorum(4, BTreeSet::from([3]));
-    let safe_out = safe_bft.run_equivocating_view(1, 0xAA, 0xBB, &[0, 1], &[2]);
+    let r = ReplicaId::new;
+    let mut safe_bft =
+        BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(3)])).expect("valid BFT cluster");
+    let safe_out = safe_bft.run_equivocating_view(
+        View::new(1),
+        BlockId::new(0xAA),
+        BlockId::new(0xBB),
+        &[r(0), r(1)],
+        &[r(2)],
+    );
     assert!(safe_out.safety_preserved);
     assert_eq!(safe_out.commit_qcs.len(), 1);
-    assert!(safe_bft.detector().flagged_byzantine().contains(&3));
+    assert!(safe_bft.detector().flagged_byzantine().contains(&r(3)));
 
-    let mut unsafe_bft = BftCluster::with_standard_quorum(4, BTreeSet::from([2, 3]));
-    let unsafe_out = unsafe_bft.run_equivocating_view(1, 0xAA, 0xBB, &[0], &[1]);
+    let mut unsafe_bft = BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(2), r(3)]))
+        .expect("valid BFT cluster");
+    let unsafe_out = unsafe_bft.run_equivocating_view(
+        View::new(1),
+        BlockId::new(0xAA),
+        BlockId::new(0xBB),
+        &[r(0)],
+        &[r(1)],
+    );
     assert!(!unsafe_out.safety_preserved);
     assert_eq!(unsafe_out.commit_qcs.len(), 2);
 

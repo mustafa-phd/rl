@@ -4,6 +4,7 @@
 //! الوحدات المصدَّرة:
 //! - [`async_internals`]: داخليات `Future`/`Pin` و`Waker` وسلامة الإلغاء (`Cancel Safety`).
 //! - [`blocking_isolation`]: عزل الأعمال الحاجبة (`spawn_blocking`) وحماية خيوط المنفّذ.
+//! - [`dst_primitives`]: أوليّات مشتركة للمحاكاة الحتمية (`SplitMix64` و`NodeSet`).
 //! - [`durable_queue`]: طابور متين بضغط عكسي وإغلاق نظيف.
 //! - [`raft_dst`]: محاكاة حتمية لبروتوكول الإجماع **Raft** (`DST`).
 //! - [`bft_dst`]: محاكاة حتمية لبروتوكول الإجماع البيزنطي **BFT** (`HotStuff` و`QuorumCertificate`).
@@ -13,6 +14,7 @@
 pub mod async_internals;
 pub mod bft_dst;
 pub mod blocking_isolation;
+pub mod dst_primitives;
 pub mod durable_queue;
 pub mod raft_dst;
 

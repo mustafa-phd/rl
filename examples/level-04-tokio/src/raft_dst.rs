@@ -16,5 +16,6 @@ pub mod sim_kernel;
 pub use cluster::{SimCluster, TraceEvent};
 pub use node::{LogEntry, LogPayload, PreVoteRequest, RaftNode, RequestVote, Role, Rpc};
 pub use sim_kernel::{
-    Clock, FaultConfig, Network, NetworkStats, NodeId, Rng, SimClock, SimNetwork, SimRng,
+    Clock, FaultConfig, Network, NetworkStats, NodeId, Rng, SimClock, SimConfigError, SimNetwork,
+    SimRng,
 };
