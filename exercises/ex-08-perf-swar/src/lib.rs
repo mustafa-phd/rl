@@ -310,7 +310,7 @@ mod tests {
             "يجب رفض `#[cfg_attr(all(), derive(Copy, Clone))]` على `PackedPayloadLen` في التدريب 05"
         );
 
-        let drill05_helper_derive_debug_ok = concat!(
+        let drill05_helper_derive_fragment = concat!(
             "#[derive(Debug)]\n",
             "struct HelperMeta(u8);\n",
             "#[repr(C, packed)]\n",
@@ -324,15 +324,15 @@ mod tests {
             "    unsafe { std::ptr::read_unaligned(ptr).0 }\n",
             "}\n",
             "fn main() {\n",
-            "    let hdr = WireFrameHeader { version: 2, payload_len: PackedPayloadLen(1) };\n",
-            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), 5);\n",
-            "    assert_eq!(read_payload_len(&hdr), 1);\n",
+            "    let hdr = stub_wire_header();\n",
+            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), STUB_SIZE);\n",
+            "    assert_eq!(read_payload_len(&hdr), STUB_LEN);\n",
             "}\n",
         );
         assert!(
             verify_drill_source_invariants(
                 "05_repr_packed_unaligned_read.rs",
-                drill05_helper_derive_debug_ok
+                drill05_helper_derive_fragment
             )
             .is_ok(),
             "يجب قبول `#[derive(Debug)]` على بنية مساعدة في التدريب 05"

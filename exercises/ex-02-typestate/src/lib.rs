@@ -1177,10 +1177,11 @@ mod tests {
             );
         }
 
-        let valid_drill_03 = "use std::marker::PhantomData; use std::rc::Rc; pub struct LocalOnly(pub Rc<u8>); pub struct Ticket<State> { id: u64, _marker: PhantomData<fn() -> State> }";
+        let phantom_send_fragment = "pub struct LocalOnly(pub Rc<u8>); pub struct Ticket<State> { id: u64, _marker: PhantomData<fn() -> State> }";
         assert!(
-            verify_drill_source_invariants("03_phantom_unused_and_send.rs", valid_drill_03).is_ok(),
-            "self-check: valid PhantomData<fn() -> State> solution must be accepted"
+            verify_drill_source_invariants("03_phantom_unused_and_send.rs", phantom_send_fragment)
+                .is_ok(),
+            "self-check: valid PhantomData<fn() -> State> fragment must be accepted"
         );
     }
 

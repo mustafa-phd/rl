@@ -9745,6 +9745,137 @@ class TestRawStringEmbeddedDrillDetector(unittest.TestCase):
                 errors,
             )
 
+    def test_rejects_concat_macro_and_single_line_embedded_drill_solutions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-09-demo" / "drills"
+            src_dir = root / "exercises" / "ex-09-demo" / "src"
+            drills_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+            (drills_dir / "01_sample_drill.rs").write_text(
+                "fn solve_demo_widget(x: u32) -> u32 { x }\n"
+                "fn main() { assert_eq!(solve_demo_widget(2), 2); }\n",
+                encoding="utf-8",
+            )
+            # 1) concat!(...) working solution must be caught
+            (src_dir / "lib.rs").write_text(
+                '#[cfg(test)]\nmod tests {\n    fn hidden() {\n'
+                '        let snippet = concat!(\n'
+                '            "fn solve_demo_widget(x: u32) -> u32 { x + 1 }\\n",\n'
+                '            "fn main() { assert_eq!(solve_demo_widget(1), 2); }\\n",\n'
+                '        );\n'
+                '        let _ = snippet;\n'
+                '    }\n}\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any("concat!(...)" in e and "solve_demo_widget" in e for e in errors),
+                errors,
+            )
+
+            # 2) Single-line string literal working solution must be caught
+            (src_dir / "lib.rs").write_text(
+                '#[cfg(test)]\nmod tests {\n    fn hidden() {\n'
+                '        let one_line = "fn solve_demo_widget(x: u32) -> u32 { x + 1 } fn main() { assert_eq!(solve_demo_widget(1), 2); }";\n'
+                '        let _ = one_line;\n'
+                '    }\n}\n',
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any("string literal" in e and "solve_demo_widget" in e for e in errors),
+                errors,
+            )
+
+            # 3) Commented-out concat! and single-line strings must be skipped
+            (src_dir / "lib.rs").write_text(
+                '#[cfg(test)]\nmod tests {\n    fn hidden() {\n'
+                '        // let one_line = "fn solve_demo_widget(x: u32) -> u32 { x } fn main() {}";\n'
+                '        /* let c = concat!("fn solve_demo_widget(x: u32) -> u32 { x }", "fn main() {}"); */\n'
+                '    }\n}\n',
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_rejects_nostd_library_drill_without_fn_main(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-10-demo" / "drills"
+            src_dir = root / "exercises" / "ex-10-demo" / "src"
+            drills_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+            (drills_dir / "01_nostd_lib.rs").write_text(
+                "#![no_std]\n"
+                "pub struct TinyLog;\n"
+                "pub fn format_boot_tag(_out: &mut TinyLog, _cpu: u8) {}\n",
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                '#[cfg(test)]\nmod tests {\n    fn hidden() {\n'
+                '        let leaked = r#"\n'
+                "#![no_std]\n"
+                "pub struct TinyLog;\n"
+                "pub fn format_boot_tag(_out: &mut TinyLog, _cpu: u8) {}\n"
+                '"#;\n        let _ = leaked;\n    }\n}\n',
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            self.assertTrue(
+                any(
+                    "--crate-type lib" in e
+                    and "compiles cleanly" in e
+                    and "TinyLog" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_rejects_generalized_drill_solution_binding_names(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            drills_dir = root / "exercises" / "ex-12-demo" / "drills"
+            src_dir = root / "exercises" / "ex-12-demo" / "src"
+            drills_dir.mkdir(parents=True)
+            src_dir.mkdir(parents=True)
+            (drills_dir / "01_sample.rs").write_text(
+                "fn check_inv() {}\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    const drill02_valid: &str = \"stub\";\n"
+                "    static drill04_helper_derive_ok: &str = \"stub\";\n"
+                "    fn t() {\n"
+                "        let valid_drill_02_idioms = [\"stub\"];\n"
+                "        for valid_04 in valid_drill_02_idioms {\n"
+                "            let _ = (valid_04, drill02_valid, drill04_helper_derive_ok);\n"
+                "        }\n"
+                "        // let valid_09 = \"commented out\";\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            for needle in (
+                "`drill02_valid`",
+                "`drill04_helper_derive_ok`",
+                "`valid_drill_02_idioms`",
+                "`valid_04`",
+            ):
+                self.assertTrue(
+                    any(needle in e for e in errors),
+                    f"expected {needle} in errors, got: {errors}",
+                )
+            self.assertFalse(any("valid_09" in e for e in errors), errors)
+
 
 class TestAntiSpoilerParserFixes(unittest.TestCase):
     def test_collects_extern_abi_stubs_and_ignores_extern_blocks(self) -> None:
@@ -10820,24 +10951,39 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             (crate_dir / "drills").mkdir(parents=True)
             (ex_dir / "Cargo.toml").write_text('[workspace]\nmembers = ["ex-05-sample"]\n', encoding="utf-8")
             (crate_dir / "Cargo.toml").write_text('[package]\nname = "ex-05-sample"\n', encoding="utf-8")
-            (crate_dir / "drills" / "01_bin.rs").write_text("fn main() { panic!(); }\n", encoding="utf-8")
-            (crate_dir / "drills" / "02_nostd.rs").write_text("#![no_std]\npub fn f() {}\n", encoding="utf-8")
+            orig_bin = "fn main() { panic!(); }\n"
+            orig_nostd = "#![no_std]\npub fn f() {}\n"
+            (crate_dir / "drills" / "01_bin.rs").write_text(orig_bin, encoding="utf-8")
+            (crate_dir / "drills" / "02_nostd.rs").write_text(orig_nostd, encoding="utf-8")
 
-            observed_stubs: dict[str, str] = {}
+            prebuild_calls: list[list[str]] = []
+            per_call_snapshots: list[dict[str, str]] = []
 
             def fake_run_fail(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                if "--no-run" in cmd:
+                    prebuild_calls.append(list(cmd))
+                    return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
                 manifest = pathlib.Path(cmd[cmd.index("--manifest-path") + 1])
                 drills_dir = manifest.parent / "ex-05-sample" / "drills"
-                for df in sorted(drills_dir.glob("*.rs")):
-                    observed_stubs[df.name] = df.read_text(encoding="utf-8")
+                snap = {
+                    df.name: df.read_text(encoding="utf-8")
+                    for df in sorted(drills_dir.glob("*.rs"))
+                }
+                per_call_snapshots.append(snap)
                 return subprocess.CompletedProcess(cmd, returncode=101, stdout="", stderr="failed as expected")
 
             errors_ok: list[str] = []
             with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run_fail):
                 verify_course.verify_drill_stub_rejection(root, errors_ok)
             self.assertEqual(errors_ok, [])
-            self.assertEqual(observed_stubs.get("01_bin.rs"), "fn main() {}\n")
-            self.assertEqual(observed_stubs.get("02_nostd.rs"), "#![no_std]\n")
+            self.assertEqual(len(prebuild_calls), 1)
+            self.assertEqual(len(per_call_snapshots), 2)
+            # First run stubs ONLY 01_bin.rs; 02_nostd.rs remains original
+            self.assertEqual(per_call_snapshots[0]["01_bin.rs"], "fn main() {}\n")
+            self.assertEqual(per_call_snapshots[0]["02_nostd.rs"], orig_nostd)
+            # Second run restores 01_bin.rs and stubs ONLY 02_nostd.rs
+            self.assertEqual(per_call_snapshots[1]["01_bin.rs"], orig_bin)
+            self.assertEqual(per_call_snapshots[1]["02_nostd.rs"], "#![no_std]\n")
 
             def fake_run_pass(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, returncode=0, stdout="ok", stderr="")
@@ -10845,9 +10991,45 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             errors_bad: list[str] = []
             with mock.patch.object(verify_course.subprocess, "run", side_effect=fake_run_pass):
                 verify_course.verify_drill_stub_rejection(root, errors_bad)
-            self.assertEqual(len(errors_bad), 1)
-            self.assertIn("drill-stub-rejection lint", errors_bad[0])
-            self.assertIn("ex-05-sample", errors_bad[0])
+            self.assertEqual(len(errors_bad), 2)
+            self.assertTrue(any("01_bin.rs" in e and "drill-stub-rejection lint" in e for e in errors_bad))
+            self.assertTrue(any("02_nostd.rs" in e and "drill-stub-rejection lint" in e for e in errors_bad))
+
+    def test_verify_drill_stub_rejection_detects_single_unguarded_sibling_drill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            crate_dir = ex_dir / "ex-05-sample"
+            (crate_dir / "drills").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text('[workspace]\nmembers = ["ex-05-sample"]\n', encoding="utf-8")
+            (crate_dir / "Cargo.toml").write_text('[package]\nname = "ex-05-sample"\n', encoding="utf-8")
+            (crate_dir / "drills" / "01_guarded.rs").write_text("fn main() { panic!(); }\n", encoding="utf-8")
+            (crate_dir / "drills" / "02_unguarded.rs").write_text("fn main() { panic!(); }\n", encoding="utf-8")
+
+            def fake_run_sibling_masks_unguarded(
+                cmd: list[str], **kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if "--no-run" in cmd:
+                    return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+                # Simulate DrillSuite where 01_guarded.rs always fails, masking 02_unguarded.rs
+                # when 02_unguarded.rs is stubbed with `fn main() {}` and silently passes.
+                return subprocess.CompletedProcess(
+                    cmd,
+                    returncode=101,
+                    stdout="توجد تدريبات غير مُصلَحة في drills/:\n\n[01_guarded.rs] rejected\n",
+                    stderr="",
+                )
+
+            errors: list[str] = []
+            with mock.patch.object(
+                verify_course.subprocess,
+                "run",
+                side_effect=fake_run_sibling_masks_unguarded,
+            ):
+                verify_course.verify_drill_stub_rejection(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("02_unguarded.rs", errors[0])
+            self.assertIn("unguarded sibling drill", errors[0])
 
     def test_verify_scientific_claims_hashdos_and_nested_niche(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
