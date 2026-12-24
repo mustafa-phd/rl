@@ -184,7 +184,7 @@ fn typestate_mfa_guard_and_rate_limiter_work() {
     assert!(verify_otp_constant_time("482910", "482910"));
     assert!(!verify_otp_constant_time("482910", "482911"));
 
-    let mut limiter = LoginRateLimiter::new(3, 60, 300);
+    let mut limiter = LoginRateLimiter::try_new(3, 60, 300).unwrap();
     assert!(limiter.record_failure("alice", 100).is_ok());
     assert!(limiter.record_failure("alice", 110).is_ok());
     assert_eq!(
@@ -264,7 +264,7 @@ fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
 
 #[test]
 fn login_rate_limiter_prunes_expired_and_enforces_entry_cap() {
-    let mut limiter = LoginRateLimiter::with_max_entries(3, 60, 300, 2);
+    let mut limiter = LoginRateLimiter::try_with_max_entries(3, 60, 300, 2).unwrap();
     assert!(limiter.record_failure("u1", 100).is_ok());
     assert!(limiter.record_failure("u2", 110).is_ok());
     assert_eq!(limiter.tracked_keys_len(), 2);
@@ -293,7 +293,7 @@ fn login_rate_limiter_prunes_expired_and_enforces_entry_cap() {
 
 #[test]
 fn login_rate_limiter_fails_closed_when_all_slots_are_actively_locked() {
-    let mut limiter = LoginRateLimiter::with_max_entries(2, 60, 300, 2);
+    let mut limiter = LoginRateLimiter::try_with_max_entries(2, 60, 300, 2).unwrap();
 
     // Lock victim1 until 405
     assert!(limiter.record_failure("victim1", 100).is_ok());
@@ -364,7 +364,7 @@ fn login_rate_limiter_fails_closed_when_all_slots_are_actively_locked() {
 
 #[test]
 fn login_rate_limiter_blocks_dummy_account_eviction_attack() {
-    let mut limiter = LoginRateLimiter::with_max_entries(3, 60, 300, 2);
+    let mut limiter = LoginRateLimiter::try_with_max_entries(3, 60, 300, 2).unwrap();
 
     // Attacker sends 2 failed logins for victim (just below lockout threshold)
     assert!(limiter.record_failure("victim", 100).is_ok());
@@ -440,7 +440,7 @@ fn canonical_email_rejects_invisible_unicode_and_non_ascii_letters() {
 
 #[test]
 fn login_rate_limiter_resists_global_login_dos_from_nonexistent_username_flood() {
-    let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+    let mut limiter = LoginRateLimiter::try_with_ip_and_account_limits(
         3,   // account max failures
         60,  // account window
         300, // account lockout
@@ -449,7 +449,8 @@ fn login_rate_limiter_resists_global_login_dos_from_nonexistent_username_flood()
         60,  // IP window
         300, // IP lockout
         16,  // small IP cap to prove botnet IP flood never globally locks out legitimate IPs
-    );
+    )
+    .unwrap();
 
     // Legitimate existing user `alice@example.com` has 1 prior failed attempt
     assert!(
@@ -503,7 +504,7 @@ fn login_rate_limiter_resists_global_login_dos_from_nonexistent_username_flood()
 
 #[test]
 fn login_rate_limiter_preserves_ip_counter_across_valid_logins() {
-    let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+    let mut limiter = LoginRateLimiter::try_with_ip_and_account_limits(
         3,   // account max failures
         60,  // account window
         300, // account lockout
@@ -512,7 +513,8 @@ fn login_rate_limiter_preserves_ip_counter_across_valid_logins() {
         60,  // IP window
         300, // IP lockout
         10,  // IP max entries
-    );
+    )
+    .unwrap();
     let attacker_ip = "203.0.113.50";
 
     // Attacker accumulates 3 failed attempts from attacker_ip across multiple accounts
@@ -550,7 +552,7 @@ fn login_rate_limiter_preserves_ip_counter_across_valid_logins() {
 
 #[test]
 fn login_rate_limiter_fails_closed_for_untracked_existing_accounts_when_saturated() {
-    let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+    let mut limiter = LoginRateLimiter::try_with_ip_and_account_limits(
         3,   // account max failures
         60,  // account window
         300, // account lockout
@@ -559,7 +561,8 @@ fn login_rate_limiter_fails_closed_for_untracked_existing_accounts_when_saturate
         60,  // IP window
         300, // IP lockout
         10,  // IP max entries
-    );
+    )
+    .unwrap();
 
     // Saturate the account table with 2 active existing accounts
     assert!(
@@ -770,7 +773,7 @@ fn auth_session_implements_zeroize_on_drop_and_redacts_debug() {
 fn login_rate_limiter_evicts_unlocked_ips_before_locked_when_lockout_shorter_than_window() {
     // ip_lockout_secs (20) < ip_window_secs (60): locked IP expires sooner (t=1020) than
     // unlocked IP (t=1061), so naive EvictSoonest would evict the locked IP first.
-    let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+    let mut limiter = LoginRateLimiter::try_with_ip_and_account_limits(
         3,  // account max failures
         60, // account window
         60, // account lockout
@@ -779,7 +782,8 @@ fn login_rate_limiter_evicts_unlocked_ips_before_locked_when_lockout_shorter_tha
         60, // IP window
         20, // IP lockout (< IP window)
         2,  // IP max entries
-    );
+    )
+    .unwrap();
 
     // Lock 203.0.113.10 until t=1020
     assert_eq!(
@@ -813,7 +817,7 @@ fn login_rate_limiter_evicts_unlocked_ips_before_locked_when_lockout_shorter_tha
 #[test]
 fn login_rate_limiter_preserves_locked_ips_during_partial_lockout_flood_and_falls_back_when_all_locked()
  {
-    let mut limiter = LoginRateLimiter::with_ip_and_account_limits(
+    let mut limiter = LoginRateLimiter::try_with_ip_and_account_limits(
         3,  // account max failures
         60, // account window
         60, // account lockout
@@ -822,7 +826,8 @@ fn login_rate_limiter_preserves_locked_ips_during_partial_lockout_flood_and_fall
         60, // IP window
         30, // IP lockout
         3,  // IP max entries
-    );
+    )
+    .unwrap();
 
     // Lock two IPs: ip-a until 1030, ip-b until 1035
     assert!(

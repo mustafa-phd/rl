@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{KeyedTtlStore, RememberMeSelectorDomain};
+use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد سجلات جلسات «تذكّرني» النشطة في الذاكرة.
@@ -36,6 +36,9 @@ pub enum RememberMeError {
     /// تطابق `selector` مع فشل `validator`: يُشتبه في سرقة الكوكي وتم إبطال كل جلسات المستخدم.
     #[error("remember-me token theft detected for user {user_id}; all sessions revoked")]
     TheftDetected { user_id: u64 },
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    #[error("OS CSPRNG unavailable while initializing remember-me store")]
+    RngUnavailable,
 }
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -63,17 +66,10 @@ impl fmt::Debug for RememberMeRecord {
 /// - عند النجاح يُدوَّر `validator` فورًا.
 /// - عند تطابق `selector` مع خطأ `validator` يُكتشَف اختراق السلسلة فتُبطَل **جميع**
 ///   جلسات «تذكّرني» لهذا المستخدم فورًا.
+#[derive(ZeroizeOnDrop)]
 pub struct RememberMeStore {
     records: KeyedTtlStore<RememberMeSelectorDomain, RememberMeRecord>,
 }
-
-impl Default for RememberMeStore {
-    fn default() -> Self {
-        Self::with_capacity(DEFAULT_MAX_REMEMBER_ME_RECORDS)
-    }
-}
-
-impl ZeroizeOnDrop for RememberMeStore {}
 
 impl fmt::Debug for RememberMeStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -84,17 +80,17 @@ impl fmt::Debug for RememberMeStore {
 }
 
 impl RememberMeStore {
-    /// ينشئ مخزنًا فارغًا بالسعة الافتراضية.
-    pub fn new() -> Self {
-        Self::default()
+    /// ينشئ مخزنًا فارغًا بالسعة الافتراضية دون `panic!`.
+    pub fn try_new() -> Result<Self, RememberMeError> {
+        Self::try_with_capacity(DEFAULT_MAX_REMEMBER_ME_RECORDS)
     }
 
-    /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء).
-    pub fn with_capacity(max_records: usize) -> Self {
-        Self {
+    /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
+    pub fn try_with_capacity(max_records: usize) -> Result<Self, RememberMeError> {
+        Ok(Self {
             records: KeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
-                .expect("OS CSPRNG must be available to initialize RememberMeStore"),
-        }
+                .map_err(|_| RememberMeError::RngUnavailable)?,
+        })
     }
 
     fn hash_validator(validator: &str) -> CtDigest32 {
@@ -126,7 +122,7 @@ impl RememberMeStore {
     pub fn issue(
         &mut self,
         user_id: u64,
-        selector: impl Into<String>,
+        selector: &str,
         validator: &str,
     ) -> Result<SecretString, RememberMeError> {
         self.issue_at(
@@ -142,35 +138,31 @@ impl RememberMeStore {
     pub fn issue_at(
         &mut self,
         user_id: u64,
-        selector: impl Into<String>,
+        selector: &str,
         validator: &str,
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<SecretString, RememberMeError> {
-        let selector = selector.into();
-        if !Self::is_valid_cookie_component(&selector)
-            || !Self::is_valid_cookie_component(validator)
+        if !Self::is_valid_cookie_component(selector) || !Self::is_valid_cookie_component(validator)
         {
             return Err(RememberMeError::MalformedCookie);
         }
-        self.records.prune_expired(now_unix);
-        if self.records.contains_live(&selector, now_unix) {
-            return Err(RememberMeError::DuplicateSelector);
+        match self.records.entry_live(selector, now_unix) {
+            TtlEntry::Occupied(_) => Err(RememberMeError::DuplicateSelector),
+            TtlEntry::Vacant(vac) => {
+                let validator_hash = Self::hash_validator(validator);
+                let cookie = SecretString::new(format!("{selector}:{validator}"));
+                vac.insert(
+                    RememberMeRecord {
+                        user_id,
+                        validator_hash,
+                    },
+                    now_unix.saturating_add(ttl_secs),
+                )
+                .map_err(|_| RememberMeError::CapacityExceeded)?;
+                Ok(cookie)
+            }
         }
-        let validator_hash = Self::hash_validator(validator);
-        let cookie = SecretString::new(format!("{selector}:{validator}"));
-        self.records
-            .insert(
-                &selector,
-                RememberMeRecord {
-                    user_id,
-                    validator_hash,
-                },
-                now_unix.saturating_add(ttl_secs),
-                now_unix,
-            )
-            .map_err(|_| RememberMeError::CapacityExceeded)?;
-        Ok(cookie)
     }
 
     /// يتحقق من كوكي `selector:validator`، ويرفض التدوير الذاتي، ويدوّره عند النجاح داخل [`SecretString`]،
@@ -196,35 +188,30 @@ impl RememberMeStore {
             return Err(RememberMeError::MalformedCookie);
         }
 
-        self.records.prune_expired(now_unix);
-        let (user_id, matches) = {
-            let record = self
-                .records
-                .get_live(selector, now_unix)
-                .ok_or(RememberMeError::UnknownSelector)?;
-            let provided_hash = Self::hash_validator(provided_validator);
-            let is_match = bool::from(provided_hash.ct_eq(&record.validator_hash));
-            (record.user_id, is_match)
-        };
+        let provided_hash = Self::hash_validator(provided_validator);
+        match self.records.entry_live(selector, now_unix) {
+            TtlEntry::Vacant(_) => Err(RememberMeError::UnknownSelector),
+            TtlEntry::Occupied(mut occ) => {
+                let user_id = occ.get().user_id;
+                let is_match = bool::from(provided_hash.ct_eq(&occ.get().validator_hash));
+                if !is_match {
+                    // كشف السرقة: إبطال كل جلسات Remember-Me لهذا المستخدم فورًا
+                    self.revoke_all_for_user(user_id);
+                    return Err(RememberMeError::TheftDetected { user_id });
+                }
 
-        if !matches {
-            // كشف السرقة: إبطال كل جلسات Remember-Me لهذا المستخدم فورًا
-            self.revoke_all_for_user(user_id);
-            return Err(RememberMeError::TheftDetected { user_id });
-        }
-
-        let new_hash = Self::hash_validator(new_validator);
-        if let Some(record) = self.records.get_live_mut(selector, now_unix) {
-            if bool::from(new_hash.ct_eq(&record.validator_hash)) {
-                return Err(RememberMeError::ValidatorReused);
+                let new_hash = Self::hash_validator(new_validator);
+                if bool::from(new_hash.ct_eq(&occ.get().validator_hash)) {
+                    return Err(RememberMeError::ValidatorReused);
+                }
+                // تدوير validator فورًا لمنع إعادة استخدام الكوكي القديم
+                occ.get_mut().validator_hash = new_hash;
+                Ok((
+                    user_id,
+                    SecretString::new(format!("{selector}:{new_validator}")),
+                ))
             }
-            // تدوير validator فورًا لمنع إعادة استخدام الكوكي القديم
-            record.validator_hash = new_hash;
         }
-        Ok((
-            user_id,
-            SecretString::new(format!("{selector}:{new_validator}")),
-        ))
     }
 
     /// يُبطل كافة جلسات «تذكّرني» النشطة لمستخدم معيّن.
@@ -276,7 +263,7 @@ mod tests {
     #[test]
     fn remember_me_issuers_return_redacted_zeroize_on_drop_secret_string() {
         rl_test_utils::assert_zeroize_on_drop::<SecretString>();
-        let mut store = RememberMeStore::new();
+        let mut store = RememberMeStore::try_new().unwrap();
 
         let issued = store.issue(42, "sel-redaction-1", "val-secret-1").unwrap();
         assert_eq!(format!("{issued:?}"), "SecretString([REDACTED])");

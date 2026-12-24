@@ -21,7 +21,7 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
         Hs256Key::new([0x3C; 32]),
         "https://issuer.public.test",
         "public-api",
-        RevocationList::new(),
+        RevocationList::try_new().unwrap(),
     ));
     let app = build_router(Arc::clone(&state));
 
@@ -123,7 +123,7 @@ async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
         Hs256Key::new([0x4D; 32]),
         "https://issuer.fixed.test",
         "fixed-api",
-        RevocationList::new(),
+        RevocationList::try_new().unwrap(),
         DEFAULT_AUTH_NOW_UNIX,
     ));
     let app = build_router(Arc::clone(&state));
@@ -201,7 +201,7 @@ async fn authenticated_user_exposes_claims_and_into_claims_after_from_request_pa
         Hs256Key::new([0x6E; 32]),
         "https://issuer.extractor.test",
         "extractor-api",
-        RevocationList::new(),
+        RevocationList::try_new().unwrap(),
         DEFAULT_AUTH_NOW_UNIX,
     ));
 

@@ -104,7 +104,7 @@ impl AppState {
             Hs256Key::new([0x5A; 32]),
             "https://auth.example.test",
             "level-05-api",
-            RevocationList::new(),
+            RevocationList::try_new().unwrap(),
             DEFAULT_AUTH_NOW_UNIX,
         )))
     }
@@ -940,7 +940,7 @@ mod tests {
                 },
             )
             .unwrap(),
-            revocations: RevocationList::new(),
+            revocations: RevocationList::try_new().unwrap(),
             now_unix: AtomicU64::new(DEFAULT_AUTH_NOW_UNIX),
         });
 
@@ -1126,7 +1126,7 @@ mod tests {
                 },
             )
             .unwrap(),
-            revocations: RevocationList::new(),
+            revocations: RevocationList::try_new().unwrap(),
         });
 
         let app = Router::new()
@@ -1370,7 +1370,7 @@ mod tests {
             Hs256Key::new([0x5A; 32]),
             "https://auth.example.test",
             "level-05-api",
-            RevocationList::new(),
+            RevocationList::try_new().unwrap(),
             DEFAULT_AUTH_NOW_UNIX,
         );
         assert_eq!(fixed_state.now_unix(), DEFAULT_AUTH_NOW_UNIX);
@@ -1382,7 +1382,7 @@ mod tests {
             Hs256Key::new([0x5A; 32]),
             "https://auth.example.test",
             "level-05-api",
-            RevocationList::new(),
+            RevocationList::try_new().unwrap(),
         );
         let before = system_state.now_unix();
         assert!(before > 0);
@@ -1441,7 +1441,7 @@ mod tests {
 
         let state = Arc::new(LeewayState {
             auth_key: Hs256Key::new([0x6C; 32]),
-            revocations: RevocationList::new(),
+            revocations: RevocationList::try_new().unwrap(),
             now_unix: AtomicU64::new(DEFAULT_AUTH_NOW_UNIX),
         });
         let app = Router::new()

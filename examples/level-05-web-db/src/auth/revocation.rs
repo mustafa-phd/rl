@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use thiserror::Error;
 use token_primitives::{DEFAULT_JWT_MAX_LEEWAY_SECS, JwtError};
-use ttl_store::OverflowPolicy;
-use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore};
+use ttl_store::keyed::{BlindedKey, JwtRevocationDomain, KeyBlinder};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 /// أخطاء قائمة إلغاء الرموز (`jti` Denylist).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -23,6 +23,8 @@ pub enum RevocationError {
         store_leeway_secs: u64,
         policy_leeway_secs: u64,
     },
+    #[error("OS CSPRNG unavailable while initializing revocation store")]
+    RngUnavailable,
 }
 
 pub(super) fn enforce_jti_revocation(
@@ -84,17 +86,18 @@ fn fast_len(packed: u64) -> usize {
 
 #[derive(Debug)]
 struct RevocationState {
-    store: KeyedTtlStore<JwtRevocationDomain, ()>,
+    store: BoundedTtlStore<BlindedKey<JwtRevocationDomain>, ()>,
     /// عند رفض قيد إلغاء جديد بسبب امتلاء السعة، تتحوّل القائمة إلى الفشل المغلق (`Fail-Closed`)
     /// حتى لا يمرّ رمز ملغًى تعذّر تسجيله.
     saturated: bool,
 }
 
-/// قائمة رفض في الذاكرة مفهرسة ببصمة معرّف الرمز `jti` (`KeyedTtlStore<JwtRevocationDomain, ()>`)
-/// مع دعم وقت الانتهاء (`TTL`) الشامل لهامش انحراف الساعة وسقف سعة صريح ومسار سريع ذرّي خالٍ
-/// من الأقفال (`AtomicU64`) لحالات القائمة الفارغة أو المتشبّعة بفشل مغلق.
+/// قائمة رفض في الذاكرة مفهرسة ببصمة معرّف الرمز `jti` (`BlindedKey<JwtRevocationDomain>`)
+/// مع حساب `HMAC-SHA256` خارج قفل `RwLock` عبر [`KeyBlinder`] ودعم وقت الانتهاء (`TTL`)
+/// الشامل لهامش انحراف الساعة وسقف سعة صريح ومسار سريع ذرّي خالٍ من الأقفال (`AtomicU64`).
 #[derive(Debug)]
 pub struct RevocationList {
+    blinder: KeyBlinder<JwtRevocationDomain>,
     state: RwLock<RevocationState>,
     /// حالة مضغوطة للمسار السريع: البت 63 يمثّل `saturated`، والبتات 0..63 تمثّل `len`.
     fast_state: AtomicU64,
@@ -102,16 +105,10 @@ pub struct RevocationList {
     max_leeway_secs: u64,
 }
 
-impl Default for RevocationList {
-    fn default() -> Self {
-        Self::with_max_entries(DEFAULT_MAX_REVOCATION_ENTRIES)
-    }
-}
-
 impl RevocationList {
-    /// ينشئ قائمة إلغاء فارغة بهامش الاحتفاظ الافتراضي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
-    pub fn new() -> Self {
-        Self::default()
+    /// ينشئ قائمة إلغاء فارغة بهامش الاحتفاظ الافتراضي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) دون `panic!`.
+    pub fn try_new() -> Result<Self, RevocationError> {
+        Self::try_with_max_entries(DEFAULT_MAX_REVOCATION_ENTRIES)
     }
 
     /// ينشئ قائمة إلغاء فارغة بسقف هامش مخصّص (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`) بفشل مغلق.
@@ -119,29 +116,31 @@ impl RevocationList {
         Self::with_max_leeway_and_capacity(max_leeway_secs, DEFAULT_MAX_REVOCATION_ENTRIES)
     }
 
-    /// ينشئ قائمة إلغاء فارغة بسقف سعة مخصّص وهامش الاحتفاظ الافتراضي.
-    pub fn with_max_entries(max_entries: usize) -> Self {
-        let store = KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
-            .expect("OS CSPRNG must be available to initialize RevocationList");
-        Self {
+    /// ينشئ قائمة إلغاء فارغة بسقف سعة مخصّص وهامش الاحتفاظ الافتراضي دون `panic!`.
+    pub fn try_with_max_entries(max_entries: usize) -> Result<Self, RevocationError> {
+        let blinder = KeyBlinder::try_new().map_err(|_| RevocationError::RngUnavailable)?;
+        let store = BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull);
+        Ok(Self {
+            blinder,
             state: RwLock::new(RevocationState {
                 store,
                 saturated: false,
             }),
             fast_state: AtomicU64::new(0),
             max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-        }
+        })
     }
 
-    /// ينشئ قائمة إلغاء بسقف هامش وسقف سعة صريحين.
+    /// ينشئ قائمة إلغاء بسقف هامش وسقف سعة صريحين دون `panic!`.
     pub fn with_max_leeway_and_capacity(
         max_leeway_secs: u64,
         max_entries: usize,
     ) -> Result<Self, RevocationError> {
         token_primitives::validate_jwt_leeway(max_leeway_secs)?;
-        let store = KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
-            .expect("OS CSPRNG must be available to initialize RevocationList");
+        let blinder = KeyBlinder::try_new().map_err(|_| RevocationError::RngUnavailable)?;
+        let store = BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull);
         Ok(Self {
+            blinder,
             state: RwLock::new(RevocationState {
                 store,
                 saturated: false,
@@ -182,8 +181,9 @@ impl RevocationList {
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم (بلا وقت انتهاء).
     pub fn revoke(&self, jti: impl AsRef<str>) {
+        let blinded = self.blinder.blind(jti.as_ref());
         let mut guard = self.write_state();
-        if guard.store.insert_permanent(jti.as_ref(), ()).is_err() {
+        if guard.store.insert_permanent(blinded, ()).is_err() {
             guard.saturated = true;
         }
         self.sync_fast_state(&guard);
@@ -196,19 +196,23 @@ impl RevocationList {
     /// يُحتفَظ بالأطول حتى لا يُضعَف الإلغاء القائم.
     pub fn revoke_until(&self, jti: impl AsRef<str>, expires_at_unix: u64) {
         let retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs);
-        let jti = jti.as_ref();
+        let blinded = self.blinder.blind(jti.as_ref());
         let mut guard = self.write_state();
-        if let Some((_, existing_expiry, _)) = guard.store.get_entry(jti) {
-            if let Some(current_retain_until) = existing_expiry {
-                let merged = current_retain_until.max(retain_until_unix);
-                if merged != current_retain_until {
-                    guard.store.update_expiry(jti, Some(merged));
+        match guard.store.entry(blinded) {
+            TtlEntry::Occupied(mut occ) => {
+                if let Some(current_retain_until) = occ.expires_at_unix() {
+                    let merged = current_retain_until.max(retain_until_unix);
+                    if merged != current_retain_until {
+                        occ.update_expiry(Some(merged));
+                    }
+                }
+                return;
+            }
+            TtlEntry::Vacant(vac) => {
+                if vac.insert((), retain_until_unix).is_err() {
+                    guard.saturated = true;
                 }
             }
-            return;
-        }
-        if guard.store.insert(jti, (), retain_until_unix, 0).is_err() {
-            guard.saturated = true;
         }
         self.sync_fast_state(&guard);
     }
@@ -223,8 +227,9 @@ impl RevocationList {
         if fast_len(packed) == 0 {
             return false;
         }
+        let blinded = self.blinder.blind(jti);
         let guard = self.read_state();
-        guard.saturated || guard.store.get(jti).is_some()
+        guard.saturated || guard.store.get(&blinded).is_some()
     }
 
     /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`
@@ -237,8 +242,9 @@ impl RevocationList {
         if fast_len(packed) == 0 {
             return false;
         }
+        let blinded = self.blinder.blind(jti);
         let guard = self.read_state();
-        guard.saturated || guard.store.get_live(jti, now_unix).is_some()
+        guard.saturated || guard.store.get_live(&blinded, now_unix).is_some()
     }
 
     /// يقلّم جميع قيود الإلغاء التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`)
@@ -277,7 +283,7 @@ mod tests {
 
     #[test]
     fn empty_and_saturated_fast_paths_bypass_rwlock_read() {
-        let list = RevocationList::with_max_entries(1);
+        let list = RevocationList::try_with_max_entries(1).unwrap();
 
         // Hold the write lock exclusively while checking the empty fast path on another thread.
         {
@@ -319,7 +325,7 @@ mod tests {
 
     #[test]
     fn revocation_list_blinds_jti_keys_and_redacts_debug() {
-        let list = RevocationList::with_max_entries(4);
+        let list = RevocationList::try_with_max_entries(4).unwrap();
         list.revoke_until("jti-secret-blinded-1", 1_500);
 
         assert!(list.is_revoked("jti-secret-blinded-1"));
@@ -332,7 +338,7 @@ mod tests {
 
     #[test]
     fn prune_expired_restores_empty_fast_path_when_not_saturated() {
-        let list = RevocationList::with_max_entries(4);
+        let list = RevocationList::try_with_max_entries(4).unwrap();
         list.revoke_until("jti-temp", 1_000);
         assert_eq!(list.len(), 1);
         assert!(!list.is_empty());

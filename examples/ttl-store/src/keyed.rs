@@ -1,6 +1,7 @@
-//! مخزن `TTL` محدود السعة ومفصول بالنطاق (`KeyedTtlStore<D, V>`) يحوّل المفاتيح الخام
-//! (الأحادية أو المركّبة `&[&[u8]]`) مباشرةً على المكدس إلى بصمات [`CtDigest32`] عبر `HMAC-SHA256`
-//! بمفتاح عشوائي خاص بكل مثيل (`SecretKeyBytes<32>`) دون أي تخصيص على الكومة للمفاتيح.
+//! مخزن `TTL` محدود السعة ومفصول بالنطاق (`KeyedTtlStore<D, V>`) ومعمّي مفاتيح غير قابل للتعديل
+//! (`KeyBlinder<D>`) يحوّل المفاتيح الخام (الأحادية أو المركّبة `&[&[u8]]`) مباشرةً على المكدس إلى
+//! بصمات [`BlindedKey<D>`] عبر `HMAC-SHA256` بمفتاح عشوائي خاص بكل مثيل (`SecretKeyBytes<32>`)
+//! دون أي تخصيص على الكومة للمفاتيح.
 //!
 //! # ضمانات وقت الترجمة (`compile_fail`)
 //!
@@ -17,9 +18,23 @@
 //! }
 //! ```
 //!
-//! 2. **حراسة `ZeroizeOnDrop` بالقيد `V: ZeroizeOnDrop`:** لا يرث [`KeyedTtlStore`] سمة
-//!    `ZeroizeOnDrop` إلا عندما يطبّق نوع القيمة `V` سمة `ZeroizeOnDrop`، مما يمنع تضمين قيم
-//!    سرية غير مُصفَّرة مثل `String` داخل نوع يدّعي التصفير التلقائي:
+//! 2. **السمة المختومة [`KeyInput`]:** لا يمكن تنفيذها خارج حزمة `ttl-store`:
+//!
+//! ```compile_fail,E0277
+//! use ttl_store::keyed::{JwtRevocationDomain, KeyBlinder, KeyInput, BlindedKey};
+//!
+//! struct CustomKey;
+//! // ❌ خطأ ترجمة E0277: KeyInput سمة مختومة لا يمكن تنفيذها خارج ttl-store
+//! impl KeyInput<JwtRevocationDomain> for CustomKey {
+//!     fn into_blinded_key(self, blinder: &KeyBlinder<JwtRevocationDomain>) -> BlindedKey<JwtRevocationDomain> {
+//!         blinder.blind("custom")
+//!     }
+//! }
+//! ```
+//!
+//! 3. **حراسة `ZeroizeOnDrop` بالقيد `V: ZeroizeOnDrop`:** لا يرث [`KeyedTtlStore`] سمة
+//!    `ZeroizeOnDrop` ولا يطبّق `Zeroize` إلا عندما يطبّق نوع القيمة `V` سمة `ZeroizeOnDrop`،
+//!    مما يمنع اشتقاق `#[derive(ZeroizeOnDrop)]` على هيكل يغلّف قيمًا غير مُصفَّرة:
 //!
 //! ```compile_fail,E0277
 //! use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore, ZeroizeOnDrop};
@@ -30,10 +45,24 @@
 //! assert_zeroize_on_drop::<KeyedTtlStore<JwtRevocationDomain, String>>();
 //! ```
 //!
-//! 3. **عدم تسريب التباين (`PhantomData<fn() -> D>`):** علامات النطاق المختومة لا تورّث تباينًا
-//!    مملوكًا ولا تسقط قيود `Send`/`Sync` غير مقصودة على [`KeyedTtlStore`].
+//! ```compile_fail,E0277
+//! use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore};
+//! use zeroize::ZeroizeOnDrop;
+//!
+//! struct NonZeroizingValue(#[allow(dead_code)] u64);
+//!
+//! // ❌ خطأ ترجمة E0277: اشتقاق ZeroizeOnDrop يرفض KeyedTtlStore عندما لا يطبّق V سمة ZeroizeOnDrop
+//! #[derive(ZeroizeOnDrop)]
+//! struct BadWrapper {
+//!     store: KeyedTtlStore<JwtRevocationDomain, NonZeroizingValue>,
+//! }
+//! ```
+//!
+//! 4. **عدم تسريب التباين (`PhantomData<fn() -> D>`):** علامات النطاق المختومة لا تورّث تباينًا
+//!    مملوكًا ولا تسقط قيود `Send`/`Sync` غير المقصودة على [`KeyBlinder`] أو [`KeyedTtlStore`].
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
 use secret_primitives::{CtDigest32, SecretKeyBytes};
@@ -41,13 +70,14 @@ use token_primitives::{compute_hs256_mac_framed, compute_hs256_mac_length_prefix
 use zeroize::Zeroize;
 pub use zeroize::ZeroizeOnDrop;
 
-use crate::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};
+use crate::{BoundedTtlStore, CapacityExceeded, OverflowPolicy, TtlEntry};
 
 mod sealed {
     pub trait Sealed {}
+    pub trait KeyInputSealed {}
 }
 
-/// سمة مختومة تفصل نطاق مفاتيح [`KeyedTtlStore`] وقت الترجمة وداخل مدخل `HMAC-SHA256`.
+/// سمة مختومة تفصل نطاق مفاتيح [`KeyBlinder`] و[`KeyedTtlStore`] وقت الترجمة وداخل مدخل `HMAC-SHA256`.
 ///
 /// جميع النطاقات المعتمدة لمخازن الأمان في المستويين 5 و 6 معرَّفة ومفحوصة الفرادة وقت الترجمة
 /// داخل هذه الوحدة فقط.
@@ -148,7 +178,8 @@ define_key_domains! {
 /// مقبض مفتاح مُعمّى بطول 32 بايت على المكدس ومفصول بالنطاق `D`، يُصفَّر تلقائيًا عند الإسقاط
 /// ويحجب محتواه في `Debug`.
 ///
-/// يُستخدم لتمرير مفاتيح محجوزة (مثل `IdempotencyLease`) دون أي تخصيص كومة أو إعادة حساب `HMAC`.
+/// يُستخدم لتمرير مفاتيح محجوزة (مثل `IdempotencyLease`) أو لفصل حساب `HMAC-SHA256` خارج
+/// أقفال `Mutex`/`RwLock` دون أي تخصيص كومة أو إعادة حساب `HMAC`.
 pub struct BlindedKey<D: KeyDomain> {
     digest: CtDigest32,
     _domain: PhantomData<fn() -> D>,
@@ -171,6 +202,18 @@ impl<D: KeyDomain> PartialEq for BlindedKey<D> {
 
 impl<D: KeyDomain> Eq for BlindedKey<D> {}
 
+impl<D: KeyDomain> Hash for BlindedKey<D> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.digest.hash(state);
+    }
+}
+
+impl<D: KeyDomain> Zeroize for BlindedKey<D> {
+    fn zeroize(&mut self) {
+        self.digest.zeroize();
+    }
+}
+
 impl<D: KeyDomain> Drop for BlindedKey<D> {
     fn drop(&mut self) {
         self.digest.zeroize();
@@ -187,72 +230,62 @@ impl<D: KeyDomain> fmt::Debug for BlindedKey<D> {
     }
 }
 
-/// مخزن `TTL` محدود السعة يحوّل المفاتيح الخام (نصية أو شرائح بايت مركّبة `&[&[u8]]`) مباشرةً
-/// إلى [`CtDigest32`] على المكدس مفصول بالنطاق المختوم `D` باستخدام مفتاح `HMAC-SHA256` بطول 256 بت.
+/// معمّي مفاتيح غير قابل للتعديل ومفصول بالنطاق (`KeyBlinder<D>`) يملك مفتاح `HMAC-SHA256`
+/// بطول 256 بت (`SecretKeyBytes<32>`) ويشتق بصمات [`BlindedKey<D>`] على المكدس دون تخصيص كومة.
 ///
-/// - لا يوفّر منشئًا قابلًا للانهيار (`new`)؛ استخدم [`Self::try_new`] أو [`Self::from_key`].
-/// - يستخدم `PhantomData<fn() -> D>` لتفادي تسريب التباين أو سمات `Send`/`Sync` غير المقصودة.
-/// - يصفّر `hmac_key` ويُفرّغ مخزن `BoundedTtlStore` عند الإسقاط (مما يصفّر كل بصمات `CtDigest32`
-///   في موضعها داخل الخريطة وكومة الانتهاء)، ولا يطبّق `ZeroizeOnDrop` إلا عند `V: ZeroizeOnDrop`.
-pub struct KeyedTtlStore<D: KeyDomain, V> {
+/// يتيح للمخازن المتزامنة (`Mutex` / `RwLock`) حساب `BlindedKey<D>` خارج القفل (`Lock-Free`)
+/// مع الحفاظ على `Send + Sync` و`ZeroizeOnDrop` وحجب `Debug`.
+pub struct KeyBlinder<D: KeyDomain> {
     hmac_key: SecretKeyBytes<32>,
-    store: BoundedTtlStore<CtDigest32, V>,
     _domain: PhantomData<fn() -> D>,
 }
 
-impl<D: KeyDomain, V> Drop for KeyedTtlStore<D, V> {
-    fn drop(&mut self) {
+impl<D: KeyDomain> Zeroize for KeyBlinder<D> {
+    fn zeroize(&mut self) {
         self.hmac_key.zeroize();
-        // `BoundedTtlStore::clear` drops every `CtDigest32` key in-place inside both the
-        // `HashMap` table and `BinaryHeap` buffer, triggering `CtDigest32`'s `ZeroizeOnDrop`.
-        self.store.clear();
     }
 }
 
-impl<D: KeyDomain, V: ZeroizeOnDrop> ZeroizeOnDrop for KeyedTtlStore<D, V> {}
+impl<D: KeyDomain> Drop for KeyBlinder<D> {
+    fn drop(&mut self) {
+        self.hmac_key.zeroize();
+    }
+}
 
-impl<D: KeyDomain, V> fmt::Debug for KeyedTtlStore<D, V> {
+impl<D: KeyDomain> ZeroizeOnDrop for KeyBlinder<D> {}
+
+impl<D: KeyDomain> fmt::Debug for KeyBlinder<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("KeyedTtlStore")
+        f.debug_struct("KeyBlinder")
             .field("hmac_key", &"[REDACTED]")
-            .field("len", &self.store.len())
-            .field("max_entries", &self.store.max_entries())
             .finish()
     }
 }
 
-impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
-    /// ينشئ مخزنًا محدود السعة بمفتاح `HMAC-SHA256` عشوائي من مولّد النظام (`getrandom`) دون `panic!`.
-    pub fn try_new(
-        max_entries: usize,
-        overflow_policy: OverflowPolicy,
-    ) -> Result<Self, getrandom::Error> {
+impl<D: KeyDomain> KeyBlinder<D> {
+    /// ينشئ معمّي مفاتيح بمفتاح `HMAC-SHA256` عشوائي من مولّد النظام (`getrandom`) دون `panic!`.
+    pub fn try_new() -> Result<Self, getrandom::Error> {
         const {
             assert!(!D::DOMAIN.is_empty(), "KeyDomain::DOMAIN must not be empty");
         }
         let hmac_key = SecretKeyBytes::<32>::try_from_writer(|out| getrandom::fill(out))?;
-        Ok(Self::from_key(hmac_key, max_entries, overflow_policy))
+        Ok(Self::from_key(hmac_key))
     }
 
-    /// ينشئ مخزنًا محدود السعة بمفتاح `HMAC-SHA256` مُشتق أو محدَّد صراحةً من المستدعي.
-    pub fn from_key(
-        hmac_key: SecretKeyBytes<32>,
-        max_entries: usize,
-        overflow_policy: OverflowPolicy,
-    ) -> Self {
+    /// ينشئ معمّي مفاتيح بمفتاح `HMAC-SHA256` محدَّد أو مشتق صراحةً من المستدعي.
+    pub fn from_key(hmac_key: SecretKeyBytes<32>) -> Self {
         const {
             assert!(!D::DOMAIN.is_empty(), "KeyDomain::DOMAIN must not be empty");
         }
         Self {
             hmac_key,
-            store: BoundedTtlStore::new(max_entries, overflow_policy),
             _domain: PhantomData,
         }
     }
 
     /// يحسب بصمة `HMAC-SHA256` المسبوقة بالطول لشرائح مفتاح مركّبة `&[&[u8]]` مباشرةً على المكدس
     /// دون أي تخصيص على الكومة (`["ab", "c"] != ["a", "bc"]`).
-    fn derive_key_parts(&self, parts: &[&[u8]]) -> CtDigest32 {
+    fn derive_digest(&self, parts: &[&[u8]]) -> CtDigest32 {
         const {
             assert!(!D::DOMAIN.is_empty(), "KeyDomain::DOMAIN must not be empty");
             assert!(
@@ -278,7 +311,7 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     }
 
     /// يشتق مقبض مفتاح مُعمّى [`BlindedKey<D>`] لمفتاح نصي دون تخصيص كومة.
-    pub fn blind_key(&self, key: &str) -> BlindedKey<D> {
+    pub fn blind(&self, key: &str) -> BlindedKey<D> {
         self.blind_parts(&[key.as_bytes()])
     }
 
@@ -290,9 +323,133 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     /// يشتق مقبض مفتاح مُعمّى [`BlindedKey<D>`] لمفتاح مركّب `&[&[u8]]` دون تخصيص كومة.
     pub fn blind_parts(&self, parts: &[&[u8]]) -> BlindedKey<D> {
         BlindedKey {
-            digest: self.derive_key_parts(parts),
+            digest: self.derive_digest(parts),
             _domain: PhantomData,
         }
+    }
+}
+
+/// سمة مختومة توحّد مدخلات المفاتيح المقبولة في [`KeyedTtlStore`] (`&str`، `&[u8]`، `&[&[u8]]`، و`&BlindedKey<D>`).
+pub trait KeyInput<D: KeyDomain>: sealed::KeyInputSealed {
+    #[doc(hidden)]
+    fn into_blinded_key(self, blinder: &KeyBlinder<D>) -> BlindedKey<D>;
+}
+
+impl sealed::KeyInputSealed for &str {}
+impl<D: KeyDomain> KeyInput<D> for &str {
+    #[inline]
+    fn into_blinded_key(self, blinder: &KeyBlinder<D>) -> BlindedKey<D> {
+        blinder.blind(self)
+    }
+}
+
+impl sealed::KeyInputSealed for &[u8] {}
+impl<D: KeyDomain> KeyInput<D> for &[u8] {
+    #[inline]
+    fn into_blinded_key(self, blinder: &KeyBlinder<D>) -> BlindedKey<D> {
+        blinder.blind_bytes(self)
+    }
+}
+
+impl<const N: usize> sealed::KeyInputSealed for &[u8; N] {}
+impl<D: KeyDomain, const N: usize> KeyInput<D> for &[u8; N] {
+    #[inline]
+    fn into_blinded_key(self, blinder: &KeyBlinder<D>) -> BlindedKey<D> {
+        blinder.blind_bytes(self.as_slice())
+    }
+}
+
+impl sealed::KeyInputSealed for &[&[u8]] {}
+impl<D: KeyDomain> KeyInput<D> for &[&[u8]] {
+    #[inline]
+    fn into_blinded_key(self, blinder: &KeyBlinder<D>) -> BlindedKey<D> {
+        blinder.blind_parts(self)
+    }
+}
+
+impl<const N: usize> sealed::KeyInputSealed for &[&[u8]; N] {}
+impl<D: KeyDomain, const N: usize> KeyInput<D> for &[&[u8]; N] {
+    #[inline]
+    fn into_blinded_key(self, blinder: &KeyBlinder<D>) -> BlindedKey<D> {
+        blinder.blind_parts(self.as_slice())
+    }
+}
+
+impl<D: KeyDomain> sealed::KeyInputSealed for &BlindedKey<D> {}
+impl<D: KeyDomain> KeyInput<D> for &BlindedKey<D> {
+    #[inline]
+    fn into_blinded_key(self, _blinder: &KeyBlinder<D>) -> BlindedKey<D> {
+        self.clone()
+    }
+}
+
+/// مخزن `TTL` محدود السعة يحوّل المفاتيح الخام (`&str`، `&[u8]`، `&[&[u8]]`) أو المفاتيح
+/// المُعمّاة مسبقًا (`&BlindedKey<D>`) مباشرةً إلى [`BlindedKey<D>`] على المكدس عبر [`KeyBlinder<D>`].
+///
+/// - لا يوفّر منشئًا قابلًا للانهيار (`new`)؛ استخدم [`Self::try_new`] أو [`Self::from_key`].
+/// - يصفّر مفتاح `HMAC-SHA256` ويُفرّغ مخزن `BoundedTtlStore` عند الإسقاط (مما يصفّر كل بصمات
+///   `BlindedKey<D>` في موضعها)، ويطبّق `Zeroize` و`ZeroizeOnDrop` فقط عندما يطبّق `V: ZeroizeOnDrop`.
+pub struct KeyedTtlStore<D: KeyDomain, V> {
+    blinder: KeyBlinder<D>,
+    store: BoundedTtlStore<BlindedKey<D>, V>,
+}
+
+impl<D: KeyDomain, V: ZeroizeOnDrop> Zeroize for KeyedTtlStore<D, V> {
+    fn zeroize(&mut self) {
+        self.blinder.zeroize();
+        self.store.clear();
+    }
+}
+
+impl<D: KeyDomain, V> Drop for KeyedTtlStore<D, V> {
+    fn drop(&mut self) {
+        self.blinder.zeroize();
+        // `BoundedTtlStore::clear` drops every `BlindedKey<D>` key in-place inside both the
+        // `HashMap` table and slot buffer, triggering `CtDigest32`'s `ZeroizeOnDrop`.
+        self.store.clear();
+    }
+}
+
+impl<D: KeyDomain, V: ZeroizeOnDrop> ZeroizeOnDrop for KeyedTtlStore<D, V> {}
+
+impl<D: KeyDomain, V> fmt::Debug for KeyedTtlStore<D, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyedTtlStore")
+            .field("hmac_key", &"[REDACTED]")
+            .field("len", &self.store.len())
+            .field("max_entries", &self.store.max_entries())
+            .finish()
+    }
+}
+
+impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
+    /// ينشئ مخزنًا محدود السعة بمفتاح `HMAC-SHA256` عشوائي من مولّد النظام (`getrandom`) دون `panic!`.
+    pub fn try_new(
+        max_entries: usize,
+        overflow_policy: OverflowPolicy,
+    ) -> Result<Self, getrandom::Error> {
+        let blinder = KeyBlinder::try_new()?;
+        Ok(Self {
+            blinder,
+            store: BoundedTtlStore::new(max_entries, overflow_policy),
+        })
+    }
+
+    /// ينشئ مخزنًا محدود السعة بمفتاح `HMAC-SHA256` مُشتق أو محدَّد صراحةً من المستدعي.
+    pub fn from_key(
+        hmac_key: SecretKeyBytes<32>,
+        max_entries: usize,
+        overflow_policy: OverflowPolicy,
+    ) -> Self {
+        Self {
+            blinder: KeyBlinder::from_key(hmac_key),
+            store: BoundedTtlStore::new(max_entries, overflow_policy),
+        }
+    }
+
+    /// يعيد مرجعًا لمعمّي المفاتيح الداخلي [`KeyBlinder<D>`] لاشتقاق [`BlindedKey<D>`] مرة واحدة.
+    pub fn blinder(&self) -> &KeyBlinder<D> {
+        &self.blinder
     }
 
     /// يعيد عدد السجلات المخزّنة حاليًا.
@@ -356,203 +513,114 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
         self.store.values_live(now_unix)
     }
 
-    // ---- عمليات المفاتيح النصية (`&str`) ----
+    // ---- واجهة المفاتيح الموحّدة (`KeyInput<D>`) ----
+
+    /// يعيد مدخلًا أحادي الفحص (`TtlEntry`) للمفتاح دون تقليم السجلات المنتهية.
+    pub fn entry(&mut self, key: impl KeyInput<D>) -> TtlEntry<'_, BlindedKey<D>, V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.entry(blinded)
+    }
+
+    /// يقلّم المنتهي عند `now_unix` مرة واحدة ويعيد مدخلًا أحادي الفحص (`TtlEntry`).
+    pub fn entry_live(
+        &mut self,
+        key: impl KeyInput<D>,
+        now_unix: u64,
+    ) -> TtlEntry<'_, BlindedKey<D>, V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.entry_live(blinded, now_unix)
+    }
 
     /// يتحقق مما إذا كان المفتاح موجودًا (بغض النظر عن الساعة).
-    pub fn contains_key(&self, key: &str) -> bool {
-        self.contains_parts(&[key.as_bytes()])
+    pub fn contains_key(&self, key: impl KeyInput<D>) -> bool {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get(&blinded).is_some()
     }
 
     /// يتحقق مما إذا كان المفتاح موجودًا وحيًا عند اللحظة `now_unix`.
-    pub fn contains_live(&self, key: &str, now_unix: u64) -> bool {
-        self.contains_live_parts(&[key.as_bytes()], now_unix)
+    pub fn contains_live(&self, key: impl KeyInput<D>, now_unix: u64) -> bool {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get_live(&blinded, now_unix).is_some()
     }
 
     /// يعيد مرجعًا للقيمة المخزّنة بغض النظر عن الساعة.
-    pub fn get(&self, key: &str) -> Option<&V> {
-        self.get_parts(&[key.as_bytes()])
+    pub fn get(&self, key: impl KeyInput<D>) -> Option<&V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get(&blinded)
     }
 
     /// يعيد مرجعًا للقيمة فقط إذا كانت حية عند اللحظة `now_unix`.
-    pub fn get_live(&self, key: &str, now_unix: u64) -> Option<&V> {
-        self.get_live_parts(&[key.as_bytes()], now_unix)
+    pub fn get_live(&self, key: impl KeyInput<D>, now_unix: u64) -> Option<&V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get_live(&blinded, now_unix)
     }
 
     /// يعيد مرجعًا قابلًا للتعديل للقيمة المخزّنة بغض النظر عن الساعة.
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
-        self.get_mut_parts(&[key.as_bytes()])
+    pub fn get_mut(&mut self, key: impl KeyInput<D>) -> Option<&mut V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get_mut(&blinded)
     }
 
     /// يعيد مرجعًا قابلًا للتعديل للقيمة فقط إذا كانت حية عند اللحظة `now_unix`.
-    pub fn get_live_mut(&mut self, key: &str, now_unix: u64) -> Option<&mut V> {
-        self.get_live_mut_parts(&[key.as_bytes()], now_unix)
+    pub fn get_live_mut(&mut self, key: impl KeyInput<D>, now_unix: u64) -> Option<&mut V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get_live_mut(&blinded, now_unix)
     }
 
     /// يعيد القيمة مع وقت الانتهاء الاختياري والجيل `(value, expires_at_unix, generation)`.
-    pub fn get_entry(&self, key: &str) -> Option<(&V, Option<u64>, u64)> {
-        self.get_entry_parts(&[key.as_bytes()])
+    pub fn get_entry(&self, key: impl KeyInput<D>) -> Option<(&V, Option<u64>, u64)> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get_entry(&blinded)
     }
 
     /// يعيد مرجعًا قابلًا للتعديل للقيمة مع وقت الانتهاء والجيل `(value, expires_at_unix, generation)`.
-    pub fn get_entry_mut(&mut self, key: &str) -> Option<(&mut V, Option<u64>, u64)> {
-        self.get_entry_mut_parts(&[key.as_bytes()])
+    pub fn get_entry_mut(&mut self, key: impl KeyInput<D>) -> Option<(&mut V, Option<u64>, u64)> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.get_entry_mut(&blinded)
     }
 
     /// يحدّث وقت انتهاء سجل قائم في مكانه دون إعادة تخصيص، ويُرجع رقم الجيل الجديد.
-    pub fn update_expiry(&mut self, key: &str, new_expires_at: Option<u64>) -> Option<u64> {
-        self.update_expiry_parts(&[key.as_bytes()], new_expires_at)
+    pub fn update_expiry(
+        &mut self,
+        key: impl KeyInput<D>,
+        new_expires_at: Option<u64>,
+    ) -> Option<u64> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.update_expiry(&blinded, new_expires_at)
     }
 
     /// يدرج أو يحدّث سجلًا مؤقتًا ينتهي عند `expires_at_unix` بعد تقليم المنتهي عند `now_unix`.
     pub fn insert(
         &mut self,
-        key: &str,
+        key: impl KeyInput<D>,
         value: V,
         expires_at_unix: u64,
         now_unix: u64,
     ) -> Result<u64, CapacityExceeded> {
-        self.insert_parts(&[key.as_bytes()], value, expires_at_unix, now_unix)
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.insert(blinded, value, expires_at_unix, now_unix)
     }
 
     /// يدرج أو يحدّث سجلًا دائمًا لا ينتهي بمرور الزمن.
-    pub fn insert_permanent(&mut self, key: &str, value: V) -> Result<u64, CapacityExceeded> {
-        self.insert_permanent_parts(&[key.as_bytes()], value)
+    pub fn insert_permanent(
+        &mut self,
+        key: impl KeyInput<D>,
+        value: V,
+    ) -> Result<u64, CapacityExceeded> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.insert_permanent(blinded, value)
     }
 
     /// يزيل المفتاح فورًا ويعيد قيمته (إن وُجدت).
-    pub fn remove(&mut self, key: &str) -> Option<V> {
-        self.remove_parts(&[key.as_bytes()])
+    pub fn remove(&mut self, key: impl KeyInput<D>) -> Option<V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.remove(&blinded)
     }
 
     /// يزيل المفتاح فورًا ويعيد قيمته فقط إذا كانت حية عند اللحظة `now_unix`.
-    pub fn remove_live(&mut self, key: &str, now_unix: u64) -> Option<V> {
-        self.remove_live_parts(&[key.as_bytes()], now_unix)
-    }
-
-    // ---- عمليات المفاتيح المركّبة (`&[&[u8]]`) ----
-
-    /// يتحقق مما إذا كان المفتاح المركّب موجودًا (بغض النظر عن الساعة).
-    pub fn contains_parts(&self, parts: &[&[u8]]) -> bool {
-        let digest = self.derive_key_parts(parts);
-        self.store.get(&digest).is_some()
-    }
-
-    /// يتحقق مما إذا كان المفتاح المركّب موجودًا وحيًا عند اللحظة `now_unix`.
-    pub fn contains_live_parts(&self, parts: &[&[u8]], now_unix: u64) -> bool {
-        let digest = self.derive_key_parts(parts);
-        self.store.get_live(&digest, now_unix).is_some()
-    }
-
-    /// يعيد مرجعًا للقيمة المخزّنة لمفتاح مركّب بغض النظر عن الساعة.
-    pub fn get_parts(&self, parts: &[&[u8]]) -> Option<&V> {
-        let digest = self.derive_key_parts(parts);
-        self.store.get(&digest)
-    }
-
-    /// يعيد مرجعًا للقيمة المخزّنة لمفتاح مركّب فقط إذا كانت حية عند اللحظة `now_unix`.
-    pub fn get_live_parts(&self, parts: &[&[u8]], now_unix: u64) -> Option<&V> {
-        let digest = self.derive_key_parts(parts);
-        self.store.get_live(&digest, now_unix)
-    }
-
-    /// يعيد مرجعًا قابلًا للتعديل للقيمة المخزّنة لمفتاح مركّب بغض النظر عن الساعة.
-    pub fn get_mut_parts(&mut self, parts: &[&[u8]]) -> Option<&mut V> {
-        let digest = self.derive_key_parts(parts);
-        self.store.get_mut(&digest)
-    }
-
-    /// يعيد مرجعًا قابلًا للتعديل للقيمة المخزّنة لمفتاح مركّب فقط إذا كانت حية عند اللحظة `now_unix`.
-    pub fn get_live_mut_parts(&mut self, parts: &[&[u8]], now_unix: u64) -> Option<&mut V> {
-        let digest = self.derive_key_parts(parts);
-        self.store.get_live_mut(&digest, now_unix)
-    }
-
-    /// يعيد القيمة ووقت الانتهاء والجيل لمفتاح مركّب.
-    pub fn get_entry_parts(&self, parts: &[&[u8]]) -> Option<(&V, Option<u64>, u64)> {
-        let digest = self.derive_key_parts(parts);
-        self.store.get_entry(&digest)
-    }
-
-    /// يعيد مرجعًا قابلًا للتعديل للقيمة ووقت الانتهاء والجيل لمفتاح مركّب.
-    pub fn get_entry_mut_parts(&mut self, parts: &[&[u8]]) -> Option<(&mut V, Option<u64>, u64)> {
-        let digest = self.derive_key_parts(parts);
-        self.store.get_entry_mut(&digest)
-    }
-
-    /// يحدّث وقت انتهاء سجل قائم لمفتاح مركّب في مكانه.
-    pub fn update_expiry_parts(
-        &mut self,
-        parts: &[&[u8]],
-        new_expires_at: Option<u64>,
-    ) -> Option<u64> {
-        let digest = self.derive_key_parts(parts);
-        self.store.update_expiry(&digest, new_expires_at)
-    }
-
-    /// يدرج أو يحدّث سجلًا مؤقتًا لمفتاح مركّب `&[&[u8]]`.
-    pub fn insert_parts(
-        &mut self,
-        parts: &[&[u8]],
-        value: V,
-        expires_at_unix: u64,
-        now_unix: u64,
-    ) -> Result<u64, CapacityExceeded> {
-        let digest = self.derive_key_parts(parts);
-        self.store.insert(digest, value, expires_at_unix, now_unix)
-    }
-
-    /// يدرج أو يحدّث سجلًا دائمًا لمفتاح مركّب `&[&[u8]]`.
-    pub fn insert_permanent_parts(
-        &mut self,
-        parts: &[&[u8]],
-        value: V,
-    ) -> Result<u64, CapacityExceeded> {
-        let digest = self.derive_key_parts(parts);
-        self.store.insert_permanent(digest, value)
-    }
-
-    /// يزيل المفتاح المركّب فورًا ويعيد قيمته.
-    pub fn remove_parts(&mut self, parts: &[&[u8]]) -> Option<V> {
-        let digest = self.derive_key_parts(parts);
-        self.store.remove(&digest)
-    }
-
-    /// يزيل المفتاح المركّب فورًا ويعيد قيمته فقط إذا كانت حية عند اللحظة `now_unix`.
-    pub fn remove_live_parts(&mut self, parts: &[&[u8]], now_unix: u64) -> Option<V> {
-        let digest = self.derive_key_parts(parts);
-        self.store.remove_live(&digest, now_unix)
-    }
-
-    // ---- عمليات المفاتيح المُعمّاة مسبقًا (`BlindedKey<D>`) ----
-
-    /// يعيد القيمة ووقت الانتهاء والجيل لمفتاح مُعمّى مسبقًا دون إعادة حساب `HMAC`.
-    pub fn get_entry_blinded(&self, key: &BlindedKey<D>) -> Option<(&V, Option<u64>, u64)> {
-        self.store.get_entry(&key.digest)
-    }
-
-    /// يعيد مرجعًا قابلًا للتعديل للقيمة ووقت الانتهاء والجيل لمفتاح مُعمّى مسبقًا.
-    pub fn get_entry_mut_blinded(
-        &mut self,
-        key: &BlindedKey<D>,
-    ) -> Option<(&mut V, Option<u64>, u64)> {
-        self.store.get_entry_mut(&key.digest)
-    }
-
-    /// يدرج أو يحدّث سجلًا مؤقتًا لمفتاح مُعمّى مسبقًا دون إعادة حساب `HMAC`.
-    pub fn insert_blinded(
-        &mut self,
-        key: &BlindedKey<D>,
-        value: V,
-        expires_at_unix: u64,
-        now_unix: u64,
-    ) -> Result<u64, CapacityExceeded> {
-        self.store
-            .insert(key.digest.clone(), value, expires_at_unix, now_unix)
-    }
-
-    /// يزيل سجلًا لمفتاح مُعمّى مسبقًا ويعيد قيمته.
-    pub fn remove_blinded(&mut self, key: &BlindedKey<D>) -> Option<V> {
-        self.store.remove(&key.digest)
+    pub fn remove_live(&mut self, key: impl KeyInput<D>, now_unix: u64) -> Option<V> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.remove_live(&blinded, now_unix)
     }
 }
 
@@ -561,6 +629,25 @@ mod tests {
     use super::*;
 
     fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn key_blinder_is_send_sync_zeroize_on_drop_and_redacts_debug() {
+        assert_send_sync::<KeyBlinder<JwtRevocationDomain>>();
+        assert_zeroize_on_drop::<KeyBlinder<JwtRevocationDomain>>();
+        assert_zeroize_on_drop::<BlindedKey<JwtRevocationDomain>>();
+
+        let blinder = KeyBlinder::<JwtRevocationDomain>::from_key(SecretKeyBytes::new([0xAA; 32]));
+        let rendered = format!("{blinder:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("170"));
+
+        let k_str = blinder.blind("secret-key");
+        let k_bytes = blinder.blind_bytes(b"secret-key");
+        let k_parts = blinder.blind_parts(&[b"secret-key"]);
+        assert_eq!(k_str, k_bytes);
+        assert_eq!(k_str, k_parts);
+    }
 
     #[test]
     fn keyed_ttl_store_enforces_capacity_ttl_zeroize_and_redacts_debug() {
@@ -591,6 +678,43 @@ mod tests {
     }
 
     #[test]
+    fn key_input_unifies_str_bytes_parts_and_blinded_keys_with_entry_api() {
+        let mut store = KeyedTtlStore::<IdempotencyKeyDomain, u64>::from_key(
+            SecretKeyBytes::new([0x33; 32]),
+            4,
+            OverflowPolicy::RejectOnFull,
+        );
+
+        let blinded = store.blinder().blind("alpha");
+        match store.entry_live("alpha", 1_000) {
+            TtlEntry::Vacant(vac) => {
+                vac.insert(1, 1_100).unwrap();
+            }
+            TtlEntry::Occupied(_) => panic!("expected vacant"),
+        }
+        assert_eq!(store.get("alpha"), Some(&1));
+        assert_eq!(store.get(b"alpha".as_slice()), Some(&1));
+        assert_eq!(store.get([b"alpha".as_slice()].as_slice()), Some(&1));
+        assert_eq!(store.get(&blinded), Some(&1));
+
+        // Update via entry with &BlindedKey<D>
+        match store.entry(&blinded) {
+            TtlEntry::Occupied(mut occ) => {
+                *occ.get_mut() = 42;
+                occ.update_expiry(Some(1_500));
+            }
+            TtlEntry::Vacant(_) => panic!("expected occupied"),
+        }
+        assert_eq!(store.get_live(&blinded, 1_400), Some(&42));
+        assert_eq!(store.get_live(&blinded, 1_500), None);
+
+        // Composite parts key via &[&[u8]]
+        let composite: &[&[u8]] = &[b"tenant-a", b"idem-1"];
+        store.insert_permanent(composite, 77).unwrap();
+        assert_eq!(store.get(composite), Some(&77));
+    }
+
+    #[test]
     fn keyed_ttl_store_separates_domains_and_instances() {
         let store_a =
             KeyedTtlStore::<JwtRevocationDomain, u32>::try_new(4, OverflowPolicy::RejectOnFull)
@@ -599,8 +723,8 @@ mod tests {
             KeyedTtlStore::<WebhookNonceDomain, u32>::try_new(4, OverflowPolicy::RejectOnFull)
                 .expect("OS CSPRNG available");
         assert_ne!(
-            store_a.derive_key_parts(&[b"same-input"]),
-            store_b.derive_key_parts(&[b"same-input"])
+            store_a.blinder().derive_digest(&[b"same-input"]),
+            store_b.blinder().derive_digest(&[b"same-input"])
         );
 
         // Even with identical HMAC key, distinct sealed domains produce distinct digests.
@@ -615,33 +739,44 @@ mod tests {
             OverflowPolicy::RejectOnFull,
         );
         assert_ne!(
-            fixed_a.derive_key_parts(&[b"same-input"]),
-            fixed_b.derive_key_parts(&[b"same-input"])
+            fixed_a.blinder().derive_digest(&[b"same-input"]),
+            fixed_b.blinder().derive_digest(&[b"same-input"])
         );
     }
 
     #[test]
     fn composite_parts_prevent_concatenation_ambiguity_and_match_long_fallback() {
-        let store = KeyedTtlStore::<IdempotencyKeyDomain, u64>::from_key(
-            SecretKeyBytes::new([0x7Au8; 32]),
-            8,
-            OverflowPolicy::RejectOnFull,
-        );
+        let blinder =
+            KeyBlinder::<IdempotencyKeyDomain>::from_key(SecretKeyBytes::new([0x7Au8; 32]));
         assert_ne!(
-            store.derive_key_parts(&[b"ab", b"c"]),
-            store.derive_key_parts(&[b"a", b"bc"])
+            blinder.derive_digest(&[b"ab", b"c"]),
+            blinder.derive_digest(&[b"a", b"bc"])
         );
 
         // Verify >= 8 parts stack-framed fallback matches `compute_hs256_mac_length_prefixed` byte-for-byte.
         let ten_parts: [&[u8]; 10] = [
             b"p0", b"p1", b"p2", b"p3", b"p4", b"p5", b"p6", b"p7", b"p8", b"p9",
         ];
-        let actual = store.derive_key_parts(&ten_parts);
+        let actual = blinder.derive_digest(&ten_parts);
         let mut expected_parts = Vec::with_capacity(11);
         expected_parts.push(IdempotencyKeyDomain::DOMAIN);
         expected_parts.extend_from_slice(&ten_parts);
         let expected =
             compute_hs256_mac_length_prefixed(&SecretKeyBytes::new([0x7Au8; 32]), &expected_parts);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn derived_zeroize_on_drop_works_on_wrapper_over_zeroizing_store() {
+        #[derive(ZeroizeOnDrop)]
+        struct ValidWrapper {
+            store: KeyedTtlStore<JwtRevocationDomain, CtDigest32>,
+        }
+
+        assert_zeroize_on_drop::<ValidWrapper>();
+        let wrapper = ValidWrapper {
+            store: KeyedTtlStore::try_new(2, OverflowPolicy::RejectOnFull).unwrap(),
+        };
+        assert!(wrapper.store.is_empty());
     }
 }

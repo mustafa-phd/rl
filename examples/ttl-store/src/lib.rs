@@ -2,7 +2,8 @@
 
 //! مخزن `TTL` محدود السعة مبني بالمكتبة القياسية فقط (`std`-only) مع إخلاء كسول
 //! بزمن `O(k log n)` عبر كومة انتهاء صغرى (`BinaryHeap<Reverse<_>>`)، وعدّادات جيل
-//! (`generation`) للأمان ضد تراجع الساعة (`Clock Rollback`) وضغط دوري للكومة.
+//! (`generation`) للأمان ضد تراجع الساعة (`Clock Rollback`) وضغط دوري للكومة،
+//! وواجهة إدخال أحادية الفحص (`TtlEntry`).
 //!
 //! يُستخدم هذا المخزن المشترك عبر مستويات الدورة لتوحيد ثوابت الذاكرة والانتهاء في:
 //! - `IdempotencyState` (`level-05-web-db::rest_patterns`)
@@ -15,6 +16,7 @@ pub mod keyed;
 
 use std::borrow::Borrow;
 use std::cmp::Reverse;
+use std::collections::hash_map::{self, Entry};
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::Hash;
 
@@ -33,7 +35,8 @@ pub enum OverflowPolicy {
 pub struct CapacityExceeded;
 
 #[derive(Debug, Clone)]
-struct StoredEntry<V> {
+struct StoredEntry<K, V> {
+    key: K,
     value: V,
     /// `None` تعني سجلًا دائمًا لا ينتهي بمرور الزمن.
     expires_at_unix: Option<u64>,
@@ -41,29 +44,303 @@ struct StoredEntry<V> {
 }
 
 #[derive(Debug, Clone)]
-struct ExpiryEntry<K> {
-    expires_at_unix: u64,
-    generation: u64,
-    key: K,
+enum Slot<K, V> {
+    Occupied(StoredEntry<K, V>),
+    Vacant { next_free: Option<usize> },
 }
 
-impl<K> PartialEq for ExpiryEntry<K> {
+#[derive(Debug, Clone, Copy)]
+struct ExpiryEntry {
+    expires_at_unix: u64,
+    generation: u64,
+    slot: usize,
+}
+
+impl PartialEq for ExpiryEntry {
     fn eq(&self, other: &Self) -> bool {
         self.expires_at_unix == other.expires_at_unix && self.generation == other.generation
     }
 }
 
-impl<K> Eq for ExpiryEntry<K> {}
+impl Eq for ExpiryEntry {}
 
-impl<K> PartialOrd for ExpiryEntry<K> {
+impl PartialOrd for ExpiryEntry {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<K> Ord for ExpiryEntry<K> {
+impl Ord for ExpiryEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         (self.expires_at_unix, self.generation).cmp(&(other.expires_at_unix, other.generation))
+    }
+}
+
+#[inline]
+fn is_live_slot_expiry<K, V>(slots: &[Slot<K, V>], item: &ExpiryEntry) -> bool {
+    matches!(
+        slots.get(item.slot),
+        Some(Slot::Occupied(rec))
+            if rec.generation == item.generation
+                && rec.expires_at_unix == Some(item.expires_at_unix)
+    )
+}
+
+#[inline]
+fn pop_stale_heap_top_in<K, V>(
+    slots: &[Slot<K, V>],
+    expiry_queue: &mut BinaryHeap<Reverse<ExpiryEntry>>,
+) {
+    while let Some(Reverse(top)) = expiry_queue.peek() {
+        if is_live_slot_expiry(slots, top) {
+            break;
+        }
+        expiry_queue.pop();
+    }
+}
+
+#[inline]
+fn compact_expiry_queue_in<K, V>(
+    slots: &[Slot<K, V>],
+    expiry_queue: &mut BinaryHeap<Reverse<ExpiryEntry>>,
+    max_entries: usize,
+) {
+    let threshold = max_entries.saturating_mul(2).max(16);
+    if expiry_queue.len() > threshold {
+        expiry_queue.retain(|Reverse(item)| is_live_slot_expiry(slots, item));
+    }
+}
+
+#[inline]
+fn alloc_slot<K, V>(
+    slots: &mut Vec<Slot<K, V>>,
+    free_head: &mut Option<usize>,
+    record: StoredEntry<K, V>,
+) -> usize {
+    if let Some(idx) = *free_head {
+        let prev = std::mem::replace(&mut slots[idx], Slot::Occupied(record));
+        *free_head = match prev {
+            Slot::Vacant { next_free } => next_free,
+            Slot::Occupied(_) => None,
+        };
+        idx
+    } else {
+        let idx = slots.len();
+        slots.push(Slot::Occupied(record));
+        idx
+    }
+}
+
+#[inline]
+fn free_slot<K, V>(
+    slots: &mut [Slot<K, V>],
+    free_head: &mut Option<usize>,
+    idx: usize,
+) -> Option<StoredEntry<K, V>> {
+    let prev = std::mem::replace(
+        &mut slots[idx],
+        Slot::Vacant {
+            next_free: *free_head,
+        },
+    );
+    *free_head = Some(idx);
+    match prev {
+        Slot::Occupied(rec) => Some(rec),
+        Slot::Vacant { .. } => None,
+    }
+}
+
+/// مدخل أحادي الفحص في [`BoundedTtlStore`] (مشغول أو شاغر).
+pub enum TtlEntry<'a, K, V> {
+    /// المفتاح موجود مسبقًا في المخزن.
+    Occupied(OccupiedTtlEntry<'a, K, V>),
+    /// المفتاح غير موجود (أو أُزيل لانتهاء صلاحيته عند استخدام [`BoundedTtlStore::entry_live`]).
+    Vacant(VacantTtlEntry<'a, K, V>),
+}
+
+/// مقبض لسجل مشغول في [`BoundedTtlStore`] يتيح القراءة والتعديل وتحديث الانتهاء والحذف بفحص واحد.
+pub struct OccupiedTtlEntry<'a, K, V> {
+    entry: hash_map::OccupiedEntry<'a, K, usize>,
+    slots: &'a mut Vec<Slot<K, V>>,
+    free_head: &'a mut Option<usize>,
+    expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
+    next_generation: &'a mut u64,
+    max_entries: usize,
+}
+
+impl<K, V> OccupiedTtlEntry<'_, K, V> {
+    #[inline]
+    fn slot_index(&self) -> usize {
+        *self.entry.get()
+    }
+
+    #[inline]
+    fn record(&self) -> &StoredEntry<K, V> {
+        match &self.slots[self.slot_index()] {
+            Slot::Occupied(rec) => rec,
+            Slot::Vacant { .. } => {
+                unreachable!("occupied HashMap entry must point to occupied slot")
+            }
+        }
+    }
+
+    #[inline]
+    fn record_mut(&mut self) -> &mut StoredEntry<K, V> {
+        let idx = self.slot_index();
+        match &mut self.slots[idx] {
+            Slot::Occupied(rec) => rec,
+            Slot::Vacant { .. } => {
+                unreachable!("occupied HashMap entry must point to occupied slot")
+            }
+        }
+    }
+
+    /// يعيد مرجعًا للمفتاح المخزّن.
+    pub fn key(&self) -> &K {
+        self.entry.key()
+    }
+
+    /// يعيد مرجعًا للقيمة المخزّنة.
+    pub fn get(&self) -> &V {
+        &self.record().value
+    }
+
+    /// يعيد مرجعًا قابلًا للتعديل للقيمة المخزّنة.
+    pub fn get_mut(&mut self) -> &mut V {
+        &mut self.record_mut().value
+    }
+
+    /// يعيد وقت الانتهاء الاختياري (`None` للسجلات الدائمة).
+    pub fn expires_at_unix(&self) -> Option<u64> {
+        self.record().expires_at_unix
+    }
+
+    /// يعيد رقم الجيل (`generation`) الحالي للسجل.
+    pub fn generation(&self) -> u64 {
+        self.record().generation
+    }
+
+    /// يحدّث وقت انتهاء السجل في مكانه بفحص واحد ودون استنساخ المفتاح،
+    /// مع الحفاظ على ثابت بقاء قمة كومة الانتهاء حيّة (`live-heap-top`).
+    pub fn update_expiry(&mut self, new_expires_at: Option<u64>) -> u64 {
+        let idx = self.slot_index();
+        *self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = *self.next_generation;
+        let rec = self.record_mut();
+        rec.expires_at_unix = new_expires_at;
+        rec.generation = generation;
+        if let Some(exp) = new_expires_at {
+            self.expiry_queue.push(Reverse(ExpiryEntry {
+                expires_at_unix: exp,
+                generation,
+                slot: idx,
+            }));
+            compact_expiry_queue_in(self.slots, self.expiry_queue, self.max_entries);
+        }
+        pop_stale_heap_top_in(self.slots, self.expiry_queue);
+        generation
+    }
+
+    /// يزيل السجل من المخزن فورًا ويعيد قيمته، مع الحفاظ على ثابت قمة الكومة الحيّة.
+    pub fn remove(self) -> V {
+        let idx = self.entry.remove();
+        let rec = free_slot(self.slots, self.free_head, idx)
+            .expect("occupied HashMap entry must point to occupied slot");
+        pop_stale_heap_top_in(self.slots, self.expiry_queue);
+        rec.value
+    }
+}
+
+enum VacantInner<'a, K, V> {
+    Direct {
+        entry: hash_map::VacantEntry<'a, K, usize>,
+        slots: &'a mut Vec<Slot<K, V>>,
+        free_head: &'a mut Option<usize>,
+        expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
+        next_generation: &'a mut u64,
+        current_len: usize,
+        max_entries: usize,
+    },
+    FullEvictSoonest {
+        store: &'a mut BoundedTtlStore<K, V>,
+        key: K,
+    },
+}
+
+/// مقبض لمفتاح شاغر في [`BoundedTtlStore`] يتيح إدراج سجل مؤقت أو دائم بفحص واحد.
+pub struct VacantTtlEntry<'a, K, V> {
+    inner: VacantInner<'a, K, V>,
+}
+
+impl<K, V> VacantTtlEntry<'_, K, V>
+where
+    K: Clone + Eq + Hash,
+{
+    /// يعيد مرجعًا للمفتاح الشاغر.
+    pub fn key(&self) -> &K {
+        match &self.inner {
+            VacantInner::Direct { entry, .. } => entry.key(),
+            VacantInner::FullEvictSoonest { key, .. } => key,
+        }
+    }
+
+    /// يدرج سجلًا مؤقتًا ينتهي عند `expires_at_unix` ويعيد رقم الجيل الجديد.
+    pub fn insert(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityExceeded> {
+        self.insert_with_expiry(value, Some(expires_at_unix))
+    }
+
+    /// يدرج سجلًا دائمًا لا ينتهي بمرور الزمن (`expires_at_unix = None`) ويعيد رقم الجيل الجديد.
+    pub fn insert_permanent(self, value: V) -> Result<u64, CapacityExceeded> {
+        self.insert_with_expiry(value, None)
+    }
+
+    fn insert_with_expiry(
+        self,
+        value: V,
+        expires_at_unix: Option<u64>,
+    ) -> Result<u64, CapacityExceeded> {
+        match self.inner {
+            VacantInner::Direct {
+                entry,
+                slots,
+                free_head,
+                expiry_queue,
+                next_generation,
+                current_len,
+                max_entries,
+            } => {
+                if current_len >= max_entries {
+                    return Err(CapacityExceeded);
+                }
+                *next_generation = next_generation.wrapping_add(1);
+                let generation = *next_generation;
+                let key_clone = entry.key().clone();
+                let idx = alloc_slot(
+                    slots,
+                    free_head,
+                    StoredEntry {
+                        key: key_clone,
+                        value,
+                        expires_at_unix,
+                        generation,
+                    },
+                );
+                entry.insert(idx);
+                if let Some(exp) = expires_at_unix {
+                    expiry_queue.push(Reverse(ExpiryEntry {
+                        expires_at_unix: exp,
+                        generation,
+                        slot: idx,
+                    }));
+                    compact_expiry_queue_in(slots, expiry_queue, max_entries);
+                }
+                pop_stale_heap_top_in(slots, expiry_queue);
+                Ok(generation)
+            }
+            VacantInner::FullEvictSoonest { store, key } => {
+                store.insert_without_prune(key, value, expires_at_unix)
+            }
+        }
     }
 }
 
@@ -78,8 +355,10 @@ impl<K> Ord for ExpiryEntry<K> {
 ///   التي لم تعد تطابق الجيل الحالي في الخريطة.
 #[derive(Debug, Clone)]
 pub struct BoundedTtlStore<K, V> {
-    entries: HashMap<K, StoredEntry<V>>,
-    expiry_queue: BinaryHeap<Reverse<ExpiryEntry<K>>>,
+    entries: HashMap<K, usize>,
+    slots: Vec<Slot<K, V>>,
+    free_head: Option<usize>,
+    expiry_queue: BinaryHeap<Reverse<ExpiryEntry>>,
     next_generation: u64,
     max_entries: usize,
     overflow_policy: OverflowPolicy,
@@ -93,10 +372,28 @@ where
     pub fn new(max_entries: usize, overflow_policy: OverflowPolicy) -> Self {
         Self {
             entries: HashMap::new(),
+            slots: Vec::new(),
+            free_head: None,
             expiry_queue: BinaryHeap::new(),
             next_generation: 0,
             max_entries,
             overflow_policy,
+        }
+    }
+
+    #[inline]
+    fn slot_record(&self, idx: usize) -> Option<&StoredEntry<K, V>> {
+        match self.slots.get(idx) {
+            Some(Slot::Occupied(rec)) => Some(rec),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn slot_record_mut(&mut self, idx: usize) -> Option<&mut StoredEntry<K, V>> {
+        match self.slots.get_mut(idx) {
+            Some(Slot::Occupied(rec)) => Some(rec),
+            _ => None,
         }
     }
 
@@ -123,7 +420,61 @@ where
     /// يفرغ جميع السجلات وكومة الانتهاء.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.slots.clear();
+        self.free_head = None;
         self.expiry_queue.clear();
+    }
+
+    /// يعيد مدخلًا أحادي الفحص (`TtlEntry`) للمفتاح `key` دون تقليم السجلات المنتهية.
+    pub fn entry(&mut self, key: K) -> TtlEntry<'_, K, V> {
+        let current_len = self.entries.len();
+        let max_entries = self.max_entries;
+        if current_len >= max_entries
+            && self.overflow_policy == OverflowPolicy::EvictSoonest
+            && !self.entries.contains_key(&key)
+        {
+            return TtlEntry::Vacant(VacantTtlEntry {
+                inner: VacantInner::FullEvictSoonest { store: self, key },
+            });
+        }
+        match self.entries.entry(key) {
+            Entry::Occupied(entry) => TtlEntry::Occupied(OccupiedTtlEntry {
+                entry,
+                slots: &mut self.slots,
+                free_head: &mut self.free_head,
+                expiry_queue: &mut self.expiry_queue,
+                next_generation: &mut self.next_generation,
+                max_entries,
+            }),
+            Entry::Vacant(entry) => TtlEntry::Vacant(VacantTtlEntry {
+                inner: VacantInner::Direct {
+                    entry,
+                    slots: &mut self.slots,
+                    free_head: &mut self.free_head,
+                    expiry_queue: &mut self.expiry_queue,
+                    next_generation: &mut self.next_generation,
+                    current_len,
+                    max_entries,
+                },
+            }),
+        }
+    }
+
+    /// يقلّم السجلات المنتهية عند `now_unix` مرة واحدة، ويخلي المفتاح المطابق في مكانه إن كان منتهيًا،
+    /// ثم يعيد مدخلًا أحادي الفحص (`TtlEntry`).
+    pub fn entry_live(&mut self, key: K, now_unix: u64) -> TtlEntry<'_, K, V> {
+        self.prune_expired(now_unix);
+        // Defensive check: if `key` is still present and expired (e.g. direct clock edge),
+        // evict it in place so `entry_live` never yields an expired OccupiedTtlEntry.
+        if let Some(&idx) = self.entries.get(&key)
+            && let Some(rec) = self.slot_record(idx)
+            && rec.expires_at_unix.is_some_and(|exp| exp <= now_unix)
+        {
+            self.entries.remove(&key);
+            let _ = free_slot(&mut self.slots, &mut self.free_head, idx);
+            self.pop_stale_heap_top();
+        }
+        self.entry(key)
     }
 
     /// يعيد مرجعًا للقيمة المخزّنة بغض النظر عن الساعة.
@@ -132,7 +483,8 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries.get(key).map(|entry| &entry.value)
+        let &idx = self.entries.get(key)?;
+        self.slot_record(idx).map(|entry| &entry.value)
     }
 
     /// يعيد مرجعًا للقيمة فقط إذا كانت حية عند اللحظة `now_unix` (دائمة أو `expires_at_unix > now_unix`).
@@ -141,8 +493,8 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries
-            .get(key)
+        let &idx = self.entries.get(key)?;
+        self.slot_record(idx)
             .and_then(|entry| match entry.expires_at_unix {
                 None => Some(&entry.value),
                 Some(exp) if exp > now_unix => Some(&entry.value),
@@ -156,7 +508,8 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries.get_mut(key).map(|entry| &mut entry.value)
+        let &idx = self.entries.get(key)?;
+        self.slot_record_mut(idx).map(|entry| &mut entry.value)
     }
 
     /// يعيد مرجعًا قابلًا للتعديل للقيمة فقط إذا كانت حية عند اللحظة `now_unix`
@@ -166,8 +519,8 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries
-            .get_mut(key)
+        let &idx = self.entries.get(key)?;
+        self.slot_record_mut(idx)
             .and_then(|entry| match entry.expires_at_unix {
                 None => Some(&mut entry.value),
                 Some(exp) if exp > now_unix => Some(&mut entry.value),
@@ -177,18 +530,22 @@ where
 
     /// يعيد مكرّرًا على جميع القيم المخزّنة حاليًا (بغض النظر عن الساعة).
     pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.entries.values().map(|entry| &entry.value)
+        self.slots.iter().filter_map(|slot| match slot {
+            Slot::Occupied(entry) => Some(&entry.value),
+            Slot::Vacant { .. } => None,
+        })
     }
 
     /// يعيد مكرّرًا على جميع القيم الحية عند اللحظة `now_unix` (دائمة أو `expires_at_unix > now_unix`).
     pub fn values_live(&self, now_unix: u64) -> impl Iterator<Item = &V> {
-        self.entries
-            .values()
-            .filter_map(move |entry| match entry.expires_at_unix {
+        self.slots.iter().filter_map(move |slot| match slot {
+            Slot::Occupied(entry) => match entry.expires_at_unix {
                 None => Some(&entry.value),
                 Some(exp) if exp > now_unix => Some(&entry.value),
                 Some(_) => None,
-            })
+            },
+            Slot::Vacant { .. } => None,
+        })
     }
 
     /// يعيد القيمة مع وقت الانتهاء الاختياري والجيل `(value, expires_at_unix, generation)`.
@@ -197,8 +554,8 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries
-            .get(key)
+        let &idx = self.entries.get(key)?;
+        self.slot_record(idx)
             .map(|entry| (&entry.value, entry.expires_at_unix, entry.generation))
     }
 
@@ -208,8 +565,8 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries
-            .get_mut(key)
+        let &idx = self.entries.get(key)?;
+        self.slot_record_mut(idx)
             .map(|entry| (&mut entry.value, entry.expires_at_unix, entry.generation))
     }
 
@@ -219,12 +576,15 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.entries.get_key_value(key).map(|(k, e)| (k, &e.value))
+        let (k, &idx) = self.entries.get_key_value(key)?;
+        self.slot_record(idx).map(|entry| (k, &entry.value))
     }
 
     /// يعيد المفتاح الموجود في قمة كومة الانتهاء الصغرى (إن وجد).
     pub fn peek_expiry_key(&self) -> Option<&K> {
-        self.expiry_queue.peek().map(|Reverse(e)| &e.key)
+        self.expiry_queue
+            .peek()
+            .and_then(|Reverse(e)| self.slot_record(e.slot).map(|rec| &rec.key))
     }
 
     /// يعيد أقرب وقت انتهاء (`expires_at_unix`) لسجل مؤقت حيّ في المخزن بزمن `O(1)`.
@@ -248,12 +608,14 @@ where
             let Some(Reverse(expired)) = self.expiry_queue.pop() else {
                 break;
             };
-            let should_remove = self.entries.get(&expired.key).is_some_and(|rec| {
+            let should_remove = self.slot_record(expired.slot).is_some_and(|rec| {
                 rec.generation == expired.generation
                     && rec.expires_at_unix.is_some_and(|exp| exp <= now_unix)
             });
-            if should_remove {
-                self.entries.remove(&expired.key);
+            if should_remove
+                && let Some(rec) = free_slot(&mut self.slots, &mut self.free_head, expired.slot)
+            {
+                self.entries.remove(&rec.key);
                 removed += 1;
             }
         }
@@ -283,27 +645,23 @@ where
         self.insert_without_prune(key, value, None)
     }
 
-    /// يحدّث وقت انتهاء سجل قائم في مكانه دون إعادة تخصيص المفتاح، ويُرجع رقم الجيل الجديد.
+    /// يحدّث وقت انتهاء سجل قائم في مكانه بفحص واحد ودون استنساخ المفتاح، ويُرجع رقم الجيل الجديد.
     pub fn update_expiry<Q>(&mut self, key: &Q, new_expires_at: Option<u64>) -> Option<u64>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let (cloned_key, generation) = {
-            let (stored_key, _) = self.entries.get_key_value(key)?;
-            let cloned_key = stored_key.clone();
-            self.next_generation = self.next_generation.wrapping_add(1);
-            let generation = self.next_generation;
-            let entry = self.entries.get_mut(key)?;
-            entry.expires_at_unix = new_expires_at;
-            entry.generation = generation;
-            (cloned_key, generation)
-        };
+        let &idx = self.entries.get(key)?;
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        let rec = self.slot_record_mut(idx)?;
+        rec.expires_at_unix = new_expires_at;
+        rec.generation = generation;
         if let Some(exp) = new_expires_at {
             self.expiry_queue.push(Reverse(ExpiryEntry {
                 expires_at_unix: exp,
                 generation,
-                key: cloned_key,
+                slot: idx,
             }));
             self.compact_expiry_queue_if_needed();
         }
@@ -317,11 +675,10 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let removed = self.entries.remove(key).map(|entry| entry.value);
-        if removed.is_some() {
-            self.pop_stale_heap_top();
-        }
-        removed
+        let idx = self.entries.remove(key)?;
+        let rec = free_slot(&mut self.slots, &mut self.free_head, idx)?;
+        self.pop_stale_heap_top();
+        Some(rec.value)
     }
 
     /// يزيل المفتاح من الخريطة فورًا ويعيد قيمته فقط إذا كانت حية عند اللحظة `now_unix`
@@ -331,11 +688,12 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let entry = self.entries.remove(key)?;
+        let idx = self.entries.remove(key)?;
+        let rec = free_slot(&mut self.slots, &mut self.free_head, idx)?;
         self.pop_stale_heap_top();
-        match entry.expires_at_unix {
-            None => Some(entry.value),
-            Some(exp) if exp > now_unix => Some(entry.value),
+        match rec.expires_at_unix {
+            None => Some(rec.value),
+            Some(exp) if exp > now_unix => Some(rec.value),
             Some(_) => None,
         }
     }
@@ -347,7 +705,18 @@ where
         F: FnMut(&K, &mut V) -> bool,
     {
         let before = self.entries.len();
-        self.entries.retain(|k, entry| f(k, &mut entry.value));
+        let slots = &mut self.slots;
+        let free_head = &mut self.free_head;
+        self.entries.retain(|k, &mut idx| {
+            let keep = match slots.get_mut(idx) {
+                Some(Slot::Occupied(rec)) => f(k, &mut rec.value),
+                _ => false,
+            };
+            if !keep {
+                let _ = free_slot(slots, free_head, idx);
+            }
+            keep
+        });
         if self.entries.len() != before {
             self.compact_expiry_queue_if_needed();
             self.pop_stale_heap_top();
@@ -358,8 +727,10 @@ where
     /// ويعيد `true` إذا أُخلي سجل بالفعل مع الحفاظ على ثابت قمة الكومة الحيّة.
     pub fn evict_one_soonest(&mut self) -> bool {
         while let Some(Reverse(candidate)) = self.expiry_queue.pop() {
-            if self.is_live_expiry_entry(&candidate) {
-                self.entries.remove(&candidate.key);
+            if is_live_slot_expiry(&self.slots, &candidate)
+                && let Some(rec) = free_slot(&mut self.slots, &mut self.free_head, candidate.slot)
+            {
+                self.entries.remove(&rec.key);
                 self.pop_stale_heap_top();
                 return true;
             }
@@ -377,7 +748,7 @@ where
         let mut evicted = false;
 
         while let Some(Reverse(candidate)) = self.expiry_queue.pop() {
-            let Some(rec) = self.entries.get(&candidate.key) else {
+            let Some(rec) = self.slot_record(candidate.slot) else {
                 continue;
             };
             if rec.generation != candidate.generation
@@ -386,7 +757,11 @@ where
                 continue;
             }
             if predicate(&rec.value) {
-                self.entries.remove(&candidate.key);
+                if let Some(removed) =
+                    free_slot(&mut self.slots, &mut self.free_head, candidate.slot)
+                {
+                    self.entries.remove(&removed.key);
+                }
                 evicted = true;
                 break;
             }
@@ -404,67 +779,82 @@ where
         value: V,
         expires_at_unix: Option<u64>,
     ) -> Result<u64, CapacityExceeded> {
-        let already_exists = self.entries.contains_key(&key);
-        if !already_exists && self.entries.len() >= self.max_entries {
-            match self.overflow_policy {
-                OverflowPolicy::RejectOnFull => return Err(CapacityExceeded),
-                OverflowPolicy::EvictSoonest => {
-                    if self.max_entries == 0 || !self.evict_one_soonest() {
-                        return Err(CapacityExceeded);
+        let current_len = self.entries.len();
+        let (slot_idx, generation) = match self.entries.entry(key) {
+            Entry::Occupied(occupied) => {
+                let idx = *occupied.get();
+                self.next_generation = self.next_generation.wrapping_add(1);
+                let generation = self.next_generation;
+                if let Some(Slot::Occupied(rec)) = self.slots.get_mut(idx) {
+                    rec.value = value;
+                    rec.expires_at_unix = expires_at_unix;
+                    rec.generation = generation;
+                }
+                (idx, generation)
+            }
+            Entry::Vacant(vacant) => {
+                if current_len < self.max_entries {
+                    self.next_generation = self.next_generation.wrapping_add(1);
+                    let generation = self.next_generation;
+                    let key_clone = vacant.key().clone();
+                    let idx = alloc_slot(
+                        &mut self.slots,
+                        &mut self.free_head,
+                        StoredEntry {
+                            key: key_clone,
+                            value,
+                            expires_at_unix,
+                            generation,
+                        },
+                    );
+                    vacant.insert(idx);
+                    (idx, generation)
+                } else {
+                    match self.overflow_policy {
+                        OverflowPolicy::RejectOnFull => return Err(CapacityExceeded),
+                        OverflowPolicy::EvictSoonest => {
+                            let key = vacant.into_key();
+                            if self.max_entries == 0 || !self.evict_one_soonest() {
+                                return Err(CapacityExceeded);
+                            }
+                            self.next_generation = self.next_generation.wrapping_add(1);
+                            let generation = self.next_generation;
+                            let idx = alloc_slot(
+                                &mut self.slots,
+                                &mut self.free_head,
+                                StoredEntry {
+                                    key: key.clone(),
+                                    value,
+                                    expires_at_unix,
+                                    generation,
+                                },
+                            );
+                            self.entries.insert(key, idx);
+                            (idx, generation)
+                        }
                     }
                 }
             }
-        }
-
-        self.next_generation = self.next_generation.wrapping_add(1);
-        let generation = self.next_generation;
+        };
 
         if let Some(exp) = expires_at_unix {
             self.expiry_queue.push(Reverse(ExpiryEntry {
                 expires_at_unix: exp,
                 generation,
-                key: key.clone(),
+                slot: slot_idx,
             }));
+            self.compact_expiry_queue_if_needed();
         }
-        self.entries.insert(
-            key,
-            StoredEntry {
-                value,
-                expires_at_unix,
-                generation,
-            },
-        );
-        self.compact_expiry_queue_if_needed();
         self.pop_stale_heap_top();
         Ok(generation)
     }
 
-    fn is_live_expiry_entry(&self, item: &ExpiryEntry<K>) -> bool {
-        self.entries.get(&item.key).is_some_and(|rec| {
-            rec.generation == item.generation && rec.expires_at_unix == Some(item.expires_at_unix)
-        })
-    }
-
     fn pop_stale_heap_top(&mut self) {
-        while let Some(Reverse(top)) = self.expiry_queue.peek() {
-            if self.is_live_expiry_entry(top) {
-                break;
-            }
-            self.expiry_queue.pop();
-        }
+        pop_stale_heap_top_in(&self.slots, &mut self.expiry_queue);
     }
 
     fn compact_expiry_queue_if_needed(&mut self) {
-        let threshold = self.max_entries.saturating_mul(2).max(16);
-        if self.expiry_queue.len() > threshold {
-            let entries = &self.entries;
-            self.expiry_queue.retain(|Reverse(item)| {
-                entries.get(&item.key).is_some_and(|rec| {
-                    rec.generation == item.generation
-                        && rec.expires_at_unix == Some(item.expires_at_unix)
-                })
-            });
-        }
+        compact_expiry_queue_in(&self.slots, &mut self.expiry_queue, self.max_entries);
     }
 }
 
@@ -701,5 +1091,99 @@ mod tests {
         assert_eq!(store.earliest_live_expiry(), Some(1_200));
         assert_eq!(store.peek_expiry_key().map(String::as_str), Some("u2-a"));
         assert_eq!(store.values().copied().collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn ttl_entry_and_entry_live_preserve_live_heap_top_and_generation_invariants() {
+        let mut store = BoundedTtlStore::new(3, OverflowPolicy::RejectOnFull);
+
+        // Insert via VacantTtlEntry::insert
+        let gen1 = match store.entry("k1".to_string()) {
+            TtlEntry::Vacant(vac) => {
+                assert_eq!(vac.key(), "k1");
+                vac.insert(10u32, 1_100).unwrap()
+            }
+            TtlEntry::Occupied(_) => panic!("expected vacant"),
+        };
+        let gen2 = match store.entry("k2".to_string()) {
+            TtlEntry::Vacant(vac) => vac.insert(20u32, 1_150).unwrap(),
+            TtlEntry::Occupied(_) => panic!("expected vacant"),
+        };
+        assert!(gen2 > gen1);
+
+        // Leave a stale heap entry for k2 at 1_150 by extending k2 to 1_300 via OccupiedTtlEntry.
+        let gen2_updated = match store.entry("k2".to_string()) {
+            TtlEntry::Occupied(mut occ) => {
+                assert_eq!(occ.key(), "k2");
+                assert_eq!(*occ.get(), 20);
+                assert_eq!(occ.expires_at_unix(), Some(1_150));
+                assert_eq!(occ.generation(), gen2);
+                *occ.get_mut() = 25;
+                occ.update_expiry(Some(1_300))
+            }
+            TtlEntry::Vacant(_) => panic!("expected occupied"),
+        };
+        assert!(gen2_updated > gen2);
+        assert_eq!(store.earliest_live_expiry(), Some(1_100));
+
+        // Now move k1 (heap top) past k2 (1_300); stale k2@1_150 underneath must be popped
+        // so earliest_live_expiry becomes 1_300 (k2), NOT stale 1_150.
+        match store.entry("k1".to_string()) {
+            TtlEntry::Occupied(mut occ) => {
+                occ.update_expiry(Some(1_500));
+            }
+            TtlEntry::Vacant(_) => panic!("expected occupied"),
+        }
+        assert_eq!(store.earliest_live_expiry(), Some(1_300));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("k2"));
+
+        // entry_live at 1_300 prunes k2 and yields Vacant, allowing insert_permanent
+        match store.entry_live("k2".to_string(), 1_300) {
+            TtlEntry::Vacant(vac) => {
+                vac.insert_permanent(99).unwrap();
+            }
+            TtlEntry::Occupied(_) => panic!("expired k2 must be evicted by entry_live"),
+        }
+        assert_eq!(store.get("k2"), Some(&99));
+        assert_eq!(store.earliest_live_expiry(), Some(1_500));
+
+        // Removing k1 via OccupiedTtlEntry::remove updates earliest_live_expiry to None
+        let removed = match store.entry("k1".to_string()) {
+            TtlEntry::Occupied(occ) => occ.remove(),
+            TtlEntry::Vacant(_) => panic!("expected occupied"),
+        };
+        assert_eq!(removed, 10);
+        assert_eq!(store.earliest_live_expiry(), None);
+        assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn ttl_entry_evict_soonest_defers_eviction_until_insert() {
+        let mut store = BoundedTtlStore::new(2, OverflowPolicy::EvictSoonest);
+        store.insert("a".to_string(), 1, 1_100, 1_000).unwrap();
+        store.insert("b".to_string(), 2, 1_200, 1_000).unwrap();
+
+        // Inspecting Vacant without calling insert must NOT evict anything.
+        match store.entry("c".to_string()) {
+            TtlEntry::Vacant(vac) => {
+                assert_eq!(vac.key(), "c");
+            }
+            TtlEntry::Occupied(_) => panic!("expected vacant"),
+        }
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.get("a"), Some(&1));
+
+        // Calling insert on Vacant evicts soonest ("a") and inserts "c".
+        match store.entry("c".to_string()) {
+            TtlEntry::Vacant(vac) => {
+                vac.insert(3, 1_300).unwrap();
+            }
+            TtlEntry::Occupied(_) => panic!("expected vacant"),
+        }
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.get("a"), None);
+        assert_eq!(store.get("b"), Some(&2));
+        assert_eq!(store.get("c"), Some(&3));
+        assert_eq!(store.earliest_live_expiry(), Some(1_200));
     }
 }

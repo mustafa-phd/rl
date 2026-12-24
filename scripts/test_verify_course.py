@@ -10779,5 +10779,93 @@ class TokenIssuerSecretStringTests(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class TtlStoreConsumerHygieneTests(unittest.TestCase):
+    def _write_example_src(
+        self, root: pathlib.Path, crate: str, rel_file: str, content: str
+    ) -> None:
+        path = root / "examples" / crate / "src" / rel_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def test_rejects_unwrap_expect_empty_zeroize_and_into_string_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_example_src(
+                root,
+                "demo-consumer",
+                "lib.rs",
+                "use ttl_store::keyed::{KeyBlinder, KeyedTtlStore};\n"
+                "use zeroize::ZeroizeOnDrop;\n\n"
+                "pub struct BadStore {\n"
+                "    store: KeyedTtlStore<Dom, u64>,\n"
+                "    blinder: KeyBlinder<Dom>,\n"
+                "}\n\n"
+                "impl ZeroizeOnDrop for BadStore {}\n\n"
+                "impl BadStore {\n"
+                "    pub fn new() -> Self {\n"
+                "        Self {\n"
+                "            store: KeyedTtlStore::try_new(16, OverflowPolicy::RejectOnFull).expect(\"rng\"),\n"
+                "            blinder: KeyBlinder::try_new().unwrap(),\n"
+                "        }\n"
+                "    }\n\n"
+                "    pub fn insert_state(&mut self, state: impl Into<String>, value: u64) {}\n"
+                "    pub fn insert_selector(&mut self, selector: impl std::convert::Into<String>) {}\n"
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_ttl_store_consumer_hygiene(root, errors)
+            self.assertEqual(len(errors), 5, errors)
+            joined = "\n".join(errors)
+            self.assertIn("`KeyedTtlStore::try_new(...)`", joined)
+            self.assertIn("`KeyBlinder::try_new(...)`", joined)
+            self.assertIn("empty manual `impl ZeroizeOnDrop for BadStore {}`", joined)
+            self.assertIn("`state: impl Into<String>`", joined)
+            self.assertIn("`selector: impl Into<String>`", joined)
+
+    def test_allows_fallible_derived_zeroize_manual_drop_borrowed_keys_and_cfg_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_example_src(
+                root,
+                "demo-consumer",
+                "lib.rs",
+                "use ttl_store::keyed::{KeyBlinder, KeyedTtlStore};\n"
+                "use zeroize::ZeroizeOnDrop;\n\n"
+                "#[derive(ZeroizeOnDrop)]\n"
+                "pub struct GoodDerivedStore {\n"
+                "    store: KeyedTtlStore<Dom, u64>,\n"
+                "}\n\n"
+                "pub struct GoodManualDropStore {\n"
+                "    blinder: KeyBlinder<Dom>,\n"
+                "}\n"
+                "impl Drop for GoodManualDropStore {\n"
+                "    fn drop(&mut self) {}\n"
+                "}\n"
+                "impl ZeroizeOnDrop for GoodManualDropStore {}\n\n"
+                "impl GoodDerivedStore {\n"
+                "    pub fn try_new() -> Result<Self, Err> {\n"
+                "        Ok(Self { store: KeyedTtlStore::try_new(16, OverflowPolicy::RejectOnFull)? })\n"
+                "    }\n\n"
+                "    pub fn start_flow(\n"
+                "        &mut self,\n"
+                "        state: &str,\n"
+                "        session_id: impl Into<String>,\n"
+                "        expected_issuer: impl Into<String>,\n"
+                "    ) {}\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    use super::*;\n"
+                "    fn helper() {\n"
+                "        let _ = KeyedTtlStore::<Dom, u64>::try_new(8, OverflowPolicy::RejectOnFull).unwrap();\n"
+                "        let _ = KeyBlinder::<Dom>::try_new().expect(\"rng\");\n"
+                "    }\n"
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_ttl_store_consumer_hygiene(root, errors)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

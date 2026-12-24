@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac_length_prefixed};
-use ttl_store::OverflowPolicy;
-use ttl_store::keyed::{BlindedKey, IdempotencyKeyDomain, KeyedTtlStore};
+use ttl_store::keyed::{BlindedKey, IdempotencyKeyDomain, KeyBlinder};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
@@ -41,13 +41,12 @@ pub enum RestPatternError {
 
 /// تذكرة ملكية معتمة وأحادية النقل (`Move-Only`) تُعاد عند حجز المفتاح وتُستهلك في `complete` أو `abort`
 /// لمنع العامل المتعثر بعد انتهاء `TTL` من الكتابة فوق سجل أحدث أو حذفه، بصفر تخصيص على الكومة.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, ZeroizeOnDrop)]
 pub struct IdempotencyLease {
     blinded_key: BlindedKey<IdempotencyKeyDomain>,
+    #[zeroize(skip)]
     generation: u64,
 }
-
-impl ZeroizeOnDrop for IdempotencyLease {}
 
 /// نتيجة فحص `Idempotency-Key` قبل تنفيذ عملية غير متكافئة (مثل إنشاء دفعة).
 #[derive(Debug, PartialEq, Eq)]
@@ -88,13 +87,13 @@ struct IdempotencyRecord {
 }
 
 struct IdempotencyState {
-    store: KeyedTtlStore<IdempotencyKeyDomain, IdempotencyRecord>,
+    store: BoundedTtlStore<BlindedKey<IdempotencyKeyDomain>, IdempotencyRecord>,
 }
 
 impl IdempotencyState {
-    fn new(store_key: SecretKeyBytes<32>, max_entries: usize) -> Self {
+    fn new(max_entries: usize) -> Self {
         Self {
-            store: KeyedTtlStore::from_key(store_key, max_entries, OverflowPolicy::RejectOnFull),
+            store: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
         }
     }
 }
@@ -119,6 +118,7 @@ fn validate_tenant_and_key<'a>(
 /// تربط كل مفتاح ببصمة الحمولة ومهلة انتهاء (`TTL`).
 pub struct IdempotencyStore {
     fingerprint_key: SecretKeyBytes<32>,
+    blinder: KeyBlinder<IdempotencyKeyDomain>,
     ttl_secs: u64,
     max_entries: usize,
     state: Mutex<IdempotencyState>,
@@ -127,6 +127,7 @@ pub struct IdempotencyStore {
 impl Drop for IdempotencyStore {
     fn drop(&mut self) {
         self.fingerprint_key.zeroize();
+        self.blinder.zeroize();
         if let Ok(state) = self.state.get_mut() {
             state.store.clear();
         }
@@ -139,6 +140,7 @@ impl fmt::Debug for IdempotencyStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdempotencyStore")
             .field("fingerprint_key", &self.fingerprint_key)
+            .field("blinder", &self.blinder)
             .field("ttl_secs", &self.ttl_secs)
             .field("max_entries", &self.max_entries)
             .finish_non_exhaustive()
@@ -161,9 +163,10 @@ impl IdempotencyStore {
         let store_key = SecretKeyBytes::new(*derived.as_bytes());
         Self {
             fingerprint_key,
+            blinder: KeyBlinder::from_key(store_key),
             ttl_secs,
             max_entries,
-            state: Mutex::new(IdempotencyState::new(store_key, max_entries)),
+            state: Mutex::new(IdempotencyState::new(max_entries)),
         }
     }
 
@@ -191,49 +194,44 @@ impl IdempotencyStore {
     ) -> Result<IdempotencyDecision, RestPatternError> {
         let (tenant, trimmed_key) = validate_tenant_and_key(tenant_id, key)?;
         let fp = self.fingerprint(tenant, method, path, body);
+        let blinded_key = self
+            .blinder
+            .blind_parts(&[tenant.as_bytes(), trimmed_key.as_bytes()]);
 
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.store.prune_expired(now_unix);
 
-        let blinded_key = guard
-            .store
-            .blind_parts(&[tenant.as_bytes(), trimmed_key.as_bytes()]);
-
-        if let Some((existing, expires_at_unix, _)) = guard.store.get_entry_blinded(&blinded_key) {
-            if expires_at_unix.is_some_and(|exp| exp <= now_unix) {
-                guard.store.remove_blinded(&blinded_key);
-            } else {
+        match guard.store.entry_live(blinded_key.clone(), now_unix) {
+            TtlEntry::Occupied(occ) => {
+                let existing = occ.get();
                 if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
                     return Err(RestPatternError::PayloadMismatch);
                 }
-                return match &existing.state {
+                match &existing.state {
                     EntryState::InFlight => Err(RestPatternError::InFlightConflict),
                     EntryState::Completed(resp) => Ok(IdempotencyDecision::Replay(resp.clone())),
-                };
+                }
+            }
+            TtlEntry::Vacant(vac) => {
+                let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
+                let generation = vac
+                    .insert(
+                        IdempotencyRecord {
+                            request_fingerprint: fp,
+                            state: EntryState::InFlight,
+                        },
+                        expires_at_unix,
+                    )
+                    .map_err(|_| RestPatternError::StoreCapacityExceeded)?;
+
+                Ok(IdempotencyDecision::Proceed(IdempotencyLease {
+                    blinded_key,
+                    generation,
+                }))
             }
         }
-
-        let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
-        let generation = guard
-            .store
-            .insert_blinded(
-                &blinded_key,
-                IdempotencyRecord {
-                    request_fingerprint: fp,
-                    state: EntryState::InFlight,
-                },
-                expires_at_unix,
-                now_unix,
-            )
-            .map_err(|_| RestPatternError::StoreCapacityExceeded)?;
-
-        Ok(IdempotencyDecision::Proceed(IdempotencyLease {
-            blinded_key,
-            generation,
-        }))
     }
 
     /// يحفظ الاستجابة النهائية لمفتاح محجوز بعد التحقق من أن `lease` ما زالت تطابق جيل السجل وحالة `InFlight`،
@@ -247,14 +245,14 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some((rec, _, generation)) = guard.store.get_entry_mut_blinded(&lease.blinded_key)
-        else {
+        let TtlEntry::Occupied(mut occ) = guard.store.entry(lease.blinded_key.clone()) else {
             return Err(RestPatternError::StaleLease);
         };
-        if generation != lease.generation || !matches!(rec.state, EntryState::InFlight) {
+        if occ.generation() != lease.generation || !matches!(occ.get().state, EntryState::InFlight)
+        {
             return Err(RestPatternError::StaleLease);
         }
-        rec.state = EntryState::Completed(response);
+        occ.get_mut().state = EntryState::Completed(response);
         Ok(())
     }
 
@@ -265,16 +263,14 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let is_valid_inflight = guard
-            .store
-            .get_entry_blinded(&lease.blinded_key)
-            .is_some_and(|(rec, _, generation)| {
-                generation == lease.generation && matches!(rec.state, EntryState::InFlight)
-            });
-        if !is_valid_inflight {
+        let TtlEntry::Occupied(occ) = guard.store.entry(lease.blinded_key.clone()) else {
+            return Err(RestPatternError::StaleLease);
+        };
+        if occ.generation() != lease.generation || !matches!(occ.get().state, EntryState::InFlight)
+        {
             return Err(RestPatternError::StaleLease);
         }
-        guard.store.remove_blinded(&lease.blinded_key);
+        occ.remove();
         Ok(())
     }
 }

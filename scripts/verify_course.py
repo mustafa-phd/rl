@@ -4724,6 +4724,157 @@ def verify_token_issuer_secret_string_returns(
                     )
 
 
+_TTL_STORE_TRY_NEW_CALL_RE = re.compile(
+    r"\b(KeyedTtlStore|KeyBlinder)(?:::<[^>]*>)?::try_new\s*\("
+)
+_TTL_STORE_PANIC_CHAIN_RE = re.compile(r"^\s*\.(expect|unwrap)\s*\(")
+_TTL_STORE_CONSUMER_MARKER_RE = re.compile(
+    r"\b(?:KeyedTtlStore|KeyBlinder)\b|ttl_store::keyed\b"
+)
+_MANUAL_EMPTY_ZEROIZE_ON_DROP_RE = re.compile(
+    r"\bimpl\b[^{};]*\bZeroizeOnDrop\s+for\s+([A-Za-z_][A-Za-z0-9_]*)[^{};]*\{\s*\}"
+)
+_MANUAL_DROP_IMPL_RE = re.compile(
+    r"\bimpl\b[^{};]*\bDrop\s+for\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+_HASHED_KEY_INTO_STRING_PARAM_RE = re.compile(
+    r"\b(key|state|selector|cred_id|credential_id|challenge|jti|nonce|idempotency_key|"
+    r"client_ip|account|token_id|raw_token)\s*:\s*impl\s+"
+    r"(?:[A-Za-z0-9_]+::)*Into\s*<\s*(?:[A-Za-z0-9_]+::)*String\s*>"
+)
+
+
+def _find_matching_paren_end(masked: str, open_paren_idx: int) -> Optional[int]:
+    """Return index immediately after the matching `)` for `masked[open_paren_idx] == '('`."""
+    depth = 0
+    n = len(masked)
+    i = open_paren_idx
+    while i < n:
+        ch = masked[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def verify_ttl_store_consumer_hygiene(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce anti-regression invariants on `ttl-store` keyed consumers under `examples/`:
+    1. Non-test code must not call `.expect(...)` / `.unwrap()` on `KeyedTtlStore::try_new`
+       or `KeyBlinder::try_new` (propagate `RngUnavailable` instead).
+    2. Consumer modules using `KeyedTtlStore` / `KeyBlinder` must not add empty manual
+       `impl ZeroizeOnDrop for <Type> {}` without a matching `impl Drop for <Type>`
+       (use `#[derive(ZeroizeOnDrop)]` instead).
+    3. Public methods in `KeyedTtlStore` / `KeyBlinder` consumer modules must not accept
+       `impl Into<String>` for hashed key parameters (borrow `&str` / `impl AsRef<str>` instead).
+    """
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+        if crate_dir.name == "ttl-store":
+            continue
+        scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+        for scan_dir in scan_dirs:
+            for rs_file in sorted(scan_dir.rglob("*.rs")):
+                rel_path = rs_file.relative_to(repo_root)
+                if any(part in (".git", "target") for part in rel_path.parts):
+                    continue
+                rel_posix = rel_path.as_posix()
+                raw = rs_file.read_text(encoding="utf-8")
+                masked = _mask_rust_strings_and_comments(raw)
+                cfg_test_spans = _collect_cfg_test_spans(masked)
+
+                def _in_cfg_test(pos: int) -> bool:
+                    return any(start <= pos < end for start, end in cfg_test_spans)
+
+                # 1. Reject `.expect(...)` / `.unwrap()` on KeyedTtlStore::try_new / KeyBlinder::try_new
+                for match in _TTL_STORE_TRY_NEW_CALL_RE.finditer(masked):
+                    pos = match.start()
+                    if _in_cfg_test(pos):
+                        continue
+                    close_end = _find_matching_paren_end(masked, match.end() - 1)
+                    if close_end is None:
+                        continue
+                    chain = _TTL_STORE_PANIC_CHAIN_RE.match(masked[close_end:])
+                    if chain:
+                        line_no = raw.count("\n", 0, pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
+                            f"non-test code calls `.{chain.group(1)}(...)` on "
+                            f"`{match.group(1)}::try_new(...)`; propagate `RngUnavailable` "
+                            "via a fallible constructor instead"
+                        )
+
+                if not _TTL_STORE_CONSUMER_MARKER_RE.search(masked):
+                    continue
+
+                # 2. Reject empty manual `impl ZeroizeOnDrop for <Type> {}` without `impl Drop`
+                manual_drop_types = {
+                    m.group(1)
+                    for m in _MANUAL_DROP_IMPL_RE.finditer(masked)
+                    if not _in_cfg_test(m.start())
+                }
+                for match in _MANUAL_EMPTY_ZEROIZE_ON_DROP_RE.finditer(masked):
+                    pos = match.start()
+                    if _in_cfg_test(pos):
+                        continue
+                    type_name = match.group(1)
+                    if type_name not in manual_drop_types:
+                        line_no = raw.count("\n", 0, pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
+                            f"empty manual `impl ZeroizeOnDrop for {type_name} {{}}` without "
+                            f"`impl Drop for {type_name}`; use `#[derive(ZeroizeOnDrop)]` instead"
+                        )
+
+                # 3. Reject `impl Into<String>` for hashed key parameters on public methods
+                for match in _PUB_FN_START_RE.finditer(masked):
+                    pos = match.start()
+                    if _in_cfg_test(pos):
+                        continue
+                    fn_name = match.group(1)
+                    # Skip optional generic parameter list `<...>` before `(`
+                    i = match.end()
+                    n = len(masked)
+                    while i < n and masked[i].isspace():
+                        i += 1
+                    if i < n and masked[i] == "<":
+                        angle = 0
+                        while i < n:
+                            if masked[i] == "<":
+                                angle += 1
+                            elif masked[i] == ">":
+                                angle -= 1
+                                if angle == 0:
+                                    i += 1
+                                    break
+                            i += 1
+                        while i < n and masked[i].isspace():
+                            i += 1
+                    if i >= n or masked[i] != "(":
+                        continue
+                    params_end = _find_matching_paren_end(masked, i)
+                    if params_end is None:
+                        continue
+                    params_text = masked[i + 1 : params_end - 1]
+                    for param_match in _HASHED_KEY_INTO_STRING_PARAM_RE.finditer(params_text):
+                        param_pos = i + 1 + param_match.start()
+                        line_no = raw.count("\n", 0, param_pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
+                            f"public function `{fn_name}` takes hashed key parameter "
+                            f"`{param_match.group(1)}: impl Into<String>`; accept `&str` "
+                            "(or `impl AsRef<str>`) to avoid unnecessary key heap allocations"
+                        )
+
+
 def verify_ex05_module_readme_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -12251,6 +12402,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_examples_target_feature_safety(repo_root, errors)
             verify_single_global_alloc_harness(repo_root, errors)
             verify_token_issuer_secret_string_returns(repo_root, errors)
+            verify_ttl_store_consumer_hygiene(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
             verify_ci_exercise_loom_parity(repo_root, errors)
             verify_ci_shared_crate_parity(repo_root, errors)
