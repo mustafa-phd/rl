@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::hint::black_box;
 use std::sync::Arc;
 
 pub use secret_primitives::CtDigest32;
@@ -13,7 +12,10 @@ use secret_primitives::SecretString;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 pub use token_primitives::ApiKeyPepper;
-use token_primitives::{base64url_decoded_len_validated, base64url_encode, compute_hs256_mac_pae};
+use token_primitives::{
+    base64url_decoded_len_validated, base64url_encode, compute_hs256_mac_pae,
+    constant_time_dummy_digest_eq,
+};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// الحد الأدنى لإنتروبيا الجزء السري من مفتاح API (32 بايت = 256 بت).
@@ -349,8 +351,7 @@ impl ApiKeyStore {
 
         let Some(record) = self.records.get(parsed.key_id) else {
             // مقارنة وهمية ثابتة الزمن عند غياب key_id لإخفاء وجود المفتاح وإرجاع خطأ واحد معتم
-            let dummy_digest = CtDigest32::new([0u8; 32]);
-            black_box(candidate.ct_eq(&dummy_digest));
+            let _ = constant_time_dummy_digest_eq(&candidate);
             return Err(ApiKeyError::InvalidKey);
         };
 

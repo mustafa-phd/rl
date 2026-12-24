@@ -937,6 +937,27 @@ pub fn verify_pkce_s256(verifier: &str, expected_challenge: &str) -> Result<bool
     ))
 }
 
+/// عمل وهمي ثابت الزمن محمي بـ `std::hint::black_box` للحسابات غير الموجودة
+/// لمنع المحسّن (`LLVM`) من حذف حشو التوقيت في بناء `--release` وتقليص كاشف تعداد المستخدمين.
+///
+/// يعيد دائمًا `false` بعد تنفيذ `HMAC-SHA256` ومقارنة ثابتة الزمن.
+pub fn constant_time_dummy_work(input: &[u8]) -> bool {
+    let dummy_key = std::hint::black_box(SecretKeyBytes::new(*b"dummy-user-enum-timing-pad-32b!!"));
+    let digest = compute_hs256_mac(&dummy_key, std::hint::black_box(input));
+    let _ = std::hint::black_box(constant_time_eq(digest.as_slice(), dummy_key.as_slice()));
+    false
+}
+
+/// مقارنة وهمية ثابتة الزمن لبصمة بطول 32 بايت ([`CtDigest32`]) محمية بـ `std::hint::black_box`
+/// لإخفاء غياب السجل في جداول البحث ومنع المحسّن من حذف المقارنة في بناء `--release`.
+///
+/// يعيد دائمًا `false` حتى لو كانت البصمة المرشَّحة صفريّة بالكامل.
+pub fn constant_time_dummy_digest_eq(candidate: &CtDigest32) -> bool {
+    let dummy_digest = std::hint::black_box(CtDigest32::new([0u8; 32]));
+    let _ = std::hint::black_box(std::hint::black_box(candidate).ct_eq(&dummy_digest));
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1224,6 +1245,20 @@ mod tests {
         assert!(constant_time_eq(b"secret-tag-123", b"secret-tag-123"));
         assert!(!constant_time_eq(b"secret-tag-123", b"secret-tag-124"));
         assert!(!constant_time_eq(b"short", b"longer"));
+    }
+
+    #[test]
+    fn constant_time_dummy_helpers_always_return_false() {
+        assert!(!constant_time_dummy_work(b""));
+        assert!(!constant_time_dummy_work(b"wrong-password-attempt"));
+        assert!(!constant_time_dummy_work(
+            b"dummy-user-enum-timing-pad-32b!!"
+        ));
+
+        let non_zero = CtDigest32::new([0xA5; 32]);
+        let all_zero = CtDigest32::new([0u8; 32]);
+        assert!(!constant_time_dummy_digest_eq(&non_zero));
+        assert!(!constant_time_dummy_digest_eq(&all_zero));
     }
 
     #[test]
