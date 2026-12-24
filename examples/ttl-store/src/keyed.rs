@@ -46,15 +46,19 @@
 //! ```
 //!
 //! ```compile_fail,E0277
-//! use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore};
-//! use zeroize::ZeroizeOnDrop;
+//! use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore, ZeroizeOnDrop};
 //!
 //! struct NonZeroizingValue(#[allow(dead_code)] u64);
 //!
-//! // ❌ خطأ ترجمة E0277: اشتقاق ZeroizeOnDrop يرفض KeyedTtlStore عندما لا يطبّق V سمة ZeroizeOnDrop
-//! #[derive(ZeroizeOnDrop)]
 //! struct BadWrapper {
 //!     store: KeyedTtlStore<JwtRevocationDomain, NonZeroizingValue>,
+//! }
+//!
+//! fn require_zeroize_on_drop<T: ZeroizeOnDrop>(_value: &T) {}
+//!
+//! // ❌ خطأ ترجمة E0277: KeyedTtlStore لا يطبّق ZeroizeOnDrop عندما لا يطبّق V سمة ZeroizeOnDrop
+//! fn reject(wrapper: &BadWrapper) {
+//!     require_zeroize_on_drop(&wrapper.store);
 //! }
 //! ```
 //!
