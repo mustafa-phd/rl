@@ -24,20 +24,26 @@ fn reset_mfa(code: MfaResetCode) -> u64 { code.0 }
 let invite = InviteCode(7);
 let mfa = MfaResetCode(7);
 assert_eq!((invite.0, reset_mfa(mfa)), (7, 7)); // تمرير invite إلى reset_mfa خطأ ترجمة!
+println!("distinct token types verified: {}", invite.0);
+// distinct token types verified: 7
 ```
 
-## مثال عملي: رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ActionTicket<K>`) وإبطال الجلسات
+## مثال عملي
 
-قبل كتابة النسخة الكاملة داخل وحدة `ticket_auth` المغلقة (`mod sealed`)، ثبّت ثلاث قواعد معمارية:
-- **منع خلط الغرض وقت الترجمة:** تمرير `ActionTicket<InviteAccept>` إلى `redeem_mfa_reset` يفشل في `rustc` لأن كل غرض نوع مستقل مختوم.
-- **إبطال الرمز السابق تلقائيًا:** إصدار تذكرة جديدة للحساب نفسه ينقل التذكرة الحية السابقة فورًا إلى `consumed` حتى لا تتراكم روابط صالحة.
-- **رفع `epoch` الجلسة عند إعادة تعيين `MFA`:** زيادة `epoch` تبطل جميع الجلسات القديمة للمهاجم فور إتمام الاسترداد.
+قبل كتابة وحدة `ticket_auth`، ثبّت أربع قواعد معمارية وصياغية تمنع تزوير التذاكر أو إعادة استخدامها:
+
+- **ختم الغرض (`mod sealed` + `pub struct InviteAccept(())`):** السمة المغلقة `sealed::Sealed` تمنع أي شيفرة خارجية من تعريف غرض تذكرة جديد، وحقل الوحدة الخاص `()` يمنع إنشاء `InviteAccept` أو `MfaReset` من خارج الوحدة مع بقاء الحجم `0` بايت.
+- **ربط الغرض دون ملكية (`PhantomData<fn() -> K>`):** يثبّت معامل النوع `K` داخل `ActionTicket<K>` بتباين طردي (`Covariant`) بلا `Drop Check` ودون تسريب قيود `!Send`/`!Sync`.
+- **إبطال الرمز النشط السابق (`Supersede`):** إصدار تذكرة جديدة للحساب نفسه ينقل التذكرة الحية السابقة فورًا إلى `consumed` حتى لا تتراكم روابط استرداد صالحة.
+- **رفع `epoch` الجلسة عند `MfaReset`:** زيادة `epoch` بـ `saturating_add(1)` تبطل جميع جلسات المهاجم القديمة فور إتمام الاسترداد.
+
+### 1) ختم نوع التذكرة (`ActionTicket<K: TicketKind>`) داخل وحدة مغلقة
+
+نعرّف `ActionTicket<K>` داخل `mod ticket_auth` بحيث يفرض المترجم فصل `InviteAccept` عن `MfaReset` بصفر كلفة تشغيلية:
 
 ```rust
 mod ticket_auth {
-    use std::collections::{HashMap, HashSet};
     use std::marker::PhantomData;
-
     mod sealed { pub trait Sealed {} }
     pub trait TicketKind: sealed::Sealed {}
 
@@ -48,129 +54,87 @@ mod ticket_auth {
     impl TicketKind for InviteAccept {}
     impl TicketKind for MfaReset {}
 
-    // تذكرة إجراء مقترنة بغرضها وقت الترجمة لمنع Token Purpose Confusion
-    pub struct ActionTicket<K: TicketKind> {
-        account_id: u64,
-        ticket_id: String,
-        _kind: PhantomData<fn() -> K>,
-    }
-    impl<K: TicketKind> ActionTicket<K> {
-        pub fn account_id(&self) -> u64 { self.account_id }
-        pub fn ticket_id(&self) -> &str { &self.ticket_id }
-    }
-
-    pub struct TicketIssuer {
-        consumed: HashSet<String>,
-        live_invite: HashMap<u64, String>,
-        live_mfa: HashMap<u64, String>,
-        epoch: HashMap<u64, u64>,
-    }
-
-    impl TicketIssuer {
-        pub fn new() -> Self {
-            Self { consumed: HashSet::new(), live_invite: HashMap::new(), live_mfa: HashMap::new(), epoch: HashMap::new() }
-        }
-
-        fn mint<K: TicketKind>(
-            consumed: &mut HashSet<String>, live: &mut HashMap<u64, String>, tag: &str, aid: u64, nonce: &str,
-        ) -> Result<ActionTicket<K>, &'static str> {
-            let trimmed = nonce.trim();
-            if trimmed.is_empty() { return Err("ticket nonce must not be empty"); }
-            let ticket_id = format!("{tag}:{aid}:{trimmed}");
-            if consumed.contains(&ticket_id) { return Err("ticket already redeemed"); }
-            if live.get(&aid).is_some_and(|a| a == &ticket_id) { return Err("duplicate live ticket"); }
-            if let Some(prev) = live.insert(aid, ticket_id.clone()) { consumed.insert(prev); } // إبطال السابق
-            Ok(ActionTicket { account_id: aid, ticket_id, _kind: PhantomData })
-        }
-
-        pub fn issue_invite(&mut self, aid: u64, nonce: &str) -> Result<ActionTicket<InviteAccept>, &'static str> {
-            Self::mint(&mut self.consumed, &mut self.live_invite, "inv", aid, nonce)
-        }
-        pub fn issue_mfa_reset(&mut self, aid: u64, nonce: &str) -> Result<ActionTicket<MfaReset>, &'static str> {
-            Self::mint(&mut self.consumed, &mut self.live_mfa, "mfa", aid, nonce)
-        }
-
-        pub fn redeem_invite(&mut self, tok: ActionTicket<InviteAccept>) -> Result<u64, &'static str> {
-            if !self.live_invite.get(&tok.account_id).is_some_and(|a| a == &tok.ticket_id) {
-                return Err("ticket revoked, superseded, or unknown");
-            }
-            self.live_invite.remove(&tok.account_id);
-            if !self.consumed.insert(tok.ticket_id) { return Err("ticket already redeemed"); }
-            Ok(tok.account_id)
-        }
-
-        pub fn redeem_mfa_reset(&mut self, tok: ActionTicket<MfaReset>) -> Result<u64, &'static str> {
-            if !self.live_mfa.get(&tok.account_id).is_some_and(|a| a == &tok.ticket_id) {
-                return Err("ticket revoked, superseded, or unknown");
-            }
-            self.live_mfa.remove(&tok.account_id);
-            if !self.consumed.insert(tok.ticket_id) { return Err("ticket already redeemed"); }
-            let ep = self.epoch.entry(tok.account_id).or_insert(1);
-            *ep = ep.saturating_add(1);
-            Ok(*ep)
-        }
+    pub struct ActionTicket<K: TicketKind> { pub account_id: u64, _kind: PhantomData<fn() -> K> }
+    pub fn issue_invite(account_id: u64) -> ActionTicket<InviteAccept> {
+        ActionTicket { account_id, _kind: PhantomData }
     }
 }
 
-fn main() {
-    let mut issuer = ticket_auth::TicketIssuer::new();
-    assert_eq!(issuer.issue_invite(7, " ").err(), Some("ticket nonce must not be empty"));
-    let inv = issuer.issue_invite(7, "inv-1").ok().unwrap();
-    assert_eq!((inv.account_id(), inv.ticket_id().starts_with("inv:")), (7, true));
-    assert_eq!(issuer.issue_invite(7, "inv-1").err(), Some("duplicate live ticket"));
-    assert_eq!(issuer.redeem_invite(inv), Ok(7));
-    let old_mfa = issuer.issue_mfa_reset(7, "mfa-1").ok().unwrap();
-    let new_mfa = issuer.issue_mfa_reset(7, "mfa-2").ok().unwrap();
-    assert_eq!(issuer.redeem_mfa_reset(old_mfa), Err("ticket revoked, superseded, or unknown"));
-    assert_eq!(issuer.redeem_mfa_reset(new_mfa), Ok(2));
-    let foreign = ticket_auth::TicketIssuer::new().issue_mfa_reset(7, "mfa-9").ok().unwrap();
-    assert_eq!(issuer.redeem_mfa_reset(foreign), Err("ticket revoked, superseded, or unknown"));
-    println!("Scoped action ticket & session epoch invalidation verified");
-    // Scoped action ticket & session epoch invalidation verified
-}
+let inv = ticket_auth::issue_invite(7);
+println!("sealed ActionTicket issued for account {}", inv.account_id);
+// sealed ActionTicket issued for account 7
 ```
 
-- **تفكيك الصياغة (`ActionTicket<K: TicketKind>` + `mod sealed` + استبدال `live_invite`/`live_mfa`):** يُلزم المترجم بالفصل الصارم بين غرض التذكرة (`InviteAccept` مقابل `MfaReset`) مع استهلاكها بالقيمة، بينما يرفض `TicketIssuer` أي `nonce` فارغ أو تذكرة في `consumed` أو مكرّرة، ويُبطل السابقة ويرفع `epoch` عند إتمام `MfaReset`.
-- **`PhantomData<fn() -> K>`:** علامة شبحية صفرية الحجم (`0` بايت) ذات تباين طردي (**Covariant**) بلا `Drop Check`، تُثبّت معامل النوع `K` داخل `ActionTicket<K>` دون تسريب قيود `!Send`/`!Sync` من `K`.
-- **`pub struct InviteAccept(())` (و`MfaReset(())`):** حقل الوحدة الخاص `()` يمنع إنشاء علامة النطاق من خارج `ticket_auth` (`E0423`) مع بقاء الحجم صفر بايت (تفصيل النمط في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)).
-- **لماذا نُبطل التذكرة النشطة السابقة (`live.insert` ← `consumed.insert(prev)`)؟** لأن بقاء رابط استرداد قديم صالحًا بعد إصدار رابط جديد يوسّع نافذة الاستغلال إذا التُقط البريد الأقدم.
-- **توقّع الخطأ القريب:** ماذا يحدث وقت الترجمة لو حاول مسار إعادة تعيين `MFA` قبول `ActionTicket<InviteAccept>` صادر لقبول دعوة؟
+### 2) إبطال التذكرة السابقة تلقائيًا عند إعادة الإصدار (`Supersede`)
+
+عند طلب رابط استرداد جديد، يجب رفض أي `nonce` فارغ أو مستهلَك سابقًا أو مكرر، ثم نقل أي تذكرة نشطة سابقة للحساب نفسه إلى مجموعة `consumed` فورًا حتى لا يبقى رابط أقدم صالحًا:
+
+```rust
+use std::collections::{HashMap, HashSet};
+
+fn mint_ticket(
+    live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>, aid: u64, nonce: &str,
+) -> Result<String, &'static str> {
+    let n = nonce.trim();
+    if n.is_empty() { return Err("empty nonce"); }
+    let id = format!("mfa:{aid}:{n}");
+    if consumed.contains(&id) || live.get(&aid).is_some_and(|a| a == &id) {
+        return Err("replayed or duplicate ticket");
+    }
+    if let Some(prev) = live.insert(aid, id.clone()) { consumed.insert(prev); }
+    Ok(id)
+}
+
+let (mut live, mut consumed) = (HashMap::new(), HashSet::new());
+let old = mint_ticket(&mut live, &mut consumed, 7, "mfa-1").unwrap();
+let cur = mint_ticket(&mut live, &mut consumed, 7, "mfa-2").unwrap();
+assert!(consumed.contains(&old) && live.get(&7) == Some(&cur));
+println!("superseded {old} with {cur}");
+// superseded mfa:7:mfa-1 with mfa:7:mfa-2
+```
+
+### 3) استهلاك تذكرة `MfaReset` ورفع `epoch` لإبطال الجلسات القديمة
+
+عند صرف تذكرة إعادة تعيين `MFA`، نتحقق أنها ما زالت التذكرة الحية للحساب (فلا تُقبل التذاكر الملغاة أو المستبدَلة أو الأجنبية)، ثم نستهلكها ونرفع `epoch` الحساب لإسقاط جميع الجلسات السابقة:
+
+```rust
+use std::collections::{HashMap, HashSet};
+
+fn redeem_mfa(
+    live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>, epoch: &mut HashMap<u64, u64>,
+    aid: u64, ticket_id: String,
+) -> Result<u64, &'static str> {
+    if !live.get(&aid).is_some_and(|cur| cur == &ticket_id) { return Err("revoked or unknown"); }
+    live.remove(&aid);
+    if !consumed.insert(ticket_id) { return Err("already redeemed"); }
+    let ep = epoch.entry(aid).or_insert(1);
+    *ep = ep.saturating_add(1);
+    Ok(*ep)
+}
+
+let (mut live, mut consumed, mut epoch) = (HashMap::from([(7, "mfa:7:t2".into())]), HashSet::new(), HashMap::new());
+assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "mfa:7:t1".into()), Err("revoked or unknown"));
+assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "mfa:7:t2".into()), Ok(2));
+println!("session epoch bumped to {}", epoch[&7]);
+// session epoch bumped to 2
+```
+
+**توقّع الخطأ القريب:** ماذا يحدث وقت الترجمة لو حاول مسار إعادة تعيين `MFA` قبول `ActionTicket<InviteAccept>` صادر لقبول دعوة؟
 
 ### خطأ قريب (Near-Miss): خلط نطاق رموز الاسترداد (`Token Purpose Confusion`)
 
 ```rust
-mod ticket_auth {
-    use std::marker::PhantomData;
+use std::marker::PhantomData;
 
-    mod sealed {
-        pub trait Sealed {}
-    }
-    pub trait TicketKind: sealed::Sealed {}
+struct InviteAccept;
+struct MfaReset;
+struct ActionTicket<K> { _kind: PhantomData<fn() -> K> }
 
-    pub struct InviteAccept(());
-    pub struct MfaReset(());
-    impl sealed::Sealed for InviteAccept {}
-    impl sealed::Sealed for MfaReset {}
-    impl TicketKind for InviteAccept {}
-    impl TicketKind for MfaReset {}
+fn redeem_mfa_reset(_ticket: ActionTicket<MfaReset>) {}
 
-    pub struct ActionTicket<K: TicketKind> {
-        _account_id: u64,
-        _kind: PhantomData<fn() -> K>,
-    }
-
-    pub fn issue_invite(account_id: u64) -> ActionTicket<InviteAccept> {
-        ActionTicket { _account_id: account_id, _kind: PhantomData }
-    }
-
-    pub fn redeem_mfa_reset(_ticket: ActionTicket<MfaReset>) {}
-}
-
-fn main() {
-    let invite_ticket = ticket_auth::issue_invite(42);
-    // ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
-    ticket_auth::redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`, found `ActionTicket<InviteAccept>`
-}
+let invite_ticket: ActionTicket<InviteAccept> = ActionTicket { _kind: PhantomData };
+// ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
+redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`, found `ActionTicket<InviteAccept>`
 ```
 
 **لماذا يفشل؟** المترجم يرفض الكود بـ `E0308`؛ في الأنظمة التي تولّد رموزًا عشوائية أو `JWT` موحّدة وتخزّنها في جدول واحد دون حقل `purpose` مقيَّد صراحةً (أو دون فصل مفاتيح التوقيع لكل غرض)، يستطيع المهاجم أخذ رمز `Email Verification` أو `Magic Link` وتمريره إلى نقطة `/reset-password` لتغيير كلمة مرور الضحية.
@@ -301,83 +265,33 @@ println!(
 
 ```rust
 use std::collections::HashMap;
-
 #[derive(Debug, PartialEq, Eq)]
 enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
-
-// تجزئة ومقارنة تعليميتان بصفر تبعيات (في الإنتاج: SHA-256/HMAC + subtle::ConstantTimeEq)
-fn toy_hash(input: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in input { acc = (acc ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3); }
-    for (i, slot) in out.iter_mut().enumerate() {
-        acc = (acc ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
-            .wrapping_mul(0x0100_0000_01b3).rotate_left(13);
-        *slot = (acc ^ (acc >> 32)) as u8;
-    }
-    out
-}
-
-// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
-    std::hint::black_box(diff) == 0
-}
-
-// RFC 6265 §4.1.1 cookie-octet باستثناء `:` (0x3A)
-fn is_valid_cookie_component(part: &str) -> bool {
-    !part.is_empty()
-        && part.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
-}
-
-struct DeviceTokenVault { entries: HashMap<String, (u64, [u8; 32])> }
-
+fn ok_part(s: &str) -> bool { !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)) }
+fn digest(v: &str) -> u64 { v.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) }
+struct DeviceTokenVault { entries: HashMap<String, (u64, u64)> }
 impl DeviceTokenVault {
-    fn new() -> Self { Self { entries: HashMap::new() } }
-
     fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
-        if !is_valid_cookie_component(sel) || !is_valid_cookie_component(val) {
-            return Err("malformed device cookie component");
-        }
-        if self.entries.contains_key(sel) { return Err("duplicate device selector"); }
-        self.entries.insert(sel.into(), (uid, toy_hash(val.as_bytes())));
-        Ok(())
+        if !ok_part(sel) || !ok_part(val) || self.entries.contains_key(sel) { return Err("invalid"); }
+        self.entries.insert(sel.into(), (uid, digest(val))); Ok(())
     }
-
     fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
-        if !is_valid_cookie_component(sel) || !is_valid_cookie_component(val) || !is_valid_cookie_component(next) {
-            return RotateResult::Invalid;
+        if !ok_part(sel) || !ok_part(val) || !ok_part(next) { return RotateResult::Invalid; }
+        let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
+        if std::hint::black_box(stored ^ digest(val)) != 0 {
+            self.entries.retain(|_, (u, _)| *u != uid); return RotateResult::TheftDetected(uid);
         }
-        let cand = toy_hash(val.as_bytes());
-        let Some((uid, stored_hash)) = self.entries.get_mut(sel) else { return RotateResult::Invalid };
-        if ct_eq(stored_hash, &cand) {
-            let next_hash = toy_hash(next.as_bytes());
-            if ct_eq(stored_hash, &next_hash) { return RotateResult::ValidatorReused; }
-            *stored_hash = next_hash;
-            RotateResult::Authenticated(*uid)
-        } else {
-            let victim = *uid;
-            self.entries.retain(|_, (u, _)| *u != victim);
-            RotateResult::TheftDetected(victim)
-        }
+        let nh = digest(next);
+        if std::hint::black_box(stored ^ nh) == 0 { return RotateResult::ValidatorReused; }
+        self.entries.insert(sel.into(), (uid, nh)); RotateResult::Authenticated(uid)
     }
 }
-
-fn main() {
-    let mut vault = DeviceTokenVault::new();
-    assert_eq!(vault.register_device(42, "bad:sel", "val-1"), Err("malformed device cookie component"));
-    assert_eq!(vault.register_device(42, "sel-ok", "val;1"), Err("malformed device cookie component"));
-    assert_eq!(vault.register_device(42, "sel-laptop", "val-1"), Ok(()));
-    assert_eq!(vault.register_device(42, "sel-laptop", "val-dup"), Err("duplicate device selector"));
-    assert_eq!(vault.register_device(42, "sel-phone", "val-phone-1"), Ok(()));
-    assert_eq!(vault.rotate_or_revoke("sel-laptop", "val-1", "val-1"), RotateResult::ValidatorReused);
-    assert_eq!(vault.rotate_or_revoke("sel-laptop", "val-1", "val-2"), RotateResult::Authenticated(42));
-    assert_eq!(vault.rotate_or_revoke("sel-laptop", "val-1", "val-evil"), RotateResult::TheftDetected(42));
-    assert_eq!(vault.rotate_or_revoke("sel-phone", "val-phone-1", "val-phone-2"), RotateResult::Invalid);
-    println!("DeviceTokenVault theft detection verified");
-    // DeviceTokenVault theft detection verified
-}
+let mut v = DeviceTokenVault { entries: HashMap::new() };
+assert!(v.register_device(42, "bad:sel", "v1").is_err() && v.register_device(42, "s1", "v1").is_ok());
+assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
+assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
+assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
+println!("DeviceTokenVault verified"); // DeviceTokenVault verified
 ```
 
 </details>

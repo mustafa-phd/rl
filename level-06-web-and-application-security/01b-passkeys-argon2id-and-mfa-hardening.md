@@ -12,7 +12,7 @@
 
 ## لماذا يُحرق تحدّي `WebAuthn` ذرّيًا قبل فحص `origin` و`UP`/`UV`؟
 
-لو قرأ الخادم التحدّي ثم فحص `origin` ثم حذفه لاحقًا، لتمكّن طلبان متزامنان من تمرير التحدّي نفسه (`Concurrent Replay`)، ولتمكّن المهاجم من إعادة تجربة التحدّي بعد فشل الأصل. لذلك نستهلك التحدّي **أولًا** بعملية حذف ذرّية (`HashMap::remove` هنا، و`GETDEL` أو `DELETE ... RETURNING` في الإنتاج):
+لو قرأ الخادم التحدّي ثم فحص `origin` ثم حذفه لاحقًا، لتمكّن طلبان متزامنان من تمرير التحدّي نفسه (`Concurrent Replay`)، ولتمكّن المهاجم من إعادة تجربة التحدّي بعد فشل الأصل. لذلك نستهلك التحدّي **أولًا** بعملية حذف ذرّية (`HashSet::remove` هنا، و`GETDEL` أو `DELETE ... RETURNING` في الإنتاج):
 
 ```rust
 use std::collections::HashSet;
@@ -24,252 +24,162 @@ fn burn_challenge(pending: &mut HashSet<&'static str>, ch: &str) -> Result<(), &
 
 let mut pending = HashSet::from(["ch-1"]);
 assert_eq!(burn_challenge(&mut pending, "ch-1"), Ok(()));
-assert!(burn_challenge(&mut pending, "ch-1").is_err()); // محترق فور أول استخدام
+assert!(burn_challenge(&mut pending, "ch-1").is_err());
+println!("challenge burned on first use");
+// challenge burned on first use
 ```
 
-## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
+## مثال عملي
 
-نقسّم منظومة المصادقة الحديثة إلى خطوتين متدرجتين لـ `WebAuthn` (استهلاك التحدّي وفحص الأصل/الأعلام، ثم كشف استنساخ `signCount` وتجميد المفتاح)، يليهما حارس `TOTP` وتجزئة `Argon2id + Pepper`:
+بعد حرق التحدّي ذرّيًا، يمرّ تأكيد `WebAuthn` بثلاث بوابات متتابعة قبل فتح الجلسة: مطابقة الأصل و`rpIdHash` بزمن ثابت، فرض أعلام حضور وتحقق المستخدم (`UP`/`UV`) من سياسة الخادم، وكشف استنساخ المفتاح عبر `signCount`.
 
-### 1) استهلاك التحدّي ذرّيًا وفحص الأصل و`rpIdHash` و`UP`/`UV` في `WebAuthn`
+### 1) مطابقة `origin` و`rpIdHash` بزمن ثابت (`ct_eq_32`)
+
+لماذا نتحقق من `origin` و`rpIdHash` معًا؟ لأن `origin` يثبت النطاق الحقيقي في المتصفح ضد التصيّد (`Evilginx`)، و`rpIdHash` (`SHA-256(rpId)`) يثبت أن المفتاح وقّع لنطاقنا بالذات. ونقارن `rpIdHash` بزمن ثابت لمنع تسريب البايتات المطابقة بالتوقيت (وفي الإنتاج نستخدم `subtle::ConstantTimeEq`):
 
 ```rust
-use std::collections::HashMap;
-
-const FLAG_UP: u8 = 0x01; // User Presence (Bit 0)
-const FLAG_UV: u8 = 0x04; // User Verification (Bit 2)
-
-// مقارنة تعليمية ثابتة الزمن لـ rpIdHash بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
     std::hint::black_box(diff) == 0
 }
 
-struct PendingChallenge {
-    expected_user_id: u64,
-    require_uv: bool,
-}
-
-// مدخلات العميل فقط؛ سياسة الخادم (require_uv و expected_user_id) لا تُقرأ من العميل أبدًا
-struct AssertionHeader<'a> {
-    claimed_user_id: u64,
-    origin: &'a str,
-    rp_id_hash: [u8; 32],
-    challenge: &'a str,
-    flags: u8,
-}
-
-struct ChallengeGate {
-    expected_origin: String,
-    expected_rp_id_hash: [u8; 32],
-    pending: HashMap<String, PendingChallenge>,
-}
-
-impl ChallengeGate {
-    fn issue(&mut self, challenge: &str, expected_user_id: u64, require_uv: bool) {
-        self.pending.insert(challenge.into(), PendingChallenge { expected_user_id, require_uv });
-    }
-
-    fn verify_and_burn(&mut self, input: &AssertionHeader<'_>) -> Result<u64, &'static str> {
-        // استهلاك التحدّي ذرّيًا أولًا (قبل origin/rpIdHash) لمنع Replay وإحراقه عند أي فشل
-        let pending = self.pending.remove(input.challenge).ok_or("unknown or replayed challenge")?;
-        if input.origin != self.expected_origin { return Err("origin mismatch"); }
-        if !ct_eq_32(&input.rp_id_hash, &self.expected_rp_id_hash) { return Err("rpIdHash mismatch"); }
-        if (input.flags & FLAG_UP) == 0 { return Err("user presence (UP) flag missing"); }
-        if pending.require_uv && (input.flags & FLAG_UV) == 0 {
-            return Err("user verification (UV) required");
-        }
-        if input.claimed_user_id != pending.expected_user_id {
-            return Err("credential does not belong to claimed account");
-        }
-        Ok(pending.expected_user_id)
-    }
-}
-
-fn main() {
-    let rp_hash = [0xAB; 32];
-    let mut gate = ChallengeGate {
-        expected_origin: "https://auth.example.com".into(),
-        expected_rp_id_hash: rp_hash,
-        pending: HashMap::new(),
-    };
-    gate.issue("ch-1", 7, true);
-    let ok = AssertionHeader {
-        claimed_user_id: 7, origin: "https://auth.example.com",
-        rp_id_hash: rp_hash, challenge: "ch-1", flags: FLAG_UP | FLAG_UV,
-    };
-    assert_eq!(gate.verify_and_burn(&ok), Ok(7));
-    assert_eq!(gate.verify_and_burn(&ok), Err("unknown or replayed challenge"));
-
-    // فشل origin يُحرق التحدّي فورًا فلا يُعاد استخدامه لاحقًا
-    gate.issue("ch-2", 7, true);
-    let bad_origin = AssertionHeader { origin: "https://evil.example", challenge: "ch-2", ..ok };
-    assert_eq!(gate.verify_and_burn(&bad_origin), Err("origin mismatch"));
-    assert_eq!(gate.verify_and_burn(&AssertionHeader { challenge: "ch-2", ..ok }), Err("unknown or replayed challenge"));
-    println!("WebAuthn challenge burn & origin/UV gate passed");
-    // WebAuthn challenge burn & origin/UV gate passed
-}
-```
-
-- **تفكيك الصياغة (`pending.remove` أولًا + `PendingChallenge`):** حذف التحدّي ذرّيًا **قبل** فحص `origin` و`rpIdHash` (في الإنتاج عبر `GETDEL` في Redis أو `DELETE ... RETURNING` في قاعدة البيانات) يحرقه فور أول محاولة ويمنع سباقات إعادة الإرسال المتوازية (`Concurrent Replay`)، كما يُبقي `expected_user_id` وسياسة `require_uv` على الخادم بدل الثقة بمدخلات العميل.
-- **مقارنة `rpIdHash` بثبات الزمن (`ct_eq_32`):** تمنع تسريب بايتات مطابقة تجزئة النطاق عبر فروق التوقيت (وتُستبدل بـ `subtle::ConstantTimeEq` في الإنتاج).
-- **حدود المثال المدمج (`std` فقط) مقابل الحزمة المرجعية:** يعزل المقطع أعلاه بوابات التحدّي والأصل وتجزئة النطاق وأعلام `FLAG_UP`/`FLAG_UV` دون تبعيات خارجية؛ أما التحقق التشفيري الكامل من توقيع Ed25519 على `authenticator_data || SHA-256(client_data_json)` وتخزين `public_key` المُحقَّق في `StoredPasskey` فيعمل في [`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs).
-- **لماذا لا يكفي التحقق من التحدّي وحده؟** إذا استنسخ مهاجم مفتاحًا عتاديًا واستخدمه بتحدٍّ جديد شرعي، فلن يكشفه `ChallengeGate`؛ هنا يأتي دور تتبّع `signCount` في الخطوة التالية.
-
-### 2) كشف استنساخ المفتاح عبر `signCount` وتجميده مع استثناء `Passkeys` المتزامنة
-
-```rust
-use std::collections::HashMap;
-
-struct StoredPasskey {
-    owner_user_id: u64,
-    last_sign_count: u32,
-    is_synced_passkey: bool,
-    frozen: bool,
-}
-
-fn verify_credential_state(
-    creds: &mut HashMap<&'static str, StoredPasskey>,
-    cred_id: &str,
-    expected_user_id: u64,
-    sign_count: u32,
-) -> Result<(), &'static str> {
-    let stored = creds.get_mut(cred_id).ok_or("unknown credential")?;
-    if stored.frozen { return Err("credential is frozen due to suspected cloning"); }
-    if stored.owner_user_id != expected_user_id {
-        return Err("credential does not belong to claimed account");
-    }
-    // استثناء مفاتيح Passkeys المتزامنة التي تُبقي signCount == 0 دائمًا
-    if stored.is_synced_passkey && stored.last_sign_count == 0 && sign_count == 0 {
-        return Ok(());
-    }
-    if sign_count <= stored.last_sign_count {
-        stored.frozen = true; // تجميد المفتاح فورًا عند اشتباه الاستنساخ
-        return Err("cloned authenticator suspected (signCount did not advance)");
-    }
-    stored.last_sign_count = sign_count;
+fn check_origin_and_rp(origin: &str, expected: &str, rp: &[u8; 32], exp_rp: &[u8; 32]) -> Result<(), &'static str> {
+    if origin != expected { return Err("origin mismatch"); }
+    if !ct_eq_32(rp, exp_rp) { return Err("rpIdHash mismatch"); }
     Ok(())
 }
 
-fn main() {
-    let mut creds = HashMap::from([
-        ("cred-hw-1", StoredPasskey { owner_user_id: 7, last_sign_count: 10, is_synced_passkey: false, frozen: false }),
-        ("cred-sync", StoredPasskey { owner_user_id: 7, last_sign_count: 0, is_synced_passkey: true, frozen: false }),
-    ]);
-
-    assert_eq!(verify_credential_state(&mut creds, "cred-sync", 7, 0), Ok(()));
-    assert_eq!(verify_credential_state(&mut creds, "cred-hw-1", 7, 11), Ok(()));
-    // عدم تقدّم signCount يجمّد المفتاح نهائيًا حتى لو جاء تأكيد لاحق بعدّاد أعلى
-    assert_eq!(
-        verify_credential_state(&mut creds, "cred-hw-1", 7, 11),
-        Err("cloned authenticator suspected (signCount did not advance)")
-    );
-    assert_eq!(
-        verify_credential_state(&mut creds, "cred-hw-1", 7, 12),
-        Err("credential is frozen due to suspected cloning")
-    );
-    println!("WebAuthn signCount freeze & synced passkey check passed");
-    // WebAuthn signCount freeze & synced passkey check passed
-}
+let rp = [0xAB; 32];
+assert_eq!(check_origin_and_rp("https://auth.example.com", "https://auth.example.com", &rp, &rp), Ok(()));
+assert!(check_origin_and_rp("https://evil.example", "https://auth.example.com", &rp, &rp).is_err());
+println!("origin and rpIdHash verified");
+// origin and rpIdHash verified
 ```
 
-### 3) حارس منع إعادة استخدام `TOTP` وتقييد نافذة انحراف الساعة
+### 2) فرض أعلام `UP`/`UV` وربط المالك من سياسة الخادم لا من العميل
 
-**نقطة فحص بين `WebAuthn` و`TOTP`:**
-- **التوقيع قبل تعديل `signCount` والتجميد:** في التنفيذ الإنتاجي (`webauthn.rs`) يتحقق الخادم من توقيع `Ed25519` على `authenticatorData || SHA-256(clientDataJSON)` **قبل** تحديث `last_sign_count` أو ضبط `frozen = true`؛ هكذا يُحرق التحدّي عند التوقيع المزوّر دون تمكين مهاجم من تجميد مفتاح الضحية.
-- **ثبات التجميد (`stored.frozen = true`):** بمجرد فشل تقدّم `signCount` لمفتاح عتادي، يبقى المفتاح مجمَّدًا نهائيًا حتى لو وصل تأكيد لاحق بعدّاد أعلى (`12`) إلى أن يتدخل المستخدم لإلغائه وإعادة التسجيل.
-- **استثناء `Passkeys` المتزامنة:** المفاتيح المتزامنة سحابيًا (iCloud/Google Password Manager) تُبقي `signCount == 0` دائمًا ولا تُجمَّد عند `0 -> 0`.
-- **ماذا عن عامل `TOTP` الاحتياطي؟** يحتاج كل جهاز تتبّع آخر خطوة زمنية مقبولة (`slot > prev` في `OtpWindowTracker::record_slot` عبر `high_water_slot`) لمنع إعادة استخدام رمز واحد خلال نافذة الـ 30 ثانية، مع تقييد `skew` لمنع تسميم الحالة.
+يُبقي الخادم `expected_user_id` وسياسة `require_uv` مخزَّنتين بجانب التحدّي المحترق (`PendingChallenge`) ولا يثق أبدًا بما يرسله العميل؛ وعندما تطلب العملية مصادقة قوية (`require_uv = true`) نرفض أي تأكيد يحمل لمسة زر فقط (`FLAG_UP = 0x01`) دون بصمة أو `PIN` (`FLAG_UV = 0x04`):
 
 ```rust
-use std::collections::HashMap;
+const FLAG_UP: u8 = 0x01; // User Presence (Bit 0)
+const FLAG_UV: u8 = 0x04; // User Verification (Bit 2)
 
-struct OtpWindowTracker {
-    high_water_slot: HashMap<&'static str, u64>,
+fn verify_flags_and_owner(flags: u8, require_uv: bool, claimed_uid: u64, expected_uid: u64) -> Result<(), &'static str> {
+    if (flags & FLAG_UP) == 0 { return Err("UP missing"); }
+    if require_uv && (flags & FLAG_UV) == 0 { return Err("UV required"); }
+    if claimed_uid != expected_uid { return Err("owner mismatch"); }
+    Ok(())
 }
 
-impl OtpWindowTracker {
-    fn new() -> Self { Self { high_water_slot: HashMap::new() } }
+assert_eq!(verify_flags_and_owner(FLAG_UP | FLAG_UV, true, 7, 7), Ok(()));
+assert_eq!(verify_flags_and_owner(FLAG_UP, true, 7, 7), Err("UV required"));
+println!("UP/UV and owner gate verified");
+// UP/UV and owner gate verified
+```
 
-    fn record_slot(
-        &mut self,
-        device_id: &'static str,
-        slot: u64,
-        now_slot: u64,
-        skew: u64,
-    ) -> Result<(), &'static str> {
-        let min_slot = now_slot.saturating_sub(skew);
-        let max_slot = now_slot.saturating_add(skew);
-        if slot < min_slot || slot > max_slot {
-            return Err("OTP slot outside allowed clock skew");
+> **حدود المثال المدمج (`std` فقط):** يعزل المقطعان أعلاه بوابات التحدّي والأصل والأعلام؛ أما التحقق التشفيري الكامل من توقيع Ed25519 على بيانات المصادقة فيعمل في [`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) ويُنفَّذ دائمًا **قبل** تعديل عدّاد التوقيع أو تجميد المفتاح.
+
+### 3) كشف استنساخ المفتاح عبر `signCount` مع استثناء `Passkeys` المتزامنة
+
+بعد اجتياز بوابات التحدّي والأصل والأعلام، ننتقل إلى حماية المفتاح نفسه ضد الاستنساخ العتادي.
+
+إذا استنسخ مهاجم مفتاحًا عتاديًا (`YubiKey`) واستخدمه بتحدٍّ جديد، يكشفه عدّاد التوقيع **`signCount`** لأنه لا يتقدّم عن آخر قيمة مخزَّنة فنجمّد المفتاح نهائيًا (`frozen = true`).
+
+في المقابل، تُبقي مفاتيح **`Passkeys` المتزامنة سحابيًا** (iCloud/Google) العدّاد عند `0` دائمًا، لذا نستثني حالة `0 -> 0` للمفاتيح المتزامنة فقط:
+
+```rust
+struct Passkey { last_count: u32, is_synced: bool, frozen: bool }
+
+impl Passkey {
+    fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
+        if self.frozen { return Err("frozen"); }
+        if self.is_synced && self.last_count == 0 && incoming == 0 { return Ok(()); }
+        if incoming <= self.last_count {
+            self.frozen = true;
+            return Err("cloned suspected");
         }
-        if let Some(&prev) = self.high_water_slot.get(device_id) {
-            if slot <= prev {
-                return Err("OTP replay within same or older window");
-            }
-        }
-        self.high_water_slot.insert(device_id, slot);
+        self.last_count = incoming;
         Ok(())
     }
 }
 
-fn main() {
-    let mut tracker = OtpWindowTracker::new();
-    assert_eq!(tracker.record_slot("dev-a", 58_000_100, 58_000_100, 1), Ok(()));
-    assert_eq!(
-        tracker.record_slot("dev-a", 58_000_100, 58_000_100, 1),
-        Err("OTP replay within same or older window")
-    );
-    // رفض نافذة مستقبلية بعيدة يمنع تسميم high_water_slot وقفل الجهاز
-    assert_eq!(
-        tracker.record_slot("dev-a", 58_000_110, 58_000_100, 1),
-        Err("OTP slot outside allowed clock skew")
-    );
-    assert_eq!(tracker.record_slot("dev-a", 58_000_101, 58_000_100, 1), Ok(()));
-    println!("OTP window tracker verified");
-    // OTP window tracker verified
-}
+let mut hw = Passkey { last_count: 10, is_synced: false, frozen: false };
+assert_eq!(hw.check_counter(11), Ok(()));
+assert_eq!(hw.check_counter(11), Err("cloned suspected"));
+assert_eq!(hw.check_counter(12), Err("frozen")); // يبقى مجمَّدًا حتى لو وصل عدّاد أعلى
+println!("signCount clone-freeze verified");
+// signCount clone-freeze verified
 ```
 
-### 4) تجزئة `Argon2id` مع `Pepper` وتحييد التوقيت (`User Enumeration`)
+### 4) حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة
 
-**ثوابت الانتقال من `TOTP` إلى تخزين كلمات المرور (`Argon2id`):**
-- **منع قفل الضحية بتسميم `high_water_slot`:** رفض `slot` خارج `[now_slot - skew, now_slot + skew]` في `OtpWindowTracker::record_slot` يمنع مهاجمًا من تمرير خطوة مستقبلية تقفل تسجيل دخول المستخدم لاحقًا (راجع الاختبارات الكاملة في [`tests/modern_auth_integration.rs`](../examples/level-06-web-security/tests/modern_auth_integration.rs)).
-- **دور `Pepper` قبل `Argon2id`:** حساب `HMAC-SHA256(pepper_key, password)` بمفتاح محفوظ في `KMS/HSM` يفصل سرّ التطبيق عن نسخة قاعدة البيانات المسرَّبة.
-- **معادلة التوقيت (`Dummy Hash`):** تشغيل `Argon2id` دائمًا حتى عند غياب الحساب (`stored_phc.unwrap_or(dummy_phc)`) يسدّ ثغرة `User Enumeration` الزمنية؛ وفي الإنتاج تُفحص أول 5 أحرف فقط من `SHA-1` أمام واجهة `HIBP` دون إرسال كلمة المرور.
+في عامل `TOTP` الاحتياطي، يبقى الرمز صالحًا 30 ثانية (وأكثر مع انحراف الساعة `skew`). لمنع إعادة استخدامه دون تمكين مهاجم من قفل الضحية بتمرير خطوة مستقبلية بعيدة، نحصر `slot` أولًا داخل النطاق المشبَع `[now_slot - skew, now_slot + skew]` ثم نشترط `slot > prev`:
+
+```rust
+use std::collections::HashMap;
+
+fn record_totp_slot(
+    high_water: &mut HashMap<&'static str, u64>, dev: &'static str, slot: u64, now: u64, skew: u64,
+) -> Result<(), &'static str> {
+    if slot < now.saturating_sub(skew) || slot > now.saturating_add(skew) {
+        return Err("slot outside clock skew");
+    }
+    if high_water.get(dev).is_some_and(|&prev| slot <= prev) {
+        return Err("TOTP replay");
+    }
+    high_water.insert(dev, slot);
+    Ok(())
+}
+
+let mut hw = HashMap::new();
+assert_eq!(record_totp_slot(&mut hw, "dev-a", 100, 100, 1), Ok(()));
+assert_eq!(record_totp_slot(&mut hw, "dev-a", 100, 100, 1), Err("TOTP replay"));
+assert_eq!(record_totp_slot(&mut hw, "dev-a", 110, 100, 1), Err("slot outside clock skew"));
+println!("TOTP high-water guard verified");
+// TOTP high-water guard verified
+```
+
+### 5) تجزئة `Argon2id` مع `Pepper` وتحييد التوقيت (`Dummy Hash`)
+
+لحماية كلمات المرور حتى عند تسريب نسخة كاملة من قاعدة البيانات، نطبّق سرًّا خارج القاعدة (**`Pepper`** محفوظًا في `KMS/HSM`) عبر `HMAC-SHA256` قبل تمرير الناتج إلى **`Argon2id`** بمعاملات OWASP الدنيا (`m = 19_456 KiB`، `t = 2`، `p = 1`، `Version::V0x13`):
 
 ```rust,ignore
 // [خارجي: يتطلب argon2 و hmac و sha2]
-use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
-use argon2::password_hash::SaltString;
+use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version, password_hash::SaltString};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
 fn apply_pepper(password: &[u8], pepper_key: &[u8]) -> [u8; 32] {
-    // ✅ تطبيق Pepper عبر HMAC-SHA256 بمفتاح مخزَّن في KMS/HSM قبل Argon2id
     let mut mac = HmacSha256::new_from_slice(pepper_key).expect("valid key");
     mac.update(password);
     mac.finalize().into_bytes().into()
 }
 
 fn hash_password_argon2id(password: &str, pepper_key: &[u8], salt: &SaltString) -> String {
-    // توصية OWASP الدنيا: m=19 MiB (19456 KiB), t=2, p=1 (أو m=46 MiB, t=1, p=1)
     let params = Params::new(19_456, 2, 1, Some(32)).expect("valid argon2 params");
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let peppered = apply_pepper(password.as_bytes(), pepper_key);
     argon2.hash_password(&peppered, salt).expect("hash").to_string()
 }
+```
+
+عند تسجيل الدخول، إذا غاب الحساب وعاد الخادم فورًا خلال `2 ms` بينما يستغرق الحساب الموجود `120 ms`، يكشف المهاجم قائمة الحسابات الصحيحة (**`User Enumeration`**). لذلك نُشغّل `verify_password` دائمًا على `dummy_phc` عند غياب الحساب ونُقيّم `stored_phc.is_some() && ok` بعد انتهاء التحقق.
+
+> **ثابت تطابق المعاملات الإلزامي لـ `dummy_phc`:** يجب توليد `dummy_phc` مسبقًا بـ **نفس معاملات `Argon2id` بالضبط `(m, t, p, version)`** المستخدمة في تجزئات المستخدمين الحقيقيين (مثل `m=19456, t=2, p=1, v=19`)؛ لأن `Argon2::default().verify_password` يقرأ المعاملات من سلسلة `PHC` نفسها، وأي اختلاف في `(m, t, p, version)` بين `dummy_phc` والتجزئات الحقيقية يُعيد فتح قناة التوقيت الجانبية فورًا!
+
+```rust,ignore
+// [خارجي: يتطلب argon2]
+use argon2::{Argon2, PasswordHash, PasswordVerifier};
 
 fn verify_login_equalized(
     stored_phc: Option<&str>,
-    dummy_phc: &str,
+    dummy_phc: &str, // يجب توليده بنفس معاملات Argon2id (m, t, p, version) للمستخدمين الحقيقيين تمامًا
     candidate_password: &str,
     pepper_key: &[u8],
 ) -> bool {
-    // ✅ حساب Argon2id دائمًا (حتى لو لم يوجد المستخدم) لمعادلة زمن الاستجابة ومنع User Enumeration
     let target_phc = stored_phc.unwrap_or(dummy_phc);
     let parsed = PasswordHash::new(target_phc).expect("valid phc");
     let peppered = apply_pepper(candidate_password.as_bytes(), pepper_key);
@@ -278,10 +188,7 @@ fn verify_login_equalized(
 }
 ```
 
-**نقطة فحص قبل الخطأ القريب:**
-- **معاملات `OWASP` الدنيا لـ `Argon2id`:** ضبط `m = 19 MiB` و`t = 2` و`p = 1` (مع `Version::V0x13`) يرفع كلفة الهجوم بـ `GPU`/`ASIC` مع زمن تحقق مقبول للخادم.
-- **ترتيب التقييم بلا قصر دائرة:** إرجاع `stored_phc.is_some() && ok` بعد انتهاء `verify_password` يضمن أن المسار غير الموجود يدفع نفس تكلفة `Argon2id` تمامًا.
-- **توقّع الخطأ القريب:** إذا فحصت الدالة علم حضور المستخدم (`FLAG_UP`) فقط وتجاهلت `require_uv`، ما الأثر الأمني الفوري عند سرقة مفتاح عتادي أو جهاز غير مقفل؟
+**توقّع الخطأ القريب:** إذا فحصت الدالة علم حضور المستخدم (`FLAG_UP`) فقط وتجاهلت `require_uv`، ما الأثر الأمني الفوري عند سرقة مفتاح عتادي أو جهاز غير مقفل؟
 
 ### خطأ قريب (Near-Miss): الاكتفاء بعلم `UP` وإغفال `UV` عند طلب مصادقة قوية
 
@@ -296,10 +203,7 @@ fn accept_sensitive_webauthn_naive(flags: u8, require_uv: bool) -> bool {
 }
 
 let touch_only_flags = FLAG_UP;
-assert!(
-    !accept_sensitive_webauthn_naive(touch_only_flags, true),
-    "Accepted UP-only assertion when UV was required!"
-);
+assert!(!accept_sensitive_webauthn_naive(touch_only_flags, true), "Accepted UP-only assertion!");
 let _ = FLAG_UV;
 ```
 
@@ -316,7 +220,7 @@ let _ = FLAG_UV;
 | ثغرة `WebAuthn` | آلية الاستغلال | الدفاع الصارم على الخادم |
 | --- | --- | --- |
 | **تجاوز `origin` و`rpIdHash`** | إغفال التحقق من `clientDataJSON.origin` أو تجزئة `SHA-256(rpId)` في `authenticatorData` يسمح بإعادة توجيه تأكيد موقع آخر | مقارنة حرفية لـ `origin` ضد قائمة بيضاء ثابتة + مقارنة `rpIdHash == SHA-256(expected_rp_id)` بزمن ثابت |
-| **إغفال التحقق من التوقيع التشفيري** | قبول تأكيد `WebAuthn` بناءً على مطابقة `challenge`/`origin`/`rpIdHash` دون فحص توقيع المفتاح العام يتيح لأي مهاجم تزوير الدخول بمجرد معرفة المعرّفات | التحقق الصارم من توقيع `Ed25519` (`verify_strict`) على `authenticatorData || SHA-256(clientDataJSON)` بمفتاح `StoredPasskey` المسجَّل (ورفض المفاتيح الضعيفة/غير القانونية عند التسجيل) قبل تعديل `signCount` |
+| **إغفال التحقق من التوقيع التشفيري** | قبول تأكيد `WebAuthn` بناءً على مطابقة `challenge`/`origin`/`rpIdHash` دون فحص توقيع المفتاح العام يتيح لأي مهاجم تزوير الدخول بمجرد معرفة المعرّفات | التحقق الصارم من توقيع `Ed25519` (`verify_strict`) على `authenticatorData || SHA-256(clientDataJSON)` بالمفتاح العام المسجَّل للمستخدم (ورفض المفاتيح الضعيفة/غير القانونية عند التسجيل) قبل تعديل `signCount` |
 | **إعادة استخدام `challenge`** | عدم ربط التحدّي بجلسة وحذفه فور أول تحقق يتيح إعادة إرسال التأكيد (`Assertion Replay`) | توليد تحدّي `CSPRNG` (32 بايت)، TTL قصير (60–120 ثانية)، واستهلاك ذرّي لمرة واحدة (`GETDEL`) |
 | **خلط `UP` مقابل `UV`** | الاكتفاء بعلم `UP` (`0x01`: لمسة زر فقط) بدل `UV` (`0x04`: بصمة/FaceID/PIN) يحوّل الـ Passkey من مصادقة ثنائية (`MFA`) إلى عامل حيازة فقط | إلزام `UV=1` (`userVerification: "required"`) في العمليات الحساسة وتصنيف المصادقة الخالية من `UV` كعامل واحد فقط |
 | **كشف الاستنساخ بـ `signCount` ومفاتيح Passkeys المتزامنة** | تجاهل تراجع أو ثبات `signCount` يُخفي استنساخ مفتاح عتادي (`YubiKey`)؛ بالمقابل، اشتراط التزايد الصارم يكسر **مفاتيح Passkeys المتزامنة سحابيًا** (iCloud/Google Password Manager) التي تُرسل `signCount == 0` دائمًا | للمفاتيح غير المتزامنة (`last_sign_count > 0` أو `sign_count > 0`): افرض `new_count > stored_count` وجمّد المفتاح عند الفشل. لمفاتيح Passkeys المتزامنة (`stored == 0 && new == 0`): اسمح بها مع تتبّع علم `BE`/`BS` (Backup Eligibility/State) |
@@ -408,41 +312,31 @@ println!(
 
 ## تحدي
 
-اكتب هيكل `SprayDetector` في Rust يكتشف هجوم **`Password Spraying`** عندما تتكرر محاولة دخول فاشلة بنفس بصمة كلمة المرور (`password_fp`) عبر `max_distinct_accounts` حسابات مختلفة أو أكثر، واختبره في `main` بإثبات أن محاولتين فاشلتين على نفس الحساب لا تُطلقان إنذار الرشّ بينما 3 حسابات مختلفة بنفس البصمة تُطلقه فورًا.
+اكتب هيكل `SprayDetector` في Rust يكتشف هجوم **`Password Spraying`** عندما تتكرر محاولة دخول فاشلة بنفس بصمة كلمة المرور (`password_fp`) عبر `max_distinct_accounts` حسابات مختلفة أو أكثر، وأثبت أن محاولتين فاشلتين على نفس الحساب لا تُطلقان إنذار الرشّ بينما 3 حسابات مختلفة بنفس البصمة تُطلقه فورًا.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 use std::collections::{HashMap, HashSet};
 
-struct SprayDetector {
-    max_distinct_accounts: usize,
-    accounts_per_password: HashMap<u64, HashSet<u64>>,
-}
+struct SprayDetector { max_accounts: usize, by_fp: HashMap<u64, HashSet<u64>> }
 
 impl SprayDetector {
-    fn new(max_distinct_accounts: usize) -> Self {
-        Self { max_distinct_accounts, accounts_per_password: HashMap::new() }
-    }
-
-    fn record_failed_login(&mut self, user_id: u64, password_fp: u64) -> bool {
-        let targets = self.accounts_per_password.entry(password_fp).or_default();
+    fn new(max_accounts: usize) -> Self { Self { max_accounts, by_fp: HashMap::new() } }
+    fn record_failed(&mut self, user_id: u64, password_fp: u64) -> bool {
+        let targets = self.by_fp.entry(password_fp).or_default();
         targets.insert(user_id);
-        targets.len() >= self.max_distinct_accounts
+        targets.len() >= self.max_accounts
     }
 }
 
-fn main() {
-    let mut detector = SprayDetector::new(3);
-    // محاولتان فاشلتان على نفس الحساب ليستا Password Spraying
-    assert!(!detector.record_failed_login(101, 0xDEAD_BEEF));
-    assert!(!detector.record_failed_login(101, 0xDEAD_BEEF));
-    // تجربة نفس كلمة المرور على 3 حسابات مختلفة تُطلق كشف الرشّ فورًا
-    assert!(!detector.record_failed_login(102, 0xDEAD_BEEF));
-    assert!(detector.record_failed_login(103, 0xDEAD_BEEF));
-    println!("Password spraying detector verified");
-    // Password spraying detector verified
-}
+let mut det = SprayDetector::new(3);
+assert!(!det.record_failed(101, 0xDEAD_BEEF));
+assert!(!det.record_failed(101, 0xDEAD_BEEF)); // نفس الحساب ليس رشًّا
+assert!(!det.record_failed(102, 0xDEAD_BEEF));
+assert!(det.record_failed(103, 0xDEAD_BEEF));  // 3 حسابات مختلفة -> إنذار رشّ
+println!("Password spraying detector verified");
+// Password spraying detector verified
 ```
 
 </details>

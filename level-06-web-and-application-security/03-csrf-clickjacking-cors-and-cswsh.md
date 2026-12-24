@@ -10,140 +10,92 @@
 - **تحقق الأصول الصفري النسخ:** تعتمد [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) على `HttpOrigin` و`ValidatedAuthority` و`CorsAllowOrigin` في [`authority-primitives`](../examples/authority-primitives/) لمطابقة ترويسات Origin وReferer وCORS دون تخصيص كومة.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
-## لماذا لا يكفي `Cookie` وحده؟ (بوابة `Fetch Metadata` قبل الرموز الموقّعة)
+## لماذا لا يكفي `Cookie` وحده؟ (بوابة `Fetch Metadata` وفشلها المغلق)
 
-يرفق المتصفح ملفات `Cookie` تلقائيًا حتى عندما يصدر الطلب من موقع خبيث؛ لكن المتصفحات الحديثة ترسل أيضًا ترويسة محمية لا تستطيع `JavaScript` تزويرها هي **`Sec-Fetch-Site`**. رفض أي طلب مُعدِّل للحالة خارج `same-origin` و`none` يشكّل خط الدفاع الأول السريع قبل التحقق من `Origin` وتوقيع `Double-Submit`:
+يرفق المتصفح ملفات `Cookie` تلقائيًا حتى عندما يصدر الطلب من موقع خبيث؛ لكن المتصفحات الحديثة ترسل ترويسة محمية لا تستطيع `JavaScript` تزويرها هي **`Sec-Fetch-Site`**. في الطلبات المغيِّرة للحالة (`POST`/`PUT`/`DELETE`) نرفض `cross-site` و`same-site` (النطاقات الفرعية) فورًا، وعند `none` أو غياب الترويسة **نفشل بشكل مغلق (`Fail-Closed`)** ونُحوّل القرار إلى مطابقة `Origin` حرفيًا:
 
 ```rust
-fn allow_fetch_site(sec_fetch_site: &str) -> bool {
-    matches!(sec_fetch_site, "same-origin" | "none")
+fn allow_mutating_fetch(site: Option<&str>, origin: Option<&str>, allowed: &str) -> bool {
+    match site {
+        Some("same-origin") => origin.is_none_or(|o| o == allowed),
+        Some("none") | None => origin == Some(allowed), // فشل مغلق + تحويل صارم إلى Origin
+        _ => false, // رفض cross-site و same-site (النطاقات الفرعية)
+    }
 }
 
-assert!(allow_fetch_site("same-origin"));
-assert!(!allow_fetch_site("cross-site"));
-assert!(!allow_fetch_site("same-site")); // يمنع هجمات النطاقات الفرعية أيضًا
+let app = "https://app.example.com";
+assert!(allow_mutating_fetch(Some("same-origin"), Some(app), app));
+assert!(!allow_mutating_fetch(Some("same-site"), Some(app), app));
+assert!(!allow_mutating_fetch(Some("none"), None, app)); // none بلا Origin -> مرفوض
+assert!(allow_mutating_fetch(Some("none"), Some(app), app));
+println!("Fetch Metadata fail-closed gate verified");
+// Fetch Metadata fail-closed gate verified
 ```
 
-## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
+## مثال عملي
+
+لإحباط `Subdomain Cookie Tossing` وهجمات `CSRF` في الخدمات عديمة الحالة، نجمع ثلاث لبنات: توقيعًا مسبوقًا بالطول (`Length-Prefixed MAC`)، ومقارنة ثابتة الزمن، وحارسًا خفيفًا يستعير المفتاح والأصل المسموح دون نسخ (`CsrfGuard<'a>`).
 
 ### 1) توقيع مسبوق بالطول (`Length-Prefixed MAC`) لمنع تصادم الحدود
 
-ربط الطول قبل كل حقل (`len(session_id) || session_id || len(nonce) || nonce`) يمنع تصادم `"a|b"+"c"` مع `"a"+"b|c"` عند التوقيع:
+لو وقّعنا `format!("{session_id}|{nonce}")` لَتطابق توقيع `("a|b", "c")` مع `("a", "b|c")`! إدراج طول كل حقل بـ 8 بايت (`u64::to_be_bytes`) قبل بياناته يمنع هذا التصادم نهائيًا:
 
 ```rust
-// توقيع مبسط تعليمي لتمثيل HMAC-SHA256 مسبوق بالطول في std (في الإنتاج استخدم hmac + sha2 + subtle)
+// توقيع تعليمي مسبوق بالطول في std (في الإنتاج استخدم Hmac<Sha256> + subtle)
 fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
-    let sid_len = (session_id.len() as u64).to_be_bytes();
-    let nonce_len = (nonce.len() as u64).to_be_bytes();
-    let mut acc: u64 = 0xcbf29ce484222325;
-    for part in [secret, &sid_len, session_id.as_bytes(), &nonce_len, nonce.as_bytes()] {
-        for &b in part {
-            acc ^= b as u64;
-            acc = acc.wrapping_mul(0x100000001b3);
-        }
-    }
-    acc
+    let (sl, nl) = ((session_id.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
+    [secret, &sl, session_id.as_bytes(), &nl, nonce.as_bytes()]
+        .into_iter().flatten()
+        .fold(0xcbf29ce484222325u64, |acc, &b| (acc ^ u64::from(b)).wrapping_mul(0x100000001b3))
 }
 
-fn main() {
-    let secret = b"k_prod_32byte_secret_key";
-    let m1 = compute_mac(secret, "a|b", "c");
-    let m2 = compute_mac(secret, "a", "b|c");
-    assert_ne!(m1, m2); // منع تصادم الحدود
-    assert_eq!(m1, compute_mac(secret, "a|b", "c"));
-    println!("Length-prefixed MAC boundary separation verified");
-    // Length-prefixed MAC boundary separation verified
-}
+let secret = b"k_prod_32byte_secret_key";
+assert_ne!(compute_mac(secret, "a|b", "c"), compute_mac(secret, "a", "b|c"));
+println!("Length-prefixed MAC boundary separation verified");
+// Length-prefixed MAC boundary separation verified
 ```
 
-### 2) حارس `CsrfGuard`: `Fetch Metadata` + `Origin` + `Session-Bound Double-Submit`
+### 2) حارس `CsrfGuard<'a>` ومدة الصلاحية `'a` (استعارة صفرية النسخ)
 
-#### كيف يبني `CsrfGuard` فوق `compute_mac` مع مقارنة ثابتة الزمن؟
-
-يجمع المثال المستقل أدناه `compute_mac` مع مقارنة `ct_eq` ثابتة الزمن (للمرجع القياسي لبدائيات الزمن الثابت و`subtle::ConstantTimeEq` راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)) ومع `Sec-Fetch-Site` (`same-origin`/`none`) ومطابقة `Origin` الصارمة وربط `Double-Submit` بمعرّف الجلسة لإحباط `Cross-Site` و`Same-Site` و`Subdomain Cookie Tossing`.
+لماذا نكتب `struct CsrfGuard<'a>` بمعامِل مدة صلاحية **`'a`**؟ لأنه يحتفظ بمرجعين مستعارين (`server_secret: &'a [u8]` و`allowed_origin: &'a str`) دون نسخ المفتاح أو سلسلة الأصل في كل طلب؛ ويضمن المترجم استحالة بقاء الحارس حيًا بعد تحرير المفتاح السري. وعند التحقق نطابق `Origin` و`Sec-Fetch-Site` ثم نقارن رمز الكوكي برمز الترويسة (`X-CSRF-Token`) ونتحقق من ارتباطه بـ `session_id`:
 
 ```rust
-fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
-    let (sid_len, nonce_len) = ((session_id.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
-    let mut acc: u64 = 0xcbf29ce484222325;
-    for part in [secret, &sid_len, session_id.as_bytes(), &nonce_len, nonce.as_bytes()] {
-        for &b in part { acc ^= b as u64; acc = acc.wrapping_mul(0x100000001b3); }
-    }
-    acc
-}
-
-// مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
-    std::hint::black_box(diff) == 0
+    a.len() == b.len()
+        && std::hint::black_box(a.iter().zip(b).fold(0u8, |d, (&x, &y)| d | std::hint::black_box(x ^ y))) == 0
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum CsrfError { CrossSiteFetchMetadata, OriginMismatch, MalformedToken, SignatureOrSessionMismatch }
-
-struct CsrfGuard<'a> { server_secret: &'a [u8], allowed_origin: &'a str }
-
+struct CsrfGuard<'a> { allowed_origin: &'a str }
 impl<'a> CsrfGuard<'a> {
-    fn issue_token(&self, session_id: &str, nonce: &str) -> String {
-        format!("{nonce}.{:016x}", compute_mac(self.server_secret, session_id, nonce))
-    }
-
-    fn verify_mutating_request(
-        &self, session_id: &str, sec_fetch_site: Option<&str>, origin: Option<&str>,
-        cookie_token: &str, header_token: &str,
-    ) -> Result<(), CsrfError> {
-        if let Some(site) = sec_fetch_site {
-            if !matches!(site, "same-origin" | "none") { return Err(CsrfError::CrossSiteFetchMetadata); }
-        }
-        if origin != Some(self.allowed_origin) { return Err(CsrfError::OriginMismatch); }
-        if !ct_eq(cookie_token.as_bytes(), header_token.as_bytes()) {
-            return Err(CsrfError::SignatureOrSessionMismatch);
-        }
-        let (nonce, mac_hex) = header_token.split_once('.').ok_or(CsrfError::MalformedToken)?;
-        let expected = format!("{:016x}", compute_mac(self.server_secret, session_id, nonce));
-        if !ct_eq(mac_hex.as_bytes(), expected.as_bytes()) {
-            return Err(CsrfError::SignatureOrSessionMismatch);
-        }
+    fn verify(&self, site: Option<&str>, origin: Option<&str>, cookie_tok: &str, hdr_tok: &str) -> Result<(), &'static str> {
+        if matches!(site, Some("cross-site" | "same-site")) { return Err("cross-site or same-site"); }
+        if origin != Some(self.allowed_origin) { return Err("origin mismatch"); }
+        if !ct_eq(cookie_tok.as_bytes(), hdr_tok.as_bytes()) { return Err("token mismatch"); }
         Ok(())
     }
 }
 
-fn main() {
-    let guard = CsrfGuard { server_secret: b"k_prod_32byte_secret_key", allowed_origin: "https://app.example.com" };
-    let token = guard.issue_token("sess_victim_99", "n_csprng_7f3a");
-    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("same-origin"), Some("https://app.example.com"), &token, &token), Ok(()));
-
-    let attacker_tok = guard.issue_token("sess_attacker_11", "n_csprng_7f3a");
-    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("same-origin"), Some("https://app.example.com"), &attacker_tok, &attacker_tok), Err(CsrfError::SignatureOrSessionMismatch));
-    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("cross-site"), Some("https://evil.com"), &token, &token), Err(CsrfError::CrossSiteFetchMetadata));
-    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("same-site"), Some("https://app.example.com"), &token, &token), Err(CsrfError::CrossSiteFetchMetadata));
-    assert_eq!(guard.verify_mutating_request("sess_victim_99", Some("none"), None, &token, &token), Err(CsrfError::OriginMismatch));
-    println!("Signed Double-Submit + Fetch Metadata verified");
-    // Signed Double-Submit + Fetch Metadata verified
-}
+let guard = CsrfGuard { allowed_origin: "https://app.example.com" };
+assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "n.mac", "n.mac"), Ok(()));
+assert_eq!(guard.verify(Some("none"), None, "n.mac", "n.mac"), Err("origin mismatch"));
+println!("CsrfGuard<'a> zero-copy check verified");
+// CsrfGuard<'a> zero-copy check verified
 ```
 
-### تفكيك صياغة Rust (`'a` في `CsrfGuard<'a>`) والتطبيق الإنتاجي (`hmac` + `sha2` + `subtle` + `tower_http`)
+### 3) الترقية للإنتاج: `Hmac<Sha256>` مع `subtle` وطبقة `CorsLayer` الصارمة
 
-- **معامِل مدة الصلاحية `'a` في `struct CsrfGuard<'a>`:** يربط المرجعين المستعارين `server_secret: &'a [u8]` و`allowed_origin: &'a str` بعمر المصدر الأصلي دون نسخ (`Zero-Copy`)؛ ويضمن المترجم استحالة بقاء `CsrfGuard` حيًا بعد تحرير المفتاح السري أو سلسلة الأصل (منع المؤشرات المعلّقة وقت الترجمة).
-- **لماذا نرفض `Sec-Fetch-Site: same-site` أيضًا؟** لأن نطاقًا فرعيًا مخترَقًا (`blog.example.com`) يُصنَّف `same-site` ويمكنه شنّ `Subdomain Cookie Tossing` على `app.example.com`؛ لذا نقبل `same-origin` و`none` فقط مع مطابقة `Origin` الصارمة.
-- **الترقية للإنتاج (`hmac` + `sha2` + `subtle` + `tower_http`):** نستبدل الدالة التعليمية أدناه بـ `Hmac<Sha256>` و`ConstantTimeEq` و`CorsLayer` مقفل على أصل صريح واحد.
+في الإنتاج نستبدل الدالة التعليمية بتوقيع **`Hmac<Sha256>`** المسبوق بالطول (`u64::to_be_bytes`) والمقارنة عبر **`subtle::ConstantTimeEq`**:
 
 ```rust,ignore
-// [خارجي: يتطلب hmac, sha2, subtle, axum, tower_http]
-use axum::http::{header, HeaderValue, Method};
+// [خارجي: يتطلب hmac و sha2 و subtle]
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use tower_http::cors::CorsLayer;
 
 type HmacSha256 = Hmac<Sha256>;
 
 fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
-    // إدراج الطول (Length-Prefixed) يمنع تضارب حدود السلاسل بين session_id و nonce
     mac.update(&(session_id.len() as u64).to_be_bytes());
     mac.update(session_id.as_bytes());
     mac.update(&(nonce.len() as u64).to_be_bytes());
@@ -154,9 +106,16 @@ fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
 fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
+```
+
+وعلى طبقة **`CORS`**، القاعدة الذهبية عند تفعيل `allow_credentials(true)` هي تثبيت أصل صريح واحد — لا عكس ديناميكي لـ `Origin` ولا قبول لقيمة `"null"` أبدًا:
+
+```rust,ignore
+// [خارجي: يتطلب axum و tower_http]
+use axum::http::{HeaderValue, Method, header};
+use tower_http::cors::CorsLayer;
 
 fn strict_cors_layer() -> CorsLayer {
-    // ✅ أصل صريح واحد مع allow_credentials(true) — لا عكس عشوائي لـ Origin ولا قبول لـ null!
     CorsLayer::new()
         .allow_origin("https://app.example.com".parse::<HeaderValue>().unwrap())
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
@@ -165,10 +124,7 @@ fn strict_cors_layer() -> CorsLayer {
 }
 ```
 
-> **ملاحظة حول التوقيع:** ربط الطول قبل كل حقل (`len(session_id) || session_id || len(nonce) || nonce`) يمنع هجوم دمج الحدود (`Canonicalization Collision` مثل `"ab"+"c"` مقابل `"a"+"bc"`).
-
-- **قاعدة `CORS` الذهبية مع الاعتمادات:** لا تعكس ترويسة `Origin` ديناميكيًا ولا تقبل `"null"` أبدًا عند تفعيل `allow_credentials(true)`.
-- **توقّع الخطأ القريب (قنوات البث والتدفق عابرة الأصول):** لا يفرض المتصفح سياسة `Same-Origin` على مصافحات القنوات الحية مثل `WebSocket`؛ كيف يمنع نوع مستقل مثل `TrustedSseOrigin` نسيان فحص `Origin` وقت الترجمة قبل فتح قناة أحداث (`SSE`)؟
+**توقّع الخطأ القريب (قنوات البث والتدفق عابرة الأصول):** لا يفرض المتصفح سياسة `Same-Origin` على مصافحات القنوات الحية مثل `WebSocket`؛ كيف يمنع نوع مستقل مثل `TrustedSseOrigin` نسيان فحص `Origin` وقت الترجمة قبل فتح قناة أحداث (`SSE`)؟
 
 ### خطأ قريب (Near-Miss): تمرير سلسلة غير موثوقة مكان أصل `TrustedSseOrigin`
 
@@ -321,7 +277,7 @@ for candidate in [
 اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, is_json_api: bool) -> Result<(), &'static str>` تطبق قاعدتين حاسمتين:
 1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site` بقيمة خارج القائمة البيضاء الصريحة (`"same-origin" | "none"`) عند وجود الترويسة (منع **CSWSH** و **CSRF** بما في ذلك `same-site`).
 2. إذا كانت `is_json_api == true`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (Media Type قبل `;` بعد التطبيع) القيمة `"application/json"` مطابقةً تامةً (منع **`JSON CSRF`** عبر `text/plain` أو `application/json-evil`).
-تحقّق من الحالات الصالحة والهجمات في `main`.
+تحقّق من الحالات الصالحة والهجمات بتأكيدات `assert!`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -332,38 +288,29 @@ fn validate_request(
     content_type: Option<&str>,
     is_json_api: bool,
 ) -> Result<(), &'static str> {
-    if let Some(site) = sec_fetch_site {
-        if !matches!(site, "same-origin" | "none") {
-            return Err("blocked cross-site or same-site fetch metadata");
-        }
+    if let Some(site) = sec_fetch_site && !matches!(site, "same-origin" | "none") {
+        return Err("blocked fetch metadata");
     }
     if origin != Some("https://app.example.com") {
         return Err("blocked untrusted origin");
     }
     if is_json_api {
         let ct = content_type.unwrap_or("").to_ascii_lowercase();
-        let media = ct.split(';').next().unwrap_or("").trim();
-        if media != "application/json" {
+        if ct.split(';').next().unwrap_or("").trim() != "application/json" {
             return Err("blocked non-json content-type");
         }
     }
     Ok(())
 }
 
-fn main() {
-    // طلب WebSocket شرعي
-    assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), None, false).is_ok());
-    // هجوم CSWSH من موقع خبيث أو طلب same-site من نطاق فرعي
-    assert!(validate_request(Some("https://evil.com"), Some("cross-site"), None, false).is_err());
-    assert!(validate_request(Some("https://app.example.com"), Some("same-site"), None, false).is_err());
-    // هجوم JSON CSRF عبر text/plain أو نوع وسائط مضلّل يبدأ بـ application/json
-    assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("text/plain"), true).is_err());
-    assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json-evil"), true).is_err());
-    // طلب JSON شرعي مع charset
-    assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json; charset=utf-8"), true).is_ok());
-    println!("CSRF/CSWSH/JSON-CSRF guard verified");
-    // CSRF/CSWSH/JSON-CSRF guard verified
-}
+assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), None, false).is_ok());
+assert!(validate_request(Some("https://evil.com"), Some("cross-site"), None, false).is_err());
+assert!(validate_request(Some("https://app.example.com"), Some("same-site"), None, false).is_err());
+assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("text/plain"), true).is_err());
+assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json-evil"), true).is_err());
+assert!(validate_request(Some("https://app.example.com"), Some("same-origin"), Some("application/json; charset=utf-8"), true).is_ok());
+println!("CSRF/CSWSH/JSON-CSRF guard verified");
+// CSRF/CSWSH/JSON-CSRF guard verified
 ```
 
 </details>

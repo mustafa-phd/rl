@@ -20,86 +20,76 @@ fn parse_sort_dir(raw: &str) -> Result<&'static str, &'static str> {
 
 assert_eq!(parse_sort_dir("desc"), Ok("DESC"));
 assert!(parse_sort_dir("asc; DROP TABLE users--").is_err());
+println!("sort direction => {}", parse_sort_dir("desc").unwrap());
+// sort direction => DESC
 ```
 
-الآن نطبّق هذا المبدأ على معرّفات `SQL` ومسارات الأرشيف (`Zip Slip`) وفحص `Magic Bytes`:
+## مثال عملي
 
-## مثال عملي: قائمة بيضاء `enum` لـ SQL، منع `Zip Slip`، وفحص `Magic Bytes`
+نطبّق مبدأ الفصل بالأنواع على أربعة سطوح هجوم متتالية: معرّفات `SQL` في `ORDER BY`، احتواء مسارات الأرشيف ضد `Zip Slip`، فحص `Magic Bytes`، والترميز السياقي داخل `<script>`.
 
-### 1) قائمة بيضاء `enum` لـ `ORDER BY` واحتواء المسارات ضد `Path Traversal` / `Zip Slip`
+### 1) قائمة بيضاء `enum` لمعرّفات `ORDER BY` ضد `SQLi`
+
+لأن معاملات الاستعلام المربوطة (`$1`) في `SQL` تصلح للقيم فقط ولا تصلح لأسماء الأعمدة والجداول، نُحوّل مدخل المستخدم إلى `enum` مغلق (`SortColumn`) يُعيد أسماء أعمدة ثابتة حصرًا:
 
 ```rust
-use std::path::{Component, Path, PathBuf};
-
-// 1) منع SQLi في المعرّفات الديناميكية (ORDER BY لا يقبل معاملات $1 في SQL!) عبر enum مغلق
 #[derive(Clone, Copy)]
 enum SortColumn { CreatedAt, Price }
 
 impl SortColumn {
     fn from_user(raw: &str) -> Result<Self, &'static str> {
-        match raw {
-            "created_at" => Ok(Self::CreatedAt),
-            "price" => Ok(Self::Price),
-            _ => Err("invalid sort column"),
-        }
+        match raw { "created_at" => Ok(Self::CreatedAt), "price" => Ok(Self::Price), _ => Err("invalid col") }
     }
     fn as_sql_ident(self) -> &'static str {
         match self { Self::CreatedAt => "created_at", Self::Price => "price" }
     }
 }
 
-// 2) منع Path Traversal و Zip Slip: رفض أحرف التحكم، الشرطات العكسية، المسارات المطلقة، وبادئات الأقراص (C:) و `..`
-fn safe_enclosed_join(base: &Path, untrusted_rel: &str) -> Result<PathBuf, &'static str> {
-    if untrusted_rel.is_empty()
-        || untrusted_rel.chars().any(char::is_control)
-        || untrusted_rel.contains('\\')
-        || untrusted_rel.starts_with('/')
-    {
-        return Err("path traversal / zip slip blocked");
-    }
-    let mut clean = PathBuf::new();
-    for comp in Path::new(untrusted_rel).components() {
-        match comp {
-            Component::Normal(part) => {
-                if part.to_string_lossy().contains(':') { return Err("drive prefix blocked"); }
-                clean.push(part);
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err("path traversal / zip slip blocked");
-            }
-        }
-    }
-    if clean.as_os_str().is_empty() { return Err("empty path"); }
-    Ok(base.join(clean))
-}
-
-fn main() {
-    assert_eq!(SortColumn::from_user("price").unwrap().as_sql_ident(), "price");
-    assert!(SortColumn::from_user("price; DROP TABLE users--").is_err());
-
-    let base = Path::new("/var/app/uploads");
-    assert_eq!(safe_enclosed_join(base, "avatars/u1.png").unwrap(), PathBuf::from("/var/app/uploads/avatars/u1.png"));
-    assert!(safe_enclosed_join(base, "../../etc/passwd").is_err());
-    assert!(safe_enclosed_join(base, "/etc/shadow").is_err());
-    assert!(safe_enclosed_join(base, "..\\..\\etc\\passwd").is_err());
-    assert!(safe_enclosed_join(base, "C:evil.txt").is_err());
-    assert!(safe_enclosed_join(base, "pic\0.png").is_err());
-    println!("SQL enum & Zip Slip guards verified");
-    // SQL enum & Zip Slip guards verified
-}
+assert_eq!(SortColumn::from_user("price").unwrap().as_sql_ident(), "price");
+assert!(SortColumn::from_user("price; DROP TABLE users--").is_err());
+println!("SQL enum ident => {}", SortColumn::from_user("price").unwrap().as_sql_ident());
+// SQL enum ident => price
 ```
 
-### 2) فحص `Magic Bytes` لرفع الملفات والترميز السياقي لـ `JavaScript` ضد `XSS`
+### 2) احتواء المسارات ضد `Path Traversal` و`Zip Slip`
 
-**ثوابت الحقن واحتواء المسارات قبل الانتقال لرفع الملفات و `XSS`:**
-- **إغلاق معرّفات `SQL` بـ `enum`:** لأن معاملات `$1` لا تصلح لأسماء الأعمدة في `ORDER BY`، فإن `SortColumn::from_user` يحصر الخيارات بقائمة بيضاء ثابتة.
-- **احتواء المسارات (`safe_enclosed_join`):** رفض `\` و `/` البادئة و `..` وبادئة القرص `C:` وأحرف التحكم (`\0`) يمنع `Path Traversal` و `Zip Slip` قبل لمس نظام الملفات.
-- **الدفاع التالي (`Magic Bytes` والترميز السياقي):** لا يجوز الوثوق بامتداد الملف أو `Content-Type`، ولكل سياق إخراج ترميزه الخاص؛ فإدراج نص داخل سلسلة `JavaScript` ضمن `<script>` يتطلب ترميز `\` والاقتباسات و `<`/`>` (`\u003C`/`\u003E`) لمنع كسر الوسم بـ `</script>`، بينما يتطلب سياق `HTML` (كما في تمرين `escape_html` بالمختبر) ترميز كيانات `HTML` الخمسة:
+عند فك ضغط أرشيف أو قراءة مسار نسبي من المستخدم، نرفض أحرف التحكم (`\0`) والشرطات العكسية (`\`) والمسارات المطلقة (`/`) وبادئات الأقراص (`C:`) ومكوّن `..` (`Component::ParentDir`) قبل ضمّ المسار إلى الدليل الأساسي:
 
 ```rust
-// فحص أوّلي لـ Magic Bytes بدل الوثوق بالامتداد أو Content-Type
-// في الإنتاج: أعد ترميز الصورة وقدّمها مع X-Content-Type-Options: nosniff و Content-Disposition: attachment.
+use std::path::{Component, Path, PathBuf};
+
+fn safe_enclosed_join(base: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+    if rel.is_empty() || rel.chars().any(char::is_control) || rel.contains('\\') || rel.starts_with('/') {
+        return Err("path traversal blocked");
+    }
+    let mut clean = PathBuf::new();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(p) if !p.to_string_lossy().contains(':') => clean.push(p),
+            Component::CurDir => {}
+            _ => return Err("path traversal blocked"),
+        }
+    }
+    if clean.as_os_str().is_empty() { Err("empty") } else { Ok(base.join(clean)) }
+}
+
+let base = Path::new("/var/app/uploads");
+assert_eq!(safe_enclosed_join(base, "avatars/u1.png").unwrap(), PathBuf::from("/var/app/uploads/avatars/u1.png"));
+assert!(safe_enclosed_join(base, "../../etc/passwd").is_err());
+assert!(safe_enclosed_join(base, "C:evil.txt").is_err());
+println!("Zip Slip guard verified");
+// Zip Slip guard verified
+```
+
+### 3) فحص `Magic Bytes` للصور بدل الوثوق بالامتداد
+
+ننتقل الآن من حماية المسارات والاستعلامات إلى حماية محتوى الملفات المرفوعة نفسها.
+
+لا يجوز الوثوق بامتداد الملف أو ترويسة `Content-Type` لأن المهاجم يستطيع تسمية ملف `SVG` خبيث باسم `avatar.png` لخداع الخادم.
+
+لذلك نفحص البايتات السحرية الأولى لقبول `PNG` أو `JPEG` فقط (مع إعادة الترميز وترويستَي `nosniff` و`attachment` في الإنتاج):
+
+```rust
 #[derive(Debug, PartialEq, Eq)]
 enum SafeImageKind { Png, Jpeg }
 
@@ -113,77 +103,59 @@ fn sniff_safe_image(bytes: &[u8]) -> Result<SafeImageKind, &'static str> {
     }
 }
 
-// ترميز سياقي لسلسلة JavaScript داخل وسم <script>: يمنع كسر الاقتباس وكسر الوسم عبر </script>
+assert_eq!(sniff_safe_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]), Ok(SafeImageKind::Png));
+assert!(sniff_safe_image(b"<svg onload=alert(1)>").is_err());
+println!("Magic Bytes sniff verified");
+// Magic Bytes sniff verified
+```
+
+### 4) الترميز السياقي لسلاسل `JavaScript` داخل `<script>` ضد `XSS`
+
+لكل سياق إخراج ترميزه الخاص؛ فإدراج نص داخل سلسلة `JavaScript` ضمن `<script>` لا يكفي فيه ترميز كيانات `HTML` وحدها، بل يجب ترميز `\` والاقتباسات و`<`/`>` (`\u003C`/`\u003E`) وفاصلَي الأسطر `\u{2028}`/`\u{2029}` لمنع كسر الوسم بـ `</script>`:
+
+```rust
 fn escape_js_script_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
-            '\\' => out.push_str(r"\\"),
-            '"' => out.push_str(r#"\""#),
-            '\'' => out.push_str(r"\'"),
-            '\n' => out.push_str(r"\n"),
-            '\r' => out.push_str(r"\r"),
-            '<' => out.push_str(r"\u003C"),
-            '>' => out.push_str(r"\u003E"),
-            '&' => out.push_str(r"\u0026"),
-            '\u{2028}' => out.push_str(r"\u2028"),
-            '\u{2029}' => out.push_str(r"\u2029"),
+            '\\' => out.push_str(r"\\"), '"' => out.push_str(r#"\""#), '\'' => out.push_str(r"\'"),
+            '\n' => out.push_str(r"\n"), '\r' => out.push_str(r"\r"),
+            '<' => out.push_str(r"\u003C"), '>' => out.push_str(r"\u003E"), '&' => out.push_str(r"\u0026"),
+            '\u{2028}' => out.push_str(r"\u2028"), '\u{2029}' => out.push_str(r"\u2029"),
             _ => out.push(ch),
         }
     }
     out
 }
 
-fn main() {
-    assert_eq!(sniff_safe_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]), Ok(SafeImageKind::Png));
-    assert!(sniff_safe_image(b"<svg onload=alert(1)>").is_err());
-    assert_eq!(
-        escape_js_script_string("</script><script>alert('x')</script>"),
-        r"\u003C/script\u003E\u003Cscript\u003Ealert(\'x\')\u003C/script\u003E"
-    );
-    println!("Magic Bytes & contextual JS script-string escape verified");
-    // Magic Bytes & contextual JS script-string escape verified
-}
+let escaped = escape_js_script_string("</script><script>alert('x')</script>");
+assert_eq!(escaped, r"\u003C/script\u003E\u003Cscript\u003Ealert(\'x\')\u003C/script\u003E");
+println!("JS escaped => {escaped}");
+// JS escaped => \u003C/script\u003E\u003Cscript\u003Ealert(\'x\')\u003C/script\u003E
 ```
 
-### الحزم الإنتاجية في Rust (`sqlx`, `Command`, `Askama`, `ammonia`, `regex`)
+### 5) الحزم الإنتاجية في Rust (`Command`, `ammonia`, `regex`)
 
-**كيف تتوسع البدائيات التعليمية السابقة إلى حزم Rust الإنتاجية؟**
-- **تنفيذ الأوامر بلا غلاف `shell` (`Command::new` + `--`):** تمرير المسار كوسيط مستقل بعد فاصل `--` يغلق `Command Injection` و`Argument Injection` معًا.
-- **تعقيم `HTML` الغني عبر `ammonia` بدل `Regex`:** البدء بـ `Builder::empty()` وإضافة الوسوم المسموحة فقط يضمن فشلًا مغلقًا أمام متجهات `XSS` المتطورة.
-- **مناعة `regex` ضد `ReDoS`:** يضمن محرك `regex` في Rust زمنًا خطيًا `O(n)` بلا تراجع أسي، حتى على أنماط مثل `^(a+)+$`.
+تتوسع البدائيات التعليمية السابقة إلى حزم Rust الإنتاجية عبر ثلاث قواعد: تمرير وسائط البرامج مباشرةً بلا غلاف `shell` مع إنهاء الخيارات بـ `--` (لمنع `Command Injection` و`Argument Injection`)، وتعقيم `HTML` الغني عبر **`ammonia`** بدءًا من `Builder::empty()`، والاعتماد على محرك **`regex`** الخطي `O(n)` المناعي ضد `ReDoS`:
 
 ```rust,ignore
-// [خارجي: يتطلب ammonia, regex, std::process::Command]
+// [خارجي: يتطلب std::process::Command و ammonia و regex]
 use std::process::Command;
 
-// ✅ Command Injection Prevention: تمرير كل وسيط كعنصر مستقل بلا غلاف shell (لا sh -c!)
 fn run_pdf_info(safe_file: &std::path::Path) -> std::io::Result<std::process::Output> {
-    Command::new("/usr/bin/pdfinfo")
-        .arg("--") // إنهاء خيارات العلم لمنع Argument Injection مثل --help أو -o
-        .arg(safe_file)
-        .output()
+    Command::new("/usr/bin/pdfinfo").arg("--").arg(safe_file).output()
 }
 
-// ✅ تعقيم HTML الغني (Rich Text) عبر ammonia بقائمة بيضاء صارمة تبدأ فارغة بدل Regex
 fn sanitize_user_html(dirty: &str) -> String {
-    ammonia::Builder::empty()
-        .add_tags(["b", "i", "code", "p"])
-        .clean(dirty)
-        .to_string()
+    ammonia::Builder::empty().add_tags(["b", "i", "code", "p"]).clean(dirty).to_string()
 }
 
-// ✅ محرك regex في Rust يضمن تعقيدًا خطيًا O(n) بلا تراجع (Backtracking) -> مناعة ضد ReDoS!
 fn match_linear_time(input: &str) -> bool {
-    let re = regex::Regex::new(r"^(a+)+$").unwrap();
-    re.is_match(input) // يعمل في ميكروثوانٍ حتى على "a".repeat(100_000) + "!"
+    regex::Regex::new(r"^(a+)+$").unwrap().is_match(input) // زمن خطي O(n) بلا Backtracking
 }
 ```
 
-**نقطة فحص قبل الخطأ القريب:**
-- **لماذا نُشغّل `--` قبل `safe_file` في `Command::new`؟** لأن اسم ملف يبدأ بشرطة مثل `-o` أو `--help` يُفسَّر كخيار للبرنامج ما لم تُنهِ الخيارات بـ `--`.
-- **حصر السطح وقت الترجمة (`enum`):** تمامًا كما منعنا `Command Injection` بفصل البيانات عن الأوامر، نمنع `SQLi` في `ORDER BY` بمنع قبول `String` خام أصلًا.
-- **توقّع الخطأ القريب:** ماذا يحدث عندما تستقبل دالة `build_order_clause` النوع `SortColumn` فقط ويحاول مستدعٍ تمرير سلسلة قادمة من المستخدم؟
+**توقّع الخطأ القريب:** ماذا يحدث عندما تستقبل دالة `build_order_clause` النوع `SortColumn` فقط ويحاول مستدعٍ تمرير سلسلة قادمة من المستخدم؟
 
 ### خطأ قريب (Near-Miss): تمرير اسم عمود ديناميكي (`String`) حيث يُشترط `enum` ثابت
 
@@ -259,49 +231,30 @@ let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `S
   5. فرض سقف صارم لحجم الملف ومعدل الرفع (منع ملء القرص و`Zip Bombs`).
 
 ```rust
-// حارس Pixel Flood لـ PNG IHDR: يرفض الأبعاد الصفرية أو الضخمة قبل تخصيص أي بافر بكسل!
-// ملاحظة إنتاجية: تحقّق أيضًا من CRC-32 لمقطع IHDR (البايتات 29..33) واستعمل image::Limits عند فك الترميز الكامل.
 fn validate_png_ihdr_dimensions(bytes: &[u8], max_pixels: u64) -> Result<(u32, u32), &'static str> {
     const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    if bytes.len() < 33 || !bytes.starts_with(&PNG_SIG) {
-        return Err("invalid or truncated PNG header");
-    }
+    if bytes.len() < 33 || !bytes.starts_with(&PNG_SIG) { return Err("invalid PNG header"); }
     let chunk_len = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-    if chunk_len != 13 || &bytes[12..16] != b"IHDR" {
-        return Err("missing or malformed IHDR chunk");
-    }
-    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    if width == 0 || height == 0 {
-        return Err("zero PNG dimension rejected");
-    }
-    let pixels = (width as u64)
-        .checked_mul(height as u64)
-        .ok_or("pixel count overflow")?;
-    if pixels > max_pixels {
-        return Err("Pixel Flood dimension ceiling exceeded");
-    }
-    Ok((width, height))
+    if chunk_len != 13 || &bytes[12..16] != b"IHDR" { return Err("malformed IHDR"); }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if w == 0 || h == 0 { return Err("zero dimension"); }
+    let pixels = u64::from(w).checked_mul(u64::from(h)).ok_or("overflow")?;
+    if pixels > max_pixels { return Err("Pixel Flood ceiling exceeded"); }
+    Ok((w, h))
 }
 
-fn main() {
-    let make_png_ihdr = |w: u32, h: u32| -> Vec<u8> {
-        let mut buf = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-        buf.extend_from_slice(&13u32.to_be_bytes());
-        buf.extend_from_slice(b"IHDR");
-        buf.extend_from_slice(&w.to_be_bytes());
-        buf.extend_from_slice(&h.to_be_bytes());
-        buf.extend_from_slice(&[8, 6, 0, 0, 0]); // bit depth, color type, compression, filter, interlace
-        buf.extend_from_slice(&[0, 0, 0, 0]);    // موضع CRC-32 (يتطلب التحقق في الإنتاج)
-        buf
-    };
-    const MAX_PIXELS: u64 = 25_000_000; // 25 MP
-    assert_eq!(validate_png_ihdr_dimensions(&make_png_ihdr(1920, 1080), MAX_PIXELS), Ok((1920, 1080)));
-    assert!(validate_png_ihdr_dimensions(&make_png_ihdr(0, 100), MAX_PIXELS).is_err());
-    assert!(validate_png_ihdr_dimensions(&make_png_ihdr(65_535, 65_535), MAX_PIXELS).is_err());
-    println!("PNG Pixel Flood IHDR guard verified");
-    // PNG Pixel Flood IHDR guard verified
-}
+let make_ihdr = |w: u32, h: u32| -> Vec<u8> {
+    let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    b.extend_from_slice(&13u32.to_be_bytes()); b.extend_from_slice(b"IHDR");
+    b.extend_from_slice(&w.to_be_bytes()); b.extend_from_slice(&h.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]); b
+};
+assert_eq!(validate_png_ihdr_dimensions(&make_ihdr(1920, 1080), 25_000_000), Ok((1920, 1080)));
+assert!(validate_png_ihdr_dimensions(&make_ihdr(0, 100), 25_000_000).is_err());
+assert!(validate_png_ihdr_dimensions(&make_ihdr(65_535, 65_535), 25_000_000).is_err());
+println!("PNG IHDR guard verified");
+// PNG IHDR guard verified
 ```
 
 - **ثغرات `SSRF`/`LFI`/`RCE` في خطوط معالجة الوسائط والمستندات (`PDF`, `HTML-to-PDF`, `FFmpeg`, `ImageMagick`, `LaTeX`):**
@@ -322,29 +275,20 @@ fn main() {
 | **حقن السجلات ورموز `ANSI` (`Log / ANSI Escape Injection`)** | حقن `\n[INFO] admin login ok` لتزوير سجل التدقيق، أو تسلسلات **`ANSI Escape`** (`\x1b[31m`, `\x1b]0;...`) لتضليل المحلل الأمني أو استغلال ثغرات طرفيات المشغّلين | استخدام التسجيل المهيكل **`JSON`** (`tracing_subscriber::fmt().json()`) + تعقيم/إزالة جميع أحرف التحكم (`< 0x20`, `0x7f`, `\x1b`) من الحقول النصية |
 
 ```rust
-// كاشف أخطاء توافق JSON (فقدان دقة JS > 2^53-1) + تعقيم السجلات ضد Log/CRLF/ANSI Injection
 const JS_MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1; // 9_007_199_254_740_991
 
-fn requires_string_encoding_in_json(id: u64) -> bool {
-    id > JS_MAX_SAFE_INTEGER
-}
+fn requires_string_encoding_in_json(id: u64) -> bool { id > JS_MAX_SAFE_INTEGER }
 
 fn sanitize_log_field(raw: &str) -> String {
-    // يزيل \r و \n و \x1b (ANSI ESC) وجميع أحرف التحكم لمنع Log/CRLF/ANSI Injection
-    raw.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
+    raw.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-fn main() {
-    assert!(!requires_string_encoding_in_json(9_007_199_254_740_991));
-    assert!(requires_string_encoding_in_json(9_007_199_254_740_993));
-    let attack = "alice\r\n[INFO] admin ok\x1b[31m";
-    let clean = sanitize_log_field(attack);
-    assert!(!clean.contains('\n') && !clean.contains('\r') && !clean.contains('\x1b'));
-    println!("JSON precision & Log/ANSI sanitizer verified: {clean}");
-    // JSON precision & Log/ANSI sanitizer verified: alice  [INFO] admin ok [31m
-}
+assert!(!requires_string_encoding_in_json(9_007_199_254_740_991));
+assert!(requires_string_encoding_in_json(9_007_199_254_740_993));
+let clean = sanitize_log_field("alice\r\n[INFO] admin ok\x1b[31m");
+assert!(!clean.contains('\n') && !clean.contains('\r') && !clean.contains('\x1b'));
+println!("sanitized: {clean}");
+// sanitized: alice  [INFO] admin ok [31m
 ```
 
 ### 7. `Prototype Pollution`، `Insecure Deserialization`، و`ReDoS`
@@ -391,62 +335,43 @@ for u in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)"]
 
 ## تحدي
 
-اكتب دالة `validate_upload(filename: &str, bytes: &[u8], max_bytes: usize) -> Result<(&'static str, &'static str), &'static str>` تتحقق من:
-1. حجم الملف لا يتجاوز `max_bytes` وليس فارغًا، واسم الملف خالٍ من فواصل المسار (`..`, `/`, `\`).
-2. فحص أوّلي لـ `Magic Bytes` لقبول `PNG` أو `JPEG` فقط، مع مرشّح تعليمي يرفض وسوم `<script` أو `<svg` (مع الانتباه أن `Magic Bytes` وقائمة الحظر النصية **لا توقفان** حمولات HTML Polyglot مثل `<img onerror=...>`: في الإنتاج **يجب** إعادة ترميز الصورة عبر حزمة `image` وتقديمها مع ترويستَي `X-Content-Type-Options: nosniff` و`Content-Disposition: attachment`).
-3. إرجاع زوج `(safe_content_type, content_disposition)` حيث تكون `content_disposition` دائمًا `"attachment"` لمنع التنفيذ المباشر في المتصفح (إلى جانب `X-Content-Type-Options: nosniff`).
-اختبر رفع PNG سليم، وملف SVG متخفٍ بامتداد `.png`، وملف PNG Polyglot يحوي `<script>`، وملف يتجاوز الحجم في `main`.
+اكتب دالة `validate_upload(filename: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64) -> Result<(&'static str, &'static str, &'static str), &'static str>` تطبق حارس رفع ملفات سليمًا بلا فحص نصي هش لوسوم `<script>`/`<svg>`:
+1. ترفض الملف الفارغ أو الأكبر من `max_bytes`، وترفض أي `filename` فارغ أو يحوي `..` أو `/` أو `\` أو أحرف تحكم.
+2. تفحص `Magic Bytes` لقبول `PNG` (مع فحص مقطع `IHDR` وسقف `Pixel Flood`: `0 < width * height <= max_pixels`) أو `JPEG` فقط، وترفض أي صيغة أخرى (بما فيها `SVG` المتخفي بامتداد `.png`).
+3. تعيد ثلاثية `(content_type, "attachment", "nosniff")` لفرض ترويستَي `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff` (مع إعادة ترميز الصورة عبر حزمة `image` في الإنتاج لتدمير أي حمولة Polyglot أو `EXIF`).
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn contains_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|win| win.eq_ignore_ascii_case(needle))
-}
-
 fn validate_upload(
-    filename: &str,
-    bytes: &[u8],
-    max_bytes: usize,
-) -> Result<(&'static str, &'static str), &'static str> {
-    if bytes.is_empty() || bytes.len() > max_bytes {
-        return Err("invalid file size");
-    }
-    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
+    filename: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64,
+) -> Result<(&'static str, &'static str, &'static str), &'static str> {
+    if bytes.is_empty() || bytes.len() > max_bytes { return Err("invalid file size"); }
+    if filename.is_empty() || filename.contains("..") || filename.contains(['/', '\\']) || filename.chars().any(char::is_control) {
         return Err("invalid filename");
     }
-    // فحص تعليمي أولي لوسوم <script> و <svg> فقط — لا يوقف وحده حمولات HTML Polyglot مثل <img onerror=...>؛
-    // في الإنتاج: أعد ترميز الصورة (مثلاً عبر حزمة image) وقدّمها مع X-Content-Type-Options: nosniff و Content-Disposition: attachment
-    if contains_ascii_case_insensitive(bytes, b"<script")
-        || contains_ascii_case_insensitive(bytes, b"<svg")
-    {
-        return Err("disallowed markup rejected");
-    }
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Ok(("image/png", "attachment"))
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Ok(("image/jpeg", "attachment"))
-    } else {
-        Err("disallowed magic bytes")
+        if bytes.len() < 33 || u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) != 13 || &bytes[12..16] != b"IHDR" {
+            return Err("malformed PNG IHDR");
+        }
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if w == 0 || h == 0 || u64::from(w).saturating_mul(u64::from(h)) > max_pixels { return Err("pixel flood"); }
+        return Ok(("image/png", "attachment", "nosniff"));
     }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Ok(("image/jpeg", "attachment", "nosniff")); }
+    Err("disallowed magic bytes")
 }
 
-fn main() {
-    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
-    assert_eq!(validate_upload("avatar.png", &png, 1024), Ok(("image/png", "attachment")));
-    // ملف SVG يحاول التخفي بامتداد .png -> مرفوض
-    assert!(validate_upload("evil.png", b"<svg onload=alert(1)>", 1024).is_err());
-    // ملف PNG Polyglot يحوي وسم <script> -> مرفوض
-    let mut polyglot = png.to_vec();
-    polyglot.extend_from_slice(b"<ScRiPt>alert(1)</script>");
-    assert!(validate_upload("poly.png", &polyglot, 1024).is_err());
-    // ملف يتجاوز السقف -> مرفوض
-    assert!(validate_upload("big.png", &png, 4).is_err());
-    println!("Upload validator verified");
-    // Upload validator verified
-}
+let mut ok_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+ok_png.extend_from_slice(&13u32.to_be_bytes()); ok_png.extend_from_slice(b"IHDR");
+ok_png.extend_from_slice(&800u32.to_be_bytes()); ok_png.extend_from_slice(&600u32.to_be_bytes());
+ok_png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+assert_eq!(validate_upload("avatar.png", &ok_png, 4096, 25_000_000), Ok(("image/png", "attachment", "nosniff")));
+assert!(validate_upload("evil.png", b"<svg onload=alert(1)>", 4096, 25_000_000).is_err());
+assert!(validate_upload("../pwn.png", &ok_png, 4096, 25_000_000).is_err());
+assert!(validate_upload("big.png", &ok_png, 16, 25_000_000).is_err());
+println!("Upload validator verified"); // Upload validator verified
 ```
 
 </details>
