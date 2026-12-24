@@ -48,12 +48,23 @@ fn system_time_to_unix_fail_closed(now: SystemTime) -> u64 {
 }
 
 /// حالة التطبيق المشتركة عبر `State<Arc<AppState>>`.
+///
+/// جميع الحقول خاصة لمنع تسريب مفتاح التحقق السري (`auth_key`) أو تعديل التهيئة من الخارج:
+///
+/// ```compile_fail,E0616
+/// use level_05_web_db::web::AppState;
+///
+/// fn leak_key(state: &AppState) {
+///     // ❌ خطأ ترجمة E0616: الحقل `auth_key` خاص داخل وحدة `web`
+///     let _ = &state.auth_key;
+/// }
+/// ```
 pub struct AppState {
-    pub db: LibsqlStore,
-    pub auth_key: Hs256Key,
-    pub auth_issuer: String,
-    pub auth_audience: String,
-    pub revocations: RevocationList,
+    db: LibsqlStore,
+    auth_key: Hs256Key,
+    auth_issuer: String,
+    auth_audience: String,
+    revocations: RevocationList,
     clock: AuthClock,
 }
 
@@ -107,6 +118,26 @@ impl AppState {
             RevocationList::try_new().unwrap(),
             DEFAULT_AUTH_NOW_UNIX,
         )))
+    }
+
+    /// يعيد مرجعًا للقراءة فقط إلى مخزن `libsql`.
+    pub fn db(&self) -> &LibsqlStore {
+        &self.db
+    }
+
+    /// يعيد مُصدِر الرموز المعتمد (`iss`).
+    pub fn auth_issuer(&self) -> &str {
+        &self.auth_issuer
+    }
+
+    /// يعيد الجمهور المعتمد للرموز (`aud`).
+    pub fn auth_audience(&self) -> &str {
+        &self.auth_audience
+    }
+
+    /// يعيد مرجعًا للقراءة فقط إلى قائمة إلغاء الرموز (`jti`).
+    pub fn revocations(&self) -> &RevocationList {
+        &self.revocations
     }
 
     /// يعيد الوقت الحالي المعتمد للتحقق من صلاحية الرموز (`exp`/`nbf`).
@@ -267,17 +298,11 @@ async fn create_item(
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    let id = state
-        .db
-        .insert_item(&payload.name, actor)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let item = state
         .db
-        .get_by_id(id)
+        .insert_item_returning(&payload.name, actor)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok((StatusCode::CREATED, Json(item)))
 }
@@ -480,14 +505,17 @@ mod tests {
     async fn post_and_get_item_roundtrip_and_404() {
         let state = AppState::in_memory_for_tests().await.unwrap();
         let token = signed_bearer_for(&state, "svc-security-writer", "jti-item-create-1");
-        let app = build_router(state);
+        let app = build_router(Arc::clone(&state));
 
+        let queries_before_create = state.db().query_count();
         let create_resp = send(
             &app,
             post_json_bearer("/items", &token, r#"{"name":"sara"}"#),
         )
         .await;
         assert_eq!(create_resp.status(), StatusCode::CREATED);
+        // استعلام INSERT ... RETURNING واحد فقط دون رحلة get_by_id إضافية
+        assert_eq!(state.db().query_count() - queries_before_create, 1);
 
         let created: Item = read_json(create_resp).await;
         assert_eq!(created.name, "sara");

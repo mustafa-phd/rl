@@ -76,13 +76,13 @@ async fn fetch_libsql(conn: &libsql::Connection, uid: i64) -> libsql::Result<Opt
     Ok(match rows.next().await? { Some(r) => Some(r.get(0)?), None => None })
 }
 
-async fn insert_item_libsql(conn: &libsql::Connection, name: &str, role: &str) -> libsql::Result<i64> {
-    // ذرّي لجملة واحدة: RETURNING id يتفادى تداخل last_insert_rowid()، لكنه لا يغني عن عزل الاتصال لكل عملية
+async fn insert_item_libsql(conn: &libsql::Connection, name: &str, role: &str) -> libsql::Result<(i64, String, String)> {
+    // استعلام واحد ذرّي: RETURNING id, name, role يعيد الصف الكامل بلا SELECT لاحق ولا تداخل last_insert_rowid()
     let mut rows = conn
-        .query("INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id", libsql::params![name, role])
+        .query("INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id, name, role", libsql::params![name, role])
         .await?;
     let row = rows.next().await?.ok_or(libsql::Error::QueryReturnedNoRows)?;
-    row.get(0)
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
 }
 
 diesel::table! { users (id) { id -> BigInt, name -> Text, } }
@@ -261,7 +261,7 @@ let _ = bad_decode::<HeaderEntry>(b"x");
 4. **`PRAGMA journal_mode = WAL;` (دائم على مستوى القاعدة):** يُحفَظ في ترويسة ملف قاعدة البيانات فلا يحتاج إعادة التفعيل إلا عند التهيئة، لكن تنفيذه يطلب قفلًا على القاعدة؛ لذلك لا يُنفَّذ إلا بعد `busy_timeout`. تُكتب التعديلات تتابعيًا في ملف `-wal` مستقل مع فهرس `-shm`، ما يسمح بـ **قارئين متعددين متزامنين مع كاتب واحد** دون أن يحجب القارئ الكاتب أو العكس.
 
 - **خطأ شائع:** تشغيل `PRAGMA journal_mode = WAL` كأول سطر على اتصال جديد يترك `busy_timeout = 0`، فتنهار عملية الفتح فورًا بـ `SQLITE_BUSY` إذا تزامنت مع معاملة كتابة نشطة (مثل `BEGIN IMMEDIATE`).
-- **معرّف الإدراج الذرّي (`RETURNING id`):** استخدم `INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id` بدل `execute` متبوعًا بـ `last_insert_rowid()` لتفادي تداخل المعرّف داخل الجملة نفسها؛ لكن انتبه: **`RETURNING id` وحده لا يعزل المعاملات المتزامنة** على اتصال مشترك.
+- **الإدراج وإرجاع الصف في استعلام واحد (`RETURNING id, name, role`):** استخدم `INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id, name, role` بدل `insert` متبوعًا بـ `SELECT` أو `last_insert_rowid()` لتوفير رحلة قاعدة بيانات كاملة وتفادي تداخل المعرّف؛ لكن انتبه: **`RETURNING` وحده لا يعزل المعاملات المتزامنة** على اتصال مشترك.
 - **حدّ مهم في WAL:** المعاملات القارئة الطويلة تُمسك لقطة قديمة وتمنع الـ **Checkpoint** من تفريغ ملف `-wal`، فيتضخم حجمه على القرص؛ اجعل معاملات القراءة قصيرة دائمًا.
 
 #### لماذا تفشل مشاركة `libsql::Connection` واحد بلا قفل عبر مهام `async`؟
@@ -271,7 +271,7 @@ let _ = bad_decode::<HeaderEntry>(b"x");
 عند مشاركة اتصال واحد غير مقفول خلف `Arc<AppState>` أو خدمة `gRPC` متزامنة، تقع ثلاثة أعطال حتمية:
 1. **أخطاء المعاملات المتداخلة (`cannot start a transaction within a transaction`):** تبدأ المهمة `T1` بـ `BEGIN` ثم تتوقف عند `.await`، فتبدأ `T2` أمر `BEGIN` آخر على المقبض نفسه قبل انتهاء `T1`.
 2. **القراءات الوسخة (`Dirty Reads`):** أي `SELECT` من مهمة أخرى على نفس `sqlite3` يقرأ صفوف `T1` غير المعتمدة بعد، لأنها تنتمي للمعاملة المفتوحة نفسها.
-3. **فقدان كتابات مُقرَّة عند التراجع (`Rollback Loss`):** إذا نجح `INSERT ... RETURNING id` من مهمة `T2` أثناء معاملة `T1` المفتوحة، ثم فشلت `T1` وأسقطت `Transaction` (فنفّذت `ROLLBACK` على المقبض المشترك)، تُمحى كتابة `T2` رغم إرجاع `Ok(id)` للمتصل! لذلك لا يكفي `RETURNING id` وحده لحماية التزامن.
+3. **فقدان كتابات مُقرَّة عند التراجع (`Rollback Loss`):** إذا نجح `INSERT ... RETURNING id, name, role` من مهمة `T2` أثناء معاملة `T1` المفتوحة، ثم فشلت `T1` وأسقطت `Transaction` (فنفّذت `ROLLBACK` على المقبض المشترك)، تُمحى كتابة `T2` رغم إرجاع `Ok(item)` للمتصل! لذلك لا يكفي `RETURNING` وحده لحماية التزامن.
 
 **الحل الجذري في [`LibsqlStore`](../examples/level-05-web-db/src/libsql_store.rs):** فصل الواجهة الخلفية داخليًا إلى مسارين صريحين بدل تخزين اتصال مشترك واحد:
 
@@ -431,8 +431,8 @@ fn main() {
 
 ## خطأ شائع
 
-- **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أعمدة/اتجاه `ORDER BY` دون `allowlist`، أو مشاركة `libsql::Connection` واحد بلا قفل عبر مهام `async` والظن أن `WAL` أو `RETURNING id` يعزلان معاملاته، أو فتح معاملة كتابة بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` أثناء Rolling Deploy.
-- **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و **`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id` مع **اتصال معزول لكل عملية** على الملفات (أو `tokio::sync::Mutex<Connection>` لـ `:memory:`)، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
+- **الخطأ:** استخدام `format!("... WHERE name = '{}'", user)` بحجة أن المدخل "موثوق"، أو تمرير أعمدة/اتجاه `ORDER BY` دون `allowlist`، أو تنفيذ `INSERT` ثم `SELECT` لاحق لجلب الصف المدرَج، أو مشاركة `libsql::Connection` واحد بلا قفل عبر مهام `async` والظن أن `WAL` أو `RETURNING` يعزلان معاملاته، أو فتح معاملة كتابة بـ `BEGIN DEFERRED` بدل `BEGIN IMMEDIATE`، أو تشغيل `ALTER TABLE DROP/RENAME COLUMN` أثناء Rolling Deploy.
+- **التصحيح:** استخدم المعاملات المربوطة (`$1` / `?1`) للقيم و **`allowlist`** صارمة للمُعرِّفات، استعمل `INSERT ... RETURNING id, name, role` في استعلام واحد مع **اتصال معزول لكل عملية** على الملفات (أو `tokio::sync::Mutex<Connection>` لـ `:memory:`)، فعّل `WAL` و`PRAGMA foreign_keys = ON` و`BEGIN IMMEDIATE`، طبّق `Expand-and-Contract` في الترحيلات، والتزم بـ `cargo sqlx prepare --check` في CI.
 
 ## توقّع النتيجة
 

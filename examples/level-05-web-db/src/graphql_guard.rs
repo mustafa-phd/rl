@@ -16,11 +16,22 @@ pub use graphql_guard_primitives::{
 
 const LINEAR_MISSING_DEDUP_LIMIT: usize = 16;
 
-/// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + كاش داخل الطلب لمنع N+1).
+/// السقف الافتراضي لعدد المفاتيح الفريدة المخزّنة في كاش الطلب الواحد لمنع استنزاف الذاكرة (`OOM`).
+pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 4_096;
+
+/// أخطاء محمّل الدفعات المقيَّد على نطاق الطلب الواحد ([`RequestBatchLoader`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BatchLoaderError {
+    #[error("request batch loader cache capacity exceeded")]
+    CacheCapacityExceeded,
+}
+
+/// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + كاش مقيَّد داخل الطلب لمنع N+1 وOOM).
 pub struct RequestBatchLoader<K, V, F> {
     cache: HashMap<K, Option<V>>,
     batch_fn: F,
     batch_calls: usize,
+    max_cache_entries: usize,
 }
 
 impl<K, V, F> RequestBatchLoader<K, V, F>
@@ -28,49 +39,69 @@ where
     K: Eq + Hash + Clone,
     F: FnMut(&[K]) -> HashMap<K, V>,
 {
-    /// ينشئ `DataLoader` جديدًا معزولًا لطلب HTTP/GraphQL واحد (لا يُشارَك بين المستخدمين!).
+    /// ينشئ `DataLoader` جديدًا معزولًا لطلب HTTP/GraphQL واحد بالسقف الافتراضي [`DEFAULT_MAX_CACHE_ENTRIES`].
     pub fn new(batch_fn: F) -> Self {
+        Self::with_max_cache_entries(batch_fn, DEFAULT_MAX_CACHE_ENTRIES)
+    }
+
+    /// ينشئ `DataLoader` معزولًا بسقف مخصّص لعدد المفاتيح الفريدة المخزَّنة في الكاش.
+    pub fn with_max_cache_entries(batch_fn: F, max_cache_entries: usize) -> Self {
         Self {
             cache: HashMap::new(),
             batch_fn,
             batch_calls: 0,
+            max_cache_entries,
         }
     }
 
-    /// يضمن تخزين جميع المفاتيح المطلوبة في الكاش بمسار سريع صفري التخصيص عند تحقق الإصابة الكاملة (100% cache hit)،
-    /// مع فحص خطي صغير للمفاتيح المفقودة قبل الانسكاب إلى `HashSet`.
-    fn ensure_cached(&mut self, keys: &[K]) {
+    /// السقف الأقصى لعدد المفاتيح الفريدة المسموح بتخزينها في كاش الطلب.
+    pub fn max_cache_entries(&self) -> usize {
+        self.max_cache_entries
+    }
+
+    /// عدد المفاتيح الفريدة المخزّنة حاليًا في الكاش (بما فيها نتائج التخزين السلبي `None`).
+    pub fn cached_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// يضمن تخزين جميع المفاتيح المطلوبة في الكاش بمسار سريع صفري التخصيص عند الإصابة الكاملة (100% cache hit)،
+    /// ويزيل تكرار المفاتيح المفقودة باستخدام مراجع مستعارة (`&K`) ويتحقّق من سقف السعة قبل أي استنساخ أو استعلام.
+    fn ensure_cached(&mut self, keys: &[K]) -> Result<(), BatchLoaderError> {
         let Some(first_miss_idx) = keys.iter().position(|k| !self.cache.contains_key(k)) else {
-            return;
+            return Ok(());
         };
 
+        let remaining_capacity = self.max_cache_entries.saturating_sub(self.cache.len());
         let tail = &keys[first_miss_idx..];
-        let mut missing: Vec<K> = Vec::new();
+        let mut missing_refs: Vec<&K> = Vec::new();
         let mut seen_missing: Option<HashSet<&K>> = None;
 
-        for (idx, key) in tail.iter().enumerate() {
+        for key in tail {
             if self.cache.contains_key(key) {
                 continue;
             }
-            if let Some(seen) = seen_missing.as_mut() {
-                if seen.insert(key) {
-                    missing.push(key.clone());
+            let is_new_unique = if let Some(seen) = seen_missing.as_mut() {
+                seen.insert(key)
+            } else {
+                !missing_refs.contains(&key)
+            };
+            if is_new_unique {
+                if missing_refs.len() >= remaining_capacity {
+                    return Err(BatchLoaderError::CacheCapacityExceeded);
                 }
-            } else if !missing.iter().any(|existing| existing == key) {
-                missing.push(key.clone());
-                if missing.len() >= LINEAR_MISSING_DEDUP_LIMIT {
-                    let mut set = HashSet::with_capacity(missing.len() * 2);
-                    for prev in &tail[..=idx] {
-                        if !self.cache.contains_key(prev) {
-                            set.insert(prev);
-                        }
+                missing_refs.push(key);
+                if seen_missing.is_none() && missing_refs.len() >= LINEAR_MISSING_DEDUP_LIMIT {
+                    let mut set = HashSet::with_capacity(missing_refs.len() * 2);
+                    for &prev in &missing_refs {
+                        set.insert(prev);
                     }
                     seen_missing = Some(set);
                 }
             }
         }
 
-        if !missing.is_empty() {
+        if !missing_refs.is_empty() {
+            let missing: Vec<K> = missing_refs.into_iter().cloned().collect();
             self.batch_calls += 1;
             let mut loaded = (self.batch_fn)(&missing);
             for key in missing {
@@ -78,16 +109,17 @@ where
                 self.cache.insert(key, val);
             }
         }
+        Ok(())
     }
 
     /// يجلب مجموعة مفاتيح ويعيد مراجع مستعارة (`Option<&V>`) بصفر استنساخ للقيم ودون اشتراط `V: Clone`.
-    pub fn load_many_refs(&mut self, keys: &[K]) -> Vec<Option<&V>> {
-        self.ensure_cached(keys);
+    pub fn load_many_refs(&mut self, keys: &[K]) -> Result<Vec<Option<&V>>, BatchLoaderError> {
+        self.ensure_cached(keys)?;
         let mut out = Vec::with_capacity(keys.len());
         for k in keys {
             out.push(self.cache.get(k).and_then(Option::as_ref));
         }
-        out
+        Ok(out)
     }
 
     /// عدد الاستدعاءات الفعلية لقاعدة البيانات (يثبت القضاء على N+1).
@@ -102,14 +134,14 @@ where
     V: Clone,
     F: FnMut(&[K]) -> HashMap<K, V>,
 {
-    /// يجلب مجموعة مفاتيح مع إزالة التكرار والكاش الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
-    pub fn load_many(&mut self, keys: &[K]) -> Vec<Option<V>> {
-        self.ensure_cached(keys);
+    /// يجلب مجموعة مفاتيح مع إزالة التكرار والكاش المقيَّد الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
+    pub fn load_many(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError> {
+        self.ensure_cached(keys)?;
         let mut out = Vec::with_capacity(keys.len());
         for k in keys {
             out.push(self.cache.get(k).and_then(Option::as_ref).cloned());
         }
-        out
+        Ok(out)
     }
 }
 
@@ -221,24 +253,35 @@ mod tests {
                 .filter_map(|id| db.get(id).map(|name| (*id, name.clone())))
                 .collect()
         });
+        assert_eq!(loader.max_cache_entries(), DEFAULT_MAX_CACHE_ENTRIES);
 
-        // 5 منشورات تشير إلى مؤلفين مكررين (1, 2, 1, 3, 2) -> استعلام دفعي واحد فقط!
-        let authors = loader.load_many(&[1, 2, 1, 3, 2]);
+        // 5 منشورات تشير إلى مؤلفين مكررين (1, 2, 1, 3, 2) -> استعلام دفعي واحد فقط بصفر استنساخ للقيم!
+        let authors = loader.load_many_refs(&[1, 2, 1, 3, 2]).unwrap();
         assert_eq!(
-            authors,
+            authors
+                .iter()
+                .map(|v| v.map(String::as_str))
+                .collect::<Vec<_>>(),
             vec![
-                Some("Alice".into()),
-                Some("Bob".into()),
-                Some("Alice".into()),
-                Some("Carol".into()),
-                Some("Bob".into()),
+                Some("Alice"),
+                Some("Bob"),
+                Some("Alice"),
+                Some("Carol"),
+                Some("Bob"),
             ]
         );
         assert_eq!(loader.batch_calls(), 1);
+        assert_eq!(loader.cached_len(), 3);
 
         // استدعاء لاحق داخل نفس الطلب للمفاتيح نفسها -> 0 استعلامات إضافية (من الكاش)
-        let cached = loader.load_many(&[1, 3]);
-        assert_eq!(cached, vec![Some("Alice".into()), Some("Carol".into())]);
+        let cached = loader.load_many_refs(&[1, 3]).unwrap();
+        assert_eq!(
+            cached
+                .iter()
+                .map(|v| v.map(String::as_str))
+                .collect::<Vec<_>>(),
+            vec![Some("Alice"), Some("Carol")]
+        );
         assert_eq!(loader.batch_calls(), 1);
     }
 
@@ -328,20 +371,114 @@ mod tests {
         });
 
         let batch = [mk_key(1), mk_key(2), mk_key(1), mk_key(3), mk_key(2)];
-        let results = loader.load_many(&batch);
+        let results = loader.load_many_refs(&batch).unwrap();
         assert_eq!(results.len(), 5);
-        assert_eq!(results[0].as_ref().unwrap().label, "Alice");
-        assert_eq!(results[1].as_ref().unwrap().label, "Bob");
-        assert_eq!(results[3].as_ref().unwrap().label, "Carol");
+        assert_eq!(results[0].unwrap().label, "Alice");
+        assert_eq!(results[1].unwrap().label, "Bob");
+        assert_eq!(results[3].unwrap().label, "Carol");
         assert_eq!(loader.batch_calls(), 1);
         assert_eq!(key_clones.load(Ordering::Relaxed), 3);
-        assert_eq!(val_clones.load(Ordering::Relaxed), 5);
+        assert_eq!(val_clones.load(Ordering::Relaxed), 0);
 
-        let cached = loader.load_many(&[mk_key(1), mk_key(3)]);
-        assert_eq!(cached.len(), 2);
+        let cached_refs = loader.load_many_refs(&[mk_key(1), mk_key(3)]).unwrap();
+        assert_eq!(cached_refs.len(), 2);
         assert_eq!(loader.batch_calls(), 1);
         assert_eq!(key_clones.load(Ordering::Relaxed), 3);
-        assert_eq!(val_clones.load(Ordering::Relaxed), 7);
+        assert_eq!(val_clones.load(Ordering::Relaxed), 0);
+
+        // load_many يستنسخ القيم المطلوبة فقط عند الحاجة الصريحة لملكية V
+        let owned = loader.load_many(&[mk_key(1), mk_key(3)]).unwrap();
+        assert_eq!(owned.len(), 2);
+        assert_eq!(val_clones.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn request_batch_loader_enforces_max_cache_entries_without_cloning_or_loading() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Debug)]
+        struct CountedKey {
+            id: u64,
+            clones: Arc<AtomicUsize>,
+        }
+
+        impl PartialEq for CountedKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+        impl Eq for CountedKey {}
+        impl Hash for CountedKey {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.id.hash(state);
+            }
+        }
+        impl Clone for CountedKey {
+            fn clone(&self) -> Self {
+                self.clones.fetch_add(1, Ordering::Relaxed);
+                Self {
+                    id: self.id,
+                    clones: Arc::clone(&self.clones),
+                }
+            }
+        }
+
+        let key_clones = Arc::new(AtomicUsize::new(0));
+        let mk_key = |id| CountedKey {
+            id,
+            clones: Arc::clone(&key_clones),
+        };
+
+        let mut loader = RequestBatchLoader::with_max_cache_entries(
+            |missing: &[CountedKey]| {
+                missing
+                    .iter()
+                    .map(|k| {
+                        (
+                            CountedKey {
+                                id: k.id,
+                                clones: Arc::clone(&k.clones),
+                            },
+                            k.id * 10,
+                        )
+                    })
+                    .collect()
+            },
+            2,
+        );
+        assert_eq!(loader.max_cache_entries(), 2);
+
+        // دفعة تتجاوز السقف (3 مفاتيح فريدة > 2) تُرفض قبل أي استنساخ للمفاتيح أو استدعاء للدفعة
+        let err = loader.load_many_refs(&[mk_key(1), mk_key(2), mk_key(1), mk_key(3)]);
+        assert_eq!(err, Err(BatchLoaderError::CacheCapacityExceeded));
+        assert_eq!(loader.batch_calls(), 0);
+        assert_eq!(loader.cached_len(), 0);
+        assert_eq!(key_clones.load(Ordering::Relaxed), 0);
+
+        // دفعة ضمن السقف تمامًا (مفتاحان فريدان مع تكرار) تنجح وتستدعي الدفعة مرة واحدة
+        let ok = loader
+            .load_many_refs(&[mk_key(1), mk_key(2), mk_key(1), mk_key(2)])
+            .unwrap();
+        assert_eq!(ok, vec![Some(&10), Some(&20), Some(&10), Some(&20)]);
+        assert_eq!(loader.batch_calls(), 1);
+        assert_eq!(loader.cached_len(), 2);
+        assert_eq!(key_clones.load(Ordering::Relaxed), 2);
+
+        // الإصابة الكاملة عند الامتلاء تنجح بلا أخطاء، بينما أي مفتاح جديد يُرفض بـ CacheCapacityExceeded
+        assert_eq!(
+            loader.load_many_refs(&[mk_key(2), mk_key(1)]).unwrap(),
+            vec![Some(&20), Some(&10)]
+        );
+        assert_eq!(
+            loader.load_many_refs(&[mk_key(1), mk_key(99)]),
+            Err(BatchLoaderError::CacheCapacityExceeded)
+        );
+        assert_eq!(loader.batch_calls(), 1);
+        assert_eq!(loader.cached_len(), 2);
+        assert_eq!(key_clones.load(Ordering::Relaxed), 2);
     }
 
     #[test]
@@ -370,7 +507,7 @@ mod tests {
         // More than LINEAR_MISSING_DEDUP_LIMIT unique misses with duplicates to exercise HashSet spill.
         let mut batch: Vec<u64> = (0..24).collect();
         batch.extend(0..12);
-        let refs = loader.load_many_refs(&batch);
+        let refs = loader.load_many_refs(&batch).unwrap();
         assert_eq!(refs.len(), 36);
         assert_eq!(
             refs[0],
@@ -384,7 +521,7 @@ mod tests {
         assert_eq!(loader.batch_calls(), 1);
 
         // Second lookup is 100% cache hit (including negative-cached odd keys).
-        let hit_refs = loader.load_many_refs(&[0, 1, 2, 23]);
+        let hit_refs = loader.load_many_refs(&[0, 1, 2, 23]).unwrap();
         assert_eq!(hit_refs[0].map(|r| r.id), Some(0));
         assert_eq!(hit_refs[1], None);
         assert_eq!(hit_refs[2].map(|r| r.id), Some(2));

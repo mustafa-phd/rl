@@ -465,8 +465,23 @@ fn main() {
 
 ### 4. ترقيم الصفحات بالمؤشر (`Keyset / Cursor Pagination`) مقابل الإزاحة (`OFFSET`)
 
-- **لماذا ينهار `OFFSET` في الإنتاج؟** أولًا: `OFFSET 100000 LIMIT 20` يُجبر قاعدة البيانات على مسح وتجاهل 100,000 صف (`O(N)`). ثانيًا: **انزلاق الصفوف تحت الكتابات المتزامنة** — إذا أُدرج صف جديد في المقدمة أثناء تصفح العميل للصفحة 1، فإن الصفحة 2 بـ `OFFSET` ستكرّر آخر صف من الصفحة 1!
-- **الحل الإنتاجي (`Keyset Cursor` المعتم):** رتّب بمفتاح حتمي فريد مثل `(created_at DESC, id DESC)` واطلب `WHERE (created_at, id) < ($1, $2) LIMIT N + 1` (تعقيد `O(log N)` عبر الفهرس)، ثم رمّز آخر `(created_at, id)` داخل مؤشر معتم (`Base64url`) لا يعتمد العميل على بنيته الداخلية.
+ينهار الترقيم بالإزاحة (`OFFSET 100000 LIMIT 20`) في الإنتاج لسببين: يضطر محرّك القاعدة لمسح وتجاهل كل الصفوف السابقة بتعقيد `O(N)`، ويتعرّض لانزلاق الصفوف تحت الكتابات المتزامنة (إدراج صف جديد في المقدّمة يُكرّر آخر صف من الصفحة الأولى في الصفحة الثانية).
+
+الحل الإنتاجي هو **مؤشر مفتاحي معتم (`Keyset Cursor`)** يرتّب بمفتاح حتمي فريد مثل `(created_at DESC, id DESC)` عبر `WHERE (created_at, id) < ($1, $2) LIMIT N + 1` بتعقيد `O(log N)`، ثم يُرجع مراجع مستعارة **`CursorPage<&'a TimelineEvent>`** بدل استنساخ كل صف (`Vec<TimelineEvent>`)، كما في `paginate_keyset` ضمن [`src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs):
+
+```rust
+struct Event { id: u64, title: String }
+
+fn page_refs<'a>(events: &'a [Event], after_id: Option<u64>, limit: usize) -> Vec<&'a Event> {
+    events.iter().filter(|e| after_id.is_none_or(|c| e.id < c)).take(limit).collect()
+}
+
+let rows = [Event { id: 3, title: "c".into() }, Event { id: 2, title: "b".into() }, Event { id: 1, title: "a".into() }];
+let page = page_refs(&rows, Some(3), 2);
+assert!(std::ptr::eq(page[0], &rows[1])); // مرجع مستعار مباشر بلا clone للصف
+println!("zero-clone page => {}:{}", page[0].id, page[0].title);
+// zero-clone page => 2:b
+```
 
 ### 5. الطلبات الشرطية والتخزين المؤقت (`ETag`, `If-None-Match`, `If-Match`, `Cache-Control`)
 
