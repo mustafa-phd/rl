@@ -54,7 +54,7 @@ serde = { version = "1.0", features = ["derive"] }
 lto = "thin"               # تحسين عبر الحزم (Link-Time Optimization)
 codegen-units = 1          # تحسين أعلى مقابل زمن بناء أطول قليلًا
 strip = "symbols"          # يزيل رموز التصحيح كليًا لتصغير حجم الثنائي النهائي
-# بديل للإنتاج القابل للتشخيص (يجب تفعيل debug صراحةً لأن الافتراضي في release هو debug = false):
+# بديل للإنتاج القابل للتشخيص (ملف release يضبط debug = false افتراضيًا، لذا نفعّله صراحةً):
 # debug = true                     # أو debug = "line-tables-only" لتصغير حجم الرموز
 # split-debuginfo = "packed"       # يفصل الرموز في ملف جانبي (.dwp/.dSYM/.pdb) بدل تضخيم الثنائي
 ```
@@ -113,18 +113,17 @@ fn main() {
 | **`Cargo.lock`** | تثبيت شجرة التبعيات الدقيقة لإعادة بناء متطابقة | يُحفظ في Git **افتراضيًا** للتطبيقات والمكتبات ومساحات العمل لضمان حتمية CI وMSRV (كما في [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md))، بينما يتجاهله Cargo لمكتباتك عند استيرادها كتبعية |
 | **Feature Flags** | تفعيل قدرات اختيارية وقت الترجمة (`#[cfg(feature = "...")]`) | يجب أن تكون **إضافية (Additive)** فقط — لا تجعل ميزة تُعطّل ميزة أخرى |
 | **Feature Unification** | دمج Cargo لكل الـ Features المفعّلة لنفس التبعية عبر الـ Workspace | إذا فعّلت حزمة A ميزة `x` في `serde`، تُفعَّل أيضًا لحزمة B تلقائيًا؛ افحصها عبر **`cargo tree -e features`** |
-| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل سرعة التنفيذ وحجم الثنائي | `strip = "symbols"` يحذف الرموز؛ أما **`debug = true`** (أو `"line-tables-only"`) مع **`split-debuginfo = "packed"`** فيفصلها في ملف مستقل (`.dwp`/`.dSYM`/`.pdb`) — دون `debug` لا يُنتج `release` أي ملف رموز! |
+| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل سرعة التنفيذ وحجم الثنائي | `strip = "symbols"` يحذف الرموز كليًا، أما التشخيص في الإنتاج فيتطلب **`debug = true`** (أو `"line-tables-only"`) مع **`split-debuginfo = "packed"`** لفصلها في `.dwp`/`.dSYM`/`.pdb` لأن `release` يضبط `debug = false` افتراضيًا |
 | **`rust-toolchain.toml`** | تثبيت إصدار `rustc` والمكوّنات (`rustfmt`, `clippy`) لكل الفريق و CI | يمنع انحراف سلوك المترجم والتحذيرات بين أجهزة المطوّرين وخوادم البناء |
 
 ## 1. سكربتات البناء (`build.rs`): نموذج التنفيذ ومخاطر سلسلة التوريد
 
-ملف **`build.rs`** في جذر الحزمة هو برنامج Rust عادي يُترجم ويُنفَّذ على **جهاز المضيف (Host)** *قبل* ترجمة الحزمة نفسها، لتوليد كود داخل `OUT_DIR` أو ربط مكتبات C/النظام أو تمرير أعلام `#[cfg(...)]` عبر طباعة توجيهات `cargo::` على `stdout`.
+ملف **`build.rs`** في جذر الحزمة هو برنامج Rust عادي يُترجم ويُنفَّذ على **جهاز المضيف (Host)** *قبل* ترجمة الحزمة نفسها، لتوليد كود داخل `OUT_DIR` أو ربط مكتبات C أو تمرير أعلام `#[cfg(...)]` عبر طباعة توجيهات `cargo::` على `stdout`.
 
-- **نموذج التنفيذ والتبعيات:** تبعيات `build.rs` تُعلن تحت **`[build-dependencies]`** فقط (تُبنى للمضيف ولا تُدمج في الملف التنفيذي النهائي).
-- **مُحفّزات إعادة البناء وتوجيهات `cargo::` الحديثة (منذ Rust 1.77.0):** صيغة النقطتين المزدوجتين **`cargo::`** (`cargo::rerun-if-changed`، `cargo::rerun-if-env-changed`، `cargo::warning`) استقرّت في **Rust 1.77.0** (بدلًا من `cargo:` القديمة). افتراضيًا يعيد Cargo تشغيل `build.rs` عند تغيّر **أي ملف**؛ بمجرد طباعة `cargo::rerun-if-changed=...` يتوقف عن المراقبة الشاملة، لذا أدرِج `build.rs` نفسه مع أي ملف تعتمد عليه.
-- **التحقق من أعلام `cfg` وأخطاء البناء المنظّمة:** استخدم **`cargo::rustc-check-cfg=cfg(custom_flag)`** (منذ **Rust 1.80.0**) لتعريف أعلام `#[cfg(...)]` المخصصة وإسكات تحذير `unexpected_cfgs` دون تعطيل الفحص، واستخدم **`cargo::error=...`** (منذ **Rust 1.84.0**) لإصدار رسالة خطأ نظيفة إلى Cargo بدل `panic!` الصاخب.
-- **خطر سلسلة التوريد (Supply-Chain Risk):** يعمل `build.rs` (ومثله حزم `proc-macro`) **بصلاحيات المطور كاملة دون عزل (Unsandboxed)** أثناء `cargo build` أو `cargo check` أو حتى فهرسة `rust-analyzer`؛ أي تبعية خبيثة تستطيع قراءة مفاتيح SSH أو متغيرات البيئة أو الاتصال بالشبكة **وقت الترجمة** قبل أن تشغّل برنامجك أصلًا!
-  - **التخفيف العملي:** قلّل الاعتماد على الحزم ذات `build.rs` متى توفّر بديل Rust نقي، راجعها بأدوات مثل `cargo-vet` و `cargo-deny`، واعزل بيئة بناء CI بلا أسرار غير لازمة.
+- **نموذج التنفيذ والتبعيات:** تُعلن تبعيات `build.rs` تحت **`[build-dependencies]`** فقط، فتُبنى لجهاز المضيف ولا تدخل في الثنائي النهائي.
+- **بروتوكول توجيهات `cargo::` ومُحفّزات إعادة البناء:** استقرّت صيغة النقطتين المزدوجتين **`cargo::`** في **Rust 1.77.0** (بدل `cargo:` القديمة) لتوجيهات مثل `cargo::rerun-if-changed` و`cargo::rerun-if-env-changed` و`cargo::warning`. افتراضيًا يعيد Cargo تشغيل `build.rs` عند تغيّر **أي ملف**؛ وفور طباعة `cargo::rerun-if-changed=...` يتوقف عن المراقبة الشاملة، لذا أدرِج `build.rs` نفسه بجانب كل ملف تعتمد عليه.
+- **أعلام `cfg` المخصصة وأخطاء البناء المنظّمة:** سجّل أعلامك المخصصة عبر **`cargo::rustc-check-cfg=cfg(custom_flag)`** (منذ **Rust 1.80.0**) لإسكات تحذير `unexpected_cfgs` دون تعطيل الفحص، وأصدر أخطاء البناء النظيفة عبر **`cargo::error=...`** (منذ **Rust 1.84.0**) بدل `panic!` الصاخب.
+- **خطر سلسلة التوريد (Supply-Chain Risk):** يعمل `build.rs` (ومثله `proc-macro`) **بصلاحيات المطور كاملة دون عزل (Unsandboxed)** أثناء `cargo build` أو `cargo check` أو فهرسة `rust-analyzer`؛ فتستطيع أي تبعية خبيثة قراءة مفاتيح SSH أو متغيرات البيئة أو الاتصال بالشبكة **وقت الترجمة**. قلّل الاعتماد عليه متى توفّر بديل Rust نقي، وراجعه عبر `cargo-vet` و`cargo-deny`، واعزل بيئة CI بلا أسرار غير لازمة.
 
 ```rust
 // [أداة: ملف build.rs في جذر الحزمة — يُترجم ويُشغَّل على المضيف قبل src/lib.rs]
@@ -156,7 +155,7 @@ fn main() {
 
 ## 2. وراثة قواعد التدقيق المركزية (`[workspace.lints]`)
 
-بدل تكرار سمات `#![deny(...)]` و `#![warn(...)]` في رأس كل حزمة داخل مساحة العمل، يتيح **`[workspace.lints]`** تعريف سياسة واحدة لـ `rustc` و `clippy` في `Cargo.toml` الجذر ووراثتها بسطر واحد في كل عضو.
+بدل تكرار سمات `#![deny(...)]` و `#![warn(...)]` في رأس كل حزمة، يجمع **`[workspace.lints]`** سياسة التدقيق لـ `rustc` و `clippy` في `Cargo.toml` الجذر لترثها كل حزمة عضو بسطر واحد:
 
 ```toml
 # الجذر: Cargo.toml — سياسة تدقيق موحّدة لكل حزم الـ Workspace
@@ -165,12 +164,12 @@ unsafe_code = "forbid"          # منع unsafe إلا في الحزم التي 
 elided_lifetimes_in_paths = "warn"
 
 [workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 } # priority = -1 يسمح بتخصيص قواعد pedantic الفردية دون تعارض
-missing_errors_doc = "allow"                 # قاعدة داخل clippy::pedantic نُعدّلها بفضل priority = -1
-unwrap_used = "deny"                         # قاعدة انتقائية من clippy::restriction (لا تُفعَّل كمجموعة كاملة)
+pedantic = { level = "warn", priority = -1 } # أولوية منخفضة لتسمح بتخصيص قواعد pedantic الفردية
+missing_errors_doc = "allow"                 # قاعدة داخل clippy::pedantic نُخفّفها دون تعارض أولويات
+unwrap_used = "deny"                         # قاعدة انتقائية من clippy::restriction (تُفعَّل بالاسم فقط)
 ```
 
-ثم ترث كل حزمة عضو سياسة التدقيق هذه بسطر واحد داخل `Cargo.toml` الخاص بها:
+ثم ترث كل حزمة عضو السياسة كاملةً داخل `Cargo.toml` الخاص بها:
 
 ```toml
 # داخل crates/core-lib/Cargo.toml — وراثة تلقائية من الجذر
@@ -178,7 +177,8 @@ unwrap_used = "deny"                         # قاعدة انتقائية من 
 workspace = true
 ```
 
-- **لماذا `priority = -1` وما الفرق بين `pedantic` و `restriction`؟** عند تفعيل مجموعة مثل `pedantic` مع استثناء أو تشديد قاعدة تنتمي إليها فعلًا (مثل `missing_errors_doc = "allow"` أو `must_use_candidate = "allow"`)، يمنح `priority = -1` الأولوية للقواعد الفردية ويمنع تعارض الأولويات في Cargo. أما قواعد مثل **`unwrap_used`** و **`module_name_repetitions`** فتنتمي إلى **`clippy::restriction`** (مجموعة قواعد انتقائية تُفعَّل بالاسم فقط ولا تُفعَّل كمجموعة كاملة).
+- **دور `priority = -1` مع المجموعات:** عند تفعيل مجموعة مثل `clippy::pedantic` وتعديل قاعدة تنتمي إليها فعلًا (مثل `missing_errors_doc = "allow"` أو `must_use_candidate = "allow"`)، يخفض `priority = -1` أولوية المجموعة حتى تطغى القاعدة الفردية دون خطأ تعارض أولويات في Cargo.
+- **الفرق بين `pedantic` و `restriction`:** قواعد مثل **`unwrap_used`** و **`module_name_repetitions`** تنتمي إلى مجموعة **`clippy::restriction`** الانتقائية لا إلى `clippy::pedantic`؛ فهي تُفعَّل فرديًا بالاسم حسب حاجة المشروع ولا تُفعَّل كمجموعة كاملة أبدًا.
 
 ## 3. محلّل التبعيات `resolver = "3"` في Edition 2024 (ومقارنته بالإصدارات السابقة)
 

@@ -496,10 +496,10 @@ struct PolicyPortError {
 
 ### هـ) التشخيص في الأنظمة غير المتزامنة والموزَّعة (`eyre` / `color-eyre` + `tracing-error` `SpanTrace`)
 
-- **لماذا يفشل `std::backtrace::Backtrace` وحده في كود `async`؟** عندما تتوقف دالة `async fn` عند `.await`، يُفرَّغ إطارها من مكدّس الخيط الفيزيائي ويُحفظ داخل آلة حالة `Future` على الكومة (`Heap`). عند استئنافها لاحقًا وحدوث فشل داخل `Tokio`، يُظهر الـ OS `Backtrace` حلقة المُجدوِل (`tokio::runtime::task::raw::poll`) **ولا يُظهر سلسلة الاستدعاءات المنطقية** (`handle_request` ← `load_tenant` ← `query_db`).
-- **الحل الهندسي (`tracing-error::SpanTrace` + `color-eyre`):**
-  - يلتقط **`SpanTrace`** شجرة الـ Spans النشطة من `tracing` (المعلَّمة بـ `#[tracing::instrument]`) عبر نقاط `.await` وتنقّل المهمة بين الخيوط، محافِظًا على المسار المنطقي الكامل مع الحقول المهيكلة (`request_id`, `tenant_id`).
-  - توفّر **`eyre` / `color-eyre`** بديلًا قابلًا للتخصيص لـ `anyhow` يدمج تلقائيًا **`Backtrace` + `SpanTrace` + `panic hook`** مع مقترحات إصلاح (`.suggestion(...)`) في تقرير تشخيصي موحّد.
+في الكود غير المتزامن (`async`) يفقد `std::backtrace::Backtrace` سياقه المنطقي: عند كل نقطة `.await` يُفرَّغ إطار الدالة من مكدّس الخيط الفيزيائي ويُحفظ داخل آلة حالة `Future` على الكومة (`Heap`). فإذا فشل التنفيذ لاحقًا داخل `Tokio`، لا يعرض مكدّس النظام سوى حلقة المُجدوِل (`tokio::runtime::task::raw::poll`) بدل المسار المنطقي للطلب (`handle_request` ← `load_tenant` ← `query_db`).
+
+- **استعادة المسار المنطقي (`SpanTrace` + `color-eyre`):** يلتقط **`tracing-error::SpanTrace`** شجرة الـ Spans النشطة (الموسومة بـ `#[tracing::instrument]`) عبر نقاط `.await` وتنقّل المهمة بين الخيوط مع الحقول المهيكلة (`request_id`, `tenant_id`)؛ وتدمجه **`eyre` / `color-eyre`** تلقائيًا مع `Backtrace` وخطّاف الذعر ومقترحات الإصلاح (`.suggestion(...)`) في تقرير واحد.
+- **انضباط I/O غير الحاجز داخل `async fn`:** لاحظ أن دالة `load_policy` أدناه تستخدم **`tokio::fs::read_to_string`** بدل `std::fs::read_to_string`؛ لأن استدعاء القرص الحاجز داخل `async fn` يجمّد **خيط العامل في المُجدوِل (`Executor Worker Thread`)** ويُعطّل مئات المهام الأخرى حتى يكتمل القرص — فإمّا أن تستخدم `tokio::fs` أو `tokio::task::spawn_blocking`، أو تجعل الدالة متزامنة (`fn`) إن لم تحتج `async`.
 
 ```rust
 // [خارجي: يتطلب حزم tokio و color-eyre و tracing و tracing-subscriber و tracing-error]
@@ -523,8 +523,6 @@ async fn load_policy(tenant: &str) -> Result<String> {
         .wrap_err("تعذّر قراءة ملف السياسة")
 }
 ```
-
-- **لماذا `tokio::fs` بدل `std::fs` داخل `async fn`؟** استدعاء `std::fs::read_to_string` الحاجز داخل `async fn` يجمّد **خيط العامل في المُجدوِل (Executor Worker Thread)** ويمنعه من تنفيذ مئات المهام الأخرى حتى يكتمل القرص؛ استخدم **`tokio::fs`** أو **`tokio::task::spawn_blocking`** داخل الكود غير المتزامن، أو اجعل الدالة متزامنة (`fn`) إذا لم تحتاج `async` أصلًا.
 
 ### و) مقارنة أدوات التشخيص المتقدمة في Rust
 
