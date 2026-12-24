@@ -40,15 +40,17 @@
 //! )
 //! .unwrap();
 //!
-//! // 2) ربط مفتاح الجلسة بالعدّاد الرتيب داخل AeadSession ثم تشفير الحمولة وتأطيرها
-//! let static_iv = [0x24u8; 12];
-//! let mut session = aead::AeadSession::new(session_key, static_iv);
-//! let (ct, seq) = session.seal(b"hdr-v1", b"hello pqc").unwrap();
+//! // 2) اشتقاق قنوات اتجاهية مستقلة (AeadSealer و AeadOpener) عبر HKDF-SHA256 لكل طرف
+//! let responder_key = aead::SecretKey::new(*session_key.as_bytes());
+//! let (mut init_sealer, _init_opener) =
+//!     aead::derive_directional_channels(session_key, aead::PeerRole::Initiator).unwrap();
+//! let (_resp_sealer, mut resp_opener) =
+//!     aead::derive_directional_channels(responder_key, aead::PeerRole::Responder).unwrap();
+//! let (ct, seq) = init_sealer.seal(b"hdr-v1", b"hello pqc").unwrap();
 //! let wire = framing::encode_frame(1, 0x01, &ct).unwrap();
 //! let (frame, rest) = framing::parse_frame(&wire).unwrap();
 //! assert!(rest.is_empty());
-//! let recv_nonce = session.derive_inbound_nonce(seq);
-//! let pt = session.open(&recv_nonce, b"hdr-v1", frame.payload).unwrap();
+//! let pt = resp_opener.open(seq, b"hdr-v1", frame.payload).unwrap();
 //! assert_eq!(pt.as_slice(), b"hello pqc");
 //! ```
 

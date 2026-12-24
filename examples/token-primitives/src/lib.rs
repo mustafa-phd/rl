@@ -27,7 +27,9 @@ pub mod jwt;
 pub use jwt::sign_jwt_hs256_with_unvalidated_header;
 pub use jwt::{
     AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, JwtAudience, JwtClaims, JwtError,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
+    DEFAULT_MAX_JWT_SIGNATURE_BYTES, DEFAULT_MAX_JWT_TOKEN_BYTES, JwtAudience, JwtClaims, JwtError,
     JwtHeader, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy,
     JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader,
     SplitJwtParts, decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
@@ -454,10 +456,15 @@ pub fn base64url_decode_into<'a>(
     Base64UrlUnpadded::decode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
 }
 
-/// يفك ترميز نص `Base64url` غير مبطَّن بطول ثابت `N` على المكدس دون أي تخصيص كومة.
+/// يفك ترميز نص `Base64url` غير مبطَّن بطول ثابت `N` على المكدس دون أي تخصيص كومة وبزمن `O(1)` عند رفض الطول.
 ///
-/// يحافظ على التمييز الدقيق بين الأحرف/الحشو/البتات غير الصالحة ([`PrimitiveError::InvalidBase64Url`])
-/// وبين ترميز `Base64url` صالح ذي طول مختلف عن `N` ([`PrimitiveError::InvalidBase64UrlLength`]).
+/// - عند تطابق الطول (`input.len() == base64url_encoded_len(N)`): يفك الترميز بصرامة عبر `base64ct`
+///   ويرفض الأحرف غير القياسية أو الحشو أو البتات الزائدة غير الصفرية بـ [`PrimitiveError::InvalidBase64Url`].
+/// - عند عدم تطابق الطول: يرفض فورًا بزمن `O(1)` دون مسح المدخل، فيعيد
+///   [`PrimitiveError::InvalidBase64Url`] عندما يكون `input.len() % 4 == 1` (طول مستحيل في Base64url)،
+///   ويحسب `actual` جبريًا ليعيد [`PrimitiveError::InvalidBase64UrlLength`] لبقية الأطوال المخالفة
+///   (لذلك فإن `"AB"` بطول `2` مع `N = 32` يعيد `InvalidBase64UrlLength { expected: 32, actual: 1 }`
+///   عمدًا دون مسح محتوى السلسلة).
 pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], PrimitiveError> {
     let expected_b64_len = base64url_encoded_len(N);
     if input.len() == expected_b64_len {
@@ -468,17 +475,17 @@ pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], Pr
         return Ok(out);
     }
 
-    if input.len() % 4 == 1 {
+    let rem = input.len() % 4;
+    if rem == 1 {
         return Err(PrimitiveError::InvalidBase64Url);
     }
 
-    let mut actual = 0usize;
-    for chunk in input.as_bytes().chunks(4) {
-        let mut tmp = [0u8; 3];
-        let decoded = Base64UrlUnpadded::decode(chunk, &mut tmp)
-            .map_err(|_| PrimitiveError::InvalidBase64Url)?;
-        actual += decoded.len();
-    }
+    let actual = (input.len() / 4) * 3
+        + match rem {
+            0 => 0,
+            2 => 1,
+            _ => 2,
+        };
     Err(PrimitiveError::InvalidBase64UrlLength {
         expected: N,
         actual,
@@ -651,11 +658,7 @@ fn compute_paseto_v4_local_tag(
 /// use token_primitives::{PasetoLocalKey, PasetoLocalOutboundNonce, seal_paseto_v4_local};
 ///
 /// let key = PasetoLocalKey::new([0x77u8; 32]);
-/// let nonce = PasetoLocalOutboundNonce::try_from_writer(|out| {
-///     out.fill(0x12);
-///     Ok::<(), ()>(())
-/// })
-/// .unwrap();
+/// let nonce = PasetoLocalOutboundNonce::generate().unwrap();
 /// let _t1 = seal_paseto_v4_local(&key, nonce, b"msg-1", b"", b"").unwrap();
 /// // ❌ خطأ ترجمة E0382: تم استهلاك الـ nonce بالنقل ولا يمكن إعادة استخدامه
 /// let _t2 = seal_paseto_v4_local(&key, nonce, b"msg-2", b"", b"").unwrap();
@@ -667,64 +670,65 @@ pub fn seal_paseto_v4_local(
     footer: &[u8],
     implicit_assertion: &[u8],
 ) -> Result<SecretString, PrimitiveError> {
-    let nonce_bytes = nonce.consume();
-    let (enc_key, xnonce_bytes, auth_key) =
-        derive_paseto_v4_local_keys(key, &nonce_bytes, PrimitiveError::PasetoEncryptionFailed)?;
+    nonce.consume_with(|nonce_bytes| {
+        let (enc_key, xnonce_bytes, auth_key) =
+            derive_paseto_v4_local_keys(key, nonce_bytes, PrimitiveError::PasetoEncryptionFailed)?;
 
-    let body_len = PASETO_V4_LOCAL_NONCE_LEN
-        .checked_add(plaintext.len())
-        .and_then(|n| n.checked_add(PASETO_V4_LOCAL_TAG_LEN))
-        .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
-    let mut body = Zeroizing::new(Vec::with_capacity(body_len));
-    body.extend_from_slice(&*nonce_bytes);
-    body.extend_from_slice(plaintext);
+        let body_len = PASETO_V4_LOCAL_NONCE_LEN
+            .checked_add(plaintext.len())
+            .and_then(|n| n.checked_add(PASETO_V4_LOCAL_TAG_LEN))
+            .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
+        let mut body = Zeroizing::new(Vec::with_capacity(body_len));
+        body.extend_from_slice(nonce_bytes);
+        body.extend_from_slice(plaintext);
 
-    let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
-    cipher
-        .try_apply_keystream(&mut body[PASETO_V4_LOCAL_NONCE_LEN..])
-        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
-
-    let tag = compute_paseto_v4_local_tag(
-        &auth_key,
-        &nonce_bytes,
-        &body[PASETO_V4_LOCAL_NONCE_LEN..],
-        footer,
-        implicit_assertion,
-        PrimitiveError::PasetoEncryptionFailed,
-    )?;
-    body.extend_from_slice(tag.as_slice());
-
-    let header_len = PASETO_V4_LOCAL_HEADER.len();
-    let body_b64_len = base64url_encoded_len(body.len());
-    let footer_b64_len = if footer.is_empty() {
-        0
-    } else {
-        base64url_encoded_len(footer.len())
-    };
-    let total_len = header_len
-        .checked_add(body_b64_len)
-        .and_then(|n| {
-            if footer.is_empty() {
-                Some(n)
-            } else {
-                n.checked_add(1)?.checked_add(footer_b64_len)
-            }
-        })
-        .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
-
-    let mut out = vec![0u8; total_len];
-    out[..header_len].copy_from_slice(PASETO_V4_LOCAL_HEADER.as_bytes());
-    let body_end = header_len + body_b64_len;
-    base64url_encode_into(&body, &mut out[header_len..body_end])
-        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
-    if !footer.is_empty() {
-        out[body_end] = b'.';
-        base64url_encode_into(footer, &mut out[body_end + 1..])
+        let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
+        cipher
+            .try_apply_keystream(&mut body[PASETO_V4_LOCAL_NONCE_LEN..])
             .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
-    }
-    String::from_utf8(out)
-        .map(SecretString::new)
-        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)
+
+        let tag = compute_paseto_v4_local_tag(
+            &auth_key,
+            nonce_bytes,
+            &body[PASETO_V4_LOCAL_NONCE_LEN..],
+            footer,
+            implicit_assertion,
+            PrimitiveError::PasetoEncryptionFailed,
+        )?;
+        body.extend_from_slice(tag.as_slice());
+
+        let header_len = PASETO_V4_LOCAL_HEADER.len();
+        let body_b64_len = base64url_encoded_len(body.len());
+        let footer_b64_len = if footer.is_empty() {
+            0
+        } else {
+            base64url_encoded_len(footer.len())
+        };
+        let total_len = header_len
+            .checked_add(body_b64_len)
+            .and_then(|n| {
+                if footer.is_empty() {
+                    Some(n)
+                } else {
+                    n.checked_add(1)?.checked_add(footer_b64_len)
+                }
+            })
+            .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
+
+        let mut out = vec![0u8; total_len];
+        out[..header_len].copy_from_slice(PASETO_V4_LOCAL_HEADER.as_bytes());
+        let body_end = header_len + body_b64_len;
+        base64url_encode_into(&body, &mut out[header_len..body_end])
+            .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
+        if !footer.is_empty() {
+            out[body_end] = b'.';
+            base64url_encode_into(footer, &mut out[body_end + 1..])
+                .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
+        }
+        String::from_utf8(out)
+            .map(SecretString::new)
+            .map_err(|_| PrimitiveError::PasetoEncryptionFailed)
+    })
 }
 
 /// يفك تشفير رمز `PASETO v4.local` بعد التحقق ثابت الزمن من وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
@@ -1306,7 +1310,8 @@ mod tests {
             })
         );
 
-        // Invalid base64url (bad chars, padding, len % 4 == 1, non-zero trailing bits) -> InvalidBase64Url
+        // Invalid base64url (len % 4 == 1) -> InvalidBase64Url in O(1);
+        // mismatched lengths with len % 4 != 1 -> InvalidBase64UrlLength in O(1) without scanning.
         assert_eq!(
             base64url_decode_fixed::<32>("not!valid"),
             Err(PrimitiveError::InvalidBase64Url)
@@ -1321,11 +1326,24 @@ mod tests {
         );
         assert_eq!(
             base64url_decode_fixed::<32>("AB"),
-            Err(PrimitiveError::InvalidBase64Url)
+            Err(PrimitiveError::InvalidBase64UrlLength {
+                expected: 32,
+                actual: 1
+            })
         );
         assert_eq!(
             base64url_decode_fixed::<1>("AB"),
             Err(PrimitiveError::InvalidBase64Url)
+        );
+
+        // 1 MiB oversized string rejects in O(1) via algebraic length check
+        let one_mib = "A".repeat(1024 * 1024);
+        assert_eq!(
+            base64url_decode_fixed::<32>(&one_mib),
+            Err(PrimitiveError::InvalidBase64UrlLength {
+                expected: 32,
+                actual: (1024 * 1024 / 4) * 3,
+            })
         );
     }
 }

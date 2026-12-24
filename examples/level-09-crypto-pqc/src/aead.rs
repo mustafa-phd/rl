@@ -5,15 +5,16 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, KeyInit, Payload},
 };
+use hmac::{Hmac, Mac, digest::FixedOutput};
 pub use secret_primitives::{
-    AesGcmInboundNonce, AesGcmNonceDomain, AesGcmOutboundNonce, CtDigest32, InboundNonce,
-    NonceDomain, OutboundNonce, SecretBuffer, SecretKeyBytes,
+    AesGcmInboundNonce, AesGcmNonceCounter, AesGcmNonceDomain, AesGcmOutboundNonce, CtDigest32,
+    InboundNonce, NonceDomain, OutboundNonce, SecretBuffer, SecretKeyBytes,
 };
-use std::convert::Infallible;
+use sha2::Sha256;
 use std::fmt;
 use std::marker::PhantomData;
 use subtle::{Choice, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// مفتاح سري بطول 256-bit يُصفَّر تلقائيًا عند الخروج من النطاق ويخفي قيمته في `Debug`
 /// ويُقارن بزمن ثابت عبر [`ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
@@ -82,6 +83,10 @@ pub enum AeadError {
     NonceOverflow,
     #[error("AEAD key usage limit reached; rekeying required before encrypting more messages")]
     RekeyRequired,
+    #[error("AEAD frame sequence number rejected by anti-replay window")]
+    ReplayDetected,
+    #[error("HKDF-SHA256 directional session key derivation failed")]
+    KeyDerivationFailed,
 }
 
 /// يبني `Nonce` حتميًا بطول 96-bit على طريقة TLS 1.3 (`static_iv XOR seq_u64`
@@ -115,9 +120,7 @@ pub fn derive_inbound_nonce(static_iv: &[u8; 12], seq: u64) -> InboundNonce<AesG
 /// ```
 #[derive(ZeroizeOnDrop)]
 pub struct NonceSequence {
-    static_iv: SecretKeyBytes<12>,
-    #[zeroize(skip)]
-    next_seq: Option<u64>,
+    counter: AesGcmNonceCounter,
     #[zeroize(skip)]
     emitted: u64,
     #[zeroize(skip)]
@@ -128,7 +131,7 @@ impl fmt::Debug for NonceSequence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NonceSequence")
             .field("static_iv", &"[REDACTED]")
-            .field("next_seq", &self.next_seq)
+            .field("next_seq", &self.counter.next_seq())
             .field("emitted", &self.emitted)
             .field("max_messages", &self.max_messages)
             .finish()
@@ -145,8 +148,7 @@ impl NonceSequence {
     /// ينشئ مولّد `Nonce` يبدأ من `0` مع سقف رسائل مخصّص (`max_messages`) يفرض إعادة توليد المفتاح عند بلوغه.
     pub fn with_limit(static_iv: [u8; 12], max_messages: u64) -> Self {
         Self {
-            static_iv: SecretKeyBytes::new(static_iv),
-            next_seq: Some(0),
+            counter: AesGcmNonceCounter::new(static_iv),
             emitted: 0,
             max_messages,
         }
@@ -157,8 +159,7 @@ impl NonceSequence {
     #[cfg(any(test, feature = "test-vectors"))]
     pub fn starting_at(static_iv: [u8; 12], start_seq: u64) -> Self {
         Self {
-            static_iv: SecretKeyBytes::new(static_iv),
-            next_seq: Some(start_seq),
+            counter: AesGcmNonceCounter::starting_at(static_iv, start_seq),
             emitted: 0,
             max_messages: DEFAULT_MAX_MESSAGES,
         }
@@ -176,7 +177,7 @@ impl NonceSequence {
 
     /// يعيد رقم التسلسل القادم الذي سيُصدر عند الاستدعاء التالي (أو `None` عند استنفاد `u64::MAX`).
     pub fn next_seq(&self) -> Option<u64> {
-        self.next_seq
+        self.counter.next_seq()
     }
 
     /// ينتج `(nonce, seq)` التالي كقيمة صادرة أفينية أحادية الاستخدام ([`AesGcmOutboundNonce`])؛
@@ -186,104 +187,169 @@ impl NonceSequence {
         if self.emitted >= self.max_messages {
             return Err(AeadError::RekeyRequired);
         }
-        let seq = self.next_seq.ok_or(AeadError::NonceOverflow)?;
-        self.next_seq = seq.checked_add(1);
+        let (nonce, seq) = self.counter.next_nonce().ok_or(AeadError::NonceOverflow)?;
         self.emitted += 1;
-        let derived = derive_nonce(self.static_iv.as_bytes(), seq);
-        let Ok(nonce) = OutboundNonce::<AesGcmNonceDomain>::try_from_writer(|out| {
-            *out = derived;
-            Ok::<(), Infallible>(())
-        });
         Ok((nonce, seq))
     }
+}
+
+/// دور الطرف في القناة الثنائية الاتجاه لاشتقاق مفاتيح إرسال واستقبال مستقلة عبر `HKDF-SHA256`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerRole {
+    /// الطرف المبادر بالاتصال (يرسل بمفتاح `i2r` ويستقبل بمفتاح `r2i`).
+    Initiator,
+    /// الطرف المستجيب للاتصال (يرسل بمفتاح `r2i` ويستقبل بمفتاح `i2r`).
+    Responder,
+}
+
+const DIRECTIONAL_HKDF_SALT: &[u8] = b"rl-aead-directional-v1";
+const LABEL_I2R_KEY: &[u8] = b"rl-aead-i2r-key-v1";
+const LABEL_I2R_IV: &[u8] = b"rl-aead-i2r-iv-v1";
+const LABEL_R2I_KEY: &[u8] = b"rl-aead-r2i-key-v1";
+const LABEL_R2I_IV: &[u8] = b"rl-aead-r2i-iv-v1";
+
+fn hkdf_expand_label(prk: &[u8; 32], label: &[u8], out: &mut [u8; 32]) -> Result<(), AeadError> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(prk).map_err(|_| AeadError::KeyDerivationFailed)?;
+    mac.update(label);
+    mac.update(&[0x01u8]);
+    FixedOutput::finalize_into(mac, out.into());
+    Ok(())
+}
+
+/// يشتق زوج قنوات اتجاهية مستقلة `(AeadSealer<Active>, AeadOpener)` من مفتاح رئيسي [`SecretKey`]
+/// ودور الطرف [`PeerRole`] عبر `HKDF-SHA256` بوسوم نطاق مستقلة لكل اتجاه (`i2r` و`r2i`)،
+/// مما يمنع تصادم الـ `Nonce` بين الطرفين وانعكاس النص المشفّر (`Reflection`).
+pub fn derive_directional_channels(
+    master_key: SecretKey,
+    role: PeerRole,
+) -> Result<(AeadSealer<Active>, AeadOpener), AeadError> {
+    derive_directional_channels_with_limit(master_key, role, DEFAULT_MAX_MESSAGES)
+}
+
+/// يشتق زوج قنوات اتجاهية مستقلة `(AeadSealer<Active>, AeadOpener)` مع سقف رسائل مخصّص (`max_messages`).
+pub fn derive_directional_channels_with_limit(
+    master_key: SecretKey,
+    role: PeerRole,
+    max_messages: u64,
+) -> Result<(AeadSealer<Active>, AeadOpener), AeadError> {
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut extract = Hmac::<Sha256>::new_from_slice(DIRECTIONAL_HKDF_SALT)
+        .map_err(|_| AeadError::KeyDerivationFailed)?;
+    extract.update(master_key.as_bytes());
+    FixedOutput::finalize_into(extract, (&mut *prk).into());
+    drop(master_key);
+
+    let (send_key_label, send_iv_label, recv_key_label, recv_iv_label) = match role {
+        PeerRole::Initiator => (LABEL_I2R_KEY, LABEL_I2R_IV, LABEL_R2I_KEY, LABEL_R2I_IV),
+        PeerRole::Responder => (LABEL_R2I_KEY, LABEL_R2I_IV, LABEL_I2R_KEY, LABEL_I2R_IV),
+    };
+
+    let send_key = SecretKey::try_from_writer(|out| hkdf_expand_label(&prk, send_key_label, out))?;
+    let recv_key = SecretKey::try_from_writer(|out| hkdf_expand_label(&prk, recv_key_label, out))?;
+
+    let mut tmp_iv = Zeroizing::new([0u8; 32]);
+    hkdf_expand_label(&prk, send_iv_label, &mut tmp_iv)?;
+    let mut send_iv = Zeroizing::new([0u8; 12]);
+    send_iv.copy_from_slice(&tmp_iv[..12]);
+
+    hkdf_expand_label(&prk, recv_iv_label, &mut tmp_iv)?;
+    let mut recv_iv = Zeroizing::new([0u8; 12]);
+    recv_iv.copy_from_slice(&tmp_iv[..12]);
+
+    let sealer = AeadSealer::with_limit(send_key, *send_iv, max_messages);
+    let opener = AeadOpener::new(recv_key, *recv_iv);
+    Ok((sealer, opener))
 }
 
 mod sealed {
     pub trait SealedSessionState {}
 }
 
-/// سمة مختومة لحالة جلسة [`AeadSession`] تمنع اختلاق حالات خارجية.
+/// سمة مختومة لحالة قناة الختم [`AeadSealer`] تمنع اختلاق حالات خارجية.
 pub trait SessionState: sealed::SealedSessionState {}
 
-/// حالة جلسة نشطة تسمح بالختم (`seal`) وفك التشفير (`open`).
+/// حالة قناة ختم نشطة تسمح بالختم (`seal`).
 pub struct Active;
 
 impl sealed::SealedSessionState for Active {}
 impl SessionState for Active {}
 
-/// حالة جلسة بلغت حدّ الرسائل وتتطلب تدوير المفتاح (`rekey`) قبل أي تشفير جديد.
+/// حالة قناة ختم بلغت حدّ الرسائل وتتطلب تدوير المفتاح (`rekey`) قبل أي تشفير جديد.
 pub struct RekeyNeeded;
 
 impl sealed::SealedSessionState for RekeyNeeded {}
 impl SessionState for RekeyNeeded {}
 
-/// جلسة `AES-256-GCM` مربوطة بالمفتاح بنمط `Typestate` تمتلك جدول مفتاح التشفير
-/// وحالة عدّاد [`NonceSequence`] الرتيب معًا، فلا يمكن فصل المفتاح عن عدّاده أو إعادة
-/// استخدامه مع عدّاد ثانٍ وقت الترجمة:
+/// قناة ختم اتجاهية (`AES-256-GCM`) بنمط `Typestate` تمتلك جدول مفتاح الإرسال وعدّاد [`NonceSequence`]
+/// الرتيب معًا، وتكشف فقط عمليات الختم وتدوير المفتاح (`seal`، `into_rekey_needed`، `rekey`، `rekey_with_limit`).
 ///
-/// - `AeadSession<Active>::seal`: يشتق ويستهلك [`AesGcmOutboundNonce`] داخليًا ويعيد
-///   `(ciphertext, seq)`، ويرفض التشفير بعد `max_messages` بـ [`AeadError::RekeyRequired`]
-///   وبعد `u64::MAX` بـ [`AeadError::NonceOverflow`].
-/// - `AeadSession::open`: يتحقق ويفك التشفير باستخدام [`AesGcmInboundNonce`] الوارد فقط.
-/// - `into_rekey_needed` / `rekey`: انتقال حالة صريح يمنع `seal` وقت الترجمة على
-///   `AeadSession<RekeyNeeded>` حتى تزويد مفتاح جديد و`static_iv` جديد.
-///
-/// # منع فصل `SecretKey` وإعادة استخدامه مع جلسة ثانية وقت الترجمة (`E0382`)
+/// # منع فصل `SecretKey` وإعادة استخدامه مع قناة ثانية وقت الترجمة (`E0382`)
 ///
 /// ```compile_fail,E0382
-/// use level_09_crypto_pqc::aead::{AeadSession, SecretKey};
+/// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey};
 ///
 /// let key = SecretKey::new([0x42u8; 32]);
-/// let _s1 = AeadSession::new(key, [0x01u8; 12]);
-/// // ❌ خطأ ترجمة E0382: تم نقل ملكية SecretKey إلى الجلسة الأولى ولا يمكن فصله لإعادة استخدامه
-/// let _s2 = AeadSession::new(key, [0x01u8; 12]);
+/// let _s1 = AeadSealer::new(key, [0x01u8; 12]);
+/// // ❌ خطأ ترجمة E0382: تم نقل ملكية SecretKey إلى القناة الأولى ولا يمكن فصله لإعادة استخدامه
+/// let _s2 = AeadSealer::new(key, [0x01u8; 12]);
 /// ```
 ///
-/// # منع استنساخ `AeadSession` وقت الترجمة (`E0599`)
+/// # منع استنساخ `AeadSealer` وقت الترجمة (`E0599`)
 ///
 /// ```compile_fail,E0599
-/// use level_09_crypto_pqc::aead::{AeadSession, SecretKey};
+/// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey};
 ///
-/// let session = AeadSession::new(SecretKey::new([0x42u8; 32]), [0x01u8; 12]);
-/// // ❌ خطأ ترجمة E0599: AeadSession لا يطبّق Clone لمنع تكرار (Key, Nonce)
-/// let _dup = session.clone();
+/// let sealer = AeadSealer::new(SecretKey::new([0x42u8; 32]), [0x01u8; 12]);
+/// // ❌ خطأ ترجمة E0599: AeadSealer لا يطبّق Clone لمنع تكرار (Key, Nonce)
+/// let _dup = sealer.clone();
 /// ```
 ///
-/// # منع استدعاء `seal` على جلسة في حالة `RekeyNeeded` وقت الترجمة (`E0599`)
+/// # منع استدعاء `seal` على قناة في حالة `RekeyNeeded` وقت الترجمة (`E0599`)
 ///
 /// ```compile_fail,E0599
-/// use level_09_crypto_pqc::aead::{AeadSession, SecretKey};
+/// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey};
 ///
-/// let session = AeadSession::with_limit(SecretKey::new([0x42u8; 32]), [0x01u8; 12], 1);
-/// let mut locked = session.into_rekey_needed();
-/// // ❌ خطأ ترجمة E0599: AeadSession<RekeyNeeded> لا يملك دالة seal قبل استدعاء rekey()
+/// let sealer = AeadSealer::with_limit(SecretKey::new([0x42u8; 32]), [0x01u8; 12], 1);
+/// let mut locked = sealer.into_rekey_needed();
+/// // ❌ خطأ ترجمة E0599: AeadSealer<RekeyNeeded> لا يملك دالة seal قبل استدعاء rekey()
 /// let _ = locked.seal(b"aad", b"plaintext");
 /// ```
-pub struct AeadSession<S: SessionState = Active> {
+///
+/// # منع استدعاء `open` على قناة الختم `AeadSealer` وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey};
+///
+/// let mut sealer = AeadSealer::new(SecretKey::new([0x42u8; 32]), [0x01u8; 12]);
+/// // ❌ خطأ ترجمة E0599: AeadSealer مخصّص للختم فقط ولا يكشف open()
+/// let _ = sealer.open(0, b"aad", b"ciphertext");
+/// ```
+pub struct AeadSealer<S: SessionState = Active> {
     cipher: Aes256Gcm,
     nonces: NonceSequence,
     _state: PhantomData<fn() -> S>,
 }
 
-impl<S: SessionState> ZeroizeOnDrop for AeadSession<S> {}
+impl<S: SessionState> ZeroizeOnDrop for AeadSealer<S> {}
 
-impl<S: SessionState> fmt::Debug for AeadSession<S> {
+impl<S: SessionState> fmt::Debug for AeadSealer<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AeadSession")
+        f.debug_struct("AeadSealer")
             .field("cipher", &"[REDACTED]")
             .field("nonces", &self.nonces)
             .finish()
     }
 }
 
-impl AeadSession<Active> {
-    /// ينشئ جلسة `AES-256-GCM` نشطة بامتلاك [`SecretKey`] مع عدّاد يبدأ من `0`
+impl AeadSealer<Active> {
+    /// ينشئ قناة ختم `AES-256-GCM` نشطة بامتلاك [`SecretKey`] مع عدّاد يبدأ من `0`
     /// وسقف إعادة التوليد الافتراضي [`DEFAULT_MAX_MESSAGES`] (`1 << 23`).
     pub fn new(key: SecretKey, static_iv: [u8; 12]) -> Self {
         Self::with_limit(key, static_iv, DEFAULT_MAX_MESSAGES)
     }
 
-    /// ينشئ جلسة `AES-256-GCM` نشطة بامتلاك [`SecretKey`] وسقف رسائل مخصّص (`max_messages`).
+    /// ينشئ قناة ختم `AES-256-GCM` نشطة بامتلاك [`SecretKey`] وسقف رسائل مخصّص (`max_messages`).
     pub fn with_limit(key: SecretKey, static_iv: [u8; 12], max_messages: u64) -> Self {
         let cipher = Aes256Gcm::new(key.as_bytes().into());
         Self {
@@ -293,7 +359,7 @@ impl AeadSession<Active> {
         }
     }
 
-    /// ينشئ جلسة تبدأ من رقم تسلسل محدد (للاختبارات ومتجهات `u64::MAX` فقط تحت `test-vectors`).
+    /// ينشئ قناة ختم تبدأ من رقم تسلسل محدد (للاختبارات ومتجهات `u64::MAX` فقط تحت `test-vectors`).
     #[cfg(any(test, feature = "test-vectors"))]
     pub fn starting_at(key: SecretKey, static_iv: [u8; 12], start_seq: u64) -> Self {
         let cipher = Aes256Gcm::new(key.as_bytes().into());
@@ -308,23 +374,23 @@ impl AeadSession<Active> {
     /// ويعيد `(ciphertext, seq)`.
     pub fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<(Vec<u8>, u64), AeadError> {
         let (nonce, seq) = self.nonces.next_nonce()?;
-        let nonce_bytes = nonce.consume();
-        let ciphertext = self
-            .cipher
-            .encrypt(
-                &Nonce::from(*nonce_bytes),
-                Payload {
-                    msg: plaintext,
-                    aad,
-                },
-            )
-            .map_err(|_| AeadError::EncryptionFailed)?;
+        let ciphertext = nonce.consume_with(|nonce_bytes| {
+            self.cipher
+                .encrypt(
+                    &Nonce::from(*nonce_bytes),
+                    Payload {
+                        msg: plaintext,
+                        aad,
+                    },
+                )
+                .map_err(|_| AeadError::EncryptionFailed)
+        })?;
         Ok((ciphertext, seq))
     }
 
-    /// ينقل الجلسة صراحةً إلى حالة [`RekeyNeeded`] التي تمنع `seal` وقت الترجمة حتى استدعاء [`Self::rekey`].
-    pub fn into_rekey_needed(self) -> AeadSession<RekeyNeeded> {
-        AeadSession {
+    /// ينقل القناة صراحةً إلى حالة [`RekeyNeeded`] التي تمنع `seal` وقت الترجمة حتى استدعاء [`Self::rekey`].
+    pub fn into_rekey_needed(self) -> AeadSealer<RekeyNeeded> {
+        AeadSealer {
             cipher: self.cipher,
             nonces: self.nonces,
             _state: PhantomData,
@@ -332,32 +398,8 @@ impl AeadSession<Active> {
     }
 }
 
-impl<S: SessionState> AeadSession<S> {
-    /// يفك تشفير نص مشفّر باستخدام [`AesGcmInboundNonce`] وارد من السلك ويتحقق من وسم المصادقة والـ `AAD`.
-    pub fn open(
-        &self,
-        nonce: &InboundNonce<AesGcmNonceDomain>,
-        aad: &[u8],
-        ciphertext: &[u8],
-    ) -> Result<SecretBuffer, AeadError> {
-        self.cipher
-            .decrypt(
-                &Nonce::from(*nonce.as_bytes()),
-                Payload {
-                    msg: ciphertext,
-                    aad,
-                },
-            )
-            .map(SecretBuffer::new)
-            .map_err(|_| AeadError::AuthenticationFailed)
-    }
-
-    /// يشتق [`AesGcmInboundNonce`] مطابقًا لرقم التسلسل `seq` باستخدام `static_iv` المملوك للجلسة.
-    pub fn derive_inbound_nonce(&self, seq: u64) -> InboundNonce<AesGcmNonceDomain> {
-        derive_inbound_nonce(self.nonces.static_iv.as_bytes(), seq)
-    }
-
-    /// يعيد عدد الرسائل الصادرة حتى الآن تحت مفتاح هذه الجلسة.
+impl<S: SessionState> AeadSealer<S> {
+    /// يعيد عدد الرسائل الصادرة حتى الآن تحت مفتاح هذه القناة.
     pub fn emitted(&self) -> u64 {
         self.nonces.emitted()
     }
@@ -372,28 +414,162 @@ impl<S: SessionState> AeadSession<S> {
         self.nonces.next_seq()
     }
 
-    /// يعيد `true` إذا بلغت الجلسة حدّ `max_messages` وتحتاج إلى [`Self::rekey`].
+    /// يعيد `true` إذا بلغت القناة حدّ `max_messages` وتحتاج إلى [`Self::rekey`].
     pub fn needs_rekey(&self) -> bool {
         self.nonces.emitted() >= self.nonces.max_messages()
     }
 
-    /// ينتقل إلى جلسة نشطة جديدة بمفتاح `new_key` و`new_static_iv` مع تصفير وإسقاط الجلسة القديمة
-    /// والعودة إلى رقم التسلسل `0` بسقف [`DEFAULT_MAX_MESSAGES`].
-    pub fn rekey(self, new_key: SecretKey, new_static_iv: [u8; 12]) -> AeadSession<Active> {
+    /// ينتقل إلى قناة ختم نشطة جديدة بمفتاح `new_key` و`new_static_iv` مع تصفير وإسقاط القناة القديمة
+    /// وإعادة رقم التسلسل إلى `0` مع **الإبقاء على سقف `max_messages` الحالي**
+    /// (لتغيير السقف استخدم [`Self::rekey_with_limit`]).
+    pub fn rekey(self, new_key: SecretKey, new_static_iv: [u8; 12]) -> AeadSealer<Active> {
         let max_messages = self.nonces.max_messages();
         drop(self);
-        AeadSession::with_limit(new_key, new_static_iv, max_messages)
+        AeadSealer::with_limit(new_key, new_static_iv, max_messages)
     }
 
-    /// ينتقل إلى جلسة نشطة جديدة بمفتاح `new_key` و`new_static_iv` وسقف رسائل مخصّص.
+    /// ينتقل إلى قناة ختم نشطة جديدة بمفتاح `new_key` و`new_static_iv` وسقف رسائل مخصّص جديد (`max_messages`).
     pub fn rekey_with_limit(
         self,
         new_key: SecretKey,
         new_static_iv: [u8; 12],
         max_messages: u64,
-    ) -> AeadSession<Active> {
+    ) -> AeadSealer<Active> {
         drop(self);
-        AeadSession::with_limit(new_key, new_static_iv, max_messages)
+        AeadSealer::with_limit(new_key, new_static_iv, max_messages)
+    }
+}
+
+/// نافذة منزلقة مضادة لإعادة التشغيل (64-bit bitmap فوق `highest_seq`) لا تتقدّم إلا بعد نجاح مصادقة AEAD.
+#[derive(Debug, Default)]
+struct ReplayWindow {
+    initialized: bool,
+    highest_seq: u64,
+    bitmap: u64,
+}
+
+impl ReplayWindow {
+    fn check(&self, seq: u64) -> Result<(), AeadError> {
+        if !self.initialized || seq > self.highest_seq {
+            return Ok(());
+        }
+        let delta = self.highest_seq - seq;
+        if delta >= 64 || (self.bitmap & (1u64 << delta)) != 0 {
+            return Err(AeadError::ReplayDetected);
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self, seq: u64) {
+        if !self.initialized {
+            self.initialized = true;
+            self.highest_seq = seq;
+            self.bitmap = 1u64;
+        } else if seq > self.highest_seq {
+            let shift = seq - self.highest_seq;
+            if shift >= 64 {
+                self.bitmap = 1u64;
+            } else {
+                self.bitmap = (self.bitmap << shift) | 1u64;
+            }
+            self.highest_seq = seq;
+        } else {
+            let delta = self.highest_seq - seq;
+            debug_assert!(delta < 64);
+            self.bitmap |= 1u64 << delta;
+        }
+    }
+}
+
+/// قناة فتح اتجاهية (`AES-256-GCM`) تمتلك مفتاح الاستقبال و`static_iv` ونافذة منزلقة (64 بت)
+/// مضادة لإعادة التشغيل، وتكشف فقط `open` و`rekey`.
+///
+/// لا تتقدّم نافذة منع إعادة التشغيل إلا **بعد** نجاح التحقق من وسم `AES-256-GCM`، لمنع المهاجم
+/// غير المصادَق من إزاحة النافذة وإسقاط الإطارات الصالحة اللاحقة.
+///
+/// # منع استدعاء `seal` على قناة الفتح `AeadOpener` وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use level_09_crypto_pqc::aead::{AeadOpener, SecretKey};
+///
+/// let mut opener = AeadOpener::new(SecretKey::new([0x42u8; 32]), [0x01u8; 12]);
+/// // ❌ خطأ ترجمة E0599: AeadOpener مخصّص للفتح فقط ولا يكشف seal()
+/// let _ = opener.seal(b"aad", b"plaintext");
+/// ```
+///
+/// # منع استنساخ `AeadOpener` وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use level_09_crypto_pqc::aead::{AeadOpener, SecretKey};
+///
+/// let opener = AeadOpener::new(SecretKey::new([0x42u8; 32]), [0x01u8; 12]);
+/// // ❌ خطأ ترجمة E0599: AeadOpener لا يطبّق Clone لمنع ازدواج حالة نافذة منع إعادة التشغيل
+/// let _dup = opener.clone();
+/// ```
+pub struct AeadOpener {
+    cipher: Aes256Gcm,
+    static_iv: SecretKeyBytes<12>,
+    replay_window: ReplayWindow,
+}
+
+impl ZeroizeOnDrop for AeadOpener {}
+
+impl fmt::Debug for AeadOpener {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AeadOpener")
+            .field("cipher", &"[REDACTED]")
+            .field("static_iv", &"[REDACTED]")
+            .field("highest_seq", &self.highest_seq())
+            .finish()
+    }
+}
+
+impl AeadOpener {
+    /// ينشئ قناة فتح `AES-256-GCM` بامتلاك [`SecretKey`] و`static_iv` ونافذة منع إعادة تشغيل فارغة.
+    pub fn new(key: SecretKey, static_iv: [u8; 12]) -> Self {
+        let cipher = Aes256Gcm::new(key.as_bytes().into());
+        Self {
+            cipher,
+            static_iv: SecretKeyBytes::new(static_iv),
+            replay_window: ReplayWindow::default(),
+        }
+    }
+
+    /// يعيد أعلى رقم تسلسل مُصادَق استُلم حتى الآن، أو `None` قبل استلام أي إطار صالح.
+    pub fn highest_seq(&self) -> Option<u64> {
+        self.replay_window
+            .initialized
+            .then_some(self.replay_window.highest_seq)
+    }
+
+    /// يتحقق من نافذة منع إعادة التشغيل ثم يشتق [`AesGcmInboundNonce`] ويفك التشفير ويصادق على `AAD`.
+    /// لا تتقدّم النافذة إلا بعد نجاح مصادقة `AES-256-GCM`.
+    pub fn open(
+        &mut self,
+        seq: u64,
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<SecretBuffer, AeadError> {
+        self.replay_window.check(seq)?;
+        let inbound = derive_inbound_nonce(self.static_iv.as_bytes(), seq);
+        let plaintext = self
+            .cipher
+            .decrypt(
+                &Nonce::from(*inbound.as_bytes()),
+                Payload {
+                    msg: ciphertext,
+                    aad,
+                },
+            )
+            .map_err(|_| AeadError::AuthenticationFailed)?;
+        self.replay_window.accept(seq);
+        Ok(SecretBuffer::new(plaintext))
+    }
+
+    /// يدوّر مفتاح الاستقبال و`static_iv` مع تصفير القناة القديمة وإعادة تهيئة نافذة منع إعادة التشغيل.
+    pub fn rekey(self, new_key: SecretKey, new_static_iv: [u8; 12]) -> Self {
+        drop(self);
+        Self::new(new_key, new_static_iv)
     }
 }
 
@@ -404,7 +580,8 @@ pub use secret_primitives::constant_time_eq;
 
 /// يشفّر رسالة ويصادق عليها مع بيانات مرتبطة (`AAD`) باستخدام `AES-256-GCM`.
 ///
-/// **قاعدة أمنية:** للجلسات المتدفقة استخدم [`AeadSession`] لربط المفتاح بالعدّاد الرتيب.
+/// **قاعدة أمنية:** للجلسات المتدفقة استخدم [`derive_directional_channels`] لإنتاج [`AeadSealer`]
+/// و[`AeadOpener`] بمفاتيح اتجاهية مستقلة.
 /// تستهلك هذه الدالة [`AesGcmOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام
 /// نفس الـ `nonce` (12 بايت) مرتين تحت نفس المفتاح وقت الترجمة:
 ///
@@ -425,16 +602,17 @@ pub fn seal_aes_256_gcm(
     plaintext: &[u8],
 ) -> Result<Vec<u8>, AeadError> {
     let cipher = Aes256Gcm::new(key.as_bytes().into());
-    let nonce_bytes = nonce.consume();
-    cipher
-        .encrypt(
-            &Nonce::from(*nonce_bytes),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .map_err(|_| AeadError::EncryptionFailed)
+    nonce.consume_with(|nonce_bytes| {
+        cipher
+            .encrypt(
+                &Nonce::from(*nonce_bytes),
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
+            .map_err(|_| AeadError::EncryptionFailed)
+    })
 }
 
 /// يفك تشفير نص مشفّر بـ `AES-256-GCM` باستخدام [`AesGcmInboundNonce`] وارد ويتحقق من وسم المصادقة والـ `AAD`،
@@ -462,6 +640,12 @@ pub fn open_aes_256_gcm(
         .map_err(|_| AeadError::AuthenticationFailed)
 }
 
+/// طول وسم مصادقة `AES-256-GCM` بالبايتات (128-bit = 16 بايت).
+pub const AES_GCM_TAG_LEN: usize = 16;
+
+/// السقف الأقصى الافتراضي لطول `wrapped_dek` المقبول قبل استدعاء `KMS::unwrap_dek` (1024 بايت).
+pub const DEFAULT_MAX_WRAPPED_DEK_LEN: usize = 1024;
+
 /// أخطاء التشفير المغلَّف (`Envelope Encryption`: `DEK` + `KEK` + `AES-256-GCM`).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EnvelopeError {
@@ -478,10 +662,26 @@ pub enum EnvelopeError {
         kek_version: u32,
         envelope_version: u32,
     },
+    #[error(
+        "ciphertext length ({ciphertext_len}) is shorter than minimum AES-GCM tag length ({min_ciphertext_len})"
+    )]
+    CiphertextTooShort {
+        ciphertext_len: usize,
+        min_ciphertext_len: usize,
+    },
     #[error("ciphertext length ({ciphertext_len}) exceeds maximum allowed ({max_ciphertext_len})")]
     CiphertextTooLarge {
         ciphertext_len: usize,
         max_ciphertext_len: usize,
+    },
+    #[error("envelope wrapped_dek must not be empty")]
+    EmptyWrappedDek,
+    #[error(
+        "wrapped_dek length ({wrapped_dek_len}) exceeds maximum allowed ({max_wrapped_dek_len})"
+    )]
+    WrappedDekTooLarge {
+        wrapped_dek_len: usize,
+        max_wrapped_dek_len: usize,
     },
     #[error("envelope AES-256-GCM encryption failed")]
     EncryptionFailed,
@@ -605,39 +805,38 @@ pub fn seal_record(
     let dek = SecretKey::try_from_writer(|out| {
         getrandom::fill(out).map_err(|_| EnvelopeError::RngFailed)
     })?;
-    let nonce = AesGcmOutboundNonce::try_from_writer(|out| {
-        getrandom::fill(out).map_err(|_| EnvelopeError::RngFailed)
-    })?;
+    let nonce = AesGcmOutboundNonce::generate().map_err(|_| EnvelopeError::RngFailed)?;
 
     // تغليف DEK أولًا (Wrap-Before-Encrypt) لربط wrapped_dek داخل وسم مصادقة AEAD
     let wrapped_dek = kms.wrap_dek(kek, &dek).map_err(EnvelopeError::KmsFailed)?;
-    let nonce_bytes = nonce.consume();
 
     let cipher = Aes256Gcm::new(dek.as_bytes().into());
-    let ciphertext = with_envelope_aad(
-        kek.slot_id,
-        kek.key_version,
-        record_id,
-        &wrapped_dek,
-        |aad| {
-            cipher
-                .encrypt(
-                    &Nonce::from(*nonce_bytes),
-                    Payload {
-                        msg: plaintext,
-                        aad,
-                    },
-                )
-                .map_err(|_| EnvelopeError::EncryptionFailed)
-        },
-    )?;
+    nonce.consume_with(|nonce_bytes| {
+        let ciphertext = with_envelope_aad(
+            kek.slot_id,
+            kek.key_version,
+            record_id,
+            &wrapped_dek,
+            |aad| {
+                cipher
+                    .encrypt(
+                        &Nonce::from(*nonce_bytes),
+                        Payload {
+                            msg: plaintext,
+                            aad,
+                        },
+                    )
+                    .map_err(|_| EnvelopeError::EncryptionFailed)
+            },
+        )?;
 
-    Ok(SealedEnvelope {
-        slot_id: kek.slot_id,
-        key_version: kek.key_version,
-        nonce: *nonce_bytes,
-        wrapped_dek,
-        ciphertext,
+        Ok(SealedEnvelope {
+            slot_id: kek.slot_id,
+            key_version: kek.key_version,
+            nonce: *nonce_bytes,
+            wrapped_dek,
+            ciphertext,
+        })
     })
 }
 
@@ -646,8 +845,10 @@ pub fn seal_record(
 /// **ضوابط دفاعية قبل استدعاء `KMS` أو فك التشفير:**
 /// 1. التحقق من تطابق `kek.slot_id == env.slot_id` لمنع تبديل المظاريف عبر فتحات `KMS`.
 /// 2. التحقق من تطابق `kek.key_version == env.key_version` لتجنّب استدعاءات `KMS` مهدورة.
-/// 3. التحقق من أن `env.ciphertext.len() <= max_plaintext.saturating_add(16)` لمنع تخصيص ذاكرة غير محدود (`OOM DoS`).
-/// 4. المصادقة على `slot_id` و`key_version` و`record_id` و`wrapped_dek` داخل `AAD` مع [`AesGcmInboundNonce`].
+/// 3. التحقق من أن `env.wrapped_dek` غير فارغ ولا يتجاوز [`DEFAULT_MAX_WRAPPED_DEK_LEN`].
+/// 4. التحقق من أن `AES_GCM_TAG_LEN <= env.ciphertext.len() <= max_plaintext.saturating_add(16)`
+///    لرفض النصوص المبتورة ومنع تخصيص ذاكرة غير محدود (`OOM DoS`) قبل أي نداء `KMS`.
+/// 5. المصادقة على `slot_id` و`key_version` و`record_id` و`wrapped_dek` داخل `AAD` مع [`AesGcmInboundNonce`].
 pub fn open_record(
     kms: &impl KekProvider,
     kek: &KekHandle,
@@ -667,7 +868,22 @@ pub fn open_record(
             envelope_version: env.key_version,
         });
     }
-    let max_ciphertext_len = max_plaintext.saturating_add(16);
+    if env.wrapped_dek.is_empty() {
+        return Err(EnvelopeError::EmptyWrappedDek);
+    }
+    if env.wrapped_dek.len() > DEFAULT_MAX_WRAPPED_DEK_LEN {
+        return Err(EnvelopeError::WrappedDekTooLarge {
+            wrapped_dek_len: env.wrapped_dek.len(),
+            max_wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN,
+        });
+    }
+    if env.ciphertext.len() < AES_GCM_TAG_LEN {
+        return Err(EnvelopeError::CiphertextTooShort {
+            ciphertext_len: env.ciphertext.len(),
+            min_ciphertext_len: AES_GCM_TAG_LEN,
+        });
+    }
+    let max_ciphertext_len = max_plaintext.saturating_add(AES_GCM_TAG_LEN);
     if env.ciphertext.len() > max_ciphertext_len {
         return Err(EnvelopeError::CiphertextTooLarge {
             ciphertext_len: env.ciphertext.len(),
@@ -801,8 +1017,9 @@ mod tests {
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();
         assert_zeroize_on_drop::<SecretBuffer>();
         assert_zeroize_on_drop::<NonceSequence>();
-        assert_zeroize_on_drop::<AeadSession<Active>>();
-        assert_zeroize_on_drop::<AeadSession<RekeyNeeded>>();
+        assert_zeroize_on_drop::<AeadSealer<Active>>();
+        assert_zeroize_on_drop::<AeadSealer<RekeyNeeded>>();
+        assert_zeroize_on_drop::<AeadOpener>();
         assert_zeroize_on_drop::<AesGcmOutboundNonce>();
         assert_zeroize_on_drop::<AesGcmInboundNonce>();
 
@@ -864,21 +1081,21 @@ mod tests {
 
         let (n0, s0) = seq_gen.next_nonce().unwrap();
         let (n1, s1) = seq_gen.next_nonce().unwrap();
-        let n0_bytes = n0.consume();
-        let n1_bytes = n1.consume();
+        let n0_bytes = n0.consume_with(|b| *b);
+        let n1_bytes = n1.consume_with(|b| *b);
         assert_eq!(s0, 0);
         assert_eq!(s1, 1);
-        assert_eq!(&*n0_bytes, &iv);
+        assert_eq!(&n0_bytes, &iv);
         assert_eq!(&n1_bytes[0..4], &iv[0..4]);
         assert_eq!(n1_bytes[11], 0x0F ^ 0x01);
-        assert_ne!(&*n0_bytes, &*n1_bytes);
-        assert_eq!(&derive_nonce(&iv, 1), &*n1_bytes);
+        assert_ne!(n0_bytes, n1_bytes);
+        assert_eq!(derive_nonce(&iv, 1), n1_bytes);
 
         // عند الوصول إلى u64::MAX يُسمح باستخدامه مرة واحدة ثم يُرفض الالتفاف بـ NonceOverflow
         let mut near_limit = NonceSequence::starting_at(iv, u64::MAX);
         let (n_max, s_max) = near_limit.next_nonce().unwrap();
         assert_eq!(s_max, u64::MAX);
-        assert_eq!(&*n_max.consume(), &derive_nonce(&iv, u64::MAX));
+        assert_eq!(n_max.consume_with(|b| *b), derive_nonce(&iv, u64::MAX));
         assert_eq!(
             near_limit.next_nonce().unwrap_err(),
             AeadError::NonceOverflow
@@ -886,74 +1103,123 @@ mod tests {
     }
 
     #[test]
-    fn aead_session_seals_opens_enforces_rekey_overflow_and_transitions() {
-        let iv = [0x33u8; 12];
-        let mut session = AeadSession::with_limit(SecretKey::new([0x55u8; 32]), iv, 2);
-        assert_eq!(session.emitted(), 0);
-        assert_eq!(session.max_messages(), 2);
-        assert_eq!(session.next_seq(), Some(0));
-        assert!(!session.needs_rekey());
+    fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() {
+        let master = [0x55u8; 32];
+        let (mut init_sealer, mut init_opener) =
+            derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Initiator, 2)
+                .unwrap();
+        let (mut resp_sealer, mut resp_opener) =
+            derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Responder, 2)
+                .unwrap();
 
-        let rendered = format!("{session:?}");
-        assert!(rendered.contains("AeadSession"));
-        assert!(rendered.contains("[REDACTED]"));
+        assert_eq!(init_sealer.emitted(), 0);
+        assert_eq!(init_sealer.max_messages(), 2);
+        assert_eq!(init_sealer.next_seq(), Some(0));
+        assert!(!init_sealer.needs_rekey());
+        assert_eq!(resp_opener.highest_seq(), None);
 
-        let (ct0, seq0) = session.seal(b"hdr-0", b"msg-0").unwrap();
-        let (ct1, seq1) = session.seal(b"hdr-1", b"msg-1").unwrap();
-        assert_eq!((seq0, seq1), (0, 1));
-        assert!(session.needs_rekey());
+        let rendered_sealer = format!("{init_sealer:?}");
+        assert!(rendered_sealer.contains("AeadSealer"));
+        assert!(rendered_sealer.contains("[REDACTED]"));
+        let rendered_opener = format!("{resp_opener:?}");
+        assert!(rendered_opener.contains("AeadOpener"));
+        assert!(rendered_opener.contains("[REDACTED]"));
 
-        // التحقق بفك التشفير عبر InboundNonce
-        let in0 = session.derive_inbound_nonce(seq0);
-        let in1 = derive_inbound_nonce(&iv, seq1);
+        // تبادل ثنائي الاتجاه بين المبادر والمستجيب
+        let (ct_i0, seq_i0) = init_sealer.seal(b"hdr-i0", b"from-init-0").unwrap();
+        let (ct_i1, seq_i1) = init_sealer.seal(b"hdr-i1", b"from-init-1").unwrap();
+        assert_eq!((seq_i0, seq_i1), (0, 1));
+        assert!(init_sealer.needs_rekey());
+
+        let (ct_r0, seq_r0) = resp_sealer.seal(b"hdr-r0", b"from-resp-0").unwrap();
+        assert_eq!(seq_r0, 0);
+
+        // انعكاس النص المشفّر (Reflection) على نفس الطرف يفشل بـ AuthenticationFailed ولا يحرّك النافذة
         assert_eq!(
-            session.open(&in0, b"hdr-0", &ct0).unwrap().as_slice(),
-            b"msg-0"
+            init_opener.open(seq_i0, b"hdr-i0", &ct_i0).unwrap_err(),
+            AeadError::AuthenticationFailed
+        );
+        assert_eq!(init_opener.highest_seq(), None);
+
+        // فتح الرسائل الصالحة على الطرف المقابل
+        assert_eq!(
+            init_opener
+                .open(seq_r0, b"hdr-r0", &ct_r0)
+                .unwrap()
+                .as_slice(),
+            b"from-resp-0"
+        );
+        assert_eq!(init_opener.highest_seq(), Some(0));
+
+        // دعم الاستلام بغير ترتيب داخل نافذة 64 إطارًا (1 ثم 0) مع رفض إعادة التشغيل
+        assert_eq!(
+            resp_opener
+                .open(seq_i1, b"hdr-i1", &ct_i1)
+                .unwrap()
+                .as_slice(),
+            b"from-init-1"
+        );
+        assert_eq!(resp_opener.highest_seq(), Some(1));
+        assert_eq!(
+            resp_opener
+                .open(seq_i0, b"hdr-i0", &ct_i0)
+                .unwrap()
+                .as_slice(),
+            b"from-init-0"
         );
         assert_eq!(
-            session.open(&in1, b"hdr-1", &ct1).unwrap().as_slice(),
-            b"msg-1"
+            resp_opener.open(seq_i0, b"hdr-i0", &ct_i0).unwrap_err(),
+            AeadError::ReplayDetected
+        );
+        assert_eq!(
+            resp_opener.open(seq_i1, b"hdr-i1", &ct_i1).unwrap_err(),
+            AeadError::ReplayDetected
         );
 
         // بعد بلوغ max_messages يُرفض الختم بـ RekeyRequired
         assert_eq!(
-            session.seal(b"hdr-2", b"msg-2").unwrap_err(),
+            init_sealer.seal(b"hdr-i2", b"msg-2").unwrap_err(),
             AeadError::RekeyRequired
         );
 
-        // الانتقال الصريح إلى RekeyNeeded يسمح بـ open لكنه يمنع seal حتى استدعاء rekey
-        let locked = session.into_rekey_needed();
-        assert_eq!(
-            locked.open(&in0, b"hdr-0", &ct0).unwrap().as_slice(),
-            b"msg-0"
-        );
+        // الانتقال الصريح إلى RekeyNeeded ثم rekey (يحفظ max_messages = 2)
+        let locked = init_sealer.into_rekey_needed();
+        let mut rotated_sealer = locked.rekey(SecretKey::new([0x66u8; 32]), [0x44u8; 12]);
+        assert_eq!(rotated_sealer.emitted(), 0);
+        assert_eq!(rotated_sealer.max_messages(), 2);
+        assert_eq!(rotated_sealer.next_seq(), Some(0));
+        let mut rotated_opener = resp_opener.rekey(SecretKey::new([0x66u8; 32]), [0x44u8; 12]);
+        assert_eq!(rotated_opener.highest_seq(), None);
 
-        let mut rotated = locked.rekey(SecretKey::new([0x66u8; 32]), [0x44u8; 12]);
-        assert_eq!(rotated.emitted(), 0);
-        assert_eq!(rotated.next_seq(), Some(0));
-        let (ct_new, seq_new) = rotated.seal(b"hdr-new", b"fresh-epoch").unwrap();
+        let (ct_new, seq_new) = rotated_sealer.seal(b"hdr-new", b"fresh-epoch").unwrap();
         assert_eq!(seq_new, 0);
-        let in_new = rotated.derive_inbound_nonce(seq_new);
         assert_eq!(
-            rotated
-                .open(&in_new, b"hdr-new", &ct_new)
+            rotated_opener
+                .open(seq_new, b"hdr-new", &ct_new)
                 .unwrap()
                 .as_slice(),
             b"fresh-epoch"
         );
         // الرسالة القديمة لا تُفك تحت المفتاح الجديد
         assert_eq!(
-            rotated.open(&in0, b"hdr-0", &ct0).unwrap_err(),
+            rotated_opener.open(1, b"hdr-i1", &ct_i1).unwrap_err(),
             AeadError::AuthenticationFailed
         );
 
-        // رفض فيضان u64::MAX في AeadSession
-        let mut at_max = AeadSession::starting_at(SecretKey::new([0x77u8; 32]), iv, u64::MAX);
+        // rekey_with_limit يغيّر السقف
+        let rotated_custom =
+            rotated_sealer.rekey_with_limit(SecretKey::new([0x67u8; 32]), [0x45u8; 12], 10);
+        assert_eq!(rotated_custom.max_messages(), 10);
+
+        // رفض فيضان u64::MAX في AeadSealer
+        let iv = [0x33u8; 12];
+        let mut at_max = AeadSealer::starting_at(SecretKey::new([0x77u8; 32]), iv, u64::MAX);
+        let mut at_max_opener = AeadOpener::new(SecretKey::new([0x77u8; 32]), iv);
         let (ct_max, s_max) = at_max.seal(b"max", b"last").unwrap();
         assert_eq!(s_max, u64::MAX);
         assert_eq!(
-            at_max
-                .open(&at_max.derive_inbound_nonce(s_max), b"max", &ct_max)
+            at_max_opener
+                .open(s_max, b"max", &ct_max)
                 .unwrap()
                 .as_slice(),
             b"last"
@@ -961,6 +1227,50 @@ mod tests {
         assert_eq!(
             at_max.seal(b"wrap", b"nope").unwrap_err(),
             AeadError::NonceOverflow
+        );
+    }
+
+    #[test]
+    fn opener_anti_replay_window_rejects_too_old_and_ignores_unauthenticated_forgeries() {
+        let key_bytes = [0x88u8; 32];
+        let iv = [0x22u8; 12];
+        let mut sealer = AeadSealer::new(SecretKey::new(key_bytes), iv);
+        let mut opener = AeadOpener::new(SecretKey::new(key_bytes), iv);
+
+        let mut frames = Vec::new();
+        for i in 0..70u64 {
+            let (ct, seq) = sealer.seal(b"win", &i.to_be_bytes()).unwrap();
+            assert_eq!(seq, i);
+            frames.push((seq, ct));
+        }
+
+        // إطار مزوّر برقم تسلسل مرتفع جدًا (10_000) يفشل المصادقة ولا يُزيح النافذة
+        assert_eq!(
+            opener.open(10_000, b"win", &frames[0].1).unwrap_err(),
+            AeadError::AuthenticationFailed
+        );
+        assert_eq!(opener.highest_seq(), None);
+
+        // قبول الإطار 65 يُثبّت النافذة عند [2..=65]
+        assert_eq!(
+            opener.open(65, b"win", &frames[65].1).unwrap().as_slice(),
+            &65u64.to_be_bytes()
+        );
+        assert_eq!(opener.highest_seq(), Some(65));
+
+        // الإطار 1 خارج نافذة 64 بت (delta = 64) -> ReplayDetected
+        assert_eq!(
+            opener.open(1, b"win", &frames[1].1).unwrap_err(),
+            AeadError::ReplayDetected
+        );
+        // الإطار 2 عند حافة النافذة بالضبط (delta = 63) -> يُقبل مرة واحدة ثم يُرفض
+        assert_eq!(
+            opener.open(2, b"win", &frames[2].1).unwrap().as_slice(),
+            &2u64.to_be_bytes()
+        );
+        assert_eq!(
+            opener.open(2, b"win", &frames[2].1).unwrap_err(),
+            AeadError::ReplayDetected
         );
     }
 
@@ -1102,6 +1412,48 @@ mod tests {
         let opened = open_record(&kms, &kek, b"rec-size", &env, usize::MAX).unwrap();
         assert_eq!(opened.as_slice(), &plaintext);
         assert_eq!(kms.unwrap_calls.get(), 1);
+    }
+
+    #[test]
+    fn envelope_open_rejects_truncated_ciphertext_and_invalid_wrapped_dek_without_calling_kms() {
+        let kms = MockKms::new();
+        let kek = KekHandle::new(2, 4);
+        let env = seal_record(&kms, &kek, b"rec-bounds", b"hello").unwrap();
+
+        // 1) نص مشفّر مبتور أقصر من وسم GCM (0 و 15 بايت) -> 0 نداءات KMS
+        for bad_len in [0usize, 15] {
+            let mut truncated = env.clone();
+            truncated.ciphertext.truncate(bad_len);
+            assert_eq!(
+                open_record(&kms, &kek, b"rec-bounds", &truncated, 64).unwrap_err(),
+                EnvelopeError::CiphertextTooShort {
+                    ciphertext_len: bad_len,
+                    min_ciphertext_len: AES_GCM_TAG_LEN,
+                }
+            );
+            assert_eq!(kms.unwrap_calls.get(), 0);
+        }
+
+        // 2) wrapped_dek فارغ -> 0 نداءات KMS
+        let mut empty_dek = env.clone();
+        empty_dek.wrapped_dek.clear();
+        assert_eq!(
+            open_record(&kms, &kek, b"rec-bounds", &empty_dek, 64).unwrap_err(),
+            EnvelopeError::EmptyWrappedDek
+        );
+        assert_eq!(kms.unwrap_calls.get(), 0);
+
+        // 3) wrapped_dek يتجاوز DEFAULT_MAX_WRAPPED_DEK_LEN -> 0 نداءات KMS
+        let mut huge_dek = env.clone();
+        huge_dek.wrapped_dek = vec![0xAAu8; DEFAULT_MAX_WRAPPED_DEK_LEN + 1];
+        assert_eq!(
+            open_record(&kms, &kek, b"rec-bounds", &huge_dek, 64).unwrap_err(),
+            EnvelopeError::WrappedDekTooLarge {
+                wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN + 1,
+                max_wrapped_dek_len: DEFAULT_MAX_WRAPPED_DEK_LEN,
+            }
+        );
+        assert_eq!(kms.unwrap_calls.get(), 0);
     }
 
     #[test]

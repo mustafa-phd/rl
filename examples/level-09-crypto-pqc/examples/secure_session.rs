@@ -29,22 +29,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kem_ct.len()
     );
 
-    // 2) تشفير مصادَق بـ AES-256-GCM عبر AeadSession (ربط المفتاح بالعدّاد الرتيب) و AAD ثم تأطير ثنائي
-    let static_iv = [0x07u8; 12];
-    let mut session = aead::AeadSession::new(session_key, static_iv);
-    let expected_seq = session.next_seq().expect("fresh session starts at seq 0");
+    // 2) اشتقاق قنوات AEAD اتجاهية مستقلة (AeadSealer و AeadOpener) عبر HKDF-SHA256 لكل طرف ثم التأطير الثنائي
+    let responder_key = aead::SecretKey::new(*session_key.as_bytes());
+    let (mut init_sealer, _init_opener) =
+        aead::derive_directional_channels(session_key, aead::PeerRole::Initiator)?;
+    let (_resp_sealer, mut resp_opener) =
+        aead::derive_directional_channels(responder_key, aead::PeerRole::Responder)?;
+    let expected_seq = init_sealer
+        .next_seq()
+        .expect("fresh sealer starts at seq 0");
     let aad = format!("v1|flags=0x01|seq={expected_seq}");
-    let (ciphertext, seq) = session.seal(aad.as_bytes(), b"quantum-safe payload")?;
+    let (ciphertext, seq) = init_sealer.seal(aad.as_bytes(), b"quantum-safe payload")?;
     assert_eq!(seq, expected_seq);
     let wire_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x01, &ciphertext)?;
 
     let (parsed, tail) = framing::parse_frame(&wire_frame)?;
     assert!(tail.is_empty());
-    let recv_nonce = session.derive_inbound_nonce(seq);
-    let decrypted = session.open(&recv_nonce, aad.as_bytes(), parsed.payload)?;
+    let decrypted = resp_opener.open(seq, aad.as_bytes(), parsed.payload)?;
     assert_eq!(decrypted.as_slice(), b"quantum-safe payload");
     println!(
-        "2) Framed + AES-256-GCM verified ({} wire bytes, seq={seq})",
+        "2) Framed + directional AES-256-GCM verified ({} wire bytes, seq={seq})",
         wire_frame.len()
     );
 

@@ -1,9 +1,11 @@
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use token_primitives::{
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES,
-    DEFAULT_MAX_PASETO_FOOTER_BYTES, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeaderPolicy,
-    JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret, PASETO_V4_LOCAL_HEADER,
-    PasetoLocalKey, PrimitiveError, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
+    DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
+    Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeaderPolicy, JwtValidationPolicy,
+    MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret, PASETO_V4_LOCAL_HEADER, PasetoLocalKey,
+    PrimitiveError, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
     compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
     decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
     is_allowed_https_url, is_allowed_https_url_with_ports, open_paseto_v4_local,
@@ -112,6 +114,17 @@ fn assert_base64url_decode_fixed_zero_allocs() {
             reallocs: 0
         }
     );
+
+    let one_mib = "A".repeat(1024 * 1024);
+    let (huge_res, huge_delta) = measure_allocs(|| base64url_decode_fixed::<32>(&one_mib));
+    assert_eq!(
+        huge_res,
+        Err(PrimitiveError::InvalidBase64UrlLength {
+            expected: 32,
+            actual: (1024 * 1024 / 4) * 3,
+        })
+    );
+    assert_eq!(huge_delta, AllocDelta::ZERO);
 }
 
 fn assert_paseto_v4_local_constant_allocs() {
@@ -273,6 +286,44 @@ fn assert_oversized_tokens_reject_with_zero_allocs() {
         })
     );
     assert_eq!(verify_claims_delta, AllocDelta::ZERO);
+
+    let oversized_sig_tok = format!(
+        "AAAA.BBBB.{}",
+        "C".repeat(DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES + 1)
+    );
+    let (verify_sig_res, verify_sig_delta) =
+        measure_allocs(|| verify_jwt_hs256(&oversized_sig_tok, &jwt_key, &policy));
+    assert_eq!(
+        verify_sig_res,
+        Err(JwtError::TokenTooLarge {
+            actual: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES + 1,
+            max: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES,
+        })
+    );
+    assert_eq!(verify_sig_delta, AllocDelta::ZERO);
+
+    let one_mib_sig_tok = format!("AAAA.BBBB.{}", "C".repeat(1024 * 1024));
+    let (verify_huge_res, verify_huge_delta) =
+        measure_allocs(|| verify_jwt_hs256(&one_mib_sig_tok, &jwt_key, &policy));
+    assert_eq!(
+        verify_huge_res,
+        Err(JwtError::TokenTooLarge {
+            actual: one_mib_sig_tok.len(),
+            max: DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
+        })
+    );
+    assert_eq!(verify_huge_delta, AllocDelta::ZERO);
+
+    let (split_huge_res, split_huge_delta) =
+        measure_allocs(|| split_jwt_parts(&one_mib_sig_tok, true));
+    assert_eq!(
+        split_huge_res,
+        Err(JwtError::TokenTooLarge {
+            actual: one_mib_sig_tok.len(),
+            max: DEFAULT_MAX_JWT_TOKEN_BYTES,
+        })
+    );
+    assert_eq!(split_huge_delta, AllocDelta::ZERO);
 
     let oversized_paseto_body = format!(
         "{PASETO_V4_LOCAL_HEADER}{}",
