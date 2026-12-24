@@ -266,7 +266,7 @@ perf annotate --stdio -s sum_squares
 
 ### 3. تحليل تخصيصات الكومة بدقة عبر `dhat-rs`
 
-لمعرفة **عدد** التخصيصات وحجمها التراكمي والذروة اللحظية (`t-gmax`) ومكان كل تخصيص في الكومة، غلّف المخصّص العام بـ **`dhat`** خلف ميزة اختيارية (`--features dhat-heap`) ثم افتح ملف `dhat-heap.json` الناتج في عارض DHAT:
+لمعرفة **عدد** التخصيصات وحجمها التراكمي والذروة اللحظية (`t-gmax`) ومكان كل تخصيص في الكومة، غلّف المخصّص العام بـ **`dhat`** خلف ميزة اختيارية (`--features dhat-heap`)، ثم أنشئ حارس التنميط **`dhat::Profiler::new_heap()`** في بداية نطاق التشغيل ليسجّل كل التخصيصات ويكتب `dhat-heap.json` تلقائيًا عند سقوطه (`Drop`)؛ بعدها افتح الملف في عارض DHAT:
 
 ```rust
 // [خارجي: يتطلب حزمة dhat في Cargo.toml تحت ميزة اختيارية مثل dhat-heap]
@@ -274,7 +274,7 @@ perf annotate --stdio -s sum_squares
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-fn main() {
+fn profile_heap_allocations() {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
 

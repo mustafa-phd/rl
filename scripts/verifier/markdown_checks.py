@@ -3036,19 +3036,10 @@ _ARRAY_REPEAT_RE = re.compile(r"\[[^\[\]\n]*;[^\[\]\n]*\]")
 
 # Monotonic per-lesson baseline for remaining curriculum-wide pedagogy violations
 # (concept-first opening + expanded post-code breakdown headings + short `fn main()`
-# wrappers <= 15 non-empty lines). Lessons omitted from this table enforce a strict
-# 0-violation limit immediately. Both growth (> baseline) and stale baselines
-# (< baseline) fail verification so debt can only ratchet downward to 0.
-CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {
-    "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md": 1,
-    "level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md": 1,
-    "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md": 1,
-    "level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md": 1,
-    "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md": 1,
-    "level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md": 1,
-    "level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md": 1,
-    "level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md": 1,
-}
+# wrappers <= 15 non-empty lines). Empty by default so all 77/77 lessons across
+# Levels 1–12 enforce a strict 0-violation limit immediately. Both growth (> baseline)
+# and stale baselines (< baseline) fail verification so debt can only ratchet downward to 0.
+CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {}
 
 
 def verify_concept_first_opening(

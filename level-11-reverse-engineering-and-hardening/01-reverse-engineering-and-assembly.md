@@ -237,7 +237,7 @@ println!("&u8={}B | &[u8]={}B", size_of::<&u8>(), size_of::<&[u8]>());
 
 ## تحدي
 
-اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64` تعكس ترتيب بايتات `x` عبر `swap_bytes()` ثم تُدوّر الناتج يمينًا بمقدار `n` بت عبر `rotate_right(n)`، وتحقّق في `main` من أن `0x0102_0304_0506_0708` عند `n = 8` ينتج `0x0108_0706_0504_0302` (على `x86_64` يُترجمها LLVM لتعليمتَي `bswap rax` و`ror rax, cl`).
+اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64` تعكس ترتيب بايتات `x` عبر `swap_bytes()` ثم تُدوّر الناتج يمينًا بمقدار `n` بت عبر `rotate_right(n)`، وتحقّق من أن `0x0102_0304_0506_0708` عند `n = 8` ينتج `0x0108_0706_0504_0302` (على `x86_64` يُترجمها LLVM لتعليمتَي `bswap rax` و`ror rax, cl`).
 
 <details>
 <summary>الحل المقترح</summary>
@@ -248,11 +248,9 @@ pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64 {
     x.swap_bytes().rotate_right(n)
 }
 
-fn main() {
-    assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 0), 0x0807_0605_0403_0201);
-    assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 8), 0x0108_0706_0504_0302);
-    println!("bswap_and_rotr64 ABI verified"); // bswap_and_rotr64 ABI verified
-}
+assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 0), 0x0807_0605_0403_0201);
+assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 8), 0x0108_0706_0504_0302);
+println!("bswap_and_rotr64 ABI verified"); // bswap_and_rotr64 ABI verified
 ```
 
 </details>

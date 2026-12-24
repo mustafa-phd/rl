@@ -177,21 +177,52 @@
 
 ### 1. تصفير المكدّس وكامل سعة `Vec<u8>` (`0..capacity`) بدالة عامة واحدة
 
-التكرار على `&mut vec` يمسح النطاق النشط `0..len` فقط ويترك **السعة الاحتياطية (`len..capacity`)** محتفظةً ببقايا الأسرار في الكومة بعد `truncate` أو `clear`. لذلك نكتب دالةً عامة واحدة `zeroize_slice<T: Default>` تعتمد `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` لمنع حذف التصفير كـ `Dead Store`، ونستدعيها من `ZeroizingBuffer` (للمكدّس) ومن `zeroize_vec` بعد توسيع الطول إلى `capacity()` (وفي الإنتاج نستخدم `Zeroizing<Vec<u8>>`):
+إذا مسحت مصفوفة سرّية بكتابة عادية قبل خروجها من النطاق، يحق للمُحسِّن حذف التصفير كعملية ميّتة (**Dead Store Elimination**). لذلك نبدأ ببناء دالة تصفير عامة واحدة `zeroize_slice<T: Default>` تعتمد `ptr::write_volatile` وحاجز المترجم `compiler_fence(Ordering::SeqCst)` لإجبار المترجم على تنفيذ المسح الفعلي:
 
 ```rust
 use std::ptr;
 use std::sync::atomic::{Ordering, compiler_fence};
 
 fn zeroize_slice<T: Default>(slice: &mut [T]) {
-    // SAFETY: `item` مرجع حصري لعنصر مهيّأ؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
-    for item in slice { unsafe { ptr::write_volatile(item, T::default()); } }
+    for item in slice {
+        // SAFETY: `item` مرجع حصري لعنصر مهيّأ؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
+        unsafe { ptr::write_volatile(item, T::default()); }
+    }
     compiler_fence(Ordering::SeqCst);
 }
-fn zeroize_vec(buf: &mut Vec<u8>) { buf.resize(buf.capacity(), 0); zeroize_slice(buf.as_mut_slice()); buf.clear(); }
+
+let mut shared_secret = [0xAAu8; 32];
+zeroize_slice(&mut shared_secret);
+assert_eq!(shared_secret, [0u8; 32]);
+```
+
+أما مع `Vec<u8>` فإن التكرار على `&mut vec` يمسح النطاق النشط `0..len` فقط ويترك **السعة الاحتياطية (`len..capacity`)** محتفظةً ببقايا الأسرار بعد `truncate` أو `clear`. لذلك نُغلّف مصفوفة المكدّس بغلاف RAII (`ZeroizingBuffer` مع `Drop`) ونُوسّع طول `Vec<u8>` إلى `capacity()` قبل التصفير داخل `zeroize_vec` (وفي الإنتاج نستخدم `Zeroizing<Vec<u8>>`):
+
+```rust
+use std::ptr;
+use std::sync::atomic::{Ordering, compiler_fence};
+
+fn zeroize_slice<T: Default>(slice: &mut [T]) {
+    for item in slice {
+        // SAFETY: `item` مرجع حصري لعنصر مهيّأ؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
+        unsafe { ptr::write_volatile(item, T::default()); }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn zeroize_vec(buf: &mut Vec<u8>) {
+    buf.resize(buf.capacity(), 0);
+    zeroize_slice(buf.as_mut_slice());
+    buf.clear();
+}
 
 struct ZeroizingBuffer([u8; 64]);
-impl Drop for ZeroizingBuffer { fn drop(&mut self) { zeroize_slice(&mut self.0); } }
+
+impl Drop for ZeroizingBuffer {
+    fn drop(&mut self) {
+        zeroize_slice(&mut self.0);
+    }
+}
 
 let mut ikm = ZeroizingBuffer([0xAA; 64]);
 ikm.0[0] = 0x55;
