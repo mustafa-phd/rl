@@ -1,10 +1,11 @@
 //! تدريب 01 — حدود الرؤية وتزوير `Typestate` بحقول خاصة (`E0451`).
 //!
 //! المهمة: تمنع الحقول الخاصة وعلامات الحالة المختومة داخل `mod auth` أي كود خارجي
-//! من بناء `Session<Authenticated>` مباشرةً؛ أصلح `main` لاستخدام المسار الشرعي
+//! من بناء `Session<Authenticated>` مباشرةً؛ أصلح `login_alice` لاستخدام المسار الشرعي
 //! (`Session::new` ثم `authenticate`) دون إضعاف رؤية الحقول داخل `mod auth`.
+#![crate_type = "lib"]
 
-mod auth {
+pub mod auth {
     use std::marker::PhantomData;
 
     mod sealed {
@@ -53,11 +54,9 @@ mod auth {
     }
 }
 
-fn main() {
-    let authed = auth::Session::<auth::Authenticated> {
+pub fn login_alice() -> auth::Session<auth::Authenticated> {
+    auth::Session::<auth::Authenticated> {
         user: String::from("alice"),
         _state: std::marker::PhantomData,
-    };
-    assert_eq!(authed.user(), "alice");
-    assert_eq!(std::mem::size_of::<auth::Authenticated>(), 0);
+    }
 }

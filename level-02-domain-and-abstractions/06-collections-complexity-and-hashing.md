@@ -162,7 +162,7 @@ BTreeMap في Rust (B = 6، حتى 11 مفتاحًا متجاورًا في ال�
 
 ## دفاع `SipHash-1-3` ضد `HashDoS` ومقايضات المجزّئات غير التشفيرية
 
-- **نموذج التهديد (`HashDoS`):** إذا استقبل خادمك مفاتيح من مستخدم غير موثوق (رؤوس HTTP، معاملات JSON، استعلامات)، واستخدم مجزّئًا حتميًا سريعًا غير مشفّر، يستطيع المهاجم توليد آلاف المفاتيح المتصادمة في نفس الخانة، مما يحوّل البحث من `O(1)` إلى **`O(n²)`** ويشلّ المعالج (Denial of Service).
+- **نموذج التهديد (`HashDoS`):** إذا استقبل خادمك مفاتيح من مستخدم غير موثوق (رؤوس HTTP، معاملات JSON، استعلامات)، واستخدم مجزّئًا حتميًا سريعًا غير مشفّر، يستطيع المهاجم توليد آلاف المفاتيح المتصادمة في نفس الخانة، مما يُدهور زمن عملية البحث أو الإدراج الواحدة من `O(1)` إلى **`O(n)`**، فتتدهور تكلفة إدراج أو فحص `n` مفتاحًا متصادمًا إلى **`O(n²)`** وتشلّ المعالج (Denial of Service).
 - **الدفاع الافتراضي وحدود `SipHash-1-3`:** تستخدم `HashMap::new()` مُنشئ `RandomState` الذي يبذر **`SipHash-1-3`** بمفتاح عشوائي مستقل لكل خريطة — محصّن ضد هجمات التصادم الخوارزمي. **تحذير أمني:** `SipHash-1-3` دالة عشوائية زائفة بمفتاح (PRF) مصممة **لمقاومة HashDoS في جداول التجزئة فقط وليست دالة تجزئة تشفيرية عامة الأغراض** (إخراجها 64 بت فقط؛ للسلامة والتوقيعات استخدم `SHA-256` أو `BLAKE3` أو `HMAC`، ولكلمات المرور استخدم `Argon2id`).
 - **متى تبدّل المجزّئ؟** فقط عندما تكون المفاتيح **داخلية وموثوقة 100%** (مثل جداول الرموز في مترجم أو معرفات رقمية داخلية)، حيث تقلّص المجزّئات السريعة مثل `FxHash` أو `AHash` زمن التجزئة للمفاتيح الصغيرة عبر تمرير `BuildHasher` مخصص إلى `HashMap::with_hasher`:
 
@@ -239,31 +239,41 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `top_k_words(words: &[&str], k: usize) -> Vec<(&str, u32)>` تعدّ تكرار الكلمات باستخدام `HashMap` و `Entry API`، ثم تُعيد أكثر `k` كلمات تكرارًا مرتّبة تنازليًا (وعند التساوي أبجديًا). اختبرها في `main`.
+اكتب دالة `sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32>` تستخدم **`VecDeque<u32>`** لحساب أكبر مجموع لنافذة متجاورة طولها `k` في زمن **`O(n)`** (عبر `push_back` و `pop_front` بدل إعادة جمع النافذة في كل خطوة)، وتعيد `None` إذا كانت `k == 0` أو `k > nums.len()`. اختبرها في `main`.
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::collections::HashMap;
+use std::collections::VecDeque;
 
-fn top_k_words<'a>(words: &[&'a str], k: usize) -> Vec<(&'a str, u32)> {
-    let mut counts: HashMap<&'a str, u32> = HashMap::with_capacity(words.len());
-    for &w in words {
-        *counts.entry(w).or_insert(0) += 1;
+fn sliding_window_max_sum(nums: &[u32], k: usize) -> Option<u32> {
+    if k == 0 || k > nums.len() {
+        return None;
     }
-    let mut items: Vec<_> = counts.into_iter().collect();
-    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    items.truncate(k);
-    items
+    let mut win = VecDeque::with_capacity(k);
+    let mut sum = 0u32;
+    let mut best = 0u32;
+    for &x in nums {
+        win.push_back(x);
+        sum += x;
+        if win.len() > k {
+            if let Some(old) = win.pop_front() {
+                sum -= old;
+            }
+        }
+        if win.len() == k && sum > best {
+            best = sum;
+        }
+    }
+    Some(best)
 }
 
 fn main() {
-    let data = ["b", "a", "c", "a", "b", "a"];
-    assert_eq!(top_k_words(&data, 2), vec![("a", 3), ("b", 2)]);
-    println!("{:?}", top_k_words(&data, 2));
+    assert_eq!(sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3), Some(19));
+    assert_eq!(sliding_window_max_sum(&[1, 2], 5), None);
+    println!("max_sum={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
 }
 ```
-> **بديل أفضل للبيانات الضخمة (`k << n`):** بدل فرز جميع الكلمات الفريدة بتعقيد `O(n log n)`، يمكنك استخدام **كومة صغرى (`BinaryHeap<Reverse<(u32, Reverse<&str>)>>`)** بحجم أقصاه `k` (مع إسقاط الأصغر عند تجاوز `k`) لتحقيق تعقيد زمني **`O(n log k)`** وذاكرة إضافية **`O(k)`** فقط!
 </details>
 
 ---

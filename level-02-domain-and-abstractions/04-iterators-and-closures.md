@@ -2,7 +2,7 @@
 
 المكررات (`Iterator`) في Rust **كسولة (Lazy)** — لا تُنفّذ أي عمل ولا تخصّص مصفوفات وسيطة حتى يستدعي المستهلك دالة مثل `sum()` أو `collect()`، ويدمجها المترجم مع الدوال المغلقة (التي تُفكّك إلى هياكل مجهولة متخصصة أحاديًا) في حلقة واحدة سريعة تزيل فحوصات الحدود (Bounds Checks).
 
-**خريطة الدرس:** نبدأ بالمثال العملي لسلسلة مكررات صفرية التخصيص، ثم نفكّك **كيف يحوّل المترجم الدالة المغلقة إلى `struct` مجهول** وهرمية `Fn` / `FnMut` / `FnOnce`، ثم نصحّح الخلط الشائع بين `move` و `Fn`، وبعدها نفكّك **`collect::<Result<Vec<_>, _>>()`** بقصر الدائرة، ثم **القيود عالية الرتبة على الأعمار `for<'a>` (HRTBs)**، وأخيرًا **دمج المكررات صفري التكلفة (`Iterator Fusion`)**.
+**خريطة الدرس:** نبدأ بالمثال العملي لسلسلة مكررات صفرية التخصيص، ثم نفكّك **تحويل الدالة المغلقة إلى `struct` مجهول** وهرمية `Fn`/`FnMut`/`FnOnce` واستقلالية `move`، ثم نبني **مكرّرًا مخصصًا (`Iterator`/`IntoIterator`/`FromIterator`) ونعيد الدوال المغلقة (`impl Fn` مقابل `Box<dyn Fn>`)**، ثم **`collect::<Result<Vec<_>, _>>()`** و **`for<'a>` (HRTBs)** و **`Iterator Fusion`**.
 
 ## مثال عملي
 
@@ -116,6 +116,52 @@ fn main() {
 
 ---
 
+## بناء مكرّر مخصص (`Iterator`/`IntoIterator`/`FromIterator`) وإرجاع الدوال المغلقة
+
+- **كيف تعمل حلقة `for x in coll`؟** يحوّلها المترجم إلى `let mut it = IntoIterator::into_iter(coll); while let Some(x) = it.next() { ... }`. ولإنشاء مكرّر مخصص يكفي تعريف `type Item` ودالة `fn next(&mut self) -> Option<Self::Item>`، أما `FromIterator` فيسمح لنوعك باستقبال نتائج `.collect()`.
+- **إرجاع الدوال المغلقة من دالة:** لكل دالة مغلقة نوع مجهول فريد؛ فإن أرجعت الدالة مسارًا واحدًا فاستخدم **`impl Fn(...) -> ...`** بصفر تكلفة، أما إذا أرجعت فروع `if/else` دوال مغلقة مختلفة فأغلفها بـ **`Box<dyn Fn(...) -> ...>`**:
+
+```rust
+struct StepRange { cur: u32, end: u32, step: u32 }
+
+impl Iterator for StepRange {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.cur >= self.end { return None; }
+        let val = self.cur;
+        self.cur += self.step;
+        Some(val)
+    }
+}
+
+struct SumStats { count: usize, total: u32 }
+
+impl FromIterator<u32> for SumStats {
+    fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
+        iter.into_iter().fold(Self { count: 0, total: 0 }, |acc, x| Self {
+            count: acc.count + 1,
+            total: acc.total + x,
+        })
+    }
+}
+
+fn make_scaler(k: u32) -> impl Fn(u32) -> u32 { move |x| x * k }
+
+fn make_op(add_one: bool) -> Box<dyn Fn(u32) -> u32> {
+    if add_one { Box::new(|x| x + 1) } else { Box::new(|x| x * 2) }
+}
+
+fn main() {
+    let scale = make_scaler(3);
+    let op = make_op(true);
+    let stats: SumStats = StepRange { cur: 1, end: 8, step: 2 }.map(|x| op(scale(x))).collect();
+    assert_eq!((stats.count, stats.total), (4, 52));
+    println!("count={} total={}", stats.count, stats.total);
+}
+```
+
+---
+
 ## التجميع بقصر الدائرة: `collect::<Result<Vec<_>, _>>()`
 
 توفّر المكتبة القياسية تطبيقًا لسمة `FromIterator` على `Result<V, E>`:
@@ -224,10 +270,11 @@ fn main() { println!("{}", bad_transform(|s| s.trim())); }
 
 | السمة | كيف يستخدم الجسم الحقول الملتقطة؟ | عدد مرات الاستدعاء | العلاقة الهرمية |
 | --- | --- | --- | --- |
-| **`Fn`** | قراءة فقط (`&self`) — حتى مع `move`! | أي عدد (حتى بالتوازي) | يحقق `FnMut` و `FnOnce` |
+| **`Fn`** | قراءة فقط (`&self`) — حتى مع `move`! | أي عدد عبر `&self` (وللتوازي بين الخيوط يُشترط `Fn + Sync`) | يحقق `FnMut` و `FnOnce` |
 | **`FnMut`** | تعديل الحقول (`&mut self`) | عدة مرات بالتتابع | يحقق `FnOnce` |
 | **`FnOnce`** | استهلاك/نقل حقل (`self`) | **مرة واحدة فقط** | الأعمّ (يقبل كل الـ Closures) |
 
+- **تحذير تزامن دقيق:** سمة `Fn` وحدها **لا تضمن التوازي بين الخيوط**؛ فمثلًا دالة مغلقة تلتقط `std::cell::Cell<u32>` وتستدعي `cell.set(cell.get() + 1)` تطبّق `Fn` (لأنها تحتاج `&self` فقط)، لكنها `!Sync` ويرفض المترجم مشاركتها عبر الخيوط بـ `E0277` ما لم يتحقق `Fn + Sync`.
 - **مقارنة طرق التكرار:** `.iter()` يعطي `&T` (يُبقي المجموعة)، `.iter_mut()` يعطي `&mut T` (تعديل بالمكان)، `.into_iter()` يستهلك المجموعة ويعطي `T`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -264,19 +311,32 @@ fn main() {
 
 ## تحدي
 
-لديك مصفوفة سجلات `let logs = ["INFO ok", "ERR disk", "ERR net", "INFO done"];`. باستخدام سلسلة مكررات واحدة (دون حلقة `for` يدوية)، احسب عدد السطور التي تبدأ بـ `"ERR "` واستخرج مجموع أطوال الرسائل بعد `"ERR "` (تلميح: `filter_map(|s| s.strip_prefix("ERR "))`).
+ابنِ مكرّرًا مخصصًا `struct Countdown(u32)` يطبّق `Iterator<Item = u32>` ويعيد الأرقام تنازليًا من `n` حتى `1` (ثم `None`)، واكتب دالة `fn make_offset(delta: u32) -> impl Fn(u32) -> u32`، ثم اجمع ناتج `Countdown(3).map(make_offset(10))` في `Vec<u32>` وتحقق أنه يساوي `[13, 12, 11]`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
+struct Countdown(u32);
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.0 == 0 { return None; }
+        let current = self.0;
+        self.0 -= 1;
+        Some(current)
+    }
+}
+
+fn make_offset(delta: u32) -> impl Fn(u32) -> u32 {
+    move |x| x + delta
+}
+
 fn main() {
-    let logs = ["INFO ok", "ERR disk", "ERR net", "INFO done"];
-    let (count, total_len) = logs
-        .iter()
-        .filter_map(|s| s.strip_prefix("ERR "))
-        .fold((0usize, 0usize), |(c, len), msg| (c + 1, len + msg.len()));
-    println!("count={count}, total_len={total_len}");
+    let out: Vec<u32> = Countdown(3).map(make_offset(10)).collect();
+    assert_eq!(out, vec![13, 12, 11]);
+    println!("countdown={out:?}");
 }
 ```
 

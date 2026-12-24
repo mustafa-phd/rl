@@ -2,7 +2,7 @@
 
 تجمع Rust بين **الأنواع الجُدائية (Product Types — `struct`)** التي تحمل كل الحقول معًا، و**الأنواع المجموعية (Sum Types — `enum`)** التي تمثّل حالة واحدة بالضبط من عدة احتمالات تحمل بيانات مختلفة، مع **مطابقة شاملة (`match`)** يجبرك المترجم فيها على تغطية كل حالة، وتخطيط ذاكرة مضغوط يستغل **تحسين الفجوات (Niche Optimization)** لإلغاء وسم التعداد عند الإمكان.
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `struct` و `enum` ومطابقة `match`، ثم نغوص في **تخطيط الذاكرة والحشو (Padding)** و**تحسين الفجوات (`Niche Optimization`)** وتقليص الحالات الضخمة بـ `Box<T>`، ثم نعالج **التعدادات التكرارية (Recursive ADTs)**، وبعدها نفكّك صياغة روابط الأنماط المتقدمة (`ref` / `ref mut` و `@`)، وأخيرًا نضبط تطوّر واجهات البرمجة عبر `#[non_exhaustive]`.
+**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `struct` و `enum` ومطابقة `match`، ثم نغوص في **تخطيط الذاكرة والحشو (Padding)** و**تحسين الفجوات (`Niche Optimization`)** وتقليص الحالات الضخمة بـ `Box<T>`، ثم نعالج **التعدادات التكرارية (Recursive ADTs)**، وبعدها نفكّك روابط الأنماط (`ref` / `ref mut` و `@`)، وتمرير الأخطاء بـ **`?` و `From`**، وأخيرًا نضبط تطوّر الواجهات عبر `#[non_exhaustive]`.
 
 ## مثال عملي
 
@@ -72,7 +72,7 @@ fn main() { println!("{}", label(State::HalfOpen)); }
 
 لكن إذا امتلك النوع الداخلي **نمط بتات غير صالح (Niche)** — مثل القيمة `0` في المؤشرات غير الفارغة (`&T`, `Box<T>`, `NonZeroU64`, `NonZeroUsize`) أو القيم `2..=255` في `bool` — يُخزّن مترجم Rust حالة `None` داخل تلك الفجوة مباشرةً **ويلغي بايت الوسم بالكامل (0 بايت إضافية)**.
 
-والأجمل أن هذا التحسين يعمل عبر **عدة مستويات متداخلة (Multi-Level Niche Optimization)**؛ فمثلًا **`Option<Option<bool>>`** يظل بحجم **1 بايت فقط** (يستخدم `0` و `1` لقيم `bool`، و `2` لـ `Some(None)`، و `3` لـ `None`!):
+ويعمل هذا التحسين عبر **عدة مستويات متداخلة**؛ فيظل **`Option<Option<bool>>`** بحجم **1 بايت فقط**. لكن **قيم الوسم الخام غير مضمونة (`Unspecified`)** بين إصدارات المترجم (تجريبيًا على `rustc 1.100.1`: `Some(Some(false))=0`، `Some(Some(true))=1`، `Some(None)=2`، و`None=255` أي `0xFF` وليس `3`!). لذا لا تعتمد على البايتات الخام بـ `transmute` دون `#[repr(u8)]`؛ الضمان المستقر هو `size_of` فقط:
 
 ```text
 Option<u64> (16 بايت — لا توجد فجوة):
@@ -316,6 +316,43 @@ fn main() {
 
 ---
 
+## تمرير الأخطاء بالمعامل `?` والتحويل التلقائي عبر `From`
+
+بدل تكديس `match` المتداخل لفحص كل `Result` أو `Option`، يفكّ المعامل **`?`** قيمة `Ok(v)` / `Some(v)` مباشرةً، أو يُرجع مبكرًا عند `Err(e)` / `None` مع استدعاء **`From::from(e)`** تلقائيًا لتحويل الخطأ الفرعي إلى نوع الخطأ الموحّد للدالة (انظر `enum ConfigError` أدناه):
+
+```rust
+use std::num::ParseIntError;
+
+#[derive(Debug, PartialEq)]
+enum ConfigError {
+    MissingDelimiter,
+    BadPort(ParseIntError),
+}
+
+impl From<ParseIntError> for ConfigError {
+    fn from(err: ParseIntError) -> Self {
+        Self::BadPort(err)
+    }
+}
+
+fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
+    let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
+    let port: u16 = port_str.parse()?; // يحوّل ParseIntError تلقائيًا إلى ConfigError::BadPort عبر From
+    Ok((host.to_string(), port))
+}
+
+fn main() {
+    assert_eq!(parse_bind_addr("127.0.0.1:443"), Ok(("127.0.0.1".into(), 443)));
+    assert_eq!(parse_bind_addr("no-port"), Err(ConfigError::MissingDelimiter));
+    assert!(matches!(parse_bind_addr("127.0.0.1:abc"), Err(ConfigError::BadPort(_))));
+    println!("parsed={:?}", parse_bind_addr("localhost:8080").unwrap());
+}
+```
+
+- يعمل `?` أيضًا داخل دوال تُعيد `Option<T>` (للخروج المبكر عند `None`)، وحتى داخل `fn main() -> Result<(), Box<dyn std::error::Error>>` لكتابة أدوات CLI نظيفة بلا `.unwrap()`.
+
+---
+
 ## مقارنة: `match` مقابل `if let` مقابل `let...else` مقابل `matches!`
 
 | الأداة | متى تختارها؟ | ميزة رئيسية |
@@ -387,6 +424,6 @@ fn main() {
 
 - `struct` يجمع الحقول معًا (AND)، و `enum` يفرض حالة واحدة حصرية (OR) — معًا يبنيان نموذج نطاق دقيقًا بلا حالات متناقضة.
 - تحسين الفجوات (`Niche Optimization`) يجعل `Option<NonZeroU64>` و `Option<&T>` بحجم 8 بايت فقط؛ واستخدم `Box<T>` لكسر الحجم اللانهائي في التعدادات التكرارية (`E0072`) وتقليص الحالات الضخمة.
-- استخدم `ref`/`ref mut` لمنع النقل الجزئي في الأنماط، و`@` لربط القيمة مع التحقق من نمطها، و`#[non_exhaustive]` لتطور واجهات المكتبات العامة دون كسر SemVer؛ وطبّق الأنواع الجبرية والأنماط عمليًا في مختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- استخدم `ref`/`ref mut` لمنع النقل الجزئي، و`@` لربط القيمة مع فحص نمطها، والمعامل `?` مع `From` لتمرير الأخطاء بوضوح، و`#[non_exhaustive]` لتطور المكتبات دون كسر SemVer؛ وطبّقها في [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rust Programming Language (Ch. 5–6, 19)](https://doc.rust-lang.org/book/)، [The Rust Reference — Type Layout & Attributes](https://doc.rust-lang.org/reference/type-layout.html)، [Effective Rust](https://effective-rust.com/) | **السابق:** [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](../level-01-foundations/08-lifetime-variance.md) | **التالي:** [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](02-typestate-and-invariants.md) | **الدليل:** [دليل المستوى](./README.md)
