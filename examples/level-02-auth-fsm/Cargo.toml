@@ -9,5 +9,8 @@ publish.workspace = true
 [dependencies]
 secret-primitives = { path = "../secret-primitives" }
 
+[dev-dependencies]
+rl-alloc-counter = { path = "../rl-alloc-counter" }
+
 [lints]
 workspace = true

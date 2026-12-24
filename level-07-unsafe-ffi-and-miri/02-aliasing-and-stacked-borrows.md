@@ -53,7 +53,7 @@ fn main() {
 - **`ptr::from_ref(&node)` و `base.map_addr(|addr| addr | 0b101)`:** تحوّل `from_ref` المرجع إلى `*const T` صراحةً دون `as`، وتطبّق `map_addr` إغلاقًا على العنوان `usize` مع الحفاظ التام على Provenance الأصلي (Strict Provenance).
 - **`&raw const h.len` و `&raw mut h.len` (مقابل `&h.len as *const _`):** تُنشئ مؤشّرًا خامًا لحقل داخل `#[repr(packed)]` مباشرةً **دون إنشاء مرجع وسيط `&`/`&mut`**، لأن مجرد إنشاء مرجع غير محاذى هو UB فوري حتى لو لم يُقرأ.
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و `TaggedPtr` (بواجهات Strict Provenance) واختباراتهما تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
+> **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و `TaggedPtr` و `TaggedRef<'a, T>` (بواجهات Strict Provenance) واختباراتها تحت Miri في [`level-07-unsafe-miri`](../examples/level-07-unsafe-miri/src/lib.rs):
 > `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
 
 ### خطأ قريب (Near-Miss)

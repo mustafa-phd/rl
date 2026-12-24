@@ -494,7 +494,7 @@ struct PolicyPortError {
   - توفّر **`eyre` / `color-eyre`** بديلًا قابلًا للتخصيص لـ `anyhow` يدمج تلقائيًا **`Backtrace` + `SpanTrace` + `panic hook`** مع مقترحات إصلاح (`.suggestion(...)`) في تقرير تشخيصي موحّد.
 
 ```rust
-// [خارجي: يتطلب حزم color-eyre و tracing و tracing-subscriber و tracing-error]
+// [خارجي: يتطلب حزم tokio و color-eyre و tracing و tracing-subscriber و tracing-error]
 use color_eyre::eyre::{Result, WrapErr};
 use tracing_error::ErrorLayer;
 use tracing_subscriber::prelude::*;
@@ -510,7 +510,8 @@ fn init_diagnostics() -> Result<()> {
 
 #[tracing::instrument(fields(tenant_id = %tenant))]
 async fn load_policy(tenant: &str) -> Result<String> {
-    std::fs::read_to_string("policy.toml")
+    tokio::fs::read_to_string("policy.toml")
+        .await
         .wrap_err("تعذّر قراءة ملف السياسة")
 }
 ```

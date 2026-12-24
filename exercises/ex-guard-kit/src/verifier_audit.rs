@@ -9,7 +9,10 @@
 
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{GenericArgument, Item, ItemStruct, ItemTrait, PathArguments, Type, Visibility};
+use syn::{
+    GenericArgument, Item, ItemMod, ItemStruct, ItemTrait, ItemUse, PathArguments, Type, UseTree,
+    Visibility,
+};
 
 use crate::ast::{ParsedSource, attrs_have_derive_with_aliases};
 
@@ -185,12 +188,21 @@ fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) 
                 .collect();
             if segs.len() >= 2 {
                 let mod_name = &segs[segs.len() - 2];
-                return parsed.has_private_mod_with_pub_trait(mod_name, "Sealed");
+                return parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
+                    && !file_publicly_reexports_sealed(
+                        parsed.file(),
+                        std::slice::from_ref(mod_name),
+                        "Sealed",
+                    );
             }
-            // Bare `Sealed`: require a private sealing module defining `pub trait Sealed`
-            // and reject any non-private/top-level `pub trait Sealed`.
+            // Bare `Sealed`: require a private sealing module defining `pub trait Sealed`,
+            // reject any non-private/top-level `pub trait Sealed`, and reject any public
+            // re-export of `Sealed` or glob re-export of the sealing module.
+            let private_mods = collect_private_mods_with_pub_trait(parsed.file(), "Sealed");
             !file_has_outer_pub_trait(parsed.file(), "Sealed")
+                && !private_mods.is_empty()
                 && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
+                && !file_publicly_reexports_sealed(parsed.file(), &private_mods, "Sealed")
         } else {
             let compact: String = bound
                 .to_token_stream()
@@ -199,18 +211,132 @@ fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) 
                 .filter(|c| !c.is_whitespace())
                 .collect();
             if compact == "Sealed" {
+                let private_mods = collect_private_mods_with_pub_trait(parsed.file(), "Sealed");
                 !file_has_outer_pub_trait(parsed.file(), "Sealed")
+                    && !private_mods.is_empty()
                     && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
+                    && !file_publicly_reexports_sealed(parsed.file(), &private_mods, "Sealed")
             } else if let Some(prefix) = compact.strip_suffix("::Sealed")
                 && let Some(mod_name) = prefix.rsplit("::").next()
                 && !mod_name.is_empty()
             {
                 parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
+                    && !file_publicly_reexports_sealed(
+                        parsed.file(),
+                        &[mod_name.to_owned()],
+                        "Sealed",
+                    )
             } else {
                 false
             }
         }
     })
+}
+
+fn collect_private_mods_with_pub_trait(file: &syn::File, trait_name: &str) -> Vec<String> {
+    struct Collector<'a> {
+        trait_name: &'a str,
+        mods: Vec<String>,
+    }
+
+    impl<'ast> Visit<'ast> for Collector<'_> {
+        fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+            if matches!(node.vis, Visibility::Inherited)
+                && let Some((_, items)) = &node.content
+            {
+                let defines_pub_trait = items.iter().any(|item| {
+                    matches!(
+                        item,
+                        Item::Trait(tr)
+                            if tr.ident == self.trait_name
+                                && matches!(tr.vis, Visibility::Public(_))
+                    )
+                });
+                if defines_pub_trait {
+                    self.mods.push(node.ident.to_string());
+                }
+            }
+            visit::visit_item_mod(self, node);
+        }
+    }
+
+    let mut collector = Collector {
+        trait_name,
+        mods: Vec::new(),
+    };
+    collector.visit_file(file);
+    collector.mods
+}
+
+fn use_tree_leaks_sealed(
+    tree: &UseTree,
+    target_mods: &[String],
+    trait_name: &str,
+    matched_mod: bool,
+) -> bool {
+    match tree {
+        UseTree::Path(p) => {
+            let now_matched = matched_mod || target_mods.iter().any(|m| p.ident == m.as_str());
+            use_tree_leaks_sealed(&p.tree, target_mods, trait_name, now_matched)
+        }
+        UseTree::Name(n) => n.ident == trait_name,
+        UseTree::Rename(r) => r.ident == trait_name,
+        UseTree::Glob(_) => matched_mod,
+        UseTree::Group(g) => g
+            .items
+            .iter()
+            .any(|sub| use_tree_leaks_sealed(sub, target_mods, trait_name, matched_mod)),
+    }
+}
+
+fn file_publicly_reexports_sealed(
+    file: &syn::File,
+    target_mods: &[String],
+    trait_name: &str,
+) -> bool {
+    struct SealedReexportFinder<'a> {
+        target_mods: &'a [String],
+        trait_name: &'a str,
+        private_mod_depth: usize,
+        found_reexport: bool,
+    }
+
+    impl<'ast> Visit<'ast> for SealedReexportFinder<'_> {
+        fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+            if self.found_reexport {
+                return;
+            }
+            let is_private = matches!(node.vis, Visibility::Inherited);
+            if is_private {
+                self.private_mod_depth += 1;
+            }
+            visit::visit_item_mod(self, node);
+            if is_private {
+                self.private_mod_depth -= 1;
+            }
+        }
+
+        fn visit_item_use(&mut self, node: &'ast ItemUse) {
+            if self.found_reexport {
+                return;
+            }
+            if self.private_mod_depth == 0
+                && !matches!(node.vis, Visibility::Inherited)
+                && use_tree_leaks_sealed(&node.tree, self.target_mods, self.trait_name, false)
+            {
+                self.found_reexport = true;
+            }
+        }
+    }
+
+    let mut finder = SealedReexportFinder {
+        target_mods,
+        trait_name,
+        private_mod_depth: 0,
+        found_reexport: false,
+    };
+    finder.visit_file(file);
+    finder.found_reexport
 }
 
 fn file_has_outer_pub_trait(file: &syn::File, trait_name: &str) -> bool {

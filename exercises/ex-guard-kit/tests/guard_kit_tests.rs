@@ -2811,6 +2811,149 @@ fn test_drill_contract_and_verifier_sealing_audit() {
         "sealed verifier and redacted secret-primitives structs must not be flagged: {good_findings:?}"
     );
     assert!(check_verifier_sealing(good_verifier_src).is_ok());
+
+    // 3) Sealing bypass attempts must be rejected by check_verifier_sealing
+    let sealing_bypasses = [
+        (
+            "top-level pub trait Sealed",
+            r#"
+                pub trait Sealed {}
+                pub trait TokenVerifier: Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "pub mod sealed",
+            r#"
+                pub mod sealed {
+                    pub trait Sealed {}
+                }
+                pub trait TokenVerifier: sealed::Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "pub(crate) mod sealed",
+            r#"
+                pub(crate) mod sealed {
+                    pub trait Sealed {}
+                }
+                pub trait TokenVerifier: sealed::Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "pub(super) mod sealed",
+            r#"
+                pub(super) mod sealed {
+                    pub trait Sealed {}
+                }
+                pub trait TokenVerifier: sealed::Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "pub use sealed::Sealed",
+            r#"
+                mod sealed {
+                    pub trait Sealed {}
+                }
+                pub use sealed::Sealed;
+                pub trait TokenVerifier: sealed::Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "pub use sealed::{Sealed, Other}",
+            r#"
+                mod sealed {
+                    pub trait Sealed {}
+                    pub struct Other;
+                }
+                pub use sealed::{Sealed, Other};
+                pub trait TokenVerifier: sealed::Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "pub use sealed::*",
+            r#"
+                mod sealed {
+                    pub trait Sealed {}
+                }
+                pub use sealed::*;
+                pub trait TokenVerifier: sealed::Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "pub(crate) use sealed::Sealed with bare Sealed bound",
+            r#"
+                mod sealed {
+                    pub trait Sealed {}
+                }
+                pub(crate) use sealed::Sealed;
+                pub trait TokenVerifier: Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+    ];
+    for (label, src) in sealing_bypasses {
+        let bypass_findings = audit_verifier_sealing(src).unwrap();
+        assert!(
+            bypass_findings
+                .iter()
+                .any(|f| f.kind == VerifierAuditKind::UnsealedVerifierTrait
+                    && f.item_name == "TokenVerifier"),
+            "expected UnsealedVerifierTrait for bypass `{label}`, got: {bypass_findings:?}"
+        );
+        assert!(
+            check_verifier_sealing(src).is_err(),
+            "check_verifier_sealing must reject `{label}`"
+        );
+    }
+
+    // Valid private `mod private` sealing and private `use sealed::Sealed;` must pass
+    let valid_sealing_variants = [
+        (
+            "mod private::Sealed",
+            r#"
+                mod private {
+                    pub trait Sealed {}
+                }
+                pub trait PasswordVerifier: private::Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+        (
+            "private use sealed::Sealed with bare Sealed bound",
+            r#"
+                mod sealed {
+                    pub trait Sealed {}
+                }
+                use sealed::Sealed;
+                pub trait SessionVerifier: Sealed {
+                    fn verify(&self, raw: &[u8]) -> bool;
+                }
+            "#,
+        ),
+    ];
+    for (label, src) in valid_sealing_variants {
+        assert!(
+            check_verifier_sealing(src).is_ok(),
+            "check_verifier_sealing must accept `{label}`, got: {:?}",
+            check_verifier_sealing(src)
+        );
+    }
 }
 
 fn test_typed_taint_loop_branches_select_combinators_and_secret_flow() {
