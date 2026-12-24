@@ -317,6 +317,24 @@ fn assert_idempotency_store_zero_key_allocs() {
         AllocDelta::ZERO,
         "IdempotencyStore::begin replay lookup must perform zero heap key allocations: {lookup_delta:?}"
     );
+
+    let Ok(IdempotencyDecision::Proceed(abort_lease)) = store.begin(
+        "tenant-a",
+        "steady-idem-abort-zero-alloc",
+        "POST",
+        "/payments",
+        body,
+        2_006,
+    ) else {
+        panic!("expected Proceed for abort test key");
+    };
+    let (abort_res, abort_delta) = measure_allocs(|| store.abort(abort_lease));
+    assert_eq!(abort_res, Ok(()));
+    assert_eq!(
+        abort_delta,
+        AllocDelta::ZERO,
+        "IdempotencyStore::abort must perform zero heap allocations: {abort_delta:?}"
+    );
 }
 
 fn assert_graphql_selection_tree_zero_allocs() {

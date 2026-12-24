@@ -5,7 +5,7 @@ use level_06_web_security::csrf::{
     CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
     validate_origin_or_referer,
 };
-use level_06_web_security::modern_auth::OAuthMixUpGuard;
+use level_06_web_security::modern_auth::{OAuthMixUpGuard, RememberMeStore};
 use level_06_web_security::protocol::{
     CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, IdempotentReservationGuard, ReservationOutcome,
     WebhookError, WebhookVerifier, canonicalize_cache_key, sanitize_graphql_error,
@@ -478,6 +478,51 @@ fn assert_oauth_mixup_verify_callback_zero_allocs() {
     );
 }
 
+fn assert_remember_me_store_zero_alloc_hot_paths() {
+    let mut store = RememberMeStore::try_with_capacity(64).unwrap();
+    for i in 0..16u64 {
+        let sel = format!("bg-sel-{i}");
+        store
+            .issue_at(100 + i, &sel, "val-bg", 1_000, 3_600)
+            .unwrap();
+    }
+    store.issue_at(42, "u42-a", "val-a", 1_000, 3_600).unwrap();
+    store.issue_at(42, "u42-b", "val-b", 1_000, 3_600).unwrap();
+
+    let (count, count_delta) = measure_allocs(|| store.active_sessions_for_user(42));
+    assert_eq!(count, 2);
+    assert_eq!(
+        count_delta,
+        AllocDelta::ZERO,
+        "RememberMeStore::active_sessions_for_user must perform zero heap allocations: {count_delta:?}"
+    );
+
+    let (count_at, count_at_delta) =
+        measure_allocs(|| store.active_sessions_for_user_at(42, 1_500));
+    assert_eq!(count_at, 2);
+    assert_eq!(
+        count_at_delta,
+        AllocDelta::ZERO,
+        "RememberMeStore::active_sessions_for_user_at must perform zero heap allocations: {count_at_delta:?}"
+    );
+
+    let ((), revoke_delta) = measure_allocs(|| store.revoke_all_for_user(42));
+    assert_eq!(
+        revoke_delta,
+        AllocDelta::ZERO,
+        "RememberMeStore::revoke_all_for_user must perform zero heap allocations: {revoke_delta:?}"
+    );
+    assert_eq!(store.active_sessions_for_user(42), 0);
+    assert_eq!(store.len(), 16);
+
+    let ((), absent_revoke_delta) = measure_allocs(|| store.revoke_all_for_user(42));
+    assert_eq!(
+        absent_revoke_delta,
+        AllocDelta::ZERO,
+        "RememberMeStore::revoke_all_for_user (absent user) must perform zero heap allocations: {absent_revoke_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -492,4 +537,5 @@ fn protocol_allocation_budgets() {
     assert_login_rate_limiter_zero_key_allocs();
     assert_csrf_and_security_headers_allocation_budgets();
     assert_oauth_mixup_verify_callback_zero_allocs();
+    assert_remember_me_store_zero_alloc_hot_paths();
 }
