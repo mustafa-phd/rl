@@ -2,7 +2,7 @@
 //!
 //! المهمة: لا يجوز تشغيل دالة `run_isolated_worker` إلا بعد إسقاط الصلاحيات وتفعيل العزل
 //! (`WorkerContext<Unverified>` -> `WorkerContext<Sandboxed>`).
-//! أصلح `main` لتمرير السياق عبر `apply_sandbox` أولًا دون إضعاف رؤية حقول `WorkerContext`
+//! أصلح `main` لتمرير السياق عبر بوابة العزل المعتمدة أولًا دون إضعاف رؤية حقول `WorkerContext`
 //! داخل `mod sandbox` أو إضعاف توقيع `run_isolated_worker` أو إزالة `#[must_use]`.
 
 mod sandbox {
@@ -54,7 +54,6 @@ use sandbox::{WorkerContext, run_isolated_worker};
 fn main() {
     let ctx = WorkerContext::new(7);
 
-    // خطأ مقصود (E0308): محاولة تشغيل العامل قبل انتقال السياق إلى حالة `Sandboxed`!
     let id = run_isolated_worker(&ctx);
     assert_eq!(id, 7);
 }

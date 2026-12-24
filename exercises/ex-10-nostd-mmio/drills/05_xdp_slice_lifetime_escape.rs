@@ -8,7 +8,6 @@
 const ETH_HLEN: usize = 14;
 const IPV4_MIN_HLEN: usize = 20;
 
-// خطأ مقصود (E0515): محاولة إرجاع مرجع إلى مصفوفة محلية على المكدس بدل الاستعارة من `pkt`!
 fn extract_l3_header(pkt: &[u8]) -> Option<&'static [u8]> {
     let mut local_copy = [0u8; IPV4_MIN_HLEN];
     let slice = pkt.get(ETH_HLEN..ETH_HLEN + IPV4_MIN_HLEN)?;

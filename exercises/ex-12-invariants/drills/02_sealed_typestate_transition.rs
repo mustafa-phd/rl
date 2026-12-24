@@ -78,9 +78,7 @@ mod deploy {
 fn main() {
     let staged = deploy::ReleasePipeline::stage("api-gateway", 14);
 
-    // خطأ مقصود (E0599): لا يمكن استدعاء `promote` على `ReleasePipeline<Staged>` قبل `approve`.
     let released = staged.promote();
-    // خطأ مقصود (E0382): استهلك الانتقال الخطّي `staged` ولا يمكن إعادة اعتماده.
     let _again = staged.approve(true);
 
     assert_eq!(released.summary(), ("api-gateway", 14));

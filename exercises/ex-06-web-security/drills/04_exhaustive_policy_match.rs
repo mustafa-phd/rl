@@ -20,7 +20,6 @@ pub enum FetchSite {
 use crate::FetchSite;
 
 pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
-    // خطأ مقصود (E0004): `match` غير شامل لا يغطي `SameSite` و `Unknown`!
     match site {
         FetchSite::SameOrigin => true,
         FetchSite::CrossSite | FetchSite::NoneHeader => false,

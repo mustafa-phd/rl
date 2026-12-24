@@ -2,7 +2,7 @@
 //!
 //! المهمة: قد يحوي الـ `Future` المُمرَّر علامة `PhantomPinned` فهو `!Unpin` ولا يقبل
 //! `Pin::new(&mut fut)`. أصلح دالة `drive_pinned` لتثبيت الـ `Future` على المكدّس بأمان
-//! عبر `std::pin::pin!` وبصفر `unsafe` ثم استطلاعه حتى `Poll::Ready`.
+//! وبصفر `unsafe` ثم استطلاعه حتى `Poll::Ready`.
 #![crate_type = "lib"]
 
 use std::future::Future;

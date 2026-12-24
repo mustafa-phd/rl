@@ -12,6 +12,5 @@ fn main() {
     let len = count_bytes(payload);
 
     assert_eq!(len, 13);
-    // خطأ مقصود (E0382): تم نقل `payload` إلى `count_bytes` ولم تعد صالحة هنا.
     assert_eq!(payload, "AUDIT|auth|ok");
 }

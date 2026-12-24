@@ -12,7 +12,6 @@ pub fn extract_header_value<'a>(raw_headers: &'a str, target_name: &str) -> Opti
             continue;
         };
         if name.trim().eq_ignore_ascii_case(target_name) {
-            // خطأ مقصود (E0515): إرجاع شريحة مستعارة من `normalized` المحلي الذي يُدمَّر بنهاية الدالة.
             return Some(val.trim());
         }
     }
@@ -82,7 +81,6 @@ fn has_cache_directive(header_value: &str, directive_name: &str) -> bool {
 }
 
 /// يختار سياسة `Cache-Control` الأكثر تشددًا بين سياستين مستعارتين (`no-store` لها الأولوية).
-// خطأ مقصود (E0106): غياب معامل مدة الصلاحية لربط المرجع المُعاد بكلا المدخلين.
 pub fn select_stricter_policy(primary: &str, fallback: &str) -> &str {
     if has_cache_directive(primary, "no-store") {
         primary

@@ -1,8 +1,8 @@
 //! تدريب 05 — قراءة حقل غير محاذٍ داخل `#[repr(C, packed)]` (`E0793`).
 //!
-//! المهمة: أخذ مرجع Rust عادي `&hdr.payload_len` من هيكل `#[repr(C, packed)]`
-//! مرفوض بـ `E0793` لأن مراجع Rust تشترط محاذاة كاملة. أصلح `read_payload_len`
-//! باستخراج مؤشر خام (`&raw const`) واستخدام `std::ptr::read_unaligned` مع `// SAFETY:`.
+//! المهمة: أخذ مرجع Rust عادي لحقل داخل هيكل `#[repr(C, packed)]` مرفوض بـ `E0793`
+//! لأن مراجع Rust تشترط محاذاة كاملة. أصلح `read_payload_len` بقراءة الحقل غير المحاذى
+//! عبر مؤشر خام دون تكوين مرجع عادي، مع توثيق `// SAFETY:`.
 
 use std::mem::size_of;
 use wire::PackedPayloadLen;

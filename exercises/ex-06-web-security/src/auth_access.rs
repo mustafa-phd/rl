@@ -97,6 +97,14 @@ mod private {
 
 /// سمة مغلقة تحصر حالات [`AuthSession`] المسموح بها داخل هذه الوحدة فقط
 /// بحيث لا يمكن لأي شيفرة خارجية اختراع حالة مزيّفة لتجاوز `MFA`.
+///
+/// ```compile_fail,E0277
+/// use ex_06_web_security::auth_access::SessionState;
+///
+/// struct ForgedState;
+/// // ❌ خطأ ترجمة E0277: السمة مغلقة عبر `private::Sealed` لمنع تزوير حالات جديدة
+/// impl SessionState for ForgedState {}
+/// ```
 pub trait SessionState: private::Sealed {}
 
 /// حالة جلسة غير مصادَق عليها بعد (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
@@ -106,6 +114,13 @@ pub struct Unauthenticated(());
 #[derive(Debug)]
 pub struct PasswordVerified(());
 /// حالة جلسة اجتازت كلمة المرور و `MFA` بالكامل (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use ex_06_web_security::auth_access::MfaVerified;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = MfaVerified(());
+/// ```
 #[derive(Debug)]
 pub struct MfaVerified(());
 
@@ -120,6 +135,23 @@ impl SessionState for MfaVerified {}
 /// جلسة مصادقة بنمط `Typestate` مغلق تضمن وقت الترجمة عدم تنفيذ العمليات الحساسة قبل `MFA`.
 ///
 /// يستخدم الحقل `_state: PhantomData<fn() -> State>` لحمل علامة الحالة دون امتلاك قيمة منها.
+///
+/// ```compile_fail,E0599
+/// use ex_06_web_security::auth_access::AuthSession;
+///
+/// let session = AuthSession::new("sid-1");
+/// // ❌ خطأ ترجمة E0599: لا يمكن تنفيذ عملية حساسة على جلسة لم تجتز كلمة المرور و `MFA`
+/// let _ = session.perform_privileged_action("delete-account");
+/// ```
+///
+/// ```compile_fail,E0599
+/// use ex_06_web_security::auth_access::{AuthSession, ConstantTimeOtpVerifier};
+///
+/// let session = AuthSession::new("sid-1");
+/// let otp = ConstantTimeOtpVerifier::new("123456");
+/// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `verify_mfa` قبل اجتياز `verify_password`
+/// let _ = session.verify_mfa("123456", &otp);
+/// ```
 pub struct AuthSession<State: SessionState> {
     #[allow(dead_code)]
     session_id: String,
@@ -139,12 +171,36 @@ impl<State: SessionState> fmt::Debug for AuthSession<State> {
 ///
 /// يمنع تزوير الانتقال بقيمة منطقية خام (`bool`) ويفرض تمرير كلمة المرور عبر مدقّق فعلي
 /// محصور بهذه الوحدة عبر السمة المغلقة `private::Sealed`.
+///
+/// ```compile_fail,E0277
+/// use ex_06_web_security::auth_access::PasswordVerifier;
+///
+/// struct AlwaysTrueVerifier;
+/// // ❌ خطأ ترجمة E0277: السمة مغلقة عبر `private::Sealed` لمنع تزوير مدقّق متساهل
+/// impl PasswordVerifier for AlwaysTrueVerifier {
+///     fn verify_password(&self, _password: &str) -> bool {
+///         true
+///     }
+/// }
+/// ```
 pub trait PasswordVerifier: private::Sealed {
     /// يتحقق من مطابقة كلمة المرور المقدَّمة بزمن ثابت.
     fn verify_password(&self, password: &str) -> bool;
 }
 
 /// مدقّق رمز التحقق متعدد العوامل (`MFA` / `OTP`) لترقية الجلسة إلى `MfaVerified`.
+///
+/// ```compile_fail,E0277
+/// use ex_06_web_security::auth_access::MfaVerifier;
+///
+/// struct AlwaysTrueMfa;
+/// // ❌ خطأ ترجمة E0277: السمة مغلقة عبر `private::Sealed` لمنع تزوير مدقّق `MFA` متساهل
+/// impl MfaVerifier for AlwaysTrueMfa {
+///     fn verify_mfa(&self, _otp_code: &str) -> bool {
+///         true
+///     }
+/// }
+/// ```
 pub trait MfaVerifier: private::Sealed {
     /// يتحقق من صحة رمز `MFA` المقدَّم بزمن ثابت.
     fn verify_mfa(&self, otp_code: &str) -> bool;

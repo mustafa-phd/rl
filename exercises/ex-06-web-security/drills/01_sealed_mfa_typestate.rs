@@ -1,7 +1,7 @@
 //! تدريب 01 — تزوير علامة `Typestate` المغلقة وتجاوز `MFA` عبر حدود الوحدة (`E0423` / `E0308`).
 //!
-//! المهمة: أصلح دالة `complete_mfa_flow` فقط بحيث تمرّ الجلسة بمسار المصادقة القانوني (`verify_password`
-//! ثم `verify_mfa`) لإرجاع `Ok(AuthSession<MfaVerified>)` دون محاولة تزوير `MfaVerified(())` أو تعديل وحدة `auth`.
+//! المهمة: أصلح دالة `complete_mfa_flow` فقط بحيث تمرّ الجلسة بمسار المصادقة القانوني كاملًا
+//! لإرجاع `Ok(AuthSession<MfaVerified>)` دون محاولة تزوير حالة الجلسة أو تعديل وحدة `auth`.
 
 #[cfg(not(test))]
 mod auth {
@@ -144,13 +144,11 @@ pub fn complete_mfa_flow(
     otp_code: &str,
     mfa_verifier: &impl MfaVerifier,
 ) -> Result<AuthSession<MfaVerified>, &'static str> {
-    // خطأ مقصود 1 (E0423): محاولة إنشاء علامة الحالة المغلقة `MfaVerified(())` خارج وحدة `auth`.
     let _forged_marker = MfaVerified(());
 
     let _ = (otp_code, mfa_verifier);
     let pwd_only = session.verify_password(password, pwd_verifier)?;
 
-    // خطأ مقصود 2 (E0308): محاولة إعادة جلسة `PasswordVerified` مكان `MfaVerified` قبل اجتياز `MFA`.
     Ok(pwd_only)
 }
 

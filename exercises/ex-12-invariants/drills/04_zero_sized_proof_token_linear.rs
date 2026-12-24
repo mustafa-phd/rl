@@ -47,7 +47,6 @@ fn main() {
     let permit = log.issue_permit(true).expect("authorized permit");
     log.append_entry(permit, 1);
 
-    // خطأ مقصود (E0382): استُهلك `permit` في العملية الأولى ولا يجوز إعادة استخدامه.
     log.append_entry(permit, 2);
 
     assert_eq!(log.entries(), &[1, 2]);

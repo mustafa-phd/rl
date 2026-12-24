@@ -309,6 +309,19 @@ impl<const ACCOUNTS: usize> Ledger<ACCOUNTS> {
 
     /// سوِّ طلب تحويل مفوَّض (`Authorized`) على الدفتر وأعده بحالة [`Settled`].
     ///
+    /// ```compile_fail,E0308
+    /// use ex_12_invariants::{BoundedIndex, PositiveBalance};
+    /// use ex_12_invariants::milestone::{Ledger, TransferRequest};
+    ///
+    /// let mut ledger = Ledger::new([100, 50]).unwrap();
+    /// let from = BoundedIndex::<2>::new(0).unwrap();
+    /// let to = BoundedIndex::<2>::new(1).unwrap();
+    /// let amount = PositiveBalance::new(10).unwrap();
+    /// let pending = TransferRequest::new(from, to, amount, 1).unwrap();
+    /// // ❌ خطأ ترجمة E0308: لا يمكن تسوية طلب `Pending` على الدفتر قبل اجتياز `authorize`
+    /// let _ = ledger.apply(pending);
+    /// ```
+    ///
     /// شروط القبول بالترتيب:
     /// 1. إذا كان `last_seq` موجودًا وكان `req.seq() <= prev`، أعد `Err((LedgerError::NonMonotonicSeq, req))`.
     /// 2. إذا كان رصيد `req.from()` أقل من `req.amount().get()`، أعد `Err((LedgerError::InsufficientFunds, req))`.

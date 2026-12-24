@@ -2,8 +2,8 @@
 //!
 //! المهمة: `SessionSecret` لا يشتق `Debug` ولا `Clone` عمدًا حتى لا تُطبع بايتاته الخام
 //! في السجلات ولا تُنسخ مادة المفتاح صمتًا في الذاكرة.
-//! أصلح الملف بتطبيق `std::fmt::Debug` يدويًا على `SessionSecret` لطباعة
-//! `"SessionSecret([REDACTED])"` دون استخدام `#[derive(Debug)]` أو `#[derive(Clone)]`.
+//! أصلح الملف لطباعة `"SessionSecret([REDACTED])"` عند التنسيق التنقيحي
+//! دون استخدام `#[derive(Debug)]` أو `#[derive(Clone)]`.
 
 use std::fmt;
 
@@ -23,7 +23,6 @@ fn main() {
     let secret = SessionSecret::new([0xAB; 32]);
     assert_eq!(secret.byte_len(), 32);
 
-    // خطأ مقصود (E0277): `SessionSecret` لا يطبّق `Debug` بعد؛ طبّقه يدويًا بحجب المحتوى.
     let rendered = format!("{secret:?}");
     assert_eq!(rendered, "SessionSecret([REDACTED])");
     assert!(!rendered.contains("171")); // 0xAB == 171 لا يجوز ظهوره أبدًا

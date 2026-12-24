@@ -29,7 +29,6 @@ impl<'r> FromRow<'r> for UserRow {
     }
 }
 
-// TODO: أصلح خطأ E0597 هنا — يجب أن يقبل قيد `T` استعارة صف محلي قصير العمر داخل `fetch_one`.
 fn fetch_one<'a, T: FromRow<'a>>(wire_bytes: &[u8]) -> Option<T> {
     let local_row = String::from_utf8(wire_bytes.to_vec()).ok()?;
     T::from_row(&local_row)

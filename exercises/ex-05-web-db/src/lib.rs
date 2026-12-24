@@ -801,6 +801,14 @@ mod sealed {
 }
 
 /// سمة مختومة (`Sealed Trait`) تحصر حالات `AuthToken<State>` في `Unverified` و `Verified` فقط.
+///
+/// ```compile_fail,E0277
+/// use ex_05_web_db::TokenState;
+///
+/// struct Forged;
+/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر `mod sealed` الخاص لمنع تزوير حالات جديدة
+/// impl TokenState for Forged {}
+/// ```
 pub trait TokenState: sealed::Sealed {}
 
 /// علامة حالة الرمز الخام غير المُتحقَّق منه (0 بايت، غير قابلة للإنشاء خارجيًا).
@@ -808,6 +816,13 @@ pub trait TokenState: sealed::Sealed {}
 pub struct Unverified(());
 
 /// علامة حالة الرمز المُتحقَّق منه (0 بايت، غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use ex_05_web_db::Verified;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Verified(());
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct Verified(());
 
@@ -821,6 +836,14 @@ impl TokenState for Verified {}
 ///
 /// تُنفَّذ سمات `Debug` و `PartialEq` و `Eq` يدويًا لتجنّب فرض قيود زائفة
 /// (`State: Debug` / `State: PartialEq`) على نوع الحالة الشبحية `State`.
+///
+/// ```compile_fail,E0599
+/// use ex_05_web_db::AuthToken;
+///
+/// let raw = AuthToken::from_raw("alice", "jti-1");
+/// // ❌ خطأ ترجمة E0599: لا يمكن قراءة `subject` من رمز غير مُتحقَّق منه قبل `verify`
+/// let _sub = raw.subject();
+/// ```
 pub struct AuthToken<State: TokenState> {
     subject: String,
     jti: String,

@@ -2,7 +2,7 @@
 //!
 //! المهمة: الدالة `decrypt_with_verified` لا تقبل إلا `KeyEnvelope<Verified>` حتى يستحيل
 //! فك التشفير بمادة مفتاح لم تُثبت مصادقتها بعد.
-//! أصلح `main` لتمرير الغلاف عبر `verify_binding` أولًا (مع معالجة `Result`) دون إضعاف
+//! أصلح `main` لتمرير الغلاف عبر مسار التحقق التشفيري المعتمد أولًا (مع معالجة `Result`) دون إضعاف
 //! توقيع `decrypt_with_verified` أو إزالة `#[must_use]`.
 
 mod key_gate {
@@ -71,7 +71,6 @@ fn main() {
     let envelope = KeyEnvelope::new([0x5A; 32], 0xA5);
     let ct: Vec<u8> = b"secret".iter().map(|&b| b ^ 0x5A).collect();
 
-    // خطأ مقصود (E0308): محاولة فك التشفير قبل انتقال الغلاف إلى حالة `Verified`!
     let pt = decrypt_with_verified(&envelope, &ct);
     assert_eq!(pt, b"secret");
 }
