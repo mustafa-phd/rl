@@ -34,6 +34,7 @@ import json
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -5232,6 +5233,321 @@ def verify_lesson_exercise_anti_spoilers(
                             f"defines unsolved exercise trait stub 'trait {trait_name}::{method_name}' "
                             f"from {todo_trait_stubs[(trait_name, method_name)]}"
                         )
+
+
+_TRAIT_DEF_RE = re.compile(r"\btrait\s+([A-Z][A-Za-z0-9_]*)\b")
+_CROSS_LEVEL_DRILL_IGNORED_TRAITS: frozenset[str] = frozenset({"Sealed"})
+_CROSS_LEVEL_DRILL_IGNORED_FNS: frozenset[str] = frozenset({"main"})
+
+
+def verify_cross_level_drill_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
+) -> None:
+    """Fail if any compilable (non-compile_fail/runtime_fail) Rust block in a level's lessons
+    defines the same non-generic `trait` + free `fn` symbol pair as a drill in that level's
+    `exercises/ex-*/drills/*.rs` (e.g., `FromRow` + `fetch_one` in Level 5)."""
+    if level_mappings is None:
+        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
+            repo_root, []
+        )
+    else:
+        resolved_mappings = level_mappings
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
+        level_dir = repo_root / level_dir_rel
+        drills_dir = (repo_root / exercise_src_rel).parent / "drills"
+        if not level_dir.is_dir() or not drills_dir.is_dir():
+            continue
+
+        drill_signatures: List[Tuple[str, Set[str], Set[str]]] = []
+        for drill_file in sorted(drills_dir.glob("*.rs")):
+            if not drill_file.is_file():
+                continue
+            drill_text = drill_file.read_text(encoding="utf-8")
+            masked_drill = _mask_rust_strings_and_comments(drill_text)
+            drill_traits = {
+                m.group(1)
+                for m in _TRAIT_DEF_RE.finditer(masked_drill)
+                if m.group(1) not in _CROSS_LEVEL_DRILL_IGNORED_TRAITS
+            }
+            drill_fns = extract_free_fn_definitions(drill_text) - _CROSS_LEVEL_DRILL_IGNORED_FNS
+            if drill_traits and drill_fns:
+                drill_signatures.append(
+                    (drill_file.relative_to(repo_root).as_posix(), drill_traits, drill_fns)
+                )
+
+        if not drill_signatures:
+            continue
+
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = md_file.read_text(encoding="utf-8")
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if expectation in ("compile_fail", "runtime_fail"):
+                    continue
+                masked_block = _mask_rust_strings_and_comments(block.body)
+                block_traits = {
+                    m.group(1)
+                    for m in _TRAIT_DEF_RE.finditer(masked_block)
+                    if m.group(1) not in _CROSS_LEVEL_DRILL_IGNORED_TRAITS
+                }
+                if not block_traits:
+                    continue
+                block_fns = (
+                    extract_free_fn_definitions(block.body) - _CROSS_LEVEL_DRILL_IGNORED_FNS
+                )
+                if not block_fns:
+                    continue
+                for rel_drill, drill_traits, drill_fns in drill_signatures:
+                    matched_traits = sorted(block_traits & drill_traits)
+                    matched_fns = sorted(block_fns & drill_fns)
+                    if matched_traits and matched_fns:
+                        traits_str = ", ".join(matched_traits)
+                        fns_str = ", ".join(matched_fns)
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: cross-level drill anti-spoiler lint: "
+                            f"compilable Rust block defines drill trait+fn pair "
+                            f"(`{traits_str}` + `{fns_str}`) from {rel_drill}; "
+                            "refactor lesson example to a distinct domain"
+                        )
+
+
+_DRILL_HARNESS_GUARD_RE = re.compile(
+    r"\b(?:with_source_guard|add_lib_with_driver|compile_and_run_driver)\s*\("
+)
+
+
+def verify_drill_harness_guard_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every `exercises/ex-*` crate with `drills/*.rs` wires `with_source_guard(...)`,
+    `add_lib_with_driver(...)`, or a test-owned driver harness (`compile_and_run_driver(...)`)
+    so an empty `fn main() {}` or `#![no_std]` stub can never silently pass."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        drills_dir = crate_dir / "drills"
+        if not drills_dir.is_dir():
+            continue
+        drill_files = [p for p in drills_dir.glob("*.rs") if p.is_file()]
+        if not drill_files:
+            continue
+
+        has_guard = False
+        for subdir_name in ("src", "tests"):
+            subdir = crate_dir / subdir_name
+            if not subdir.is_dir():
+                continue
+            for rs_file in sorted(subdir.rglob("*.rs")):
+                if not rs_file.is_file():
+                    continue
+                masked = _mask_rust_strings_and_comments(rs_file.read_text(encoding="utf-8"))
+                if _DRILL_HARNESS_GUARD_RE.search(masked):
+                    has_guard = True
+                    break
+            if has_guard:
+                break
+
+        if not has_guard:
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-stub-guard lint: crate has drills/*.rs "
+                "without wiring `with_source_guard(...)`, `add_lib_with_driver(...)`, or a "
+                "test-owned driver harness (empty `fn main() {}` or `#![no_std]` stub could silently pass)"
+            )
+
+
+def verify_drill_stub_rejection(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Copy `exercises/` to a temp dir, replace every `drills/*.rs` with an empty stub
+    (`fn main() {}` or `#![no_std]`), and assert `cargo test -p <crate> drills_compile_and_pass`
+    fails for every crate with drills."""
+    exercises_dir = repo_root / "exercises"
+    if not (exercises_dir / "Cargo.toml").is_file():
+        return
+
+    with tempfile.TemporaryDirectory(prefix="verify_drill_stub_rejection_") as tmp:
+        tmp_root = pathlib.Path(tmp)
+        tmp_exercises = tmp_root / "exercises"
+        shutil.copytree(
+            exercises_dir,
+            tmp_exercises,
+            ignore=shutil.ignore_patterns("target"),
+        )
+        shared_target_dir = tmp_root / "target"
+        tmp_manifest = tmp_exercises / "Cargo.toml"
+        has_lockfile = (tmp_exercises / "Cargo.lock").is_file()
+
+        crates_with_drills: List[Tuple[str, str]] = []
+        for crate_dir in sorted(tmp_exercises.iterdir()):
+            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+                continue
+            drills_dir = crate_dir / "drills"
+            if not drills_dir.is_dir():
+                continue
+            drill_files = sorted(p for p in drills_dir.glob("*.rs") if p.is_file())
+            if not drill_files:
+                continue
+
+            pkg_name = crate_dir.name
+            crate_manifest = crate_dir / "Cargo.toml"
+            if crate_manifest.is_file():
+                m = CARGO_TOML_PACKAGE_NAME_RE.search(crate_manifest.read_text(encoding="utf-8"))
+                if m:
+                    pkg_name = m.group(1)
+
+            for df in drill_files:
+                original = df.read_text(encoding="utf-8")
+                stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
+                df.write_text(stub, encoding="utf-8")
+
+            crates_with_drills.append((crate_dir.name, pkg_name))
+
+        for crate_dir_name, pkg_name in crates_with_drills:
+            cmd = ["cargo", "test"]
+            if has_lockfile:
+                cmd.append("--locked")
+            cmd.extend(
+                [
+                    "--manifest-path",
+                    str(tmp_manifest),
+                    "--target-dir",
+                    str(shared_target_dir),
+                    "-p",
+                    pkg_name,
+                    "drills_compile_and_pass",
+                ]
+            )
+            try:
+                comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            except subprocess.TimeoutExpired:
+                errors.append(
+                    f"exercises/{crate_dir_name}: drill-stub-rejection lint: "
+                    "`cargo test drills_compile_and_pass` timed out after 300s"
+                )
+                continue
+
+            if comp.returncode == 0:
+                errors.append(
+                    f"exercises/{crate_dir_name}: drill-stub-rejection lint: "
+                    "`drills_compile_and_pass` unexpectedly passed when all drills/*.rs were "
+                    "replaced with empty stubs"
+                )
+            elif verbose:
+                print(
+                    f"  [OK drill-stub-rejection] exercises/{crate_dir_name} ({pkg_name}): "
+                    "empty stubs rejected as expected"
+                )
+
+
+_HASH_DOS_LOOKUP_O_N2_RE = re.compile(
+    r"(?:البحث|lookup)[^\n]{0,60}O\(\s*1\s*\)[^\n]{0,30}(?:إلى|to|->|→)[^\n]{0,20}O\(\s*n\s*(?:²|\^2)\s*\)",
+    re.I,
+)
+_HASH_DOS_SINGLE_LOOKUP_ON_RE = re.compile(r"O\(\s*n\s*\)", re.I)
+_NESTED_NICHE_HARDCODED_RE = re.compile(
+    r"Option\s*<\s*Option\s*<\s*bool\s*>\s*>[^\n]*(?:(?:`?2`?[^\n]{0,40}`?3`?)|(?:discriminant[^\n]{0,25}\b[23]\b))",
+    re.I,
+)
+_NICHE_UNSPECIFIED_DISCLAIMER_RE = re.compile(
+    r"(?:unspecified|not\s+guaranteed|layout\s+guarantee|غير\s+مضمون|غير\s+محد[ّ]?د|لا\s+يضمن|دون\s+ضمان)",
+    re.I,
+)
+SCIENTIFIC_CLAIMS_LEVEL2_PENDING_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        # Pending parallel Level 2 fix (file-disjoint PR scope); once fixed in Level 2,
+        # these entries match 0 lines and can be removed cleanly.
+        "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+        "level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md",
+    }
+)
+
+
+def verify_scientific_claims(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    exempt_files: Optional[frozenset[str]] = None,
+) -> None:
+    """Reject scientifically inaccurate complexity and Rust layout claims in Markdown prose:
+    1. HashDoS single-lookup O(n²) phrasing without distinguishing O(n) per lookup vs O(n²) total.
+    2. Unverified hardcoded nested niche discriminant claims for `Option<Option<bool>>` without
+       stating that exact niche discriminants are unspecified by Rust layout guarantees."""
+    rel = file_path.relative_to(repo_root).as_posix()
+    if exempt_files and rel in exempt_files:
+        return
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if _HASH_DOS_LOOKUP_O_N2_RE.search(line) and not _HASH_DOS_SINGLE_LOOKUP_ON_RE.search(line):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: inaccurate HashDoS complexity "
+                "phrasing claims lookup degrades from O(1) to O(n²); distinguish O(n) per "
+                "single lookup vs O(n²) total cost for n colliding keys"
+            )
+        if _NESTED_NICHE_HARDCODED_RE.search(line) and not _NICHE_UNSPECIFIED_DISCLAIMER_RE.search(
+            line
+        ):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: unverified hardcoded nested niche "
+                "discriminant claim for Option<Option<bool>>; state that exact niche "
+                "discriminants are unspecified by Rust layout guarantees"
+            )
+
+
+_UNQUOTED_JSON_REDACTED_RE = re.compile(r'(?:\\"|")\s*:\s*\[REDACTED\]')
+JSON_REDACTION_LEVEL1_PENDING_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        # Pending parallel Level 1 fix (file-disjoint PR scope); once fixed in Level 1,
+        # these entries match 0 lines and can be removed cleanly.
+        "examples/level-01-borrow-lab/src/lib.rs",
+        "exercises/ex-01-ownership/src/lib.rs",
+    }
+)
+
+
+def verify_json_redaction_validity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    exempt_files: Optional[frozenset[str]] = None,
+) -> None:
+    """Scan Rust sources in `examples/` and `exercises/` to ensure JSON format strings never emit
+    unquoted `[REDACTED]` as a JSON value (e.g., `":[REDACTED]"` instead of `":"[REDACTED]"`)."""
+    rel = file_path.relative_to(repo_root).as_posix()
+    if not (rel.startswith("examples/") or rel.startswith("exercises/")):
+        return
+    if file_path.suffix != ".rs":
+        return
+    if exempt_files and rel in exempt_files:
+        return
+
+    lex = _scan_rust2024_source(text)
+    for start, end in lex.literal_spans:
+        literal = text[start:end]
+        for match in _UNQUOTED_JSON_REDACTED_RE.finditer(literal):
+            abs_pos = start + match.start()
+            line_no = text.count("\n", 0, abs_pos) + 1
+            errors.append(
+                f"{rel}:{line_no}: json-redaction-validity lint: unquoted `[REDACTED]` JSON "
+                'value in format string/literal; quote it as `"[REDACTED]"` for valid JSON'
+            )
 
 
 _PROSE_DRIFT_PUB_TYPE_RE = re.compile(
@@ -11106,6 +11422,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         ),
     )
     parser.add_argument(
+        "--check-drill-stub-rejection",
+        action="store_true",
+        help=(
+            "Copy exercises/ to a temp dir, replace every drills/*.rs with an empty stub, "
+            "and assert `cargo test -p <crate> drills_compile_and_pass` fails for every crate."
+        ),
+    )
+    parser.add_argument(
+        "--skip-compile",
+        action="store_true",
+        help=(
+            "Skip rustc compilation of Markdown blocks, drill compilation, starter-fail, and "
+            "compile_fail doctests (useful with --check-drill-stub-rejection)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print per-block verification results.",
@@ -11159,6 +11491,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     heading_cache=heading_cache,
                 )
                 verify_course_exclusions(md_file, text, repo_root, errors)
+                verify_scientific_claims(
+                    md_file,
+                    text,
+                    repo_root,
+                    errors,
+                    exempt_files=SCIENTIFIC_CLAIMS_LEVEL2_PENDING_EXEMPTIONS,
+                )
                 verify_standalone_framing(md_file, text, repo_root, errors)
                 verify_toolchain_policy_prose(md_file, text, repo_root, errors)
                 verify_markdown_bold_delimiters(md_file, text, repo_root, errors)
@@ -11272,7 +11611,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     continue
                 rust_blocks.append(block)
                 if run_standard:
-                    verify_rust_block(block, repo_root, tmp_dir, stats, errors, args.verbose)
+                    if not args.skip_compile:
+                        verify_rust_block(block, repo_root, tmp_dir, stats, errors, args.verbose)
                     if is_lesson:
                         verify_rust_block_length(
                             block,
@@ -11320,9 +11660,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_rust_file_security_drift_guardrails(
                         extra_file, extra_text, repo_root, errors
                     )
+                    verify_json_redaction_validity(
+                        extra_file,
+                        extra_text,
+                        repo_root,
+                        errors,
+                        exempt_files=JSON_REDACTION_LEVEL1_PENDING_EXEMPTIONS,
+                    )
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
+                verify_cross_level_drill_anti_spoilers(repo_root, errors)
+                verify_drill_harness_guard_coverage(repo_root, errors)
                 verify_embedded_drill_solutions_and_l05_anti_spoilers(
                     repo_root, errors, tmp_dir=tmp_dir
                 )
@@ -11333,10 +11682,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                     errors,
                     exempt_pairs=PROSE_SYMBOL_DRIFT_LEGACY_EXEMPTIONS,
                 )
-                verify_exercise_drills(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
-                if args.check_starter_fail:
-                    verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)
-            verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
+                if not args.skip_compile:
+                    verify_exercise_drills(
+                        repo_root, tmp_dir, stats, errors, verbose=args.verbose
+                    )
+                    if args.check_starter_fail:
+                        verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose)
+                if args.check_drill_stub_rejection:
+                    verify_drill_stub_rejection(repo_root, errors, verbose=args.verbose)
+            if not args.skip_compile:
+                verify_compile_fail_doctests(
+                    repo_root, tmp_dir, stats, errors, verbose=args.verbose
+                )
             verify_index_and_manifest_parity(repo_root, errors)
             verify_bibliography_parity(repo_root, errors)
             verify_exercise_test_counts(repo_root, errors)
@@ -11379,7 +11736,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Relative links    : {stats.links_checked} verified")
         print(f"Exercise drills   : {stats.drills_ok} verified")
         print(f"Doctest codes     : {stats.compile_fail_doctests_ok} verified")
-        if args.check_starter_fail and (repo_root / "exercises" / "Cargo.toml").is_file():
+        if (
+            args.check_starter_fail
+            and not args.skip_compile
+            and (repo_root / "exercises" / "Cargo.toml").is_file()
+        ):
             print(f"Starter tests     : 0 passed, {stats.starter_tests_failed} failed as expected")
             if stats.starter_loom_tests_failed > 0:
                 print(

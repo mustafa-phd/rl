@@ -23,13 +23,17 @@ impl<'a> AuditSpan<'a> {
         Self { op, req_id }
     }
 
-    /// سجّل حدثًا مهيكَلًا بصيغة JSON مع **حجب** `secret_token` بالكامل.
+    /// سجّل حدثًا مهيكَلًا بصيغة JSON صالحة (RFC 8259) مع **حجب** `secret_token` بالكامل.
     ///
-    /// الصيغة المطلوبة:
-    /// `{"op":"<op>","req_id":<req_id>,"ok":<ok>,"detail":"<detail>","secret":"[REDACTED]","secret_len":<len>}`
-    /// حيث `<len>` هو طول `secret_token` بالبايت دون طباعة أي حرف من محتواه.
+    /// العقد المطلوب:
+    /// - الصيغة الدقيقة:
+    ///   `{"op":"<escaped_op>","req_id":<req_id>,"ok":<ok>,"detail":"<escaped_detail>","secret":"[REDACTED]","secret_len":<len>}`
+    /// - يجب تهريب سلاسل `self.op` و`detail` وفق JSON (`\"`، `\\`، `\n`، `\r`، `\t`، وبقية محارف التحكم `< 0x20` بصيغة `\u00XX`)
+    ///   لمنع كسر بنية JSON أو حقن سجلات (`Log Injection`).
+    /// - يجب أن تكون قيمة `"secret"` دائمًا السلسلة المقتبسة `"[REDACTED]"`، وأن يعرض `"secret_len"` طول `secret_token` بالبايت
+    ///   دون طباعة أي حرف من محتواه الخام.
     pub fn record_redacted(&self, ok: bool, detail: &str, secret_token: &str) -> String {
-        // مكسور عمدًا في المختبر: يسرّب السر الخام داخل السجل بدل حجبه.
+        // مكسور عمدًا في المختبر: يسرّب السر الخام ولا يهرّب المحارف الخاصة في JSON.
         format!(
             "{{\"op\":\"{}\",\"req_id\":{},\"ok\":{},\"detail\":\"{}\",\"secret\":\"{}\",\"secret_len\":{}}}",
             self.op,
@@ -65,20 +69,39 @@ mod tests {
         let secret = "top-secret-api-token-9988";
         let log = span.record_redacted(true, "slice_verified", secret);
 
-        assert!(log.contains("\"op\":\"ffi_decode\""));
-        assert!(log.contains("\"req_id\":9042"));
-        assert!(log.contains("\"ok\":true"));
-        assert!(log.contains("\"detail\":\"slice_verified\""));
-        assert!(log.contains("\"secret\":\"[REDACTED]\""));
-        assert!(log.contains(&format!("\"secret_len\":{}", secret.len())));
+        assert_eq!(
+            log,
+            format!(
+                "{{\"op\":\"ffi_decode\",\"req_id\":9042,\"ok\":true,\"detail\":\"slice_verified\",\"secret\":\"[REDACTED]\",\"secret_len\":{}}}",
+                secret.len()
+            )
+        );
         assert!(
             !log.contains(secret),
             "ممنوع تسريب قيمة السر الخام في السجلات المهيكلة"
         );
 
         let err_log = span.record_redacted(false, "auth_failed", "");
-        assert!(err_log.contains("\"ok\":false"));
-        assert!(err_log.contains("\"secret\":\"[REDACTED]\""));
-        assert!(err_log.contains("\"secret_len\":0"));
+        assert_eq!(
+            err_log,
+            "{\"op\":\"ffi_decode\",\"req_id\":9042,\"ok\":false,\"detail\":\"auth_failed\",\"secret\":\"[REDACTED]\",\"secret_len\":0}"
+        );
+
+        // التحقق من صحة تهريب JSON ضد علامات الاقتباس والشرطة المائلة ومحارف التحكم (Log Injection)
+        let tricky_span = AuditSpan::new("ffi\"op\\path\x07", 7);
+        let tricky_detail = "bad \"quote\" \\ line1\nline2\r\t\x00end";
+        let escaped_log = tricky_span.record_redacted(false, tricky_detail, "s3cr3t");
+        assert!(
+            !escaped_log.contains("s3cr3t"),
+            "ممنوع تسريب السر عند وجود محارف خاصة في op/detail"
+        );
+        assert!(
+            !escaped_log.bytes().any(|b| b < 0x20),
+            "يجب تهريب جميع محارف التحكم (< 0x20) داخل مخرج JSON"
+        );
+        assert_eq!(
+            escaped_log,
+            "{\"op\":\"ffi\\\"op\\\\path\\u0007\",\"req_id\":7,\"ok\":false,\"detail\":\"bad \\\"quote\\\" \\\\ line1\\nline2\\r\\t\\u0000end\",\"secret\":\"[REDACTED]\",\"secret_len\":6}"
+        );
     }
 }

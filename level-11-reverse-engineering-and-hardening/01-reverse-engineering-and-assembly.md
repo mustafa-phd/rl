@@ -166,14 +166,14 @@ use std::mem::size_of;
 use std::num::NonZeroU64;
 
 fn main() {
-    assert_eq!(size_of::<Option<&u64>>(), 8);       // القيمة 0x0 (Null) تمثّل None
-    assert_eq!(size_of::<Option<NonZeroU64>>(), 8); // القيمة 0 تمثّل None
-    assert_eq!(size_of::<Option<bool>>(), 1);       // القيم 2..=255 غير صالحة لـ bool فتُمثّل None
+    assert_eq!(size_of::<Option<&u64>>(), 8);       // القيمة 0x0 (Null) مضمونة لـ None (Null Pointer Optimization)
+    assert_eq!(size_of::<Option<NonZeroU64>>(), 8); // القيمة 0 مضمونة لـ None (Null Pointer Optimization)
+    assert_eq!(size_of::<Option<bool>>(), 1);       // يستخدم rustc إحدى الفجوات (2..=255) لـ None وقيمتها الدقيقة غير مضمونة
     println!("niche sizes verified: 8B, 8B, 1B");
 }
 ```
 
-في التجميع، يظهر فحص `if let Some(p) = opt_ref` كتعليمة `test rdi, rdi; je ...` فقط — تمامًا مثل فحص `NULL` في C، دون أي بايت وسم إضافي!
+في التجميع، يظهر فحص `if let Some(p) = opt_ref` كتعليمة `test rdi, rdi; je ...` فقط — تمامًا مثل فحص `NULL` في C، دون أي بايت وسم إضافي! بينما في `Option<bool>` (أو `Option<Option<bool>>`) يختار المترجم إحدى القيم غير المستخدَمة في النطاق `2..=255` لتمثيل `None` دون ضمان قيمة رقمية ثابتة للوسم في مواصفة تخطيط Rust.
 
 ### 4. تشويه الرموز (`Legacy` مقابل `v0`) وبصمة `panic_bounds_check`
 

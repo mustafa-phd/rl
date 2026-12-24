@@ -918,12 +918,9 @@ mod tests {
                     );
                 }
                 let contract_fn = parsed.unique_fn_body(file_name, "assert_error_contract")?;
-                if !contract_fn
-                    .sig_compact()
-                    .contains("Error+Send+Sync+'static")
-                {
+                if !contract_fn.has_type_param_bounds(&["Error", "Send", "Sync"], true) {
                     return Err(
-                        "انتهاك توقيع التدريب 03: يجب الإبقاء على قيد `Error + Send + Sync + 'static` في `assert_error_contract`."
+                        "انتهاك توقيع التدريب 03: يجب الإبقاء على قيد `Error + Send + Sync + 'static` (بأي ترتيب) في `assert_error_contract`."
                             .to_string(),
                     );
                 }
@@ -1058,6 +1055,35 @@ mod tests {
             assert!(
                 verify_drill_source_invariants(drill, bypass).is_err(),
                 "self-check: trivial bypass must be rejected for {drill}"
+            );
+        }
+
+        // التحقق من قبول جميع الترتيبات الاصطلاحية الصالحة لقيد `Error + Send + Sync + 'static` في التدريب 03
+        for valid_sig in [
+            "fn assert_error_contract<E: std::error::Error + Send + Sync + 'static>(_: &E) {}",
+            "fn assert_error_contract<E: 'static + std::error::Error + Send + Sync>(_: &E) {}",
+            "fn assert_error_contract<E: Error + Sync + Send + 'static>(_: &E) {}",
+            "fn assert_error_contract<E>(_: &E) where E: Sync + 'static + std::error::Error + Send {}",
+        ] {
+            let sample = format!(
+                "struct PortError; impl From<ParseIntError> for PortError {{ fn from(_: ParseIntError) -> Self {{ Self }} }} impl Display for PortError {{ fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult {{ Ok(()) }} }} impl Error for PortError {{}} fn load_port(r: &str) -> Result<u16, PortError> {{ Ok(r.parse()?) }} {valid_sig} fn main() {{ let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("03_error_source_and_from.rs", &sample).is_ok(),
+                "self-check: order-independent Error+Send+Sync+'static signature must be accepted: {valid_sig}"
+            );
+        }
+
+        for invalid_sig in [
+            "fn assert_error_contract<E: std::error::Error + Send + 'static>(_: &E) {}",
+            "fn assert_error_contract<E: std::error::Error + Send + Sync>(_: &E) {}",
+        ] {
+            let sample = format!(
+                "struct PortError; impl From<ParseIntError> for PortError {{ fn from(_: ParseIntError) -> Self {{ Self }} }} impl Display for PortError {{ fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult {{ Ok(()) }} }} impl Error for PortError {{}} fn load_port(r: &str) -> Result<u16, PortError> {{ Ok(r.parse()?) }} {invalid_sig} fn main() {{ let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("03_error_source_and_from.rs", &sample).is_err(),
+                "self-check: incomplete trait bound signature must be rejected: {invalid_sig}"
             );
         }
     }
