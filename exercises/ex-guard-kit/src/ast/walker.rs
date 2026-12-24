@@ -5,10 +5,11 @@ use std::ops::{ControlFlow, Deref, DerefMut};
 use proc_macro2::{Delimiter, TokenTree};
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, ExprBinary, ExprCall, ExprCast, ExprForLoop, ExprIndex, ExprLoop,
-    ExprMatch, ExprMethodCall, ExprRawAddr, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn,
-    ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse,
-    Lifetime, Macro, Path, Signature, TraitItemFn, Type, TypeParamBound,
+    Attribute, Block, Expr, ExprArray, ExprBinary, ExprCall, ExprCast, ExprForLoop, ExprIndex,
+    ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprRawAddr, ExprReference, ExprRepeat,
+    ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum, ItemFn, ItemForeignMod,
+    ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse, Lifetime, Local, Macro, Path,
+    Signature, TraitItemFn, Type, TypeArray, TypeParamBound,
 };
 
 use super::macros::{
@@ -150,6 +151,7 @@ impl<T> Drop for ScopeGuard<'_, T> {
 pub(super) enum AstEvent<'ast> {
     Attribute(&'ast Attribute),
     ItemStruct(&'ast ItemStruct),
+    ItemEnum(&'ast ItemEnum),
     ItemTrait(&'ast ItemTrait),
     ItemImpl(&'ast ItemImpl),
     ItemFn(&'ast ItemFn),
@@ -160,13 +162,20 @@ pub(super) enum AstEvent<'ast> {
     Ident(&'ast proc_macro2::Ident),
     Path(&'ast Path),
     Macro(&'ast Macro),
+    Local(&'ast Local),
     ExprForLoop,
     ExprWhile,
     ExprLoop,
     ExprIf,
+    ExprLet(&'ast ExprLet),
     ExprMatch(&'ast ExprMatch),
     LocalDiverge,
     ExprUnsafe,
+    ExprTry,
+    ExprLit(&'ast ExprLit),
+    ExprArray(&'ast ExprArray),
+    ExprRepeat(&'ast ExprRepeat),
+    ExprReference(&'ast ExprReference),
     ExprCast(&'ast ExprCast),
     ExprBinary(&'ast ExprBinary),
     ExprIndex(&'ast ExprIndex),
@@ -176,6 +185,7 @@ pub(super) enum AstEvent<'ast> {
     LitStr(&'ast syn::LitStr),
     LitByteStr(&'ast syn::LitByteStr),
     Lifetime(&'ast Lifetime),
+    TypeArray(&'ast TypeArray),
     TypeParamBound(&'ast TypeParamBound),
 }
 
@@ -381,6 +391,13 @@ where
         visit::visit_item_struct(self, node);
     }
 
+    fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
+        if self.matched || self.check(AstEvent::ItemEnum(node)) {
+            return;
+        }
+        visit::visit_item_enum(self, node);
+    }
+
     fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
         if self.matched || self.check(AstEvent::ItemTrait(node)) {
             return;
@@ -456,7 +473,7 @@ where
     }
 
     fn visit_local(&mut self, node: &'ast syn::Local) {
-        if self.matched {
+        if self.matched || self.check(AstEvent::Local(node)) {
             return;
         }
         if node
@@ -498,6 +515,13 @@ where
         visit::visit_expr_if(self, node);
     }
 
+    fn visit_expr_let(&mut self, node: &'ast ExprLet) {
+        if self.matched || self.check(AstEvent::ExprLet(node)) {
+            return;
+        }
+        visit::visit_expr_let(self, node);
+    }
+
     fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
         if self.matched || self.check(AstEvent::ExprMatch(node)) {
             return;
@@ -510,6 +534,41 @@ where
             return;
         }
         visit::visit_expr_unsafe(self, node);
+    }
+
+    fn visit_expr_try(&mut self, node: &'ast ExprTry) {
+        if self.matched || self.check(AstEvent::ExprTry) {
+            return;
+        }
+        visit::visit_expr_try(self, node);
+    }
+
+    fn visit_expr_lit(&mut self, node: &'ast ExprLit) {
+        if self.matched || self.check(AstEvent::ExprLit(node)) {
+            return;
+        }
+        visit::visit_expr_lit(self, node);
+    }
+
+    fn visit_expr_array(&mut self, node: &'ast ExprArray) {
+        if self.matched || self.check(AstEvent::ExprArray(node)) {
+            return;
+        }
+        visit::visit_expr_array(self, node);
+    }
+
+    fn visit_expr_repeat(&mut self, node: &'ast ExprRepeat) {
+        if self.matched || self.check(AstEvent::ExprRepeat(node)) {
+            return;
+        }
+        visit::visit_expr_repeat(self, node);
+    }
+
+    fn visit_expr_reference(&mut self, node: &'ast ExprReference) {
+        if self.matched || self.check(AstEvent::ExprReference(node)) {
+            return;
+        }
+        visit::visit_expr_reference(self, node);
     }
 
     fn visit_expr_cast(&mut self, node: &'ast ExprCast) {
@@ -564,6 +623,13 @@ where
 
     fn visit_lifetime(&mut self, node: &'ast Lifetime) {
         let _ = self.check(AstEvent::Lifetime(node));
+    }
+
+    fn visit_type_array(&mut self, node: &'ast TypeArray) {
+        if self.matched || self.check(AstEvent::TypeArray(node)) {
+            return;
+        }
+        visit::visit_type_array(self, node);
     }
 
     fn visit_type_param_bound(&mut self, node: &'ast TypeParamBound) {

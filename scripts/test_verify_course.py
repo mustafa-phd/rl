@@ -12666,5 +12666,90 @@ class TestWave2AntiRegressionGuardrails(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestExerciseGuardAntiRegression(unittest.TestCase):
+    def _create_valid_guard_kit(self, root: pathlib.Path) -> None:
+        drills_rs = root / "exercises" / "ex-guard-kit" / "src" / "drills.rs"
+        drills_rs.parent.mkdir(parents=True, exist_ok=True)
+        drills_rs.write_text(
+            "pub fn run() { let _ = crate::verifier_audit::audit_parsed_verifiers(&parsed, \"a.rs\"); }\n",
+            encoding="utf-8",
+        )
+        tests_rs = root / "exercises" / "ex-guard-kit" / "tests" / "guard_kit_tests.rs"
+        tests_rs.parent.mkdir(parents=True, exist_ok=True)
+        tests_rs.write_text(
+            "fn test_ws() { let _ = ex_guard_kit::audit_parsed_verifiers(&parsed, \"a.rs\"); }\n",
+            encoding="utf-8",
+        )
+
+    def test_rejects_body_compact_in_code_but_ignores_comments_and_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+            crate_lib = root / "exercises" / "ex-01-demo" / "src" / "lib.rs"
+            crate_lib.parent.mkdir(parents=True, exist_ok=True)
+            crate_lib.write_text(
+                "fn check(b: &FnBody) -> bool {\n"
+                "    b.body_compact().contains(\"?\")\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("body_compact", errors[0])
+
+            # Comments and string literals must not trigger false positives.
+            crate_lib.write_text(
+                "// body_compact was removed\n"
+                "fn check() -> &'static str { \"body_compact\" }\n",
+                encoding="utf-8",
+            )
+            clean_errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, clean_errors)
+            self.assertEqual(clean_errors, [])
+
+    def test_rejects_raw_comment_stripper_and_string_enum_parser(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_guard_kit(root)
+            drills_test = root / "exercises" / "ex-06-demo" / "tests" / "drills.rs"
+            drills_test.parent.mkdir(parents=True, exist_ok=True)
+            drills_test.write_text(
+                "fn strip_rust_comments(src: &str) -> String { src.to_string() }\n"
+                "fn enum_decl_has_variants(src: &str) -> bool { !src.is_empty() }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("strip_rust_comments" in e for e in errors), errors)
+            self.assertTrue(any("enum_decl_has_variants" in e for e in errors), errors)
+
+    def test_rejects_missing_verifier_audit_wiring(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            drills_rs = root / "exercises" / "ex-guard-kit" / "src" / "drills.rs"
+            drills_rs.parent.mkdir(parents=True, exist_ok=True)
+            drills_rs.write_text("pub fn run() {}\n", encoding="utf-8")
+            tests_rs = root / "exercises" / "ex-guard-kit" / "tests" / "guard_kit_tests.rs"
+            tests_rs.parent.mkdir(parents=True, exist_ok=True)
+            tests_rs.write_text("fn main() {}\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("src/drills.rs" in e and "verifier_audit" in e for e in errors), errors)
+            self.assertTrue(
+                any("tests/guard_kit_tests.rs" in e and "verifier_audit" in e for e in errors),
+                errors,
+            )
+
+    def test_real_repo_passes_exercise_guard_anti_regression(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        errors: list[str] = []
+        verify_course.verify_exercise_guard_anti_regression(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ast::ParsedSource;
+use crate::verifier_audit::audit_parsed_verifiers;
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -58,6 +59,22 @@ fn check_forbidden_drill_directives(raw_src: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn check_verifier_sealing_audit(raw_src: &str) -> Result<(), String> {
+    let Ok(parsed) = ParsedSource::parse(raw_src) else {
+        return Ok(());
+    };
+    let findings = audit_parsed_verifiers(&parsed);
+    if findings.is_empty() {
+        return Ok(());
+    }
+    let summary = findings
+        .iter()
+        .map(|f| format!("- [{}] {}", f.item_name, f.detail))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(format!("انتهاك تدقيق ختم التحقق وحجب الأسرار:\n{summary}"))
 }
 
 /// حارس RAII ينشئ مجلدًا مؤقتًا ويحذفه حتميًا عند الخروج حتى في حالة الذعر (`panic!`).
@@ -263,6 +280,11 @@ impl DrillSuite {
             }
 
             if let Err(msg) = check_forbidden_drill_directives(&raw_src) {
+                failures.push(format!("[{file_name}] {msg}"));
+                continue;
+            }
+
+            if let Err(msg) = check_verifier_sealing_audit(&raw_src) {
                 failures.push(format!("[{file_name}] {msg}"));
                 continue;
             }

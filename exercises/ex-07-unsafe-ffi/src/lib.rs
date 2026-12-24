@@ -167,10 +167,9 @@ mod tests {
                     );
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
                 if !main_body.contains_macro_call("pin")
                     || !main_body.contains_macro_call("assert_eq")
-                    || !main_compact.contains("read_id(")
+                    || !main_body.contains_method_or_path_call("read_id")
                 {
                     return Err(
                         "انتهاك بنية الاختبار: يجب أن يستخدم `main` الماكرو `pin!` ويستدعي `read_id` مع تأكيدات `assert_eq!`."
@@ -253,12 +252,11 @@ mod tests {
                     );
                 }
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
                 if !main_body.contains_call("create_raw")
                     || !main_body.contains_call("from_raw")
                     || !main_body.has_unsafe_block()
-                    || !main_compact.contains(".as_raw()")
-                    || !main_compact.contains("drop_count()")
+                    || !main_body.contains_method_or_path_call("as_raw")
+                    || !main_body.contains_method_or_path_call("drop_count")
                     || !main_body.contains_macro_call("assert_eq")
                 {
                     return Err(
@@ -478,6 +476,30 @@ mod tests {
                 .is_err(),
             "يجب رفض تعريف `OpaqueHandle` في جذر الحزمة بجوار `main` في التدريب 05"
         );
+
+        // فحوص سلبية: وضع استدعاءات `read_id(` و`.as_raw()`/`drop_count()` داخل سلاسل نصية ("...", r#"..."#, c"...")
+        for lit_read_id in ["\"read_id(\"", "r#\"read_id(\"#", "c\"read_id(\""] {
+            let spoof = format!(
+                "use std::marker::PhantomPinned; use std::pin::Pin; struct PinnedRecord {{ id: u32, _p: PhantomPinned }} fn read_id(r: Pin<&mut PinnedRecord>) -> u32 {{ r.id }} fn main() {{ let _p = std::pin::pin!(0); let _d = {lit_read_id}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("03_pin_unpin_bound.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `read_id(` داخل نص {lit_read_id} في التدريب 03"
+            );
+        }
+        for lit_handle in [
+            "\".as_raw() drop_count()\"",
+            "r#\".as_raw() drop_count()\"#",
+            "c\".as_raw() drop_count()\"",
+        ] {
+            let spoof = format!(
+                "mod ffi_boundary {{ pub struct RawCtx; pub fn create_raw() -> *mut RawCtx {{ core::ptr::null_mut() }} pub fn drop_count() -> usize {{ 1 }} pub struct OpaqueHandle {{ ptr: *mut RawCtx }} impl OpaqueHandle {{ pub unsafe fn from_raw(p: *mut RawCtx) -> Option<Self> {{ Some(Self {{ ptr: p }}) }} }} impl Drop for OpaqueHandle {{ fn drop(&mut self) {{}} }} }} fn main() {{ let raw = ffi_boundary::create_raw(); // SAFETY: test\n let _h = unsafe {{ ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() }}; let _d = {lit_handle}; assert_eq!(1, 1); }}"
+            );
+            assert!(
+                verify_drill_source_invariants("05_sealed_opaque_handle.rs", &spoof).is_err(),
+                "يجب رفض التحايل بوضع `.as_raw()` و`drop_count()` داخل نص {lit_handle} في التدريب 05"
+            );
+        }
     }
 
     #[test]

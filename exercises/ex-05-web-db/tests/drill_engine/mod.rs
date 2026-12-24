@@ -110,8 +110,7 @@ pub fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<
                 }
             } else {
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
-                if main_compact.contains("letmutstate") {
+                if main_body.has_mut_local_binding("state") {
                     return Err(
                         "انتهاك ثابت التدريب 02: يُمنع التحايل عبر `let mut state`؛ يجب تعديل `in_flight` بالتعديل الداخلي الآمن عبر مرجع مشترك غير متغيّر."
                             .to_string(),
@@ -217,7 +216,7 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         .fn_body("alpha_demo")
         .expect("synthetic fn must parse");
     assert!(alpha.sig_contains_ident("Default"));
-    assert!(alpha.body_compact().contains("42"));
+    assert!(alpha.has_int_literal(42));
     assert!(parsed.fn_body("missing_fn").is_none());
 
     let all_drills = [
@@ -390,5 +389,34 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     assert!(
         verify_drill_source_invariants("04_hrtb_from_row_lifetime.rs", drill04_wrong_call).is_err(),
         "self-check: non-T associated call must be rejected for 04_hrtb_from_row_lifetime.rs"
+    );
+
+    // فحوص سلبية: الرموز المستهدفة داخل سلاسل نصية ("...", r#"..."#, c"...") لا تُعدّ شيفرة حقيقية
+    for lit_42 in ["\"42\"", "r#\"42\"#", "c\"42\""] {
+        let spoof = format!("fn only_lit() {{ let _d = {lit_42}; }}");
+        let spoof_parsed = ParsedSource::parse(&spoof).expect("spoof snippet must parse");
+        let body = spoof_parsed.fn_body("only_lit").expect("only_lit fn");
+        assert!(
+            !body.has_int_literal(42),
+            "self-check: has_int_literal(42) must ignore literal {lit_42}"
+        );
+    }
+    for lit_mut in [
+        "\"let mut state = 1;\"",
+        "r#\"let mut state = 1;\"#",
+        "c\"let mut state = 1;\"",
+    ] {
+        let valid_with_lit = format!(
+            "struct AppState {{ in_flight: AtomicUsize }} fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S {{ s }} fn main() {{ let state = mount_shared_state(AppState {{ in_flight: AtomicUsize::new(0) }}); let _d = {lit_mut}; state.in_flight.fetch_add(1, Ordering::Relaxed); assert_eq!(1, 1); }}"
+        );
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", &valid_with_lit).is_ok(),
+            "self-check: string literal {lit_mut} must not trigger false-positive let mut state rejection"
+        );
+    }
+    let real_let_mut_state = "struct AppState { in_flight: AtomicUsize } fn mount_shared_state<S: Send + Sync + 'static>(s: S) -> S { s } fn main() { let mut state = mount_shared_state(AppState { in_flight: AtomicUsize::new(0) }); state.in_flight.fetch_add(1, Ordering::Relaxed); assert_eq!(1, 1); }";
+    assert!(
+        verify_drill_source_invariants("02_send_sync_app_state.rs", real_let_mut_state).is_err(),
+        "self-check: real `let mut state` must be rejected for 02_send_sync_app_state.rs"
     );
 }
