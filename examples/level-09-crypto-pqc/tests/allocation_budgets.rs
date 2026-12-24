@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use level_09_crypto_pqc::aead::{
-    AES_GCM_TAG_LEN, AeadError, AeadSealer, DEFAULT_MAX_WRAPPED_DEK_LEN, FixedBuf, KekHandle,
-    KekProvider, KmsError, PeerRole, SecretKey, SecretKeyBytes,
+    AES_GCM_TAG_LEN, AeadError, AeadSealer, DEFAULT_MAX_PLAINTEXT_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN,
+    FixedBuf, KekHandle, KekProvider, KmsError, PeerRole, SecretKey, SecretKeyBytes,
     derive_directional_channels_with_limit, open_record, seal_record,
 };
 use level_09_crypto_pqc::binary_vm::{
@@ -411,6 +411,96 @@ fn assert_aead_in_place_zero_allocs() {
         }
         sealer = step.into_active().expect("must remain Active before limit");
     }
+
+    // Rejected short, oversized, and replayed inputs in AeadOpener must allocate zero heap bytes.
+    let short_empty: &[u8] = &[];
+    let short_15 = [0xAAu8; AES_GCM_TAG_LEN - 1];
+    let oversized_default = vec![0xBBu8; DEFAULT_MAX_PLAINTEXT_LEN + AES_GCM_TAG_LEN + 1];
+    let oversized_custom = [0xCCu8; 32];
+
+    for short in [short_empty, short_15.as_slice()] {
+        let expected = AeadError::CiphertextTooShort {
+            ciphertext_len: short.len(),
+            min_ciphertext_len: AES_GCM_TAG_LEN,
+        };
+        let (res, delta) = measure_allocs(|| opener.open(32, aad, short));
+        assert_eq!(res.unwrap_err(), expected);
+        assert_eq!(
+            delta,
+            AllocDelta::ZERO,
+            "AeadOpener::open rejecting short ciphertext ({}B) must perform zero heap allocations: {delta:?}",
+            short.len()
+        );
+
+        let (res_bounded, delta_bounded) =
+            measure_allocs(|| opener.open_bounded(32, aad, short, 64));
+        assert_eq!(res_bounded.unwrap_err(), expected);
+        assert_eq!(
+            delta_bounded,
+            AllocDelta::ZERO,
+            "AeadOpener::open_bounded rejecting short ciphertext ({}B) must perform zero heap allocations: {delta_bounded:?}",
+            short.len()
+        );
+
+        buf.clear();
+        buf.extend_from_slice(short);
+        let (res_in_place, delta_in_place) =
+            measure_allocs(|| opener.open_in_place(32, aad, &mut buf));
+        assert_eq!(res_in_place.unwrap_err(), expected);
+        assert_eq!(
+            delta_in_place,
+            AllocDelta::ZERO,
+            "AeadOpener::open_in_place rejecting short buffer ({}B) must perform zero heap allocations: {delta_in_place:?}",
+            short.len()
+        );
+    }
+
+    let (oversized_res, oversized_delta) =
+        measure_allocs(|| opener.open(32, aad, &oversized_default));
+    assert_eq!(
+        oversized_res.unwrap_err(),
+        AeadError::CiphertextTooLarge {
+            ciphertext_len: oversized_default.len(),
+            max_ciphertext_len: DEFAULT_MAX_PLAINTEXT_LEN + AES_GCM_TAG_LEN,
+        }
+    );
+    assert_eq!(
+        oversized_delta,
+        AllocDelta::ZERO,
+        "AeadOpener::open rejecting oversized ciphertext must perform zero heap allocations: {oversized_delta:?}"
+    );
+
+    let (bounded_res, bounded_delta) =
+        measure_allocs(|| opener.open_bounded(32, aad, &oversized_custom, 8));
+    assert_eq!(
+        bounded_res.unwrap_err(),
+        AeadError::CiphertextTooLarge {
+            ciphertext_len: oversized_custom.len(),
+            max_ciphertext_len: 8 + AES_GCM_TAG_LEN,
+        }
+    );
+    assert_eq!(
+        bounded_delta,
+        AllocDelta::ZERO,
+        "AeadOpener::open_bounded rejecting oversized ciphertext must perform zero heap allocations: {bounded_delta:?}"
+    );
+
+    let (replay_res, replay_delta) = measure_allocs(|| opener.open(0, aad, &oversized_custom));
+    assert_eq!(replay_res.unwrap_err(), AeadError::ReplayDetected);
+    assert_eq!(
+        replay_delta,
+        AllocDelta::ZERO,
+        "AeadOpener::open rejecting replayed seq must perform zero heap allocations: {replay_delta:?}"
+    );
+
+    let (replay_bounded_res, replay_bounded_delta) =
+        measure_allocs(|| opener.open_bounded(0, aad, &oversized_custom, 64));
+    assert_eq!(replay_bounded_res.unwrap_err(), AeadError::ReplayDetected);
+    assert_eq!(
+        replay_bounded_delta,
+        AllocDelta::ZERO,
+        "AeadOpener::open_bounded rejecting replayed seq must perform zero heap allocations: {replay_bounded_delta:?}"
+    );
 
     // Exhausted AeadSealer::seal must reject with RekeyRequired and perform zero heap allocations.
     let mut exhausted_sealer = AeadSealer::with_limit(

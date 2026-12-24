@@ -264,3 +264,117 @@ fn opener_anti_replay_window_rejects_too_old_and_ignores_unauthenticated_forgeri
         AeadError::ReplayDetected
     );
 }
+
+#[test]
+fn opener_enforces_ciphertext_bounds_saturation_and_mismatched_aad_without_advancing_window() {
+    let key_bytes = [0x99u8; 32];
+    let iv = [0x44u8; 12];
+    let mut sealer = AeadSealer::new(SecretKey::new(key_bytes), SecretKeyBytes::new(iv));
+    let mut opener = AeadOpener::new(SecretKey::new(key_bytes), SecretKeyBytes::new(iv));
+
+    let plaintext0 = b"bounded-msg0";
+    let (ct0, seq0) = sealer.seal(b"aad-0", plaintext0).unwrap();
+    let (ct_empty, seq_empty) = sealer.seal(b"aad-empty", b"").unwrap();
+    let plaintext2 = b"exact-cap-payload";
+    let (ct2, seq2) = sealer.seal(b"aad-2", plaintext2).unwrap();
+
+    // 1) نصوص مبتورة (0 و 15 بايت) تُرفض في open و open_bounded و open_in_place دون تحريك النافذة
+    for bad_len in [0usize, AES_GCM_TAG_LEN - 1] {
+        let short = vec![0xAAu8; bad_len];
+        let expected = AeadError::CiphertextTooShort {
+            ciphertext_len: bad_len,
+            min_ciphertext_len: AES_GCM_TAG_LEN,
+        };
+        assert_eq!(opener.open(seq0, b"aad-0", &short).unwrap_err(), expected);
+        assert_eq!(
+            opener.open_bounded(seq0, b"aad-0", &short, 64).unwrap_err(),
+            expected
+        );
+        let mut short_buf = short.clone();
+        assert_eq!(
+            opener
+                .open_in_place(seq0, b"aad-0", &mut short_buf)
+                .unwrap_err(),
+            expected
+        );
+        assert_eq!(opener.highest_seq(), None);
+    }
+
+    // 2) نص متضخّم يتجاوز سقف open_bounded أو سقف DEFAULT_MAX_PLAINTEXT_LEN في open يُرفض دون تحريك النافذة
+    assert_eq!(
+        opener.open_bounded(seq0, b"aad-0", &ct0, 8).unwrap_err(),
+        AeadError::CiphertextTooLarge {
+            ciphertext_len: ct0.len(),
+            max_ciphertext_len: 8 + AES_GCM_TAG_LEN,
+        }
+    );
+    assert_eq!(opener.highest_seq(), None);
+
+    let oversized_default = vec![0xBBu8; DEFAULT_MAX_PLAINTEXT_LEN + AES_GCM_TAG_LEN + 1];
+    assert_eq!(
+        opener.open(seq0, b"aad-0", &oversized_default).unwrap_err(),
+        AeadError::CiphertextTooLarge {
+            ciphertext_len: oversized_default.len(),
+            max_ciphertext_len: DEFAULT_MAX_PLAINTEXT_LEN + AES_GCM_TAG_LEN,
+        }
+    );
+    assert_eq!(opener.highest_seq(), None);
+
+    // 3) عدم تطابق AAD يُرفض بـ AuthenticationFailed دون تحريك النافذة
+    assert_eq!(
+        opener.open(seq0, b"wrong-aad", &ct0).unwrap_err(),
+        AeadError::AuthenticationFailed
+    );
+    assert_eq!(
+        opener
+            .open_bounded(seq0, b"wrong-aad", &ct0, 64)
+            .unwrap_err(),
+        AeadError::AuthenticationFailed
+    );
+    assert_eq!(opener.highest_seq(), None);
+
+    // 4) max_plaintext = usize::MAX لا يسبب فيضانًا حسابيًا بفضل saturating_add(AES_GCM_TAG_LEN)
+    assert_eq!(
+        opener
+            .open_bounded(seq0, b"aad-0", &ct0, usize::MAX)
+            .unwrap()
+            .as_slice(),
+        plaintext0
+    );
+    assert_eq!(opener.highest_seq(), Some(seq0));
+
+    // 5) نص واضح فارغ عند max_plaintext = 0 يُقبل بنجاح (طول النص المشفّر = AES_GCM_TAG_LEN بالضبط)
+    assert_eq!(
+        opener
+            .open_bounded(seq_empty, b"aad-empty", &ct_empty, 0)
+            .unwrap()
+            .as_slice(),
+        b""
+    );
+    assert_eq!(opener.highest_seq(), Some(seq_empty));
+
+    // 6) فشل لاحق بعد تهيئة النافذة لا يغيّر highest_seq()، ثم ينجح الفتح عند السقف المطابق تمامًا
+    assert_eq!(
+        opener.open(seq2, b"wrong-aad-2", &ct2).unwrap_err(),
+        AeadError::AuthenticationFailed
+    );
+    assert_eq!(
+        opener
+            .open_bounded(seq2, b"aad-2", &ct2, plaintext2.len() - 1)
+            .unwrap_err(),
+        AeadError::CiphertextTooLarge {
+            ciphertext_len: ct2.len(),
+            max_ciphertext_len: plaintext2.len() - 1 + AES_GCM_TAG_LEN,
+        }
+    );
+    assert_eq!(opener.highest_seq(), Some(seq_empty));
+
+    assert_eq!(
+        opener
+            .open_bounded(seq2, b"aad-2", &ct2, plaintext2.len())
+            .unwrap()
+            .as_slice(),
+        plaintext2
+    );
+    assert_eq!(opener.highest_seq(), Some(seq2));
+}

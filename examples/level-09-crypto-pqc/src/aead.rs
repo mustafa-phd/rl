@@ -24,7 +24,7 @@ pub use primitives::{
     derive_inbound_nonce, derive_nonce,
 };
 pub use session::{
-    Active, AeadOpener, AeadSealer, PeerRole, RekeyNeeded, SealerStep, SessionState,
-    derive_directional_channels, derive_directional_channels_with_limit,
+    Active, AeadOpener, AeadSealer, DEFAULT_MAX_PLAINTEXT_LEN, PeerRole, RekeyNeeded, SealerStep,
+    SessionState, derive_directional_channels, derive_directional_channels_with_limit,
 };
 pub use stack_buf_primitives::FixedBuf;
