@@ -26,8 +26,9 @@ pub use aead::{
     fuzz_envelope_encryption, fuzz_nonce_sequence,
 };
 pub use binary_vm::{
-    PeSectionMutation, VmInsn, encode_vm_program, fuzz_differential_binary, fuzz_parse_binary,
-    fuzz_pe_sections_structured, fuzz_run_vm, fuzz_vm_structured,
+    Elf64PhdrMutation, PeSectionMutation, VmInsn, encode_vm_program, fuzz_differential_binary,
+    fuzz_elf64_phdrs_structured, fuzz_parse_binary, fuzz_pe_sections_structured, fuzz_run_vm,
+    fuzz_vm_structured,
 };
 pub use framing::{
     BoundedFrameSpec, Opcode, ProtocolError, ProtocolMsg, fuzz_bounded_frame_spec,
@@ -304,6 +305,7 @@ pub(crate) mod tests {
             fuzz_protocol_msg(&buf[..len]);
             fuzz_bounded_frame_spec(&buf[..len]);
             fuzz_parse_binary(&buf[..len]);
+            fuzz_elf64_phdrs_structured(&buf[..len]);
             fuzz_pe_sections_structured(&buf[..len]);
             fuzz_run_vm(&buf[..len]);
             fuzz_vm_structured(&buf[..len]);
@@ -447,7 +449,7 @@ pub(crate) mod tests {
         let single_sec_end = (80 + 4 + 20 + 112 + 40) as u32;
         let valid_pe = build_pe_with_section(
             0,
-            0,
+            0x1000,
             single_sec_end,
             32,
             binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
@@ -461,9 +463,39 @@ pub(crate) mod tests {
         );
         fuzz_parse_binary(&valid_pe);
 
+        // تداخل صفحة RVA الصفرية ومع SizeOfHeaders متعدد الصفحات يُرفض بـ VirtualHeaderOverlap
+        let page0_overlap_pe = build_pe_with_section(
+            0,
+            0x0000,
+            single_sec_end,
+            32,
+            binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
+        );
+        let page0_coff = binary_vm::parse_pe_coff_header(&page0_overlap_pe).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&page0_overlap_pe, &page0_coff),
+            Err(binary_vm::PeSectionError::VirtualHeaderOverlap { index: 0 })
+        );
+        fuzz_parse_binary(&page0_overlap_pe);
+
+        let mut multi_page_soh_pe = build_pe_with_section(
+            64,
+            0x1000,
+            single_sec_end,
+            32,
+            binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
+        );
+        multi_page_soh_pe[164..168].copy_from_slice(&0x1800u32.to_le_bytes());
+        let multi_page_coff = binary_vm::parse_pe_coff_header(&multi_page_soh_pe).unwrap();
+        assert_eq!(
+            binary_vm::parse_pe_section_headers(&multi_page_soh_pe, &multi_page_coff),
+            Err(binary_vm::PeSectionError::VirtualHeaderOverlap { index: 0 })
+        );
+        fuzz_parse_binary(&multi_page_soh_pe);
+
         let rwx_pe = build_pe_with_section(
             0,
-            0,
+            0x1000,
             single_sec_end,
             32,
             binary_vm::IMAGE_SCN_MEM_READ
@@ -477,8 +509,13 @@ pub(crate) mod tests {
         );
         fuzz_parse_binary(&rwx_pe);
 
-        let oob_pe =
-            build_pe_with_section(0, 0, single_sec_end, 256, binary_vm::IMAGE_SCN_MEM_READ);
+        let oob_pe = build_pe_with_section(
+            0,
+            0x1000,
+            single_sec_end,
+            256,
+            binary_vm::IMAGE_SCN_MEM_READ,
+        );
         let oob_coff = binary_vm::parse_pe_coff_header(&oob_pe).unwrap();
         assert_eq!(
             binary_vm::parse_pe_section_headers(&oob_pe, &oob_coff),
@@ -505,7 +542,7 @@ pub(crate) mod tests {
             (
                 b".text\0\0\0",
                 0,
-                0x0000,
+                0x1000,
                 32,
                 two_sec_end,
                 binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
@@ -513,7 +550,7 @@ pub(crate) mod tests {
             (
                 b".data\0\0\0",
                 0,
-                0x0000,
+                0x1000,
                 32,
                 two_sec_end + 32,
                 binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_WRITE,
@@ -528,5 +565,17 @@ pub(crate) mod tests {
             })
         );
         fuzz_parse_binary(&zero_vsize_wx_pe);
+
+        // 6) تغطية حتمية لجميع متغيرات Elf64PhdrMutation بترتيبَي Little-Endian و Big-Endian
+        for variant in 0u8..6u8 {
+            for endian_byte in [0u8, 1u8] {
+                let mut seed = vec![variant, endian_byte];
+                seed.extend_from_slice(&[
+                    0x01, 0x00, 0x02, 0x03, 0x01, 0x01, 0x00, 0x02, 0x01, 0x00,
+                ]);
+                seed.extend_from_slice(&[0x11; 48]);
+                fuzz_elf64_phdrs_structured(&seed);
+            }
+        }
     }
 }

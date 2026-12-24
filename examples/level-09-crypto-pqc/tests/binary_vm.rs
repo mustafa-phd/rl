@@ -762,11 +762,32 @@ fn elf64_enforces_shstrndx_load_alignment_vaddr_overflow_and_overlap() {
     assert_eq!(parsed_zero.e_shnum, 0);
     assert_eq!(parsed_zero.e_shstrndx, 0);
 
-    let mut zero_sections_xindex = zero_sections_ok.clone();
+    let mut zero_sections_xindex_no_shoff = zero_sections_ok.clone();
+    zero_sections_xindex_no_shoff[62..64].copy_from_slice(&SHN_XINDEX.to_le_bytes());
+    assert_eq!(
+        parse_elf64_header(&zero_sections_xindex_no_shoff),
+        Err(BinaryParseError::OverlappingHeaderRegion)
+    );
+
+    let mut zero_sections_xindex = vec![0u8; 64 + 128];
+    zero_sections_xindex[..64].copy_from_slice(&zero_sections_ok[..64]);
+    zero_sections_xindex[32..40].copy_from_slice(&0u64.to_le_bytes()); // e_phoff = 0
+    zero_sections_xindex[56..58].copy_from_slice(&0u16.to_le_bytes()); // e_phnum = 0
+    zero_sections_xindex[40..48].copy_from_slice(&64u64.to_le_bytes()); // e_shoff = 64
+    zero_sections_xindex[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize = 64
     zero_sections_xindex[62..64].copy_from_slice(&SHN_XINDEX.to_le_bytes());
+    zero_sections_xindex[64 + 32..64 + 40].copy_from_slice(&2u64.to_le_bytes()); // shdr[0].sh_size = 2
+    zero_sections_xindex[64 + 40..64 + 44].copy_from_slice(&1u32.to_le_bytes()); // shdr[0].sh_link = 1
     let parsed_xindex = parse_elf64_header(&zero_sections_xindex).unwrap();
     assert_eq!(parsed_xindex.e_shnum, 0);
     assert_eq!(parsed_xindex.e_shstrndx, SHN_XINDEX);
+    assert_eq!(
+        parsed_xindex
+            .section_table(&zero_sections_xindex)
+            .unwrap()
+            .len(),
+        128
+    );
 
     for invalid_shstrndx in [1u16, 0xFFFEu16] {
         let mut zero_sections_bad = zero_sections_ok.clone();
