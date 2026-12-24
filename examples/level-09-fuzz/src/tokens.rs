@@ -1132,6 +1132,21 @@ pub(crate) mod tests {
         ]);
         fuzz_tokens(&paseto_and_pae_case);
 
+        // عينات تراجع لرفض رموز PASETO الضخمة بوقت O(1) قبل المسح (جسم بلا نقاط وتذييل ضخم)
+        let oversized_paseto_dotless = format!(
+            "{}{}",
+            tokens::PASETO_V4_LOCAL_HEADER,
+            "A".repeat(tokens::DEFAULT_MAX_PASETO_TOKEN_BYTES + 1)
+        );
+        fuzz_tokens(oversized_paseto_dotless.as_bytes());
+
+        let oversized_paseto_footer = format!(
+            "{}AAAA.{}",
+            tokens::PASETO_V4_LOCAL_HEADER,
+            "A".repeat(tokens::DEFAULT_MAX_PASETO_TOKEN_BYTES + 1)
+        );
+        fuzz_tokens(oversized_paseto_footer.as_bytes());
+
         // عينات تراجع مباشرة لحالات revocation_retain_until_unix الحدودية (u64::MAX و ExcessiveLeeway)
         let mut rev_saturating = Vec::new();
         rev_saturating.extend_from_slice(&u64::MAX.to_le_bytes()); // exp = u64::MAX
