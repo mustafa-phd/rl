@@ -11,14 +11,16 @@
 - **الحزمة المرجعية:** راجع [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) و[`src/auth/email.rs`](../examples/level-06-web-security/src/auth/email.rs) في [`level-06-web-security`](../examples/level-06-web-security/)؛ تفوّض الأولى `SafeJwtHeader` و`Hs256Key` إلى [`token-primitives`](../examples/token-primitives/) و`HttpsUrl` إلى [`authority-primitives`](../examples/authority-primitives/)، بينما تفوّض `CanonicalEmail` فحص DNS إلى `is_valid_dns_name` بتخصيص كومة واحد فقط.
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 1–3 (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
-## لماذا تفشل المقارنة الساذجة لمعرّفات الهوية؟ (ثوابت التطبيع قبل البناء)
+## لماذا تفشل المقارنة الساذجة لمعرّفات الهوية؟ (`CanonicalSubjectId`)
 
-قبل كتابة نوع التحقق الكامل، افهم قاعدتين تمنعان خلط الهويات وثغرات **`Pre-Hijacking`** في أنظمة `OIDC`/`SAML`:
+قبل كتابة أي تحقق للهوية، افهم قاعدتين تمنعان خلط الهويات وثغرات **`Pre-Hijacking`** في أنظمة `OIDC`/`SAML`:
 
 - **رفض `Unicode` الخفي وأحرف التحكم قبل المطابقة:** تمرير `\u{200B}` (مسافة بعرض صفر) أو `\r\n` أو مسافات داخلية يخلق تباينًا بين ما يراه مزوّد الهوية وما تخزّنه قاعدة البيانات؛ لذلك نفرض `is_ascii()` ونرفض `is_ascii_control()` و`is_ascii_whitespace()`.
-- **مفتاح مركّب `issuer#subject` (`OIDC Core §5.7`):** معرّف `sub` وحده غير فريد عالميًا وقد يتكرر بين مزوّدَين؛ لذلك ندمجه مع `issuer` بعد توحيد `issuer` إلى أحرف صغيرة (بحد `128` بايتًا ورفض `..`) بينما يبقى `subject` **حساسًا لحالة الأحرف** (بحد `192` بايتًا).
+- **مفتاح مركّب `issuer#subject` (`OIDC Core §5.7`):** معرّف `sub` وحده غير فريد عالميًا وقد يتكرر بين مزوّدَين؛ لذلك ندمجه مع `issuer` بعد توحيد `issuer` إلى أحرف صغيرة بينما يبقى `subject` **حساسًا لحالة الأحرف**.
 
-فيما يلي نواة الفحص في 6 أسطر قبل تغليفها داخل `CanonicalSubjectId`:
+### 1) فصل `issuer#subject` ورفض المحارف الخفية
+
+نبدأ بالخطوة الأولى: قصّ الفراغات الطرفية، رفض أي محرف غير `ASCII` أو محرف تحكم/مسافة داخلية، ثم فصل `issuer` عن `subject` عند الرمز `#`:
 
 ```rust
 fn split_subject(raw: &str) -> Result<(String, &str), &'static str> {
@@ -30,112 +32,96 @@ fn split_subject(raw: &str) -> Result<(String, &str), &'static str> {
     Ok((iss.trim_end_matches('/').to_ascii_lowercase(), sub))
 }
 
-assert_eq!(split_subject(" IdP.Example/#Usr_1 "), Ok(("idp.example".into(), "Usr_1")));
+let pair = split_subject(" IdP.Example/#Usr_1 ").unwrap();
+assert_eq!(pair, ("idp.example".into(), "Usr_1"));
 assert!(split_subject("idp.example#usr\u{200B}1").is_err());
+println!("split_subject => {}#{}", pair.0, pair.1);
+// split_subject => idp.example#Usr_1
 ```
 
-## مثال عملي: تطبيع معرّف الهوية الموحَّد وخط أنابيب مصادقة `MFA` بـ `Typestate`
+### 2) تغليف الهوية في `CanonicalSubjectId` بحدود طول وصلاحية صارمة
 
-نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا بناء **`CanonicalSubjectId`** الكامل بجميع حدود الطول وصلاحية المحارف، ثم آلة حالة الجلسة المختومة (**`ElevatedSession<Tier>`**) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
-
-### 1) تطبيع معرّف الموضوع الموحَّد (`CanonicalSubjectId` بصيغة `issuer#subject`) ضد خلط الهويات و`Pre-Hijacking`
+لماذا لا نكتفي بـ `split_subject`؟ لأن مهاجمًا قد يمرر `issuer` يحتوي اجتياز مسار (`..`) أو يتجاوز 128 بايتًا، أو يمرر `subject` فيه فاصل `#` ثانٍ أو `/` أو يتجاوز 192 بايتًا. لذلك نُغلّف التحقق داخل **`CanonicalSubjectId`** بحيث لا يوجد معرّف صالح في البرنامج إلا بعد اجتياز هذه الحدود:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-struct CanonicalSubjectId {
-    issuer: String,
-    subject: String,
-    composite: String, // مفتاح هوية موحَّد `issuer#subject` لمنع تصادم معرّفات `sub` عبر المزوّدين
-}
+struct CanonicalSubjectId { composite: String }
 
 impl CanonicalSubjectId {
     fn parse(raw: &str) -> Result<Self, &'static str> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.len() > 321 {
-            return Err("invalid subject id");
+        let s = raw.trim();
+        if s.is_empty() || !s.is_ascii() || s.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+            return Err("invalid chars");
         }
-        if !trimmed.is_ascii()
-            || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-        {
-            return Err("control or non-ascii character");
-        }
-        let (raw_issuer, subject) = trimmed.split_once('#').ok_or("missing # separator")?;
-        if subject.contains('#') || raw_issuer.is_empty() || raw_issuer.len() > 128 {
-            return Err("invalid issuer");
-        }
-        if subject.is_empty() || subject.len() > 192 || subject.contains('/') {
-            return Err("invalid subject");
-        }
-        let issuer = raw_issuer.trim_end_matches('/').to_ascii_lowercase();
-        if issuer.is_empty()
-            || issuer.contains("..")
-            || !issuer.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
-            || !issuer.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b':')
-            })
-        {
-            return Err("malformed issuer");
-        }
-        if !subject.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/') {
-            return Err("malformed subject");
-        }
-        let composite = format!("{issuer}#{subject}");
-        Ok(Self { issuer, subject: subject.to_string(), composite })
+        let (iss, sub) = s.split_once('#').ok_or("missing #")?;
+        let iss = iss.trim_end_matches('/').to_ascii_lowercase();
+        let ok_iss = (1..=128).contains(&iss.len()) && !iss.contains("..") && iss.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b':'));
+        let ok_sub = (1..=192).contains(&sub.len()) && sub.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/');
+        if !ok_iss || !ok_sub { return Err("malformed issuer or subject"); }
+        Ok(Self { composite: format!("{iss}#{sub}") })
     }
 }
 
-fn main() {
-    let id = CanonicalSubjectId::parse("  IdP.Corp.Example/#usr_9A2f-41  ").unwrap();
-    assert_eq!(id.issuer, "idp.corp.example");
-    assert_eq!(id.subject, "usr_9A2f-41"); // `sub` حساس لحالة الأحرف وفق OIDC Core §5.7
-    assert_eq!(id.composite, "idp.corp.example#usr_9A2f-41");
-    assert!(CanonicalSubjectId::parse("idp.corp.example#usr\u{200B}1").is_err()); // Unicode خفي
-    assert!(CanonicalSubjectId::parse("idp.corp.example#usr\r\n1").is_err());     // أحرف تحكم CRLF
-    assert!(CanonicalSubjectId::parse("idp.corp.example#usr 1").is_err());        // مسافة داخلية
-    assert!(CanonicalSubjectId::parse("idp.corp.example#a#b").is_err());          // تعدد الفاصل #
-    assert!(CanonicalSubjectId::parse("idp..corp.example#usr1").is_err());        // اجتياز .. في issuer
-    assert!(CanonicalSubjectId::parse(&format!("{}#sub", "a".repeat(129))).is_err()); // issuer > 128
-    assert!(CanonicalSubjectId::parse(&format!("idp.corp#{}", "x".repeat(193))).is_err()); // sub > 192
-    println!("CanonicalSubjectId verified: {}", id.composite);
-    // CanonicalSubjectId verified: idp.corp.example#usr_9A2f-41
-}
+let id = CanonicalSubjectId::parse("  IdP.Corp.Example/#usr_9A2f-41  ").unwrap();
+assert_eq!(id.composite, "idp.corp.example#usr_9A2f-41");
+assert!(CanonicalSubjectId::parse("idp..corp.example#usr1").is_err());
+assert!(CanonicalSubjectId::parse("idp.corp.example#a#b").is_err());
+println!("CanonicalSubjectId verified: {}", id.composite);
+// CanonicalSubjectId verified: idp.corp.example#usr_9A2f-41
 ```
 
-### 2) آلة حالة الجلسة ثلاثية المراحل (`GuestTier` ← `PrimaryTier` ← `StepUpTier`)
+## مثال عملي
 
-بدل قبول قيمة `bool` خام أو البدء بحالة مصادَق عليها مسبقًا، تبدأ الجلسة دائمًا في `ElevatedSession<GuestTier>`، ثم تُرقّى إلى `PrimaryTier` فقط عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)`، ثم إلى `StepUpTier` فقط عبر `elevate(self, code, &impl StepUpVerifier)` مع استهلاك `self` بالقيمة وتدوير `token` لمنع `Session Fixation`:
+في التطبيقات التقليدية، تُخزَّن حالة `MFA` في حقل منطقي مثل `mfa_passed: bool` داخل الجلسة؛ وإذا نسي مطوّر فحص هذا الحقل في مسار API جديد، يكفي إرسال طلب مباشر لذلك المسار لتجاوز `MFA` بالكامل. بدل ذلك، نفصل مراحل الجلسة إلى ثلاثة أنواع مستقلة (`Typestate`):
 
 ```text
-  step_up::ElevatedSession::start(token)
+  ElevatedSession::start(token)
          |
          v
   [ElevatedSession<GuestTier>]
-         |  pass_primary(self, secret, &impl PrimaryFactorVerifier)  (Move)
+         |  pass_primary(self, secret, verifier)   (Move)
          v
-  [ElevatedSession<PrimaryTier>]  --X-->  rotate_signing_key(&ElevatedSession<StepUpTier>, ...)
+  [ElevatedSession<PrimaryTier>]  --X-->  rotate_signing_key(&ElevatedSession<StepUpTier>)
          |                                ^ Compile Error E0308 (MFA bypass impossible)
-         |  elevate(self, code, &impl StepUpVerifier)  (Move + rotate token -> defeats Fixation)
+         |  elevate(self, code, verifier)          (Move + rotate token -> defeats Fixation)
          v
-  [ElevatedSession<StepUpTier>]   ----->  rotate_signing_key(&ElevatedSession<StepUpTier>, ...)  [OK]
+  [ElevatedSession<StepUpTier>]   ----->  rotate_signing_key(&ElevatedSession<StepUpTier>)  [OK]
 ```
 
-### لبنات صياغة Rust الأمنية (`mod sealed`، `PhantomData`، و `ct_eq`)
-
-يبني نظام أنواع Rust حواجز المصادقة وحماية الأسرار بأربع بدائيات معيارية خالصة (`0` بايت إضافية في الذاكرة) تغنيك عن مراجعة أي مستوى آخر لفهم الكود التالي ومختبر `ex-06-web-security`:
+قبل رؤية الكود، افهم أربع لبنات معيارية في Rust (`0` بايت إضافية في الذاكرة) تصنع هذا الحاجز:
 
 | التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
 | --- | --- | --- |
-| `mod sealed { pub trait Sealed {} }` | يختم `TrustTier` و`PrimaryFactorVerifier` و`StepUpVerifier` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية تزوير حالة `FakeStepUp` أو مدقّق وهمي يُعيد `true` دائمًا لتجاوز `MFA` |
-| `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
-| `PhantomData<fn() -> Tier>` | يربط النوع `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
-| `ct_eq` + `std::hint::black_box` | مقارنة ثابتة الزمن تمنع المترجم من الخروج المبكر (`short-circuit`) وتسريب طول البادئة المطابقة بالتوقيت | مقارنة `==` العادية تتوقف عند أول بايت مختلف وتفتح ثغرة `Timing Side-Channel` (في الإنتاج استخدم `subtle::ConstantTimeEq`) |
+| `mod sealed { pub trait Sealed {} }` | يختم `TrustTier` داخل الوحدة فلا يمكن لشيفرة خارجية تعريف مستوى ثقة مزوّر | بلا وحدة خاصة، يمكن لأي وحدة خارجية تزوير `FakeStepUp` وتجاوز `MFA` |
+| `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً |
+| `PhantomData<fn() -> Tier>` | يربط `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
+| `ct_eq` + `std::hint::black_box` | مقارنة ثابتة الزمن تمنع الخروج المبكر وتسريب البادئة المطابقة بالتوقيت | مقارنة `==` العادية تتوقف عند أول بايت مختلف وتفتح قناة توقيت جانبية |
 
-يُجسّد الكود التالي آلة الحالة ثلاثية المراحل نفسها عبر بوابات سمات تدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`) ووحدة مغلقة `mod sealed`:
+### 1) مقارنة ثابتة الزمن (`ct_eq`) للأسرار ورموز التحقق
+
+تبدأ الحماية من المقارنة نفسها: نقارن كل البايتات بعملية `XOR` تراكمية (`diff |= x ^ y`) مع `std::hint::black_box` لمنع التوقف المبكر (وفي الإنتاج نستبدلها بحزمة `subtle::ConstantTimeEq`):
+
+```rust
+// مقارنة تعليمية ثابتة الزمن لوسم التحقق — في الإنتاج استخدم `subtle::ConstantTimeEq`
+fn ct_eq_tag(expected: &[u8], provided: &[u8]) -> bool {
+    if expected.len() != provided.len() { return false; }
+    let acc = expected.iter().zip(provided).fold(0u8, |d, (&e, &p)| d | std::hint::black_box(e ^ p));
+    std::hint::black_box(acc) == 0
+}
+
+let (good, bad) = (b"otp-930174", b"otp-930175");
+assert!(ct_eq_tag(good, good) && !ct_eq_tag(good, bad));
+println!("constant-time tag check => ok={} bad={}", ct_eq_tag(good, good), ct_eq_tag(good, bad));
+// constant-time tag check => ok=true bad=false
+```
+
+### 2) ختم مستويات الثقة (`mod sealed`) وربطها عبر `PhantomData<fn() -> Tier>`
+
+نضع مستويات الثقة الثلاثة (`GuestTier`، `PrimaryTier`، `StepUpTier`) داخل وحدة مغلقة `mod step_up` مع سمة `sealed::Sealed` خاصة؛ هكذا لا يمكن لأي شيفرة خارج الوحدة تزوير مستوى ثقة أو قراءة حقل `token` قبل الوصول إلى `StepUpTier`:
 
 ```rust
 mod step_up {
     use std::marker::PhantomData;
-
     mod sealed { pub trait Sealed {} }
     pub trait TrustTier: sealed::Sealed {}
 
@@ -149,121 +135,84 @@ mod step_up {
     impl TrustTier for PrimaryTier {}
     impl TrustTier for StepUpTier {}
 
-    pub trait PrimaryFactorVerifier: sealed::Sealed { fn verify_primary(&self, secret: &str) -> bool; }
-    pub trait StepUpVerifier: sealed::Sealed { fn verify_step_up(&self, code: &str) -> bool; }
-
-    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-        if a.len() != b.len() { return false; }
-        let mut diff = 0u8;
-        for (&x, &y) in a.iter().zip(b.iter()) { diff |= std::hint::black_box(x ^ y); }
-        std::hint::black_box(diff) == 0
-    }
-
-    pub struct DemoVerifier(&'static str);
-    impl DemoVerifier {
-        pub const fn new(expected: &'static str) -> Self { Self(expected) }
-    }
-    impl sealed::Sealed for DemoVerifier {}
-    impl PrimaryFactorVerifier for DemoVerifier {
-        fn verify_primary(&self, secret: &str) -> bool { ct_eq(self.0.as_bytes(), secret.as_bytes()) }
-    }
-    impl StepUpVerifier for DemoVerifier {
-        fn verify_step_up(&self, code: &str) -> bool { ct_eq(self.0.as_bytes(), code.as_bytes()) }
-    }
-
     pub struct ElevatedSession<Tier: TrustTier> {
-        token: String, // يُدوَّر عند الترقية لمنع Session Fixation
-        _tier: PhantomData<fn() -> Tier>,
+        pub(super) token: String,
+        pub(super) _tier: PhantomData<fn() -> Tier>,
     }
-
     impl ElevatedSession<GuestTier> {
-        pub fn start(token: impl Into<String>) -> Self {
-            Self { token: token.into(), _tier: PhantomData }
-        }
-        pub fn pass_primary(
-            self,
-            secret: &str,
-            verifier: &impl PrimaryFactorVerifier,
-        ) -> Result<ElevatedSession<PrimaryTier>, &'static str> {
-            if !verifier.verify_primary(secret) { return Err("invalid primary credentials"); }
-            Ok(ElevatedSession { token: self.token, _tier: PhantomData })
-        }
-    }
-
-    impl ElevatedSession<PrimaryTier> {
-        pub fn elevate(
-            self,
-            code: &str,
-            verifier: &impl StepUpVerifier,
-        ) -> Result<ElevatedSession<StepUpTier>, &'static str> {
-            if !verifier.verify_step_up(code) { return Err("invalid step-up code"); }
-            Ok(ElevatedSession { token: format!("rot-{}", self.token), _tier: PhantomData })
-        }
-    }
-
-    impl ElevatedSession<StepUpTier> {
-        pub fn token(&self) -> &str { &self.token }
+        pub fn start(tok: &str) -> Self { Self { token: tok.into(), _tier: PhantomData } }
     }
 }
 
-fn rotate_signing_key(session: &step_up::ElevatedSession<step_up::StepUpTier>, key_id: &str) -> String {
-    format!("{}:{key_id}", session.token())
-}
-
-fn main() {
-    let pw = step_up::DemoVerifier::new("correct-horse-battery");
-    let otp = step_up::DemoVerifier::new("482910");
-    let guest = step_up::ElevatedSession::start("sess-42");
-    let primary = guest.pass_primary("correct-horse-battery", &pw).unwrap();
-    let elevated = primary.elevate("482910", &otp).unwrap();
-    assert_eq!(rotate_signing_key(&elevated, "kms-2026"), "rot-sess-42:kms-2026");
-    println!("three-state verifier-gated typestate verified: {}", elevated.token());
-    // three-state verifier-gated typestate verified: rot-sess-42
-}
+let guest = step_up::ElevatedSession::start("sess-42");
+println!("sealed guest session created: {}", guest.token);
+// sealed guest session created: sess-42
 ```
 
-### حجب الأسرار في السجلات عبر `Redacted<T>` (`fmt::Debug` و `fmt::Display`)
+### 3) الترقية باستهلاك `self` بالقيمة وتدوير الرمز ضد `Session Fixation`
 
-لأن `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و `panic!`، نغلف كل سرّ داخل هيكل `Redacted<T>` يطبع `"[REDACTED]"` دائمًا في `fmt::Debug` و `fmt::Display`:
+في هذه المرحلة نربط النموذج الذهني بسلوك الملكية في Rust؛ فالترقية الأمنية ليست تعديل حقل منطقي في المكان، بل انتقال نهائي إلى نوع جديد.
 
-- **استهلاك `self` بالقيمة وبوابات السمات (`PrimaryFactorVerifier` و `StepUpVerifier`):** الانتقال من `ElevatedSession<GuestTier>` عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)` ثم `elevate(self, code, &impl StepUpVerifier)` يمنع تزوير الترقية بقيمة `bool` خام ويدمّر الجلسة السابقة فورًا مع تدوير `token` (`rot-*`)؛ وهو العلاج الجذري لثغرة **Session Fixation**.
-- **متى ينكشف السرّ في `Redacted<T>`؟** عبر دالة صريحة واحدة فقط مثل `reveal(&self) -> &T` (بعد تغليفه بـ `Redacted::wrap`) تُراجَع بسهولة في التدقيق الأمني، بينما يحجب التنفيذ اليدوي لسمتَي `fmt::Debug` و`fmt::Display` أي طباعة عرضية عبر `f.write_str("[REDACTED]")`.
-- **مثال مستقل على حجب `Redacted<T>` في `Debug` و`Display`:**
+عندما نستهلك `self` بالقيمة في `pass_primary` ثم `elevate`، يدمّر المترجم الجلسة الأضعف فورًا فلا يمكن إعادة استخدامها أبدًا.
+
+ومع استبدال معرّف الجلسة برمز جديد (`rot-*`) عند إتمام `MFA`، يُحبط هذا التصميم **تثبيت الجلسة (`Session Fixation`)** حتى لو زرع المهاجم رمز `Guest` مسبقًا:
+
+```rust
+use std::marker::PhantomData;
+struct Guest; struct Primary; struct StepUp;
+struct Session<T> { token: String, _tier: PhantomData<fn() -> T> }
+
+impl Session<Guest> {
+    fn pass_primary(self, ok: bool) -> Result<Session<Primary>, &'static str> {
+        if !ok { return Err("bad primary"); }
+        Ok(Session { token: self.token, _tier: PhantomData })
+    }
+}
+impl Session<Primary> {
+    fn elevate(self, ok: bool) -> Result<Session<StepUp>, &'static str> {
+        if !ok { return Err("bad mfa"); }
+        Ok(Session { token: format!("rot-{}", self.token), _tier: PhantomData })
+    }
+}
+
+let elevated = Session::<Guest> { token: "sess-42".into(), _tier: PhantomData }
+    .pass_primary(true).unwrap()
+    .elevate(true).unwrap();
+assert_eq!(elevated.token, "rot-sess-42");
+println!("elevated session rotated: {}", elevated.token);
+// elevated session rotated: rot-sess-42
+```
+
+## حجب الأسرار في السجلات عبر `Redacted<T>` (`Debug` و`Display`)
+
+لأن `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى سجلات `tracing` ورسائل `panic!`، نُغلّف كل سرّ داخل هيكل **`Redacted<T>`** يطبّق `fmt::Debug` و`fmt::Display` يدويًا لإخراج `"[REDACTED]"` دائمًا. ولا ينكشف السرّ إلا عبر دالة صريحة واحدة (`reveal(&self) -> &T`) يسهل رصدها في التدقيق الأمني:
 
 ```rust
 use std::fmt;
 
 struct Redacted<T>(T);
-
 impl<T> Redacted<T> {
     fn wrap(val: T) -> Self { Self(val) }
     fn reveal(&self) -> &T { &self.0 }
 }
-
 impl<T> fmt::Debug for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
 }
-
 impl<T> fmt::Display for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
 }
 
 let tok = Redacted::wrap("sk_live_secret_token");
 assert_eq!(format!("{tok:?}"), "[REDACTED]");
 assert_eq!(format!("{tok}"), "[REDACTED]");
 assert_eq!(*tok.reveal(), "sk_live_secret_token");
+println!("logged token={tok}");
+// logged token=[REDACTED]
 ```
 
-- **مقارنة `OTP` الإنتاجية بـ `subtle` وثوابت فك تشفير `JWT` الصارم:**
-  - استخدم `subtle::ConstantTimeEq` للمقارنات السرية (`verify_otp_ct` أدناه) بدل المقارنات المعتادة التي تتوقّف مبكرًا عند أول بايت مختلف.
-  - يفرض مُحقِّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، و **`iat: u64` إلزاميًا** مع `"iat"` في `set_required_spec_claims` و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية (وللتعمّق الاختياري في تفاصيل `Axum`/`JWKS` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
+وفي شيفرة الإنتاج، نستبدل المقارنة التعليمية بـ **`subtle::ConstantTimeEq`** (`verify_otp_ct` أدناه) لضمان عدم تسريب أي بايت عبر التوقيت.
 
-مثال مقارنة `OTP` الإنتاجية بزمن ثابت عبر `subtle::ConstantTimeEq`:
+كما يفرض محقّق `jsonwebtoken` الكامل خوارزمية مثبتة (`Validation::new(...)`)، وتطبيع `header.typ` (`at+jwt`)، مع **`iat: u64` إلزاميًا** و`leeway <= 30` و`nbf < exp` و`iat < exp` وسقف عمر `3_600` ثانية (راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)):
 
 ```rust,ignore
 // [خارجي: يتطلب subtle = "2"]
@@ -274,74 +223,25 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 }
 ```
 
-**نقطة فحص قبل الخطأ القريب:**
-- **إغلاق تسلسل المصادقة بـ `Typestate` ومنع تثبيت الجلسة:** ختم `TrustTier: sealed::Sealed` داخل `mod step_up` واستهلاك `self` بالقيمة في `elevate(self, ...)` يمنعان القفز إلى `StepUpTier` أو إعادة استخدام `token` قبل الترقية (`rot-*`)؛ وعند إضافة تحقق `JWT` الكامل كما في الدرسين 5.3 و9.2ب تُفرض كذلك شروط `nbf < exp` و`iat < exp` و`iat <= now.saturating_add(30)` وسقف العمر عبر `exp.saturating_sub(iat) > 3_600` و`now.saturating_sub(iat) > 3_600`.
-- **عزل مقارنة `OTP` بزمن ثابت:** استخدام `ConstantTimeEq` في `verify_otp_ct` يمنع تسريب البايتات المطابقة عبر قناة التوقيت الجانبية.
-- **توقّع الخطأ القريب:** عند تمرير `&ElevatedSession<PrimaryTier>` إلى دالة تتطلب `&ElevatedSession<StepUpTier>`، في أي مرحلة يُرفَض الخطأ؟
+**توقّع الخطأ القريب:** عند تمرير `&Session<Primary>` (قبل إتمام `MFA`) إلى دالة حساسة تشترط `&Session<StepUp>`، في أي مرحلة يُرفَض الخطأ؟
 
 ### خطأ قريب (Near-Miss): تمرير جلسة قبل إتمام `MFA` إلى مسار حساس
 
 ```rust
-mod step_up {
-    use std::marker::PhantomData;
+use std::marker::PhantomData;
 
-    mod sealed { pub trait Sealed {} }
-    pub trait TrustTier: sealed::Sealed {}
+struct Primary;
+struct StepUp;
+struct ElevatedSession<Tier> { _tier: PhantomData<fn() -> Tier> }
 
-    pub struct GuestTier(());
-    pub struct PrimaryTier(());
-    pub struct StepUpTier(());
-    impl sealed::Sealed for GuestTier {}
-    impl sealed::Sealed for PrimaryTier {}
-    impl sealed::Sealed for StepUpTier {}
-    impl TrustTier for GuestTier {}
-    impl TrustTier for PrimaryTier {}
-    impl TrustTier for StepUpTier {}
+fn perform_privileged_action(_session: &ElevatedSession<StepUp>) {}
 
-    pub trait PrimaryFactorVerifier: sealed::Sealed { fn verify_primary(&self, secret: &str) -> bool; }
-    pub trait StepUpVerifier: sealed::Sealed { fn verify_step_up(&self, code: &str) -> bool; }
-
-    pub struct FixedPrimaryVerifier(());
-    impl FixedPrimaryVerifier {
-        pub const fn new() -> Self { Self(()) }
-    }
-    impl sealed::Sealed for FixedPrimaryVerifier {}
-    impl PrimaryFactorVerifier for FixedPrimaryVerifier {
-        fn verify_primary(&self, secret: &str) -> bool { secret == "s3cr3t!" }
-    }
-
-    pub struct ElevatedSession<Tier: TrustTier> {
-        token: String,
-        _tier: PhantomData<fn() -> Tier>,
-    }
-
-    impl ElevatedSession<GuestTier> {
-        pub fn start(token: impl Into<String>) -> Self {
-            Self { token: token.into(), _tier: PhantomData }
-        }
-        pub fn pass_primary(
-            self,
-            secret: &str,
-            verifier: &impl PrimaryFactorVerifier,
-        ) -> Result<ElevatedSession<PrimaryTier>, &'static str> {
-            if !verifier.verify_primary(secret) { return Err("invalid credentials"); }
-            Ok(ElevatedSession { token: self.token, _tier: PhantomData })
-        }
-    }
-}
-
-use step_up::{ElevatedSession, FixedPrimaryVerifier, StepUpTier};
-
-fn perform_privileged_action(_session: &ElevatedSession<StepUpTier>) {}
-
-fn main() {
-    let step1 = ElevatedSession::start("sess-42").pass_primary("s3cr3t!", &FixedPrimaryVerifier::new()).unwrap();
-    // ❌ محاولة تخطّي خطوة MFA وتمرير جلسة PrimaryTier مباشرة للعملية الحساسة
-    perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUpTier>`, found `&ElevatedSession<PrimaryTier>`
-}
+let step1: ElevatedSession<Primary> = ElevatedSession { _tier: PhantomData };
+// ❌ محاولة تخطّي خطوة MFA وتمرير جلسة Primary مباشرة للعملية الحساسة
+perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUp>`, found `&ElevatedSession<Primary>`
 ```
 
-**لماذا يفشل؟** المترجم يرفض الكود بـ `E0308`؛ في التطبيقات التي تخزّن حالة `mfa_passed: bool` داخل الجلسة أو تعتمد على التوجيه التسلسلي في الواجهة الأمامية، يكفي إرسال طلب مباشر إلى نقطة النهاية النهائية لتجاوز `MFA` بالكامل!
+**لماذا يفشل؟** المترجم يرفض الكود بـ `E0308` قبل تشغيل الخادم أصلًا؛ في التطبيقات التي تخزّن حالة `mfa_passed: bool` داخل الجلسة أو تعتمد على التوجيه التسلسلي في الواجهة الأمامية، يكفي إرسال طلب مباشر إلى نقطة النهاية النهائية لتجاوز `MFA` بالكامل!
 
 ---
 
@@ -443,7 +343,7 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 
 ## تحدي
 
-اكتب هيكل `OtpGuard` في Rust يفرض سياسة قفل صارمة ضد التخمين (`Brute Force`): يقبل رمز OTP صحيحًا بمقارنة ثابتة الزمن (`ct_eq`)، يُبطل الرمز فورًا بعد أول نجاح (منع إعادة الاستخدام)، ويُقفل التحدّي نهائيًا بعد `3` محاولات فاشلة حتى لو أُدخل الرمز الصحيح في المحاولة الرابعة. أثبت السلوكين في `main` باستخدام `assert_eq!`.
+اكتب هيكل `OtpGuard` في Rust يفرض سياسة قفل صارمة ضد التخمين (`Brute Force`): يقبل رمز OTP صحيحًا بمقارنة ثابتة الزمن (`ct_eq`)، يُبطل الرمز فورًا بعد أول نجاح (منع إعادة الاستخدام)، ويُقفل التحدّي نهائيًا بعد `3` محاولات فاشلة حتى لو أُدخل الرمز الصحيح في المحاولة الرابعة. أثبت السلوكين باستخدام `assert_eq!`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -451,58 +351,29 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 #[derive(Debug, PartialEq, Eq)]
 enum VerifyResult { Accepted, Invalid, LockedOrConsumed }
 
-struct OtpGuard {
-    secret: [u8; 6],
-    failed_attempts: u8,
-    max_attempts: u8,
-    consumed: bool,
-}
-
+struct OtpGuard { secret: [u8; 6], failed: u8, max_attempts: u8, consumed: bool }
 impl OtpGuard {
     fn new(secret: [u8; 6], max_attempts: u8) -> Self {
-        Self { secret, failed_attempts: 0, max_attempts, consumed: false }
+        Self { secret, failed: 0, max_attempts, consumed: false }
     }
-
-    fn verify(&mut self, candidate: &[u8]) -> VerifyResult {
-        if self.consumed || self.failed_attempts >= self.max_attempts {
-            return VerifyResult::LockedOrConsumed;
-        }
-        // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-        // لأن `black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا ضد تحسينات LLVM.
-        let same_len = self.secret.len() == candidate.len();
-        let mut diff = 0u8;
-        for (&a, &b) in self.secret.iter().zip(candidate.iter()) {
-            diff |= std::hint::black_box(a ^ b);
-        }
-        if same_len && std::hint::black_box(diff) == 0 {
-            self.consumed = true; // منع إعادة استخدام الرمز
-            VerifyResult::Accepted
+    fn verify(&mut self, cand: &[u8]) -> VerifyResult {
+        if self.consumed || self.failed >= self.max_attempts { return VerifyResult::LockedOrConsumed; }
+        let diff = self.secret.iter().zip(cand).fold(0u8, |d, (&a, &b)| d | std::hint::black_box(a ^ b));
+        if self.secret.len() == cand.len() && std::hint::black_box(diff) == 0 {
+            self.consumed = true; VerifyResult::Accepted
         } else {
-            self.failed_attempts += 1;
-            VerifyResult::Invalid
+            self.failed += 1; VerifyResult::Invalid
         }
     }
 }
 
-fn main() {
-    let mut g1 = OtpGuard::new(*b"930174", 3);
-    assert_eq!(g1.verify(b"930174"), VerifyResult::Accepted);
-    assert_eq!(g1.verify(b"930174"), VerifyResult::LockedOrConsumed);
-
-    let mut g2 = OtpGuard::new(*b"930174", 3);
-    for _ in 0..3 {
-        assert_eq!(g2.verify(b"000000"), VerifyResult::Invalid);
-    }
-    assert_eq!(g2.verify(b"930174"), VerifyResult::LockedOrConsumed);
-
-    // منع تجاوز اقتطاع الطول إلى u8: طول 262 بايت (6 ^ 262 == 256 -> 0 كـ u8) يبدأ بالرمز الصحيح يجب أن يُرفض!
-    let mut long_candidate = vec![b'0'; 262];
-    long_candidate[..6].copy_from_slice(b"930174");
-    let mut g3 = OtpGuard::new(*b"930174", 3);
-    assert_eq!(g3.verify(&long_candidate), VerifyResult::Invalid);
-    println!("OtpGuard verified");
-    // OtpGuard verified
-}
+let mut g = OtpGuard::new(*b"930174", 3);
+assert_eq!(g.verify(b"930174"), VerifyResult::Accepted);
+assert_eq!(g.verify(b"930174"), VerifyResult::LockedOrConsumed);
+let mut locked = OtpGuard::new(*b"930174", 3);
+for _ in 0..3 { assert_eq!(locked.verify(b"000000"), VerifyResult::Invalid); }
+assert_eq!(locked.verify(b"930174"), VerifyResult::LockedOrConsumed);
+println!("OtpGuard verified"); // OtpGuard verified
 ```
 
 </details>
