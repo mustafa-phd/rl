@@ -395,7 +395,7 @@ fn make_user_jwt(state: &AppState, email: &str) -> String {
 #[tokio::test]
 async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     let (app, state) = build_app();
-    // Crafted alg:none unsigned JWT (empty signature -> MalformedJwt + HTTP 401)
+    // Crafted alg:none unsigned JWT (empty signature -> MalformedToken before header parse + HTTP 401)
     let alg_none_header = token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT"}"#);
     let claims_json = format!(
         r#"{{"sub":"alice@example.com","iss":"https://auth.example.com","aud":"api.example.com","exp":{}}}"#,
@@ -407,7 +407,7 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     let policy = state.jwt_policy(NOW_UNIX);
     assert_eq!(
         validate_jwt_hs256(&empty_sig_token, &state.jwt_key, &policy),
-        Err(JwtError::AlgNoneForbidden("none".to_string()))
+        Err(JwtError::MalformedToken)
     );
     let req = Request::builder()
         .uri("/invoices/9001")
@@ -417,14 +417,13 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // Crafted alg:none JWT with non-empty signature -> must reach validate_jwt_header
-    // and return JwtError::AlgNoneForbidden alongside HTTP 401
+    // Crafted alg:none JWT with forged non-empty signature -> rejected at MAC check (InvalidSignature + HTTP 401)
     let dummy_sig = token_primitives::base64url_encode(b"forged-signature");
     let non_empty_sig_token = format!("{alg_none_header}.{claims_b64}.{dummy_sig}");
 
     assert_eq!(
         validate_jwt_hs256(&non_empty_sig_token, &state.jwt_key, &policy),
-        Err(JwtError::AlgNoneForbidden("none".to_string()))
+        Err(JwtError::InvalidSignature)
     );
     let req_non_empty = Request::builder()
         .uri("/invoices/9001")
@@ -434,8 +433,27 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
         )
         .body(Body::empty())
         .unwrap();
-    let resp_non_empty = app.oneshot(req_non_empty).await.unwrap();
+    let resp_non_empty = app.clone().oneshot(req_non_empty).await.unwrap();
     assert_eq!(resp_non_empty.status(), StatusCode::UNAUTHORIZED);
+
+    // Validly HMAC-signed alg:none JWT -> passes MAC check, then fails closed at validate_jwt_header
+    // with JwtError::AlgNoneForbidden alongside HTTP 401
+    let signing_input = format!("{alg_none_header}.{claims_b64}");
+    let valid_mac = token_primitives::base64url_encode(
+        token_primitives::compute_hs256_mac(&state.jwt_key, signing_input.as_bytes()).as_slice(),
+    );
+    let signed_none_token = format!("{signing_input}.{valid_mac}");
+    assert_eq!(
+        validate_jwt_hs256(&signed_none_token, &state.jwt_key, &policy),
+        Err(JwtError::AlgNoneForbidden("none".to_string()))
+    );
+    let req_signed_none = Request::builder()
+        .uri("/invoices/9001")
+        .header(header::AUTHORIZATION, format!("Bearer {signed_none_token}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp_signed_none = app.oneshot(req_signed_none).await.unwrap();
+    assert_eq!(resp_signed_none.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

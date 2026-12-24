@@ -28,13 +28,14 @@ pub use jwt::sign_jwt_hs256_with_unvalidated_header;
 pub use jwt::{
     AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, JwtAudience, JwtClaims, JwtError,
-    JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
-    MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader, SplitJwtParts, decode_and_validate_jwt_claims,
-    decode_jwt_header, deserialize_non_null_crit, deserialize_non_null_string,
-    deserialize_non_null_u64, is_allowed_https_url, parse_strict_port,
-    revocation_retain_until_unix, sign_jwt_hs256, sign_jwt_hs256_with_header, split_jwt_parts,
-    validate_jwt_header, validate_jwt_leeway, validate_jwt_temporal_claims, validate_safe_kid,
-    verify_jwt_hs256,
+    JwtHeader, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy,
+    JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader,
+    SplitJwtParts, decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
+    deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
+    is_allowed_https_url, is_allowed_https_url_with_ports, parse_strict_port,
+    revocation_retain_until_unix, sign_jws_compact, sign_jwt_hs256, sign_jwt_hs256_with_header,
+    split_jwt_parts, validate_jwt_header, validate_jwt_header_ref, validate_jwt_leeway,
+    validate_jwt_temporal_claims, validate_safe_kid, verify_jwt_hs256,
 };
 
 use base64ct::{Base64, Base64UrlUnpadded, Encoding};
@@ -443,6 +444,14 @@ pub fn base64url_encode(input: &[u8]) -> String {
 /// يفك ترميز نص `Base64url` غير مبطَّن بصرامة (يرفض الحشو والأحرف غير القياسية والبتات الزائدة غير الصفرية).
 pub fn base64url_decode(input: &str) -> Result<Vec<u8>, PrimitiveError> {
     Base64UrlUnpadded::decode_vec(input).map_err(|_| PrimitiveError::InvalidBase64Url)
+}
+
+/// يفك ترميز نص `Base64url` غير مبطَّن (RFC 4648 §5) مباشرةً إلى المخزن `dst` دون أي تخصيص كومة.
+pub fn base64url_decode_into<'a>(
+    input: &str,
+    dst: &'a mut [u8],
+) -> Result<&'a [u8], PrimitiveError> {
+    Base64UrlUnpadded::decode(input, dst).map_err(|_| PrimitiveError::InvalidBase64Url)
 }
 
 /// يفك ترميز نص `Base64url` غير مبطَّن بطول ثابت `N` على المكدس دون أي تخصيص كومة.
@@ -1137,6 +1146,18 @@ mod tests {
         assert_eq!(
             base64_decode_into(encoded.as_bytes(), &mut buf),
             Ok(b"hello".as_slice())
+        );
+
+        let url_encoded = base64url_encode(b"hello-url");
+        let mut url_buf = [0u8; 16];
+        assert_eq!(
+            base64url_decode_into(&url_encoded, &mut url_buf),
+            Ok(b"hello-url".as_slice())
+        );
+        let mut tiny_buf = [0u8; 2];
+        assert_eq!(
+            base64url_decode_into(&url_encoded, &mut tiny_buf),
+            Err(PrimitiveError::InvalidBase64Url)
         );
     }
 

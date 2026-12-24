@@ -48,18 +48,48 @@ pub struct OidcIdClaims {
     pub nbf: Option<u64>,
 }
 
-/// سياسة التحقق الحتمية لمطالبات رد نداء `OIDC`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OidcValidationPolicy {
-    pub expected_state: String,
-    pub expected_nonce: String,
-    pub expected_iss: String,
-    pub expected_aud: String,
+/// سياسة التحقق الحتمية المستعارة لمطالبات رد نداء `OIDC` دون تخصيصات كومة في المسار الساخن.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OidcValidationPolicy<'a> {
+    pub expected_state: &'a str,
+    pub expected_nonce: &'a str,
+    pub expected_iss: &'a str,
+    pub expected_aud: &'a str,
     /// الطرف المفوَّض المتوقّع (`azp`) عند تعدد الجماهير؛ إن كان `None` يُفترض أنه `expected_aud`.
-    pub expected_azp: Option<String>,
+    pub expected_azp: Option<&'a str>,
     pub now_unix: u64,
     pub leeway_secs: u64,
     pub max_ttl_secs: u64,
+}
+
+impl<'a> OidcValidationPolicy<'a> {
+    /// ينشئ سياسة تحقق `OIDC` صارمة بالقيم الافتراضية الآمنة (`expected_azp: None`).
+    pub const fn strict(
+        expected_state: &'a str,
+        expected_nonce: &'a str,
+        expected_iss: &'a str,
+        expected_aud: &'a str,
+        now_unix: u64,
+        leeway_secs: u64,
+        max_ttl_secs: u64,
+    ) -> Self {
+        Self {
+            expected_state,
+            expected_nonce,
+            expected_iss,
+            expected_aud,
+            expected_azp: None,
+            now_unix,
+            leeway_secs,
+            max_ttl_secs,
+        }
+    }
+
+    /// يثبّت الطرف المفوَّض المتوقّع (`azp`) على سياسة التحقق.
+    pub const fn with_expected_azp(mut self, expected_azp: &'a str) -> Self {
+        self.expected_azp = Some(expected_azp);
+        self
+    }
 }
 
 /// يتحقق من مطابقة قيمة `state` في رد نداء OAuth/OIDC بزمن ثابت لمنع هجمات Login CSRF.
@@ -79,9 +109,9 @@ pub fn verify_oidc_state(expected_state: &str, received_state: &str) -> Result<(
 pub fn validate_oidc_claims(
     received_state: &str,
     claims: &OidcIdClaims,
-    policy: &OidcValidationPolicy,
+    policy: &OidcValidationPolicy<'_>,
 ) -> Result<(), OidcError> {
-    verify_oidc_state(&policy.expected_state, received_state)?;
+    verify_oidc_state(policy.expected_state, received_state)?;
 
     if policy.expected_nonce.is_empty() || claims.nonce.is_empty() {
         return Err(OidcError::EmptyNonce);
@@ -92,38 +122,35 @@ pub fn validate_oidc_claims(
 
     if claims.iss != policy.expected_iss {
         return Err(OidcError::Jwt(JwtError::InvalidIssuer {
-            expected: policy.expected_iss.clone(),
-            actual: claims.iss.clone(),
+            expected: policy.expected_iss.to_owned(),
+            actual: claims.iss.to_owned(),
         }));
     }
 
-    if !claims.aud.contains(&policy.expected_aud) {
+    if !claims.aud.contains(policy.expected_aud) {
         return Err(OidcError::Jwt(JwtError::InvalidAudience {
-            expected: policy.expected_aud.clone(),
+            expected: policy.expected_aud.to_owned(),
             actual: claims.aud.as_display_string(),
         }));
     }
 
-    let expected_azp = policy
-        .expected_azp
-        .as_deref()
-        .unwrap_or(&policy.expected_aud);
+    let expected_azp = policy.expected_azp.unwrap_or(policy.expected_aud);
     if claims.aud.len() > 1 {
         let Some(ref azp) = claims.azp else {
             return Err(OidcError::MissingAuthorizedParty);
         };
         if azp != expected_azp {
             return Err(OidcError::InvalidAuthorizedParty {
-                expected: expected_azp.to_string(),
-                actual: azp.clone(),
+                expected: expected_azp.to_owned(),
+                actual: azp.to_owned(),
             });
         }
     } else if let Some(ref azp) = claims.azp
         && azp != expected_azp
     {
         return Err(OidcError::InvalidAuthorizedParty {
-            expected: expected_azp.to_string(),
-            actual: azp.clone(),
+            expected: expected_azp.to_owned(),
+            actual: azp.to_owned(),
         });
     }
 

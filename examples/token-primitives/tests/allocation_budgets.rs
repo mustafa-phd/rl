@@ -1,11 +1,13 @@
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use token_primitives::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES,
-    DEFAULT_MAX_PASETO_FOOTER_BYTES, Hs256Key, JwtAudience, JwtClaims, JwtError,
-    JwtValidationPolicy, MinLenSecret, PASETO_V4_LOCAL_HEADER, PasetoLocalKey, PrimitiveError,
-    base64url_decode_fixed, base64url_encode, compute_hs256_mac, compute_hs256_mac_framed,
-    compute_hs256_mac_length_prefixed, compute_hs256_mac_pae, decode_and_validate_jwt_claims,
-    decode_jwt_header, open_paseto_v4_local, seal_paseto_v4_local, sign_jwt_hs256,
+    DEFAULT_MAX_PASETO_FOOTER_BYTES, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeaderPolicy,
+    JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret, PASETO_V4_LOCAL_HEADER,
+    PasetoLocalKey, PrimitiveError, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
+    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
+    decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
+    is_allowed_https_url, is_allowed_https_url_with_ports, open_paseto_v4_local,
+    seal_paseto_v4_local, sign_jwt_hs256, split_jwt_parts, validate_jwt_header_ref,
     verify_jwt_hs256,
 };
 
@@ -303,6 +305,127 @@ fn assert_oversized_tokens_reject_with_zero_allocs() {
     assert_eq!(paseto_footer_delta, AllocDelta::ZERO);
 }
 
+fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
+    let key = Hs256Key::new([0x5Au8; 32]);
+    let wrong_key = Hs256Key::new([0x5Bu8; 32]);
+    let claims = JwtClaims {
+        sub: "user-42".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("billing-api"),
+        jti: Some("jti-001".to_string()),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    };
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        0,
+        Some(3_600),
+    )
+    .with_pinned_kid("hs256-k1");
+
+    let valid_token = sign_jwt_hs256(&key, Some("hs256-k1"), Some("JWT"), &claims)
+        .expect("sign_jwt_hs256 should succeed");
+    let parts = split_jwt_parts(valid_token.as_str(), true).unwrap();
+
+    // 1. Forged/unsigned HS256 tokens must reject with ZERO heap allocations (MAC-first).
+    let alg_none_hdr = base64url_encode(br#"{"alg":"none","typ":"JWT","kid":"hs256-k1"}"#);
+    let unsigned_none = format!("{alg_none_hdr}.{}.", parts.claims_b64);
+    let (unsigned_res, unsigned_delta) =
+        measure_allocs(|| verify_jwt_hs256(&unsigned_none, &key, &policy));
+    assert_eq!(unsigned_res, Err(JwtError::MalformedToken));
+    assert_eq!(
+        unsigned_delta,
+        AllocDelta::ZERO,
+        "unsigned alg:none must reject with 0 allocations: {unsigned_delta:?}"
+    );
+
+    let forged_sig = base64url_encode(&[0xEEu8; 32]);
+    let forged_none = format!("{alg_none_hdr}.{}.{forged_sig}", parts.claims_b64);
+    let (forged_none_res, forged_none_delta) =
+        measure_allocs(|| verify_jwt_hs256(&forged_none, &key, &policy));
+    assert_eq!(forged_none_res, Err(JwtError::InvalidSignature));
+    assert_eq!(
+        forged_none_delta,
+        AllocDelta::ZERO,
+        "forged alg:none must reject with 0 allocations: {forged_none_delta:?}"
+    );
+
+    let (wrong_key_res, wrong_key_delta) =
+        measure_allocs(|| verify_jwt_hs256(valid_token.as_str(), &wrong_key, &policy));
+    assert_eq!(wrong_key_res, Err(JwtError::InvalidSignature));
+    assert_eq!(
+        wrong_key_delta,
+        AllocDelta::ZERO,
+        "wrong-key HS256 token must reject with 0 allocations: {wrong_key_delta:?}"
+    );
+
+    let bad_sig_b64 = format!("{}.not!base64url", parts.signing_input);
+    let (bad_b64_res, bad_b64_delta) =
+        measure_allocs(|| verify_jwt_hs256(&bad_sig_b64, &key, &policy));
+    assert_eq!(bad_b64_res, Err(JwtError::InvalidBase64Url));
+    assert_eq!(
+        bad_b64_delta,
+        AllocDelta::ZERO,
+        "invalid base64url signature must reject with 0 allocations: {bad_b64_delta:?}"
+    );
+
+    // 2. Stack-buffered borrowed header decode + validation uses ZERO heap allocations.
+    let header_policy = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
+    let (hdr_val_res, hdr_val_delta) = measure_allocs(|| {
+        let mut buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+        let hdr = decode_jwt_header_into(parts.header_b64, &mut buf)?;
+        validate_jwt_header_ref(&hdr, &header_policy)
+    });
+    assert_eq!(hdr_val_res, Ok(()));
+    assert_eq!(
+        hdr_val_delta,
+        AllocDelta::ZERO,
+        "stack-buffered decode_jwt_header_into + validate_jwt_header_ref must allocate 0 times: {hdr_val_delta:?}"
+    );
+
+    // 3. Valid verify_jwt_hs256 avoids header Vec<u8> and header String allocations;
+    //    only claims decoding (1 Vec<u8> + 4 owned String fields in JwtClaims) allocates.
+    let (valid_res, valid_delta) =
+        measure_allocs(|| verify_jwt_hs256(valid_token.as_str(), &key, &policy));
+    assert_eq!(valid_res, Ok(claims));
+    assert!(
+        valid_delta.allocs <= 5 && valid_delta.reallocs == 0,
+        "valid verify_jwt_hs256 should only allocate for JwtClaims decoding (<= 5 allocs, 0 reallocs): {valid_delta:?}"
+    );
+}
+
+fn assert_https_url_allowlist_zero_allocs() {
+    let hosts = ["auth.example.com", "[2001:db8::1]"];
+    let ports = [443u16, 8443];
+
+    let (ok_host, delta1) = measure_allocs(|| {
+        is_allowed_https_url_with_ports("https://auth.example.com:8443/jwks.json", &hosts, &ports)
+    });
+    assert!(ok_host);
+    assert_eq!(delta1, AllocDelta::ZERO);
+
+    let (ok_ipv6, delta2) = measure_allocs(|| {
+        is_allowed_https_url_with_ports("https://[2001:0db8::1]:443/jwks.json", &hosts, &ports)
+    });
+    assert!(ok_ipv6);
+    assert_eq!(delta2, AllocDelta::ZERO);
+
+    let (rejected_port, delta3) = measure_allocs(|| {
+        is_allowed_https_url_with_ports("https://auth.example.com:9443/jwks.json", &hosts, &ports)
+    });
+    assert!(!rejected_port);
+    assert_eq!(delta3, AllocDelta::ZERO);
+
+    let (ok_direct, delta4) =
+        measure_allocs(|| is_allowed_https_url("https://auth.example.com/jwks.json", &hosts));
+    assert!(ok_direct);
+    assert_eq!(delta4, AllocDelta::ZERO);
+}
+
 /// Runs all token-primitives allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -312,4 +435,6 @@ fn token_primitives_allocation_budgets() {
     assert_paseto_v4_local_constant_allocs();
     assert_sign_jwt_hs256_constant_allocs();
     assert_oversized_tokens_reject_with_zero_allocs();
+    assert_verify_jwt_hs256_mac_first_and_valid_budgets();
+    assert_https_url_allowlist_zero_allocs();
 }

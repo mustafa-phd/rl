@@ -103,16 +103,15 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
         exp: 1_700_000_600,
         nbf: Some(1_700_000_010),
     };
-    let policy = OidcValidationPolicy {
-        expected_state: "state-abc-789".to_string(),
-        expected_nonce: "nonce-xyz-123".to_string(),
-        expected_iss: "https://idp.example.test".to_string(),
-        expected_aud: "client-web".to_string(),
-        expected_azp: None,
-        now_unix: 1_700_000_100,
-        leeway_secs: 0,
-        max_ttl_secs: 3_600,
-    };
+    let policy = OidcValidationPolicy::strict(
+        "state-abc-789",
+        "nonce-xyz-123",
+        "https://idp.example.test",
+        "client-web",
+        1_700_000_100,
+        0,
+        3_600,
+    );
 
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &policy),
@@ -139,7 +138,7 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     assert_eq!(
         validate_oidc_claims("state-abc-789", &bad_iss, &policy),
         Err(OidcError::Jwt(JwtError::InvalidIssuer {
-            expected: policy.expected_iss.clone(),
+            expected: policy.expected_iss.to_string(),
             actual: "https://evil.example.test".to_string(),
         }))
     );
@@ -149,13 +148,13 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     assert_eq!(
         validate_oidc_claims("state-abc-789", &bad_aud, &policy),
         Err(OidcError::Jwt(JwtError::InvalidAudience {
-            expected: policy.expected_aud.clone(),
+            expected: policy.expected_aud.to_string(),
             actual: "other-client".to_string(),
         }))
     );
 
     // مقبول قبل الحد الدقيق بثانية واحدة (now_unix == exp + leeway_secs - 1)
-    let mut before_exp_policy = policy.clone();
+    let mut before_exp_policy = policy;
     before_exp_policy.now_unix = claims.exp + before_exp_policy.leeway_secs - 1;
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &before_exp_policy),
@@ -163,7 +162,7 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     );
 
     // منتهي الصلاحية عند الحد الدقيق (now_unix == exp + leeway_secs) وفق RFC 7519 §4.1.4
-    let mut exact_exp_policy = policy.clone();
+    let mut exact_exp_policy = policy;
     exact_exp_policy.now_unix = claims.exp + exact_exp_policy.leeway_secs;
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &exact_exp_policy),
@@ -174,7 +173,7 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     );
 
     // التحقق من الحد الدقيق مع هامش سماح غير صفري (leeway_secs = 5)
-    let mut leeway_policy = policy.clone();
+    let mut leeway_policy = policy;
     leeway_policy.leeway_secs = 5;
     leeway_policy.now_unix = claims.exp + leeway_policy.leeway_secs - 1;
     assert_eq!(
@@ -190,7 +189,7 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
         }))
     );
 
-    let mut expired_policy = policy.clone();
+    let mut expired_policy = policy;
     expired_policy.now_unix = 1_700_000_601;
     assert_eq!(
         validate_oidc_claims("state-abc-789", &claims, &expired_policy),
@@ -221,20 +220,39 @@ fn jwt_hs256_roundtrip_and_attack_rejections() {
     let verified = verify_jwt_hs256(token.as_str(), &key, &policy).unwrap();
     assert_eq!(verified, claims);
 
-    // 1. رفض alg: none حتى لو وُقّع بمفتاح أو أُرسل بتوقيع شكلي
+    // 1. رفض alg: none: الرمز المزوّر/غير الموقَّع يُرفض بأولوية MAC قبل تحليل الترويسة،
+    // بينما الرمز الموقَّع بوسم HMAC صالح وترويسة alg: none يُرفض بـ AlgNoneForbidden.
     let none_header = token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT"}"#);
     let payload_b64 = token_primitives::base64url_encode(&serde_json::to_vec(&claims).unwrap());
     let none_token = format!("{none_header}.{payload_b64}.sig");
     assert_eq!(
         verify_jwt_hs256(&none_token, &key, &policy),
+        Err(JwtError::InvalidSignature)
+    );
+    let none_signing_input = format!("{none_header}.{payload_b64}");
+    let none_mac = token_primitives::base64url_encode(
+        token_primitives::compute_hs256_mac(&key, none_signing_input.as_bytes()).as_slice(),
+    );
+    let signed_none_token = format!("{none_signing_input}.{none_mac}");
+    assert_eq!(
+        verify_jwt_hs256(&signed_none_token, &key, &policy),
         Err(JwtError::AlgNoneForbidden("none".to_string()))
     );
 
-    // 2. رفض خوارزمية مغايرة (RS256)
+    // 2. رفض خوارزمية مغايرة (RS256): المزوّر يُرفض بـ InvalidSignature والموقَّع بـ DisallowedAlgorithm
     let rs256_header = token_primitives::base64url_encode(br#"{"alg":"RS256","typ":"JWT"}"#);
     let rs256_token = format!("{rs256_header}.{payload_b64}.sig");
     assert_eq!(
         verify_jwt_hs256(&rs256_token, &key, &policy),
+        Err(JwtError::InvalidSignature)
+    );
+    let rs256_signing_input = format!("{rs256_header}.{payload_b64}");
+    let rs256_mac = token_primitives::base64url_encode(
+        token_primitives::compute_hs256_mac(&key, rs256_signing_input.as_bytes()).as_slice(),
+    );
+    let signed_rs256_token = format!("{rs256_signing_input}.{rs256_mac}");
+    assert_eq!(
+        verify_jwt_hs256(&signed_rs256_token, &key, &policy),
         Err(JwtError::DisallowedAlgorithm("RS256".to_string()))
     );
 
@@ -1159,16 +1177,15 @@ fn rfc7519_multi_audience_jwt_and_oidc_azp_validation() {
         exp: 1_700_000_600,
         nbf: Some(1_700_000_000),
     };
-    let oidc_policy = OidcValidationPolicy {
-        expected_state: "state-ok".to_string(),
-        expected_nonce: "nonce-xyz".to_string(),
-        expected_iss: "https://idp.example.test".to_string(),
-        expected_aud: "client-web".to_string(),
-        expected_azp: None,
-        now_unix: 1_700_000_100,
-        leeway_secs: 0,
-        max_ttl_secs: 3_600,
-    };
+    let oidc_policy = OidcValidationPolicy::strict(
+        "state-ok",
+        "nonce-xyz",
+        "https://idp.example.test",
+        "client-web",
+        1_700_000_100,
+        0,
+        3_600,
+    );
     assert_eq!(
         validate_oidc_claims("state-ok", &oidc_claims, &oidc_policy),
         Ok(())
@@ -1428,16 +1445,15 @@ async fn jwks_verifier_refresh_is_cancel_safe_and_does_not_lock_out_cooldown() {
 #[test]
 fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
     let now = 1_700_000_100;
-    let oidc_policy = OidcValidationPolicy {
-        expected_state: "state-iat".to_string(),
-        expected_nonce: "nonce-iat".to_string(),
-        expected_iss: "https://idp.example.test".to_string(),
-        expected_aud: "client-web".to_string(),
-        expected_azp: None,
-        now_unix: now,
-        leeway_secs: 5,
-        max_ttl_secs: 900,
-    };
+    let oidc_policy = OidcValidationPolicy::strict(
+        "state-iat",
+        "nonce-iat",
+        "https://idp.example.test",
+        "client-web",
+        now,
+        5,
+        900,
+    );
     let mut oidc_claims = OidcIdClaims {
         sub: "user-iat".to_string(),
         iss: "https://idp.example.test".to_string(),
@@ -1467,7 +1483,7 @@ fn oidc_rejects_future_iat_null_fields_and_inverted_windows() {
     let max_oidc_policy = OidcValidationPolicy {
         now_unix: u64::MAX - 5,
         leeway_secs: 10,
-        ..oidc_policy.clone()
+        ..oidc_policy
     };
     let max_oidc_claims = OidcIdClaims {
         iat: u64::MAX - 1,
