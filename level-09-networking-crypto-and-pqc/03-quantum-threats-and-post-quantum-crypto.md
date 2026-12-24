@@ -173,11 +173,13 @@
 
 ## مثال عملي متدرّج: تصفير الأسرار وبناء مُجمِّع المفاتيح الهجين
 
-نبني المُجمِّع الهجين على أربع خطوات قصيرة مترابطة: أولًا دالة تصفير عامة واحدة للذاكرة (`zeroize_slice` + `ZeroizingBuffer` + `zeroize_vec`) بلا تكرار، ثم تأطير مدخلات المُجمِّع بـ `KemSuite` و`MlKem768Ciphertext<'a>`، ثم دالة `SHA-256` حتمية (FIPS 180-4)، وأخيرًا التطبيق الإنتاجي فوق `ml-kem` و`Hmac<Sha256>`.
+نبني المُجمِّع الهجين على أربع خطوات قصيرة مترابطة: أولًا تصفير المكدّس وكامل سعة `Vec<u8>` بدالة عامة واحدة (`zeroize_slice` + `ZeroizingBuffer` + `zeroize_vec`)، ثم تأطير مدخلات المُجمِّع بـ `KemSuite` و `MlKem768Ciphertext<'a>`، ثم فصل النطاق وتجزئة نص المصافحة عبر `Hmac<Sha256>`، وأخيرًا التطبيق الإنتاجي فوق `ml-kem` و `subtle` و `Hmac<Sha256>`.
 
-### 1. تصفير المكدّس وكامل سعة `Vec<u8>` (`0..capacity`) بدالة عامة واحدة
+### 1. تصفير المكدّس وكامل سعة `Vec<u8>` (`0..capacity`)
 
-إذا مسحت مصفوفة سرّية بكتابة عادية قبل خروجها من النطاق، يحق للمُحسِّن حذف التصفير كعملية ميّتة (**Dead Store Elimination**). لذلك نبدأ ببناء دالة تصفير عامة واحدة `zeroize_slice<T: Default>` تعتمد `ptr::write_volatile` وحاجز المترجم `compiler_fence(Ordering::SeqCst)` لإجبار المترجم على تنفيذ المسح الفعلي:
+#### أ) تصفير شريحة المكدّس دون حذفٍ من المُحسِّن (`zeroize_slice`)
+
+إذا مسحت مصفوفة سرّية بكتابة عادية قبل خروجها من النطاق، يحق للمُحسِّن حذف التصفير كعملية ميّتة (**Dead Store Elimination**). لذلك نبني دالة تصفير عامة واحدة `zeroize_slice<T: Default>` تعتمد `ptr::write_volatile` وحاجز المترجم `compiler_fence(Ordering::SeqCst)` لإجبار المترجم على تنفيذ المسح الفعلي:
 
 ```rust
 use std::ptr;
@@ -196,23 +198,25 @@ zeroize_slice(&mut shared_secret);
 assert_eq!(shared_secret, [0u8; 32]);
 ```
 
-أما مع `Vec<u8>` فإن التكرار على `&mut vec` يمسح النطاق النشط `0..len` فقط ويترك **السعة الاحتياطية (`len..capacity`)** محتفظةً ببقايا الأسرار بعد `truncate` أو `clear`. لذلك نُغلّف مصفوفة المكدّس بغلاف RAII (`ZeroizingBuffer` مع `Drop`) ونُوسّع طول `Vec<u8>` إلى `capacity()` قبل التصفير داخل `zeroize_vec` (وفي الإنتاج نستخدم `Zeroizing<Vec<u8>>`):
+#### ب) تغليف المكدّس بـ `Drop` وتصفير كامل سعة `Vec<u8>` (`0..capacity`)
+
+مع `Vec<u8>` يمسح التكرار على `&mut vec` النطاق النشط `0..len` فقط، ويترك **السعة الاحتياطية (`len..capacity`)** محتفظةً ببقايا الأسرار بعد `truncate` أو `clear`.
+
+لذلك نُوسّع طول `Vec<u8>` إلى `capacity()` أولًا قبل التصفير المتطاير داخل `zeroize_vec` ثم نستدعي `clear()`.
+
+أما مصفوفات المكدّس الثابتة فنُغلّفها بـ RAII (`ZeroizingBuffer` مع `Drop`) ليعمل المسح تلقائيًا عند خروج المتغيّر من النطاق، وفي الإنتاج نستعيض عن ذلك مباشرةً بـ `Zeroizing<Vec<u8>>`:
 
 ```rust
 use std::ptr;
 use std::sync::atomic::{Ordering, compiler_fence};
 
-fn zeroize_slice<T: Default>(slice: &mut [T]) {
-    for item in slice {
-        // SAFETY: `item` مرجع حصري لعنصر مهيّأ؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
-        unsafe { ptr::write_volatile(item, T::default()); }
-    }
-    compiler_fence(Ordering::SeqCst);
-}
-
 fn zeroize_vec(buf: &mut Vec<u8>) {
     buf.resize(buf.capacity(), 0);
-    zeroize_slice(buf.as_mut_slice());
+    for b in buf.as_mut_slice() {
+        // SAFETY: `b` مرجع حصري لبايت مهيّأ داخل كامل السعة `0..capacity`.
+        unsafe { ptr::write_volatile(b, 0); }
+    }
+    compiler_fence(Ordering::SeqCst);
     buf.clear();
 }
 
@@ -220,7 +224,11 @@ struct ZeroizingBuffer([u8; 64]);
 
 impl Drop for ZeroizingBuffer {
     fn drop(&mut self) {
-        zeroize_slice(&mut self.0);
+        for b in &mut self.0 {
+            // SAFETY: `b` مرجع حصري لبايت مهيّأ داخل المصفوفة.
+            unsafe { ptr::write_volatile(b, 0); }
+        }
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
@@ -277,61 +285,35 @@ let t2 = build_hybrid_transcript(KemSuite::X25519MlKem768, &[0x11; 32], &[0x22; 
 assert_ne!(t1, t2);
 ```
 
-### 3. تجزئة السياق الهجين بـ `SHA-256` الحتمي (FIPS 180-4)
+### 3. فصل النطاق وتجزئة نص المصافحة عبر `Hmac<Sha256>` (لا تكتب SHA-256 يدويًا)
 
-للاختبار التعليمي بـ `std` فقط نستخدم دالة `sha256` حتمية (مُتحقَّقة بمتجه NIST لـ `"abc"`) بدل DefaultHasher غير التشفيري؛ لاحظ أن `out.chunks_exact_mut(4).zip(h)` يجزّئ مصفوفة الخرج `[u8; 32]` إلى 8 شرائح رباعية لكتابة كلمات الحالة الثماني بترتيب Big-Endian بلا فحص حدود متكرر (وتجد النسخة الإنتاجية الكاملة في [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs)):
+لا تكتب دالة `SHA-256` يدويًا في الإنتاج ولا حتى في النماذج الأولية؛ بل اعتمد الحزم المدقَّقة **`hmac` (`0.13`) + `sha2` (`0.11`) + `zeroize` (`1.9`)** لبناء **`HKDF-SHA256`** مع تصفير `PRK` عند `Drop` (بدلًا من `hkdf 0.12` غير المتوافقة مع `digest 0.11` والتي تُبقي `PRK` بلا تصفير).
+
+الجوهر الهندسي هنا هو **فصل النطاق (`Domain Separation`)**: تمرير وسم بروتوكول فريد (`domain_label`) كملحٍ في `Hmac<Sha256>` ثم ضخّ نص المصافحة المؤطَّر بالطول، بحيث يُنتج أي تغيير في الإصدار أو سياق الجلسة بصمةً تشفيرية مستقلة تمامًا (انظر التنفيذ المختبَر في [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs)):
 
 ```rust
-fn sha256(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data); msg.push(0x80);
-    while (msg.len() % 64) != 56 { msg.push(0); }
-    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
-    for block in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for (i, c) in block.chunks_exact(4).enumerate() { w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]); }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let t1 = hh.wrapping_add(s1).wrapping_add((e & f) ^ ((!e) & g)).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let t2 = s0.wrapping_add((a & b) ^ (a & c) ^ (b & c));
-            hh = g; g = f; f = e; e = d.wrapping_add(t1);
-            d = c; c = b; b = a; a = t1.wrapping_add(t2);
-        }
-        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) { *dst = dst.wrapping_add(add); }
+// [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize (1.9)]
+use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+fn hash_domain_separated_transcript(
+    domain_label: &[u8],
+    transcript_fields: &[&[u8]],
+) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+    if domain_label.is_empty() {
+        return Err("domain label must not be empty");
     }
-    let mut out = [0u8; 32];
-    for (chunk, word) in out.chunks_exact_mut(4).zip(h) { chunk.copy_from_slice(&word.to_be_bytes()); }
-    out
+    let mut digest = Zeroizing::new([0u8; 32]);
+    let mut mac = Hmac::<Sha256>::new_from_slice(domain_label).expect("HMAC accepts any key length");
+    for field in transcript_fields {
+        mac.update(&(field.len() as u64).to_be_bytes());
+        mac.update(field);
+    }
+    FixedOutput::finalize_into(mac, (&mut *digest).into());
+    Ok(digest)
 }
-
-let nist_abc = [
-    0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
-    0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
-];
-assert_eq!(sha256(b"abc"), nist_abc);
-assert_ne!(sha256(b"tls13-hybrid-v1"), sha256(b"tls13-hybrid-v2"));
-println!("hybrid SHA-256 verified (32 bytes)"); // hybrid SHA-256 verified (32 bytes)
 ```
-
-> **ملاحظة إنتاجية حاسمة:** في الإنتاج لا تكتب SHA-256 يدويًا، بل اعتمد الحزم المدقَّقة **`hmac` (`0.13`) + `sha2` (`0.11`) + `zeroize` (`1.9`)** لبناء **`HKDF-SHA256`** مع تصفير مفتاح الاستخلاص PRK (بدلًا من `hkdf 0.12` غير المتوافقة مع `digest 0.11` والتي تُبقي PRK بلا تصفير عند `Drop`) كما هو مختبَر في [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs).
 
 ### 4. تبادل مفاتيح هجين إنتاجي (`X25519 + ML-KEM-768` + `HKDF-SHA256` بترتيب أدوار ثابت)
 
@@ -340,22 +322,39 @@ println!("hybrid SHA-256 verified (32 bytes)"); // hybrid SHA-256 verified (32 b
 - **تثبيت الأدوار غير التبديلي (`ct_X || pk_X`):** نضع `ROLE_PINNED_EXPAND_TAG` ثم `suite_id` (`u16` Big-Endian) ثم مفتاح المبادر (`ct_X`) قبل مفتاح المستجيب (`pk_X`) ثم `ct` ثم `transcript_context`؛ لو استخدمنا الترتيب النسبي (`peer || our`) لعكس كل طرف الموقعين واشتقّ مفتاحًا مختلفًا.
 - **منع خلط المجموعات وقت الترجمة في [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و[`src/pqc/p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs):** تقرأ `derive_hybrid_session_key_with_roles` معرّف المجموعة مباشرةً من `HybridKeyBinding` (`X25519MlKem768` أو `SecP256r1MlKem768`) وتتحقق من تأطير SEC1 وعضوية نقطة `NIST P-256` (بحسابات حقل ثابتة الزمن في `p256_field.rs`) وطول `MlKem768Ciphertext` (`1088` بايت) قبل الوصول إلى `HKDF-Expand`.
 
-**الخطوة 4أ: تغليف `ML-KEM-768` واستخلاص `PRK` (`HKDF-Extract`) مع تصفير `IKM`:**
+**الخطوة 4أ: تغليف `ML-KEM-768` وفحص RFC 7748 والمقارنة ثابتة الزمن واستخلاص `PRK`:**
+
+قبل اشتقاق `PRK` نفرض قيدين تشفيريين لا يقبلان التنازل: (1) مقارنة `sender_ss` و `receiver_ss` عبر **`subtle::ConstantTimeEq`** (لا `assert_eq!` أبدًا على أسرار)، و (2) **رفض مدخلات `X25519` الصفرية بالكامل وفق RFC 7748** عبر `ct_eq(&[0u8; 32])` على السرّ المشترك والمفتاحين العامّين لمنع نقاط الرتبة الصغيرة:
 
 ```rust
-// [خارجي: يتطلب ml-kem (0.3 مع getrandom و zeroize) و x25519-dalek و hmac (0.13) و sha2 (0.11) و zeroize (1.9)]
+// [خارجي: يتطلب ml-kem (0.3 مع getrandom و zeroize) و x25519-dalek و hmac (0.13) و sha2 (0.11) و subtle و zeroize (1.9)]
 use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
 use sha2::Sha256;
-use x25519_dalek::SharedSecret;
+use subtle::ConstantTimeEq;
+use x25519_dalek::{PublicKey, SharedSecret};
 use zeroize::Zeroizing;
 
-fn extract_hybrid_prk(x25519_shared: &SharedSecret) -> (Vec<u8>, Zeroizing<[u8; 32]>) {
+fn extract_hybrid_prk(
+    x25519_shared: &SharedSecret,
+    initiator_pk: &PublicKey,
+    responder_pk: &PublicKey,
+) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
+    let zero = [0u8; 32];
+    let any_zero = x25519_shared.as_bytes().ct_eq(&zero)
+        | initiator_pk.as_bytes().ct_eq(&zero)
+        | responder_pk.as_bytes().ct_eq(&zero);
+    if bool::from(any_zero) {
+        return Err("all-zero X25519 input rejected (RFC 7748)");
+    }
+
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
     let sender_ss = Zeroizing::new(sender_ss); // SharedKey يطبّق Zeroize دون ZeroizeOnDrop
     let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
-    assert_eq!(sender_ss.as_slice(), receiver_ss.as_slice());
+    if !bool::from(sender_ss.as_slice().ct_eq(receiver_ss.as_slice())) {
+        return Err("ML-KEM-768 decapsulation mismatch");
+    }
 
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(x25519_shared.as_bytes());
@@ -365,11 +364,13 @@ fn extract_hybrid_prk(x25519_shared: &SharedSecret) -> (Vec<u8>, Zeroizing<[u8; 
     let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
     extract.update(&ikm[..]);
     FixedOutput::finalize_into(extract, (&mut *prk).into());
-    (ct.as_slice().to_vec(), prk)
+    Ok((ct.as_slice().to_vec(), prk))
 }
 ```
 
-**الخطوة 4ب: توسيع مفتاح الجلسة (`HKDF-Expand`) بترتيب الأدوار الثابت (`ct_X || pk_X`):**
+**الخطوة 4ب: توسيع مفتاح الجلسة (`HKDF-Expand`) بـ `MlKem768Ciphertext<'_>` ورفض السياق الفارغ:**
+
+لإغلاق باب تمرير شرائح `&[u8]` خام غير مفحوصة الطول، تقبل `expand_role_pinned_session_key` غلاف النوع **`MlKem768Ciphertext<'_>`** من الخطوة 2 وترفض أي `transcript_context` فارغ فورًا قبل استدعاء `Hmac<Sha256>`:
 
 ```rust
 // [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و x25519-dalek و zeroize (1.9)]
@@ -382,21 +383,29 @@ fn expand_role_pinned_session_key(
     prk: &Zeroizing<[u8; 32]>,
     initiator_pk: &PublicKey,
     responder_pk: &PublicKey,
-    mlkem_ct: &[u8],
+    mlkem_ct: MlKem768Ciphertext<'_>,
     transcript_context: &[u8],
-) -> Zeroizing<[u8; 32]> {
+) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+    if transcript_context.is_empty() {
+        return Err("transcript_context must not be empty");
+    }
     const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
     let mut session_key = Zeroizing::new([0u8; 32]);
     let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
     expand.update(ROLE_PINNED_EXPAND_TAG);
     expand.update(&0x11ECu16.to_be_bytes()); // SuiteId::X25519MlKem768
-    for field in [initiator_pk.as_bytes().as_slice(), responder_pk.as_bytes().as_slice(), mlkem_ct, transcript_context] {
+    for field in [
+        initiator_pk.as_bytes().as_slice(),
+        responder_pk.as_bytes().as_slice(),
+        mlkem_ct.as_bytes().as_slice(),
+        transcript_context,
+    ] {
         expand.update(&(field.len() as u64).to_be_bytes());
         expand.update(field);
     }
     expand.update(&[0x01u8]);
     FixedOutput::finalize_into(expand, (&mut *session_key).into());
-    session_key
+    Ok(session_key)
 }
 ```
 
@@ -429,17 +438,23 @@ fn sign_and_verify_ml_dsa_65() {
   - راجع توقيع `ML-DSA-65` (FIPS 204) مع عزل السياق في [`src/pqc/ml_dsa.rs`](../examples/level-09-crypto-pqc/src/pqc/ml_dsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` (ربط وسم المجموعة والسرَّين الكلاسيكي والكمّي والنص المشفّر بالأطوال بلا غموض لصق)، و`fips_param_sizes` (أحجام NIST FIPS 203/204/205)، و`hybrid_x25519_mlkem768_fits_mtu` (`checked_add`) بصفر تبعيات في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
-### خطأ قريب (Near-Miss)
+### خطأ قريب (Near-Miss): خلط سرّ `X25519` مع سرّ `ML-KEM-768` أو تمرير نص مشفّر خام
 
 ```rust
-// ❌ تمرير سر بطول خاطئ إلى دالة تشترط طولًا ثابتًا (32 بايت) للمفتاح المشترك
-fn derive_session(secret: &[u8; 32]) -> u8 { secret[0] }
+// ❌ محاولة تبديل موضعَي سرّ X25519 وسرّ ML-KEM-768 (كلاهما 32 بايت!) تفشل وقت الترجمة بفضل Newtypes
+struct X25519Shared([u8; 32]);
+struct MlKem768Shared([u8; 32]);
 
-let truncated_key = [0u8; 16]; // 128-bit فقط (غير كافٍ ضد خوارزمية غروفر!)
-let _ = derive_session(&truncated_key); // خطأ ترجمة E0308: expected `[u8; 32]`, found `[u8; 16]`
+fn combine_hybrid(_classical: &X25519Shared, _pqc: &MlKem768Shared) -> u8 {
+    0
+}
+
+let x25519_ss = X25519Shared([0x11; 32]);
+let mlkem_ss = MlKem768Shared([0x22; 32]);
+let _ = combine_hybrid(&mlkem_ss, &x25519_ss); // خطأ ترجمة E0308: expected `&X25519Shared`, found `&MlKem768Shared`
 ```
 
-**لماذا يفشل؟** نظام الأنواع الثابت (`[u8; 32]`) يمنع تمرير مفتاح مقصوص (128-bit) مكان مفتاح 256-bit؛ وهذه القاعدة أساسية ضد **غروفر** الذي يُخفض أمان 128-bit إلى 64-bit فقط!
+**لماذا يفشل (وهي ميزة معمارية في PQC)؟** يحمل سرّ `X25519` وسرّ `ML-KEM-768` الطول نفسه تمامًا (`32` بايت)؛ لو استقبلهما المُجمِّع الهجين كـ `&[u8; 32]` خام فسيُترجَم عكسُهما صمتًا ويُنتج مفاتيح جلسة غير متطابقة بين العميل والخادم (أو يكسر فصل الأدوار). تغليف كل بدائية في `Newtype` مستقل يحوّل هذا الخطأ الصامت إلى خطأ ترجمة فوري (`E0308`).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -481,7 +496,7 @@ println!(
 1. `fn is_quantum_safe(&self) -> bool` تعيد `true` فقط عند نجاح `mlkem_ok` وتطابق `suite_id == 0x11EC`.
 2. `fn accept(&self) -> Result<(), &'static str>` ترفض أي تخفيض (`Downgrade`) إذا كان `require_pqc == true` وفشل المكوّن الكمّي، وتشترط نجاح كليهما لقبول المصافحة الهجينة الكاملة.
 
-تحقق من الحالات الأربع (فشل الكل، كلاسيكي فقط مع `require_pqc = true`، كمّي فقط، وهجين كامل) في `main`.
+تحقق من الحالات الأربع (فشل الكل، كلاسيكي فقط مع `require_pqc = true`، كمّي فقط، وهجين كامل).
 
 <details>
 <summary>الحل المقترح</summary>

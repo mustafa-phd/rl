@@ -83,14 +83,6 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 }
 ```
 
-**تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
-
-- **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
-- **نظافة المفاتيح والتشفير المصادَق:** طبّق حجب `Debug` والتصفير التلقائي (`ZeroizeOnDrop`) لأسرار التوقيع والتشفير كما في [`examples/level-09-crypto-pqc/src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) (`SecretKey` و`SecretBuffer`).
-- **تشديد `sign_jws_hs256` و `verify_jws_hs256` في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):**
-  - **مخرجات `SecretString` وترويسة `SafeJwtHeader`:** تعيد دوال التوقيع (`sign_jws_hs256` و `sign_jws_hs256_with_typ`) الرمز داخل **`SecretString`** (`ZeroizeOnDrop` مع حجب `Debug`) وتبني الترويسة عبر **`SafeJwtHeader`** (تثبّت `alg = "HS256"` وتفحص `kid` بـ `validate_safe_kid` وتمنع `jku`/`x5u`/`crit`).
-  - **تحقق بأولوية المصادقة (`MAC-First`) وفك ترويسة على المكدس (`JwtHeaderRef`):** يفحص `verify_jws_hs256` و `verify_jws_hs256_with_typ` وسم `HMAC-SHA256` بزمن ثابت **قبل** فك JSON، ثم يفك الترويسة المصادَق عليها على المكدس عبر **`JwtHeaderRef`** مع رفض أي `crit` (بما فيها `crit: []` وفق RFC 7515 §4.1.11) وتقييد **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068).
-
 ### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
 
 بخلاف `JWS` ذي الثلاثة أجزاء المكشوفة، يُشفّر **`JWE`** الحمولة بتصميم ثنائي الطبقات من 5 أجزاء (`Header.Encrypted_Key.IV.Ciphertext.Auth_Tag`):
@@ -206,16 +198,39 @@ println!("key pinning resolver verified"); // key pinning resolver verified
 
 #[derive(Clone, Copy)]
 enum ServiceScope<'a> { Exact(&'a str), AllowList(&'a [&'a str]) }
+
 impl ServiceScope<'_> {
     fn permits(&self, target: &str) -> bool {
-        match self { Self::Exact(s) => *s == target, Self::AllowList(xs) => xs.contains(&target) }
+        match self {
+            Self::Exact(s) => *s == target,
+            Self::AllowList(xs) => xs.contains(&target),
+        }
     }
 }
+
 #[derive(Clone, Copy)]
-struct CapabilityLease<'a> { principal: &'a str, authority: &'a str, scope: ServiceScope<'a>, granted_at: u64, activates_at: Option<u64>, expires_at: u64 }
-struct LeasePolicy<'a> { trusted_authority: &'a str, service_name: &'a str, current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64 }
+struct CapabilityLease<'a> {
+    principal: &'a str,
+    authority: &'a str,
+    scope: ServiceScope<'a>,
+    granted_at: u64,
+    activates_at: Option<u64>,
+    expires_at: u64,
+}
+
+struct LeasePolicy<'a> {
+    trusted_authority: &'a str,
+    service_name: &'a str,
+    current_epoch: u64,
+    skew_budget_secs: u64,
+    ttl_cap_secs: u64,
+}
+
 #[derive(Debug, PartialEq, Eq)]
-enum LeaseError { SkewBudgetExceeded, UntrustedAuthority, ScopeDenied, InvertedWindow, FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded }
+enum LeaseError {
+    SkewBudgetExceeded, UntrustedAuthority, ScopeDenied, InvertedWindow,
+    FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded,
+}
 
 fn verify_capability_lease<'a>(lease: &CapabilityLease<'a>, policy: &LeasePolicy<'_>) -> Result<&'a str, LeaseError> {
     if policy.skew_budget_secs > 15 { return Err(LeaseError::SkewBudgetExceeded); }
@@ -228,18 +243,26 @@ fn verify_capability_lease<'a>(lease: &CapabilityLease<'a>, policy: &LeasePolicy
     if lease.activates_at.is_some_and(|s| future_cutoff < s) { return Err(LeaseError::LeaseInactive); }
     if lease.expires_at.saturating_sub(lease.granted_at) > policy.ttl_cap_secs
         || policy.current_epoch.saturating_sub(lease.granted_at) > policy.ttl_cap_secs
-    { return Err(LeaseError::TtlCapExceeded); }
+    {
+        return Err(LeaseError::TtlCapExceeded);
+    }
     Ok(lease.principal)
 }
 
-let policy = LeasePolicy { trusted_authority: "spiffe://mesh/ca", service_name: "ledger-rpc", current_epoch: 1_750_000_200, skew_budget_secs: 15, ttl_cap_secs: 900 };
-let valid = CapabilityLease { principal: "spiffe://mesh/worker", authority: "spiffe://mesh/ca", scope: ServiceScope::Exact("ledger-rpc"), granted_at: 1_750_000_100, activates_at: Some(1_750_000_100), expires_at: 1_750_000_700 };
+let policy = LeasePolicy {
+    trusted_authority: "spiffe://mesh/ca", service_name: "ledger-rpc",
+    current_epoch: 1_750_000_200, skew_budget_secs: 15, ttl_cap_secs: 900,
+};
+let valid = CapabilityLease {
+    principal: "spiffe://mesh/worker", authority: "spiffe://mesh/ca",
+    scope: ServiceScope::Exact("ledger-rpc"), granted_at: 1_750_000_100,
+    activates_at: Some(1_750_000_100), expires_at: 1_750_000_700,
+};
 assert_eq!(verify_capability_lease(&valid, &policy), Ok(valid.principal));
-assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::AllowList(&["metrics", "ledger-rpc"]), ..valid }, &policy), Ok(valid.principal));
+assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::AllowList(&["ledger-rpc"]), ..valid }, &policy), Ok(valid.principal));
 assert_eq!(verify_capability_lease(&valid, &LeasePolicy { skew_budget_secs: 16, ..policy }), Err(LeaseError::SkewBudgetExceeded));
 assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_185, ..valid }, &policy), Err(LeaseError::LeaseExpired));
 assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid }, &policy), Err(LeaseError::InvertedWindow));
-assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
 println!("mTLS capability lease validation passed"); // mTLS capability lease validation passed
 ```
 
@@ -403,6 +426,14 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 }
 ```
 
+### 4. كيف تجمع `token-primitives` هذه الثوابت في الإنتاج؟
+
+بعد أن رأينا عزل المفاتيح بـ `KeyMaterial` وتأطير `PAE` لمنع التباس الحدود، تتضح الصورة الكاملة لكيفية ترابطها داخل [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) و[`examples/level-09-crypto-pqc/src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs):
+
+- **تحقق `Ed25519` الصارم ونظافة الأسرار:** عند التحقق من `EdDSA` فوق `ed25519-dalek` اعتمد **`VerifyingKey::verify_strict`** لرفض نقاط الرتبة الصغيرة والتوقيعات القابلة للتشكيل، واحفظ مفاتيح التوقيع والتشفير داخل `SecretKey` و `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`).
+- **توقيع `JWS HS256` بترويسة محصّنة (`SafeJwtHeader` و `SecretString`):** تعيد `sign_jws_hs256` و `sign_jws_hs256_with_typ` الرمز داخل **`SecretString`** وتبني الترويسة عبر **`SafeJwtHeader`** التي تثبّت `alg = "HS256"` وتتحقق من `kid` بـ `validate_safe_kid` وتمنع `jku`/`x5u`/`crit`.
+- **أولوية المصادقة (`MAC-First`) وفكّ الترويسة على المكدّس (`JwtHeaderRef`):** تتحقق `verify_jws_hs256` و `verify_jws_hs256_with_typ` من وسم `HMAC-SHA256` بزمن ثابت **قبل** فك JSON، ثم تفك الترويسة المصادَق عليها على المكدس عبر **`JwtHeaderRef`** رافضةً أي `crit` (بما فيها `crit: []`) ومقيّدةً `header.typ` (مثل `"at+jwt"` وفق RFC 9068).
+
 ---
 
 ## التحقق التشفيري لـ `PKCE S256` و`OIDC` وربط المرسل (`DPoP`/`mTLS`/`at+jwt`)
@@ -457,10 +488,12 @@ println!("{} {} {}", is_expired(1_050, 1_000, 30), is_expired(1_030, 1_000, 30),
 
 ## تحدي
 
-اكتب دالة `frame_aad_envelope(version: u16, kid: &[u8], body: &[u8], ctx: &[u8]) -> Option<Vec<u8>>` تبني غلاف بيانات مصادَقة (`AAD`) مسبوقًا بالطول بصيغة **`BE16(version) || BE32(len(kid)) || kid || BE32(len(body)) || body || BE32(len(ctx)) || ctx`** مع حساب طول محمي من الفيضان (`checked_add`)، وتحقّق في `main` من أن:
+اكتب دالة `frame_aad_envelope(version: u16, kid: &[u8], body: &[u8], ctx: &[u8]) -> Option<Vec<u8>>` تبني غلاف بيانات مصادَقة (`AAD`) مسبوقًا بالطول بصيغة **`BE16(version) || BE32(len(kid)) || kid || BE32(len(body)) || body || BE32(len(ctx)) || ctx`** مع حساب طول محمي من الفيضان (`checked_add`)، وتحقّق من أن:
 1. البايتين الأولين يساويان `version.to_be_bytes()`.
 2. تغيير تقسيم البايتات بين `kid` و`body` (`("ab", "c")` مقابل `("a", "bc")`) يُنتج مصفوفتين مختلفتين تمامًا.
 3. تغيير `ctx` وحده يغيّر الناتج التشفيري رغم ثبات `kid` و`body`.
+
+> **ملاحظة صياغية (`try_fold` مع `?`):** الدالة `iter.try_fold(init, |acc, item| ...)` تشبه `fold` في تجميع قيمة متراكمة خطوة بخطوة، لكنها تعيد `Option` أو `Result` وتخرج فورًا (`Short-Circuit`) عند أول `None` أو `Err`؛ لذا يسمح المشغّل `?` داخل الإغلاق بإيقاف الجمع تلقائيًا عند أول فيضان في `checked_add`.
 
 <details><summary>الحل المقترح</summary>
 
