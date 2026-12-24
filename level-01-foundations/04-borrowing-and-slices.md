@@ -2,7 +2,7 @@
 
 الاستعارة تمنحك وصولًا مؤقتًا لقيمة **دون نقل ملكيتها** وفق قانون واحد حاسم — **التشارك ينفي القابلية للتعديل (Aliasing XOR Mutability)**: في أي لحظة يمكنك امتلاك **أي عدد من المراجع للقراءة (`&T`)** أو **مرجع واحد حصري للتعديل (`&mut T`)** — وليس الاثنين معًا؛ وهذا القانون لا يمنع ثغرات الذاكرة فحسب، بل يمنح المترجم ضمان **`noalias`** (وفق حدود `Unpin` لـ `&mut T` و `Freeze`/`UnsafeCell` لـ `&T`) لتوليد شيفرة آلية فائقة السرعة.
 
-**خريطة الدرس:** نبدأ بالمثال العملي للاستعارة والشرائح، ثم نقارن المؤشر النحيف بالعريض، ونشرح تقسيم الاستعارات (`split_at_mut`) وإعادة الاستعارة والاستعارات ثنائية الطور، ونختم بشروط تحسين `noalias` في LLVM.
+**خريطة الدرس:** نبدأ بالمثال العملي للاستعارة المشتركة والحصرية والتكرار بالمراجع (`&`/`&mut` و`*p`) والشرائح، ثم نقارن المؤشر النحيف بالعريض، ونشرح تقسيم الاستعارات (`split_at_mut`) وإعادة الاستعارة والاستعارات ثنائية الطور، ونختم بشروط تحسين `noalias` في LLVM.
 
 ## مخطط الاستعارة والشريحة: التشارك مقابل الحصرية والمؤشر العريض
 
@@ -57,7 +57,35 @@ fn main() {
 }
 ```
 
-### 3. الشرائح النصية صفرية النسخ (`&str`)
+### 3. التكرار بالاستعارة (`for x in &items` و `for x in &mut items` وفكّ المرجع `*p`)
+
+في [الدرس 1.2](02-functions-and-control-flow.md) مررنا على المصفوفات بالقيمة أو بالفهارس. الآن بعدما تعلّمت الاستعارة، يمكنك المرور على أي مصفوفة أو `Vec` **دون نقل ملكيتها أو نسخها** عبر تمرير مرجع إلى حلقة `for`:
+
+| صيغة الحلقة | ما يستدعيه المترجم (`IntoIterator`) | نوع العنصر `x` | متى تستخدمها؟ |
+| --- | --- | --- | --- |
+| **`for x in items`** | `items.into_iter()` | قيمة مملوكة (`T`) | استهلاك المجموعة أو قراءة مصفوفة `Copy` بالقيمة |
+| **`for x in &items`** | `(&items).into_iter()` | مرجع قراءة (`&T`) | القراءة والفحص دون نسخ أو استهلاك المجموعة (الأكثر شيوعًا) |
+| **`for x in &mut items`** | `(&mut items).into_iter()` | مرجع تعديل (`&mut T`) | تعديل عناصر المجموعة في موقعها دون تخصيص جديد |
+
+وللوصول إلى القيمة التي يشير إليها المرجع `p` (سواء للمقارنة أو للتعديل في المكان)، نستخدم عامل **فكّ المرجع (`*`)** قبل اسمه مثل `*p += 1;` — أي «اتبع المرجع وعدّل القيمة الفعلية في ذاكرتها»:
+
+```rust
+let mut ports: [u16; 3] = [80, 443, 8080];
+let mut count = 0usize;
+for p in &ports {
+    if *p >= 443 {
+        count += 1;
+    }
+}
+for p in &mut ports {
+    *p += 1;
+}
+assert_eq!(count, 2);
+assert_eq!(ports, [81, 444, 8081]);
+println!("count={count}, ports={ports:?}");
+```
+
+### 4. الشرائح النصية صفرية النسخ (`&str`)
 
 لا تحتاج دائمًا إلى استعارة النص كاملًا؛ أحيانًا تريد «نافذة قراءة» تشير إلى جزء منه فقط دون نسخ أي بايت — وهذه هي **الشريحة (`&str`)**. كتابة `&str` في معاملات الدوال بدل `&String` تجعل دالتك تقبل `String` (عبر تطويع **`Deref Coercion`**) والشرائح والنصوص الحرفية معًا.
 
@@ -102,52 +130,47 @@ println!("{first}");      // لو سُمح به لأصبح first مؤشرًا م
 | **`&u8` / `&[u8; 4]`** | **8 بايت** (Thin Pointer) | `(ptr)` فقط | استعارة لنوع حجمه معلوم وقت الترجمة (`Sized`) |
 | **`&str`** | **16 بايت** (Fat Pointer) | `(ptr, len)` | شريحة مستعارة لـ UTF-8 صالح — **الأفضل لمعاملات الدوال النصية** |
 | **`&[u8]`** | **16 بايت** (Fat Pointer) | `(ptr, len)` | شريحة مستعارة لبايتات خام — البروتوكولات والملفات والبيانات الثنائية |
-| **`&dyn Trait`** | **16 بايت** (Fat Pointer) | **`(data_ptr, vtable_ptr)`** | استدعاء ديناميكي عبر جدول الدوال الافتراضية (`vtable`) للأنواع غير المعلومة وقت الترجمة |
 | **`String` / `Vec<u8>`** | **24 بايت** (Owned Header) | حقول `ptr` و `len` و `cap` *(بترتيب غير مضمون!)* | يملك مخزن Heap القابل للنمو — للتخزين القابل للتعديل أو داخل بنية بيانات |
 
-> **تحذير ABI وتخطيط الذاكرة:** تستخدم `String` و `Vec<T>` التخطيط الافتراضي **`#[repr(Rust)]`**، وهو **لا يضمن ترتيب الحقول الثلاثة (`ptr`, `len`, `cap`)** داخل الترويسة ذات الـ 24 بايت (قد يغيّر المترجم ترتيبها بين الإصدارات). لا تفترض أبدًا إزاحة ثابتة ولا تُجرِ `transmute` على `Vec`/`String`؛ استخدم الدوال الرسمية `as_ptr()` / `len()` / `capacity()` / `into_raw_parts()`.
+> **تحذير ABI وتخطيط الذاكرة:** تستخدم `String` و `Vec<T>` التخطيط الافتراضي **`#[repr(Rust)]`** الذي **لا يضمن ترتيب الحقول (`ptr`, `len`, `cap`)** داخل الـ 24 بايت؛ فلا تُجرِ `transmute` عليها واستخدم `as_ptr()`/`len()`/`capacity()`/`into_raw_parts()` (وسنرى في **1.5** مؤشرًا عريضًا آخر بـ 16 بايت عند دراسة السمات).
 
 ```rust
-use std::fmt::Display;
 use std::mem::size_of;
 
 fn main() {
-    let thin = size_of::<&u8>();             // 8 بايت على 64-بت: عنوان واحد فقط (ptr)
-    let str_slice = size_of::<&str>();       // 16 بايت على 64-بت: (ptr + len)
-    let byte_slice = size_of::<&[u8]>();     // 16 بايت على 64-بت: (ptr + len)
-    let trait_obj = size_of::<&dyn Display>(); // 16 بايت على 64-بت: (data_ptr + vtable_ptr)
-    let owned = size_of::<String>();         // 24 بايت على 64-بت: ترويسة (ptr, len, cap)
+    let thin = size_of::<&u8>();         // 8 بايت على 64-بت: عنوان واحد فقط (ptr)
+    let arr_ref = size_of::<&[u8; 4]>(); // 8 بايت: طول المصفوفة معلوم وقت الترجمة
+    let str_slice = size_of::<&str>();   // 16 بايت على 64-بت: (ptr + len)
+    let byte_slice = size_of::<&[u8]>(); // 16 بايت على 64-بت: (ptr + len)
+    let owned_str = size_of::<String>(); // 24 بايت على 64-بت: ترويسة (ptr, len, cap)
+    let owned_vec = size_of::<Vec<u8>>(); // 24 بايت على 64-بت: ترويسة (ptr, len, cap)
 
-    // الشرائح وكائنات السمات دائمًا ضعف حجم المؤشر النحيف، والمالك ثلاثة أضعافه
+    // الشرائح دائمًا ضعف حجم المؤشر النحيف، والمالكون على Heap ثلاثة أضعافه
+    assert_eq!(arr_ref, thin);
     assert_eq!(str_slice, 2 * thin);
     assert_eq!(byte_slice, 2 * thin);
-    assert_eq!(trait_obj, 2 * thin);
-    assert_eq!(owned, 3 * thin);
-    println!("&u8={thin}B, &str={str_slice}B, &[u8]={byte_slice}B, &dyn Display={trait_obj}B, String={owned}B");
+    assert_eq!(owned_str, 3 * thin);
+    assert_eq!(owned_vec, 3 * thin);
+    println!("&u8={thin}B, &str={str_slice}B, &[u8]={byte_slice}B, String={owned_str}B");
 }
 ```
 
-## تقسيم الاستعارات (`Split Borrows`): `split_at_mut` والحقول المنفصلة
+## تقسيم الاستعارات (`Split Borrows`): `split_at_mut` والعناصر المنفصلة
 
 لا يمنعك مدقق الاستعارة من تعديل جزأين **غير متداخلين** من نفس القيمة في آنٍ واحد:
 
-1. **استعارة الحقول المنفصلة (`Disjoint Field Borrows`):** يتعقّب مدقق الاستعارة الاستعارات على مستوى **كل حقل في `struct`** على حدة؛ فيسمح بأخذ `&mut metrics.rx` و `&mut metrics.tx` معًا بأمان كامل طالما لا يتداخلان.
+1. **استعارة العناصر المنفصلة (`Disjoint Borrows`):** يتعقّب مدقق الاستعارة الاستعارات على مستوى **كل عنصر منفصل في الصفّ (`tuple`)** (وكذلك كل حقل في الهياكل التي سندرسها في 1.5) على حدة؛ فيسمح بأخذ `&mut metrics.0` و `&mut metrics.1` معًا بأمان كامل طالما لا يتداخلان.
 2. **تقسيم الشرائح (`split_at_mut`):** أما في المصفوفات والشرائح (`&mut [T]`) فلا يستطيع المترجم إثبات عدم تداخل فهرسين ديناميكيين `slice[i]` و `slice[j]` وقت الترجمة؛ لذلك توفر المكتبة القياسية **`slice.split_at_mut(mid)`** التي تقسم الشريحة إلى شريحتين متغيرتين منفصلتين `(&mut [T], &mut [T])` دون أي `unsafe` من جانبك.
 
 ```rust
-struct Metrics {
-    rx: u64,
-    tx: u64,
-}
-
 fn main() {
-    // 1) Disjoint Field Borrows: استعارتان &mut متزامنتان لحقلين مختلفين من نفس struct
-    let mut m = Metrics { rx: 10, tx: 20 };
-    let rx_ref = &mut m.rx;
-    let tx_ref = &mut m.tx;
+    // 1) Disjoint Borrows: استعارتان &mut متزامنتان لعنصرين منفصلين من نفس الصفّ (rx, tx)
+    let mut metrics: (u64, u64) = (10, 20);
+    let rx_ref = &mut metrics.0;
+    let tx_ref = &mut metrics.1;
     *rx_ref += 5;
     *tx_ref += 10;
-    assert_eq!((m.rx, m.tx), (15, 30));
+    assert_eq!(metrics, (15, 30));
 
     // 2) split_at_mut: تقسيم شريحة إلى نصفين غير متداخلين للتعديل المتزامن
     let mut frame = [1u8, 2, 3, 4];
@@ -155,7 +178,7 @@ fn main() {
     head[0] += body[1]; // تعديل النصف الأول بالقراءة من الثاني
     body[0] += head[1]; // تعديل النصف الثاني بالقراءة من الأول
     assert_eq!(frame, [5, 2, 5, 4]);
-    println!("metrics=({}, {}), frame={frame:?}", m.rx, m.tx);
+    println!("metrics={metrics:?}, frame={frame:?}");
 }
 ```
 
@@ -163,43 +186,24 @@ fn main() {
 
 1. **إعادة الاستعارة (`Reborrowing`):** المرجع الحصري `&mut T` **لا يطبّق `Copy`** (لأن نسختين نشطتين من `&mut T` تكسران الحصرية). فلماذا لم ينتقل `pkt_ref` عند تمريره إلى `push_byte(pkt_ref, 0x03)`؟ لأن المترجم يدرج تلقائيًا **إعادة استعارة** (`&mut *pkt_ref` أو `&*pkt_ref` للقراءة): يُجمّد `pkt_ref` مؤقتًا طوال عمر الاستعارة الفرعية، ثم يعيد تنشيطه فور انتهائها دون نقل ملكية المرجع نفسه.
 2. **الاستعارات ثنائية الطور (`Two-Phase Borrows`) مقابل ترتيب التقييم في الإسناد:**
-   - **متى تعمل Two-Phase Borrows فعلًا؟** في **استدعاء الدوال العضوية بـ `autoref`** مثل `v.push(v.len())`، وفي **عوامل الإسناد المركّبة المُحمَّلة (`AddAssign`)** على الأنواع غير البدائية مثل `acc += acc.val()` (حيث يُقيَّم الطرف الأيسر `acc` قبل الأيمن `acc.val()`). هنا يُقسّم المترجم استعارة `&mut` إلى طورين:
-     - **طور الحجز (Reservation):** يُحجز `&mut` كمرجع قراءة مؤقت حتى تنتهي عملية تقييم المعاملات (`v.len()` أو `acc.val()`) بمرجع قراءة `&` بسلام.
-     - **طور التفعيل (Activation):** فور انتهاء تقييم المعاملات وزوال `&`، يصبح `&mut` حصريًا ونشطًا لحظة تنفيذ العملية.
-   - **تمييز حاسم حول `v[0] = v.len()` و `v[0] += v.len()`:** لا يعملان بفضل Two-Phase Borrows على `IndexMut`، بل لأن مواصفة Rust (**Assignment expressions**) تُقيّم **الطرف الأيمن (`v.len()`) قبل الأيسر (`v[0]`)** في الإسناد البسيط وإسناد الأنواع البدائية (`usize += usize`)؛ فتنتهي `&v` قبل أن يبدأ `IndexMut::index_mut(&mut v, 0)`. الدليل: `v[v.len() - 1] = 42` يفشل بـ `E0502` لأن تقييم الطرف الأيسر `v[...]` يأخذ `&mut v` قبل تقييم الفهرس.
+   - **متى تعمل Two-Phase Borrows فعلًا؟** في **استدعاء الدوال العضوية بـ `autoref`** مثل `v.push(v.len())`، حيث يُقسّم المترجم استعارة `&mut v` إلى طورين:
+     - **طور الحجز (Reservation):** يُحجز `&mut v` كمرجع قراءة مؤقت حتى تنتهي عملية تقييم الوسائط (`v.len()`) بمرجع قراءة `&v` بسلام.
+     - **طور التفعيل (Activation):** فور انتهاء تقييم الوسائط وزوال `&v`، يصبح `&mut v` حصريًا ونشطًا لحظة تنفيذ `push`.
+   - **تمييز حاسم حول `v[0] = v.len()` و `v[0] += v.len()`:** لا يعملان بفضل Two-Phase Borrows على `IndexMut`، بل لأن مواصفة Rust (**Assignment expressions**) تُقيّم **الطرف الأيمن (`v.len()`) قبل الأيسر (`v[0]`)** في الإسناد البسيط وإسناد الأنواع البدائية (`usize += usize`)؛ فتنتهي `&v` قبل أن يبدأ التعديل على `v[0]`. الدليل: `v[v.len() - 1] = 42` يفشل بـ `E0502` لأن تقييم الطرف الأيسر `v[...]` يأخذ `&mut v` قبل تقييم الفهرس.
    - **حدّ القاعدة الحاسم:** يسمح طور الحجز باستعارات قراءة `&v` فقط أثناء تقييم المعاملات، لكنه **ما زال يمنع أخذ استعارة متغيرة ثانية `&mut v`** أثناء التقييم (`v.push(v.pop().unwrap_or(0))` → `E0499`)؛ كما لا تنطبق القاعدة على استعارة يدوية على سطرين (`let r = &mut v; let n = v.len(); r.push(n);` → `E0502`).
-   - **عنصر المثال التوضيحي (`Acc` و `AddAssign`):** لتجربة `AddAssign` عمليًا نعرّف غلافًا بسيطًا `struct Acc(usize)` ونربط به دالة القراءة `val(&self)` وعامل `+=` عبر `impl AddAssign<usize> for Acc` (وسنفصّل الهياكل والسمات في المستوى 2).
 
 ```rust
-use std::ops::AddAssign;
-
-struct Acc(usize);
-
-impl Acc {
-    fn val(&self) -> usize {
-        self.0
-    }
-}
-
-impl AddAssign<usize> for Acc {
-    fn add_assign(&mut self, rhs: usize) {
-        self.0 += rhs;
-    }
-}
-
 fn read_len(v: &[usize]) -> usize {
     v.len()
 }
 
 fn main() {
-    let mut v = vec![10usize, 20];
+    let mut v: Vec<usize> = vec![10, 20];
 
-    // 1) Two-Phase Borrow حقيقي عبر autoref (`v.push`) وعبر AddAssign المُحمَّل (`acc += ...`)
+    // 1) Two-Phase Borrow حقيقي عبر autoref (`v.push`): يحجز &mut v ثم يقرأ v.len()
     v.push(v.len());           // يضيف 2 → [10, 20, 2]
-    let mut acc = Acc(7);
-    acc += acc.val();          // AddAssign على نوع مخصّص: يحجز &mut acc ثم يقرأ acc.val() → 14
 
-    // 2) ترتيب تقييم الإسناد (RHS قبل LHS): يُقيّم v.len() ويُنهي &v قبل بدء IndexMut على v[0]
+    // 2) ترتيب تقييم الإسناد (RHS قبل LHS): يُقيّم v.len() ويُنهي &v قبل الكتابة في v[0]
     v[0] = v.len();            // v.len() = 3 أولًا، ثم الكتابة في v[0] → [3, 20, 2]
     v[0] += v.len();           // للأنواع البدائية يُقيّم RHS (= 3) قبل LHS → [6, 20, 2]
 
@@ -209,9 +213,8 @@ fn main() {
     let current = read_len(ro);
     r.push(current);           // ✅ انتهى عمر ro → عاد r نشطًا للتعديل
 
-    assert_eq!(acc.val(), 14);
     assert_eq!(v, [6, 20, 2, 3]);
-    println!("acc={}, v={v:?}", acc.val());
+    println!("v={v:?}");
 }
 ```
 
@@ -308,8 +311,8 @@ fn main() {
 ---
 
 - قاعدة الاستعارة (**Aliasing XOR Mutability**): قراء متعددون (`&T`) أو كاتب واحد حصري (`&mut T`) — تمنع Use-After-Free و Data Races وتمنح LLVM ضمان **`noalias`** لـ `&mut T` متى كان `T: Unpin` (بما في ذلك `UnsafeCell`، ولا تُعطَّل إلا لـ `!Unpin`) ولـ `&T` فقط عندما يكون `T: Freeze`؛ وكسرها في `unsafe` هو UB وفق **Stacked/Tree Borrows**.
-- المؤشرات العريضة (**Fat Pointers**) بحجم 16 بايت على 64-بت: `&str`/`&[u8]` (`ptr + len`) و `&dyn Trait` (`data_ptr + vtable_ptr`)، مقابل 8 بايت لـ `&u8` و 24 بايت لـ `String`/`Vec` (مع عدم ضمان ترتيب الحقول داخل `#[repr(Rust)]`).
-- استخدم **Split Borrows** (`split_at_mut` وحقول `struct` المنفصلة)، و **Reborrowing** لتمرير `&mut T` دون نقلها؛ وفرّق بين ترتيب تقييم الإسناد (`RHS` قبل `LHS` في `v[0] = v.len()`) وبين **Two-Phase Borrows** الحقيقية (`v.push(v.len())` و `AddAssign` المُحمَّل).
+- المؤشرات العريضة (**Fat Pointers**) بحجم 16 بايت على 64-بت: `&str` و `&[u8]` (`ptr + len`) مقابل 8 بايت لـ `&u8` و 24 بايت لـ `String`/`Vec` (مع عدم ضمان ترتيب الحقول داخل `#[repr(Rust)]`).
+- استخدم `for x in &items` للقراءة و `for x in &mut items` مع `*x` للتعديل في المكان، و **Split Borrows** (`split_at_mut` وعناصر الصفّ المنفصلة)، و **Reborrowing**، وفرّق بين ترتيب تقييم الإسناد (`v[0] = v.len()`) و **Two-Phase Borrows** (`v.push(v.len())`).
 - فضّل `&str` و `&[T]` في معاملات الدوال بدلًا من `&String` و `&Vec<T>`، ولا تسجّل الرموز السرية الخام في السجلات أبدًا.
 
 **المصادر:** [The Rust Programming Language (Ch. 4.2–4.3)](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html)، [The Rust Reference (Pointer Types & Behavior)](https://doc.rust-lang.org/reference/types/pointer.html)، [Brown University Rust Book](https://rust-book.cs.brown.edu/) | **السابق:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md) | **التالي:** [1.5 مدد الصلاحية (Lifetimes)](05-lifetimes.md) | **الدليل:** [دليل المستوى](./README.md)

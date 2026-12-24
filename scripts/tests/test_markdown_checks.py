@@ -2639,6 +2639,13 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
                 "println!(\"{port}\");\n"
                 "// 8080\n"
                 "```\n\n"
+                "### 2. اللواحق النوعية (`Type Suffixes`)\n\n"
+                "```rust\n"
+                "let port = 300u16;\n"
+                "let max_conn: u16 = 4_096;\n"
+                "println!(\"{port} {max_conn}\");\n"
+                "// 300 4096\n"
+                "```\n\n"
                 "## الثوابت (`const` ثم `static`)\n\n"
                 "```rust\n"
                 "const MAX_CONN: u16 = 4_096;\n"
@@ -2691,6 +2698,7 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             errors = []
             verify_course.verify_pedagogical_ordering(l1_1, bad_order_l1_1, root, errors)
             self.assertTrue(any("`println!` used in code before" in e for e in errors), errors)
+            self.assertTrue(any("trailing `// ...`" in e for e in errors), errors)
             self.assertTrue(any("`assert_eq!`" in e for e in errors), errors)
             self.assertTrue(any("`assert!`" in e for e in errors), errors)
             self.assertTrue(any("Arrays section must appear AFTER the const/static" in e for e in errors), errors)
@@ -2745,7 +2753,6 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
                 "}\n"
                 "```\n\n"
                 "## العوامل الأساسية\n"
-                "### الإغلاقات\n"
             )
             errors = []
             verify_course.verify_pedagogical_ordering(l1_2, bad_l1_2, root, errors)
@@ -2755,7 +2762,7 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             self.assertTrue(any("closure syntax" in e for e in errors), errors)
 
 
-class TestLesson01PedagogicalOrdering(unittest.TestCase):
+class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
     def _run_check(
         self,
         md_body: str,
@@ -2766,100 +2773,110 @@ class TestLesson01PedagogicalOrdering(unittest.TestCase):
             md_file = root / rel_path
             md_file.parent.mkdir(parents=True)
             md_file.write_text(md_body, encoding="utf-8")
-            blocks = verify_course.extract_fenced_blocks(md_file, md_body)
-            rust_blocks = [b for b in blocks if b.info_tokens and b.info_tokens[0] == "rust"]
             errors: list[str] = []
-            verify_course.verify_lesson_01_pedagogical_ordering(
-                md_file, rust_blocks, root, errors
-            )
+            verify_course.verify_pedagogical_ordering(md_file, md_body, root, errors)
             return errors
 
-    def test_accepts_minimal_absolute_zero_lesson_01(self) -> None:
+    def test_l1_1_accepts_minimal_absolute_zero_and_ignores_comments_and_strings(self) -> None:
         good_md = (
             "# 1.1\n\n"
+            "نستخدم `println!` للطباعة.\n\n"
             "```rust\n"
             "let x = 5;\n"
             'println!("x = {x}");\n'
+            "// x = 5\n"
             "```\n\n"
+            "## الأنواع البدائية\n\n"
+            "### 2. اللواحق النوعية (`Type Suffixes`)\n\n"
             "```rust\n"
             "let port = 300u16;\n"
             "let wide = port as u32;\n"
-            "// struct/enum/Vec in comment and string are ignored\n"
-            'let _note = "struct Foo { x: Vec<u8> } += -=";\n'
+            "// struct/enum/Vec/Option/Result/!= in comment and string are ignored\n"
+            'let _note = "struct Foo { x: Vec<u8> } Option Result != += -=";\n'
             'println!("{wide}");\n'
+            "// 300\n"
+            "```\n\n"
+            "## توقّع النتيجة\n\n"
+            "```rust\n"
+            "let x = 10;\n"
+            'println!("{x}");\n'
+            "```\n\n"
+            "### خطأ قريب\n\n"
+            "```rust\n"
+            "// ❌ خطأ متعمد\n"
+            'println!("fail");\n'
             "```\n"
         )
         self.assertEqual(self._run_check(good_md), [])
 
-    def test_rejects_fn_main_in_lesson_01_opening_block(self) -> None:
-        bad_opening = (
+    def test_l1_1_rejects_missing_suffix_heading_bypass(self) -> None:
+        missing_suffix_heading = (
             "# 1.1\n\n"
+            "نستخدم `println!` للطباعة.\n\n"
+            "## الأنواع البدائية\n\n"
+            "نستخدم `300u16` و `4_096` دون قسم للواحق.\n\n"
             "```rust\n"
-            "fn main() {\n"
-            "    let x = 5;\n"
-            '    println!("x = {x}");\n'
-            "}\n"
+            "let port = 300u16;\n"
+            "let max_conn: u16 = 4_096;\n"
+            'println!("{port} {max_conn}");\n'
+            "// 300 4096\n"
             "```\n"
         )
-        errors = self._run_check(bad_opening)
-        self.assertTrue(any("fn main()" in e for e in errors), errors)
+        errors = self._run_check(missing_suffix_heading)
+        self.assertTrue(any("300u16" in e and "Suffixes section" in e for e in errors), errors)
+        self.assertTrue(any("4_096" in e and "Suffixes section" in e for e in errors), errors)
 
-    def test_rejects_premature_constructs_in_lesson_01_blocks(self) -> None:
-        bad_md = (
+    def test_l1_1_rejects_missing_trailing_output_comment(self) -> None:
+        missing_comment = (
             "# 1.1\n\n"
+            "نستخدم `println!` للطباعة.\n\n"
             "```rust\n"
             "let x = 5;\n"
-            'println!("{x}");\n'
-            "```\n\n"
+            'println!("x = {x}");\n'
+            "```\n"
+        )
+        errors = self._run_check(missing_comment)
+        self.assertTrue(any("trailing `// ...`" in e for e in errors), errors)
+
+    def test_l1_1_rejects_option_result_try_from_checked_add_unwrap_or_and_neq(self) -> None:
+        bad_md = (
+            "# 1.1\n\n"
+            "نستخدم `println!` للطباعة.\n\n"
+            "## الأنواع البدائية\n\n"
+            "لا تذكر `Option` أو `Result` أو `Some` أو `None` أو `Ok` أو `Err` أو `try_from` أو `checked_add` أو `unwrap_or` أو `NaN != NaN` هنا.\n\n"
+            "### 2. اللواحق النوعية (`Type Suffixes`)\n\n"
             "```rust\n"
-            "mod net {}\n"
-            "struct Header { id: u8 }\n"
-            "enum Mode { A }\n"
-            "trait Runner {}\n"
-            "impl Runner for Header {}\n"
-            "fn main() {\n"
-            "    let mut n = 3;\n"
-            "    n -= 1;\n"
-            "    n += 1;\n"
-            "    let _v: Vec<u8> = Vec::<u8>::new();\n"
-            "    let _a = AtomicUsize::new(0);\n"
-            "    let _m = Mutex::new(0);\n"
-            "    let _o = OnceLock::new();\n"
-            "    let _p: *const u8 = std::ptr::null();\n"
-            "    let _q: *mut u8 = std::ptr::null_mut();\n"
-            "    assert!(true);\n"
-            "    assert_eq!(1, 1);\n"
-            "}\n"
+            "let _a: Option<u8> = Some(1);\n"
+            "let _b: Option<u8> = None;\n"
+            "let _c: Result<u8, u8> = Ok(1);\n"
+            "let _d: Result<u8, u8> = Err(2);\n"
+            "let _e = u8::try_from(300u16);\n"
+            "let _f = 250u8.checked_add(10).unwrap_or(255);\n"
+            "let _g = 1 != 2;\n"
             "```\n"
         )
         errors = self._run_check(bad_md)
-        expected_tokens = (
-            "`struct`",
-            "`enum`",
-            "`impl`",
-            "`trait`",
-            "`mod`",
-            "`AtomicUsize`",
-            "`Mutex`",
-            "`OnceLock`",
-            "`Vec<`",
-            "`Vec::<`",
-            "`-=`",
-            "`+=`",
-            "`*const`",
-            "`*mut`",
-            "`assert!`",
-            "`assert_eq!`",
-        )
-        for token in expected_tokens:
+        for token in (
+            "`Option`",
+            "`Result`",
+            "`Some`",
+            "`None`",
+            "`Ok`",
+            "`Err`",
+            "`try_from`",
+            "`checked_add`",
+            "`unwrap_or`",
+            "`!=`",
+        ):
             self.assertTrue(
-                any(token in err for err in errors),
+                any(token in e for e in errors),
                 f"expected error mentioning {token}, got: {errors}",
             )
 
-    def test_rejects_oversized_first_block_and_premature_suffix_or_as_cast(self) -> None:
+    def test_l1_1_rejects_oversized_first_block_fn_main_and_premature_as_cast(self) -> None:
         bad_first_md = (
             "# 1.1\n\n"
+            "نستخدم `println!` للطباعة.\n\n"
             "```rust\n"
             "fn main() {\n"
             "    let a = 300u16;\n"
@@ -2872,24 +2889,156 @@ class TestLesson01PedagogicalOrdering(unittest.TestCase):
             "    let h = 6;\n"
             '    println!("{b} {c} {d} {e} {f} {g} {h}");\n'
             "}\n"
+            "// 44 1 2 3 4 5 6\n"
             "```\n"
         )
         errors = self._run_check(bad_first_md)
         self.assertTrue(any("non-empty lines" in e for e in errors), errors)
+        self.assertTrue(any("fn main()" in e for e in errors), errors)
         self.assertTrue(any("300u16" in e for e in errors), errors)
         self.assertTrue(any("uses `as` casting" in e for e in errors), errors)
 
-    def test_ignores_other_lessons(self) -> None:
-        other_md = (
-            "# 1.2\n\n"
+    def test_l1_2_enforces_order_and_bans_lifetimes_borrows_deref_and_closures(self) -> None:
+        good_l1_2 = (
+            "# 1.2 الدوال\n\n"
+            "## العوامل الأساسية\n\n"
             "```rust\n"
+            "let mut x = 2u16;\n"
+            "let prod = x * 3;\n"
+            "let ok = (prod == 6) || (prod == 0);\n"
+            "let bits = 0b01u8 | 0b10u8;\n"
+            "x += 1;\n"
+            "assert!(ok && bits == 3);\n"
+            "```\n\n"
+            "## مطابقة الأنماط بـ `match`\n\n"
+            "```rust\n"
+            "let p = 443u16;\n"
+            "let ok = matches!(p, 80 | 443);\n"
+            "let s = match p { 443 => \"HTTPS\", _ => \"other\" };\n"
+            "assert!(ok && s == \"HTTPS\");\n"
+            "```\n\n"
+            "## `Option<T>` و `Result<T, E>`\n\n"
+            "```rust\n"
+            "let v = 250u8.checked_add(10).unwrap_or(255);\n"
+            "let r: Result<u8, &str> = Some(v).ok_or(\"err\");\n"
+            "assert_eq!(r, Ok(255));\n"
+            "```\n\n"
+            "## الحلقات المُسمّاة والكتل المُسمّاة\n\n"
+            "```rust\n"
+            "let res: Option<u8> = 'blk: { break 'blk Some(7); };\n"
+            "assert_eq!(res, Some(7));\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(good_l1_2, "level-01-foundations/02-functions-and-control-flow.md"),
+            [],
+        )
+
+        bad_l1_2 = (
+            "# 1.2 الدوال\n\n"
+            "## العوامل الأساسية\n\n"
+            "## الحلقات المُسمّاة\n\n"
+            "```rust\n"
+            "let early: Option<u8> = Some(1);\n"
+            "let _ = early.unwrap_or(0);\n"
+            "let _ = early.ok_or(\"x\");\n"
+            "let _ = match 1 { _ => 2 };\n"
+            "```\n\n"
+            "## `Option<T>` و `Result<T, E>`\n\n"
+            "```rust\n"
+            "fn f() -> &'static str { \"ok\" }\n"
+            "fn g() {\n"
+            "    let mut ports = [80u16, 443];\n"
+            "    for p in &ports { if *p >= 443 {} }\n"
+            "    for p in &mut ports { *p += 1; }\n"
+            "    let _ = ports.iter().filter(|&&p| p > 80);\n"
+            "}\n"
+            "```\n\n"
+            "## مطابقة الأنماط بـ `match`\n"
+        )
+        errors = self._run_check(
+            bad_l1_2, "level-01-foundations/02-functions-and-control-flow.md"
+        )
+        self.assertTrue(any("`Option`/`Result` section must appear AFTER the `match`" in e for e in errors), errors)
+        self.assertTrue(any("Named blocks section must appear AFTER the `Option`/`Result`" in e for e in errors), errors)
+        self.assertTrue(any("before the `match` section" in e for e in errors), errors)
+        self.assertTrue(any("before the `Option`/`Result` section" in e for e in errors), errors)
+        self.assertTrue(any("'static" in e for e in errors), errors)
+        self.assertTrue(any("&mut" in e for e in errors), errors)
+        self.assertTrue(any("reference loop" in e for e in errors), errors)
+        self.assertTrue(any("unary dereference" in e for e in errors), errors)
+        self.assertTrue(any("closure syntax" in e for e in errors), errors)
+
+    def test_l1_3_and_l1_4_ban_type_modeling_constructs(self) -> None:
+        bad_modeling = (
+            "# 1.3\n\n"
+            "```rust\n"
+            "#[derive(Debug)]\n"
+            "struct Guard(String);\n"
             "enum Mode { A }\n"
-            "fn main() { let mut x = 3u8; x -= 1; let _y = x as u16; }\n"
+            "trait Runner {}\n"
+            "impl Runner for Guard {}\n"
+            "fn f(x: &dyn Runner) { let _ = x; }\n"
+            "```\n"
+        )
+        for rel in (
+            "level-01-foundations/03-memory-model-and-ownership.md",
+            "level-01-foundations/04-borrowing-and-slices.md",
+        ):
+            errors = self._run_check(bad_modeling, rel)
+            for tok in ("#[derive", "struct Guard", "enum Mode", "trait Runner", "impl", "dyn Runner"):
+                self.assertTrue(
+                    any(tok in e for e in errors),
+                    f"{rel}: expected error mentioning {tok}, got: {errors}",
+                )
+
+    def test_l1_5_and_l1_6_gate_type_modeling_behind_primer_and_bridge(self) -> None:
+        bad_l1_5 = (
+            "# 1.5\n\n"
+            "```rust\n"
+            "struct Early<'a>(&'a str);\n"
+            "```\n\n"
+            "## تمهيد ذاتي: مفاتيح الصياغة\n\n"
+            "```rust\n"
+            "#[derive(Debug)]\n"
+            "enum NotYet { A }\n"
+            "struct OkLater<'a>(&'a str);\n"
+            "```\n"
+        )
+        errors_5 = self._run_check(bad_l1_5, "level-01-foundations/05-lifetimes.md")
+        self.assertTrue(any("struct Early" in e for e in errors_5), errors_5)
+        self.assertTrue(any("enum NotYet" in e for e in errors_5), errors_5)
+        self.assertTrue(any("#[derive" in e for e in errors_5), errors_5)
+        self.assertFalse(any("struct OkLater" in e for e in errors_5), errors_5)
+
+        bad_l1_6 = (
+            "# 1.6\n\n"
+            "```rust\n"
+            "#[derive(Debug)]\n"
+            "enum TooEarly { A }\n"
+            "```\n\n"
+            "### تمهيد سريع: التعدادات (`enum`)\n\n"
+            "```rust\n"
+            "#[derive(Debug)]\n"
+            "enum OkAfterBridge { A }\n"
+            "```\n"
+        )
+        errors_6 = self._run_check(bad_l1_6, "level-01-foundations/06-utf8-strings-and-os-paths.md")
+        self.assertTrue(any("enum TooEarly" in e for e in errors_6), errors_6)
+        self.assertTrue(any("#[derive" in e for e in errors_6), errors_6)
+        self.assertFalse(any("OkAfterBridge" in e for e in errors_6), errors_6)
+
+    def test_ignores_lessons_outside_table(self) -> None:
+        other_md = (
+            "# 1.7\n\n"
+            "```rust\n"
+            "#[derive(Debug)]\n"
+            "enum Mode { A }\n"
             "```\n"
         )
         self.assertEqual(
             self._run_check(
-                other_md, rel_path="level-01-foundations/02-functions-and-control-flow.md"
+                other_md, rel_path="level-01-foundations/07-day-one-tooling-and-debugging.md"
             ),
             [],
         )

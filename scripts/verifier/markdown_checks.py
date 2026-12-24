@@ -2282,6 +2282,14 @@ def verify_clippy_lint_group_accuracy(
                 break
 
 
+_LESSON_01_TARGET_REL = "level-01-foundations/01-cargo-variables-and-types.md"
+_LESSON_02_TARGET_REL = "level-01-foundations/02-functions-and-control-flow.md"
+_LESSON_03_TARGET_REL = "level-01-foundations/03-memory-model-and-ownership.md"
+_LESSON_04_TARGET_REL = "level-01-foundations/04-borrowing-and-slices.md"
+_LESSON_05_TARGET_REL = "level-01-foundations/05-lifetimes.md"
+_LESSON_06_TARGET_REL = "level-01-foundations/06-utf8-strings-and-os-paths.md"
+DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES = 10
+
 _PEDAGOGICAL_COMPOUND_ASSIGN_RE = re.compile(
     r"(?:\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=)"
 )
@@ -2293,58 +2301,368 @@ _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE = re.compile(
 )
 _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE = re.compile(r"\b\d+_\d+(?:_\d+)*\b")
 _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE = re.compile(
-    r"(?::\s*(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64|bool|char|&str)\b"
-    r"|\b\d+(?:_\d+)*(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64)\b"
-    r"|\b\d+_\d+(?:_\d+)*\b)"
+    r"(?::\s*(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64|bool|char|&str)\b)"
 )
 _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE = re.compile(
     r"(?:\bconst\s+[A-Z_]|\bstatic\s+[A-Z_])"
 )
 _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE = re.compile(r"::<")
+_PEDAGOGICAL_L1_1_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_PEDAGOGICAL_L1_1_ASSERT_RE = re.compile(r"\bassert(?:_eq)?!")
+_PEDAGOGICAL_L1_1_PRINTLN_RE = re.compile(r"\bprintln!")
+_PEDAGOGICAL_L1_1_AS_CAST_RE = re.compile(r"\bas\b")
+
 _PEDAGOGICAL_L1_1_FORBIDDEN_CODE_RE = re.compile(
-    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bmod\s+\w+|\bpub\b|\buse\s+\w"
+    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bdyn\s+\w+|#\[\s*derive\b"
+    r"|\bmod\s+\w+|\bpub\b|\buse\s+\w"
     r"|\bAtomic(?:Usize|Isize|Bool|U\d+|I\d+)\b|\bMutex\b|\bOnceLock\b|\bOrdering::"
     r"|\*(?:const|mut)\s+\w+"
     r"|\bVec(?:\s*::|\s*<)|\bvec!|\bString\b)"
+)
+_PEDAGOGICAL_L1_1_OPTION_RESULT_RE = re.compile(
+    r"(?:\b(?:Option|Result|Some|None|Ok|Err|try_from|checked_add|unwrap_or)\b|!=)"
 )
 _PEDAGOGICAL_L1_1_FORBIDDEN_PROSE_RE = re.compile(
     r"(?:\bAtomic(?:Usize|Isize|Bool|U\d+|I\d+)\b|\bMutex\b|\bOnceLock\b|\bOrdering::Relaxed\b"
     r"|\*const\s+u8\b|\bVec(?:\s*::<\w+|\s*<))"
 )
+
 _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE = re.compile(
-    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bmod\s+\w+|\bpub\b"
+    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bdyn\s+\w+|#\[\s*derive\b"
+    r"|\bmod\s+\w+|\bpub\b"
     r"|\bAtomic(?:Usize|Isize|Bool|U\d+|I\d+)\b|\bMutex\b|\bOnceLock\b|\bOrdering::"
     r"|\*(?:const|mut)\s+\w+"
     r"|\bVec(?:\s*::|\s*<)|\bvec!|\bString\b)"
 )
-_PEDAGOGICAL_L1_2_CLOSURE_RE = re.compile(r"(?:\(\s*|\bmove\s+)\|[^|\n]{0,30}\|")
+_PEDAGOGICAL_L1_2_STATIC_LIFETIME_RE = re.compile(r"'static\b")
+_PEDAGOGICAL_L1_2_MUT_REF_RE = re.compile(r"&\s*mut\b")
+_PEDAGOGICAL_L1_2_FOR_REF_RE = re.compile(r"\bfor\b[^\{\n]*\bin\s*&")
+_PEDAGOGICAL_L1_2_UNARY_DEREF_RE = re.compile(
+    r"(?:^|[\(\[\{,;=!&|+\-<>:]|\b(?:if|while|return|break|in|let|match)\s+)\s*\*\s*[a-zA-Z_]"
+)
+_PEDAGOGICAL_L1_2_CLOSURE_RE = re.compile(
+    r"(?:(?:\(|,\s*|=\s*|\bmove\s+)\s*\|[^|\n]{0,40}\|)"
+)
+_PEDAGOGICAL_L1_2_MATCH_RE = re.compile(r"\bmatch\b")
+_PEDAGOGICAL_L1_2_OPTION_RESULT_RE = re.compile(
+    r"(?:\b(?:Option|Result|Some|None|Ok|Err)\b|\.(?:unwrap_or|ok_or)\s*\()"
+)
 
-_L1_1_TYPES_HEADING_RE = re.compile(
-    r"^##\s+.*(?:الأنواع الأساسية|الأنواع البدائية|Primitive)", re.I
+_PEDAGOGICAL_TYPE_MODELING_ALL_RE = re.compile(
+    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bdyn\s+\w+|#\[\s*derive\b)"
 )
-_L1_1_SUFFIX_HEADING_RE = re.compile(
-    r"^#{2,3}\s+.*(?:اللواحق النوعية|اللاحقة النوعية|Type Suffix)", re.I
+_PEDAGOGICAL_L1_5_GATED_TYPE_MODELING_RE = re.compile(
+    r"(?:\bstruct\s+\w+|\bimpl\b|\btrait\s+\w+|\bdyn\s+\w+)"
 )
-_L1_1_CONST_STATIC_HEADING_RE = re.compile(
-    r"^##\s+.*(?:const|static|الثوابت)", re.I
+_PEDAGOGICAL_L1_5_FORBIDDEN_ENUM_DERIVE_RE = re.compile(
+    r"(?:\benum\s+\w+|#\[\s*derive\b)"
 )
-_L1_1_ARRAYS_HEADING_RE = re.compile(
-    r"^#{2,3}\s+.*(?:المصفوفات|Arrays)", re.I
-)
-_L1_1_TUPLES_HEADING_RE = re.compile(
-    r"^#{2,3}\s+.*(?:الصفوف|الصفّ|Tuples)", re.I
-)
-_L1_1_TURBOFISH_HEADING_RE = re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I)
-_L1_1_CARGO_RUN_HEADING_RE = re.compile(
-    r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل أول برنامج)", re.I
-)
-_PEDAGOGICAL_L1_1_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
-_PEDAGOGICAL_L1_1_ASSERT_RE = re.compile(r"\bassert(?:_eq)?!")
-_PEDAGOGICAL_L1_1_PRINTLN_RE = re.compile(r"\bprintln!")
-_L1_2_OPERATORS_HEADING_RE = re.compile(
-    r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
-)
-_L1_2_CLOSURES_HEADING_RE = re.compile(r"^#{2,3}\s+.*(?:الإغلاقات|Closures)", re.I)
+_PREDICT_OUTPUT_HEADING_RE = re.compile(r"^##\s+.*توق[ّ]?ع النتيجة")
+
+
+@dataclasses.dataclass(frozen=True)
+class _PedagogyConstructRule:
+    pattern: re.Pattern[str]
+    message_template: str
+
+
+@dataclasses.dataclass(frozen=True)
+class _PedagogyGatedRule:
+    heading_key: str
+    pattern: re.Pattern[str]
+    message_template: str
+    check_code: bool = True
+    check_prose: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class _PedagogySectionOrderRule:
+    before_key: str
+    after_key: str
+    message: str
+
+
+@dataclasses.dataclass(frozen=True)
+class _LessonPedagogySpec:
+    headings: Dict[str, re.Pattern[str]]
+    section_orders: Tuple[_PedagogySectionOrderRule, ...] = ()
+    forbidden_code: Tuple[_PedagogyConstructRule, ...] = ()
+    forbidden_prose: Tuple[_PedagogyConstructRule, ...] = ()
+    gated_rules: Tuple[_PedagogyGatedRule, ...] = ()
+    max_first_block_lines: Optional[int] = None
+    first_block_forbidden: Tuple[_PedagogyConstructRule, ...] = ()
+    require_println_prose_before_code: bool = False
+    require_println_output_comments: bool = False
+
+
+LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
+    _LESSON_01_TARGET_REL: _LessonPedagogySpec(
+        headings={
+            "types": re.compile(
+                r"^##\s+.*(?:الأنواع الأساسية|الأنواع البدائية|Primitive)", re.I
+            ),
+            "suffix": re.compile(
+                r"^#{2,3}\s+.*(?:اللواحق النوعية|اللاحقة النوعية|Type Suffix)", re.I
+            ),
+            "const_static": re.compile(r"^##\s+.*(?:const|static|الثوابت)", re.I),
+            "arrays": re.compile(r"^#{2,3}\s+.*(?:المصفوفات|Arrays)", re.I),
+            "tuples": re.compile(r"^#{2,3}\s+.*(?:الصفوف|الصفّ|Tuples)", re.I),
+            "turbofish": re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I),
+            "cargo_run": re.compile(
+                r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل أول برنامج)", re.I
+            ),
+        },
+        section_orders=(
+            _PedagogySectionOrderRule(
+                "const_static",
+                "arrays",
+                "Arrays section must appear AFTER the const/static section in Lesson 1.1",
+            ),
+            _PedagogySectionOrderRule(
+                "const_static",
+                "tuples",
+                "Tuples section must appear AFTER the const/static section in Lesson 1.1",
+            ),
+            _PedagogySectionOrderRule(
+                "arrays",
+                "tuples",
+                "Tuples section must appear AFTER the Arrays section in Lesson 1.1",
+            ),
+        ),
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_COMPOUND_ASSIGN_RE,
+                "compound assignment `{match}` used in Lesson 1.1 before operators are taught in Lesson 1.2",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_1_FORBIDDEN_CODE_RE,
+                "forbidden Level 2+ or later-Level-1 construct `{match}` used in Lesson 1.1",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_1_OPTION_RESULT_RE,
+                "unintroduced Lesson 1.2 construct `{match}` used in Lesson 1.1 code",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_1_ASSERT_RE,
+                "`{match}` must not be used in Lesson 1.1; use `println!` with `// ...` output comments and introduce `assert!`/`assert_eq!` in Lesson 1.2",
+            ),
+        ),
+        forbidden_prose=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_1_FORBIDDEN_PROSE_RE,
+                "Lesson 1.1 prose must not dump advanced/later-level construct `{match}`",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_1_OPTION_RESULT_RE,
+                "Lesson 1.1 prose must not reference unintroduced Lesson 1.2 construct `{match}`",
+            ),
+        ),
+        gated_rules=(
+            _PedagogyGatedRule(
+                "types",
+                _PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE,
+                "prose mentions unintroduced type {match} before the Primitive Types section",
+                check_code=False,
+                check_prose=True,
+            ),
+            _PedagogyGatedRule(
+                "types",
+                _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE,
+                "explicit type syntax `{match}` used before the Primitive Types section",
+                check_code=True,
+                check_prose=False,
+            ),
+            _PedagogyGatedRule(
+                "suffix",
+                _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE,
+                "numeric literal type suffix `{match}` used before the Suffixes section",
+                check_code=True,
+                check_prose=True,
+            ),
+            _PedagogyGatedRule(
+                "suffix",
+                _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE,
+                "visual digit separator `{match}` used before the Suffixes section",
+                check_code=True,
+                check_prose=True,
+            ),
+            _PedagogyGatedRule(
+                "const_static",
+                _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE,
+                "`{match}` used before the const/static section",
+                check_code=True,
+                check_prose=False,
+            ),
+            _PedagogyGatedRule(
+                "turbofish",
+                _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE,
+                "`{match}` used before the Turbofish section",
+                check_code=True,
+                check_prose=False,
+            ),
+            _PedagogyGatedRule(
+                "cargo_run",
+                _PEDAGOGICAL_L1_1_FN_MAIN_RE,
+                "Lesson 1.1 early concept snippet wraps code in `fn main()` before the closing Cargo run section; omit `fn main()` boilerplate and rely on background auto-wrapping",
+                check_code=True,
+                check_prose=False,
+            ),
+        ),
+        max_first_block_lines=DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES,
+        first_block_forbidden=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_1_AS_CAST_RE,
+                "first Lesson 1.1 Rust block uses `as` casting before type conversion is taught",
+            ),
+        ),
+        require_println_prose_before_code=True,
+        require_println_output_comments=True,
+    ),
+    _LESSON_02_TARGET_REL: _LessonPedagogySpec(
+        headings={
+            "operators": re.compile(
+                r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
+            ),
+            "match": re.compile(r"^##\s+.*(?:\bmatch\b|مطابقة الأنماط)", re.I),
+            "option_result": re.compile(r"^##\s+.*(?:Option|Result)", re.I),
+            "named_blocks": re.compile(
+                r"^##\s+.*(?:الحلقات المُسمّاة|الكتل المُسمّاة)", re.I
+            ),
+        },
+        section_orders=(
+            _PedagogySectionOrderRule(
+                "operators",
+                "match",
+                "`match` section must appear AFTER the Operators section in Lesson 1.2",
+            ),
+            _PedagogySectionOrderRule(
+                "match",
+                "option_result",
+                "`Option`/`Result` section must appear AFTER the `match` section in Lesson 1.2",
+            ),
+            _PedagogySectionOrderRule(
+                "option_result",
+                "named_blocks",
+                "Named blocks section must appear AFTER the `Option`/`Result` section in Lesson 1.2",
+            ),
+        ),
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE,
+                "forbidden Level 2+ or Lesson 1.3 construct `{match}` used in Lesson 1.2",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_STATIC_LIFETIME_RE,
+                "unintroduced lifetime `{match}` used in Lesson 1.2 before Lifetimes (1.5)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_MUT_REF_RE,
+                "unintroduced mutable reference `{match}` used in Lesson 1.2 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_FOR_REF_RE,
+                "unintroduced reference loop `{match}` used in Lesson 1.2 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_UNARY_DEREF_RE,
+                "unintroduced unary dereference `{match}` used in Lesson 1.2 before Borrowing (1.4)",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_2_CLOSURE_RE,
+                "closure syntax `{match}` must not be used in Lesson 1.2 before Closures (2.4)",
+            ),
+        ),
+        gated_rules=(
+            _PedagogyGatedRule(
+                "operators",
+                _PEDAGOGICAL_COMPOUND_ASSIGN_RE,
+                "compound assignment `{match}` used before the Operators section",
+                check_code=True,
+                check_prose=False,
+            ),
+            _PedagogyGatedRule(
+                "match",
+                _PEDAGOGICAL_L1_2_MATCH_RE,
+                "`{match}` used before the `match` section in Lesson 1.2",
+                check_code=True,
+                check_prose=False,
+            ),
+            _PedagogyGatedRule(
+                "option_result",
+                _PEDAGOGICAL_L1_2_OPTION_RESULT_RE,
+                "`{match}` used before the `Option`/`Result` section in Lesson 1.2",
+                check_code=True,
+                check_prose=False,
+            ),
+        ),
+    ),
+    _LESSON_03_TARGET_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_TYPE_MODELING_ALL_RE,
+                "unintroduced type-modeling construct `{match}` used in Lesson 1.3 before Lesson 1.5 primer",
+            ),
+        ),
+    ),
+    _LESSON_04_TARGET_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_TYPE_MODELING_ALL_RE,
+                "unintroduced type-modeling construct `{match}` used in Lesson 1.4 before Lesson 1.5 primer",
+            ),
+        ),
+    ),
+    _LESSON_05_TARGET_REL: _LessonPedagogySpec(
+        headings={
+            "primer": re.compile(r"^##\s+.*(?:تمهيد ذاتي|مفاتيح الصياغة)", re.I),
+        },
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L1_5_FORBIDDEN_ENUM_DERIVE_RE,
+                "unintroduced construct `{match}` used in Lesson 1.5 before Lesson 1.6 bridge",
+            ),
+        ),
+        gated_rules=(
+            _PedagogyGatedRule(
+                "primer",
+                _PEDAGOGICAL_L1_5_GATED_TYPE_MODELING_RE,
+                "type-modeling construct `{match}` used before the Lesson 1.5 syntax primer section",
+                check_code=True,
+                check_prose=False,
+            ),
+        ),
+    ),
+    _LESSON_06_TARGET_REL: _LessonPedagogySpec(
+        headings={
+            "enum_bridge": re.compile(
+                r"^#{2,3}\s+.*(?:تمهيد|التعدادات|\benum\b)", re.I
+            ),
+        },
+        gated_rules=(
+            _PedagogyGatedRule(
+                "enum_bridge",
+                _PEDAGOGICAL_TYPE_MODELING_ALL_RE,
+                "type-modeling construct `{match}` used in Lesson 1.6 before the `enum`/`#[derive(Debug)]` bridge section",
+                check_code=True,
+                check_prose=False,
+            ),
+        ),
+    ),
+}
+
+
+def _has_trailing_output_comment(raw_body: str) -> bool:
+    """Return True if the last non-empty line is a non-error `// ...` output comment."""
+    non_empty = [ln.strip() for ln in raw_body.splitlines() if ln.strip()]
+    if not non_empty:
+        return False
+    last = non_empty[-1]
+    if not last.startswith("//"):
+        return False
+    comment_text = last[2:].strip()
+    return bool(comment_text) and not comment_text.startswith("❌")
 
 
 def verify_pedagogical_ordering(
@@ -2352,32 +2670,27 @@ def verify_pedagogical_ordering(
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    max_first_block_lines: Optional[int] = None,
 ) -> None:
-    """Enforce first-principles pedagogical ordering in foundational Level 1 lessons.
+    """Enforce unified curriculum-ordered pedagogical checks across Level 1 (Lessons 1.1–1.6).
 
-    Bans Level 2+ and later-Level-1 constructs (struct/enum/impl/trait/mod/pub/use,
-    Atomic*/Mutex/OnceLock/Ordering::*, raw pointers, Vec/vec!/String, compound
-    assignments) from Lesson 1.1, bans Level 2+ and Lesson 1.3 constructs from
-    Lesson 1.2, and enforces intra-lesson section ordering (including numeric
-    literal type suffixes and visual digit underscores) in both lessons.
+    Driven declaratively by `LEVEL_01_PEDAGOGY_TABLE`:
+    - Bans premature constructs in code (comments/strings masked) and prose.
+    - Gates constructs behind their designated section headings (missing headings fail
+      checks rather than silently skipping them).
+    - Enforces intra-lesson section ordering.
+    - Enforces Lesson 1.1 first-block compactness and trailing `// ...` output comments
+      on every non-error instructional `println!` block.
     """
     rel_posix = md_file.relative_to(repo_root).as_posix()
-    is_l1_1 = rel_posix == "level-01-foundations/01-cargo-variables-and-types.md"
-    is_l1_2 = rel_posix == "level-01-foundations/02-functions-and-control-flow.md"
-    if not (is_l1_1 or is_l1_2):
+    spec = LEVEL_01_PEDAGOGY_TABLE.get(rel_posix)
+    if spec is None:
         return
 
     lines = text.splitlines()
+    heading_lines: Dict[str, Optional[int]] = {k: None for k in spec.headings}
     println_prose_line: Optional[int] = None
-    types_heading_line: Optional[int] = None
-    suffix_heading_line: Optional[int] = None
-    const_static_heading_line: Optional[int] = None
-    arrays_heading_line: Optional[int] = None
-    tuples_heading_line: Optional[int] = None
-    turbofish_heading_line: Optional[int] = None
-    cargo_run_heading_line: Optional[int] = None
-    operators_heading_line: Optional[int] = None
-    closures_heading_line: Optional[int] = None
 
     in_fence = False
     fence_char = ""
@@ -2385,7 +2698,10 @@ def verify_pedagogical_ordering(
     fence_is_rust = False
     fence_start_line = 0
     fence_body: List[str] = []
-    rust_blocks: List[Tuple[int, str]] = []
+    # (fence_start_line, body, in_predict_section)
+    rust_blocks: List[Tuple[int, str, bool]] = []
+    prose_lines: List[Tuple[int, str]] = []
+    in_predict_section = False
 
     for line_no, line in enumerate(lines, 1):
         if not in_fence:
@@ -2397,310 +2713,131 @@ def verify_pedagogical_ordering(
                 fence_start_line = line_no
                 fence_body = []
                 continue
-            if is_l1_1:
-                if println_prose_line is None and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line):
-                    println_prose_line = line_no
-                if types_heading_line is None and _L1_1_TYPES_HEADING_RE.match(line):
-                    types_heading_line = line_no
-                if suffix_heading_line is None and _L1_1_SUFFIX_HEADING_RE.match(line):
-                    suffix_heading_line = line_no
-                if const_static_heading_line is None and _L1_1_CONST_STATIC_HEADING_RE.match(line):
-                    const_static_heading_line = line_no
-                if arrays_heading_line is None and _L1_1_ARRAYS_HEADING_RE.match(line):
-                    arrays_heading_line = line_no
-                if tuples_heading_line is None and _L1_1_TUPLES_HEADING_RE.match(line):
-                    tuples_heading_line = line_no
-                if turbofish_heading_line is None and _L1_1_TURBOFISH_HEADING_RE.match(line):
-                    turbofish_heading_line = line_no
-                if cargo_run_heading_line is None and _L1_1_CARGO_RUN_HEADING_RE.match(line):
-                    cargo_run_heading_line = line_no
-                if types_heading_line is None and line_no > 1:
-                    m = _PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE.search(line)
-                    if m:
-                        errors.append(
-                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose mentions "
-                            f"unintroduced type {m.group(0)} before the Primitive Types section"
-                        )
-                    m_suf = _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE.search(line)
-                    if m_suf:
-                        errors.append(
-                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
-                            f"numeric literal type suffix `{m_suf.group(0)}` before suffixes are taught"
-                        )
-                    m_us = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(line)
-                    if m_us:
-                        errors.append(
-                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
-                            f"visual digit separator `{m_us.group(0)}` before underscores are taught"
-                        )
-                m_fp = _PEDAGOGICAL_L1_1_FORBIDDEN_PROSE_RE.search(line)
-                if m_fp:
-                    errors.append(
-                        f"{rel_posix}:{line_no}: pedagogical-ordering lint: Lesson 1.1 prose "
-                        f"must not dump advanced/later-level construct `{m_fp.group(0)}`"
-                    )
-            elif is_l1_2:
-                if operators_heading_line is None and _L1_2_OPERATORS_HEADING_RE.match(line):
-                    operators_heading_line = line_no
-                if closures_heading_line is None and _L1_2_CLOSURES_HEADING_RE.match(line):
-                    closures_heading_line = line_no
+            if line.startswith("##"):
+                if _PREDICT_OUTPUT_HEADING_RE.match(line):
+                    in_predict_section = True
+                elif line.startswith("## "):
+                    in_predict_section = False
+            if (
+                spec.require_println_prose_before_code
+                and println_prose_line is None
+                and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
+            ):
+                println_prose_line = line_no
+            for key, pattern in spec.headings.items():
+                if heading_lines[key] is None and pattern.match(line):
+                    heading_lines[key] = line_no
+            prose_lines.append((line_no, line))
         else:
             if _is_fence_close(line, fence_char, fence_len):
                 if fence_is_rust:
-                    rust_blocks.append((fence_start_line, "\n".join(fence_body)))
+                    rust_blocks.append(
+                        (fence_start_line, "\n".join(fence_body), in_predict_section)
+                    )
                 in_fence = False
                 fence_is_rust = False
                 fence_body = []
                 continue
             fence_body.append(line)
 
-    if is_l1_1:
-        if (
-            const_static_heading_line is not None
-            and arrays_heading_line is not None
-            and const_static_heading_line > arrays_heading_line
-        ):
+    # 1. Required section ordering checks
+    for order_rule in spec.section_orders:
+        before_ln = heading_lines.get(order_rule.before_key)
+        after_ln = heading_lines.get(order_rule.after_key)
+        if before_ln is not None and after_ln is not None and before_ln > after_ln:
             errors.append(
-                f"{rel_posix}:{arrays_heading_line}: pedagogical-ordering lint: Arrays section "
-                "must appear AFTER the const/static section in Lesson 1.1"
-            )
-        if (
-            const_static_heading_line is not None
-            and tuples_heading_line is not None
-            and const_static_heading_line > tuples_heading_line
-        ):
-            errors.append(
-                f"{rel_posix}:{tuples_heading_line}: pedagogical-ordering lint: Tuples section "
-                "must appear AFTER the const/static section in Lesson 1.1"
-            )
-        if (
-            arrays_heading_line is not None
-            and tuples_heading_line is not None
-            and arrays_heading_line > tuples_heading_line
-        ):
-            errors.append(
-                f"{rel_posix}:{tuples_heading_line}: pedagogical-ordering lint: Tuples section "
-                "must appear AFTER the Arrays section in Lesson 1.1"
+                f"{rel_posix}:{after_ln}: pedagogical-ordering lint: {order_rule.message}"
             )
 
-    if is_l1_1 and suffix_heading_line is not None:
-        # Also verify prose between types_heading_line and suffix_heading_line has no premature
-        # numeric suffixes or visual underscores before the dedicated Suffixes/Underscores heading.
-        in_fence_prose = False
-        f_ch = ""
-        f_ln = 0
-        for line_no, line in enumerate(lines, 1):
-            if not in_fence_prose:
-                opened = _parse_fence_open(line)
-                if opened is not None:
-                    f_ch, f_ln, _ = opened
-                    in_fence_prose = True
+    # 2. Prose checks (forbidden + gated prose rules)
+    for line_no, line in prose_lines:
+        for rule in spec.forbidden_prose:
+            for m in rule.pattern.finditer(line):
+                errors.append(
+                    f"{rel_posix}:{line_no}: pedagogical-ordering lint: "
+                    + rule.message_template.format(match=m.group(0).strip())
+                )
+        if line_no > 1:
+            for g_rule in spec.gated_rules:
+                if not g_rule.check_prose:
                     continue
-                if types_heading_line is not None and types_heading_line <= line_no < suffix_heading_line:
-                    m_suf = _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE.search(line)
-                    if m_suf:
+                gate_line = heading_lines.get(g_rule.heading_key)
+                if gate_line is None or line_no < gate_line:
+                    for m in g_rule.pattern.finditer(line):
                         errors.append(
-                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
-                            f"numeric literal type suffix `{m_suf.group(0)}` before the Suffixes section"
+                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: "
+                            + g_rule.message_template.format(match=m.group(0).strip())
                         )
-                    m_us = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(line)
-                    if m_us:
-                        errors.append(
-                            f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose uses "
-                            f"visual digit separator `{m_us.group(0)}` before the Suffixes section"
-                        )
-            else:
-                if _is_fence_close(line, f_ch, f_ln):
-                    in_fence_prose = False
 
-    for block_start, body in rust_blocks:
-        masked_lines = _mask_rust_strings_and_comments(body).splitlines()
+    # 3. First Rust block compactness & purity checks
+    first_limit = (
+        max_first_block_lines
+        if max_first_block_lines is not None
+        else spec.max_first_block_lines
+    )
+    if rust_blocks and first_limit is not None:
+        first_start, first_body, _ = rust_blocks[0]
+        non_empty = [ln for ln in first_body.splitlines() if ln.strip()]
+        if len(non_empty) > first_limit:
+            errors.append(
+                f"{rel_posix}:{first_start}: pedagogical-ordering lint: first Rust block "
+                f"has {len(non_empty)} non-empty lines (exceeds limit of {first_limit}); "
+                "keep the opening example tiny and focused"
+            )
+        first_masked = _mask_rust_strings_and_comments(first_body)
+        for fb_rule in spec.first_block_forbidden:
+            m = fb_rule.pattern.search(first_masked)
+            if m:
+                errors.append(
+                    f"{rel_posix}:{first_start}: pedagogical-ordering lint: "
+                    + fb_rule.message_template.format(match=m.group(0).strip())
+                )
+
+    # 4. Per-block Rust code checks (comments and string literals masked)
+    for block_start, body, block_in_predict in rust_blocks:
+        masked_body = _mask_rust_strings_and_comments(body)
+        masked_lines = masked_body.splitlines()
+        block_has_println = False
+        is_error_block = "// ❌" in body
+
         for offset, code_line in enumerate(masked_lines, 1):
             abs_line = block_start + offset
-            if is_l1_1:
-                m_op = _PEDAGOGICAL_COMPOUND_ASSIGN_RE.search(code_line)
-                if m_op:
+            for rule in spec.forbidden_code:
+                for m in rule.pattern.finditer(code_line):
                     errors.append(
-                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: compound assignment "
-                        f"`{m_op.group(0)}` used in Lesson 1.1 before operators are taught in Lesson 1.2"
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: "
+                        + rule.message_template.format(match=m.group(0).strip())
                     )
-                m_fc = _PEDAGOGICAL_L1_1_FORBIDDEN_CODE_RE.search(code_line)
-                if m_fc:
-                    errors.append(
-                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: forbidden Level 2+ or "
-                        f"later-Level-1 construct `{m_fc.group(0).strip()}` used in Lesson 1.1"
-                    )
-                if types_heading_line is None or abs_line < types_heading_line:
-                    m_ty = _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE.search(code_line)
-                    if m_ty:
+            for g_rule in spec.gated_rules:
+                if not g_rule.check_code:
+                    continue
+                gate_line = heading_lines.get(g_rule.heading_key)
+                if gate_line is None or abs_line < gate_line:
+                    for m in g_rule.pattern.finditer(code_line):
                         errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: explicit type "
-                            f"syntax `{m_ty.group(0).strip()}` used before the Primitive Types section"
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: "
+                            + g_rule.message_template.format(match=m.group(0).strip())
                         )
-                if suffix_heading_line is not None and abs_line < suffix_heading_line:
-                    m_suf = _PEDAGOGICAL_L1_1_NUMERIC_SUFFIX_RE.search(code_line)
-                    if m_suf:
-                        errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: numeric literal "
-                            f"type suffix `{m_suf.group(0)}` used before the Suffixes section"
-                        )
-                    m_us = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(code_line)
-                    if m_us:
-                        errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: visual digit "
-                            f"separator `{m_us.group(0)}` used before the Suffixes section"
-                        )
-                if const_static_heading_line is None or abs_line < const_static_heading_line:
-                    m_cs = _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE.search(code_line)
-                    if m_cs:
-                        errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_cs.group(0)}` "
-                            "used before the const/static section"
-                        )
-                if turbofish_heading_line is None or abs_line < turbofish_heading_line:
-                    m_tf = _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE.search(code_line)
-                    if m_tf:
-                        errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_tf.group(0)}` "
-                            "used before the Turbofish section"
-                        )
-                if cargo_run_heading_line is None or abs_line < cargo_run_heading_line:
-                    if _PEDAGOGICAL_L1_1_FN_MAIN_RE.search(code_line):
-                        errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: Lesson 1.1 early "
-                            "concept snippet wraps code in `fn main()` before the closing Cargo run "
-                            "section; omit `fn main()` boilerplate and rely on background auto-wrapping"
-                        )
-                m_assert = _PEDAGOGICAL_L1_1_ASSERT_RE.search(code_line)
-                if m_assert:
-                    errors.append(
-                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_assert.group(0)}` "
-                        "must not be used in Lesson 1.1; use `println!` with `// ...` output comments "
-                        "and introduce `assert!`/`assert_eq!` in Lesson 1.2"
-                    )
-                if _PEDAGOGICAL_L1_1_PRINTLN_RE.search(code_line):
+            if _PEDAGOGICAL_L1_1_PRINTLN_RE.search(code_line):
+                block_has_println = True
+                if spec.require_println_prose_before_code:
                     if println_prose_line is None or abs_line < println_prose_line:
                         errors.append(
                             f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `println!` used "
                             "in code before being explained in prose in Lesson 1.1"
                         )
-            elif is_l1_2:
-                m_fc2 = _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE.search(code_line)
-                if m_fc2:
-                    errors.append(
-                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: forbidden Level 2+ or "
-                        f"Lesson 1.3 construct `{m_fc2.group(0).strip()}` used in Lesson 1.2"
-                    )
-                if operators_heading_line is None or abs_line < operators_heading_line:
-                    m_op = _PEDAGOGICAL_COMPOUND_ASSIGN_RE.search(code_line)
-                    if m_op:
-                        errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: compound assignment "
-                            f"`{m_op.group(0)}` used before the Operators section"
-                        )
-                if closures_heading_line is None or abs_line < closures_heading_line:
-                    m_cl = _PEDAGOGICAL_L1_2_CLOSURE_RE.search(code_line)
-                    if m_cl:
-                        errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: closure syntax "
-                            f"`{m_cl.group(0).strip()}` used before the Closures section"
-                        )
 
-
-_LESSON_01_TARGET_REL = "level-01-foundations/01-cargo-variables-and-types.md"
-DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES = 10
-
-_LESSON_01_FORBIDDEN_CONSTRUCTS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("struct ", re.compile(r"\bstruct\s+")),
-    ("enum ", re.compile(r"\benum\s+")),
-    ("impl ", re.compile(r"\bimpl\s+")),
-    ("trait ", re.compile(r"\btrait\s+")),
-    ("mod ", re.compile(r"\bmod\s+")),
-    ("AtomicUsize", re.compile(r"\bAtomicUsize\b")),
-    ("Mutex", re.compile(r"\bMutex\b")),
-    ("OnceLock", re.compile(r"\bOnceLock\b")),
-    ("Vec<", re.compile(r"\bVec\s*<")),
-    ("Vec::<", re.compile(r"\bVec\s*::\s*<")),
-    ("-=", re.compile(r"-=")),
-    ("+=", re.compile(r"\+=")),
-    ("*const ", re.compile(r"\*const\s+")),
-    ("*mut ", re.compile(r"\*mut\s+")),
-    ("assert!", re.compile(r"\bassert!")),
-    ("assert_eq!", re.compile(r"\bassert_eq!")),
-)
-
-_LESSON_01_NUMERIC_SUFFIX_RE = re.compile(
-    r"\b\d+(?:_\d+)*(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)\b"
-)
-_LESSON_01_AS_CAST_RE = re.compile(r"\bas\b")
-
-
-def verify_lesson_01_pedagogical_ordering(
-    file_path: pathlib.Path,
-    rust_blocks: Sequence[CodeBlock],
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    max_first_block_lines: int = DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES,
-) -> None:
-    """Anti-regression pedagogical-ordering check for Lesson 1.1 (`01-cargo-variables-and-types.md`).
-
-    Enforces:
-    1. No premature Level 2+ or unintroduced constructs in any Lesson 1.1 Rust code block
-       (`struct `, `enum `, `impl `, `trait `, `mod `, `AtomicUsize`, `Mutex`, `OnceLock`,
-       `Vec<`, `Vec::<`, `-=`, `+=`, `*const `, `*mut `).
-    2. The first Rust code block in Lesson 1.1 is small and focused (`<= max_first_block_lines`
-       non-empty lines) and does not use numeric literal type suffixes (`300u16`/`3u8`), visual
-       digit underscores (`4_096`), or `as ` casts before they are taught.
-    """
-    rel = file_path.relative_to(repo_root).as_posix()
-    if rel != _LESSON_01_TARGET_REL:
-        return
-    if not rust_blocks:
-        return
-
-    for block in rust_blocks:
-        masked = _mask_rust_strings_and_comments(block.body)
-        for label, pattern in _LESSON_01_FORBIDDEN_CONSTRUCTS:
-            if pattern.search(masked):
-                errors.append(
-                    f"{rel}:{block.line_no}: pedagogical-ordering lint: Lesson 1.1 Rust block "
-                    f"contains premature/unintroduced construct `{label.strip()}`"
-                )
-
-    first_block = rust_blocks[0]
-    non_empty_lines = [ln for ln in first_block.body.splitlines() if ln.strip()]
-    if len(non_empty_lines) > max_first_block_lines:
-        errors.append(
-            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
-            f"has {len(non_empty_lines)} non-empty lines (exceeds limit of {max_first_block_lines}); "
-            "keep the opening example tiny and focused"
-        )
-
-    first_masked = _mask_rust_strings_and_comments(first_block.body)
-    if _PEDAGOGICAL_L1_1_FN_MAIN_RE.search(first_masked):
-        errors.append(
-            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
-            "must not wrap the opening snippet in `fn main()`; start directly with `let` and rely "
-            "on background auto-wrapping"
-        )
-    suffix_match = _LESSON_01_NUMERIC_SUFFIX_RE.search(first_masked)
-    if suffix_match:
-        errors.append(
-            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
-            f"uses numeric literal type suffix `{suffix_match.group(0)}` before suffixes are taught"
-        )
-    underscore_match = _PEDAGOGICAL_L1_1_VISUAL_UNDERSCORE_RE.search(first_masked)
-    if underscore_match:
-        errors.append(
-            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
-            f"uses visual digit separator `{underscore_match.group(0)}` before underscores are taught"
-        )
-    if _LESSON_01_AS_CAST_RE.search(first_masked):
-        errors.append(
-            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
-            "uses `as` casting before type conversion is taught"
-        )
+        if (
+            spec.require_println_output_comments
+            and block_has_println
+            and not is_error_block
+            and not block_in_predict
+            and not _has_trailing_output_comment(body)
+        ):
+            errors.append(
+                f"{rel_posix}:{block_start}: pedagogical-ordering lint: Lesson 1.1 `println!` "
+                "Rust block must end with trailing `// ...` expected output comment(s)"
+            )
 
 
 _CONCEPT_FIRST_ENFORCED_LEVELS = (
