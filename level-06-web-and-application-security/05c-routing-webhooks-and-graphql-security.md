@@ -194,36 +194,57 @@ println!("GraphQL iterative fragment-bomb guard verified");
 // GraphQL iterative fragment-bomb guard verified
 ```
 
-### 2. سياق الفاعل المختوم (`mod sealed` + `impl SessionVerifier`)
+### 2. سياق الفاعل المختوم (`mod sealed` + `SessionVerifier`) بمهلة صلاحية (`TTL`)
 
-بدل تمرير أعلام `is_admin: bool` خام يمكن عكسها أو تزويرها، نستخدم بدائيات `mod sealed` و`'a` و`impl Trait` التي مهّدناها أعلاه لصكّ `ActorContext<'a>` عبر `SessionVerifier` مختوم فقط:
+يمنع الختم عبر `mod sealed` أي حزمة خارجية من تزوير أعلام مثل `is_admin: bool` أو انتحال معرّف مالك داخل محلّلات `GraphQL`.
+
+غير أن الختم وحده لا يكفي إذا تجاهلت المصادقة عمر الجلسة؛ لأن رمزًا مسروقًا أو منتهيًا سيظل يُنتج `ActorContext<'a>` صالحًا إلى الأبد.
+
+لذلك نمرّر الطابع الزمني `now_unix` صراحةً إلى `verify_actor_at` و`ActorContext::authenticate_at` بحيث تُرفض أي جلسة بلغت لحظة انتهائها (`now_unix >= expires_at_unix`) فورًا وبفشل مغلق دون تخصيصات كومة:
 
 ```rust
 mod authz {
     mod sealed { pub trait Sealed {} }
     #[derive(Clone, Copy)]
     pub enum Role { Member, Admin }
-    pub trait SessionVerifier: sealed::Sealed { fn verify<'a>(&'a self, tok: &str) -> Result<ActorContext<'a>, &'static str>; }
-    pub struct StaticIssuer;
+    pub trait SessionVerifier: sealed::Sealed {
+        fn verify_actor_at<'a>(&'a self, tok: &str, now_unix: u64) -> Result<ActorContext<'a>, &'static str>;
+    }
+    pub struct StaticIssuer { pub expires_at_unix: u64 }
     impl sealed::Sealed for StaticIssuer {}
     impl SessionVerifier for StaticIssuer {
-        fn verify<'a>(&'a self, tok: &str) -> Result<ActorContext<'a>, &'static str> {
-            match tok { "tok-alice" => Ok(ActorContext { id: "alice", role: Role::Member }), _ => Err("unauthenticated") }
+        fn verify_actor_at<'a>(&'a self, tok: &str, now_unix: u64) -> Result<ActorContext<'a>, &'static str> {
+            match tok {
+                "tok-alice" if now_unix < self.expires_at_unix => {
+                    Ok(ActorContext { id: "alice", role: Role::Member })
+                }
+                "tok-admin" if now_unix < self.expires_at_unix => {
+                    Ok(ActorContext { id: "root", role: Role::Admin })
+                }
+                _ => Err("unauthenticated"),
+            }
         }
     }
     #[derive(Clone, Copy)]
     pub struct ActorContext<'a> { id: &'a str, role: Role }
     impl<'a> ActorContext<'a> {
-        pub fn auth(tok: &str, v: &'a impl SessionVerifier) -> Result<Self, &'static str> { v.verify(tok) }
+        pub fn authenticate_at(tok: &str, v: &'a impl SessionVerifier, now_unix: u64) -> Result<Self, &'static str> {
+            v.verify_actor_at(tok, now_unix)
+        }
         pub const fn is_admin(&self) -> bool { matches!(self.role, Role::Admin) }
         pub fn owns(&self, owner: &str) -> bool { self.id == owner }
     }
 }
 
-let alice = authz::ActorContext::auth("tok-alice", &authz::StaticIssuer).unwrap();
-assert!(!alice.is_admin() && alice.owns("alice") && authz::ActorContext::auth("forged", &authz::StaticIssuer).is_err());
-println!("Sealed ActorContext verifier verified");
-// Sealed ActorContext verifier verified
+let issuer = authz::StaticIssuer { expires_at_unix: 1_060 };
+let alice = authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_059).unwrap();
+let admin = authz::ActorContext::authenticate_at("tok-admin", &issuer, 1_059).unwrap();
+assert!(!alice.is_admin() && alice.owns("alice") && admin.is_admin());
+assert!(authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_060).is_err()); // انتهت الصلاحية عند الحد تمامًا
+assert!(authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_061).is_err());
+assert!(authz::ActorContext::authenticate_at("forged", &issuer, 1_059).is_err());
+println!("Sealed ActorContext verifier with TTL verified");
+// Sealed ActorContext verifier with TTL verified
 ```
 
 ### 3. تفويض كل محلّل حقل (`Fail-Closed`) والتكلفة الضربية للترقيم
