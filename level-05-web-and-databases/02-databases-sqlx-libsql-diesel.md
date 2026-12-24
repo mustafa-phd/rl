@@ -105,7 +105,7 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
   - استعلامات **`libsql`** المعلَّمة بوضع **`WAL`** (`synchronous = NORMAL` و `busy_timeout = 5000` و `PRAGMA foreign_keys = ON`) و **`BEGIN IMMEDIATE`** مع عزل كل عملية على اتصال مستقل للملفات وتسلسل الوصول بـ **`tokio::sync::Mutex`** لـ `:memory:` في [`libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs).
   - معاملات `redb` ACID في [`kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs).
 - **مختبر بداية عملي (`Starter Lab`):**
-  - طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db/src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs).
+  - طبّق `PreparedQuery` و `build_where_filter` و `Pool` (`acquire`/`release`) في [`ex-05-web-db/src/sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs).
   - طبّق ربط معاملات `libsql` (`?1`/`?2`) وترتيب `PRAGMA busy_timeout` قبل `WAL` و `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` (`LockCoordinator`) وسجل `ACID` بالتراجع التلقائي عند `Drop` (`AcidKvLog`/`AcidWriteTx`) في [`db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db db_tx`.
 
 ### خطأ قريب (Near-Miss)

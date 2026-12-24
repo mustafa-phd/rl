@@ -192,7 +192,7 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 
 > **حزمة عملية:** جرّب موجّه `Axum` وطبقات `tower` عبر `oneshot` في [`examples/level-05-web-db`](../examples/level-05-web-db) (بما فيها وحدة [`src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) لمخزن `Idempotency-Key` و`ETag`/`If-Match` وترقيم المؤشر المعتم `KeysetCursor`).
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_user_id` و `admit_request` و `probe_status` و `EnvSecret::from_non_empty` في [`ex-05-web-db`](../exercises/ex-05-web-db/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_user_id` و `admit_request` و `probe_status` و `EnvSecret::from_non_empty` في [`ex-05-web-db::http_probes`](../exercises/ex-05-web-db/src/http_probes.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -461,7 +461,7 @@ fn main() {
 **كيف تصمّم `Idempotency-Key` إنتاجيًا لعمليات `POST` الحساسة (كالدفع والطلبات)؟**
 1. **عزل المستأجر وربط البصمة (`Tenant Scoping + Request Hash Binding`):** قيّد كل سجل بزوج غير فارغ **`(tenant_id, idempotency_key)`** (وارفض أي `tenant_id` فارغ فورًا)، وضمّن `tenant_id` داخل بصمة `HMAC-SHA256(tenant_id || method || path || body)` حتى لا يرى مستأجر استجابة مستأجر آخر أو خطأ `PayloadMismatch` عند تشابه المفاتيح. إن أعاد نفس المستأجر المفتاح بحمولة مختلفة، ارفضه فورًا بـ **`409 Conflict` / `422 Unprocessable Content`**.
 2. **قفل ذرّي وتسييج بالجيل عبر تذكرة ملكية (`Atomic Lock + Opaque Lease Fencing`):**
-   - أدرج السجل في قاعدة البيانات بـ `UNIQUE(tenant_id, idempotency_key)` وحالة `IN_FLIGHT` مع رقم جيل متزايد (`generation`) قبل تنفيذ الأثر الجانبي، وأعِد للعامل تذكرة ملكية معتمة وأحادية النقل (**`IdempotencyLease`** بلا `Copy`/`Clone` كما في مختبر [`exercises/ex-05-web-db/src/rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs)).
+   - أدرج السجل في قاعدة البيانات بـ `UNIQUE(tenant_id, idempotency_key)` وحالة `IN_FLIGHT` مع رقم جيل متزايد (`generation`) قبل تنفيذ الأثر الجانبي، وأعِد للعامل تذكرة ملكية معتمة وأحادية النقل (**`IdempotencyLease`** بلا `Copy`/`Clone` كما في مختبر [`exercises/ex-05-web-db/src/rest_patterns/idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs)).
    - أي طلب مكرر يصل أثناء التنفيذ يأخذ `409 Conflict` بدل تنفيذ عمليتَي خصم متوازيتين؛ وعند استدعاء `complete` أو `abort` تُستهلك التذكرة ويُتحقَّق من وجود السجل وتطابق `generation` وحالة `InFlight`، وإلا يُرفض العامل المتعثر بعد انتهاء `TTL` بخطأ **`StaleLease`** دون الكتابة فوق استجابة عامل أحدث أو حذفها.
 3. **سعة مقيّدة وكومة انتهاء صغرى (`Bounded Capacity + Min-Heap Expiry`):**
    - في المخازن داخل الذاكرة، اضبط حدًا أقصى صارمًا (**`max_entries`**) وقلّم السجلات المنتهية عبر كومة صغرى (**`BinaryHeap<Reverse<_>>`**) مرتّبة بـ `(expires_at_unix, generation)` مع ضغط دوري لحذف الأجيال القديمة، بحيث يُخلى أقرب مفتاح انتهاءً أولًا حتى بعد تراجع ساعة النظام (تعديلات NTP) دون مسح الخريطة كاملة.
@@ -585,7 +585,7 @@ assert!(!buggy_if_match("W/\"v2\"", "\"v2\""), "If-Match must reject weak ETags 
 
 **لماذا يفشل؟** معيار **RFC 9110** يشترط **المقارنة القوية** لـ `If-Match` (يرفض `W/"..."` بـ `412`) لأن وسمًا ضعيفًا لا يضمن تطابق البايتات، بينما يستخدم **المقارنة الضعيفة** في `If-None-Match` (`304`) فقط.
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 7 (`IdempotencyStore` و`EntityTag::parse` ببايتات `etagc` وتقسيم `If-None-Match`/`If-Match` الواعي للاقتباس و`paginate_keyset`) في [`ex-05-web-db::rest_patterns`](../exercises/ex-05-web-db/src/rest_patterns.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db rest_patterns`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 7 (`IdempotencyStore` في [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) و`EntityTag::parse`/`If-None-Match`/`If-Match`/`paginate_keyset` في [`etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db rest_patterns`.
 
 ---
 
@@ -606,7 +606,7 @@ assert!(!buggy_if_match("W/\"v2\"", "\"v2\""), "If-Match must reject weak ETags 
   - **فشل مغلق للأسرار:** لا تحفظ حالة الجلسة محليًا على الحاوية؛ امنح دور **IAM** أضيق صلاحية لازمة فقط، واحقن الأسرار عبر متغيرات البيئة أو Secret Manager مع **فشل مغلق (`Fail-Closed`)** يُوقف بدء التشغيل فورًا إذا كان المتغير مفقودًا أو فارغًا/مسافات فقط.
   - **حظر البدائل الصلبة (CWE-798):** **إياك واستخدام قيمة احتياطية ثابتة** مثل `unwrap_or("dev-secret")`؛ فذلك يفتح ثغرة **Hardcoded Credentials** وتجاوز مصادقة مفتوح الفشل (**Fail-Open Auth Bypass**) في الإنتاج إذا تعذّر حقن السر. أما مفاتيح الحالة التجريبية الثابتة في الذاكرة (مثل `[0x5A; 32]`) فمكانها الحصري داخل دوال مساعدة للاختبار فقط (**`in_memory_for_tests`** / **`#[cfg(test)]`**) وليس في بناء الإنتاج أبدًا.
   - **بدائيات نظافة الأسرار (`secret-primitives`):** توحّد [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) أربعة أغلفة تحت `#![forbid(unsafe_code)]`: **`SecretKeyBytes`** و **`SecretBuffer`** و **`SecretString`** و **`CtDigest32`**؛ جميعها تفرض **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) و **`ConstantTimeEq`**.
-  - **تصفير حالة الخدمة:** يطبّق كل من `AppState` و`RevocationList` في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) سمة **`ZeroizeOnDrop`** وحجب `fmt::Debug` (`[REDACTED]`) لمسح مفاتيح التوقيع والتعمية عند الإسقاط.
+  - **تصفير حالة الخدمة ومخازن التكافؤ:** يطبّق كل من `AppState` (في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)) و`RevocationList` (في [`src/auth/revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs)) و`IdempotencyStore`/`IdempotencyLease` (في [`src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs)) سمة **`ZeroizeOnDrop`** وحجب `fmt::Debug` (`[REDACTED]`) لمسح مفاتيح التوقيع والتعمية وبصمات المفاتيح عند الإسقاط.
 - **الإيقاف السلس (`SIGTERM`) والضغط العكسي:** عند وصول `SIGTERM` فعّل `with_graceful_shutdown` لإيقاف قبول طلبات جديدة وإكمال الطلبات الجارية ضمن مهلة، مع `DefaultBodyLimit` و`LoadShedLayer` و`ConcurrencyLimitLayer` و`TimeoutLayer`.
 
 ```rust
