@@ -6,7 +6,7 @@
 
 ## لبنات التدفقات والإدخال/الإخراج (`<R: BufRead, W: Write>`، `io::Result<T>`، و `&input[..]`)
 
-قبل كتابة دوال معالجة الملفات والأنابيب، ثبّت أربع قواعد تجعل كود الإدخال/الإخراج قابلًا للاختبار بذاكرة محلية:
+لماذا نصمّم دوال معالجة السجلات في Rust فوق سمتَي **`BufRead`** و **`Write`** بدل ربطها مباشرةً بـ `File` أو `stdin`؟ لأن السمات تفصل منطق المعالجة عن مصدر البايتات، فتعمل الدالة نفسها في الإنتاج على ملفات جيجابايت دون تحميلها في الذاكرة، وتُختبَر في ثوانٍ على شريحة بايتات محلية بلا ملفات مؤقتة. ثبّت هذه القواعد الأربع قبل المثال العملي:
 
 - **`fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize>`:** معاملا نوع عامّان بقيود سمات I/O: يقبل `R` أي قارئ مخزَّن (`BufReader<File>` أو `BufReader<&[u8]>`) ويقبل `W` أي كاتب (`BufWriter<Vec<u8>>` أو `stdout`)؛ وكلمة `mut writer` محلية لجسم الدالة ولا تغيّر التوقيع الخارجي.
 - **`io::Result<usize>` و `fn main() -> io::Result<()>`:** اسم بديل (Type Alias) لـ `std::result::Result<T, std::io::Error>`؛ إرجاعه من `main` يسمح باستعمال `?` مباشرةً لانتشار أخطاء الإدخال/الإخراج والعمليات الفرعية.
@@ -46,6 +46,7 @@ fn main() -> io::Result<()> {
         .stdin(Stdio::null())
         .status()?;
     println!("matched={matched} | exit_ok={} | env_set={}", status.success(), std::env::var_os("PATH").is_some());
+    // matched=2 | exit_ok=true | env_set=true
     Ok(())
 }
 ```
@@ -99,20 +100,18 @@ fn main() -> io::Result<()> {
 // ❌ [runtime] نسيان `buf.clear()` داخل حلقة `read_line` يراكم الأسطر السابقة ويُفسد المطابقة والذاكرة!
 use std::io::{BufRead, BufReader};
 
-fn main() {
-    let input = b"ERROR first\nINFO second\n";
-    let mut reader = BufReader::new(&input[..]);
-    let mut buf = String::new();
-    let mut matched = 0;
+let input = b"ERROR first\nINFO second\n";
+let mut reader = BufReader::new(&input[..]);
+let mut buf = String::new();
+let mut matched = 0;
 
-    while reader.read_line(&mut buf).unwrap() > 0 {
-        if buf.contains("ERROR") {
-            matched += 1;
-        }
-        // ❌ نسينا `buf.clear()`! في الدورة الثانية يصبح `buf` = "ERROR first\nINFO second\n" فيطابق خطأً!
+while reader.read_line(&mut buf).unwrap() > 0 {
+    if buf.contains("ERROR") {
+        matched += 1;
     }
-    assert_eq!(matched, 1, "نسيان buf.clear() جعل السطر INFO يطابق ERROR أيضًا (matched={matched})!");
+    // ❌ نسينا `buf.clear()`! في الدورة الثانية يصبح `buf` = "ERROR first\nINFO second\n" فيطابق خطأً!
 }
+assert_eq!(matched, 1, "نسيان buf.clear() جعل السطر INFO يطابق ERROR أيضًا (matched={matched})!");
 ```
 
 ### 2. مقارنة استراتيجيات تمرير السمات: `<R: BufRead, W: Write>` مقابل `impl Write` مقابل `&mut dyn Write`
@@ -178,12 +177,9 @@ struct Report { matched: usize, status: String }
 use std::io::Write;
 
 // ❌ تمرير `&str` بدل `&[u8]` إلى `Write::write_all`
-fn write_header(buf: &mut Vec<u8>) {
-    // خطأ ترجمة error[E0308] (mismatched types): الدالة write_all تتوقع &[u8] وليس &str
-    let _ = buf.write_all("HEADER"); // استخدم b"HEADER" أو "HEADER".as_bytes()
-}
-
-fn main() {}
+let mut buf = Vec::new();
+// خطأ ترجمة error[E0308] (mismatched types): الدالة write_all تتوقع &[u8] وليس &str
+let _ = buf.write_all("HEADER"); // استخدم b"HEADER" أو "HEADER".as_bytes()
 ```
 
 **لماذا يفشل؟** سمة `std::io::Write` تتعامل مع **بايتات خام (`&[u8]`)** وليس نصوصًا (`&str`)؛ يجب تحويل النص بـ `.as_bytes()` أو استخدام حرفية البايت `b"HEADER"` أو `write!(buf, "HEADER")`.
@@ -243,13 +239,11 @@ fn main() {
 // ❌ [runtime] طباعة التحذيرات إلى stdout (مثل println!) تُفسد الأنابيب مثل `| jq`
 use std::io::Write;
 
-fn main() {
-    let mut stdout = Vec::new();
-    writeln!(stdout, "WARN: skipped 1 malformed line").unwrap(); // تلوّث stdout!
-    writeln!(stdout, r#"{{"matched":2}}"#).unwrap();
-    let payload = std::str::from_utf8(&stdout).unwrap();
-    assert!(payload.starts_with('{'), "انكسر محلّل JSON/jq بسبب طباعة التحذير على stdout!");
-}
+let mut stdout = Vec::new();
+writeln!(stdout, "WARN: skipped 1 malformed line").unwrap(); // تلوّث stdout!
+writeln!(stdout, r#"{{"matched":2}}"#).unwrap();
+let payload = std::str::from_utf8(&stdout).unwrap();
+assert!(payload.starts_with('{'), "انكسر محلّل JSON/jq بسبب طباعة التحذير على stdout!");
 ```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -357,6 +351,7 @@ fn main() -> io::Result<()> {
     let n = count_non_empty(BufReader::new(&sample[..]))?;
     assert_eq!(n, 3);
     println!("non_empty={n}");
+    // non_empty=3
     Ok(())
 }
 ```

@@ -44,6 +44,7 @@ fn main() {
     let cause = err.source().expect("يجب وجود سبب داخلي");
     assert!(cause.downcast_ref::<ParseIntError>().is_some());
     println!("{err} -> السبب الجذري: {cause}");
+    // فشل تحليل مهلة الانتظار بالمللي ثانية -> السبب الجذري: invalid digit found in string
 }
 ```
 
@@ -99,6 +100,7 @@ fn parse_port(raw: &str) -> Result<u16, ConfigError> {
 fn main() {
     assert_eq!(parse_port("8080").unwrap(), 8080);
     println!("خطأ متوقع: {}", parse_port("80").unwrap_err());
+    // خطأ متوقع: المنفذ 80 خارج النطاق المسموح (1024..=65535)
 }
 ```
 
@@ -127,8 +129,6 @@ impl<'a> Error for Wrapper<'a> {
         Some(&self.0) // خطأ ترجمة: lifetime may not live long enough (`'a` must outlive `'static`)
     }
 }
-
-fn main() {}
 ```
 
 **القاعدة الهندسية (`Send + Sync + 'static`):** اجعل أنواع الأخطاء دائمًا **مالكة لبياناتها وآمنة عبر الخيوط (`Send + Sync + 'static`)** — مثل `String` أو `Cow<'static, str>` أو أخطاء قياسية. تطلّب `anyhow::Error` القيد الكامل **`Error + Send + Sync + 'static`** (وليس `'static` وحدها)؛ لذا أي خطأ يحوي نوعًا غير آمن للخيوط مثل `Rc<T>` أو `RefCell<T>` **يفشل تحويله** إلى `anyhow::Error` عبر `?` أو `From`.
@@ -202,9 +202,7 @@ fn load_timeout_ms() {
     let _ms: u32 = "2500".parse()?; // خطأ ترجمة E0277: عامل `?` لا يعمل في دالة تعيد `()`!
 }
 
-fn main() {
-    load_timeout_ms();
-}
+load_timeout_ms();
 ```
 
 **لماذا يفشل؟** عامل **`?`** يعيد مبكرًا قيمة `Err(e.into())` من الدالة المحيطة؛ ولذلك يجب أن يكون نوع إرجاع الدالة `Result<_, E>` (أو `Option<_>`) ومتوافقًا عبر `From`.
@@ -301,6 +299,7 @@ fn main() {
     assert_eq!(panic_counter.load(Ordering::Relaxed), 1);
     assert_eq!(extract_panic_msg(err_payload.as_ref()), "خطأ معالج طلب");
     println!("catch_unwind + poisoning + resume_unwind ok");
+    // catch_unwind + poisoning + resume_unwind ok
 }
 ```
 
@@ -310,12 +309,10 @@ fn main() {
 // ❌ خطأ قريب (ترجمة): تمرير `&mut Vec<u32>` مباشرةً إلى `catch_unwind` يفشل لأن `&mut T` ليس `UnwindSafe`
 use std::panic;
 
-fn main() {
-    let mut items = vec![1u32, 2];
-    let _ = panic::catch_unwind(|| {
-        items.push(3); // خطأ ترجمة E0277: `&mut Vec<u32>` may not be safely transferred across an unwind boundary
-    });
-}
+let mut items = vec![1u32, 2];
+let _ = panic::catch_unwind(|| {
+    items.push(3); // خطأ ترجمة E0277: `&mut Vec<u32>` may not be safely transferred across an unwind boundary
+});
 ```
 
 **لماذا يفشل؟** المترجم يمنع التقاط `&mut items` داخل `catch_unwind` تلقائيًا لأن الذعر في منتصف التعديل قد يترك `items` في حالة غير متسقة بعد عودة التحكم إلى `main`.
@@ -472,6 +469,7 @@ fn main() {
     assert_eq!(records.len(), 1);
     assert!(records[0].contains("فشل فحص التوقيع"));
     println!("chain={} | backtrace={bt_state} | hook={}", chain.len(), records[0]);
+    // chain=2 | backtrace=disabled | hook=<file>:<line> | فشل فحص التوقيع
 }
 ```
 
@@ -571,9 +569,7 @@ fn divide_and_double(a: i32, b: i32) -> Result<i32, &'static str> {
     Ok(q * 2)
 }
 
-fn main() {
-    println!("{:?}", divide_and_double(10, 0));
-}
+println!("{:?}", divide_and_double(10, 0));
 ```
 
 <details>
@@ -621,6 +617,7 @@ fn main() {
     assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
     assert_eq!(validate_token("token1234"), Ok("token1234"));
     println!("auth errors ok");
+    // auth errors ok
 }
 ```
 

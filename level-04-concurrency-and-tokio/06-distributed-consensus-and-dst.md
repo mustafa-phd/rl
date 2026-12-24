@@ -21,14 +21,12 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-fn main() {
-    let mut q = BinaryHeap::new();
-    q.push(Reverse((20u64, 1u64, "late")));
-    q.push(Reverse((10u64, 2u64, "second")));
-    q.push(Reverse((10u64, 1u64, "first")));
-    assert_eq!(q.pop().unwrap().0.2, "first");
-    assert_eq!(q.pop().unwrap().0.2, "second");
-}
+let mut q = BinaryHeap::new();
+q.push(Reverse((20u64, 1u64, "late")));
+q.push(Reverse((10u64, 2u64, "second")));
+q.push(Reverse((10u64, 1u64, "first")));
+assert_eq!(q.pop().unwrap().0.2, "first");
+assert_eq!(q.pop().unwrap().0.2, "second");
 ```
 
 ## مثال عملي متدرّج: محاكاة **Raft** الحتمية (`DST`) في 3 خطوات
@@ -100,6 +98,7 @@ fn main() {
     assert!(run_a.windows(2).all(|w| w[0].0 <= w[1].0));
     println!("DST schedule verified: delivered={}", run_a.len());
 }
+// DST schedule verified: delivered=3
 ```
 
 ### الخطوة 2: آلة حالة عقدة `Raft` (الانتخاب، النسخ التدريجي، واختبار انحدار Fig.2)
@@ -205,6 +204,7 @@ fn main() {
     assert_eq!((leader.commit, leader.id), (1, 0));
     println!("Raft Fig.2 & §5.4.2 invariants verified");
 }
+// Raft Fig.2 & §5.4.2 invariants verified
 ```
 
 > **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين لضبط النسخ والضغط في `src/raft_dst/node.rs` (المُعاد تصديرها عبر [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs)):
@@ -318,6 +318,7 @@ fn simulate(seed: u64) -> usize {
     assert!(!c.is_empty() && c.windows(2).all(|w| w[0] == w[1]), "State Machine Safety"); c.len()
 }
 fn main() { println!("DST verified 40 deterministic multi-term seeds | committed_replicas={}", (1..=40).map(simulate).sum::<usize>()); }
+// DST verified 40 deterministic multi-term seeds | committed_replicas=200
 ```
 
 ### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
@@ -354,23 +355,21 @@ fn build_sim() -> turmoil::Sim<'static> {
 
 ```rust
 // ❌ [runtime] استخدام نصاب n / 2 بدل n / 2 + 1 يسمح بانقسام القيادة (Split-Brain) في نفس الدورة!
-fn main() {
-    let n_nodes = 4usize;
-    let broken_quorum = n_nodes / 2; // خطأ إجماع: 2 لا يضمن تقاطع الأغلبية في عنقود من 4 عقد!
-    // انقسام شبكة إلى نصفين متكافئين: [0, 1] و [2, 3]
-    let partitions = [vec![0usize, 1], vec![2, 3]];
-    let mut leaders_in_term_1 = 0;
+let n_nodes = 4usize;
+let broken_quorum = n_nodes / 2; // خطأ إجماع: 2 لا يضمن تقاطع الأغلبية في عنقود من 4 عقد!
+// انقسام شبكة إلى نصفين متكافئين: [0, 1] و [2, 3]
+let partitions = [vec![0usize, 1], vec![2, 3]];
+let mut leaders_in_term_1 = 0;
 
-    for part in &partitions {
-        let votes = part.len(); // كل نصف يحصل على صوتين في نفس الدورة 1
-        if votes >= broken_quorum {
-            leaders_in_term_1 += 1;
-        }
+for part in &partitions {
+    let votes = part.len(); // كل نصف يحصل على صوتين في نفس الدورة 1
+    if votes >= broken_quorum {
+        leaders_in_term_1 += 1;
     }
-
-    // ينهار وقت التشغيل: قائدان في الدورة 1 (انتهاك Election Safety)!
-    assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 }
+
+// ينهار وقت التشغيل: قائدان في الدورة 1 (انتهاك Election Safety)!
+assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 ```
 
 **لماذا يفشل؟** يشترط أمان الإجماع تقاطع أي نصابين في عقدة واحدة على الأقل (`2 * quorum > n`)؛ عندما يكون النصاب `n / 2` في عنقود زوجي (`4 / 2 = 2`)، ينجح كل جانب من الانقسام في انتخاب قائد مستقل في نفس الدورة، فتنقسم الحالة (`Split-Brain`).
@@ -500,15 +499,13 @@ fn is_log_up_to_date(cand: (u64, u64), voter: (u64, u64)) -> bool {
     cand >= voter
 }
 
-fn main() {
-    let cases = [
-        ("shorter_newer_term", (3, 2), (2, 10)),
-        ("same_term_shorter", (3, 4), (3, 5)),
-        ("same_term_equal", (3, 5), (3, 5)),
-    ];
-    for (label, cand, voter) in cases {
-        println!("{label} -> {}", is_log_up_to_date(cand, voter));
-    }
+let cases = [
+    ("shorter_newer_term", (3, 2), (2, 10)),
+    ("same_term_shorter", (3, 4), (3, 5)),
+    ("same_term_equal", (3, 5), (3, 5)),
+];
+for (label, cand, voter) in cases {
+    println!("{label} -> {}", is_log_up_to_date(cand, voter));
 }
 ```
 
@@ -553,6 +550,7 @@ fn main() {
     assert_eq!(honest_overlap(6, 5, 4, 1), Some(2)); // انقسام غير متماثل آمن
     println!("honest_overlap verified: (6, 5, 5, 1) -> {:?}", honest_overlap(6, 5, 5, 1));
 }
+// honest_overlap verified: (6, 5, 5, 1) -> Some(3)
 ```
 
 - **قاعدة الأمان (Safety):** أي نصابين `q_a` و `q_b` يضمنان عدم تضارب القرارات فقط عندما يحققان `q_a + q_b - n >= f + 1`، لأن طرح `f` عقدة بيزنطية يُبقي عقدة صادقة واحدة على الأقل تشهد على القرار السابق.

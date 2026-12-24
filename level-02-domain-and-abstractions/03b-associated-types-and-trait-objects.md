@@ -19,7 +19,7 @@ impl Parser for LenParser {
     type Item = usize;
     fn parse(&self, raw: &[u8]) -> usize { raw.len() }
 }
-fn main() { assert_eq!(LenParser.parse(b"rust"), 4); }
+assert_eq!(LenParser.parse(b"rust"), 4);
 ```
 
 ### مصفوفة القرار السريع
@@ -51,10 +51,9 @@ fn extract_both<T: RawCodec + TextCodec>(
     (<T as RawCodec>::encode(val), <T as TextCodec>::encode(val))
 }
 
-fn main() {
-    let (raw, text) = extract_both(&Token(42));
-    println!("raw={raw} | text={text}");
-}
+let (raw, text) = extract_both(&Token(42));
+println!("raw={raw} | text={text}");
+// raw=42 | text=T42
 ```
 
 ---
@@ -126,6 +125,7 @@ fn main() {
     let payload = b"rust";
     println!("len={} | static={} | dyn={:?}",
         LenParser.parse(payload), hash_static(&XorHash, payload), hash_all(&[&XorHash, &SumHash], payload));
+    // len=4 | static=0 | dyn=[0, 462]
 }
 ```
 
@@ -134,7 +134,6 @@ fn main() {
 ```rust
 trait Factory { fn create() -> Self; } // ❌ بدون &self → السمة غير متوافقة مع dyn
 fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatible
-fn main() {}
 ```
 
 **لماذا يفشل؟** الاستدعاء عبر `dyn Trait` يمر بجدول `vtable` مرتبط بكائن حي (`&self`)؛ الدالة `create() -> Self` لا تملك مستقبلًا (`Receiver`) للوصول إلى الـ `vtable`، كما تعيد `Self` بحجم غير معروف وقت الترجمة، فيرفضها المترجم بالخطأ **`E0038`**.
@@ -183,13 +182,12 @@ impl DetailedMetric for CpuLoad { fn value(&self) -> u64 { self.0 } }
 
 fn print_name(m: &dyn BaseMetric) { println!("metric={}", m.name()); }
 
-fn main() {
-    let cpu = CpuLoad(85);
-    let detailed: &dyn DetailedMetric = &cpu;
-    let base: &dyn BaseMetric = detailed; // Trait Upcasting (Rust 1.86+)
-    assert_eq!(detailed.value(), 85);
-    print_name(base);
-}
+let cpu = CpuLoad(85);
+let detailed: &dyn DetailedMetric = &cpu;
+let base: &dyn BaseMetric = detailed; // Trait Upcasting (Rust 1.86+)
+assert_eq!(detailed.value(), 85);
+print_name(base);
+// metric=cpu
 ```
 
 ### الحيلة الهندسية: استثناء دالة محددة عبر `where Self: Sized`
@@ -208,11 +206,10 @@ trait Plugin {
 struct AuthPlugin;
 impl Plugin for AuthPlugin { fn name(&self) -> &'static str { "auth" } }
 
-fn main() {
-    let p = AuthPlugin;
-    let dyn_ref: &dyn Plugin = &p; // يعمل بفضل `where Self: Sized` على `tag_with`
-    println!("dyn={} | static={}", dyn_ref.name(), p.tag_with(2026));
-}
+let p = AuthPlugin;
+let dyn_ref: &dyn Plugin = &p; // يعمل بفضل `where Self: Sized` على `tag_with`
+println!("dyn={} | static={}", dyn_ref.name(), p.tag_with(2026));
+// dyn=auth | static=auth:2026
 ```
 
 ---
@@ -243,10 +240,8 @@ use std::mem::size_of;
 trait Hasher { fn digest(&self) -> u64; }
 struct XorHash;
 impl Hasher for XorHash { fn digest(&self) -> u64 { 0 } }
-fn main() {
-    let _ = (&XorHash as &dyn Hasher).digest();
-    println!("&XorHash={} | &dyn Hasher={}", size_of::<&XorHash>(), size_of::<&dyn Hasher>());
-}
+let _ = (&XorHash as &dyn Hasher).digest();
+println!("&XorHash={} | &dyn Hasher={}", size_of::<&XorHash>(), size_of::<&dyn Hasher>());
 ```
 <details>
 <summary>تحقق من توقعك</summary>
@@ -289,6 +284,7 @@ fn main() {
     assert!(any_allows(&rules, "/health"));
     assert!(!any_allows(&rules, "/admin"));
     println!("{} | allowed={}", p.labeled(1), any_allows(&rules, "/api/v1"));
+    // rule#1 | allowed=true
 }
 ```
 </details>

@@ -18,10 +18,8 @@ fn sum(l: &List) -> i32 {
     }
 }
 
-fn main() {
-    let list = List::Cons(10, Box::new(List::Cons(20, Box::new(List::Nil))));
-    assert_eq!(sum(&list), 30);
-}
+let list = List::Cons(10, Box::new(List::Cons(20, Box::new(List::Nil))));
+assert_eq!(sum(&list), 30);
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -29,7 +27,6 @@ fn main() {
 ```rust
 // ❌ تعريف نوع عودي بدون Box يجعل حجمه لا نهائيًا وقت الترجمة
 enum BadList { Cons(i32, BadList), Nil } // خطأ ترجمة E0072: recursive type has infinite size
-fn main() {}
 ```
 
 **لماذا يفشل؟** يجب أن يعرف المترجم حجم كل نوع بالبايت وقت الترجمة لحجزه على المكدس؛ `BadList` يحتوي نفسه مباشرةً فحجمه ∞، وتغليفه بـ `Box<BadList>` يحوّله لمؤشر ثابت الحجم (8 بايت) فيُحلّ الخطأ **`E0072`**.
@@ -70,6 +67,9 @@ fn main() {
     // 3) Cow<'a, str>: صفر تخصيص دون تعديل، وتخصيص String فقط عند التعديل
     let (clean, fixed) = (sanitize("safe-line"), sanitize("win\r\nline"));
     println!("borrowed={} | owned={}", matches!(clean, Cow::Borrowed(_)), fixed.trim());
+    // log=["init", "ready"]
+    // borrowed=true | owned=win
+    // line
 }
 ```
 
@@ -115,6 +115,9 @@ fn main() {
     assert_eq!(len_of(&first), 4); // Deref Coercion: &Guarded<String> -> &String -> &str
     drop(first); // تحرير مبكر آمن بدل first.drop() الممنوعة (E0040)
     println!("second={}", &*second);
+    // drop first
+    // second=ok!
+    // drop second
 }
 ```
 
@@ -133,14 +136,13 @@ fn main() {
 ```rust
 use std::mem::size_of;
 
-fn main() {
-    let boxed_slice: Box<[u8]> = vec![1, 2, 3, 4].into_boxed_slice();
-    assert_eq!(size_of::<Box<i32>>(), size_of::<usize>());         // 8B (نحيف)
-    assert_eq!(size_of::<Box<[u8]>>(), 2 * size_of::<usize>());    // 16B (سمين: ptr + len)
-    assert_eq!(size_of::<Vec<u8>>(), 3 * size_of::<usize>());      // 24B (ptr + len + cap)
-    println!("Box<i32>={}B | Box<[u8]>={}B | Vec<u8>={}B | len={}",
-        size_of::<Box<i32>>(), size_of::<Box<[u8]>>(), size_of::<Vec<u8>>(), boxed_slice.len());
-}
+let boxed_slice: Box<[u8]> = vec![1, 2, 3, 4].into_boxed_slice();
+assert_eq!(size_of::<Box<i32>>(), size_of::<usize>());         // 8B (نحيف)
+assert_eq!(size_of::<Box<[u8]>>(), 2 * size_of::<usize>());    // 16B (سمين: ptr + len)
+assert_eq!(size_of::<Vec<u8>>(), 3 * size_of::<usize>());      // 24B (ptr + len + cap)
+println!("Box<i32>={}B | Box<[u8]>={}B | Vec<u8>={}B | len={}",
+    size_of::<Box<i32>>(), size_of::<Box<[u8]>>(), size_of::<Vec<u8>>(), boxed_slice.len());
+// Box<i32>=8B | Box<[u8]>=16B | Vec<u8>=24B | len=4
 ```
 
 ---
@@ -174,15 +176,14 @@ struct Node {
     children: RefCell<Vec<Rc<Node>>>, // الأب يملك الأبناء بملكية قوية
 }
 
-fn main() {
-    let parent = Rc::new(Node { name: "root", parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]) });
-    let child = Rc::new(Node { name: "leaf", parent: RefCell::new(Rc::downgrade(&parent)), children: RefCell::new(vec![]) });
-    parent.children.borrow_mut().push(Rc::clone(&child));
+let parent = Rc::new(Node { name: "root", parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]) });
+let child = Rc::new(Node { name: "leaf", parent: RefCell::new(Rc::downgrade(&parent)), children: RefCell::new(vec![]) });
+parent.children.borrow_mut().push(Rc::clone(&child));
 
-    println!("parent strong={} weak={} | child->parent={}",
-        Rc::strong_count(&parent), Rc::weak_count(&parent),
-        child.parent.borrow().upgrade().unwrap().name);
-}
+println!("parent strong={} weak={} | child->parent={}",
+    Rc::strong_count(&parent), Rc::weak_count(&parent),
+    child.parent.borrow().upgrade().unwrap().name);
+// parent strong=1 weak=1 | child->parent=root
 ```
 
 ---
@@ -217,15 +218,14 @@ use std::sync::LazyLock;
 
 static DEFAULT_BANNER: LazyLock<String> = LazyLock::new(|| format!("sys-v{}", 2));
 
-fn main() {
-    let cached: OnceCell<String> = OnceCell::new();
-    let v1 = cached.get_or_init(|| String::from("computed-once"));
-    let v2 = cached.get_or_init(|| String::from("ignored")); // لا يُعاد التقييم
-    assert_eq!(v1, "computed-once");
-    assert_eq!(v1, v2);
-    assert_eq!(*DEFAULT_BANNER, "sys-v2");
-    println!("once={v1} | lazy={}", *DEFAULT_BANNER);
-}
+let cached: OnceCell<String> = OnceCell::new();
+let v1 = cached.get_or_init(|| String::from("computed-once"));
+let v2 = cached.get_or_init(|| String::from("ignored")); // لا يُعاد التقييم
+assert_eq!(v1, "computed-once");
+assert_eq!(v1, v2);
+assert_eq!(*DEFAULT_BANNER, "sys-v2");
+println!("once={v1} | lazy={}", *DEFAULT_BANNER);
+// once=computed-once | lazy=sys-v2
 ```
 
 ---
@@ -250,13 +250,12 @@ fn clamp_bytes<'a>(buf: &'a [u8], max: u8) -> Cow<'a, [u8]> {
     out
 }
 
-fn main() {
-    let ok = clamp_bytes(&[1, 2, 3], 10);
-    let clamped = clamp_bytes(&[1, 99, 3], 10);
-    assert!(matches!(ok, Cow::Borrowed(_)));
-    assert_eq!(clamped.as_ref(), &[1, 10, 3]);
-    println!("ok_borrowed={} | clamped={:?}", matches!(ok, Cow::Borrowed(_)), clamped);
-}
+let ok = clamp_bytes(&[1, 2, 3], 10);
+let clamped = clamp_bytes(&[1, 99, 3], 10);
+assert!(matches!(ok, Cow::Borrowed(_)));
+assert_eq!(clamped.as_ref(), &[1, 10, 3]);
+println!("ok_borrowed={} | clamped={:?}", matches!(ok, Cow::Borrowed(_)), clamped);
+// ok_borrowed=true | clamped=[1, 10, 3]
 ```
 
 ---
@@ -290,12 +289,11 @@ impl<T: Copy> MiniCell<T> {
     }
 }
 
-fn main() {
-    let c = MiniCell::new(10u32);
-    c.set(c.get() + 5);
-    assert_eq!(c.get(), 15);
-    println!("mini_cell={}", c.get());
-}
+let c = MiniCell::new(10u32);
+c.set(c.get() + 5);
+assert_eq!(c.get(), 15);
+println!("mini_cell={}", c.get());
+// mini_cell=15
 ```
 
 ## مقارنة المؤشرات الذكية (خيط واحد مقابل متعددة الخيوط)
@@ -325,12 +323,10 @@ fn main() {
 
 ```rust
 use std::rc::Rc;
-fn main() {
-    let a = Rc::new(10);
-    println!("1) {}", Rc::strong_count(&a));
-    { let _b = Rc::clone(&a); println!("2) {}", Rc::strong_count(&a)); }
-    println!("3) {}", Rc::strong_count(&a));
-}
+let a = Rc::new(10);
+println!("1) {}", Rc::strong_count(&a));
+{ let _b = Rc::clone(&a); println!("2) {}", Rc::strong_count(&a)); }
+println!("3) {}", Rc::strong_count(&a));
 ```
 
 <details>
@@ -376,6 +372,7 @@ fn main() {
         "clean_borrowed={} | dirty={dirty}",
         matches!(clean, Cow::Borrowed(_))
     );
+    // clean_borrowed=true | dirty=user=alice  FAKE=admin [31m
 }
 ```
 

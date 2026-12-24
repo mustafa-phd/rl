@@ -115,6 +115,7 @@ fn main() {
         std::mem::size_of_val(&*fut)
     );
 }
+// handshake state machine size=6 bytes
 ```
 
 **نتيجة معمارية حاسمة لحجم الـ `Future`:** حجم آلة الحالات (`std::mem::size_of_val(&fut)`) يساوي **حجم أكبر متغيّر (`variant`)** في الـ `enum` (وليس مجموع كل المتغيرات). أي مصفوفة ضخمة مثل `[u8; 8192]` تبقى حيةً عبر `.await` تُضخّم حجم الـ `Future` على المكدّس وتُنسخ عند تحريكه قبل التثبيت؛ لذلك تُقلّص المتغيرات الحية عبر `.await` أو تُنقل إلى `Box` عند ضخامتها.
@@ -211,6 +212,7 @@ fn main() {
     assert_eq!(pinned.as_slice(), b"rust");
     println!("self-referential Pin invariant verified: {:?}", pinned.as_slice());
 }
+// self-referential Pin invariant verified: [114, 117, 115, 116]
 ```
 
 ### خطأ قريب (Near-Miss 1): استدعاء `poll` على `Future` غير مثبّت
@@ -222,8 +224,6 @@ use std::future::Future;
 fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {
     let _ = fut.poll(cx); // خطأ ترجمة E0599: الدالة poll تتطلب Pin<&mut Self>!
 }
-
-fn main() {}
 ```
 
 **لماذا يفشل؟** لأن `Future::poll` يفرض المستقبل `self: Pin<&mut Self>`؛ يرفض المترجم استدعاءها على `F` أو `&mut F` قبل تثبيته بـ `std::pin::pin!` أو `Box::pin`.
@@ -238,12 +238,10 @@ struct SelfRef {
     _pin: PhantomPinned,
 }
 
-fn main() {
-    let mut a = std::pin::pin!(SelfRef { _buf: *b"aaaa", _pin: PhantomPinned });
-    let mut b = std::pin::pin!(SelfRef { _buf: *b"bbbb", _pin: PhantomPinned });
-    // ❌ خطأ ترجمة E0277: SelfRef لا يطبّق Unpin، لذا ترفض Pin::get_mut إعطاء &mut SelfRef
-    std::mem::swap(a.as_mut().get_mut(), b.as_mut().get_mut());
-}
+let mut a = std::pin::pin!(SelfRef { _buf: *b"aaaa", _pin: PhantomPinned });
+let mut b = std::pin::pin!(SelfRef { _buf: *b"bbbb", _pin: PhantomPinned });
+// ❌ خطأ ترجمة E0277: SelfRef لا يطبّق Unpin، لذا ترفض Pin::get_mut إعطاء &mut SelfRef
+std::mem::swap(a.as_mut().get_mut(), b.as_mut().get_mut());
 ```
 
 **لماذا يفشل؟** لأن وجود `PhantomPinned` يُسقط سمة `Unpin` التلقائية؛ فتمنع `Pin::get_mut()` استخراج `&mut SelfRef` آمنًا وتقطع الطريق على `std::mem::swap` وقت الترجمة، فتبقى المؤشرات الداخلية صالحة طوال حياة القيمة.
@@ -381,6 +379,7 @@ fn main() {
     assert_eq!(msg, "استيقظت المهمة من الـ Reactor!");
     println!("{msg}");
 }
+// استيقظت المهمة من الـ Reactor!
 ```
 
 > **تنبيه قفل المفاعل (`Drop Lock Before Wake`):** حرّر `MutexGuard` دائمًا **قبل** استدعاء `waker.wake()`. بعض المنفّذات السطرية أو المتداخلة (**Inline / Re-entrant Executors**) تستطلع الـ `Future` فورًا داخل `wake()` على نفس الخيط؛ فإذا بقي القفل ممسوكًا، يدخل الخيط في **جمود ذاتي فوري (`Self-Deadlock`)** عند محاولة حجز القفل نفسه داخل `poll()`.
@@ -531,6 +530,7 @@ fn main() {
     assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(vec![10, 20, 40]));
     println!("backoff=[10, 20, 40]");
 }
+// backoff=[10, 20, 40]
 ```
 
 - **لماذا `cx.waker().wake_by_ref()` قبل `Poll::Pending`؟** لأن أي منفّذ حقيقي ينام بعد `Poll::Pending` ولن يستطلع المهمة مجددًا إلا إذا أُبلغ بجهوزيتها عبر الـ `Waker`.

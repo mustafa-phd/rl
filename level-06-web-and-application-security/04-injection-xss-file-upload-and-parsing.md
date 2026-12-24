@@ -18,10 +18,8 @@ fn parse_sort_dir(raw: &str) -> Result<&'static str, &'static str> {
     match raw { "asc" => Ok("ASC"), "desc" => Ok("DESC"), _ => Err("invalid direction") }
 }
 
-fn main() {
-    assert_eq!(parse_sort_dir("desc"), Ok("DESC"));
-    assert!(parse_sort_dir("asc; DROP TABLE users--").is_err());
-}
+assert_eq!(parse_sort_dir("desc"), Ok("DESC"));
+assert!(parse_sort_dir("asc; DROP TABLE users--").is_err());
 ```
 
 الآن نطبّق هذا المبدأ على معرّفات `SQL` ومسارات الأرشيف (`Zip Slip`) وفحص `Magic Bytes`:
@@ -88,6 +86,7 @@ fn main() {
     assert!(safe_enclosed_join(base, "C:evil.txt").is_err());
     assert!(safe_enclosed_join(base, "pic\0.png").is_err());
     println!("SQL enum & Zip Slip guards verified");
+    // SQL enum & Zip Slip guards verified
 }
 ```
 
@@ -143,6 +142,7 @@ fn main() {
         r"\u003C/script\u003E\u003Cscript\u003Ealert(\'x\')\u003C/script\u003E"
     );
     println!("Magic Bytes & contextual JS script-string escape verified");
+    // Magic Bytes & contextual JS script-string escape verified
 }
 ```
 
@@ -193,11 +193,9 @@ fn build_order_clause(col: SortColumn) -> &'static str {
     match col { SortColumn::CreatedAt => "ORDER BY created_at", SortColumn::Price => "ORDER BY price" }
 }
 
-fn main() {
-    let user_sort = String::from("created_at; SELECT pg_sleep(5)--");
-    // ❌ محاولة تمرير مدخل المستخدم النصي مباشرة بدل تحويله عبر SortColumn::from_user
-    let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `String`
-}
+let user_sort = String::from("created_at; SELECT pg_sleep(5)--");
+// ❌ محاولة تمرير مدخل المستخدم النصي مباشرة بدل تحويله عبر SortColumn::from_user
+let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `String`
 ```
 
 **لماذا يفشل؟** المترجم يفرض المرور عبر قائمة بيضاء مغلقة (`SortColumn`)؛ لأن المعاملات المربوطة (`$1`) في SQL لا تصلح لأسماء الأعمدة والجداول، فإن حصرها بـ `enum` يمنع **Time-based Blind SQLi** في جملة `ORDER BY` وقت الترجمة.
@@ -302,6 +300,7 @@ fn main() {
     assert!(validate_png_ihdr_dimensions(&make_png_ihdr(0, 100), MAX_PIXELS).is_err());
     assert!(validate_png_ihdr_dimensions(&make_png_ihdr(65_535, 65_535), MAX_PIXELS).is_err());
     println!("PNG Pixel Flood IHDR guard verified");
+    // PNG Pixel Flood IHDR guard verified
 }
 ```
 
@@ -344,6 +343,7 @@ fn main() {
     let clean = sanitize_log_field(attack);
     assert!(!clean.contains('\n') && !clean.contains('\r') && !clean.contains('\x1b'));
     println!("JSON precision & Log/ANSI sanitizer verified: {clean}");
+    // JSON precision & Log/ANSI sanitizer verified: alice  [INFO] admin ok [31m
 }
 ```
 
@@ -379,10 +379,8 @@ fn safe_href(url: &str) -> Option<&str> {
     }
 }
 
-fn main() {
-    for u in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)"] {
-        println!("{u:?} => {:?}", safe_href(u));
-    }
+for u in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)"] {
+    println!("{u:?} => {:?}", safe_href(u));
 }
 ```
 
@@ -447,6 +445,7 @@ fn main() {
     // ملف يتجاوز السقف -> مرفوض
     assert!(validate_upload("big.png", &png, 4).is_err());
     println!("Upload validator verified");
+    // Upload validator verified
 }
 ```
 

@@ -11,7 +11,7 @@
 
 ## حماية الواجهة العامة (`#[non_exhaustive]`، `Self`، و `private::Sealed`)
 
-قبل نشر مكتبة عامة، ثبّت أربع آليات تحمي مستخدميك من الكسر المفاجئ عبر الإصدارات:
+عندما تنشر مكتبة على `crates.io`، يصبح كل عنصر عام (`pub`) **عقدًا دائمًا** مع مستخدمي مكتبتك؛ أي إضافة غير مدروسة لحقل عام أو حالة تعداد قد تكسر بناء مئات المشاريع في إصدار `MINOR`. لتحصين واجهتك ضد الكسر المفاجئ منذ اليوم الأول، ثبّت هذه الآليات الأربع:
 
 - **`#[non_exhaustive]` على `pub enum` أو `pub struct`:** تُجبر المستهلكين **خارج الحزمة** على إضافة ذراع `_ => ...` في `match` (للتعدادات) وتمنع البناء الحرفي `Config { ... }` (للهياكل)، ما يجعل إضافة حالات أو حقول جديدة تغيير `MINOR` غير كاسر لـ `SemVer`.
 - **`fn compatible(self, next: Self) -> bool` مع `#[derive(Clone, Copy)]`:** لأن `SemVer` يطبّق `Copy`، تمرير `self` بالقيمة ينسخ الـ 12 بايت على المكدّس دون نقل ملكية؛ والاسم **`Self`** يشير دائمًا إلى النوع الحالي (`SemVer`).
@@ -44,6 +44,7 @@ fn main() {
     assert!(SemVer { major: 0, minor: 2, patch: 1 }.compatible(SemVer { major: 0, minor: 2, patch: 5 }));
     assert!(!SemVer { major: 0, minor: 0, patch: 1 }.compatible(SemVer { major: 0, minor: 0, patch: 2 }));
     println!("semver ok | err={:?}", ApiError::Timeout);
+    // semver ok | err=Timeout
 }
 ```
 
@@ -73,7 +74,7 @@ mod lib_v1 {
     pub struct Config { pub port: u16, pub tls: bool } // إضافة حقل pub جديد تكسر البناء الحرفي!
 }
 // ❌ مستخدم المكتبة يبني Config { port: 8080 } بعد إضافة حقل pub في v1.1 (كسر SemVer!)
-fn main() { let _c = lib_v1::Config { port: 8080 }; } // E0063: missing field `tls`
+let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
 ```
 
 **لماذا يفشل؟** إضافة حقل عام (`pub`) لهيكل عام يكسر التوافق الخلفي؛ الحل: أضف `#[non_exhaustive]` أو اجعل الحقول خاصة ووفّر دالة `Config::new(port)`.
@@ -142,8 +143,6 @@ impl crypto_api::HashAlg for CustomAlg {
     // خطأ ترجمة E0277: the trait bound `CustomAlg: crypto_api::private::Sealed` is not satisfied
     fn alg_name(&self) -> &'static str { "custom" }
 }
-
-fn main() {}
 ```
 
 ## 2. مخاطر السمات التلقائية (`Auto-Trait SemVer Hazards`) وحارس `assert_send_sync::<T>()`
@@ -164,10 +163,9 @@ pub struct Client {
 // حارس وقت ترجمة يثبّت عقد Send + Sync في CI ضد التراجع الصامت
 fn assert_send_sync<T: Send + Sync>() {}
 
-fn main() {
-    assert_send_sync::<Client>();
-    println!("auto-trait SemVer contract verified");
-}
+assert_send_sync::<Client>();
+println!("auto-trait SemVer contract verified");
+// auto-trait SemVer contract verified
 ```
 
 بالمقابل، يلتقط الحارس نفسه التراجع الصامت فورًا إذا تسلّل حقل خاص غير آمن للخيوط مثل `Rc<String>` إلى الهيكل:
@@ -182,10 +180,8 @@ pub struct BrokenClient {
 
 fn assert_send_sync<T: Send + Sync>() {}
 
-fn main() {
-    // خطأ ترجمة E0277: `Rc<String>` cannot be sent between threads safely
-    assert_send_sync::<BrokenClient>();
-}
+// خطأ ترجمة E0277: `Rc<String>` cannot be sent between threads safely
+assert_send_sync::<BrokenClient>();
 ```
 
 ## 3. قاعدة اليتيم والتماسك عبر حدود الحزم (`Orphan Rule & Coherence`, `E0117`)
@@ -227,8 +223,6 @@ impl fmt::Display for Vec<u16> {
         write!(f, "{:?}", self)
     }
 }
-
-fn main() {}
 ```
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -256,9 +250,7 @@ fn cargo_compat(old: (u32, u32, u32), new: (u32, u32, u32)) -> bool {
     else if old.1 > 0 { new.0 == 0 && new.1 == old.1 && new.2 >= old.2 }
     else { new == old }
 }
-fn main() {
-    println!("0.2.1->0.2.5: {} | 0.2.1->0.3.0: {}", cargo_compat((0,2,1),(0,2,5)), cargo_compat((0,2,1),(0,3,0)));
-}
+println!("0.2.1->0.2.5: {} | 0.2.1->0.3.0: {}", cargo_compat((0,2,1),(0,2,5)), cargo_compat((0,2,1),(0,3,0)));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -280,6 +272,7 @@ fn describe(s: api::Status) -> &'static str {
 fn main() {
     assert_eq!((describe(api::Status::RateLimited), describe(api::Status::Maintenance)), ("retry", "other"));
     println!("{}", describe(api::Status::Ok));
+    // ok
 }
 ```
 

@@ -15,11 +15,10 @@ fn bind_query(template: &'static str, user_handle: &str) -> (&'static str, Strin
     (template, user_handle.to_string())
 }
 
-fn main() {
-    let (sql, param) = bind_query("SELECT id FROM accounts WHERE handle = $1", "' OR '1'='1");
-    assert_eq!(param, "' OR '1'='1"); // يُمرَّر كقيمة بيانات خام لا كشرط SQL
-    println!("template={sql}");
-}
+let (sql, param) = bind_query("SELECT id FROM accounts WHERE handle = $1", "' OR '1'='1");
+assert_eq!(param, "' OR '1'='1"); // يُمرَّر كقيمة بيانات خام لا كشرط SQL
+println!("template={sql}");
+// template=SELECT id FROM accounts WHERE handle = $1
 ```
 
 الآن نوسّع هذا المبدأ إلى هيكل `BoundStmt` يتحقّق من تطابق عدد المعاملات مع العناصر النائبة (`$1`, `$2`):
@@ -49,6 +48,7 @@ fn main() {
     assert_eq!(stmt.args[0], BindValue::Str("' OR '1'='1".into()));
     println!("safe sql={} | args={}", stmt.template, stmt.args.len());
 }
+// safe sql=SELECT id FROM accounts WHERE handle = $1 AND tier >= $2 | args=2
 ```
 
 ### الاستخدام الفعلي في `sqlx` و `libsql` (Turso Embedded Replicas) و `Diesel` و `redb`
@@ -112,12 +112,14 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 
 ```rust
 fn prepare(sql: &'static str) -> &'static str { sql }
+
 // ❌ تمرير استعلام مبني بـ format! (String ديناميكي) لدالة تشترط قالبًا ثابتًا &'static str
 fn find_user(email: &str) {
     let dynamic_sql = format!("SELECT * FROM users WHERE email = '{email}'");
     let _ = prepare(&dynamic_sql); // E0597: `dynamic_sql` does not live long enough (مطلوب &'static str!)
 }
-fn main() { find_user("a@b.com"); }
+
+find_user("a@b.com");
 ```
 
 **لماذا يفشل؟** اشتراط `&'static str` لقالب SQL يمنع تمرير سلاسل مجمّعة بـ `format!` وقت الترجمة، فيُجبر المطور على تمرير مدخلات المستخدم كمعاملات مربوطة (**Bound Parameters**) فقط.
@@ -177,9 +179,7 @@ fn insert<K, V>(_t: TableDef<'_, K, V>, _k: K, _v: V) {}
 const AUDIT_TABLE: TableDef<'static, u64, &str> = TableDef("audit_log", PhantomData);
 
 // ❌ إدراج مفتاح نصي (&str) في جدول معرَّف بـ TableDefinition<u64, &str>
-fn main() {
-    insert(AUDIT_TABLE, "wrong_key", "event"); // E0308: expected `u64`, found `&str`
-}
+insert(AUDIT_TABLE, "wrong_key", "event"); // E0308: expected `u64`, found `&str`
 ```
 
 **لماذا يفشل؟** `PhantomData<fn() -> (u64, &str)>` يربط الثابت `AUDIT_TABLE` بنوع المفتاح `u64` وقت الترجمة (`E0308`) دون ادّعاء ملكية، فتستحيل أخطاء تبديل أنواع الجداول قبل تشغيل السطر الأول.
@@ -233,7 +233,8 @@ fn bad_decode<'a, T: DecodeHeader<'a>>(wire_bytes: &[u8]) -> Option<T> {
     let local_buf = String::from_utf8(wire_bytes.to_vec()).ok()?;
     T::decode(&local_buf) // E0597: `local_buf` does not live long enough
 }
-fn main() { let _ = bad_decode::<HeaderEntry>(b"x"); }
+
+let _ = bad_decode::<HeaderEntry>(b"x");
 ```
 
 **لماذا يفشل؟** المترجم يرفض ربط متغير محلي (`local_buf`) بمدة صلاحية `'a` محددة من الخارج (`E0597`)؛ القيد **`for<'r>`** وحده يعبّر بدقة عن أن فك الترميز يعمل على أي مخزن مؤقت يُولد داخل الدالة.
@@ -313,10 +314,8 @@ fn simulate_two_writers(mode: TxMode) -> LockOutcome {
     }
 }
 
-fn main() {
-    assert_eq!(simulate_two_writers(TxMode::Deferred), LockOutcome::DeadlockBusyImmediate);
-    assert_eq!(simulate_two_writers(TxMode::Immediate), LockOutcome::WaitedThenCommitted);
-}
+assert_eq!(simulate_two_writers(TxMode::Deferred), LockOutcome::DeadlockBusyImmediate);
+assert_eq!(simulate_two_writers(TxMode::Immediate), LockOutcome::WaitedThenCommitted);
 ```
 
 ### 2ب. تمهيد ذاتي: دلالات `Drop` للتراجع التلقائي في المعاملات (`RAII Rollback`)
@@ -447,7 +446,8 @@ impl ConnQuota {
         self.in_use += 1; Ok(self.in_use)
     }
 }
-fn main() { let mut q = ConnQuota { in_use: 0, limit: 2 }; println!("{:?} {:?} {:?}", q.try_checkout(), q.try_checkout(), q.try_checkout()); }
+let mut q = ConnQuota { in_use: 0, limit: 2 };
+println!("{:?} {:?} {:?}", q.try_checkout(), q.try_checkout(), q.try_checkout());
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -473,6 +473,7 @@ fn main() {
     assert_eq!(build_filter(None, Some("user")), ("role = $1".into(), vec!["user".into()]));
     println!("parameterized builder ok");
 }
+// parameterized builder ok
 ```
 
 </details>

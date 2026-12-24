@@ -21,11 +21,9 @@ struct MfaResetCode(u64);
 
 fn reset_mfa(code: MfaResetCode) -> u64 { code.0 }
 
-fn main() {
-    let invite = InviteCode(7);
-    let mfa = MfaResetCode(7);
-    assert_eq!((invite.0, reset_mfa(mfa)), (7, 7)); // تمرير invite إلى reset_mfa خطأ ترجمة!
-}
+let invite = InviteCode(7);
+let mfa = MfaResetCode(7);
+assert_eq!((invite.0, reset_mfa(mfa)), (7, 7)); // تمرير invite إلى reset_mfa خطأ ترجمة!
 ```
 
 ## مثال عملي: رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ActionTicket<K>`) وإبطال الجلسات
@@ -128,6 +126,7 @@ fn main() {
     let foreign = ticket_auth::TicketIssuer::new().issue_mfa_reset(7, "mfa-9").ok().unwrap();
     assert_eq!(issuer.redeem_mfa_reset(foreign), Err("ticket revoked, superseded, or unknown"));
     println!("Scoped action ticket & session epoch invalidation verified");
+    // Scoped action ticket & session epoch invalidation verified
 }
 ```
 
@@ -276,16 +275,14 @@ fn is_verified_strict(val: &JsonVal<'_>) -> bool {
     matches!(val, JsonVal::Bool(true))
 }
 
-fn main() {
-    let str_false = JsonVal::Str("false");
-    let bool_true = JsonVal::Bool(true);
-    println!(
-        "str_false: naive={} strict={} | bool_true: strict={}",
-        is_verified_naive(&str_false),
-        is_verified_strict(&str_false),
-        is_verified_strict(&bool_true),
-    );
-}
+let str_false = JsonVal::Str("false");
+let bool_true = JsonVal::Bool(true);
+println!(
+    "str_false: naive={} strict={} | bool_true: strict={}",
+    is_verified_naive(&str_false),
+    is_verified_strict(&str_false),
+    is_verified_strict(&bool_true),
+);
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -379,6 +376,7 @@ fn main() {
     assert_eq!(vault.rotate_or_revoke("sel-laptop", "val-1", "val-evil"), RotateResult::TheftDetected(42));
     assert_eq!(vault.rotate_or_revoke("sel-phone", "val-phone-1", "val-phone-2"), RotateResult::Invalid);
     println!("DeviceTokenVault theft detection verified");
+    // DeviceTokenVault theft detection verified
 }
 ```
 

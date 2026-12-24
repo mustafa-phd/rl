@@ -22,7 +22,9 @@ fn check_state(expected: &str, got: &str) -> Result<(), &'static str> {
     if expected.is_empty() || got != expected { return Err("state mismatch"); }
     Ok(())
 }
-fn main() { assert_eq!(check_state("st-1", "st-1"), Ok(())); assert!(check_state("st-1", "bad").is_err()); }
+
+assert_eq!(check_state("st-1", "st-1"), Ok(()));
+assert!(check_state("st-1", "bad").is_err());
 ```
 
 ## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWKS` ديناميكي وإلغاء `jti` بـ `Typestate` مختوم
@@ -57,7 +59,7 @@ fn main() {
     assert!(verify_pkce_s256("too-short", 0).is_err());
     assert_eq!(verify_oidc_callback("st-1", "st-1", "n-77", "n-77"), Ok(()));
     assert!(verify_oidc_callback("st-1", "st-evil", "n-77", "n-77").is_err());
-    println!("PKCE S256 & OIDC state/nonce guard verified");
+    println!("PKCE S256 & OIDC state/nonce guard verified"); // PKCE S256 & OIDC state/nonce guard verified
 }
 ```
 
@@ -121,7 +123,7 @@ fn main() {
     assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1530, || { fetches += 1; Err("partner 503") }), Err("partner 503"));
     assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1560, || { fetches += 1; Ok(vec![]) }), Err("empty keyring rejected"));
     assert_eq!((fetches, ring.sync_and_resolve("wh-2026-01", "Ed25519", 1565, || unreachable!())), (3, Ok((SigScheme::Ed25519, 9917))));
-    println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified");
+    println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified"); // Webhook keyring pre-lookup allowlist & cooldown rotation verified
 }
 ```
 
@@ -154,7 +156,7 @@ fn main() {
     let mut guard = DpopReplayGuard::default();
     guard.block_until("dpop-proof-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
     assert_eq!((guard.sweep_expired(1400), guard.is_blocked_at("dpop-proof-1", 1429), guard.sweep_expired(1430)), (0, true, 1));
-    println!("DPoP replay guard with clock-skew leeway retention verified");
+    println!("DPoP replay guard with clock-skew leeway retention verified"); // DPoP replay guard with clock-skew leeway retention verified
 }
 ```
 
@@ -218,7 +220,7 @@ fn main() {
         assert!(claim_gate::ClaimEnvelope::ingest(&bad).validate(&bad, (Alg::EdDsa, 4242), "n-77", 1500, &[]).is_err());
     }
     assert_eq!(claim_gate::ClaimEnvelope::ingest(&jwt).validate(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &["jti-900"]).err(), Some("token revoked"));
-    println!("sealed typestate auth pipeline verified: {}", protected_handler(&ok));
+    println!("sealed typestate auth pipeline verified: {}", protected_handler(&ok)); // sealed typestate auth pipeline verified: user=usr_42 scope=orders:read
 }
 ```
 
@@ -375,11 +377,9 @@ mod claim_gate {
 
 fn delete_account(_env: &claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>) {}
 
-fn main() {
-    let raw = claim_gate::ClaimEnvelope::ingest("attacker");
-    // ❌ تمرير مطالبات خام مباشرة دون المرور بدالة التحقق من التوقيع والمطالبات
-    delete_account(&raw); // E0308: expected `&ClaimEnvelope<CheckedClaim>`, found `&ClaimEnvelope<RawClaim>`
-}
+let raw = claim_gate::ClaimEnvelope::ingest("attacker");
+// ❌ تمرير مطالبات خام مباشرة دون المرور بدالة التحقق من التوقيع والمطالبات
+delete_account(&raw); // E0308: expected `&ClaimEnvelope<CheckedClaim>`, found `&ClaimEnvelope<RawClaim>`
 ```
 
 **لماذا يفشل؟** علامة **`PhantomData<fn() -> State>`** تجعل `ClaimEnvelope<RawClaim>` و`ClaimEnvelope<CheckedClaim>` نوعين مختلفين تمامًا وقت الترجمة (`E0308`) بصفر كلفة في الذاكرة ودون ادّعاء ملكية `State`؛ وبدمج الحقول الخاصة مع وحدة **`mod sealed { pub trait Sealed {} }`** وعلامات `RawClaim(())`/`CheckedClaim(())`، يستحيل على أي وحدة خارجية اصطناع `ClaimEnvelope<CheckedClaim>` أو تنفيذ `ClaimStage` لحالة مزوّرة.
@@ -414,7 +414,7 @@ fn share_auth_state(store: Arc<dyn RevocationStore + Send>) {
     require_send_sync(store); // خطأ ترجمة E0277: `dyn RevocationStore + Send` cannot be shared between threads safely
 }
 
-fn main() { let _ = share_auth_state; }
+let _ = share_auth_state;
 ```
 
 **لماذا يفشل؟** لأن `Arc<T>` يمنح عدة خيوط مراجع مشتركة `&T` في الوقت نفسه، لذا لا يطبّق `Send + Sync` إلا عندما يكون `T: Send + Sync`. إسقاط `+ Sync` من `dyn RevocationStore` يُطلق `E0277` (`Sync` is not implemented)؛ أضف `+ Sync` إلى `Arc<dyn RevocationStore + Send + Sync>` أو كسمة فائقة `trait RevocationStore: Send + Sync`.
@@ -534,10 +534,8 @@ impl RefreshFamily {
         "rotated"
     }
 }
-fn main() {
-    let mut fam = RefreshFamily { current: "rt_1", used: HashSet::new(), revoked: false };
-    println!("{} | {} | {}", fam.rotate("rt_1", "rt_2"), fam.rotate("rt_1", "rt_3"), fam.rotate("rt_2", "rt_4"));
-}
+let mut fam = RefreshFamily { current: "rt_1", used: HashSet::new(), revoked: false };
+println!("{} | {} | {}", fam.rotate("rt_1", "rt_2"), fam.rotate("rt_1", "rt_3"), fam.rotate("rt_2", "rt_4"));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -583,7 +581,7 @@ fn main() {
     assert_eq!(g.open(&tok, "tenant-b"), Err("auth tag or implicit assertion mismatch"));
     assert_eq!(g.open(&format!("{tok}{}", "0".repeat(256)), "tenant-a"), Err("invalid-mac"));
     assert_eq!(g.open("v2.public.abc.00", "tenant-a"), Err("unsupported version/purpose"));
-    println!("PasetoGuard verified");
+    println!("PasetoGuard verified"); // PasetoGuard verified
 }
 ```
 

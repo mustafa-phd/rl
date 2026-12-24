@@ -22,10 +22,8 @@ impl<S: Service> Service for PrefixLayer<S> {
     fn call(&mut self, req: &'static str) -> &'static str { self.inner.call(req) }
 }
 
-fn main() {
-    let mut svc = PrefixLayer { inner: Echo };
-    assert_eq!(svc.call("users.Get"), "users.Get");
-}
+let mut svc = PrefixLayer { inner: Echo };
+assert_eq!(svc.call("users.Get"), "users.Get");
 ```
 
 ## مثال عملي: نمذجة `tower::Service` + طبقات `Layer` (Rate Limit, Timeout, Retry, Tracing)
@@ -66,6 +64,7 @@ fn main() {
     assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::ResourceExhausted);
     println!("traces={} | grpc+tower ok", svc.traces.len());
 }
+// traces=3 | grpc+tower ok
 ```
 
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
@@ -156,7 +155,8 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
 ```rust
 struct NonCloneReq(String); // ❌ طلب بدون Clone لا يمكن إعادة محاولته في RetryLayer!
 fn retry_once<R: Clone, F: Fn(R) -> bool>(req: R, f: F) -> bool { f(req.clone()) || f(req) }
-fn main() { let _ = retry_once(NonCloneReq("pay".into()), |_| false); } // E0277: `NonCloneReq: Clone`
+
+let _ = retry_once(NonCloneReq("pay".into()), |_| false); // E0277: `NonCloneReq: Clone`
 ```
 
 **لماذا يفشل؟** طبقة **`tower::retry::RetryLayer`** تحتاج `Clone` لإعادة إرسال الطلب عند فشل مؤقت؛ وهندسيًا لا تُعِد محاولة عمليات **غير متكافئة** كالدفع دون **Idempotency Key**.
@@ -410,7 +410,9 @@ impl RateLimitSvc {
         })
     }
 }
-fn main() { let mut svc = RateLimitSvc { remaining: 0 }; let _ = svc.call("/grpc"); }
+
+let mut svc = RateLimitSvc { remaining: 0 };
+let _ = svc.call("/grpc");
 ```
 
 **لماذا يفشل؟** يشترط `BoxFuture<T>` عمر `'static` كي يعيش الـ `Future` مستقلًا بعد عودة `Service::call(&mut self, req)`؛ أمّا `async move` فتلتقط المرجع `&mut self` ذي العمر المؤقت `'1`، فيرفضه المترجم برسالة `error: lifetime may not live long enough` (`'1` must outlive `'static`).
@@ -429,9 +431,7 @@ impl Svc for TimeoutSvc { type Error = &'static str; } // خطأ محتمل (م�
 fn mount_on_router<S: Svc<Error = Infallible>>(_svc: S) {}
 
 // ❌ تركيب TimeoutLayer/LoadShedLayer على Router دون تحويل الخطأ بـ HandleErrorLayer
-fn main() {
-    mount_on_router(TimeoutSvc); // E0271: type mismatch resolving `<TimeoutSvc as Svc>::Error == Infallible`
-}
+mount_on_router(TimeoutSvc); // E0271: type mismatch resolving `<TimeoutSvc as Svc>::Error == Infallible`
 ```
 
 **لماذا يفشل؟** يشترط `Router` أن يكون `Service::Error = Infallible`؛ أي طبقة `tower` تُنتج `BoxError` يجب تغليفها بـ **`HandleErrorLayer`** في مستوى أعلى داخل `ServiceBuilder` لتحويل الخطأ إلى استجابة HTTP.
@@ -543,6 +543,7 @@ fn main() {
     assert_eq!(wire[5 + proto_msg.len()], 0x80);
     println!("protobuf varint & gRPC-Web framing ok ({} bytes)", wire.len());
 }
+// protobuf varint & gRPC-Web framing ok (29 bytes)
 ```
 
 #### خطأ قريب 3: نسيان كشف `grpc-status` في `Access-Control-Expose-Headers` لـ `gRPC-Web`
@@ -552,10 +553,9 @@ fn main() {
 fn cors_exposes_grpc_status(exposed_headers: &[&str]) -> bool {
     exposed_headers.iter().any(|h| h.eq_ignore_ascii_case("grpc-status"))
 }
-fn main() {
-    let misconfigured = ["content-type", "x-request-id"];
-    assert!(cors_exposes_grpc_status(&misconfigured), "browser cannot read grpc-status without CORS expose");
-}
+
+let misconfigured = ["content-type", "x-request-id"];
+assert!(cors_exposes_grpc_status(&misconfigured), "browser cannot read grpc-status without CORS expose");
 ```
 
 **لماذا يفشل؟** حتى لو أرجع خادم `tonic-web` ترويسة `grpc-status: 7` (`PERMISSION_DENIED`)، سيُخفيها المتصفح عن عميل JavaScript ما لم يدرجها الخادم في `Access-Control-Expose-Headers`.
@@ -599,7 +599,8 @@ fn run_retries(max_retries: usize, fail_count: usize) -> usize {
     for _ in 0..=max_retries { calls += 1; if calls > fail_count { break; } }
     calls
 }
-fn main() { println!("calls={}", run_retries(2, 1)); }
+
+println!("calls={}", run_retries(2, 1));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -633,6 +634,7 @@ fn main() {
     );
     println!("budget ok");
 }
+// budget ok
 ```
 </details>
 

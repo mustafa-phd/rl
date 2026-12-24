@@ -49,10 +49,8 @@ fn allow_cacheable_method(method: &str, body_len: usize) -> Result<(), &'static 
     Ok(())
 }
 
-fn main() {
-    assert_eq!(allow_cacheable_method("GET", 0), Ok(()));
-    assert!(allow_cacheable_method("GET", 12).is_err());
-}
+assert_eq!(allow_cacheable_method("GET", 0), Ok(()));
+assert!(allow_cacheable_method("GET", 12).is_err());
 ```
 
 ## مثال عملي: حارس مفتاح الكاش وتطبيع المسار والاستعلام (`Web Cache Poisoning & Deception`)
@@ -162,6 +160,7 @@ fn main() {
     assert_eq!(validate_cache_request_path("GET", "/docs", 0, &[]), Ok("GET /docs".into()));
     assert_eq!(validate_cache_request_path("HEAD", "/docs", 0, &[]), Ok("HEAD /docs".into()));
     println!("Cache path & poison-header guard verified");
+    // Cache path & poison-header guard verified
 }
 ```
 
@@ -255,6 +254,7 @@ fn main() {
     assert_eq!(encoded_delim, "/docs?lang=ar%26page%3D2");
     assert_ne!(encoded_delim, separate_params);
     println!("Cache query canonicalizer verified");
+    // Cache query canonicalizer verified
 }
 ```
 
@@ -353,6 +353,7 @@ fn main() {
     assert!(parse_forwarded_header(r#"host="café""#).is_err());
     assert!(parse_forwarded_header("for=192.0.2.1, ").is_err());
     println!("RFC 7239 Forwarded quoted-string parser verified");
+    // RFC 7239 Forwarded quoted-string parser verified
 }
 ```
 
@@ -378,21 +379,19 @@ fn naive_auth_cache_control_ok(header: &str) -> bool {
     has_no_store && has_private
 }
 
-fn main() {
-    // 1) تهريب داخل quoted-string: no-store و private مجرد نص داخل قيمة no-cache="..."
-    let smuggled = r#"no-cache="X-Foo, no-store, private, X-Bar""#;
-    // 2) private مقيّد بحقل (RFC 9111 §5.2.2.7): يحجب Set-Cookie فقط ويُبقي بقية الاستجابة قابلة للتخزين
-    let field_qualified = r#"no-store, private="Set-Cookie""#;
-    // 3) تعارض توجيهات الكاش المشترك: public أو s-maxage مع no-store و private
-    let conflicting = "no-store, private, public, s-maxage=3600";
+// 1) تهريب داخل quoted-string: no-store و private مجرد نص داخل قيمة no-cache="..."
+let smuggled = r#"no-cache="X-Foo, no-store, private, X-Bar""#;
+// 2) private مقيّد بحقل (RFC 9111 §5.2.2.7): يحجب Set-Cookie فقط ويُبقي بقية الاستجابة قابلة للتخزين
+let field_qualified = r#"no-store, private="Set-Cookie""#;
+// 3) تعارض توجيهات الكاش المشترك: public أو s-maxage مع no-store و private
+let conflicting = "no-store, private, public, s-maxage=3600";
 
-    assert!(
-        !naive_auth_cache_control_ok(smuggled)
-            && !naive_auth_cache_control_ok(field_qualified)
-            && !naive_auth_cache_control_ok(conflicting),
-        "Naive split(',') parser accepted smuggled/qualified/conflicting Cache-Control!"
-    );
-}
+assert!(
+    !naive_auth_cache_control_ok(smuggled)
+        && !naive_auth_cache_control_ok(field_qualified)
+        && !naive_auth_cache_control_ok(conflicting),
+    "Naive split(',') parser accepted smuggled/qualified/conflicting Cache-Control!"
+);
 ```
 
 **لماذا يفشل وكيف نغلقه بـ `RFC 9111 §5.2`؟**
@@ -477,6 +476,7 @@ fn main() {
     assert_eq!(ledger.redeem("req-uuid-1"), Ok(0));
     assert!(ledger.redeem("req-uuid-1").is_err());
     println!("Barrier CAS burst & idempotency verified: winners={winners}, remaining=10");
+    // Barrier CAS burst & idempotency verified: winners=3, remaining=10
 }
 ```
 
@@ -511,16 +511,14 @@ fn debit(balance: &AtomicU64, amount: u64) -> bool {
     }
 }
 
-fn main() {
-    let balance = Arc::new(AtomicU64::new(100));
-    let bar = Arc::new(Barrier::new(8));
-    let hs: Vec<_> = (0..8).map(|_| {
-        let (b, br) = (Arc::clone(&balance), Arc::clone(&bar));
-        thread::spawn(move || { br.wait(); debit(&b, 40) })
-    }).collect();
-    let ok = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
-    println!("winners={ok}, final_balance={}", balance.load(Ordering::Acquire));
-}
+let balance = Arc::new(AtomicU64::new(100));
+let bar = Arc::new(Barrier::new(8));
+let hs: Vec<_> = (0..8).map(|_| {
+    let (b, br) = (Arc::clone(&balance), Arc::clone(&bar));
+    thread::spawn(move || { br.wait(); debit(&b, 40) })
+}).collect();
+let ok = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
+println!("winners={ok}, final_balance={}", balance.load(Ordering::Acquire));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -585,6 +583,7 @@ fn main() {
     assert_eq!(rejected, 5);
     assert_eq!(balance.load(Ordering::Acquire), 10);
     println!("Atomic withdraw CAS guard verified");
+    // Atomic withdraw CAS guard verified
 }
 ```
 

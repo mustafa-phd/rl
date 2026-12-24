@@ -11,11 +11,9 @@
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 
-fn main() {
-    let hits = AtomicU64::new(0); // ليس `mut`: التعديل داخلي وذرّي
-    hits.fetch_add(1, Ordering::Relaxed);
-    assert_eq!(hits.load(Ordering::Relaxed), 1);
-}
+let hits = AtomicU64::new(0); // ليس `mut`: التعديل داخلي وذرّي
+hits.fetch_add(1, Ordering::Relaxed);
+assert_eq!(hits.load(Ordering::Relaxed), 1);
 ```
 
 إليك المفاتيح الأربع التي تحتاجها قبل بناء تزامن `Release`/`Acquire` بين خيطين:
@@ -58,6 +56,7 @@ fn main() {
     producer.join().unwrap();
     consumer.join().unwrap();
 }
+// تمت القراءة المتزامنة: 0xCAFEBABE
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -67,11 +66,9 @@ fn main() {
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // ❌ تمرير Ordering::Release لعملية load غير صالح منطقيًا (عملية قراءة لا تنشر كتابة!)
-fn main() {
-    let flag = AtomicBool::new(true);
-    // خطأ ترجمة (deny(invalid_atomic_ordering)): لا يمكن لـ load استخدام Release أو AcqRel
-    let _ = flag.load(Ordering::Release);
-}
+let flag = AtomicBool::new(true);
+// خطأ ترجمة (deny(invalid_atomic_ordering)): لا يمكن لـ load استخدام Release أو AcqRel
+let _ = flag.load(Ordering::Release);
 ```
 
 **لماذا يفشل؟** عملية `load` قراءة بحتة لا يمكنها «نشر» كتابات سابقة (`Release`)؛ لذلك تقبل فقط `Relaxed` أو `Acquire` أو `SeqCst` (بينما تقبل `store` فقط `Relaxed` أو `Release` أو `SeqCst`). يلتقط المترجم الترتيب الخاطئ الثابت وقت الترجمة عبر `#[deny(invalid_atomic_ordering)]`، ويُطلق `panic!` وقت التشغيل إذا مُرّر ترتيب غير صالح ديناميكيًا.
@@ -176,6 +173,7 @@ fn main() {
         budget.load(Ordering::Acquire)
     );
 }
+// init_winners=1, total_reservations=6, remaining=10
 ```
 
 ### مقارنة `compare_exchange` مقابل `compare_exchange_weak` وترتيب `(success, failure)`
@@ -193,11 +191,9 @@ fn main() {
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ❌ تمرير Ordering::AcqRel (أو Release) كترتيب فشل في compare_exchange_weak غير صالح!
-fn main() {
-    let counter = AtomicUsize::new(0);
-    // خطأ ترجمة (deny(invalid_atomic_ordering)): ترتيب الفشل لا يكتب شيئًا فلا يقبل Release أو AcqRel
-    let _ = counter.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::AcqRel);
-}
+let counter = AtomicUsize::new(0);
+// خطأ ترجمة (deny(invalid_atomic_ordering)): ترتيب الفشل لا يكتب شيئًا فلا يقبل Release أو AcqRel
+let _ = counter.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::AcqRel);
 ```
 
 **لماذا يفشل؟** عند فشل المقارنة في `compare_exchange_weak`، لا يكتب المعالج أي قيمة إلى الذاكرة بل يكتفي بقراءة القيمة الفعلية وإرجاعها في `Err(observed)`؛ لذلك فإن أي ترتيب يحمل دلالة `Release` (`Release` أو `AcqRel`) غير صالح لترتيب الفشل ويفشل وقت الترجمة عبر `#[deny(invalid_atomic_ordering)]`.
@@ -301,6 +297,7 @@ fn main() {
     assert_eq!(rx2.recv(), Err(RecvError));
     assert_eq!(roundtrip(&mut closed_slot, "جولة ثانية آمنة بعد CLOSED"), "جولة ثانية آمنة بعد CLOSED");
 }
+// تم استلام الحمولة: بيانات غير ذرّية منشورة بـ Release/Acquire
 ```
 
 - **لماذا نُعيد تهيئة `data` و `state` داخل `split(&mut self)` بـ `get_mut()` بدل الاكتفاء بـ `new()`؟**
@@ -377,11 +374,9 @@ RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Ca
 ```rust
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn main() {
-    let c = AtomicUsize::new(5);
-    let prev = c.fetch_add(1, Ordering::Relaxed);
-    println!("prev={prev}, now={}", c.load(Ordering::Relaxed));
-}
+let c = AtomicUsize::new(5);
+let prev = c.fetch_add(1, Ordering::Relaxed);
+println!("prev={prev}, now={}", c.load(Ordering::Relaxed));
 ```
 
 <details>
@@ -420,6 +415,7 @@ fn main() {
     assert_eq!(total, 4_000);
     println!("total={total}");
 }
+// total=4000
 ```
 
 </details>

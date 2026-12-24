@@ -19,9 +19,7 @@ impl Summarize for Alert {
     fn title(&self) -> &str { self.0 } // يرث badge() تلقائيًا
 }
 
-fn main() {
-    assert_eq!(Alert("disk_full").badge(), "[disk_full]");
-}
+assert_eq!(Alert("disk_full").badge(), "[disk_full]");
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -29,7 +27,7 @@ fn main() {
 ```rust
 // ❌ استخدام {:?} دون تقييد النوع العام بسمة Debug
 fn inspect<T>(value: &T) { println!("{value:?}"); } // E0277: `T` doesn't implement `Debug`
-fn main() { inspect(&42); }
+inspect(&42);
 ```
 
 **لماذا يفشل؟** بخلاف قوالب C++ (`templates`) التي لا تُفحص إلا عند الاستدعاء، يفحص مترجم Rust الدالة العامة **عند تعريفها وفق قيودها المعلنة فقط** لا وفق أنواع الاستدعاء؛ وبما أن `T` غير مقيّد بـ `Debug` يرفضه المترجم فورًا بالخطأ **`E0277`**. أضف `where T: std::fmt::Debug`.
@@ -72,6 +70,8 @@ fn print_audit<T>(item: &T) where T: AuditLog + Summarize {
 fn main() {
     print_audit(&Alert("disk_full"));
     print_audit(&Reading { label: "cpu", sample: 92 });
+    // title=disk_full -> [disk_full] :: Alert("disk_full")
+    // title=cpu -> [cpu=92] :: Reading { label: "cpu", sample: 92 }
 }
 ```
 
@@ -96,9 +96,8 @@ where
     println!("first={first} | second={second:?}");
 }
 
-fn main() {
-    log_if_present(&"node-1", Some(404u16));
-}
+log_if_present(&"node-1", Some(404u16));
+// first=node-1 | second=Some(404)
 ```
 
 ### 2. عامل `Turbofish` (`::<T>`) — متى يحتاج الاستنتاج مساعدتك؟
@@ -106,14 +105,13 @@ fn main() {
 يستنتج `rustc` الأنواع العامة تلقائيًا من المعاملات أو من نوع المتغير الهدف، لكن عندما يكون النوع العام في **القيمة المعادة فقط** أو غير محدد من السياق (مثل `str::parse` و `Iterator::collect` و `std::mem::size_of`)، يطلب المترجم تحديد النوع صراحةً عبر **`::<T>`**:
 
 ```rust
-fn main() {
-    // str::parse<F: FromStr>(&self) -> Result<F, F::Err>
-    // بدون ::<u32> أو تعليق نوع على المتغير، لا يعرف المترجم هل تريد u32 أم i64 أم f64
-    let port = "8080".parse::<u16>().unwrap();
-    // يمكن استخدام `_` لترك نوع العنصر للاستنتاج وتحديد الحاوية فقط:
-    let nums = [1, 2, 3].into_iter().map(|n| n * 10).collect::<Vec<_>>();
-    println!("port={port} | nums={nums:?}");
-}
+// str::parse<F: FromStr>(&self) -> Result<F, F::Err>
+// بدون ::<u32> أو تعليق نوع على المتغير، لا يعرف المترجم هل تريد u32 أم i64 أم f64
+let port = "8080".parse::<u16>().unwrap();
+// يمكن استخدام `_` لترك نوع العنصر للاستنتاج وتحديد الحاوية فقط:
+let nums = [1, 2, 3].into_iter().map(|n| n * 10).collect::<Vec<_>>();
+println!("port={port} | nums={nums:?}");
+// port=8080 | nums=[10, 20, 30]
 ```
 
 > **لماذا `::` قبل `<T>`؟** في التعبيرات يلتبس المحلّل النحوي (`Parser`) بين `f<T>(x)` كاستدعاء دالة عامة وبين مقارنتين متتاليتين `(f < T) > (x)`. وجود الفاصل `::` يحسم الإعراب فورًا دون تراجع (`Zero Ambiguity`).
@@ -140,7 +138,7 @@ use std::fmt::Display;
 fn pick(flag: bool) -> impl Display {
     if flag { 42i32 } else { "text" } // E0308: mismatched types (`i32` vs `&str`)
 }
-fn main() { println!("{}", pick(true)); }
+println!("{}", pick(true));
 ```
 
 **لماذا يفشل؟** `-> impl Display` تعني «أعيد نوعًا ملموسًا **واحدًا** يحقق `Display` ولا أكشف اسمه». عندما يعيد فرع `i32` وآخر `&str` لا يوجد نوع ملموس واحد يمثلهما، فيرفضه المترجم بـ **`E0308`**. لإرجاع أنواع مختلفة وقت التشغيل، استخدم `enum` أو `Box<dyn Display>` (انظر الدرس 2.3ب).
@@ -157,13 +155,12 @@ fn make_owned_iter<T: Clone>(item: T, _ctx: &str) -> impl Iterator<Item = T> + u
     std::iter::repeat_n(item, 2)
 }
 
-fn main() {
-    let mut ctx = String::from("request-1");
-    let iter = make_owned_iter(7u8, &ctx);
-    ctx.push_str("-done"); // مسموح لأن `iter` لا يلتقط عمر `&ctx` بفضل `+ use<T>`
-    let out: Vec<u8> = iter.collect();
-    println!("{ctx} -> {out:?}");
-}
+let mut ctx = String::from("request-1");
+let iter = make_owned_iter(7u8, &ctx);
+ctx.push_str("-done"); // مسموح لأن `iter` لا يلتقط عمر `&ctx` بفضل `+ use<T>`
+let out: Vec<u8> = iter.collect();
+println!("{ctx} -> {out:?}");
+// request-1-done -> [7, 7]
 ```
 
 ---
@@ -190,9 +187,8 @@ fn count_nonzero<T: AsRef<[u8]>>(input: T) -> usize {
     process_bytes_inner(input.as_ref())
 }
 
-fn main() {
-    println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 2]));
-}
+println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 2]));
+// str=4 | vec=2
 ```
 
 ---
@@ -221,10 +217,9 @@ impl fmt::Display for DisplayList {
     }
 }
 
-fn main() {
-    let tags = DisplayList(vec!["auth".into(), "tls".into()]);
-    println!("tags={tags}");
-}
+let tags = DisplayList(vec!["auth".into(), "tls".into()]);
+println!("tags={tags}");
+// tags=[auth, tls]
 ```
 
 ### 3. السمات الفائقة (`Supertraits`: `trait Printable: Display + Debug`)
@@ -244,9 +239,8 @@ impl Display for NodeId {
 }
 impl Printable for NodeId {}
 
-fn main() {
-    println!("{}", NodeId(7).describe());
-}
+println!("{}", NodeId(7).describe());
+// user=N7 | dev=NodeId(7)
 ```
 
 ### 4. الثوابت المرتبطة (`Associated Constants`)، المعاملات الافتراضية، وتخفيف قيد `?Sized`
@@ -288,6 +282,7 @@ fn main() {
     assert_eq!(10u32.combine(5), 15);
     assert_eq!(byte_size_of_val("rust"), 4);
     println!("proto={} max={} bytes={}", p.id(), FastProto::MAX_FRAME, byte_size_of_val("rust"));
+    // proto=1 max=4096 bytes=4
 }
 ```
 
@@ -346,6 +341,7 @@ fn main() {
     quotas.sort();
     assert_eq!(quotas, [ByteQuota(1024), ByteQuota(4096), ByteQuota(6144)]);
     println!("sorted={quotas:?}");
+    // sorted=[ByteQuota(1024), ByteQuota(4096), ByteQuota(6144)]
 }
 ```
 
@@ -382,7 +378,7 @@ struct Custom;
 impl Tag for Plain {}
 impl Tag for Custom { fn label(&self) -> &'static str { "custom" } }
 fn show<T: Tag>(x: &T) -> &'static str { x.label() }
-fn main() { println!("{} | {}", show(&Plain), show(&Custom)); }
+println!("{} | {}", show(&Plain), show(&Custom));
 ```
 <details>
 <summary>تحقق من توقعك</summary>
@@ -408,7 +404,8 @@ impl<T: Scorable> Report for T {
 struct Exam(u32);
 impl Scorable for Exam { fn raw(&self) -> u32 { self.0 } }
 fn print_report<T>(x: &T) where T: Report { println!("{}", x.summary()); }
-fn main() { print_report(&Exam(75)); }
+print_report(&Exam(75));
+// score=75 pass=true
 ```
 </details>
 

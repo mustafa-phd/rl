@@ -12,32 +12,28 @@
 - **`FnOnce`:** تستهلك قيمة ملتقطة بالملكية (مثل `drop(secret)`) فلا تُستدعى إلا مرة واحدة؛ بينما تحدّد **`move`** طريقة دخول المتغيرات للإغلاق (بنقل الملكية بدل الاستعارة).
 
 ```rust
-fn main() {
-    let threshold = 20u32;
-    let is_slow = |x: u32| x > threshold;      // Fn: يستعير threshold للقراءة فقط
-    assert!(is_slow(45) && !is_slow(12));
+let threshold = 20u32;
+let is_slow = |x: u32| x > threshold;      // Fn: يستعير threshold للقراءة فقط
+assert!(is_slow(45) && !is_slow(12));
 
-    let mut hits = 0u32;
-    let mut count_hit = |x: u32| {             // FnMut: يستعير hits بـ &mut
-        if x > threshold { hits += 1; }
-    };
-    count_hit(45);
-    count_hit(30);
-    assert_eq!(hits, 2);
-}
+let mut hits = 0u32;
+let mut count_hit = |x: u32| {             // FnMut: يستعير hits بـ &mut
+    if x > threshold { hits += 1; }
+};
+count_hit(45);
+count_hit(30);
+assert_eq!(hits, 2);
 ```
 
 ### خطأ قريب (Near-Miss)
 
 ```rust
 // ❌ استدعاء دالة مغلقة من نوع FnOnce (تستهلك متغيرًا) مرتين
-fn main() {
-    let secret = String::from("key");
-    let consume = move || drop(secret); // نقلت secret وأتلفته → تطبّق FnOnce فقط!
+let secret = String::from("key");
+let consume = move || drop(secret); // نقلت secret وأتلفته → تطبّق FnOnce فقط!
 
-    consume();
-    consume(); // خطأ ترجمة E0382: use of moved value: `consume`
-}
+consume();
+consume(); // خطأ ترجمة E0382: use of moved value: `consume`
 ```
 
 **لماذا يفشل؟** بمجرد أن تستهلك الدالة المغلقة متغيرًا ملتقطًا (`drop(secret)`) لا يمكن استدعاؤها مرة ثانية لأن القيمة لم تعد موجودة؛ لذا لا تطبّق إلا `FnOnce` ويرفض المترجم الاستدعاء الثاني بـ **`E0382`**.
@@ -66,6 +62,7 @@ fn main() {
     for &x in &latencies_ms { count_hit(x); }
 
     println!("slow_sum={slow_sum}, hits={hits}");
+    // slow_sum=135, hits=3
 }
 ```
 
@@ -101,16 +98,15 @@ fn call_twice<F: Fn(&str) -> String>(f: F) -> (String, String) {
     (f("a"), f("b"))
 }
 
-fn main() {
-    let prefix = String::from("srv");
-    // `move` نقلت ملكية `prefix` إلى داخل الدالة المغلقة، لكن الجسم يقرؤها فقط -> تظل `Fn`!
-    let tagger = move |msg: &str| format!("{prefix}:{msg}");
-    let (first, second) = call_twice(tagger);
+let prefix = String::from("srv");
+// `move` نقلت ملكية `prefix` إلى داخل الدالة المغلقة، لكن الجسم يقرؤها فقط -> تظل `Fn`!
+let tagger = move |msg: &str| format!("{prefix}:{msg}");
+let (first, second) = call_twice(tagger);
 
-    // دالة مغلقة لا تلتقط شيئًا تتحول تلقائيًا إلى مؤشر دالة `fn`
-    let add: fn(i32, i32) -> i32 = |a, b| a + b;
-    println!("{first} | {second} | sum={}", add(2, 3));
-}
+// دالة مغلقة لا تلتقط شيئًا تتحول تلقائيًا إلى مؤشر دالة `fn`
+let add: fn(i32, i32) -> i32 = |a, b| a + b;
+println!("{first} | {second} | sum={}", add(2, 3));
+// srv:a | srv:b | sum=5
 ```
 
 ### 3. الالتقاط المنفصل للحقول (`Disjoint Capture` — RFC 2229) وفخ `move` مع أنواع `Copy`
@@ -121,20 +117,19 @@ fn main() {
 ```rust
 struct Config { host: String, port: u16 }
 
-fn main() {
-    // 1) Disjoint Capture (RFC 2229): يلتقط cfg.port فقط فيسمح بتعديل cfg.host بالتوازي
-    let mut cfg = Config { host: "127.0.0.1".into(), port: 8080 };
-    let read_port = || cfg.port;
-    cfg.host.push_str(":tls");
-    assert_eq!(read_port(), 8080);
+// 1) Disjoint Capture (RFC 2229): يلتقط cfg.port فقط فيسمح بتعديل cfg.host بالتوازي
+let mut cfg = Config { host: "127.0.0.1".into(), port: 8080 };
+let read_port = || cfg.port;
+cfg.host.push_str(":tls");
+assert_eq!(read_port(), 8080);
 
-    // 2) فخ `move` مع Copy: ينسخ `count` بدل تعديل الأصل!
-    let mut count = 0u32;
-    let mut inc_copy = move || { count += 1; count };
-    assert_eq!(inc_copy(), 1);
-    assert_eq!(count, 0); // الأصل بقي 0 لأن u32 يطبّق Copy!
-    println!("host={} port={} | orig_count={count}", cfg.host, read_port());
-}
+// 2) فخ `move` مع Copy: ينسخ `count` بدل تعديل الأصل!
+let mut count = 0u32;
+let mut inc_copy = move || { count += 1; count };
+assert_eq!(inc_copy(), 1);
+assert_eq!(count, 0); // الأصل بقي 0 لأن u32 يطبّق Copy!
+println!("host={} port={} | orig_count={count}", cfg.host, read_port());
+// host=127.0.0.1:tls port=8080 | orig_count=0
 ```
 
 ---
@@ -180,6 +175,7 @@ fn main() {
     let stats: SumStats = StepRange { cur: 1, end: 8, step: 2 }.map(|x| op(scale(x))).collect();
     assert_eq!((stats.count, stats.total), (4, 52));
     println!("count={} total={}", stats.count, stats.total);
+    // count=4 total=52
 }
 ```
 
@@ -196,29 +192,28 @@ impl<A, E, V: FromIterator<A>> FromIterator<Result<A, E>> for Result<V, E>
 - **قصر الدائرة (Short-Circuiting):** فور ظهور أول `Err(e)`، يتوقف `collect` مباشرةً ويعيد `Err(e)` **دون تقييم بقية العناصر** (وينطبق السلوك نفسه على `Option<Vec<_>>`).
 
 ```rust
-fn main() {
-    let raw = ["80", "443", "bad", "8080"];
-    let mut evaluated = 0usize;
+let raw = ["80", "443", "bad", "8080"];
+let mut evaluated = 0usize;
 
-    let parsed: Result<Vec<u16>, _> = raw
-        .iter()
-        .map(|s| {
-            evaluated += 1;
-            s.parse::<u16>()
-        })
-        .collect::<Result<Vec<_>, _>>();
+let parsed: Result<Vec<u16>, _> = raw
+    .iter()
+    .map(|s| {
+        evaluated += 1;
+        s.parse::<u16>()
+    })
+    .collect::<Result<Vec<_>, _>>();
 
-    // توقف عند "bad" (العنصر الثالث) ولم يلمس "8080" أبدًا!
-    assert!(parsed.is_err());
-    assert_eq!(evaluated, 3);
+// توقف عند "bad" (العنصر الثالث) ولم يلمس "8080" أبدًا!
+assert!(parsed.is_err());
+assert_eq!(evaluated, 3);
 
-    let ok_ports = ["80", "443"]
-        .iter()
-        .map(|s| s.parse::<u16>())
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    println!("evaluated={evaluated} | ok_ports={ok_ports:?}");
-}
+let ok_ports = ["80", "443"]
+    .iter()
+    .map(|s| s.parse::<u16>())
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+println!("evaluated={evaluated} | ok_ports={ok_ports:?}");
+// evaluated=3 | ok_ports=[80, 443]
 ```
 
 ---
@@ -240,11 +235,10 @@ where
     f(&local).to_owned()
 }
 
-fn main() {
-    let cleaned = transform_local(|s| s.trim());
-    assert_eq!(cleaned, "rust-systems");
-    println!("cleaned={cleaned}");
-}
+let cleaned = transform_local(|s| s.trim());
+assert_eq!(cleaned, "rust-systems");
+println!("cleaned={cleaned}");
+// cleaned=rust-systems
 ```
 
 ### خطأ قريب: رفع العمر `'a` إلى رأس الدالة بدل `for<'a>`
@@ -258,7 +252,7 @@ where
     let local = String::from("  rust  ");
     f(&local).to_owned() // خطأ ترجمة E0597: `local` does not live long enough
 }
-fn main() { println!("{}", bad_transform(|s| s.trim())); }
+println!("{}", bad_transform(|s| s.trim()));
 ```
 
 **لماذا يفشل؟** لأن `'a` في `fn bad_transform<'a, ...>` يختاره **المُستدعي** ويمتد لما بعد انتهاء الدالة؛ بينما `local` يُدمّر عند نهاية الدالة فيرفض المترجم تمرير `&local` بالخطأ **`E0597`**. الحل هو `for<'a>` التي تمنح الدالة نفسها حرية اختيار عمر محلي قصير.
@@ -315,13 +309,11 @@ fn main() { println!("{}", bad_transform(|s| s.trim())); }
 كم مرة ستُطبع كلمة `"check"` في هذا الكود؟
 
 ```rust
-fn main() {
-    let first_big = [1, 2, 10, 20, 30]
-        .iter()
-        .inspect(|x| println!("check {x}"))
-        .find(|&&x| x >= 10);
-    println!("found={first_big:?}");
-}
+let first_big = [1, 2, 10, 20, 30]
+    .iter()
+    .inspect(|x| println!("check {x}"))
+    .find(|&&x| x >= 10);
+println!("found={first_big:?}");
 ```
 
 <details>
@@ -360,6 +352,7 @@ fn main() {
     let out: Vec<u32> = Countdown(3).map(make_offset(10)).collect();
     assert_eq!(out, vec![13, 12, 11]);
     println!("countdown={out:?}");
+    // countdown=[13, 12, 11]
 }
 ```
 

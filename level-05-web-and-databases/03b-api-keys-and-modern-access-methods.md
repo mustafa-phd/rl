@@ -54,10 +54,8 @@ fn parse_live_key(raw: &str) -> Result<(&str, &str), &'static str> {
     rest.split_once('_').ok_or("missing secret separator")
 }
 
-fn main() {
-    assert_eq!(parse_live_key("sk_live_k01_sec99"), Ok(("k01", "sec99")));
-    assert!(parse_live_key("sk_test_k01_sec99").is_err());
-}
+assert_eq!(parse_live_key("sk_live_k01_sec99"), Ok(("k01", "sec99")));
+assert!(parse_live_key("sk_test_k01_sec99").is_err());
 ```
 
 ## مثال عملي: دورة حياة `MiniApiKeyStore` (`MAC-First` + تدوير بلا توقف)
@@ -143,6 +141,7 @@ fn main() {
     assert_eq!(store.verify(&k2, "orders:read", 1300), Ok("k02"));
     println!("API key rotation & MAC-first constant-time verify ok");
 }
+// API key rotation & MAC-first constant-time verify ok
 ```
 
 ### خطأ قريب (Near-Miss): فحص `revoked`/`expired` قبل التحقق من `MAC` (كاشف حالة `State Oracle`)
@@ -157,11 +156,9 @@ fn bad_verify(rec: &KeyMeta, candidate_digest: u64) -> Result<(), &'static str> 
     Ok(())
 }
 
-fn main() {
-    let rec = KeyMeta { digest: 0xDEAD_BEEF, revoked: true };
-    let err = bad_verify(&rec, 0x0000_0000).unwrap_err();
-    assert_eq!(err, "invalid key", "State Oracle leaked 'revoked' to unauthenticated attacker!");
-}
+let rec = KeyMeta { digest: 0xDEAD_BEEF, revoked: true };
+let err = bad_verify(&rec, 0x0000_0000).unwrap_err();
+assert_eq!(err, "invalid key", "State Oracle leaked 'revoked' to unauthenticated attacker!");
 ```
 
 **لماذا يفشل؟** لأن `bad_verify` تفحص `rec.revoked` قبل مطابقة `candidate_digest`، فأعادت `"revoked"` لمهاجم مرّر سرًّا عشوائيًا (`0x0000_0000`) يملك فقط `key_id` العلني؛ التحقق **`MAC-First`** يرفض فورًا بـ `"invalid key"` قبل أي فحص حالة.
@@ -203,9 +200,7 @@ fn rotate_with_grace(revoked: bool, expires_at: Option<u64>, now: u64, grace: u6
     Ok(now.saturating_add(grace))
 }
 
-fn main() {
-    println!("{:?} | {:?}", rotate_with_grace(false, None, 1000, 300), rotate_with_grace(true, None, 1000, 300));
-}
+println!("{:?} | {:?}", rotate_with_grace(false, None, 1000, 300), rotate_with_grace(true, None, 1000, 300));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -308,6 +303,7 @@ fn main() {
     assert_eq!(verify_webhook(secret, 2500, &hdr, body, &mut seen), Err("timestamp outside replay window"));
     println!("Webhook header parsing, raw-body verification & nonce replay guard verified");
 }
+// Webhook header parsing, raw-body verification & nonce replay guard verified
 ```
 
 </details>

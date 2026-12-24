@@ -20,11 +20,9 @@ impl Endpoint {
     fn into_host(self) -> String { self.host }                              // self: يستهلك الملكية
 }
 
-fn main() {
-    let ep = Endpoint::new("127.0.0.1", 443);
-    assert_eq!(ep.describe(), "127.0.0.1:443");
-    assert_eq!(ep.into_host(), "127.0.0.1"); // استُهلك ep هنا دون نسخ host
-}
+let ep = Endpoint::new("127.0.0.1", 443);
+assert_eq!(ep.describe(), "127.0.0.1:443");
+assert_eq!(ep.into_host(), "127.0.0.1"); // استُهلك ep هنا دون نسخ host
 ```
 
 ## التعدادات (`enum`)، المطابقة الشاملة، وحارس المطابقة (`Match Guard`)
@@ -49,11 +47,9 @@ fn audit(ev: &AuthEvent) -> String {
     }
 }
 
-fn main() {
-    assert_eq!(audit(&AuthEvent::Anonymous), "زائر");
-    assert_eq!(audit(&AuthEvent::Token { user_id: 7, scope: "admin" }), "مشرف #7");
-    assert_eq!(audit(&AuthEvent::Revoked(9)), "موقوف #9");
-}
+assert_eq!(audit(&AuthEvent::Anonymous), "زائر");
+assert_eq!(audit(&AuthEvent::Token { user_id: 7, scope: "admin" }), "مشرف #7");
+assert_eq!(audit(&AuthEvent::Revoked(9)), "موقوف #9");
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -67,7 +63,7 @@ fn label(s: State) -> &'static str {
         State::Closed => "مغلق", // خطأ ترجمة E0004: الحالة State::HalfOpen غير مغطاة!
     }
 }
-fn main() { println!("{}", label(State::HalfOpen)); }
+println!("{}", label(State::HalfOpen));
 ```
 
 **لماذا يفشل؟** `match` في Rust **شامل إجباريًا (Exhaustive)**؛ عند إضافة حالة جديدة إلى `enum` لاحقًا، يكشف لك المترجم فورًا كل مكان في النظام نسيت تحديثه بالخطأ **`E0004`**.
@@ -100,6 +96,10 @@ fn main() {
     for ev in [AuthEvent::Anonymous, AuthEvent::Token { user_id: 7, scope: "admin" }, AuthEvent::Revoked(9)] {
         println!("{}", audit(&ev));
     }
+    // 127.0.0.1:443 -> host=127.0.0.1
+    // زائر
+    // مشرف #7
+    // موقوف #9
 }
 ```
 
@@ -197,6 +197,7 @@ fn main() {
         size_of::<LeanEvent>(),
         inspect_lean(&lean[0]) + inspect_lean(&lean[1]),
     );
+    // Rust=16B vs C=24B (1,2,3,1,2,3) | Fat=257B (257) | Lean=16B (257)
 }
 ```
 
@@ -214,7 +215,7 @@ enum BadExpr {
     Val(i32),
     Add(BadExpr, BadExpr), // خطأ ترجمة E0072: recursive type `BadExpr` has infinite size
 }
-fn main() { let _ = BadExpr::Val(1); }
+let _ = BadExpr::Val(1);
 ```
 
 **الحل:** كسر اللانهاية بمؤشر ذكي ثابت الحجم مثل `Box<Expr>` (يشغل `usize` واحدًا على المكدس ويشير إلى الابن على الـ Heap):
@@ -238,6 +239,7 @@ fn main() {
     let ast = Expr::Add(Box::new(Expr::Val(10)), Box::new(Expr::Val(32)));
     assert_eq!(ast.eval(), 42);
     println!("eval={}", ast.eval());
+    // eval=42
 }
 ```
 
@@ -291,6 +293,8 @@ fn main() {
     // 3) تحديث الهيكل الوظيفي (`..pkt` ينقل payload إلى redirected) + أنماط الشرائح
     let redirected = Packet { id: 301, ..pkt };
     println!("redirected={} ({}) | slice={}", redirected.id, redirected.payload, summarize_slice(&[10, 20, 30]));
+    // client error 404: not-found
+    // redirected=301 (not-found!) | slice=range=10..30
 }
 ```
 
@@ -299,14 +303,12 @@ fn main() {
 ```rust
 struct Packet { id: u16, payload: String }
 
-fn main() {
-    let pkt = Packet { id: 200, payload: String::from("ok") };
-    // ❌ النمط `payload` ينقل ملكية String خارج `pkt` (نقل جزئي)
-    match pkt {
-        Packet { id, payload } => println!("{id}: {payload}"),
-    }
-    println!("{}", pkt.payload); // خطأ ترجمة E0382: borrow of partially moved value: `pkt`
+let pkt = Packet { id: 200, payload: String::from("ok") };
+// ❌ النمط `payload` ينقل ملكية String خارج `pkt` (نقل جزئي)
+match pkt {
+    Packet { id, payload } => println!("{id}: {payload}"),
 }
+println!("{}", pkt.payload); // خطأ ترجمة E0382: borrow of partially moved value: `pkt`
 ```
 
 **لماذا يفشل؟** `String` لا يطبّق `Copy`؛ ففكّه بالنمط `Packet { payload, .. }` ينقل ملكيته إلى ذراع `match` ويُتلفه عند نهايته، لذا يرفض المترجم استخدام `pkt.payload` لاحقًا بـ **`E0382`**. استخدم `ref payload` أو طابق على `&pkt`.
@@ -352,6 +354,9 @@ fn main() {
     for e in &errs {
         println!("{}", handle(e));
     }
+    // أعد المحاولة لاحقًا
+    // انتظر 30ث
+    // خطأ جديد غير معروف
 }
 ```
 
@@ -387,6 +392,7 @@ fn main() {
     assert_eq!(parse_bind_addr("no-port"), Err(ConfigError::MissingDelimiter));
     assert!(matches!(parse_bind_addr("127.0.0.1:abc"), Err(ConfigError::BadPort(_))));
     println!("parsed={:?}", parse_bind_addr("localhost:8080").unwrap());
+    // parsed=("localhost", 8080)
 }
 ```
 
@@ -427,7 +433,7 @@ fn classify(port: u16) -> &'static str {
         _ => "مخصص",
     }
 }
-fn main() { println!("{}", classify(443)); }
+println!("{}", classify(443));
 ```
 <details>
 <summary>تحقق من توقعك</summary>
@@ -457,6 +463,10 @@ fn main() {
     for c in [&Command::Ping, &cmd, &Command::Quit] { println!("{}", execute(c)); }
     let Command::Set { value, .. } = &cmd else { return; };
     println!("value={value}");
+    // PONG
+    // SET ttl=60
+    // BYE
+    // value=60
 }
 ```
 </details>
