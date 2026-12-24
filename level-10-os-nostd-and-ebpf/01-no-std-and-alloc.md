@@ -448,6 +448,7 @@ fn main() {
 - **لماذا نتحقق من `bytes.len() > N - self.used` بدل `self.used + bytes.len() > N`؟**
   - **ثابت الشرائح في Rust:** لا يمكن لأي شريحة صالحة أن يتجاوز طولها `isize::MAX` (لذا لا يتجاوز `self.used + bytes.len()` القيمة `usize::MAX - 1` لشريحتين صالحتين).
   - **النمط الدفاعي ضد Overflow:** تبقى صيغة `bytes.len() > N - self.used` آمنة من الالتفاف حتى مع أطوال `usize` غير موثوقة قادمة من محلّلات بروتوكولات أو FFI، بينما يضمن الثابت `self.used <= N` استحالة Underflow — وهو النهج نفسه في [`examples/level-10-nostd/src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) و[`exercises/ex-10-nostd-mmio/src/fixed_buf.rs`](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs).
+- **عزل `unsafe` والتصفير المقاوم لـ DSE (`stack-buf-primitives`):** تُعيد حزمة `level-10-nostd` تصدير `FixedBuf` و`FixedStr` من الميكرو-كريت الصفري التبعيات `stack-buf-primitives`؛ حيث يمسح `volatile_zeroize` (`write_volatile` + `compiler_fence(Ordering::SeqCst)`) كامل `[0..N]` لمنع حذف المخازن الميتة (DSE)، وتعمل `FixedStr::as_str` بزمن $O(1)$ بلا `panic!` عبر حدّ `unsafe` واحد مدقّق بـ Miri مع إبقاء `fixed_buf.rs` تحت `#[forbid(unsafe_code)]`.
 - **متى تتوقف عن `core` وحدها وتضيف `alloc`؟** عندما يكون حجم الهياكل متغيرًا جوهريًا وقت التشغيل (مثل جداول عمليات ديناميكية في نواة نظام تشغيل أو محلّل رسائل متداخلة غير معروفة العمق)؛ وحتى حينها، احمِ كل تخصيص بسقف أقصى و`try_reserve` لمنع استنزاف الذاكرة.
 
 ## خطأ شائع
