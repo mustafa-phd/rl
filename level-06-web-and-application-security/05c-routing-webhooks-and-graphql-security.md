@@ -4,9 +4,10 @@
 
 **خريطة الدرس:** نبدأ بتشريح هجمات التوجيه وتحقّق `Webhooks`، ثم نمهّد أربع بدائيات صياغة في Rust (`'a` و`::<T>` و`mod sealed` و`impl Trait`) بأمثلة مصغّرة قبل استخدامها، بعدها نبني حارس `Webhooks` المجرّد المربوط بـ `WebhookVerifier` (`HMAC-SHA256`) وخطأ `/%5cevil.com` القريب، ونختم بحارس مقاطع `GraphQL` التكراري وتفويض الحقول والتكلفة الضربية.
 
-> **المرجع التأسيسي والمختبر:** يغطي [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) بناء `async-graphql` و`DataLoader`؛ ويفوّض كلّ من `level-05-web-db` و`level-06-web-security` حراسة `GraphQL` إلى [`graphql-guard-primitives`](../examples/graphql-guard-primitives/).
+> **حدود الملكية والمرجع الهجومي الموحّد:** هذا الدرس (**6.5ج**) هو المرجع الهجومي الوحيد لدفاعات إعادة تشغيل الـ Webhooks وقنابل مقاطع `GraphQL` وتفويض الحقول المغلق؛ أما الأساسيات المعمارية فتعيش في [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md).
 
-- **الاستغلال الهجومي والمختبر:** يبني الدرس عليها بمدقّق `WebhookVerifier` في [`src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) (سر `MinLenSecret<32>` بـ `ZeroizeOnDrop` وتوقيع `compute_hs256_mac_framed` ومخزن `KeyBlinder`/`BlindedKey` بجانب `KeyedTtlStore`) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
+- **حزمة تحصين `GraphQL` المشتركة:** يرتكز التحقق التكراري وتفويض الحقول في المستويين 5 و6 على [`examples/graphql-guard-primitives/src/lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`validate_fragment_graph`، `validate_selection_tree`، `FieldAuthzPolicy`، و`ActorContext`).
+- **مدقّق Webhooks الإنتاجي والمختبر:** يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق `WebhookVerifier` (بسر `MinLenSecret<32>` و`ZeroizeOnDrop` وتوقيع `compute_hs256_mac_framed` ومخزن `BoundedTtlStore` مع `KeyBlinder`/`BlindedKey`)، مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
 - **تحقق سلطات التوجيه:** يعتمد [`src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) على `AuthorityHost` و`HttpsUrl` و`ValidatedAuthority` في [`authority-primitives`](../examples/authority-primitives/) لفرض قائمة السماح للمضيف والمنفذ دون تخصيص كومة.
 
 ## تشريح هجمات التوجيه وتلوّث المعاملات وتوقيع الـ `Webhooks`

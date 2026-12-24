@@ -299,100 +299,40 @@ println!("{:?} | {:?}", rotate_status(ApiKeyStatus::Active { expires_at_unix: No
 
 ## تحدي
 
-اكتب محلّل ترويسة `parse_signature_header` ودالة `verify_webhook` للتحقق من وصول Webhook عبر ترويسة موقَّعة بصيغة `t=<unix>,id=<nonce>,v1=<hex>` على البايتات الخام، مع ربط `nonce` و`raw_body` مسبوقَين بطولهما داخل مدخل `MAC`:
+قبل تمرير مفتاح API القادم عبر ترويسة `Authorization` إلى مخزن المفاتيح، تحتاج بوابة `HTTP` في المستوى 5 إلى استخراج المفتاح بدقة ومنع اختلاط بيئة الاختبار بالإنتاج وتنقيح الجزء السري قبل كتابة أي سجل.
 
-- **الشروط الأمنية:** ارفض الترويسات الناقصة أو المكررة، وارفض `nonce` الفارغ (`if nonce.is_empty()`), وارفض أي طابع زمني خارج نافذة `±300s`، وقارن التوقيع بزمن ثابت (`std::hint::black_box` تعليميًا و`subtle::ConstantTimeEq` إنتاجيًا)، ثم تتبّع `seen_nonces: &mut HashSet<String>` لمنع إعادة التشغيل.
-- **الاختبار والمرجعية:** أثبت في `main` قبول الطلب الصالح، ورفض الترويسة المشوّهة و`nonce` الفارغ، ورفض إعادة تشغيل `nonce`، وتزوير `nonce`، وتعديل بايت واحد، والطابع الزمني المنتهي؛ وللتشريح الهجومي العميق لنموذج التهديد راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
+اكتب دالة `extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str>` تحقق الشروط التالية:
+
+- **تحليل الترويسة والبنية الثلاثية:** تقبل فقط الصيغة `Bearer <env_prefix>_<key_id>_<secret>` وتطابق `env_prefix` مع `expected_env` (`sk_live` أو `sk_test`)، وترفض الفراغات أو الحقول الفارغة.
+- **التنقيح الآمن للسجلات:** تعيد نصًا منقّحًا بصيغة `<env_prefix>_<key_id>_***` دون كشف `<secret>` أبدًا.
+- **حدود الملكية (دفاع إعادة تشغيل Webhooks):** لبناء مدقّق Webhooks هجومي كامل (`HMAC-SHA256` المسبوق بالطول، نافذة الطابع الزمني، ومخزن `nonce` المحدود)، راجع المرجع الموحّد في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) والتنفيذ الإنتاجي `WebhookVerifier` في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs).
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-use std::collections::HashSet;
-
-struct ParsedHeader<'a> {
-    ts: i64,
-    nonce: &'a str,
-    sig_hex: &'a str,
+fn extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str> {
+    let token = header.strip_prefix("Bearer ").ok_or("missing Bearer scheme")?;
+    let expected_prefix = format!("{expected_env}_");
+    let rest = token.strip_prefix(&expected_prefix).ok_or("environment prefix mismatch")?;
+    let (key_id, secret) = rest.split_once('_').ok_or("malformed API key structure")?;
+    if key_id.is_empty() || secret.len() < 16 {
+        return Err("invalid key_id or short secret");
+    }
+    Ok(format!("{expected_env}_{key_id}_***"))
 }
 
-fn parse_signature_header(header: &str) -> Result<ParsedHeader<'_>, &'static str> {
-    let (mut ts, mut nonce, mut sig_hex) = (None, None, None);
-    for pair in header.split(',') {
-        let (k, v) = pair.trim().split_once('=').ok_or("malformed webhook header")?;
-        match k {
-            "t" if ts.is_none() => ts = Some(v.parse::<i64>().map_err(|_| "invalid timestamp")?),
-            "id" if nonce.is_none() => nonce = Some(v),
-            "v1" if sig_hex.is_none() => sig_hex = Some(v),
-            _ => return Err("unexpected or duplicate header field"),
-        }
-    }
-    let (Some(ts), Some(nonce), Some(sig_hex)) = (ts, nonce, sig_hex) else {
-        return Err("missing required webhook header field");
-    };
-    if nonce.is_empty() {
-        return Err("empty webhook nonce rejected");
-    }
-    Ok(ParsedHeader { ts, nonce, sig_hex })
-}
-
-// تحذير: دالة `FNV-1a` هنا تعليمية فقط بصفر تبعيات خارجية — في الإنتاج يجب استخدام
-// `HMAC-SHA256` الحقيقي عبر حزمتَي `hmac` و`sha2` (لا دالة تجزئة غير تشفيرية أبدًا).
-fn sign_access_envelope(secret: &[u8], ts: i64, nonce: &str, raw_body: &[u8]) -> String {
-    let ts_bytes = ts.to_be_bytes();
-    let nonce_len = (nonce.len() as u64).to_be_bytes();
-    let body_len = (raw_body.len() as u64).to_be_bytes();
-    let mut h = 0xcbf29ce484222325u64;
-    for part in [secret, &ts_bytes, &nonce_len, nonce.as_bytes(), &body_len, raw_body] {
-        for &b in part {
-            h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
-        }
-    }
-    format!("{h:016x}")
-}
-
-fn verify_webhook(
-    secret: &[u8],
-    now_unix: i64,
-    sig_header: &str,
-    raw_body: &[u8],
-    seen_nonces: &mut HashSet<String>,
-) -> Result<(), &'static str> {
-    let hdr = parse_signature_header(sig_header)?;
-    if now_unix.abs_diff(hdr.ts) > 300 {
-        return Err("timestamp outside replay window");
-    }
-    let expected = sign_access_envelope(secret, hdr.ts, hdr.nonce, raw_body);
-    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-    let diff = expected
-        .bytes()
-        .zip(hdr.sig_hex.bytes())
-        .fold(0u8, |d, (a, b)| d | std::hint::black_box(a ^ b));
-    if expected.len() != hdr.sig_hex.len() || std::hint::black_box(diff) != 0 {
-        return Err("invalid webhook signature");
-    }
-    if !seen_nonces.insert(hdr.nonce.to_string()) {
-        return Err("webhook nonce replay rejected");
-    }
-    Ok(())
-}
-
-fn main() {
-    let secret = b"whsec_prod_key";
-    let body = br#"{"event":"invoice.paid","amount":4900}"#;
-    let sig = sign_access_envelope(secret, 2000, "evt_1", body);
-    let hdr = format!("t=2000,id=evt_1,v1={sig}");
-    let mut seen = HashSet::new();
-
-    assert_eq!(verify_webhook(secret, 2120, "t=2000,id=,v1=00", body, &mut seen), Err("empty webhook nonce rejected"));
-    assert_eq!(verify_webhook(secret, 2120, "t=2000,t=2001,id=evt_1,v1=00", body, &mut seen), Err("unexpected or duplicate header field"));
-    assert_eq!(verify_webhook(secret, 2120, &hdr, body, &mut seen), Ok(()));
-    assert_eq!(verify_webhook(secret, 2125, &hdr, body, &mut seen), Err("webhook nonce replay rejected"));
-    assert_eq!(verify_webhook(secret, 2125, &format!("t=2000,id=evt_forged,v1={sig}"), body, &mut seen), Err("invalid webhook signature"));
-    assert_eq!(verify_webhook(secret, 2120, &hdr, br#"{"event":"invoice.paid","amount":9900}"#, &mut seen), Err("invalid webhook signature"));
-    assert_eq!(verify_webhook(secret, 2500, &hdr, body, &mut seen), Err("timestamp outside replay window"));
-    println!("Webhook header parsing, raw-body verification & nonce replay guard verified");
-}
-// Webhook header parsing, raw-body verification & nonce replay guard verified
+let ok = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_secret", "sk_live");
+assert_eq!(ok, Ok(String::from("sk_live_k01_***")));
+assert_eq!(
+    extract_and_redact_bearer("Bearer sk_test_k01_entropy256bit_secret", "sk_live"),
+    Err("environment prefix mismatch")
+);
+assert_eq!(
+    extract_and_redact_bearer("Basic abc", "sk_live"),
+    Err("missing Bearer scheme")
+);
+println!("API key header extractor & redactor verified");
+// API key header extractor & redactor verified
 ```
 
 </details>

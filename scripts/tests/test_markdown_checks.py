@@ -3764,5 +3764,92 @@ class TestLevelQualityGuardrails(unittest.TestCase):
         self.assertEqual(self._run(l8_rel, noisy_md), [])
 
 
+class TestCrossLevelDuplicateRustBlocks(unittest.TestCase):
+    def _make_rust_engine(self, line_count: int, comment: str = "// engine", tweak_last: bool = False) -> str:
+        body = [comment, "fn guard_engine(input: &[u64], limit: u64) -> Result<u64, &'static str> {"]
+        inner = line_count - 4
+        for idx in range(inner):
+            if tweak_last and idx == inner - 1:
+                body.append(f"    let acc_{idx} = input.get({idx}).copied().unwrap_or(99).saturating_add(7);")
+            else:
+                body.append(f"    let acc_{idx} = input.get({idx}).copied().unwrap_or({idx});")
+        body.append(f"    let total = acc_{inner - 1}.saturating_add(limit);")
+        body.append("    if total > 10_000 { Err(\"budget exceeded\") } else { Ok(total) }")
+        body.append("}")
+        return "\n".join(body)
+
+    def test_catches_synthetic_40_line_exact_and_external_cross_level_duplicate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l5 = root / "level-05-web-and-databases" / "01c-demo.md"
+            l6 = root / "level-06-web-and-application-security" / "05c-demo.md"
+            l5.parent.mkdir(parents=True)
+            l6.parent.mkdir(parents=True)
+
+            code_l5 = self._make_rust_engine(40, comment="// [خارجي: يتطلب async-graphql = \"7\"]")
+            code_l6 = self._make_rust_engine(40, comment="// different comment with extra   spaces")
+            l5.write_text(f"# L5\n\n```rust\n{code_l5}\n```\n", encoding="utf-8")
+            l6.write_text(f"# L6\n\n```rust\n\n{code_l6}\n\n```\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_no_cross_level_duplicate_rust_blocks(
+                root, errors, lesson_files=[l5, l6]
+            )
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("cross-level-duplicate-rust lint", errors[0])
+            self.assertIn("level-06-web-and-application-security/05c-demo.md", errors[0])
+            self.assertIn("level-05-web-and-databases/01c-demo.md", errors[0])
+
+    def test_catches_synthetic_40_line_near_duplicate_across_levels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l5 = root / "level-05-web-and-databases" / "03b-demo.md"
+            l6 = root / "level-06-web-and-application-security" / "05c-demo.md"
+            l5.parent.mkdir(parents=True)
+            l6.parent.mkdir(parents=True)
+
+            code_a = self._make_rust_engine(40, tweak_last=False)
+            code_b = self._make_rust_engine(40, tweak_last=True)
+            l5.write_text(f"# L5\n\n```rust\n{code_a}\n```\n", encoding="utf-8")
+            l6.write_text(f"# L6\n\n```rust\n{code_b}\n```\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_no_cross_level_duplicate_rust_blocks(
+                root, errors, lesson_files=[l5, l6]
+            )
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("cross-level-duplicate-rust lint", errors[0])
+
+    def test_allows_short_idiomatic_snippets_under_25_lines_and_same_level_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l5_a = root / "level-05-web-and-databases" / "01c-demo.md"
+            l5_b = root / "level-05-web-and-databases" / "03b-demo.md"
+            l6 = root / "level-06-web-and-application-security" / "05c-demo.md"
+            l5_a.parent.mkdir(parents=True)
+            l6.parent.mkdir(parents=True)
+
+            short_code = self._make_rust_engine(18)
+            long_code = self._make_rust_engine(40)
+            l5_a.write_text(
+                f"# L5A\n\n```rust\n{short_code}\n```\n\n```rust\n{long_code}\n```\n",
+                encoding="utf-8",
+            )
+            l5_b.write_text(f"# L5B\n\n```rust\n{long_code}\n```\n", encoding="utf-8")
+            l6.write_text(f"# L6\n\n```rust\n{short_code}\n```\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_no_cross_level_duplicate_rust_blocks(
+                root, errors, lesson_files=[l5_a, l5_b, l6]
+            )
+            self.assertEqual(errors, [])
+
+    def test_real_repository_has_zero_cross_level_duplicate_rust_blocks(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_course.verify_no_cross_level_duplicate_rust_blocks(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
