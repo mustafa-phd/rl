@@ -1,12 +1,13 @@
 //! مخزن جلسات «تذكّرني» بنمط `selector:validator` وتدوير فوري وكشف سرقة ([`RememberMeStore`]).
 
+use crate::key_domains::RememberMeSelectorDomain;
 use secret_primitives::{CtDigest32, SecretString};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use ttl_store::keyed::{BlindedKey, KeyedTtlStore, RememberMeSelectorDomain};
+use ttl_store::keyed::{BlindedKey, KeyedTtlStore};
 use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 

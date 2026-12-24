@@ -82,21 +82,46 @@ impl<'a> InlineQueryParams<'a> {
         self.heap.is_empty() && self.inline_len == 0
     }
 
-    fn push(&mut self, key: Cow<'a, str>, value: Cow<'a, str>) {
-        if self.heap.is_empty() && self.inline_len < INLINE_QUERY_PARAM_CAP {
-            self.inline[self.inline_len] = Some((key, value));
-            self.inline_len += 1;
-        } else {
-            if self.heap.is_empty() {
-                self.heap.reserve(INLINE_QUERY_PARAM_CAP + 4);
-                for slot in &mut self.inline[..self.inline_len] {
-                    if let Some(entry) = slot.take() {
-                        self.heap.push(entry);
-                    }
+    fn push(
+        &mut self,
+        key: Cow<'a, str>,
+        value: Cow<'a, str>,
+        max_allowed: usize,
+    ) -> Result<(), CacheError> {
+        if self.heap.is_empty() {
+            if self.inline_len >= max_allowed {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            if self.inline[..self.inline_len].iter().any(|entry| {
+                entry
+                    .as_ref()
+                    .is_some_and(|(k, _)| k.as_ref() == key.as_ref())
+            }) {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            if self.inline_len < INLINE_QUERY_PARAM_CAP {
+                self.inline[self.inline_len] = Some((key, value));
+                self.inline_len += 1;
+                return Ok(());
+            }
+            self.heap
+                .reserve(max_allowed.min(INLINE_QUERY_PARAM_CAP + 4));
+            for slot in &mut self.inline[..self.inline_len] {
+                if let Some(entry) = slot.take() {
+                    self.heap.push(entry);
                 }
-                self.inline_len = 0;
+            }
+            self.inline_len = 0;
+            self.heap.push((key, value));
+            Ok(())
+        } else {
+            if self.heap.len() >= max_allowed
+                || self.heap.iter().any(|(k, _)| k.as_ref() == key.as_ref())
+            {
+                return Err(CacheError::CachePolicyViolation);
             }
             self.heap.push((key, value));
+            Ok(())
         }
     }
 
@@ -377,7 +402,7 @@ pub fn canonicalize_cache_key(
                 return Err(CacheError::CachePolicyViolation);
             }
             if policy.allowed_query_params.contains(&decoded_k.as_ref()) {
-                canonical_params.push(decoded_k, decoded_v);
+                canonical_params.push(decoded_k, decoded_v, policy.allowed_query_params.len())?;
             }
         }
     }
@@ -882,11 +907,24 @@ mod tests {
             Err(CacheError::CachePolicyViolation)
         );
 
-        // Spilled duplicate (>8 params) is rejected.
+        // Spilled duplicate (>8 params) is rejected eagerly before exceeding max_allowed.
         assert_eq!(
             canonicalize_cache_key(
                 &CacheKeyRequest {
                     query: Some("j=10&i=9&h=8&g=7&f=6&e=5&d=4&c=3&b=2&a=1&%6a=99"),
+                    ..base
+                },
+                &policy,
+            ),
+            Err(CacheError::CachePolicyViolation)
+        );
+
+        // Flood of repeated allowed params is rejected eagerly on the second occurrence.
+        let flood_query = "a=1&".repeat(2_000);
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(&flood_query),
                     ..base
                 },
                 &policy,

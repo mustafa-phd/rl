@@ -1,9 +1,10 @@
 //! حراس الحجز الذرّي بمفتاح التكافؤ (`IdempotentReservationGuard`) والحصص الذرّية (`AtomicQuotaGuard`).
 
+use crate::key_domains::ReservationKeyDomain;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
-use ttl_store::keyed::{BlindedKey, KeyBlinder, ReservationKeyDomain};
+use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;

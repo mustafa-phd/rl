@@ -1,9 +1,8 @@
 //! محدِّد محاولات الدخول ثنائي الطبقة (`IP/Subnet` + الحساب) ضد التخمين و`Global Login DoS`.
 
+use crate::key_domains::{LoginAccountRateLimitDomain, LoginIpRateLimitDomain};
 use thiserror::Error;
-use ttl_store::keyed::{
-    BlindedKey, KeyBlinder, KeyedTtlStore, LoginAccountRateLimitDomain, LoginIpRateLimitDomain,
-};
+use ttl_store::keyed::{BlindedKey, KeyBlinder, KeyedTtlStore};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 #[allow(unused_imports)]

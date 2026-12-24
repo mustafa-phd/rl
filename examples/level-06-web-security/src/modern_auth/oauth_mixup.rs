@@ -1,11 +1,12 @@
 //! حارس هجوم خلط مزوّدي `OAuth` (`RFC 9207`) و`Login CSRF` ([`OAuthMixUpGuard`]).
 
+use crate::key_domains::OAuthStateDomain;
 use authority_primitives::HttpsIssuer;
 use secret_primitives::SecretString;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use ttl_store::keyed::{KeyedTtlStore, OAuthStateDomain};
+use ttl_store::keyed::KeyedTtlStore;
 use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 

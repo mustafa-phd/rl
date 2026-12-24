@@ -1,10 +1,11 @@
 //! مدقّق توقيعات `Webhooks` بـ `HMAC-SHA256` المسبوق بالطول ومنع إعادة التشغيل (`WebhookVerifier`).
 
+use crate::key_domains::WebhookNonceDomain;
 use secret_primitives::{CtDigest32, MinLenSecret};
 use std::sync::Mutex;
 use thiserror::Error;
 use token_primitives::{compute_hs256_mac_framed, hex_decode_fixed, hex_encode};
-use ttl_store::keyed::{BlindedKey, KeyBlinder, WebhookNonceDomain};
+use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;

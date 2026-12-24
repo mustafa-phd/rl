@@ -1,0 +1,8 @@
+//! نطاقات مفاتيح `ttl-store` المحلية لحزمة المستوى 5 (`level-05-web-db`).
+
+ttl_store::define_key_domains! {
+    /// نطاق قائمة إلغاء رموز `JWT` (`jti`) في `level-05-web-db::auth::revocation`.
+    pub(crate) JwtRevocationDomain => b"level05.auth.jwt_revocation",
+    /// نطاق مفاتيح التكافؤ المركّبة `(tenant_id, idempotency_key)` في `level-05-web-db::rest_patterns`.
+    pub(crate) IdempotencyKeyDomain => b"level05.rest.idempotency_key",
+}

@@ -30,6 +30,12 @@ pub enum GraphQlGuardError {
     },
     #[error("GraphQL query is malformed")]
     Malformed,
+    #[error("GraphQL auth session registry capacity exceeded")]
+    SessionCapacityExceeded,
+    #[error("GraphQL auth session TTL must be greater than zero")]
+    InvalidSessionTtl,
+    #[error("OS CSPRNG unavailable while initializing GraphQL auth issuer")]
+    RngUnavailable,
 }
 
 /// السياسة الأمنية الموحّدة لاستعلامات ووثائق وأشجار `GraphQL` في الإنتاج.

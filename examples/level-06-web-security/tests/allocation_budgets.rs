@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use level_06_web_security::access::sanitize_csv_cell;
+use level_06_web_security::access::{
+    Actor, AuthIssuer as AccessAuthIssuer, Role, sanitize_csv_cell,
+};
 use level_06_web_security::auth::{CanonicalEmail, LoginRateLimiter};
 use level_06_web_security::csrf::{
     CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
@@ -12,11 +14,11 @@ use level_06_web_security::injection::{
 };
 use level_06_web_security::modern_auth::{OAuthMixUpGuard, RememberMeStore};
 use level_06_web_security::protocol::{
-    CacheKeyPolicy, CacheKeyRequest, GraphQlGuardError, GraphQlGuardPolicy,
-    IdempotentReservationGuard, ReservationOutcome, WebhookError, WebhookVerifier,
-    canonicalize_cache_key, check_graphql_budget, sanitize_graphql_error,
-    validate_cache_response_headers, validate_graphql_document,
-    validate_graphql_document_with_variables, validate_safe_redirect,
+    ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
+    CacheKeyRequest, GraphQlGuardError, GraphQlGuardPolicy, IdempotentReservationGuard,
+    ReservationOutcome, WebhookError, WebhookVerifier, canonicalize_cache_key,
+    check_graphql_budget, sanitize_graphql_error, validate_cache_response_headers,
+    validate_graphql_document, validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
@@ -184,6 +186,21 @@ fn assert_canonicalize_cache_key_budget() {
             reallocs: 0
         },
         "canonicalize_cache_key with 8 unencoded params should allocate only the output String: {delta_eight:?}"
+    );
+
+    // Negative DoS test: flood of repeated allowed query params must reject eagerly with zero heap allocations.
+    let hpp_flood_query = "lang=en&".repeat(1_000);
+    let req_hpp_flood = CacheKeyRequest {
+        query: Some(&hpp_flood_query),
+        ..req_no_query
+    };
+    let (flood_res, flood_delta) =
+        measure_allocs(|| canonicalize_cache_key(&req_hpp_flood, &policy));
+    assert_eq!(flood_res, Err(CacheError::CachePolicyViolation));
+    assert_eq!(
+        flood_delta,
+        AllocDelta::ZERO,
+        "canonicalize_cache_key HPP flood rejection must perform zero heap allocations: {flood_delta:?}"
     );
 }
 
@@ -640,6 +657,34 @@ fn assert_canonical_email_single_allocation_budget() {
     );
 }
 
+fn assert_auth_issuers_verify_zero_allocs() {
+    let mut access_issuer = AccessAuthIssuer::try_new().unwrap();
+    access_issuer
+        .register_session("tok-access-hot", 10, 42, Role::Member)
+        .unwrap();
+    let (actor, access_delta) =
+        measure_allocs(|| Actor::authenticate("tok-access-hot", &access_issuer));
+    assert_eq!(actor.unwrap().user_id(), 42);
+    assert_eq!(
+        access_delta,
+        AllocDelta::ZERO,
+        "access::AuthIssuer verification must perform zero heap allocations: {access_delta:?}"
+    );
+
+    let mut gql_issuer = GraphQlAuthIssuer::try_new().unwrap();
+    gql_issuer
+        .register_session("tok-gql-hot", "user-hot", ActorRole::Admin)
+        .unwrap();
+    let (actor_ctx, gql_delta) =
+        measure_allocs(|| ActorContext::authenticate("tok-gql-hot", &gql_issuer));
+    assert_eq!(actor_ctx.unwrap().actor_id(), Some("user-hot"));
+    assert_eq!(
+        gql_delta,
+        AllocDelta::ZERO,
+        "graphql AuthIssuer verification must perform zero heap allocations: {gql_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -647,6 +692,7 @@ fn protocol_allocation_budgets() {
     assert_cache_response_headers_zero_allocs();
     assert_safe_redirect_unencoded_zero_allocs();
     assert_canonicalize_cache_key_budget();
+    assert_auth_issuers_verify_zero_allocs();
     assert_graphql_zero_per_identifier_allocs();
     assert_sanitize_graphql_error_zero_allocs();
     assert_webhook_verifier_zero_key_allocs();

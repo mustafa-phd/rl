@@ -1,8 +1,9 @@
 //! حارس منع إعادة استخدام رموز `TOTP` (`RFC 6238`) داخل نفس نافذة الـ 30 ثانية أو أي خطوة أقدم.
 
+use crate::key_domains::TotpReplayDomain;
 use std::fmt;
 use thiserror::Error;
-use ttl_store::keyed::{KeyedTtlStore, TotpReplayDomain};
+use ttl_store::keyed::KeyedTtlStore;
 use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 

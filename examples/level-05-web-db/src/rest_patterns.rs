@@ -5,6 +5,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use crate::key_domains::IdempotencyKeyDomain;
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -12,7 +13,7 @@ use thiserror::Error;
 use token_primitives::{
     base64url_decode_into, base64url_encode, compute_hs256_mac_length_prefixed,
 };
-use ttl_store::keyed::{BlindedKey, IdempotencyKeyDomain, KeyBlinder};
+use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 

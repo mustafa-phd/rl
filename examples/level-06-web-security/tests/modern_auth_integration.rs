@@ -1438,3 +1438,104 @@ fn oauth_mixup_guard_rejects_non_https_userinfo_query_fragment_and_control_issue
         Ok(tenant_iss.to_string())
     );
 }
+
+#[test]
+fn webauthn_verifier_enforces_cross_origin_and_secure_context_origins() {
+    let rp_hash = compute_rp_id_hash("auth.example.com");
+
+    // Non-loopback http:// origins must be rejected as insecure contexts.
+    for insecure_origin in [
+        "http://auth.example.com",
+        "http://auth.example.com:8080",
+        "http://localhost.evil.com",
+        "http://192.168.1.10:8080",
+        "http://[2001:db8::1]:8080",
+    ] {
+        assert_eq!(
+            WebAuthnVerifier::try_new(insecure_origin, rp_hash).unwrap_err(),
+            WebAuthnError::InvalidOrigin,
+            "expected non-loopback http origin to be rejected: {insecure_origin:?}"
+        );
+    }
+
+    // Loopback http:// origins (localhost, *.localhost, [::1]) are Secure Contexts.
+    for loopback_origin in [
+        "http://localhost",
+        "http://localhost:3000",
+        "http://app.localhost:8080",
+        "http://[::1]",
+        "http://[::1]:8080",
+    ] {
+        assert!(
+            WebAuthnVerifier::try_new(loopback_origin, rp_hash).is_ok(),
+            "expected loopback http origin to be accepted: {loopback_origin:?}"
+        );
+    }
+
+    // crossOrigin: true must be rejected before credential lookup; crossOrigin: false accepted;
+    // non-boolean crossOrigin rejected as MalformedClientData.
+    let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
+
+    let sign_with_client_data = |challenge: &'static str, sign_count: u32, raw_json: String| {
+        let authenticator_data =
+            build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, sign_count).to_vec();
+        let client_data_json = raw_json.into_bytes();
+        let client_data_hash: [u8; 32] = Sha256::digest(&client_data_json).into();
+        let mut signed_msg = Vec::with_capacity(authenticator_data.len() + 32);
+        signed_msg.extend_from_slice(&authenticator_data);
+        signed_msg.extend_from_slice(&client_data_hash);
+        let signature = hw_key.sign(&signed_msg).to_bytes();
+        SignedAssertion {
+            claimed_user_id: 7,
+            credential_id: "cred-hw-1",
+            origin: "https://auth.example.com",
+            rp_id_hash: rp_hash,
+            challenge,
+            flags: FLAG_UP | FLAG_UV,
+            sign_count,
+            authenticator_data,
+            client_data_json,
+            signature,
+        }
+    };
+
+    verifier
+        .issue_challenge("ch-xorigin-true", 7, true)
+        .unwrap();
+    let cross_origin_true = sign_with_client_data(
+        "ch-xorigin-true",
+        11,
+        r#"{"type":"webauthn.get","challenge":"ch-xorigin-true","origin":"https://auth.example.com","crossOrigin":true}"#.to_string(),
+    );
+    assert_eq!(
+        verifier.verify_assertion_at(&cross_origin_true.as_input(), 100),
+        Err(WebAuthnError::CrossOriginNotAllowed)
+    );
+    // signCount must remain untouched after CrossOriginNotAllowed
+    assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(10));
+
+    verifier.issue_challenge("ch-xorigin-bad", 7, true).unwrap();
+    let cross_origin_malformed = sign_with_client_data(
+        "ch-xorigin-bad",
+        11,
+        r#"{"type":"webauthn.get","challenge":"ch-xorigin-bad","origin":"https://auth.example.com","crossOrigin":"true"}"#.to_string(),
+    );
+    assert_eq!(
+        verifier.verify_assertion_at(&cross_origin_malformed.as_input(), 100),
+        Err(WebAuthnError::MalformedClientData)
+    );
+
+    verifier
+        .issue_challenge("ch-xorigin-false", 7, true)
+        .unwrap();
+    let cross_origin_false = sign_with_client_data(
+        "ch-xorigin-false",
+        11,
+        r#"{"type":"webauthn.get","challenge":"ch-xorigin-false","origin":"https://auth.example.com","crossOrigin":false}"#.to_string(),
+    );
+    assert_eq!(
+        verifier.verify_assertion_at(&cross_origin_false.as_input(), 100),
+        Ok(())
+    );
+    assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(11));
+}
