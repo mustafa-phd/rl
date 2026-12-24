@@ -2969,68 +2969,104 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         self.assertTrue(any("unary dereference" in e for e in errors), errors)
         self.assertTrue(any("closure syntax" in e for e in errors), errors)
 
-    def test_l1_3_and_l1_4_ban_type_modeling_constructs(self) -> None:
-        bad_modeling = (
-            "# 1.3\n\n"
+    def test_l1_3_through_l1_8_ban_premature_l2_l7_constructs_cheat_sheets_and_short_fn_main(
+        self,
+    ) -> None:
+        bad_constructs = (
+            "# 1.x\n\n"
+            "## تمهيد ذاتي: مفاتيح الصياغة\n\n"
             "```rust\n"
             "#[derive(Debug)]\n"
             "struct Guard(String);\n"
             "enum Mode { A }\n"
             "trait Runner {}\n"
             "impl Runner for Guard {}\n"
-            "fn f(x: &dyn Runner) { let _ = x; }\n"
+            "fn f(x: &dyn Runner, p: *const u8, _c: UnsafeCell<u8>, _ph: PhantomData<u8>) {\n"
+            "    let _b = Box::new(1);\n"
+            "    let _r = RefCell::new(1);\n"
+            "    let _ = [1, 2].iter().map(|v| v + 1);\n"
+            "}\n"
+            "fn main() {\n"
+            "    println!(\"wrapped\");\n"
+            "}\n"
             "```\n"
         )
         for rel in (
             "level-01-foundations/03-memory-model-and-ownership.md",
             "level-01-foundations/04-borrowing-and-slices.md",
+            "level-01-foundations/05-lifetimes.md",
+            "level-01-foundations/06-utf8-strings-and-os-paths.md",
+            "level-01-foundations/07-day-one-tooling-and-debugging.md",
+            "level-01-foundations/08-lifetime-variance.md",
         ):
-            errors = self._run_check(bad_modeling, rel)
-            for tok in ("#[derive", "struct Guard", "enum Mode", "trait Runner", "impl", "dyn Runner"):
+            errors = self._run_check(bad_constructs, rel)
+            for tok in (
+                "upfront patch cheat-sheet",
+                "#[derive",
+                "struct Guard",
+                "enum Mode",
+                "trait Runner",
+                "impl",
+                "dyn Runner",
+                "*const u8",
+                "UnsafeCell",
+                "PhantomData",
+                "Box::",
+                "RefCell",
+                "closure syntax",
+                "wraps code in `fn main()`",
+            ):
                 self.assertTrue(
                     any(tok in e for e in errors),
                     f"{rel}: expected error mentioning {tok}, got: {errors}",
                 )
 
-    def test_l1_5_and_l1_6_gate_type_modeling_behind_primer_and_bridge(self) -> None:
-        bad_l1_5 = (
-            "# 1.5\n\n"
+    def test_l1_7_and_l1_8_accept_clean_unwrapped_snippets_and_exit_code_main(self) -> None:
+        good_l1_7 = (
+            "# 1.7 أدوات اليوم الأول\n\n"
             "```rust\n"
-            "struct Early<'a>(&'a str);\n"
-            "```\n\n"
-            "## تمهيد ذاتي: مفاتيح الصياغة\n\n"
-            "```rust\n"
-            "#[derive(Debug)]\n"
-            "enum NotYet { A }\n"
-            "struct OkLater<'a>(&'a str);\n"
+            "use std::process::ExitCode;\n"
+            "fn main() -> ExitCode {\n"
+            "    ExitCode::SUCCESS\n"
+            "}\n"
             "```\n"
         )
-        errors_5 = self._run_check(bad_l1_5, "level-01-foundations/05-lifetimes.md")
-        self.assertTrue(any("struct Early" in e for e in errors_5), errors_5)
-        self.assertTrue(any("enum NotYet" in e for e in errors_5), errors_5)
-        self.assertTrue(any("#[derive" in e for e in errors_5), errors_5)
-        self.assertFalse(any("struct OkLater" in e for e in errors_5), errors_5)
+        self.assertEqual(
+            self._run_check(
+                good_l1_7, "level-01-foundations/07-day-one-tooling-and-debugging.md"
+            ),
+            [],
+        )
 
-        bad_l1_6 = (
-            "# 1.6\n\n"
+        good_l1_8 = (
+            "# 1.8 التباين\n\n"
             "```rust\n"
-            "#[derive(Debug)]\n"
-            "enum TooEarly { A }\n"
-            "```\n\n"
-            "### تمهيد سريع: التعدادات (`enum`)\n\n"
-            "```rust\n"
-            "#[derive(Debug)]\n"
-            "enum OkAfterBridge { A }\n"
+            "fn call_on_local(f: for<'a> fn(&'a str) -> usize) -> usize {\n"
+            "    let local = String::from(\"ok\");\n"
+            "    f(&local)\n"
+            "}\n"
+            "fn byte_len(s: &str) -> usize { s.len() }\n"
+            "assert_eq!(call_on_local(byte_len), 2);\n"
             "```\n"
         )
-        errors_6 = self._run_check(bad_l1_6, "level-01-foundations/06-utf8-strings-and-os-paths.md")
-        self.assertTrue(any("enum TooEarly" in e for e in errors_6), errors_6)
-        self.assertTrue(any("#[derive" in e for e in errors_6), errors_6)
-        self.assertFalse(any("OkAfterBridge" in e for e in errors_6), errors_6)
+        self.assertEqual(
+            self._run_check(
+                good_l1_8, "level-01-foundations/08-lifetime-variance.md"
+            ),
+            [],
+        )
+
+    def test_l1_readme_bans_cheat_sheet_references(self) -> None:
+        bad_readme = (
+            "# المستوى 1\n\n"
+            "مع تمهيد `struct`/`trait` في `1.5`.\n"
+        )
+        errors = self._run_check(bad_readme, "level-01-foundations/README.md")
+        self.assertTrue(any("upfront syntax cheat sheets" in e for e in errors), errors)
 
     def test_ignores_lessons_outside_table(self) -> None:
         other_md = (
-            "# 1.7\n\n"
+            "# 2.1 الهياكل والتعدادات\n\n"
             "```rust\n"
             "#[derive(Debug)]\n"
             "enum Mode { A }\n"
@@ -3038,7 +3074,8 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         )
         self.assertEqual(
             self._run_check(
-                other_md, rel_path="level-01-foundations/07-day-one-tooling-and-debugging.md"
+                other_md,
+                rel_path="level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
             ),
             [],
         )

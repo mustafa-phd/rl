@@ -2282,13 +2282,17 @@ def verify_clippy_lint_group_accuracy(
                 break
 
 
+_LEVEL_01_README_REL = "level-01-foundations/README.md"
 _LESSON_01_TARGET_REL = "level-01-foundations/01-cargo-variables-and-types.md"
 _LESSON_02_TARGET_REL = "level-01-foundations/02-functions-and-control-flow.md"
 _LESSON_03_TARGET_REL = "level-01-foundations/03-memory-model-and-ownership.md"
 _LESSON_04_TARGET_REL = "level-01-foundations/04-borrowing-and-slices.md"
 _LESSON_05_TARGET_REL = "level-01-foundations/05-lifetimes.md"
 _LESSON_06_TARGET_REL = "level-01-foundations/06-utf8-strings-and-os-paths.md"
+_LESSON_07_TARGET_REL = "level-01-foundations/07-day-one-tooling-and-debugging.md"
+_LESSON_08_TARGET_REL = "level-01-foundations/08-lifetime-variance.md"
 DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES = 10
+DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES = 25
 
 _PEDAGOGICAL_COMPOUND_ASSIGN_RE = re.compile(
     r"(?:\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=)"
@@ -2308,6 +2312,7 @@ _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE = re.compile(
 )
 _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE = re.compile(r"::<")
 _PEDAGOGICAL_L1_1_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_PEDAGOGICAL_SHORT_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(\s*\)\s*\{")
 _PEDAGOGICAL_L1_1_ASSERT_RE = re.compile(r"\bassert(?:_eq)?!")
 _PEDAGOGICAL_L1_1_PRINTLN_RE = re.compile(r"\bprintln!")
 _PEDAGOGICAL_L1_1_AS_CAST_RE = re.compile(r"\bas\b")
@@ -2348,14 +2353,18 @@ _PEDAGOGICAL_L1_2_OPTION_RESULT_RE = re.compile(
     r"(?:\b(?:Option|Result|Some|None|Ok|Err)\b|\.(?:unwrap_or|ok_or)\s*\()"
 )
 
-_PEDAGOGICAL_TYPE_MODELING_ALL_RE = re.compile(
-    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bdyn\s+\w+|#\[\s*derive\b)"
+_PEDAGOGICAL_LEVEL_01_PREMATURE_L2_L7_RE = re.compile(
+    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bdyn\s+\w+|#\[\s*derive\b"
+    r"|\bUnsafeCell\b|\bPhantomData\b|\bPhantomPinned\b"
+    r"|\*(?:const|mut)\s+\w+|&raw\s+(?:const|mut)\b"
+    r"|\bBox(?:\s*::|\s*<)|\bRefCell\b|\bCell(?:\s*::|\s*<)"
+    r"|\bFn(?:Mut|Once)?\s*\(|\bwhere\b)"
 )
-_PEDAGOGICAL_L1_5_GATED_TYPE_MODELING_RE = re.compile(
-    r"(?:\bstruct\s+\w+|\bimpl\b|\btrait\s+\w+|\bdyn\s+\w+)"
+_PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:تمهيد ذاتي|مفاتيح الصياغة|تمهيد سريع)", re.I
 )
-_PEDAGOGICAL_L1_5_FORBIDDEN_ENUM_DERIVE_RE = re.compile(
-    r"(?:\benum\s+\w+|#\[\s*derive\b)"
+_PEDAGOGICAL_LEVEL_01_README_CHEAT_SHEET_RE = re.compile(
+    r"(?:تمهيد\s+`?(?:struct|enum|trait)|مفاتيح الصياغة)", re.I
 )
 _PREDICT_OUTPUT_HEADING_RE = re.compile(r"^##\s+.*توق[ّ]?ع النتيجة")
 
@@ -2393,9 +2402,32 @@ class _LessonPedagogySpec:
     first_block_forbidden: Tuple[_PedagogyConstructRule, ...] = ()
     require_println_prose_before_code: bool = False
     require_println_output_comments: bool = False
+    ban_cheat_sheet_headings: bool = False
+    ban_short_fn_main_max_lines: Optional[int] = None
+
+
+_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE: Tuple[_PedagogyConstructRule, ...] = (
+    _PedagogyConstructRule(
+        _PEDAGOGICAL_LEVEL_01_PREMATURE_L2_L7_RE,
+        "premature Level 2/7 construct `{match}` must not be used in Level 1 code; use Level 1 primitives/functions/references and cross-link to Level 2 or 7",
+    ),
+    _PedagogyConstructRule(
+        _PEDAGOGICAL_L1_2_CLOSURE_RE,
+        "closure syntax `{match}` must not be used in Level 1 before Closures (2.4)",
+    ),
+)
 
 
 LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
+    _LEVEL_01_README_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_prose=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_LEVEL_01_README_CHEAT_SHEET_RE,
+                "Level 1 README must not reference upfront syntax cheat sheets (`{match}`)",
+            ),
+        ),
+    ),
     _LESSON_01_TARGET_REL: _LessonPedagogySpec(
         headings={
             "types": re.compile(
@@ -2517,6 +2549,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
         ),
         require_println_prose_before_code=True,
         require_println_output_comments=True,
+        ban_cheat_sheet_headings=True,
     ),
     _LESSON_02_TARGET_REL: _LessonPedagogySpec(
         headings={
@@ -2595,60 +2628,44 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 check_prose=False,
             ),
         ),
+        ban_cheat_sheet_headings=True,
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
     _LESSON_03_TARGET_REL: _LessonPedagogySpec(
         headings={},
-        forbidden_code=(
-            _PedagogyConstructRule(
-                _PEDAGOGICAL_TYPE_MODELING_ALL_RE,
-                "unintroduced type-modeling construct `{match}` used in Lesson 1.3 before Lesson 1.5 primer",
-            ),
-        ),
+        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        ban_cheat_sheet_headings=True,
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
     _LESSON_04_TARGET_REL: _LessonPedagogySpec(
         headings={},
-        forbidden_code=(
-            _PedagogyConstructRule(
-                _PEDAGOGICAL_TYPE_MODELING_ALL_RE,
-                "unintroduced type-modeling construct `{match}` used in Lesson 1.4 before Lesson 1.5 primer",
-            ),
-        ),
+        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        ban_cheat_sheet_headings=True,
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
     _LESSON_05_TARGET_REL: _LessonPedagogySpec(
-        headings={
-            "primer": re.compile(r"^##\s+.*(?:تمهيد ذاتي|مفاتيح الصياغة)", re.I),
-        },
-        forbidden_code=(
-            _PedagogyConstructRule(
-                _PEDAGOGICAL_L1_5_FORBIDDEN_ENUM_DERIVE_RE,
-                "unintroduced construct `{match}` used in Lesson 1.5 before Lesson 1.6 bridge",
-            ),
-        ),
-        gated_rules=(
-            _PedagogyGatedRule(
-                "primer",
-                _PEDAGOGICAL_L1_5_GATED_TYPE_MODELING_RE,
-                "type-modeling construct `{match}` used before the Lesson 1.5 syntax primer section",
-                check_code=True,
-                check_prose=False,
-            ),
-        ),
+        headings={},
+        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        ban_cheat_sheet_headings=True,
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
     _LESSON_06_TARGET_REL: _LessonPedagogySpec(
-        headings={
-            "enum_bridge": re.compile(
-                r"^#{2,3}\s+.*(?:تمهيد|التعدادات|\benum\b)", re.I
-            ),
-        },
-        gated_rules=(
-            _PedagogyGatedRule(
-                "enum_bridge",
-                _PEDAGOGICAL_TYPE_MODELING_ALL_RE,
-                "type-modeling construct `{match}` used in Lesson 1.6 before the `enum`/`#[derive(Debug)]` bridge section",
-                check_code=True,
-                check_prose=False,
-            ),
-        ),
+        headings={},
+        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        ban_cheat_sheet_headings=True,
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _LESSON_07_TARGET_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        ban_cheat_sheet_headings=True,
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _LESSON_08_TARGET_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=_LEVEL_01_LATER_LESSON_FORBIDDEN_CODE,
+        ban_cheat_sheet_headings=True,
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_01_SHORT_FN_MAIN_MAX_LINES,
     ),
 }
 
@@ -2673,10 +2690,12 @@ def verify_pedagogical_ordering(
     *,
     max_first_block_lines: Optional[int] = None,
 ) -> None:
-    """Enforce unified curriculum-ordered pedagogical checks across Level 1 (Lessons 1.1–1.6).
+    """Enforce unified curriculum-ordered pedagogical checks across Level 1 (README & Lessons 1.1–1.8).
 
     Driven declaratively by `LEVEL_01_PEDAGOGY_TABLE`:
-    - Bans premature constructs in code (comments/strings masked) and prose.
+    - Bans premature Level 2/7 constructs in code (comments/strings masked) and prose.
+    - Bans upfront patch cheat-sheet headings across Level 1 lessons and cheat-sheet references in README.
+    - Bans unnecessary `fn main()` wrappers in short Level 1 snippets (exempting `fn main() -> ...`).
     - Gates constructs behind their designated section headings (missing headings fail
       checks rather than silently skipping them).
     - Enforces intra-lesson section ordering.
@@ -2749,8 +2768,15 @@ def verify_pedagogical_ordering(
                 f"{rel_posix}:{after_ln}: pedagogical-ordering lint: {order_rule.message}"
             )
 
-    # 2. Prose checks (forbidden + gated prose rules)
+    # 2. Prose checks (forbidden + gated prose rules + upfront cheat-sheet heading ban)
     for line_no, line in prose_lines:
+        if spec.ban_cheat_sheet_headings and _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE.match(
+            line
+        ):
+            errors.append(
+                f"{rel_posix}:{line_no}: pedagogical-ordering lint: upfront patch cheat-sheet "
+                f"heading `{line.strip()}` is forbidden in Level 1; teach concepts organically without forward-reference cheat sheets"
+            )
         for rule in spec.forbidden_prose:
             for m in rule.pattern.finditer(line):
                 errors.append(
@@ -2799,6 +2825,18 @@ def verify_pedagogical_ordering(
         masked_lines = masked_body.splitlines()
         block_has_println = False
         is_error_block = "// ❌" in body
+        non_empty_count = sum(1 for ln in body.splitlines() if ln.strip())
+
+        if (
+            spec.ban_short_fn_main_max_lines is not None
+            and non_empty_count <= spec.ban_short_fn_main_max_lines
+            and _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body)
+        ):
+            errors.append(
+                f"{rel_posix}:{block_start}: pedagogical-ordering lint: short Level 1 Rust "
+                f"snippet ({non_empty_count} non-empty lines) wraps code in `fn main()`; "
+                "omit `fn main()` boilerplate and rely on background auto-wrapping"
+            )
 
         for offset, code_line in enumerate(masked_lines, 1):
             abs_line = block_start + offset

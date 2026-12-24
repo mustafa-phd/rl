@@ -2,7 +2,7 @@
 
 مترجم Rust (`rustc`) ليس خصمك بل **أقوى أداة تنقيح لديك**؛ ومع اقترانه بـ **`rustfmt`** (تنسيق موحّد)، **`clippy`** (تحليل ساكن يكتشف الأخطاء المنطقية والأداء)، **`dbg!`** (فحص فوري للقيم مع اسم الملف والسطر)، و **`RUST_BACKTRACE`** مع **`lldb`/`gdb`**، تقلّ ساعات البحث عن الأخطاء من اليوم الأول.
 
-**خريطة الدرس:** نبدأ بالمثال العملي لأدوات اليوم الأول، ثم نميّز بين `#[expect]` و`#[allow]`، ونوضح رموز الخروج الآمنة بـ `ExitCode` مقابل `process::exit`، ونختم بورقة أوامر `rust-lldb`/`rust-gdb` ومقارنة أدوات التنقيح.
+**خريطة الدرس:** نبدأ بالفحص السريع بـ `dbg!` و `debug_assert!` وأوامر الطرفية، ثم نغطّي أساسيات الوحدات والاختبارات (`mod`/`pub`/`#[cfg(test)]`/`#[test]`)، ثم نميّز بين `#[expect]` و `#[allow]`، ثم نوضح رموز الخروج الآمنة بـ `ExitCode` مقابل `process::exit`، ونختم بورقة أوامر `rust-lldb`/`rust-gdb`.
 
 ## مثال عملي: الفحص السريع بـ `dbg!` و `debug_assert!`
 
@@ -15,10 +15,10 @@ fn normalize_score(raw: i32, bonus: i32) -> i32 {
     total.clamp(0, 100)
 }
 
-fn main() {
-    let score = normalize_score(85, 20);
-    println!("final_score={score}");
-}
+let score = normalize_score(85, 20);
+assert_eq!(score, 100);
+println!("final_score={score}");
+// final_score=100
 ```
 
 ### أوامر اليوم الأول الأساسية في الطرفية
@@ -35,10 +35,10 @@ rustc --explain E0382                     # يشرح رمز الخطأ من ال
 rust-lldb target/debug/my_app             # أو rust-gdb: تنقيح تفاعلي بنقاط التوقف (Breakpoints)
 ```
 
-### أساسيات الوحدات والاختبار (`mod` / `pub` / `#[cfg(test)]` / `#[test]`) وأدوات اليوم الأول
+### أساسيات الوحدات والاختبار (`mod` / `pub` / `#[cfg(test)]` / `#[test]`)
 
-- **تنظيم الوحدات والرؤية (`mod` و`pub`):** كل ملف أو كتلة `mod name { ... }` يُنشئ وحدة مستقلة تكون عناصرها **خاصة افتراضيًا**؛ أضف `pub` أمام الدالة أو البنية التي تريد إتاحتها لبقية الحزمة أو لمستخدمي المكتبة.
-- **وحدة الاختبارات المشروطة (`#[cfg(test)]` و`use super::*;`):** السمة `#[cfg(test)]` تخبر المترجم ألا يبني وحدة `mod tests` إلا عند تشغيل `cargo test` (فلا تزيد حجم الملف التنفيذي الإنتاجي). وداخلها يستورد السطر `use super::*;` كل عناصر الوحدة الأب — بما فيها الدوال الخاصة — لاختبارها مباشرةً بدوال موسومة بـ `#[test]`:
+- **تنظيم الوحدات والرؤية (`mod` و `pub`):** كل ملف أو كتلة `mod name { ... }` يُنشئ وحدة مستقلة تكون عناصرها **خاصة افتراضيًا**؛ أضف `pub` أمام الدالة التي تريد إتاحتها لبقية الحزمة أو لمستخدمي المكتبة.
+- **وحدة الاختبارات المشروطة (`#[cfg(test)]` و `use super::*;`):** السمة `#[cfg(test)]` تخبر المترجم ألا يبني وحدة `mod tests` إلا عند تشغيل `cargo test` (فلا تزيد حجم الملف التنفيذي الإنتاجي). وداخلها يستورد `use super::*;` عناصر الوحدة الأب لاختبارها مباشرةً بدوال موسومة بـ `#[test]`:
 
 ```rust
 pub fn clamp_port(port: u16) -> u16 {
@@ -61,7 +61,7 @@ mod tests {
 
 ### ثلاثي البيئة اليومي وخريطة التشخيص المتقدم
 
-- **ثلاثي البيئة اليومي:** فعّل **`rust-analyzer`** في محرّرك (عرض الأنواع المستنتجة `Inlay Hints`، توسيع الماكروز، وإصلاحات فورية)، وأدر نسخ المترجم والأهداف بـ **`rustup`** (`rustup toolchain list`، `rustup update`)، وتصفّح توثيق حزمك محليًا بـ **`cargo doc --open`**.
+- **ثلاثي البيئة اليومي:** فعّل **`rust-analyzer`** في محرّرك (عرض الأنواع المستنتجة `Inlay Hints` وإصلاحات فورية)، وأدر نسخ المترجم بـ **`rustup`** (`rustup update`)، وتصفّح توثيق حزمك محليًا بـ **`cargo doc --open`**.
 - **تنقيح نسخ `--release` بلا إبطاء التنفيذ:** أضف في `Cargo.toml` تحت `[profile.release]` السطر **`debug = "line-tables-only"`** (أو `debug = 1`) لتحصل على أسماء الملفات وأرقام الأسطر في الـ Backtraces و`perf` و`lldb` بأقل زيادة ممكنة في حجم الملف التنفيذي دون المساس بتحسينات LLVM.
 - **خريطة أدوات التشخيص المتقدمة (متى تتجاوز `dbg!`؟):**
   - **Miri** (`cargo +nightly miri test`): مفسّر يكشف السلوك غير المعرّف (UB) وانتهاكات الاستعارة في كود `unsafe` (المستوى 7).
@@ -69,7 +69,7 @@ mod tests {
   - **`rr`**: تسجيل وإعادة تشغيل حتمية (**Time-Travel / Reverse Debugging**) لتعقّب الأعطال العشوائية بالرجوع للخلف.
   - **`perf`** و **`cargo-show-asm`**: تحليل نقاط اختناق المعالج (CPU Profiling) وفحص كود التجميع (Assembly) الفعلي الذي ولّده `rustc`.
 
-### خطأ قريب (Near-Miss)
+### خطأ قريب (Near-Miss): طباعة مصفوفة بـ `{}` بدل `{:?}` (`E0277`)
 
 ```rust
 // ❌ محاولة طباعة مصفوفة بمحدّد Display `{}` بدلًا من Debug `{:?}`
@@ -77,7 +77,7 @@ let ports: [i32; 3] = [80, 443, 8080];
 println!("{ports}"); // خطأ ترجمة E0277: `[i32; 3]` doesn't implement `std::fmt::Display`
 ```
 
-**لماذا يفشل؟** المحدّد `{}` يتطلب سمة العرض للمستخدم **`Display`**، والمصفوفات لا تطبّقها لأن Rust لا تفرض شكل عرض واحدًا لها؛ بينما تطبّق سمة التنقيح **`Debug`** (`{:?}`). اقرأ سطر `note:` في رسالة `rustc` — سيقترح عليك مباشرةً استخدام `{ports:?}` أو `dbg!(ports)`.
+**لماذا يفشل؟** المحدّد `{}` مخصّص لطباعة القيم المفردة الجاهزة للعرض (`Display`)، والمصفوفات لا تطبّقها لأن Rust لا تفرض شكل عرض واحدًا لها؛ بينما تدعم تنسيق التنقيح (`{:?}`). اقرأ سطر `note:` في رسالة `rustc` — سيقترح عليك مباشرةً استخدام `{ports:?}` أو `dbg!(ports)`.
 
 ## كتم التحذيرات ذاتي التنظيف: `#[expect(lint)]` مقابل `#[allow(lint)]`
 
@@ -95,10 +95,9 @@ fn dispatch_job(job_id: u32, trace_id: &str) -> u32 {
     job_id * 2
 }
 
-fn main() {
-    assert_eq!(dispatch_job(21, "req-001"), 42);
-    println!("dispatched=42");
-}
+assert_eq!(dispatch_job(21, "req-001"), 42);
+println!("dispatched=42");
+// dispatched=42
 ```
 
 ### خطأ قريب (Near-Miss): بقاء `#[expect]` قديمة بعد إصلاح الكود
@@ -113,10 +112,8 @@ fn active_helper() -> i32 {
     7
 }
 
-fn main() {
-    // active_helper مُستخدمة الآن ← خطأ ترجمة: this lint expectation is unfulfilled
-    println!("{}", active_helper());
-}
+// active_helper مُستخدمة الآن ← خطأ ترجمة: this lint expectation is unfulfilled
+println!("{}", active_helper());
 ```
 
 **لماذا يفشل؟** لأن `active_helper` أصبحت مستخدمة فعلًا فلم ينطلق تحذير `dead_code`؛ وهنا تفشل سمة `#[expect]` (بعكس `#[allow]` التي كانت ستبقى خاملة) وتُخبرك فورًا أن السمة لم تعد لازمة.
@@ -124,28 +121,17 @@ fn main() {
 ## رموز الخروج الآمنة: `std::process::ExitCode` مقابل `std::process::exit`
 
 أحد أكثر أخطاء أدوات CLI خفاءً هو استدعاء `std::process::exit(1)` لإرجاع رمز خطأ لنظام التشغيل:
-- **`std::process::exit(code)`** يُنهي العملية **فورًا على مستوى نظام التشغيل** دون تفكيك المكدّس (**No Stack Unwinding**). يستردّ نظام التشغيل الذاكرة ويغلق واصفات الملفات والمقابس (`FDs`/Sockets) ويحرّر أقفال النواة مثل `flock`، لكن تُتخطّى **دوال `Drop` في مساحة المستخدم (`user-space Drop`)** كليًا: لا تُفرَّغ مخازن `BufWriter` للقرص، ولا تُحذَف الملفات المؤقتة، ولا تُصفَّر الأسرار (`zeroize`)، ولا تُرسَل إشارات إغلاق لائقة عبر الشبكة.
-- **`fn main() -> std::process::ExitCode`** تُرجع رمز الخروج (`ExitCode::SUCCESS` أو `ExitCode::FAILURE` أو `ExitCode::from(code)`) **كقيمة عائدة طبيعية**، فيضمن المترجم تنفيذ كل دوال `Drop` بترتيبها العكسي قبل إنهاء العملية. *(ملاحظة: تنفيذ `PartialEq` للنوع `ExitCode` — الذي يتيح `assert_eq!(code, ExitCode::SUCCESS)` — استقرّ في **Rust 1.83.0**).*
-
-> **ملاحظة:** استخدمنا `struct` و`impl Drop` هنا كما تعرّفنا عليها في [1.3](03-memory-model-and-ownership.md) و[1.5](05-lifetimes.md)؛ وللتوسع لاحقًا في نمذجة النطاق راجع [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md).
+- **`std::process::exit(code)`** يُنهي العملية **فورًا على مستوى نظام التشغيل** دون تفكيك المكدّس (**No Stack Unwinding**). يستردّ نظام التشغيل الذاكرة ويغلق واصفات الملفات والمقابس (`FDs`/Sockets) ويحرّر أقفال النواة، لكن تُتخطّى **دوال `Drop` في مساحة المستخدم (`user-space Drop`)** كليًا: لا تُفرَّغ مخازن `BufWriter` للقرص، ولا تُحذَف الملفات المؤقتة، ولا تُصفَّر الأسرار (`zeroize`).
+- **`fn main() -> std::process::ExitCode`** تُرجع رمز الخروج (`ExitCode::SUCCESS` أو `ExitCode::FAILURE` أو `ExitCode::from(code)`) **كقيمة عائدة طبيعية**، فيضمن المترجم تنفيذ `Drop` لكل الموارد المملوكة (مثل `String` و `Vec` ومخازن الإخراج) بترتيبها العكسي قبل إنهاء العملية. *(ولبناء حراس تنظيف مخصّصة عبر `struct` و `impl Drop` راجع [2.1 الهياكل والتعدادات](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)).*
 
 ```rust
 use std::process::ExitCode;
 
-struct FlushGuard<'a>(&'a str);
-
-impl Drop for FlushGuard<'_> {
-    fn drop(&mut self) {
-        // ✅ يُنفَّذ حتمًا عند العودة بـ ExitCode، لكنه كان سيتخطّى كليًا لو استدعينا process::exit!
-        println!("flushed buffer: {}", self.0);
-    }
-}
-
 fn run_cli(valid: bool) -> ExitCode {
-    let _guard = FlushGuard("audit.log");
+    let _audit_buf = String::from("audit-entry");
     if !valid {
         eprintln!("invalid input");
-        return ExitCode::from(2);
+        return ExitCode::from(2); // ✅ يُنفَّذ Drop لـ _audit_buf قبل الخروج
     }
     ExitCode::SUCCESS
 }
@@ -186,14 +172,14 @@ fn main() -> ExitCode {
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **كيف تقرأ خطأ `rustc` بذكاء في 5 ثوانٍ؟** اقرأ **الأول فقط** (الأخطاء اللاحقة غالبًا أثر جانبي للأول)، ركّز على **رمز الخطأ** (`E0502`)، ثم السطر الأزرق (`note:`) والأخضر (`help:`) — المترجم يقترح التصحيح الحرفي في أغلب الحالات.
-- **مأزق `dbg!` مع الملكية:** `dbg!(x)` **ينقل ملكية `x`** ثم يعيدها؛ إذا مرّرت `String` دون استلام الناتج أو استعارة (`dbg!(&s)`), فستُستهلك `s` ولن تستطيع استخدامها لاحقًا!
+- **مأزق `dbg!` مع الملكية:** `dbg!(x)` **ينقل ملكية `x`** ثم يعيدها؛ إذا مرّرت `String` دون استلام الناتج أو استعارة (`dbg!(&s)`)، فستُستهلك `s` ولن تستطيع استخدامها لاحقًا!
 
 ## خطأ شائع
 
 - **الخطأ 1:** ترك `dbg!(secret_token)` في كود الإنتاج أو الاعتماد على `debug_assert!` للتحقق من مدخلات المستخدم.
-  - **التصحيح:** `dbg!` يطبع على `stderr` دائمًا حتى في `release`، و`debug_assert!` يُحذف تمامًا في `release`؛ استخدم `assert!` أو `Result` للتحقق الأمني من المدخلات، وفعّل **`clippy::dbg_macro`** في CI (`cargo clippy -- -D clippy::dbg_macro`) لمنع تسلّل أي `dbg!` منسيّ إلى الإنتاج.
+  - **التصحيح:** `dbg!` يطبع على `stderr` دائمًا حتى في `release`، و`debug_assert!` يُحذف تمامًا في `release`؛ استخدم `assert!` أو `Result` للتحقق الأمني من المدخلات، وفعّل **`clippy::dbg_macro`** في CI لمنع تسلّل أي `dbg!` منسيّ.
 - **الخطأ 2:** استدعاء `std::process::exit(1)` داخل دالة تملك مخزنًا مؤقتًا (`BufWriter`) أو ملفًا مؤقتًا أو سرًّا يجب تصفيره.
-  - **التصحيح:** رغم أن نظام التشغيل سيغلق الواصفات ويستردّ الذاكرة، فإن `exit()` تتخطى كل `Drop` في مساحة المستخدم فورًا؛ أعد `Result` إلى `main` واجعل `main` ترجع `ExitCode` لضمان تفريغ المخازن وتنظيف كل الموارد قبل الإغلاق.
+  - **التصحيح:** تتخطى `exit()` كل `Drop` في مساحة المستخدم فورًا؛ أعد `Result` إلى `main` واجعل `main` ترجع `ExitCode` لضمان تفريغ المخازن وتنظيف كل الموارد قبل الإغلاق.
 
 ## توقّع النتيجة
 
@@ -230,7 +216,7 @@ println!("still owned: {name}");
 
 اكتب دالة `next_retry(task_name: &str, retries: &mut u8) -> (bool, u8)` تزيد `*retries` بمقدار `1` إن كان أقل من `3` وتعيد `(true, *retries)` مع فحص القيم عبر `let _ = dbg!((task_name, &*retries));`، وإلا تعيد `(false, *retries)`.
 
-لاحظ أن `&str` يطبّق `Copy` أصلًا، بينما `&*retries` يعيد استعارة `*retries` كقراءة دون استهلاك المرجع المتغير `retries`. اختبر الدالة في `main` باستخدام `assert_eq!` للتحقق من سقف المحاولات وبقاء `task_name` مملوكًا بعد الاستعارة.
+لاحظ أن `&str` يطبّق `Copy` أصلًا، بينما `&*retries` يعيد استعارة `*retries` كقراءة دون استهلاك المرجع المتغير `retries`. اختبر الدالة باستخدام `assert_eq!` للتحقق من سقف المحاولات وبقاء `task_name` مملوكًا بعد الاستعارة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -246,13 +232,12 @@ fn next_retry(task_name: &str, retries: &mut u8) -> (bool, u8) {
     (true, *retries)
 }
 
-fn main() {
-    let task_name = String::from("sync-job");
-    let mut retries: u8 = 2;
-    assert_eq!(next_retry(&task_name, &mut retries), (true, 3));
-    assert_eq!(next_retry(&task_name, &mut retries), (false, 3));
-    println!("task={task_name}, retries={retries}");
-}
+let task_name = String::from("sync-job");
+let mut retries: u8 = 2;
+assert_eq!(next_retry(&task_name, &mut retries), (true, 3));
+assert_eq!(next_retry(&task_name, &mut retries), (false, 3));
+println!("task={task_name}, retries={retries}");
+// task=sync-job, retries=3
 ```
 
 </details>
@@ -261,6 +246,6 @@ fn main() {
 
 - اجعل `cargo fmt` و `cargo clippy -- -D warnings` عادة تلقائية، واستخدم **`#[expect(lint, reason = "...")]`** بدل `#[allow]` لتنظيف الكتم القديم تلقائيًا.
 - استخدم **`fn main() -> ExitCode`** بدل `std::process::exit` لضمان تشغيل كل دوال `Drop` وتفريغ المخازن قبل الإنهاء.
-- اقرأ أول خطأ في `rustc` وركّز على `help:`، واستخدم `dbg!(&x)` للاستعارة دون نقل الملكية، وأوامر `rust-lldb`/`rust-gdb` (`b`, `run`, `n`, `s`, `p`, `bt`, `frame variable`) للتنقيح العميق؛ وطبّق `clippy` و`rustfmt` على [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+- اقرأ أول خطأ في `rustc` وركّز على `help:`، واستخدم `dbg!(&x)` للاستعارة دون نقل الملكية، وأوامر `rust-lldb`/`rust-gdb` (`b`, `run`, `n`, `s`, `p`, `bt`, `frame variable`) للتنقيح العميق؛ وطبّق `clippy` و `rustfmt` على [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 **المصادر:** [The Rustc Book (Lint Levels & `expect`)](https://doc.rust-lang.org/rustc/lints/levels.html)، [Clippy Documentation](https://doc.rust-lang.org/clippy/)، توثيق [`std::process::ExitCode`](https://doc.rust-lang.org/std/process/struct.ExitCode.html)، [Rust Debugging Guide (`rust-lldb`/`rust-gdb`)](https://rustc-dev-guide.rust-lang.org/debugging-support-in-rustc.html)، [LLDB–GDB Command Map](https://lldb.llvm.org/use/map.html)، [Rustlings](https://rustlings.rust-lang.org/) | **السابق:** [1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](06-utf8-strings-and-os-paths.md) | **التالي:** [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](08-lifetime-variance.md) | **الدليل:** [دليل المستوى](./README.md)
