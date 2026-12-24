@@ -108,6 +108,7 @@ from verifier.markdown_checks import (
     verify_markdown_bold_delimiters,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
+    verify_pedagogical_ordering,
     verify_post_table_duplication,
     verify_readme_table_row_length,
     verify_relative_links,
@@ -428,6 +429,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
                     if is_lesson:
                         verify_lesson_readme_backlink(md_file, text, repo_root, errors)
+                        verify_pedagogical_ordering(md_file, text, repo_root, errors)
                         verify_len_structure(
                             md_file,
                             text,

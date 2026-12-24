@@ -2609,6 +2609,107 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             self.assertIn("unwrap_used", errors[0])
             self.assertIn("module_name_repetitions", errors[1])
 
+    def test_pedagogical_ordering_l1_1_and_l1_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l1_dir = root / "level-01-foundations"
+            l1_dir.mkdir(parents=True)
+            l1_1 = l1_dir / "01-cargo-variables-and-types.md"
+            l1_2 = l1_dir / "02-functions-and-control-flow.md"
+
+            good_l1_1 = (
+                "# 1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية\n\n"
+                "## المتغيرات والثبات\n\n"
+                "```rust\n"
+                "fn main() {\n"
+                "    let mut retries = 3;\n"
+                "    retries = 2;\n"
+                "    println!(\"{retries}\");\n"
+                "}\n"
+                "```\n\n"
+                "## الأنواع الأساسية والمركّبة\n\n"
+                "```rust\n"
+                "fn main() {\n"
+                "    let port: u16 = 8080;\n"
+                "    println!(\"{port}\");\n"
+                "}\n"
+                "```\n\n"
+                "## التظليل و `const` مقابل `static`\n\n"
+                "```rust\n"
+                "const MAX_CONN: u16 = 4_096;\n"
+                "static TAG: &str = \"rx\";\n"
+                "fn main() { println!(\"{MAX_CONN} {TAG}\"); }\n"
+                "```\n\n"
+                "## صيغة Turbofish (`::<T>`)\n\n"
+                "```rust\n"
+                "fn main() {\n"
+                "    let _ = std::mem::size_of::<u64>();\n"
+                "    let _ = std::mem::size_of::<(u8, u64, u8)>();\n"
+                "    let _ = std::mem::size_of::<[u8; 3]>();\n"
+                "}\n"
+                "```\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_pedagogical_ordering(l1_1, good_l1_1, root, errors)
+            self.assertEqual(errors, [])
+
+            bad_l1_1 = (
+                "# 1.1 Cargo\n\n"
+                "- القيم على Stack مثل `u16` و `[u8; 3]` و `300u16` و `4_096`.\n"
+                "- للتزامن استخدم `AtomicUsize` أو `Mutex` أو `OnceLock` مع `*const u8`.\n\n"
+                "```rust\n"
+                "struct PacketMeta { a: u8 }\n"
+                "const MAX_CONN: u16 = 4_096;\n"
+                "mod net { pub const P: u16 = 80; }\n"
+                "fn main() {\n"
+                "    let mut retries = 3u8;\n"
+                "    retries -= 1;\n"
+                "    let _ = Vec::<u8>::new();\n"
+                "    let _s = String::from(\"x\");\n"
+                "}\n"
+                "```\n\n"
+                "## الأنواع البدائية\n"
+                "```rust\n"
+                "fn main() { let port = 300u16; let max_conn = 4_096; println!(\"{port} {max_conn}\"); }\n"
+                "```\n"
+                "### 2. اللواحق النوعية (`Type Suffixes`)\n"
+                "## الثوابت (`const` و `static`)\n"
+                "## صيغة Turbofish\n"
+            )
+            errors = []
+            verify_course.verify_pedagogical_ordering(l1_1, bad_l1_1, root, errors)
+            self.assertTrue(any("`u16`" in e for e in errors), errors)
+            self.assertTrue(any("`300u16`" in e for e in errors), errors)
+            self.assertTrue(any("`4_096`" in e for e in errors), errors)
+            self.assertTrue(any("before the Suffixes section" in e for e in errors), errors)
+            self.assertTrue(any("AtomicUsize" in e for e in errors), errors)
+            self.assertTrue(any("struct PacketMeta" in e for e in errors), errors)
+            self.assertTrue(any("`-=`" in e for e in errors), errors)
+            self.assertTrue(any("mod net" in e for e in errors), errors)
+            self.assertTrue(any("Vec::" in e for e in errors), errors)
+            self.assertTrue(any("String" in e for e in errors), errors)
+
+            bad_l1_2 = (
+                "# 1.2 الدوال\n\n"
+                "```rust\n"
+                "enum Level { Info }\n"
+                "fn main() {\n"
+                "    let mut n = 1;\n"
+                "    n += 2;\n"
+                "    let _v = vec![1, 2];\n"
+                "    let _ = [1, 2].iter().map(|x| x + 1);\n"
+                "}\n"
+                "```\n\n"
+                "## العوامل الأساسية\n"
+                "### الإغلاقات\n"
+            )
+            errors = []
+            verify_course.verify_pedagogical_ordering(l1_2, bad_l1_2, root, errors)
+            self.assertTrue(any("enum Level" in e for e in errors), errors)
+            self.assertTrue(any("vec!" in e for e in errors), errors)
+            self.assertTrue(any("`+=`" in e for e in errors), errors)
+            self.assertTrue(any("closure syntax" in e for e in errors), errors)
+
 
 class TestLesson01PedagogicalOrdering(unittest.TestCase):
     def _run_check(
