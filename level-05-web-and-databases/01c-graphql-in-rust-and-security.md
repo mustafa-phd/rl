@@ -7,7 +7,7 @@
 > **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على **تصميم وبناء وتحصين** خوادم `GraphQL` في Rust ومقارنتها مع [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md).
 
 - **الاستغلال الهجومي المتقدم (Batching/Introspection Recon/Fragment Bombs/Race):** راجع [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
-- **الحزمة العملية المرافقة:** يعيد [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) تصدير [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) (`SelectionNode<'a>` بـ `Cow<'a, str>`، واجتياز `validate_selection_tree` التكراري الآمن للمكدس، و`validate_fragment_graph`، و`require_field_scope`) مع `RequestBatchLoader` المحلي عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
+- **الحزمة العملية المرافقة:** يعيد [`src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) تصدير [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) (`SelectionNode<'a>` بـ `Cow<'a, str>`، و`validate_selection_tree`، و`validate_fragment_graph`، و`AuthIssuer`/`ActorContext` المختوم مع `require_field_scope`) و`RequestBatchLoader` عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
 
 **خريطة الدرس:** نبدأ بمقارنة النموذج الذهني بين `GraphQL` و`REST` و`gRPC`، ثم نقارن `Schema-First` بـ `Code-First` في `async-graphql`، ونحلّ مشكلة `N+1` عبر `DataLoader` مع حارس العمق والتعقيد، ونختم بمصفوفة التحصين الإنتاجي.
 
@@ -467,7 +467,7 @@ POST /graphql (DefaultBodyLimit)
 
 > **حدود الملكية الهجومية (`GraphQL DoS` وقنابل المقاطع):** للتشريح الهجومي الكامل لـ **`Acyclic Fragment Bombs`** (المخططات الماسية وتضخّمها الأسي)، واختبار سلاسل المقاطع الخطية بعمق مكدس `O(1)` على الكومة، وحجب تلميحات `Field Suggestions`، وهجمات `Batching`/`Aliasing`، راجع المرجع القياسي في [الدرس 6.5ج: هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 9 (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` و`RequestBatchLoader`) في [`ex-05-web-db::graphql_guard`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 9 (`validate_selection_tree` و`validate_fragment_graph` و`detect_cyclic_fragments` و`require_field_scope` فوق `ActorContext`/`AuthIssuer` المختوم و`RequestBatchLoader`) في [`ex-05-web-db::graphql_guard`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
 
 ---
 

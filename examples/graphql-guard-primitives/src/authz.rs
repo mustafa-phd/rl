@@ -32,6 +32,7 @@ mod sealed {
 fn mint_actor_context<'a>(
     actor_id: &'a str,
     role: ActorRole,
+    scopes: &'a [String],
 ) -> Result<ActorContext<'a>, GraphQlGuardError> {
     if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
         return Err(GraphQlGuardError::FieldUnauthorized);
@@ -39,6 +40,7 @@ fn mint_actor_context<'a>(
     Ok(ActorContext {
         actor_id: Some(actor_id),
         role,
+        scopes,
     })
 }
 
@@ -85,6 +87,7 @@ struct StoredGraphQlSession {
     actor_id: String,
     #[zeroize(skip)]
     role: ActorRole,
+    scopes: Vec<String>,
 }
 
 /// مُصدِر جلسات موثوق لسكّ [`ActorContext<'a>`] بعد التحقق `O(1)` بصفر تخصيصات في المسار الساخن
@@ -129,7 +132,7 @@ impl AuthIssuer {
         Ok(Self { sessions })
     }
 
-    /// يسجّل جلسة موثوقة بالمهلة الافتراضية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
+    /// يسجّل جلسة موثوقة بالمهلة الافتراضية دون نطاقات صلاحية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
     pub fn register_session(
         &mut self,
         session_token: impl AsRef<str>,
@@ -140,7 +143,7 @@ impl AuthIssuer {
         self.register_session_at(session_token, actor_id, role, 0, ttl_secs)
     }
 
-    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix`.
+    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` دون نطاقات صلاحية.
     pub fn register_session_at(
         &mut self,
         session_token: impl AsRef<str>,
@@ -149,14 +152,66 @@ impl AuthIssuer {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), GraphQlGuardError> {
+        self.register_session_with_scopes_at(
+            session_token,
+            actor_id,
+            role,
+            std::iter::empty::<&str>(),
+            now_unix,
+            ttl_secs,
+        )
+    }
+
+    /// يسجّل جلسة موثوقة بالمهلة الافتراضية مع نطاقات صلاحية صادرة عن الخادم (يرفض النطاقات الفارغة بفشل مغلق).
+    pub fn register_session_with_scopes<I, S>(
+        &mut self,
+        session_token: impl AsRef<str>,
+        actor_id: impl Into<String>,
+        role: ActorRole,
+        scopes: I,
+    ) -> Result<(), GraphQlGuardError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let ttl_secs = self.sessions.default_ttl_secs();
+        self.register_session_with_scopes_at(session_token, actor_id, role, scopes, 0, ttl_secs)
+    }
+
+    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` مع نطاقات صادرة عن الخادم.
+    pub fn register_session_with_scopes_at<I, S>(
+        &mut self,
+        session_token: impl AsRef<str>,
+        actor_id: impl Into<String>,
+        role: ActorRole,
+        scopes: I,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), GraphQlGuardError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
         let actor_id = actor_id.into();
         if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
             return Err(GraphQlGuardError::FieldUnauthorized);
         }
+        let mut validated_scopes = Vec::new();
+        for scope in scopes {
+            let scope_str = scope.as_ref();
+            if scope_str.trim().is_empty() {
+                return Err(GraphQlGuardError::FieldUnauthorized);
+            }
+            validated_scopes.push(scope_str.to_string());
+        }
         self.sessions
             .register_with_ttl(
                 session_token.as_ref(),
-                StoredGraphQlSession { actor_id, role },
+                StoredGraphQlSession {
+                    actor_id,
+                    role,
+                    scopes: validated_scopes,
+                },
                 now_unix,
                 ttl_secs,
             )
@@ -182,7 +237,7 @@ impl AuthIssuer {
         let Some(entry) = self.sessions.verify(session_token, now_unix) else {
             return Err(GraphQlGuardError::FieldUnauthorized);
         };
-        mint_actor_context(entry.actor_id.as_str(), entry.role)
+        mint_actor_context(entry.actor_id.as_str(), entry.role, entry.scopes.as_slice())
     }
 
     /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
@@ -220,9 +275,9 @@ impl SessionVerifier for AuthIssuer {
 
 /// سياق فاعل مغلَّف وقت الترجمة لتفويض حقول `GraphQL` دون تخصيصات كومة.
 ///
-/// الحقول خاصة (`actor_id` و`role`) ولا يُسكّ الفاعل المصادَق عليه إلا عبر [`SessionVerifier`] مختوم
-/// لمنع أي حزمة خارجية من تزوير امتيازات المدير أو هوية المالك؛ كما يُحسَب تطابق الملكية داخل
-/// [`FieldAuthzPolicy::authorize_field`] بدل قبول أعلام `bool` خام من المستدعي.
+/// الحقول خاصة (`actor_id` و`role` و`scopes`) ولا يُسكّ الفاعل المصادَق عليه إلا عبر [`SessionVerifier`]
+/// مختوم لمنع أي حزمة خارجية من تزوير امتيازات المدير أو هوية المالك أو نطاقات الصلاحية؛ كما يُحسَب
+/// تطابق الملكية والنطاقات داخل [`FieldAuthzPolicy::authorize_field`] بدل قبول أعلام أو شرائح خام من المستدعي.
 ///
 /// # مثال صحيح
 ///
@@ -233,15 +288,17 @@ impl SessionVerifier for AuthIssuer {
 ///
 /// let mut issuer = AuthIssuer::try_new().unwrap();
 /// issuer
-///     .register_session("tok-alice", "user-alice", ActorRole::Member)
+///     .register_session_with_scopes("tok-alice", "user-alice", ActorRole::Member, ["pii:read"])
 ///     .unwrap();
 ///
 /// let mut policy = FieldAuthzPolicy::new();
 /// policy.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
+/// policy.register("User", "ssn", FieldAuthzRule::RequiredScope("pii:read"));
 ///
 /// let alice = ActorContext::authenticate("tok-alice", &issuer).unwrap();
 /// assert!(policy.authorize_field("User", "salary", &alice, Some("user-alice")).is_ok());
 /// assert!(policy.authorize_field("User", "salary", &alice, Some("user-bob")).is_err());
+/// assert!(policy.authorize_field("User", "ssn", &alice, Some("user-alice")).is_ok());
 /// ```
 ///
 /// # إثبات وقت الترجمة: استحالة تزوير سياق فاعل بصلاحية مدير عبر حرفية هيكل
@@ -249,10 +306,11 @@ impl SessionVerifier for AuthIssuer {
 /// ```compile_fail,E0451
 /// use graphql_guard_primitives::{ActorContext, ActorRole};
 ///
-/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع تزوير امتيازات المدير
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع تزوير امتيازات المدير أو النطاقات
 /// let _forged = ActorContext {
 ///     actor_id: Some("attacker"),
 ///     role: ActorRole::Admin,
+///     scopes: &[],
 /// };
 /// ```
 ///
@@ -263,21 +321,23 @@ impl SessionVerifier for AuthIssuer {
 /// use graphql_guard_primitives::authz::mint_actor_context;
 ///
 /// // ❌ خطأ ترجمة E0603: دالة السكّ mint_actor_context خاصة داخل الوحدة
-/// let _forged = mint_actor_context("attacker", ActorRole::Admin);
+/// let _forged = mint_actor_context("attacker", ActorRole::Admin, &[]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActorContext<'a> {
     actor_id: Option<&'a str>,
     role: ActorRole,
+    scopes: &'a [String],
 }
 
 impl<'a> ActorContext<'a> {
-    /// يبني سياق زائر غير مصادَق عليه بلا معرّف مالك.
+    /// يبني سياق زائر غير مصادَق عليه بلا معرّف مالك وبلا نطاقات صلاحية.
     #[inline]
     pub const fn anonymous() -> Self {
         Self {
             actor_id: None,
             role: ActorRole::Anonymous,
+            scopes: &[],
         }
     }
 
@@ -300,6 +360,21 @@ impl<'a> ActorContext<'a> {
     #[inline]
     pub const fn role(&self) -> ActorRole {
         self.role
+    }
+
+    /// يعيد نطاقات الصلاحية الصادرة عن الخادم والمربوطة بهذا الفاعل للقراءة فقط.
+    #[inline]
+    pub const fn scopes(&self) -> &'a [String] {
+        self.scopes
+    }
+
+    /// يتحقق مما إذا كان الفاعل المصادَق عليه يحمل النطاق المطلوب (فشل مغلق للزائر أو النطاق الفارغ).
+    #[inline]
+    pub fn has_scope(&self, required_scope: &str) -> bool {
+        if matches!(self.role, ActorRole::Anonymous) || required_scope.trim().is_empty() {
+            return false;
+        }
+        self.scopes.iter().any(|scope| scope == required_scope)
     }
 
     /// يعيد `true` فقط إذا كان دور الفاعل [`ActorRole::Admin`].
@@ -350,25 +425,13 @@ impl FieldAuthzPolicy {
     }
 
     /// يتحقق من صلاحية الفاعل لقراءة حقل معين داخل محلّل GraphQL عبر مقارنة [`ActorContext`]
-    /// ومعرّف مالك المورد داخل السياسة بصفر تخصيصات كومة.
+    /// المختوم (الدور والملكية والنطاقات الصادرة عن الخادم) بصفر تخصيصات كومة في المسار السليم.
     pub fn authorize_field(
         &self,
         type_name: &str,
         field_name: &str,
         actor: &ActorContext<'_>,
         resource_owner_id: Option<&str>,
-    ) -> Result<(), GraphQlGuardError> {
-        self.authorize_field_with_scopes(type_name, field_name, actor, resource_owner_id, &[])
-    }
-
-    /// يتحقق من صلاحية الفاعل لقراءة حقل معين مع دعم قواعد الأدوار/الملكية ونطاقات OAuth/JWT معًا.
-    pub fn authorize_field_with_scopes(
-        &self,
-        type_name: &str,
-        field_name: &str,
-        actor: &ActorContext<'_>,
-        resource_owner_id: Option<&str>,
-        caller_scopes: &[&str],
     ) -> Result<(), GraphQlGuardError> {
         let Some(&rule) = self.rules.get(&(type_name, field_name)) else {
             return Err(GraphQlGuardError::FieldUnauthorized);
@@ -393,7 +456,7 @@ impl FieldAuthzPolicy {
                 if matches!(actor.role(), ActorRole::Anonymous) {
                     return Err(GraphQlGuardError::FieldUnauthorized);
                 }
-                if !required_scope.trim().is_empty() && caller_scopes.contains(&required_scope) {
+                if actor.has_scope(required_scope) {
                     Ok(())
                 } else {
                     Err(GraphQlGuardError::FieldScopeUnauthorized {
@@ -406,13 +469,16 @@ impl FieldAuthzPolicy {
     }
 }
 
-/// حارس تفويض مباشر على مستوى نطاق الحقل داخل الـ Resolver (لا يكتفي بالتفويض عند بوابة HTTP).
+/// حارس تفويض مباشر على مستوى نطاق الحقل داخل الـ Resolver يقرأ النطاقات المختومة من [`ActorContext`].
 pub fn require_field_scope(
     field: &str,
     required_scope: &str,
-    caller_scopes: &[&str],
+    actor: &ActorContext<'_>,
 ) -> Result<(), GraphQlGuardError> {
-    if !required_scope.trim().is_empty() && caller_scopes.contains(&required_scope) {
+    if matches!(actor.role(), ActorRole::Anonymous) {
+        return Err(GraphQlGuardError::FieldUnauthorized);
+    }
+    if actor.has_scope(required_scope) {
         Ok(())
     } else {
         Err(GraphQlGuardError::FieldScopeUnauthorized {
@@ -444,8 +510,16 @@ mod tests {
         issuer
             .register_session("tok-admin", "admin-root", ActorRole::Admin)
             .unwrap();
+        issuer
+            .register_session_with_scopes(
+                "tok-pii",
+                "user-pii",
+                ActorRole::Member,
+                ["profile:read", "pii:read"],
+            )
+            .unwrap();
 
-        // Fail-closed issuer rejects empty/whitespace IDs/tokens, Anonymous role, and duplicates
+        // Fail-closed issuer rejects empty/whitespace IDs/tokens/scopes, Anonymous role, and duplicates
         assert_eq!(
             issuer.register_session("tok-empty-id", "", ActorRole::Member),
             Err(GraphQlGuardError::FieldUnauthorized)
@@ -466,17 +540,44 @@ mod tests {
             issuer.register_session("tok-alice", "user-other", ActorRole::Admin),
             Err(GraphQlGuardError::FieldUnauthorized)
         );
+        assert_eq!(
+            issuer.register_session_with_scopes(
+                "tok-empty-scope",
+                "user-s",
+                ActorRole::Member,
+                [""]
+            ),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            issuer.register_session_with_scopes(
+                "tok-blank-scope",
+                "user-s",
+                ActorRole::Member,
+                ["pii:read", " \t "]
+            ),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
 
         let anon = ActorContext::anonymous();
         let alice = ActorContext::authenticate("tok-alice", &issuer).unwrap();
         let bob = ActorContext::authenticate("tok-bob", &issuer).unwrap();
         let admin = ActorContext::authenticate("tok-admin", &issuer).unwrap();
+        let pii_reader = ActorContext::authenticate("tok-pii", &issuer).unwrap();
 
         assert_eq!(anon.actor_id(), None);
         assert_eq!(anon.role(), ActorRole::Anonymous);
+        assert!(anon.scopes().is_empty());
+        assert!(!anon.has_scope("pii:read"));
         assert_eq!(alice.actor_id(), Some("user-alice"));
         assert_eq!(alice.role(), ActorRole::Member);
+        assert!(alice.scopes().is_empty());
+        assert!(!alice.has_scope("pii:read"));
         assert_eq!(admin.role(), ActorRole::Admin);
+        assert_eq!(pii_reader.scopes(), &["profile:read", "pii:read"]);
+        assert!(pii_reader.has_scope("pii:read"));
+        assert!(!pii_reader.has_scope(""));
+        assert!(!pii_reader.has_scope("   "));
 
         // Public field allows anonymous, member, and admin
         assert!(
@@ -525,7 +626,14 @@ mod tests {
                 .is_ok()
         );
 
-        // RequiredScope checks caller scopes and fails closed when omitted
+        // RequiredScope checks sealed server-issued scopes bound inside ActorContext
+        assert_eq!(
+            policy.authorize_field("User", "ssn", &alice, Some("user-alice")),
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
+                field: "User.ssn".into(),
+                required_scope: "pii:read".into(),
+            })
+        );
         assert_eq!(
             policy.authorize_field("User", "ssn", &admin, Some("admin-root")),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
@@ -534,24 +642,18 @@ mod tests {
             })
         );
         assert_eq!(
-            policy.authorize_field_with_scopes(
-                "User",
-                "ssn",
-                &alice,
-                Some("user-alice"),
-                &["profile:read", "pii:read"],
-            ),
+            policy.authorize_field("User", "ssn", &pii_reader, Some("user-pii")),
             Ok(())
         );
         assert_eq!(
-            require_field_scope("User.ssn", "pii:read", &["profile:read"]),
+            require_field_scope("User.ssn", "pii:read", &alice),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.ssn".into(),
                 required_scope: "pii:read".into(),
             })
         );
         assert_eq!(
-            require_field_scope("User.ssn", "pii:read", &["profile:read", "pii:read"]),
+            require_field_scope("User.ssn", "pii:read", &pii_reader),
             Ok(())
         );
 
@@ -571,10 +673,15 @@ mod tests {
             Err(GraphQlGuardError::FieldUnauthorized)
         );
         assert!(!format!("{issuer:?}").contains("tok-alice"));
+        assert!(!format!("{issuer:?}").contains("tok-pii"));
 
-        // RequiredScope strictly rejects Anonymous callers even if caller_scopes contains the scope
+        // RequiredScope and require_field_scope strictly reject Anonymous callers
         assert_eq!(
-            policy.authorize_field_with_scopes("User", "ssn", &anon, None, &["pii:read"],),
+            policy.authorize_field("User", "ssn", &anon, None),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+        assert_eq!(
+            require_field_scope("User.ssn", "pii:read", &anon),
             Err(GraphQlGuardError::FieldUnauthorized)
         );
 
@@ -582,28 +689,28 @@ mod tests {
         policy.register("User", "emptyScope", FieldAuthzRule::RequiredScope(""));
         policy.register("User", "blankScope", FieldAuthzRule::RequiredScope("   "));
         assert_eq!(
-            policy.authorize_field_with_scopes("User", "emptyScope", &alice, None, &[""]),
+            policy.authorize_field("User", "emptyScope", &pii_reader, None),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.emptyScope".into(),
                 required_scope: String::new(),
             })
         );
         assert_eq!(
-            policy.authorize_field_with_scopes("User", "blankScope", &alice, None, &["   "]),
+            policy.authorize_field("User", "blankScope", &pii_reader, None),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.blankScope".into(),
                 required_scope: "   ".into(),
             })
         );
         assert_eq!(
-            require_field_scope("User.ssn", "", &[""]),
+            require_field_scope("User.ssn", "", &pii_reader),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.ssn".into(),
                 required_scope: String::new(),
             })
         );
         assert_eq!(
-            require_field_scope("User.ssn", " \t ", &[" \t "]),
+            require_field_scope("User.ssn", " \t ", &pii_reader),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.ssn".into(),
                 required_scope: " \t ".into(),

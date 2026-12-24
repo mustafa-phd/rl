@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::hash::Hash;
 
 /// أخطاء التحقق الأمني من استعلام `GraphQL` قبل التنفيذ.
@@ -32,6 +33,221 @@ pub enum GraphqlGuardError {
         field: String,
         required_scope: String,
     },
+    /// المصادقة مطلوبة أو بيانات الجلسة/النطاق غير صالحة (فشل مغلق).
+    Unauthenticated,
+}
+
+mod sealed {
+    /// سمة داخلية خاصة تمنع الحزم الخارجية من تنفيذ [`super::SessionVerifier`] لتزوير فاعلين.
+    pub trait Sealed {}
+}
+
+/// دور الفاعل المُصادَق عليه داخل سياق تفويض حقول `GraphQL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorRole {
+    /// زائر غير مصادَق عليه.
+    Anonymous,
+    /// مستخدم مصادَق عليه بلا امتيازات إدارية.
+    Member,
+    /// مدير نظام.
+    Admin,
+}
+
+/// سمة مختومة (`Sealed Trait`) للتحقق من جلسة `GraphQL` وإصدار [`ActorContext<'a>`] موثَّق.
+///
+/// ```compile_fail,E0277
+/// use ex_05_web_db::graphql_guard::{ActorContext, GraphqlGuardError, SessionVerifier};
+///
+/// struct FakeVerifier;
+///
+/// // ❌ خطأ ترجمة E0277: SessionVerifier سمة مختومة عبر mod sealed الخاص
+/// impl SessionVerifier for FakeVerifier {
+///     fn verify_actor<'a>(
+///         &'a self,
+///         _session_token: &str,
+///     ) -> Result<ActorContext<'a>, GraphqlGuardError> {
+///         Err(GraphqlGuardError::Unauthenticated)
+///     }
+/// }
+/// ```
+pub trait SessionVerifier: sealed::Sealed {
+    /// يتحقق من رمز الجلسة ويعيد [`ActorContext<'a>`] مستعارًا من سلطة المصادقة.
+    fn verify_actor<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<ActorContext<'a>, GraphqlGuardError>;
+}
+
+struct StoredGraphQlSession {
+    actor_id: String,
+    role: ActorRole,
+    scopes: Vec<String>,
+}
+
+/// مُصدِر جلسات موثوق (`std` فقط) لسكّ [`ActorContext<'a>`] مع نطاقات صلاحية صادرة عن الخادم.
+#[derive(Default)]
+pub struct AuthIssuer {
+    sessions: HashMap<String, StoredGraphQlSession>,
+}
+
+impl fmt::Debug for AuthIssuer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthIssuer")
+            .field("active_sessions", &self.sessions.len())
+            .field("sessions", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl AuthIssuer {
+    /// ينشئ مُصدِر جلسات فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يسجّل جلسة موثوقة دون نطاقات صلاحية ويرفض الرموز/المعرّفات الفارغة أو دور `Anonymous`.
+    pub fn register_session(
+        &mut self,
+        session_token: impl AsRef<str>,
+        actor_id: impl Into<String>,
+        role: ActorRole,
+    ) -> Result<(), GraphqlGuardError> {
+        self.register_session_with_scopes(session_token, actor_id, role, std::iter::empty::<&str>())
+    }
+
+    /// يسجّل جلسة موثوقة مع نطاقات صلاحية صادرة عن الخادم ويرفض النطاقات الفارغة بفشل مغلق.
+    pub fn register_session_with_scopes<I, S>(
+        &mut self,
+        session_token: impl AsRef<str>,
+        actor_id: impl Into<String>,
+        role: ActorRole,
+        scopes: I,
+    ) -> Result<(), GraphqlGuardError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let token = session_token.as_ref();
+        let actor_id = actor_id.into();
+        if token.trim().is_empty()
+            || actor_id.trim().is_empty()
+            || matches!(role, ActorRole::Anonymous)
+            || self.sessions.contains_key(token)
+        {
+            return Err(GraphqlGuardError::Unauthenticated);
+        }
+        let mut validated_scopes = Vec::new();
+        for scope in scopes {
+            let scope_str = scope.as_ref();
+            if scope_str.trim().is_empty() {
+                return Err(GraphqlGuardError::Unauthenticated);
+            }
+            validated_scopes.push(scope_str.to_string());
+        }
+        self.sessions.insert(
+            token.to_string(),
+            StoredGraphQlSession {
+                actor_id,
+                role,
+                scopes: validated_scopes,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl sealed::Sealed for AuthIssuer {}
+
+impl SessionVerifier for AuthIssuer {
+    fn verify_actor<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<ActorContext<'a>, GraphqlGuardError> {
+        if session_token.trim().is_empty() {
+            return Err(GraphqlGuardError::Unauthenticated);
+        }
+        let Some(entry) = self.sessions.get(session_token) else {
+            return Err(GraphqlGuardError::Unauthenticated);
+        };
+        Ok(ActorContext {
+            actor_id: Some(entry.actor_id.as_str()),
+            role: entry.role,
+            scopes: entry.scopes.as_slice(),
+        })
+    }
+}
+
+/// سياق فاعل مغلَّف وقت الترجمة لتفويض حقول `GraphQL` يحمل النطاقات الصادرة عن الخادم.
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::graphql_guard::{ActorContext, ActorRole};
+///
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع تزوير امتيازات المدير أو النطاقات
+/// let _forged = ActorContext {
+///     actor_id: Some("attacker"),
+///     role: ActorRole::Admin,
+///     scopes: &[],
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorContext<'a> {
+    actor_id: Option<&'a str>,
+    role: ActorRole,
+    scopes: &'a [String],
+}
+
+impl<'a> ActorContext<'a> {
+    /// يبني سياق زائر غير مصادَق عليه بلا معرّف مالك وبلا نطاقات صلاحية.
+    #[inline]
+    pub const fn anonymous() -> Self {
+        Self {
+            actor_id: None,
+            role: ActorRole::Anonymous,
+            scopes: &[],
+        }
+    }
+
+    /// يُصدِر سياق فاعل مصادَق عليه عبر مدقّق جلسة مختوم ([`SessionVerifier`]).
+    #[inline]
+    pub fn authenticate(
+        session_token: &str,
+        verifier: &'a impl SessionVerifier,
+    ) -> Result<Self, GraphqlGuardError> {
+        verifier.verify_actor(session_token)
+    }
+
+    /// يعيد معرّف الفاعل للقراءة فقط (`None` للزائر غير المصادَق عليه).
+    #[inline]
+    pub const fn actor_id(&self) -> Option<&'a str> {
+        self.actor_id
+    }
+
+    /// يعيد دور الفاعل للقراءة فقط.
+    #[inline]
+    pub const fn role(&self) -> ActorRole {
+        self.role
+    }
+
+    /// يعيد `true` فقط إذا كان دور الفاعل [`ActorRole::Admin`].
+    #[inline]
+    pub const fn is_admin(&self) -> bool {
+        matches!(self.role, ActorRole::Admin)
+    }
+
+    /// يعيد نطاقات الصلاحية الصادرة عن الخادم والمربوطة بهذا الفاعل للقراءة فقط.
+    #[inline]
+    pub const fn scopes(&self) -> &'a [String] {
+        self.scopes
+    }
+
+    /// يتحقق مما إذا كان الفاعل المصادَق عليه يحمل النطاق المطلوب (فشل مغلق للزائر أو النطاق الفارغ).
+    #[inline]
+    pub fn has_scope(&self, required_scope: &str) -> bool {
+        if matches!(self.role, ActorRole::Anonymous) || required_scope.trim().is_empty() {
+            return false;
+        }
+        self.scopes.iter().any(|scope| scope == required_scope)
+    }
 }
 
 /// إعدادات حارس `GraphQL` الإنتاجية.
@@ -156,14 +372,15 @@ pub fn detect_cyclic_fragments(
     todo!("implement detect_cyclic_fragments")
 }
 
-/// حارس تفويض على مستوى الحقل داخل الـ Resolver.
+/// حارس تفويض على مستوى الحقل داخل الـ Resolver يقرأ النطاقات المختومة من [`ActorContext`].
 ///
-/// - إذا احتوت `caller_scopes` على `required_scope` أعد `Ok(())`.
+/// - إذا كان دور الفاعل [`ActorRole::Anonymous`] أعد `Err(GraphqlGuardError::Unauthenticated)`.
+/// - إذا تحقق `actor.has_scope(required_scope)` أعد `Ok(())`.
 /// - وإلا أعد `Err(GraphqlGuardError::FieldUnauthorized { field, required_scope })`.
 pub fn require_field_scope(
     _field: &str,
     _required_scope: &str,
-    _caller_scopes: &[&str],
+    _actor: &ActorContext<'_>,
 ) -> Result<(), GraphqlGuardError> {
     todo!("implement require_field_scope")
 }
@@ -312,17 +529,52 @@ mod tests {
         ]);
         assert_eq!(detect_cyclic_fragments(&diamond), Ok(()));
 
-        // تفويض الحقول
+        // تفويض الحقول عبر ActorContext المختوم ونطاقات صادرة عن الخادم
+        let mut issuer = AuthIssuer::new();
+        issuer
+            .register_session_with_scopes(
+                "tok-profile",
+                "user-alice",
+                ActorRole::Member,
+                ["profile:read"],
+            )
+            .unwrap();
+        issuer
+            .register_session_with_scopes(
+                "tok-pii",
+                "user-bob",
+                ActorRole::Member,
+                ["profile:read", "pii:read"],
+            )
+            .unwrap();
         assert_eq!(
-            require_field_scope("User.ssn", "pii:read", &["profile:read"]),
+            issuer.register_session_with_scopes("tok-bad", "user-x", ActorRole::Member, ["  "]),
+            Err(GraphqlGuardError::Unauthenticated)
+        );
+        assert!(!format!("{issuer:?}").contains("tok-pii"));
+
+        let anon = ActorContext::anonymous();
+        let alice = ActorContext::authenticate("tok-profile", &issuer).unwrap();
+        let bob = ActorContext::authenticate("tok-pii", &issuer).unwrap();
+
+        assert_eq!(
+            require_field_scope("User.ssn", "pii:read", &alice),
             Err(GraphqlGuardError::FieldUnauthorized {
                 field: "User.ssn".into(),
                 required_scope: "pii:read".into(),
             })
         );
+        assert_eq!(require_field_scope("User.ssn", "pii:read", &bob), Ok(()));
         assert_eq!(
-            require_field_scope("User.ssn", "pii:read", &["profile:read", "pii:read"]),
-            Ok(())
+            require_field_scope("User.ssn", "pii:read", &anon),
+            Err(GraphqlGuardError::Unauthenticated)
+        );
+        assert_eq!(
+            require_field_scope("User.ssn", "   ", &bob),
+            Err(GraphqlGuardError::FieldUnauthorized {
+                field: "User.ssn".into(),
+                required_scope: "   ".into(),
+            })
         );
     }
 

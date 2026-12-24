@@ -3144,6 +3144,156 @@ impl<'a> ActorContext<'a> {
             )
             self.assertEqual(good_errors, [])
 
+    def test_rejects_caller_supplied_scope_slice_params_in_lessons_examples_and_exercises(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            def make_block(body: str, info: str = "rust,ignore") -> verify_course.CodeBlock:
+                lesson = root / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
+                lesson.parent.mkdir(parents=True, exist_ok=True)
+                return verify_course.CodeBlock(
+                    file_path=lesson,
+                    line_no=20,
+                    fence_len=3,
+                    info=info,
+                    body=body,
+                )
+
+            # 1. Negative cases in examples/ and exercises/ `.rs` files
+            bad_rs = """
+pub fn authorize_field_with_scopes(
+    field: &str,
+    caller_scopes: &[&str],
+) -> Result<(), ()> {
+    let _ = (field, caller_scopes);
+    Ok(())
+}
+
+pub fn require_field_scope(
+    _field: &str,
+    _required_scope: &str,
+    _caller_scopes: &[&str],
+) -> Result<(), ()> {
+    Ok(())
+}
+
+pub fn authorize_admin(user_scopes: &[String], permissions: Vec<String>) -> bool {
+    !user_scopes.is_empty() && !permissions.is_empty()
+}
+
+pub fn require_admin_scope<'a>(grants: &'a [&'a str]) -> bool {
+    !grants.is_empty()
+}
+"""
+            for rel in (
+                "examples/graphql-guard-primitives/src/authz.rs",
+                "exercises/ex-05-web-db/src/graphql_guard.rs",
+            ):
+                rs_file = root / rel
+                rs_file.parent.mkdir(parents=True, exist_ok=True)
+                errors: list[str] = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    rs_file, bad_rs, root, errors
+                )
+                self.assertTrue(
+                    any("`authorize_field_with_scopes`" in e and "`caller_scopes`" in e for e in errors),
+                    errors,
+                )
+                self.assertTrue(
+                    any("`require_field_scope`" in e and "`_caller_scopes`" in e for e in errors),
+                    errors,
+                )
+                self.assertTrue(
+                    any("`authorize_admin`" in e and "`user_scopes`" in e for e in errors),
+                    errors,
+                )
+                self.assertTrue(
+                    any("`authorize_admin`" in e and "`permissions`" in e for e in errors),
+                    errors,
+                )
+                self.assertTrue(
+                    any("`require_admin_scope`" in e and "`grants`" in e for e in errors),
+                    errors,
+                )
+
+            # 2. Negative case in a positive lesson markdown block
+            bad_block = make_block(
+                "pub fn require_field_scope(field: &str, scopes: &[&str]) -> bool {\n"
+                "    !field.is_empty() && !scopes.is_empty()\n"
+                "}\n",
+            )
+            block_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(bad_block, root, block_errors)
+            self.assertEqual(len(block_errors), 1, block_errors)
+            self.assertIn("`require_field_scope`", block_errors[0])
+            self.assertIn("`scopes`", block_errors[0])
+
+            # 3. Positive case: sealed ActorContext parameter passes cleanly
+            good_rs = """
+pub fn authorize_field(
+    type_name: &str,
+    field_name: &str,
+    actor: &ActorContext<'_>,
+) -> Result<(), ()> {
+    let _ = (type_name, field_name, actor);
+    Ok(())
+}
+
+pub fn require_field_scope(
+    field: &str,
+    required_scope: &str,
+    actor: &ActorContext<'_>,
+) -> Result<(), ()> {
+    let _ = (field, required_scope, actor);
+    Ok(())
+}
+"""
+            good_rs_file = root / "examples" / "graphql-guard-primitives" / "src" / "authz.rs"
+            good_rs_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                good_rs_file, good_rs, root, good_rs_errors
+            )
+            self.assertEqual(good_rs_errors, [])
+
+            good_block = make_block(good_rs)
+            good_block_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(good_block, root, good_block_errors)
+            self.assertEqual(good_block_errors, [])
+
+            # 4. Exemptions preserved: `// ❌`, `compile_fail`, `tests/ui/`, and `// security-drift-lint: allow`
+            near_miss_block = make_block(
+                "// ❌ intentional vulnerable demo\n"
+                "pub fn require_field_scope(field: &str, caller_scopes: &[&str]) -> bool {\n"
+                "    !field.is_empty() && !caller_scopes.is_empty()\n"
+                "}\n",
+            )
+            compile_fail_block = make_block(
+                "pub fn require_field_scope(field: &str, caller_scopes: &[&str]) -> bool { false }\n",
+                info="rust,compile_fail",
+            )
+            exempt_errors: list[str] = []
+            verify_course.verify_security_drift_guardrails(near_miss_block, root, exempt_errors)
+            verify_course.verify_security_drift_guardrails(compile_fail_block, root, exempt_errors)
+            self.assertEqual(exempt_errors, [])
+
+            ui_file = root / "examples" / "demo" / "tests" / "ui" / "forged_scopes.rs"
+            ui_file.parent.mkdir(parents=True, exist_ok=True)
+            verify_course.verify_rust_file_security_drift_guardrails(
+                ui_file, bad_rs, root, exempt_errors
+            )
+            allow_rs = (
+                "pub fn require_field_scope(\n"
+                "    field: &str,\n"
+                "    caller_scopes: &[&str], // security-drift-lint: allow\n"
+                ") -> bool { !field.is_empty() && !caller_scopes.is_empty() }\n"
+            )
+            verify_course.verify_rust_file_security_drift_guardrails(
+                good_rs_file, allow_rs, root, exempt_errors
+            )
+            self.assertEqual(exempt_errors, [])
+
     def test_typestate_structural_sealed_traits_reject_custom_and_arbitrary_unit_markers(
         self,
     ) -> None:
