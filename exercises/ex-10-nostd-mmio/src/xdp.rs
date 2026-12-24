@@ -232,12 +232,18 @@ mod tests {
         trunc_second_vlan[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
         assert_eq!(xdp_filter_packet(&trunc_second_vlan), XdpAction::Drop);
 
-        // 3 وسوم VLAN متداخلة (تتجاوز MAX_VLAN_TAGS=2) -> Drop (Fail-Closed)
+        // 3 وسوم VLAN متداخلة (تتجاوز MAX_VLAN_TAGS=2) سواء انتهت بـ 802.1Q أو 802.1ad -> Drop (Fail-Closed)
         let mut triple_vlan = [0u8; 32];
         triple_vlan[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
         triple_vlan[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
         triple_vlan[20..22].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
         assert_eq!(xdp_filter_packet(&triple_vlan), XdpAction::Drop);
+
+        let mut triple_vlan_ad = [0u8; 32];
+        triple_vlan_ad[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
+        triple_vlan_ad[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        triple_vlan_ad[20..22].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
+        assert_eq!(xdp_filter_packet(&triple_vlan_ad), XdpAction::Drop);
 
         // ترويسة IPv4 مبتورة أو مشوّهة (أقل من 20B أو إصدار != 4 أو IHL < 5 أو خيارات/L4 مبتورة) -> Drop
         let (trunc_v4, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 0, 443);
@@ -464,7 +470,13 @@ mod tests {
             XdpAction::Drop
         );
 
-        // 2) ترويسات ESP (50) و AH (51) المعتمة تُسقَط Fail-Closed سواء مباشرة أو خلف ترويسات امتداد
+        // 2) ترويسات ESP (50) و AH (51) المعتمة تُسقَط Fail-Closed مباشرة أو خلف ترويسة واحدة أو خلف 4 ترويسات امتداد
+        let chain4_exts = [
+            (IPPROTO_HOPOPTS, &ext8[..]),
+            (IPPROTO_ROUTING, &ext8[..]),
+            (IPPROTO_DSTOPTS, &ext8[..]),
+            (IPPROTO_ROUTING, &ext8[..]),
+        ];
         for opaque in [IPPROTO_ESP, IPPROTO_AH] {
             let (direct_opaque, len_do) = build_ipv6_packet(&[], opaque, 50000, 443);
             assert_eq!(xdp_filter_packet(&direct_opaque[..len_do]), XdpAction::Drop);
@@ -475,9 +487,15 @@ mod tests {
                 xdp_filter_packet(&chained_opaque[..len_co]),
                 XdpAction::Drop
             );
+
+            let (chain4_opaque, len_c4o) = build_ipv6_with_exts(&chain4_exts, opaque, 50000, 443);
+            assert_eq!(
+                xdp_filter_packet(&chain4_opaque[..len_c4o]),
+                XdpAction::Drop
+            );
         }
 
-        // 3) سلسلة تتجاوز MAX_IPV6_EXT_HEADERS (5 ترويسات امتداد) تُسقَط Fail-Closed
+        // 3) سلسلة تتجاوز MAX_IPV6_EXT_HEADERS (5 ترويسات امتداد، بما فيها 5th IPPROTO_FRAGMENT) تُسقَط Fail-Closed
         let chain5 = [
             (IPPROTO_HOPOPTS, &ext8[..]),
             (IPPROTO_ROUTING, &ext8[..]),
@@ -487,6 +505,21 @@ mod tests {
         ];
         let (pkt_chain5, len_c5) = build_ipv6_with_exts(&chain5, IPPROTO_TCP, 50000, 443);
         assert_eq!(xdp_filter_packet(&pkt_chain5[..len_c5]), XdpAction::Drop);
+
+        let frag_initial_5th = [0u8, 0, 0x00, 0x01, 0, 0, 0, 1];
+        let chain5_frag = [
+            (IPPROTO_HOPOPTS, &ext8[..]),
+            (IPPROTO_ROUTING, &ext8[..]),
+            (IPPROTO_DSTOPTS, &ext8[..]),
+            (IPPROTO_ROUTING, &ext8[..]),
+            (IPPROTO_FRAGMENT, &frag_initial_5th[..]),
+        ];
+        let (pkt_chain5_frag, len_c5f) =
+            build_ipv6_with_exts(&chain5_frag, IPPROTO_TCP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&pkt_chain5_frag[..len_c5f]),
+            XdpAction::Drop
+        );
 
         // 4) ترويسة امتداد IPv6 مبتورة (البادئة أو الجسم أو Fragment أقصر من IPV6_FRAG_HLEN = 8)
         let (pkt_ext, _) =
