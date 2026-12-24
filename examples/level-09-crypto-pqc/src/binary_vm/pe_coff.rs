@@ -155,3 +155,91 @@ pub fn parse_pe_coff_header(raw: &[u8]) -> Result<PeCoffHeader, BinaryParseError
         size_of_optional_header,
     })
 }
+
+/// علم التنفيذ في حقل `Characteristics` لمدخل `IMAGE_SECTION_HEADER` (`IMAGE_SCN_MEM_EXECUTE`).
+pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+
+/// علم القراءة في حقل `Characteristics` لمدخل `IMAGE_SECTION_HEADER` (`IMAGE_SCN_MEM_READ`).
+pub const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
+
+/// علم الكتابة في حقل `Characteristics` لمدخل `IMAGE_SECTION_HEADER` (`IMAGE_SCN_MEM_WRITE`).
+pub const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+
+/// مدخل واحد محلَّل من جدول مقاطع `PE/COFF` (`IMAGE_SECTION_HEADER` — 40 بايت).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeSectionHeader {
+    pub name: [u8; 8],
+    pub virtual_size: u32,
+    pub virtual_address: u32,
+    pub size_of_raw_data: u32,
+    pub pointer_to_raw_data: u32,
+    pub characteristics: u32,
+}
+
+impl PeSectionHeader {
+    /// يعيد `true` إذا انتهك المقطع سياسة `W^X` (`IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE`).
+    pub const fn is_rwx(&self) -> bool {
+        (self.characteristics & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE))
+            == (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)
+    }
+}
+
+/// أخطاء فحص مداخل جدول مقاطع `PE/COFF` (`IMAGE_SECTION_HEADER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PeSectionError {
+    #[error("{0}")]
+    Parse(#[from] BinaryParseError),
+    #[error("PE/COFF section[{index}] violates W^X (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)")]
+    WritableExecutableSection { index: usize },
+    #[error("PE/COFF section[{index}] raw file range out of bounds")]
+    SectionOutOfBounds { index: usize },
+}
+
+/// يحلّل جميع مداخل `IMAGE_SECTION_HEADER` (40 بايت لكل مدخل) صفري النسخ دون `unsafe`،
+/// ويتحقق من:
+/// 1) صلاحية جدول المقاطع ضمن حدود الملف وسقف `PE_MAX_SECTIONS`،
+/// 2) رفض أي مقطع ينتهك سياسة `W^X` (`IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE`)،
+/// 3) أن نطاق البيانات الخام `pointer_to_raw_data..pointer_to_raw_data + size_of_raw_data`
+///    يقع بالكامل داخل `raw` بلا فيضان عندما يكون `size_of_raw_data > 0`.
+pub fn parse_pe_section_headers(
+    raw: &[u8],
+    coff: &PeCoffHeader,
+) -> Result<Vec<PeSectionHeader>, PeSectionError> {
+    let table = coff.section_table(raw)?;
+    if coff.number_of_sections == 0 {
+        return Ok(Vec::new());
+    }
+
+    let (entries, _) = table.as_chunks::<PE_SECTION_HEADER_LEN>();
+    let mut out = Vec::with_capacity(usize::from(coff.number_of_sections));
+    for (index, entry) in entries.iter().enumerate() {
+        let name: [u8; 8] = entry[0..8]
+            .try_into()
+            .map_err(|_| BinaryParseError::Truncated)?;
+        let section = PeSectionHeader {
+            name,
+            virtual_size: read_u32_le(entry, 8)?,
+            virtual_address: read_u32_le(entry, 12)?,
+            size_of_raw_data: read_u32_le(entry, 16)?,
+            pointer_to_raw_data: read_u32_le(entry, 20)?,
+            characteristics: read_u32_le(entry, 36)?,
+        };
+
+        if section.is_rwx() {
+            return Err(PeSectionError::WritableExecutableSection { index });
+        }
+        if section.size_of_raw_data > 0 {
+            slice_checked_region(
+                raw,
+                u64::from(section.pointer_to_raw_data),
+                1,
+                u64::from(section.size_of_raw_data),
+            )
+            .map_err(|_| PeSectionError::SectionOutOfBounds { index })?;
+        }
+
+        out.push(section);
+    }
+
+    Ok(out)
+}

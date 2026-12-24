@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use level_09_crypto_pqc::binary_vm::{
-    CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ,
-    OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, VerifiedProgram, VmError,
+    CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP,
+    OP_JNZ, OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, VerifiedProgram, VmError,
 };
 use level_09_crypto_pqc::framing::{
     FrameDecoder, PROTOCOL_VERSION, QUIC_VARINT_MAX, QuicVarintError, decode_quic_varint,
@@ -134,7 +134,8 @@ fn assert_binary_vm_zero_allocs() {
         OP_LOAD, 1, OP_HALT,
     ];
 
-    let (verified_loop, verify_loop_delta) = measure_allocs(|| VerifiedProgram::verify(&countdown_sum));
+    let (verified_loop, verify_loop_delta) =
+        measure_allocs(|| VerifiedProgram::verify(&countdown_sum));
     let verified_loop = verified_loop.expect("countdown_sum must verify");
     assert_eq!(
         verify_loop_delta,
@@ -204,11 +205,21 @@ fn assert_binary_vm_zero_allocs() {
         "VerifiedProgram::execute(MAX_EMIT workload) must perform zero heap allocations: {exec_emit_delta:?}"
     );
 
-    // 4) Error paths during verification (invalid jump target & oversized bytecode).
+    // 4) Error paths during verification (invalid jump target, out-of-range memory slots, & oversized bytecode).
     let bad_jmp = [OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT];
     let (bad_jmp_res, bad_jmp_delta) = measure_allocs(|| VerifiedProgram::verify(&bad_jmp));
     assert_eq!(bad_jmp_res, Err(VmError::InvalidJumpTarget));
     assert_eq!(bad_jmp_delta, AllocDelta::ZERO);
+
+    let bad_store = [OP_PUSH_U8, 1, OP_STORE, MAX_MEM as u8, OP_HALT];
+    let (bad_store_res, bad_store_delta) = measure_allocs(|| VerifiedProgram::verify(&bad_store));
+    assert_eq!(bad_store_res, Err(VmError::MemoryOutOfBounds));
+    assert_eq!(bad_store_delta, AllocDelta::ZERO);
+
+    let bad_load = [OP_LOAD, MAX_MEM as u8, OP_HALT];
+    let (bad_load_res, bad_load_delta) = measure_allocs(|| VerifiedProgram::verify(&bad_load));
+    assert_eq!(bad_load_res, Err(VmError::MemoryOutOfBounds));
+    assert_eq!(bad_load_delta, AllocDelta::ZERO);
 
     let oversized = vec![OP_HALT; MAX_CODE_LEN + 1];
     let (oversized_res, oversized_delta) = measure_allocs(|| VerifiedProgram::verify(&oversized));

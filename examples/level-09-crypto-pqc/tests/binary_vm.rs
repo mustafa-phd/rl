@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 
 use level_09_crypto_pqc::binary_vm::{
-    BinaryParseError, CAP_EMIT, ELF64_HEADER_LEN, Elf64Header, MAX_CODE_LEN, MAX_EMIT, MAX_MEM,
-    MAX_STACK, OP_ADD, OP_DIV, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_JZ, OP_LOAD, OP_MUL,
-    OP_PUSH_I64, OP_PUSH_U8, OP_STORE, OP_SUB, PE_COFF_HEADER_LEN, PE_MAX_SECTIONS,
-    PE32_OPTIONAL_MAGIC, PE32_PLUS_OPTIONAL_HEADER_MIN_LEN, PE32_PLUS_OPTIONAL_MAGIC, PF_R, PF_W,
-    PF_X, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, PeCoffHeader, PeFormat, PhdrError, VerifiedProgram,
-    VmError, VmOutput, parse_elf64_header, parse_elf64_program_headers, parse_pe_coff_header,
-    parse_pe_signature, run_vm, slice_checked_region, verify_jump_targets,
+    BinaryParseError, CAP_EMIT, ELF64_HEADER_LEN, Elf64Header, IMAGE_SCN_MEM_EXECUTE,
+    IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD,
+    OP_DIV, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_JZ, OP_LOAD, OP_MUL, OP_PUSH_I64, OP_PUSH_U8,
+    OP_STORE, OP_SUB, PE_COFF_HEADER_LEN, PE_MAX_SECTIONS, PE32_OPTIONAL_MAGIC,
+    PE32_PLUS_OPTIONAL_HEADER_MIN_LEN, PE32_PLUS_OPTIONAL_MAGIC, PF_R, PF_W, PF_X, PT_GNU_RELRO,
+    PT_GNU_STACK, PT_LOAD, PeCoffHeader, PeFormat, PeSectionError, PhdrError, SHN_XINDEX,
+    VerifiedProgram, VmError, VmOutput, parse_elf64_header, parse_elf64_program_headers,
+    parse_pe_coff_header, parse_pe_section_headers, parse_pe_signature, run_vm,
+    slice_checked_region, verify_jump_targets,
 };
 
 fn sample_elf64_le() -> Vec<u8> {
@@ -150,12 +152,19 @@ fn elf64_rejects_bad_version_phdr_shdr_sizes_and_overflow_regions() {
         Err(BinaryParseError::InvalidHeaderSize(52))
     );
 
-    // Program Header بحجم مدخل أقل من 56 بايت مرفوض
+    // Program Header بحجم مدخل أقل أو أكبر من 56 بايت مرفوض (المطابقة الصارمة e_phentsize == 56)
     let mut small_phent = sample_elf64_le();
     small_phent[54..56].copy_from_slice(&32u16.to_le_bytes());
     assert_eq!(
         parse_elf64_header(&small_phent),
         Err(BinaryParseError::InvalidProgramHeaderSize(32))
+    );
+
+    let mut oversized_phent = sample_elf64_le();
+    oversized_phent[54..56].copy_from_slice(&64u16.to_le_bytes());
+    assert_eq!(
+        parse_elf64_header(&oversized_phent),
+        Err(BinaryParseError::InvalidProgramHeaderSize(64))
     );
 
     // Program Header خارج حدود الملف مرفوض
@@ -743,7 +752,7 @@ fn elf64_enforces_shstrndx_load_alignment_vaddr_overflow_and_overlap() {
         })
     );
 
-    // 1ب) عند e_shnum == 0 يُقبل e_shstrndx == 0 (SHN_UNDEF) وتُرفض أي قيمة غير صفرية (1 و 0xFFFF / SHN_XINDEX)
+    // 1ب) عند e_shnum == 0 يُقبل e_shstrndx == 0 (SHN_UNDEF) و 0xFFFF (SHN_XINDEX) وتُرفض أي قيمة أخرى
     let mut zero_sections_ok = sample_elf64_le();
     zero_sections_ok[40..48].copy_from_slice(&0u64.to_le_bytes()); // e_shoff = 0
     zero_sections_ok[58..60].copy_from_slice(&0u16.to_le_bytes()); // e_shentsize = 0
@@ -753,7 +762,13 @@ fn elf64_enforces_shstrndx_load_alignment_vaddr_overflow_and_overlap() {
     assert_eq!(parsed_zero.e_shnum, 0);
     assert_eq!(parsed_zero.e_shstrndx, 0);
 
-    for invalid_shstrndx in [1u16, 0xFFFFu16] {
+    let mut zero_sections_xindex = zero_sections_ok.clone();
+    zero_sections_xindex[62..64].copy_from_slice(&SHN_XINDEX.to_le_bytes());
+    let parsed_xindex = parse_elf64_header(&zero_sections_xindex).unwrap();
+    assert_eq!(parsed_xindex.e_shnum, 0);
+    assert_eq!(parsed_xindex.e_shstrndx, SHN_XINDEX);
+
+    for invalid_shstrndx in [1u16, 0xFFFEu16] {
         let mut zero_sections_bad = zero_sections_ok.clone();
         zero_sections_bad[62..64].copy_from_slice(&invalid_shstrndx.to_le_bytes());
         let err = parse_elf64_header(&zero_sections_bad).unwrap_err();
@@ -1259,4 +1274,111 @@ fn verified_program_typestate_bitset_words_and_inline_vm_output() {
     assert_eq!(full_out.len(), MAX_EMIT);
     assert_eq!(full_out[0], 0);
     assert_eq!(full_out[MAX_EMIT - 1], (MAX_EMIT - 1) as i64);
+
+    // 4) التحقق السكوني من حدود خلايا الذاكرة في OP_STORE و OP_LOAD قبل بدء التنفيذ (حتى للشفرة غير القابلة للوصول)
+    let unreachable_bad_store = [OP_PUSH_U8, 1, OP_HALT, OP_STORE, MAX_MEM as u8];
+    assert_eq!(
+        VerifiedProgram::verify(&unreachable_bad_store),
+        Err(VmError::MemoryOutOfBounds)
+    );
+    let unreachable_bad_load = [OP_PUSH_U8, 1, OP_HALT, OP_LOAD, (MAX_MEM as u8) + 5];
+    assert_eq!(
+        VerifiedProgram::verify(&unreachable_bad_load),
+        Err(VmError::MemoryOutOfBounds)
+    );
+}
+
+#[test]
+fn pe_section_headers_parse_40_byte_entries_validate_raw_bounds_and_reject_wx() {
+    let headers_end = 80 + 4 + PE_COFF_HEADER_LEN + 112;
+    let data_offset = headers_end + 2 * 40;
+    let mut pe = vec![0u8; data_offset + 128];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+    pe[80..84].copy_from_slice(b"PE\0\0");
+    pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+    pe[86..88].copy_from_slice(&2u16.to_le_bytes()); // 2 sections
+    pe[100..102].copy_from_slice(&112u16.to_le_bytes());
+    pe[104..106].copy_from_slice(&PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
+
+    let write_section = |buf: &mut [u8],
+                         idx: usize,
+                         name: &[u8; 8],
+                         vsize: u32,
+                         vaddr: u32,
+                         raw_size: u32,
+                         raw_ptr: u32,
+                         chars: u32| {
+        let base = headers_end + idx * 40;
+        buf[base..base + 8].copy_from_slice(name);
+        buf[base + 8..base + 12].copy_from_slice(&vsize.to_le_bytes());
+        buf[base + 12..base + 16].copy_from_slice(&vaddr.to_le_bytes());
+        buf[base + 16..base + 20].copy_from_slice(&raw_size.to_le_bytes());
+        buf[base + 20..base + 24].copy_from_slice(&raw_ptr.to_le_bytes());
+        buf[base + 36..base + 40].copy_from_slice(&chars.to_le_bytes());
+    };
+
+    // 0: .text (R+X), 1: .data (R+W)
+    write_section(
+        &mut pe,
+        0,
+        b".text\0\0\0",
+        64,
+        0x1000,
+        64,
+        data_offset as u32,
+        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
+    );
+    write_section(
+        &mut pe,
+        1,
+        b".data\0\0\0",
+        64,
+        0x2000,
+        64,
+        (data_offset + 64) as u32,
+        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+    );
+
+    let coff = parse_pe_coff_header(&pe).unwrap();
+    let sections = parse_pe_section_headers(&pe, &coff).unwrap();
+    assert_eq!(sections.len(), 2);
+    assert_eq!(&sections[0].name, b".text\0\0\0");
+    assert!(!sections[0].is_rwx());
+    assert_eq!(&sections[1].name, b".data\0\0\0");
+    assert!(!sections[1].is_rwx());
+
+    // رفض مقطع W^X (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)
+    let mut rwx_pe = pe.clone();
+    write_section(
+        &mut rwx_pe,
+        0,
+        b".rwx\0\0\0\0",
+        64,
+        0x1000,
+        64,
+        data_offset as u32,
+        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE,
+    );
+    assert_eq!(
+        parse_pe_section_headers(&rwx_pe, &coff),
+        Err(PeSectionError::WritableExecutableSection { index: 0 })
+    );
+
+    // رفض مقطع تمتد بياناته الخام خارج حدود الملف
+    let mut oob_pe = pe;
+    write_section(
+        &mut oob_pe,
+        1,
+        b".data\0\0\0",
+        64,
+        0x2000,
+        256,
+        (data_offset + 64) as u32,
+        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+    );
+    assert_eq!(
+        parse_pe_section_headers(&oob_pe, &coff),
+        Err(PeSectionError::SectionOutOfBounds { index: 1 })
+    );
 }

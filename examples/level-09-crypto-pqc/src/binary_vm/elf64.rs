@@ -7,11 +7,14 @@ use super::bounds::{read_u16_endian, read_u32_endian, read_u64_endian, slice_che
 /// الطول الثابت لترويسة `ELF64` بالبايت.
 pub const ELF64_HEADER_LEN: usize = 64;
 
-/// الحد الأدنى لحجم مدخل جدول ترويسات البرنامج (`Elf64_Phdr`) في `ELF64`.
+/// الحجم الثابت لمدخل جدول ترويسات البرنامج (`Elf64_Phdr`) في `ELF64` (56 بايت بالضبط).
 pub const ELF64_PHDR_MIN_SIZE: u16 = 56;
 
 /// الحد الأدنى لحجم مدخل جدول ترويسات المقاطع (`Elf64_Shdr`) في `ELF64`.
 pub const ELF64_SHDR_MIN_SIZE: u16 = 64;
+
+/// قيمة `SHN_XINDEX` القياسية (`0xFFFF`) التي تشير إلى ترقيم المقاطع الموسَّع عند `e_shnum == 0`.
+pub const SHN_XINDEX: u16 = 0xFFFF;
 
 /// حجم الصفحة الافتراضية الأساسي (4 KiB) لعزل شرائح `PT_LOAD` وسياسة `W^X` على مستوى الصفحة.
 pub const ELF64_PAGE_SIZE: u64 = 0x1000;
@@ -52,8 +55,8 @@ pub struct Elf64Header {
 
 impl Elf64Header {
     /// يقتطع شريحة جدول ترويسات البرنامج (`Program Header Table`) صفري النسخ
-    /// مع التحقق من عدم تداخله مع ترويسة `ELF64` (`e_phoff >= 64`) ومن `e_phentsize >= 56`
-    /// عند `e_phnum > 0` ومن حدود الملف.
+    /// مع التحقق من عدم تداخله مع ترويسة `ELF64` (`e_phoff >= 64`) ومن `e_phentsize == 56`
+    /// بالضبط عند `e_phnum > 0` ومن حدود الملف.
     pub fn program_table<'a>(&self, raw: &'a [u8]) -> Result<&'a [u8], BinaryParseError> {
         if self.e_phnum == 0 {
             return Ok(&[]);
@@ -61,7 +64,7 @@ impl Elf64Header {
         if self.e_phoff < ELF64_HEADER_LEN as u64 {
             return Err(BinaryParseError::OverlappingHeaderRegion);
         }
-        if self.e_phentsize < ELF64_PHDR_MIN_SIZE {
+        if self.e_phentsize != ELF64_PHDR_MIN_SIZE {
             return Err(BinaryParseError::InvalidProgramHeaderSize(self.e_phentsize));
         }
         slice_checked_region(
@@ -138,7 +141,10 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
         e_shstrndx: read_u16_endian(hdr, 62, is_little_endian)?,
     };
 
-    if parsed.e_shstrndx != 0 && parsed.e_shstrndx >= parsed.e_shnum {
+    let valid_shstrndx = parsed.e_shstrndx == 0
+        || (parsed.e_shnum == 0 && parsed.e_shstrndx == SHN_XINDEX)
+        || parsed.e_shstrndx < parsed.e_shnum;
+    if !valid_shstrndx {
         return Err(BinaryParseError::InvalidSectionStringIndex {
             shstrndx: parsed.e_shstrndx,
             shnum: parsed.e_shnum,

@@ -14,6 +14,7 @@ use ml_kem::{
     kem::{Decapsulate, Encapsulate, Kem},
 };
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 /// الطول القياسي الثابت للنص المغلّف في `ML-KEM-768` (FIPS 203 — 1088 بايت).
@@ -34,11 +35,13 @@ pub enum SuiteId {
 pub enum PqcError {
     #[error("HKDF domain separation label must not be empty")]
     EmptyDomainLabel,
-    #[error("ML-KEM ciphertext binding must not be empty")]
-    EmptyCiphertext,
+    #[error("X25519 shared secret or public key must not be all-zero (RFC 7748 section 6.1)")]
+    AllZeroX25519Input,
     #[error("ML-KEM-768 ciphertext must be exactly {expected} bytes (got {actual})")]
     InvalidCiphertextLength { expected: usize, actual: usize },
-    #[error("SecP256r1 public key must be a 33-byte (0x02/0x03) or 65-byte (0x04) SEC1 encoding")]
+    #[error(
+        "SecP256r1 public key must be a valid on-curve 33-byte (0x02/0x03) or 65-byte (0x04) SEC1 encoding"
+    )]
     InvalidSecP256r1PublicKey,
     #[error("ML-DSA context must be at most 255 bytes")]
     InvalidContextLength,
@@ -90,35 +93,201 @@ fn hkdf_sha256_single_block(
     Ok(())
 }
 
-/// مفتاح عام لـ `SecP256r1` (`P-256`) مُتحقَّق من تأطيره وفق ترميز `SEC1` القياسي.
-///
-/// **حدود التحقق (التأطير السلكي مقابل عضوية المنحنى):**
-/// تتحقق [`SecP256r1PublicKey::try_from_sec1_bytes`] من **تأطير `SEC1` والطول والبادئة فقط**:
-/// - `33` بايت مضغوطة (`Compressed`) تبدأ بالبادئة `0x02` أو `0x03`.
-/// - `65` بايت غير مضغوطة (`Uncompressed`) تبدأ بالبادئة `0x04`.
-///
-/// لا تتحقق هذه الدالة من انتماء النقطة رياضيًا إلى منحنى `NIST P-256` (`y^2 = x^3 - 3x + b mod p`)؛
-/// في التطبيقات الإنتاجية التي تستقبل مفاتيح من الشبكة يجب أن تسبقها طبقة `ECDH` (مثل `p256`)
-/// للتحقق من صحة النقطة على المنحنى قبل اشتقاق السرّ المشترك.
+/// معامِلات حقل ومنحنى `NIST P-256` (`secp256r1` — FIPS 186-4) بتمثيل 4 أطراف `u64` (Little-Endian).
+mod p256_field {
+    /// العدد الأولي لحقل `NIST P-256`: `p = 2^256 - 2^224 + 2^192 + 2^96 - 1`.
+    const P: [u64; 4] = [
+        0xFFFF_FFFF_FFFF_FFFF,
+        0x0000_0000_FFFF_FFFF,
+        0x0000_0000_0000_0000,
+        0xFFFF_FFFF_0000_0001,
+    ];
+
+    /// معامل المنحنى `b` في المعادلة `y^2 ≡ x^3 - 3x + b (mod p)`.
+    const B: [u64; 4] = [
+        0x3BCE_3C3E_27D2_604B,
+        0x651D_06B0_CC53_B0F6,
+        0xB3EB_BD55_7698_86BC,
+        0x5AC6_35D8_AA3A_93E7,
+    ];
+
+    /// الأس `(p + 1) / 4` لحساب الجذر التربيعي في `F_p` لأن `p ≡ 3 (mod 4)`.
+    const SQRT_EXP: [u64; 4] = [
+        0x0000_0000_0000_0000,
+        0x0000_0000_4000_0000,
+        0x4000_0000_0000_0000,
+        0x3FFF_FFFF_C000_0000,
+    ];
+
+    const ONE: [u64; 4] = [1, 0, 0, 0];
+
+    fn from_be_bytes(bytes: &[u8; 32]) -> Option<[u64; 4]> {
+        let mut limbs = [0u64; 4];
+        for (i, limb) in limbs.iter_mut().enumerate() {
+            let offset = (3 - i) * 8;
+            let chunk: [u8; 8] = bytes[offset..offset + 8].try_into().ok()?;
+            *limb = u64::from_be_bytes(chunk);
+        }
+        if lt(&limbs, &P) { Some(limbs) } else { None }
+    }
+
+    fn lt(a: &[u64; 4], b: &[u64; 4]) -> bool {
+        for i in (0..4).rev() {
+            if a[i] != b[i] {
+                return a[i] < b[i];
+            }
+        }
+        false
+    }
+
+    fn add_mod(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        let mut sum = [0u64; 4];
+        let mut carry = 0u128;
+        for i in 0..4 {
+            let tmp = u128::from(a[i]) + u128::from(b[i]) + carry;
+            sum[i] = tmp as u64;
+            carry = tmp >> 64;
+        }
+        if carry != 0 || !lt(&sum, &P) {
+            sub_raw(&sum, &P)
+        } else {
+            sum
+        }
+    }
+
+    fn sub_raw(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        let mut diff = [0u64; 4];
+        let mut borrow = 0u128;
+        for i in 0..4 {
+            let ai = u128::from(a[i]);
+            let bi = u128::from(b[i]) + borrow;
+            if ai >= bi {
+                diff[i] = (ai - bi) as u64;
+                borrow = 0;
+            } else {
+                diff[i] = ((1u128 << 64) + ai - bi) as u64;
+                borrow = 1;
+            }
+        }
+        diff
+    }
+
+    fn sub_mod(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        if lt(a, b) {
+            let mut sum = [0u64; 4];
+            let mut carry = 0u128;
+            for i in 0..4 {
+                let tmp = u128::from(a[i]) + u128::from(P[i]) + carry;
+                sum[i] = tmp as u64;
+                carry = tmp >> 64;
+            }
+            // carry can be 1 if a + P >= 2^256; subtracting b (< P) brings it back < 2^256
+            let _ = carry;
+            sub_raw(&sum, b)
+        } else {
+            sub_raw(a, b)
+        }
+    }
+
+    fn mul_mod(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        let mut acc = [0u64; 4];
+        for limb_idx in (0..4).rev() {
+            let limb = b[limb_idx];
+            for bit in (0..64).rev() {
+                acc = add_mod(&acc, &acc);
+                if ((limb >> bit) & 1) == 1 {
+                    acc = add_mod(&acc, a);
+                }
+            }
+        }
+        acc
+    }
+
+    fn pow_mod(base: &[u64; 4], exp: &[u64; 4]) -> [u64; 4] {
+        let mut result = ONE;
+        let mut cur = *base;
+        for &limb in exp {
+            for bit in 0..64 {
+                if ((limb >> bit) & 1) == 1 {
+                    result = mul_mod(&result, &cur);
+                }
+                cur = mul_mod(&cur, &cur);
+            }
+        }
+        result
+    }
+
+    fn curve_rhs(x: &[u64; 4]) -> [u64; 4] {
+        let x2 = mul_mod(x, x);
+        let x3 = mul_mod(&x2, x);
+        let two_x = add_mod(x, x);
+        let three_x = add_mod(&two_x, x);
+        let x3_minus_3x = sub_mod(&x3, &three_x);
+        add_mod(&x3_minus_3x, &B)
+    }
+
+    pub(super) fn is_valid_uncompressed(x_bytes: &[u8; 32], y_bytes: &[u8; 32]) -> bool {
+        let (Some(x), Some(y)) = (from_be_bytes(x_bytes), from_be_bytes(y_bytes)) else {
+            return false;
+        };
+        let lhs = mul_mod(&y, &y);
+        let rhs = curve_rhs(&x);
+        lhs == rhs
+    }
+
+    pub(super) fn is_valid_compressed(x_bytes: &[u8; 32]) -> bool {
+        let Some(x) = from_be_bytes(x_bytes) else {
+            return false;
+        };
+        let rhs = curve_rhs(&x);
+        let y = pow_mod(&rhs, &SQRT_EXP);
+        mul_mod(&y, &y) == rhs
+    }
+}
+
+/// مفتاح عام لـ `SecP256r1` (`P-256`) مُتحقَّق من تأطيره وفق ترميز `SEC1` القياسي ومن عضوية
+/// النقطة رياضيًا على منحنى `NIST P-256` (`y^2 ≡ x^3 - 3x + b (mod p)` مع `x < p, y < p`):
+/// - `33` بايت مضغوطة (`Compressed`) تبدأ بالبادئة `0x02` أو `0x03` مع وجود جذر تربيعي في `F_p`.
+/// - `65` بايت غير مضغوطة (`Uncompressed`) تبدأ بالبادئة `0x04` مع تحقيق معادلة المنحنى.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecP256r1PublicKey<'a>(&'a [u8]);
 
 impl<'a> SecP256r1PublicKey<'a> {
     /// يُنشئ [`SecP256r1PublicKey`] بعد التحقق من تأطير `SEC1` (`33` بايت ببادئة `0x02`/`0x03`
-    /// أو `65` بايت ببادئة `0x04`).
+    /// أو `65` بايت ببادئة `0x04`) وعضوية النقطة على منحنى `NIST P-256` (`y^2 ≡ x^3 - 3x + b mod p`).
     ///
-    /// يُعيد [`PqcError::InvalidSecP256r1PublicKey`] لأي طول أو بادئة أخرى (مثل مفاتيح `X25519`
-    /// ذات الـ 32 بايت أو الشرائح الفارغة). لاحظ أن هذا الفحص يتحقق من تأطير `SEC1` فقط لا من
-    /// عضوية النقطة على منحنى `P-256`.
+    /// يُعيد [`PqcError::InvalidSecP256r1PublicKey`] لأي طول أو بادئة خاطئة أو نقطة خارج المنحنى
+    /// (مثل `[0x04; 65]` أو إحداثيات `>= p`).
     pub fn try_from_sec1_bytes(bytes: &'a [u8]) -> Result<Self, PqcError> {
         match bytes {
-            [0x02 | 0x03, rest @ ..] if rest.len() == 32 => Ok(Self(bytes)),
-            [0x04, rest @ ..] if rest.len() == 64 => Ok(Self(bytes)),
+            [0x02 | 0x03, rest @ ..] if rest.len() == 32 => {
+                let x: &[u8; 32] = rest
+                    .try_into()
+                    .map_err(|_| PqcError::InvalidSecP256r1PublicKey)?;
+                if p256_field::is_valid_compressed(x) {
+                    Ok(Self(bytes))
+                } else {
+                    Err(PqcError::InvalidSecP256r1PublicKey)
+                }
+            }
+            [0x04, rest @ ..] if rest.len() == 64 => {
+                let x: &[u8; 32] = rest[..32]
+                    .try_into()
+                    .map_err(|_| PqcError::InvalidSecP256r1PublicKey)?;
+                let y: &[u8; 32] = rest[32..]
+                    .try_into()
+                    .map_err(|_| PqcError::InvalidSecP256r1PublicKey)?;
+                if p256_field::is_valid_uncompressed(x, y) {
+                    Ok(Self(bytes))
+                } else {
+                    Err(PqcError::InvalidSecP256r1PublicKey)
+                }
+            }
             _ => Err(PqcError::InvalidSecP256r1PublicKey),
         }
     }
 
-    /// يُعيد الشريحة الخام لترميز `SEC1` المُتحقَّق من تأطيره.
+    /// يُعيد الشريحة الخام لترميز `SEC1` المُتحقَّق من تأطيره وعضويته على المنحنى.
     #[must_use]
     pub const fn as_bytes(&self) -> &'a [u8] {
         self.0
@@ -267,6 +436,20 @@ pub fn derive_hybrid_session_key_with_roles(
     if domain_label.is_empty() {
         return Err(PqcError::EmptyDomainLabel);
     }
+    if let HybridKeyBinding::X25519MlKem768 {
+        initiator_public,
+        responder_public,
+        ..
+    } = binding
+    {
+        let zero = [0u8; 32];
+        let any_zero = classical_shared.ct_eq(&zero)
+            | initiator_public.ct_eq(&zero)
+            | responder_public.ct_eq(&zero);
+        if bool::from(any_zero) {
+            return Err(PqcError::AllZeroX25519Input);
+        }
+    }
 
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(classical_shared);
@@ -320,6 +503,9 @@ pub fn derive_hybrid_session_key(
 ) -> Result<SecretKey, PqcError> {
     if domain_label.is_empty() {
         return Err(PqcError::EmptyDomainLabel);
+    }
+    if suite == SuiteId::X25519MlKem768 && bool::from(classical_shared.ct_eq(&[0u8; 32])) {
+        return Err(PqcError::AllZeroX25519Input);
     }
     let kem_ciphertext = MlKem768Ciphertext::try_from_bytes(kem_ciphertext)?;
     let kem_ct_bytes = kem_ciphertext.as_bytes().as_slice();
@@ -751,25 +937,77 @@ mod tests {
         assert!(constant_time_eq(derived.as_bytes(), &expected_hybrid_okm));
     }
 
+    // إحداثيات نقطة المولّد القياسية G لمنحنى NIST P-256 (FIPS 186-4) ونقطة 2G للاختبارات.
+    const P256_GX: [u8; 32] = [
+        0x6B, 0x17, 0xD1, 0xF2, 0xE1, 0x2C, 0x42, 0x47, 0xF8, 0xBC, 0xE6, 0xE5, 0x63, 0xA4, 0x40,
+        0xF2, 0x77, 0x03, 0x7D, 0x81, 0x2D, 0xEB, 0x33, 0xA0, 0xF4, 0xA1, 0x39, 0x45, 0xD8, 0x98,
+        0xC2, 0x96,
+    ];
+    const P256_GY: [u8; 32] = [
+        0x4F, 0xE3, 0x42, 0xE2, 0xFE, 0x1A, 0x7F, 0x9B, 0x8E, 0xE7, 0xEB, 0x4A, 0x7C, 0x0F, 0x9E,
+        0x16, 0x2B, 0xCE, 0x33, 0x57, 0x6B, 0x31, 0x5E, 0xCE, 0xCB, 0xB6, 0x40, 0x68, 0x37, 0xBF,
+        0x51, 0xF5,
+    ];
+    const P256_2GX: [u8; 32] = [
+        0x7C, 0xF2, 0x7B, 0x18, 0x8D, 0x03, 0x4F, 0x7E, 0x8A, 0x52, 0x38, 0x03, 0x04, 0xB5, 0x1A,
+        0xC3, 0xC0, 0x89, 0x69, 0xE2, 0x77, 0xF2, 0x1B, 0x35, 0xA6, 0x0B, 0x48, 0xFC, 0x47, 0x66,
+        0x99, 0x78,
+    ];
+    const P256_2GY: [u8; 32] = [
+        0x07, 0x77, 0x55, 0x10, 0xDB, 0x8E, 0xD0, 0x40, 0x29, 0x3D, 0x9A, 0xC6, 0x9F, 0x74, 0x30,
+        0xDB, 0xBA, 0x7D, 0xAD, 0xE6, 0x3C, 0xE9, 0x82, 0x29, 0x9E, 0x04, 0xB7, 0x9D, 0x22, 0x78,
+        0x73, 0xD1,
+    ];
+
+    fn p256_compressed_point(prefix: u8, x: &[u8; 32]) -> [u8; 33] {
+        let mut out = [0u8; 33];
+        out[0] = prefix;
+        out[1..].copy_from_slice(x);
+        out
+    }
+
+    fn p256_uncompressed_point(x: &[u8; 32], y: &[u8; 32]) -> [u8; 65] {
+        let mut out = [0u8; 65];
+        out[0] = 0x04;
+        out[1..33].copy_from_slice(x);
+        out[33..].copy_from_slice(y);
+        out
+    }
+
     #[test]
-    fn secp256r1_public_key_validates_sec1_framing() {
-        let mut compressed_even = [0x11u8; 33];
-        compressed_even[0] = 0x02;
+    fn secp256r1_public_key_validates_sec1_framing_and_curve_membership() {
+        // نقاط قياسية صالحة على منحنى NIST P-256: المولّد G مضغوطًا (0x02/0x03) وغير مضغوط (0x04) و 2G.
+        let compressed_even = p256_compressed_point(0x02, &P256_GX);
         let pk_even = SecP256r1PublicKey::try_from_sec1_bytes(&compressed_even).unwrap();
         assert_eq!(pk_even.as_bytes(), &compressed_even);
 
-        let mut compressed_odd = [0x22u8; 33];
-        compressed_odd[0] = 0x03;
+        let compressed_odd = p256_compressed_point(0x03, &P256_GX);
         let pk_odd = SecP256r1PublicKey::try_from_sec1_bytes(&compressed_odd).unwrap();
         assert_eq!(pk_odd.as_bytes(), &compressed_odd);
 
-        let mut uncompressed = [0x33u8; 65];
-        uncompressed[0] = 0x04;
-        let pk_uncompressed = SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed).unwrap();
-        assert_eq!(pk_uncompressed.as_bytes(), &uncompressed);
+        let uncompressed_g = p256_uncompressed_point(&P256_GX, &P256_GY);
+        let pk_uncompressed = SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed_g).unwrap();
+        assert_eq!(pk_uncompressed.as_bytes(), &uncompressed_g);
 
-        // حالات الرفض: فارغ، طول X25519 (32 بايت)، أطوال غير قياسية، أو بادئات خاطئة.
-        let invalid_cases: [&[u8]; 9] = [
+        let uncompressed_2g = p256_uncompressed_point(&P256_2GX, &P256_2GY);
+        let pk_2g = SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed_2g).unwrap();
+        assert_eq!(pk_2g.as_bytes(), &uncompressed_2g);
+
+        // حالات الرفض: نقاط خارج المنحنى ([0x04; 65]، تعديل بت في y، إحداثيات >= p، نقطة (0,0))
+        // بالإضافة إلى الأطوال والبادئات غير الصالحة.
+        let mut off_curve_y = uncompressed_g;
+        off_curve_y[64] ^= 0x01;
+        let mut x_ge_p = uncompressed_g;
+        x_ge_p[1..33].fill(0xFF);
+        let mut y_ge_p = uncompressed_g;
+        y_ge_p[33..].fill(0xFF);
+        let zero_point = p256_uncompressed_point(&[0u8; 32], &[0u8; 32]);
+        // x = 1 ليس لـ (1^3 - 3 + b) جذر تربيعي في F_p
+        let mut x_off_curve = [0u8; 32];
+        x_off_curve[31] = 1;
+        let compressed_off_curve = p256_compressed_point(0x02, &x_off_curve);
+
+        let invalid_cases: [&[u8]; 15] = [
             b"",
             &[0x02u8; 32],
             &[0x04u8; 33],
@@ -779,11 +1017,65 @@ mod tests {
             &[0x04u8; 64],
             &[0x02u8; 65],
             &[0x04u8; 66],
+            &[0x04u8; 65],
+            &off_curve_y,
+            &x_ge_p,
+            &y_ge_p,
+            &zero_point,
+            &compressed_off_curve,
         ];
         for invalid in invalid_cases {
             assert_eq!(
                 SecP256r1PublicKey::try_from_sec1_bytes(invalid).unwrap_err(),
                 PqcError::InvalidSecP256r1PublicKey
+            );
+        }
+    }
+
+    #[test]
+    fn x25519_rejects_all_zero_shared_secret_and_public_keys_per_rfc7748() {
+        let zero = [0u8; 32];
+        let nonzero_ss = [0x42u8; 32];
+        let pqc_ss = [0x22u8; 32];
+        let init_pk = [0xA1u8; 32];
+        let resp_pk = [0xB2u8; 32];
+        let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
+        let kem_ct_typed = MlKem768Ciphertext::from_array(&kem_ct);
+
+        // 1) derive_hybrid_session_key يرفض السرّ المشترك الصفري لـ X25519
+        assert_eq!(
+            derive_hybrid_session_key(
+                SuiteId::X25519MlKem768,
+                &zero,
+                &pqc_ss,
+                &kem_ct,
+                b"X25519-MLKEM768-v1",
+                b"session-key",
+            )
+            .unwrap_err(),
+            PqcError::AllZeroX25519Input
+        );
+
+        // 2) derive_hybrid_session_key_with_roles يرفض السرّ المشترك الصفري أو أي مفتاح عام صفري لـ X25519
+        for (ss, init, resp) in [
+            (&zero, &init_pk, &resp_pk),
+            (&nonzero_ss, &zero, &resp_pk),
+            (&nonzero_ss, &init_pk, &zero),
+        ] {
+            assert_eq!(
+                derive_hybrid_session_key_with_roles(
+                    ss,
+                    &pqc_ss,
+                    b"X25519-MLKEM768-v1",
+                    HybridKeyBinding::X25519MlKem768 {
+                        initiator_public: init,
+                        responder_public: resp,
+                        kem_ciphertext: kem_ct_typed,
+                        transcript_context: b"ctx",
+                    },
+                )
+                .unwrap_err(),
+                PqcError::AllZeroX25519Input
             );
         }
     }
@@ -841,10 +1133,8 @@ mod tests {
     fn hybrid_role_pinned_hkdf_supports_secp256r1_compressed_and_uncompressed() {
         let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
         let p256_shared = [0x55u8; 32];
-        let mut init_compressed_raw = [0xC1u8; 33];
-        init_compressed_raw[0] = 0x02;
-        let mut resp_uncompressed_raw = [0xD2u8; 65];
-        resp_uncompressed_raw[0] = 0x04;
+        let init_compressed_raw = p256_compressed_point(0x02, &P256_GX);
+        let resp_uncompressed_raw = p256_uncompressed_point(&P256_2GX, &P256_2GY);
 
         let init_pk = SecP256r1PublicKey::try_from_sec1_bytes(&init_compressed_raw).unwrap();
         let resp_pk = SecP256r1PublicKey::try_from_sec1_bytes(&resp_uncompressed_raw).unwrap();
@@ -948,10 +1238,8 @@ mod tests {
         let mut altered_ct = kem_ct.clone();
         altered_ct[0] ^= 0x01;
 
-        let mut p256_init_raw = [0xA1u8; 33];
-        p256_init_raw[0] = 0x02;
-        let mut p256_resp_raw = [0xB2u8; 33];
-        p256_resp_raw[0] = 0x03;
+        let p256_init_raw = p256_compressed_point(0x02, &P256_GX);
+        let p256_resp_raw = p256_compressed_point(0x03, &P256_2GX);
         let p256_init = SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_raw).unwrap();
         let p256_resp = SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_raw).unwrap();
 
