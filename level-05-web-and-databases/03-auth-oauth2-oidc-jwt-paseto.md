@@ -479,7 +479,7 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 
 #### أ) ملخّص عقد `RFC 8725` في `token-primitives`
 
-- **توحيد عقد `RFC 8725` في [`examples/token-primitives/src/jwt.rs`](../examples/token-primitives/src/jwt.rs):** تفرض الحزمة فحص `iss` و`aud`/`azp`، وتطبيع `header.typ`، ورفض `crit` و`null` الصريح (`deserialize_non_null_u64`/`deserialize_non_null_string`).
+- **توحيد عقد `RFC 8725` في [`examples/token-primitives/src/jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs):** تفرض الحزمة فحص `iss` و`aud`/`azp`، وتطبيع `header.typ`، ورفض `crit` و`null` الصريح (`deserialize_non_null_u64`/`deserialize_non_null_string`).
 - **ثوابت النافذة الزمنية والمرجعية:** تطبّق `validate_jwt_temporal_claims` سقفي **`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`** و **`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`** *(راجع مصفوفة الهجمات في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) والتشريح السلكي في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
 
 #### ب) إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`)

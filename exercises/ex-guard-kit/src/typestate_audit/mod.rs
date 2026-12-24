@@ -13,9 +13,11 @@ use syn::{
     PathArguments, ReturnType, Stmt, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
+mod crate_context;
 mod paired_and_markers;
 
 use crate::ast::ParsedSource;
+pub use crate_context::CrateTypestateContext;
 use paired_and_markers::{check_paired_transitions, check_sealed_markers};
 
 /// نوع مخالفة تدقيق حالات الأنواع.
@@ -69,6 +71,18 @@ pub fn audit_typestate(
     require_inline_mod: bool,
     check_sealed_unit_markers: bool,
 ) -> Vec<TypestateAuditFinding> {
+    audit_typestate_with_context(parsed, require_inline_mod, check_sealed_unit_markers, None)
+}
+
+/// يدقّق شجرة [`ParsedSource`] مع سياق حزمة اختياري [`CrateTypestateContext`] لحل السمات
+/// المختومة ووسوم الحالة عبر الملفات الشقيقة داخل الحزمة الواحدة.
+#[must_use]
+pub fn audit_typestate_with_context(
+    parsed: &ParsedSource,
+    require_inline_mod: bool,
+    check_sealed_unit_markers: bool,
+    crate_ctx: Option<&CrateTypestateContext>,
+) -> Vec<TypestateAuditFinding> {
     let aliases = parsed.use_aliases();
     let file_items: Vec<&Item> = parsed.file().items.iter().collect();
     let zst_structs = collect_zst_structs(&file_items);
@@ -82,6 +96,7 @@ pub fn audit_typestate(
         aliases,
         &zst_structs,
         require_inline_mod,
+        crate_ctx,
         &mut has_generic_typestate,
         &mut findings,
     );
@@ -90,11 +105,34 @@ pub fn audit_typestate(
     check_paired_transitions(&file_items, require_inline_mod, &mut findings);
 
     // 3. Sealed typestate markers must use `pub struct Name(());`
-    if check_sealed_unit_markers && has_generic_typestate {
-        check_sealed_markers(&file_items, &mut findings);
+    let crate_has_typestate = crate_ctx.is_some_and(|c| c.has_generic_typestate);
+    if check_sealed_unit_markers && (has_generic_typestate || crate_has_typestate) {
+        check_sealed_markers(&file_items, crate_ctx, &mut findings);
     }
 
     findings
+}
+
+pub(super) fn has_generic_typestate_in_items(
+    scope_items: &[&Item],
+    all_items: &[&Item],
+    aliases: &HashMap<String, Vec<String>>,
+    zst_structs: &HashSet<String>,
+) -> bool {
+    let mut dummy_findings = Vec::new();
+    let mut found = false;
+    check_scope_items(
+        scope_items,
+        all_items,
+        true,
+        aliases,
+        zst_structs,
+        false,
+        None,
+        &mut found,
+        &mut dummy_findings,
+    );
+    found
 }
 
 pub(super) fn fn_block_items(func: &ItemFn) -> Vec<&Item> {
@@ -116,6 +154,7 @@ fn check_scope_items(
     aliases: &HashMap<String, Vec<String>>,
     zst_structs: &HashSet<String>,
     require_inline_mod: bool,
+    crate_ctx: Option<&CrateTypestateContext>,
     has_generic_typestate: &mut bool,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
@@ -130,6 +169,7 @@ fn check_scope_items(
                     aliases,
                     zst_structs,
                     require_inline_mod,
+                    crate_ctx,
                     has_generic_typestate,
                     findings,
                 );
@@ -147,6 +187,7 @@ fn check_scope_items(
                         aliases,
                         zst_structs,
                         require_inline_mod,
+                        crate_ctx,
                         has_generic_typestate,
                         findings,
                     );
@@ -162,6 +203,7 @@ fn check_scope_items(
                         aliases,
                         zst_structs,
                         require_inline_mod,
+                        crate_ctx,
                         has_generic_typestate,
                         findings,
                     );
@@ -181,6 +223,7 @@ fn check_generic_typestate_struct(
     aliases: &HashMap<String, Vec<String>>,
     zst_structs: &HashSet<String>,
     require_inline_mod: bool,
+    crate_ctx: Option<&CrateTypestateContext>,
     has_generic_typestate: &mut bool,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
@@ -317,7 +360,13 @@ fn check_generic_typestate_struct(
     }
 
     let has_resolved_sealed_bound = has_trait_bound
-        && has_sealed_trait_bound(scope_items, &type_params, &phantom_params, aliases);
+        && has_sealed_trait_bound(
+            scope_items,
+            &type_params,
+            &phantom_params,
+            aliases,
+            crate_ctx,
+        );
 
     if !has_resolved_sealed_bound {
         findings.push(TypestateAuditFinding {
@@ -434,7 +483,7 @@ fn compact_type_display(ty: &Type) -> String {
         .replace(" :: ", "::")
 }
 
-fn collect_zst_structs(items: &[&Item]) -> HashSet<String> {
+pub(super) fn collect_zst_structs(items: &[&Item]) -> HashSet<String> {
     let mut out = HashSet::new();
     for &item in items {
         match item {
@@ -607,9 +656,19 @@ fn has_sealed_trait_bound(
     type_params: &[(String, Vec<&TypeParamBound>)],
     phantom_params: &[&str],
     aliases: &HashMap<String, Vec<String>>,
+    crate_ctx: Option<&CrateTypestateContext>,
 ) -> bool {
-    // Discover all (mod_name, trait_name) inside `mod sealed` / `mod private` in scope_items.
+    // Discover all (mod_name, trait_name) inside `mod sealed` / `mod private` in scope_items,
+    // augmented with crate-scoped sibling `mod sealed` / `mod private` traits when provided.
     let mut sealed_pairs: HashMap<&'static str, HashSet<String>> = HashMap::new();
+    if let Some(ctx) = crate_ctx {
+        for (&mkey, traits) in &ctx.sealed_pairs {
+            sealed_pairs
+                .entry(mkey)
+                .or_default()
+                .extend(traits.iter().cloned());
+        }
+    }
     let mut outer_traits: Vec<(String, &ItemTrait)> = Vec::new();
     let mut imported_sealed: Vec<String> = Vec::new();
 
@@ -640,7 +699,8 @@ fn has_sealed_trait_bound(
             _ => {}
         }
     }
-    if sealed_pairs.values().all(HashSet::is_empty) {
+    let has_crate_sealed_traits = crate_ctx.is_some_and(|c| !c.sealed_traits.is_empty());
+    if sealed_pairs.values().all(HashSet::is_empty) && !has_crate_sealed_traits {
         return false;
     }
 
@@ -652,6 +712,9 @@ fn has_sealed_trait_bound(
     }
 
     let mut sealed_traits: HashSet<&str> = imported_sealed.iter().map(String::as_str).collect();
+    if let Some(ctx) = crate_ctx {
+        sealed_traits.extend(ctx.sealed_traits.iter().map(String::as_str));
+    }
 
     let bound_is_direct_sealed = |path: &Path| -> bool {
         let len = path.segments.len();
@@ -718,7 +781,7 @@ fn has_sealed_trait_bound(
     false
 }
 
-fn collect_imported_sealed_traits(
+pub(super) fn collect_imported_sealed_traits(
     tree: &UseTree,
     parent_mod: Option<&str>,
     sealed_pairs: &HashMap<&'static str, HashSet<String>>,
@@ -763,7 +826,7 @@ fn collect_imported_sealed_traits(
     }
 }
 
-fn trait_refs_any(
+pub(super) fn trait_refs_any(
     tr: &ItemTrait,
     is_direct: &dyn Fn(&Path) -> bool,
     sealed_traits: &HashSet<&str>,

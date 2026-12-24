@@ -130,6 +130,24 @@ pub struct CacheKeyRequest<'a> {
     pub headers: &'a [(&'a str, &'a str)],
 }
 
+/// حالة الثقة بالوكيل العكسي عند تطبيع مفتاح الكاش.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyTrust {
+    /// اتصال مباشر من حافة غير موثوقة: تُرفض ترويسات التسميم غير المفهرَسة (`X-Forwarded-*`, `Forwarded`, ...).
+    UntrustedEdge,
+    /// اتصال عبر وكيل عكسي موثوق: تُقبل ترويسات الوكيل دون إدخالها في مفتاح الكاش المعياري.
+    TrustedReverseProxy,
+}
+
+/// حالة مصادقة الاستجابة عند التحقق من ترويستَي `Cache-Control` و `Vary`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseAuthState {
+    /// استجابة عامة غير مصادَق عليها قابلة للتخزين مع فرض تغطية `Vary`.
+    Unauthenticated,
+    /// استجابة مصادَق عليها تتطلب `no-store` و `private` غير مقيَّدَين معًا.
+    Authenticated,
+}
+
 /// سياسة تطبيع مفتاح الكاش ومنع التسميم (`Web Cache Poisoning`) والخداع (`Web Cache Deception`).
 #[derive(Debug, Clone, Copy)]
 pub struct CacheKeyPolicy<'a> {
@@ -137,8 +155,8 @@ pub struct CacheKeyPolicy<'a> {
     pub allowed_query_params: &'a [&'a str],
     /// بادئات المسارات الحساسة/المصادَق عليها التي يُمنع خلطها بامتدادات ثابتة (Cache Deception).
     pub sensitive_prefixes: &'a [&'a str],
-    /// هل الطلب قادم عبر وكيل عكسي موثوق؟ إذا `false` تُرفض ترويسات التسميم غير المفهرَسة.
-    pub trusted_proxy: bool,
+    /// حالة الثقة بالوكيل العكسي: عند [`ProxyTrust::UntrustedEdge`] تُرفض ترويسات التسميم غير المفهرَسة.
+    pub proxy_trust: ProxyTrust,
 }
 
 /// يبني مفتاح كاش معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning**
@@ -147,7 +165,7 @@ pub struct CacheKeyPolicy<'a> {
 /// القواعد المطلوبة:
 /// 1. **الطرق المسموحة و `Fat GET/HEAD`:** اقبل `GET` و `HEAD` فقط (بعد `to_ascii_uppercase()`)،
 ///    وارفض أي طريقة أخرى أو أي طلب يحمل `body_len > 0`.
-/// 2. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إذا كان `!policy.trusted_proxy` ارفض أي ترويسة
+/// 2. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إذا كان `policy.proxy_trust == ProxyTrust::UntrustedEdge` ارفض أي ترويسة
 ///    من القائمة (دون حساسية لحالة الأحرف): `forwarded`، `x-forwarded-host`، `x-forwarded-proto`،
 ///    `x-forwarded-port`، `x-original-url`، `x-rewrite-url`، `x-forwarded-scheme`، `x-host`،
 ///    `x-http-method-override`، `x-method-override`.
@@ -197,14 +215,14 @@ pub fn canonicalize_cache_key(
 ///    - عند وجود `vary = Some(raw)` (سواء كانت الاستجابة مصادَقًا عليها أم لا): ارفض بايتات التحكم،
 ///      والعناصر الفارغة أو المحتوية على `OWS` فقط، والفواصل البادئة/الختامية/المتتالية، وأي عنصر
 ///      ليس `*` ولا توكن HTTP صالحًا.
-/// 3. **قواعد الاستجابة المصادَق عليها (`is_authenticated == true`):**
+/// 3. **قواعد الاستجابة المصادَق عليها (`auth_state == ResponseAuthState::Authenticated`):**
 ///    - يجب وجود توجيهات غير فارغة تشمل `no-store` و `private` **غير مقيَّدَين بقيمة** (`has_value == false`) معًا.
 ///    - ارفض أي ظهور لـ `private="..."` (مثل `private="Set-Cookie"`) أو `no-store=...` (حتى مع تكرار غير مقيّد)،
 ///      وارفض أي ظهور لـ `public` أو `s-maxage` أو `max-age` (بقيمة أو بدون قيمة).
-/// 4. **قواعد الاستجابة غير المصادَق عليها (`is_authenticated == false`):**
+/// 4. **قواعد الاستجابة غير المصادَق عليها (`auth_state == ResponseAuthState::Unauthenticated`):**
 ///    - يجب أن تضم مجموعة رموز `Vary` (دون حساسية لحالة الأحرف) كل ترويسة واردة في `influencing_headers`، أو أن تحتوي على الرمز العام `*` (`Vary: *` أو `Vary: *, Accept-Encoding`) الذي يستوفي جميع الترويسات المؤثّرة وفق `RFC 9110 §12.5.5` و `RFC 9111 §4.1` بعد اجتياز تحليل `Vary` الصارم.
 pub fn validate_cache_response_headers(
-    _is_authenticated: bool,
+    _auth_state: ResponseAuthState,
     _cache_control: Option<&str>,
     _vary: Option<&str>,
     _influencing_headers: &[&str],

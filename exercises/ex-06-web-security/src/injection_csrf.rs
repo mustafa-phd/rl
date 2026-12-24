@@ -41,17 +41,26 @@ pub fn verify_fetch_metadata(
 // التمرين 2 (درس 6.3): التحقق من سياسة CORS الصارمة
 // ============================================================================
 
+/// وضع إرسال بيانات الاعتماد في سياسة `CORS` (`Access-Control-Allow-Credentials`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorsCredentialsMode {
+    /// لا يُسمح بإرسال الكوكيز أو ترويسات المصادقة مع الطلبات العابرة للأصول.
+    DisallowCredentials,
+    /// يُسمح بإرسال بيانات الاعتماد، ما يحظر تمامًا استخدام الأصل العام `"*"`.
+    AllowCredentials,
+}
+
 /// يتحقق من أمان تهيئة `CORS` (`Access-Control-Allow-Origin` مع `Access-Control-Allow-Credentials`).
 ///
 /// القواعد المطلوبة:
 /// - ارفض (`false`) إذا احتوت قيمة `allow_origin` على أي حرف تحكم (`\r`, `\n`, `\t`, `\0`, `\x7f`, إلخ)
 ///   حتى في بدايتها أو نهايتها (لحظر حقن CRLF مثل `"https://app.example.com\r\n"` قبل أي تشذيب).
 /// - ارفض (`false`) الأصل الفارغ أو المحتوي على مسافات طرفية/داخلية (مثل `" * "` أو `"   "`).
-/// - اقبل `"*"` **الحرفية فقط** عندما يكون `allow_credentials == false`،
-///   وارفض (`false`) `"*"` عند `allow_credentials == true`.
+/// - اقبل `"*"` **الحرفية فقط** عندما يكون `credentials == CorsCredentialsMode::DisallowCredentials`،
+///   وارفض (`false`) `"*"` عند `credentials == CorsCredentialsMode::AllowCredentials`.
 /// - خلاف ذلك، اشترط أن يكون `allow_origin` **أصل HTTP(S) مجردًا وصالحًا** (`http://host[:port]` أو
 ///   `https://host[:port]`):
-///   - ارفض `"null"` (دون حساسية لحالة الأحرف) حتى مع `allow_credentials == false`.
+///   - ارفض `"null"` (دون حساسية لحالة الأحرف) حتى مع `CorsCredentialsMode::DisallowCredentials`.
 ///   - ارفض المخططات غير HTTP/HTTPS (مثل `"javascript:alert(1)"`).
 ///   - ارفض تعدد الأصول أو المسافات الداخلية أو الفواصل (مثل `"https://app.example.com, https://evil.com"`).
 ///   - ارفض أي مسار أو شرطة مائلة ختامية أو استعلام أو مقطع لاحق أو معلومات مستخدم أو شرطة مائلة عكسية
@@ -65,7 +74,7 @@ pub fn verify_fetch_metadata(
 ///       وأرقام ASCII و `-` فقط دون أن يبدأ أو ينتهي بـ `-`.
 ///     - تحقّق من أن المنفذ الاختياري عدد عشري قياسي في `1..=65535`
 ///       (أرقام ASCII فقط بلا أصفار بادئة أو إشارات مثل `:0` أو `:0443` أو `:00080` أو `:+443`).
-pub fn validate_cors_policy(_allow_origin: &str, _allow_credentials: bool) -> bool {
+pub fn validate_cors_policy(_allow_origin: &str, _credentials: CorsCredentialsMode) -> bool {
     todo!("أكمل validate_cors_policy وفق المواصفة")
 }
 

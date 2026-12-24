@@ -57,18 +57,19 @@ pub use auth_access::{
     Unauthenticated, authorize_tenant_resource, constant_time_eq, sanitize_csv_cell,
 };
 pub use injection_csrf::{
-    ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection, escape_html,
-    safe_join_relative_path, validate_cors_policy, validate_image_magic_bytes,
+    CorsCredentialsMode, ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection,
+    escape_html, safe_join_relative_path, validate_cors_policy, validate_image_magic_bytes,
     verify_fetch_metadata,
 };
 pub use modern_auth::{
     AssertionInput, EmailVerifyScope, FLAG_UP, FLAG_UV, ModernAuthError, OAuthMixUpGuard,
-    PasswordResetScope, RecoveryService, RememberMeStore, ScopedToken, StoredPasskey, TokenScope,
-    TotpReplayGuard, WebAuthnVerifier,
+    PasskeySyncMode, PasswordResetScope, RecoveryService, RememberMeStore, ScopedToken,
+    StoredPasskey, TokenScope, TotpReplayGuard, UserVerificationPolicy, WebAuthnVerifier,
 };
 pub use protocol_dos::{
     CacheKeyPolicy, CacheKeyRequest, DosError, GraphQlLimits, GraphQlStats,
-    IdempotentReservationGuard, ProtocolError, ReservationOutcome, canonicalize_cache_key,
-    check_decompression_budget, check_graphql_budget, detect_dangling_cname, is_admin_path,
-    is_safe_ssrf_ip, parse_bounded_header, validate_cache_response_headers, validate_safe_redirect,
+    IdempotentReservationGuard, ProtocolError, ProxyTrust, ReservationOutcome, ResponseAuthState,
+    canonicalize_cache_key, check_decompression_budget, check_graphql_budget,
+    detect_dangling_cname, is_admin_path, is_safe_ssrf_ip, parse_bounded_header,
+    validate_cache_response_headers, validate_safe_redirect,
 };

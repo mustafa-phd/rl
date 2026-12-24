@@ -6455,6 +6455,97 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
                     f"unexpected guardrail errors on {rs_file.relative_to(repo_root)}: {real_errs}",
                 )
 
+    def test_crate_aware_typestate_and_security_parity_fixes(self) -> None:
+        from verifier.snapshot import RepoSnapshot, use_snapshot
+
+        # 1) Real examples/authority-primitives/src/{authority,owned}.rs pass with 0 typestate errors
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        for fname in ("authority.rs", "owned.rs"):
+            rs_path = repo_root / "examples" / "authority-primitives" / "src" / fname
+            errs: list[str] = []
+            verify_course.verify_rust_file_typestate_compliance(
+                rs_path, rs_path.read_text(encoding="utf-8"), repo_root, errs
+            )
+            self.assertEqual(errs, [], f"unexpected typestate errors on {fname}: {errs}")
+
+        # 2) Multi-file crate typestate: valid cross-file sealed trait passes, sibling bad marker fails
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "examples" / "demo-authority" / "src"
+            src_dir.mkdir(parents=True)
+            (root / "examples" / "demo-authority" / "Cargo.toml").write_text(
+                '[package]\nname = "demo-authority"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            policy_rs = src_dir / "policy.rs"
+            authority_rs = src_dir / "authority.rs"
+            bad_marker_rs = src_dir / "bad_marker.rs"
+            policy_rs.write_text(
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait PolicyState: sealed::Sealed {}\n"
+                "pub struct SafeState(());\n"
+                "impl sealed::Sealed for SafeState {}\n"
+                "impl PolicyState for SafeState {}\n",
+                encoding="utf-8",
+            )
+            authority_rs.write_text(
+                "use std::marker::PhantomData;\n"
+                "use crate::policy::PolicyState;\n"
+                "pub struct VerifiedAuthority<S: PolicyState> { _state: PhantomData<fn() -> S> }\n",
+                encoding="utf-8",
+            )
+            bad_marker_rs.write_text(
+                "pub struct BadMarker;\n"
+                "impl crate::policy::sealed::Sealed for BadMarker {}\n",
+                encoding="utf-8",
+            )
+
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                ok_errs: list[str] = []
+                verify_course.verify_rust_file_typestate_compliance(
+                    authority_rs, authority_rs.read_text(encoding="utf-8"), root, ok_errs
+                )
+                self.assertEqual(ok_errs, [], ok_errs)
+
+                bad_errs: list[str] = []
+                verify_course.verify_rust_file_typestate_compliance(
+                    bad_marker_rs, bad_marker_rs.read_text(encoding="utf-8"), root, bad_errs
+                )
+                self.assertTrue(
+                    any("BadMarker" in e for e in bad_errs),
+                    f"expected BadMarker violation, got: {bad_errs}",
+                )
+
+            # 3) pub(crate) token issuer returning raw String is caught (no longer skipped by `"pub "`)
+            issuer_rs = root / "examples" / "demo-issuer" / "src" / "lib.rs"
+            issuer_rs.parent.mkdir(parents=True)
+            issuer_rs.write_text(
+                "pub(crate) fn issue_session_token() -> String { String::new() }\n",
+                encoding="utf-8",
+            )
+            issuer_errs: list[str] = []
+            verify_course.verify_token_issuer_secret_string_returns(root, issuer_errs)
+            self.assertTrue(
+                any("issue_session_token" in e for e in issuer_errs),
+                f"expected pub(crate) issuer violation, got: {issuer_errs}",
+            )
+
+            # 4) exercises/*/src is scanned by verify_invariant_secret_zeroize_guard
+            ex_rs = root / "exercises" / "ex-demo-sec" / "src" / "lib.rs"
+            ex_rs.parent.mkdir(parents=True)
+            ex_rs.write_text(
+                "#[derive(Zeroize)]\n"
+                "pub struct MinLenSecret(Vec<u8>);\n",
+                encoding="utf-8",
+            )
+            zeroize_errs: list[str] = []
+            verify_course.verify_invariant_secret_zeroize_guard(root, zeroize_errs)
+            self.assertTrue(
+                any("MinLenSecret" in e for e in zeroize_errs),
+                f"expected exercises zeroize violation, got: {zeroize_errs}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

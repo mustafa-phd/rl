@@ -16,6 +16,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use crate::auth_access::{AuthSession, MfaVerified, Role};
+use crate::protocol_dos::ProxyTrust;
 
 /// معرّف مستأجر قوي النوع (`#[repr(transparent)]`) يمنع الخلط بين معرّف المستأجر
 /// ومعرّف المستخدم وقت الترجمة:
@@ -232,7 +233,7 @@ pub struct GatewayPolicy<'a> {
     pub upload_root: &'a Path,
     pub allowed_cache_query_params: &'a [&'a str],
     pub sensitive_cache_prefixes: &'a [&'a str],
-    pub trusted_proxy: bool,
+    pub proxy_trust: ProxyTrust,
 }
 
 /// طلب وارد مع ترويسات الاستجابة المقترَحة لفحصها قبل إخراجها للعميل أو الـ CDN.
@@ -324,7 +325,7 @@ impl std::error::Error for GatewayRejection {}
 ///      `Fetch Metadata` عبر `injection_csrf::verify_fetch_metadata` (ما يحظر طلبات `GET`/`HEAD` العابرة
 ///      للمواقع غير الملاحية `cross-site` مع `mode != navigate` مع الإبقاء على التنقّل العام `navigate`)؛
 ///      عند الرفض -> [`GatewayRejection::CsrfOrCorsBlocked`].
-///    - إذا وُجدت ترويسة `origin`: يجب أن تجتاز التحقق الصارم لـ `CORS` (`validate_cors_policy(origin, true)`)
+///    - إذا وُجدت ترويسة `origin`: يجب أن تجتاز التحقق الصارم لـ `CORS` (`validate_cors_policy(origin, CorsCredentialsMode::AllowCredentials)`)
 ///      وأن تطابق حرفيًا أحد الأصول في `policy.allowed_origins`؛ وإلا -> [`GatewayRejection::CsrfOrCorsBlocked`].
 /// 4. **حراسة المسار وحقن SQL:**
 ///    - عند وجود `upload_relative_path`: تحقّق منه داخل `policy.upload_root` دون `Path Traversal` أو `Zip Slip`؛
@@ -337,7 +338,7 @@ impl std::error::Error for GatewayRejection {}
 ///    - عند وجود `redirect_target`: يجب أن يكون مسارًا نسبيًا آمنًا أو `https://` ضمن `policy.allowed_redirect_hosts`؛
 ///      وإلا -> [`GatewayRejection::SsrfOrRedirectBlocked`].
 /// 6. **سياسة الكاش للطلب والاستجابة:**
-///    - تحقّق من ترويستَي الاستجابة `response_cache_control` و `response_vary` (مع `is_authenticated = req.actor.is_some()`
+///    - تحقّق من ترويستَي الاستجابة `response_cache_control` و `response_vary` (مع `ResponseAuthState::Authenticated` عند وجود `req.actor` و `ResponseAuthState::Unauthenticated` عند غيابه،
 ///      و `req.influencing_headers`)؛ عند الفشل -> [`GatewayRejection::CachePolicyViolation`].
 ///    - إذا كان الطلب عامًا (`req.actor.is_none()`) وطريقته `GET` أو `HEAD` (دون حساسية لحالة الأحرف):
 ///      ابنِ مفتاح الكاش المعياري وارفُض أي مخالفة بـ [`GatewayRejection::CachePolicyViolation`].

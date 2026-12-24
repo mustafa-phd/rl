@@ -149,7 +149,7 @@ fn test_canonicalize_cache_key() {
     let policy = CacheKeyPolicy {
         allowed_query_params: &["lang", "page"],
         sensitive_prefixes: &["/account", "/api/private"],
-        trusted_proxy: false,
+        proxy_trust: ProxyTrust::UntrustedEdge,
     };
 
     let ok_req = CacheKeyRequest {
@@ -234,7 +234,7 @@ fn test_canonicalize_cache_key() {
 
     // Trusted reverse proxy: proxy headers are allowed without entering the canonical cache key
     let trusted_policy = CacheKeyPolicy {
-        trusted_proxy: true,
+        proxy_trust: ProxyTrust::TrustedReverseProxy,
         ..policy
     };
     let proxied_req = CacheKeyRequest {
@@ -372,11 +372,14 @@ fn test_canonicalize_cache_key() {
 
 #[test]
 fn test_validate_cache_response_headers() {
+    let authed = ResponseAuthState::Authenticated;
+    let unauth = ResponseAuthState::Unauthenticated;
+
     // Valid authenticated responses
-    assert!(validate_cache_response_headers(true, Some("no-store, private"), None, &[]).is_ok());
+    assert!(validate_cache_response_headers(authed, Some("no-store, private"), None, &[]).is_ok());
     assert!(
         validate_cache_response_headers(
-            true,
+            authed,
             Some(r#"no-store, private, x-note="a\"b, c""#),
             None,
             &[]
@@ -385,7 +388,7 @@ fn test_validate_cache_response_headers() {
     );
     assert!(
         validate_cache_response_headers(
-            true,
+            authed,
             Some("NO-STORE,\tPRIVATE, x-note=\"a\tb\""),
             Some("Accept-Encoding, Accept-Language"),
             &[]
@@ -395,7 +398,7 @@ fn test_validate_cache_response_headers() {
 
     // Invalid authenticated Cache-Control (missing, smuggled, field-qualified, conflicting, malformed)
     assert_eq!(
-        validate_cache_response_headers(true, None, None, &[]),
+        validate_cache_response_headers(authed, None, None, &[]),
         Err(ProtocolError::CachePolicyViolation)
     );
     for bad_auth_cc in [
@@ -431,7 +434,7 @@ fn test_validate_cache_response_headers() {
         "no-store, private,",
     ] {
         assert_eq!(
-            validate_cache_response_headers(true, Some(bad_auth_cc), None, &[]),
+            validate_cache_response_headers(authed, Some(bad_auth_cc), None, &[]),
             Err(ProtocolError::CachePolicyViolation),
             "expected authenticated Cache-Control rejection for {bad_auth_cc:?}"
         );
@@ -440,7 +443,7 @@ fn test_validate_cache_response_headers() {
     // Unauthenticated cacheable responses & Vary enforcement
     assert!(
         validate_cache_response_headers(
-            false,
+            unauth,
             Some("public, max-age=60"),
             Some(" \tAccept-Encoding\t , Accept-Language "),
             &["Accept-Encoding", "Accept-Language"]
@@ -448,12 +451,12 @@ fn test_validate_cache_response_headers() {
         .is_ok()
     );
     assert!(
-        validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &[]).is_ok()
+        validate_cache_response_headers(unauth, Some("public, max-age=60"), Some("*"), &[]).is_ok()
     );
     // RFC 9110 §12.5.5 & RFC 9111 §4.1: Vary: * satisfies all influencing headers
     assert!(
         validate_cache_response_headers(
-            false,
+            unauth,
             Some("public, max-age=60"),
             Some("*"),
             &["Accept-Encoding", "Accept-Language"]
@@ -462,7 +465,7 @@ fn test_validate_cache_response_headers() {
     );
     assert!(
         validate_cache_response_headers(
-            false,
+            unauth,
             Some("public, max-age=60"),
             Some("*, Accept-Encoding"),
             &["Accept-Encoding", "X-Custom-Lang"]
@@ -471,7 +474,7 @@ fn test_validate_cache_response_headers() {
     );
     assert_eq!(
         validate_cache_response_headers(
-            false,
+            unauth,
             Some("public, max-age=60"),
             None,
             &["Accept-Encoding"]
@@ -480,7 +483,7 @@ fn test_validate_cache_response_headers() {
     );
     assert_eq!(
         validate_cache_response_headers(
-            false,
+            unauth,
             Some("public, max-age=60"),
             Some("Accept-Encoding"),
             &["X-Custom-Lang"]
@@ -489,7 +492,7 @@ fn test_validate_cache_response_headers() {
     );
     assert_eq!(
         validate_cache_response_headers(
-            false,
+            unauth,
             Some(r#"public, x-bad="unclosed"#),
             Some("Accept-Encoding"),
             &["Accept-Encoding"]
@@ -514,13 +517,18 @@ fn test_validate_cache_response_headers() {
         "*, Bad\r\nHeader",
     ] {
         assert_eq!(
-            validate_cache_response_headers(false, Some("public, max-age=60"), Some(bad_vary), &[]),
+            validate_cache_response_headers(
+                unauth,
+                Some("public, max-age=60"),
+                Some(bad_vary),
+                &[]
+            ),
             Err(ProtocolError::CachePolicyViolation),
             "expected unauthenticated Vary rejection for {bad_vary:?}"
         );
         assert_eq!(
             validate_cache_response_headers(
-                false,
+                unauth,
                 Some("public, max-age=60"),
                 Some(bad_vary),
                 &["Accept-Encoding"]
@@ -529,7 +537,7 @@ fn test_validate_cache_response_headers() {
             "expected unauthenticated Vary rejection with influencing headers for {bad_vary:?}"
         );
         assert_eq!(
-            validate_cache_response_headers(true, Some("no-store, private"), Some(bad_vary), &[]),
+            validate_cache_response_headers(authed, Some("no-store, private"), Some(bad_vary), &[]),
             Err(ProtocolError::CachePolicyViolation),
             "expected authenticated Vary rejection for {bad_vary:?}"
         );

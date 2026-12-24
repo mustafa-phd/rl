@@ -18,7 +18,7 @@ mod async_blocking;
 mod ct_and_headers;
 mod secret_guards;
 
-use crate::ast::{ParsedSource, attrs_may_have_derive_with_aliases};
+use crate::ast::{ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases};
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
 pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, is_ct_equality_helper_name,
@@ -408,12 +408,32 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
 // 5. Self-attesting provenance structs (`#[derive(Deserialize)]` + `trusted_builder`)
 // ---------------------------------------------------------------------------
 
-/// يرفض البنى المشتقّة لـ `Deserialize` التي تضم حقل `trusted_builder`.
+/// يرفض البنى المشتقّة أو المطبّقة يدويًا لـ `Deserialize` التي تضم حقل `trusted_builder`.
 #[must_use]
 pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    let aliases = parsed.use_aliases();
+    let mut manual_deserialize_types: HashSet<String> = HashSet::new();
+    visit_impls_in_items(&parsed.file().items, &mut |imp| {
+        if let Some((None, trait_path, _)) = &imp.trait_
+            && let Some(last) = trait_path.segments.last()
+        {
+            let tr_name = last.ident.to_string();
+            let is_deserialize = tr_name == "Deserialize"
+                || (trait_path.segments.len() == 1
+                    && alias_resolves_to(&tr_name, "Deserialize", aliases));
+            if is_deserialize && let Some(ty_name) = last_type_ident(&imp.self_ty) {
+                manual_deserialize_types.insert(ty_name);
+            }
+        }
+    });
+
     let mut findings = Vec::new();
     visit_structs_in_items(&parsed.file().items, &mut |st| {
-        if !attrs_may_have_derive_with_aliases(&st.attrs, "Deserialize", parsed.use_aliases()) {
+        let name = st.ident.to_string();
+        let is_deserializable =
+            attrs_may_have_derive_with_aliases(&st.attrs, "Deserialize", aliases)
+                || manual_deserialize_types.contains(&name);
+        if !is_deserializable {
             return;
         }
         let Fields::Named(named) = &st.fields else {
@@ -424,7 +444,6 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
             .iter()
             .any(|f| f.ident.as_ref().is_some_and(|id| id == "trusted_builder"))
         {
-            let name = st.ident.to_string();
             let detail = format!(
                 "security-drift lint: deserializable struct `{name}` must not define a self-attesting `trusted_builder` field; pin the trusted builder identity and verifying key on a non-`Deserialize` server trust root"
             );
