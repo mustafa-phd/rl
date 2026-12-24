@@ -59,7 +59,7 @@ cargo bench --manifest-path examples/Cargo.toml -p level-08-performance
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 30 اختبارًا)
 
-- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) وتضم **30 اختبارًا** بصفر تبعيات خارجية ومتوافقة مع `Rust 2024` (24 اختبارًا للتمارين الأساسية عبر `layout` و `zero_copy` و `simd` و `swar_parsers` + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/` + **5 اختبارات** لمشروع المرحلة غير المحلول في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) وتضم **30 اختبارًا** بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` في `[dev-dependencies]`) ومتوافقة مع `Rust 2024` (24 اختبارًا للتمارين الأساسية عبر `layout` و `zero_copy` و `simd` و `swar_parsers` + اختبار `drills_compile_and_pass` لـ **5 تدريبات تشخيص** في `drills/` + **5 اختبارات** لمشروع المرحلة غير المحلول في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar

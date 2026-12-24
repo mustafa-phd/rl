@@ -43,7 +43,7 @@
 
 ### مختبر البداية العملي (`exercises` — 50 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
 
 #### التمارين الأساسية (1–11)
 
@@ -74,6 +74,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
 ### الحزمة المرجعية المحلولة (`examples` — للمقارنة بعد الحل فقط)
 
 > **تنبيه منهجي:** حزمة [`../examples/level-05-web-db/`](../examples/level-05-web-db/) هي **مرجع محلول للمقارنة بعد الحل فقط** (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs` ووحداتها `auth/{jwks,jwt,oidc,paseto,pkce,revocation,typestate}.rs`، `api_keys.rs`، `libsql_store.rs`، و`redb`). أكمِل حلول `ex-05-web-db` أولًا قبل الاطلاع عليها حتى لا تحرق عملية التفكير الهندسي.
+
+- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`ttl-store`](../examples/ttl-store/) (مخزن TTL محصور السعة `BoundedTtlStore` لمفاتيح التكافؤ وإلغاء الرموز) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/).
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
