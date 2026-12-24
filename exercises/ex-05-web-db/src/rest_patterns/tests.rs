@@ -1,0 +1,330 @@
+use super::idempotency::{ScopedIdempotencyKey, StreamingSha256};
+use super::*;
+
+fn expect_proceed(decision: Result<IdempotencyDecision, RestPatternError>) -> IdempotencyLease {
+    match decision {
+        Ok(IdempotencyDecision::Proceed(lease)) => lease,
+        other => panic!("expected Ok(IdempotencyDecision::Proceed(_)), got {other:?}"),
+    }
+}
+
+fn cached_resp(status: u16, body: &[u8]) -> CachedResponse {
+    CachedResponse {
+        status,
+        body: body.to_vec(),
+    }
+}
+
+fn complete_201(store: &mut IdempotencyStore, lease: IdempotencyLease, body: &[u8]) {
+    assert_eq!(store.complete(lease, cached_resp(201, body)), Ok(()));
+}
+
+fn assert_replay_201(decision: Result<IdempotencyDecision, RestPatternError>, body: &[u8]) {
+    assert_eq!(
+        decision,
+        Ok(IdempotencyDecision::Replay(cached_resp(201, body)))
+    );
+}
+
+#[test]
+fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_and_capacity() {
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("../rest_patterns.rs"))
+        .expect("rest_patterns.rs must parse cleanly");
+    ast.assert_non_exhaustive("src/rest_patterns.rs", &["RestPatternError"])
+        .expect("حارس #[non_exhaustive] على RestPatternError");
+
+    // 0) بصمة الطلب المتدفقة (SHA-256) حتمية، حساسة لتغيير الحمولة، ومحمية من التباس الحدود
+    let mut sha = StreamingSha256::new();
+    sha.update(b"abc");
+    assert_eq!(
+        sha.finalize(),
+        [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+            0xf2, 0x00, 0x15, 0xad,
+        ]
+    );
+
+    let fp1 = IdempotencyStore::request_fingerprint("POST", "/payments", br#"{"amount":500}"#);
+    let fp2 = IdempotencyStore::request_fingerprint("POST", "/payments", br#"{"amount":500}"#);
+    let fp_diff = IdempotencyStore::request_fingerprint("POST", "/payments", br#"{"amount":501}"#);
+    assert_eq!(fp1, fp2);
+    assert_ne!(fp1, fp_diff);
+    assert_ne!(
+        IdempotencyStore::request_fingerprint("PO", "ST/a", b"b"),
+        IdempotencyStore::request_fingerprint("POST", "/a", b"b")
+    );
+
+    let mut store = IdempotencyStore::new(600, 2);
+    let body = br#"{"amount":500,"currency":"USD"}"#;
+
+    // 1) رفض المستأجر أو المفتاح الفارغ
+    assert_eq!(
+        store.begin("   ", "idem-1", "POST", "/payments", body, 1_000),
+        Err(RestPatternError::EmptyTenantId)
+    );
+    assert_eq!(
+        store.begin("tenant-a", " ", "POST", "/payments", body, 1_000),
+        Err(RestPatternError::EmptyIdempotencyKey)
+    );
+
+    // 2) الحجز الأول ينجح ويعيد تذكرة ملكية، والمتزامن يعيد InFlightConflict، واختلاف الحمولة يعيد PayloadMismatch
+    let lease_a =
+        expect_proceed(store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_000));
+    assert_eq!(
+        store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_001),
+        Err(RestPatternError::InFlightConflict)
+    );
+    assert_eq!(
+        store.begin(
+            "tenant-a",
+            "idem-1",
+            "POST",
+            "/payments",
+            br#"{"amount":999,"currency":"USD"}"#,
+            1_001,
+        ),
+        Err(RestPatternError::PayloadMismatch)
+    );
+
+    // 3) عزل المستأجرين: نفس المفتاح لمستأجر آخر يُعامل كحجز مستقل تمامًا
+    let lease_b =
+        expect_proceed(store.begin("tenant-b", "idem-1", "POST", "/payments", body, 1_002));
+    assert_eq!(store.len(), 2);
+
+    // 4) بلوغ السعة القصوى (max_entries = 2) يرفض مفتاحًا جديدًا قبل انتهاء TTL
+    assert_eq!(
+        store.begin("tenant-c", "idem-2", "POST", "/payments", body, 1_003),
+        Err(RestPatternError::CapacityExceeded)
+    );
+
+    // 5) بعد الاكتمال: الإعادة تعيد الاستجابة المخزّنة لنفس المستأجر فقط
+    let resp_body = br#"{"payment_id":"pay_42"}"#;
+    complete_201(&mut store, lease_a, resp_body);
+    assert_replay_201(
+        store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_005),
+        resp_body,
+    );
+
+    // 6) تحرير حجز عبر abort يفتح مكانًا في السعة
+    assert_eq!(store.abort(lease_b), Ok(()));
+    assert_eq!(store.len(), 1);
+
+    // 7) بعد انتهاء TTL (1000 + 600 = 1600): يُقلَّم السجل القديم ويسمح بحجز جديد
+    let _lease_a2 =
+        expect_proceed(store.begin("tenant-a", "idem-1", "POST", "/payments", body, 1_600));
+}
+
+#[test]
+fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
+    let mut store = IdempotencyStore::new(600, 4);
+    let body = br#"{"amount":250}"#;
+
+    // العامل A يحجز pay-1 ويتعثر إلى ما بعد انتهاء TTL
+    let lease_a1 =
+        expect_proceed(store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_000));
+    // العامل B يستولي على pay-1 ويكمله
+    let lease_b1 =
+        expect_proceed(store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_601));
+    let resp_body_b1 = br#"{"payment_id":"pay_b1"}"#;
+    complete_201(&mut store, lease_b1, resp_body_b1);
+
+    // complete المتأخر من العامل A يُرفض بـ StaleLease ولا يبدّل استجابة B
+    assert_eq!(
+        store.complete(lease_a1, cached_resp(500, b"stale")),
+        Err(RestPatternError::StaleLease)
+    );
+    assert_replay_201(
+        store.begin("tenant-a", "pay-1", "POST", "/payments", body, 1_602),
+        resp_body_b1,
+    );
+
+    // العامل A يحجز pay-2 ويتعثر، ثم يستولي العامل B عليه؛ abort من A يُرفض دون حذف حجز B
+    let lease_a2 =
+        expect_proceed(store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_000));
+    let lease_b2 =
+        expect_proceed(store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_601));
+    assert_eq!(store.abort(lease_a2), Err(RestPatternError::StaleLease));
+    assert_eq!(
+        store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_602),
+        Err(RestPatternError::InFlightConflict)
+    );
+    let resp_body_b2 = br#"{"payment_id":"pay_b2"}"#;
+    complete_201(&mut store, lease_b2, resp_body_b2);
+    assert_replay_201(
+        store.begin("tenant-a", "pay-2", "POST", "/payments", body, 2_603),
+        resp_body_b2,
+    );
+}
+
+#[test]
+fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_step() {
+    let mut store = IdempotencyStore::new(600, 2);
+    let body = br#"{"amount":100}"#;
+
+    // 1) الإكمال المكرر بنفس الجيل يُرفض بـ StaleLease ويُبقي الاستجابة الأولى
+    let lease_k1 = expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2_000));
+    let duplicate_lease_k1 = IdempotencyLease {
+        scoped_key: ScopedIdempotencyKey::new("tenant-a", "k1"),
+        generation: lease_k1.generation,
+    };
+    complete_201(&mut store, lease_k1, b"resp-k1");
+    assert_eq!(
+        store.complete(duplicate_lease_k1, cached_resp(201, b"overwrite")),
+        Err(RestPatternError::StaleLease)
+    );
+
+    // 2) تراجع ساعة النظام إلى t=1500 (k2 ينتهي عند 2100 قبل k1 الذي ينتهي عند 2600)
+    let _lease_k2 = expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1_500));
+
+    // عند t=2200 يُقلم k2 المنتهي وتُفتح خانة لـ k3 مع بقاء k1 حيًّا
+    let lease_k3 = expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2_200));
+    assert_replay_201(
+        store.begin("tenant-a", "k1", "POST", "/payments", body, 2_200),
+        b"resp-k1",
+    );
+    assert_eq!(store.abort(lease_k3), Ok(()));
+}
+
+#[test]
+fn etag_if_none_match_304_and_if_match_412_follow_rfc_9110() {
+    let strong = EntityTag::try_strong("v42").unwrap();
+    let weak = EntityTag::try_weak("v42").unwrap();
+    assert!(!strong.is_weak());
+    assert_eq!(strong.tag(), "v42");
+    assert!(weak.is_weak());
+    assert_eq!(weak.tag(), "v42");
+    assert_eq!(
+        EntityTag::try_strong("bad\"\r\ntag"),
+        Err(RestPatternError::InvalidEntityTag)
+    );
+
+    assert_eq!(
+        EntityTag::parse(r#""v42""#),
+        Some(EntityTag::try_strong("v42").unwrap())
+    );
+    assert_eq!(
+        EntityTag::parse(r#"W/"v42""#),
+        Some(EntityTag::try_weak("v42").unwrap())
+    );
+    assert_eq!(EntityTag::parse("v42"), None);
+
+    // If-None-Match (304): مقارنة ضعيفة
+    assert!(is_not_modified(&weak.to_header_value(), &strong));
+    assert!(is_not_modified(r#""v1", "v42""#, &strong));
+    assert!(is_not_modified("*", &strong));
+    assert!(!is_not_modified(r#""v41""#, &strong));
+
+    // If-Match (412): مقارنة قوية ترفض الوسوم الضعيفة W/
+    assert_eq!(enforce_if_match(&strong.to_header_value(), &strong), Ok(()));
+    assert_eq!(enforce_if_match("*", &strong), Ok(()));
+    assert_eq!(
+        enforce_if_match(&weak.to_header_value(), &strong),
+        Err(RestPatternError::PreconditionFailed)
+    );
+    assert_eq!(
+        enforce_if_match(r#""v41""#, &strong),
+        Err(RestPatternError::PreconditionFailed)
+    );
+
+    // تقسيم واعٍ للاقتباس يحفظ الفواصل داخل الوسوم ("v1,a", W/"v2,b")
+    let comma_tag = EntityTag::try_strong("v1,a").unwrap();
+    let weak_comma_tag = EntityTag::try_weak("v2,b").unwrap();
+    let header_list = r#""v1,a", W/"v2,b""#;
+    assert!(is_not_modified(header_list, &comma_tag));
+    assert!(is_not_modified(header_list, &weak_comma_tag));
+    assert!(!is_not_modified(
+        header_list,
+        &EntityTag::try_strong("v1").unwrap()
+    ));
+    assert_eq!(enforce_if_match(header_list, &comma_tag), Ok(()));
+    assert_eq!(
+        enforce_if_match(header_list, &EntityTag::try_strong("v2,b").unwrap()),
+        Err(RestPatternError::PreconditionFailed)
+    );
+
+    // قبول بايتات RFC 9110 etagc الصالحة (0x21، 0x23..=0x7E، 0x80..=0xFF)
+    assert_eq!(
+        EntityTag::parse(r#""!v1,a~""#),
+        Some(EntityTag::try_strong("!v1,a~").unwrap())
+    );
+    assert_eq!(
+        EntityTag::parse("\"v1,\u{00E9}\""),
+        Some(EntityTag::try_strong("v1,\u{00E9}").unwrap())
+    );
+
+    // رفض علامات الاقتباس الداخلية ومحارف التحكم والمسافات والبادئة غير القياسية w/
+    for malformed in [
+        r#""v1"a""#,
+        "\"v1\x00a\"",
+        "\"v1\ra\"",
+        "\"v1\na\"",
+        "\"v1\x7fa\"",
+        "\"v1 a\"",
+        r#"w/"v1""#,
+        r#""unterminated"#,
+    ] {
+        assert_eq!(
+            EntityTag::parse(malformed),
+            None,
+            "malformed ETag {malformed:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn keyset_cursor_pagination_enforces_bounds_and_stays_stable_under_inserts() {
+    let mut events = vec![
+        TimelineEvent {
+            id: 5,
+            created_at_unix: 500,
+            title: "e5".into(),
+        },
+        TimelineEvent {
+            id: 4,
+            created_at_unix: 400,
+            title: "e4".into(),
+        },
+        TimelineEvent {
+            id: 3,
+            created_at_unix: 300,
+            title: "e3".into(),
+        },
+        TimelineEvent {
+            id: 2,
+            created_at_unix: 200,
+            title: "e2".into(),
+        },
+    ];
+
+    // قصّ limit: الصفر يُرفع إلى 1، وما يتجاوز max_limit يُقَصّ إلى max_limit
+    let clamped_min = paginate_keyset(&events, None, 0, 2).unwrap();
+    assert_eq!(clamped_min.items.len(), 1);
+    let page1 = paginate_keyset(&events, None, 50, 2).unwrap();
+    assert_eq!(page1.items.iter().map(|e| e.id).collect::<Vec<_>>(), [5, 4]);
+    let cursor = page1.next_cursor.as_deref().unwrap();
+
+    // إدراج صف جديد في المقدمة لا يسبّب تكرارًا أو تخطّيًا
+    events.insert(
+        0,
+        TimelineEvent {
+            id: 6,
+            created_at_unix: 600,
+            title: "e6-new".into(),
+        },
+    );
+
+    let page2 = paginate_keyset(&events, Some(cursor), 2, 10).unwrap();
+    assert_eq!(page2.items.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2]);
+    assert!(page2.next_cursor.is_none());
+
+    // رفض المؤشرات الفاسدة
+    assert_eq!(
+        paginate_keyset(&events, Some("not-a-cursor"), 2, 10),
+        Err(RestPatternError::InvalidCursor)
+    );
+    assert_eq!(
+        paginate_keyset(&events, Some("100:2:extra"), 2, 10),
+        Err(RestPatternError::InvalidCursor)
+    );
+}

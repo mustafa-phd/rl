@@ -59,7 +59,9 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security 
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 32 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (صفر تبعيات خارجية وقت التشغيل، `ex-guard-kit` في `[dev-dependencies]`، و`#![forbid(unsafe_code)]`) وتضم **27 تمرينًا** عبر 4 وحدات (`auth_access`، `modern_auth`، `injection_csrf`، `protocol_dos`)، و**4 تدريبات تشخيص** في `drills/` (`drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في `src/milestone.rs` (**المجموع: 32 `#[test]`**).
+- الحزمة: [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (صفر تبعيات خارجية وقت التشغيل، `ex-guard-kit` في `[dev-dependencies]`، و`#![forbid(unsafe_code)]`) وتضم **32 `#[test]`**:
+  - **27 تمرينًا** عبر 4 وحدات مركّزة: `auth_access.rs`، `modern_auth.rs` (مع `modern_auth/`), `injection_csrf.rs`، و`protocol_dos.rs` (مع `protocol_dos/`).
+  - **4 تدريبات تشخيص** في `drills/` (`drills_compile_and_pass`)، و**4 اختبارات لمشروع المرحلة** في `src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security

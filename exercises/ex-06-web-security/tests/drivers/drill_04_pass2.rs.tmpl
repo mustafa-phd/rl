@@ -1,0 +1,19 @@
+#![forbid(unsafe_code)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchSite {
+    SameOrigin,
+    SameSite,
+    CrossSite,
+    NoneHeader,
+    Unknown,
+    #[allow(dead_code)]
+    __ExhaustivenessCanary,
+}
+
+#[path = __DRILL_PATH__]
+mod student_drill;
+
+fn main() {
+    let _ = student_drill::evaluate_mutation_policy(FetchSite::__ExhaustivenessCanary);
+}

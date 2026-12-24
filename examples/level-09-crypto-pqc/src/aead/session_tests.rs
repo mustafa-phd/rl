@@ -1,0 +1,266 @@
+use super::*;
+
+#[test]
+fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() {
+    let master = [0x55u8; 32];
+    let (mut init_sealer, mut init_opener) = derive_directional_channels_with_limit(
+        SecretKey::new(master),
+        PeerRole::Initiator,
+        NonZeroU64::new(2).unwrap(),
+    )
+    .unwrap();
+    let (mut resp_sealer, mut resp_opener) = derive_directional_channels_with_limit(
+        SecretKey::new(master),
+        PeerRole::Responder,
+        NonZeroU64::new(2).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(init_sealer.emitted(), 0);
+    assert_eq!(init_sealer.max_messages(), 2);
+    assert_eq!(init_sealer.next_seq(), Some(0));
+    assert!(!init_sealer.needs_rekey());
+    assert_eq!(resp_opener.highest_seq(), None);
+
+    let rendered_sealer = format!("{init_sealer:?}");
+    assert!(rendered_sealer.contains("AeadSealer"));
+    assert!(rendered_sealer.contains("[REDACTED]"));
+    let rendered_opener = format!("{resp_opener:?}");
+    assert!(rendered_opener.contains("AeadOpener"));
+    assert!(rendered_opener.contains("[REDACTED]"));
+
+    // تبادل ثنائي الاتجاه بين المبادر والمستجيب
+    let (ct_i0, seq_i0) = init_sealer.seal(b"hdr-i0", b"from-init-0").unwrap();
+    let (ct_i1, seq_i1) = init_sealer.seal(b"hdr-i1", b"from-init-1").unwrap();
+    assert_eq!((seq_i0, seq_i1), (0, 1));
+    assert!(init_sealer.needs_rekey());
+
+    let (ct_r0, seq_r0) = resp_sealer.seal(b"hdr-r0", b"from-resp-0").unwrap();
+    assert_eq!(seq_r0, 0);
+
+    // انعكاس النص المشفّر (Reflection) على نفس الطرف يفشل بـ AuthenticationFailed ولا يحرّك النافذة
+    assert_eq!(
+        init_opener.open(seq_i0, b"hdr-i0", &ct_i0).unwrap_err(),
+        AeadError::AuthenticationFailed
+    );
+    assert_eq!(init_opener.highest_seq(), None);
+
+    // فتح الرسائل الصالحة على الطرف المقابل
+    assert_eq!(
+        init_opener
+            .open(seq_r0, b"hdr-r0", &ct_r0)
+            .unwrap()
+            .as_slice(),
+        b"from-resp-0"
+    );
+    assert_eq!(init_opener.highest_seq(), Some(0));
+
+    // دعم الاستلام بغير ترتيب داخل نافذة 64 إطارًا (1 ثم 0) مع رفض إعادة التشغيل
+    assert_eq!(
+        resp_opener
+            .open(seq_i1, b"hdr-i1", &ct_i1)
+            .unwrap()
+            .as_slice(),
+        b"from-init-1"
+    );
+    assert_eq!(resp_opener.highest_seq(), Some(1));
+    assert_eq!(
+        resp_opener
+            .open(seq_i0, b"hdr-i0", &ct_i0)
+            .unwrap()
+            .as_slice(),
+        b"from-init-0"
+    );
+    assert_eq!(
+        resp_opener.open(seq_i0, b"hdr-i0", &ct_i0).unwrap_err(),
+        AeadError::ReplayDetected
+    );
+    assert_eq!(
+        resp_opener.open(seq_i1, b"hdr-i1", &ct_i1).unwrap_err(),
+        AeadError::ReplayDetected
+    );
+
+    // بعد بلوغ max_messages يُرفض الختم بـ RekeyRequired
+    assert_eq!(
+        init_sealer.seal(b"hdr-i2", b"msg-2").unwrap_err(),
+        AeadError::RekeyRequired
+    );
+
+    // الانتقال الصريح إلى RekeyNeeded ثم rekey (يحفظ max_messages = 2)
+    let locked = init_sealer.into_rekey_needed();
+    let mut rotated_sealer = locked.rekey(
+        SecretKey::new([0x66u8; 32]),
+        SecretKeyBytes::new([0x44u8; 12]),
+    );
+    assert_eq!(rotated_sealer.emitted(), 0);
+    assert_eq!(rotated_sealer.max_messages(), 2);
+    assert_eq!(rotated_sealer.next_seq(), Some(0));
+    let mut rotated_opener = resp_opener.rekey(
+        SecretKey::new([0x66u8; 32]),
+        SecretKeyBytes::new([0x44u8; 12]),
+    );
+    assert_eq!(rotated_opener.highest_seq(), None);
+
+    let (ct_new, seq_new) = rotated_sealer.seal(b"hdr-new", b"fresh-epoch").unwrap();
+    assert_eq!(seq_new, 0);
+    assert_eq!(
+        rotated_opener
+            .open(seq_new, b"hdr-new", &ct_new)
+            .unwrap()
+            .as_slice(),
+        b"fresh-epoch"
+    );
+    // الرسالة القديمة لا تُفك تحت المفتاح الجديد
+    assert_eq!(
+        rotated_opener.open(1, b"hdr-i1", &ct_i1).unwrap_err(),
+        AeadError::AuthenticationFailed
+    );
+
+    // rekey_with_limit يغيّر السقف
+    let rotated_custom = rotated_sealer.rekey_with_limit(
+        SecretKey::new([0x67u8; 32]),
+        SecretKeyBytes::new([0x45u8; 12]),
+        NonZeroU64::new(10).unwrap(),
+    );
+    assert_eq!(rotated_custom.max_messages(), 10);
+
+    // رفض فيضان u64::MAX في AeadSealer
+    let iv = [0x33u8; 12];
+    let mut at_max = AeadSealer::starting_at(
+        SecretKey::new([0x77u8; 32]),
+        SecretKeyBytes::new(iv),
+        u64::MAX,
+    );
+    let mut at_max_opener = AeadOpener::new(SecretKey::new([0x77u8; 32]), SecretKeyBytes::new(iv));
+    let (ct_max, s_max) = at_max.seal(b"max", b"last").unwrap();
+    assert_eq!(s_max, u64::MAX);
+    assert_eq!(
+        at_max_opener
+            .open(s_max, b"max", &ct_max)
+            .unwrap()
+            .as_slice(),
+        b"last"
+    );
+    assert_eq!(
+        at_max.seal(b"wrap", b"nope").unwrap_err(),
+        AeadError::NonceOverflow
+    );
+}
+
+#[test]
+fn affine_seal_in_place_transitions_automatically_to_rekey_needed_and_roundtrips_open_in_place() {
+    let master = [0x91u8; 32];
+    let (sealer, _init_opener) = derive_directional_channels_with_limit(
+        SecretKey::new(master),
+        PeerRole::Initiator,
+        NonZeroU64::new(2).unwrap(),
+    )
+    .unwrap();
+    let (_resp_sealer, mut opener) = derive_directional_channels_with_limit(
+        SecretKey::new(master),
+        PeerRole::Responder,
+        NonZeroU64::new(2).unwrap(),
+    )
+    .unwrap();
+
+    let mut buf = Vec::with_capacity(64);
+    buf.extend_from_slice(b"frame-zero");
+    let (seq0, step0) = sealer.seal_in_place(b"aad-0", &mut buf).unwrap();
+    assert_eq!(seq0, 0);
+    assert!(!step0.is_rekey_needed());
+    opener.open_in_place(seq0, b"aad-0", &mut buf).unwrap();
+    assert_eq!(buf.as_slice(), b"frame-zero");
+
+    let sealer = step0.into_active().unwrap();
+    buf.clear();
+    buf.extend_from_slice(b"frame-one-final");
+    let (seq1, step1) = sealer.seal_in_place(b"aad-1", &mut buf).unwrap();
+    assert_eq!(seq1, 1);
+    assert!(step1.is_rekey_needed());
+    let locked = step1.into_rekey_needed().unwrap();
+    assert_eq!(locked.emitted(), 2);
+    assert!(locked.needs_rekey());
+
+    opener.open_in_place(seq1, b"aad-1", &mut buf).unwrap();
+    assert_eq!(buf.as_slice(), b"frame-one-final");
+    // إعادة تشغيل نفس رقم التسلسل مرفوضة في open_in_place أيضًا
+    assert_eq!(
+        opener.open_in_place(seq1, b"aad-1", &mut buf).unwrap_err(),
+        AeadError::ReplayDetected
+    );
+
+    // تدوير المفتاح يعيد القناة إلى Active مع حفظ max_messages = 2
+    let rotated = locked.rekey(
+        SecretKey::new([0x92u8; 32]),
+        SecretKeyBytes::new([0x21u8; 12]),
+    );
+    let mut rotated_opener = AeadOpener::new(
+        SecretKey::new([0x92u8; 32]),
+        SecretKeyBytes::new([0x21u8; 12]),
+    );
+    buf.clear();
+    buf.extend_from_slice(b"post-rekey");
+    let (seq_new, step_new) = rotated.seal_in_place(b"aad-new", &mut buf).unwrap();
+    assert_eq!(seq_new, 0);
+    assert!(!step_new.is_rekey_needed());
+    rotated_opener
+        .open_in_place(seq_new, b"aad-new", &mut buf)
+        .unwrap();
+    assert_eq!(buf.as_slice(), b"post-rekey");
+
+    // استنفاد u64::MAX ينقل القناة تلقائيًا إلى SealerStep::RekeyNeeded أيضًا
+    let at_max = AeadSealer::starting_at(
+        SecretKey::new([0x77u8; 32]),
+        SecretKeyBytes::new([0x33u8; 12]),
+        u64::MAX,
+    );
+    buf.clear();
+    buf.extend_from_slice(b"u64-max-msg");
+    let (seq_max, step_max) = at_max.seal_in_place(b"max", &mut buf).unwrap();
+    assert_eq!(seq_max, u64::MAX);
+    assert!(step_max.is_rekey_needed());
+}
+
+#[test]
+fn opener_anti_replay_window_rejects_too_old_and_ignores_unauthenticated_forgeries() {
+    let key_bytes = [0x88u8; 32];
+    let iv = [0x22u8; 12];
+    let mut sealer = AeadSealer::new(SecretKey::new(key_bytes), SecretKeyBytes::new(iv));
+    let mut opener = AeadOpener::new(SecretKey::new(key_bytes), SecretKeyBytes::new(iv));
+
+    let mut frames = Vec::new();
+    for i in 0..70u64 {
+        let (ct, seq) = sealer.seal(b"win", &i.to_be_bytes()).unwrap();
+        assert_eq!(seq, i);
+        frames.push((seq, ct));
+    }
+
+    // إطار مزوّر برقم تسلسل مرتفع جدًا (10_000) يفشل المصادقة ولا يُزيح النافذة
+    assert_eq!(
+        opener.open(10_000, b"win", &frames[0].1).unwrap_err(),
+        AeadError::AuthenticationFailed
+    );
+    assert_eq!(opener.highest_seq(), None);
+
+    // قبول الإطار 65 يُثبّت النافذة عند [2..=65]
+    assert_eq!(
+        opener.open(65, b"win", &frames[65].1).unwrap().as_slice(),
+        &65u64.to_be_bytes()
+    );
+    assert_eq!(opener.highest_seq(), Some(65));
+
+    // الإطار 1 خارج نافذة 64 بت (delta = 64) -> ReplayDetected
+    assert_eq!(
+        opener.open(1, b"win", &frames[1].1).unwrap_err(),
+        AeadError::ReplayDetected
+    );
+    // الإطار 2 عند حافة النافذة بالضبط (delta = 63) -> يُقبل مرة واحدة ثم يُرفض
+    assert_eq!(
+        opener.open(2, b"win", &frames[2].1).unwrap().as_slice(),
+        &2u64.to_be_bytes()
+    );
+    assert_eq!(
+        opener.open(2, b"win", &frames[2].1).unwrap_err(),
+        AeadError::ReplayDetected
+    );
+}

@@ -1,0 +1,217 @@
+use super::ModernAuthError;
+use std::collections::HashMap;
+use std::fmt;
+
+// ============================================================================
+// التمرين 2 (درس 6.1ب): مدقّق WebAuthn / Passkeys (WebAuthnVerifier)
+// ============================================================================
+
+/// علم وجود المستخدم (`UP`, Bit 0).
+pub const FLAG_UP: u8 = 0x01;
+
+/// علم التحقق البيومتري/PIN من المستخدم (`UV`, Bit 2).
+pub const FLAG_UV: u8 = 0x04;
+
+/// سجل مفتاح `WebAuthn` مخزَّن لدى الخادم.
+///
+/// الحقول خاصة لمنع تجاوز ثوابت التسجيل أو تعديل حالة التجميد خارج [`WebAuthnVerifier`]:
+///
+/// ```compile_fail,E0451
+/// use ex_06_web_security::modern_auth::StoredPasskey;
+///
+/// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة
+/// let _forged = StoredPasskey {
+///     owner_user_id: 7,
+///     last_sign_count: 0,
+///     is_synced_passkey: false,
+///     frozen: false,
+/// };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPasskey {
+    owner_user_id: u64,
+    last_sign_count: u32,
+    is_synced_passkey: bool,
+    frozen: bool,
+}
+
+impl StoredPasskey {
+    /// ينشئ سجل مفتاح `WebAuthn` جديدًا غير مجمَّد (`frozen == false`).
+    pub const fn new(owner_user_id: u64, last_sign_count: u32, is_synced_passkey: bool) -> Self {
+        Self {
+            owner_user_id,
+            last_sign_count,
+            is_synced_passkey,
+            frozen: false,
+        }
+    }
+
+    /// يعيد معرّف المستخدم المالك للمفتاح.
+    pub const fn owner_user_id(&self) -> u64 {
+        self.owner_user_id
+    }
+
+    /// يعيد آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
+    pub const fn last_sign_count(&self) -> u32 {
+        self.last_sign_count
+    }
+
+    /// يعيد `true` إذا كان المفتاح `Passkey` متزامنًا سحابيًا.
+    pub const fn is_synced_passkey(&self) -> bool {
+        self.is_synced_passkey
+    }
+
+    /// يعيد `true` إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
+    pub const fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+}
+
+/// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `require_uv`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AssertionInput<'a> {
+    pub claimed_user_id: u64,
+    pub credential_id: &'a str,
+    pub origin: &'a str,
+    pub rp_id_hash: [u8; 32],
+    pub challenge: &'a str,
+    pub flags: u8,
+    pub sign_count: u32,
+}
+
+impl fmt::Debug for AssertionInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssertionInput")
+            .field("claimed_user_id", &self.claimed_user_id)
+            .field("credential_id", &self.credential_id)
+            .field("origin", &self.origin)
+            .field("rp_id_hash", &"[REDACTED]")
+            .field("challenge", &"[REDACTED]")
+            .field("flags", &self.flags)
+            .field("sign_count", &self.sign_count)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingChallenge {
+    #[allow(dead_code)]
+    expected_user_id: u64,
+    #[allow(dead_code)]
+    require_uv: bool,
+}
+
+/// مدقّق تأكيدات `WebAuthn` / `Passkeys`.
+pub struct WebAuthnVerifier {
+    #[allow(dead_code)]
+    expected_origin: String,
+    #[allow(dead_code)]
+    expected_rp_id_hash: [u8; 32],
+    #[allow(dead_code)]
+    pending_challenges: HashMap<String, PendingChallenge>,
+    #[allow(dead_code)]
+    credentials: HashMap<String, StoredPasskey>,
+}
+
+impl fmt::Debug for WebAuthnVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebAuthnVerifier")
+            .field("expected_origin", &self.expected_origin)
+            .field("expected_rp_id_hash", &"[REDACTED]")
+            .field("pending_challenges", &"[REDACTED]")
+            .field("pending_challenges_count", &self.pending_challenges.len())
+            .field("credentials_count", &self.credentials.len())
+            .finish()
+    }
+}
+
+impl WebAuthnVerifier {
+    /// ينشئ مدقّق `WebAuthn` لأصل وتجزئة `rpIdHash` محدَّدين.
+    pub fn new(expected_origin: impl Into<String>, expected_rp_id_hash: [u8; 32]) -> Self {
+        Self {
+            expected_origin: expected_origin.into(),
+            expected_rp_id_hash,
+            pending_challenges: HashMap::new(),
+            credentials: HashMap::new(),
+        }
+    }
+
+    /// يسجّل مفتاحًا مربوطًا بمالكه؛ ارفض المعرّف الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateCredential`).
+    pub fn register_credential(
+        &mut self,
+        _cred_id: impl Into<String>,
+        _key: StoredPasskey,
+    ) -> Result<(), ModernAuthError> {
+        todo!("أكمل register_credential وفق المواصفة")
+    }
+
+    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة `require_uv`.
+    /// ارفض التحدّي الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`).
+    pub fn issue_challenge(
+        &mut self,
+        _challenge: impl Into<String>,
+        _expected_user_id: u64,
+        _require_uv: bool,
+    ) -> Result<(), ModernAuthError> {
+        todo!("أكمل issue_challenge وفق المواصفة")
+    }
+
+    /// يعيد عدّاد التوقيعات المخزَّن حاليًا لمفتاح معيّن.
+    pub fn stored_sign_count(&self, cred_id: &str) -> Option<u32> {
+        self.credentials.get(cred_id).map(|k| k.last_sign_count)
+    }
+
+    /// يعيد ما إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
+    pub fn is_credential_frozen(&self, cred_id: &str) -> Option<bool> {
+        self.credentials.get(cred_id).map(|k| k.frozen)
+    }
+
+    /// يتحقق من تأكيد `WebAuthn` بالترتيب:
+    /// 1. استهلاك التحدّي لمرة واحدة أولًا (`UnknownOrReplayedChallenge`) حتى يُستهلك عند الفشل.
+    /// 2. مطابقة حرفية لـ `origin` (`OriginMismatch`) ومقارنة ثابتة الزمن لـ `rp_id_hash` (`RpIdHashMismatch`).
+    /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند اشتراطه في سياسة الخادم (`UserVerificationRequired`).
+    /// 4. تطابق `claimed_user_id` مع المستخدم المرتبط بالتحدّي (`CredentialOwnerMismatch`)، ووجود `credential_id` (`UnknownCredential`)،
+    ///    وعدم تجميد المفتاح (`CredentialFrozen`)، وتطابق مالك المفتاح (`CredentialOwnerMismatch`).
+    /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط للمفاتيح المتزامنة (`is_synced_passkey == true`)،
+    ///    وإلا عند عدم تقدّم العدّاد جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
+    pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+        todo!("أكمل verify_assertion وفق المواصفة")
+    }
+}
+
+// ============================================================================
+// التمرين 3 (درس 6.1ب): حارس منع إعادة استخدام TOTP (TotpReplayGuard)
+// ============================================================================
+
+/// حارس يمنع إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أي نافذة أقدم لكل مستخدم،
+/// ويفرض حدود انحراف زمني مشبَعة حول `current_step` لمنع قفل الحساب بقيم مثل `u64::MAX`.
+#[derive(Debug, Default)]
+pub struct TotpReplayGuard {
+    #[allow(dead_code)]
+    last_accepted_step: HashMap<u64, u64>,
+}
+
+impl TotpReplayGuard {
+    /// ينشئ حارسًا جديدًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يعيد آخر خطوة زمنية مقبولة للمستخدم إن وجدت.
+    pub fn last_accepted_step(&self, user_id: u64) -> Option<u64> {
+        self.last_accepted_step.get(&user_id).copied()
+    }
+
+    /// يقبل `time_step` فقط إذا كان ضمن نافذة الانحراف `[current_step - max_skew, current_step + max_skew]`
+    /// بحساب مشبَع يمنع الفيض (وإلا [`ModernAuthError::TotpStepOutOfWindow`] دون تعديل الحالة)
+    /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم (وإلا [`ModernAuthError::TotpReplayDetected`]).
+    pub fn accept_step(
+        &mut self,
+        _user_id: u64,
+        _time_step: u64,
+        _current_step: u64,
+        _max_skew: u64,
+    ) -> Result<(), ModernAuthError> {
+        todo!("أكمل TotpReplayGuard::accept_step وفق المواصفة")
+    }
+}

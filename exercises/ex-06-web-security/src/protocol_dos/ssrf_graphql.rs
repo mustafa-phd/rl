@@ -1,0 +1,229 @@
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::Mutex;
+
+// ============================================================================
+// التمرين 1 (درس 6.5): حارس SSRF (بما يشمل IMDS و IPv4-mapped IPv6)
+// ============================================================================
+
+/// أعد `true` فقط إذا كان عنوان `IpAddr` عامًا وآمنًا لطلبات الخادم الصادرة (منع SSRF).
+///
+/// يجب رفض (`false`):
+/// - IPv4: العنوان الحلقي (`127.0.0.0/8`)، الخاص RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)،
+///   المحلي للوصلة / سحابة IMDS (`169.254.0.0/16` بما فيها `169.254.169.254`)،
+///   المشترك CGNAT (`100.64.0.0/10`)، غير المحدد / هذه الشبكة (`0.0.0.0/8`)، البث (`255.255.255.255`)،
+///   المتعدد (`224.0.0.0/4`)، التوثيق (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`)،
+///   بروتوكول IETF (`192.0.0.0/24`)، القياس المرجعي (`198.18.0.0/15`)، والمحجوز (`240.0.0.0/4`).
+/// - IPv6:
+///   - فكّ أولًا عناوين **IPv4-mapped IPv6** (`::ffff:169.254.169.254`، `::ffff:127.0.0.1`،
+///     و `::ffff:93.184.216.34`) وطبّق عليها قواعد IPv4
+///     (تُرفض العناوين الخاصة/المحجوزة وتُقبل العامة مثل `::ffff:93.184.216.34`).
+///   - استخدم قائمة سماح **Global Unicast** (`2000::/3`)
+///     بحيث تُرفض جميع النطاقات غير العالمية تلقائيًا (`::1`، `::`، ULA `fc00::/7`،
+///     المحلي للوصلة `fe80::/10`، المحلي للموقع `fec0::/10`، المتعدد `ff00::/8`،
+///     التجاهل `100::/64`، NAT64 `64:ff9b::/96` و `64:ff9b:1::/48`، IPv4-compatible `::/96`،
+///     و **SIIT** `::ffff:0:0/96` مثل `::ffff:0:169.254.169.254`).
+///   - استثنِ النطاقات الفرعية المحجوزة داخل `2000::/3`:
+///     Teredo (`2001::/32`)، القياس المرجعي (`2001:2::/48`)، ORCHID/ORCHIDv2
+///     (`2001:10::/28` و `2001:20::/28`)، التوثيق (`2001:db8::/32` و `3fff::/20`)، و 6to4 (`2002::/16`).
+pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
+    todo!("أكمل is_safe_ssrf_ip وفق المواصفة")
+}
+
+// ============================================================================
+// التمرين 2 (درس 6.5ج): حارس Open Redirect
+// ============================================================================
+
+/// تحقق من أن هدف إعادة التوجيه مسار نسبي آمن أو رابط `https://` لمضيف في قائمة السماح.
+///
+/// القواعد المطلوبة:
+/// - ارفض (`false`) الهدف الفارغ، أو المحتوي على أحرف تحكم/مسافات، أو المحتوي على `\`.
+/// - **لماذا نرفض `%5c` و `%5C` وبادئة `/%2f` (مع السماح بـ `%2F` داخل قيم الاستعلام مثل `next=%2Fhome`)؟**
+///   وفق معيار **WHATWG URL Standard** تطبّع المتصفحات الشرطة المائلة العكسية `\` إلى `/` في مخططات الويب الخاصة
+///   (`http`/`https`)، فإذا فكّ وكيل أو إطار عمل الترميز لاحقًا يتحول `/%5cevil.com` إلى `/\evil.com` ثم `//evil.com`
+///   كما تتحول بادئة `/%2f` إلى `//` (إعادة توجيه مفتوحة!)، بينما يبقى `%2F` داخل قيم الاستعلام آمنًا بعد اجتياز فحص البادئة.
+/// - لذلك: فكّ الترميز النسبي `%XX` بشكل تكراري محدود (حتى 4 جولات مع رفض أي `%` مشوّه أو UTF-8 غير صالح،
+///   وفشل مغلق بـ `false` إذا بقي `%XX` قابلًا للفك بعد 4 جولات مثل الترميز ذي 5 طبقات `/%2525252561`)
+///   وافحص كل طبقة مفكّكة؛ ارفض إن ظهرت `\` أو أحرف تحكم ASCII أو Unicode (`char::is_control()`) أو أي
+///   مسافة بيضاء Unicode غير المسافة العادية `' '` (`c.is_whitespace() && c != ' '`) — بما في ذلك
+///   `%C2%85` (NEL U+0085) و `%C2%A0` (NBSP U+00A0) و `%E2%80%A8` (Line Separator U+2028) — أو بادئة `//`
+///   أو مسافة مباشرةً بعد `/` (مثال مرفوض: `//evil.com`، `/\evil.com`، `/%5cevil.com`، `/%5Cevil.com`،
+///   `/%2f%2fevil.com`، `/%255cevil.com`، `/%252f%252fevil.com`، `/%C2%85/evil.com`، `/%C2%A0/evil.com`، و`/%E2%80%A8/evil.com`).
+/// - إذا بدأ بـ `/`: اقبل فقط إذا نجح في فحوصات البادئة والترميز أعلاه.
+/// - خلاف ذلك: اقبل فقط إذا بدأ بـ `"https://"`، ولم يحتوِ على `@` خامًا في أي موضع من الهدف
+///   (بما في ذلك سلاسل الاستعلام مثل `https://app.example.com?@evil.com`) أو مشفّرًا في السلطة (`%40`)،
+///   وبعد استخراج السلطة قبل أول `/` أو `?` أو `#` حلّل المضيف والمنفذ الاختياري كالتالي:
+///   - **عناوين IPv6 الحرفية بين قوسين مربعين** (`[host]` أو `[host]:443`): إذا بدأت السلطة بـ `[`،
+///     ابحث عن `]` المطابق وتحقق من أن النص داخله عنوان `std::net::Ipv6Addr` صالح، واعتبر `[...]`
+///     اسم المضيف (مطابقًا لأحد المضيفين في `allowed_hosts` دون حساسية لحالة الأحرف)؛ وما بعد `]`
+///     يجب أن يكون فارغًا أو `:<port>` حيث `<port>` هو `443` فقط (فارفض `[::1` غير المغلق،
+///     و`[not-ipv6]`، وأي نص زائد بعد `]` مثل `https://[::1]extra/home`، والمنافذ غير `443` مثل `[::1]:8080`).
+///   - **المضيفون غير المحصورين بأقواس**: افصل المنفذ الاختياري بعد أول `:` (وبذلك يُرفض IPv6 غير
+///     المحصور مثل `https://::1/home`)، وتحقق من مطابقة المضيف لـ `allowed_hosts` (دون حساسية لحالة الأحرف)،
+///     وأن يكون المنفذ الاختياري عددًا عشريًا قياسيًا `443` فقط
+///     (قائمة سماح منافذ HTTPS في `1..=65535` مع رفض الأصفار البادئة وإشارات `+`/`-` مثل `:0443` و`:00080` و`:+443`).
+/// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير المسموحة (`:80`, `:8080`, `:8443`).
+pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
+    todo!("أكمل validate_safe_redirect وفق المواصفة")
+}
+
+// ============================================================================
+// التمرين 3 (درس 6.5ج): ميزانية استعلامات GraphQL (العمق والأسماء المستعارة)
+// ============================================================================
+
+/// أخطاء بروتوكول GraphQL والحجز المتكافئ.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolError {
+    /// تجاوز استعلام GraphQL الحد الأقصى لعمق التداخل.
+    GraphQlDepthExceeded { max_depth: usize },
+    /// تجاوز استعلام GraphQL الحد الأقصى لعدد الأسماء المستعارة (`alias: field`).
+    GraphQlAliasLimitExceeded { max_aliases: usize },
+    /// استعلام GraphQL غير متوازن الأقواس أو يحتوي على نص غير مغلق.
+    GraphQlMalformed,
+    /// مفتاح التكافؤ فارغ أو المبلغ يساوي صفرًا.
+    InvalidReservation,
+    /// إعادة استخدام نفس مفتاح التكافؤ بمبلغ مختلف.
+    IdempotencyConflict,
+    /// الرصيد المتبقي لا يكفي لتنفيذ الحجز.
+    LimitOverrun,
+    /// تسمّم قفل الحالة الداخلية (`Mutex` poisoned).
+    StatePoisoned,
+    /// مخالفة سياسة الذاكرة المخبأة (تسميم/خداع الكاش أو ترويسة `Cache-Control`/`Vary` غير صالحة).
+    CachePolicyViolation,
+}
+
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GraphQlDepthExceeded { max_depth } => {
+                write!(
+                    f,
+                    "GraphQL query exceeds maximum nesting depth ({max_depth})"
+                )
+            }
+            Self::GraphQlAliasLimitExceeded { max_aliases } => {
+                write!(
+                    f,
+                    "GraphQL query exceeds maximum alias count ({max_aliases})"
+                )
+            }
+            Self::GraphQlMalformed => f.write_str("GraphQL query is malformed"),
+            Self::InvalidReservation => {
+                f.write_str("reservation requires a non-empty idempotency key and amount > 0")
+            }
+            Self::IdempotencyConflict => {
+                f.write_str("idempotency key reused with a different amount")
+            }
+            Self::LimitOverrun => f.write_str("insufficient balance for reservation"),
+            Self::StatePoisoned => f.write_str("reservation state lock poisoned"),
+            Self::CachePolicyViolation => {
+                f.write_str("cache key or Cache-Control/Vary response policy violation")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+/// حدود ميزانية استعلامات `GraphQL` ضد التداخل العميق و `Alias Batching`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphQlLimits {
+    pub max_depth: usize,
+    pub max_aliases: usize,
+}
+
+/// ملخص قياسات استعلام `GraphQL` بعد الفحص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphQlStats {
+    pub max_depth_seen: usize,
+    pub aliases_seen: usize,
+}
+
+/// يفحص استعلام `GraphQL` للتحقق من عدم تجاوز عمق التداخل أو عدد الأسماء المستعارة (`alias: field`).
+///
+/// القواعد المطلوبة:
+/// - تجاهل التعليقات (`# ...` حتى نهاية السطر)، والسلاسل النصية (`"..."` مع الهروب `\"`)،
+///   والسلاسل الكتلية (`"""..."""` مع الهروب `\"""`).
+/// - تتبّع عمق الأقواس الهلالية `(...)` (وسائط الحقول):
+///   - داخل `(...)`: كل `{` يرفع عمق كائن الإدخال `input_obj_depth` ويجب ألا يتجاوز `limits.max_depth`.
+///   - خارج `(...)`: كل `{` يرفع عمق التحديد `depth` ويسجّل `max_depth_seen` ويجب ألا يتجاوز `limits.max_depth`.
+/// - احسب `:` كاسم مستعار (`aliases_seen`) فقط عندما يكون `depth > 0 && paren_depth == 0`
+///   (حتى لا تُحتسب وسائط الحقول مثل `user(id: 1)` كأسماء مستعارة)، وارفض عند تجاوز `limits.max_aliases`.
+/// - ارفض بـ [`ProtocolError::GraphQlMalformed`] عند عدم توازن `{}` أو `()` أو بقاء سلسلة غير مغلقة.
+pub fn check_graphql_budget(
+    _query: &str,
+    _limits: GraphQlLimits,
+) -> Result<GraphQlStats, ProtocolError> {
+    todo!("أكمل check_graphql_budget وفق المواصفة")
+}
+
+// ============================================================================
+// التمرين 4 (درس 6.5ب): حارس الحجز الذرّي المتكافئ (IdempotentReservationGuard)
+// ============================================================================
+
+/// نتيجة عملية الحجز الذرّي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReservationOutcome {
+    /// تم خصم المبلغ للمرة الأولى.
+    Reserved { remaining: u64 },
+    /// أُعيد الطلب بنفس مفتاح التكافؤ والمبلغ دون خصم مزدوج.
+    Replayed { remaining: u64 },
+}
+
+#[derive(Debug)]
+struct GuardState {
+    #[allow(dead_code)]
+    remaining: u64,
+    #[allow(dead_code)]
+    max_keys: usize,
+    #[allow(dead_code)]
+    seen_keys: HashMap<String, u64>,
+    #[allow(dead_code)]
+    key_order: VecDeque<String>,
+}
+
+/// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (`Limit Overrun`) وسباقات التزامن (`Single-Packet Race`).
+///
+/// القواعد المطلوبة:
+/// - `reserve` يرفض بـ [`ProtocolError::InvalidReservation`] إذا كان `idempotency_key` فارغًا أو `amount == 0`.
+/// - إذا سبق رؤية `idempotency_key`:
+///   - بنفس المبلغ -> أعد `Ok(ReservationOutcome::Replayed { remaining })` دون خصم جديد.
+///   - بمبلغ مختلف -> أعد `Err(ProtocolError::IdempotencyConflict)`.
+/// - إذا كان `amount > remaining` -> أعد `Err(ProtocolError::LimitOverrun)`.
+/// - التزم بسقف `max_keys` (الحد الأدنى 1) عبر إخراج أقدم مفتاح من `key_order` عند الامتلاء لمنع نمو الذاكرة بلا حد.
+/// - **قيد FIFO في الإنتاج:** إخلاء المفاتيح القديمة عند امتلاء `max_keys` قد يسمح بخصم مزدوج عند
+///   إعادة محاولة متأخرة؛ في الإنتاج يجب حفظ مفاتيح التكافؤ في قاعدة بيانات بقيد `UNIQUE` مع `TTL`
+///   أطول من نافذة إعادة المحاولة للعميل.
+#[derive(Debug)]
+pub struct IdempotentReservationGuard {
+    #[allow(dead_code)]
+    state: Mutex<GuardState>,
+}
+
+impl IdempotentReservationGuard {
+    /// ينشئ حارسًا برصيد أولي وسقف افتراضي (`10_000`) لعدد مفاتيح التكافؤ المخزَّنة.
+    pub fn new(_initial_balance: u64) -> Self {
+        todo!("أكمل IdempotentReservationGuard::new وفق المواصفة")
+    }
+
+    /// ينشئ حارسًا برصيد أولي وسقف صريح (`>= 1`) لعدد المفاتيح المخزَّنة.
+    pub fn with_max_keys(_initial_balance: u64, _max_keys: usize) -> Self {
+        todo!("أكمل IdempotentReservationGuard::with_max_keys وفق المواصفة")
+    }
+
+    /// يحجز مبلغًا بشكل ذرّي مع ضمان التكافؤ ومنع الخصم المزدوج وتجاوز الحد.
+    pub fn reserve(
+        &self,
+        _idempotency_key: &str,
+        _amount: u64,
+    ) -> Result<ReservationOutcome, ProtocolError> {
+        todo!("أكمل IdempotentReservationGuard::reserve وفق المواصفة")
+    }
+
+    /// يعيد الرصيد المتبقي الحالي.
+    pub fn remaining(&self) -> Result<u64, ProtocolError> {
+        todo!("أكمل IdempotentReservationGuard::remaining وفق المواصفة")
+    }
+}
