@@ -18,6 +18,7 @@ members = [
     "level-10-nostd",
     "level-11-security",
     "level-12-verification",
+    "authority-primitives",
     "graphql-guard-primitives",
     "rl-alloc-counter",
     "rl-test-utils",

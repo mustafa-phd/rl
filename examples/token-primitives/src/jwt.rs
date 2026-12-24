@@ -21,11 +21,10 @@ use crate::{
     CtDigest32, Hs256Key, PrimitiveError, SecretString, base64url_decode, base64url_decode_fixed,
     base64url_decode_into, base64url_encode_into, base64url_encoded_len, compute_hs256_mac,
 };
+use authority_primitives::{AuthorityHost, HttpsUrl, ValidatedAuthority};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt;
-use std::net::Ipv6Addr;
-use std::str::FromStr;
 use zeroize::Zeroizing;
 
 /// السقف الأقصى الافتراضي الموحّد لهامش انحراف الساعة في التحقق من `JWT`/`OIDC` (30 ثانية).
@@ -1094,57 +1093,18 @@ pub fn validate_safe_kid(kid: &str) -> Result<(), JwtError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuthorityHost<'a> {
-    Name(&'a str),
-    Ipv6(Ipv6Addr),
-}
-
-impl AuthorityHost<'_> {
-    fn matches(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Name(a), Self::Name(b)) => a.eq_ignore_ascii_case(b),
-            (Self::Ipv6(a), Self::Ipv6(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-fn parse_https_url_authority(url: &str) -> Option<(AuthorityHost<'_>, u16)> {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return None;
-    }
-    let rest = url.strip_prefix("https://")?;
-    if rest.is_empty() || rest.contains('@') || rest.contains('\\') {
-        return None;
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    parse_authority_host(authority)
-}
-
-fn parse_bare_allowlist_host(host: &str) -> Option<AuthorityHost<'_>> {
-    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return Ipv6Addr::from_str(inner).ok().map(AuthorityHost::Ipv6);
-    }
-    if host.is_empty() || host.contains([':', '[', ']', '@']) {
-        return None;
-    }
-    Some(AuthorityHost::Name(host))
-}
-
 /// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم ومنفذه المسموح
 /// دون تهريب `authority`:
 /// - قيد المضيف فقط (`"auth.example.com"` أو `"[2001:db8::1]"`) يطابق المنفذ `443` فقط (ضمنيًا أو `:443`).
 /// - قيد `host:port` الصريح (`"auth.example.com:8443"` أو `"[2001:db8::1]:8443"`) يطابق ذلك المضيف وذلك المنفذ حصرًا.
 /// - تُقارن عناوين IPv6 المحصورة بأقواس مربعة (`RFC 3986`) بصورتها القياسية، وتُرفض المنافذ الصفرية أو ذات الأصفار البادئة مثل `:000443`.
 pub fn is_allowed_https_url(url: &str, allowed_hosts: &[impl AsRef<str>]) -> bool {
-    let Some((host, port)) = parse_https_url_authority(url) else {
+    let Ok(parsed_url) = ValidatedAuthority::<HttpsUrl>::parse_url(url) else {
         return false;
     };
     allowed_hosts.iter().any(|entry| {
-        parse_authority_host(entry.as_ref()).is_some_and(|(allowed_host, allowed_port)| {
-            allowed_host.matches(host) && allowed_port == port
-        })
+        ValidatedAuthority::<HttpsUrl>::parse_authority(entry.as_ref())
+            .is_ok_and(|allowed| allowed == parsed_url)
     })
 }
 
@@ -1155,57 +1115,22 @@ pub fn is_allowed_https_url_with_ports(
     allowed_hosts: &[impl AsRef<str>],
     allowed_ports: &[u16],
 ) -> bool {
-    let Some((host, port)) = parse_https_url_authority(url) else {
+    let Ok(parsed_url) = ValidatedAuthority::<HttpsUrl>::parse_url(url) else {
         return false;
     };
+    let port = parsed_url.port();
     if !allowed_ports.iter().any(|&p| p != 0 && p == port) {
         return false;
     }
     allowed_hosts.iter().any(|entry| {
-        parse_bare_allowlist_host(entry.as_ref())
-            .is_some_and(|allowed_host| allowed_host.matches(host))
+        AuthorityHost::parse_bare(entry.as_ref())
+            .is_ok_and(|allowed_host| allowed_host == parsed_url.host())
     })
 }
 
 /// يحلّل رقم منفذ TCP/HTTP صارم (`1..=65535`) دون أصفار بادئة أو إشارات أو محارف غير رقمية.
 pub fn parse_strict_port(port_str: &str) -> Option<u16> {
-    if port_str.is_empty()
-        || port_str.starts_with('0')
-        || !port_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let port: u16 = port_str.parse().ok()?;
-    (port > 0).then_some(port)
-}
-
-fn parse_authority_host(authority: &str) -> Option<(AuthorityHost<'_>, u16)> {
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let (addr_str, rest) = after_open.split_once(']')?;
-        let ipv6 = Ipv6Addr::from_str(addr_str).ok()?;
-        let port = if rest.is_empty() {
-            443
-        } else {
-            let port_str = rest.strip_prefix(':')?;
-            parse_strict_port(port_str)?
-        };
-        return Some((AuthorityHost::Ipv6(ipv6), port));
-    }
-    if authority.contains('[') || authority.contains(']') {
-        return None;
-    }
-    if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty() {
-            return None;
-        }
-        let port = parse_strict_port(port_str)?;
-        Some((AuthorityHost::Name(host), port))
-    } else {
-        Some((AuthorityHost::Name(authority), 443))
-    }
+    authority_primitives::parse_strict_port(port_str)
 }
 
 /// يطبّع قيمة `typ` وفق RFC 7515 §4.1.9 و RFC 9068 §§2.1/4 بإزالة بادئة `application/`
@@ -2679,6 +2604,42 @@ mod tests {
             &["auth.example.com:8443"],
             &[8443]
         ));
+
+        // Canonical IPv6 matching ([2001:db8::01] == [2001:db8::1])
+        assert!(is_allowed_https_url(
+            "https://[2001:db8::01]/jwks.json",
+            &["[2001:db8::1]"]
+        ));
+        assert!(is_allowed_https_url_with_ports(
+            "https://[2001:db8::01]:8443/jwks.json",
+            &["[2001:db8::1]"],
+            &[8443]
+        ));
+
+        // RFC 1035 DNS label and stray bracket rejection even when echoed in allowlist
+        let overlong_label = "a".repeat(64);
+        let bad_dns_hosts = [
+            "-bad.example.com",
+            "bad-.example.com",
+            "a..example.com",
+            ".example.com",
+            "example.com.",
+            "bad_label.example.com",
+            "auth[1].example.com",
+            "auth.example.com]",
+            &overlong_label,
+        ];
+        for bad_host in bad_dns_hosts {
+            let url = format!("https://{bad_host}/jwks.json");
+            assert!(
+                !is_allowed_https_url(&url, &[bad_host]),
+                "expected invalid DNS/bracket host to be rejected: {bad_host}"
+            );
+            assert!(
+                !is_allowed_https_url_with_ports(&url, &[bad_host], &[443]),
+                "expected invalid DNS/bracket host to be rejected with ports: {bad_host}"
+            );
+        }
     }
 
     #[test]

@@ -1,8 +1,7 @@
 //! إنفاذ ثوابت RFC 9112/9113 ضد تهريب طلبات HTTP (`CL.TE`، `TE.CL`، `TE.TE`، و`H2.CL`/`H2.TE`).
 
-use std::net::Ipv6Addr;
+use authority_primitives::{HostHeader, ValidatedAuthority};
 use thiserror::Error;
-use token_primitives::parse_strict_port;
 
 /// أخطاء تأطير HTTP وتهريب الطلبات (`RFC 9112` / `RFC 9113`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -27,71 +26,6 @@ pub(super) fn is_valid_http_token_byte(b: u8) -> bool {
         b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
             | b'`' | b'|' | b'~' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z'
     )
-}
-
-/// يتحقق من أن قيمة ترويسة `Host` مطابقة لصيغة RFC 9110 `uri-host [ ":" port ]`
-/// (يرفض المسافات، و`@` userinfo، والشرطات المائلة، والمنافذ غير الصالحة).
-fn is_valid_http_host_header(val: &str) -> bool {
-    if val.is_empty()
-        || !val.is_ascii()
-        || val.bytes().any(|b| {
-            b.is_ascii_control()
-                || b.is_ascii_whitespace()
-                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
-        })
-    {
-        return false;
-    }
-
-    if val.starts_with('[') {
-        let Some(close) = val.find(']') else {
-            return false;
-        };
-        let ipv6_str = &val[1..close];
-        if ipv6_str.parse::<Ipv6Addr>().is_err() {
-            return false;
-        }
-        let rest = &val[close + 1..];
-        if rest.is_empty() {
-            return true;
-        }
-        let Some(port_str) = rest.strip_prefix(':') else {
-            return false;
-        };
-        return is_valid_http_port(port_str);
-    }
-
-    let host = if let Some((h, port_str)) = val.split_once(':') {
-        if !is_valid_http_port(port_str) {
-            return false;
-        }
-        h
-    } else {
-        val
-    };
-
-    if host.is_empty()
-        || host.len() > 253
-        || host.starts_with('.')
-        || host.ends_with('.')
-        || host.contains("..")
-    {
-        return false;
-    }
-
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
-}
-
-fn is_valid_http_port(port_str: &str) -> bool {
-    parse_strict_port(port_str).is_some()
 }
 
 /// يتحقق بصرامة RFC 9112 من كتلة ترويسات HTTP/1.1 الخام لصدّ هجمات تهريب الطلبات:
@@ -166,7 +100,7 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingErro
 
         if name.eq_ignore_ascii_case("host") {
             host_count += 1;
-            if host_count > 1 || !is_valid_http_host_header(val) {
+            if host_count > 1 || ValidatedAuthority::<HostHeader>::parse(val).is_err() {
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
         } else if name.eq_ignore_ascii_case("content-length") {
@@ -305,7 +239,7 @@ pub fn validate_h2_downgrade_headers(
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
             "host" => {
-                if host_seen || !is_valid_http_host_header(val) {
+                if host_seen || ValidatedAuthority::<HostHeader>::parse(val).is_err() {
                     return Err(SmugglingError::HttpSmugglingRejected);
                 }
                 host_seen = true;

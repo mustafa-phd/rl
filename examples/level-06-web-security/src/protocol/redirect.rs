@@ -1,9 +1,8 @@
 //! حارس Open Redirect لمنع إعادة التوجيه إلى مضيفين غير موثوقين أو ترميزات مزدوجة مشبوهة.
 
+use authority_primitives::{AuthorityHost, HttpsUrl, ValidatedAuthority};
 use std::borrow::Cow;
-use std::net::Ipv6Addr;
 use thiserror::Error;
-use token_primitives::parse_strict_port;
 
 use super::encoding::{
     MAX_PERCENT_DECODE_LAYERS, contains_forbidden_control_or_backslash, strict_percent_decode_once,
@@ -83,26 +82,21 @@ pub fn validate_safe_redirect_with_ports<'a>(
         return Ok(target);
     }
 
-    let Some(rest) = target.strip_prefix("https://") else {
+    let Ok(parsed) = ValidatedAuthority::<HttpsUrl>::parse_url(target) else {
         return Err(RedirectError::UnsafeRedirect);
     };
-    if rest.is_empty() || rest.contains('@') {
-        return Err(RedirectError::UnsafeRedirect);
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let Some((host, explicit_port)) = parse_authority_host_port(authority) else {
-        return Err(RedirectError::UnsafeRedirect);
-    };
-    let effective_port = explicit_port.unwrap_or(443);
-    if !allowed_ports.contains(&effective_port) {
+    if !allowed_ports.contains(&parsed.port()) {
         return Err(RedirectError::UnsafeRedirect);
     }
     if !allowed_hosts
         .iter()
-        .any(|allowed| allowed.eq_ignore_ascii_case(host))
+        .any(|allowed| AuthorityHost::parse_bare(allowed).is_ok_and(|host| host == parsed.host()))
     {
         return Err(RedirectError::UnsafeRedirect);
     }
+    let Some(rest) = target.strip_prefix("https://") else {
+        return Err(RedirectError::UnsafeRedirect);
+    };
 
     // التحقق من عدم إخفاء `\` أو أحرف تحكم مشفّرة داخل المسار/الاستعلام بعد المضيف المسموح
     let mut current = Cow::Borrowed(rest);
@@ -131,32 +125,4 @@ pub fn validate_safe_redirect_with_ports<'a>(
         return Err(RedirectError::UnsafeRedirect);
     }
     Ok(target)
-}
-
-fn parse_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    if authority.starts_with('[') {
-        let close = authority.find(']')?;
-        let ipv6_str = &authority[1..close];
-        ipv6_str.parse::<Ipv6Addr>().ok()?;
-        let host = &authority[..=close];
-        let rest = &authority[close + 1..];
-        if rest.is_empty() {
-            return Some((host, None));
-        }
-        let port_str = rest.strip_prefix(':')?;
-        let port = parse_strict_port(port_str)?;
-        return Some((host, Some(port)));
-    }
-    if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty() {
-            return None;
-        }
-        let port = parse_strict_port(port_str)?;
-        Some((host, Some(port)))
-    } else {
-        Some((authority, None))
-    }
 }

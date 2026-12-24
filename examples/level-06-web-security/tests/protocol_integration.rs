@@ -1352,6 +1352,34 @@ fn open_redirect_enforces_port_allowlist() {
             "expected invalid/disallowed IPv6 redirect to be rejected: {bad_ipv6}"
         );
     }
+
+    // Canonical IPv6 matching ([2001:db8::01] == [2001:db8::1])
+    assert!(validate_safe_redirect("https://[2001:db8::01]/home", &ipv6_allowed).is_ok());
+    assert!(
+        validate_safe_redirect(
+            "https://[2001:0db8:0000:0000:0000:0000:0000:0001]:443/home",
+            &ipv6_allowed
+        )
+        .is_ok()
+    );
+
+    // DNS label and stray bracket rejection even when echoed in allowlist
+    let overlong_label = "a".repeat(64);
+    for bad_host in [
+        "-bad.example.com",
+        "bad-.example.com",
+        "a..example.com",
+        "app[1].example.com",
+        "app.example.com]",
+        overlong_label.as_str(),
+    ] {
+        let target = format!("https://{bad_host}/home");
+        assert_eq!(
+            validate_safe_redirect(&target, &[bad_host]),
+            Err(RedirectError::UnsafeRedirect),
+            "expected invalid DNS/bracket redirect to be rejected: {target}"
+        );
+    }
 }
 
 #[test]
@@ -1467,9 +1495,14 @@ fn http1_and_h2_reject_malformed_host_headers_and_redirect_blocks_unicode_contro
         "app.example.com/path",
         "-bad.example.com",
         "bad-.example.com",
+        "a..example.com",
+        "app[1].example.com",
+        "app.example.com]",
         "[not-ipv6]",
         "[::1]:0",
         "[::1]extra",
+        "[::1]]",
+        "[[::1]]",
     ] {
         let raw = format!("GET / HTTP/1.1\r\nHost: {bad_host}\r\n\r\n");
         assert_eq!(
