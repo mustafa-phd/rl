@@ -16,7 +16,7 @@
 
 use crate::{
     Artifact, CgroupError, CgroupV2, IsolationPolicy, PolicyViolation, ProvenanceError,
-    SlsaAttestation, VtableHeader,
+    SlsaAttestation, Unvalidated, VtableHeader,
 };
 
 mod sealed {
@@ -105,7 +105,7 @@ pub enum GateError {
     /// ترويسة `W3C traceparent` أو معرّف المقطع الفرعي غير صالح.
     InvalidTraceContext,
     /// مخالفة سياسة عزل Linux أو استدعاء نظام غير مصرَّح به.
-    Isolation(PolicyViolation),
+    Isolation(PolicyViolation<'static>),
     /// رفض حجز الموارد في `Cgroups v2` (مع ضمان التراجع الذرّي).
     Cgroup(CgroupError),
     /// رمز التفويض العابر لا يطابق البصمة المثبّتة.
@@ -135,7 +135,7 @@ pub struct DispatchReceipt {
 /// let policy = IsolationPolicy::hardened_default();
 /// let mut cg = CgroupV2::new(65_536, 16);
 /// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `admit` قبل اجتياز `attest`!
-/// let _ = gate.admit(&policy, &["read"], &mut cg, 1024, 1);
+/// let _ = gate.admit(policy, &["read"], &mut cg, 1024, 1);
 /// ```
 ///
 /// ```compile_fail,E0599
@@ -220,15 +220,16 @@ impl HardenedReleaseGate<Attested> {
     /// المرحلة 2 (`Attested -> Admitted`):
     ///
     /// الترتيب الإلزامي للتحقق:
-    /// 1. تحقّق من ضوابط `policy.validate_baseline()`؛ عند الفشل أعد `Err(GateError::Isolation(e))`.
-    /// 2. تحقّق من كل استدعاء نظام في `required_syscalls` عبر `policy.check_syscall`؛ عند رفض أي
-    ///    استدعاء أعد `Err(GateError::Isolation(e))` **دون تعديل `cgroup`**.
+    /// 1. استهلك `policy: IsolationPolicy<Unvalidated>` عبر `policy.validate_baseline()` للانتقال إلى
+    ///    `IsolationPolicy<Validated>`؛ عند الفشل أعد `Err(GateError::Isolation(e))`.
+    /// 2. تحقّق من كل استدعاء نظام في `required_syscalls` عبر `validated.check_syscall`؛ عند رفض أي
+    ///    استدعاء أعد `Err(GateError::Isolation(e.into_owned()))` **دون تعديل `cgroup`**.
     /// 3. احجز `(mem_kb, pids)` ذرّيًا في `cgroup` عبر `cgroup.try_admit`؛ عند الفشل أعد
     ///    `Err(GateError::Cgroup(e))`.
     /// 4. انقل `vtable` و `child_traceparent` مباشرةً من `self.state` إلى `Admitted`.
     pub fn admit(
         self,
-        _policy: &IsolationPolicy,
+        _policy: IsolationPolicy<Unvalidated>,
         _required_syscalls: &[&str],
         _cgroup: &mut CgroupV2,
         _mem_kb: u64,
@@ -276,6 +277,7 @@ impl HardenedReleaseGate<Admitted> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::borrow::Cow;
 
     fn valid_vtable_bytes(align: u64) -> [u8; 24] {
         let mut raw = [0u8; 24];
@@ -324,7 +326,7 @@ mod tests {
         let policy = IsolationPolicy::hardened_default();
         let mut cg = CgroupV2::new(65_536, 16);
         let admitted = attested
-            .admit(&policy, &["read", "write", "futex"], &mut cg, 4_096, 2)
+            .admit(policy, &["read", "write", "futex"], &mut cg, 4_096, 2)
             .expect("يجب أن ينجح القبول مع سياسة عزل سليمة");
         assert_eq!((cg.mem_used_kb(), cg.pids_used()), (4_096, 2));
 
@@ -445,11 +447,10 @@ mod tests {
 
         let mut cg = CgroupV2::new(8_192, 4);
 
-        let mut bad_policy = IsolationPolicy::hardened_default();
-        bad_policy.read_only_rootfs = false;
+        let bad_policy = IsolationPolicy::hardened_default().with_read_only_rootfs(false);
         assert_eq!(
             make_attested()
-                .admit(&bad_policy, &["read"], &mut cg, 1_024, 1)
+                .admit(bad_policy, &["read"], &mut cg, 1_024, 1)
                 .unwrap_err(),
             GateError::Isolation(PolicyViolation::WritableRootfs)
         );
@@ -458,15 +459,15 @@ mod tests {
         let good_policy = IsolationPolicy::hardened_default();
         assert_eq!(
             make_attested()
-                .admit(&good_policy, &["read", "ptrace"], &mut cg, 1_024, 1)
+                .admit(good_policy.clone(), &["read", "ptrace"], &mut cg, 1_024, 1)
                 .unwrap_err(),
-            GateError::Isolation(PolicyViolation::DeniedSyscall(String::from("ptrace")))
+            GateError::Isolation(PolicyViolation::DeniedSyscall(Cow::Borrowed("ptrace")))
         );
         assert_eq!((cg.mem_used_kb(), cg.pids_used()), (0, 0));
 
         assert_eq!(
             make_attested()
-                .admit(&good_policy, &["read"], &mut cg, 1_024, 5)
+                .admit(good_policy, &["read"], &mut cg, 1_024, 5)
                 .unwrap_err(),
             GateError::Cgroup(CgroupError::PidsLimitExceeded)
         );
@@ -490,7 +491,7 @@ mod tests {
                 "1122334455667788",
             )
             .unwrap()
-            .admit(&policy, &["read"], &mut cg, 2_048, 1)
+            .admit(policy, &["read"], &mut cg, 2_048, 1)
             .unwrap();
 
         let sign_bit = (isize::MAX as usize) + 1;
