@@ -365,8 +365,16 @@ fn use_tree_leaks_sealed(
             let now_matched = matched_mod || target_mods.iter().any(|m| p.ident == m.as_str());
             use_tree_leaks_sealed(&p.tree, target_mods, trait_name, now_matched)
         }
-        UseTree::Name(n) => n.ident == trait_name,
-        UseTree::Rename(r) => r.ident == trait_name,
+        UseTree::Name(n) => {
+            n.ident == trait_name
+                || target_mods.iter().any(|m| n.ident == m.as_str())
+                || (matched_mod && n.ident == "self")
+        }
+        UseTree::Rename(r) => {
+            r.ident == trait_name
+                || target_mods.iter().any(|m| r.ident == m.as_str())
+                || (matched_mod && r.ident == "self")
+        }
         UseTree::Glob(_) => matched_mod,
         UseTree::Group(g) => g
             .items

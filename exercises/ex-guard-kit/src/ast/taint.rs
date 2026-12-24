@@ -1,7 +1,7 @@
 //! فحص المقارنات قصيرة الدائرة على المعرّفات والمعاملات والأسرار بمحلّل تلوّث موحّد
 //! مع تتبّع النطاقات المتداخلة عبر `ScopeStack` بصفر نسخ للـ `Vec` وتراجع تلقائي O(1).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use syn::visit::{self, Visit};
@@ -9,7 +9,10 @@ use syn::{BinOp, Block, Expr, ExprCall, ExprField, ExprMethodCall, ExprPath, Mem
 
 use super::macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
 use super::walker::{AstEvent, ScopeStack, any_in_expr, expr_contains_ident};
-use super::{ParsedSource, collect_pat_idents, path_ends_with, unwrap_transparent_expr};
+use super::{
+    ParsedSource, collect_pat_idents, ident_matches_with_aliases, path_ends_with,
+    unwrap_transparent_expr,
+};
 
 const MAX_HELPER_DEPTH: usize = 16;
 
@@ -189,29 +192,91 @@ fn is_short_circuit_method_ident(ident: &proc_macro2::Ident) -> bool {
     SHORT_CIRCUIT_METHODS.iter().any(|&m| ident == m)
 }
 
-fn is_short_circuit_qualified_path(ep: &ExprPath) -> bool {
+fn unwrap_expr_and_single_tail_block(mut expr: &Expr) -> &Expr {
+    loop {
+        let next = unwrap_transparent_expr(expr);
+        if let Expr::Block(eb) = next
+            && eb.block.stmts.len() == 1
+            && let Some(Stmt::Expr(tail, None)) = eb.block.stmts.first()
+        {
+            expr = tail;
+            continue;
+        }
+        return next;
+    }
+}
+
+fn ident_matches_opt_aliases(
+    ident: &proc_macro2::Ident,
+    target: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    match aliases {
+        Some(map) => ident_matches_with_aliases(ident, target, map),
+        None => ident == target,
+    }
+}
+
+fn is_short_circuit_qualified_path_with_aliases(
+    ep: &ExprPath,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
     if SHORT_CIRCUIT_QUALIFIED_CALLS
         .iter()
         .any(|&(trait_name, method_name)| {
-            path_ends_with(&ep.path, &[trait_name, method_name])
+            let two_seg_match = ep.path.segments.len() >= 2 && {
+                let len = ep.path.segments.len();
+                ident_matches_opt_aliases(&ep.path.segments[len - 2].ident, trait_name, aliases)
+                    && ident_matches_opt_aliases(
+                        &ep.path.segments[len - 1].ident,
+                        method_name,
+                        aliases,
+                    )
+            };
+            two_seg_match
+                || path_ends_with(&ep.path, &[trait_name, method_name])
                 || (ep.qself.is_some()
                     && ep
                         .path
                         .segments
                         .last()
-                        .is_some_and(|s| s.ident == method_name)
-                    && ep.path.segments.iter().any(|s| s.ident == trait_name))
+                        .is_some_and(|s| ident_matches_opt_aliases(&s.ident, method_name, aliases))
+                    && ep
+                        .path
+                        .segments
+                        .iter()
+                        .any(|s| ident_matches_opt_aliases(&s.ident, trait_name, aliases)))
         })
     {
         return true;
     }
 
-    ep.qself.is_some()
-        && ep
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| is_short_circuit_method_ident(&s.ident))
+    if ep.qself.is_some()
+        && ep.path.segments.last().is_some_and(|s| {
+            SHORT_CIRCUIT_METHODS
+                .iter()
+                .any(|&m| ident_matches_opt_aliases(&s.ident, m, aliases))
+        })
+    {
+        return true;
+    }
+
+    if ep.qself.is_none()
+        && let Some(id) = ep.path.get_ident()
+        && let Some(map) = aliases
+        && map.contains_key(&id.to_string())
+        && SHORT_CIRCUIT_METHODS
+            .iter()
+            .any(|&m| ident_matches_with_aliases(id, m, map))
+    {
+        return true;
+    }
+
+    false
+}
+
+fn is_short_circuit_qualified_path(ep: &ExprPath) -> bool {
+    is_short_circuit_qualified_path_with_aliases(ep, None)
 }
 
 pub(super) fn expr_targets_ident(expr: &Expr, ident: &str, allow_field_access: bool) -> bool {
@@ -786,9 +851,13 @@ impl<'a> TaintAnalyzer<'a> {
         }
     }
 
-    fn expr_references_taint(&self, expr: &Expr, secret_locals: &TaintScope) -> bool {
+    fn expr_referenced_taint_kind(
+        &self,
+        expr: &Expr,
+        secret_locals: &TaintScope,
+    ) -> Option<TaintKind> {
         if let Expr::Let(el) = unwrap_transparent_expr(expr) {
-            return self.expr_references_taint(&el.expr, secret_locals);
+            return self.expr_referenced_taint_kind(&el.expr, secret_locals);
         }
         expr_referenced_taint(
             expr,
@@ -797,7 +866,34 @@ impl<'a> TaintAnalyzer<'a> {
             self.source_fields,
             self.safe_ct_calls,
         )
-        .is_some()
+    }
+
+    fn expr_references_taint(&self, expr: &Expr, secret_locals: &TaintScope) -> bool {
+        self.expr_referenced_taint_kind(expr, secret_locals)
+            .is_some()
+    }
+
+    fn use_aliases(&self) -> Option<&HashMap<String, Vec<String>>> {
+        self.file_source.map(ParsedSource::use_aliases)
+    }
+
+    fn expr_is_short_circuit_fn_target(
+        &self,
+        expr: &Expr,
+        short_circuit_fns: &ScopeStack<bool>,
+    ) -> bool {
+        let unwrapped = unwrap_expr_and_single_tail_block(expr);
+        let Expr::Path(ep) = unwrapped else {
+            return false;
+        };
+        if is_short_circuit_qualified_path_with_aliases(ep, self.use_aliases()) {
+            return true;
+        }
+        ep.qself.is_none()
+            && ep
+                .path
+                .get_ident()
+                .is_some_and(|id| short_circuit_fns.is_ident_active(id))
     }
 
     fn is_disallowed_taint(kind: Option<TaintKind>, loop_depth: usize) -> bool {
@@ -845,50 +941,32 @@ impl<'a> TaintAnalyzer<'a> {
         &self,
         ec: &ExprCall,
         secret_locals: &TaintScope,
+        short_circuit_fns: &ScopeStack<bool>,
         loop_depth: usize,
     ) -> bool {
-        let is_qualified_short_circuit = match ec.func.as_ref() {
-            Expr::Path(ep) => is_short_circuit_qualified_path(ep),
-            _ => false,
-        };
-        is_qualified_short_circuit
+        self.expr_is_short_circuit_fn_target(&ec.func, short_circuit_fns)
             && ec.args.iter().any(|arg| {
                 Self::is_disallowed_taint(self.classify_expr(arg, secret_locals), loop_depth)
             })
-    }
-
-    fn expr_direct_short_circuit(
-        &self,
-        expr: &Expr,
-        secret_locals: &TaintScope,
-        loop_depth: usize,
-    ) -> bool {
-        any_in_expr(expr, |ev| match ev {
-            AstEvent::ExprBinary(node) => {
-                self.binary_eq_hits_secret(node, secret_locals, loop_depth)
-            }
-            AstEvent::ExprMethodCall(mc) => {
-                self.method_call_hits_short_circuit(mc, secret_locals, loop_depth)
-            }
-            AstEvent::ExprCall(ec) => self.call_hits_short_circuit(ec, secret_locals, loop_depth),
-            _ => false,
-        })
     }
 
     fn macro_tokens_have_short_circuit(
         &self,
         tokens: &proc_macro2::TokenStream,
         secret_locals: &mut TaintScope,
+        short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
     ) -> bool {
         let mut macro_scope = secret_locals.push_scope();
+        let mut macro_fns = short_circuit_fns.push_scope();
         walk_macro_tokens(tokens, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
             let matched = match item {
                 MacroTokenItem::Expr(expr) => self.expr_has_short_circuit(
                     expr,
                     &mut macro_scope,
+                    &mut macro_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -896,6 +974,7 @@ impl<'a> TaintAnalyzer<'a> {
                 MacroTokenItem::Stmt(stmt) => self.stmt_has_short_circuit(
                     stmt,
                     &mut macro_scope,
+                    &mut macro_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -917,6 +996,7 @@ impl<'a> TaintAnalyzer<'a> {
         &self,
         item: &syn::Item,
         secret_locals: &mut TaintScope,
+        short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
@@ -924,6 +1004,7 @@ impl<'a> TaintAnalyzer<'a> {
         match item {
             syn::Item::Fn(item_fn) => {
                 let mut fn_scope = secret_locals.push_scope();
+                let mut fn_ptrs = short_circuit_fns.push_scope();
                 for input in &item_fn.sig.inputs {
                     match input {
                         syn::FnArg::Receiver(_) => {
@@ -942,6 +1023,7 @@ impl<'a> TaintAnalyzer<'a> {
                 self.block_has_short_circuit(
                     &item_fn.block,
                     &mut fn_scope,
+                    &mut fn_ptrs,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -952,6 +1034,7 @@ impl<'a> TaintAnalyzer<'a> {
                     match impl_item {
                         syn::ImplItem::Fn(method) => {
                             let mut fn_scope = secret_locals.push_scope();
+                            let mut fn_ptrs = short_circuit_fns.push_scope();
                             for input in &method.sig.inputs {
                                 match input {
                                     syn::FnArg::Receiver(_) => {
@@ -971,6 +1054,7 @@ impl<'a> TaintAnalyzer<'a> {
                             if self.block_has_short_circuit(
                                 &method.block,
                                 &mut fn_scope,
+                                &mut fn_ptrs,
                                 loop_depth,
                                 visited,
                                 helper_depth,
@@ -982,6 +1066,7 @@ impl<'a> TaintAnalyzer<'a> {
                             if self.macro_tokens_have_short_circuit(
                                 &m.mac.tokens,
                                 secret_locals,
+                                short_circuit_fns,
                                 loop_depth,
                                 visited,
                                 helper_depth,
@@ -1000,6 +1085,7 @@ impl<'a> TaintAnalyzer<'a> {
                         if self.item_has_short_circuit(
                             sub_item,
                             secret_locals,
+                            short_circuit_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1016,6 +1102,7 @@ impl<'a> TaintAnalyzer<'a> {
                         syn::TraitItem::Fn(method) => {
                             if let Some(default_block) = &method.default {
                                 let mut fn_scope = secret_locals.push_scope();
+                                let mut fn_ptrs = short_circuit_fns.push_scope();
                                 for input in &method.sig.inputs {
                                     match input {
                                         syn::FnArg::Receiver(_) => {
@@ -1037,6 +1124,7 @@ impl<'a> TaintAnalyzer<'a> {
                                 if self.block_has_short_circuit(
                                     default_block,
                                     &mut fn_scope,
+                                    &mut fn_ptrs,
                                     loop_depth,
                                     visited,
                                     helper_depth,
@@ -1049,6 +1137,7 @@ impl<'a> TaintAnalyzer<'a> {
                             if self.macro_tokens_have_short_circuit(
                                 &m.mac.tokens,
                                 secret_locals,
+                                short_circuit_fns,
                                 loop_depth,
                                 visited,
                                 helper_depth,
@@ -1064,6 +1153,7 @@ impl<'a> TaintAnalyzer<'a> {
             syn::Item::Macro(item_macro) => self.macro_tokens_have_short_circuit(
                 &item_macro.mac.tokens,
                 secret_locals,
+                short_circuit_fns,
                 loop_depth,
                 visited,
                 helper_depth,
@@ -1102,58 +1192,77 @@ impl<'a> TaintAnalyzer<'a> {
         if helper_depth >= MAX_HELPER_DEPTH {
             return false;
         }
-        if self.safe_ct_calls.contains(&callee_name) || self.source_calls.contains(&callee_name) {
-            return false;
-        }
         if !receiver_tainted && !arg_taints.iter().any(|&t| t) {
             return false;
         }
 
-        for helper_body in parsed.fn_bodies(callee_name) {
-            let block_id = std::ptr::from_ref(helper_body.block) as usize;
-            if !visited.insert(block_id) {
+        let mut candidate_names = vec![callee_name.to_owned()];
+        let mut alias_stack = vec![callee_name.to_owned()];
+        let mut seen_aliases = HashSet::new();
+        while let Some(cur) = alias_stack.pop() {
+            if !seen_aliases.insert(cur.clone()) || seen_aliases.len() > 32 {
                 continue;
             }
-            let mut helper_scope: TaintScope = ScopeStack::new();
-            if let Some(sig) = helper_body.sig {
-                let mut arg_idx = 0usize;
-                for input in &sig.inputs {
-                    match input {
-                        syn::FnArg::Receiver(_) => {
-                            let tainted = if receiver_tainted {
-                                true
-                            } else {
-                                let t = arg_taints.get(arg_idx).copied().unwrap_or(false);
-                                arg_idx += 1;
-                                t
-                            };
-                            if tainted {
-                                helper_scope.bind("self".to_string(), Some(TaintKind::SecretSlice));
+            if let Some(targets) = parsed.use_aliases().get(&cur) {
+                for next in targets {
+                    if !candidate_names.contains(next) {
+                        candidate_names.push(next.clone());
+                    }
+                    alias_stack.push(next.clone());
+                }
+            }
+        }
+
+        for candidate in &candidate_names {
+            for helper_body in parsed.fn_bodies(candidate) {
+                let block_id = std::ptr::from_ref(helper_body.block) as usize;
+                if !visited.insert(block_id) {
+                    continue;
+                }
+                let mut helper_scope: TaintScope = ScopeStack::new();
+                let mut helper_fns: ScopeStack<bool> = ScopeStack::new();
+                if let Some(sig) = helper_body.sig {
+                    let mut arg_idx = 0usize;
+                    for input in &sig.inputs {
+                        match input {
+                            syn::FnArg::Receiver(_) => {
+                                let tainted = if receiver_tainted {
+                                    true
+                                } else {
+                                    let t = arg_taints.get(arg_idx).copied().unwrap_or(false);
+                                    arg_idx += 1;
+                                    t
+                                };
+                                if tainted {
+                                    helper_scope
+                                        .bind("self".to_string(), Some(TaintKind::SecretSlice));
+                                }
                             }
-                        }
-                        syn::FnArg::Typed(pat_ty) => {
-                            let tainted = arg_taints.get(arg_idx).copied().unwrap_or(false);
-                            arg_idx += 1;
-                            bind_pat_taint(
-                                &mut helper_scope,
-                                &pat_ty.pat,
-                                tainted.then_some(TaintKind::SecretSlice),
-                                self.source_fields,
-                            );
+                            syn::FnArg::Typed(pat_ty) => {
+                                let tainted = arg_taints.get(arg_idx).copied().unwrap_or(false);
+                                arg_idx += 1;
+                                bind_pat_taint(
+                                    &mut helper_scope,
+                                    &pat_ty.pat,
+                                    tainted.then_some(TaintKind::SecretSlice),
+                                    self.source_fields,
+                                );
+                            }
                         }
                     }
                 }
-            }
-            let hit = self.block_has_short_circuit(
-                helper_body.block,
-                &mut helper_scope,
-                0,
-                visited,
-                helper_depth + 1,
-            );
-            visited.remove(&block_id);
-            if hit {
-                return true;
+                let hit = self.block_has_short_circuit(
+                    helper_body.block,
+                    &mut helper_scope,
+                    &mut helper_fns,
+                    0,
+                    visited,
+                    helper_depth + 1,
+                );
+                visited.remove(&block_id);
+                if hit {
+                    return true;
+                }
             }
         }
         false
@@ -1163,6 +1272,7 @@ impl<'a> TaintAnalyzer<'a> {
         &self,
         stmt: &Stmt,
         secret_locals: &mut TaintScope,
+        short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
@@ -1173,6 +1283,7 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.expr_has_short_circuit(
                         &init.expr,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1184,9 +1295,11 @@ impl<'a> TaintAnalyzer<'a> {
                             return true;
                         }
                         let mut diverge_scope = secret_locals.push_scope();
+                        let mut diverge_fns = short_circuit_fns.push_scope();
                         if self.expr_has_short_circuit(
                             diverge,
                             &mut diverge_scope,
+                            &mut diverge_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1200,21 +1313,40 @@ impl<'a> TaintAnalyzer<'a> {
                     .as_ref()
                     .and_then(|init| self.classify_expr(&init.expr, secret_locals));
                 bind_pat_taint(secret_locals, &local.pat, kind, self.source_fields);
+                let is_sc_fn = local.init.as_ref().is_some_and(|init| {
+                    self.expr_is_short_circuit_fn_target(&init.expr, short_circuit_fns)
+                });
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&local.pat, &mut bound_names);
+                for name in bound_names {
+                    short_circuit_fns.bind(name, is_sc_fn);
+                }
                 false
             }
-            Stmt::Expr(expr, _) => {
-                self.expr_has_short_circuit(expr, secret_locals, loop_depth, visited, helper_depth)
-            }
-            Stmt::Macro(m) => self.macro_tokens_have_short_circuit(
-                &m.mac.tokens,
+            Stmt::Expr(expr, _) => self.expr_has_short_circuit(
+                expr,
                 secret_locals,
+                short_circuit_fns,
                 loop_depth,
                 visited,
                 helper_depth,
             ),
-            Stmt::Item(item) => {
-                self.item_has_short_circuit(item, secret_locals, loop_depth, visited, helper_depth)
-            }
+            Stmt::Macro(m) => self.macro_tokens_have_short_circuit(
+                &m.mac.tokens,
+                secret_locals,
+                short_circuit_fns,
+                loop_depth,
+                visited,
+                helper_depth,
+            ),
+            Stmt::Item(item) => self.item_has_short_circuit(
+                item,
+                secret_locals,
+                short_circuit_fns,
+                loop_depth,
+                visited,
+                helper_depth,
+            ),
         }
     }
 
@@ -1222,13 +1354,21 @@ impl<'a> TaintAnalyzer<'a> {
         &self,
         block: &Block,
         secret_locals: &mut TaintScope,
+        short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
     ) -> bool {
         let mut local_closures: Vec<(String, &syn::ExprClosure)> = Vec::new();
         for stmt in &block.stmts {
-            if self.stmt_has_short_circuit(stmt, secret_locals, loop_depth, visited, helper_depth) {
+            if self.stmt_has_short_circuit(
+                stmt,
+                secret_locals,
+                short_circuit_fns,
+                loop_depth,
+                visited,
+                helper_depth,
+            ) {
                 return true;
             }
             if !local_closures.is_empty()
@@ -1236,6 +1376,7 @@ impl<'a> TaintAnalyzer<'a> {
                     stmt,
                     &local_closures,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1245,7 +1386,7 @@ impl<'a> TaintAnalyzer<'a> {
             }
             if let Stmt::Local(local) = stmt
                 && let Some(init) = &local.init
-                && let Expr::Closure(ec) = unwrap_transparent_expr(&init.expr)
+                && let Expr::Closure(ec) = unwrap_expr_and_single_tail_block(&init.expr)
                 && let Some(name) = pat_plain_ident_name(&local.pat)
             {
                 local_closures.push((name, ec));
@@ -1254,11 +1395,13 @@ impl<'a> TaintAnalyzer<'a> {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stmt_invokes_local_closure_with_taint(
         &self,
         stmt: &Stmt,
         local_closures: &[(String, &syn::ExprClosure)],
         secret_locals: &mut TaintScope,
+        short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
@@ -1268,7 +1411,8 @@ impl<'a> TaintAnalyzer<'a> {
             let _ = any_in_expr(expr, |ev| {
                 if !hit
                     && let AstEvent::ExprCall(ec) = ev
-                    && let Some(callee_ident) = expr_target_plain_ident(&ec.func)
+                    && let Some(callee_ident) =
+                        expr_target_plain_ident(unwrap_expr_and_single_tail_block(&ec.func))
                 {
                     let callee_name = callee_ident.to_string();
                     if let Some((_, closure)) = local_closures
@@ -1283,6 +1427,7 @@ impl<'a> TaintAnalyzer<'a> {
                             .collect();
                         if arg_kinds.iter().any(Option::is_some) {
                             let mut closure_scope = secret_locals.push_scope();
+                            let mut closure_fns = short_circuit_fns.push_scope();
                             for (idx, pat) in closure.inputs.iter().enumerate() {
                                 let kind = arg_kinds.get(idx).copied().flatten();
                                 bind_pat_taint(&mut closure_scope, pat, kind, self.source_fields);
@@ -1290,6 +1435,7 @@ impl<'a> TaintAnalyzer<'a> {
                             if self.expr_has_short_circuit(
                                 &closure.body,
                                 &mut closure_scope,
+                                &mut closure_fns,
                                 loop_depth,
                                 visited,
                                 helper_depth,
@@ -1329,12 +1475,14 @@ impl<'a> TaintAnalyzer<'a> {
         iter_kind: Option<TaintKind>,
         has_acc_param: bool,
         secret_locals: &mut TaintScope,
+        short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
     ) -> bool {
-        if let Expr::Closure(ec) = unwrap_transparent_expr(closure_expr) {
+        if let Expr::Closure(ec) = unwrap_expr_and_single_tail_block(closure_expr) {
             let mut closure_scope = secret_locals.push_scope();
+            let mut closure_fns = short_circuit_fns.push_scope();
             for (idx, pat) in ec.inputs.iter().enumerate() {
                 let param_kind = if has_acc_param && idx == 0 {
                     iter_kind.map(|_| TaintKind::BitwiseAccumulator)
@@ -1351,6 +1499,7 @@ impl<'a> TaintAnalyzer<'a> {
             self.expr_has_short_circuit(
                 &ec.body,
                 &mut closure_scope,
+                &mut closure_fns,
                 inner_depth,
                 visited,
                 helper_depth,
@@ -1359,6 +1508,7 @@ impl<'a> TaintAnalyzer<'a> {
             self.expr_has_short_circuit(
                 closure_expr,
                 secret_locals,
+                short_circuit_fns,
                 loop_depth,
                 visited,
                 helper_depth,
@@ -1370,6 +1520,7 @@ impl<'a> TaintAnalyzer<'a> {
         &self,
         expr: &Expr,
         secret_locals: &mut TaintScope,
+        short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
@@ -1377,9 +1528,11 @@ impl<'a> TaintAnalyzer<'a> {
         match expr {
             Expr::Block(eb) => {
                 let mut inner_scope = secret_locals.push_scope();
+                let mut inner_fns = short_circuit_fns.push_scope();
                 self.block_has_short_circuit(
                     &eb.block,
                     &mut inner_scope,
+                    &mut inner_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1387,9 +1540,11 @@ impl<'a> TaintAnalyzer<'a> {
             }
             Expr::Unsafe(eu) => {
                 let mut inner_scope = secret_locals.push_scope();
+                let mut inner_fns = short_circuit_fns.push_scope();
                 self.block_has_short_circuit(
                     &eu.block,
                     &mut inner_scope,
+                    &mut inner_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1398,12 +1553,17 @@ impl<'a> TaintAnalyzer<'a> {
             Expr::If(eif) => {
                 {
                     let mut cond_scope = secret_locals.push_scope();
-                    if self.expr_references_taint(&eif.cond, &cond_scope) {
+                    let mut cond_fns = short_circuit_fns.push_scope();
+                    if Self::is_disallowed_taint(
+                        self.expr_referenced_taint_kind(&eif.cond, &cond_scope),
+                        loop_depth,
+                    ) {
                         return true;
                     }
                     if self.expr_has_short_circuit(
                         &eif.cond,
                         &mut cond_scope,
+                        &mut cond_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1413,6 +1573,7 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.block_has_short_circuit(
                         &eif.then_branch,
                         &mut cond_scope,
+                        &mut cond_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1422,9 +1583,11 @@ impl<'a> TaintAnalyzer<'a> {
                 }
                 if let Some((_, else_branch)) = &eif.else_branch {
                     let mut else_scope = secret_locals.push_scope();
+                    let mut else_fns = short_circuit_fns.push_scope();
                     if self.expr_has_short_circuit(
                         else_branch,
                         &mut else_scope,
+                        &mut else_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1438,6 +1601,7 @@ impl<'a> TaintAnalyzer<'a> {
                 if self.expr_has_short_circuit(
                     &el.expr,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1449,12 +1613,16 @@ impl<'a> TaintAnalyzer<'a> {
                 false
             }
             Expr::Match(em) => {
-                if self.expr_references_taint(&em.expr, secret_locals) {
+                if Self::is_disallowed_taint(
+                    self.expr_referenced_taint_kind(&em.expr, secret_locals),
+                    loop_depth,
+                ) {
                     return true;
                 }
                 if self.expr_has_short_circuit(
                     &em.expr,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1464,14 +1632,19 @@ impl<'a> TaintAnalyzer<'a> {
                 let scrutinee_kind = self.classify_expr(&em.expr, secret_locals);
                 for arm in &em.arms {
                     let mut arm_scope = secret_locals.push_scope();
+                    let mut arm_fns = short_circuit_fns.push_scope();
                     bind_pat_taint(&mut arm_scope, &arm.pat, scrutinee_kind, self.source_fields);
                     if let Some((_, guard)) = &arm.guard {
-                        if self.expr_references_taint(guard, &arm_scope) {
+                        if Self::is_disallowed_taint(
+                            self.expr_referenced_taint_kind(guard, &arm_scope),
+                            loop_depth,
+                        ) {
                             return true;
                         }
                         if self.expr_has_short_circuit(
                             guard,
                             &mut arm_scope,
+                            &mut arm_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1482,6 +1655,7 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.expr_has_short_circuit(
                         &arm.body,
                         &mut arm_scope,
+                        &mut arm_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1493,9 +1667,11 @@ impl<'a> TaintAnalyzer<'a> {
             }
             Expr::Loop(el) => {
                 let mut loop_scope = secret_locals.push_scope();
+                let mut loop_fns = short_circuit_fns.push_scope();
                 self.block_has_short_circuit(
                     &el.body,
                     &mut loop_scope,
+                    &mut loop_fns,
                     loop_depth + 1,
                     visited,
                     helper_depth,
@@ -1503,12 +1679,14 @@ impl<'a> TaintAnalyzer<'a> {
             }
             Expr::While(ew) => {
                 let mut cond_scope = secret_locals.push_scope();
+                let mut cond_fns = short_circuit_fns.push_scope();
                 if self.expr_references_taint(&ew.cond, &cond_scope) {
                     return true;
                 }
                 if self.expr_has_short_circuit(
                     &ew.cond,
                     &mut cond_scope,
+                    &mut cond_fns,
                     loop_depth + 1,
                     visited,
                     helper_depth,
@@ -1518,6 +1696,7 @@ impl<'a> TaintAnalyzer<'a> {
                 self.block_has_short_circuit(
                     &ew.body,
                     &mut cond_scope,
+                    &mut cond_fns,
                     loop_depth + 1,
                     visited,
                     helper_depth,
@@ -1530,6 +1709,7 @@ impl<'a> TaintAnalyzer<'a> {
                 if self.expr_has_short_circuit(
                     &ef.expr,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1538,10 +1718,12 @@ impl<'a> TaintAnalyzer<'a> {
                 }
                 let iter_kind = self.classify_expr(&ef.expr, secret_locals);
                 let mut body_scope = secret_locals.push_scope();
+                let mut body_fns = short_circuit_fns.push_scope();
                 bind_pat_taint(&mut body_scope, &ef.pat, iter_kind, self.source_fields);
                 self.block_has_short_circuit(
                     &ef.body,
                     &mut body_scope,
+                    &mut body_fns,
                     loop_depth + 1,
                     visited,
                     helper_depth,
@@ -1549,12 +1731,14 @@ impl<'a> TaintAnalyzer<'a> {
             }
             Expr::Closure(ec) => {
                 let mut closure_scope = secret_locals.push_scope();
+                let mut closure_fns = short_circuit_fns.push_scope();
                 for pat in &ec.inputs {
                     bind_pat_taint(&mut closure_scope, pat, None, self.source_fields);
                 }
                 self.expr_has_short_circuit(
                     &ec.body,
                     &mut closure_scope,
+                    &mut closure_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1564,12 +1748,14 @@ impl<'a> TaintAnalyzer<'a> {
                 if self.expr_has_short_circuit(
                     &assign.left,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
                 ) || self.expr_has_short_circuit(
                     &assign.right,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1587,6 +1773,13 @@ impl<'a> TaintAnalyzer<'a> {
                     self.classify_expr(&assign.right, secret_locals)
                 };
                 apply_assign_lhs_taint(secret_locals, &assign.left, rhs_kind);
+                if let Expr::Path(ep) = unwrap_transparent_expr(&assign.left)
+                    && let Some(id) = ep.path.get_ident()
+                {
+                    let is_sc_fn =
+                        self.expr_is_short_circuit_fn_target(&assign.right, short_circuit_fns);
+                    short_circuit_fns.assign(&id.to_string(), is_sc_fn);
+                }
                 false
             }
             Expr::Binary(bin) => {
@@ -1596,12 +1789,14 @@ impl<'a> TaintAnalyzer<'a> {
                 if self.expr_has_short_circuit(
                     &bin.left,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
                 ) || self.expr_has_short_circuit(
                     &bin.right,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1625,19 +1820,21 @@ impl<'a> TaintAnalyzer<'a> {
                 false
             }
             Expr::Call(ec) => {
-                if self.call_hits_short_circuit(ec, secret_locals, loop_depth) {
+                if self.call_hits_short_circuit(ec, secret_locals, short_circuit_fns, loop_depth) {
                     return true;
                 }
                 if expr_call_last_ident_in(ec, &["fold", "rfold"]) && ec.args.len() == 3 {
                     if self.expr_has_short_circuit(
                         &ec.args[0],
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
                     ) || self.expr_has_short_circuit(
                         &ec.args[1],
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1650,6 +1847,7 @@ impl<'a> TaintAnalyzer<'a> {
                         iter_kind,
                         true,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1659,6 +1857,7 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.expr_has_short_circuit(
                         &ec.args[0],
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1671,6 +1870,7 @@ impl<'a> TaintAnalyzer<'a> {
                         iter_kind,
                         true,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1680,6 +1880,7 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.expr_has_short_circuit(
                         &ec.args[0],
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1692,16 +1893,18 @@ impl<'a> TaintAnalyzer<'a> {
                         iter_kind,
                         false,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
                     );
                 }
-                if let Expr::Closure(closure) = unwrap_transparent_expr(&ec.func) {
+                if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
                     for arg in &ec.args {
                         if self.expr_has_short_circuit(
                             arg,
                             secret_locals,
+                            short_circuit_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1715,6 +1918,7 @@ impl<'a> TaintAnalyzer<'a> {
                         .map(|arg| self.classify_expr(arg, secret_locals))
                         .collect();
                     let mut closure_scope = secret_locals.push_scope();
+                    let mut closure_fns = short_circuit_fns.push_scope();
                     for (idx, pat) in closure.inputs.iter().enumerate() {
                         let kind = arg_kinds.get(idx).copied().flatten();
                         bind_pat_taint(&mut closure_scope, pat, kind, self.source_fields);
@@ -1722,6 +1926,7 @@ impl<'a> TaintAnalyzer<'a> {
                     return self.expr_has_short_circuit(
                         &closure.body,
                         &mut closure_scope,
+                        &mut closure_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1730,6 +1935,7 @@ impl<'a> TaintAnalyzer<'a> {
                 if self.expr_has_short_circuit(
                     &ec.func,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1739,15 +1945,19 @@ impl<'a> TaintAnalyzer<'a> {
                 let any_tainted_arg_kind = ec
                     .args
                     .iter()
-                    .filter(|arg| !matches!(unwrap_transparent_expr(arg), Expr::Closure(_)))
+                    .filter(|arg| {
+                        !matches!(unwrap_expr_and_single_tail_block(arg), Expr::Closure(_))
+                    })
                     .find_map(|arg| self.classify_expr(arg, secret_locals));
                 for arg in &ec.args {
-                    let hit = if matches!(unwrap_transparent_expr(arg), Expr::Closure(_)) {
+                    let hit = if matches!(unwrap_expr_and_single_tail_block(arg), Expr::Closure(_))
+                    {
                         self.check_iter_closure_body(
                             arg,
                             any_tainted_arg_kind,
                             false,
                             secret_locals,
+                            short_circuit_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1756,6 +1966,7 @@ impl<'a> TaintAnalyzer<'a> {
                         self.expr_has_short_circuit(
                             arg,
                             secret_locals,
+                            short_circuit_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1765,7 +1976,7 @@ impl<'a> TaintAnalyzer<'a> {
                         return true;
                     }
                 }
-                if let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)
+                if let Expr::Path(ep) = unwrap_expr_and_single_tail_block(&ec.func)
                     && let Some(callee_seg) = ep.path.segments.last()
                 {
                     let arg_taints: Vec<bool> = ec
@@ -1793,12 +2004,14 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.expr_has_short_circuit(
                         &mc.receiver,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
                     ) || self.expr_has_short_circuit(
                         &mc.args[0],
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1811,6 +2024,7 @@ impl<'a> TaintAnalyzer<'a> {
                         iter_kind,
                         true,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1820,6 +2034,7 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.expr_has_short_circuit(
                         &mc.receiver,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1832,6 +2047,7 @@ impl<'a> TaintAnalyzer<'a> {
                         iter_kind,
                         true,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1841,6 +2057,7 @@ impl<'a> TaintAnalyzer<'a> {
                     if self.expr_has_short_circuit(
                         &mc.receiver,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1853,6 +2070,7 @@ impl<'a> TaintAnalyzer<'a> {
                         iter_kind,
                         false,
                         secret_locals,
+                        short_circuit_fns,
                         loop_depth,
                         visited,
                         helper_depth,
@@ -1861,6 +2079,7 @@ impl<'a> TaintAnalyzer<'a> {
                 if self.expr_has_short_circuit(
                     &mc.receiver,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
@@ -1869,12 +2088,14 @@ impl<'a> TaintAnalyzer<'a> {
                 }
                 let receiver_kind = self.classify_expr(&mc.receiver, secret_locals);
                 for arg in &mc.args {
-                    let hit = if matches!(unwrap_transparent_expr(arg), Expr::Closure(_)) {
+                    let hit = if matches!(unwrap_expr_and_single_tail_block(arg), Expr::Closure(_))
+                    {
                         self.check_iter_closure_body(
                             arg,
                             receiver_kind,
                             false,
                             secret_locals,
+                            short_circuit_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1883,6 +2104,7 @@ impl<'a> TaintAnalyzer<'a> {
                         self.expr_has_short_circuit(
                             arg,
                             secret_locals,
+                            short_circuit_fns,
                             loop_depth,
                             visited,
                             helper_depth,
@@ -1906,34 +2128,6 @@ impl<'a> TaintAnalyzer<'a> {
                     helper_depth,
                 )
             }
-            Expr::Paren(ep) => self.expr_has_short_circuit(
-                &ep.expr,
-                secret_locals,
-                loop_depth,
-                visited,
-                helper_depth,
-            ),
-            Expr::Group(eg) => self.expr_has_short_circuit(
-                &eg.expr,
-                secret_locals,
-                loop_depth,
-                visited,
-                helper_depth,
-            ),
-            Expr::Unary(eu) => self.expr_has_short_circuit(
-                &eu.expr,
-                secret_locals,
-                loop_depth,
-                visited,
-                helper_depth,
-            ),
-            Expr::Reference(er) => self.expr_has_short_circuit(
-                &er.expr,
-                secret_locals,
-                loop_depth,
-                visited,
-                helper_depth,
-            ),
             Expr::Try(et) => {
                 if loop_depth > 0 && self.expr_references_taint(&et.expr, secret_locals) {
                     return true;
@@ -1941,31 +2135,12 @@ impl<'a> TaintAnalyzer<'a> {
                 self.expr_has_short_circuit(
                     &et.expr,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
                 )
             }
-            Expr::Cast(ec) => self.expr_has_short_circuit(
-                &ec.expr,
-                secret_locals,
-                loop_depth,
-                visited,
-                helper_depth,
-            ),
-            Expr::Return(er) => er.expr.as_deref().is_some_and(|e| {
-                self.expr_has_short_circuit(e, secret_locals, loop_depth, visited, helper_depth)
-            }),
-            Expr::Break(eb) => eb.expr.as_deref().is_some_and(|e| {
-                self.expr_has_short_circuit(e, secret_locals, loop_depth, visited, helper_depth)
-            }),
-            Expr::Field(ef) => self.expr_has_short_circuit(
-                &ef.base,
-                secret_locals,
-                loop_depth,
-                visited,
-                helper_depth,
-            ),
             Expr::Index(ei) => {
                 if self.expr_references_taint(&ei.index, secret_locals) {
                     return true;
@@ -1973,31 +2148,141 @@ impl<'a> TaintAnalyzer<'a> {
                 self.expr_has_short_circuit(
                     &ei.expr,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
                 ) || self.expr_has_short_circuit(
                     &ei.index,
                     secret_locals,
+                    short_circuit_fns,
                     loop_depth,
                     visited,
                     helper_depth,
                 )
             }
-            Expr::Tuple(et) => et.elems.iter().any(|e| {
-                self.expr_has_short_circuit(e, secret_locals, loop_depth, visited, helper_depth)
-            }),
-            Expr::Array(ea) => ea.elems.iter().any(|e| {
-                self.expr_has_short_circuit(e, secret_locals, loop_depth, visited, helper_depth)
-            }),
             Expr::Macro(em) => self.macro_tokens_have_short_circuit(
                 &em.mac.tokens,
                 secret_locals,
+                short_circuit_fns,
                 loop_depth,
                 visited,
                 helper_depth,
             ),
-            _ => self.expr_direct_short_circuit(expr, secret_locals, loop_depth),
+            _ => {
+                struct TaintExprDescender<'a, 'b> {
+                    analyzer: &'a TaintAnalyzer<'a>,
+                    secret_locals: &'b mut TaintScope,
+                    short_circuit_fns: &'b mut ScopeStack<bool>,
+                    loop_depth: usize,
+                    visited: &'b mut HashSet<usize>,
+                    helper_depth: usize,
+                    entered_root: bool,
+                    hit: bool,
+                }
+
+                impl<'ast> Visit<'ast> for TaintExprDescender<'_, '_> {
+                    fn visit_expr(&mut self, node: &'ast Expr) {
+                        if self.hit {
+                            return;
+                        }
+                        if !self.entered_root {
+                            self.entered_root = true;
+                            visit::visit_expr(self, node);
+                            return;
+                        }
+                        if self.analyzer.expr_has_short_circuit(
+                            node,
+                            self.secret_locals,
+                            self.short_circuit_fns,
+                            self.loop_depth,
+                            self.visited,
+                            self.helper_depth,
+                        ) {
+                            self.hit = true;
+                        }
+                    }
+
+                    fn visit_block(&mut self, node: &'ast Block) {
+                        if self.hit {
+                            return;
+                        }
+                        let mut inner_scope = self.secret_locals.push_scope();
+                        let mut inner_fns = self.short_circuit_fns.push_scope();
+                        if self.analyzer.block_has_short_circuit(
+                            node,
+                            &mut inner_scope,
+                            &mut inner_fns,
+                            self.loop_depth,
+                            self.visited,
+                            self.helper_depth,
+                        ) {
+                            self.hit = true;
+                        }
+                    }
+
+                    fn visit_stmt(&mut self, node: &'ast Stmt) {
+                        if self.hit {
+                            return;
+                        }
+                        if self.analyzer.stmt_has_short_circuit(
+                            node,
+                            self.secret_locals,
+                            self.short_circuit_fns,
+                            self.loop_depth,
+                            self.visited,
+                            self.helper_depth,
+                        ) {
+                            self.hit = true;
+                        }
+                    }
+
+                    fn visit_item(&mut self, node: &'ast syn::Item) {
+                        if self.hit {
+                            return;
+                        }
+                        if self.analyzer.item_has_short_circuit(
+                            node,
+                            self.secret_locals,
+                            self.short_circuit_fns,
+                            self.loop_depth,
+                            self.visited,
+                            self.helper_depth,
+                        ) {
+                            self.hit = true;
+                        }
+                    }
+
+                    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+                        if self.hit {
+                            return;
+                        }
+                        if self.analyzer.macro_tokens_have_short_circuit(
+                            &node.tokens,
+                            self.secret_locals,
+                            self.short_circuit_fns,
+                            self.loop_depth,
+                            self.visited,
+                            self.helper_depth,
+                        ) {
+                            self.hit = true;
+                        }
+                    }
+                }
+
+                let mut descender = TaintExprDescender {
+                    analyzer: self,
+                    secret_locals,
+                    short_circuit_fns,
+                    loop_depth,
+                    visited,
+                    helper_depth,
+                    entered_root: false,
+                    hit: false,
+                };
+                descender.visit_expr(expr);
+                descender.hit
+            }
         }
     }
 }
@@ -2014,10 +2299,18 @@ pub(super) fn has_short_circuit_on_tainted_bindings_with_source(
     for &ident in seed_idents {
         secret_locals.bind(ident.to_string(), Some(TaintKind::SecretSlice));
     }
+    let mut short_circuit_fns: ScopeStack<bool> = ScopeStack::new();
     let mut visited = HashSet::new();
     visited.insert(std::ptr::from_ref(block) as usize);
     let analyzer = TaintAnalyzer::new(source_calls, source_fields, safe_ct_calls, file_source);
-    analyzer.block_has_short_circuit(block, &mut secret_locals, 0, &mut visited, 0)
+    analyzer.block_has_short_circuit(
+        block,
+        &mut secret_locals,
+        &mut short_circuit_fns,
+        0,
+        &mut visited,
+        0,
+    )
 }
 
 pub(super) fn has_short_circuit_on_tainted_bindings(
@@ -2052,6 +2345,8 @@ struct SecretArgFlowAnalyzer<'a> {
     target_calls: &'a [&'a str],
     source_calls: &'a [&'a str],
     source_fields: &'a [&'a str],
+    require_loop: bool,
+    first_arg_or_receiver_only: bool,
 }
 
 impl<'a> SecretArgFlowAnalyzer<'a> {
@@ -2072,12 +2367,17 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
         &self,
         tokens: &proc_macro2::TokenStream,
         secret_locals: &mut TaintScope,
+        loop_depth: usize,
     ) -> bool {
         let mut macro_scope = secret_locals.push_scope();
         walk_macro_tokens(tokens, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
             let matched = match item {
-                MacroTokenItem::Expr(expr) => self.expr_has_flow(expr, &mut macro_scope),
-                MacroTokenItem::Stmt(stmt) => self.stmt_has_flow(stmt, &mut macro_scope),
+                MacroTokenItem::Expr(expr) => {
+                    self.expr_has_flow(expr, &mut macro_scope, loop_depth)
+                }
+                MacroTokenItem::Stmt(stmt) => {
+                    self.stmt_has_flow(stmt, &mut macro_scope, loop_depth)
+                }
                 MacroTokenItem::Block(_)
                 | MacroTokenItem::File(_)
                 | MacroTokenItem::TokenTrees(_) => false,
@@ -2091,16 +2391,21 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
         .is_break()
     }
 
-    fn stmt_has_flow(&self, stmt: &Stmt, secret_locals: &mut TaintScope) -> bool {
+    fn stmt_has_flow(
+        &self,
+        stmt: &Stmt,
+        secret_locals: &mut TaintScope,
+        loop_depth: usize,
+    ) -> bool {
         match stmt {
             Stmt::Local(local) => {
                 if let Some(init) = &local.init {
-                    if self.expr_has_flow(&init.expr, secret_locals) {
+                    if self.expr_has_flow(&init.expr, secret_locals, loop_depth) {
                         return true;
                     }
                     if let Some((_, diverge)) = &init.diverge {
                         let mut diverge_scope = secret_locals.push_scope();
-                        if self.expr_has_flow(diverge, &mut diverge_scope) {
+                        if self.expr_has_flow(diverge, &mut diverge_scope, loop_depth) {
                             return true;
                         }
                     }
@@ -2112,51 +2417,61 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                 bind_pat_taint(secret_locals, &local.pat, kind, self.source_fields);
                 false
             }
-            Stmt::Expr(expr, _) => self.expr_has_flow(expr, secret_locals),
-            Stmt::Macro(m) => self.macro_tokens_have_flow(&m.mac.tokens, secret_locals),
+            Stmt::Expr(expr, _) => self.expr_has_flow(expr, secret_locals, loop_depth),
+            Stmt::Macro(m) => self.macro_tokens_have_flow(&m.mac.tokens, secret_locals, loop_depth),
             Stmt::Item(_) => false,
         }
     }
 
-    fn block_has_flow(&self, block: &Block, secret_locals: &mut TaintScope) -> bool {
+    fn block_has_flow(
+        &self,
+        block: &Block,
+        secret_locals: &mut TaintScope,
+        loop_depth: usize,
+    ) -> bool {
         for stmt in &block.stmts {
-            if self.stmt_has_flow(stmt, secret_locals) {
+            if self.stmt_has_flow(stmt, secret_locals, loop_depth) {
                 return true;
             }
         }
         false
     }
 
-    fn expr_has_flow(&self, expr: &Expr, secret_locals: &mut TaintScope) -> bool {
+    fn expr_has_flow(
+        &self,
+        expr: &Expr,
+        secret_locals: &mut TaintScope,
+        loop_depth: usize,
+    ) -> bool {
         match expr {
             Expr::Block(eb) => {
                 let mut inner_scope = secret_locals.push_scope();
-                self.block_has_flow(&eb.block, &mut inner_scope)
+                self.block_has_flow(&eb.block, &mut inner_scope, loop_depth)
             }
             Expr::Unsafe(eu) => {
                 let mut inner_scope = secret_locals.push_scope();
-                self.block_has_flow(&eu.block, &mut inner_scope)
+                self.block_has_flow(&eu.block, &mut inner_scope, loop_depth)
             }
             Expr::If(eif) => {
                 {
                     let mut cond_scope = secret_locals.push_scope();
-                    if self.expr_has_flow(&eif.cond, &mut cond_scope) {
+                    if self.expr_has_flow(&eif.cond, &mut cond_scope, loop_depth) {
                         return true;
                     }
-                    if self.block_has_flow(&eif.then_branch, &mut cond_scope) {
+                    if self.block_has_flow(&eif.then_branch, &mut cond_scope, loop_depth) {
                         return true;
                     }
                 }
                 if let Some((_, else_branch)) = &eif.else_branch {
                     let mut else_scope = secret_locals.push_scope();
-                    if self.expr_has_flow(else_branch, &mut else_scope) {
+                    if self.expr_has_flow(else_branch, &mut else_scope, loop_depth) {
                         return true;
                     }
                 }
                 false
             }
             Expr::Let(el) => {
-                if self.expr_has_flow(&el.expr, secret_locals) {
+                if self.expr_has_flow(&el.expr, secret_locals, loop_depth) {
                     return true;
                 }
                 let kind = self
@@ -2166,7 +2481,7 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                 false
             }
             Expr::Match(em) => {
-                if self.expr_has_flow(&em.expr, secret_locals) {
+                if self.expr_has_flow(&em.expr, secret_locals, loop_depth) {
                     return true;
                 }
                 let scrutinee_kind = self
@@ -2176,11 +2491,11 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                     let mut arm_scope = secret_locals.push_scope();
                     bind_pat_taint(&mut arm_scope, &arm.pat, scrutinee_kind, self.source_fields);
                     if let Some((_, guard)) = &arm.guard
-                        && self.expr_has_flow(guard, &mut arm_scope)
+                        && self.expr_has_flow(guard, &mut arm_scope, loop_depth)
                     {
                         return true;
                     }
-                    if self.expr_has_flow(&arm.body, &mut arm_scope) {
+                    if self.expr_has_flow(&arm.body, &mut arm_scope, loop_depth) {
                         return true;
                     }
                 }
@@ -2188,17 +2503,17 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
             }
             Expr::Loop(el) => {
                 let mut loop_scope = secret_locals.push_scope();
-                self.block_has_flow(&el.body, &mut loop_scope)
+                self.block_has_flow(&el.body, &mut loop_scope, loop_depth + 1)
             }
             Expr::While(ew) => {
                 let mut cond_scope = secret_locals.push_scope();
-                if self.expr_has_flow(&ew.cond, &mut cond_scope) {
+                if self.expr_has_flow(&ew.cond, &mut cond_scope, loop_depth + 1) {
                     return true;
                 }
-                self.block_has_flow(&ew.body, &mut cond_scope)
+                self.block_has_flow(&ew.body, &mut cond_scope, loop_depth + 1)
             }
             Expr::ForLoop(ef) => {
-                if self.expr_has_flow(&ef.expr, secret_locals) {
+                if self.expr_has_flow(&ef.expr, secret_locals, loop_depth) {
                     return true;
                 }
                 let iter_kind = self
@@ -2206,18 +2521,18 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                     .then_some(TaintKind::SecretSlice);
                 let mut body_scope = secret_locals.push_scope();
                 bind_pat_taint(&mut body_scope, &ef.pat, iter_kind, self.source_fields);
-                self.block_has_flow(&ef.body, &mut body_scope)
+                self.block_has_flow(&ef.body, &mut body_scope, loop_depth + 1)
             }
             Expr::Closure(ec) => {
                 let mut closure_scope = secret_locals.push_scope();
                 for pat in &ec.inputs {
                     bind_pat_taint(&mut closure_scope, pat, None, &[]);
                 }
-                self.expr_has_flow(&ec.body, &mut closure_scope)
+                self.expr_has_flow(&ec.body, &mut closure_scope, loop_depth)
             }
             Expr::Assign(assign) => {
-                if self.expr_has_flow(&assign.left, secret_locals)
-                    || self.expr_has_flow(&assign.right, secret_locals)
+                if self.expr_has_flow(&assign.left, secret_locals, loop_depth)
+                    || self.expr_has_flow(&assign.right, secret_locals, loop_depth)
                 {
                     return true;
                 }
@@ -2228,39 +2543,71 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                 false
             }
             Expr::Call(ec) => {
-                if expr_call_last_ident_in(ec, self.target_calls)
-                    && ec
-                        .args
-                        .iter()
-                        .any(|arg| self.expr_is_secret(arg, secret_locals))
-                {
-                    return true;
+                let loop_ok = !self.require_loop || loop_depth > 0;
+                if loop_ok && expr_call_last_ident_in(ec, self.target_calls) {
+                    let arg_hit = if self.first_arg_or_receiver_only {
+                        ec.args
+                            .first()
+                            .is_some_and(|arg| self.expr_is_secret(arg, secret_locals))
+                    } else {
+                        ec.args
+                            .iter()
+                            .any(|arg| self.expr_is_secret(arg, secret_locals))
+                    };
+                    if arg_hit {
+                        return true;
+                    }
                 }
-                self.expr_has_flow(&ec.func, secret_locals)
+                self.expr_has_flow(&ec.func, secret_locals, loop_depth)
                     || ec
                         .args
                         .iter()
-                        .any(|arg| self.expr_has_flow(arg, secret_locals))
+                        .any(|arg| self.expr_has_flow(arg, secret_locals, loop_depth))
             }
             Expr::MethodCall(mc) => {
-                if self.target_calls.iter().any(|&c| mc.method == c)
-                    && (self.expr_is_secret(&mc.receiver, secret_locals)
-                        || mc
-                            .args
-                            .iter()
-                            .any(|arg| self.expr_is_secret(arg, secret_locals)))
-                {
-                    return true;
+                let loop_ok = !self.require_loop || loop_depth > 0;
+                if loop_ok && self.target_calls.iter().any(|&c| mc.method == c) {
+                    let hit = if self.first_arg_or_receiver_only {
+                        self.expr_is_secret(&mc.receiver, secret_locals)
+                    } else {
+                        self.expr_is_secret(&mc.receiver, secret_locals)
+                            || mc
+                                .args
+                                .iter()
+                                .any(|arg| self.expr_is_secret(arg, secret_locals))
+                    };
+                    if hit {
+                        return true;
+                    }
                 }
-                self.expr_has_flow(&mc.receiver, secret_locals)
+                if mc.method == "for_each"
+                    && mc.args.len() == 1
+                    && self.expr_is_secret(&mc.receiver, secret_locals)
+                    && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
+                {
+                    if self.expr_has_flow(&mc.receiver, secret_locals, loop_depth) {
+                        return true;
+                    }
+                    let mut closure_scope = secret_locals.push_scope();
+                    for pat in &closure.inputs {
+                        bind_pat_taint(
+                            &mut closure_scope,
+                            pat,
+                            Some(TaintKind::SecretSlice),
+                            self.source_fields,
+                        );
+                    }
+                    return self.expr_has_flow(&closure.body, &mut closure_scope, loop_depth + 1);
+                }
+                self.expr_has_flow(&mc.receiver, secret_locals, loop_depth)
                     || mc
                         .args
                         .iter()
-                        .any(|arg| self.expr_has_flow(arg, secret_locals))
+                        .any(|arg| self.expr_has_flow(arg, secret_locals, loop_depth))
             }
             Expr::Binary(bin) => {
-                if self.expr_has_flow(&bin.left, secret_locals)
-                    || self.expr_has_flow(&bin.right, secret_locals)
+                if self.expr_has_flow(&bin.left, secret_locals, loop_depth)
+                    || self.expr_has_flow(&bin.right, secret_locals, loop_depth)
                 {
                     return true;
                 }
@@ -2277,35 +2624,85 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                 }
                 false
             }
-            Expr::Paren(ep) => self.expr_has_flow(&ep.expr, secret_locals),
-            Expr::Group(eg) => self.expr_has_flow(&eg.expr, secret_locals),
-            Expr::Unary(eu) => self.expr_has_flow(&eu.expr, secret_locals),
-            Expr::Reference(er) => self.expr_has_flow(&er.expr, secret_locals),
-            Expr::Try(et) => self.expr_has_flow(&et.expr, secret_locals),
-            Expr::Cast(ec) => self.expr_has_flow(&ec.expr, secret_locals),
-            Expr::Return(er) => er
-                .expr
-                .as_deref()
-                .is_some_and(|e| self.expr_has_flow(e, secret_locals)),
-            Expr::Break(eb) => eb
-                .expr
-                .as_deref()
-                .is_some_and(|e| self.expr_has_flow(e, secret_locals)),
-            Expr::Field(ef) => self.expr_has_flow(&ef.base, secret_locals),
-            Expr::Index(ei) => {
-                self.expr_has_flow(&ei.expr, secret_locals)
-                    || self.expr_has_flow(&ei.index, secret_locals)
+            Expr::Macro(em) => {
+                self.macro_tokens_have_flow(&em.mac.tokens, secret_locals, loop_depth)
             }
-            Expr::Tuple(et) => et
-                .elems
-                .iter()
-                .any(|e| self.expr_has_flow(e, secret_locals)),
-            Expr::Array(ea) => ea
-                .elems
-                .iter()
-                .any(|e| self.expr_has_flow(e, secret_locals)),
-            Expr::Macro(em) => self.macro_tokens_have_flow(&em.mac.tokens, secret_locals),
-            _ => false,
+            _ => {
+                struct FlowExprDescender<'a, 'b> {
+                    analyzer: &'a SecretArgFlowAnalyzer<'a>,
+                    secret_locals: &'b mut TaintScope,
+                    loop_depth: usize,
+                    entered_root: bool,
+                    hit: bool,
+                }
+
+                impl<'ast> Visit<'ast> for FlowExprDescender<'_, '_> {
+                    fn visit_expr(&mut self, node: &'ast Expr) {
+                        if self.hit {
+                            return;
+                        }
+                        if !self.entered_root {
+                            self.entered_root = true;
+                            visit::visit_expr(self, node);
+                            return;
+                        }
+                        if self
+                            .analyzer
+                            .expr_has_flow(node, self.secret_locals, self.loop_depth)
+                        {
+                            self.hit = true;
+                        }
+                    }
+
+                    fn visit_block(&mut self, node: &'ast Block) {
+                        if self.hit {
+                            return;
+                        }
+                        let mut inner_scope = self.secret_locals.push_scope();
+                        if self
+                            .analyzer
+                            .block_has_flow(node, &mut inner_scope, self.loop_depth)
+                        {
+                            self.hit = true;
+                        }
+                    }
+
+                    fn visit_stmt(&mut self, node: &'ast Stmt) {
+                        if self.hit {
+                            return;
+                        }
+                        if self
+                            .analyzer
+                            .stmt_has_flow(node, self.secret_locals, self.loop_depth)
+                        {
+                            self.hit = true;
+                        }
+                    }
+
+                    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+                        if self.hit {
+                            return;
+                        }
+                        if self.analyzer.macro_tokens_have_flow(
+                            &node.tokens,
+                            self.secret_locals,
+                            self.loop_depth,
+                        ) {
+                            self.hit = true;
+                        }
+                    }
+                }
+
+                let mut descender = FlowExprDescender {
+                    analyzer: self,
+                    secret_locals,
+                    loop_depth,
+                    entered_root: false,
+                    hit: false,
+                };
+                descender.visit_expr(expr);
+                descender.hit
+            }
         }
     }
 }
@@ -2325,8 +2722,29 @@ pub(super) fn block_has_call_with_tainted_arg(
         target_calls,
         source_calls,
         source_fields,
+        require_loop: false,
+        first_arg_or_receiver_only: false,
     };
-    analyzer.block_has_flow(block, &mut secret_locals)
+    analyzer.block_has_flow(block, &mut secret_locals, 0)
+}
+
+pub(super) fn block_has_loop_ptr_call_with_tainted_arg(
+    block: &Block,
+    target_calls: &[&str],
+    seed_idents: &[&str],
+) -> bool {
+    let mut secret_locals: TaintScope = ScopeStack::new();
+    for &ident in seed_idents {
+        secret_locals.bind(ident.to_string(), Some(TaintKind::SecretSlice));
+    }
+    let analyzer = SecretArgFlowAnalyzer {
+        target_calls,
+        source_calls: &[],
+        source_fields: &[],
+        require_loop: true,
+        first_arg_or_receiver_only: true,
+    };
+    analyzer.block_has_flow(block, &mut secret_locals, 0)
 }
 
 pub(super) fn block_has_call_with_secret_arg(

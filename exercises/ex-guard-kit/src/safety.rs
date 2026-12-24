@@ -115,6 +115,22 @@ pub fn check_safety_comments_for_unsafe_blocks(raw_src: &str) -> Result<(), Stri
     check_safety_comments_for_parsed(raw_src, &parsed)
 }
 
+/// يدقّق تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` في الملف كاملًا دون تجريد `#[cfg(test)]`
+/// أو `#[cfg(not(test))]` (تدقيق عابر لـ `cfg`) ويعيد جميع المخالفات بترتيب الأسطر والأعمدة.
+pub fn audit_safety_comments_cfg_agnostic(
+    raw_src: &str,
+) -> Result<Vec<SafetyAuditFinding>, String> {
+    let parsed = ParsedSource::parse_preserving_tests(raw_src)?;
+    Ok(audit_safety_comments_for_parsed(raw_src, &parsed))
+}
+
+/// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` في الملف كاملًا دون تجريد `#[cfg(test)]`
+/// أو `#[cfg(not(test))]` (تدقيق عابر لـ `cfg`).
+pub fn check_safety_comments_cfg_agnostic(raw_src: &str) -> Result<(), String> {
+    let parsed = ParsedSource::parse_preserving_tests(raw_src)?;
+    check_safety_comments_for_parsed(raw_src, &parsed)
+}
+
 /// نتيجة تدقيق واحدة لكتلة `unsafe { ... }` تفتقد تعليق `// SAFETY:` مباشرًا.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SafetyAuditFinding {
