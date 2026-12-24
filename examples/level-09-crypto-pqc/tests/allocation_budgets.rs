@@ -1,7 +1,14 @@
+#![forbid(unsafe_code)]
+
+use level_09_crypto_pqc::binary_vm::{
+    CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ,
+    OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, VerifiedProgram, VmError,
+};
 use level_09_crypto_pqc::framing::{
     FrameDecoder, PROTOCOL_VERSION, QUIC_VARINT_MAX, QuicVarintError, decode_quic_varint,
     encode_frame, encode_quic_varint,
 };
+use level_09_crypto_pqc::fuzz_targets::fuzz_run_vm;
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
 #[global_allocator]
@@ -119,10 +126,120 @@ fn assert_frame_decoder_zero_allocs() {
     );
 }
 
+fn assert_binary_vm_zero_allocs() {
+    // 1) Countdown loop with conditional jump and linear memory: sum(5..=1) = 15.
+    let countdown_sum = [
+        OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1, OP_LOAD, 1, OP_LOAD, 0, OP_ADD,
+        OP_STORE, 1, OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0, OP_LOAD, 0, OP_JNZ, 8,
+        OP_LOAD, 1, OP_HALT,
+    ];
+
+    let (verified_loop, verify_loop_delta) = measure_allocs(|| VerifiedProgram::verify(&countdown_sum));
+    let verified_loop = verified_loop.expect("countdown_sum must verify");
+    assert_eq!(
+        verify_loop_delta,
+        AllocDelta::ZERO,
+        "VerifiedProgram::verify must perform zero heap allocations: {verify_loop_delta:?}"
+    );
+
+    let (loop_res, exec_loop_delta) = measure_allocs(|| verified_loop.execute(200, 0));
+    let (loop_val, loop_out) = loop_res.expect("countdown_sum must execute");
+    assert_eq!(loop_val, 15);
+    assert!(loop_out.is_empty());
+    assert_eq!(
+        exec_loop_delta,
+        AllocDelta::ZERO,
+        "VerifiedProgram::execute(countdown_sum) must perform zero heap allocations: {exec_loop_delta:?}"
+    );
+
+    // 2) MAX_STACK workload: push MAX_STACK values (1 each), reduce them with MAX_STACK - 1 adds.
+    let mut max_stack_prog = Vec::with_capacity(MAX_STACK * 3);
+    for _ in 0..MAX_STACK {
+        max_stack_prog.extend_from_slice(&[OP_PUSH_U8, 1]);
+    }
+    max_stack_prog.extend(std::iter::repeat_n(OP_ADD, MAX_STACK - 1));
+    max_stack_prog.push(OP_HALT);
+
+    let (verified_stack, verify_stack_delta) =
+        measure_allocs(|| VerifiedProgram::verify(&max_stack_prog));
+    let verified_stack = verified_stack.expect("MAX_STACK workload must verify");
+    assert_eq!(verify_stack_delta, AllocDelta::ZERO);
+
+    let (stack_res, exec_stack_delta) = measure_allocs(|| verified_stack.execute(500, 0));
+    let (stack_sum, stack_out) = stack_res.expect("MAX_STACK workload must succeed");
+    assert_eq!(stack_sum, MAX_STACK as i64);
+    assert!(stack_out.is_empty());
+    assert_eq!(
+        exec_stack_delta,
+        AllocDelta::ZERO,
+        "VerifiedProgram::execute(MAX_STACK workload) must perform zero heap allocations: {exec_stack_delta:?}"
+    );
+
+    // 3) MAX_EMIT workload: emit MAX_EMIT distinct values into inline VmOutput.
+    let mut max_emit_prog = Vec::with_capacity(MAX_EMIT * 3 + 3);
+    let mut expected_emitted = [0i64; MAX_EMIT];
+    for (i, slot) in expected_emitted.iter_mut().enumerate() {
+        max_emit_prog.extend_from_slice(&[OP_PUSH_U8, i as u8, OP_HOST_EMIT]);
+        *slot = i as i64;
+    }
+    max_emit_prog.extend_from_slice(&[OP_PUSH_U8, 99, OP_HALT]);
+
+    let (verified_emit, verify_emit_delta) =
+        measure_allocs(|| VerifiedProgram::verify(&max_emit_prog));
+    let verified_emit = verified_emit.expect("MAX_EMIT workload must verify");
+    assert_eq!(verify_emit_delta, AllocDelta::ZERO);
+
+    let (emit_denied, denied_delta) = measure_allocs(|| verified_emit.execute(200, 0));
+    assert_eq!(emit_denied, Err(VmError::CapabilityDenied));
+    assert_eq!(denied_delta, AllocDelta::ZERO);
+
+    let (emit_ok, exec_emit_delta) = measure_allocs(|| verified_emit.execute(200, CAP_EMIT));
+    let (emit_top, emit_out) = emit_ok.expect("MAX_EMIT workload must succeed with CAP_EMIT");
+    assert_eq!(emit_top, 99);
+    assert_eq!(emit_out.len(), MAX_EMIT);
+    assert_eq!(emit_out.as_slice(), &expected_emitted);
+    assert_eq!(
+        exec_emit_delta,
+        AllocDelta::ZERO,
+        "VerifiedProgram::execute(MAX_EMIT workload) must perform zero heap allocations: {exec_emit_delta:?}"
+    );
+
+    // 4) Error paths during verification (invalid jump target & oversized bytecode).
+    let bad_jmp = [OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT];
+    let (bad_jmp_res, bad_jmp_delta) = measure_allocs(|| VerifiedProgram::verify(&bad_jmp));
+    assert_eq!(bad_jmp_res, Err(VmError::InvalidJumpTarget));
+    assert_eq!(bad_jmp_delta, AllocDelta::ZERO);
+
+    let oversized = vec![OP_HALT; MAX_CODE_LEN + 1];
+    let (oversized_res, oversized_delta) = measure_allocs(|| VerifiedProgram::verify(&oversized));
+    assert_eq!(oversized_res, Err(VmError::CodeTooLarge));
+    assert_eq!(oversized_delta, AllocDelta::ZERO);
+
+    // 5) fuzz_run_vm across valid, emit-heavy, stack-heavy, and malformed inputs.
+    let fuzz_samples: &[&[u8]] = &[
+        &countdown_sum,
+        &max_stack_prog,
+        &max_emit_prog,
+        &bad_jmp,
+        &oversized,
+        &[OP_JMP, 0],
+        &[],
+    ];
+    for sample in fuzz_samples {
+        let ((), fuzz_delta) = measure_allocs(|| fuzz_run_vm(sample));
+        assert_eq!(
+            fuzz_delta,
+            AllocDelta::ZERO,
+            "fuzz_run_vm must perform zero heap allocations: {fuzz_delta:?}"
+        );
+    }
+}
+
 /// Runs all level-09-crypto-pqc allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
 fn framing_allocation_budgets() {
     assert_quic_varint_zero_allocs();
     assert_frame_decoder_zero_allocs();
+    assert_binary_vm_zero_allocs();
 }

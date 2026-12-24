@@ -1633,11 +1633,14 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
 }
 
 /// دالة هدف Fuzzing على بايتات خام `&[u8]` لآلة البايت كود بميزانية وقود محدودة
-/// تحت كل من غياب الصلاحيات (`0`) ومنح `CAP_EMIT`.
+/// تحت كل من غياب الصلاحيات (`0`) ومنح `CAP_EMIT` بعد تحقق سكوني واحد عبر [`binary_vm::VerifiedProgram`].
 pub fn fuzz_run_vm(data: &[u8]) {
     const FUZZ_VM_FUEL: u32 = 256;
-    let unprivileged = binary_vm::run_vm(data, FUZZ_VM_FUEL, 0);
-    let privileged = binary_vm::run_vm(data, FUZZ_VM_FUEL, binary_vm::CAP_EMIT);
+    let Ok(program) = binary_vm::VerifiedProgram::verify(data) else {
+        return;
+    };
+    let unprivileged = program.execute(FUZZ_VM_FUEL, 0);
+    let privileged = program.execute(FUZZ_VM_FUEL, binary_vm::CAP_EMIT);
 
     // خاصية ثابتة: التشغيل الممنوح الصلاحية لا يمكن أن يتجاوز سقف مخرجات المضيف MAX_EMIT.
     if let Ok((_, ref emitted)) = privileged {
@@ -1645,10 +1648,17 @@ pub fn fuzz_run_vm(data: &[u8]) {
     }
 
     // خاصية ثابتة: التشغيل بلا صلاحيات لا يمكن أن يصدر أي قيم مضيف،
-    // وإذا نجح بلا صلاحيات وجب أن يتطابق تمامًا مع التشغيل الممنوح الصلاحية.
-    if let Ok((val, emitted)) = unprivileged {
-        assert!(emitted.is_empty());
-        assert_eq!(privileged, Ok((val, Vec::new())));
+    // وإذا نجح بلا صلاحيات وجب أن يتطابق تمامًا مع التشغيل الممنوح الصلاحية،
+    // وإذا فشل بخطأ غير CapabilityDenied وجب أن يعيد التشغيل الممنوح الصلاحية الخطأ نفسه.
+    match unprivileged {
+        Ok((val, emitted)) => {
+            assert!(emitted.is_empty());
+            assert_eq!(privileged, Ok((val, binary_vm::VmOutput::new())));
+        }
+        Err(err) if err != binary_vm::VmError::CapabilityDenied => {
+            assert_eq!(privileged, Err(err));
+        }
+        Err(_) => {}
     }
 }
 
