@@ -1,6 +1,7 @@
 //! # مختبر المستوى 11: الهندسة العكسية والتحصين والعزل وأمن سلسلة التوريد (`RE, Hardening, Isolation & SLSA`)
 //!
-//! الهدف: تطبيق أربع ركائز أمنية من المستوى 11 (الدروس 11.1–11.5) دون تبعيات خارجية وبلا `unsafe`:
+//! الهدف: تطبيق أربع ركائز أمنية من المستوى 11 (الدروس 11.1–11.5) دون تبعيات خارجية وبلا `unsafe`
+//! (مع التفويض إلى `stack_buf_primitives::volatile_zeroize` المدقَّقة لتصفير الذاكرة):
 //! 1. **الهندسة العكسية وبصمات ABI (درس 11.1):**
 //!    `rotl32`، تصنيف تشويه الرموز (`ManglingScheme` و `classify_rust_symbol`)،
 //!    وفك ترويسة جدول الدوال الافتراضية (`VtableHeader` و `parse_vtable_header`).
@@ -21,8 +22,8 @@
 //! > والمخزن المملوك ثابت الطول `SecretBuf<const N: usize>` عبر `write_volatile`). أما هذا المختبر
 //! > فيعمل تحت `#![forbid(unsafe_code)]` ويركّز على طبقة المستوى 11: التحقق من البصمات المثبّتة
 //! > (`Noise_IK`/`SLSA` عبر `verify_pinned_fingerprint`)، قناع `spectre_safe_get`، وحارس الشريحة
-//! > المستعارة `SecretBuf<'a>` لتصفير مخازن المستدعي عند انتهاء النطاق. في الإنتاج استخدم دائمًا
-//! > `subtle` و `zeroize`.
+//! > المستعارة `SecretBuf<'a>` الذي يفوّض التصفير إلى `stack_buf_primitives::volatile_zeroize`
+//! > المعزولة والمدقَّقة بـ Miri. في الإنتاج استخدم دائمًا `subtle` و `zeroize`.
 //!
 //! شغّل الاختبارات من جذر المستودع:
 //! ```text
@@ -31,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+use stack_buf_primitives as _;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -135,12 +137,14 @@ pub fn spectre_safe_get(buf: &[u8], idx: usize) -> Option<u8> {
 }
 
 /// حارس نطاق مستعار (`Borrowed RAII Guard`) يغلف شريحة بايتات مملوكة للمستدعي (`&'a mut [u8]`)
-/// لحجبها في `Debug` وتصفيرها تلقائيًا عند `Drop` تحت `#![forbid(unsafe_code)]`.
+/// لحجبها في `Debug` وتصفيرها تلقائيًا عند `Drop` عبر `stack_buf_primitives::volatile_zeroize`
+/// مع الحفاظ الصارم على `#![forbid(unsafe_code)]` داخل هذه الحزمة.
 ///
 /// **التمييز عن `ex-09-constant-time::SecretBuf<const N: usize>`:** يمتلك مختبر المستوى 9
-/// حاوية مفتاح مملوكة ثابتة الطول تستخدم `core::ptr::write_volatile`؛ أما هذا النوع فحارس
-/// مستعار بلا `unsafe` لتصفير مخازن النقل/المراقبة المؤقتة في المستوى 11. في الإنتاج استخدم
-/// `zeroize::Zeroizing` لضمان عدم حذف الكتابة (`DSE`).
+/// حاوية مفتاح مملوكة ثابتة الطول تنفّذ `core::ptr::write_volatile` مباشرةً؛ أما هذا النوع
+/// فيحافظ على `#![forbid(unsafe_code)]` ويفوّض المسح المقاوم لحذف الكتابة الميتة (`DSE`) إلى
+/// الدالة المدقَّقة `stack_buf_primitives::volatile_zeroize` (التي تعزل `write_volatile`
+/// متبوعًا بـ `compiler_fence(Ordering::SeqCst)`). وفي الإنتاج استخدم `zeroize::Zeroizing`.
 pub struct SecretBuf<'a> {
     bytes: &'a mut [u8],
 }
@@ -168,7 +172,8 @@ impl fmt::Debug for SecretBuf<'_> {
 impl Drop for SecretBuf<'_> {
     fn drop(&mut self) {
         // ثابت مكسور عمدًا: يترك البايتات السرية في الذاكرة بعد انتهاء العمر!
-        // المطلوب: تصفير كامل البايتات مع حاجز يمنع حذف الكتابة الميتة (DSE) تحت #![forbid(unsafe_code)].
+        // المطلوب: تفويض التصفير المقاوم لـ DSE إلى `stack_buf_primitives::volatile_zeroize(self.bytes)`
+        // مع الحفاظ على `#![forbid(unsafe_code)]` في هذه الحزمة.
         let _ = &mut self.bytes;
     }
 }

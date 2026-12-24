@@ -4,8 +4,9 @@
 //!    مع السماح بفحص الطول الابتدائي (`.len()`) وإلزام التراكم البتّي (`^` و `|`) مع `black_box`.
 //! 2. فحص بنيوي لدالة `array_index_mask_nospec`: منع أي تفرّع شرطي (`if` / `match`) وإلزام
 //!    العمليات البتّية مع `black_box`.
-//! 3. فحص بنيوي لدالة `SecretBuf::drop`: منع حراس `panicking(` ومنع `.fill(0)` المجردة دون
-//!    حواجز منع حذف الكتابة الميتة (`DSE`)، وإلزام وجود `black_box` و `compiler_fence`.
+//! 3. فحص بنيوي لدالة `SecretBuf::drop`: منع حراس `panicking(` ومنع `.fill(0)` المجردة،
+//!    وإلزام التفويض إلى الدالة المدقَّقة `stack_buf_primitives::volatile_zeroize` المقاومة لـ `DSE`
+//!    تحت `#![forbid(unsafe_code)]`.
 //! 4. اختبار فك المكدس عند الذعر (`catch_unwind` + `AssertUnwindSafe`) للتحقق من أن `SecretBuf`
 //!    يصفّر الشريحة الخلفية بالكامل حتى أثناء `panic unwind`.
 //! 5. فحص بنيوي لدالة `lookup_policy_flag` في `src/milestone.rs`: إلزام التقييد ضد `Spectre v1`
@@ -115,15 +116,14 @@ fn secret_buf_drop_enforces_dse_barriers_without_panicking_guard() {
         !drop_body.contains_call("panicking"),
         "SecretBuf::drop يجب ألا تُقيَّد بشرط `panicking()` بل تصفّر الذاكرة دائمًا حتى أثناء فك المكدس"
     );
-    let has_dse_barriers =
-        drop_body.contains_call("black_box") && drop_body.contains_call("compiler_fence");
+    let delegates_to_volatile_zeroize = drop_body.contains_call("volatile_zeroize");
     assert!(
-        !(drop_body.contains_call("fill") && !has_dse_barriers),
-        "SecretBuf::drop يجب ألا تكتفي بـ `.fill(0)` المجردة القابلة للحذف بتحسين Dead Store Elimination دون حواجز `black_box` و `compiler_fence`"
+        !(drop_body.contains_call("fill") && !delegates_to_volatile_zeroize),
+        "SecretBuf::drop يجب ألا تكتفي بـ `.fill(0)` المجردة القابلة للحذف بتحسين Dead Store Elimination؛ فوّض التصفير إلى `stack_buf_primitives::volatile_zeroize`"
     );
     assert!(
-        has_dse_barriers,
-        "SecretBuf::drop يجب أن تستخدم حاجزَي `black_box` و `compiler_fence` لمنع حذف الكتابة الميتة (DSE) تحت `#![forbid(unsafe_code)]`"
+        delegates_to_volatile_zeroize,
+        "SecretBuf::drop يجب أن تفوّض التصفير المقاوم لـ DSE إلى `stack_buf_primitives::volatile_zeroize(self.bytes)` مع الحفاظ على `#![forbid(unsafe_code)]`"
     );
 }
 

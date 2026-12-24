@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+stack-buf-primitives = { path = "../../examples/stack-buf-primitives" }
+
 [dev-dependencies]
 ex-guard-kit.workspace = true
 rl-test-utils = { path = "../../examples/rl-test-utils" }

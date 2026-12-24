@@ -11,7 +11,10 @@ pub mod isolation;
 pub mod provenance;
 
 pub use artifact::{Artifact, ArtifactState, ProvenanceVerified, Unverified, deploy_verified};
-pub use isolation::{IsolationPolicy, PolicyState, PolicyViolation, Unvalidated, Validated};
+pub use isolation::{
+    IsolationPolicy, MAX_PROVENANCE_PAYLOAD_BYTES, PolicyState, PolicyViolation, Unvalidated,
+    Validated,
+};
 pub use provenance::{
     DSSE_SLSA_PAYLOAD_TYPE, SbomComponent, SignedSlsaProvenance, SlsaProvenance, TrustedRootPolicy,
     compute_sha256_hex, verify_artifact_provenance,

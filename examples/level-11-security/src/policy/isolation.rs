@@ -13,6 +13,9 @@ mod sealed {
     pub trait Sealed {}
 }
 
+/// السقف الأعلى لحجم حمولة إثبات مصدر `SLSA` (`64 KiB`) قبل أي تخصيص على الكومة أو تحقق تشفيري.
+pub const MAX_PROVENANCE_PAYLOAD_BYTES: usize = 64 * 1024;
+
 /// أخطاء مخالفة سياسة العزل أو سلسلة التوريد.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PolicyViolation<'a> {
@@ -28,12 +31,20 @@ pub enum PolicyViolation<'a> {
     EmptySyscallAllowlist,
     #[error("syscall '{0}' is denied by seccomp allowlist")]
     DeniedSyscall(Cow<'a, str>),
+    #[error("SLSA provenance payload too large: {actual} bytes exceeds max {max} bytes")]
+    ProvenanceTooLarge { actual: usize, max: usize },
     #[error("SLSA provenance Ed25519 signature verification failed")]
     InvalidSignature,
     #[error("untrusted SLSA builder: expected '{expected}', got '{actual}'")]
-    UntrustedBuilder { expected: String, actual: String },
+    UntrustedBuilder {
+        expected: Cow<'a, str>,
+        actual: Cow<'a, str>,
+    },
     #[error("SLSA artifact name mismatch: expected '{expected}', got '{actual}'")]
-    ArtifactNameMismatch { expected: String, actual: String },
+    ArtifactNameMismatch {
+        expected: Cow<'a, str>,
+        actual: Cow<'a, str>,
+    },
     #[error("SLSA artifact SHA-256 digest mismatch")]
     DigestMismatch,
     #[error("SBOM must include at least one audited component")]
@@ -54,12 +65,19 @@ impl PolicyViolation<'_> {
             Self::DeniedSyscall(syscall) => {
                 PolicyViolation::DeniedSyscall(Cow::Owned(syscall.into_owned()))
             }
-            Self::InvalidSignature => PolicyViolation::InvalidSignature,
-            Self::UntrustedBuilder { expected, actual } => {
-                PolicyViolation::UntrustedBuilder { expected, actual }
+            Self::ProvenanceTooLarge { actual, max } => {
+                PolicyViolation::ProvenanceTooLarge { actual, max }
             }
+            Self::InvalidSignature => PolicyViolation::InvalidSignature,
+            Self::UntrustedBuilder { expected, actual } => PolicyViolation::UntrustedBuilder {
+                expected: Cow::Owned(expected.into_owned()),
+                actual: Cow::Owned(actual.into_owned()),
+            },
             Self::ArtifactNameMismatch { expected, actual } => {
-                PolicyViolation::ArtifactNameMismatch { expected, actual }
+                PolicyViolation::ArtifactNameMismatch {
+                    expected: Cow::Owned(expected.into_owned()),
+                    actual: Cow::Owned(actual.into_owned()),
+                }
             }
             Self::DigestMismatch => PolicyViolation::DigestMismatch,
             Self::EmptySbom => PolicyViolation::EmptySbom,

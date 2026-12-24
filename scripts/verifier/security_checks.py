@@ -2486,74 +2486,91 @@ _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
     "level-11-security",
 )
 
+_DUPLICATE_STACK_BUF_RE = re.compile(r"\bstruct\s+StackBuf\b")
+
 
 def verify_stack_buf_and_zeroization_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce stack-buffer and zeroization anti-regression invariants in `examples/`:
+    """Enforce stack-buffer and zeroization anti-regression invariants in `examples/` and `exercises/`:
     1. Production `*zeroize*` functions (outside `#[cfg(test)]` / `tests/`) must not use
        non-volatile `.fill(0)` which LLVM can remove via Dead Store Elimination (DSE).
     2. Non-test code in `examples/level-10-nostd/src/**` and `examples/level-11-security/src/**`
        must not call `from_utf8(...).expect(...)` or `from_utf8(...).unwrap()`.
+    3. Non-test code outside `stack-buf-primitives` must not define duplicate `struct StackBuf`;
+       reuse `stack_buf_primitives::FixedBuf` instead.
     """
-    examples_dir = repo_root / "examples"
-    if not examples_dir.is_dir():
-        return
+    for workspace_name in ("examples", "exercises"):
+        workspace_dir = repo_root / workspace_name
+        if not workspace_dir.is_dir():
+            continue
 
-    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
-        scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
-        for scan_dir in scan_dirs:
-            for rs_file in snapshot_iter_rs_files(scan_dir):
-                rel_path = rs_file.relative_to(repo_root)
-                if any(part in (".git", "target", "tests") for part in rel_path.parts):
-                    continue
-                rel_posix = rel_path.as_posix()
-                raw = snapshot_read_text(rs_file)
-                if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
-                    continue
-                filtered = _strip_rust_file_exemptions(raw)
-                masked = _mask_rust_strings_and_comments(filtered)
-                prod_masked = _strip_cfg_test_items(masked)
+        for crate_dir in sorted(p for p in workspace_dir.iterdir() if p.is_dir()):
+            scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+            for scan_dir in scan_dirs:
+                for rs_file in snapshot_iter_rs_files(scan_dir):
+                    rel_path = rs_file.relative_to(repo_root)
+                    if any(part in (".git", "target", "tests") for part in rel_path.parts):
+                        continue
+                    rel_posix = rel_path.as_posix()
+                    raw = snapshot_read_text(rs_file)
+                    if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
+                        continue
+                    filtered = _strip_rust_file_exemptions(raw)
+                    masked = _mask_rust_strings_and_comments(filtered)
+                    prod_masked = _strip_cfg_test_items(masked)
 
-                if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
-                    literal_ranges = _collect_rust_literal_ranges(prod_masked)
-                    for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(
-                        prod_masked
+                    if crate_dir.name != "stack-buf-primitives" and "StackBuf" in prod_masked:
+                        for sm in _DUPLICATE_STACK_BUF_RE.finditer(prod_masked):
+                            line_no = filtered.count("\n", 0, sm.start()) + 1
+                            errors.append(
+                                f"{rel_posix}:{line_no}: stack-buf-duplication lint: duplicate "
+                                "`struct StackBuf` definition outside `examples/stack-buf-primitives`; "
+                                "reuse `stack_buf_primitives::FixedBuf` instead"
+                            )
+
+                    if workspace_name != "examples":
+                        continue
+
+                    if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
+                        literal_ranges = _collect_rust_literal_ranges(prod_masked)
+                        for fn_name, decl_start, body_start, body_end in _extract_fn_decl_and_body_spans(
+                            prod_masked
+                        ):
+                            if "zeroize" not in fn_name.lower():
+                                continue
+                            if _has_test_attribute(prod_masked, decl_start, literal_ranges):
+                                continue
+                            fn_body = prod_masked[body_start:body_end]
+                            for fm in _NON_VOLATILE_ZERO_FILL_RE.finditer(fn_body):
+                                abs_pos = body_start + fm.start()
+                                line_no = filtered.count("\n", 0, abs_pos) + 1
+                                errors.append(
+                                    f"{rel_posix}:{line_no}: stack-buf-zeroize lint: production "
+                                    f"zeroization function `fn {fn_name}` uses non-volatile `.fill(0)` "
+                                    "(vulnerable to Dead Store Elimination); use `volatile_zeroize` / "
+                                    "`core::ptr::write_volatile` or `zeroize::Zeroize` instead"
+                                )
+
+                    if (
+                        crate_dir.name in _UTF8_NO_PANIC_CRATES
+                        and scan_dir.name == "src"
+                        and "from_utf8" in prod_masked
                     ):
-                        if "zeroize" not in fn_name.lower():
-                            continue
-                        if _has_test_attribute(prod_masked, decl_start, literal_ranges):
-                            continue
-                        fn_body = prod_masked[body_start:body_end]
-                        for fm in _NON_VOLATILE_ZERO_FILL_RE.finditer(fn_body):
-                            abs_pos = body_start + fm.start()
-                            line_no = filtered.count("\n", 0, abs_pos) + 1
-                            errors.append(
-                                f"{rel_posix}:{line_no}: stack-buf-zeroize lint: production "
-                                f"zeroization function `fn {fn_name}` uses non-volatile `.fill(0)` "
-                                "(vulnerable to Dead Store Elimination); use `volatile_zeroize` / "
-                                "`core::ptr::write_volatile` or `zeroize::Zeroize` instead"
-                            )
-
-                if (
-                    crate_dir.name in _UTF8_NO_PANIC_CRATES
-                    and scan_dir.name == "src"
-                    and "from_utf8" in prod_masked
-                ):
-                    for um in _FROM_UTF8_CALL_RE.finditer(prod_masked):
-                        close_end = _find_matching_paren_end(prod_masked, um.end() - 1)
-                        if close_end is None:
-                            continue
-                        chain = _PANIC_CHAIN_CALL_RE.match(prod_masked[close_end:])
-                        if chain:
-                            line_no = filtered.count("\n", 0, um.start()) + 1
-                            errors.append(
-                                f"{rel_posix}:{line_no}: nostd-utf8-panic lint: non-test code "
-                                f"calls `from_utf8(...).{chain.group(1)}(...)` in "
-                                f"`examples/{crate_dir.name}/src/`; propagate UTF-8 errors via "
-                                "`Result` / `try_as_str` instead of panicking"
-                            )
+                        for um in _FROM_UTF8_CALL_RE.finditer(prod_masked):
+                            close_end = _find_matching_paren_end(prod_masked, um.end() - 1)
+                            if close_end is None:
+                                continue
+                            chain = _PANIC_CHAIN_CALL_RE.match(prod_masked[close_end:])
+                            if chain:
+                                line_no = filtered.count("\n", 0, um.start()) + 1
+                                errors.append(
+                                    f"{rel_posix}:{line_no}: nostd-utf8-panic lint: non-test code "
+                                    f"calls `from_utf8(...).{chain.group(1)}(...)` in "
+                                    f"`examples/{crate_dir.name}/src/`; propagate UTF-8 errors via "
+                                    "`Result` / `try_as_str` instead of panicking"
+                                )
 
 
 _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (

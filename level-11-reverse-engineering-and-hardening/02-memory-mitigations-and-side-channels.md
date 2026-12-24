@@ -121,69 +121,37 @@ fn main() {
     - على **`x86_64`** (`arch/x86/include/asm/barrier.h`): `cmp index, size; sbb mask, mask` بصياغة **Intel** المتبعة في الدرس 11.1 (وتُكتب `cmp size, index; sbb mask, mask` بترتيب معاملات **AT&T** المطابق لنواة Linux) — تولّد القناع من علم الاستدانة `CF` مباشرةً بلا فرع، أو `cmovae` لتصفير الفهرس.
     - على **`AArch64`** (`arch/arm64/include/asm/barrier.h`): `cmp index, size; sbc mask, xzr, xzr` (أو `csel`) متبوعةً بتعليمة **`csdb`** (*Consumption of Speculative Data Barrier*) التي تمنع المعالج من استهلاك أي قيمة ناتجة عن اختيار شرطي تخمينيًا.
 
-### نظافة الأسرار في الذاكرة: حارس النطاق المستعار `WipedSliceGuard<'a>`، حذف الكتابة الميتة (`DSE`)، وحجب `Debug`
+### نظافة الأسرار في الذاكرة: لماذا يفشل `fill(0)` وحده، وعزل `write_volatile` خلف `#![forbid(unsafe_code)]`
 
-**المبدأ الجوهري:** تصفير مخزن سرّي بـ `fill(0)` وحده داخل `Drop` غير مضمون؛ لأن مُحسِّن LLVM يرى أن الذاكرة لن تُقرأ بعدها فيحذف التصفير عبر **حذف الكتابة الميتة (`Dead-Store Elimination — DSE`)**، كما أن اشتقاق `#[derive(Debug)]` يسرّب بايتات السر الخام إلى السجلات (`tracing`/`OTLP`) ورسائل الذعر (`panic!`).
+**القاعدة الجوهرية:** تصفير مخزن سرّي بـ `fill(0)` وحده داخل `Drop` لا يحمي السر؛ لأن مُحسِّن LLVM يرى أن الذاكرة لن تُقرأ بعد انتهاء العمر فيحذف التصفير عبر **حذف الكتابة الميتة (`Dead-Store Elimination — DSE`)**. كما أن اشتقاق `#[derive(Debug)]` يسرّب بايتات السر الخام إلى السجلات (`tracing`/`OTLP`) ورسائل الذعر (`panic!`).
 
-لحلّ المشكلتين ذاتيًا تحت `#![forbid(unsafe_code)]` نُغلّف شريحة المستدعي داخل **حارس `RAII` مستعار** `WipedSliceGuard<'a>` يمسك استعارة حصرية `&'a mut [u8]`:
+**لماذا لا يكفي `black_box` + `compiler_fence` في Rust الآمن؟** `std::hint::black_box` تلميح تحسين بأفضل جهد وليس عقدًا رسميًا في معيار اللغة يمنع `DSE`؛ الضمان الحقيقي يتطلب كتابة متطايرة (`core::ptr::write_volatile`) لكل بايت متبوعةً بـ `compiler_fence(Ordering::SeqCst)`.
 
-- **العمر المستعار `'a` (`&'a mut [u8]`):** يمنع أي قراءة متوازية أو استعارة متداخلة للسر أثناء نشاط الحارس، ويضمن تشغيل `Drop::drop` حتميًا فور انتهاء النطاق (حتى عند العودة المبكرة بـ `?` أو فك المكدس).
-- **حجب `fmt::Debug`:** ننفّذ `fmt::Debug for WipedSliceGuard<'_>` يدويًا ليكتب `"WipedSliceGuard([REDACTED])"` عبر `f.write_str(...)` بحيث يحجب كلا الصيغتين `{:?}` و `{:#?}` دون لمس بايتات السر.
-- **مقاومة `DSE` بلا `unsafe`:** بعد `self.bytes.fill(0)` نمرّر الشريحة إلى **`std::hint::black_box(&*self.bytes)`** (لإظهار الأثر الجانبي للمُحسِّن) ثم نستدعي **`std::sync::atomic::compiler_fence(Ordering::SeqCst)`** لمنع المترجم من إعادة ترتيب التصفير أو حذفه قبل تحرير الإطار.
+**الحل المعماري — تفويض `unsafe` المعزول:** بدل كسر `#![forbid(unsafe_code)]` في شيفرة التطبيق أو الاكتفاء بحلٍّ غير مضمون، نعزل دالة `volatile_zeroize` المدقَّقة بـ Miri داخل حزمة بدائيات صغيرة (`stack-buf-primitives`) ثم نغلّف شريحة المستدعي `&'a mut [u8]` في حارس `RAII` مستعار يحجب `Debug` ويفوّض `Drop` إليها:
 
 ```rust
-use std::fmt;
-use std::hint::black_box;
-use std::sync::atomic::{Ordering, compiler_fence};
-
-struct WipedSliceGuard<'a> {
+// [خارجي: يتطلب stack-buf-primitives]
+struct ZeroizingLease<'a> {
     bytes: &'a mut [u8],
 }
 
-impl<'a> WipedSliceGuard<'a> {
-    fn new(bytes: &'a mut [u8]) -> Self {
-        Self { bytes }
-    }
-
-    fn as_bytes(&self) -> &[u8] {
-        self.bytes
-    }
-}
-
-impl fmt::Debug for WipedSliceGuard<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("WipedSliceGuard([REDACTED])")
-    }
-}
-
-impl Drop for WipedSliceGuard<'_> {
+impl Drop for ZeroizingLease<'_> {
     fn drop(&mut self) {
-        self.bytes.fill(0);
-        black_box(&*self.bytes);
-        compiler_fence(Ordering::SeqCst);
+        stack_buf_primitives::volatile_zeroize(self.bytes);
     }
-}
-
-fn main() {
-    let mut backing = [0xDE, 0xAD, 0xBE, 0xEF];
-    {
-        let secret = WipedSliceGuard::new(&mut backing);
-        assert_eq!(secret.as_bytes(), &[0xDE, 0xAD, 0xBE, 0xEF]);
-        assert_eq!(format!("{secret:?}"), "WipedSliceGuard([REDACTED])");
-        assert_eq!(format!("{secret:#?}"), "WipedSliceGuard([REDACTED])");
-    } // هنا يُنفَّذ Drop تلقائيًا فيُصفّر `backing` ويمنع DSE
-    assert_eq!(backing, [0u8; 4]);
-    println!("WipedSliceGuard redaction & drop zeroization verified"); // WipedSliceGuard redaction & drop zeroization verified
 }
 ```
 
-يوضّح الجدول التالي الفارق العملي بين مستويات تصفير الذاكرة وحدّ الانتقال إلى الإنتاج:
+الاستعارة الحصرية `&'a mut [u8]` تمنع أي قراءة متوازية للسر وتضمن تنفيذ `Drop` حتميًا حتى عند العودة المبكرة بـ `?` أو فك المكدس (`panic unwind`)، بينما يمنع تطبيق `fmt::Debug` يدويًا (`"ZeroizingLease([REDACTED])"`) تسرّب البايتات في `{:?}` و `{:#?}`.
+
+يوضّح الجدول التالي الفارق بين مستويات التصفير ومتى يتوقف كل ضمان:
 
 | الأسلوب | الآلية ضد `DSE` | حدود الضمان ومتى تستخدمه؟ |
 | --- | --- | --- |
-| `buf.fill(0)` وحده في `Drop` | **لا يوجد** | **غير آمن أمنيًا:** قد يحذف LLVM الحلقة كاملة عند عدم وجود قراءة لاحقة |
-| `WipedSliceGuard<'a>` (`fill(0)` + `black_box` + `compiler_fence(SeqCst)`) | أفضل جهد تحت `#![forbid(unsafe_code)]` بلا تبعيات | تعليمي ونظيف لحراس الشرائح المستعارة؛ `black_box` ليس التزامًا رسميًا في معيار اللغة ضد كل تحسينات العتاد/المكدس |
-| **`zeroize::Zeroizing<T>`** (مثل `SecretMaterial` في `examples/level-11-security`) | `core::ptr::write_volatile` + `compiler_fence(SeqCst)` + مسح سعة `Vec` الاحتياطية | **المعيار الإنتاجي الإلزامي** لمفاتيح الجلسات والبيانات السرية (مع العلم أن نسخ المكدس/السجلات العابرة تظل خارج ضمان `Drop` وحده) |
+| `buf.fill(0)` وحده في `Drop` | **لا يوجد** | **غير آمن:** قد يحذف LLVM الحلقة كاملة عند عدم وجود قراءة لاحقة |
+| `fill(0)` + `black_box` + `compiler_fence` | تلميح تحسين فقط | **غير مضمون رسميًا:** `black_box` ليس التزامًا معياريًا ضد `DSE` |
+| **`stack_buf_primitives::volatile_zeroize`** (في `ZeroizingLease<'a>`) | `write_volatile` + `compiler_fence(SeqCst)` معزولة | يبقي الحزمة المستدعية تحت `#![forbid(unsafe_code)]` مع مسح مدقَّق بـ Miri |
+| **`zeroize::Zeroizing<T>`** (مثل `SecretMaterial`) | `write_volatile` + `compiler_fence(SeqCst)` + مسح سعة `Vec` | **المعيار الإنتاجي** لمفاتيح الجلسات والبيانات المملوكة (نسخ السجلات العابرة تبقى خارج `Drop`) |
 
 > **فخ شائع (`#[derive(Debug)]`):** إضافة `#[derive(Debug)]` إلى أي بنية تحمل شريحة أو مفتاحًا سريًا تطبع البايتات الخام فورًا عند `tracing::debug!(?secret)` أو `assert_eq!`؛ احجبها دائمًا بتطبيق `fmt::Debug` يدويًا.
 
@@ -201,7 +169,7 @@ fn verify_tag_and_select(expected: &[u8; 32], actual: &[u8; 32], secret: u32, fa
 
 > **حزمة عملية:** جرّب `array_index_mask_nospec`، `spectre_safe_get`، `ct_lookup` بـ `subtle`، والتحقق من البصمة المثبّتة، وحاوية `SecretMaterial` المبنية على `zeroize::Zeroizing` في `hardening.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `array_index_mask_nospec` و `spectre_safe_get` وحارس الشريحة المستعار `SecretBuf<'a>` من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `array_index_mask_nospec` و `spectre_safe_get` وحارس الشريحة المستعار `SecretBuf<'a>` المفوِّض للتصفير المتطاير عبر حزمة `stack-buf-primitives` في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 ### خطأ قريب (Near-Miss)
 

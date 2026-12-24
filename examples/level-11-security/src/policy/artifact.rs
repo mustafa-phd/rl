@@ -3,9 +3,11 @@
 
 use std::marker::PhantomData;
 
+use stack_buf_primitives::FixedAscii;
+
 use super::isolation::PolicyViolation;
 use super::provenance::{
-    SignedSlsaProvenance, TrustedRootPolicy, format_sha256_hex, verify_artifact_provenance_digest,
+    SignedSlsaProvenance, TrustedRootPolicy, verify_artifact_provenance_digest,
 };
 
 mod sealed {
@@ -107,7 +109,8 @@ impl Artifact<Unverified> {
         policy: &TrustedRootPolicy,
     ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation<'static>> {
         let digest =
-            verify_artifact_provenance_digest(&self.bytes, Some(&self.name), signed, policy)?;
+            verify_artifact_provenance_digest(&self.bytes, Some(&self.name), signed, policy)
+                .map_err(PolicyViolation::into_owned)?;
         Ok(Artifact {
             name: self.name,
             bytes: self.bytes,
@@ -126,7 +129,9 @@ impl Artifact<ProvenanceVerified> {
 
     /// يعيد بصمة `SHA-256` المعتمدة للثنائي بصيغة ست عشرية صغيرة انطلاقًا من البصمة المخزَّنة.
     pub fn sha256_hex(&self) -> String {
-        format_sha256_hex(&self.digest)
+        FixedAscii::<64>::from_lower_hex(&self.digest)
+            .as_str()
+            .to_owned()
     }
 }
 

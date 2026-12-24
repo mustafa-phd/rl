@@ -104,7 +104,7 @@ impl SigningKey for Pkcs11Key {
 
 > **حزمة عملية:** جرّب مصافحة `Noise_XX` (`snow`) وتصفير الأسرار في [`examples/level-11-security`](../examples/level-11-security).
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `verify_pinned_fingerprint` وحارس الأسرار `SecretBuf` من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `verify_pinned_fingerprint` وحارس الأسرار `SecretBuf` (بتفويض التصفير المتطاير إلى حزمة `stack-buf-primitives`) في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -198,11 +198,11 @@ let _ = duplicate_key(VaultKeyRef { slot_id: 1 });
 
 ### 4. حراسة الأسرار العابرة في RAM (التصفير المقاوم لـ `DSE` وحجب `Debug`)
 
-حتى مع إبقاء `KEK` داخل HSM/TPM، تمرّ أسرار مؤقتة عبر ذاكرة العملية — مثل مفتاح البيانات **`DEK`** أثناء التشفير المغلَّف، والنص المفكوك بعد مصافحة **`Noise_XX`**، ورموز التفويض العابرة. حماية هذه الشرائح تتطلّب قاعدتين متلازمتين (تتعمّق فيهما أيضًا في [الدرس 11.2](02-memory-mitigations-and-side-channels.md)):
+حتى مع إبقاء `KEK` داخل HSM/TPM، تمرّ أسرار مؤقتة عبر ذاكرة العملية — مثل مفتاح البيانات **`DEK`** أثناء التشفير المغلَّف، والنص المفكوك بعد مصافحة **`Noise_XX`**، ورموز التفويض العابرة. تصفير هذه الشرائح بـ `fill(0)` أو `black_box` وحده لا يضمن مقاومة حذف الكتابة الميتة (`DSE`)؛ بل يلزم تفويض المسح إلى كتابة متطايرة معزولة ومدقَّقة (راجع [الدرس 11.2](02-memory-mitigations-and-side-channels.md)):
 
-- **حارس النطاق المستعار في المختبر (`SecretBuf<'a>` داخل [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) بمرجع `&'a mut [u8]`):** يغلف شريحة المستدعي بعمر حصري `'a`؛ عند خروج الحارس من النطاق — سواء نجحت المصافحة أو فشلت مبكرًا بـ `?` — يُشغّل `Drop::drop` لتصفير الشريحة بـ `fill(0)` متبوعةً بـ **`std::hint::black_box(&*self.bytes)`** و **`std::sync::atomic::compiler_fence(Ordering::SeqCst)`** لمنع **حذف الكتابة الميتة (`DSE`)** تحت `#![forbid(unsafe_code)]`.
-- **حجب `fmt::Debug` الإلزامي:** تنفيذ `fmt::Debug` يدويًا لإخراج `"SecretBuf([REDACTED])"` في المختبر (`exercises/ex-11-hardening`) — أو `"SecretBuffer([REDACTED])"` في الحزمة المرجعية لأن `SecretMaterial` اسم مستعار للنوع `SecretBuffer` فيطبع تنسيق `Debug` اسم البنية الأساسية — يمنع تسريب `DEK` أو رموز الجلسات في سجلات أخطاء TLS أو مقاطع `tracing`/`OTLP`.
-- **الحدّ الإنتاجي:** يوضّح `SecretBuf<'a>` نمط الحارس المستعار بصفر تبعيات في مختبر [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)، بينما تعتمد شيفرة الإنتاج **`zeroize::Zeroizing`** (كما في `SecretMaterial` داخل [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)) الذي يكتب عبر `write_volatile` مع `compiler_fence(Ordering::SeqCst)` ويصفّر سعة `Vec` الاحتياطية عند التحرير.
+- **حارس النطاق المستعار (`SecretBuf<'a>` في [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs)):** يمسك استعارة حصرية `&'a mut [u8]`، وعند خروج النطاق (طبيعيًا أو عبر `?` أو `panic unwind`) يفوّض `Drop::drop` التصفير إلى **`stack_buf_primitives::volatile_zeroize`** التي تعزل `core::ptr::write_volatile` و `compiler_fence(Ordering::SeqCst)` مع إبقاء حزمة التطبيق تحت `#![forbid(unsafe_code)]`.
+- **حجب `fmt::Debug` الإلزامي:** تنفيذ `fmt::Debug` يدويًا لإخراج `"SecretBuf([REDACTED])"` في المختبر — أو `"SecretBuffer([REDACTED])"` في الحزمة المرجعية لأن `SecretMaterial` اسم مستعار للنوع `SecretBuffer` — يمنع تسريب `DEK` أو رموز الجلسات في سجلات أخطاء TLS أو مقاطع `tracing`/`OTLP`.
+- **الحاويات المملوكة في الإنتاج:** للمخازن المملوكة متغيرة الطول (`Vec<u8>`) استخدم **`zeroize::Zeroizing`** (كما في `SecretMaterial` داخل [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)) الذي يصفّر السعة الاحتياطية أيضًا عند التحرير.
 
 ### 5. نموذج تهديد **Signing Oracle** (حدود الحماية العتادية)
 
