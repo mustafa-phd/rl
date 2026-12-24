@@ -4,6 +4,15 @@
 
 **خريطة الدرس:** نبدأ بالمثال العملي لـ `CLI` والتدفقات والملفات، ثم نقارن أدوات `I/O` والعمليات و`Serde`، ونغطّي نظافة عمليات نظام التشغيل (تفادي الـ Zombies وإغلاق المقابض)، ونختم بالتحدي والأخطاء الشائعة.
 
+### لبنات صياغة التدفقات والإدخال/الإخراج (`<R: BufRead, W: Write>`، `io::Result<T>`، و `&input[..]`)
+
+قبل قراءة المثال، تعرّف على المفاتيح الصياغية التي تجعل دوال الإدخال/الإخراج قابلة للاختبار بذاكرة محلية:
+
+- **`fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize>`:** معاملا نوع عامّان بقيود سمات I/O: يقبل `R` أي قارئ مخزَّن (`BufReader<File>` أو `BufReader<&[u8]>`) ويقبل `W` أي كاتب (`BufWriter<Vec<u8>>` أو `stdout`)؛ وكلمة `mut writer` محلية لجسم الدالة ولا تغيّر التوقيع الخارجي.
+- **`io::Result<usize>` و `fn main() -> io::Result<()>`:** اسم بديل (Type Alias) لـ `std::result::Result<T, std::io::Error>`؛ إرجاعه من `main` يسمح باستعمال `?` مباشرةً لانتشار أخطاء الإدخال/الإخراج والعمليات الفرعية.
+- **`BufReader::new(&input[..])`:** `input` نوعه `&[u8; N]` (مرجع مصفوفة ثابتة لا يطبّق `Read` مباشرةً)، بينما الشريحة **`&[u8]`** تطبّق `Read`؛ اللاحقة `[..]` تحوّله إلى شريحة `&[u8]` جاهزة للاختبار في الذاكرة.
+- **`let line = line?;` و `writeln!(writer, "{line}")?;`:** المكرّر `reader.lines()` يُنتج `io::Result<String>` لكل سطر (لأن قراءة I/O قد تفشل بأي لحظة)؛ يُفكّ `?` القيمة أو يُعيد الخطأ، وتعمل `writeln!` مع أي نوع يطبّق `std::io::Write`.
+
 ## مثال عملي
 
 ```rust
@@ -40,13 +49,6 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`<R: BufRead, W: Write>`، `io::Result<T>`، و `&input[..]`)
-
-- **`fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize>`:** معاملا نوع عامّان بقيود سمات I/O: يقبل `R` أي قارئ مخزَّن (`BufReader<File>` أو `BufReader<&[u8]>`) ويقبل `W` أي كاتب (`BufWriter<Vec<u8>>` أو `stdout`)؛ وكلمة `mut writer` محلية لجسم الدالة ولا تغيّر التوقيع الخارجي.
-- **`io::Result<usize>` و `fn main() -> io::Result<()>`:** اسم بديل (Type Alias) لـ `std::result::Result<T, std::io::Error>`؛ إرجاعه من `main` يسمح باستعمال `?` مباشرةً لانتشار أخطاء الإدخال/الإخراج والعمليات الفرعية.
-- **`BufReader::new(&input[..])`:** `input` نوعه `&[u8; N]` (مرجع مصفوفة ثابتة لا يطبّق `Read` مباشرةً)، بينما الشريحة **`&[u8]`** تطبّق `Read`؛ اللاحقة `[..]` تحوّله إلى شريحة `&[u8]` جاهزة للاختبار في الذاكرة.
-- **`let line = line?;` و `writeln!(writer, "{line}")?;`:** المكرّر `reader.lines()` يُنتج `io::Result<String>` لكل سطر (لأن قراءة I/O قد تفشل بأي لحظة)؛ يُفكّ `?` القيمة أو يُعيد الخطأ، وتعمل `writeln!` مع أي نوع يطبّق `std::io::Write`.
 
 ### 1. القراءة الصفرية التخصيص عبر `BufRead::read_line` وإعادة استخدام المخزن (`buf.clear()`)
 

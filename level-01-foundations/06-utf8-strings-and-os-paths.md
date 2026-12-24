@@ -6,6 +6,11 @@
 
 ## مثال عملي
 
+قبل قراءة المثال، ثبّت ثلاث صيغ أساسية للنصوص ومسارات النظام:
+- **`&Path` مقابل `PathBuf`:** `&Path` شريحة مسار مستعارة (مناظرة لـ `&str`) و`PathBuf` مسار مملوك قابل للتعديل على الـ Heap (مناظر لـ `String`)؛ ودالة `base.join(...)` تضيف فاصل النظام الصحيح وتقبل `&str` أو `&OsStr` أو `&Path`.
+- **`s.char_indices()`:** تُنتج أزواج `(byte_idx, ch)` حيث `byte_idx` إزاحة البداية بالبايت على حدّ حرف UTF-8 صالح و`ch` قيمة Unicode بحجم 4 بايتات.
+- **`path.display()` و `path.extension()`:** لا يطبّق `Path` سمة `Display` مباشرةً لاحتمال احتوائه بايتات غير UTF-8؛ فيُرجع `.display()` غلاف عرض آمن، بينما تُرجع `.extension()` القيمة `Option<&OsStr>` فتُطبع بـ `{:?}`.
+
 ```rust
 use std::path::{Path, PathBuf};
 
@@ -30,13 +35,6 @@ fn main() {
     println!("path={} | ext={:?}", path.display(), path.extension());
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`&Path` مقابل `PathBuf`، `char_indices()`، و `path.display()`)
-
-- **`fn config_path(base: &Path, name: &str) -> PathBuf`:** زوج `&Path` (مستعار وغير محدد الحجم، مناظر لـ `&str`) و `PathBuf` (مملوك وقابل للتعديل على الـ Heap، مناظر لـ `String`)؛ ودالة `base.join(...)` تقبل أي نوع يطبّق `AsRef<Path>` (مثل `&str` أو `&OsStr` أو `&Path`).
-- **`for (byte_idx, ch) in s.char_indices()`:** تُنتج أزواجًا `(usize, char)` حيث `byte_idx` هو إزاحة البداية بالبايت (مضمون أن يكون حدّ حرف UTF-8 صالحًا) و `ch` هو قيمة Unicode بطول 4 بايتات.
-- **`path.display()` و `path.extension()`:** لا يطبّق `Path` سمة `Display` مباشرةً لأن مسار النظام قد يحوي بايتات غير UTF-8؛ لذا يُرجع `.display()` غلافًا يطبّق `Display` بأمان، بينما تُرجع `.extension()` القيمة `Option<&OsStr>` (ولذا تُطبع بـ `{:?}`).
-- **`0b110` و `0xC0` و `&text[..cut_std]`:** البادئة `0b` للتمثيل الثنائي و `0x` للست عشري لفحص بادئات UTF-8 بالبتّات، والقطع `&text[..cut_std]` آمن بلا `panic!` فقط لأن `cut_std` مضمون كحدّ حرف عبر `floor_char_boundary` / `is_char_boundary`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path::components()` وإرجاع `Option<PathBuf>` لرفض `RootDir`/`Prefix`/`ParentDir` مع حفظ `OsStr` الخام دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
@@ -70,6 +68,8 @@ fn main() {
   2. **البدائل غير المقترنة (Unpaired Surrogates):** النطاق **`U+D800..=U+DFFF`** محجوز لـ UTF-16 وممنوع تمامًا داخل UTF-8 القياسي.
   3. **نقاط الترميز خارج النطاق (`> U+10FFFF`):** أي تسلسل يمثّل قيمة تفوق الحد الأقصى لـ Unicode (`U+10FFFF`).
 - **الاقتطاع الآمن القياسي (`str::floor_char_boundary`):** تُعدّ الدالة `s.floor_char_boundary(index)` قياسية ومتاحة مباشرةً في **`rustc 1.100.1+`** لإرجاع أقرب حدّ حرف صالح يقلّ عن أو يساوي `index` بزمن `O(1)` (تتراجع 3 بايتات على الأكثر)؛ ونعرض `manual_floor_boundary` أدناه لشرح آلية عملها داخليًا عبر `is_char_boundary`.
+
+في المثال التالي نستخدم عاملي البتّات **`>>`** (إزاحة البتّات لليمين لعزل البادئة العليا) و **`&`** (عملية AND البتّية مع قناع مثل `0xC0` وبادئة `0b` الثنائية) للتحقق من حدود حروف `UTF-8` عمليًا:
 
 ```rust
 fn manual_floor_boundary(s: &str, max_bytes: usize) -> usize {
@@ -143,6 +143,7 @@ fn main() {
 
 - **`Cow::Borrowed(&'a str)`:** المسار السريع صفري النسخ (Zero-Copy) عندما يكون النص صالحًا كما هو.
 - **`Cow::Owned(String)`:** يخصّص `String` جديدًا على Heap **فقط** عند الحاجة الفعلية للتعديل أو الاستبدال.
+- وللتحقق من المتغيّر المُعاد داخل `assert!` دون كتابة `match` كامل، نستخدم الماكرو القياسي **`matches!(val, Pattern)`** الذي يُعيد `true` إذا طابق `val` النمط المحدّد.
 
 ```rust
 use std::borrow::Cow;

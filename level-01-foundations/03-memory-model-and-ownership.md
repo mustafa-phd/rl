@@ -28,6 +28,12 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 
 ## مثال عملي
 
+قبل قراءة الكود، لاحظ أربع صيغ أساسية تحكم حركة الملكية هنا:
+- **تمرير بالملكية (`fn consume(buf: String)`):** غياب `&` قبل `String` يعني أن استدعاء `consume(s2)` ينقل الملكية (`Move`) إلى داخل الدالة؛ فتتحرّر ذاكرته فورًا عند قوس الإغلاق `}`.
+- **النسخ العميق الصريح (`.clone()`):** تفرض Rust استدعاء `.clone()` صراحةً لنسخ بيانات الـ Heap حتى تكون تكلفة التخصيص مرئية في الكود.
+- **ماكرو التكرار (`vec![0u8; 1024]`):** الصيغة `[value; count]` داخل `vec!` تخصّص متجهًا بطول `1024` مملوءًا بالبايت `0u8`.
+- **التحرير المبكّر (`std::mem::drop(temp_buf)`):** دالة حرة تأخذ الملكية بالقيمة وتُسقط القيمة فورًا قبل نهاية النطاق، بخلاف `v.drop()` الممنوعة (`E0040`).
+
 ```rust
 fn consume(buf: String) {
     println!("استلمت: {buf}");
@@ -55,13 +61,6 @@ fn main() {
 } // ترتيب التحرير العكسي (LIFO) للمتغيرات المحلية: يُحرّر s3، ثم تنتهي قيم Stack الباقية بترتيب عكسي لتعريفها
 ```
 
-### تفكيك صياغة Rust من المبادئ الأولى (`fn consume(buf: String)`، `vec![0u8; 1024]`، و `std::mem::drop`)
-
-- **`fn consume(buf: String)` (تمرير بالملكية — Pass by Value):** غياب `&` قبل `String` يعني أن استدعاء `consume(s2)` ينقل الملكية (`Move`) إلى داخل الدالة؛ لذا يُبطَل `s2` في `main` فورًا وتتحرّر ذاكرته عند قوس الإغلاق `}` في `consume`.
-- **`let s3 = s2.clone();`:** بخلاف اللغات التي تنسخ المراجع ضمنيًا، تفرض Rust استدعاء `.clone()` صراحةً لكل نسخ عميق على الـ Heap حتى تكون تكلفة التخصيص مرئية في الكود.
-- **`vec![0u8; 1024]` (ماكرو التكرار):** الصيغة `[value; count]` داخل ماكرو `vec!` تخصّص متجهًا بطول `1024` مملوءًا بالبايت `0u8` (تتطلب أن يكون نوع القيمة `Clone`).
-- **`std::mem::drop(temp_buf)` مقابل `v.drop()`:** توقيع الدالة الحرة `pub fn drop<T>(_x: T) {}` يأخذ الملكية بالقيمة فيُنهي عمر `temp_buf` ويُبطل اسمه فورًا؛ بينما `Drop::drop(&mut self)` لا ينقل الملكية فيمنعه المترجم (`E0040`) لتفادي Double Free.
-
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss): استخدام قيمة بعد نقل ملكيتها (`E0382`)
@@ -86,12 +85,16 @@ fn main() {
 | **المتغيرات المحلية داخل نطاق `{ ... }`** | **عكسي (`LIFO`)** — آخر متغير يُعرَّف يُحرَّر أولًا (`third ← second ← first`) | المتغيرات اللاحقة قد تعتمد على موارد السابقة أو تستعير منها؛ ويطابق تفكيك إطارات المكدّس |
 | **حقول `struct` وعناصر `tuple` وعناصر المصفوفة `[T; N]`** | **بترتيب التصريح (`FIFO`)** — الحقل الأول يُحرَّر أولًا ثم الثاني فالثالث | إذا كان حقل تابع (مثل `session`/`cursor`) يحتاج بقاء حقل أساس (مثل `connection`/`pool`) حيًا أثناء هدمه، **صرّح بالتابع قبل الأساس** ليهدم التابع أولًا قبل إغلاق الأساس |
 
+لمراقبة لحظة الهدم عمليًا، نعرّف هيكلًا `Guard` ونطبّق عليه سمة الهدم القياسية عبر كتلة **`impl Drop for Guard { fn drop(&mut self) { ... } }`** (حيث تشير `&mut self` إلى النسخة الجارية التي يجري هدمها عند خروجها من النطاق):
+
 ```rust
-struct Guard(&'static str);
+struct Guard {
+    label: String,
+}
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        println!("drop: {}", self.0);
+        println!("drop: {}", self.label);
     }
 }
 
@@ -101,18 +104,22 @@ struct SessionBundle {
     parent_conn: Guard,
 }
 
+fn guard(name: &str) -> Guard {
+    Guard { label: String::from(name) }
+}
+
 fn main() {
-    let _local_first = Guard("local_1");
-    let _local_second = Guard("local_2");
+    let _local_first = guard("local_1");
+    let _local_second = guard("local_2");
     {
         // حقول struct تُحرَّر بترتيب التصريح (FIFO): child_tx ثم parent_conn
         let bundle = SessionBundle {
-            child_tx: Guard("field_1_child_tx"),
-            parent_conn: Guard("field_2_parent_conn"),
+            child_tx: guard("field_1_child_tx"),
+            parent_conn: guard("field_2_parent_conn"),
         };
-        println!("نشط: {} / {}", bundle.child_tx.0, bundle.parent_conn.0);
+        println!("نشط: {} / {}", bundle.child_tx.label, bundle.parent_conn.label);
         // عناصر tuple والمصفوفة أيضًا بترتيب التصريح (FIFO)
-        let _pair = (Guard("tuple_0"), Guard("tuple_1"));
+        let _pair = (guard("tuple_0"), guard("tuple_1"));
         // يخرج `_pair` أولًا (LIFO للمحليات: tuple_0 ثم tuple_1)، ثم `bundle` (field_1 ثم field_2)
     }
     // عند نهاية main: يُحرَّر `_local_second` ثم `_local_first` (LIFO)

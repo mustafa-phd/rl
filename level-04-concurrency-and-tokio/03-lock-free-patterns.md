@@ -49,7 +49,12 @@ fn main() {
 
 ### 2) قفل دوراني بنمط `TTAS` وحارس `RAII` (`SpinLock<T>`)
 
-يعتمد **`SpinLock<T>`** على الدوران بقراءة `Relaxed` (`TTAS`) لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل بـ `Ordering::Release` حتى عند `panic!`:
+يعتمد **`SpinLock<T>`** على الدوران بقراءة `Relaxed` (`TTAS`) لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل بـ `Ordering::Release` حتى عند `panic!`. قبل قراءة التنفيذ، لاحظ أربع لبنات صياغية تضمن سلامة الذاكرة في هذا البناء:
+
+- **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
+- **`_marker: PhantomData<&'a mut T>` في `SpinGuard<'a, T>`:** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فاحتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`). إضافة `PhantomData<&'a mut T>` تُلزم المترجم بأن يبقى الحارس `Send` متى كان `T: Send` ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لـ `std::sync::MutexGuard`.
+- **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
+- **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
 
 ```rust
 use std::cell::UnsafeCell;
@@ -128,16 +133,6 @@ fn main() {
     println!("sum={sum}");
 }
 ```
-
-> **لماذا `_marker: PhantomData<&'a mut T>` ضروري في `SpinGuard<'a, T>`؟** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فاحتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` لـ `SpinGuard<'a, T>` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`)، مما يسمح بسباق بيانات في Rust آمن عبر `Deref`.
-
-- **الأثر الدقيق لـ `PhantomData<&'a mut T>`:** تُلزم المترجم بقواعد `&'a mut T`: يبقى الحارس `Send` متى كان `T: Send` (لأن تحرير `SpinLock` لا يتقيّد بالخيط نفسه)، ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لقاعدة `Sync` في `std::sync::MutexGuard`.
-
-### تفكيك صياغة Rust من المبادئ الأولى (`unsafe impl Sync`، `UnsafeCell<T>`، و `SpinGuard<'_, T>`)
-
-- **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
-- **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
-- **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
 
 ### خطأ قريب (Near-Miss): مشاركة `&SpinGuard<'_, Cell<u64>>` عبر الخيوط (`E0277`)
 

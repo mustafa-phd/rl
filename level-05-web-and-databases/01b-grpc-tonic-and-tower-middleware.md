@@ -48,6 +48,8 @@ fn main() {
 
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
 
+يُطبّق `ServiceBuilder` الطبقات **من الأعلى إلى الأسفل** على الطلب الوارد: نضع `TraceLayer` أولًا لرصد كل طلب مرفوض، ثم `LoadShedLayer` لإسقاط الفائض فورًا، ثم `.timeout(...)` لتحديد المهلة، ثم `.buffer(1024)` لتغليف خدمة `RateLimit` (غير القابلة لـ `Clone`) خلف مقبض قناة قابل للنسخ. وعند ربط الطبقات القابلة للفشل (`TimeoutLayer`/`LoadShedLayer`) بـ `Axum` نغلفها بـ `HandleErrorLayer` لتحويل `BoxError` إلى `StatusCode`:
+
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و retry و timeout) و tower-http و http و axum = "0.8" و prost]
 use std::{net::SocketAddr, time::Duration};

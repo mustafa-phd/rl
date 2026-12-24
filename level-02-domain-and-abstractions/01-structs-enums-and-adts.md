@@ -6,6 +6,12 @@
 
 ## مثال عملي
 
+قبل قراءة الكود، ثبّت أربع قواعد صياغية للهياكل والتعدادات والمطابقة في Rust:
+- **`Self` و`host.into()` واختصار الحقول:** `Self` اختصار لاسم النوع (`Endpoint`)؛ ويحوّل `host.into()` الشريحة `&str` إلى `String` عبر `From<&str>`، بينما تختصر كتابة `port` الحقل `port: port`.
+- **`&self` مقابل `self`:** `&self` يستعير الهيكل للقراءة فقط ويبقيه صالحًا بعد الاستدعاء؛ أما `self` فيستهلك ملكيته كاملةً لنقل حقوله دون نسخ.
+- **حالات `enum` الثلاث:** يجمع التعداد بين حالة وحدة (`Anonymous`)، وحالة هيكلية بحقول مسمّاة (`Token { user_id, scope }`)، وحالة صفّية (`Revoked(u64)`).
+- **حارس المطابقة (`Match Guard`):** عند مطابقة مرجع `ev: &AuthEvent`، يستنتج المترجم `scope: &&'static str`؛ فيفكّ `*scope` طبقة المرجع داخل شرط `if *scope == "admin"`، وإن فشل الشرط ينتقل للذراع التالي.
+
 ```rust
 struct Endpoint { host: String, port: u16 }
 
@@ -38,13 +44,6 @@ fn main() {
     }
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`Self`، `&self` مقابل `self`، `Match Guard`، و `host.into()`)
-
-- **`fn new(host: &str, port: u16) -> Self { Self { host: host.into(), port } }`:** `Self` اختصار لاسم النوع (`Endpoint`)؛ واستدعاء `host.into()` يحوّل `&str` إلى `String` تلقائيًا عبر `From<&str>` لأن المترجم يعرف نوع الحقل `host: String`، وكتابة `port` وحدها اختصار لحقل مطابق للاسم (`port: port`).
-- **`fn describe(&self)` مقابل `fn into_host(self)`:** `&self` يستعير الهيكل للقراءة فقط ويبقي `ep` صالحًا بعد الاستدعاء؛ أما `self` فيستهلك ملكية `ep` كاملةً لينقل `self.host` (`String`) دون نسخ — ولذا لو استدعيت `ep.describe()` بعد `ep.into_host()` يرفضه المترجم فورًا.
-- **حالات `enum AuthEvent` الثلاث:** يجمع التعداد في Rust بين حالة وحدة بلا بيانات (`Anonymous`)، وحالة هيكلية بحقول مسمّاة (`Token { user_id: u64, scope: &'static str }`)، وحالة صفّية (`Revoked(u64)`).
-- **`AuthEvent::Token { user_id, scope } if *scope == "admin"` (حارس المطابقة — Match Guard):** لأننا نطابق مرجعًا `ev: &AuthEvent`، يستنتج المترجم `scope: &&'static str` (Match Ergonomics)؛ فيفكّ `*scope` طبقة المرجع لمقارنتها مع `"admin"`، وإذا فشل شرط `if` ينتقل المترجم تلقائيًا للذراع التالي.
 
 ### خطأ قريب (Near-Miss)
 

@@ -145,6 +145,11 @@ fn main() {}
 
 ### المقابل العملي في المشاريع الإنتاجية (`thiserror` للمكتبة و `anyhow` للتطبيق)
 
+تختصر حزمة **`thiserror`** تطبيقات `Display` و`Error::source` و`From` اليدوية عبر سمات تصريحية فوق التعداد:
+- **`#[derive(thiserror::Error)]` و `#[error("...")]`:** تولّد `Display` و`std::error::Error` لكل متغيّر.
+- **`#[from]` و `#[source]`:** تولّد `From<InnerErr>` وتربط `Error::source()` تلقائيًا (دون تكرار `{0}` داخل `#[error("...")]` حتى لا تُطبع رسالة السبب مرتين).
+- **`#[error(transparent)]`:** تفوّض `Display` و`source()` مباشرةً إلى الخطأ المغلَّف للأغلفة الشفافة؛ بينما تضيف **`anyhow::Context`** الدالة `.with_context(|| ...)` لربط سياق بشري فوق أي خطأ في التطبيق.
+
 ```rust
 // [خارجي: يتطلب حزمتي thiserror و anyhow]
 // 1) داخل المكتبة (core-lib): thiserror يولّد Display و Error و From تلقائيًا بلا كود مكرر

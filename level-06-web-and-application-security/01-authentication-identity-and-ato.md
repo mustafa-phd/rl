@@ -98,6 +98,17 @@ fn main() {
   [ElevatedSession<StepUpTier>]   ----->  rotate_signing_key(&ElevatedSession<StepUpTier>, ...)  [OK]
 ```
 
+### لبنات صياغة Rust الأمنية (`mod sealed`، `PhantomData`، و `ct_eq`)
+
+يبني نظام أنواع Rust حواجز المصادقة وحماية الأسرار بأربع بدائيات معيارية خالصة (`0` بايت إضافية في الذاكرة) تغنيك عن مراجعة أي مستوى آخر لفهم الكود التالي ومختبر `ex-06-web-security`:
+
+| التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
+| --- | --- | --- |
+| `mod sealed { pub trait Sealed {} }` | يختم `TrustTier` و`PrimaryFactorVerifier` و`StepUpVerifier` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية تزوير حالة `FakeStepUp` أو مدقّق وهمي يُعيد `true` دائمًا لتجاوز `MFA` |
+| `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
+| `PhantomData<fn() -> Tier>` | يربط النوع `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
+| `ct_eq` + `std::hint::black_box` | مقارنة ثابتة الزمن تمنع المترجم من الخروج المبكر (`short-circuit`) وتسريب طول البادئة المطابقة بالتوقيت | مقارنة `==` العادية تتوقف عند أول بايت مختلف وتفتح ثغرة `Timing Side-Channel` (في الإنتاج استخدم `subtle::ConstantTimeEq`) |
+
 يُجسّد الكود التالي آلة الحالة ثلاثية المراحل نفسها عبر بوابات سمات تدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`) ووحدة مغلقة `mod sealed`:
 
 ```rust
@@ -190,16 +201,9 @@ fn main() {
 }
 ```
 
-### تفكيك صياغة Rust الأمنية من المبادئ الأولى (تمهيد مستقل بلا اعتماد على مستويات أخرى)
+### حجب الأسرار في السجلات عبر `Redacted<T>` (`fmt::Debug` و `fmt::Display`)
 
-يبني نظام أنواع Rust حواجز المصادقة وحماية الأسرار بأربع بدائيات معيارية خالصة (`0` بايت إضافية في الذاكرة) تغنيك عن مراجعة أي مستوى آخر لفهم مختبر `ex-06-web-security`:
-
-| التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
-| --- | --- | --- |
-| `mod sealed { pub trait Sealed {} }` | يختم `TrustTier` و`PrimaryFactorVerifier` و`StepUpVerifier` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية تزوير حالة `FakeStepUp` أو مدقّق وهمي يُعيد `true` دائمًا لتجاوز `MFA` |
-| `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
-| `PhantomData<fn() -> Tier>` | يربط النوع `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
-| `fmt::Debug` و `fmt::Display` على `Redacted<T>` | يطبعان `"[REDACTED]"` دائمًا لحجب الأسرار في السجلات ورسائل الخطأ | `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و`panic!` |
+لأن `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و `panic!`، نغلف كل سرّ داخل هيكل `Redacted<T>` يطبع `"[REDACTED]"` دائمًا في `fmt::Debug` و `fmt::Display`:
 
 - **استهلاك `self` بالقيمة وبوابات السمات (`PrimaryFactorVerifier` و `StepUpVerifier`):** الانتقال من `ElevatedSession<GuestTier>` عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)` ثم `elevate(self, code, &impl StepUpVerifier)` يمنع تزوير الترقية بقيمة `bool` خام ويدمّر الجلسة السابقة فورًا مع تدوير `token` (`rot-*`)؛ وهو العلاج الجذري لثغرة **Session Fixation**.
 - **متى ينكشف السرّ في `Redacted<T>`؟** عبر دالة صريحة واحدة فقط مثل `reveal(&self) -> &T` (بعد تغليفه بـ `Redacted::wrap`) تُراجَع بسهولة في التدقيق الأمني، بينما يحجب التنفيذ اليدوي لسمتَي `fmt::Debug` و`fmt::Display` أي طباعة عرضية عبر `f.write_str("[REDACTED]")`.
