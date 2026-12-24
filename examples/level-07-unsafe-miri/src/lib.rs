@@ -471,6 +471,7 @@ pub unsafe extern "C" fn ffi_guarded_div(
 ///
 /// محاولة استخدام نوع بمحاذاة `1` بايت (مثل `u8`) تُرفض في وقت الترجمة:
 ///
+/// verify: uncoded-compile-fail
 /// ```compile_fail
 /// use level_07_unsafe_miri::TaggedPtr;
 ///
