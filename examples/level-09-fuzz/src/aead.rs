@@ -6,6 +6,7 @@ use level_09_crypto_pqc::aead;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`] و[`aead::AeadSealer`])
 /// على مدخلات خام ومهيكَلة عبر `Unstructured` مع التحقق من ثبات جولة التشفير عند أي فك ناجح.
@@ -146,34 +147,45 @@ pub enum EnvelopeMutation {
     KmsUnwrapFailure,
 }
 
+/// طول `DEK` المغلَّف بصيغة `nonce (12B) || ciphertext (32B) || tag (16B)` في [`FuzzKms`].
+const FUZZ_KMS_WRAPPED_LEN: usize = 12 + 32 + aead::AES_GCM_TAG_LEN;
+
 /// مزوّد `KekProvider` حتمي داخل الذاكرة لأهداف الاختبار العشوائي لتشفير المظاريف.
+///
+/// يستخدم تغليف `AES-256-GCM` حقيقيًا بـ `Nonce` فريد لكل تغليف (`AtomicU64` ممزوج بـ `iv_seed`
+/// مشتق حتميًا من `master_secret` للحفاظ على قابلية إعادة إنتاج أعطال `libFuzzer`) ويربط
+/// `(slot_id, key_version)` داخل الـ `AAD`.
 struct FuzzKms {
     master_secret: [u8; 32],
+    iv_seed: [u8; 12],
+    wrap_counter: AtomicU64,
     fail_wrap: bool,
     fail_unwrap: bool,
 }
 
 impl FuzzKms {
-    fn keystream_and_mac(
-        &self,
-        kek: &aead::KekHandle,
-        wrapped_ct: &[u8; 32],
-    ) -> ([u8; 32], [u8; 32]) {
-        let mut pad_h = Sha256::new();
-        pad_h.update(b"fuzz-kms-pad-v1");
-        pad_h.update(self.master_secret);
-        pad_h.update(kek.slot_id.to_be_bytes());
-        pad_h.update(kek.key_version.to_be_bytes());
-        let pad: [u8; 32] = pad_h.finalize().into();
+    fn new(master_secret: [u8; 32], fail_wrap: bool, fail_unwrap: bool) -> Self {
+        let mut h = Sha256::new();
+        h.update(b"fuzz-kms-iv-v2");
+        h.update(master_secret);
+        let digest = h.finalize();
+        let mut iv_seed = [0u8; 12];
+        iv_seed.copy_from_slice(&digest[..12]);
+        Self {
+            master_secret,
+            iv_seed,
+            wrap_counter: AtomicU64::new(0),
+            fail_wrap,
+            fail_unwrap,
+        }
+    }
 
-        let mut mac_h = Sha256::new();
-        mac_h.update(b"fuzz-kms-mac-v1");
-        mac_h.update(self.master_secret);
-        mac_h.update(kek.slot_id.to_be_bytes());
-        mac_h.update(kek.key_version.to_be_bytes());
-        mac_h.update(wrapped_ct);
-        let mac: [u8; 32] = mac_h.finalize().into();
-        (pad, mac)
+    fn wrap_aad(kek: &aead::KekHandle) -> [u8; 24] {
+        let mut aad = [0u8; 24];
+        aad[..16].copy_from_slice(b"fuzz-kms-wrap-v2");
+        aad[16..20].copy_from_slice(&kek.slot_id.to_be_bytes());
+        aad[20..24].copy_from_slice(&kek.key_version.to_be_bytes());
+        aad
     }
 }
 
@@ -187,19 +199,30 @@ impl aead::KekProvider for FuzzKms {
         if self.fail_wrap {
             return Err(aead::KmsError::BackendUnavailable);
         }
-        let (pad, _) = self.keystream_and_mac(kek, &[0u8; 32]);
-        let dek_bytes = dek.as_bytes();
-        let mut ct = [0u8; 32];
-        for i in 0..32 {
-            ct[i] = dek_bytes[i] ^ pad[i];
-        }
-        let (_, mac) = self.keystream_and_mac(kek, &ct);
+        let seq = self
+            .wrap_counter
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+            .map_err(|_| aead::KmsError::BackendUnavailable)?;
+        let nonce_bytes = aead::derive_nonce(&self.iv_seed, seq);
+        let aad = Self::wrap_aad(kek);
+
+        let sealer = aead::AeadSealer::new(
+            aead::SecretKey::new(self.master_secret),
+            aead::SecretKeyBytes::new(nonce_bytes),
+        );
+        let mut ct_and_tag = Vec::with_capacity(32 + aead::AES_GCM_TAG_LEN);
+        ct_and_tag.extend_from_slice(dek.as_bytes());
+        let (sealer_seq, _step) = sealer
+            .seal_in_place(&aad, &mut ct_and_tag)
+            .map_err(|_| aead::KmsError::BackendUnavailable)?;
+        debug_assert_eq!(sealer_seq, 0);
+
         out.clear();
-        out.push_slice(&ct)
+        out.push_slice(&nonce_bytes)
             .map_err(|_| aead::KmsError::BufferTooSmall {
                 capacity: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
             })?;
-        out.push_slice(&mac)
+        out.push_slice(&ct_and_tag)
             .map_err(|_| aead::KmsError::BufferTooSmall {
                 capacity: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
             })?;
@@ -214,21 +237,23 @@ impl aead::KekProvider for FuzzKms {
         if self.fail_unwrap {
             return Err(aead::KmsError::BackendUnavailable);
         }
-        if wrapped.len() != 64 {
+        if wrapped.len() != FUZZ_KMS_WRAPPED_LEN {
             return Err(aead::KmsError::InvalidWrappedDek);
         }
-        let ct: [u8; 32] = wrapped[..32]
+        let nonce_bytes: [u8; 12] = wrapped[..12]
             .try_into()
             .map_err(|_| aead::KmsError::InvalidWrappedDek)?;
-        let tag = &wrapped[32..64];
-        let (pad, expected_mac) = self.keystream_and_mac(kek, &ct);
-        if !aead::constant_time_eq(tag, &expected_mac) {
+        let ct_and_tag = &wrapped[12..];
+        let aad = Self::wrap_aad(kek);
+        let key = aead::SecretKey::new(self.master_secret);
+        let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);
+        let pt = aead::open_aes_256_gcm(&key, &inbound, &aad, ct_and_tag, 32)
+            .map_err(|_| aead::KmsError::InvalidWrappedDek)?;
+        if pt.as_slice().len() != 32 {
             return Err(aead::KmsError::InvalidWrappedDek);
         }
         Ok(aead::SecretKey::from_writer(|dek| {
-            for i in 0..32 {
-                dek[i] = ct[i] ^ pad[i];
-            }
+            dek.copy_from_slice(pt.as_slice());
         }))
     }
 }
@@ -258,11 +283,7 @@ pub fn fuzz_envelope_encryption(data: &[u8]) {
 
     let kek = aead::KekHandle::new(slot_id, key_version);
     if mutation == EnvelopeMutation::KmsWrapFailure {
-        let failing_kms = FuzzKms {
-            master_secret,
-            fail_wrap: true,
-            fail_unwrap: false,
-        };
+        let failing_kms = FuzzKms::new(master_secret, true, false);
         assert!(matches!(
             aead::seal_record(&failing_kms, &kek, record_id, plaintext),
             Err(aead::EnvelopeError::KmsFailed(_))
@@ -270,11 +291,7 @@ pub fn fuzz_envelope_encryption(data: &[u8]) {
         return;
     }
 
-    let kms = FuzzKms {
-        master_secret,
-        fail_wrap: false,
-        fail_unwrap: false,
-    };
+    let kms = FuzzKms::new(master_secret, false, false);
     let env = aead::seal_record(&kms, &kek, record_id, plaintext)
         .expect("valid seal_record must succeed");
     assert_eq!(env.slot_id, slot_id);
@@ -379,11 +396,7 @@ pub fn fuzz_envelope_encryption(data: &[u8]) {
             }
         }
         EnvelopeMutation::KmsUnwrapFailure => {
-            let failing_kms = FuzzKms {
-                master_secret,
-                fail_wrap: false,
-                fail_unwrap: true,
-            };
+            let failing_kms = FuzzKms::new(master_secret, false, true);
             assert!(matches!(
                 aead::open_record(&failing_kms, &kek, record_id, &env, plaintext.len()),
                 Err(aead::EnvelopeError::KmsFailed(_))
@@ -560,6 +573,73 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
         assert_eq!(
             limited_sealer.seal(aad, plaintext).unwrap_err(),
             aead::AeadError::RekeyRequired
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use level_09_crypto_pqc::aead::KekProvider;
+
+    #[test]
+    fn fuzz_kms_wraps_same_dek_distinctly_and_rejects_any_tampering() {
+        let kms = FuzzKms::new([0x5Au8; 32], false, false);
+        let kek = aead::KekHandle::new(7, 3);
+        let dek = aead::SecretKey::new([0xC3u8; 32]);
+
+        let mut wrapped_a = aead::FixedBuf::<{ aead::DEFAULT_MAX_WRAPPED_DEK_LEN }>::new();
+        let mut wrapped_b = aead::FixedBuf::<{ aead::DEFAULT_MAX_WRAPPED_DEK_LEN }>::new();
+        kms.wrap_dek_into(&kek, &dek, &mut wrapped_a)
+            .expect("first wrap must succeed");
+        kms.wrap_dek_into(&kek, &dek, &mut wrapped_b)
+            .expect("second wrap must succeed");
+
+        assert_eq!(wrapped_a.len(), FUZZ_KMS_WRAPPED_LEN);
+        assert_eq!(wrapped_b.len(), FUZZ_KMS_WRAPPED_LEN);
+        assert_ne!(
+            wrapped_a.as_bytes(),
+            wrapped_b.as_bytes(),
+            "repeated wraps of the same DEK must use unique nonces and yield distinct ciphertexts"
+        );
+        assert_ne!(
+            &wrapped_a.as_bytes()[..12],
+            &wrapped_b.as_bytes()[..12],
+            "per-wrap nonces must differ"
+        );
+
+        let unwrapped_a = kms
+            .unwrap_dek(&kek, wrapped_a.as_bytes())
+            .expect("first wrapped DEK must unwrap cleanly");
+        let unwrapped_b = kms
+            .unwrap_dek(&kek, wrapped_b.as_bytes())
+            .expect("second wrapped DEK must unwrap cleanly");
+        assert_eq!(unwrapped_a.as_bytes(), dek.as_bytes());
+        assert_eq!(unwrapped_b.as_bytes(), dek.as_bytes());
+
+        // العبث بالـ nonce (0..12) أو النص المشفّر (12..44) أو الوسم (44..60) يفشل
+        for flip_pos in [0usize, 11, 12, 43, 44, 59] {
+            let mut tampered = wrapped_a.as_bytes().to_vec();
+            tampered[flip_pos] ^= 0x01;
+            assert_eq!(
+                kms.unwrap_dek(&kek, &tampered).unwrap_err(),
+                aead::KmsError::InvalidWrappedDek,
+                "tampering byte {flip_pos} must fail AES-256-GCM authentication"
+            );
+        }
+
+        // العبث بـ slot_id أو key_version المرتبطين عبر AAD يفشل
+        let wrong_slot = aead::KekHandle::new(8, 3);
+        assert_eq!(
+            kms.unwrap_dek(&wrong_slot, wrapped_a.as_bytes())
+                .unwrap_err(),
+            aead::KmsError::InvalidWrappedDek
+        );
+        let wrong_version = aead::KekHandle::new(7, 4);
+        assert_eq!(
+            kms.unwrap_dek(&wrong_version, wrapped_a.as_bytes())
+                .unwrap_err(),
+            aead::KmsError::InvalidWrappedDek
         );
     }
 }

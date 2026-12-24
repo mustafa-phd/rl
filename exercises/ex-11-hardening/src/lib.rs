@@ -555,27 +555,88 @@ pub const fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &'stati
     artifact.name()
 }
 
-/// سياق تتبّع موزَّع وفق معيار **W3C Trace Context Level 1 (`traceparent`)**.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TraceContext {
-    pub trace_id: String,
-    pub parent_id: String,
-    pub flags: String,
+/// ترويسة `traceparent` بطول ثابت (55 بايت ASCII) محفوظة بالكامل على المكدّس دون تخصيص كومة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceparentHeader(stack_buf_primitives::FixedAscii<55>);
+
+impl TraceparentHeader {
+    /// يعيد الترويسة كشريحة نصية `&str` بزمن `O(1)` وبصفر تخصيص وبلا `unsafe` أو `panic!`.
+    #[inline]
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
 }
 
-/// حلّل ترويسة W3C `traceparent` بصيغة `00-<trace-id>-<parent-id>-<flags>` دون `panic!`.
+impl AsRef<str> for TraceparentHeader {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::ops::Deref for TraceparentHeader {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for TraceparentHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq<&str> for TraceparentHeader {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+/// سياق تتبّع موزَّع وفق معيار **W3C Trace Context Level 1 (`traceparent`)** محفوظ بالكامل على المكدّس (`Copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceContext {
+    trace_id: stack_buf_primitives::FixedAscii<32>,
+    parent_id: stack_buf_primitives::FixedAscii<16>,
+    flags: stack_buf_primitives::FixedAscii<2>,
+}
+
+/// حلّل ترويسة W3C `traceparent` بصيغة `00-<trace-id>-<parent-id>-<flags>` دون `panic!`
+/// ودون أي تخصيص على الكومة.
 ///
 /// يلتزم بصرامة مواصفة **W3C Trace Context Level 1** (الإصدار `00`، 4 أجزاء بالضبط، محارف ست عشرية
 /// صغيرة فقط `0-9`/`a-f`، ورفض المعرّفات الصفرية بالكامل).
 pub fn parse_traceparent(_header: &str) -> Option<TraceContext> {
-    todo!("حلّل ترويسة W3C traceparent بصرامة كاملة دون panic")
+    todo!("حلّل ترويسة W3C traceparent بصرامة كاملة دون panic أو تخصيص كومة")
 }
 
 impl TraceContext {
-    /// أنشئ ترويسة `traceparent` لمقطع فرعي جديد يحافظ على `trace_id` و `flags` ويستبدل `parent_id`
-    /// بعد التحقق من صلاحية `child_span_id` (16 محرفًا ست عشريًا صغيرًا غير صفري).
-    pub fn child_traceparent(&self, _child_span_id: &str) -> Option<String> {
-        todo!("تحقق من صلاحية child_span_id وأنتج ترويسة المقطع الفرعي")
+    /// يعيد معرّف التتبّع (`trace-id`) كشريحة `&str` بطول 32 محرفًا بزمن `O(1)` دون تخصيص أو `panic!`.
+    #[inline]
+    pub const fn trace_id(&self) -> &str {
+        self.trace_id.as_str()
+    }
+
+    /// يعيد معرّف المقطع الأب (`parent-id`) كشريحة `&str` بطول 16 محرفًا بزمن `O(1)` دون تخصيص أو `panic!`.
+    #[inline]
+    pub const fn parent_id(&self) -> &str {
+        self.parent_id.as_str()
+    }
+
+    /// يعيد أعلام التتبّع (`trace-flags`) كشريحة `&str` بطول محرفين بزمن `O(1)` دون تخصيص أو `panic!`.
+    #[inline]
+    pub const fn flags(&self) -> &str {
+        self.flags.as_str()
+    }
+
+    /// أنشئ ترويسة `traceparent` لمقطع فرعي جديد على المكدّس ([`TraceparentHeader`]) يحافظ على
+    /// `trace_id` و `flags` ويستبدل `parent_id` بعد التحقق من صلاحية `child_span_id`
+    /// (16 محرفًا ست عشريًا صغيرًا غير صفري).
+    pub fn child_traceparent(&self, _child_span_id: &str) -> Option<TraceparentHeader> {
+        todo!("تحقق من صلاحية child_span_id وأنتج ترويسة المقطع الفرعي على المكدّس بصفر تخصيص")
     }
 }
 
@@ -1017,23 +1078,39 @@ mod tests {
 
     #[test]
     fn traceparent_parses_w3c_header_and_propagates_child_span() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<TraceContext>();
+        assert_copy::<TraceparentHeader>();
+
         let valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let ctx = parse_traceparent(valid).expect("ترويسة W3C صالحة");
-        assert_eq!(ctx.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
-        assert_eq!(ctx.parent_id, "00f067aa0ba902b7");
-        assert_eq!(ctx.flags, "01");
+        let copied = ctx;
+        assert_eq!(copied, ctx);
+        assert_eq!(ctx.trace_id(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(ctx.parent_id(), "00f067aa0ba902b7");
+        assert_eq!(ctx.flags(), "01");
 
-        // نشر المقطع الفرعي يحافظ على trace_id و flags ويحدّث parent_id
+        // نشر المقطع الفرعي يحافظ على trace_id و flags ويحدّث parent_id على المكدّس بصفر تخصيص
+        let child = ctx
+            .child_traceparent("b7ad6b7169203331")
+            .expect("مقطع فرعي صالح");
+        let copied_child = child;
+        assert_eq!(copied_child, child);
+        let expected_child = "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01";
+        assert_eq!(child, expected_child);
+        assert_eq!(child.as_str(), expected_child);
+        assert_eq!(child.as_ref(), expected_child);
+        assert_eq!(&*child, expected_child);
         assert_eq!(
             ctx.child_traceparent("b7ad6b7169203331").as_deref(),
-            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01")
+            Some(expected_child)
         );
 
         // ترويسة غير مأخوذة كعينة (flags = "00") صالحة وتُحافظ على "00" عند النشر
         let unsampled = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
         let unsampled_ctx =
             parse_traceparent(unsampled).expect("ترويسة W3C غير مأخوذة كعينة صالحة");
-        assert_eq!(unsampled_ctx.flags, "00");
+        assert_eq!(unsampled_ctx.flags(), "00");
         assert_eq!(
             unsampled_ctx
                 .child_traceparent("b7ad6b7169203331")

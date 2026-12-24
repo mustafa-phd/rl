@@ -181,13 +181,17 @@ pub(super) fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> 
 /// محلّل مرجعي مبسّط لجدول ترويسات البرنامج `ELF64` (`Elf64_Phdr`) للاختبار التفاضلي
 /// (`Differential Oracle`) يتحقق من `p_filesz <= p_memsz`، ومحاذاة `PT_LOAD`، وعزل صفحات 4 KiB
 /// (مع تجاهل `p_memsz == 0`)، وسياسة `W^X`، وحدود الملف.
-pub(super) fn elf64_program_headers_oracle(
+pub(super) fn elf64_program_headers_oracle<'a>(
     raw: &[u8],
     hdr: &binary_vm::Elf64Header,
-) -> Option<Vec<binary_vm::Elf64ProgramHeader>> {
+    out: &'a mut Vec<binary_vm::Elf64ProgramHeader>,
+    load_pages: &mut Vec<(u64, u64)>,
+) -> Option<&'a [binary_vm::Elf64ProgramHeader]> {
+    out.clear();
+    load_pages.clear();
     let (phnum, _, _) = elf64_table_counts_oracle(raw, hdr)?;
     if phnum == 0 {
-        return Some(Vec::new());
+        return Some(out.as_slice());
     }
     if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64 || hdr.e_phentsize != 56 {
         return None;
@@ -217,8 +221,7 @@ pub(super) fn elf64_program_headers_oracle(
     };
 
     let entry_size = usize::from(hdr.e_phentsize);
-    let mut out = Vec::with_capacity(table.len() / entry_size);
-    let mut load_pages: Vec<(u64, u64)> = Vec::new();
+    out.reserve(table.len() / entry_size);
 
     for entry in table.chunks_exact(entry_size) {
         let phdr = binary_vm::Elf64ProgramHeader {
@@ -277,7 +280,7 @@ pub(super) fn elf64_program_headers_oracle(
         }
     }
 
-    Some(out)
+    Some(out.as_slice())
 }
 
 /// محلّل مرجعي مبسّط لجدول ترويسات المقاطع `ELF64` (`Section Header Table`) للاختبار التفاضلي (`Differential Oracle`).

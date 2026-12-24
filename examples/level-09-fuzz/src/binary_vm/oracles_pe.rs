@@ -162,12 +162,16 @@ pub(super) fn pe_section_table_oracle<'a>(
 /// يفحص `SizeOfHeaders` وتقريب صفحات الترويسات قبل التعامل مع حالة `0` مقاطع،
 /// ويرفض تداخل البيانات الخام مع `header_bytes`، ويتحقق من محاذاة `VirtualAddress`
 /// لـ `SectionAlignment` ومن حدود `SizeOfImage` وعزل صفحات 4 KiB ورفض `W^X`.
-pub(super) fn pe_section_headers_oracle(
+pub(super) fn pe_section_headers_oracle<'a>(
     raw: &[u8],
     coff: &binary_vm::PeCoffHeader,
-) -> Option<Vec<binary_vm::PeSectionHeader>> {
+    out: &'a mut Vec<binary_vm::PeSectionHeader>,
+    section_pages: &mut Vec<(u32, u32)>,
+) -> Option<&'a [binary_vm::PeSectionHeader]> {
     const PE_SCN_WX: u32 = 0x8000_0000 | 0x2000_0000;
     const PAGE_SIZE_U32: u32 = 0x1000;
+    out.clear();
+    section_pages.clear();
     let table = pe_section_table_oracle(raw, coff)?;
     let opt_header = pe_optional_header_oracle(raw, coff)?;
 
@@ -201,12 +205,11 @@ pub(super) fn pe_section_headers_oracle(
     }
 
     if coff.number_of_sections == 0 {
-        return Some(Vec::new());
+        return Some(out.as_slice());
     }
 
     let (entries, _) = table.as_chunks::<40>();
-    let mut out = Vec::with_capacity(usize::from(coff.number_of_sections));
-    let mut section_pages: Vec<(u32, u32)> = Vec::new();
+    out.reserve(usize::from(coff.number_of_sections));
     for entry in entries {
         let name: [u8; 8] = entry[0..8].try_into().ok()?;
         let virtual_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
@@ -269,5 +272,5 @@ pub(super) fn pe_section_headers_oracle(
         }
     }
 
-    Some(out)
+    Some(out.as_slice())
 }
