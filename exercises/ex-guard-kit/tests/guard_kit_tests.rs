@@ -2079,6 +2079,279 @@ fn test_unified_ct_taint_analysis_and_branchless_select() {
     );
 }
 
+fn test_l1_l3_structural_ast_helpers() {
+    // 1) struct_has_borrowed_fields_with_lifetime: إيجابي وسلبي وحماية من الخداع
+    for valid in [
+        "struct HeaderView<'a> { key: &'a str, value: &'a str }",
+        "struct HeaderView<'hdr> { key: &'hdr str, value: &'hdr str }",
+        "struct HeaderView<'k, 'v> { key: &'k str, value: &'v str }",
+        "struct HeaderView<'a> { key: &'a std::primitive::str, value: &'a str }",
+    ] {
+        let p = ParsedSource::parse(valid).unwrap();
+        assert!(
+            p.struct_has_borrowed_fields_with_lifetime("HeaderView", &["key", "value"], "str"),
+            "valid borrowed HeaderView must pass: {valid}"
+        );
+    }
+
+    for invalid in [
+        "struct HeaderView { key: String, value: String }",
+        "struct HeaderView<'a> { key: String, value: &'a str }",
+        "struct HeaderView<'a> { key: &'static str, value: &'a str }",
+        "struct HeaderView { key: &str, value: &str }",
+        "struct HeaderView<'a> { key: &'a str }",
+        "mod decoy { struct HeaderView { key: String, value: String } } struct HeaderView<'a> { key: &'a str, value: &'a str }",
+        "#[cfg(test)] struct HeaderView<'a> { key: &'a str, value: &'a str }",
+        "// struct HeaderView<'a> { key: &'a str, value: &'a str }\nfn f() { let _ = \"HeaderView\"; }",
+    ] {
+        let p = ParsedSource::parse(invalid).unwrap();
+        assert!(
+            !p.struct_has_borrowed_fields_with_lifetime("HeaderView", &["key", "value"], "str"),
+            "invalid HeaderView must be rejected: {invalid}"
+        );
+    }
+
+    // 2) struct_has_field_referencing_ident: حقول مسماة وصفية ورفض الوحدات المفرغة والـ decoy
+    for (src, struct_name, ident) in [
+        (
+            "pub struct LocalOnly(pub std::rc::Rc<u8>);",
+            "LocalOnly",
+            "Rc",
+        ),
+        ("pub struct LocalOnly { inner: Rc<u8> }", "LocalOnly", "Rc"),
+        (
+            "pub struct Ticket<S> { id: u64, _m: PhantomData<fn() -> S> }",
+            "Ticket",
+            "PhantomData",
+        ),
+        (
+            "pub struct Ticket<S>(u64, core::marker::PhantomData<fn() -> S>);",
+            "Ticket",
+            "PhantomData",
+        ),
+    ] {
+        let p = ParsedSource::parse(src).unwrap();
+        assert!(
+            p.struct_has_field_referencing_ident(struct_name, ident),
+            "valid struct `{struct_name}` referencing `{ident}` must pass: {src}"
+        );
+    }
+
+    for (src, struct_name, ident) in [
+        (
+            "pub struct LocalOnly; fn unused() { let _ = Rc::new(0u8); }",
+            "LocalOnly",
+            "Rc",
+        ),
+        ("pub struct LocalOnly { rc: u8 }", "LocalOnly", "Rc"),
+        (
+            "mod decoy { pub struct LocalOnly; } pub struct LocalOnly(pub Rc<u8>);",
+            "LocalOnly",
+            "Rc",
+        ),
+        (
+            "#[cfg(test)] pub struct LocalOnly(pub Rc<u8>);",
+            "LocalOnly",
+            "Rc",
+        ),
+        (
+            "pub struct Ticket<S> { id: u64 } fn unused() { let _ = PhantomData::<u8>; }",
+            "Ticket",
+            "PhantomData",
+        ),
+    ] {
+        let p = ParsedSource::parse(src).unwrap();
+        assert!(
+            !p.struct_has_field_referencing_ident(struct_name, ident),
+            "invalid struct `{struct_name}` referencing `{ident}` must be rejected: {src}"
+        );
+    }
+
+    // 3) macro_rules_arm_precedes_catchall: ترتيب أذرع @munch قبل الذراع الشاملة ووجود stringify!
+    let valid_macro = r#"
+        macro_rules! cron_tasks {
+            ( @munch $out:ident; ) => {};
+            ( @munch $out:ident; once $job:ident; $($rest:tt)* ) => {
+                $out.push((stringify!($job), 0));
+                cron_tasks!(@munch $out; $($rest)*);
+            };
+            ( $($tokens:tt)* ) => {{
+                let mut schedule = Vec::new();
+                cron_tasks!(@munch schedule; $($tokens)*);
+                schedule
+            }};
+        }
+    "#;
+    let p_valid_mac = ParsedSource::parse(valid_macro).unwrap();
+    assert!(p_valid_mac.macro_rules_arm_precedes_catchall(
+        "cron_tasks",
+        &["@", "munch"],
+        &["stringify", "!"],
+    ));
+
+    let invalid_macros = [
+        // الذراع الشاملة تسبق @munch
+        r#"
+        macro_rules! cron_tasks {
+            ( $($tokens:tt)* ) => {{ vec![("bootstrap", 0)] }};
+            ( @munch $out:ident; once $job:ident; $($rest:tt)* ) => {
+                $out.push((stringify!($job), 0));
+            };
+        }
+        "#,
+        // ذراع @munch واحدة قبل الشاملة وأخرى بعدها
+        r#"
+        macro_rules! cron_tasks {
+            ( @munch $out:ident; ) => {};
+            ( $($tokens:tt)* ) => {{ vec![] }};
+            ( @munch $out:ident; once $job:ident; $($rest:tt)* ) => {
+                $out.push((stringify!($job), 0));
+            };
+        }
+        "#,
+        // stringify! في الذراع الشاملة فقط وليس داخل ذراع @munch
+        r#"
+        macro_rules! cron_tasks {
+            ( @munch $out:ident; ) => {};
+            ( $($tokens:tt)* ) => {{
+                let _ = stringify!(bootstrap);
+                vec![]
+            }};
+        }
+        "#,
+        // بدون ذراع شاملة أصلًا
+        r#"
+        macro_rules! cron_tasks {
+            ( @munch $out:ident; once $job:ident; ) => { $out.push((stringify!($job), 0)); };
+        }
+        "#,
+    ];
+    for sample in invalid_macros {
+        let p = ParsedSource::parse(sample).unwrap();
+        assert!(
+            !p.macro_rules_arm_precedes_catchall(
+                "cron_tasks",
+                &["@", "munch"],
+                &["stringify", "!"]
+            ),
+            "invalid macro_rules! arm ordering must be rejected: {sample}"
+        );
+    }
+
+    // 4) has_local_newtype_trait_impl: بنية صفية أو مسماة تغلّف BTreeSet وتقرأ self داخل fn fmt
+    for valid_newtype in [
+        r#"
+        struct TagList(BTreeSet<&'static str>);
+        impl fmt::Display for TagList {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                for tag in &self.0 { write!(f, "{tag}")?; }
+                Ok(())
+            }
+        }
+        "#,
+        r#"
+        struct TagList<'a> { tags: std::collections::BTreeSet<&'a str> }
+        impl std::fmt::Display for TagList<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}", self.tags.len())
+            }
+        }
+        "#,
+    ] {
+        let p = ParsedSource::parse(valid_newtype).unwrap();
+        assert!(
+            p.has_local_newtype_trait_impl("Display", "BTreeSet", "fmt"),
+            "valid local newtype Display impl must pass: {valid_newtype}"
+        );
+    }
+
+    for invalid_newtype in [
+        // بنية وحدة فارغة مع نص ثابت
+        r#"
+        struct TagList;
+        impl fmt::Display for TagList {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let _ = BTreeSet::from(["a"]);
+                write!(f, "alpha | beta | gamma")
+            }
+        }
+        "#,
+        // تغلّف BTreeSet لكن fn fmt تتجاهل self (وتذكر "self" في سلسلة نصية فقط)
+        r#"
+        struct TagList(BTreeSet<&'static str>);
+        impl fmt::Display for TagList {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let _ = "self";
+                write!(f, "alpha | beta | gamma")
+            }
+        }
+        "#,
+        // تطبيق مباشر على النوع الأجنبي BTreeSet
+        r#"
+        impl fmt::Display for BTreeSet<&'static str> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                for tag in self.iter() { write!(f, "{tag}")?; }
+                Ok(())
+            }
+        }
+        "#,
+        // decoy struct فارغ داخل وحدة متداخلة
+        r#"
+        mod decoy { struct TagList; }
+        struct TagList(BTreeSet<&'static str>);
+        impl fmt::Display for TagList {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", self.0.len())
+            }
+        }
+        "#,
+    ] {
+        let p = ParsedSource::parse(invalid_newtype).unwrap();
+        assert!(
+            !p.has_local_newtype_trait_impl("Display", "BTreeSet", "fmt"),
+            "invalid newtype Display impl must be rejected: {invalid_newtype}"
+        );
+    }
+
+    // 5) has_shared_slice_borrow_in_assert_eq: استعارة شريحة مشتركة وربطها بـ assert_eq!
+    for valid_body in [
+        r#"fn main() { let prefix = &r[..4]; assert_eq!(prefix, "auth"); }"#,
+        r#"fn main() { let p: &str = &log[0..4]; assert_eq!("auth", p); }"#,
+        r#"fn main() { { let prefix = &(*r)[..4]; std::assert_eq!(prefix, "auth"); } }"#,
+    ] {
+        let p = ParsedSource::parse(valid_body).unwrap();
+        let body = p.fn_body("main").unwrap();
+        assert!(
+            body.has_shared_slice_borrow_in_assert_eq(&["r", "log"]),
+            "valid shared slice borrow in assert_eq! must pass: {valid_body}"
+        );
+    }
+
+    for invalid_body in [
+        // بدون استعارة شريحة
+        r#"fn main() { assert_eq!("auth", "auth"); }"#,
+        // استعارة شريحة غير مستخدمة في assert_eq!
+        r#"fn main() { let prefix = &r[..4]; let _ = prefix; assert_eq!("auth", "auth"); }"#,
+        // استعارة متغيرة بدل مشتركة
+        r#"fn main() { let prefix = &mut r[..4]; assert_eq!(prefix, "auth"); }"#,
+        // مصدر مختلف عن r/log
+        r#"fn main() { let prefix = &other[..4]; assert_eq!(prefix, "auth"); }"#,
+        // تظليل المتغير قبل assert_eq!
+        r#"fn main() { let prefix = &r[..4]; let prefix = "auth"; assert_eq!(prefix, "auth"); }"#,
+        // إعادة إسناد المتغير لقيمة نصية ثابتة قبل assert_eq!
+        r#"fn main() { let mut prefix = &r[..4]; prefix = "auth"; assert_eq!(prefix, "auth"); }"#,
+        // خروج الربط عن النطاق قبل assert_eq!
+        r#"fn main() { { let prefix = &r[..4]; let _ = prefix; } assert_eq!(prefix, "auth"); }"#,
+    ] {
+        let p = ParsedSource::parse(invalid_body).unwrap();
+        let body = p.fn_body("main").unwrap();
+        assert!(
+            !body.has_shared_slice_borrow_in_assert_eq(&["r", "log"]),
+            "invalid slice borrow bypass must be rejected: {invalid_body}"
+        );
+    }
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -2100,5 +2373,6 @@ fn main() {
     test_macro_body_scanning_across_all_visitors();
     test_blanket_lint_guard_and_scoped_unsafe_calls();
     test_unified_ct_taint_analysis_and_branchless_select();
-    println!("ex-guard-kit self-tests: all 20 groups passed.");
+    test_l1_l3_structural_ast_helpers();
+    println!("ex-guard-kit self-tests: all 21 groups passed.");
 }

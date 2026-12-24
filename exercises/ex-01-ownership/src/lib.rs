@@ -921,9 +921,14 @@ mod tests {
                 }
             }
             "03_write_lifetimes.rs" => {
-                if !parsed.contains_ident("HeaderView") {
+                if !parsed.struct_has_borrowed_fields_with_lifetime(
+                    "HeaderView",
+                    &["key", "value"],
+                    "str",
+                ) {
                     return Err(
-                        "انتهاك بنية التدريب 03: يجب الإبقاء على البنية `HeaderView`.".to_string(),
+                        "انتهاك مدد الصلاحية في التدريب 03: يجب أن تعلن البنية `HeaderView` معامل مدة صلاحية صريحًا (مثل `<'a>`) وأن يكون الحقلان `key` و`value` مرجعين مستعارين (`&'a str`) دون استخدام `String` أو `'static`."
+                            .to_string(),
                     );
                 }
                 let pick_fn = parsed.unique_fn_body(file_name, "pick_longer")?;
@@ -970,6 +975,14 @@ mod tests {
                 {
                     return Err(
                         "انتهاك إعادة الاستعارة في التدريب 04: يجب تمرير `&mut *r` صراحةً إلى `apply_generic` بدل استهلاك `r`."
+                            .to_string(),
+                    );
+                }
+                if !main_body.has_shared_slice_borrow_in_assert_eq(&["r", "log"])
+                    || !parsed.has_string_literal("auth")
+                {
+                    return Err(
+                        "انتهاك ثابت NLL في التدريب 04: يجب الإبقاء على الاستعارة المشتركة لشريحة من `r` أو `log` (مثل `let prefix = &r[..4];`) وتأكيد `assert_eq!(prefix, \"auth\")` دون حذف كتلة NLL."
                             .to_string(),
                     );
                 }
@@ -1081,11 +1094,48 @@ mod tests {
                 "02_split_borrow.rs",
                 "fn main() { let mut scores = [10, 20, 30, 40]; let [_, _, _, _] = &mut scores; assert_eq!(scores, [15, 25, 28, 38]); }",
             ),
+            (
+                "03_write_lifetimes.rs",
+                "struct HeaderView { key: String, value: String } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } } fn main() { let raw = String::from(\"authorization=bearer_xyz\"); let (k, v) = raw.split_once('=').unwrap(); let view = HeaderView { key: k.to_owned(), value: v.to_owned() }; assert_eq!(view.key, \"authorization\"); assert_eq!(view.value, \"bearer_xyz\"); assert_eq!(pick_longer(&view.key, &view.value), \"authorization\"); }",
+            ),
+            (
+                "03_write_lifetimes.rs",
+                "struct HeaderView<'a> { key: &'static str, value: &'a str } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } } fn main() { let _ = \"authorization=bearer_xyz\"; let view = HeaderView { key: \"authorization\", value: \"bearer_xyz\" }; assert_eq!(pick_longer(view.key, view.value), \"authorization\"); }",
+            ),
+            (
+                "04_reborrow_and_nll.rs",
+                "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = String::from(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); assert_eq!(log, \"auth:ok:done\"); }",
+            ),
+            (
+                "04_reborrow_and_nll.rs",
+                "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = String::from(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); let prefix = &r[..4]; let _ = prefix; r.push_str(\":done\"); assert_eq!(\"auth\", \"auth\"); assert_eq!(log, \"auth:ok:done\"); }",
+            ),
         ];
         for (drill, bypass) in bypass_cases {
             assert!(
                 verify_drill_source_invariants(drill, bypass).is_err(),
                 "self-check: trivial bypass must be rejected for {drill}"
+            );
+        }
+
+        // التحقق من قبول الحلول الاصطلاحية الصالحة للتدريبين 03 و04
+        for valid_03 in [
+            "struct HeaderView<'a> { key: &'a str, value: &'a str } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } } fn main() { let raw = String::from(\"authorization=bearer_xyz\"); let (k, v) = raw.split_once('=').unwrap(); let view = HeaderView { key: k, value: v }; assert_eq!(view.key, \"authorization\"); assert_eq!(view.value, \"bearer_xyz\"); assert_eq!(pick_longer(view.key, view.value), \"authorization\"); }",
+            "struct HeaderView<'hdr> { key: &'hdr str, value: &'hdr str } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } } fn main() { let raw = String::from(\"authorization=bearer_xyz\"); let (k, v) = raw.split_once('=').unwrap(); let view = HeaderView { key: k, value: v }; assert_eq!(view.key, \"authorization\"); assert_eq!(view.value, \"bearer_xyz\"); assert_eq!(pick_longer(view.key, view.value), \"authorization\"); }",
+        ] {
+            assert!(
+                verify_drill_source_invariants("03_write_lifetimes.rs", valid_03).is_ok(),
+                "self-check: valid HeaderView lifetime solution must be accepted: {valid_03}"
+            );
+        }
+
+        for valid_04 in [
+            "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = String::from(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); let prefix = &r[..4]; assert_eq!(prefix, \"auth\"); r.push_str(\":done\"); assert_eq!(log, \"auth:ok:done\"); }",
+            "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = String::from(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); { let p = &log[0..4]; assert_eq!(p, \"auth\"); } assert_eq!(log, \"auth:ok:done\"); }",
+        ] {
+            assert!(
+                verify_drill_source_invariants("04_reborrow_and_nll.rs", valid_04).is_ok(),
+                "self-check: valid NLL reborrow solution must be accepted: {valid_04}"
             );
         }
 

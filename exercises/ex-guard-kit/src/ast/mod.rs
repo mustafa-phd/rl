@@ -21,7 +21,10 @@ use generics::{
     block_has_call_with_generic_type_arg, block_has_generic_type_usage, sig_has_hrtb_trait_bound,
     sig_has_type_param_bounds,
 };
-use macros::{token_stream_contains_sequence, tokens_contain_lit_byte_str, tokens_contain_lit_str};
+use macros::{
+    macro_rules_tokens_arm_precedes_catchall, token_stream_contains_sequence,
+    tokens_contain_lit_byte_str, tokens_contain_lit_str,
+};
 use taint::{
     event_is_short_circuit_method, expr_targets_call, expr_targets_ident,
     has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
@@ -29,7 +32,7 @@ use taint::{
 use walker::{
     AstEvent, CallCounter, DropImplCollector, FnCollector, InherentImplCollector,
     LoopEarlyExitFinder, UnsafeBlockCallFinder, any_in_block, any_in_file, any_in_impl,
-    any_in_signature, any_in_type, expr_contains_ident,
+    any_in_signature, any_in_type, block_has_shared_slice_borrow_in_assert_eq, expr_contains_ident,
 };
 
 /// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` والاحتفاظ بالأسطر الخام.
@@ -376,6 +379,108 @@ impl ParsedSource {
         })
     }
 
+    /// يتحقق من أن جميع تعريفات `struct <struct_name>` الإنتاجية (دون استثناء، بما في ذلك داخل
+    /// الوحدات المتداخلة) تعلن معامل مدة صلاحية واحدًا على الأقل (مثل `<'a>` أو `<'hdr>`)،
+    /// وأن كل حقل في `required_fields` معرّف كمرجع مستعار للنوع `target_type` (مثل `&'a str`)
+    /// باستخدام مدة صلاحية مُعلنة غير `'static`.
+    pub fn struct_has_borrowed_fields_with_lifetime(
+        &self,
+        struct_name: &str,
+        required_fields: &[&str],
+        target_type: &str,
+    ) -> bool {
+        if required_fields.is_empty() {
+            return false;
+        }
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            found_any = true;
+
+            let declared_lifetimes: Vec<&proc_macro2::Ident> = node
+                .generics
+                .params
+                .iter()
+                .filter_map(|gp| match gp {
+                    syn::GenericParam::Lifetime(lp) => Some(&lp.lifetime.ident),
+                    _ => None,
+                })
+                .collect();
+            if declared_lifetimes.is_empty() {
+                return true;
+            }
+
+            let all_fields_ok = required_fields.iter().all(|req| {
+                let target_field = match &node.fields {
+                    syn::Fields::Named(fields) => fields
+                        .named
+                        .iter()
+                        .find(|f| f.ident.as_ref().is_some_and(|id| id == req)),
+                    syn::Fields::Unnamed(fields) => req
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|idx| fields.unnamed.get(idx)),
+                    syn::Fields::Unit => None,
+                };
+                let Some(field) = target_field else {
+                    return false;
+                };
+                let Type::Reference(tr) = unwrap_transparent_type(&field.ty) else {
+                    return false;
+                };
+                let lifetime_ok = tr.lifetime.as_ref().is_some_and(|lt| {
+                    lt.ident != "static"
+                        && lt.ident != "_"
+                        && declared_lifetimes.contains(&&lt.ident)
+                });
+                let target_ok = matches!(
+                    unwrap_transparent_type(&tr.elem),
+                    Type::Path(tp) if tp.path.segments.last().is_some_and(|seg| seg.ident == target_type)
+                );
+                lifetime_ok && target_ok
+            });
+
+            !all_fields_ok
+        });
+        found_any && !failed
+    }
+
+    /// يتحقق من أن جميع تعريفات `struct <struct_name>` الإنتاجية (دون استثناء، بما في ذلك داخل
+    /// الوحدات المتداخلة) تحتوي حقلًا واحدًا على الأقل (مسمّى أو صفيًا) يشير نوعه في الـ AST
+    /// إلى المعرّف `ident` (مثل `Rc` أو `PhantomData` أو `BTreeSet`).
+    pub fn struct_has_field_referencing_ident(&self, struct_name: &str, ident: &str) -> bool {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            found_any = true;
+            let field_ty_matches = |ty: &Type| {
+                any_in_type(
+                    ty,
+                    |ty_ev| matches!(ty_ev, AstEvent::Ident(id) if id == ident),
+                )
+            };
+            let has_field = match &node.fields {
+                syn::Fields::Named(fields) => fields.named.iter().any(|f| field_ty_matches(&f.ty)),
+                syn::Fields::Unnamed(fields) => {
+                    fields.unnamed.iter().any(|f| field_ty_matches(&f.ty))
+                }
+                syn::Fields::Unit => false,
+            };
+            !has_field
+        });
+        found_any && !failed
+    }
+
     /// يتحقق من وجود تسلسل الرموز `expected_tokens` داخل تعريف `macro_rules! <macro_name> { ... }`
     /// على مستوى `proc_macro2::TokenTree` (فلا ينخدع بالتعليقات أو السلاسل النصية).
     pub fn macro_rules_contains_tokens(&self, macro_name: &str, expected_tokens: &[&str]) -> bool {
@@ -390,6 +495,36 @@ impl ParsedSource {
                 && node.ident.as_ref().is_some_and(|id| id == macro_name)
                 && token_stream_contains_sequence(&node.mac.tokens, expected_tokens)
         })
+    }
+
+    /// يتحقق من أن جميع تعريفات `macro_rules! <macro_name>` الإنتاجية تضع كل ذراع يطابق
+    /// نمطها التسلسل `required_matcher_tokens` (مثل `&["@", "munch"]`) قبل أول ذراع شاملة
+    /// (`$($t:tt)*` أو `$($t:tt)+`)، وتحتوي `required_transcriber_tokens` (مثل `&["stringify", "!"]`)
+    /// داخل جسم التحويل لإحدى تلك الأذرع.
+    pub fn macro_rules_arm_precedes_catchall(
+        &self,
+        macro_name: &str,
+        required_matcher_tokens: &[&str],
+        required_transcriber_tokens: &[&str],
+    ) -> bool {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
+            let AstEvent::ItemMacro(node) = ev else {
+                return false;
+            };
+            if !node.mac.path.is_ident("macro_rules")
+                || !node.ident.as_ref().is_some_and(|id| id == macro_name)
+            {
+                return false;
+            }
+            found_any = true;
+            !macro_rules_tokens_arm_precedes_catchall(
+                &node.mac.tokens,
+                required_matcher_tokens,
+                required_transcriber_tokens,
+            )
+        });
+        found_any && !failed
     }
 
     /// يتحقق من وجود `trait <trait_name>` يرث من `supertrait_snippet` (مثل `sealed::Sealed` أو `Sized`).
@@ -419,6 +554,53 @@ impl ParsedSource {
                     .last()
                     .is_some_and(|seg| seg.ident == trait_name)
             }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
+        })
+    }
+
+    /// يتحقق من وجود تطبيق `impl <trait_name> for <LocalStruct>` يستهدف بنية محلية معرّفة
+    /// في الملف، وأن جميع تعريفات `<LocalStruct>` تحتوي حقلًا (مسمّى أو صفيًا) يشير نوعه
+    /// إلى `wrapped_type_ident` (مثل `BTreeSet`)، وأن جسم الأسلوب `method_name` (مثل `"fmt"`)
+    /// داخل التطبيق يصل إلى `self` (سواءً مباشرةً أو داخل استدعاءات الماكرو مثل `write!`).
+    pub fn has_local_newtype_trait_impl(
+        &self,
+        trait_name: &str,
+        wrapped_type_ident: &str,
+        method_name: &str,
+    ) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemImpl(node) = ev else {
+                return false;
+            };
+            let trait_matches = node.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
+                trait_path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == trait_name)
+            });
+            if !trait_matches {
+                return false;
+            }
+            let Some(self_type_name) = type_root_ident(&node.self_ty) else {
+                return false;
+            };
+            if self_type_name == wrapped_type_ident
+                || !self.struct_has_field_referencing_ident(&self_type_name, wrapped_type_ident)
+            {
+                return false;
+            }
+            node.items.iter().any(|item| {
+                let ImplItem::Fn(m) = item else {
+                    return false;
+                };
+                if m.sig.ident != method_name {
+                    return false;
+                }
+                any_in_block(&m.block, |body_ev| match body_ev {
+                    AstEvent::Ident(id) => id == "self",
+                    AstEvent::Macro(mac) => token_stream_contains_sequence(&mac.tokens, &["self"]),
+                    _ => false,
+                })
+            })
         })
     }
 
@@ -1178,6 +1360,13 @@ impl<'a> FnBody<'a> {
     /// مثل `let t: Ticket<LocalOnly> = ...; assert_send(&t)` أو `let t = Ticket::<LocalOnly>::new(...); assert_send(&t)`).
     pub fn has_call_with_generic_type_arg(&self, callee: &str, outer: &str, inner: &str) -> bool {
         block_has_call_with_generic_type_arg(self.block, callee, outer, inner)
+    }
+
+    /// يتحقق من أن جسم الدالة ينشئ استعارة شريحة مشتركة من أحد المعرّفات في `source_idents`
+    /// (مثل `let prefix = &r[..4];` أو `let p = &log[0..4];`) ويستخدم ذلك المتغيّر المربوط
+    /// داخل استدعاء `assert_eq!` في النطاق النشط نفسه.
+    pub fn has_shared_slice_borrow_in_assert_eq(&self, source_idents: &[&str]) -> bool {
+        block_has_shared_slice_borrow_in_assert_eq(self.block, source_idents)
     }
 }
 

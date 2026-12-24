@@ -172,3 +172,128 @@ pub(super) fn tokens_contain_lit_byte_str(tokens: &TokenStream, expected: &[u8])
             .is_ok_and(|lit_bstr| lit_bstr.value() == expected)
     })
 }
+
+/// ذراع واحدة على المستوى الأعلى داخل `macro_rules!`: `(matcher) => { transcriber };`.
+pub(super) struct MacroRuleArm {
+    pub(super) matcher: TokenStream,
+    pub(super) transcriber: TokenStream,
+}
+
+/// يحلّل أذرع `macro_rules!` على المستوى الأعلى من شريحة `proc_macro2::TokenTree`
+/// (دون التأثر بالتعليقات أو السلاسل النصية).
+pub(super) fn parse_macro_rules_arms(tokens: &TokenStream) -> Option<Vec<MacroRuleArm>> {
+    let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    let mut arms = Vec::new();
+    let mut idx = 0;
+
+    while idx < trees.len() {
+        let TokenTree::Group(matcher_group) = trees.get(idx)? else {
+            return None;
+        };
+        idx += 1;
+
+        let TokenTree::Punct(eq) = trees.get(idx)? else {
+            return None;
+        };
+        let TokenTree::Punct(gt) = trees.get(idx + 1)? else {
+            return None;
+        };
+        if eq.as_char() != '=' || gt.as_char() != '>' {
+            return None;
+        }
+        idx += 2;
+
+        let TokenTree::Group(transcriber_group) = trees.get(idx)? else {
+            return None;
+        };
+        idx += 1;
+
+        if matches!(trees.get(idx), Some(TokenTree::Punct(p)) if p.as_char() == ';') {
+            idx += 1;
+        }
+
+        arms.push(MacroRuleArm {
+            matcher: matcher_group.stream(),
+            transcriber: transcriber_group.stream(),
+        });
+    }
+
+    if arms.is_empty() { None } else { Some(arms) }
+}
+
+/// يتحقق مما إذا كان نمط ذراع `macro_rules!` ذراعًا شاملة تلتهم أي رموز
+/// مثل `($($tokens:tt)*)` أو `($($t:tt)+)` دون بادئة رمزية ثابتة.
+pub(super) fn arm_matcher_is_catchall(matcher: &TokenStream) -> bool {
+    let trees: Vec<TokenTree> = matcher.clone().into_iter().collect();
+    if trees.len() != 3 {
+        return false;
+    }
+    let TokenTree::Punct(dollar) = &trees[0] else {
+        return false;
+    };
+    let TokenTree::Group(group) = &trees[1] else {
+        return false;
+    };
+    let TokenTree::Punct(rep) = &trees[2] else {
+        return false;
+    };
+    if dollar.as_char() != '$'
+        || group.delimiter() != proc_macro2::Delimiter::Parenthesis
+        || !matches!(rep.as_char(), '*' | '+')
+    {
+        return false;
+    }
+
+    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+    matches!(
+        inner.as_slice(),
+        [
+            TokenTree::Punct(inner_dollar),
+            TokenTree::Ident(_),
+            TokenTree::Punct(colon),
+            TokenTree::Ident(frag),
+        ] if inner_dollar.as_char() == '$' && colon.as_char() == ':' && frag == "tt"
+    )
+}
+
+/// يتحقق من أن جميع الأذرع التي يطابق نمطها التسلسل `required_matcher_tokens` تسبق
+/// أول ذراع شاملة (`$($t:tt)*` أو `$($t:tt)+`)، وأن ذراعًا واحدًا على الأقل من تلك الأذرع
+/// يحتوي التسلسل `required_transcriber_tokens` في جسم التحويل (إن كان غير فارغ).
+pub(super) fn macro_rules_tokens_arm_precedes_catchall(
+    tokens: &TokenStream,
+    required_matcher_tokens: &[&str],
+    required_transcriber_tokens: &[&str],
+) -> bool {
+    if required_matcher_tokens.is_empty() {
+        return false;
+    }
+    let Some(arms) = parse_macro_rules_arms(tokens) else {
+        return false;
+    };
+
+    let Some(first_catchall_idx) = arms
+        .iter()
+        .position(|arm| arm_matcher_is_catchall(&arm.matcher))
+    else {
+        return false;
+    };
+
+    let mut matched_count = 0usize;
+    let mut transcriber_ok = required_transcriber_tokens.is_empty();
+
+    for (idx, arm) in arms.iter().enumerate() {
+        if token_stream_contains_sequence(&arm.matcher, required_matcher_tokens) {
+            if idx >= first_catchall_idx {
+                return false;
+            }
+            matched_count += 1;
+            if !transcriber_ok
+                && token_stream_contains_sequence(&arm.transcriber, required_transcriber_tokens)
+            {
+                transcriber_ok = true;
+            }
+        }
+    }
+
+    matched_count > 0 && transcriber_ok
+}
