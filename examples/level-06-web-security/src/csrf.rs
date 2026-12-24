@@ -19,7 +19,7 @@ use thiserror::Error;
 use token_primitives::{
     compute_hs256_mac_length_prefixed, hex_decode_fixed, hex_encode, parse_strict_port,
 };
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
 
 const MIN_CSRF_SECRET_LEN: usize = 32;
 
@@ -47,10 +47,11 @@ pub enum CsrfError {
 }
 
 /// مدير رموز CSRF بنمط HMAC-Signed Session-Bound Double-Submit Cookie.
-#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CsrfTokenManager {
     secret: MinLenSecret<MIN_CSRF_SECRET_LEN>,
 }
+
+impl ZeroizeOnDrop for CsrfTokenManager {}
 
 impl fmt::Debug for CsrfTokenManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -72,9 +73,7 @@ impl CsrfTokenManager {
 
     /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG.
     pub fn issue_token(&self, session_id: &str) -> Result<String, CsrfError> {
-        let nonce = CsrfOutboundNonce::try_from_writer(|out| {
-            getrandom::fill(out).map_err(|_| CsrfError::RngFailed)
-        })?;
+        let nonce = CsrfOutboundNonce::generate().map_err(|_| CsrfError::RngFailed)?;
         self.issue_token_with_nonce(session_id, nonce)
     }
 
@@ -87,11 +86,7 @@ impl CsrfTokenManager {
     /// use level_06_web_security::csrf::{CsrfOutboundNonce, CsrfTokenManager};
     ///
     /// let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
-    /// let nonce = CsrfOutboundNonce::try_from_writer(|out| {
-    ///     out.fill(0xAB);
-    ///     Ok::<(), ()>(())
-    /// })
-    /// .unwrap();
+    /// let nonce = CsrfOutboundNonce::generate().unwrap();
     /// let _tok_a = mgr.issue_token_with_nonce("sess-1", nonce).unwrap();
     /// // ❌ خطأ ترجمة E0382: تم استهلاك CsrfOutboundNonce بالنقل ولا يمكن إعادة استخدامه
     /// let _tok_b = mgr.issue_token_with_nonce("sess-2", nonce).unwrap();
@@ -101,10 +96,11 @@ impl CsrfTokenManager {
         session_id: &str,
         nonce: CsrfOutboundNonce,
     ) -> Result<String, CsrfError> {
-        let nonce_bytes = nonce.consume();
-        let nonce_hex = hex_encode(&*nonce_bytes);
-        let mac = self.compute_mac(session_id, &nonce_hex);
-        Ok(format!("{nonce_hex}.{}", hex_encode(mac.as_slice())))
+        nonce.consume_with(|nonce_bytes| {
+            let nonce_hex = hex_encode(nonce_bytes);
+            let mac = self.compute_mac(session_id, &nonce_hex);
+            Ok(format!("{nonce_hex}.{}", hex_encode(mac.as_slice())))
+        })
     }
 
     /// يتحقق بزمن ثابت من تطابق رمز الكعكة مع رمز الترويسة ومن صحة توقيع HMAC المربوط بالجلسة.

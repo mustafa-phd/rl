@@ -377,11 +377,7 @@ pub(crate) fn fuzz_tokens_with_outcomes(
         )
         && let Ok(sealed) = tokens::seal_paseto_v4_local(
             &paseto_key,
-            tokens::PasetoLocalOutboundNonce::try_from_writer(|out| {
-                out.copy_from_slice(&nonce);
-                Ok::<(), std::convert::Infallible>(())
-            })
-            .expect("infallible nonce writer"),
+            tokens::PasetoLocalOutboundNonce::from_bytes(nonce),
             plaintext,
             footer,
             implicit_assertion,

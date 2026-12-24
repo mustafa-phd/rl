@@ -6,7 +6,7 @@ use level_09_crypto_pqc::aead;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-/// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`] و[`aead::AeadSession`])
+/// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`] و[`aead::AeadSealer`])
 /// على مدخلات خام ومهيكَلة عبر `Unstructured` مع التحقق من ثبات جولة التشفير عند أي فك ناجح.
 pub fn fuzz_aead_open(data: &[u8]) {
     let fixed_key = aead::SecretKey::new([0x42u8; 32]);
@@ -14,9 +14,9 @@ pub fn fuzz_aead_open(data: &[u8]) {
     let fixed_inbound = aead::AesGcmInboundNonce::from_bytes(fixed_nonce_bytes);
 
     if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, b"", data) {
-        let mut session =
-            aead::AeadSession::new(aead::SecretKey::new([0x42u8; 32]), fixed_nonce_bytes);
-        let (re_sealed, seq) = session
+        let mut sealer =
+            aead::AeadSealer::new(aead::SecretKey::new([0x42u8; 32]), fixed_nonce_bytes);
+        let (re_sealed, seq) = sealer
             .seal(b"", pt.as_slice())
             .expect("decrypted AES-256-GCM plaintext must re-seal");
         assert_eq!(seq, 0);
@@ -36,8 +36,8 @@ pub fn fuzz_aead_open(data: &[u8]) {
                 let key = aead::SecretKey::new(key_bytes);
                 let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);
                 if let Ok(pt) = aead::open_aes_256_gcm(&key, &inbound, aad, ciphertext) {
-                    let mut session = aead::AeadSession::new(key, nonce_bytes);
-                    let (re_sealed, seq) = session
+                    let mut sealer = aead::AeadSealer::new(key, nonce_bytes);
+                    let (re_sealed, seq) = sealer
                         .seal(aad, pt.as_slice())
                         .expect("decrypted AES-256-GCM plaintext must re-seal");
                     assert_eq!(seq, 0);
@@ -99,7 +99,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             if let Some(prev) = prev_seq {
                 assert!(seq > prev);
             }
-            let nonce_bytes = *nonce.consume();
+            let nonce_bytes = nonce.consume_with(|b| *b);
             assert_eq!(nonce_bytes, aead::derive_nonce(&static_iv, seq));
             assert!(
                 seen_nonces.insert(nonce_bytes),
@@ -373,8 +373,8 @@ pub enum AeadMutation {
     WrongKeyByte(u8, u8),
 }
 
-/// هدف اختبار عشوائي واعي بالبنية لدورة `AeadSession::seal` -> طفرة -> `open`
-/// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم والـ `Nonce` والـ `AAD` والمفتاح.
+/// هدف اختبار عشوائي واعي بالبنية لدورة `AeadSealer::seal` -> طفرة -> `AeadOpener::open`
+/// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم والـ `Nonce` والـ `AAD` والمفتاح ومنع إعادة التشغيل.
 pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
     let mut u = Unstructured::new(data);
     let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
@@ -393,18 +393,27 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
         return;
     };
 
-    let mut session = aead::AeadSession::new(aead::SecretKey::new(key_bytes), static_iv);
-    let (ciphertext, seq) = session
+    let mut sealer = aead::AeadSealer::new(aead::SecretKey::new(key_bytes), static_iv);
+    let mut opener = aead::AeadOpener::new(aead::SecretKey::new(key_bytes), static_iv);
+    let (ciphertext, seq) = sealer
         .seal(aad, plaintext)
-        .expect("AeadSession::seal must succeed on fresh session");
+        .expect("AeadSealer::seal must succeed on fresh sealer");
     assert_eq!(seq, 0);
     assert_eq!(ciphertext.len(), plaintext.len() + 16);
 
-    let inbound = session.derive_inbound_nonce(seq);
-    let opened = session
-        .open(&inbound, aad, &ciphertext)
-        .expect("unmutated AeadSession ciphertext must open");
+    let opened = opener
+        .open(seq, aad, &ciphertext)
+        .expect("unmutated AeadSealer ciphertext must open");
     assert_eq!(opened.as_slice(), plaintext);
+    // إعادة تشغيل نفس رقم التسلسل مرفوضة بـ ReplayDetected
+    assert_eq!(
+        opener.open(seq, aad, &ciphertext).unwrap_err(),
+        aead::AeadError::ReplayDetected
+    );
+
+    // قناة فتح جديدة لاختبار رفض الطفرات بـ AuthenticationFailed قبل وصول ReplayDetected
+    let mut fresh_opener = aead::AeadOpener::new(aead::SecretKey::new(key_bytes), static_iv);
+    let inbound = aead::derive_inbound_nonce(&static_iv, seq);
 
     match mutation {
         AeadMutation::FlipCiphertextByte(idx, mask) => {
@@ -417,9 +426,10 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             };
             mutated_ct[pos] ^= nonzero_mask;
             assert_eq!(
-                session.open(&inbound, aad, &mutated_ct).unwrap_err(),
+                fresh_opener.open(seq, aad, &mutated_ct).unwrap_err(),
                 aead::AeadError::AuthenticationFailed
             );
+            assert_eq!(fresh_opener.highest_seq(), None);
         }
         AeadMutation::FlipTagByte(idx, mask) => {
             let mut mutated_ct = ciphertext;
@@ -427,16 +437,18 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             let pos = plaintext.len() + (usize::from(idx) % 16);
             mutated_ct[pos] ^= nonzero_mask;
             assert_eq!(
-                session.open(&inbound, aad, &mutated_ct).unwrap_err(),
+                fresh_opener.open(seq, aad, &mutated_ct).unwrap_err(),
                 aead::AeadError::AuthenticationFailed
             );
+            assert_eq!(fresh_opener.highest_seq(), None);
         }
         AeadMutation::FlipNonceByte(idx, mask) => {
             let mut mutated_nonce = *inbound.as_bytes();
             mutated_nonce[usize::from(idx) % 12] ^= mask | 1;
             let bad_inbound = aead::AesGcmInboundNonce::from_bytes(mutated_nonce);
+            let key = aead::SecretKey::new(key_bytes);
             assert_eq!(
-                session.open(&bad_inbound, aad, &ciphertext).unwrap_err(),
+                aead::open_aes_256_gcm(&key, &bad_inbound, aad, &ciphertext).unwrap_err(),
                 aead::AeadError::AuthenticationFailed
             );
         }
@@ -449,8 +461,8 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
                 mutated_aad[pos] ^= mask | 1;
             }
             assert_eq!(
-                session
-                    .open(&inbound, &mutated_aad, &ciphertext)
+                fresh_opener
+                    .open(seq, &mutated_aad, &ciphertext)
                     .unwrap_err(),
                 aead::AeadError::AuthenticationFailed
             );
@@ -459,8 +471,8 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             let mut mutated_aad = aad.to_vec();
             mutated_aad.push(byte);
             assert_eq!(
-                session
-                    .open(&inbound, &mutated_aad, &ciphertext)
+                fresh_opener
+                    .open(seq, &mutated_aad, &ciphertext)
                     .unwrap_err(),
                 aead::AeadError::AuthenticationFailed
             );

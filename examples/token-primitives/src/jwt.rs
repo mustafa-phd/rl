@@ -46,6 +46,27 @@ pub const MAX_DECODED_JWT_HEADER_BYTES: usize = (DEFAULT_MAX_JWT_HEADER_BYTES / 
 /// السقف الأقصى الافتراضي لطول مطالبات `JWT` المرمَّزة بـ `Base64url` قبل فك الترميز (16 KiB).
 pub const DEFAULT_MAX_JWT_CLAIMS_BYTES: usize = 16 * 1024;
 
+/// السقف الأقصى الافتراضي لطول توقيع `JWT HS256` المرمَّز بـ `Base64url` (32 بايت = 43 حرفًا).
+pub const DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES: usize = base64url_encoded_len(32);
+
+/// السقف الأقصى الافتراضي لطول رمز `JWT HS256` كاملًا قبل التقسيم (`header.claims.sig`).
+pub const DEFAULT_MAX_JWT_HS256_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
+    + 1
+    + DEFAULT_MAX_JWT_CLAIMS_BYTES
+    + 1
+    + DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES;
+
+/// السقف الأقصى العام الافتراضي لطول مقطع التوقيع المرمَّز بـ `Base64url` عبر خوارزميات `JWS`
+/// (يستوعب `HS256` و`EdDSA` و`ES512` و`RS/PS4096` مع منع مسح `rsplit_once('.')` غير المحدود).
+pub const DEFAULT_MAX_JWT_SIGNATURE_BYTES: usize = 1024;
+
+/// السقف الأقصى العام الافتراضي لطول رمز `JWT` كاملًا قبل التقسيم في [`split_jwt_parts`].
+pub const DEFAULT_MAX_JWT_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
+    + 1
+    + DEFAULT_MAX_JWT_CLAIMS_BYTES
+    + 1
+    + DEFAULT_MAX_JWT_SIGNATURE_BYTES;
+
 /// محلّل `serde` مخصّص لحقل `crit` يرفض القيمة الصريحة `"crit": null` بفشل مغلق،
 /// بينما يحافظ على غياب الحقل كـ `None` عبر `#[serde(default)]` (RFC 7515 §4.1.11).
 pub fn deserialize_non_null_crit<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
@@ -522,6 +543,13 @@ pub fn split_jwt_parts(
     token: &str,
     require_non_empty_sig: bool,
 ) -> Result<SplitJwtParts<'_>, JwtError> {
+    if token.len() > DEFAULT_MAX_JWT_TOKEN_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: token.len(),
+            max: DEFAULT_MAX_JWT_TOKEN_BYTES,
+        });
+    }
+
     let (signing_input, sig_b64) = token.rsplit_once('.').ok_or(JwtError::MalformedToken)?;
     let (header_b64, claims_b64) = signing_input
         .split_once('.')
@@ -796,6 +824,13 @@ pub fn verify_jwt_hs256(
     validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
     validate_jwt_leeway(policy.iat_leeway_secs)?;
 
+    if token.len() > DEFAULT_MAX_JWT_HS256_TOKEN_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: token.len(),
+            max: DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
+        });
+    }
+
     let parts = split_jwt_parts(token, true)?;
     if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
         return Err(JwtError::TokenTooLarge {
@@ -807,6 +842,12 @@ pub fn verify_jwt_hs256(
         return Err(JwtError::TokenTooLarge {
             actual: parts.claims_b64.len(),
             max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+        });
+    }
+    if parts.sig_b64.len() > DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: parts.sig_b64.len(),
+            max: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES,
         });
     }
 
@@ -2647,5 +2688,49 @@ mod tests {
         let parts = split_jwt_parts(&token, true).unwrap();
         let decoded_sig = base64url_decode_fixed::<64>(parts.sig_b64).unwrap();
         assert_eq!(decoded_sig, [0xABu8; 64]);
+    }
+
+    #[test]
+    fn verify_jwt_hs256_and_split_jwt_parts_reject_oversized_signature_in_o1() {
+        assert_eq!(DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, 43);
+        let key = Hs256Key::new([0x5Au8; 32]);
+        let policy = JwtValidationPolicy::strict(
+            "https://auth.example.internal",
+            "billing-api",
+            Some("JWT"),
+            1_750_000_100,
+            30,
+            Some(3_600),
+        );
+
+        // 1 MiB signature suffix rejected before split_jwt_parts
+        let one_mib_sig = format!("AAAA.BBBB.{}", "C".repeat(1024 * 1024));
+        assert_eq!(
+            verify_jwt_hs256(&one_mib_sig, &key, &policy),
+            Err(JwtError::TokenTooLarge {
+                actual: one_mib_sig.len(),
+                max: DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
+            })
+        );
+        assert_eq!(
+            split_jwt_parts(&one_mib_sig, true),
+            Err(JwtError::TokenTooLarge {
+                actual: one_mib_sig.len(),
+                max: DEFAULT_MAX_JWT_TOKEN_BYTES,
+            })
+        );
+
+        // Total length within cap, but signature exceeds 43 bytes -> rejected before base64 decode
+        let overlong_sig = format!(
+            "AAAA.BBBB.{}",
+            "C".repeat(DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES + 1)
+        );
+        assert_eq!(
+            verify_jwt_hs256(&overlong_sig, &key, &policy),
+            Err(JwtError::TokenTooLarge {
+                actual: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES + 1,
+                max: DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES,
+            })
+        );
     }
 }

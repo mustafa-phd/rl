@@ -161,7 +161,7 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 | المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
 
 - **تطبيق عملي قابل للتشغيل:** اختبر `AES-256-GCM` ورفض التلاعب بـ `AAD`/النص المشفّر والمقارنة ثابتة الزمن بـ `subtle` وتصفير `ZeroizeOnDrop` وإخفاء `Debug` في [`src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **توجيه استدعاء `AeadSession::open` / `open_aes_256_gcm` (`SecretBuffer`):** تقبل دوال الفتح `InboundNonce<AesGcmNonceDomain>` الوارد فقط وتعيد `SecretBuffer` (`ZeroizeOnDrop` مع حجب `Debug`)؛ وفي الإنتاج افرض سقفًا صريحًا `MAX_PLAINTEXT` (`ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة لمنع `OOM DoS`.
+- **توجيه استدعاء `AeadOpener::open` / `open_aes_256_gcm` (`SecretBuffer`):** تفصل القنوات الاتجاهية [`AeadSealer`] عن [`AeadOpener`] (مع نافذة 64 بت مضادة لإعادة التشغيل لا تتقدّم إلا بعد نجاح مصادقة `AES-256-GCM`)، وتقبل دوال الفتح `InboundNonce<AesGcmNonceDomain>` الوارد فقط وتعيد `SecretBuffer` (`ZeroizeOnDrop` مع حجب `Debug`)؛ وفي الإنتاج افرض سقفًا صريحًا `MAX_PLAINTEXT` (`16 <= ciphertext.len() <= MAX_PLAINTEXT + 16`) قبل فك مدخلات غير موثوقة لمنع `OOM DoS`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات (للتدريب قبل استخدام `subtle` و`zeroize` في الإنتاج) في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### 1. ماذا يربط حقل `AAD` (`Associated Authenticated Data`) فعليًا؟
@@ -169,8 +169,11 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
 الـ `AAD` بيانات **تُرسَل واضحة (غير مشفّرة) لكنها داخلة في حساب وسم المصادقة (`Auth Tag`)**. يجب أن يربط الـ `AAD` كل سياق البروتوكول الذي يمنع إعادة التوجيه أو التبديل:
 
 ```text
-  AeadSession<Active> { Aes256Gcm (SecretKey), NonceSequence (static_iv + seq) }
-    static_iv (12B) XOR [0,0,0,0 || seq_u64 BE] ==> OutboundNonce (consume once!)
+  derive_directional_channels(SecretKey, PeerRole) --HKDF-SHA256-->
+    (AeadSealer<Active> { send_key, NonceSequence(send_iv + seq) },
+     AeadOpener         { recv_key, recv_iv, ReplayWindow(64-bit) })
+
+    send_iv (12B) XOR [0,0,0,0 || seq_u64 BE] ==> OutboundNonce (consume_with!)
                                                         |
   AAD (version|flags|seq) --> +------- AES-256-GCM -----+
   Plaintext ----------------> |   Encrypt + GHASH Tag   |
@@ -178,7 +181,7 @@ fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> 
                                           |
                                           v
                     [ Ciphertext (N B) || Auth Tag (16 B) ]
-       (Any 1-bit flip in AAD, Nonce, Ciphertext, or Tag => Auth Error!)
+       (Any 1-bit flip, reflection, or replay => AuthError / ReplayDetected!)
 ```
 
 - **ترويسة البروتوكول والإصدار** (`version`, `flags`, `cipher_suite`) لمنع هجمات خفض الإصدار (`Downgrade`).
@@ -223,10 +226,10 @@ fn main() {
 
 **لماذا يفشل؟** لأن خوارزميات التدفّق والعدادات (`AES-GCM` و`ChaCha20`) تشفّر عبر $C = P \oplus \text{Keystream}(K, N)$ . عند تكرار $(K, N)$ يكون $C_1 \oplus C_2 = P_1 \oplus P_2$ ، ومع معرفة جزء من $P_1$ (مثل ترويسة JSON/HTTP) يُكشف $P_2$ فورًا — وفوق ذلك في AES-GCM ينهار نظام المصادقة بالكامل باستخراج مفتاح GHASH!
 
-لمنع تكرار الـ `Nonce` وفصل المفتاح عن عدّاده على مستوى نظام الأنواع، نجمع ثلاثة ضوابط متكاملة مطابقة لـ [`aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) و[`secret-primitives`](../examples/secret-primitives/src/lib.rs):
-- **فصل الاتجاه والنطاق في الـ `Nonce`:** نوع `OutboundNonce<AesGcmNonceDomain>` الصادر للختم (بلا `Copy`/`Clone` ولا `as_bytes()`، يُستهلك مرة واحدة عبر `consume()`) مقابل `InboundNonce<AesGcmNonceDomain>` الوارد لفك التشفير فقط؛ مع حجب `from_bytes` و`starting_at` خلف ميزة `test-vectors`.
-- **ربط المفتاح بالعدّاد داخل `AeadSession<Active>` / `AeadSession<RekeyNeeded>`:** تمتلك الجلسة جدول مفتاح `AES-256-GCM` و`NonceSequence` معًا بملكية منقولة (`SecretKey`)، فتفرض سقف `1 << 23` رسالة (`RekeyRequired`) وتمنع `seal` وقت الترجمة على `RekeyNeeded` حتى استدعاء `rekey`.
-- **حماية الذاكرة عند الفتح:** فحص سقف `max_plaintext` قبل فك التشفير وتغليف النص المفكوك داخل `SecretBuffer` / `Zeroizing<Vec<u8>>`:
+لمنع تكرار الـ `Nonce` وانعكاس النص المشفّر (Reflection) وإعادة التشغيل (Replay) على مستوى نظام الأنواع، نجمع ثلاثة ضوابط متكاملة مطابقة لـ [`aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) و[`secret-primitives`](../examples/secret-primitives/src/lib.rs):
+- **فصل الاتجاه والنطاق في الـ `Nonce`:** نوع `OutboundNonce<AesGcmNonceDomain>` الصادر للختم (بلا `Copy`/`Clone` ولا `as_bytes()`، يُنشأ في الإنتاج عبر `generate()` أو `AesGcmNonceCounter` ويُستهلك مرة واحدة داخل نطاق `consume_with(...)` مع تصفير فوري) مقابل `InboundNonce<AesGcmNonceDomain>` الوارد لفك التشفير فقط؛ مع حجب `from_bytes` و`try_from_writer` و`starting_at` خلف ميزة `test-vectors`.
+- **فصل قناتي الختم والفتح (`AeadSealer<Active>` / `AeadSealer<RekeyNeeded>` مقابل `AeadOpener`):** يشتق `derive_directional_channels(SecretKey, PeerRole)` عبر `HKDF-SHA256` مفاتيح و`static_iv` مستقلة لكل اتجاه (`i2r`/`r2i`)؛ فتكشف `AeadSealer` عمليات `seal` و`into_rekey_needed` و`rekey`/`rekey_with_limit` فقط (بلا `open`)، بينما تكشف `AeadOpener` عمليات `open` و`rekey` فقط (بلا `seal`) مع نافذة منزلقة 64 بت ترفض إعادة التشغيل ولا تتقدّم إلا بعد نجاح المصادقة.
+- **حماية الذاكرة عند الفتح:** فحص `16 <= ciphertext.len() <= max_plaintext + 16` قبل فك التشفير وتغليف النص المفكوك داخل `SecretBuffer` / `Zeroizing<Vec<u8>>`:
 
 ```rust
 // [خارجي: يتطلب حزمتي aes-gcm (مع zeroize) و zeroize (مع derive)]
@@ -240,14 +243,11 @@ struct SecretKey([u8; 32]); // بلا Clone/Copy/PartialEq لمنع النسخ �
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct OutboundNonce([u8; 12]); // صادر فقط: بلا Clone/Copy ولا as_bytes()
 impl OutboundNonce {
-    fn consume(mut self) -> Zeroizing<[u8; 12]> { Zeroizing::new(std::mem::take(&mut self.0)) }
-}
-
-#[derive(Zeroize, ZeroizeOnDrop)]
-struct InboundNonce([u8; 12]); // وارد لفك التشفير فقط ولا تقبله دوال الختم
-impl InboundNonce {
-    fn from_bytes(bytes: [u8; 12]) -> Self { Self(bytes) }
-    fn as_bytes(&self) -> &[u8; 12] { &self.0 }
+    fn consume_with<R>(mut self, f: impl FnOnce(&[u8; 12]) -> R) -> R {
+        let out = f(&self.0);
+        self.0.zeroize();
+        out
+    }
 }
 
 #[derive(ZeroizeOnDrop)]
@@ -272,38 +272,58 @@ impl NonceSequence {
     }
 }
 
-struct Active;
-struct RekeyNeeded;
+struct Active(());
+struct RekeyNeeded(());
 
-struct AeadSession<S = Active> {
-    cipher: Aes256Gcm, // يمتلك جدول المفتاح ويصفّره عند Drop (ميزة zeroize)
+struct AeadSealer<S = Active> {
+    cipher: Aes256Gcm, // يمتلك جدول مفتاح الإرسال ويصفّره عند Drop (ميزة zeroize)
     nonces: NonceSequence,
     _state: PhantomData<fn() -> S>,
 }
-impl AeadSession<Active> {
+impl AeadSealer<Active> {
     fn with_limit(key: SecretKey, static_iv: [u8; 12], max_messages: u64) -> Self {
         Self { cipher: Aes256Gcm::new((&key.0).into()), nonces: NonceSequence::with_limit(static_iv, max_messages), _state: PhantomData }
     }
     fn seal(&mut self, aad: &[u8], pt: &[u8]) -> Result<(Vec<u8>, u64), &'static str> {
         let (nonce, seq) = self.nonces.next_nonce()?;
-        let raw = nonce.consume(); // استهلاك أحادي لـ OutboundNonce
-        let ct = self.cipher.encrypt(&Nonce::from(*raw), Payload { msg: pt, aad }).map_err(|_| "encrypt failed")?;
+        let ct = nonce.consume_with(|raw| self.cipher.encrypt(&Nonce::from(*raw), Payload { msg: pt, aad }).map_err(|_| "encrypt failed"))?;
         Ok((ct, seq))
     }
-    fn into_rekey_needed(self) -> AeadSession<RekeyNeeded> {
-        AeadSession { cipher: self.cipher, nonces: self.nonces, _state: PhantomData }
+    fn into_rekey_needed(self) -> AeadSealer<RekeyNeeded> {
+        AeadSealer { cipher: self.cipher, nonces: self.nonces, _state: PhantomData }
     }
 }
-impl<S> AeadSession<S> {
-    fn open(&self, nonce: &InboundNonce, aad: &[u8], ct: &[u8], max_pt: usize) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-        if ct.len() > max_pt.saturating_add(16) { return Err("ciphertext exceeds max_pt + 16"); }
-        let pt = self.cipher.decrypt(&Nonce::from(*nonce.as_bytes()), Payload { msg: ct, aad }).map_err(|_| "auth failed")?;
-        Ok(Zeroizing::new(pt))
+impl<S> AeadSealer<S> {
+    fn rekey(self, new_key: SecretKey, new_iv: [u8; 12]) -> AeadSealer<Active> {
+        let limit = self.nonces.max_messages; // يحفظ سقف الرسائل الحالي
+        drop(self);
+        AeadSealer::with_limit(new_key, new_iv, limit)
     }
-    fn rekey(self, new_key: SecretKey, new_iv: [u8; 12]) -> AeadSession<Active> {
-        let limit = self.nonces.max_messages;
-        drop(self); // تصفير وإسقاط جدول المفتاح القديم و static_iv فورًا
-        AeadSession::with_limit(new_key, new_iv, limit)
+}
+
+struct AeadOpener {
+    cipher: Aes256Gcm,
+    static_iv: [u8; 12],
+    highest_seq: Option<u64>,
+    replay_bitmap: u64, // نافذة 64 بت لا تتقدّم إلا بعد نجاح مصادقة AES-256-GCM
+}
+impl AeadOpener {
+    fn open(&mut self, seq: u64, aad: &[u8], ct: &[u8], max_pt: usize) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        if ct.len() < 16 || ct.len() > max_pt.saturating_add(16) { return Err("invalid ciphertext len"); }
+        if let Some(hi) = self.highest_seq && seq <= hi {
+            let delta = hi - seq;
+            if delta >= 64 || (self.replay_bitmap & (1u64 << delta)) != 0 { return Err("replay detected"); }
+        }
+        let mut nonce = self.static_iv;
+        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
+        let pt = self.cipher.decrypt(&Nonce::from(nonce), Payload { msg: ct, aad }).map_err(|_| "auth failed")?;
+        // تقدّم نافذة منع إعادة التشغيل فقط بعد نجاح المصادقة
+        match self.highest_seq {
+            None => { self.highest_seq = Some(seq); self.replay_bitmap = 1; }
+            Some(hi) if seq > hi => { let sh = seq - hi; self.replay_bitmap = if sh >= 64 { 1 } else { (self.replay_bitmap << sh) | 1 }; self.highest_seq = Some(seq); }
+            Some(hi) => { self.replay_bitmap |= 1u64 << (hi - seq); }
+        }
+        Ok(Zeroizing::new(pt))
     }
 }
 ```
@@ -472,10 +492,11 @@ fn seal_record(
 fn open_record(
     kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], env: &SealedEnvelope, max_plaintext: usize,
 ) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-    // فحوصات دفاعية قبل استدعاء KMS: مطابقة slot_id و key_version وسقف max_plaintext
+    // فحوصات دفاعية قبل استدعاء KMS: مطابقة slot_id و key_version وحدود wrapped_dek والنص المشفّر
     if kek.slot_id != env.slot_id { return Err("kek slot_id mismatch"); }
     if kek.key_version != env.key_version { return Err("kek key_version mismatch"); }
-    if env.ciphertext.len() > max_plaintext.saturating_add(16) { return Err("ciphertext too large"); }
+    if env.wrapped_dek.is_empty() || env.wrapped_dek.len() > 1024 { return Err("invalid wrapped_dek len"); }
+    if env.ciphertext.len() < 16 || env.ciphertext.len() > max_plaintext.saturating_add(16) { return Err("invalid ciphertext len"); }
 
     let dek = kms.unwrap_dek(kek, &env.wrapped_dek)?;
     let cipher = Aes256Gcm::new(dek.as_bytes().into());
@@ -488,7 +509,7 @@ fn open_record(
 }
 ```
 
-> **تطبيق مترجَم ومختبَر (`level-09-crypto-pqc`):** نفس نمط `AeadSession` و`Wrap-Before-Encrypt` (`KekHandle`، `KekProvider`، `SealedEnvelope` مع `slot_id`، `seal_record`، و`open_record`) مُنفَّذ ومختبَر برفض تبديل الفتحات وتطابق `key_version` والعبث بـ `wrapped_dek` في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs).
+> **تطبيق مترجَم ومختبَر (`level-09-crypto-pqc`):** نفس نمط `AeadSealer`/`AeadOpener` (مع `derive_directional_channels` ونافذة 64 بت مضادة لإعادة التشغيل) و`Wrap-Before-Encrypt` (`KekHandle`، `KekProvider`، `SealedEnvelope` مع `slot_id`، `seal_record`، و`open_record` بفحوصات ما قبل `KMS`) مُنفَّذ ومختبَر في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

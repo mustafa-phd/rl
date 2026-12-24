@@ -10,7 +10,9 @@
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
     AlgorithmPolicy, CtDigest32, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
+    DEFAULT_MAX_JWT_SIGNATURE_BYTES, DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES,
     DEFAULT_MAX_PASETO_FOOTER_BYTES, HmacKey, Hs256Key, JwtAudience, JwtClaims, JwtError,
     JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
     MIN_OAUTH_STATE_ENTROPY_BITS, MinLenSecret, MinLenSecretError, PASETO_V4_LOCAL_HEADER,
@@ -60,14 +62,16 @@ pub fn sign_jws_hs256_with_typ(
     )?)
 }
 
-/// يتحقق بصرامة من رمز `JWS HS256` وفق [`JwtValidationPolicy`]
+/// يتحقق بصرامة من رمز `JWS HS256` وفق [`JwtValidationPolicy`] بأولوية المصادقة (`MAC-First`)
 /// (لتجاوز `policy.expected_typ` بقيمة محددة مثل `"at+jwt"` استدعِ [`verify_jws_hs256_with_typ`]):
-/// 1. يرفض أي بنية لا تتكوّن من 3 أجزاء بالضبط (`header.payload.signature`) دون تخصيص `signing_input`.
-/// 2. يرفض أي حقل `crit` غير مدعوم وفق RFC 7515 §4.1.11.
-/// 3. يرفض `alg: none` أو أي خوارزمية غير `"HS256"` صراحةً.
-/// 4. يرفض أي معرّف مفتاح `kid` لا يطابق `policy.pinned_kid` عند تثبيته.
-/// 5. يتحقق من وسم `HMAC-SHA256` عبر مقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) قبل الوثوق بالمطالبات.
-/// 6. يتحقق من `iss` و `aud` و `exp` و `nbf` و `iat` والسقف الأقصى لعمر الرمز `max_token_age_secs` وفق `policy`.
+/// 1. يفحص حدود هامش الساعة (`<= 30s`) وبنية الرمز (3 مقاطع بالضبط دون تخصيص `signing_input`)
+///    وسقوف الطول الكلي والمقاطع (`header`/`claims`/`signature`) بزمن `O(1)`.
+/// 2. يتحقق من وسم `HMAC-SHA256` عبر مقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) **قبل**
+///    فك ترميز الترويسة أو تحليل JSON.
+/// 3. يفك ترميز الترويسة المصادَق عليها ويتحقق منها: يرفض `alg: none` أو أي خوارزمية غير `"HS256"`،
+///    ويرفض أي حقل `crit` غير مدعوم (RFC 7515 §4.1.11)، ويتحقق من `kid`/`pinned_kid` و`jku`/`x5u` و`typ`.
+/// 4. يفك ترميز المطالبات ويتحقق من `iss` و `aud` و `exp` و `nbf` و `iat` والسقف الأقصى لعمر الرمز
+///    `max_token_age_secs` وفق `policy`.
 ///
 /// **تحذيرات أمنية مهمة للإنتاج:**
 /// - **مفاتيح JSON المكررة (`Duplicate Keys`):** هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة
