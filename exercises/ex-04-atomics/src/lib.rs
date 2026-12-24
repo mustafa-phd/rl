@@ -5,23 +5,24 @@
 //! على جميع الوحدات الأخرى) ودعم التحقق الشامل من التداخلات عبر `loom`:
 //! 1. **درس 4.1 (`threads`):** الاختزال المتوازي عبر `std::thread::scope` (`scoped_parallel_max`)
 //!    والضغط العكسي بقناة محدودة `std::sync::mpsc::sync_channel` (`bounded_try_send_and_drain`).
-//! 2. **درسا 4.2 و 4.3 (`lib.rs`):** `BoundedCounter`، `OnceSignal` (نشر بيانات غير ذرّية عبر
-//!    `UnsafeCell`)، و `DropBarrier` بضمانات التزامن وترتيب الذاكرة (`Happens-Before`) تحت التزاحم
-//!    وفحص النماذج بـ `loom`.
+//! 2. **درسا 4.2 و 4.3 (`lib.rs` و `lock_free`):** `BoundedCounter`، `OnceSignal` (نشر بيانات غير ذرّية عبر
+//!    `UnsafeCell`)، `DropBarrier`، والطابور الحلقي الخالي من الأقفال (`LockFreeRingQueue`) بضمانات
+//!    التزامن وترتيب الذاكرة (`Happens-Before`) تحت التزاحم وفحص النماذج بـ `loom`.
 //! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture` و `TwoStageStateMachine`)
 //!    ومنفّذا الاستطلاع والمفاعل الآمنان (`poll_to_ready` و `block_on_reactor`).
-//! 4. **درس 4.5 (`async_locks`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
-//!    (`push_and_len_send`) وتجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator` و `CancelSafeFrameFuture`).
-//! 5. **درس 4.6 (`consensus`):** نصاب Raft و BFT (`raft_quorum` و `bft_quorum`)
-//!    وثوابت أمان الانتخاب والمحاكاة الحتمية بالبذرة (`ElectionSafetyTracker` و `seeded_dst_election_trace`).
-//! 6. **تدريبات تشخيص المترجم (`drills/`):** 5 ملفات مستقلة تفشل عمدًا على أخطاء تزامن حقيقية،
+//! 4. **درس 4.5 (`async_locks` و `tokio_patterns`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
+//!    (`push_and_len_send`)، تجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator` و `select_frame_or_interrupt`)،
+//!    نقل `OwnedSemaphorePermit` إلى `spawn_blocking` (`BoundedBlockingExecutor`)، والإغلاق الرشيق (`run_bounded_workers`).
+//! 5. **درس 4.6 (`consensus` و `raft`):** نصاب Raft و BFT وثوابت أمان الانتخاب، وبناء عقدة `RaftNode`
+//!    كاملة بالتخزين الدائم (`RaftStorage`) ومحاكاة حقن الأعطال الحتمية عبر 30 بذرة.
+//! 6. **تدريبات تشخيص المترجم (`drills/`):** 6 ملفات مستقلة تفشل عمدًا على أخطاء تزامن وملكية حقيقية،
 //!    يُتحقّق منها عبر الاختبار `drills_compile_and_pass`.
-//! 7. **مشروع المرحلة (`milestone`):** منسّق مهام متزامن ومسيَّج بالنصاب (`src/milestone.rs`).
+//! 7. **مشروع المرحلة (`milestone`):** منسّق مهام متزامن ومسيَّج بالنصاب (`src/milestone.rs`) مع فحص `loom`.
 //!
 //! شغّل الاختبارات من جذر المستودع:
 //! ```text
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
-//! RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics
+//! RUSTFLAGS="--cfg loom" cargo test --profile loom --manifest-path exercises/Cargo.toml -p ex-04-atomics
 //! ```
 
 #[forbid(unsafe_code)]
@@ -31,12 +32,18 @@ pub mod consensus;
 #[forbid(unsafe_code)]
 pub mod futures;
 #[forbid(unsafe_code)]
+pub mod lock_free;
+#[forbid(unsafe_code)]
 pub mod milestone;
 #[forbid(unsafe_code)]
+pub mod raft;
+#[forbid(unsafe_code)]
 pub mod threads;
+#[forbid(unsafe_code)]
+pub mod tokio_patterns;
 
 /// طبقة تجريد رقيقة تبدّل بدائيات التزامن بين `std` و `loom` عند التجميع تحت `cfg(all(loom, test))`.
-mod sync {
+pub(crate) mod sync {
     #[cfg(all(loom, test))]
     pub use loom::cell::UnsafeCell;
     #[cfg(all(loom, test))]

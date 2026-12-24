@@ -125,6 +125,35 @@ fn drill_contract(file_name: &str) -> DrillContract {
                 }
                 Ok(())
             }),
+        "06_borrowed_permit_across_spawn.rs" => {
+            DrillContract::new("06_borrowed_permit_across_spawn.rs")
+                .require_unique_fn("spawn_with_owned_permit")
+                .custom(|parsed, _raw| {
+                    let body = parsed.unique_fn_body(
+                        "06_borrowed_permit_across_spawn.rs",
+                        "spawn_with_owned_permit",
+                    )?;
+                    if body.is_unsafe_fn() || body.has_unsafe_block() {
+                        return Err(
+                            "انتهاك الأمان في التدريب 06: يُمنع استخدام `unsafe` لتمديد مدة الصلاحية؛ انقل ملكية `Arc<SpawnPermitPool>` إلى داخل `SpawnPermitGuard`."
+                                .to_string(),
+                        );
+                    }
+                    if !parsed.contains_ident("Arc") {
+                        return Err(
+                            "انتهاك ثابت التدريب 06: يجب استخدام `Arc<SpawnPermitPool>` لنقل ملكية التصريح عبر حدود الخيط."
+                                .to_string(),
+                        );
+                    }
+                    if !body.contains_call("spawn") {
+                        return Err(
+                            "انتهاك ثابت التدريب 06: يجب استدعاء `thread::spawn` داخل `spawn_with_owned_permit` مع نقل التصريح إلى داخل الإغلاق."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                })
+        }
         other => panic!("unexpected drill file name: {other}"),
     }
 }
@@ -208,6 +237,26 @@ where
 }
 "#,
         ),
+        (
+            "06_borrowed_permit_across_spawn.rs",
+            "unsafe lifetime extension bypass",
+            r#"
+use std::sync::Arc;
+use std::thread::JoinHandle;
+pub struct SpawnPermitPool;
+pub fn spawn_with_owned_permit<T, F>(
+    _pool: &Arc<SpawnPermitPool>,
+    _work: F,
+) -> Option<JoinHandle<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let _x = unsafe { 1usize };
+    todo!()
+}
+"#,
+        ),
     ]);
 
     let drill04_contract = drill_contract("04_pin_unpin_self_ref.rs");
@@ -287,6 +336,25 @@ pub fn check<Y: Future<Output = ()> + Send>(log: Arc<Mutex<Vec<u32>>>, item: u32
 }
 "#,
         ),
+        (
+            "06_borrowed_permit_across_spawn.rs",
+            r#"
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+pub struct SpawnPermitPool;
+pub fn spawn_with_owned_permit<T, F>(
+    _pool: &Arc<SpawnPermitPool>,
+    work: F,
+) -> Option<JoinHandle<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let _h = thread::spawn(work);
+    todo!()
+}
+"#,
+        ),
     ];
 
     for (drill, valid_src) in valid_cases {
@@ -299,7 +367,7 @@ pub fn check<Y: Future<Output = ()> + Send>(log: Arc<Mutex<Vec<u32>>>, item: u32
 
 #[test]
 fn drills_compile_and_pass() {
-    let drill_specs: [(&str, &str, &str); 5] = [
+    let drill_specs: [(&str, &str, &str); 6] = [
         (
             "01_rc_not_send.rs",
             "drill_01",
@@ -600,6 +668,52 @@ fn main() {
     assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(3));
     assert!(yielded.load(Ordering::Acquire));
     assert_eq!(*log.lock().unwrap(), vec![10, 20, 30]);
+}
+"#,
+        ),
+        (
+            "06_borrowed_permit_across_spawn.rs",
+            "drill_06",
+            r#"
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+fn main() {
+    let pool = Arc::new(drill_06::SpawnPermitPool::new(1));
+    assert_eq!(pool.active(), 0);
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+
+    let handle = drill_06::spawn_with_owned_permit(&pool, move || {
+        started_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        42usize
+    })
+    .expect("أول تصريح في مجمّع بسعة 1 يجب أن ينجح");
+
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("الخيط العامل لم يبدأ خلال المهلة");
+
+    // يجب أن يبقى التصريح محجوزًا داخل الخيط العامل أثناء عمله، وأن يُرفض أي طلب ثانٍ
+    assert_eq!(
+        pool.active(),
+        1,
+        "يجب أن يبقى التصريح محجوزًا داخل الخيط العامل حتى انتهائه"
+    );
+    assert!(
+        drill_06::spawn_with_owned_permit(&pool, || 0usize).is_none(),
+        "يجب رفض طلب ثانٍ ما دام التصريح الوحيد محجوزًا في الخيط العامل"
+    );
+
+    release_tx.send(()).unwrap();
+    assert_eq!(handle.join().unwrap(), 42);
+    assert_eq!(
+        pool.active(),
+        0,
+        "يجب تحرير التصريح تلقائيًا فور انتهاء الخيط العامل"
+    );
 }
 "#,
         ),
