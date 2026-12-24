@@ -65,7 +65,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-12-verification 
 
 ### مختبر البداية العملي ومشروع التخرج غير المحلول (`exercises` — 16 تمرينًا فاشلًا عمدًا)
 
-- **الحزمة والنواة (`ex-12-invariants` — 16 تمرينًا فاشلًا عمدًا):** [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) وتضم تمارين النواة (`rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted_with_trace`/`binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`).
+- **الحزمة والنواة (`ex-12-invariants` — 16 تمرينًا فاشلًا عمدًا):** [`../exercises/ex-12-invariants/`](../exercises/ex-12-invariants/) وتضم تمارين النواة (`rle_encode`/`rle_decode` المغلق على الفشل عبر `RleDecodeError`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted_with_trace`/`binary_search_sorted`، `BoundedIndex<N>`، `PositiveBalance`، `ValidRange`، `SealedTx<S>`، و `RingQueue`/`parse_frame_header`).
 - **التشخيص ومشروع التخرج:** تضم أيضًا **4 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-12-invariants/drills/`، وتحدي الإنجاز المعماري في `exercises/ex-12-invariants/src/milestone.rs`.
 
 ```bash

@@ -7,7 +7,7 @@ use aes_gcm::{
 };
 
 use super::primitives::{
-    AeadError, AesGcmInboundNonce, AesGcmOutboundNonce, SecretBuffer, SecretKey,
+    AES_GCM_TAG_LEN, AeadError, AesGcmInboundNonce, AesGcmOutboundNonce, SecretBuffer, SecretKey,
 };
 #[cfg(doc)]
 use super::session::{AeadOpener, AeadSealer, derive_directional_channels};
@@ -52,15 +52,29 @@ pub fn seal_aes_256_gcm(
 /// يفك تشفير نص مشفّر بـ `AES-256-GCM` باستخدام [`AesGcmInboundNonce`] وارد ويتحقق من وسم المصادقة والـ `AAD`،
 /// ويعيد النص الواضح داخل [`SecretBuffer`] (`ZeroizeOnDrop` مع حجب `Debug`).
 ///
-/// **ملاحظة أمنية للمستدعي:**
-/// - للمدخلات غير الموثوقة، افحص طول `ciphertext` مقابل سقف صريح (`MAX_PLAINTEXT + 16`)
-///   **قبل** استدعاء فك التشفير لمنع تخصيص ذاكرة غير محدود (OOM DoS).
+/// **ضبط دفاعي مغلق على الفشل (`Fail-Closed`):**
+/// يتحقق تلقائيًا من أن `AES_GCM_TAG_LEN <= ciphertext.len() <= max_plaintext.saturating_add(AES_GCM_TAG_LEN)`
+/// **قبل** استدعاء `Aes256Gcm::decrypt` لرفض النصوص المبتورة ومنع تخصيص ذاكرة غير محدود (`OOM DoS`).
 pub fn open_aes_256_gcm(
     key: &SecretKey,
     nonce: &AesGcmInboundNonce,
     aad: &[u8],
     ciphertext: &[u8],
+    max_plaintext: usize,
 ) -> Result<SecretBuffer, AeadError> {
+    if ciphertext.len() < AES_GCM_TAG_LEN {
+        return Err(AeadError::CiphertextTooShort {
+            ciphertext_len: ciphertext.len(),
+            min_ciphertext_len: AES_GCM_TAG_LEN,
+        });
+    }
+    let max_ciphertext_len = max_plaintext.saturating_add(AES_GCM_TAG_LEN);
+    if ciphertext.len() > max_ciphertext_len {
+        return Err(AeadError::CiphertextTooLarge {
+            ciphertext_len: ciphertext.len(),
+            max_ciphertext_len,
+        });
+    }
     let cipher = Aes256Gcm::new(key.as_bytes().into());
     cipher
         .decrypt(
@@ -96,7 +110,8 @@ mod tests {
         assert_ne!(ciphertext.as_slice(), plaintext);
         assert_eq!(ciphertext.len(), plaintext.len() + 16); // + 16-byte GCM tag
 
-        let decrypted = open_aes_256_gcm(&key, &inbound_nonce, aad, &ciphertext).unwrap();
+        let decrypted =
+            open_aes_256_gcm(&key, &inbound_nonce, aad, &ciphertext, plaintext.len()).unwrap();
         assert_eq!(decrypted.as_slice(), plaintext);
         assert_eq!(format!("{decrypted:?}"), "SecretBuffer([REDACTED])");
     }
@@ -120,21 +135,62 @@ mod tests {
         // 1) تغيير بت واحد في النص المشفّر يبطل المصادقة فورًا
         ciphertext[0] ^= 0x01;
         assert_eq!(
-            open_aes_256_gcm(&key, &inbound_nonce, aad, &ciphertext).unwrap_err(),
+            open_aes_256_gcm(&key, &inbound_nonce, aad, &ciphertext, 64).unwrap_err(),
             AeadError::AuthenticationFailed
         );
         ciphertext[0] ^= 0x01;
 
         // 2) تغيير البيانات المرتبطة (AAD) يبطل المصادقة
         assert_eq!(
-            open_aes_256_gcm(&key, &inbound_nonce, b"session-99", &ciphertext).unwrap_err(),
+            open_aes_256_gcm(&key, &inbound_nonce, b"session-99", &ciphertext, 64).unwrap_err(),
             AeadError::AuthenticationFailed
         );
 
         // 3) مفتاح خاطئ يبطل المصادقة
         assert_eq!(
-            open_aes_256_gcm(&wrong_key, &inbound_nonce, aad, &ciphertext).unwrap_err(),
+            open_aes_256_gcm(&wrong_key, &inbound_nonce, aad, &ciphertext, 64).unwrap_err(),
             AeadError::AuthenticationFailed
         );
+    }
+
+    #[test]
+    fn aes_256_gcm_rejects_truncated_and_oversized_ciphertext_before_decrypt() {
+        let key = SecretKey::new([0x42u8; 32]);
+        let nonce_bytes = [0x0Au8; 12];
+        let inbound_nonce = AesGcmInboundNonce::from_bytes(nonce_bytes);
+        let aad = b"bounds-check";
+        let plaintext = [0xABu8; 32];
+
+        let ciphertext = seal_aes_256_gcm(
+            &key,
+            AesGcmOutboundNonce::from_bytes(nonce_bytes),
+            aad,
+            &plaintext,
+        )
+        .unwrap();
+        assert_eq!(ciphertext.len(), 48);
+
+        for bad_len in [0usize, 15] {
+            assert_eq!(
+                open_aes_256_gcm(&key, &inbound_nonce, aad, &ciphertext[..bad_len], 64)
+                    .unwrap_err(),
+                AeadError::CiphertextTooShort {
+                    ciphertext_len: bad_len,
+                    min_ciphertext_len: AES_GCM_TAG_LEN,
+                }
+            );
+        }
+
+        assert_eq!(
+            open_aes_256_gcm(&key, &inbound_nonce, aad, &ciphertext, 31).unwrap_err(),
+            AeadError::CiphertextTooLarge {
+                ciphertext_len: 48,
+                max_ciphertext_len: 47,
+            }
+        );
+
+        // max_plaintext = usize::MAX يتشبع بأمان دون فيضان
+        let opened = open_aes_256_gcm(&key, &inbound_nonce, aad, &ciphertext, usize::MAX).unwrap();
+        assert_eq!(opened.as_slice(), &plaintext);
     }
 }

@@ -13,7 +13,7 @@ pub mod primitives;
 pub mod session;
 
 pub use envelope::{
-    DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError, KekHandle, KekProvider, SealedEnvelope,
+    DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError, KekHandle, KekProvider, KmsError, SealedEnvelope,
     open_record, seal_record,
 };
 pub use oneshot::{open_aes_256_gcm, seal_aes_256_gcm};
@@ -27,3 +27,4 @@ pub use session::{
     Active, AeadOpener, AeadSealer, PeerRole, RekeyNeeded, SealerStep, SessionState,
     derive_directional_channels, derive_directional_channels_with_limit,
 };
+pub use stack_buf_primitives::FixedBuf;

@@ -914,6 +914,10 @@ def verify_rust_file_security_drift_guardrails(
             verify_level04_tokio_no_production_panics(
                 filtered_raw, code, rel.as_posix(), errors
             )
+        if rel.as_posix().startswith("examples/level-12-verification/src/"):
+            verify_level12_verification_no_production_expect(
+                filtered_raw, code, rel.as_posix(), errors
+            )
 
 
 def verify_jwt_claims_guardrails(
@@ -2604,6 +2608,27 @@ def verify_level04_tokio_no_production_panics(
         errors.append(
             f"{rel_posix}:{line_no}: level04-tokio-no-panic lint: production code in "
             f"`examples/level-04-tokio/src/` calls `{token}` outside `#[cfg(test)]`; "
+            "return a typed `Result` error instead of panicking"
+        )
+
+
+_LEVEL12_VERIFICATION_PROD_EXPECT_RE = re.compile(r"\.\s*(expect)\s*\(")
+
+
+def verify_level12_verification_no_production_expect(
+    filtered_raw: str,
+    masked_code: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Reject production `.expect()` calls in `examples/level-12-verification/src/`
+    outside `#[cfg(test)]` items."""
+    prod_masked = _strip_cfg_test_items(masked_code)
+    for m in _LEVEL12_VERIFICATION_PROD_EXPECT_RE.finditer(prod_masked):
+        line_no = filtered_raw.count("\n", 0, m.start()) + 1
+        errors.append(
+            f"{rel_posix}:{line_no}: level12-verification-no-expect lint: production code in "
+            "`examples/level-12-verification/src/` calls `.expect(...)` outside `#[cfg(test)]`; "
             "return a typed `Result` error instead of panicking"
         )
 

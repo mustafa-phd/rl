@@ -146,8 +146,26 @@ proptest! {
 
 > **لماذا لا يكفي `any::<u32>()` وحده للقيم الحدية؟** فضاء `u32` يحوي $2^{32} = 4{,}294{,}967{,}296$ قيمة. عند سحب 256 عينة عشوائية منتظمة (`Uniform Sampling`)، احتمال ظهور `0` أو `u32::MAX` هو تقريبًا $256 / 2^{32} \approx 6 \times 10^{-8}$ — عمليًا **صفر**! لذلك يقرن المهندسون `any::<T>()` بـ `prop_oneof!` لتوزين القيم الحدية صراحةً عند اختبار المحلّلات والعمليات الحسابية.
 
-- **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، و `rle_encode` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
-- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق خصائص الرحلة الكاملة وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode` و`normalize_spaces`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
+### حدود فك الترميز المغلق على الفشل (`Fail-Closed RLE Decoding`)
+
+في ترميز طول التكرار (`RLE`) يمكن لمدخل صغير من أزواج `(byte, 255)` أن يتضخّم إلى مئات أضعاف حجمه (قنبلة فك ضغط). لذلك يجب حساب الطول الناتج أولًا بـ `checked_add` ورفض تجاوز السقف `max_output` أو فيضان `usize` عبر `RleDecodeError` **قبل** أي تخصيص على الكومة (`Vec::with_capacity`) ودون `.expect()`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum RleDecodeError { OutputTooLarge { max_output: usize }, LengthOverflow }
+
+fn checked_decoded_len(runs: &[(u8, u8)], max_output: usize) -> Result<usize, RleDecodeError> {
+    runs.iter().try_fold(0usize, |acc, &(_, cnt)| {
+        let next = acc.checked_add(usize::from(cnt)).ok_or(RleDecodeError::LengthOverflow)?;
+        if next > max_output { Err(RleDecodeError::OutputTooLarge { max_output }) } else { Ok(next) }
+    })
+}
+
+assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), Err(RleDecodeError::OutputTooLarge { max_output: 256 }));
+```
+
+- **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، و `rle_encode`/`rle_decode` مع `RleDecodeError` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
+- **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق خصائص الرحلة الكاملة وفك الترميز المحدود وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode`/`RleDecodeError` و`normalize_spaces`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)
 

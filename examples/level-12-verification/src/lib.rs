@@ -93,12 +93,37 @@ pub fn normalize_spaces(s: &str) -> String {
     out
 }
 
+/// أخطاء فك ترميز طول التكرار (`Run-Length Decoding`) المغلقة على الفشل.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RleDecodeError {
+    /// تجاوز طول المخرجات المحسوب السقف المسموح به `max_output` قبل أي تخصيص على الكومة.
+    OutputTooLarge { max_output: usize },
+    /// فاض مجموع أطوال التكرار عن سعة `usize`.
+    LengthOverflow,
+}
+
+impl core::fmt::Display for RleDecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::OutputTooLarge { max_output } => {
+                write!(
+                    f,
+                    "RLE decoded output exceeds max_output ({max_output} bytes)"
+                )
+            }
+            Self::LengthOverflow => f.write_str("RLE decoded output length overflowed usize"),
+        }
+    }
+}
+
+impl core::error::Error for RleDecodeError {}
+
 /// ترميز طول التكرار (Run-Length Encoding) لكتل حتى 255 عنصرًا متتاليًا.
 ///
 /// ```
 /// let raw = [1u8, 1, 1, 2, 2, 3];
 /// let enc = level_12_verification::rle_encode(&raw);
-/// assert_eq!(level_12_verification::rle_decode(&enc), raw);
+/// assert_eq!(level_12_verification::rle_decode(&enc, raw.len()).unwrap(), raw);
 /// ```
 pub fn rle_encode(input: &[u8]) -> Vec<(u8, u8)> {
     let mut out = Vec::new();
@@ -111,17 +136,25 @@ pub fn rle_encode(input: &[u8]) -> Vec<(u8, u8)> {
     out
 }
 
-/// فك ترميز طول التكرار (Run-Length Decoding).
-pub fn rle_decode(encoded: &[(u8, u8)]) -> Vec<u8> {
-    let total_len = encoded
-        .iter()
-        .try_fold(0usize, |acc, &(_, cnt)| acc.checked_add(usize::from(cnt)))
-        .expect("rle_decode output length overflowed usize");
+/// فك ترميز طول التكرار (Run-Length Decoding) بسقف مخرجات صريح (`max_output`) مغلق على الفشل.
+///
+/// يجمع الطول الناتج أولًا بعملية `checked_add` ويرفض الفيضان ([`RleDecodeError::LengthOverflow`])
+/// أو تجاوز السقف ([`RleDecodeError::OutputTooLarge`]) **قبل** أي تخصيص على الكومة لمنع قنابل فك الضغط.
+pub fn rle_decode(encoded: &[(u8, u8)], max_output: usize) -> Result<Vec<u8>, RleDecodeError> {
+    let total_len = encoded.iter().try_fold(0usize, |acc, &(_, cnt)| {
+        let next = acc
+            .checked_add(usize::from(cnt))
+            .ok_or(RleDecodeError::LengthOverflow)?;
+        if next > max_output {
+            return Err(RleDecodeError::OutputTooLarge { max_output });
+        }
+        Ok(next)
+    })?;
     let mut out = Vec::with_capacity(total_len);
     for &(val, cnt) in encoded {
         out.extend(core::iter::repeat_n(val, usize::from(cnt)));
     }
-    out
+    Ok(out)
 }
 
 /// وحدة ختم خاصة تمنع أي حزمة خارجية من تزوير حالة جديدة لـ [`VerifiedTx`].
@@ -375,13 +408,36 @@ mod tests {
 
     #[test]
     fn rle_decode_handles_empty_and_zero_count_runs_with_exact_capacity() {
-        let empty = rle_decode(&[]);
+        let empty = rle_decode(&[], 0).expect("empty slice fits zero budget");
         assert!(empty.is_empty());
         assert_eq!(empty.capacity(), 0);
 
-        let decoded = rle_decode(&[(0xAA, 0), (0xBB, 3), (0xCC, 0), (0xDD, 2)]);
+        let decoded = rle_decode(&[(0xAA, 0), (0xBB, 3), (0xCC, 0), (0xDD, 2)], 5)
+            .expect("decoded length equals exact budget");
         assert_eq!(decoded, vec![0xBB, 0xBB, 0xBB, 0xDD, 0xDD]);
         assert_eq!(decoded.capacity(), 5);
+    }
+
+    #[test]
+    fn rle_decode_rejects_expansion_bomb_before_allocation() {
+        let bomb = [(0xFFu8, u8::MAX); 64]; // 16_320 bytes if expanded
+        assert_eq!(
+            rle_decode(&bomb, 1024),
+            Err(RleDecodeError::OutputTooLarge { max_output: 1024 })
+        );
+        assert_eq!(
+            rle_decode(&[(0xAA, 10), (0xBB, 1)], 10),
+            Err(RleDecodeError::OutputTooLarge { max_output: 10 })
+        );
+        assert_eq!(rle_decode(&[(0xAA, 10), (0xBB, 0)], 10), Ok(vec![0xAA; 10]));
+
+        let err: &dyn core::error::Error = &RleDecodeError::LengthOverflow;
+        assert!(err.to_string().contains("overflow"));
+        assert!(
+            RleDecodeError::OutputTooLarge { max_output: 64 }
+                .to_string()
+                .contains("64")
+        );
     }
 
     #[test]
@@ -421,11 +477,17 @@ mod tests {
             prop_assert_eq!(decode_u32(encode_u32(x)), x);
         }
 
-        // 2) خاصية الرحلة الكاملة على ترميز RLE لأي شريحة بايتات
+        // 2) خاصية الرحلة الكاملة على ترميز RLE لأي شريحة بايتات ضمن سقف صريح
         #[test]
         fn prop_rle_roundtrip(bytes in prop::collection::vec(0u8..8, 0..300)) {
             let encoded = rle_encode(&bytes);
-            prop_assert_eq!(rle_decode(&encoded), bytes);
+            prop_assert_eq!(rle_decode(&encoded, bytes.len()), Ok(bytes.clone()));
+            if let Some(smaller) = bytes.len().checked_sub(1) {
+                prop_assert_eq!(
+                    rle_decode(&encoded, smaller),
+                    Err(RleDecodeError::OutputTooLarge { max_output: smaller })
+                );
+            }
         }
 
         // 3) خاصية عدم التغير بالتكرار (Idempotence): f(f(s)) == f(s) شاملة مسافات Unicode

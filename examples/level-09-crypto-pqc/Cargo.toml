@@ -19,6 +19,7 @@ secret-primitives = { path = "../secret-primitives" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+stack-buf-primitives = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }

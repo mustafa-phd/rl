@@ -38,12 +38,39 @@ pub fn rle_encode(_input: &[u8]) -> Vec<(u8, u8)> {
     todo!("نفّذ ترميز RLE وفق ثوابت العدّاد والدمج المحدّدة في المواصفة")
 }
 
-/// فك ترميز أزواج `(byte, count)` لاستعادة البايتات الأصلية.
+/// أخطاء فك ترميز طول التكرار (`Run-Length Decoding`) المغلقة على الفشل.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RleDecodeError {
+    /// تجاوز طول المخرجات المحسوب السقف المسموح به `max_output` قبل أي تخصيص على الكومة.
+    OutputTooLarge { max_output: usize },
+    /// فاض مجموع أطوال التكرار عن سعة `usize`.
+    LengthOverflow,
+}
+
+impl core::fmt::Display for RleDecodeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::OutputTooLarge { max_output } => {
+                write!(
+                    f,
+                    "RLE decoded output exceeds max_output ({max_output} bytes)"
+                )
+            }
+            Self::LengthOverflow => f.write_str("RLE decoded output length overflowed usize"),
+        }
+    }
+}
+
+impl core::error::Error for RleDecodeError {}
+
+/// فك ترميز أزواج `(byte, count)` بسقف مخرجات صريح (`max_output`) لاستعادة البايتات الأصلية دون `panic!`.
 ///
-/// - يجب أن تتحقق خاصية الرحلة الكاملة (`Roundtrip`): `rle_decode(&rle_encode(x)) == x` لأي شريحة `x`.
+/// - يجب أن تتحقق خاصية الرحلة الكاملة (`Roundtrip`): `rle_decode(&rle_encode(x), x.len()) == Ok(x.to_vec())`.
+/// - اجمع الطول الإجمالي أولًا بـ `checked_add` وأعد `Err(RleDecodeError::LengthOverflow)` عند الفيضان
+///   و `Err(RleDecodeError::OutputTooLarge { max_output })` إذا تجاوز المجموع `max_output` **قبل** أي تخصيص.
 /// - أي زوج بعدّاد صفري `(byte, 0)` لا يُنتج أي بايتات ولا يسبّب `panic!`.
-pub fn rle_decode(_encoded: &[(u8, u8)]) -> Vec<u8> {
-    todo!("نفّذ فك ترميز RLE لاستعادة الشريحة الأصلية بدقة")
+pub fn rle_decode(_encoded: &[(u8, u8)], _max_output: usize) -> Result<Vec<u8>, RleDecodeError> {
+    todo!("نفّذ فك ترميز RLE المغلق على الفشل بحد أقصى max_output قبل أي تخصيص")
 }
 
 /// طبّع المسافات البيضاء في النص `s` إلى مسافة ASCII مفردة (`' '`) بين الكلمات مع إزالة المسافات الطرفية.
@@ -614,13 +641,27 @@ mod tests {
                 "يجب دمج البايتات المتتالية المتماثلة حتى u8::MAX دون تجزئة غير مبرّرة"
             );
             assert_eq!(
-                rle_decode(&encoded),
-                sample,
-                "يجب أن تستعيد rle_decode المدخل الأصلي بدقة"
+                rle_decode(&encoded, sample.len()),
+                Ok(sample.to_vec()),
+                "يجب أن تستعيد rle_decode المدخل الأصلي بدقة ضمن السقف"
             );
+            if let Some(smaller) = sample.len().checked_sub(1) {
+                assert_eq!(
+                    rle_decode(&encoded, smaller),
+                    Err(RleDecodeError::OutputTooLarge {
+                        max_output: smaller
+                    }),
+                    "يجب رفض أي مخرجات تتجاوز max_output قبل التخصيص"
+                );
+            }
         }
 
-        assert_eq!(rle_decode(&[(0x42, 0)]), Vec::<u8>::new());
+        assert_eq!(rle_decode(&[(0x42, 0)], 0), Ok(Vec::<u8>::new()));
+        assert_eq!(
+            rle_decode(&[(0xFF, u8::MAX), (0xEE, u8::MAX)], 256),
+            Err(RleDecodeError::OutputTooLarge { max_output: 256 }),
+            "يجب رفض قنبلة التضخيم قبل تخصيص أي ذاكرة"
+        );
         assert_eq!(
             rle_encode(&[1, 1, 1, 2, 2, 3]),
             vec![(1, 3), (2, 2), (3, 1)]
@@ -641,7 +682,7 @@ mod tests {
                     .windows(2)
                     .all(|w| w[0].0 != w[1].0 || w[0].1 == u8::MAX)
             );
-            assert_eq!(rle_decode(&encoded), input);
+            assert_eq!(rle_decode(&encoded, input.len()), Ok(input));
         }
     }
 
