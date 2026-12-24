@@ -232,9 +232,11 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.struct_field_is_private("OpaqueHandle", "ptr") {
+                if !parsed.struct_field_is_private("OpaqueHandle", "ptr")
+                    || !parsed.struct_is_encapsulated_in_mod("OpaqueHandle")
+                {
                     return Err(
-                        "انتهاك التغليف: يجب أن يظل الحقل `OpaqueHandle::ptr` خاصًا لمنع بناء مقبض غير مفحوص خارج `ffi_boundary`."
+                        "انتهاك التغليف: يجب أن يظل الحقل `OpaqueHandle::ptr` خاصًا ومعزولًا داخل وحدة متداخلة (`mod ffi_boundary`) بعيدًا عن `main` لمنع بناء مقبض غير مفحوص."
                             .to_string(),
                     );
                 }
@@ -450,6 +452,31 @@ mod tests {
             )
             .is_err(),
             "يجب رفض التحايل ببنية تمويهية خاصة لـ `OpaqueHandle` في التدريب 05"
+        );
+
+        let drill05_root_level_bypass = concat!(
+            "pub struct RawCtx;\n",
+            "pub fn create_raw() -> *mut RawCtx { core::ptr::null_mut() }\n",
+            "pub fn drop_count() -> usize { 1 }\n",
+            "pub struct OpaqueHandle { ptr: *mut RawCtx }\n",
+            "impl OpaqueHandle {\n",
+            "    pub unsafe fn from_raw(p: *mut RawCtx) -> Option<Self> { Some(Self { ptr: p }) }\n",
+            "    pub fn as_raw(&self) -> *mut RawCtx { self.ptr }\n",
+            "}\n",
+            "impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
+            "fn main() {\n",
+            "    let raw = create_raw();\n",
+            "    // SAFETY: test\n",
+            "    let h = unsafe { OpaqueHandle::from_raw(raw).unwrap() };\n",
+            "    let _forged = OpaqueHandle { ptr: raw };\n",
+            "    assert_eq!(h.as_raw(), raw);\n",
+            "    assert_eq!(drop_count(), 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("05_sealed_opaque_handle.rs", drill05_root_level_bypass)
+                .is_err(),
+            "يجب رفض تعريف `OpaqueHandle` في جذر الحزمة بجوار `main` في التدريب 05"
         );
     }
 

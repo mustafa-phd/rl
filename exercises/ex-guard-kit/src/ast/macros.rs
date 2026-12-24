@@ -283,14 +283,14 @@ pub(super) fn tokens_contain_lit_byte_str(tokens: &TokenStream, expected: &[u8])
 }
 
 /// ذراع واحدة على المستوى الأعلى داخل `macro_rules!`: `(matcher) => { transcriber };`.
-pub(super) struct MacroRuleArm {
-    pub(super) matcher: TokenStream,
-    pub(super) transcriber: TokenStream,
+pub(crate) struct MacroRuleArm {
+    pub(crate) matcher: TokenStream,
+    pub(crate) transcriber: TokenStream,
 }
 
 /// يحلّل أذرع `macro_rules!` على المستوى الأعلى من شريحة `proc_macro2::TokenTree`
 /// (دون التأثر بالتعليقات أو السلاسل النصية).
-pub(super) fn parse_macro_rules_arms(tokens: &TokenStream) -> Option<Vec<MacroRuleArm>> {
+pub(crate) fn parse_macro_rules_arms(tokens: &TokenStream) -> Option<Vec<MacroRuleArm>> {
     let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
     let mut arms = Vec::new();
     let mut idx = 0;

@@ -19,13 +19,15 @@ const FORBIDDEN_BLANKET_LINTS: &[&str] = &[
     "unsafe_op_in_unsafe_fn",
 ];
 
-/// أعلام `rustc` الموحّدة لتدريبات Rust 2024: تبقي `-D warnings` للسماح بالسمات التعليمية
-/// الضيّقة مثل `#[expect(dead_code, ...)]` وتفرض `-F` على تحذيرات أمان Rust 2024 الحرجة.
+/// أعلام `rustc` الموحّدة لتدريبات Rust 2024: تفرض `-F warnings` وتحذيرات أمان Rust 2024 الحرجة
+/// لمنع أي كتم للتحذيرات عبر `#[allow(...)]` أو `#[expect(...)]` حتى لو حُقن عبر `macro_rules!`.
 const DRILL_RUSTC_LINT_FLAGS: &[&str] = &[
     "--edition",
     "2024",
-    "-D",
+    "-F",
     "warnings",
+    "-F",
+    "forbidden_lint_groups",
     "-F",
     "unsafe_op_in_unsafe_fn",
     "-F",
@@ -39,9 +41,21 @@ fn check_forbidden_lint_suppressions(raw_src: &str) -> Result<(), String> {
     for &lint in FORBIDDEN_BLANKET_LINTS {
         if parsed.has_allow_lint(lint) {
             return Err(format!(
-                "انتهاك حارس التحذيرات الشامل: يُمنع تعطيل تحذير `{lint}` عبر `allow` أو `expect` (بما في ذلك `cfg_attr`) في ملفات التدريب؛ أصلح السبب الجذري بدل كتم تحذيرات Rust 2024."
+                "انتهاك حارس التحذيرات الشامل: يُمنع تعطيل تحذير `{lint}` عبر `allow` أو `expect` (بما في ذلك `cfg_attr` و`macro_rules!`) في ملفات التدريب؛ أصلح السبب الجذري بدل كتم تحذيرات Rust 2024."
             ));
         }
+    }
+    Ok(())
+}
+
+fn check_forbidden_drill_directives(raw_src: &str) -> Result<(), String> {
+    let Ok(parsed) = ParsedSource::parse(raw_src) else {
+        return Ok(());
+    };
+    if let Some(directive) = parsed.forbidden_file_inclusion_directive() {
+        return Err(format!(
+            "انتهاك حارس تضمين الملفات: يُمنع استخدام `{directive}` داخل ملفات التدريب لمنع تهريب شيفرة خارجية خارج نطاق الفحص البنيوي."
+        ));
     }
     Ok(())
 }
@@ -106,12 +120,21 @@ pub struct DrillSpec {
     pub kind: DrillKind,
 }
 
-/// مشغّل موحّد لتدريبات `drills/` على إصدار Rust 2024 مع `-D warnings` وتنظيف RAII للملفات المؤقتة.
+/// إثبات سلبي بـ `rustc` (`compile_fail`, `E0277`) يؤكّد أن نوعًا محدّدًا لا يطبّق سمةً محظورة
+/// (مثل `Copy` أو `Clone` أو `Debug`) بغضّ النظر عن الأسماء المستعارة أو توسعة الماكرو.
+struct NegativeTraitProof {
+    file_name: &'static str,
+    type_path: &'static str,
+    trait_path: &'static str,
+}
+
+/// مشغّل موحّد لتدريبات `drills/` على إصدار Rust 2024 مع `-F warnings` وتنظيف RAII للملفات المؤقتة.
 pub struct DrillSuite {
     crate_label: String,
     drills_dir: PathBuf,
     specs: Vec<DrillSpec>,
     source_guard: Option<SourceGuardFn>,
+    negative_trait_proofs: Vec<NegativeTraitProof>,
 }
 
 impl DrillSuite {
@@ -122,6 +145,7 @@ impl DrillSuite {
             drills_dir: manifest_dir.as_ref().join("drills"),
             specs: Vec::new(),
             source_guard: None,
+            negative_trait_proofs: Vec::new(),
         }
     }
 
@@ -197,6 +221,22 @@ impl DrillSuite {
         self
     }
 
+    /// يضيف إثباتًا سلبيًا (`compile_fail` بـ `E0277`) عبر `rustc` يؤكّد أن `type_path`
+    /// داخل `file_name` لا يطبّق السمة `trait_path` (مثل `"Copy"` أو `"Clone"` أو `"Debug"`).
+    pub fn forbid_trait_compile_fail(
+        mut self,
+        file_name: &'static str,
+        type_path: &'static str,
+        trait_path: &'static str,
+    ) -> Self {
+        self.negative_trait_proofs.push(NegativeTraitProof {
+            file_name,
+            type_path,
+            trait_path,
+        });
+        self
+    }
+
     /// ينفّذ جميع التدريبات ويعيد قائمة الأخطاء بدل الذعر (مفيد للاختبارات الذاتية).
     pub fn run_collecting_errors(&self) -> Vec<String> {
         let temp = TempDirGuard::new(&format!("{}_drills", self.crate_label));
@@ -206,31 +246,32 @@ impl DrillSuite {
         for spec in &self.specs {
             let file_name = spec.file_name;
             let src_path = self.drills_dir.join(file_name);
-            let check_blanket_lints = !matches!(spec.kind, DrillKind::Custom(_));
 
-            if check_blanket_lints || self.source_guard.is_some() {
-                let raw_src = match fs::read_to_string(&src_path) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        failures.push(format!(
-                            "[{file_name}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته: {err}"
-                        ));
-                        continue;
-                    }
-                };
-
-                if check_blanket_lints && let Err(msg) = check_forbidden_lint_suppressions(&raw_src)
-                {
-                    failures.push(format!("[{file_name}] {msg}"));
+            let raw_src = match fs::read_to_string(&src_path) {
+                Ok(s) => s,
+                Err(err) => {
+                    failures.push(format!(
+                        "[{file_name}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته: {err}"
+                    ));
                     continue;
                 }
+            };
 
-                if let Some(guard) = &self.source_guard
-                    && let Err(msg) = guard(file_name, &raw_src)
-                {
-                    failures.push(format!("[{file_name}] {msg}"));
-                    continue;
-                }
+            if let Err(msg) = check_forbidden_lint_suppressions(&raw_src) {
+                failures.push(format!("[{file_name}] {msg}"));
+                continue;
+            }
+
+            if let Err(msg) = check_forbidden_drill_directives(&raw_src) {
+                failures.push(format!("[{file_name}] {msg}"));
+                continue;
+            }
+
+            if let Some(guard) = &self.source_guard
+                && let Err(msg) = guard(file_name, &raw_src)
+            {
+                failures.push(format!("[{file_name}] {msg}"));
+                continue;
             }
 
             let res = match &spec.kind {
@@ -252,6 +293,25 @@ impl DrillSuite {
 
             if let Err(msg) = res {
                 failures.push(format!("[{file_name}] {msg}"));
+                continue;
+            }
+
+            for (idx, proof) in self
+                .negative_trait_proofs
+                .iter()
+                .filter(|p| p.file_name == file_name)
+                .enumerate()
+            {
+                let probe_name = format!("{}_neg_trait_{idx}", file_name.trim_end_matches(".rs"));
+                if let Err(msg) = Self::verify_negative_trait_proof(
+                    out_dir,
+                    &probe_name,
+                    &raw_src,
+                    proof.type_path,
+                    proof.trait_path,
+                ) {
+                    failures.push(format!("[{file_name}] {msg}"));
+                }
             }
         }
 
@@ -268,7 +328,7 @@ impl DrillSuite {
         );
     }
 
-    /// مساعد لكتابة سائق اختبار مؤقت وترجمته بـ `--edition 2024 -D warnings` (مع خيارات إضافية) وتشغيله.
+    /// مساعد لكتابة سائق اختبار مؤقت وترجمته بـ `DRILL_RUSTC_LINT_FLAGS` (`--edition 2024 -F warnings`) وتشغيله.
     pub fn compile_and_run_driver(
         out_dir: &Path,
         driver_name: &str,
@@ -281,7 +341,7 @@ impl DrillSuite {
             .map_err(|err| format!("فشل كتابة حارس الترجمة المؤقت: {err}"))?;
 
         let compile = Command::new("rustc")
-            .args(["--edition", "2024", "-D", "warnings"])
+            .args(DRILL_RUSTC_LINT_FLAGS)
             .args(extra_args)
             .arg(&driver_path)
             .arg("-o")
@@ -337,6 +397,54 @@ impl DrillSuite {
         if !stderr.contains(expected_error_code) || !stderr.contains(expected_symbol) {
             return Err(format!(
                 "فشل اختبار الكناري لسبب غير متوقّع (المتوقع `{expected_error_code}` على `{expected_symbol}`):\n{stderr}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// إثبات سلبي على مستوى المترجم (`compile_fail` بـ `E0277`) يتحقق من أن النوع `type_path`
+    /// داخل الشيفرة المصدرية `raw_src` لا يطبّق السمة `trait_path` بأي وسيلة (سواءً اشتقاقًا مباشرًا
+    /// أو باسم مستعار `use ... as Alias` أو عبر `macro_rules!`).
+    pub fn verify_negative_trait_proof(
+        out_dir: &Path,
+        probe_name: &str,
+        raw_src: &str,
+        type_path: &str,
+        trait_path: &str,
+    ) -> Result<(), String> {
+        let canonical_trait = match trait_path {
+            "Copy" => "::core::marker::Copy",
+            "Clone" => "::core::clone::Clone",
+            "Debug" => "::core::fmt::Debug",
+            other => other,
+        };
+        let probe_src = format!(
+            "{raw_src}\n\n#[allow(dead_code)]\nfn __ex_guard_kit_negative_trait_proof() {{\n    fn __require_trait<T: {canonical_trait} + ?Sized>() {{}}\n    __require_trait::<{type_path}>();\n}}\n"
+        );
+        let probe_path = out_dir.join(format!("{probe_name}.rs"));
+        let rmeta_path = out_dir.join(format!("{probe_name}.rmeta"));
+        fs::write(&probe_path, probe_src)
+            .map_err(|err| format!("فشل كتابة إثبات حظر السمة المؤقت: {err}"))?;
+
+        let compile = Command::new("rustc")
+            .args(["--edition", "2024", "--emit=metadata"])
+            .arg(&probe_path)
+            .arg("-o")
+            .arg(&rmeta_path)
+            .output()
+            .map_err(|err| format!("فشل تشغيل rustc لإثبات حظر السمة: {err}"))?;
+
+        if compile.status.success() {
+            return Err(format!(
+                "انتهاك إثبات المترجم (`compile_fail`): النوع `{type_path}` يطبّق السمة المحظورة `{trait_path}`، وهذا مرفوض بغضّ النظر عن الصياغة أو الماكرو."
+            ));
+        }
+
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        if !stderr.contains("error[E0277]") {
+            return Err(format!(
+                "فشل إثبات حظر السمة `{trait_path}` على `{type_path}` لسبب غير `E0277`:\n{stderr}"
             ));
         }
 
@@ -428,7 +536,8 @@ fn run_lib_with_driver_drill(
 
     let extern_arg = format!("{crate_name}={}", rlib_path.display());
     let compile_driver = Command::new("rustc")
-        .args(["--edition", "2024", "-D", "warnings", "--extern"])
+        .args(DRILL_RUSTC_LINT_FLAGS)
+        .arg("--extern")
         .arg(&extern_arg)
         .arg(&driver_rs)
         .arg("-o")

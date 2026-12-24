@@ -521,6 +521,28 @@ fn assert_gateway_guard_self_tests() {
                 if std::hint::black_box(tag) != *mac { return Err(GatewayError::AuthenticationFailed); }
             "#,
         ),
+        (
+            "decoy safe_ct_calls inside block before secret comparison",
+            r#"
+                let tag = { let _ = ct_eq(&[0], &[0]); compute_educational_gateway_tag(hybrid.session_key, &transcript) };
+                if tag != *mac { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "slice ordering comparison on tag (< / >)",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                if tag < *mac || tag > *mac { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "nested fn helper comparing secret tag",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                fn helper(x: &[u8], y: &[u8]) -> bool { x == y }
+                if !helper(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
     ];
     for (label, snippet) in unsafe_cases {
         let parsed_snippet =
@@ -878,6 +900,60 @@ fn assert_ct_guard_self_tests() {
             "black_box(secret_slice) == other",
             "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { std::hint::black_box(a) == b }",
         ),
+        (
+            "slice ordering < / >",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { !(a < b) && !(a > b) }",
+        ),
+        (
+            "slice .le() and .ge()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.le(b) && a.ge(b) }",
+        ),
+        (
+            "iterator .find_map()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).find_map(|(x, y)| (x != y).then_some(())).is_none() }",
+        ),
+        (
+            "iterator .filter_map()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).filter_map(|(x, y)| (x != y).then_some(())).next().is_none() }",
+        ),
+        (
+            "iterator .eq_by()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().eq_by(b, |x, y| x == y) }",
+        ),
+        (
+            "iterator .cmp_by()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().cmp_by(b, |x, y| x.cmp(y)).is_eq() }",
+        ),
+        (
+            "iterator .try_reduce()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).map(|(&x, &y)| x ^ y).try_reduce(|acc, d| if d == 0 { Some(acc) } else { None }).is_some() }",
+        ),
+        (
+            "iterator .map() closure branching on secret bytes",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).map(|(&x, &y)| if x != y { 1u8 } else { 0u8 }).fold(0u8, |acc, d| acc | d) == 0 }",
+        ),
+        (
+            "let-else on secret inside loop",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() { return false; }
+                let mut diff = 0u8;
+                for i in 0..a.len() {
+                    let 0 = (a[i] ^ b[i]) else { diff |= 1; continue; };
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "nested fn helper comparing slices",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                fn helper(x: &[u8], y: &[u8]) -> bool { x == y }
+                helper(a, b)
+            }
+            "#,
+        ),
     ];
     for (label, src) in ct_eq_unsafe {
         let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
@@ -928,6 +1004,23 @@ fn assert_ct_guard_self_tests() {
                 }
                 let diff = a.iter().zip(b.iter()).fold(0u8, |acc, (&x, &y)| acc | (x ^ y));
                 std::hint::black_box(diff).eq(&0)
+            }
+            "#,
+        ),
+        (
+            "iterator .map().reduce().unwrap_or(0) bitwise reduction with black_box(diff) == 0",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() {
+                    return false;
+                }
+                let diff = a
+                    .iter()
+                    .zip(b.iter())
+                    .map(|(&x, &y)| x ^ y)
+                    .reduce(|acc, d| acc | d)
+                    .unwrap_or(0);
+                std::hint::black_box(diff) == 0
             }
             "#,
         ),
@@ -989,6 +1082,10 @@ fn assert_ct_guard_self_tests() {
         (
             "iter + nth + unwrap_or_else",
             "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { *[b, a].iter().nth(usize::from(choice & 1)).unwrap_or_else(|| &b) }",
+        ),
+        (
+            "let-else branch in ct_select",
+            "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { let 1 = (choice & 1) else { return b; }; a }",
         ),
     ];
     for (label, src) in ct_select_unsafe {

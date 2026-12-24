@@ -37,28 +37,37 @@ fn load_production_milestone_source() -> ex_guard_kit::ParsedSource {
     load_production_source("src/milestone.rs")
 }
 
+fn verify_pinned_fingerprint_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
+    body.has_short_circuit_on_params(&[])
+}
+
+fn dispatch_with_secret_has_short_circuit(body: &ex_guard_kit::FnBody<'_>) -> bool {
+    let params = body.param_names();
+    let token_params: Vec<&str> = params.iter().take(2).map(String::as_str).collect();
+    body.has_short_circuit_on_tainted_bindings(
+        &token_params,
+        &["as_bytes"],
+        &[],
+        &["verify_pinned_fingerprint"],
+    )
+}
+
 #[test]
 fn verify_pinned_fingerprint_enforces_constant_time_structure() {
+    assert_hardening_taint_guard_self_tests();
+
     let lib_parsed = load_production_lib_source();
     let body = lib_parsed
         .fn_body("verify_pinned_fingerprint")
         .expect("تعذّر العثور على الدالة verify_pinned_fingerprint في src/lib.rs");
-    let params = body.param_names();
 
-    let direct_slice_eq = params
-        .iter()
-        .any(|param| body.has_equality_on_ident(param, false));
-    let has_short_circuit_calls = body.contains_call("eq")
-        || body.contains_path(&["PartialEq", "eq"])
-        || body.contains_call("all")
-        || body.contains_call("any");
     assert!(
-        !direct_slice_eq && !has_short_circuit_calls,
-        "verify_pinned_fingerprint يجب ألا تستخدم مقارنة قصيرة الدائرة مثل `expected == received` أو `!=` على شرائح الإدخال أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()` (يُسمح فقط بفحص الطول الابتدائي `.len()`)"
+        !verify_pinned_fingerprint_has_short_circuit(&body),
+        "verify_pinned_fingerprint يجب ألا تستخدم مقارنة قصيرة الدائرة مثل `expected == received` أو `!=` أو إعادة ربط محلية (`let a = expected; a == b`) أو `.eq()` أو `.cmp()` أو مركّبات المكررات قصيرة الدائرة (يُسمح فقط بفحص الطول الابتدائي `.len()`)"
     );
     assert!(
         !body.has_loop_early_exit(),
-        "verify_pinned_fingerprint يجب ألا تحتوي على خروج مبكر (`return` أو `break`) داخل حلقة مقارنة البايتات"
+        "verify_pinned_fingerprint يجب ألا تحتوي على خروج مبكر (`return` أو `break` أو `continue`) داخل حلقة مقارنة البايتات"
     );
     assert!(
         (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
@@ -189,23 +198,14 @@ fn milestone_dispatch_with_secret_enforces_secret_buf_and_constant_time_structur
         "dispatch_with_secret في src/milestone.rs يجب أن تغلّف رمز التفويض العابر (`ephemeral_token`) داخل `SecretBuf::new(...)` لضمان تصفيره حتميًا عند الخروج"
     );
 
-    let direct_token_eq = params
-        .iter()
-        .take(2)
-        .any(|param| body.has_equality_on_ident(param, false))
-        || body.has_equality_on_call("as_bytes");
-    let has_short_circuit_calls = body.contains_call("eq")
-        || body.contains_path(&["PartialEq", "eq"])
-        || body.contains_call("all")
-        || body.contains_call("any");
     assert!(
-        !direct_token_eq && !has_short_circuit_calls,
-        "dispatch_with_secret في src/milestone.rs يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو `.eq()` أو `PartialEq::eq` أو `.all()` أو `.any()`) على معاملات الرمز"
+        !dispatch_with_secret_has_short_circuit(&body),
+        "dispatch_with_secret في src/milestone.rs يجب ألا تستخدم مقارنة قصيرة الدائرة (`==` أو `!=` أو إعادة ربط محلية أو `.eq()` أو `.cmp()` أو مركّبات المكررات قصيرة الدائرة) على معاملات الرمز أو `as_bytes()`"
     );
 
     assert!(
         !body.has_loop_early_exit(),
-        "dispatch_with_secret في src/milestone.rs يجب ألا تحتوي على خروج مبكر (`return` أو `break`) داخل حلقة مقارنة الرمز"
+        "dispatch_with_secret في src/milestone.rs يجب ألا تحتوي على خروج مبكر (`return` أو `break` أو `continue`) داخل حلقة مقارنة الرمز"
     );
 
     let uses_ct_helper = body.contains_call("verify_pinned_fingerprint");
@@ -215,5 +215,88 @@ fn milestone_dispatch_with_secret_enforces_secret_buf_and_constant_time_structur
     assert!(
         uses_ct_helper || uses_inline_ct,
         "dispatch_with_secret في src/milestone.rs يجب أن تتحقق من الرمز بزمن ثابت عبر `verify_pinned_fingerprint` أو عبر تراكم بتّي (`^` و `|`) مع `black_box`"
+    );
+}
+
+fn assert_hardening_taint_guard_self_tests() {
+    let alias_fingerprint_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
+            let a = expected;
+            let b = received;
+            a == b
+        }
+        "#,
+    );
+    assert!(
+        verify_pinned_fingerprint_has_short_circuit(
+            &alias_fingerprint_bypass
+                .fn_body("verify_pinned_fingerprint")
+                .unwrap()
+        ),
+        "يجب رفض إعادة الربط المحلية `let a = expected; let b = received; a == b` في verify_pinned_fingerprint"
+    );
+
+    let valid_fingerprint = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
+            if expected.len() != received.len() {
+                return false;
+            }
+            let mut diff = 0u8;
+            for (&a, &b) in expected.iter().zip(received.iter()) {
+                diff |= a ^ b;
+            }
+            std::hint::black_box(diff) == 0
+        }
+        "#,
+    );
+    assert!(
+        !verify_pinned_fingerprint_has_short_circuit(
+            &valid_fingerprint
+                .fn_body("verify_pinned_fingerprint")
+                .unwrap()
+        ),
+        "يجب قبول المقارنة ثابتة الزمن السليمة في verify_pinned_fingerprint"
+    );
+
+    let alias_dispatch_bypass = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        pub fn dispatch_with_secret(expected: &[u8], ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
+            let secret = SecretBuf::new(ephemeral_token);
+            let a = expected;
+            let b = secret.as_bytes();
+            if a != b {
+                return None;
+            }
+            Some(table[idx])
+        }
+        "#,
+    );
+    assert!(
+        dispatch_with_secret_has_short_circuit(
+            &alias_dispatch_bypass
+                .fn_body("dispatch_with_secret")
+                .unwrap()
+        ),
+        "يجب رفض إعادة الربط المحلية `a != b` على الرمز و `as_bytes()` في dispatch_with_secret"
+    );
+
+    let valid_dispatch = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        pub fn dispatch_with_secret(expected: &[u8], ephemeral_token: &mut [u8], table: &[u8], idx: usize) -> Option<u8> {
+            let secret = SecretBuf::new(ephemeral_token);
+            if !verify_pinned_fingerprint(expected, secret.as_bytes()) {
+                return None;
+            }
+            spectre_safe_get(table, idx)
+        }
+        "#,
+    );
+    assert!(
+        !dispatch_with_secret_has_short_circuit(
+            &valid_dispatch.fn_body("dispatch_with_secret").unwrap()
+        ),
+        "يجب قبول التفويض إلى verify_pinned_fingerprint في dispatch_with_secret"
     );
 }

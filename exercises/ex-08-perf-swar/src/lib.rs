@@ -359,6 +359,26 @@ mod tests {
                 "05_repr_packed_unaligned_read.rs",
             ])
             .with_source_guard(verify_drill_source_invariants)
+            .forbid_trait_compile_fail(
+                "05_repr_packed_unaligned_read.rs",
+                "WireFrameHeader",
+                "Copy",
+            )
+            .forbid_trait_compile_fail(
+                "05_repr_packed_unaligned_read.rs",
+                "WireFrameHeader",
+                "Clone",
+            )
+            .forbid_trait_compile_fail(
+                "05_repr_packed_unaligned_read.rs",
+                "PackedPayloadLen",
+                "Copy",
+            )
+            .forbid_trait_compile_fail(
+                "05_repr_packed_unaligned_read.rs",
+                "PackedPayloadLen",
+                "Clone",
+            )
             .run();
     }
 }
