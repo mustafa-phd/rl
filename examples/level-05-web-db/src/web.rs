@@ -127,11 +127,13 @@ impl AppState {
 }
 
 /// حمولة إنشاء عنصر جديد (`POST /items`).
+///
+/// يُحظر قبول أي حقل صلاحيات أو أدوار من العميل (مثل `role`)؛
+/// تُشتق هوية المُنشئ حصريًا من ادعاءات [`AuthenticatedUser`] الموثَّقة.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateItemRequest {
     pub name: String,
-    pub role: String,
 }
 
 /// استجابة فحص الجاهزية (`GET /health`).
@@ -253,15 +255,21 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Result<Json<HealthRespons
 
 async fn create_item(
     State(state): State<Arc<AppState>>,
+    user: AuthenticatedUser,
     Json(payload): Json<CreateItemRequest>,
 ) -> Result<(StatusCode, Json<Item>), StatusCode> {
-    if payload.name.trim().is_empty() || payload.role.trim().is_empty() {
+    if payload.name.trim().is_empty() {
         return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let actor = user.claims().sub.trim();
+    if actor.is_empty() {
+        return Err(StatusCode::UNAUTHORIZED);
     }
 
     let id = state
         .db
-        .insert_item(&payload.name, &payload.role)
+        .insert_item(&payload.name, actor)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let item = state
@@ -392,6 +400,32 @@ mod tests {
             .unwrap()
     }
 
+    fn post_json_with_auth(
+        uri: &str,
+        auth: impl AsRef<str>,
+        body: impl Into<Body>,
+    ) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, auth.as_ref())
+            .body(body.into())
+            .unwrap()
+    }
+
+    fn post_json_bearer(uri: &str, token: &str, body: impl Into<Body>) -> Request<Body> {
+        post_json_with_auth(uri, format!("Bearer {token}"), body)
+    }
+
+    fn signed_bearer_for(state: &AppState, sub: &str, jti: &str) -> String {
+        let claims = state_claims(state, sub, jti);
+        crate::auth::sign_jwt_hs256(&state.auth_key, &claims)
+            .unwrap()
+            .as_str()
+            .to_string()
+    }
+
     async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
         app.clone().oneshot(req).await.unwrap()
     }
@@ -445,18 +479,19 @@ mod tests {
     #[tokio::test]
     async fn post_and_get_item_roundtrip_and_404() {
         let state = AppState::in_memory_for_tests().await.unwrap();
+        let token = signed_bearer_for(&state, "svc-security-writer", "jti-item-create-1");
         let app = build_router(state);
 
         let create_resp = send(
             &app,
-            post_json_req("/items", r#"{"name":"sara","role":"security"}"#),
+            post_json_bearer("/items", &token, r#"{"name":"sara"}"#),
         )
         .await;
         assert_eq!(create_resp.status(), StatusCode::CREATED);
 
         let created: Item = read_json(create_resp).await;
         assert_eq!(created.name, "sara");
-        assert_eq!(created.role, "security");
+        assert_eq!(created.role, "svc-security-writer");
 
         let get_resp = send(&app, get_req(&format!("/items/{}", created.id))).await;
         assert_eq!(get_resp.status(), StatusCode::OK);
@@ -468,20 +503,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn post_item_requires_authenticated_user_and_rejects_missing_or_invalid_tokens() {
+        use crate::auth::sign_jwt_hs256;
+
+        let state = AppState::in_memory_for_tests().await.unwrap();
+        let app = build_router(Arc::clone(&state));
+        let body = r#"{"name":"unauth-item"}"#;
+
+        // 1. غياب ترويسة المصادقة -> 401 Unauthorized
+        assert_eq!(
+            send(&app, post_json_req("/items", body)).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 2. رمز فاسد أو بمخطط خاطئ -> 401 Unauthorized
+        for bad_auth in ["Basic dXNlcjpwYXNz", "Bearer ", "Bearer not-a-jwt"] {
+            assert_eq!(
+                send(&app, post_json_with_auth("/items", bad_auth, body))
+                    .await
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+
+        // 3. رمز منتهي الصلاحية -> 401 Unauthorized
+        let expired_claims = JwtClaims {
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            exp: DEFAULT_AUTH_NOW_UNIX - 1,
+            ..state_claims(&state, "expired-actor", "jti-post-expired")
+        };
+        let expired_token = sign_jwt_hs256(&state.auth_key, &expired_claims).unwrap();
+        assert_eq!(
+            send(
+                &app,
+                post_json_bearer("/items", expired_token.as_str(), body)
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 4. رمز مُلغى -> 401 Unauthorized
+        let revoked_claims = state_claims(&state, "revoked-actor", "jti-post-revoked");
+        let revoked_token = sign_jwt_hs256(&state.auth_key, &revoked_claims).unwrap();
+        state
+            .revocations
+            .revoke_until("jti-post-revoked", revoked_claims.exp);
+        assert_eq!(
+            send(
+                &app,
+                post_json_bearer("/items", revoked_token.as_str(), body)
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 5. رمز بـ sub فارغ (فشل مغلق) -> 401 Unauthorized
+        let blank_sub_token = signed_bearer_for(&state, "   ", "jti-post-blank-sub");
+        assert_eq!(
+            send(&app, post_json_bearer("/items", &blank_sub_token, body))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        assert_eq!(state.db.count_items().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn post_item_handles_sqli_payload_safely() {
         let state = AppState::in_memory_for_tests().await.unwrap();
+        let token = signed_bearer_for(&state, "tester-sub", "jti-sqli-1");
         let app = build_router(Arc::clone(&state));
 
         let resp = send(
             &app,
-            post_json_req(
-                "/items",
-                r#"{"name":"'; DROP TABLE items; --","role":"tester"}"#,
-            ),
+            post_json_bearer("/items", &token, r#"{"name":"'; DROP TABLE items; --"}"#),
         )
         .await;
 
         assert_eq!(resp.status(), StatusCode::CREATED);
+        let created: Item = read_json(resp).await;
+        assert_eq!(created.role, "tester-sub");
         let count = state.db.count_items().await.unwrap();
         assert_eq!(count, 1);
     }
@@ -499,19 +604,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_item_rejects_empty_name_or_role_with_bad_request() {
+    async fn post_item_rejects_empty_name_with_bad_request() {
         let state = AppState::in_memory_for_tests().await.unwrap();
+        let token = signed_bearer_for(&state, "engineer-sub", "jti-empty-name");
         let app = build_router(Arc::clone(&state));
 
-        let invalid_payloads = [
-            r#"{"name":"","role":"engineer"}"#,
-            r#"{"name":"   ","role":"engineer"}"#,
-            r#"{"name":"sara","role":""}"#,
-            r#"{"name":"sara","role":"   "}"#,
-        ];
+        let invalid_payloads = [r#"{"name":""}"#, r#"{"name":"   "}"#];
 
         for payload in invalid_payloads {
-            let resp = send(&app, post_json_req("/items", payload)).await;
+            let resp = send(&app, post_json_bearer("/items", &token, payload)).await;
             assert_eq!(
                 resp.status(),
                 StatusCode::BAD_REQUEST,
@@ -610,13 +711,14 @@ mod tests {
     #[tokio::test]
     async fn post_item_rejects_body_over_64kib_with_payload_too_large() {
         let state = AppState::in_memory_for_tests().await.unwrap();
+        let token = signed_bearer_for(&state, "engineer-sub", "jti-oversized");
         let app = build_router(Arc::clone(&state));
 
         let oversized_name = "a".repeat(64 * 1024);
-        let payload = format!(r#"{{"name":"{oversized_name}","role":"engineer"}}"#);
+        let payload = format!(r#"{{"name":"{oversized_name}"}}"#);
         assert!(payload.len() > 64 * 1024);
 
-        let resp = send(&app, post_json_req("/items", payload)).await;
+        let resp = send(&app, post_json_bearer("/items", &token, payload)).await;
 
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(state.db.count_items().await.unwrap(), 0);
@@ -1115,18 +1217,21 @@ mod tests {
     #[tokio::test]
     async fn post_item_rejects_unknown_json_fields_with_unprocessable_entity() {
         let state = AppState::in_memory_for_tests().await.unwrap();
+        let token = signed_bearer_for(&state, "user-standard", "jti-unknown-field");
         let app = build_router(Arc::clone(&state));
 
-        let resp = send(
-            &app,
-            post_json_req(
-                "/items",
-                r#"{"name":"sara","role":"security","is_admin":true}"#,
-            ),
-        )
-        .await;
+        for payload in [
+            r#"{"name":"sara","role":"admin"}"#,
+            r#"{"name":"sara","is_admin":true}"#,
+        ] {
+            let resp = send(&app, post_json_bearer("/items", &token, payload)).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "payload {payload} with caller-supplied privilege/unknown field must be rejected"
+            );
+        }
 
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(state.db.count_items().await.unwrap(), 0);
     }
 

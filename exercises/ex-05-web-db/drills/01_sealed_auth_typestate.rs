@@ -6,13 +6,14 @@
 //!
 //! المطلوب إصلاحه:
 //! - لا تعدّل وحدة `auth_gate` ولا توقيع `protected_billing_handler`.
-//! - أصلح `main` بحيث يمرّ الرمز بمسار التحقق الشرعي قبل تمريره للمعالج المحمي،
-//!   وتأكّد من رفض الرمز المُلغى.
+//! - أصلح `authorize_and_bill` بحيث يمرّ الرمز بمسار التحقق الشرعي (`.verify(revoked)?`)
+//!   قبل تمريره إلى `protected_billing_handler`، ليُرفَض أي رمز مُلغى أو فارغ الـ `jti`.
 //!
-//! للتحقق يدويًا:
-//! `rustc --edition 2024 -D warnings exercises/ex-05-web-db/drills/01_sealed_auth_typestate.rs -o /tmp/drill01 && /tmp/drill01`
+//! للتحقق عبر حارس التدريبات:
+//! `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db --test drill_harness`
+#![crate_type = "lib"]
 
-mod auth_gate {
+pub mod auth_gate {
     use std::marker::PhantomData;
 
     mod sealed {
@@ -63,17 +64,14 @@ mod auth_gate {
     }
 }
 
-fn protected_billing_handler(token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
+pub fn protected_billing_handler(token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
     format!("billing:{}", token.subject())
 }
 
-fn main() {
-    let revoked = ["jti-stolen-99"];
-    let raw = auth_gate::AuthToken::from_raw("svc-payments", "jti-live-01");
-
-    let out = protected_billing_handler(&raw);
-    assert_eq!(out, "billing:svc-payments");
-
-    let stolen = auth_gate::AuthToken::from_raw("attacker", "jti-stolen-99");
-    assert_eq!(stolen.verify(&revoked).err(), Some("token revoked"));
+pub fn authorize_and_bill(
+    raw: auth_gate::AuthToken<auth_gate::Unverified>,
+    revoked: &[&str],
+) -> Result<String, &'static str> {
+    let _ = revoked;
+    Ok(protected_billing_handler(&raw))
 }

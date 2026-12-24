@@ -9,51 +9,43 @@
 //! - أصلح `process_payment` بحيث تستهلك التذكرة في مسار واحد فقط (`complete` عند النجاح
 //!   أو `abort` عند الفشل العابر)، ولا تعيد استخدامها بعد النقل.
 //!
-//! للتحقق يدويًا:
-//! `rustc --edition 2024 -D warnings exercises/ex-05-web-db/drills/03_oneshot_idempotency_lease.rs -o /tmp/drill03 && /tmp/drill03`
+//! للتحقق عبر حارس التدريبات:
+//! `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db --test drill_harness`
+#![crate_type = "lib"]
 
 #[derive(Debug, PartialEq, Eq)]
-struct IdempotencyLease {
+pub struct IdempotencyLease {
     key: String,
     generation: u64,
 }
 
 #[derive(Default)]
-struct MiniIdemStore {
-    completed: Vec<(String, u64)>,
-    aborted: Vec<(String, u64)>,
+pub struct MiniIdemStore {
+    pub completed: Vec<(String, u64)>,
+    pub aborted: Vec<(String, u64)>,
 }
 
 impl MiniIdemStore {
-    fn begin(&self, key: &str, generation: u64) -> IdempotencyLease {
+    pub fn begin(&self, key: &str, generation: u64) -> IdempotencyLease {
         IdempotencyLease {
             key: key.to_string(),
             generation,
         }
     }
 
-    fn complete(&mut self, lease: IdempotencyLease) {
+    pub fn complete(&mut self, lease: IdempotencyLease) {
         self.completed.push((lease.key, lease.generation));
     }
 
-    fn abort(&mut self, lease: IdempotencyLease) {
+    pub fn abort(&mut self, lease: IdempotencyLease) {
         self.aborted.push((lease.key, lease.generation));
     }
 }
 
-fn process_payment(store: &mut MiniIdemStore, key: &str, generation: u64, succeeded: bool) {
+pub fn process_payment(store: &mut MiniIdemStore, key: &str, generation: u64, succeeded: bool) {
     let lease = store.begin(key, generation);
     if succeeded {
         store.complete(lease);
     }
     store.abort(lease);
-}
-
-fn main() {
-    let mut store = MiniIdemStore::default();
-    process_payment(&mut store, "idem-1", 1, true);
-    process_payment(&mut store, "idem-2", 2, false);
-
-    assert_eq!(store.completed, vec![("idem-1".to_string(), 1)]);
-    assert_eq!(store.aborted, vec![("idem-2".to_string(), 2)]);
 }

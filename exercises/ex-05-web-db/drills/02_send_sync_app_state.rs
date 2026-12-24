@@ -7,29 +7,41 @@
 //!
 //! المطلوب إصلاحه:
 //! - لا تعدّل توقيع `mount_shared_state<S: Send + Sync + 'static>`.
-//! - استبدل تمثيل العدّاد داخل `AppState` بتمثيل يقبل التعديل الداخلي ويحقق `Send + Sync + 'static`
-//!   بحيث تجتاز الحالة فحص `mount_shared_state` وتبقى النتيجة النهائية للعدّاد مساوية لـ `2`.
+//! - استبدل تمثيل العدّاد داخل `AppState` بتمثيل يقبل التعديل الداخلي الآمن بين الخيوط
+//!   (`AtomicUsize` أو `Mutex<usize>` أو `RwLock<usize>`) ويحقق `Send + Sync + 'static`
+//!   بحيث تجتاز الحالة فحص `mount_shared_state` وتعمل زيادات `increment(&self)` بدقة عبر عدّة خيوط.
 //!
-//! للتحقق يدويًا:
-//! `rustc --edition 2024 -D warnings exercises/ex-05-web-db/drills/02_send_sync_app_state.rs -o /tmp/drill02 && /tmp/drill02`
+//! للتحقق عبر حارس التدريبات:
+//! `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db --test drill_harness`
+#![crate_type = "lib"]
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-struct AppState {
+pub struct AppState {
     in_flight: Rc<RefCell<usize>>,
 }
 
-fn mount_shared_state<S: Send + Sync + 'static>(state: S) -> S {
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            in_flight: Rc::new(RefCell::new(0)),
+        }
+    }
+
+    pub fn increment(&self) {
+        *self.in_flight.borrow_mut() += 1;
+    }
+
+    pub fn current(&self) -> usize {
+        *self.in_flight.borrow()
+    }
+}
+
+pub fn mount_shared_state<S: Send + Sync + 'static>(state: S) -> S {
     state
 }
 
-fn main() {
-    let state = mount_shared_state(AppState {
-        in_flight: Rc::new(RefCell::new(0)),
-    });
-
-    *state.in_flight.borrow_mut() += 1;
-    *state.in_flight.borrow_mut() += 1;
-    assert_eq!(*state.in_flight.borrow(), 2);
+pub fn build_mounted_state() -> AppState {
+    mount_shared_state(AppState::new())
 }

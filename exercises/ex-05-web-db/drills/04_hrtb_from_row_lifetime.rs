@@ -9,16 +9,17 @@
 //! - أصلح توقيع `fetch_one` بحيث يقبل أي مدة صلاحية محلية يختارها جسم الدالة
 //!   لا مدة صلاحية يفرضها المتصل الخارجي.
 //!
-//! للتحقق يدويًا:
-//! `rustc --edition 2024 -D warnings exercises/ex-05-web-db/drills/04_hrtb_from_row_lifetime.rs -o /tmp/drill04 && /tmp/drill04`
+//! للتحقق عبر حارس التدريبات:
+//! `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db --test drill_harness`
+#![crate_type = "lib"]
 
-trait FromRow<'r>: Sized {
+pub trait FromRow<'r>: Sized {
     fn from_row(raw: &'r str) -> Option<Self>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct UserRow {
-    name: String,
+pub struct UserRow {
+    pub name: String,
 }
 
 impl<'r> FromRow<'r> for UserRow {
@@ -29,18 +30,7 @@ impl<'r> FromRow<'r> for UserRow {
     }
 }
 
-fn fetch_one<'a, T: FromRow<'a>>(wire_bytes: &[u8]) -> Option<T> {
+pub fn fetch_one<'a, T: FromRow<'a>>(wire_bytes: &[u8]) -> Option<T> {
     let local_row = String::from_utf8(wire_bytes.to_vec()).ok()?;
     T::from_row(&local_row)
-}
-
-fn main() {
-    let user: Option<UserRow> = fetch_one(b"user:salma");
-    assert_eq!(
-        user,
-        Some(UserRow {
-            name: "salma".to_string()
-        })
-    );
-    assert_eq!(fetch_one::<UserRow>(b"invalid"), None);
 }

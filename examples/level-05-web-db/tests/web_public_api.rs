@@ -230,3 +230,94 @@ async fn authenticated_user_exposes_claims_and_into_claims_after_from_request_pa
     assert_eq!(user.claims(), &expected_claims);
     assert_eq!(user.into_claims(), expected_claims);
 }
+
+#[tokio::test]
+async fn public_post_items_enforces_bearer_auth_and_persists_verified_subject() {
+    let state = Arc::new(AppState::with_fixed_clock(
+        LibsqlStore::open_in_memory().await.unwrap(),
+        Hs256Key::new([0x7F; 32]),
+        "https://issuer.items.test",
+        "items-api",
+        RevocationList::try_new().unwrap(),
+        DEFAULT_AUTH_NOW_UNIX,
+    ));
+    let app = build_router(Arc::clone(&state));
+
+    // 1. غياب رمز المصادقة -> 401 Unauthorized
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/items")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"doc-1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. رمز غير صالح -> 401 Unauthorized
+    let bad_tok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/items")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer invalid.jwt.token")
+                .body(Body::from(r#"{"name":"doc-1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_tok.status(), StatusCode::UNAUTHORIZED);
+
+    let claims = JwtClaims {
+        sub: "verified-principal-9".to_string(),
+        iss: state.auth_issuer.clone(),
+        aud: Audience::Single(state.auth_audience.clone()),
+        jti: Some("jti-items-public-1".to_string()),
+        iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+        exp: DEFAULT_AUTH_NOW_UNIX + 300,
+        nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
+    };
+    let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
+
+    // 3. محاولة تمرير حقل role من العميل -> 422 Unprocessable Entity
+    let forged_role = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/items")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
+                .body(Body::from(r#"{"name":"doc-1","role":"superadmin"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forged_role.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. طلب موثَّق سليم -> 201 Created مع حفظ الهوية الموثَّقة من ادعاءات الرمز فقط
+    let created_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/items")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
+                .body(Body::from(r#"{"name":"doc-1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created_resp.status(), StatusCode::CREATED);
+    let created_bytes = created_resp.into_body().collect().await.unwrap().to_bytes();
+    let created: level_05_web_db::libsql_store::Item =
+        serde_json::from_slice(&created_bytes).unwrap();
+    assert_eq!(created.name, "doc-1");
+    assert_eq!(created.role, "verified-principal-9");
+}
