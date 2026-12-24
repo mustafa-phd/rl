@@ -1539,6 +1539,7 @@ dependencies = [
 name = "level-05-web-db"
 version = "0.1.0"
 dependencies = [
+ "authority-primitives",
  "axum",
  "ed25519-dalek",
  "graphql-guard-primitives",

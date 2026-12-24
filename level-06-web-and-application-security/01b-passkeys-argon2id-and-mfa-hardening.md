@@ -7,7 +7,7 @@
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**.
 
 - **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
-- **الحزمة المرجعية:** راجع `WebAuthnVerifier` (`StoredPasskey` مع `public_key` والتحقق من توقيع Ed25519 في `verify_assertion_at`) في [`src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و`TotpReplayGuard` في [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) و`KeyedTtlStore<D, V>` في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs).
+- **الحزمة المرجعية:** راجع `WebAuthnVerifier` (`StoredPasskey` وتوقيع Ed25519 والأصل عبر `OwnedAuthority` و`ValidatedAuthority` في [`authority-primitives`](../examples/authority-primitives/)) داخل [`src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و`TotpReplayGuard` في [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) و`KeyedTtlStore<D, V>` في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`

@@ -274,7 +274,7 @@ fn jwt_hs256_roundtrip_and_attack_rejections() {
     );
 
     // 5. رفض iss / aud غير متطابقين
-    let mut wrong_iss_policy = policy.clone();
+    let mut wrong_iss_policy = policy;
     wrong_iss_policy.expected_iss = "https://other.example.test";
     assert!(matches!(
         verify_jwt_hs256(token.as_str(), &key, &wrong_iss_policy),
@@ -1052,7 +1052,7 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
     // مهمتان متزامنتان تطلبان المفتاح المدوَّر kid-v2 غير الموجود بعد في الكاش.
     let v_a = Arc::clone(&verifier);
     let t_a = tok_v2.as_str().to_owned();
-    let p_a = policy.clone();
+    let p_a = policy;
     let miss_a = tokio::spawn(async move { v_a.verify_jwt(&t_a, &p_a, None).await });
 
     // انتظر حتى تبدأ عملية الجلب البطيئة وتبقى معلّقة على release_fetch.
@@ -1060,7 +1060,7 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
 
     let v_b = Arc::clone(&verifier);
     let t_b = tok_v2.as_str().to_owned();
-    let p_b = policy.clone();
+    let p_b = policy;
     let miss_b = tokio::spawn(async move { v_b.verify_jwt(&t_b, &p_b, None).await });
     tokio::task::yield_now().await;
 
@@ -1428,7 +1428,7 @@ async fn jwks_verifier_refresh_is_cancel_safe_and_does_not_lock_out_cooldown() {
     // نطلق محاولة التحديث الأولى ثم نلغيها بعد بدئها (محاكاة TimeoutLayer).
     let v_first = Arc::clone(&verifier);
     let t_first = tok_v2.as_str().to_owned();
-    let p_first = policy.clone();
+    let p_first = policy;
     let handle = tokio::spawn(async move { v_first.verify_jwt(&t_first, &p_first, None).await });
     first_started.notified().await;
     handle.abort();
