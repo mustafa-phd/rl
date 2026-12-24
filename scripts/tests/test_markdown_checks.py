@@ -3633,5 +3633,136 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             self.assertEqual(errs_l10, [])
 
 
+class TestLevelQualityGuardrails(unittest.TestCase):
+    def _run(self, rel_path: str, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_level_quality_guardrails(md_file, md_body, root, errors)
+            return errors
+
+    def test_println_output_comment_rejects_missing_and_accepts_inline_trailing_and_exempt(
+        self,
+    ) -> None:
+        rel = "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md"
+        bad_md = (
+            "# 10.1\n\n"
+            "## مثال عملي\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "let x = 7;\n"
+            "println!(\"x={x}\");\n"
+            "```\n"
+        )
+        errors = self._run(rel, bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("println-output-comment lint", errors[0])
+
+        good_md = (
+            "# 10.1\n\n"
+            "## مثال عملي\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "let x = 7;\n"
+            "println!(\"x={x}\"); // x=7\n"
+            "```\n\n"
+            "```rust\n"
+            "let y = 9;\n"
+            "println!(\"y={y}\");\n"
+            "// y=9\n"
+            "```\n\n"
+            "```rust,ignore\n"
+            "// [خارجي: يتطلب Linux]\n"
+            "eprintln!(\"warn\");\n"
+            "println!(\"external\");\n"
+            "```\n\n"
+            "## توقّع النتيجة\n\n"
+            "ماذا يطبع؟\n\n"
+            "```rust\n"
+            "let z = 3;\n"
+            "println!(\"z={z}\");\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel, good_md), [])
+
+    def test_empty_nearmiss_fn_main_stub_rejected_and_unwrapped_accepted(self) -> None:
+        rel = "level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md"
+        bad_md = (
+            "# 10.2ب\n\n"
+            "### خطأ قريب (Near-Miss)\n\n"
+            "```rust\n"
+            "// ❌ نسيان قيد السمة\n"
+            "fn activate<P>(pin: &mut P) {\n"
+            "    pin.set_high();\n"
+            "}\n"
+            "fn main() {}\n"
+            "```\n"
+        )
+        errors = self._run(rel, bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("empty-nearmiss-stub lint", errors[0])
+
+        good_md = (
+            "# 10.2ب\n\n"
+            "### خطأ قريب (Near-Miss)\n\n"
+            "```rust\n"
+            "// ❌ نسيان قيد السمة\n"
+            "fn activate<P>(pin: &mut P) {\n"
+            "    pin.set_high();\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel, good_md), [])
+
+    def test_jammed_multi_statement_lines_rejected_and_idiomatic_rust_accepted(self) -> None:
+        rel = "level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md"
+        bad_md = (
+            "# 10.4\n\n"
+            "## مثال\n\n"
+            "شرح.\n\n"
+            "```rust\n"
+            "const A: u8 = 1; const B: u8 = 2;\n"
+            "trait T { type E; fn run(&mut self); }\n"
+            "fn step() -> Result<(), ()> { let x = 1; Ok(()) }\n"
+            "struct S;\n"
+            "impl S { fn a(&self) {} fn b(&self) {} }\n"
+            "```\n"
+        )
+        errors = self._run(rel, bad_md)
+        self.assertEqual(len(errors), 4, errors)
+        for err in errors:
+            self.assertIn("jammed-line lint", err)
+
+        good_md = (
+            "# 10.4\n\n"
+            "## مثال\n\n"
+            "شرح.\n\n"
+            "```rust\n"
+            "let buf = [0u8; 46];\n"
+            "let Some(first) = buf.first() else { return; };\n"
+            "if *first == 0 { return; }\n"
+            "let s = \"a; b; c\";\n"
+            "assert_eq!(s.len(), 7);\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel, good_md), [])
+
+    def test_scoped_to_enforced_levels_without_breaking_unrebuilt_levels(self) -> None:
+        l8_rel = "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md"
+        noisy_md = (
+            "# 8.2\n\n"
+            "## مثال\n\n"
+            "شرح.\n\n"
+            "```rust\n"
+            "let a = 1; let b = 2;\n"
+            "println!(\"{a} {b}\");\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(l8_rel, noisy_md), [])
+
+
 if __name__ == "__main__":
     unittest.main()

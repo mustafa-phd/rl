@@ -32,13 +32,20 @@
 بدل `String` على الكومة، نثبّت سعة المصفوفة `[u8; N]` داخل النوع عبر معامل ثابت `<const N: usize>` (يولّد المترجم نسخة مخصّصة لكل `N` بـ Monomorphization)، ونُعلن `const fn new()` للتهيئة وقت الترجمة قبل الإقلاع:
 
 ```rust
-struct FixedBytes<const N: usize> { buf: [u8; N], used: usize }
+struct FixedBytes<const N: usize> {
+    buf: [u8; N],
+    used: usize,
+}
+
 impl<const N: usize> FixedBytes<N> {
-    const fn new() -> Self { Self { buf: [0; N], used: 0 } }
+    const fn new() -> Self {
+        Self { buf: [0; N], used: 0 }
+    }
 }
 
 let mut f = FixedBytes::<4>::new();
-f.buf[0] = b'O'; f.used = 1;
+f.buf[0] = b'O';
+f.used = 1;
 assert_eq!(&f.buf[..f.used], b"O");
 ```
 

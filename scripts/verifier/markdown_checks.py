@@ -2922,7 +2922,16 @@ DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 15
 _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_lib"})
 _SHORT_FN_MAIN_TEST_ATTR_RE = re.compile(r"#\[\s*test\s*\]")
 _L10_L12_LEVEL_PREFIXES = ("level-10-", "level-11-", "level-12-")
+_LEVEL_QUALITY_ENFORCED_PREFIXES = ("level-10-",)
 _TYPESTATE_ALLOW_PRAGMA_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
+_PRINTLN_MACRO_RE = re.compile(r"\bprintln!\s*\(")
+_EMPTY_FN_MAIN_STUB_RE = re.compile(r"\bfn\s+main\s*\(\s*\)\s*\{\s*\}")
+_PREDICT_SECTION_HEADING_RE = re.compile(r"^#{2,3}\s+.*توقّع النتيجة")
+_JAMMED_MULTI_FN_RE = re.compile(
+    r"\}\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:async\s+)?"
+    r"(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\b"
+)
+_ARRAY_REPEAT_RE = re.compile(r"\[[^\[\]\n]*;[^\[\]\n]*\]")
 
 # Monotonic per-lesson baseline for remaining curriculum-wide pedagogy violations
 # (concept-first opening + expanded post-code breakdown headings + short `fn main()`
@@ -3148,6 +3157,141 @@ def verify_short_fn_main_wrappers(
             )
 
 
+def _has_println_output_comment(raw_body: str) -> bool:
+    """Return True if an instructional `println!` block includes a non-error `// ...` output comment.
+
+    Accepts either:
+    - an inline `// ...` comment on any `println!` line,
+    - a standalone `// ...` comment line immediately following the last `println!` line, or
+    - a trailing `// ...` comment at the end of the block.
+    """
+    if _has_trailing_output_comment(raw_body):
+        return True
+    lines = raw_body.splitlines()
+    last_println_idx: Optional[int] = None
+    for idx, line in enumerate(lines):
+        masked_line = _mask_rust_strings_and_comments(line)
+        if _PRINTLN_MACRO_RE.search(masked_line):
+            last_println_idx = idx
+            comment_pos = line.find("//", len(masked_line.rstrip()))
+            if comment_pos != -1:
+                comment_text = line[comment_pos + 2 :].strip()
+                if comment_text and not comment_text.startswith("❌"):
+                    return True
+    if last_println_idx is not None:
+        for next_line in lines[last_println_idx + 1 :]:
+            stripped = next_line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("//"):
+                comment_text = stripped[2:].strip()
+                if comment_text and not comment_text.startswith("❌"):
+                    return True
+            break
+    return False
+
+
+def _is_jammed_multi_statement_line(masked_line: str) -> bool:
+    """Return True when a comment/string-masked Rust line jams multiple statements or items."""
+    cleaned = masked_line.strip()
+    if not cleaned:
+        return False
+    while True:
+        updated = _ARRAY_REPEAT_RE.sub("[]", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    if _JAMMED_MULTI_FN_RE.search(cleaned):
+        return True
+    for idx, ch in enumerate(cleaned):
+        if ch == ";":
+            after = cleaned[idx + 1 :].lstrip()
+            if after and after[0] not in ("}", ")", ","):
+                return True
+    return False
+
+
+def verify_level_quality_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce rebuilt-level Rust snippet quality guardrails (scoped to enforced levels).
+
+    Checks:
+    1. Instructional `println!` blocks must include an explicit `// ...` expected output comment
+       (exempts `توقّع النتيجة` predict sections, Near-Miss blocks, `ignore`/external/lib/test blocks).
+    2. Near-Miss Rust blocks must not contain an empty `fn main() {}` stub.
+    3. Rust code blocks must not jam multiple statements or items onto a single line.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    if not rel.parts[0].startswith(_LEVEL_QUALITY_ENFORCED_PREFIXES):
+        return
+
+    predict_lines: set[int] = set()
+    in_predict = False
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                if in_predict:
+                    predict_lines.add(line_no)
+                continue
+            if line.startswith("##"):
+                in_predict = bool(_PREDICT_SECTION_HEADING_RE.match(line))
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        lowered_tokens = {tok.lower() for tok in block.info_tokens}
+        expectation, compile_mode = classify_block(block)
+        masked_body = _mask_rust_strings_and_comments(block.body)
+
+        if expectation in ("compile_fail", "runtime_fail") and _EMPTY_FN_MAIN_STUB_RE.search(
+            masked_body
+        ):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: empty-nearmiss-stub lint: Near-Miss Rust block "
+                "contains an empty `fn main() {}` stub; omit `fn main()` boilerplate and "
+                "demonstrate the exact bug directly"
+            )
+
+        body_l = block.body.lstrip()
+        is_external = body_l.startswith("// [خارجي:") or body_l.startswith("// [no_std:")
+        if (
+            compile_mode == "bin"
+            and expectation == "positive"
+            and not (lowered_tokens & _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS)
+            and not is_external
+            and block.line_no not in predict_lines
+            and _PRINTLN_MACRO_RE.search(masked_body)
+            and not _has_println_output_comment(block.body)
+        ):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: println-output-comment lint: instructional "
+                "`println!` Rust block must include an explicit `// ...` expected output comment"
+            )
+
+        for offset, masked_line in enumerate(masked_body.splitlines(), 1):
+            if _is_jammed_multi_statement_line(masked_line):
+                errors.append(
+                    f"{rel_posix}:{block.line_no + offset}: jammed-line lint: multiple Rust "
+                    "statements or items jammed onto one line; format one statement/item per line"
+                )
+
+
 def verify_curriculum_pedagogy(
     file_path: pathlib.Path,
     text: str,
@@ -3182,6 +3326,7 @@ def verify_curriculum_pedagogy(
         pedagogy_violations,
         max_lines=max_short_fn_main_lines,
     )
+    verify_level_quality_guardrails(file_path, text, repo_root, pedagogy_violations)
 
     if strict_all:
         errors.extend(pedagogy_violations)
