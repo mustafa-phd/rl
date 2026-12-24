@@ -5,28 +5,36 @@
 //!
 //! # ضمانات وقت الترجمة (`compile_fail`)
 //!
-//! 1. **السمة المختومة [`KeyDomain`]:** لا يمكن تنفيذها خارج حزمة `ttl-store` لمنع اختلاق نطاقات
-//!    فارغة أو متصادمة:
+//! 1. **وسم النطاق المحقَّق وقت الترجمة [`DomainTag`]:** لا يمكن إنشاء وسم نطاق فارغ أو أطول من
+//!    120 بايت (يفشل التقييم الثابت `const` برمز `E0080`):
 //!
-//! ```compile_fail,E0277
-//! use ttl_store::keyed::KeyDomain;
+//! ```compile_fail,E0080
+//! use ttl_store::keyed::DomainTag;
 //!
-//! struct ExternalDomain;
-//! // ❌ خطأ ترجمة E0277: KeyDomain سمة مختومة لا يمكن تنفيذها خارج ttl-store
-//! impl KeyDomain for ExternalDomain {
-//!     const DOMAIN: &'static [u8] = b"external.forged.domain";
-//! }
+//! // ❌ خطأ ترجمة E0080: DomainTag::new يرفض وسم النطاق الفارغ وقت الترجمة
+//! const EMPTY: DomainTag = DomainTag::new(b"");
+//! ```
+//!
+//! ```compile_fail,E0080
+//! use ttl_store::keyed::DomainTag;
+//!
+//! // ❌ خطأ ترجمة E0080: DomainTag::new يرفض وسم النطاق الأطول من 120 بايت وقت الترجمة
+//! const OVERSIZED: DomainTag = DomainTag::new(&[b'x'; 121]);
 //! ```
 //!
 //! 2. **السمة المختومة [`KeyInput`]:** لا يمكن تنفيذها خارج حزمة `ttl-store`:
 //!
 //! ```compile_fail,E0277
-//! use ttl_store::keyed::{JwtRevocationDomain, KeyBlinder, KeyInput, BlindedKey};
+//! use ttl_store::keyed::{BlindedKey, KeyBlinder, KeyInput};
+//!
+//! ttl_store::define_key_domains! {
+//!     TestDomain => b"test.key_input.sealed",
+//! }
 //!
 //! struct CustomKey;
 //! // ❌ خطأ ترجمة E0277: KeyInput سمة مختومة لا يمكن تنفيذها خارج ttl-store
-//! impl KeyInput<JwtRevocationDomain> for CustomKey {
-//!     fn into_blinded_key(self, blinder: &KeyBlinder<JwtRevocationDomain>) -> BlindedKey<JwtRevocationDomain> {
+//! impl KeyInput<TestDomain> for CustomKey {
+//!     fn into_blinded_key(self, blinder: &KeyBlinder<TestDomain>) -> BlindedKey<TestDomain> {
 //!         blinder.blind("custom")
 //!     }
 //! }
@@ -37,21 +45,29 @@
 //!    مما يمنع اشتقاق `#[derive(ZeroizeOnDrop)]` على هيكل يغلّف قيمًا غير مُصفَّرة:
 //!
 //! ```compile_fail,E0277
-//! use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore, ZeroizeOnDrop};
+//! use ttl_store::keyed::{KeyedTtlStore, ZeroizeOnDrop};
+//!
+//! ttl_store::define_key_domains! {
+//!     TestDomain => b"test.zeroize_guard.string",
+//! }
 //!
 //! fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
 //!
 //! // ❌ خطأ ترجمة E0277: String لا يطبّق ZeroizeOnDrop
-//! assert_zeroize_on_drop::<KeyedTtlStore<JwtRevocationDomain, String>>();
+//! assert_zeroize_on_drop::<KeyedTtlStore<TestDomain, String>>();
 //! ```
 //!
 //! ```compile_fail,E0277
-//! use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore, ZeroizeOnDrop};
+//! use ttl_store::keyed::{KeyedTtlStore, ZeroizeOnDrop};
+//!
+//! ttl_store::define_key_domains! {
+//!     TestDomain => b"test.zeroize_guard.wrapper",
+//! }
 //!
 //! struct NonZeroizingValue(#[allow(dead_code)] u64);
 //!
 //! struct BadWrapper {
-//!     store: KeyedTtlStore<JwtRevocationDomain, NonZeroizingValue>,
+//!     store: KeyedTtlStore<TestDomain, NonZeroizingValue>,
 //! }
 //!
 //! fn require_zeroize_on_drop<T: ZeroizeOnDrop>(_value: &T) {}
@@ -62,79 +78,105 @@
 //! }
 //! ```
 //!
-//! 4. **عدم تسريب التباين (`PhantomData<fn() -> D>`):** علامات النطاق المختومة لا تورّث تباينًا
+//! 4. **عدم تسريب التباين (`PhantomData<fn() -> D>`):** علامات النطاق لا تورّث تباينًا
 //!    مملوكًا ولا تسقط قيود `Send`/`Sync` غير المقصودة على [`KeyBlinder`] أو [`KeyedTtlStore`].
 
+use std::error::Error;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
+use hmac::Mac as _;
+use hmac::digest::KeyInit as _;
 use secret_primitives::{CtDigest32, SecretKeyBytes};
-use token_primitives::{compute_hs256_mac_framed, compute_hs256_mac_length_prefixed};
-use zeroize::Zeroize;
 pub use zeroize::ZeroizeOnDrop;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{BoundedTtlStore, CapacityExceeded, OccupiedTtlEntry, OverflowPolicy, TtlEntry};
 
+type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+
+/// مهيّئ `HMAC-SHA256` غير قابل للانهيار وفق RFC 2104 مع تصفير كتلة المفتاح (64 بايت) على المكدس.
+#[inline]
+fn init_hmac_sha256(key: &SecretKeyBytes<32>) -> HmacSha256 {
+    let mut key_block = Zeroizing::new([0u8; 64]);
+    key_block[..32].copy_from_slice(key.as_bytes());
+    HmacSha256::new((&*key_block).into())
+}
+
+#[inline]
+fn finalize_hmac_digest(mac: HmacSha256) -> CtDigest32 {
+    CtDigest32::from_writer(|out| {
+        hmac::digest::FixedOutput::finalize_into(mac, out.into());
+    })
+}
+
+/// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق شرائح مسبوقة بالطول (`u64` بترتيب `Big-Endian`)
+/// دون أي تخصيص على الكومة (`["ab", "c"] != ["a", "bc"]`).
+fn compute_hs256_mac_length_prefixed(key: &SecretKeyBytes<32>, parts: &[&[u8]]) -> CtDigest32 {
+    let mut mac = init_hmac_sha256(key);
+    for part in parts {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part);
+    }
+    finalize_hmac_digest(mac)
+}
+
+/// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق بادئة ثابتة الطول متبوعةً بشرائح
+/// مسبوقة بالطول (`u64` بترتيب `Big-Endian`) دون أي تخصيص على الكومة.
+fn compute_hs256_mac_framed(
+    key: &SecretKeyBytes<32>,
+    fixed_prefix: &[u8],
+    parts: &[&[u8]],
+) -> CtDigest32 {
+    let mut mac = init_hmac_sha256(key);
+    mac.update(fixed_prefix);
+    for part in parts {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part);
+    }
+    finalize_hmac_digest(mac)
+}
+
 mod sealed {
-    pub trait Sealed {}
     pub trait KeyInputSealed {}
 }
 
-/// سمة مختومة تفصل نطاق مفاتيح [`KeyBlinder`] و[`KeyedTtlStore`] وقت الترجمة وداخل مدخل `HMAC-SHA256`.
+/// وسم نطاق مفحوص وقت الترجمة (غير فارغ وطوله `<= 120` بايت) لفصل مفاتيح [`KeyBlinder`] و[`KeyedTtlStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DomainTag {
+    bytes: &'static [u8],
+}
+
+impl DomainTag {
+    /// ينشئ وسم نطاق محقَّقًا وقت الترجمة (يرفض الوسم الفارغ أو الأطول من 120 بايت).
+    pub const fn new(bytes: &'static [u8]) -> Self {
+        assert!(!bytes.is_empty(), "KeyDomain::DOMAIN must not be empty");
+        assert!(
+            bytes.len() <= 120,
+            "KeyDomain::DOMAIN must fit in stack framing buffer"
+        );
+        Self { bytes }
+    }
+
+    /// يعيد شريحة البايتات الثابتة لوسم النطاق.
+    pub const fn as_bytes(&self) -> &'static [u8] {
+        self.bytes
+    }
+}
+
+/// سمة تفصل نطاق مفاتيح [`KeyBlinder`] و[`KeyedTtlStore`] وقت الترجمة وداخل مدخل `HMAC-SHA256`.
 ///
-/// جميع النطاقات المعتمدة لمخازن الأمان في المستويين 5 و 6 معرَّفة ومفحوصة الفرادة وقت الترجمة
-/// داخل هذه الوحدة فقط.
-pub trait KeyDomain: sealed::Sealed {
-    /// وسم النطاق المسبوق بالطول داخل حساب `HMAC-SHA256` (يجب ألا يكون فارغًا).
-    const DOMAIN: &'static [u8];
+/// يمكن لأي حزمة مستهلكة تعريف نطاقاتها المحلية مع فحص الفرادة الثنائية وقت الترجمة عبر الماكرو
+/// [`define_key_domains!`].
+pub trait KeyDomain {
+    /// وسم النطاق المحقَّق وقت الترجمة والمسبوق بالطول داخل حساب `HMAC-SHA256`.
+    const DOMAIN: DomainTag;
 }
 
-macro_rules! define_key_domains {
-    (
-        $(
-            $(#[$meta:meta])*
-            $name:ident => $tag:literal
-        ),+ $(,)?
-    ) => {
-        $(
-            $(#[$meta])*
-            pub struct $name;
-
-            impl sealed::Sealed for $name {}
-
-            impl KeyDomain for $name {
-                const DOMAIN: &'static [u8] = $tag;
-            }
-        )+
-
-        const _: () = {
-            const ALL_DOMAINS: &[&[u8]] = &[$($name::DOMAIN),+];
-            let mut i = 0;
-            while i < ALL_DOMAINS.len() {
-                assert!(
-                    !ALL_DOMAINS[i].is_empty(),
-                    "KeyDomain::DOMAIN must not be empty"
-                );
-                assert!(
-                    ALL_DOMAINS[i].len() <= 120,
-                    "KeyDomain::DOMAIN must fit in stack framing buffer"
-                );
-                let mut j = i + 1;
-                while j < ALL_DOMAINS.len() {
-                    assert!(
-                        !bytes_eq(ALL_DOMAINS[i], ALL_DOMAINS[j]),
-                        "KeyDomain::DOMAIN tags must be pairwise unique"
-                    );
-                    j += 1;
-                }
-                i += 1;
-            }
-        };
-    };
-}
-
-const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+/// أداة مساعدة داخلية لمقارنة شرائح البايتات وقت الترجمة داخل [`define_key_domains!`].
+#[doc(hidden)]
+pub const fn domain_bytes_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -148,38 +190,44 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-define_key_domains! {
-    /// نطاق قائمة إلغاء رموز `JWT` (`jti`) في `level-05-web-db::auth::revocation`.
-    JwtRevocationDomain => b"level05.auth.jwt_revocation",
-    /// نطاق مفاتيح التكافؤ المركّبة `(tenant_id, idempotency_key)` في `level-05-web-db::rest_patterns`.
-    IdempotencyKeyDomain => b"level05.rest.idempotency_key",
-    /// نطاق قيم `nonce` لمدقّق `WebhookVerifier` في `level-06-web-security::protocol::webhook`.
-    WebhookNonceDomain => b"level06.protocol.webhook_nonce",
-    /// نطاق مفاتيح الحجز المتكافئ في `level-06-web-security::protocol::concurrency`.
-    ReservationKeyDomain => b"level06.protocol.reservation_key",
-    /// نطاق سجلات تحديد معدل محاولات الدخول على مستوى الحساب في `level-06-web-security::auth::rate_limit`.
-    LoginAccountRateLimitDomain => b"level06.auth.login_account_rate_limit",
-    /// نطاق سجلات تحديد معدل محاولات الدخول على مستوى `IP/Subnet` في `level-06-web-security::auth::rate_limit`.
-    LoginIpRateLimitDomain => b"level06.auth.login_ip_rate_limit",
-    /// نطاق تحدّيات `WebAuthn` المعلّقة في `level-06-web-security::modern_auth::webauthn`.
-    WebAuthnChallengeDomain => b"level06.modern_auth.webauthn_challenge",
-    /// نطاق معرّفات مفاتيح `WebAuthn` / `Passkeys` المسجّلة في `level-06-web-security::modern_auth::webauthn`.
-    WebAuthnCredentialDomain => b"level06.modern_auth.webauthn_credential",
-    /// نطاق حالات تدفق `OAuth` المعلّقة (`state`) في `level-06-web-security::modern_auth::oauth_mixup`.
-    OAuthStateDomain => b"level06.modern_auth.oauth_state",
-    /// نطاق معرّفات `selector` لجلسات «تذكّرني» في `level-06-web-security::modern_auth::remember_me`.
-    RememberMeSelectorDomain => b"level06.modern_auth.remember_me_selector",
-    /// نطاق الرموز المستهلَكة في خدمة استرداد الحسابات `level-06-web-security::modern_auth::recovery`.
-    RecoveryUsedTokenDomain => b"level06.modern_auth.recovery_used_token",
-    /// نطاق رموز تفعيل البريد النشطة في `level-06-web-security::modern_auth::recovery`.
-    RecoveryEmailVerifyDomain => b"level06.modern_auth.recovery_email_verify",
-    /// نطاق رموز إعادة تعيين كلمة المرور النشطة في `level-06-web-security::modern_auth::recovery`.
-    RecoveryPasswordResetDomain => b"level06.modern_auth.recovery_password_reset",
-    /// نطاق إصدارات الجلسة (`session_version`) في `level-06-web-security::modern_auth::recovery`.
-    RecoverySessionVersionDomain => b"level06.modern_auth.recovery_session_version",
-    /// نطاق حارس منع إعادة تشغيل رموز `TOTP` في `level-06-web-security::modern_auth::totp`.
-    TotpReplayDomain => b"level06.modern_auth.totp_replay",
+/// يعرّف علامات نطاق محلية تطبّق [`crate::keyed::KeyDomain`] مع التحقق وقت الترجمة من عدم فراغ كل وسم
+/// وملاءمته لمخزن المكدس (`<= 120` بايت) وفرادته الثنائية (`pairwise unique`).
+#[macro_export]
+macro_rules! define_key_domains {
+    (
+        $(
+            $(#[$meta:meta])*
+            $vis:vis $name:ident => $tag:literal
+        ),+ $(,)?
+    ) => {
+        $(
+            $(#[$meta])*
+            $vis struct $name;
+
+            impl $crate::keyed::KeyDomain for $name {
+                const DOMAIN: $crate::keyed::DomainTag = $crate::keyed::DomainTag::new($tag);
+            }
+        )+
+
+        const _: () = {
+            const ALL_DOMAINS: &[&[u8]] = &[$(<$name as $crate::keyed::KeyDomain>::DOMAIN.as_bytes()),+];
+            let mut i = 0;
+            while i < ALL_DOMAINS.len() {
+                let mut j = i + 1;
+                while j < ALL_DOMAINS.len() {
+                    assert!(
+                        !$crate::keyed::domain_bytes_eq(ALL_DOMAINS[i], ALL_DOMAINS[j]),
+                        "KeyDomain::DOMAIN tags must be pairwise unique"
+                    );
+                    j += 1;
+                }
+                i += 1;
+            }
+        };
+    };
 }
+
+pub use crate::define_key_domains;
 
 /// مقبض مفتاح مُعمّى بطول 32 بايت على المكدس ومفصول بالنطاق `D`، يُصفَّر تلقائيًا عند الإسقاط
 /// ويحجب محتواه في `Debug`.
@@ -188,7 +236,7 @@ define_key_domains! {
 /// أقفال `Mutex`/`RwLock` دون أي تخصيص كومة أو إعادة حساب `HMAC`.
 pub struct BlindedKey<D: KeyDomain> {
     digest: CtDigest32,
-    _domain: PhantomData<fn() -> D>,
+    _domain: PhantomData<fn() -> D>, // typestate-lint: allow
 }
 
 impl<D: KeyDomain> Clone for BlindedKey<D> {
@@ -249,16 +297,20 @@ impl<D: KeyDomain> fmt::Debug for BlindedKey<D> {
 /// # منع استدعاء `zeroize()` على `KeyBlinder` حيّ وقت الترجمة (`E0599`)
 ///
 /// ```compile_fail,E0599
-/// use ttl_store::keyed::{JwtRevocationDomain, KeyBlinder};
+/// use ttl_store::keyed::KeyBlinder;
 /// use zeroize::Zeroize;
 ///
-/// let mut blinder = KeyBlinder::<JwtRevocationDomain>::try_new().unwrap();
+/// ttl_store::define_key_domains! {
+///     TestDomain => b"test.blinder.no_zeroize",
+/// }
+///
+/// let mut blinder = KeyBlinder::<TestDomain>::try_new().unwrap();
 /// // ❌ خطأ ترجمة E0599: KeyBlinder لا يطبّق Zeroize لمنع تصفير مفتاح HMAC-SHA256 وهو حي
 /// blinder.zeroize();
 /// ```
 pub struct KeyBlinder<D: KeyDomain> {
     hmac_key: SecretKeyBytes<32>,
-    _domain: PhantomData<fn() -> D>,
+    _domain: PhantomData<fn() -> D>, // typestate-lint: allow
 }
 
 impl<D: KeyDomain> Drop for KeyBlinder<D> {
@@ -280,18 +332,12 @@ impl<D: KeyDomain> fmt::Debug for KeyBlinder<D> {
 impl<D: KeyDomain> KeyBlinder<D> {
     /// ينشئ معمّي مفاتيح بمفتاح `HMAC-SHA256` عشوائي من مولّد النظام (`getrandom`) دون `panic!`.
     pub fn try_new() -> Result<Self, getrandom::Error> {
-        const {
-            assert!(!D::DOMAIN.is_empty(), "KeyDomain::DOMAIN must not be empty");
-        }
         let hmac_key = SecretKeyBytes::<32>::try_from_writer(|out| getrandom::fill(out))?;
         Ok(Self::from_key(hmac_key))
     }
 
     /// ينشئ معمّي مفاتيح بمفتاح `HMAC-SHA256` محدَّد أو مشتق صراحةً من المستدعي.
     pub fn from_key(hmac_key: SecretKeyBytes<32>) -> Self {
-        const {
-            assert!(!D::DOMAIN.is_empty(), "KeyDomain::DOMAIN must not be empty");
-        }
         Self {
             hmac_key,
             _domain: PhantomData,
@@ -301,16 +347,10 @@ impl<D: KeyDomain> KeyBlinder<D> {
     /// يحسب بصمة `HMAC-SHA256` المسبوقة بالطول لشرائح مفتاح مركّبة `&[&[u8]]` مباشرةً على المكدس
     /// دون أي تخصيص على الكومة (`["ab", "c"] != ["a", "bc"]`).
     fn derive_digest(&self, parts: &[&[u8]]) -> CtDigest32 {
-        const {
-            assert!(!D::DOMAIN.is_empty(), "KeyDomain::DOMAIN must not be empty");
-            assert!(
-                D::DOMAIN.len() <= 120,
-                "KeyDomain::DOMAIN must fit in stack framing buffer"
-            );
-        }
+        let domain = D::DOMAIN.as_bytes();
         const STACK_PARTS_CAP: usize = 8;
         if parts.len() < STACK_PARTS_CAP {
-            let mut framed = [D::DOMAIN; STACK_PARTS_CAP];
+            let mut framed = [domain; STACK_PARTS_CAP];
             framed[1..=parts.len()].copy_from_slice(parts);
             return compute_hs256_mac_length_prefixed(&self.hmac_key, &framed[..=parts.len()]);
         }
@@ -319,9 +359,9 @@ impl<D: KeyDomain> KeyBlinder<D> {
         // length-prefix `D::DOMAIN` on the stack and stream `parts` identically to
         // `compute_hs256_mac_length_prefixed(&self.hmac_key, &[D::DOMAIN, ...parts])`.
         let mut domain_prefix = [0u8; 128];
-        domain_prefix[..8].copy_from_slice(&(D::DOMAIN.len() as u64).to_be_bytes());
-        let domain_end = 8 + D::DOMAIN.len();
-        domain_prefix[8..domain_end].copy_from_slice(D::DOMAIN);
+        domain_prefix[..8].copy_from_slice(&(domain.len() as u64).to_be_bytes());
+        let domain_end = 8 + domain.len();
+        domain_prefix[8..domain_end].copy_from_slice(domain);
         compute_hs256_mac_framed(&self.hmac_key, &domain_prefix[..domain_end], parts)
     }
 
@@ -413,11 +453,15 @@ impl<D: KeyDomain> KeyInput<D> for &BlindedKey<D> {
 /// ```compile_fail,E0599
 /// use secret_primitives::CtDigest32;
 /// use ttl_store::OverflowPolicy;
-/// use ttl_store::keyed::{JwtRevocationDomain, KeyedTtlStore};
+/// use ttl_store::keyed::KeyedTtlStore;
 /// use zeroize::Zeroize;
 ///
+/// ttl_store::define_key_domains! {
+///     TestDomain => b"test.store.no_zeroize",
+/// }
+///
 /// let mut store =
-///     KeyedTtlStore::<JwtRevocationDomain, CtDigest32>::try_new(4, OverflowPolicy::RejectOnFull)
+///     KeyedTtlStore::<TestDomain, CtDigest32>::try_new(4, OverflowPolicy::RejectOnFull)
 ///         .unwrap();
 /// // ❌ خطأ ترجمة E0599: KeyedTtlStore لا يطبّق Zeroize لمنع تصفير مفتاح HMAC-SHA256 وهو حي
 /// store.zeroize();
@@ -670,18 +714,203 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     }
 }
 
+/// أخطاء سجل الجلسات المُعمّى ([`BlindedSessionRegistry`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRegistryError {
+    /// رمز الجلسة فارغ أو يتكوّن من مسافات بيضاء فقط.
+    EmptyToken,
+    /// مهلة صلاحية الجلسة (`ttl_secs`) تساوي صفرًا.
+    InvalidTtl,
+    /// رمز الجلسة مسجَّل بالفعل وما زال حيًا في السجل.
+    DuplicateToken,
+    /// امتلأت سعة السجل تحت سياسة [`OverflowPolicy::RejectOnFull`].
+    CapacityExceeded,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل (`getrandom`).
+    RngUnavailable,
+}
+
+impl fmt::Display for SessionRegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyToken => f.write_str("session token must not be empty or whitespace"),
+            Self::InvalidTtl => f.write_str("session TTL must be greater than zero"),
+            Self::DuplicateToken => f.write_str("session token is already registered and live"),
+            Self::CapacityExceeded => f.write_str("session registry capacity exceeded"),
+            Self::RngUnavailable => f.write_str("OS CSPRNG unavailable for session registry"),
+        }
+    }
+}
+
+impl Error for SessionRegistryError {}
+
+/// سجل جلسات مُعمّى عام ومحدود السعة (`BlindedSessionRegistry<D, C>`) فوق [`KeyedTtlStore<D, C>`].
+///
+/// - لا يخزّن رموز الجلسات الخام في الذاكرة؛ كل رمز يُعمّى على المكدس عبر `HMAC-SHA256` إلى بصمة 32 بايت.
+/// - يتحقق من الجلسات الحية بزمن `O(1)` وبصفر تخصيصات كومة ([`Self::verify`]).
+/// - يفرض سقف السعة، ومهلة الصلاحية (`TTL`)، ورفض الرموز الفارغة أو المكرّرة، والإلغاء الصريح،
+///   والتقليم، وتصفير المفاتيح عند الإسقاط (`ZeroizeOnDrop` عند `C: ZeroizeOnDrop`)، وحجب `Debug`.
+pub struct BlindedSessionRegistry<D: KeyDomain, C> {
+    store: KeyedTtlStore<D, C>,
+    default_ttl_secs: u64,
+}
+
+impl<D: KeyDomain, C> Drop for BlindedSessionRegistry<D, C> {
+    fn drop(&mut self) {
+        self.store.clear();
+    }
+}
+
+impl<D: KeyDomain, C: ZeroizeOnDrop> ZeroizeOnDrop for BlindedSessionRegistry<D, C> {}
+
+impl<D: KeyDomain, C> fmt::Debug for BlindedSessionRegistry<D, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlindedSessionRegistry")
+            .field("store", &"[REDACTED]")
+            .field("len", &self.store.len())
+            .field("max_entries", &self.store.max_entries())
+            .field("default_ttl_secs", &self.default_ttl_secs)
+            .finish()
+    }
+}
+
+impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
+    /// ينشئ سجل جلسات مُعمّى بمفتاح `HMAC-SHA256` عشوائي من نظام التشغيل دون `panic!`.
+    pub fn try_new(
+        max_entries: usize,
+        overflow_policy: OverflowPolicy,
+        default_ttl_secs: u64,
+    ) -> Result<Self, SessionRegistryError> {
+        if default_ttl_secs == 0 {
+            return Err(SessionRegistryError::InvalidTtl);
+        }
+        let store = KeyedTtlStore::try_new(max_entries, overflow_policy)
+            .map_err(|_| SessionRegistryError::RngUnavailable)?;
+        Ok(Self {
+            store,
+            default_ttl_secs,
+        })
+    }
+
+    /// ينشئ سجل جلسات مُعمّى بمفتاح `HMAC-SHA256` محدَّد صراحةً من المستدعي.
+    pub fn from_key(
+        hmac_key: SecretKeyBytes<32>,
+        max_entries: usize,
+        overflow_policy: OverflowPolicy,
+        default_ttl_secs: u64,
+    ) -> Result<Self, SessionRegistryError> {
+        if default_ttl_secs == 0 {
+            return Err(SessionRegistryError::InvalidTtl);
+        }
+        Ok(Self {
+            store: KeyedTtlStore::from_key(hmac_key, max_entries, overflow_policy),
+            default_ttl_secs,
+        })
+    }
+
+    /// يسجّل جلسة جديدة بمهلة الصلاحية الافتراضية عند اللحظة `now_unix` مع فشل مغلق ضد الرموز
+    /// الفارغة أو المكرّرة أو امتلاء السعة.
+    pub fn register(
+        &mut self,
+        token: &str,
+        claims: C,
+        now_unix: u64,
+    ) -> Result<(), SessionRegistryError> {
+        self.register_with_ttl(token, claims, now_unix, self.default_ttl_secs)
+    }
+
+    /// يسجّل جلسة جديدة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix`.
+    pub fn register_with_ttl(
+        &mut self,
+        token: &str,
+        claims: C,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), SessionRegistryError> {
+        if ttl_secs == 0 {
+            return Err(SessionRegistryError::InvalidTtl);
+        }
+        if token.trim().is_empty() {
+            return Err(SessionRegistryError::EmptyToken);
+        }
+        match self.store.entry_live(token, now_unix) {
+            TtlEntry::Occupied(_) => Err(SessionRegistryError::DuplicateToken),
+            TtlEntry::Vacant(vac) => {
+                vac.insert(claims, now_unix.saturating_add(ttl_secs))
+                    .map_err(|_| SessionRegistryError::CapacityExceeded)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// يتحقق من رمز الجلسة ويعيد مرجعًا للمطالبات `C` فقط إذا كانت الجلسة حية عند `now_unix`
+    /// بزمن `O(1)` وبصفر تخصيصات كومة.
+    #[inline]
+    pub fn verify(&self, token: &str, now_unix: u64) -> Option<&C> {
+        if token.trim().is_empty() {
+            return None;
+        }
+        self.store.get_live(token, now_unix)
+    }
+
+    /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
+    pub fn revoke(&mut self, token: &str) -> bool {
+        if token.trim().is_empty() {
+            return false;
+        }
+        self.store.remove(token).is_some()
+    }
+
+    /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    pub fn prune_expired(&mut self, now_unix: u64) -> usize {
+        self.store.prune_expired(now_unix)
+    }
+
+    /// يفرغ جميع الجلسات ويصفّر البصمات في موضعها.
+    pub fn clear(&mut self) {
+        self.store.clear();
+    }
+
+    /// يعيد عدد الجلسات المخزّنة حاليًا.
+    pub fn len(&self) -> usize {
+        self.store.len()
+    }
+
+    /// يعيد `true` إذا كان السجل فارغًا.
+    pub fn is_empty(&self) -> bool {
+        self.store.is_empty()
+    }
+
+    /// يعيد السقف الأقصى لعدد الجلسات.
+    pub fn max_entries(&self) -> usize {
+        self.store.max_entries()
+    }
+
+    /// يعيد مهلة الصلاحية الافتراضية بالثواني.
+    pub fn default_ttl_secs(&self) -> u64 {
+        self.default_ttl_secs
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
 
+    define_key_domains! {
+        TestPrimaryDomain => b"test.ttl_store.primary",
+        TestSecondaryDomain => b"test.ttl_store.secondary",
+        TestCompositeDomain => b"test.ttl_store.composite",
+        TestReplayDomain => b"test.ttl_store.replay",
+        TestSessionDomain => b"test.ttl_store.session",
+    }
+
     #[test]
     fn key_blinder_is_send_sync_zeroize_on_drop_and_redacts_debug() {
-        assert_send_sync::<KeyBlinder<JwtRevocationDomain>>();
-        assert_zeroize_on_drop::<KeyBlinder<JwtRevocationDomain>>();
-        assert_zeroize_on_drop::<BlindedKey<JwtRevocationDomain>>();
+        assert_send_sync::<KeyBlinder<TestPrimaryDomain>>();
+        assert_zeroize_on_drop::<KeyBlinder<TestPrimaryDomain>>();
+        assert_zeroize_on_drop::<BlindedKey<TestPrimaryDomain>>();
 
-        let blinder = KeyBlinder::<JwtRevocationDomain>::from_key(SecretKeyBytes::new([0xAA; 32]));
+        let blinder = KeyBlinder::<TestPrimaryDomain>::from_key(SecretKeyBytes::new([0xAA; 32]));
         let rendered = format!("{blinder:?}");
         assert!(rendered.contains("[REDACTED]"));
         assert!(!rendered.contains("170"));
@@ -695,12 +924,12 @@ mod tests {
 
     #[test]
     fn keyed_ttl_store_enforces_capacity_ttl_zeroize_and_redacts_debug() {
-        assert_zeroize_on_drop::<BlindedKey<JwtRevocationDomain>>();
-        assert_zeroize_on_drop::<KeyedTtlStore<JwtRevocationDomain, CtDigest32>>();
-        assert_zeroize_on_drop::<KeyedTtlStore<IdempotencyKeyDomain, zeroize::Zeroizing<u64>>>();
+        assert_zeroize_on_drop::<BlindedKey<TestPrimaryDomain>>();
+        assert_zeroize_on_drop::<KeyedTtlStore<TestPrimaryDomain, CtDigest32>>();
+        assert_zeroize_on_drop::<KeyedTtlStore<TestCompositeDomain, zeroize::Zeroizing<u64>>>();
 
         let mut store =
-            KeyedTtlStore::<JwtRevocationDomain, u64>::try_new(2, OverflowPolicy::RejectOnFull)
+            KeyedTtlStore::<TestPrimaryDomain, u64>::try_new(2, OverflowPolicy::RejectOnFull)
                 .expect("OS CSPRNG available");
         store.insert("raw-secret-key-1", 10, 1_100, 1_000).unwrap();
         store.insert("raw-secret-key-2", 20, 1_200, 1_000).unwrap();
@@ -723,7 +952,7 @@ mod tests {
 
     #[test]
     fn key_input_unifies_str_bytes_parts_and_blinded_keys_with_entry_api() {
-        let mut store = KeyedTtlStore::<IdempotencyKeyDomain, u64>::from_key(
+        let mut store = KeyedTtlStore::<TestCompositeDomain, u64>::from_key(
             SecretKeyBytes::new([0x33; 32]),
             4,
             OverflowPolicy::RejectOnFull,
@@ -761,23 +990,23 @@ mod tests {
     #[test]
     fn keyed_ttl_store_separates_domains_and_instances() {
         let store_a =
-            KeyedTtlStore::<JwtRevocationDomain, u32>::try_new(4, OverflowPolicy::RejectOnFull)
+            KeyedTtlStore::<TestPrimaryDomain, u32>::try_new(4, OverflowPolicy::RejectOnFull)
                 .expect("OS CSPRNG available");
         let store_b =
-            KeyedTtlStore::<WebhookNonceDomain, u32>::try_new(4, OverflowPolicy::RejectOnFull)
+            KeyedTtlStore::<TestSecondaryDomain, u32>::try_new(4, OverflowPolicy::RejectOnFull)
                 .expect("OS CSPRNG available");
         assert_ne!(
             store_a.blinder().derive_digest(&[b"same-input"]),
             store_b.blinder().derive_digest(&[b"same-input"])
         );
 
-        // Even with identical HMAC key, distinct sealed domains produce distinct digests.
-        let fixed_a = KeyedTtlStore::<JwtRevocationDomain, u32>::from_key(
+        // Even with identical HMAC key, distinct domains produce distinct digests.
+        let fixed_a = KeyedTtlStore::<TestPrimaryDomain, u32>::from_key(
             SecretKeyBytes::new([0x42u8; 32]),
             4,
             OverflowPolicy::RejectOnFull,
         );
-        let fixed_b = KeyedTtlStore::<WebhookNonceDomain, u32>::from_key(
+        let fixed_b = KeyedTtlStore::<TestSecondaryDomain, u32>::from_key(
             SecretKeyBytes::new([0x42u8; 32]),
             4,
             OverflowPolicy::RejectOnFull,
@@ -791,7 +1020,7 @@ mod tests {
     #[test]
     fn composite_parts_prevent_concatenation_ambiguity_and_match_long_fallback() {
         let blinder =
-            KeyBlinder::<IdempotencyKeyDomain>::from_key(SecretKeyBytes::new([0x7Au8; 32]));
+            KeyBlinder::<TestCompositeDomain>::from_key(SecretKeyBytes::new([0x7Au8; 32]));
         assert_ne!(
             blinder.derive_digest(&[b"ab", b"c"]),
             blinder.derive_digest(&[b"a", b"bc"])
@@ -803,7 +1032,7 @@ mod tests {
         ];
         let actual = blinder.derive_digest(&ten_parts);
         let mut expected_parts = Vec::with_capacity(11);
-        expected_parts.push(IdempotencyKeyDomain::DOMAIN);
+        expected_parts.push(TestCompositeDomain::DOMAIN.as_bytes());
         expected_parts.extend_from_slice(&ten_parts);
         let expected =
             compute_hs256_mac_length_prefixed(&SecretKeyBytes::new([0x7Au8; 32]), &expected_parts);
@@ -814,7 +1043,7 @@ mod tests {
     fn derived_zeroize_on_drop_works_on_wrapper_over_zeroizing_store() {
         #[derive(ZeroizeOnDrop)]
         struct ValidWrapper {
-            store: KeyedTtlStore<JwtRevocationDomain, CtDigest32>,
+            store: KeyedTtlStore<TestPrimaryDomain, CtDigest32>,
         }
 
         assert_zeroize_on_drop::<ValidWrapper>();
@@ -825,8 +1054,8 @@ mod tests {
     }
 
     #[test]
-    fn keyed_store_inherits_expired_insert_guard_and_supports_totp_replay_domain() {
-        let mut store = KeyedTtlStore::<TotpReplayDomain, u64>::from_key(
+    fn keyed_store_inherits_expired_insert_guard_and_supports_replay_domain() {
+        let mut store = KeyedTtlStore::<TestReplayDomain, u64>::from_key(
             SecretKeyBytes::new([0x55u8; 32]),
             1,
             OverflowPolicy::EvictSoonest,
@@ -842,5 +1071,77 @@ mod tests {
         // Overwriting an existing live key with an expired insert removes it cleanly.
         assert_eq!(store.insert(&user_live[..], 100, 100, 100), Ok(0));
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn blinded_session_registry_enforces_bounds_ttl_duplicates_revocation_and_redaction() {
+        assert_send_sync::<BlindedSessionRegistry<TestSessionDomain, Zeroizing<u64>>>();
+        assert_zeroize_on_drop::<BlindedSessionRegistry<TestSessionDomain, Zeroizing<u64>>>();
+
+        assert_eq!(
+            BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_new(
+                4,
+                OverflowPolicy::RejectOnFull,
+                0
+            )
+            .unwrap_err(),
+            SessionRegistryError::InvalidTtl
+        );
+        assert_eq!(
+            BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::from_key(
+                SecretKeyBytes::new([0x11; 32]),
+                4,
+                OverflowPolicy::RejectOnFull,
+                0
+            )
+            .unwrap_err(),
+            SessionRegistryError::InvalidTtl
+        );
+
+        let mut reg = BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_new(
+            2,
+            OverflowPolicy::RejectOnFull,
+            60,
+        )
+        .expect("OS CSPRNG available");
+
+        assert_eq!(
+            reg.register("   ", Zeroizing::new(1), 1_000),
+            Err(SessionRegistryError::EmptyToken)
+        );
+        assert_eq!(
+            reg.register_with_ttl("tok-zero", Zeroizing::new(1), 1_000, 0),
+            Err(SessionRegistryError::InvalidTtl)
+        );
+
+        reg.register("tok-a", Zeroizing::new(101), 1_000).unwrap();
+        assert_eq!(
+            reg.register("tok-a", Zeroizing::new(999), 1_010),
+            Err(SessionRegistryError::DuplicateToken)
+        );
+        reg.register_with_ttl("tok-b", Zeroizing::new(202), 1_000, 120)
+            .unwrap();
+        assert_eq!(
+            reg.register("tok-c", Zeroizing::new(303), 1_010),
+            Err(SessionRegistryError::CapacityExceeded)
+        );
+
+        assert_eq!(reg.verify("tok-a", 1_059).map(|v| **v), Some(101));
+        assert_eq!(reg.verify("tok-a", 1_060), None);
+        assert_eq!(reg.verify("   ", 1_050), None);
+
+        let rendered = format!("{reg:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("tok-a"));
+        assert!(!rendered.contains("tok-b"));
+
+        // After tok-a expires at 1_060, registering tok-c prunes tok-a and succeeds.
+        reg.register("tok-c", Zeroizing::new(303), 1_060).unwrap();
+        assert_eq!(reg.verify("tok-c", 1_060).map(|v| **v), Some(303));
+        assert!(reg.revoke("tok-b"));
+        assert!(!reg.revoke("tok-b"));
+        assert_eq!(reg.verify("tok-b", 1_060), None);
+        assert_eq!(reg.prune_expired(1_200), 1);
+        assert!(reg.is_empty());
     }
 }

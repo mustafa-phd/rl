@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2) Access Control & Data Exposure (6.2)
     let record = TenantScoped::new(10, 42, "invoice-9901");
-    let mut actor_issuer = AuthIssuer::new();
+    let mut actor_issuer = AuthIssuer::try_new()?;
     actor_issuer.register_session("demo-owner-session", 10, 42, Role::Member)?;
     actor_issuer.register_session("demo-cross-tenant-session", 99, 42, Role::Admin)?;
     let owner = Actor::authenticate("demo-owner-session", &actor_issuer)?;
@@ -272,7 +272,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gql_doc = validate_graphql_document("query { viewer { id email } }", &gql_policy)?;
     let mut field_authz = FieldAuthzPolicy::new();
     field_authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
-    let mut gql_issuer = GraphQlAuthIssuer::new();
+    let mut gql_issuer = GraphQlAuthIssuer::try_new()?;
     gql_issuer.register_session("demo-gql-viewer", "user-viewer", ActorRole::Member)?;
     let viewer = ActorContext::authenticate("demo-gql-viewer", &gql_issuer)?;
     assert!(

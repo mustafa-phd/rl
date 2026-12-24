@@ -8,6 +8,11 @@ publish.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
+ttl-store = { path = "../ttl-store", features = ["keyed"] }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
 
 [lints]
 workspace = true

@@ -69,6 +69,7 @@ pub mod access;
 pub mod auth;
 pub mod csrf;
 pub mod injection;
+pub(crate) mod key_domains;
 pub mod modern_auth;
 pub mod protocol;
 

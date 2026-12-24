@@ -6,14 +6,22 @@
 //! - [`sanitize_csv_cell`]: تعقيم خلايا CSV ضد حقن الصيغ (`=`, `+`, `-`, `@`, `\t`, `\r`).
 //! - [`PageRequest`] و [`MAX_PAGE_SIZE`]: سقف آمن لترقيم الصفحات ضد استنزاف الموارد.
 
-use secret_primitives::SecretString;
+use crate::key_domains::AccessSessionDomain;
 use std::borrow::Cow;
 use std::fmt;
 use thiserror::Error;
-use token_primitives::constant_time_eq;
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::{BlindedSessionRegistry, SessionRegistryError};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// الحد الأقصى المسموح به لعدد العناصر في الصفحة الواحدة.
 pub const MAX_PAGE_SIZE: usize = 100;
+
+/// السقف الافتراضي لعدد جلسات الفاعلين النشطة في [`AuthIssuer`].
+pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
+
+/// المهلة الافتراضية لصلاحية جلسة الفاعل بالثواني (`1` ساعة).
+pub const DEFAULT_SESSION_TTL_SECS: u64 = 3_600;
 
 /// أخطاء التحكم بالوصول والتفويض.
 ///
@@ -35,6 +43,12 @@ pub enum AccessError {
     InvalidPage,
     #[error("page size must be in 1..={MAX_PAGE_SIZE}")]
     InvalidPageSize,
+    #[error("actor session registry capacity exceeded")]
+    SessionCapacityExceeded,
+    #[error("actor session TTL must be greater than zero")]
+    InvalidSessionTtl,
+    #[error("OS CSPRNG unavailable while initializing actor auth issuer")]
+    RngUnavailable,
 }
 
 impl AccessError {
@@ -44,13 +58,15 @@ impl AccessError {
     /// - [`AccessError::CrossTenantDenied`] -> **`404` (`Not Found`)** حصرًا (لا `403` أبدًا!)
     ///   لإخفاء وجود الموارد التابعة لمستأجرين آخرين.
     /// - [`AccessError::Forbidden`] -> `403` (`Forbidden`).
-    /// - [`AccessError::InvalidPage`] / [`AccessError::InvalidPageSize`] -> `400` (`Bad Request`).
+    /// - [`AccessError::InvalidPage`] / [`AccessError::InvalidPageSize`] / [`AccessError::InvalidSessionTtl`] -> `400` (`Bad Request`).
+    /// - [`AccessError::SessionCapacityExceeded`] / [`AccessError::RngUnavailable`] -> `503` (`Service Unavailable`).
     pub fn http_status_code(&self) -> u16 {
         match self {
             Self::InvalidCredentials => 401,
             Self::CrossTenantDenied => 404,
             Self::Forbidden => 403,
-            Self::InvalidPage | Self::InvalidPageSize => 400,
+            Self::InvalidPage | Self::InvalidPageSize | Self::InvalidSessionTtl => 400,
+            Self::SessionCapacityExceeded | Self::RngUnavailable => 503,
         }
     }
 }
@@ -97,78 +113,139 @@ pub trait SessionVerifier: sealed::Sealed {
     fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError>;
 }
 
+#[derive(Zeroize, ZeroizeOnDrop)]
 struct StoredActorSession {
-    token: SecretString,
     tenant_id: u64,
     user_id: u64,
+    #[zeroize(skip)]
     role: Role,
 }
 
-/// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`] بعد التحقق ثابت الزمن.
-#[derive(Default)]
+/// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`] عبر [`BlindedSessionRegistry`]
+/// بتعمية `HMAC-SHA256` وزمن `O(1)` وسقف سعة ومهلة `TTL` وإلغاء وتصفير عند الإسقاط.
+#[derive(ZeroizeOnDrop)]
 pub struct AuthIssuer {
-    sessions: Vec<StoredActorSession>,
+    sessions: BlindedSessionRegistry<AccessSessionDomain, StoredActorSession>,
 }
 
 impl fmt::Debug for AuthIssuer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthIssuer")
-            .field("sessions_count", &self.sessions.len())
+            .field("sessions", &self.sessions)
             .finish()
     }
 }
 
 impl AuthIssuer {
-    /// ينشئ مُصدِر جلسات فارغًا.
-    pub fn new() -> Self {
-        Self::default()
+    /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
+    pub fn try_new() -> Result<Self, AccessError> {
+        Self::try_with_capacity(DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS)
     }
 
-    /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية.
+    /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
+    pub fn try_with_capacity(
+        max_sessions: usize,
+        default_ttl_secs: u64,
+    ) -> Result<Self, AccessError> {
+        let sessions = BlindedSessionRegistry::try_new(
+            max_sessions,
+            OverflowPolicy::RejectOnFull,
+            default_ttl_secs,
+        )
+        .map_err(|err| match err {
+            SessionRegistryError::InvalidTtl => AccessError::InvalidSessionTtl,
+            SessionRegistryError::RngUnavailable => AccessError::RngUnavailable,
+            SessionRegistryError::CapacityExceeded => AccessError::SessionCapacityExceeded,
+            SessionRegistryError::EmptyToken | SessionRegistryError::DuplicateToken => {
+                AccessError::InvalidCredentials
+            }
+        })?;
+        Ok(Self { sessions })
+    }
+
+    /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية بالمهلة الافتراضية.
     pub fn register_session(
         &mut self,
-        session_token: impl Into<String>,
+        session_token: impl AsRef<str>,
         tenant_id: u64,
         user_id: u64,
         role: Role,
     ) -> Result<(), AccessError> {
-        let token = session_token.into();
-        if token.trim().is_empty() {
+        let ttl_secs = self.sessions.default_ttl_secs();
+        self.register_session_at(session_token, tenant_id, user_id, role, 0, ttl_secs)
+    }
+
+    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix`.
+    pub fn register_session_at(
+        &mut self,
+        session_token: impl AsRef<str>,
+        tenant_id: u64,
+        user_id: u64,
+        role: Role,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), AccessError> {
+        self.sessions
+            .register_with_ttl(
+                session_token.as_ref(),
+                StoredActorSession {
+                    tenant_id,
+                    user_id,
+                    role,
+                },
+                now_unix,
+                ttl_secs,
+            )
+            .map_err(|err| match err {
+                SessionRegistryError::InvalidTtl => AccessError::InvalidSessionTtl,
+                SessionRegistryError::CapacityExceeded => AccessError::SessionCapacityExceeded,
+                SessionRegistryError::RngUnavailable => AccessError::RngUnavailable,
+                SessionRegistryError::EmptyToken | SessionRegistryError::DuplicateToken => {
+                    AccessError::InvalidCredentials
+                }
+            })
+    }
+
+    /// يتحقق من رمز الجلسة عند اللحظة `now_unix` بزمن `O(1)` وبصفر تخصيصات كومة.
+    #[inline]
+    pub fn verify_session_at(
+        &self,
+        session_token: &str,
+        now_unix: u64,
+    ) -> Result<Actor, AccessError> {
+        let Some(entry) = self.sessions.verify(session_token, now_unix) else {
             return Err(AccessError::InvalidCredentials);
-        }
-        let duplicate = self.sessions.iter().fold(false, |found, entry| {
-            found | constant_time_eq(entry.token.as_bytes(), token.as_bytes())
-        });
-        if duplicate {
-            return Err(AccessError::InvalidCredentials);
-        }
-        self.sessions.push(StoredActorSession {
-            token: SecretString::new(token),
-            tenant_id,
-            user_id,
-            role,
-        });
-        Ok(())
+        };
+        Ok(mint_actor(entry.tenant_id, entry.user_id, entry.role))
+    }
+
+    /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
+    pub fn revoke_session(&mut self, session_token: &str) -> bool {
+        self.sessions.revoke(session_token)
+    }
+
+    /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
+    pub fn prune_expired_sessions(&mut self, now_unix: u64) -> usize {
+        self.sessions.prune_expired(now_unix)
+    }
+
+    /// يعيد عدد الجلسات المخزّنة حاليًا.
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// يعيد `true` إذا لم توجد جلسات مخزّنة.
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
     }
 }
 
 impl sealed::Sealed for AuthIssuer {}
 
 impl SessionVerifier for AuthIssuer {
+    #[inline]
     fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError> {
-        if session_token.trim().is_empty() {
-            return Err(AccessError::InvalidCredentials);
-        }
-        let mut matched: Option<(u64, u64, Role)> = None;
-        for entry in &self.sessions {
-            if constant_time_eq(entry.token.as_bytes(), session_token.as_bytes()) {
-                matched = Some((entry.tenant_id, entry.user_id, entry.role));
-            }
-        }
-        match matched {
-            Some((tenant_id, user_id, role)) => Ok(mint_actor(tenant_id, user_id, role)),
-            None => Err(AccessError::InvalidCredentials),
-        }
+        self.verify_session_at(session_token, 0)
     }
 }
 
@@ -179,7 +256,7 @@ impl SessionVerifier for AuthIssuer {
 /// ```
 /// use level_06_web_security::access::{Actor, AuthIssuer, Role, TenantScoped};
 ///
-/// let mut issuer = AuthIssuer::new();
+/// let mut issuer = AuthIssuer::try_new().unwrap();
 /// issuer
 ///     .register_session("tok-owner-10", 10, 1001, Role::Member)
 ///     .unwrap();
@@ -380,7 +457,7 @@ mod tests {
     fn tenant_scoped_enforces_bola_and_cross_tenant_isolation() {
         let invoice = TenantScoped::new(10, 1001, "INV-2026-001".to_string());
 
-        let mut issuer = AuthIssuer::new();
+        let mut issuer = AuthIssuer::try_new().unwrap();
         issuer
             .register_session("tok-owner", 10, 1001, Role::Member)
             .unwrap();
@@ -517,5 +594,69 @@ mod tests {
         assert_eq!(AccessError::Forbidden.http_status_code(), 403);
         assert_eq!(AccessError::InvalidPage.http_status_code(), 400);
         assert_eq!(AccessError::InvalidPageSize.http_status_code(), 400);
+        assert_eq!(AccessError::InvalidSessionTtl.http_status_code(), 400);
+        assert_eq!(AccessError::SessionCapacityExceeded.http_status_code(), 503);
+        assert_eq!(AccessError::RngUnavailable.http_status_code(), 503);
+    }
+
+    #[test]
+    fn auth_issuer_enforces_capacity_ttl_revocation_redaction_and_zeroize() {
+        rl_test_utils::assert_send_sync::<AuthIssuer>();
+        rl_test_utils::assert_zeroize_on_drop::<AuthIssuer>();
+
+        assert_eq!(
+            AuthIssuer::try_with_capacity(2, 0).unwrap_err(),
+            AccessError::InvalidSessionTtl
+        );
+
+        let mut issuer = AuthIssuer::try_with_capacity(2, 60).unwrap();
+        assert_eq!(
+            issuer.register_session_at("tok-zero", 10, 1, Role::Member, 1_000, 0),
+            Err(AccessError::InvalidSessionTtl)
+        );
+
+        issuer
+            .register_session_at("tok-1", 10, 1001, Role::Member, 1_000, 60)
+            .unwrap();
+        assert_eq!(
+            issuer.register_session_at("tok-1", 10, 1002, Role::Admin, 1_010, 60),
+            Err(AccessError::InvalidCredentials)
+        );
+        issuer
+            .register_session_at("tok-2", 10, 1002, Role::Admin, 1_000, 120)
+            .unwrap();
+        assert_eq!(
+            issuer.register_session_at("tok-3", 10, 1003, Role::Member, 1_010, 60),
+            Err(AccessError::SessionCapacityExceeded)
+        );
+
+        let actor_1 = issuer.verify_session_at("tok-1", 1_059).unwrap();
+        assert_eq!(actor_1.user_id(), 1001);
+        assert_eq!(
+            issuer.verify_session_at("tok-1", 1_060),
+            Err(AccessError::InvalidCredentials)
+        );
+
+        let debug_str = format!("{issuer:?}");
+        assert!(debug_str.contains("[REDACTED]"));
+        assert!(!debug_str.contains("tok-1"));
+        assert!(!debug_str.contains("tok-2"));
+
+        // Expired tok-1 is pruned on next insert, allowing tok-3
+        issuer
+            .register_session_at("tok-3", 10, 1003, Role::Member, 1_060, 60)
+            .unwrap();
+        assert_eq!(
+            issuer.verify_session_at("tok-3", 1_060).unwrap().user_id(),
+            1003
+        );
+        assert!(issuer.revoke_session("tok-2"));
+        assert!(!issuer.revoke_session("tok-2"));
+        assert_eq!(
+            issuer.verify_session_at("tok-2", 1_060),
+            Err(AccessError::InvalidCredentials)
+        );
+        assert_eq!(issuer.prune_expired_sessions(1_200), 1);
+        assert!(issuer.is_empty());
     }
 }

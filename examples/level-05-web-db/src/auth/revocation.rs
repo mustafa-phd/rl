@@ -1,10 +1,11 @@
 //! قائمة رفض `jti` في الذاكرة محدودة السعة وواعية بالـ `TTL` وهامش انحراف الساعة (`RevocationStore`).
 
+use crate::key_domains::JwtRevocationDomain;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use thiserror::Error;
 use token_primitives::{DEFAULT_JWT_MAX_LEEWAY_SECS, JwtError};
-use ttl_store::keyed::{BlindedKey, JwtRevocationDomain, KeyBlinder};
+use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 /// أخطاء قائمة إلغاء الرموز (`jti` Denylist).

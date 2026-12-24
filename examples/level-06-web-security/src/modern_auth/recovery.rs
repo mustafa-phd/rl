@@ -1,15 +1,16 @@
 //! رموز الاسترداد المفصولة بالنطاق (`ScopedToken<S>`) وخدمة [`RecoveryService`].
 
+use crate::key_domains::{
+    RecoveryEmailVerifyDomain, RecoveryPasswordResetDomain, RecoverySessionVersionDomain,
+    RecoveryUsedTokenDomain,
+};
 use secret_primitives::{CtDigest32, SecretString};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use ttl_store::keyed::{
-    KeyDomain, KeyedTtlStore, RecoveryEmailVerifyDomain, RecoveryPasswordResetDomain,
-    RecoverySessionVersionDomain, RecoveryUsedTokenDomain,
-};
+use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
 use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 

@@ -1,6 +1,9 @@
 //! التحقق الصارم من تأكيدات `WebAuthn` / `FIDO2` / `Passkeys` ([`WebAuthnVerifier`]).
 
-use authority_primitives::{HttpOrigin, OwnedAuthority, ValidatedAuthority};
+use crate::key_domains::{WebAuthnChallengeDomain, WebAuthnCredentialDomain};
+use authority_primitives::{
+    AuthorityHost, AuthorityScheme, HttpOrigin, OwnedAuthority, ValidatedAuthority,
+};
 use ed25519_dalek::{Signature, VerifyingKey};
 use secret_primitives::CtDigest32;
 use serde::Deserialize;
@@ -8,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use ttl_store::keyed::{KeyedTtlStore, WebAuthnChallengeDomain, WebAuthnCredentialDomain};
+use ttl_store::keyed::KeyedTtlStore;
 use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -33,6 +36,9 @@ pub enum WebAuthnError {
     /// الأصل (`origin`) في تأكيد WebAuthn لا يطابق الأصل المتوقَّع قياسيًا.
     #[error("WebAuthn origin mismatch")]
     OriginMismatch,
+    /// تم إرسال التأكيد من سياق عابر للأصول (`crossOrigin: true`) وهو غير مسموح.
+    #[error("WebAuthn cross-origin assertion is not allowed")]
+    CrossOriginNotAllowed,
     /// تجزئة معرّف الطرف المعتمِد (`rpIdHash`) لا تطابق القيمة المتوقَّعة.
     #[error("WebAuthn rpIdHash mismatch")]
     RpIdHashMismatch,
@@ -159,6 +165,23 @@ struct CollectedClientData {
     kind: String,
     challenge: String,
     origin: String,
+    #[serde(rename = "crossOrigin", default)]
+    cross_origin: Option<bool>,
+}
+
+fn is_secure_webauthn_origin(origin: ValidatedAuthority<'_, HttpOrigin>) -> bool {
+    match origin.origin_scheme() {
+        AuthorityScheme::Https => true,
+        AuthorityScheme::Http => match origin.host() {
+            AuthorityHost::DnsName(host) => {
+                host.eq_ignore_ascii_case("localhost")
+                    || (host.len() > ".localhost".len()
+                        && host[host.len() - ".localhost".len()..]
+                            .eq_ignore_ascii_case(".localhost"))
+            }
+            AuthorityHost::Ipv6(addr) => addr.is_loopback(),
+        },
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -222,6 +245,9 @@ impl WebAuthnVerifier {
     ) -> Result<Self, WebAuthnError> {
         let expected_origin = OwnedAuthority::<HttpOrigin>::parse_origin(expected_origin.as_ref())
             .map_err(|_| WebAuthnError::InvalidOrigin)?;
+        if !is_secure_webauthn_origin(expected_origin.as_validated()) {
+            return Err(WebAuthnError::InvalidOrigin);
+        }
         Ok(Self {
             expected_origin,
             expected_rp_id_hash: CtDigest32::new(expected_rp_id_hash),
@@ -358,6 +384,9 @@ impl WebAuthnVerifier {
             .map_err(|_| WebAuthnError::MalformedClientData)?;
         if client_data.kind != "webauthn.get" {
             return Err(WebAuthnError::MalformedClientData);
+        }
+        if client_data.cross_origin == Some(true) {
+            return Err(WebAuthnError::CrossOriginNotAllowed);
         }
         if client_data.challenge != input.challenge {
             return Err(WebAuthnError::UnknownOrReplayedChallenge);

@@ -556,7 +556,7 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
     authz.register("Admin", "auditLogs", FieldAuthzRule::AdminOnly);
 
-    let mut gql_issuer = level_06_web_security::protocol::AuthIssuer::new();
+    let mut gql_issuer = level_06_web_security::protocol::AuthIssuer::try_new().unwrap();
     gql_issuer
         .register_session("tok-user-42", "user-42", ActorRole::Member)
         .unwrap();

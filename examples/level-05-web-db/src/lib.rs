@@ -57,6 +57,7 @@ pub mod auth;
 pub mod graphql_guard;
 pub mod grpc;
 pub mod grpc_web;
+pub(crate) mod key_domains;
 pub mod kv_store;
 pub mod libsql_store;
 pub mod rest_patterns;

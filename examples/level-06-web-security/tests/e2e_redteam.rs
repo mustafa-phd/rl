@@ -111,7 +111,7 @@ struct RedirectQuery {
 
 fn build_app() -> (Router, Arc<AppState>) {
     let mut users = HashMap::new();
-    let mut issuer = AuthIssuer::new();
+    let mut issuer = AuthIssuer::try_new().expect("OS CSPRNG available for AuthIssuer");
     issuer
         .register_session("redteam-alice-session", 10, 1001, Role::Member)
         .expect("valid alice session");
