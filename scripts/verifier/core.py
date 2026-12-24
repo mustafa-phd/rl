@@ -511,6 +511,10 @@ TOOLCHAIN_STALE_RUSTC_PIN_RE = re.compile(
     r"\brustc\s+1\.[89]\d(?:\.\d+)?\+\s+--(?:release|profile|target)\b"
 )
 
+LEAKED_PROMPT_META_RE = re.compile(r"\(\s*من\s+سالب\s+المطلق\s*\)")
+
+RUST2024_LEGACY_ADDR_OF_MACRO_RE = re.compile(r"\baddr_of(?:_mut)?\s*!")
+
 TOOLCHAIN_POLICY_PROSE_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
         TOOLCHAIN_MSRV_FALLBACK_RE,
@@ -523,6 +527,10 @@ TOOLCHAIN_POLICY_PROSE_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
         TOOLCHAIN_STALE_RUSTC_PIN_RE,
         f"stale pre-{REQUIRED_WORKSPACE_RUST_VERSION} rustc toolchain pin",
+    ),
+    (
+        LEAKED_PROMPT_META_RE,
+        "leaked internal prompt-meta label in learner-facing prose",
     ),
 )
 
@@ -1617,6 +1625,8 @@ __all__ = [
     "RUST_DOCKER_IMAGE_OVERRIDE_RE",
     "RustCommentSpan",
     "RustLexResult",
+    "LEAKED_PROMPT_META_RE",
+    "RUST2024_LEGACY_ADDR_OF_MACRO_RE",
     "SAFETY_COMMENT_RE",
     "SEALED_IMPL_FOR_RE",
     "SEALED_MOD_TRAIT_DECL_RE",

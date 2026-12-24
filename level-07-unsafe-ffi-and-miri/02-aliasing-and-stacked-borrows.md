@@ -465,14 +465,12 @@ println!("tag={tag}, len={val}");
 
 ## تحدي
 
-اكتب هيكلًا `RawPair { a: i32, b: i32 }` ودالة آمنة `swap_fields(&mut self)` تستخدم `addr_of_mut!` ومؤشرات خام مع `std::ptr::swap` لتبديل `a` و `b` دون إنشاء مرجعين `&mut` متداخلين، واختبرها بـ `assert_eq!`.
+اكتب هيكلًا `RawPair { a: i32, b: i32 }` ودالة آمنة `swap_fields(&mut self)` تستخدم `&raw mut` ومؤشرات خام مع `std::ptr::swap` لتبديل `a` و `b` دون إنشاء مرجعين `&mut` متداخلين، واختبرها بـ `assert_eq!`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::ptr::addr_of_mut;
-
 struct RawPair { a: i32, b: i32 }
 
 impl RawPair {
@@ -480,8 +478,8 @@ impl RawPair {
         let base: *mut Self = self;
         // SAFETY: `a` و `b` حقلان متباعدان داخل نفس الكائن الصالح والمحاذى `self`.
         unsafe {
-            let pa = addr_of_mut!((*base).a);
-            let pb = addr_of_mut!((*base).b);
+            let pa = &raw mut (*base).a;
+            let pb = &raw mut (*base).b;
             std::ptr::swap(pa, pb);
         }
     }

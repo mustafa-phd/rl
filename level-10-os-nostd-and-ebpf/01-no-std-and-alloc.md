@@ -203,7 +203,7 @@ MEMORY
 }
 ```
 
-الخطوة الحرجة أمنيًا: إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**UB صامت**) تكسر جميع ثوابت Rust قبل تنفيذ سطر واحد. يوضح معالج الإقلاع (**Reset Handler**) التالي كيفية استيراد رموز الرابط عبر `unsafe extern "C"` واستخدام `core::ptr::addr_of!` / `addr_of_mut!` لنسخ `.data` وتصفير `.bss` دون إنشاء أي مرجع Rust (`&mut`) لذاكرة غير مهيّأة:
+الخطوة الحرجة أمنيًا: إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**UB صامت**) تكسر جميع ثوابت Rust قبل تنفيذ سطر واحد. يوضح معالج الإقلاع (**Reset Handler**) التالي كيفية استيراد رموز الرابط عبر `unsafe extern "C"` واستخدام معاملَي الاستعارة الخام في Rust 2024 (`&raw const` و `&raw mut`) لنسخ `.data` وتصفير `.bss` دون إنشاء أي مرجع Rust (`&T` أو `&mut T`) لذاكرة غير مهيّأة:
 
 ```rust
 // [no_std: معالج إقلاع Bare-Metal ينسخ .data من Flash إلى RAM ويصفّر .bss قبل _start]
@@ -211,7 +211,7 @@ MEMORY
 #![no_main]
 
 use core::panic::PanicInfo;
-use core::ptr::{self, addr_of, addr_of_mut};
+use core::ptr;
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -231,20 +231,19 @@ pub unsafe extern "C" fn Reset() -> ! {
     // SAFETY: نموذج توضيحي للإقلاع — يحسب الأطوال بطرح العناوين الصحيحة لتفادي UB الناتج عن
     // `offset_from` عبر رموز رابط منفصلة، مع تفادي إنشاء مراجع Rust لذاكرة غير مهيّأة.
     unsafe {
-        let data_len = (addr_of_mut!(_edata) as usize) - (addr_of_mut!(_sdata) as usize);
-        ptr::copy_nonoverlapping(addr_of!(_sidata), addr_of_mut!(_sdata), data_len);
+        let data_len = (&raw mut _edata as usize) - (&raw mut _sdata as usize);
+        ptr::copy_nonoverlapping(&raw const _sidata, &raw mut _sdata, data_len);
 
-        let bss_len = (addr_of_mut!(_ebss) as usize) - (addr_of_mut!(_sbss) as usize);
-        ptr::write_bytes(addr_of_mut!(_sbss), 0, bss_len);
+        let bss_len = (&raw mut _ebss as usize) - (&raw mut _sbss as usize);
+        ptr::write_bytes(&raw mut _sbss, 0, bss_len);
     }
     loop {} // في المشروع الحقيقي: استدعِ دالة الإقلاع `main()` بعد تهيئة .data و.bss
 }
 ```
 
-**قاعدة أصل المؤشر (`Pointer Provenance`) وتبسيط Rust 2024 في كود الإقلاع:**
+**قاعدة أصل المؤشر (`Pointer Provenance`) وعلامات الرابط في كود الإقلاع:**
 
-- **معاملات الاستعارة الخام في Rust 2024:** يمكن تبسيط `addr_of!(_sidata)` و`addr_of_mut!(_sdata)` مباشرةً إلى **`&raw const _sidata`** و **`&raw mut _sdata`** دون إنشاء مرجع Rust وسيط (`&T`/`&mut T`).
-- **لماذا نُعلن `static _sidata: u8` دون قراءتها كقيمة `u8` أبدًا؟** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين (Address Markers)** يُصدّرها ملف الرابط وليست متغيرات `u8` فعلية؛ لذلك لا تُستخدم خارج `unsafe` إلا لأخذ مؤشّرها الخام، وقراءتها كقيمة `u8` خطأ منطقي (خصوصًا `_edata` و`_ebss` اللذين يشيران إلى أول بايت *بعد* نهاية القسم).
+- **لماذا نُعلن `static _sidata: u8` دون قراءتها كقيمة `u8` أبدًا؟** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين (Address Markers)** يُصدّرها ملف الرابط وليست متغيرات `u8` فعلية؛ لذلك لا تُستخدم داخل `unsafe` إلا لأخذ مؤشّرها الخام عبر `&raw const`/`&raw mut`، وقراءتها كقيمة `u8` خطأ منطقي (خصوصًا `_edata` و`_ebss` اللذين يشيران إلى أول بايت *بعد* نهاية القسم).
 - **أصل المؤشر (`Provenance`):** استدعاء `pointer::offset_from` بين رمزَي رابط منفصلين (`_edata`/`_sdata` أو `_ebss`/`_sbss`) هو **UB** لأن نموذج ذاكرة Rust يشترط انتماء المؤشرين للكائن نفسه؛ كما أن `copy_nonoverlapping`/`write_bytes` خارج حدود `static u8` تخالف أصل المؤشر. لذلك تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` عبر **`core::arch::asm!`** قبل دخول أي كود Rust.
 
 ## تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)

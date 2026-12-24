@@ -117,7 +117,7 @@ println!("constant-time tag check => ok={} bad={}", ct_eq_tag(good, good), ct_eq
 
 ### 2) ختم مستويات الثقة (`mod sealed`) وربطها عبر `PhantomData<fn() -> Tier>`
 
-نضع مستويات الثقة الثلاثة (`GuestTier`، `PrimaryTier`، `StepUpTier`) داخل وحدة مغلقة `mod step_up` مع سمة `sealed::Sealed` خاصة؛ هكذا لا يمكن لأي شيفرة خارج الوحدة تزوير مستوى ثقة أو قراءة حقل `token` قبل الوصول إلى `StepUpTier`:
+نضع مستويات الثقة الثلاثة (`GuestTier`، `PrimaryTier`، `StepUpTier`) داخل وحدة مغلقة `mod step_up` مع سمة `sealed::Sealed` خاصة وحقول خاصة لا تُقرأ إلا عبر دالة وصول صريحة؛ هكذا لا يمكن لأي شيفرة خارج الوحدة تزوير مستوى ثقة أو تعديل حقل `token` مباشرةً:
 
 ```rust
 mod step_up {
@@ -136,16 +136,23 @@ mod step_up {
     impl TrustTier for StepUpTier {}
 
     pub struct ElevatedSession<Tier: TrustTier> {
-        pub(super) token: String,
-        pub(super) _tier: PhantomData<fn() -> Tier>,
+        token: String,
+        _tier: PhantomData<fn() -> Tier>,
     }
     impl ElevatedSession<GuestTier> {
         pub fn start(tok: &str) -> Self { Self { token: tok.into(), _tier: PhantomData } }
     }
+    impl<Tier: TrustTier> ElevatedSession<Tier> {
+        pub fn token(&self) -> &str { &self.token }
+    }
 }
 
 let guest = step_up::ElevatedSession::start("sess-42");
-println!("sealed guest session created: {}", guest.token);
+assert_eq!(
+    (size_of::<step_up::GuestTier>(), size_of::<step_up::PrimaryTier>(), size_of::<step_up::StepUpTier>()),
+    (0, 0, 0),
+);
+println!("sealed guest session created: {}", guest.token());
 // sealed guest session created: sess-42
 ```
 
@@ -158,28 +165,46 @@ println!("sealed guest session created: {}", guest.token);
 ومع استبدال معرّف الجلسة برمز جديد (`rot-*`) عند إتمام `MFA`، يُحبط هذا التصميم **تثبيت الجلسة (`Session Fixation`)** حتى لو زرع المهاجم رمز `Guest` مسبقًا:
 
 ```rust
-use std::marker::PhantomData;
-struct Guest; struct Primary; struct StepUp;
-struct Session<T> { token: String, _tier: PhantomData<fn() -> T> }
+mod auth_flow {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait Tier: sealed::Sealed {}
 
-impl Session<Guest> {
-    fn pass_primary(self, ok: bool) -> Result<Session<Primary>, &'static str> {
-        if !ok { return Err("bad primary"); }
-        Ok(Session { token: self.token, _tier: PhantomData })
+    pub struct Guest(());
+    pub struct Primary(());
+    pub struct StepUp(());
+    impl sealed::Sealed for Guest {}
+    impl sealed::Sealed for Primary {}
+    impl sealed::Sealed for StepUp {}
+    impl Tier for Guest {}
+    impl Tier for Primary {}
+    impl Tier for StepUp {}
+
+    pub struct Session<T: Tier> { token: String, _tier: PhantomData<fn() -> T> }
+
+    impl Session<Guest> {
+        pub fn start(tok: &str) -> Self { Self { token: tok.into(), _tier: PhantomData } }
+        pub fn pass_primary(self, ok: bool) -> Result<Session<Primary>, &'static str> {
+            if !ok { return Err("bad primary"); }
+            Ok(Session { token: self.token, _tier: PhantomData })
+        }
+    }
+    impl Session<Primary> {
+        pub fn elevate(self, ok: bool) -> Result<Session<StepUp>, &'static str> {
+            if !ok { return Err("bad mfa"); }
+            Ok(Session { token: format!("rot-{}", self.token), _tier: PhantomData })
+        }
+    }
+    impl Session<StepUp> {
+        pub fn token(&self) -> &str { &self.token }
     }
 }
-impl Session<Primary> {
-    fn elevate(self, ok: bool) -> Result<Session<StepUp>, &'static str> {
-        if !ok { return Err("bad mfa"); }
-        Ok(Session { token: format!("rot-{}", self.token), _tier: PhantomData })
-    }
-}
 
-let elevated = Session::<Guest> { token: "sess-42".into(), _tier: PhantomData }
+let elevated = auth_flow::Session::start("sess-42")
     .pass_primary(true).unwrap()
     .elevate(true).unwrap();
-assert_eq!(elevated.token, "rot-sess-42");
-println!("elevated session rotated: {}", elevated.token);
+assert_eq!(elevated.token(), "rot-sess-42");
+println!("elevated session rotated: {}", elevated.token());
 // elevated session rotated: rot-sess-42
 ```
 

@@ -124,10 +124,11 @@ criterion_main!(benches);
 وبعد تثبيت القياس الميكروي عبر `criterion`، تشخّص الأوامر التالية اختناقات العتاد وخرائط اللهب وتجميع الدوال المولَّدة على مستوى النظام:
 
 ```bash
-# تفعيل رموز التصحيح داخل release (debug = true) دون التأثير على سرعة opt-level = 3:
+# تفعيل رموز التصحيح داخل release (debug = true) وفصلها في أرشيف .dwp مستقل دون تضخيم الثنائي:
 # [profile.profiling]
 # inherits = "release"
 # debug = true
+# split-debuginfo = "packed"
 
 # توليد خريطة اللهب (Flamegraph) وتتبّع عدّادات العتاد بـ perf على Linux:
 cargo flamegraph --profile profiling --bin my-service

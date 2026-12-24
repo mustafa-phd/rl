@@ -2257,6 +2257,28 @@ class TestToolchainPolicyProse(unittest.TestCase):
             verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
             self.assertEqual(errors, [])
 
+    def test_rejects_leaked_prompt_meta_label_in_prose_and_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-12-formal-verification-and-capstone" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            bad_text = (
+                "## التأسيس التدريجي (من سالب المطلق): التحويل الثنائي\n"
+                "شرح ( من   سالب المطلق ) غير مرغوب فيه.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, bad_text, root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("leaked internal prompt-meta label" in e for e in errors))
+
+            clean_text = (
+                "## التأسيس التدريجي: التحويل الثنائي\n"
+                "نبني المفهوم خطوة بخطوة بوضوح.\n"
+            )
+            clean_errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, clean_text, root, clean_errors)
+            self.assertEqual(clean_errors, [])
+
 
 
 class TestBibliographyParityAndMirrorGuard(unittest.TestCase):
@@ -2401,6 +2423,39 @@ class TestWaveBLessonGovernance(unittest.TestCase):
             '    let _ignored_str = "unsafe { *p }";\n'
             "    // unsafe { *p }\n"
             "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(good_md), [])
+
+    def test_rust2024_rejects_legacy_addr_of_macros_and_allows_raw_borrows(self) -> None:
+        bad_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "use std::ptr::{addr_of, addr_of_mut};\n"
+            "let mut x = 1u32;\n"
+            "let _p1 = addr_of!(x);\n"
+            "let _p2 = addr_of_mut!(x);\n"
+            "```\n\n"
+            "```rust\n"
+            "// [no_std: bare-metal reset]\n"
+            "unsafe extern \"C\" { static mut _sdata: u8; }\n"
+            "// SAFETY: address marker only.\n"
+            "let _p = unsafe { core::ptr::addr_of_mut!(_sdata) };\n"
+            "```\n"
+        )
+        errors = self._run_governance(bad_md)
+        self.assertEqual(len(errors), 3, errors)
+        self.assertTrue(any("`addr_of!`" in e for e in errors), errors)
+        self.assertEqual(sum("`addr_of_mut!`" in e for e in errors), 2, errors)
+
+        good_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "let mut x = 1u32;\n"
+            "let _p1 = &raw const x;\n"
+            "let _p2 = &raw mut x;\n"
+            "// addr_of!(x) and addr_of_mut!(x) in comments are ignored\n"
+            'let _doc = "addr_of_mut!(x)";\n'
             "```\n"
         )
         self.assertEqual(self._run_governance(good_md), [])

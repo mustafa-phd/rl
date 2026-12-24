@@ -303,24 +303,33 @@ println!("Idempotency coupon guard verified");
 بدل تخزين `status: String` قابل للتخطي في مسار كود منسي، تجعل Rust الانتقال غير الشرعي (شحن طلب قبل دفعه) خطأ ترجمة مستحيل الوقوع:
 
 ```rust
-struct PendingOrder { id: u64, total_cents: u64 }
-struct PaidOrder { id: u64, receipt: String }
-struct ShippedOrder { id: u64 }
+mod order_flow {
+    pub struct PendingOrder { id: u64, total_cents: u64 }
+    pub struct PaidOrder { id: u64, receipt: String }
+    pub struct ShippedOrder { id: u64, receipt: String }
 
-impl PendingOrder {
-    fn pay(self, receipt: &str) -> Result<PaidOrder, &'static str> {
-        if receipt.trim().is_empty() { return Err("missing payment receipt"); }
-        Ok(PaidOrder { id: self.id, receipt: receipt.to_string() })
+    impl PendingOrder {
+        pub fn new(id: u64, total_cents: u64) -> Self { Self { id, total_cents } }
+        pub fn pay(self, receipt: &str) -> Result<PaidOrder, &'static str> {
+            if self.total_cents == 0 || receipt.trim().is_empty() {
+                return Err("missing payment receipt");
+            }
+            Ok(PaidOrder { id: self.id, receipt: receipt.to_string() })
+        }
+    }
+    impl PaidOrder {
+        pub fn ship(self) -> ShippedOrder { ShippedOrder { id: self.id, receipt: self.receipt } }
+    }
+    impl ShippedOrder {
+        pub fn id(&self) -> u64 { self.id }
+        pub fn receipt(&self) -> &str { &self.receipt }
     }
 }
-impl PaidOrder {
-    fn ship(self) -> ShippedOrder { ShippedOrder { id: self.id } }
-}
 
-let paid = PendingOrder { id: 42, total_cents: 2_500 }.pay("rcpt_991").unwrap();
+let paid = order_flow::PendingOrder::new(42, 2_500).pay("rcpt_991").unwrap();
 let shipped = paid.ship(); // يستحيل استدعاء ship() على PendingOrder!
-assert_eq!(shipped.id, 42);
-println!("Typed order state machine verified: order #{}", shipped.id);
+assert_eq!((shipped.id(), shipped.receipt()), (42, "rcpt_991"));
+println!("Typed order state machine verified: order #{}", shipped.id());
 // Typed order state machine verified: order #42
 ```
 
