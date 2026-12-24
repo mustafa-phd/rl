@@ -2,6 +2,7 @@
 //! مع شهادات النصاب (`QuorumCertificate`) وكاشف الازدواجية (`EquivocationDetector`) بصفر تبعيات خارجية.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// معرّف فريد لنسخة (Replica) في عنقود BFT.
 pub type ReplicaId = usize;
@@ -35,7 +36,7 @@ pub enum Phase {
 pub struct Proposal {
     pub view: View,
     pub block_id: BlockId,
-    pub payload: String,
+    pub payload: Arc<str>,
     pub justify_qc: Option<QuorumCertificate>,
 }
 
@@ -93,18 +94,31 @@ impl SignerSet {
     }
 }
 
-impl<const N: usize> From<[ReplicaId; N]> for SignerSet {
-    fn from(replicas: [ReplicaId; N]) -> Self {
+/// خطأ بناء [`SignerSet`] عند تمرير معرّف نسخة خارج السعة المدعومة (`0..SignerSet::MAX_REPLICAS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SignerSetError {
+    #[error("replica id {replica} exceeds SignerSet capacity ({max_replicas})")]
+    ReplicaOutOfRange {
+        replica: ReplicaId,
+        max_replicas: usize,
+    },
+}
+
+impl<const N: usize> TryFrom<[ReplicaId; N]> for SignerSet {
+    type Error = SignerSetError;
+
+    fn try_from(replicas: [ReplicaId; N]) -> Result<Self, Self::Error> {
         let mut set = Self::new();
         for replica in replicas {
-            assert!(
-                replica < Self::MAX_REPLICAS,
-                "replica id {replica} exceeds SignerSet capacity ({})",
-                Self::MAX_REPLICAS
-            );
+            if replica >= Self::MAX_REPLICAS {
+                return Err(SignerSetError::ReplicaOutOfRange {
+                    replica,
+                    max_replicas: Self::MAX_REPLICAS,
+                });
+            }
             set.insert(replica);
         }
-        set
+        Ok(set)
     }
 }
 
@@ -491,16 +505,17 @@ impl BftCluster {
         honest_split_a: &[ReplicaId],
         honest_split_b: &[ReplicaId],
     ) -> ViewOutcome {
+        let empty_payload: Arc<str> = Arc::from("");
         let proposal_a = Proposal {
             view,
             block_id: block_a,
-            payload: String::new(),
+            payload: Arc::clone(&empty_payload),
             justify_qc: None,
         };
         let proposal_b = Proposal {
             view,
             block_id: block_b,
-            payload: String::new(),
+            payload: empty_payload,
             justify_qc: None,
         };
         self.run_equivocating_proposals(&proposal_a, &proposal_b, honest_split_a, honest_split_b)
@@ -684,7 +699,7 @@ mod tests {
         let proposal = Proposal {
             view: 1,
             block_id: 101,
-            payload: "tx:mint:100".to_string(),
+            payload: Arc::from("tx:mint:100"),
             justify_qc: None,
         };
 
@@ -775,7 +790,7 @@ mod tests {
         let v1_proposal = Proposal {
             view: 1,
             block_id: 0xAA,
-            payload: "tx:lock:a".to_string(),
+            payload: Arc::from("tx:lock:a"),
             justify_qc: None,
         };
 
@@ -790,7 +805,7 @@ mod tests {
         let v2_no_justify = Proposal {
             view: 2,
             block_id: 0xBB,
-            payload: "tx:conflict:b".to_string(),
+            payload: Arc::from("tx:conflict:b"),
             justify_qc: None,
         };
         let out_v2_none = cluster.run_honest_view(&v2_no_justify);
@@ -801,7 +816,7 @@ mod tests {
         let v2_stale_justify = Proposal {
             view: 2,
             block_id: 0xBB,
-            payload: "tx:conflict:b".to_string(),
+            payload: Arc::from("tx:conflict:b"),
             justify_qc: Some(lock_qc_v1),
         };
         let out_v2_stale = cluster.run_honest_view(&v2_stale_justify);
@@ -813,32 +828,32 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: SignerSet::from([0, 1]),
+            signers: SignerSet::try_from([0, 1]).unwrap(),
         };
         let wrong_phase_qc = QuorumCertificate {
             view: 2,
             phase: Phase::Commit,
             block_id: 0xBB,
-            signers: SignerSet::from([0, 1, 2]),
+            signers: SignerSet::try_from([0, 1, 2]).unwrap(),
         };
         let rejected = cluster.run_view_sequence(&[
             Proposal {
                 view: 3,
                 block_id: 0xBB,
-                payload: "under-quorum".to_string(),
+                payload: Arc::from("under-quorum"),
                 justify_qc: Some(under_quorum_qc),
             },
             Proposal {
                 view: 3,
                 block_id: 0xBB,
-                payload: "wrong-phase".to_string(),
+                payload: Arc::from("wrong-phase"),
                 justify_qc: Some(wrong_phase_qc),
             },
             // جولة أقدم من locked_qc.view تُرفض حتى لنفس الكتلة
             Proposal {
                 view: 0,
                 block_id: 0xAA,
-                payload: "stale-view".to_string(),
+                payload: Arc::from("stale-view"),
                 justify_qc: None,
             },
         ]);
@@ -862,7 +877,7 @@ mod tests {
         let out_v1 = cluster.run_honest_view(&Proposal {
             view: 1,
             block_id: 0xAA,
-            payload: "tx:v1:a".to_string(),
+            payload: Arc::from("tx:v1:a"),
             justify_qc: None,
         });
         assert_eq!(out_v1.commit_qcs.len(), 1);
@@ -873,12 +888,12 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: SignerSet::from([1, 2, 3]),
+            signers: SignerSet::try_from([1, 2, 3]).unwrap(),
         };
         let out_v3 = cluster.run_honest_view(&Proposal {
             view: 3,
             block_id: 0xBB,
-            payload: "tx:v3:b".to_string(),
+            payload: Arc::from("tx:v3:b"),
             justify_qc: Some(higher_prepare_qc),
         });
         assert!(out_v3.safety_preserved);
@@ -907,7 +922,7 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0x10,
-            signers: SignerSet::from([0, 1]),
+            signers: SignerSet::try_from([0, 1]).unwrap(),
         };
         assert_eq!(replica.vote_commit(&under_quorum_qc), None);
         assert_eq!(replica.locked_qc, None);
@@ -917,7 +932,7 @@ mod tests {
             view: 2,
             phase: Phase::Commit,
             block_id: 0x10,
-            signers: SignerSet::from([0, 1, 2]),
+            signers: SignerSet::try_from([0, 1, 2]).unwrap(),
         };
         assert_eq!(replica.vote_commit(&commit_phase_qc), None);
         assert_eq!(replica.locked_qc, None);
@@ -927,7 +942,7 @@ mod tests {
             view: 3,
             phase: Phase::Prepare,
             block_id: 0x33,
-            signers: SignerSet::from([0, 1, 2]),
+            signers: SignerSet::try_from([0, 1, 2]).unwrap(),
         };
         let vote_v3 = replica.vote_commit(&qc_v3).expect("valid v3 prepare QC");
         assert_eq!(vote_v3.view, 3);
@@ -939,7 +954,7 @@ mod tests {
             view: 1,
             phase: Phase::Prepare,
             block_id: 0x11,
-            signers: SignerSet::from([0, 1, 2]),
+            signers: SignerSet::try_from([0, 1, 2]).unwrap(),
         };
         assert_eq!(replica.vote_commit(&older_qc_v1), None);
         assert!(
@@ -957,7 +972,7 @@ mod tests {
             view: 3,
             phase: Phase::Prepare,
             block_id: 0x99,
-            signers: SignerSet::from([0, 1, 2]),
+            signers: SignerSet::try_from([0, 1, 2]).unwrap(),
         };
         assert_eq!(replica.vote_commit(&conflicting_same_view_qc), None);
         assert_eq!(replica.locked_qc, Some(qc_v3));
@@ -967,7 +982,7 @@ mod tests {
             view: 4,
             phase: Phase::Prepare,
             block_id: 0x44,
-            signers: SignerSet::from([0, 1, 2]),
+            signers: SignerSet::try_from([0, 1, 2]).unwrap(),
         };
         assert!(replica.vote_commit(&qc_v4).is_some());
         assert_eq!(replica.locked_qc, Some(qc_v4));
@@ -981,7 +996,7 @@ mod tests {
         let out_v1 = cluster.run_honest_view(&Proposal {
             view: 1,
             block_id: 0xAA,
-            payload: "tx:v1:a".to_string(),
+            payload: Arc::from("tx:v1:a"),
             justify_qc: None,
         });
         assert_eq!(out_v1.commit_qcs.len(), 1);
@@ -992,12 +1007,12 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xCC,
-            signers: SignerSet::from([1, 2, 3]),
+            signers: SignerSet::try_from([1, 2, 3]).unwrap(),
         };
         let adversarial_proposal = Proposal {
             view: 3,
             block_id: 0xBB,
-            payload: "tx:adversarial:mismatched".to_string(),
+            payload: Arc::from("tx:adversarial:mismatched"),
             justify_qc: Some(mismatched_justify_qc),
         };
 
@@ -1029,7 +1044,7 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: SignerSet::from([0, 1, 99]),
+            signers: SignerSet::try_from([0, 1, 99]).unwrap(),
         };
         assert!(!forged_qc.is_valid(Phase::Prepare, 3, 4));
 
@@ -1037,7 +1052,7 @@ mod tests {
             view: 2,
             phase: Phase::Prepare,
             block_id: 0xBB,
-            signers: SignerSet::from([0, 1, 3]),
+            signers: SignerSet::try_from([0, 1, 3]).unwrap(),
         };
         assert!(valid_qc.is_valid(Phase::Prepare, 3, 4));
 
@@ -1049,7 +1064,7 @@ mod tests {
             view: 2,
             phase: Phase::Commit,
             block_id: 0xBB,
-            signers: SignerSet::from([0, 1, 4]),
+            signers: SignerSet::try_from([0, 1, 4]).unwrap(),
         };
         replica.observe_commit_qc(&forged_commit_qc);
         assert!(replica.committed.is_empty());
@@ -1064,7 +1079,7 @@ mod tests {
             view: 1,
             phase: Phase::Prepare,
             block_id: 0x11,
-            signers: SignerSet::from([0, 1, 3]),
+            signers: SignerSet::try_from([0, 1, 3]).unwrap(),
         };
         assert!(delayed_prepare_qc_v1.is_valid(Phase::Prepare, cluster.quorum_size(), 4));
 
@@ -1072,7 +1087,7 @@ mod tests {
         let out_v2 = cluster.run_honest_view(&Proposal {
             view: 2,
             block_id: 0x22,
-            payload: "tx:v2:locked".to_string(),
+            payload: Arc::from("tx:v2:locked"),
             justify_qc: None,
         });
         assert_eq!(out_v2.commit_qcs.len(), 1);
@@ -1156,11 +1171,11 @@ mod tests {
         assert_eq!(set.len(), 4);
 
         // فحص all_within عند الحدود 64 و 127 و 128
-        let low_half = SignerSet::from([0, 63]);
+        let low_half = SignerSet::try_from([0, 63]).unwrap();
         assert!(low_half.all_within(64));
         assert!(!low_half.all_within(63));
 
-        let with_64 = SignerSet::from([0, 63, 64]);
+        let with_64 = SignerSet::try_from([0, 63, 64]).unwrap();
         assert!(!with_64.all_within(64));
         assert!(with_64.all_within(65));
 
@@ -1177,6 +1192,26 @@ mod tests {
         assert!(qc.is_valid(Phase::Prepare, 4, 128));
         assert!(!qc.is_valid(Phase::Prepare, 4, 127));
         assert!(!qc.is_valid(Phase::Prepare, 4, 129));
+    }
+
+    #[test]
+    fn signer_set_try_from_rejects_out_of_range_replica_without_panicking() {
+        assert_eq!(
+            SignerSet::try_from([128]),
+            Err(SignerSetError::ReplicaOutOfRange {
+                replica: 128,
+                max_replicas: SignerSet::MAX_REPLICAS,
+            })
+        );
+        assert_eq!(
+            SignerSet::try_from([0, 127, 255]),
+            Err(SignerSetError::ReplicaOutOfRange {
+                replica: 255,
+                max_replicas: SignerSet::MAX_REPLICAS,
+            })
+        );
+        let valid = SignerSet::try_from([0, 63, 64, 127]).expect("boundary indices 0..128");
+        assert_eq!(valid.len(), 4);
     }
 
     #[test]

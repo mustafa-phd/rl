@@ -7,6 +7,7 @@
 //! 2. **مجمّع أنوية معالج ثابت (`DedicatedCpuPool`) مع `tokio::sync::oneshot`**: عزل الحسابات الكثيفة
 //!    (التشفير/الضغط/المعالجة) عن خيوط Tokio لمنع مزاحمة المفاعِل (`Reactor`) واستنزاف خيوط الحجب.
 
+use crate::ActiveCountGuard;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,25 +30,6 @@ pub enum BlockingError {
     /// فشل نظام التشغيل في إنشاء خيط عامل جديد.
     #[error("failed to spawn dedicated CPU worker thread: {0}")]
     ThreadSpawnFailed(String),
-}
-
-/// حارس RAII يتتبع عدد المهام الحاجبة النشطة والذروة القصوى، ويضمن إنقاص العدّاد عند أي خروج أو `panic!`.
-struct ActiveSlotGuard {
-    active: Arc<AtomicUsize>,
-}
-
-impl ActiveSlotGuard {
-    fn enter(active: Arc<AtomicUsize>, peak: &AtomicUsize) -> Self {
-        let now = active.fetch_add(1, Ordering::AcqRel) + 1;
-        peak.fetch_max(now, Ordering::AcqRel);
-        Self { active }
-    }
-}
-
-impl Drop for ActiveSlotGuard {
-    fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 /// غلاف إنتاجي فوق `tokio::task::spawn_blocking` يفرض سقف تزامن صارم عبر `Arc<Semaphore>`.
@@ -110,7 +92,7 @@ impl BoundedBlockingPool {
         tokio::task::spawn_blocking(move || {
             // إبقاء التصريح حيًا طوال مدة التنفيذ الحاجب (وليس `let _ = permit;` الذي يُسقطه فورًا!)
             let _permit = permit;
-            let _slot = ActiveSlotGuard::enter(active, &peak);
+            let _slot = ActiveCountGuard::enter(active, &peak);
             f()
         })
         .await

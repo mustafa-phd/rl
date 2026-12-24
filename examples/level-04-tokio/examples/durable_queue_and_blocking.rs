@@ -6,7 +6,7 @@
 
 use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
-    DurableJobStore, JobError, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
+    DurableJobStore, EnqueueOutcome, JobError, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
 };
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -42,10 +42,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let now = Instant::now();
     let three_attempts = const { NonZeroU32::new(3).unwrap() };
     let two_attempts = const { NonZeroU32::new(2).unwrap() };
-    store.enqueue("order:101:email", "send-receipt", three_attempts, now);
+    let EnqueueOutcome::Enqueued(first_id) =
+        store.enqueue("order:101:email", "send-receipt", three_attempts, now)
+    else {
+        unreachable!("first enqueue must succeed");
+    };
     // إدراج مكرر بنفس مفتاح عدم التكرار يُتجاهل بأمان
     let dup = store.enqueue("order:101:email", "send-receipt", three_attempts, now);
-    store.enqueue("order:102:poison", "poison-payload", two_attempts, now);
+    let EnqueueOutcome::Enqueued(second_id) =
+        store.enqueue("order:102:poison", "poison-payload", two_attempts, now)
+    else {
+        unreachable!("second enqueue must succeed");
+    };
     println!("نتيجة الإدراج المكرر: {dup:?}");
 
     let cancel = CancellationToken::new();
@@ -96,12 +104,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("تقرير مجمّع العمّال: {report:?}");
     println!(
         "حالة المهمة 1: {:?} | حالة المهمة 2: {:?}",
-        store.get_job(1).map(|j| j.status),
-        store.get_job(2).map(|j| j.status)
+        store.get_job(first_id).map(|j| j.status),
+        store.get_job(second_id).map(|j| j.status)
     );
-    assert_eq!(store.get_job(1).unwrap().status, JobStatus::Completed);
+    assert_eq!(
+        store.get_job(first_id).unwrap().status,
+        JobStatus::Completed
+    );
     assert!(matches!(
-        store.get_job(2).unwrap().status,
+        store.get_job(second_id).unwrap().status,
         JobStatus::DeadLetter { .. }
     ));
     Ok(())

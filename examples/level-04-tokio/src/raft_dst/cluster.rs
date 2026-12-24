@@ -47,7 +47,7 @@ pub enum TraceEvent {
 /// منسّق المحاكاة الحتمية الكامل لعنقود Raft (خيط واحد + ساعة افتراضية + طابور `BinaryHeap`).
 #[derive(Debug, Clone)]
 pub struct SimCluster {
-    nodes: BTreeMap<NodeId, RaftNode>,
+    nodes: Vec<RaftNode>,
     clock: SimClock,
     rng: SimRng,
     network: SimNetwork,
@@ -62,9 +62,9 @@ impl SimCluster {
         let clock = SimClock::new();
         let mut rng = SimRng::new(seed);
         let network = SimNetwork::new(seed, faults);
-        let mut nodes = BTreeMap::new();
+        let mut nodes = Vec::with_capacity(node_count);
         for id in 0..node_count {
-            nodes.insert(id, RaftNode::new(id, node_count, &clock, &mut rng));
+            nodes.push(RaftNode::new(id, node_count, &clock, &mut rng));
         }
         Self {
             nodes,
@@ -81,7 +81,7 @@ impl SimCluster {
         &self.clock
     }
 
-    pub fn nodes(&self) -> &BTreeMap<NodeId, RaftNode> {
+    pub fn nodes(&self) -> &[RaftNode] {
         &self.nodes
     }
 
@@ -108,7 +108,7 @@ impl SimCluster {
     /// يُرجع معرّف القائد ذي أعلى دورة (`term`) حاليًا إن وُجد.
     pub fn current_leader(&self) -> Option<NodeId> {
         self.nodes
-            .values()
+            .iter()
             .filter(|n| n.role == Role::Leader)
             .max_by_key(|n| (n.current_term, n.id))
             .map(|n| n.id)
@@ -116,33 +116,33 @@ impl SimCluster {
 
     pub fn submit_command(&mut self, command: impl Into<Arc<str>>) -> Option<(NodeId, usize)> {
         let leader_id = self.current_leader()?;
-        let node = self.nodes.get_mut(&leader_id)?;
+        let node = self.nodes.get_mut(leader_id)?;
         let idx = node.append_client_command(command.into(), &self.clock, &mut self.network)?;
         Some((leader_id, idx))
     }
 
     pub fn begin_read_fence(&mut self, node_id: NodeId) -> Option<u64> {
-        let node = self.nodes.get_mut(&node_id)?;
+        let node = self.nodes.get_mut(node_id)?;
         node.begin_read_fence(&self.clock, &mut self.network)
     }
 
     pub fn is_read_fence_confirmed(&self, node_id: NodeId, round: u64) -> bool {
         self.nodes
-            .get(&node_id)
+            .get(node_id)
             .is_some_and(|n| n.is_read_fence_confirmed(round))
     }
 
     /// يضغط سجل عقدة محددة حتى `up_to_index` ويُنشئ لقطة حالة متسقة.
     pub fn compact_node_log(&mut self, node_id: NodeId, up_to_index: usize) -> bool {
         self.nodes
-            .get_mut(&node_id)
+            .get_mut(node_id)
             .is_some_and(|n| n.compact_log(up_to_index))
     }
 
     /// يفرض بدء انتخاب متزامن على مجموعة عقد (مفيد لاختبار التعافي من Split Vote حتميًا).
     pub fn trigger_simultaneous_elections(&mut self, candidates: &[NodeId]) {
         for &id in candidates {
-            if let Some(node) = self.nodes.get_mut(&id) {
+            if let Some(node) = self.nodes.get_mut(id) {
                 node.start_election(
                     &self.clock,
                     &mut self.rng,
@@ -160,7 +160,7 @@ impl SimCluster {
 
         let ready = self.network.pop_ready(now);
         for ev in ready {
-            if let Some(node) = self.nodes.get_mut(&ev.to) {
+            if let Some(node) = self.nodes.get_mut(ev.to) {
                 node.handle_rpc(
                     ev.from,
                     ev.rpc,
@@ -172,19 +172,16 @@ impl SimCluster {
             }
         }
 
-        let node_ids: Vec<NodeId> = self.nodes.keys().copied().collect();
-        for id in node_ids {
-            if let Some(node) = self.nodes.get_mut(&id) {
-                node.on_tick(
-                    &self.clock,
-                    &mut self.rng,
-                    &mut self.network,
-                    &mut self.trace,
-                );
-            }
+        for node in &mut self.nodes {
+            node.on_tick(
+                &self.clock,
+                &mut self.rng,
+                &mut self.network,
+                &mut self.trace,
+            );
         }
 
-        for node in self.nodes.values() {
+        for node in &self.nodes {
             for raft_idx in 1..=node.last_applied {
                 self.committed_in_term
                     .entry(raft_idx)
@@ -217,7 +214,7 @@ impl SimCluster {
     pub fn verify_invariants(&self) {
         // 1) Election Safety: قائد واحد على الأكثر في كل دورة
         let mut active_leaders: BTreeMap<u64, NodeId> = BTreeMap::new();
-        for node in self.nodes.values() {
+        for node in &self.nodes {
             if node.role == Role::Leader
                 && let Some(prev) = active_leaders.insert(node.current_term, node.id)
             {
@@ -229,11 +226,8 @@ impl SimCluster {
         }
 
         // 2) Log Matching (Offset-Aware): إذا تطابق (index, term) في عقدتين، تتطابق كل المداخل السابقة غير المضغوطة
-        let all_nodes: Vec<&RaftNode> = self.nodes.values().collect();
-        for i in 0..all_nodes.len() {
-            for j in (i + 1)..all_nodes.len() {
-                let a = all_nodes[i];
-                let b = all_nodes[j];
+        for (i, a) in self.nodes.iter().enumerate() {
+            for b in &self.nodes[(i + 1)..] {
                 let overlap_start = a.snapshot_index.max(b.snapshot_index) + 1;
                 let overlap_end = a.last_log_index().min(b.last_log_index());
                 if a.snapshot_index > 0 && a.snapshot_index == b.snapshot_index {
@@ -264,7 +258,7 @@ impl SimCluster {
 
         // 3) State Machine Safety & Log-to-Applied Consistency (Compacted + Uncompacted)
         let mut committed: BTreeMap<usize, &LogEntry> = BTreeMap::new();
-        for node in self.nodes.values() {
+        for node in &self.nodes {
             assert!(
                 node.snapshot_index <= node.last_applied,
                 "node {} snapshot_index {} exceeds last_applied {}",
@@ -374,7 +368,7 @@ impl SimCluster {
 
         // 5) Leader Completeness: كل مدخل مُلتزَم به في دورة يجب أن يكون حاضرًا في سجل كل قائد
         // يُنتخَب في دورة أعلى (أو في الدورة نفسها)، مع مراعاة المداخل المضغوطة داخل اللقطة.
-        for leader in self.nodes.values().filter(|n| n.role == Role::Leader) {
+        for leader in self.nodes.iter().filter(|n| n.role == Role::Leader) {
             for (&raft_idx, &entry) in &committed {
                 let commit_term = self
                     .committed_in_term
@@ -423,9 +417,9 @@ mod tests {
         cluster.verify_invariants();
 
         // محاكاة خلل اصطناعي: انتخاب قائد في دورة أعلى مع سجل فارغ يفتقد المدخل المُلتزَم به
-        let committed_term = cluster.nodes()[&initial_leader].current_term;
+        let committed_term = cluster.nodes()[initial_leader].current_term;
         let rogue_leader = (0..3).find(|&id| id != initial_leader).expect("peer");
-        let node = cluster.nodes.get_mut(&rogue_leader).expect("rogue node");
+        let node = cluster.nodes.get_mut(rogue_leader).expect("rogue node");
         node.role = Role::Leader;
         node.current_term = committed_term + 1;
         node.log.clear();
