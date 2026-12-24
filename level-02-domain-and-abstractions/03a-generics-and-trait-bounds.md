@@ -2,57 +2,25 @@
 
 التعميم (`Generics`) مع قيود السمات (`Trait Bounds`) يحقق **توزيعًا ساكنًا (Static Dispatch)** عبر **التخصيص الأحادي (Monomorphization)** — يولّد المترجم نسخة مخصصة لكل نوع ملموس بصفر تكلفة زمنية؛ وتجعل جمل `where` و `impl Trait` والسمات الفائقة (`Supertraits`) والتطبيقات الشاملة (`Blanket Impls`) الكود معبّرًا وقابلًا للتوسّع دون خرق تماسك المنظومة (`Coherence`).
 
-**خريطة الدرس:** نبدأ بتعريف سمة بدالة افتراضية ثم التطبيق الشامل وجملة `where` خطوةً بخطوة، ثم نفكّك قيود التعميم (`<T: Trait + Send>` و`::<T>`)، ونميّز بين `APIT` و`RPIT` (`+ use<..>` في Rust 2024)، ثم نشرح `Monomorphization` وقاعدة اليتيم بـ `Newtype` والسمات الفائقة، ونختم بسمات المكتبة القياسية المحورية (`From`/`Into`، `Default`، `Ord`/`PartialOrd`، و`Add`).
+**خريطة الدرس:** نبدأ من الصفر بتعريف السمة والدوال الافتراضية وقيود السمات (`<T: ...>` و `where`)، ثم التطبيقات الشاملة (`Blanket Impls`) قبل جمعها في **مثال عملي** متكامل، ثم نميّز بين `APIT` و `RPIT` (`+ use<..>` في Rust 2024) و `Monomorphization` وقاعدة اليتيم بـ `Newtype` والسمات الفائقة وسمات المكتبة القياسية.
 
-## مثال عملي: السمات بدالة افتراضية ثم التطبيق الشامل (`Blanket Impl`)
+## السمات والدوال الافتراضية وقيود `<T: ...>`
 
-### 1. تعريف سمة (`trait`) بدالة افتراضية وتطبيقها على نوعين
-
-**السمة (`trait`)** عقد يحدّد الدوال التي يجب على النوع توفيرها؛ ويمكنها تضمين **دالة افتراضية** (مثل `badge(&self)`) تعتمد على الدالة الإلزامية (`title(&self)`)، فيرثها `Alert` تلقائيًا بينما يخصّصها `Reading`:
+يمكن لأي سمة (`trait`) تقديم دالة افتراضية تعتمد على دوالها المطلوبة (مثل `badge(&self)` التي تستدعي `self.title()`). وعند كتابة دالة عامة `<T: Summarize>`، يتحقق المترجم من القيود **عند تعريف الدالة نفسها** وفق السمات المعلنة فقط:
 
 ```rust
 trait Summarize {
     fn title(&self) -> &str;
-    fn badge(&self) -> String { format!("[{}]", self.title()) }
+    fn badge(&self) -> String { format!("[{}]", self.title()) } // دالة افتراضية
 }
 
 struct Alert(&'static str);
-impl Summarize for Alert { fn title(&self) -> &str { self.0 } }
-
-struct Reading { label: &'static str, sample: u32 }
-impl Summarize for Reading {
-    fn title(&self) -> &str { self.label }
-    fn badge(&self) -> String { format!("[{}={}]", self.label, self.sample) }
+impl Summarize for Alert {
+    fn title(&self) -> &str { self.0 } // يرث badge() تلقائيًا
 }
 
 fn main() {
-    println!("{} | {}", Alert("disk_full").badge(), Reading { label: "cpu", sample: 92 }.badge());
-}
-```
-
-### 2. التطبيق الشامل (`Blanket Impl`) وجملة `where`
-
-يسمح **التطبيق الشامل (`impl<T: Summarize + Debug> AuditLog for T`)** بمنح سمة جديدة تلقائيًا لكل نوع يحقق قيودًا معيّنة؛ وتنقل جملة **`where`** القيود المركّبة لأسفل التوقيع ليظل رأس الدالة مقروءًا:
-
-```rust
-use std::fmt::Debug;
-
-trait Summarize { fn title(&self) -> &str; }
-#[derive(Debug)]
-struct Alert(&'static str);
-impl Summarize for Alert { fn title(&self) -> &str { self.0 } }
-
-trait AuditLog { fn log_line(&self) -> String; }
-impl<T: Summarize + Debug> AuditLog for T {
-    fn log_line(&self) -> String { format!("[{}] :: {:?}", self.title(), self) }
-}
-
-fn print_audit<T>(item: &T) where T: AuditLog + Summarize {
-    println!("title={} -> {}", item.title(), item.log_line());
-}
-
-fn main() {
-    print_audit(&Alert("disk_full"));
+    assert_eq!(Alert("disk_full").badge(), "[disk_full]");
 }
 ```
 
@@ -66,9 +34,50 @@ fn main() { inspect(&42); }
 
 **لماذا يفشل؟** بخلاف قوالب C++ (`templates`) التي لا تُفحص إلا عند الاستدعاء، يفحص مترجم Rust الدالة العامة **عند تعريفها وفق قيودها المعلنة فقط** لا وفق أنواع الاستدعاء؛ وبما أن `T` غير مقيّد بـ `Debug` يرفضه المترجم فورًا بالخطأ **`E0277`**. أضف `where T: std::fmt::Debug`.
 
+## التطبيقات الشاملة (`Blanket Impls`) وجملة `where`
+
+يُطبّق **التطبيق الشامل** (`impl<T: Summarize + Debug> AuditLog for T`) سمةً جديدةً تلقائيًا لكل نوع يحقق شروطًا محدّدة دون تكرار الكود لكل هيكل، وتنقل جملة **`where`** القيود المركّبة تحت رأس الدالة لإبقاء التوقيع مقروءًا.
+
+## مثال عملي: نظام تدقيق عام بـ `Summarize` و `Blanket Impl` و `where`
+
+الآن نجمع الدوال الافتراضية وتخصيصها مع التطبيق الشامل وجملة `where` في مثال متكامل:
+
+```rust
+use std::fmt::Debug;
+
+trait Summarize {
+    fn title(&self) -> &str;
+    fn badge(&self) -> String { format!("[{}]", self.title()) }
+}
+#[derive(Debug)]
+struct Alert(&'static str);
+impl Summarize for Alert { fn title(&self) -> &str { self.0 } }
+
+#[derive(Debug)]
+struct Reading { label: &'static str, sample: u32 }
+impl Summarize for Reading {
+    fn title(&self) -> &str { self.label }
+    fn badge(&self) -> String { format!("[{}={}]", self.label, self.sample) }
+}
+
+trait AuditLog { fn log_line(&self) -> String; }
+impl<T: Summarize + Debug> AuditLog for T {
+    fn log_line(&self) -> String { format!("{} :: {:?}", self.badge(), self) }
+}
+
+fn print_audit<T>(item: &T) where T: AuditLog + Summarize {
+    println!("title={} -> {}", item.title(), item.log_line());
+}
+
+fn main() {
+    print_audit(&Alert("disk_full"));
+    print_audit(&Reading { label: "cpu", sample: 92 });
+}
+```
+
 ---
 
-## قيود التعميم المتقدمة (`+`، `where`، و `Turbofish`)
+## تفكيك صياغة التعميم في Rust من المبادئ الأولى
 
 ### 1. القيود المركّبة `<T: Trait + Send>` وجملة `where`
 

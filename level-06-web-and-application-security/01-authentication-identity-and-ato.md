@@ -2,7 +2,7 @@
 
 المصادقة الآمنة ليست «فحص كلمة مرور» فحسب، بل هي **آلة حالة حتمية (Deterministic State Machine)** تثبت هوية الكيان عبر حدود الثقة (`JWT`، `SAML`، `OAuth/OIDC`، `MFA`، وتطبيع البريد الإلكتروني)؛ وأي ثغرة تسمح بتجاوز انتقال حالة واحد — مثل قبول `alg: none` في JWT أو تخطّي خطوة MFA أو خلط البريد الإلكتروني عند إعادة التسجيل — تفتح باب **الاستيلاء الكامل على الحساب (`Account Takeover / ATO`)**.
 
-**خريطة الدرس:** نبدأ بتطبيع معرّف الموضوع الموحَّد `CanonicalSubjectId` (بصيغة `issuer#subject` لمزوّدي `OIDC/SAML`) ثم خط أنابيب مصادقة بـ **`Typestate`** يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
+**خريطة الدرس:** نبدأ بثوابت تطبيع الهوية الموحَّدة ولماذا تفشل المقارنة الساذجة للنصوص، ثم نطبّق ذلك في المثال العملي عبر `CanonicalSubjectId` وخط أنابيب `Typestate` يمنع تخطّي `MFA` وقت الترجمة، ثم نفكّك الهجوم والكشف والدفاع لكل فئة: تجاوز التسجيل، ثغرات `JWT` و`SAML`/`Okta`، `Pre-Hijacking`، تسريب `OAuth/OIDC`، التخمين، وتثبيت الجلسة.
 
 > **حدود الملكية المعمارية في الدورة:** يركّز هذا الدرس على **ثغرات المصادقة والهوية والاستيلاء على الحسابات (`OWASP`/`ATO`)** (`CanonicalSubjectId`، حارس `Typestate` لـ `MFA`، فحص ترويسات `JWT` ضد `alg: none` و`kid` و`jku`/`x5u`، وتقييد التخمين).
 
@@ -11,9 +11,34 @@
 - **الحزمة المرجعية:** راجع [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) و[`src/auth/email.rs`](../examples/level-06-web-security/src/auth/email.rs) في [`level-06-web-security`](../examples/level-06-web-security/)؛ تفوّض الأولى `SafeJwtHeader` و`Hs256Key` إلى [`token-primitives`](../examples/token-primitives/) و`HttpsUrl` إلى [`authority-primitives`](../examples/authority-primitives/)، بينما تفوّض `CanonicalEmail` فحص DNS إلى `is_valid_dns_name` بتخصيص كومة واحد فقط.
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 1–3 (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
+## لماذا تفشل المقارنة الساذجة لمعرّفات الهوية؟ (ثوابت التطبيع قبل البناء)
+
+قبل كتابة نوع التحقق الكامل، افهم قاعدتين تمنعان خلط الهويات وثغرات **`Pre-Hijacking`** في أنظمة `OIDC`/`SAML`:
+
+- **رفض `Unicode` الخفي وأحرف التحكم قبل المطابقة:** تمرير `\u{200B}` (مسافة بعرض صفر) أو `\r\n` أو مسافات داخلية يخلق تباينًا بين ما يراه مزوّد الهوية وما تخزّنه قاعدة البيانات؛ لذلك نفرض `is_ascii()` ونرفض `is_ascii_control()` و`is_ascii_whitespace()`.
+- **مفتاح مركّب `issuer#subject` (`OIDC Core §5.7`):** معرّف `sub` وحده غير فريد عالميًا وقد يتكرر بين مزوّدَين؛ لذلك ندمجه مع `issuer` بعد توحيد `issuer` إلى أحرف صغيرة (بحد `128` بايتًا ورفض `..`) بينما يبقى `subject` **حساسًا لحالة الأحرف** (بحد `192` بايتًا).
+
+فيما يلي نواة الفحص في 6 أسطر قبل تغليفها داخل `CanonicalSubjectId`:
+
+```rust
+fn split_subject(raw: &str) -> Result<(String, &str), &'static str> {
+    let s = raw.trim();
+    if !s.is_ascii() || s.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return Err("invalid chars");
+    }
+    let (iss, sub) = s.split_once('#').ok_or("missing #")?;
+    Ok((iss.trim_end_matches('/').to_ascii_lowercase(), sub))
+}
+
+fn main() {
+    assert_eq!(split_subject(" IdP.Example/#Usr_1 "), Ok(("idp.example".into(), "Usr_1")));
+    assert!(split_subject("idp.example#usr\u{200B}1").is_err());
+}
+```
+
 ## مثال عملي: تطبيع معرّف الهوية الموحَّد وخط أنابيب مصادقة `MFA` بـ `Typestate`
 
-نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا تطبيع معرّف الموضوع الموحَّد (`CanonicalSubjectId` بصيغة `issuer#subject` لمزوّدي `OIDC/SAML`) لمنع خلط الهويات وثغرات `Pre-Hijacking`، ثم آلة حالة الجلسة المختومة (`ElevatedSession<Tier>`) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
+نفصل الدفاعين الأساسيين إلى خطوتين متدرجتين: أولًا بناء **`CanonicalSubjectId`** الكامل بجميع حدود الطول وصلاحية المحارف، ثم آلة حالة الجلسة المختومة (**`ElevatedSession<Tier>`**) لمنع تجاوز `MFA` وتثبيت الجلسة (`Session Fixation`).
 
 ### 1) تطبيع معرّف الموضوع الموحَّد (`CanonicalSubjectId` بصيغة `issuer#subject`) ضد خلط الهويات و`Pre-Hijacking`
 
@@ -79,10 +104,7 @@ fn main() {
 
 ### 2) آلة حالة الجلسة ثلاثية المراحل (`GuestTier` ← `PrimaryTier` ← `StepUpTier`)
 
-**ثوابت تطبيع الهوية قبل بناء آلة حالة الجلسة:**
-- **لماذا نرفض `Unicode` الخفي وأحرف التحكم قبل المطابقة؟** تمرير `\u{200B}` أو `\r\n` أو مسافات داخلية يخلق تباينًا بين مزوّد الهوية وقاعدة البيانات ويفتح ثغرة `Pre-Hijacking`.
-- **فصل `issuer` عن `subject` وحدود الطول (`OIDC Core §5.7`):** توحيد `issuer` إلى أحرف صغيرة (بحد `128` بايتًا ورفض `..`) مع إبقاء `subject` حساسًا لحالة الأحرف (بحد `192` بايتًا) يمنح مفتاح هوية حتميًا يمنع تصادم مستخدمين من مزوّدَي هوية مختلفين.
-- **الانتقال ثلاثي المراحل عبر سمات التدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`):** بدل قبول قيمة `bool` خام أو البدء بحالة مصادَق عليها مسبقًا، تبدأ الجلسة دائمًا في `ElevatedSession<GuestTier>`، ثم تُرقّى إلى `PrimaryTier` فقط عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)`، ثم إلى `StepUpTier` فقط عبر `elevate(self, code, &impl StepUpVerifier)` مع استهلاك `self` بالقيمة وتدوير `token` لمنع `Session Fixation`:
+بدل قبول قيمة `bool` خام أو البدء بحالة مصادَق عليها مسبقًا، تبدأ الجلسة دائمًا في `ElevatedSession<GuestTier>`، ثم تُرقّى إلى `PrimaryTier` فقط عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)`، ثم إلى `StepUpTier` فقط عبر `elevate(self, code, &impl StepUpVerifier)` مع استهلاك `self` بالقيمة وتدوير `token` لمنع `Session Fixation`:
 
 ```text
   step_up::ElevatedSession::start(token)
@@ -97,6 +119,17 @@ fn main() {
          v
   [ElevatedSession<StepUpTier>]   ----->  rotate_signing_key(&ElevatedSession<StepUpTier>, ...)  [OK]
 ```
+
+### لبنات صياغة Rust الأمنية (`mod sealed`، `PhantomData`، و `ct_eq`)
+
+يبني نظام أنواع Rust حواجز المصادقة وحماية الأسرار بأربع بدائيات معيارية خالصة (`0` بايت إضافية في الذاكرة) تغنيك عن مراجعة أي مستوى آخر لفهم الكود التالي ومختبر `ex-06-web-security`:
+
+| التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
+| --- | --- | --- |
+| `mod sealed { pub trait Sealed {} }` | يختم `TrustTier` و`PrimaryFactorVerifier` و`StepUpVerifier` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية تزوير حالة `FakeStepUp` أو مدقّق وهمي يُعيد `true` دائمًا لتجاوز `MFA` |
+| `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
+| `PhantomData<fn() -> Tier>` | يربط النوع `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
+| `ct_eq` + `std::hint::black_box` | مقارنة ثابتة الزمن تمنع المترجم من الخروج المبكر (`short-circuit`) وتسريب طول البادئة المطابقة بالتوقيت | مقارنة `==` العادية تتوقف عند أول بايت مختلف وتفتح ثغرة `Timing Side-Channel` (في الإنتاج استخدم `subtle::ConstantTimeEq`) |
 
 يُجسّد الكود التالي آلة الحالة ثلاثية المراحل نفسها عبر بوابات سمات تدقيق (`PrimaryFactorVerifier` و `StepUpVerifier`) ووحدة مغلقة `mod sealed`:
 
@@ -190,16 +223,9 @@ fn main() {
 }
 ```
 
-### تفكيك صياغة Rust الأمنية من المبادئ الأولى (تمهيد مستقل بلا اعتماد على مستويات أخرى)
+### حجب الأسرار في السجلات عبر `Redacted<T>` (`fmt::Debug` و `fmt::Display`)
 
-يبني نظام أنواع Rust حواجز المصادقة وحماية الأسرار بأربع بدائيات معيارية خالصة (`0` بايت إضافية في الذاكرة) تغنيك عن مراجعة أي مستوى آخر لفهم مختبر `ex-06-web-security`:
-
-| التركيب في Rust | الدور الأمني المباشر | لماذا يفشل البديل الساذج؟ |
-| --- | --- | --- |
-| `mod sealed { pub trait Sealed {} }` | يختم `TrustTier` و`PrimaryFactorVerifier` و`StepUpVerifier` داخل وحدة `step_up` فقط | بلا وحدة خاصة، يمكن لشيفرة خارجية تزوير حالة `FakeStepUp` أو مدقّق وهمي يُعيد `true` دائمًا لتجاوز `MFA` |
-| `pub struct StepUpTier(());` | علامة حالة بحجم `0` بايت بحقل خاص `()` يمنع إنشاءها خارج الوحدة | كتابة `pub struct StepUpTier;` تسمح لأي مستدعٍ ببناء القيمة مباشرةً وتخطّي البوابة |
-| `PhantomData<fn() -> Tier>` | يربط النوع `ElevatedSession<Tier>` بالحالة دون امتلاك قيمة من `Tier` | `PhantomData<Tier>` يزعم ملكية `Tier` وقد يورّث قيود `Drop` و`Send`/`Sync` بلا داعٍ |
-| `fmt::Debug` و `fmt::Display` على `Redacted<T>` | يطبعان `"[REDACTED]"` دائمًا لحجب الأسرار في السجلات ورسائل الخطأ | `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و`panic!` |
+لأن `#[derive(Debug)]` يسرّب مفاتيح API وكلمات المرور تلقائيًا إلى `tracing` و `panic!`، نغلف كل سرّ داخل هيكل `Redacted<T>` يطبع `"[REDACTED]"` دائمًا في `fmt::Debug` و `fmt::Display`:
 
 - **استهلاك `self` بالقيمة وبوابات السمات (`PrimaryFactorVerifier` و `StepUpVerifier`):** الانتقال من `ElevatedSession<GuestTier>` عبر `pass_primary(self, secret, &impl PrimaryFactorVerifier)` ثم `elevate(self, code, &impl StepUpVerifier)` يمنع تزوير الترقية بقيمة `bool` خام ويدمّر الجلسة السابقة فورًا مع تدوير `token` (`rot-*`)؛ وهو العلاج الجذري لثغرة **Session Fixation**.
 - **متى ينكشف السرّ في `Redacted<T>`؟** عبر دالة صريحة واحدة فقط مثل `reveal(&self) -> &T` (بعد تغليفه بـ `Redacted::wrap`) تُراجَع بسهولة في التدقيق الأمني، بينما يحجب التنفيذ اليدوي لسمتَي `fmt::Debug` و`fmt::Display` أي طباعة عرضية عبر `f.write_str("[REDACTED]")`.

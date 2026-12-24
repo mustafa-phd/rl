@@ -2,16 +2,79 @@
 
 تسمح Rust باستبدال مخصّص الذاكرة عبر **`GlobalAlloc`** وتهيئة الذاكرة غير المهيأة بأمان عبر **`MaybeUninit<T>`** دون قراءة بايتات عشوائية، وتوفّر أداة **Miri** (مفسّر Rust الوسيط) لاكتشاف السلوك غير المعرّف (UB) وانتهاكات الترادف وتسريب الذاكرة آليًا.
 
-**خريطة الدرس:** نبدأ بتفكيك بدائيات التخصيص اليدوي (`Layout`، `alloc`/`dealloc`، `handle_alloc_error`، و`ptr.write`) قبل المثال العملي، ثم نقارن `ptr::write` بـ `*ptr = v` ودور **Miri**، ونشرح استعادة `Send`/`Sync` على `NonNull<T>`، ونختم بحارس التفكيك `StageGuard` وفحص الإسقاط (`dropck`).
+**خريطة الدرس:** نبدأ بالفرق الجوهري بين `ptr::write` و`*ptr = v` ودور **Miri** وخيارات `MIRIFLAGS`، ثم نبني تدريجيًا من سالب المطلق تهيئة `MaybeUninit<T>` والتخصيص اليدوي بـ `Layout` حتى المثال العملي الجامع، ونختم باستعادة `Send`/`Sync` وحارس التفكيك `StageGuard` وفحص الإسقاط (`dropck`).
 
-## تفكيك صياغة التخصيص اليدوي والذاكرة غير المهيّأة (من المبادئ الأولى)
+## مقارنة: `ptr::write` مقابل `*ptr = v` ودور Miri
 
-قبل التخصيص المباشر على الكومة، اربط هذه البدائيات الأربع بدلالتها الدقيقة في `std::alloc` و`std::mem`:
+قبل لمس الذاكرة غير المهيّأة أو المخصّص العام، افهم لماذا تفشل الكتابة الاعتيادية `*ptr = val` على ذاكرة جديدة:
 
-- **`[const { MaybeUninit::uninit() }; N]`:** تُنشئ كتلة `const { ... }` المضمّنة مصفوفةً من خانات غير مهيّأة دون اشتراط `Copy`، ونملأها بـ `slot.write(val)` قبل تحويلها عبر `unsafe { slot.assume_init() }`.
-- **`Layout::new::<T>()` مع `alloc(layout)` و `dealloc(ptr, layout)`:** يصف `Layout` الحجم والمحاذاة المطلوبين للنوع `T` (ويُشترط حجم غير صفري عند `alloc`)؛ ويجب تمرير **نفس `Layout` تمامًا** إلى `dealloc` وإلا وقع UB.
-- **`handle_alloc_error(layout)`:** عند عودة `alloc` بمؤشّر `null` (نفاد الذاكرة)، نستدعي `handle_alloc_error` بدل `panic!` لأن تنسيق رسالة الذعر قد يحاول التخصيص مجددًا!
-- **`ptr.write(val)` و `ptr.read()`:** تكتب `ptr.write` في ذاكرة غير مهيّأة دون إسقاط محتواها القديم (بخلاف `*ptr = val`)، وتنسخ `ptr.read` القيمة الثنائية المهيّأة خارج العنوان دون مسحها.
+| العملية | السلوك الحقيقي | متى تختارها؟ |
+| --- | --- | --- |
+| **`*ptr = val`** | يُشغّل **`drop()` على القيمة القديمة** في `*ptr` ثم يكتب `val` | فقط عندما يكون `*ptr` مهيأً مسبقًا |
+| **`ptr.write(val)`** | يكتب `val` مباشرةً **دون استدعاء `drop` للقديم** | **إجباري** عند الكتابة في ذاكرة جديدة غير مهيأة |
+| **`#[global_allocator]`** | يستبدل مخصّص النظام (`System`) بـ `GlobalAlloc` (مثل `jemalloc`/`mimalloc`/مخصّص تتبع) | أنظمة منخفضة الكمون أو بيئات `no_std` |
+
+- **التحقق بـ Miri وخيارات `MIRIFLAGS` العملية:**
+  ```bash
+  rustup +nightly component add miri
+  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
+  ```
+  يكتشف Miri فورًا: Use-after-free، Out-of-bounds، القراءة من ذاكرة غير مهيأة، عدم المحاذاة، انتهاكات Stacked/Tree Borrows، سباقات البيانات، وتسريب الذاكرة (`dealloc` مفقود أو `Layout` غير مطابق). ولرفع صرامة التدقيق في كود الأنظمة، مرّر خيارات **`MIRIFLAGS`**:
+
+  | خيار `MIRIFLAGS` | ماذا يفحص؟ | متى تستخدمه؟ |
+  | --- | --- | --- |
+  | **`-Zmiri-tree-borrows`** | يبدّل نموذج الترادف من Stacked Borrows (الافتراضي في Miri) إلى **Tree Borrows** بوصفه **نموذجًا تجريبيًا اختياريًا (`experimental opt-in`)** | اختبار توافق كود `unsafe` مع نموذج الترادف التجريبي الأحدث بجانب التشغيل الافتراضي |
+  | **`-Zmiri-strict-provenance`** | يمنع تحويل الأعداد الصحيحة إلى مؤشرات (`as *const T` و`with_exposed_provenance`) | فرض واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`) في كل المؤشرات الموسومة |
+  | **`-Zmiri-symbolic-alignment-check`** | يفحص محاذاة المؤشرات **رمزيًا** بناءً على محاذاة التخصيص نفسه بدل العنوان العددي المصادف في الذاكرة | كشف أخطاء محاذاة خفية قد تصدف نجاحها عدديًا على عنوان محاذى بالصدفة |
+  | **`-Zmiri-preemption-rate=<0.0..=1.0>`** | يزيد وتيرة تبديل الخيوط العشوائي أثناء التنفيذ (مثل `0.5`) | زيادة فرص كشف سباقات البيانات وأخطاء ترتيب الذاكرة الذرّية في كود التزامن `unsafe` |
+  | **`-Zmiri-disable-isolation`** | يعطّل العزل الافتراضي في Miri ليسمح بالوصول المؤقت لنظام الملفات أو الساعة الحقيقية أو متغيرات البيئة | اختبارات تحتاج I/O أو وقتًا حقيقيًا (مع تذكّر أنه يكسر حتمية الاختبار) |
+
+- **تطبيق عملي جاهز في المستودع:**
+  - **مخصّص `GlobalAlloc`:** جرّب [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs).
+  - **وحدات Miri:** [`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs)، [`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs)، [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs)، [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)، [`pinned.rs`](../examples/level-07-unsafe-miri/src/pinned.rs)، و[`ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs):
+  ```bash
+  cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
+  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib
+  MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
+  MIRIFLAGS="-Zmiri-preemption-rate=0.5" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
+  ```
+
+## البناء المتدرّج من سالب المطلق: `MaybeUninit<T>` والتخصيص اليدوي بـ `Layout`
+
+الآن نبني اللبنتين الأساسيتين — تهيئة خانة غير مهيّأة، ثم وصف وتخصيص كتلة على الكومة — بأصغر مثال لكل منهما.
+
+### الخطوة 1: تهيئة خانة واحدة عبر `MaybeUninit<T>`
+
+يحجز **`MaybeUninit::uninit()`** مساحة بحجم ومحاذاة `T` دون كتابة أي بايتات ودون تشغيل `Drop`. نملأها بأمان عبر **`slot.write(val)`**، وفقط بعد التأكّد من اكتمال التهيئة نستخرج القيمة عبر **`unsafe { slot.assume_init() }`** (ولمصوفة كاملة نستخدم كتلة `const { ... }` المضمّنة: `[const { MaybeUninit::uninit() }; N]` دون اشتراط `Copy`):
+
+```rust
+use std::mem::MaybeUninit;
+
+fn main() {
+    let mut slot: MaybeUninit<u32> = MaybeUninit::uninit();
+    slot.write(42);
+    // SAFETY: كتبنا قيمة `u32` صالحة في `slot` في السطر السابق مباشرة.
+    let val = unsafe { slot.assume_init() };
+    assert_eq!(val, 42);
+}
+```
+
+بذلك نتجنب أي تهيئة مزدوجة مع بقاء نوع `MaybeUninit<u32>` حاجزًا يمنع القراءة العرضية قبل الكتابة.
+
+### الخطوة 2: وصف الحجم والمحاذاة بـ `Layout` والتخصيص اليدوي
+
+عندما تطلب ذاكرة مباشرة من المخصّص العام عبر **`alloc(layout)`**، يجب وصف الحجم والمحاذاة بدقة باستخدام **`Layout::new::<T>()`** (مع اشتراط حجم غير صفري). وإذا عادت `alloc` بـ `null` عند نفاد الذاكرة نستدعي **`handle_alloc_error(layout)`** بدل `panic!` لأن تنسيق رسالة الذعر قد يطلب تخصيصًا جديدًا؛ وعند التحرير نمرّر **نفس `Layout` بالضبط** إلى `dealloc(ptr, layout)`:
+
+```rust
+use std::alloc::Layout;
+
+fn main() {
+    let layout = Layout::new::<u64>();
+    assert_eq!((layout.size(), layout.align()), (8, 8));
+}
+```
+
+الآن نجمع `MaybeUninit` و`Layout` مع `alloc`/`ptr.write`/`ptr.read`/`dealloc` في المثال العملي الكامل.
 
 ## مثال عملي
 
@@ -65,39 +128,6 @@ fn main() {
 ```
 
 **لماذا يفشل؟** `MaybeUninit<T>` يغلّف القيمة لحمايتك من قراءة ذاكرة غير مهيأة (وهو **UB فوري** حتى لـ `u8` أو `bool`) ويمنع تشغيل `Drop` تلقائيًا على ذاكرة غير مهيأة.
-
-## مقارنة: `ptr::write` مقابل `*ptr = v` ودور Miri
-
-| العملية | السلوك الحقيقي | متى تختارها؟ |
-| --- | --- | --- |
-| **`*ptr = val`** | يُشغّل **`drop()` على القيمة القديمة** في `*ptr` ثم يكتب `val` | فقط عندما يكون `*ptr` مهيأً مسبقًا |
-| **`ptr.write(val)`** | يكتب `val` مباشرةً **دون استدعاء `drop` للقديم** | **إجباري** عند الكتابة في ذاكرة جديدة غير مهيأة |
-| **`#[global_allocator]`** | يستبدل مخصّص النظام (`System`) بـ `GlobalAlloc` (مثل `jemalloc`/`mimalloc`/مخصّص تتبع) | أنظمة منخفضة الكمون أو بيئات `no_std` |
-
-- **التحقق بـ Miri وخيارات `MIRIFLAGS` العملية:**
-  ```bash
-  rustup +nightly component add miri
-  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
-  ```
-  يكتشف Miri فورًا: Use-after-free، Out-of-bounds، القراءة من ذاكرة غير مهيأة، عدم المحاذاة، انتهاكات Stacked/Tree Borrows، سباقات البيانات، وتسريب الذاكرة (`dealloc` مفقود أو `Layout` غير مطابق). ولرفع صرامة التدقيق في كود الأنظمة، مرّر خيارات **`MIRIFLAGS`**:
-
-  | خيار `MIRIFLAGS` | ماذا يفحص؟ | متى تستخدمه؟ |
-  | --- | --- | --- |
-  | **`-Zmiri-tree-borrows`** | يبدّل نموذج الترادف من Stacked Borrows (الافتراضي في Miri) إلى **Tree Borrows** بوصفه **نموذجًا تجريبيًا اختياريًا (`experimental opt-in`)** | اختبار توافق كود `unsafe` مع نموذج الترادف التجريبي الأحدث بجانب التشغيل الافتراضي |
-  | **`-Zmiri-strict-provenance`** | يمنع تحويل الأعداد الصحيحة إلى مؤشرات (`as *const T` و`with_exposed_provenance`) | فرض واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`) في كل المؤشرات الموسومة |
-  | **`-Zmiri-symbolic-alignment-check`** | يفحص محاذاة المؤشرات **رمزيًا** بناءً على محاذاة التخصيص نفسه بدل العنوان العددي المصادف في الذاكرة | كشف أخطاء محاذاة خفية قد تصدف نجاحها عدديًا على عنوان محاذى بالصدفة |
-  | **`-Zmiri-preemption-rate=<0.0..=1.0>`** | يزيد وتيرة تبديل الخيوط العشوائي أثناء التنفيذ (مثل `0.5`) | زيادة فرص كشف سباقات البيانات وأخطاء ترتيب الذاكرة الذرّية في كود التزامن `unsafe` |
-  | **`-Zmiri-disable-isolation`** | يعطّل العزل الافتراضي في Miri ليسمح بالوصول المؤقت لنظام الملفات أو الساعة الحقيقية أو متغيرات البيئة | اختبارات تحتاج I/O أو وقتًا حقيقيًا (مع تذكّر أنه يكسر حتمية الاختبار) |
-
-- **تطبيق عملي جاهز في المستودع:**
-  - **مخصّص `GlobalAlloc`:** جرّب [`counting_allocator.rs`](../examples/level-07-unsafe-miri/examples/counting_allocator.rs).
-  - **وحدات Miri:** [`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs)، [`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs)، [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs)، [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)، [`pinned.rs`](../examples/level-07-unsafe-miri/src/pinned.rs)، و[`ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs):
-  ```bash
-  cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
-  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib
-  MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
-  MIRIFLAGS="-Zmiri-preemption-rate=0.5" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
-  ```
 
 ## استعادة `Send` و `Sync` يدويًا على أغلفة `NonNull<T>` المالكة (مثل `RawBox<T>`)
 

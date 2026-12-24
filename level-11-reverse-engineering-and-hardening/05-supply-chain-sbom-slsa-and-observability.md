@@ -91,7 +91,26 @@
 - **حدود الوحدة الخاصة و`mod sealed` و `E0423`:** وضع حقول `ReleaseBundle` الخاصة داخل `mod release_gate` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct SignedBundle(())`) يمنع أي شيفرة خارجية من اصطناع `SignedBundle(())` (**`E0423`**) أو بناء `ReleaseBundle<SignedBundle>` مباشرةً، كما تمنع `BundleState: sealed::Sealed` حقن حالات مزوّرة.
 
 ### صياغة الـ Turbofish: `ReleaseBundle::<DraftBundle>::new(...)`
-- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = DraftBundle` صراحةً عند استدعاء الباني `ReleaseBundle::<DraftBundle>::new(...)`.
+- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = DraftBundle` صراحةً عند استدعاء الباني `ReleaseBundle::<DraftBundle>::new(...)`:
+
+```rust
+// typestate-lint: allow — عرض مصغّر لصياغة PhantomData و Turbofish قبل التغليف الكامل بـ mod sealed أدناه
+use std::marker::PhantomData;
+
+struct Draft;
+struct Verified;
+struct Gate<S> { _state: PhantomData<fn() -> S> }
+
+impl Gate<Draft> {
+    fn new() -> Self { Self { _state: PhantomData } }
+    fn verify(self) -> Gate<Verified> { Gate { _state: PhantomData } }
+}
+
+fn main() {
+    let g = Gate::<Draft>::new().verify(); // انتقال استهلاكي بصفر بايت إضافي
+    assert_eq!(std::mem::size_of_val(&g), 0);
+}
+```
 
 ### ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
 - **`#[instrument(...)]`:** ماكرو إجرائي من حزمة `tracing` يولّد تلقائيًا مقطع (`Span`) يدخل عند بداية الدالة ويخرج عند نهايتها، ويسجّل معاملات الدالة افتراضيًا كحقول مهيكلة تُصدَّر إلى `OTLP`.

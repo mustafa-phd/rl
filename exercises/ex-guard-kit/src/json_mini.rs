@@ -1,0 +1,295 @@
+//! محلّل ومُخرِج JSON خفيف بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`.
+//!
+//! يُستخدم داخل أداة `ex-guard-audit` لقراءة حزم الأوامر الدُفعية عبر `stdin`
+//! وإخراج نتائج التدقيق والاستعلام البنيوي بصيغة JSON حتمية.
+
+use std::fmt::Write as _;
+
+/// قيمة JSON مصغّرة كافية لقراءة حزم الإدخال الدُفعية.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(i64),
+    Str(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
+impl JsonValue {
+    /// يعيد القيمة المرتبطة بمفتاح داخل كائن JSON إن وُجد.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        if let JsonValue::Object(entries) = self {
+            entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        } else {
+            None
+        }
+    }
+
+    /// يعيد مرجعًا نصيًا إن كانت القيمة سلسلة.
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        if let JsonValue::Str(s) = self {
+            Some(s.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// يعيد قيمة منطقية إن كانت القيمة `bool`.
+    #[must_use]
+    pub fn as_bool(&self) -> Option<bool> {
+        if let JsonValue::Bool(b) = self {
+            Some(*b)
+        } else {
+            None
+        }
+    }
+
+    /// يعيد شريحة العناصر إن كانت القيمة مصفوفة.
+    #[must_use]
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
+        if let JsonValue::Array(items) = self {
+            Some(items.as_slice())
+        } else {
+            None
+        }
+    }
+}
+
+/// يحلّل نص JSON إلى [`JsonValue`].
+pub fn parse_json(input: &str) -> Result<JsonValue, String> {
+    let mut parser = Parser {
+        input,
+        bytes: input.as_bytes(),
+        pos: 0,
+    };
+    let val = parser.parse_value(0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!("trailing bytes in JSON at byte {}", parser.pos));
+    }
+    Ok(val)
+}
+
+/// يُلحق سلسلة مُهرَّبة بصيغة JSON داخل المخزن المؤقت `out`.
+pub fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+const MAX_JSON_DEPTH: usize = 64;
+
+struct Parser<'a> {
+    input: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
+        if depth > MAX_JSON_DEPTH {
+            return Err("JSON nesting depth exceeded".to_owned());
+        }
+        self.skip_ws();
+        let b = self
+            .peek()
+            .ok_or_else(|| "unexpected end of JSON".to_owned())?;
+        match b {
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            b'"' => self.parse_string().map(JsonValue::Str),
+            b't' => self.expect_lit(b"true", JsonValue::Bool(true)),
+            b'f' => self.expect_lit(b"false", JsonValue::Bool(false)),
+            b'n' => self.expect_lit(b"null", JsonValue::Null),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            other => Err(format!(
+                "unexpected byte 0x{other:02x} in JSON at byte {}",
+                self.pos
+            )),
+        }
+    }
+
+    fn expect_lit(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue, String> {
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            Ok(val)
+        } else {
+            Err(format!("invalid JSON literal at byte {}", self.pos))
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<JsonValue, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        while let Some(b'0'..=b'9') = self.peek() {
+            self.pos += 1;
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| "invalid UTF-8 in number".to_owned())?;
+        s.parse::<i64>()
+            .map(JsonValue::Number)
+            .map_err(|e| format!("invalid JSON integer `{s}`: {e}"))
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err(format!("expected '\"' at byte {}", self.pos));
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = self
+                    .peek()
+                    .ok_or_else(|| "unterminated JSON escape".to_owned())?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\x08'),
+                    b'f' => out.push('\x0c'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code_unit = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code_unit) {
+                            if !self.bytes[self.pos..].starts_with(b"\\u") {
+                                return Err("unpaired high surrogate in JSON string".to_owned());
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid low surrogate in JSON string".to_owned());
+                            }
+                            let cp = 0x10000
+                                + (((u32::from(code_unit) - 0xD800) << 10)
+                                    | (u32::from(low) - 0xDC00));
+                            let ch = char::from_u32(cp)
+                                .ok_or_else(|| "invalid Unicode scalar".to_owned())?;
+                            out.push(ch);
+                        } else {
+                            let ch = char::from_u32(u32::from(code_unit))
+                                .ok_or_else(|| "invalid Unicode scalar".to_owned())?;
+                            out.push(ch);
+                        }
+                    }
+                    other => {
+                        return Err(format!("unknown JSON escape `\\x{other:02x}`"));
+                    }
+                }
+            } else {
+                let start = self.pos;
+                while self.pos < self.bytes.len() {
+                    let b = self.bytes[self.pos];
+                    if b == b'"' || b == b'\\' {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                out.push_str(&self.input[start..self.pos]);
+            }
+        }
+        Err("unterminated JSON string".to_owned())
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err("truncated \\uXXXX escape".to_owned());
+        }
+        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+            .map_err(|_| "invalid UTF-8 in \\uXXXX".to_owned())?;
+        self.pos += 4;
+        u16::from_str_radix(s, 16).map_err(|e| format!("invalid hex escape `{s}`: {e}"))
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, String> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonValue::Array(items));
+        }
+        loop {
+            items.push(self.parse_value(depth)?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Array(items));
+                }
+                _ => return Err(format!("expected ',' or ']' at byte {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
+        self.pos += 1; // '{'
+        let mut entries = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonValue::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at byte {}", self.pos));
+            }
+            self.pos += 1;
+            let val = self.parse_value(depth)?;
+            entries.push((key, val));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Object(entries));
+                }
+                _ => return Err(format!("expected ',' or '}}' at byte {}", self.pos)),
+            }
+        }
+    }
+}

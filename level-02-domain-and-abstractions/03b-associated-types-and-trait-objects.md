@@ -2,74 +2,25 @@
 
 استخدم **النوع المرتبط (`type Item;`)** عندما يملك كل نوع ناتجًا وحيدًا منطقيًا للسمة، واستخدم **المعامل العام (`Trait<T>`)** عندما يطبّق النوع السمة لعدة أهداف؛ ولا تنتقل من التوزيع الساكن إلى **`&dyn Trait`** عبر `vtable` إلا عند الحاجة لأنواع مختلطة وقت التشغيل.
 
-**خريطة الدرس:** نبدأ بالنوع المرتبط (`type Item`) ثم التوزيع الساكن مقابل `&dyn Trait` خطوةً بخطوة، ثم نحسم القرار بين `type Item` و`Trait<T>` مع الصيغة `<T as Trait>::Item`، ونشرح المؤشر السمين `dyn Trait` و`vtable` وتوقيع `Box<dyn Trait + Send + Sync + 'static>`، ونختم بقواعد `Dyn-Compatibility` (`E0038`).
-
-## مثال عملي: النوع المرتبط (`type Item`) ثم التوزيع الديناميكي (`&dyn Trait`)
-
-### 1. النوع المرتبط (`type Item`) لسمة لها ناتج وحيد لكل نوع
-
-عندما يملك كل نوع يطبّق السمة **نوع ناتج واحدًا محددًا** (مثل محلّل يعيد طول الحزمة `usize`)، نعرّف **`type Item;`** داخل السمة ونشير إليه بـ **`Self::Item`** حتى لا نُجبر المستدعي على تمرير معامل نوع إضافي في كل توقيع:
-
-```rust
-trait Parser {
-    type Item;
-    fn parse(&self, raw: &[u8]) -> Self::Item;
-}
-
-struct LenParser;
-impl Parser for LenParser {
-    type Item = usize;
-    fn parse(&self, raw: &[u8]) -> usize { raw.len() }
-}
-
-fn main() {
-    assert_eq!(LenParser.parse(b"rust"), 4);
-}
-```
-
-### 2. التوزيع الساكن (`<H: Hasher>`) مقابل التوزيع الديناميكي (`&[&dyn Hasher]`)
-
-في التوزيع الساكن (`hash_static<H: Hasher>`) يخصّص المترجم نسخة لكل نوع وقت الترجمة. أمّا عندما تحتاج إلى شريحة واحدة تجمع **أنواعًا مختلفة** تطبّق نفس السمة (`XorHash` و`SumHash` معًا)، نستخدم **`&dyn Hasher`** (مؤشر سمين يضم مؤشر البيانات ومؤشر جدول الدوال `vtable`):
-
-```rust
-trait Hasher { fn digest(&self, data: &[u8]) -> u64; }
-struct XorHash;
-impl Hasher for XorHash {
-    fn digest(&self, data: &[u8]) -> u64 { data.iter().fold(0u64, |a, &b| a ^ b as u64) }
-}
-struct SumHash;
-impl Hasher for SumHash {
-    fn digest(&self, data: &[u8]) -> u64 { data.iter().map(|&b| b as u64).sum() }
-}
-
-fn hash_static<H: Hasher>(h: &H, data: &[u8]) -> u64 { h.digest(data) }
-fn hash_all(list: &[&dyn Hasher], data: &[u8]) -> Vec<u64> {
-    list.iter().map(|h| h.digest(data)).collect()
-}
-
-fn main() {
-    let payload = b"rust";
-    println!("static={} | dyn={:?}", hash_static(&XorHash, payload), hash_all(&[&XorHash, &SumHash], payload));
-}
-```
-
-### خطأ قريب (Near-Miss)
-
-```rust
-trait Factory { fn create() -> Self; } // ❌ بدون &self → السمة غير متوافقة مع dyn
-fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatible
-fn main() {}
-```
-
-**لماذا يفشل؟** الاستدعاء عبر `dyn Trait` يمر بجدول `vtable` مرتبط بكائن حي (`&self`)؛ الدالة `create() -> Self` لا تملك مستقبلًا (`Receiver`) للوصول إلى الـ `vtable`، كما تعيد `Self` بحجم غير معروف وقت الترجمة، فيرفضها المترجم بالخطأ **`E0038`**.
-
----
+**خريطة الدرس:** نبدأ بحسم القرار بين `type Item` و`Trait<T>` مع مثال مصغّر والصيغة `<T as Trait>::Item`، ثم نشرح المؤشر السمين `dyn Trait` و`vtable`، ثم نجمع المفهومين في `## مثال عملي` موحّد مع خطأ قريب (`E0038`)، ثم نفكّك توقيع `Box<dyn Trait + Send + Sync + 'static>` وقواعد `Dyn-Compatibility`.
 
 ## الأنواع المرتبطة (`type Item`) مقابل معاملات السمات العامة (`Trait<T>`)
 
 القاعدة الذهبية من المبادئ الأولى:
 - **النوع المرتبط = «نوع إخراج» يحدّده النوع الملموس `Self` مرة واحدة فقط:** مثل `Iterator::Item` (مكرّر فوق `Vec<u8>` يعيد دائمًا `u8`) أو `TaskRepository::Key` في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/). لا يُجبر المستدعي على تكرار معامل نوع إضافي في كل توقيع دالة.
 - **المعامل العام = «نوع إدخال» يتيح تطبيقات متعددة للنوع نفسه:** مثل `From<u16>` و `From<u32>` على نفس النوع، أو `Add<Rhs>` لجمع متجه مع عدد أو مع متجه آخر.
+
+أصغر مثال يوضح «النوع المرتبط» كنوع إخراج وحيد يحدّده المُطبِّق:
+
+```rust
+trait Parser { type Item; fn parse(&self, raw: &[u8]) -> Self::Item; }
+struct LenParser;
+impl Parser for LenParser {
+    type Item = usize;
+    fn parse(&self, raw: &[u8]) -> usize { raw.len() }
+}
+fn main() { assert_eq!(LenParser.parse(b"rust"), 4); }
+```
 
 ### مصفوفة القرار السريع
 
@@ -141,6 +92,52 @@ fn main() {
          ▼ استدعاء مباشر + Inlining                            │            ▼ قراءة عنوان الدالة
   call XorHash::digest (ثابت وقت الترجمة)                      └──► call [vtable_ptr + 0x18](data_ptr)
 ```
+
+---
+
+## مثال عملي
+
+الآن نجمع النوع المرتبط (`Parser::Item`) والتوزيع الساكن (`<H: Hasher>`) والديناميكي (`&[&dyn Hasher]`) في مثال واحد قابل للتشغيل:
+
+```rust
+// 1) نوع مرتبط (Associated Type): لكل محلّل نوع ناتج واحد محدد
+trait Parser { type Item; fn parse(&self, raw: &[u8]) -> Self::Item; }
+struct LenParser;
+impl Parser for LenParser {
+    type Item = usize;
+    fn parse(&self, raw: &[u8]) -> usize { raw.len() }
+}
+
+// 2) Static Dispatch مقابل Dynamic Dispatch (&dyn Trait)
+trait Hasher { fn digest(&self, data: &[u8]) -> u64; }
+struct XorHash;
+impl Hasher for XorHash {
+    fn digest(&self, data: &[u8]) -> u64 { data.iter().fold(0u64, |a, &b| a ^ b as u64) }
+}
+struct SumHash;
+impl Hasher for SumHash {
+    fn digest(&self, data: &[u8]) -> u64 { data.iter().map(|&b| b as u64).sum() }
+}
+fn hash_static<H: Hasher>(h: &H, data: &[u8]) -> u64 { h.digest(data) }
+fn hash_all(list: &[&dyn Hasher], data: &[u8]) -> Vec<u64> {
+    list.iter().map(|h| h.digest(data)).collect()
+}
+fn main() {
+    let payload = b"rust";
+    println!("len={} | static={} | dyn={:?}",
+        LenParser.parse(payload), hash_static(&XorHash, payload), hash_all(&[&XorHash, &SumHash], payload));
+}
+```
+
+### خطأ قريب (Near-Miss)
+
+```rust
+trait Factory { fn create() -> Self; } // ❌ بدون &self → السمة غير متوافقة مع dyn
+fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatible
+fn main() {}
+```
+
+**لماذا يفشل؟** الاستدعاء عبر `dyn Trait` يمر بجدول `vtable` مرتبط بكائن حي (`&self`)؛ الدالة `create() -> Self` لا تملك مستقبلًا (`Receiver`) للوصول إلى الـ `vtable`، كما تعيد `Self` بحجم غير معروف وقت الترجمة، فيرفضها المترجم بالخطأ **`E0038`**.
 
 ---
 

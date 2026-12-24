@@ -2,18 +2,28 @@
 
 **Cargo Workspace** يجمع عدة حزم (Crates) مترابطة تحت ملف **`Cargo.lock` واحد** ومجلد `target/` مشترك، مما يوحّد إصدارات التبعيات، ويُسرّع البناء، ويفرض حدودًا واضحة بين المكتبات والتطبيقات عبر Feature Flags و Profiles ووراثة الإعدادات.
 
-**خريطة الدرس:** نبدأ بمثال تنظيم الحزمة و`Feature Flags`، ثم نقارن عناصر إدارة البناء في `Cargo`، ونفكّك مخاطر `build.rs` ووراثة `[workspace.lints]`، ونختم بمحلّل التبعيات `resolver = "3"` مقابل `resolver = "2"`.
+**خريطة الدرس:** نبدأ من الصفر بهرمية الرؤية وميزات `Cargo` (`pub(crate)` و `dep:serde` و `#[cfg]`) ثم نطبّقها في **مثال عملي**، ثم نقارن عناصر إدارة البناء ومخاطر `build.rs` ووراثة `[workspace.lints]`، ونختم بمحلّل التبعيات `resolver = "3"` مقابل `resolver = "2"`.
 
-## مثال عملي: تنظيم حزمة بحدود رؤية واضحة (`pub` و `pub(crate)`)
+## هرمية الرؤية وميزات `Cargo` (`pub(crate)`، `dep:serde`، و `include!`)
 
-في Rust، كل عنصر داخل وحدة (`mod`) **خاص افتراضيًا**. للتحكم الدقيق بواجهة المكتبة داخل Workspace، نستخدم هرمية الرؤية: **`pub`** للواجهة العامة الرسمية، و **`pub(crate)`** لكشف دالة لكل وحدات الحزمة الحالية فقط دون تسريبها لمستخدمي المكتبة خارجها (بينما يحصر **`pub(super)`** الرؤية في الوحدة الأب):
+قبل بناء مساحة عمل كاملة، ثبّت أربع قواعد تحكم حدود الرؤية والتجميع الشرطي في Rust:
+
+- **هرمية الرؤية `pub` / `pub(crate)` / `pub(super)` / خاص (افتراضي):** في Rust كل عنصر خاص بوحدته (`mod`) افتراضيًا؛ `pub(crate)` يكشف الدالة (`normalize_user`) لكل وحدات الحزمة الحالية فقط دون تسريبها للواجهة العامة (`Public API`)، بينما `pub(super)` يحصرها في الوحدة الأب.
+- **`json = ["dep:serde"]` و `serde = { workspace = true, optional = true }`:** البادئة **`dep:`** تربط الميزة `json` بالتبعية الاختيارية دون إنشاء ميزة ضمنية باسم `serde`، ويرث `workspace = true` الإصدار والميزات الموحّدة من `[workspace.dependencies]` في الجذر.
+- **`include!(concat!(env!("OUT_DIR"), "/build_info.rs"))`:** ثلاثة ماكروز ترجمة متداخلة: يقرأ `env!("OUT_DIR")` المسار وقت الترجمة، ويدمجه `concat!` في سلسلة ثابتة، ويحقن `include!` محتوى الملف المولَّد من `build.rs` مباشرةً في شجرة AST.
+- **`#[cfg(feature = "...")]`:** تجميع شرطي يزيل الكود غير المفعّل كليًا قبل فحص الأنواع؛ لذا يجب أن تكون الميزات إضافية فقط (`Additive`) حتى لا يكسر توحيد الميزات (`Feature Unification`) أي حزمة في الـ Workspace.
+
+## مثال عملي: تنظيم حزمة بحدود رؤية واضحة وتفعيل Feature Flag
 
 ```rust
+// محاكاة بنية حزمة مكتبة داخل Workspace مع تحكم دقيق بالرؤية (mod / pub / pub(crate))
 mod core_auth {
+    // مرئي داخل الحزمة الحالية فقط — لا يُكشف لمستخدمي المكتبة خارجها
     pub(crate) fn normalize_user(name: &str) -> String {
         name.trim().to_ascii_lowercase()
     }
 
+    // واجهة عامة رسمية (Public API)
     pub fn build_token(user: &str) -> String {
         format!("tok:{}", normalize_user(user))
     }
@@ -27,10 +37,6 @@ fn main() {
 ```
 
 ### تهيئة مساحة عمل حديثة (`Cargo.toml` الجذر + وراثة التبعيات + Profiles)
-
-لإدارة عدة حزم تحت `Cargo.lock` واحد، نستخدم **`resolver = "3"`** (الافتراضي في Edition 2024، واعٍ بـ `MSRV`) ووراثة `[workspace.dependencies]` عبر `workspace = true`.
-
-كما تربط البادئة **`dep:`** (مثل `json = ["dep:serde"]`) الميزة بالتبعية الاختيارية دون إنشاء ميزة ضمنية، ويزيل **`#[cfg(feature = "...")]`** الكود غير المفعّل وقت الترجمة (لذا يجب أن تكون الميزات إضافية `Additive` فقط)، ونحقن ملفات `build.rs` عبر `include!(concat!(env!("OUT_DIR"), "/build_info.rs"))`:
 
 ```toml
 # الجذر: Cargo.toml (Virtual Workspace)

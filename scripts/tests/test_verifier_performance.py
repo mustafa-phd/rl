@@ -311,6 +311,124 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
                 resolved = security_checks.resolve_ex_guard_audit_bin(repo_root)
                 self.assertEqual(resolved, release_bin)
 
+    def test_part_a_pass_attribution_isolates_safety_and_verifier_errors_across_modes(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            src_dir = root / "examples" / "pass-attr" / "src"
+            tests_dir = root / "examples" / "pass-attr" / "tests"
+            src_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+
+            # Case 1: tests/ has documented unsafe AND #[cfg(not(test))].
+            # Safety pass must NOT report verifier's cfg_not_test finding in either mode.
+            (src_dir / "lib.rs").write_text(
+                "pub fn clean() -> u8 { 1 }\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "doc_unsafe_cfg.rs").write_text(
+                "#[cfg(not(test))]\n"
+                "pub fn guarded_helper() {}\n"
+                "pub fn test_helper(p: *const u8) -> u8 {\n"
+                "    // SAFETY: test pointer is valid.\n"
+                "    unsafe { *p }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            standalone_safety: list[str] = []
+            security_checks.verify_unsafe_code_governance(root, standalone_safety)
+            self.assertEqual(standalone_safety, [], standalone_safety)
+
+            snap1 = RepoSnapshot.build(root)
+            snap_safety: list[str] = []
+            snap_verifier: list[str] = []
+            with use_snapshot(snap1):
+                with mock.patch.object(
+                    security_checks,
+                    "run_ex_guard_audit",
+                    wraps=security_checks.run_ex_guard_audit,
+                ) as audit_spy:
+                    security_checks.verify_unsafe_code_governance(root, snap_safety)
+                    security_checks.verify_verifier_sealing_and_secret_derives(
+                        root, snap_verifier
+                    )
+                    self.assertEqual(audit_spy.call_count, 1)
+                    _, kwargs = audit_spy.call_args
+                    self.assertEqual(kwargs.get("mode"), "all")
+            self.assertEqual(snap_safety, [], snap_safety)
+            self.assertEqual(snap_verifier, [], snap_verifier)
+
+            # Case 2: syntax error in tests/ containing `unsafe` fails closed in safety
+            # in BOTH standalone and snapshot modes, while verifier ignores tests/.
+            (tests_dir / "broken_unsafe.rs").write_text(
+                "pub fn broken(p: *const u8) -> u8 { unsafe { *p \n",
+                encoding="utf-8",
+            )
+            # And src/ has #[cfg(not(test))] + broken_src.rs syntax error -> caught by verifier.
+            (src_dir / "cfg_violation.rs").write_text(
+                "#[cfg(not(test))]\n"
+                "pub fn bad_cfg() {}\n",
+                encoding="utf-8",
+            )
+            (src_dir / "broken_src.rs").write_text(
+                "pub fn unclosed( {\n",
+                encoding="utf-8",
+            )
+
+            standalone_safety2: list[str] = []
+            standalone_verifier2: list[str] = []
+            security_checks.verify_unsafe_code_governance(root, standalone_safety2)
+            security_checks.verify_verifier_sealing_and_secret_derives(
+                root, standalone_verifier2
+            )
+
+            snap2 = RepoSnapshot.build(root)
+            snap_safety2: list[str] = []
+            snap_verifier2: list[str] = []
+            with use_snapshot(snap2):
+                with mock.patch.object(
+                    security_checks,
+                    "run_ex_guard_audit",
+                    wraps=security_checks.run_ex_guard_audit,
+                ) as audit_spy:
+                    security_checks.verify_unsafe_code_governance(root, snap_safety2)
+                    security_checks.verify_verifier_sealing_and_secret_derives(
+                        root, snap_verifier2
+                    )
+                    self.assertEqual(audit_spy.call_count, 1)
+                    _, kwargs = audit_spy.call_args
+                    self.assertEqual(kwargs.get("mode"), "all")
+
+            for mode_name, s_errs, v_errs in (
+                ("standalone", standalone_safety2, standalone_verifier2),
+                ("snapshot", snap_safety2, snap_verifier2),
+            ):
+                with self.subTest(mode=mode_name):
+                    # Safety fails closed on broken_unsafe.rs, ignores cfg_violation.rs
+                    self.assertTrue(
+                        any("broken_unsafe.rs" in e for e in s_errs),
+                        s_errs,
+                    )
+                    self.assertFalse(
+                        any("cfg_violation.rs" in e for e in s_errs),
+                        s_errs,
+                    )
+                    # Verifier catches src/ cfg_violation.rs and src/ broken_src.rs, ignores tests/
+                    self.assertTrue(
+                        any("cfg_violation.rs" in e for e in v_errs),
+                        v_errs,
+                    )
+                    self.assertTrue(
+                        any("broken_src.rs" in e for e in v_errs),
+                        v_errs,
+                    )
+                    self.assertFalse(
+                        any("tests/" in e for e in v_errs),
+                        v_errs,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

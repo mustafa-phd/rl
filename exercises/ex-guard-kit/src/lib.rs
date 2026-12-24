@@ -29,22 +29,35 @@
 pub mod ast;
 pub mod contract;
 pub mod drills;
+pub mod exercise_inspect;
+pub mod json_mini;
+pub mod lex_export;
 pub mod safety;
+pub mod security_audit;
 pub mod streaming;
+pub mod typestate_audit;
 pub mod verifier_audit;
 
 pub use ast::{FnBody, ImplQuery, ParsedBlock, ParsedSource};
 pub use contract::{DrillContract, assert_guard_rejects_bypasses};
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
+pub use exercise_inspect::{DrillStringCandidate, ExerciseInspection, inspect_exercise_ast};
+pub use lex_export::{ExportedCommentSpan, RustLexExport, lex_rust2024_for_export};
 pub use safety::{
     SafetyAuditFinding, audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
     check_safety_comments_cfg_agnostic, check_safety_comments_for_parsed,
     check_safety_comments_for_unsafe_blocks,
 };
+pub use security_audit::{
+    SecurityAuditFinding, audit_auth_extractor_encapsulation, audit_constant_time_helpers,
+    audit_from_request_parts_raw_headers, audit_jwt_claims, audit_provenance_structs,
+    audit_session_auth_drift,
+};
 pub use streaming::{
     ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingStats,
     StreamingViolation,
 };
+pub use typestate_audit::{TypestateAuditFinding, TypestateAuditKind, audit_typestate};
 pub use verifier_audit::{
     VerifierAuditFinding, VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing,
     check_verifier_sealing,

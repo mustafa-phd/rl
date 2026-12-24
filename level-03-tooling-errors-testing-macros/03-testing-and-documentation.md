@@ -7,13 +7,21 @@
 - **الاختبار الخصائصي وتقليص المدخلات (`Shrinking`):** راجع [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md).
 - **الاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`/`AFL++`):** راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
 
-**خريطة الدرس:** نبدأ بمثال عملي يجمع اختبارات الوحدة مع عزل التبعيات عبر `Trait` (`Mocking`/`Fixture`)، ثم نقارن طبقات الاختبار الأربع (`Unit`، `Integration`، `Doc-Tests`، والاختبارات الخصوصية)، ونختم بالأخطاء الشائعة والتحدي العملي.
+**خريطة الدرس:** نبدأ من الصفر بلبنات الاختبار المدمج وعزل التبعيات عبر `&dyn Clock`، ثم نطبّقها في **مثال عملي** متكامل واختبار توثيق (`rustdoc`)، ثم نقارن طبقات الاختبار الأربع (`Unit`، `Integration`، `Doc-Tests`، والاختبارات الخصائصية)، ونختم بالأخطاء الشائعة والتحدي العملي.
 
-## مثال عملي: اختبارات وحدة + عزل تبعية عبر Trait (`Mocking` / `Fixture`)
+## عزل التبعيات والاختبار المدمج (`#[test]`، `#[cfg(test)]`، و `&dyn Clock`)
 
-لاختبار منطق يعتمد على ساعة النظام دون شبكة أو انتظار حقيقي، نعزل التبعية خلف سمة **`Clock`** ونمرّرها ككائن سمة **`clock: &dyn Clock`** (مؤشّر سمين يقبل `SystemClock` في الإنتاج و`FakeClock(u64)` في الاختبار). وتُسجّل السمة **`#[test]`** الدالة في `cargo test` بينما تمنع **`#[cfg(test)]`** تضمين بدائل الاختبار داخل ثنائي الإنتاج:
+تعتمد اختبارات الوحدة القابلة للتكرار في `Cargo` على أربع لبنات مترابطة:
+
+- **`#[test]` و `#[cfg(test)]`:** السمة `#[test]` تُسجّل الدالة في مُشغّل اختبارات `cargo test`، بينما تضمن `#[cfg(test)]` عدم ترجمة وحدات الاختبار وبدائل المحاكاة (`FakeClock`) داخل ثنائي الإنتاج (`cargo build --release`).
+- **`clock: &dyn Clock` (كائن سمة مرجعي):** الكلمة `dyn` تُصرّح بـ **التوزيع الديناميكي** عبر مؤشّر عريض `(data_ptr, vtable_ptr)`، فتُترجم الدالة نسخةً واحدةً تعمل مع `SystemClock` في الإنتاج ومع `FakeClock` في الاختبارات دون توليد نسخ متكررة (`Monomorphization`).
+- **`struct FakeClock(u64);` و `self.0`:** هيكل صفّي (Tuple Struct) خفيف الوزن؛ يحوي حقلًا واحدًا يُقرأ بـ `self.0` ويُبنى مباشرةً كـ `&FakeClock(100)`.
+- **توثيق `///` وسمات الكتل (`no_run` / `compile_fail`):** تعليقات `///` تُولّد توثيق HTML وتُشغّل كـ Doc-Tests؛ وتثبت `compile_fail` أن سوء استخدام الواجهة يفشل ترجمته حتميًا.
+
+## مثال عملي: اختبارات وحدة + عزل تبعية عبر Trait (Mocking / Fixture)
 
 ```rust
+// عزل التبعية الخارجية خلف سمة (Trait) يتيح اختبار المنطق بلا شبكة أو قاعدة بيانات
 trait Clock {
     fn now_secs(&self) -> u64;
 }
@@ -22,6 +30,7 @@ fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
     clock.now_secs() >= expires_at
 }
 
+// Fixture / Mock خفيف في الاختبار فقط (لا يحتاج أي مكتبة خارجية!)
 struct FakeClock(u64);
 impl Clock for FakeClock {
     fn now_secs(&self) -> u64 { self.0 }
@@ -30,15 +39,18 @@ impl Clock for FakeClock {
 #[test]
 fn token_expires_at_boundary() {
     assert!(!is_expired(100, &FakeClock(99)));
-    assert!(is_expired(100, &FakeClock(100)));
+    assert!(is_expired(100, &FakeClock(100))); // حالة حدية (Boundary)
+}
+
+#[test]
+fn property_monotonic_expiration() {
+    // تمهيد للاختبار الخصائصي: أي وقت أكبر من expires_at يجب أن يكون منتهيًا
+    for t in [100, 101, 500, u64::MAX] {
+        assert!(is_expired(100, &FakeClock(t)));
+    }
 }
 ```
 
-#### لماذا استخدمنا `&dyn Clock` في بديل الاختبار (`Test Double`)؟
-
-المعامل `clock: &dyn Clock` يمرّر **مؤشرًا عريضًا (Fat Pointer)** بحجم كلمتَي ذاكرة (مؤشر إلى البيانات + مؤشر إلى جدول الدوال `vtable`) ليحقق **التوزيع الديناميكي (Dynamic Dispatch)**:
-
-- **الفائدة في الاختبارات:** تُترجم الدالة `is_expired` نسخةً واحدةً فقط تعمل مع `SystemClock` في الإنتاج ومع `FakeClock` في الاختبارات دون توليد نسخ متكررة (Monomorphization) لكل بديل اختباري، وبلا إضافة معاملات نوع `<C: Clock>` تُعقّد توقيع الدوال الوسيطة.
 - **متى تفضّل `<C: Clock>` (التوزيع الساكن)؟** فقط في الحلقات الساخنة جدًا حيث تُستدعى الدالة ملايين المرات في الثانية وتريد التضمين المباشر (`inline`) بلا قفزة `vtable`.
 
 ### مثال اختبار توثيق (`rustdoc` — يُترجم ويُنفَّذ تلقائيًا عند `cargo test`)

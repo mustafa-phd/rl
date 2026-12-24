@@ -7,16 +7,89 @@
 - **دمج المعقّمات مع الاختبار العشوائي (`cargo-fuzz`/`AFL++`):** راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
 - **تصدير `tracing` عبر `OpenTelemetry`/`OTLP` وW3C Trace Context:** راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة Rust المستخدمة في التتبع وحراسة الحدود قبل المثال العملي، ثم نقارن **Miri** ومعقّمات LLVM (`ASan`/`TSan`/`MSan`) وتفريغ النواة (`Core Dumps`) ومتى تستخدم كل أداة، ونختم بالأخطاء الشائعة والتحدي.
+**خريطة الدرس:** نبدأ بمقارنة أدوات التشخيص ومعقّمات LLVM (`ASan`/`TSan`/`MSan`/`UBSan`) وإشارات الانهيار (`SIGSEGV`/`SIGBUS`/`SIGABRT`)، ثم نبني تدريجيًا من سالب المطلق حارس حدود FFI وسياق التتبّع المهيكَل `Span`، ثم نطبّقها في المثال العملي وأوامر التشغيل الفعلية.
 
-## تفكيك صياغة Rust من المبادئ الأولى (`impl fmt::Display`، `checked_add?`، و `#[tracing::instrument]`)
+## مقارنة أدوات التشخيص والمعقّمات: متى تستخدم كل أداة؟
 
-قبل قراءة مثال سياق التتبع وحارس حدود FFI، إليك التراكيب الأربع التي يعتمد عليها الكود:
+| الأداة | ماذا تكتشف؟ | هل تعمل عبر C FFI؟ | التكلفة |
+| --- | --- | --- | --- |
+| **Miri** | كل UB في Rust (Stacked Borrows، Uninit، تسريب) | **لا** (لا ينفّذ C) | بطيء (10×–100×) — لاختبارات الوحدة |
+| **ASan** (`AddressSanitizer`) | Use-after-free، Buffer overflow (Heap/Stack)، تسريب الذاكرة | **نعم** | ~2× — ممتاز لـ `unsafe` و FFI و Fuzzing |
+| **LSan** (`LeakSanitizer`) | تسريب الذاكرة (Memory Leaks) دون تتبع كل عملية قراءة/كتابة | **نعم** | شبه صفري أثناء التشغيل — يفحص عند خروج العملية |
+| **HWASan** (`HWAddressSanitizer`) | Use-after-free و Buffer overflow بوسوم مؤشرات عتادية على ARM64 Linux | **نعم** | ~1.3×–1.5× وبذاكرة أقل بكثير من ASan — عملي على ARM64 |
+| **TSan** (`ThreadSanitizer`) | سباقات البيانات (Data Races) في الخيوط والـ Atomics و FFI | **نعم** | ~5×–15× — اختبارات التزامن الحقيقية |
+| **MSan** (`MemorySanitizer`) | قراءة ذاكرة غير مهيأة (Uninitialized Reads) | **نعم** (بشرط إعادة بناء التبعيات بـ MSan) | ~3× — كود `MaybeUninit` و FFI |
+| **UBSan** (`UndefinedBehaviorSanitizer`) | UB لغة C وحدود LLVM (فيضان الصحيح ذي الإشارة، فك إشارة `NULL`/غير محاذى، إزاحة خارج النطاق، قيم `bool`/`enum` غير صالحة) | **نعم** (الأقوى عند ترجمة C بـ `-fsanitize=undefined -fno-sanitize-recover=all`) | ~1.2×–1.5× — ممتاز لحدود C FFI و Fuzzing |
+| **`tracing`** | مسار الطلبات عبر `async`/الخيوط بـ Spans وحقول JSON مهيكلة | — | شبه صفرية عند تعطيل المستوى |
+| **Core Dumps** | صورة كاملة للذاكرة والمكدسات لحظة `SIGSEGV`/`SIGBUS`/`SIGABRT` (عبر `coredumpctl`/GDB/LLDB) | **نعم** | فقط عند حدوث الانهيار |
 
-- **`fields: impl fmt::Display` في `Span::event`:** معامل عام مختصر يقبل أي نوع يطبّق `Display` (سواء كان `&str` مثل `"offset=1 len=2"` أو `String` من `format!(...)`) عبر إرسال ثابت بلا تخصيص `Box<dyn Display>`.
-- **`struct Span<'a>` و `impl<'a> Span<'a>`:** يربط العمر `'a` حقل `name: &'a str` بعمر النص المستعار؛ ويمكن الاستعاضة عن تكراره بتوقيع `Span<'_>` متى لم يحتج الناتج لإرجاع `'a`.
-- **`let end = offset.checked_add(len)?;` + `(end <= cap).then_some(end)`:** تُرجع `checked_add` القيمة `None` عند فيضان `usize` بدل الالتفاف الصامت، ثم يتحقّق `then_some` من عدم تجاوز النهاية لسعة المخزن `cap` ويُرجع `Option<usize>` بلا `panic!`.
-- **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`:** ماكرو سمة يلفّ الدالة بـ `Span` تلقائيًا (كما سنرى في مثال `tracing` أدناه)؛ تحجب `skip(...)` المعاملات الحساسة عن السجلات، والبادئة **`%`** قبل `id` تفرض تنسيقه عبر سمة **`Display`** (بينما **`?`** تستخدم **`Debug`**).
+### فرز إشارات الانهيار الأساسية (`SIGSEGV` / `SIGBUS` / `SIGABRT`)
+
+| الإشارة | السبب الجذري على مستوى النظام | نقطة البدء في التشخيص |
+| --- | --- | --- |
+| **`SIGSEGV`** | خطأ صفحة ذاكرة غير مخصّصة أو غير صالحة (Invalid/Unmapped Page Fault) | شغّل **ASan** وافحص المكدس عبر `coredumpctl debug` أو `rust-gdb` بالأمر `thread apply all bt` |
+| **`SIGBUS`** | الوصول لملف `mmap` مقصوص/مبتور (Truncated `mmap` File) على Linux، أو وصول غير محاذٍ أو خطأ ناقل عتادي (Unaligned Access / Bus Fault) | تحقّق من تقلّص حجم الملف المُسقَط بـ `mmap`، وافحص المحاذاة بـ **Miri** وراجع حقول `#[repr(packed)]` |
+| **`SIGABRT`** | إجهاض متعمّد أو فساد في مخصّص الذاكرة (Allocator Corruption) | تحقّق من إعداد `panic = "abort"` وحالة الـ Heap وقت الانهيار |
+
+### خط أنابيب التحقق والتشخيص متعدد الطبقات (Rust + C FFI)
+
+لا تكفي أداة واحدة لكشف كل عيوب الذاكرة عبر Rust و C؛ يوضح المخطط التالي كيف تتكامل الطبقات الأربع من الترجمة حتى الإنتاج:
+
+```text
+[1. وقت الترجمة]  rustc + clippy (-D warnings)
+        │  يكشف خرق Send/Sync و lifetimes و Rust 2024 unsafe lints
+        v
+[2. Rust النقي]   cargo +nightly miri test (-Zmiri-tree-borrows -Zmiri-strict-provenance)
+        │  يكشف UB الترادف، uninit، المحاذاة الرمزية، والتسريب (بلا كود C)
+        v
+[3. حدود C FFI]   LLVM Sanitizers: ASan / LSan / HWASan / TSan / MSan / UBSan
+        │  يفحص الذاكرة والخيوط و UB جهة C بسرعة شبه أصلية عبر FFI
+        v
+[4. الإنتاج]      tracing (JSON Spans + skip للأسرار) + Core Dumps (split-debuginfo)
+```
+
+عند ظهور انهيار في الإنتاج (`SIGSEGV`/`SIGBUS`/`SIGABRT`)، يحدّد `tracing` سياق الطلب ثم يعيدك `Core Dump` والمعقّمات إلى السبب الجذري بسرعة.
+
+## البناء المتدرّج من سالب المطلق: حارس حدود FFI وسياق التتبّع المهيكَل
+
+قبل الجمع بين الفحص الأمني والتتبع المهيكَل، نبني كل لبنة وحدها بأصغر مثال ممكن.
+
+### الخطوة 1: فحص حدود المخزن بلا فيضان (`checked_add?` و `then_some`)
+
+عند تمرير إزاحة `offset` وطول `len` إلى دالة C، قد يلتف الجمع العادي `offset + len` في وضع `release` ليبدو أصغر من السعة `cap`. تُرجع **`checked_add`** القيمة `None` عند الفيضان بدل الالتفاف، ثم يُعيد **`(end <= cap).then_some(end)`** النهاية الصالحة داخل `Option<usize>` بلا `panic!`:
+
+```rust
+fn check_range(cap: usize, offset: usize, len: usize) -> Option<usize> {
+    let end = offset.checked_add(len)?;
+    (end <= cap).then_some(end)
+}
+
+fn main() {
+    assert_eq!(check_range(4, 1, 2), Some(3));
+    assert_eq!(check_range(4, usize::MAX, 1), None);
+}
+```
+
+بهذين السطرين نُغلق ثغرة القراءة خارج الحدود التي يلتقطها `ASan` قبل أن تصل إلى كود C أصلًا.
+
+### الخطوة 2: ربط الحدث بسياق طلب (`Span<'a>` و `impl fmt::Display`)
+
+في التتبّع المهيكَل نربط كل حدث بسياق العملية (`req_id`). يسمح المعامل **`fields: impl fmt::Display`** بتمرير أي نوع قابل للطباعة (`&str` أو `String`) بإرسال ثابت بلا تخصيص `Box<dyn Display>`؛ وفي حزمة `tracing` الفعلية يولّد الماكرو **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`** هذا السياق تلقائيًا حيث تحجب `skip(...)` الأسرار، وتستخدم البادئة **`%`** سمة `Display` (بينما **`?`** تستخدم `Debug`):
+
+```rust
+use std::fmt;
+
+fn log_field(label: &str, value: impl fmt::Display) {
+    println!("{label}={value}");
+}
+
+fn main() {
+    log_field("range", "1..3");
+    log_field("req_id", 9042u64);
+}
+```
+
+الآن ندمج حارس الحدود مع سياق `Span<'a>` وأوامر تشغيل المعقّمات و`Core Dumps` في المثال العملي الكامل.
 
 ## مثال عملي: سياق تتبع مهيكَل (`Span`) + حارس حدود آمن لبيانات FFI
 
@@ -122,47 +195,6 @@ fn main() {
 ```
 
 **لماذا يفشل؟** في Safe Rust يمنع المترجم سباقات البيانات بسمتَي `Send`/`Sync`؛ لكن بمجرد دخول **`unsafe`** أو مكتبات **C عبر FFI** تختفي هذه الحماية — وهنا يصبح **TSan** ضروريًا لاكتشاف سباقات البيانات الحقيقية وقت التشغيل.
-
-## مقارنة أدوات التشخيص والمعقّمات: متى تستخدم كل أداة؟
-
-| الأداة | ماذا تكتشف؟ | هل تعمل عبر C FFI؟ | التكلفة |
-| --- | --- | --- | --- |
-| **Miri** | كل UB في Rust (Stacked Borrows، Uninit، تسريب) | **لا** (لا ينفّذ C) | بطيء (10×–100×) — لاختبارات الوحدة |
-| **ASan** (`AddressSanitizer`) | Use-after-free، Buffer overflow (Heap/Stack)، تسريب الذاكرة | **نعم** | ~2× — ممتاز لـ `unsafe` و FFI و Fuzzing |
-| **LSan** (`LeakSanitizer`) | تسريب الذاكرة (Memory Leaks) دون تتبع كل عملية قراءة/كتابة | **نعم** | شبه صفري أثناء التشغيل — يفحص عند خروج العملية |
-| **HWASan** (`HWAddressSanitizer`) | Use-after-free و Buffer overflow بوسوم مؤشرات عتادية على ARM64 Linux | **نعم** | ~1.3×–1.5× وبذاكرة أقل بكثير من ASan — عملي على ARM64 |
-| **TSan** (`ThreadSanitizer`) | سباقات البيانات (Data Races) في الخيوط والـ Atomics و FFI | **نعم** | ~5×–15× — اختبارات التزامن الحقيقية |
-| **MSan** (`MemorySanitizer`) | قراءة ذاكرة غير مهيأة (Uninitialized Reads) | **نعم** (بشرط إعادة بناء التبعيات بـ MSan) | ~3× — كود `MaybeUninit` و FFI |
-| **UBSan** (`UndefinedBehaviorSanitizer`) | UB لغة C وحدود LLVM (فيضان الصحيح ذي الإشارة، فك إشارة `NULL`/غير محاذى، إزاحة خارج النطاق، قيم `bool`/`enum` غير صالحة) | **نعم** (الأقوى عند ترجمة C بـ `-fsanitize=undefined -fno-sanitize-recover=all`) | ~1.2×–1.5× — ممتاز لحدود C FFI و Fuzzing |
-| **`tracing`** | مسار الطلبات عبر `async`/الخيوط بـ Spans وحقول JSON مهيكلة | — | شبه صفرية عند تعطيل المستوى |
-| **Core Dumps** | صورة كاملة للذاكرة والمكدسات لحظة `SIGSEGV`/`SIGBUS`/`SIGABRT` (عبر `coredumpctl`/GDB/LLDB) | **نعم** | فقط عند حدوث الانهيار |
-
-### فرز إشارات الانهيار الأساسية (`SIGSEGV` / `SIGBUS` / `SIGABRT`)
-
-| الإشارة | السبب الجذري على مستوى النظام | نقطة البدء في التشخيص |
-| --- | --- | --- |
-| **`SIGSEGV`** | خطأ صفحة ذاكرة غير مخصّصة أو غير صالحة (Invalid/Unmapped Page Fault) | شغّل **ASan** وافحص المكدس عبر `coredumpctl debug` أو `rust-gdb` بالأمر `thread apply all bt` |
-| **`SIGBUS`** | الوصول لملف `mmap` مقصوص/مبتور (Truncated `mmap` File) على Linux، أو وصول غير محاذٍ أو خطأ ناقل عتادي (Unaligned Access / Bus Fault) | تحقّق من تقلّص حجم الملف المُسقَط بـ `mmap`، وافحص المحاذاة بـ **Miri** وراجع حقول `#[repr(packed)]` |
-| **`SIGABRT`** | إجهاض متعمّد أو فساد في مخصّص الذاكرة (Allocator Corruption) | تحقّق من إعداد `panic = "abort"` وحالة الـ Heap وقت الانهيار |
-
-### خط أنابيب التحقق والتشخيص متعدد الطبقات (Rust + C FFI)
-
-لا تكفي أداة واحدة لكشف كل عيوب الذاكرة عبر Rust و C؛ يوضح المخطط التالي كيف تتكامل الطبقات الأربع من الترجمة حتى الإنتاج:
-
-```text
-[1. وقت الترجمة]  rustc + clippy (-D warnings)
-        │  يكشف خرق Send/Sync و lifetimes و Rust 2024 unsafe lints
-        v
-[2. Rust النقي]   cargo +nightly miri test (-Zmiri-tree-borrows -Zmiri-strict-provenance)
-        │  يكشف UB الترادف، uninit، المحاذاة الرمزية، والتسريب (بلا كود C)
-        v
-[3. حدود C FFI]   LLVM Sanitizers: ASan / LSan / HWASan / TSan / MSan / UBSan
-        │  يفحص الذاكرة والخيوط و UB جهة C بسرعة شبه أصلية عبر FFI
-        v
-[4. الإنتاج]      tracing (JSON Spans + skip للأسرار) + Core Dumps (split-debuginfo)
-```
-
-عند ظهور انهيار في الإنتاج (`SIGSEGV`/`SIGBUS`/`SIGABRT`)، يحدّد `tracing` سياق الطلب ثم يعيدك `Core Dump` و المعقّمات إلى السبب الجذري بسرعة.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

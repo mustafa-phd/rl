@@ -2,44 +2,28 @@
 
 المكررات (`Iterator`) في Rust **كسولة (Lazy)** — لا تُنفّذ أي عمل ولا تخصّص مصفوفات وسيطة حتى يستدعي المستهلك دالة مثل `sum()` أو `collect()`، ويدمجها المترجم مع الدوال المغلقة (التي تُفكّك إلى هياكل مجهولة متخصصة أحاديًا) في حلقة واحدة سريعة تزيل فحوصات الحدود (Bounds Checks).
 
-**خريطة الدرس:** نبدأ بسلسلة مكررات صفرية التخصيص ثم التعديل عبر إغلاق `FnMut`، ثم نفكّك **تحويل الدالة المغلقة إلى `struct` مجهول** وهرمية `Fn`/`FnMut`/`FnOnce` واستقلالية `move`، ثم نبني **مكرّرًا مخصصًا (`Iterator`/`IntoIterator`/`FromIterator`) ونعيد الدوال المغلقة (`impl Fn` مقابل `Box<dyn Fn>`)**، ثم **`collect::<Result<Vec<_>, _>>()`** و **`for<'a>` (HRTBs)** و **`Iterator Fusion`**.
+**خريطة الدرس:** نبدأ من الصفر بتصنيف الدوال المغلقة (`Fn`/`FnMut`/`FnOnce` و `move`) مع مثال مصغّر وخطأ قريب، ثم نطبّق سلسلة مكرّرات كسولة صفرية التخصيص في **مثال عملي**، وبعدها نفكّك **تحويل الدالة المغلقة إلى `struct` مجهول** واستقلالية `move`، ثم نبني **مكرّرًا مخصصًا (`Iterator`/`IntoIterator`/`FromIterator`) ونعيد الدوال المغلقة (`impl Fn` مقابل `Box<dyn Fn>`)**، ونختم بـ `collect::<Result<Vec<_>, _>>()` و `for<'a>` و `Iterator Fusion`.
 
-## مثال عملي: مكرّر كسول صفري التخصيص ثم إغلاق `FnMut`
+## تصنيف الدوال المغلقة (`Fn`، `FnMut`، `FnOnce`) ودور `move`
 
-### 1. سلسلة مكرّرات كسولة (`iter` ← `copied` ← `filter` ← `map` ← `sum`)
-
-المحوّلات (`.copied()` و`.filter(...)` و`.map(...)`) **كسولة** لا تنشئ أي `Vec` وسيط؛ بل يمرّ كل عنصر عبر المراحل دفعةً واحدةً فور استدعاء المستهلك `.sum()`. وتستعير الدالة المغلقة `|&x| x > threshold` المتغير `threshold` للقراءة فقط (سمة **`Fn`**):
-
-```rust
-fn main() {
-    let latencies_ms = [12u32, 45, 8, 120, 30, 5];
-    let threshold = 20;
-
-    let slow_sum: u32 = latencies_ms
-        .iter()
-        .copied()
-        .filter(|&x| x > threshold)
-        .map(|x| x - threshold)
-        .sum();
-    assert_eq!(slow_sum, 135);
-}
-```
-
-### 2. إغلاق يعدّل بيئته (`FnMut`)
-
-عندما يعدّل جسم الإغلاق متغيرًا خارجيًا (`hits += 1`)، يلتقط المترجم ذلك المتغير بمرجع حصري **`&mut`** ويصنّف الإغلاق تلقائيًا تحت سمة **`FnMut`** (لذا نصرّح بـ `let mut count_hit` لاستدعائه):
+تصنّف Rust كل دالة مغلقة (`|x| ...`) تلقائيًا إلى إحدى ثلاث سمات حسب طريقة استخدامها للمتغيرات الملتقطة من البيئة:
+- **`Fn`:** تقرأ المتغيرات الملتقطة بالاستعارة (`&T`) فقط ويمكن استدعاؤها مرارًا (حتى بالتوازي).
+- **`FnMut`:** تعدّل متغيرًا ملتقطًا (`&mut T`) فتتطلب أن يكون متغير الإغلاق `mut`.
+- **`FnOnce`:** تستهلك قيمة ملتقطة بالملكية (مثل `drop(secret)`) فلا تُستدعى إلا مرة واحدة؛ بينما تحدّد **`move`** طريقة دخول المتغيرات للإغلاق (بنقل الملكية بدل الاستعارة).
 
 ```rust
 fn main() {
-    let latencies_ms = [12u32, 45, 8, 120, 30, 5];
-    let threshold = 20;
+    let threshold = 20u32;
+    let is_slow = |x: u32| x > threshold;      // Fn: يستعير threshold للقراءة فقط
+    assert!(is_slow(45) && !is_slow(12));
+
     let mut hits = 0u32;
-
-    let mut count_hit = |x: u32| {
+    let mut count_hit = |x: u32| {             // FnMut: يستعير hits بـ &mut
         if x > threshold { hits += 1; }
     };
-    for &x in &latencies_ms { count_hit(x); }
-    assert_eq!(hits, 3);
+    count_hit(45);
+    count_hit(30);
+    assert_eq!(hits, 2);
 }
 ```
 
@@ -57,6 +41,33 @@ fn main() {
 ```
 
 **لماذا يفشل؟** بمجرد أن تستهلك الدالة المغلقة متغيرًا ملتقطًا (`drop(secret)`) لا يمكن استدعاؤها مرة ثانية لأن القيمة لم تعد موجودة؛ لذا لا تطبّق إلا `FnOnce` ويرفض المترجم الاستدعاء الثاني بـ **`E0382`**.
+
+## مثال عملي: سلسلة مكرّرات كسولة صفرية التخصيص مع `Fn` و `FnMut`
+
+الآن نجمع المكرّرات الكسولة (`.iter().copied().filter().map().sum()`) مع إغلاق `FnMut` في خط معالجة واحد لا يخصّص أي `Vec` وسيط:
+
+```rust
+fn main() {
+    let latencies_ms = [12u32, 45, 8, 120, 30, 5];
+    let threshold = 20;
+
+    // سلسلة مكررات صفرية التخصيص: عنصر واحد يمر بكل المراحل دفعة واحدة
+    let slow_sum: u32 = latencies_ms
+        .iter()                         // يستعير &u32
+        .copied()                       // ينسخ u32 رخيصًا
+        .filter(|&x| x > threshold)     // Closure تستعير threshold (تطبّق Fn)
+        .map(|x| x - threshold)         // تحويل كل عنصر
+        .sum();                         // المستهلك (Consumer) الذي يشغّل السلسلة
+
+    let mut hits = 0u32;
+    let mut count_hit = |x: u32| {
+        if x > threshold { hits += 1; }
+    };
+    for &x in &latencies_ms { count_hit(x); }
+
+    println!("slow_sum={slow_sum}, hits={hits}");
+}
+```
 
 ---
 

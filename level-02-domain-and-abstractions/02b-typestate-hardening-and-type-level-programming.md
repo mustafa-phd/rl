@@ -2,13 +2,11 @@
 
 نمط `Typestate` و`Newtype` **ينهار أمنيًا** عبر حدود الحزم إذا تُرك حقل `pub` أو سمة الحالة مفتوحة؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و **`Typestate Builder`**، و **`const generics`** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن ومنع `Clone`/`Deserialize` غير المحروس).
 
-**خريطة الدرس:** نبدأ بالبرمجة على مستوى الأنواع (`const generics` و`PhantomData`) ثم بوابة النشر المحصَّنة بـ `mod sealed`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية بين `Typestate` وقت الترجمة و`enum` FSM وقت التشغيل.
+**خريطة الدرس:** نبدأ من الصفر بالعموميات الثابتة (`const generics`) و `std::array::from_fn` في مثال مركّز، ثم نشرح أربع طبقات لإغلاق `Typestate` قبل جمعها في **مثال عملي** متكامل، ثم نستعرض `Typestate Builder` وحدود `const generics` وتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`) والمفاضلة بين `Typestate` و `enum` FSM.
 
-## مثال عملي: البرمجة على مستوى الأنواع ثم بوابة النشر المحصَّنة
+## العموميات الثابتة (`const generics`) و `std::array::from_fn`
 
-### 1. دمج العلامة الصفرية (`PhantomData`) مع `const generics`
-
-عندما تضع وحدة القياس (`Unit`) وطول المتجه (`const N: usize`) في **هوية النوع** نفسه (`VecN<Unit, const N: usize>`), يمنع المترجم جمع أمتار مع ثوانٍ أو جمع متجه بطول 2 مع متجه بطول 3 **وقت الترجمة بصفر بايتات إضافية**:
+تسمح **العموميات الثابتة (`const generics`)** بإدخال قيمة عددية ثابتة وقت الترجمة (مثل طول مصفوفة `const N: usize`) في هوية النوع نفسه. عند دمجها مع `PhantomData<fn() -> Unit>`، يصبح جمع متجهين بوحدتين مختلفتين أو بطولين مختلفين **خطأ ترجمة** بصفر تكلفة زمنية. وتبني الدالة القياسية **`std::array::from_fn(|i| ...)`** مصفوفة `[f64; N]` مباشرةً بملء كل فهرس `i` عبر إغلاق دون تهيئة مؤقتة:
 
 ```rust
 use std::marker::PhantomData;
@@ -32,18 +30,22 @@ fn main() {
 }
 ```
 
-### 2. تحصين `Typestate` عبر `mod sealed` والحقول الخاصة
+## مثال عملي: بوابة النشر المحصَّنة بـ `mod sealed` والحقول الخاصة
 
-لإغلاق منافذ التزوير عبر حدود الحزم، نجمع ثلاث طبقات حماية داخل وحدة `release_hardened`:
-- تمنع الوحدة الخاصة **`mod sealed`** أي كود خارجي من تنفيذ السمة `ReleaseState`.
-- تمنع الحقول الخاصة في **`ReleaseGate`** البناء الحرفي للهيكل من خارج الوحدة.
-- يمنع **`Approved(())`** إنشاء العلامة خارجيًا مع بقاء حجمها **`0` بايت** تمامًا:
+نغلق هنا ثلاثة منافذ تزوير معًا داخل وحدة `release_hardened` قبل ربطها بالتدفّق التنفيذي:
+
+- **وحدة الختم الخاصة (`mod sealed { pub trait Sealed {} }`):** تمنع أي كود خارج الوحدة من تنفيذ `ReleaseState` لنوع مزوّر مثل `ForgedOverride`.
+- **الحقول الخاصة وعلامات `0` بايت (`pub struct Approved(());`):** تمنع البناء الحرفي لـ `ReleaseGate::<Approved>` أو إنشاء علامة `Approved` من خارج الوحدة مع بقاء حجم العلامة `0` بايت.
+- **بوابة الترقية الحصرية (`approve(self, ...)`):** تستهلك `ReleaseGate<Pending>` بالقيمة ولا تنتج `ReleaseGate<Approved>` إلا بعد اجتياز التحقق.
 
 ```rust
 mod release_hardened {
     use std::marker::PhantomData;
 
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
+
     pub trait ReleaseState: sealed::Sealed {}
 
     pub struct Pending(());
@@ -62,6 +64,7 @@ mod release_hardened {
         pub fn new(service: &str) -> Self {
             Self { service: service.into(), _state: PhantomData }
         }
+
         pub fn approve(self, signoff_code: &str) -> Result<ReleaseGate<Approved>, &'static str> {
             // في الإنتاج استخدم مقارنة ثابتة الزمن (انظر قسم التحذيرات الأمنية أدناه)
             if signoff_code == "release-ok" {
@@ -73,7 +76,9 @@ mod release_hardened {
     }
 
     impl ReleaseGate<Approved> {
-        pub fn manifest(&self) -> String { format!("release:{}", self.service) }
+        pub fn manifest(&self) -> String {
+            format!("release:{}", self.service)
+        }
     }
 }
 
@@ -83,9 +88,12 @@ fn main() {
         .expect("valid signoff");
     assert_eq!(approved.manifest(), "release:edge-api");
     assert_eq!(std::mem::size_of::<release_hardened::Approved>(), 0);
+    println!("hardened={}", approved.manifest());
 }
 ```
 
+- **لماذا حجم `Approved` يساوي `0` بايت؟** الحقل `()` (نوع الوحدة) لا يشغل أي مساحة في الذاكرة، ومع ذلك يحجب المُنشئ الحرفي `Approved(())` عن خارج الوحدة.
+- **لماذا لم نضع `#[allow(dead_code)]` أو حقلًا عامًا؟** إخفاء الحقول داخل وحدة `release_hardened` هو الآلية الفعلية التي تجعل `approve(...)` البوابة الوحيدة للوصول إلى `ReleaseGate<Approved>`.
 - **توقّع قبل القراءة:** ما الخطآن الدقيقان اللذان سيصدرهما المترجم إذا حاول كود خارجي تنفيذ `ReleaseState` لـ `ForgedOverride` أو بناء `ReleaseGate::<Approved>` حرفيًا؟
 
 ### خطأ قريب (Near-Miss): التحصين بالحقول الخاصة و `mod sealed` يرفض التزوير وقت الترجمة
