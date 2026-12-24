@@ -567,29 +567,37 @@ fn remember_me_rotates_on_success_and_revokes_all_user_sessions_on_theft() {
 
     // استخدام شرعي: تدوير validator
     let (uid, rotated_laptop) = store
-        .verify_and_rotate(&cookie_laptop, "val-rotated-laptop-256bit")
+        .verify_and_rotate(cookie_laptop.as_str(), "val-rotated-laptop-256bit")
         .unwrap();
     assert_eq!(uid, 42);
-    assert_eq!(rotated_laptop, "sel-laptop:val-rotated-laptop-256bit");
+    assert_eq!(
+        rotated_laptop.as_str(),
+        "sel-laptop:val-rotated-laptop-256bit"
+    );
 
     // التحقق من الكوكي المدوَّر نفسه ينجح ويدوّر مجددًا
     let (uid2, rotated_twice) = store
-        .verify_and_rotate(&rotated_laptop, "val-rotated-twice-256bit")
+        .verify_and_rotate(rotated_laptop.as_str(), "val-rotated-twice-256bit")
         .unwrap();
     assert_eq!(uid2, 42);
-    assert_eq!(rotated_twice, "sel-laptop:val-rotated-twice-256bit");
+    assert_eq!(
+        rotated_twice.as_str(),
+        "sel-laptop:val-rotated-twice-256bit"
+    );
 
     // إعادة استخدام الكوكي القديم بعد التدوير = كشف سرقة وإبطال كافة جلسات المستخدم 42
     assert_eq!(
-        store.verify_and_rotate(&cookie_laptop, "val-attacker-next"),
-        Err(RememberMeError::TheftDetected { user_id: 42 })
+        store
+            .verify_and_rotate(cookie_laptop.as_str(), "val-attacker-next")
+            .err(),
+        Some(RememberMeError::TheftDetected { user_id: 42 })
     );
     assert_eq!(store.active_sessions_for_user(42), 0);
     // جلسات المستخدمين الآخرين لا تتأثر
     assert_eq!(store.active_sessions_for_user(99), 1);
     assert!(
         store
-            .verify_and_rotate(&cookie_other_user, "val-other-rotated")
+            .verify_and_rotate(cookie_other_user.as_str(), "val-other-rotated")
             .is_ok()
     );
 }
@@ -601,51 +609,51 @@ fn remember_me_rejects_duplicates_delimiters_crlf_self_rotation_and_unknown_cook
 
     // رفض تكرار selector
     assert_eq!(
-        store.issue(42, "sel-1", "val-other"),
-        Err(RememberMeError::DuplicateSelector)
+        store.issue(42, "sel-1", "val-other").err(),
+        Some(RememberMeError::DuplicateSelector)
     );
     // رفض المسافات والفواصل المنقوطة و CRLF
     assert_eq!(
-        store.issue(42, "sel;evil", "val-ok"),
-        Err(RememberMeError::MalformedCookie)
+        store.issue(42, "sel;evil", "val-ok").err(),
+        Some(RememberMeError::MalformedCookie)
     );
     assert_eq!(
-        store.issue(42, "sel-ok", "val\r\nSet-Cookie: x=1"),
-        Err(RememberMeError::MalformedCookie)
+        store.issue(42, "sel-ok", "val\r\nSet-Cookie: x=1").err(),
+        Some(RememberMeError::MalformedCookie)
     );
     assert_eq!(
-        store.issue(42, "sel ok", "val-ok"),
-        Err(RememberMeError::MalformedCookie)
+        store.issue(42, "sel ok", "val-ok").err(),
+        Some(RememberMeError::MalformedCookie)
     );
     assert_eq!(
-        store.verify_and_rotate(&cookie, "val;bad"),
-        Err(RememberMeError::MalformedCookie)
+        store.verify_and_rotate(cookie.as_str(), "val;bad").err(),
+        Some(RememberMeError::MalformedCookie)
     );
     assert_eq!(
-        store.verify_and_rotate(&cookie, "val\nnext"),
-        Err(RememberMeError::MalformedCookie)
+        store.verify_and_rotate(cookie.as_str(), "val\nnext").err(),
+        Some(RememberMeError::MalformedCookie)
     );
 
     // رفض التدوير الذاتي (new_validator == current) دون إبطال الجلسة
     assert_eq!(
-        store.verify_and_rotate(&cookie, "val-1"),
-        Err(RememberMeError::ValidatorReused)
+        store.verify_and_rotate(cookie.as_str(), "val-1").err(),
+        Some(RememberMeError::ValidatorReused)
     );
     assert_eq!(store.active_sessions_for_user(42), 1);
-    assert!(store.verify_and_rotate(&cookie, "val-2").is_ok());
+    assert!(store.verify_and_rotate(cookie.as_str(), "val-2").is_ok());
 
     // كوكيات مشوّهة أو غير معروفة
     assert_eq!(
-        store.verify_and_rotate("no-colon", "next"),
-        Err(RememberMeError::MalformedCookie)
+        store.verify_and_rotate("no-colon", "next").err(),
+        Some(RememberMeError::MalformedCookie)
     );
     assert_eq!(
-        store.verify_and_rotate(":missing-selector", "next"),
-        Err(RememberMeError::MalformedCookie)
+        store.verify_and_rotate(":missing-selector", "next").err(),
+        Some(RememberMeError::MalformedCookie)
     );
     assert_eq!(
-        store.verify_and_rotate("unknown:validator", "next"),
-        Err(RememberMeError::UnknownSelector)
+        store.verify_and_rotate("unknown:validator", "next").err(),
+        Some(RememberMeError::UnknownSelector)
     );
 }
 
@@ -674,18 +682,18 @@ fn remember_me_enforces_rfc6265_cookie_octet_allowlist() {
         "قيمة",
     ] {
         assert_eq!(
-            store.issue(42, bad, "val-ok"),
-            Err(RememberMeError::MalformedCookie),
+            store.issue(42, bad, "val-ok").err(),
+            Some(RememberMeError::MalformedCookie),
             "expected selector {bad:?} to be rejected"
         );
         assert_eq!(
-            store.issue(42, "sel-ok", bad),
-            Err(RememberMeError::MalformedCookie),
+            store.issue(42, "sel-ok", bad).err(),
+            Some(RememberMeError::MalformedCookie),
             "expected validator {bad:?} to be rejected"
         );
         assert_eq!(
-            store.verify_and_rotate(&valid_cookie, bad),
-            Err(RememberMeError::MalformedCookie),
+            store.verify_and_rotate(valid_cookie.as_str(), bad).err(),
+            Some(RememberMeError::MalformedCookie),
             "expected rotated validator {bad:?} to be rejected"
         );
     }
@@ -693,7 +701,7 @@ fn remember_me_enforces_rfc6265_cookie_octet_allowlist() {
     // الجلسة الأصلية لم تتأثر بالمحاولات المشوّهة ويمكن تدويرها بقيمة RFC 6265 صالحة
     assert!(
         store
-            .verify_and_rotate(&valid_cookie, "val!#+-9<[]~")
+            .verify_and_rotate(valid_cookie.as_str(), "val!#+-9<[]~")
             .is_ok()
     );
 }
@@ -950,16 +958,18 @@ fn remember_me_store_enforces_capacity_and_ttl() {
     let c1 = store.issue_at(42, "sel-1", "val-1", 1_000, 100).unwrap();
     let c2 = store.issue_at(42, "sel-2", "val-2", 1_000, 200).unwrap();
     assert_eq!(
-        store.issue_at(99, "sel-3", "val-3", 1_050, 100),
-        Err(RememberMeError::CapacityExceeded)
+        store.issue_at(99, "sel-3", "val-3", 1_050, 100).err(),
+        Some(RememberMeError::CapacityExceeded)
     );
     assert_eq!(store.active_sessions_for_user_at(42, 1_050), 2);
     assert_eq!(store.active_sessions_for_user_at(42, 1_100), 1);
 
     // Expired cookie c1 is rejected at now = 1_100
     assert_eq!(
-        store.verify_and_rotate_at(&c1, "val-new", 1_100),
-        Err(RememberMeError::UnknownSelector)
+        store
+            .verify_and_rotate_at(c1.as_str(), "val-new", 1_100)
+            .err(),
+        Some(RememberMeError::UnknownSelector)
     );
     // Pruning expired c1 makes room for sel-3
     let c3 = store.issue_at(99, "sel-3", "val-3", 1_100, 200).unwrap();
@@ -967,9 +977,13 @@ fn remember_me_store_enforces_capacity_and_ttl() {
     assert!(!store.is_empty());
 
     // Live cookies c2 and c3 rotate cleanly before expiry
-    let (uid2, _) = store.verify_and_rotate_at(&c2, "val-2b", 1_150).unwrap();
+    let (uid2, _) = store
+        .verify_and_rotate_at(c2.as_str(), "val-2b", 1_150)
+        .unwrap();
     assert_eq!(uid2, 42);
-    let (uid3, _) = store.verify_and_rotate_at(&c3, "val-3b", 1_150).unwrap();
+    let (uid3, _) = store
+        .verify_and_rotate_at(c3.as_str(), "val-3b", 1_150)
+        .unwrap();
     assert_eq!(uid3, 99);
     assert_eq!(store.prune_expired(1_500), 2);
     assert!(store.is_empty());

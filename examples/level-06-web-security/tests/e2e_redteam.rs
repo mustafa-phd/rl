@@ -485,7 +485,7 @@ async fn redteam_02_idor_cross_tenant_access_returns_404_not_403() {
 async fn redteam_03_csrf_missing_token_and_cross_site_fetch_metadata_blocked() {
     let (app, state) = build_app();
     let valid_csrf = state.csrf.issue_token("sess-alice").unwrap();
-    let cookie = format!("session_id=sess-alice; csrf_token={valid_csrf}");
+    let cookie = format!("session_id=sess-alice; csrf_token={}", valid_csrf.as_str());
 
     // 3a) Cross-site Sec-Fetch-Site blocked even with valid CSRF token
     let cross_site_req = Request::builder()
@@ -493,7 +493,7 @@ async fn redteam_03_csrf_missing_token_and_cross_site_fetch_metadata_blocked() {
         .uri("/transfer")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &cookie)
-        .header("x-csrf-token", &valid_csrf)
+        .header("x-csrf-token", valid_csrf.as_str())
         .header("sec-fetch-site", "cross-site")
         .header("sec-fetch-mode", "cors")
         .body(Body::from(r#"{"idempotency_key":"tx-1","amount":10}"#))
@@ -520,7 +520,7 @@ async fn redteam_03_csrf_missing_token_and_cross_site_fetch_metadata_blocked() {
         .uri("/transfer")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &cookie)
-        .header("x-csrf-token", &valid_csrf)
+        .header("x-csrf-token", valid_csrf.as_str())
         .header("sec-fetch-site", "same-origin")
         .body(Body::from(r#"{"idempotency_key":"tx-ok","amount":10}"#))
         .unwrap();
@@ -532,14 +532,14 @@ async fn redteam_03_csrf_missing_token_and_cross_site_fetch_metadata_blocked() {
 async fn redteam_04_json_csrf_text_plain_content_type_rejected() {
     let (app, state) = build_app();
     let valid_csrf = state.csrf.issue_token("sess-alice").unwrap();
-    let cookie = format!("session_id=sess-alice; csrf_token={valid_csrf}");
+    let cookie = format!("session_id=sess-alice; csrf_token={}", valid_csrf.as_str());
 
     let req = Request::builder()
         .method("POST")
         .uri("/transfer")
         .header(header::CONTENT_TYPE, "text/plain")
         .header(header::COOKIE, &cookie)
-        .header("x-csrf-token", &valid_csrf)
+        .header("x-csrf-token", valid_csrf.as_str())
         .header("sec-fetch-site", "same-origin")
         .body(Body::from(r#"{"idempotency_key":"tx-plain","amount":10}"#))
         .unwrap();
@@ -667,7 +667,7 @@ async fn redteam_08_oversized_body_rejected_with_413() {
 async fn redteam_09_race_burst_concurrent_reservation_prevents_double_spend() {
     let (app, state) = build_app();
     let valid_csrf = state.csrf.issue_token("sess-race").unwrap();
-    let cookie = format!("session_id=sess-race; csrf_token={valid_csrf}");
+    let cookie = format!("session_id=sess-race; csrf_token={}", valid_csrf.as_str());
 
     // Balance is 100; fire 10 concurrent requests each trying to reserve 40 with distinct keys
     // Only 2 can ever succeed (2 * 40 = 80 <= 100); remaining 8 must fail with 409 Conflict
@@ -675,7 +675,7 @@ async fn redteam_09_race_burst_concurrent_reservation_prevents_double_spend() {
     for i in 0..10usize {
         let router = app.clone();
         let c = cookie.clone();
-        let tok = valid_csrf.clone();
+        let tok = valid_csrf.as_str().to_owned();
         handles.push(tokio::spawn(async move {
             let req = Request::builder()
                 .method("POST")

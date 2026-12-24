@@ -212,7 +212,7 @@ fn assert_sign_jwt_eddsa_constant_allocs() {
 
     let (token, delta) = measure_allocs(|| sign_jwt_eddsa(&signing_key, &claims));
     let token = token.expect("sign_jwt_eddsa should succeed");
-    assert_eq!(token.matches('.').count(), 2);
+    assert_eq!(token.as_str().matches('.').count(), 2);
     assert_eq!(
         delta,
         AllocDelta {

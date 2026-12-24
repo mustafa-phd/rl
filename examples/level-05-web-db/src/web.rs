@@ -968,7 +968,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {tok_k2}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", tok_k2.as_str()))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1008,7 +1008,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {tok_unknown}"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", tok_unknown.as_str()),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1024,7 +1027,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {tok_k2}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", tok_k2.as_str()))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1148,13 +1151,13 @@ mod tests {
 
         // طلبان متزامنان للمفتاح المدوَّر k2 غير الموجود بعد في الكاش.
         let app_a = app.clone();
-        let tok_a = tok_k2.clone();
+        let tok_a = format!("Bearer {}", tok_k2.as_str());
         let req_a = tokio::spawn(async move {
             app_a
                 .oneshot(
                     Request::builder()
                         .uri("/secure")
-                        .header(header::AUTHORIZATION, format!("Bearer {tok_a}"))
+                        .header(header::AUTHORIZATION, tok_a)
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -1166,13 +1169,13 @@ mod tests {
         fetch_started.notified().await;
 
         let app_b = app.clone();
-        let tok_b = tok_k2;
+        let tok_b = format!("Bearer {}", tok_k2.as_str());
         let req_b = tokio::spawn(async move {
             app_b
                 .oneshot(
                     Request::builder()
                         .uri("/secure")
-                        .header(header::AUTHORIZATION, format!("Bearer {tok_b}"))
+                        .header(header::AUTHORIZATION, tok_b)
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -1188,7 +1191,7 @@ mod tests {
             app.oneshot(
                 Request::builder()
                     .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {tok_k1}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", tok_k1.as_str()))
                     .body(Body::empty())
                     .unwrap(),
             ),

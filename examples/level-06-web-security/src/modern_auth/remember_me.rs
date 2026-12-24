@@ -1,6 +1,6 @@
 //! مخزن جلسات «تذكّرني» بنمط `selector:validator` وتدوير فوري وكشف سرقة ([`RememberMeStore`]).
 
-use secret_primitives::CtDigest32;
+use secret_primitives::{CtDigest32, SecretString};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
@@ -121,14 +121,14 @@ impl RememberMeStore {
         Ok((selector, validator))
     }
 
-    /// يُصدر كوكي `selector:validator` بمهلة الصلاحية الافتراضية ويخزّن تجزئة `SHA-256(validator)` فقط،
+    /// يُصدر كوكي `selector:validator` داخل [`SecretString`] بمهلة الصلاحية الافتراضية ويخزّن تجزئة `SHA-256(validator)` فقط،
     /// مع رفض `selector` المكرّر وفرض قائمة سماح `cookie-octet` وفق RFC 6265 §4.1.1 (باستثناء `:`).
     pub fn issue(
         &mut self,
         user_id: u64,
         selector: impl Into<String>,
         validator: &str,
-    ) -> Result<String, RememberMeError> {
+    ) -> Result<SecretString, RememberMeError> {
         self.issue_at(
             user_id,
             selector,
@@ -138,7 +138,7 @@ impl RememberMeStore {
         )
     }
 
-    /// يُصدر كوكي `selector:validator` بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`.
+    /// يُصدر كوكي `selector:validator` داخل [`SecretString`] بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`.
     pub fn issue_at(
         &mut self,
         user_id: u64,
@@ -146,7 +146,7 @@ impl RememberMeStore {
         validator: &str,
         now_unix: u64,
         ttl_secs: u64,
-    ) -> Result<String, RememberMeError> {
+    ) -> Result<SecretString, RememberMeError> {
         let selector = selector.into();
         if !Self::is_valid_cookie_component(&selector)
             || !Self::is_valid_cookie_component(validator)
@@ -158,7 +158,7 @@ impl RememberMeStore {
             return Err(RememberMeError::DuplicateSelector);
         }
         let validator_hash = Self::hash_validator(validator);
-        let cookie = format!("{selector}:{validator}");
+        let cookie = SecretString::new(format!("{selector}:{validator}"));
         self.records
             .insert(
                 &selector,
@@ -173,23 +173,24 @@ impl RememberMeStore {
         Ok(cookie)
     }
 
-    /// يتحقق من كوكي `selector:validator`، ويرفض التدوير الذاتي، ويدوّره عند النجاح،
+    /// يتحقق من كوكي `selector:validator`، ويرفض التدوير الذاتي، ويدوّره عند النجاح داخل [`SecretString`]،
     /// ويُبطل كل جلسات المستخدم عند كشف السرقة.
     pub fn verify_and_rotate(
         &mut self,
         cookie: &str,
         new_validator: &str,
-    ) -> Result<(u64, String), RememberMeError> {
+    ) -> Result<(u64, SecretString), RememberMeError> {
         self.verify_and_rotate_at(cookie, new_validator, 0)
     }
 
-    /// يتحقق من كوكي `selector:validator` عند اللحظة `now_unix` مع رفض السجلات المنتهية صلاحيتها.
+    /// يتحقق من كوكي `selector:validator` عند اللحظة `now_unix` مع رفض السجلات المنتهية صلاحيتها
+    /// وإعادة الكوكي المدوَّر داخل [`SecretString`].
     pub fn verify_and_rotate_at(
         &mut self,
         cookie: &str,
         new_validator: &str,
         now_unix: u64,
-    ) -> Result<(u64, String), RememberMeError> {
+    ) -> Result<(u64, SecretString), RememberMeError> {
         let (selector, provided_validator) = Self::parse_cookie(cookie)?;
         if !Self::is_valid_cookie_component(new_validator) {
             return Err(RememberMeError::MalformedCookie);
@@ -220,7 +221,10 @@ impl RememberMeStore {
             // تدوير validator فورًا لمنع إعادة استخدام الكوكي القديم
             record.validator_hash = new_hash;
         }
-        Ok((user_id, format!("{selector}:{new_validator}")))
+        Ok((
+            user_id,
+            SecretString::new(format!("{selector}:{new_validator}")),
+        ))
     }
 
     /// يُبطل كافة جلسات «تذكّرني» النشطة لمستخدم معيّن.
@@ -267,5 +271,33 @@ mod tests {
     #[test]
     fn remember_me_record_implements_zeroize_on_drop() {
         rl_test_utils::assert_zeroize_on_drop::<RememberMeRecord>();
+    }
+
+    #[test]
+    fn remember_me_issuers_return_redacted_zeroize_on_drop_secret_string() {
+        rl_test_utils::assert_zeroize_on_drop::<SecretString>();
+        let mut store = RememberMeStore::new();
+
+        let issued = store.issue(42, "sel-redaction-1", "val-secret-1").unwrap();
+        assert_eq!(format!("{issued:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{issued:?}").contains("val-secret-1"));
+
+        let (uid, rotated) = store
+            .verify_and_rotate(issued.as_str(), "val-secret-2")
+            .unwrap();
+        assert_eq!(uid, 42);
+        assert_eq!(format!("{rotated:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{rotated:?}").contains("val-secret-2"));
+
+        let issued_at = store
+            .issue_at(99, "sel-redaction-2", "val-secret-3", 1_000, 600)
+            .unwrap();
+        assert_eq!(format!("{issued_at:?}"), "SecretString([REDACTED])");
+
+        let (uid_at, rotated_at) = store
+            .verify_and_rotate_at(issued_at.as_str(), "val-secret-4", 1_200)
+            .unwrap();
+        assert_eq!(uid_at, 99);
+        assert_eq!(format!("{rotated_at:?}"), "SecretString([REDACTED])");
     }
 }

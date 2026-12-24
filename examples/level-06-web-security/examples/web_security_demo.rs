@@ -113,9 +113,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut remember_me = RememberMeStore::new();
     let initial_cookie = remember_me.issue(42, "sel-demo", "val-demo-1")?;
-    let (rm_uid, rotated_cookie) = remember_me.verify_and_rotate(&initial_cookie, "val-demo-2")?;
+    let (rm_uid, rotated_cookie) =
+        remember_me.verify_and_rotate(initial_cookie.as_str(), "val-demo-2")?;
     assert_eq!(rm_uid, 42);
-    assert_ne!(rotated_cookie, initial_cookie);
+    assert_ne!(rotated_cookie.as_str(), initial_cookie.as_str());
 
     let mut mixup_guard = OAuthMixUpGuard::new();
     mixup_guard.start_flow(
@@ -156,7 +157,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 3) Deep CSRF, Fetch Metadata, Origin & Clickjacking Headers (6.3)
     let csrf = CsrfTokenManager::try_new(b"demo-csrf-hmac-secret-32-bytes!!".to_vec())?;
     let csrf_token = csrf.issue_token(session.session_id())?;
-    csrf.verify_double_submit(session.session_id(), &csrf_token, &csrf_token)?;
+    csrf.verify_double_submit(
+        session.session_id(),
+        csrf_token.as_str(),
+        csrf_token.as_str(),
+    )?;
     verify_fetch_metadata("POST", Some("same-origin"), Some("cors"))?;
     validate_origin_or_referer(
         Some("https://app.example.com"),
