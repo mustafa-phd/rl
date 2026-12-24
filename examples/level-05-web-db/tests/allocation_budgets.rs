@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use level_05_web_db::api_keys::{ApiKeyError, ApiKeyPepper, ParsedApiKey, compute_api_key_mac};
 use level_05_web_db::auth::{
     Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
@@ -6,7 +8,8 @@ use level_05_web_db::auth::{
     RevocationList, SystemMonotonicClock, sign_jwt_eddsa,
 };
 use level_05_web_db::graphql_guard::{
-    GraphQlGuardError, GraphQlGuardPolicy, SelectionNode, validate_selection_tree,
+    GraphQlGuardError, GraphQlGuardPolicy, RequestBatchLoader, SelectionNode,
+    validate_graphql_document_with_variables, validate_selection_tree,
 };
 use level_05_web_db::grpc_web::{
     GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebDecodeLimits,
@@ -378,6 +381,182 @@ fn assert_graphql_selection_tree_zero_allocs() {
     );
 }
 
+fn assert_request_batch_loader_hit_first_zero_clone_budget() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct NonCloneEntity {
+        id: u64,
+        label: String,
+    }
+
+    let mut loader = RequestBatchLoader::new(|ids: &[u64]| {
+        ids.iter()
+            .filter_map(|&id| {
+                let label = match id {
+                    1 => "Alice",
+                    2 => "Bob",
+                    3 => "Carol",
+                    4 => "Dave",
+                    _ => return None,
+                };
+                Some((
+                    id,
+                    NonCloneEntity {
+                        id,
+                        label: label.to_string(),
+                    },
+                ))
+            })
+            .collect()
+    });
+
+    // Warm up the request cache with both present and absent (negative-cached) keys.
+    let initial = loader.load_many_refs(&[1, 2, 3, 4, 99]);
+    assert_eq!(initial.len(), 5);
+    assert_eq!(loader.batch_calls(), 1);
+
+    // 100%-hit lookup on non-Clone values: zero miss-tracking allocations, zero value clones,
+    // only 1 allocation for the returned Vec<Option<&NonCloneEntity>>.
+    let hit_keys = [1, 2, 1, 3, 99, 4, 2, 1];
+    let (hits, hit_delta) = measure_allocs(|| loader.load_many_refs(&hit_keys));
+    assert_eq!(hits.len(), hit_keys.len());
+    assert_eq!(hits[0].map(|e| e.label.as_str()), Some("Alice"));
+    assert_eq!(hits[4], None);
+    assert_eq!(hits[5].map(|e| e.id), Some(4));
+    assert_eq!(loader.batch_calls(), 1);
+    assert_eq!(
+        hit_delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        "100%-hit RequestBatchLoader::load_many_refs must perform zero miss-tracking allocations and zero value clones: {hit_delta:?}"
+    );
+
+    // Empty slice lookup performs zero allocations.
+    let (empty, empty_delta) = measure_allocs(|| loader.load_many_refs(&[]));
+    assert!(empty.is_empty());
+    assert_eq!(empty_delta, AllocDelta::ZERO);
+}
+
+fn assert_graphql_nested_variable_document_budget() {
+    let policy = GraphQlGuardPolicy {
+        max_depth: 10,
+        max_aliases: 32,
+        max_cost: 10_000,
+        allow_introspection: false,
+        ..GraphQlGuardPolicy::default()
+    };
+    let runtime_vars: HashMap<String, usize> = HashMap::from([
+        ("a".to_string(), 2),
+        ("b".to_string(), 2),
+        ("c".to_string(), 2),
+        ("d".to_string(), 2),
+    ]);
+
+    // Deeply nested variable pagination query with multiple sibling variable leaves and spreads:
+    // flat MultiplierArena avoids per-child FieldMultiplier vector clones during merge_child.
+    let nested_small = "\
+        query NestedSmall { \
+            orgs(first: $a) { \
+                teams(first: $b) { \
+                    members(first: $c) { id name } \
+                } \
+            } \
+        }";
+    let nested_wide_one = "\
+        query NestedWide { \
+            orgs(first: $a) { \
+                teams(first: $b) { \
+                    members(first: $c) { \
+                        id name \
+                        tasks(first: $d) { id } \
+                        ...MemberMeta \
+                    } \
+                } \
+            } \
+        } \
+        fragment MemberMeta on Member { role(limit: $d) }";
+    let nested_wide_many = "\
+        query NestedWide { \
+            orgs(first: $a) { \
+                teams(first: $b) { \
+                    members(first: $c) { \
+                        id name \
+                        tasks(first: $d) { id } \
+                        notes(first: $d) { id } \
+                        tags(first: $d) { id } \
+                        labels(first: $d) { id } \
+                        comments(first: $d) { id } \
+                        ...MemberMeta \
+                    } \
+                } \
+            } \
+        } \
+        fragment MemberMeta on Member { role(limit: $d) }";
+
+    let (small_rep, small_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(nested_small, &runtime_vars, &policy)
+    });
+    let small_rep = small_rep.expect("nested_small should validate");
+    assert_eq!(small_rep.max_depth_seen, 4);
+    // orgs(1) + 2*(teams(1) + 2*(members(1) + 2*2)) = 1 + 2*(1 + 10) = 23
+    assert_eq!(small_rep.estimated_cost, 23);
+    // Flat arena allocates only: tokens Vec, operations Vec, var_names Vec, multipliers Vec,
+    // factor_nodes Vec, and 1 var_cost_terms Vec (reused up the nesting chain) => <= 6 allocs.
+    assert!(
+        small_delta.allocs <= 6,
+        "nested variable document should use flat arena storage without per-node multiplier clones: {small_delta:?}"
+    );
+
+    let (wide_one_rep, wide_one_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(nested_wide_one, &runtime_vars, &policy)
+    });
+    assert!(wide_one_rep.is_ok());
+
+    let (wide_many_rep, wide_many_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(nested_wide_many, &runtime_vars, &policy)
+    });
+    assert!(wide_many_rep.is_ok());
+    // Adding 4 more sibling variable subtrees under 3 nested variable parents must perform
+    // zero extra heap allocations because all multipliers and factor chains live in the flat arena.
+    assert_eq!(
+        wide_many_delta.allocs, wide_one_delta.allocs,
+        "adding sibling variable fields under nested variable parents must not allocate per field/clone: one={wide_one_delta:?}, many={wide_many_delta:?}"
+    );
+
+    // Multi-operation document with empty variable defaults reuses one cleared op_memo map
+    // and allocates no per-operation variable default maps.
+    let single_op = "\
+        query Op1 { ...F1 ...F2 } \
+        fragment F1 on Query { a b } \
+        fragment F2 on Query { c d }";
+    let multi_op = "\
+        query Op1 { ...F1 ...F2 } \
+        query Op2 { ...F1 ...F2 } \
+        query Op3 { ...F1 ...F2 } \
+        query Op4 { ...F1 ...F2 } \
+        fragment F1 on Query { a b } \
+        fragment F2 on Query { c d }";
+
+    let (single_rep, single_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(single_op, &runtime_vars, &policy)
+    });
+    assert!(single_rep.is_ok());
+
+    let (multi_rep, multi_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(multi_op, &runtime_vars, &policy)
+    });
+    assert!(multi_rep.is_ok());
+
+    // Extra operations with empty defaults add only their own spreads Vec (3 extra ops = +3 allocs),
+    // with zero extra var_defaults maps and zero extra op_memo maps.
+    assert_eq!(
+        multi_delta.allocs,
+        single_delta.allocs + 3,
+        "multi-operation document with empty defaults must reuse one cleared op_memo and skip var_defaults maps: single={single_delta:?}, multi={multi_delta:?}"
+    );
+}
+
 fn assert_etag_cursor_and_api_key_zero_allocs() {
     let current = EntityTag::strong("v2,beta");
     let header = r#"W/"v1,alpha", "v2,beta", "v3""#;
@@ -547,6 +726,8 @@ fn grpc_web_allocation_budgets() {
     assert_revocation_list_zero_key_allocs();
     assert_idempotency_store_zero_key_allocs();
     assert_graphql_selection_tree_zero_allocs();
+    assert_request_batch_loader_hit_first_zero_clone_budget();
+    assert_graphql_nested_variable_document_budget();
     assert_etag_cursor_and_api_key_zero_allocs();
     assert_eddsa_oversized_rejects_with_zero_allocs();
 }

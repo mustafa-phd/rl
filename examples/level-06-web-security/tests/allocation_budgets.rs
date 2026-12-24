@@ -172,14 +172,18 @@ fn assert_canonicalize_cache_key_budget() {
     assert_eq!(
         delta_two,
         AllocDelta {
-            allocs: 2,
+            allocs: 1,
             reallocs: 0
         },
-        "canonicalize_cache_key with 2 unencoded params should allocate only BTreeMap root + output String: {delta_two:?}"
+        "canonicalize_cache_key with 2 unencoded params should allocate only the output String: {delta_two:?}"
     );
     assert_eq!(
-        delta_eight, delta_two,
-        "canonicalize_cache_key allocations must not grow per query param: 2 params={delta_two:?}, 8 params={delta_eight:?}"
+        delta_eight,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0
+        },
+        "canonicalize_cache_key with 8 unencoded params should allocate only the output String: {delta_eight:?}"
     );
 }
 

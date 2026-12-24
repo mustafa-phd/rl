@@ -2,6 +2,7 @@
 //! بتمثيل وسيط (`SelectionSummary<'a>`) على [`HybridStack`] دون أي استدعاء عودي أو إعادة تحليل للمقاطع.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 
 use crate::fragment_graph::validate_fragment_graph_with;
 use crate::is_blocked_introspection_field;
@@ -279,38 +280,91 @@ pub fn check_graphql_budget(
     scan_and_tokenize(query, policy, false).map(|(stats, _)| stats)
 }
 
-/// معامل مضاعفة الترقيم لحقل واحد (`first` / `last` / `limit`): إما ثابت صحيح فقط (صفر تخصيص)
-/// أو يعتمد على متغيّر واحد أو أكثر يُحسَم لكل عملية دون إعادة تحليل المقاطع.
-#[derive(Debug, Clone)]
-struct FieldMultiplier<'a> {
-    static_min: usize,
-    vars: Vec<&'a str>,
+/// معرّف مضغوط لمعامل مضاعفة متغيّر داخل ساحة الوثيقة المسطّحة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MultiplierId(u32);
+
+/// معرّف مضغوط لعقدة سلسلة معاملات داخل ساحة الوثيقة (يستفيد من تحسين `Option<NonZeroU32>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FactorListId(NonZeroU32);
+
+impl FactorListId {
+    #[inline]
+    fn index(self) -> usize {
+        (self.0.get() - 1) as usize
+    }
 }
 
-impl<'a> FieldMultiplier<'a> {
-    const fn one() -> Self {
-        Self {
-            static_min: 1,
-            vars: Vec::new(),
-        }
+#[derive(Debug, Clone, Copy)]
+struct FieldMultiplierEntry {
+    static_min: usize,
+    vars_start: u32,
+    vars_len: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FactorNode {
+    mult: MultiplierId,
+    next: Option<FactorListId>,
+}
+
+/// ساحة مسطّحة على نطاق الوثيقة لتخزين أسماء المتغيّرات ومعاملات الترقيم وسلاسل العوامل
+/// بصفر استنساخ متجهات أثناء `SelectionSummary::merge_child` وصفر تخصيص عند غياب المتغيّرات.
+#[derive(Debug, Default)]
+struct MultiplierArena<'a> {
+    var_names: Vec<&'a str>,
+    multipliers: Vec<FieldMultiplierEntry>,
+    factor_nodes: Vec<FactorNode>,
+}
+
+impl<'a> MultiplierArena<'a> {
+    fn push_multiplier(
+        &mut self,
+        static_min: usize,
+        vars_start: usize,
+        vars_len: usize,
+    ) -> Result<MultiplierId, GraphQlGuardError> {
+        let id = u32::try_from(self.multipliers.len()).map_err(|_| GraphQlGuardError::Malformed)?;
+        let vars_start = u32::try_from(vars_start).map_err(|_| GraphQlGuardError::Malformed)?;
+        let vars_len = u32::try_from(vars_len).map_err(|_| GraphQlGuardError::Malformed)?;
+        self.multipliers.push(FieldMultiplierEntry {
+            static_min,
+            vars_start,
+            vars_len,
+        });
+        Ok(MultiplierId(id))
     }
 
-    fn is_static(&self) -> bool {
-        self.vars.is_empty()
+    fn push_factor(
+        &mut self,
+        mult: MultiplierId,
+        next: Option<FactorListId>,
+    ) -> Result<FactorListId, GraphQlGuardError> {
+        let next_id = u32::try_from(self.factor_nodes.len())
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .and_then(NonZeroU32::new)
+            .ok_or(GraphQlGuardError::Malformed)?;
+        self.factor_nodes.push(FactorNode { mult, next });
+        Ok(FactorListId(next_id))
     }
 
-    fn resolve(
+    fn resolve_multiplier(
         &self,
-        var_defaults: &HashMap<&'a str, usize>,
+        id: MultiplierId,
+        var_defaults: Option<&HashMap<&'a str, usize>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
-        let mut mult = self.static_min.max(1);
-        for &var_name in &self.vars {
+        let entry = self.multipliers[id.0 as usize];
+        let start = entry.vars_start as usize;
+        let end = start + entry.vars_len as usize;
+        let mut mult = entry.static_min.max(1);
+        for &var_name in &self.var_names[start..end] {
             let resolved = match runtime_vars {
                 Some(vars) => vars
                     .get(var_name)
-                    .or_else(|| var_defaults.get(var_name))
+                    .or_else(|| var_defaults.and_then(|d| d.get(var_name)))
                     .copied()
                     .unwrap_or(unbounded_var_multiplier),
                 None => unbounded_var_multiplier,
@@ -319,53 +373,94 @@ impl<'a> FieldMultiplier<'a> {
         }
         mult
     }
-}
 
-/// حدّ تكلفة مؤجَّل يعتمد على معاملات متغيّرة (`$var`)، يتيح تحليل كل مقطع مرّة واحدة فقط
-/// ثم احتساب تكلفته الدقيقة لكل عملية بقيمها الافتراضية المختلفة.
-#[derive(Debug, Clone)]
-struct VarCostTerm<'a> {
-    static_cost: usize,
-    factors: Vec<FieldMultiplier<'a>>,
-}
-
-impl<'a> VarCostTerm<'a> {
-    fn eval(
+    fn eval_factors(
         &self,
-        var_defaults: &HashMap<&'a str, usize>,
+        initial: usize,
+        mut factors: Option<FactorListId>,
+        var_defaults: Option<&HashMap<&'a str, usize>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
-        let mut total = self.static_cost;
-        for factor in &self.factors {
-            let m = factor.resolve(var_defaults, runtime_vars, unbounded_var_multiplier);
+        let mut total = initial;
+        while let Some(node_id) = factors {
+            let node = self.factor_nodes[node_id.index()];
+            let m = self.resolve_multiplier(
+                node.mult,
+                var_defaults,
+                runtime_vars,
+                unbounded_var_multiplier,
+            );
             total = total.saturating_mul(m);
+            factors = node.next;
         }
         total
     }
 }
 
-#[derive(Debug, Clone)]
+/// معامل مضاعفة الترقيم لحقل واحد (`first` / `last` / `limit`): إما ثابت صحيح فقط (صفر تخصيص)
+/// أو معرّف مضغوط (`Copy`) داخل [`MultiplierArena`] يُحسَم لكل عملية دون إعادة تحليل المقاطع.
+#[derive(Debug, Clone, Copy)]
+enum FieldMultiplier {
+    Static(usize),
+    Dynamic(MultiplierId),
+}
+
+impl FieldMultiplier {
+    const fn one() -> Self {
+        Self::Static(1)
+    }
+}
+
+/// حدّ تكلفة مؤجَّل يعتمد على معاملات متغيّرة (`$var`)، يتيح تحليل كل مقطع مرّة واحدة فقط
+/// ثم احتساب تكلفته الدقيقة لكل عملية بقيمها الافتراضية المختلفة.
+#[derive(Debug, Clone, Copy)]
+struct VarCostTerm {
+    static_cost: usize,
+    factors: Option<FactorListId>,
+}
+
+impl VarCostTerm {
+    fn eval<'a>(
+        &self,
+        arena: &MultiplierArena<'a>,
+        var_defaults: Option<&HashMap<&'a str, usize>>,
+        runtime_vars: Option<&HashMap<String, usize>>,
+        unbounded_var_multiplier: usize,
+    ) -> usize {
+        arena.eval_factors(
+            self.static_cost,
+            self.factors,
+            var_defaults,
+            runtime_vars,
+            unbounded_var_multiplier,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct FragmentSpread<'a> {
     name: &'a str,
     depth_offset: usize,
     static_mult: usize,
-    var_mults: Vec<FieldMultiplier<'a>>,
+    var_mults: Option<FactorListId>,
 }
 
 impl<'a> FragmentSpread<'a> {
     fn eval_multiplier(
         &self,
-        var_defaults: &HashMap<&'a str, usize>,
+        arena: &MultiplierArena<'a>,
+        var_defaults: Option<&HashMap<&'a str, usize>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
-        let mut mult = self.static_mult.max(1);
-        for factor in &self.var_mults {
-            let m = factor.resolve(var_defaults, runtime_vars, unbounded_var_multiplier);
-            mult = mult.saturating_mul(m);
-        }
-        mult
+        arena.eval_factors(
+            self.static_mult.max(1),
+            self.var_mults,
+            var_defaults,
+            runtime_vars,
+            unbounded_var_multiplier,
+        )
     }
 }
 
@@ -373,7 +468,7 @@ impl<'a> FragmentSpread<'a> {
 struct SelectionSummary<'a> {
     local_depth: usize,
     field_cost: usize,
-    var_cost_terms: Vec<VarCostTerm<'a>>,
+    var_cost_terms: Vec<VarCostTerm>,
     aliases: usize,
     spreads: Vec<FragmentSpread<'a>>,
 }
@@ -391,13 +486,15 @@ impl<'a> SelectionSummary<'a> {
 
     fn eval_cost(
         &self,
-        var_defaults: &HashMap<&'a str, usize>,
+        arena: &MultiplierArena<'a>,
+        var_defaults: Option<&HashMap<&'a str, usize>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
         let mut total = self.field_cost;
         for term in &self.var_cost_terms {
             total = total.saturating_add(term.eval(
+                arena,
                 var_defaults,
                 runtime_vars,
                 unbounded_var_multiplier,
@@ -409,48 +506,95 @@ impl<'a> SelectionSummary<'a> {
     fn merge_child(
         &mut self,
         child: SelectionSummary<'a>,
-        multiplier: Option<FieldMultiplier<'a>>,
-    ) {
+        multiplier: Option<FieldMultiplier>,
+        arena: &mut MultiplierArena<'a>,
+    ) -> Result<(), GraphQlGuardError> {
         self.local_depth = self.local_depth.max(child.local_depth);
         self.aliases = self.aliases.saturating_add(child.aliases);
 
         match multiplier {
             None => {
                 self.field_cost = self.field_cost.saturating_add(child.field_cost);
-                self.var_cost_terms.extend(child.var_cost_terms);
-                self.spreads.extend(child.spreads);
+                if self.var_cost_terms.is_empty() {
+                    self.var_cost_terms = child.var_cost_terms;
+                } else {
+                    self.var_cost_terms.extend(child.var_cost_terms);
+                }
+                if self.spreads.is_empty() {
+                    self.spreads = child.spreads;
+                } else {
+                    self.spreads.extend(child.spreads);
+                }
             }
-            Some(mult) if mult.is_static() => {
-                let factor = mult.static_min.max(1);
+            Some(FieldMultiplier::Static(static_min)) => {
+                let factor = static_min.max(1);
                 self.field_cost = self
                     .field_cost
                     .saturating_add(child.field_cost.saturating_mul(factor));
-                for mut term in child.var_cost_terms {
-                    term.static_cost = term.static_cost.saturating_mul(factor);
-                    self.var_cost_terms.push(term);
+                if self.var_cost_terms.is_empty() {
+                    let mut terms = child.var_cost_terms;
+                    if factor != 1 {
+                        for term in &mut terms {
+                            term.static_cost = term.static_cost.saturating_mul(factor);
+                        }
+                    }
+                    self.var_cost_terms = terms;
+                } else {
+                    for mut term in child.var_cost_terms {
+                        term.static_cost = term.static_cost.saturating_mul(factor);
+                        self.var_cost_terms.push(term);
+                    }
                 }
-                for mut sp in child.spreads {
-                    sp.static_mult = sp.static_mult.saturating_mul(factor);
-                    self.spreads.push(sp);
+                if self.spreads.is_empty() {
+                    let mut spreads = child.spreads;
+                    if factor != 1 {
+                        for sp in &mut spreads {
+                            sp.static_mult = sp.static_mult.saturating_mul(factor);
+                        }
+                    }
+                    self.spreads = spreads;
+                } else {
+                    for mut sp in child.spreads {
+                        sp.static_mult = sp.static_mult.saturating_mul(factor);
+                        self.spreads.push(sp);
+                    }
                 }
             }
-            Some(mult) => {
+            Some(FieldMultiplier::Dynamic(mult_id)) => {
+                if self.var_cost_terms.is_empty() {
+                    let mut terms = child.var_cost_terms;
+                    for term in &mut terms {
+                        term.factors = Some(arena.push_factor(mult_id, term.factors)?);
+                    }
+                    self.var_cost_terms = terms;
+                } else {
+                    for mut term in child.var_cost_terms {
+                        term.factors = Some(arena.push_factor(mult_id, term.factors)?);
+                        self.var_cost_terms.push(term);
+                    }
+                }
                 if child.field_cost > 0 {
+                    let factors = arena.push_factor(mult_id, None)?;
                     self.var_cost_terms.push(VarCostTerm {
                         static_cost: child.field_cost,
-                        factors: vec![mult.clone()],
+                        factors: Some(factors),
                     });
                 }
-                for mut term in child.var_cost_terms {
-                    term.factors.push(mult.clone());
-                    self.var_cost_terms.push(term);
-                }
-                for mut sp in child.spreads {
-                    sp.var_mults.push(mult.clone());
-                    self.spreads.push(sp);
+                if self.spreads.is_empty() {
+                    let mut spreads = child.spreads;
+                    for sp in &mut spreads {
+                        sp.var_mults = Some(arena.push_factor(mult_id, sp.var_mults)?);
+                    }
+                    self.spreads = spreads;
+                } else {
+                    for mut sp in child.spreads {
+                        sp.var_mults = Some(arena.push_factor(mult_id, sp.var_mults)?);
+                        self.spreads.push(sp);
+                    }
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -477,16 +621,17 @@ fn skip_paren_group(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), Grap
     Err(GraphQlGuardError::Malformed)
 }
 
-/// يستخرج القيم الافتراضية الصحيحة لتعريفات متغيرات عملية GraphQL مثل `($n: Int = 10000)`.
+/// يستخرج القيم الافتراضية الصحيحة لتعريفات متغيرات عملية GraphQL مثل `($n: Int = 10000)`
+/// بتخصيص كسول لا يُنشئ خريطة إلا عند وجود قيمة افتراضية صحيحة فعلية.
 fn parse_operation_variable_defaults<'a>(
     tokens: &[GqlToken<'a>],
     pos: &mut usize,
-) -> Result<HashMap<&'a str, usize>, GraphQlGuardError> {
-    let mut defaults = HashMap::new();
+) -> Result<Option<HashMap<&'a str, usize>>, GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-        return Ok(defaults);
+        return Ok(None);
     }
 
+    let mut defaults: Option<HashMap<&'a str, usize>> = None;
     let mut pdepth = 0usize;
     let mut brace_depth = 0usize;
     let mut current_var: Option<&'a str> = None;
@@ -532,7 +677,9 @@ fn parse_operation_variable_defaults<'a>(
             }
             GqlToken::Int(n) if pdepth == 1 && brace_depth == 0 && expect_default => {
                 if let Some(var_name) = current_var.take() {
-                    defaults.insert(var_name, n);
+                    defaults
+                        .get_or_insert_with(HashMap::new)
+                        .insert(var_name, n);
                 }
                 expect_default = false;
                 *pos += 1;
@@ -549,17 +696,19 @@ fn parse_operation_variable_defaults<'a>(
 }
 
 /// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL
-/// بصيغة وسيطة (`FieldMultiplier<'a>`) دون تخصيص عند غياب المتغيّرات.
+/// بصيغة وسيطة مضغوطة (`FieldMultiplier`) داخل [`MultiplierArena`] دون تخصيص عند غياب المتغيّرات.
 fn parse_field_args_multiplier<'a>(
     tokens: &[GqlToken<'a>],
     pos: &mut usize,
-) -> Result<FieldMultiplier<'a>, GraphQlGuardError> {
+    arena: &mut MultiplierArena<'a>,
+) -> Result<FieldMultiplier, GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(FieldMultiplier::one());
     }
     let mut pdepth = 0usize;
     let mut brace_depth = 0usize;
-    let mut mult = FieldMultiplier::one();
+    let mut static_min = 1usize;
+    let vars_start = arena.var_names.len();
 
     while *pos < tokens.len() {
         match tokens[*pos] {
@@ -571,7 +720,12 @@ fn parse_field_args_multiplier<'a>(
                 pdepth -= 1;
                 *pos += 1;
                 if pdepth == 0 {
-                    return Ok(mult);
+                    let vars_len = arena.var_names.len() - vars_start;
+                    if vars_len == 0 {
+                        return Ok(FieldMultiplier::Static(static_min));
+                    }
+                    let id = arena.push_multiplier(static_min, vars_start, vars_len)?;
+                    return Ok(FieldMultiplier::Dynamic(id));
                 }
             }
             GqlToken::LBrace => {
@@ -590,13 +744,13 @@ fn parse_field_args_multiplier<'a>(
                 if matches!(tokens.get(*pos + 1), Some(GqlToken::Colon)) {
                     match tokens.get(*pos + 2) {
                         Some(GqlToken::Int(n)) => {
-                            mult.static_min = mult.static_min.max((*n).max(1));
+                            static_min = static_min.max((*n).max(1));
                             *pos += 3;
                             continue;
                         }
                         Some(GqlToken::Dollar) => {
                             if let Some(GqlToken::Ident(var_name)) = tokens.get(*pos + 3) {
-                                mult.vars.push(*var_name);
+                                arena.var_names.push(*var_name);
                                 *pos += 4;
                                 continue;
                             }
@@ -633,7 +787,7 @@ struct SelectionFrame<'a> {
     base_depth: usize,
     current_depth: usize,
     has_selection: bool,
-    parent_field_multiplier: Option<FieldMultiplier<'a>>,
+    parent_field_multiplier: Option<FieldMultiplier>,
     summary: SelectionSummary<'a>,
 }
 
@@ -642,6 +796,7 @@ fn parse_selection_set<'a>(
     tokens: &[GqlToken<'a>],
     pos: &mut usize,
     base_depth: usize,
+    arena: &mut MultiplierArena<'a>,
 ) -> Result<SelectionSummary<'a>, GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
         return Err(GraphQlGuardError::Malformed);
@@ -667,9 +822,11 @@ fn parse_selection_set<'a>(
                 }
                 *pos += 1;
                 if let Some(parent) = stack.last_mut() {
-                    parent
-                        .summary
-                        .merge_child(frame.summary, frame.parent_field_multiplier);
+                    parent.summary.merge_child(
+                        frame.summary,
+                        frame.parent_field_multiplier,
+                        arena,
+                    )?;
                 } else {
                     return Ok(frame.summary);
                 }
@@ -722,7 +879,7 @@ fn parse_selection_set<'a>(
                             name: frag_name,
                             depth_offset: frame_base_depth,
                             static_mult: 1,
-                            var_mults: Vec::new(),
+                            var_mults: None,
                         });
                         *pos += 1;
                         skip_directives(tokens, pos)?;
@@ -746,7 +903,7 @@ fn parse_selection_set<'a>(
                 }
 
                 let field_multiplier = if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-                    parse_field_args_multiplier(tokens, pos)?
+                    parse_field_args_multiplier(tokens, pos, arena)?
                 } else {
                     FieldMultiplier::one()
                 };
@@ -763,16 +920,20 @@ fn parse_selection_set<'a>(
                         parent_field_multiplier: Some(field_multiplier),
                         summary: SelectionSummary::with_depth(next_depth),
                     });
-                } else if field_multiplier.is_static() {
-                    frame.summary.field_cost = frame
-                        .summary
-                        .field_cost
-                        .saturating_add(field_multiplier.static_min);
                 } else {
-                    frame.summary.var_cost_terms.push(VarCostTerm {
-                        static_cost: 1,
-                        factors: vec![field_multiplier],
-                    });
+                    match field_multiplier {
+                        FieldMultiplier::Static(static_min) => {
+                            frame.summary.field_cost =
+                                frame.summary.field_cost.saturating_add(static_min);
+                        }
+                        FieldMultiplier::Dynamic(mult_id) => {
+                            let factors = arena.push_factor(mult_id, None)?;
+                            frame.summary.var_cost_terms.push(VarCostTerm {
+                                static_cost: 1,
+                                factors: Some(factors),
+                            });
+                        }
+                    }
                 }
             }
             _ => return Err(GraphQlGuardError::Malformed),
@@ -792,10 +953,12 @@ struct FragmentMetrics {
 }
 
 /// تقييم تكراري لمقاييس المقاطع على [`HybridStack`] دون إعادة تحليل أي مقطع أو أي استدعاء عودي.
+#[allow(clippy::too_many_arguments)]
 fn evaluate_fragment_metrics_iterative<'a>(
     root: &'a str,
     fragments: &HashMap<&'a str, SelectionSummary<'a>>,
-    var_defaults: &HashMap<&'a str, usize>,
+    arena: &MultiplierArena<'a>,
+    var_defaults: Option<&HashMap<&'a str, usize>>,
     runtime_vars: Option<&HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
     policy: &GraphQlGuardPolicy,
@@ -833,7 +996,8 @@ fn evaluate_fragment_metrics_iterative<'a>(
                 }
                 let frag = fragments.get(name).ok_or(GraphQlGuardError::Malformed)?;
                 let mut rel_depth = frag.local_depth;
-                let mut cost = frag.eval_cost(var_defaults, runtime_vars, unbounded_var_multiplier);
+                let mut cost =
+                    frag.eval_cost(arena, var_defaults, runtime_vars, unbounded_var_multiplier);
                 let mut aliases = frag.aliases;
                 let mut expanded_nodes = 1usize;
                 let mut chain_depth = 1usize;
@@ -841,8 +1005,12 @@ fn evaluate_fragment_metrics_iterative<'a>(
                 for sp in &frag.spreads {
                     let child = memo.get(sp.name).ok_or(GraphQlGuardError::Malformed)?;
                     rel_depth = rel_depth.max(sp.depth_offset.saturating_add(child.rel_depth));
-                    let mult =
-                        sp.eval_multiplier(var_defaults, runtime_vars, unbounded_var_multiplier);
+                    let mult = sp.eval_multiplier(
+                        arena,
+                        var_defaults,
+                        runtime_vars,
+                        unbounded_var_multiplier,
+                    );
                     cost = cost.saturating_add(child.cost.saturating_mul(mult));
                     aliases = aliases.saturating_add(child.aliases);
                     expanded_nodes = expanded_nodes.saturating_add(child.expanded_nodes);
@@ -938,8 +1106,9 @@ fn validate_graphql_document_inner(
 ) -> Result<GraphQlDocReport, GraphQlGuardError> {
     let (base_stats, tokens) = scan_and_tokenize(query, policy, true)?;
 
+    let mut arena = MultiplierArena::default();
     let mut fragments: HashMap<&str, SelectionSummary<'_>> = HashMap::new();
-    let mut operations: Vec<(SelectionSummary<'_>, HashMap<&str, usize>)> = Vec::new();
+    let mut operations: Vec<(SelectionSummary<'_>, Option<HashMap<&str, usize>>)> = Vec::new();
     let unbounded_var_multiplier = policy.max_cost.saturating_add(1);
     let mut pos = 0usize;
 
@@ -963,7 +1132,7 @@ fn validate_graphql_document_inner(
                 }
                 pos += 1;
                 skip_directives(&tokens, &mut pos)?;
-                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
+                let summary = parse_selection_set(&tokens, &mut pos, 0, &mut arena)?;
                 if fragments.insert(frag_name, summary).is_some() {
                     return Err(GraphQlGuardError::Malformed);
                 }
@@ -976,15 +1145,15 @@ fn validate_graphql_document_inner(
                 let var_defaults = if matches!(tokens.get(pos), Some(GqlToken::LParen)) {
                     parse_operation_variable_defaults(&tokens, &mut pos)?
                 } else {
-                    HashMap::new()
+                    None
                 };
                 skip_directives(&tokens, &mut pos)?;
-                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
+                let summary = parse_selection_set(&tokens, &mut pos, 0, &mut arena)?;
                 operations.push((summary, var_defaults));
             }
             GqlToken::LBrace => {
-                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
-                operations.push((summary, HashMap::new()));
+                let summary = parse_selection_set(&tokens, &mut pos, 0, &mut arena)?;
+                operations.push((summary, None));
             }
             _ => return Err(GraphQlGuardError::Malformed),
         }
@@ -1018,23 +1187,27 @@ fn validate_graphql_document_inner(
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
     let mut total_expanded_nodes = 0usize;
+    let mut op_memo: HashMap<&str, FragmentMetrics> = HashMap::new();
 
     for (op, var_defaults) in &operations {
+        let var_defaults_ref = var_defaults.as_ref();
         max_depth_seen = max_depth_seen.max(op.local_depth);
         aliases_seen = aliases_seen.saturating_add(op.aliases);
         estimated_cost = estimated_cost.saturating_add(op.eval_cost(
-            var_defaults,
+            &arena,
+            var_defaults_ref,
             runtime_vars,
             unbounded_var_multiplier,
         ));
 
         if !op.spreads.is_empty() {
-            let mut op_memo: HashMap<&str, FragmentMetrics> = HashMap::new();
+            op_memo.clear();
             for sp in &op.spreads {
                 let m = evaluate_fragment_metrics_iterative(
                     sp.name,
                     &fragments,
-                    var_defaults,
+                    &arena,
+                    var_defaults_ref,
                     runtime_vars,
                     unbounded_var_multiplier,
                     policy,
@@ -1048,7 +1221,12 @@ fn validate_graphql_document_inner(
                     });
                 }
                 max_depth_seen = max_depth_seen.max(spread_depth);
-                let mult = sp.eval_multiplier(var_defaults, runtime_vars, unbounded_var_multiplier);
+                let mult = sp.eval_multiplier(
+                    &arena,
+                    var_defaults_ref,
+                    runtime_vars,
+                    unbounded_var_multiplier,
+                );
                 estimated_cost = estimated_cost.saturating_add(m.cost.saturating_mul(mult));
                 aliases_seen = aliases_seen.saturating_add(m.aliases);
                 total_expanded_nodes = total_expanded_nodes.saturating_add(m.expanded_nodes);
@@ -1220,5 +1398,48 @@ mod tests {
             validate_graphql_document(doc, &policy),
             Err(GraphQlGuardError::CyclicFragment(_))
         ));
+    }
+
+    #[test]
+    fn nested_variable_multipliers_and_multi_operation_defaults_evaluate_accurately() {
+        let policy = GraphQlGuardPolicy {
+            max_depth: 8,
+            max_aliases: 16,
+            max_cost: 500,
+            ..GraphQlGuardPolicy::default()
+        };
+
+        let nested = "\
+            query Nested($a: Int = 2, $b: Int = 3, $c: Int = 4) { \
+                orgs(first: $a) { \
+                    teams(first: $b, limit: 2) { \
+                        members(last: $c) { id name } \
+                    } \
+                } \
+            }";
+
+        // Fail-closed without runtime variables
+        assert!(matches!(
+            validate_graphql_document(nested, &policy),
+            Err(GraphQlGuardError::CostExceeded { .. })
+        ));
+
+        // Exact multiplicative cost with runtime variables (empty map falls back to defaults):
+        // orgs (1) + 2 * (teams (1) + 3 * (members (1) + 4 * 2)) = 1 + 2 * (1 + 3 * 9) = 1 + 56 = 57
+        let empty_vars = HashMap::new();
+        let report =
+            validate_graphql_document_with_variables(nested, &empty_vars, &policy).unwrap();
+        assert_eq!(report.estimated_cost, 57);
+        assert_eq!(report.max_depth_seen, 4);
+
+        // Multi-operation document reusing cleared op_memo with differing defaults on shared fragment
+        let multi_op = "\
+            query Small($n: Int = 2) { ...Shared } \
+            query Larger($n: Int = 5) { ...Shared } \
+            fragment Shared on Query { items(first: $n) { id } }";
+        // Small: 1 + 2*1 = 3; Larger: 1 + 5*1 = 6; Total = 9
+        let multi_report =
+            validate_graphql_document_with_variables(multi_op, &empty_vars, &policy).unwrap();
+        assert_eq!(multi_report.estimated_cost, 9);
     }
 }
