@@ -8905,6 +8905,7 @@ class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
             )
             errors: list[str] = []
             verify_course.verify_level08_abi_and_anti_spoilers(root, errors)
+            verify_course.verify_cross_level_drill_anti_spoilers(root, errors)
             for needle in (
                 "#[repr(align(48))]",
                 "WireHeader",
@@ -8915,7 +8916,7 @@ class TestLevel08AbiAndAntiSpoilers(unittest.TestCase):
                 "u64::from_le_bytes(rem)",
                 "count_structural_commas",
                 "scan_flat_tape",
-                "drill symbol `run_bench`",
+                "drill symbol(s) `run_bench`",
             ):
                 self.assertTrue(
                     any(needle in e for e in errors),
@@ -9064,6 +9065,16 @@ fn main() {
                 'const valid_02: &str = "spoiler";\n',
                 encoding="utf-8",
             )
+            ex05_drills = root / "exercises" / "ex-05-web-db" / "drills"
+            ex05_drills.mkdir(parents=True, exist_ok=True)
+            (ex05_drills / "01_sealed_auth_typestate.rs").write_text(
+                "fn protected_billing_handler() {}\nfn main() {}\n",
+                encoding="utf-8",
+            )
+            (ex05_drills / "02_send_sync_app_state.rs").write_text(
+                "fn mount_shared_state() {}\nfn main() {}\n",
+                encoding="utf-8",
+            )
             (l05 / "03-auth-oauth2-oidc-jwt-paseto.md").write_text(
                 "# Lesson 5.3\n\n"
                 "```rust\n"
@@ -9080,6 +9091,7 @@ fn main() {
 
             errors: list[str] = []
             verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(root, errors)
+            verify_course.verify_cross_level_drill_anti_spoilers(root, errors)
             for needle in (
                 "valid_01",
                 "valid_02",
@@ -11752,6 +11764,327 @@ class TestConsolidatedStdlibParserGuardrails(unittest.TestCase):
                         any("failed to parse YAML workflow" in e for e in errors),
                         f"Expected fail-closed parse error for {name!r}, got {errors}",
                     )
+
+
+class TestWaveBLessonGovernance(unittest.TestCase):
+    def _run_governance(self, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / "level-07-unsafe-ffi-and-miri" / "01-demo.md"
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            blocks = verify_course.extract_fenced_blocks(md_file, md_body)
+            rust_blocks = [b for b in blocks if b.info_tokens and b.info_tokens[0] == "rust"]
+            errors: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                md_file, md_body, rust_blocks, root, errors
+            )
+            return errors
+
+    def test_unsafe_block_requires_preceding_safety_comment_and_ignores_decoys(self) -> None:
+        bad_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 42u32;\n"
+            "    let p = &x as *const u32;\n"
+            '    let _decoy = "// SAFETY: decoy string literal";\n'
+            "    let _v = unsafe { *p };\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_governance(bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("without a preceding '// SAFETY:' comment", errors[0])
+
+        good_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 42u32;\n"
+            "    let p = &x as *const u32;\n"
+            "    // SAFETY: `p` comes from a live aligned reference `x`.\n"
+            "    let _v = unsafe { *p };\n"
+            '    let _ignored_str = "unsafe { *p }";\n'
+            "    // unsafe { *p }\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(good_md), [])
+
+    def test_rust_ignore_requires_approved_skip_tag(self) -> None:
+        bad_md = (
+            "# Demo\n\n"
+            "```rust,ignore\n"
+            "fn main() { println!(\"untagged\"); }\n"
+            "```\n"
+        )
+        errors = self._run_governance(bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("untagged `rust,ignore`", errors[0])
+
+        good_md = (
+            "# Demo\n\n"
+            "```rust,ignore\n"
+            "// [أداة: يتطلب أداة خارجية]\n"
+            "fn main() {}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(good_md), [])
+
+    def test_compile_fail_fence_requires_pinned_error_code_or_verified_marker(self) -> None:
+        bad_md = (
+            "# Demo\n\n"
+            "```rust,compile_fail\n"
+            "fn main() { let x: u32 = \"oops\"; }\n"
+            "```\n"
+        )
+        errors = self._run_governance(bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("must pin an explicit E#### error code", errors[0])
+
+        pinned_md = (
+            "# Demo\n\n"
+            "```rust,compile_fail,E0308\n"
+            "fn main() { let x: u32 = \"oops\"; }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(pinned_md), [])
+
+        exempt_md = (
+            "# Demo\n\n"
+            "<!-- verify: uncoded-compile-fail -->\n"
+            "```rust,compile_fail\n"
+            "fn main() { compile_error!(\"intentional uncoded error\"); }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(exempt_md), [])
+
+
+class TestWaveBUnified12LevelDrillAntiSpoilers(unittest.TestCase):
+    def test_catches_colliding_drill_items_across_any_level_and_allows_orthogonal_domains(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Set up Level 9 and Level 12 drills + lessons
+            for lvl, ex_crate, drill_name, drill_code in (
+                (
+                    "level-09-networking-crypto-and-pqc",
+                    "ex-09-constant-time",
+                    "01_nonce_counter.rs",
+                    "pub fn next_nonce(counter: &mut u64) -> [u8; 12] { [0; 12] }\n"
+                    "pub fn seal_record(buf: &[u8]) -> Vec<u8> { buf.to_vec() }\n"
+                    "fn main() {}\n",
+                ),
+                (
+                    "level-12-formal-verification-and-capstone",
+                    "ex-12-invariants",
+                    "02_sealed_tx.rs",
+                    "pub struct TxEnvelope { pub amount: u64 }\n"
+                    "pub fn verify_transition(_tx: &TxEnvelope) -> bool { true }\n"
+                    "fn main() {}\n",
+                ),
+            ):
+                (root / lvl).mkdir(parents=True)
+                (root / "exercises" / ex_crate / "src").mkdir(parents=True)
+                drills_dir = root / "exercises" / ex_crate / "drills"
+                drills_dir.mkdir(parents=True)
+                (drills_dir / drill_name).write_text(drill_code, encoding="utf-8")
+
+            # Colliding definitions in L09 (previously exempted `next_nonce`/`seal_record`) and L12
+            (root / "level-09-networking-crypto-and-pqc" / "02-crypto.md").write_text(
+                "# L09\n\n```rust\nfn next_nonce() {}\nfn seal_record() {}\nfn main() {}\n```\n",
+                encoding="utf-8",
+            )
+            (root / "level-12-formal-verification-and-capstone" / "04-proofs.md").write_text(
+                "# L12\n\n```rust\nstruct TxEnvelope { amount: u64 }\nfn main() {}\n```\n",
+                encoding="utf-8",
+            )
+            fail_errors: list[str] = []
+            verify_course.verify_cross_level_drill_anti_spoilers(root, fail_errors)
+            self.assertTrue(
+                any("next_nonce" in e and "seal_record" in e for e in fail_errors),
+                fail_errors,
+            )
+            self.assertTrue(any("TxEnvelope" in e for e in fail_errors), fail_errors)
+
+            # Orthogonal domain definitions pass with 0 errors
+            (root / "level-09-networking-crypto-and-pqc" / "02-crypto.md").write_text(
+                "# L09\n\n```rust\nfn derive_epoch_iv() {}\nfn main() {}\n```\n",
+                encoding="utf-8",
+            )
+            (root / "level-12-formal-verification-and-capstone" / "04-proofs.md").write_text(
+                "# L12\n\n```rust\nstruct LedgerBatch { count: u64 }\nfn main() {}\n```\n",
+                encoding="utf-8",
+            )
+            pass_errors: list[str] = []
+            verify_course.verify_cross_level_drill_anti_spoilers(root, pass_errors)
+            self.assertEqual(pass_errors, [])
+
+    def test_real_repo_passes_unified_12_level_drill_anti_spoilers(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        errors: list[str] = []
+        verify_course.verify_cross_level_drill_anti_spoilers(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
+class TestWaveBCiFeatureParity(unittest.TestCase):
+    def test_missing_default_workspace_and_no_default_features_steps_fail_and_complete_passes(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ttl-store", "secret-primitives"]\n',
+                encoding="utf-8",
+            )
+            for crate in ("ttl-store", "secret-primitives"):
+                (root / "examples" / crate / "src").mkdir(parents=True)
+                (root / "examples" / crate / "Cargo.toml").write_text(
+                    f'[package]\nname = "{crate}"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                    "[features]\ndefault = []\nextra = []\n",
+                    encoding="utf-8",
+                )
+                (root / "examples" / crate / "src" / "lib.rs").write_text(
+                    "pub fn ok() {}\n", encoding="utf-8"
+                )
+
+            wf = root / ".github" / "workflows" / "verify-lessons.yml"
+            wf.parent.mkdir(parents=True)
+            # Only --all-features workspace test, missing default workspace test and per-crate --no-default-features
+            wf.write_text(
+                "on:\n  workflow_dispatch:\njobs:\n  verify:\n    steps:\n"
+                "      - run: cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features\n",
+                encoding="utf-8",
+            )
+            missing_errors: list[str] = []
+            verify_course.verify_ci_shared_crate_parity(root, missing_errors)
+            self.assertTrue(
+                any("missing default-features workspace test step" in e for e in missing_errors),
+                missing_errors,
+            )
+            self.assertTrue(
+                any("-p ttl-store --no-default-features" in e for e in missing_errors),
+                missing_errors,
+            )
+            self.assertTrue(
+                any("-p secret-primitives --no-default-features" in e for e in missing_errors),
+                missing_errors,
+            )
+
+            # Complete workflow passes with 0 errors
+            wf.write_text(
+                "on:\n  workflow_dispatch:\njobs:\n  verify:\n    steps:\n"
+                "      - run: cargo test --locked --manifest-path examples/Cargo.toml --workspace\n"
+                "      - run: cargo test --locked --manifest-path examples/Cargo.toml --workspace --all-features\n"
+                "      - run: cargo test --locked --manifest-path examples/Cargo.toml -p ttl-store --no-default-features\n"
+                "      - run: cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives --no-default-features\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_ci_shared_crate_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+
+class TestWaveBVerifierSealingSecretDerivesAndDuplicateNearMiss(unittest.TestCase):
+    def test_unsealed_verifier_trait_and_forbidden_secret_derives_fail_while_redacted_passes(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "examples" / "demo-sec" / "src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait OpenAuthVerifier { fn check(&self) -> bool; }\n"
+                "pub trait SealedAuthVerifier: sealed::Sealed { fn check(&self) -> bool; }\n"
+                "#[derive(Debug, Clone)]\n"
+                "pub struct BadVerifier { key: [u8; 32] }\n"
+                "impl sealed::Sealed for BadVerifier {}\n"
+                "impl SealedAuthVerifier for BadVerifier { fn check(&self) -> bool { true } }\n"
+                "#[cfg_attr(all(), derive(PartialEq, Eq))]\n"
+                "pub struct RawSecretHolder { secret_key: [u8; 32] }\n"
+                "#[derive(Copy, Clone)]\n"
+                "pub struct HmacKey([u8; 32]);\n"
+                "#[derive(Debug)]\n"
+                "pub struct SafeRedactedHolder { secret: MinLenSecret<32> }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_verifier_sealing_and_secret_derives(root, errors)
+            self.assertTrue(
+                any("pub trait OpenAuthVerifier" in e and "verifier-sealing lint" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("BadVerifier" in e and "Clone" in e and "Debug" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("RawSecretHolder" in e and "PartialEq" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("HmacKey" in e and "Copy" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("SafeRedactedHolder" in e for e in errors), errors)
+            self.assertFalse(any("SealedAuthVerifier" in e for e in errors), errors)
+
+    def test_duplicate_compile_fail_blocks_across_two_lessons_fail_and_distinct_pass(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l1 = root / "level-04-concurrency-and-tokio" / "03-lock-free.md"
+            l2 = root / "level-07-unsafe-ffi-and-miri" / "02-aliasing.md"
+            l1.parent.mkdir(parents=True)
+            l2.parent.mkdir(parents=True)
+            dup_block = (
+                "# Lesson\n\n"
+                "```rust,compile_fail,E0308\n"
+                "fn main() {\n"
+                '    let x: u32 = "bad";\n'
+                "}\n"
+                "```\n"
+            )
+            l1.write_text(dup_block, encoding="utf-8")
+            l2.write_text(dup_block, encoding="utf-8")
+
+            fail_errors: list[str] = []
+            verify_course.verify_no_duplicate_compile_fail_blocks(
+                root, fail_errors, lesson_files=[l1, l2]
+            )
+            self.assertEqual(len(fail_errors), 1, fail_errors)
+            self.assertIn("duplicate-nearmiss lint", fail_errors[0])
+
+            l2.write_text(
+                "# Lesson\n\n"
+                "```rust,compile_fail,E0382\n"
+                "fn main() {\n"
+                "    let s = String::new();\n"
+                "    drop(s);\n"
+                "    println!(\"{s}\");\n"
+                "}\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            pass_errors: list[str] = []
+            verify_course.verify_no_duplicate_compile_fail_blocks(
+                root, pass_errors, lesson_files=[l1, l2]
+            )
+            self.assertEqual(pass_errors, [])
+
+    def test_real_repo_passes_verifier_sealing_secret_derives_and_duplicate_nearmiss(
+        self,
+    ) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        errors: list[str] = []
+        verify_course.verify_verifier_sealing_and_secret_derives(repo_root, errors)
+        verify_course.verify_no_duplicate_compile_fail_blocks(repo_root, errors)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":
