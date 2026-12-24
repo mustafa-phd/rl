@@ -23,7 +23,7 @@
 //! ```
 //! use level_06_web_security::modern_auth::RecoveryService;
 //!
-//! let mut recovery = RecoveryService::new();
+//! let mut recovery = RecoveryService::try_new().unwrap();
 //! let reset_token = recovery.issue_password_reset(7, "tok-1").unwrap();
 //! let new_ver = recovery.complete_password_reset(reset_token).unwrap();
 //! assert_eq!(new_ver, 2);
@@ -34,7 +34,7 @@
 //! ```compile_fail,E0308
 //! use level_06_web_security::modern_auth::RecoveryService;
 //!
-//! let mut recovery = RecoveryService::new();
+//! let mut recovery = RecoveryService::try_new().unwrap();
 //! let email_token = recovery.issue_email_verify(7, "ev-1").unwrap();
 //! // ❌ لا يُترجم: الدالة تقبل ScopedToken<PasswordResetScope> فقط
 //! let _ = recovery.complete_password_reset(email_token);

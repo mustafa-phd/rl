@@ -224,7 +224,7 @@ fn assert_sign_jwt_eddsa_constant_allocs() {
 }
 
 fn assert_revocation_list_zero_key_allocs() {
-    let list = RevocationList::with_max_entries(64);
+    let list = RevocationList::try_with_max_entries(64).unwrap();
     // Warm up internal HashMap and BinaryHeap tables so steady-state inserts measure key allocations only.
     for i in 0..16u64 {
         list.revoke_until(format!("warmup-jti-{i}"), 1_000 + i);

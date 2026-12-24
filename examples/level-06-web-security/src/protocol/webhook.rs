@@ -4,8 +4,8 @@ use secret_primitives::{CtDigest32, MinLenSecret};
 use std::sync::Mutex;
 use thiserror::Error;
 use token_primitives::{compute_hs256_mac_framed, hex_decode_fixed, hex_encode};
-use ttl_store::OverflowPolicy;
-use ttl_store::keyed::{KeyedTtlStore, WebhookNonceDomain};
+use ttl_store::keyed::{BlindedKey, KeyBlinder, WebhookNonceDomain};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 const MIN_WEBHOOK_SECRET_LEN: usize = 32;
@@ -36,7 +36,7 @@ pub enum WebhookError {
 
 #[derive(Debug)]
 struct WebhookNonceState {
-    store: KeyedTtlStore<WebhookNonceDomain, ()>,
+    store: BoundedTtlStore<BlindedKey<WebhookNonceDomain>, ()>,
 }
 
 fn i64_to_ordered_u64(ts: i64) -> u64 {
@@ -61,6 +61,7 @@ fn i64_to_ordered_u64(ts: i64) -> u64 {
 #[derive(Debug)]
 pub struct WebhookVerifier {
     secret: MinLenSecret<MIN_WEBHOOK_SECRET_LEN>,
+    blinder: KeyBlinder<WebhookNonceDomain>,
     max_skew_secs: u64,
     state: Mutex<WebhookNonceState>,
 }
@@ -79,10 +80,11 @@ impl WebhookVerifier {
     ) -> Result<Self, WebhookError> {
         let secret = MinLenSecret::<MIN_WEBHOOK_SECRET_LEN>::try_new(secret)
             .map_err(|_| WebhookError::WeakSecret)?;
-        let store = KeyedTtlStore::try_new(max_nonces.max(1), OverflowPolicy::RejectOnFull)
-            .map_err(|_| WebhookError::RngUnavailable)?;
+        let blinder = KeyBlinder::try_new().map_err(|_| WebhookError::RngUnavailable)?;
+        let store = BoundedTtlStore::new(max_nonces.max(1), OverflowPolicy::RejectOnFull);
         Ok(Self {
             secret,
+            blinder,
             max_skew_secs,
             state: Mutex::new(WebhookNonceState { store }),
         })
@@ -130,18 +132,17 @@ impl WebhookVerifier {
         let expires_at_ordered = i64_to_ordered_u64(timestamp)
             .saturating_add(self.max_skew_secs)
             .saturating_add(1);
+        let blinded = self.blinder.blind(nonce);
 
         let mut guard = self.state.lock().map_err(|_| WebhookError::StatePoisoned)?;
-        guard.store.prune_expired(now_ordered);
-        if guard.store.get_live(nonce, now_ordered).is_some() {
-            return Err(WebhookError::ReplayedNonce);
+        match guard.store.entry_live(blinded, now_ordered) {
+            TtlEntry::Occupied(_) => Err(WebhookError::ReplayedNonce),
+            TtlEntry::Vacant(vac) => {
+                vac.insert((), expires_at_ordered)
+                    .map_err(|_| WebhookError::NonceCapacityExceeded)?;
+                Ok(())
+            }
         }
-
-        guard
-            .store
-            .insert(nonce, (), expires_at_ordered, now_ordered)
-            .map_err(|_| WebhookError::NonceCapacityExceeded)?;
-        Ok(())
     }
 
     /// يعيد عدد الـ `nonces` المخزَّنة حاليًا في الكاش المحدود.

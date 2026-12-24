@@ -285,7 +285,7 @@ fn assert_webhook_verifier_zero_key_allocs() {
 }
 
 fn assert_reservation_guard_zero_key_allocs() {
-    let guard = IdempotentReservationGuard::with_max_keys(10_000, 16);
+    let guard = IdempotentReservationGuard::try_with_max_keys(10_000, 16).unwrap();
     for i in 0..16u64 {
         let key = format!("warmup-res-{i}");
         assert!(guard.reserve(&key, 1).is_ok());
@@ -316,7 +316,8 @@ fn assert_reservation_guard_zero_key_allocs() {
 }
 
 fn assert_login_rate_limiter_zero_key_allocs() {
-    let mut limiter = LoginRateLimiter::with_ip_and_account_limits(3, 60, 120, 64, 5, 60, 120, 64);
+    let mut limiter =
+        LoginRateLimiter::try_with_ip_and_account_limits(3, 60, 120, 64, 5, 60, 120, 64).unwrap();
     for i in 0..16u64 {
         let ip = format!("198.51.100.{i}");
         let acct = format!("warmup-{i}@example.com");

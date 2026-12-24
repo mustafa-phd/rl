@@ -8,7 +8,7 @@ use level_06_web_security::modern_auth::*;
 fn recovery_service_consumes_password_reset_once_and_bumps_session_version() {
     assert_eq!(std::mem::size_of::<EmailVerifyScope>(), 0);
     assert_eq!(std::mem::size_of::<PasswordResetScope>(), 0);
-    let mut recovery = RecoveryService::new();
+    let mut recovery = RecoveryService::try_new().unwrap();
     assert_eq!(recovery.session_version(7), 1);
 
     let email_tok = recovery.issue_email_verify(7, "ev-1").unwrap();
@@ -38,7 +38,7 @@ fn recovery_service_consumes_password_reset_once_and_bumps_session_version() {
 
 #[test]
 fn recovery_service_rejects_duplicate_and_consumed_ids_without_corrupting_live_tokens() {
-    let mut recovery = RecoveryService::new();
+    let mut recovery = RecoveryService::try_new().unwrap();
 
     // إصدار رمز تفعيل بريد نشط ثم محاولة إعادة إصدار نفس المعرّف تُرفض ولا تُفسد الرمز النشط
     let live_ev = recovery.issue_email_verify(7, "ev-live").unwrap();
@@ -76,8 +76,8 @@ fn recovery_service_rejects_duplicate_and_consumed_ids_without_corrupting_live_t
 
 #[test]
 fn recovery_service_supersedes_prior_active_token_and_rejects_cross_instance() {
-    let mut recovery = RecoveryService::new();
-    let mut other = RecoveryService::new();
+    let mut recovery = RecoveryService::try_new().unwrap();
+    let mut other = RecoveryService::try_new().unwrap();
 
     // إصدار رمز أحدث لنفس المستخدم ونفس الغرض يُبطل الرمز السابق فورًا
     let old_reset = recovery.issue_password_reset(7, "pr-old").unwrap();
@@ -118,7 +118,7 @@ fn recovery_service_supersedes_prior_active_token_and_rejects_cross_instance() {
 
 #[test]
 fn recovery_service_rejects_empty_token_id() {
-    let mut recovery = RecoveryService::new();
+    let mut recovery = RecoveryService::try_new().unwrap();
     assert_eq!(
         recovery.issue_email_verify(7, "   ").unwrap_err(),
         RecoveryError::EmptyTokenOrParameter
@@ -139,7 +139,7 @@ fn scoped_tokens_and_recovery_service_implement_zeroize_on_drop_and_redact_debug
     assert_zeroize_on_drop::<ScopedToken<PasswordResetScope>>();
     assert_zeroize_on_drop::<RecoveryService>();
 
-    let mut recovery = RecoveryService::new();
+    let mut recovery = RecoveryService::try_new().unwrap();
     let email_tok = recovery
         .issue_email_verify(42, "ultra-secret-email-token-999")
         .unwrap();
@@ -167,7 +167,7 @@ fn scoped_tokens_and_recovery_service_implement_zeroize_on_drop_and_redact_debug
 
 fn make_verifier() -> (WebAuthnVerifier, [u8; 32]) {
     let rp_hash = compute_rp_id_hash("auth.example.com");
-    let mut verifier = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
+    let mut verifier = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash).unwrap();
     verifier
         .register_credential(
             "cred-hw-1",
@@ -552,7 +552,7 @@ fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
 
 #[test]
 fn remember_me_rotates_on_success_and_revokes_all_user_sessions_on_theft() {
-    let mut store = RememberMeStore::new();
+    let mut store = RememberMeStore::try_new().unwrap();
     let cookie_laptop = store
         .issue(42, "sel-laptop", "val-initial-laptop-256bit")
         .unwrap();
@@ -604,7 +604,7 @@ fn remember_me_rotates_on_success_and_revokes_all_user_sessions_on_theft() {
 
 #[test]
 fn remember_me_rejects_duplicates_delimiters_crlf_self_rotation_and_unknown_cookies() {
-    let mut store = RememberMeStore::new();
+    let mut store = RememberMeStore::try_new().unwrap();
     let cookie = store.issue(42, "sel-1", "val-1").unwrap();
 
     // رفض تكرار selector
@@ -659,9 +659,9 @@ fn remember_me_rejects_duplicates_delimiters_crlf_self_rotation_and_unknown_cook
 
 #[test]
 fn remember_me_enforces_rfc6265_cookie_octet_allowlist() {
-    let mut store = RememberMeStore::new();
+    let mut store = RememberMeStore::try_new().unwrap();
     let valid_cookie = store
-        .issue(42, "sel!#+-9<[ ]~".replace(' ', ""), "val_AZ09.~")
+        .issue(42, &"sel!#+-9<[ ]~".replace(' ', ""), "val_AZ09.~")
         .unwrap();
 
     for bad in [
@@ -710,7 +710,7 @@ fn remember_me_enforces_rfc6265_cookie_octet_allowlist() {
 
 #[test]
 fn oauth_mixup_guard_enforces_rfc9207_session_binding_and_single_use_state() {
-    let mut guard = OAuthMixUpGuard::new();
+    let mut guard = OAuthMixUpGuard::try_new().unwrap();
     guard
         .start_flow("state-1", "sess-victim", "https://idp-a.example.com")
         .unwrap();
@@ -821,7 +821,7 @@ fn auth_stores_implement_zeroize_on_drop_and_redact_debug() {
     assert!(webauthn_debug.contains("[REDACTED]"));
     assert!(!webauthn_debug.contains("secret-webauthn-challenge-xyz"));
 
-    let mut remember_me = RememberMeStore::new();
+    let mut remember_me = RememberMeStore::try_new().unwrap();
     remember_me
         .issue(7, "sel-secret-999", "val-secret-888")
         .unwrap();
@@ -830,7 +830,7 @@ fn auth_stores_implement_zeroize_on_drop_and_redact_debug() {
     assert!(!remember_debug.contains("sel-secret-999"));
     assert!(!remember_debug.contains("val-secret-888"));
 
-    let mut oauth = OAuthMixUpGuard::new();
+    let mut oauth = OAuthMixUpGuard::try_new().unwrap();
     oauth
         .start_flow(
             "oauth-state-secret-111",
@@ -872,7 +872,8 @@ fn bounded_ttl_store_supports_ct_digest32_without_ord() {
 #[test]
 fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
     let rp_hash = compute_rp_id_hash("auth.example.com");
-    let mut verifier = WebAuthnVerifier::with_capacity("https://auth.example.com", rp_hash, 2, 1);
+    let mut verifier =
+        WebAuthnVerifier::try_with_capacity("https://auth.example.com", rp_hash, 2, 1).unwrap();
 
     // Credential capacity cap (max_credentials = 1)
     verifier
@@ -954,7 +955,7 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
 
 #[test]
 fn remember_me_store_enforces_capacity_and_ttl() {
-    let mut store = RememberMeStore::with_capacity(2);
+    let mut store = RememberMeStore::try_with_capacity(2).unwrap();
     let c1 = store.issue_at(42, "sel-1", "val-1", 1_000, 100).unwrap();
     let c2 = store.issue_at(42, "sel-2", "val-2", 1_000, 200).unwrap();
     assert_eq!(
@@ -991,7 +992,7 @@ fn remember_me_store_enforces_capacity_and_ttl() {
 
 #[test]
 fn oauth_mixup_guard_enforces_capacity_and_ttl() {
-    let mut guard = OAuthMixUpGuard::with_capacity(2);
+    let mut guard = OAuthMixUpGuard::try_with_capacity(2).unwrap();
     guard
         .start_flow_at("st-1", "sess-1", "https://idp-a.example.com", 1_000, 60)
         .unwrap();

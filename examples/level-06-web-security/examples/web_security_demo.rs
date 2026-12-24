@@ -65,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session = AuthSession::new("sess-06")
         .verify_password("demo-strong-password", &pwd_verifier)?
         .verify_mfa("482910", &mfa_verifier)?;
-    let limiter = LoginRateLimiter::new(3, 60, 300);
+    let limiter = LoginRateLimiter::try_new(3, 60, 300)?;
     limiter.check_allowed(email.as_str(), 1_500)?;
     println!(
         "1) Auth: email={}, jwt.sub={}, mfa_action={}, secret={jwt_key:?}",
@@ -75,14 +75,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // 1b) Modern Auth, Recovery & Enterprise Identity (6.1b & 6.1c)
-    let mut recovery = RecoveryService::new();
+    let mut recovery = RecoveryService::try_new()?;
     let email_tok = recovery.issue_email_verify(42, "ev-demo-1")?;
     assert_eq!(recovery.complete_email_verify(email_tok)?, 42);
     let reset_tok = recovery.issue_password_reset(42, "pr-demo-1")?;
     let session_ver = recovery.complete_password_reset(reset_tok)?;
 
     let rp_hash = compute_rp_id_hash("auth.example.com");
-    let mut webauthn = WebAuthnVerifier::new("https://auth.example.com", rp_hash);
+    let mut webauthn = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash)?;
     webauthn.register_credential(
         "cred-demo-hw",
         StoredPasskey {
@@ -111,14 +111,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_err()
     );
 
-    let mut remember_me = RememberMeStore::new();
+    let mut remember_me = RememberMeStore::try_new()?;
     let initial_cookie = remember_me.issue(42, "sel-demo", "val-demo-1")?;
     let (rm_uid, rotated_cookie) =
         remember_me.verify_and_rotate(initial_cookie.as_str(), "val-demo-2")?;
     assert_eq!(rm_uid, 42);
     assert_ne!(rotated_cookie.as_str(), initial_cookie.as_str());
 
-    let mut mixup_guard = OAuthMixUpGuard::new();
+    let mut mixup_guard = OAuthMixUpGuard::try_new()?;
     mixup_guard.start_flow(
         "state-demo-1",
         session.session_id(),
@@ -270,7 +270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Race Conditions: IdempotentReservationGuard + AtomicQuotaGuard (CAS)
-    let guard = IdempotentReservationGuard::new(100);
+    let guard = IdempotentReservationGuard::try_new(100)?;
     let r1 = guard.reserve("idem-001", 40)?;
     let r2 = guard.reserve("idem-001", 40)?;
     let cas_quota = AtomicQuotaGuard::new(50);

@@ -6,11 +6,11 @@ use std::fmt;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{
-    KeyedTtlStore, RecoveryEmailVerifyDomain, RecoveryPasswordResetDomain,
+    KeyDomain, KeyedTtlStore, RecoveryEmailVerifyDomain, RecoveryPasswordResetDomain,
     RecoverySessionVersionDomain, RecoveryUsedTokenDomain,
 };
+use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// السقف الافتراضي لعدد السجلات في كل مخزن داخلي لخدمة [`RecoveryService`].
@@ -40,6 +40,9 @@ pub enum RecoveryError {
     /// امتلاء سعة أحد مخازن خدمة الاسترداد (فشل مغلق).
     #[error("recovery store capacity exceeded")]
     CapacityExceeded,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    #[error("OS CSPRNG unavailable while initializing recovery service")]
+    RngUnavailable,
 }
 
 mod sealed {
@@ -107,20 +110,13 @@ impl<S: TokenScope> ScopedToken<S> {
 /// والتحقق من مصدر الرمز عبر تجزئات `SHA-256` ثابتة الزمن ([`CtDigest32`])، ورفع `session_version`
 /// عند إعادة تعيين كلمة المرور — مع سقوف سعة صريحة وانتهاء `TTL` وتصفير كامل (`ZeroizeOnDrop`)
 /// عبر [`KeyedTtlStore`] في جميع الخرائط الأربع الداخلية.
+#[derive(ZeroizeOnDrop)]
 pub struct RecoveryService {
     used_tokens: KeyedTtlStore<RecoveryUsedTokenDomain, Zeroizing<()>>,
     active_email_verifies: KeyedTtlStore<RecoveryEmailVerifyDomain, CtDigest32>,
     active_password_resets: KeyedTtlStore<RecoveryPasswordResetDomain, CtDigest32>,
     session_versions: KeyedTtlStore<RecoverySessionVersionDomain, Zeroizing<u64>>,
 }
-
-impl Default for RecoveryService {
-    fn default() -> Self {
-        Self::with_capacity(DEFAULT_MAX_RECOVERY_ENTRIES)
-    }
-}
-
-impl ZeroizeOnDrop for RecoveryService {}
 
 impl fmt::Debug for RecoveryService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -134,30 +130,28 @@ impl fmt::Debug for RecoveryService {
 }
 
 impl RecoveryService {
-    /// ينشئ خدمة استرداد فارغة بالسعة الافتراضية (`DEFAULT_MAX_RECOVERY_ENTRIES`).
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// ينشئ خدمة استرداد فارغة بسقف سعة صريح لكل مخزن داخلي (فشل مغلق عند الامتلاء).
-    pub fn with_capacity(max_entries: usize) -> Self {
-        Self::try_with_capacity(max_entries)
-            .expect("OS CSPRNG must be available to initialize RecoveryService")
+    /// ينشئ خدمة استرداد فارغة بالسعة الافتراضية (`DEFAULT_MAX_RECOVERY_ENTRIES`) دون `panic!`.
+    pub fn try_new() -> Result<Self, RecoveryError> {
+        Self::try_with_capacity(DEFAULT_MAX_RECOVERY_ENTRIES)
     }
 
     /// ينشئ خدمة استرداد فارغة بسقف سعة صريح دون `panic!` عند تعذّر مولّد العشوائية.
-    pub fn try_with_capacity(max_entries: usize) -> Result<Self, getrandom::Error> {
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, RecoveryError> {
         Ok(Self {
-            used_tokens: KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)?,
+            used_tokens: KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+                .map_err(|_| RecoveryError::RngUnavailable)?,
             active_email_verifies: KeyedTtlStore::try_new(
                 max_entries,
                 OverflowPolicy::RejectOnFull,
-            )?,
+            )
+            .map_err(|_| RecoveryError::RngUnavailable)?,
             active_password_resets: KeyedTtlStore::try_new(
                 max_entries,
                 OverflowPolicy::RejectOnFull,
-            )?,
-            session_versions: KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)?,
+            )
+            .map_err(|_| RecoveryError::RngUnavailable)?,
+            session_versions: KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+                .map_err(|_| RecoveryError::RngUnavailable)?,
         })
     }
 
@@ -169,7 +163,7 @@ impl RecoveryService {
     pub fn session_version(&self, user_id: u64) -> u64 {
         let user_key = user_id.to_be_bytes();
         self.session_versions
-            .get_parts(&[&user_key])
+            .get(&user_key)
             .map_or(1, |version| **version)
     }
 
@@ -200,6 +194,58 @@ impl RecoveryService {
         self.session_versions.len()
     }
 
+    fn issue_scoped_token_at<S, D>(
+        used_tokens: &mut KeyedTtlStore<RecoveryUsedTokenDomain, Zeroizing<()>>,
+        active_tokens: &mut KeyedTtlStore<D, CtDigest32>,
+        prefix: &str,
+        user_id: u64,
+        id: &str,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<ScopedToken<S>, RecoveryError>
+    where
+        S: TokenScope,
+        D: KeyDomain,
+    {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(RecoveryError::EmptyTokenOrParameter);
+        }
+        let token_id = SecretString::new(format!("{prefix}:{user_id}:{trimmed}"));
+        let token_digest = Self::digest_token(token_id.as_str());
+        let user_key = user_id.to_be_bytes();
+
+        used_tokens.prune_expired(now_unix);
+        if used_tokens.contains_live(token_digest.as_slice(), now_unix) {
+            return Err(RecoveryError::TokenAlreadyConsumed);
+        }
+
+        let expires_at = now_unix.saturating_add(ttl_secs);
+        match active_tokens.entry_live(&user_key, now_unix) {
+            TtlEntry::Occupied(mut occ) => {
+                if bool::from(occ.get().ct_eq(&token_digest)) {
+                    return Err(RecoveryError::DuplicateRecoveryToken);
+                }
+                let used_exp = now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs));
+                used_tokens
+                    .insert(occ.get().as_slice(), Zeroizing::new(()), used_exp, now_unix)
+                    .map_err(|_| RecoveryError::CapacityExceeded)?;
+                *occ.get_mut() = token_digest;
+                occ.update_expiry(Some(expires_at));
+            }
+            TtlEntry::Vacant(vac) => {
+                vac.insert(token_digest, expires_at)
+                    .map_err(|_| RecoveryError::CapacityExceeded)?;
+            }
+        }
+
+        Ok(ScopedToken {
+            user_id,
+            token_id,
+            _scope: PhantomData,
+        })
+    }
+
     /// يُصدر رمزًا مقصورًا على التحقق من البريد الإلكتروني (`EmailVerifyScope`) بمهلة افتراضية
     /// ويُبطل أي رمز تفعيل بريد نشط سابق لنفس المستخدم.
     pub fn issue_email_verify(
@@ -218,54 +264,15 @@ impl RecoveryService {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<ScopedToken<EmailVerifyScope>, RecoveryError> {
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            return Err(RecoveryError::EmptyTokenOrParameter);
-        }
-        let token_id = SecretString::new(format!("ev:{user_id}:{trimmed}"));
-        let token_digest = Self::digest_token(token_id.as_str());
-        let user_key = user_id.to_be_bytes();
-
-        self.used_tokens.prune_expired(now_unix);
-        self.active_email_verifies.prune_expired(now_unix);
-
-        if self
-            .used_tokens
-            .contains_live_parts(&[token_digest.as_slice()], now_unix)
-        {
-            return Err(RecoveryError::TokenAlreadyConsumed);
-        }
-
-        let prev_active = self
-            .active_email_verifies
-            .get_live_parts(&[&user_key], now_unix)
-            .cloned();
-        if let Some(ref active_digest) = prev_active
-            && bool::from(active_digest.ct_eq(&token_digest))
-        {
-            return Err(RecoveryError::DuplicateRecoveryToken);
-        }
-        if let Some(prev) = prev_active {
-            let used_exp = now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs));
-            self.used_tokens
-                .insert_parts(&[prev.as_slice()], Zeroizing::new(()), used_exp, now_unix)
-                .map_err(|_| RecoveryError::CapacityExceeded)?;
-        }
-
-        self.active_email_verifies
-            .insert_parts(
-                &[&user_key],
-                token_digest,
-                now_unix.saturating_add(ttl_secs),
-                now_unix,
-            )
-            .map_err(|_| RecoveryError::CapacityExceeded)?;
-
-        Ok(ScopedToken {
+        Self::issue_scoped_token_at(
+            &mut self.used_tokens,
+            &mut self.active_email_verifies,
+            "ev",
             user_id,
-            token_id,
-            _scope: PhantomData,
-        })
+            id,
+            now_unix,
+            ttl_secs,
+        )
     }
 
     /// يُصدر رمزًا مقصورًا على إعادة تعيين كلمة المرور (`PasswordResetScope`) بمهلة افتراضية
@@ -286,54 +293,15 @@ impl RecoveryService {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<ScopedToken<PasswordResetScope>, RecoveryError> {
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            return Err(RecoveryError::EmptyTokenOrParameter);
-        }
-        let token_id = SecretString::new(format!("pr:{user_id}:{trimmed}"));
-        let token_digest = Self::digest_token(token_id.as_str());
-        let user_key = user_id.to_be_bytes();
-
-        self.used_tokens.prune_expired(now_unix);
-        self.active_password_resets.prune_expired(now_unix);
-
-        if self
-            .used_tokens
-            .contains_live_parts(&[token_digest.as_slice()], now_unix)
-        {
-            return Err(RecoveryError::TokenAlreadyConsumed);
-        }
-
-        let prev_active = self
-            .active_password_resets
-            .get_live_parts(&[&user_key], now_unix)
-            .cloned();
-        if let Some(ref active_digest) = prev_active
-            && bool::from(active_digest.ct_eq(&token_digest))
-        {
-            return Err(RecoveryError::DuplicateRecoveryToken);
-        }
-        if let Some(prev) = prev_active {
-            let used_exp = now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs));
-            self.used_tokens
-                .insert_parts(&[prev.as_slice()], Zeroizing::new(()), used_exp, now_unix)
-                .map_err(|_| RecoveryError::CapacityExceeded)?;
-        }
-
-        self.active_password_resets
-            .insert_parts(
-                &[&user_key],
-                token_digest,
-                now_unix.saturating_add(ttl_secs),
-                now_unix,
-            )
-            .map_err(|_| RecoveryError::CapacityExceeded)?;
-
-        Ok(ScopedToken {
+        Self::issue_scoped_token_at(
+            &mut self.used_tokens,
+            &mut self.active_password_resets,
+            "pr",
             user_id,
-            token_id,
-            _scope: PhantomData,
-        })
+            id,
+            now_unix,
+            ttl_secs,
+        )
     }
 
     /// يستهلك رمز [`EmailVerifyScope`] النشط لمرة واحدة فقط ويعيد معرّف المستخدم الموثَّق.
@@ -353,31 +321,29 @@ impl RecoveryService {
         let token_digest = Self::digest_token(token.token_id());
         let user_key = token.user_id.to_be_bytes();
 
-        let is_active = self
-            .active_email_verifies
-            .get_live_parts(&[&user_key], now_unix)
-            .is_some_and(|active_digest| bool::from(active_digest.ct_eq(&token_digest)));
-        if !is_active {
+        let TtlEntry::Occupied(active_occ) =
+            self.active_email_verifies.entry_live(&user_key, now_unix)
+        else {
+            return Err(RecoveryError::TokenRevokedOrUnknown);
+        };
+        if !bool::from(active_occ.get().ct_eq(&token_digest)) {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         }
 
-        self.used_tokens.prune_expired(now_unix);
-        if self
+        let TtlEntry::Vacant(used_vac) = self
             .used_tokens
-            .contains_live_parts(&[token_digest.as_slice()], now_unix)
-        {
+            .entry_live(token_digest.as_slice(), now_unix)
+        else {
             return Err(RecoveryError::TokenAlreadyConsumed);
-        }
+        };
 
-        self.used_tokens
-            .insert_parts(
-                &[token_digest.as_slice()],
+        used_vac
+            .insert(
                 Zeroizing::new(()),
                 now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS),
-                now_unix,
             )
             .map_err(|_| RecoveryError::CapacityExceeded)?;
-        self.active_email_verifies.remove_parts(&[&user_key]);
+        active_occ.remove();
 
         Ok(token.user_id)
     }
@@ -400,48 +366,48 @@ impl RecoveryService {
         let token_digest = Self::digest_token(token.token_id());
         let user_key = token.user_id.to_be_bytes();
 
-        let is_active = self
-            .active_password_resets
-            .get_live_parts(&[&user_key], now_unix)
-            .is_some_and(|active_digest| bool::from(active_digest.ct_eq(&token_digest)));
-        if !is_active {
+        let TtlEntry::Occupied(active_occ) =
+            self.active_password_resets.entry_live(&user_key, now_unix)
+        else {
+            return Err(RecoveryError::TokenRevokedOrUnknown);
+        };
+        if !bool::from(active_occ.get().ct_eq(&token_digest)) {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         }
 
-        self.used_tokens.prune_expired(now_unix);
-        if self
+        let TtlEntry::Vacant(used_vac) = self
             .used_tokens
-            .contains_live_parts(&[token_digest.as_slice()], now_unix)
-        {
+            .entry_live(token_digest.as_slice(), now_unix)
+        else {
             return Err(RecoveryError::TokenAlreadyConsumed);
-        }
+        };
 
-        let has_existing_version = self.session_versions.contains_parts(&[&user_key]);
-        if !has_existing_version
-            && self.session_versions.len() >= self.session_versions.max_entries()
-        {
+        let session_store_full = self.session_versions.len() >= self.session_versions.max_entries();
+        let session_entry = self.session_versions.entry(&user_key);
+        if matches!(session_entry, TtlEntry::Vacant(_)) && session_store_full {
             return Err(RecoveryError::CapacityExceeded);
         }
 
-        self.used_tokens
-            .insert_parts(
-                &[token_digest.as_slice()],
+        used_vac
+            .insert(
                 Zeroizing::new(()),
                 now_unix.saturating_add(DEFAULT_USED_TOKEN_TTL_SECS),
-                now_unix,
             )
             .map_err(|_| RecoveryError::CapacityExceeded)?;
-        self.active_password_resets.remove_parts(&[&user_key]);
+        active_occ.remove();
 
-        let new_version = if let Some(version) = self.session_versions.get_mut_parts(&[&user_key]) {
-            **version = version.saturating_add(1);
-            **version
-        } else {
-            let bumped = 2u64;
-            self.session_versions
-                .insert_permanent_parts(&[&user_key], Zeroizing::new(bumped))
-                .map_err(|_| RecoveryError::CapacityExceeded)?;
-            bumped
+        let new_version = match session_entry {
+            TtlEntry::Occupied(mut occ) => {
+                let version = occ.get_mut();
+                **version = version.saturating_add(1);
+                **version
+            }
+            TtlEntry::Vacant(vac) => {
+                let bumped = 2u64;
+                vac.insert_permanent(Zeroizing::new(bumped))
+                    .map_err(|_| RecoveryError::CapacityExceeded)?;
+                bumped
+            }
         };
 
         Ok(new_version)
@@ -470,7 +436,7 @@ mod tests {
 
     #[test]
     fn recovery_service_enforces_capacity_and_ttl_expiry() {
-        let mut recovery = RecoveryService::with_capacity(2);
+        let mut recovery = RecoveryService::try_with_capacity(2).unwrap();
 
         let ev1 = recovery
             .issue_email_verify_at(1, "ev-1", 1_000, 60)

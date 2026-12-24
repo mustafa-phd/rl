@@ -143,14 +143,20 @@ fn build_app() -> (Router, Arc<AppState>) {
         jwt_audience: "api.example.com".to_string(),
         csrf: CsrfTokenManager::try_new(b"redteam-csrf-hmac-secret-32bytes!".to_vec())
             .expect("valid 32-byte CSRF secret"),
-        login_limiter: Mutex::new(LoginRateLimiter::with_ip_and_account_limits(
-            3, 60, 300, 4, // small account cap to prove non-existent flood never fills it
-            5, 60, 300, 16, // small IP cap to prove botnet flood never globally locks out
-        )),
+        login_limiter: Mutex::new(
+            LoginRateLimiter::try_with_ip_and_account_limits(
+                3, 60, 300, 4, // small account cap to prove non-existent flood never fills it
+                5, 60, 300, 16, // small IP cap to prove botnet flood never globally locks out
+            )
+            .expect("OS CSPRNG available for LoginRateLimiter"),
+        ),
         users,
         existing_emails,
         invoices,
-        reservations: Arc::new(IdempotentReservationGuard::new(100)),
+        reservations: Arc::new(
+            IdempotentReservationGuard::try_new(100)
+                .expect("OS CSPRNG available for IdempotentReservationGuard"),
+        ),
         upload_root: PathBuf::from("/srv/uploads"),
     });
 
@@ -200,6 +206,7 @@ async fn login_handler(
                 RateLimitError::IpRateLimited { .. } | RateLimitError::AccountLocked { .. } => {
                     StatusCode::TOO_MANY_REQUESTS
                 }
+                RateLimitError::RngUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             })?;
     }
 

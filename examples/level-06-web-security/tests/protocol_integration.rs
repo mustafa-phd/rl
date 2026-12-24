@@ -663,7 +663,7 @@ fn graphql_budget_blocks_deep_nesting_and_alias_batching() {
 
 #[test]
 fn idempotent_reservation_prevents_concurrent_limit_overrun() {
-    let guard = Arc::new(IdempotentReservationGuard::new(100));
+    let guard = Arc::new(IdempotentReservationGuard::try_new(100).unwrap());
     let mut handles = Vec::new();
     for i in 0..8 {
         let g = Arc::clone(&guard);
@@ -705,7 +705,7 @@ fn idempotent_reservation_prevents_concurrent_limit_overrun() {
 
 #[test]
 fn idempotent_reservation_guard_bounds_tracked_keys() {
-    let guard = IdempotentReservationGuard::with_max_keys(100, 3);
+    let guard = IdempotentReservationGuard::try_with_max_keys(100, 3).unwrap();
     for i in 0..5 {
         assert!(guard.reserve(&format!("k-{i}"), 10).is_ok());
     }
@@ -720,7 +720,7 @@ fn idempotent_reservation_guard_bounds_tracked_keys() {
 
 #[test]
 fn idempotent_reservation_rejects_zero_amount_and_empty_key_without_eviction() {
-    let guard = IdempotentReservationGuard::with_max_keys(100, 2);
+    let guard = IdempotentReservationGuard::try_with_max_keys(100, 2).unwrap();
     assert_eq!(
         guard.reserve("k-1", 40).unwrap(),
         ReservationOutcome::Reserved { remaining: 60 }

@@ -344,15 +344,7 @@ fn is_http_ows(b: u8) -> bool {
 }
 
 fn trim_http_ows(s: &str) -> &str {
-    let bytes = s.as_bytes();
-    let Some(start) = bytes.iter().position(|&b| !is_http_ows(b)) else {
-        return "";
-    };
-    let end = bytes
-        .iter()
-        .rposition(|&b| !is_http_ows(b))
-        .expect("non-OWS byte exists");
-    &s[start..=end]
+    s.trim_matches(|c| matches!(c, ' ' | '\t'))
 }
 
 fn is_forbidden_cache_control_ctl(b: u8) -> bool {

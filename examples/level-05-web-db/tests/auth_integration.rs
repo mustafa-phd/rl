@@ -358,7 +358,7 @@ fn paseto_v4_local_roundtrip_domain_separation_and_tamper_rejection() {
 
 #[test]
 fn revocation_list_tracks_revoked_jtis_and_keys_redact_debug() {
-    let list = RevocationList::new();
+    let list = RevocationList::try_new().unwrap();
     assert!(list.is_empty());
     assert!(!list.is_revoked("jti-1"));
 
@@ -378,7 +378,7 @@ fn jti_revocation_check_enforces_denylist_empty_jti_and_ttl_pruning() {
     let key = Hs256Key::new([0x33; 32]);
     let claims = sample_jwt_claims();
     let policy = sample_jwt_policy(1_700_000_100);
-    let revocations = RevocationList::new();
+    let revocations = RevocationList::try_new().unwrap();
 
     // 1. رمز صالح بـ jti غير ملغى ينجح
     let valid_token = sign_jwt_hs256(&key, &claims).unwrap();
@@ -454,7 +454,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
     let hs_token = sign_jwt_hs256(&hs_key, &claims).unwrap();
     let ed_token = sign_jwt_eddsa_with_kid(&sk, "kid-leeway", &claims).unwrap();
 
-    let revocations = RevocationList::new();
+    let revocations = RevocationList::try_new().unwrap();
     assert_eq!(revocations.max_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);
     let jti = claims.jti.as_deref().unwrap();
     revocations.revoke_until(jti, claims.exp);
@@ -822,7 +822,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
         Arc::clone(&clock),
     )
     .unwrap();
-    let revocations = RevocationList::new();
+    let revocations = RevocationList::try_new().unwrap();
     let claims = sample_jwt_claims();
     let policy = sample_jwt_policy(1_700_000_100);
 
@@ -953,7 +953,7 @@ async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown(
         Arc::clone(&clock),
     )
     .unwrap();
-    let revocations = RevocationList::new();
+    let revocations = RevocationList::try_new().unwrap();
     let claims = sample_jwt_claims();
     let policy = sample_jwt_policy(1_700_000_100);
 
@@ -1091,7 +1091,7 @@ async fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
     let sk = SigningKey::from_bytes(&[0x77; 32]);
     let provider = MockJwksProvider::new(vec![(sk.verifying_key(), "kid-1".to_string())]);
     let verifier = JwksVerifier::new(vec![], 15, provider).unwrap();
-    let revocations = RevocationList::new();
+    let revocations = RevocationList::try_new().unwrap();
     let claims = sample_jwt_claims();
     let policy = sample_jwt_policy(1_700_000_100);
 
@@ -1715,7 +1715,7 @@ async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsaf
 
 #[test]
 fn revocation_list_fails_closed_when_capacity_is_exceeded() {
-    let revocations = RevocationList::with_max_entries(2);
+    let revocations = RevocationList::try_with_max_entries(2).unwrap();
     revocations.revoke_until("jti-1", 1_000);
     revocations.revoke_until("jti-2", 1_100);
     assert!(!revocations.is_saturated());

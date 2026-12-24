@@ -3,8 +3,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
-use ttl_store::OverflowPolicy;
-use ttl_store::keyed::{KeyedTtlStore, ReservationKeyDomain};
+use ttl_store::keyed::{BlindedKey, KeyBlinder, ReservationKeyDomain};
+use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 
@@ -19,6 +19,8 @@ pub enum ReservationError {
     IdempotencyConflict,
     #[error("reservation state lock poisoned")]
     StatePoisoned,
+    #[error("OS CSPRNG unavailable while initializing reservation guard")]
+    RngUnavailable,
 }
 
 /// نتيجة حجز رصيد متكافئ (`Idempotent`).
@@ -34,7 +36,7 @@ pub enum ReservationOutcome {
 struct GuardState {
     remaining: u64,
     next_seq: u64,
-    seen_keys: KeyedTtlStore<ReservationKeyDomain, u64>,
+    seen_keys: BoundedTtlStore<BlindedKey<ReservationKeyDomain>, u64>,
 }
 
 /// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (Limit Overrun) وسباقات التزامن (Single-Packet Race).
@@ -47,26 +49,31 @@ struct GuardState {
 /// (Client Retry Window).
 #[derive(Debug)]
 pub struct IdempotentReservationGuard {
+    blinder: KeyBlinder<ReservationKeyDomain>,
     state: Mutex<GuardState>,
 }
 
 impl IdempotentReservationGuard {
-    /// ينشئ حارسًا برصيد أولي محدد وسقف افتراضي لعدد المفاتيح المخزَّنة.
-    pub fn new(initial_balance: u64) -> Self {
-        Self::with_max_keys(initial_balance, DEFAULT_MAX_SEEN_KEYS)
+    /// ينشئ حارسًا برصيد أولي محدد وسقف افتراضي لعدد المفاتيح المخزَّنة دون `panic!`.
+    pub fn try_new(initial_balance: u64) -> Result<Self, ReservationError> {
+        Self::try_with_max_keys(initial_balance, DEFAULT_MAX_SEEN_KEYS)
     }
 
-    /// ينشئ حارسًا برصيد أولي محدد وسقف صريح لعدد مفاتيح التكافؤ المخزَّنة لمنع نمو الذاكرة بلا حد.
-    pub fn with_max_keys(initial_balance: u64, max_keys: usize) -> Self {
-        let seen_keys = KeyedTtlStore::try_new(max_keys.max(1), OverflowPolicy::EvictSoonest)
-            .expect("OS CSPRNG must be available to initialize IdempotentReservationGuard");
-        Self {
+    /// ينشئ حارسًا برصيد أولي محدد وسقف صريح لعدد مفاتيح التكافؤ المخزَّنة لمنع نمو الذاكرة بلا حد دون `panic!`.
+    pub fn try_with_max_keys(
+        initial_balance: u64,
+        max_keys: usize,
+    ) -> Result<Self, ReservationError> {
+        let blinder = KeyBlinder::try_new().map_err(|_| ReservationError::RngUnavailable)?;
+        let seen_keys = BoundedTtlStore::new(max_keys.max(1), OverflowPolicy::EvictSoonest);
+        Ok(Self {
+            blinder,
             state: Mutex::new(GuardState {
                 remaining: initial_balance,
                 next_seq: 1,
                 seen_keys,
             }),
-        }
+        })
     }
 
     /// يحجز مبلغًا بشكل ذرّي؛ إذا تكرّر `idempotency_key` بنفس المبلغ لا يُخصم مجددًا.
@@ -78,30 +85,34 @@ impl IdempotentReservationGuard {
         if idempotency_key.is_empty() || amount == 0 {
             return Err(ReservationError::InvalidReservation);
         }
+        let blinded = self.blinder.blind(idempotency_key);
         let mut guard = self
             .state
             .lock()
             .map_err(|_| ReservationError::StatePoisoned)?;
-        if let Some(&prev_amount) = guard.seen_keys.get(idempotency_key) {
-            if prev_amount != amount {
-                return Err(ReservationError::IdempotencyConflict);
+        let state = &mut *guard;
+        match state.seen_keys.entry(blinded) {
+            TtlEntry::Occupied(occ) => {
+                if *occ.get() != amount {
+                    return Err(ReservationError::IdempotencyConflict);
+                }
+                Ok(ReservationOutcome::Replayed {
+                    remaining: state.remaining,
+                })
             }
-            return Ok(ReservationOutcome::Replayed {
-                remaining: guard.remaining,
-            });
+            TtlEntry::Vacant(vac) => {
+                if amount > state.remaining {
+                    return Err(ReservationError::LimitOverrun);
+                }
+                let seq = state.next_seq;
+                state.next_seq = state.next_seq.saturating_add(1);
+                state.remaining -= amount;
+                let _ = vac.insert(amount, seq);
+                Ok(ReservationOutcome::Reserved {
+                    remaining: state.remaining,
+                })
+            }
         }
-
-        if amount > guard.remaining {
-            return Err(ReservationError::LimitOverrun);
-        }
-
-        let seq = guard.next_seq;
-        guard.next_seq = guard.next_seq.saturating_add(1);
-        guard.remaining -= amount;
-        let _ = guard.seen_keys.insert(idempotency_key, amount, seq, 0);
-        Ok(ReservationOutcome::Reserved {
-            remaining: guard.remaining,
-        })
     }
 
     /// يعيد الرصيد المتبقي الحالي.
@@ -171,7 +182,7 @@ mod tests {
 
     #[test]
     fn reservation_guard_blinds_idempotency_keys_and_redacts_debug() {
-        let guard = IdempotentReservationGuard::with_max_keys(100, 4);
+        let guard = IdempotentReservationGuard::try_with_max_keys(100, 4).unwrap();
         assert_eq!(
             guard.reserve("res-secret-key-1", 25),
             Ok(ReservationOutcome::Reserved { remaining: 75 })
