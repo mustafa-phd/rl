@@ -15,7 +15,11 @@ use super::oracles_pe::{
 
 struct BinaryFuzzBuffers {
     elf_phdrs: Vec<binary_vm::Elf64ProgramHeader>,
+    elf_oracle_out: Vec<binary_vm::Elf64ProgramHeader>,
+    load_pages: Vec<(u64, u64)>,
     pe_sections: Vec<binary_vm::PeSectionHeader>,
+    pe_oracle_out: Vec<binary_vm::PeSectionHeader>,
+    pe_section_pages: Vec<(u32, u32)>,
     scratch: binary_vm::HeaderParseScratch,
 }
 
@@ -23,7 +27,11 @@ impl BinaryFuzzBuffers {
     const fn new() -> Self {
         Self {
             elf_phdrs: Vec::new(),
+            elf_oracle_out: Vec::new(),
+            load_pages: Vec::new(),
             pe_sections: Vec::new(),
+            pe_oracle_out: Vec::new(),
+            pe_section_pages: Vec::new(),
             scratch: binary_vm::HeaderParseScratch::new(),
         }
     }
@@ -37,7 +45,11 @@ thread_local! {
 fn fuzz_differential_binary_with(data: &[u8], bufs: &mut BinaryFuzzBuffers) {
     let BinaryFuzzBuffers {
         elf_phdrs,
+        elf_oracle_out,
+        load_pages,
         pe_sections,
+        pe_oracle_out,
+        pe_section_pages,
         scratch,
     } = bufs;
 
@@ -67,10 +79,9 @@ fn fuzz_differential_binary_with(data: &[u8], bufs: &mut BinaryFuzzBuffers) {
             );
         }
         let parsed_phdrs = phdr_res.ok().map(|()| elf_phdrs.as_slice());
-        let oracle_phdrs = elf64_program_headers_oracle(data, &hdr);
+        let oracle_phdrs = elf64_program_headers_oracle(data, &hdr, elf_oracle_out, load_pages);
         assert_eq!(
-            parsed_phdrs,
-            oracle_phdrs.as_deref(),
+            parsed_phdrs, oracle_phdrs,
             "ELF64 program headers differential mismatch"
         );
         assert_eq!(
@@ -110,10 +121,10 @@ fn fuzz_differential_binary_with(data: &[u8], bufs: &mut BinaryFuzzBuffers) {
             );
         }
         let parsed_sections = sec_res.ok().map(|()| pe_sections.as_slice());
-        let oracle_sections = pe_section_headers_oracle(data, &coff);
+        let oracle_sections =
+            pe_section_headers_oracle(data, &coff, pe_oracle_out, pe_section_pages);
         assert_eq!(
-            parsed_sections,
-            oracle_sections.as_deref(),
+            parsed_sections, oracle_sections,
             "PE/COFF section headers differential mismatch"
         );
     }
@@ -147,26 +158,31 @@ pub fn fuzz_parse_binary(data: &[u8]) {
             assert!(counts.shstrndx == 0 || u64::from(counts.shstrndx) < counts.shnum);
             assert!(hdr.program_table(data).is_ok());
             let BinaryFuzzBuffers {
-                elf_phdrs, scratch, ..
+                elf_phdrs,
+                load_pages,
+                scratch,
+                ..
             } = &mut *bufs;
             if binary_vm::parse_elf64_program_headers_into(data, &hdr, elf_phdrs, scratch).is_ok() {
                 assert_eq!(elf_phdrs.len() as u64, counts.phnum);
                 assert!(elf_phdrs.iter().all(|phdr| !phdr.is_rwx()));
-                let mut load_pages: Vec<(u64, u64)> = elf_phdrs
-                    .iter()
-                    .filter(|phdr| phdr.p_type == binary_vm::PT_LOAD && phdr.p_memsz > 0)
-                    .map(|phdr| {
-                        let page_start = phdr.p_vaddr & !(binary_vm::ELF64_PAGE_SIZE - 1);
-                        let vaddr_end = phdr
-                            .p_vaddr
-                            .checked_add(phdr.p_memsz)
-                            .expect("validated PT_LOAD vaddr_end");
-                        let page_end = vaddr_end
-                            .checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)
-                            .expect("validated PT_LOAD page_end");
-                        (page_start, page_end)
-                    })
-                    .collect();
+                load_pages.clear();
+                load_pages.extend(
+                    elf_phdrs
+                        .iter()
+                        .filter(|phdr| phdr.p_type == binary_vm::PT_LOAD && phdr.p_memsz > 0)
+                        .map(|phdr| {
+                            let page_start = phdr.p_vaddr & !(binary_vm::ELF64_PAGE_SIZE - 1);
+                            let vaddr_end = phdr
+                                .p_vaddr
+                                .checked_add(phdr.p_memsz)
+                                .expect("validated PT_LOAD vaddr_end");
+                            let page_end = vaddr_end
+                                .checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)
+                                .expect("validated PT_LOAD page_end");
+                            (page_start, page_end)
+                        }),
+                );
                 load_pages.sort_unstable();
                 for pair in load_pages.windows(2) {
                     assert!(
@@ -226,6 +242,7 @@ pub fn fuzz_parse_binary(data: &[u8]) {
             }
             let BinaryFuzzBuffers {
                 pe_sections,
+                pe_section_pages,
                 scratch,
                 ..
             } = &mut *bufs;
@@ -284,7 +301,7 @@ pub fn fuzz_parse_binary(data: &[u8]) {
                 if let Some(opt) = opt_header {
                     assert!(header_pages_end <= opt.size_of_image);
                 }
-                let mut pe_pages: Vec<(u32, u32)> = Vec::new();
+                pe_section_pages.clear();
                 for s in pe_sections.iter() {
                     let mapped_size = if s.virtual_size == 0 {
                         s.size_of_raw_data
@@ -311,11 +328,11 @@ pub fn fuzz_parse_binary(data: &[u8]) {
                         let page_end = vaddr_end
                             .checked_next_multiple_of(PE_PAGE_SIZE_U32)
                             .expect("validated PE section 32-bit page_end");
-                        pe_pages.push((page_start, page_end));
+                        pe_section_pages.push((page_start, page_end));
                     }
                 }
-                pe_pages.sort_unstable();
-                for pair in pe_pages.windows(2) {
+                pe_section_pages.sort_unstable();
+                for pair in pe_section_pages.windows(2) {
                     assert!(
                         pair[1].0 >= pair[0].1,
                         "validated PE section 4 KiB page ranges must not overlap"

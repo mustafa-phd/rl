@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use sha2::{Digest, Sha256};
 use stack_buf_primitives::{BufFull, FixedAscii, FixedBuf};
 use subtle::ConstantTimeEq;
@@ -107,15 +107,139 @@ mod serde_signature64 {
 
         deserializer.deserialize_str(SigVisitor)
     }
+
+    pub struct Signature64(pub [u8; 64]);
+
+    impl<'de> serde::Deserialize<'de> for Signature64 {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserialize(deserializer).map(Self)
+        }
+    }
 }
 
-/// غلاف إثبات مصدر `SLSA` موقَّع بـ `Ed25519` فوق ترميز `DSSE PAE` للبايتات القانونية للحمولة.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// غلاف داخلي يفرض سقف [`MAX_PROVENANCE_PAYLOAD_BYTES`] تدفّقيًا أثناء `Deserialize`
+/// قبل تخصيص أي بايت إضافي فوق الحد الأقصى.
+struct BoundedPayloadBytes(Vec<u8>);
+
+impl<'de> Deserialize<'de> for BoundedPayloadBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BoundedBytesVisitor;
+
+        impl<'de> de::Visitor<'de> for BoundedBytesVisitor {
+            type Value = BoundedPayloadBytes;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(
+                    f,
+                    "a byte sequence of at most {MAX_PROVENANCE_PAYLOAD_BYTES} bytes"
+                )
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                if v.len() > MAX_PROVENANCE_PAYLOAD_BYTES {
+                    return Err(E::custom(format_args!(
+                        "SLSA provenance payload too large: {} bytes exceeds max {} bytes",
+                        v.len(),
+                        MAX_PROVENANCE_PAYLOAD_BYTES
+                    )));
+                }
+                Ok(BoundedPayloadBytes(v.to_vec()))
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let initial_cap = seq.size_hint().unwrap_or(0).min(4096);
+                let mut out = Vec::with_capacity(initial_cap);
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    if out.len() >= MAX_PROVENANCE_PAYLOAD_BYTES {
+                        return Err(de::Error::custom(format_args!(
+                            "SLSA provenance payload exceeds max {MAX_PROVENANCE_PAYLOAD_BYTES} bytes"
+                        )));
+                    }
+                    out.push(byte);
+                }
+                Ok(BoundedPayloadBytes(out))
+            }
+        }
+
+        deserializer.deserialize_bytes(BoundedBytesVisitor)
+    }
+}
+
+/// غلاف `DSSE` معتم لإثبات مصدر `SLSA` موقَّع بـ `Ed25519` فوق ترميز `DSSE PAE` للبايتات القانونية للحمولة.
+///
+/// يحمل هذا الغلاف البايتات الخام المقيَّدة (`payload_bytes`) والتوقيع (`signature`) فقط دون فك
+/// شجرة [`SlsaProvenance`] مسبقًا، فيفرض سقف [`MAX_PROVENANCE_PAYLOAD_BYTES`] تدفّقيًا أثناء
+/// `Deserialize` ثم يتحقق من توقيع `Ed25519` فوق `DSSE PAE` **قبل** فك ترميز أي حقل (`Verify-Before-Parse`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SignedSlsaProvenance {
-    pub provenance: SlsaProvenance,
-    pub payload_bytes: Vec<u8>,
+    payload_bytes: Vec<u8>,
     #[serde(with = "serde_signature64")]
-    pub signature: [u8; 64],
+    signature: [u8; 64],
+}
+
+impl<'de> Deserialize<'de> for SignedSlsaProvenance {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Field {
+            PayloadBytes,
+            Signature,
+        }
+
+        struct EnvelopeVisitor;
+
+        impl<'de> de::Visitor<'de> for EnvelopeVisitor {
+            type Value = SignedSlsaProvenance;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct SignedSlsaProvenance with bounded payload_bytes and signature")
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let BoundedPayloadBytes(payload_bytes) = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let serde_signature64::Signature64(signature) = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                Ok(SignedSlsaProvenance {
+                    payload_bytes,
+                    signature,
+                })
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut payload_bytes: Option<Vec<u8>> = None;
+                let mut signature: Option<[u8; 64]> = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::PayloadBytes => {
+                            if payload_bytes.is_some() {
+                                return Err(de::Error::duplicate_field("payload_bytes"));
+                            }
+                            payload_bytes = Some(map.next_value::<BoundedPayloadBytes>()?.0);
+                        }
+                        Field::Signature => {
+                            if signature.is_some() {
+                                return Err(de::Error::duplicate_field("signature"));
+                            }
+                            signature = Some(map.next_value::<serde_signature64::Signature64>()?.0);
+                        }
+                    }
+                }
+                let payload_bytes =
+                    payload_bytes.ok_or_else(|| de::Error::missing_field("payload_bytes"))?;
+                let signature = signature.ok_or_else(|| de::Error::missing_field("signature"))?;
+                Ok(SignedSlsaProvenance {
+                    payload_bytes,
+                    signature,
+                })
+            }
+        }
+
+        const FIELDS: &[&str] = &["payload_bytes", "signature"];
+        deserializer.deserialize_struct("SignedSlsaProvenance", FIELDS, EnvelopeVisitor)
+    }
 }
 
 impl SignedSlsaProvenance {
@@ -133,10 +257,33 @@ impl SignedSlsaProvenance {
         let Ok(()) = encode_dsse_pae(DSSE_SLSA_PAYLOAD_TYPE, &payload_bytes, &mut pae);
         let signature = signing_key.sign(&pae).to_bytes();
         Self {
-            provenance,
             payload_bytes,
             signature,
         }
+    }
+
+    /// يعيد شريحة البايتات الخام للحمولة داخل الغلاف المعتم.
+    #[inline]
+    pub fn payload_bytes(&self) -> &[u8] {
+        &self.payload_bytes
+    }
+
+    /// يعيد بايتات توقيع `Ed25519` (64 بايت).
+    #[inline]
+    pub fn signature(&self) -> &[u8; 64] {
+        &self.signature
+    }
+
+    /// يتحقق أولًا من توقيع `Ed25519` فوق `DSSE PAE` أمام [`TrustedRootPolicy`]،
+    /// ولا يفكّ شجرة [`SlsaProvenance`] إلا بعد نجاح التحقق التشفيري (`Verify-Before-Parse`).
+    pub fn verify_and_decode(
+        &self,
+        policy: &TrustedRootPolicy,
+    ) -> Result<SlsaProvenance, PolicyViolation<'static>> {
+        verify_provenance_signature(self, policy)?;
+        let borrowed = BorrowedSlsaProvenance::decode(&self.payload_bytes)
+            .ok_or(PolicyViolation::InvalidSignature)?;
+        Ok(borrowed.to_owned())
     }
 }
 
@@ -146,39 +293,6 @@ trait ByteSink {
     type Error;
 
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SliceMismatch;
-
-/// مصبّ مطابقة متدفّق صفري التخصيص يقارن البايتات القانونية مباشرةً بشريحة `signed.payload_bytes`
-/// دون حجز أي مخزن وسيط على المكدّس أو الكومة.
-struct SliceMatchSink<'a> {
-    remaining: &'a [u8],
-}
-
-impl<'a> SliceMatchSink<'a> {
-    const fn new(expected: &'a [u8]) -> Self {
-        Self {
-            remaining: expected,
-        }
-    }
-
-    const fn is_exact_match(&self) -> bool {
-        self.remaining.is_empty()
-    }
-}
-
-impl ByteSink for SliceMatchSink<'_> {
-    type Error = SliceMismatch;
-
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-        let Some(rest) = self.remaining.strip_prefix(bytes) else {
-            return Err(SliceMismatch);
-        };
-        self.remaining = rest;
-        Ok(())
-    }
 }
 
 impl<const N: usize> ByteSink for FixedBuf<N> {
@@ -282,6 +396,115 @@ fn encode_canonical_provenance<S: ByteSink>(
     Ok(())
 }
 
+fn read_u64_le(input: &mut &[u8]) -> Option<u64> {
+    let (head, tail) = input.split_at_checked(8)?;
+    let bytes: [u8; 8] = head.try_into().ok()?;
+    *input = tail;
+    Some(u64::from_le_bytes(bytes))
+}
+
+fn read_len_prefixed_str<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
+    let len = usize::try_from(read_u64_le(input)?).ok()?;
+    let (head, tail) = input.split_at_checked(len)?;
+    let s = std::str::from_utf8(head).ok()?;
+    *input = tail;
+    Some(s)
+}
+
+/// عرض مستعار صفري التخصيص لحمولة [`SlsaProvenance`] القانونية بعد التحقق التشفيري من التوقيع.
+struct BorrowedSlsaProvenance<'a> {
+    artifact_name: &'a str,
+    expected_sha256_hex: &'a str,
+    builder_id: &'a str,
+    sbom_count: usize,
+    sbom_bytes: &'a [u8],
+}
+
+struct BorrowedSbomComponent<'a> {
+    name: &'a str,
+    version: &'a str,
+    sha256_hex: &'a str,
+}
+
+struct BorrowedSbomIter<'a> {
+    remaining_count: usize,
+    bytes: &'a [u8],
+}
+
+impl<'a> Iterator for BorrowedSbomIter<'a> {
+    type Item = BorrowedSbomComponent<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining_count == 0 {
+            return None;
+        }
+        let name = read_len_prefixed_str(&mut self.bytes)?;
+        let version = read_len_prefixed_str(&mut self.bytes)?;
+        let sha256_hex = read_len_prefixed_str(&mut self.bytes)?;
+        self.remaining_count -= 1;
+        Some(BorrowedSbomComponent {
+            name,
+            version,
+            sha256_hex,
+        })
+    }
+}
+
+impl<'a> BorrowedSlsaProvenance<'a> {
+    /// يفك ترميز البايتات القانونية الموثَّقة مباشرةً بالاستعارة بصفر تخصيص ويرفض أي بتر أو بايتات زائدة.
+    fn decode(payload: &'a [u8]) -> Option<Self> {
+        let mut cursor = payload.strip_prefix(CANONICAL_PROVENANCE_PREFIX)?;
+        let artifact_name = read_len_prefixed_str(&mut cursor)?;
+        let expected_sha256_hex = read_len_prefixed_str(&mut cursor)?;
+        let builder_id = read_len_prefixed_str(&mut cursor)?;
+        let sbom_count = usize::try_from(read_u64_le(&mut cursor)?).ok()?;
+        let sbom_bytes = cursor;
+
+        // التحقق المسبق من سلامة بنية كل مكوّنات SBOM وعدم وجود أي بايتات زائدة بصفر تخصيص
+        let mut verify_cursor = sbom_bytes;
+        for _ in 0..sbom_count {
+            let _ = read_len_prefixed_str(&mut verify_cursor)?;
+            let _ = read_len_prefixed_str(&mut verify_cursor)?;
+            let _ = read_len_prefixed_str(&mut verify_cursor)?;
+        }
+        if !verify_cursor.is_empty() {
+            return None;
+        }
+
+        Some(Self {
+            artifact_name,
+            expected_sha256_hex,
+            builder_id,
+            sbom_count,
+            sbom_bytes,
+        })
+    }
+
+    fn sbom_iter(&self) -> BorrowedSbomIter<'a> {
+        BorrowedSbomIter {
+            remaining_count: self.sbom_count,
+            bytes: self.sbom_bytes,
+        }
+    }
+
+    fn to_owned(&self) -> SlsaProvenance {
+        let mut sbom = Vec::with_capacity(self.sbom_count);
+        for component in self.sbom_iter() {
+            sbom.push(SbomComponent {
+                name: component.name.to_owned(),
+                version: component.version.to_owned(),
+                sha256_hex: component.sha256_hex.to_owned(),
+            });
+        }
+        SlsaProvenance {
+            artifact_name: self.artifact_name.to_owned(),
+            expected_sha256_hex: self.expected_sha256_hex.to_owned(),
+            builder_id: self.builder_id.to_owned(),
+            sbom,
+        }
+    }
+}
+
 /// يكتب ترميز DSSE Pre-Authentication Encoding (`PAE`) في أي [`ByteSink`]:
 /// `DSSEv1 <len(type)> <type> <len(body)> <body>`.
 fn encode_dsse_pae<S: ByteSink>(
@@ -313,17 +536,8 @@ fn verify_provenance_signature(
         });
     }
 
-    // 2. مطابقة البايتات القانونية للحمولة تدفّقيًا بصفر تخصيص ومكدّس ثابت ضد `signed.payload_bytes`
-    let mut match_sink = SliceMatchSink::new(&signed.payload_bytes);
-    let canonical_matches = encode_canonical_provenance(&signed.provenance, &mut match_sink)
-        .is_ok()
-        && match_sink.is_exact_match();
-    if !canonical_matches {
-        return Err(PolicyViolation::InvalidSignature);
-    }
-
-    // 3. التحقق الصارم من توقيع Ed25519 على بايتات DSSE PAE عبر FixedBuf واحد على المكدّس،
-    //    مع مسار كومة احتياطي مقفول بسقف `MAX_PROVENANCE_PAYLOAD_BYTES + 128`
+    // 2. التحقق الصارم من توقيع Ed25519 على بايتات DSSE PAE قبل أي فك ترميز (`Verify-Before-Parse`)
+    //    عبر FixedBuf واحد على المكدّس، مع مسار كومة احتياطي مقفول بسقف `MAX_PROVENANCE_PAYLOAD_BYTES + 128`
     let signature = Signature::from_bytes(&signed.signature);
     let mut pae_buf = FixedBuf::<STACK_PAE_CAPACITY>::new();
     let verify_result =
@@ -390,45 +604,47 @@ pub fn verify_artifact_provenance_digest<'a>(
     signed: &'a SignedSlsaProvenance,
     policy: &'a TrustedRootPolicy,
 ) -> Result<[u8; 32], PolicyViolation<'a>> {
-    // 1. التحقق من سقف الحمولة والتوقيع التشفيري Ed25519 على DSSE PAE قبل فحص أي حقل
+    // 1. التحقق من سقف الحمولة والتوقيع التشفيري Ed25519 على DSSE PAE قبل فك ترميز أي حقل (`Verify-Before-Parse`)
     verify_provenance_signature(signed, policy)?;
 
-    let provenance = &signed.provenance;
+    // 2. فك ترميز البايتات القانونية الموثَّقة بالاستعارة وبصفر تخصيص على الكومة
+    let provenance = BorrowedSlsaProvenance::decode(&signed.payload_bytes)
+        .ok_or(PolicyViolation::InvalidSignature)?;
 
-    // 2. التحقق من هوية الباني الموقَّع ضد سياسة جذر الثقة المثبَّتة على الخادم بصفر تخصيص
+    // 3. التحقق من هوية الباني الموقَّع ضد سياسة جذر الثقة المثبَّتة على الخادم بصفر تخصيص
     if policy.trusted_builder().is_empty() || provenance.builder_id != policy.trusted_builder() {
         return Err(PolicyViolation::UntrustedBuilder {
             expected: Cow::Borrowed(policy.trusted_builder()),
-            actual: Cow::Borrowed(&provenance.builder_id),
+            actual: Cow::Borrowed(provenance.builder_id),
         });
     }
 
-    // 3. التحقق من مطابقة اسم الثنائي (عند الاستدعاء عبر Artifact::verify) لمنع استبدال الإثبات بصفر تخصيص
+    // 4. التحقق من مطابقة اسم الثنائي (عند الاستدعاء عبر Artifact::verify) لمنع استبدال الإثبات بصفر تخصيص
     if let Some(expected_name) = expected_artifact_name
         && expected_name != provenance.artifact_name
     {
         return Err(PolicyViolation::ArtifactNameMismatch {
             expected: Cow::Borrowed(expected_name),
-            actual: Cow::Borrowed(&provenance.artifact_name),
+            actual: Cow::Borrowed(provenance.artifact_name),
         });
     }
 
-    // 4. التحقق من وجود قائمة SBOM غير فارغة وصلاحية كل مكوّن فيها
-    if provenance.sbom.is_empty() {
+    // 5. التحقق من وجود قائمة SBOM غير فارغة وصلاحية كل مكوّن فيها
+    if provenance.sbom_count == 0 {
         return Err(PolicyViolation::EmptySbom);
     }
-    for (index, component) in provenance.sbom.iter().enumerate() {
+    for (index, component) in provenance.sbom_iter().enumerate() {
         if component.name.trim().is_empty()
             || component.version.trim().is_empty()
-            || decode_sha256_hex(&component.sha256_hex).is_none()
+            || decode_sha256_hex(component.sha256_hex).is_none()
         {
             return Err(PolicyViolation::InvalidSbomComponent { index });
         }
     }
 
-    // 5. مقارنة بصمة SHA-256 بزمن ثابت على 32 بايت بصفر تخصيص
+    // 6. مقارنة بصمة SHA-256 بزمن ثابت على 32 بايت بصفر تخصيص
     let actual: [u8; 32] = Sha256::digest(artifact_bytes).into();
-    let Some(expected) = decode_sha256_hex(&provenance.expected_sha256_hex) else {
+    let Some(expected) = decode_sha256_hex(provenance.expected_sha256_hex) else {
         return Err(PolicyViolation::DigestMismatch);
     };
     if !bool::from(actual.ct_eq(&expected)) {
@@ -594,42 +810,39 @@ mod tests {
             Err(PolicyViolation::InvalidSignature)
         );
 
-        // 4. تعديل حقول provenance دون إعادة توقيع (فجوة التمثيل المزدوج)
-        let mut mutated_struct = sign_tampered(|s| {
-            s.provenance.expected_sha256_hex = compute_sha256_hex(b"attacker-binary");
-        });
+        // 4. استبدال payload_bytes بحمولة معدَّلة مع إبقاء التوقيع القديم يفشل في verify_strict
+        let mut attacker_prov = sample_provenance(b"attacker-binary");
+        attacker_prov.expected_sha256_hex = compute_sha256_hex(b"attacker-binary");
+        let mut swapped_payload = signed.clone();
+        swapped_payload.payload_bytes =
+            SignedSlsaProvenance::canonical_payload_bytes(&attacker_prov);
         assert_eq!(
-            verify_artifact_provenance(b"attacker-binary", &mutated_struct, &policy),
+            verify_artifact_provenance(b"attacker-binary", &swapped_payload, &policy),
             Err(PolicyViolation::InvalidSignature)
         );
 
-        // 5. إعادة ترميز payload_bytes لحمولة معدَّلة مع إبقاء التوقيع القديم تفشل في verify_strict
-        mutated_struct.payload_bytes =
-            SignedSlsaProvenance::canonical_payload_bytes(&mutated_struct.provenance);
+        // 5. فحص التوقيع يُنفَّذ قبل فك ترميز أي حقل (حتى مع بايتات مشوَّهة غير قابلة للفك)
+        let mut forged_garbage = signed;
+        forged_garbage.payload_bytes = b"not-a-valid-canonical-provenance".to_vec();
         assert_eq!(
-            verify_artifact_provenance(b"attacker-binary", &mutated_struct, &policy),
+            Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec()).verify(&forged_garbage, &policy),
             Err(PolicyViolation::InvalidSignature)
         );
-
-        // 6. فحص التوقيع يُنفَّذ قبل فحص artifact_name و builder_id و sbom
-        let mut forged_with_bad_fields = signed;
-        forged_with_bad_fields.provenance.artifact_name = "other-service".into();
-        forged_with_bad_fields.provenance.builder_id = "https://evil.example/ci".into();
-        forged_with_bad_fields.provenance.sbom.clear();
-        forged_with_bad_fields.payload_bytes =
-            SignedSlsaProvenance::canonical_payload_bytes(&forged_with_bad_fields.provenance);
         assert_eq!(
-            Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec())
-                .verify(&forged_with_bad_fields, &policy),
+            forged_garbage.verify_and_decode(&policy),
             Err(PolicyViolation::InvalidSignature)
         );
     }
 
     #[test]
-    fn signed_slsa_provenance_serde_roundtrip() {
+    fn signed_slsa_provenance_serde_roundtrip_and_streaming_size_cap() {
+        use rl_test_utils::assert_send_sync;
+        assert_send_sync::<SignedSlsaProvenance>();
+
         let key = sample_signing_key();
         let policy = sample_policy(&key);
-        let signed = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let original = sample_provenance(SAMPLE_BINARY);
+        let signed = SignedSlsaProvenance::sign(original.clone(), &key);
         let json = serde_json::to_string(&signed).expect("serialize signed provenance");
         let parsed: SignedSlsaProvenance =
             serde_json::from_str(&json).expect("deserialize signed provenance");
@@ -637,6 +850,32 @@ mod tests {
         assert_eq!(
             verify_artifact_provenance(SAMPLE_BINARY, &parsed, &policy),
             Ok(())
+        );
+        assert_eq!(parsed.verify_and_decode(&policy), Ok(original));
+
+        // رفض أي حمولة تتجاوز MAX_PROVENANCE_PAYLOAD_BYTES تدفّقيًا أثناء serde::Deserialize
+        let oversized_json = format!(
+            r#"{{"payload_bytes":[{}],"signature":"{}"}}"#,
+            std::iter::repeat_n("1", MAX_PROVENANCE_PAYLOAD_BYTES + 1)
+                .collect::<Vec<_>>()
+                .join(","),
+            "00".repeat(64)
+        );
+        let err = serde_json::from_str::<SignedSlsaProvenance>(&oversized_json)
+            .expect_err("oversized payload_bytes must fail inside serde::Deserialize");
+        assert!(
+            err.to_string().contains("exceeds max"),
+            "unexpected serde error: {err}"
+        );
+
+        // رفض الحقول غير المعروفة (مثل حقول provenance المكرّرة القديمة)
+        let legacy_dual_field_json = format!(
+            r#"{{"provenance":{{"artifact_name":"a","expected_sha256_hex":"b","builder_id":"c","sbom":[]}},"payload_bytes":[1,2,3],"signature":"{}"}}"#,
+            "00".repeat(64)
+        );
+        assert!(
+            serde_json::from_str::<SignedSlsaProvenance>(&legacy_dual_field_json).is_err(),
+            "legacy dual-field provenance JSON must be rejected"
         );
     }
 
@@ -736,11 +975,24 @@ mod tests {
     }
 
     #[test]
-    fn slice_match_sink_rejects_trailing_and_truncated_bytes() {
+    fn canonical_decoder_rejects_trailing_and_truncated_bytes_even_when_signed() {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
         let mut with_trailing = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
         with_trailing.payload_bytes.push(0x00);
+        // عبث بدون إعادة توقيع -> فشل التوقيع قبل فك الترميز
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, &with_trailing, &policy),
+            Err(PolicyViolation::InvalidSignature)
+        );
+        // إعادة توقيع بايتات بها بايتات زائدة -> يجتاز التوقيع ثم يرفضه فاكّ الترميز القانوني
+        let mut pae = Vec::new();
+        let Ok(()) = encode_dsse_pae(
+            DSSE_SLSA_PAYLOAD_TYPE,
+            &with_trailing.payload_bytes,
+            &mut pae,
+        );
+        with_trailing.signature = key.sign(&pae).to_bytes();
         assert_eq!(
             verify_artifact_provenance(SAMPLE_BINARY, &with_trailing, &policy),
             Err(PolicyViolation::InvalidSignature)
@@ -748,6 +1000,13 @@ mod tests {
 
         let mut truncated = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
         truncated.payload_bytes.pop();
+        let mut trunc_pae = Vec::new();
+        let Ok(()) = encode_dsse_pae(
+            DSSE_SLSA_PAYLOAD_TYPE,
+            &truncated.payload_bytes,
+            &mut trunc_pae,
+        );
+        truncated.signature = key.sign(&trunc_pae).to_bytes();
         assert_eq!(
             verify_artifact_provenance(SAMPLE_BINARY, &truncated, &policy),
             Err(PolicyViolation::InvalidSignature)

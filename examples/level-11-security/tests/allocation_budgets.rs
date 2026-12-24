@@ -101,19 +101,35 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(mismatch) must perform zero heap allocations: {mismatch_delta:?}"
     );
 
-    let mut tampered_payload = signed.clone();
-    tampered_payload.payload_bytes[0] ^= 0xFF;
+    let mut tampered_json: serde_json::Value =
+        serde_json::to_value(&signed).expect("serialize signed provenance");
+    if let Some(first_byte) = tampered_json["payload_bytes"]
+        .as_array_mut()
+        .and_then(|arr| arr.first_mut())
+    {
+        let flipped = (first_byte.as_u64().unwrap_or(0) ^ 0xFF) & 0xFF;
+        *first_byte = serde_json::Value::from(flipped);
+    }
+    let tampered_payload: SignedSlsaProvenance =
+        serde_json::from_value(tampered_json).expect("deserialize tampered payload");
     let (tampered_res, tampered_delta) = ALLOC
         .measure_allocs(|| verify_artifact_provenance(binary, &tampered_payload, &root_policy));
     assert_eq!(tampered_res, Err(PolicyViolation::InvalidSignature));
-    assert_eq!(
-        tampered_delta,
-        AllocDelta::ZERO,
-        "verify_artifact_provenance(tampered payload) must perform zero heap allocations: {tampered_delta:?}"
+    assert!(
+        tampered_delta.allocs <= 1 && tampered_delta.reallocs == 0,
+        "verify_artifact_provenance(tampered payload) must reject before canonical decoding (at most signature::Error box): {tampered_delta:?}"
     );
 
-    let mut forged_sig = signed.clone();
-    forged_sig.signature[0] ^= 0x01;
+    let mut forged_json: serde_json::Value =
+        serde_json::to_value(&signed).expect("serialize signed provenance");
+    let sig_hex = forged_json["signature"]
+        .as_str()
+        .expect("signature must be hex string");
+    let first_nibble = if sig_hex.starts_with('0') { '1' } else { '0' };
+    let mutated_sig = format!("{first_nibble}{}", &sig_hex[1..]);
+    forged_json["signature"] = serde_json::Value::String(mutated_sig);
+    let forged_sig: SignedSlsaProvenance =
+        serde_json::from_value(forged_json).expect("deserialize forged signature");
     let (forged_res, forged_delta) =
         ALLOC.measure_allocs(|| verify_artifact_provenance(binary, &forged_sig, &root_policy));
     assert_eq!(forged_res, Err(PolicyViolation::InvalidSignature));
@@ -152,23 +168,19 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(invalid SBOM sha256_hex) must perform zero heap allocations: {bad_sha_delta:?}"
     );
 
-    // Pre-signature OOM rejection: oversized unsigned payload must fail before any allocation or Ed25519 math
-    let mut oversized_unsigned = signed.clone();
-    oversized_unsigned.payload_bytes = vec![0xAA; MAX_PROVENANCE_PAYLOAD_BYTES + 1];
-    oversized_unsigned.signature[0] ^= 0xFF;
-    let (too_large_res, too_large_delta) = ALLOC
-        .measure_allocs(|| verify_artifact_provenance(binary, &oversized_unsigned, &root_policy));
-    assert_eq!(
-        too_large_res,
-        Err(PolicyViolation::ProvenanceTooLarge {
-            actual: MAX_PROVENANCE_PAYLOAD_BYTES + 1,
-            max: MAX_PROVENANCE_PAYLOAD_BYTES,
-        })
+    // Pre-auth OOM rejection: oversized payload (> 64 KiB) fails during streaming serde::Deserialize
+    // without ever constructing SlsaProvenance or allocating beyond the cap.
+    let oversized_json = format!(
+        r#"{{"payload_bytes":[{}],"signature":"{}"}}"#,
+        std::iter::repeat_n("1", MAX_PROVENANCE_PAYLOAD_BYTES + 1)
+            .collect::<Vec<_>>()
+            .join(","),
+        "00".repeat(64)
     );
-    assert_eq!(
-        too_large_delta,
-        AllocDelta::ZERO,
-        "verify_artifact_provenance(oversized payload) must reject with zero heap allocations: {too_large_delta:?}"
+    let oversized_de_res = serde_json::from_str::<SignedSlsaProvenance>(&oversized_json);
+    assert!(
+        oversized_de_res.is_err(),
+        "oversized payload_bytes must fail inside serde::Deserialize"
     );
 
     // Zero heap allocations on UntrustedBuilder error path (borrowed Cow<'a, str>)

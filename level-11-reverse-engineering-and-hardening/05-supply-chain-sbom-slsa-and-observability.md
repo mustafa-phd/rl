@@ -37,7 +37,7 @@
                         └──────────────┬───────────────────────┘
                                        ▼
               ReleaseBundle<DraftBundle>::attest(&policy, issuer)
-              [policy/provenance.rs: سقف 64 KiB قبل التوقيع + Ed25519 DSSE/PAE + مطابقة متدفّقة + الباني + الاسم + SBOM + SHA-256]
+              [policy/provenance.rs: ظرف DSSE مبهم (سقف 64 KiB تدفّقي) ──▶ Ed25519 PAE ──▶ فك قانوني + الباني + الاسم + SBOM + SHA-256]
                                        │
                                        ▼
                      ReleaseBundle<SignedBundle> ──▶ promote()
@@ -48,6 +48,32 @@
 2. **شهادة `Fulcio` قصيرة العمر (~10 دقائق):** يولّد `cosign` زوج مفاتيح مؤقتًا في الذاكرة ويرسل المفتاح العام مع رمز OIDC إلى سلطة الشهادات **`Fulcio`**، فتُصدر شهادة X.509 تربط المفتاح العام بهوية الـ Workflow.
 3. **سجل الشفافية الثابت `Rekor`:** يوقّع `cosign` بيان `in-toto` الخاص بـ SLSA، ويُسجَّل التوقيع والشهادة والطابع الزمني الموثوق في **`Rekor`** (سجل شجرة ميركل قابل للإلحاق فقط **Append-Only Immutable Transparency Log**)، ثم **يُتلَف المفتاح الخاص المؤقت فورًا**!
 4. **التحقق قبل النشر (`cosign verify-blob-attestation`):** يتحقق المنشئ من إثبات الشمول في `Rekor` (أن التوقيع أُنشئ فعلًا أثناء صلاحية شهادة `Fulcio`) ويطابق بدقة `--certificate-oidc-issuer` و `--certificate-identity-regexp` (احذر من تعبيرات نمطية فضفاضة تقبل أي مستودع!).
+
+### ظرف `DSSE` المبهم: التحقق قبل التحليل وسقف 64 KiB التدفّقي
+
+عند استلام إثبات مصدر موقَّع من الشبكة، يكمن الخطر الأكبر في **تحليل الحمولة قبل التحقق من توقيعها**. لو حوّلتَ الرسالة فورًا إلى بنية Rust مهيكلة عبر `Deserialize` قبل فحص توقيع `Ed25519`، فإنك تعرّض محلّل الصيغة لمدخلات غير موثوقة وتسمح لحمولة مزوّرة ضخمة باستنزاف الذاكرة (`OOM DoS`).
+
+الحل هو إبقاء ظرف **DSSE** كحزمة **بايتات مبهمة (`Opaque Envelope`)**: يفرض مفكّك التسلسل سقفًا تدفّقيًا قدره **64 KiB** (`MAX_PROVENANCE_PAYLOAD_BYTES`) ويرفض أي حمولة تتجاوزه *أثناء* القراءة قبل حجز ذاكرة غير مقيّدة. بعد ذلك يتحقق مسار التشفير من توقيع `Ed25519` فوق ترويسة **DSSE PAE** أولًا، ولا يفكّ ترميز الحقول القانونية إلا بعد نجاح التوقيع، مع استعارة الشرائح مباشرةً بصفر تخصيص إضافي:
+
+```rust
+const MAX_PAYLOAD: usize = 64 * 1024;
+
+fn verify_and_decode(payload_bytes: &[u8], signature_ok: bool) -> Result<&str, &'static str> {
+    if payload_bytes.len() > MAX_PAYLOAD {
+        return Err("payload exceeds 64 KiB cap");
+    }
+    if !signature_ok {
+        return Err("invalid DSSE signature");
+    }
+    std::str::from_utf8(payload_bytes).map_err(|_| "malformed canonical payload")
+}
+
+assert_eq!(verify_and_decode(&[0xff, 0xfe], false), Err("invalid DSSE signature"));
+println!("verified: {}", verify_and_decode(b"builder=gha-slsa3", true).unwrap());
+// verified: builder=gha-slsa3
+```
+
+لاحظ أن الحمولة المزوّرة `[0xff, 0xfe]` تحمل بايتات UTF-8 فاسدة، ومع ذلك رُفضت بخطأ التوقيع قبل أن يلمسها المحلّل أصلًا. بهذا الترتيب الصارم تظل حدود الثقة مغلقة أمام هجمات التحليل وهجمات استنزاف الذاكرة معًا.
 
 ### مقارنة صيغ `SBOM` (`CycloneDX v1.7` مقابل `SPDX 3.0`) ودور `cargo-auditable`
 - **`CycloneDX v1.7`** (OWASP — معيار **ECMA-424** الطبعة الثانية، ديسمبر 2025): صُمّمت من الأساس لأمن التطبيقات وتحليل الثغرات (تدعم **VEX** — Vulnerability Exploitability eXchange لبيان هل الثغرة قابلة للاستغلال فعلًا في سياقك)؛ تُولَّد في Rust عبر `cargo cyclonedx`.
@@ -208,7 +234,10 @@ fn init_telemetry(tracer: opentelemetry_sdk::trace::Tracer) {
     tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer)).init();
 }
 #[instrument(skip(secret), fields(artifact = %name))] // skip(secret) يحجب السر من OTLP!
-fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SLSA verified; deploying"); }
+fn deploy_release(name: &str, secret: &str) {
+    let _ = secret;
+    tracing::info!("SLSA verified; deploying");
+}
 ```
 
 - **حزمة عملية:** جرّب سقف `MAX_PROVENANCE_PAYLOAD_BYTES` (64 KiB) وتوقيع Ed25519 (DSSE/PAE) أمام `TrustedRootPolicy` و `SignedSlsaProvenance` وبوابة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و `deploy_verified`) في [`policy.rs`](../examples/level-11-security/src/policy.rs)، ومحلّل `traceparent` (`parse_traceparent` و `child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
@@ -281,7 +310,7 @@ publish(&ReleaseBundle::new()); // E0308: mismatched types
 
 ### لماذا يعمل التحقق من المصدر هكذا؟
 
-- **لماذا نفرض سقف 64 KiB قبل التوقيع ونطابق الحمولة تدفّقيًا؟** السماح ببناء مخازن `Vec` غير مقيَّدة قبل `Ed25519::verify_strict` يفتح ثغرة استنزاف ذاكرة (`OOM DoS`) عبر حمولة غير موقَّعة؛ لذلك يُرفَض أي إثبات يتجاوز `MAX_PROVENANCE_PAYLOAD_BYTES` فورًا بصفر تخصيص، ثم تُطابَق البايتات القانونية تدفّقيًا عبر `SliceMatchSink` بلا مخزن مكدّس ثانٍ، وتُعاد أخطاء الباني واسم الأثر كـ `Cow<'a, str>` مستعارة بصفر نسخ.
+- **لماذا نُبقي `SignedSlsaProvenance` ظرف `DSSE` مبهمًا بسقف 64 KiB تدفّقي؟** فكّ تسلسل حقول مهيكلة غير موقَّعة يفتح باب استنزاف الذاكرة (`OOM DoS`) وهجمات التحليل؛ لذا يحتفظ الظرف بحقلَي `payload_bytes` و`signature` الخاصّين فقط، ويرفض مفكّك التسلسل أي حمولة تتجاوز `MAX_PROVENANCE_PAYLOAD_BYTES` أثناء القراءة، ثم يمرّر `Ed25519::verify_strict` فوق ترويسة `DSSE PAE` *قبل* فك الترميز القانوني المستعار بصفر تخصيص، مع إرجاع أخطاء الباني والاسم كـ `Cow<'a, str>` بلا نسخ.
 - **لماذا نفصل `TrustedRootPolicy` (بلا `Deserialize`) عن `SignedSlsaProvenance`؟** لو حمل الإثبات المُرْسَل حقل الباني الموثوق (`trusted_builder`) لاستطاع المهاجم تزويره ليطابق نفسه؛ تثبيت `expected_builder_id` والمفتاح العام `Ed25519` على الخادم والتحقق من توقيع DSSE/PAE أولًا قبل مطابقة `builder_id` و`artifact_name` و`SBOM` و`SHA-256` يمنع الإثبات الذاتي واستبدال الإثبات (`Provenance Substitution`).
 - **إعادة استخدام بدائيات `stack-buf-primitives` دون تكرار:** تعتمد وحدات `telemetry.rs` و `policy/provenance.rs` و `policy/artifact.rs` على `FixedBuf` و `FixedAscii` من حزمة `stack-buf-primitives` لترميز DSSE/PAE على المكدّس وتنسيق بصمات `SHA-256` السداسية عشرية بزمن $O(1)$ وبلا مسارات `panic!` أو تكرار مخازن مكدّس محلية، مع بقاء `#![forbid(unsafe_code)]` صارمًا.
 
