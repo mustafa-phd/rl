@@ -4046,5 +4046,79 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
                     self.assertEqual(findings_nl, [])
 
 
+class TestLetUnderscoreDropMythGuardrail(unittest.TestCase):
+    def test_flags_arabic_and_english_drop_myth_claims_in_md_and_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-04-concurrency-and-tokio" / "demo.md"
+            md.parent.mkdir(parents=True)
+            md_text = (
+                "# Demo\n\n"
+                "احذر من خطأ `let _ = permit;` (الذي يُسقط التصريح فورًا قبل تشغيل `work`).\n"
+                "Writing `let _ = guard;` drops the mutex guard immediately.\n\n"
+                "```rust\n"
+                "let _ = lock; // releases the lock immediately\n"
+                "```\n"
+            )
+            md.write_text(md_text, encoding="utf-8")
+            md_errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(md, md_text, root, md_errors)
+            self.assertEqual(len(md_errors), 3, md_errors)
+            self.assertTrue(all("let-underscore-drop-myth lint" in e for e in md_errors), md_errors)
+
+            rs = root / "exercises" / "ex-04-atomics" / "src" / "demo.rs"
+            rs.parent.mkdir(parents=True)
+            rs_text = (
+                "//! أو إسقاطه مبكرًا بـ `let _ = permit;`، حتى لا يتحرّر التصريح أثناء العمل\n"
+                "/// `let _ = guard;` unlocks the mutex immediately.\n"
+            )
+            rs.write_text(rs_text, encoding="utf-8")
+            rs_errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(rs, rs_text, root, rs_errors)
+            self.assertEqual(len(rs_errors), 2, rs_errors)
+
+    def test_allows_accurate_negations_and_temporary_expressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-04-concurrency-and-tokio" / "clean.md"
+            md.parent.mkdir(parents=True)
+            md_text = (
+                "# Clean\n\n"
+                "النمط `_` في `let _ = permit;` **لا ينقل ولا يُسقط** المتغير المحلي `permit` فورًا!\n"
+                "بينما يُخطئ كثيرون في فهم سلوك `let _ = permit;` ويظنّون أنه يُسقط التصريح فورًا.\n"
+                "`let _ = permit;` does NOT drop the permit immediately; use `drop(permit)` instead.\n"
+                "`let _ = acquire_temp();` drops the temporary immediately at the semicolon.\n"
+            )
+            md.write_text(md_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(md, md_text, root, errors)
+            self.assertEqual(errors, [])
+
+            rs = root / "examples" / "demo" / "src" / "lib.rs"
+            rs.parent.mkdir(parents=True)
+            rs_text = (
+                "// `let _ = permit;` لا تُسقط `permit` فورًا؛ لتحرير فوري استدعِ `drop(permit)`\n"
+                "// `let _ = permit;` must NOT release the semaphore permit immediately\n"
+                "let _ = std::fs::remove_file(\"tmp\"); // drops result immediately\n"
+            )
+            rs.write_text(rs_text, encoding="utf-8")
+            rs_errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(rs, rs_text, root, rs_errors)
+            self.assertEqual(rs_errors, [])
+
+    def test_real_repo_passes_let_underscore_drop_myth(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        for target in (
+            repo_root / "level-04-concurrency-and-tokio" / "05-tokio-runtime-patterns-and-pitfalls.md",
+            repo_root / "examples" / "level-04-tokio" / "src" / "blocking_isolation.rs",
+            repo_root / "exercises" / "ex-04-atomics" / "src" / "tokio_patterns.rs",
+        ):
+            verify_course.verify_let_underscore_drop_myth(
+                target, target.read_text(encoding="utf-8"), repo_root, errors
+            )
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

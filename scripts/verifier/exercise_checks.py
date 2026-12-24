@@ -4629,3 +4629,107 @@ def verify_sloc_and_inline_test_guardrails(
                 )
 
 
+_EX04_MULTI_SEED_RE = re.compile(
+    r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+(?:0\s*\.\.=?|1\s*\.\.=?)\s*(?:[1-9]\d+(?:u\d+|usize)?|SEEDS|NUM_SEEDS)\b"
+)
+
+
+def verify_ex04_concurrency_completeness(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Guard Level 4 (`exercises/ex-04-atomics/`) MIT 6.5840 & Rust Atomics and Locks invariants:
+    1. `src/milestone.rs`: `loom` check-then-act test for `BoundedPermitPool`.
+    2. `src/lock_free.rs`: lock-free data structure (`compare_exchange_weak`/`LockFreeRingQueue`) + `loom::model`.
+    3. `src/raft.rs`: hands-on `RaftNode` + `RaftStorage`/`PersistentState` + multi-seed fault-injection DST.
+    4. `src/tokio_patterns.rs` & `drills/06_borrowed_permit_across_spawn.rs`: Tokio cancellation/permit drills.
+    """
+    ex04_dir = repo_root / "exercises" / "ex-04-atomics"
+    if not ex04_dir.is_dir():
+        return
+
+    # 1. milestone.rs: loom check-then-act test
+    milestone_rs = ex04_dir / "src" / "milestone.rs"
+    if not milestone_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/milestone.rs: ex04-completeness lint: missing `src/milestone.rs`"
+        )
+    else:
+        m_text = snapshot_read_text(milestone_rs)
+        m_masked = lex_rust2024_via_audit(m_text).masked_code
+        if "loom::model" not in m_masked or "BoundedPermitPool" not in m_masked:
+            errors.append(
+                "exercises/ex-04-atomics/src/milestone.rs: ex04-completeness lint: missing `loom::model` "
+                "check-then-act race test for `BoundedPermitPool`"
+            )
+
+    # 2. lock_free.rs: lock-free structure + loom::model
+    lock_free_rs = ex04_dir / "src" / "lock_free.rs"
+    if not lock_free_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/lock_free.rs: ex04-completeness lint: missing `src/lock_free.rs` "
+            "(lock-free data structure + loom coverage)"
+        )
+    else:
+        lf_text = snapshot_read_text(lock_free_rs)
+        lf_masked = lex_rust2024_via_audit(lf_text).masked_code
+        if "LockFreeRingQueue" not in lf_masked or "loom::model" not in lf_masked:
+            errors.append(
+                "exercises/ex-04-atomics/src/lock_free.rs: ex04-completeness lint: must retain "
+                "`LockFreeRingQueue` and `loom::model` tests"
+            )
+
+    # 3. raft.rs: hands-on Raft with persistence + multi-seed fault-injection DST
+    raft_rs = ex04_dir / "src" / "raft.rs"
+    if not raft_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/raft.rs: ex04-completeness lint: missing `src/raft.rs` "
+            "(hands-on Raft with persistence + multi-seed DST)"
+        )
+    else:
+        r_text = snapshot_read_text(raft_rs)
+        r_masked = lex_rust2024_via_audit(r_text).masked_code
+        missing_raft = [
+            sym
+            for sym in ("RaftNode", "RaftStorage", "PersistentState")
+            if sym not in r_masked
+        ]
+        if missing_raft or not _EX04_MULTI_SEED_RE.search(r_masked):
+            detail = (
+                f"missing {', '.join(missing_raft)}"
+                if missing_raft
+                else "missing multi-seed fault-injection DST loop"
+            )
+            errors.append(
+                f"exercises/ex-04-atomics/src/raft.rs: ex04-completeness lint: {detail}"
+            )
+
+    # 4. tokio_patterns.rs + drills/06_borrowed_permit_across_spawn.rs
+    tokio_rs = ex04_dir / "src" / "tokio_patterns.rs"
+    if not tokio_rs.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/src/tokio_patterns.rs: ex04-completeness lint: missing "
+            "`src/tokio_patterns.rs` (Tokio cancellation/permit/shutdown drills)"
+        )
+    else:
+        t_text = snapshot_read_text(tokio_rs)
+        t_masked = lex_rust2024_via_audit(t_text).masked_code
+        if (
+            "select_frame_or_interrupt" not in t_masked
+            or "BoundedBlockingExecutor" not in t_masked
+            or "run_bounded_workers" not in t_masked
+        ):
+            errors.append(
+                "exercises/ex-04-atomics/src/tokio_patterns.rs: ex04-completeness lint: must retain "
+                "`select_frame_or_interrupt`, `BoundedBlockingExecutor`, and `run_bounded_workers`"
+            )
+
+    drill06 = ex04_dir / "drills" / "06_borrowed_permit_across_spawn.rs"
+    if not drill06.is_file():
+        errors.append(
+            "exercises/ex-04-atomics/drills/06_borrowed_permit_across_spawn.rs: ex04-completeness lint: "
+            "missing borrowed-permit-across-spawn drill"
+        )
+
+
+

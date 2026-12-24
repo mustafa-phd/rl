@@ -2436,3 +2436,99 @@ def verify_canonical_encoder_no_panics(
                 f"encoder calls `.{m.group(1)}(...)` outside `#[cfg(test)]`; propagate errors "
                 "via `Result` instead of panicking"
             )
+
+
+_DURABLE_PERSISTENT_STRUCT_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+((?:Durable|Persistent)[A-Za-z0-9_]*)\b"
+)
+
+_DURABLE_DTO_NAME_RE = re.compile(
+    r"(?:State|Record|Snapshot|Entry|Header|Config|Metadata|Dto|Schema|Message|Payload|Event|Frame|Manifest|Spec)$"
+)
+
+_DURABLE_OPT_IN_RE = re.compile(
+    r"//\s*verify:\s*(?:durable-dto|in-memory-test-double)\b",
+    re.IGNORECASE,
+)
+
+_DISK_PERSISTENCE_PRIMITIVE_RE = re.compile(
+    r"\b(?:"
+    r"sync_all|sync_data|fsync|fdatasync|OpenOptions|"
+    r"std::fs|tokio::fs|libsql|sqlx|redb|sled|"
+    r"File::create|File::open|File::options|std::fs::File"
+    r")\b"
+)
+
+
+def verify_durable_persistent_honesty(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every `struct Durable*` / `struct Persistent*` in `examples/` uses real disk persistence.
+
+    Exempts explicit serializable state/record DTOs (e.g. `PersistentState`, `DurableRecord`)
+    and structs explicitly annotated with `// verify: durable-dto` or
+    `// verify: in-memory-test-double` on the line above or in the file header.
+    """
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+
+    crate_disk_cache: Dict[pathlib.Path, bool] = {}
+
+    def _crate_has_disk_persistence(rs_file: pathlib.Path) -> bool:
+        cur = rs_file.parent
+        crate_dir = rs_file.parent
+        while cur != repo_root and cur.parent != cur:
+            if (cur / "Cargo.toml").is_file():
+                crate_dir = cur
+                break
+            cur = cur.parent
+        cached = crate_disk_cache.get(crate_dir)
+        if cached is not None:
+            return cached
+        src_dir = crate_dir / "src"
+        search_root = src_dir if src_dir.is_dir() else crate_dir
+        found = False
+        for sibling in snapshot_iter_rs_files(search_root):
+            if not sibling.is_file():
+                continue
+            sib_masked = lex_rust2024_via_audit(snapshot_read_text(sibling)).masked_code
+            sib_prod = _strip_cfg_test_items(sib_masked)
+            if _DISK_PERSISTENCE_PRIMITIVE_RE.search(sib_prod):
+                found = True
+                break
+        crate_disk_cache[crate_dir] = found
+        return found
+
+    for rs_file in snapshot_iter_rs_files(examples_dir):
+        if not rs_file.is_file():
+            continue
+        rel = rs_file.relative_to(repo_root)
+        if any(part in ("target", ".git", "tests") for part in rel.parts):
+            continue
+        raw = snapshot_read_text(rs_file)
+        if _DURABLE_OPT_IN_RE.search(raw):
+            continue
+        masked = lex_rust2024_via_audit(raw).masked_code
+        prod_masked = _strip_cfg_test_items(masked)
+        matches = list(_DURABLE_PERSISTENT_STRUCT_RE.finditer(prod_masked))
+        if not matches:
+            continue
+        has_disk = bool(_DISK_PERSISTENCE_PRIMITIVE_RE.search(prod_masked)) or _crate_has_disk_persistence(rs_file)
+        if has_disk:
+            continue
+        rel_posix = rel.as_posix()
+        for m in matches:
+            struct_name = m.group(1)
+            if _DURABLE_DTO_NAME_RE.search(struct_name):
+                continue
+            line_no = raw.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: durable-naming-honesty lint: `struct {struct_name}` "
+                "claims durability/persistence without real disk persistence primitives "
+                "(`sync_all`, `fsync`, `OpenOptions`, `std::fs`, `tokio::fs`, `libsql`, `sqlx`, `redb`); "
+                "implement real disk persistence, rename as an in-memory store, or annotate as a DTO "
+                "(`// verify: durable-dto`)"
+            )
+

@@ -68,6 +68,7 @@ from verifier.exercise_checks import (
     verify_drill_harness_guard_coverage,
     verify_drill_stub_rejection,
     verify_embedded_drill_solutions_and_l05_anti_spoilers,
+    verify_ex04_concurrency_completeness,
     verify_ex10_nostd_mmio_parity,
     verify_exercise_drills,
     verify_exercise_guard_anti_regression,
@@ -101,6 +102,7 @@ from verifier.markdown_checks import (
     verify_index_and_manifest_parity,
     verify_l10_l12_no_typestate_allow_pragmas,
     verify_len_structure,
+    verify_let_underscore_drop_myth,
     verify_lesson_bullet_length,
     verify_lesson_code_block_governance,
     verify_lesson_prose_length,
@@ -124,6 +126,7 @@ from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import prewarm_snapshot_snippets
 from verifier.security_checks import (
     verify_canonical_encoder_no_panics,
+    verify_durable_persistent_honesty,
     verify_duplicate_ct_eq_definitions,
     verify_examples_target_feature_safety,
     verify_exercise_security_parity,
@@ -419,6 +422,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_course_exclusions(md_file, text, repo_root, errors)
                     verify_bincode_ban_markdown(md_file, text, repo_root, errors)
                     verify_clippy_lint_group_accuracy(md_file, text, repo_root, errors)
+                    verify_let_underscore_drop_myth(md_file, text, repo_root, errors)
                     verify_scientific_claims(md_file, text, repo_root, errors)
                     verify_standalone_framing(md_file, text, repo_root, errors)
                     verify_toolchain_policy_prose(md_file, text, repo_root, errors)
@@ -648,6 +652,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     extra_text = snapshot_read_text(extra_file)
                     verify_course_exclusions(extra_file, extra_text, repo_root, errors)
                     if extra_file.suffix == ".rs":
+                        verify_let_underscore_drop_myth(
+                            extra_file, extra_text, repo_root, errors
+                        )
                         verify_rust_file_typestate_compliance(
                             extra_file, extra_text, repo_root, errors
                         )
@@ -663,6 +670,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_exercise_security_parity(repo_root, errors)
                     verify_exercise_guard_anti_regression(repo_root, errors)
                     verify_exercise_structural_and_level3_parity(repo_root, errors)
+                    verify_ex04_concurrency_completeness(repo_root, errors)
                     verify_ex10_nostd_mmio_parity(repo_root, errors)
                     verify_lesson_exercise_anti_spoilers(repo_root, errors)
                     verify_cross_level_drill_anti_spoilers(repo_root, errors)
@@ -737,6 +745,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_stack_buf_and_zeroization_guardrails(repo_root, errors)
                 verify_protocol_struct_encapsulation(repo_root, errors)
                 verify_canonical_encoder_no_panics(repo_root, errors)
+                verify_durable_persistent_honesty(repo_root, errors)
                 verify_ci_example_parity(repo_root, errors)
                 verify_ci_exercise_loom_parity(repo_root, errors)
                 verify_ci_shared_crate_parity(repo_root, errors)
