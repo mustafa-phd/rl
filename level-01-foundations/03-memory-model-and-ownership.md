@@ -26,41 +26,49 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 └──────────────────────┘
 ```
 
-## مثال عملي
+## مثال عملي: `Copy` على المكدّس مقابل `Move` و `Clone` على الكومة
+
+### 1. النسخ الضمني (`Copy`) لقيم المكدّس
+
+القيم البسيطة ذات الحجم الثابت على الـ Stack (مثل `i32` و `bool`) تطبّق `Copy`؛ لذا فإن إسناد `let b = a;` ينسخ البايتات فقط ويبقي المتغيرَين صالحَين معًا:
+
+```rust
+fn main() {
+    let a: i32 = 42;
+    let b = a; // نسخ بتّي (Copy)
+    println!("a={a}, b={b}");
+}
+```
+
+### 2. نقل الملكية (`Move`) والنسخ الصريح (`.clone()`) لقيم الكومة
+
+أما `String` فتملك مخزنًا على الـ Heap؛ لذا فإن `let s2 = s1;` **ينقل الملكية (`Move`)** ويُبطِل `s1`، ولتكرار بيانات الـ Heap عمدًا نكتب **`.clone()`** صراحةً. كذلك غياب `&` في توقيع `fn consume(buf: String)` يعني **تمريرًا بالملكية** فتُحرَّر ذاكرة `buf` عند نهاية الدالة:
 
 ```rust
 fn consume(buf: String) {
     println!("استلمت: {buf}");
-} // هنا يخرج buf من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap تلقائيًا
+} // يخرج buf من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap
 
 fn main() {
-    // 1) Stack فقط (تطبّق Copy): النسخ رخيص ويبقى الأصل صالحًا
-    let a: i32 = 42;
-    let b = a;                   // نسخ بتّي (Copy)
-    println!("a={a}, b={b}");    // ✅ كلاهما صالح
-
-    // 2) Heap (لا تطبّق Copy): الإسناد ينقل الملكية (Move) بنسخ الترويسة (24 بايت على 64-بت) فقط
-    let s1 = String::from("kernel"); // (ptr, len, cap) على Stack والبيانات على Heap
-    let s2 = s1;                     // Move: انتقلت الملكية إلى s2 وأصبح s1 غير صالح
-    let s3 = s2.clone();             // Clone: نسخ عميق صريح لبيانات Heap
-
-    consume(s2);                     // انتقلت ملكية s2 إلى الدالة وتُحرّر عند نهايتها
-
-    // 3) التحرير المبكّر الصريح عبر std::mem::drop قبل نهاية النطاق
-    let temp_buf = vec![0u8; 1024];
-    println!("حجم المخزن المؤقت قبل التحرير: {} بايت", temp_buf.len());
-    std::mem::drop(temp_buf);        // ✅ نقل ملكية temp_buf إلى drop فتُحرّر ذاكرته فورًا هنا
-
-    println!("النسخة الباقية: {s3}"); // ✅ s3 ما زال مملوكًا حتى نهاية main
-} // ترتيب التحرير العكسي (LIFO) للمتغيرات المحلية: يُحرّر s3، ثم تنتهي قيم Stack الباقية بترتيب عكسي لتعريفها
+    let s1 = String::from("kernel");
+    let s2 = s1;          // Move: أصبحت الملكية عند s2 وأُبطِل s1
+    let s3 = s2.clone();  // Clone: نسخ عميق صريح على Heap
+    consume(s2);          // تنتقل ملكية s2 للدالة وتُحرّر عند نهايتها
+    println!("النسخة الباقية: {s3}");
+}
 ```
 
-### تفكيك صياغة Rust من المبادئ الأولى (`fn consume(buf: String)`، `vec![0u8; 1024]`، و `std::mem::drop`)
+### 3. التحرير المبكّر الصريح عبر `std::mem::drop`
 
-- **`fn consume(buf: String)` (تمرير بالملكية — Pass by Value):** غياب `&` قبل `String` يعني أن استدعاء `consume(s2)` ينقل الملكية (`Move`) إلى داخل الدالة؛ لذا يُبطَل `s2` في `main` فورًا وتتحرّر ذاكرته عند قوس الإغلاق `}` في `consume`.
-- **`let s3 = s2.clone();`:** بخلاف اللغات التي تنسخ المراجع ضمنيًا، تفرض Rust استدعاء `.clone()` صراحةً لكل نسخ عميق على الـ Heap حتى تكون تكلفة التخصيص مرئية في الكود.
-- **`vec![0u8; 1024]` (ماكرو التكرار):** الصيغة `[value; count]` داخل ماكرو `vec!` تخصّص متجهًا بطول `1024` مملوءًا بالبايت `0u8` (تتطلب أن يكون نوع القيمة `Clone`).
-- **`std::mem::drop(temp_buf)` مقابل `v.drop()`:** توقيع الدالة الحرة `pub fn drop<T>(_x: T) {}` يأخذ الملكية بالقيمة فيُنهي عمر `temp_buf` ويُبطل اسمه فورًا؛ بينما `Drop::drop(&mut self)` لا ينقل الملكية فيمنعه المترجم (`E0040`) لتفادي Double Free.
+ينشئ ماكرو التكرار `vec![0u8; 1024]` متجهًا على الـ Heap بطول `1024` بايتًا. ولتحريره قبل نهاية `main` نمرّره إلى الدالة الحرة **`std::mem::drop`** (توقيعها `pub fn drop<T>(_x: T) {}`) التي تأخذ ملكيته وتُنهي عمره فورًا:
+
+```rust
+fn main() {
+    let temp_buf = vec![0u8; 1024];
+    println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
+    std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
+}
+```
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
@@ -86,8 +94,10 @@ fn main() {
 | **المتغيرات المحلية داخل نطاق `{ ... }`** | **عكسي (`LIFO`)** — آخر متغير يُعرَّف يُحرَّر أولًا (`third ← second ← first`) | المتغيرات اللاحقة قد تعتمد على موارد السابقة أو تستعير منها؛ ويطابق تفكيك إطارات المكدّس |
 | **حقول `struct` وعناصر `tuple` وعناصر المصفوفة `[T; N]`** | **بترتيب التصريح (`FIFO`)** — الحقل الأول يُحرَّر أولًا ثم الثاني فالثالث | إذا كان حقل تابع (مثل `session`/`cursor`) يحتاج بقاء حقل أساس (مثل `connection`/`pool`) حيًا أثناء هدمه، **صرّح بالتابع قبل الأساس** ليهدم التابع أولًا قبل إغلاق الأساس |
 
+لإثبات هذا الترتيب عمليًا، نعرّف هيكلًا بسيطًا **`struct Guard(String)`** (بنية مركّبة تغلّف قيمة `String`) ونربط به سلوك الهدم عبر **`impl Drop for Guard`** لطباعة رسالة عند لحظة التحرير (وسنفصّل الهياكل والسمات في المستوى 2):
+
 ```rust
-struct Guard(&'static str);
+struct Guard(String);
 
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -102,17 +112,17 @@ struct SessionBundle {
 }
 
 fn main() {
-    let _local_first = Guard("local_1");
-    let _local_second = Guard("local_2");
+    let _local_first = Guard(String::from("local_1"));
+    let _local_second = Guard(String::from("local_2"));
     {
         // حقول struct تُحرَّر بترتيب التصريح (FIFO): child_tx ثم parent_conn
         let bundle = SessionBundle {
-            child_tx: Guard("field_1_child_tx"),
-            parent_conn: Guard("field_2_parent_conn"),
+            child_tx: Guard(String::from("field_1_child_tx")),
+            parent_conn: Guard(String::from("field_2_parent_conn")),
         };
         println!("نشط: {} / {}", bundle.child_tx.0, bundle.parent_conn.0);
         // عناصر tuple والمصفوفة أيضًا بترتيب التصريح (FIFO)
-        let _pair = (Guard("tuple_0"), Guard("tuple_1"));
+        let _pair = (Guard(String::from("tuple_0")), Guard(String::from("tuple_1")));
         // يخرج `_pair` أولًا (LIFO للمحليات: tuple_0 ثم tuple_1)، ثم `bundle` (field_1 ثم field_2)
     }
     // عند نهاية main: يُحرَّر `_local_second` ثم `_local_first` (LIFO)
@@ -167,7 +177,7 @@ fn main() {
 
 - **`Vec<T>`:** مصفوفة ديناميكية متلاصقة في الذاكرة تنمو بـ `.push(val)`؛ نقلها ينقل ترويستها فقط (24 بايت)، وتُعير عناصرها كشريحة `&[T]`.
 - **`String`:** مخزن نصي مملوك مضمون الصلاحية كـ `UTF-8` (في جوهره غلاف آمن فوق `Vec<u8>`)؛ يُوسّع بـ `.push_str(&str)` ويُعار كشريحة `&str`.
-- **`HashMap<K, V>` (`std::collections::HashMap`):** جدول تجزئة يربط كل مفتاح `K` بقيمة `V` في زمن متوسط `O(1)`. نمط التجميع القياسي للعدّ هو **واجهة الإدخال (`Entry API`)**: `*map.entry(key).or_insert(0) += 1;` لتجنّب البحث المزدوج.
+- **`HashMap<K, V>` (`std::collections::HashMap`):** جدول تجزئة يربط كل مفتاح `K` بقيمة `V` في زمن متوسط `O(1)`؛ ونستورده إلى النطاق الحالي بسطر `use std::collections::HashMap;` لاختصار كتابة مساره الكامل. نمط التجميع القياسي للعدّ هو **واجهة الإدخال (`Entry API`)**: `*map.entry(key).or_insert(0) += 1;` لتجنّب البحث المزدوج.
 
 ```rust
 use std::collections::HashMap;

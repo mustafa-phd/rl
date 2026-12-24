@@ -12,19 +12,32 @@
 | --- | --- | --- |
 | **مؤشّر الدالة `fn(...)` مقابل سمة الإغلاق `Fn(...)`** | `fn(&str)` (بحرف صغير) نوع ملموس بحجم مؤشر واحد يشير لدالة عادية بلا حالة مُلتقطة؛ بخلاف السمة `Fn(&str)` (من 1.5) التي تشمل الإغلاقات ذات الحالة. | إثبات التباين العكسي (`Contravariant`) و `for<'a> fn(&'a str)` |
 | **التعديل الداخلي (`UnsafeCell<T>`، `Cell<T>`، `RefCell<T>`)** | `UnsafeCell<T>` هي اللبنة الوحيدة في Rust التي تسمح بتعديل قيمة خلف مرجع قراءة `&T`، وتُبنى فوقها `Cell<T>` و`RefCell<T>` (تحقق قواعد الاستعارة وقت التشغيل)؛ لذا تفرض جميعها الثبات (`Invariant`) في `T`. | جدول التباين الكامل وقواعد الحماية من Use-After-Free |
-| **المؤشرات الخام (`*const T` / `*mut T` / `&raw const`) و `PhantomData<T>`** | المؤشر الخام يحمل عنوان ذاكرة بلا تتبّع تلقائي لعمر المرجع (تعرّفنا على `*const u8` في 1.1)، و `&raw const x` تنشئه بأمان دون `unsafe` طالما لا نفكّ مرجعيته. أما **`PhantomData<T>`** فنوع صفري الحجم (**`ZST`: 0 بايت**) نضعه كحقل في `struct` عندما لا تخزّن الحقول `T` أو `'a` مباشرةً (إذ يرفض المترجم المعاملات غير المستخدمة)، لنحدّد للمترجم التباين وملكية `Drop`. | وصفات `PhantomData` ومثال `BadIterMut` مقابل `SafeIterMut` |
+| **المؤشرات الخام (`*const T` / `*mut T` / `&raw const`) و `PhantomData<T>`** | المؤشر الخام يحمل عنوان ذاكرة بلا تتبّع تلقائي لعمر المرجع، وتُنشئه `&raw const x` بأمان دون `unsafe` طالما لا نفكّ مرجعيته. أما **`PhantomData<T>`** فنوع صفري الحجم (**`ZST`: 0 بايت**) نضعه كحقل في `struct` عندما لا تخزّن الحقول `T` أو `'a` مباشرةً (إذ يرفض المترجم المعاملات غير المستخدمة)، لنحدّد للمترجم التباين وملكية `Drop`. | وصفات `PhantomData` ومثال `BadIterMut` مقابل `SafeIterMut` |
 | **تذكير بـ `impl Drop` (1.3) و `'_` (1.5)** | `impl Drop for Inspector<'_>` تعرّف الشيفرة التي تُنفَّذ تلقائيًا عند خروج القيمة من النطاق (بترتيب `LIFO` للمحليات)، والعمر المجهول `'_` يوضح وجود استعارة دون الحاجة لتسميتها هنا. | قسم فحص الإسقاط (`dropck`) |
 
 ## مثال عملي: التباين الطردي (`Covariant`) والعكسي (`Contravariant`)
 
+### 1. التباين الطردي (`Covariant`) في `&'a T`
+
+المرجع للقراءة `&'a T` متباين طرديًا مع `'a`: لأن `'static` تعيش على الأقل بقدر أي مدة `'a`، يسمح المترجم بتقصير `&'static str` إلى `&'a str` تلقائيًا دون أي تحويل يدوي:
+
 ```rust
-// &'a T متباين طرديًا (Covariant) مع 'a: يمكن تقصير &'static str إلى &'a str تلقائيًا
 fn print_two<'a>(a: &'a str, b: &'a str) {
     println!("{a} | {b}");
 }
 
-// fn(&'a str) متباين عكسيًا (Contravariant): بوجود 'a ثابتة من الخارج،
-// تتحوّل fn(&'a str) إلى fn(&'static str) بتباين عكسي صافٍ (وليس عبر تكميم for<'a>)
+fn main() {
+    let global: &'static str = "Rust";
+    let local = String::from("Variance");
+    print_two(global, &local); // تقصير عمر global إلى عمر local بأمان
+}
+```
+
+### 2. التباين العكسي (`Contravariant`) في معاملات مؤشر الدالة `fn(&'a str)`
+
+معاملات مؤشر الدالة `fn(T)` متباينة **عكسيًا** مع `T`: بوجود `'a` ثابتة من الخارج (ليست `for<'a>`)، فإن دالةً تقبل مرجعًا بعمر قصير `fn(&'a str)` يمكن تمريرها حيث يُطلب `fn(&'static str)` لأنها تقبل أي عمر بما فيه `'static`:
+
+```rust
 fn demonstrate_contravariance<'a>(g: fn(&'a str)) {
     let h: fn(&'static str) = g; // ✅ تباين عكسي صافٍ: g ليست for<'a>!
     h("ثابت عالمي");
@@ -35,10 +48,6 @@ fn accept_any(s: &str) {
 }
 
 fn main() {
-    let global: &'static str = "Rust";
-    let local = String::from("Variance");
-    print_two(global, &local); // تقلّص عمر global إلى عمر local بأمان (Covariance)
-
     let g: fn(&str) = accept_any;
     demonstrate_contravariance(g);
 }

@@ -100,6 +100,7 @@ from verifier.markdown_checks import (
     verify_len_structure,
     verify_lesson_bullet_length,
     verify_lesson_code_block_governance,
+    verify_lesson_01_pedagogical_ordering,
     verify_lesson_prose_length,
     verify_lesson_readme_backlink,
     verify_lesson_table_row_length,
@@ -107,6 +108,7 @@ from verifier.markdown_checks import (
     verify_markdown_bold_delimiters,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
+    verify_pedagogical_ordering,
     verify_post_table_duplication,
     verify_readme_table_row_length,
     verify_relative_links,
@@ -427,6 +429,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
                     if is_lesson:
                         verify_lesson_readme_backlink(md_file, text, repo_root, errors)
+                        verify_pedagogical_ordering(md_file, text, repo_root, errors)
                         verify_len_structure(
                             md_file,
                             text,
@@ -541,6 +544,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if run_standard and is_lesson:
                     verify_lesson_code_block_governance(
                         md_file, text, rust_blocks, repo_root, errors
+                    )
+                    verify_lesson_01_pedagogical_ordering(
+                        md_file, rust_blocks, repo_root, errors
                     )
                     verify_duplicate_ct_eq_definitions(
                         md_file, rust_blocks, repo_root, errors
