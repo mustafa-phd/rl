@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::dst_primitives::NodeSet;
 
 use super::cluster::TraceEvent;
-use super::sim_kernel::{Clock, Network, NodeId, Rng};
+use super::sim_kernel::{Clock, Network, NodeId, Rng, SimConfigError};
 
 pub(super) const ELECTION_TIMEOUT_MIN: u64 = 20;
 pub(super) const ELECTION_TIMEOUT_MAX: u64 = 40;
@@ -163,32 +163,54 @@ enum RoleState {
 /// عقدة Raft متكاملة (التصويت المسبق، الانتخاب، نسخ السجل، ضغط السجل/اللقطات، قاعدة الالتزام §5.4.2، وتسييج القراءة).
 #[derive(Debug, Clone)]
 pub struct RaftNode {
-    pub id: NodeId,
+    id: NodeId,
     peers: Vec<NodeId>,
     cluster_size: usize,
-    pub current_term: u64,
-    pub voted_for: Option<NodeId>,
+    current_term: u64,
+    voted_for: Option<NodeId>,
     role_state: RoleState,
-    pub snapshot_index: usize,
-    pub snapshot_term: u64,
-    pub snapshot_data: Arc<[LogEntry]>,
-    pub log: VecDeque<LogEntry>,
-    pub commit_index: usize,
-    pub last_applied: usize,
+    snapshot_index: usize,
+    snapshot_term: u64,
+    snapshot_data: Arc<[LogEntry]>,
+    log: VecDeque<LogEntry>,
+    commit_index: usize,
+    last_applied: usize,
     /// سجل تاريخي كامل للمداخل المطبَّقة يُحتفَظ به حصريًا كمرجع اختبار (Test Oracle)
     /// للتحقق من الثوابت في `verify_invariants`؛ أما في تطبيقات Raft الإنتاجية فتُضغَط
     /// السجلات وتُقتطَع ولا يُحتفَظ إلا بلقطة الحالة (State Machine Snapshot).
-    pub applied: Vec<LogEntry>,
-    pub last_leader_contact: Option<u64>,
-    pub election_deadline: u64,
+    applied: Vec<LogEntry>,
+    last_leader_contact: Option<u64>,
+    election_deadline: u64,
 }
 
 impl RaftNode {
-    pub fn new(id: NodeId, cluster_size: usize, clock: &impl Clock, rng: &mut impl Rng) -> Self {
-        let peers: Vec<NodeId> = (0..cluster_size).filter(|&p| p != id).collect();
+    /// يُنشئ عقدة Raft صالحة بعد التحقّق من سعة العنقود (`1..=NodeSet::MAX_NODES`) وعضوية المعرّف (`id < cluster_size`).
+    pub fn try_new(
+        id: NodeId,
+        cluster_size: usize,
+        clock: &impl Clock,
+        rng: &mut impl Rng,
+    ) -> Result<Self, SimConfigError> {
+        if !(1..=NodeSet::MAX_NODES).contains(&cluster_size) {
+            return Err(SimConfigError::InvalidNodeCount {
+                node_count: cluster_size,
+                min_nodes: 1,
+                max_nodes: NodeSet::MAX_NODES,
+            });
+        }
+        if id.get() >= cluster_size {
+            return Err(SimConfigError::NodeIdOutOfRange {
+                node: id,
+                cluster_size,
+            });
+        }
+        let peers: Vec<NodeId> = (0..cluster_size)
+            .map(NodeId::new)
+            .filter(|&p| p != id)
+            .collect();
         let election_deadline =
             clock.now() + rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
-        Self {
+        Ok(Self {
             id,
             peers,
             cluster_size,
@@ -204,7 +226,55 @@ impl RaftNode {
             applied: Vec::new(),
             last_leader_contact: None,
             election_deadline,
-        }
+        })
+    }
+
+    pub const fn id(&self) -> NodeId {
+        self.id
+    }
+
+    pub const fn current_term(&self) -> u64 {
+        self.current_term
+    }
+
+    pub const fn voted_for(&self) -> Option<NodeId> {
+        self.voted_for
+    }
+
+    pub const fn snapshot_index(&self) -> usize {
+        self.snapshot_index
+    }
+
+    pub const fn snapshot_term(&self) -> u64 {
+        self.snapshot_term
+    }
+
+    pub fn snapshot_data(&self) -> &[LogEntry] {
+        &self.snapshot_data
+    }
+
+    pub fn log(&self) -> &VecDeque<LogEntry> {
+        &self.log
+    }
+
+    pub const fn commit_index(&self) -> usize {
+        self.commit_index
+    }
+
+    pub const fn last_applied(&self) -> usize {
+        self.last_applied
+    }
+
+    pub fn applied(&self) -> &[LogEntry] {
+        &self.applied
+    }
+
+    pub const fn last_leader_contact(&self) -> Option<u64> {
+        self.last_leader_contact
+    }
+
+    pub const fn election_deadline(&self) -> u64 {
+        self.election_deadline
     }
 
     /// يُرجع الدور الحالي للعقدة للقراءة فقط (يمنع تزوير الدور خارج آلة الحالات).
@@ -243,6 +313,48 @@ impl RaftNode {
             self.last_log_index() + 1,
             u64::MAX,
         ));
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_state_for_invariant_test(&mut self) {
+        self.log.clear();
+        self.commit_index = 0;
+        self.last_applied = 0;
+        self.applied.clear();
+        self.snapshot_index = 0;
+        self.snapshot_term = 0;
+        self.snapshot_data = Arc::from([]);
+    }
+
+    #[cfg(test)]
+    pub(super) fn corrupt_snapshot_term_for_test(&mut self, term: u64) {
+        self.snapshot_term = term;
+    }
+
+    #[cfg(test)]
+    pub(super) fn corrupt_log_entry_for_test(&mut self, local_idx: usize, entry: LogEntry) {
+        if let Some(slot) = self.log.get_mut(local_idx) {
+            *slot = entry;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn corrupt_commit_index_for_test(&mut self, commit_index: usize) {
+        self.commit_index = commit_index;
+    }
+
+    #[cfg(test)]
+    pub(super) fn corrupt_read_fence_for_test(
+        &mut self,
+        confirmed_round: u64,
+        confirmed_term: u64,
+        read_index: usize,
+    ) {
+        if let RoleState::Leader(ref mut leader) = self.role_state {
+            leader.read_confirmed_round = confirmed_round;
+            leader.read_confirmed_term = confirmed_term;
+            leader.read_index = read_index;
+        }
     }
 
     pub fn quorum(&self) -> usize {
@@ -359,7 +471,7 @@ impl RaftNode {
         trace: &mut Vec<TraceEvent>,
     ) {
         let mut pre_votes_received = NodeSet::new();
-        pre_votes_received.insert(self.id);
+        pre_votes_received.insert(self.id.get());
         self.role_state = RoleState::PreCandidate { pre_votes_received };
         self.reset_election_deadline(clock, rng);
 
@@ -391,7 +503,7 @@ impl RaftNode {
         self.current_term += 1;
         self.voted_for = Some(self.id);
         let mut votes_received = NodeSet::new();
-        votes_received.insert(self.id);
+        votes_received.insert(self.id.get());
         self.role_state = RoleState::Candidate { votes_received };
         self.reset_election_deadline(clock, rng);
 
@@ -463,7 +575,7 @@ impl RaftNode {
             leader.read_round += 1;
             leader.read_index = self.commit_index;
             leader.read_acks = NodeSet::new();
-            leader.read_acks.insert(self.id);
+            leader.read_acks.insert(self.id.get());
             leader.read_round
         };
         self.broadcast_append_entries(clock, net);
@@ -495,7 +607,7 @@ impl RaftNode {
         let mut empty_entries: Option<Arc<[LogEntry]>> = None;
         let mut suffix_cache: Option<BTreeMap<usize, Arc<[LogEntry]>>> = None;
         for &peer in &self.peers {
-            let next_idx = leader.next_index[peer];
+            let next_idx = leader.next_index[peer.get()];
             if next_idx <= self.snapshot_index {
                 net.send(
                     self.id,
@@ -570,7 +682,7 @@ impl RaftNode {
             let replicated = 1 + self
                 .peers
                 .iter()
-                .filter(|&&peer| leader.match_index[peer] >= idx)
+                .filter(|&&peer| leader.match_index[peer.get()] >= idx)
                 .count();
             if replicated >= quorum {
                 new_commit = Some(idx);
@@ -652,7 +764,7 @@ impl RaftNode {
                     let quorum = self.quorum();
                     let reached_quorum = match &mut self.role_state {
                         RoleState::PreCandidate { pre_votes_received } => {
-                            pre_votes_received.insert(from);
+                            pre_votes_received.insert(from.get());
                             pre_votes_received.len() >= quorum
                         }
                         _ => false,
@@ -697,7 +809,7 @@ impl RaftNode {
                     let quorum = self.quorum();
                     let reached_quorum = match &mut self.role_state {
                         RoleState::Candidate { votes_received } => {
-                            votes_received.insert(from);
+                            votes_received.insert(from.get());
                             votes_received.len() >= quorum
                         }
                         _ => false,
@@ -825,16 +937,16 @@ impl RaftNode {
                     self.step_down(term, clock, rng, trace);
                     return;
                 }
-                if term != self.current_term || from >= self.cluster_size {
+                if term != self.current_term || from.get() >= self.cluster_size {
                     return;
                 }
                 if success {
                     let RoleState::Leader(ref mut leader) = self.role_state else {
                         return;
                     };
-                    let new_match = leader.match_index[from].max(match_index);
-                    leader.match_index[from] = new_match;
-                    leader.next_index[from] = new_match + 1;
+                    let new_match = leader.match_index[from.get()].max(match_index);
+                    leader.match_index[from.get()] = new_match;
+                    leader.next_index[from.get()] = new_match + 1;
                     self.advance_leader_commit(clock, trace);
 
                     let quorum = self.quorum();
@@ -845,7 +957,7 @@ impl RaftNode {
                         && read_round > 0
                         && read_round == leader.read_round
                     {
-                        leader.read_acks.insert(from);
+                        leader.read_acks.insert(from.get());
                         if leader.read_acks.len() >= quorum && committed_in_term {
                             leader.read_index = leader.read_index.max(commit_index);
                             leader.read_confirmed_term = current_term;
@@ -857,8 +969,8 @@ impl RaftNode {
                     let RoleState::Leader(ref mut leader) = self.role_state else {
                         return;
                     };
-                    let min_next = leader.match_index[from] + 1;
-                    let next = &mut leader.next_index[from];
+                    let min_next = leader.match_index[from.get()] + 1;
+                    let next = &mut leader.next_index[from.get()];
                     if *next > min_next {
                         *next -= 1;
                     } else {
@@ -943,15 +1055,15 @@ impl RaftNode {
                     self.step_down(term, clock, rng, trace);
                     return;
                 }
-                if term != self.current_term || from >= self.cluster_size {
+                if term != self.current_term || from.get() >= self.cluster_size {
                     return;
                 }
                 let RoleState::Leader(ref mut leader) = self.role_state else {
                     return;
                 };
-                let new_match = leader.match_index[from].max(match_index);
-                leader.match_index[from] = new_match;
-                leader.next_index[from] = new_match + 1;
+                let new_match = leader.match_index[from.get()].max(match_index);
+                leader.match_index[from.get()] = new_match;
+                leader.next_index[from.get()] = new_match + 1;
                 self.advance_leader_commit(clock, trace);
             }
         }
@@ -961,7 +1073,13 @@ impl RaftNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raft_dst::sim_kernel::{FaultConfig, ScheduledEvent, SimClock, SimNetwork, SimRng};
+    use crate::raft_dst::sim_kernel::{
+        FaultConfig, ScheduledEvent, SimClock, SimConfigError, SimNetwork, SimRng,
+    };
+
+    const fn nid(raw: usize) -> NodeId {
+        NodeId::new(raw)
+    }
 
     fn drain_ready(net: &mut SimNetwork, now: u64) -> Vec<ScheduledEvent> {
         let mut out = Vec::new();
@@ -999,19 +1117,58 @@ mod tests {
     }
 
     #[test]
+    fn raft_node_try_new_rejects_invalid_cluster_size_and_node_id() {
+        let (clock, mut rng, _, _) = test_sim_env(17);
+
+        assert_eq!(
+            RaftNode::try_new(nid(0), 0, &clock, &mut rng).unwrap_err(),
+            SimConfigError::InvalidNodeCount {
+                node_count: 0,
+                min_nodes: 1,
+                max_nodes: NodeSet::MAX_NODES,
+            }
+        );
+        assert_eq!(
+            RaftNode::try_new(nid(0), NodeSet::MAX_NODES + 1, &clock, &mut rng).unwrap_err(),
+            SimConfigError::InvalidNodeCount {
+                node_count: NodeSet::MAX_NODES + 1,
+                min_nodes: 1,
+                max_nodes: NodeSet::MAX_NODES,
+            }
+        );
+        assert_eq!(
+            RaftNode::try_new(nid(3), 3, &clock, &mut rng).unwrap_err(),
+            SimConfigError::NodeIdOutOfRange {
+                node: nid(3),
+                cluster_size: 3,
+            }
+        );
+
+        let boundary = RaftNode::try_new(
+            nid(NodeSet::MAX_NODES - 1),
+            NodeSet::MAX_NODES,
+            &clock,
+            &mut rng,
+        )
+        .expect("boundary node id must be accepted");
+        assert_eq!(boundary.id(), nid(NodeSet::MAX_NODES - 1));
+        assert_eq!(boundary.cluster_size, NodeSet::MAX_NODES);
+    }
+
+    #[test]
     fn append_entries_empty_heartbeat_does_not_commit_or_ack_stale_suffix() {
         let (mut clock, mut rng, mut net, mut trace) = test_sim_env(101);
 
-        let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
+        let mut follower = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
         follower.current_term = 1;
         follower.log.push_back(LogEntry::command(1, "T1:STALE"));
 
         // نبضة فارغة من قائد دورة أحدث مع leader_commit=1 يجب ألا تلتزم بلاحقة متقادمة غير مؤكَّدة
         follower.handle_rpc(
-            0,
+            nid(0),
             Rpc::AppendEntries {
                 term: 2,
-                leader_id: 0,
+                leader_id: nid(0),
                 prev_log_index: 0,
                 prev_log_term: 0,
                 entries: Arc::from([]),
@@ -1049,10 +1206,10 @@ mod tests {
 
         // عند وصول المدخل الحقيقي المتعارض للدورة 2 يُحذف المتقادم ويُلتزم بالجديد
         follower.handle_rpc(
-            0,
+            nid(0),
             Rpc::AppendEntries {
                 term: 2,
-                leader_id: 0,
+                leader_id: nid(0),
                 prev_log_index: 0,
                 prev_log_term: 0,
                 entries: Arc::from([LogEntry::command(2, "T2:REAL")]),
@@ -1086,17 +1243,17 @@ mod tests {
     fn append_entries_reordered_heartbeat_preserves_log_and_commit_index() {
         let (mut clock, mut rng, mut net, mut trace) = test_sim_env(202);
 
-        let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
+        let mut follower = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
         follower.current_term = 2;
 
         let expected = [LogEntry::command(2, "cmd-1"), LogEntry::command(2, "cmd-2")];
 
         // استلام رسائل أحدث أولًا والالتزام حتى الفهرس 2
         follower.handle_rpc(
-            0,
+            nid(0),
             Rpc::AppendEntries {
                 term: 2,
-                leader_id: 0,
+                leader_id: nid(0),
                 prev_log_index: 0,
                 prev_log_term: 0,
                 entries: Arc::from(&expected[..]),
@@ -1118,10 +1275,10 @@ mod tests {
 
         // وصول نبضة فارغة متأخرة (معاد ترتيبها) حتى مع leader_commit أعلى من commit_index
         follower.handle_rpc(
-            0,
+            nid(0),
             Rpc::AppendEntries {
                 term: 2,
-                leader_id: 0,
+                leader_id: nid(0),
                 prev_log_index: 0,
                 prev_log_term: 0,
                 entries: Arc::from([]),
@@ -1159,10 +1316,10 @@ mod tests {
 
         // وصول AppendEntries متأخرة ببادئة أقصر من نفس الدورة لا يحذف المداخل اللاحقة
         follower.handle_rpc(
-            0,
+            nid(0),
             Rpc::AppendEntries {
                 term: 2,
-                leader_id: 0,
+                leader_id: nid(0),
                 prev_log_index: 0,
                 prev_log_term: 0,
                 entries: Arc::from(&expected[..1]),
@@ -1196,7 +1353,7 @@ mod tests {
         let (mut clock, mut rng, mut net, mut trace) = test_sim_env(301);
 
         // قائد منتخب حديثًا في الدورة 2 يملك مدخلًا من الدورة 1 ("set x=1") غير ملتزَم محليًا بعد
-        let mut leader = RaftNode::new(1, 3, &clock, &mut rng);
+        let mut leader = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
         leader.current_term = 2;
         leader.log.push_back(LogEntry::command(1, "set x=1"));
         leader.become_leader(&clock, &mut net, &mut trace);
@@ -1213,7 +1370,7 @@ mod tests {
 
         // رد نبضة ناجح من تابع في الدورة 2 دون نسخ مدخل No-Op بعد (match_index=0) لا يجوز أن يؤكد القراءة
         leader.handle_rpc(
-            2,
+            nid(2),
             Rpc::AppendEntriesReply {
                 term: 2,
                 success: true,
@@ -1234,7 +1391,7 @@ mod tests {
         // بمجرد نسخ مدخل No-Op للدورة 2 على نصاب يُلتزَم بـ "set x=1" والـ No-Op وتُؤكَّد القراءة
         clock.advance(1);
         leader.handle_rpc(
-            2,
+            nid(2),
             Rpc::AppendEntriesReply {
                 term: 2,
                 success: true,
@@ -1261,7 +1418,7 @@ mod tests {
         let (mut clock, mut rng, mut net, mut trace) = test_sim_env(302);
 
         // العقدة 0 تصبح قائدًا في الدورة 1 وتلتزم بمدخل No-Op وتؤكد جولة القراءة 1
-        let mut node = RaftNode::new(0, 3, &clock, &mut rng);
+        let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
         node.current_term = 1;
         node.become_leader(&clock, &mut net, &mut trace);
         let round_t1 = node
@@ -1270,7 +1427,7 @@ mod tests {
         assert_eq!(round_t1, 1);
 
         node.handle_rpc(
-            1,
+            nid(1),
             Rpc::AppendEntriesReply {
                 term: 1,
                 success: true,
@@ -1293,7 +1450,7 @@ mod tests {
         node.become_leader(&clock, &mut net, &mut trace);
         // حتى بعد التزام No-Op للدورة 3، يجب أن تبقى جولة الدورة 1 مرفوضة حتى يؤكد نصاب الدورة 3 جولة جديدة
         node.handle_rpc(
-            1,
+            nid(1),
             Rpc::AppendEntriesReply {
                 term: 3,
                 success: true,
@@ -1317,7 +1474,7 @@ mod tests {
         assert!(!node.is_read_fence_confirmed(round_t3));
 
         node.handle_rpc(
-            1,
+            nid(1),
             Rpc::AppendEntriesReply {
                 term: 3,
                 success: true,
@@ -1339,7 +1496,7 @@ mod tests {
     fn stale_failed_append_entries_reply_does_not_regress_next_index_below_match_index_plus_one() {
         let (clock, mut rng, mut net, mut trace) = test_sim_env(404);
 
-        let mut node = RaftNode::new(0, 3, &clock, &mut rng);
+        let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
         node.current_term = 1;
         node.become_leader(&clock, &mut net, &mut trace);
         assert_eq!(
@@ -1353,7 +1510,7 @@ mod tests {
 
         // Acknowledge up to index 3 for peer 1 -> match_index = 3, next_index = 4
         node.handle_rpc(
-            1,
+            nid(1),
             Rpc::AppendEntriesReply {
                 term: 1,
                 success: true,
@@ -1370,7 +1527,7 @@ mod tests {
 
         // Deliver a stale reordered failure for peer 1 in the same term
         node.handle_rpc(
-            1,
+            nid(1),
             Rpc::AppendEntriesReply {
                 term: 1,
                 success: false,
@@ -1392,7 +1549,7 @@ mod tests {
         // Peer 2 has match_index == 0 and should still backtrack down to index 1
         leader_state_mut(&mut node).next_index[2] = 3;
         node.handle_rpc(
-            2,
+            nid(2),
             Rpc::AppendEntriesReply {
                 term: 1,
                 success: false,
@@ -1406,7 +1563,7 @@ mod tests {
         );
         assert_eq!(leader_state(&node).next_index[2], 2);
         node.handle_rpc(
-            2,
+            nid(2),
             Rpc::AppendEntriesReply {
                 term: 1,
                 success: false,
@@ -1420,7 +1577,7 @@ mod tests {
         );
         assert_eq!(leader_state(&node).next_index[2], 1);
         node.handle_rpc(
-            2,
+            nid(2),
             Rpc::AppendEntriesReply {
                 term: 1,
                 success: false,
@@ -1440,13 +1597,13 @@ mod tests {
         let (clock, mut rng, mut net, mut trace) = test_sim_env(9091);
 
         // التحقق أولًا من أن معالج PreVoteRequest يُعيد صدى next_term داخل PreVoteResponse
-        let mut peer = RaftNode::new(1, 3, &clock, &mut rng);
+        let mut peer = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
         peer.current_term = 1;
         peer.handle_rpc(
-            0,
+            nid(0),
             Rpc::PreVoteRequest(PreVoteRequest {
                 next_term: 2,
-                candidate_id: 0,
+                candidate_id: nid(0),
                 last_log_index: 0,
                 last_log_term: 0,
             }),
@@ -1467,7 +1624,7 @@ mod tests {
         );
 
         // العقدة 0 تقدّمت إلى الدورة 2 وتبدأ تصويتًا مسبقًا للدورة التالية (next_term = 3)
-        let mut node = RaftNode::new(0, 3, &clock, &mut rng);
+        let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
         node.current_term = 2;
         node.start_pre_vote(&clock, &mut rng, &mut net, &mut trace);
         assert_eq!(node.role(), Role::PreCandidate);
@@ -1475,12 +1632,12 @@ mod tests {
         assert!(matches!(
             node.role_state,
             RoleState::PreCandidate { pre_votes_received }
-                if pre_votes_received == NodeSet::try_from([0]).unwrap()
+                if pre_votes_received == NodeSet::try_from([nid(0)]).unwrap()
         ));
 
         // وصول رد PreVoteResponse متأخر من جولة أقدم (next_term = 2 != current_term + 1)
         node.handle_rpc(
-            1,
+            nid(1),
             Rpc::PreVoteResponse {
                 term: 1,
                 next_term: 2,
@@ -1504,14 +1661,14 @@ mod tests {
             matches!(
                 node.role_state,
                 RoleState::PreCandidate { pre_votes_received }
-                    if pre_votes_received == NodeSet::try_from([0]).unwrap()
+                    if pre_votes_received == NodeSet::try_from([nid(0)]).unwrap()
             ),
             "stale PreVoteResponse must not insert sender into pre_votes_received"
         );
 
         // وصول رد PreVoteResponse مطابق لـ next_term == current_term + 1 يُكمل النصاب ويبدأ الانتخاب
         node.handle_rpc(
-            2,
+            nid(2),
             Rpc::PreVoteResponse {
                 term: 2,
                 next_term: 3,
@@ -1531,8 +1688,10 @@ mod tests {
         use rl_test_utils::assert_send_sync;
         fn assert_copy<T: Copy>() {}
 
+        assert_copy::<NodeId>();
         assert_copy::<PreVoteRequest>();
         assert_copy::<RequestVote>();
+        assert_send_sync::<NodeId>();
         assert_send_sync::<PreVoteRequest>();
         assert_send_sync::<RequestVote>();
         assert_send_sync::<LogEntry>();
@@ -1544,7 +1703,7 @@ mod tests {
     fn broadcast_shares_arc_suffix_slices_and_snapshots_across_peers() {
         let (clock, mut rng, mut net, mut trace) = test_sim_env(505);
 
-        let mut leader = RaftNode::new(0, 4, &clock, &mut rng);
+        let mut leader = RaftNode::try_new(nid(0), 4, &clock, &mut rng).expect("valid node");
         leader.current_term = 1;
         leader.become_leader(&clock, &mut net, &mut trace);
         let _ = drain_ready(&mut net, 1);

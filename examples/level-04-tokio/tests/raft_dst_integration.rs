@@ -1,6 +1,17 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use level_04_tokio::bft_dst::{
+    BftCluster, BftError, BlockId, Phase, Proposal, QuorumCertificate, ReplicaId, SignerSet, View,
+};
+use level_04_tokio::dst_primitives::NodeSet;
 use level_04_tokio::raft_dst::*;
+
+const fn nid(raw: usize) -> NodeId {
+    NodeId::new(raw)
+}
 
 #[test]
 fn multi_seed_raft_safety_under_drop_and_reorder() {
@@ -22,11 +33,13 @@ fn multi_seed_raft_safety_under_drop_and_reorder() {
             cluster.run_ticks(30);
         }
 
-        cluster.verify_invariants();
+        cluster
+            .verify_invariants()
+            .expect("cluster invariants must hold");
         let max_committed = cluster
             .nodes()
             .iter()
-            .map(|n| n.commit_index)
+            .map(RaftNode::commit_index)
             .max()
             .unwrap_or(0);
         assert!(
@@ -45,17 +58,19 @@ fn split_vote_recovers_in_subsequent_term() {
         max_delay: 2,
     };
     let mut cluster = SimCluster::try_new(42, 4, faults).expect("valid cluster");
-    cluster.trigger_simultaneous_elections(&[0, 1]);
+    cluster.trigger_simultaneous_elections(&[nid(0), nid(1)]);
     cluster.run_ticks(150);
 
     let leader = cluster
         .current_leader()
         .expect("cluster must recover from split vote and elect a leader");
     assert!(
-        cluster.nodes()[leader].current_term >= 1,
+        cluster.node(leader).unwrap().current_term() >= 1,
         "elected leader must have a valid term"
     );
-    cluster.verify_invariants();
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
 }
 
 #[test]
@@ -69,12 +84,12 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     cluster.run_ticks(80);
 
     let old_leader = cluster.current_leader().expect("initial leader");
-    let old_term = cluster.nodes()[old_leader].current_term;
+    let old_term = cluster.node(old_leader).unwrap().current_term();
     assert!(cluster.submit_command("before-partition").is_some());
     cluster.run_ticks(30);
 
     // عزل القائد القديم في أقلية {old_leader} مقابل أغلبية من 4 عقد
-    let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
+    let majority: Vec<NodeId> = (0..5).map(nid).filter(|&id| id != old_leader).collect();
     cluster.partition(&[old_leader], &majority);
 
     // القائد المعزول لا يستطيع تأكيد تسييج القراءة (ReadIndex) لغياب النصاب
@@ -91,10 +106,10 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[id].role() == Role::Leader)
+        .find(|&id| cluster.node(id).unwrap().role() == Role::Leader)
         .expect("majority partition must elect a new leader");
     assert_ne!(new_leader, old_leader);
-    assert!(cluster.nodes()[new_leader].current_term > old_term);
+    assert!(cluster.node(new_leader).unwrap().current_term() > old_term);
 
     // إرسال أمر للقائد الجديد وتأكيد تسييج القراءة عليه
     let new_fence = cluster
@@ -111,13 +126,18 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     cluster.heal_partitions();
     cluster.run_ticks(60);
 
-    assert_eq!(cluster.nodes()[old_leader].role(), Role::Follower);
-    assert!(cluster.nodes()[old_leader].current_term >= cluster.nodes()[new_leader].current_term);
-    assert_eq!(
-        cluster.nodes()[old_leader].applied,
-        cluster.nodes()[new_leader].applied
+    assert_eq!(cluster.node(old_leader).unwrap().role(), Role::Follower);
+    assert!(
+        cluster.node(old_leader).unwrap().current_term()
+            >= cluster.node(new_leader).unwrap().current_term()
     );
-    cluster.verify_invariants();
+    assert_eq!(
+        cluster.node(old_leader).unwrap().applied(),
+        cluster.node(new_leader).unwrap().applied()
+    );
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
 }
 
 #[test]
@@ -131,7 +151,7 @@ fn identical_seeds_produce_bit_for_bit_identical_traces() {
         let mut c = SimCluster::try_new(seed, 5, faults).expect("valid cluster");
         c.run_ticks(70);
         let _ = c.submit_command("tx-1");
-        c.partition(&[0, 1], &[2, 3, 4]);
+        c.partition(&[nid(0), nid(1)], &[nid(2), nid(3), nid(4)]);
         c.run_ticks(70);
         let _ = c.submit_command("tx-2");
         c.heal_partitions();
@@ -161,16 +181,34 @@ fn request_vote_rejects_candidate_with_stale_log() {
     .expect("valid network");
     let mut trace = Vec::new();
 
-    let mut voter = RaftNode::new(1, 3, &clock, &mut rng);
-    voter.current_term = 2;
-    voter.log.push_back(LogEntry::command(2, "committed-op"));
+    let mut voter = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
+    // إيصال المصوّت إلى الدورة 2 مع مدخل سجل عبر AppendEntries شرعي بدل تعديل الحقول مباشرةً
+    voter.handle_rpc(
+        nid(2),
+        Rpc::AppendEntries {
+            term: 2,
+            leader_id: nid(2),
+            prev_log_index: 0,
+            prev_log_term: 0,
+            entries: Arc::from([LogEntry::command(2, "committed-op")]),
+            leader_commit: 0,
+            read_round: 0,
+        },
+        &clock,
+        &mut rng,
+        &mut net,
+        &mut trace,
+    );
+    assert_eq!(voter.current_term(), 2);
+    assert_eq!(voter.last_log_index(), 1);
+    assert_eq!(voter.last_log_term(), 2);
 
     // مرشح بدورة أعلى (3) لكن سجله فارغ (أقدم من سجل المصوّت)
     voter.handle_rpc(
-        0,
+        nid(0),
         Rpc::RequestVote(RequestVote {
             term: 3,
-            candidate_id: 0,
+            candidate_id: nid(0),
             last_log_index: 0,
             last_log_term: 0,
         }),
@@ -180,9 +218,10 @@ fn request_vote_rejects_candidate_with_stale_log() {
         &mut trace,
     );
 
-    assert_eq!(voter.current_term, 3);
+    assert_eq!(voter.current_term(), 3);
     assert_eq!(
-        voter.voted_for, None,
+        voter.voted_for(),
+        None,
         "voter must reject stale-log candidate"
     );
 }
@@ -198,12 +237,12 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     cluster.run_ticks(60);
 
     let old_leader = cluster.current_leader().expect("seed 5 initial leader");
-    let old_term = cluster.nodes()[old_leader].current_term;
-    let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
+    let old_term = cluster.node(old_leader).unwrap().current_term();
+    let majority: Vec<NodeId> = (0..5).map(nid).filter(|&id| id != old_leader).collect();
 
     // عزل القائد القديم وإلحاق أمر متقادم غير ملتزَم به في سجله بعد مدخل No-Op للانتخاب
     cluster.partition(&[old_leader], &majority);
-    let expected_stale_idx = cluster.nodes()[old_leader].last_log_index() + 1;
+    let expected_stale_idx = cluster.node(old_leader).unwrap().last_log_index() + 1;
     assert!(
         expected_stale_idx >= 2,
         "initial leader must have appended a no-op entry at index 1"
@@ -219,10 +258,10 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[id].role() == Role::Leader)
+        .find(|&id| cluster.node(id).unwrap().role() == Role::Leader)
         .expect("majority must elect a new leader");
     assert_ne!(new_leader, old_leader);
-    assert!(cluster.nodes()[new_leader].current_term > old_term);
+    assert!(cluster.node(new_leader).unwrap().current_term() > old_term);
 
     let (real_leader, real_idx) = cluster
         .submit_command("T2:REAL")
@@ -231,7 +270,7 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     assert!(real_idx >= 2);
     cluster.run_ticks(60);
     assert!(
-        cluster.nodes()[new_leader].commit_index >= real_idx,
+        cluster.node(new_leader).unwrap().commit_index() >= real_idx,
         "majority leader must commit T2:REAL before partition heal"
     );
 
@@ -239,14 +278,16 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     cluster.heal_partitions();
     cluster.run_ticks(80);
 
-    cluster.verify_invariants();
-    assert_eq!(cluster.nodes()[old_leader].role(), Role::Follower);
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
+    assert_eq!(cluster.node(old_leader).unwrap().role(), Role::Follower);
     assert_eq!(
-        cluster.nodes()[old_leader].applied,
-        cluster.nodes()[new_leader].applied
+        cluster.node(old_leader).unwrap().applied(),
+        cluster.node(new_leader).unwrap().applied()
     );
     assert_eq!(
-        cluster.nodes()[old_leader].applied_commands(),
+        cluster.node(old_leader).unwrap().applied_commands(),
         vec!["T2:REAL"]
     );
 }
@@ -262,22 +303,22 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
     cluster.run_ticks(80);
 
     let old_leader = cluster.current_leader().expect("initial leader");
-    let old_term = cluster.nodes()[old_leader].current_term;
+    let old_term = cluster.node(old_leader).unwrap().current_term();
     assert!(cluster.submit_command("set x=1").is_some());
     cluster.run_ticks(30);
 
     // عزل القائد القديم لانتخاب قائد جديد في الأغلبية دون أي كتابة عميل جديدة
-    let majority: Vec<NodeId> = (0..5).filter(|&id| id != old_leader).collect();
+    let majority: Vec<NodeId> = (0..5).map(nid).filter(|&id| id != old_leader).collect();
     cluster.partition(&[old_leader], &majority);
     cluster.run_ticks(90);
 
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[id].role() == Role::Leader)
+        .find(|&id| cluster.node(id).unwrap().role() == Role::Leader)
         .expect("majority must elect a new leader");
     assert_ne!(new_leader, old_leader);
-    assert!(cluster.nodes()[new_leader].current_term > old_term);
+    assert!(cluster.node(new_leader).unwrap().current_term() > old_term);
 
     // القائد الجديد يؤكد القراءة الخطّية عبر مدخل No-Op التلقائي دون انتظار كتابة عميل
     let round = cluster
@@ -290,10 +331,12 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
         "newly elected leader must confirm linearizable read via no-op on an idle cluster"
     );
     assert_eq!(
-        cluster.nodes()[new_leader].applied_commands(),
+        cluster.node(new_leader).unwrap().applied_commands(),
         vec!["set x=1"]
     );
-    cluster.verify_invariants();
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
 }
 
 #[test]
@@ -318,16 +361,20 @@ fn forced_election_on_leader_with_confirmed_read_fence_preserves_invariants() {
 
     cluster.trigger_simultaneous_elections(&[leader]);
 
-    let candidate = &cluster.nodes()[leader];
+    let candidate = cluster.node(leader).unwrap();
     assert_eq!(candidate.role(), Role::Candidate);
     assert_eq!(candidate.read_confirmed_term(), 0);
     assert_eq!(candidate.read_index(), 0);
     assert_eq!(candidate.heartbeat_deadline(), None);
     assert!(!cluster.is_read_fence_confirmed(leader, round));
 
-    cluster.verify_invariants();
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
     cluster.run_ticks(40);
-    cluster.verify_invariants();
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
 }
 
 #[test]
@@ -341,9 +388,15 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
     cluster.run_ticks(90);
 
     let leader = cluster.current_leader().expect("initial leader");
-    let stable_term = cluster.nodes()[leader].current_term;
-    let isolated_follower = (0..5).find(|&id| id != leader).expect("a follower");
-    let healthy_majority: Vec<NodeId> = (0..5).filter(|&id| id != isolated_follower).collect();
+    let stable_term = cluster.node(leader).unwrap().current_term();
+    let isolated_follower = (0..5)
+        .map(nid)
+        .find(|&id| id != leader)
+        .expect("a follower");
+    let healthy_majority: Vec<NodeId> = (0..5)
+        .map(nid)
+        .filter(|&id| id != isolated_follower)
+        .collect();
 
     assert!(cluster.submit_command("steady-1").is_some());
     cluster.run_ticks(30);
@@ -353,18 +406,19 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
     cluster.run_ticks(120);
 
     // التابع المعزول يدخل Role::PreCandidate ولا يرفع دورته current_term إطلاقًا
-    let isolated = &cluster.nodes()[isolated_follower];
+    let isolated = cluster.node(isolated_follower).unwrap();
     assert_eq!(
         isolated.role(),
         Role::PreCandidate,
         "isolated follower should remain in PreCandidate without starting a disruptive election"
     );
     assert_eq!(
-        isolated.current_term, stable_term,
+        isolated.current_term(),
+        stable_term,
         "Pre-Vote must prevent isolated follower from inflating current_term"
     );
     assert_eq!(cluster.current_leader(), Some(leader));
-    assert_eq!(cluster.nodes()[leader].current_term, stable_term);
+    assert_eq!(cluster.node(leader).unwrap().current_term(), stable_term);
 
     // التئام الانقسام: الأقران يرفضون PreVoteRequest لأن القائد حي ضمن ELECTION_TIMEOUT_MIN
     cluster.heal_partitions();
@@ -376,12 +430,17 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
         "healthy leader must NOT step down after partitioned follower rejoins"
     );
     assert_eq!(
-        cluster.nodes()[leader].current_term,
+        cluster.node(leader).unwrap().current_term(),
         stable_term,
         "healthy leader term must remain unchanged after partition heal"
     );
-    assert_eq!(cluster.nodes()[isolated_follower].role(), Role::Follower);
-    cluster.verify_invariants();
+    assert_eq!(
+        cluster.node(isolated_follower).unwrap().role(),
+        Role::Follower
+    );
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
 }
 
 #[test]
@@ -395,8 +454,14 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
     cluster.run_ticks(90);
 
     let leader = cluster.current_leader().expect("initial leader");
-    let lagging_follower = (0..5).find(|&id| id != leader).expect("a follower");
-    let majority: Vec<NodeId> = (0..5).filter(|&id| id != lagging_follower).collect();
+    let lagging_follower = (0..5)
+        .map(nid)
+        .find(|&id| id != leader)
+        .expect("a follower");
+    let majority: Vec<NodeId> = (0..5)
+        .map(nid)
+        .filter(|&id| id != lagging_follower)
+        .collect();
 
     // عزل التابع ثم الالتزام بعدة أوامر على الأغلبية وضغط سجل القائد
     cluster.partition(&[lagging_follower], &majority);
@@ -405,7 +470,7 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
         cluster.run_ticks(20);
     }
 
-    let compact_target = cluster.nodes()[leader].last_applied;
+    let compact_target = cluster.node(leader).unwrap().last_applied();
     assert!(
         compact_target >= 6,
         "leader should have applied at least 6 entries before compaction"
@@ -414,9 +479,12 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
         cluster.compact_node_log(leader, compact_target),
         "leader log compaction must succeed"
     );
-    assert_eq!(cluster.nodes()[leader].snapshot_index, compact_target);
+    assert_eq!(
+        cluster.node(leader).unwrap().snapshot_index(),
+        compact_target
+    );
     assert!(
-        cluster.nodes()[leader].log.is_empty(),
+        cluster.node(leader).unwrap().log().is_empty(),
         "compacted entries must be drained from leader log"
     );
 
@@ -427,16 +495,18 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
     // التئام الانقسام: القائد يرسل InstallSnapshot لأن next_index <= snapshot_index
     cluster.heal_partitions();
     cluster.run_ticks(120);
-    cluster.verify_invariants();
+    cluster
+        .verify_invariants()
+        .expect("cluster invariants must hold");
 
-    let follower_node = &cluster.nodes()[lagging_follower];
-    let leader_node = &cluster.nodes()[leader];
+    let follower_node = cluster.node(lagging_follower).unwrap();
+    let leader_node = cluster.node(leader).unwrap();
     assert!(
-        follower_node.snapshot_index >= compact_target,
+        follower_node.snapshot_index() >= compact_target,
         "lagging follower must install snapshot up to at least {compact_target}, got {}",
-        follower_node.snapshot_index
+        follower_node.snapshot_index()
     );
-    assert_eq!(follower_node.applied, leader_node.applied);
+    assert_eq!(follower_node.applied(), leader_node.applied());
     assert_eq!(
         follower_node.applied_commands(),
         vec![
@@ -509,15 +579,14 @@ fn rng_gen_range_inclusive_panics_when_low_exceeds_high() {
 
 #[test]
 fn public_consensus_scalar_types_implement_copy() {
-    use level_04_tokio::bft_dst::{
-        BlockId, EquivocationEvidence, QuorumCertificate, ReplicaId, SignerSet, View, Vote,
-    };
-    use level_04_tokio::dst_primitives::{NodeSet, SplitMix64};
+    use level_04_tokio::bft_dst::{EquivocationEvidence, Vote};
+    use level_04_tokio::dst_primitives::SplitMix64;
 
     fn assert_copy<T: Copy>() {}
 
     assert_copy::<SplitMix64>();
     assert_copy::<NodeSet>();
+    assert_copy::<NodeId>();
     assert_copy::<PreVoteRequest>();
     assert_copy::<RequestVote>();
     assert_copy::<ReplicaId>();
@@ -527,6 +596,90 @@ fn public_consensus_scalar_types_implement_copy() {
     assert_copy::<SignerSet>();
     assert_copy::<QuorumCertificate>();
     assert_copy::<EquivocationEvidence>();
+    assert_copy::<BftError>();
+}
+
+#[test]
+fn fallible_raft_and_bft_constructors_and_equivocation_apis_return_typed_errors() {
+    let clock = SimClock::new();
+    let mut rng = SimRng::new(777);
+
+    assert_eq!(
+        RaftNode::try_new(nid(0), 0, &clock, &mut rng).unwrap_err(),
+        SimConfigError::InvalidNodeCount {
+            node_count: 0,
+            min_nodes: 1,
+            max_nodes: NodeSet::MAX_NODES,
+        }
+    );
+    assert_eq!(
+        RaftNode::try_new(nid(5), 5, &clock, &mut rng).unwrap_err(),
+        SimConfigError::NodeIdOutOfRange {
+            node: nid(5),
+            cluster_size: 5,
+        }
+    );
+
+    let r = ReplicaId::new;
+    assert_eq!(
+        QuorumCertificate::try_new(
+            View::new(1),
+            Phase::Prepare,
+            BlockId::new(1),
+            SignerSet::try_from([r(0), r(1)]).unwrap(),
+            3,
+            4,
+        ),
+        Err(BftError::InsufficientQuorum {
+            actual: 2,
+            required: 3,
+        })
+    );
+    assert_eq!(
+        QuorumCertificate::try_new(
+            View::new(1),
+            Phase::Prepare,
+            BlockId::new(1),
+            SignerSet::try_from([r(0), r(1), r(4)]).unwrap(),
+            3,
+            4,
+        ),
+        Err(BftError::SignerOutOfRange { node_count: 4 })
+    );
+
+    let mut bft =
+        BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(3)])).expect("valid cluster");
+    assert_eq!(
+        bft.run_equivocating_view(
+            View::new(1),
+            BlockId::new(0xAA),
+            BlockId::new(0xAA),
+            &[r(0), r(1)],
+            &[r(2)],
+        ),
+        Err(BftError::IdenticalEquivocationBlocks {
+            block_id: BlockId::new(0xAA),
+        })
+    );
+    let prop_a = Proposal {
+        view: View::new(1),
+        block_id: BlockId::new(0xAA),
+        payload: Arc::from("a"),
+        justify_qc: None,
+    };
+    let prop_b = Proposal {
+        view: View::new(2),
+        block_id: BlockId::new(0xBB),
+        payload: Arc::from("b"),
+        justify_qc: None,
+    };
+    assert_eq!(
+        bft.run_equivocating_proposals(&prop_a, &prop_b, &[r(0), r(1)], &[r(2)]),
+        Err(BftError::MismatchedProposalViews {
+            view_a: View::new(1),
+            view_b: View::new(2),
+        })
+    );
 }
 
 #[test]
@@ -544,8 +697,11 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
         let leader = cluster
             .current_leader()
             .expect("cluster should elect an initial leader");
-        let lagging = (0..5).find(|&id| id != leader).expect("lagging follower");
-        let majority: Vec<NodeId> = (0..5).filter(|&id| id != lagging).collect();
+        let lagging = (0..5)
+            .map(nid)
+            .find(|&id| id != leader)
+            .expect("lagging follower");
+        let majority: Vec<NodeId> = (0..5).map(nid).filter(|&id| id != lagging).collect();
 
         cluster.partition(&[lagging], &majority);
         for i in 1..=5 {
@@ -554,8 +710,8 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
         }
 
         if let Some(active_leader) = cluster.current_leader() {
-            let compact_at = cluster.nodes()[active_leader].last_applied;
-            if compact_at > cluster.nodes()[active_leader].snapshot_index {
+            let compact_at = cluster.node(active_leader).unwrap().last_applied();
+            if compact_at > cluster.node(active_leader).unwrap().snapshot_index() {
                 assert!(cluster.compact_node_log(active_leader, compact_at));
             }
             let _ = cluster.submit_command(format!("seed-{seed}-post-compact"));
@@ -564,7 +720,9 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
 
         cluster.heal_partitions();
         cluster.run_ticks(110);
-        cluster.verify_invariants();
+        cluster
+            .verify_invariants()
+            .expect("cluster invariants must hold");
 
         (cluster.trace().to_vec(), cluster.network_stats())
     };
