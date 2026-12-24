@@ -55,31 +55,64 @@ println!("Length-prefixed MAC boundary separation verified");
 // Length-prefixed MAC boundary separation verified
 ```
 
-### 2) حارس `CsrfGuard<'a>` ومدة الصلاحية `'a` (استعارة صفرية النسخ)
+### 2) حارس `CsrfGuard<'a>` ومدة الصلاحية `'a` (ربط الجلسة بالتوقيع ضد `Subdomain Cookie Tossing`)
 
-لماذا نكتب `struct CsrfGuard<'a>` بمعامِل مدة صلاحية **`'a`**؟ لأنه يحتفظ بمرجعين مستعارين (`server_secret: &'a [u8]` و`allowed_origin: &'a str`) دون نسخ المفتاح أو سلسلة الأصل في كل طلب؛ ويضمن المترجم استحالة بقاء الحارس حيًا بعد تحرير المفتاح السري. وعند التحقق نطابق `Origin` و`Sec-Fetch-Site` ثم نقارن رمز الكوكي برمز الترويسة (`X-CSRF-Token`) ونتحقق من ارتباطه بـ `session_id`:
+لماذا نكتب `struct CsrfGuard<'a>` بمعامِل مدة صلاحية **`'a`**؟ لأنه يحتفظ بمرجعين مستعارين (`server_secret: &'a [u8]` و`allowed_origin: &'a str`) دون نسخ المفتاح أو سلسلة الأصل في كل طلب؛ ويضمن المترجم استحالة بقاء الحارس حيًا بعد تحرير المفتاح السري.
+
+المقارنة الساذجة بين الكوكي والترويسة وحدها تسقط فورًا أمام **`Subdomain Cookie Tossing`**: إذ يستطيع نطاق فرعي مخترَق (`blog.example.com`) زرع كوكي متطابق مع الترويسة (`evil.0000...`) وتجاوز فحص التطابق دون معرفة سر الخادم!
+
+لذلك تفرض دالة `verify` أربع بوابات متتابعة: فحص `Sec-Fetch-Site`، ثم تطابق `Origin`، ثم مقارنة ثابتة الزمن بين الكوكي والترويسة (`ct_eq`)، وأخيرًا إعادة حساب التوقيع المسبوق بالطول والمربوط بـ `session_id` ومقارنته بزمن ثابت:
 
 ```rust
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len()
-        && std::hint::black_box(a.iter().zip(b).fold(0u8, |d, (&x, &y)| d | std::hint::black_box(x ^ y))) == 0
+    let diff = a.iter().zip(b).fold(0u8, |d, (&x, &y)| d | std::hint::black_box(x ^ y));
+    a.len() == b.len() && std::hint::black_box(diff) == 0
 }
 
-struct CsrfGuard<'a> { allowed_origin: &'a str }
+fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
+    let sl = (session_id.len() as u64).to_be_bytes();
+    let nl = (nonce.len() as u64).to_be_bytes();
+    [secret, &sl, session_id.as_bytes(), &nl, nonce.as_bytes()]
+        .into_iter().flatten()
+        .fold(0xcbf29ce484222325u64, |acc, &b| (acc ^ u64::from(b)).wrapping_mul(0x100000001b3))
+}
+
+struct CsrfGuard<'a> { server_secret: &'a [u8], allowed_origin: &'a str }
+
 impl<'a> CsrfGuard<'a> {
-    fn verify(&self, site: Option<&str>, origin: Option<&str>, cookie_tok: &str, hdr_tok: &str) -> Result<(), &'static str> {
-        if matches!(site, Some("cross-site" | "same-site")) { return Err("cross-site or same-site"); }
+    fn issue(&self, session_id: &str, nonce: &str) -> String {
+        let mac = compute_mac(self.server_secret, session_id, nonce);
+        format!("{nonce}.{mac:016x}")
+    }
+
+    fn verify(
+        &self, site: Option<&str>, origin: Option<&str>,
+        session_id: &str, cookie_tok: &str, hdr_tok: &str,
+    ) -> Result<(), &'static str> {
+        if matches!(site, Some("cross-site" | "same-site")) { return Err("blocked site"); }
         if origin != Some(self.allowed_origin) { return Err("origin mismatch"); }
         if !ct_eq(cookie_tok.as_bytes(), hdr_tok.as_bytes()) { return Err("token mismatch"); }
+        let (nonce, mac_hex) = hdr_tok.split_once('.').ok_or("malformed token")?;
+        if nonce.is_empty() || mac_hex.len() != 16 { return Err("malformed token"); }
+        let expected = format!("{:016x}", compute_mac(self.server_secret, session_id, nonce));
+        if !ct_eq(expected.as_bytes(), mac_hex.as_bytes()) { return Err("invalid MAC"); }
         Ok(())
     }
 }
 
-let guard = CsrfGuard { allowed_origin: "https://app.example.com" };
-assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "n.mac", "n.mac"), Ok(()));
-assert_eq!(guard.verify(Some("none"), None, "n.mac", "n.mac"), Err("origin mismatch"));
-println!("CsrfGuard<'a> zero-copy check verified");
-// CsrfGuard<'a> zero-copy check verified
+let guard = CsrfGuard {
+    server_secret: b"k_prod_32byte_secret_key",
+    allowed_origin: "https://app.example.com",
+};
+let valid = guard.issue("sess-victim", "n123");
+assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "sess-victim", &valid, &valid), Ok(()));
+// هجوم Subdomain Cookie Tossing: المهاجم يزرع كوكي وترويسة متطابقتين لكن بلا توقيع صالح للجلسة!
+let tossed = "evil.0000000000000000";
+assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "sess-victim", tossed, tossed), Err("invalid MAC"));
+// إعادة استخدام رمز صالح لجلسة أخرى تفشل فورًا أيضًا:
+assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "sess-other", &valid, &valid), Err("invalid MAC"));
+println!("CsrfGuard<'a> session-bound MAC check verified");
+// CsrfGuard<'a> session-bound MAC check verified
 ```
 
 ### 3) الترقية للإنتاج: `Hmac<Sha256>` مع `subtle` وطبقة `CorsLayer` الصارمة
@@ -209,9 +242,24 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 
 ### ب. فخاخ `CORS` والترويسات المخصّصة وحماية `Clickjacking`
 
-3. **فخاخ `CORS` القاتلة:**
+3. **فخاخ `CORS` القاتلة وتعداد `CorsCredentialsMode` الصريح:**
    - **فخ عكس `Origin` مع `Access-Control-Allow-Credentials: true`:** نسخ قيمة ترويسة `Origin` القادمة من الطلب إلى `Access-Control-Allow-Origin` مع تفعيل `Credentials` يمنح **كل موقع على الإنترنت** صلاحية قراءة بيانات المستخدم المصادَق عليها بالكامل (أخطر من CSRF!).
    - **فخ `Origin: null`:** يمكن لأي مهاجم توليد `Origin: null` عبر `<iframe sandbox="allow-scripts">`؛ لذلك ترفض سياسة `CORS` القيمة `null` **دائمًا وبلا استثناء** بغض النظر عن حالة `Access-Control-Allow-Credentials` (وليس عند تفعيلها فقط).
+   - **تجنّب الأعلام المنطقية الملتبسة (`bool`):** تمرير `validate_cors_policy("*", false)` يخفي نية القرار الأمني وراء `true`/`false`؛ لذلك تستخدم [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) (بالتفويض إلى `CorsAllowOrigin::validate_with_credentials` في `authority-primitives`) تعدادًا صريحًا هو **`CorsCredentialsMode`** في `validate_cors_policy_with_mode` بحيث يُمنع البدل `*` صراحةً مع `AllowCredentials`:
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CorsCredentialsMode { DisallowCredentials, AllowCredentials }
+
+fn allow_wildcard(mode: CorsCredentialsMode) -> bool {
+    mode == CorsCredentialsMode::DisallowCredentials
+}
+
+assert!(allow_wildcard(CorsCredentialsMode::DisallowCredentials));
+assert!(!allow_wildcard(CorsCredentialsMode::AllowCredentials));
+println!("CorsCredentialsMode policy verified");
+// CorsCredentialsMode policy verified
+```
 4. **فرض `Content-Type: application/json` وترويسات مخصصة:**
    - اشتراط `Content-Type: application/json` أو ترويسة مخصصة مثل `X-Requested-With` يجبر المتصفح على إرسال طلب `OPTIONS Preflight` يخضع لسياسة `CORS` الصارمة.
 5. **الدفاع ضد `Clickjacking`:**

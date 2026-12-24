@@ -276,23 +276,41 @@ println!("{cfg:?}");
 - **الملفات الاحتياطية والإعدادات المكشوفة (`.env`, `/.git/`, `.zip`, `.tar`, `.gz`, `.iso`):**
   - تقديم جذر المشروع كخادم ملفات ثابتة (`ServeDir::new(".")`) يفضح `.env` (مفاتيح الإنتاج) و`/.git/config` و`/.git/HEAD` (كامل الشيفرة المصدرية وتاريخ الأسرار) وملفات النسخ الاحتياطي `backup.tar.gz` أو `db.zip`.
   - **الحل:** فصل دليل الملفات العامة تمامًا (`ServeDir::new("./public")`)، حظر الملفات النقطية (`.*`) وأرشيفات النسخ الاحتياطي على مستوى الوكيل العكسي والخادم، وعدم وضع `.git` أو `.env` داخل صورة الحاوية الإنتاجية (`multi-stage Docker build`).
-- **تسريب الموقع الجغرافي عبر `EXIF` (`Exif Geolocation Data Exposure`):**
-  - صور الهواتف المرفوعة من المستخدمين (`JPEG`/`HEIC`/`TIFF`) تحتوي ترويسات `EXIF` فيها إحداثيات `GPSLatitude`/`GPSLongitude` وطراز الجهاز ووقت الالتقاط، ما يكشف عنوان سكن الضحية!
-  - **ثابت تجريد `APP1/EXIF` في `JPEG`:** يبدأ ملف `JPEG` ببادئة `SOI` (`0xFF 0xD8`) وتليه مقاطع طول-قيمة `0xFF <marker> <len: u16 BE>` (حيث يشمل الطول بايتَي الطول نفسَيهما، أي `len >= 2`)، وتُخزَّن بيانات `EXIF` داخل المقطع **`APP1` (`0xE1`)** حتى علامة النهاية `EOI` (`0xFF 0xD9`). لتجريد `EXIF` ننسخ المقاطع ونسقط `0xE1` مع رفض أي طول فاسد أو بايتات زائدة بعد `EOI` — وفي الإنتاج نُعيد ترميز البكسلات عبر حزمة `image` لتدمير كل البيانات الوصفية وحمولات `Polyglot` معًا:
+#### تسريب الموقع الجغرافي عبر `EXIF` وبنية `JPEG` الحقيقية
+
+تحمل صور الهواتف المرفوعة من المستخدمين (`JPEG`/`HEIC`/`TIFF`) ترويسات `EXIF` فيها إحداثيات `GPSLatitude`/`GPSLongitude` وطراز الجهاز ووقت الالتقاط، ما يكشف عنوان سكن الضحية.
+
+يبدأ ملف `JPEG` بعلامة `SOI` (`0xFF 0xD8`) وتُسمح قبيل أي علامة **بايتات حشو `0xFF`** متكررة وفق `ITU-T T.81`. بين `SOI` وعلامة النهاية `EOI` (`0xFF 0xD9`) تظهر ثلاثة أشكال:
+
+- **علامات مستقلة بلا طول:** مثل `TEM` (`0x01`) وعلامات إعادة المزامنة `RST0..=RST7` (`0xD0..=0xD7`).
+- **مقاطع مسبوقة بالطول:** بصيغة `0xFF <marker> <len: u16 BE>` (حيث `len >= 2` يشمل بايتَي الطول) مثل `APP1` (`0xE1`) الحامل لـ `EXIF`.
+- **مقطع بدء المسح `SOS` (`0xFF 0xDA`):** تلي ترويسته بيانات البكسلات المضغوطة (`Entropy-Coded Scan Data`) حيث يُهرَّب كل بايت `0xFF` داخل البكسلات بـ **`0xFF 0x00`** (Byte Stuffing) وقد تتخلّله علامات `RST0..=RST7` حتى العلامة التالية؛ إغفال ذلك يرفض كل صورة حقيقية!
+
+راجع التنفيذ الكامل في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) عبر `strip_jpeg_exif_metadata`.
+
+وفي الإنتاج، أعد ترميز البكسلات بالكامل عبر حزمة `image` لتدمير البيانات الوصفية وحمولات `Polyglot` معًا:
 
 ```rust
-fn next_jpeg_segment(data: &[u8], pos: usize) -> Result<(u8, usize), &'static str> {
-    if pos + 4 > data.len() || data[pos] != 0xFF { return Err("corrupt marker"); }
-    let marker = data[pos + 1];
-    let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
-    if len < 2 || pos + 2 + len > data.len() { return Err("corrupt length"); }
-    Ok((marker, pos + 2 + len))
+fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
+    while i < data.len() {
+        if data[i] != 0xFF { i += 1; continue; }
+        let ff_start = i;
+        while i < data.len() && data[i] == 0xFF { i += 1; }
+        let next = *data.get(i).ok_or("truncated entropy scan")?;
+        if next == 0x00 || (0xD0..=0xD7).contains(&next) {
+            i += 1; // بايت محشو 0xFF 0x00 أو علامة RST0..=RST7 داخل المسح
+            continue;
+        }
+        return Ok(ff_start);
+    }
+    Err("missing marker after SOS")
 }
 
-let sample = [0xFF, 0xE1, 0x00, 0x05, b'G', b'P', b'S']; // مقطع APP1/EXIF بطول 5 بايت
-assert_eq!(next_jpeg_segment(&sample, 0), Ok((0xE1, 7)));
-println!("parsed JPEG marker 0x{:02X} ending at {}", 0xE1, 7);
-// parsed JPEG marker 0xE1 ending at 7
+// مسح يتضمن حشو 0xFF 0x00 وعلامة RST0 (0xFF 0xD0) ثم بايت حشو 0xFF قبل EOI
+let scan = [0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xFF, 0xD9];
+assert_eq!(scan_jpeg_entropy(&scan, 0), Ok(7));
+println!("JPEG SOS entropy scan ends before EOI at byte {}", 7);
+// JPEG SOS entropy scan ends before EOI at byte 7
 ```
 
 ---
@@ -339,7 +357,7 @@ println!(
 ## تحدي
 
 1. اكتب نوعًا مقيدًا `PageLimit` (Newtype فوق `usize`) يرفض القيمة `0` ويحصر القيمة القصوى بـ `50` لمنع تسريب جميع المستخدمين (`Unbounded Pagination`).
-2. طبّق ثابت تجريد `EXIF` الذي تعلّمته أعلاه في دالة `strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str>` تتحقق من بادئة `SOI` (`0xFF 0xD8`)، وتمرّ على مقاطع `0xFF <marker> <len: u16 BE>` فتسقط مقاطع `APP1/EXIF` (`0xE1`) وتحافظ على بقية المقاطع حتى `EOI` (`0xFF 0xD9`)، مع رفض أي طول فاسد أو بايتات زائدة بعد `EOI`.
+2. طبّق مجرّد `strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str>` يتعامل مع بنية `JPEG` الحقيقية: يتحقق من `SOI` (`0xFF 0xD8`)، ويتجاوز بايتات الحشو `0xFF` قبل العلامات، ويدعم العلامات المستقلة (`TEM` `0x01` و`RST0..=RST7` `0xD0..=0xD7`)، ويمرّ على بيانات المسح بعد `SOS` (`0xFF 0xDA`) مع دعم حشو `0xFF 0x00` وعلامات `RST0..=RST7`، ويسقط مقاطع `APP1/EXIF` (`0xE1`) مع الحفاظ على بقية المقاطع حتى `EOI` (`0xFF 0xD9`) ورفض أي تلف أو بايتات زائدة بعد `EOI`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -363,35 +381,73 @@ println!("PageLimit verified");
 // PageLimit verified
 ```
 
-2) تجريد مقاطع `APP1/EXIF` (`0xE1`) مع رفض التلف والبايتات الزائدة بعد `EOI` (`0xFF 0xD9`):
+2) تجريد مقاطع `APP1/EXIF` (`0xE1`) مع دعم العلامات المستقلة وبيانات المسح `SOS` (`0xFF 0x00` و`RST0..=RST7`) وبايتات الحشو `0xFF` قبل `EOI`:
 
 ```rust
+fn scan_entropy_data(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
+    while i < data.len() {
+        if data[i] != 0xFF { i += 1; continue; }
+        let ff_start = i;
+        while i < data.len() && data[i] == 0xFF { i += 1; }
+        let next = *data.get(i).ok_or("truncated scan data")?;
+        if next == 0x00 || (0xD0..=0xD7).contains(&next) { i += 1; continue; }
+        return Ok(ff_start);
+    }
+    Err("missing marker after SOS")
+}
+
 fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
-    let (mut out, mut pos) = (vec![0xFF, 0xD8], 2);
-    while pos + 2 <= data.len() {
+    let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
+    while pos < data.len() {
+        let start = pos;
         if data[pos] != 0xFF { return Err("corrupt marker"); }
-        let marker = data[pos + 1];
+        while pos < data.len() && data[pos] == 0xFF { pos += 1; }
+        let marker = *data.get(pos).ok_or("truncated marker")?;
+        pos += 1;
+        if marker == 0x00 || marker == 0xD8 { return Err("invalid marker"); }
         if marker == 0xD9 {
-            if pos + 2 != data.len() { return Err("trailing bytes after EOI"); }
-            out.extend_from_slice(&[0xFF, 0xD9]);
+            if pos != data.len() { return Err("trailing bytes after EOI"); }
+            out.extend_from_slice(&data[start..pos]);
             return Ok(out);
         }
-        if pos + 4 > data.len() { return Err("truncated segment"); }
-        let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
-        if len < 2 || pos + 2 + len > data.len() { return Err("corrupt segment length"); }
-        let end = pos + 2 + len;
-        if marker != 0xE1 { out.extend_from_slice(&data[pos..end]); }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            out.extend_from_slice(&data[start..pos]);
+            continue;
+        }
+        if pos + 2 > data.len() { return Err("truncated segment"); }
+        let len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
+        let end = pos.checked_add(len).ok_or("length overflow")?;
+        if len < 2 || end > data.len() { return Err("corrupt segment length"); }
+        if marker == 0xDA {
+            let next_pos = scan_entropy_data(data, end)?;
+            out.extend_from_slice(&data[start..next_pos]);
+            pos = next_pos;
+            continue;
+        }
+        if marker != 0xE1 { out.extend_from_slice(&data[start..end]); }
         pos = end;
     }
     Err("missing EOI")
 }
 
-let jpeg = [0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x05, b'G', b'P', b'S', 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9];
-assert_eq!(strip_jpeg_app1_segments(&jpeg).unwrap(), [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9]);
+let real_jpeg = [
+    0xFF, 0xD8,
+    0xFF, 0xE1, 0x00, 0x0A, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P',
+    0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
+    0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
+    0xFF, 0xFF, 0xD9,
+];
+let stripped = strip_jpeg_app1_segments(&real_jpeg).unwrap();
+assert_eq!(stripped, [
+    0xFF, 0xD8,
+    0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
+    0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
+    0xFF, 0xFF, 0xD9,
+]);
 assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
-println!("EXIF APP1 stripper verified");
-// EXIF APP1 stripper verified
+println!("EXIF APP1 stripper with SOS & RST verified");
+// EXIF APP1 stripper with SOS & RST verified
 ```
 
 </details>
