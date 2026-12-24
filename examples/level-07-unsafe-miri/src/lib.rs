@@ -23,6 +23,7 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::{Cell, UnsafeCell};
 use std::ffi::{CStr, c_char, c_int};
+use std::fmt;
 use std::marker::{PhantomData, PhantomPinned};
 use std::mem::{self, ManuallyDrop, MaybeUninit};
 use std::ops::{Deref, DerefMut};
@@ -447,7 +448,8 @@ pub unsafe extern "C" fn ffi_guarded_div(
 /// (`addr` و `with_addr` و `map_addr`) لتخزين بتّات وصفية داخل البتّات الدنيا لمؤشر محاذٍ
 /// دون أي تحويل ذهابًا وإيابًا عبر `as usize as *const T`.
 ///
-/// يتطلب أن تكون محاذاة `T` مساوية لـ `2` على الأقل (`align_of::<T>() >= 2`).
+/// يتطلب أن تكون محاذاة `T` مساوية لـ `2` على الأقل (`align_of::<T>() >= 2`)؛ ويُفرض هذا الشرط
+/// في وقت الترجمة عبر `const { assert!(...) }`.
 ///
 /// ```
 /// use level_07_unsafe_miri::TaggedPtr;
@@ -466,10 +468,43 @@ pub unsafe extern "C" fn ffi_guarded_div(
 /// // SAFETY: `node` لا يزال حيًا والمؤشر يحتفظ بنفس الـ Provenance الأصلي.
 /// assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE);
 /// ```
+///
+/// محاولة استخدام نوع بمحاذاة `1` بايت (مثل `u8`) تُرفض في وقت الترجمة:
+///
+/// ```compile_fail
+/// use level_07_unsafe_miri::TaggedPtr;
+///
+/// let byte: u8 = 1;
+/// let _ = TaggedPtr::from_ref(&byte, 0);
+/// ```
 #[derive(Debug)]
 pub struct TaggedPtr<T> {
     ptr: NonNull<T>,
 }
+
+/// أخطاء بناء أو إعادة وسم [`TaggedPtr`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaggedPtrError {
+    /// قيمة الوسم تتجاوز بتّات المحاذاة المتاحة (`TaggedPtr::<T>::tag_mask()`).
+    TagOverflow,
+    /// عنوان المؤشر غير محاذٍ لمحاذاة النوع `T`.
+    UnalignedPointer,
+}
+
+impl fmt::Display for TaggedPtrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TagOverflow => {
+                write!(f, "قيمة الوسم تتجاوز بتّات المحاذاة المتاحة للنوع")
+            }
+            Self::UnalignedPointer => {
+                write!(f, "عنوان المؤشر غير محاذٍ لمحاذاة النوع المطلوبة")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TaggedPtrError {}
 
 impl<T> Copy for TaggedPtr<T> {}
 
@@ -489,39 +524,83 @@ impl<T> Eq for TaggedPtr<T> {}
 
 impl<T> TaggedPtr<T> {
     /// القناع البتّي المتاح لبتّات الوسم في البتّات الدنيا لمؤشر محاذٍ للنوع `T`.
+    ///
+    /// يفشل في وقت الترجمة إذا كانت `align_of::<T>() < 2`.
     pub const fn tag_mask() -> usize {
+        const {
+            assert!(
+                mem::align_of::<T>() >= 2,
+                "TaggedPtr requires align_of::<T>() >= 2"
+            );
+        }
         mem::align_of::<T>() - 1
+    }
+
+    /// بناء مؤشر موسوم من [`NonNull<T>`] محاذٍ ووسم يقع ضمن [`Self::tag_mask`] دون ذعر.
+    ///
+    /// يعيد [`TaggedPtrError::TagOverflow`] إذا تجاوز `tag` القناع المتاح،
+    /// أو [`TaggedPtrError::UnalignedPointer`] إذا لم يكن عنوان `target` محاذيًا لمحاذاة `T`.
+    /// يفشل في وقت الترجمة إذا كانت `align_of::<T>() < 2`.
+    pub fn try_new(target: NonNull<T>, tag: usize) -> Result<Self, TaggedPtrError> {
+        const {
+            assert!(
+                mem::align_of::<T>() >= 2,
+                "TaggedPtr requires align_of::<T>() >= 2"
+            );
+        }
+        let mask = Self::tag_mask();
+        if tag > mask {
+            return Err(TaggedPtrError::TagOverflow);
+        }
+        let raw = target.as_ptr();
+        if raw.addr() & mask != 0 {
+            return Err(TaggedPtrError::UnalignedPointer);
+        }
+        let tagged = raw.map_addr(|addr| addr | tag);
+        // SAFETY: `target` غير صفري ومحاذٍ (`addr != 0` وبتّاته الدنيا أصفار)،
+        // لذا فإن `addr | tag` يحتفظ ببتّات عليا غير صفرية ولا يمكن أن يكون `null`.
+        let ptr = unsafe { NonNull::new_unchecked(tagged) };
+        Ok(Self { ptr })
     }
 
     /// بناء مؤشر موسوم من [`NonNull<T>`] محاذٍ ووسم يقع ضمن [`Self::tag_mask`].
     ///
     /// # Panics
-    /// يطلق ذعرًا إذا كانت محاذاة `T` أقل من `2`، أو إذا تجاوز `tag` القناع المتاح،
-    /// أو إذا لم يكن عنوان `target` محاذيًا لمحاذاة `T`.
+    /// يطلق ذعرًا إذا تجاوز `tag` القناع المتاح، أو إذا لم يكن عنوان `target` محاذيًا لمحاذاة `T`.
+    /// (أما محاذاة `T < 2` فتُرفض في وقت الترجمة).
     pub fn new(target: NonNull<T>, tag: usize) -> Self {
-        let align = mem::align_of::<T>();
-        assert!(align >= 2, "TaggedPtr requires align_of::<T>() >= 2");
-        let mask = Self::tag_mask();
-        assert!(
-            tag <= mask,
-            "tag ({tag:#x}) exceeds available alignment bits ({mask:#x})"
-        );
-        let raw = target.as_ptr();
-        assert_eq!(
-            raw.addr() & mask,
-            0,
-            "target pointer must be aligned to {align} bytes"
-        );
-        let tagged = raw.map_addr(|addr| addr | tag);
-        // SAFETY: `target` غير صفري ومحاذٍ (`addr != 0` وبتّاته الدنيا أصفار)،
-        // لذا فإن `addr | tag` يحتفظ ببتّات عليا غير صفرية ولا يمكن أن يكون `null`.
-        let ptr = unsafe { NonNull::new_unchecked(tagged) };
-        Self { ptr }
+        Self::try_new(target, tag).unwrap_or_else(|err| match err {
+            TaggedPtrError::TagOverflow => panic!(
+                "tag ({tag:#x}) exceeds available alignment bits ({:#x})",
+                Self::tag_mask()
+            ),
+            TaggedPtrError::UnalignedPointer => panic!(
+                "target pointer must be aligned to {} bytes",
+                mem::align_of::<T>()
+            ),
+        })
+    }
+
+    /// بناء مؤشر موسوم مباشرةً من مرجع مشترك `&T` محاذٍ دون ذعر.
+    pub fn try_from_ref(target: &T, tag: usize) -> Result<Self, TaggedPtrError> {
+        Self::try_new(NonNull::from(target), tag)
     }
 
     /// بناء مؤشر موسوم مباشرةً من مرجع مشترك `&T` محاذٍ.
+    ///
+    /// # Panics
+    /// يطلق ذعرًا إذا تجاوز `tag` القناع [`Self::tag_mask`].
     pub fn from_ref(target: &T, tag: usize) -> Self {
-        Self::new(NonNull::from(target), tag)
+        Self::try_from_ref(target, tag).unwrap_or_else(|err| match err {
+            TaggedPtrError::TagOverflow => panic!(
+                "tag ({tag:#x}) exceeds available alignment bits ({:#x})",
+                Self::tag_mask()
+            ),
+            TaggedPtrError::UnalignedPointer => panic!(
+                "target pointer must be aligned to {} bytes",
+                mem::align_of::<T>()
+            ),
+        })
     }
 
     /// استخراج بتّات الوسم دون كشف Provenance (عبر `ptr::addr`).
@@ -529,23 +608,34 @@ impl<T> TaggedPtr<T> {
         self.ptr.as_ptr().addr() & Self::tag_mask()
     }
 
-    /// تحديث بتّات الوسم مع الحفاظ الكامل على Provenance الأصلي عبر `with_addr`.
+    /// تحديث بتّات الوسم دون ذعر مع الحفاظ الكامل على Provenance الأصلي عبر `with_addr`.
     ///
-    /// # Panics
-    /// يطلق ذعرًا إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
-    pub fn with_tag(self, new_tag: usize) -> Self {
+    /// يعيد [`TaggedPtrError::TagOverflow`] إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
+    pub fn try_with_tag(self, new_tag: usize) -> Result<Self, TaggedPtrError> {
         let mask = Self::tag_mask();
-        assert!(
-            new_tag <= mask,
-            "tag ({new_tag:#x}) exceeds available alignment bits ({mask:#x})"
-        );
+        if new_tag > mask {
+            return Err(TaggedPtrError::TagOverflow);
+        }
         let raw = self.ptr.as_ptr();
         let base_addr = raw.addr() & !mask;
         let updated = raw.with_addr(base_addr | new_tag);
         // SAFETY: العنوان الأساسي `base_addr` غير صفري (مشتق من `NonNull<T>` محاذٍ)،
         // وبالتالي `base_addr | new_tag` غير صفري دائمًا.
         let ptr = unsafe { NonNull::new_unchecked(updated) };
-        Self { ptr }
+        Ok(Self { ptr })
+    }
+
+    /// تحديث بتّات الوسم مع الحفاظ الكامل على Provenance الأصلي عبر `with_addr`.
+    ///
+    /// # Panics
+    /// يطلق ذعرًا إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
+    pub fn with_tag(self, new_tag: usize) -> Self {
+        self.try_with_tag(new_tag).unwrap_or_else(|_| {
+            panic!(
+                "tag ({new_tag:#x}) exceeds available alignment bits ({:#x})",
+                Self::tag_mask()
+            )
+        })
     }
 
     /// إزالة بتّات الوسم وإرجاع المؤشر الخام الأصلي مع الحفاظ على Provenance عبر `map_addr`.
@@ -557,8 +647,12 @@ impl<T> TaggedPtr<T> {
     /// فك الإشارة إلى القيمة المستهدفة بعد تصفير بتّات الوسم.
     ///
     /// # Safety
-    /// يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال مدة `'a`،
-    /// دون وجود أي مرجع `&mut T` نشط يتداخل معه.
+    /// - يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال مدة الصلاحية `'a`،
+    ///   دون وجود أي مرجع `&mut T` نشط يتداخل معه.
+    /// - **تحذير مدة الصلاحية غير المقيدة (`Unbounded Lifetime`):** المعامل `'a` غير مرتبط بأي
+    ///   مرجع مُدخل، لذا يسمح المترجم للمستدعي باختيار أي مدة صلاحية بما فيها `'static`.
+    ///   تقع على المستدعي مسؤولية تقييد `'a` بعمر الكائن الفعلي (أو ربطها بمرجع مالك)
+    ///   وإلا نتج مرجع معلّق (Use-After-Free) وسلوك غير معرّف (UB).
     pub unsafe fn as_ref<'a>(self) -> &'a T {
         // SAFETY: يعيد `untagged_ptr` العنوان المحاذى الأصلي مع كامل الـ Provenance؛
         // ويضمن المستدعي استيفاء شروط العمر وعدم الترادف الموثّقة في `# Safety`.
@@ -781,9 +875,10 @@ pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 /// هيكل ذاتي الإشارة مثبَّت داخل [`Pin<Rc<Self>>`] عبر [`PhantomPinned`] و [`UnsafeCell`] و [`Cell`]
 /// لتوضيح علاقة التثبيت (`Pin`) بقواعد الترادف (`Stacked/Tree Borrows`) تحت Miri.
 ///
-/// يحمل `ptr` مؤشّرًا خامًا داخل [`Cell<Option<NonNull<u8>>>`] إلى داخل المصفوفة المضمَّنة `buf`
+/// يحمل `ptr` مؤشّرًا خامًا داخل [`Cell<NonNull<u8>>`] إلى داخل المصفوفة المضمَّنة `buf`
 /// نفسها؛ ويمنع `PhantomPinned` (`!Unpin`) فك التثبيت عبر `Pin::into_inner`، بينما يُبقي
-/// `UnsafeCell` صلاحية القراءة عبر `ptr` سليمة عند استدعاء [`Self::as_bytes`]`(Pin<&Self>)`.
+/// `UnsafeCell` صلاحية القراءة عبر `ptr` سليمة عند استدعاء [`Self::as_bytes`]`(Pin<&Self>)`
+/// دون أي تفرّع `Option` أو `.expect()` في مسار القراءة.
 ///
 /// # سلامة الترادف (لماذا `Pin<Rc<Self>>` بدلًا من `Self` أو `Pin<Box<Self>>`؟)
 /// نُعيد **`Pin<Rc<Self>>`** مهيَّأً بالكامل من [`Self::new`] لأنه يمنع الوصول الحصري القابل للتعديل
@@ -805,15 +900,16 @@ pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 pub struct PinnedSelfRef {
     buf: UnsafeCell<[u8; 32]>,
     len: usize,
-    ptr: Cell<Option<NonNull<u8>>>,
+    ptr: Cell<NonNull<u8>>,
     _pin: PhantomPinned,
 }
 
 impl PinnedSelfRef {
     /// إنشاء هيكل ذاتي الإشارة مثبَّت ومهيَّأ بالكامل داخل [`Pin<Rc<Self>>`].
     ///
-    /// تُخصَّص الذاكرة عبر [`Rc::pin`] ثم يُضبط المؤشّر الذاتي `ptr` عبر `Pin<&Self>`
-    /// و [`Cell::set`] دون أي كتلة `unsafe` ودون إنشاء `&mut Self` أبدًا.
+    /// تُخصَّص الذاكرة عبر [`Rc::pin`] بمؤشر مبدئي [`NonNull::dangling`] ثم يُضبط المؤشّر الذاتي
+    /// `ptr` عبر `Pin<&Self>` و [`Cell::set`] باستخدام `NonNull::from(&shared.buf).cast::<u8>()`
+    /// دون أي كتلة `unsafe` ودون إنشاء `&mut Self` أبدًا.
     pub fn new(input: &[u8]) -> Pin<Rc<Self>> {
         let mut buf = [0u8; 32];
         let len = input.len().min(buf.len());
@@ -821,25 +917,22 @@ impl PinnedSelfRef {
         let pinned = Rc::pin(Self {
             buf: UnsafeCell::new(buf),
             len,
-            ptr: Cell::new(None),
+            ptr: Cell::new(NonNull::dangling()),
             _pin: PhantomPinned,
         });
         let shared: Pin<&Self> = pinned.as_ref();
-        shared.ptr.set(NonNull::new(shared.buf.get().cast::<u8>()));
+        shared.ptr.set(NonNull::from(&shared.buf).cast::<u8>());
         pinned
     }
 
-    /// قراءة البايتات عبر المؤشّر الذاتي المثبَّت.
+    /// قراءة البايتات عبر المؤشّر الذاتي المثبَّت مباشرةً دون تفرّع `Option`.
     pub fn as_bytes(self: Pin<&Self>) -> &[u8] {
-        let ptr = self
-            .ptr
-            .get()
-            .expect("PinnedSelfRef::new always initializes ptr");
         // SAFETY: `self` مثبّت داخل `Pin<Rc<Self>>` ولم يُنقل منذ `new()`، ويستحيل على أي
         // مستدعٍ آمن إنشاء `&mut Self` أو `Pin<&mut Self>` لأن `Rc` لا يطبّق `DerefMut`
-        // و `Self: !Unpin`. والمؤشّر مشتق من `UnsafeCell::get()` عبر `Pin<&Self>` دون إعادة
-        // وسم `Unique`، ويغطي `self.len <= 32` بايت مهيأة وصالحة للقراءة المشتركة طوال عمر `self`.
-        unsafe { slice::from_raw_parts(ptr.as_ptr(), self.len) }
+        // و `Self: !Unpin`. والمؤشّر `self.ptr` مهيَّأ دائمًا في `new()` عبر
+        // `NonNull::from(&shared.buf).cast::<u8>()` دون إعادة وسم `Unique`،
+        // ويغطي `self.len <= 32` بايت مهيأة وصالحة للقراءة المشتركة طوال عمر `self`.
+        unsafe { slice::from_raw_parts(self.ptr.get().as_ptr(), self.len) }
     }
 }
 
@@ -1222,10 +1315,58 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "align_of::<T>() >= 2")]
-    fn tagged_ptr_rejects_alignment_one_types() {
-        let byte: u8 = 1;
-        let _ = TaggedPtr::from_ref(&byte, 0);
+    fn tagged_ptr_fallible_apis_handle_valid_tags_overflow_and_unaligned_pointers() {
+        let value: u64 = 0x1234_5678_9ABC_DEF0;
+        let max_tag = TaggedPtr::<u64>::tag_mask();
+
+        // `try_new` و `try_from_ref` مع وسوم صالحة (0 والحد الأقصى للقناع).
+        let p0 = TaggedPtr::try_new(NonNull::from(&value), 0).expect("tag 0 is valid");
+        assert_eq!(p0.tag(), 0);
+        // SAFETY: `value` حيّ ولا توجد مراجع `&mut` متداخلة.
+        assert_eq!(unsafe { *p0.as_ref() }, value);
+
+        let p_max = TaggedPtr::try_from_ref(&value, max_tag).expect("max tag is valid");
+        assert_eq!(p_max.tag(), max_tag);
+        // SAFETY: `value` حيّ والمؤشر يحتفظ بالـ Provenance الأصلي.
+        assert_eq!(unsafe { *p_max.as_ref() }, value);
+
+        // `try_with_tag` مع وسم صالح ووسم متجاوز.
+        let p_updated = p_max.try_with_tag(0b010).expect("valid replacement tag");
+        assert_eq!(p_updated.tag(), 0b010);
+        // SAFETY: `value` لا يزال حيًّا.
+        assert_eq!(unsafe { *p_updated.as_ref() }, value);
+
+        assert_eq!(
+            p_updated.try_with_tag(max_tag + 1),
+            Err(TaggedPtrError::TagOverflow)
+        );
+        assert_eq!(
+            TaggedPtr::try_from_ref(&value, max_tag + 1),
+            Err(TaggedPtrError::TagOverflow)
+        );
+        assert_eq!(
+            TaggedPtr::try_new(NonNull::from(&value), max_tag + 1),
+            Err(TaggedPtrError::TagOverflow)
+        );
+
+        // `try_new` يرفض المؤشر غير المحاذى بخطأ `UnalignedPointer` دون UB.
+        let buf = [0u64; 2];
+        let unaligned_raw = NonNull::from(&buf)
+            .cast::<u8>()
+            .as_ptr()
+            .wrapping_add(1)
+            .cast::<u64>();
+        let unaligned = NonNull::new(unaligned_raw).expect("offset pointer within buf is non-null");
+        assert_eq!(
+            TaggedPtr::try_new(unaligned, 0),
+            Err(TaggedPtrError::UnalignedPointer)
+        );
+
+        // التحقق من `Display` و `std::error::Error` لـ `TaggedPtrError`.
+        let overflow_err: &dyn std::error::Error = &TaggedPtrError::TagOverflow;
+        let unaligned_err: &dyn std::error::Error = &TaggedPtrError::UnalignedPointer;
+        assert!(!overflow_err.to_string().is_empty());
+        assert!(!unaligned_err.to_string().is_empty());
     }
 
     #[test]
