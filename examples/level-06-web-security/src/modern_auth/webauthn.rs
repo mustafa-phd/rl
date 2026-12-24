@@ -142,6 +142,7 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
 /// let _forged = StoredPasskey {
 ///     owner_user_id: 7,
 ///     public_key: [0u8; 32],
+///     verifying_key: todo!(),
 ///     last_sign_count: 0,
 ///     is_synced_passkey: false,
 ///     frozen: false,

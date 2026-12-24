@@ -95,10 +95,13 @@ pub fn double_via_safe_extern_c(x: c_int) -> c_int {
 mod tests {
     use super::*;
 
+    fn parsed_edition2024_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("edition2024.rs"))
+    }
+
     #[test]
     fn swap_with_raw_ptrs_exchanges_values() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("edition2024.rs"))
-            .expect("edition2024.rs must parse cleanly");
+        let ast = parsed_edition2024_source();
         ast.assert_newtype_private("src/edition2024.rs", "PackedU64")
             .expect("حارس خصوصية الحقل الداخلي في PackedU64");
 
@@ -139,7 +142,7 @@ mod tests {
         assert_eq!(final_total, 42);
 
         // فحص ثوابت المصدر: اشتراط `&raw mut` (أو `addr_of_mut!`) مع `write_unaligned` و `&raw const` (أو `addr_of!`) مع `read_unaligned`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("edition2024.rs"));
+        let parsed = parsed_edition2024_source();
         let body = parsed
             .fn_body("increment_via_raw_mut")
             .expect("يجب أن تبقى الدالة increment_via_raw_mut معرّفة في edition2024.rs");

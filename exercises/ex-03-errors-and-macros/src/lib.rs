@@ -407,6 +407,10 @@ mod tests {
 
     use rl_test_utils::assert_send_sync_static;
 
+    fn parsed_lib_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("lib.rs"))
+    }
+
     // ------------------------------------------------------------------------
     // اختبارات التمرين 1: هندسة الأخطاء
     // ------------------------------------------------------------------------
@@ -472,8 +476,7 @@ mod tests {
         assert_send_sync_static::<cli_framing::ConfigLoadError>();
 
         // حارس بنيوي: التحقق من بقاء #[non_exhaustive] على تعدادات الأخطاء والتكوين
-        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
-            .expect("lib.rs must parse cleanly");
+        let lib_ast = parsed_lib_source();
         lib_ast
             .assert_non_exhaustive("src/lib.rs", &["RetryBudgetError", "HealthProbe"])
             .expect("حارس #[non_exhaustive] في src/lib.rs");
@@ -946,8 +949,7 @@ mod tests {
         assert_send_sync_static::<tenant_registry::TenantId>();
 
         // حارس بنيوي: تغيير struct TenantId(String) إلى struct TenantId(pub String) يجب أن يفشل الاختبار
-        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
-            .expect("lib.rs must parse cleanly");
+        let lib_ast = parsed_lib_source();
         lib_ast
             .assert_newtype_private("src/lib.rs", "TenantId")
             .expect("حارس خصوصية الحقل الداخلي في TenantId");
@@ -1081,8 +1083,7 @@ mod tests {
 
     #[test]
     fn probe_severity_handles_known_and_fallback_variants() {
-        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
-            .expect("lib.rs must parse cleanly");
+        let lib_ast = parsed_lib_source();
         lib_ast
             .assert_non_exhaustive("src/lib.rs", &["HealthProbe", "RetryBudgetError"])
             .expect("حارس #[non_exhaustive] على HealthProbe و RetryBudgetError");
