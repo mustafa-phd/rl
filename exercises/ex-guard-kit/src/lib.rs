@@ -37,7 +37,8 @@ pub use ast::{FnBody, ImplQuery, ParsedBlock, ParsedSource};
 pub use contract::{DrillContract, assert_guard_rejects_bypasses};
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use safety::{
-    SafetyAuditFinding, audit_safety_comments_for_parsed, check_safety_comments_for_parsed,
+    SafetyAuditFinding, audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
+    check_safety_comments_cfg_agnostic, check_safety_comments_for_parsed,
     check_safety_comments_for_unsafe_blocks,
 };
 pub use streaming::{

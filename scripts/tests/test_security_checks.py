@@ -5265,18 +5265,25 @@ class TestExGuardAuditContractAndInlineCfgTestRegression(unittest.TestCase):
             self.assertEqual(payload["schema_version"], 1)
             self.assertEqual(payload["files_audited"], 1)
             findings = payload["findings"]
-            self.assertEqual(len(findings), 2, findings)
+            self.assertEqual(len(findings), 3, findings)
             self.assertEqual(findings[0]["file"], "examples/demo-inline/src/lib.rs")
-            self.assertEqual(findings[0]["line"], 10)
+            self.assertEqual(findings[0]["line"], 4)
             self.assertEqual(findings[0]["kind"], "missing_safety_comment")
             self.assertEqual(findings[1]["file"], "examples/demo-inline/src/lib.rs")
-            self.assertEqual(findings[1]["line"], 13)
-            self.assertEqual(findings[1]["kind"], "unsealed_verifier_trait")
-            self.assertEqual(findings[1]["item_name"], "FakeVerifier")
+            self.assertEqual(findings[1]["line"], 10)
+            self.assertEqual(findings[1]["kind"], "missing_safety_comment")
+            self.assertEqual(findings[2]["file"], "examples/demo-inline/src/lib.rs")
+            self.assertEqual(findings[2]["line"], 13)
+            self.assertEqual(findings[2]["kind"], "unsealed_verifier_trait")
+            self.assertEqual(findings[2]["item_name"], "FakeVerifier")
 
             # 2) End-to-end verify_unsafe_code_governance and verify_verifier_sealing_and_secret_derives
             safety_errors: list[str] = []
             verify_course.verify_unsafe_code_governance(root, safety_errors)
+            self.assertTrue(
+                any("examples/demo-inline/src/lib.rs:4" in e and "// SAFETY:" in e for e in safety_errors),
+                safety_errors,
+            )
             self.assertTrue(
                 any("examples/demo-inline/src/lib.rs:10" in e and "// SAFETY:" in e for e in safety_errors),
                 safety_errors,
@@ -5287,6 +5294,26 @@ class TestExGuardAuditContractAndInlineCfgTestRegression(unittest.TestCase):
             self.assertEqual(len(verifier_errors), 1, verifier_errors)
             self.assertIn("examples/demo-inline/src/lib.rs:13", verifier_errors[0])
             self.assertIn("FakeVerifier", verifier_errors[0])
+
+            # 3) Documented #[cfg(test)] and production unsafe passes ex-guard-audit safety mode
+            bad_rs.write_text(
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    pub fn test_only(p: *const u8) -> u8 {\n"
+                "        // SAFETY: test pointer is valid and aligned.\n"
+                "        unsafe { *p }\n"
+                "    }\n"
+                "}\n"
+                "\n"
+                "pub unsafe fn prod_documented(p: *const u8) -> u8 {\n"
+                "    // SAFETY: caller upholds pointer validity.\n"
+                "    unsafe { *p }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            clean_payload = verify_course.run_ex_guard_audit(root, [bad_rs], mode="safety")
+            self.assertEqual(clean_payload["schema_version"], 1)
+            self.assertEqual(clean_payload["findings"], [])
 
     def test_verify_course_shim_is_thin_and_drops_duplicated_python_scanners(self) -> None:
         shim_path = pathlib.Path(__file__).resolve().parents[1] / "verify_course.py"

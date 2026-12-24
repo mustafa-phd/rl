@@ -1829,24 +1829,40 @@ def verify_lesson_code_block_governance(
             ):
                 if "unsafe" in block.body:
                     for finding in audit_rust_snippet_safety(repo_root, block.body):
+                        inner_line = finding.get("line", 1)
                         if finding.get("kind") == "missing_safety_comment":
-                            inner_line = finding.get("line", 1)
                             errors.append(
                                 f"{rel}:{block.line_no} (block line {inner_line}): "
                                 "lesson-governance lint: conceptual `no_std` positive Rust block "
                                 "contains `unsafe {` without a preceding '// SAFETY:' comment"
+                            )
+                        else:
+                            kind = finding.get("kind", "audit_error")
+                            detail = finding.get("detail", "audit error")
+                            errors.append(
+                                f"{rel}:{block.line_no} (block line {inner_line}): "
+                                "lesson-governance lint: conceptual `no_std` positive Rust block "
+                                f"failed safety audit ({kind}: {detail})"
                             )
             continue
 
         if expectation in ("positive", "positive_norun"):
             if "unsafe" in block.body:
                 for finding in audit_rust_snippet_safety(repo_root, block.body):
+                    inner_line = finding.get("line", 1)
                     if finding.get("kind") == "missing_safety_comment":
-                        inner_line = finding.get("line", 1)
                         errors.append(
                             f"{rel}:{block.line_no} (block line {inner_line}): "
                             "lesson-governance lint: compiled positive Rust block contains "
                             "`unsafe {` without a preceding '// SAFETY:' comment"
+                        )
+                    else:
+                        kind = finding.get("kind", "audit_error")
+                        detail = finding.get("detail", "audit error")
+                        errors.append(
+                            f"{rel}:{block.line_no} (block line {inner_line}): "
+                            "lesson-governance lint: compiled positive Rust block "
+                            f"failed safety audit ({kind}: {detail})"
                         )
 
         if expectation == "compile_fail":

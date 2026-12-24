@@ -133,6 +133,21 @@ impl<'a> ActorAuth<'a> {
 }
 
 /// بيانات الفاعل المصادَق عليه في بوابة الطلبات (بحقول خاصة وموصلات للقراءة فقط لمنع التزوير الخارجي).
+///
+/// محاولة بناء حقول `ActorContext` مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::auth_access::Role;
+/// use ex_06_web_security::milestone::{ActorAuth, ActorContext, TenantId, UserId};
+///
+/// fn forge() -> ActorContext<'static> {
+///     ActorContext {
+///         tenant_id: TenantId::new(10),
+///         user_id: UserId::new(42),
+///         role: Role::Admin,
+///         auth: ActorAuth::PendingMfa,
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct ActorContext<'a> {
     tenant_id: TenantId,
@@ -142,6 +157,45 @@ pub struct ActorContext<'a> {
 }
 
 impl<'a> ActorContext<'a> {
+    /// ينشئ سياق فاعل موثَّق بـ `MFA` داخل حدود الحزمة عبر رمز السلطة المختوم [`AuthSession<MfaVerified>`].
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "مُنشئ داخل حدود الحزمة يُستخدم في اختبارات وتكامل البوابة"
+        )
+    )]
+    pub(crate) const fn verified(
+        tenant_id: TenantId,
+        user_id: UserId,
+        role: Role,
+        session: &'a AuthSession<MfaVerified>,
+    ) -> Self {
+        Self {
+            tenant_id,
+            user_id,
+            role,
+            auth: ActorAuth::Verified(session),
+        }
+    }
+
+    /// ينشئ سياق فاعل مصادَق عليه أوليًا داخل حدود الحزمة ولم يجتز `MFA` بعد ([`ActorAuth::PendingMfa`]).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "مُنشئ داخل حدود الحزمة يُستخدم في اختبارات وتكامل البوابة"
+        )
+    )]
+    pub(crate) const fn pending_mfa(tenant_id: TenantId, user_id: UserId, role: Role) -> Self {
+        Self {
+            tenant_id,
+            user_id,
+            role,
+            auth: ActorAuth::PendingMfa,
+        }
+    }
+
     /// يعيد معرّف المستأجر للفاعل للقراءة فقط.
     pub const fn tenant_id(&self) -> TenantId {
         self.tenant_id
@@ -350,12 +404,12 @@ mod tests {
             sec_fetch_site: Some("same-origin"),
             sec_fetch_mode: Some("cors"),
             origin: Some("https://app.example.com"),
-            actor: Some(ActorContext {
-                tenant_id: TenantId::new(10),
-                user_id: UserId::new(42),
-                role: Role::Member,
-                auth: ActorAuth::Verified(mfa_session),
-            }),
+            actor: Some(ActorContext::verified(
+                TenantId::new(10),
+                UserId::new(42),
+                Role::Member,
+                mfa_session,
+            )),
             target_resource: Some(ResourceTarget {
                 tenant_id: TenantId::new(10),
                 owner_id: UserId::new(42),
@@ -398,10 +452,11 @@ mod tests {
 
         // غياب MFA يُرفض قبل التفويض
         let mut no_mfa = req;
-        no_mfa.actor = Some(ActorContext {
-            auth: ActorAuth::PendingMfa,
-            ..req.actor.unwrap()
-        });
+        no_mfa.actor = Some(ActorContext::pending_mfa(
+            TenantId::new(10),
+            UserId::new(42),
+            Role::Member,
+        ));
         assert_eq!(
             evaluate_gateway(&no_mfa, &policy),
             Err(GatewayRejection::MfaRequired)
@@ -409,12 +464,12 @@ mod tests {
 
         // التجاوز العابر للمستأجرين (حتى من مشرف) يُخفى كـ 404 NotFound لمنع التعداد
         let mut cross_tenant_admin = req;
-        cross_tenant_admin.actor = Some(ActorContext {
-            tenant_id: TenantId::new(20),
-            user_id: UserId::new(1),
-            role: Role::Admin,
-            auth: ActorAuth::Verified(&mfa_session),
-        });
+        cross_tenant_admin.actor = Some(ActorContext::verified(
+            TenantId::new(20),
+            UserId::new(1),
+            Role::Admin,
+            &mfa_session,
+        ));
         assert_eq!(
             evaluate_gateway(&cross_tenant_admin, &policy),
             Err(GatewayRejection::NotFound)
@@ -422,12 +477,12 @@ mod tests {
 
         // عضو آخر داخل نفس المستأجر يُرفض بـ Forbidden (BOLA)
         let mut same_tenant_bola = req;
-        same_tenant_bola.actor = Some(ActorContext {
-            tenant_id: TenantId::new(10),
-            user_id: UserId::new(99),
-            role: Role::Member,
-            auth: ActorAuth::Verified(&mfa_session),
-        });
+        same_tenant_bola.actor = Some(ActorContext::verified(
+            TenantId::new(10),
+            UserId::new(99),
+            Role::Member,
+            &mfa_session,
+        ));
         assert_eq!(
             evaluate_gateway(&same_tenant_bola, &policy),
             Err(GatewayRejection::Forbidden)
@@ -510,12 +565,12 @@ mod tests {
         );
 
         let mut admin_ok = bypass_member;
-        admin_ok.actor = Some(ActorContext {
-            tenant_id: TenantId::new(10),
-            user_id: UserId::new(1),
-            role: Role::Admin,
-            auth: ActorAuth::Verified(&mfa_session),
-        });
+        admin_ok.actor = Some(ActorContext::verified(
+            TenantId::new(10),
+            UserId::new(1),
+            Role::Admin,
+            &mfa_session,
+        ));
         assert!(evaluate_gateway(&admin_ok, &policy).is_ok());
 
         // وصول غير مصادَق عليه أو لمشرف بلا MFA إلى /admin يُرفض بـ Forbidden
@@ -527,10 +582,11 @@ mod tests {
         );
 
         let mut admin_no_mfa = admin_ok;
-        admin_no_mfa.actor = Some(ActorContext {
-            auth: ActorAuth::PendingMfa,
-            ..admin_ok.actor.unwrap()
-        });
+        admin_no_mfa.actor = Some(ActorContext::pending_mfa(
+            TenantId::new(10),
+            UserId::new(1),
+            Role::Admin,
+        ));
         assert_eq!(
             evaluate_gateway(&admin_no_mfa, &policy),
             Err(GatewayRejection::Forbidden)

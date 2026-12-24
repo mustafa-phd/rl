@@ -33,8 +33,9 @@ use macros::{
     tokens_contain_lit_byte_str, tokens_contain_lit_str,
 };
 use taint::{
-    block_has_call_with_secret_arg, block_has_call_with_tainted_arg, event_is_short_circuit_method,
-    expr_targets_call, expr_targets_ident, has_short_circuit_on_secret_bindings,
+    block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
+    block_has_loop_ptr_call_with_tainted_arg, event_is_short_circuit_method, expr_targets_call,
+    expr_targets_ident, has_short_circuit_on_secret_bindings,
     has_short_circuit_on_tainted_bindings, has_short_circuit_on_tainted_bindings_with_source,
 };
 use walker::{
@@ -106,6 +107,16 @@ impl ParsedSource {
     /// بنسخة السائق، مع الاستمرار في تجريد `#[cfg(test)]` ومنع تظليل الرموز الإنتاجية.
     pub fn parse_for_test_harness_drill(raw_src: &str) -> Result<Self, String> {
         Self::parse_with_cfg_policy(raw_src, true)
+    }
+
+    /// يحلّل شيفرة Rust 2024 كاملة مع الإبقاء على جميع العناصر بما فيها `#[cfg(test)]`
+    /// و`#[cfg(...)]` دون تجريد (مخصّص لتدقيق سلامة `unsafe` الشامل بغضّ النظر عن شروط الترجمة).
+    pub fn parse_preserving_tests(raw_src: &str) -> Result<Self, String> {
+        PARSE_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
+        let file = syn::parse_file(raw_src)
+            .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
+        let use_aliases = collect_use_aliases(&file);
+        Ok(Self { file, use_aliases })
     }
 
     fn parse_with_cfg_policy(raw_src: &str, allow_cfg_not_test: bool) -> Result<Self, String> {
@@ -2052,7 +2063,57 @@ impl<'a> FnBody<'a> {
     /// وحاجز `black_box`) ويرفض أي تفرّع أو حلقة أو فهرسة أو `unsafe` أو إغلاق أو مصفوفة أو
     /// استدعاء دالة مساعدة أو ماكرو.
     pub fn is_branchless_integer_select(&self) -> bool {
-        is_branchless_select_block(self.block)
+        is_branchless_select_block(self.block, None)
+    }
+
+    /// يتحقق وفق قائمة سماح صارمة مع الوعي بسياق الملف من أن جسم الدالة يقتصر على حسابات
+    /// أعداد صحيحة بلا تفرّع، ويرفض تظليل أو إعادة تعريف `black_box` أو `hint` أو سمات
+    /// العمليات البتّية (`BitAnd`, `BitOr`, `BitXor`, `Not`) داخل الملف نفسه.
+    pub fn is_branchless_integer_select_in_source(&self, source: &ParsedSource) -> bool {
+        is_branchless_select_block(self.block, Some(source))
+    }
+
+    /// يتحقق من وجود استدعاء `write_volatile` داخل حلقة (`for`/`while`/`loop`) يستقبل
+    /// مؤشرًا مشتقًا من معامل المخزن `buf_param` (مثل `buf.as_mut_ptr().add(i)` أو التكرار على `buf.iter_mut()`).
+    pub fn has_volatile_zeroize_in_loop(&self, buf_param: &str) -> bool {
+        block_has_loop_ptr_call_with_tainted_arg(self.block, &["write_volatile"], &[buf_param])
+    }
+
+    /// يتحقق من وجود استدعاء `compiler_fence(Ordering::SeqCst)` داخل جسم الدالة.
+    pub fn has_compiler_fence_seq_cst(&self) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprCall(call) = ev else {
+                return false;
+            };
+            let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
+                return false;
+            };
+            if !ep
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == "compiler_fence")
+            {
+                return false;
+            }
+            if call.args.len() != 1 {
+                return false;
+            }
+            let Expr::Path(arg_ep) = unwrap_parens_and_groups(&call.args[0]) else {
+                return false;
+            };
+            arg_ep.qself.is_none()
+                && (path_ends_with(&arg_ep.path, &["Ordering", "SeqCst"])
+                    || path_ends_with(&arg_ep.path, &["SeqCst"]))
+        })
+    }
+
+    /// يتحقق من أن جسم `Drop::drop` لا يستخدم `.fill(...)` أو `panicking()` وأنه يمرّر
+    /// شريحة مشتقة من `self` (وليس شريحة وهمية مثل `&mut []`) إلى `zeroize_fn`.
+    pub fn has_zeroize_drop_on_self(&self, zeroize_fn: &str) -> bool {
+        !self.contains_call("fill")
+            && !self.contains_call("panicking")
+            && self.has_call_with_tainted_arg(&[zeroize_fn], &["self"], &[], &[])
     }
 
     /// يتحقق من مخالفة جسم دالة اختيار ثابت الزمن (`ct_select`) لقائمة السماح الصارمة الخالية من
@@ -3029,17 +3090,6 @@ fn expr_is_mut_slice_borrow_of(expr: &Expr, target_ident: &str) -> bool {
     }
 }
 
-const ALLOWED_BRANCHLESS_INT_METHODS: &[&str] = &[
-    "wrapping_sub",
-    "wrapping_add",
-    "wrapping_neg",
-    "wrapping_mul",
-    "bitand",
-    "bitor",
-    "bitxor",
-    "not",
-];
-
 const PRIMITIVE_INT_IDENTS: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
@@ -3069,14 +3119,173 @@ fn pat_is_simple_select_binding(pat: &Pat) -> bool {
     }
 }
 
-fn is_branchless_select_block(block: &Block) -> bool {
+fn expected_branchless_method_call_arity(method: &proc_macro2::Ident) -> Option<usize> {
+    if method == "wrapping_neg" || method == "not" {
+        Some(0)
+    } else if method == "wrapping_sub"
+        || method == "wrapping_add"
+        || method == "wrapping_mul"
+        || method == "bitand"
+        || method == "bitor"
+        || method == "bitxor"
+    {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn bitwise_trait_for_method(method: &proc_macro2::Ident) -> Option<&'static str> {
+    if method == "bitand" {
+        Some("BitAnd")
+    } else if method == "bitor" {
+        Some("BitOr")
+    } else if method == "bitxor" {
+        Some("BitXor")
+    } else if method == "not" {
+        Some("Not")
+    } else {
+        None
+    }
+}
+
+fn use_tree_shadows_ident(
+    tree: &UseTree,
+    target_ident: &str,
+    allowed_std_paths: &[&[&str]],
+    prefix: &mut Vec<String>,
+) -> bool {
+    let path_is_allowed = |segs: &[String]| {
+        allowed_std_paths.iter().any(|allowed| {
+            segs.len() == allowed.len()
+                && segs
+                    .iter()
+                    .zip(allowed.iter())
+                    .all(|(seg, want)| seg == want)
+        })
+    };
+
+    match tree {
+        UseTree::Path(p) => {
+            prefix.push(p.ident.to_string());
+            let shadowed = use_tree_shadows_ident(&p.tree, target_ident, allowed_std_paths, prefix);
+            prefix.pop();
+            shadowed
+        }
+        UseTree::Group(g) => g
+            .items
+            .iter()
+            .any(|item| use_tree_shadows_ident(item, target_ident, allowed_std_paths, prefix)),
+        UseTree::Name(n) => {
+            if n.ident == "self" {
+                prefix.last().is_some_and(|last| last == target_ident) && !path_is_allowed(prefix)
+            } else if n.ident == target_ident {
+                prefix.push(n.ident.to_string());
+                let shadowed = !path_is_allowed(prefix);
+                prefix.pop();
+                shadowed
+            } else {
+                false
+            }
+        }
+        UseTree::Rename(r) => {
+            if r.rename != target_ident {
+                return false;
+            }
+            if r.ident == "self" {
+                !path_is_allowed(prefix)
+            } else {
+                prefix.push(r.ident.to_string());
+                let shadowed = !path_is_allowed(prefix);
+                prefix.pop();
+                shadowed
+            }
+        }
+        UseTree::Glob(_) => false,
+    }
+}
+
+fn file_shadows_branchless_ident(
+    file: &File,
+    target_ident: &str,
+    allowed_std_paths: &[&[&str]],
+) -> bool {
+    struct ShadowFinder<'a> {
+        target_ident: &'a str,
+        allowed_std_paths: &'a [&'a [&'a str]],
+        shadowed: bool,
+    }
+
+    impl<'ast> Visit<'ast> for ShadowFinder<'_> {
+        fn visit_item(&mut self, node: &'ast Item) {
+            if self.shadowed {
+                return;
+            }
+            let defines_target = match node {
+                Item::Fn(i) => i.sig.ident == self.target_ident,
+                Item::Struct(i) => i.ident == self.target_ident,
+                Item::Enum(i) => i.ident == self.target_ident,
+                Item::Trait(i) => i.ident == self.target_ident,
+                Item::Type(i) => i.ident == self.target_ident,
+                Item::Mod(i) => i.ident == self.target_ident,
+                Item::Const(i) => i.ident == self.target_ident,
+                Item::Static(i) => i.ident == self.target_ident,
+                Item::Union(i) => i.ident == self.target_ident,
+                Item::ForeignMod(fm) => fm.items.iter().any(|fi| match fi {
+                    ForeignItem::Fn(f) => f.sig.ident == self.target_ident,
+                    ForeignItem::Static(s) => s.ident == self.target_ident,
+                    ForeignItem::Type(t) => t.ident == self.target_ident,
+                    _ => false,
+                }),
+                Item::Use(u) => {
+                    let mut prefix = Vec::new();
+                    use_tree_shadows_ident(
+                        &u.tree,
+                        self.target_ident,
+                        self.allowed_std_paths,
+                        &mut prefix,
+                    )
+                }
+                _ => false,
+            };
+            if defines_target {
+                self.shadowed = true;
+                return;
+            }
+            syn::visit::visit_item(self, node);
+        }
+    }
+
+    let mut finder = ShadowFinder {
+        target_ident,
+        allowed_std_paths,
+        shadowed: false,
+    };
+    finder.visit_file(file);
+    finder.shadowed
+}
+
+fn source_shadows_branchless_ident(
+    source: Option<&ParsedSource>,
+    target_ident: &str,
+    allowed_std_paths: &[&[&str]],
+) -> bool {
+    source.is_some_and(|parsed| {
+        file_shadows_branchless_ident(&parsed.file, target_ident, allowed_std_paths)
+    })
+}
+
+fn is_branchless_select_block(block: &Block, source: Option<&ParsedSource>) -> bool {
     if block.stmts.is_empty() {
         return false;
     }
-    block.stmts.iter().all(is_branchless_select_stmt)
+    block
+        .stmts
+        .iter()
+        .all(|stmt| is_branchless_select_stmt(stmt, source))
 }
 
-fn is_branchless_select_stmt(stmt: &syn::Stmt) -> bool {
+fn is_branchless_select_stmt(stmt: &syn::Stmt, source: Option<&ParsedSource>) -> bool {
     match stmt {
         syn::Stmt::Local(local) => {
             let Some(init) = &local.init else {
@@ -3084,25 +3293,28 @@ fn is_branchless_select_stmt(stmt: &syn::Stmt) -> bool {
             };
             init.diverge.is_none()
                 && pat_is_simple_select_binding(&local.pat)
-                && is_branchless_select_expr(&init.expr)
+                && is_branchless_select_expr(&init.expr, source)
         }
-        syn::Stmt::Expr(expr, _) => is_branchless_select_expr(expr),
+        syn::Stmt::Expr(expr, _) => is_branchless_select_expr(expr, source),
         syn::Stmt::Item(_) | syn::Stmt::Macro(_) => false,
     }
 }
 
-fn is_branchless_select_expr(expr: &Expr) -> bool {
+fn is_branchless_select_expr(expr: &Expr, source: Option<&ParsedSource>) -> bool {
     match expr {
-        Expr::Paren(ep) => is_branchless_select_expr(&ep.expr),
-        Expr::Group(eg) => is_branchless_select_expr(&eg.expr),
-        Expr::Block(eb) => eb.label.is_none() && is_branchless_select_block(&eb.block),
+        Expr::Paren(ep) => is_branchless_select_expr(&ep.expr, source),
+        Expr::Group(eg) => is_branchless_select_expr(&eg.expr, source),
+        Expr::Block(eb) => eb.label.is_none() && is_branchless_select_block(&eb.block, source),
         Expr::Path(ep) => ep.qself.is_none() && ep.path.get_ident().is_some(),
         Expr::Lit(ExprLit {
             lit: Lit::Int(_), ..
         }) => true,
-        Expr::Cast(ec) => type_is_primitive_int(&ec.ty) && is_branchless_select_expr(&ec.expr),
+        Expr::Cast(ec) => {
+            type_is_primitive_int(&ec.ty) && is_branchless_select_expr(&ec.expr, source)
+        }
         Expr::Unary(eu) => {
-            matches!(eu.op, UnOp::Not(_) | UnOp::Neg(_)) && is_branchless_select_expr(&eu.expr)
+            matches!(eu.op, UnOp::Not(_) | UnOp::Neg(_))
+                && is_branchless_select_expr(&eu.expr, source)
         }
         Expr::Binary(eb) => {
             matches!(
@@ -3123,75 +3335,140 @@ fn is_branchless_select_expr(expr: &Expr) -> bool {
                     | BinOp::AddAssign(_)
                     | BinOp::SubAssign(_)
                     | BinOp::MulAssign(_)
-            ) && is_branchless_select_expr(&eb.left)
-                && is_branchless_select_expr(&eb.right)
+            ) && is_branchless_select_expr(&eb.left, source)
+                && is_branchless_select_expr(&eb.right, source)
         }
         Expr::Assign(ea) => {
             matches!(
                 unwrap_parens_and_groups(&ea.left),
                 Expr::Path(ep) if ep.qself.is_none() && ep.path.get_ident().is_some()
-            ) && is_branchless_select_expr(&ea.right)
+            ) && is_branchless_select_expr(&ea.right, source)
         }
-        Expr::Return(er) => er.expr.as_deref().is_some_and(is_branchless_select_expr),
+        Expr::Return(er) => er
+            .expr
+            .as_deref()
+            .is_some_and(|e| is_branchless_select_expr(e, source)),
         Expr::MethodCall(mc) => {
-            mc.turbofish.is_none()
-                && ALLOWED_BRANCHLESS_INT_METHODS
+            if mc.turbofish.is_some()
+                || expected_branchless_method_call_arity(&mc.method) != Some(mc.args.len())
+            {
+                return false;
+            }
+            if let Some(trait_name) = bitwise_trait_for_method(&mc.method)
+                && source_shadows_branchless_ident(
+                    source,
+                    trait_name,
+                    &[&["std", "ops", trait_name], &["core", "ops", trait_name]],
+                )
+            {
+                return false;
+            }
+            is_branchless_select_expr(&mc.receiver, source)
+                && mc
+                    .args
                     .iter()
-                    .any(|&m| mc.method == m)
-                && is_branchless_select_expr(&mc.receiver)
-                && mc.args.iter().all(is_branchless_select_expr)
+                    .all(|arg| is_branchless_select_expr(arg, source))
         }
-        Expr::Call(ec) => is_branchless_select_call(ec),
+        Expr::Call(ec) => is_branchless_select_call(ec, source),
         _ => false,
     }
 }
 
-fn is_branchless_select_call(call: &syn::ExprCall) -> bool {
+fn is_allowed_bitwise_trait_path(seg_refs: &[&str], source: Option<&ParsedSource>) -> bool {
+    match seg_refs {
+        [trait_name] if BITWISE_TRAIT_IDENTS.contains(trait_name) => {
+            !source_shadows_branchless_ident(
+                source,
+                trait_name,
+                &[&["std", "ops", trait_name], &["core", "ops", trait_name]],
+            )
+        }
+        ["ops", trait_name] if BITWISE_TRAIT_IDENTS.contains(trait_name) => {
+            !source_shadows_branchless_ident(source, "ops", &[&["std", "ops"], &["core", "ops"]])
+        }
+        ["core", "ops", trait_name] if BITWISE_TRAIT_IDENTS.contains(trait_name) => {
+            !source_shadows_branchless_ident(source, "core", &[])
+        }
+        ["std", "ops", trait_name] if BITWISE_TRAIT_IDENTS.contains(trait_name) => {
+            !source_shadows_branchless_ident(source, "std", &[])
+        }
+        _ => false,
+    }
+}
+
+fn is_branchless_select_call(call: &syn::ExprCall, source: Option<&ParsedSource>) -> bool {
     let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
         return false;
     };
     let Some(last) = ep.path.segments.last() else {
         return false;
     };
+    let segs: Vec<String> = ep
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+
     // Allow `black_box(x)` / `hint::black_box(x)` / `core::hint::black_box(x)` / `std::hint::black_box(x)`
     if last.ident == "black_box" && ep.qself.is_none() {
-        let segs: Vec<String> = ep
-            .path
-            .segments
-            .iter()
-            .map(|s| s.ident.to_string())
-            .collect();
-        let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-        let valid_black_box_path = matches!(
-            seg_refs.as_slice(),
-            ["black_box"]
-                | ["hint", "black_box"]
-                | ["core", "hint", "black_box"]
-                | ["std", "hint", "black_box"]
-        );
+        let valid_black_box_path = match seg_refs.as_slice() {
+            ["black_box"] => !source_shadows_branchless_ident(
+                source,
+                "black_box",
+                &[
+                    &["std", "hint", "black_box"],
+                    &["core", "hint", "black_box"],
+                ],
+            ),
+            ["hint", "black_box"] => !source_shadows_branchless_ident(
+                source,
+                "hint",
+                &[&["std", "hint"], &["core", "hint"]],
+            ),
+            ["core", "hint", "black_box"] => !source_shadows_branchless_ident(source, "core", &[]),
+            ["std", "hint", "black_box"] => !source_shadows_branchless_ident(source, "std", &[]),
+            _ => false,
+        };
         return valid_black_box_path
             && call.args.len() == 1
-            && call.args.iter().all(is_branchless_select_expr);
+            && call
+                .args
+                .iter()
+                .all(|arg| is_branchless_select_expr(arg, source));
     }
 
     // Allow explicit primitive integer or bitwise trait calls like `u8::wrapping_sub(0, x)`
     // or `BitOr::bitor(a, b)` or `<u8 as BitXor>::bitxor(a, b)`.
-    if !ALLOWED_BRANCHLESS_INT_METHODS
-        .iter()
-        .any(|&m| last.ident == m)
-    {
+    let Some(expected_arity) = expected_branchless_method_call_arity(&last.ident).map(|n| n + 1)
+    else {
+        return false;
+    };
+    if call.args.len() != expected_arity {
         return false;
     }
 
     let receiver_ok = if let Some(qself) = &ep.qself {
-        type_is_primitive_int(&qself.ty)
-    } else if ep.path.segments.len() >= 2 {
-        let prev = &ep.path.segments[ep.path.segments.len() - 2].ident;
-        PRIMITIVE_INT_IDENTS.iter().any(|&p| prev == p)
-            || BITWISE_TRAIT_IDENTS.iter().any(|&t| prev == t)
+        if !type_is_primitive_int(&qself.ty) {
+            false
+        } else if qself.position == 0 {
+            seg_refs.len() == 1
+        } else {
+            qself.position == seg_refs.len() - 1
+                && is_allowed_bitwise_trait_path(&seg_refs[..qself.position], source)
+        }
+    } else if seg_refs.len() == 2 && PRIMITIVE_INT_IDENTS.contains(&seg_refs[0]) {
+        true
+    } else if seg_refs.len() >= 2 {
+        is_allowed_bitwise_trait_path(&seg_refs[..seg_refs.len() - 1], source)
     } else {
         false
     };
 
-    receiver_ok && !call.args.is_empty() && call.args.iter().all(is_branchless_select_expr)
+    receiver_ok
+        && call
+            .args
+            .iter()
+            .all(|arg| is_branchless_select_expr(arg, source))
 }

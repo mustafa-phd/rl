@@ -143,23 +143,22 @@ fn run() -> Result<bool, String> {
             }
         };
 
-        let parsed = match ParsedSource::parse(&raw_src) {
-            Ok(p) => p,
-            Err(err) => {
-                findings.push(JsonFinding {
-                    file: display_path,
-                    line: 1,
-                    kind: "parse_error",
-                    item_name: String::new(),
-                    forbidden_derives: Vec::new(),
-                    detail: err,
-                });
-                continue;
-            }
-        };
-
         if matches!(mode, AuditMode::All | AuditMode::Safety) {
-            for f in audit_safety_comments_for_parsed(&raw_src, &parsed) {
+            let safety_parsed = match ParsedSource::parse_preserving_tests(&raw_src) {
+                Ok(p) => p,
+                Err(err) => {
+                    findings.push(JsonFinding {
+                        file: display_path,
+                        line: 1,
+                        kind: "parse_error",
+                        item_name: String::new(),
+                        forbidden_derives: Vec::new(),
+                        detail: err,
+                    });
+                    continue;
+                }
+            };
+            for f in audit_safety_comments_for_parsed(&raw_src, &safety_parsed) {
                 findings.push(JsonFinding {
                     file: display_path.clone(),
                     line: f.line,
@@ -172,7 +171,21 @@ fn run() -> Result<bool, String> {
         }
 
         if matches!(mode, AuditMode::All | AuditMode::Verifier) {
-            for f in audit_parsed_verifiers(&parsed) {
+            let verifier_parsed = match ParsedSource::parse(&raw_src) {
+                Ok(p) => p,
+                Err(err) => {
+                    findings.push(JsonFinding {
+                        file: display_path,
+                        line: 1,
+                        kind: "parse_error",
+                        item_name: String::new(),
+                        forbidden_derives: Vec::new(),
+                        detail: err,
+                    });
+                    continue;
+                }
+            };
+            for f in audit_parsed_verifiers(&verifier_parsed) {
                 let kind = match f.kind {
                     VerifierAuditKind::UnsealedVerifierTrait => "unsealed_verifier_trait",
                     VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
@@ -203,11 +216,11 @@ fn run() -> Result<bool, String> {
 }
 
 fn audit_snippet_safety(raw_src: &str) -> Vec<JsonFinding> {
-    let (src_to_audit, line_offset, parsed) = match ParsedSource::parse(raw_src) {
+    let (src_to_audit, line_offset, parsed) = match ParsedSource::parse_preserving_tests(raw_src) {
         Ok(p) => (raw_src.to_owned(), 0usize, p),
         Err(_) => {
             let wrapped = format!("fn __ex_guard_audit_snippet() {{\n{raw_src}\n}}\n");
-            match ParsedSource::parse(&wrapped) {
+            match ParsedSource::parse_preserving_tests(&wrapped) {
                 Ok(p) => (wrapped, 1usize, p),
                 Err(err) => {
                     return vec![JsonFinding {

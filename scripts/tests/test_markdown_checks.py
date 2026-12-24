@@ -2428,6 +2428,32 @@ class TestWaveBLessonGovernance(unittest.TestCase):
         )
         self.assertEqual(self._run_governance(exempt_md), [])
 
+    def test_unsafe_snippet_parse_error_fails_closed_for_compiled_and_conceptual_nostd(self) -> None:
+        compiled_malformed_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    unsafe { let x = ; }\n"
+            "}\n"
+            "```\n"
+        )
+        compiled_errors = self._run_governance(compiled_malformed_md)
+        self.assertEqual(len(compiled_errors), 1, compiled_errors)
+        self.assertIn("parse_error", compiled_errors[0])
+
+        conceptual_nostd_malformed_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "// [no_std: يتطلب هدف مضمّن]\n"
+            "fn mmio_write() {\n"
+            "    unsafe { let reg = ; }\n"
+            "}\n"
+            "```\n"
+        )
+        nostd_errors = self._run_governance(conceptual_nostd_malformed_md)
+        self.assertEqual(len(nostd_errors), 1, nostd_errors)
+        self.assertIn("parse_error", nostd_errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

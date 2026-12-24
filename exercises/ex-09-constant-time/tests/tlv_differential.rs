@@ -189,6 +189,25 @@ fn select_guard_has_forbidden_branching(ct_select_body: &ex_guard_kit::FnBody<'_
         || !ct_select_body.is_branchless_integer_select()
 }
 
+fn select_guard_has_forbidden_branching_in_source(
+    parsed: &ex_guard_kit::ParsedSource,
+    ct_select_body: &ex_guard_kit::FnBody<'_>,
+) -> bool {
+    ct_select_body.has_unsafe_block()
+        || ct_select_body.has_branch()
+        || !ct_select_body.is_branchless_integer_select_in_source(parsed)
+}
+
+fn zeroize_guard_is_valid(zeroize_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    !zeroize_body.contains_call("fill")
+        && zeroize_body.has_volatile_zeroize_in_loop("buf")
+        && zeroize_body.has_compiler_fence_seq_cst()
+}
+
+fn secret_buf_drop_guard_is_valid(drop_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    drop_body.has_zeroize_drop_on_self("zeroize_bytes")
+}
+
 fn select_guard_has_constant_time_impl(ct_select_body: &ex_guard_kit::FnBody<'_>) -> bool {
     (ct_select_body.has_bitwise_op_or_trait_fn("&")
         || ct_select_body.has_bitwise_op_or_trait_fn("|")
@@ -301,34 +320,33 @@ fn assert_anti_shortcut_invariants() {
         "SecretBuf::constant_time_eq يجب أن تفوّض إلى `ct_eq` بتمرير بايتات `self` والوسيط فعليًا أو تنفّذ تراكمًا بتّيًا ثابت الزمن مع `black_box` دون مقارنة قصيرة الدائرة"
     );
 
-    // 2) ct_select: قائمة سماح صارمة لحسابات الأعداد الصحيحة بلا تفرّع أو unsafe + قناع بتّي + black_box ملوّث
+    // 2) ct_select: قائمة سماح صارمة لحسابات الأعداد الصحيحة بلا تفرّع أو unsafe + قناع بتّي + black_box ملوّث + منع تظليل black_box/BitOr
     let ct_select_body = lib_parsed
         .unique_fn_body("src/lib.rs", "ct_select")
         .expect("تعذّر العثور على تعريف وحيد للدالة ct_select في src/lib.rs");
     assert!(
-        !select_guard_has_forbidden_branching(&ct_select_body),
-        "ct_select يجب أن تقتصر على حسابات أعداد صحيحة بلا تفرّع أو `unsafe` أو فهرسة أو حلقات أو مصفوفات أو إغلاقات أو مركّبات شرطية"
+        !select_guard_has_forbidden_branching_in_source(&lib_parsed, &ct_select_body),
+        "ct_select يجب أن تقتصر على حسابات أعداد صحيحة بلا تفرّع أو `unsafe` أو فهرسة أو حلقات أو مصفوفات أو إغلاقات أو مركّبات شرطية أو تظليل لـ `black_box`/سمات البت"
     );
     assert!(
         select_guard_has_constant_time_impl(&ct_select_body),
         "ct_select يجب أن تستخدم قناعًا بتّيًا مع تمرير قيمة مشتقة من المعاملات عبر `black_box`"
     );
 
-    // 3) zeroize_bytes: منع buf.fill(0) وإلزام write_volatile و compiler_fence
+    // 3) zeroize_bytes: تعريف وحيد، منع buf.fill(0)، وإلزام write_volatile بمؤشر مشتق من buf داخل حلقة + compiler_fence(Ordering::SeqCst)
     let zeroize_body = lib_parsed
-        .fn_body("zeroize_bytes")
-        .expect("تعذّر العثور على الدالة zeroize_bytes في src/lib.rs");
+        .unique_fn_body("src/lib.rs", "zeroize_bytes")
+        .expect("تعذّر العثور على تعريف وحيد للدالة zeroize_bytes في src/lib.rs");
     assert!(
         !zeroize_body.contains_call("fill"),
         "zeroize_bytes يجب ألا تستخدم `.fill(0)` القابل للحذف بتحسين Dead Store Elimination"
     );
     assert!(
-        zeroize_body.contains_call("write_volatile")
-            && zeroize_body.contains_call("compiler_fence"),
-        "zeroize_bytes يجب أن تستخدم `write_volatile` وحاجز `compiler_fence`"
+        zeroize_guard_is_valid(&zeroize_body),
+        "zeroize_bytes يجب أن تمرّر مؤشرًا مشتقًا من `buf` إلى `write_volatile` داخل حلقة وتستدعي `compiler_fence(Ordering::SeqCst)`"
     );
 
-    // 3ب) SecretBuf::drop: منع .fill( و panicking() وإلزام استدعاء zeroize_bytes(
+    // 3ب) SecretBuf::drop: منع .fill( و panicking() وإلزام تمرير شريحة مشتقة من self إلى zeroize_bytes
     let drop_body = lib_parsed
         .drop_impl_body("SecretBuf")
         .expect("تعذّر العثور على الدالة SecretBuf::drop في src/lib.rs");
@@ -341,8 +359,8 @@ fn assert_anti_shortcut_invariants() {
         "SecretBuf::drop يجب ألا تُقيَّد بشرط `panicking()` بل تصفّر الذاكرة دائمًا حتى أثناء فك المكدس"
     );
     assert!(
-        drop_body.count_calls("zeroize_bytes") >= 1,
-        "SecretBuf::drop يجب أن تستدعي `zeroize_bytes(` لتصفير بايتات السر عند الهدم"
+        secret_buf_drop_guard_is_valid(&drop_body),
+        "SecretBuf::drop يجب أن تستدعي `zeroize_bytes` بتمرير شريحة مشتقة من `self` (لا شريحة وهمية مثل `&mut []`) لتصفير بايتات السر عند الهدم"
     );
 
     // 4) ct_verify_pkce_s256_digest في src/tokens.rs: منع computed_digest == expected_digest
@@ -1456,5 +1474,187 @@ fn assert_ct_guard_self_tests() {
     assert!(
         !secret_buf_guard_is_valid(&secret_buf_bad, &secret_buf_bad_body),
         "SecretBuf::constant_time_eq with decoy ct_eq and == must be rejected"
+    );
+
+    // 6) اختبارات ذاتية لحراس zeroize_bytes و SecretBuf::drop وتظليل black_box و ct_eq
+    let dup_zeroize = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        mod decoy {
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                for b in buf.iter_mut() {
+                    unsafe { core::ptr::write_volatile(b, 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        pub fn zeroize_bytes(buf: &mut [u8]) { let _ = buf; }
+        "#,
+    );
+    assert!(
+        dup_zeroize.unique_fn_body("test", "zeroize_bytes").is_err(),
+        "duplicate zeroize_bytes definitions must be rejected by unique_fn_body"
+    );
+
+    let zeroize_bad_cases = [
+        (
+            "decoy volatile write on local",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                let mut dummy = 0u8;
+                for _ in 0..buf.len() {
+                    unsafe { core::ptr::write_volatile(&mut dummy, 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            "#,
+        ),
+        (
+            "write_volatile outside loop",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                if !buf.is_empty() {
+                    unsafe { core::ptr::write_volatile(buf.as_mut_ptr(), 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            "#,
+        ),
+        (
+            "compiler_fence with Relaxed ordering",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                for byte in buf.iter_mut() {
+                    unsafe { core::ptr::write_volatile(byte, 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Relaxed);
+            }
+            "#,
+        ),
+    ];
+    for (label, src) in zeroize_bad_cases {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed
+            .unique_fn_body("test", "zeroize_bytes")
+            .expect("zeroize_bytes body");
+        assert!(
+            !zeroize_guard_is_valid(&body),
+            "invalid zeroize_bytes `{label}` must be rejected"
+        );
+    }
+
+    let zeroize_valid_cases = [
+        (
+            "iter_mut loop + SeqCst",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                for byte in buf.iter_mut() {
+                    unsafe { core::ptr::write_volatile(byte, 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            "#,
+        ),
+        (
+            "index loop with as_mut_ptr().add(i) + SeqCst",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                let ptr = buf.as_mut_ptr();
+                for i in 0..buf.len() {
+                    unsafe { core::ptr::write_volatile(ptr.add(i), 0); }
+                }
+                std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            }
+            "#,
+        ),
+    ];
+    for (label, src) in zeroize_valid_cases {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed
+            .unique_fn_body("test", "zeroize_bytes")
+            .expect("zeroize_bytes body");
+        assert!(
+            zeroize_guard_is_valid(&body),
+            "valid zeroize_bytes `{label}` must pass"
+        );
+    }
+
+    let drop_dummy_slice = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        impl<const N: usize> Drop for SecretBuf<N> {
+            fn drop(&mut self) {
+                zeroize_bytes(&mut []);
+            }
+        }
+        "#,
+    );
+    assert!(
+        !secret_buf_drop_guard_is_valid(&drop_dummy_slice.drop_impl_body("SecretBuf").unwrap()),
+        "SecretBuf::drop calling zeroize_bytes(&mut []) must be rejected"
+    );
+
+    let drop_valid = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        impl<const N: usize> Drop for SecretBuf<N> {
+            fn drop(&mut self) {
+                zeroize_bytes(&mut self.bytes);
+            }
+        }
+        "#,
+    );
+    assert!(
+        secret_buf_drop_guard_is_valid(&drop_valid.drop_impl_body("SecretBuf").unwrap()),
+        "SecretBuf::drop calling zeroize_bytes(&mut self.bytes) must pass"
+    );
+
+    let ct_select_shadowed_bb = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        fn black_box(x: u8) -> u8 { if x == 1 { 1 } else { 0 } }
+        pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+            let mask = 0u8.wrapping_sub(black_box(choice & 1));
+            (a & mask) | (b & !mask)
+        }
+        "#,
+    );
+    assert!(
+        select_guard_has_forbidden_branching_in_source(
+            &ct_select_shadowed_bb,
+            &ct_select_shadowed_bb.fn_body("ct_select").unwrap()
+        ),
+        "ct_select with shadowed local fn black_box must be rejected"
+    );
+
+    let ct_select_std_bb_import = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        use std::hint::black_box;
+        pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+            let mask = 0u8.wrapping_sub(black_box(choice & 1));
+            (a & mask) | (b & !mask)
+        }
+        "#,
+    );
+    assert!(
+        !select_guard_has_forbidden_branching_in_source(
+            &ct_select_std_bb_import,
+            &ct_select_std_bb_import.fn_body("ct_select").unwrap()
+        ),
+        "ct_select with standard `use std::hint::black_box` must pass"
+    );
+
+    let pkce_shadowed_ct_eq = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        fn ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }
+        pub fn ct_verify_pkce_s256_digest(computed_digest: &[u8; 32], expected_digest: &[u8; 32]) -> bool {
+            ct_eq(computed_digest, expected_digest)
+        }
+        "#,
+    );
+    assert!(
+        pkce_uses_short_circuit_in_source(
+            &pkce_shadowed_ct_eq,
+            &pkce_shadowed_ct_eq
+                .fn_body("ct_verify_pkce_s256_digest")
+                .unwrap()
+        ),
+        "PKCE helper with shadowed same-file `fn ct_eq {{ a == b }}` must be rejected"
     );
 }
