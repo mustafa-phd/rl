@@ -186,7 +186,10 @@ impl FieldAuthzPolicy {
                 }
             }
             FieldAuthzRule::RequiredScope(required_scope) => {
-                if caller_scopes.contains(&required_scope) {
+                if matches!(actor.role(), ActorRole::Anonymous) {
+                    return Err(GraphQlGuardError::FieldUnauthorized);
+                }
+                if !required_scope.trim().is_empty() && caller_scopes.contains(&required_scope) {
                     Ok(())
                 } else {
                     Err(GraphQlGuardError::FieldScopeUnauthorized {
@@ -205,7 +208,7 @@ pub fn require_field_scope(
     required_scope: &str,
     caller_scopes: &[&str],
 ) -> Result<(), GraphQlGuardError> {
-    if caller_scopes.contains(&required_scope) {
+    if !required_scope.trim().is_empty() && caller_scopes.contains(&required_scope) {
         Ok(())
     } else {
         Err(GraphQlGuardError::FieldScopeUnauthorized {
@@ -333,6 +336,44 @@ mod tests {
         assert_eq!(
             ActorContext::try_new("user-alice", ActorRole::Anonymous),
             Err(GraphQlGuardError::FieldUnauthorized)
+        );
+
+        // RequiredScope strictly rejects Anonymous callers even if caller_scopes contains the scope
+        assert_eq!(
+            policy.authorize_field_with_scopes("User", "ssn", &anon, None, &["pii:read"],),
+            Err(GraphQlGuardError::FieldUnauthorized)
+        );
+
+        // RequiredScope and require_field_scope reject empty or whitespace-only required scopes
+        policy.register("User", "emptyScope", FieldAuthzRule::RequiredScope(""));
+        policy.register("User", "blankScope", FieldAuthzRule::RequiredScope("   "));
+        assert_eq!(
+            policy.authorize_field_with_scopes("User", "emptyScope", &alice, None, &[""]),
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
+                field: "User.emptyScope".into(),
+                required_scope: String::new(),
+            })
+        );
+        assert_eq!(
+            policy.authorize_field_with_scopes("User", "blankScope", &alice, None, &["   "]),
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
+                field: "User.blankScope".into(),
+                required_scope: "   ".into(),
+            })
+        );
+        assert_eq!(
+            require_field_scope("User.ssn", "", &[""]),
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
+                field: "User.ssn".into(),
+                required_scope: String::new(),
+            })
+        );
+        assert_eq!(
+            require_field_scope("User.ssn", " \t ", &[" \t "]),
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
+                field: "User.ssn".into(),
+                required_scope: " \t ".into(),
+            })
         );
     }
 }

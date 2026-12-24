@@ -16,7 +16,7 @@ use std::error::Error;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 /// الطول الأقصى المسموح به لاسم نطاق RFC 1035 بالبايتات.
@@ -106,7 +106,7 @@ impl fmt::Display for AuthorityScheme {
 /// - عناوين `IPv6` تُقارن بقيمتها القياسية (`Ipv6Addr`)، بحيث يطابق `[2001:db8::01]` عنوان `[2001:db8::1]`.
 #[derive(Debug, Clone, Copy, Eq)]
 pub enum AuthorityHost<'a> {
-    /// اسم نطاق محقَّق وفق قواعد RFC 1035 (أو عنوان IPv4 عددي متوافق مع بنية التسميات).
+    /// اسم نطاق محقَّق وفق قواعد RFC 1035/1123 (مع رفض صيغ IPv4 الرقمية في التسمية اليمنى).
     DnsName(&'a str),
     /// عنوان IPv6 قياسي محلَّل من صيغة RFC 3986 المحصورة بأقواس مربعة.
     Ipv6(Ipv6Addr),
@@ -227,6 +227,7 @@ fn validate_dns_name(host: &str) -> Result<(), AuthorityError> {
     {
         return Err(AuthorityError::InvalidDnsLabel);
     }
+    let mut last_label = "";
     for label in host.split('.') {
         if label.is_empty()
             || label.len() > MAX_DNS_LABEL_LEN
@@ -238,12 +239,22 @@ fn validate_dns_name(host: &str) -> Result<(), AuthorityError> {
         {
             return Err(AuthorityError::InvalidDnsLabel);
         }
+        last_label = label;
+    }
+    let is_all_digits = last_label.bytes().all(|b| b.is_ascii_digit());
+    let is_hex_literal = last_label
+        .strip_prefix("0x")
+        .or_else(|| last_label.strip_prefix("0X"))
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    if is_all_digits || is_hex_literal {
+        return Err(AuthorityError::InvalidDnsLabel);
     }
     Ok(())
 }
 
 fn parse_authority_host_and_port(
     authority: &str,
+    allow_canonical_ipv4: bool,
 ) -> Result<(AuthorityHost<'_>, Option<u16>), AuthorityError> {
     if authority.is_empty() {
         return Err(AuthorityError::EmptyInput);
@@ -289,10 +300,14 @@ fn parse_authority_host_and_port(
             return Err(AuthorityError::InvalidHost);
         }
         let port = parse_strict_port(port_str).ok_or(AuthorityError::InvalidPort)?;
-        validate_dns_name(host)?;
+        if !(allow_canonical_ipv4 && Ipv4Addr::from_str(host).is_ok()) {
+            validate_dns_name(host)?;
+        }
         Ok((AuthorityHost::DnsName(host), Some(port)))
     } else {
-        validate_dns_name(authority)?;
+        if !(allow_canonical_ipv4 && Ipv4Addr::from_str(authority).is_ok()) {
+            validate_dns_name(authority)?;
+        }
         Ok((AuthorityHost::DnsName(authority), None))
     }
 }
@@ -463,7 +478,7 @@ impl<'a, P: AuthorityPolicy> ValidatedAuthority<'a, P> {
 impl<'a> ValidatedAuthority<'a, HostHeader> {
     /// يحلّل قيمة ترويسة `Host` في HTTP/1.1 أو HTTP/2 وفق صيغة `uri-host [ ":" port ]`.
     pub fn parse(header_value: &'a str) -> Result<Self, AuthorityError> {
-        let (host, explicit_port) = parse_authority_host_and_port(header_value)?;
+        let (host, explicit_port) = parse_authority_host_and_port(header_value, true)?;
         Ok(Self {
             scheme: None,
             host,
@@ -475,9 +490,11 @@ impl<'a> ValidatedAuthority<'a, HostHeader> {
 }
 
 impl<'a> ValidatedAuthority<'a, HttpsUrl> {
-    /// يحلّل رابط `https://` كاملًا ويستخلص منه المضيف والمنفذ الفعلي (`443` افتراضيًا).
+    /// يحلّل رابط `https://` كاملًا (بمطابقة مخطط غير حساسة لحالة الأحرف وفق RFC 3986 §3.1)
+    /// ويستخلص منه المضيف والمنفذ الفعلي (`443` افتراضيًا).
     ///
-    /// يرفض محارف التحكم والمسافات و `@` و `\` في أي موضع من الرابط بعد البادئة.
+    /// يرفض محارف التحكم والمسافات و `\` في أي موضع من الرابط، ويرفض `@` داخل السلطة فقط
+    /// بينما يسمح بها في المسار أو الاستعلام أو الجزء.
     pub fn parse_url(url: &'a str) -> Result<Self, AuthorityError> {
         if url.is_empty() {
             return Err(AuthorityError::EmptyInput);
@@ -485,13 +502,16 @@ impl<'a> ValidatedAuthority<'a, HttpsUrl> {
         if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(AuthorityError::InvalidCharacters);
         }
-        let Some(rest) = url.strip_prefix("https://") else {
+        let Some((scheme_str, rest)) = url.split_once("://") else {
             return Err(AuthorityError::InvalidScheme);
         };
+        if !scheme_str.eq_ignore_ascii_case("https") {
+            return Err(AuthorityError::InvalidScheme);
+        }
         if rest.is_empty() {
             return Err(AuthorityError::InvalidHost);
         }
-        if rest.contains('@') || rest.contains('\\') {
+        if rest.contains('\\') {
             return Err(AuthorityError::InvalidCharacters);
         }
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -500,7 +520,7 @@ impl<'a> ValidatedAuthority<'a, HttpsUrl> {
 
     /// يحلّل قيد سلطة لقائمة سماح `HTTPS` بصيغة `host` (منفذ فعلي `443`) أو `host:port`.
     pub fn parse_authority(authority: &'a str) -> Result<Self, AuthorityError> {
-        let (host, explicit_port) = parse_authority_host_and_port(authority)?;
+        let (host, explicit_port) = parse_authority_host_and_port(authority, false)?;
         let effective = explicit_port.unwrap_or(AuthorityScheme::Https.default_port());
         Ok(Self {
             scheme: Some(AuthorityScheme::Https),
@@ -562,10 +582,12 @@ impl<'a> ValidatedAuthority<'a, HttpOrigin> {
         let Some((scheme_str, rest)) = url.split_once("://") else {
             return Err(AuthorityError::InvalidScheme);
         };
-        let scheme = match scheme_str {
-            "https" => AuthorityScheme::Https,
-            "http" => AuthorityScheme::Http,
-            _ => return Err(AuthorityError::InvalidScheme),
+        let scheme = if scheme_str.eq_ignore_ascii_case("https") {
+            AuthorityScheme::Https
+        } else if scheme_str.eq_ignore_ascii_case("http") {
+            AuthorityScheme::Http
+        } else {
+            return Err(AuthorityError::InvalidScheme);
         };
         if rest.is_empty() {
             return Err(AuthorityError::InvalidHost);
@@ -573,7 +595,7 @@ impl<'a> ValidatedAuthority<'a, HttpOrigin> {
         let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let authority = &rest[..authority_end];
         let remainder = &rest[authority_end..];
-        let (host, explicit_port) = parse_authority_host_and_port(authority)?;
+        let (host, explicit_port) = parse_authority_host_and_port(authority, false)?;
         let effective = explicit_port.unwrap_or(scheme.default_port());
         Ok((
             Self {
@@ -765,5 +787,96 @@ mod tests {
                 "expected HttpOrigin::parse_referer to reject: {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_numeric_ipv4_dns_forms_and_preserves_numeric_subdomains() {
+        // Non-canonical numeric IPv4 forms (decimal, hex, octal, shortened) are rejected everywhere
+        for numeric_ipv4 in [
+            "2130706433",
+            "0x7f000001",
+            "0X7F000001",
+            "0177.0.0.1",
+            "017700000001",
+            "127.1",
+            "0x7f.0x00.0x00.0x01",
+            "127.0.0.01",
+        ] {
+            assert!(
+                !is_valid_dns_name(numeric_ipv4),
+                "numeric IPv4 form must not parse as DNS name: {numeric_ipv4:?}"
+            );
+            assert_eq!(
+                ValidatedAuthority::<HostHeader>::parse(numeric_ipv4),
+                Err(AuthorityError::InvalidDnsLabel),
+                "HostHeader must reject non-canonical numeric IPv4 form: {numeric_ipv4:?}"
+            );
+            assert_eq!(
+                ValidatedAuthority::<HttpsUrl>::parse_url(&format!("https://{numeric_ipv4}/jwks")),
+                Err(AuthorityError::InvalidDnsLabel),
+                "HttpsUrl must reject numeric IPv4 form: {numeric_ipv4:?}"
+            );
+        }
+
+        // Canonical dotted-quad IPv4 is not a DNS name (and rejected in HttpsUrl),
+        // while still accepted as RFC 9110 Host header (`uri-host`).
+        assert!(!is_valid_dns_name("127.0.0.1"));
+        assert_eq!(
+            ValidatedAuthority::<HttpsUrl>::parse_url("https://127.0.0.1/jwks"),
+            Err(AuthorityError::InvalidDnsLabel)
+        );
+        assert!(ValidatedAuthority::<HostHeader>::parse("127.0.0.1:8080").is_ok());
+
+        // Numeric non-final labels remain valid DNS names
+        for valid_dns in ["123.example.com", "10.0.example.com", "0x1.example.com"] {
+            assert!(
+                is_valid_dns_name(valid_dns),
+                "expected valid DNS name with numeric subdomain: {valid_dns:?}"
+            );
+            assert!(ValidatedAuthority::<HostHeader>::parse(valid_dns).is_ok());
+        }
+    }
+
+    #[test]
+    fn case_insensitive_schemes_and_at_sign_in_non_authority_segments() {
+        let lower = ValidatedAuthority::<HttpsUrl>::parse_url("https://example.com/@alice/profile")
+            .unwrap();
+        let upper = ValidatedAuthority::<HttpsUrl>::parse_url("HTTPS://Example.COM/@alice/profile")
+            .unwrap();
+        let mixed = ValidatedAuthority::<HttpsUrl>::parse_url(
+            "HtTpS://example.com/search?email=a@b.com#@top",
+        )
+        .unwrap();
+        assert_eq!(lower, upper);
+        assert_eq!(lower, mixed);
+        assert_eq!(upper.port(), 443);
+
+        // `@` inside authority remains rejected as user-info smuggling
+        for bad in [
+            "HTTPS://user@example.com/profile",
+            "https://example.com@evil.com/profile",
+        ] {
+            assert_eq!(
+                ValidatedAuthority::<HttpsUrl>::parse_url(bad),
+                Err(AuthorityError::InvalidCharacters),
+                "expected @ in authority to be rejected: {bad:?}"
+            );
+        }
+
+        // Case-insensitive HTTP and HTTPS schemes in HttpOrigin
+        let orig_https =
+            ValidatedAuthority::<HttpOrigin>::parse_origin("HTTPS://Example.COM").unwrap();
+        let ref_https =
+            ValidatedAuthority::<HttpOrigin>::parse_referer("HtTpS://example.com:443/@alice?k=v@x")
+                .unwrap();
+        assert_eq!(orig_https, ref_https);
+        assert_eq!(orig_https.origin_scheme(), AuthorityScheme::Https);
+
+        let orig_http =
+            ValidatedAuthority::<HttpOrigin>::parse_origin("HTTP://example.com").unwrap();
+        let ref_http =
+            ValidatedAuthority::<HttpOrigin>::parse_referer("HtTp://EXAMPLE.COM:80/path").unwrap();
+        assert_eq!(orig_http, ref_http);
+        assert_eq!(orig_http.origin_scheme(), AuthorityScheme::Http);
     }
 }

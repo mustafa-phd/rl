@@ -7,7 +7,7 @@
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**.
 
 - **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
-- **الحزمة المرجعية:** راجع `WebAuthnVerifier` و`TotpReplayGuard` في [`src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) ومخزن `KeyedTtlStore<D, V>` (فصل النطاق بـ `KeyDomain` وتخزين `CtDigest32` مع `ZeroizeOnDrop` بدل التحدّيات الخام) في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`.
+- **الحزمة المرجعية:** راجع `WebAuthnVerifier` في [`src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و`TotpReplayGuard` في [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) ومخزن `KeyedTtlStore<D, V>` (`KeyDomain` و`CtDigest32` مع `ZeroizeOnDrop`) في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`.
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
@@ -213,7 +213,7 @@ fn main() {
 ### 4) تجزئة `Argon2id` مع `Pepper` وتحييد التوقيت (`User Enumeration`)
 
 **ثوابت الانتقال من `TOTP` إلى تخزين كلمات المرور (`Argon2id`):**
-- **منع قفل الضحية بتسميم `high_water_slot`:** رفض `slot` خارج `[now_slot - skew, now_slot + skew]` في `OtpWindowTracker::record_slot` يمنع مهاجمًا من تمرير خطوة مستقبلية تقفل تسجيل دخول المستخدم لاحقًا (راجع الاختبارات الكاملة في [`examples/level-06-web-security/src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs)).
+- **منع قفل الضحية بتسميم `high_water_slot`:** رفض `slot` خارج `[now_slot - skew, now_slot + skew]` في `OtpWindowTracker::record_slot` يمنع مهاجمًا من تمرير خطوة مستقبلية تقفل تسجيل دخول المستخدم لاحقًا (راجع الاختبارات الكاملة في [`tests/modern_auth_integration.rs`](../examples/level-06-web-security/tests/modern_auth_integration.rs)).
 - **دور `Pepper` قبل `Argon2id`:** حساب `HMAC-SHA256(pepper_key, password)` بمفتاح محفوظ في `KMS/HSM` يفصل سرّ التطبيق عن نسخة قاعدة البيانات المسرَّبة.
 - **معادلة التوقيت (`Dummy Hash`):** تشغيل `Argon2id` دائمًا حتى عند غياب الحساب (`stored_phc.unwrap_or(dummy_phc)`) يسدّ ثغرة `User Enumeration` الزمنية؛ وفي الإنتاج تُفحص أول 5 أحرف فقط من `SHA-1` أمام واجهة `HIBP` دون إرسال كلمة المرور.
 

@@ -94,9 +94,12 @@ pub fn validate_safe_redirect_with_ports<'a>(
     {
         return Err(RedirectError::UnsafeRedirect);
     }
-    let Some(rest) = target.strip_prefix("https://") else {
+    let Some((scheme, rest)) = target.split_once("://") else {
         return Err(RedirectError::UnsafeRedirect);
     };
+    if !scheme.eq_ignore_ascii_case("https") || rest.contains('@') {
+        return Err(RedirectError::UnsafeRedirect);
+    }
 
     // التحقق من عدم إخفاء `\` أو أحرف تحكم مشفّرة داخل المسار/الاستعلام بعد المضيف المسموح
     let mut current = Cow::Borrowed(rest);

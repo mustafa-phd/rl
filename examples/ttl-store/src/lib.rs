@@ -152,6 +152,41 @@ impl Drop for RestoreHeapGuard<'_> {
     }
 }
 
+/// حارس RAII صفريّ `unsafe` يحافظ على ثابت قمة الكومة الحيّة (`live-heap-top`)
+/// ويضغط كومة الانتهاء عند انكماش عدد الخانات سواء عند الخروج الطبيعي أو عند فك المكدس (`unwind`).
+struct RepairExpiryGuard<'a, K, V> {
+    slots: &'a mut Vec<StoredEntry<K, V>>,
+    expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
+    max_entries: usize,
+    initial_len: usize,
+}
+
+impl<'a, K, V> RepairExpiryGuard<'a, K, V> {
+    #[inline]
+    fn new(
+        slots: &'a mut Vec<StoredEntry<K, V>>,
+        expiry_queue: &'a mut BinaryHeap<Reverse<ExpiryEntry>>,
+        max_entries: usize,
+    ) -> Self {
+        let initial_len = slots.len();
+        Self {
+            slots,
+            expiry_queue,
+            max_entries,
+            initial_len,
+        }
+    }
+}
+
+impl<K, V> Drop for RepairExpiryGuard<'_, K, V> {
+    fn drop(&mut self) {
+        if self.slots.len() < self.initial_len {
+            compact_expiry_queue_in(self.slots, self.expiry_queue, self.max_entries);
+        }
+        pop_stale_heap_top_in(self.slots, self.expiry_queue);
+    }
+}
+
 #[inline]
 fn swap_remove_slot<K, V>(
     index: &mut HashTable<usize>,
@@ -675,29 +710,34 @@ where
 
     /// يقلّم جميع السجلات المؤقتة المنتهية عند `now_unix` مع استدعاء `on_remove(&K, V)` لكل سجل مُزال
     /// لتحديث الفهارس الثانوية بذات التعقيد `O(k log n)`.
+    ///
+    /// آمن ضد الهلع (`panic-safe`): إذا هلع `on_remove` أثناء التقليم، يضغط [`RepairExpiryGuard`]
+    /// كومة الانتهاء عند الحاجة ويزيل أي قمة قديمة (`pop_stale_heap_top_in`) أثناء فك المكدس.
     pub fn prune_expired_with<F>(&mut self, now_unix: u64, mut on_remove: F) -> usize
     where
         F: FnMut(&K, V),
     {
+        let guard =
+            RepairExpiryGuard::new(&mut self.slots, &mut self.expiry_queue, self.max_entries);
         let mut removed = 0;
-        while let Some(Reverse(earliest)) = self.expiry_queue.peek() {
+        while let Some(Reverse(earliest)) = guard.expiry_queue.peek() {
             if earliest.expires_at_unix > now_unix {
                 break;
             }
-            let Some(Reverse(expired)) = self.expiry_queue.pop() else {
+            let Some(Reverse(expired)) = guard.expiry_queue.pop() else {
                 break;
             };
-            let should_remove = self.slots.get(expired.slot).is_some_and(|rec| {
+            let should_remove = guard.slots.get(expired.slot).is_some_and(|rec| {
                 rec.generation == expired.generation
                     && rec.expires_at_unix.is_some_and(|exp| exp <= now_unix)
             });
             if should_remove {
-                self.remove_index_entry(expired.slot);
+                remove_index_entry_in(&mut self.index, &self.hasher, guard.slots, expired.slot);
                 let rec = swap_remove_slot(
                     &mut self.index,
                     &self.hasher,
-                    &mut self.slots,
-                    &mut self.expiry_queue,
+                    guard.slots,
+                    guard.expiry_queue,
                     self.max_entries,
                     expired.slot,
                 );
@@ -705,7 +745,6 @@ where
                 removed += 1;
             }
         }
-        self.pop_stale_heap_top();
         removed
     }
 
@@ -819,34 +858,34 @@ where
 
     /// يحتفظ فقط بالسجلات التي يحقق فيها المفتاح والقيمة الشرط `f(&K, &mut V) -> bool`،
     /// مع الحفاظ على ثابت بقاء قمة كومة الانتهاء حيّة وضغط الكومة عند الحاجة.
+    ///
+    /// آمن ضد الهلع (`panic-safe`): إذا هلع الشرط `f` بعد حذف سجل أو أكثر، يعيد [`RepairExpiryGuard`]
+    /// إصلاح قمة الكومة وضغطها أثناء فك المكدس.
     pub fn retain<F>(&mut self, mut f: F)
     where
         F: FnMut(&K, &mut V) -> bool,
     {
-        let before = self.slots.len();
+        let guard =
+            RepairExpiryGuard::new(&mut self.slots, &mut self.expiry_queue, self.max_entries);
         let mut i = 0;
-        while i < self.slots.len() {
+        while i < guard.slots.len() {
             let keep = {
-                let rec = &mut self.slots[i];
+                let rec = &mut guard.slots[i];
                 f(&rec.key, &mut rec.value)
             };
             if keep {
                 i += 1;
             } else {
-                self.remove_index_entry(i);
+                remove_index_entry_in(&mut self.index, &self.hasher, guard.slots, i);
                 let _ = swap_remove_slot(
                     &mut self.index,
                     &self.hasher,
-                    &mut self.slots,
-                    &mut self.expiry_queue,
+                    guard.slots,
+                    guard.expiry_queue,
                     self.max_entries,
                     i,
                 );
             }
-        }
-        if self.slots.len() != before {
-            self.compact_expiry_queue_if_needed();
-            self.pop_stale_heap_top();
         }
     }
 
@@ -1621,5 +1660,67 @@ mod tests {
         assert!(store.evict_one_soonest());
         assert!(store.is_empty());
         assert_eq!(store.earliest_live_expiry(), None);
+    }
+
+    #[test]
+    fn prune_expired_with_repairs_live_heap_top_on_callback_panic() {
+        let mut store = BoundedTtlStore::new(6, OverflowPolicy::RejectOnFull);
+        store.insert("k1".to_string(), 1u32, 1_010, 1_000).unwrap();
+        store.insert("k2".to_string(), 2u32, 1_020, 1_000).unwrap();
+        store.insert("k3".to_string(), 3u32, 1_050, 1_000).unwrap();
+        // Make k2's earlier heap entry (1_020) stale by extending it to 1_090;
+        // k1 (1_010) stays at the top, followed by stale k2 (1_020), then live k3 (1_050).
+        store.update_expiry("k2", Some(1_090)).unwrap();
+        assert_eq!(store.earliest_live_expiry(), Some(1_010));
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.prune_expired_with(1_030, |k, _| {
+                if k == "k1" {
+                    panic!("simulated callback panic during prune_expired_with");
+                }
+            });
+        }));
+        assert!(panic_res.is_err());
+
+        // RepairExpiryGuard must have popped stale k2 (1_020) so the live heap top is k3 (1_050).
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.get("k1"), None);
+        assert_eq!(store.get("k2"), Some(&2));
+        assert_eq!(store.get("k3"), Some(&3));
+        assert_eq!(store.earliest_live_expiry(), Some(1_050));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("k3"));
+    }
+
+    #[test]
+    fn retain_repairs_live_heap_top_and_compacts_on_predicate_panic() {
+        let mut store = BoundedTtlStore::new(6, OverflowPolicy::RejectOnFull);
+        store
+            .insert("soonest".to_string(), 1u32, 1_010, 1_000)
+            .unwrap();
+        store
+            .insert("middle".to_string(), 2u32, 1_020, 1_000)
+            .unwrap();
+        store
+            .insert("latest".to_string(), 3u32, 1_030, 1_000)
+            .unwrap();
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.retain(|k, _| {
+                if k == "soonest" {
+                    false
+                } else {
+                    panic!("simulated predicate panic during retain");
+                }
+            });
+        }));
+        assert!(panic_res.is_err());
+
+        // "soonest" was removed before unwind; RepairExpiryGuard must expose "middle" (1_020) as live top.
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.get("soonest"), None);
+        assert_eq!(store.get("middle"), Some(&2));
+        assert_eq!(store.get("latest"), Some(&3));
+        assert_eq!(store.earliest_live_expiry(), Some(1_020));
+        assert_eq!(store.peek_expiry_key().map(String::as_str), Some("middle"));
     }
 }

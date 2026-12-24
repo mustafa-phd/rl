@@ -229,7 +229,7 @@ fn scan_and_tokenize<'a>(
                 }
                 i += 3;
             }
-            b'A'..=b'Z' | b'a'..=b'z' | b'_' if collect_tokens => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 let start = i;
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
@@ -239,7 +239,9 @@ fn scan_and_tokenize<'a>(
                 if !policy.allow_introspection && is_blocked_introspection_field(ident) {
                     return Err(GraphQlGuardError::IntrospectionDisabled);
                 }
-                tokens.push(GqlToken::Ident(ident));
+                if collect_tokens {
+                    tokens.push(GqlToken::Ident(ident));
+                }
             }
             b'0'..=b'9' if collect_tokens => {
                 let start = i;
@@ -1119,7 +1121,23 @@ mod tests {
                 Err(GraphQlGuardError::IntrospectionDisabled),
                 "expected introspection guard to reject {blocked_query}"
             );
+            assert_eq!(
+                check_graphql_budget(blocked_query, &policy),
+                Err(GraphQlGuardError::IntrospectionDisabled),
+                "expected check_graphql_budget to reject {blocked_query}"
+            );
         }
+
+        // check_graphql_budget يسمح بـ __typename ويرفض الاستكشاف، ويسمح به فقط عند allow_introspection = true
+        let budget_ok = check_graphql_budget(ok, &policy).unwrap();
+        assert_eq!(budget_ok.max_depth_seen, 2);
+        let allow_policy = GraphQlGuardPolicy {
+            allow_introspection: true,
+            ..policy
+        };
+        assert!(
+            check_graphql_budget("query { __schema { types { name } } }", &allow_policy).is_ok()
+        );
     }
 
     #[test]
