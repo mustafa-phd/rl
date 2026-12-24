@@ -4,11 +4,36 @@
 
 يتطلب ذلك تفعيل **`PIE`/`ASLR`** و **`NX`** و **`Full RELRO`** و **Stack-Clash Probing** و **`Stack Canaries`** و **`CFI`/`KCFI`** و **`Intel CET`** و **`ARM PAC+BTI`** و **`Retpoline`/`eIBRS`**، إلى جانب كتابة الفهرسة الحساسة بقناع الفهرس الخالي من التفرّع (**`spectre_read_window`** المستوحى من قناع نواة Linux) والبحث ثابت الزمن.
 
-**خريطة الدرس:** سنبدأ بمثال قابل للتشغيل يطبّق `ct_lookup` وقناع بتّ الإشارة المقاوم لـ Spectre v1 داخل `spectre_read_window`، ثم نُثبت رياضيات بتّ الإشارة بالمتمّم الثنائي وحواجز اعتمادية البيانات (`black_box` / `sbb` / `csdb`).
+**خريطة الدرس:** سنبدأ بتفكيك تراكيب Rust من المبادئ الأولى (`wrapping_sub`، `black_box`، `&[u8]`، وتدفّق قناع بتّ الإشارة الخالي من التفرّع)، ثم نطبّق `ct_lookup` و `spectre_read_window` ونُثبت رياضيات بتّ الإشارة بالمتمّم الثنائي وحراس تصفير الذاكرة.
 
 بعدها نفصّل مصفوفة أعلام المترجم والعتاد (بتمييز صريح بين **المستقر `-C`** و **الليلي `-Z`**) وأوامر التحقق (`readelf`, `checksec`, `objdump`)، وأخيرًا نغوص في ميكانيكا `Spectre v1/v2` وقنوات الكاش (`Flush+Reload`, `Prime+Probe`).
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**11.2**) على بدائيات `subtle` و`zeroize` في [9.2 التشفير الكلاسيكي والعمليات ثابتة الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، ويركّز هنا على **دفاعات المترجم والرابط والعتاد** و**القنوات الجانبية المعمارية الدقيقة** (`spectre_read_window`, `Spectre v1/v2`, `Flush+Reload`, `Prime+Probe`, `lfence`/`csdb`).
+
+## التأسيس اللغوي: القناع البتّي بلا تفرّع، `wrapping_sub`، و `black_box`
+
+قبل قراءة المثال العملي، يوضّح المخطط التالي تدفّق البيانات الخالي من الفروع في قناع `spectre_read_window` و`ct_select`، وكيف يمنع حاجز `black_box` اختزال القناع قبل الفهرسة:
+
+```text
+  idx, size ──▶ black_box() ──▶ diff = size.wrapping_sub(1).wrapping_sub(idx)
+                                      │
+  idx ────────────────────────▶ (idx | diff) as isize >> (W - 1)
+                                      │
+                                  ! (bitwise NOT)
+                                      │
+              ┌───────────────────────┴───────────────────────┐
+              ▼ (idx < size)                                  ▼ (idx >= size أو size == 0)
+        mask = usize::MAX                               mask = 0x0000_0000
+        idx & mask == idx ──▶ buf[idx] (آمن)            idx & mask == 0 ──▶ buf[0] (مقيّد داخليًا)
+
+  ct_select(cond, a, b):  mask = 0u32.wrapping_sub(black_box(cond as u32))
+                          result = (a & mask) | (b & !mask)   // بلا فرع شرطي في المصدر
+```
+
+- **الطرح الدائري (`wrapping_sub`):** في `0u8.wrapping_sub(cond as u8)` وفي `size.wrapping_sub(1).wrapping_sub(index)` نحتاج التفاف المتمّم الثنائي (modulo $2^W$) عن قصد، بينما المشغّل `-` العادي يُحدث `panic!` في بناء Debug عند الفيضان السفلي.
+- **حاجز المُحسِّن (`std::hint::black_box`):** يمرّر القيمة إلى LLVM كصندوق أسود، فيمنعه من استغلال فحص الحدود السابق لاختزال القناع إلى `!0` وحذف الحماية التخمينية.
+- **الانتقال من `&[u8; 8]` إلى `&[u8]`:** القناع الساذج `idx & (buf.len() - 1)` لا يصلح إلا لمصفوفة بطول **قوة للعدد 2** غير فارغة (`8`, `16`, ...)؛ أما قناع `spectre_read_window` فيعمل على أي شريحة `&[u8]` (مؤشر سمين `(ptr, len)` بحجم 16B على 64-بت) مهما كان طولها.
+- **منع التعديل وقت الترجمة (`E0594`):** المرجع المشترك `&[u8]` يمنع أي كتابة في الثوابت وقت الترجمة، مكملًا حماية العتاد لصفحات `.rodata` (للقراءة فقط) وصفحات البيانات بـ `NX`.
 
 ## مثال عملي: بحث ثابت الزمن + قناع الفهرس المقاوم لـ Spectre v1 (`spectre_read_window`)
 
@@ -81,30 +106,6 @@ fn main() {
   - في **الأنوية والإنتاج الحرج (`unsafe` + `core::arch::asm!`)**، يُستبدل الحساب البرمجي بتعليمات تفرض اعتمادية بيانات عتادية لا يستطيع LLVM تحويلها لفرع تخميني:
     - على **`x86_64`** (`arch/x86/include/asm/barrier.h`): `cmp index, size; sbb mask, mask` بصياغة **Intel** المتبعة في الدرس 11.1 (وتُكتب `cmp size, index; sbb mask, mask` بترتيب معاملات **AT&T** المطابق لنواة Linux) — تولّد القناع من علم الاستدانة `CF` مباشرةً بلا فرع، أو `cmovae` لتصفير الفهرس.
     - على **`AArch64`** (`arch/arm64/include/asm/barrier.h`): `cmp index, size; sbc mask, xzr, xzr` (أو `csel`) متبوعةً بتعليمة **`csdb`** (*Consumption of Speculative Data Barrier*) التي تمنع المعالج من استهلاك أي قيمة ناتجة عن اختيار شرطي تخمينيًا.
-
-### تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `&[u8]`، `Drop`، و `E0594`)
-
-يوضّح المخطط التالي تدفّق البيانات الخالي من الفروع في قناع `spectre_read_window` و`ct_select`، وكيف يمنع حاجز `black_box` اختزال القناع قبل الفهرسة:
-
-```text
-  idx, size ──▶ black_box() ──▶ diff = size.wrapping_sub(1).wrapping_sub(idx)
-                                      │
-  idx ────────────────────────▶ (idx | diff) as isize >> (W - 1)
-                                      │
-                                  ! (bitwise NOT)
-                                      │
-              ┌───────────────────────┴───────────────────────┐
-              ▼ (idx < size)                                  ▼ (idx >= size أو size == 0)
-        mask = usize::MAX                               mask = 0x0000_0000
-        idx & mask == idx ──▶ buf[idx] (آمن)            idx & mask == 0 ──▶ buf[0] (مقيّد داخليًا)
-
-  ct_select(cond, a, b):  mask = 0u32.wrapping_sub(black_box(cond as u32))
-                          result = (a & mask) | (b & !mask)   // بلا فرع شرطي في المصدر
-```
-
-- **الطرح الدائري (`wrapping_sub`):** في `0u8.wrapping_sub(cond as u8)` وفي `size.wrapping_sub(1).wrapping_sub(index)` نحتاج التفاف المتمّم الثنائي (modulo $2^W$) عن قصد، بينما المشغّل `-` العادي يُحدث `panic!` في بناء Debug عند الفيضان السفلي.
-- **الانتقال من `&[u8; 8]` إلى `&[u8]`:** القناع الساذج `idx & (buf.len() - 1)` لا يصلح إلا لمصفوفة بطول **قوة للعدد 2** غير فارغة (`8`, `16`, ...)؛ أما قناع `spectre_read_window` فيعمل على أي شريحة `&[u8]` (مؤشر سمين `(ptr, len)` بحجم 16B على 64-بت) مهما كان طولها.
-- **منع التعديل وقت الترجمة (`E0594`):** المرجع المشترك `&[u8]` يمنع أي كتابة في الثوابت وقت الترجمة، مكملًا حماية العتاد لصفحات `.rodata` (للقراءة فقط) وصفحات البيانات بـ `NX`.
 
 ### نظافة الأسرار في الذاكرة: حارس النطاق المستعار `WipedSliceGuard<'a>`، حذف الكتابة الميتة (`DSE`)، وحجب `Debug`
 

@@ -2297,16 +2297,30 @@ _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE = re.compile(
     r"(?::\s*(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64|bool|char|&str)\b"
     r"|\b\d+(?:u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|usize|isize|f32|f64)\b)"
 )
-_PEDAGOGICAL_L1_1_PREMATURE_MOD_CONST_RE = re.compile(
-    r"(?:\bmod\s+\w+|\bpub\s+const\b|\bconst\s+[A-Z_]|\bstatic\s+[A-Z_]|\buse\s+\w)"
+_PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE = re.compile(
+    r"(?:\bconst\s+[A-Z_]|\bstatic\s+[A-Z_])"
 )
-_PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_VEC_RE = re.compile(
-    r"(?:::<|\bVec(?:\s*::|\s*<))"
+_PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE = re.compile(r"::<")
+_PEDAGOGICAL_L1_1_FORBIDDEN_CODE_RE = re.compile(
+    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bmod\s+\w+|\bpub\b|\buse\s+\w"
+    r"|\bAtomic(?:Usize|Isize|Bool|U\d+|I\d+)\b|\bMutex\b|\bOnceLock\b|\bOrdering::"
+    r"|\*(?:const|mut)\s+\w+"
+    r"|\bVec(?:\s*::|\s*<)|\bvec!|\bString\b)"
+)
+_PEDAGOGICAL_L1_1_FORBIDDEN_PROSE_RE = re.compile(
+    r"(?:\bAtomic(?:Usize|Isize|Bool|U\d+|I\d+)\b|\bMutex\b|\bOnceLock\b|\bOrdering::Relaxed\b"
+    r"|\*const\s+u8\b|\bVec(?:\s*::<\w+|\s*<))"
+)
+_PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE = re.compile(
+    r"(?:\bstruct\s+\w+|\benum\s+\w+|\bimpl\b|\btrait\s+\w+|\bmod\s+\w+|\bpub\b"
+    r"|\bAtomic(?:Usize|Isize|Bool|U\d+|I\d+)\b|\bMutex\b|\bOnceLock\b|\bOrdering::"
+    r"|\*(?:const|mut)\s+\w+"
+    r"|\bVec(?:\s*::|\s*<)|\bvec!|\bString\b)"
 )
 _PEDAGOGICAL_L1_2_CLOSURE_RE = re.compile(r"(?:\(\s*|\bmove\s+)\|[^|\n]{0,30}\|")
 
 _L1_1_TYPES_HEADING_RE = re.compile(r"^##\s+.*(?:الأنواع الأساسية|Primitive)", re.I)
-_L1_1_CONST_MOD_HEADING_RE = re.compile(r"^##\s+.*(?:const|static|الوحدات|mod)", re.I)
+_L1_1_CONST_STATIC_HEADING_RE = re.compile(r"^##\s+.*(?:const|static|التظليل)", re.I)
 _L1_1_TURBOFISH_HEADING_RE = re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I)
 _L1_2_OPERATORS_HEADING_RE = re.compile(
     r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
@@ -2322,9 +2336,10 @@ def verify_pedagogical_ordering(
 ) -> None:
     """Enforce first-principles pedagogical ordering in foundational Level 1 lessons.
 
-    Ensures early sections of Lessons 1.1 and 1.2 do not use compound assignments,
-    unintroduced primitive/compound type tokens, modules/constants, Turbofish/Vec,
-    or closures before their teaching headings.
+    Bans Level 2+ and later-Level-1 constructs (struct/enum/impl/trait/mod/pub/use,
+    Atomic*/Mutex/OnceLock/Ordering::*, raw pointers, Vec/vec!/String, compound
+    assignments) from Lesson 1.1, bans Level 2+ and Lesson 1.3 constructs from
+    Lesson 1.2, and enforces intra-lesson section ordering in both lessons.
     """
     rel_posix = md_file.relative_to(repo_root).as_posix()
     is_l1_1 = rel_posix == "level-01-foundations/01-cargo-variables-and-types.md"
@@ -2334,7 +2349,7 @@ def verify_pedagogical_ordering(
 
     lines = text.splitlines()
     types_heading_line: Optional[int] = None
-    const_mod_heading_line: Optional[int] = None
+    const_static_heading_line: Optional[int] = None
     turbofish_heading_line: Optional[int] = None
     operators_heading_line: Optional[int] = None
     closures_heading_line: Optional[int] = None
@@ -2360,8 +2375,8 @@ def verify_pedagogical_ordering(
             if is_l1_1:
                 if types_heading_line is None and _L1_1_TYPES_HEADING_RE.match(line):
                     types_heading_line = line_no
-                if const_mod_heading_line is None and _L1_1_CONST_MOD_HEADING_RE.match(line):
-                    const_mod_heading_line = line_no
+                if const_static_heading_line is None and _L1_1_CONST_STATIC_HEADING_RE.match(line):
+                    const_static_heading_line = line_no
                 if turbofish_heading_line is None and _L1_1_TURBOFISH_HEADING_RE.match(line):
                     turbofish_heading_line = line_no
                 if types_heading_line is None and line_no > 1:
@@ -2371,6 +2386,12 @@ def verify_pedagogical_ordering(
                             f"{rel_posix}:{line_no}: pedagogical-ordering lint: prose mentions "
                             f"unintroduced type {m.group(0)} before the Primitive Types section"
                         )
+                m_fp = _PEDAGOGICAL_L1_1_FORBIDDEN_PROSE_RE.search(line)
+                if m_fp:
+                    errors.append(
+                        f"{rel_posix}:{line_no}: pedagogical-ordering lint: Lesson 1.1 prose "
+                        f"must not dump advanced/later-level construct `{m_fp.group(0)}`"
+                    )
             elif is_l1_2:
                 if operators_heading_line is None and _L1_2_OPERATORS_HEADING_RE.match(line):
                     operators_heading_line = line_no
@@ -2397,6 +2418,12 @@ def verify_pedagogical_ordering(
                         f"{rel_posix}:{abs_line}: pedagogical-ordering lint: compound assignment "
                         f"`{m_op.group(0)}` used in Lesson 1.1 before operators are taught in Lesson 1.2"
                     )
+                m_fc = _PEDAGOGICAL_L1_1_FORBIDDEN_CODE_RE.search(code_line)
+                if m_fc:
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: forbidden Level 2+ or "
+                        f"later-Level-1 construct `{m_fc.group(0).strip()}` used in Lesson 1.1"
+                    )
                 if types_heading_line is None or abs_line < types_heading_line:
                     m_ty = _PEDAGOGICAL_L1_1_PREMATURE_CODE_TYPE_RE.search(code_line)
                     if m_ty:
@@ -2404,21 +2431,27 @@ def verify_pedagogical_ordering(
                             f"{rel_posix}:{abs_line}: pedagogical-ordering lint: explicit type "
                             f"syntax `{m_ty.group(0).strip()}` used before the Primitive Types section"
                         )
-                if const_mod_heading_line is None or abs_line < const_mod_heading_line:
-                    m_mc = _PEDAGOGICAL_L1_1_PREMATURE_MOD_CONST_RE.search(code_line)
-                    if m_mc:
+                if const_static_heading_line is None or abs_line < const_static_heading_line:
+                    m_cs = _PEDAGOGICAL_L1_1_PREMATURE_CONST_STATIC_RE.search(code_line)
+                    if m_cs:
                         errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_mc.group(0)}` "
-                            "used before the const/static/mod section"
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_cs.group(0)}` "
+                            "used before the const/static section"
                         )
                 if turbofish_heading_line is None or abs_line < turbofish_heading_line:
-                    m_tv = _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_VEC_RE.search(code_line)
-                    if m_tv:
+                    m_tf = _PEDAGOGICAL_L1_1_PREMATURE_TURBOFISH_RE.search(code_line)
+                    if m_tf:
                         errors.append(
-                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_tv.group(0)}` "
-                            "used before the Turbofish/Vec section"
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_tf.group(0)}` "
+                            "used before the Turbofish section"
                         )
             elif is_l1_2:
+                m_fc2 = _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE.search(code_line)
+                if m_fc2:
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: forbidden Level 2+ or "
+                        f"Lesson 1.3 construct `{m_fc2.group(0).strip()}` used in Lesson 1.2"
+                    )
                 if operators_heading_line is None or abs_line < operators_heading_line:
                     m_op = _PEDAGOGICAL_COMPOUND_ASSIGN_RE.search(code_line)
                     if m_op:

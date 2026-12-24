@@ -2,7 +2,16 @@
 
 عندما تكتب نواة نظام تشغيل أو مُحمّل إقلاع (Bootloader) أو متحكمًا دقيقًا (Embedded/Bare-Metal)، لا يوجد نظام تشغيل تحته يوفر ملفات أو خيوطًا أو مخصّص Heap؛ لذلك تفصل Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا OS)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` إذا وفّرت `GlobalAlloc`)، ثم **`std`** (تضيف OS I/O والخيوط).
 
-**خريطة الدرس:** نبدأ بالمثال العملي لـ `#![no_std]`، ثم نشرح الإقلاع المجرد ومخطط الرابط (`Linker Script`)، ونقارن `core` و`alloc` و`std`، ونغطي الحزم مزدوجة الوضع واستراتيجيات `panic` ومجموعات `heapless`، ثم نشرح آلة الحالة المختومة (`SecureFrame` و`PhantomData<fn() -> State>`).
+**خريطة الدرس:** نبدأ بتفكيك صياغة `#![no_std]` و`core::fmt::Write` وتعميم الثوابت `<const N: usize>`، ثم نطبّقها في مثال `StackLog` وهيكل الإقلاع المجرد، ثم نشرح مخطط الرابط (`Linker Script`) ونقارن `core` و`alloc` و`std`، ونغطي الحزم مزدوجة الوضع ومجموعات `heapless` وآلة الحالة المختومة (`SecureFrame`).
+
+## تفكيك صياغة `#![no_std]` من المبادئ الأولى (`core::fmt::Write`، `<const N: usize>`، و `const fn`)
+
+قبل كتابة أول مخزن سجلّات بلا نظام تشغيل، تعتمد شيفرة `no_std` على أربع بدائيات أساسية في `core`:
+
+- **السمات الداخلية `#![no_std]` و `#![forbid(unsafe_code)]`:** تمنع `#![no_std]` ربط المكتبة القياسية `std` وتبقيك على `core` وحدها، بينما تمنع `#![forbid(unsafe_code)]` أي كتلة `unsafe` في الحزمة كاملةً وقت الترجمة.
+- **سمة `core::fmt::Write`:** واجهة تنسيق نصية خالصة في `core` (بلا `Heap` ولا `io::Error`) تتيح استخدام ماكرو `write!` مباشرةً فوق أي مخزن ذاكري عبر تطبيق دالة واحدة هي `write_str(&mut self, s: &str) -> fmt::Result`.
+- **تعميم الثوابت `<const N: usize>`:** يثبّت سعة المصفوفة `[u8; N]` داخل النوع نفسه وقت الترجمة، فتُخزَّن البيانات بالكامل على المكدّس (`Stack`) أو في `.bss` دون أي مخصّص Heap.
+- **الدالة الثابتة `const fn new() -> Self`:** تتيح تهيئة الهيكل وقت الترجمة داخل متغيّر `static` أو `const` دون تشغيل كود تهيئة قبل الإقلاع.
 
 ## مثال عملي
 
@@ -93,6 +102,8 @@ impl<const N: usize> Write for StackLog<N> {
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` (بعقد UTF-8 صريح عبر `try_as_str`) و`FixedStr<N>` مع `core::fmt::Write` و`BufFull` بلا Heap في [`ex-10-nostd-mmio` (`fixed_buf.rs`)](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### هيكل ملف تنفيذي Bare-Metal حقيقي (`#![no_std]` + `#![no_main]`)
+
+في الملف التنفيذي المجرد لا يوجد نظام تشغيل يستدعي `main()`؛ لذا نُلغي نقطة الدخول القياسية بسمة **`#![no_main]`**، ونعرّف معالج الفزع الإلزامي **`#[panic_handler]`** بنوع الإرجاع المتباعد **`-> !`** (دالة لا تعود أبدًا)، ثم نصدّر نقطة دخول الرابط عبر **`#[unsafe(no_mangle)]`** و **`extern "C"`** (صياغة Rust 2024 الإلزامية لحفظ اسم الرمز `_start` وفق C ABI):
 
 ```rust
 // [no_std: يتطلب هدف bare-metal مثل thumbv7em-none-eabihf أو x86_64-unknown-none]

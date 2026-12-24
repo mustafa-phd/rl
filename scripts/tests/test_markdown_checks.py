@@ -2634,18 +2634,18 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
                 "    println!(\"{port}\");\n"
                 "}\n"
                 "```\n\n"
-                "## التظليل، `const` مقابل `static`، والوحدات (`mod`/`pub`/`use`)\n\n"
+                "## التظليل و `const` مقابل `static`\n\n"
                 "```rust\n"
                 "const MAX_CONN: u16 = 4_096;\n"
-                "mod net { pub const DEFAULT_PORT: u16 = 8080; }\n"
-                "fn main() { use net::DEFAULT_PORT; println!(\"{MAX_CONN} {DEFAULT_PORT}\"); }\n"
+                "static TAG: &str = \"rx\";\n"
+                "fn main() { println!(\"{MAX_CONN} {TAG}\"); }\n"
                 "```\n\n"
                 "## صيغة Turbofish (`::<T>`)\n\n"
                 "```rust\n"
                 "fn main() {\n"
                 "    let _ = std::mem::size_of::<u64>();\n"
-                "    let mut v = Vec::<u8>::with_capacity(4);\n"
-                "    v.push(1);\n"
+                "    let _ = std::mem::size_of::<(u8, u64, u8)>();\n"
+                "    let _ = std::mem::size_of::<[u8; 3]>();\n"
                 "}\n"
                 "```\n"
             )
@@ -2655,32 +2655,41 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
 
             bad_l1_1 = (
                 "# 1.1 Cargo\n\n"
-                "- القيم على Stack مثل `u16` و `[u8; 3]`.\n\n"
+                "- القيم على Stack مثل `u16` و `[u8; 3]`.\n"
+                "- للتزامن استخدم `AtomicUsize` أو `Mutex` أو `OnceLock` مع `*const u8`.\n\n"
                 "```rust\n"
+                "struct PacketMeta { a: u8 }\n"
                 "const MAX_CONN: u16 = 4_096;\n"
                 "mod net { pub const P: u16 = 80; }\n"
                 "fn main() {\n"
                 "    let mut retries = 3u8;\n"
                 "    retries -= 1;\n"
                 "    let _ = Vec::<u8>::new();\n"
+                "    let _s = String::from(\"x\");\n"
                 "}\n"
                 "```\n\n"
                 "## الأنواع الأساسية\n"
+                "## التظليل و `const` مقابل `static`\n"
                 "## صيغة Turbofish\n"
             )
             errors = []
             verify_course.verify_pedagogical_ordering(l1_1, bad_l1_1, root, errors)
             self.assertTrue(any("`u16`" in e for e in errors), errors)
+            self.assertTrue(any("AtomicUsize" in e for e in errors), errors)
+            self.assertTrue(any("struct PacketMeta" in e for e in errors), errors)
             self.assertTrue(any("`-=`" in e for e in errors), errors)
             self.assertTrue(any("mod net" in e for e in errors), errors)
-            self.assertTrue(any("Vec::" in e or "::<" in e for e in errors), errors)
+            self.assertTrue(any("Vec::" in e for e in errors), errors)
+            self.assertTrue(any("String" in e for e in errors), errors)
 
             bad_l1_2 = (
                 "# 1.2 الدوال\n\n"
                 "```rust\n"
+                "enum Level { Info }\n"
                 "fn main() {\n"
                 "    let mut n = 1;\n"
                 "    n += 2;\n"
+                "    let _v = vec![1, 2];\n"
                 "    let _ = [1, 2].iter().map(|x| x + 1);\n"
                 "}\n"
                 "```\n\n"
@@ -2689,6 +2698,8 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             )
             errors = []
             verify_course.verify_pedagogical_ordering(l1_2, bad_l1_2, root, errors)
+            self.assertTrue(any("enum Level" in e for e in errors), errors)
+            self.assertTrue(any("vec!" in e for e in errors), errors)
             self.assertTrue(any("`+=`" in e for e in errors), errors)
             self.assertTrue(any("closure syntax" in e for e in errors), errors)
 
