@@ -399,6 +399,38 @@ mod tests {
     use super::*;
     use crate::protocol::FrameKind;
 
+    fn encode_test_frame(kind: FrameKind, seq: u32, payload: &[u8]) -> Vec<u8> {
+        Frame::new(kind, seq, payload.to_vec()).unwrap().encode()
+    }
+
+    fn spawn_gated_service<const N: usize>(
+        backpressure: BackpressurePolicy,
+    ) -> (CapstoneService<N>, Arc<Notify>, Arc<Notify>) {
+        let worker_started = Arc::new(Notify::new());
+        let worker_release = Arc::new(Notify::new());
+        let started_clone = Arc::clone(&worker_started);
+        let release_clone = Arc::clone(&worker_release);
+        let service = CapstoneService::<N>::spawn(ServiceConfig { backpressure }, move |frame| {
+            let started = Arc::clone(&started_clone);
+            let release = Arc::clone(&release_clone);
+            async move {
+                if frame.seq() == 1 {
+                    started.notify_one();
+                    release.notified().await;
+                }
+            }
+        });
+        (service, worker_started, worker_release)
+    }
+
+    fn spawn_submit_raw<const N: usize>(
+        service: &CapstoneService<N>,
+        wire: Vec<u8>,
+    ) -> JoinHandle<Result<(), ServiceError>> {
+        let waiter_handle = service.handle();
+        tokio::spawn(async move { waiter_handle.submit_raw(&wire).await })
+    }
+
     #[tokio::test]
     async fn end_to_end_fifo_processing_and_malformed_resilience() {
         let processed = Arc::new(Mutex::new(Vec::<u32>::new()));
@@ -439,52 +471,39 @@ mod tests {
         assert_eq!(report.frames_rejected_protocol, 1);
         assert_eq!(report.frames_rejected_backpressure, 0);
 
-        let order = processed.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        assert_eq!(order, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            *processed.lock().unwrap_or_else(|e| e.into_inner()),
+            [1, 2, 3, 4, 5, 6]
+        );
     }
 
     #[tokio::test]
     async fn backpressure_reject_when_full_enforces_bounded_capacity() {
-        let worker_started = Arc::new(Notify::new());
-        let worker_release = Arc::new(Notify::new());
-        let started_clone = Arc::clone(&worker_started);
-        let release_clone = Arc::clone(&worker_release);
-
-        let service = CapstoneService::<2>::spawn(
-            ServiceConfig {
-                backpressure: BackpressurePolicy::RejectWhenFull,
-            },
-            move |frame| {
-                let started = Arc::clone(&started_clone);
-                let release = Arc::clone(&release_clone);
-                async move {
-                    if frame.seq() == 1 {
-                        started.notify_one();
-                        release.notified().await;
-                    }
-                }
-            },
-        );
+        let (service, worker_started, worker_release) =
+            spawn_gated_service::<2>(BackpressurePolicy::RejectWhenFull);
         let handle = service.handle();
 
         // الإطار 1 يسحبه العامل ويتوقف عند الحاجز
-        let f1 = Frame::new(FrameKind::Command, 1, vec![1]).unwrap().encode();
-        handle.submit_raw(&f1).await.unwrap();
+        handle
+            .submit_raw(&encode_test_frame(FrameKind::Command, 1, &[1]))
+            .await
+            .unwrap();
         worker_started.notified().await;
 
         // الإطاران 2 و 3 يملآن الطابور ذي السعة 2
         for seq in 2..=3u32 {
-            let wire = Frame::new(FrameKind::Command, seq, vec![seq as u8])
-                .unwrap()
-                .encode();
-            handle.submit_raw(&wire).await.unwrap();
+            handle
+                .submit_raw(&encode_test_frame(FrameKind::Command, seq, &[seq as u8]))
+                .await
+                .unwrap();
         }
         assert_eq!(handle.queued_len(), 2);
 
         // الإطار 4 يُرفض فورًا بضغط عكسي صريح
-        let f4 = Frame::new(FrameKind::Command, 4, vec![4]).unwrap().encode();
         assert_eq!(
-            handle.submit_raw(&f4).await,
+            handle
+                .submit_raw(&encode_test_frame(FrameKind::Command, 4, &[4]))
+                .await,
             Err(ServiceError::BackpressureFull)
         );
 
@@ -498,33 +517,11 @@ mod tests {
 
     #[tokio::test]
     async fn backpressure_wait_with_timeout_handles_timeout_and_recovery() {
-        let worker_started = Arc::new(Notify::new());
-        let worker_release = Arc::new(Notify::new());
-        let started_clone = Arc::clone(&worker_started);
-        let release_clone = Arc::clone(&worker_release);
-
-        let service = CapstoneService::<1>::spawn(
-            ServiceConfig {
-                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::from_millis(25)),
-            },
-            move |frame| {
-                let started = Arc::clone(&started_clone);
-                let release = Arc::clone(&release_clone);
-                async move {
-                    if frame.seq() == 1 {
-                        started.notify_one();
-                        release.notified().await;
-                    }
-                }
-            },
+        let (service, worker_started, worker_release) = spawn_gated_service::<1>(
+            BackpressurePolicy::WaitWithTimeout(Duration::from_millis(25)),
         );
         let handle = service.handle();
-
-        let mk = |seq: u32| {
-            Frame::new(FrameKind::Heartbeat, seq, vec![])
-                .unwrap()
-                .encode()
-        };
+        let mk = |seq: u32| encode_test_frame(FrameKind::Heartbeat, seq, &[]);
 
         handle.submit_raw(&mk(1)).await.unwrap();
         worker_started.notified().await;
@@ -537,12 +534,11 @@ mod tests {
         );
 
         // إرسال متزامن مع إطلاق العامل -> ينجح بمجرد توفر خانة
-        let h2 = handle.clone();
         let releaser = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(5)).await;
             worker_release.notify_one();
         });
-        h2.submit_raw(&mk(4)).await.unwrap();
+        handle.submit_raw(&mk(4)).await.unwrap();
         releaser.await.unwrap();
 
         let report = service.shutdown().await.unwrap();
@@ -649,8 +645,7 @@ mod tests {
         handle_wait.submit_raw(&mk(2)).await.unwrap();
 
         // الإطار 3 يدخل في انتظار WaitWithTimeout (مهلة 5 ثوانٍ)
-        let waiter_handle = handle_wait.clone();
-        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        let blocked_submit = spawn_submit_raw(&service_wait, mk(3));
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         // إطلاق انهيار العامل -> يجب أن يستيقظ المنتظر فورًا بخطأ WorkerExited قبل انقضاء المهلة
@@ -761,8 +756,7 @@ mod tests {
         assert_eq!(handle.queued_len(), 1);
 
         // الإطار 3 يدخل في انتظار WaitWithTimeout (مهلة 5 ثوانٍ)
-        let waiter_handle = handle.clone();
-        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        let blocked_submit = spawn_submit_raw(&service, mk(3));
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         // إسقاط الخدمة دون shutdown يجب أن يوقظ المنتِج فورًا ويُلغي العامل
@@ -842,32 +836,9 @@ mod tests {
 
     #[tokio::test]
     async fn backpressure_wait_with_max_timeout_empty_and_space_release() {
-        let mk = |seq: u32| {
-            Frame::new(FrameKind::Heartbeat, seq, vec![])
-                .unwrap()
-                .encode()
-        };
-
-        let worker_started = Arc::new(Notify::new());
-        let worker_release = Arc::new(Notify::new());
-        let started_clone = Arc::clone(&worker_started);
-        let release_clone = Arc::clone(&worker_release);
-
-        let service = CapstoneService::<1>::spawn(
-            ServiceConfig {
-                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::MAX),
-            },
-            move |frame| {
-                let started = Arc::clone(&started_clone);
-                let release = Arc::clone(&release_clone);
-                async move {
-                    if frame.seq() == 1 {
-                        started.notify_one();
-                        release.notified().await;
-                    }
-                }
-            },
-        );
+        let mk = |seq: u32| encode_test_frame(FrameKind::Heartbeat, seq, &[]);
+        let (service, worker_started, worker_release) =
+            spawn_gated_service::<1>(BackpressurePolicy::WaitWithTimeout(Duration::MAX));
         let handle = service.handle();
 
         // المسار السريع على طابور فارغ لا يجب أن ينهار بطفح Instant مع Duration::MAX
@@ -877,8 +848,7 @@ mod tests {
         assert_eq!(handle.queued_len(), 1);
 
         // المسار البطيء على طابور ممتلئ مع Duration::MAX ينتظر دون طفح ويستيقظ فور توفر خانة
-        let waiter_handle = handle.clone();
-        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        let blocked_submit = spawn_submit_raw(&service, mk(3));
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         worker_release.notify_one();
@@ -896,33 +866,11 @@ mod tests {
 
     #[tokio::test]
     async fn backpressure_wait_with_max_timeout_wakes_on_shutdown_and_worker_exit() {
-        let mk = |seq: u32| {
-            Frame::new(FrameKind::Command, seq, vec![seq as u8])
-                .unwrap()
-                .encode()
-        };
+        let mk = |seq: u32| encode_test_frame(FrameKind::Command, seq, &[seq as u8]);
 
         // 1) الإيقاظ عند الإغلاق المنظّم (shutdown)
-        let worker_started = Arc::new(Notify::new());
-        let worker_release = Arc::new(Notify::new());
-        let started_clone = Arc::clone(&worker_started);
-        let release_clone = Arc::clone(&worker_release);
-
-        let service_shutdown = CapstoneService::<1>::spawn(
-            ServiceConfig {
-                backpressure: BackpressurePolicy::WaitWithTimeout(Duration::MAX),
-            },
-            move |frame| {
-                let started = Arc::clone(&started_clone);
-                let release = Arc::clone(&release_clone);
-                async move {
-                    if frame.seq() == 1 {
-                        started.notify_one();
-                        release.notified().await;
-                    }
-                }
-            },
-        );
+        let (service_shutdown, worker_started, worker_release) =
+            spawn_gated_service::<1>(BackpressurePolicy::WaitWithTimeout(Duration::MAX));
         let handle_shutdown = service_shutdown.handle();
 
         handle_shutdown.submit_raw(&mk(1)).await.unwrap();
@@ -930,8 +878,7 @@ mod tests {
         handle_shutdown.submit_raw(&mk(2)).await.unwrap();
         assert_eq!(handle_shutdown.queued_len(), 1);
 
-        let waiter_handle = handle_shutdown.clone();
-        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        let blocked_submit = spawn_submit_raw(&service_shutdown, mk(3));
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         let shutdown_task = tokio::spawn(service_shutdown.shutdown());
@@ -979,8 +926,7 @@ mod tests {
         worker_started.notified().await;
         handle_panic.submit_raw(&mk(2)).await.unwrap();
 
-        let waiter_handle = handle_panic.clone();
-        let blocked_submit = tokio::spawn(async move { waiter_handle.submit_raw(&mk(3)).await });
+        let blocked_submit = spawn_submit_raw(&service_panic, mk(3));
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         trigger_panic.notify_one();
@@ -1340,7 +1286,7 @@ mod tests {
             let wire3 = mk_wire(3);
             let panic_allocs = Arc::new(AtomicUsize::new(0));
             let panic_allocs_clone = Arc::clone(&panic_allocs);
-            let waiter_handle = handle.clone();
+            let waiter_handle = service.handle();
             let blocked_enqueue = tokio::spawn(async move {
                 let frame_ref3 = decode_exact(&wire3).unwrap();
                 waiter_handle

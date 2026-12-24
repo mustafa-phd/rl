@@ -407,6 +407,12 @@ pub fn parse_elf64_program_headers(
 mod tests {
     use super::*;
 
+    fn mutate_bytes(base: &[u8], f: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let mut buf = base.to_vec();
+        f(&mut buf);
+        buf
+    }
+
     fn build_xindex_elf(
         is_le: bool,
         e_shoff: u64,
@@ -584,8 +590,7 @@ mod tests {
             assert_eq!(hdr.section_table(&direct_shstrndx).unwrap().len(), 128);
 
             // فهرس مباشر >= shdr[0].sh_size يُرفض بـ InvalidSectionStringIndex
-            let mut bad_direct = direct_shstrndx.clone();
-            put_u16(&mut bad_direct, 62, 2);
+            let bad_direct = mutate_bytes(&direct_shstrndx, |buf| put_u16(buf, 62, 2));
             assert_eq!(
                 parse_elf64_header(&bad_direct),
                 Err(BinaryParseError::InvalidSectionStringIndex {
@@ -657,8 +662,9 @@ mod tests {
             );
 
             // انتهاك W^X داخل جدول PN_XNUM يُرفض
-            let mut pn_rwx = pn_xnum_elf.clone();
-            put_u32(&mut pn_rwx, 64 + 4, PF_R | PF_W | PF_X);
+            let pn_rwx = mutate_bytes(&pn_xnum_elf, |buf| {
+                put_u32(buf, 64 + 4, PF_R | PF_W | PF_X);
+            });
             assert_eq!(
                 parse_elf64_program_headers(&pn_rwx, &hdr_pn),
                 Err(PhdrError::WritableExecutableSegment {
@@ -668,10 +674,11 @@ mod tests {
             );
 
             // shdr[0].sh_info == 0 يعيد جدول ترويسات برنامج فارغًا حتى لو كان e_phoff == 0
-            let mut pn_zero_info = pn_xnum_elf.clone();
-            put_u64(&mut pn_zero_info, 32, 0);
-            put_u16(&mut pn_zero_info, 54, 0);
-            put_u32(&mut pn_zero_info, 0x2000 + 44, 0);
+            let pn_zero_info = mutate_bytes(&pn_xnum_elf, |buf| {
+                put_u64(buf, 32, 0);
+                put_u16(buf, 54, 0);
+                put_u32(buf, 0x2000 + 44, 0);
+            });
             let hdr_zero_info = parse_elf64_header(&pn_zero_info).unwrap();
             assert_eq!(hdr_zero_info.program_table(&pn_zero_info), Ok(&[][..]));
             assert!(
@@ -681,9 +688,10 @@ mod tests {
             );
 
             // PN_XNUM دون shdr[0] صالح (e_shoff == 0 أو < 64 أو مبتور) يُرفض
-            let mut pn_no_shdr0 = pn_xnum_elf.clone();
-            put_u64(&mut pn_no_shdr0, 40, 0);
-            put_u16(&mut pn_no_shdr0, 62, 0);
+            let pn_no_shdr0 = mutate_bytes(&pn_xnum_elf, |buf| {
+                put_u64(buf, 40, 0);
+                put_u16(buf, 62, 0);
+            });
             assert_eq!(
                 parse_elf64_header(&pn_no_shdr0),
                 Err(BinaryParseError::OverlappingHeaderRegion)

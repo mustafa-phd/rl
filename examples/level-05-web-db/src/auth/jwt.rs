@@ -183,9 +183,8 @@ pub fn verify_jwt_hs256_with_revocation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_test_utils::assert_zeroize_on_drop;
     use token_primitives::JwtAudience;
-
-    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_value: &T) {}
 
     fn sample_claims() -> JwtClaims {
         JwtClaims {
@@ -203,14 +202,14 @@ mod tests {
     fn sign_jwt_eddsa_and_with_kid_return_redacted_zeroize_on_drop_secret_string() {
         let key = SigningKey::from_bytes(&[0x33u8; 32]);
         let claims = sample_claims();
+        assert_zeroize_on_drop::<SecretString>();
 
-        let token = sign_jwt_eddsa(&key, &claims).unwrap();
-        assert_zeroize_on_drop(&token);
+        let token: SecretString = sign_jwt_eddsa(&key, &claims).unwrap();
         assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
         assert!(!format!("{token:?}").contains(token.as_str()));
 
-        let token_with_kid = sign_jwt_eddsa_with_kid(&key, "kid-eddsa-1", &claims).unwrap();
-        assert_zeroize_on_drop(&token_with_kid);
+        let token_with_kid: SecretString =
+            sign_jwt_eddsa_with_kid(&key, "kid-eddsa-1", &claims).unwrap();
         assert_eq!(format!("{token_with_kid:?}"), "SecretString([REDACTED])");
         assert!(!format!("{token_with_kid:?}").contains(token_with_kid.as_str()));
     }

@@ -673,9 +673,7 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
-    fn assert_send_sync<T: Send + Sync>() {}
+    use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
 
     #[test]
     fn key_blinder_is_send_sync_zeroize_on_drop_and_redacts_debug() {

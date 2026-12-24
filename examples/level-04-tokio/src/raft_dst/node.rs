@@ -983,12 +983,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn append_entries_empty_heartbeat_does_not_commit_or_ack_stale_suffix() {
-        let mut clock = SimClock::new();
-        let mut rng = SimRng::new(101);
-        let mut net = SimNetwork::try_new(
-            101,
+    fn test_sim_env(seed: u64) -> (SimClock, SimRng, SimNetwork, Vec<TraceEvent>) {
+        let clock = SimClock::new();
+        let rng = SimRng::new(seed);
+        let net = SimNetwork::try_new(
+            seed,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
@@ -996,7 +995,12 @@ mod tests {
             },
         )
         .expect("valid network");
-        let mut trace = Vec::new();
+        (clock, rng, net, Vec::new())
+    }
+
+    #[test]
+    fn append_entries_empty_heartbeat_does_not_commit_or_ack_stale_suffix() {
+        let (mut clock, mut rng, mut net, mut trace) = test_sim_env(101);
 
         let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
         follower.current_term = 1;
@@ -1080,24 +1084,12 @@ mod tests {
 
     #[test]
     fn append_entries_reordered_heartbeat_preserves_log_and_commit_index() {
-        let mut clock = SimClock::new();
-        let mut rng = SimRng::new(202);
-        let mut net = SimNetwork::try_new(
-            202,
-            FaultConfig {
-                drop_percent: 0,
-                min_delay: 1,
-                max_delay: 1,
-            },
-        )
-        .expect("valid network");
-        let mut trace = Vec::new();
+        let (mut clock, mut rng, mut net, mut trace) = test_sim_env(202);
 
         let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
         follower.current_term = 2;
 
-        let e1 = LogEntry::command(2, "cmd-1");
-        let e2 = LogEntry::command(2, "cmd-2");
+        let expected = [LogEntry::command(2, "cmd-1"), LogEntry::command(2, "cmd-2")];
 
         // استلام رسائل أحدث أولًا والالتزام حتى الفهرس 2
         follower.handle_rpc(
@@ -1107,7 +1099,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: Arc::from([e1.clone(), e2.clone()]),
+                entries: Arc::from(&expected[..]),
                 leader_commit: 2,
                 read_round: 0,
             },
@@ -1116,7 +1108,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(follower.log, VecDeque::from([e1.clone(), e2.clone()]));
+        assert!(follower.log.iter().eq(expected.iter()));
         assert_eq!(follower.commit_index, 2);
         assert_eq!(follower.applied.len(), 2);
 
@@ -1141,9 +1133,8 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(
-            follower.log,
-            VecDeque::from([e1.clone(), e2.clone()]),
+        assert!(
+            follower.log.iter().eq(expected.iter()),
             "reordered empty heartbeat must not truncate replicated entries"
         );
         assert_eq!(
@@ -1174,7 +1165,7 @@ mod tests {
                 leader_id: 0,
                 prev_log_index: 0,
                 prev_log_term: 0,
-                entries: Arc::from([e1.clone()]),
+                entries: Arc::from(&expected[..1]),
                 leader_commit: 1,
                 read_round: 0,
             },
@@ -1183,7 +1174,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(follower.log, VecDeque::from([e1, e2]));
+        assert!(follower.log.iter().eq(expected.iter()));
         assert_eq!(follower.commit_index, 2);
         clock.advance(1);
         net.set_now(clock.now());
@@ -1202,18 +1193,7 @@ mod tests {
 
     #[test]
     fn bug_a_new_leader_rejects_read_fence_before_current_term_noop_commits() {
-        let mut clock = SimClock::new();
-        let mut rng = SimRng::new(301);
-        let mut net = SimNetwork::try_new(
-            301,
-            FaultConfig {
-                drop_percent: 0,
-                min_delay: 1,
-                max_delay: 1,
-            },
-        )
-        .expect("valid network");
-        let mut trace = Vec::new();
+        let (mut clock, mut rng, mut net, mut trace) = test_sim_env(301);
 
         // قائد منتخب حديثًا في الدورة 2 يملك مدخلًا من الدورة 1 ("set x=1") غير ملتزَم محليًا بعد
         let mut leader = RaftNode::new(1, 3, &clock, &mut rng);
@@ -1278,18 +1258,7 @@ mod tests {
 
     #[test]
     fn bug_b_reelected_leader_rejects_stale_read_round_across_terms() {
-        let mut clock = SimClock::new();
-        let mut rng = SimRng::new(302);
-        let mut net = SimNetwork::try_new(
-            302,
-            FaultConfig {
-                drop_percent: 0,
-                min_delay: 1,
-                max_delay: 1,
-            },
-        )
-        .expect("valid network");
-        let mut trace = Vec::new();
+        let (mut clock, mut rng, mut net, mut trace) = test_sim_env(302);
 
         // العقدة 0 تصبح قائدًا في الدورة 1 وتلتزم بمدخل No-Op وتؤكد جولة القراءة 1
         let mut node = RaftNode::new(0, 3, &clock, &mut rng);
@@ -1368,18 +1337,7 @@ mod tests {
 
     #[test]
     fn stale_failed_append_entries_reply_does_not_regress_next_index_below_match_index_plus_one() {
-        let clock = SimClock::new();
-        let mut rng = SimRng::new(404);
-        let mut net = SimNetwork::try_new(
-            404,
-            FaultConfig {
-                drop_percent: 0,
-                min_delay: 1,
-                max_delay: 1,
-            },
-        )
-        .expect("valid network");
-        let mut trace = Vec::new();
+        let (clock, mut rng, mut net, mut trace) = test_sim_env(404);
 
         let mut node = RaftNode::new(0, 3, &clock, &mut rng);
         node.current_term = 1;
@@ -1479,18 +1437,7 @@ mod tests {
 
     #[test]
     fn stale_prevote_response_from_earlier_next_term_is_ignored() {
-        let clock = SimClock::new();
-        let mut rng = SimRng::new(9091);
-        let mut net = SimNetwork::try_new(
-            9091,
-            FaultConfig {
-                drop_percent: 0,
-                min_delay: 1,
-                max_delay: 1,
-            },
-        )
-        .expect("valid network");
-        let mut trace = Vec::new();
+        let (clock, mut rng, mut net, mut trace) = test_sim_env(9091);
 
         // التحقق أولًا من أن معالج PreVoteRequest يُعيد صدى next_term داخل PreVoteResponse
         let mut peer = RaftNode::new(1, 3, &clock, &mut rng);
@@ -1581,8 +1528,8 @@ mod tests {
 
     #[test]
     fn vote_request_payloads_are_copy_and_raft_types_are_send_sync() {
+        use rl_test_utils::assert_send_sync;
         fn assert_copy<T: Copy>() {}
-        fn assert_send_sync<T: Send + Sync>() {}
 
         assert_copy::<PreVoteRequest>();
         assert_copy::<RequestVote>();
@@ -1595,18 +1542,7 @@ mod tests {
 
     #[test]
     fn broadcast_shares_arc_suffix_slices_and_snapshots_across_peers() {
-        let clock = SimClock::new();
-        let mut rng = SimRng::new(505);
-        let mut net = SimNetwork::try_new(
-            505,
-            FaultConfig {
-                drop_percent: 0,
-                min_delay: 1,
-                max_delay: 1,
-            },
-        )
-        .expect("valid network");
-        let mut trace = Vec::new();
+        let (clock, mut rng, mut net, mut trace) = test_sim_env(505);
 
         let mut leader = RaftNode::new(0, 4, &clock, &mut rng);
         leader.current_term = 1;

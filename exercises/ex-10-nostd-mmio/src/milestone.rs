@@ -224,8 +224,7 @@ mod tests {
     use super::*;
     use crate::sandbox::{AuditArch, ENOSYS, SYS_STATX, X32_SYSCALL_BIT};
     use crate::xdp::{
-        ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_ESP, IPPROTO_HOPOPTS, IPPROTO_TCP,
-        IPPROTO_UDP,
+        ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_ESP, IPPROTO_HOPOPTS, IPPROTO_TCP, IPPROTO_UDP,
     };
 
     fn build_vlan_ipv4_tcp(dst_port: u16) -> [u8; 42] {

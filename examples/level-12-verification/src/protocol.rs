@@ -446,63 +446,52 @@ mod tests {
         let valid = Frame::new(FrameKind::Telemetry, 7, b"ok".to_vec())
             .expect("valid")
             .encode();
+        let mutate_bytes = |f: fn(&mut Vec<u8>)| {
+            let mut buf = valid.to_vec();
+            f(&mut buf);
+            buf
+        };
 
-        let mut bad_magic = valid.clone();
-        bad_magic[0] = b'X';
         assert_eq!(
-            decode_exact(&bad_magic),
+            decode_exact(&mutate_bytes(|b| b[0] = b'X')),
             Err(ProtocolError::InvalidMagic {
                 found: u16::from_be_bytes(*b"XL")
             })
         );
-
-        let mut bad_version = valid.clone();
-        bad_version[2] = 99;
         assert_eq!(
-            decode_exact(&bad_version),
+            decode_exact(&mutate_bytes(|b| b[2] = 99)),
             Err(ProtocolError::UnsupportedVersion { found: 99 })
         );
-
-        let mut bad_kind = valid.clone();
-        bad_kind[3] = 0;
         assert_eq!(
-            decode_exact(&bad_kind),
+            decode_exact(&mutate_bytes(|b| b[3] = 0)),
             Err(ProtocolError::UnknownKind { found: 0 })
         );
-
-        let mut oversized = valid.clone();
-        let big = (MAX_PAYLOAD_LEN as u16 + 1).to_be_bytes();
-        oversized[8] = big[0];
-        oversized[9] = big[1];
         assert_eq!(
-            decode_exact(&oversized),
+            decode_exact(&mutate_bytes(|b| {
+                b[8..10].copy_from_slice(&(MAX_PAYLOAD_LEN as u16 + 1).to_be_bytes());
+            })),
             Err(ProtocolError::PayloadTooLarge {
                 declared: MAX_PAYLOAD_LEN + 1,
                 max: MAX_PAYLOAD_LEN,
             })
         );
-
-        let truncated_payload = &valid[..valid.len() - 1];
         assert_eq!(
-            decode_exact(truncated_payload),
+            decode_exact(&valid[..valid.len() - 1]),
             Err(ProtocolError::TruncatedPayload {
                 declared: 2,
                 actual: 1,
             })
         );
-
-        let mut flipped = valid.clone();
-        let last = flipped.len() - 1;
-        flipped[last] ^= 0x01;
         assert!(matches!(
-            decode_exact(&flipped),
+            decode_exact(&mutate_bytes(|b| {
+                if let Some(last) = b.last_mut() {
+                    *last ^= 0x01;
+                }
+            })),
             Err(ProtocolError::ChecksumMismatch { .. })
         ));
-
-        let mut with_trailing = valid.clone();
-        with_trailing.extend_from_slice(&[0xFF, 0xEE]);
         assert_eq!(
-            decode_exact(&with_trailing),
+            decode_exact(&mutate_bytes(|b| b.extend_from_slice(&[0xFF, 0xEE]))),
             Err(ProtocolError::TrailingBytes { trailing: 2 })
         );
     }

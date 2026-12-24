@@ -1233,8 +1233,8 @@ mod tests {
 
     #[test]
     fn bft_value_types_implement_copy_and_send_sync() {
+        use rl_test_utils::assert_send_sync;
         fn assert_copy<T: Copy>() {}
-        fn assert_send_sync<T: Send + Sync>() {}
 
         assert_copy::<ReplicaId>();
         assert_copy::<View>();

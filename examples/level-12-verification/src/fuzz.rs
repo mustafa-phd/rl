@@ -132,11 +132,13 @@ fn edge_case_seeds() -> Vec<Vec<u8>> {
     if let Ok(f1) = Frame::new(FrameKind::Telemetry, 1, b"temp=42".to_vec()).map(|f| f.encode()) {
         if let Ok(f2) = Frame::new(FrameKind::Command, 2, b"throttle".to_vec()).map(|f| f.encode())
         {
-            let mut concat = f1.clone();
+            let mut concat = Vec::with_capacity(f1.len() + f2.len());
+            concat.extend_from_slice(&f1);
             concat.extend_from_slice(&f2);
             seeds.push(concat);
 
-            let mut corrupted = f1.clone();
+            let mut corrupted = Vec::with_capacity(f1.len());
+            corrupted.extend_from_slice(&f1);
             if let Some(last) = corrupted.last_mut() {
                 *last ^= 0x80;
             }
@@ -212,6 +214,7 @@ mod tests {
 
         let mut rng = SplitMix64(0x0011_2026_F00D);
         let mut valid_submitted = 0u64;
+        let mut garbage = Vec::with_capacity(48);
 
         for i in 0..120u32 {
             if i % 4 == 0 {
@@ -223,7 +226,8 @@ mod tests {
                 }
             } else {
                 let len = (rng.next_u64() as usize) % 48;
-                let garbage: Vec<u8> = (0..len).map(|_| rng.next_byte()).collect();
+                garbage.clear();
+                garbage.extend((0..len).map(|_| rng.next_byte()));
                 let _ = handle.submit_raw(&garbage).await;
             }
         }

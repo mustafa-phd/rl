@@ -1607,6 +1607,12 @@ pub fn fuzz_run_vm(data: &[u8]) {
 mod tests {
     use super::*;
 
+    fn mutate_bytes(base: &[u8], f: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let mut buf = base.to_vec();
+        f(&mut buf);
+        buf
+    }
+
     #[test]
     fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
         let mut elf = vec![0u8; 4096];
@@ -1685,34 +1691,34 @@ mod tests {
         fuzz_parse_binary(&elf);
 
         // عينة PT_GNU_STACK قابلة للتنفيذ فقط (PF_X) تُرفض بلا panic
-        let mut exec_stack = elf.clone();
-        write_phdr(
-            &mut exec_stack,
-            2,
-            binary_vm::PT_GNU_STACK,
-            binary_vm::PF_X,
-            0,
-            0,
-            0,
-            0,
-            0,
-        );
-        fuzz_parse_binary(&exec_stack);
+        fuzz_parse_binary(&mutate_bytes(&elf, |buf| {
+            write_phdr(
+                buf,
+                2,
+                binary_vm::PT_GNU_STACK,
+                binary_vm::PF_X,
+                0,
+                0,
+                0,
+                0,
+                0,
+            );
+        }));
 
         // عينة شرائح PT_LOAD متداخلة بالبايت تُرفض بلا panic
-        let mut overlapping = elf.clone();
-        write_phdr(
-            &mut overlapping,
-            1,
-            binary_vm::PT_LOAD,
-            binary_vm::PF_R | binary_vm::PF_W,
-            0x200,
-            0x40_0220,
-            64,
-            64,
-            0x1000,
-        );
-        fuzz_parse_binary(&overlapping);
+        fuzz_parse_binary(&mutate_bytes(&elf, |buf| {
+            write_phdr(
+                buf,
+                1,
+                binary_vm::PT_LOAD,
+                binary_vm::PF_R | binary_vm::PF_W,
+                0x200,
+                0x40_0220,
+                64,
+                64,
+                0x1000,
+            );
+        }));
 
         // عينة صالحة لشريحتين PT_LOAD بمحاذاة 2 MiB ومنفصلتين على مستوى صفحات 4 KiB
         let mut two_mib_elf = vec![0u8; 0x3000];
@@ -1944,13 +1950,12 @@ mod tests {
         );
         fuzz_parse_binary(&elf_with_sections);
 
-        let mut elf_overlap_shoff = elf_with_sections.clone();
-        elf_overlap_shoff[40..48].copy_from_slice(&32u64.to_le_bytes());
-        fuzz_parse_binary(&elf_overlap_shoff);
-
-        let mut elf_small_shentsize = elf_with_sections.clone();
-        elf_small_shentsize[58..60].copy_from_slice(&32u16.to_le_bytes());
-        fuzz_parse_binary(&elf_small_shentsize);
+        fuzz_parse_binary(&mutate_bytes(&elf_with_sections, |buf| {
+            buf[40..48].copy_from_slice(&32u64.to_le_bytes());
+        }));
+        fuzz_parse_binary(&mutate_bytes(&elf_with_sections, |buf| {
+            buf[58..60].copy_from_slice(&32u16.to_le_bytes());
+        }));
 
         fuzz_parse_binary(&elf_with_sections[..255]);
 
@@ -2000,8 +2005,9 @@ mod tests {
         fuzz_differential_binary(&zero_shnum_elf);
         fuzz_parse_binary(&zero_shnum_elf);
 
-        let mut xindex_no_shoff = zero_shnum_elf.clone();
-        xindex_no_shoff[62..64].copy_from_slice(&binary_vm::SHN_XINDEX.to_le_bytes());
+        let xindex_no_shoff = mutate_bytes(&zero_shnum_elf, |buf| {
+            buf[62..64].copy_from_slice(&binary_vm::SHN_XINDEX.to_le_bytes());
+        });
         assert_eq!(
             binary_vm::parse_elf64_header(&xindex_no_shoff),
             Err(binary_vm::BinaryParseError::OverlappingHeaderRegion)
@@ -2023,8 +2029,9 @@ mod tests {
         fuzz_parse_binary(&xindex_valid);
 
         for invalid_shstrndx in [1u16, 0xFFFEu16] {
-            let mut bad_elf = zero_shnum_elf.clone();
-            bad_elf[62..64].copy_from_slice(&invalid_shstrndx.to_le_bytes());
+            let bad_elf = mutate_bytes(&zero_shnum_elf, |buf| {
+                buf[62..64].copy_from_slice(&invalid_shstrndx.to_le_bytes());
+            });
             assert_eq!(
                 binary_vm::parse_elf64_header(&bad_elf),
                 Err(binary_vm::BinaryParseError::InvalidSectionStringIndex {
@@ -2274,8 +2281,7 @@ mod tests {
             fuzz_parse_binary(&elf);
 
             // 2) فهرس مباشر خارج الحدود (>= sh_size) يُرفض تفاضليًا
-            let mut bad_direct = elf.clone();
-            put_u16(&mut bad_direct, 62, 2);
+            let bad_direct = mutate_bytes(&elf, |buf| put_u16(buf, 62, 2));
             assert_eq!(
                 binary_vm::parse_elf64_header(&bad_direct),
                 Err(binary_vm::BinaryParseError::InvalidSectionStringIndex {

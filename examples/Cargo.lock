@@ -1531,6 +1531,7 @@ name = "level-04-tokio"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "rl-test-utils",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -3182,6 +3183,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
  "hashbrown",
+ "rl-test-utils",
  "secret-primitives",
  "token-primitives",
  "zeroize",

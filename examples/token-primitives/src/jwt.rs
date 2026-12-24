@@ -2658,7 +2658,7 @@ mod tests {
 
     #[test]
     fn sign_jws_compact_returns_redacted_zeroize_on_drop_secret_string() {
-        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_value: &T) {}
+        use rl_test_utils::assert_zeroize_on_drop;
 
         let header = BorrowedJwtHeader {
             alg: "EdDSA",
@@ -2666,8 +2666,9 @@ mod tests {
             kid: Some("ed-1"),
         };
         let claims = sample_hs256_claims();
-        let token = sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xCDu8; 64]).unwrap();
-        assert_zeroize_on_drop(&token);
+        assert_zeroize_on_drop::<SecretString>();
+        let token: SecretString =
+            sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xCDu8; 64]).unwrap();
         assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
         assert!(!format!("{token:?}").contains(token.as_str()));
     }

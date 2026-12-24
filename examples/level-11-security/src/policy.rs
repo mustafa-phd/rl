@@ -963,10 +963,14 @@ mod tests {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
         let signed = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let sign_tampered = |mutate: fn(&mut SignedSlsaProvenance)| {
+            let mut tampered = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+            mutate(&mut tampered);
+            tampered
+        };
 
         // 1. توقيع مزوّر (قلب بت واحد في التوقيع)
-        let mut forged_sig = signed.clone();
-        forged_sig.signature[0] ^= 0x01;
+        let forged_sig = sign_tampered(|s| s.signature[0] ^= 0x01);
         assert_eq!(
             verify_artifact_provenance(SAMPLE_BINARY, &forged_sig, &policy),
             Err(PolicyViolation::InvalidSignature)
@@ -989,16 +993,16 @@ mod tests {
         );
 
         // 3. تلاعب ببايتات الحمولة الخام (payload_bytes)
-        let mut tampered_payload = signed.clone();
-        tampered_payload.payload_bytes[0] ^= 0xFF;
+        let tampered_payload = sign_tampered(|s| s.payload_bytes[0] ^= 0xFF);
         assert_eq!(
             verify_artifact_provenance(SAMPLE_BINARY, &tampered_payload, &policy),
             Err(PolicyViolation::InvalidSignature)
         );
 
         // 4. تعديل حقول provenance دون إعادة توقيع (فجوة التمثيل المزدوج)
-        let mut mutated_struct = signed.clone();
-        mutated_struct.provenance.expected_sha256_hex = compute_sha256_hex(b"attacker-binary");
+        let mut mutated_struct = sign_tampered(|s| {
+            s.provenance.expected_sha256_hex = compute_sha256_hex(b"attacker-binary");
+        });
         assert_eq!(
             verify_artifact_provenance(b"attacker-binary", &mutated_struct, &policy),
             Err(PolicyViolation::InvalidSignature)

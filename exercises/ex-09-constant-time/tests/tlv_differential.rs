@@ -210,10 +210,9 @@ fn secret_buf_guard_is_valid(
     }
     let delegates_to_ct_eq = method_body.contains_call("ct_eq")
         && method_body.has_call_with_tainted_arg(&["ct_eq"], &["self"], &[], &[])
-        && method_body
-            .param_names()
-            .first()
-            .is_some_and(|p| method_body.has_call_with_tainted_arg(&["ct_eq"], &[p.as_str()], &[], &[]));
+        && method_body.param_names().first().is_some_and(|p| {
+            method_body.has_call_with_tainted_arg(&["ct_eq"], &[p.as_str()], &[], &[])
+        });
     delegates_to_ct_eq || eq_guard_has_constant_time_impl(method_body)
 }
 
@@ -229,7 +228,8 @@ fn pkce_uses_short_circuit_in_source(
 }
 
 fn pkce_has_constant_time_impl(pkce_body: &ex_guard_kit::FnBody<'_>) -> bool {
-    let delegates_to_ct_eq = pkce_body.has_call_with_tainted_param_arg(&["ct_eq", "constant_time_eq"]);
+    let delegates_to_ct_eq =
+        pkce_body.has_call_with_tainted_param_arg(&["ct_eq", "constant_time_eq"]);
     delegates_to_ct_eq || eq_guard_has_constant_time_impl(pkce_body)
 }
 
