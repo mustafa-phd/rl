@@ -10,13 +10,15 @@
 /// إعادة تصدير البدائيات السلكية المشتركة من `token-primitives` بوصف المستوى 9 المرجع القياسي.
 pub use token_primitives::{
     AlgorithmPolicy, CtDigest32, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    HmacKey, Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy,
-    JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS,
-    PASETO_V4_LOCAL_HEADER, PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN,
-    PKCE_MIN_VERIFIER_LEN, PasetoLocalKey, PasetoLocalNonce, PrimitiveError, SecretBuffer,
-    SecretKeyBytes, SplitJwtParts, base64url_decode, base64url_decode_fixed, base64url_encode,
-    compute_hs256_mac, compute_hs256_mac_framed, compute_hs256_mac_length_prefixed,
-    compute_hs256_mac_pae, constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES,
+    DEFAULT_MAX_PASETO_FOOTER_BYTES, HmacKey, Hs256Key, JwtAudience, JwtClaims, JwtError,
+    JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
+    MIN_OAUTH_STATE_ENTROPY_BITS, MinLenSecret, MinLenSecretError, PASETO_V4_LOCAL_HEADER,
+    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey,
+    PasetoLocalNonce, PrimitiveError, SafeJwtHeader, SecretBuffer, SecretKeyBytes, SecretString,
+    SplitJwtParts, base64url_decode, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
+    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
+    constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
     deserialize_non_null_string, deserialize_non_null_u64, hex_digit_value, open_paseto_v4_local,
     pae_encode, pae_update, seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header,
     validate_jwt_temporal_claims, validate_pkce_verifier, verify_jwt_hs256, verify_pkce_s256,
@@ -32,19 +34,23 @@ pub enum TokenError {
 }
 
 /// يوقّع مطالبات `JWT` باستخدام `JWS HS256` مع تثبيت `alg = "HS256"` ومعرّف المفتاح `kid`
-/// وترويسة `typ` الافتراضية `"JWT"`.
-pub fn sign_jws_hs256(key: &Hs256Key, kid: &str, claims: &JwtClaims) -> Result<String, TokenError> {
+/// وترويسة `typ` الافتراضية `"JWT"` ويعيد الرمز داخل [`SecretString`].
+pub fn sign_jws_hs256(
+    key: &Hs256Key,
+    kid: &str,
+    claims: &JwtClaims,
+) -> Result<SecretString, TokenError> {
     sign_jws_hs256_with_typ(key, kid, Some("JWT"), claims)
 }
 
 /// يوقّع مطالبات `JWT` باستخدام `JWS HS256` مع إمكانية تحديد نوع الرمز الصريح `typ`
-/// (مثل `"at+jwt"` لرموز الوصول وفق RFC 9068 لمنع خلط أنواع الرموز).
+/// (مثل `"at+jwt"` لرموز الوصول وفق RFC 9068 لمنع خلط أنواع الرموز) ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jws_hs256_with_typ(
     key: &Hs256Key,
     kid: &str,
     typ: Option<&str>,
     claims: &JwtClaims,
-) -> Result<String, TokenError> {
+) -> Result<SecretString, TokenError> {
     Ok(token_primitives::sign_jwt_hs256(
         key,
         Some(kid),
@@ -141,7 +147,7 @@ mod tests {
         let claims = sample_claims();
 
         let token = sign_jws_hs256(&key, PINNED_KID, &claims).unwrap();
-        let verified = verify_jws_hs256(&token, &key, &policy).unwrap();
+        let verified = verify_jws_hs256(token.as_str(), &key, &policy).unwrap();
         assert_eq!(verified, claims);
     }
 
@@ -159,10 +165,12 @@ mod tests {
             x5u: None,
             crit: None,
         };
-        let token = sign_jwt_hs256_with_header(&key, &forged_header, &claims).unwrap();
+        let token =
+            token_primitives::sign_jwt_hs256_with_unvalidated_header(&key, &forged_header, &claims)
+                .unwrap();
 
         assert_eq!(
-            verify_jws_hs256(&token, &key, &policy),
+            verify_jws_hs256(token.as_str(), &key, &policy),
             Err(TokenError::Jwt(JwtError::UnpinnedKeyId {
                 expected: PINNED_KID.to_string(),
                 actual: "../../etc/passwd".to_string(),
@@ -179,20 +187,20 @@ mod tests {
         // رمز وصول بنوع صريح "at+jwt" أو "AT+JWT" (مقارنة غير حساسة لحالة الأحرف وفق RFC 7515/9068)
         let at_token = sign_jws_hs256_with_typ(&key, PINNED_KID, Some("at+jwt"), &claims).unwrap();
         assert_eq!(
-            verify_jws_hs256_with_typ(&at_token, &key, &policy, Some("at+jwt")),
+            verify_jws_hs256_with_typ(at_token.as_str(), &key, &policy, Some("at+jwt")),
             Ok(claims.clone())
         );
         let upper_at_token =
             sign_jws_hs256_with_typ(&key, PINNED_KID, Some("AT+JWT"), &claims).unwrap();
         assert_eq!(
-            verify_jws_hs256_with_typ(&upper_at_token, &key, &policy, Some("at+jwt")),
+            verify_jws_hs256_with_typ(upper_at_token.as_str(), &key, &policy, Some("at+jwt")),
             Ok(claims.clone())
         );
 
         // رفض رمز بنوع "JWT" عندما تتطلب السياسة "at+jwt"
         let jwt_token = sign_jws_hs256(&key, PINNED_KID, &claims).unwrap();
         assert_eq!(
-            verify_jws_hs256_with_typ(&jwt_token, &key, &policy, Some("at+jwt")),
+            verify_jws_hs256_with_typ(jwt_token.as_str(), &key, &policy, Some("at+jwt")),
             Err(TokenError::Jwt(JwtError::InvalidTokenType {
                 expected: "at+jwt".to_string(),
                 actual: Some("JWT".to_string()),
@@ -202,7 +210,7 @@ mod tests {
         // رفض رمز بلا حقل typ عندما تتطلب السياسة "at+jwt"
         let no_typ_token = sign_jws_hs256_with_typ(&key, PINNED_KID, None, &claims).unwrap();
         assert_eq!(
-            verify_jws_hs256_with_typ(&no_typ_token, &key, &policy, Some("at+jwt")),
+            verify_jws_hs256_with_typ(no_typ_token.as_str(), &key, &policy, Some("at+jwt")),
             Err(TokenError::Jwt(JwtError::InvalidTokenType {
                 expected: "at+jwt".to_string(),
                 actual: None,
@@ -211,7 +219,7 @@ mod tests {
 
         // قبول الرمز بلا تقييد typ عند تمرير expected_typ = None
         assert_eq!(
-            verify_jws_hs256_with_typ(&no_typ_token, &key, &policy, None),
+            verify_jws_hs256_with_typ(no_typ_token.as_str(), &key, &policy, None),
             Ok(claims)
         );
     }
@@ -234,13 +242,13 @@ mod tests {
             overlong.as_str(),
         ] {
             assert_eq!(
-                sign_jws_hs256(&key, bad_kid, &claims),
-                Err(TokenError::Jwt(JwtError::UnsafeKid)),
+                sign_jws_hs256(&key, bad_kid, &claims).unwrap_err(),
+                TokenError::Jwt(JwtError::UnsafeKid),
                 "expected sign_jws_hs256 to reject unsafe kid '{bad_kid:?}'"
             );
             assert_eq!(
-                sign_jws_hs256_with_typ(&key, bad_kid, Some("at+jwt"), &claims),
-                Err(TokenError::Jwt(JwtError::UnsafeKid)),
+                sign_jws_hs256_with_typ(&key, bad_kid, Some("at+jwt"), &claims).unwrap_err(),
+                TokenError::Jwt(JwtError::UnsafeKid),
                 "expected sign_jws_hs256_with_typ to reject unsafe kid '{bad_kid:?}'"
             );
         }
@@ -348,8 +356,8 @@ mod tests {
             implicit,
         )
         .unwrap();
-        assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
-        let (pt, decoded_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
+        assert!(token.as_str().starts_with(PASETO_V4_LOCAL_HEADER));
+        let (pt, decoded_footer) = open_paseto_v4_local(&key, token.as_str(), implicit).unwrap();
         assert_eq!(pt.as_bytes(), payload);
         assert_eq!(format!("{pt:?}"), "SecretBuffer([REDACTED])");
         assert_eq!(decoded_footer, footer);
@@ -363,8 +371,9 @@ mod tests {
             implicit,
         )
         .unwrap();
-        assert_eq!(no_footer_token.matches('.').count(), 2);
-        let (pt2, empty_footer) = open_paseto_v4_local(&key, &no_footer_token, implicit).unwrap();
+        assert_eq!(no_footer_token.as_str().matches('.').count(), 2);
+        let (pt2, empty_footer) =
+            open_paseto_v4_local(&key, no_footer_token.as_str(), implicit).unwrap();
         assert_eq!(pt2.as_bytes(), payload);
         assert!(empty_footer.is_empty());
     }
@@ -379,7 +388,7 @@ mod tests {
         let implicit = b"tenant=acme";
 
         let token = seal_paseto_v4_local(&key, nonce, payload, footer, implicit).unwrap();
-        let rest = token.strip_prefix(PASETO_V4_LOCAL_HEADER).unwrap();
+        let rest = token.as_str().strip_prefix(PASETO_V4_LOCAL_HEADER).unwrap();
         let (body_b64, footer_b64) = rest.split_once('.').unwrap();
 
         // 1) العبث ببايت واحد في النص المشفّر (بعد الـ 32 بايت الخاصة بالـ nonce)
@@ -404,13 +413,13 @@ mod tests {
 
         // 3) تغيير الادعاء الضمني (implicit assertion)
         assert_eq!(
-            open_paseto_v4_local(&key, &token, b"tenant=other").unwrap_err(),
+            open_paseto_v4_local(&key, token.as_str(), b"tenant=other").unwrap_err(),
             PrimitiveError::PasetoDecryptionFailed
         );
 
         // 4) مفتاح خاطئ أو ترويسة خاطئة
         assert_eq!(
-            open_paseto_v4_local(&wrong_key, &token, implicit).unwrap_err(),
+            open_paseto_v4_local(&wrong_key, token.as_str(), implicit).unwrap_err(),
             PrimitiveError::PasetoDecryptionFailed
         );
         assert_eq!(

@@ -735,7 +735,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/me")
-                    .header(header::AUTHORIZATION, format!("Bearer {valid_token}"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", valid_token.as_str()),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -769,7 +772,7 @@ mod tests {
         let alg_none_token = format!("{none_header}.{payload_b64}.sig");
 
         for bad_auth in [
-            format!("Basic {valid_token}"),
+            format!("Basic {}", valid_token.as_str()),
             "Bearer ".to_string(),
             "Bearer not-a-jwt".to_string(),
             format!("Bearer {alg_none_token}"),
@@ -800,7 +803,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/me")
-                    .header(header::AUTHORIZATION, format!("Bearer {expired_token}"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", expired_token.as_str()),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -819,7 +825,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/me")
-                    .header(header::AUTHORIZATION, format!("Bearer {empty_jti_token}"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", empty_jti_token.as_str()),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -835,7 +844,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/me")
-                    .header(header::AUTHORIZATION, format!("Bearer {valid_token}"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", valid_token.as_str()),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -978,7 +990,10 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/secure")
-                    .header(header::AUTHORIZATION, format!("Bearer {confused_hs_tok}"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer {}", confused_hs_tok.as_str()),
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1292,7 +1307,10 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri("/me")
-                        .header(header::AUTHORIZATION, format!("{scheme} {token}"))
+                        .header(
+                            header::AUTHORIZATION,
+                            format!("{scheme} {}", token.as_str()),
+                        )
                         .body(Body::empty())
                         .unwrap(),
                 )
@@ -1451,7 +1469,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/leeway-me")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1472,7 +1490,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri("/leeway-me")
-                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
                         .body(Body::empty())
                         .unwrap(),
                 )

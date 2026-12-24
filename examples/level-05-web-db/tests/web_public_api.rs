@@ -68,7 +68,10 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
         .oneshot(
             Request::builder()
                 .uri("/me")
-                .header(header::AUTHORIZATION, format!("Bearer {valid_token}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", valid_token.as_str()),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -101,7 +104,10 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
         .oneshot(
             Request::builder()
                 .uri("/me")
-                .header(header::AUTHORIZATION, format!("Bearer {expired_token}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", expired_token.as_str()),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -152,7 +158,7 @@ async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
         .oneshot(
             Request::builder()
                 .uri("/me")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -179,7 +185,7 @@ async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
         .oneshot(
             Request::builder()
                 .uri("/me")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -212,7 +218,7 @@ async fn authenticated_user_exposes_claims_and_into_claims_after_from_request_pa
 
     let (mut parts, _body) = Request::builder()
         .uri("/me")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
         .body(())
         .unwrap()
         .into_parts();

@@ -27,9 +27,10 @@ pub use session::{
     MfaVerifier, PasswordVerified, PasswordVerifier, SessionError, Unauthenticated,
 };
 pub use token_primitives::{
-    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key,
-    JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy,
-    MIN_OAUTH_STATE_ENTROPY_BITS, PrimitiveError, constant_time_eq, is_allowed_https_url,
+    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Hs256Key, JwtAudience, JwtClaims,
+    JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS,
+    PrimitiveError, SafeJwtHeader, SecretString, constant_time_eq, is_allowed_https_url,
 };
 
 /// أخطاء المصادقة والهوية المجمَّعة من أخطاء الوحدات الفرعية عبر `#[from]`.

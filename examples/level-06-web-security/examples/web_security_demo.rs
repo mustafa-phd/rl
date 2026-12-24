@@ -8,8 +8,8 @@
 use level_06_web_security::access::{Actor, PageRequest, Role, TenantScoped, sanitize_csv_cell};
 use level_06_web_security::auth::{
     AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier,
-    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtClaims, JwtHeader,
-    JwtValidationPolicy, LoginRateLimiter, sign_jwt_hs256, validate_jwt_hs256,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtClaims,
+    JwtValidationPolicy, LoginRateLimiter, SafeJwtHeader, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
     CsrfTokenManager, SecurityHeaders, require_json_content_type, validate_origin_or_referer,
@@ -46,14 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
     )
     .with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS);
-    let header = JwtHeader {
-        alg: "HS256".into(),
-        typ: Some("JWT".into()),
-        kid: Some("k-2026-01".into()),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let header = SafeJwtHeader::hs256()
+        .with_typ("JWT")
+        .with_kid("k-2026-01")?;
     let claims = JwtClaims {
         sub: email.as_str().into(),
         iss: "https://auth.example.com".into(),
@@ -64,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         iat: Some(1_000),
     };
     let token = sign_jwt_hs256(&jwt_key, &header, &claims)?;
-    let verified = validate_jwt_hs256(&token, &jwt_key, &policy)?;
+    let verified = validate_jwt_hs256(token.as_str(), &jwt_key, &policy)?;
     let pwd_verifier = ConstantTimePasswordVerifier::new("demo-strong-password");
     let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
     let session = AuthSession::new("sess-06")

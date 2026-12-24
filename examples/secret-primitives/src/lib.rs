@@ -47,6 +47,15 @@
 //! // ❌ لا يُترجم: Secret لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
 //! let _ = a == b;
 //! ```
+//!
+//! ```compile_fail,E0369
+//! use secret_primitives::MinLenSecret;
+//!
+//! let a = MinLenSecret::<32>::try_new([0x11u8; 32].as_slice()).unwrap();
+//! let b = MinLenSecret::<32>::try_new([0x11u8; 32].as_slice()).unwrap();
+//! // ❌ لا يُترجم: MinLenSecret لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
+//! let _ = a == b;
+//! ```
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -222,6 +231,84 @@ impl fmt::Debug for SecretBuffer {
     }
 }
 
+/// خطأ إنشاء [`MinLenSecret`] عندما يكون طول المادة السرية أقل من الحد الأدنى المطلوب `MIN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MinLenSecretError {
+    pub min: usize,
+    pub actual: usize,
+}
+
+impl fmt::Display for MinLenSecretError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "secret length {} is shorter than required minimum {}",
+            self.actual, self.min
+        )
+    }
+}
+
+impl std::error::Error for MinLenSecretError {}
+
+/// مخزن بايتات سري متغير الطول بحد أدنى مضمون وقت الترجمة (`MIN` بايت، مثل `MinLenSecret<32>`
+/// لمفاتيح `HMAC-SHA256`) يُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)، ويحجب محتواه في `Debug`،
+/// ويُقارن فقط بزمن ثابت عبر [`ConstantTimeEq`].
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct MinLenSecret<const MIN: usize> {
+    bytes: Vec<u8>,
+}
+
+impl<const MIN: usize> MinLenSecret<MIN> {
+    /// ينشئ مخزنًا سريًا يضمن طولًا لا يقل عن `MIN` بايت؛ وعند الرفض تُصفَّر البايتات فورًا.
+    pub fn try_new(bytes: impl Into<Vec<u8>>) -> Result<Self, MinLenSecretError> {
+        let mut bytes = bytes.into();
+        if bytes.len() < MIN {
+            let actual = bytes.len();
+            bytes.zeroize();
+            return Err(MinLenSecretError { min: MIN, actual });
+        }
+        Ok(Self { bytes })
+    }
+
+    /// يعير البايتات الخام للاستخدام المباشر دون نسخ.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    /// يعير البايتات الخام كشريحة `&[u8]`.
+    pub fn as_slice(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    /// طول المخزن بالبايتات (دائمًا `>= MIN` عند الإنشاء عبر [`Self::try_new`]).
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// يعيد `true` إذا كان المخزن فارغًا.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+impl<const MIN: usize> AsRef<[u8]> for MinLenSecret<MIN> {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl<const MIN: usize> ConstantTimeEq for MinLenSecret<MIN> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.bytes.as_slice().ct_eq(other.bytes.as_slice())
+    }
+}
+
+impl<const MIN: usize> fmt::Debug for MinLenSecret<MIN> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "MinLenSecret<{MIN}>([REDACTED])")
+    }
+}
+
 /// سلسلة نصية سرية (مثل رموز الاسترداد أو التفعيل) تُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)،
 /// وتحجب محتواها في `Debug`، وتُقارن بزمن ثابت عبر [`ConstantTimeEq`].
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -293,6 +380,13 @@ impl CtDigest32 {
     /// ينشئ بصمة ثابتة الزمن بطول 32 بايت.
     pub const fn new(bytes: [u8; 32]) -> Self {
         Self { bytes }
+    }
+
+    /// يهيّئ `[0u8; 32]` في الموضع ويملؤه مباشرةً دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
+        let mut digest = Self { bytes: [0u8; 32] };
+        fill(&mut digest.bytes);
+        digest
     }
 
     /// يعير مصفوفة البصمة بطول 32 بايت.
@@ -520,6 +614,7 @@ mod tests {
         assert_zeroize_on_drop::<SecretKeyBytes<16>>();
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();
         assert_zeroize_on_drop::<SecretBuffer>();
+        assert_zeroize_on_drop::<MinLenSecret<32>>();
         assert_zeroize_on_drop::<SecretString>();
         assert_zeroize_on_drop::<Secret<String>>();
         assert_zeroize_on_drop::<CtDigest32>();
@@ -620,6 +715,8 @@ mod tests {
     fn ct_digest32_redacts_debug_zeroizes_and_uses_constant_time_equality() {
         let mut d_a = CtDigest32::new([0x5Cu8; 32]);
         let d_b = CtDigest32::from([0x5Cu8; 32]);
+        let d_writer = CtDigest32::from_writer(|out| out.fill(0x5C));
+        assert_eq!(d_a, d_writer);
         let mut diff = [0x5Cu8; 32];
         diff[0] ^= 0x01;
         let d_c = CtDigest32::new(diff);
@@ -681,5 +778,40 @@ mod tests {
             Err("rng failure")
         });
         assert_eq!(err_res.unwrap_err(), "rng failure");
+    }
+
+    #[test]
+    fn min_len_secret_enforces_lower_bound_redacts_debug_and_zeroizes() {
+        assert_eq!(
+            MinLenSecret::<32>::try_new(b"".as_slice()).unwrap_err(),
+            MinLenSecretError { min: 32, actual: 0 }
+        );
+        assert_eq!(
+            MinLenSecret::<32>::try_new(vec![0xAAu8; 31]).unwrap_err(),
+            MinLenSecretError {
+                min: 32,
+                actual: 31
+            }
+        );
+
+        let mut key_32 = MinLenSecret::<32>::try_new([0x11u8; 32].as_slice()).unwrap();
+        let key_32_same = MinLenSecret::<32>::try_new(vec![0x11u8; 32]).unwrap();
+        let key_131 = MinLenSecret::<32>::try_new(vec![0xAAu8; 131]).unwrap();
+
+        assert_eq!(key_32.len(), 32);
+        assert!(!key_32.is_empty());
+        assert_eq!(key_32.as_bytes(), &[0x11u8; 32]);
+        assert_eq!(key_32.as_ref(), &[0x11u8; 32]);
+        assert_eq!(key_131.len(), 131);
+        assert!(bool::from(key_32.ct_eq(&key_32_same)));
+        assert!(!bool::from(key_32.ct_eq(&key_131)));
+
+        let rendered = format!("{key_32:?}");
+        assert_eq!(rendered, "MinLenSecret<32>([REDACTED])");
+        assert!(!rendered.contains("17"));
+
+        key_32.zeroize();
+        assert!(key_32.is_empty());
+        assert_eq!(key_32.len(), 0);
     }
 }

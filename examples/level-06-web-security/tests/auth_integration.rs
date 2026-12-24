@@ -43,14 +43,10 @@ fn canonical_email_prevents_case_and_whitespace_prehijacking() {
 fn jwt_validates_happy_path_and_rejects_attacks() {
     let key = Hs256Key::new(*b"super-strong-jwt-hmac-key-32byte");
     let wrong_key = Hs256Key::new(*b"wrong-jwt-hmac-secret-at-least32");
-    let header = JwtHeader {
-        alg: "HS256".into(),
-        typ: Some("JWT".into()),
-        kid: Some("key-2026-01".into()),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let header = SafeJwtHeader::hs256()
+        .with_typ("JWT")
+        .with_kid("key-2026-01")
+        .unwrap();
     let claims = JwtClaims {
         sub: "user-42".into(),
         iss: "https://auth.example.com".into(),
@@ -62,12 +58,12 @@ fn jwt_validates_happy_path_and_rejects_attacks() {
     };
 
     let token = sign_jwt_hs256(&key, &header, &claims).unwrap();
-    let verified = validate_jwt_hs256(&token, &key, &strict_hs256_policy(1_500)).unwrap();
+    let verified = validate_jwt_hs256(token.as_str(), &key, &strict_hs256_policy(1_500)).unwrap();
     assert_eq!(verified.sub, "user-42");
 
     // Expired token
     assert_eq!(
-        validate_jwt_hs256(&token, &key, &strict_hs256_policy(2_000)),
+        validate_jwt_hs256(token.as_str(), &key, &strict_hs256_policy(2_000)),
         Err(JwtError::TokenExpired {
             exp: 2_000,
             now: 2_000,
@@ -75,7 +71,7 @@ fn jwt_validates_happy_path_and_rejects_attacks() {
     );
     // Not yet valid
     assert_eq!(
-        validate_jwt_hs256(&token, &key, &strict_hs256_policy(999)),
+        validate_jwt_hs256(token.as_str(), &key, &strict_hs256_policy(999)),
         Err(JwtError::TokenNotYetValid {
             nbf: 1_000,
             now: 999,
@@ -83,7 +79,7 @@ fn jwt_validates_happy_path_and_rejects_attacks() {
     );
     // Wrong key
     assert_eq!(
-        validate_jwt_hs256(&token, &wrong_key, &strict_hs256_policy(1_500)),
+        validate_jwt_hs256(token.as_str(), &wrong_key, &strict_hs256_policy(1_500)),
         Err(JwtError::InvalidSignature)
     );
 

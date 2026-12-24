@@ -25,7 +25,7 @@ use axum::{
 use level_06_web_security::access::{Actor, Role, TenantScoped};
 use level_06_web_security::auth::{
     CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key,
-    JwtClaims, JwtError, JwtHeader, JwtValidationPolicy, LoginRateLimiter, RateLimitError,
+    JwtClaims, JwtError, JwtValidationPolicy, LoginRateLimiter, RateLimitError, SafeJwtHeader,
     constant_time_eq, dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
@@ -221,14 +221,10 @@ async fn login_handler(
         limiter.record_login_success(client_ip, email.as_str());
     }
 
-    let header = JwtHeader {
-        alg: "HS256".into(),
-        typ: Some("JWT".into()),
-        kid: Some("k-2026".into()),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let header = SafeJwtHeader::hs256()
+        .with_typ("JWT")
+        .with_kid("k-2026")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let claims = JwtClaims {
         sub: email.as_str().to_string(),
         iss: "https://auth.example.com".into(),
@@ -240,7 +236,9 @@ async fn login_handler(
     };
     let token = sign_jwt_hs256(&state.jwt_key, &header, &claims)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(LoginResponse { token }))
+    Ok(Json(LoginResponse {
+        token: token.as_str().to_string(),
+    }))
 }
 
 async fn invoice_handler(
@@ -371,14 +369,10 @@ fn make_png(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn make_user_jwt(state: &AppState, email: &str) -> String {
-    let header = JwtHeader {
-        alg: "HS256".into(),
-        typ: Some("JWT".into()),
-        kid: Some("k-2026".into()),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let header = SafeJwtHeader::hs256()
+        .with_typ("JWT")
+        .with_kid("k-2026")
+        .unwrap();
     let claims = JwtClaims {
         sub: email.to_string(),
         iss: "https://auth.example.com".into(),
@@ -388,7 +382,10 @@ fn make_user_jwt(state: &AppState, email: &str) -> String {
         nbf: Some(NOW_UNIX - 10),
         iat: Some(NOW_UNIX),
     };
-    sign_jwt_hs256(&state.jwt_key, &header, &claims).unwrap()
+    sign_jwt_hs256(&state.jwt_key, &header, &claims)
+        .unwrap()
+        .as_str()
+        .to_string()
 }
 
 // ============================================================================

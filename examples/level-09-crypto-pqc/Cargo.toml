@@ -25,6 +25,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 rl-alloc-counter = { path = "../rl-alloc-counter" }
 rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+token-primitives = { path = "../token-primitives", features = ["test-forged-headers"] }
 
 [lints]
 workspace = true

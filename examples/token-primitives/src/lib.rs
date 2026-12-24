@@ -23,12 +23,15 @@
 //! > (مثل `jsonwebtoken` أو `pasetors` أو `oauth2`) مع توليد قيم `nonce` عشوائية تشفيريًا لكل رمز.
 
 pub mod jwt;
+#[cfg(any(test, feature = "test-forged-headers"))]
+pub use jwt::sign_jwt_hs256_with_unvalidated_header;
 pub use jwt::{
-    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtAudience,
-    JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy,
-    JwtValidationPolicy, MIN_OAUTH_STATE_ENTROPY_BITS, SplitJwtParts,
-    decode_and_validate_jwt_claims, decode_jwt_header, deserialize_non_null_crit,
-    deserialize_non_null_string, deserialize_non_null_u64, is_allowed_https_url, parse_strict_port,
+    AlgorithmPolicy, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, JwtAudience, JwtClaims, JwtError,
+    JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
+    MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader, SplitJwtParts, decode_and_validate_jwt_claims,
+    decode_jwt_header, deserialize_non_null_crit, deserialize_non_null_string,
+    deserialize_non_null_u64, is_allowed_https_url, parse_strict_port,
     revocation_retain_until_unix, sign_jwt_hs256, sign_jwt_hs256_with_header, split_jwt_parts,
     validate_jwt_header, validate_jwt_leeway, validate_jwt_temporal_claims, validate_safe_kid,
     verify_jwt_hs256,
@@ -48,8 +51,8 @@ use chacha20::{
 };
 use hmac::Hmac;
 pub use secret_primitives::{
-    CtDigest32, NonceDomain, OneTimeNonce, PasetoLocalNonce, PasetoLocalNonceDomain, SecretBuffer,
-    SecretKeyBytes, constant_time_eq,
+    CtDigest32, MinLenSecret, MinLenSecretError, NonceDomain, OneTimeNonce, PasetoLocalNonce,
+    PasetoLocalNonceDomain, SecretBuffer, SecretKeyBytes, SecretString, constant_time_eq,
 };
 use sha2::{Digest as Sha2Digest, Sha256};
 use std::fmt;
@@ -67,6 +70,12 @@ pub const PASETO_V4_LOCAL_HEADER: &str = "v4.local.";
 
 /// طول الـ `nonce` العشوائي في `PASETO v4.local` (32 بايت = 256-bit).
 pub const PASETO_V4_LOCAL_NONCE_LEN: usize = 32;
+
+/// السقف الأقصى الافتراضي لطول جسم `PASETO v4.local` المرمَّز بـ `Base64url` قبل فك الترميز (64 KiB).
+pub const DEFAULT_MAX_PASETO_BODY_BYTES: usize = 64 * 1024;
+
+/// السقف الأقصى الافتراضي لطول تذييل `PASETO v4.local` المرمَّز بـ `Base64url` قبل فك الترميز (4 KiB).
+pub const DEFAULT_MAX_PASETO_FOOTER_BYTES: usize = 4 * 1024;
 
 /// طول وسم المصادقة `BLAKE2b-256` في `PASETO v4.local` (32 بايت = 256-bit).
 const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
@@ -231,8 +240,9 @@ pub type ApiKeyPepper = SecretKey32<ApiKeyPepperDomain>;
 
 /// سمة قدرة مختومة (`Sealed Capability Trait`) للمفاتيح المصرَّح لها بحساب `HMAC-SHA256`.
 ///
-/// تُنفَّذ حصريًا لأنواع [`Hs256Key`] و [`ApiKeyPepper`] و [`SecretKeyBytes<32>`] و [`SecretBuffer`]
-/// (بعد التحقق من طوله عند بوابة البناء)، وتُقصي [`PasetoLocalKey`] والشرائح الخام (`&[u8]`) صراحةً:
+/// تُنفَّذ حصريًا لأنواع [`Hs256Key`] و [`ApiKeyPepper`] و [`SecretKeyBytes<32>`] و [`MinLenSecret<32>`]
+/// (بحد أدنى مضمون وقت الترجمة لا يقل عن 32 بايت وفق RFC 7518 §3.2)، وتُقصي [`PasetoLocalKey`]
+/// و[`SecretBuffer`] والشرائح الخام (`&[u8]`) صراحةً:
 ///
 /// ```compile_fail,E0277
 /// use token_primitives::compute_hs256_mac;
@@ -240,6 +250,14 @@ pub type ApiKeyPepper = SecretKey32<ApiKeyPepperDomain>;
 /// let raw = [0x11u8; 32];
 /// // ❌ خطأ ترجمة: لا يمكن تمرير شريحة خام إلى compute_hs256_mac
 /// let _ = compute_hs256_mac(&raw, b"header.payload");
+/// ```
+///
+/// ```compile_fail,E0277
+/// use token_primitives::{SecretBuffer, compute_hs256_mac};
+///
+/// let arbitrary = SecretBuffer::from_bytes(b"too-short".to_vec());
+/// // ❌ خطأ ترجمة E0277: SecretBuffer لا يطبّق HmacKey لمنع المفاتيح الأقصر من 32 بايت
+/// let _ = compute_hs256_mac(&arbitrary, b"header.payload");
 /// ```
 ///
 /// ```compile_fail,E0277
@@ -296,18 +314,20 @@ impl sealed::SealedHmacKey for SecretKeyBytes<32> {
 }
 impl HmacKey for SecretKeyBytes<32> {}
 
-impl sealed::SealedHmacKey for SecretBuffer {
+impl sealed::SealedHmacKey for MinLenSecret<32> {
     fn hmac_key_bytes(&self) -> &[u8] {
         self.as_slice()
     }
 }
-impl HmacKey for SecretBuffer {}
+impl HmacKey for MinLenSecret<32> {}
 
 /// أخطاء البدائيات السلكية التشفيرية المشتركة (`Base64url`، `PASETO v4.local`، و `PKCE S256`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PrimitiveError {
     #[error("malformed token structure")]
     MalformedToken,
+    #[error("encoded token segment length {actual} exceeds maximum allowed {max} bytes")]
+    TokenTooLarge { actual: usize, max: usize },
     #[error("invalid unpadded base64url encoding")]
     InvalidBase64Url,
     #[error("decoded base64url length {actual} does not match expected {expected}")]
@@ -468,10 +488,9 @@ fn init_hmac_sha256(key: &[u8]) -> HmacSha256 {
 }
 
 fn finalize_hmac_digest(mac: HmacSha256) -> CtDigest32 {
-    let result = mac.finalize().into_bytes();
-    let mut tag = [0u8; 32];
-    tag.copy_from_slice(&result);
-    CtDigest32::new(tag)
+    CtDigest32::from_writer(|out| {
+        hmac::digest::FixedOutput::finalize_into(mac, out.into());
+    })
 }
 
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت داخل [`CtDigest32`] على مدخل التوقيع `signing_input`
@@ -591,7 +610,7 @@ fn compute_paseto_v4_local_tag(
     footer: &[u8],
     implicit_assertion: &[u8],
     on_err: PrimitiveError,
-) -> Result<[u8; PASETO_V4_LOCAL_TAG_LEN], PrimitiveError> {
+) -> Result<CtDigest32, PrimitiveError> {
     let mut mac = Blake2bMac256::new_from_slice(auth_key).map_err(|_| on_err)?;
     pae_update(
         &mut mac,
@@ -603,9 +622,9 @@ fn compute_paseto_v4_local_tag(
             implicit_assertion,
         ],
     );
-    let mut tag = [0u8; PASETO_V4_LOCAL_TAG_LEN];
-    FixedOutput::finalize_into(mac, (&mut tag).into());
-    Ok(tag)
+    Ok(CtDigest32::from_writer(|out| {
+        FixedOutput::finalize_into(mac, out.into());
+    }))
 }
 
 /// يشفّر حمولة في رمز محلي متوافق سلكيًا مع مواصفة `PASETO v4.local`:
@@ -633,7 +652,7 @@ pub fn seal_paseto_v4_local(
     plaintext: &[u8],
     footer: &[u8],
     implicit_assertion: &[u8],
-) -> Result<String, PrimitiveError> {
+) -> Result<SecretString, PrimitiveError> {
     let nonce_bytes = nonce.as_bytes();
     let (enc_key, xnonce_bytes, auth_key) =
         derive_paseto_v4_local_keys(key, nonce_bytes, PrimitiveError::PasetoEncryptionFailed)?;
@@ -659,7 +678,7 @@ pub fn seal_paseto_v4_local(
         implicit_assertion,
         PrimitiveError::PasetoEncryptionFailed,
     )?;
-    body.extend_from_slice(&tag);
+    body.extend_from_slice(tag.as_slice());
 
     let header_len = PASETO_V4_LOCAL_HEADER.len();
     let body_b64_len = base64url_encoded_len(body.len());
@@ -689,7 +708,9 @@ pub fn seal_paseto_v4_local(
         base64url_encode_into(footer, &mut out[body_end + 1..])
             .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
     }
-    String::from_utf8(out).map_err(|_| PrimitiveError::PasetoEncryptionFailed)
+    String::from_utf8(out)
+        .map(SecretString::new)
+        .map_err(|_| PrimitiveError::PasetoEncryptionFailed)
 }
 
 /// يفك تشفير رمز `PASETO v4.local` بعد التحقق ثابت الزمن من وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
@@ -711,9 +732,25 @@ pub fn open_paseto_v4_local(
     if parts.next().is_some() || body_b64.is_empty() {
         return Err(PrimitiveError::MalformedToken);
     }
+    if body_b64.len() > DEFAULT_MAX_PASETO_BODY_BYTES {
+        return Err(PrimitiveError::TokenTooLarge {
+            actual: body_b64.len(),
+            max: DEFAULT_MAX_PASETO_BODY_BYTES,
+        });
+    }
+    if let Some(encoded) = footer_b64 {
+        if encoded.is_empty() {
+            return Err(PrimitiveError::MalformedToken);
+        }
+        if encoded.len() > DEFAULT_MAX_PASETO_FOOTER_BYTES {
+            return Err(PrimitiveError::TokenTooLarge {
+                actual: encoded.len(),
+                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
+            });
+        }
+    }
 
     let footer = match footer_b64 {
-        Some("") => return Err(PrimitiveError::MalformedToken),
         Some(encoded) => base64url_decode(encoded)?,
         None => Vec::new(),
     };
@@ -724,7 +761,7 @@ pub fn open_paseto_v4_local(
         return Err(PrimitiveError::PasetoPayloadTooShort);
     }
 
-    let mut nonce = [0u8; PASETO_V4_LOCAL_NONCE_LEN];
+    let mut nonce = Zeroizing::new([0u8; PASETO_V4_LOCAL_NONCE_LEN]);
     nonce.copy_from_slice(&body[..PASETO_V4_LOCAL_NONCE_LEN]);
     let tag_offset = body.len() - PASETO_V4_LOCAL_TAG_LEN;
     let ciphertext = &body[PASETO_V4_LOCAL_NONCE_LEN..tag_offset];
@@ -895,16 +932,18 @@ mod tests {
         let implicit = b"tenant=acme";
 
         let token = seal_paseto_v4_local(&key, nonce, payload, footer, implicit).unwrap();
-        assert!(token.starts_with(PASETO_V4_LOCAL_HEADER));
+        assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{token:?}").contains(PASETO_V4_LOCAL_HEADER));
+        assert!(token.as_str().starts_with(PASETO_V4_LOCAL_HEADER));
 
-        let (pt, decoded_footer) = open_paseto_v4_local(&key, &token, implicit).unwrap();
+        let (pt, decoded_footer) = open_paseto_v4_local(&key, token.as_str(), implicit).unwrap();
         assert_eq!(pt.as_bytes(), payload);
         assert_eq!(format!("{pt:?}"), "SecretBuffer([REDACTED])");
         assert!(!format!("{pt:?}").contains("user-42"));
         assert_eq!(decoded_footer, footer);
 
         // العبث بوسم BLAKE2b-256
-        let rest = token.strip_prefix(PASETO_V4_LOCAL_HEADER).unwrap();
+        let rest = token.as_str().strip_prefix(PASETO_V4_LOCAL_HEADER).unwrap();
         let (body_b64, footer_b64) = rest.split_once('.').unwrap();
         let mut body = base64url_decode(body_b64).unwrap();
         let last = body.len() - 1;
@@ -919,7 +958,7 @@ mod tests {
         );
 
         assert_eq!(
-            open_paseto_v4_local(&key, &token, b"tenant=other").unwrap_err(),
+            open_paseto_v4_local(&key, token.as_str(), b"tenant=other").unwrap_err(),
             PrimitiveError::PasetoDecryptionFailed
         );
         assert_eq!(
@@ -938,7 +977,7 @@ mod tests {
         let nonce_zero = PasetoLocalNonce::from_bytes([0u8; PASETO_V4_LOCAL_NONCE_LEN]);
         let expected_4e1 = "v4.local.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACJ9-FQi28Bj60m8wi4FU0K5kNSrzOWAn0jlvUK52fM_A";
         let tok_4e1 = seal_paseto_v4_local(&key, nonce_zero, b"", b"", b"").unwrap();
-        assert_eq!(tok_4e1, expected_4e1);
+        assert_eq!(tok_4e1.as_str(), expected_4e1);
         let (pt_4e1, footer_4e1) = open_paseto_v4_local(&key, expected_4e1, b"").unwrap();
         assert!(pt_4e1.is_empty());
         assert!(footer_4e1.is_empty());
@@ -960,7 +999,7 @@ mod tests {
             b"",
         )
         .unwrap();
-        assert_eq!(tok_4e5, expected_4e5);
+        assert_eq!(tok_4e5.as_str(), expected_4e5);
         let (pt_4e5, footer_4e5) = open_paseto_v4_local(&key, expected_4e5, b"").unwrap();
         assert_eq!(pt_4e5.as_bytes(), payload_5);
         assert_eq!(footer_4e5, footer_5);
@@ -976,7 +1015,7 @@ mod tests {
             implicit_6,
         )
         .unwrap();
-        assert_eq!(tok_4e6, expected_4e6);
+        assert_eq!(tok_4e6.as_str(), expected_4e6);
         let (pt_4e6, footer_4e6) = open_paseto_v4_local(&key, expected_4e6, implicit_6).unwrap();
         assert_eq!(pt_4e6.as_bytes(), payload_5);
         assert_eq!(footer_4e6, footer_5);
@@ -1014,6 +1053,8 @@ mod tests {
         assert_zeroize_on_drop::<Hs256Key>();
         assert_zeroize_on_drop::<ApiKeyPepper>();
         assert_zeroize_on_drop::<SecretBuffer>();
+        assert_zeroize_on_drop::<MinLenSecret<32>>();
+        assert_zeroize_on_drop::<SecretString>();
         assert_zeroize_on_drop::<SecretKeyBytes<32>>();
 
         let mut paseto_key = PasetoLocalKey::new([0xCDu8; 32]);
@@ -1123,9 +1164,9 @@ mod tests {
     }
 
     #[test]
-    fn hs256_mac_matches_rfc2104_and_rfc4231_for_short_exact_and_oversized_keys() {
+    fn hs256_mac_matches_rfc2104_and_rfc4231_for_exact_and_oversized_keys() {
         // RFC 4231 Test Case 6: 131-byte key (0xaa * 131), exceeds 64-byte SHA-256 block size
-        let key_131 = SecretBuffer::from_bytes(vec![0xAAu8; 131]);
+        let key_131 = MinLenSecret::<32>::try_new(vec![0xAAu8; 131]).unwrap();
         let msg_6 = b"Test Using Larger Than Block-Size Key - Hash Key First";
         let expected_6 = CtDigest32::new(
             hex_decode_fixed::<32>(
@@ -1135,19 +1176,55 @@ mod tests {
         );
         assert_eq!(compute_hs256_mac(&key_131, msg_6), expected_6);
 
-        // Verify parity with HmacSha256::new_from_slice across 0, 32, 64, 65, 131-byte keys
-        for key_len in [0usize, 1, 32, 63, 64, 65, 131] {
+        // Short keys (< 32 bytes) are rejected by MinLenSecret::<32>::try_new
+        for short_len in [0usize, 1, 31] {
+            assert_eq!(
+                MinLenSecret::<32>::try_new(vec![0xAAu8; short_len]).unwrap_err(),
+                MinLenSecretError {
+                    min: 32,
+                    actual: short_len
+                }
+            );
+        }
+
+        // Verify parity with HmacSha256::new_from_slice across 32, 63, 64, 65, 131-byte keys
+        for key_len in [32usize, 63, 64, 65, 131] {
             let key_raw: Vec<u8> = (0..key_len).map(|i| (i as u8).wrapping_mul(7)).collect();
             let mut reference = HmacSha256::new_from_slice(&key_raw).unwrap();
             reference.update(b"payload-for-parity");
             let expected = reference.finalize().into_bytes();
-            let key = SecretBuffer::new(key_raw);
+            let key = MinLenSecret::<32>::try_new(key_raw).unwrap();
             assert_eq!(
                 compute_hs256_mac(&key, b"payload-for-parity").as_slice(),
                 expected.as_slice(),
                 "mismatch for key length {key_len}"
             );
         }
+    }
+
+    #[test]
+    fn open_paseto_v4_local_rejects_oversized_body_and_footer_before_decode() {
+        let key = PasetoLocalKey::new([0x77u8; 32]);
+
+        let oversized_body = "A".repeat(DEFAULT_MAX_PASETO_BODY_BYTES + 1);
+        let body_tok = format!("{PASETO_V4_LOCAL_HEADER}{oversized_body}");
+        assert_eq!(
+            open_paseto_v4_local(&key, &body_tok, b"").unwrap_err(),
+            PrimitiveError::TokenTooLarge {
+                actual: DEFAULT_MAX_PASETO_BODY_BYTES + 1,
+                max: DEFAULT_MAX_PASETO_BODY_BYTES,
+            }
+        );
+
+        let oversized_footer = "A".repeat(DEFAULT_MAX_PASETO_FOOTER_BYTES + 1);
+        let footer_tok = format!("{PASETO_V4_LOCAL_HEADER}AAAA.{oversized_footer}");
+        assert_eq!(
+            open_paseto_v4_local(&key, &footer_tok, b"").unwrap_err(),
+            PrimitiveError::TokenTooLarge {
+                actual: DEFAULT_MAX_PASETO_FOOTER_BYTES + 1,
+                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
+            }
+        );
     }
 
     #[test]

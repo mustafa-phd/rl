@@ -4,16 +4,16 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, Veri
 use serde::Serialize;
 use token_primitives::{
     AlgorithmPolicy, Hs256Key, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtTemporalClaims,
-    JwtTemporalPolicy, JwtValidationPolicy, PrimitiveError, SplitJwtParts, base64url_decode_fixed,
-    base64url_encode_into, base64url_encoded_len,
+    JwtTemporalPolicy, JwtValidationPolicy, PrimitiveError, SecretString, SplitJwtParts,
+    base64url_decode_fixed, base64url_encode_into, base64url_encoded_len,
 };
 use zeroize::Zeroizing;
 
 use super::AuthError;
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
-/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة عبر `token-primitives`.
-pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<String, JwtError> {
+/// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة عبر `token-primitives` ويعيد الرمز داخل [`SecretString`].
+pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<SecretString, JwtError> {
     token_primitives::sign_jwt_hs256(key, None, Some("JWT"), claims)
 }
 
@@ -22,7 +22,7 @@ pub fn sign_jwt_hs256_with_kid(
     key: &Hs256Key,
     kid: impl Into<String>,
     claims: &JwtClaims,
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     let kid = kid.into();
     token_primitives::sign_jwt_hs256(key, Some(&kid), Some("JWT"), claims)
 }
