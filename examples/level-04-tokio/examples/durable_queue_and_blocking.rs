@@ -6,13 +6,13 @@
 
 use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
-    DurableJobStore, EnqueueOutcome, JobError, JobStatus, NonZeroDuration, WorkerPoolConfig,
-    run_bounded_worker_pool,
+    DurableJobStore, EnqueueOutcome, JobError, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
 };
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -63,15 +63,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let attempts_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let attempts_seen_h = Arc::clone(&attempts_seen);
 
-    let config = WorkerPoolConfig {
-        worker_id: Arc::from("worker-primary"),
-        max_concurrency: const { NonZeroUsize::new(2).unwrap() },
-        lease_duration: Duration::from_secs(2),
-        heartbeat_interval: const { NonZeroDuration::from_millis(50).unwrap() },
-        base_backoff: Duration::from_millis(10),
-        max_backoff: Duration::from_millis(40),
-        shutdown_grace: Duration::from_secs(1),
-    };
+    let config = WorkerPoolConfig::try_new(
+        "worker-primary",
+        const { NonZeroUsize::new(2).unwrap() },
+        Duration::from_secs(2),
+        Duration::from_millis(50),
+        Duration::from_millis(10),
+        Duration::from_millis(40),
+        Duration::from_secs(1),
+    )?;
 
     let worker = tokio::spawn(run_bounded_worker_pool(
         store.clone(),

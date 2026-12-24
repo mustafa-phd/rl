@@ -2,13 +2,53 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, BinaryHeap};
+use std::fmt;
 
-use crate::dst_primitives::SplitMix64;
+use crate::dst_primitives::{NodeSet, NodeSetError, SplitMix64};
 
 use super::node::Rpc;
 
-/// معرّف فريد لعقدة في عنقود Raft.
-pub type NodeId = usize;
+/// معرّف فريد ومكتوب النوع لعقدة في عنقود Raft يمنع الخلط الصامت مع الفهارس أو أرقام الدورات.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(usize);
+
+impl NodeId {
+    /// بناء معرّف عقدة من فهرس رقمي خام.
+    pub const fn new(raw: usize) -> Self {
+        Self(raw)
+    }
+
+    /// استخراج الفهرس الرقمي الخام للعقدة.
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl<const N: usize> TryFrom<[NodeId; N]> for NodeSet {
+    type Error = NodeSetError;
+
+    fn try_from(nodes: [NodeId; N]) -> Result<Self, Self::Error> {
+        let mut set = Self::new();
+        for node in nodes {
+            let raw = node.get();
+            if raw >= Self::MAX_NODES {
+                return Err(NodeSetError::NodeOutOfRange {
+                    node: raw,
+                    max_nodes: Self::MAX_NODES,
+                });
+            }
+            set.insert(raw);
+        }
+        Ok(set)
+    }
+}
 
 /// سمة الساعة الافتراضية لعزل الزمن الحقيقي (`SystemTime`/`Instant`).
 pub trait Clock {
@@ -99,6 +139,8 @@ pub enum SimConfigError {
         min_nodes: usize,
         max_nodes: usize,
     },
+    #[error("node id {node} is out of range for cluster_size {cluster_size}")]
+    NodeIdOutOfRange { node: NodeId, cluster_size: usize },
 }
 
 /// إعدادات حقن أعطال الشبكة: نسبة الإسقاط ونطاق التأخير (الذي يولّد إعادة الترتيب).
@@ -278,8 +320,8 @@ mod tests {
         .expect("valid delay bounds");
         net.set_now(10);
         net.send(
-            0,
-            1,
+            NodeId::new(0),
+            NodeId::new(1),
             Rpc::RequestVoteReply {
                 term: 1,
                 vote_granted: true,
@@ -302,8 +344,8 @@ mod tests {
         .expect("valid high delay bounds");
         net_high.set_now(5);
         net_high.send(
-            1,
-            2,
+            NodeId::new(1),
+            NodeId::new(2),
             Rpc::RequestVoteReply {
                 term: 2,
                 vote_granted: false,

@@ -323,8 +323,8 @@ fn build_sim() -> turmoil::Sim<'static> {
 
 **تحصينات معمارية في المختبر المرجعي (`examples/level-04-tokio`):**
 - **أوليّات حتمية مشتركة:** يجمع [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) مولّد `SplitMix64` وقناع `NodeSet` (`u128` بقدرة 128 عقدة وسمة `Copy`) ويُعاد تصديره كـ `SignerSet` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) بلا تكرار.
-- **منع الحالات غير القانونية وحلقة بلا تخصيص في Raft:** يغلق `RoleState` في `src/raft_dst/node.rs` حقول كل دور مع `RaftNode::role()` للقراءة فقط وحساب كسول لـ `suffix_cache`؛ وتُعيد `drain_ready_into` استخدام مخزن أحداث `SimCluster` مع تحديث تزايدي للالتزام.
-- **أنواع `#[repr(transparent)]` وتخزين كثيف وبناء قابل للفشل في BFT:** تمنع `ReplicaId` و`View` و`BlockId` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) الخلط الصامت وقت الترجمة، وتُبدّل `Vec<BftReplica>` ومصفوفة `[SignerSet; 2]` ومسار تسجيل أصوات موحّد تخصيصات الكومة وتكرار الحلقات، بينما تُعيد بواني `try_new` أخطاء `Result` مكتوبة النوع بدل `panic!`.
+- **تغليف ثوابت Raft وفحص أمان قابل للفشل:** يغلق `RaftNode` حقول الثوابت خلف دوال قراءة فقط، ويحمي `NodeId` الجديد (`#[repr(transparent)]`) الفهارس من الخلط، وتتحقّق `RaftNode::try_new` من حدود العنقود عبر `SimConfigError`، بينما تُعيد `SimCluster::verify_invariants` نوع `Result<(), InvariantViolation>` بدل `assert!` مع `drain_ready_into` بلا تخصيص.
+- **شهادات نصاب مُغلَّفة وأخطاء مكتوبة النوع في BFT:** تمنع `ReplicaId` و`View` و`BlockId` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) الخلط الصامت، وتغلق `QuorumCertificate` و`BftReplica` حقولها خلف دوال قراءة وبناء `QuorumCertificate::try_new` مع `matches_cluster`، وتُعيد `run_equivocating_view` و`run_equivocating_proposals` أخطاء `BftError` بدل `panic!`.
 
 **توقّع الخطأ القريب قبل القراءة:** في عنقود زوجي مكوَّن من `4` عقد، ماذا يحدث لثابت `Election Safety` إذا عرّفت النصاب بـ `n / 2` بدلًا من `n / 2 + 1` عند انقسام الشبكة إلى نصفين؟
 
