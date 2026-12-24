@@ -6,12 +6,43 @@
 
 **خريطة الدرس:** نبدأ بتأسيس `Const Generics` وبوابات البناء (`bool::then_some`) قبل مثال `RegisterId<BANKS>`، ثم نؤسّس لـ `Sealed Typestate` (`PhantomData<fn() -> P>` و`mod sealed`) ونطبّق مدقّقًا تشفيريًا يقضي على العمى المنطقي، يليه مبدأ `Parse, Don't Validate`، ثم ثوابت السلامة والصلاحية، ونختم بالنواة الوظيفية والغلاف الإمرائي.
 
-## التأسيس اللغوي: `Const Generics` وبوابات البناء (`Smart Constructors`)
+## التأسيس التدريجي (من سالب المطلق): `Const Generics` وبوابات البناء (`Smart Constructors`)
 
-قبل قراءة مثال `RegisterId<BANKS>`، تعرّف على التركيبين اللذين يحوّلان فحوصات الحدود إلى ثوابت مضمونة بنظام الأنواع:
+قبل قراءة مثال `RegisterId<BANKS>` الكامل، لنبنِ التركيبين اللذين يحوّلان فحوصات الحدود إلى ثوابت مضمونة بنظام الأنواع:
 
-- **`RegisterId<const BANKS: usize>` (التعميم بالثوابت — `Const Generics`):** هنا `BANKS` ليس نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** (`usize`) تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `RegisterId<4>` و `RegisterId<8>` نوعان مختلفان تمامًا لا يمكن تمرير أحدهما مكان الآخر، فلا يمكنك قراءة مصفوفة `[u32; 4]` بمعرّف `RegisterId<8>`!
-- **`(cond).then_some(Self(raw))` (`bool::then_some` مقابل `bool::then`):** دالة قياسية على `bool` تُرجع `Some(val)` إذا كان الشرط `true` و `None` إذا كان `false` — مثالية لبوابات البناء (`Smart Constructors`). **الفارق الدقيق:** `then_some(expr)` تُقيّم `expr` **مباشرةً (`Eager`)** حتى لو كان الشرط `false` (ممتازة لقيم رخيصة مثل `Self(raw)`), بينما `then(|| expr)` تُقيّم الإغلاق **بشكل كسول (`Lazy`)** فقط عند تحقق الشرط (ضرورية إذا كان البناء يُخصّص ذاكرة على الكومة أو ينفّذ عملية مكلفة).
+### اللبنة 1: التعميم بالثوابت (`Const Generics`) لفصل الأبعاد في نظام الأنواع
+
+في `Bank<const N: usize>` لا يكون `N` نوعًا بل **قيمة ثابتة معروفة وقت الترجمة** تصبح جزءًا من هوية النوع نفسه؛ لذلك فإن `Bank<4>` و `Bank<8>` نوعان مختلفان تمامًا يمنع المترجم الخلط بينهما:
+
+```rust
+struct Bank<const N: usize>([u32; N]);
+
+impl<const N: usize> Bank<N> {
+    fn capacity(&self) -> usize { N }
+}
+
+fn main() {
+    let small = Bank([1, 2, 3, 4]);
+    assert_eq!(small.capacity(), 4);
+}
+```
+
+### اللبنة 2: بوابة البناء (`Smart Constructor`) عبر `bool::then_some` مقابل `bool::then`
+
+تُرجع `(cond).then_some(val)` القيمة `Some(val)` عند تحقق الشرط و `None` عند فشله — مثالية لبوابات البناء التي تفرض الثابت مرة واحدة عند الدخول. وتذكّر الفارق الدقيق: `then_some(expr)` تُقيّم `expr` **مباشرةً (`Eager`)**، بينما `then(|| expr)` تُقيّم الإغلاق **بشكل كسول (`Lazy`)** فقط عند تحقق الشرط:
+
+```rust
+fn parse_slot(raw: u8, max_slots: usize) -> Option<u8> {
+    (usize::from(raw) < max_slots).then_some(raw)
+}
+
+fn main() {
+    assert_eq!(parse_slot(2, 4), Some(2));
+    assert_eq!(parse_slot(4, 4), None);
+}
+```
+
+الآن نجمع `Const Generics` مع بوابة البناء في النوع المضغوط `RegisterId<BANKS>` بحجم بايت واحد فقط:
 
 ## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`RegisterId<BANKS>`) يضمن عدم الـ `panic!`
 

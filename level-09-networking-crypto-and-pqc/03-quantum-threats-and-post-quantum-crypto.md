@@ -175,34 +175,46 @@
 
 نبني المُجمِّع الهجين على خطوتين متدرجتين: أولًا آلية تصفير المخازن السرية (`ZeroizingBuffer` و`zeroize_vec`) دون حذفٍ من محسّن LLVM، ثم اشتقاق المفتاح الهجين بـ `SHA-256` (FIPS 180-4) مع ربط `SuiteId` والنص المشفّر وفصل النطاق.
 
-### 1) طبقة تصفير الأسرار (`ZeroizingBuffer` وتصفير كامل سعة `Vec<u8>`)
+### 1أ) تصفير مخزن المكدّس تلقائيًا عند `Drop` (`ZeroizingBuffer`)
 
-تصفّر `ZeroizingBuffer` سرّ الإدخال المدمج (`64` بايت) عند الخروج من النطاق عبر `ptr::write_volatile` وحاجز `compiler_fence(Ordering::SeqCst)` لمنع حذف التصفير كـ `Dead Store`، بينما تصفّر `zeroize_vec` كامل السعة المخصَّصة (`0..capacity`) وليس الطول النشط فقط:
+تصفّر `ZeroizingBuffer` سرّ الإدخال المدمج (`64` بايت) عند الخروج من النطاق عبر **`ptr::write_volatile`** وحاجز **`compiler_fence(Ordering::SeqCst)`** لمنع محسّن LLVM من حذف التصفير كـ `Dead Store`:
 
 ```rust
 use std::ptr;
-use std::sync::atomic::{compiler_fence, Ordering};
+use std::sync::atomic::{Ordering, compiler_fence};
 
-// حاوية مؤقتة تصفّر سرّ الإدخال المدمج تلقائيًا عند الخروج من النطاق (كما في الدرس 9.2)
 struct ZeroizingBuffer([u8; 64]);
 
 impl Drop for ZeroizingBuffer {
     fn drop(&mut self) {
         for byte in &mut self.0 {
-            // SAFETY: `byte` مرجع صالح وحصري؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store
+            // SAFETY: `byte` مرجع صالح وحصري؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
             unsafe { ptr::write_volatile(byte, 0); }
         }
         compiler_fence(Ordering::SeqCst);
     }
 }
 
-// يصفّر كامل السعة المخصَّصة لـ `Vec<u8>` (`0..capacity`) لا الطول النشط (`0..len`) فقط،
-// كي لا تبقى بقايا أسرار في السعة الاحتياطية (`len..capacity`) بعد الاقتطاع أو إعادة التخصيص.
+fn main() {
+    let mut ikm = ZeroizingBuffer([0xAA; 64]);
+    ikm.0[0] = 0x55;
+    assert_eq!(ikm.0[0], 0x55);
+} // يُصفَّر المكدّس تلقائيًا قبل التحرير
+```
+
+### 1ب) تصفير كامل سعة `Vec<u8>` (`0..capacity`) لا الطول النشط فقط
+
+عند اقتطاع `Vec<u8>` أو مسحه بـ `clear()` تبقى بقايا الأسرار في السعة الاحتياطية `len..capacity`. لذلك نوسّع المتجه إلى `cap` أولًا ثم نصفّره بـ `write_volatile` قبل `clear()`:
+
+```rust
+use std::ptr;
+use std::sync::atomic::{Ordering, compiler_fence};
+
 fn zeroize_vec(buf: &mut Vec<u8>) {
     let cap = buf.capacity();
     buf.resize(cap, 0);
     for byte in buf.as_mut_slice() {
-        // SAFETY: `byte` مرجع صالح وحصري لبايت مهيّأ داخل السعة الكاملة `0..cap`
+        // SAFETY: `byte` مرجع صالح وحصري لبايت مهيّأ داخل السعة الكاملة `0..cap`.
         unsafe { ptr::write_volatile(byte, 0); }
     }
     compiler_fence(Ordering::SeqCst);
@@ -210,16 +222,10 @@ fn zeroize_vec(buf: &mut Vec<u8>) {
 }
 
 fn main() {
-    let mut ikm = ZeroizingBuffer([0xAA; 64]);
-    assert_eq!(ikm.0[0], 0xAA);
-    ikm.0[0] = 0x55;
-    drop(ikm); // يُصفَّر المكدّس تلقائيًا قبل التحرير
-
     let mut transcript = Vec::with_capacity(64);
     transcript.extend_from_slice(b"secret-session-transcript");
     zeroize_vec(&mut transcript);
     assert!(transcript.is_empty());
-    println!("ZeroizingBuffer & full-capacity zeroize_vec verified");
 }
 ```
 

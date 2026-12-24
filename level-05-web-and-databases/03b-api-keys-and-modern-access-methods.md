@@ -4,7 +4,7 @@
 
 يرتكز هذا التصميم على تحقق **`MAC-First` ثابت الزمن** يمنع كواشف الحالة (`State Oracle`)، وتدوير بلا توقف عبر نافذة ازدواج نشطة (`Dual-Active Window`) — مع اختيار أسلوب الوصول الأنسب من بين الأساليب السبعة الحديثة حسب نموذج التهديد.
 
-**خريطة الدرس:** نبدأ بنموذج `MiniApiKeyStore` القابل للتشغيل (بصمة مفتاحية، تحقق `MAC-First`، وتدوير بلا توقف)، ثم نفكّك الركائز الست لمفاتيح API الإنتاجية، ثم نعرض المصفوفة المقارنة لأساليب الوصول السبعة الحديثة، ونختم بحدود التصميم وتحدٍ عملي.
+**خريطة الدرس:** نبدأ بتفكيك الركائز الست لمفاتيح API الإنتاجية (البنية الثلاثية، بصمة `HMAC`، `MAC-First`، والتدوير بلا توقف)، ثم نبني نموذج `MiniApiKeyStore` القابل للتشغيل، ثم نعرض المصفوفة المقارنة لأساليب الوصول السبعة الحديثة، ونختم بحدود التصميم وتحدٍ عملي.
 
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 5.3: المصادقة والتفويض في الويب (`OAuth 2.0`/`PKCE`/`OIDC`/`JWT`/`PASETO`)](03-auth-oauth2-oidc-jwt-paseto.md) بتغطية **معمارية مفاتيح API الإنتاجية والتدوير بلا توقف ومصفوفة أساليب الوصول السبعة**.
 
@@ -12,7 +12,7 @@
 - **تأطير `PAE` مسبوق الطول (شرح ذاتي داخل المستوى):** راجع التمهيد الذاتي للتأطير مسبوق الطول في [الدرس 5.3](03-auth-oauth2-oidc-jwt-paseto.md) (وقراءة تعمّقية اختيارية للبدائيات التشفيرية في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
 - **الحزمة العملية والمختبر المرافق:** افحص التنفيذ الإنتاجي في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`، وطبّق التمرين 10 في [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db api_keys`.
 
-## مثال عملي: معمارية مفاتيح API الإنتاجية (`MAC-First` + تدوير بلا توقف)
+## الركائز الست لمعمارية مفاتيح API الإنتاجية (`MAC-First` + تدوير بلا توقف)
 
 مفتاح API الإنتاجي يلتزم بست ركائز مترابطة:
 
@@ -45,6 +45,22 @@ API Key Verification (MAC-First, No State Oracle):
 Zero-Downtime Rotation Timeline:
   t0 (issue k01) ────► t1 (rotate -> k02) ════ Dual-Active Grace ════► t1+grace (k01 expires) ──► k02 only
 ```
+
+تبدأ الخطوة الأولى بتفكيك البنية الثلاثية دون تخصيص كومة، ورفض أي بادئة غير متوقعة فورًا:
+
+```rust
+fn parse_live_key(raw: &str) -> Result<(&str, &str), &'static str> {
+    let rest = raw.strip_prefix("sk_live_").ok_or("bad prefix")?;
+    rest.split_once('_').ok_or("missing secret separator")
+}
+
+fn main() {
+    assert_eq!(parse_live_key("sk_live_k01_sec99"), Ok(("k01", "sec99")));
+    assert!(parse_live_key("sk_test_k01_sec99").is_err());
+}
+```
+
+## مثال عملي: دورة حياة `MiniApiKeyStore` (`MAC-First` + تدوير بلا توقف)
 
 يُوضّح المثال القابل للتشغيل أدناه دورة حياة المفتاح الكاملة بصفر تبعيات خارجية (`std` فقط):
 

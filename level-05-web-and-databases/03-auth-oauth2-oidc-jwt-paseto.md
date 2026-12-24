@@ -4,7 +4,7 @@
 
 يُفرض كلاهما معماريًا في **`Axum`** و **`Tower`** عبر مستخرجات **`FromRequestParts<S>`** مع نمط **`Typestate` المختوم (`mod sealed` + `PhantomData<fn() -> State>`)** بحيث يستحيل وصول أو تزوير رمز غير مُتحقَّق منه وقت الترجمة.
 
-**خريطة الدرس:** نبدأ ببناء خط أنابيب `PKCE`/`OIDC`/`JWKS` و`Token<State>` المختوم ثم تكامل `Axum`/`Tower` الإنتاجي، ثم نشرح `BoxFuture` و`PhantomData<fn() -> State>`، ونفصّل `OAuth 2.0` و`OIDC` ومقارنة `JWT` ضد `PASETO v4` وإلغاء `jti`.
+**خريطة الدرس:** نبدأ بالنموذج الذهني لبوابات المصادقة الثلاث (`PKCE`/`OIDC`/`JWKS` + `jti`)، ثم نبني خط الأنابيب المتكامل و`Token<State>` المختوم وتكامل `Axum`/`Tower` الإنتاجي، ثم نشرح `BoxFuture` و`PhantomData<fn() -> State>`، ونفصّل `OAuth 2.0` و`OIDC` ومقارنة `JWT` ضد `PASETO v4` وإلغاء `jti`.
 
 > **حدود الملكية المعمارية في الدورة:** يمتلك هذا الدرس **التكامل التشغيلي داخل `Axum`/`Tower`** (`FromRequestParts`، لقطات `JWKS` عبر `tokio::sync::watch`، تبريد `Anti-DoS Cooldown` ثلاثي الطبقات مع `Cancel-Safety`، وإلغاء `jti` بهامش `retention_leeway_secs`).
 
@@ -12,6 +12,18 @@
 - **البنية السلكية (`JWS`/`JWE`/`PAE`) ومقارنة `JWT` مقابل `PASETO v4`:** ملخَّصة كمرجع ذاتي أدناه، ويملك تفصيلها القياسي [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **مصفوفة هجمات `JWT`/`SAML`/`OAuth`/`ATO` وتجاوز `MFA`:** يملكها [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 - **الحزمة العملية المرافقة:** [`level-05-web-db`](../examples/level-05-web-db/) (واجهة `src/auth.rs` ووحداتها `src/auth/{jwks,jwt,oidc,paseto,pkce,revocation,typestate}.rs` مع `src/web.rs` — تفوّض البدائيات السلكية إلى [`token-primitives`](../examples/token-primitives/)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
+
+## لماذا يحتاج خط المصادقة ثلاث بوابات متتابعة قبل إصدار الجلسة؟
+
+فصل المصادقة إلى ثلاث بوابات يغلق ثلاث فئات هجوم قبل لمس الجلسة: **`PKCE`/`OIDC`** ضد اعتراض الرمز و`Login CSRF`، وتبريد **`JWKS`** ضد `Cache-Busting DoS`، و **`Typestate` + `jti`** ضد الرموز غير المحقّقة أو الملغاة؛ وأصغر قاعدة هنا هي الفشل المغلق عند مطابقة `state`:
+
+```rust
+fn check_state(expected: &str, got: &str) -> Result<(), &'static str> {
+    if expected.is_empty() || got != expected { return Err("state mismatch"); }
+    Ok(())
+}
+fn main() { assert_eq!(check_state("st-1", "st-1"), Ok(())); assert!(check_state("st-1", "bad").is_err()); }
+```
 
 ## مثال عملي: خط أنابيب `PKCE` + `OIDC` + `JWKS` ديناميكي وإلغاء `jti` بـ `Typestate` مختوم
 

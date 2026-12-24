@@ -6,9 +6,31 @@
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1ب**) خدمات **`gRPC`** (`tonic`) وطبقات **`tower::Service`** ويكمّل توجيه `HTTP` ومستخرجات `Axum` وعميل `reqwest` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md) (قراءة تعمّقية اختيارية لأساسيات وقت التشغيل: [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)).
 
-**خريطة الدرس:** نبدأ بمثال متدرج لنمذجة `tower::Service` مع الضغط العكسي و`HandleError` وطبقات `Layer`، ثم نشرح تشريح `tower::Service` من المبادئ الأولى، ونغطي الصيغة السلكية لـ `Protobuf` وأنماط `gRPC` الأربعة ومقارنة `tonic` و`tower`.
+**خريطة الدرس:** نبدأ بالفكرة الجوهرية لتغليف الخدمات عبر `tower::Service` و`Layer`، ثم نبني عليها المثال العملي (حدّ المعدّل، المهلة، إعادة المحاولة، والتتبع) وخادم `tonic`، ثم نشرح تشريح `tower::Service` من المبادئ الأولى والصيغة السلكية لـ `Protobuf` وأنماط `gRPC` الأربعة.
+
+## الفكرة الجوهرية: كيف تغلّف طبقات `tower::Layer` خدمة `tower::Service`؟
+
+في منظومة `tower` و`tonic`، أي خدمة شبكة هي ببساطة نوع يطبّق سمة **`Service`** (يستقبل طلبًا ويعيد استجابةً)، وأي طبقة وسيط (**`Layer`**) هي **بنية غلاف عامّة `Wrapper<S>`** تمتلك الخدمة الداخلية `inner: S` وتطبّق سمة `Service` نفسها؛ فتعترض الطلب قبل تمريره إلى `self.inner.call(req)` (للتتبّع أو التحديد أو المهلة) ثم تفحص الاستجابة بعد عودتها (لإعادة المحاولة عند الأخطاء المؤقتة فقط):
+
+```rust
+trait Service { fn call(&mut self, req: &'static str) -> &'static str; }
+struct Echo;
+impl Service for Echo { fn call(&mut self, req: &'static str) -> &'static str { req } }
+
+struct PrefixLayer<S> { inner: S }
+impl<S: Service> Service for PrefixLayer<S> {
+    fn call(&mut self, req: &'static str) -> &'static str { self.inner.call(req) }
+}
+
+fn main() {
+    let mut svc = PrefixLayer { inner: Echo };
+    assert_eq!(svc.call("users.Get"), "users.Get");
+}
+```
 
 ## مثال عملي: نمذجة `tower::Service` + طبقات `Layer` (Rate Limit, Timeout, Retry, Tracing)
+
+نوسّع الغلاف السابق الآن ليشمل أربع وظائف إنتاجية متكاملة (حدّ المعدّل `tokens`، التتبع `traces`، إعادة المحاولة للأخطاء المؤقتة `Unavailable` فقط، وفحص مهلة الميزانية `budget_ms`):
 
 ```rust
 #[derive(Clone)]
@@ -47,6 +69,12 @@ fn main() {
 ```
 
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
+
+يُطبّق `ServiceBuilder` الطبقات **من الأعلى إلى الأسفل** على الطلب الوارد، ويجب مراعاة ثلاثة قواعد عند تركيبها:
+
+- **الرصد والإسقاط المبكّر:** نضع `TraceLayer` أولًا لرصد كل طلب مرفوض، ثم `LoadShedLayer` لإسقاط الفائض فورًا قبل استهلاك الموارد، ثم `.timeout(...)` لتحديد المهلة.
+- **تغليف `RateLimit` بـ `.buffer(1024)`:** لأن `RateLimit` لا يطبّق `Clone`، نضع `.buffer(1024)` قبله ليغلّفه خلف مقبض قناة قابل للنسخ يقبله خادم `tonic`.
+- **تحويل الأخطاء في `Axum` بـ `HandleErrorLayer`:** عند ربط الطبقات القابلة للفشل (`TimeoutLayer`/`LoadShedLayer`) بـ `Axum` نغلفها بـ `HandleErrorLayer` لتحويل `BoxError` إلى `StatusCode`.
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و retry و timeout) و tower-http و http و axum = "0.8" و prost]
