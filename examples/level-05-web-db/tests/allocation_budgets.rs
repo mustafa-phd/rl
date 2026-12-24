@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use level_05_web_db::api_keys::{ApiKeyError, ApiKeyPepper, ParsedApiKey, compute_api_key_mac};
+use level_05_web_db::api_keys::{
+    ApiKeyError, ApiKeyId, ApiKeyPepper, ApiKeyStore, EnvPrefix, OwnerId, ParsedApiKey,
+    compute_api_key_mac,
+};
 use level_05_web_db::auth::{
     Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
     DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey, JwkEntry,
@@ -634,7 +637,7 @@ fn assert_etag_cursor_and_api_key_zero_allocs() {
     let raw_key = "sk_live_k01_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let (parsed_key, parse_delta) = measure_allocs(|| ParsedApiKey::parse(raw_key));
     let parsed_key = parsed_key.expect("valid API key should parse");
-    assert_eq!(parsed_key.key_id, "k01");
+    assert_eq!(parsed_key.key_id(), "k01");
     assert_eq!(
         parse_delta,
         AllocDelta::ZERO,
@@ -650,6 +653,52 @@ fn assert_etag_cursor_and_api_key_zero_allocs() {
     });
     assert_eq!(padded_res.unwrap_err(), ApiKeyError::MalformedFormat);
     assert_eq!(padded_delta, AllocDelta::ZERO);
+
+    // Verify ApiKeyStore::verify performs zero heap allocations on success, invalid key,
+    // and MissingScope denial (using KeyedTtlStore BlindedKey lookup + unit MissingScope).
+    let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0xA5; 32])).unwrap();
+    let issued = store
+        .issue(
+            EnvPrefix::Live,
+            &ApiKeyId::parse("k-alloc").unwrap(),
+            &OwnerId::parse("svc-billing").unwrap(),
+            &[0x12; 32],
+            &["invoices:read"],
+            Some(2_000),
+        )
+        .unwrap();
+
+    let (ok_res, ok_delta) =
+        measure_allocs(|| store.verify(issued.expose_once(), "invoices:read", 1_000));
+    assert!(ok_res.is_ok());
+    assert_eq!(
+        ok_delta,
+        AllocDelta::ZERO,
+        "ApiKeyStore::verify success path must perform zero heap allocations: {ok_delta:?}"
+    );
+
+    let (scope_res, scope_delta) =
+        measure_allocs(|| store.verify(issued.expose_once(), "admin:delete", 1_000));
+    assert_eq!(scope_res.unwrap_err(), ApiKeyError::MissingScope);
+    assert_eq!(
+        scope_delta,
+        AllocDelta::ZERO,
+        "ApiKeyStore::verify MissingScope denial must perform zero heap allocations: {scope_delta:?}"
+    );
+
+    let (unknown_res, unknown_delta) = measure_allocs(|| {
+        store.verify(
+            "sk_live_k-missing_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "invoices:read",
+            1_000,
+        )
+    });
+    assert_eq!(unknown_res.unwrap_err(), ApiKeyError::InvalidKey);
+    assert_eq!(
+        unknown_delta,
+        AllocDelta::ZERO,
+        "ApiKeyStore::verify unknown key denial must perform zero heap allocations: {unknown_delta:?}"
+    );
 }
 
 struct DummyJwksProvider;

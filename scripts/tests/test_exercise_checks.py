@@ -4813,6 +4813,79 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                 errors,
             )
 
+    def test_api_key_struct_encapsulation_anti_regression(self) -> None:
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_exercise_guard_anti_regression(real_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_api = root / "exercises" / "ex-05-web-db" / "src" / "api_keys.rs"
+            ref_api = root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+            ex_api.parent.mkdir(parents=True)
+            ref_api.parent.mkdir(parents=True)
+
+            # Positive synthetic repo: all fields private, KeyedTtlStore in example, bounded exercise store
+            ref_api.write_text(
+                "pub struct ParsedApiKey<'a> { env_prefix: EnvPrefix, key_id: &'a str, secret: &'a str }\n"
+                "pub struct ApiKeyRecord { key_id: Arc<str>, digest: CtDigest32, status: ApiKeyStatus }\n"
+                "pub struct VerifiedApiKey<'a> { key_id: &'a str, owner_id: &'a str }\n"
+                "pub struct ApiKeyStore { pepper: ApiKeyPepper, records: KeyedTtlStore<ApiKeyDomain, ApiKeyRecord> }\n",
+                encoding="utf-8",
+            )
+            ex_api.write_text(
+                "pub struct ParsedApiKey<'a> { env_prefix: EnvPrefix, key_id: &'a str, secret: &'a str }\n"
+                "pub struct ApiKeyRecord { key_id: String, digest: [u8; 32], status: ApiKeyStatus }\n"
+                "pub struct VerifiedApiKey { key_id: String, owner_id: String }\n"
+                "pub struct ApiKeyStore { pepper: [u8; 32], records: HashMap<String, ApiKeyRecord>, max_entries: usize }\n"
+                "impl ApiKeyStore { pub fn prune_expired(&mut self, _now: u64) -> usize { 0 } }\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Negative synthetic repo: public secret/digest/revoked fields + unbounded HashMap in example
+            ref_api.write_text(
+                "pub struct ParsedApiKey<'a> { env_prefix: EnvPrefix, key_id: &'a str, pub secret: &'a str }\n"
+                "pub struct ApiKeyRecord { key_id: Arc<str>, pub digest: CtDigest32, pub status: ApiKeyStatus }\n"
+                "pub struct ApiKeyStore { pepper: ApiKeyPepper, records: HashMap<Arc<str>, ApiKeyRecord> }\n",
+                encoding="utf-8",
+            )
+            ex_api.write_text(
+                "pub struct ParsedApiKey<'a> { env_prefix: EnvPrefix, key_id: &'a str, pub(crate) secret: &'a str }\n"
+                "pub struct ApiKeyRecord { key_id: String, pub digest: [u8; 32], pub revoked: bool }\n"
+                "pub struct ApiKeyStore { pepper: [u8; 32], records: HashMap<String, ApiKeyRecord> }\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_guard_anti_regression(root, bad_errors)
+            self.assertTrue(
+                any("examples/level-05-web-db/src/api_keys.rs" in e and "`secret`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("examples/level-05-web-db/src/api_keys.rs" in e and "`digest`" in e and "`status`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("examples/level-05-web-db/src/api_keys.rs" in e and "KeyedTtlStore" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-05-web-db/src/api_keys.rs" in e and "`secret`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-05-web-db/src/api_keys.rs" in e and "`digest`" in e and "`revoked`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-05-web-db/src/api_keys.rs" in e and "max_entries" in e for e in bad_errors),
+                bad_errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

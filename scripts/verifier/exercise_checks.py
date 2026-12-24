@@ -4064,6 +4064,109 @@ def _check_guarded_crate_harness_isolation(
             )
 
 
+_API_KEY_ENCAPSULATED_TARGETS: Tuple[Tuple[str, bool], ...] = (
+    ("examples/level-05-web-db/src/api_keys.rs", True),
+    ("exercises/ex-05-web-db/src/api_keys.rs", False),
+)
+
+_API_KEY_ENCAPSULATED_STRUCTS: Tuple[str, ...] = (
+    "ParsedApiKey",
+    "ApiKeyRecord",
+    "VerifiedApiKey",
+)
+
+_PUB_NAMED_FIELD_RE = re.compile(
+    r"(?:^|[,\{\n])\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\s+([A-Za-z_][A-Za-z0-9_]*)\s*:"
+)
+
+
+def _extract_struct_body(masked: str, struct_name: str) -> Optional[Tuple[int, str]]:
+    """Return `(decl_start, brace_body)` for `pub struct <struct_name> { ... }`, or `None`."""
+    decl_re = re.compile(rf"\bpub\s+struct\s+{re.escape(struct_name)}\b")
+    match = decl_re.search(masked)
+    if match is None:
+        return None
+    pos = match.end()
+    n = len(masked)
+    while pos < n and masked[pos].isspace():
+        pos += 1
+    if pos < n and masked[pos] == "<":
+        gt_idx = _find_matching_angle(masked, pos)
+        if gt_idx is None:
+            return None
+        pos = gt_idx + 1
+        while pos < n and masked[pos].isspace():
+            pos += 1
+    brace_start = masked.find("{", pos)
+    semi_pos = masked.find(";", pos)
+    if brace_start == -1 or (semi_pos != -1 and semi_pos < brace_start):
+        return None
+    depth = 0
+    for idx in range(brace_start, n):
+        ch = masked[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return match.start(), masked[brace_start + 1 : idx]
+    return None
+
+
+def _check_api_key_struct_encapsulation(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Block public secret/digest/revocation/status fields on Level 5 API key structs and unbounded example stores."""
+    for rel_posix, is_example in _API_KEY_ENCAPSULATED_TARGETS:
+        target = repo_root / rel_posix
+        if not target.is_file():
+            continue
+        try:
+            raw_text = snapshot_read_text(target)
+        except OSError as exc:
+            errors.append(f"{rel_posix}: unable to read file for API key encapsulation check: {exc}")
+            continue
+
+        masked = _mask_rust_strings_and_comments(raw_text)
+        for struct_name in _API_KEY_ENCAPSULATED_STRUCTS:
+            extracted = _extract_struct_body(masked, struct_name)
+            if extracted is None:
+                continue
+            decl_start, body = extracted
+            line_no = raw_text.count("\n", 0, decl_start) + 1
+            pub_fields = [m.group(1) for m in _PUB_NAMED_FIELD_RE.finditer(body)]
+            if pub_fields:
+                fields_fmt = ", ".join(f"`{name}`" for name in pub_fields)
+                errors.append(
+                    f"{rel_posix}:{line_no}: api-key-encapsulation lint: `pub struct {struct_name}` "
+                    f"exposes public field(s) {fields_fmt}; keep all secret, digest, revocation, "
+                    "and metadata fields private with read-only getters and `compile_fail,E0451` doctests"
+                )
+
+        store_extracted = _extract_struct_body(masked, "ApiKeyStore")
+        if store_extracted is not None:
+            store_start, store_body = store_extracted
+            store_line = raw_text.count("\n", 0, store_start) + 1
+            if is_example:
+                if "KeyedTtlStore" not in store_body or re.search(r"\bHashMap\s*<", store_body):
+                    errors.append(
+                        f"{rel_posix}:{store_line}: api-key-encapsulation lint: `ApiKeyStore` in "
+                        "`examples/level-05-web-db` must use bounded `KeyedTtlStore` instead of an unbounded `HashMap`"
+                    )
+            else:
+                if not re.search(r"\bmax_entries\s*:\s*usize\b", store_body):
+                    errors.append(
+                        f"{rel_posix}:{store_line}: api-key-encapsulation lint: `ApiKeyStore` in "
+                        "`exercises/ex-05-web-db` must enforce capacity bounds via `max_entries: usize`"
+                    )
+                if not re.search(r"\bpub\s+fn\s+prune_expired\b", masked):
+                    errors.append(
+                        f"{rel_posix}:{store_line}: api-key-encapsulation lint: `ApiKeyStore` in "
+                        "`exercises/ex-05-web-db` must expose `pub fn prune_expired`"
+                    )
+
+
 def verify_exercise_guard_anti_regression(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -4083,7 +4186,11 @@ def verify_exercise_guard_anti_regression(
     6. Reject drill-guard contracts and self-test blocks inside learner `src/lib.rs` and require
        every guarded crate (`ex-01`..`ex-12` except `ex-04`) to maintain its `tests/` harness and
        invoke `DrillSuite::assert_contract_self_checks`.
+    7. Block public secret, digest, revocation, or metadata fields on Level 5 API key structs
+       and guard against unbounded `ApiKeyStore` regressions.
     """
+    _check_api_key_struct_encapsulation(repo_root, errors)
+
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
         return
