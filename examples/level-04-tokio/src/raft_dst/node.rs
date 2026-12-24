@@ -651,11 +651,11 @@ impl RaftNode {
 
     fn apply_committed(&mut self, clock: &impl Clock, trace: &mut Vec<TraceEvent>) {
         while self.last_applied < self.commit_index {
-            self.last_applied += 1;
-            let entry = self
-                .entry_at(self.last_applied)
-                .expect("committed uncompacted entry must exist in log")
-                .clone();
+            let next_index = self.last_applied + 1;
+            let Some(entry) = self.entry_at(next_index).cloned() else {
+                break;
+            };
+            self.last_applied = next_index;
             let term = entry.term;
             self.applied.push(entry);
             trace.push(TraceEvent::Committed {

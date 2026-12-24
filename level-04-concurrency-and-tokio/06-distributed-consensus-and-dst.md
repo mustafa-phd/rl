@@ -344,10 +344,19 @@ fn build_sim() -> turmoil::Sim<'static> {
 > **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) (`SplitMix64` و`NodeSet`) ووحدتَي [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) (`SimCluster::try_new` و`Pre-Vote` و`InstallSnapshot` و`ReadIndex`) و[`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) (`BftCluster::try_with_standard_quorum` و`SignerSet`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
 
-**تحصينات معمارية في المختبر المرجعي (`examples/level-04-tokio`):**
+### عقود الأخطاء المكتوبة بدل الذعر (`Typed Error Contracts over Panics`)
+
+في محاكاة الأعطال الحتمية (**DST**)، إطلاق `assert_eq!` أو `.expect()` داخل كود الإنتاج يُسقط أداة التشغيل فجأة قبل أن يتمكّن المحاكي من تسجيل البذرة الفاشلة أو تقليصها (**Shrinking**) أو فحص نوع الانتهاك برمجيًا. لذلك يعتمد المختبر المرجعي في `examples/level-04-tokio` قاعدة صارمة: **صفر `panic!` في مسارات الإنتاج، وكل انتهاك أو استنفاد يُعاد قيمةً مكتوبة النوع عبر `Result`**:
+
+```rust
+let next_id = u64::MAX.checked_add(1).ok_or("JobIdExhausted");
+assert_eq!(next_id, Err("JobIdExhausted"));
+```
+
 - **أوليّات حتمية مشتركة:** يجمع [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) مولّد `SplitMix64` وقناع `NodeSet` (`u128` بقدرة 128 عقدة وسمة `Copy`) ويُعاد تصديره كـ `SignerSet` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) بلا تكرار.
-- **تغليف ثوابت Raft وفحص أمان قابل للفشل:** يغلق `RaftNode` حقول الثوابت خلف دوال قراءة فقط، ويحمي `NodeId` الجديد (`#[repr(transparent)]`) الفهارس من الخلط، وتتحقّق `RaftNode::try_new` من حدود العنقود عبر `SimConfigError`، بينما تُعيد `SimCluster::verify_invariants` نوع `Result<(), InvariantViolation>` بدل `assert!` مع `drain_ready_into` بلا تخصيص.
-- **شهادات نصاب مُغلَّفة وأخطاء مكتوبة النوع في BFT:** تمنع `ReplicaId` و`View` و`BlockId` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) الخلط الصامت، وتغلق `QuorumCertificate` و`BftReplica` حقولها خلف دوال قراءة وبناء `QuorumCertificate::try_new` مع `matches_cluster`، وتُعيد `run_equivocating_view` و`run_equivocating_proposals` أخطاء `BftError` بدل `panic!`.
+- **رصد أمان Raft بلا ذعر:** يسجّل `SimCluster::tick` أي تعارض في القادة داخل حالة العنقود بدل إطلاق `assert_eq!`، فتعيد `SimCluster::verify_invariants` و `SimCluster::try_run_ticks` الخطأ `Err(InvariantViolation::ElectionSafety { .. })` حتميًا مع حماية `NodeId` وتهيئة `RaftNode::try_new` عبر `SimConfigError`.
+- **تمرير أخطاء BFT عبر `Result`:** تمنع `ReplicaId` و `View` و `BlockId` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) الخلط الصامت، وتعيد `BftCluster::run_honest_view` و `run_view_sequence` النوع `Result<_, BftError>` لتمرير أخطاء `QuorumCertificate::try_new` عبر `?` دون `.expect()` تمامًا مثل `run_equivocating_view`.
+- **استنفاد معرّفات الطابور الدائم:** تعيد `DurableJobStore::enqueue` و `DurableJobStore::claim_next` في [`durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs) أخطاء `JobError::JobIdExhausted` و `JobError::LeaseTokenExhausted` عند بلوغ `u64::MAX` بدل الذعر مع إبقاء فهارس الطابور متسقة.
 
 **توقّع الخطأ القريب قبل القراءة:** في عنقود زوجي مكوَّن من `4` عقد، ماذا يحدث لثابت `Election Safety` إذا عرّفت النصاب بـ `n / 2` بدلًا من `n / 2 + 1` عند انقسام الشبكة إلى نصفين؟
 

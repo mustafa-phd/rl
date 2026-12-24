@@ -44,14 +44,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let three_attempts = const { NonZeroU32::new(3).unwrap() };
     let two_attempts = const { NonZeroU32::new(2).unwrap() };
     let EnqueueOutcome::Enqueued(first_id) =
-        store.enqueue("order:101:email", "send-receipt", three_attempts, now)
+        store.enqueue("order:101:email", "send-receipt", three_attempts, now)?
     else {
         unreachable!("first enqueue must succeed");
     };
     // إدراج مكرر بنفس مفتاح عدم التكرار يُتجاهل بأمان
-    let dup = store.enqueue("order:101:email", "send-receipt", three_attempts, now);
+    let dup = store.enqueue("order:101:email", "send-receipt", three_attempts, now)?;
     let EnqueueOutcome::Enqueued(second_id) =
-        store.enqueue("order:102:poison", "poison-payload", two_attempts, now)
+        store.enqueue("order:102:poison", "poison-payload", two_attempts, now)?
     else {
         unreachable!("second enqueue must succeed");
     };

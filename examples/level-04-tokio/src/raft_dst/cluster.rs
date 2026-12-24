@@ -106,6 +106,7 @@ pub struct SimCluster {
     ready_events: Vec<ScheduledEvent>,
     applied_watermarks: Vec<usize>,
     leaders_by_term: BTreeMap<u64, NodeId>,
+    election_safety_violation: Option<(u64, NodeId, NodeId)>,
     committed_in_term: BTreeMap<usize, u64>,
     trace: Vec<TraceEvent>,
 }
@@ -145,6 +146,7 @@ impl SimCluster {
             ready_events: Vec::new(),
             applied_watermarks: vec![0; node_count],
             leaders_by_term: BTreeMap::new(),
+            election_safety_violation: None,
             committed_in_term: BTreeMap::new(),
             trace: Vec::new(),
         })
@@ -271,13 +273,10 @@ impl SimCluster {
             }
             if node.role() == Role::Leader {
                 if let Some(&existing) = self.leaders_by_term.get(&node.current_term()) {
-                    assert_eq!(
-                        existing,
-                        node.id(),
-                        "Election Safety violated in term {}: nodes {existing} and {}",
-                        node.current_term(),
-                        node.id()
-                    );
+                    if existing != node.id() && self.election_safety_violation.is_none() {
+                        self.election_safety_violation =
+                            Some((node.current_term(), existing, node.id()));
+                    }
                 } else {
                     self.leaders_by_term.insert(node.current_term(), node.id());
                 }
@@ -303,7 +302,14 @@ impl SimCluster {
     /// تسييج القراءة الخطّية (`ReadIndex`)، واكتمال القائد (`Leader Completeness`)، ويعيد
     /// `Err(InvariantViolation)` مكتوب النوع بدل إطلاق `panic!`.
     pub fn verify_invariants(&self) -> Result<(), InvariantViolation> {
-        // 1) Election Safety: قائد واحد على الأكثر في كل دورة
+        // 1) Election Safety: قائد واحد على الأكثر في كل دورة (تاريخيًا ولحظيًا)
+        if let Some((term, first_leader, second_leader)) = self.election_safety_violation {
+            return Err(InvariantViolation::ElectionSafety {
+                term,
+                first_leader,
+                second_leader,
+            });
+        }
         let mut active_leaders: BTreeMap<u64, NodeId> = BTreeMap::new();
         for node in &self.nodes {
             if node.role() == Role::Leader
@@ -614,6 +620,30 @@ mod tests {
                     if leader == initial_leader
             ));
         }
+    }
+
+    #[test]
+    fn try_run_ticks_returns_election_safety_error_without_panicking() {
+        let (mut cluster, initial_leader) = converged_three_node_cluster(83);
+        let term = cluster.node(initial_leader).unwrap().current_term();
+        let peer = (0..3)
+            .map(NodeId::new)
+            .find(|&id| id != initial_leader)
+            .expect("peer node");
+
+        cluster.nodes[peer.get()].force_leader_for_test(term);
+
+        let err = cluster
+            .try_run_ticks(1)
+            .expect_err("try_run_ticks must return typed ElectionSafety error without panicking");
+        assert_eq!(
+            err,
+            InvariantViolation::ElectionSafety {
+                term,
+                first_leader: initial_leader,
+                second_leader: peer,
+            }
+        );
     }
 
     #[test]

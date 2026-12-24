@@ -9,10 +9,10 @@
 use bytes::BytesMut;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex as StdMutex, PoisonError, mpsc as std_mpsc};
+use std::sync::{Arc, Condvar, Mutex as StdMutex, PoisonError, mpsc as std_mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Mutex as TokioMutex;
 
@@ -89,33 +89,85 @@ impl Future for TwoPhaseStateMachine {
 
 struct TimerState {
     completed: bool,
+    cancelled: bool,
     waker: Option<Waker>,
+    #[cfg(test)]
+    waker_updates: usize,
 }
 
-/// `Future` مؤقّت يربط نفسه بـ Reactor خلفي يستدعي `Waker::wake()` عند الجاهزية.
+/// `Future` مؤقّت يربط نفسه بـ Reactor خلفي قابل للإلغاء عبر `Condvar`
+/// ويستدعي `Waker::wake()` عند الجاهزية دون تسريب خيط OS عند الإسقاط المبكر.
 pub struct TimerFuture {
-    state: Arc<StdMutex<TimerState>>,
+    shared: Arc<(StdMutex<TimerState>, Condvar)>,
 }
 
 impl TimerFuture {
     pub fn new(delay: Duration) -> Self {
-        let state = Arc::new(StdMutex::new(TimerState {
-            completed: false,
-            waker: None,
-        }));
-        let reactor_state = Arc::clone(&state);
+        Self::spawn_timer(delay, None)
+    }
+
+    fn spawn_timer(delay: Duration, exit_tx: Option<std_mpsc::Sender<()>>) -> Self {
+        let shared = Arc::new((
+            StdMutex::new(TimerState {
+                completed: false,
+                cancelled: false,
+                waker: None,
+                #[cfg(test)]
+                waker_updates: 0,
+            }),
+            Condvar::new(),
+        ));
+        let reactor_shared = Arc::clone(&shared);
         thread::spawn(move || {
-            thread::sleep(delay);
+            struct ExitNotifier(Option<std_mpsc::Sender<()>>);
+            impl Drop for ExitNotifier {
+                fn drop(&mut self) {
+                    if let Some(tx) = self.0.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+            let _exit_notifier = ExitNotifier(exit_tx);
+
+            let (lock, cvar) = &*reactor_shared;
+            let deadline = Instant::now() + delay;
             let waker = {
-                let mut st = reactor_state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.completed = true;
-                st.waker.take()
-            };
+                let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if st.cancelled {
+                        return;
+                    }
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        st.completed = true;
+                        break st.waker.take();
+                    };
+                    if remaining.is_zero() {
+                        st.completed = true;
+                        break st.waker.take();
+                    }
+                    let (guard, _) = cvar
+                        .wait_timeout(st, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    st = guard;
+                }
+            }; // سقوط MutexGuard قبل wake() لتجنّب الجمود الذاتي (Self-Deadlock)
             if let Some(waker) = waker {
                 waker.wake();
             }
         });
-        Self { state }
+        Self { shared }
+    }
+}
+
+impl Drop for TimerFuture {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        {
+            let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            st.cancelled = true;
+            st.waker = None;
+        }
+        cvar.notify_one();
     }
 }
 
@@ -123,11 +175,22 @@ impl Future for TimerFuture {
     type Output = &'static str;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (lock, _) = &*self.shared;
+        let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
         if st.completed {
             Poll::Ready("woken-by-reactor")
         } else {
-            st.waker = Some(cx.waker().clone());
+            let needs_update = !st
+                .waker
+                .as_ref()
+                .is_some_and(|existing| existing.will_wake(cx.waker()));
+            if needs_update {
+                st.waker = Some(cx.waker().clone());
+                #[cfg(test)]
+                {
+                    st.waker_updates += 1;
+                }
+            }
             Poll::Pending
         }
     }
@@ -156,8 +219,8 @@ pub fn block_on_reactor<F: Future>(fut: F) -> F::Output {
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(val) => return val,
             Poll::Pending => {
-                rx.recv()
-                    .expect("lost wakeup: reactor dropped before waking task");
+                // يبقى `waker` حيًا في هذا الإطار حاملًا `tx`، لذا ينتظر الخيط إيقاظ الـ Reactor بصفر CPU
+                let _ = rx.recv();
             }
         }
     }
@@ -385,6 +448,48 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("re-entrant wake deadlocked: MutexGuard must be dropped before waker.wake()");
         assert_eq!(out, "woken-by-reactor");
+    }
+
+    #[test]
+    fn timer_future_early_drop_terminates_background_thread_immediately() {
+        let (exit_tx, exit_rx) = std_mpsc::channel();
+        let timer = TimerFuture::spawn_timer(Duration::from_secs(60), Some(exit_tx));
+        drop(timer);
+
+        exit_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("background timer thread must exit immediately when TimerFuture is dropped");
+    }
+
+    #[test]
+    fn timer_future_poll_skips_redundant_waker_clones_with_will_wake() {
+        let (exit_tx, exit_rx) = std_mpsc::channel();
+        let timer = TimerFuture::spawn_timer(Duration::from_secs(60), Some(exit_tx));
+        let shared = Arc::clone(&timer.shared);
+        {
+            let mut pinned = std::pin::pin!(timer);
+
+            let (tx_a, _rx_a) = std_mpsc::channel();
+            let waker_a = Waker::from(Arc::new(ReadySignal(tx_a)));
+            let mut cx_a = Context::from_waker(&waker_a);
+
+            // أول استطلاع يُسجّل waker_a، والاستطلاعان التاليان بنفس Waker لا يعيدان الاستنساخ
+            assert_eq!(pinned.as_mut().poll(&mut cx_a), Poll::Pending);
+            assert_eq!(pinned.as_mut().poll(&mut cx_a), Poll::Pending);
+            assert_eq!(pinned.as_mut().poll(&mut cx_a), Poll::Pending);
+            assert_eq!(shared.0.lock().unwrap().waker_updates, 1);
+
+            // عند تبديل الـ Waker لمهمة/منفّذ آخر، يعيد will_wake القيمة false فيُحدَّث الـ Waker
+            let (tx_b, _rx_b) = std_mpsc::channel();
+            let waker_b = Waker::from(Arc::new(ReadySignal(tx_b)));
+            let mut cx_b = Context::from_waker(&waker_b);
+            assert_eq!(pinned.as_mut().poll(&mut cx_b), Poll::Pending);
+            assert_eq!(shared.0.lock().unwrap().waker_updates, 2);
+        }
+
+        exit_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("timer thread must exit cleanly after drop");
     }
 
     #[tokio::test]

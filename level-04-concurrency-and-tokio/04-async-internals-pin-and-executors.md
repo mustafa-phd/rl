@@ -282,84 +282,134 @@ std::mem::swap(a.as_mut().get_mut(), b.as_mut().get_mut());
 4. عندما تُعلم النواةُ الـ Reactor (عبر `epoll_wait` على Linux أو انتهاء عجلة المؤقّتات)، يستدعي الـ Reactor **`waker.wake()`**.
 5. تدفع `waker.wake()` المهمة مجددًا إلى طابور المهام الجاهزة في الـ Executor وتُوقظ خيط العامل لإعادة استطلاعها حتى `Poll::Ready`.
 
-## مثال عملي: إيقاظ خيط بصفر `unsafe` وبصفر دوران نشط (`0% CPU`)
+## مثال عملي: مفاعل مؤقّت قابل للإلغاء (`Drop` + `Condvar`) وحراسة `Waker::will_wake`
 
-يبني المثال التالي **Reactor** مؤقّتات في خيط خلفي يوقظ خيط `main` فعليًا عبر **`std::task::Wake`** (`ThreadUnparker`) وعَلَم `AtomicBool` يحمي `thread::park` من الإيقاظ الزائف (`Spurious Wakeups`) مع `std::pin::pin!` ودون سطر `unsafe` واحد:
+قبل بناء مفاعل مؤقّت يعمل في خيط خلفي، نتجنّب فخّين شائعين يُفسدان أغلب أمثلة `Future` اليدوية في الإنتاج: تسريب خيوط نظام التشغيل عند الإسقاط المبكر، واستنساخ `Waker` الزائد في كل استطلاع.
+
+### 1) الإلغاء الآمن لخيوط المفاعل عبر `Drop` و `Condvar`
+
+إذا أطلق `TimerFuture::new` خيطًا ينام عبر `thread::sleep(delay)` ثم أسقط المستدعي المستقبل مبكرًا (مثلًا داخل `tokio::select!` أو مهلة `timeout`)، يظل الخيط الخلفي عالقًا حتى انتهاء المهلة كاملة.
+
+الحل الجذري هو استبدال `thread::sleep` بزوج **`(Mutex<TimerState>, Condvar)`** مع حقل `cancelled: bool`.
+
+عند سقوط `TimerFuture`، يضبط **`Drop::drop`** العلم `cancelled = true` ويستدعي `cvar.notify_one()` فيستيقظ الخيط الخلفي ويخرج فورًا دون تسريب أي خيط.
+
+```rust
+use std::sync::{Condvar, Mutex};
+let (lock, cvar) = (Mutex::new(false), Condvar::new());
+*lock.lock().unwrap() = true;
+cvar.notify_one(); // إيقاظ فوري للخيط الخلفي للخروج دون انتظار المهلة
+```
+
+### 2) تجنّب استنساخ `Waker` الزائد عبر `Waker::will_wake`
+
+استدعاء `cx.waker().clone()` بلا شرط عند كل `Poll::Pending` يدفع كلفة زيادة عدّاد المراجع الذرّي (`Arc`) وإسقاط النسخة القديمة حتى عندما تستطلع المهمة نفسها الـ `Future` مجددًا.
+
+تفحص الدالة **`Waker::will_wake`** ما إذا كان الـ `Waker` المحفوظ سيوقظ المهمة نفسها بالفعل.
+
+لذا لا نستنسخ `cx.waker()` إلا عند التسجيل الأول أو عند انتقال الـ `Future` إلى مهمة أو منفّذ مختلف.
+
+```rust
+use std::task::Waker;
+let mut saved: Option<Waker> = None;
+let current = Waker::noop();
+if !saved.as_ref().is_some_and(|w| w.will_wake(current)) { saved = Some(current.clone()); }
+assert!(saved.as_ref().is_some_and(|w| w.will_wake(current)));
+```
+
+### 3) المفاعل الكامل وعلاقته بالتزامن المهيكل (`JoinSet`)
+
+القاعدة نفسها تنطبق على مستوى مهام **Tokio** أيضًا: بدل تجميع مقابض `tokio::spawn` الخام في `Vec<JoinHandle>` (التي تنفصل وتتحوّل إلى مهام زومبي عند `panic` أو إسقاط المستقبل)، نستخدم **`tokio::task::JoinSet`** كما في `run_with_semaphore_limit` داخل [`examples/level-04-tokio/src/lib.rs`](../examples/level-04-tokio/src/lib.rs).
+
+عند حدوث `panic` أو إلغاء مبكر، يُجهض `JoinSet` جميع المهام الشقيقة تلقائيًا ويعيد خطأً مكتوب النوع `BoundedRunError` دون ترك أي مهمة شبحية في الخلفية.
+
+والآن نجمع الآليتَين معًا في مفاعل مؤقّت كامل يعمل بصفر `unsafe` وبصفر دوران نشط (`0% CPU`)، يطابق تصميم [`TimerFuture`](../examples/level-04-tokio/src/async_internals.rs) في المختبر المرجعي:
 
 ```rust
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-// 1) Reactor مؤقّت مبسّط: يسجّل Waker في خيط خلفي ويوقظ الخيط عند انتهاء المهلة
 struct TimerState {
     completed: bool,
+    cancelled: bool,
     waker: Option<Waker>,
 }
 
 struct TimerFuture {
-    state: Arc<Mutex<TimerState>>,
+    shared: Arc<(Mutex<TimerState>, Condvar)>,
 }
 
 impl TimerFuture {
     fn new(delay: Duration) -> Self {
-        let state = Arc::new(Mutex::new(TimerState { completed: false, waker: None }));
-        let reactor_state = Arc::clone(&state);
+        let shared = Arc::new((
+            Mutex::new(TimerState { completed: false, cancelled: false, waker: None }),
+            Condvar::new(),
+        ));
+        let reactor = Arc::clone(&shared);
         thread::spawn(move || {
-            thread::sleep(delay); // محاكاة انتظار النواة (epoll_wait / timer wheel) داخل الـ Reactor
+            let (lock, cvar) = &*reactor;
+            let deadline = Instant::now() + delay;
             let waker = {
-                let mut st = reactor_state.lock().unwrap();
-                st.completed = true;
-                st.waker.take()
-            }; // يسقط MutexGuard هنا قبل استدعاء wake()
-            if let Some(waker) = waker {
-                waker.wake(); // إيقاظ الخيط بعد تحرير القفل لتفادي الجمود الذاتي
-            }
+                let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if st.cancelled { return; }
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        st.completed = true;
+                        break st.waker.take();
+                    };
+                    if rem.is_zero() { st.completed = true; break st.waker.take(); }
+                    st = cvar.wait_timeout(st, rem).unwrap_or_else(PoisonError::into_inner).0;
+                }
+            }; // سقوط MutexGuard قبل wake() لتفادي الجمود الذاتي
+            if let Some(waker) = waker { waker.wake(); }
         });
-        Self { state }
+        Self { shared }
+    }
+}
+
+impl Drop for TimerFuture {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        {
+            let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            st.cancelled = true;
+            st.waker = None;
+        }
+        cvar.notify_one();
     }
 }
 
 impl Future for TimerFuture {
     type Output = &'static str;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         if st.completed {
             Poll::Ready("استيقظت المهمة من الـ Reactor!")
         } else {
-            // نحدّث الـ Waker دائمًا في كل poll (عقد Spurious Wakeups وتبديل المنفّذ)
-            st.waker = Some(cx.waker().clone());
+            if !st.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                st.waker = Some(cx.waker().clone());
+            }
             Poll::Pending
         }
     }
 }
 
-// 2) Waker آمن (صفر unsafe) يجمع مقبض thread::Thread مع علم AtomicBool ضد الإيقاظ الزائف
-struct ThreadUnparker {
-    thread: thread::Thread,
-    ready: AtomicBool,
-}
-
+struct ThreadUnparker { thread: thread::Thread, ready: AtomicBool }
 impl Wake for ThreadUnparker {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
+    fn wake(self: Arc<Self>) { self.wake_by_ref(); }
     fn wake_by_ref(self: &Arc<Self>) {
         self.ready.store(true, Ordering::Release);
-        self.thread.unpark(); // يوقظ الخيط النائم في thread::park()
+        self.thread.unpark();
     }
 }
 
 fn main() {
-    let unparker = Arc::new(ThreadUnparker {
-        thread: thread::current(),
-        ready: AtomicBool::new(false),
-    });
+    let unparker = Arc::new(ThreadUnparker { thread: thread::current(), ready: AtomicBool::new(false) });
     let waker = Waker::from(Arc::clone(&unparker));
     let mut cx = Context::from_waker(&waker);
     let mut timer = std::pin::pin!(TimerFuture::new(Duration::from_millis(15)));
@@ -367,24 +417,17 @@ fn main() {
     let msg = loop {
         match timer.as_mut().poll(&mut cx) {
             Poll::Ready(val) => break val,
-            Poll::Pending => {
-                // نوم حقيقي (0% CPU) محمي بعلم AtomicBool ضد الإيقاظ الزائف (Spurious Wakeups)
-                while !unparker.ready.swap(false, Ordering::Acquire) {
-                    thread::park();
-                }
-            }
+            Poll::Pending => while !unparker.ready.swap(false, Ordering::Acquire) { thread::park(); },
         }
     };
-
-    assert_eq!(msg, "استيقظت المهمة من الـ Reactor!");
     println!("{msg}");
 }
 // استيقظت المهمة من الـ Reactor!
 ```
 
-> **تنبيه قفل المفاعل (`Drop Lock Before Wake`):** حرّر `MutexGuard` دائمًا **قبل** استدعاء `waker.wake()`. بعض المنفّذات السطرية أو المتداخلة (**Inline / Re-entrant Executors**) تستطلع الـ `Future` فورًا داخل `wake()` على نفس الخيط؛ فإذا بقي القفل ممسوكًا، يدخل الخيط في **جمود ذاتي فوري (`Self-Deadlock`)** عند محاولة حجز القفل نفسه داخل `poll()`.
+> **تنبيه قفل المفاعل (`Drop Lock Before Wake`):** حرّر `MutexGuard` دائمًا **قبل** استدعاء `waker.wake()`. بعض المنفّذات المتداخلة (**Inline / Re-entrant Executors**) تستطلع الـ `Future` فورًا داخل `wake()` على الخيط نفسه؛ فإذا بقي القفل ممسوكًا، يدخل الخيط في **جمود ذاتي فوري (`Self-Deadlock`)**.
 
-> **تنبيه حرج حول `cx.waker().wake_by_ref()`:** استدعاء `wake_by_ref()` فورًا داخل `poll` قبل `Poll::Pending` صالح **فقط للتنازل التعاوني (`Cooperative Yielding`)** كما في `FrameHandshakeMachine` أو `tokio::task::yield_now()`. استدعاؤه بلا شرط عند انتظار I/O يسبّب **دورانًا نشطًا بنسبة 100% CPU (`Busy-Spin`)**، بينما إرجاع `Poll::Pending` دون تسجيل `cx.waker()` لدى الـ Reactor يسبّب **فقدان الإيقاظ (`Lost Wakeup`)** فتعلّق المهمة للأبد.
+> **تنبيه حرج حول `cx.waker().wake_by_ref()`:** استدعاء `wake_by_ref()` فورًا داخل `poll` صالح **فقط للتنازل التعاوني (`Cooperative Yielding`)** مثل `tokio::task::yield_now()`. استدعاؤه بلا شرط عند انتظار I/O يسبّب **دورانًا نشطًا بنسبة 100% CPU**، بينما إرجاع `Poll::Pending` دون تسجيل `cx.waker()` يسبّب **فقدان الإيقاظ (`Lost Wakeup`)**.
 
 ### تفكيك `RawWakerVTable` (ما الذي يخفيه `std::task::Wake` داخليًا؟)
 
