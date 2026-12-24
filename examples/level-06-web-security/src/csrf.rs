@@ -9,6 +9,7 @@
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
+use authority_primitives::{HttpOrigin, ValidatedAuthority};
 #[allow(deprecated)]
 pub use secret_primitives::CsrfNonce;
 pub use secret_primitives::{CsrfInboundNonce, CsrfOutboundNonce};
@@ -16,9 +17,7 @@ use secret_primitives::{CtDigest32, MinLenSecret, SecretString};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{
-    compute_hs256_mac_length_prefixed, hex_decode_fixed, hex_encode_into, parse_strict_port,
-};
+use token_primitives::{compute_hs256_mac_length_prefixed, hex_decode_fixed, hex_encode_into};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 const MIN_CSRF_SECRET_LEN: usize = 32;
@@ -241,9 +240,9 @@ pub fn validate_origin_or_referer(
         if o.eq_ignore_ascii_case("null") {
             return Err(CsrfError::UntrustedOrigin);
         }
-        parse_bare_origin(o)
+        ValidatedAuthority::<HttpOrigin>::parse_origin(o).ok()
     } else if let Some(r) = referer {
-        extract_origin(r)
+        ValidatedAuthority::<HttpOrigin>::parse_referer(r).ok()
     } else {
         None
     };
@@ -252,87 +251,21 @@ pub fn validate_origin_or_referer(
         return Err(CsrfError::UntrustedOrigin);
     };
 
-    if allowed_origins
-        .iter()
-        .any(|allowed| allowed.eq_ignore_ascii_case(extracted))
-    {
+    if allowed_origins.iter().any(|allowed| {
+        ValidatedAuthority::<HttpOrigin>::parse_origin(allowed)
+            .is_ok_and(|allowed_origin| allowed_origin == extracted)
+    }) {
         Ok(())
     } else {
         Err(CsrfError::UntrustedOrigin)
     }
 }
 
-fn parse_bare_origin(origin: &str) -> Option<&str> {
-    let extracted = extract_origin(origin)?;
-    if extracted == origin {
-        Some(extracted)
-    } else {
-        None
-    }
-}
-
-fn is_valid_origin_host(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
-    }
-    if let Some(ipv6_lit) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return ipv6_lit.parse::<std::net::Ipv6Addr>().is_ok();
-    }
-    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return false;
-    }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
-}
-
-fn extract_origin(url: &str) -> Option<&str> {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('\\') {
-        return None;
-    }
-    let (scheme, rest) = url.split_once("://")?;
-    if !matches!(scheme, "https" | "http") || rest.is_empty() {
-        return None;
-    }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let host = if authority.starts_with('[') {
-        let close = authority.find(']')?;
-        let ipv6_part = &authority[..=close];
-        let after = &authority[close + 1..];
-        if !after.is_empty() {
-            let port_str = after.strip_prefix(':')?;
-            parse_strict_port(port_str)?;
-        }
-        ipv6_part
-    } else if let Some((host, port_str)) = authority.split_once(':') {
-        if host.is_empty() {
-            return None;
-        }
-        parse_strict_port(port_str)?;
-        host
-    } else {
-        authority
-    };
-    if !is_valid_origin_host(host) {
-        return None;
-    }
-    Some(&url[..scheme.len() + 3 + authority.len()])
-}
-
 /// يمنع أخطاء تهيئة CORS الكارثية:
 /// - يرفض الأصل الفارغ أو المحتوي على أحرف تحكم.
 /// - يرفض `*` (حتى مع مسافات طرفية) عند `allow_credentials == true`، ويسمح بـ `"*"` الحرفية فقط عند `allow_credentials == false`.
 /// - يرفض `"null"` بغض النظر عن `allow_credentials`.
-/// - يفرض أن تكون أي قيمة أخرى أصل HTTP(S) مجردًا وصالحًا عبر [`parse_bare_origin`]
+/// - يفرض أن تكون أي قيمة أخرى أصل HTTP(S) مجردًا وصالحًا عبر [`ValidatedAuthority`]
 ///   (فيرفض القوائم متعددة الأصول، والمسارات، ومخطط `javascript:`).
 pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Result<(), CsrfError> {
     let trimmed = allow_origin.trim();
@@ -348,7 +281,7 @@ pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Resu
     if trimmed.eq_ignore_ascii_case("null") {
         return Err(CsrfError::UntrustedOrigin);
     }
-    if parse_bare_origin(allow_origin).is_none() {
+    if ValidatedAuthority::<HttpOrigin>::parse_origin(allow_origin).is_err() {
         return Err(CsrfError::UntrustedOrigin);
     }
     Ok(())
@@ -831,5 +764,50 @@ mod tests {
         // Canonical ports remain accepted
         assert!(validate_cors_policy("https://app.example.com:443", true).is_ok());
         assert!(validate_cors_policy("https://[::1]:443", true).is_ok());
+    }
+
+    #[test]
+    fn origin_matches_canonical_ipv6_and_rejects_bad_dns_labels_and_stray_brackets() {
+        let allowed = ["https://[2001:db8::1]", "http://[::1]:80"];
+
+        assert!(validate_origin_or_referer(Some("https://[2001:db8::01]"), None, &allowed).is_ok());
+        assert!(
+            validate_origin_or_referer(
+                None,
+                Some("https://[2001:0db8:0000:0000:0000:0000:0000:0001]:443/settings"),
+                &allowed
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_origin_or_referer(Some("http://[0:0:0:0:0:0:0:1]"), None, &allowed).is_ok()
+        );
+        // Scheme mismatch must still fail
+        assert_eq!(
+            validate_origin_or_referer(Some("http://[2001:db8::1]"), None, &allowed),
+            Err(CsrfError::UntrustedOrigin)
+        );
+
+        let overlong_label = format!("https://{}.example.com", "a".repeat(64));
+        for bad in [
+            "https://-bad.example.com",
+            "https://bad-.example.com",
+            "https://a..example.com",
+            "https://app[1].example.com",
+            "https://app.example.com]",
+            "https://[2001:db8::1]]",
+            overlong_label.as_str(),
+        ] {
+            assert_eq!(
+                validate_origin_or_referer(Some(bad), None, &[bad]),
+                Err(CsrfError::UntrustedOrigin),
+                "expected bad Origin to be rejected: {bad}"
+            );
+            assert_eq!(
+                validate_cors_policy(bad, true),
+                Err(CsrfError::UntrustedOrigin),
+                "expected bad CORS origin to be rejected: {bad}"
+            );
+        }
     }
 }

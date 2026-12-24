@@ -49,7 +49,8 @@
 
 > **تنبيه منهجي:** الحزمة التالية **حزمة مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-06-web-security` ومشروع المرحلة `src/milestone.rs` بنفسك قبل مراجعتها.
 
-- بوابة دفاعات أمن الويب و `OWASP` (مرجع مقارنة تحت `#![forbid(unsafe_code)]` — `auth`، `modern_auth`، `access`، `csrf`، `injection`، `protocol`، وتعتمد على حزم مساحة العمل المشتركة [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و[`ttl-store`](../examples/ttl-store/) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/)): [`../examples/level-06-web-security/`](../examples/level-06-web-security/)
+- **بوابة دفاعات أمن الويب و `OWASP`:** [`../examples/level-06-web-security/`](../examples/level-06-web-security/) (مرجع مقارنة تحت `#![forbid(unsafe_code)]` يغطي `auth`، `modern_auth`، `access`، `csrf`، `injection`، و`protocol`).
+  - **حزم مساحة العمل المشتركة:** [`authority-primitives`](../examples/authority-primitives/)، [`graphql-guard-primitives`](../examples/graphql-guard-primitives/)، [`ttl-store`](../examples/ttl-store/)، [`secret-primitives`](../examples/secret-primitives/)، و[`token-primitives`](../examples/token-primitives/).
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-06-web-security

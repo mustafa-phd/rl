@@ -100,6 +100,16 @@ fn assert_safe_redirect_unencoded_zero_allocs() {
         },
         "validate_safe_redirect allocated on unencoded https URL: {abs_delta:?}"
     );
+
+    let ipv6_allowed = ["[2001:db8::1]"];
+    let (ipv6_res, ipv6_delta) =
+        measure_allocs(|| validate_safe_redirect("https://[2001:db8::01]/profile", &ipv6_allowed));
+    assert_eq!(ipv6_res, Ok("https://[2001:db8::01]/profile"));
+    assert_eq!(
+        ipv6_delta,
+        AllocDelta::ZERO,
+        "validate_safe_redirect allocated on canonical IPv6 match: {ipv6_delta:?}"
+    );
 }
 
 fn assert_canonicalize_cache_key_budget() {

@@ -184,6 +184,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "authority-primitives"
+version = "0.1.0"
+dependencies = [
+ "rl-alloc-counter",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1554,6 +1561,7 @@ name = "level-06-web-security"
 version = "0.1.0"
 dependencies = [
  "ammonia",
+ "authority-primitives",
  "axum",
  "getrandom 0.4.4",
  "graphql-guard-primitives",
@@ -2876,6 +2884,7 @@ dependencies = [
 name = "token-primitives"
 version = "0.1.0"
 dependencies = [
+ "authority-primitives",
  "base64ct",
  "blake2 0.11.0",
  "chacha20 0.9.1",

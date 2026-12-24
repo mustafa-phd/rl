@@ -1,10 +1,12 @@
 # مساحة عمل المشاريع المرجعية الكاملة (`examples/`)
 
-مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع المرجعية الإنتاجية للمرجع الهندسي في [`../README.md`](../README.md). يوضّح الجدول أدناه الحزم الـ 23 (المستويات 1–12 بما فيها حزمة الاختبار العشوائي المستقلة `level-09-fuzz` والحزم المشتركة `secret-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
+مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع المرجعية الإنتاجية للمرجع الهندسي في [`../README.md`](../README.md).
+
+يوضّح الجدول أدناه الحزم الـ 24 (المستويات 1–12 بما فيها `level-09-fuzz` والحزم المشتركة `authority-primitives` و`secret-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
 
 > **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (بصفر تبعيات خارجية وقت التشغيل، مع `ex-guard-kit` الذي يسحب `proc-macro2`/`quote`/`syn` و`rl-test-utils` في `[dev-dependencies]`، و`loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`) في [`../exercises/README.md`](../exercises/README.md).
 
-## محتوى مساحة العمل (23 حزمة)
+## محتوى مساحة العمل (24 حزمة)
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
@@ -25,6 +27,7 @@
 | **`level-10-nostd`** | المستوى 10 (10.1–10.4) | مكتبة `#![no_std]` بصفر تبعيات: `FixedBuf` (`fixed_buf`)، غلاف MMIO `VolatileReg` (`mmio`)، تجريد `embedded-hal` (`hal`)، `seccomp-bpf`/`Landlock` (`sandbox`)، إطار `SecureFrame` بـ `Typestate` (`frame`)، ومرشّح `XDP` لـ 802.1Q/QinQ وIPv4/IPv6 (`xdp`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-10-nostd && cargo clippy --locked --manifest-path examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings` |
 | **`level-11-security`** | المستوى 11 (11.1–11.5) | حزمة `#![forbid(unsafe_code)]`: بصمات `ABI` (`abi`)، البحث ثابت الزمن وقناع Spectre v1 (`hardening`)، مصافحة `Noise_XX` بـ `snow` (`noise_transport`)، `CgroupV2::try_admit` (`cgroup`)، سياسات العزل وآلة `Artifact<State>` بـ `SLSA`/`SBOM` (`policy`)، ومحلّل `traceparent` (`telemetry`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-11-security` |
 | **`level-12-verification`** | المستوى 12 (12.1–12.5) | اختبارات `proptest` + حزم **Kani** (`#[cfg(kani)]`) + مواصفات **Verus**/**Creusot** في [`formal/`](level-12-verification/formal/) + سكربت [`verify_formal.sh`](level-12-verification/verify_formal.sh) + نظام التخرج (`protocol`/`queue`/`service`/`fuzz`) ومثال `capstone_system` | `./examples/level-12-verification/verify_formal.sh` (أو `--strict`) |
+| **`authority-primitives`** | مشترك (المستويات 5 و 6 و 9) | بدائيات التحقق صفري النسخ من المضيفين والسلطات بصفر تبعيات تحت `#![forbid(unsafe_code)]`: `AuthorityHost` (`DnsName`/`Ipv6` بمقارنة قياسية)، السمة المختومة `AuthorityPolicy` (`HostHeader`/`HttpsUrl`/`HttpOrigin`)، `ValidatedAuthority`، و`parse_strict_port` | `cargo test --locked --manifest-path examples/Cargo.toml -p authority-primitives` |
 | **`secret-primitives`** | مشترك (المستويات 2 و 5 و 6 و 9 و 11) | مكتبة بدائيات نظافة الأسرار تحت `#![forbid(unsafe_code)]` (`zeroize` و `subtle` فقط): `Secret<T>`، `MinLenSecret`، `SecretKeyBytes<N>`، `SecretBuffer`، `SecretString`، `CtDigest32`، و`OutboundNonce`/`InboundNonce` (`PasetoLocalOutboundNonce`/`PasetoLocalInboundNonce` و`CsrfOutboundNonce`/`CsrfInboundNonce`) مع `ZeroizeOnDrop` وحجب `Debug` ومقارنة ثابتة الزمن | `cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives` |
 | **`token-primitives`** | مشترك (المستويات 5 و 6 و 9) | بدائيات رموز تشفيرية تحت `#![forbid(unsafe_code)]`: `Base64url`/`hex`، السمة المختومة `HmacKey` ومفاتيح `SecretKey32<Domain>` (`Hs256Key`، `PasetoLocalKey`، `ApiKeyPepper`)، `compute_hs256_mac_framed`/`PAE`، `PASETO v4.local`، `PKCE S256`، ووحدة `jwt` (`SafeJwtHeader`، `JwtHeaderRef`، `decode_jwt_header_into`، والتحقق بأولوية المصادقة `MAC-First` لـ HS256 عبر `verify_jwt_hs256`) التي يُعاد تصديرها من `level-09-crypto-pqc::tokens` | `cargo test --locked --manifest-path examples/Cargo.toml -p token-primitives` |
 | **`ttl-store`** | مشترك (المستويان 5 و 6) | مخزن TTL محصور السعة بصفر تبعيات خارجية افتراضيًا تحت `#![forbid(unsafe_code)]`: `BoundedTtlStore<K, V>` وسياسات الامتلاء `OverflowPolicy::{RejectOnFull, EvictSoonest}`، مع ميزة `keyed` الاختيارية (`KeyedTtlStore` و`KeyBlinder` و`BlindedKey` و`KeyDomain`) لتخزين مفاتيح التكافؤ وإلغاء الرموز ومحدّدات المعدل ومضادات إعادة تشغيل Webhooks | `cargo test --locked --manifest-path examples/Cargo.toml -p ttl-store --all-features` |
@@ -34,7 +37,7 @@
 
 ## أوامر التحقق الشاملة لمساحة العمل
 
-من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 23 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
+من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 24 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
 
 ```bash
 # 1) تشغيل جميع اختبارات الوحدة والتكامل و tokio::test و proptest و rustdoc
