@@ -3821,6 +3821,10 @@ _DRILL_SUITE_SELF_CHECK_CALL_RE = re.compile(
 
 _DRILLS_COMPILE_AND_PASS_FN_RE = re.compile(r"\bfn\s+drills_compile_and_pass\s*\(")
 
+_FETCH_UPDATE_GUARD_LITERAL_RE = re.compile(r'"fetch_update"')
+_TRY_UPDATE_GUARD_LITERAL_RE = re.compile(r'"try_update"')
+_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+
 _GUARD_CALLBACK_IDENT_RE = re.compile(r"^\s*(?:self::)?([A-Za-z_]\w*)\s*$")
 
 
@@ -3970,7 +3974,7 @@ def _check_guarded_crate_harness_isolation(
 ) -> None:
     """Enforce drill-guard isolation out of learner `src/lib.rs` and uniform `tests/` harnesses.
 
-    Across all guarded exercise crates (`ex-01`..`ex-12` except `ex-04`):
+    Across all guarded exercise crates (`ex-01`..`ex-12`, with zero exemptions):
     1. Reject `drill_contract`, `verify_drill_source_invariants`, `drills_compile_and_pass`,
        and drill self-test functions inside learner-edited `src/lib.rs`.
     2. Require the drill harness under `tests/` (`tests/drills.rs`, or `tests/drill_engine/mod.rs`
@@ -3982,12 +3986,10 @@ def _check_guarded_crate_harness_isolation(
             not crate_dir.is_dir()
             or not crate_dir.name.startswith("ex-")
             or crate_dir.name == "ex-guard-kit"
-            or crate_dir.name.startswith("ex-04-")
         ):
             continue
         drills_dir = crate_dir / "drills"
-        if not drills_dir.is_dir() or not any(p.is_file() for p in drills_dir.glob("*.rs")):
-            continue
+        has_drills = drills_dir.is_dir() and any(p.is_file() for p in drills_dir.glob("*.rs"))
 
         # 1. Learner `src/lib.rs` must stay free of drill contracts and self-test harnesses.
         lib_rs = crate_dir / "src" / "lib.rs"
@@ -4010,6 +4012,9 @@ def _check_guarded_crate_harness_isolation(
                         f"must not contain drill-guard contracts or self-test blocks ({joined}); "
                         "keep drill contracts and self-checks isolated under `tests/`"
                     )
+
+        if not has_drills:
+            continue
 
         # 2. Uniform `tests/` harness with `DrillSuite::assert_contract_self_checks`.
         if crate_dir.name == "ex-05-web-db":
@@ -4062,6 +4067,49 @@ def _check_guarded_crate_harness_isolation(
                 "must invoke `DrillSuite::assert_contract_self_checks` so universal baseline "
                 "bypass checks cannot be silently dropped"
             )
+
+
+def _check_deprecated_fetch_update_guards(
+    exercises_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject drill guards under `exercises/ex-*/tests/` that check `fetch_update` without also accepting `try_update`."""
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if (
+            not crate_dir.is_dir()
+            or not crate_dir.name.startswith("ex-")
+            or crate_dir.name == "ex-guard-kit"
+        ):
+            continue
+        tests_dir = crate_dir / "tests"
+        if not tests_dir.is_dir():
+            continue
+        for rs_path in snapshot_iter_rs_files(tests_dir):
+            rel_parts = rs_path.relative_to(exercises_dir).parts
+            if "target" in rel_parts or ".git" in rel_parts:
+                continue
+            rel = rs_path.relative_to(repo_root).as_posix()
+            try:
+                raw_text = snapshot_read_text(rs_path)
+            except OSError as exc:
+                errors.append(
+                    f"{rel}: unable to read drill guard for deprecated atomic API check: {exc}"
+                )
+                continue
+
+            no_comments = _BLOCK_COMMENT_RE.sub(" ", strip_line_comments(raw_text))
+            fetch_update_hits = len(_FETCH_UPDATE_GUARD_LITERAL_RE.findall(no_comments))
+            if fetch_update_hits == 0:
+                continue
+            try_update_hits = len(_TRY_UPDATE_GUARD_LITERAL_RE.findall(no_comments))
+            if try_update_hits < fetch_update_hits:
+                errors.append(
+                    f"{rel}: deprecated-atomic-guard lint: drill guard checks deprecated "
+                    f"`fetch_update` ({fetch_update_hits} occurrence(s)) without accepting "
+                    f"`try_update` ({try_update_hits} occurrence(s)); accept `try_update` "
+                    "(Rust 1.99+/1.100+) alongside `fetch_update`"
+                )
 
 
 _API_KEY_ENCAPSULATED_TARGETS: Tuple[Tuple[str, bool], ...] = (
@@ -4277,6 +4325,7 @@ def verify_exercise_guard_anti_regression(
 
     _check_repeated_uncached_include_str_parses(exercises_dir, repo_root, errors)
     _check_guarded_crate_harness_isolation(exercises_dir, repo_root, errors)
+    _check_deprecated_fetch_update_guards(exercises_dir, repo_root, errors)
 
 
 _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (

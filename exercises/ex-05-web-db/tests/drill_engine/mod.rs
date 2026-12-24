@@ -96,13 +96,16 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
                         );
                     }
                     let has_interior_mut_op = increment.contains_call("fetch_add")
+                        || increment.contains_call("try_update")
+                        || increment.contains_call("compare_exchange")
+                        || increment.contains_call("compare_exchange_weak")
                         || increment.contains_call("fetch_update")
                         || increment.contains_call("store")
                         || increment.contains_call("lock")
                         || increment.contains_call("write");
                     if !has_interior_mut_op {
                         return Err(
-                            "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `self.in_flight` داخل `AppState::increment` عبر واجهة التعديل الداخلي (`fetch_add`/`fetch_update`/`store`/`lock`/`write`)."
+                            "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `self.in_flight` داخل `AppState::increment` عبر واجهة التعديل الداخلي (`fetch_add`/`try_update`/`compare_exchange`/`store`/`lock`/`write`)."
                                 .to_string(),
                         );
                     }
@@ -116,13 +119,16 @@ pub fn drill_contract(file_name: &str) -> DrillContract {
                         );
                     }
                     let has_interior_mut_op = main_body.contains_call("fetch_add")
+                        || main_body.contains_call("try_update")
+                        || main_body.contains_call("compare_exchange")
+                        || main_body.contains_call("compare_exchange_weak")
                         || main_body.contains_call("fetch_update")
                         || main_body.contains_call("store")
                         || main_body.contains_call("lock")
                         || main_body.contains_call("write");
                     if !has_interior_mut_op {
                         return Err(
-                            "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `state.in_flight` عبر واجهة التعديل الداخلي (`fetch_add`/`store`/`lock`/`write`)."
+                            "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `state.in_flight` عبر واجهة التعديل الداخلي (`fetch_add`/`try_update`/`compare_exchange`/`store`/`lock`/`write`)."
                                 .to_string(),
                         );
                     }
@@ -399,6 +405,20 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         assert!(
             verify_drill_source_invariants("02_send_sync_app_state.rs", &sample).is_err(),
             "self-check: incomplete Send+Sync+'static signature must be rejected: {invalid_sig}"
+        );
+    }
+
+    for valid_atomic_op in [
+        "self.in_flight.try_update(todo!())",
+        "self.in_flight.compare_exchange(todo!())",
+        "self.in_flight.compare_exchange_weak(todo!())",
+    ] {
+        let sample = format!(
+            "pub struct AppState {{ in_flight: AtomicUsize }} impl AppState {{ pub fn increment(&self) {{ let _ = {valid_atomic_op}; todo!() }} }} pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S {{ todo!() }} pub fn build_mounted_state() -> AppState {{ mount_shared_state(todo!()) }}"
+        );
+        assert!(
+            verify_drill_source_invariants("02_send_sync_app_state.rs", &sample).is_ok(),
+            "self-check: modern rustc 1.100.1 atomic API must be accepted in Drill 02: {valid_atomic_op}"
         );
     }
 
