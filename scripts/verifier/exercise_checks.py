@@ -3821,14 +3821,6 @@ _DRILL_SUITE_SELF_CHECK_CALL_RE = re.compile(
 
 _DRILLS_COMPILE_AND_PASS_FN_RE = re.compile(r"\bfn\s+drills_compile_and_pass\s*\(")
 
-# Tight legacy ratchet for the two pre-existing files untouched by PR #767 (`ce582820`).
-# All other `(file, include_str! target)` pairs are strictly capped at 1 uncached call,
-# and any increase in these two files is also rejected until they migrate to `parse_cached*`.
-_REPEATED_UNCACHED_INCLUDE_STR_PARSE_LEGACY_BUDGET: Dict[Tuple[str, str], int] = {
-    ("exercises/ex-03-errors-and-macros/src/lib.rs", "lib.rs"): 3,
-    ("exercises/ex-07-unsafe-ffi/src/edition2024.rs", "edition2024.rs"): 2,
-}
-
 _GUARD_CALLBACK_IDENT_RE = re.compile(r"^\s*(?:self::)?([A-Za-z_]\w*)\s*$")
 
 
@@ -3959,10 +3951,7 @@ def _check_repeated_uncached_include_str_parses(
                         target_calls.setdefault(target, []).append(method_name)
 
                 for target, methods in sorted(target_calls.items()):
-                    max_allowed = _REPEATED_UNCACHED_INCLUDE_STR_PARSE_LEGACY_BUDGET.get(
-                        (rel, target), 1
-                    )
-                    if len(methods) > max_allowed:
+                    if len(methods) > 1:
                         methods_summary = ", ".join(
                             f"ParsedSource::{m}" for m in sorted(set(methods))
                         )

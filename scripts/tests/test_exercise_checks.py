@@ -4477,9 +4477,25 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            # Regression 3: formerly grandfathered paths now enforce zero legacy exceptions
+            reg_ex03 = root / "exercises" / "ex-03-errors-and-macros" / "src" / "lib.rs"
+            reg_ex03.parent.mkdir(parents=True, exist_ok=True)
+            reg_ex03.write_text(
+                "fn t1() { let _ = ParsedSource::parse(include_str!(\"lib.rs\")); }\n"
+                "fn t2() { let _ = ParsedSource::parse(include_str!(\"lib.rs\")); }\n",
+                encoding="utf-8",
+            )
+            reg_ex07 = root / "exercises" / "ex-07-unsafe-ffi" / "src" / "edition2024.rs"
+            reg_ex07.parent.mkdir(parents=True, exist_ok=True)
+            reg_ex07.write_text(
+                "fn t1() { let _ = ParsedSource::parse(include_str!(\"edition2024.rs\")); }\n"
+                "fn t2() { let _ = ParsedSource::parse_or_panic(include_str!(\"edition2024.rs\")); }\n",
+                encoding="utf-8",
+            )
+
             errors = []
             verify_course.verify_exercise_guard_anti_regression(root, errors)
-            self.assertEqual(len(errors), 2, errors)
+            self.assertEqual(len(errors), 4, errors)
             self.assertTrue(
                 any(
                     "repeated_direct.rs" in e
@@ -4492,6 +4508,24 @@ class TestExerciseGuardAntiRegression(unittest.TestCase):
             self.assertTrue(
                 any(
                     "repeated_const.rs" in e
+                    and "repeated-uncached-parse lint" in e
+                    and "2 uncached" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "exercises/ex-03-errors-and-macros/src/lib.rs" in e
+                    and "repeated-uncached-parse lint" in e
+                    and "2 uncached" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "exercises/ex-07-unsafe-ffi/src/edition2024.rs" in e
                     and "repeated-uncached-parse lint" in e
                     and "2 uncached" in e
                     for e in errors
