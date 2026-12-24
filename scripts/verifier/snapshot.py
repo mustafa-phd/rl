@@ -9,6 +9,7 @@ exposes indexed lookup helpers so check modules eliminate redundant
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import contextvars
 import dataclasses
@@ -37,7 +38,30 @@ def _matches_under(rel_posix: str, prefix_posix: str) -> bool:
     return rel_posix == prefix_posix or rel_posix.startswith(prefix_posix + "/")
 
 
-@dataclasses.dataclass(frozen=True)
+def _filter_entries_under(
+    entries: Tuple[Tuple[str, pathlib.Path], ...],
+    all_paths: Tuple[pathlib.Path, ...],
+    prefix_posix: str,
+) -> Tuple[pathlib.Path, ...]:
+    if not prefix_posix or prefix_posix == ".":
+        return all_paths
+    matched: List[pathlib.Path] = []
+    idx = bisect.bisect_left(entries, (prefix_posix,))
+    if idx < len(entries) and entries[idx][0] == prefix_posix:
+        matched.append(entries[idx][1])
+    slash_prefix = prefix_posix + "/"
+    idx = bisect.bisect_left(entries, (slash_prefix,))
+    n = len(entries)
+    while idx < n:
+        rel, path = entries[idx]
+        if not rel.startswith(slash_prefix):
+            break
+        matched.append(path)
+        idx += 1
+    return tuple(matched)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
 class RepoSnapshot:
     """Immutable single-pass snapshot of repository files and cached text."""
 
@@ -52,6 +76,10 @@ class RepoSnapshot:
     sh_files: Tuple[pathlib.Path, ...]
     workflow_files: Tuple[pathlib.Path, ...]
     md_files: Tuple[pathlib.Path, ...]
+    _rs_entries: Tuple[Tuple[str, pathlib.Path], ...] = dataclasses.field(repr=False)
+    _manifest_entries: Tuple[Tuple[str, pathlib.Path], ...] = dataclasses.field(repr=False)
+    _sh_entries: Tuple[Tuple[str, pathlib.Path], ...] = dataclasses.field(repr=False)
+    _md_entries: Tuple[Tuple[str, pathlib.Path], ...] = dataclasses.field(repr=False)
 
     @classmethod
     def build(cls, repo_root: pathlib.Path) -> RepoSnapshot:
@@ -143,6 +171,11 @@ class RepoSnapshot:
         policy_extra.extend(root / r for r in sh_rels)
         policy_extra.extend(root / r for r in workflow_rels)
 
+        rs_entries = tuple((r, root / r) for r in rs_rels)
+        manifest_entries = tuple((r, root / r) for r in manifest_rels)
+        sh_entries = tuple((r, root / r) for r in sh_rels)
+        md_entries = tuple((r, root / r) for r in md_rels)
+
         return cls(
             repo_root=root,
             text_by_rel=MappingProxyType(text_map),
@@ -150,11 +183,15 @@ class RepoSnapshot:
             doc_files=tuple(doc_files),
             lesson_files=tuple(lesson_files),
             policy_extra_files=tuple(policy_extra),
-            rs_files=tuple(root / r for r in rs_rels),
-            cargo_manifests=tuple(root / r for r in manifest_rels),
-            sh_files=tuple(root / r for r in sh_rels),
+            rs_files=tuple(p for _, p in rs_entries),
+            cargo_manifests=tuple(p for _, p in manifest_entries),
+            sh_files=tuple(p for _, p in sh_entries),
             workflow_files=tuple(root / r for r in workflow_rels),
-            md_files=tuple(root / r for r in md_rels),
+            md_files=tuple(p for _, p in md_entries),
+            _rs_entries=rs_entries,
+            _manifest_entries=manifest_entries,
+            _sh_entries=sh_entries,
+            _md_entries=md_entries,
         )
 
     def _rel_posix(self, path: pathlib.Path) -> Optional[str]:
@@ -187,39 +224,41 @@ class RepoSnapshot:
             return rel in self.text_by_rel or rel in self.all_files_rel
         return path.is_file()
 
+    def _rs_files_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
+        return _filter_entries_under(self._rs_entries, self.rs_files, rel)
+
+    def _manifests_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
+        return _filter_entries_under(self._manifest_entries, self.cargo_manifests, rel)
+
+    def _sh_files_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
+        return _filter_entries_under(self._sh_entries, self.sh_files, rel)
+
+    def _md_files_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
+        return _filter_entries_under(self._md_entries, self.md_files, rel)
+
     def rs_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
         if rel is None:
             return ()
-        return tuple(
-            p for p in self.rs_files if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
-        )
+        return self._rs_files_under_rel(rel)
 
     def manifests_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
         if rel is None:
             return ()
-        return tuple(
-            p
-            for p in self.cargo_manifests
-            if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
-        )
+        return self._manifests_under_rel(rel)
 
     def sh_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
         if rel is None:
             return ()
-        return tuple(
-            p for p in self.sh_files if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
-        )
+        return self._sh_files_under_rel(rel)
 
     def md_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
         rel = self._rel_posix(dir_path)
         if rel is None:
             return ()
-        return tuple(
-            p for p in self.md_files if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
-        )
+        return self._md_files_under_rel(rel)
 
 
 _ACTIVE_SNAPSHOT: contextvars.ContextVar[Optional[RepoSnapshot]] = contextvars.ContextVar(
@@ -287,22 +326,28 @@ def _walk_dir_filtered(dir_path: pathlib.Path, *, suffix: Optional[str] = None, 
 def snapshot_iter_rs_files(dir_path: pathlib.Path) -> List[pathlib.Path]:
     """Return sorted `.rs` files under `dir_path` using the active `RepoSnapshot` when available."""
     snap = _ACTIVE_SNAPSHOT.get()
-    if snap is not None and snap._rel_posix(dir_path) is not None:
-        return list(snap.rs_files_under(dir_path))
+    if snap is not None:
+        rel = snap._rel_posix(dir_path)
+        if rel is not None:
+            return list(snap._rs_files_under_rel(rel))
     return _walk_dir_filtered(dir_path, suffix=".rs")
 
 
 def snapshot_iter_manifests(dir_path: pathlib.Path) -> List[pathlib.Path]:
     """Return sorted `Cargo.toml` files under `dir_path` using the active `RepoSnapshot` when available."""
     snap = _ACTIVE_SNAPSHOT.get()
-    if snap is not None and snap._rel_posix(dir_path) is not None:
-        return list(snap.manifests_under(dir_path))
+    if snap is not None:
+        rel = snap._rel_posix(dir_path)
+        if rel is not None:
+            return list(snap._manifests_under_rel(rel))
     return _walk_dir_filtered(dir_path, name="Cargo.toml")
 
 
 def snapshot_iter_sh_files(dir_path: pathlib.Path) -> List[pathlib.Path]:
     """Return sorted `.sh` files under `dir_path` using the active `RepoSnapshot` when available."""
     snap = _ACTIVE_SNAPSHOT.get()
-    if snap is not None and snap._rel_posix(dir_path) is not None:
-        return list(snap.sh_files_under(dir_path))
+    if snap is not None:
+        rel = snap._rel_posix(dir_path)
+        if rel is not None:
+            return list(snap._sh_files_under_rel(rel))
     return _walk_dir_filtered(dir_path, suffix=".sh")
