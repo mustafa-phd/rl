@@ -4,29 +4,49 @@
 
 **خريطة الدرس:** نبدأ بتشريح تراكيب Rust الجوهرية في `embedded-hal` 1.0 (`ErrorType`، إسقاط `Self::Error`/`P::Error`، القيود على `impl`، و`Monomorphization`)، ثم نطبّقها في مثال مشغّل محمول عام على `OutputPin` و`SpiDevice` مع اختبار Mock، ثم نشرح المعمارية رباعية الطبقات لـ Embedded Rust وسمات الناقل، ونختم بالأخطاء الشائعة والتحدي.
 
-## تشريح تراكيب Rust من المبادئ الأولى
+## التأسيس المتدرّج من الصفر: كيف تعمل سمات `embedded-hal` بصفر تخصيص؟
 
-قبل بناء أول مشغّل محمول، تعتمد واجهات `embedded-hal` 1.0 على أربع آليات في نظام الأنواع تمنح تجريدًا صفري التكلفة دون `Heap`:
+بدل خلط سَمتَين مع هيكل خطأ عام ومحاكي Mock في كتلة واحدة، نبني الآليتين اللتين تصنعان أي مشغّل محمول خطوةً بخطوة.
 
-| التركيب | ماذا يعني؟ | لماذا اختارته `embedded-hal`؟ |
-| --- | --- | --- |
-| **الأنواع المرتبطة عبر `ErrorType` و `Error::kind()`** | تضع `embedded-hal` 1.0 النوع `type Error;` في السمة العليا **`ErrorType`** (`digital`/`spi`/`i2c`) التي ترثها `InputPin`/`OutputPin` وسمات الناقل، مع **`Error::kind(&self) -> ErrorKind`** | يوحّد نوع الخطأ في المجال الواحد لتفادي خطأ **`E0437`** وتجنّب `<P: OutputPin<E>, E>`، وتتيح `Error::kind()` (مثل `i2c::ErrorKind::NoAcknowledge`) إعادة المحاولة المحمولة |
-| **`Self::Error` و`P::Error`** | إسقاط المسار (Associated Type Projection): داخل السمة تعني `Self::Error` نوع الخطأ الخاص بالنوع المطبِّق، وخارجها تعني `P::Error` نوع الخطأ المرتبط بالنوع العام `P` | تمكّن دوال مثل `fn strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` من تمرير خطأ العتاد الأصلي بدقة دون فقدان معلوماته أو تخصيص `Box<dyn Error>` |
-| **`impl<SPI: SpiDevice, PIN: OutputPin>`** | كتلة تنفيذ مقيّدة بسمات على المعاملات العامة، مع إبقاء تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود | يسمح بإنشاء الهيكل أو تمريره في سياقات لا تحتاج القيود، ويفرض توفر `transfer`/`set_high` فقط عند استدعاء دوال التشغيل |
-| **التخصيص الساكن (`Monomorphization`) مقابل الإرسال الديناميكي (`dyn Trait`)** | مع `<SPI: SpiDevice>` يولّد المترجم كودًا مخصّصًا لكل زوج عتادي ويدمج استدعاءات السجلات (**Zero-Cost**)؛ أما `&mut dyn SpiDevice` فيمرّ عبر `vtable` ويمنع الدمج ويصعب معه تفاوت `type Error` | في `no_std` بلا Heap، التخصيص الساكن يعطي أصغر تأخير وأعلى أمان، لكن انتبه لـ **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات (الحل حينها عزل المنطق غير المرتبط بالعتاد في دوال غير معمّمة) |
+### 1. النوع المرتبط `type Error` وإسقاط `P::Error`
+
+تعرّف كل سمة طرفية نوع خطأ مرتبطًا (`type Error` عبر السمة العليا `ErrorType` في `embedded-hal` 1.0 مع `Error::kind()`). بذلك تمرّر الدوال العامة مثل `pulse<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` خطأ العتاد الأصلي بدقة دون تخصيص `Box<dyn Error>` وبالتخصيص الساكن (`Monomorphization`):
+
+```rust
+trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; }
+
+fn latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
+    pin.set_high()
+}
+
+struct MockPin(bool);
+impl OutputPin for MockPin {
+    type Error = ();
+    fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) }
+}
+
+fn main() {
+    let mut pin = MockPin(false);
+    assert_eq!(latch(&mut pin), Ok(()));
+    assert!(pin.0);
+}
+```
+
+### 2. تغليف أخطاء طرفيتَين معًا (`GaugeError<S, P>`) ووضع القيود على `impl`
+
+نُبقي تعريف هيكل المشغّل `struct PressureGauge<SPI, PIN>` خاليًا من القيود، ونضع قيود `SPI: SpiDevice, PIN: OutputPin` على كتلة `impl` وحدها؛ كما نحفظ خطأ كل طرفية في تعداد عام `enum GaugeError<S, P>` دون محو نوعه.
 
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
+نجمع الآن سمتَي `OutputPin` و `SpiDevice` مع `PressureGauge<SPI, PIN>` و `GaugeError<S, P>` ونختبر المشغّل بمحاكاة `MockSpi` و `MockValve`:
+
 ```rust
-// نمذجة مبسطة لسمتَي embedded-hal 1.0 (OutputPin و SpiDevice) قابلة للتشغيل بـ std
 trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
 trait SpiDevice { type Error; fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>; }
 
-// خطأ مشغّل عام يحفظ أخطاء الطرفيات الملموسة دون محوها إلى نص ثابت
 #[derive(Debug, PartialEq, Eq)]
 enum GaugeError<S, P> { Spi(S), Pin(P) }
 
-// مشغّل مستشعر ضغط محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO!
 struct PressureGauge<SPI, PIN> { spi: SPI, valve_pin: PIN }
 impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
     fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
@@ -37,6 +57,7 @@ impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
         Ok(rx[1])
     }
 }
+
 #[derive(Debug, PartialEq, Eq)]
 struct BusFault;
 #[derive(Debug, PartialEq, Eq)]
@@ -45,11 +66,11 @@ struct MockSpi(u8);
 impl SpiDevice for MockSpi { type Error = BusFault; fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> { r[1] = self.0; Ok(()) } }
 struct MockValve(bool);
 impl OutputPin for MockValve { type Error = PinFault; fn set_high(&mut self) -> Result<(), PinFault> { self.0 = true; Ok(()) } fn set_low(&mut self) -> Result<(), PinFault> { self.0 = false; Ok(()) } }
+
 fn main() {
     let mut g = PressureGauge { spi: MockSpi(120), valve_pin: MockValve(false) };
     assert_eq!((g.sample_and_flag(100), g.valve_pin.0), (Ok(120), true));
     let _ = (GaugeError::<BusFault, PinFault>::Spi(BusFault), GaugeError::<BusFault, PinFault>::Pin(PinFault));
-    println!("pressure=120kPa | valve_open={}", g.valve_pin.0);
 }
 ```
 

@@ -11,29 +11,50 @@
 
 **خريطة الدرس:** نبدأ بتشريح تراكيب Rust في كود العزل (`&'static [T]`، `OwnedFd`/`BorrowedFd`/`impl AsFd`، `Box<dyn Error>`، ونمط `Typestate`)، ثم نطبّقها في مثال العزل و`rustix`/`seccompiler`، ثم نشرح آلية استدعاءات النظام (`Ring 3` إلى `Ring 0`)، ونتعمّق في `seccomp-bpf` و`Landlock LSM` و`openat2` (`RESOLVE_BENEATH`)، ونختم بطبقات العزل الإنتاجية.
 
-## تشريح تراكيب Rust في كود العزل (من المبادئ الأولى)
+## التأسيس المتدرّج من الصفر: قواعد العزل الثابتة وإسقاط الصلاحيات بنمط `Typestate`
 
-فهم الدلالات الدقيقة لتراكيب Rust التالية قبل قراءة أمثلة العزل يحوّلها من رموز غامضة إلى ضمانات أمنية ملموسة وقت الترجمة:
+قبل بناء سياسة العزل الكاملة وربطها بـ `rustix`/`seccompiler`، نثبّت اللبنتين اللغويتين اللتين تضمنان سلامة العزل وقت الترجمة.
 
-- **`&'static [Syscall]` (شريحة بعمر ثابت):** الشريحة `&[T]` هي «مؤشّر سمين» (`(ptr, len)`) لا يملك البيانات، وإضافة العمر **`'static`** تعني أن مصفوفة القواعد الثابتة `&[Syscall::Read, ...]` مُدمَجة في مقطع القراءة فقط (`.rodata`) داخل الملف التنفيذي وتعيش طوال عمر البرنامج — بصفر تخصيص على الكومة (`Heap`) ودون إمكانية تعديلها وقت التشغيل.
-- **`OwnedFd` مقابل `BorrowedFd<'a>` (أمان الإدخال/الإخراج — RFC 3128):**
-  - **`OwnedFd`**: يمتلك واصف الملف حصريًا، لا يطبّق `Copy`، ويستدعي `close(fd)` مرة واحدة حتمًا داخل `Drop`. يستحيل إغلاقه مرتين أو تسريبه عن طريق النسخ العشوائي.
-  - **`BorrowedFd<'a>`**: استعارة مؤقتة للواصف مقيدة بالعمر **`'a`** للمالك الأصلي (مثل `stdout()` التي تعيد `BorrowedFd<'static>`). يضمن المترجم ألّا يُستعمل الواصف بعد إغلاقه (**Use-After-Close** مستحيل في الكود الآمن!).
-  - **`std::os::fd::AsFd` (`impl AsFd`)**: السمة المعيارية التي تجسّر بين الملكية والاستعارة؛ تقبل دوال النظام الحديثة مثل **`rustix::io::write`** و **`landlock::PathBeneath::new`** وسيطًا من النوع `impl AsFd`، فتعمل بتعددية الأشكال (Polymorphically) مع كل من `OwnedFd` (و`File` و`PathFd`) و `BorrowedFd<'a>` دون النزول إلى `RawFd` (`i32`) أبدًا.
-  - **لماذا تُعدّ `FromRawFd::from_raw_fd(raw: RawFd)` دالة `unsafe`؟** لأن `RawFd` مجرد عدد صحيح `i32` لا يحمل أي إثبات للملكية أو الصلاحية؛ تمرير رقم مغلق أو مملوك لكائن آخر يؤدي إلى **إغلاق مزدوج (Double-Close)** أو تدمير مقبس لخيط آخر (خلل أمان I/O خطير يعادل Use-After-Free على موارد النواة).
+### 1. قائمة بيضاء ثابتة في `.rodata` (`&'static [Syscall]`)
 
-### توحيد الأخطاء وانتقال الصلاحيات بنمط `Typestate`
-
-- **`Box<dyn std::error::Error>` (كائن سمة موحّد للأخطاء):** في `lock_down_worker` قد يُعيد معامل `?` خطأ من نوع `seccompiler::Error` أو `seccompiler::BackendError` أو `rustix::io::Errno`. وضع السمة خلف **`Box<dyn std::error::Error>`** يُخفي النوع الملموس خلف مؤشّر على الكومة مع جدول دوال افتراضي (`vtable`) لتوحيد أنواع الأخطاء المتعددة في توقيع دالة واحد.
-- **الانتقال أحادي الاتجاه بنمط Typestate (`BootstrapPolicy::drop_privileges(self) -> WorkerPolicy`):** أخذ **`self` بالقيمة (By-Value Move)** بدل `&self` أو `&mut self` يستهلك كائن الصلاحيات العليا ويمنع إعادة استخدامه عبر خطأ الترجمة (`E0382`)، بينما يُرمّز إرجاع نوع مختلف (**`WorkerPolicy`**) حالة الصلاحيات في نظام الأنواع فلا تقبل دوال العامل مثل `run_worker(&WorkerPolicy)` أي كائن `BootstrapPolicy` قبل إسقاط الامتيازات.
-
-## مثال عملي
-
-يوضح المثال التالي نموذجًا صافيًا لسياسة عزل بقائمة بيضاء (**Default-Deny Allowlist**) تحاكي سلوك `seccomp-bpf` بعد انتهاء مرحلة التهيئة:
+الشريحة **`&'static [Syscall]`** تشير إلى مصفوفة ثابتة مُدمَجة في مقطع القراءة فقط (`.rodata`) بلا تخصيص Heap ولا إمكانية لتعديلها وقت التشغيل، وتطبّق قاعدة **الرفض الافتراضي (`Default-Deny`)**:
 
 ```rust
-// نمذجة سياسة عزل أمني (Capability + Syscall Allowlist) بـ std فقط
-// تحاكي مبدأ seccomp-bpf: الافتراضي هو الرفض (Default-Deny) ولا يُسمح إلا بقائمة بيضاء دقيقة
+#[derive(PartialEq, Eq)]
+enum Syscall { Read, Write, Execve }
+
+const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write];
+
+fn main() {
+    assert!(ALLOWED.contains(&Syscall::Read));
+    assert!(!ALLOWED.contains(&Syscall::Execve));
+}
+```
+
+### 2. إسقاط الامتيازات أحادي الاتجاه (`self` بالملكية) وأمان واصفات الملفات (`AsFd`)
+
+أخذ **`self` بالقيمة (`drop_privileges(self) -> WorkerPolicy`)** يستهلك حالة الصلاحيات العليا ويمنع إعادة استخدامها (`E0382`).
+
+وعلى مستوى واصفات الملفات (RFC 3128)، يملك **`OwnedFd`** الواصف ويغلقه حتمًا في `Drop`، وتقيّد **`BorrowedFd<'a>`** استعارته بعمر المالك (منعًا لـ Use-After-Close)، وتقبل دوال `rustix`/`landlock` السمة **`impl AsFd`** لتجنّب `RawFd` (`i32`) الخطير، بينما توحّد **`Box<dyn Error>`** أخطاء `seccompiler` و `rustix` في توقيع واحد:
+
+```rust
+struct Bootstrap;
+struct Worker;
+
+impl Bootstrap {
+    fn drop_privileges(self) -> Worker { Worker }
+}
+
+fn main() {
+    let _worker: Worker = Bootstrap.drop_privileges();
+}
+```
+
+## مثال عملي: سياسة عزل بقائمة بيضاء صارمة (`Default-Deny Allowlist`)
+
+نجمع الآن القائمة الثابتة `WORKER_STRICT` وفحص الإذن الصارم في نموذج يحاكي سلوك `seccomp-bpf` بعد انتهاء التهيئة:
+
+```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Syscall { Read, Write, Exit, OpenAt, Execve, Socket }
 
@@ -42,17 +63,13 @@ struct SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    // بعد تحميل الإعدادات، نُسقط صلاحيات فتح الملفات والتشغيل والشبكة!
     const WORKER_STRICT: Self = Self {
         allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
     };
 
     fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        if self.allowed.contains(&call) {
-            Ok(())
-        } else {
-            Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل")
-        }
+        if self.allowed.contains(&call) { Ok(()) }
+        else { Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل") }
     }
 }
 
@@ -60,9 +77,8 @@ fn main() {
     let policy = SandboxPolicy::WORKER_STRICT;
     assert!(policy.check(Syscall::Read).is_ok());
     assert!(policy.check(Syscall::OpenAt).is_err());
-    assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل شِل (RCE -> Blocked!)
+    assert!(policy.check(Syscall::Execve).is_err());
     assert!(policy.check(Syscall::Socket).is_err());
-    println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
 }
 ```
 

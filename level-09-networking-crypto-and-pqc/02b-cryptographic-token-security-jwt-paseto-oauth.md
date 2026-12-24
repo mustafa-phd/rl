@@ -16,62 +16,60 @@
 
 ## مثال عملي متدرّج: بدائيات التحقق التشفيري من الرموز بـ `std` فقط
 
-نفكّك نواة التحقق من الرموز إلى ثلاث بدائيات مستقلة قابلة للتشغيل والتدقيق قبل دمجها مع حزم التشفير الكاملة في [`tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):
+نفكّك نواة التحقق من الرموز إلى لبنات صغيرة متدرّجة قبل دمجها مع حزم التشفير الكاملة في [`tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):
 
-### الخطوة 1: تغليف مادة المفتاح (`KeyMaterial` مع التصفير عند `Drop` وحجب `Debug`) وتثبيت الخوارزمية
+### الخطوة 1أ: ربط نوع المفتاح بخوارزميته صراحةً لمنع خلط المفاتيح
 
-ربط كل مفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ `HMAC`، وتصفير `HmacSecret` عند `Drop` وحجبه في `Debug` يمنع تسريب السرّ إلى السجلات أو الذاكرة المحرَّرة:
+تمثيل المفاتيح كبايتات خام (`&[u8]`) هو الجذر البرمجي لهجوم خلط الخوارزميات (`RS256 -> HS256`). تغليف المفتاح في تعداد يربط كل متغير بخوارزميته الثابتة يمنع تمرير مفتاح عام لـ `HMAC` وقت الترجمة:
 
 ```rust
-use std::{fmt, ptr};
-use std::sync::atomic::{compiler_fence, Ordering};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
 
-// منع Copy/Clone وPartialEq/Eq وحجب Debug وتصفير HmacSecret عند Drop يحمي السرّ من التسريب
 enum KeyMaterial { Ed25519Public([u8; 32]), HmacSecret([u8; 32]) }
 
-impl Drop for KeyMaterial {
-    fn drop(&mut self) {
-        if let Self::HmacSecret(secret) = self {
-            // SAFETY: `secret` مرجع صالح وحصري؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store.
-            unsafe { ptr::write_volatile(secret, [0u8; 32]); }
-            compiler_fence(Ordering::SeqCst);
-        }
-    }
-}
-impl fmt::Debug for KeyMaterial {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Ed25519Public(pk) => f.debug_tuple("Ed25519Public").field(pk).finish(),
-            Self::HmacSecret(_) => f.write_str("HmacSecret([REDACTED])"),
-        }
-    }
-}
 impl KeyMaterial {
-    fn expected_alg(&self) -> PinnedAlg {
-        match self { Self::Ed25519Public(_) => PinnedAlg::EdDsa, Self::HmacSecret(_) => PinnedAlg::Hs256 }
-    }
-    fn key_bytes(&self) -> &[u8; 32] {
-        match self { Self::Ed25519Public(b) | Self::HmacSecret(b) => b }
+    fn alg_and_len(&self) -> (PinnedAlg, usize) {
+        match self { Self::Ed25519Public(b) => (PinnedAlg::EdDsa, b.len()), Self::HmacSecret(b) => (PinnedAlg::Hs256, b.len()) }
     }
 }
+
 fn main() {
-    let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
-    let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
-    assert_eq!((pub_key.expected_alg(), hmac_key.key_bytes().len()), (PinnedAlg::EdDsa, 32));
-    assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
-    assert!(format!("{pub_key:?}").starts_with("Ed25519Public("));
-    println!("key material redaction & zeroize-on-drop verified");
+    let k = KeyMaterial::Ed25519Public([0x11; 32]);
+    let s = KeyMaterial::HmacSecret([0x22; 32]);
+    assert_eq!((k.alg_and_len(), s.alg_and_len()), ((PinnedAlg::EdDsa, 32), (PinnedAlg::Hs256, 32)));
 }
 ```
 
-### تفكيك صياغة Rust في تثبيت المفتاح (`R: KeyResolver` و `KeyMaterial`)
+### الخطوة 1ب: حجب السرّ في `Debug` (`finish_non_exhaustive`) وتصفيره عند `Drop`
 
-- **منع خلط المفاتيح نوعيًا:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
-- **تصفير السرّ عند `Drop`:** لأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح عالقة في `Heap`/`Stack` أو `Core Dumps`.
-- **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` كما في `resolve_pinned_key` أدناه:
+ننفّذ `fmt::Debug` يدويًا عبر `finish_non_exhaustive()` لإظهار `kid` وحجب بايتات السرّ، وننفّذ `Drop` بـ `ptr::write_volatile` و `compiler_fence(Ordering::SeqCst)` لمسح السرّ حتميًا عند التحرير (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج):
+
+```rust
+use std::{fmt, ptr, sync::atomic::{Ordering, compiler_fence}};
+
+struct TokenKey { kid: &'static str, secret: [u8; 32] }
+impl Drop for TokenKey {
+    fn drop(&mut self) {
+        // SAFETY: `&mut self.secret` مرجع صالح وحصري؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
+        unsafe { ptr::write_volatile(&mut self.secret, [0u8; 32]); }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+impl fmt::Debug for TokenKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenKey").field("kid", &self.kid).finish_non_exhaustive()
+    }
+}
+fn main() {
+    let key = TokenKey { kid: "k1", secret: [0x22; 32] };
+    assert_eq!(format!("{key:?}"), "TokenKey { kid: \"k1\", .. }");
+}
+```
+
+### الخطوة 1ج: ربط `KeyMaterial` بمحلّل مفاتيح عام (`<'a, R: KeyResolver>`)
+
+قيد السمة العام `<'a, R: KeyResolver>` يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` كما في `resolve_pinned_key` أدناه:
 
 ```rust
 use std::{collections::HashMap, fmt, ptr};

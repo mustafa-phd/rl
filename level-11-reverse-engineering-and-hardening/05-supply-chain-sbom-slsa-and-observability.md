@@ -81,22 +81,56 @@
 
 ---
 
-## 3. التأسيس اللغوي: بوابة `Typestate` المختومة، Turbofish، وماكرو `#[instrument]`
+## 3. التأسيس التدريجي (من سالب المطلق): بوابة `Typestate` المختومة، Turbofish، وماكرو `#[instrument]`
 
-قبل قراءة كود بوابة `SLSA` وربط `OpenTelemetry`، تعرّف على التراكيب الثلاثة التي تحكم الأمان وقت الترجمة وحجب الأسرار:
+قبل قراءة كود بوابة `SLSA` الكامل وربط `OpenTelemetry`، لنبنِ التراكيب الثلاثة الحاكمة للأمان وقت الترجمة وحجب الأسرار خطوة بخطوة:
 
-### لماذا `PhantomData<fn() -> S>` و`mod sealed` داخل وحدة خاصة؟
-- **`struct ReleaseBundle<S: BundleState> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
-- **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `ReleaseBundle<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
-- **حدود الوحدة الخاصة و`mod sealed` و `E0423`:** وضع حقول `ReleaseBundle` الخاصة داخل `mod release_gate` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct SignedBundle(())`) يمنع أي شيفرة خارجية من اصطناع `SignedBundle(())` (**`E0423`**) أو بناء `ReleaseBundle<SignedBundle>` مباشرةً، كما تمنع `BundleState: sealed::Sealed` حقن حالات مزوّرة.
+### اللبنة 1: علامة الحالة الصفرية (`PhantomData<fn() -> S>`) وإغلاق البوابة بـ `mod sealed`
 
-### صياغة الـ Turbofish: `ReleaseBundle::<DraftBundle>::new(...)`
-- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = DraftBundle` صراحةً عند استدعاء الباني `ReleaseBundle::<DraftBundle>::new(...)`.
+يرفض مترجم Rust تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية. نستخدم **`PhantomData<fn() -> S>`** (صفر بايت تمامًا) بدل `PhantomData<S>` حتى لا نُسرّب `!Send`/`!Sync` ولا قيود `Drop Check`، ونُغلق علامات الحالة داخل وحدة خاصة بحقل خاص `pub struct Signed(())` لمنع أي شيفرة خارجية من تزوير الحالة (`E0423`):
 
-### ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
-- **`#[instrument(...)]`:** ماكرو إجرائي من حزمة `tracing` يولّد تلقائيًا مقطع (`Span`) يدخل عند بداية الدالة ويخرج عند نهايتها، ويسجّل معاملات الدالة افتراضيًا كحقول مهيكلة تُصدَّر إلى `OTLP`.
-- **`skip(secret)`:** يستثني المعامِل `secret` من التسجيل تمامًا (ومثله `skip_all` لاستثناء كل المعاملات والسماح فقط بما تصرّح به).
-- **`%` مقابل `?` في `fields(...)`:** الرمز **`%`** (`artifact = %name`) ينسّق القيمة عبر **`std::fmt::Display`** (نص نظيف بلا علامات اقتباس إضافية)، بينما الرمز **`?`** (`err = ?e`) ينسّقها عبر **`std::fmt::Debug`** (تمثيل تنقيح مهيكل مناسب للهياكل والأخطاء).
+```rust
+// typestate-lint: allow
+use std::marker::PhantomData;
+use std::mem::size_of;
+
+struct Draft;
+struct Gate<S> { _state: PhantomData<fn() -> S> }
+
+fn main() {
+    let _g: Gate<Draft> = Gate { _state: PhantomData };
+    assert_eq!(size_of::<Gate<Draft>>(), 0); // صفر بايت كلفة تشغيل!
+}
+```
+
+### اللبنة 2: صياغة Turbofish (`::<DraftBundle>`) لتثبيت نوع الحالة الأولية
+
+في موضع التعبير قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<T>` (Turbofish)** لتثبيت نوع الحالة صراحةً عند استدعاء الباني `Bundle::<Draft>::new(...)`:
+
+```rust
+// typestate-lint: allow
+use std::marker::PhantomData;
+
+struct Draft;
+struct Bundle<S> { name: &'static str, _s: PhantomData<fn() -> S> }
+
+impl Bundle<Draft> {
+    fn new(name: &'static str) -> Self { Self { name, _s: PhantomData } }
+}
+
+fn main() {
+    let b = Bundle::<Draft>::new("edge-gw");
+    assert_eq!(b.name, "edge-gw");
+}
+```
+
+### اللبنة 3: ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
+
+في `tracing`، يولّد الماكرو **`#[instrument(...)]`** مقطع (`Span`) تلقائيًا حول الدالة ويسجّل معاملاتها افتراضيًا كحقول `OTLP`.
+
+نضيف **`skip(secret)`** (أو `skip_all`) لمنع تسريب الأسرار من المنبع، ونفرّق في `fields(...)` بين **`%`** للتنسيق عبر `Display` (`artifact = %name`) و **`?`** للتنسيق عبر `Debug` (`err = ?e`).
+
+بهذه اللبنات الثلاث — بوابة `Typestate` المختومة داخل وحدة خاصة، وصياغة `Turbofish`، وحجب الأسرار في التتبّع — ننتقل إلى المثال العملي المتكامل:
 
 ---
 

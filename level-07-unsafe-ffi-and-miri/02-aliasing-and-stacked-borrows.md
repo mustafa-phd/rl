@@ -4,21 +4,67 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة `UnsafeCell` واشتقاق المؤشّرات الخام قبل المثال العملي، ثم نشرح قواعد `Stacked`/`Tree Borrows` وواجهات `Strict Provenance`، ونتتبّع مكدّس الاستعارة مع **Miri** وسمات LLVM IR، ونختم بـ `PhantomPinned` و`UnsafePinned`.
 
-## تفكيك صياغة Rust من المبادئ الأولى (`UnsafeCell::get`، `ptr::from_ref`، `map_addr`، و `&raw mut`)
+## التأسيس المتدرّج من الصفر: التعديل الداخلي ومنشأ المؤشّر (`Provenance`)
 
-قبل المثال العملي، تعرّف على التراكيب الأربع التي تنظّم التعديل الداخلي واشتقاق المؤشّرات الخام دون خرق عقد `noalias`:
+تجمع قواعد الترادف ثلاث لبنات مستقلة يجب إتقان كل منها منفردة قبل الجمع بينها: التعديل عبر `&T`، واشتقاق مؤشّر يملك منشأ كامل المصفوفة، وتجنّب المراجع غير المحاذاة.
 
-- **`UnsafeCell<T>` و `self.reading.get() -> *mut T`:** `UnsafeCell<T>` هو النوع الوحيد في اللغة الذي يوقف ضمان ثبات `&T` (`noalias` / `readonly`) لدى LLVM؛ لذا تُعيد `.get(&self)` مؤشّرًا قابلًا للتعديل `*mut T` من مرجع مشترك `&self`.
-- **`arr.as_mut_ptr()` مقابل `&mut arr[0] as *mut i32`:** الأوّل يشتق مؤشّرًا يحمل **Provenance لكامل المصفوفة** `[10, 20]` (فيسمح بـ `base.add(1)` بأمان)، بينما الثاني يحصر الـ Provenance في العنصر `0` وحده فيُعدّ الوصول لـ `arr[1]` منه UB تحت Miri.
-- **`ptr::from_ref(&node)` و `base.map_addr(|addr| addr | 0b101)`:** تحوّل `from_ref` المرجع إلى `*const T` صراحةً دون `as`، وتطبّق `map_addr` إغلاقًا على العنوان `usize` مع الحفاظ التام على Provenance الأصلي (Strict Provenance).
-- **`&raw const h.len` و `&raw mut h.len` (مقابل `&h.len as *const _`):** تُنشئ مؤشّرًا خامًا لحقل داخل `#[repr(packed)]` مباشرةً **دون إنشاء مرجع وسيط `&`/`&mut`**، لأن مجرد إنشاء مرجع غير محاذى هو UB فوري حتى لو لم يُقرأ.
+### 1. لماذا يُعدّ `UnsafeCell<T>` البوابة الوحيدة للتعديل عبر `&T`؟
 
-## مثال عملي
+يعامل LLVM كل مرجع مشترك `&T` كذاكرة ثابتة (`readonly`) لا تتغيّر، إلا إذا كانت القيمة داخل **`UnsafeCell<T>`**. تُعيد الدالة **`get(&self)`** مؤشّرًا خامًا `*mut T` يسمح بالكتابة داخل `unsafe` ما دام الوصول محصورًا بخيط واحد دون مراجع متداخلة:
 
 ```rust
 use std::cell::UnsafeCell;
 
-// الطريقة الوحيدة السليمة (Sound) للتعديل عبر مرجع مشترك `&Self` هي UnsafeCell<T>
+fn main() {
+    let cell = UnsafeCell::new(10_i64);
+    let shared: &UnsafeCell<i64> = &cell;
+    // SAFETY: وصول وحيد الخيط ولا يوجد أي مرجع نشط للقيمة الداخلية.
+    unsafe { *shared.get() += 5; }
+    assert_eq!(cell.into_inner(), 15);
+}
+```
+
+### 2. اشتقاق مؤشّر خام بـ `Provenance` لكامل المصفوفة (`as_mut_ptr`)
+
+إذا اشتققت مؤشّرًا من `&mut arr[0]` حُصر **منشؤه (`Provenance`)** في العنصر الأوّل وحده، فيُعدّ الوصول إلى `arr[1]` منه UB تحت Miri. أمّا **`arr.as_mut_ptr()`** فيمنحك مؤشّرًا يحمل منشأ كامل المصفوفة، فتستطيع التقدّم عبر `base.add(1)` بأمان دون إنشاء مراجع `&mut` متداخلة:
+
+```rust
+fn main() {
+    let mut arr = [10_i32, 20];
+    let base: *mut i32 = arr.as_mut_ptr();
+    // SAFETY: `base` يحمل Provenance لكامل `[i32; 2]` ولا يوجد مرجع متداخل نشط.
+    unsafe {
+        *base.add(0) += 1;
+        *base.add(1) += 2;
+    }
+    assert_eq!(arr, [11, 22]);
+}
+```
+
+### 3. `ptr::from_ref` و `map_addr` و `&raw const` (بلا مراجع وسيطة)
+
+لتحويل مرجع إلى مؤشّر خام صراحةً دون `as` نستخدم **`std::ptr::from_ref`**. ولتعديل بتّات العنوان دون فقدان الـ Provenance نستخدم **`map_addr`**. وعند التعامل مع هيكل **`#[repr(packed)]`** نشتق عنوان الحقل بـ **`&raw const`** أو **`&raw mut`** مباشرةً دون إنشاء مرجع `&` غير محاذى:
+
+```rust
+#[repr(C, packed)]
+struct Header { tag: u8, len: u32 }
+
+fn main() {
+    let h = Header { tag: 1, len: 64 };
+    let len_ptr: *const u32 = &raw const h.len; // بلا مرجع `&h.len` غير محاذى
+    // SAFETY: `len_ptr` صالح ويشير إلى حقل مهيّأ، و`read_unaligned` تتعامل مع عدم المحاذاة.
+    let len = unsafe { len_ptr.read_unaligned() };
+    assert_eq!((h.tag, len), (1, 64));
+}
+```
+
+## مثال عملي: تغليف `UnsafeCell` في تجريد آمن (`LocalGauge`)
+
+بعد إتقان `UnsafeCell::get` ومنشأ المؤشّر، نغلّف العداد في هيكل لا يطبّق `Sync` (تلقائيًا بفضل `UnsafeCell`) ليسمح بتعديل آمن عبر `&self` داخل الخيط الواحد:
+
+```rust
+use std::cell::UnsafeCell;
+
 struct LocalGauge {
     reading: UnsafeCell<i64>,
 }
@@ -27,10 +73,10 @@ impl LocalGauge {
     fn new(initial: i64) -> Self { Self { reading: UnsafeCell::new(initial) } }
 
     fn record_delta(&self, delta: i64) -> i64 {
-        // SAFETY: `LocalGauge` لا يطبّق Sync، فلا يصل إليه إلا خيط واحد،
-        // ولا نُخرج أي مرجع طويل العمر لـ `reading` خارج هذه الدالة.
+        // SAFETY: `LocalGauge` لا يطبّق Sync (وصول وحيد الخيط)،
+        // ولا نُخرج أي مرجع لـ `reading` خارج هذه الدالة.
         unsafe {
-            let ptr: *mut i64 = self.reading.get(); // مؤشر خام مشتق من UnsafeCell (مسموح بالكتابة)
+            let ptr: *mut i64 = self.reading.get();
             *ptr += delta;
             *ptr
         }
@@ -39,19 +85,8 @@ impl LocalGauge {
 
 fn main() {
     let g = LocalGauge::new(10);
-    println!("1) {}", g.record_delta(5));
-    println!("2) {}", g.record_delta(-3));
-
-    // اشتقاق مؤشرين خام من أصل واحد عبر &mut ثم استخدامهما دون إعادة إنشاء &mut متداخل
-    let mut arr = [10, 20];
-    let base: *mut i32 = arr.as_mut_ptr(); // مصدر واحد بـ Provenance لكامل المصفوفة
-    // SAFETY: `base` مشتق من `arr.as_mut_ptr()` بـ Provenance لكامل `[i32; 2]`،
-    // والإزاحتان `0` و`1` ضمن الحدود والمؤشر محاذى لـ `i32` ولا يوجد مرجع متداخل نشط.
-    unsafe {
-        *base.add(0) += 1;
-        *base.add(1) += 2;
-    }
-    println!("arr={arr:?}");
+    assert_eq!(g.record_delta(5), 15);
+    assert_eq!(g.record_delta(-3), 12);
 }
 ```
 

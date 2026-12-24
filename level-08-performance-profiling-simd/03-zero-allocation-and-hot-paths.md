@@ -4,57 +4,72 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة Rust من المبادئ الأولى (`Cow<'_, str>`، `ToOwned`، `&mut Vec<T>` مقابل `&mut [T]`، `std::fmt::Write`، وتعميم الثوابت `const N: usize`)، ثم نطبّقها في مثال عملي يجمع `Cow<'_, str>` وإعادة استخدام `String`، ثم نبني **مخزن المكدّس** و **مخصّص الساحة (`BumpArena`)** ونشرح ميكانيكا **كاش الخيوط المحلي (`tcache`) والتجزئة** والتوازي التعليمي (`ILP`).
 
-## تفكيك صياغة Rust من المبادئ الأولى (`Cow`، `ToOwned`، `&mut Vec<T>`، و `std::fmt::Write`)
+## التأسيس المتدرّج من الصفر: كيف تصفّر تخصيصات الـ Heap؟
 
-فهم الأنواع والسمات الأربع التالية يفسّر لماذا تتيح Rust مسارات ساخنة صفرية التخصيص بأمان تام وقت الترجمة:
+بدل خلط `Cow` و `clear()` و `fmt::Write` في مثال واحد طويل، نبني كل آلية منفردة في بضعة أسطر، مع تذكّر أن تعميم الثوابت (`StackBuf<const N: usize>`) وحذف مدد الصلاحية في `&mut self` (لمنع `Use-After-Reset`) وسمتي `#[global_allocator]` / `#[inline(never)]` سنبني بها لاحقًا مخازن المكدّس والساحة (`BumpArena`).
 
-#### أ. الاستعارة وإعادة الاستخدام (`Cow`، `ToOwned`، `&mut Vec<T>`، و `fmt::Write`)
+### 1. الاستعارة المشروطة عبر `Cow<'_, str>` (النسخ عند الحاجة فقط)
 
-- **`Cow<'_, str>` (النسخ عند الكتابة والعمر المجهول `'_`):**
-  - `Cow<'a, B>` هو `enum` ذو حالتين فقط: `Borrowed(&'a B)` أو `Owned(<B as ToOwned>::Owned)`.
-  - كتابة **`'_`** في توقيع `fn normalize_path(path: &str) -> Cow<'_, str>` هي اختصار صريح لربط عمر القيمة المرجعة بعمر المدخل `path` (مكافئة لـ `fn normalize_path<'a>(path: &'a str) -> Cow<'a, str>`).
-  - بفضل تطبيق `Deref<Target = str>`، يتعامل المستدعي مع النتيجة كـ `&str` موحّد سواء جاءت من استعارة مجانية أو من `String` مخصّص.
-- **سمة `ToOwned` (وعلاقتها بـ `Clone` و `Borrow`):** لا يمكن تطبيق `Clone` على `str` أو `[u8]` لأنهما غير محدّدَي الحجم (`?Sized`) ولا يمكن إرجاعهما بالقيمة؛ لذا تعمّم **`ToOwned`** النسخ لتحويل نوع مستعار إلى نظيره المملوك (`str → String`، `[T] → Vec<T>`). وتكمّلها السمة العكسية **`Borrow<B>`** التي تستعير `String` كـ `&str` دون تخصيص.
-- **`&mut Vec<T>` مقابل `&mut [T]`:**
-  - شريحة **`&mut [T]`** مؤشر سمين `(ptr, len)` فقط؛ تتيح تعديل العناصر الموجودة في مكانها (`buf[i] = x`)، لكنها **تعجز عن تغيير الطول** (`push`/`clear`/`reserve`) لأنها لا تملك حقل `capacity`.
-  - مرجع **`&mut Vec<T>`** يمنح وصولًا حصريًا لرأس المتجه الكامل `(ptr, len, cap)`، ما يتيح تفريغه بـ `clear()` وإعادة ملئه داخل حلقة ساخنة مع الاحتفاظ بنفس كتلة الـ Heap المحجوزة.
-- **`std::fmt::Write` مقابل `std::io::Write`:** تكتب **`std::fmt::Write`** نصوص UTF-8 مباشرة في مخزن ذاكري مثل `String` (`write_str` ترجع `Ok(())` دائمًا بلا `io::Error` ولا استدعاءات نظام، وتُعالَج OOM عبر معالج التخصيص)؛ بينما **`std::io::Write`** مخصّصة لتدفقات البايتات الخام (`&[u8]`) مع `io::Result` للملفات والمقابس و `Vec<u8>`.
+النوع **`Cow<'a, B>`** هو `enum` ذو حالتين: `Borrowed(&'a B)` بلا تخصيص، أو `Owned(<B as ToOwned>::Owned)` عند التعديل فقط (لأن `str` غير محدّد الحجم `?Sized` فيستخدم `ToOwned` بدل `Clone`). ويربط العمر المجهول `'_` عمر الناتج بعمر المدخل:
 
-#### ب. التخصيص المكدسي، حذف مدد الصلاحية، وسمات المخصّص والتضمين
+```rust
+use std::borrow::Cow;
 
-- **تعميم الثوابت `StackBuf<const N: usize>`:** الثابت العام `const N: usize` يصبح جزءًا من النوع وقت الترجمة، فتُخزَّن المصفوفة `[u8; N]` على المكدّس مباشرةً بلا أي تخصيص Heap، ويُنتج المترجم نسخةً مخصّصة (`Monomorphized`) لكل حجم مستخدَم (`StackBuf<32>` نوع مستقل عن `StackBuf<64>`).
-- **حذف مدد الصلاحية في `&mut self` (`alloc_bytes(&mut self, ...) -> Option<&mut [u8]>`):** يرث المخرج المرجعي عمر `self` تلقائيًا وفق قاعدة Lifetime Elision الثالثة، فيمنع المترجم استدعاء `arena.reset()` (`&mut self`) طالما بقيت أي شريحة مستعارة حية، مما يمنع `Use-After-Reset` وقت الترجمة!
-- **`#[global_allocator]` و `#[inline(never)]`:** تُسند سمة `#[global_allocator]` مخصّصًا بديلًا (مثل `jemalloc`/`mimalloc` أو `dhat::Alloc`) على مستوى الثنائي الكامل؛ أما `#[inline(never)]` فتمنع تضمين دالة باردة (مثل تنسيق رسالة خطأ أو مسار فحص نادر) داخل حلقة ساخنة للحفاظ على كثافة `L1 I-Cache` وإبقاء رمزها واضحًا في `perf`/Flamegraphs.
+fn ensure_prefix(s: &str) -> Cow<'_, str> {
+    if s.starts_with('/') { Cow::Borrowed(s) } else { Cow::Owned(format!("/{s}")) }
+}
+
+fn main() {
+    assert!(matches!(ensure_prefix("/ok"), Cow::Borrowed("/ok")));
+    assert!(matches!(ensure_prefix("ok"), Cow::Owned(_)));
+}
+```
+
+### 2. إعادة استخدام مخزن واحد (`clear()` + `std::fmt::Write`)
+
+تمرير `&mut String` (أو `&mut Vec<T>` بدل `&mut [T]` التي لا تملك `capacity`) يتيح استدعاء **`clear()`** لتصفير الطول مع إبقاء السعة محجوزة على الـ Heap. وتكتب **`std::fmt::Write`** نص UTF-8 مباشرةً في الـ `String` بلا `io::Error` ولا استدعاءات نظام:
+
+```rust
+use std::fmt::Write;
+
+fn main() {
+    let mut scratch = String::with_capacity(32);
+    let cap_before = scratch.capacity();
+    for id in [1u32, 22, 333] {
+        scratch.clear();
+        let _ = write!(&mut scratch, "id={id}");
+    }
+    assert_eq!(scratch.capacity(), cap_before); // صفر إعادة تخصيص!
+}
+```
 
 ## مثال عملي: إعادة استخدام مخزن واحد (`clear()`) + `Cow` لتصفير تخصيصات الـ Heap
+
+نجمع الآن `Cow<'_, str>` لتطبيع المسار عند وجود `//` فقط، مع إعادة استخدام `scratch` عبر `clear()` و `write!` في حلقة ساخنة:
 
 ```rust
 use std::borrow::Cow;
 use std::fmt::Write;
 
-// 1) صفر تخصيص في الحالة الشائعة (مسار HTTP نظيف لا يحتوي على شرطات مزدوجة "//")
 fn normalize_path(path: &str) -> Cow<'_, str> {
     if !path.contains("//") {
-        return Cow::Borrowed(path); // لا تخصيص Heap!
+        return Cow::Borrowed(path);
     }
     let mut out = String::with_capacity(path.len());
     let mut prev_slash = false;
     for ch in path.chars() {
-        if ch == '/' && prev_slash {
-            continue;
-        }
+        if ch == '/' && prev_slash { continue; }
         prev_slash = ch == '/';
         out.push(ch);
     }
     Cow::Owned(out)
 }
 
-// 2) إعادة استخدام نفس String عبر كل دورة: clear() يصفّر len ويبقي capacity محجوزة
 fn format_batch(ids: &[u32]) -> usize {
-    let mut scratch = String::with_capacity(64); // تخصيص واحد فقط خارج الحلقة!
+    let mut scratch = String::with_capacity(64);
     let mut total_bytes = 0;
     for &id in ids {
-        scratch.clear(); // لا يحرّر الذاكرة المحجوزة!
+        scratch.clear();
         let _ = write!(&mut scratch, "id={id}");
         total_bytes += scratch.len();
     }
@@ -64,10 +79,8 @@ fn format_batch(ids: &[u32]) -> usize {
 fn main() {
     assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
     let normalized = normalize_path("/api//v1///health");
-    assert!(matches!(normalized, Cow::Owned(_)));
     assert_eq!(normalized.as_ref(), "/api/v1/health");
     assert_eq!(format_batch(&[1, 22, 333]), 15);
-    println!("zero-alloc hot path verified");
 }
 ```
 

@@ -6,47 +6,80 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة Rust للأقنعة البتّية والنسخ الصفري (`Vec<&[u8]>`، `trailing_zeros`/`blsr`، الترحيل عبر الحدود، ومبدأ `SWAR` الخالي من الاستلاف)، ثم نطبّق ماسح `SWAR` (`u64`) كخط أساس مدمج، ثم ننتقل إلى نواة 64 بايت الحقيقية: (1) تصنيف **AVX2** بجدولَي Nibble (`_mm256_shuffle_epi8`)، (2) خوارزمية حمل سلاسل `\` (`compute_escaped_mask_u64`)، (3) **`PCLMULQDQ`** ضد **`prefix_xor_u64`**، ثم (4) **`gigatoken`** و **`simdxml`**.
 
-## تفكيك صياغة Rust من المبادئ الأولى (`Vec<&[u8]>`، الأقنعة البتّية، و `SWAR`)
+## التأسيس المتدرّج من الصفر: مطابقة 8 بايت بـ `SWAR` والقفز على البتات
 
-قبل كتابة ماسح `SWAR`، تضبط ست أدوات لغوية وبتّية مسار المرحلتين دون نسخ أو تفرّع:
+قبل بناء ماسح أسطر `HTTP/1.1` كاملًا، نُفكّك الآليات الثلاث التي تصنع المرحلة 1 والمرحلة 2 في بضعة أسطر لكل آلية.
 
-- **`fn scan_http_lines(input: &[u8]) -> Vec<&[u8]>` وبنية `Token<'a>` / `Tape<'a>`:**
-  - وفق قواعد حذف مدد الصلاحية (Lifetime Elision)، يربط المترجم عمر الشرائح داخل المتجه المرجَع بعمر `input` نفسه (`fn scan_http_lines<'a>(input: &'a [u8]) -> Vec<&'a [u8]>`)؛ فلا يُنسخ أي بايت من النص الأصلي.
-  - في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) نُصرّح بهذا العقد عبر **`pub struct Token<'a> { pub kind: TokenKind, pub pos: usize, pub slice: &'a [u8] }`** و **`pub type Tape<'a> = Vec<Token<'a>>`**. يربط العمر **`'a`** كل شريحة بـ `input: &'a [u8]` فيمنع إسقاطه أو تعديله وقت الترجمة بلا `unsafe`.
-- **مطابقة 8 بايت دفعة واحدة بـ `SWAR` (`MASK_7F` + `movemask`):** بتكرار البايت المستهدف في 8 مسارات (`LO * u64::from(target)`) وإجراء `XOR`، يصبح البايت المطابق `0x00`. ثم تُضيء الصيغة الخالية من الاستلاف `!(((x & MASK_7F) + MASK_7F) | x | MASK_7F)` البت السابع (`0x80`) لكل بايت صفري، ويجمع الضرب `z.wrapping_mul(0x0002_0408_1020_4081) >> 56` تلك البتات الثمانية في قناع `u8` واحد (سنبرهن لاحقًا لماذا تتفوّق على صيغة Mycroft).
-- **`(cr << 1) | prev_cr` و `prev_cr = cr >> 7` (ترحيل الحالة عبر حدود الكتل بلا تفرّع):** الإزاحة `cr << 1` تضع موضع كل `\r` في خانة البايت الذي يليه مباشرةً لتقاطعه مع `lf`، بينما يحمل `cr >> 7` حالة البايت الأخير (البت 7) إلى البت 0 من الكتلة التالية إن انقسمت `\r\n` على حدّ 8 بايت.
-- **`crlf.trailing_zeros()` و `crlf &= crlf - 1`:** تُترجم `trailing_zeros()` إلى تعليمة `tzcnt`/`ctz` العتادية لمعرفة موقع أدنى بت مضاء في دورة واحدة، ويمسح `crlf &= crlf - 1` (تعليمة `blsr` على BMI1) ذلك البت فقط دون تفرّع.
-- **`&b"Host: example.com"[..]`:** تحوّل `[..]` مرجع المصفوفة الثابتة `&[u8; N]` إلى شريحة `&[u8]` لمقارنتها مباشرةً بمخرجات `Vec<&[u8]>`.
-- **`#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]` على `fn` آمنة (`target_feature` 1.1):** في Rust 2024 تُكتب نوى SIMD ودوال `classify_64` كدوال **`fn` آمنة** (لا `unsafe fn`) تستقبل كتلة **`&[u8; 64]`** بدل مؤشر خام `*const u8` وتستدعي بدائيات تحميل آمنة معزولة في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)، بينما يثبت رمز قدرة صفري الحجم (`Avx2Token` / `Avx2PclmulToken` / `NeonToken`) فحص العتاد مرة واحدة عند الحد الآمن لتفادي **SIGILL / UB**.
+### 1. مطابقة 8 بايت دفعة واحدة داخل `u64` (`byte_lane_mask_u64`)
 
-## مثال عملي: خط الأساس بـ SWAR (`u64`) لمسح أسطر ترويسات `HTTP/1.1` بلا تفرّع
+نكرّر البايت المستهدف في 8 مسارات (`LO * u64::from(target)`) ثم نجري `XOR` فيصبح كل بايت مطابق `0x00`. تُضيء الصيغة الخالية من الاستلاف البت السابع (`0x80`) لكل بايت صفري، ويجمع الضرب بـ `0x0002_0408_1020_4081` ثم الإزاحة `>> 56` تلك البتات في قناع `u8`:
 
 ```rust
-// ✅ المرحلة 1 (SWAR u64 بلا استلاف): قناع 8-بت يضيء البت i إذا ساوى البايت i القيمة target
 fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
     const LO: u64 = 0x0101_0101_0101_0101;
     const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
     let x = w ^ (LO * u64::from(target));
     let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
-    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8 // SWAR movemask
+    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
 
-// مسح أسطر ترويسات HTTP/1.1 عبر كشف فواصل CRLF (`\r\n`) بترحيل بتّي عبر حدود 8 بايت
+fn main() {
+    let w = u64::from_le_bytes(*b"a:b\r\nc:d");
+    assert_eq!(byte_lane_mask_u64(w, b'\r'), 1 << 3);
+    assert_eq!(byte_lane_mask_u64(w, b'\n'), 1 << 4);
+}
+```
+
+### 2. القفز إلى البتات المضاءة فقط (`trailing_zeros` و `mask &= mask - 1`)
+
+بدل فحص كل بايت بـ `if`، تعيد **`trailing_zeros()`** موقع أدنى بتّ مضاء (تعليمة `tzcnt`)، ويمسح **`mask &= mask - 1`** (تعليمة `blsr`) ذلك البتّ وحده بلا أي تفرّع على البايتات العادية:
+
+```rust
+fn main() {
+    let mut mask: u8 = 0b0010_0100; // البتّان 2 و 5 مضاءان
+    let mut positions = Vec::new();
+    while mask != 0 {
+        positions.push(mask.trailing_zeros());
+        mask &= mask - 1;
+    }
+    assert_eq!(positions, vec![2, 5]);
+}
+```
+
+### 3. ترحيل `\r` عبر حدود 8 بايت وعقد الشريط الصفري النسخ (`Tape<'a>`)
+
+لتطابق `\r\n` حتى لو انقسمت بين كتلتَين نزيح قناع `\r` خانةً واحدة (`(cr << 1) | prev_cr`) ثم نقاطعه مع `lf`، ونرحّل البتّ السابع (`prev_cr = cr >> 7`) للكتلة التالية.
+
+وبفضل حذف مدد الصلاحية تعيد `scan_http_lines(input: &[u8]) -> Vec<&[u8]>` شرائح مستعارة مباشرةً من `input` بلا نسخ (مثل `Token<'a>` و `Tape<'a>` في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs)، وبدائيات `AVX2` المعزولة في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) مع `#[target_feature]` الآمن في Rust 2024).
+
+## مثال عملي: خط الأساس بـ SWAR (`u64`) لمسح أسطر ترويسات `HTTP/1.1` بلا تفرّع
+
+نجمع الآن `byte_lane_mask_u64` وترحيل `prev_cr` وحلقة `trailing_zeros`/`blsr` في ماسح صفري النسخ لترويسات HTTP:
+
+```rust
+fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    let x = w ^ (LO * u64::from(target));
+    let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
+    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
+}
+
 fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
     let (mut lines, mut line_start, mut prev_cr) = (Vec::new(), 0usize, 0u8);
     for (idx, chunk) in input.chunks(8).enumerate() {
         let mut buf = [0u8; 8];
-        buf[..chunk.len()].copy_from_slice(chunk); // ذيل آمن < 8 بايت دون نسخ المدخل
+        buf[..chunk.len()].copy_from_slice(chunk);
         let valid = if chunk.len() == 8 { 0xFF } else { (1u8 << chunk.len()) - 1 };
         let w = u64::from_le_bytes(buf);
         let cr = byte_lane_mask_u64(w, b'\r') & valid;
         let lf = byte_lane_mask_u64(w, b'\n') & valid;
-        let mut crlf = lf & ((cr << 1) | prev_cr); // البت i مضاء عند `\n` المسبوقة بـ `\r`
-        prev_cr = cr >> 7; // ترحيل بتّ `\r` في البايت 7 للكتلة التالية بلا تفرّع
-        while crlf != 0 { // المرحلة 2: القفز إلى نهايات الأسطر فقط بـ trailing_zeros و blsr
+        let mut crlf = lf & ((cr << 1) | prev_cr);
+        prev_cr = cr >> 7;
+        while crlf != 0 {
             let lf_pos = idx * 8 + crlf.trailing_zeros() as usize;
             crlf &= crlf - 1;
-            lines.push(&input[line_start..lf_pos - 1]); // شريحة &[u8] صفرية النسخ دون \r\n
+            lines.push(&input[line_start..lf_pos - 1]);
             line_start = lf_pos + 1;
         }
     }
@@ -57,7 +90,6 @@ fn main() {
     let hdrs = b"Host: example.com\r\nAccept: */*\r\n";
     let lines = scan_http_lines(hdrs);
     assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
-    println!("http_lines={}", lines.len());
 }
 ```
 

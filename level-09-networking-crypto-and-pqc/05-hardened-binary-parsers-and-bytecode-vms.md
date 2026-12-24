@@ -108,17 +108,51 @@ ELF64 File (&'a [u8]):
 
 نفصل التطبيق العملي إلى ثلاث وحدات مستقلة قابلة للتشغيل تحت `#![forbid(unsafe_code)]`: محلّل ترويسة بيان برمجي (`FirmwareHeader`) وحدود جدول مقاطعه، ومدقّق أهداف القفز السكوني، ثم حلقة تنفيذ آلة البايت كود المحصَّنة.
 
-### تفكيك صياغة Rust في محلّل `FirmwareHeader` (`get(..32)`، `try_into`، `checked_*`، و `usize::try_from`)
+### التأسيس المتدرّج قبل الخطوة 1: قراءة الترويسة وفحص إزاحات المقاطع بلا `panic!`
 
-قبل كتابة الخطوة الأولى، تضمن ثلاث بدائيات خلو المحلّل من `panic!` واقتطاع الإزاحات:
+قبل قراءة المحلّل الكامل لبيان `FWv2`، نختبر اللبنتين الأمنيتين الأساسيتين منفردتين في بضعة أسطر:
 
-- **`let hdr = raw.get(..MANIFEST_HEADER_LEN).ok_or(ManifestError::Truncated)?;`:** الفهرسة عبر `raw[..32]` تُحدث `panic!` إذا كان الملف أقصر من 32 بايت؛ أما `get(..32)` فتُرجع `Option<&[u8]>` ويحوّلها `ok_or(...)` إلى خطأ مهيكَل بأمان.
-- **`hdr[16..24].try_into().map_err(...)?`:** المترجم يستنتج النوع المستهدف `[u8; 8]` من معامل `read_u64`، فتستدعي `try_into()` سمة `TryFrom<&[u8]>` وتُرجع نتيجة مفحوصة الطول دون `panic!`.
-- **`u64::from(seg_desc_size).checked_mul(...)` + `usize::try_from(table_end)`:** التحويل `as usize` يقتطع البتّات العليا صمتًا على الأنظمة 32-bit؛ لذا نُجري الضرب والجمع المفحوصين في `u64` ثم نحول بـ `usize::try_from` التي ترفض أي إزاحة تتجاوز فضاء عناوين المعمارية.
+#### 1. اقتطاع الترويسة بـ `get(..N)` وفكّ العدد بـ `try_into()`
+
+الفهرسة المباشرة `raw[..32]` تطلق `panic!` على الملفات المبتورة؛ أمّا **`raw.get(..32)`** فتعيد `Option<&[u8]>`، وتحوّل **`try_into()`** الشريحة إلى مصفوفة ثابتة `[u8; 2]` لفك ترميزها بـ `from_le_bytes` أو `from_be_bytes`:
+
+```rust
+fn read_le_u16(raw: &[u8], off: usize) -> Option<u16> {
+    let bytes: [u8; 2] = raw.get(off..off + 2)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
+}
+
+fn main() {
+    assert_eq!(read_le_u16(&[0x34, 0x12], 0), Some(0x1234));
+    assert_eq!(read_le_u16(&[0x34], 0), None);
+}
+```
+
+#### 2. فحص حدود جدول المقاطع بـ `checked_mul` + `checked_add` + `usize::try_from`
+
+التحويل `off as usize` يقتطع البتّات العليا صمتًا على الأنظمة 32-bit، كما أن ضرب `desc_size * count` قد يفيض فيسمح بتجاوز حدود الملف. نحسب النطاق في `u64` مفحوصًا ثم نحوله بـ **`usize::try_from`** قبل `raw.get(start..end)`:
+
+```rust
+fn check_table_bounds(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Option<&[u8]> {
+    let bytes = u64::from(desc_size).checked_mul(u64::from(count))?;
+    let end = off.checked_add(bytes)?;
+    raw.get(usize::try_from(off).ok()?..usize::try_from(end).ok()?)
+}
+
+fn main() {
+    let img = [0u8; 80];
+    assert_eq!(check_table_bounds(&img, 32, 24, 2).map(<[u8]>::len), Some(48));
+    assert_eq!(check_table_bounds(&img, u64::MAX, 24, 2), None);
+}
+```
 
 ### الخطوة 1: محلّل بيان ثنائي صفري النسخ (`FirmwareHeader` + حدود جدول المقاطع)
 
-يتحقّق هذا المحلّل من ترويسة بيان برمجي بطول ثابت `32` بايت (`FWv2`)، وترتيب البايتات، وإصدار المخطط (`schema == 2`)، وطول الترويسة المعلَن (`header_len == 32`)، ثم يفحص حدود جدول المقاطع بـ `checked_mul` و`checked_add` و`usize::try_from` و`raw.get` دون أي نسخ أو `panic!` — وهي نفس الآليات التي ستطبّقها باستقلالية على `ELF64` في المختبر:
+الآن نجمع اللبنتين السابقتين (`get(..N)` مع `try_into()`، و `checked_mul` مع `checked_add` و `usize::try_from`) داخل محلّل ترويسة كامل بصفر نسخ وبلا `unsafe`.
+
+يتحقّق هذا المحلّل من ترويسة بيان برمجي بطول ثابت `32` بايت (`FWv2`)، وترتيب البايتات، وإصدار المخطط (`schema == 2`)، وطول الترويسة المعلَن (`header_len == 32`).
+
+ثم يفحص حدود جدول المقاطع كاملةً قبل قبول البيان، وهي نفس الآليات التي ستطبّقها باستقلالية على `ELF64` في المختبر:
 
 ```rust
 #![forbid(unsafe_code)]

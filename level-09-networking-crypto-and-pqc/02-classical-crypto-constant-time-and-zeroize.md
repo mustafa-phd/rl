@@ -9,37 +9,34 @@
 
 **خريطة الدرس:** نبدأ بتفكيك صياغة Rust للعمليات ثابتة الزمن وتصفير الأسرار (`wrapping_sub`، `black_box`، و `Drop` مع `write_volatile` و `compiler_fence`)، ثم نطبّقها في مثال عملي، ثم نشرح ميكانيكا القنوات الجانبية وتحسينات LLVM، وهندسة `AEAD` (`AAD` و`Nonce`)، ونختم بهرمية المفاتيح (`HKDF`، `PFS`، `HSM`/`KMS`).
 
-## تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `Drop` + `write_volatile`، و `subtle::Choice`)
+## التأسيس المتدرّج من الصفر: المقارنة بلا تفرّع، التبديل الشرطي، والتصفير الحتمي
 
-قبل كتابة دوال المقارنة والتبديل والتصفير، تضبط خمس بدائيات لغوية السلوك الثابت الزمن وحتمية المسح:
+قبل تجميع بدائيات التشفير في مثال واحد، نعزل كل آلية في أصغر شيفرة توضّح لماذا تحمي السرّ من التسريب الزمني ومن حذف التصفير.
 
-- **`for (&x, &y) in expected.iter().zip(actual.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
-- **`let mask = 0u32.wrapping_sub(u32::from(swap & 1));` و `std::hint::black_box`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u32.wrapping_sub(0) == 0x0000_0000` و `0u32.wrapping_sub(1) == 0xFFFF_FFFF` بلا أي تفرّع شرطي (`if`)؛ ثم يبدّل `delta = (*x ^ *y) & mask` القيمتين بعمليات `XOR` ثابتة الزمن. نستخدم `black_box` هنا كحاجز تعليمي لإخفاء القيمة عن محسّن المترجم، بينما نعتمد `subtle::Choice` في الإنتاج.
-- **`struct RoundKeySchedule` (هيكل مُنمَّط بلا `Debug` وبـ `impl Drop`):** تغليف كلمات الجولات (`[u32; 8]`) والوسم في هيكل بحقول خاصة يمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند الخروج من النطاق حتى أثناء فك المكدّس (`unwinding`).
-- **`unsafe { ptr::write_volatile(word, 0u32); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u32` ضمنيًا إلى مؤشّر خام `*mut u32`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
-- **`#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`:** في الإنتاج، تولّد `zeroize` تنفيذ `Drop` الآمن وتصفّر حتى السعة الاحتياطية (`len..capacity`)، بينما يخفي `subtle::Choice` البتّ المنطقي عن محسّن LLVM لمنع تحويله إلى تفرّع.
+### 1. مراكمة الاختلافات بـ `XOR` دون خروج مبكّر (`ct_tag_match_mask`)
 
-## مثال عملي
-
-يُظهر المثال التالي نموذجًا تعليميًا بـ `std` فقط لمطابقة وسم 16 بايت بزمن ثابت (`ct_tag_match_mask`)، وتبديل شرطي بلا تفرّع على كلمات `u32` (`ct_cswap_u32` المستخدم في سلّم Montgomery)، وجدول مفاتيح جولات مُنمَّط (`RoundKeySchedule`) يصفّر كلماته (`[u32; 8]`) ووسمه عبر `ptr::write_volatile` و `compiler_fence` داخل `Drop`:
+المقارنة العادية `a == b` تتوقف عند أول بايت مختلف، فتكشف للمهاجم عدد البايتات الصحيحة عبر قياس الزمن. بدلًا من ذلك نراكم كل الفروق بـ `diff |= x ^ y` ثم نحوّل `diff == 0` إلى قناع (`0xFF` أو `0x00`) عبر `0u8.wrapping_sub(...)` (وفي الإنتاج نستخدم **`subtle::ConstantTimeEq`** لأن `black_box` تلميح تعليمي لا ضمانًا تشفيريًا):
 
 ```rust
-use std::ptr;
-use std::sync::atomic::{compiler_fence, Ordering};
-
-// 1) مطابقة وسم 16 بايت بزمن ثابت تُعيد قناعًا (0xFF عند التطابق، 0x00 عند الاختلاف):
-// في الإنتاج استخدم `subtle::ConstantTimeEq` لأن `black_box` تلميح قياس أداء لا ضمانًا تشفيريًا رسميًا!
 fn ct_tag_match_mask(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
     let mut diff = 0u8;
     for (&x, &y) in expected.iter().zip(actual.iter()) {
-        diff |= std::hint::black_box(x ^ y); // يراكم كل الاختلافات دون تفرّع شرطي مبكر
+        diff |= std::hint::black_box(x ^ y);
     }
-    let is_zero = u8::from(std::hint::black_box(diff) == 0);
-    0u8.wrapping_sub(is_zero) // 0xFF إذا تساوت جميع البايتات، وإلا 0x00
+    0u8.wrapping_sub(u8::from(std::hint::black_box(diff) == 0))
 }
 
-// 2) تبديل شرطي بلا تفرّع (Branchless Conditional Swap): swap=1 يبدّل x و y، swap=0 يبقيهما
-// في الإنتاج استخدم `subtle::ConditionallySelectable` لمنع LLVM من إعادة تحويل القناع إلى `if`
+fn main() {
+    assert_eq!(ct_tag_match_mask(&[0xAA; 16], &[0xAA; 16]), 0xFF);
+    assert_eq!(ct_tag_match_mask(&[0xAA; 16], &[0xAB; 16]), 0x00);
+}
+```
+
+### 2. التبديل الشرطي بلا تفرّع (`0u32.wrapping_sub(swap & 1)`)
+
+في نظام المتمّم الثنائي، تعطي **`0u32.wrapping_sub(0)`** القيمة `0x0000_0000` وتعطي **`0u32.wrapping_sub(1)`** القيمة `0xFFFF_FFFF` بلا أي جملة `if`. ثم يبدّل `delta = (*x ^ *y) & mask` القيمتين بزمن ثابت (وفي الإنتاج نستخدم `subtle::ConditionallySelectable`):
+
+```rust
 fn ct_cswap_u32(swap: u8, x: &mut u32, y: &mut u32) {
     let mask = 0u32.wrapping_sub(u32::from(std::hint::black_box(swap & 1)));
     let delta = (*x ^ *y) & mask;
@@ -47,45 +44,60 @@ fn ct_cswap_u32(swap: u8, x: &mut u32, y: &mut u32) {
     *y ^= delta;
 }
 
-// 3) جدول مفاتيح جولات مُنمَّط (`[u32; 8]` + وسم مصادقة) يصفّر ذاكرته تلقائيًا عند `Drop`
+fn main() {
+    let (mut a, mut b) = (10, 20);
+    ct_cswap_u32(0, &mut a, &mut b);
+    assert_eq!((a, b), (10, 20));
+    ct_cswap_u32(1, &mut a, &mut b);
+    assert_eq!((a, b), (20, 10));
+}
+```
+
+### 3. تصفير الأسرار عند `Drop` بمقاومة الحذف (`write_volatile` + `compiler_fence`)
+
+تصفير مصفوفة سرّية بكتابة عادية قبل تحريرها قد يحذفه LLVM كـ **Dead Store**. لذلك نغلّف السرّ في هيكل بلا `#[derive(Debug)]` (لمنع طباعته عرضًا) ونصفّره داخل `Drop` عبر **`ptr::write_volatile`** و **`compiler_fence(Ordering::SeqCst)`** (وفي الإنتاج نستخدم `#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`).
+
+## مثال عملي: دمج جدول المفاتيح المُصفَّر مع المقارنة والتبديل ثابتَي الزمن
+
+نجمع الآن `RoundKeySchedule` المصفَّر تلقائيًا عند الخروج من النطاق مع `ct_tag_match_mask` و `ct_cswap_u32`:
+
+```rust
+use std::ptr;
+use std::sync::atomic::{Ordering, compiler_fence};
+
+fn ct_tag_match_mask(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
+    let mut diff = 0u8;
+    for (&x, &y) in expected.iter().zip(actual.iter()) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    0u8.wrapping_sub(u8::from(std::hint::black_box(diff) == 0))
+}
+
 struct RoundKeySchedule {
     round_words: [u32; 8],
     auth_tag: [u8; 16],
 }
 
-impl RoundKeySchedule {
-    fn new(round_words: [u32; 8], auth_tag: [u8; 16]) -> Self {
-        Self { round_words, auth_tag }
-    }
-    fn round_word(&self, idx: usize) -> u32 { self.round_words[idx] }
-    fn auth_tag(&self) -> &[u8; 16] { &self.auth_tag }
-}
-
 impl Drop for RoundKeySchedule {
     fn drop(&mut self) {
         for word in &mut self.round_words {
-            // SAFETY: `word` مرجع حصري ومحاذى وصالح لعنصر `u32` داخل `self.round_words`؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
+            // SAFETY: `word` مرجع حصري ومحاذى وصالح لعنصر `u32` داخل `self.round_words`.
             unsafe { ptr::write_volatile(word, 0u32); }
         }
-        // SAFETY: `&mut self.auth_tag` مرجع حصري ومحاذى وصالح لمصفوفة `[u8; 16]`؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
+        // SAFETY: `&mut self.auth_tag` مرجع حصري ومحاذى وصالح لمصفوفة `[u8; 16]`.
         unsafe { ptr::write_volatile(&mut self.auth_tag, [0u8; 16]); }
-        compiler_fence(Ordering::SeqCst); // يمنع إعادة ترتيب التصفير قبل انتهاء الاستخدام
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
 fn main() {
-    let schedule = RoundKeySchedule::new([0x1122_3344, 0xAABB_CCDD, 0, 0, 0, 0, 0, 0], [0xAA; 16]);
-    let same_tag = [0xAA; 16];
-    let bad_tag = [0xAB; 16];
-    assert_eq!(ct_tag_match_mask(schedule.auth_tag(), &same_tag), 0xFF);
-    assert_eq!(ct_tag_match_mask(schedule.auth_tag(), &bad_tag), 0x00);
-
-    let (mut left, mut right) = (schedule.round_word(0), schedule.round_word(1));
-    ct_cswap_u32(0, &mut left, &mut right);
-    assert_eq!((left, right), (0x1122_3344, 0xAABB_CCDD));
-    ct_cswap_u32(1, &mut left, &mut right);
-    assert_eq!((left, right), (0xAABB_CCDD, 0x1122_3344));
-    println!("constant-time tag mask & cswap passed; schedule will zeroize on drop");
+    let schedule = RoundKeySchedule {
+        round_words: [0x1122_3344, 0xAABB_CCDD, 0, 0, 0, 0, 0, 0],
+        auth_tag: [0xAA; 16],
+    };
+    assert_eq!(ct_tag_match_mask(&schedule.auth_tag, &[0xAA; 16]), 0xFF);
+    assert_eq!(ct_tag_match_mask(&schedule.auth_tag, &[0xAB; 16]), 0x00);
+    assert_eq!(schedule.round_words[0], 0x1122_3344);
 } // هنا يُستدعى Drop وتُمسح كلمات الجولات والوسم حتميًا
 ```
 
