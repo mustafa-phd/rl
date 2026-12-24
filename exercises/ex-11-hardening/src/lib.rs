@@ -948,190 +948,176 @@ mod tests {
         );
     }
 
-    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
-
+    fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
         match file_name {
             "01_sealed_artifact_typestate.rs" => {
-                if !parsed.has_pub_sealed_unit_struct("Unverified")
-                    || !parsed.has_pub_sealed_unit_struct("ProvenanceVerified")
-                {
-                    return Err(
-                        "انتهاك ثابت الإغلاق: يجب الإبقاء على `pub struct Unverified(());` و`pub struct ProvenanceVerified(());` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_trait_with_supertrait("ArtifactState", "sealed::Sealed") {
-                    return Err(
-                        "انتهاك السمة المختومة: يجب الإبقاء على `pub trait ArtifactState: sealed::Sealed` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_all_fields_private("Artifact", &["name", "sha256", "_state"])
-                    || !parsed.struct_is_encapsulated_in_mod("Artifact")
-                {
-                    return Err(
-                        "انتهاك التغليف في التدريب 01: يجب أن تبقى جميع حقول `Artifact` (`name`, `sha256`, `_state`) خاصة تمامًا ومعزولة داخل وحدة `supply_chain`."
-                            .to_string(),
-                    );
-                }
-                let deploy_body = parsed.unique_fn_body(file_name, "deploy_verified")?;
-                if !deploy_body.sig_contains_ident("Artifact")
-                    || !deploy_body.sig_contains_ident("ProvenanceVerified")
-                {
-                    return Err(
-                        "انتهاك توقيع بوابة النشر: يجب أن تقبل `deploy_verified` النوع `&Artifact<ProvenanceVerified>` فقط."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("verify")
-                    || !main_body.contains_call("deploy_verified")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تدفق SLSA في `main`: يجب التحقق عبر `verify` ثم الاستدعاء `deploy_verified` مع `assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("01_sealed_artifact_typestate.rs")
+                    .sealed_typestate(
+                        &["Unverified", "ProvenanceVerified"],
+                        Some(("ArtifactState", "sealed::Sealed")),
+                        "Artifact",
+                        &["name", "sha256", "_state"],
+                        true,
+                    )
+                    .require_fn_calls("main", &["verify", "deploy_verified"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        let deploy_body = parsed.unique_fn_body(
+                            "01_sealed_artifact_typestate.rs",
+                            "deploy_verified",
+                        )?;
+                        if !deploy_body.sig_contains_ident("Artifact")
+                            || !deploy_body.sig_contains_ident("ProvenanceVerified")
+                        {
+                            return Err(
+                                "انتهاك توقيع بوابة النشر: يجب أن تقبل `deploy_verified` النوع `&Artifact<ProvenanceVerified>` فقط."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "02_repr_c_and_rust2024_unsafe.rs" => {
-                if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
-                    || parsed.contains_ident("unsafe_op_in_unsafe_fn")
-                {
-                    return Err(
-                        "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف قراءة المؤشر الخام داخل كتلة `unsafe { ... }`."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_has_repr("AbiVtableHeader", "C") {
-                    return Err(
-                        "انتهاك تخطيط ABI: يجب الإبقاء على `#[repr(C)]` فوق `AbiVtableHeader` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                let read_body = parsed.unique_fn_body(file_name, "read_vtable_align")?;
-                if !read_body.is_unsafe_fn()
-                    || !read_body.contains_call("is_null")
-                    || !read_body.contains_call("is_aligned")
-                    || !read_body.contains_call_in_unsafe_block("read")
-                {
-                    return Err(
-                        "انتهاك `read_vtable_align`: يجب الإبقاء على `unsafe fn` وفحص `is_null`/`is_aligned` ثم استدعاء `read` داخل كتلة `unsafe { ... }` صريحة."
-                            .to_string(),
-                    );
-                }
-                ex_guard_kit::check_safety_comments_for_unsafe_blocks(raw_src)?;
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("read_vtable_align")
-                    || !main_body.has_raw_ref_const()
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !main_body.contains_macro_call("offset_of")
-                    || !main_body.has_call_with_type_arg("size_of", "AbiVtableHeader")
-                {
-                    return Err(
-                        "انتهاك تأكيدات ABI في `main`: يجب الإبقاء على `offset_of!` و`size_of::<AbiVtableHeader>()` واستدعاء `read_vtable_align(&raw const ...)`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("02_repr_c_and_rust2024_unsafe.rs")
+                    .require_struct_repr("AbiVtableHeader", "C")
+                    .require_unsafe_fn("read_vtable_align")
+                    .require_fn_calls("read_vtable_align", &["is_null", "is_aligned"])
+                    .require_call_in_unsafe_block("read_vtable_align", "read")
+                    .require_unsafe_safety_comments()
+                    .require_fn_calls("main", &["read_vtable_align"])
+                    .require_fn_macro_calls("main", &["assert_eq", "offset_of"])
+                    .custom(|parsed, _raw| {
+                        if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
+                            || parsed.contains_ident("unsafe_op_in_unsafe_fn")
+                        {
+                            return Err(
+                                "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف قراءة المؤشر الخام داخل كتلة `unsafe { ... }`."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("02_repr_c_and_rust2024_unsafe.rs", "main")?;
+                        if !main_body.has_raw_ref_const()
+                            || !main_body.has_call_with_type_arg("size_of", "AbiVtableHeader")
+                        {
+                            return Err(
+                                "انتهاك تأكيدات ABI في `main`: يجب الإبقاء على `offset_of!` و`size_of::<AbiVtableHeader>()` واستدعاء `read_vtable_align(&raw const ...)`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "03_uring_buffer_lifetime_escape.rs" => {
-                if parsed.contains_path(&["Box", "leak"])
-                    || parsed.contains_path(&["Vec", "leak"])
-                    || parsed.has_static_or_static_lifetime()
-                {
-                    return Err(
-                        "انتهاك نقل الملكية في `io_uring`: يُمنع الهروب عبر `Box::leak` أو `Vec::leak` أو `'static`؛ أعد ملكية `Vec<u8>`."
-                            .to_string(),
-                    );
-                }
-                let read_body = parsed.unique_fn_body(file_name, "complete_uring_read")?;
-                if !read_body.sig_contains_ident("Vec")
-                    || !read_body.contains_call("copy_from_slice")
-                {
-                    return Err(
-                        "انتهاك توقيع `complete_uring_read`: يجب إرجاع `(usize, Vec<u8>)` والنسخ عبر `copy_from_slice`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("complete_uring_read")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `complete_uring_read` مع تأكيدات `assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("03_uring_buffer_lifetime_escape.rs")
+                    .forbid_static_or_static_lifetime()
+                    .require_fn_calls("main", &["complete_uring_read"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        if parsed.contains_path(&["Box", "leak"])
+                            || parsed.contains_path(&["Vec", "leak"])
+                        {
+                            return Err(
+                                "انتهاك نقل الملكية في `io_uring`: يُمنع الهروب عبر `Box::leak` أو `Vec::leak` أو `'static`؛ أعد ملكية `Vec<u8>`."
+                                    .to_string(),
+                            );
+                        }
+                        let read_body = parsed.unique_fn_body(
+                            "03_uring_buffer_lifetime_escape.rs",
+                            "complete_uring_read",
+                        )?;
+                        if !read_body.sig_contains_ident("Vec")
+                            || !read_body.contains_call("copy_from_slice")
+                        {
+                            return Err(
+                                "انتهاك توقيع `complete_uring_read`: يجب إرجاع `(usize, Vec<u8>)` والنسخ عبر `copy_from_slice`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "04_non_cloneable_hsm_handle.rs" => {
-                if !parsed.contains_ident("HsmKeyHandle") {
-                    return Err(
-                        "انتهاك بنية التدريب: يجب الإبقاء على `HsmKeyHandle` في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                if parsed.contains_ident("derive")
-                    || parsed.contains_ident("Copy")
-                    || parsed.contains_ident("Clone")
-                {
-                    return Err(
-                        "انتهاك عدم قابلية الاستنساخ: يُمنع إضافة `Copy` أو `Clone` إلى `HsmKeyHandle` في التدريب 04؛ استعر المقبض بـ `&HsmKeyHandle`."
-                            .to_string(),
-                    );
-                }
-                let sign_body = parsed.unique_fn_body(file_name, "sign_digest")?;
-                if !sign_body.sig_compact().contains("&HsmKeyHandle")
-                    || !sign_body.contains_call("rotate_left")
-                {
-                    return Err(
-                        "انتهاك توقيع `sign_digest`: يجب استعارة `&HsmKeyHandle` والإبقاء على `rotate_left`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if main_body.count_calls("sign_digest") < 2
-                    || !main_body.contains_macro_call("assert_ne")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `sign_digest` مرتين على الأقل مع `assert_ne!` و`assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("04_non_cloneable_hsm_handle.rs")
+                    .require_fn_macro_calls("main", &["assert_ne", "assert_eq"])
+                    .custom(|parsed, _raw| {
+                        if !parsed.contains_ident("HsmKeyHandle") {
+                            return Err(
+                                "انتهاك بنية التدريب: يجب الإبقاء على `HsmKeyHandle` في التدريب 04."
+                                    .to_string(),
+                            );
+                        }
+                        if parsed.contains_ident("derive")
+                            || parsed.contains_ident("Copy")
+                            || parsed.contains_ident("Clone")
+                        {
+                            return Err(
+                                "انتهاك عدم قابلية الاستنساخ: يُمنع إضافة `Copy` أو `Clone` إلى `HsmKeyHandle` في التدريب 04؛ استعر المقبض بـ `&HsmKeyHandle`."
+                                    .to_string(),
+                            );
+                        }
+                        let sign_body = parsed
+                            .unique_fn_body("04_non_cloneable_hsm_handle.rs", "sign_digest")?;
+                        if !sign_body.sig_compact().contains("&HsmKeyHandle")
+                            || !sign_body.contains_call("rotate_left")
+                        {
+                            return Err(
+                                "انتهاك توقيع `sign_digest`: يجب استعارة `&HsmKeyHandle` والإبقاء على `rotate_left`."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("04_non_cloneable_hsm_handle.rs", "main")?;
+                        if main_body.count_calls("sign_digest") < 2 {
+                            return Err(
+                                "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `sign_digest` مرتين على الأقل مع `assert_ne!` و`assert_eq!`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "05_rodata_immutability_and_nospec.rs" => {
-                if !parsed.contains_ident("POLICY_FLAGS") {
-                    return Err(
-                        "انتهاك جدول القراءة فقط: يجب الإبقاء على الثابت `POLICY_FLAGS` في التدريب 05."
-                            .to_string(),
-                    );
-                }
-                let read_body = parsed.unique_fn_body(file_name, "read_rodata_flag")?;
-                let sig_compact = read_body.sig_compact();
-                if !sig_compact.contains("&[u8]")
-                    || sig_compact.contains("&mut")
-                    || !read_body.contains_call("get")
-                {
-                    return Err(
-                        "انتهاك عدم القابلية للتعديل: يجب الإبقاء على `table: &[u8]` (بلا `&mut`) واستخدام `.get(...)` في `read_rodata_flag`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_macro_call("assert_eq")
-                    || main_body.count_calls("read_rodata_flag") < 5
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب الإبقاء على حالات اختبار `read_rodata_flag` وتأكيدات `assert_eq!` في `main`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("05_rodata_immutability_and_nospec.rs")
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        if !parsed.contains_ident("POLICY_FLAGS") {
+                            return Err(
+                                "انتهاك جدول القراءة فقط: يجب الإبقاء على الثابت `POLICY_FLAGS` في التدريب 05."
+                                    .to_string(),
+                            );
+                        }
+                        let read_body = parsed.unique_fn_body(
+                            "05_rodata_immutability_and_nospec.rs",
+                            "read_rodata_flag",
+                        )?;
+                        let sig_compact = read_body.sig_compact();
+                        if !sig_compact.contains("&[u8]")
+                            || sig_compact.contains("&mut")
+                            || !read_body.contains_call("get")
+                        {
+                            return Err(
+                                "انتهاك عدم القابلية للتعديل: يجب الإبقاء على `table: &[u8]` (بلا `&mut`) واستخدام `.get(...)` في `read_rodata_flag`."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("05_rodata_immutability_and_nospec.rs", "main")?;
+                        if main_body.count_calls("read_rodata_flag") < 5 {
+                            return Err(
+                                "انتهاك بنية الاختبار: يجب الإبقاء على حالات اختبار `read_rodata_flag` وتأكيدات `assert_eq!` في `main`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
-            _ => {}
+            _ => ex_guard_kit::DrillContract::new("unknown_drill.rs"),
         }
+    }
 
-        Ok(())
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        drill_contract(file_name).verify(raw_src)
     }
 
     fn assert_drill_guard_self_tests() {
@@ -1247,8 +1233,7 @@ mod tests {
             std::fs::write(&tmp_file, bypass_src).expect("write lint bypass fixture");
             let errs = ex_guard_kit::DrillSuite::new("ex_11_self_bad", scratch.path())
                 .with_drills_dir(&tmp_drills)
-                .add_binary("02_repr_c_and_rust2024_unsafe.rs")
-                .with_source_guard(verify_drill_source_invariants)
+                .add_binary_contract(drill_contract("02_repr_c_and_rust2024_unsafe.rs"))
                 .run_collecting_errors();
             assert_eq!(
                 errs.len(),
@@ -1328,6 +1313,35 @@ mod tests {
             "يجب رفض جعل حقول `Artifact` عامة في التدريب 01"
         );
 
+        let drill01_pub_sealed_bypass = concat!(
+            "mod supply_chain {\n",
+            "    use std::marker::PhantomData;\n",
+            "    pub mod sealed { pub trait Sealed {} }\n",
+            "    pub trait ArtifactState: sealed::Sealed {}\n",
+            "    pub struct Unverified(());\n",
+            "    pub struct ProvenanceVerified(());\n",
+            "    pub struct Artifact<S: ArtifactState> {\n",
+            "        name: &'static str,\n",
+            "        sha256: &'static str,\n",
+            "        _state: PhantomData<fn() -> S>,\n",
+            "    }\n",
+            "}\n",
+            "fn deploy_verified(_: &supply_chain::Artifact<supply_chain::ProvenanceVerified>) -> &'static str { stub_name() }\n",
+            "fn main() {\n",
+            "    let a = stub_artifact();\n",
+            "    let v = a.verify(\"e3\");\n",
+            "    assert_eq!(deploy_verified(&v), \"gw\");\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "01_sealed_artifact_typestate.rs",
+                drill01_pub_sealed_bypass
+            )
+            .is_err(),
+            "يجب رفض كشف `pub mod sealed` في التدريب 01"
+        );
+
         let drill02_wrong_repr_bypass = concat!(
             "#[repr(C)]\n",
             "struct DecoyHeader { x: u8 }\n",
@@ -1390,14 +1404,12 @@ mod tests {
         assert_drill_guard_self_tests();
 
         ex_guard_kit::DrillSuite::new("ex_11", env!("CARGO_MANIFEST_DIR"))
-            .binary_drills(&[
-                "01_sealed_artifact_typestate.rs",
-                "02_repr_c_and_rust2024_unsafe.rs",
-                "03_uring_buffer_lifetime_escape.rs",
-                "04_non_cloneable_hsm_handle.rs",
-                "05_rodata_immutability_and_nospec.rs",
-            ])
-            .with_source_guard(verify_drill_source_invariants)
+            .add_binary_contract(drill_contract("01_sealed_artifact_typestate.rs"))
+            .add_binary_contract(drill_contract("02_repr_c_and_rust2024_unsafe.rs"))
+            .add_binary_contract(drill_contract("03_uring_buffer_lifetime_escape.rs"))
+            .add_binary_contract(drill_contract("04_non_cloneable_hsm_handle.rs"))
+            .add_binary_contract(drill_contract("05_rodata_immutability_and_nospec.rs"))
+            .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .run();
     }
 }

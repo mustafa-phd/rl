@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ast::ParsedSource;
+use crate::contract::DrillContract;
 use crate::verifier_audit::audit_parsed_verifiers;
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -35,10 +36,7 @@ const DRILL_RUSTC_LINT_FLAGS: &[&str] = &[
     "rust_2024_compatibility",
 ];
 
-fn check_forbidden_lint_suppressions(raw_src: &str) -> Result<(), String> {
-    let Ok(parsed) = ParsedSource::parse(raw_src) else {
-        return Ok(());
-    };
+fn check_forbidden_lint_suppressions(parsed: &ParsedSource) -> Result<(), String> {
     for &lint in FORBIDDEN_BLANKET_LINTS {
         if parsed.has_allow_lint(lint) {
             return Err(format!(
@@ -49,10 +47,7 @@ fn check_forbidden_lint_suppressions(raw_src: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_forbidden_drill_directives(raw_src: &str) -> Result<(), String> {
-    let Ok(parsed) = ParsedSource::parse(raw_src) else {
-        return Ok(());
-    };
+fn check_forbidden_drill_directives(parsed: &ParsedSource) -> Result<(), String> {
     if let Some(directive) = parsed.forbidden_file_inclusion_directive() {
         return Err(format!(
             "انتهاك حارس تضمين الملفات: يُمنع استخدام `{directive}` داخل ملفات التدريب لمنع تهريب شيفرة خارجية خارج نطاق الفحص البنيوي."
@@ -61,11 +56,8 @@ fn check_forbidden_drill_directives(raw_src: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_verifier_sealing_audit(raw_src: &str) -> Result<(), String> {
-    let Ok(parsed) = ParsedSource::parse(raw_src) else {
-        return Ok(());
-    };
-    let findings = audit_parsed_verifiers(&parsed);
+fn check_verifier_sealing_audit(parsed: &ParsedSource) -> Result<(), String> {
+    let findings = audit_parsed_verifiers(parsed);
     if findings.is_empty() {
         return Ok(());
     }
@@ -109,6 +101,7 @@ impl Drop for TempDirGuard {
 
 type CustomDrillFn = fn(&Path, &Path) -> Result<(), String>;
 type SourceGuardFn = Box<dyn Fn(&str, &str) -> Result<(), String>>;
+type ParsedGuardFn = Box<dyn Fn(&str, &str, &ParsedSource) -> Result<(), String>>;
 
 /// نمط تشغيل تدريب واحد داخل `DrillSuite`.
 pub enum DrillKind {
@@ -137,6 +130,18 @@ pub struct DrillSpec {
     pub kind: DrillKind,
 }
 
+/// حارس مصدري خفيف (بلا إعادة تحليل `syn`) للمجموعات التي سجّلت عقودها عبر [`DrillContract`]
+/// داخل [`DrillSuite`]: يتحقق من عدم فراغ الملف المصدري ويترك التحقق البنيوي لمرور
+/// `ParsedSource` الوحيد داخل `DrillSuite`.
+pub fn contract_backed_source_guard(file_name: &str, raw_src: &str) -> Result<(), String> {
+    if raw_src.trim().is_empty() {
+        return Err(format!(
+            "انتهاك بنية التدريب `{file_name}`: ملف التدريب فارغ تمامًا."
+        ));
+    }
+    Ok(())
+}
+
 /// إثبات سلبي بـ `rustc` (`compile_fail`, `E0277`) يؤكّد أن نوعًا محدّدًا لا يطبّق سمةً محظورة
 /// (مثل `Copy` أو `Clone` أو `Debug`) بغضّ النظر عن الأسماء المستعارة أو توسعة الماكرو.
 struct NegativeTraitProof {
@@ -150,7 +155,10 @@ pub struct DrillSuite {
     crate_label: String,
     drills_dir: PathBuf,
     specs: Vec<DrillSpec>,
+    contracts: Vec<DrillContract>,
+    parsed_guard: Option<ParsedGuardFn>,
     source_guard: Option<SourceGuardFn>,
+    allow_cfg_not_test: bool,
     negative_trait_proofs: Vec<NegativeTraitProof>,
 }
 
@@ -161,9 +169,19 @@ impl DrillSuite {
             crate_label: crate_label.into(),
             drills_dir: manifest_dir.as_ref().join("drills"),
             specs: Vec::new(),
+            contracts: Vec::new(),
+            parsed_guard: None,
             source_guard: None,
+            allow_cfg_not_test: false,
             negative_trait_proofs: Vec::new(),
         }
+    }
+
+    /// يسمح بتحليل تدريبات سائق الاختبار (`--cfg test`) التي تتضمن `#[cfg(not(test))]`
+    /// عبر [`ParsedSource::parse_for_test_harness_drill`].
+    pub fn allow_cfg_not_test_drills(mut self) -> Self {
+        self.allow_cfg_not_test = true;
+        self
     }
 
     /// يضبط مسار مجلد التدريبات صراحةً (مفيد للاختبارات الذاتية على مجلدات مؤقتة).
@@ -192,12 +210,34 @@ impl DrillSuite {
         self
     }
 
+    /// يضيف تدريبًا ثنائيًا مع عقده التصريحي [`DrillContract`] بمرور تحليل AST واحد.
+    pub fn add_binary_contract(mut self, contract: DrillContract) -> Self {
+        let file_name = contract.file_label();
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::Binary,
+        });
+        self.contracts.push(contract);
+        self
+    }
+
     /// يضيف تدريب مكتبة `#![no_std]` يُفحص بـ `--crate-type lib`.
     pub fn add_nostd_lib(mut self, file_name: &'static str) -> Self {
         self.specs.push(DrillSpec {
             file_name,
             kind: DrillKind::NoStdLib,
         });
+        self
+    }
+
+    /// يضيف تدريب مكتبة `#![no_std]` مع عقده التصريحي [`DrillContract`] بمرور تحليل AST واحد.
+    pub fn add_nostd_lib_contract(mut self, contract: DrillContract) -> Self {
+        let file_name = contract.file_label();
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::NoStdLib,
+        });
+        self.contracts.push(contract);
         self
     }
 
@@ -220,12 +260,60 @@ impl DrillSuite {
         self
     }
 
+    /// يضيف تدريب مكتبة مع سائق اختبار خارجي وعقد [`DrillContract`] تصريحي بمرور تحليل واحد.
+    pub fn add_lib_with_driver_contract(
+        mut self,
+        contract: DrillContract,
+        crate_name: &'static str,
+        forbid_unsafe: bool,
+        driver_src: &'static str,
+    ) -> Self {
+        let file_name = contract.file_label();
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::LibWithDriver {
+                crate_name,
+                forbid_unsafe,
+                driver_src,
+            },
+        });
+        self.contracts.push(contract);
+        self
+    }
+
     /// يضيف تدريبًا بدالة تحقق مخصصة `(drills_dir, out_dir) -> Result<(), String>`.
     pub fn add_custom(mut self, file_name: &'static str, check: CustomDrillFn) -> Self {
         self.specs.push(DrillSpec {
             file_name,
             kind: DrillKind::Custom(check),
         });
+        self
+    }
+
+    /// يضيف تدريبًا بدالة تحقق مخصصة مع عقده التصريحي [`DrillContract`] بمرور تحليل واحد.
+    pub fn add_custom_contract(mut self, contract: DrillContract, check: CustomDrillFn) -> Self {
+        let file_name = contract.file_label();
+        self.specs.push(DrillSpec {
+            file_name,
+            kind: DrillKind::Custom(check),
+        });
+        self.contracts.push(contract);
+        self
+    }
+
+    /// يرفق عقد [`DrillContract`] بتدريب مُضاف مسبقًا يطابق اسمه `contract.file_label()`.
+    pub fn with_contract(mut self, contract: DrillContract) -> Self {
+        self.contracts.push(contract);
+        self
+    }
+
+    /// يضيف حارس ثوابت يستلم الشجرة المحلَّلة مرة واحدة `(file_name, raw_src, &ParsedSource)`
+    /// دون إعادة استدعاء `ParsedSource::parse`.
+    pub fn with_parsed_guard<F>(mut self, guard: F) -> Self
+    where
+        F: Fn(&str, &str, &ParsedSource) -> Result<(), String> + 'static,
+    {
+        self.parsed_guard = Some(Box::new(guard));
         self
     }
 
@@ -274,19 +362,60 @@ impl DrillSuite {
                 }
             };
 
-            if let Err(msg) = check_forbidden_lint_suppressions(&raw_src) {
-                failures.push(format!("[{file_name}] {msg}"));
-                continue;
-            }
+            let parse_res = if self.allow_cfg_not_test {
+                ParsedSource::parse_for_test_harness_drill(&raw_src)
+            } else {
+                ParsedSource::parse(&raw_src)
+            };
 
-            if let Err(msg) = check_forbidden_drill_directives(&raw_src) {
-                failures.push(format!("[{file_name}] {msg}"));
-                continue;
-            }
+            let matching_contracts: Vec<&DrillContract> = self
+                .contracts
+                .iter()
+                .filter(|c| c.file_label() == file_name)
+                .collect();
 
-            if let Err(msg) = check_verifier_sealing_audit(&raw_src) {
-                failures.push(format!("[{file_name}] {msg}"));
-                continue;
+            match parse_res {
+                Ok(parsed) => {
+                    if let Err(msg) = check_forbidden_lint_suppressions(&parsed) {
+                        failures.push(format!("[{file_name}] {msg}"));
+                        continue;
+                    }
+
+                    if let Err(msg) = check_forbidden_drill_directives(&parsed) {
+                        failures.push(format!("[{file_name}] {msg}"));
+                        continue;
+                    }
+
+                    if let Err(msg) = check_verifier_sealing_audit(&parsed) {
+                        failures.push(format!("[{file_name}] {msg}"));
+                        continue;
+                    }
+
+                    let mut contract_failed = false;
+                    for contract in matching_contracts {
+                        if let Err(msg) = contract.verify_parsed(&raw_src, &parsed) {
+                            failures.push(format!("[{file_name}] {msg}"));
+                            contract_failed = true;
+                            break;
+                        }
+                    }
+                    if contract_failed {
+                        continue;
+                    }
+
+                    if let Some(guard) = &self.parsed_guard
+                        && let Err(msg) = guard(file_name, &raw_src, &parsed)
+                    {
+                        failures.push(format!("[{file_name}] {msg}"));
+                        continue;
+                    }
+                }
+                Err(parse_err) => {
+                    if !matching_contracts.is_empty() || self.parsed_guard.is_some() {
+                        failures.push(format!("[{file_name}] {parse_err}"));
+                        continue;
+                    }
+                }
             }
 
             if let Some(guard) = &self.source_guard

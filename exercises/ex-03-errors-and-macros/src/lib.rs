@@ -830,179 +830,167 @@ mod tests {
     // تدريبات تشخيص أخطاء المترجم ونظافة الماكروز (drills/)
     // ------------------------------------------------------------------------
 
-    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
+    fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
+        use ex_guard_kit::DrillContract;
 
         match file_name {
-            "01_macro_path_hygiene.rs" => {
-                let _ = parsed.unique_fn_body(file_name, "render_metric")?;
-                if !(parsed.macro_rules_contains_tokens(
-                    "format_metric",
-                    &["$", "crate", ":", ":", "render_metric"],
-                ) || parsed.macro_rules_contains_tokens(
-                    "format_metric",
-                    &["crate", ":", ":", "render_metric"],
-                )) {
-                    return Err(
-                        "انتهاك نظافة المسارات في التدريب 01: يجب استدعاء `$crate::render_metric` (أو `crate::render_metric`) داخل الماكرو `format_metric!`."
-                            .to_string(),
-                    );
-                }
-                if parsed.has_use_path(&["crate", "render_metric"])
-                    || parsed.has_use_path(&["super", "render_metric"])
-                {
-                    return Err(
-                        "انتهاك نظافة المسارات في التدريب 01: يُمنع استيراد `render_metric` داخل `mod caller`؛ أصلح المسار داخل الماكرو نفسه."
-                            .to_string(),
-                    );
-                }
-                let run_fn = parsed.unique_fn_body(file_name, "run")?;
-                if !run_fn.contains_macro_call("format_metric")
-                    || !run_fn.contains_macro_call("assert_eq")
-                    || run_fn.contains_call("render_metric")
-                {
-                    return Err(
-                        "انتهاك التدريب 01: يجب استدعاء الماكرو `format_metric!` داخل `caller::run` مع التحقق من نظافة `out` دون استدعاء `render_metric` مباشرةً."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("run")
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !parsed.has_string_literal("caller_local")
-                    || !parsed.has_string_literal("rps=42")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 01: يجب استدعاء `caller::run()` والإبقاء على التحقق من \"caller_local\" و\"rps=42\"."
-                            .to_string(),
-                    );
-                }
-            }
-            "02_tt_muncher_order.rs" => {
-                if !parsed.macro_rules_arm_precedes_catchall(
-                    "cron_tasks",
-                    &["@", "munch"],
-                    &["stringify", "!"],
-                ) {
-                    return Err(
-                        "انتهاك ترتيب قواعد ملتهم الرموز في التدريب 02: يجب أن تسبق جميع قواعد `@munch` داخل `macro_rules! cron_tasks` القاعدة الشاملة `($($tokens:tt)*)` مع الإبقاء على `stringify!` داخل جسم إحدى قواعد `@munch`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_macro_call("cron_tasks")
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !parsed.has_string_literal("bootstrap")
-                    || !parsed.has_string_literal("heartbeat")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 02: يجب استدعاء `cron_tasks!` والإبقاء على التحقق من \"bootstrap\" و\"heartbeat\" عبر `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-            }
-            "03_error_source_and_from.rs" => {
-                if !parsed.contains_ident("PortError")
-                    || !parsed.has_trait_impl_for("From", "PortError")
-                    || !parsed.has_trait_impl_for("Error", "PortError")
-                    || !parsed.has_trait_impl_for("Display", "PortError")
-                {
-                    return Err(
-                        "انتهاك عقد الخطأ في التدريب 03: يجب الإبقاء على `PortError` وتطبيق `From<ParseIntError>` و`Error` و`Display` له."
-                            .to_string(),
-                    );
-                }
-                let load_fn = parsed.unique_fn_body(file_name, "load_port")?;
-                if !load_fn.contains_call("parse") || !load_fn.has_try_operator() {
-                    return Err(
-                        "انتهاك التحويل التلقائي في التدريب 03: يجب استخدام `parse()` مع عامل `?` داخل `load_port`."
-                            .to_string(),
-                    );
-                }
-                let contract_fn = parsed.unique_fn_body(file_name, "assert_error_contract")?;
-                if !contract_fn.has_type_param_bounds(&["Error", "Send", "Sync"], true) {
-                    return Err(
-                        "انتهاك توقيع التدريب 03: يجب الإبقاء على قيد `Error + Send + Sync + 'static` (بأي ترتيب) في `assert_error_contract`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("load_port")
-                    || !main_body.contains_call("assert_error_contract")
-                    || !main_body.contains_call("source")
-                    || !main_body.contains_call("downcast_ref")
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !main_body.contains_macro_call("assert")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 03: يجب الإبقاء على فحوص `load_port` و`assert_error_contract` و`source()` و`downcast_ref` داخل `main`."
-                            .to_string(),
-                    );
-                }
-            }
-            "04_orphan_rule_newtype.rs" => {
-                if parsed.has_trait_impl_for("Display", "BTreeSet") {
-                    return Err(
-                        "انتهاك قاعدة اليتيم في التدريب 04: لا يجوز تطبيق `Display` مباشرةً على النوع الأجنبي `BTreeSet`."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_local_newtype_trait_impl("Display", "BTreeSet", "fmt") {
-                    return Err(
-                        "انتهاك قاعدة اليتيم في التدريب 04: يجب تطبيق `fmt::Display` (`fn fmt`) على بنية محلية تغلّف حقل `BTreeSet` وتقرأ `self` داخل `fn fmt`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !(main_body.contains_call("to_string")
-                    || main_body.contains_macro_call("format"))
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !parsed.has_string_literal("alpha | beta | gamma")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 04: يجب تنسيق النوع المحلي عبر `to_string()` أو `format!` ومطابقته مع \"alpha | beta | gamma\"."
-                            .to_string(),
-                    );
-                }
-            }
+            "01_macro_path_hygiene.rs" => DrillContract::new("01_macro_path_hygiene.rs")
+                .require_unique_fn("render_metric")
+                .require_fn_macro_calls("run", &["format_metric", "assert_eq"])
+                .forbid_call_in_fn("run", "render_metric")
+                .require_fn_calls("main", &["run"])
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .custom(|parsed, _raw| {
+                    if !(parsed.macro_rules_contains_tokens(
+                        "format_metric",
+                        &["$", "crate", ":", ":", "render_metric"],
+                    ) || parsed.macro_rules_contains_tokens(
+                        "format_metric",
+                        &["crate", ":", ":", "render_metric"],
+                    )) {
+                        return Err(
+                            "انتهاك نظافة المسارات في التدريب 01: يجب استدعاء `$crate::render_metric` (أو `crate::render_metric`) داخل الماكرو `format_metric!`."
+                                .to_string(),
+                        );
+                    }
+                    if parsed.has_use_path(&["crate", "render_metric"])
+                        || parsed.has_use_path(&["super", "render_metric"])
+                    {
+                        return Err(
+                            "انتهاك نظافة المسارات في التدريب 01: يُمنع استيراد `render_metric` داخل `mod caller`؛ أصلح المسار داخل الماكرو نفسه."
+                                .to_string(),
+                        );
+                    }
+                    if !parsed.has_string_literal("caller_local")
+                        || !parsed.has_string_literal("rps=42")
+                    {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 01: يجب استدعاء `caller::run()` والإبقاء على التحقق من \"caller_local\" و\"rps=42\"."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "02_tt_muncher_order.rs" => DrillContract::new("02_tt_muncher_order.rs")
+                .require_fn_macro_calls("main", &["cron_tasks", "assert_eq"])
+                .custom(|parsed, _raw| {
+                    if !parsed.macro_rules_arm_precedes_catchall(
+                        "cron_tasks",
+                        &["@", "munch"],
+                        &["stringify", "!"],
+                    ) {
+                        return Err(
+                            "انتهاك ترتيب قواعد ملتهم الرموز في التدريب 02: يجب أن تسبق جميع قواعد `@munch` داخل `macro_rules! cron_tasks` القاعدة الشاملة `($($tokens:tt)*)` مع الإبقاء على `stringify!` داخل جسم إحدى قواعد `@munch`."
+                                .to_string(),
+                        );
+                    }
+                    if !parsed.has_string_literal("bootstrap")
+                        || !parsed.has_string_literal("heartbeat")
+                    {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 02: يجب استدعاء `cron_tasks!` والإبقاء على التحقق من \"bootstrap\" و\"heartbeat\" عبر `assert_eq!`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "03_error_source_and_from.rs" => DrillContract::new("03_error_source_and_from.rs")
+                .require_trait_impl_with_type_arg("From", "ParseIntError", "PortError")
+                .require_trait_impl_for("Error", "PortError")
+                .require_trait_impl_for("Display", "PortError")
+                .require_fn_calls("load_port", &["parse"])
+                .require_fn_calls(
+                    "main",
+                    &["load_port", "assert_error_contract", "source", "downcast_ref"],
+                )
+                .require_fn_macro_calls("main", &["assert_eq", "assert"])
+                .custom(|parsed, _raw| {
+                    let load_fn =
+                        parsed.unique_fn_body("03_error_source_and_from.rs", "load_port")?;
+                    if !load_fn.has_try_operator() {
+                        return Err(
+                            "انتهاك التحويل التلقائي في التدريب 03: يجب استخدام `parse()` مع عامل `?` داخل `load_port`."
+                                .to_string(),
+                        );
+                    }
+                    let contract_fn = parsed.unique_fn_body(
+                        "03_error_source_and_from.rs",
+                        "assert_error_contract",
+                    )?;
+                    if !contract_fn.has_type_param_bounds(&["Error", "Send", "Sync"], true) {
+                        return Err(
+                            "انتهاك توقيع التدريب 03: يجب الإبقاء على قيد `Error + Send + Sync + 'static` (بأي ترتيب) في `assert_error_contract`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "04_orphan_rule_newtype.rs" => DrillContract::new("04_orphan_rule_newtype.rs")
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .custom(|parsed, _raw| {
+                    if parsed.has_trait_impl_for("Display", "BTreeSet") {
+                        return Err(
+                            "انتهاك قاعدة اليتيم في التدريب 04: لا يجوز تطبيق `Display` مباشرةً على النوع الأجنبي `BTreeSet`."
+                                .to_string(),
+                        );
+                    }
+                    if !parsed.has_local_newtype_trait_impl("Display", "BTreeSet", "fmt") {
+                        return Err(
+                            "انتهاك قاعدة اليتيم في التدريب 04: يجب تطبيق `fmt::Display` (`fn fmt`) على بنية محلية تغلّف حقل `BTreeSet` وتقرأ `self` داخل `fn fmt`."
+                                .to_string(),
+                        );
+                    }
+                    let main_body =
+                        parsed.unique_fn_body("04_orphan_rule_newtype.rs", "main")?;
+                    if !(main_body.contains_call("to_string")
+                        || main_body.contains_macro_call("format"))
+                        || !parsed.has_string_literal("alpha | beta | gamma")
+                    {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 04: يجب تنسيق النوع المحلي عبر `to_string()` أو `format!` ومطابقته مع \"alpha | beta | gamma\"."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
             "05_visibility_and_cfg_hygiene.rs" => {
-                if !parsed.has_inner_attr("#![deny(private_interfaces)]")
-                    || parsed.has_allow_lint("private_interfaces")
-                {
-                    return Err(
-                        "انتهاك نظافة الرؤية في التدريب 05: يجب الإبقاء على `#![deny(private_interfaces)]` ويُمنع إسكاتها بـ `allow`/`expect(private_interfaces)`."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_field_is_private("RawKey", "0") {
-                    return Err(
-                        "انتهاك التغليف في التدريب 05: يجب أن يظل الحقل الداخلي لـ `RawKey` خاصًا (وليس `pub u64`)."
-                            .to_string(),
-                    );
-                }
-                let issue_fn = parsed.unique_fn_body(file_name, "issue_key")?;
-                let fp_fn = parsed.unique_fn_body(file_name, "fingerprint")?;
-                if !issue_fn.sig_contains_ident("RawKey") || !fp_fn.sig_contains_ident("RawKey") {
-                    return Err(
-                        "انتهاك توقيع التدريب 05: يجب أن تستخدم `issue_key` و`fingerprint` النوع `RawKey`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("issue_key")
-                    || !main_body.contains_call("fingerprint")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 05: يجب استدعاء `vault::issue_key` و`vault::fingerprint` مع الإبقاء على `assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                DrillContract::new("05_visibility_and_cfg_hygiene.rs")
+                    .require_inner_attr("#![deny(private_interfaces)]")
+                    .require_all_fields_private("RawKey", &["0"])
+                    .require_fn_calls("main", &["issue_key", "fingerprint"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        if parsed.has_allow_lint("private_interfaces") {
+                            return Err(
+                                "انتهاك نظافة الرؤية في التدريب 05: يجب الإبقاء على `#![deny(private_interfaces)]` ويُمنع إسكاتها بـ `allow`/`expect(private_interfaces)`."
+                                    .to_string(),
+                            );
+                        }
+                        let issue_fn = parsed.unique_fn_body(
+                            "05_visibility_and_cfg_hygiene.rs",
+                            "issue_key",
+                        )?;
+                        let fp_fn = parsed.unique_fn_body(
+                            "05_visibility_and_cfg_hygiene.rs",
+                            "fingerprint",
+                        )?;
+                        if !issue_fn.sig_contains_ident("RawKey")
+                            || !fp_fn.sig_contains_ident("RawKey")
+                        {
+                            return Err(
+                                "انتهاك توقيع التدريب 05: يجب أن تستخدم `issue_key` و`fingerprint` النوع `RawKey`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
-            _ => {}
+            other => panic!("unexpected drill file name: {other}"),
         }
+    }
 
-        Ok(())
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        drill_contract(file_name).verify(raw_src)
     }
 
     fn assert_drill_harness_self_checks() {
@@ -1056,6 +1044,14 @@ mod tests {
             (
                 "01_macro_path_hygiene.rs",
                 "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = \"$crate::render_metric\"; \"rps=42\".to_string() }; } mod caller { pub fn run() -> String { assert_eq!(\"caller_local\", \"caller_local\"); format_metric!(\"rps\", 42) } } fn main() { assert_eq!(caller::run(), \"rps=42\"); }",
+            ),
+            (
+                "01_macro_path_hygiene.rs",
+                "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = stringify!($crate::render_metric); \"rps=42\".to_string() }; } mod caller { pub fn run() -> String { assert_eq!(\"caller_local\", \"caller_local\"); format_metric!(\"rps\", 42) } } fn main() { assert_eq!(caller::run(), \"rps=42\"); }",
+            ),
+            (
+                "03_error_source_and_from.rs",
+                "struct PortError; impl From<String> for PortError { fn from(_: String) -> Self { Self } } impl Display for PortError { fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult { Ok(()) } } impl Error for PortError {} fn load_port(r: &str) -> Result<u16, PortError> { Ok(r.parse().map_err(|_| String::new())?) } fn assert_error_contract<E: Error + Send + Sync + 'static>(_: &E) {} fn main() { let e = load_port(\"x\").unwrap_err(); assert_error_contract(&e); assert!(e.source().unwrap().downcast_ref::<ParseIntError>().is_some()); assert_eq!(1, 1); }",
             ),
             (
                 "02_tt_muncher_order.rs",
@@ -1148,14 +1144,12 @@ mod tests {
         assert_drill_harness_self_checks();
 
         ex_guard_kit::DrillSuite::new("ex_03", env!("CARGO_MANIFEST_DIR"))
-            .binary_drills(&[
-                "01_macro_path_hygiene.rs",
-                "02_tt_muncher_order.rs",
-                "03_error_source_and_from.rs",
-                "04_orphan_rule_newtype.rs",
-                "05_visibility_and_cfg_hygiene.rs",
-            ])
-            .with_source_guard(verify_drill_source_invariants)
+            .add_binary_contract(drill_contract("01_macro_path_hygiene.rs"))
+            .add_binary_contract(drill_contract("02_tt_muncher_order.rs"))
+            .add_binary_contract(drill_contract("03_error_source_and_from.rs"))
+            .add_binary_contract(drill_contract("04_orphan_rule_newtype.rs"))
+            .add_binary_contract(drill_contract("05_visibility_and_cfg_hygiene.rs"))
+            .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .run();
     }
 }

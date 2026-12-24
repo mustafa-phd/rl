@@ -7,6 +7,9 @@ mod taint;
 mod walker;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PARSE_CALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
 use proc_macro2::TokenStream;
 use quote::ToTokens;
@@ -38,10 +41,9 @@ use walker::{
     any_in_signature, any_in_type, block_has_shared_slice_borrow_in_assert_eq, expr_contains_ident,
 };
 
-/// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` والاحتفاظ بالأسطر الخام.
+/// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]`.
 pub struct ParsedSource {
     file: File,
-    raw_lines: Vec<String>,
     use_aliases: HashMap<String, Vec<String>>,
 }
 
@@ -104,16 +106,18 @@ impl ParsedSource {
     }
 
     fn parse_with_cfg_policy(raw_src: &str, allow_cfg_not_test: bool) -> Result<Self, String> {
+        PARSE_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut file = syn::parse_file(raw_src)
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
         validate_and_strip_cfg_items(&mut file.items, allow_cfg_not_test)?;
         let use_aliases = collect_use_aliases(&file);
-        let raw_lines = raw_src.lines().map(ToString::to_string).collect();
-        Ok(Self {
-            file,
-            raw_lines,
-            use_aliases,
-        })
+        Ok(Self { file, use_aliases })
+    }
+
+    /// يعيد عدد مرات استدعاء `syn::parse_file` التراكمي في هذه العملية (مخصص لاختبارات الانحدار).
+    #[doc(hidden)]
+    pub fn __parse_call_count() -> u64 {
+        PARSE_CALL_COUNT.load(Ordering::Relaxed)
     }
 
     /// يحلّل شيفرة Rust 2024 أو يذعر برسالة واضحة عند فشل التحليل.
@@ -124,11 +128,6 @@ impl ParsedSource {
     /// يعيد مرجعًا إلى عقدة `syn::File` المجرّدة من `#[cfg(test)]`.
     pub fn file(&self) -> &File {
         &self.file
-    }
-
-    /// يعيد الأسطر الخام للمصدر الأصلي.
-    pub fn raw_lines(&self) -> &[String] {
-        &self.raw_lines
     }
 
     /// يستخرج جميع تعريفات `fn <name>` الإنتاجية (سواءً دوال حرة أو أساليب داخل `impl` أو `mod` أو `trait`).
@@ -692,9 +691,19 @@ impl ParsedSource {
     }
 
     /// يتحقق بشكل كليّ من أن جميع تعريفات `trait <trait_name>` الإنتاجية ترث من
-    /// `supertrait_snippet` (مثل `sealed::Sealed` أو `Sized`).
+    /// `supertrait_snippet` (مثل `sealed::Sealed` أو `Sized`) بمطابقة بنيوية على مسار
+    /// `syn::TypeParamBound::Trait` فتقبل `sealed::Sealed` و`self::sealed::Sealed` و`Sealed`
+    /// المستوردة ضمن النطاق، وكذلك `Sized` و`core::marker::Sized` و`std::marker::Sized`.
     pub fn has_trait_with_supertrait(&self, trait_name: &str, supertrait_snippet: &str) -> bool {
-        let expected = strip_ws(supertrait_snippet);
+        let expected_compact = strip_ws(supertrait_snippet);
+        let expected_segs: Vec<&str> = expected_compact
+            .split("::")
+            .filter(|s| !s.is_empty())
+            .collect();
+        let has_in_scope_import = expected_segs.len() >= 2
+            && (self.has_use_path(&expected_segs)
+                || self.has_use_path(&expected_segs[..expected_segs.len() - 1]));
+
         let mut found_any = false;
         let failed = any_in_file(&self.file, |ev| {
             let AstEvent::ItemTrait(node) = ev else {
@@ -704,12 +713,90 @@ impl ParsedSource {
                 return false;
             }
             found_any = true;
-            !node
-                .supertraits
-                .iter()
-                .any(|bound| strip_ws(&bound.to_token_stream().to_string()) == expected)
+            let has_bound = node.supertraits.iter().any(|bound| match bound {
+                syn::TypeParamBound::Trait(tb) => {
+                    let segs: Vec<String> = tb
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
+                    let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+                    // تجاهل البادئة `self::` إن وُجدت
+                    let normalized = seg_refs.strip_prefix(&["self"]).unwrap_or(&seg_refs);
+                    if !expected_segs.is_empty() && normalized.ends_with(&expected_segs) {
+                        return true;
+                    }
+                    // قبول الاستيراد المباشر ضمن النطاق (مثل `use sealed::Sealed; trait X: Sealed`)
+                    if expected_segs.len() >= 2
+                        && normalized.len() == 1
+                        && let Some(&want_leaf) = expected_segs.last()
+                    {
+                        let leaf_matches = tb.path.segments.last().is_some_and(|seg| {
+                            ident_matches_with_aliases(&seg.ident, want_leaf, &self.use_aliases)
+                        });
+                        if leaf_matches && has_in_scope_import {
+                            return true;
+                        }
+                    }
+                    false
+                }
+                other => strip_ws(&other.to_token_stream().to_string()) == expected_compact,
+            });
+            !has_bound
         });
         found_any && !failed
+    }
+
+    /// يتحقق بشكل كليّ من وجود وحدة ختم خاصة تمامًا `mod <mod_name> { pub trait <trait_name> ... }`
+    /// برؤية موروثة (`Visibility::Inherited`؛ يرفض `pub mod` و`pub(crate) mod` و`pub(super) mod`)
+    /// في جميع تعريفات `mod <mod_name>`، وأنها تعرّف سمة عامة `pub trait <trait_name>`.
+    pub fn has_private_mod_with_pub_trait(&self, mod_name: &str, trait_name: &str) -> bool {
+        struct SealedModChecker<'a> {
+            mod_name: &'a str,
+            trait_name: &'a str,
+            found_any: bool,
+            failed: bool,
+        }
+
+        impl<'ast> Visit<'ast> for SealedModChecker<'_> {
+            fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+                if self.failed {
+                    return;
+                }
+                if node.ident == self.mod_name {
+                    self.found_any = true;
+                    if !matches!(node.vis, Visibility::Inherited) {
+                        self.failed = true;
+                        return;
+                    }
+                    let has_pub_trait = node.content.as_ref().is_some_and(|(_, items)| {
+                        items.iter().any(|item| {
+                            matches!(
+                                item,
+                                Item::Trait(tr)
+                                    if tr.ident == self.trait_name
+                                        && matches!(tr.vis, Visibility::Public(_))
+                            )
+                        })
+                    });
+                    if !has_pub_trait {
+                        self.failed = true;
+                        return;
+                    }
+                }
+                syn::visit::visit_item_mod(self, node);
+            }
+        }
+
+        let mut checker = SealedModChecker {
+            mod_name,
+            trait_name,
+            found_any: false,
+            failed: false,
+        };
+        checker.visit_file(&self.file);
+        checker.found_any && !checker.failed
     }
 
     /// يتحقق من وجود `impl <trait_name> for <type_name>` (بما في ذلك الأسماء المستعارة `use ... as Alias`).
@@ -721,6 +808,28 @@ impl ParsedSource {
             node.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
                 trait_path.segments.last().is_some_and(|seg| {
                     ident_matches_with_aliases(&seg.ident, trait_name, &self.use_aliases)
+                })
+            }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
+        })
+    }
+
+    /// يتحقق من وجود تطبيق سمة معمّمة `impl <trait_name><...<type_arg>...> for <type_name>`
+    /// (مثل `impl From<ParseIntError> for PortError` بما في ذلك المسارات المؤهّلة مثل
+    /// `core::convert::From<std::num::ParseIntError>`).
+    pub fn has_trait_impl_with_type_arg(
+        &self,
+        trait_name: &str,
+        type_arg: &str,
+        type_name: &str,
+    ) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemImpl(node) = ev else {
+                return false;
+            };
+            node.trait_.as_ref().is_some_and(|(_, trait_path, _)| {
+                trait_path.segments.last().is_some_and(|seg| {
+                    ident_matches_with_aliases(&seg.ident, trait_name, &self.use_aliases)
+                        && path_args_have_type_root(&seg.arguments, type_arg)
                 })
             }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
         })
@@ -1229,6 +1338,48 @@ impl<'a> FnBody<'a> {
         any_in_signature(sig, |ev| matches!(ev, AstEvent::Ident(id) if id == ident))
     }
 
+    /// يتحقق من وجود قيد `where Self: Sized` (أو `core::marker::Sized` أو `std::marker::Sized`)
+    /// على توقيع الدالة عبر فحص `syn::WhereClause` بنيويًا.
+    pub fn has_where_self_sized(&self) -> bool {
+        let Some(sig) = self.sig else {
+            return false;
+        };
+        let Some(where_clause) = &sig.generics.where_clause else {
+            return false;
+        };
+        where_clause.predicates.iter().any(|pred| {
+            let syn::WherePredicate::Type(pt) = pred else {
+                return false;
+            };
+            let is_self = matches!(
+                unwrap_transparent_type(&pt.bounded_ty),
+                Type::Path(tp) if tp.path.is_ident("Self")
+            );
+            if !is_self {
+                return false;
+            }
+            pt.bounds.iter().any(|bound| {
+                let syn::TypeParamBound::Trait(tb) = bound else {
+                    return false;
+                };
+                if tb.modifier != syn::TraitBoundModifier::None {
+                    return false;
+                }
+                let segs: Vec<String> = tb
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+                matches!(
+                    seg_refs.as_slice(),
+                    ["Sized"] | ["core", "marker", "Sized"] | ["std", "marker", "Sized"]
+                )
+            })
+        })
+    }
+
     /// يتحقق من وجود قيد عالي الرتبة (HRTB) مثل `for<'r> FromRow<'r>` في توقيع الدالة.
     pub fn has_hrtb_trait_bound(&self, trait_name: &str) -> bool {
         self.sig
@@ -1505,6 +1656,31 @@ impl<'a> FnBody<'a> {
         })
     }
 
+    /// يتحقق بشكل مستقل عن اسم المتغيّر من وجود إعادة استعارة متغيّرة صريحة `&mut *<ident>`
+    /// (أو `&mut (*<ident>)`) داخل جسم الدالة.
+    pub fn has_any_mut_reborrow(&self) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprReference(node) = ev else {
+                return false;
+            };
+            if node.mutability.is_none() {
+                return false;
+            }
+            let Expr::Unary(ExprUnary {
+                op: UnOp::Deref(_),
+                expr: inner,
+                ..
+            }) = unwrap_parens_and_groups(&node.expr)
+            else {
+                return false;
+            };
+            matches!(
+                unwrap_parens_and_groups(inner),
+                Expr::Path(ExprPath { path, .. }) if path.get_ident().is_some()
+            )
+        })
+    }
+
     /// يتحقق من وجود ربط محلّي متغيّر `let mut <ident> = ...` داخل جسم الدالة.
     pub fn has_mut_local_binding(&self, ident: &str) -> bool {
         any_in_block(self.block, |ev| {
@@ -1516,27 +1692,143 @@ impl<'a> FnBody<'a> {
     }
 
     /// يتحقق من تفكيك نمط شريحة/مصفوفة متغيرة منفصلة على `&mut <target_ident>` أو `&mut <target_ident>[..]`
-    /// أو `<target_ident>.as_mut_slice()` (عبر `let`, `if let`, أو `match`)
-    /// مع اشتراط عدد `min_bindings` على الأقل من الربطات المسماة غير `_` و`..`.
+    /// أو `<target_ident>.as_mut_slice()`، أو عبر `let [ref mut a, ref mut b, ..] = <target_ident>;`
+    /// (عبر `let`, `if let`, أو `match`) مع اشتراط عدد `min_bindings` على الأقل من الربطات المسماة غير `_` و`..`.
     pub fn has_disjoint_mut_slice_pattern(&self, target_ident: &str, min_bindings: usize) -> bool {
         any_in_block(self.block, |ev| match ev {
             AstEvent::Local(local) => local.init.as_ref().is_some_and(|init| {
-                expr_is_mut_slice_borrow_of(&init.expr, target_ident)
-                    && pat_is_slice_with_named_bindings(&local.pat, min_bindings)
+                (expr_is_mut_slice_borrow_of(&init.expr, target_ident)
+                    && pat_is_slice_with_named_bindings(&local.pat, min_bindings))
+                    || (expr_is_plain_ident(&init.expr, target_ident)
+                        && pat_is_slice_with_ref_mut_bindings(&local.pat, min_bindings))
             }),
             AstEvent::ExprLet(expr_let) => {
-                expr_is_mut_slice_borrow_of(&expr_let.expr, target_ident)
-                    && pat_is_slice_with_named_bindings(&expr_let.pat, min_bindings)
+                (expr_is_mut_slice_borrow_of(&expr_let.expr, target_ident)
+                    && pat_is_slice_with_named_bindings(&expr_let.pat, min_bindings))
+                    || (expr_is_plain_ident(&expr_let.expr, target_ident)
+                        && pat_is_slice_with_ref_mut_bindings(&expr_let.pat, min_bindings))
             }
             AstEvent::ExprMatch(expr_match) => {
-                expr_is_mut_slice_borrow_of(&expr_match.expr, target_ident)
+                (expr_is_mut_slice_borrow_of(&expr_match.expr, target_ident)
                     && expr_match
                         .arms
                         .iter()
-                        .any(|arm| pat_is_slice_with_named_bindings(&arm.pat, min_bindings))
+                        .any(|arm| pat_is_slice_with_named_bindings(&arm.pat, min_bindings)))
+                    || (expr_is_plain_ident(&expr_match.expr, target_ident)
+                        && expr_match
+                            .arms
+                            .iter()
+                            .any(|arm| pat_is_slice_with_ref_mut_bindings(&arm.pat, min_bindings)))
             }
             _ => false,
         })
+    }
+
+    /// يتحقق من وجود استدعاء حقيقي لأحد أساليب تقسيم الشرائح المتغيرة في `split_apis`
+    /// (مثل `split_at_mut`, `get_disjoint_mut`, `chunks_mut`) دون التخلص من ناتجه عبر
+    /// `let _ = ...;` أو `let (_, _) = ...;` أو جملة مهملة بلا ربط.
+    pub fn has_non_wildcard_slice_split(&self, split_apis: &[&str]) -> bool {
+        struct NonWildcardSplitFinder<'a> {
+            split_apis: &'a [&'a str],
+            found: bool,
+        }
+
+        impl NonWildcardSplitFinder<'_> {
+            fn is_split_api(&self, ident: &proc_macro2::Ident) -> bool {
+                self.split_apis.iter().any(|&api| ident == api)
+            }
+
+            fn expr_is_bare_split_call(&self, expr: &Expr) -> bool {
+                match unwrap_parens_and_groups(expr) {
+                    Expr::MethodCall(mc) => self.is_split_api(&mc.method),
+                    Expr::Call(c) => matches!(
+                        unwrap_parens_and_groups(&c.func),
+                        Expr::Path(ep)
+                            if ep
+                                .path
+                                .segments
+                                .last()
+                                .is_some_and(|seg| self.is_split_api(&seg.ident))
+                    ),
+                    _ => false,
+                }
+            }
+        }
+
+        impl<'ast> Visit<'ast> for NonWildcardSplitFinder<'_> {
+            fn visit_stmt(&mut self, node: &'ast syn::Stmt) {
+                if self.found {
+                    return;
+                }
+                match node {
+                    syn::Stmt::Local(local) => {
+                        let mut names = Vec::new();
+                        collect_pat_idents(&local.pat, &mut names);
+                        if !names.iter().any(|n| !n.starts_with('_')) {
+                            // تجاهل الربطات المهملة مثل `let _ = scores.split_at_mut(0);`
+                            return;
+                        }
+                    }
+                    syn::Stmt::Expr(expr, Some(_semi)) if self.expr_is_bare_split_call(expr) => {
+                        return;
+                    }
+                    _ => {}
+                }
+                syn::visit::visit_stmt(self, node);
+            }
+
+            fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+                if self.found {
+                    return;
+                }
+                if self.is_split_api(&node.method) {
+                    self.found = true;
+                    return;
+                }
+                syn::visit::visit_expr_method_call(self, node);
+            }
+
+            fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+                if self.found {
+                    return;
+                }
+                if let Expr::Path(ep) = unwrap_parens_and_groups(&node.func)
+                    && ep
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| self.is_split_api(&seg.ident))
+                {
+                    self.found = true;
+                    return;
+                }
+                syn::visit::visit_expr_call(self, node);
+            }
+
+            fn visit_macro(&mut self, node: &'ast syn::Macro) {
+                if self.found {
+                    return;
+                }
+                for &api in self.split_apis {
+                    let mut counter = CallCounter {
+                        callee: api,
+                        count: 0,
+                    };
+                    counter.visit_macro(node);
+                    if counter.count > 0 {
+                        self.found = true;
+                        return;
+                    }
+                }
+            }
+        }
+
+        let mut finder = NonWildcardSplitFinder {
+            split_apis,
+            found: false,
+        };
+        finder.visit_block(self.block);
+        finder.found
     }
 
     /// يتحقق من وجود سلسلة نصية حرفية تساوي `expected` بالضبط داخل جسم الدالة.
@@ -2801,6 +3093,71 @@ fn pat_is_slice_with_named_bindings(pat: &Pat, min_bindings: usize) -> bool {
             .cases
             .iter()
             .any(|c| pat_is_slice_with_named_bindings(c, min_bindings)),
+        _ => false,
+    }
+}
+
+fn collect_ref_mut_pat_idents(pat: &Pat, out: &mut Vec<String>) {
+    match pat {
+        Pat::Ident(pi) => {
+            if pi.by_ref.is_some() && pi.mutability.is_some() {
+                let s = pi.ident.to_string();
+                if s != "_" && !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+            if let Some((_, sub)) = &pi.subpat {
+                collect_ref_mut_pat_idents(sub, out);
+            }
+        }
+        Pat::Type(pt) => collect_ref_mut_pat_idents(&pt.pat, out),
+        Pat::Reference(pr) => collect_ref_mut_pat_idents(&pr.pat, out),
+        Pat::Paren(pp) => collect_ref_mut_pat_idents(&pp.pat, out),
+        Pat::Tuple(pt) => {
+            for elem in &pt.elems {
+                collect_ref_mut_pat_idents(elem, out);
+            }
+        }
+        Pat::TupleStruct(pts) => {
+            for elem in &pts.elems {
+                collect_ref_mut_pat_idents(elem, out);
+            }
+        }
+        Pat::Struct(ps) => {
+            for field in &ps.fields {
+                collect_ref_mut_pat_idents(&field.pat, out);
+            }
+        }
+        Pat::Slice(ps) => {
+            for elem in &ps.elems {
+                collect_ref_mut_pat_idents(elem, out);
+            }
+        }
+        Pat::Or(po) => {
+            for case in &po.cases {
+                collect_ref_mut_pat_idents(case, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn pat_is_slice_with_ref_mut_bindings(pat: &Pat, min_bindings: usize) -> bool {
+    match pat {
+        Pat::Type(pt) => pat_is_slice_with_ref_mut_bindings(&pt.pat, min_bindings),
+        Pat::Reference(pr) => pat_is_slice_with_ref_mut_bindings(&pr.pat, min_bindings),
+        Pat::Paren(pp) => pat_is_slice_with_ref_mut_bindings(&pp.pat, min_bindings),
+        Pat::Slice(ps) => {
+            let mut named = Vec::new();
+            for elem in &ps.elems {
+                collect_ref_mut_pat_idents(elem, &mut named);
+            }
+            named.len() >= min_bindings
+        }
+        Pat::Or(po) => po
+            .cases
+            .iter()
+            .any(|c| pat_is_slice_with_ref_mut_bindings(c, min_bindings)),
         _ => false,
     }
 }

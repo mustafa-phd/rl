@@ -103,7 +103,7 @@ pub(crate) fn verify_unique_fn_calls(
 #[cfg(test)]
 mod tests {
     use crate::{assert_crate_safety_invariants, verify_unique_fn_calls};
-    use ex_guard_kit::{DrillSuite, ParsedSource, check_safety_comments_for_unsafe_blocks};
+    use ex_guard_kit::{DrillSuite, ParsedSource};
 
     const DRILL01_DRIVER_SRC: &str = r#"
 use core::fmt::Write;
@@ -168,231 +168,185 @@ fn main() {
         }
     }
 
-    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let parsed = ParsedSource::parse(raw_src)?;
+    fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
+        use ex_guard_kit::DrillContract;
 
         match file_name {
-            "01_nostd_core_not_std.rs" => {
-                if !parsed.has_inner_attr("#![no_std]") {
-                    return Err(
-                        "انتهاك ثابت `#![no_std]`: يجب الإبقاء على `#![no_std]` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                if !parsed.contains_use_or_path_prefix(&["core", "fmt"]) {
-                    return Err(
-                        "انتهاك اعتماد `core`: يجب استخدام `core::fmt` بدل `std::fmt` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_trait_impl_for("Write", "TinyLog") {
-                    return Err(
-                        "انتهاك بنية التدريب: يجب الإبقاء على `impl Write for TinyLog` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                let fmt_fn = parsed.unique_fn_body(file_name, "format_boot_tag")?;
-                let sig = fmt_fn.sig_compact();
-                let sig_ok = fmt_fn.is_pub()
-                    && matches!(
-                        sig.as_str(),
-                        "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->fmt::Result"
-                            | "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->core::fmt::Result"
-                    );
-                if !sig_ok {
-                    return Err(
-                        "انتهاك توقيع الدالة: يجب الإبقاء على `pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result` (أو `core::fmt::Result`)."
-                            .to_string(),
-                    );
-                }
-            }
-            "02_rust2024_unsafe_attr.rs" => {
-                let xdp_fn = parsed.unique_fn_body(file_name, "xdp_status_code")?;
-                if !xdp_fn.has_unsafe_attr("no_mangle", None) {
-                    return Err(
-                        "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(no_mangle)]` مباشرةً فوق `xdp_status_code` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if !xdp_fn.has_unsafe_attr("link_section", Some(".text")) {
-                    return Err(
-                        "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(link_section = \".text\")]` مباشرةً فوق `xdp_status_code` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if !xdp_fn.is_pub() || !xdp_fn.has_extern_abi("C") {
-                    return Err(
-                        "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn xdp_status_code` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-            }
-            "03_unsafe_op_in_unsafe_fn_mmio.rs" => {
-                for forbidden_lint in [
-                    "unsafe_op_in_unsafe_fn",
-                    "warnings",
-                    "rust_2024_compatibility",
-                ] {
-                    if parsed.has_allow_lint(forbidden_lint) {
-                        return Err(format!(
-                            "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `{forbidden_lint}` عبر `allow`/`expect`؛ غلّف العمليات غير الآمنة بكتل `unsafe {{ ... }}`."
-                        ));
+            "01_nostd_core_not_std.rs" => DrillContract::new("01_nostd_core_not_std.rs")
+                .require_no_std()
+                .require_trait_impl_for("Write", "TinyLog")
+                .custom(|parsed, _raw| {
+                    if !parsed.contains_use_or_path_prefix(&["core", "fmt"]) {
+                        return Err(
+                            "انتهاك اعتماد `core`: يجب استخدام `core::fmt` بدل `std::fmt` في التدريب 01."
+                                .to_string(),
+                        );
                     }
-                }
-                if parsed.contains_ident("unsafe_op_in_unsafe_fn") {
-                    return Err(
-                        "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف العمليات غير الآمنة بكتل `unsafe { ... }`."
-                            .to_string(),
-                    );
-                }
-                let read_body = parsed.unique_fn_body(file_name, "mmio_read_u32")?;
-                if !read_body.is_unsafe_fn() {
-                    return Err(
-                        "انتهاك توقيع الدالة: يجب الإبقاء على `unsafe fn mmio_read_u32` في التدريب 03."
-                            .to_string(),
-                    );
-                }
-                if !read_body.has_unsafe_block() {
-                    return Err(
-                        "انتهاك `unsafe_op_in_unsafe_fn`: يجب تغليف `read_volatile` داخل كتلة `unsafe { ... }` صريحة في `mmio_read_u32`."
-                            .to_string(),
-                    );
-                }
-                verify_unique_fn_calls(
-                    &parsed,
-                    file_name,
-                    "mmio_read_u32",
-                    &[(
-                        "read_volatile",
-                        "انتهاك الوصول المتطاير: يجب أن تستدعي `mmio_read_u32` الدالة `read_volatile(...)`.",
-                    )],
-                )?;
-                let write_body = parsed.unique_fn_body(file_name, "mmio_write_u32")?;
-                if !write_body.is_unsafe_fn() {
-                    return Err(
-                        "انتهاك توقيع الدالة: يجب الإبقاء على `unsafe fn mmio_write_u32` في التدريب 03."
-                            .to_string(),
-                    );
-                }
-                if !write_body.has_unsafe_block() {
-                    return Err(
-                        "انتهاك `unsafe_op_in_unsafe_fn`: يجب تغليف `write_volatile` داخل كتلة `unsafe { ... }` صريحة في `mmio_write_u32`."
-                            .to_string(),
-                    );
-                }
-                verify_unique_fn_calls(
-                    &parsed,
-                    file_name,
-                    "mmio_write_u32",
-                    &[(
-                        "write_volatile",
-                        "انتهاك الوصول المتطاير: يجب أن تستدعي `mmio_write_u32` الدالة `write_volatile(...)`.",
-                    )],
-                )?;
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("mmio_read_u32")
-                    || !main_body.contains_call("mmio_write_u32")
-                    || !main_body.has_raw_ref_mut()
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالتين `mmio_read_u32` و`mmio_write_u32` مع `&raw mut` وتأكيدات `assert_eq!` في التدريب 03."
-                            .to_string(),
-                    );
-                }
-                check_safety_comments_for_unsafe_blocks(raw_src)?;
+                    let fmt_fn =
+                        parsed.unique_fn_body("01_nostd_core_not_std.rs", "format_boot_tag")?;
+                    let sig = fmt_fn.sig_compact();
+                    let sig_ok = fmt_fn.is_pub()
+                        && matches!(
+                            sig.as_str(),
+                            "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->fmt::Result"
+                                | "fnformat_boot_tag(out:&mutTinyLog,cpu_id:u8)->core::fmt::Result"
+                        );
+                    if !sig_ok {
+                        return Err(
+                            "انتهاك توقيع الدالة: يجب الإبقاء على `pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result` (أو `core::fmt::Result`)."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "02_rust2024_unsafe_attr.rs" => DrillContract::new("02_rust2024_unsafe_attr.rs")
+                .require_unique_fn("xdp_status_code")
+                .custom(|parsed, _raw| {
+                    let xdp_fn =
+                        parsed.unique_fn_body("02_rust2024_unsafe_attr.rs", "xdp_status_code")?;
+                    if !xdp_fn.has_unsafe_attr("no_mangle", None) {
+                        return Err(
+                            "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(no_mangle)]` مباشرةً فوق `xdp_status_code` في التدريب 02."
+                                .to_string(),
+                        );
+                    }
+                    if !xdp_fn.has_unsafe_attr("link_section", Some(".text")) {
+                        return Err(
+                            "انتهاك سمة Rust 2024: يجب وضع `#[unsafe(link_section = \".text\")]` مباشرةً فوق `xdp_status_code` في التدريب 02."
+                                .to_string(),
+                        );
+                    }
+                    if !xdp_fn.is_pub() || !xdp_fn.has_extern_abi("C") {
+                        return Err(
+                            "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn xdp_status_code` في التدريب 02."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "03_unsafe_op_in_unsafe_fn_mmio.rs" => {
+                DrillContract::new("03_unsafe_op_in_unsafe_fn_mmio.rs")
+                    .require_unsafe_fn("mmio_read_u32")
+                    .require_call_in_unsafe_block("mmio_read_u32", "read_volatile")
+                    .require_unsafe_fn("mmio_write_u32")
+                    .require_call_in_unsafe_block("mmio_write_u32", "write_volatile")
+                    .require_fn_calls("main", &["mmio_read_u32", "mmio_write_u32"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .require_unsafe_safety_comments()
+                    .custom(|parsed, _raw| {
+                        for forbidden_lint in [
+                            "unsafe_op_in_unsafe_fn",
+                            "warnings",
+                            "rust_2024_compatibility",
+                        ] {
+                            if parsed.has_allow_lint(forbidden_lint) {
+                                return Err(format!(
+                                    "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `{forbidden_lint}` عبر `allow`/`expect`؛ غلّف العمليات غير الآمنة بكتل `unsafe {{ ... }}`."
+                                ));
+                            }
+                        }
+                        if parsed.contains_ident("unsafe_op_in_unsafe_fn") {
+                            return Err(
+                                "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف العمليات غير الآمنة بكتل `unsafe { ... }`."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("03_unsafe_op_in_unsafe_fn_mmio.rs", "main")?;
+                        if !main_body.has_raw_ref_mut() {
+                            return Err(
+                                "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالتين `mmio_read_u32` و`mmio_write_u32` مع `&raw mut` وتأكيدات `assert_eq!` في التدريب 03."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "04_sealed_sandbox_typestate.rs" => {
-                if !parsed.has_pub_sealed_unit_struct("Unverified") {
-                    return Err(
-                        "انتهاك ثابت الإغلاق: يجب الإبقاء على `pub struct Unverified(());` بحقل خاص في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_pub_sealed_unit_struct("Sandboxed") {
-                    return Err(
-                        "انتهاك ثابت الإغلاق: يجب الإبقاء على `pub struct Sandboxed(());` بحقل خاص في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_all_fields_private("WorkerContext", &["worker_id", "_state"]) {
-                    return Err(
-                        "انتهاك التغليف: يجب أن تبقى جميع حقول `WorkerContext` (بما فيها `worker_id` و`_state`) خاصة تمامًا برؤية موروثة دون `pub` أو `pub(crate)` أو `pub(in ...)` في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                let apply_body = parsed.unique_fn_body(file_name, "apply_sandbox")?;
-                if !apply_body.has_attr_ident("must_use") {
-                    return Err(
-                        "انتهاك سمة الانتقال: يجب الإبقاء على `#[must_use]` فوق `apply_sandbox` في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                if apply_body.sig_compact() != "fnapply_sandbox(self)->WorkerContext<Sandboxed>" {
-                    return Err(
-                        "انتهاك انتقال الحالة: يجب الإبقاء على `fn apply_sandbox(self) -> WorkerContext<Sandboxed>`."
-                            .to_string(),
-                    );
-                }
-                let worker_body = parsed.unique_fn_body(file_name, "run_isolated_worker")?;
-                if worker_body.sig_compact()
-                    != "fnrun_isolated_worker(ctx:&WorkerContext<Sandboxed>)->u16"
-                {
-                    return Err(
-                        "انتهاك توقيع العزل: يجب الإبقاء على `fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("new")
-                    || !main_body.contains_call("apply_sandbox")
-                    || !main_body.contains_call("run_isolated_worker")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك المسار الشرعي: يجب بناء السياق عبر `WorkerContext::new` وتمريره عبر `apply_sandbox` قبل `run_isolated_worker` مع الإبقاء على `assert_eq!` في التدريب 04."
-                            .to_string(),
-                    );
-                }
+                DrillContract::new("04_sealed_sandbox_typestate.rs")
+                    .sealed_typestate(
+                        &["Unverified", "Sandboxed"],
+                        Some(("SandboxState", "sealed::Sealed")),
+                        "WorkerContext",
+                        &["worker_id", "_state"],
+                        true,
+                    )
+                    .require_fn_calls("main", &["new", "apply_sandbox", "run_isolated_worker"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        let apply_body = parsed
+                            .unique_fn_body("04_sealed_sandbox_typestate.rs", "apply_sandbox")?;
+                        if !apply_body.has_attr_ident("must_use") {
+                            return Err(
+                                "انتهاك سمة الانتقال: يجب الإبقاء على `#[must_use]` فوق `apply_sandbox` في التدريب 04."
+                                    .to_string(),
+                            );
+                        }
+                        if apply_body.sig_compact()
+                            != "fnapply_sandbox(self)->WorkerContext<Sandboxed>"
+                        {
+                            return Err(
+                                "انتهاك انتقال الحالة: يجب الإبقاء على `fn apply_sandbox(self) -> WorkerContext<Sandboxed>`."
+                                    .to_string(),
+                            );
+                        }
+                        let worker_body = parsed.unique_fn_body(
+                            "04_sealed_sandbox_typestate.rs",
+                            "run_isolated_worker",
+                        )?;
+                        if worker_body.sig_compact()
+                            != "fnrun_isolated_worker(ctx:&WorkerContext<Sandboxed>)->u16"
+                        {
+                            return Err(
+                                "انتهاك توقيع العزل: يجب الإبقاء على `fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "05_xdp_slice_lifetime_escape.rs" => {
-                if parsed.contains_path(&["Box", "leak"])
-                    || parsed.contains_path(&["Vec", "leak"])
-                    || parsed.contains_call("leak")
-                {
-                    return Err(
-                        "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `leak` (`Box::leak` أو `Vec::leak` أو `.leak()`) في التدريب 05."
-                            .to_string(),
-                    );
-                }
-                if parsed.has_static_or_static_lifetime() {
-                    return Err(
-                        "انتهاك عمر الشريحة: يُمنع الهروب عبر `static` أو `'static` في التدريب 05؛ استعِر مباشرةً من `pkt`."
-                            .to_string(),
-                    );
-                }
-                let extract_fn = parsed.unique_fn_body(file_name, "extract_l3_header")?;
-                if !is_borrowed_u8_slice_sig(&extract_fn.sig_compact()) {
-                    return Err(
-                        "انتهاك توقيع الصفرية في النسخ: يجب أن تعيد `extract_l3_header` شريحة مستعارة `Option<&[u8]>` (أو `Option<&'a [u8]>`) من `pkt: &[u8]`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("extract_l3_header")
-                    || main_body.count_calls("as_ptr") < 2
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات الصفرية في النسخ: يجب أن يستدعي `main` الدالة `extract_l3_header` ويقارن هوية المؤشر عبر `.as_ptr()` مرتين على الأقل داخل `assert_eq!` في التدريب 05."
-                            .to_string(),
-                    );
-                }
+                DrillContract::new("05_xdp_slice_lifetime_escape.rs")
+                    .forbid_call("leak")
+                    .forbid_static_or_static_lifetime()
+                    .require_fn_calls("main", &["extract_l3_header"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        if parsed.contains_path(&["Box", "leak"])
+                            || parsed.contains_path(&["Vec", "leak"])
+                        {
+                            return Err(
+                                "انتهاك الصفرية في النسخ: يُمنع تسريب الذاكرة عبر `leak` (`Box::leak` أو `Vec::leak` أو `.leak()`) في التدريب 05."
+                                    .to_string(),
+                            );
+                        }
+                        let extract_fn = parsed.unique_fn_body(
+                            "05_xdp_slice_lifetime_escape.rs",
+                            "extract_l3_header",
+                        )?;
+                        if !is_borrowed_u8_slice_sig(&extract_fn.sig_compact()) {
+                            return Err(
+                                "انتهاك توقيع الصفرية في النسخ: يجب أن تعيد `extract_l3_header` شريحة مستعارة `Option<&[u8]>` (أو `Option<&'a [u8]>`) من `pkt: &[u8]`."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("05_xdp_slice_lifetime_escape.rs", "main")?;
+                        if main_body.count_calls("as_ptr") < 2 {
+                            return Err(
+                                "انتهاك تأكيدات الصفرية في النسخ: يجب أن يستدعي `main` الدالة `extract_l3_header` ويقارن هوية المؤشر عبر `.as_ptr()` مرتين على الأقل داخل `assert_eq!` في التدريب 05."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
-            _ => {}
+            other => panic!("unexpected drill file name: {other}"),
         }
+    }
 
-        Ok(())
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        drill_contract(file_name).verify(raw_src)
     }
 
     /// اختبارات ذاتية لقناع التعليقات والقيم النصية وحراس التدريبات ومقاومة جميع مسارات التحايل.
@@ -825,13 +779,71 @@ pub extern "C" fn xdp_status_code(allow: bool) -> u32 {
                 .is_ok()
         );
 
+        // رفض كتلة `unsafe {}` الوهمية خارج الاستدعاء المتطاير في التدريب 03
+        drill_contract("03_unsafe_op_in_unsafe_fn_mmio.rs").assert_rejects_bypasses(&[
+            (
+                "decoy unsafe block in mmio_read_u32",
+                r#"
+unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: decoy
+    unsafe {}
+    core::ptr::read_volatile(addr)
+}
+unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) }
+}
+fn main() {
+    let mut reg = stub_reg();
+    let ptr = &raw mut reg;
+    // SAFETY: local aligned variable
+    unsafe {
+        let before = mmio_read_u32(ptr);
+        mmio_write_u32(ptr, before | 4);
+        assert_eq!(mmio_read_u32(ptr), STUB_EXPECTED);
+    }
+}
+"#,
+            ),
+            (
+                "decoy unsafe block in mmio_write_u32",
+                r#"
+unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    unsafe { core::ptr::read_volatile(addr) }
+}
+unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: decoy
+    unsafe {}
+    core::ptr::write_volatile(addr, val)
+}
+fn main() {
+    let mut reg = stub_reg();
+    let ptr = &raw mut reg;
+    // SAFETY: local aligned variable
+    unsafe {
+        let before = mmio_read_u32(ptr);
+        mmio_write_u32(ptr, before | 4);
+        assert_eq!(mmio_read_u32(ptr), STUB_EXPECTED);
+    }
+}
+"#,
+            ),
+        ]);
+
         // التدريب 04: قبول `#[must_use = "..."]` داخل `mod sandbox` ورفض التزوير وغياب `apply_sandbox` والبنية الوهمية
         let drill04_sandbox_fragment = r#"
 mod sandbox {
     use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SandboxState: sealed::Sealed {}
     pub struct Unverified(());
     pub struct Sandboxed(());
-    pub struct WorkerContext<S> {
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Sandboxed {}
+    impl SandboxState for Unverified {}
+    impl SandboxState for Sandboxed {}
+    pub struct WorkerContext<S: SandboxState> {
         worker_id: u16,
         _state: PhantomData<fn() -> S>,
     }
@@ -858,6 +870,71 @@ fn main() {
             .is_ok(),
             "يجب قبول التدريب 04 مع `#[must_use = \"...\"]` والتغليف الصحيح"
         );
+
+        drill_contract("04_sealed_sandbox_typestate.rs").assert_rejects_bypasses(&[
+            (
+                "public mod sealed",
+                &drill04_sandbox_fragment.replace("mod sealed {", "pub mod sealed {"),
+            ),
+            (
+                "missing mod sealed",
+                r#"
+mod sandbox {
+    use core::marker::PhantomData;
+    pub trait SandboxState {}
+    pub struct Unverified(());
+    pub struct Sandboxed(());
+    pub struct WorkerContext<S: SandboxState> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+    impl WorkerContext<Unverified> {
+        pub fn new(worker_id: u16) -> Self { Self { worker_id, _state: PhantomData } }
+        #[must_use]
+        pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
+            WorkerContext { worker_id: self.worker_id, _state: PhantomData }
+        }
+    }
+    pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { ctx.worker_id }
+}
+use sandbox::{WorkerContext, run_isolated_worker};
+fn main() {
+    let ctx = WorkerContext::new(STUB_ID).apply_sandbox();
+    assert_eq!(run_isolated_worker(&ctx), STUB_ID);
+}
+"#,
+            ),
+            (
+                "flattened mod sandbox",
+                r#"
+use core::marker::PhantomData;
+mod sealed { pub trait Sealed {} }
+pub trait SandboxState: sealed::Sealed {}
+pub struct Unverified(());
+pub struct Sandboxed(());
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for Sandboxed {}
+impl SandboxState for Unverified {}
+impl SandboxState for Sandboxed {}
+pub struct WorkerContext<S: SandboxState> {
+    worker_id: u16,
+    _state: PhantomData<fn() -> S>,
+}
+impl WorkerContext<Unverified> {
+    pub fn new(worker_id: u16) -> Self { Self { worker_id, _state: PhantomData } }
+    #[must_use]
+    pub fn apply_sandbox(self) -> WorkerContext<Sandboxed> {
+        WorkerContext { worker_id: self.worker_id, _state: PhantomData }
+    }
+}
+pub fn run_isolated_worker(ctx: &WorkerContext<Sandboxed>) -> u16 { ctx.worker_id }
+fn main() {
+    let ctx = WorkerContext::new(STUB_ID).apply_sandbox();
+    assert_eq!(run_isolated_worker(&ctx), STUB_ID);
+}
+"#,
+            ),
+        ]);
 
         let drill04_duplicate_decoy = r#"
 mod sandbox {
@@ -1117,13 +1194,11 @@ fn main() {
                 true,
                 DRILL01_DRIVER_SRC,
             )
-            .binary_drills(&[
-                "02_rust2024_unsafe_attr.rs",
-                "03_unsafe_op_in_unsafe_fn_mmio.rs",
-                "04_sealed_sandbox_typestate.rs",
-                "05_xdp_slice_lifetime_escape.rs",
-            ])
-            .with_source_guard(verify_drill_source_invariants)
+            .with_contract(drill_contract("01_nostd_core_not_std.rs"))
+            .add_binary_contract(drill_contract("02_rust2024_unsafe_attr.rs"))
+            .add_binary_contract(drill_contract("03_unsafe_op_in_unsafe_fn_mmio.rs"))
+            .add_binary_contract(drill_contract("04_sealed_sandbox_typestate.rs"))
+            .add_binary_contract(drill_contract("05_xdp_slice_lifetime_escape.rs"))
             .run();
     }
 }

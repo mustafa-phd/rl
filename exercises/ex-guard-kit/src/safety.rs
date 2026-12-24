@@ -112,6 +112,15 @@ struct LexSpan {
 /// ```
 pub fn check_safety_comments_for_unsafe_blocks(raw_src: &str) -> Result<(), String> {
     let parsed = ParsedSource::parse(raw_src)?;
+    check_safety_comments_for_parsed(raw_src, &parsed)
+}
+
+/// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` اعتمادًا على شجرة [`ParsedSource`]
+/// المحلَّلة مسبقًا دون إعادة استدعاء `syn::parse_file`.
+pub fn check_safety_comments_for_parsed(
+    raw_src: &str,
+    parsed: &ParsedSource,
+) -> Result<(), String> {
     let mut collector = UnsafeBlockCollector {
         starts: Vec::new(),
         macro_depth: 0,

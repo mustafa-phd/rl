@@ -8,6 +8,30 @@ use syn::parse::{Parse, Parser};
 use syn::punctuated::Punctuated;
 use syn::{Block, Expr, File, Stmt, Token};
 
+/// قائمة الماكروات المدمجة غير المنفِّذة التي تحوّل وسائطها إلى نصوص أو ثوابت وقت الترجمة
+/// دون تنفيذ أي استدعاءات داخلها (`stringify!`, `concat!`, `env!`, ...).
+pub(super) const NON_EXECUTING_BUILTIN_MACROS: &[&str] = &[
+    "stringify",
+    "concat",
+    "env",
+    "option_env",
+    "include_str",
+    "include_bytes",
+    "module_path",
+    "file",
+    "line",
+    "column",
+];
+
+/// يعيد `true` إذا كان مسار الماكرو ينتهي بأحد الماكروات المدمجة غير المنفِّذة.
+pub(super) fn is_non_executing_builtin_macro(path: &syn::Path) -> bool {
+    path.segments.last().is_some_and(|seg| {
+        NON_EXECUTING_BUILTIN_MACROS
+            .iter()
+            .any(|&name| seg.ident == name)
+    })
+}
+
 /// الحد الأقصى الثابت لعمق النزول العودي داخل رموز الماكرو لمنع تجاوز المكدس في الماكروات المخصّصة.
 pub(crate) const MAX_MACRO_RECURSION_DEPTH: usize = 16;
 
@@ -217,8 +241,20 @@ pub(super) fn token_stream_contains_sequence(tokens: &TokenStream, expected: &[&
             }
         }
     }
-    for tt in &trees {
+    for (idx, tt) in trees.iter().enumerate() {
         if let TokenTree::Group(group) = tt {
+            let is_non_exec_macro_arg = idx >= 2
+                && matches!(&trees[idx - 1], TokenTree::Punct(p) if p.as_char() == '!')
+                && matches!(
+                    &trees[idx - 2],
+                    TokenTree::Ident(id)
+                        if NON_EXECUTING_BUILTIN_MACROS
+                            .iter()
+                            .any(|&name| id == name)
+                );
+            if is_non_exec_macro_arg {
+                continue;
+            }
             let inner = group.stream();
             if token_stream_contains_sequence(&inner, expected) {
                 return true;

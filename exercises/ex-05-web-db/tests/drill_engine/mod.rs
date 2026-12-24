@@ -2,190 +2,190 @@
 //!
 //! مفصول عن `src/lib.rs` وخالٍ تمامًا من أي حلول مرجعية للتدريبات.
 
-use ex_guard_kit::ParsedSource;
+use ex_guard_kit::{DrillContract, ParsedSource};
+
+/// يبني عقد التحقق التصريحي لملف تدريب معيّن من المستوى 5.
+pub fn drill_contract(file_name: &str) -> DrillContract {
+    match file_name {
+        "01_sealed_auth_typestate.rs" => DrillContract::new("01_sealed_auth_typestate.rs")
+            .sealed_typestate(
+                &["Unverified", "Verified"],
+                Some(("TokenState", "sealed::Sealed")),
+                "AuthToken",
+                &["subject", "jti", "_state"],
+                true,
+            )
+            .custom(|parsed, _raw| {
+                let handler =
+                    parsed.unique_fn_body("01_sealed_auth_typestate.rs", "protected_billing_handler")?;
+                if !handler.sig_contains_ident("AuthToken")
+                    || !handler.sig_contains_ident("Verified")
+                {
+                    return Err(
+                        "انتهاك توقيع التدريب 01: يجب أن يشترط `protected_billing_handler` رمز `AuthToken<...Verified>`."
+                            .to_string(),
+                    );
+                }
+                if parsed.fn_body("authorize_and_bill").is_some() {
+                    let entry = parsed
+                        .unique_fn_body("01_sealed_auth_typestate.rs", "authorize_and_bill")?;
+                    if !entry.sig_contains_ident("AuthToken")
+                        || !entry.sig_contains_ident("Unverified")
+                    {
+                        return Err(
+                            "انتهاك توقيع التدريب 01: يجب أن تستقبل `authorize_and_bill` رمز `AuthToken<...Unverified>`."
+                                .to_string(),
+                        );
+                    }
+                    if !entry.contains_call("protected_billing_handler")
+                        || !entry.contains_call("verify")
+                    {
+                        return Err(
+                            "انتهاك مسار التحقق في التدريب 01: يجب تمرير الرمز داخل `authorize_and_bill` عبر `.verify(...)` ثم `protected_billing_handler(...)`."
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    let main_body =
+                        parsed.unique_fn_body("01_sealed_auth_typestate.rs", "main")?;
+                    if !main_body.contains_call("protected_billing_handler")
+                        || !main_body.contains_call("verify")
+                        || !main_body.contains_macro_call("assert_eq")
+                    {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 01: يجب تمرير الرمز عبر `.verify(...)` ثم `protected_billing_handler(...)` مع الإبقاء على `assert_eq!`."
+                                .to_string(),
+                        );
+                    }
+                }
+                Ok(())
+            }),
+        "02_send_sync_app_state.rs" => DrillContract::new("02_send_sync_app_state.rs")
+            .custom(|parsed, _raw| {
+                if !parsed.contains_ident("AppState") || !parsed.contains_ident("in_flight") {
+                    return Err(
+                        "انتهاك بنية التدريب 02: يجب الإبقاء على هيكل `AppState` وحقله `in_flight`."
+                            .to_string(),
+                    );
+                }
+                if !parsed.struct_field_type_contains_any_ident(
+                    "AppState",
+                    "in_flight",
+                    &["AtomicUsize", "Mutex", "RwLock"],
+                ) {
+                    return Err(
+                        "انتهاك التعديل الداخلي الآمن في التدريب 02: يجب استخدام نوع تعديل داخلي آمن بين الخيوط (`AtomicUsize` أو `Mutex` أو `RwLock`) للحقل `AppState::in_flight` بدل `usize` العادي."
+                            .to_string(),
+                    );
+                }
+                let mount =
+                    parsed.unique_fn_body("02_send_sync_app_state.rs", "mount_shared_state")?;
+                if !mount.has_type_param_bounds(&["Send", "Sync"], true) {
+                    return Err(
+                        "انتهاك توقيع التدريب 02: يجب الإبقاء على قيد `Send + Sync + 'static` (بأي ترتيب) في `mount_shared_state`."
+                            .to_string(),
+                    );
+                }
+                if let Some(increment) = parsed.method_body("AppState", "increment") {
+                    let builder = parsed
+                        .unique_fn_body("02_send_sync_app_state.rs", "build_mounted_state")?;
+                    if !builder.contains_call("mount_shared_state") {
+                        return Err(
+                            "انتهاك بنية التدريب 02: يجب أن تستدعي `build_mounted_state` الدالة `mount_shared_state(...)`."
+                                .to_string(),
+                        );
+                    }
+                    let has_interior_mut_op = increment.contains_call("fetch_add")
+                        || increment.contains_call("fetch_update")
+                        || increment.contains_call("store")
+                        || increment.contains_call("lock")
+                        || increment.contains_call("write");
+                    if !has_interior_mut_op {
+                        return Err(
+                            "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `self.in_flight` داخل `AppState::increment` عبر واجهة التعديل الداخلي (`fetch_add`/`fetch_update`/`store`/`lock`/`write`)."
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    let main_body =
+                        parsed.unique_fn_body("02_send_sync_app_state.rs", "main")?;
+                    if main_body.has_mut_local_binding("state") {
+                        return Err(
+                            "انتهاك ثابت التدريب 02: يُمنع التحايل عبر `let mut state`؛ يجب تعديل `in_flight` بالتعديل الداخلي الآمن عبر مرجع مشترك غير متغيّر."
+                                .to_string(),
+                        );
+                    }
+                    let has_interior_mut_op = main_body.contains_call("fetch_add")
+                        || main_body.contains_call("fetch_update")
+                        || main_body.contains_call("store")
+                        || main_body.contains_call("lock")
+                        || main_body.contains_call("write");
+                    if !has_interior_mut_op {
+                        return Err(
+                            "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `state.in_flight` عبر واجهة التعديل الداخلي (`fetch_add`/`store`/`lock`/`write`)."
+                                .to_string(),
+                        );
+                    }
+                    if !main_body.contains_call("mount_shared_state")
+                        || !main_body.contains_macro_call("assert_eq")
+                    {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 02: يجب استدعاء `mount_shared_state(...)` والإبقاء على `assert_eq!` داخل `main`."
+                                .to_string(),
+                        );
+                    }
+                }
+                Ok(())
+            }),
+        "03_oneshot_idempotency_lease.rs" => DrillContract::new("03_oneshot_idempotency_lease.rs")
+            .require_param_owned_type("complete", "IdempotencyLease")
+            .require_param_owned_type("abort", "IdempotencyLease")
+            .require_fn_calls("process_payment", &["begin", "complete", "abort"])
+            .custom(|parsed, _raw| {
+                if parsed.contains_ident("Copy")
+                    || parsed.contains_ident("Clone")
+                    || parsed.type_implements_or_derives("IdempotencyLease", "Copy")
+                    || parsed.type_implements_or_derives("IdempotencyLease", "Clone")
+                {
+                    return Err(
+                        "انتهاك ثابت التدريب 03: يُمنع إضافة `Copy` أو `Clone` إلى `IdempotencyLease`."
+                            .to_string(),
+                    );
+                }
+                Ok(())
+            }),
+        "04_hrtb_from_row_lifetime.rs" => DrillContract::new("04_hrtb_from_row_lifetime.rs")
+            .require_trait_supertrait("FromRow", "Sized")
+            .custom(|parsed, _raw| {
+                if !parsed.contains_ident("UserRow") {
+                    return Err(
+                        "انتهاك بنية التدريب 04: يجب الإبقاء على `trait FromRow<'r>: Sized` وهيكل `UserRow`."
+                            .to_string(),
+                    );
+                }
+                let fetch = parsed.unique_fn_body("04_hrtb_from_row_lifetime.rs", "fetch_one")?;
+                if !fetch.has_hrtb_trait_bound("FromRow") {
+                    return Err(
+                        "انتهاك ثابت HRTB في التدريب 04: يجب استخدام قيد عالي الرتبة `for<'r> FromRow<'r>` في توقيع `fetch_one`."
+                            .to_string(),
+                    );
+                }
+                if !fetch.contains_associated_call("T", "from_row") {
+                    return Err(
+                        "انتهاك ثابت التدريب 04: يجب الإبقاء على استدعاء `T::from_row(...)` أو `<T as FromRow>::from_row(...)` داخل `fetch_one`."
+                            .to_string(),
+                    );
+                }
+                Ok(())
+            }),
+        other => panic!("unexpected drill file name: {other}"),
+    }
+}
 
 /// يتحقق من الثوابت البنيوية لملفات تدريبات المستوى 5 (كمكتبات مرتبطة بسائق خارجي)
 /// لمنع التحايل على أخطاء المترجم.
 pub fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-    let parsed = ParsedSource::parse(raw_src)?;
-
-    match file_name {
-        "01_sealed_auth_typestate.rs" => {
-            if !parsed.has_pub_sealed_unit_struct("Unverified")
-                || !parsed.has_pub_sealed_unit_struct("Verified")
-                || !parsed.has_trait_with_supertrait("TokenState", "sealed::Sealed")
-            {
-                return Err(
-                    "انتهاك ثابت الإغلاق في التدريب 01: يجب أن تبقى `pub struct Unverified(());` و`pub struct Verified(());` و`pub trait TokenState: sealed::Sealed` سليمة."
-                        .to_string(),
-                );
-            }
-            if !parsed.struct_all_fields_private("AuthToken", &["subject", "jti", "_state"])
-                || !parsed.struct_is_encapsulated_in_mod("AuthToken")
-            {
-                return Err(
-                    "انتهاك التغليف في التدريب 01: يجب أن تبقى جميع حقول `AuthToken` (`subject`, `jti`, `_state`) خاصة تمامًا ومعزولة داخل وحدة `auth_gate`."
-                        .to_string(),
-                );
-            }
-            let handler = parsed.unique_fn_body(file_name, "protected_billing_handler")?;
-            if !handler.sig_contains_ident("AuthToken") || !handler.sig_contains_ident("Verified") {
-                return Err(
-                    "انتهاك توقيع التدريب 01: يجب أن يشترط `protected_billing_handler` رمز `AuthToken<...Verified>`."
-                        .to_string(),
-                );
-            }
-            if parsed.fn_body("authorize_and_bill").is_some() {
-                let entry = parsed.unique_fn_body(file_name, "authorize_and_bill")?;
-                if !entry.sig_contains_ident("AuthToken") || !entry.sig_contains_ident("Unverified")
-                {
-                    return Err(
-                        "انتهاك توقيع التدريب 01: يجب أن تستقبل `authorize_and_bill` رمز `AuthToken<...Unverified>`."
-                            .to_string(),
-                    );
-                }
-                if !entry.contains_call("protected_billing_handler")
-                    || !entry.contains_call("verify")
-                {
-                    return Err(
-                        "انتهاك مسار التحقق في التدريب 01: يجب تمرير الرمز داخل `authorize_and_bill` عبر `.verify(...)` ثم `protected_billing_handler(...)`."
-                            .to_string(),
-                    );
-                }
-            } else {
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("protected_billing_handler")
-                    || !main_body.contains_call("verify")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 01: يجب تمرير الرمز عبر `.verify(...)` ثم `protected_billing_handler(...)` مع الإبقاء على `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-            }
-        }
-        "02_send_sync_app_state.rs" => {
-            if !parsed.contains_ident("AppState") || !parsed.contains_ident("in_flight") {
-                return Err(
-                    "انتهاك بنية التدريب 02: يجب الإبقاء على هيكل `AppState` وحقله `in_flight`."
-                        .to_string(),
-                );
-            }
-            if !parsed.struct_field_type_contains_any_ident(
-                "AppState",
-                "in_flight",
-                &["AtomicUsize", "Mutex", "RwLock"],
-            ) {
-                return Err(
-                    "انتهاك التعديل الداخلي الآمن في التدريب 02: يجب استخدام نوع تعديل داخلي آمن بين الخيوط (`AtomicUsize` أو `Mutex` أو `RwLock`) للحقل `AppState::in_flight` بدل `usize` العادي."
-                        .to_string(),
-                );
-            }
-            let mount = parsed.unique_fn_body(file_name, "mount_shared_state")?;
-            if !mount.has_type_param_bounds(&["Send", "Sync"], true) {
-                return Err(
-                    "انتهاك توقيع التدريب 02: يجب الإبقاء على قيد `Send + Sync + 'static` (بأي ترتيب) في `mount_shared_state`."
-                        .to_string(),
-                );
-            }
-            if let Some(increment) = parsed.method_body("AppState", "increment") {
-                let builder = parsed.unique_fn_body(file_name, "build_mounted_state")?;
-                if !builder.contains_call("mount_shared_state") {
-                    return Err(
-                        "انتهاك بنية التدريب 02: يجب أن تستدعي `build_mounted_state` الدالة `mount_shared_state(...)`."
-                            .to_string(),
-                    );
-                }
-                let has_interior_mut_op = increment.contains_call("fetch_add")
-                    || increment.contains_call("fetch_update")
-                    || increment.contains_call("store")
-                    || increment.contains_call("lock")
-                    || increment.contains_call("write");
-                if !has_interior_mut_op {
-                    return Err(
-                        "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `self.in_flight` داخل `AppState::increment` عبر واجهة التعديل الداخلي (`fetch_add`/`fetch_update`/`store`/`lock`/`write`)."
-                            .to_string(),
-                    );
-                }
-            } else {
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if main_body.has_mut_local_binding("state") {
-                    return Err(
-                        "انتهاك ثابت التدريب 02: يُمنع التحايل عبر `let mut state`؛ يجب تعديل `in_flight` بالتعديل الداخلي الآمن عبر مرجع مشترك غير متغيّر."
-                            .to_string(),
-                    );
-                }
-                let has_interior_mut_op = main_body.contains_call("fetch_add")
-                    || main_body.contains_call("fetch_update")
-                    || main_body.contains_call("store")
-                    || main_body.contains_call("lock")
-                    || main_body.contains_call("write");
-                if !has_interior_mut_op {
-                    return Err(
-                        "انتهاك التعديل الداخلي في التدريب 02: يجب تحديث `state.in_flight` عبر واجهة التعديل الداخلي (`fetch_add`/`store`/`lock`/`write`)."
-                            .to_string(),
-                    );
-                }
-                if !main_body.contains_call("mount_shared_state")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 02: يجب استدعاء `mount_shared_state(...)` والإبقاء على `assert_eq!` داخل `main`."
-                            .to_string(),
-                    );
-                }
-            }
-        }
-        "03_oneshot_idempotency_lease.rs" => {
-            if parsed.contains_ident("Copy")
-                || parsed.contains_ident("Clone")
-                || parsed.type_implements_or_derives("IdempotencyLease", "Copy")
-                || parsed.type_implements_or_derives("IdempotencyLease", "Clone")
-            {
-                return Err(
-                    "انتهاك ثابت التدريب 03: يُمنع إضافة `Copy` أو `Clone` إلى `IdempotencyLease`."
-                        .to_string(),
-                );
-            }
-            let fn_body = parsed.unique_fn_body(file_name, "process_payment")?;
-            if !fn_body.contains_call("begin")
-                || !fn_body.contains_call("complete")
-                || !fn_body.contains_call("abort")
-            {
-                return Err(
-                    "انتهاك ثابت التدريب 03: يجب الإبقاء على `.begin(...)` و`.complete(...)` و`.abort(...)` داخل `process_payment`."
-                        .to_string(),
-                );
-            }
-        }
-        "04_hrtb_from_row_lifetime.rs" => {
-            if !parsed.has_trait_with_supertrait("FromRow", "Sized")
-                || !parsed.contains_ident("UserRow")
-            {
-                return Err(
-                    "انتهاك بنية التدريب 04: يجب الإبقاء على `trait FromRow<'r>: Sized` وهيكل `UserRow`."
-                        .to_string(),
-                );
-            }
-            let fetch = parsed.unique_fn_body(file_name, "fetch_one")?;
-            if !fetch.has_hrtb_trait_bound("FromRow") {
-                return Err(
-                    "انتهاك ثابت HRTB في التدريب 04: يجب استخدام قيد عالي الرتبة `for<'r> FromRow<'r>` في توقيع `fetch_one`."
-                        .to_string(),
-                );
-            }
-            if !fetch.contains_associated_call("T", "from_row") {
-                return Err(
-                    "انتهاك ثابت التدريب 04: يجب الإبقاء على استدعاء `T::from_row(...)` أو `<T as FromRow>::from_row(...)` داخل `fetch_one`."
-                        .to_string(),
-                );
-            }
-        }
-        _ => {}
-    }
-
-    Ok(())
+    drill_contract(file_name).verify(raw_src)
 }
 
 /// فحص ذاتي لحارس التدريبات بعيّنات تركيبية مجرّدة لا تنتمي لمجال التدريبات،
@@ -418,5 +418,63 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     assert!(
         verify_drill_source_invariants("02_send_sync_app_state.rs", real_let_mut_state).is_err(),
         "self-check: real `let mut state` must be rejected for 02_send_sync_app_state.rs"
+    );
+
+    // التحقق من رفض تمرير `&IdempotencyLease` بدل امتلاك التذكرة في التدريب 03
+    drill_contract("03_oneshot_idempotency_lease.rs").assert_rejects_bypasses(&[
+        (
+            "borrowed complete parameter",
+            r#"
+            pub struct IdempotencyLease { key: String, generation: u64 }
+            pub struct MiniIdemStore;
+            impl MiniIdemStore {
+                pub fn begin(&self, _k: &str, _g: u64) -> IdempotencyLease { stub_lease() }
+                pub fn complete(&mut self, _lease: &IdempotencyLease) {}
+                pub fn abort(&mut self, _lease: IdempotencyLease) {}
+            }
+            pub fn process_payment(store: &mut MiniIdemStore, k: &str, g: u64, ok: bool) {
+                let lease = store.begin(k, g);
+                if ok { store.complete(&lease); }
+                store.abort(lease);
+            }
+            "#,
+        ),
+        (
+            "borrowed abort parameter",
+            r#"
+            pub struct IdempotencyLease { key: String, generation: u64 }
+            pub struct MiniIdemStore;
+            impl MiniIdemStore {
+                pub fn begin(&self, _k: &str, _g: u64) -> IdempotencyLease { stub_lease() }
+                pub fn complete(&mut self, _lease: IdempotencyLease) {}
+                pub fn abort(&mut self, _lease: &IdempotencyLease) {}
+            }
+            pub fn process_payment(store: &mut MiniIdemStore, k: &str, g: u64, ok: bool) {
+                let lease = store.begin(k, g);
+                if ok { store.complete(lease); } else { store.abort(&lease); }
+            }
+            "#,
+        ),
+    ]);
+    let drill03_owned_lease_fragment = r#"
+        pub struct IdempotencyLease { key: String, generation: u64 }
+        pub struct MiniIdemStore;
+        impl MiniIdemStore {
+            pub fn begin(&self, _k: &str, _g: u64) -> IdempotencyLease { stub_lease() }
+            pub fn complete(&mut self, _lease: IdempotencyLease) {}
+            pub fn abort(&mut self, _lease: IdempotencyLease) {}
+        }
+        pub fn process_payment(store: &mut MiniIdemStore, k: &str, g: u64, ok: bool) {
+            let lease = store.begin(k, g);
+            if ok { store.complete(lease); } else { store.abort(lease); }
+        }
+    "#;
+    assert!(
+        verify_drill_source_invariants(
+            "03_oneshot_idempotency_lease.rs",
+            drill03_owned_lease_fragment
+        )
+        .is_ok(),
+        "self-check: owned IdempotencyLease in complete/abort must be accepted"
     );
 }

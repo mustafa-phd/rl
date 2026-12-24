@@ -3893,6 +3893,332 @@ fn test_drill_suite_default_verifier_audit_and_workspace_scan() {
     );
 }
 
+fn test_single_pass_parse_sealed_mod_and_hardened_contracts() {
+    // 1) التحقق من التحليل الأحادي (Single-Pass Parse) عبر ParsedSource::__parse_call_count()
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_guard_kit_single_pass");
+    let drills_dir = scratch.path().join("drills");
+    fs::create_dir_all(&drills_dir).unwrap();
+
+    let single_pass_src = r#"
+unsafe fn read_word(ptr: *const u32) -> u32 {
+    // SAFETY: المؤشر صالح ومُحاذى لـ u32.
+    unsafe { core::ptr::read_volatile(ptr) }
+}
+
+fn main() {
+    let val = 42u32;
+    // SAFETY: &raw const val مؤشر صالح ومُحاذى.
+    assert_eq!(unsafe { read_word(&raw const val) }, 42);
+}
+"#;
+    fs::write(drills_dir.join("single_pass.rs"), single_pass_src).unwrap();
+
+    let contract = DrillContract::new("single_pass.rs")
+        .require_unsafe_fn("read_word")
+        .require_call_in_unsafe_block("read_word", "read_volatile")
+        .require_unsafe_safety_comments();
+
+    let before = ParsedSource::__parse_call_count();
+    let failures = DrillSuite::new("single_pass_parse_suite", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_binary_contract(contract)
+        .with_parsed_guard(|_, _, parsed| {
+            if parsed.fn_body("read_word").is_none() {
+                return Err("missing read_word".to_string());
+            }
+            Ok(())
+        })
+        .run_collecting_errors();
+    let after = ParsedSource::__parse_call_count();
+
+    assert!(
+        failures.is_empty(),
+        "single-pass drill must pass cleanly, got: {failures:?}"
+    );
+    assert_eq!(
+        after - before,
+        1,
+        "DrillSuite must invoke syn::parse_file exactly once per drill file (delta = {})",
+        after - before
+    );
+
+    // 2) private `mod sealed` و qualified supertrait في has_trait_with_supertrait و sealed_typestate
+    let valid_sealed_variants = [
+        r#"
+        mod sealed { pub trait Sealed {} }
+        pub trait State: sealed::Sealed {}
+        "#,
+        r#"
+        mod sealed { pub trait Sealed {} }
+        pub trait State: self::sealed::Sealed {}
+        "#,
+        r#"
+        mod sealed { pub trait Sealed {} }
+        pub trait State: crate::sealed::Sealed {}
+        "#,
+        r#"
+        mod sealed { pub trait Sealed {} }
+        use sealed::Sealed;
+        pub trait State: Sealed {}
+        "#,
+    ];
+    for src in valid_sealed_variants {
+        let p = ParsedSource::parse(src).unwrap();
+        assert!(
+            p.has_private_mod_with_pub_trait("sealed", "Sealed"),
+            "valid private mod sealed must pass: {src}"
+        );
+        assert!(
+            p.has_trait_with_supertrait("State", "sealed::Sealed"),
+            "qualified supertrait must match: {src}"
+        );
+    }
+
+    for bad_mod_src in [
+        "pub mod sealed { pub trait Sealed {} }\npub trait State: sealed::Sealed {}",
+        "pub(crate) mod sealed { pub trait Sealed {} }\npub trait State: sealed::Sealed {}",
+        "mod sealed { trait Sealed {} }\npub trait State: sealed::Sealed {}",
+        "pub trait State {}",
+    ] {
+        let p = ParsedSource::parse(bad_mod_src).unwrap();
+        assert!(
+            !p.has_private_mod_with_pub_trait("sealed", "Sealed"),
+            "public or non-pub-trait mod sealed must be rejected: {bad_mod_src}"
+        );
+    }
+
+    let ts_contract = DrillContract::new("typestate_drill.rs").sealed_typestate(
+        &["Init", "Ready"],
+        Some(("Phase", "sealed::Sealed")),
+        "Machine",
+        &["id", "_state"],
+        true,
+    );
+    let ts_valid = r#"
+mod machine {
+    mod sealed { pub trait Sealed {} }
+    pub struct Init(());
+    pub struct Ready(());
+    impl sealed::Sealed for Init {}
+    impl sealed::Sealed for Ready {}
+    pub trait Phase: sealed::Sealed {}
+    impl Phase for Init {}
+    impl Phase for Ready {}
+    pub struct Machine<S: Phase> { id: u64, _state: core::marker::PhantomData<S> }
+}
+"#;
+    assert!(
+        ts_contract.verify(ts_valid).is_ok(),
+        "valid sealed_typestate must pass: {:?}",
+        ts_contract.verify(ts_valid)
+    );
+    ts_contract.assert_rejects_bypasses(&[
+        (
+            "pub mod sealed bypass",
+            &ts_valid.replace("mod sealed {", "pub mod sealed {"),
+        ),
+        (
+            "pub(crate) mod sealed bypass",
+            &ts_valid.replace("mod sealed {", "pub(crate) mod sealed {"),
+        ),
+        (
+            "flattened struct bypass",
+            r#"
+mod sealed { pub trait Sealed {} }
+pub struct Init(());
+pub struct Ready(());
+impl sealed::Sealed for Init {}
+impl sealed::Sealed for Ready {}
+pub trait Phase: sealed::Sealed {}
+impl Phase for Init {}
+impl Phase for Ready {}
+pub struct Machine<S: Phase> { id: u64, _state: core::marker::PhantomData<S> }
+"#,
+        ),
+    ]);
+
+    // 3) تجاهل الماكروز المدمجة غير المنفِّذة (stringify!/concat!/env!)
+    let stringify_macro_src = r#"
+macro_rules! fake_metric {
+    ($v:expr) => {
+        let _ = stringify!($crate::render_metric($v));
+    };
+}
+
+unsafe fn spoof_call(ptr: *const u32) -> u32 {
+    let _ = stringify!(core::ptr::read_volatile(ptr));
+    let _ = concat!("read_volatile", "(ptr)");
+    unsafe {
+        let _ = stringify!(ptr.read_volatile());
+    }
+    0
+}
+"#;
+    let p_str = ParsedSource::parse(stringify_macro_src).unwrap();
+    assert!(
+        !p_str.macro_rules_contains_tokens("fake_metric", &["$", "crate", "::", "render_metric"]),
+        "stringify!($crate::render_metric) must NOT satisfy macro_rules_contains_tokens"
+    );
+    assert!(
+        p_str.macro_rules_contains_tokens("fake_metric", &["stringify", "!"]),
+        "matching stringify! itself must still succeed"
+    );
+    let spoof_body = p_str.fn_body("spoof_call").unwrap();
+    assert_eq!(
+        spoof_body.count_calls("read_volatile"),
+        0,
+        "stringify!/concat! must not count as read_volatile calls"
+    );
+    assert!(
+        !spoof_body.contains_call_in_unsafe_block("read_volatile"),
+        "stringify! inside unsafe block must not satisfy contains_call_in_unsafe_block"
+    );
+
+    // 4) DrillContract::require_call_in_unsafe_block يرفض unsafe {} الوهمي
+    let unsafe_contract = DrillContract::new("mmio.rs")
+        .require_unsafe_fn("mmio_read")
+        .require_call_in_unsafe_block("mmio_read", "read_volatile");
+    let valid_mmio = r#"
+unsafe fn mmio_read(addr: *const u32) -> u32 {
+    // SAFETY: العنوان صالح ومُحاذى.
+    unsafe { core::ptr::read_volatile(addr) }
+}
+"#;
+    assert!(unsafe_contract.verify(valid_mmio).is_ok());
+    unsafe_contract.assert_rejects_bypasses(&[
+        (
+            "decoy empty unsafe block",
+            r#"
+unsafe fn mmio_read(addr: *const u32) -> u32 {
+    // SAFETY: كتلة فارغة.
+    unsafe {}
+    core::ptr::read_volatile(addr)
+}
+"#,
+        ),
+        (
+            "stringify inside unsafe block",
+            r#"
+unsafe fn mmio_read(addr: *const u32) -> u32 {
+    // SAFETY: نص فقط.
+    unsafe { let _ = stringify!(core::ptr::read_volatile(addr)); }
+    0
+}
+"#,
+        ),
+    ]);
+
+    // 5) الدوال الدلالية الجديدة: has_where_self_sized و has_trait_impl_with_type_arg
+    //    و has_any_mut_reborrow و has_disjoint_mut_slice_pattern و has_non_wildcard_slice_split
+    let sized_src = r#"
+trait Factory {
+    fn from_env() -> Self where Self: core::marker::Sized { todo!() }
+    fn from_std() -> Self where Self: std::marker::Sized { todo!() }
+    fn from_bare() -> Self where Self: Sized { todo!() }
+    fn no_sized(&self) {}
+}
+"#;
+    let p_sized = ParsedSource::parse(sized_src).unwrap();
+    assert!(p_sized.fn_body("from_env").unwrap().has_where_self_sized());
+    assert!(p_sized.fn_body("from_std").unwrap().has_where_self_sized());
+    assert!(p_sized.fn_body("from_bare").unwrap().has_where_self_sized());
+    assert!(!p_sized.fn_body("no_sized").unwrap().has_where_self_sized());
+
+    let from_src = r#"
+impl From<std::num::ParseIntError> for PortError {
+    fn from(_: std::num::ParseIntError) -> Self { todo!() }
+}
+impl From<String> for OtherError {
+    fn from(_: String) -> Self { todo!() }
+}
+"#;
+    let p_from = ParsedSource::parse(from_src).unwrap();
+    assert!(p_from.has_trait_impl_with_type_arg("From", "ParseIntError", "PortError"));
+    assert!(!p_from.has_trait_impl_with_type_arg("From", "String", "PortError"));
+    assert!(!p_from.has_trait_impl_with_type_arg("From", "ParseIntError", "OtherError"));
+
+    let reborrow_src = r#"
+fn renamed_reborrow(log_ref: &mut String) {
+    let sub: &mut String = &mut *log_ref;
+    sub.push('a');
+}
+fn shared_only(log_ref: &mut String) {
+    let _sub: &String = &*log_ref;
+}
+"#;
+    let p_reb = ParsedSource::parse(reborrow_src).unwrap();
+    assert!(
+        p_reb
+            .fn_body("renamed_reborrow")
+            .unwrap()
+            .has_any_mut_reborrow()
+    );
+    assert!(!p_reb.fn_body("shared_only").unwrap().has_any_mut_reborrow());
+
+    let slice_src = r#"
+fn ref_mut_pattern(scores: &mut [u32]) {
+    if let [ref mut a, ref mut b, ..] = scores {
+        *a += *b;
+    }
+}
+fn valid_split(scores: &mut [u32]) {
+    let (left, right) = scores.split_at_mut(1);
+    left[0] += right[0];
+}
+fn valid_split_first(scores: &mut [u32]) {
+    let Some((first, rest)) = scores.split_first_mut() else { return; };
+    *first += rest[0];
+}
+fn discarded_split(scores: &mut [u32]) {
+    let _ = scores.split_at_mut(0);
+}
+fn wildcard_tuple_split(scores: &mut [u32]) {
+    let (_, _) = scores.split_at_mut(0);
+}
+fn bare_stmt_split(scores: &mut [u32]) {
+    scores.split_at_mut(0);
+}
+"#;
+    let p_slice = ParsedSource::parse(slice_src).unwrap();
+    assert!(
+        p_slice
+            .fn_body("ref_mut_pattern")
+            .unwrap()
+            .has_disjoint_mut_slice_pattern("scores", 2)
+    );
+    let split_apis = &["split_at_mut", "split_first_mut", "get_disjoint_mut"];
+    assert!(
+        p_slice
+            .fn_body("valid_split")
+            .unwrap()
+            .has_non_wildcard_slice_split(split_apis)
+    );
+    assert!(
+        p_slice
+            .fn_body("valid_split_first")
+            .unwrap()
+            .has_non_wildcard_slice_split(split_apis)
+    );
+    assert!(
+        !p_slice
+            .fn_body("discarded_split")
+            .unwrap()
+            .has_non_wildcard_slice_split(split_apis)
+    );
+    assert!(
+        !p_slice
+            .fn_body("wildcard_tuple_split")
+            .unwrap()
+            .has_non_wildcard_slice_split(split_apis)
+    );
+    assert!(
+        !p_slice
+            .fn_body("bare_stmt_split")
+            .unwrap()
+            .has_non_wildcard_slice_split(split_apis)
+    );
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -3925,5 +4251,6 @@ fn main() {
     test_part3_taint_let_else_ordering_iterators_closures_nested_fn_and_reduce();
     test_semantic_ast_predicates_and_literal_spoofing();
     test_drill_suite_default_verifier_audit_and_workspace_scan();
-    println!("ex-guard-kit self-tests: all 31 groups passed.");
+    test_single_pass_parse_sealed_mod_and_hardened_contracts();
+    println!("ex-guard-kit self-tests: all 32 groups passed.");
 }
