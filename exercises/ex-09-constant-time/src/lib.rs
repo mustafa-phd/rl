@@ -12,8 +12,8 @@
 //! 5. **درس 9.5 (`binary_vm`):** محلّل ترويسة `ELF64` المحصَّن (`parse_elf64_magic_and_class`)
 //!    وآلة البايت كود المكدسية المقاسة بالوقود (`Vm::exec_bounded`).
 //! 6. **أمن الرموز (`tokens`):** التحقق الصارم من ترويسات ومطالبات `JWT` (`validate_jwt_header`،
-//!    `validate_jwt_claims`)، وترميز `PAE` القياسي (`pae_encode`)، ومقارنة بصمة `PKCE S256`
-//!    بزمن ثابت (`ct_verify_pkce_s256_digest`).
+//!    `validate_jwt_claims`)، وحساب طول وترميز `PAE` القياسي (`pae_encoded_len`، `pae_encode`)،
+//!    ومقارنة بصمة `PKCE S256` بزمن ثابت (`ct_verify_pkce_s256_digest`).
 //! 7. **مشروع المرحلة (`milestone`):** بوابة تحقق محصَّنة تجمع التأطير الثنائي الصفري النسخ،
 //!    وتحقق `JWT`، وتأطير `PAE`، والمصادقة ثابتة الزمن فوق سياق جلسة هجينة (`verify_gateway_packet`).
 //! 8. **تدريبات أخطاء المترجم (`drills/`):** 4 ملفات Rustlings-style مستقلة (`01` حتى `04`)
@@ -67,7 +67,7 @@ pub use pqc::{
 };
 pub use tokens::{
     DEFAULT_MAX_TOKEN_AGE_SECS, JwtAudienceView, JwtClaimsView, JwtHeaderView, JwtPolicy,
-    MAX_LEEWAY_SECS, TokenValidationError, ct_verify_pkce_s256_digest, pae_encode,
+    MAX_LEEWAY_SECS, TokenValidationError, ct_verify_pkce_s256_digest, pae_encode, pae_encoded_len,
     validate_jwt_claims, validate_jwt_header,
 };
 
