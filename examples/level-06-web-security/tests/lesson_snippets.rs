@@ -268,7 +268,7 @@ fn lesson_6_1b_and_6_3_hmac_0_13_key_init_and_csrf_u64_parity() {
             level_06_web_security::csrf::CsrfOutboundNonce::from_bytes(nonce),
         )
         .expect("token issuance must succeed");
-    let (nonce_hex, expected_mac_hex) = issued.split_once('.').expect("nonce.mac format");
+    let (nonce_hex, expected_mac_hex) = issued.as_str().split_once('.').expect("nonce.mac format");
 
     let lesson_mac = sign_csrf_token(&secret, session_id, nonce_hex);
     assert_eq!(hex_encode(&lesson_mac), expected_mac_hex);

@@ -4459,6 +4459,271 @@ def verify_single_global_alloc_harness(
             )
 
 
+_PUB_FN_START_RE = re.compile(
+    r"\bpub\s+(?:async\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_IMPL_BLOCK_START_RE = re.compile(r"\bimpl\b")
+_CFG_TEST_MOD_START_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+)
+_TOKEN_ISSUER_FN_NAME_RE = re.compile(
+    r"^(?:"
+    r"sign_(?:jws|jwt|paseto|token|cookie|csrf|session)(?:_[a-z0-9_]+)?"
+    r"|seal_(?:paseto|token|cookie|session)(?:_[a-z0-9_]+)?"
+    r"|(?:issue|mint|create|generate|rotate|verify_and_rotate)_(?:[a-z0-9_]*(?:token|jwt|jws|paseto|cookie|csrf|api_key|remember_me|session_id|recovery|bearer)[a-z0-9_]*)"
+    r")$"
+)
+_TOKEN_ISSUER_IMPL_TYPE_RE = re.compile(
+    r"(?:Token|Cookie|Csrf|RememberMe|ApiKey|Session|Recovery|Jwt|Jws|Paseto)",
+    re.I,
+)
+_TOKEN_ISSUER_METHOD_NAME_RE = re.compile(
+    r"^(?:issue|mint|generate|rotate|verify_and_rotate|sign|seal)(?:_[a-z0-9_]+)?$"
+)
+_RESULT_PREFIX_RE = re.compile(r"^(?:(?:std|core)\s*::\s*result\s*::\s*)?Result\s*<")
+_RAW_STRING_TYPE_RE = re.compile(r"\bString\b")
+
+
+def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
+    """Return index immediately after matching `close_ch`, or -1 if unbalanced."""
+    if pos >= len(text) or text[pos] != open_ch:
+        return -1
+    depth = 0
+    i = pos
+    while i < len(text):
+        ch = text[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def _collect_cfg_test_spans(masked: str) -> List[Tuple[int, int]]:
+    spans: List[Tuple[int, int]] = []
+    for match in _CFG_TEST_MOD_START_RE.finditer(masked):
+        brace_idx = match.end() - 1
+        end_idx = _skip_balanced(masked, brace_idx, "{", "}")
+        if end_idx != -1:
+            spans.append((brace_idx, end_idx))
+    return spans
+
+
+def _collect_impl_spans(masked: str) -> List[Tuple[int, int, str]]:
+    spans: List[Tuple[int, int, str]] = []
+    n = len(masked)
+    for match in _IMPL_BLOCK_START_RE.finditer(masked):
+        i = match.end()
+        while i < n and masked[i].isspace():
+            i += 1
+        # Skip optional generic parameter list `impl<...>`
+        if i < n and masked[i] == "<":
+            next_i = _skip_balanced(masked, i, "<", ">")
+            if next_i == -1:
+                continue
+            i = next_i
+        # Scan header up to opening `{` (abort on `;`)
+        header_start = i
+        depth_angle = 0
+        depth_paren = 0
+        depth_bracket = 0
+        brace_idx = -1
+        while i < n:
+            ch = masked[i]
+            if ch == "<":
+                depth_angle += 1
+            elif ch == ">" and depth_angle > 0:
+                depth_angle -= 1
+            elif ch == "(":
+                depth_paren += 1
+            elif ch == ")" and depth_paren > 0:
+                depth_paren -= 1
+            elif ch == "[":
+                depth_bracket += 1
+            elif ch == "]" and depth_bracket > 0:
+                depth_bracket -= 1
+            elif depth_angle == 0 and depth_paren == 0 and depth_bracket == 0:
+                if ch == "{":
+                    brace_idx = i
+                    break
+                if ch == ";":
+                    break
+            i += 1
+        if brace_idx == -1:
+            continue
+        end_idx = _skip_balanced(masked, brace_idx, "{", "}")
+        if end_idx == -1:
+            continue
+        header = masked[header_start:brace_idx]
+        # Strip `where ...` clause and trait prefix `Trait for Type`
+        header = re.split(r"\bwhere\b", header, maxsplit=1)[0]
+        for_parts = re.split(r"\bfor\b", header)
+        target = for_parts[-1].strip()
+        # Extract base type identifier before `<`
+        base_type = re.split(r"[<\s]", target, maxsplit=1)[0].split("::")[-1]
+        if base_type:
+            spans.append((brace_idx, end_idx, base_type))
+    return spans
+
+
+def _extract_result_ok_type(return_type: str) -> str:
+    """For `Result<OkTy, ErrTy>` return `OkTy` (recursively); otherwise return `return_type`."""
+    stripped = return_type.strip()
+    match = _RESULT_PREFIX_RE.match(stripped)
+    if not match:
+        return stripped
+    i = match.end()
+    depth_angle = 1
+    depth_paren = 0
+    depth_bracket = 0
+    ok_start = i
+    ok_end = -1
+    while i < len(stripped):
+        ch = stripped[i]
+        if ch == "<":
+            depth_angle += 1
+        elif ch == ">":
+            depth_angle -= 1
+            if depth_angle == 0:
+                ok_end = i
+                break
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]" and depth_bracket > 0:
+            depth_bracket -= 1
+        elif ch == "," and depth_angle == 1 and depth_paren == 0 and depth_bracket == 0:
+            ok_end = i
+            break
+        i += 1
+    if ok_end == -1:
+        return stripped
+    return _extract_result_ok_type(stripped[ok_start:ok_end])
+
+
+def _extract_pub_fn_return_type(masked: str, name_end: int) -> Optional[str]:
+    """Parse optional generics, params, and `-> ReturnType` starting after fn name."""
+    n = len(masked)
+    i = name_end
+    while i < n and masked[i].isspace():
+        i += 1
+    if i < n and masked[i] == "<":
+        i = _skip_balanced(masked, i, "<", ">")
+        if i == -1:
+            return None
+        while i < n and masked[i].isspace():
+            i += 1
+    if i >= n or masked[i] != "(":
+        return None
+    i = _skip_balanced(masked, i, "(", ")")
+    if i == -1:
+        return None
+    while i < n and masked[i].isspace():
+        i += 1
+    if not masked.startswith("->", i):
+        return None
+    i += 2
+    ret_start = i
+    depth_angle = 0
+    depth_paren = 0
+    depth_bracket = 0
+    while i < n:
+        ch = masked[i]
+        if ch == "<":
+            depth_angle += 1
+        elif ch == ">" and depth_angle > 0:
+            depth_angle -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]" and depth_bracket > 0:
+            depth_bracket -= 1
+        elif depth_angle == 0 and depth_paren == 0 and depth_bracket == 0:
+            if ch in "{;":
+                return masked[ret_start:i].strip()
+            if masked.startswith("where", i) and (
+                i == ret_start or not (masked[i - 1].isalnum() or masked[i - 1] == "_")
+            ):
+                after_where = i + 5
+                if after_where >= n or not (
+                    masked[after_where].isalnum() or masked[after_where] == "_"
+                ):
+                    return masked[ret_start:i].strip()
+        i += 1
+    return None
+
+
+def verify_token_issuer_secret_string_returns(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject public token, cookie, and CSRF issuer signatures in `examples/*/src/**/*.rs`
+    that return raw `String` instead of `SecretString` (or an explicit `SecretString` newtype)."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        for rs_file in sorted(src_dir.rglob("*.rs")):
+            rel_path = rs_file.relative_to(repo_root)
+            if any(part in (".git", "target") for part in rel_path.parts):
+                continue
+            rel_posix = rel_path.as_posix()
+            raw = rs_file.read_text(encoding="utf-8")
+            masked = _mask_rust_strings_and_comments(raw)
+            if "String" not in masked or "pub " not in masked:
+                continue
+
+            cfg_test_spans = _collect_cfg_test_spans(masked)
+            impl_spans = _collect_impl_spans(masked)
+
+            for match in _PUB_FN_START_RE.finditer(masked):
+                pos = match.start()
+                if any(start <= pos < end for start, end in cfg_test_spans):
+                    continue
+                fn_name = match.group(1)
+                enclosing_impl = None
+                for start, end, impl_type in impl_spans:
+                    if start < pos < end:
+                        enclosing_impl = impl_type
+                        break
+
+                is_issuer = bool(_TOKEN_ISSUER_FN_NAME_RE.match(fn_name))
+                if not is_issuer and enclosing_impl is not None:
+                    is_issuer = bool(
+                        _TOKEN_ISSUER_IMPL_TYPE_RE.search(enclosing_impl)
+                        and _TOKEN_ISSUER_METHOD_NAME_RE.match(fn_name)
+                    )
+                if not is_issuer:
+                    continue
+
+                ret_type = _extract_pub_fn_return_type(masked, match.end())
+                if not ret_type:
+                    continue
+                success_type = _extract_result_ok_type(ret_type)
+                if _RAW_STRING_TYPE_RE.search(success_type):
+                    line_no = raw.count("\n", 0, pos) + 1
+                    qual_name = f"{enclosing_impl}::{fn_name}" if enclosing_impl else fn_name
+                    ret_compact = re.sub(r"\s+", " ", ret_type)
+                    errors.append(
+                        f"{rel_posix}:{line_no}: token-issuer-secret-string lint: "
+                        f"public issuer `{qual_name}` returns raw `String` (`{ret_compact}`); "
+                        "wrap issued credentials in `SecretString` (or an explicit `SecretString` "
+                        "newtype such as `IssuedApiKey`)"
+                    )
+
+
 def verify_ex05_module_readme_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -11985,6 +12250,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_unsafe_code_governance(repo_root, errors)
             verify_examples_target_feature_safety(repo_root, errors)
             verify_single_global_alloc_harness(repo_root, errors)
+            verify_token_issuer_secret_string_returns(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
             verify_ci_exercise_loom_parity(repo_root, errors)
             verify_ci_shared_crate_parity(repo_root, errors)

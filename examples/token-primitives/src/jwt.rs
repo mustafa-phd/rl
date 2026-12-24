@@ -673,13 +673,14 @@ struct BorrowedJwtHeader<'a> {
     kid: Option<&'a str>,
 }
 
-/// يرمّز ترويسة ومطالبات `JWS`/`JWT` بتنسيق مدمج (`header.claims.sig`) بتوقيع ثابت الطول `SIG_LEN`،
-/// مع حجز مخزن الإخراج بدقة مسبقة وتصفير مخزن JSON الوسيط (`Zeroizing<Vec<u8>>`) دون تخصيص إضافي لمدخل التوقيع.
+/// يرمّز ترويسة ومطالبات `JWS`/`JWT` بتنسيق مدمج (`header.claims.sig`) بتوقيع ثابت الطول `SIG_LEN`
+/// ويعيد الرمز داخل [`SecretString`]، مع حجز مخزن الإخراج بدقة مسبقة وتصفير مخزن JSON الوسيط (`Zeroizing<Vec<u8>>`)
+/// دون تخصيص إضافي لمدخل التوقيع.
 pub fn sign_jws_compact<const SIG_LEN: usize, H: Serialize, C: Serialize>(
     header: &H,
     claims: &C,
     sign: impl FnOnce(&[u8]) -> [u8; SIG_LEN],
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
     serde_json::to_writer(&mut *json_buf, header).map_err(|_| JwtError::InvalidJson)?;
     let header_json_end = json_buf.len();
@@ -706,7 +707,9 @@ pub fn sign_jws_compact<const SIG_LEN: usize, H: Serialize, C: Serialize>(
     base64url_encode_into(sig_bytes.as_slice(), &mut out[signing_input_len + 1..])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
-    String::from_utf8(out).map_err(|_| JwtError::InvalidBase64Url)
+    String::from_utf8(out)
+        .map(SecretString::new)
+        .map_err(|_| JwtError::InvalidBase64Url)
 }
 
 fn sign_jwt_hs256_serializable_header<H: Serialize>(
@@ -720,7 +723,6 @@ fn sign_jwt_hs256_serializable_header<H: Serialize>(
         bytes.copy_from_slice(tag.as_slice());
         bytes
     })
-    .map(SecretString::new)
 }
 
 /// يوقّع ترويسة [`SafeJwtHeader`] ومطالبات `JWT` بخوارزمية `HS256` مثبّتة باستخدام مفتاح [`Hs256Key`]
@@ -2685,9 +2687,25 @@ mod tests {
         };
         let claims = sample_hs256_claims();
         let token = sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xABu8; 64]).unwrap();
-        let parts = split_jwt_parts(&token, true).unwrap();
+        let parts = split_jwt_parts(token.as_str(), true).unwrap();
         let decoded_sig = base64url_decode_fixed::<64>(parts.sig_b64).unwrap();
         assert_eq!(decoded_sig, [0xABu8; 64]);
+    }
+
+    #[test]
+    fn sign_jws_compact_returns_redacted_zeroize_on_drop_secret_string() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_value: &T) {}
+
+        let header = BorrowedJwtHeader {
+            alg: "EdDSA",
+            typ: Some("JWT"),
+            kid: Some("ed-1"),
+        };
+        let claims = sample_hs256_claims();
+        let token = sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xCDu8; 64]).unwrap();
+        assert_zeroize_on_drop(&token);
+        assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{token:?}").contains(token.as_str()));
     }
 
     #[test]

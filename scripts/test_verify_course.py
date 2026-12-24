@@ -10699,5 +10699,85 @@ class LessonChallengeSelfSpoilerTests(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class TokenIssuerSecretStringTests(unittest.TestCase):
+    def _write_example_src(
+        self, root: pathlib.Path, crate: str, rel_src: str, content: str
+    ) -> pathlib.Path:
+        path = root / "examples" / crate / "src" / rel_src
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_rejects_public_token_cookie_and_csrf_issuers_returning_raw_string(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_example_src(
+                root,
+                "demo-auth",
+                "lib.rs",
+                "pub fn sign_jws_compact<const SIG_LEN: usize>() -> Result<String, JwtError> {\n"
+                "    Ok(String::new())\n"
+                "}\n\n"
+                "pub fn sign_jwt_eddsa() -> Result<std::string::String, JwtError> {\n"
+                "    Ok(String::new())\n"
+                "}\n\n"
+                "pub struct RememberMeStore;\n"
+                "impl RememberMeStore {\n"
+                "    pub fn issue(&mut self) -> Result<String, Err> { Ok(String::new()) }\n"
+                "    pub fn verify_and_rotate(&mut self) -> Result<(u64, String), Err> {\n"
+                "        Ok((1, String::new()))\n"
+                "    }\n"
+                "}\n\n"
+                "pub struct CsrfTokenManager;\n"
+                "impl CsrfTokenManager {\n"
+                "    pub fn issue_token(&self) -> Result<String, Err> { Ok(String::new()) }\n"
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_token_issuer_secret_string_returns(root, errors)
+            self.assertEqual(len(errors), 5, errors)
+            joined = "\n".join(errors)
+            self.assertIn("`sign_jws_compact`", joined)
+            self.assertIn("`sign_jwt_eddsa`", joined)
+            self.assertIn("`RememberMeStore::issue`", joined)
+            self.assertIn("`RememberMeStore::verify_and_rotate`", joined)
+            self.assertIn("`CsrfTokenManager::issue_token`", joined)
+
+    def test_allows_secret_string_and_explicit_newtypes_like_issued_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_example_src(
+                root,
+                "demo-auth",
+                "lib.rs",
+                "pub struct IssuedApiKey(SecretString);\n\n"
+                "pub fn sign_jws_compact<const SIG_LEN: usize>() -> Result<SecretString, JwtError> {\n"
+                "    todo!()\n"
+                "}\n\n"
+                "pub fn sign_jwt_eddsa() -> Result<SecretString, String> {\n"
+                "    todo!()\n"
+                "}\n\n"
+                "pub struct RememberMeStore;\n"
+                "impl RememberMeStore {\n"
+                "    pub fn issue(&mut self) -> Result<SecretString, Err> { todo!() }\n"
+                "    pub fn verify_and_rotate(&mut self) -> Result<(u64, SecretString), Err> {\n"
+                "        todo!()\n"
+                "    }\n"
+                "}\n\n"
+                "pub struct CsrfTokenManager;\n"
+                "impl CsrfTokenManager {\n"
+                "    pub fn issue_token(&self) -> Result<SecretString, Err> { todo!() }\n"
+                "}\n\n"
+                "pub struct ApiKeyStore;\n"
+                "impl ApiKeyStore {\n"
+                "    pub fn issue(&mut self) -> Result<IssuedApiKey, Err> { todo!() }\n"
+                "    pub fn rotate_with_grace(&mut self) -> Result<IssuedApiKey, Err> { todo!() }\n"
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_token_issuer_secret_string_returns(root, errors)
+            self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

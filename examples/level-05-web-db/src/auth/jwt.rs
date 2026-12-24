@@ -69,17 +69,17 @@ struct BorrowedEdDsaHeader<'a> {
     kid: Option<&'a str>,
 }
 
-/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة.
-pub fn sign_jwt_eddsa(key: &SigningKey, claims: &JwtClaims) -> Result<String, JwtError> {
+/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) الحتمية غير المتماثلة ويعيد الرمز داخل [`SecretString`].
+pub fn sign_jwt_eddsa(key: &SigningKey, claims: &JwtClaims) -> Result<SecretString, JwtError> {
     sign_jwt_eddsa_internal(key, None, claims)
 }
 
-/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مع تضمين معرّف المفتاح `kid` في الترويسة.
+/// يوقّع مطالبات `JWT` بخوارزمية `EdDSA` (`Ed25519`) مع تضمين معرّف المفتاح `kid` في الترويسة ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jwt_eddsa_with_kid(
     key: &SigningKey,
     kid: impl AsRef<str>,
     claims: &JwtClaims,
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     sign_jwt_eddsa_internal(key, Some(kid.as_ref()), claims)
 }
 
@@ -87,7 +87,7 @@ fn sign_jwt_eddsa_internal(
     key: &SigningKey,
     kid: Option<&str>,
     claims: &JwtClaims,
-) -> Result<String, JwtError> {
+) -> Result<SecretString, JwtError> {
     if let Some(kid) = kid {
         token_primitives::validate_safe_kid(kid)?;
     }
@@ -148,4 +148,40 @@ pub fn verify_jwt_hs256_with_revocation(
         revocations,
     )?;
     Ok(claims)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use token_primitives::JwtAudience;
+
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_value: &T) {}
+
+    fn sample_claims() -> JwtClaims {
+        JwtClaims {
+            sub: "user-42".to_string(),
+            iss: "https://auth.example.internal".to_string(),
+            aud: JwtAudience::from("billing-api"),
+            jti: Some("jti-eddsa-redaction".to_string()),
+            iat: Some(1_750_000_000),
+            exp: 1_750_000_600,
+            nbf: Some(1_750_000_000),
+        }
+    }
+
+    #[test]
+    fn sign_jwt_eddsa_and_with_kid_return_redacted_zeroize_on_drop_secret_string() {
+        let key = SigningKey::from_bytes(&[0x33u8; 32]);
+        let claims = sample_claims();
+
+        let token = sign_jwt_eddsa(&key, &claims).unwrap();
+        assert_zeroize_on_drop(&token);
+        assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{token:?}").contains(token.as_str()));
+
+        let token_with_kid = sign_jwt_eddsa_with_kid(&key, "kid-eddsa-1", &claims).unwrap();
+        assert_zeroize_on_drop(&token_with_kid);
+        assert_eq!(format!("{token_with_kid:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{token_with_kid:?}").contains(token_with_kid.as_str()));
+    }
 }

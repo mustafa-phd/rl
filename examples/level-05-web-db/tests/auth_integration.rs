@@ -479,7 +479,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
         );
         assert_eq!(
             jwks_verifier
-                .verify_jwt(&ed_token, &policy, Some(&revocations))
+                .verify_jwt(ed_token.as_str(), &policy, Some(&revocations))
                 .await,
             Err(AuthError::Revocation(RevocationError::TokenRevoked(
                 jti.to_string()
@@ -499,7 +499,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
     );
     assert_eq!(
         jwks_verifier
-            .verify_jwt(&ed_token, &expired_policy, Some(&revocations))
+            .verify_jwt(ed_token.as_str(), &expired_policy, Some(&revocations))
             .await,
         Err(AuthError::Jwt(JwtError::TokenExpired {
             exp: claims.exp,
@@ -560,7 +560,7 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
         );
         assert_eq!(
             jwks_verifier
-                .verify_jwt(&ed_token, &policy, Some(&raw_store))
+                .verify_jwt(ed_token.as_str(), &policy, Some(&raw_store))
                 .await,
             Err(AuthError::Revocation(RevocationError::TokenRevoked(
                 jti.clone()
@@ -671,7 +671,7 @@ async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_poli
     );
     assert_eq!(
         jwks_verifier
-            .verify_jwt(&ed_token, &leeway_policy, Some(&zero_store))
+            .verify_jwt(ed_token.as_str(), &leeway_policy, Some(&zero_store))
             .await,
         expected_err
     );
@@ -693,7 +693,7 @@ async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_poli
     );
     assert_eq!(
         jwks_verifier
-            .verify_jwt(&ed_token, &active_policy, Some(&spy_store))
+            .verify_jwt(ed_token.as_str(), &active_policy, Some(&spy_store))
             .await,
         expected_spy_err
     );
@@ -727,7 +727,7 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
     );
     assert_eq!(
         jwks_verifier
-            .verify_jwt(&ed_token, &active_policy, Some(&exact_store))
+            .verify_jwt(ed_token.as_str(), &active_policy, Some(&exact_store))
             .await,
         Ok(claims.clone())
     );
@@ -746,7 +746,7 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
     );
     assert_eq!(
         jwks_verifier
-            .verify_jwt(&ed_token, &leeway_policy, Some(&exact_store))
+            .verify_jwt(ed_token.as_str(), &leeway_policy, Some(&exact_store))
             .await,
         Err(AuthError::Revocation(RevocationError::TokenRevoked(
             jti.to_string()
@@ -761,7 +761,7 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
     );
     assert_eq!(
         jwks_verifier
-            .verify_jwt(&ed_token, &active_policy, Some(&wider_store))
+            .verify_jwt(ed_token.as_str(), &active_policy, Some(&wider_store))
             .await,
         Ok(claims)
     );
@@ -830,7 +830,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
     let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
     assert_eq!(
         verifier
-            .verify_jwt(&tok_v1, &policy, Some(&revocations))
+            .verify_jwt(tok_v1.as_str(), &policy, Some(&revocations))
             .await,
         Ok(claims.clone())
     );
@@ -840,7 +840,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
     let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
     assert_eq!(
         verifier
-            .verify_jwt(&tok_v2, &policy, Some(&revocations))
+            .verify_jwt(tok_v2.as_str(), &policy, Some(&revocations))
             .await,
         Ok(claims.clone())
     );
@@ -856,7 +856,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
         let flood_policy = sample_jwt_policy(1_700_000_110 + i);
         assert_eq!(
             verifier
-                .verify_jwt(&flood_tok, &flood_policy, Some(&revocations))
+                .verify_jwt(flood_tok.as_str(), &flood_policy, Some(&revocations))
                 .await,
             Err(AuthError::Jwks(JwksError::UnknownKeyId(format!(
                 "random-attacker-kid-{i}"
@@ -871,7 +871,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
     let missing_tok = sign_jwt_eddsa_with_kid(&sk_v3, "kid-ghost", &claims).unwrap();
     assert_eq!(
         verifier
-            .verify_jwt(&missing_tok, &after_cooldown, Some(&revocations))
+            .verify_jwt(missing_tok.as_str(), &after_cooldown, Some(&revocations))
             .await,
         Err(AuthError::Jwks(JwksError::UnknownKeyId(
             "kid-ghost".to_string()
@@ -889,7 +889,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
     let next_window = sample_jwt_policy(1_700_000_160);
     assert_eq!(
         verifier
-            .verify_jwt(&tok_v3, &next_window, Some(&revocations))
+            .verify_jwt(tok_v3.as_str(), &next_window, Some(&revocations))
             .await,
         Ok(claims.clone())
     );
@@ -990,7 +990,7 @@ async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown(
     let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
     assert_eq!(
         verifier
-            .verify_jwt(&tok_v2, &policy, Some(&revocations))
+            .verify_jwt(tok_v2.as_str(), &policy, Some(&revocations))
             .await,
         Ok(claims)
     );
@@ -1051,7 +1051,7 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
 
     // مهمتان متزامنتان تطلبان المفتاح المدوَّر kid-v2 غير الموجود بعد في الكاش.
     let v_a = Arc::clone(&verifier);
-    let t_a = tok_v2.clone();
+    let t_a = tok_v2.as_str().to_owned();
     let p_a = policy.clone();
     let miss_a = tokio::spawn(async move { v_a.verify_jwt(&t_a, &p_a, None).await });
 
@@ -1059,7 +1059,7 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
     fetch_started.notified().await;
 
     let v_b = Arc::clone(&verifier);
-    let t_b = tok_v2.clone();
+    let t_b = tok_v2.as_str().to_owned();
     let p_b = policy.clone();
     let miss_b = tokio::spawn(async move { v_b.verify_jwt(&t_b, &p_b, None).await });
     tokio::task::yield_now().await;
@@ -1067,7 +1067,7 @@ async fn jwks_verifier_deduplicates_concurrent_refresh_and_does_not_block_cached
     // أثناء تعليق الجلب البطيء، يجب أن يكتمل التحقق من المفتاح المخزَّن kid-v1 فورًا دون انتظار!
     let cached_result = tokio::time::timeout(
         std::time::Duration::from_millis(200),
-        verifier.verify_jwt(&tok_v1, &policy, None),
+        verifier.verify_jwt(tok_v1.as_str(), &policy, None),
     )
     .await
     .expect("cached key read must not block while refresh is in-flight");
@@ -1096,7 +1096,7 @@ async fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
     let policy = sample_jwt_policy(1_700_000_100);
 
     let raw = sign_jwt_eddsa_with_kid(&sk, "kid-1", &claims).unwrap();
-    let verified = AuthToken::from_raw(raw.clone())
+    let verified = AuthToken::from_raw(raw.as_str())
         .verify_with_jwks(&verifier, &policy, Some(&revocations))
         .await
         .unwrap();
@@ -1105,7 +1105,7 @@ async fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
     // بعد إلغاء jti يفشل الانتقال إلى AuthToken<Verified>
     let jti = claims.jti.as_deref().unwrap().to_string();
     revocations.revoke_until(&jti, claims.exp);
-    let err = AuthToken::from_raw(raw)
+    let err = AuthToken::from_raw(raw.as_str())
         .verify_with_jwks(&verifier, &policy, Some(&revocations))
         .await
         .unwrap_err();
@@ -1125,11 +1125,11 @@ async fn auth_token_debug_redacts_raw_jwt_and_formats_verified_claims() {
 
     let raw = sign_jwt_eddsa_with_kid(&sk, "kid-1", &claims).unwrap();
 
-    let unverified = AuthToken::from_raw(raw.clone());
+    let unverified = AuthToken::from_raw(raw.as_str());
     let unverified_dbg = format!("{unverified:?}");
     assert_eq!(unverified_dbg, "AuthToken<Unverified>([REDACTED])");
-    assert!(!unverified_dbg.contains(&raw));
-    for segment in raw.split('.') {
+    assert!(!unverified_dbg.contains(raw.as_str()));
+    for segment in raw.as_str().split('.') {
         assert!(!unverified_dbg.contains(segment));
     }
 
@@ -1140,7 +1140,7 @@ async fn auth_token_debug_redacts_raw_jwt_and_formats_verified_claims() {
     let verified_dbg = format!("{verified:?}");
     assert!(verified_dbg.contains(&claims.sub));
     assert!(verified_dbg.contains(claims.jti.as_deref().unwrap()));
-    assert!(!verified_dbg.contains(&raw));
+    assert!(!verified_dbg.contains(raw.as_str()));
 }
 
 #[test]
@@ -1231,12 +1231,12 @@ async fn jwks_verifier_rejects_empty_and_duplicate_kid_without_wiping_cache() {
 
     // 1. استلام قائمة فارغة [] يُرفض دون مسح المفتاح الصالح kid-v1
     assert_eq!(
-        verifier.verify_jwt(&tok_v2, &policy, None).await,
+        verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
         Err(AuthError::Jwks(JwksError::EmptyJwks))
     );
     assert_eq!(verifier.cached_key_count(), 1);
     assert_eq!(
-        verifier.verify_jwt(&tok_v1, &policy, None).await,
+        verifier.verify_jwt(tok_v1.as_str(), &policy, None).await,
         Ok(claims.clone())
     );
 
@@ -1247,14 +1247,14 @@ async fn jwks_verifier_rejects_empty_and_duplicate_kid_without_wiping_cache() {
         (sk_v2.verifying_key(), "kid-dup".to_string()),
     ]);
     assert_eq!(
-        verifier.verify_jwt(&tok_v2, &policy, None).await,
+        verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
         Err(AuthError::Jwks(JwksError::DuplicateKeyId(
             "kid-dup".to_string()
         )))
     );
     assert_eq!(verifier.cached_key_count(), 1);
     assert_eq!(
-        verifier.verify_jwt(&tok_v1, &policy, None).await,
+        verifier.verify_jwt(tok_v1.as_str(), &policy, None).await,
         Ok(claims)
     );
 }
@@ -1344,12 +1344,12 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
 
         // 5 طلبات متتالية بـ kid مجهول تحت ساعة مجمَّدة وفترة تبريد 60 ثانية -> استدعاء واحد فقط.
         assert_eq!(
-            verifier.verify_jwt(&tok_v2, &policy, None).await,
+            verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
             Err(expected_first_err.clone())
         );
         for _ in 0..4 {
             assert_eq!(
-                verifier.verify_jwt(&tok_v2, &policy, None).await,
+                verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
                 Err(AuthError::Jwks(JwksError::UnknownKeyId(
                     "kid-v2".to_string()
                 )))
@@ -1360,14 +1360,14 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
         // الكاش الصالح يظل فعّالًا بعد كل فشل أو حمولة مشوَّهة.
         assert_eq!(verifier.cached_key_count(), 1);
         assert_eq!(
-            verifier.verify_jwt(&tok_v1, &policy, None).await,
+            verifier.verify_jwt(tok_v1.as_str(), &policy, None).await,
             Ok(claims.clone())
         );
 
         // بعد انقضاء التبريد (60s) يُسمح بمحاولة جديدة.
         clock.advance_secs(60);
         assert_eq!(
-            verifier.verify_jwt(&tok_v2, &policy, None).await,
+            verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
             Err(expected_first_err)
         );
         assert_eq!(verifier.provider().fetch_count(), 2);
@@ -1427,7 +1427,7 @@ async fn jwks_verifier_refresh_is_cancel_safe_and_does_not_lock_out_cooldown() {
 
     // نطلق محاولة التحديث الأولى ثم نلغيها بعد بدئها (محاكاة TimeoutLayer).
     let v_first = Arc::clone(&verifier);
-    let t_first = tok_v2.clone();
+    let t_first = tok_v2.as_str().to_owned();
     let p_first = policy.clone();
     let handle = tokio::spawn(async move { v_first.verify_jwt(&t_first, &p_first, None).await });
     first_started.notified().await;
@@ -1436,7 +1436,7 @@ async fn jwks_verifier_refresh_is_cancel_safe_and_does_not_lock_out_cooldown() {
 
     // الطلب التالي يجب أن ينجح فورًا دون حظره لمدة 60 ثانية بسبب التبريد!
     assert_eq!(
-        verifier.verify_jwt(&tok_v2, &policy, None).await,
+        verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
         Ok(claims)
     );
     assert_eq!(verifier.provider().attempts.load(Ordering::SeqCst), 2);
@@ -1560,7 +1560,7 @@ async fn jwks_verifier_rejects_future_iat_and_hardened_header_rules() {
     let tok = sign_jwt_eddsa_with_kid(&sk, "kid-future", &claims).unwrap();
 
     assert_eq!(
-        verifier.verify_jwt(&tok, &policy, None).await,
+        verifier.verify_jwt(tok.as_str(), &policy, None).await,
         Err(AuthError::Jwt(JwtError::InvalidIssuedAt {
             iat: future_iat,
             exp: future_iat + 60,
@@ -1613,8 +1613,8 @@ fn jwt_signers_reject_unsafe_kid_values() {
             "HS256 signer must reject unsafe kid {unsafe_kid:?}"
         );
         assert_eq!(
-            sign_jwt_eddsa_with_kid(&ed_key, unsafe_kid, &claims),
-            Err(JwtError::UnsafeKid),
+            sign_jwt_eddsa_with_kid(&ed_key, unsafe_kid, &claims).unwrap_err(),
+            JwtError::UnsafeKid,
             "EdDSA signer must reject unsafe kid {unsafe_kid:?}"
         );
     }
@@ -1692,21 +1692,23 @@ async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsaf
 
     let valid_tok = sign_jwt_eddsa_with_kid(&sk_valid, "kid-valid", &claims).unwrap();
     assert_eq!(
-        verifier.verify_jwt(&valid_tok, &policy, None).await,
+        verifier.verify_jwt(valid_tok.as_str(), &policy, None).await,
         Ok(claims.clone())
     );
 
     // تحديث JWKS يحوي `kid` غير آمن (".") إلى جانب مفتاح صالح يُرفض بالكامل ولا يمسح الكاش الصالح.
     let missing_tok = sign_jwt_eddsa_with_kid(&sk_missing, "kid-new", &claims).unwrap();
     assert_eq!(
-        verifier.verify_jwt(&missing_tok, &policy, None).await,
+        verifier
+            .verify_jwt(missing_tok.as_str(), &policy, None)
+            .await,
         Err(AuthError::Jwks(JwksError::InvalidKeyId(
             JwtError::UnsafeKid
         )))
     );
     assert_eq!(verifier.cached_key_count(), 1);
     assert_eq!(
-        verifier.verify_jwt(&valid_tok, &policy, None).await,
+        verifier.verify_jwt(valid_tok.as_str(), &policy, None).await,
         Ok(claims)
     );
 }
@@ -1768,14 +1770,18 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
     // 1. الرمز الموقّع بالمفتاح المثبّت ينجح.
     let tok_v1 = sign_jwt_eddsa_with_kid(&sk_v1, "kid-v1", &claims).unwrap();
     assert_eq!(
-        verifier.verify_jwt(&tok_v1, &pinned_policy, None).await,
+        verifier
+            .verify_jwt(tok_v1.as_str(), &pinned_policy, None)
+            .await,
         Ok(claims.clone())
     );
 
     // 2. رمز صالح موقّع بمفتاح آخر موجود في الكاش يُرفض بـ UnpinnedKeyId دون استدعاء المزوّد.
     let tok_v2 = sign_jwt_eddsa_with_kid(&sk_v2, "kid-v2", &claims).unwrap();
     assert_eq!(
-        verifier.verify_jwt(&tok_v2, &pinned_policy, None).await,
+        verifier
+            .verify_jwt(tok_v2.as_str(), &pinned_policy, None)
+            .await,
         Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
             expected: "kid-v1".to_string(),
             actual: "kid-v2".to_string(),
@@ -1787,7 +1793,7 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
     let tok_unknown = sign_jwt_eddsa_with_kid(&sk_v3, "kid-unknown", &claims).unwrap();
     assert_eq!(
         verifier
-            .verify_jwt(&tok_unknown, &pinned_policy, None)
+            .verify_jwt(tok_unknown.as_str(), &pinned_policy, None)
             .await,
         Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
             expected: "kid-v1".to_string(),
@@ -1826,7 +1832,9 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
     let tok_v3 = sign_jwt_eddsa_with_kid(&sk_v3, "kid-v3", &claims).unwrap();
     let unpinned_policy = sample_jwt_policy(1_700_000_100);
     assert_eq!(
-        verifier.verify_jwt(&tok_v3, &unpinned_policy, None).await,
+        verifier
+            .verify_jwt(tok_v3.as_str(), &unpinned_policy, None)
+            .await,
         Ok(claims)
     );
     assert_eq!(verifier.provider().fetch_count(), 1);

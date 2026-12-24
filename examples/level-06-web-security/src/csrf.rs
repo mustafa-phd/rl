@@ -12,7 +12,7 @@
 #[allow(deprecated)]
 pub use secret_primitives::CsrfNonce;
 pub use secret_primitives::{CsrfInboundNonce, CsrfOutboundNonce};
-use secret_primitives::{CtDigest32, MinLenSecret};
+use secret_primitives::{CtDigest32, MinLenSecret, SecretString};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -71,13 +71,14 @@ impl CsrfTokenManager {
         Ok(Self { secret })
     }
 
-    /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG.
-    pub fn issue_token(&self, session_id: &str) -> Result<String, CsrfError> {
+    /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG
+    /// ويعيده داخل [`SecretString`].
+    pub fn issue_token(&self, session_id: &str) -> Result<SecretString, CsrfError> {
         let nonce = CsrfOutboundNonce::generate().map_err(|_| CsrfError::RngFailed)?;
         self.issue_token_with_nonce(session_id, nonce)
     }
 
-    /// يولّد رمز CSRF بنونس صادر أفيني أحادي الاستخدام (`CsrfOutboundNonce`).
+    /// يولّد رمز CSRF بنونس صادر أفيني أحادي الاستخدام (`CsrfOutboundNonce`) ويعيده داخل [`SecretString`].
     ///
     /// تستهلك الدالة [`CsrfOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام نفس الـ `nonce`
     /// مرتين وقت الترجمة:
@@ -95,11 +96,14 @@ impl CsrfTokenManager {
         &self,
         session_id: &str,
         nonce: CsrfOutboundNonce,
-    ) -> Result<String, CsrfError> {
+    ) -> Result<SecretString, CsrfError> {
         nonce.consume_with(|nonce_bytes| {
             let nonce_hex = hex_encode(nonce_bytes);
             let mac = self.compute_mac(session_id, &nonce_hex);
-            Ok(format!("{nonce_hex}.{}", hex_encode(mac.as_slice())))
+            Ok(SecretString::new(format!(
+                "{nonce_hex}.{}",
+                hex_encode(mac.as_slice())
+            )))
         })
     }
 
@@ -395,19 +399,34 @@ mod tests {
         let token = mgr.issue_token("sess-alpha").unwrap();
 
         assert!(
-            mgr.verify_double_submit("sess-alpha", &token, &token)
+            mgr.verify_double_submit("sess-alpha", token.as_str(), token.as_str())
                 .is_ok()
         );
         // Session fixation / cross-session replay fails
         assert_eq!(
-            mgr.verify_double_submit("sess-beta", &token, &token),
+            mgr.verify_double_submit("sess-beta", token.as_str(), token.as_str()),
             Err(CsrfError::InvalidSignature)
         );
         // Header mismatch fails
         assert_eq!(
-            mgr.verify_double_submit("sess-alpha", &token, "forged.token"),
+            mgr.verify_double_submit("sess-alpha", token.as_str(), "forged.token"),
             Err(CsrfError::TokenMismatch)
         );
+    }
+
+    #[test]
+    fn csrf_issuers_return_redacted_zeroize_on_drop_secret_string() {
+        rl_test_utils::assert_zeroize_on_drop::<SecretString>();
+        let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
+
+        let token = mgr.issue_token("sess-redaction").unwrap();
+        assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{token:?}").contains(token.as_str()));
+
+        let nonce = CsrfOutboundNonce::from_bytes([0x42; 16]);
+        let token_with_nonce = mgr.issue_token_with_nonce("sess-redaction", nonce).unwrap();
+        assert_eq!(format!("{token_with_nonce:?}"), "SecretString([REDACTED])");
+        assert!(!format!("{token_with_nonce:?}").contains(token_with_nonce.as_str()));
     }
 
     #[test]
@@ -636,10 +655,13 @@ mod tests {
         let tok_b = mgr
             .issue_token_with_nonce("sess", CsrfOutboundNonce::from_bytes(nonce_bytes))
             .unwrap();
-        assert_ne!(tok_a, tok_b);
-        assert!(mgr.verify_double_submit("sess:1", &tok_a, &tok_a).is_ok());
+        assert_ne!(tok_a.as_str(), tok_b.as_str());
+        assert!(
+            mgr.verify_double_submit("sess:1", tok_a.as_str(), tok_a.as_str())
+                .is_ok()
+        );
         assert_eq!(
-            mgr.verify_double_submit("sess", &tok_a, &tok_a),
+            mgr.verify_double_submit("sess", tok_a.as_str(), tok_a.as_str()),
             Err(CsrfError::InvalidSignature)
         );
     }
