@@ -2,10 +2,12 @@
 //!
 //! المهمة: الدالة `decrypt_with_verified` لا تقبل إلا `KeyEnvelope<Verified>` حتى يستحيل
 //! فك التشفير بمادة مفتاح لم تُثبت مصادقتها بعد.
-//! أصلح `main` لتمرير الغلاف عبر مسار التحقق التشفيري المعتمد أولًا (مع معالجة `Result`) دون إضعاف
-//! توقيع `decrypt_with_verified` أو إزالة `#[must_use]`.
+//! أصلح `verify_and_decrypt` لتمرير الغلاف عبر مسار التحقق التشفيري المعتمد أولًا (مع معالجة `Result`)
+//! دون إضعاف توقيع `decrypt_with_verified` أو إزالة `#[must_use]`.
 
-mod key_gate {
+#![crate_type = "lib"]
+
+pub mod key_gate {
     use std::marker::PhantomData;
 
     mod sealed {
@@ -56,9 +58,9 @@ mod key_gate {
     }
 }
 
-use key_gate::{KeyEnvelope, Verified};
+pub use key_gate::{KeyEnvelope, Unverified, Verified};
 
-fn decrypt_with_verified(env: &KeyEnvelope<Verified>, ciphertext: &[u8]) -> Vec<u8> {
+pub fn decrypt_with_verified(env: &KeyEnvelope<Verified>, ciphertext: &[u8]) -> Vec<u8> {
     let key = env.verified_key_material();
     ciphertext
         .iter()
@@ -67,10 +69,13 @@ fn decrypt_with_verified(env: &KeyEnvelope<Verified>, ciphertext: &[u8]) -> Vec<
         .collect()
 }
 
-fn main() {
-    let envelope = KeyEnvelope::new([0x5A; 32], 0xA5);
-    let ct: Vec<u8> = b"secret".iter().map(|&b| b ^ 0x5A).collect();
-
-    let pt = decrypt_with_verified(&envelope, &ct);
-    assert_eq!(pt, b"secret");
+pub fn verify_and_decrypt(
+    key_bytes: [u8; 32],
+    binding_tag: u8,
+    expected_tag: u8,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    let _ = expected_tag;
+    let envelope = KeyEnvelope::new(key_bytes, binding_tag);
+    Ok(decrypt_with_verified(&envelope, ciphertext))
 }

@@ -1,11 +1,13 @@
 //! تدريب 04 — رمز القدرة الصفري الحجم أحادي الاستخدام (`Linear Proof Token` — خطأ `E0382`).
 //!
 //! المهمة: يمثّل `WritePermit` إذن كتابة خطّيًا صفري الحجم (`0` بايت، بلا `Copy`/`Clone`)
-//! يُستهلك مرة واحدة عند تنفيذ `append_entry`. يحاول `main` إعادة استخدام الإذن نفسه
-//! مرتين (`E0382`). أصلح `main` بالحصول على إذن جديد لكل عملية كتابة دون إضافة
+//! يُستهلك مرة واحدة عند تنفيذ `append_entry`. تحاول `record_two_entries` إعادة استخدام الإذن نفسه
+//! مرتين (`E0382`). أصلح `record_two_entries` بالحصول على إذن جديد لكل عملية كتابة دون إضافة
 //! `Copy` أو `Clone` إلى `WritePermit`.
 
-mod audit {
+#![crate_type = "lib"]
+
+pub mod audit {
     use core::mem::size_of;
 
     pub struct WritePermit(());
@@ -40,14 +42,12 @@ mod audit {
     }
 }
 
-fn main() {
-    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);
-
+pub fn record_two_entries(first: u64, second: u64) -> Vec<u64> {
     let mut log = audit::AuditLog::new();
     let permit = log.issue_permit(true).expect("authorized permit");
-    log.append_entry(permit, 1);
+    log.append_entry(permit, first);
 
-    log.append_entry(permit, 2);
+    log.append_entry(permit, second);
 
-    assert_eq!(log.entries(), &[1, 2]);
+    log.entries().to_vec()
 }

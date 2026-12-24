@@ -2,21 +2,21 @@
 //!
 //! المهمة:
 //! 1. مرّر `r` إلى `apply_generic` دون استهلاكه (عبر إعادة استعارة صريحة) حتى يظل قابلًا للاستخدام بعدها.
-//! 2. أصلح تداخل الاستعارة المشتركة `prefix` مع التعديل المتغير على `r` دون تغيير نتيجة التأكيدات.
+//! 2. أصلح تداخل الاستعارة المشتركة `prefix` مع التعديل المتغير على `r` داخل `append_audit_log`.
+#![crate_type = "lib"]
 
-fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) {
+pub fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) {
     f(val);
 }
 
-fn main() {
-    let mut log = String::from("auth");
+pub fn append_audit_log(mut log: String) -> (String, String) {
     let r: &mut String = &mut log;
 
     apply_generic(r, |s| s.push_str(":ok"));
 
     let prefix = &r[..4];
     r.push_str(":done");
-    assert_eq!(prefix, "auth");
+    let saved_prefix = prefix.to_owned();
 
-    assert_eq!(log, "auth:ok:done");
+    (saved_prefix, log)
 }

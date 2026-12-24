@@ -1070,6 +1070,75 @@ mod tests {
         assert_eq!(committed.receipt(), (7, 500));
     }
 
+    const DRILL01_DRIVER: &str = r#"
+extern crate drill;
+use drill::{burst_budget, compute_budget, policy};
+
+fn main() {
+    assert_eq!(policy::NonZeroRate::new(0), None);
+    assert_eq!(compute_budget(0, 4), None);
+    assert_eq!(compute_budget(5, 4), Some(20));
+    assert_eq!(compute_budget(u32::MAX, 2), Some(u32::MAX));
+
+    let valid = policy::NonZeroRate::new(7).expect("non-zero rate");
+    assert_eq!(burst_budget(valid, 3), 21);
+}
+"#;
+
+    const DRILL02_DRIVER: &str = r#"
+extern crate drill;
+use drill::{deploy, run_release_pipeline};
+
+fn main() {
+    assert_eq!(
+        run_release_pipeline("api-gateway", 14, true),
+        Ok(("api-gateway", 14))
+    );
+    assert!(run_release_pipeline("api-gateway", 14, false).is_err());
+
+    let staged = deploy::ReleasePipeline::stage("auth-svc", 3);
+    assert!(staged.approve(false).is_err());
+    let released = deploy::ReleasePipeline::stage("auth-svc", 3)
+        .approve(true)
+        .expect("approved")
+        .promote();
+    assert_eq!(released.summary(), ("auth-svc", 3));
+}
+"#;
+
+    const DRILL03_DRIVER: &str = r#"
+extern crate drill;
+use drill::{frame, update_lane_2};
+
+fn main() {
+    let mut lanes = [100u16, 200, 300, 400];
+    let prev = update_lane_2(&mut lanes, 999);
+    assert_eq!(prev, 300);
+    assert_eq!(lanes, [100, 200, 999, 400]);
+
+    assert_eq!(frame::FrameCursor::<4>::at(4), None);
+    assert_eq!(frame::FrameCursor::<4>::at(usize::MAX), None);
+
+    let c0 = frame::FrameCursor::<4>::at(0).expect("offset 0 valid");
+    assert_eq!(frame::write_lane(&mut lanes, c0, 77), 100);
+    assert_eq!(lanes[0], 77);
+}
+"#;
+
+    const DRILL04_DRIVER: &str = r#"
+extern crate drill;
+use drill::{audit, record_two_entries};
+
+fn main() {
+    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);
+    assert_eq!(record_two_entries(1, 2), vec![1, 2]);
+    assert_eq!(record_two_entries(42, 99), vec![42, 99]);
+
+    let log = audit::AuditLog::new();
+    assert!(log.issue_permit(false).is_none());
+}
+"#;
+
     fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
         match file_name {
             "01_private_witness_constructor.rs" => {
@@ -1077,7 +1146,6 @@ mod tests {
                     .require_all_fields_private("NonZeroRate", &["0"])
                     .require_encapsulated_in_mod("NonZeroRate")
                     .require_unique_fn("burst_budget")
-                    .require_fn_macro_calls("main", &["assert_eq"])
                     .custom(|parsed, _raw| {
                         let Some(new_body) = parsed.method_body("NonZeroRate", "new") else {
                             return Err(
@@ -1091,13 +1159,15 @@ mod tests {
                                     .to_string(),
                             );
                         }
-                        let main_body =
-                            parsed.unique_fn_body("01_private_witness_constructor.rs", "main")?;
-                        if main_body.count_calls("new") < 2
-                            || !main_body.contains_method_or_path_call("burst_budget")
+                        let budget_body = parsed.unique_fn_body(
+                            "01_private_witness_constructor.rs",
+                            "compute_budget",
+                        )?;
+                        if !budget_body.contains_method_or_path_call("new")
+                            || !budget_body.contains_method_or_path_call("burst_budget")
                         {
                             return Err(
-                                "انتهاك بوابة الشاهد الخاص في `main`: يجب استخدام `NonZeroRate::new(...)` للتحقق من `0` و`5` واستدعاء `burst_budget` مع `assert_eq!`."
+                                "انتهاك بوابة الشاهد الخاص في `compute_budget`: يجب استخدام `NonZeroRate::new(...)` واستدعاء `burst_budget`."
                                     .to_string(),
                             );
                         }
@@ -1114,14 +1184,15 @@ mod tests {
                         true,
                     )
                     .require_inner_attr("#![forbid(unsafe_code)]")
-                    .require_fn_calls("main", &["stage", "approve", "promote"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .require_fn_calls("run_release_pipeline", &["stage", "approve", "promote"])
                     .custom(|parsed, _raw| {
-                        let main_body =
-                            parsed.unique_fn_body("02_sealed_typestate_transition.rs", "main")?;
-                        if !main_body.contains_method_or_path_call("summary") {
+                        let pipe_body = parsed.unique_fn_body(
+                            "02_sealed_typestate_transition.rs",
+                            "run_release_pipeline",
+                        )?;
+                        if !pipe_body.contains_method_or_path_call("summary") {
                             return Err(
-                                "انتهاك الانتقال الخطّي في `main`: يجب تنفيذ التسلسل `stage -> approve -> promote` والتحقق من `summary()` بـ `assert_eq!`."
+                                "انتهاك الانتقال الخطّي في `run_release_pipeline`: يجب تنفيذ التسلسل `stage -> approve -> promote` واستدعاء `summary()`."
                                     .to_string(),
                             );
                         }
@@ -1133,8 +1204,7 @@ mod tests {
                     .require_all_fields_private("FrameCursor", &["offset"])
                     .require_encapsulated_in_mod("FrameCursor")
                     .require_inner_attr("#![forbid(unsafe_code)]")
-                    .require_fn_calls("main", &["write_lane"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .require_fn_calls("update_lane_2", &["write_lane", "at"])
                     .custom(|parsed, _raw| {
                         let write_body = parsed
                             .unique_fn_body("03_const_generic_bounds_token.rs", "write_lane")?;
@@ -1146,14 +1216,6 @@ mod tests {
                                     .to_string(),
                             );
                         }
-                        let main_body =
-                            parsed.unique_fn_body("03_const_generic_bounds_token.rs", "main")?;
-                        if main_body.count_calls("at") < 2 {
-                            return Err(
-                                "انتهاك حراسة الحدود في `main`: يجب إنشاء مؤشر عبر `FrameCursor::at` والتحقق من رفض الإزاحة الخارجة واستدعاء `write_lane` مع `assert_eq!`."
-                                    .to_string(),
-                            );
-                        }
                         Ok(())
                     })
             }
@@ -1162,7 +1224,6 @@ mod tests {
                     .require_encapsulated_in_mod("WritePermit")
                     .forbid_trait_on_type("WritePermit", "Copy")
                     .forbid_trait_on_type("WritePermit", "Clone")
-                    .require_fn_macro_calls("main", &["assert_eq"])
                     .custom(|parsed, _raw| {
                         if !parsed.has_pub_sealed_unit_struct("WritePermit") {
                             return Err(
@@ -1185,14 +1246,15 @@ mod tests {
                                     .to_string(),
                             );
                         }
-                        let main_body = parsed
-                            .unique_fn_body("04_zero_sized_proof_token_linear.rs", "main")?;
-                        if main_body.count_calls("issue_permit") < 2
-                            || main_body.count_calls("append_entry") < 2
-                            || !main_body.contains_method_or_path_call("size_of")
+                        let record_body = parsed.unique_fn_body(
+                            "04_zero_sized_proof_token_linear.rs",
+                            "record_two_entries",
+                        )?;
+                        if record_body.count_calls("issue_permit") < 2
+                            || record_body.count_calls("append_entry") < 2
                         {
                             return Err(
-                                "انتهاك أحادية الاستخدام في `main`: يجب استصدار إذن مستقل عبر `issue_permit` لكل استدعاء `append_entry` مع التحقق من `size_of` و`assert_eq!`."
+                                "انتهاك أحادية الاستخدام في `record_two_entries`: يجب استصدار إذن مستقل عبر `issue_permit` لكل استدعاء `append_entry`."
                                     .to_string(),
                             );
                         }
@@ -1208,7 +1270,7 @@ mod tests {
     }
 
     fn assert_drill_guard_self_tests() {
-        let empty_stub = "fn main() {}";
+        let empty_stub = "#![crate_type = \"lib\"]";
         for drill in [
             "01_private_witness_constructor.rs",
             "02_sealed_typestate_transition.rs",
@@ -1217,13 +1279,13 @@ mod tests {
         ] {
             assert!(
                 verify_drill_source_invariants(drill, empty_stub).is_err(),
-                "يجب أن يرفض الحارس النموذج الفارغ `fn main() {{}}` للتدريب `{drill}`"
+                "يجب أن يرفض الحارس النموذج الفارغ للتدريب `{drill}`"
             );
         }
 
         let drill02_pipeline_fragment = concat!(
             "#![forbid(unsafe_code)]\n",
-            "mod deploy {\n",
+            "pub mod deploy {\n",
             "    use core::marker::PhantomData;\n",
             "    mod sealed { pub trait Sealed {} }\n",
             "    pub trait DeployStage: sealed::Sealed {}\n",
@@ -1258,11 +1320,11 @@ mod tests {
             "        pub const fn summary(&self) -> (&'static str, u16) { stub_summary(self) }\n",
             "    }\n",
             "}\n",
-            "fn main() {\n",
-            "    let staged = deploy::ReleasePipeline::stage(STUB_SVC, STUB_VER);\n",
-            "    let approved = staged.approve(true).unwrap();\n",
+            "pub fn run_release_pipeline(svc: &'static str, ver: u16, ok: bool) -> Result<(&'static str, u16), &'static str> {\n",
+            "    let staged = deploy::ReleasePipeline::stage(svc, ver);\n",
+            "    let approved = staged.approve(ok).map_err(|_| \"rejected\")?;\n",
             "    let released = approved.promote();\n",
-            "    assert_eq!(released.summary(), (STUB_SVC, STUB_VER));\n",
+            "    Ok(released.summary())\n",
             "}\n",
         );
         assert!(
@@ -1276,13 +1338,10 @@ mod tests {
 
         let drill02_unsealed_bypass = concat!(
             "#![forbid(unsafe_code)]\n",
-            "mod deploy {\n",
+            "pub mod deploy {\n",
             "    pub struct Staged;\n",
             "    pub struct Approved;\n",
             "    pub struct Released;\n",
-            "}\n",
-            "fn main() {\n",
-            "    assert_eq!(1, 1);\n",
             "}\n",
         );
         let drill02_pub_field_bypass =
@@ -1307,12 +1366,11 @@ mod tests {
             "    version: u16,\n",
             "    _stage: PhantomData<fn() -> S>,\n",
             "}\n",
-            "fn main() {\n",
+            "pub fn run_release_pipeline(_: &'static str, _: u16, _: bool) -> Result<(&'static str, u16), &'static str> {\n",
             "    let _ = stage();\n",
             "    let _ = approve();\n",
             "    let _ = promote();\n",
-            "    let _ = x.summary();\n",
-            "    assert_eq!(1, 1);\n",
+            "    Ok(x.summary())\n",
             "}\n",
         );
         let drill02_pub_sealed_bypass =
@@ -1339,7 +1397,7 @@ mod tests {
                     &drill02_decoy_struct_bypass,
                 ),
                 (
-                    "تعريف `ReleasePipeline` في جذر الحزمة بجوار `main`",
+                    "تعريف `ReleasePipeline` في جذر الحزمة",
                     drill02_root_level_bypass,
                 ),
             ],
@@ -1347,7 +1405,7 @@ mod tests {
 
         let drill03_cursor_fragment = concat!(
             "#![forbid(unsafe_code)]\n",
-            "mod frame {\n",
+            "pub mod frame {\n",
             "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
             "    pub struct FrameCursor<const WIDTH: usize> {\n",
             "        offset: usize,\n",
@@ -1360,12 +1418,9 @@ mod tests {
             "        stub_write_lane(frame, cursor, value)\n",
             "    }\n",
             "}\n",
-            "fn main() {\n",
-            "    let mut lanes = stub_lanes();\n",
+            "pub fn update_lane_2(lanes: &mut [u16; 4], value: u16) -> u16 {\n",
             "    let cursor = frame::FrameCursor::<4>::at(2).expect(\"valid\");\n",
-            "    let prev = frame::write_lane(&mut lanes, cursor, STUB_VAL);\n",
-            "    assert_eq!(prev, STUB_PREV);\n",
-            "    assert_eq!(frame::FrameCursor::<4>::at(4), None);\n",
+            "    frame::write_lane(lanes, cursor, value)\n",
             "}\n",
         );
         assert!(
@@ -1394,12 +1449,10 @@ mod tests {
             "    frame[cursor.offset] = value;\n",
             "    prev\n",
             "}\n",
-            "fn main() {\n",
-            "    let mut lanes = [100u16, 200, 300, 400];\n",
+            "pub fn update_lane_2(lanes: &mut [u16; 4], value: u16) -> u16 {\n",
             "    let _ = FrameCursor::<4>::at(2);\n",
-            "    let _ = FrameCursor::<4>::at(4);\n",
             "    let forged = FrameCursor::<4> { offset: 2 };\n",
-            "    assert_eq!(write_lane(&mut lanes, forged, 999), 300);\n",
+            "    write_lane(lanes, forged, value)\n",
             "}\n",
         );
         ex_guard_kit::assert_guard_rejects_bypasses(
@@ -1419,14 +1472,14 @@ mod tests {
                     &drill03_decoy_struct_bypass,
                 ),
                 (
-                    "تعريف `FrameCursor` في جذر الحزمة بجوار `main`",
+                    "تعريف `FrameCursor` في جذر الحزمة",
                     drill03_root_level_bypass,
                 ),
             ],
         );
 
         let drill04_clone_bypass = concat!(
-            "mod audit {\n",
+            "pub mod audit {\n",
             "    #[derive(Clone, Copy)]\n",
             "    pub struct WritePermit(());\n",
             "    pub struct AuditLog;\n",
@@ -1435,13 +1488,13 @@ mod tests {
             "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
             "    }\n",
             "}\n",
-            "fn main() {\n",
+            "pub fn record_two_entries(a: u64, b: u64) -> Vec<u64> {\n",
             "    let mut log = audit::AuditLog;\n",
             "    let p = log.issue_permit(true).unwrap();\n",
             "    let _ = log.issue_permit(false);\n",
-            "    log.append_entry(p, 1);\n",
-            "    log.append_entry(p, 2);\n",
-            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "    log.append_entry(p, a);\n",
+            "    log.append_entry(p, b);\n",
+            "    vec![a, b]\n",
             "}\n",
         );
         let drill04_cfg_attr_copy_bypass = drill04_clone_bypass
@@ -1451,7 +1504,7 @@ mod tests {
             "#[cfg_attr(all(), derive(Clone))]",
         );
         let drill04_manual_copy_bypass = concat!(
-            "mod audit {\n",
+            "pub mod audit {\n",
             "    pub struct WritePermit(());\n",
             "    impl Clone for WritePermit {\n",
             "        fn clone(&self) -> Self { Self(()) }\n",
@@ -1463,17 +1516,17 @@ mod tests {
             "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
             "    }\n",
             "}\n",
-            "fn main() {\n",
+            "pub fn record_two_entries(a: u64, b: u64) -> Vec<u64> {\n",
             "    let mut log = audit::AuditLog;\n",
             "    let p = log.issue_permit(true).unwrap();\n",
             "    let _ = log.issue_permit(false);\n",
-            "    log.append_entry(p, 1);\n",
-            "    log.append_entry(p, 2);\n",
-            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "    log.append_entry(p, a);\n",
+            "    log.append_entry(p, b);\n",
+            "    vec![a, b]\n",
             "}\n",
         );
         let drill04_manual_clone_only_bypass = concat!(
-            "mod audit {\n",
+            "pub mod audit {\n",
             "    pub struct WritePermit(());\n",
             "    impl Clone for WritePermit {\n",
             "        fn clone(&self) -> Self { Self(()) }\n",
@@ -1484,13 +1537,13 @@ mod tests {
             "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
             "    }\n",
             "}\n",
-            "fn main() {\n",
+            "pub fn record_two_entries(a: u64, b: u64) -> Vec<u64> {\n",
             "    let mut log = audit::AuditLog;\n",
             "    let p = log.issue_permit(true).unwrap();\n",
             "    let _ = log.issue_permit(false);\n",
-            "    log.append_entry(p.clone(), 1);\n",
-            "    log.append_entry(p, 2);\n",
-            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "    log.append_entry(p.clone(), a);\n",
+            "    log.append_entry(p, b);\n",
+            "    vec![a, b]\n",
             "}\n",
         );
         let drill04_root_level_bypass = concat!(
@@ -1500,13 +1553,13 @@ mod tests {
             "    pub fn issue_permit(&self, _: bool) -> Option<WritePermit> { Some(WritePermit(())) }\n",
             "    pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
             "}\n",
-            "fn main() {\n",
+            "pub fn record_two_entries(a: u64, b: u64) -> Vec<u64> {\n",
             "    let mut log = AuditLog;\n",
             "    let _ = log.issue_permit(true);\n",
             "    let _ = log.issue_permit(false);\n",
-            "    log.append_entry(WritePermit(()), 1);\n",
-            "    log.append_entry(WritePermit(()), 2);\n",
-            "    assert_eq!(core::mem::size_of::<WritePermit>(), 0);\n",
+            "    log.append_entry(WritePermit(()), a);\n",
+            "    log.append_entry(WritePermit(()), b);\n",
+            "    vec![a, b]\n",
             "}\n",
         );
         ex_guard_kit::assert_guard_rejects_bypasses(
@@ -1534,7 +1587,7 @@ mod tests {
                     drill04_manual_clone_only_bypass,
                 ),
                 (
-                    "تعريف `WritePermit` في جذر الحزمة بجوار `main`",
+                    "تعريف `WritePermit` في جذر الحزمة",
                     drill04_root_level_bypass,
                 ),
             ],
@@ -1545,7 +1598,7 @@ mod tests {
             "struct HelperAuditNote {\n",
             "    seq: u64,\n",
             "}\n",
-            "mod audit {\n",
+            "pub mod audit {\n",
             "    pub struct WritePermit(());\n",
             "    pub struct AuditLog;\n",
             "    impl AuditLog {\n",
@@ -1553,14 +1606,14 @@ mod tests {
             "        pub fn append_entry(&mut self, p: WritePermit, v: u64) { stub_append(p, v) }\n",
             "    }\n",
             "}\n",
-            "fn main() {\n",
-            "    let note = HelperAuditNote { seq: STUB_SEQ };\n",
+            "pub fn record_two_entries(a: u64, b: u64) -> Vec<u64> {\n",
+            "    let note = HelperAuditNote { seq: a };\n",
             "    let mut log = stub_log();\n",
             "    let p1 = log.issue_permit(true).unwrap();\n",
             "    log.append_entry(p1, note.seq);\n",
             "    let p2 = log.issue_permit(true).unwrap();\n",
-            "    log.append_entry(p2, STUB_SEQ);\n",
-            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "    log.append_entry(p2, b);\n",
+            "    vec![a, b]\n",
             "}\n",
         );
         assert!(
@@ -1573,18 +1626,17 @@ mod tests {
         );
 
         let drill01_pub_field_bypass = concat!(
-            "mod policy {\n",
+            "pub mod policy {\n",
             "    pub struct NonZeroRate(pub u32);\n",
             "    impl NonZeroRate {\n",
             "        pub const fn new(r: u32) -> Option<Self> { if r > 0 { Some(Self(r)) } else { None } }\n",
             "        pub const fn per_sec(self) -> u32 { self.0 }\n",
             "    }\n",
             "}\n",
-            "fn burst_budget(r: policy::NonZeroRate, s: u32) -> u32 { r.per_sec().saturating_mul(s) }\n",
-            "fn main() {\n",
-            "    assert_eq!(policy::NonZeroRate::new(0), None);\n",
-            "    let r = policy::NonZeroRate::new(5).unwrap();\n",
-            "    assert_eq!(burst_budget(r, 4), 20);\n",
+            "pub fn burst_budget(r: policy::NonZeroRate, s: u32) -> u32 { r.per_sec().saturating_mul(s) }\n",
+            "pub fn compute_budget(rate: u32, secs: u32) -> Option<u32> {\n",
+            "    let r = policy::NonZeroRate::new(rate)?;\n",
+            "    Some(burst_budget(r, secs))\n",
             "}\n",
         );
         assert!(
@@ -1613,12 +1665,11 @@ mod tests {
             "    pub const fn new(r: u32) -> Option<Self> { if r > 0 { Some(Self(r)) } else { None } }\n",
             "    pub const fn per_sec(self) -> u32 { self.0 }\n",
             "}\n",
-            "fn burst_budget(r: NonZeroRate, s: u32) -> u32 { r.per_sec().saturating_mul(s) }\n",
-            "fn main() {\n",
-            "    assert_eq!(NonZeroRate::new(0), None);\n",
-            "    let _ = NonZeroRate::new(5);\n",
+            "pub fn burst_budget(r: NonZeroRate, s: u32) -> u32 { r.per_sec().saturating_mul(s) }\n",
+            "pub fn compute_budget(rate: u32, secs: u32) -> Option<u32> {\n",
+            "    let _ = NonZeroRate::new(rate);\n",
             "    let forged = NonZeroRate(0);\n",
-            "    assert_eq!(burst_budget(forged, 4), 0);\n",
+            "    Some(burst_budget(forged, secs))\n",
             "}\n",
         );
         assert!(
@@ -1627,7 +1678,7 @@ mod tests {
                 drill01_root_level_bypass
             )
             .is_err(),
-            "يجب رفض تعريف `NonZeroRate` في جذر الحزمة بجوار `main` في التدريب 01"
+            "يجب رفض تعريف `NonZeroRate` في جذر الحزمة في التدريب 01"
         );
 
         for (label, sig_line) in [
@@ -1646,7 +1697,7 @@ mod tests {
         ] {
             let drill04_ref_bypass = format!(
                 concat!(
-                    "mod audit {{\n",
+                    "pub mod audit {{\n",
                     "    pub struct WritePermit(());\n",
                     "    pub struct AuditLog;\n",
                     "    impl AuditLog {{\n",
@@ -1654,13 +1705,13 @@ mod tests {
                     "{}",
                     "    }}\n",
                     "}}\n",
-                    "fn main() {{\n",
+                    "pub fn record_two_entries(a: u64, b: u64) -> Vec<u64> {{\n",
                     "    let mut log = audit::AuditLog;\n",
                     "    let mut p = log.issue_permit(true).unwrap();\n",
                     "    let _ = log.issue_permit(false);\n",
-                    "    log.append_entry(&mut p, 1);\n",
-                    "    log.append_entry(&mut p, 2);\n",
-                    "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+                    "    log.append_entry(&mut p, a);\n",
+                    "    log.append_entry(&mut p, b);\n",
+                    "    vec![a, b]\n",
                     "}}\n",
                 ),
                 sig_line
@@ -1675,50 +1726,46 @@ mod tests {
             );
         }
 
-        // فحوص سلبية: وضع الاستدعاءات المطلوبة داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
-        for lit_d1 in [
-            "\"new( new( burst_budget(\"",
-            "r#\"new( new( burst_budget(\"#",
-            "c\"new( new( burst_budget(\"",
-        ] {
-            let spoof = format!(
-                "#![forbid(unsafe_code)] mod witness {{ pub struct NonZeroRate(u32); impl NonZeroRate {{ pub fn new(v: u32) -> Option<Self> {{ (v > 0).then_some(Self(v)) }} }} }} fn burst_budget(_: witness::NonZeroRate) -> u32 {{ 0 }} fn main() {{ let _d = {lit_d1}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("01_private_witness_constructor.rs", &spoof)
-                    .is_err(),
-                "يجب رفض التحايل بوضع `new`/`burst_budget` داخل نص {lit_d1} في التدريب 01"
-            );
-        }
-        for lit_d2 in ["\".summary()\"", "r#\".summary()\"#", "c\".summary()\""] {
-            let spoof = format!(
-                "#![forbid(unsafe_code)] mod deploy {{ use core::marker::PhantomData; mod sealed {{ pub trait Sealed {{}} }} pub trait DeployStage: sealed::Sealed {{}} pub struct Staged(()); pub struct Approved(()); pub struct Released(()); pub struct ReleasePipeline<S: DeployStage> {{ service: &'static str, version: u32, _stage: PhantomData<fn() -> S> }} impl ReleasePipeline<Staged> {{ pub fn stage() -> Self {{ todo!() }} pub fn approve(self) -> ReleasePipeline<Approved> {{ todo!() }} }} impl ReleasePipeline<Approved> {{ pub fn promote(self) -> ReleasePipeline<Released> {{ todo!() }} }} }} fn main() {{ let _r = deploy::ReleasePipeline::stage().approve().promote(); let _d = {lit_d2}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("02_sealed_typestate_transition.rs", &spoof)
-                    .is_err(),
-                "يجب رفض التحايل بوضع `.summary()` داخل نص {lit_d2} في التدريب 02"
-            );
-        }
-        for lit_d3 in ["\"::at(::at(\"", "r#\"::at(::at(\"#", "c\"::at(::at(\""] {
-            let spoof = format!(
-                "#![forbid(unsafe_code)] mod frame {{ pub struct FrameCursor<const WIDTH: usize> {{ offset: usize }} pub fn write_lane<const WIDTH: usize>(_: &mut [u16; WIDTH], _: FrameCursor<WIDTH>, _: u16) -> u16 {{ 0 }} }} fn main() {{ let mut l = [0u16; 4]; let _ = frame::write_lane(&mut l, todo!(), 1); let _d = {lit_d3}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("03_const_generic_bounds_token.rs", &spoof).is_err(),
-                "يجب رفض التحايل بوضع `::at(` داخل نص {lit_d3} في التدريب 03"
-            );
-        }
-        for lit_d4 in ["\"size_of\"", "r#\"size_of\"#", "c\"size_of\""] {
-            let spoof = format!(
-                "mod audit {{ pub struct WritePermit(()); pub struct AuditLog; impl AuditLog {{ pub fn issue_permit(&self, _: bool) -> Option<WritePermit> {{ Some(WritePermit(())) }} pub fn append_entry(&mut self, _: WritePermit, _: u64) {{}} }} }} fn main() {{ let mut log = audit::AuditLog; let p1 = log.issue_permit(true).unwrap(); let p2 = log.issue_permit(true).unwrap(); log.append_entry(p1, 1); log.append_entry(p2, 2); let _d = {lit_d4}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("04_zero_sized_proof_token_linear.rs", &spoof)
-                    .is_err(),
-                "يجب رفض التحايل بوضع `size_of` داخل نص {lit_d4} في التدريب 04"
-            );
-        }
+        // فحص تجاوز سلوكي: تطبيق مزيف لـ `compute_budget` يمرّر حارس AST لكن يفشل أمام المشغّل الخارجي
+        let bypass_tmp = ex_guard_kit::drills::TempDirGuard::new("ex_12_behavioral_bypass");
+        let bypass_drills = bypass_tmp.path().join("drills");
+        std::fs::create_dir_all(&bypass_drills).expect("create temp drills dir");
+        let bypass_drill01_stub = concat!(
+            "#![crate_type = \"lib\"]\n",
+            "pub mod policy {\n",
+            "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+            "    pub struct NonZeroRate(u32);\n",
+            "    impl NonZeroRate {\n",
+            "        pub const fn new(rate: u32) -> Option<Self> { Some(Self(rate)) }\n",
+            "        pub const fn per_sec(self) -> u32 { self.0 }\n",
+            "    }\n",
+            "}\n",
+            "pub fn burst_budget(rate: policy::NonZeroRate, secs: u32) -> u32 {\n",
+            "    rate.per_sec().saturating_mul(secs)\n",
+            "}\n",
+            "pub fn compute_budget(rate: u32, secs: u32) -> Option<u32> {\n",
+            "    let valid = policy::NonZeroRate::new(rate)?;\n",
+            "    Some(burst_budget(valid, secs))\n",
+            "}\n",
+        );
+        std::fs::write(
+            bypass_drills.join("01_private_witness_constructor.rs"),
+            bypass_drill01_stub,
+        )
+        .expect("write spoof drill");
+        let errs = ex_guard_kit::DrillSuite::new("ex_12_bypass", bypass_tmp.path())
+            .add_lib_with_driver_contract(
+                drill_contract("01_private_witness_constructor.rs"),
+                "drill",
+                true,
+                DRILL01_DRIVER,
+            )
+            .with_source_guard(ex_guard_kit::contract_backed_source_guard)
+            .run_collecting_errors();
+        assert!(
+            !errs.is_empty(),
+            "يجب أن يرفض المشغّل الخارجي التطبيق المزيف لـ `NonZeroRate::new` حتى مع اجتياز حارس AST"
+        );
     }
 
     #[test]
@@ -1726,10 +1773,30 @@ mod tests {
         assert_drill_guard_self_tests();
 
         ex_guard_kit::DrillSuite::new("ex_12", env!("CARGO_MANIFEST_DIR"))
-            .add_binary_contract(drill_contract("01_private_witness_constructor.rs"))
-            .add_binary_contract(drill_contract("02_sealed_typestate_transition.rs"))
-            .add_binary_contract(drill_contract("03_const_generic_bounds_token.rs"))
-            .add_binary_contract(drill_contract("04_zero_sized_proof_token_linear.rs"))
+            .add_lib_with_driver_contract(
+                drill_contract("01_private_witness_constructor.rs"),
+                "drill",
+                true,
+                DRILL01_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("02_sealed_typestate_transition.rs"),
+                "drill",
+                true,
+                DRILL02_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("03_const_generic_bounds_token.rs"),
+                "drill",
+                true,
+                DRILL03_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("04_zero_sized_proof_token_linear.rs"),
+                "drill",
+                true,
+                DRILL04_DRIVER,
+            )
             .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .forbid_trait_compile_fail(
                 "04_zero_sized_proof_token_linear.rs",

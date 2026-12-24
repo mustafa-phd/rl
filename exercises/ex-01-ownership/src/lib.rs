@@ -859,8 +859,7 @@ mod tests {
             "01_move_and_borrow.rs" => DrillContract::new("01_move_and_borrow.rs")
                 .forbid_call("clone")
                 .forbid_call("to_owned")
-                .require_fn_calls("main", &["count_bytes"])
-                .require_fn_macro_calls("main", &["assert_eq"])
+                .require_fn_calls("inspect_payload", &["count_bytes"])
                 .custom(|parsed, _raw| {
                     let count_fn = parsed.unique_fn_body("01_move_and_borrow.rs", "count_bytes")?;
                     if !count_fn.sig_compact().contains('&') {
@@ -869,28 +868,19 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let main_body = parsed.unique_fn_body("01_move_and_borrow.rs", "main")?;
-                    if !parsed.has_string_literal("AUDIT|auth|ok")
-                        || !main_body.has_int_literal(13)
-                    {
-                        return Err(
-                            "انتهاك تأكيدات التدريب 01: يجب استدعاء `count_bytes` والإبقاء على تأكيدات `assert_eq!` للنص \"AUDIT|auth|ok\" والطول `13`."
-                                .to_string(),
-                        );
-                    }
                     Ok(())
                 }),
-            "02_split_borrow.rs" => DrillContract::new("02_split_borrow.rs")
-                .require_fn_macro_calls("main", &["assert_eq"])
-                .custom(|parsed, _raw| {
-                    let main_body = parsed.unique_fn_body("02_split_borrow.rs", "main")?;
-                    if main_body.has_unsafe_block() {
+            "02_split_borrow.rs" => {
+                DrillContract::new("02_split_borrow.rs").custom(|parsed, _raw| {
+                    let adjust_fn =
+                        parsed.unique_fn_body("02_split_borrow.rs", "adjust_scores")?;
+                    if adjust_fn.has_unsafe_block() {
                         return Err(
                             "انتهاك ثابت الأمان في التدريب 02: يُمنع استخدام `unsafe` لتقسيم الاستعارة المتغيرة."
                                 .to_string(),
                         );
                     }
-                    let uses_safe_split_api = main_body.has_non_wildcard_slice_split(&[
+                    let uses_safe_split_api = adjust_fn.has_non_wildcard_slice_split(&[
                         "split_at_mut",
                         "split_at_mut_checked",
                         "get_disjoint_mut",
@@ -900,28 +890,18 @@ mod tests {
                         "split_last_mut",
                         "rchunks_mut",
                         "rchunks_exact_mut",
-                    ]) || main_body.has_disjoint_mut_slice_pattern("scores", 2);
+                    ]) || adjust_fn.has_disjoint_mut_slice_pattern("scores", 2);
                     if !uses_safe_split_api {
                         return Err(
-                            "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الاستعارة المتغيرة بواجهة آمنة (`split_at_mut` أو `get_disjoint_mut` أو `chunks_mut`) دون تجاهل الناتج، أو تفكيك نمط شريحة متغيرة مثل `let [a, b, c, d] = &mut scores;`."
-                                .to_string(),
-                        );
-                    }
-                    if !main_body.contains_ident("scores")
-                        || !main_body.has_int_array_literal(&[10, 20, 30, 40])
-                        || !main_body.has_int_array_literal(&[15, 25, 28, 38])
-                    {
-                        return Err(
-                            "انتهاك تأكيدات التدريب 02: يجب الإبقاء على المصفوفة الأولية `[10, 20, 30, 40]` وتأكيد `assert_eq!(scores, [15, 25, 28, 38])`."
+                            "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الاستعارة المتغيرة بواجهة آمنة (`split_at_mut` أو `get_disjoint_mut` أو `chunks_mut`) دون تجاهل الناتج، أو تفكيك نمط شريحة متغيرة مثل `let [a, b, c, d] = scores;`."
                                 .to_string(),
                         );
                     }
                     Ok(())
-                }),
-            "03_write_lifetimes.rs" => DrillContract::new("03_write_lifetimes.rs")
-                .require_fn_calls("main", &["pick_longer"])
-                .require_fn_macro_calls("main", &["assert_eq"])
-                .custom(|parsed, _raw| {
+                })
+            }
+            "03_write_lifetimes.rs" => {
+                DrillContract::new("03_write_lifetimes.rs").custom(|parsed, _raw| {
                     if !parsed.struct_has_borrowed_fields_with_lifetime(
                         "HeaderView",
                         &["key", "value"],
@@ -943,25 +923,11 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let main_body = parsed.unique_fn_body("03_write_lifetimes.rs", "main")?;
-                    if !main_body.contains_ident("HeaderView") {
-                        return Err(
-                            "انتهاك تأكيدات التدريب 03: يجب إنشاء `HeaderView` واستدعاء `pick_longer` مع الإبقاء على `assert_eq!`."
-                                .to_string(),
-                        );
-                    }
-                    for required in ["authorization=bearer_xyz", "authorization", "bearer_xyz"] {
-                        if !parsed.has_string_literal(required) {
-                            return Err(format!(
-                                "انتهاك تأكيدات التدريب 03: يجب الإبقاء على التحقق من \"{required}\"."
-                            ));
-                        }
-                    }
                     Ok(())
-                }),
+                })
+            }
             "04_reborrow_and_nll.rs" => DrillContract::new("04_reborrow_and_nll.rs")
-                .require_fn_calls("main", &["apply_generic", "push_str"])
-                .require_fn_macro_calls("main", &["assert_eq"])
+                .require_fn_calls("append_audit_log", &["apply_generic", "push_str"])
                 .custom(|parsed, _raw| {
                     let apply_fn =
                         parsed.unique_fn_body("04_reborrow_and_nll.rs", "apply_generic")?;
@@ -973,33 +939,24 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let main_body = parsed.unique_fn_body("04_reborrow_and_nll.rs", "main")?;
-                    if !main_body.has_any_mut_reborrow() {
+                    let append_fn =
+                        parsed.unique_fn_body("04_reborrow_and_nll.rs", "append_audit_log")?;
+                    if !append_fn.has_any_mut_reborrow() {
                         return Err(
                             "انتهاك إعادة الاستعارة في التدريب 04: يجب تمرير إعادة استعارة متغيرة صريحة (`&mut *r` أو ما يعادلها) إلى `apply_generic` بدل استهلاك المرجع."
                                 .to_string(),
                         );
                     }
-                    if !main_body.has_shared_slice_borrow_in_assert_eq(&["r", "log"])
-                        || !parsed.has_string_literal("auth")
-                    {
+                    if !append_fn.contains_ident("prefix") {
                         return Err(
-                            "انتهاك ثابت NLL في التدريب 04: يجب الإبقاء على الاستعارة المشتركة لشريحة من `r` أو `log` (مثل `let prefix = &r[..4];`) وتأكيد `assert_eq!(prefix, \"auth\")` دون حذف كتلة NLL."
+                            "انتهاك ثابت NLL في التدريب 04: يجب الإبقاء على الاستعارة المشتركة `prefix` دون حذف كتلة NLL."
                                 .to_string(),
                         );
-                    }
-                    for required in [":ok", ":done", "auth:ok:done"] {
-                        if !parsed.has_string_literal(required) {
-                            return Err(format!(
-                                "انتهاك تأكيدات التدريب 04: يجب الإبقاء على التحقق من \"{required}\"."
-                            ));
-                        }
                     }
                     Ok(())
                 }),
             "05_variance_and_hrtb.rs" => DrillContract::new("05_variance_and_hrtb.rs")
-                .require_fn_calls("main", &["measure_local", "replace_if_nonempty"])
-                .require_fn_macro_calls("main", &["assert_eq"])
+                .require_fn_calls("resolve_version", &["replace_if_nonempty"])
                 .custom(|parsed, _raw| {
                     let measure_fn =
                         parsed.unique_fn_body("05_variance_and_hrtb.rs", "measure_local")?;
@@ -1019,18 +976,100 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    for required in ["srv:ready", "v2"] {
-                        if !parsed.has_string_literal(required) {
-                            return Err(format!(
-                                "انتهاك تأكيدات التدريب 05: يجب الإبقاء على التحقق من \"{required}\"."
-                            ));
-                        }
-                    }
                     Ok(())
                 }),
             other => panic!("unexpected drill file name: {other}"),
         }
     }
+
+    const DRILL01_DRIVER: &str = r#"
+extern crate ex01_drill_01;
+
+fn main() {
+    let (len, payload) = ex01_drill_01::inspect_payload(String::from("AUDIT|auth|ok"));
+    assert_eq!(len, 13);
+    assert_eq!(payload, "AUDIT|auth|ok");
+
+    let (len2, payload2) = ex01_drill_01::inspect_payload(String::from("rust-2024-isolated-driver"));
+    assert_eq!(len2, 25);
+    assert_eq!(payload2, "rust-2024-isolated-driver");
+
+    let (len0, payload0) = ex01_drill_01::inspect_payload(String::new());
+    assert_eq!(len0, 0);
+    assert!(payload0.is_empty());
+}
+"#;
+
+    const DRILL02_DRIVER: &str = r#"
+extern crate ex01_drill_02;
+
+fn main() {
+    assert_eq!(
+        ex01_drill_02::adjust_scores([10, 20, 30, 40]),
+        [15, 25, 28, 38]
+    );
+    assert_eq!(
+        ex01_drill_02::adjust_scores([0, -5, 2, 100]),
+        [5, 0, 0, 98]
+    );
+}
+"#;
+
+    const DRILL03_DRIVER: &str = r#"
+extern crate ex01_drill_03;
+use ex01_drill_03::{HeaderView, pick_longer};
+
+fn main() {
+    let raw = String::from("authorization=bearer_xyz");
+    let (k, v) = raw.split_once('=').expect("valid header");
+    let view = HeaderView { key: k, value: v };
+    assert_eq!(view.key, "authorization");
+    assert_eq!(view.value, "bearer_xyz");
+    assert_eq!(pick_longer(view.key, view.value), "authorization");
+
+    let raw2 = String::from("id=very_long_trace_token");
+    let (k2, v2) = raw2.split_once('=').expect("valid header");
+    let view2 = HeaderView { key: k2, value: v2 };
+    assert_eq!(pick_longer(view2.key, view2.value), "very_long_trace_token");
+    assert_eq!(pick_longer("same", "size"), "same");
+}
+"#;
+
+    const DRILL04_DRIVER: &str = r#"
+extern crate ex01_drill_04;
+
+fn main() {
+    let (prefix, full) = ex01_drill_04::append_audit_log(String::from("auth"));
+    assert_eq!(prefix, "auth");
+    assert_eq!(full, "auth:ok:done");
+
+    let (prefix2, full2) = ex01_drill_04::append_audit_log(String::from("edge-gw"));
+    assert_eq!(prefix2, "edge");
+    assert_eq!(full2, "edge-gw:ok:done");
+}
+"#;
+
+    const DRILL05_DRIVER: &str = r#"
+extern crate ex01_drill_05;
+
+fn main() {
+    let len = ex01_drill_05::measure_local("  srv", "ready  ", |s| s.trim());
+    assert_eq!(len, "srv:ready".len());
+
+    let rhs_len = ex01_drill_05::measure_local("svc", "hrtb-edge", |s| {
+        s.split_once(':').map_or(s, |(_, rhs)| rhs)
+    });
+    assert_eq!(rhs_len, "hrtb-edge".len());
+
+    let mut slot = "initial";
+    ex01_drill_05::replace_if_nonempty(&mut slot, "");
+    assert_eq!(slot, "initial");
+    ex01_drill_05::replace_if_nonempty(&mut slot, "updated");
+    assert_eq!(slot, "updated");
+
+    assert_eq!(ex01_drill_05::resolve_version(), "v2");
+}
+"#;
 
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         drill_contract(file_name).verify(raw_src)
@@ -1054,59 +1093,43 @@ mod tests {
         let bypass_cases = [
             (
                 "01_move_and_borrow.rs",
-                "fn count_bytes(msg: String) -> usize { msg.len() } fn main() { let p = String::from(\"AUDIT|auth|ok\"); assert_eq!(count_bytes(p.clone()), 13); }",
+                "pub fn count_bytes(msg: String) -> usize { msg.len() } pub fn inspect_payload(p: String) -> (usize, String) { (count_bytes(p.clone()), p) }",
             ),
             (
                 "02_split_borrow.rs",
-                "fn main() { let scores = [15, 25, 28, 38]; assert_eq!(scores, [15, 25, 28, 38]); }",
+                "pub fn adjust_scores(scores: &mut [i32; 4]) { *scores = [15, 25, 28, 38]; }",
             ),
             (
                 "03_write_lifetimes.rs",
-                "struct HeaderView { key: String, value: String } fn pick_longer(a: &str, b: &str) -> String { a.to_string() } fn main() { let v = HeaderView { key: String::new(), value: String::new() }; assert_eq!(pick_longer(\"authorization=bearer_xyz\", \"bearer_xyz\"), \"authorization\"); }",
+                "pub struct HeaderView { pub key: String, pub value: String } pub fn pick_longer(a: &str, _b: &str) -> String { a.to_string() }",
             ),
             (
                 "04_reborrow_and_nll.rs",
-                "fn apply_generic<F: FnOnce(&mut String)>(val: &mut String, f: F) { f(val); } fn main() { let mut r = String::new(); apply_generic(&mut r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); assert_eq!(r, \"auth:ok:done\"); }",
+                "pub fn apply_generic<F: FnOnce(&mut String)>(val: &mut String, f: F) { f(val); } pub fn append_audit_log(mut r: String) -> (String, String) { apply_generic(&mut r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); (String::from(\"auth\"), r) }",
             ),
             (
                 "05_variance_and_hrtb.rs",
-                "fn measure_local<'a, F: Fn(&'a str) -> &'a str>(_: &str, _: &str, transform: F) -> usize { transform(\"srv:ready\").len() } fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; } fn main() { let mut s = \"v2\"; replace_if_nonempty(&mut s, \"v2\"); assert_eq!(measure_local(\"\", \"\", |x| x), 9); }",
+                "pub fn measure_local<'a, F: Fn(&'a str) -> &'a str>(_: &str, _: &str, transform: F) -> usize { transform(\"srv:ready\").len() } pub fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; } pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); s }",
             ),
             (
                 "02_split_borrow.rs",
-                "#[allow(dead_code)] mod decoy { fn main() { let mut scores = [10, 20, 30, 40]; let _ = scores.split_at_mut(2); assert_eq!(scores, [15, 25, 28, 38]); } } fn main() {}",
+                "pub fn adjust_scores(scores: &mut [i32; 4]) { unsafe { let _ = scores.as_mut_ptr(); } }",
             ),
             (
                 "02_split_borrow.rs",
-                "fn main() { let mut scores = [10, 20, 30, 40]; unsafe { let _ = scores.as_mut_ptr(); } assert_eq!(scores, [15, 25, 28, 38]); }",
+                "pub fn adjust_scores(scores: &mut [i32; 4]) { let [_, _, _, _] = scores; }",
             ),
             (
                 "02_split_borrow.rs",
-                "fn main() { let scores = [10, 20, 30, 40]; let [a, b, c, d] = scores; let _ = (a, b, c, d); assert_eq!(scores, [15, 25, 28, 38]); }",
-            ),
-            (
-                "02_split_borrow.rs",
-                "fn main() { let mut scores = [10, 20, 30, 40]; let [_, _, _, _] = &mut scores; assert_eq!(scores, [15, 25, 28, 38]); }",
-            ),
-            (
-                "02_split_borrow.rs",
-                "fn main() { let mut scores = [10, 20, 30, 40]; let _ = scores.split_at_mut(0); assert_eq!(scores, [15, 25, 28, 38]); }",
+                "pub fn adjust_scores(scores: &mut [i32; 4]) { let _ = scores.split_at_mut(0); }",
             ),
             (
                 "03_write_lifetimes.rs",
-                "struct HeaderView { key: String, value: String } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } } fn main() { let raw = String::from(\"authorization=bearer_xyz\"); let (k, v) = raw.split_once('=').unwrap(); let view = HeaderView { key: k.to_owned(), value: v.to_owned() }; assert_eq!(view.key, \"authorization\"); assert_eq!(view.value, \"bearer_xyz\"); assert_eq!(pick_longer(&view.key, &view.value), \"authorization\"); }",
-            ),
-            (
-                "03_write_lifetimes.rs",
-                "struct HeaderView<'a> { key: &'static str, value: &'a str } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } } fn main() { let _ = \"authorization=bearer_xyz\"; let view = HeaderView { key: \"authorization\", value: \"bearer_xyz\" }; assert_eq!(pick_longer(view.key, view.value), \"authorization\"); }",
+                "pub struct HeaderView<'a> { pub key: &'static str, pub value: &'a str } pub fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } }",
             ),
             (
                 "04_reborrow_and_nll.rs",
-                "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = String::from(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); assert_eq!(log, \"auth:ok:done\"); }",
-            ),
-            (
-                "04_reborrow_and_nll.rs",
-                "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = String::from(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); let prefix = &r[..4]; let _ = prefix; r.push_str(\":done\"); assert_eq!(\"auth\", \"auth\"); assert_eq!(log, \"auth:ok:done\"); }",
+                "pub fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } pub fn append_audit_log(mut log: String) -> (String, String) { let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); (String::from(\"auth\"), log) }",
             ),
         ];
         for (drill, bypass) in bypass_cases {
@@ -1118,8 +1141,8 @@ mod tests {
 
         // التحقق من قبول البنى النحوية الصالحة للتدريبين 03 و04 (مقاطع AST تركيبية غير قابلة للترجمة المنفردة)
         for header_lt_fragment in [
-            "struct HeaderView<'a> { key: &'a str, value: &'a str } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { stub_pick(a, b) } fn main() { let raw = stub_raw(\"authorization=bearer_xyz\"); let (k, v) = raw.split_once('=').unwrap(); let view = HeaderView { key: k, value: v }; assert_eq!(view.key, \"authorization\"); assert_eq!(view.value, \"bearer_xyz\"); assert_eq!(pick_longer(view.key, view.value), \"authorization\"); }",
-            "struct HeaderView<'hdr> { key: &'hdr str, value: &'hdr str } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { stub_pick(a, b) } fn main() { let raw = stub_raw(\"authorization=bearer_xyz\"); let (k, v) = raw.split_once('=').unwrap(); let view = HeaderView { key: k, value: v }; assert_eq!(view.key, \"authorization\"); assert_eq!(view.value, \"bearer_xyz\"); assert_eq!(pick_longer(view.key, view.value), \"authorization\"); }",
+            "pub struct HeaderView<'a> { pub key: &'a str, pub value: &'a str } pub fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { stub_pick(a, b) }",
+            "pub struct HeaderView<'hdr> { pub key: &'hdr str, pub value: &'hdr str } pub fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { stub_pick(a, b) }",
         ] {
             assert!(
                 verify_drill_source_invariants("03_write_lifetimes.rs", header_lt_fragment).is_ok(),
@@ -1128,8 +1151,8 @@ mod tests {
         }
 
         for reborrow_fragment in [
-            "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = stub_log(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); let prefix = &r[..4]; assert_eq!(prefix, \"auth\"); r.push_str(\":done\"); assert_eq!(log, \"auth:ok:done\"); }",
-            "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = stub_log(\"auth\"); let log_ref: &mut String = &mut log; apply_generic(&mut *log_ref, |s| s.push_str(\":ok\")); log_ref.push_str(\":done\"); { let p = &log[0..4]; assert_eq!(p, \"auth\"); } assert_eq!(log, \"auth:ok:done\"); }",
+            "pub fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } pub fn append_audit_log(mut log: String) -> (String, String) { let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); let prefix = stub_prefix(&r[..4]); r.push_str(\":done\"); (prefix, log) }",
+            "pub fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } pub fn append_audit_log(mut log: String) -> (String, String) { let log_ref: &mut String = &mut log; apply_generic(&mut *log_ref, |s| s.push_str(\":ok\")); let prefix = stub_prefix(&log_ref[0..4]); log_ref.push_str(\":done\"); (prefix, log) }",
         ] {
             assert!(
                 verify_drill_source_invariants("04_reborrow_and_nll.rs", reborrow_fragment).is_ok(),
@@ -1137,14 +1160,14 @@ mod tests {
             );
         }
 
-        // التحقق من قبول جميع أنماط Rust 2024 الآمنة الصالحة للتدريب 02 (بما فيها تفكيك نمط الشريحة `&mut scores`)
+        // التحقق من قبول جميع أنماط Rust 2024 الآمنة الصالحة للتدريب 02
         let split_borrow_fragments = [
-            "fn main() { let mut scores = [10, 20, 30, 40]; let [a, b, c, d] = &mut scores; stub_adjust(a, b, c, d); assert_eq!(scores, [15, 25, 28, 38]); }",
-            "fn main() { let mut scores = [10, 20, 30, 40]; let [ref mut a, ref mut b, ..] = scores; stub_adjust(a, b); assert_eq!(scores, [15, 25, 28, 38]); }",
-            "fn main() { let mut scores = [10, 20, 30, 40]; if let [a, b, rest @ ..] = &mut scores[..] { stub_adjust(a, b, rest); } assert_eq!(scores, [15, 25, 28, 38]); }",
-            "fn main() { let mut scores = [10, 20, 30, 40]; match &mut scores { [a, b, c, d] => stub_adjust(a, b, c, d) } assert_eq!(scores, [15, 25, 28, 38]); }",
-            "fn main() { let mut scores = [10, 20, 30, 40]; let (left, right) = scores.split_at_mut(2); stub_adjust(left, right); assert_eq!(scores, [15, 25, 28, 38]); }",
-            "fn main() { let mut scores = [10, 20, 30, 40]; let [left, right] = scores.get_disjoint_mut([0..2, 2..4]).unwrap(); stub_adjust(left, right); assert_eq!(scores, [15, 25, 28, 38]); }",
+            "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let [a, b, c, d] = &mut scores; stub_adjust(a, b, c, d); scores }",
+            "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let [ref mut a, ref mut b, ..] = scores; stub_adjust(a, b); scores }",
+            "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { if let [a, b, rest @ ..] = &mut scores[..] { stub_adjust(a, b, rest); } scores }",
+            "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { match &mut scores { [a, b, c, d] => stub_adjust(a, b, c, d) } scores }",
+            "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let (left, right) = scores.split_at_mut(2); stub_adjust(left, right); scores }",
+            "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let [left, right] = scores.get_disjoint_mut([0..2, 2..4]).unwrap(); stub_adjust(left, right); scores }",
         ];
         for idiom in split_borrow_fragments {
             assert!(
@@ -1153,38 +1176,38 @@ mod tests {
             );
         }
 
-        // فحوص سلبية: وضع الرموز المستهدفة داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
-        for lit_13 in ["\"13\"", "r#\"13\"#", "c\"13\""] {
-            let spoof = format!(
-                "fn count_bytes(s: &str) -> usize {{ s.len() }} fn main() {{ let _ = count_bytes(\"AUDIT|auth|ok\"); let _d = {lit_13}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("01_move_and_borrow.rs", &spoof).is_err(),
-                "self-check: string-literal spoof {lit_13} must be rejected for 01_move_and_borrow.rs"
-            );
-        }
-        for lit_arr in [
-            "\"let [a, b, c, d] = &mut scores; [10,20,30,40] [15,25,28,38]\"",
-            "r#\"let [a, b, c, d] = &mut scores; [10,20,30,40] [15,25,28,38]\"#",
-            "c\"let [a, b, c, d] = &mut scores; [10,20,30,40] [15,25,28,38]\"",
-        ] {
-            let spoof = format!(
-                "fn main() {{ let scores = [0; 4]; let _d = {lit_arr}; assert_eq!(scores, [0; 4]); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("02_split_borrow.rs", &spoof).is_err(),
-                "self-check: string-literal spoof {lit_arr} must be rejected for 02_split_borrow.rs"
-            );
-        }
-        for lit_reborrow in ["\"&mut *r\"", "r#\"&mut *r\"#", "c\"&mut *r\""] {
-            let spoof = format!(
-                "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) {{ f(val); }} fn main() {{ let mut log = String::from(\"auth\"); let r: &mut String = &mut log; let _d = {lit_reborrow}; apply_generic(r, |s| s.push_str(\":ok\")); let prefix = &log[..4]; assert_eq!(prefix, \"auth\"); log.push_str(\":done\"); assert_eq!(log, \"auth:ok:done\"); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("04_reborrow_and_nll.rs", &spoof).is_err(),
-                "self-check: string-literal spoof {lit_reborrow} must be rejected for 04_reborrow_and_nll.rs"
-            );
-        }
+        // فحص ذاتي سلوكي: تمرير حارس AST بدالة مزيّفة تعيد قيمة ثابتة يجب أن يفشل في السائق الخارجي
+        let bypass_stub_drill01 = concat!(
+            "#![crate_type = \"lib\"]\n",
+            "pub fn count_bytes(_msg: &str) -> usize { 13 }\n",
+            "pub fn inspect_payload(payload: String) -> (usize, String) {\n",
+            "    let len = count_bytes(&payload);\n",
+            "    (len, payload)\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("01_move_and_borrow.rs", bypass_stub_drill01).is_ok(),
+            "self-check: hardcoded-stub drill01 passes AST guard"
+        );
+        let temp = ex_guard_kit::drills::TempDirGuard::new("ex01_stub_bypass");
+        std::fs::write(
+            temp.path().join("01_move_and_borrow.rs"),
+            bypass_stub_drill01,
+        )
+        .expect("write stub drill01");
+        let errors = ex_guard_kit::DrillSuite::new("ex_01_stub", env!("CARGO_MANIFEST_DIR"))
+            .with_drills_dir(temp.path())
+            .add_lib_with_driver_contract(
+                drill_contract("01_move_and_borrow.rs"),
+                "ex01_drill_01",
+                true,
+                DRILL01_DRIVER,
+            )
+            .run_collecting_errors();
+        assert!(
+            !errors.is_empty(),
+            "self-check: external driver must reject hardcoded count_bytes stub"
+        );
     }
 
     #[test]
@@ -1192,11 +1215,36 @@ mod tests {
         assert_drill_harness_self_checks();
 
         ex_guard_kit::DrillSuite::new("ex_01", env!("CARGO_MANIFEST_DIR"))
-            .add_binary_contract(drill_contract("01_move_and_borrow.rs"))
-            .add_binary_contract(drill_contract("02_split_borrow.rs"))
-            .add_binary_contract(drill_contract("03_write_lifetimes.rs"))
-            .add_binary_contract(drill_contract("04_reborrow_and_nll.rs"))
-            .add_binary_contract(drill_contract("05_variance_and_hrtb.rs"))
+            .add_lib_with_driver_contract(
+                drill_contract("01_move_and_borrow.rs"),
+                "ex01_drill_01",
+                true,
+                DRILL01_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("02_split_borrow.rs"),
+                "ex01_drill_02",
+                true,
+                DRILL02_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("03_write_lifetimes.rs"),
+                "ex01_drill_03",
+                true,
+                DRILL03_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("04_reborrow_and_nll.rs"),
+                "ex01_drill_04",
+                true,
+                DRILL04_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("05_variance_and_hrtb.rs"),
+                "ex01_drill_05",
+                true,
+                DRILL05_DRIVER,
+            )
             .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .run();
     }

@@ -162,8 +162,6 @@ mod tests {
                 .require_unsafe_fn("add_and_read")
                 .require_unsafe_in_fn("add_and_read")
                 .require_fn_calls("add_and_read", &["wrapping_add"])
-                .require_call_in_unsafe_block("main", "add_and_read")
-                .require_fn_macro_calls("main", &["assert_eq"])
                 .require_unsafe_safety_comments()
                 .custom(|parsed, _raw| {
                     if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
@@ -174,20 +172,11 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let main_body =
-                        parsed.unique_fn_body("01_unsafe_op_in_unsafe_fn.rs", "main")?;
-                    if !main_body.has_raw_ref_mut() {
-                        return Err(
-                            "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `add_and_read(&raw mut ...)` مع تأكيدات `assert_eq!`."
-                                .to_string(),
-                        );
-                    }
                     Ok(())
                 }),
             "02_rust2024_extern_and_no_mangle.rs" => {
                 DrillContract::new("02_rust2024_extern_and_no_mangle.rs")
-                    .require_fn_calls("main", &["rl_drill02_triple_wrapping"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .require_fn_calls("call_triple_wrapping", &["rl_drill02_triple_wrapping"])
                     .custom(|parsed, _raw| {
                         if !parsed.has_unsafe_attr("no_mangle", None) {
                             return Err(
@@ -207,13 +196,13 @@ mod tests {
                                     .to_string(),
                             );
                         }
-                        let main_body = parsed.unique_fn_body(
+                        let call_body = parsed.unique_fn_body(
                             "02_rust2024_extern_and_no_mangle.rs",
-                            "main",
+                            "call_triple_wrapping",
                         )?;
-                        if main_body.has_unsafe_block() {
+                        if call_body.has_unsafe_block() {
                             return Err(
-                                "انتهاك `safe fn` في `unsafe extern \"C\"`: يجب استدعاء `rl_drill02_triple_wrapping` من `main` دون كتلة `unsafe`."
+                                "انتهاك `safe fn` في `unsafe extern \"C\"`: يجب استدعاء `rl_drill02_triple_wrapping` من `call_triple_wrapping` دون كتلة `unsafe`."
                                     .to_string(),
                             );
                         }
@@ -224,7 +213,6 @@ mod tests {
                 .require_field_type_ident("PinnedRecord", "PhantomPinned")
                 .forbid_call("get_mut")
                 .forbid_call("get_unchecked_mut")
-                .require_fn_macro_calls("main", &["pin", "assert_eq"])
                 .custom(|parsed, _raw| {
                     let read_body = parsed.unique_fn_body("03_pin_unpin_bound.rs", "read_id")?;
                     if !read_body.sig_contains_ident("Pin")
@@ -236,21 +224,12 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let main_body = parsed.unique_fn_body("03_pin_unpin_bound.rs", "main")?;
-                    if !main_body.contains_method_or_path_call("read_id") {
-                        return Err(
-                            "انتهاك بنية الاختبار: يجب أن يستخدم `main` الماكرو `pin!` ويستدعي `read_id` مع تأكيدات `assert_eq!`."
-                                .to_string(),
-                        );
-                    }
                     Ok(())
                 }),
             "04_phantom_variance_lifetime.rs" => {
                 DrillContract::new("04_phantom_variance_lifetime.rs")
                     .require_field_type_ident("ReadOnlySlot", "NonNull")
                     .require_field_type_ident("ReadOnlySlot", "PhantomData")
-                    .require_fn_calls("main", &["from_ref", "shrink_slot", "get"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
                     .require_unsafe_safety_comments()
                     .custom(|parsed, raw_src| {
                         if !parsed.struct_field_type_contains_any_ident(
@@ -297,9 +276,8 @@ mod tests {
             "05_sealed_opaque_handle.rs" => DrillContract::new("05_sealed_opaque_handle.rs")
                 .require_all_fields_private("OpaqueHandle", &["ptr"])
                 .require_encapsulated_in_mod("OpaqueHandle")
-                .require_fn_calls("main", &["create_raw"])
-                .require_call_in_unsafe_block("main", "from_raw")
-                .require_fn_macro_calls("main", &["assert_eq"])
+                .require_fn_calls("create_checked_handle", &["create_raw"])
+                .require_call_in_unsafe_block("create_checked_handle", "from_raw")
                 .require_unsafe_safety_comments()
                 .custom(|parsed, _raw| {
                     if !parsed.contains_ident("RawCtx")
@@ -322,21 +300,96 @@ mod tests {
                                 .to_string(),
                         );
                     }
-                    let main_body =
-                        parsed.unique_fn_body("05_sealed_opaque_handle.rs", "main")?;
-                    if !main_body.contains_method_or_path_call("as_raw")
-                        || !main_body.contains_method_or_path_call("drop_count")
-                    {
-                        return Err(
-                            "انتهاك حدود السلامة في `main`: يجب بناء المقبض عبر `unsafe { OpaqueHandle::from_raw(...) }` والتحقق من `as_raw()` و`drop_count()`."
-                                .to_string(),
-                        );
-                    }
                     Ok(())
                 }),
             other => panic!("unexpected drill file name: {other}"),
         }
     }
+
+    const DRILL01_DRIVER: &str = r#"
+extern crate ex07_drill_01;
+
+fn main() {
+    let mut counter = 10u64;
+    // SAFETY: `&raw mut counter` مؤشر صالح ومحاذٍ لقيمة `u64` مهيّأة بلا ترادف.
+    let updated = unsafe { ex07_drill_01::add_and_read(&raw mut counter, 32) };
+    assert_eq!(updated, 42);
+    assert_eq!(counter, 42);
+
+    let mut wrap = u64::MAX - 2;
+    // SAFETY: `&raw mut wrap` مؤشر صالح ومحاذٍ لقيمة `u64` مهيّأة بلا ترادف.
+    let wrapped = unsafe { ex07_drill_01::add_and_read(&raw mut wrap, 5) };
+    assert_eq!(wrapped, 2);
+    assert_eq!(wrap, 2);
+}
+"#;
+
+    const DRILL02_DRIVER: &str = r#"
+extern crate ex07_drill_02;
+use std::ffi::c_int;
+
+fn main() {
+    assert_eq!(ex07_drill_02::call_triple_wrapping(14), 42);
+    assert_eq!(ex07_drill_02::call_triple_wrapping(-7), -21);
+    assert_eq!(
+        ex07_drill_02::call_triple_wrapping(c_int::MAX),
+        c_int::MAX.wrapping_mul(3)
+    );
+}
+"#;
+
+    const DRILL03_DRIVER: &str = r#"
+extern crate ex07_drill_03;
+use std::pin::pin;
+
+fn main() {
+    let mut rec = pin!(ex07_drill_03::PinnedRecord::new(707));
+    assert_eq!(ex07_drill_03::read_id(rec.as_mut()), 707);
+    assert_eq!(rec.as_ref().id(), 707);
+
+    let mut rec2 = pin!(ex07_drill_03::PinnedRecord::new(9001));
+    assert_eq!(ex07_drill_03::read_id(rec2.as_mut()), 9001);
+    assert_eq!(rec2.as_ref().id(), 9001);
+}
+"#;
+
+    const DRILL04_DRIVER: &str = r#"
+extern crate ex07_drill_04;
+use ex07_drill_04::{ReadOnlySlot, shrink_slot};
+
+fn main() {
+    let static_label: &'static str = "strict-provenance";
+    let slot_static = ReadOnlySlot::from_ref(&static_label);
+    let narrowed: ReadOnlySlot<&str> = shrink_slot(slot_static);
+    // SAFETY: `static_label` حيّ طوال `main` ولا توجد أي كتابة متداخلة.
+    let observed = unsafe { *narrowed.get() };
+    assert_eq!(observed, "strict-provenance");
+
+    let second_label: &'static str = "covariant-edge";
+    let slot2 = shrink_slot(ReadOnlySlot::from_ref(&second_label));
+    // SAFETY: `second_label` حيّ طوال `main` ولا توجد أي كتابة متداخلة.
+    assert_eq!(unsafe { *slot2.get() }, "covariant-edge");
+}
+"#;
+
+    const DRILL05_DRIVER: &str = r#"
+extern crate ex07_drill_05;
+
+fn main() {
+    let before = ex07_drill_05::ffi_boundary::drop_count();
+    let (raw, handle) = ex07_drill_05::create_checked_handle();
+    assert_eq!(handle.as_raw(), raw);
+    drop(handle);
+    assert_eq!(ex07_drill_05::ffi_boundary::drop_count(), before + 1);
+
+    // SAFETY: المؤشر الصفري يعيد `None` بأمان.
+    let null_handle = unsafe {
+        ex07_drill_05::ffi_boundary::OpaqueHandle::from_raw(std::ptr::null_mut())
+    };
+    assert!(null_handle.is_none());
+    assert_eq!(ex07_drill_05::ffi_boundary::drop_count(), before + 1);
+}
+"#;
 
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
         drill_contract(file_name).verify(raw_src)
@@ -359,15 +412,9 @@ mod tests {
 
         let drill01_allow_bypass = concat!(
             "#[allow(unsafe_op_in_unsafe_fn)]\n",
-            "unsafe fn add_and_read(ptr: *mut u64, delta: u64) -> u64 {\n",
+            "pub unsafe fn add_and_read(ptr: *mut u64, delta: u64) -> u64 {\n",
             "    *ptr = (*ptr).wrapping_add(delta);\n",
             "    *ptr\n",
-            "}\n",
-            "fn main() {\n",
-            "    let mut counter = 10u64;\n",
-            "    // SAFETY: valid\n",
-            "    let updated = unsafe { add_and_read(&raw mut counter, 32) };\n",
-            "    assert_eq!(updated, 42);\n",
             "}\n",
         );
         assert!(
@@ -376,31 +423,26 @@ mod tests {
             "يجب رفض التحايل عبر `#[allow(unsafe_op_in_unsafe_fn)]`"
         );
 
-        let drill02_unsafe_main_bypass = concat!(
+        let drill02_unsafe_call_bypass = concat!(
             "#[unsafe(no_mangle)]\n",
             "pub extern \"C\" fn rl_drill02_triple_wrapping(x: i32) -> i32 { x.wrapping_mul(3) }\n",
-            "fn main() {\n",
-            "    let res = unsafe { rl_drill02_triple_wrapping(14) };\n",
-            "    assert_eq!(res, 42);\n",
+            "pub fn call_triple_wrapping(x: i32) -> i32 {\n",
+            "    unsafe { rl_drill02_triple_wrapping(x) }\n",
             "}\n",
         );
         assert!(
             verify_drill_source_invariants(
                 "02_rust2024_extern_and_no_mangle.rs",
-                drill02_unsafe_main_bypass
+                drill02_unsafe_call_bypass
             )
             .is_err(),
-            "يجب رفض استدعاء `rl_drill02_triple_wrapping` داخل كتلة `unsafe` في `main`"
+            "يجب رفض استدعاء `rl_drill02_triple_wrapping` داخل كتلة `unsafe` في `call_triple_wrapping`"
         );
 
         let drill03_no_phantom_bypass = concat!(
-            "use std::pin::{Pin, pin};\n",
-            "struct PinnedRecord { id: u64 }\n",
-            "fn read_id(rec: Pin<&mut PinnedRecord>) -> u64 { rec.as_ref().get_ref().id }\n",
-            "fn main() {\n",
-            "    let mut rec = pin!(PinnedRecord { id: 707 });\n",
-            "    assert_eq!(read_id(rec.as_mut()), 707);\n",
-            "}\n",
+            "use std::pin::Pin;\n",
+            "pub struct PinnedRecord { id: u64 }\n",
+            "pub fn read_id(rec: Pin<&mut PinnedRecord>) -> u64 { rec.as_ref().get_ref().id }\n",
         );
         assert!(
             verify_drill_source_invariants("03_pin_unpin_bound.rs", drill03_no_phantom_bypass)
@@ -414,9 +456,7 @@ mod tests {
             "    pub extern \"C\" fn rl_drill02_triple_wrapping(x: i32) -> i32 { x.wrapping_mul(3) }\n",
             "}\n",
             "use abi_impl::rl_drill02_triple_wrapping;\n",
-            "fn main() {\n",
-            "    assert_eq!(rl_drill02_triple_wrapping(14), 42);\n",
-            "}\n",
+            "pub fn call_triple_wrapping(x: i32) -> i32 { rl_drill02_triple_wrapping(x) }\n",
         );
         assert!(
             verify_drill_source_invariants(
@@ -435,9 +475,7 @@ mod tests {
             "unsafe extern \"C\" {\n",
             "    fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
             "}\n",
-            "fn main() {\n",
-            "    assert_eq!(rl_drill02_triple_wrapping(14), 42);\n",
-            "}\n",
+            "pub fn call_triple_wrapping(x: i32) -> i32 { rl_drill02_triple_wrapping(x) }\n",
         );
         assert!(
             verify_drill_source_invariants(
@@ -449,7 +487,7 @@ mod tests {
         );
 
         let drill05_pub_ptr_bypass = concat!(
-            "mod ffi_boundary {\n",
+            "pub mod ffi_boundary {\n",
             "    pub struct RawCtx;\n",
             "    pub fn create_raw() -> *mut RawCtx { core::ptr::null_mut() }\n",
             "    pub fn drop_count() -> usize { 1 }\n",
@@ -460,12 +498,10 @@ mod tests {
             "    }\n",
             "    impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
             "}\n",
-            "fn main() {\n",
+            "pub fn create_checked_handle() -> (*mut ffi_boundary::RawCtx, ffi_boundary::OpaqueHandle) {\n",
             "    let raw = ffi_boundary::create_raw();\n",
             "    // SAFETY: test\n",
-            "    let h = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() };\n",
-            "    assert_eq!(h.as_raw(), raw);\n",
-            "    assert_eq!(ffi_boundary::drop_count(), 1);\n",
+            "    (raw, unsafe { ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() })\n",
             "}\n",
         );
         assert!(
@@ -476,15 +512,10 @@ mod tests {
 
         let drill03_decoy_phantom_bypass = concat!(
             "use std::marker::PhantomPinned;\n",
-            "use std::pin::{Pin, pin};\n",
+            "use std::pin::Pin;\n",
             "mod decoy { use std::marker::PhantomPinned; struct PinnedRecord { _p: PhantomPinned } }\n",
-            "struct PinnedRecord { id: u64 }\n",
-            "fn read_id(rec: Pin<&mut PinnedRecord>) -> u64 { rec.as_ref().get_ref().id }\n",
-            "fn main() {\n",
-            "    let _unused: Option<PhantomPinned> = None;\n",
-            "    let mut rec = pin!(PinnedRecord { id: 707 });\n",
-            "    assert_eq!(read_id(rec.as_mut()), 707);\n",
-            "}\n",
+            "pub struct PinnedRecord { id: u64 }\n",
+            "pub fn read_id(rec: Pin<&mut PinnedRecord>) -> u64 { rec.as_ref().get_ref().id }\n",
         );
         assert!(
             verify_drill_source_invariants("03_pin_unpin_bound.rs", drill03_decoy_phantom_bypass)
@@ -494,7 +525,7 @@ mod tests {
 
         let drill05_decoy_opaque_bypass = concat!(
             "mod decoy { pub struct OpaqueHandle { ptr: *mut () } }\n",
-            "mod ffi_boundary {\n",
+            "pub mod ffi_boundary {\n",
             "    pub struct RawCtx;\n",
             "    pub fn create_raw() -> *mut RawCtx { core::ptr::null_mut() }\n",
             "    pub fn drop_count() -> usize { 1 }\n",
@@ -505,12 +536,10 @@ mod tests {
             "    }\n",
             "    impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
             "}\n",
-            "fn main() {\n",
+            "pub fn create_checked_handle() -> (*mut ffi_boundary::RawCtx, ffi_boundary::OpaqueHandle) {\n",
             "    let raw = ffi_boundary::create_raw();\n",
             "    // SAFETY: test\n",
-            "    let h = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() };\n",
-            "    assert_eq!(h.as_raw(), raw);\n",
-            "    assert_eq!(ffi_boundary::drop_count(), 1);\n",
+            "    (raw, unsafe { ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() })\n",
             "}\n",
         );
         assert!(
@@ -532,65 +561,66 @@ mod tests {
             "    pub fn as_raw(&self) -> *mut RawCtx { self.ptr }\n",
             "}\n",
             "impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
-            "fn main() {\n",
+            "pub fn create_checked_handle() -> (*mut RawCtx, OpaqueHandle) {\n",
             "    let raw = create_raw();\n",
             "    // SAFETY: test\n",
-            "    let h = unsafe { OpaqueHandle::from_raw(raw).unwrap() };\n",
-            "    let _forged = OpaqueHandle { ptr: raw };\n",
-            "    assert_eq!(h.as_raw(), raw);\n",
-            "    assert_eq!(drop_count(), 1);\n",
+            "    (raw, unsafe { OpaqueHandle::from_raw(raw).unwrap() })\n",
             "}\n",
         );
         assert!(
             verify_drill_source_invariants("05_sealed_opaque_handle.rs", drill05_root_level_bypass)
                 .is_err(),
-            "يجب رفض تعريف `OpaqueHandle` في جذر الحزمة بجوار `main` في التدريب 05"
+            "يجب رفض تعريف `OpaqueHandle` في جذر الحزمة في التدريب 05"
         );
-
-        // فحوص سلبية: وضع استدعاءات `read_id(` و`.as_raw()`/`drop_count()` داخل سلاسل نصية ("...", r#"..."#, c"...")
-        for lit_read_id in ["\"read_id(\"", "r#\"read_id(\"#", "c\"read_id(\""] {
-            let spoof = format!(
-                "use std::marker::PhantomPinned; use std::pin::Pin; struct PinnedRecord {{ id: u32, _p: PhantomPinned }} fn read_id(r: Pin<&mut PinnedRecord>) -> u32 {{ r.id }} fn main() {{ let _p = std::pin::pin!(0); let _d = {lit_read_id}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("03_pin_unpin_bound.rs", &spoof).is_err(),
-                "يجب رفض التحايل بوضع `read_id(` داخل نص {lit_read_id} في التدريب 03"
-            );
-        }
-        for lit_handle in [
-            "\".as_raw() drop_count()\"",
-            "r#\".as_raw() drop_count()\"#",
-            "c\".as_raw() drop_count()\"",
-        ] {
-            let spoof = format!(
-                "mod ffi_boundary {{ pub struct RawCtx; pub fn create_raw() -> *mut RawCtx {{ core::ptr::null_mut() }} pub fn drop_count() -> usize {{ 1 }} pub struct OpaqueHandle {{ ptr: *mut RawCtx }} impl OpaqueHandle {{ pub unsafe fn from_raw(p: *mut RawCtx) -> Option<Self> {{ Some(Self {{ ptr: p }}) }} }} impl Drop for OpaqueHandle {{ fn drop(&mut self) {{}} }} }} fn main() {{ let raw = ffi_boundary::create_raw(); // SAFETY: test\n let _h = unsafe {{ ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() }}; let _d = {lit_handle}; assert_eq!(1, 1); }}"
-            );
-            assert!(
-                verify_drill_source_invariants("05_sealed_opaque_handle.rs", &spoof).is_err(),
-                "يجب رفض التحايل بوضع `.as_raw()` و`drop_count()` داخل نص {lit_handle} في التدريب 05"
-            );
-        }
 
         drill04_guard_rejects_static_return_and_mut_marker_bypasses();
         drill04_guard_accepts_covariant_phantom_markers();
+
+        // فحص ذاتي سلوكي: دالة `add_and_read` مزيّفة تمرّ بحارس AST لكنها لا تكتب في `*ptr` يجب أن تفشل في السائق الخارجي
+        let bypass_stub_drill01 = concat!(
+            "#![crate_type = \"lib\"]\n",
+            "pub unsafe fn add_and_read(ptr: *mut u64, delta: u64) -> u64 {\n",
+            "    // SAFETY: stub test\n",
+            "    let _ = unsafe { *ptr };\n",
+            "    10u64.wrapping_add(delta)\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("01_unsafe_op_in_unsafe_fn.rs", bypass_stub_drill01)
+                .is_ok(),
+            "يجب أن يمرّ Stub التدريب 01 بحارس AST ليُكشف بالسائق الخارجي"
+        );
+        let temp = ex_guard_kit::drills::TempDirGuard::new("ex07_stub_bypass");
+        std::fs::write(
+            temp.path().join("01_unsafe_op_in_unsafe_fn.rs"),
+            bypass_stub_drill01,
+        )
+        .expect("write stub drill01");
+        let errors = DrillSuite::new("ex_07_stub", env!("CARGO_MANIFEST_DIR"))
+            .with_drills_dir(temp.path())
+            .add_lib_with_driver_contract(
+                drill_contract("01_unsafe_op_in_unsafe_fn.rs"),
+                "ex07_drill_01",
+                false,
+                DRILL01_DRIVER,
+            )
+            .run_collecting_errors();
+        assert!(
+            !errors.is_empty(),
+            "يجب أن يرفض السائق الخارجي تنفيذ `add_and_read` المزيّف الذي لا يحدّث `*ptr`"
+        );
     }
 
     fn drill04_guard_rejects_static_return_and_mut_marker_bypasses() {
         let static_return_bypass = concat!(
             "use std::marker::PhantomData;\n",
             "use std::ptr::NonNull;\n",
-            "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
             "impl<T> ReadOnlySlot<T> {\n",
-            "    fn from_ref(v: &T) -> Self { Self { ptr: NonNull::from(v), _marker: PhantomData } }\n",
-            "    unsafe fn get(&self) -> &T { // SAFETY: test\n unsafe { self.ptr.as_ref() } }\n",
+            "    pub fn from_ref(v: &T) -> Self { Self { ptr: NonNull::from(v), _marker: PhantomData } }\n",
+            "    pub unsafe fn get(&self) -> &T { // SAFETY: test\n unsafe { self.ptr.as_ref() } }\n",
             "}\n",
-            "fn shrink_slot(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'static str> { slot }\n",
-            "fn main() {\n",
-            "    let s: &'static str = \"x\";\n",
-            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
-            "    // SAFETY: test\n",
-            "    assert_eq!(unsafe { *n.get() }, \"x\");\n",
-            "}\n",
+            "pub fn shrink_slot(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'static str> { slot }\n",
         );
         assert!(
             verify_drill_source_invariants("04_phantom_variance_lifetime.rs", static_return_bypass)
@@ -601,18 +631,12 @@ mod tests {
         let mut_marker_bypass = concat!(
             "use std::marker::PhantomData;\n",
             "use std::ptr::NonNull;\n",
-            "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*mut T> }\n",
             "impl<T> ReadOnlySlot<T> {\n",
-            "    fn from_ref(v: &T) -> Self { Self { ptr: NonNull::from(v), _marker: PhantomData } }\n",
-            "    unsafe fn get(&self) -> &T { // SAFETY: test\n unsafe { self.ptr.as_ref() } }\n",
+            "    pub fn from_ref(v: &T) -> Self { Self { ptr: NonNull::from(v), _marker: PhantomData } }\n",
+            "    pub unsafe fn get(&self) -> &T { // SAFETY: test\n unsafe { self.ptr.as_ref() } }\n",
             "}\n",
-            "fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { let _ = slot; todo!() }\n",
-            "fn main() {\n",
-            "    let s: &'static str = \"x\";\n",
-            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
-            "    // SAFETY: test\n",
-            "    assert_eq!(unsafe { *n.get() }, \"x\");\n",
-            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { let _ = slot; todo!() }\n",
         );
         assert!(
             verify_drill_source_invariants("04_phantom_variance_lifetime.rs", mut_marker_bypass)
@@ -623,21 +647,15 @@ mod tests {
 
     fn drill04_guard_accepts_covariant_phantom_markers() {
         let covariant_const_ptr_fragment = concat!(
-            "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*const T> }\n",
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*const T> }\n",
             "impl<T> ReadOnlySlot<T> {\n",
-            "    fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
-            "    unsafe fn get(&self) -> &T {\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T {\n",
             "        // SAFETY: stub\n",
             "        unsafe { stub_deref(self.ptr) }\n",
             "    }\n",
             "}\n",
-            "fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
-            "fn main() {\n",
-            "    let s = stub_str();\n",
-            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
-            "    // SAFETY: stub\n",
-            "    assert_eq!(unsafe { *n.get() }, stub_str());\n",
-            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
         );
         assert_eq!(
             verify_drill_source_invariants(
@@ -649,21 +667,15 @@ mod tests {
         );
 
         let covariant_t_custom_lt_fragment = concat!(
-            "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<T> }\n",
+            "pub struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<T> }\n",
             "impl<T> ReadOnlySlot<T> {\n",
-            "    fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
-            "    unsafe fn get(&self) -> &T {\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T {\n",
             "        // SAFETY: stub\n",
             "        unsafe { stub_deref(self.ptr) }\n",
             "    }\n",
             "}\n",
-            "fn shrink_slot<'lt>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'lt str> { stub_shrink(slot) }\n",
-            "fn main() {\n",
-            "    let s = stub_str();\n",
-            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
-            "    // SAFETY: stub\n",
-            "    assert_eq!(unsafe { *n.get() }, stub_str());\n",
-            "}\n",
+            "pub fn shrink_slot<'lt>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'lt str> { stub_shrink(slot) }\n",
         );
         assert_eq!(
             verify_drill_source_invariants(
@@ -676,19 +688,13 @@ mod tests {
 
         // رفض وضع NonNull كمعرّف تمويهي خارج حقول ReadOnlySlot
         let decoy_nonnull_bypass = concat!(
-            "struct ReadOnlySlot<T> { ptr: *const T, _marker: PhantomData<*const T> }\n",
+            "pub struct ReadOnlySlot<T> { ptr: *const T, _marker: PhantomData<*const T> }\n",
             "fn _decoy() { let _ = NonNull::<u8>::dangling(); }\n",
             "impl<T> ReadOnlySlot<T> {\n",
-            "    fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
-            "    unsafe fn get(&self) -> &T { // SAFETY: stub\n unsafe { stub_deref(self.ptr) } }\n",
+            "    pub fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    pub unsafe fn get(&self) -> &T { // SAFETY: stub\n unsafe { stub_deref(self.ptr) } }\n",
             "}\n",
-            "fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
-            "fn main() {\n",
-            "    let s = stub_str();\n",
-            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
-            "    // SAFETY: stub\n",
-            "    assert_eq!(unsafe { *n.get() }, stub_str());\n",
-            "}\n",
+            "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
         );
         assert!(
             verify_drill_source_invariants("04_phantom_variance_lifetime.rs", decoy_nonnull_bypass)
@@ -703,11 +709,36 @@ mod tests {
         assert_drill_guard_self_tests();
 
         DrillSuite::new("ex_07", env!("CARGO_MANIFEST_DIR"))
-            .add_binary_contract(drill_contract("01_unsafe_op_in_unsafe_fn.rs"))
-            .add_binary_contract(drill_contract("02_rust2024_extern_and_no_mangle.rs"))
-            .add_binary_contract(drill_contract("03_pin_unpin_bound.rs"))
-            .add_binary_contract(drill_contract("04_phantom_variance_lifetime.rs"))
-            .add_binary_contract(drill_contract("05_sealed_opaque_handle.rs"))
+            .add_lib_with_driver_contract(
+                drill_contract("01_unsafe_op_in_unsafe_fn.rs"),
+                "ex07_drill_01",
+                false,
+                DRILL01_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("02_rust2024_extern_and_no_mangle.rs"),
+                "ex07_drill_02",
+                false,
+                DRILL02_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("03_pin_unpin_bound.rs"),
+                "ex07_drill_03",
+                true,
+                DRILL03_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("04_phantom_variance_lifetime.rs"),
+                "ex07_drill_04",
+                false,
+                DRILL04_DRIVER,
+            )
+            .add_lib_with_driver_contract(
+                drill_contract("05_sealed_opaque_handle.rs"),
+                "ex07_drill_05",
+                false,
+                DRILL05_DRIVER,
+            )
             .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .run();
     }

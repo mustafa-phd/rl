@@ -1,12 +1,13 @@
 //! تدريب 02 — منع الانتقال غير الصالح وإعادة الاستخدام في `Sealed Typestate` (`E0599`).
 //!
-//! المهمة: يحاول `main` ترقية إصدار في حالة `Staged` قبل اعتماده (`E0599`)، ثم يعيد استخدام
-//! `staged` بعد نقله (وهو ما يرفضه فاحص الاستعارة بعد إصلاح الانتقال).
-//! أصلح تدفق الانتقالات الخطّية في `main` دون تعديل وحدة `deploy`.
+//! المهمة: تحاول `run_release_pipeline` ترقية إصدار في حالة `Staged` قبل اعتماده (`E0599`)،
+//! ثم تعيد استخدام `staged` بعد نقله (وهو ما يرفضه فاحص الاستعارة بعد إصلاح الانتقال).
+//! أصلح تدفق الانتقالات الخطّية في `run_release_pipeline` دون تعديل وحدة `deploy`.
 
+#![crate_type = "lib"]
 #![forbid(unsafe_code)]
 
-mod deploy {
+pub mod deploy {
     use core::marker::PhantomData;
 
     mod sealed {
@@ -75,11 +76,15 @@ mod deploy {
     }
 }
 
-fn main() {
-    let staged = deploy::ReleasePipeline::stage("api-gateway", 14);
+pub fn run_release_pipeline(
+    service: &'static str,
+    version: u16,
+    reviewer_ok: bool,
+) -> Result<(&'static str, u16), &'static str> {
+    let staged = deploy::ReleasePipeline::stage(service, version);
 
     let released = staged.promote();
-    let _again = staged.approve(true);
+    let _again = staged.approve(reviewer_ok);
 
-    assert_eq!(released.summary(), ("api-gateway", 14));
+    Ok(released.summary())
 }

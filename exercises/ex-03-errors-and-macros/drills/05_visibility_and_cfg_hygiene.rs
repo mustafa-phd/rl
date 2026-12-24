@@ -3,10 +3,10 @@
 //! المهمة: أصلح تسريب النوع الخاص من دالة عامة داخل الوحدة `vault` بحيث:
 //! 1. يظل التمثيل الداخلي للمفتاح محميًا ولا يُكشف كحقل عام.
 //! 2. تنجح الترجمة تحت `#![deny(private_interfaces)]` و `-D warnings` دون أي تحذيرات.
-
+#![crate_type = "lib"]
 #![deny(private_interfaces)]
 
-mod vault {
+pub mod vault {
     struct RawKey(u64);
 
     pub fn issue_key(seed: u64) -> RawKey {
@@ -16,9 +16,4 @@ mod vault {
     pub fn fingerprint(key: &RawKey) -> u64 {
         key.0
     }
-}
-
-fn main() {
-    let key = vault::issue_key(0x00FF);
-    assert_eq!(vault::fingerprint(&key), 0xA55A);
 }

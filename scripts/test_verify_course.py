@@ -11247,20 +11247,20 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
     def test_verify_drill_harness_guard_coverage_pass_and_fail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # 1) Crate with with_source_guard -> passes
-            ex1 = root / "exercises" / "ex-01-ok"
+            # 1) Crate with add_lib_with_driver_contract -> passes
+            ex1 = root / "exercises" / "ex-01-contract-driver"
             (ex1 / "drills").mkdir(parents=True)
             (ex1 / "src").mkdir(parents=True)
-            (ex1 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex1 / "drills" / "01_demo.rs").write_text("#![crate_type = \"lib\"]\n", encoding="utf-8")
             (ex1 / "src" / "lib.rs").write_text(
-                "fn t() { DrillSuite::new(\"x\", \".\").with_source_guard(g).run(); }\n",
+                "fn t() { DrillSuite::new(\"x\", \".\").add_lib_with_driver_contract(c, \"c\", true, \"\").run(); }\n",
                 encoding="utf-8",
             )
             # 2) Crate with add_lib_with_driver -> passes
             ex2 = root / "exercises" / "ex-02-driver"
             (ex2 / "drills").mkdir(parents=True)
             (ex2 / "tests").mkdir(parents=True)
-            (ex2 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex2 / "drills" / "01_demo.rs").write_text("#![crate_type = \"lib\"]\n", encoding="utf-8")
             (ex2 / "tests" / "drills.rs").write_text(
                 "fn t() { DrillSuite::new(\"x\", \".\").add_lib_with_driver(\"01_demo.rs\", \"c\", true, \"\").run(); }\n",
                 encoding="utf-8",
@@ -11269,9 +11269,18 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             ex3 = root / "exercises" / "ex-03-custom"
             (ex3 / "drills").mkdir(parents=True)
             (ex3 / "tests").mkdir(parents=True)
-            (ex3 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex3 / "drills" / "01_demo.rs").write_text("#![crate_type = \"lib\"]\n", encoding="utf-8")
             (ex3 / "tests" / "drills.rs").write_text(
                 "fn t() { let _ = DrillSuite::compile_and_run_driver(d, \"n\", \"\", &[]); }\n",
+                encoding="utf-8",
+            )
+            # 4) Allowlisted ex-10-nostd-mmio with legacy with_source_guard + add_binary_contract -> passes
+            ex10 = root / "exercises" / "ex-10-nostd-mmio"
+            (ex10 / "drills").mkdir(parents=True)
+            (ex10 / "src").mkdir(parents=True)
+            (ex10 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex10 / "src" / "lib.rs").write_text(
+                "fn t() { DrillSuite::new(\"x\", \".\").with_source_guard(g).add_binary_contract(c).run(); }\n",
                 encoding="utf-8",
             )
 
@@ -11279,20 +11288,76 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             verify_course.verify_drill_harness_guard_coverage(root, pass_errors)
             self.assertEqual(pass_errors, [])
 
-            # 4) Crate with unguarded drills (only comment mentioning with_source_guard) -> fails
-            ex4 = root / "exercises" / "ex-04-unguarded"
+            # 5) Non-allowlisted crate with ONLY with_source_guard -> fails (no driver isolation)
+            ex4 = root / "exercises" / "ex-04-source-guard-only"
             (ex4 / "drills").mkdir(parents=True)
             (ex4 / "src").mkdir(parents=True)
             (ex4 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
             (ex4 / "src" / "lib.rs").write_text(
-                "// with_source_guard(fake)\nfn t() { DrillSuite::new(\"x\", \".\").binary_drills(&[\"01_demo.rs\"]).run(); }\n",
+                "fn t() { DrillSuite::new(\"x\", \".\").with_source_guard(g).run(); }\n",
                 encoding="utf-8",
             )
+            fail_source_guard_only: list[str] = []
+            verify_course.verify_drill_harness_guard_coverage(root, fail_source_guard_only)
+            self.assertEqual(len(fail_source_guard_only), 1)
+            self.assertIn("exercises/ex-04-source-guard-only", fail_source_guard_only[0])
+            self.assertIn("drill-stub-guard lint", fail_source_guard_only[0])
+
+            # 6) Non-allowlisted crate mixing add_lib_with_driver_contract with add_binary_contract -> fails
+            ex5 = root / "exercises" / "ex-05-mixed-binary"
+            (ex5 / "drills").mkdir(parents=True)
+            (ex5 / "src").mkdir(parents=True)
+            (ex5 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex5 / "src" / "lib.rs").write_text(
+                "fn t() {\n"
+                "    DrillSuite::new(\"x\", \".\")\n"
+                "        .add_lib_with_driver_contract(c1, \"c1\", true, \"\")\n"
+                "        .add_binary_contract(c2)\n"
+                "        .run();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 7) Non-allowlisted crate using DrillKind::Binary -> fails
+            ex6 = root / "exercises" / "ex-06-drillkind-binary"
+            (ex6 / "drills").mkdir(parents=True)
+            (ex6 / "src").mkdir(parents=True)
+            (ex6 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex6 / "src" / "lib.rs").write_text(
+                "fn t() {\n"
+                "    let _ = DrillKind::Binary;\n"
+                "    DrillSuite::new(\"x\", \".\").add_lib_with_driver(\"01_demo.rs\", \"c\", true, \"\").run();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 8) Non-allowlisted crate with unguarded binary_drills (only comment mentioning driver) -> fails both checks
+            ex7 = root / "exercises" / "ex-07-unguarded"
+            (ex7 / "drills").mkdir(parents=True)
+            (ex7 / "src").mkdir(parents=True)
+            (ex7 / "drills" / "01_demo.rs").write_text("fn main() {}\n", encoding="utf-8")
+            (ex7 / "src" / "lib.rs").write_text(
+                "// add_lib_with_driver_contract(fake)\n"
+                "fn t() { DrillSuite::new(\"x\", \".\").binary_drills(&[\"01_demo.rs\"]).run(); }\n",
+                encoding="utf-8",
+            )
+
             fail_errors: list[str] = []
             verify_course.verify_drill_harness_guard_coverage(root, fail_errors)
-            self.assertEqual(len(fail_errors), 1)
-            self.assertIn("exercises/ex-04-unguarded", fail_errors[0])
-            self.assertIn("drill-stub-guard lint", fail_errors[0])
+            self.assertTrue(
+                any("exercises/ex-05-mixed-binary" in e and "drill-binary-harness lint" in e for e in fail_errors),
+                fail_errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-06-drillkind-binary" in e and "drill-binary-harness lint" in e for e in fail_errors),
+                fail_errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-07-unguarded" in e and "drill-stub-guard lint" in e for e in fail_errors),
+                fail_errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-07-unguarded" in e and "drill-binary-harness lint" in e for e in fail_errors),
+                fail_errors,
+            )
 
     def test_verify_drill_stub_rejection_replaces_stubs_and_checks_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

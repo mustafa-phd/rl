@@ -2,9 +2,11 @@
 //!
 //! المهمة: لا يجوز استدعاء `deploy_verified` إلا على ثنائي اجتاز التحقق من `SLSA`
 //! (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`).
-//! أصلح `main` دون إضعاف توقيع `deploy_verified` أو فتح حقل `ProvenanceVerified` للعامة.
+//! أصلح `verify_and_deploy` دون إضعاف توقيع `deploy_verified` أو فتح حقل `ProvenanceVerified` للعامة.
 
-mod supply_chain {
+#![crate_type = "lib"]
+
+pub mod supply_chain {
     use std::marker::PhantomData;
 
     mod sealed {
@@ -59,16 +61,20 @@ mod supply_chain {
     }
 }
 
-use supply_chain::{Artifact, ProvenanceVerified};
+pub use supply_chain::{Artifact, ProvenanceVerified, Unverified};
 
-fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &'static str {
+pub fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &'static str {
     artifact.name()
 }
 
-fn main() {
-    let raw = Artifact::new("edge-gw", "e3b0c442");
+pub fn verify_and_deploy(
+    name: &'static str,
+    sha256: &'static str,
+    expected_sha256: &str,
+) -> Result<&'static str, &'static str> {
+    let _ = expected_sha256;
+    let raw = Artifact::new(name, sha256);
 
     let _forged = ProvenanceVerified(());
-    let deployed = deploy_verified(&raw);
-    assert_eq!(deployed, "edge-gw");
+    Ok(deploy_verified(&raw))
 }

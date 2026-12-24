@@ -4,13 +4,14 @@
 //! 1. يقبل عامل `?` داخل `load_port` تحويل `ParseIntError` تلقائيًا إلى `PortError::Parse`.
 //! 2. يعرّض `Error::source()` السبب الأصلي لـ `PortError::Parse` بحيث ينجح `downcast_ref::<ParseIntError>()`.
 //! 3. يبقى `PortError` مالكًا لبياناته ومحققًا لقيد `Send + Sync + 'static`.
+#![crate_type = "lib"]
 
 use std::error::Error;
 use std::fmt;
 use std::num::ParseIntError;
 
 #[derive(Debug)]
-enum PortError<'a> {
+pub enum PortError<'a> {
     Empty(&'a str),
     Parse(ParseIntError),
 }
@@ -33,33 +34,11 @@ impl Error for PortError<'_> {
     }
 }
 
-fn load_port<'a>(field: &'a str, raw: &str) -> Result<u16, PortError<'a>> {
+pub fn load_port<'a>(field: &'a str, raw: &str) -> Result<u16, PortError<'a>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(PortError::Empty(field));
     }
     let port: u16 = trimmed.parse()?;
     Ok(port)
-}
-
-fn assert_error_contract<E: Error + Send + Sync + 'static>(_: &E) {}
-
-fn main() {
-    assert_eq!(load_port("PORT", "8080").unwrap(), 8080);
-
-    let (empty_err, parse_err) = {
-        let field = String::from("APP_PORT");
-        let empty = load_port(&field, "   ").unwrap_err();
-        let parse = load_port(&field, "bad").unwrap_err();
-        (empty, parse)
-    };
-
-    assert_error_contract(&empty_err);
-    assert_error_contract(&parse_err);
-
-    assert!(empty_err.source().is_none());
-    assert!(empty_err.to_string().contains("APP_PORT"));
-
-    let cause = parse_err.source().expect("يجب إرجاع السبب الأصلي");
-    assert!(cause.downcast_ref::<ParseIntError>().is_some());
 }
