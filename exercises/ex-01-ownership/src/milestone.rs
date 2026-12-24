@@ -4,9 +4,10 @@
 //! - التحقق الصارم من مقاطع المسار عبر `Path::components()` لمنع `Path Traversal`.
 //! - قراءة ملف سجل حقيقي من القرص مع معالجة أخطاء مهيكَلة دون `unwrap()`.
 //! - التعافي من السطور التالفة مع تتبّع أرقامها (بدءًا من `1`).
-//! - حجب الأسرار غير الحسّاس لحالة الأحرف عبر `Cow<'a, str>` دون تخصيص للسطور النظيفة.
-//! - توليد معاينات `UTF-8` آمنة لا تنهار على العربية أو الإيموجي.
+//! - حجب الأسرار عبر ماسح معجمي صفري النسخ (`Cow<'a, str>`) يحفظ صلاحية JSON ولا يسرّب القيم المحدّدة بفواصل.
+//! - تجميع إحصاءات المستويات والخدمات عبر `HashMap` وتوليد معاينات `UTF-8` آمنة لا تنهار على العربية أو الإيموجي.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,6 +56,10 @@ pub struct ScanReport {
     pub rejected_lines: Vec<usize>,
     /// عدد السطور الصالحة التي تطلّبت حجب أسرار (`Cow::Owned`).
     pub redacted_lines: usize,
+    /// توزيع عدد السطور الصالحة حسب مستوى السجل (`INFO`, `WARN`, `ERROR`, `AUDIT`, ...).
+    pub counts_by_level: HashMap<String, usize>,
+    /// توزيع عدد السطور الصالحة حسب اسم الخدمة.
+    pub counts_by_service: HashMap<String, usize>,
     /// معاينات `UTF-8` آمنة لرسائل السطور الصالحة بعد الحجب، مقصوصة عند `max_preview_bytes`.
     pub previews: Vec<String>,
 }
@@ -69,10 +74,9 @@ pub struct ScanReport {
 ///    - السطر الصالح يتبع الصيغة `LEVEL|SERVICE|MESSAGE`: يُفصل حقلا `LEVEL` و `SERVICE` عند أول فاصلَي `'|'`،
 ///      ويحمل `MESSAGE` بقية السطر، ويفشل السطر إذا كان أي حقل فارغًا بعد `trim()`.
 ///    - أي سطر لا يطابق الصيغة يُضاف رقمه إلى `rejected_lines` دون `panic!`.
-/// 4. **حجب الأسرار الصفري النسخ:** احجب أي نمط مفتاح `secret` (غير حسّاس لحالة الأحرف،
-///    بما في ذلك المفاتيح المقتبسة في JSON مثل `{"secret": "..."}` مع مسافات اختيارية حول `=` أو `:`
-///    وقيم مقتبسة أو محدّدة بفواصل) داخل `MESSAGE` باستخدام `Cow<'a, str>`،
-///    وزِد `redacted_lines` فقط عندما يحدث حجب فعلي (`Cow::Owned`).
+/// 4. **حجب الأسرار الصفري النسخ والإحصاءات:** احجب الأسرار في `MESSAGE` عبر الماسح المعجمي (`redact_secret_cow`)
+///    مع الحفاظ على صلاحية JSON ومنع تسريب `AWS_SECRET_ACCESS_KEY`/`SECRET_KEY`/`secrets`/`secret=ab,cd`/`Bearer`،
+///    وزِد `redacted_lines` فقط عند حدوث حجب فعلي (`Cow::Owned`)، وحدّث `counts_by_level` و`counts_by_service`.
 /// 5. **معاينة `UTF-8` آمنة:** اقتطع كل رسالة محجوبة إلى حدّ `max_preview_bytes` بايت عند حدّ حرف صالح
 ///    وخزّنها في `previews` بالترتيب نفسه.
 #[expect(unused_variables, reason = "تحدي بداية غير محلول حتى يكمله المتعلّم")]
@@ -141,17 +145,17 @@ mod tests {
         let content = "\
 INFO|auth-svc|مرحبا🦀 تسجيل سليم
 corrupted_line_without_pipes
-AUDIT|auth-svc|SECRET= top_9912 ok=1
-WARN|auth-svc|api_secret=\"my top secret\" user=alice
+AUDIT|auth-svc|AWS_SECRET_ACCESS_KEY=abc123 secret=ab,cd
+WARN|gw-svc|Authorization: Bearer eyJ_tok_99 user=alice
    
 ERROR| |خدمة فارغة
 INFO|auth-svc|ok|pipe|msg
-WARN|auth-svc|{\"secret\": \"json_tok_77\"}
+WARN|gw-svc|{\"secret\":\"json_tok_77\"}
 ERROR|auth-svc|   ";
         fs::write(&log_path, content).expect("كتابة ملف السجل المؤقت");
 
         let empty_result = scan_log_file(&base, "auth-svc", "empty.log", 12);
-        let result = scan_log_file(&base, "auth-svc", "audit.log", 12);
+        let result = scan_log_file(&base, "auth-svc", "audit.log", 33);
         let _ = fs::remove_dir_all(&base);
 
         let empty_report = empty_result.expect("فحص ملف سجل فارغ يجب أن ينجح");
@@ -159,6 +163,8 @@ ERROR|auth-svc|   ";
         assert_eq!(empty_report.valid_lines, 0);
         assert!(empty_report.rejected_lines.is_empty());
         assert_eq!(empty_report.redacted_lines, 0);
+        assert!(empty_report.counts_by_level.is_empty());
+        assert!(empty_report.counts_by_service.is_empty());
         assert!(empty_report.previews.is_empty());
 
         let report = result.expect("يجب أن ينجح فحص الملف المؤقت");
@@ -166,22 +172,28 @@ ERROR|auth-svc|   ";
         assert_eq!(report.valid_lines, 5);
         assert_eq!(report.rejected_lines, vec![2, 5, 6, 9]);
         assert_eq!(report.redacted_lines, 3);
+        assert_eq!(report.counts_by_level.get("INFO"), Some(&2));
+        assert_eq!(report.counts_by_level.get("AUDIT"), Some(&1));
+        assert_eq!(report.counts_by_level.get("WARN"), Some(&2));
+        assert_eq!(report.counts_by_service.get("auth-svc"), Some(&3));
+        assert_eq!(report.counts_by_service.get("gw-svc"), Some(&2));
 
-        // السطر 1: "مرحبا🦀 تسجيل سليم" مقصوص عند 12 بايت => "مرحبا" (10 بايتات لأن 🦀 يحتاج 4 بايتات).
         assert_eq!(report.previews.len(), 5);
-        assert_eq!(report.previews[0], "مرحبا");
+        assert_eq!(report.previews[0], "مرحبا🦀 تسجيل سلي");
 
-        // السطر 3 و 4: لا يجوز تسريب أي جزء من الأسرار في المعاينات.
-        assert!(!report.previews[1].contains("top_9912"));
-        assert!(report.previews[1].starts_with("SECRET=[REDA"));
-        assert!(!report.previews[2].contains("my top secret"));
-        assert!(report.previews[2].starts_with("api_secret=["));
+        // لا يجوز تسريب أي جزء من الأسرار أو `cd` في المعاينات
+        assert!(!report.previews[1].contains("abc123"));
+        assert!(!report.previews[1].contains("cd"));
+        assert!(report.previews[1].starts_with("AWS_SECRET_ACCESS_KEY=[REDACTED]"));
 
-        // السطر 7: رسالة صالحة تحتوي `|` تثبت التحليل الصفري عبر `split_once('|')`.
+        assert!(!report.previews[2].contains("eyJ_tok_99"));
+        assert!(report.previews[2].starts_with("Authorization: Bearer [REDACTED]"));
+
+        // السطر 7: رسالة صالحة تحتوي `|` تثبت التحليل الصفري عبر `split_once('|')`
         assert_eq!(report.previews[3], "ok|pipe|msg");
 
-        // السطر 8: حجب سر داخل مفتاح JSON مقتبس دون تسريب.
+        // السطر 8: حجب سر داخل JSON مع الحفاظ التام على صلاحية JSON (`"[REDACTED]"`)
         assert!(!report.previews[4].contains("json_tok_77"));
-        assert!(report.previews[4].starts_with(r#"{"secret":[R"#));
+        assert_eq!(report.previews[4], r#"{"secret":"[REDACTED]"}"#);
     }
 }

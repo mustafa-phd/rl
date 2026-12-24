@@ -155,11 +155,20 @@ mod tests {
     fn redact_token_handles_quoted_values_url_delimiters_and_empty_values() {
         let double_quoted = redact_token("token=\"sec with spaces\" next=ok");
         assert!(!double_quoted.contains("sec with spaces"));
-        assert_eq!(double_quoted, "token=[REDACTED] next=ok");
+        assert_eq!(double_quoted, "token=\"[REDACTED]\" next=ok");
 
         let single_quoted = redact_token("token='my secret val' next=ok");
         assert!(!single_quoted.contains("my secret val"));
-        assert_eq!(single_quoted, "token=[REDACTED] next=ok");
+        assert_eq!(single_quoted, "token='[REDACTED]' next=ok");
+
+        let comma_val = redact_token("secret=ab,cd AWS_SECRET_ACCESS_KEY=abc123 secrets=xyz");
+        for leaked in ["ab", "cd", "abc123", "xyz"] {
+            assert!(!comma_val.contains(leaked));
+        }
+        assert_eq!(
+            comma_val,
+            "secret=[REDACTED] AWS_SECRET_ACCESS_KEY=[REDACTED] secrets=[REDACTED]"
+        );
 
         let url = redact_token("GET /v1?token=s3cr3t&user=bob (TOKEN=x1) [token=x2] {token:x3}");
         for leaked in ["s3cr3t", "x1", "x2", "x3"] {
@@ -179,7 +188,10 @@ mod tests {
         let json_simple = redact_token(r#"{"token": "my_secret_123"}"#);
         assert!(matches!(json_simple, Cow::Owned(_)));
         assert!(!json_simple.contains("my_secret_123"));
-        assert_eq!(json_simple, r#"{"token":[REDACTED]}"#);
+        assert_eq!(json_simple, r#"{"token": "[REDACTED]"}"#);
+
+        let json_compact = redact_token(r#"{"secret":"abc"}"#);
+        assert_eq!(json_compact, r#"{"secret":"[REDACTED]"}"#);
 
         let json_access =
             redact_token(r#"{"access_token": "eyJhbGciOiJIUzI1NiJ9", "user": "alice"}"#);
@@ -187,18 +199,18 @@ mod tests {
         assert!(!json_access.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert_eq!(
             json_access,
-            r#"{"access_token":[REDACTED], "user": "alice"}"#
+            r#"{"access_token": "[REDACTED]", "user": "alice"}"#
         );
 
         let single_quoted = redact_token("{'token': 'my_secret_123'}");
         assert!(matches!(single_quoted, Cow::Owned(_)));
         assert!(!single_quoted.contains("my_secret_123"));
-        assert_eq!(single_quoted, "{'token':[REDACTED]}");
+        assert_eq!(single_quoted, "{'token': '[REDACTED]'}");
 
         let spaced_json = redact_token(r#"{"auth-token" : "tok_99"}"#);
         assert!(matches!(spaced_json, Cow::Owned(_)));
         assert!(!spaced_json.contains("tok_99"));
-        assert_eq!(spaced_json, r#"{"auth-token":[REDACTED]}"#);
+        assert_eq!(spaced_json, r#"{"auth-token" : "[REDACTED]"}"#);
 
         // كائن JSON نظيف أو مفتاح غير مطابق أو علامات اقتباس غير متطابقة يبقى Cow::Borrowed.
         let clean_json = redact_token(r#"{"user": "alice", "notatoken": "public"}"#);

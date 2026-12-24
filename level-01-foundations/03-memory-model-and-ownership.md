@@ -161,6 +161,35 @@ fn main() {
 3. **تصفير الأسرار (`Zeroizing Secrets`):** تحرير `String` أو `Vec<u8>` عبر `Drop` يعيد الذاكرة للمخصّص **دون مسح بايتاتها**؛ فتبقى كلمات المرور ومفاتيح التشفير مكشوفة في RAM أو في تفريغ النواة (`Core Dump`). في الأنظمة الأمنية استخدم حزمة **`zeroize`** (`ZeroizeOnDrop`) لمسح البايتات الحساسة بكتابة غير قابلة للحذف بالتحسين (سنفصّلها في [9.2 التشفير وتصفير الأسرار](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)).
 4. **التمييز بين `non-Copy` و `Drop`:** تذكّر أن عدم تطبيق `Copy` لا يعني وجود `Drop` (مثل `&mut T`)، وأن `Copy` تشترط `Clone` (`pub trait Copy: Clone`)، وتنبيهات **`rustc`** المدمجة **`dropping_copy_types`** و **`dropping_references`** (المُفعّلة افتراضيًا) تكشف استدعاءات `drop()` غير المجدية.
 
+## المجموعات الأساسية على الـ Heap: `Vec<T>` و`String` و`HashMap<K, V>`
+
+إلى جانب الملكية الفردية، ستحتاج في تطبيقات المستوى الأول إلى ثلاث مجموعات قياسية تملك بياناتها على الكومة (`Heap`) وتُحرّرها تلقائيًا عبر `Drop`:
+
+- **`Vec<T>`:** مصفوفة ديناميكية متلاصقة في الذاكرة تنمو بـ `.push(val)`؛ نقلها ينقل ترويستها فقط (24 بايت)، وتُعير عناصرها كشريحة `&[T]`.
+- **`String`:** مخزن نصي مملوك مضمون الصلاحية كـ `UTF-8` (في جوهره غلاف آمن فوق `Vec<u8>`)؛ يُوسّع بـ `.push_str(&str)` ويُعار كشريحة `&str`.
+- **`HashMap<K, V>` (`std::collections::HashMap`):** جدول تجزئة يربط كل مفتاح `K` بقيمة `V` في زمن متوسط `O(1)`. نمط التجميع القياسي للعدّ هو **واجهة الإدخال (`Entry API`)**: `*map.entry(key).or_insert(0) += 1;` لتجنّب البحث المزدوج.
+
+```rust
+use std::collections::HashMap;
+
+fn main() {
+    let mut services: Vec<String> = Vec::new();
+    services.push(String::from("auth"));
+    services.push(String::from("billing"));
+    services.push(String::from("auth"));
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for svc in &services {
+        // نمط Entry القياسي: يُدرج 0 إن لم يوجد المفتاح ثم يُعيد &mut usize
+        *counts.entry(svc.clone()).or_insert(0) += 1;
+    }
+
+    assert_eq!(counts.get("auth"), Some(&2));
+    assert_eq!(counts.get("billing"), Some(&1));
+    println!("total={}, counts={counts:?}", services.len());
+}
+```
+
 ## هرمية الذاكرة العتادية: لماذا الـ Stack أسرع من الـ Heap؟
 
 كلا **Stack** و **Heap** يعيش في نفس **RAM** الافتراضية، لكن تخصيص الـ **Stack** يحرّك مؤشرًا واحدًا (`O(1)`) فتبقى بياناته متلاصقة وساخنة في كاش **L1/L2**، بينما تخصيص الـ **Heap** يستدعي المخصّص وقد يشتّت البيانات فتكثر **Cache Misses** أو **Page Faults**.
