@@ -53,7 +53,6 @@ fn main() {
 #![no_std]
 
 use core::cell::UnsafeCell;
-use core::hint::spin_loop;
 use core::ptr;
 
 #[repr(transparent)]
@@ -79,26 +78,6 @@ impl<T: Copy> HwCell<T> {
     pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
         let next = f(self.load());
         self.store(next);
-    }
-}
-
-impl HwCell<u32> {
-    pub fn enable_mask(&mut self, mask: u32) {
-        self.update(|val| val | mask);
-    }
-
-    pub fn disable_mask(&mut self, mask: u32) {
-        self.update(|val| val & !mask);
-    }
-
-    pub fn poll_until_set(&self, mask: u32, max_spins: usize) -> bool {
-        for _ in 0..max_spins {
-            if (self.load() & mask) != 0 {
-                return true;
-            }
-            spin_loop();
-        }
-        false
     }
 }
 ```

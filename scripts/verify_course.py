@@ -5235,6 +5235,274 @@ def verify_lesson_exercise_anti_spoilers(
                         )
 
 
+_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحدي\b")
+_CHALLENGE_NEXT_SECTION_RE = re.compile(r"^(?:##\s+|---\s*$)")
+_CHALLENGE_DETAILS_OPEN_RE = re.compile(r"<details\b", re.I)
+_CHALLENGE_BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+_CHALLENGE_FN_PREFIX_RE = re.compile(
+    r"^(?:#\[[^\]]+\]\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?"
+    r"(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?"
+    r'(?:extern\s+"[^"]*"\s+)?'
+    r"fn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+_CHALLENGE_QUALIFIED_PREFIX_RE = re.compile(
+    r"^([A-Z][A-Za-z0-9_]*)(?:<[^>]*>)?::([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+_CHALLENGE_BARE_PREFIX_RE = re.compile(
+    r"^([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+_CHALLENGE_SELF_PARAM_RE = re.compile(
+    r"^\s*(?:&\s*(?:'[a-z_][a-z0-9_]*\s+)?(?:mut\s+)?|mut\s+)?self\b"
+)
+_CHALLENGE_TYPED_PARAM_RE = re.compile(r"\b[a-z_][a-z0-9_]*\s*:\s*[^,\s]")
+_CHALLENGE_IMPL_HEADER_RE = re.compile(
+    r"^impl(?:\s*<[^>]*>)?\s+(?:([A-Z][A-Za-z0-9_]*)(?:<[^>]*>)?\s+for\s+)?([A-Z][A-Za-z0-9_]*)"
+)
+_CHALLENGE_TRAIT_INLINE_RE = re.compile(
+    r"^trait\s+([A-Z][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\{(.*)\}\s*$"
+)
+_CHALLENGE_TYPE_IDENT_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b"
+    r"|^([A-Z][A-Za-z0-9_]*)(?:<[^>]*>)?(?:\s*[\{\(].*)?$"
+)
+_CHALLENGE_TRAIT_CTX_BEFORE_RE = re.compile(r"(?:سمة|لسمة|السمة|trait)\s*$", re.I)
+_CHALLENGE_TYPE_CTX_BEFORE_RE = re.compile(
+    r"(?:هيكلًا|هيكل|تعدادًا|تعداد|نوعًا|نوع|كتلة|إلى|على|فوق|لـ|لنوع|للهيكل|struct|enum|type|for)\s*$",
+    re.I,
+)
+_CHALLENGE_TYPE_CTX_AFTER_RE = re.compile(r"^(?:يملك|تملك|يحوي|تحوي)\b")
+_CHALLENGE_CREATE_FN_BEFORE_RE = re.compile(
+    r"(?:اكتب|عرّف|أضف|نفّذ|طبّق|write|define|implement|add)\s+"
+    r"(?:(?:دالة|function)(?:\s+(?:آمنة|مساعدة|عامة|مستقلة))*\s*)?$",
+    re.I,
+)
+_CHALLENGE_BARE_IDENT_CREATE_RE = re.compile(
+    r"(?:اكتب|عرّف|نفّذ|write|define|implement)\s+(?:دالة|function)\s*$",
+    re.I,
+)
+_CHALLENGE_HELPER_BEFORE_RE = re.compile(
+    r"(?:باستخدام|عبر|مثل|من|using|via)\s+(?:دالة\s+)?$",
+    re.I,
+)
+
+
+def _split_balanced_parens(span: str, open_idx: int) -> Optional[Tuple[str, str]]:
+    """Given `span[open_idx] == '('`, return `(inside_parens, after_close_paren)`."""
+    depth = 0
+    for idx in range(open_idx, len(span)):
+        ch = span[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return span[open_idx + 1 : idx], span[idx + 1 :].strip()
+    return None
+
+
+def extract_lesson_challenge_prompt(text: str) -> Tuple[Optional[int], str]:
+    """Locate `## تحدي` outside fenced code blocks and return `(line_no, prompt_before_details)`."""
+    lines = text.splitlines(keepends=True)
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    challenge_line: Optional[int] = None
+    prompt_lines: List[str] = []
+
+    for idx, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                if challenge_line is not None:
+                    prompt_lines.append(line)
+                continue
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+            if challenge_line is not None:
+                prompt_lines.append(line)
+            continue
+
+        if challenge_line is None:
+            if _CHALLENGE_HEADING_RE.match(line):
+                challenge_line = idx
+        else:
+            if _CHALLENGE_DETAILS_OPEN_RE.search(line) or _CHALLENGE_NEXT_SECTION_RE.match(line):
+                break
+            prompt_lines.append(line)
+
+    if challenge_line is None:
+        return None, ""
+    return challenge_line, "".join(prompt_lines)
+
+
+def extract_challenge_requested_symbols(
+    prompt: str,
+) -> Tuple[Set[str], Set[Tuple[str, str]], Set[Tuple[str, str]]]:
+    """Parse a `## تحدي` prompt (before `<details>`) for requested free functions,
+    `(TypeName, method_name)` impl methods, and `(TraitName, method_name)` trait methods."""
+    free_fns: Set[str] = set()
+    impl_methods: Set[Tuple[str, str]] = set()
+    trait_methods: Set[Tuple[str, str]] = set()
+    current_ctx: Optional[Tuple[str, ...]] = None
+
+    def _record_signature(name: str, params: str, rest: str) -> None:
+        if name == "main":
+            return
+        has_self = bool(_CHALLENGE_SELF_PARAM_RE.match(params))
+        has_self_ret = bool(re.search(r"\bSelf\b", rest))
+        if has_self or (has_self_ret and current_ctx is not None):
+            if current_ctx is not None:
+                if current_ctx[0] == "trait":
+                    trait_methods.add((current_ctx[1], name))
+                elif current_ctx[0] == "type":
+                    impl_methods.add((current_ctx[1], name))
+                elif current_ctx[0] == "impl_trait":
+                    trait_methods.add((current_ctx[1], name))
+                    impl_methods.add((current_ctx[2], name))
+        else:
+            free_fns.add(name)
+
+    for m in _CHALLENGE_BACKTICK_RE.finditer(prompt):
+        span = m.group(1).strip()
+        before = prompt[max(0, m.start() - 60) : m.start()].rstrip()
+        after = prompt[m.end() : min(len(prompt), m.end() + 30)].lstrip()
+
+        m_trait = _CHALLENGE_TRAIT_INLINE_RE.match(span)
+        if m_trait is not None:
+            trait_name = m_trait.group(1)
+            current_ctx = ("trait", trait_name)
+            for m_fn in re.finditer(r"\bfn\s+([a-z_][a-z0-9_]*)\b", m_trait.group(2)):
+                if m_fn.group(1) != "main":
+                    trait_methods.add((trait_name, m_fn.group(1)))
+            continue
+
+        m_impl = _CHALLENGE_IMPL_HEADER_RE.match(span)
+        if m_impl is not None:
+            if m_impl.group(1):
+                current_ctx = ("impl_trait", m_impl.group(1), m_impl.group(2))
+            else:
+                current_ctx = ("type", m_impl.group(2))
+            continue
+
+        m_type = _CHALLENGE_TYPE_IDENT_RE.match(span)
+        if m_type is not None and "::" not in span and "(" not in span.split("{", 1)[0]:
+            type_name = m_type.group(1) or m_type.group(2)
+            if _CHALLENGE_TRAIT_CTX_BEFORE_RE.search(before):
+                current_ctx = ("trait", type_name)
+                continue
+            if _CHALLENGE_TYPE_CTX_BEFORE_RE.search(before) or _CHALLENGE_TYPE_CTX_AFTER_RE.match(after):
+                current_ctx = ("type", type_name)
+                continue
+
+        m_fn = _CHALLENGE_FN_PREFIX_RE.match(span)
+        if m_fn is not None:
+            split = _split_balanced_parens(span, m_fn.end() - 1)
+            if split is not None:
+                _record_signature(m_fn.group(1), split[0], split[1])
+            continue
+
+        m_qual = _CHALLENGE_QUALIFIED_PREFIX_RE.match(span)
+        if m_qual is not None and not _CHALLENGE_HELPER_BEFORE_RE.search(before):
+            split = _split_balanced_parens(span, m_qual.end() - 1)
+            if split is not None:
+                params, rest = split
+                is_sig = (
+                    bool(_CHALLENGE_SELF_PARAM_RE.match(params))
+                    or bool(_CHALLENGE_TYPED_PARAM_RE.search(params))
+                    or ("->" in rest)
+                )
+                if is_sig and m_qual.group(2) != "main":
+                    impl_methods.add((m_qual.group(1), m_qual.group(2)))
+            continue
+
+        m_bare = _CHALLENGE_BARE_PREFIX_RE.match(span)
+        if m_bare is not None and not _CHALLENGE_HELPER_BEFORE_RE.search(before):
+            split = _split_balanced_parens(span, m_bare.end() - 1)
+            if split is not None:
+                params, rest = split
+                has_self = bool(_CHALLENGE_SELF_PARAM_RE.match(params))
+                has_typed = bool(_CHALLENGE_TYPED_PARAM_RE.search(params))
+                has_arrow = "->" in rest
+                is_empty_created = params.strip() == "" and bool(
+                    _CHALLENGE_CREATE_FN_BEFORE_RE.search(before)
+                )
+                if has_self or has_typed or has_arrow or is_empty_created:
+                    _record_signature(m_bare.group(1), params, rest)
+            continue
+
+        if re.match(r"^[a-z_][a-z0-9_]*$", span) and span != "main":
+            if _CHALLENGE_BARE_IDENT_CREATE_RE.search(before):
+                free_fns.add(span)
+
+    return free_fns, impl_methods, trait_methods
+
+
+def verify_lesson_challenge_self_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if any earlier positive fenced `rust` block (before `## تحدي`) in a lesson
+    already defines a free function, `impl` method, or `trait` method requested by that
+    lesson's own `## تحدي` prompt.
+
+    Scans all lesson files (`level-NN-*/*.md`, excluding `README.md`) across all 12 levels.
+    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and blocks inside or after
+    the `## تحدي` section (such as its `<details>` hidden solution).
+    """
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+            continue
+        for md_file in sorted(entry.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = md_file.read_text(encoding="utf-8")
+            challenge_line_no, prompt = extract_lesson_challenge_prompt(text)
+            if challenge_line_no is None or not prompt.strip():
+                continue
+            req_free_fns, req_impl_methods, req_trait_methods = (
+                extract_challenge_requested_symbols(prompt)
+            )
+            if not req_free_fns and not req_impl_methods and not req_trait_methods:
+                continue
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                if block.line_no >= challenge_line_no:
+                    continue
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if expectation in ("compile_fail", "runtime_fail"):
+                    continue
+                if req_free_fns:
+                    defined_fns = extract_free_fn_definitions(block.body)
+                    for fn_name in sorted(defined_fns & req_free_fns):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                            f"block before '## تحدي' defines requested free function 'fn {fn_name}'"
+                        )
+                if req_impl_methods:
+                    defined_impls = extract_impl_method_definitions(block.body)
+                    for type_name, method_name in sorted(defined_impls & req_impl_methods):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                            f"block before '## تحدي' defines requested impl method "
+                            f"'impl {type_name}::{method_name}'"
+                        )
+                if req_trait_methods:
+                    defined_traits = extract_trait_method_definitions(block.body)
+                    for trait_name, method_name in sorted(defined_traits & req_trait_methods):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                            f"block before '## تحدي' defines requested trait method "
+                            f"'trait {trait_name}::{method_name}'"
+                        )
+
+
 _TRAIT_DEF_RE = re.compile(r"\btrait\s+([A-Z][A-Za-z0-9_]*)\b")
 _CROSS_LEVEL_DRILL_IGNORED_TRAITS: frozenset[str] = frozenset({"Sealed"})
 _CROSS_LEVEL_DRILL_IGNORED_FNS: frozenset[str] = frozenset({"main"})
@@ -11667,6 +11935,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         errors,
                         exempt_files=JSON_REDACTION_LEVEL1_PENDING_EXEMPTIONS,
                     )
+            verify_lesson_challenge_self_spoilers(repo_root, errors)
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
                 verify_lesson_exercise_anti_spoilers(repo_root, errors)
