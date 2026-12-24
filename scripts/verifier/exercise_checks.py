@@ -4239,6 +4239,7 @@ def verify_exercise_guard_anti_regression(
        and guard against unbounded `ApiKeyStore` regressions.
     """
     _check_api_key_struct_encapsulation(repo_root, errors)
+    verify_sloc_and_inline_test_guardrails(repo_root, errors)
 
     exercises_dir = repo_root / "exercises"
     if not exercises_dir.is_dir():
@@ -4585,4 +4586,147 @@ def verify_ex10_nostd_mmio_parity(
                 "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing "
                 "`clear_zeroize()` parity test coverage in `fixed_buf.rs`"
             )
+
+
+# ---------------------------------------------------------------------------
+# Permanent SLOC & Inline `#[cfg(test)]` Anti-Regression Guardrails (Req 6)
+# ---------------------------------------------------------------------------
+
+_INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES: Tuple[str, ...] = (
+    "examples/level-08-performance",
+    "examples/level-09-crypto-pqc",
+    "examples/level-09-fuzz",
+    "examples/level-10-nostd",
+    "examples/level-12-verification",
+)
+
+_MAX_INLINE_CFG_TEST_RATIO_PCT: int = 15
+
+_MAX_SRC_FILE_SLOC_BUDGET: int = 600
+
+_SLOC_GUARDED_SRC_DIRS: Tuple[str, ...] = (
+    "exercises/ex-05-web-db/src",
+    "exercises/ex-06-web-security/src",
+    "examples/authority-primitives/src",
+    "examples/ttl-store/src",
+)
+
+_INLINE_CFG_TEST_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+
+def _is_dedicated_test_submodule_file(rs_path: pathlib.Path) -> bool:
+    """Return True for dedicated sibling test submodule files (`*_tests.rs`, `tests_*.rs`, `tests.rs`)."""
+    name = rs_path.name
+    return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
+
+
+def _count_inline_cfg_test_lines(raw: str) -> int:
+    """Count distinct lines covered by inline `#[cfg(test)]` items in a Rust source file.
+
+    Masks strings and comments first so `#[cfg(test)]` or braces inside comments/literals
+    cannot spoof or skew the count.
+    """
+    masked = _mask_rust_strings_and_comments(raw)
+    n = len(masked)
+    covered_lines: Set[int] = set()
+
+    for m in _INLINE_CFG_TEST_ATTR_RE.finditer(masked):
+        start_line = masked.count("\n", 0, m.start())
+        pos = m.end()
+        end_pos = m.end()
+
+        while pos < n:
+            ch = masked[pos]
+            if ch == "#" and pos + 1 < n and masked[pos + 1] == "[":
+                # Skip chained outer attributes such as `#[path = "..."]` or `#[allow(...)]`.
+                bracket_depth = 0
+                while pos < n:
+                    if masked[pos] == "[":
+                        bracket_depth += 1
+                    elif masked[pos] == "]":
+                        bracket_depth -= 1
+                        if bracket_depth == 0:
+                            pos += 1
+                            break
+                    pos += 1
+                continue
+            if ch == "{":
+                brace_depth = 0
+                i = pos
+                while i < n:
+                    if masked[i] == "{":
+                        brace_depth += 1
+                    elif masked[i] == "}":
+                        brace_depth -= 1
+                        if brace_depth == 0:
+                            end_pos = i
+                            break
+                    i += 1
+                else:
+                    end_pos = n - 1
+                break
+            if ch == ";":
+                end_pos = pos
+                break
+            pos += 1
+
+        end_line = masked.count("\n", 0, end_pos)
+        covered_lines.update(range(start_line, end_line + 1))
+
+    return len(covered_lines)
+
+
+def verify_sloc_and_inline_test_guardrails(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce permanent SLOC and inline `#[cfg(test)]` anti-regression budgets:
+
+    1. Inline `#[cfg(test)]` ratio strictly `< 15%` of production `src/` SLOC across each of
+       the 5 upper-level example crates (`level-08-performance`, `level-09-crypto-pqc`,
+       `level-09-fuzz`, `level-10-nostd`, `level-12-verification`).
+    2. Maximum `<= 600` SLOC per `src/**/*.rs` file in `exercises/ex-05-web-db/src/`,
+       `exercises/ex-06-web-security/src/`, `examples/authority-primitives/src/`, and
+       `examples/ttl-store/src/`.
+    """
+    for crate_rel in _INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES:
+        src_dir = repo_root / crate_rel / "src"
+        if not src_dir.is_dir():
+            continue
+        total_prod_sloc = 0
+        inline_cfg_test_sloc = 0
+        for rs_file in snapshot_iter_rs_files(src_dir):
+            if not rs_file.is_file() or _is_dedicated_test_submodule_file(rs_file):
+                continue
+            raw = snapshot_read_text(rs_file)
+            total_prod_sloc += len(raw.splitlines())
+            inline_cfg_test_sloc += _count_inline_cfg_test_lines(raw)
+
+        if (
+            total_prod_sloc > 0
+            and inline_cfg_test_sloc * 100 >= total_prod_sloc * _MAX_INLINE_CFG_TEST_RATIO_PCT
+        ):
+            pct = (inline_cfg_test_sloc * 100.0) / total_prod_sloc
+            errors.append(
+                f"{crate_rel}/src: inline-cfg-test-budget lint: inline #[cfg(test)] accounts for "
+                f"{inline_cfg_test_sloc}/{total_prod_sloc} SLOC ({pct:.1f}%), which meets or exceeds "
+                f"the strictly < {_MAX_INLINE_CFG_TEST_RATIO_PCT}% budget; extract black-box tests "
+                "into `tests/` or private-helper tests into sibling `*_tests.rs` modules"
+            )
+
+    for dir_rel in _SLOC_GUARDED_SRC_DIRS:
+        src_dir = repo_root / dir_rel
+        if not src_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(src_dir):
+            if not rs_file.is_file():
+                continue
+            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            line_count = len(snapshot_read_text(rs_file).splitlines())
+            if line_count > _MAX_SRC_FILE_SLOC_BUDGET:
+                errors.append(
+                    f"{rel_posix}:1: src-sloc-budget lint: file has {line_count} SLOC "
+                    f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused submodules"
+                )
+
 

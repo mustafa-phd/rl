@@ -1,426 +1,11 @@
-//! منشئ عقود التدريبات التصريحي (`DrillContract`) ومساعد اختبارات التحايل السلبية.
-//!
-//! يتيح تأليف قواعد التدريبات (آلات الحالة المختومة، سمات التخطيط `#[repr(...)]`،
-//! خصوصية الحقول، أنواع الحقول، حظر اشتقاق السمات، وكتل `unsafe`) بطريقة قابلة للتركيب،
-//! ويستدعي `check_safety_comments_for_unsafe_blocks` تلقائيًا عند تفعيل أي قاعدة `unsafe`.
+//! تنفيذ قواعد `DrillContract` والتحقق من مصفوفة التحايلات القياسية.
 
 use crate::ast::ParsedSource;
 use crate::safety::check_safety_comments_for_parsed;
 
-type CustomRuleFn = Box<dyn Fn(&ParsedSource, &str) -> Result<(), String>>;
-
-enum ContractRule {
-    SealedUnitStruct {
-        struct_name: &'static str,
-    },
-    PrivateModWithPubTrait {
-        mod_name: &'static str,
-        trait_name: &'static str,
-    },
-    TraitSupertrait {
-        trait_name: &'static str,
-        supertrait: &'static str,
-    },
-    TraitImplFor {
-        trait_name: &'static str,
-        type_name: &'static str,
-    },
-    TraitImplWithTypeArg {
-        trait_name: &'static str,
-        type_arg: &'static str,
-        type_name: &'static str,
-    },
-    AllFieldsPrivate {
-        struct_name: &'static str,
-        required_fields: Vec<&'static str>,
-    },
-    EncapsulatedInMod {
-        struct_name: &'static str,
-    },
-    StructRepr {
-        struct_name: &'static str,
-        repr_attr: &'static str,
-    },
-    FieldTypeIdent {
-        struct_name: &'static str,
-        ident: &'static str,
-    },
-    ForbidTraitOnType {
-        type_name: &'static str,
-        trait_name: &'static str,
-    },
-    InnerAttr {
-        attr: &'static str,
-    },
-    RequireNoStd,
-    UniqueFn {
-        fn_name: &'static str,
-    },
-    RequireUnsafeFn {
-        fn_name: &'static str,
-    },
-    RequireFnCalls {
-        fn_name: &'static str,
-        callees: Vec<&'static str>,
-    },
-    RequireFnMacroCalls {
-        fn_name: &'static str,
-        macros: Vec<&'static str>,
-    },
-    ForbidCall {
-        callee: &'static str,
-    },
-    ForbidCallInFn {
-        fn_name: &'static str,
-        callee: &'static str,
-    },
-    EnumVariants {
-        enum_name: &'static str,
-        variants: Vec<&'static str>,
-    },
-    ForbidWildcardMatchArms,
-    ForbidStaticOrStaticLifetime,
-    RequireParamOwnedType {
-        fn_name: &'static str,
-        type_name: &'static str,
-    },
-    RequireUnsafeBlockInFn {
-        fn_name: &'static str,
-    },
-    RequireCallInUnsafeBlock {
-        fn_name: &'static str,
-        callee: &'static str,
-    },
-    Custom(CustomRuleFn),
-}
-
-/// عقد تصريحي قابل للتركيب للتحقق من الثوابت البنيوية لملف تدريب واحد.
-pub struct DrillContract {
-    file_label: &'static str,
-    rules: Vec<ContractRule>,
-    check_safety_comments: bool,
-}
+use super::{ContractRule, DrillContract};
 
 impl DrillContract {
-    /// يُنشئ عقدًا تصريحيًا جديدًا لملف التدريب المحدّد.
-    #[must_use]
-    pub fn new(file_label: &'static str) -> Self {
-        Self {
-            file_label,
-            rules: Vec::new(),
-            check_safety_comments: false,
-        }
-    }
-
-    /// يعيد اسم ملف التدريب المرتبط بهذا العقد.
-    #[must_use]
-    pub fn file_label(&self) -> &'static str {
-        self.file_label
-    }
-
-    /// يضيف ملف تعريف متكامل لآلة حالة مختومة (`Sealed Typestate`):
-    /// - يتحقق من `pub struct <State>(());` لكل حالة في `states`
-    /// - يتحقق اختياريًا من `pub trait <Trait>: <Supertrait>` ومن خصوصية وحدة الختم (`mod sealed`
-    ///   برؤية موروثة `Visibility::Inherited` مع `pub trait Sealed`) عند تمرير مسار مؤهّل مثل `sealed::Sealed`
-    /// - يفرض خصوصية جميع حقول البنية المغلّفة `wrapper_struct`
-    /// - يفرض اختياريًا عزل `wrapper_struct` داخل وحدة متداخلة (`mod`) بعيدًا عن `main`.
-    #[must_use]
-    pub fn sealed_typestate(
-        mut self,
-        states: &[&'static str],
-        state_trait: Option<(&'static str, &'static str)>,
-        wrapper_struct: &'static str,
-        required_fields: &[&'static str],
-        require_mod_encapsulation: bool,
-    ) -> Self {
-        for &state in states {
-            self.rules
-                .push(ContractRule::SealedUnitStruct { struct_name: state });
-        }
-        if let Some((trait_name, supertrait)) = state_trait {
-            if let Some((prefix, leaf)) = supertrait.rsplit_once("::") {
-                let mod_name = prefix.rsplit("::").next().unwrap_or(prefix).trim();
-                let sealed_trait = leaf.trim();
-                if !mod_name.is_empty() && !sealed_trait.is_empty() {
-                    self.rules.push(ContractRule::PrivateModWithPubTrait {
-                        mod_name,
-                        trait_name: sealed_trait,
-                    });
-                }
-            }
-            self.rules.push(ContractRule::TraitSupertrait {
-                trait_name,
-                supertrait,
-            });
-        }
-        self.rules.push(ContractRule::AllFieldsPrivate {
-            struct_name: wrapper_struct,
-            required_fields: required_fields.to_vec(),
-        });
-        if require_mod_encapsulation {
-            self.rules.push(ContractRule::EncapsulatedInMod {
-                struct_name: wrapper_struct,
-            });
-        }
-        self
-    }
-
-    /// يفرض أن ترث جميع تعريفات `trait <trait_name>` من `supertrait`.
-    #[must_use]
-    pub fn require_trait_supertrait(
-        mut self,
-        trait_name: &'static str,
-        supertrait: &'static str,
-    ) -> Self {
-        self.rules.push(ContractRule::TraitSupertrait {
-            trait_name,
-            supertrait,
-        });
-        self
-    }
-
-    /// يفرض وجود تطبيق `impl <trait_name> for <type_name>`.
-    #[must_use]
-    pub fn require_trait_impl_for(
-        mut self,
-        trait_name: &'static str,
-        type_name: &'static str,
-    ) -> Self {
-        self.rules.push(ContractRule::TraitImplFor {
-            trait_name,
-            type_name,
-        });
-        self
-    }
-
-    /// يفرض وجود تطبيق `impl <trait_name><type_arg> for <type_name>` (مثل `impl From<ParseIntError> for PortError`).
-    #[must_use]
-    pub fn require_trait_impl_with_type_arg(
-        mut self,
-        trait_name: &'static str,
-        type_arg: &'static str,
-        type_name: &'static str,
-    ) -> Self {
-        self.rules.push(ContractRule::TraitImplWithTypeArg {
-            trait_name,
-            type_arg,
-            type_name,
-        });
-        self
-    }
-
-    /// يفرض وجود سمة داخلية على مستوى الحزمة (مثل `#![no_std]` أو `#![forbid(unsafe_code)]`).
-    #[must_use]
-    pub fn require_inner_attr(mut self, attr: &'static str) -> Self {
-        self.rules.push(ContractRule::InnerAttr { attr });
-        self
-    }
-
-    /// يفرض وجود `#![no_std]` على مستوى الحزمة مع حظر `extern crate std`/`alloc`
-    /// وبوادئ المسارات/الاستيراد `std::` و`alloc::`.
-    #[must_use]
-    pub fn require_no_std(mut self) -> Self {
-        self.rules.push(ContractRule::RequireNoStd);
-        self
-    }
-
-    /// يفرض وجود تعريف إنتاجي وحيد للدالة `fn_name`.
-    #[must_use]
-    pub fn require_unique_fn(mut self, fn_name: &'static str) -> Self {
-        self.rules.push(ContractRule::UniqueFn { fn_name });
-        self
-    }
-
-    /// يفرض أن تكون الدالة الوحيدة `fn_name` معرّفة بـ `unsafe fn`.
-    #[must_use]
-    pub fn require_unsafe_fn(mut self, fn_name: &'static str) -> Self {
-        self.rules.push(ContractRule::RequireUnsafeFn { fn_name });
-        self
-    }
-
-    /// يفرض وجود استدعاءات الدوال/الأساليب `callees` داخل الدالة الوحيدة `fn_name`.
-    #[must_use]
-    pub fn require_fn_calls(mut self, fn_name: &'static str, callees: &[&'static str]) -> Self {
-        self.rules.push(ContractRule::RequireFnCalls {
-            fn_name,
-            callees: callees.to_vec(),
-        });
-        self
-    }
-
-    /// يفرض وجود استدعاءات الماكرو `macros` داخل الدالة الوحيدة `fn_name`.
-    #[must_use]
-    pub fn require_fn_macro_calls(
-        mut self,
-        fn_name: &'static str,
-        macros: &[&'static str],
-    ) -> Self {
-        self.rules.push(ContractRule::RequireFnMacroCalls {
-            fn_name,
-            macros: macros.to_vec(),
-        });
-        self
-    }
-
-    /// يحظر استدعاء الدالة/الأسلوب `callee` في أي موضع إنتاجي داخل ملف التدريب.
-    #[must_use]
-    pub fn forbid_call(mut self, callee: &'static str) -> Self {
-        self.rules.push(ContractRule::ForbidCall { callee });
-        self
-    }
-
-    /// يحظر استدعاء الدالة/الأسلوب `callee` داخل الدالة الوحيدة `fn_name`.
-    #[must_use]
-    pub fn forbid_call_in_fn(mut self, fn_name: &'static str, callee: &'static str) -> Self {
-        self.rules
-            .push(ContractRule::ForbidCallInFn { fn_name, callee });
-        self
-    }
-
-    /// يفرض وجود تعريف تعداد `enum <enum_name>` يحتوي جميع المتغيرات `variants`.
-    #[must_use]
-    pub fn require_enum_variants(
-        mut self,
-        enum_name: &'static str,
-        variants: &[&'static str],
-    ) -> Self {
-        self.rules.push(ContractRule::EnumVariants {
-            enum_name,
-            variants: variants.to_vec(),
-        });
-        self
-    }
-
-    /// يحظر وجود أي ذراع شاملة (`_` أو ربط عام) في تعابير `match`.
-    #[must_use]
-    pub fn forbid_wildcard_match_arms(mut self) -> Self {
-        self.rules.push(ContractRule::ForbidWildcardMatchArms);
-        self
-    }
-
-    /// يحظر استخدام عنصر `static` أو مدة صلاحية `'static`.
-    #[must_use]
-    pub fn forbid_static_or_static_lifetime(mut self) -> Self {
-        self.rules.push(ContractRule::ForbidStaticOrStaticLifetime);
-        self
-    }
-
-    /// يفرض أن تستهلك الدالة الوحيدة `fn_name` معاملًا مملوكًا من النوع `type_name`
-    /// ويحظر تمريره كمرجع (`&T` أو `&mut T`).
-    #[must_use]
-    pub fn require_param_owned_type(
-        mut self,
-        fn_name: &'static str,
-        type_name: &'static str,
-    ) -> Self {
-        self.rules
-            .push(ContractRule::RequireParamOwnedType { fn_name, type_name });
-        self
-    }
-
-    /// يفرض وجود سمة `#[repr(<repr_attr>)]` على جميع تعريفات `struct <struct_name>`.
-    #[must_use]
-    pub fn require_struct_repr(
-        mut self,
-        struct_name: &'static str,
-        repr_attr: &'static str,
-    ) -> Self {
-        self.rules.push(ContractRule::StructRepr {
-            struct_name,
-            repr_attr,
-        });
-        self
-    }
-
-    /// يفرض أن تكون جميع حقول `struct <struct_name>` خاصة تمامًا مع وجود `required_fields`.
-    #[must_use]
-    pub fn require_all_fields_private(
-        mut self,
-        struct_name: &'static str,
-        required_fields: &[&'static str],
-    ) -> Self {
-        self.rules.push(ContractRule::AllFieldsPrivate {
-            struct_name,
-            required_fields: required_fields.to_vec(),
-        });
-        self
-    }
-
-    /// يفرض عزل جميع تعريفات `struct <struct_name>` داخل وحدة متداخلة (`mod`).
-    #[must_use]
-    pub fn require_encapsulated_in_mod(mut self, struct_name: &'static str) -> Self {
-        self.rules
-            .push(ContractRule::EncapsulatedInMod { struct_name });
-        self
-    }
-
-    /// يفرض أن تحتوي جميع تعريفات `struct <struct_name>` حقلًا يشير نوعه إلى `ident`.
-    #[must_use]
-    pub fn require_field_type_ident(
-        mut self,
-        struct_name: &'static str,
-        ident: &'static str,
-    ) -> Self {
-        self.rules
-            .push(ContractRule::FieldTypeIdent { struct_name, ident });
-        self
-    }
-
-    /// يحظر اشتقاق أو تطبيق السمة `trait_name` على النوع `type_name` (مع السماح بها على الأنواع المساعدة).
-    #[must_use]
-    pub fn forbid_trait_on_type(
-        mut self,
-        type_name: &'static str,
-        trait_name: &'static str,
-    ) -> Self {
-        self.rules.push(ContractRule::ForbidTraitOnType {
-            type_name,
-            trait_name,
-        });
-        self
-    }
-
-    /// يفعّل فحص توثيق `// SAFETY:` التلقائي لجميع كتل `unsafe { ... }` في ملف التدريب.
-    #[must_use]
-    pub fn require_unsafe_safety_comments(mut self) -> Self {
-        self.check_safety_comments = true;
-        self
-    }
-
-    /// يفرض وجود كتلة `unsafe { ... }` داخل الدالة `fn_name` ويفعّل تلقائيًا
-    /// فحص تعليقات `// SAFETY:` عبر `check_safety_comments_for_parsed`.
-    #[must_use]
-    pub fn require_unsafe_in_fn(mut self, fn_name: &'static str) -> Self {
-        self.check_safety_comments = true;
-        self.rules
-            .push(ContractRule::RequireUnsafeBlockInFn { fn_name });
-        self
-    }
-
-    /// يفرض استدعاء `callee` فعليًا داخل كتلة `unsafe { ... }` صريحة ضمن الدالة الوحيدة `fn_name`
-    /// (لإحباط كتل `unsafe {}` التمويهية المنفصلة عن الاستدعاء) ويفعّل تلقائيًا فحص تعليقات `// SAFETY:`.
-    #[must_use]
-    pub fn require_call_in_unsafe_block(
-        mut self,
-        fn_name: &'static str,
-        callee: &'static str,
-    ) -> Self {
-        self.check_safety_comments = true;
-        self.rules
-            .push(ContractRule::RequireCallInUnsafeBlock { fn_name, callee });
-        self
-    }
-
-    /// يضيف قاعدة تحقق مخصصة تستلم `(&ParsedSource, raw_src)`.
-    #[must_use]
-    pub fn custom<F>(mut self, rule: F) -> Self
-    where
-        F: Fn(&ParsedSource, &str) -> Result<(), String> + 'static,
-    {
-        self.rules.push(ContractRule::Custom(Box::new(rule)));
-        self
-    }
-
     /// ينفّذ جميع قواعد العقد على الشيفرة المصدرية ويعيد أول انتهاك برسالة عربية واضحة.
     pub fn verify(&self, raw_src: &str) -> Result<(), String> {
         let parsed = ParsedSource::parse(raw_src)?;
@@ -523,6 +108,22 @@ impl DrillContract {
                         ));
                     }
                 }
+                ContractRule::StructFieldTypeAny {
+                    struct_name,
+                    field_name,
+                    allowed_idents,
+                } => {
+                    if !parsed.struct_field_type_contains_any_ident(
+                        struct_name,
+                        field_name,
+                        allowed_idents,
+                    ) {
+                        return Err(format!(
+                            "انتهاك نوع الحقل في `{label}`: يجب أن يستخدم الحقل `{struct_name}::{field_name}` أحد الأنواع المسموح بها {:?}.",
+                            allowed_idents
+                        ));
+                    }
+                }
                 ContractRule::ForbidTraitOnType {
                     type_name,
                     trait_name,
@@ -561,6 +162,150 @@ impl DrillContract {
                 }
                 ContractRule::UniqueFn { fn_name } => {
                     let _ = parsed.unique_fn_body(label, fn_name)?;
+                }
+                ContractRule::RequirePubFn { fn_name } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if !body.is_pub() {
+                        return Err(format!(
+                            "انتهاك الرؤية في `{label}`: يجب أن تبقى الدالة `{fn_name}` عامة (`pub`)."
+                        ));
+                    }
+                }
+                ContractRule::RequireFnSigIdents { fn_name, idents } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    for &ident in idents {
+                        if !body.sig_contains_ident(ident) {
+                            return Err(format!(
+                                "انتهاك توقيع الدالة `{fn_name}` في `{label}`: يجب أن يحتوي التوقيع المعرّف `{ident}`."
+                            ));
+                        }
+                    }
+                }
+                ContractRule::RequireUnsafeAttr {
+                    fn_name,
+                    attr_name,
+                    expected_value,
+                } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if !body.has_unsafe_attr(attr_name, *expected_value) {
+                        let attr_fmt = match expected_value {
+                            Some(val) => format!("#[unsafe({attr_name} = \"{val}\")]"),
+                            None => format!("#[unsafe({attr_name})]"),
+                        };
+                        return Err(format!(
+                            "انتهاك سمة Rust 2024 في `{label}`: يجب وضع `{attr_fmt}` مباشرةً فوق الدالة `{fn_name}`."
+                        ));
+                    }
+                }
+                ContractRule::RequireExternAbi { fn_name, abi } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if !body.has_extern_abi(abi) {
+                        return Err(format!(
+                            "انتهاك توقيع ABI في `{label}`: يجب الإبقاء على `extern \"{abi}\" fn {fn_name}`."
+                        ));
+                    }
+                }
+                ContractRule::ForbidAllowLints { lints } => {
+                    for &lint in lints {
+                        if parsed.has_allow_lint(lint) {
+                            return Err(format!(
+                                "انتهاك قاعدة التحذيرات في `{label}`: يُمنع تعطيل التحذير `{lint}` عبر `allow` أو `expect`."
+                            ));
+                        }
+                    }
+                }
+                ContractRule::RequireTypeParamBounds {
+                    fn_name,
+                    required_traits,
+                    require_static,
+                } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if !body.has_type_param_bounds(required_traits, *require_static) {
+                        let static_suffix = if *require_static { " + 'static" } else { "" };
+                        return Err(format!(
+                            "انتهاك قيود الأنواع في `{label}`: يجب الإبقاء على القيود `{}{static_suffix}` (بأي ترتيب) في توقيع `{fn_name}`.",
+                            required_traits.join(" + ")
+                        ));
+                    }
+                }
+                ContractRule::RequireHrtbBound {
+                    fn_name,
+                    trait_name,
+                } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if !body.has_hrtb_trait_bound(trait_name) {
+                        return Err(format!(
+                            "انتهاك ثابت HRTB في `{label}`: يجب استخدام قيد عالي الرتبة `for<'...> {trait_name}<'...>` في توقيع `{fn_name}`."
+                        ));
+                    }
+                }
+                ContractRule::ForbidUnsafeInFn { fn_name } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if body.is_unsafe_fn() || body.has_unsafe_block() {
+                        return Err(format!(
+                            "انتهاك عزل `unsafe` في `{label}`: يُمنع استخدام `unsafe fn` أو كتلة `unsafe {{ ... }}` داخل `{fn_name}`."
+                        ));
+                    }
+                }
+                ContractRule::RequireFnAttrPath { fn_name, attr_name } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if !body.has_attr_path(attr_name) {
+                        return Err(format!(
+                            "انتهاك سمة الدالة في `{label}`: يجب الإبقاء على `#[{attr_name}]` مباشرةً فوق `{fn_name}`."
+                        ));
+                    }
+                }
+                ContractRule::RequireUseOrPathPrefix { prefix } => {
+                    if !parsed.contains_use_or_path_prefix(prefix) {
+                        return Err(format!(
+                            "انتهاك المسار المطلوب في `{label}`: يجب استخدام مسار أو استيراد يبدأ بـ `{}`.",
+                            prefix.join("::")
+                        ));
+                    }
+                }
+                ContractRule::ForbidUseOrPathPrefix { prefix } => {
+                    if parsed.contains_use_or_path_prefix(prefix) {
+                        return Err(format!(
+                            "انتهاك المسار المحظور في `{label}`: يُمنع استخدام المسار أو الاستيراد `{}`.",
+                            prefix.join("::")
+                        ));
+                    }
+                }
+                ContractRule::ForbidPath { segments } => {
+                    if parsed.contains_path(segments) {
+                        return Err(format!(
+                            "انتهاك المسار المحظور في `{label}`: يُمنع استخدام المسار `{}`.",
+                            segments.join("::")
+                        ));
+                    }
+                }
+                ContractRule::RequireFnAssociatedCall {
+                    fn_name,
+                    type_name,
+                    method_name,
+                } => {
+                    let body = parsed.unique_fn_body(label, fn_name)?;
+                    if !body.contains_associated_call(type_name, method_name) {
+                        return Err(format!(
+                            "انتهاك استدعاء الدالة المرتبطة في `{label}`: يجب الإبقاء على استدعاء `{type_name}::{method_name}(...)` أو `<{type_name} as ...>::{method_name}(...)` داخل `{fn_name}`."
+                        ));
+                    }
+                }
+                ContractRule::RequireIdent { ident } => {
+                    if !parsed.contains_ident(ident) {
+                        return Err(format!(
+                            "انتهاك بنية `{label}`: يجب الإبقاء على المعرّف `{ident}` في الشيفرة الإنتاجية."
+                        ));
+                    }
+                }
+                ContractRule::ForbidIdents { idents } => {
+                    for &ident in idents {
+                        if parsed.contains_ident(ident) {
+                            return Err(format!(
+                                "انتهاك ثابت `{label}`: يُمنع استخدام المعرّف `{ident}` في الشيفرة الإنتاجية."
+                            ));
+                        }
+                    }
                 }
                 ContractRule::RequireUnsafeFn { fn_name } => {
                     let body = parsed.unique_fn_body(label, fn_name)?;
@@ -719,11 +464,72 @@ impl DrillContract {
                 ContractRule::FieldTypeIdent { struct_name, ident } => {
                     symbols.extend([*struct_name, *ident]);
                 }
+                ContractRule::StructFieldTypeAny {
+                    struct_name,
+                    field_name,
+                    allowed_idents,
+                } => {
+                    symbols.extend([*struct_name, *field_name]);
+                    symbols.extend(allowed_idents.iter().copied());
+                }
                 ContractRule::InnerAttr { attr } => symbols.push(*attr),
                 ContractRule::RequireNoStd => symbols.push("#![no_std]"),
                 ContractRule::UniqueFn { fn_name }
+                | ContractRule::RequirePubFn { fn_name }
+                | ContractRule::ForbidUnsafeInFn { fn_name }
                 | ContractRule::RequireUnsafeFn { fn_name }
                 | ContractRule::RequireUnsafeBlockInFn { fn_name } => symbols.push(*fn_name),
+                ContractRule::RequireFnSigIdents { fn_name, idents } => {
+                    symbols.push(*fn_name);
+                    symbols.extend(idents.iter().copied());
+                }
+                ContractRule::RequireUnsafeAttr {
+                    fn_name,
+                    attr_name,
+                    expected_value,
+                } => {
+                    symbols.extend([*fn_name, *attr_name]);
+                    if let Some(val) = expected_value {
+                        symbols.push(*val);
+                    }
+                }
+                ContractRule::RequireExternAbi { fn_name, abi } => {
+                    symbols.extend([*fn_name, *abi]);
+                }
+                ContractRule::ForbidAllowLints { lints } => {
+                    symbols.extend(lints.iter().copied());
+                }
+                ContractRule::RequireTypeParamBounds {
+                    fn_name,
+                    required_traits,
+                    ..
+                } => {
+                    symbols.push(*fn_name);
+                    symbols.extend(required_traits.iter().copied());
+                }
+                ContractRule::RequireHrtbBound {
+                    fn_name,
+                    trait_name,
+                } => symbols.extend([*fn_name, *trait_name]),
+                ContractRule::RequireFnAttrPath { fn_name, attr_name } => {
+                    symbols.extend([*fn_name, *attr_name]);
+                }
+                ContractRule::RequireUseOrPathPrefix { prefix }
+                | ContractRule::ForbidUseOrPathPrefix { prefix } => {
+                    symbols.extend(prefix.iter().copied());
+                }
+                ContractRule::ForbidPath { segments } => {
+                    symbols.extend(segments.iter().copied());
+                }
+                ContractRule::RequireFnAssociatedCall {
+                    fn_name,
+                    type_name,
+                    method_name,
+                } => symbols.extend([*fn_name, *type_name, *method_name]),
+                ContractRule::RequireIdent { ident } => symbols.push(*ident),
+                ContractRule::ForbidIdents { idents } => {
+                    symbols.extend(idents.iter().copied());
+                }
                 ContractRule::RequireFnCalls { fn_name, callees } => {
                     symbols.push(*fn_name);
                     symbols.extend(callees.iter().copied());
@@ -766,7 +572,10 @@ impl DrillContract {
         vec![
             ("baseline: empty file", String::new()),
             ("baseline: whitespace-only file", "   \n\t\n".to_string()),
-            ("baseline: empty fn main() {} stub", "fn main() {}\n".to_string()),
+            (
+                "baseline: empty fn main() {} stub",
+                "fn main() {}\n".to_string(),
+            ),
             (
                 "baseline: empty lib stub",
                 "#![crate_type = \"lib\"]\n".to_string(),
@@ -838,60 +647,5 @@ impl DrillContract {
     pub fn assert_self_checks(&self, extra_bypasses: &[(&str, &str)]) {
         self.assert_baseline_bypasses();
         self.assert_rejects_bypasses(extra_bypasses);
-    }
-}
-
-/// مساعد قابل لإعادة الاستخدام في الاختبارات الذاتية للمختبرات للتحقق من رفض قائمة طفرات تحايل.
-///
-/// # مثال anti-regression لعائلات تحايل `cfg` و`cfg_attr` الخمس وقوانين دي مورغان
-///
-/// ```
-/// use ex_guard_kit::{DrillContract, assert_guard_rejects_bypasses};
-///
-/// let contract = DrillContract::new("sample.rs")
-///     .require_struct_repr("Header", "C")
-///     .forbid_trait_on_type("Secret", "Copy")
-///     .require_fn_calls("run", &["work"]);
-///
-/// assert_guard_rejects_bypasses(
-///     "sample.rs",
-///     |_file, src| contract.verify(src),
-///     &[
-///         (
-///             "cfg(not(test)) inside fn body",
-///             "#[repr(C)] struct Header(u8); struct Secret(u8); fn run() { #[cfg(not(test))] { work(); } }",
-///         ),
-///         (
-///             "De Morgan cfg(not(any(test, unix))) inside fn body",
-///             "#[repr(C)] struct Header(u8); struct Secret(u8); fn run() { #[cfg(not(any(test, unix)))] { work(); } }",
-///         ),
-///         (
-///             "always-false cfg(false) / cfg(any()) / cfg(not(all()))",
-///             "#[repr(C)] struct Header(u8); struct Secret(u8); fn run() { #[cfg(false)] work(); #[cfg(any())] work(); #[cfg(not(all()))] work(); }",
-///         ),
-///         (
-///             "dead cfg_attr(not(all()), repr(C))",
-///             "#[cfg_attr(not(all()), repr(C))] struct Header(u8); struct Secret(u8); fn run() { work(); }",
-///         ),
-///         (
-///             "Rust 2024 cfg_attr(true, derive(Copy))",
-///             "#[repr(C)] struct Header(u8); #[cfg_attr(true, derive(Copy))] struct Secret(u8); fn run() { work(); }",
-///         ),
-///         (
-///             "cfg(test) statement in body and cfg(test) trait shadowing",
-///             "#[repr(C)] struct Header(u8); struct Secret(u8); trait Guard {} #[cfg(test)] trait Guard {} fn run() { #[cfg(test)] work(); }",
-///         ),
-///     ],
-/// );
-/// ```
-pub fn assert_guard_rejects_bypasses<F>(file_name: &str, guard: F, cases: &[(&str, &str)])
-where
-    F: Fn(&str, &str) -> Result<(), String>,
-{
-    for &(desc, mutated_src) in cases {
-        assert!(
-            guard(file_name, mutated_src).is_err(),
-            "فشل الفحص الذاتي للحارس `{file_name}`: كان يجب رفض محاولة التحايل ({desc})."
-        );
     }
 }

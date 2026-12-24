@@ -190,9 +190,12 @@ fn main() {
 
     let mut suite = ex_guard_kit::DrillSuite::new("ex05_web_db", env!("CARGO_MANIFEST_DIR"));
     for &(file_name, crate_name, driver_src) in drill_specs {
-        suite = suite
-            .add_lib_with_driver(file_name, crate_name, true, driver_src)
-            .with_contract(drill_engine::drill_contract(file_name));
+        suite = suite.add_lib_with_driver_contract(
+            drill_engine::drill_contract(file_name),
+            crate_name,
+            true,
+            driver_src,
+        );
     }
     drill_engine::assert_drill_contract_self_checks(&suite);
     suite.run();
