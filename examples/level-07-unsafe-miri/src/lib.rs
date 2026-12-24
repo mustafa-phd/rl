@@ -6,9 +6,9 @@
 //! - التخصيص اليدوي بـ `Layout` و `ptr::write` و `ptr::drop_in_place` عبر [`RawBox`].
 //! - قواعد الترادف (`Stacked/Tree Borrows`) والتعديل الداخلي بـ [`UnsafeCell`] عبر [`MiniCell`]
 //!   وتقسيم الشرائح بالمؤشرات الخام عبر [`split_at_mut_raw`]، ووسم المؤشرات بـ **Strict Provenance**
-//!   عبر [`TaggedPtr`].
+//!   عبر [`TaggedPtr`] والمراجع الموسومة المقيدة بالعمر عبر [`TaggedRef`].
 //! - التحقق الآمن من حدود شرائح FFI ضد فيضان الأعداد وقاعدة `(NULL, 0)` عبر [`checked_ffi_slice`]
-//!   و [`ffi_bytes_from_raw`].
+//!   و [`is_valid_ffi_slice_len`] و [`with_ffi_bytes`].
 //! - واجهة C ABI متوافقة مع **Miri** (`#[repr(C)]`، `extern "C"`، [`CStr`](std::ffi::CStr)،
 //!   فك ترميز التعدادات بـ `TryFrom` و`bool` عبر [`FfiStatus`] و [`ffi_bool_from_u8`]،
 //!   المقابض المعتمة و`#[repr(transparent)]` عبر [`OpaqueCContext`] و [`OpaqueHandle`]،
@@ -19,6 +19,8 @@
 //! > ملاحظة: دوال Rust المصدَّرة بـ `extern "C"` في هذا الملف تعمل بالكامل تحت **Miri** لأنها
 //! > لا تستدعي دوال C أجنبية. أما `#[global_allocator]` واستدعاءات `libc` الخارجية فتبقى معزولة
 //! > في المثالين `examples/counting_allocator.rs` و `examples/c_ffi_boundary.rs`.
+
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::{Cell, UnsafeCell};
@@ -296,17 +298,17 @@ pub fn checked_ffi_slice_mut(buf: &mut [u8], offset: usize, len: usize) -> Optio
     buf.get_mut(offset..end)
 }
 
-/// رمز نجاح قياسي لدوال واجهة C ABI.
-pub const FFI_OK: c_int = 0;
+/// رمز نجاح قياسي لدوال واجهة C ABI (مشتق من [`FfiStatus::Ok`]).
+pub const FFI_OK: c_int = FfiStatus::Ok.as_c_int();
 
-/// رمز خطأ عند تمرير مؤشر صفري (`null`) عبر حدود FFI.
-pub const FFI_ERR_NULL: c_int = -1;
+/// رمز خطأ عند تمرير مؤشر صفري (`null`) عبر حدود FFI (مشتق من [`FfiStatus::ErrNull`]).
+pub const FFI_ERR_NULL: c_int = FfiStatus::ErrNull.as_c_int();
 
-/// رمز خطأ عند احتواء `panic!` عبر `catch_unwind` قبل عبور حدود `extern "C"`.
-pub const FFI_ERR_PANIC: c_int = -2;
+/// رمز خطأ عند احتواء `panic!` عبر `catch_unwind` قبل عبور حدود `extern "C"` (مشتق من [`FfiStatus::ErrPanic`]).
+pub const FFI_ERR_PANIC: c_int = FfiStatus::ErrPanic.as_c_int();
 
-/// رمز خطأ عند حدوث فيضان عددي في الحساب المفحوص.
-pub const FFI_ERR_OVERFLOW: c_int = -3;
+/// رمز خطأ عند حدوث فيضان عددي في الحساب المفحوص (مشتق من [`FfiStatus::ErrOverflow`]).
+pub const FFI_ERR_OVERFLOW: c_int = FfiStatus::ErrOverflow.as_c_int();
 
 /// هيكل نتيجة بتخطيط مطابق لـ C (`#[repr(C)]`) لإرجاع رمز الحالة وطول البيانات عبر حدود FFI.
 #[repr(C)]
@@ -444,43 +446,54 @@ pub unsafe extern "C" fn ffi_guarded_div(
     res.unwrap_or(FFI_ERR_PANIC)
 }
 
-/// مؤشر موسوم (`Tagged Pointer`) يعتمد واجهات **Strict Provenance** المستقرة في Rust 1.84
-/// (`addr` و `with_addr` و `map_addr`) لتخزين بتّات وصفية داخل البتّات الدنيا لمؤشر محاذٍ
-/// دون أي تحويل ذهابًا وإيابًا عبر `as usize as *const T`.
+/// مؤشر خام موسوم (`Tagged Pointer`) يعتمد واجهات **Strict Provenance** المستقرة في Rust 1.84
+/// (`addr` و `with_addr` و `map_addr`) لتخزين بتّات وصفية داخل البتّات الدنيا لمؤشر [`NonNull<T>`]
+/// محاذٍ دون أي تحويل ذهابًا وإيابًا عبر `as usize as *const T`.
+///
+/// يقتصر هذا النوع على مسارات المؤشرات الخام (`NonNull<T>`) مع قراءة مقيدة النطاق عبر
+/// [`Self::with_ref`] لمنع تسريب مدة صلاحية غير مقيدة (`Unbounded Lifetime`).
+/// أمّا لوسم مراجع Rust المستعارة `&'a T` بأمان دون `unsafe` عند القراءة، فاستخدم [`TaggedRef`].
 ///
 /// يتطلب أن تكون محاذاة `T` مساوية لـ `2` على الأقل (`align_of::<T>() >= 2`)؛ ويُفرض هذا الشرط
 /// في وقت الترجمة عبر `const { assert!(...) }`.
 ///
 /// ```
+/// use std::ptr::NonNull;
 /// use level_07_unsafe_miri::TaggedPtr;
 ///
 /// #[repr(align(8))]
 /// struct AlignedNode(u64);
 ///
 /// let node = AlignedNode(0xCAFE);
-/// let tagged = TaggedPtr::from_ref(&node, 0b101);
+/// let tagged = TaggedPtr::new(NonNull::from(&node), 0b101);
 /// assert_eq!(tagged.tag(), 0b101);
-/// // SAFETY: `node` حيّ طوال مدة القراءة ولا توجد كتابة متزامنة عليه.
-/// assert_eq!(unsafe { tagged.as_ref() }.0, 0xCAFE);
+/// // SAFETY: `node` حيّ طوال تنفيذ الإغلاق ولا توجد كتابة متزامنة عليه.
+/// assert_eq!(unsafe { tagged.with_ref(|n| n.0) }, 0xCAFE);
 ///
 /// let retagged = tagged.with_tag(0b010);
 /// assert_eq!(retagged.tag(), 0b010);
-/// // SAFETY: `node` لا يزال حيًا والمؤشر يحتفظ بنفس الـ Provenance الأصلي.
-/// assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE);
+/// // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بنفس الـ Provenance الأصلي.
+/// assert_eq!(unsafe { retagged.with_ref(|n| n.0) }, 0xCAFE);
 /// ```
 ///
 /// محاولة استخدام نوع بمحاذاة `1` بايت (مثل `u8`) تُرفض في وقت الترجمة:
 ///
 /// verify: uncoded-compile-fail
 /// ```compile_fail
+/// use std::ptr::NonNull;
 /// use level_07_unsafe_miri::TaggedPtr;
 ///
 /// let byte: u8 = 1;
-/// let _ = TaggedPtr::from_ref(&byte, 0);
+/// let _ = TaggedPtr::new(NonNull::from(&byte), 0);
 /// ```
-#[derive(Debug)]
 pub struct TaggedPtr<T> {
     ptr: NonNull<T>,
+}
+
+impl<T> fmt::Debug for TaggedPtr<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaggedPtr").field("ptr", &self.ptr).finish()
+    }
 }
 
 /// أخطاء بناء أو إعادة وسم [`TaggedPtr`].
@@ -582,28 +595,6 @@ impl<T> TaggedPtr<T> {
         })
     }
 
-    /// بناء مؤشر موسوم مباشرةً من مرجع مشترك `&T` محاذٍ دون ذعر.
-    pub fn try_from_ref(target: &T, tag: usize) -> Result<Self, TaggedPtrError> {
-        Self::try_new(NonNull::from(target), tag)
-    }
-
-    /// بناء مؤشر موسوم مباشرةً من مرجع مشترك `&T` محاذٍ.
-    ///
-    /// # Panics
-    /// يطلق ذعرًا إذا تجاوز `tag` القناع [`Self::tag_mask`].
-    pub fn from_ref(target: &T, tag: usize) -> Self {
-        Self::try_from_ref(target, tag).unwrap_or_else(|err| match err {
-            TaggedPtrError::TagOverflow => panic!(
-                "tag ({tag:#x}) exceeds available alignment bits ({:#x})",
-                Self::tag_mask()
-            ),
-            TaggedPtrError::UnalignedPointer => panic!(
-                "target pointer must be aligned to {} bytes",
-                mem::align_of::<T>()
-            ),
-        })
-    }
-
     /// استخراج بتّات الوسم دون كشف Provenance (عبر `ptr::addr`).
     pub fn tag(self) -> usize {
         self.ptr.as_ptr().addr() & Self::tag_mask()
@@ -645,41 +636,227 @@ impl<T> TaggedPtr<T> {
         self.ptr.as_ptr().map_addr(|addr| addr & !mask)
     }
 
-    /// فك الإشارة إلى القيمة المستهدفة بعد تصفير بتّات الوسم.
+    /// قراءة القيمة المستهدفة داخل إغلاق مقيّد النطاق (`for<'a>`) بعد تصفير بتّات الوسم.
+    ///
+    /// يمنع توقيع الرتبة العليا `for<'a> FnOnce(&'a T) -> R` تهريب المرجع خارج الإغلاق أو
+    /// تزوير مدة صلاحية غير مقيدة مثل `'static`.
     ///
     /// # Safety
-    /// - يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال مدة الصلاحية `'a`،
-    ///   دون وجود أي مرجع `&mut T` نشط يتداخل معه.
-    /// - **تحذير مدة الصلاحية غير المقيدة (`Unbounded Lifetime`):** المعامل `'a` غير مرتبط بأي
-    ///   مرجع مُدخل، لذا يسمح المترجم للمستدعي باختيار أي مدة صلاحية بما فيها `'static`.
-    ///   تقع على المستدعي مسؤولية تقييد `'a` بعمر الكائن الفعلي (أو ربطها بمرجع مالك)
-    ///   وإلا نتج مرجع معلّق (Use-After-Free) وسلوك غير معرّف (UB).
-    pub unsafe fn as_ref<'a>(self) -> &'a T {
+    /// يجب أن يظل الكائن المشار إليه حيًّا ومهيأً وصالحًا للقراءة المشتركة طوال تنفيذ الإغلاق `f`،
+    /// دون وجود أي مرجع `&mut T` نشط يتداخل معه.
+    ///
+    /// لا يمكن تهريب المرجع `&T` خارج إغلاق `with_ref`:
+    ///
+    /// ```compile_fail,E0521
+    /// use std::ptr::NonNull;
+    /// use level_07_unsafe_miri::TaggedPtr;
+    ///
+    /// let value: u64 = 7;
+    /// let tagged = TaggedPtr::new(NonNull::from(&value), 0b010);
+    /// let mut leaked: Option<&u64> = None;
+    /// // SAFETY: `value` حيّ طوال الاستدعاء.
+    /// unsafe {
+    ///     tagged.with_ref(|r| {
+    ///         leaked = Some(r);
+    ///     });
+    /// }
+    /// let _ = leaked;
+    /// ```
+    pub unsafe fn with_ref<R>(self, f: impl for<'a> FnOnce(&'a T) -> R) -> R {
         // SAFETY: يعيد `untagged_ptr` العنوان المحاذى الأصلي مع كامل الـ Provenance؛
-        // ويضمن المستدعي استيفاء شروط العمر وعدم الترادف الموثّقة في `# Safety`.
-        unsafe { &*self.untagged_ptr() }
+        // ويضمن المستدعي استيفاء شروط العمر وعدم الترادف الموثّقة في `# Safety` طوال تنفيذ `f`.
+        let reference = unsafe { &*self.untagged_ptr() };
+        f(reference)
     }
 }
 
-/// تعداد حالة مُعرَّف بتمثيل `i32` لتوضيح فك ترميز القيم الصحيحة القادمة عبر `extern "C"`
-/// باستخدام [`TryFrom`] بدل قبول `enum` مباشرةً عبر حدود FFI.
+/// مرجع مشترك موسوم ومقيّد بمدة الصلاحية (`TaggedRef<'a, T>`) يغلف [`TaggedPtr<T>`] مع
+/// `PhantomData<&'a T>` لتخزين بتّات وصفية في البتّات الدنيا دون محو عمر المرجع `&'a T`.
+///
+/// يوفّر هذا النوع قراءة آمنة تمامًا بدون `unsafe` عبر [`Self::as_ref`] و [`Deref`]، مع الحفاظ
+/// على حجم مؤشر واحد (`size_of::<usize>()`) وتحسين المؤشر الصفري (`Option<TaggedRef<'_, T>>`).
 ///
 /// ```
-/// use level_07_unsafe_miri::FfiStatus;
+/// use level_07_unsafe_miri::TaggedRef;
 ///
+/// #[repr(align(8))]
+/// struct AlignedNode(u64);
+///
+/// let node = AlignedNode(0xCAFE);
+/// let tagged = TaggedRef::from_ref(&node, 0b101);
+/// assert_eq!(tagged.tag(), 0b101);
+/// assert_eq!(tagged.as_ref().0, 0xCAFE);
+/// assert_eq!(tagged.0, 0xCAFE);
+///
+/// let retagged = tagged.with_tag(0b010);
+/// assert_eq!(retagged.tag(), 0b010);
+/// assert_eq!(retagged.0, 0xCAFE);
+/// ```
+///
+/// يمنع المترجم في وقت الترجمة بقاء `TaggedRef<'a, T>` حيًّا بعد انتهاء عمر القيمة المستعارة:
+///
+/// ```compile_fail,E0597
+/// use level_07_unsafe_miri::TaggedRef;
+///
+/// let dangling = {
+///     let local: u64 = 42;
+///     TaggedRef::from_ref(&local, 0b101)
+/// };
+/// let _ = *dangling;
+/// ```
+///
+/// محاولة وسم مرجع لنوع بمحاذاة `1` بايت (مثل `u8`) تُرفض في وقت الترجمة:
+///
+/// verify: uncoded-compile-fail
+/// ```compile_fail
+/// use level_07_unsafe_miri::TaggedRef;
+///
+/// let byte: u8 = 1;
+/// let _ = TaggedRef::from_ref(&byte, 0);
+/// ```
+pub struct TaggedRef<'a, T> {
+    inner: TaggedPtr<T>,
+    _marker: PhantomData<&'a T>,
+}
+
+impl<T> fmt::Debug for TaggedRef<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaggedRef")
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+impl<T> Copy for TaggedRef<'_, T> {}
+
+impl<T> Clone for TaggedRef<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> PartialEq for TaggedRef<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl<T> Eq for TaggedRef<'_, T> {}
+
+impl<'a, T> TaggedRef<'a, T> {
+    /// القناع البتّي المتاح لبتّات الوسم في البتّات الدنيا لمؤشر محاذٍ للنوع `T`.
+    ///
+    /// يفشل في وقت الترجمة إذا كانت `align_of::<T>() < 2`.
+    pub const fn tag_mask() -> usize {
+        TaggedPtr::<T>::tag_mask()
+    }
+
+    /// بناء مرجع موسوم من `&'a T` ووسم يقع ضمن [`Self::tag_mask`] دون ذعر.
+    ///
+    /// يعيد [`TaggedPtrError::TagOverflow`] إذا تجاوز `tag` القناع المتاح.
+    pub fn try_from_ref(target: &'a T, tag: usize) -> Result<Self, TaggedPtrError> {
+        Ok(Self {
+            inner: TaggedPtr::try_new(NonNull::from(target), tag)?,
+            _marker: PhantomData,
+        })
+    }
+
+    /// بناء مرجع موسوم من `&'a T` ووسم يقع ضمن [`Self::tag_mask`].
+    ///
+    /// # Panics
+    /// يطلق ذعرًا إذا تجاوز `tag` القناع [`Self::tag_mask`].
+    pub fn from_ref(target: &'a T, tag: usize) -> Self {
+        Self {
+            inner: TaggedPtr::new(NonNull::from(target), tag),
+            _marker: PhantomData,
+        }
+    }
+
+    /// استخراج بتّات الوسم دون كشف Provenance (عبر `ptr::addr`).
+    pub fn tag(self) -> usize {
+        self.inner.tag()
+    }
+
+    /// تحديث بتّات الوسم دون ذعر مع الحفاظ على مدة الصلاحية `'a` و Provenance الأصلي.
+    ///
+    /// يعيد [`TaggedPtrError::TagOverflow`] إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
+    pub fn try_with_tag(self, new_tag: usize) -> Result<Self, TaggedPtrError> {
+        Ok(Self {
+            inner: self.inner.try_with_tag(new_tag)?,
+            _marker: PhantomData,
+        })
+    }
+
+    /// تحديث بتّات الوسم مع الحفاظ على مدة الصلاحية `'a` و Provenance الأصلي.
+    ///
+    /// # Panics
+    /// يطلق ذعرًا إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
+    pub fn with_tag(self, new_tag: usize) -> Self {
+        Self {
+            inner: self.inner.with_tag(new_tag),
+            _marker: PhantomData,
+        }
+    }
+
+    /// استعادة المرجع المشترك `&'a T` بأمان دون الحاجة لكتلة `unsafe` عند المستدعي.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "takes `self` by value to return `&'a T` with the original `'a` lifetime rather than tying it to `&self`"
+    )]
+    pub fn as_ref(self) -> &'a T {
+        // SAFETY: `self.inner` بُني حصريًا من مرجع مشترك صالح `&'a T` ومقيّد بمدة الصلاحية `'a`
+        // عبر `PhantomData<&'a T>`، لذا يظل الكائن حيًّا ومهيأً وخاليًا من الترادف الكتابي طوال `'a`،
+        // ويعيد `untagged_ptr` العنوان الأصلي المحاذى مع كامل الـ Provenance.
+        unsafe { &*self.inner.untagged_ptr() }
+    }
+}
+
+impl<T> Deref for TaggedRef<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_ref()
+    }
+}
+
+/// تعداد حالة موحّد بتمثيل `i32` (مصدر الحقيقة الوحيد لرموز [`FFI_OK`] و [`FFI_ERR_NULL`]
+/// و [`FFI_ERR_PANIC`] و [`FFI_ERR_OVERFLOW`]) لتوضيح فك ترميز القيم الصحيحة القادمة عبر
+/// `extern "C"` باستخدام [`TryFrom`] بدل قبول `enum` مباشرةً عبر حدود FFI.
+///
+/// ```
+/// use level_07_unsafe_miri::{FfiStatus, FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK};
+///
+/// assert_eq!(FfiStatus::Ok.as_c_int(), FFI_OK);
+/// assert_eq!(FfiStatus::ErrNull.as_c_int(), FFI_ERR_NULL);
+/// assert_eq!(FfiStatus::ErrPanic.as_c_int(), FFI_ERR_PANIC);
+/// assert_eq!(FfiStatus::ErrOverflow.as_c_int(), FFI_ERR_OVERFLOW);
 /// assert_eq!(FfiStatus::try_from(0), Ok(FfiStatus::Ok));
 /// assert_eq!(FfiStatus::try_from(2), Ok(FfiStatus::Denied));
+/// assert_eq!(FfiStatus::try_from(-1), Ok(FfiStatus::ErrNull));
 /// assert_eq!(FfiStatus::try_from(99), Err(99));
 /// ```
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FfiStatus {
-    /// نجحت العملية.
+    /// نجحت العملية (`0`).
     Ok = 0,
-    /// يُنصح بإعادة المحاولة لاحقًا.
+    /// يُنصح بإعادة المحاولة لاحقًا (`1`).
     Retry = 1,
-    /// رُفضت العملية لأسباب صلاحية أو سياسة.
+    /// رُفضت العملية لأسباب صلاحية أو سياسة (`2`).
     Denied = 2,
+    /// مُرِّر مؤشر صفري (`null`) عبر حدود FFI (`-1`).
+    ErrNull = -1,
+    /// احتُوي `panic!` عبر `catch_unwind` قبل عبور حدود `extern "C"` (`-2`).
+    ErrPanic = -2,
+    /// حدث فيضان عددي في الحساب المفحوص (`-3`).
+    ErrOverflow = -3,
+}
+
+impl FfiStatus {
+    /// تحويل قيمة الحالة إلى رمز `c_int` القياسي المطابق لـ C ABI.
+    pub const fn as_c_int(self) -> c_int {
+        self as c_int
+    }
 }
 
 impl TryFrom<c_int> for FfiStatus {
@@ -690,6 +867,9 @@ impl TryFrom<c_int> for FfiStatus {
             0 => Ok(Self::Ok),
             1 => Ok(Self::Retry),
             2 => Ok(Self::Denied),
+            -1 => Ok(Self::ErrNull),
+            -2 => Ok(Self::ErrPanic),
+            -3 => Ok(Self::ErrOverflow),
             other => Err(other),
         }
     }
@@ -709,6 +889,27 @@ pub const fn ffi_bool_from_u8(raw: u8) -> bool {
     raw != 0
 }
 
+/// التحقق في وقت الترجمة أو التشغيل من أن طول شريحة FFI لنوع `T` لا يفيض عند ضربه في
+/// `size_of::<T>()` ولا يتجاوز حد Rust الأقصى للشرائح (`isize::MAX` بايت).
+///
+/// للأنواع ذات الحجم الصفري (`ZST` مثل `()`) يعيد `len.checked_mul(0)` دائمًا `Some(0)`
+/// فتُقبل أي قيمة لـ `len` وفق عقد [`slice::from_raw_parts`].
+///
+/// ```
+/// use level_07_unsafe_miri::is_valid_ffi_slice_len;
+///
+/// const VALID_U64: bool = is_valid_ffi_slice_len::<u64>(16);
+/// assert!(VALID_U64);
+/// assert!(!is_valid_ffi_slice_len::<u64>(usize::MAX));
+/// assert!(is_valid_ffi_slice_len::<()>(usize::MAX));
+/// ```
+pub const fn is_valid_ffi_slice_len<T>(len: usize) -> bool {
+    match len.checked_mul(mem::size_of::<T>()) {
+        Some(bytes) => bytes <= isize::MAX as usize,
+        None => false,
+    }
+}
+
 /// أخطاء التحقق عند تحويل زوج `(ptr, len)` قادم من C إلى شريحة `&[u8]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FfiSliceError {
@@ -718,49 +919,85 @@ pub enum FfiSliceError {
     LengthOverflow,
 }
 
-/// تحويل مؤشر وطول بايتات قادمين من C إلى شريحة `&'a [u8]` مع معالجة قاعدة `(NULL, 0)`.
+/// فحص مؤشر وطول بايتات قادمين من C وتمرير شريحة `&'a [u8]` مقيّدة النطاق إلى الإغلاق `f`
+/// مع معالجة قاعدة `(NULL, 0)` والتحقق من الطول عبر [`is_valid_ffi_slice_len`].
 ///
-/// إذا كان `len == 0` يعيد `Ok(&[])` فورًا دون استدعاء [`slice::from_raw_parts`]
+/// إذا كان `len == 0` يستدعي `f(&[])` فورًا دون استدعاء [`slice::from_raw_parts`]
 /// لأن `from_raw_parts(null(), 0)` سلوك غير معرّف فوري في Rust.
+/// وبفضل توقيع الرتبة العليا `for<'a> FnOnce(&'a [u8]) -> R` يمنع المترجم تهريب الشريحة
+/// خارج الإغلاق أو تزوير مدة صلاحية `'static`.
 ///
 /// # Safety
-/// - إذا كان `len > 0` ولم يكن `ptr` صفريًا، يجب أن يشير `ptr` إلى `len` بايت مهيأ
-///   ومتجاور ضمن تخصيص واحد صالح للقراءة دون تعديل متزامن طوال مدة الصلاحية `'a`.
-/// - **تحذير مدة الصلاحية غير المقيدة (`Unbounded Lifetime`):** المعامل `'a` غير مرتبط بأي
-///   مرجع مُدخل، لذا يسمح المترجم للمستدعي باختيار أي مدة صلاحية بما فيها `'static`.
-///   تقع على المستدعي مسؤولية تقييد `'a` بعمر التخصيص الفعلي (أو ربطها بمرجع مالك)
-///   وإلا نتج مرجع معلّق (Use-After-Free) وسلوك غير معرّف (UB).
+/// إذا كان `len > 0` ولم يكن `ptr` صفريًا، يجب أن يشير `ptr` إلى `len` بايت مهيأ
+/// ومتجاور ضمن تخصيص واحد صالح للقراءة دون تعديل متزامن طوال تنفيذ الإغلاق `f`.
 ///
 /// ```
-/// use level_07_unsafe_miri::{ffi_bytes_from_raw, FfiSliceError};
+/// use level_07_unsafe_miri::{with_ffi_bytes, FfiSliceError};
 ///
-/// // SAFETY: زوج `(NULL, 0)` مسموح ويعيد شريحة فارغة دون استدعاء `from_raw_parts`.
-/// assert_eq!(unsafe { ffi_bytes_from_raw(std::ptr::null(), 0) }, Ok(&[][..]));
+/// // SAFETY: زوج `(NULL, 0)` مسموح ويمرّر شريحة فارغة إلى `f` دون استدعاء `from_raw_parts`.
+/// assert_eq!(unsafe { with_ffi_bytes(std::ptr::null(), 0, |b| b.len()) }, Ok(0));
 /// // SAFETY: المؤشر الصفري مع طول موجب يُرفض قبل أي قراءة.
 /// assert_eq!(
-///     unsafe { ffi_bytes_from_raw(std::ptr::null(), 4) },
+///     unsafe { with_ffi_bytes(std::ptr::null(), 4, |b| b.len()) },
 ///     Err(FfiSliceError::NullPointer)
 /// );
 /// let data = [1u8, 2, 3];
-/// // SAFETY: `data` مصفوفة صالحة ومهيأة بطول 3.
-/// assert_eq!(unsafe { ffi_bytes_from_raw(data.as_ptr(), data.len()) }, Ok(&data[..]));
+/// // SAFETY: `data` مصفوفة صالحة ومهيأة بطول 3 طوال تنفيذ الإغلاق.
+/// assert_eq!(
+///     unsafe { with_ffi_bytes(data.as_ptr(), data.len(), |b| b.iter().sum::<u8>()) },
+///     Ok(6)
+/// );
 /// ```
-pub unsafe fn ffi_bytes_from_raw<'a>(
+///
+/// يمنع المترجم تهريب الشريحة `&[u8]` خارج إغلاق `with_ffi_bytes`:
+///
+/// ```compile_fail,E0521
+/// use level_07_unsafe_miri::with_ffi_bytes;
+///
+/// let data = [1u8, 2, 3];
+/// let mut escaped: Option<&[u8]> = None;
+/// // SAFETY: `data` مصفوفة صالحة طوال الاستدعاء.
+/// let _ = unsafe {
+///     with_ffi_bytes(data.as_ptr(), data.len(), |bytes| {
+///         escaped = Some(bytes);
+///     })
+/// };
+/// let _ = escaped;
+/// ```
+///
+/// كما يمنع ترقية الشريحة إلى `'static`:
+///
+/// ```compile_fail,E0521
+/// use level_07_unsafe_miri::with_ffi_bytes;
+///
+/// let data = [1u8, 2, 3];
+/// let mut escaped: &'static [u8] = &[];
+/// // SAFETY: `data` مصفوفة صالحة طوال الاستدعاء.
+/// let _ = unsafe {
+///     with_ffi_bytes(data.as_ptr(), data.len(), |bytes| {
+///         escaped = bytes;
+///     })
+/// };
+/// let _ = escaped;
+/// ```
+pub unsafe fn with_ffi_bytes<R>(
     ptr: *const u8,
     len: usize,
-) -> Result<&'a [u8], FfiSliceError> {
+    f: impl for<'a> FnOnce(&'a [u8]) -> R,
+) -> Result<R, FfiSliceError> {
     if len == 0 {
-        return Ok(&[]);
+        return Ok(f(&[]));
     }
     if ptr.is_null() {
         return Err(FfiSliceError::NullPointer);
     }
-    if len > isize::MAX as usize {
+    if !is_valid_ffi_slice_len::<u8>(len) {
         return Err(FfiSliceError::LengthOverflow);
     }
-    // SAFETY: تحققنا من `len > 0` و `!ptr.is_null()` و `len <= isize::MAX`؛
-    // ومحاذاة `u8` هي 1 دائمًا، ويضمن عقد `# Safety` صلاحية الذاكرة وتهيئتها طوال `'a`.
-    Ok(unsafe { slice::from_raw_parts(ptr, len) })
+    // SAFETY: تحققنا من `len > 0` و `!ptr.is_null()` و `is_valid_ffi_slice_len::<u8>(len)`؛
+    // ومحاذاة `u8` هي 1 دائمًا، ويضمن عقد `# Safety` صلاحية الذاكرة وتهيئتها طوال تنفيذ `f`.
+    let slice = unsafe { slice::from_raw_parts(ptr, len) };
+    Ok(f(slice))
 }
 
 /// نوع C معتم (`Opaque Type`) يتبع توصية Rustonomicon الرسمية:
@@ -1290,29 +1527,29 @@ mod tests {
         let node = Node { value: 0xDEAD_BEEF };
         assert_eq!(TaggedPtr::<Node>::tag_mask(), 0b111);
 
-        let tagged = TaggedPtr::from_ref(&node, 0b101);
+        let tagged = TaggedPtr::new(NonNull::from(&node), 0b101);
         assert_eq!(tagged.tag(), 0b101);
         assert_eq!(tagged.untagged_ptr(), ptr::from_ref(&node));
-        // SAFETY: `node` حيّ ولا توجد مراجع `&mut` متداخلة.
-        assert_eq!(unsafe { tagged.as_ref() }.value, 0xDEAD_BEEF);
+        // SAFETY: `node` حيّ طوال تنفيذ الإغلاق ولا توجد مراجع `&mut` متداخلة.
+        assert_eq!(unsafe { tagged.with_ref(|n| n.value) }, 0xDEAD_BEEF);
 
         let updated = tagged.with_tag(0b011);
         assert_eq!(updated.tag(), 0b011);
         assert_eq!(updated.untagged_ptr(), ptr::from_ref(&node));
         // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بالـ Provenance الأصلي.
-        assert_eq!(unsafe { updated.as_ref() }.value, 0xDEAD_BEEF);
+        assert_eq!(unsafe { updated.with_ref(|n| n.value) }, 0xDEAD_BEEF);
 
         let cleared = updated.with_tag(0);
         assert_eq!(cleared.tag(), 0);
         // SAFETY: `node` لا يزال حيًّا.
-        assert_eq!(unsafe { cleared.as_ref() }.value, 0xDEAD_BEEF);
+        assert_eq!(unsafe { cleared.with_ref(|n| n.value) }, 0xDEAD_BEEF);
     }
 
     #[test]
     #[should_panic(expected = "exceeds available alignment bits")]
     fn tagged_ptr_rejects_tag_overflow() {
         let value: u64 = 7;
-        let _ = TaggedPtr::from_ref(&value, TaggedPtr::<u64>::tag_mask() + 1);
+        let _ = TaggedPtr::new(NonNull::from(&value), TaggedPtr::<u64>::tag_mask() + 1);
     }
 
     #[test]
@@ -1320,29 +1557,25 @@ mod tests {
         let value: u64 = 0x1234_5678_9ABC_DEF0;
         let max_tag = TaggedPtr::<u64>::tag_mask();
 
-        // `try_new` و `try_from_ref` مع وسوم صالحة (0 والحد الأقصى للقناع).
+        // `try_new` مع وسوم صالحة (0 والحد الأقصى للقناع).
         let p0 = TaggedPtr::try_new(NonNull::from(&value), 0).expect("tag 0 is valid");
         assert_eq!(p0.tag(), 0);
         // SAFETY: `value` حيّ ولا توجد مراجع `&mut` متداخلة.
-        assert_eq!(unsafe { *p0.as_ref() }, value);
+        assert_eq!(unsafe { p0.with_ref(|v| *v) }, value);
 
-        let p_max = TaggedPtr::try_from_ref(&value, max_tag).expect("max tag is valid");
+        let p_max = TaggedPtr::try_new(NonNull::from(&value), max_tag).expect("max tag is valid");
         assert_eq!(p_max.tag(), max_tag);
         // SAFETY: `value` حيّ والمؤشر يحتفظ بالـ Provenance الأصلي.
-        assert_eq!(unsafe { *p_max.as_ref() }, value);
+        assert_eq!(unsafe { p_max.with_ref(|v| *v) }, value);
 
         // `try_with_tag` مع وسم صالح ووسم متجاوز.
         let p_updated = p_max.try_with_tag(0b010).expect("valid replacement tag");
         assert_eq!(p_updated.tag(), 0b010);
         // SAFETY: `value` لا يزال حيًّا.
-        assert_eq!(unsafe { *p_updated.as_ref() }, value);
+        assert_eq!(unsafe { p_updated.with_ref(|v| *v) }, value);
 
         assert_eq!(
             p_updated.try_with_tag(max_tag + 1),
-            Err(TaggedPtrError::TagOverflow)
-        );
-        assert_eq!(
-            TaggedPtr::try_from_ref(&value, max_tag + 1),
             Err(TaggedPtrError::TagOverflow)
         );
         assert_eq!(
@@ -1371,11 +1604,76 @@ mod tests {
     }
 
     #[test]
+    fn tagged_ref_safe_access_layout_and_npo_under_strict_provenance() {
+        #[repr(align(8))]
+        struct Node {
+            value: u64,
+        }
+
+        assert_eq!(
+            mem::size_of::<TaggedRef<'_, Node>>(),
+            mem::size_of::<usize>()
+        );
+        assert_eq!(
+            mem::size_of::<Option<TaggedRef<'_, Node>>>(),
+            mem::size_of::<usize>()
+        );
+        assert_eq!(TaggedRef::<Node>::tag_mask(), 0b111);
+
+        let node = Node { value: 0xFACE_B00C };
+        let tagged = TaggedRef::from_ref(&node, 0b101);
+        assert_eq!(tagged.tag(), 0b101);
+        assert_eq!(tagged.as_ref().value, 0xFACE_B00C);
+        assert_eq!(tagged.value, 0xFACE_B00C);
+
+        let copied = tagged;
+        assert_eq!(copied, tagged);
+
+        let retagged = tagged.with_tag(0b011);
+        assert_eq!(retagged.tag(), 0b011);
+        assert_eq!(retagged.value, 0xFACE_B00C);
+
+        let fallible = TaggedRef::try_from_ref(&node, 0b111).expect("max tag is valid");
+        assert_eq!(fallible.tag(), 0b111);
+        assert_eq!(fallible.as_ref().value, 0xFACE_B00C);
+
+        let updated = fallible.try_with_tag(0).expect("tag 0 is valid");
+        assert_eq!(updated.tag(), 0);
+        assert_eq!(updated.value, 0xFACE_B00C);
+
+        assert_eq!(
+            TaggedRef::try_from_ref(&node, TaggedRef::<Node>::tag_mask() + 1),
+            Err(TaggedPtrError::TagOverflow)
+        );
+        assert_eq!(
+            updated.try_with_tag(TaggedRef::<Node>::tag_mask() + 1),
+            Err(TaggedPtrError::TagOverflow)
+        );
+    }
+
+    #[test]
     fn ffi_status_try_from_and_bool_decoding_reject_invalid_discriminants() {
-        assert_eq!(FfiStatus::try_from(0), Ok(FfiStatus::Ok));
-        assert_eq!(FfiStatus::try_from(1), Ok(FfiStatus::Retry));
-        assert_eq!(FfiStatus::try_from(2), Ok(FfiStatus::Denied));
-        assert_eq!(FfiStatus::try_from(-1), Err(-1));
+        assert_eq!(FFI_OK, 0);
+        assert_eq!(FFI_ERR_NULL, -1);
+        assert_eq!(FFI_ERR_PANIC, -2);
+        assert_eq!(FFI_ERR_OVERFLOW, -3);
+
+        let all_variants = [
+            (0, FfiStatus::Ok),
+            (1, FfiStatus::Retry),
+            (2, FfiStatus::Denied),
+            (-1, FfiStatus::ErrNull),
+            (-2, FfiStatus::ErrPanic),
+            (-3, FfiStatus::ErrOverflow),
+        ];
+        for (raw, expected) in all_variants {
+            assert_eq!(expected.as_c_int(), raw);
+            assert_eq!(FfiStatus::try_from(raw), Ok(expected));
+            assert_eq!(FfiStatus::try_from(expected.as_c_int()), Ok(expected));
+        }
+
+        assert_eq!(FfiStatus::try_from(-4), Err(-4));
+        assert_eq!(FfiStatus::try_from(3), Err(3));
         assert_eq!(FfiStatus::try_from(42), Err(42));
 
         assert!(!ffi_bool_from_u8(0));
@@ -1384,52 +1682,57 @@ mod tests {
     }
 
     #[test]
-    fn ffi_bytes_from_raw_handles_null_zero_and_bounds() {
+    fn with_ffi_bytes_handles_null_zero_and_bounds() {
         let payload = [0x10u8, 0x20, 0x30];
 
-        // SAFETY: `(NULL, 0)` يعيد شريحة فارغة دون استدعاء `slice::from_raw_parts`.
-        assert_eq!(unsafe { ffi_bytes_from_raw(ptr::null(), 0) }, Ok(&[][..]));
+        assert_eq!(
+            // SAFETY: `(NULL, 0)` يمرّر شريحة فارغة إلى الإغلاق دون استدعاء `slice::from_raw_parts`.
+            unsafe { with_ffi_bytes(ptr::null(), 0, |b| b.to_vec()) },
+            Ok(Vec::new())
+        );
 
         assert_eq!(
             // SAFETY: مؤشر صفري مع طول غير صفري يُرفض قبل أي قراءة.
-            unsafe { ffi_bytes_from_raw(ptr::null(), 3) },
+            unsafe { with_ffi_bytes(ptr::null(), 3, |b| b.len()) },
             Err(FfiSliceError::NullPointer)
         );
 
         assert_eq!(
             // SAFETY: طول أكبر من `isize::MAX` يُرفض قبل إنشاء الشريحة.
-            unsafe { ffi_bytes_from_raw(payload.as_ptr(), (isize::MAX as usize) + 1) },
+            unsafe { with_ffi_bytes(payload.as_ptr(), (isize::MAX as usize) + 1, |b| b.len()) },
             Err(FfiSliceError::LengthOverflow)
         );
 
         assert_eq!(
-            // SAFETY: `payload` شريحة صالحة ومهيأة بطول 3.
-            unsafe { ffi_bytes_from_raw(payload.as_ptr(), payload.len()) },
-            Ok(&payload[..])
+            // SAFETY: `payload` شريحة صالحة ومهيأة بطول 3 طوال تنفيذ الإغلاق.
+            unsafe { with_ffi_bytes(payload.as_ptr(), payload.len(), |b| b.to_vec()) },
+            Ok(payload.to_vec())
         );
     }
 
     #[test]
     fn ffi_generic_slice_len_guard_rejects_overflow_and_accepts_valid_and_zst() {
-        fn is_valid_ffi_slice_len<T>(len: usize) -> bool {
-            len.checked_mul(mem::size_of::<T>())
-                .is_some_and(|b| b <= isize::MAX as usize)
+        const MAX_U64_LEN: usize = (isize::MAX as usize) / mem::size_of::<u64>();
+        const {
+            assert!(is_valid_ffi_slice_len::<u64>(MAX_U64_LEN));
+            assert!(!is_valid_ffi_slice_len::<u64>(usize::MAX));
+            assert!(is_valid_ffi_slice_len::<()>(usize::MAX));
         }
-
-        let max_u64_len = (isize::MAX as usize) / mem::size_of::<u64>();
 
         // فيضان الضرب يعيد `None` ويجب رفضه (على خلاف المقارنة الخاطئة `<= Some(...)`).
         assert!(usize::MAX.checked_mul(mem::size_of::<u64>()).is_none());
         assert!(!is_valid_ffi_slice_len::<u64>(usize::MAX));
 
         // تجاوز حد `isize::MAX` بايت بدون فيضان `usize` يجب رفضه أيضًا.
-        assert!(!is_valid_ffi_slice_len::<u64>(max_u64_len + 1));
+        assert!(!is_valid_ffi_slice_len::<u64>(MAX_U64_LEN + 1));
+        assert!(!is_valid_ffi_slice_len::<u8>((isize::MAX as usize) + 1));
 
-        // الأطوال الصالحة لـ `u64` بما فيها الحد الأقصى الدقيق مقبولة.
+        // الأطوال الصالحة لـ `u64` و `u8` بما فيها الحد الأقصى الدقيق مقبولة.
+        assert!(is_valid_ffi_slice_len::<u8>(isize::MAX as usize));
         assert!(is_valid_ffi_slice_len::<u64>(0));
         assert!(is_valid_ffi_slice_len::<u64>(1));
         assert!(is_valid_ffi_slice_len::<u64>(16));
-        assert!(is_valid_ffi_slice_len::<u64>(max_u64_len));
+        assert!(is_valid_ffi_slice_len::<u64>(MAX_U64_LEN));
 
         // الأنواع صفرية الحجم (`()`) ناتج ضربها `Some(0)` فتقبل أي طول وفق عقد `from_raw_parts`.
         assert!(is_valid_ffi_slice_len::<()>(0));
