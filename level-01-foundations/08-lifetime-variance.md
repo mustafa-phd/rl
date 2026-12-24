@@ -13,12 +13,12 @@
 ```rust
 fn print_two<'a>(a: &'a str, b: &'a str) {
     println!("{a} | {b}");
+    // Rust | Variance
 }
 
 let global: &'static str = "Rust";
 let local = String::from("Variance");
 print_two(global, &local); // تقصير عمر global إلى عمر local بأمان
-// Rust | Variance
 ```
 
 ### 2. مؤشّر الدالة `fn(&str)` والتباين العكسي (`Contravariant`)
@@ -33,11 +33,11 @@ fn demonstrate_contravariance<'a>(g: fn(&'a str)) {
 
 fn accept_any(s: &str) {
     println!("قبول عام: {s}");
+    // قبول عام: ثابت عالمي
 }
 
 let g: fn(&str) = accept_any;
 demonstrate_contravariance(g);
-// قبول عام: ثابت عالمي
 ```
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` (`&'b mut Vec<&'a str>`) و `reborrow_through_generic` (إعادة الاستعارة الصريحة `&mut *r`) و `measure_transformed_local` (`for<'a>` HRTB) و `split_borrow_add` (تقسيم الاستعارات المتغيرة دون `unsafe`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
