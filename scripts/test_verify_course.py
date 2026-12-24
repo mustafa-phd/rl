@@ -11189,6 +11189,106 @@ class TtlStoreConsumerHygieneTests(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class TestInvariantSecretZeroizeGuard(unittest.TestCase):
+    def _write_example_src(
+        self,
+        root: pathlib.Path,
+        crate: str,
+        rel_src: str,
+        content: str,
+    ) -> None:
+        path = root / "examples" / crate / "src" / rel_src
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def test_rejects_impl_and_derive_zeroize_on_protected_invariant_types(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_example_src(
+                root,
+                "secret-primitives",
+                "lib.rs",
+                "use zeroize::{Zeroize, ZeroizeOnDrop};\n\n"
+                "pub struct OutboundNonce<D>(D);\n"
+                "impl<D: NonceDomain> Zeroize for OutboundNonce<D> {\n"
+                "    fn zeroize(&mut self) {}\n"
+                "}\n\n"
+                "pub struct MinLenSecret<const MIN: usize>(Vec<u8>);\n"
+                "impl<const MIN: usize> zeroize::Zeroize for MinLenSecret<MIN> {\n"
+                "    fn zeroize(&mut self) {}\n"
+                "}\n\n"
+                "#[derive(Zeroize, ZeroizeOnDrop)]\n"
+                "pub struct AesGcmNonceCounter { static_iv: [u8; 12] }\n",
+            )
+            self._write_example_src(
+                root,
+                "ttl-store",
+                "keyed.rs",
+                "use zeroize::{Zeroize, ZeroizeOnDrop};\n\n"
+                "pub struct KeyBlinder<D>(D);\n"
+                "impl<D: KeyDomain> Zeroize for KeyBlinder<D> {\n"
+                "    fn zeroize(&mut self) {}\n"
+                "}\n",
+            )
+            self._write_example_src(
+                root,
+                "level-06-web-security",
+                "lib.rs",
+                "#[derive(Zeroize, ZeroizeOnDrop)]\n"
+                "pub struct ScopedToken<S>(S);\n\n"
+                "#[cfg_attr(all(), derive(zeroize::Zeroize, ZeroizeOnDrop))]\n"
+                "pub struct ConstantTimePasswordVerifier(String);\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_invariant_secret_zeroize_guard(root, errors)
+            self.assertEqual(len(errors), 6, errors)
+            joined = "\n".join(errors)
+            for type_name in (
+                "OutboundNonce",
+                "MinLenSecret",
+                "AesGcmNonceCounter",
+                "KeyBlinder",
+                "ScopedToken",
+                "ConstantTimePasswordVerifier",
+            ):
+                self.assertIn(f"`{type_name}`", joined)
+
+    def test_allows_zeroize_on_drop_and_plain_buffer_zeroize(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_example_src(
+                root,
+                "secret-primitives",
+                "lib.rs",
+                "use zeroize::{Zeroize, ZeroizeOnDrop};\n\n"
+                "#[derive(Zeroize, ZeroizeOnDrop)]\n"
+                "pub struct SecretBuffer(Vec<u8>);\n\n"
+                "#[derive(Zeroize, ZeroizeOnDrop)]\n"
+                "pub struct SecretKeyBytes<const N: usize>([u8; N]);\n\n"
+                "pub struct InboundNonce<D>(D);\n"
+                "impl<D: NonceDomain> Zeroize for InboundNonce<D> {\n"
+                "    fn zeroize(&mut self) {}\n"
+                "}\n\n"
+                "pub struct OutboundNonce<D>(D);\n"
+                "impl<D: NonceDomain> Drop for OutboundNonce<D> {\n"
+                "    fn drop(&mut self) {}\n"
+                "}\n"
+                "impl<D: NonceDomain> ZeroizeOnDrop for OutboundNonce<D> {}\n\n"
+                "pub struct MinLenSecret<const MIN: usize>(Vec<u8>);\n"
+                "impl<const MIN: usize> Drop for MinLenSecret<MIN> {\n"
+                "    fn drop(&mut self) {}\n"
+                "}\n"
+                "impl<const MIN: usize> ZeroizeOnDrop for MinLenSecret<MIN> {}\n\n"
+                "#[derive(ZeroizeOnDrop)]\n"
+                "pub struct AesGcmNonceCounter { static_iv: [u8; 12] }\n\n"
+                "#[derive(ZeroizeOnDrop)]\n"
+                "pub struct ScopedToken<S>(S);\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_invariant_secret_zeroize_guard(root, errors)
+            self.assertEqual(errors, [])
+
+
 class TestConsolidatedStdlibParserGuardrails(unittest.TestCase):
     """Regression tests for all 6 consolidated stdlib-parser guardrail subsystems."""
 

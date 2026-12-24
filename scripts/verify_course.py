@@ -5434,6 +5434,86 @@ def verify_ttl_store_consumer_hygiene(
                         )
 
 
+_PROTECTED_INVARIANT_SECRET_TYPES: frozenset[str] = frozenset(
+    {
+        "OutboundNonce",
+        "MinLenSecret",
+        "AesGcmNonceCounter",
+        "KeyBlinder",
+        "ScopedToken",
+        "ConstantTimePasswordVerifier",
+        "ConstantTimeOtpVerifier",
+    }
+)
+_IMPL_ZEROIZE_FOR_RE = re.compile(
+    r"\bimpl\b[^{};]*?(?:\bzeroize\s*::\s*)?\bZeroize\s+for\s+"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_TYPE_DECL_WITH_ATTRS_RE = re.compile(
+    r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b"
+)
+
+
+def verify_invariant_secret_zeroize_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce that invariant-bearing secret/nonce/verifier types under `examples/` do not
+    expose live-mutation `Zeroize` (`impl Zeroize` or `#[derive(Zeroize)]`), which would allow
+    callers to zeroize a live value and violate construction invariants (such as nonce uniqueness,
+    minimum secret length, CSPRNG blinder keys, or non-empty verifier/token material).
+    Protected types must scrub memory via `Drop` and `ZeroizeOnDrop` instead.
+    """
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+        scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+        for scan_dir in scan_dirs:
+            for rs_file in sorted(scan_dir.rglob("*.rs")):
+                rel_path = rs_file.relative_to(repo_root)
+                if any(part in (".git", "target") for part in rel_path.parts):
+                    continue
+                rel_posix = rel_path.as_posix()
+                raw = rs_file.read_text(encoding="utf-8")
+                masked = _mask_rust_strings_and_comments(raw)
+                cfg_test_spans = _collect_cfg_test_spans(masked)
+
+                def _in_cfg_test(pos: int) -> bool:
+                    return any(start <= pos < end for start, end in cfg_test_spans)
+
+                for match in _IMPL_ZEROIZE_FOR_RE.finditer(masked):
+                    pos = match.start()
+                    if _in_cfg_test(pos):
+                        continue
+                    type_name = match.group(1)
+                    if type_name in _PROTECTED_INVARIANT_SECRET_TYPES:
+                        line_no = raw.count("\n", 0, pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
+                            f"protected invariant-bearing type `{type_name}` must not implement "
+                            "`Zeroize` (live-mutation zeroing breaks construction invariants); "
+                            "use `Drop` and `ZeroizeOnDrop` instead"
+                        )
+
+                for match in _TYPE_DECL_WITH_ATTRS_RE.finditer(masked):
+                    pos = match.start(2)
+                    if _in_cfg_test(pos):
+                        continue
+                    type_name = match.group(2)
+                    if type_name not in _PROTECTED_INVARIANT_SECRET_TYPES:
+                        continue
+                    derived = _extract_derive_traits(match.group(1))
+                    if "Zeroize" in derived:
+                        line_no = raw.count("\n", 0, pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: invariant-zeroize-guard lint: "
+                            f"protected invariant-bearing type `{type_name}` must not derive "
+                            "`Zeroize` (live-mutation zeroing breaks construction invariants); "
+                            "use `Drop` and `ZeroizeOnDrop` instead"
+                        )
+
+
 def verify_ex05_module_readme_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -13149,6 +13229,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             verify_single_global_alloc_harness(repo_root, errors)
             verify_token_issuer_secret_string_returns(repo_root, errors)
             verify_ttl_store_consumer_hygiene(repo_root, errors)
+            verify_invariant_secret_zeroize_guard(repo_root, errors)
             verify_ci_example_parity(repo_root, errors)
             verify_ci_exercise_loom_parity(repo_root, errors)
             verify_ci_shared_crate_parity(repo_root, errors)

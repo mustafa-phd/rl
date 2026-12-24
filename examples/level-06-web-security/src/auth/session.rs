@@ -5,7 +5,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use thiserror::Error;
 use token_primitives::constant_time_eq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
 
 use super::otp::verify_otp_constant_time;
 
@@ -127,7 +127,10 @@ pub trait MfaVerifier: sealed::Sealed {
 /// وحجب كامل في `Debug`.
 ///
 /// > **تنبيه إنتاجي:** في الأنظمة الإنتاجية يجب استبداله بمدقّق `Argon2id` مقابل التجزئة المخزّنة.
-#[derive(Zeroize, ZeroizeOnDrop)]
+///
+/// لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ كلمة المرور المتوقّعة إلى سلسلة فارغة وهو حيّ؛
+/// تُصفَّر تلقائيًا عند الإسقاط عبر `ZeroizeOnDrop`.
+#[derive(ZeroizeOnDrop)]
 pub struct ConstantTimePasswordVerifier {
     expected_password: SecretString,
 }
@@ -156,8 +159,8 @@ impl PasswordVerifier for ConstantTimePasswordVerifier {
 }
 
 /// مدقّق `OTP`/`MFA` مرجعي بزمن ثابت عبر [`verify_otp_constant_time`] مع تصفير تلقائي عند الإسقاط
-/// وحجب كامل في `Debug`.
-#[derive(Zeroize, ZeroizeOnDrop)]
+/// وحجب كامل في `Debug` (لا يطبّق `Zeroize` علنًا عمدًا لمنع تفريغ الرمز المتوقَّع وهو حيّ).
+#[derive(ZeroizeOnDrop)]
 pub struct ConstantTimeOtpVerifier {
     expected_code: SecretString,
 }
