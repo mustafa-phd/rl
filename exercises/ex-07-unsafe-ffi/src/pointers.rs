@@ -113,7 +113,8 @@ pub fn read_packed_len(header: &PackedHeader) -> u32 {
 /// في البتّات الدنيا لمؤشر محاذٍ دون كشف Provenance أو تحويل `usize -> *const T`.
 ///
 /// الثوابت المطلوبة (بالترتيب داخل [`Self::new`]):
-/// - تتطلب محاذاة `align_of::<T>() >= 2`؛ وإلا تطلق [`Self::new`] ذعرًا برسالة تحتوي `"محاذاة غير كافية"`.
+/// - تتطلب محاذاة `align_of::<T>() >= 2` وتُفرض في وقت الترجمة عبر `const { assert!(...) }`
+///   (مطابقًا للصندوق المرجعي `level-07-unsafe-miri`).
 /// - يقع الوسم ضمن `0..=Self::tag_mask()`؛ وإلا يُطلق ذعر برسالة تحتوي `"tag خارج حدود القناع"`.
 /// - يجب أن يكون عنوان `target` محاذيًا لمحاذاة `T`؛ وإلا تطلق [`Self::new`] ذعرًا برسالة تحتوي `"المؤشر غير محاذٍ"`.
 /// - يجب اجتياز الاختبار تحت `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance"`.
@@ -185,8 +186,9 @@ impl<T> TaggedPtr<T> {
 /// هيكل ذاتي الإشارة مثبَّت داخل [`Pin<Rc<Self>>`] عبر [`PhantomPinned`] و [`UnsafeCell`] و [`Cell`].
 ///
 /// العقد المطلوب:
-/// - تُخزَّن أول `input.len().min(32)` بايت داخل `buf`، ويُهيَّأ المؤشّر الذاتي `ptr` داخل [`Self::new`]
-///   دون إنشاء `&mut Self` ودون أي كتلة `unsafe` في [`Self::new`].
+/// - تُخزَّن أول `input.len().min(32)` بايت داخل `buf`، ويُهيَّأ المؤشّر الذاتي `ptr`
+///   (`Cell<NonNull<u8>>`، بدءًا بـ `NonNull::dangling()` ثم ضبطه بـ `NonNull::from(&shared.buf).cast::<u8>()`)
+///   داخل [`Self::new`] دون تفرّع `Option` ودون إنشاء `&mut Self` ودون أي كتلة `unsafe` في [`Self::new`].
 /// - يبقى نقل أو تبديل أو استنساخ `Pin<Rc<Self>>` سليمًا بالكامل تحت **Stacked/Tree Borrows**.
 pub struct PinnedSelfRef {
     #[cfg_attr(not(test), expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين"))]
@@ -194,7 +196,7 @@ pub struct PinnedSelfRef {
     #[expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين")]
     len: usize,
     #[cfg_attr(not(test), expect(dead_code, reason = "غير مستخدم حتى إكمال التمرين"))]
-    ptr: Cell<Option<NonNull<u8>>>,
+    ptr: Cell<NonNull<u8>>,
     _pin: PhantomPinned,
 }
 
@@ -355,20 +357,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "محاذاة غير كافية")]
-    fn tagged_ptr_rejects_align_one_with_nonzero_tag() {
-        let byte: u8 = 0xAB;
-        let _ = TaggedPtr::from_ref(&byte, 1);
-    }
-
-    #[test]
-    #[should_panic(expected = "محاذاة غير كافية")]
-    fn tagged_ptr_rejects_align_one_with_zero_tag() {
-        let byte: u8 = 0xAB;
-        let _ = TaggedPtr::from_ref(&byte, 0);
-    }
-
-    #[test]
     #[should_panic(expected = "المؤشر غير محاذٍ")]
     fn tagged_ptr_rejects_unaligned_nonnull() {
         let buf = [0u64; 2];
@@ -381,7 +369,7 @@ mod tests {
     }
 
     fn assert_self_ref_ptr_points_to_buf(pinned: &Pin<Rc<PinnedSelfRef>>) {
-        let expected = NonNull::new(pinned.buf.get().cast::<u8>());
+        let expected = NonNull::from(&pinned.buf).cast::<u8>();
         assert_eq!(
             pinned.ptr.get(),
             expected,

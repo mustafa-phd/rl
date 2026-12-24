@@ -391,6 +391,81 @@ pub fn sanitize_csv_cell(_cell: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn dynamic_test_secret(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{prefix}-{}-{nanos}-{seq}", std::process::id())
+}
+
+#[cfg(test)]
+pub(crate) struct CountingPasswordVerifier {
+    inner: ConstantTimePasswordVerifier,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl CountingPasswordVerifier {
+    pub(crate) fn new(expected_password: impl Into<String>) -> Self {
+        Self {
+            inner: ConstantTimePasswordVerifier::new(expected_password),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl private::Sealed for CountingPasswordVerifier {}
+
+#[cfg(test)]
+impl PasswordVerifier for CountingPasswordVerifier {
+    fn verify_password(&self, password: &str) -> bool {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.verify_password(password)
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct CountingMfaVerifier {
+    inner: ConstantTimeOtpVerifier,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl CountingMfaVerifier {
+    pub(crate) fn new(expected_code: impl Into<String>) -> Self {
+        Self {
+            inner: ConstantTimeOtpVerifier::new(expected_code),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl private::Sealed for CountingMfaVerifier {}
+
+#[cfg(test)]
+impl MfaVerifier for CountingMfaVerifier {
+    fn verify_mfa(&self, otp_code: &str) -> bool {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.verify_mfa(otp_code)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -409,19 +484,20 @@ mod tests {
         assert!(!constant_time_eq(b"short", b"longer"));
         assert!(constant_time_eq(b"", b""));
 
-        for param in body.param_names() {
-            assert!(
-                !body.has_equality_on_ident(&param, false)
-                    && !body.has_short_circuit_method_on_ident(&param, false),
-                "constant_time_eq must not use short-circuit equality (`==`, `!=`, `.eq()`, `.all()`, `.any()`) on `{param}`"
-            );
-        }
+        assert!(
+            !body.has_short_circuit_on_params(&[]),
+            "constant_time_eq must not use short-circuit equality (`==`, `!=`, `.eq()`, `.cmp()`, `.all()`, `.any()`, or local alias rebindings) on its parameters"
+        );
+        assert!(
+            body.has_loop(),
+            "constant_time_eq must iterate across all bytes in a loop"
+        );
         assert!(
             !body.has_loop_early_exit(),
             "constant_time_eq must not use early exit (`return` or `break`) inside the comparison loop"
         );
         assert!(
-            body.has_bitwise_op("^")
+            (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
                 && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
                 && body.contains_call("black_box"),
             "constant_time_eq must accumulate differences with bitwise `^` and `|`/`|=` and pass through `black_box`"
@@ -528,37 +604,68 @@ mod tests {
 
     #[test]
     fn test_mfa_typestate_session() {
-        let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
-        let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+        let expected_pwd = dynamic_test_secret("pwd");
+        let wrong_pwd = format!("{expected_pwd}-wrong");
+        let expected_otp = dynamic_test_secret("otp");
+        let wrong_otp = format!("{expected_otp}-wrong");
 
-        let pwd_debug = format!("{pwd_verifier:?}");
+        let raw_pwd_verifier = ConstantTimePasswordVerifier::new(&expected_pwd);
+        let raw_mfa_verifier = ConstantTimeOtpVerifier::new(&expected_otp);
+
+        let pwd_debug = format!("{raw_pwd_verifier:?}");
         assert!(pwd_debug.contains("[REDACTED]"));
-        assert!(!pwd_debug.contains("correct-horse-battery-staple"));
+        assert!(!pwd_debug.contains(&expected_pwd));
 
-        let mfa_debug = format!("{mfa_verifier:?}");
+        let mfa_debug = format!("{raw_mfa_verifier:?}");
         assert!(mfa_debug.contains("[REDACTED]"));
-        assert!(!mfa_debug.contains("482910"));
+        assert!(!mfa_debug.contains(&expected_otp));
+
+        let pwd_verifier = CountingPasswordVerifier::new(&expected_pwd);
+        let mfa_verifier = CountingMfaVerifier::new(&expected_otp);
 
         assert_eq!(
             AuthSession::new("s1")
-                .verify_password("wrong-password", &pwd_verifier)
+                .verify_password(&wrong_pwd, &pwd_verifier)
                 .unwrap_err(),
             AuthError::InvalidCredentials
         );
+        assert_eq!(
+            pwd_verifier.calls(),
+            1,
+            "verify_password must invoke PasswordVerifier on rejection"
+        );
+        assert_eq!(mfa_verifier.calls(), 0);
 
         let pwd_ok = AuthSession::new("s1")
-            .verify_password("correct-horse-battery-staple", &pwd_verifier)
+            .verify_password(&expected_pwd, &pwd_verifier)
             .expect("password should succeed");
         assert_eq!(
-            pwd_ok.verify_mfa("000000", &mfa_verifier).unwrap_err(),
+            pwd_verifier.calls(),
+            2,
+            "verify_password must invoke PasswordVerifier on acceptance"
+        );
+        assert_eq!(
+            pwd_ok.verify_mfa(&wrong_otp, &mfa_verifier).unwrap_err(),
             AuthError::InvalidMfaCode
+        );
+        assert_eq!(
+            mfa_verifier.calls(),
+            1,
+            "verify_mfa must invoke MfaVerifier on rejection"
         );
 
         let mfa_ok = AuthSession::new("s2")
-            .verify_password("correct-horse-battery-staple", &pwd_verifier)
+            .verify_password(&expected_pwd, &pwd_verifier)
             .expect("password should succeed")
-            .verify_mfa("482910", &mfa_verifier)
+            .verify_mfa(&expected_otp, &mfa_verifier)
             .expect("MFA should succeed");
+        assert_eq!(pwd_verifier.calls(), 3);
+        assert_eq!(
+            mfa_verifier.calls(),
+            2,
+            "verify_mfa must invoke MfaVerifier on acceptance"
+        );
+
         let session_debug = format!("{mfa_ok:?}");
         assert!(session_debug.contains("[REDACTED]"));
         assert!(!session_debug.contains("rot-s2"));
