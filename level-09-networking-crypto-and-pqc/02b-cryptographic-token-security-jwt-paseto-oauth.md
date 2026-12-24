@@ -14,62 +14,142 @@
 - **تنفيذ قابل للتشغيل:** استكشف التنفيذ المتوافق سلكيًا لـ `JWS HS256` وتأطير `PAE` و`PASETO v4.local` (`BLAKE2b` المفتاحي + `XChaCha20` + وسم `BLAKE2b-256`) و`PKCE S256` في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) (المُعيد تصدير [`token-primitives`](../examples/token-primitives/) المشتركة مع المستويين 5 و6) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي:** طبّق التحقق الصارم من الرموز وتأطير `PAE` والمقارنة ثابتة الزمن لـ `PKCE S256` في [`src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs) ضمن [`ex-09-constant-time`](../exercises/ex-09-constant-time/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
-## مثال عملي متدرّج: بدائيات التحقق التشفيري من الرموز بـ `std` فقط
+## البنية السلكية لـ `JOSE` (`JWT` / `JWS` / `JWE`) وهجماتها
 
-نفكّك نواة التحقق من الرموز إلى لبنات صغيرة متدرّجة قبل دمجها مع حزم التشفير الكاملة في [`tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):
+ليست `JWT` (RFC 7519) خوارزمية تشفير؛ بل هي **مجموعة مطالبات JSON** تُغلَّف سلكيًا بإحدى صيغتَي `JOSE` المرمّزتين بـ **Base64URL بدون حشو (`=`)**:
 
-### الخطوة 1أ: ربط نوع المفتاح بخوارزميته صراحةً لمنع خلط المفاتيح
+| الصيغة | المواصفة | البنية السلكية (Compact Serialization) | ما الذي توفّره؟ |
+| --- | --- | --- | --- |
+| **JWS** | RFC 7515 | `BASE64URL(Header) . BASE64URL(Payload) . BASE64URL(Signature)` (3 أجزاء) | **السلامة والمصادقة فقط** — الحمولة مرئية لأي طرف يلتقط الرمز! |
+| **JWE** | RFC 7516 | `Header . Encrypted_Key . IV . Ciphertext . Auth_Tag` (5 أجزاء) | **السرية + المصادقة (`AEAD`)** — تُخفي المطالبات الحساسة على السلك |
 
-تمثيل المفاتيح كبايتات خام (`&[u8]`) هو الجذر البرمجي لهجوم خلط الخوارزميات (`RS256 -> HS256`). تغليف المفتاح في تعداد يربط كل متغير بخوارزميته الثابتة يمنع تمرير مفتاح عام لـ `HMAC` وقت الترجمة:
+> **حقيقة سلكية حاسمة:** يُحسَب توقيع `JWS` فوق بايتات `ASCII(BASE64URL(Header) || "." || BASE64URL(Payload))` **قبل** فك JSON. لماذا؟ لأن JSON غير قياسي (`Non-Canonical`): المسافات وترتيب المفاتيح وتكرارها قد تتغيّر عند إعادة التسلسل، فتوقيع التمثيل السلكي الخام يمنع التلاعب بين المُحلِّلات.
+
+**سلوك `serde_json` مع المفاتيح المكررة (`Duplicate JSON Keys`):**
+
+- **الهياكل الصريحة مقابل الخرائط الديناميكية:** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (`JwtHeader` و `JwtClaims` في `token-primitives`) المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`؛ أما `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`) و`#[serde(flatten)]` فتستبدلها بصمت وفق قاعدة **آخر مفتاح يغلب** (`Last-Wins` مثل `{"alg":"HS256","alg":"none"}`)، مما يفتح ثغرات **تباين المحلّلات** (`Parser Differentials`).
+- **القاعدة العملية:** فكّ الترويسة والمطالبات دائمًا إلى هياكل `#[derive(Deserialize)]` بحقول صريحة، وطبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** (`JwtHeader` في `token-primitives` كما في [الدرس 6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)) دون `JwtClaims`/`Claims` لقبول امتدادات **RFC 7519**، وتجنّب `Value` و`#[serde(flatten)]` إلا مع `maps_duplicate_key_is_error` أو `Visitor` مخصّص.
+
+### ثوابت أمان الترويسة السلكية (`RFC 8725` و `RFC 7515 §4.1.11`)
+
+- **تثبيت الخوارزمية والمفتاح خارج الترويسة:** تجاهل `header.alg` في اختيار الخوارزمية وثبّت سياسة سماح صريحة (`Validation::new(Algorithm::EdDSA)` أو `AlgorithmPolicy::AllowList`) مع ربط كل `kid` بنوع مفتاحه قبل لمس `JWKS`، ورفض `alg: none` و`jku`/`x5u` غير المثبّتة بـ `https://` و`jwk` المضمَّنة.
+- **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]` على الترويسة، وارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`) وكذلك `crit: []` أو أي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، مع تطبيع `header.typ` (إزالة بادئة `application/` وفق **RFC 9068**).
+- **الاتساق الزمني والمرجع القياسي للهجمات:** ألزم `iss`/`aud`/`exp`/`nbf`/`iat` بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` (عبر `saturating_add`/`saturating_sub`)؛ وللمصفوفة الكاملة لهجمات `JWT` وتفصيل واجهة [`token-primitives`](../examples/token-primitives/src/jwt.rs) راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
 ```rust
+// [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]
+use std::time::{SystemTime, UNIX_EPOCH};
+use jsonwebtoken::{decode, errors::ErrorKind, Algorithm, DecodingKey, Validation};
+use serde::Deserialize;
+
+const MAX_SESSION_TTL_SECS: u64 = 3_600;
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Audience { One(String), Many(Vec<String>) }
+#[derive(Debug, Deserialize)]
+struct Claims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64 }
+
+fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonwebtoken::errors::Error> {
+    // تثبيت خوارزمية واحدة فقط (EdDSA): يرفض تلقائيًا alg: none و HS256 و RS256
+    let mut validation = Validation::new(Algorithm::EdDSA);
+    validation.set_issuer(&["https://auth.example.internal"]);
+    validation.set_audience(&["payments-api"]);
+    validation.set_required_spec_claims(&["exp", "nbf", "iat", "iss", "aud", "sub"]);
+    validation.validate_nbf = true;
+    validation.leeway = 30;
+    // تنبيه: يطلق jsonwebtoken v10+ خطأ panic وقت التشغيل إن لم تُفعَّل ميزة خلفية التشفير (rust_crypto أو aws_lc_rs)
+    let data = decode::<Claims>(token, &DecodingKey::from_ed_der(ed25519_der_pub), &validation)?;
+    let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?.as_secs();
+    if data.claims.nbf >= data.claims.exp || data.claims.iat >= data.claims.exp
+        || data.claims.iat > now_unix.saturating_add(validation.leeway)
+        || data.claims.exp.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
+        || now_unix.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
+    {
+        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
+    }
+    Ok(data.claims)
+}
+```
+
+**تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
+
+- **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
+- **نظافة المفاتيح والتشفير المصادَق:** طبّق حجب `Debug` والتصفير التلقائي (`ZeroizeOnDrop`) لأسرار التوقيع والتشفير كما في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) (`SecretKey` و`SecretBuffer`).
+- **تشديد `sign_jws_hs256` و `verify_jws_hs256` في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):**
+  - **مخرجات `SecretString` وترويسة `SafeJwtHeader`:** تعيد دوال التوقيع (`sign_jws_hs256` و `sign_jws_hs256_with_typ`) الرمز داخل **`SecretString`** (`ZeroizeOnDrop` مع حجب `Debug`) وتبني الترويسة عبر **`SafeJwtHeader`** (تثبّت `alg = "HS256"` وتفحص `kid` بـ `validate_safe_kid` وتمنع `jku`/`x5u`/`crit`).
+  - **تحقق بأولوية المصادقة (`MAC-First`) وفك ترويسة على المكدس (`JwtHeaderRef`):** يفحص `verify_jws_hs256` و `verify_jws_hs256_with_typ` وسم `HMAC-SHA256` بزمن ثابت **قبل** فك JSON، ثم يفك الترويسة المصادَق عليها على المكدس عبر **`JwtHeaderRef`** مع رفض أي `crit` (بما فيها `crit: []` وفق RFC 7515 §4.1.11) وتقييد **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068).
+
+### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
+
+بخلاف `JWS` ذي الثلاثة أجزاء المكشوفة، يُشفّر **`JWE`** الحمولة بتصميم ثنائي الطبقات من 5 أجزاء (`Header.Encrypted_Key.IV.Ciphertext.Auth_Tag`):
+
+1. **فصل خوارزمية إدارة المفتاح (`alg`) عن خوارزمية تشفير المحتوى (`enc`):**
+   - **`alg`** تحدّد كيف يُنقَل أو يُشتَق **مفتاح تشفير المحتوى العشوائي (`CEK`)**: مثل `RSA-OAEP-256` (تغليف غير متماثل)، أو `ECDH-ES` / `ECDH-ES+A256KW` (تبادل مفاتيح)، أو `A256KW` (تغليف متماثل)، أو `dir` (مفتاح مشترك مباشر حيث يكون جزء `Encrypted_Key` فارغًا).
+   - **`enc`** تحدّد خوارزمية **AEAD** التي تشفّر الحمولة فعليًا بـ `CEK`: مثل **`A256GCM`** أو **`A256CBC-HS512`**. (تجنّب `RSA1_5` لثغرة Bleichenbacher Padding Oracle!).
+2. **ربط الترويسة المحمية كـ `AAD`:** يُمرَّر `ASCII(BASE64URL(UTF8(Protected Header)))` مباشرةً كبيانات مصادَقة مرتبطة (`AAD`) إلى خوارزمية `enc`؛ أي تعديل على `alg` أو `enc` أو `kid` في الترويسة يُبطل `Auth_Tag` فورًا قبل كشف أي بايت من النص الأصلي.
+3. **التداخل الصحيح (`Nested JWT` — وقّع ثم شفّر `Sign-then-Encrypt`):** عندما تحتاج **السرية + عدم الإنكار** معًا، وقّع المطالبات أولًا كـ **JWS داخلي** ثم غلّفه داخل **JWE خارجي** مع ضبط **`"cty": "JWT"`** في ترويسة الـ JWE لإعلام المستلم بفك طبقة التشفير ثم التحقق من التوقيع. عكس الترتيب (Encrypt-then-Sign) يسمح لمهاجم بإزالة التوقيع الخارجي وإعادة توقيع النص المشفّر بمفتاحه الخاص لانتحال صفة المرسل!
+
+---
+
+## مثال عملي متدرّج: بدائيات التحقق التشفيري من الرموز بـ `std` فقط
+
+نفكّك نواة التحقق من الرموز إلى ثلاث بدائيات مستقلة قابلة للتشغيل والتدقيق قبل دمجها مع حزم التشفير الكاملة في [`tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):
+
+### الخطوة 1: تغليف مادة المفتاح (`KeyMaterial` مع التصفير عند `Drop` وحجب `Debug`) وتثبيت الخوارزمية
+
+ربط كل مفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ `HMAC`، وتصفير `HmacSecret` عند `Drop` وحجبه في `Debug` يمنع تسريب السرّ إلى السجلات أو الذاكرة المحرَّرة:
+
+```rust
+use std::{fmt, ptr};
+use std::sync::atomic::{compiler_fence, Ordering};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
 
+// منع Copy/Clone وPartialEq/Eq وحجب Debug وتصفير HmacSecret عند Drop يحمي السرّ من التسريب
 enum KeyMaterial { Ed25519Public([u8; 32]), HmacSecret([u8; 32]) }
 
-impl KeyMaterial {
-    fn alg_and_len(&self) -> (PinnedAlg, usize) {
-        match self { Self::Ed25519Public(b) => (PinnedAlg::EdDsa, b.len()), Self::HmacSecret(b) => (PinnedAlg::Hs256, b.len()) }
-    }
-}
-
-fn main() {
-    let k = KeyMaterial::Ed25519Public([0x11; 32]);
-    let s = KeyMaterial::HmacSecret([0x22; 32]);
-    assert_eq!((k.alg_and_len(), s.alg_and_len()), ((PinnedAlg::EdDsa, 32), (PinnedAlg::Hs256, 32)));
-}
-```
-
-### الخطوة 1ب: حجب السرّ في `Debug` (`finish_non_exhaustive`) وتصفيره عند `Drop`
-
-ننفّذ `fmt::Debug` يدويًا عبر `finish_non_exhaustive()` لإظهار `kid` وحجب بايتات السرّ، وننفّذ `Drop` بـ `ptr::write_volatile` و `compiler_fence(Ordering::SeqCst)` لمسح السرّ حتميًا عند التحرير (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج):
-
-```rust
-use std::{fmt, ptr, sync::atomic::{Ordering, compiler_fence}};
-
-struct TokenKey { kid: &'static str, secret: [u8; 32] }
-impl Drop for TokenKey {
+impl Drop for KeyMaterial {
     fn drop(&mut self) {
-        // SAFETY: `&mut self.secret` مرجع صالح وحصري؛ `write_volatile` يمنع حذف التصفير كـ Dead Store.
-        unsafe { ptr::write_volatile(&mut self.secret, [0u8; 32]); }
-        compiler_fence(Ordering::SeqCst);
+        if let Self::HmacSecret(secret) = self {
+            // SAFETY: `secret` مرجع صالح وحصري؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store.
+            unsafe { ptr::write_volatile(secret, [0u8; 32]); }
+            compiler_fence(Ordering::SeqCst);
+        }
     }
 }
-impl fmt::Debug for TokenKey {
+impl fmt::Debug for KeyMaterial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TokenKey").field("kid", &self.kid).finish_non_exhaustive()
+        match self {
+            Self::Ed25519Public(pk) => f.debug_tuple("Ed25519Public").field(pk).finish(),
+            Self::HmacSecret(_) => f.write_str("HmacSecret([REDACTED])"),
+        }
+    }
+}
+impl KeyMaterial {
+    fn expected_alg(&self) -> PinnedAlg {
+        match self { Self::Ed25519Public(_) => PinnedAlg::EdDsa, Self::HmacSecret(_) => PinnedAlg::Hs256 }
+    }
+    fn key_bytes(&self) -> &[u8; 32] {
+        match self { Self::Ed25519Public(b) | Self::HmacSecret(b) => b }
     }
 }
 fn main() {
-    let key = TokenKey { kid: "k1", secret: [0x22; 32] };
-    assert_eq!(format!("{key:?}"), "TokenKey { kid: \"k1\", .. }");
+    let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
+    let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
+    assert_eq!((pub_key.expected_alg(), hmac_key.key_bytes().len()), (PinnedAlg::EdDsa, 32));
+    assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
+    assert!(format!("{pub_key:?}").starts_with("Ed25519Public("));
+    println!("key material redaction & zeroize-on-drop verified");
 }
 ```
 
-### الخطوة 1ج: ربط `KeyMaterial` بمحلّل مفاتيح عام (`<'a, R: KeyResolver>`)
+### تفكيك صياغة Rust في تثبيت المفتاح (`R: KeyResolver` و `KeyMaterial`)
 
-قيد السمة العام `<'a, R: KeyResolver>` يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` كما في `resolve_pinned_key` أدناه:
+- **منع خلط المفاتيح نوعيًا:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
+- **تصفير السرّ عند `Drop`:** لأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح عالقة في `Heap`/`Stack` أو `Core Dumps`.
+- **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` كما في `resolve_pinned_key` أدناه:
 
 ```rust
 use std::{collections::HashMap, fmt, ptr};
@@ -244,84 +324,6 @@ fn main() {
 ```
 
 **لماذا يفشل (وهي ميزة معمارية)?** في المكتبات التي تقبل `&[u8]` عامًا لكل الخوارزميات، يستطيع مهاجم تغيير `"alg": "RS256"` إلى `"alg": "HS256"` في الترويسة وتوقيع الرمز باستخدام المفتاح العام للخادم كمفتاح HMAC سري! فصل أنواع المفاتيح بـ `Newtype` يجعل هذا الخلط **مستحيلًا وقت الترجمة**.
-
----
-
-## البنية السلكية لـ `JOSE` (`JWT` / `JWS` / `JWE`) وهجماتها
-
-ليست `JWT` (RFC 7519) خوارزمية تشفير؛ بل هي **مجموعة مطالبات JSON** تُغلَّف سلكيًا بإحدى صيغتَي `JOSE` المرمّزتين بـ **Base64URL بدون حشو (`=`)**:
-
-| الصيغة | المواصفة | البنية السلكية (Compact Serialization) | ما الذي توفّره؟ |
-| --- | --- | --- | --- |
-| **JWS** | RFC 7515 | `BASE64URL(Header) . BASE64URL(Payload) . BASE64URL(Signature)` (3 أجزاء) | **السلامة والمصادقة فقط** — الحمولة مرئية لأي طرف يلتقط الرمز! |
-| **JWE** | RFC 7516 | `Header . Encrypted_Key . IV . Ciphertext . Auth_Tag` (5 أجزاء) | **السرية + المصادقة (`AEAD`)** — تُخفي المطالبات الحساسة على السلك |
-
-> **حقيقة سلكية حاسمة:** يُحسَب توقيع `JWS` فوق بايتات `ASCII(BASE64URL(Header) || "." || BASE64URL(Payload))` **قبل** فك JSON. لماذا؟ لأن JSON غير قياسي (`Non-Canonical`): المسافات وترتيب المفاتيح وتكرارها قد تتغيّر عند إعادة التسلسل، فتوقيع التمثيل السلكي الخام يمنع التلاعب بين المُحلِّلات.
-
-**سلوك `serde_json` مع المفاتيح المكررة (`Duplicate JSON Keys`):**
-
-- **الهياكل الصريحة مقابل الخرائط الديناميكية:** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (`JwtHeader` و `JwtClaims` في `token-primitives`) المفاتيح المكررة افتراضيًا عبر `serde::de::Error::duplicate_field`؛ أما `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`) و`#[serde(flatten)]` فتستبدلها بصمت وفق قاعدة **آخر مفتاح يغلب** (`Last-Wins` مثل `{"alg":"HS256","alg":"none"}`)، مما يفتح ثغرات **تباين المحلّلات** (`Parser Differentials`).
-- **القاعدة العملية:** فكّ الترويسة والمطالبات دائمًا إلى هياكل `#[derive(Deserialize)]` بحقول صريحة، وطبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** (`JwtHeader` في `token-primitives` كما في [الدرس 6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)) دون `JwtClaims`/`Claims` لقبول امتدادات **RFC 7519**، وتجنّب `Value` و`#[serde(flatten)]` إلا مع `maps_duplicate_key_is_error` أو `Visitor` مخصّص.
-
-### ثوابت أمان الترويسة السلكية (`RFC 8725` و `RFC 7515 §4.1.11`)
-
-- **تثبيت الخوارزمية والمفتاح خارج الترويسة:** تجاهل `header.alg` في اختيار الخوارزمية وثبّت سياسة سماح صريحة (`Validation::new(Algorithm::EdDSA)` أو `AlgorithmPolicy::AllowList`) مع ربط كل `kid` بنوع مفتاحه قبل لمس `JWKS`، ورفض `alg: none` و`jku`/`x5u` غير المثبّتة بـ `https://` و`jwk` المضمَّنة.
-- **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]` على الترويسة، وارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`) وكذلك `crit: []` أو أي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، مع تطبيع `header.typ` (إزالة بادئة `application/` وفق **RFC 9068**).
-- **الاتساق الزمني والمرجع القياسي للهجمات:** ألزم `iss`/`aud`/`exp`/`nbf`/`iat` بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` (عبر `saturating_add`/`saturating_sub`)؛ وللمصفوفة الكاملة لهجمات `JWT` وتفصيل واجهة [`token-primitives`](../examples/token-primitives/src/jwt.rs) راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
-
-```rust
-// [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]
-use std::time::{SystemTime, UNIX_EPOCH};
-use jsonwebtoken::{decode, errors::ErrorKind, Algorithm, DecodingKey, Validation};
-use serde::Deserialize;
-
-const MAX_SESSION_TTL_SECS: u64 = 3_600;
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum Audience { One(String), Many(Vec<String>) }
-#[derive(Debug, Deserialize)]
-struct Claims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64 }
-
-fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonwebtoken::errors::Error> {
-    // تثبيت خوارزمية واحدة فقط (EdDSA): يرفض تلقائيًا alg: none و HS256 و RS256
-    let mut validation = Validation::new(Algorithm::EdDSA);
-    validation.set_issuer(&["https://auth.example.internal"]);
-    validation.set_audience(&["payments-api"]);
-    validation.set_required_spec_claims(&["exp", "nbf", "iat", "iss", "aud", "sub"]);
-    validation.validate_nbf = true;
-    validation.leeway = 30;
-    // تنبيه: يطلق jsonwebtoken v10+ خطأ panic وقت التشغيل إن لم تُفعَّل ميزة خلفية التشفير (rust_crypto أو aws_lc_rs)
-    let data = decode::<Claims>(token, &DecodingKey::from_ed_der(ed25519_der_pub), &validation)?;
-    let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_err(|_| jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken))?.as_secs();
-    if data.claims.nbf >= data.claims.exp || data.claims.iat >= data.claims.exp
-        || data.claims.iat > now_unix.saturating_add(validation.leeway)
-        || data.claims.exp.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
-        || now_unix.saturating_sub(data.claims.iat) > MAX_SESSION_TTL_SECS
-    {
-        return Err(jsonwebtoken::errors::Error::from(ErrorKind::InvalidToken));
-    }
-    Ok(data.claims)
-}
-```
-
-**تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
-
-- **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
-- **نظافة المفاتيح والتشفير المصادَق:** طبّق حجب `Debug` والتصفير التلقائي (`ZeroizeOnDrop`) لأسرار التوقيع والتشفير كما في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) (`SecretKey` و`SecretBuffer`).
-- **تشديد `sign_jws_hs256` و `verify_jws_hs256` في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):**
-  - **مخرجات `SecretString` وترويسة `SafeJwtHeader`:** تعيد دوال التوقيع (`sign_jws_hs256` و `sign_jws_hs256_with_typ`) الرمز داخل **`SecretString`** (`ZeroizeOnDrop` مع حجب `Debug`) وتبني الترويسة عبر **`SafeJwtHeader`** (تثبّت `alg = "HS256"` وتفحص `kid` بـ `validate_safe_kid` وتمنع `jku`/`x5u`/`crit`).
-  - **تحقق بأولوية المصادقة (`MAC-First`) وفك ترويسة على المكدس (`JwtHeaderRef`):** يفحص `verify_jws_hs256` و `verify_jws_hs256_with_typ` وسم `HMAC-SHA256` بزمن ثابت **قبل** فك JSON، ثم يفك الترويسة المصادَق عليها على المكدس عبر **`JwtHeaderRef`** مع رفض أي `crit` (بما فيها `crit: []` وفق RFC 7515 §4.1.11) وتقييد **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068).
-
-### تشريح `JWE` (RFC 7516): فصل إدارة المفاتيح عن تشفير المحتوى والـ `AAD` والتداخل
-
-بخلاف `JWS` ذي الثلاثة أجزاء المكشوفة، يُشفّر **`JWE`** الحمولة بتصميم ثنائي الطبقات من 5 أجزاء (`Header.Encrypted_Key.IV.Ciphertext.Auth_Tag`):
-
-1. **فصل خوارزمية إدارة المفتاح (`alg`) عن خوارزمية تشفير المحتوى (`enc`):**
-   - **`alg`** تحدّد كيف يُنقَل أو يُشتَق **مفتاح تشفير المحتوى العشوائي (`CEK`)**: مثل `RSA-OAEP-256` (تغليف غير متماثل)، أو `ECDH-ES` / `ECDH-ES+A256KW` (تبادل مفاتيح)، أو `A256KW` (تغليف متماثل)، أو `dir` (مفتاح مشترك مباشر حيث يكون جزء `Encrypted_Key` فارغًا).
-   - **`enc`** تحدّد خوارزمية **AEAD** التي تشفّر الحمولة فعليًا بـ `CEK`: مثل **`A256GCM`** أو **`A256CBC-HS512`**. (تجنّب `RSA1_5` لثغرة Bleichenbacher Padding Oracle!).
-2. **ربط الترويسة المحمية كـ `AAD`:** يُمرَّر `ASCII(BASE64URL(UTF8(Protected Header)))` مباشرةً كبيانات مصادَقة مرتبطة (`AAD`) إلى خوارزمية `enc`؛ أي تعديل على `alg` أو `enc` أو `kid` في الترويسة يُبطل `Auth_Tag` فورًا قبل كشف أي بايت من النص الأصلي.
-3. **التداخل الصحيح (`Nested JWT` — وقّع ثم شفّر `Sign-then-Encrypt`):** عندما تحتاج **السرية + عدم الإنكار** معًا، وقّع المطالبات أولًا كـ **JWS داخلي** ثم غلّفه داخل **JWE خارجي** مع ضبط **`"cty": "JWT"`** في ترويسة الـ JWE لإعلام المستلم بفك طبقة التشفير ثم التحقق من التوقيع. عكس الترتيب (Encrypt-then-Sign) يسمح لمهاجم بإزالة التوقيع الخارجي وإعادة توقيع النص المشفّر بمفتاحه الخاص لانتحال صفة المرسل!
 
 ---
 

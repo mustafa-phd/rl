@@ -2,51 +2,80 @@
 
 حزمة **`embedded-hal`** (الإصدار 1.0) توفّر سمات (Traits) معيارية لـ `no_std` (مثل **`OutputPin`** و **`SpiDevice`** و **`I2c`** و **`DelayNs`**) تفصل منطق مشغّل المستشعر (Driver) عن تفاصيل الشريحة ونظام التشغيل، فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (Bare-Metal مثل **`nrf-hal`** و`stm32f4xx-hal` و`esp-hal`) وحواسيب Linux المدمجة (SBC مثل **`rppal`** على Raspberry Pi) وتختبره حتميًا في CI بـ **`embedded-hal-mock`**!
 
-**خريطة الدرس:** نبدأ بتشريح تراكيب Rust الجوهرية في `embedded-hal` 1.0 (`ErrorType`، إسقاط `Self::Error`/`P::Error`، القيود على `impl`، و`Monomorphization`)، ثم نطبّقها في مثال مشغّل محمول عام على `OutputPin` و`SpiDevice` مع اختبار Mock، ثم نشرح المعمارية رباعية الطبقات لـ Embedded Rust وسمات الناقل، ونختم بالأخطاء الشائعة والتحدي.
+**خريطة الدرس:** نبدأ بالمعمارية رباعية الطبقات لـ Embedded Rust (لماذا نفصل المشغّل عن السيليكون)، ثم نفكّك تراكيب `embedded-hal` 1.0 تدريجيًا (`ErrorType` وإسقاط `P::Error` والتخصيص الساكن) بمثال مصغّر قبل بناء مشغّل `PressureGauge<SPI, PIN>` الكامل، ثم نشرح سمات الناقل (`SpiDevice` و`I2c` و`DelayNs` و`embedded-hal-async`) ونختم بالأخطاء الشائعة والتحدي.
 
-## التأسيس المتدرّج من الصفر: كيف تعمل سمات `embedded-hal` بصفر تخصيص؟
+## المعمارية رباعية الطبقات لـ Embedded Rust
 
-بدل خلط سَمتَين مع هيكل خطأ عام ومحاكي Mock في كتلة واحدة، نبني الآليتين اللتين تصنعان أي مشغّل محمول خطوةً بخطوة.
+```text
+  [4. Driver (مشغّل محمول)]    PressureGauge<SPI, PIN> (صفر كود خاص بالشريحة)
+               │ Monomorphization (Zero-Cost)
+               ▼
+  [3. embedded-hal 1.0]        OutputPin, SpiDevice, I2c, DelayNs (#![no_std])
+        ┌──────┴──────┬──────────────────┐
+        ▼             ▼                  ▼
+  [2. MCU HAL]   [Linux SBC HAL]   [CI Test Mock]
+   (nrf-hal)       (rppal)       (embedded-hal-mock)
+        │
+        ▼
+  [1. PAC (svd2rust)] ──> سجلات MMIO الفيزيائية (read_volatile / write_volatile)
+```
 
-### 1. النوع المرتبط `type Error` وإسقاط `P::Error`
+تُنظّم منظومة العتاد في Rust في أربع طبقات متدرّجة تفصل **تفاصيل السيليكون** عن **منطق المشغّل المحمول**:
 
-تعرّف كل سمة طرفية نوع خطأ مرتبطًا (`type Error` عبر السمة العليا `ErrorType` في `embedded-hal` 1.0 مع `Error::kind()`). بذلك تمرّر الدوال العامة مثل `pulse<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` خطأ العتاد الأصلي بدقة دون تخصيص `Box<dyn Error>` وبالتخصيص الساكن (`Monomorphization`):
+| الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
+| --- | --- | --- | --- |
+| **1. PAC (Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات MMIO المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
+| **2. MCU HAL / Linux SBC HAL** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
+| **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
+| **4. Driver (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
+
+> **تشبيه وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (Driver) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (HAL) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو شبكة Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس بالكامل عبر **Monomorphization** ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
+
+## بناء مشغّل محمول من المبادئ الأولى (`type Error` وإسقاط `P::Error`)
+
+قبل كتابة مشغّل يجمع `SPI` ودبوس تحكّم، نفهم الآلية الأساسية التي تعتمد عليها `embedded-hal`: **النوع المرتبط (`type Error`)** مع **إسقاط المسار (`P::Error`)**.
+
+بدل تمرير معامل عام ثانٍ للخطأ أو تخصيص `Box<dyn Error>` على الكومة، يحدّد كل طرف عتادي نوع خطئه داخل السمة (وفي `embedded-hal` 1.0 الحقيقية عبر السمة العليا `ErrorType` مع `Error::kind()`). بذلك تمرّر الدالة العامة `<P: OutputPin>` خطأ العتاد الأصلي بدقة عبر `Result<(), P::Error>` وبصفر كلفة بفضل **التخصيص الساكن (`Monomorphization`)**:
 
 ```rust
-trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; }
-
-fn latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
-    pin.set_high()
+trait OutputPin {
+    type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>;
 }
 
-struct MockPin(bool);
-impl OutputPin for MockPin {
+fn pulse_once<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
+    pin.set_high() // يُعيد خطأ العتاد الملموس P::Error بلا Box أو dyn!
+}
+
+struct DummyPin(bool);
+impl OutputPin for DummyPin {
     type Error = ();
     fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) }
 }
 
 fn main() {
-    let mut pin = MockPin(false);
-    assert_eq!(latch(&mut pin), Ok(()));
-    assert!(pin.0);
+    let mut p = DummyPin(false);
+    pulse_once(&mut p).unwrap();
+    assert!(p.0);
 }
 ```
 
-### 2. تغليف أخطاء طرفيتَين معًا (`GaugeError<S, P>`) ووضع القيود على `impl`
+عند دمج طرفيتين (`SPI` و `PIN`) في مشغّل واحد، نُبقي تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود ونضعها فقط على كتلة التنفيذ `impl<SPI: SpiDevice, PIN: OutputPin>`، مع تغليف خطأ كل طرفية في `enum GaugeError<S, P>` كي لا تضيع معلومة العطل.
 
-نُبقي تعريف هيكل المشغّل `struct PressureGauge<SPI, PIN>` خاليًا من القيود، ونضع قيود `SPI: SpiDevice, PIN: OutputPin` على كتلة `impl` وحدها؛ كما نحفظ خطأ كل طرفية في تعداد عام `enum GaugeError<S, P>` دون محو نوعه.
+وانتبه في `no_std` إلى **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات عبر `Monomorphization`؛ والحل حينها عزل المنطق الحسابي غير المرتبط بالعتاد في دوال غير معمّمة.
 
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
-نجمع الآن سمتَي `OutputPin` و `SpiDevice` مع `PressureGauge<SPI, PIN>` و `GaugeError<S, P>` ونختبر المشغّل بمحاكاة `MockSpi` و `MockValve`:
-
 ```rust
+// نمذجة مبسطة لسمتَي embedded-hal 1.0 (OutputPin و SpiDevice) قابلة للتشغيل بـ std
 trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
 trait SpiDevice { type Error; fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>; }
 
+// خطأ مشغّل عام يحفظ أخطاء الطرفيات الملموسة دون محوها إلى نص ثابت
 #[derive(Debug, PartialEq, Eq)]
 enum GaugeError<S, P> { Spi(S), Pin(P) }
 
+// مشغّل مستشعر ضغط محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO!
 struct PressureGauge<SPI, PIN> { spi: SPI, valve_pin: PIN }
 impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
     fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
@@ -57,7 +86,6 @@ impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
         Ok(rx[1])
     }
 }
-
 #[derive(Debug, PartialEq, Eq)]
 struct BusFault;
 #[derive(Debug, PartialEq, Eq)]
@@ -66,11 +94,11 @@ struct MockSpi(u8);
 impl SpiDevice for MockSpi { type Error = BusFault; fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> { r[1] = self.0; Ok(()) } }
 struct MockValve(bool);
 impl OutputPin for MockValve { type Error = PinFault; fn set_high(&mut self) -> Result<(), PinFault> { self.0 = true; Ok(()) } fn set_low(&mut self) -> Result<(), PinFault> { self.0 = false; Ok(()) } }
-
 fn main() {
     let mut g = PressureGauge { spi: MockSpi(120), valve_pin: MockValve(false) };
     assert_eq!((g.sample_and_flag(100), g.valve_pin.0), (Ok(120), true));
     let _ = (GaugeError::<BusFault, PinFault>::Spi(BusFault), GaugeError::<BusFault, PinFault>::Pin(PinFault));
+    println!("pressure=120kPa | valve_open={}", g.valve_pin.0);
 }
 ```
 
@@ -106,33 +134,6 @@ fn main() {}
 ```
 
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (Monomorphization) بلا `dyn` أو Heap.
-
-## المعمارية رباعية الطبقات لـ Embedded Rust
-
-```text
-  [4. Driver (مشغّل محمول)]    PressureGauge<SPI, PIN> (صفر كود خاص بالشريحة)
-               │ Monomorphization (Zero-Cost)
-               ▼
-  [3. embedded-hal 1.0]        OutputPin, SpiDevice, I2c, DelayNs (#![no_std])
-        ┌──────┴──────┬──────────────────┐
-        ▼             ▼                  ▼
-  [2. MCU HAL]   [Linux SBC HAL]   [CI Test Mock]
-   (nrf-hal)       (rppal)       (embedded-hal-mock)
-        │
-        ▼
-  [1. PAC (svd2rust)] ──> سجلات MMIO الفيزيائية (read_volatile / write_volatile)
-```
-
-تُنظّم منظومة العتاد في Rust في أربع طبقات متدرّجة تفصل **تفاصيل السيليكون** عن **منطق المشغّل المحمول**:
-
-| الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
-| --- | --- | --- | --- |
-| **1. PAC (Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات MMIO المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
-| **2. MCU HAL / Linux SBC HAL** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
-| **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
-| **4. Driver (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
-
-> **تشبيه وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (Driver) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (HAL) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو شبكة Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس بالكامل عبر **Monomorphization** ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
 
 ## تشريح سمات `embedded-hal` 1.0 الجوهرية
 

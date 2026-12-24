@@ -4,37 +4,51 @@
 
 لذلك يجب استخدام **`ptr::read_volatile`** و **`ptr::write_volatile`**، وحماية عمليات التعديل المشتركة مع المقاطعات (ISRs) بـ **أقسام حرجة (Critical Sections)** أو طوابير **SPSC خالية من الأقفال**، وضبط **حواجز العتاد وصيانة الكاش** قبل وبعد كل نقل **DMA**.
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة `MMIO` الآمنة (`UnsafeCell`، `read_volatile`/`write_volatile`، و`Sealed Typestate`)، ثم نطبّقها في مثال `HwCell<T, M>`، ثم نقارن `PAC` (`svd2rust`) بالمؤشرات الخام، ونشرح المقاطعات العتادية (`ISR`) والأقسام الحرجة وطابور `SPSC` الخالي من الأقفال، ونختم بتماسك `DMA` ومقارنة `volatile` بـ `Atomic`.
+**خريطة الدرس:** نبدأ ببناء مفهوم `MMIO` من المبادئ الأولى تدريجيًا (`UnsafeCell` + `volatile`، ثم أعلام البتّات، ثم `Sealed Typestate`) قبل دمجها في مثال `HwCell<T, M>` ونسخة `#![no_std]`، ثم نقارن `PAC` (`svd2rust`) بالمؤشرات الخام، ونشرح المقاطعات العتادية (`ISR`) والأقسام الحرجة وطابور `SPSC` الخالي من الأقفال، ونختم بتماسك `DMA` ومقارنة `volatile` بـ `Atomic`.
 
-## التأسيس المتدرّج من الصفر: `volatile`، أقنعة البتّات، ثم الحالة المختومة
+## بناء `MMIO` الآمن من المبادئ الأولى (خطوة بخطوة)
 
-قبل دمج سجل MMIO الكامل مع `Sealed Typestate`، نبني كل لبنة على حدة في أصغر مثال قابل للتشغيل.
+قبل كتابة غلاف سجلات العتاد الكامل، نبني الآليات الثلاث التي تجعل الوصول إلى السجلات دقيقًا ومحصَّنًا وقت الترجمة، واحدةً تلو الأخرى:
 
-### 1. القراءة والكتابة المتطايرة فوق `UnsafeCell<T>`
+### الخطوة 1: لماذا نحتاج `UnsafeCell<T>` مع `read_volatile` و `write_volatile`؟
 
-يُعطّل **`UnsafeCell<T>`** افتراض المترجم بأن الذاكرة خلف `&self` ثابتة، وتُجبر **`ptr::read_volatile`** و **`ptr::write_volatile`** المترجم على إصدار تعليمة تحميل/تخزين فعلية دون حذفها أو دمجها:
+القراءة والكتابة العادية في Rust تسمح للمترجم بافتراض أن الذاكرة لا تتغيّر خارجيًا، فيُخزّن القيمة في سجل المعالج أو يحذف كتابات متكررة. لحماية سجل محاكى في RAM نجمع أداتين:
+
+- **`UnsafeCell<T>` + `#[repr(transparent)]`:** يعطّل افتراض ثبات القيمة خلف `&self` ويجعل النوع `!Sync` تلقائيًا، مع تخطيط ذاكرة مطابق تمامًا لـ `T` بصفر حشو.
+- **`ptr::read_volatile` و `ptr::write_volatile`:** يُجبران المترجم على إصدار تعليمة تحميل أو تخزين فعلية في كل استدعاء:
 
 ```rust
 use core::cell::UnsafeCell;
 use core::ptr;
 
+#[repr(transparent)]
+struct SimpleReg(UnsafeCell<u32>);
+
+impl SimpleReg {
+    fn load(&self) -> u32 {
+        // SAFETY: `self.0.get()` مؤشر محاذى وصالح لـ `u32` داخل `UnsafeCell`.
+        unsafe { ptr::read_volatile(self.0.get()) }
+    }
+    fn store(&mut self, val: u32) {
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشرًا محاذى وصالحًا للكتابة.
+        unsafe { ptr::write_volatile(self.0.get(), val); }
+    }
+}
+
 fn main() {
-    let reg = UnsafeCell::new(0u32);
-    // SAFETY: `reg.get()` مؤشّر صالح ومحاذى لـ `u32` داخل وصول وحيد الخيط.
-    unsafe { ptr::write_volatile(reg.get(), 0b11); }
-    // SAFETY: العنوان نفسه صالح ومهيّأ للقراءة المتطايرة.
-    let v = unsafe { ptr::read_volatile(reg.get()) };
-    assert_eq!(v, 0b11);
+    let mut reg = SimpleReg(UnsafeCell::new(0));
+    reg.store(0x03);
+    assert_eq!(reg.load(), 0x03);
 }
 ```
 
-### 2. فحص وتفعيل أعلام السجلات (`1 << n`، `&`، `|`)
+### الخطوة 2: التعامل مع أعلام البتّات (`1 << n`، `&`، `|`) دون مسح بقية السجل
 
-يضع `1 << n` بتًّا واحدًا في الموضع `n`، ويفحص `&` جاهزية البتّ، بينما يفعّل `|` علمًا جديدًا دون مسح بقية بتّات سجل التحكم:
+سجلات التحكم العتادية تحزم عدة أعلام في كلمة `u32` واحدة؛ لذا نعرّف كل علم بإزاحة `1 << n`، ونفحص جاهزيته بالمعامل `&`، ونفعّل علمًا جديدًا بالمعامل `|` كي لا نمسح بقية البتّات المفعّلة مسبقًا:
 
 ```rust
-const TX_READY: u32 = 1 << 0;
-const ENABLE_IRQ: u32 = 1 << 1;
+const TX_READY: u32 = 1 << 0;   // البت 0 = 0b01
+const ENABLE_IRQ: u32 = 1 << 1; // البت 1 = 0b10
 
 fn main() {
     let ctrl = TX_READY | ENABLE_IRQ;
@@ -43,13 +57,15 @@ fn main() {
 }
 ```
 
-### 3. تقييد القراءة والكتابة وقت الترجمة بـ `Sealed Typestate`
+### الخطوة 3: قفل أوضاع الوصول وقت الترجمة بـ `Sealed Typestate` و `PhantomData<fn() -> M>`
 
-بوضع سمة داخلية في `mod sealed` وإقحام **`PhantomData<fn() -> M>`** داخل هيكل **`#[repr(transparent)]`** (صفر بايت إضافي)، نربط `load` بـ `CanRead` و `store` بـ `CanWrite` فيرفض المترجم الكتابة على سجل حالة للقراءة فقط (`RoCell`).
+في العتاد، الكتابة على سجل حالة للقراءة فقط (`Read-Only`) خطأ عتادي صامت؛ ولمنعه وقت الترجمة بصفر بايت إضافي نستخدم **سمة مختومة (`mod sealed`)** حتى لا يزوّر أي كود خارجي وضعًا جديدًا، ونُقحم النوع الوهمي `M` داخل الهيكل عبر `PhantomData<fn() -> M>`.
 
-## مثال عملي: غلاف سجل MMIO المختوم (`HwCell<T, M>`)
+بذلك تُتاح دالة `load` فقط لـ `M: CanRead`، وتُتاح `store` فقط لـ `M: CanWrite`؛ فيصبح تمرير `RoCell` إلى `store` خطأ ترجمة حتميًا دون أي فحص وقت التشغيل.
 
-نجمع الآن `UnsafeCell` و `read_volatile`/`write_volatile` و `Sealed Typestate` وأعلام البتّات في نموذج متكامل:
+الآن نجمع `UnsafeCell<T>` و `volatile` وأعلام البتّات و `Sealed Typestate` في غلاف متكامل:
+
+## مثال عملي
 
 ```rust
 mod hw {
@@ -71,6 +87,7 @@ mod hw {
     impl CanRead for RwCell {}
     impl CanWrite for RwCell {}
 
+    // محاكاة سجل MMIO في RAM مع وضع وصول مختوم (`RoCell` / `RwCell`) بصفر بايت إضافي
     #[repr(transparent)]
     pub struct HwCell<T, M: CellMode = RwCell> { inner: UnsafeCell<T>, _mode: PhantomData<fn() -> M> }
 
@@ -82,14 +99,16 @@ mod hw {
     }
     impl<T: Copy, M: CanRead> HwCell<T, M> {
         pub fn load(&self) -> T {
+            let addr: *const T = self.inner.get();
             // SAFETY: `UnsafeCell<T>` يوفّر مؤشرًا محاذى وصالحًا للقراءة المتطايرة لـ `T: Copy`.
-            unsafe { ptr::read_volatile(self.inner.get()) }
+            unsafe { ptr::read_volatile(addr) }
         }
     }
     impl<T: Copy, M: CanWrite> HwCell<T, M> {
         pub fn store(&mut self, val: T) {
+            let addr: *mut T = self.inner.get();
             // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشر `UnsafeCell<T>` محاذى وصالح للكتابة.
-            unsafe { ptr::write_volatile(self.inner.get(), val); }
+            unsafe { ptr::write_volatile(addr, val); }
         }
     }
 }
@@ -99,11 +118,11 @@ const TX_READY: u32 = 1 << 0;
 const ENABLE_IRQ: u32 = 1 << 1;
 
 fn main() {
-    let status = HwCell::new_ro(TX_READY);
+    let status = HwCell::new_ro(TX_READY); // سجل حالة للقراءة فقط (يُرفض `store` وقت الترجمة)
     let mut ctrl = HwCell::new(status.load());
     assert_ne!(ctrl.load() & TX_READY, 0);
-    ctrl.store(ctrl.load() | ENABLE_IRQ);
-    assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ);
+    ctrl.store(ctrl.load() | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
+    println!("UART CTRL = {:#06b}", ctrl.load());
 }
 ```
 

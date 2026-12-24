@@ -2,44 +2,76 @@
 
 عندما تكتب نواة نظام تشغيل أو مُحمّل إقلاع (Bootloader) أو متحكمًا دقيقًا (Embedded/Bare-Metal)، لا يوجد نظام تشغيل تحته يوفر ملفات أو خيوطًا أو مخصّص Heap؛ لذلك تفصل Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا OS)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` إذا وفّرت `GlobalAlloc`)، ثم **`std`** (تضيف OS I/O والخيوط).
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة `#![no_std]` و`core::fmt::Write` وتعميم الثوابت `<const N: usize>`، ثم نطبّقها في مثال `StackLog` وهيكل الإقلاع المجرد، ثم نشرح مخطط الرابط (`Linker Script`) ونقارن `core` و`alloc` و`std`، ونغطي الحزم مزدوجة الوضع ومجموعات `heapless` وآلة الحالة المختومة (`SecureFrame`).
+**خريطة الدرس:** نبدأ بمقارنة الطبقات الثلاث (`core` مقابل `alloc` مقابل `std`) من المبادئ الأولى، ثم نبني أدوات `no_std` خطوة بخطوة (`<const N: usize>` و`const fn` ثم `core::fmt::Write`) قبل دمجها في مثال `StackLog` وهيكل الإقلاع المجرد، ثم نشرح مخطط الرابط (`Linker Script`) وتفعيل `alloc`، ونغطي الحزم مزدوجة الوضع ومجموعات `heapless` وآلة الحالة المختومة (`SecureFrame`).
 
-## التأسيس المتدرّج من الصفر: بدائيات `core` بلا `Heap` ولا نظام تشغيل
+## مقارنة الطبقات الثلاث: `core` مقابل `alloc` مقابل `std`
 
-في بيئة `#![no_std]` (ومع `#![forbid(unsafe_code)]` لحظر أي `unsafe` على مستوى الحزمة)، لا وجود لـ `String` أو `Vec` من `std`. نبني مخزن السجلّات خطوةً بخطوة من لبنتين في `core`.
+```text
++-------------------------------------------------------------------+
+|  std   (نظام تشغيل كامل: fs, net, thread, Mutex, HashMap, OS I/O) |
++-------------------------------------------------------------------+
+|  alloc (يتطلب #[global_allocator]: Box, Vec, String, Arc, format!)|
++-------------------------------------------------------------------+
+|  core  (صفر تبعيات، بلا OS ولا Heap: Option, Result, fmt::Write,  |
+|         Atomic*, Pin, slice, ptr — يعمل في أي بيئة #![no_std])     |
++-------------------------------------------------------------------+
+```
 
-### 1. مخزن ثابت السعة على المكدّس (`<const N: usize>` + `const fn`)
+| الطبقة | المتطلبات | ما الذي توفره؟ | التعامل مع نفاد الذاكرة (OOM) | أين تُستخدم؟ |
+| --- | --- | --- | --- | --- |
+| **`core`** | **لا شيء** (مترجم Rust فقط) | `Option`, `Result`, `Iterator`, `Atomic*`, `Pin`, `fmt::Write`, `slice`, `ptr` | **لا يوجد Heap أصلًا** (كل الذاكرة معروفة وقت الترجمة) | النوى (Kernels)، Bootloaders، المتحكمات، مكتبات التشفير |
+| **`alloc`** | `#[global_allocator]` (`GlobalAlloc`) فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap`, `alloc::format!` | `Vec::push` يُنهي التنفيذ (`abort`/`panic`) عند OOM؛ استخدم `try_reserve` للفشل الآمن | نواة نظام تشغيل بعد تهيئة Heap، أو Firmware بمخصّص ذاكرة مخصّص |
+| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | يعيد تصدير `core` و`alloc` مع مخصّص النظام الافتراضي منذ Rust 1.32 (مثل `malloc` على Unix/Linux، و`jemalloc` اختياري عبر `#[global_allocator]`) | تطبيقات وخوادم User-space |
 
-يثبّت تعميم الثوابت **`<const N: usize>`** سعة المصفوفة `[u8; N]` داخل النوع وقت الترجمة، وتتيح **`const fn new()`** تهيئتها في `.bss` أو على المكدّس بلا أي مخصّص `Heap`:
+## بناء سجلّ بلا `Heap` من المبادئ الأولى (`#![no_std]`، `<const N>`، و `core::fmt::Write`)
+
+قبل كتابة `StackLog` الكامل، نرى كيف تعوّض `core` غياب `String` و `Heap` عبر فكرتين متكاملتين:
+
+### الخطوة 1: سعة ثابتة وقت الترجمة (`<const N: usize>` و `const fn`)
+
+بدل `String` على الكومة، نثبّت سعة المصفوفة `[u8; N]` داخل النوع نفسه عبر معامل ثابت `<const N: usize>`، ونُعلن `const fn new()` لتسمح بتهيئة المخزن وقت الترجمة في `static` أو `const` قبل الإقلاع:
 
 ```rust
-struct StackLog<const N: usize> {
+struct FixedBytes<const N: usize> {
     buf: [u8; N],
     used: usize,
 }
 
-impl<const N: usize> StackLog<N> {
+impl<const N: usize> FixedBytes<N> {
     const fn new() -> Self { Self { buf: [0; N], used: 0 } }
-    fn as_bytes(&self) -> &[u8] { &self.buf[..self.used] }
+    fn push(&mut self, b: u8) -> Result<(), ()> {
+        if self.used >= N { return Err(()); }
+        self.buf[self.used] = b;
+        self.used += 1;
+        Ok(())
+    }
 }
 
 fn main() {
-    let log = StackLog::<16>::new();
-    assert_eq!(log.as_bytes().len(), 0);
+    let mut f = FixedBytes::<4>::new();
+    f.push(b'O').unwrap();
+    f.push(b'K').unwrap();
+    assert_eq!(&f.buf[..f.used], b"OK");
 }
 ```
 
-### 2. تنسيق النصوص بـ `core::fmt::Write` دون تخصيص
+### الخطوة 2: التنسيق النصي بلا `Heap` عبر `core::fmt::Write` و `#![no_std]`
 
-توفّر **`core::fmt::Write`** ماكرو `write!` كاملًا فوق أي مخزن يطبّق دالة واحدة هي `write_str(&mut self, s: &str) -> fmt::Result`؛ فإذا امتلأ المخزن تعيد `Err(fmt::Error)` دون `panic!`.
+تمنع السمة الداخلية `#![no_std]` ربط `std` وتبقيك على `core` وحدها (وتمنع `#![forbid(unsafe_code)]` أي كتلة `unsafe` في الحزمة كاملةً).
 
-## مثال عملي: مخزن سجلّات `StackLog<const N: usize>` بـ `core` فقط
+وحتى يعمل ماكرو `write!` دون `Heap` ولا `io::Error`، نوفّر سمة `core::fmt::Write` بتطبيق دالة واحدة هي `write_str(&mut self, s: &str) -> fmt::Result`؛ فإذا تجاوزت البايتات المساحة المتبقية `N - self.used` نعيد `Err(fmt::Error)` بأمان.
 
-نجمع الآن المصفوفة الثابتة `StackLog<N>` مع تطبيق `core::fmt::Write` و `core::str::from_utf8` لتنسيق سجل إقلاع كامل بصفر تخصيص:
+الآن نجمع `<const N: usize>` و `const fn` و `core::fmt::Write` في مخزن السجلّات الكامل:
+
+## مثال عملي
+
+يوضح المثال التالي مخزن سجلّات ثابت السعة على المكدّس (`StackLog<const N: usize>`) يعتمد على `core` فقط ويدعم ماكرو التنسيق `write!` دون أي تخصيص Heap أو استدعاء نظام تشغيل:
 
 ```rust
+// كود يعتمد على `core` فقط (صالح للعمل في #![no_std] دون أي Heap أو OS!)
 use core::fmt::{self, Write};
 
+// مخزن سجلّات ثابت الحجم على Stack بديل عن String في بيئات no_std
 struct StackLog<const N: usize> {
     buf: [u8; N],
     used: usize,
@@ -64,8 +96,8 @@ impl<const N: usize> Write for StackLog<N> {
 
 fn main() {
     let mut log = StackLog::<32>::new();
-    write!(&mut log, "boot: cpu={} ok", 0).unwrap();
-    assert_eq!(log.try_as_str().unwrap(), "boot: cpu=0 ok");
+    write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
+    println!("{}", log.try_as_str().unwrap());
 }
 ```
 
@@ -228,26 +260,7 @@ pub unsafe extern "C" fn Reset() -> ! {
 - **لماذا نُعلن `static _sidata: u8` دون قراءتها كقيمة `u8` أبدًا؟** رموز الرابط (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`) هي **علامات عناوين (Address Markers)** يُصدّرها ملف الرابط وليست متغيرات `u8` فعلية؛ لذلك لا تُستخدم خارج `unsafe` إلا لأخذ مؤشّرها الخام، وقراءتها كقيمة `u8` خطأ منطقي (خصوصًا `_edata` و`_ebss` اللذين يشيران إلى أول بايت *بعد* نهاية القسم).
 - **أصل المؤشر (`Provenance`):** استدعاء `pointer::offset_from` بين رمزَي رابط منفصلين (`_edata`/`_sdata` أو `_ebss`/`_sbss`) هو **UB** لأن نموذج ذاكرة Rust يشترط انتماء المؤشرين للكائن نفسه؛ كما أن `copy_nonoverlapping`/`write_bytes` خارج حدود `static u8` تخالف أصل المؤشر. لذلك تهيّئ حزم الإنتاج مثل **`cortex-m-rt` (`>= 0.7`)** قسمَي `.data` و`.bss` عبر **`core::arch::asm!`** قبل دخول أي كود Rust.
 
-## مقارنة الطبقات الثلاث: `core` مقابل `alloc` مقابل `std`
-
-```text
-+-------------------------------------------------------------------+
-|  std   (نظام تشغيل كامل: fs, net, thread, Mutex, HashMap, OS I/O) |
-+-------------------------------------------------------------------+
-|  alloc (يتطلب #[global_allocator]: Box, Vec, String, Arc, format!)|
-+-------------------------------------------------------------------+
-|  core  (صفر تبعيات، بلا OS ولا Heap: Option, Result, fmt::Write,  |
-|         Atomic*, Pin, slice, ptr — يعمل في أي بيئة #![no_std])     |
-+-------------------------------------------------------------------+
-```
-
-| الطبقة | المتطلبات | ما الذي توفره؟ | التعامل مع نفاد الذاكرة (OOM) | أين تُستخدم؟ |
-| --- | --- | --- | --- | --- |
-| **`core`** | **لا شيء** (مترجم Rust فقط) | `Option`, `Result`, `Iterator`, `Atomic*`, `Pin`, `fmt::Write`, `slice`, `ptr` | **لا يوجد Heap أصلًا** (كل الذاكرة معروفة وقت الترجمة) | النوى (Kernels)، Bootloaders، المتحكمات، مكتبات التشفير |
-| **`alloc`** | `#[global_allocator]` (`GlobalAlloc`) فقط | `Box`, `Vec`, `String`, `Arc`, `BTreeMap`, `alloc::format!` | `Vec::push` يُنهي التنفيذ (`abort`/`panic`) عند OOM؛ استخدم `try_reserve` للفشل الآمن | نواة نظام تشغيل بعد تهيئة Heap، أو Firmware بمخصّص ذاكرة مخصّص |
-| **`std`** | نظام تشغيل كامل (OS) | `fs`, `net`, `thread`, `Mutex`, `HashMap`, `println!` | يعيد تصدير `core` و`alloc` مع مخصّص النظام الافتراضي منذ Rust 1.32 (مثل `malloc` على Unix/Linux، و`jemalloc` اختياري عبر `#[global_allocator]`) | تطبيقات وخوادم User-space |
-
-### تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)
+## تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)
 
 لإضافة `Vec` و`Box` و`String` في نواة أو Firmware بدون `std`، تحتاج خطوتين: استيراد `extern crate alloc;` وتوفير مخصّص عام يطبّق السمة غير الآمنة `core::alloc::GlobalAlloc` ووسمه بـ `#[global_allocator]`. ومنذ **Rust 1.68**، لم تعد حزم `#![no_std]` بحاجة إلى السمة الليلية `#![feature(alloc_error_handler)]`؛ إذ يوفّر المترجم معالج أخطاء تخصيص افتراضيًا مستقرًا يحوّل فشل التخصيص (OOM) مباشرةً إلى `#[panic_handler]` الخاص بحزمتك:
 

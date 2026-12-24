@@ -47,62 +47,28 @@
 | **L9–L10 التشفير و `no_std`** | تخطيط السلك Big-Endian وفحص النزاهة | قابلية فصل المحلّل والطابور كنواة `core`-only، واستبدال مجموع التحقق بـ AEAD/PQC في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي للمدخلات المشوّهة، Oracle للطابور، وبرهان صوري محدود ضد `panic!` |
 
-## التأسيس التدريجي للنواة النقية (من سالب المطلق): الأعمار الصفرية و `Const Generics` مع `from_fn`
+## التأسيس اللغوي للنواة النقية: الأعمار الصفرية (`'a`/`'_`) و `Const Generics` مع `from_fn`
 
-قبل قراءة خط الأنابيب المصغّر (`protocol -> BoundedStack`)، لنبنِ التراكيب الثلاثة التي تضمن صفر نسخ وصفر تخصيص كومة وصفر `panic!`:
+قبل قراءة خط الأنابيب المصغّر (`protocol -> BoundedStack`)، تعرّف على التراكيب الثلاثة التي تضمن صفر نسخ وصفر تخصيص كومة وصفر `panic!`:
 
-### اللبنة 1: الاستعارة صفرية النسخ (`Frame<'a>` و `'_`) والفصل الآمن بـ `split_at_checked`
-
-يحمل `Frame<'a>` شريحة مستعارة `payload: &'a [u8]` من مخزن السلك دون نسخ، ويربط العمر المختصر **`'_`** عمر الناتج تلقائيًا بـ `raw` فيمنع أي مؤشر معلّق (`E0597`). كما تُعيد **`split_at_checked`** القيمة `Option` بدل إطلاق `panic!` عند الحزم المبتورة:
+- **الاستعارة صفرية النسخ (`Frame<'a>` و `'_`) والفصل الآمن (`split_at_checked`):** يحمل `Frame<'a>` شريحة مستعارة `payload: &'a [u8]` من مخزن السلك دون نسخ؛ والرمز `'_` (**عمر مُختصر `Elided Lifetime`**) في `Result<Frame<'_>, ProtoErr>` يربط عمر الناتج تلقائيًا بـ `raw` فيمنع أي مؤشر معلّق (`E0597`). وتُعيد `split_at_checked(HEADER_LEN)` و `rest.get(..len)` القيمة `Option` بدل إطلاق `panic!` عند الحزم المبتورة.
+- **التعميم بالثوابت (`BoundedStack<T, const N: usize>`):** هنا `N` **قيمة ثابتة وقت الترجمة** وجزء من هوية النوع (`BoundedStack<u16, 2>` يختلف عن `BoundedStack<u16, 4>`)، فيُحجز المخزن `[Option<T>; N]` بحجم معروف ومضمون على المكدس دون أي توسّع في `Heap`.
+- **لماذا `core::array::from_fn(|_| None)` بدل `[None; N]`؟** لأن الصيغة `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما الإطارات الإنتاجية تملك `Vec<u8>` أو `String` (ليست `Copy`). الدالة `from_fn` تُنشئ كل خانة `None` مستقلة دون اشتراط `Copy` أو `Default`:
 
 ```rust
-struct MiniFrame<'a> { payload: &'a [u8] }
-
-fn split_header(raw: &[u8]) -> Option<MiniFrame<'_>> {
-    let (_hdr, rest) = raw.split_at_checked(2)?;
-    Some(MiniFrame { payload: rest })
-}
-
 fn main() {
-    assert_eq!(split_header(b"RLok").unwrap().payload, b"ok");
-    assert!(split_header(b"R").is_none());
+    // [None; 3] تفشل هنا لأن Option<String> ليست Copy؛ بينما from_fn تبني كل خانة مستقلة
+    let mut slots: [Option<String>; 3] = core::array::from_fn(|_| None);
+    slots[0] = Some(String::from("frame-0"));
+    assert_eq!(slots[0].as_deref(), Some("frame-0"));
+    assert_eq!(slots[1], None);
 }
 ```
 
-### اللبنة 2: التعميم بالثوابت (`const N: usize`) لحجز سعة ثابتة على المكدس
+بعد أن رأيت كيف تهيّئ `core::array::from_fn` مصفوفة مكدس ثابتة السعة دون اشتراط `Copy`، نجمع الآن الركائز الثلاث في نواة مصغّرة قابلة للبرهان الصوري.
 
-عند تمرير `const N: usize` يصبح حجم المصفوفة جزءًا من هوية النوع، فيُحجز المخزن على المكدس بسعة قصوى معروفة وقت الترجمة بلا أي توسّع في الكومة (`Heap`):
-
-```rust
-struct FixedSlots<const N: usize> { used: usize }
-
-impl<const N: usize> FixedSlots<N> {
-    fn can_push(&self) -> bool { self.used < N }
-}
-
-fn main() {
-    let s = FixedSlots::<2> { used: 1 };
-    assert!(s.can_push());
-}
-```
-
-### اللبنة 3: تهيئة مصفوفة لأنواع غير `Copy` عبر `core::array::from_fn`
-
-الصيغة `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما الإطارات الإنتاجية تملك `Vec<u8>` أو `String` (ليست `Copy`). تُنشئ **`core::array::from_fn(|_| None)`** كل خانة مستقلة بلا اشتراط `Copy` أو `Default`:
-
-```rust
-fn empty_slots<T, const N: usize>() -> [Option<T>; N] {
-    core::array::from_fn(|_| None)
-}
-
-fn main() {
-    let mut slots: [Option<String>; 2] = empty_slots();
-    slots[0] = Some(String::from("frame-1"));
-    assert_eq!(slots[0].as_deref(), Some("frame-1"));
-}
-```
-
-الآن نجمع اللبنات الثلاث في خط الأنابيب المصغّر (`decode_frame` + `BoundedStack<T, N>`) بلا `panic!` وبلا `unsafe`:
+يقرأ محلّل `decode_frame` بايتات السلك باستعارة صفرية النسخ عبر `split_at_checked` بلا `panic!`، ثم يدفع رقم التسلسل إلى `BoundedStack<T, const N>` بضغط عكسي صريح (`Err(item)`).
+ويفرض `#![forbid(unsafe_code)]` في أول سطر بقاء النواة خاليةً تمامًا من أي `unsafe`.
 
 ## مثال عملي: خط أنابيب مصغّر (`protocol -> BoundedStack`) بلا `panic!`
 

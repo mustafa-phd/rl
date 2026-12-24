@@ -2,93 +2,11 @@
 
 تسمح Rust باستبدال مخصّص الذاكرة عبر **`GlobalAlloc`** وتهيئة الذاكرة غير المهيأة بأمان عبر **`MaybeUninit<T>`** دون قراءة بايتات عشوائية، وتوفّر أداة **Miri** (مفسّر Rust الوسيط) لاكتشاف السلوك غير المعرّف (UB) وانتهاكات الترادف وتسريب الذاكرة آليًا.
 
-**خريطة الدرس:** نبدأ بتفكيك بدائيات التخصيص اليدوي (`Layout`، `alloc`/`dealloc`، `handle_alloc_error`، و`ptr.write`) قبل المثال العملي، ثم نقارن `ptr::write` بـ `*ptr = v` ودور **Miri**، ونشرح استعادة `Send`/`Sync` على `NonNull<T>`، ونختم بحارس التفكيك `StageGuard` وفحص الإسقاط (`dropck`).
-
-## التأسيس المتدرّج من الصفر: التهيئة اليدوية والتخصيص المباشر
-
-بدل خلط تهيئة `MaybeUninit` وتخصيص الكومة في كتلة واحدة، نفصل كل خطوة في أصغر شيفرة توضّح عقدها الصارم.
-
-### 1. حجز خانات غير مهيّأة وتهيئتها بـ `MaybeUninit<T>`
-
-لا يجوز قراءة ذاكرة غير مهيّأة في Rust مطلقًا. تُنشئ الصياغة **`[const { MaybeUninit::uninit() }; N]`** مصفوفة خانات غير مهيّأة دون اشتراط `Copy`، ثم نكتب فيها عبر `slot.write(val)` ولا نستدعي `assume_init()` إلا بعد تهيئة جميع الخانات:
-
-```rust
-use std::mem::MaybeUninit;
-
-fn main() {
-    let mut buf = [const { MaybeUninit::<u32>::uninit() }; 4];
-    for (i, slot) in buf.iter_mut().enumerate() {
-        slot.write(((i + 1) * (i + 1)) as u32);
-    }
-    let squares: [u32; 4] = buf.map(|slot| {
-        // SAFETY: تمت كتابة الخانات الأربع جميعها في الحلقة أعلاه.
-        unsafe { slot.assume_init() }
-    });
-    assert_eq!(squares, [1, 4, 9, 16]);
-}
-```
-
-### 2. وصف الحجم والمحاذاة بـ `Layout` قبل طلب الذاكرة
-
-لا يقبل المخصّص عدد بايتات أعمى بل قيمة **`Layout`** تجمع الحجم والمحاذاة معًا. تفرض دالة `alloc(layout)` شرطًا صارمًا: يجب أن يكون `layout.size() > 0`، ويجب الاحتفاظ بنفس `Layout` لتمريره حرفيًا إلى `dealloc`:
-
-```rust
-use std::alloc::Layout;
-
-fn main() {
-    let layout = Layout::new::<u64>();
-    assert_eq!((layout.size(), layout.align()), (8, 8));
-}
-```
-
-### 3. الكتابة دون إسقاط القديم (`ptr.write`) ومعالجة نفاد الذاكرة
-
-عند عودة `alloc` بمؤشّر `null` نستدعي **`handle_alloc_error(layout)`** بدل `panic!` (لأن تنسيق رسالة الذعر قد يطلب تخصيصًا جديدًا). وللكتابة في ذاكرة غير مهيّأة نستخدم **`ptr.write(val)`** بدل `*ptr = val` حتى لا يحاول المترجم إسقاط (`drop`) قيمة عشوائية قديمة.
-
-## مثال عملي: دورة التخصيص الكاملة (`alloc` -> `write` -> `read` -> `dealloc`)
-
-نجمع الآن `Layout` و `alloc` و `handle_alloc_error` و `ptr.write`/`read` و `dealloc` في دالة واحدة متكاملة يقبلها **Miri** بصفر تسريب وبصفر UB:
-
-```rust
-use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
-
-fn manual_alloc_demo() -> u64 {
-    let layout = Layout::new::<u64>();
-    // SAFETY: حجم `u64` غير صفري (8 بايت) والـ `Layout` صالح.
-    let ptr = unsafe { alloc(layout).cast::<u64>() };
-    if ptr.is_null() {
-        handle_alloc_error(layout);
-    }
-    // SAFETY: `ptr` غير صفري ومحاذى ومخصّص بـ `layout`؛ نهيّئه بـ `write` ثم نقرؤه ونحرّره بنفس `layout`.
-    unsafe {
-        ptr.write(0x1337);
-        let val = ptr.read();
-        dealloc(ptr.cast::<u8>(), layout);
-        val
-    }
-}
-
-fn main() {
-    assert_eq!(manual_alloc_demo(), 0x1337);
-}
-```
-
-### خطأ قريب (Near-Miss)
-
-```rust
-use std::mem::MaybeUninit;
-
-// ❌ محاولة قراءة MaybeUninit مباشرة كـ u32 بدون استدعاء assume_init داخل unsafe
-fn main() {
-    let x: MaybeUninit<u32> = MaybeUninit::uninit();
-    let y: u32 = x; // خطأ ترجمة E0308: متوقع u32 ووُجد MaybeUninit<u32>
-    println!("{y}");
-}
-```
-
-**لماذا يفشل؟** `MaybeUninit<T>` يغلّف القيمة لحمايتك من قراءة ذاكرة غير مهيأة (وهو **UB فوري** حتى لـ `u8` أو `bool`) ويمنع تشغيل `Drop` تلقائيًا على ذاكرة غير مهيأة.
+**خريطة الدرس:** نبدأ بالفرق الجوهري بين `ptr::write` و`*ptr = v` ودور **Miri** وخيارات `MIRIFLAGS`، ثم نبني تدريجيًا من سالب المطلق تهيئة `MaybeUninit<T>` والتخصيص اليدوي بـ `Layout` حتى المثال العملي الجامع، ونختم باستعادة `Send`/`Sync` وحارس التفكيك `StageGuard` وفحص الإسقاط (`dropck`).
 
 ## مقارنة: `ptr::write` مقابل `*ptr = v` ودور Miri
+
+قبل لمس الذاكرة غير المهيّأة أو المخصّص العام، افهم لماذا تفشل الكتابة الاعتيادية `*ptr = val` على ذاكرة جديدة:
 
 | العملية | السلوك الحقيقي | متى تختارها؟ |
 | --- | --- | --- |
@@ -120,6 +38,96 @@ fn main() {
   MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
   MIRIFLAGS="-Zmiri-preemption-rate=0.5" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
   ```
+
+## البناء المتدرّج من سالب المطلق: `MaybeUninit<T>` والتخصيص اليدوي بـ `Layout`
+
+الآن نبني اللبنتين الأساسيتين — تهيئة خانة غير مهيّأة، ثم وصف وتخصيص كتلة على الكومة — بأصغر مثال لكل منهما.
+
+### الخطوة 1: تهيئة خانة واحدة عبر `MaybeUninit<T>`
+
+يحجز **`MaybeUninit::uninit()`** مساحة بحجم ومحاذاة `T` دون كتابة أي بايتات ودون تشغيل `Drop`. نملأها بأمان عبر **`slot.write(val)`**، وفقط بعد التأكّد من اكتمال التهيئة نستخرج القيمة عبر **`unsafe { slot.assume_init() }`** (ولمصوفة كاملة نستخدم كتلة `const { ... }` المضمّنة: `[const { MaybeUninit::uninit() }; N]` دون اشتراط `Copy`):
+
+```rust
+use std::mem::MaybeUninit;
+
+fn main() {
+    let mut slot: MaybeUninit<u32> = MaybeUninit::uninit();
+    slot.write(42);
+    // SAFETY: كتبنا قيمة `u32` صالحة في `slot` في السطر السابق مباشرة.
+    let val = unsafe { slot.assume_init() };
+    assert_eq!(val, 42);
+}
+```
+
+بذلك نتجنب أي تهيئة مزدوجة مع بقاء نوع `MaybeUninit<u32>` حاجزًا يمنع القراءة العرضية قبل الكتابة.
+
+### الخطوة 2: وصف الحجم والمحاذاة بـ `Layout` والتخصيص اليدوي
+
+عندما تطلب ذاكرة مباشرة من المخصّص العام عبر **`alloc(layout)`**، يجب وصف الحجم والمحاذاة بدقة باستخدام **`Layout::new::<T>()`** (مع اشتراط حجم غير صفري). وإذا عادت `alloc` بـ `null` عند نفاد الذاكرة نستدعي **`handle_alloc_error(layout)`** بدل `panic!` لأن تنسيق رسالة الذعر قد يطلب تخصيصًا جديدًا؛ وعند التحرير نمرّر **نفس `Layout` بالضبط** إلى `dealloc(ptr, layout)`:
+
+```rust
+use std::alloc::Layout;
+
+fn main() {
+    let layout = Layout::new::<u64>();
+    assert_eq!((layout.size(), layout.align()), (8, 8));
+}
+```
+
+الآن نجمع `MaybeUninit` و`Layout` مع `alloc`/`ptr.write`/`ptr.read`/`dealloc` في المثال العملي الكامل.
+
+## مثال عملي
+
+```rust
+use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use std::mem::MaybeUninit;
+
+// 1) تهيئة مصفوفة ثابتة بحجم 4 دون تهيئة مسبقة مزدوجة عبر MaybeUninit
+fn init_squares() -> [u32; 4] {
+    let mut buf: [MaybeUninit<u32>; 4] = [const { MaybeUninit::uninit() }; 4];
+    for (i, slot) in buf.iter_mut().enumerate() {
+        slot.write(((i + 1) * (i + 1)) as u32); // كتابة آمنة داخل الذاكرة غير المهيأة
+    }
+    // SAFETY: تمت كتابة جميع العناصر الأربعة بالكامل في الحلقة أعلاه.
+    buf.map(|slot| unsafe { slot.assume_init() })
+}
+
+// 2) تخصيص يدوي بـ Layout والتحرير المطابق تمامًا (نفس الـ Layout!)
+fn manual_alloc_demo() -> u64 {
+    let layout = Layout::new::<u64>();
+    // SAFETY: الحجم غير صفري (`size_of::<u64>() == 8`) والـ Layout صالح.
+    let ptr = unsafe { alloc(layout) as *mut u64 };
+    if ptr.is_null() {
+        handle_alloc_error(layout); // بدل panic!/unwrap() التي قد تعيد الدخول إلى alloc عند نفاد الذاكرة
+    }
+    // SAFETY: تحققنا من `!ptr.is_null()` و`ptr` محاذى ومخصّص بـ `layout`؛ نهيّئ عبر `write` ثم نقرأ ونحرّر بنفس `layout`.
+    unsafe {
+        ptr.write(0x1337);          // write وليس `*ptr = ...` لتفادي drop لقيمة غير مهيأة!
+        let val = ptr.read();
+        dealloc(ptr as *mut u8, layout); // تحرير بنفس الـ Layout بالضبط
+        val
+    }
+}
+
+fn main() {
+    println!("squares={:?}, manual={:#X}", init_squares(), manual_alloc_demo());
+}
+```
+
+### خطأ قريب (Near-Miss)
+
+```rust
+use std::mem::MaybeUninit;
+
+// ❌ محاولة قراءة MaybeUninit مباشرة كـ u32 بدون استدعاء assume_init داخل unsafe
+fn main() {
+    let x: MaybeUninit<u32> = MaybeUninit::uninit();
+    let y: u32 = x; // خطأ ترجمة E0308: متوقع u32 ووُجد MaybeUninit<u32>
+    println!("{y}");
+}
+```
+
+**لماذا يفشل؟** `MaybeUninit<T>` يغلّف القيمة لحمايتك من قراءة ذاكرة غير مهيأة (وهو **UB فوري** حتى لـ `u8` أو `bool`) ويمنع تشغيل `Drop` تلقائيًا على ذاكرة غير مهيأة.
 
 ## استعادة `Send` و `Sync` يدويًا على أغلفة `NonNull<T>` المالكة (مثل `RawBox<T>`)
 

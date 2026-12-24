@@ -2,50 +2,66 @@
 
 للتخاطب الثنائي الآمن مع مكتبات C (أو تصدير دوال Rust إلى C/Python/Go)، يجب توحيد **تخطيط البيانات (`#[repr(C)]`)** و**اتفاقية الاستدعاء (`extern "C"`)** وتحويل النصوص عبر **`CStr`/`CString`**، مع التقاط **`panic!`** بـ **`catch_unwind`** — فمنذ Rust 1.81 يُنهي تفريغ `panic!` من Rust عبر `extern "C"` العملية فورًا (abort)، بينما يبقى التفريغ الأجنبي **UB**.
 
-**خريطة الدرس:** نبدأ بتفكيك تراكيب حدود `extern "C"` وRust 2024 قبل المثال العملي، ثم نقارن تحويل النصوص والأنواع عبر FFI، وبعدها نشرح `#[repr(i32)]` و`#[repr(transparent)]` و`PhantomData` وفخ `'a` غير المقيدة قبل تطبيق أنماط السلامة الخمسة.
+**خريطة الدرس:** نبدأ بمقارنة تخطيط الذاكرة والنصوص والأخطاء بين Rust وC، ثم نبني تدريجيًا من سالب المطلق لبنات حدود FFI (`#[repr(C)]`، `CString`/`CStr`، و`unsafe extern "C"`/`catch_unwind`) حتى المثال العملي الجامع، ثم ننتقل إلى أنماط السلامة الخمسة و`#[repr(i32)]`/`#[repr(transparent)]`/`PhantomData`.
 
-## التأسيس المتدرّج من الصفر: لبنات حدود C FFI في Rust 2024
+## مقارنة تحويل النصوص والأنواع عبر حدود FFI
 
-قبل كتابة دالة كاملة تعبر حدود C، نعزل كل لبنة من لبنات الـ ABI الأربع في مثال مستقل لا يتجاوز بضعة أسطر.
+قبل كتابة أي دالة تعبر حدود C، افهم أين تختلف Rust عن C في تمثيل الذاكرة والأخطاء على المستوى الثنائي (**ABI**):
 
-### 1. تثبيت تخطيط الهيكل لـ C بـ `#[repr(C)]`
+| في Rust | المكافئ الآمن عبر FFI | الخطر عند الخلط |
+| --- | --- | --- |
+| `&str` / `String` (طول صريح، بلا `\0`) | **`CStr`** (مستعار) / **`CString`** (مملوك، ينتهي بـ `\0`) | تمرير `&str.as_ptr()` لـ C يقرأ خارج الحدود لعدم وجود `\0`! |
+| `struct` عادي | **`#[repr(C)] struct`** | Rust يعيد ترتيب الحقول فيفسد التوافق مع C |
+| `Result<T, E>` | كود خطأ `c_int` + مؤشر مخرج `out: *mut T` | تخطيط `Result` غير مضمون في C ABI |
+| `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | منذ Rust 1.81 تفريغ `panic!` من Rust عبر `extern "C"` يُجهض العملية (abort)، والتفريغ الأجنبي يبقى **UB** — لذا `catch_unwind` لا يزال إلزاميًا (بشرط `panic = "unwind"`) |
 
-تعيد Rust ترتيب حقول الـ `struct` افتراضيًا لتقليص الحشو، وهو ما يكسر التوافق الثنائي مع C. تُلزم السمة **`#[repr(C)]`** المترجم بترتيب الحقول وحشو المحاذاة المطابق للغة C، بينما توفّر `std::ffi::{c_int, c_char}` أنواع C المحمولة:
+> **تحذير إنتاجي حاسم (`panic = "abort"`):** إذا بُنيت المكتبة (`cdylib`/`staticlib`) بالإعداد **`[profile.release] panic = "abort"`** فإن **`catch_unwind` لن يلتقط `panic!`** بل ستُنهي Rust كامل عملية المضيف (`host process`) فورًا! لذلك يجب أن تتجنّب حدود FFI الإنتاجية إطلاق `panic!` من الأساس (استخدم مثلًا **`checked_div`** و **`checked_add`** بدل `/` و`+`، وأعد رمز خطأ صريحًا).
+
+## البناء المتدرّج من سالب المطلق: لبنات حدود C FFI في Rust 2024
+
+نبني الآن كل لبنة من لبنات C FFI في مثال مستقل صغير قبل دمجها معًا.
+
+### الخطوة 1: توحيد تخطيط الذاكرة بـ `#[repr(C)]` وأنواع `std::ffi`
+
+يحق لمترجم Rust إعادة ترتيب حقول `struct` لتقليل الحشو، بينما يتوقع كود C ترتيبًا ثابتًا للحقول. تفرض السمة **`#[repr(C)]`** تخطيط C القياسي، وتوفّر `std::ffi` أنواعًا محمولة مثل `c_int` و`c_char`:
 
 ```rust
 use std::ffi::c_int;
 
 #[repr(C)]
-pub struct TagAudit {
+struct PairC {
     status: c_int,
-    ascii_digits: u32,
+    count: u32,
 }
 
 fn main() {
-    let ok = TagAudit { status: 0, ascii_digits: 4 };
-    assert_eq!((ok.status, ok.ascii_digits), (0, 4));
+    let p = PairC { status: 0, count: 3 };
+    assert_eq!((p.status, p.count), (0, 3));
 }
 ```
 
-### 2. تحويل النصوص المنتهية ببايت صفري (`CString` و `CStr`)
+هكذا نضمن أن يقرأ C وRust الحقلين `status` و`count` عند نفس الإزاحات بالضبط.
 
-تُخزّن نصوص Rust (`&str`/`String`) طولًا صريحًا ولا تنتهي بـ `\0`، بينما تتوقّع دوال C مؤشّرًا `*const c_char` ينتهي ببايت صفري (`NUL`). يُنشئ **`CString::new`** نصًا مملوكًا منتهيًا بـ `\0`، وتستعير **`CStr::from_ptr`** قراءته داخل `unsafe` بعد التحقّق من عدم كونه `null`:
+### الخطوة 2: النصوص المنتهية ببايت صفري (`CString` و `CStr`)
+
+لا تنتهي نصوص Rust (`&str`) ببايت صفري `\0`؛ لذلك نستخدم **`CString`** لبناء نص مملوك ينتهي بـ `\0` (ويرفض أي `\0` داخلي)، ونستخدم **`CStr::from_ptr`** داخل `unsafe` لقراءة مؤشّر نص قادم من C:
 
 ```rust
 use std::ffi::{CStr, CString};
 
 fn main() {
-    let owned = CString::new("node-7").expect("بلا NUL داخلي");
-    let ptr = owned.as_ptr();
-    // SAFETY: `owned` حيّ و`ptr` يشير إلى نص C صالح منتهٍ ببايت NUL.
-    let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
-    assert_eq!(bytes, b"node-7");
+    let owned = CString::new("rust-ffi").expect("بلا بايت NUL داخلي");
+    // SAFETY: `owned` حيّ و`as_ptr()` يشير إلى نص صالح منتهٍ ببايت NUL.
+    let borrowed = unsafe { CStr::from_ptr(owned.as_ptr()) };
+    assert_eq!(borrowed.to_bytes(), b"rust-ffi");
 }
 ```
 
-### 3. استيراد دالة من C في Rust 2024 (`unsafe extern "C"`)
+بفضل `CString`/`CStr` نضمن أن حدود النص واضحة تمامًا للطرفين دون قراءة خارج المخزن.
 
-في **Rust 2024** يُشترط وسم كتلة الاستيراد نفسها بـ **`unsafe extern "C"`** لأن أي خطأ في توقيع الدالة الأجنبية يسبّب UB صامتًا؛ كما يتطلّب استدعاء الدالة نفسها كتلة `unsafe` وتوثيق شروطها المسبقة:
+### الخطوة 3: استيراد دالة C (`unsafe extern "C"`) وتصدير دالة Rust (`#[unsafe(no_mangle)]` + `catch_unwind`)
+
+في **Rust 2024** نوسم كتلة الاستيراد بـ **`unsafe extern "C"`** لأن خطأ التوقيع يسبّب UB، كما نوسم منع تشويه اسم الرمز بـ **`#[unsafe(no_mangle)]`** لأن تصادم الرموز في الرابط يسبّب UB. وعند تصدير دالة لـ C نلتقط أي ذعر بـ **`catch_unwind(AssertUnwindSafe(|| ...))`** ونحوّله إلى كود خطأ:
 
 ```rust
 use std::ffi::c_int;
@@ -55,45 +71,28 @@ unsafe extern "C" {
 }
 
 fn main() {
-    // SAFETY: `-42 != c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
-    let positive = unsafe { abs(-42) };
-    assert_eq!(positive, 42);
+    // SAFETY: `-7 != c_int::MIN` لذا لا يحدث فيضان عدد صحيح بإشارة في `libc::abs`.
+    let positive = unsafe { abs(-7) };
+    assert_eq!(positive, 7);
 }
 ```
 
-### 4. تصدير دالة لـ C وحجز الـ `panic!` بـ `catch_unwind`
+الآن نجمع الخطوات الثلاث معًا في مثال عملي متكامل يصدّر دالة محمية بـ `catch_unwind` ويستدعي `libc::abs`.
 
-تمنع السمة **`#[unsafe(no_mangle)]`** (الموسومة `unsafe(...)` إلزاميًا في Rust 2024) تشويه اسم الرمز عند الربط، وتلتقط **`catch_unwind`** أي `panic!` لتحويله إلى رمز خطأ قبل عبور حدود `extern "C"`:
-
-```rust
-use std::ffi::c_int;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
-#[unsafe(no_mangle)]
-pub extern "C" fn safe_div_c(a: c_int, b: c_int) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| a.checked_div(b).unwrap_or(-1))).unwrap_or(-2)
-}
-
-fn main() {
-    assert_eq!(safe_div_c(12, 3), 4);
-    assert_eq!(safe_div_c(12, 0), -1);
-}
-```
-
-## مثال عملي: دمج اللبنات في دالة فحص مصدَّرة إلى C
-
-نجمع الآن `#[repr(C)]` و `#[unsafe(no_mangle)]` و `CStr::from_ptr` و `catch_unwind` في حدّ FFI متكامل يتحقّق من `null` ويعيد رمز خطأ بدل تفريغ الـ `panic!`:
+## مثال عملي
 
 ```rust
-use std::ffi::{CStr, CString, c_char, c_int};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
+// 1) هيكل بتخطيط مطابق تمامًا لـ C struct
 #[repr(C)]
 pub struct TagAudit {
     status: c_int,
     ascii_digits: u32,
 }
 
+// 2) دالة مصدرة بواجهة C ABI: تتحقق من null وتلتقط أي panic قبل العودة إلى C
 /// # Safety
 /// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ ببايت NUL طوال الاستدعاء.
 #[unsafe(no_mangle)]
@@ -102,19 +101,30 @@ pub unsafe extern "C" fn rust_count_c_digits(ptr: *const c_char) -> TagAudit {
         return TagAudit { status: -1, ascii_digits: 0 };
     }
     let res = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: تحققنا من عدم كونه null، وعقد `# Safety` يضمن نصًا منتهيًا ببايت NUL.
+        // SAFETY: تحققنا من عدم كونه null؛ ويضمن عقد `# Safety` نصًا صالحًا منتهيًا ببايت NUL.
         let cstr = unsafe { CStr::from_ptr(ptr) };
-        let digits = cstr.to_bytes().iter().filter(|b| b.is_ascii_digit()).count() as u32;
+        let digits = cstr
+            .to_bytes()
+            .iter()
+            .filter(|b| b.is_ascii_digit())
+            .count() as u32;
         TagAudit { status: 0, ascii_digits: digits }
     }));
-    res.unwrap_or(TagAudit { status: -2, ascii_digits: 0 })
+    res.unwrap_or(TagAudit { status: -2, ascii_digits: 0 }) // تحويل أي panic إلى كود خطأ C
+}
+
+// 3) استدعاء دالة من مكتبة C القياسية (libc)
+unsafe extern "C" {
+    fn abs(input: c_int) -> c_int;
 }
 
 fn main() {
-    let tag = CString::new("node-2024-v7").expect("بلا NUL داخلي");
-    // SAFETY: `tag` كائن `CString` حيّ ومنتهٍ بـ NUL.
+    let tag = CString::new("node-2024-v7").expect("لا يحتوي بايت NUL داخلي");
+    // SAFETY: `tag` كائن `CString` حيّ، لذا `tag.as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
     let audit = unsafe { rust_count_c_digits(tag.as_ptr()) };
-    assert_eq!((audit.status, audit.ascii_digits), (0, 5));
+    // SAFETY: الدالة `abs` من libc صالحة لأي `c_int` ما عدا `c_int::MIN` (فيضان بإشارة = UB)، وهنا `-42 != c_int::MIN`.
+    let positive = unsafe { abs(-42) }; // استدعاء دالة C
+    println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
 }
 ```
 
@@ -140,17 +150,6 @@ fn main() {
 ```
 
 **لماذا يفشل؟** المترجم لا يستطيع التحقق من كود C الخارجي (تجاوز حدود، مؤشرات معلقة، سباقات بيانات)، لذا كل استدعاء لدالة `extern` يكون `unsafe` إجباريًا.
-
-## مقارنة تحويل النصوص والأنواع عبر حدود FFI
-
-| في Rust | المكافئ الآمن عبر FFI | الخطر عند الخلط |
-| --- | --- | --- |
-| `&str` / `String` (طول صريح، بلا `\0`) | **`CStr`** (مستعار) / **`CString`** (مملوك، ينتهي بـ `\0`) | تمرير `&str.as_ptr()` لـ C يقرأ خارج الحدود لعدم وجود `\0`! |
-| `struct` عادي | **`#[repr(C)] struct`** | Rust يعيد ترتيب الحقول فيفسد التوافق مع C |
-| `Result<T, E>` | كود خطأ `c_int` + مؤشر مخرج `out: *mut T` | تخطيط `Result` غير مضمون في C ABI |
-| `panic!` | **`catch_unwind`** أو `extern "C-unwind"` | منذ Rust 1.81 تفريغ `panic!` من Rust عبر `extern "C"` يُجهض العملية (abort)، والتفريغ الأجنبي يبقى **UB** — لذا `catch_unwind` لا يزال إلزاميًا (بشرط `panic = "unwind"`) |
-
-> **تحذير إنتاجي حاسم (`panic = "abort"`):** إذا بُنيت المكتبة (`cdylib`/`staticlib`) بالإعداد **`[profile.release] panic = "abort"`** فإن **`catch_unwind` لن يلتقط `panic!`** بل ستُنهي Rust كامل عملية المضيف (`host process`) فورًا! لذلك يجب أن تتجنّب حدود FFI الإنتاجية إطلاق `panic!` من الأساس (استخدم مثلًا **`checked_div`** و **`checked_add`** بدل `/` و`+`، وأعد رمز خطأ صريحًا).
 
 ## أنماط السلامة الخمسة عند حدود C/Rust FFI
 

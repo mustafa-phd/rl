@@ -9,52 +9,46 @@
 - **نطاق هذا الدرس (`10.3`):** واجهة استدعاءات النظام (`x86_64`/`ARM64` و`vDSO` و`rustix`)، أمان واصفات الملفات (`OwnedFd`/`BorrowedFd`)، تقييد العملية بـ **`seccomp-bpf`** (`AUDIT_ARCH` و`PR_SET_NO_NEW_PRIVS`) و**Landlock LSM** و`openat2`/`cap-std` وفصل الامتيازات.
 - **عزل الحاويات و`io_uring`:** مرجع **الـ 8 `Namespaces`** و`pivot_root` و **`Cgroups v2`** و`Capabilities` و **`io_uring`** (`tokio-uring`) في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
 
-**خريطة الدرس:** نبدأ بتشريح تراكيب Rust في كود العزل (`&'static [T]`، `OwnedFd`/`BorrowedFd`/`impl AsFd`، `Box<dyn Error>`، ونمط `Typestate`)، ثم نطبّقها في مثال العزل و`rustix`/`seccompiler`، ثم نشرح آلية استدعاءات النظام (`Ring 3` إلى `Ring 0`)، ونتعمّق في `seccomp-bpf` و`Landlock LSM` و`openat2` (`RESOLVE_BENEATH`)، ونختم بطبقات العزل الإنتاجية.
+**خريطة الدرس:** نبدأ بآلية استدعاءات النظام تحت الغطاء (`Ring 3` إلى `Ring 0` و`vDSO` و`rustix`)، ثم نشرح ضمانات Rust لأمان I/O والسياسات الثابتة (`&'static [T]`، `OwnedFd`/`BorrowedFd`/`impl AsFd`، و`Box<dyn Error>`) قبل تطبيقها في مثال العزل و`rustix`/`seccompiler`، ثم نتعمّق في `seccomp-bpf` و`Landlock LSM` و`openat2` (`RESOLVE_BENEATH`)، ونختم بطبقات العزل الإنتاجية.
 
-## التأسيس المتدرّج من الصفر: قواعد العزل الثابتة وإسقاط الصلاحيات بنمط `Typestate`
+## آلية استدعاءات النظام تحت الغطاء (Ring 3 إلى Ring 0)
 
-قبل بناء سياسة العزل الكاملة وربطها بـ `rustix`/`seccompiler`، نثبّت اللبنتين اللغويتين اللتين تضمنان سلامة العزل وقت الترجمة.
+عندما يطلب برنامجك قراءة ملف أو إرسال حزمة شبكة، ينفّذ المعالج انتقالًا عتاديًا من حلقة المستخدم غير الموثوقة (**Ring 3** على `x86_64` أو **EL0** على `ARM64`) إلى حلقة النواة (**Ring 0** / **EL1**):
 
-### 1. قائمة بيضاء ثابتة في `.rodata` (`&'static [Syscall]`)
+1. **تعبئة السجلات (ABI Marshaling):** يضع البرنامج رقم الـ Syscall والوسائط (حتى 6 وسائط) في سجلات محددة حسب المعمارية.
+2. **تعليمة الفخ العتادي (`syscall` / `svc #0`):** يحفظ المعالج عنوان العودة وحالة الأعلام (`RIP`/`RFLAGS` في `rcx`/`r11` على `x86_64`)، ويرفع مستوى الامتياز إلى Ring 0، ويقفز إلى نقطة دخول النواة المسجّلة في السجل الخاص **`MSR_LSTAR`** (على `x86_64`)، حيث تبدّل النواة المكدس إلى مكدس النواة الخاص بالخيط (`swapgs`).
+3. **التحقق والتنفيذ ثم العودة (`sysret` / `eret`):** تمرّر النواة الطلب على خطّافات الأمان (`seccomp` ثم `LSM`)، وتنفّذ الخدمة المطلوبة، ثم تعيد القيمة في سجل العودة (أو قيمة سالبة `-errno` بين `-1` و `-4095`) وتعود إلى Ring 3. مع تفعيل عزل جدول الصفحات ضد ثغرات Meltdown (**KPTI**)، يضيف هذا العبور كلفة تبديل CR3 وتفريغ جزئي لـ TLB (مئات الدورات).
 
-الشريحة **`&'static [Syscall]`** تشير إلى مصفوفة ثابتة مُدمَجة في مقطع القراءة فقط (`.rodata`) بلا تخصيص Heap ولا إمكانية لتعديلها وقت التشغيل، وتطبّق قاعدة **الرفض الافتراضي (`Default-Deny`)**:
+### مقارنة واجهة استدعاء النظام: `x86_64` مقابل `ARM64` (Linux ABI)
 
-```rust
-#[derive(PartialEq, Eq)]
-enum Syscall { Read, Write, Execve }
+| العنصر | معمارية `x86_64` (Linux) | معمارية `ARM64` / `AArch64` (Linux) |
+| --- | --- | --- |
+| **تعليمة العبور** | `syscall` (والعودة عبر `sysretq`) | `svc #0` (والعودة عبر `eret`) |
+| **سجل رقم الـ Syscall** | `rax` (مثل `read=0`, `write=1`, `exit_group=231`) | `x8` (أرقام موحّدة حديثة: `read=63`, `write=64`, `exit_group=94`) |
+| **سجلات الوسائط (1..6)** | `rdi`, `rsi`, `rdx`, **`r10`**, `r8`, `r9` | `x0`, `x1`, `x2`, `x3`, `x4`, `x5` |
+| **سجل القيمة المُعادة** | `rax` (القيمة أو `-errno`) | `x0` (القيمة أو `-errno`) |
+| **لماذا `r10` بدل `rcx`؟** | تعليمة `syscall` العتادية تستولي على `rcx` لحفظ `RIP` و `r11` لحفظ `RFLAGS`! | لا تعارض؛ عنوان العودة يُحفظ في سجل النظام `ELR_EL1` |
 
-const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write];
+### المسار السريع **`vDSO`** ولماذا تتفوق **`rustix`** على **`libc`**
 
-fn main() {
-    assert!(ALLOWED.contains(&Syscall::Read));
-    assert!(!ALLOWED.contains(&Syscall::Execve));
-}
-```
+- **المسار السريع `vDSO` (Virtual Dynamic Shared Object):** بعض الاستدعاءات المتكررة مثل **`clock_gettime`** و **`gettimeofday`** و **`getcpu`** لا تحتاج امتيازات نواة لقراءة الوقت. تقوم نواة Linux بإسقاط صفحة ذاكرة للقراءة فقط (`[vdso]`) داخل فضاء عناوين كل عملية تحتوي شفرة وبيانات ساعة محدثة دوريًا؛ فتقرأ العملية الوقت في **Ring 3 مباشرةً** (~20 نانوثانية) دون أي عبور مكلف إلى Ring 0!
+- **لماذا `rustix` بدل `libc`؟** في استدعاء `libc::write`، تمر المكالمة عبر غلاف C ABI ديناميكي يقرأ/يكتب المتغير الخيطي **`errno`** في TLS ويجبرك على تمرير أرقام `RawFd` (`i32`) ومؤشرات `*const c_void` داخل `unsafe`. أما **`rustix`** (مع الخلفية الافتراضية `linux_raw` على Linux) فتستدعي تعليمات `syscall`/`svc #0` المضمّنة مباشرةً، وتفكّ شيفرة `-errno` فورًا من سجل العودة دون لمس TLS، وتفرض **`BorrowedFd<'a>`** و **`OwnedFd`** بواجهة Rust آمنة تمامًا.
 
-### 2. إسقاط الامتيازات أحادي الاتجاه (`self` بالملكية) وأمان واصفات الملفات (`AsFd`)
+## ضمانات Rust قبل كتابة كود العزل (`&'static [T]` وأمان الإدخال/الإخراج)
 
-أخذ **`self` بالقيمة (`drop_privileges(self) -> WorkerPolicy`)** يستهلك حالة الصلاحيات العليا ويمنع إعادة استخدامها (`E0382`).
+قبل الانتقال إلى نموذج العزل وواجهتي `rustix` و `seccompiler`، تترجم ثلاث بدائيات لغوية قواعد الأمان إلى ضمانات ترجمة:
 
-وعلى مستوى واصفات الملفات (RFC 3128)، يملك **`OwnedFd`** الواصف ويغلقه حتمًا في `Drop`، وتقيّد **`BorrowedFd<'a>`** استعارته بعمر المالك (منعًا لـ Use-After-Close)، وتقبل دوال `rustix`/`landlock` السمة **`impl AsFd`** لتجنّب `RawFd` (`i32`) الخطير، بينما توحّد **`Box<dyn Error>`** أخطاء `seccompiler` و `rustix` في توقيع واحد:
+- **`&'static [Syscall]` (قواعد غير قابلة للتعديل في `.rodata`):** الشريحة `&[T]` هي «مؤشّر سمين» (`(ptr, len)`)، وإضافة العمر `'static` تضع مصفوفة القائمة البيضاء في مقطع القراءة فقط طوال عمر البرنامج بصفر تخصيص على الكومة.
+- **`OwnedFd` مقابل `BorrowedFd<'a>` و `impl AsFd` (RFC 3128):** يمتلك `OwnedFd` واصف الملف حصريًا (بلا `Copy`) ويغلقه مرةً واحدة في `Drop`، وتقيّد `BorrowedFd<'a>` الاستعارة بعمر المالك لمنع **Use-After-Close**، بينما تقبل دوال `rustix` و `landlock` الوسيط `impl AsFd` لتعمل معهما دون النزول إلى `RawFd` (`i32`) الذي تجعل عدم أمانه `FromRawFd::from_raw_fd` دالة `unsafe`.
+- **`Box<dyn std::error::Error>` وانتقال `Typestate`:** يوحّد `Box<dyn Error>` أخطاء `seccompiler` و `rustix` في توقيع دالة واحد عبر `vtable`، بينما يستهلك الانتقال بالقيمة (`self`) في `BootstrapPolicy::drop_privileges(self) -> WorkerPolicy` صلاحيات الإقلاع فلا يمكن إعادة استخدامها بعد التحول لعامل مقيد (`E0382`).
 
-```rust
-struct Bootstrap;
-struct Worker;
+## مثال عملي
 
-impl Bootstrap {
-    fn drop_privileges(self) -> Worker { Worker }
-}
-
-fn main() {
-    let _worker: Worker = Bootstrap.drop_privileges();
-}
-```
-
-## مثال عملي: سياسة عزل بقائمة بيضاء صارمة (`Default-Deny Allowlist`)
-
-نجمع الآن القائمة الثابتة `WORKER_STRICT` وفحص الإذن الصارم في نموذج يحاكي سلوك `seccomp-bpf` بعد انتهاء التهيئة:
+يوضح المثال التالي نموذجًا صافيًا لسياسة عزل بقائمة بيضاء (**Default-Deny Allowlist**) تحاكي سلوك `seccomp-bpf` بعد انتهاء مرحلة التهيئة:
 
 ```rust
+// نمذجة سياسة عزل أمني (Capability + Syscall Allowlist) بـ std فقط
+// تحاكي مبدأ seccomp-bpf: الافتراضي هو الرفض (Default-Deny) ولا يُسمح إلا بقائمة بيضاء دقيقة
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Syscall { Read, Write, Exit, OpenAt, Execve, Socket }
 
@@ -63,13 +57,17 @@ struct SandboxPolicy {
 }
 
 impl SandboxPolicy {
+    // بعد تحميل الإعدادات، نُسقط صلاحيات فتح الملفات والتشغيل والشبكة!
     const WORKER_STRICT: Self = Self {
         allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
     };
 
     fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        if self.allowed.contains(&call) { Ok(()) }
-        else { Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل") }
+        if self.allowed.contains(&call) {
+            Ok(())
+        } else {
+            Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل")
+        }
     }
 }
 
@@ -77,8 +75,9 @@ fn main() {
     let policy = SandboxPolicy::WORKER_STRICT;
     assert!(policy.check(Syscall::Read).is_ok());
     assert!(policy.check(Syscall::OpenAt).is_err());
-    assert!(policy.check(Syscall::Execve).is_err());
+    assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل شِل (RCE -> Blocked!)
     assert!(policy.check(Syscall::Socket).is_err());
+    println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
 }
 ```
 
@@ -143,29 +142,6 @@ fn main() {}
 ```
 
 **لماذا يفشل (ميزة I/O Safety في Rust!)؟** تمرير أرقام `RawFd` الخام (`i32`) كالعادة في C يسمح بإغلاق نفس الواصف مرتين (مما يغلق ملفًا أو مقبسًا جديدًا أعادت النواة تخصيص نفس الرقم له في خيط آخر!). نوعا **`OwnedFd`** و **`BorrowedFd`** في Rust يفرضان أمان الملكية على واصفات نظام التشغيل وقت الترجمة.
-
-## آلية استدعاءات النظام تحت الغطاء (Ring 3 إلى Ring 0)
-
-عندما يطلب برنامجك قراءة ملف أو إرسال حزمة شبكة، ينفّذ المعالج انتقالًا عتاديًا من حلقة المستخدم غير الموثوقة (**Ring 3** على `x86_64` أو **EL0** على `ARM64`) إلى حلقة النواة (**Ring 0** / **EL1**):
-
-1. **تعبئة السجلات (ABI Marshaling):** يضع البرنامج رقم الـ Syscall والوسائط (حتى 6 وسائط) في سجلات محددة حسب المعمارية.
-2. **تعليمة الفخ العتادي (`syscall` / `svc #0`):** يحفظ المعالج عنوان العودة وحالة الأعلام (`RIP`/`RFLAGS` في `rcx`/`r11` على `x86_64`)، ويرفع مستوى الامتياز إلى Ring 0، ويقفز إلى نقطة دخول النواة المسجّلة في السجل الخاص **`MSR_LSTAR`** (على `x86_64`)، حيث تبدّل النواة المكدس إلى مكدس النواة الخاص بالخيط (`swapgs`).
-3. **التحقق والتنفيذ ثم العودة (`sysret` / `eret`):** تمرّر النواة الطلب على خطّافات الأمان (`seccomp` ثم `LSM`)، وتنفّذ الخدمة المطلوبة، ثم تعيد القيمة في سجل العودة (أو قيمة سالبة `-errno` بين `-1` و `-4095`) وتعود إلى Ring 3. مع تفعيل عزل جدول الصفحات ضد ثغرات Meltdown (**KPTI**)، يضيف هذا العبور كلفة تبديل CR3 وتفريغ جزئي لـ TLB (مئات الدورات).
-
-### مقارنة واجهة استدعاء النظام: `x86_64` مقابل `ARM64` (Linux ABI)
-
-| العنصر | معمارية `x86_64` (Linux) | معمارية `ARM64` / `AArch64` (Linux) |
-| --- | --- | --- |
-| **تعليمة العبور** | `syscall` (والعودة عبر `sysretq`) | `svc #0` (والعودة عبر `eret`) |
-| **سجل رقم الـ Syscall** | `rax` (مثل `read=0`, `write=1`, `exit_group=231`) | `x8` (أرقام موحّدة حديثة: `read=63`, `write=64`, `exit_group=94`) |
-| **سجلات الوسائط (1..6)** | `rdi`, `rsi`, `rdx`, **`r10`**, `r8`, `r9` | `x0`, `x1`, `x2`, `x3`, `x4`, `x5` |
-| **سجل القيمة المُعادة** | `rax` (القيمة أو `-errno`) | `x0` (القيمة أو `-errno`) |
-| **لماذا `r10` بدل `rcx`؟** | تعليمة `syscall` العتادية تستولي على `rcx` لحفظ `RIP` و `r11` لحفظ `RFLAGS`! | لا تعارض؛ عنوان العودة يُحفظ في سجل النظام `ELR_EL1` |
-
-### المسار السريع **`vDSO`** ولماذا تتفوق **`rustix`** على **`libc`**
-
-- **المسار السريع `vDSO` (Virtual Dynamic Shared Object):** بعض الاستدعاءات المتكررة مثل **`clock_gettime`** و **`gettimeofday`** و **`getcpu`** لا تحتاج امتيازات نواة لقراءة الوقت. تقوم نواة Linux بإسقاط صفحة ذاكرة للقراءة فقط (`[vdso]`) داخل فضاء عناوين كل عملية تحتوي شفرة وبيانات ساعة محدثة دوريًا؛ فتقرأ العملية الوقت في **Ring 3 مباشرةً** (~20 نانوثانية) دون أي عبور مكلف إلى Ring 0!
-- **لماذا `rustix` بدل `libc`؟** في استدعاء `libc::write`، تمر المكالمة عبر غلاف C ABI ديناميكي يقرأ/يكتب المتغير الخيطي **`errno`** في TLS ويجبرك على تمرير أرقام `RawFd` (`i32`) ومؤشرات `*const c_void` داخل `unsafe`. أما **`rustix`** (مع الخلفية الافتراضية `linux_raw` على Linux) فتستدعي تعليمات `syscall`/`svc #0` المضمّنة مباشرةً، وتفكّ شيفرة `-errno` فورًا من سجل العودة دون لمس TLS، وتفرض **`BorrowedFd<'a>`** و **`OwnedFd`** بواجهة Rust آمنة تمامًا.
 
 ## التعمّق في `seccomp-bpf` وتفادي ثغرات تجاوز العزل
 

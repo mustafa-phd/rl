@@ -2,32 +2,38 @@
 
 في المسار الساخن (`Hot Path`) الذي يتكرر ملايين المرات في الثانية، كل استدعاء غير ضروري لمخصّص الذاكرة (`malloc`/`free` عبر `String::new` أو `Vec::new` أو `format!`) يسرق عشرات إلى مئات الدورات ويزيد التجزئة والتنازع؛ **إعادة استخدام المخازن (`clear()` + `with_capacity`)**، و **`Cow<'_, str>`**، و **مخازن المكدّس (`Stack Buffers`)**، و **مخصّص الساحة (`Bump Arena`)** تزيل التخصيص تمامًا من الحلقة الساخنة.
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة Rust من المبادئ الأولى (`Cow<'_, str>`، `ToOwned`، `&mut Vec<T>` مقابل `&mut [T]`، `std::fmt::Write`، وتعميم الثوابت `const N: usize`)، ثم نطبّقها في مثال عملي يجمع `Cow<'_, str>` وإعادة استخدام `String`، ثم نبني **مخزن المكدّس** و **مخصّص الساحة (`BumpArena`)** ونشرح ميكانيكا **كاش الخيوط المحلي (`tcache`) والتجزئة** والتوازي التعليمي (`ILP`).
+**خريطة الدرس:** نبدأ ببناء تقنيات تصفير التخصيص تدريجيًا من سالب المطلق (`Cow<'_, str>` مع `ToOwned`، ثم إعادة استخدام المخزن بـ `&mut Vec`/`&mut String` و `clear()` و `fmt::Write`) حتى المثال العملي الجامع، ثم نبني **مخزن المكدّس (`StackBuf<const N>`)** و **مخصّص الساحة (`BumpArena`)** ونشرح ميكانيكا **كاش الخيوط المحلي (`tcache`)** والتوازي التعليمي (`ILP`).
 
-## التأسيس المتدرّج من الصفر: كيف تصفّر تخصيصات الـ Heap؟
+## البناء المتدرّج من سالب المطلق: تصفير تخصيصات الـ Heap خطوة بخطوة
 
-بدل خلط `Cow` و `clear()` و `fmt::Write` في مثال واحد طويل، نبني كل آلية منفردة في بضعة أسطر، مع تذكّر أن تعميم الثوابت (`StackBuf<const N: usize>`) وحذف مدد الصلاحية في `&mut self` (لمنع `Use-After-Reset`) وسمتي `#[global_allocator]` / `#[inline(never)]` سنبني بها لاحقًا مخازن المكدّس والساحة (`BumpArena`).
+بدل تجميع كل تقنيات المسار الساخن في دالة واحدة منذ البداية، نفهم كل أداة وحدها بأصغر مثال ممكن.
 
-### 1. الاستعارة المشروطة عبر `Cow<'_, str>` (النسخ عند الحاجة فقط)
+### الخطوة 1: الاستعارة المشروطة عبر `Cow<'_, str>` وسمة `ToOwned`
 
-النوع **`Cow<'a, B>`** هو `enum` ذو حالتين: `Borrowed(&'a B)` بلا تخصيص، أو `Owned(<B as ToOwned>::Owned)` عند التعديل فقط (لأن `str` غير محدّد الحجم `?Sized` فيستخدم `ToOwned` بدل `Clone`). ويربط العمر المجهول `'_` عمر الناتج بعمر المدخل:
+في أغلب الطلبات لا يحتاج النص إلى تعديل، فلماذا نخصّص `String` جديدًا في كل مرة؟ **`Cow<'a, B>`** هو `enum` بحالتين: `Borrowed(&'a B)` (صفر تخصيص) أو `Owned(<B as ToOwned>::Owned)` (يُخصّص عند الحاجة فقط)، وتُعمّم سمة **`ToOwned`** النسخ للأنواع غير محدّدة الحجم (`?Sized` مثل `str → String`) وتكمّلها `Borrow<B>`. كما يربط العمر المختصر **`'_`** النتيجة بعمر المدخل تلقائيًا:
 
 ```rust
 use std::borrow::Cow;
 
-fn ensure_prefix(s: &str) -> Cow<'_, str> {
-    if s.starts_with('/') { Cow::Borrowed(s) } else { Cow::Owned(format!("/{s}")) }
+fn trim_leading_slash(s: &str) -> Cow<'_, str> {
+    if let Some(rest) = s.strip_prefix("//") {
+        Cow::Owned(format!("/{rest}"))
+    } else {
+        Cow::Borrowed(s) // صفر تخصيص في المسار الساخن
+    }
 }
 
 fn main() {
-    assert!(matches!(ensure_prefix("/ok"), Cow::Borrowed("/ok")));
-    assert!(matches!(ensure_prefix("ok"), Cow::Owned(_)));
+    assert!(matches!(trim_leading_slash("/ok"), Cow::Borrowed("/ok")));
+    assert_eq!(trim_leading_slash("//ok"), "/ok");
 }
 ```
 
-### 2. إعادة استخدام مخزن واحد (`clear()` + `std::fmt::Write`)
+بفضل تطبيق `Deref<Target = str>`، يتعامل المستدعي مع النتيجة كـ `&str` واحد سواء جاءت من استعارة مجانية أو من `String` مملوك.
 
-تمرير `&mut String` (أو `&mut Vec<T>` بدل `&mut [T]` التي لا تملك `capacity`) يتيح استدعاء **`clear()`** لتصفير الطول مع إبقاء السعة محجوزة على الـ Heap. وتكتب **`std::fmt::Write`** نص UTF-8 مباشرةً في الـ `String` بلا `io::Error` ولا استدعاءات نظام:
+### الخطوة 2: إعادة استخدام المخزن (`&mut Vec<T>` مقابل `&mut [T]`، `clear()`، و `std::fmt::Write`)
+
+شريحة **`&mut [T]`** تملك `(ptr, len)` فقط فتعدّل العناصر دون تغيير الطول، بينما يمنح **`&mut Vec<T>`** (أو `&mut String`) وصولًا لرأس المخزن الكامل `(ptr, len, cap)` بحيث يُصفّر **`clear()`** الطول ويبقي السعة المحجوزة جاهزة للدورة التالية. وتكتب **`std::fmt::Write`** نصوص UTF-8 مباشرة في `String` بلا `io::Error` (بخلاف `std::io::Write` المخصّصة لتدفقات البايتات والملفات):
 
 ```rust
 use std::fmt::Write;
@@ -35,41 +41,45 @@ use std::fmt::Write;
 fn main() {
     let mut scratch = String::with_capacity(32);
     let cap_before = scratch.capacity();
-    for id in [1u32, 22, 333] {
-        scratch.clear();
-        let _ = write!(&mut scratch, "id={id}");
+    for id in 0..3u32 {
+        scratch.clear(); // يُصفّر len ويحفظ capacity
+        let _ = write!(&mut scratch, "req={id}");
     }
-    assert_eq!(scratch.capacity(), cap_before); // صفر إعادة تخصيص!
+    assert_eq!(scratch.capacity(), cap_before);
 }
 ```
 
-## مثال عملي: إعادة استخدام مخزن واحد (`clear()`) + `Cow` لتصفير تخصيصات الـ Heap
+الآن نجمع `Cow<'_, str>` وإعادة استخدام `String` في المثال العملي الكامل.
 
-نجمع الآن `Cow<'_, str>` لتطبيع المسار عند وجود `//` فقط، مع إعادة استخدام `scratch` عبر `clear()` و `write!` في حلقة ساخنة:
+## مثال عملي: إعادة استخدام مخزن واحد (`clear()`) + `Cow` لتصفير تخصيصات الـ Heap
 
 ```rust
 use std::borrow::Cow;
 use std::fmt::Write;
 
+// 1) صفر تخصيص في الحالة الشائعة (مسار HTTP نظيف لا يحتوي على شرطات مزدوجة "//")
 fn normalize_path(path: &str) -> Cow<'_, str> {
     if !path.contains("//") {
-        return Cow::Borrowed(path);
+        return Cow::Borrowed(path); // لا تخصيص Heap!
     }
     let mut out = String::with_capacity(path.len());
     let mut prev_slash = false;
     for ch in path.chars() {
-        if ch == '/' && prev_slash { continue; }
+        if ch == '/' && prev_slash {
+            continue;
+        }
         prev_slash = ch == '/';
         out.push(ch);
     }
     Cow::Owned(out)
 }
 
+// 2) إعادة استخدام نفس String عبر كل دورة: clear() يصفّر len ويبقي capacity محجوزة
 fn format_batch(ids: &[u32]) -> usize {
-    let mut scratch = String::with_capacity(64);
+    let mut scratch = String::with_capacity(64); // تخصيص واحد فقط خارج الحلقة!
     let mut total_bytes = 0;
     for &id in ids {
-        scratch.clear();
+        scratch.clear(); // لا يحرّر الذاكرة المحجوزة!
         let _ = write!(&mut scratch, "id={id}");
         total_bytes += scratch.len();
     }
@@ -79,8 +89,10 @@ fn format_batch(ids: &[u32]) -> usize {
 fn main() {
     assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
     let normalized = normalize_path("/api//v1///health");
+    assert!(matches!(normalized, Cow::Owned(_)));
     assert_eq!(normalized.as_ref(), "/api/v1/health");
     assert_eq!(format_batch(&[1, 22, 333]), 15);
+    println!("zero-alloc hot path verified");
 }
 ```
 
@@ -117,6 +129,11 @@ fn main() {
 ## أنماط المكدّس والساحة (`Stack Buffer` و `Bump Arena`) وميكانيكا المخصّصات
 
 ### 1. مخزن المكدّس (`Stack Buffer`) ونمط الساحة (`Bump Arena`) المرتبط بالعمر
+
+قبل قراءة التطبيق، لاحظ كيف يضمن المترجم سلامة المكدّس والساحة وقت الترجمة:
+- **تعميم الثوابت `StackBuf<const N: usize>`:** الثابت `N` جزء من النوع وقت الترجمة، فتُخزَّن `[u8; N]` على المكدّس بلا أي Heap ويولّد المترجم نسخة مخصّصة لكل حجم.
+- **حذف مدد الصلاحية في `alloc_bytes(&mut self, ...) -> Option<&mut [u8]>`:** ترث الشريحة المرجعة عمر `&mut self`، فيرفض المترجم استدعاء `arena.reset()` طالما بقيت أي شريحة حية (`Use-After-Reset` مستحيل!).
+- **سمات المخصّص والتضمين (`#[global_allocator]` و `#[inline(never)]`):** تُبدّل الأولى مخصّص النظام (`jemalloc`/`mimalloc`/`dhat::Alloc`)، بينما تمنع الثانية تضمين الدوال الباردة داخل الحلقات الساخنة لحماية `L1 I-Cache`.
 
 ```text
 [1] مسار Cow<'_, str> الصفري التخصيص:

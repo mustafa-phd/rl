@@ -2,116 +2,11 @@
 
 سرعة المعالج الحديث أسرع بـ **100 مرة** من الوصول للذاكرة الرئيسية (`DRAM`)؛ لذلك فإن تنظيم البايتات داخل الهيكل (`Alignment`, `#[repr(...)]`, `Niche Optimization`)، وتفادي **تصادمات مجموعات الكاش (Cache-Set Conflict Misses)** و **التشارك الزائف (False Sharing)**، واختيار **`SoA` مقابل `AoS`** يصنع فارقًا يصل إلى **5×–20×** في الأداء الحقيقي قبل أي تحسين خوارزمي آخر.
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة Rust لتخطيط الذاكرة والمحاذاة والمؤشرات الخام (`#[repr(C/align/packed/transparent)]`، Turbofish `::<T>`، و `&raw const`/`&raw mut`)، ثم نطبّقها في مثال لموصّفات حلقات العتاد (`RingDesc`) يقيس أثر الحشو و `Niche Optimization`، ثم نغوص في **تصادمات مجموعات الكاش** و **حدود المُجلِب** و **`TLB`/Huge Pages**، وأخيرًا نطبّق `write_unaligned` مع `&raw mut`.
+**خريطة الدرس:** نبدأ بميكانيكا العتاد (سُلّم الكاش و `DRAM`، `AoS` مقابل `SoA`، والتشارك الزائف)، ثم نبني تدريجيًا من سالب المطلق سمات تخطيط الذاكرة (`#[repr(C/align/transparent/packed)]` و `Turbofish` و `Niche Optimization`) حتى المثال العملي الجامع، ثم نغوص في **تصادمات مجموعات الكاش** و **حدود المُجلِب** و **`TLB`/Huge Pages** و `write_unaligned` مع `&raw mut`.
 
-## التأسيس المتدرّج من الصفر: الحشو، المحاذاة، و `Niche Optimization`
+## ميكانيكا العتاد بعمق: سُلّم الذاكرة، `AoS` مقابل `SoA`، والتشارك الزائف
 
-كل سمة تخطيط في Rust تغيّر عقدًا مباشرًا بين المترجم والعتاد. نبني كل قاعدة في مثال مستقل لا يتجاوز بضعة أسطر قبل دمجها.
-
-### 1. إعادة ترتيب الحقول: `#[repr(C)]` مقابل تخطيط Rust الافتراضي
-
-تُدرج الذاكرة **حشوًا (`Padding`)** لمحاذاة كل حقل على مضاعف محاذاته. تُلزم **`#[repr(C)]`** المترجم بترتيب الحقول كما كتبتها (مما قد يُهدر بايتات)، بينما يعيد Rust الافتراضي (`#[repr(Rust)]`) ترتيبها تلقائيًا لتقليص الحجم؛ ونقيس النتيجة وقت الترجمة عبر عامل Turbofish (`::<T>`):
-
-```rust
-use std::mem::size_of;
-
-#[repr(C)]
-struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 } // 2 + 6pad + 8 + 4 + 4pad = 24B
-struct AutoRingDesc { flags: u16, dma_addr: u64, len: u32 }  // 8 + 4 + 2 + 2pad = 16B
-
-fn main() {
-    let a = LooseRingDesc { flags: 1, dma_addr: 0x1000, len: 64 };
-    let b = AutoRingDesc { flags: 1, dma_addr: 0x1000, len: 64 };
-    assert_eq!((a.flags, a.dma_addr, a.len), (b.flags, b.dma_addr, b.len));
-    assert_eq!((size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>()), (24, 16));
-}
-```
-
-### 2. الغلاف صفري التكلفة (`#[repr(transparent)]`) والمحاذاة لسطر الكاش (`align(64)`)
-
-تضمن **`#[repr(transparent)]`** تطابق حجم ومحاذاة و ABI غلافٍ ذي حقل واحد غير صفري مع حقله الداخلي. وترفع **`#[repr(C, align(64))]`** المحاذاة إلى سطر كاش كامل (64 بايت) لمنع تداخل موصّفات الـ DMA أو عدّادات الخيوط. كما يثبّت `#[repr(u8)]` عرض مميّز `enum` على بايت واحد، بينما يُسقط `#[repr(C, packed)]` المحاذاة إلى 1 بايت (فيتطلّب `&raw const`/`&raw mut` مع `read_unaligned`/`write_unaligned` بدل أخذ مرجع `&`):
-
-```rust
-use std::mem::{align_of, size_of};
-
-#[repr(transparent)]
-struct QueueId(u32);
-
-#[repr(C, align(64))]
-struct AlignedRingDesc { dma_addr: u64, len: u32, flags: u16 }
-
-fn main() {
-    assert_eq!(size_of::<QueueId>(), size_of::<u32>());
-    assert_eq!((align_of::<AlignedRingDesc>(), size_of::<AlignedRingDesc>()), (64, 64));
-}
-```
-
-### 3. تحسين النيش (`Niche Optimization`)
-
-بعض الأنواع (مثل `&T` أو `NonNull<T>` أو `NonZeroU32`) لها قيم بتّية غير صالحة أبدًا (كالصفر `0`). يستغل المترجم تلك القيمة لتمثيل `None` داخل `Option<T>` بصفر بايت إضافي:
-
-```rust
-use std::mem::size_of;
-
-fn main() {
-    assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-}
-```
-
-## مثال عملي: مقارنة تخطيط موصّفات الحلقات (`RingDesc`) عمليًا
-
-بعد إتقان الحشو والمحاذاة والغلاف الصفري والنيش، نتحقّق من استخدام الحقول وتخطيطها مجتمعةً في برنامج واحد:
-
-```rust
-use std::mem::{align_of, size_of};
-
-#[repr(C)]
-struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 }
-
-struct AutoRingDesc { flags: u16, dma_addr: u64, len: u32 }
-
-#[repr(transparent)]
-struct QueueId(u32);
-
-#[repr(C, align(64))]
-struct AlignedRingDesc { dma_addr: u64, len: u32, flags: u16 }
-
-fn main() {
-    let loose = LooseRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
-    let auto = AutoRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
-    let aligned = AlignedRingDesc { dma_addr: loose.dma_addr, len: loose.len, flags: loose.flags };
-    let qid = QueueId(7);
-
-    assert_eq!((loose.flags, auto.flags, aligned.flags, qid.0), (0x03, 0x03, 0x03, 7));
-    assert_eq!(loose.dma_addr + u64::from(loose.len), auto.dma_addr + u64::from(auto.len));
-    assert_eq!((size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>()), (24, 16));
-    assert_eq!((align_of::<AlignedRingDesc>(), size_of::<AlignedRingDesc>()), (64, 64));
-    assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-}
-```
-
-### خطأ قريب (Near-Miss)
-
-```rust
-// ❌ وضع حقلَين غير صفريَّي الحجم داخل #[repr(transparent)]
-#[repr(transparent)] // خطأ ترجمة E0690: transparent struct needs at most one field with non-trivial size or alignment, but has 2
-struct BadHandle {
-    fd: u32,
-    epoch: u32,
-}
-
-fn main() {
-    let _ = std::mem::size_of::<BadHandle>();
-}
-```
-
-**لماذا يفشل؟** تشترط `#[repr(transparent)]` تطابق التخطيط و `ABI` مع **حقل واحد فقط** غير صفري الحجم (مع جواز حقول `1-ZST` مثل `PhantomData`)؛ وجود حقلَين من نوع `u32` يكسر هذا الضمان فيرفضه المترجم (`E0690`). استخدم `#[repr(C)]` للهياكل متعددة الحقول.
-
----
-
-## ميكانيكا العتاد بعمق: سُلّم الذاكرة، ترابط المجموعات، المُجلِب، و `TLB`
-
-### 1. سُلّم زمن الوصول وتخطيط `AoS` مقابل `SoA`
+قبل كتابة أي سمة تخطيط في Rust، افهم لماذا يصنع ترتيب البايتات فارقًا بعشرات الأضعاف على المعالج الفعلي:
 
 | المستوى في الذاكرة | زمن الوصول التقريبي | الأثر العملي على تخطيط البيانات |
 | --- | --- | --- |
@@ -155,6 +50,112 @@ fn main() {
   xs : | x0  | x1  | x2  | x3  | x4  | x5  | x6  | x7  | ... (16x f32 => تحميل AVX2/NEON مباشر)
   vxs: | vx0 | vx1 | vx2 | vx3 | vx4 | vx5 | vx6 | vx7 | ... (عمود masses لا يدخل L1d أصلًا!)
 ```
+
+## البناء المتدرّج من سالب المطلق: سمات `#[repr(...)]` و `Turbofish` و `Niche Optimization`
+
+الآن نترجم هذا الفهم العتادي إلى أدوات Rust، لبنةً بعد لبنة، بأصغر مثال لكل مفهوم.
+
+### الخطوة 1: الحشو (`Padding`)، `#[repr(C)]` مقابل الافتراضي، وعامل Turbofish (`::<T>`)
+
+يتطلب المعالج أن يبدأ كل `u64` عند عنوان يقبل القسمة على `8` (`Alignment`). افتراضيًا يُعيد Rust ترتيب حقول `struct` لتقليص الحشو، بينما يُجمّد **`#[repr(C)]`** الترتيب كما كتبته لمطابقة C ABI. ونستخدم **`::<T>` (Turbofish)** في `size_of::<T>()` و`align_of::<T>()` لتمرير النوع صراحةً وقت الترجمة بلا كلفة تشغيلية:
+
+```rust
+use std::mem::size_of;
+
+#[repr(C)]
+struct PaddedC { a: u8, b: u64 } // 1 + 7(pad) + 8 = 16 بايت
+
+fn main() {
+    assert_eq!(size_of::<PaddedC>(), 16);
+}
+```
+
+بهذا المثال الصغير نرى كيف يُدرج المترجم `7` بايتات حشو خلف `u8` لمحاذاة `u64` على مضاعف `8`.
+
+### الخطوة 2: المحاذاة (`#[repr(align(N))]`)، الغلاف الشفاف (`#[repr(transparent)]`)، و `Niche Optimization`
+
+- **`#[repr(align(N))]` و `#[repr(C, align(64))]`:** يرفع الحد الأدنى للمحاذاة إلى `N` (قوة للعدد 2 مثل `64` أو `128`) لعزل سطور الكاش أو موصّفات DMA.
+- **`#[repr(transparent)]`:** يضمن تطابق الحجم وABI مع الحقل الوحيد غير الصفري الحجم (ومثله **`#[repr(u8)]`** لتثبيت مميّز `enum` على بايت واحد، و **`#[repr(C, packed)]`** لإزالة الحشو مع استخراج مؤشّر عبر **`&raw const`/`&raw mut`** بدل `&` لتجنّب `E0793`/`UB`).
+- **`Niche Optimization`:** يستغل القيم المحرّمة في النوع (مثل `0` للمرجع `&T`) لتمثيل `None` داخل `Option<&T>` بصفر بايت إضافي:
+
+```rust
+use std::mem::size_of;
+
+#[repr(transparent)]
+struct QueueId(u32);
+
+fn main() {
+    assert_eq!(size_of::<QueueId>(), size_of::<u32>());
+    assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
+}
+```
+
+الآن نجمع كل سمات التخطيط والنيش في مثال عملي واحد لموصّفات حلقات العتاد (`RingDesc`).
+
+## مثال عملي: ترتيب الحقول، `#[repr(...)]`، و `Niche Optimization`
+
+```rust
+use std::mem::{align_of, size_of};
+
+// بـ #[repr(C)] يحتفظ المترجم بترتيب الحقول تمامًا كما كتبته -> حشو (Padding) مهدر!
+#[repr(C)]
+struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 } // 2 + (6 pad) + 8 + 4 + (4 pad) = 24 بايت
+
+// Rust الافتراضي (#[repr(Rust)]) يعيد ترتيب الحقول تلقائيًا لتقليل الحشو
+struct AutoRingDesc { flags: u16, dma_addr: u64, len: u32 } // 8 + 4 + 2 + (2 pad) = 16 بايت
+
+// #[repr(transparent)] غلاف صفري التكلفة له نفس تخطيط و ABI الحقل الوحيد غير الصفري
+#[repr(transparent)]
+struct QueueId(u32);
+
+// محاذاة موصّف حلقة DMA على حدود سطر كاش كامل (64 بايت) مع تخطيط C حتمي
+#[repr(C, align(64))]
+struct AlignedRingDesc {
+    dma_addr: u64,
+    len: u32,
+    flags: u16,
+}
+
+fn main() {
+    let loose = LooseRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
+    let auto = AutoRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
+    let qid = QueueId(7);
+    let aligned = AlignedRingDesc { dma_addr: loose.dma_addr, len: loose.len, flags: loose.flags };
+
+    assert_eq!(loose.dma_addr + u64::from(loose.len), auto.dma_addr + u64::from(auto.len));
+    assert_eq!(loose.flags, auto.flags);
+    assert_eq!((aligned.dma_addr, aligned.len, aligned.flags), (0x4000, 512, 0x03));
+    assert_eq!(qid.0, 7);
+    assert_eq!(size_of::<LooseRingDesc>(), 24);
+    assert_eq!(size_of::<AutoRingDesc>(), 16);
+    assert_eq!(size_of::<QueueId>(), size_of::<u32>());
+    assert_eq!(align_of::<AlignedRingDesc>(), 64);
+    assert_eq!(size_of::<AlignedRingDesc>(), 64);
+
+    // Niche Optimization: Option<&T> حجمه نفس &T بالضبط لأن المرجع لا يكون null أبدًا
+    assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
+    println!("LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B");
+}
+```
+
+### خطأ قريب (Near-Miss)
+
+```rust
+// ❌ وضع حقلَين غير صفريَّي الحجم داخل #[repr(transparent)]
+#[repr(transparent)] // خطأ ترجمة E0690: transparent struct needs at most one field with non-trivial size or alignment, but has 2
+struct BadHandle {
+    fd: u32,
+    epoch: u32,
+}
+
+fn main() {
+    let _ = std::mem::size_of::<BadHandle>();
+}
+```
+
+**لماذا يفشل؟** تشترط `#[repr(transparent)]` تطابق التخطيط و `ABI` مع **حقل واحد فقط** غير صفري الحجم (مع جواز حقول `1-ZST` مثل `PhantomData`)؛ وجود حقلَين من نوع `u32` يكسر هذا الضمان فيرفضه المترجم (`E0690`). استخدم `#[repr(C)]` للهياكل متعددة الحقول.
+
+---
 
 ### 2. ترابط مجموعات الكاش (`Cache-Set Associativity`) وتصادمات قوى العدد 2
 

@@ -2,71 +2,101 @@
 
 قاعدة الأداء الأولى هي **"قِس أولًا، لا تُخمّن أبدًا"**: تحسين دالة لا تستهلك إلا 2% من وقت المعالج مضيعة للوقت؛ استخدم منهجية **التحليل المعماري من الأعلى للأسفل (`Top-Down Microarchitecture Analysis`)** مع **`perf`** و **Flamegraphs** لتحديد سبب توقف خط الأنابيب في وضع `--release`، ثم استخدم **`criterion`** مع **`std::hint::black_box`** وضبط الضوضاء لإثبات التحسّن إحصائيًا بلا خداع من محسّن LLVM.
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة Rust من المبادئ الأولى (آلية التقاط المتغيرات في `FnOnce`/`FnMut`/`Fn`، دلالات حاجز `black_box`، والحساب الالتفافي `wrapping_mul`/`wrapping_add`)، ثم نطبّقها في مثال عملي محمي بـ `black_box` و `criterion`، ثم ننتقل إلى منهجية **Top-Down (TMA)** وفرز عدّادات **`perf`** وضبط ضوضاء القياس، وأخيرًا نقارن أدوات التحليل في Rust.
+**خريطة الدرس:** نبدأ بمنهجية **Top-Down (TMA)** لفهم أين يضيع وقت المعالج، ثم نبني تدريجيًا من سالب المطلق حاجز `black_box` والحساب الالتفافي وإغلاقات `FnOnce`/`FnMut`/`Fn`، ثم نطبّقها في المثال العملي مع `criterion` و `perf`، ونختم بضبط الضوضاء ومقارنة أدوات التحليل في Rust.
 
-## التأسيس المتدرّج من الصفر: حاجز `black_box`، الحساب الالتفافي، وإغلاقات القياس
+## منهجية Top-Down (`TMA`): كيف يضيع وقت المعالج؟
 
-قبل بناء حلقة قياس دقيقة، نبني كل لبنة مستقلة كي تفهم لماذا قد يختفي الكود المقاس تمامًا في وضع `--release`.
+في كل دورة ساعة يملك المعالج عددًا ثابتًا من **خانات خط الأنابيب (`Pipeline Slots`، مثلًا 4–6 خانات/دورة)**؛ تقسّم منهجية **Intel TMA** كل خانة ضائعة أو مستغلّة إلى أربع فئات رئيسية متكاملة (مجموعها 100%):
 
-### 1. لماذا نستخدم `wrapping_mul` و `wrapping_add` في دوال القياس؟
+| الفئة (`TMA Level 1`) | ماذا تعني في خط الأنابيب؟ | مؤشرات `perf` الكاشفة | العلاج العملي في Rust |
+| --- | --- | --- | --- |
+| **1. Retiring** | عمليات دقيقة (`uOps`) نُفّذت وأُغلقت بنجاح | `IPC` مرتفع (`> 2.5`) مع قلة الإخفاقات | الهدف الأعلى؛ إن ظل الكود بطيئًا فقلّل عدد التعليمات بـ **SIMD** أو خوارزمية أفضل |
+| **2. Bad Speculation** | خانات أُهدرت بسبب تنبؤ تفرّع خاطئ أو مسح خط الأنابيب (`Machine Clear`) | ارتفاع `branch-misses` (`> 2–5%`) | استبدال التفرّع بكود بلا تفرّع (`Branchless` / `CMOV` / LUT / Bitmasks) أو فرز المدخلات |
+| **3. Frontend Bound** | الواجهة الأمامية عاجزة عن تزويد الواجهة الخلفية بالتعليمات | إخفاقات `L1-icache-load-misses` و `iTLB-load-misses` | وسم مسارات الأخطاء بـ `#[cold]`، تجنّب الإفراط في `#[inline(always)]`، واستخدام **PGO** |
+| **4. Backend Bound** | الواجهة الخلفية مسدودة: إما **Memory Bound** (انتظار L1/L2/L3/DRAM/TLB) أو **Core Bound** (ازدحام وحدات التنفيذ/سلاسل التبعية) | `IPC` منخفض (`< 1.0`) + ارتفاع `LLC-load-misses` أو `dTLB-load-misses` | لـ **Memory Bound**: `SoA`، تقليص الهياكل، تجنّب خطوات قوى 2؛ لـ **Core Bound**: كسر سلاسل التبعية بمجمّعات متعددة (`ILP`) |
 
-عمليات الضرب والجمع القياسية تطلق `panic!` عند الفيضان في وضع `debug` وتلتفّ في `--release`. استخدام **`wrapping_mul`** و **`wrapping_add`** يحافظ على سلوك حتمي متطابق في الوضعين معًا بلا فحوص فيضان إضافية:
+#### مخطط معماري: شجرة فرز خانات خط الأنابيب (`Top-Down TMA`) وحاجز `black_box`
 
-```rust
-fn sum_squares(xs: &[u64]) -> u64 {
-    xs.iter().map(|&x| x.wrapping_mul(x)).fold(0u64, u64::wrapping_add)
-}
+```text
+                      Pipeline Slots (4-6 uOps / Cycle)
+                                      |
+          +---------------------------+---------------------------+
+          | (uOp issued?)                                         | (Not issued)
+          v                                                       v
+    [Issued uOps]                                         [Not Issued]
+      /       \                                             /        \
+     v         v                                           v          v
+[Retiring]  [Bad Speculation]                     [Frontend Bound]  [Backend Bound]
+ (هدفنا!)    (Branch Miss / Clear)                 (I-Cache / iTLB)   /          \
+              -> Branchless / CMOV                  -> #[cold]/PGO   v            v
+                                                              [Memory Bound]  [Core Bound]
+                                                               (SoA/Padding)   (ILP / SIMD)
 
-fn main() {
-    assert_eq!(sum_squares(&[2, 3, 4]), 29);
-}
+  دور std::hint::black_box (حاجز مترجم فقط — ليس Memory Fence):
+  input --> black_box(&data) --> [LLVM Optimizer يمنع Constant Folding & DCE] --> sum_squares() --> black_box(res)
 ```
 
-### 2. منع خداع المحسّن عبر `std::hint::black_box` (وحدود هذا الحاجز)
+## البناء المتدرّج من سالب المطلق: حاجز `black_box` وإغلاقات `FnOnce`/`FnMut`/`Fn`
 
-في وضع `--release` قد يحسب LLVM دالةً ذات مدخلات ثابتة وقت الترجمة (**Constant Folding**) أو يحذفها تمامًا إن لم تُستخدم نتيجتها (**Dead-Code Elimination**). تُدخل **`black_box`** حاجزًا للمحسّن فقط (ليست حاجز ذاكرة للمعالج ولا تفرّغ الكاش) فيُجبر الكود على التنفيذ الفعلي:
+قبل كتابة قياس كامل، نفهم الآليتين اللغويتين اللتين تضمنان دقة القياس دون خداع المحسّن.
+
+### الخطوة 1: حاجز `std::hint::black_box` والحساب الالتفافي (`wrapping_*`)
+
+عند قياس دالة على مدخلات ثابتة في وضع `--release`، قد يحسبها محسّن LLVM وقت الترجمة (**Constant Folding**) أو يحذفها تمامًا (**Dead-Code Elimination**). تُدخل **`std::hint::black_box`** حاجز تحسين مبهمًا يمنع ذلك (وتذكّر **أين ينكسر التشبيه**: هي حاجز للمترجم فقط، وليست `Memory Fence` للعتاد ولا تُفرّغ الكاش). ونستخدم **`wrapping_mul`/`wrapping_add`** لتجنب `panic!` الفيضان في وضع `debug`:
 
 ```rust
 use std::hint::black_box;
 
 fn main() {
-    let input = black_box(7u64);
-    let out = black_box(input.wrapping_mul(input));
-    assert_eq!(out, 49);
+    let x = black_box(1_000_000u64);
+    let sq = black_box(x.wrapping_mul(x));
+    assert!(sq > 0);
 }
 ```
 
-### 3. إغلاقات القياس: `FnOnce` مقابل `FnMut` والإرسال الساكن `<F: FnMut()>`
+بذلك يظل الحساب حيًا في كود الآلة المولّد عند كل تشغيل دون أن يحذفه المحسّن.
 
-يولّد المترجم لكل إغلاق `struct` مجهولًا يطبّق أوسع سمة من **`Fn: FnMut: FnOnce`** (`FnOnce` يستهلك القيمة بالملكية مرة واحدة، بينما **`FnMut`** يُستدعى مرارًا داخل حلقة القياس `b.iter(...)`). وتمرير **`F: FnMut() -> u64`** بالتعميم الساكن يسمح بتضمين الإغلاق (`Inlining`) بدل دفع عبء قفزة غير مباشرة عبر `&mut dyn FnMut()` تشوّه قياس النانوثوانٍ:
+### الخطوة 2: إغلاقات `FnOnce`/`FnMut`/`Fn` والتعميم الساكن `<F: FnMut()>`
+
+يولّد المترجم لكل إغلاق (`Closure`) نوعًا فريدًا يحمل المتغيرات الملتقَطة ويطبّق أوسع سمة من **`Fn: FnMut: FnOnce`**:
+- **`FnOnce` (`self`):** يستهلك متغيرًا بالملكية فلا يُستدعى إلا مرة واحدة.
+- **`FnMut` (`&mut self`):** يلتقط `&mut T` ويُستدعى مرارًا مثل حلقة `b.iter(...)`، لكنه يمنع قراءة المتغير الملتقَط أثناء حياة الإغلاق (`E0502`).
+- **`Fn` (`&self`):** يلتقط `&T` فقط ويُستدعى مرارًا وحتى بالتوازي.
+
+ولذلك تكتب دوال القياس **`fn sample_loop<F: FnMut() -> u64>(mut f: F)`** بالتعميم الساكن (**Static Dispatch & Monomorphization**) لتضمين الإغلاق داخل الحلقة بدل **`&mut dyn FnMut()`** الذي يضيف قفزة `vtable` غير مباشرة تشوّه القياس الميكروي:
 
 ```rust
-fn sample_loop<F: FnMut() -> u64>(iters: usize, mut f: F) -> u64 {
-    (0..iters).fold(0u64, |acc, _| acc.wrapping_add(f()))
+fn run_twice<F: FnMut() -> u64>(mut f: F) -> u64 {
+    f() + f()
 }
 
 fn main() {
     let mut counter = 0u64;
-    let total = sample_loop(3, || { counter += 1; counter });
-    assert_eq!(total, 6);
+    let total = run_twice(|| { counter += 1; counter });
+    assert_eq!(total, 3);
 }
 ```
 
-## مثال عملي: قياس دقيق يتجنب خداع Dead-Code Elimination عبر `black_box`
+الآن نجمع `black_box` والحساب الالتفافي و`Instant` و`criterion`/`perf` في المثال العملي الكامل.
 
-نجمع الآن `Instant::now()` مع `sum_squares` وتغليف المدخل والمخرج بـ `black_box` لقياس وقت التنفيذ الحقيقي:
+## مثال عملي: قياس دقيق يتجنب خداع Dead-Code Elimination عبر `black_box`
 
 ```rust
 use std::hint::black_box;
 use std::time::Instant;
 
 fn sum_squares(xs: &[u64]) -> u64 {
-    xs.iter().map(|&x| x.wrapping_mul(x)).fold(0u64, u64::wrapping_add)
+    // نستخدم fold مع wrapping_add بدل .sum() لأن .sum() يطلق panic! عند الفيضان في وضع debug
+    xs.iter()
+        .map(|&x| x.wrapping_mul(x))
+        .fold(0u64, u64::wrapping_add)
 }
 
 fn main() {
     let data: Vec<u64> = (1..=10_000).collect();
+
     let start = Instant::now();
+    // black_box يمنع المترجم من حذف الحساب أو حسابه مسبقًا وقت الترجمة (Constant Folding)
     let result = black_box(sum_squares(black_box(&data)));
     let elapsed = start.elapsed();
 
@@ -155,39 +185,7 @@ fn main() {
 
 ---
 
-## منهجية Top-Down (`TMA`)، فرز `perf`، وضبط الضوضاء
-
-### 1. التحليل المعماري من الأعلى للأسفل (`Top-Down Microarchitecture Analysis`)
-
-في كل دورة ساعة يملك المعالج عددًا ثابتًا من **خانات خط الأنابيب (`Pipeline Slots`، مثلًا 4–6 خانات/دورة)**؛ تقسّم منهجية **Intel TMA** كل خانة ضائعة أو مستغلّة إلى أربع فئات رئيسية متكاملة (مجموعها 100%):
-
-| الفئة (`TMA Level 1`) | ماذا تعني في خط الأنابيب؟ | مؤشرات `perf` الكاشفة | العلاج العملي في Rust |
-| --- | --- | --- | --- |
-| **1. Retiring** | عمليات دقيقة (`uOps`) نُفّذت وأُغلقت بنجاح | `IPC` مرتفع (`> 2.5`) مع قلة الإخفاقات | الهدف الأعلى؛ إن ظل الكود بطيئًا فقلّل عدد التعليمات بـ **SIMD** أو خوارزمية أفضل |
-| **2. Bad Speculation** | خانات أُهدرت بسبب تنبؤ تفرّع خاطئ أو مسح خط الأنابيب (`Machine Clear`) | ارتفاع `branch-misses` (`> 2–5%`) | استبدال التفرّع بكود بلا تفرّع (`Branchless` / `CMOV` / LUT / Bitmasks) أو فرز المدخلات |
-| **3. Frontend Bound** | الواجهة الأمامية عاجزة عن تزويد الواجهة الخلفية بالتعليمات | إخفاقات `L1-icache-load-misses` و `iTLB-load-misses` | وسم مسارات الأخطاء بـ `#[cold]`، تجنّب الإفراط في `#[inline(always)]`، واستخدام **PGO** |
-| **4. Backend Bound** | الواجهة الخلفية مسدودة: إما **Memory Bound** (انتظار L1/L2/L3/DRAM/TLB) أو **Core Bound** (ازدحام وحدات التنفيذ/سلاسل التبعية) | `IPC` منخفض (`< 1.0`) + ارتفاع `LLC-load-misses` أو `dTLB-load-misses` | لـ **Memory Bound**: `SoA`، تقليص الهياكل، تجنّب خطوات قوى 2؛ لـ **Core Bound**: كسر سلاسل التبعية بمجمّعات متعددة (`ILP`) |
-
-#### مخطط معماري: شجرة فرز خانات خط الأنابيب (`Top-Down TMA`) وحاجز `black_box`
-
-```text
-                      Pipeline Slots (4-6 uOps / Cycle)
-                                      |
-          +---------------------------+---------------------------+
-          | (uOp issued?)                                         | (Not issued)
-          v                                                       v
-    [Issued uOps]                                         [Not Issued]
-      /       \                                             /        \
-     v         v                                           v          v
-[Retiring]  [Bad Speculation]                     [Frontend Bound]  [Backend Bound]
- (هدفنا!)    (Branch Miss / Clear)                 (I-Cache / iTLB)   /          \
-              -> Branchless / CMOV                  -> #[cold]/PGO   v            v
-                                                              [Memory Bound]  [Core Bound]
-                                                               (SoA/Padding)   (ILP / SIMD)
-
-  دور std::hint::black_box (حاجز مترجم فقط — ليس Memory Fence):
-  input --> black_box(&data) --> [LLVM Optimizer يمنع Constant Folding & DCE] --> sum_squares() --> black_box(res)
-```
+## فرز `perf` وضبط الضوضاء
 
 ### 2. ضبط الضوضاء وقابلية التكرار (`Benchmark Noise Control`)
 

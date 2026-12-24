@@ -4,39 +4,39 @@
 
 تُصنّف **المرحلة 1** كتل **64 بايت** (عبر **AVX2** وجداول Nibble) أو **8 بايت** (`SWAR`) إلى **أقنعة بتّية (`u64` Bitmasks)** مع حساب التهريب `\` وأقنعة النصوص بلا أي تفرّع، ثم تقفز **المرحلة 2** إلى البتات المضاءة فقط (`trailing_zeros` / `blsr`) لبناء **شريط مسطّح صفري النسخ (`Flat Tape`)** بدل شجرة AST/DOM مبعثرة على الـ Heap.
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة Rust للأقنعة البتّية والنسخ الصفري (`Vec<&[u8]>`، `trailing_zeros`/`blsr`، الترحيل عبر الحدود، ومبدأ `SWAR` الخالي من الاستلاف)، ثم نطبّق ماسح `SWAR` (`u64`) كخط أساس مدمج، ثم ننتقل إلى نواة 64 بايت الحقيقية: (1) تصنيف **AVX2** بجدولَي Nibble (`_mm256_shuffle_epi8`)، (2) خوارزمية حمل سلاسل `\` (`compute_escaped_mask_u64`)، (3) **`PCLMULQDQ`** ضد **`prefix_xor_u64`**، ثم (4) **`gigatoken`** و **`simdxml`**.
+**خريطة الدرس:** نبدأ ببناء خطّ أنابيب المرحلتين من سالب المطلق (مطابقة 8 بايت بـ `SWAR` الخالي من الاستلاف `MASK_7F`، ثم القفز بالبتات المضاءة عبر `trailing_zeros`/`blsr` وترحيل الحدود، ثم شرائح `Vec<&[u8]>` الصفرية النسخ)، ثم نطبّقها في ماسح ترويسات `HTTP/1.1`، ثم ننتقل إلى نواة 64 بايت بـ **AVX2** وجدولَي Nibble، وحمل سلاسل `\`، و **`PCLMULQDQ`**، و **`gigatoken`** / **`simdxml`**.
 
-## التأسيس المتدرّج من الصفر: مطابقة 8 بايت بـ `SWAR` والقفز على البتات
+## البناء المتدرّج من سالب المطلق: خطّ أنابيب المرحلتين (`SWAR` والأقنعة البتّية)
 
-قبل بناء ماسح أسطر `HTTP/1.1` كاملًا، نُفكّك الآليات الثلاث التي تصنع المرحلة 1 والمرحلة 2 في بضعة أسطر لكل آلية.
+قبل قراءة ماسح ترويسات HTTP الكامل، نبني الفكرتين الأساسيتين (مطابقة 8 بايت دفعة واحدة، ثم القفز على البتات المضاءة) في أصغر مثال لكل منهما.
 
-### 1. مطابقة 8 بايت دفعة واحدة داخل `u64` (`byte_lane_mask_u64`)
+### الخطوة 1: مطابقة 8 بايت دفعة واحدة بـ `SWAR` الخالي من الاستلاف (`MASK_7F`)
 
-نكرّر البايت المستهدف في 8 مسارات (`LO * u64::from(target)`) ثم نجري `XOR` فيصبح كل بايت مطابق `0x00`. تُضيء الصيغة الخالية من الاستلاف البت السابع (`0x80`) لكل بايت صفري، ويجمع الضرب بـ `0x0002_0408_1020_4081` ثم الإزاحة `>> 56` تلك البتات في قناع `u8`:
+لإيجاد كل مواضع حرف معيّن (مثل `,`) داخل كلمة `u64` (8 بايت) دون حلقة: نكرّر البايت المستهدف في 8 مسارات (`LO * u64::from(target)`) ونُجري `XOR` فيصبح كل بايت مطابق `0x00`. ثم تُضيء الصيغة الخالية من الاستلاف **`!(((x & MASK_7F) + MASK_7F) | x | MASK_7F)`** البت الأعلى (`0x80`) للبايت الصفري فقط دون أي حمل بين المسارات، ويجمع الضرب `z.wrapping_mul(0x0002_0408_1020_4081) >> 56` تلك البتات الثمانية في قناع `u8` واحد:
 
 ```rust
-fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
+fn eq_mask_8(word: [u8; 8], target: u8) -> u8 {
     const LO: u64 = 0x0101_0101_0101_0101;
     const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    let x = w ^ (LO * u64::from(target));
+    let x = u64::from_le_bytes(word) ^ (LO * u64::from(target));
     let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
     (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
 
 fn main() {
-    let w = u64::from_le_bytes(*b"a:b\r\nc:d");
-    assert_eq!(byte_lane_mask_u64(w, b'\r'), 1 << 3);
-    assert_eq!(byte_lane_mask_u64(w, b'\n'), 1 << 4);
+    assert_eq!(eq_mask_8(*b"[1,-2]  ", b','), 0b0000_0100); // البت 2 فقط
 }
 ```
 
-### 2. القفز إلى البتات المضاءة فقط (`trailing_zeros` و `mask &= mask - 1`)
+سنبرهن بعد المثال العملي لماذا تتفوّق هذه الصيغة على صيغة Mycroft التقليدية التي تُنتج إيجابية كاذبة على `-` بعد `,`.
 
-بدل فحص كل بايت بـ `if`، تعيد **`trailing_zeros()`** موقع أدنى بتّ مضاء (تعليمة `tzcnt`)، ويمسح **`mask &= mask - 1`** (تعليمة `blsr`) ذلك البتّ وحده بلا أي تفرّع على البايتات العادية:
+### الخطوة 2: القفز إلى البتات المضاءة فقط (`trailing_zeros` و `blsr`) وترحيل الحدود
+
+في المرحلة الثانية لا نفحص كل بايت على حدة؛ بل نقفز مباشرةً إلى أدنى بت مضاء عبر **`mask.trailing_zeros()`** (تعليمة `tzcnt`/`ctz` بدورة واحدة)، ثم نمسحه بلا تفرّع عبر **`mask &= mask - 1`** (تعليمة `blsr`):
 
 ```rust
 fn main() {
-    let mut mask: u8 = 0b0010_0100; // البتّان 2 و 5 مضاءان
+    let mut mask: u8 = 0b0010_0100; // البتان 2 و 5
     let mut positions = Vec::new();
     while mask != 0 {
         positions.push(mask.trailing_zeros());
@@ -46,40 +46,41 @@ fn main() {
 }
 ```
 
-### 3. ترحيل `\r` عبر حدود 8 بايت وعقد الشريط الصفري النسخ (`Tape<'a>`)
+### الخطوة 3: ترحيل الحدود عبر 8 بايت والشرائح الصفرية النسخ (`Vec<&[u8]>` و `Token<'a>`)
 
-لتطابق `\r\n` حتى لو انقسمت بين كتلتَين نزيح قناع `\r` خانةً واحدة (`(cr << 1) | prev_cr`) ثم نقاطعه مع `lf`، ونرحّل البتّ السابع (`prev_cr = cr >> 7`) للكتلة التالية.
+- **ترحيل `\r\n` عبر حدود الكتل بلا تفرّع:** الإزاحة **`(cr << 1) | prev_cr`** تضع موضع كل `\r` فوق البايت التالي لتقاطعه مع `lf`، ويحفظ **`prev_cr = cr >> 7`** حالة البايت الأخير (البت 7) للكتلة التالية إن انقسمت `\r\n` على حدّ 8 بايت.
+- **العقد الصفري النسخ (`Vec<&[u8]>` و `Token<'a>` / `Tape<'a>`):** في `fn scan_http_lines(input: &[u8]) -> Vec<&[u8]>` يربط المترجم عمر الشرائح بعمر `input` عبر Lifetime Elision (وفي [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) نُصرّح به عبر `Token<'a>` و`Tape<'a> = Vec<Token<'a>>`)، ونحوّل المصفوفة الحرفية إلى شريحة عبر `&b"Host: example.com"[..]`.
 
-وبفضل حذف مدد الصلاحية تعيد `scan_http_lines(input: &[u8]) -> Vec<&[u8]>` شرائح مستعارة مباشرةً من `input` بلا نسخ (مثل `Token<'a>` و `Tape<'a>` في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs)، وبدائيات `AVX2` المعزولة في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) مع `#[target_feature]` الآمن في Rust 2024).
+الآن نجمع الخطوات الثلاث في ماسح أسطر `HTTP/1.1` كامل بلا تفرّع.
 
 ## مثال عملي: خط الأساس بـ SWAR (`u64`) لمسح أسطر ترويسات `HTTP/1.1` بلا تفرّع
 
-نجمع الآن `byte_lane_mask_u64` وترحيل `prev_cr` وحلقة `trailing_zeros`/`blsr` في ماسح صفري النسخ لترويسات HTTP:
-
 ```rust
+// ✅ المرحلة 1 (SWAR u64 بلا استلاف): قناع 8-بت يضيء البت i إذا ساوى البايت i القيمة target
 fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
     const LO: u64 = 0x0101_0101_0101_0101;
     const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
     let x = w ^ (LO * u64::from(target));
     let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
-    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
+    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8 // SWAR movemask
 }
 
+// مسح أسطر ترويسات HTTP/1.1 عبر كشف فواصل CRLF (`\r\n`) بترحيل بتّي عبر حدود 8 بايت
 fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
     let (mut lines, mut line_start, mut prev_cr) = (Vec::new(), 0usize, 0u8);
     for (idx, chunk) in input.chunks(8).enumerate() {
         let mut buf = [0u8; 8];
-        buf[..chunk.len()].copy_from_slice(chunk);
+        buf[..chunk.len()].copy_from_slice(chunk); // ذيل آمن < 8 بايت دون نسخ المدخل
         let valid = if chunk.len() == 8 { 0xFF } else { (1u8 << chunk.len()) - 1 };
         let w = u64::from_le_bytes(buf);
         let cr = byte_lane_mask_u64(w, b'\r') & valid;
         let lf = byte_lane_mask_u64(w, b'\n') & valid;
-        let mut crlf = lf & ((cr << 1) | prev_cr);
-        prev_cr = cr >> 7;
-        while crlf != 0 {
+        let mut crlf = lf & ((cr << 1) | prev_cr); // البت i مضاء عند `\n` المسبوقة بـ `\r`
+        prev_cr = cr >> 7; // ترحيل بتّ `\r` في البايت 7 للكتلة التالية بلا تفرّع
+        while crlf != 0 { // المرحلة 2: القفز إلى نهايات الأسطر فقط بـ trailing_zeros و blsr
             let lf_pos = idx * 8 + crlf.trailing_zeros() as usize;
             crlf &= crlf - 1;
-            lines.push(&input[line_start..lf_pos - 1]);
+            lines.push(&input[line_start..lf_pos - 1]); // شريحة &[u8] صفرية النسخ دون \r\n
             line_start = lf_pos + 1;
         }
     }
@@ -90,6 +91,7 @@ fn main() {
     let hdrs = b"Host: example.com\r\nAccept: */*\r\n";
     let lines = scan_http_lines(hdrs);
     assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
+    println!("http_lines={}", lines.len());
 }
 ```
 
@@ -174,6 +176,8 @@ fn main() {
 ## 1. التصنيف المتجهي لـ 64 بايت بجدولَي Nibble (`_mm256_shuffle_epi8`)
 
 مقارنة 6 رموز هيكلية (`{ } [ ] : ,`) بـ 6 تعليمات `_mm256_cmpeq_epi8` و 5 عمليات `OR` تهدر منافذ التنفيذ. بدلًا من ذلك، تستخدم `simdjson` و `examples/level-08-performance/src/scanner.rs` نمط **جدولَي النصف-بايت (`Two-Nibble LUT`)** عبر تعليمة `vpshufb` (**`_mm256_shuffle_epi8`**) لتصنيف الرموز الستة معًا في خطوتَي بحث و `AND` واحد لكل متجه 32 بايت (متجهان = **64 بايت** -> قناع **`u64`** واحد).
+
+وفي Rust 2024 (`target_feature` 1.1)، تُكتب نوى `#[cfg(target_arch = "x86_64")]` + `#[target_feature(enable = "avx2")]` كدوال **`fn` آمنة** تستقبل **`&[u8; 64]`** وتستدعي بدائيات التحميل المعزولة في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) مع رمز قدرة صفري الحجم (`Avx2Token` / `Avx2PclmulToken` / `NeonToken`).
 
 ### تفكيك البايت إلى `lo` و `hi` وبراهين انعدام الإيجابيات الكاذبة
 
