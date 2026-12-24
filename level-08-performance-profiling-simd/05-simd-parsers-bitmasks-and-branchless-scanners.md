@@ -623,6 +623,78 @@ fn main() {
 | **3. التهريب + قناع النصوص + `Flat Tape`** | `compute_escaped_mask_u64` + `PCLMULQDQ`/`prefix_xor_u64` (`& !str_mask`) ثم `Vec<Token>` متجاور | معالجة `\"` و `\\"` عبر حدود 64 بايت وتجاهل الرموز داخل `"..."` بلا فروع، ومحلية كاش فائقة |
 | **4. صفر نسخ والمحاذاة (`&[u8]`)** | شرائح `&input[start..end]` + معالجة الذيل بقناع `valid` و `_mm256_loadu_si256` | صفر تخصيصات `String`، وسلامة كاملة للأطوال غير المحاذية لـ 8/32/64 بايت |
 
+---
+
+## 5. إعادة استخدام الشريط بصفر تخصيصات: كيف يكسر `SpanEntry<K>` فخّ `&mut Vec<Token<'a>>`؟
+
+إعادة استخدام `Vec<Token<'a>>` عبر إطارات مدخلات قصيرة العمر داخل حلقة **يفشل وقت الترجمة**؛ لأن `&mut Vec<T>` **ثابت التباين (`Invariant`)** في `T`، فيُقفل العمر `'a` على أول مخزن محلي.
+
+الحل الجذري هو فصل الشريط عن عمر المدخل عبر مدخلات إزاحات خالية من مدد الصلاحية **`SpanEntry<K> { kind, pos, len }`** مع دوال `*_into` تستدعي `out.clear()` وتُعيد بناء `&'a [u8]` عند الطلب بزمن `O(1)`.
+
+| البُعد | الشريط المستعار (`Vec<Token<'a>>`) | شريط الإزاحات الخالي من مدد الصلاحية (`SpanTape<K> = Vec<SpanEntry<K>>`) |
+| --- | --- | --- |
+| **حجم المدخل (64-بت)** | **32 بايت** (`kind` + `pos` + مؤشر عريض `&'a [u8]`) | **24 بايت** (`kind` + `pos: usize` + `len: usize`، بلا حدّ `4 GiB`) |
+| **إعادة الاستخدام عبر إطارات محلية** | **مرفوض وقت الترجمة** (ثبات تباين `&mut Vec<Token<'a>>`) | **مسموح بلا `unsafe`** عبر `out.clear()` مع الاحتفاظ بالسعة (`AllocDelta::ZERO`) |
+| **أثر قياس `criterion`** | يخلط زمن مخصّص الـ Heap مع إنتاجية SIMD في كل دورة | يقيس إنتاجية SIMD الخالصة بعد حجز الشريط مرة واحدة خارج `bencher.iter` |
+| **استرجاع `&'a [u8]`** | حقل `token.slice` مباشر | `span.slice(input)` و `span.to_token(input)` بزمن **`O(1)`** وصفر نسخ |
+
+### خطأ قريب (`Near-Miss`): فخّ ثبات التباين في `&mut Vec<Token<'a>>`
+
+```rust
+// ❌ [compile] `&mut Vec<Token<'a>>` ثابت التباين في `'a`: أول إطار محلي يُقيد عمر الشريط الخارجي فيرفضه المترجم
+struct Token<'a> { slice: &'a [u8] }
+
+fn scan_borrowed<'a>(input: &'a [u8], out: &mut Vec<Token<'a>>) {
+    out.clear();
+    out.push(Token { slice: input });
+}
+
+fn main() {
+    let mut tape: Vec<Token<'_>> = Vec::with_capacity(8);
+    for i in 0..3u8 {
+        let frame = [b'a' + i; 4]; // إطار قصير العمر يُسقَط في نهاية كل دورة
+        scan_borrowed(&frame, &mut tape); // E0597: `frame` does not live long enough
+    }
+}
+```
+
+**لماذا يفشل؟** لأن `tape` يحيا خارج الحلقة بينما `frame` يموت في نهايتها؛ وحتى لو نادت الدالة `out.clear()` قبل عودتها، لا يستطيع نظام الأنواع إثبات خلوّ `Vec<Token<'a>>` من مراجع متدلية لاحقًا بسبب ثبات تباين `&mut Vec<T>`.
+
+### الحل الجذري: `SpanEntry<K>` + دوال `*_into`
+
+```rust
+// ✅ شريط إزاحات خالٍ من مدد الصلاحية (`SpanEntry<K>`) يعيد استخدام نفس السعة عبر إطارات قصيرة العمر بصفر تخصيصات
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SpanEntry<K> { kind: K, pos: usize, len: usize }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind { Word }
+
+impl SpanEntry<Kind> {
+    fn slice<'a>(&self, input: &'a [u8]) -> &'a [u8] { &input[self.pos..self.pos + self.len] }
+}
+
+fn scan_into(input: &[u8], out: &mut Vec<SpanEntry<Kind>>) {
+    out.clear();
+    if !input.is_empty() { out.push(SpanEntry { kind: Kind::Word, pos: 0, len: input.len() }); }
+}
+
+fn main() {
+    let mut tape: Vec<SpanEntry<Kind>> = Vec::with_capacity(8);
+    let cap = tape.capacity();
+    for i in 0..3u8 {
+        let frame = [b'a' + i; 4];
+        scan_into(&frame, &mut tape);
+        assert_eq!(tape[0].slice(&frame), &frame[..]);
+    }
+    assert_eq!(tape.capacity(), cap); // نفس السعة بلا أي تخصيص جديد
+    println!("reused_cap={cap}");
+}
+```
+
+- **التطبيق المشترك والواجهات:** يوفّر [`lib.rs`](../examples/level-08-performance/src/lib.rs) النوع `SpanEntry<K>` و `SpanTape<K>`، وتكشف [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) (`scan_simd_into`) و [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (`scan_xml_simd_into`) و [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs) (`tokenize_simd_into`) واجهات إعادة الاستخدام.
+- **الإثبات التجريبي:** يُثبت [`scanner_zero_alloc.rs`](../examples/level-08-performance/tests/scanner_zero_alloc.rs) انعدام التخصيصات (`AllocDelta::ZERO`) عبر `CountingAllocator::assert_zero_allocs` مع بقاء الدوال المخصِّصة السابقة متوافقة تمامًا.
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوق كتل 64 بايت (`AVX2`) وقناع التهريب بلا تفرّع على المسح بايتًا تلو الآخر؟** على المدخلات الكبيرة، تُصنّف المرحلة الأولى 64 بايت دفعة واحدة عبر جدولَي Nibble و `movemask`، ثم تحلّ سلاسل الشرطات المائلة (`\`) الزوجية والفردية و `prefix_xor` بحسابات بتّية خالصة بلا أي تفرّع، ليقفز المعالج بـ `trailing_zeros()` مباشرةً إلى الرموز الهيكلية النشطة فقط.

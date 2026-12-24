@@ -1580,6 +1580,7 @@ name = "level-08-performance"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "rl-alloc-counter",
  "wide",
 ]
 

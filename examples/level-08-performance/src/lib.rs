@@ -8,6 +8,20 @@ pub(crate) mod simd_ops;
 pub mod simdxml;
 pub mod utf8;
 
+/// مدخل شريط مسطّح خالٍ من مدد الصلاحية (`Lifetime-Free Span Entry`) يختزن النوع والإزاحة والطول
+/// لإعادة استخدام نفس المتجه عبر مدخلات قصيرة العمر بصفر تخصيصات ودون فخّ ثبات التباين (`&mut Vec<Token<'a>>`).
+///
+/// حجمه 24 بايت على معماريات 64-بت عندما يكون `K` تعدادًا ببايت واحد، ولا يفرض حدّ 4 GiB لأنه يستخدم `usize`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpanEntry<K> {
+    pub kind: K,
+    pub pos: usize,
+    pub len: usize,
+}
+
+/// شريط إزاحات مسطّح خالٍ من مدد الصلاحية قابل لإعادة الاستخدام عبر `clear()` مع الاحتفاظ بالسعة المحجوزة.
+pub type SpanTape<K> = Vec<SpanEntry<K>>;
+
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;

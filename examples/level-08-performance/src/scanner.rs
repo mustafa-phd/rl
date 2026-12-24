@@ -25,6 +25,38 @@ pub struct Token<'a> {
 /// الشريط المسطّح (`Flat Tape`): مصفوفة متجاورة في الذاكرة بدل شجرة AST مبعثرة على الـ Heap.
 pub type Tape<'a> = Vec<Token<'a>>;
 
+/// مدخل شريط إزاحات خالٍ من مدد الصلاحية لرموز الماسح الهيكلي (24 بايت على 64-بت).
+pub type TokenSpan = crate::SpanEntry<TokenKind>;
+
+/// شريط إزاحات مسطّح قابل لإعادة الاستخدام عبر `clear()` دون أي تخصيص جديد على الكومة.
+pub type TokenSpanTape = crate::SpanTape<TokenKind>;
+
+impl TokenSpan {
+    /// استرجاع شريحة `&'a [u8]` صفرية النسخ بزمن `O(1)` من المدخل الأصلي.
+    #[inline]
+    pub fn slice<'a>(&self, input: &'a [u8]) -> &'a [u8] {
+        match self.kind {
+            TokenKind::String => &input[self.pos + 1..self.pos + 1 + self.len],
+            _ => &input[self.pos..self.pos + 1],
+        }
+    }
+
+    /// تحويل مدخل الإزاحة إلى [`Token`] يحمل الشريحة المستعارة من `input`.
+    #[inline]
+    pub fn to_token<'a>(&self, input: &'a [u8]) -> Token<'a> {
+        Token {
+            kind: self.kind,
+            pos: self.pos,
+            slice: self.slice(input),
+        }
+    }
+}
+
+#[inline]
+fn spans_to_tape<'a>(spans: &[TokenSpan], input: &'a [u8]) -> Tape<'a> {
+    spans.iter().map(|span| span.to_token(input)).collect()
+}
+
 /// توليد قناع 8-بت بحيث يكون البت `i` مضاءً (`1`) إذا كان البايت `i` في الكلمة `word` يساوي `target`.
 ///
 /// يعتمد على اختبار البايت الصفري بلا استلاف عبر البايتات (`borrow-free SWAR`) لمنع الإيجابيات الكاذبة
@@ -175,9 +207,9 @@ const STRUCT_KIND_LUT: [Option<TokenKind>; 256] = {
     lut
 };
 
-/// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
-pub fn scan_naive(input: &[u8]) -> Tape<'_> {
-    let mut tape = Vec::with_capacity(input.len() / 4);
+/// خط الأساس الساذج مع إعادة استخدام شريط إزاحات [`TokenSpanTape`] دون تخصيص جديد على الكومة.
+pub fn scan_naive_into(input: &[u8], out: &mut TokenSpanTape) {
+    out.clear();
     let mut in_string = false;
     let mut escaped = false;
     let mut open_quote = 0usize;
@@ -193,10 +225,10 @@ pub fn scan_naive(input: &[u8]) -> Tape<'_> {
                 continue;
             }
             if b == b'"' {
-                tape.push(Token {
+                out.push(TokenSpan {
                     kind: TokenKind::String,
                     pos: open_quote,
-                    slice: &input[open_quote + 1..pos],
+                    len: pos - (open_quote + 1),
                 });
                 in_string = false;
             }
@@ -208,15 +240,16 @@ pub fn scan_naive(input: &[u8]) -> Tape<'_> {
             continue;
         }
         if let Some(kind) = structural_kind(b) {
-            tape.push(Token {
-                kind,
-                pos,
-                slice: &input[pos..pos + 1],
-            });
+            out.push(TokenSpan { kind, pos, len: 1 });
         }
     }
+}
 
-    tape
+/// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
+pub fn scan_naive(input: &[u8]) -> Tape<'_> {
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_naive_into(input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
 /// حالة الترحيل بين كتل 8 بايت في ماسح SWAR.
@@ -224,13 +257,23 @@ struct SwarState<'a> {
     prev_escaped: u8,
     prev_in_string: u8,
     open_quote: Option<usize>,
-    tape: Tape<'a>,
+    out: &'a mut TokenSpanTape,
 }
 
 impl<'a> SwarState<'a> {
-    /// معالجة كتلة 8 بايت واحدة (أو ذيل مُقنَّع بـ `valid_mask`) وتحديث الشريط المسطّح.
     #[inline]
-    fn process_word(&mut self, word: u64, base: usize, valid_mask: u8, input: &'a [u8]) {
+    fn new(out: &'a mut TokenSpanTape) -> Self {
+        Self {
+            prev_escaped: 0,
+            prev_in_string: 0,
+            open_quote: None,
+            out,
+        }
+    }
+
+    /// معالجة كتلة 8 بايت واحدة (أو ذيل مُقنَّع بـ `valid_mask`) وتحديث شريط الإزاحات المسطّح.
+    #[inline]
+    fn process_word(&mut self, word: u64, base: usize, valid_mask: u8, input: &[u8]) {
         // المرحلة 1 (Stage 1): تصنيف 8 بايت دفعة واحدة إلى أقنعة بتّية بلا تفرّع
         let bs_mask = eq_mask_u64(word, b'\\') & valid_mask;
         let escaped = compute_escaped_mask(bs_mask, &mut self.prev_escaped);
@@ -260,33 +303,25 @@ impl<'a> SwarState<'a> {
             let byte = input[pos];
             if byte == b'"' {
                 if let Some(start) = self.open_quote.take() {
-                    self.tape.push(Token {
+                    self.out.push(TokenSpan {
                         kind: TokenKind::String,
                         pos: start,
-                        slice: &input[start + 1..pos],
+                        len: pos - (start + 1),
                     });
                 } else {
                     self.open_quote = Some(pos);
                 }
             } else if let Some(kind) = structural_kind(byte) {
-                self.tape.push(Token {
-                    kind,
-                    pos,
-                    slice: &input[pos..pos + 1],
-                });
+                self.out.push(TokenSpan { kind, pos, len: 1 });
             }
         }
     }
 }
 
-/// الماسح الهيكلي السريع بنمط **SWAR (`u64`)** مع قناع تهريب ونصوص بلا تفرّع وشريط `Tape` مسطّح صفري النسخ.
-pub fn scan_swar(input: &[u8]) -> Tape<'_> {
-    let mut state = SwarState {
-        prev_escaped: 0,
-        prev_in_string: 0,
-        open_quote: None,
-        tape: Vec::with_capacity(input.len() / 4),
-    };
+/// الماسح الهيكلي السريع بنمط **SWAR (`u64`)** مع إعادة استخدام شريط إزاحات [`TokenSpanTape`].
+pub fn scan_swar_into(input: &[u8], out: &mut TokenSpanTape) {
+    out.clear();
+    let mut state = SwarState::new(out);
 
     let (chunks, remainder) = input.as_chunks::<8>();
     for (idx, chunk) in chunks.iter().enumerate() {
@@ -305,8 +340,13 @@ pub fn scan_swar(input: &[u8]) -> Tape<'_> {
             input,
         );
     }
+}
 
-    state.tape
+/// الماسح الهيكلي السريع بنمط **SWAR (`u64`)** مع قناع تهريب ونصوص بلا تفرّع وشريط `Tape` مسطّح صفري النسخ.
+pub fn scan_swar(input: &[u8]) -> Tape<'_> {
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_swar_into(input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
 /// حالة الترحيل بين كتل 64 بايت في ماسح SIMD (AVX2 أو المسار المحمول).
@@ -314,21 +354,21 @@ struct BlockState64<'a> {
     prev_escaped: u64,
     prev_in_string: u64,
     open_quote: Option<usize>,
-    tape: Tape<'a>,
+    out: &'a mut TokenSpanTape,
 }
 
 impl<'a> BlockState64<'a> {
     #[inline]
-    fn with_capacity(cap: usize) -> Self {
+    fn new(out: &'a mut TokenSpanTape) -> Self {
         Self {
             prev_escaped: 0,
             prev_in_string: 0,
             open_quote: None,
-            tape: Vec::with_capacity(cap),
+            out,
         }
     }
 
-    /// المرحلة 1.5 (تهريب + قناع نصوص 64-بت) والمرحلة 2 (بناء الشريط المسطّح `Flat Tape`).
+    /// المرحلة 1.5 (تهريب + قناع نصوص 64-بت) والمرحلة 2 (بناء شريط الإزاحات المسطّح `TokenSpanTape`).
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn process_masks_with<F>(
@@ -338,7 +378,7 @@ impl<'a> BlockState64<'a> {
         struct_mask: u64,
         valid_mask: u64,
         base: usize,
-        input: &'a [u8],
+        input: &[u8],
         mut prefix_xor_fn: F,
     ) where
         F: FnMut(u64) -> u64,
@@ -361,20 +401,16 @@ impl<'a> BlockState64<'a> {
             let byte = input[pos];
             if byte == b'"' {
                 if let Some(start) = self.open_quote.take() {
-                    self.tape.push(Token {
+                    self.out.push(TokenSpan {
                         kind: TokenKind::String,
                         pos: start,
-                        slice: &input[start + 1..pos],
+                        len: pos - (start + 1),
                     });
                 } else {
                     self.open_quote = Some(pos);
                 }
             } else if let Some(kind) = STRUCT_KIND_LUT[byte as usize] {
-                self.tape.push(Token {
-                    kind,
-                    pos,
-                    slice: &input[pos..pos + 1],
-                });
+                self.out.push(TokenSpan { kind, pos, len: 1 });
             }
         }
     }
@@ -387,7 +423,7 @@ impl<'a> BlockState64<'a> {
         struct_mask: u64,
         valid_mask: u64,
         base: usize,
-        input: &'a [u8],
+        input: &[u8],
     ) {
         self.process_masks_with(
             bs_mask,
@@ -426,9 +462,10 @@ fn classify_block_64_portable(block: &[u8; 64]) -> (u64, u64, u64) {
     (bs_mask, quote_mask, struct_mask)
 }
 
-/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
-fn scan_simd_portable(input: &[u8]) -> Tape<'_> {
-    let mut state = BlockState64::with_capacity(input.len() / 4);
+/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) مع إعادة استخدام [`TokenSpanTape`].
+pub fn scan_simd_portable_into(input: &[u8], out: &mut TokenSpanTape) {
+    out.clear();
+    let mut state = BlockState64::new(out);
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
@@ -450,8 +487,14 @@ fn scan_simd_portable(input: &[u8]) -> Tape<'_> {
             input,
         );
     }
+}
 
-    state.tape
+/// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
+#[cfg(test)]
+fn scan_simd_portable(input: &[u8]) -> Tape<'_> {
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_simd_portable_into(input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
 /// الحلقة المشتركة للمرحلة 1 بـ **AVX2 (64 بايت لكل دورة عبر متجهي 32 بايت)** مع تخصص ثابت لدالة `prefix_xor`:
@@ -459,12 +502,12 @@ fn scan_simd_portable(input: &[u8]) -> Tape<'_> {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-fn scan_simd_avx2_with<F>(
+fn scan_simd_avx2_with_into<F>(
     _token: crate::simd_ops::Avx2Token,
     input: &[u8],
+    out: &mut TokenSpanTape,
     mut prefix_xor_fn: F,
-) -> Tape<'_>
-where
+) where
     F: FnMut(u64) -> u64,
 {
     use std::arch::x86_64::*;
@@ -521,7 +564,8 @@ where
         (bs_mask, quote_mask, struct_mask)
     }
 
-    let mut state = BlockState64::with_capacity(input.len() / 4);
+    out.clear();
+    let mut state = BlockState64::new(out);
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
@@ -555,22 +599,42 @@ where
             &mut prefix_xor_fn,
         );
     }
+}
 
-    state.tape
+/// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي داخل شريط معاد استخدامه.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn scan_simd_avx2_into(token: crate::simd_ops::Avx2Token, input: &[u8], out: &mut TokenSpanTape) {
+    scan_simd_avx2_with_into(token, input, out, prefix_xor_u64);
+}
+
+/// المرحلة 1 بـ **AVX2 + PCLMULQDQ (`_mm_clmulepi64_si128`)** داخل شريط معاد استخدامه.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,pclmulqdq")]
+fn scan_simd_avx2_pclmul_into(
+    token: crate::simd_ops::Avx2PclmulToken,
+    input: &[u8],
+    out: &mut TokenSpanTape,
+) {
+    scan_simd_avx2_with_into(token.avx2(), input, out, |mask| token.prefix_xor_u64(mask));
 }
 
 /// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 fn scan_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> Tape<'_> {
-    scan_simd_avx2_with(token, input, prefix_xor_u64)
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_simd_avx2_into(token, input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
 /// المرحلة 1 بـ **AVX2 + PCLMULQDQ (`_mm_clmulepi64_si128`)** مع تضمين مباشر لـ `prefix_xor_u64_pclmul` داخل الحلقة.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,pclmulqdq")]
 fn scan_simd_avx2_pclmul(token: crate::simd_ops::Avx2PclmulToken, input: &[u8]) -> Tape<'_> {
-    scan_simd_avx2_with(token.avx2(), input, |mask| token.prefix_xor_u64(mask))
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_simd_avx2_pclmul_into(token, input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
 /// الحلقة المشتركة للمرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)** مع تخصص ثابت لدالة `prefix_xor`:
@@ -578,12 +642,12 @@ fn scan_simd_avx2_pclmul(token: crate::simd_ops::Avx2PclmulToken, input: &[u8]) 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 #[inline]
-fn scan_simd_neon_with<F>(
+fn scan_simd_neon_with_into<F>(
     _token: crate::simd_ops::NeonToken,
     input: &[u8],
+    out: &mut TokenSpanTape,
     mut prefix_xor_fn: F,
-) -> Tape<'_>
-where
+) where
     F: FnMut(u64) -> u64,
 {
     use std::arch::aarch64::*;
@@ -643,7 +707,8 @@ where
         (bs_mask, quote_mask, struct_mask)
     }
 
-    let mut state = BlockState64::with_capacity(input.len() / 4);
+    out.clear();
+    let mut state = BlockState64::new(out);
     let (chunks, remainder) = input.as_chunks::<64>();
 
     for (idx, chunk) in chunks.iter().enumerate() {
@@ -676,50 +741,82 @@ where
             &mut prefix_xor_fn,
         );
     }
+}
 
-    state.tape
+/// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي داخل شريط معاد استخدامه.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+fn scan_simd_neon_into(token: crate::simd_ops::NeonToken, input: &[u8], out: &mut TokenSpanTape) {
+    scan_simd_neon_with_into(token, input, out, prefix_xor_u64);
+}
+
+/// المرحلة 1 بـ **ARM64 NEON + PMULL (`vmull_p64`)** داخل شريط معاد استخدامه.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,aes")]
+fn scan_simd_neon_pmull_into(
+    token: crate::simd_ops::NeonPmullToken,
+    input: &[u8],
+    out: &mut TokenSpanTape,
+) {
+    scan_simd_neon_with_into(token.neon(), input, out, |mask| token.prefix_xor_u64(mask));
 }
 
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon")]
 fn scan_simd_neon(token: crate::simd_ops::NeonToken, input: &[u8]) -> Tape<'_> {
-    scan_simd_neon_with(token, input, prefix_xor_u64)
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_simd_neon_into(token, input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
 /// المرحلة 1 بـ **ARM64 NEON + PMULL (`vmull_p64`)** مع تضمين مباشر لـ `prefix_xor_u64_pmull` داخل الحلقة.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon,aes")]
 fn scan_simd_neon_pmull(token: crate::simd_ops::NeonPmullToken, input: &[u8]) -> Tape<'_> {
-    scan_simd_neon_with(token.neon(), input, |mask| token.prefix_xor_u64(mask))
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_simd_neon_pmull_into(token, input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
-/// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2 / PCLMULQDQ** (`x86_64`)
-/// أو **NEON / PMULL** (`aarch64`) ومسار احتياطي محمول آمن.
-pub fn scan_simd(input: &[u8]) -> Tape<'_> {
+/// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع إعادة استخدام شريط إزاحات [`TokenSpanTape`]
+/// وتوجيه تلقائي وقت التشغيل إلى **AVX2 / PCLMULQDQ** (`x86_64`) أو **NEON / PMULL** (`aarch64`).
+pub fn scan_simd_into(input: &[u8], out: &mut TokenSpanTape) {
     #[cfg(target_arch = "x86_64")]
     {
         if let Some(token) = crate::simd_ops::Avx2PclmulToken::summon() {
             // SAFETY: `token: Avx2PclmulToken` يثبت التحقق وقت التشغيل من دعم `avx2` و `pclmulqdq`.
-            return unsafe { scan_simd_avx2_pclmul(token, input) };
+            unsafe { scan_simd_avx2_pclmul_into(token, input, out) };
+            return;
         }
         if let Some(token) = crate::simd_ops::Avx2Token::summon() {
             // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
-            return unsafe { scan_simd_avx2(token, input) };
+            unsafe { scan_simd_avx2_into(token, input, out) };
+            return;
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         if let Some(token) = crate::simd_ops::NeonPmullToken::summon() {
             // SAFETY: `token: NeonPmullToken` يثبت التحقق وقت التشغيل من دعم `neon` و `aes` و `pmull`.
-            return unsafe { scan_simd_neon_pmull(token, input) };
+            unsafe { scan_simd_neon_pmull_into(token, input, out) };
+            return;
         }
         if let Some(token) = crate::simd_ops::NeonToken::summon() {
             // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
-            return unsafe { scan_simd_neon(token, input) };
+            unsafe { scan_simd_neon_into(token, input, out) };
+            return;
         }
     }
-    scan_simd_portable(input)
+    scan_simd_portable_into(input, out);
+}
+
+/// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2 / PCLMULQDQ** (`x86_64`)
+/// أو **NEON / PMULL** (`aarch64`) ومسار احتياطي محمول آمن.
+pub fn scan_simd(input: &[u8]) -> Tape<'_> {
+    let mut spans = TokenSpanTape::with_capacity(input.len() / 4);
+    scan_simd_into(input, &mut spans);
+    spans_to_tape(&spans, input)
 }
 
 /// توليد حمولة JSON حتمية للاختبارات وقياسات الأداء (`criterion`).
@@ -1079,10 +1176,40 @@ mod tests {
     fn stage2_defense_in_depth_ignores_non_structural_bytes() {
         // التحقق أن المرحلة 2 ترفض أي بت هيكلي كاذب يشير إلى بايت غير هيكلي (مثل `'-'`)
         let input = br"[1,-2]";
-        let mut state = BlockState64::with_capacity(8);
+        let mut spans = TokenSpanTape::with_capacity(8);
+        let mut state = BlockState64::new(&mut spans);
         let bogus_struct_mask = (1u64 << 0) | (1u64 << 2) | (1u64 << 3) | (1u64 << 5);
         state.process_masks(0, 0, bogus_struct_mask, (1u64 << input.len()) - 1, 0, input);
-        assert_eq!(state.tape, scan_naive(input));
+        assert_eq!(spans_to_tape(&spans, input), scan_naive(input));
+    }
+
+    #[test]
+    fn span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<TokenSpan>(), 24);
+
+        let payload = sample_json_payload(16);
+        let expected = scan_naive(&payload);
+
+        let mut spans = TokenSpanTape::with_capacity(expected.len() + 16);
+        let initial_cap = spans.capacity();
+
+        for scan_fn in [
+            scan_naive_into,
+            scan_swar_into,
+            scan_simd_portable_into,
+            scan_simd_into,
+        ] {
+            scan_fn(&payload, &mut spans);
+            let reconstructed: Tape<'_> = spans.iter().map(|s| s.to_token(&payload)).collect();
+            assert_eq!(reconstructed, expected);
+            assert_eq!(spans.capacity(), initial_cap);
+        }
+
+        // مسح مدخل فارغ يجب أن يفرّغ الشريط دون فقدان السعة المحجوزة
+        scan_simd_into(b"", &mut spans);
+        assert!(spans.is_empty());
+        assert_eq!(spans.capacity(), initial_cap);
     }
 
     #[test]
