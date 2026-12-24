@@ -2,29 +2,20 @@
 //!
 //! المهمة: في Rust 2024 لم يعد جسم الدالة غير الآمنة يفتح نطاقًا غير آمن ضمنيًا،
 //! بل يجب عزل العمليات المتطايرة صراحةً مع تعليق `// SAFETY:` واضح.
-//! أصلح الدالتين أدناه مع الإبقاء على كونهما `unsafe fn` وتنفيذهما عبر `read_volatile`/`write_volatile`.
+//! أصلح الدالتين أدناه مع الإبقاء على كونهما `pub unsafe fn` وتنفيذهما عبر `core::ptr::read_volatile`/`core::ptr::write_volatile`.
+
+#![crate_type = "lib"]
 
 use core::ptr;
 
 /// # Safety
 /// يجب أن يكون `addr` مؤشرًا صالحًا ومحاذى للقراءة المتطايرة لـ `u32`.
-unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
     ptr::read_volatile(addr)
 }
 
 /// # Safety
 /// يجب أن يكون `addr` مؤشرًا صالحًا ومحاذى وحصريًا للكتابة المتطايرة لـ `u32`.
-unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     ptr::write_volatile(addr, val);
-}
-
-fn main() {
-    let mut reg: u32 = 0x0000_0001;
-    let ptr: *mut u32 = &raw mut reg;
-    // SAFETY: `ptr` يشير إلى متغير محلي مهيّأ ومحاذى وحصري طوال هذا النطاق.
-    unsafe {
-        let before = mmio_read_u32(ptr);
-        mmio_write_u32(ptr, before | (1 << 2));
-        assert_eq!(mmio_read_u32(ptr), 0b101);
-    }
 }
