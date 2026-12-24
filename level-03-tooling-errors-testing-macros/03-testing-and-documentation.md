@@ -197,7 +197,7 @@ cargo test --test billing_test  # يشغّل ملف التكامل tests/billing
 > cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib
 > ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `can_admit_request` فوق سمة `QuotaMeter` واختبرها حتميًا عبر `StubMeter` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `can_admit_request` فوق سمة `QuotaMeter` واختبرها حتميًا عبر `StubMeter` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs)، ثم اختبر قوة مجموعة اختباراتك ضد الطفرات المعيبة في [`mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -270,6 +270,37 @@ fn property_percent_within_bounds_and_monotonic() {
 ```
 
 عندما تحتاج تغطية أعمق، انتقل إلى الاختبار العشوائي الموجَّه بالتغطية (`cargo-fuzz`/`AFL++`) في [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، وإلى `proptest` المتقدم والتحقق الصوري (`Kani`/`Verus`/`Creusot`) في [الدرس 12.1](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) و[المستوى 12](../level-12-formal-verification-and-capstone/README.md).
+
+## اختبار الطفرات وحقن الأعطال (`Mutation Testing & Fault Injection`)
+
+نجاح جميع اختباراتك وتغطية 100% من الأسطر لا يعني بالضرورة أن اختباراتك **تكشف الأخطاء الفعلية**! قد يمرّ الاختبار بالمسار السعيد فقط، فيغفل عن خطأ حدّي بمقدار واحد (`>=` بدل `>`) أو عن دالة تبتلع خطأ تنسيق بصمت بدل إرجاع `Err`.
+
+**الفكرة الأساسية لاختبار الطفرات (`Mutation Testing`):** بدل الاكتفاء بفحص الكود السليم، تحقن عمدًا تعديلًا معيبًا صغيرًا في الكود يُسمّى **طفرة (`Mutant`)** — مثل قلب `>=` إلى `>` أو استبدال `Err` بقيمة افتراضية — ثم تعيد تشغيل مجموعة اختباراتك:
+- إذا فشل اختبار واحد على الأقل أمام الطفرة فقد **قُتلت الطفرة (`Killed`)** وأثبت الاختبار فعاليته.
+- أما إذا نجحت جميع الاختبارات رغم وجود العطل فقد **نجت الطفرة (`Survived`)**، وهو إنذار مباشر بوجود ثغرة في تأكيداتك (`assert!`/`assert_eq!`).
+
+تأمّل كيف ينجو خطأ حدّي (`>` بدل `>=`) أمام اختبار سطحي، بينما يقتله اختبار القيمة الحدّية فورًا:
+
+```rust
+fn is_unprivileged_port(port: u16) -> bool {
+    port >= 1024
+}
+
+// طفرة معيبة (off-by-one): استبدال `>=` بـ `>` يرفض المنفذ 1024 نفسه خطأً
+fn mutant_port(port: u16) -> bool {
+    port > 1024
+}
+
+// اختبار سطحي يفحص 8080 فقط -> تنجو الطفرة!
+assert!(is_unprivileged_port(8080));
+assert!(mutant_port(8080));
+
+// اختبار القيمة الحدّية الدقيقة (1024) -> ينجح على السليم ويكشف الطفرة فورًا
+assert!(is_unprivileged_port(1024));
+assert!(!mutant_port(1024));
+```
+
+> **مختبر اختبار الطفرات (`Starter Lab`):** افتح [`mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs) ونفّذ **`verify_record_parser`** لتنجح على التنفيذ المرجعي وتقتل الطفرات الأربع في **`MUTANT_PARSERS`** عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

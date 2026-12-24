@@ -370,13 +370,15 @@ pub fn route_table(input: TokenStream) -> TokenStream {
 | **`panic!("bad path")`** | على اسم الماكرو نفسه فقط مع رسالة «proc-macro panicked» | سيئ جدًا؛ يخفي أي حقل أو رمز بالضبط سبب الخطأ |
 | **`syn::Error::new_spanned(&node, "...") .to_compile_error()`** | **تحت الرمز المخالف بدقة** (`&entry.path` أو `&tag`) مع رسالة عربية/إنجليزية واضحة | معيار الإنتاج (مثل `serde` و `clap` و `thiserror`)؛ يُولّد `compile_error!(...)` محفوظ الموضع (`Span`) |
 
-### 5. تنقيح الماكروز واختبارات فشل الترجمة (`cargo expand` و `trybuild`)
+### 5. تنقيح الماكروز، اختبارات فشل الترجمة، وبناء `proc-macro` بصفر تبعيات
 
 - **رؤية الكود المُولَّد بـ `cargo expand`:** قبل مطاردة خطأ غامض في ماكرو، ثبّت `cargo-expand` (`cargo install cargo-expand`) وشغّله لعرض كود Rust النهائي بعد توسعة جميع الماكروز:
   ```bash
   cargo expand --manifest-path examples/Cargo.toml -p level-03-derive --test derive_type_name
   ```
-- **اختبارات فشل الترجمة المرجعية بـ `trybuild`:** للتأكد من أن تشخيصات `syn::Error::new_spanned` ترفض المدخلات غير الصالحة وتُصدر رسالة الخطأ والموضع الدقيقين في كل تحديث، أضف `trybuild` تحت `[dev-dependencies]` واكتب اختبار UI يتحقق من ملفات `.stderr` الذهبية (كما في [`tests/ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)):
+- **التحقق من تشخيصات الأخطاء (`trybuild` و `compile_fail`):** للتأكد من أن الماكرو يرفض المدخلات غير الصالحة برسالة خطأ دقيقة، لديك أداتان متكاملتان:
+  - **توثيق `compile_fail` المدمج في `rustdoc`:** بصفر تبعيات خارجية، يمكنك وضع مثال غير صالح داخل تعليق توثيق مع وسم `compile_fail` كي يتحقق `cargo test --doc` من أن `compile_error!` يوقف الترجمة فعلًا.
+  - **اختبارات UI الذهبية بـ `trybuild`:** عندما تريد تثبيت نص الخطأ وموضعه الدقيق عبر ملفات `.stderr` مرجعية، أضف `trybuild` تحت `[dev-dependencies]` (كما في [`tests/ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)):
   ```rust
   // [خارجي: يتطلب trybuild تحت dev-dependencies وملفات tests/ui/*.rs + *.stderr]
   #[test]
@@ -392,13 +394,16 @@ pub fn route_table(input: TokenStream) -> TokenStream {
   }
   ```
   عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` المرجعية عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
+- **بناء `proc-macro` بصفر تبعيات خارجية (`proc_macro::TokenStream` و `TokenTree`):** مكتبتا `syn` و`quote` تزيدان زمن الترجمة؛ أما في الماكروز المركّزة فيكفي التكرار على عناصر **`proc_macro::TokenTree`** الأربع (`Ident`، `Punct`، `Literal`، و`Group` مع `Delimiter::Brace`/`Parenthesis`) وإصدار **`::core::compile_error!(...)`** عند أي بنية غير مدعومة (`enum`/`union` أو وسم فارغ).
 
-> **تطبيق عملي قابل للتشغيل:** افحص حزمة `proc-macro = true` الكاملة (`#[derive(TypeName)]`، `#[audit_call]`، و `route_table!`) مع `syn::Error::new_spanned` و`trybuild` في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) و[`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs) و[`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs):
+**مختبر بداية عملي (`Starter Lab` — ابدأ به قبل المرجع):**
+- نفّذ الماكروز الإجرائية في [`ex-03-proc-macro/src/lib.rs`](../exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs): أكمل **`#[derive(AuditFields)]`** لاستخراج أسماء الحقول وعددها، و **`#[trace_tag]`** للتحقق من الوسم النصي وتوليد الدالة المرافقة.
+- أكمل الماكرو التصريحي `sum_squared!` وملتهم الرموز `header_rules!` في [`ex-03-errors-and-macros/src/lib.rs`](../exercises/ex-03-errors-and-macros/src/lib.rs)، ثم شغّل `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+
+> **مرجع مقارنة بعد الحل:** بعد إتمام مختبر البداية، قارن حلّك بحزمة `proc-macro = true` المبنية بـ `syn`/`quote` و`trybuild` (`#[derive(TypeName)]`، `#[audit_call]`، و `route_table!`) في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) و[`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs) و[`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
-
-> **مختبر بداية عملي (`Starter Lab`):** طبّق الماكرو التصريحي `sum_squared!` وملتهم الرموز `header_rules!` وتدريبات نظافة الماكروز في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
 ### خطأ قريب (Near-Miss)
 

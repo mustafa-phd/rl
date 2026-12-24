@@ -2,7 +2,7 @@
 
 مترجم Rust يمرّر لمحسّن LLVM ضمانًا صارمًا (**`noalias`**): كل مرجع `&mut T` **فريد وحصري** لا يشير إليه أي مؤشر نشط آخر، وكل `&T` **ثابت لا يتغيّر** ما لم يكن داخل **`UnsafeCell<T>`** — وخرق هذا العقد عبر المؤشرات الخام هو **UB فوري** حتى في خيط واحد!
 
-**خريطة الدرس:** نبدأ بقواعد `Stacked`/`Tree Borrows` الثلاث لتأسيس النموذج الذهني للترادف (`noalias`)، ثم نبني تدريجيًا من سالب المطلق التعديل الداخلي بـ `UnsafeCell` واشتقاق المؤشّرات بحفظ `Provenance` حتى المثال العملي الجامع، ثم ننتقل إلى `Strict Provenance` وتتبع مكدّس الاستعارة مع **Miri** و`PhantomPinned`/`UnsafePinned`.
+**خريطة الدرس:** نبدأ بقواعد `Stacked`/`Tree Borrows` الثلاث لتأسيس النموذج الذهني للترادف (`noalias`)، ثم نبني تدريجيًا التعديل الداخلي بـ `UnsafeCell` واشتقاق المؤشّرات بحفظ `Provenance` حتى المثال العملي الجامع، ثم ننتقل إلى `Strict Provenance` وتتبع مكدّس الاستعارة مع **Miri** و`PhantomPinned`/`UnsafePinned`.
 
 ## نموذج Stacked Borrows / Tree Borrows في 3 قواعد
 
@@ -12,9 +12,9 @@
 | --- | --- | --- |
 | **1. لا تكتب عبر `&T` (خارج `UnsafeCell`)** | تحويل `&x as *const T as *mut T` والكتابة فيه = **UB فوري** | غلّف القيمة بـ `UnsafeCell<T>` (أو استخدم `&mut T`) |
 | **2. لا تُنشئ `&mut T` متداخلين** | وجود مرجعين `&mut` لنفس الذاكرة في نفس اللحظة = **UB فوري تحت Stacked Borrows حتى بدون كتابة** (وتحت Tree Borrows يبقى المرجع الجديد `Reserved` حتى أول كتابة ثم يصبح أي تداخل UB — لذا يظل محظورًا تمامًا) | استخدم مؤشرات خام `*mut T` عند التداخل، أو قسّم النطاقات بـ `split_at_mut` |
-| **3. حافظ على Provenance** | تحويل مؤشر لعدد صحيح `usize` ثم إعادته (`as usize as *const T`) أو الخروج عن حدود `&arr[0]` للوصول لـ `arr[1]` | اشتق من أصل يملك كامل النطاق (`arr.as_mut_ptr()` أو `addr_of_mut!` أو `&raw const`/`&raw mut` — [7.6](06-rust-2024-edition-features.md))، واستخدم واجهات **Strict Provenance** (`addr` / `with_addr` / `map_addr`) لتعديل العنوان دون فقدان الـ Provenance |
+| **3. حافظ على Provenance** | تحويل مؤشر لعدد صحيح `usize` ثم إعادته (`as usize as *const T`) أو الخروج عن حدود `&arr[0]` للوصول لـ `arr[1]` | اشتق من أصل يملك كامل النطاق (`arr.as_mut_ptr()` أو عاملي `&raw const`/`&raw mut` — [7.6](06-rust-2024-edition-features.md))، واستخدم واجهات **Strict Provenance** (`addr` / `with_addr` / `map_addr`) لتعديل العنوان دون فقدان الـ Provenance |
 
-## البناء المتدرّج من سالب المطلق: `UnsafeCell` واشتقاق المؤشّر بحفظ `Provenance`
+## البناء المتدرّج: `UnsafeCell` واشتقاق المؤشّر بحفظ `Provenance`
 
 بعد فهم القواعد الثلاث، نبني اللبنتين الأساسيتين كلًّا منهما بأصغر مثال ممكن قبل الجمع بينهما.
 
@@ -525,7 +525,7 @@ println!("tag={tag}, len={val}");
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`tag=1, len=200`** بأمان تام وتحت Miri!
-لأن `&raw mut h.len` (أو `addr_of_mut!(h.len)`) و `&raw const h.len` يُنشئان مؤشرين خام `*mut u32` و `*const u32` **مباشرةً دون إنشاء مرجع وسيط `&mut u32` أو `&u32`** (الذي كان سيُحدث UB فورًا بسبب خرق محاذاة `u32` داخل `#[repr(packed)]`)، ثم تؤدي `write_unaligned` و `std::ptr::read_unaligned` الكتابة والقراءة بأمان دون افتراض محاذاة، كما أن نسخ `h.tag` يتفادى استعارة الحقل المضغوط.
+لأن `&raw mut h.len` و `&raw const h.len` يُنشئان مؤشرين خام `*mut u32` و `*const u32` **مباشرةً دون إنشاء مرجع وسيط `&mut u32` أو `&u32`** (الذي كان سيُحدث UB فورًا بسبب خرق محاذاة `u32` داخل `#[repr(packed)]`)، ثم تؤدي `write_unaligned` و `std::ptr::read_unaligned` الكتابة والقراءة بأمان دون افتراض محاذاة، كما أن نسخ `h.tag` يتفادى استعارة الحقل المضغوط.
 
 </details>
 
@@ -569,6 +569,6 @@ println!("a={}, b={}", p.a, p.b);
 
 - يصدر `rustc` ضمان **`noalias`** لـ `&mut T` متى كان **`T: Unpin`** (ويُعطّله لـ `!Unpin` كحلّ مؤقت ريثما يفصل **`UnsafePinned<T>`** بينهما)، ولـ `&T` فقط عندما يكون **`T: Freeze`** (خارج `UnsafeCell`)؛ وتجنّب إنشاء `&mut` متداخلين أبدًا (فهو UB فوري تحت Stacked Borrows حتى بدون كتابة، وينقلب إلى UB تحت Tree Borrows فور أول كتابة تنقل المرجع من `Reserved` إلى `Active`).
 - **`UnsafeCell<T>`** هو البوابة الوحيدة السليمة لإسقاط `Freeze` والتعديل عبر `&T`، ويسلب `Sync` تلقائيًا لحمايتك.
-- حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم `addr_of_mut!` أو `&raw const`/`&raw mut` ([7.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
+- حافظ على Provenance باستخدام واجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`) وتجنّب `as usize as *const T`، واستخدم عاملي `&raw const`/`&raw mut` ([7.6](06-rust-2024-edition-features.md)) لتجنب إنشاء مراجع وسيطة غير صالحة.
 
 **المصادر:** [The Rustonomicon (Aliasing)](https://doc.rust-lang.org/nomicon/)، [`std::ptr` Strict Provenance Docs](https://doc.rust-lang.org/std/ptr/index.html#strict-provenance)، [Rust for Rustaceans (Ch. 9)](https://rust-for-rustaceans.com/)، [Stacked Borrows](https://plv.mpi-sws.org/rustbelt/stacked-borrows/) / [Tree Borrows](https://perso.crans.org/vanille/treebor/) | **السابق:** [7.1 المؤشرات الخام وثوابت السلامة](01-raw-pointers-and-soundness.md) | **التالي:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md) | **الدليل:** [دليل المستوى](./README.md)
