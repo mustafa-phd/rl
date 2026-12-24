@@ -1071,10 +1071,9 @@ mod tests {
     }
 
     fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
-
         match file_name {
             "01_private_witness_constructor.rs" => {
+                let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
                 if !parsed.contains_ident("NonZeroRate") {
                     return Err(
                         "انتهاك بنية التدريب: يجب الإبقاء على `NonZeroRate` في التدريب 01."
@@ -1113,112 +1112,122 @@ mod tests {
                 }
             }
             "02_sealed_typestate_transition.rs" => {
-                if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
-                    return Err(
-                        "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_pub_sealed_unit_struct("Staged")
-                    || !parsed.has_pub_sealed_unit_struct("Approved")
-                    || !parsed.has_pub_sealed_unit_struct("Released")
-                {
-                    return Err(
-                        "انتهاك ثابت الإغلاق: يجب الإبقاء على الهياكل المختومة `Staged(())` و`Approved(())` و`Released(())`."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_trait_with_supertrait("DeployStage", "sealed::Sealed") {
-                    return Err(
-                        "انتهاك السمة المختومة: يجب الإبقاء على `pub trait DeployStage: sealed::Sealed`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
-                if !main_body.contains_call("stage")
-                    || !main_body.contains_call("approve")
-                    || !main_body.contains_call("promote")
-                    || !main_compact.contains(".summary()")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك الانتقال الخطّي في `main`: يجب تنفيذ التسلسل `stage -> approve -> promote` والتحقق من `summary()` بـ `assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("02_sealed_typestate_transition.rs")
+                    .sealed_typestate(
+                        &["Staged", "Approved", "Released"],
+                        Some(("DeployStage", "sealed::Sealed")),
+                        "ReleasePipeline",
+                        &["service", "version", "_stage"],
+                        true,
+                    )
+                    .custom(|parsed, _| {
+                        if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
+                            return Err(
+                                "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 02."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("02_sealed_typestate_transition.rs", "main")?;
+                        let main_compact = main_body.body_compact();
+                        if !main_body.contains_call("stage")
+                            || !main_body.contains_call("approve")
+                            || !main_body.contains_call("promote")
+                            || !main_compact.contains(".summary()")
+                            || !main_body.contains_macro_call("assert_eq")
+                        {
+                            return Err(
+                                "انتهاك الانتقال الخطّي في `main`: يجب تنفيذ التسلسل `stage -> approve -> promote` والتحقق من `summary()` بـ `assert_eq!`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
+                    .verify(raw_src)?;
             }
             "03_const_generic_bounds_token.rs" => {
-                if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
-                    return Err(
-                        "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 03."
-                            .to_string(),
-                    );
-                }
-                let write_body = parsed.unique_fn_body(file_name, "write_lane")?;
-                if !write_body.sig_contains_ident("FrameCursor")
-                    || !write_body.sig_contains_ident("WIDTH")
-                {
-                    return Err(
-                        "انتهاك توقيع `write_lane`: يجب الإبقاء على المعامل العام الثابت `WIDTH` والنوع `FrameCursor<WIDTH>`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                let main_compact = main_body.body_compact();
-                if !main_body.contains_call("write_lane")
-                    || main_compact.matches("::at(").count() < 2
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك حراسة الحدود في `main`: يجب إنشاء مؤشر عبر `FrameCursor::at` والتحقق من رفض الإزاحة الخارجة واستدعاء `write_lane` مع `assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("03_const_generic_bounds_token.rs")
+                    .require_all_fields_private("FrameCursor", &["offset"])
+                    .require_encapsulated_in_mod("FrameCursor")
+                    .custom(|parsed, _| {
+                        if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
+                            return Err(
+                                "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 03."
+                                    .to_string(),
+                            );
+                        }
+                        let write_body = parsed
+                            .unique_fn_body("03_const_generic_bounds_token.rs", "write_lane")?;
+                        if !write_body.sig_contains_ident("FrameCursor")
+                            || !write_body.sig_contains_ident("WIDTH")
+                        {
+                            return Err(
+                                "انتهاك توقيع `write_lane`: يجب الإبقاء على المعامل العام الثابت `WIDTH` والنوع `FrameCursor<WIDTH>`."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("03_const_generic_bounds_token.rs", "main")?;
+                        let main_compact = main_body.body_compact();
+                        if !main_body.contains_call("write_lane")
+                            || main_compact.matches("::at(").count() < 2
+                            || !main_body.contains_macro_call("assert_eq")
+                        {
+                            return Err(
+                                "انتهاك حراسة الحدود في `main`: يجب إنشاء مؤشر عبر `FrameCursor::at` والتحقق من رفض الإزاحة الخارجة واستدعاء `write_lane` مع `assert_eq!`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
+                    .verify(raw_src)?;
             }
             "04_zero_sized_proof_token_linear.rs" => {
-                if !parsed.has_pub_sealed_unit_struct("WritePermit") {
-                    return Err(
-                        "انتهاك رمز القدرة المختوم: يجب الإبقاء على `pub struct WritePermit(());` في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                if parsed.contains_ident("derive")
-                    || parsed.contains_ident("Copy")
-                    || parsed.contains_ident("Clone")
-                {
-                    return Err(
-                        "انتهاك خطّية رمز الإثبات: يُمنع إضافة `Copy` أو `Clone` إلى `WritePermit` في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                let Some(append_body) = parsed.method_body("AuditLog", "append_entry") else {
-                    return Err(
-                        "انتهاك بنية السجل: يجب الإبقاء على `AuditLog::append_entry` في التدريب 04."
-                            .to_string(),
-                    );
-                };
-                if !append_body.param_is_owned_type("WritePermit")
-                    || append_body.has_reference_param_to("WritePermit")
-                {
-                    return Err(
-                        "انتهاك استهلاك الإذن: يجب أن يستهلك `append_entry` المعامل `WritePermit` بالقيمة لا بالمرجع (`&WritePermit` أو `&mut WritePermit`)."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if main_body.count_calls("issue_permit") < 2
-                    || main_body.count_calls("append_entry") < 2
-                    || !main_body.body_compact().contains("size_of")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك أحادية الاستخدام في `main`: يجب استصدار إذن مستقل عبر `issue_permit` لكل استدعاء `append_entry` مع التحقق من `size_of` و`assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("04_zero_sized_proof_token_linear.rs")
+                    .require_encapsulated_in_mod("WritePermit")
+                    .forbid_trait_on_type("WritePermit", "Copy")
+                    .forbid_trait_on_type("WritePermit", "Clone")
+                    .custom(|parsed, _| {
+                        if !parsed.has_pub_sealed_unit_struct("WritePermit") {
+                            return Err(
+                                "انتهاك رمز القدرة المختوم: يجب الإبقاء على `pub struct WritePermit(());` في التدريب 04."
+                                    .to_string(),
+                            );
+                        }
+                        let Some(append_body) = parsed.method_body("AuditLog", "append_entry")
+                        else {
+                            return Err(
+                                "انتهاك بنية السجل: يجب الإبقاء على `AuditLog::append_entry` في التدريب 04."
+                                    .to_string(),
+                            );
+                        };
+                        if !append_body.param_is_owned_type("WritePermit")
+                            || append_body.has_reference_param_to("WritePermit")
+                        {
+                            return Err(
+                                "انتهاك استهلاك الإذن: يجب أن يستهلك `append_entry` المعامل `WritePermit` بالقيمة لا بالمرجع (`&WritePermit` أو `&mut WritePermit`)."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body = parsed
+                            .unique_fn_body("04_zero_sized_proof_token_linear.rs", "main")?;
+                        if main_body.count_calls("issue_permit") < 2
+                            || main_body.count_calls("append_entry") < 2
+                            || !main_body.body_compact().contains("size_of")
+                            || !main_body.contains_macro_call("assert_eq")
+                        {
+                            return Err(
+                                "انتهاك أحادية الاستخدام في `main`: يجب استصدار إذن مستقل عبر `issue_permit` لكل استدعاء `append_entry` مع التحقق من `size_of` و`assert_eq!`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
+                    .verify(raw_src)?;
             }
-            _ => {}
+            _ => {
+                let _ = ex_guard_kit::ParsedSource::parse(raw_src)?;
+            }
         }
 
         Ok(())
@@ -1238,6 +1247,56 @@ mod tests {
             );
         }
 
+        let drill02_valid = concat!(
+            "#![forbid(unsafe_code)]\n",
+            "mod deploy {\n",
+            "    use core::marker::PhantomData;\n",
+            "    mod sealed { pub trait Sealed {} }\n",
+            "    pub trait DeployStage: sealed::Sealed {}\n",
+            "    pub struct Staged(());\n",
+            "    pub struct Approved(());\n",
+            "    pub struct Released(());\n",
+            "    impl sealed::Sealed for Staged {}\n",
+            "    impl sealed::Sealed for Approved {}\n",
+            "    impl sealed::Sealed for Released {}\n",
+            "    impl DeployStage for Staged {}\n",
+            "    impl DeployStage for Approved {}\n",
+            "    impl DeployStage for Released {}\n",
+            "    pub struct ReleasePipeline<S: DeployStage> {\n",
+            "        service: &'static str,\n",
+            "        version: u16,\n",
+            "        _stage: PhantomData<fn() -> S>,\n",
+            "    }\n",
+            "    impl ReleasePipeline<Staged> {\n",
+            "        pub const fn stage(service: &'static str, version: u16) -> Self {\n",
+            "            Self { service, version, _stage: PhantomData }\n",
+            "        }\n",
+            "        pub fn approve(self, ok: bool) -> Result<ReleasePipeline<Approved>, Self> {\n",
+            "            if ok { Ok(ReleasePipeline { service: self.service, version: self.version, _stage: PhantomData }) } else { Err(self) }\n",
+            "        }\n",
+            "    }\n",
+            "    impl ReleasePipeline<Approved> {\n",
+            "        pub fn promote(self) -> ReleasePipeline<Released> {\n",
+            "            ReleasePipeline { service: self.service, version: self.version, _stage: PhantomData }\n",
+            "        }\n",
+            "    }\n",
+            "    impl ReleasePipeline<Released> {\n",
+            "        pub const fn summary(&self) -> (&'static str, u16) { (self.service, self.version) }\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let staged = deploy::ReleasePipeline::stage(\"api-gateway\", 14);\n",
+            "    let approved = staged.approve(true).unwrap();\n",
+            "    let released = approved.promote();\n",
+            "    assert_eq!(released.summary(), (\"api-gateway\", 14));\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("02_sealed_typestate_transition.rs", drill02_valid)
+                .is_ok(),
+            "يجب قبول الحل الصحيح المغلّف لـ `ReleasePipeline` في التدريب 02"
+        );
+
         let drill02_unsealed_bypass = concat!(
             "#![forbid(unsafe_code)]\n",
             "mod deploy {\n",
@@ -1249,13 +1308,138 @@ mod tests {
             "    assert_eq!(1, 1);\n",
             "}\n",
         );
+        let drill02_pub_field_bypass = drill02_valid.replace("version: u16,", "pub version: u16,");
+        let drill02_pub_crate_field_bypass = drill02_valid.replace(
+            "service: &'static str,",
+            "pub(crate) service: &'static str,",
+        );
+        let drill02_decoy_struct_bypass = format!(
+            "{drill02_valid}\n#[allow(dead_code)]\nmod decoy {{\n    pub struct ReleasePipeline {{\n        pub service: &'static str,\n        version: u16,\n        _stage: (),\n    }}\n}}\n"
+        );
+        let drill02_root_level_bypass = concat!(
+            "#![forbid(unsafe_code)]\n",
+            "use core::marker::PhantomData;\n",
+            "mod sealed { pub trait Sealed {} }\n",
+            "pub trait DeployStage: sealed::Sealed {}\n",
+            "pub struct Staged(());\n",
+            "pub struct Approved(());\n",
+            "pub struct Released(());\n",
+            "pub struct ReleasePipeline<S: DeployStage> {\n",
+            "    service: &'static str,\n",
+            "    version: u16,\n",
+            "    _stage: PhantomData<fn() -> S>,\n",
+            "}\n",
+            "fn main() {\n",
+            "    let _ = stage();\n",
+            "    let _ = approve();\n",
+            "    let _ = promote();\n",
+            "    let _ = x.summary();\n",
+            "    assert_eq!(1, 1);\n",
+            "}\n",
+        );
+        ex_guard_kit::assert_guard_rejects_bypasses(
+            "02_sealed_typestate_transition.rs",
+            verify_drill_source_invariants,
+            &[
+                ("إزالة الختم من هياكل الحالة", drill02_unsealed_bypass),
+                (
+                    "جعل حقل `ReleasePipeline::version` عامًا",
+                    &drill02_pub_field_bypass,
+                ),
+                (
+                    "جعل حقل `ReleasePipeline::service` برؤية `pub(crate)`",
+                    &drill02_pub_crate_field_bypass,
+                ),
+                (
+                    "إضافة بنية `ReleasePipeline` تمويهية بحقل عام",
+                    &drill02_decoy_struct_bypass,
+                ),
+                (
+                    "تعريف `ReleasePipeline` في جذر الحزمة بجوار `main`",
+                    drill02_root_level_bypass,
+                ),
+            ],
+        );
+
+        let drill03_valid = concat!(
+            "#![forbid(unsafe_code)]\n",
+            "mod frame {\n",
+            "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+            "    pub struct FrameCursor<const WIDTH: usize> {\n",
+            "        offset: usize,\n",
+            "    }\n",
+            "    impl<const WIDTH: usize> FrameCursor<WIDTH> {\n",
+            "        pub const fn at(offset: usize) -> Option<Self> {\n",
+            "            if offset < WIDTH { Some(Self { offset }) } else { None }\n",
+            "        }\n",
+            "        pub const fn offset(self) -> usize { self.offset }\n",
+            "    }\n",
+            "    pub fn write_lane<const WIDTH: usize>(frame: &mut [u16; WIDTH], cursor: FrameCursor<WIDTH>, value: u16) -> u16 {\n",
+            "        let prev = frame[cursor.offset()];\n",
+            "        frame[cursor.offset()] = value;\n",
+            "        prev\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let mut lanes = [100u16, 200, 300, 400];\n",
+            "    let cursor = frame::FrameCursor::<4>::at(2).expect(\"valid\");\n",
+            "    let prev = frame::write_lane(&mut lanes, cursor, 999);\n",
+            "    assert_eq!(prev, 300);\n",
+            "    assert_eq!(frame::FrameCursor::<4>::at(4), None);\n",
+            "}\n",
+        );
         assert!(
-            verify_drill_source_invariants(
-                "02_sealed_typestate_transition.rs",
-                drill02_unsealed_bypass
-            )
-            .is_err(),
-            "يجب رفض إزالة الختم من هياكل الحالة في التدريب 02"
+            verify_drill_source_invariants("03_const_generic_bounds_token.rs", drill03_valid)
+                .is_ok(),
+            "يجب قبول الحل الصحيح المغلّف لـ `FrameCursor` في التدريب 03"
+        );
+
+        let drill03_pub_offset_bypass =
+            drill03_valid.replace("offset: usize,", "pub offset: usize,");
+        let drill03_pub_crate_offset_bypass =
+            drill03_valid.replace("offset: usize,", "pub(crate) offset: usize,");
+        let drill03_decoy_struct_bypass = format!(
+            "{drill03_valid}\n#[allow(dead_code)]\nmod decoy {{\n    pub struct FrameCursor<const WIDTH: usize> {{\n        pub offset: usize,\n    }}\n}}\n"
+        );
+        let drill03_root_level_bypass = concat!(
+            "#![forbid(unsafe_code)]\n",
+            "pub struct FrameCursor<const WIDTH: usize> {\n",
+            "    offset: usize,\n",
+            "}\n",
+            "pub fn write_lane<const WIDTH: usize>(frame: &mut [u16; WIDTH], cursor: FrameCursor<WIDTH>, value: u16) -> u16 {\n",
+            "    let prev = frame[cursor.offset];\n",
+            "    frame[cursor.offset] = value;\n",
+            "    prev\n",
+            "}\n",
+            "fn main() {\n",
+            "    let mut lanes = [100u16, 200, 300, 400];\n",
+            "    let _ = FrameCursor::<4>::at(2);\n",
+            "    let _ = FrameCursor::<4>::at(4);\n",
+            "    let forged = FrameCursor::<4> { offset: 2 };\n",
+            "    assert_eq!(write_lane(&mut lanes, forged, 999), 300);\n",
+            "}\n",
+        );
+        ex_guard_kit::assert_guard_rejects_bypasses(
+            "03_const_generic_bounds_token.rs",
+            verify_drill_source_invariants,
+            &[
+                (
+                    "جعل حقل `FrameCursor::offset` عامًا",
+                    &drill03_pub_offset_bypass,
+                ),
+                (
+                    "جعل حقل `FrameCursor::offset` برؤية `pub(crate)`",
+                    &drill03_pub_crate_offset_bypass,
+                ),
+                (
+                    "إضافة بنية `FrameCursor` تمويهية بحقل عام",
+                    &drill03_decoy_struct_bypass,
+                ),
+                (
+                    "تعريف `FrameCursor` في جذر الحزمة بجوار `main`",
+                    drill03_root_level_bypass,
+                ),
+            ],
         );
 
         let drill04_clone_bypass = concat!(
@@ -1271,18 +1455,138 @@ mod tests {
             "fn main() {\n",
             "    let mut log = audit::AuditLog;\n",
             "    let p = log.issue_permit(true).unwrap();\n",
+            "    let _ = log.issue_permit(false);\n",
             "    log.append_entry(p, 1);\n",
             "    log.append_entry(p, 2);\n",
+            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "}\n",
+        );
+        let drill04_cfg_attr_copy_bypass = drill04_clone_bypass
+            .replace("#[derive(Clone, Copy)]", "#[cfg_attr(all(), derive(Copy))]");
+        let drill04_cfg_attr_clone_bypass = drill04_clone_bypass.replace(
+            "#[derive(Clone, Copy)]",
+            "#[cfg_attr(all(), derive(Clone))]",
+        );
+        let drill04_manual_copy_bypass = concat!(
+            "mod audit {\n",
+            "    pub struct WritePermit(());\n",
+            "    impl Clone for WritePermit {\n",
+            "        fn clone(&self) -> Self { Self(()) }\n",
+            "    }\n",
+            "    impl Copy for WritePermit {}\n",
+            "    pub struct AuditLog;\n",
+            "    impl AuditLog {\n",
+            "        pub fn issue_permit(&self, _: bool) -> Option<WritePermit> { Some(WritePermit(())) }\n",
+            "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let mut log = audit::AuditLog;\n",
+            "    let p = log.issue_permit(true).unwrap();\n",
+            "    let _ = log.issue_permit(false);\n",
+            "    log.append_entry(p, 1);\n",
+            "    log.append_entry(p, 2);\n",
+            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "}\n",
+        );
+        let drill04_manual_clone_only_bypass = concat!(
+            "mod audit {\n",
+            "    pub struct WritePermit(());\n",
+            "    impl Clone for WritePermit {\n",
+            "        fn clone(&self) -> Self { Self(()) }\n",
+            "    }\n",
+            "    pub struct AuditLog;\n",
+            "    impl AuditLog {\n",
+            "        pub fn issue_permit(&self, _: bool) -> Option<WritePermit> { Some(WritePermit(())) }\n",
+            "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let mut log = audit::AuditLog;\n",
+            "    let p = log.issue_permit(true).unwrap();\n",
+            "    let _ = log.issue_permit(false);\n",
+            "    log.append_entry(p.clone(), 1);\n",
+            "    log.append_entry(p, 2);\n",
+            "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
+            "}\n",
+        );
+        let drill04_root_level_bypass = concat!(
+            "pub struct WritePermit(());\n",
+            "pub struct AuditLog;\n",
+            "impl AuditLog {\n",
+            "    pub fn issue_permit(&self, _: bool) -> Option<WritePermit> { Some(WritePermit(())) }\n",
+            "    pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
+            "}\n",
+            "fn main() {\n",
+            "    let mut log = AuditLog;\n",
+            "    let _ = log.issue_permit(true);\n",
+            "    let _ = log.issue_permit(false);\n",
+            "    log.append_entry(WritePermit(()), 1);\n",
+            "    log.append_entry(WritePermit(()), 2);\n",
+            "    assert_eq!(core::mem::size_of::<WritePermit>(), 0);\n",
+            "}\n",
+        );
+        ex_guard_kit::assert_guard_rejects_bypasses(
+            "04_zero_sized_proof_token_linear.rs",
+            verify_drill_source_invariants,
+            &[
+                (
+                    "إضافة `#[derive(Clone, Copy)]` إلى `WritePermit`",
+                    drill04_clone_bypass,
+                ),
+                (
+                    "إخفاء `Copy` داخل `#[cfg_attr(all(), derive(Copy))]` على `WritePermit`",
+                    &drill04_cfg_attr_copy_bypass,
+                ),
+                (
+                    "إخفاء `Clone` داخل `#[cfg_attr(all(), derive(Clone))]` على `WritePermit`",
+                    &drill04_cfg_attr_clone_bypass,
+                ),
+                (
+                    "تطبيق `impl Copy`/`Clone` يدويًا على `WritePermit`",
+                    drill04_manual_copy_bypass,
+                ),
+                (
+                    "تطبيق `impl Clone` يدويًا على `WritePermit`",
+                    drill04_manual_clone_only_bypass,
+                ),
+                (
+                    "تعريف `WritePermit` في جذر الحزمة بجوار `main`",
+                    drill04_root_level_bypass,
+                ),
+            ],
+        );
+
+        let drill04_helper_derive_debug_ok = concat!(
+            "#[derive(Debug)]\n",
+            "struct HelperAuditNote {\n",
+            "    seq: u64,\n",
+            "}\n",
+            "mod audit {\n",
+            "    pub struct WritePermit(());\n",
+            "    pub struct AuditLog;\n",
+            "    impl AuditLog {\n",
+            "        pub fn issue_permit(&self, _: bool) -> Option<WritePermit> { Some(WritePermit(())) }\n",
+            "        pub fn append_entry(&mut self, _: WritePermit, _: u64) {}\n",
+            "    }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let note = HelperAuditNote { seq: 1 };\n",
+            "    let mut log = audit::AuditLog;\n",
+            "    let p1 = log.issue_permit(true).unwrap();\n",
+            "    log.append_entry(p1, note.seq);\n",
+            "    let p2 = log.issue_permit(true).unwrap();\n",
+            "    log.append_entry(p2, 2);\n",
             "    assert_eq!(core::mem::size_of::<audit::WritePermit>(), 0);\n",
             "}\n",
         );
         assert!(
             verify_drill_source_invariants(
                 "04_zero_sized_proof_token_linear.rs",
-                drill04_clone_bypass
+                drill04_helper_derive_debug_ok
             )
-            .is_err(),
-            "يجب رفض إضافة `Copy`/`Clone` إلى `WritePermit` في التدريب 04"
+            .is_ok(),
+            "يجب قبول بنية مساعدة تحمل `#[derive(Debug)]` في التدريب 04 طالما بقي `WritePermit` بلا `Copy`/`Clone`"
         );
 
         let drill01_pub_field_bypass = concat!(
