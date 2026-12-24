@@ -15,7 +15,7 @@ ELF64 File (&'a [u8]):
 +--------------------------------+-----+----------------------------------+
 | ELF64 Header [0..64)           | ... | Program Headers Table            |
 | Magic "\x7fELF", Class=2,      |     | [phoff..phoff + phentsize*phnum) |
-| e_version=1, e_ehsize=64       |     | Guard: phoff >= 64, phentsize>=56|
+| e_version=1, e_ehsize=64       |     | Guard: phoff >= 64, phentsize==56|
 +--------------------------------+-----+----------------------------------+
   ^                                      ^
   +--- overlap forbidden if phnum > 0 ---+  checked_mul + checked_add + get()
@@ -34,7 +34,7 @@ ELF64 File (&'a [u8]):
 | `52..54` | `e_ehsize` | `u16` | حجم ترويسة ELF نفسها بالبايت — تحقق إلزامي **`e_ehsize == 64`** في ELF64 (متطابق مع `binary_vm.rs` في الأمثلة والتمارين) |
 | `54..58` | `e_phentsize`, `e_phnum` | `u16`, `u16` | حجم المدخل (`56` في ELF64) وعددها؛ افحص `e_phoff + e_phentsize * e_phnum` بـ `checked_*` |
 | `58..62` | `e_shentsize`, `e_shnum` | `u16`, `u16` | حجم مدخل المقطع (`64` في ELF64) وعددها؛ عرضة لفيضان `u64` والتمويه |
-| `62..64` | `e_shstrndx` | `u16` | فهرس مقطع أسماء المقاطع (`.shstrtab`)؛ يجب أن يساوي `0` (`SHN_UNDEF`) عند `e_shnum == 0`، وأن يكون `< e_shnum` عند `e_shnum > 0` |
+| `62..64` | `e_shstrndx` | `u16` | فهرس مقطع أسماء المقاطع (`.shstrtab`)؛ يقبل `0` (`SHN_UNDEF`) أو `0xFFFF` (`SHN_XINDEX`) عند `e_shnum == 0`، ويجب أن يكون `< e_shnum` عند `e_shnum > 0` |
 
 #### الفخ الأمني الأخطر: **رؤية المحمّل (`Program Headers`) مقابل رؤية الرابط (`Section Headers`)**
 - **نواة نظام التشغيل (`execve` / `ld.so`) لا تقرأ `Section Headers` إطلاقًا!** هي تعتمد حصريًا على **`Program Headers` (`PT_LOAD`)** لنسخ المقاطع إلى الذاكرة وتنفيذها.
@@ -47,7 +47,7 @@ ELF64 File (&'a [u8]):
 ##### فحوصات الإنتاج الإضافية في `ELF64`
 
 - **حدود مختبر `ELF64` الأساسي وفحوصات الإنتاج الإضافية:** يقتصر مختبر البداية في [`ex-09-constant-time/src/binary_vm.rs`](../exercises/ex-09-constant-time/src/binary_vm.rs) على التحقق من الترويسة (`e_version == 1`، `e_ehsize == 64`) وحدود جدول `Program Headers`؛ أما في محلّل ELF64 إنتاجي فيجب فرض أربعة فحوص إضافية:
-  1. **فهرس جدول أسماء المقاطع:** فرض **`e_shstrndx == 0`** (`SHN_UNDEF`) عند `e_shnum == 0`، و **`e_shstrndx < e_shnum`** عند `e_shnum > 0` (ورفض أي قيمة غير صفرية بما فيها `0xFFFF` عند غياب دعم `SHN_XINDEX`) قبل فهرسة `.shstrtab`.
+  1. **فهرس جدول أسماء المقاطع:** قبول **`e_shstrndx == 0`** (`SHN_UNDEF`) أو **`0xFFFF`** (`SHN_XINDEX` لترقيم المقاطع الموسَّع) عند `e_shnum == 0`، وفرض **`e_shstrndx < e_shnum`** عند `e_shnum > 0` (ورفض أي قيمة أخرى) قبل فهرسة `.shstrtab`.
   2. **تطابق محاذاة `PT_LOAD` وتطابق صفحة 4 KiB الإلزامي:** التحقق دائمًا من **`p_offset % 0x1000 == p_vaddr % 0x1000`** أيًا كانت قيمة `p_align` (فقيمتا `0` و`1` تعفيان من المحاذاة الإضافية فحسب ولا تلغيان تطابق صفحة النظام الأساسي)، وعند كون `p_align > 1` نتحقق أيضًا من كونها قوة للعدد 2 ومن **`p_offset % p_align == p_vaddr % p_align`** لضمان إمكانية التعيين (`mmap`) بلا تعارض.
   3. **فيضان العناوين الافتراضية:** فحص **`p_vaddr.checked_add(p_memsz)`** لمنع التفاف نطاق الذاكرة الافتراضية للمقطع.
   4. **رفض تداخل صفحات `PT_LOAD` وتداخل الترويسة:**
@@ -211,12 +211,13 @@ fn main() {
 #![forbid(unsafe_code)]
 
 const MAX_CODE_LEN: usize = 4096;
+const MAX_MEM: usize = 16;
 const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2; const OP_PUSH_I64: u8 = 3;
 const OP_SUB: u8 = 4; const OP_MUL: u8 = 5; const OP_JMP: u8 = 6; const OP_STORE: u8 = 7;
 const OP_LOAD: u8 = 8; const OP_HOST_EMIT: u8 = 9; const OP_JZ: u8 = 10; const OP_JNZ: u8 = 11; const OP_DIV: u8 = 12;
 
 #[derive(Debug, PartialEq, Eq)]
-enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget }
+enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget, MemoryOutOfBounds }
 
 /// نمط Typestate صفري النسخ: الحقل `code` خاص، فلا يُنشأ إلا عبر `VerifiedProgram::verify`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +234,15 @@ impl<'a> VerifiedProgram<'a> {
             if ip < 256 { valid_offsets[ip >> 6] |= 1u64 << (ip & 63); }
             let width = match op {
                 OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
-                OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
+                OP_PUSH_U8 => 2,
+                OP_STORE | OP_LOAD => {
+                    let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                    let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
+                    if slot >= MAX_MEM {
+                        return Err(VmError::MemoryOutOfBounds);
+                    }
+                    2
+                }
                 OP_JMP | OP_JZ | OP_JNZ => {
                     let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
                     let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
@@ -271,6 +280,8 @@ fn main() {
     // رفض القفز إلى الإزاحة 1 لأنها بايت المعامل داخل OP_PUSH_U8 وليست بداية تعليمة!
     assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT]), Err(VmError::InvalidJumpTarget));
     assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8]), Err(VmError::BadOpcode));
+    assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
+    assert_eq!(VerifiedProgram::verify(&[OP_LOAD, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
     // سدّ ما قبل الوقود: رفض أي برنامج يتجاوز MAX_CODE_LEN فورًا وبصفر تخصيصات
     assert!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN]).is_ok());
     assert_eq!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmError::CodeTooLarge));
@@ -324,7 +335,8 @@ impl<'a> VerifiedProgram<'a> {
             if ip < 256 { valid[ip >> 6] |= 1u64 << (ip & 63); }
             let width = match op {
                 OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
-                OP_PUSH_U8 | OP_STORE | OP_LOAD => 2,
+                OP_PUSH_U8 => 2,
+                OP_STORE | OP_LOAD => { if usize::from(*code.get(ip.checked_add(1).ok_or(VmError::BadOpcode)?).ok_or(VmError::BadOpcode)?) >= MAX_MEM { return Err(VmError::MemoryOutOfBounds); } 2 }
                 OP_JMP | OP_JZ | OP_JNZ => { let t = usize::from(*code.get(ip.checked_add(1).ok_or(VmError::BadOpcode)?).ok_or(VmError::BadOpcode)?); targets[t >> 6] |= 1u64 << (t & 63); 2 }
                 OP_PUSH_I64 => 9,
                 _ => return Err(VmError::BadOpcode),
@@ -380,6 +392,7 @@ fn main() {
     let loop_sum = [OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1, OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1, OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0, OP_LOAD, 0, OP_JNZ, 8, OP_LOAD, 1, OP_HALT];
     assert_eq!((run_vm(&loop_sum, 200, 0), run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0)), (Ok((15, vec![])), Err(VmError::InvalidJumpTarget)));
     assert_eq!((run_vm(&[], 10, 0), run_vm(&vec![OP_HALT; MAX_CODE_LEN + 1], 0, 0), run_vm(&[OP_JMP, 0], 50, 0)), (Err(VmError::MissingHalt), Err(VmError::CodeTooLarge), Err(VmError::OutOfFuel)));
+    assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
     println!("VerifiedProgram + inline buffers passed: Ok(42), loop_sum=15");
 }
 ```
