@@ -251,7 +251,7 @@ const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
 ///   لـ `X25519` على السرّ المشترك وكلا المفتاحين العامّين.
 /// - يربط المفتاح العام للمبادر (`ct_X`) قبل المفتاح العام للمستجيب (`pk_X`) مع `kem_ciphertext`
 ///   و`transcript_context` ببادئات طول صريحة (`u64` Big-Endian)، مع تصفير `PRK` و`OKM` تلقائيًا
-///   عبر [`Prk`] (`ZeroizeOnDrop`) و[`SecretKey::try_from_writer`].
+///   عبر `Prk` (`ZeroizeOnDrop`) و[`SecretKey::try_from_writer`].
 ///
 /// # منع تمرير شريحة خام `&[u8]` بدلًا من `HybridKeyBinding` وقت الترجمة (`E0308`)
 ///

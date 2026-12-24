@@ -36,6 +36,8 @@
 - **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]` على الترويسة، وارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`) وكذلك `crit: []` أو أي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، مع تطبيع `header.typ` (إزالة بادئة `application/` وفق **RFC 9068**).
 - **الاتساق الزمني والمرجع القياسي للهجمات:** ألزم `iss`/`aud`/`exp`/`nbf`/`iat` بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` (عبر `saturating_add`/`saturating_sub`)؛ وللمصفوفة الكاملة لهجمات `JWT` وتفصيل واجهة [`token-primitives`](../examples/token-primitives/src/jwt.rs) راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
+> **ملاحظة صياغية قبل الشيفرة (`#[serde(untagged)]` لـ `aud`):** وفق **RFC 7519 §4.1.3** قد يرد الحقل `"aud"` في JSON إما نصًا مفردًا (`"payments-api"`) أو مصفوفة نصوص (`["payments-api", "audit"]`). السمة `#[serde(untagged)]` على `enum Audience { One(String), Many(Vec<String>) }` تُوجّه `serde` لتجربة مطابقة كل متغير بالترتيب دون اشتراط غلاف JSON إضافي باسم المتغير.
+
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -75,7 +77,7 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 **تتمة التحقق الصارم لـ `EdDSA` و`verify_jws_hs256`:**
 
 - **استخدام `verify_strict` في `Ed25519` (استكمالًا للدرس 9.2):** عند بناء `verify_eddsa_jwt` فوق `ed25519-dalek` مباشرة (أو عند تدقيق الواجهة الخلفية لـ `jsonwebtoken`)، استخدم **`VerifyingKey::verify_strict`** دائمًا لرفض نقاط الرتبة الصغيرة (`Small-Order Points`) والتوقيعات القابلة للتشكيل (`Malleability`).
-- **نظافة المفاتيح والتشفير المصادَق:** طبّق حجب `Debug` والتصفير التلقائي (`ZeroizeOnDrop`) لأسرار التوقيع والتشفير كما في [`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) (`SecretKey` و`SecretBuffer`).
+- **نظافة المفاتيح والتشفير المصادَق:** طبّق حجب `Debug` والتصفير التلقائي (`ZeroizeOnDrop`) لأسرار التوقيع والتشفير كما في [`examples/level-09-crypto-pqc/src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) (`SecretKey` و`SecretBuffer`).
 - **تشديد `sign_jws_hs256` و `verify_jws_hs256` في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):**
   - **مخرجات `SecretString` وترويسة `SafeJwtHeader`:** تعيد دوال التوقيع (`sign_jws_hs256` و `sign_jws_hs256_with_typ`) الرمز داخل **`SecretString`** (`ZeroizeOnDrop` مع حجب `Debug`) وتبني الترويسة عبر **`SafeJwtHeader`** (تثبّت `alg = "HS256"` وتفحص `kid` بـ `validate_safe_kid` وتمنع `jku`/`x5u`/`crit`).
   - **تحقق بأولوية المصادقة (`MAC-First`) وفك ترويسة على المكدس (`JwtHeaderRef`):** يفحص `verify_jws_hs256` و `verify_jws_hs256_with_typ` وسم `HMAC-SHA256` بزمن ثابت **قبل** فك JSON، ثم يفك الترويسة المصادَق عليها على المكدس عبر **`JwtHeaderRef`** مع رفض أي `crit` (بما فيها `crit: []` وفق RFC 7515 §4.1.11) وتقييد **`header.typ`** (مثل `"at+jwt"` وفق RFC 9068).
@@ -96,9 +98,9 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 
 نفكّك نواة التحقق من الرموز إلى ثلاث بدائيات مستقلة قابلة للتشغيل والتدقيق قبل دمجها مع حزم التشفير الكاملة في [`tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs):
 
-### الخطوة 1: تغليف مادة المفتاح (`KeyMaterial` مع التصفير عند `Drop` وحجب `Debug`) وتثبيت الخوارزمية
+### الخطوة 1أ: تغليف مادة المفتاح (`KeyMaterial` مع التصفير عند `Drop` وحجب `Debug`)
 
-ربط كل مفتاح بنوعه التشفيري صراحةً يمنع تمرير مفتاح عام لـ `HMAC`، وتصفير `HmacSecret` عند `Drop` وحجبه في `Debug` يمنع تسريب السرّ إلى السجلات أو الذاكرة المحرَّرة:
+تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ أمّا التعداد `KeyMaterial` فيربط كل مفتاح بنوعه التشفيري صراحةً، ويصفّر `HmacSecret` عند `Drop` عبر `ptr::write_volatile` + `compiler_fence(Ordering::SeqCst)` ويحجبه في `Debug` كي لا يتسرب إلى السجلات:
 
 ```rust
 use std::{fmt, ptr};
@@ -131,96 +133,67 @@ impl KeyMaterial {
     fn expected_alg(&self) -> PinnedAlg {
         match self { Self::Ed25519Public(_) => PinnedAlg::EdDsa, Self::HmacSecret(_) => PinnedAlg::Hs256 }
     }
-    fn key_bytes(&self) -> &[u8; 32] {
-        match self { Self::Ed25519Public(b) | Self::HmacSecret(b) => b }
-    }
 }
-fn main() {
-    let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
-    let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
-    assert_eq!((pub_key.expected_alg(), hmac_key.key_bytes().len()), (PinnedAlg::EdDsa, 32));
-    assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
-    assert!(format!("{pub_key:?}").starts_with("Ed25519Public("));
-    println!("key material redaction & zeroize-on-drop verified"); // key material redaction & zeroize-on-drop verified
-}
+
+let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
+let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
+assert_eq!((pub_key.expected_alg(), hmac_key.expected_alg()), (PinnedAlg::EdDsa, PinnedAlg::Hs256));
+assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
+println!("key material redaction & zeroize-on-drop verified"); // key material redaction & zeroize-on-drop verified
 ```
 
-### تفكيك صياغة Rust في تثبيت المفتاح (`R: KeyResolver` و `KeyMaterial`)
+### الخطوة 1ب: تثبيت الخوارزمية عبر `KeyResolver` (`<'a, R: KeyResolver>`)
 
-- **منع خلط المفاتيح نوعيًا:** تمثيل المفاتيح كمصفوفة بايتات خام (`&[u8]`) هو الجذر البرمجي لهجمات الخلط (`RS256 -> HS256`)؛ بينما يجبرك التعداد (`Ed25519Public` مقابل `HmacSecret`) أو أنواع `Newtype` المستقلة على مطابقة الخوارزمية نوعيًا قبل لمس أي بدائية تشفير.
-- **تصفير السرّ عند `Drop`:** لأن التعداد يحمل متغيرًا سريًا (`HmacSecret`)، يجب تنفيذ `Drop` لتصفير بايتات السرّ عند التحرير عبر `ptr::write_volatile` و`compiler_fence(Ordering::SeqCst)` (أو `#[derive(Zeroize, ZeroizeOnDrop)]` في الإنتاج) كي لا تبقى مادة المفتاح عالقة في `Heap`/`Stack` أو `Core Dumps`.
-- **قيد السمة العام `<'a, R: KeyResolver>`:** يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait` كما في `resolve_pinned_key` أدناه:
+قبل قراءة دالة البحث `resolve_pinned_key`، لاحظ دور قيد السمة العام **`<'a, R: KeyResolver>`**: يسمح بحقن مخزن `JWKS` حقيقي في الإنتاج أو مخزن ذاكرة حتمي في الاختبارات عبر **التخصيص الساكن (`Monomorphization`)** بلا تكلفة `dyn Trait`.
+
+كما يربط `'a` مرجع المفتاح المُرجَع بعمر المخزن `resolver: &'a R` لا بعمر الترويسة `header: &JwtHeaderView<'_>`؛ ونستخدم هنا سجلًّا وصفيًا خفيفًا (`PinnedKeyEntry`) يمثّل المفتاح المحمي من الخطوة 1أ دون تكرار شيفرة `Drop`/`Debug`:
 
 ```rust
-use std::{collections::HashMap, fmt, ptr};
-use std::sync::atomic::{compiler_fence, Ordering};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
-
-enum KeyKind { Ed25519Public([u8; 32]), HmacSecret([u8; 32]) }
-impl Drop for KeyKind {
-    fn drop(&mut self) {
-        if let Self::HmacSecret(secret) = self {
-            // SAFETY: `secret` مرجع صالح وحصري؛ write_volatile يمنع LLVM من حذف التصفير كـ Dead Store.
-            unsafe { ptr::write_volatile(secret, [0u8; 32]); }
-            compiler_fence(Ordering::SeqCst);
-        }
-    }
-}
-impl fmt::Debug for KeyKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self { Self::Ed25519Public(pk) => f.debug_tuple("Ed25519Public").field(pk).finish(), Self::HmacSecret(_) => f.write_str("HmacSecret([REDACTED])") }
-    }
-}
-impl KeyKind {
-    fn expected_alg(&self) -> PinnedAlg {
-        match self { Self::Ed25519Public(_) => PinnedAlg::EdDsa, Self::HmacSecret(_) => PinnedAlg::Hs256 }
-    }
-    fn len(&self) -> usize { match self { Self::Ed25519Public(b) | Self::HmacSecret(b) => b.len() } }
-}
-
+#[derive(Debug)]
+struct PinnedKeyEntry { alg: PinnedAlg, byte_len: usize } // يغلّف KeyMaterial المحمي في الإنتاج
 struct JwtHeaderView<'a> { alg: &'a str, kid: &'a str }
 #[derive(Debug, PartialEq, Eq)]
 enum KeyError { AlgorithmMismatch, UnknownKeyId, KeyAlgorithmConflict }
-trait KeyResolver { fn resolve(&self, kid: &str) -> Option<&KeyKind>; }
-struct JwksStore { keys: HashMap<String, KeyKind> }
-impl KeyResolver for JwksStore { fn resolve(&self, kid: &str) -> Option<&KeyKind> { self.keys.get(kid) } }
+trait KeyResolver { fn resolve(&self, kid: &str) -> Option<&PinnedKeyEntry>; }
+
+struct JwksStore(HashMap<&'static str, PinnedKeyEntry>);
+impl KeyResolver for JwksStore { fn resolve(&self, kid: &str) -> Option<&PinnedKeyEntry> { self.0.get(kid) } }
 
 fn parse_pinned_alg(alg: &str) -> Option<PinnedAlg> {
     match alg { "EdDSA" => Some(PinnedAlg::EdDsa), "HS256" => Some(PinnedAlg::Hs256), _ => None }
 }
 fn resolve_pinned_key<'a, R: KeyResolver>(
     header: &JwtHeaderView<'_>, pinned_alg: PinnedAlg, resolver: &'a R,
-) -> Result<&'a KeyKind, KeyError> {
+) -> Result<&'a PinnedKeyEntry, KeyError> {
     if parse_pinned_alg(header.alg) != Some(pinned_alg) { return Err(KeyError::AlgorithmMismatch); }
     let key = resolver.resolve(header.kid).ok_or(KeyError::UnknownKeyId)?;
-    if key.expected_alg() != pinned_alg { return Err(KeyError::KeyAlgorithmConflict); }
+    if key.alg != pinned_alg { return Err(KeyError::KeyAlgorithmConflict); }
     Ok(key)
 }
-fn main() {
-    let store = JwksStore { keys: HashMap::from([
-        ("ed-2026-01".into(), KeyKind::Ed25519Public([0x11; 32])),
-        ("hs-legacy".into(), KeyKind::HmacSecret([0x22; 32])),
-    ]) };
-    let key = resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap();
-    assert_eq!((key.expected_alg(), key.len()), (PinnedAlg::EdDsa, 32));
-    assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "none", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
-    assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
-    println!("key pinning resolver verified"); // key pinning resolver verified
-}
+
+let store = JwksStore(HashMap::from([
+    ("ed-2026-01", PinnedKeyEntry { alg: PinnedAlg::EdDsa, byte_len: 32 }),
+    ("hs-legacy", PinnedKeyEntry { alg: PinnedAlg::Hs256, byte_len: 32 }),
+]));
+let key = resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap();
+assert_eq!((key.alg, key.byte_len), (PinnedAlg::EdDsa, 32));
+assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "none", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
+assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
+println!("key pinning resolver verified"); // key pinning resolver verified
 ```
 
-### الخطوة 2: التحقق الصفري النسخ من النوافذ الزمنية (`CapabilityLease` / `LeasePolicy`) ومطابقة بصمة 128-بت (`at_hash` / `nonce`) بزمن ثابت
+### الخطوة 2: التحقق الصفري النسخ من النوافذ الزمنية (`CapabilityLease<'a>`) ومطابقة بصمة 128-بت بزمن ثابت
 
-**نقطة فحص ذهنية قبل الانتقال من المفتاح إلى النافذة الزمنية:**
-- **لماذا نؤجّل فحص الحقول الزمنية إلى ما بعد التحقق التشفيري؟** قبول أو رفض مطالبات حمولة غير موقَّعة يفتح تسريبات جانبية ويستهلك موارد التحقق على حمولات مزوّرة.
-- **كيف نطبّق ثوابت النافذة الزمنية وسقف العمر دون فيضان عددي؟** نوضّح المبدأ على **عقد تفويض خدمة `mTLS` (`CapabilityLease<'a>` و `LeasePolicy<'a>`)** بسقف انحراف ساعة `15` ثانية وسقف عمر `900` ثانية عبر `saturating_add` و`saturating_sub`، ثم تنقل القواعد نفسها بحدودها القياسية إلى مطالبات `JWT` في المختبر:
+**ثلاث قواعد تصميمية قبل قراءة شيفرة التحقق الزمني:**
+- **فصل أعمار الاستعارة (`CapabilityLease<'a>` و`&LeasePolicy<'_>` → `Result<&'a str, LeaseError>`):** تربط `'a` شريحة الهوية `principal` المُرجَعة مباشرةً بذاكرة العقد الوارد دون أي تخصيص `String`، بينما تحمل السياسة عمرًا مجهولًا مستقلًا `'_` لأن النتيجة لا تستعير شيئًا منها.
+- **لماذا نؤجّل الفحص الزمني إلى ما بعد التحقق التشفيري ونستخدم `saturating_add`/`saturating_sub`؟** رفض حمولات غير موقّعة يفتح تسريبات جانبية، وفحص `exp` و`nbf` منفصلَين بهامش `leeway` يفتح ثغرة `2 * leeway` تقبل نافذة معكوسة `[nbf, exp)`، بينما يمنع الحساب المشبع الفيضان عند `exp = u64::MAX` (توحّدها `token_primitives::validate_jwt_temporal_claims` عبر المستويات 5 و6 و9 بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`).
 
 ```rust
 #![forbid(unsafe_code)]
-const MAX_CLOCK_SKEW_SECS: u64 = 15;
-const MAX_LEASE_TTL_SECS: u64 = 900;
 
 #[derive(Clone, Copy)]
 enum ServiceScope<'a> { Exact(&'a str), AllowList(&'a [&'a str]) }
@@ -230,21 +203,13 @@ impl ServiceScope<'_> {
     }
 }
 #[derive(Clone, Copy)]
-struct CapabilityLease<'a> {
-    principal: &'a str, authority: &'a str, scope: ServiceScope<'a>,
-    granted_at: u64, activates_at: Option<u64>, expires_at: u64,
-}
-struct LeasePolicy<'a> {
-    trusted_authority: &'a str, service_name: &'a str,
-    current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64,
-}
+struct CapabilityLease<'a> { principal: &'a str, authority: &'a str, scope: ServiceScope<'a>, granted_at: u64, activates_at: Option<u64>, expires_at: u64 }
+struct LeasePolicy<'a> { trusted_authority: &'a str, service_name: &'a str, current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64 }
 #[derive(Debug, PartialEq, Eq)]
-enum LeaseError {
-    SkewBudgetExceeded, UntrustedAuthority, ScopeDenied,
-    InvertedWindow, FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded,
-}
+enum LeaseError { SkewBudgetExceeded, UntrustedAuthority, ScopeDenied, InvertedWindow, FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded }
+
 fn verify_capability_lease<'a>(lease: &CapabilityLease<'a>, policy: &LeasePolicy<'_>) -> Result<&'a str, LeaseError> {
-    if policy.skew_budget_secs > MAX_CLOCK_SKEW_SECS { return Err(LeaseError::SkewBudgetExceeded); }
+    if policy.skew_budget_secs > 15 { return Err(LeaseError::SkewBudgetExceeded); }
     if lease.authority != policy.trusted_authority { return Err(LeaseError::UntrustedAuthority); }
     if !lease.scope.permits(policy.service_name) { return Err(LeaseError::ScopeDenied); }
     if lease.activates_at.is_some_and(|s| s >= lease.expires_at) { return Err(LeaseError::InvertedWindow); }
@@ -257,37 +222,21 @@ fn verify_capability_lease<'a>(lease: &CapabilityLease<'a>, policy: &LeasePolicy
     { return Err(LeaseError::TtlCapExceeded); }
     Ok(lease.principal)
 }
-fn main() {
-    let policy = LeasePolicy {
-        trusted_authority: "spiffe://mesh.internal/ca", service_name: "ledger-rpc",
-        current_epoch: 1_750_000_200, skew_budget_secs: 15, ttl_cap_secs: MAX_LEASE_TTL_SECS,
-    };
-    let valid = CapabilityLease {
-        principal: "spiffe://mesh.internal/ns/pay/sa/worker", authority: "spiffe://mesh.internal/ca",
-        scope: ServiceScope::Exact("ledger-rpc"), granted_at: 1_750_000_100,
-        activates_at: Some(1_750_000_100), expires_at: 1_750_000_700,
-    };
-    assert_eq!(verify_capability_lease(&valid, &policy), Ok(valid.principal));
-    assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::AllowList(&["metrics", "ledger-rpc"]), ..valid }, &policy), Ok(valid.principal));
-    assert_eq!(verify_capability_lease(&valid, &LeasePolicy { skew_budget_secs: 16, ..policy }), Err(LeaseError::SkewBudgetExceeded));
-    assert_eq!(verify_capability_lease(&CapabilityLease { authority: "spiffe://rogue/ca", ..valid }, &policy), Err(LeaseError::UntrustedAuthority));
-    assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::Exact("admin-rpc"), ..valid }, &policy), Err(LeaseError::ScopeDenied));
-    assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_185, ..valid }, &policy), Err(LeaseError::LeaseExpired));
-    assert_eq!(verify_capability_lease(&CapabilityLease { activates_at: Some(1_750_000_216), ..valid }, &policy), Err(LeaseError::LeaseInactive));
-    assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid }, &policy), Err(LeaseError::InvertedWindow));
-    assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
-    assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_001_001, ..valid }, &policy), Err(LeaseError::TtlCapExceeded));
-    println!("mTLS capability lease validation passed"); // mTLS capability lease validation passed
-}
+
+let policy = LeasePolicy { trusted_authority: "spiffe://mesh/ca", service_name: "ledger-rpc", current_epoch: 1_750_000_200, skew_budget_secs: 15, ttl_cap_secs: 900 };
+let valid = CapabilityLease { principal: "spiffe://mesh/worker", authority: "spiffe://mesh/ca", scope: ServiceScope::Exact("ledger-rpc"), granted_at: 1_750_000_100, activates_at: Some(1_750_000_100), expires_at: 1_750_000_700 };
+assert_eq!(verify_capability_lease(&valid, &policy), Ok(valid.principal));
+assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::AllowList(&["metrics", "ledger-rpc"]), ..valid }, &policy), Ok(valid.principal));
+assert_eq!(verify_capability_lease(&valid, &LeasePolicy { skew_budget_secs: 16, ..policy }), Err(LeaseError::SkewBudgetExceeded));
+assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_185, ..valid }, &policy), Err(LeaseError::LeaseExpired));
+assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid }, &policy), Err(LeaseError::InvertedWindow));
+assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
+println!("mTLS capability lease validation passed"); // mTLS capability lease validation passed
 ```
 
-- **مدة الصلاحية الصريحة `CapabilityLease<'a>` و `Result<&'a str, LeaseError>`:** تربط `'a` شريحة الهوية `principal` المُرجَعة مباشرةً بذاكرة العقد الوارد دون أي تخصيص `String`؛ بينما تحمل `policy: &LeasePolicy<'_>` مدة صلاحية مجهولة مستقلة (`'_`) لأن النتيجة لا تستعير شيئًا من السياسة.
-- **لماذا هذه الثوابت إلزامية أيضًا في `JWT`؟** فحص `exp` و`nbf` منفصلَين بهامش `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` يفتح ثغرة `2 * leeway` تقبل نافذة معكوسة `[nbf, exp)`، وإهمال `iat < exp` و`iat <= now + leeway` يقبل رموزًا مستقبلية، وغياب `DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` يسمح برموز خالدة؛ لذا توحّدها `token_primitives::validate_jwt_temporal_claims` عبر المستويات 5 و6 و9.
-- **`saturating_add` و `saturating_sub` و `subtle::Choice`:** يمنع الجمع والطرح المشبعان الفيضان عند `exp = u64::MAX`، بينما يغلّف `subtle::Choice` نتيجة المقارنة خلف حاجز تحسين يمنع LLVM من إدخال تفرّعات شرطية؛ يوضح النموذج أدناه تراكم فروق بصمة 16 بايت (`at_hash`/`nonce`) دون خروج مبكر:
+ولمطابقة بصمة 16 بايت (مثل النصف الأيسر 128-بت لـ `at_hash`/`nonce` في OIDC) دون خروج مبكر، نراكم الفروق عبر `fold` مع `black_box` (وفي الإنتاج نعتمد `subtle::ConstantTimeEq`):
 
 ```rust
-// تراكم فروق ثابت الزمن لبصمة 16 بايت (مثل النصف الأيسر 128-بت لـ `at_hash`/nonce في OIDC):
-// يعيد `0` فقط عند التطابق التام؛ في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
     expected
         .iter()
@@ -295,16 +244,10 @@ fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
         .fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y))
 }
 
-fn main() {
-    assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
-    assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
-    println!("128-bit digest constant-time check passed"); // 128-bit digest constant-time check passed
-}
+assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
+assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
+println!("128-bit digest constant-time check passed"); // 128-bit digest constant-time check passed
 ```
-
-- **نمط الحالة الوهمية (`Phantom Typestate`) في `UntrustedToken::<Public, V4>`:**
-  - يظهر هذا التعبير بصيغة **Turbofish (`::<Purpose, Version>`)** في مثال `pasetors` أدناه؛ النوعان `Public` و `V4` هما **أنواع علامات بحجم صفر (`Zero-Sized Marker Types`)** تُحمَل داخليًا عبر `PhantomData<(Purpose, Version)>` بلا أي بايت إضافي في الذاكرة.
-  - **النتيجة الهندسية:** يفصل المترجم وقت الترجمة بين `UntrustedToken` (رمز خام لم يُتحقق منه بعد) و `TrustedToken` (لا يُبنى إلا عبر `public::verify`)، ويمنع تمرير رمز `Local` أو `V2` إلى دالة تتوقع `Public` و `V4`!
 
 ### خطأ قريب (Near-Miss): منع خلط مفاتيح `RS256 -> HS256` وقت الترجمة
 
@@ -382,15 +325,14 @@ fn encode_kv_transcript(entries: &[(&[u8], &[u8])]) -> Option<Vec<u8>> {
     }
     Some(wire)
 }
-fn main() {
-    let left = encode_kv_transcript(&[(b"ab", b"c")]).expect("valid u16 framing");
-    let right = encode_kv_transcript(&[(b"a", b"bc")]).expect("valid u16 framing");
-    assert_eq!(left, [0x00, 0x02, b'a', b'b', 0x00, 0x01, b'c']);
-    assert_eq!(right, [0x00, 0x01, b'a', 0x00, 0x02, b'b', b'c']);
-    assert_ne!(left, right);
-    assert_ne!(encode_kv_transcript(&[(b"v4.public.", b"admin")]), encode_kv_transcript(&[(b"v4.public.a", b"dmin")]));
-    println!("Injective length-prefixed framing verified"); // Injective length-prefixed framing verified
-}
+
+let left = encode_kv_transcript(&[(b"ab", b"c")]).expect("valid u16 framing");
+let right = encode_kv_transcript(&[(b"a", b"bc")]).expect("valid u16 framing");
+assert_eq!(left, [0x00, 0x02, b'a', b'b', 0x00, 0x01, b'c']);
+assert_eq!(right, [0x00, 0x01, b'a', 0x00, 0x02, b'b', b'c']);
+assert_ne!(left, right);
+assert_ne!(encode_kv_transcript(&[(b"v4.public.", b"admin")]), encode_kv_transcript(&[(b"v4.public.a", b"dmin")]));
+println!("Injective length-prefixed framing verified"); // Injective length-prefixed framing verified
 ```
 
 > **حدود القياس:** يبرهن `encode_kv_transcript` مبدأ التباين بأزواج `(key, value)` وبادئة `u16` (`Big-Endian`) للإيجاز؛ أما `PAE` القياسي (`token_primitives::pae_encode` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) فيرمّز عدد القطع وطول كل قطعة بـ `u64` (`Little-Endian`) مع فحص فيضان الطول قبل التخصيص.
@@ -424,6 +366,10 @@ assert_ne!(msg_a, msg_b, "فشل العزل: اللصق الساذج أنتج ن
 | **التوافق القياسي ومتى تختاره؟** | إلزامي للتكامل الخارجي مع **OIDC** ومزوّدي الهوية (`Federation` / `OAuth 2.0 IdPs`) | الخيار الأنظف والأكثر أمانًا للرموز الداخلية (`First-Party`) التي يصدرها نظامك ويتحقق منها |
 
 *(قراءة تعمّقية اختيارية لدمج `JWT`/`PASETO` في مستخرجات `Axum` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ولمفاتيح API في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)).*
+
+**نمط الحالة الوهمية (`Phantom Typestate`) في `UntrustedToken::<Public, V4>`:** في مثال `pasetors` التالي، نحدّد الغرض والإصدار بصيغة **Turbofish (`::<Public, V4>`)**؛ النوعان `Public` و`V4` هما **أنواع علامات بحجم صفر (`Zero-Sized Marker Types`)** تُحمَل داخليًا عبر `PhantomData<(Purpose, Version)>` بلا أي بايت إضافي في الذاكرة.
+
+بذلك يفصل المترجم وقت الترجمة بين `UntrustedToken` (رمز خام لم يُتحقّق منه بعد) و`TrustedToken` (لا يُبنى إلا عبر `public::verify`)، ويمنع تمرير رمز `Local` أو `V2` إلى مسار يتوقّع `Public` و`V4`:
 
 ```rust
 // [خارجي: يتطلب حزمة pasetors = "0.7" (الميزات الافتراضية)]
@@ -521,15 +467,14 @@ fn frame_aad_envelope(version: u16, kid: &[u8], body: &[u8], ctx: &[u8]) -> Opti
     }
     Some(out)
 }
-fn main() {
-    let m1 = frame_aad_envelope(4, b"ab", b"c", b"tenant:1").unwrap();
-    let m2 = frame_aad_envelope(4, b"a", b"bc", b"tenant:1").unwrap();
-    let m3 = frame_aad_envelope(4, b"ab", b"c", b"tenant:2").unwrap();
-    assert_eq!(&m1[..2], &4u16.to_be_bytes());
-    assert_ne!(m1, m2, "Length-prefixed AAD must prevent field boundary ambiguity");
-    assert_ne!(m1, m3, "Context bytes must bind envelope to tenant");
-    println!("frame_aad_envelope len = {}", m1.len()); // frame_aad_envelope len = 25
-}
+
+let m1 = frame_aad_envelope(4, b"ab", b"c", b"tenant:1").unwrap();
+let m2 = frame_aad_envelope(4, b"a", b"bc", b"tenant:1").unwrap();
+let m3 = frame_aad_envelope(4, b"ab", b"c", b"tenant:2").unwrap();
+assert_eq!(&m1[..2], &4u16.to_be_bytes());
+assert_ne!(m1, m2, "Length-prefixed AAD must prevent field boundary ambiguity");
+assert_ne!(m1, m3, "Context bytes must bind envelope to tenant");
+println!("frame_aad_envelope len = {}", m1.len()); // frame_aad_envelope len = 25
 ```
 
 </details>

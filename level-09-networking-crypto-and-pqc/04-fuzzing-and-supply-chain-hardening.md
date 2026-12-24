@@ -110,22 +110,16 @@ notes = "Reviewed zero-copy slice bounds and checked arithmetic; #![forbid(unsaf
 
 قبل دمج المحلّل السريع والمرجع التفاضلي معًا، نبني كل لبنة منفصلة تحت سمة **`#![forbid(unsafe_code)]`** (التي تمنع أي `unsafe` في الحزمة كلها ولا يمكن تجاوزها بـ `#[allow]`).
 
-#### 1. محلّل TLV صفري النسخ بلا فهرسة وبلا `panic!` (`split_first` + `split_at_checked`)
+#### 1. اقتطاع البايتات بلا فهرسة وبلا `panic!` (`split_first` + `split_at_checked`)
 
-بدل الفهرسة `input[0]` التي قد تنهار على مدخلات `cargo-fuzz` الفارغة، نفصل الرأس بـ **`split_first()?`** (حيث يفكّ `&tag` المرجع إلى `u8` فورًا) ثم نقتطع القيمة بـ **`split_at_checked(len)?`**:
+بدل الفهرسة `input[0]` التي تنهار فورًا على مدخلات `cargo-fuzz` الفارغة، نفصل أول بايتين بـ **`split_first()?`** (حيث يفكّ `&tag` المرجع إلى `u8`) ثم نقتطع الحمولة بأمان عبر **`split_at_checked(len)?`**:
 
 ```rust
-#![forbid(unsafe_code)]
-
-fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
-    let (&tag, rest) = input.split_first()?;
-    let (&len_byte, body) = rest.split_first()?;
-    let (value, _) = body.split_at_checked(usize::from(len_byte))?;
-    Some((tag, value))
-}
-
-assert_eq!(parse_tlv_fast(&[0x0A, 2, 0xCA, 0xFE]), Some((0x0A, &[0xCA, 0xFE][..])));
-assert_eq!(parse_tlv_fast(&[0x0A, 9, 0xCA]), None);
+let raw = [0x0A_u8, 2, 0xCA, 0xFE];
+let (&tag, rest) = raw.split_first().expect("tag");
+let (&len, body) = rest.split_first().expect("len");
+let (val, _) = body.split_at_checked(usize::from(len)).expect("value");
+assert_eq!((tag, val), (0x0A, &[0xCA, 0xFE][..]));
 ```
 
 #### 2. الجمع المفحوص `checked_add` وتوحيد شرائح العيّنات (`&[][..]`)
@@ -134,7 +128,7 @@ assert_eq!(parse_tlv_fast(&[0x0A, 9, 0xCA]), None);
 
 ## مثال عملي: محلّل محصَّن بـ `#![forbid(unsafe_code)]` + اختبار تفاضلي (`Differential Oracle`) بلا `panic!`
 
-نجمع الآن المحلّل السريع والمرجع التفاضلي ونتحقّق من تطابقهما على عيّنات حدودية مشابهة لـ `libFuzzer`:
+نجمع الآن المحلّل السريع `parse_tlv_fast` والمرجع التفاضلي `parse_tlv_oracle` ونتحقّق من تطابقهما على عيّنات حدودية مشابهة لـ `libFuzzer`:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -153,14 +147,12 @@ fn parse_tlv_oracle(input: &[u8]) -> Option<(u8, Vec<u8>)> {
     Some((input[0], input[2..end].to_vec()))
 }
 
-fn main() {
-    let corpus: [&[u8]; 6] = [
-        &[][..], &[1], &[1, 0], &[1, 255, 0], &[0x0A, 2, 0xCA, 0xFE], &[0x0A, 2, 0xCA, 0xFE, 0x99],
-    ];
-    for sample in corpus {
-        let fast = parse_tlv_fast(sample).map(|(t, v)| (t, v.to_vec()));
-        assert_eq!(fast, parse_tlv_oracle(sample), "mismatch on {sample:X?}");
-    }
+let corpus: [&[u8]; 6] = [
+    &[][..], &[1], &[1, 0], &[1, 255, 0], &[0x0A, 2, 0xCA, 0xFE], &[0x0A, 2, 0xCA, 0xFE, 0x99],
+];
+for sample in corpus {
+    let fast = parse_tlv_fast(sample).map(|(t, v)| (t, v.to_vec()));
+    assert_eq!(fast, parse_tlv_oracle(sample), "mismatch on {sample:X?}");
 }
 ```
 
@@ -206,12 +198,17 @@ fuzz_target!(|msg: ProtocolMsg| {
 ```
 
 #### تنفيذ يدوي لـ `Arbitrary<'a>` مع `Unstructured<'a>` وتشريح عمر `'a` (بلا تخصيص `Heap`)
-عندما تحتاج لتقييد الأطوال أو استعارة شرائح صفرية النسخ مباشرة من مخزن `libFuzzer` دون تخصيص `Vec<u8>` في كل تكرار، نفّذ السمة يدويًا:
+
+قبل قراءة التنفيذ اليدوي، لاحظ ثلاث قواعد تجعل هذا النوع صفري النسخ وعالي الكفاءة مع `libFuzzer`:
+- **عمر `'a` و `Unstructured<'a>`:** يربط `impl<'a> Arbitrary<'a>` الشريحة `payload: &'a [u8]` بعمر مخزن البايتات الخام داخل `Unstructured<'a>` (المملوك لحلقة libFuzzer) بـ **صفر نسخ وصفر تخصيص كومة** (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
+- **قناع الأعلام (`ALLOWED_FLAGS_MASK`):** يصفّي البتّات المحجوزة في `flags` ليولّد الفاحص إطارات صالحة تصل إلى جولة الترميز والتحليل العميقة بدل التوقف عند أول رفض.
+- **تقييد السقف بـ `u.len().min(...)`:** يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة، وإلا سيرفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد `0..=0` شريحةً فارغةً بنجاح).
 
 ```rust
 // [أداة: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> مع استعارة صفرية النسخ]
 use arbitrary::{Arbitrary, Result as ArbResult, Unstructured};
 
+const ALLOWED_FLAGS_MASK: u8 = 0x0F;
 const MAX_PAYLOAD: u16 = 1024;
 
 #[derive(Debug)]
@@ -222,7 +219,7 @@ pub struct BoundedFrameSpec<'a> {
 
 impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
     fn arbitrary(u: &mut Unstructured<'a>) -> ArbResult<Self> {
-        let flags = u.arbitrary::<u8>()? & framing::ALLOWED_FLAGS_MASK;
+        let flags = u.arbitrary::<u8>()? & ALLOWED_FLAGS_MASK;
         let max_len = u.len().min(usize::from(MAX_PAYLOAD));
         let len = u.int_in_range(0..=max_len)?;
         let payload = u.bytes(len)?; // يستعير شريحة &'a [u8] مباشرة من مخزن libFuzzer بلا نسخ!
@@ -231,9 +228,9 @@ impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
 }
 ```
 
-- **تشريح عمر `'a`:** معامل العمر في `impl<'a> Arbitrary<'a>` يربط `payload: &'a [u8]` بعمر المخزن الخام داخل `Unstructured<'a>` (الذي تملكه حلقة `libFuzzer`) بـ **صفر نسخ وصفر تخصيص `Heap`**. (تجد تطبيقًا قابلًا للتشغيل والاختبار في `examples/level-09-fuzz/src/framing.rs`).
-- **قناع الأعلام المحجوزة (`ALLOWED_FLAGS_MASK`):** يصفّي `& framing::ALLOWED_FLAGS_MASK` البتّات المحجوزة في `flags` ليولّد الفاحص إطارات صالحة البنية تصل إلى جولة الترميز والتحليل العميقة بدل التوقّف عند رفض البتّات المحجوزة.
-- **لماذا نقيّد السقف بـ `u.len()`؟** تقييد الحد الأعلى بـ `u.len().min(usize::from(MAX_PAYLOAD))` يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة؛ دون هذا التقييد، يسحب `u.int_in_range(0..=1024)` أطوالًا تفوق حجم مدخلات `libFuzzer` الصغيرة فترفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد النطاق `0..=0` شريحةً فارغةً بنجاح).
+#### هدف اختبار تفاضلي (`Differential Fuzzing`)
+
+لاكتشاف الاختلافات المنطقية الصامتة حتى عند غياب أي `panic!`، نمرّر البايتات نفسها إلى المحلّل السريع والأوراكل المرجعي داخل هدف واحد:
 
 ```rust
 // [أداة: يتطلب cargo-fuzz على nightly — هدف اختبار تفاضلي (Differential Fuzzing)]
@@ -306,7 +303,10 @@ fn main() {
 | **نقاط القوة التحويرية** | تكامل فوري مع `#[derive(Arbitrary)]` و`cargo fuzz coverage` | محرّكات تحوير متقدمة (`MOpt`، `CMPLOG`/`RedQueen`) لحملات طويلة |
 | **متى تختاره؟** | الخيار الافتراضي لمكتبات Rust النقية والاختبار الواعي بالبنية وCI | عند تقييد بيئتك بـ `stable` أو تشغيل حملات طويلة على محلّلات معقدة/FFI |
 
-- **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع الأوراكل التفاضلية واختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في الحزمة المستقلة [`examples/level-09-fuzz`](../examples/level-09-fuzz/) (`framing.rs`، `aead.rs`، `pqc.rs`، `tokens.rs`، `binary_vm.rs`) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+- **تطبيق عملي قابل للتشغيل على Rust المستقر في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):**
+  - استعرض أهداف الاختبار الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) لـ `framing.rs` و`aead.rs` و`pqc.rs` و`tokens.rs`.
+  - راجع أهداف المحلّلات والـ VM في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_pe.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_pe.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
+  - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) و[`oracles_pe.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_pe.rs) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
@@ -316,7 +316,7 @@ fn main() {
 
 // ❌ محاولة تجاوز #![forbid(unsafe_code)] عبر #[allow(unsafe_code)]
 #[allow(unsafe_code)] // خطأ ترجمة E0453: allow(unsafe_code) incompatible with previous forbid
-fn main() {
+fn bypass() {
     let x = 42;
     let p = &x as *const i32;
     let _v = unsafe { *p };
@@ -390,12 +390,10 @@ fn regression_from_fuzz_artifacts() {
     assert_eq!(parse_frame_safe(CRASH_OVERSIZED), None);
 }
 
-fn main() {
-    regression_from_fuzz_artifacts();
-    assert_eq!(parse_frame_safe(&[]), None);
-    assert_eq!(parse_frame_safe(&[0x00, 0x02, 0xAA, 0xBB]), Some((2, &[0xAA, 0xBB][..])));
-    println!("hardened frame parser + fuzz regressions ok"); // hardened frame parser + fuzz regressions ok
-}
+regression_from_fuzz_artifacts();
+assert_eq!(parse_frame_safe(&[]), None);
+assert_eq!(parse_frame_safe(&[0x00, 0x02, 0xAA, 0xBB]), Some((2, &[0xAA, 0xBB][..])));
+println!("hardened frame parser + fuzz regressions ok"); // hardened frame parser + fuzz regressions ok
 ```
 
 </details>

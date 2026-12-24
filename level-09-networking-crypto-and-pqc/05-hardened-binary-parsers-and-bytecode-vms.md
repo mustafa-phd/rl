@@ -61,19 +61,26 @@ ELF64 File (&'a [u8]):
 1. **ترويسة DOS (`0..64`):** تبدأ بالبايتين السحريين `MZ` (`0..2`)، وتحتوي عند الإزاحة **`60..64` (`0x3C`)** الحقل **`e_lfanew` (`u32` Little-Endian)** الذي يشير إلى بداية ترويسات NT.
 2. **توقيع NT (`e_lfanew .. e_lfanew + 4`):** يجب تحويل `e_lfanew` بـ `usize::try_from` ورفض **`e_lfanew < 64`** فورًا عند الدخول (`OverlappingHeaderRegion`) لمنع تداخل توقيع `PE\0\0` وترويسة COFF مع ترويسة DOS، ثم حساب النهاية بـ **`checked_add(4)`** والتحقق عبر `raw.get(off..end)? == b"PE\0\0"`.
 3. **ترويسة COFF (`20` بايت بعد `PE\0\0`):** تحتوي `Machine` (`u16`)، و`NumberOfSections` (`u16` — يفرض محمّل Windows عمليًا سقفًا قدره **`<= 96`** مقطعًا؛ تقييده مبكرًا يمنع تضخم معالجة جداول وهمية)، و`SizeOfOptionalHeader` (`u16`).
-4. **الترويسة الاختيارية (`Optional Header`) بنهج Fail-Closed:** تغيب فقط عند `SizeOfOptionalHeader == 0` (COFF صرف)؛ وعند `> 0` نفحص `Magic` (`PE32` `0x010B` بحد **`96`**، أو `PE32+` `0x020B` بحد **`112`**)، وكون `SectionAlignment` (`+32`) و `FileAlignment` (`+36`) قوتين لـ `2` مع `FileAlignment <= SectionAlignment`، و `SizeOfImage` (`+56`) غير صفري ومضاعفًا لـ `SectionAlignment`، و `SizeOfHeaders` (`+60`) ضمن الملف بلا فيضان 4 KiB، واتساع `NumberOfRvaAndSizes * 8` (`+92`/`+108`).
+4. **الترويسة الاختيارية (`Optional Header`) بنهج Fail-Closed:** تغيب فقط عند `SizeOfOptionalHeader == 0` (COFF صرف)؛ وعند `> 0` نفرض الفحوص التالية:
+   - **السحر والمحاذاة:** `Magic` (`PE32` `0x010B` بحد **`96`**، أو `PE32+` `0x020B` بحد **`112`**)، وكون `SectionAlignment` (`+32`) و`FileAlignment` (`+36`) قوتين لـ `2` وفق قاعدة Microsoft (`FileAlignment == SectionAlignment` إذا كان `SectionAlignment < 4096`، وإلا `512 <= FileAlignment <= 65_536` و`FileAlignment <= SectionAlignment`).
+   - **حدود الصورة والترويسات:** `SizeOfImage` (`+56`) غير صفري ومضاعف لـ `SectionAlignment`، و`SizeOfHeaders` (`+60`) ضمن الملف مع **`SizeOfHeaders <= SizeOfImage`** و **`align_up_4k(max(section_table_end, SizeOfHeaders)) <= SizeOfImage`** (عبر `checked_next_multiple_of(4096)`)، واتساع `NumberOfRvaAndSizes * 8` (`+92`/`+108`).
 
-#### جدول المقاطع وعزل صفحات 4 KiB وترجمة العنوان النسبي (`RVA`)
+#### جدول المقاطع وعزل صفحات 4 KiB (`W^X`)
 
 5. **جدول المقاطع (`Section Table`)، حجز صفحات الترويسات، وعزل صفحات 4 KiB (`W^X`):**
    - **حدود الترويسات والبيانات الخام:** نفحص **`section_table_end <= SizeOfHeaders <= raw.len()`** وفيضان تقريب `header_bytes` لـ 4 KiB **قبل** عائد `NumberOfSections == 0`؛ ولكل مقطع بـ `SizeOfRawData > 0` نرفض `PointerToRawData < header_bytes` (`SectionOverlapsHeaders`) ونتحقق من `PointerToRawData + SizeOfRawData` داخل `raw` (`SectionOutOfBounds`).
-   - **حجم التعيين الافتراضي ومحاذاة الصورة (`mapped_size`):** نعرّف **`mapped_size = if VirtualSize == 0 { SizeOfRawData } else { VirtualSize }`**، ونفحص فيضان `VirtualAddress + mapped_size` وتقريبه لـ `0x1000` بدقة **`u32`**، ومع وجود `OptionalHeader` نلزم محاذاة `VirtualAddress` لـ `SectionAlignment` وبقاء نهايته ضمن `SizeOfImage`.
-   - **حجز صفحات ترويسات PE الافتراضية (`VirtualHeaderOverlap`):** نحجز نطاق RVA **`[0, align_up_4k(max(section_table_end, SizeOfHeaders)))`** عبر `checked_next_multiple_of(0x1000)` (مع الاعتماد على `section_table_end` فقط عند `SizeOfOptionalHeader == 0`) ونرفض أي مقطع ذي `mapped_size > 0` يبدأ قبل نهاية صفحات الترويسات.
-   - **عزل صفحات 4 KiB ورفض `W^X`:** نرفض أي مقطع يجمع `IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE` (`WritableExecutableSection`)، ونفرز نطاقات صفحات 4 KiB لجميع المقاطع المعيَّنة لرفض أي تداخل صفحي (`OverlappingSections`) يمنع كسر `W^X` على مستوى الصفحة.
-6. **ترجمة العنوان النسبي الافتراضي (`RVA`) إلى إزاحة الملف (`File Offset`):**
-   - **حدّ القراءة من الملف (`file_mapped_size` — مختلف عن `mapped_size` الصفحي أعلاه):** للوصول إلى جدول داخل PE (مثل `Import/Export Directory`) من عنوانه `rva`، نحسب `file_mapped_size = if VirtualSize > 0 { VirtualSize.min(SizeOfRawData) } else { SizeOfRawData }` لمنع القراءة من ذيل حشو محاذاة الملف (`File-Alignment Padding`).
+   - **حجم التعيين والفحص غير المشروط (حتى عندما `mapped_size == 0`):** نعرّف **`mapped_size = if VirtualSize == 0 { SizeOfRawData } else { VirtualSize }`** ونفحص فيضان `VirtualAddress + mapped_size` وتقريبه لـ `0x1000` بدقة **`u32`**.
+   - **تطبيق القيود على كل مقطع بلا استثناء:** حتى للمقاطع الصفرية (`mapped_size == 0`) نفرض **`VirtualHeaderOverlap`** (`page_start < header_pages_end`)، ومحاذاة `VirtualAddress` لـ `SectionAlignment` (**`UnalignedVirtualAddress`**)، وبقاء `virtual_end <= SizeOfImage` (**`VirtualRangeExceedsSizeOfImage`**) عند وجود `OptionalHeader`.
+   - **حجز صفحات ترويسات PE الافتراضية (`header_pages_end`):** نحجز نطاق RVA **`[0, align_up_4k(max(section_table_end, SizeOfHeaders)))`** عبر `checked_next_multiple_of(0x1000)` (مع الاعتماد على `section_table_end` فقط عند `SizeOfOptionalHeader == 0`) لمنع أي تداخل مع الترويسات المعيَّنة في الذاكرة.
+   - **عزل صفحات 4 KiB ورفض `W^X`:** نرفض أي مقطع يجمع `IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE` (`WritableExecutableSection`)، ونفرز نطاقات صفحات 4 KiB للمقاطع المعيَّنة (`mapped_size > 0`) لرفض أي تداخل صفحي (`OverlappingSections`) يمنع كسر `W^X` على مستوى الصفحة.
+
+#### ترجمة العنوان النسبي الافتراضي (`RVA`) وإعادة استخدام المخزن (`ClearOnDropVec`)
+
+6. **ترجمة العنوان النسبي الافتراضي (`RVA`) إلى إزاحة الملف (`File Offset`) وإعادة استخدام المخزن:**
+   - **حدّ القراءة من الملف (`file_mapped_size`):** للوصول إلى جدول داخل PE (مثل `Import/Export Directory`) من عنوانه `rva`، نحسب `file_mapped_size = if VirtualSize > 0 { VirtualSize.min(SizeOfRawData) } else { SizeOfRawData }` لمنع القراءة من ذيل حشو محاذاة الملف (`File-Alignment Padding`).
    - **فحص النطاق والإزاحة:** نحسب `end = VirtualAddress.checked_add(file_mapped_size)?` ونتحقق من `VirtualAddress <= rva && rva < end` قبل `PointerToRawData.checked_add(rva.checked_sub(VirtualAddress)?)?`.
    - **منطقة `.bss` المصفَّرة (`Zero-Fill`):** إذا كان `VirtualSize > SizeOfRawData` ووقع `rva` بينهما، فهذه منطقة **`.bss` مُصفَّرة عند التحميل** لا وجود لبايتاتها في الملف، ويجب عدم قراءتها من شريحة الملف أبدًا.
+   - **إعادة استخدام المخزن بأمان (`ClearOnDropVec` في `bounds.rs`):** عند استدعاء واجهات `*_into` التي تكتب النتائج في `Vec<T>` قابل لإعادة الاستخدام، يفرّغ حارس RAII **`ClearOnDropVec<'a, T>`** المتجه عند الدخول ويفرّغه تلقائيًا في `Drop` عند أي خطأ ما لم يُستدعَ `commit()`، فيحفظ السعة (`capacity`) بلا تسرّب بيانات قديمة.
 
 ---
 
@@ -118,12 +125,14 @@ ELF64 File (&'a [u8]):
 
 ```rust
 fn read_le_u16(raw: &[u8], off: usize) -> Option<u16> {
-    let bytes: [u8; 2] = raw.get(off..off + 2)?.try_into().ok()?;
+    let end = off.checked_add(2)?;
+    let bytes: [u8; 2] = raw.get(off..end)?.try_into().ok()?;
     Some(u16::from_le_bytes(bytes))
 }
 
 assert_eq!(read_le_u16(&[0x34, 0x12], 0), Some(0x1234));
 assert_eq!(read_le_u16(&[0x34], 0), None);
+assert_eq!(read_le_u16(&[0x34, 0x12], usize::MAX), None);
 ```
 
 #### 2. فحص حدود جدول المقاطع بـ `checked_mul` + `checked_add` + `usize::try_from`
@@ -144,97 +153,91 @@ assert_eq!(check_table_bounds(&img, u64::MAX, 24, 2), None);
 
 ### الخطوة 1: محلّل بيان ثنائي صفري النسخ (`FirmwareHeader` + حدود جدول المقاطع)
 
-الآن نجمع اللبنتين السابقتين (`get(..N)` مع `try_into()`، و `checked_mul` مع `checked_add` و `usize::try_from`) داخل محلّل ترويسة كامل بصفر نسخ وبلا `unsafe`.
+نفصل المحلّل إلى مرحلتين واضحتين تحت `#![forbid(unsafe_code)]`: فك ترويسة `FWv2` بطول ثابت `32` بايت، ثم فحص حدود جدول المقاطع ومنع التداخل والفيضان (وهي نفس الآليات التي ستطبّقها باستقلالية على `ELF64` في المختبر).
 
-يتحقّق هذا المحلّل من ترويسة بيان برمجي بطول ثابت `32` بايت (`FWv2`)، وترتيب البايتات، وإصدار المخطط (`schema == 2`)، وطول الترويسة المعلَن (`header_len == 32`).
+#### 1أ. فك ترويسة `FWv2` وترتيب البايتات (`ByteOrder`)
 
-ثم يفحص حدود جدول المقاطع كاملةً قبل قبول البيان، وهي نفس الآليات التي ستطبّقها باستقلالية على `ELF64` في المختبر:
+تتحقّق الدالة من التوقيع السحري `FWv2`، وترتيب البايتات (`Little`/`Big`)، وإصدار المخطط (`schema == 2`)، وطول الترويسة (`header_len == 32`) باستخدام `get(..32)` و`try_into()`:
 
 ```rust
 #![forbid(unsafe_code)]
 
-const MANIFEST_HEADER_LEN: usize = 32;
-const MIN_SEGMENT_DESC_LEN: u16 = 24;
+const HEADER_LEN: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ByteOrder { Little, Big }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FirmwareHeader {
-    order: ByteOrder, flags: u16, board_id: u16, crc32: u32,
-    seg_table_off: u64, seg_desc_size: u16, seg_count: u16, load_base: u32,
+    order: ByteOrder, flags: u16, board_id: u16,
+    seg_table_off: u64, seg_desc_size: u16, seg_count: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ManifestError {
-    Truncated, BadMagic, UnsupportedByteOrder(u8),
-    UnsupportedSchema(u8), InvalidHeaderLen(u16), InvalidSegmentTable,
-}
+enum ManifestError { Truncated, BadMagic, BadOrder(u8), BadSchema(u8), BadHeaderLen(u16) }
 
-fn parse_firmware_manifest(raw: &[u8]) -> Result<FirmwareHeader, ManifestError> {
-    let hdr = raw.get(..MANIFEST_HEADER_LEN).ok_or(ManifestError::Truncated)?;
+fn decode_header(raw: &[u8]) -> Result<FirmwareHeader, ManifestError> {
+    let hdr = raw.get(..HEADER_LEN).ok_or(ManifestError::Truncated)?;
     if &hdr[0..4] != b"FWv2" { return Err(ManifestError::BadMagic); }
     let order = match hdr[4] {
         1 => ByteOrder::Little,
         2 => ByteOrder::Big,
-        other => return Err(ManifestError::UnsupportedByteOrder(other)),
+        b => return Err(ManifestError::BadOrder(b)),
     };
-    if hdr[5] != 2 { return Err(ManifestError::UnsupportedSchema(hdr[5])); }
-
-    let read_u16 = |b: [u8; 2]| if order == ByteOrder::Little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) };
-    let read_u32 = |b: [u8; 4]| if order == ByteOrder::Little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
-    let read_u64 = |b: [u8; 8]| if order == ByteOrder::Little { u64::from_le_bytes(b) } else { u64::from_be_bytes(b) };
-
-    let flags = read_u16(hdr[6..8].try_into().map_err(|_| ManifestError::Truncated)?);
-    let header_len = read_u16(hdr[8..10].try_into().map_err(|_| ManifestError::Truncated)?);
-    if usize::from(header_len) != MANIFEST_HEADER_LEN { return Err(ManifestError::InvalidHeaderLen(header_len)); }
-    let board_id = read_u16(hdr[10..12].try_into().map_err(|_| ManifestError::Truncated)?);
-    let crc32 = read_u32(hdr[12..16].try_into().map_err(|_| ManifestError::Truncated)?);
-    let seg_table_off = read_u64(hdr[16..24].try_into().map_err(|_| ManifestError::Truncated)?);
-    let seg_desc_size = read_u16(hdr[24..26].try_into().map_err(|_| ManifestError::Truncated)?);
-    let seg_count = read_u16(hdr[26..28].try_into().map_err(|_| ManifestError::Truncated)?);
-    let load_base = read_u32(hdr[28..32].try_into().map_err(|_| ManifestError::Truncated)?);
-
-    // التحقق من عدم تداخل جدول المقاطع مع الترويسة ومن حدوده بحسابات checked_*
-    if seg_count > 0 {
-        let min_off = u64::try_from(MANIFEST_HEADER_LEN).map_err(|_| ManifestError::InvalidSegmentTable)?;
-        if seg_table_off < min_off || seg_desc_size < MIN_SEGMENT_DESC_LEN { return Err(ManifestError::InvalidSegmentTable); }
-        let table_bytes = u64::from(seg_desc_size).checked_mul(u64::from(seg_count)).ok_or(ManifestError::InvalidSegmentTable)?;
-        let table_end = seg_table_off.checked_add(table_bytes).ok_or(ManifestError::InvalidSegmentTable)?;
-        let start = usize::try_from(seg_table_off).map_err(|_| ManifestError::InvalidSegmentTable)?;
-        let end = usize::try_from(table_end).map_err(|_| ManifestError::InvalidSegmentTable)?;
-        raw.get(start..end).ok_or(ManifestError::InvalidSegmentTable)?;
-    }
-
-    Ok(FirmwareHeader { order, flags, board_id, crc32, seg_table_off, seg_desc_size, seg_count, load_base })
+    if hdr[5] != 2 { return Err(ManifestError::BadSchema(hdr[5])); }
+    let u16_at = |r: core::ops::Range<usize>| -> Result<u16, ManifestError> {
+        let b: [u8; 2] = hdr[r].try_into().map_err(|_| ManifestError::Truncated)?;
+        Ok(if order == ByteOrder::Little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+    };
+    let header_len = u16_at(8..10)?;
+    if usize::from(header_len) != HEADER_LEN { return Err(ManifestError::BadHeaderLen(header_len)); }
+    let off_b: [u8; 8] = hdr[16..24].try_into().map_err(|_| ManifestError::Truncated)?;
+    let seg_table_off = if order == ByteOrder::Little { u64::from_le_bytes(off_b) } else { u64::from_be_bytes(off_b) };
+    Ok(FirmwareHeader {
+        order, flags: u16_at(6..8)?, board_id: u16_at(10..12)?,
+        seg_table_off, seg_desc_size: u16_at(24..26)?, seg_count: u16_at(26..28)?,
+    })
 }
 
-fn main() {
-    let mut img = [0u8; 80];
-    img[0..4].copy_from_slice(b"FWv2");
-    img[4] = 1; img[5] = 2; // Little-Endian, Schema v2
-    img[6..8].copy_from_slice(&0x0003u16.to_le_bytes());       // flags
-    img[8..10].copy_from_slice(&32u16.to_le_bytes());          // header_len = 32
-    img[10..12].copy_from_slice(&0x04A1u16.to_le_bytes());     // board_id
-    img[12..16].copy_from_slice(&0x9E37_79B9u32.to_le_bytes());
-    img[16..24].copy_from_slice(&32u64.to_le_bytes());         // seg_table_off = 32
-    img[24..26].copy_from_slice(&24u16.to_le_bytes());         // seg_desc_size = 24
-    img[26..28].copy_from_slice(&2u16.to_le_bytes());          // seg_count = 2 (48B)
-    img[28..32].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+let mut img = [0u8; 80];
+img[0..4].copy_from_slice(b"FWv2"); img[4] = 1; img[5] = 2;
+img[8..10].copy_from_slice(&32u16.to_le_bytes());
+img[16..24].copy_from_slice(&32u64.to_le_bytes());
+img[24..26].copy_from_slice(&24u16.to_le_bytes());
+img[26..28].copy_from_slice(&2u16.to_le_bytes());
+let h = decode_header(&img).expect("valid header");
+assert_eq!((h.order, h.seg_table_off, h.seg_count), (ByteOrder::Little, 32, 2));
+```
 
-    let parsed = parse_firmware_manifest(&img).expect("valid firmware manifest");
-    assert_eq!((parsed.order, parsed.flags, parsed.board_id, parsed.crc32, parsed.load_base), (ByteOrder::Little, 0x0003, 0x04A1, 0x9E37_79B9, 0x0800_0000));
-    assert_eq!((parsed.seg_table_off, parsed.seg_desc_size, parsed.seg_count), (32, 24, 2));
-    assert_eq!(parse_firmware_manifest(&img[..70]), Err(ManifestError::InvalidSegmentTable));
-    let mut overlap = img;
-    overlap[16..24].copy_from_slice(&16u64.to_le_bytes()); // seg_table_off < 32 يتداخل مع الترويسة
-    assert_eq!(parse_firmware_manifest(&overlap), Err(ManifestError::InvalidSegmentTable));
-    let mut overflow = img;
-    overflow[16..24].copy_from_slice(&u64::MAX.to_le_bytes()); // فيضان عند checked_add
-    assert_eq!(parse_firmware_manifest(&overflow), Err(ManifestError::InvalidSegmentTable));
-    println!("Firmware manifest verified: {parsed:?}");
-    // Firmware manifest verified: FirmwareHeader { order: Little, flags: 3, board_id: 1185, crc32: 2654435769, seg_table_off: 32, seg_desc_size: 24, seg_count: 2, load_base: 134217728 }
+#### 1ب. فحص حدود جدول المقاطع ومنع التداخل مع الترويسة (`checked_mul` + `checked_add`)
+
+بعد فك الترويسة، نرفض أي جدول مقاطع يتداخل مع أول `32` بايت (`seg_table_off < 32`) أو يقل حجم مدخله عن `24` بايت أو يفيض عند الحساب أو يتجاوز حجم الصورة:
+
+```rust
+#![forbid(unsafe_code)]
+
+const HEADER_LEN: usize = 32;
+const MIN_DESC_LEN: u16 = 24;
+
+#[derive(Debug, PartialEq, Eq)]
+enum TableError { OverlapHeader, SmallDescriptor, Overflow, OutOfBounds }
+
+fn validate_segment_table(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Result<&[u8], TableError> {
+    if count == 0 { return Ok(&[]); }
+    if off < HEADER_LEN as u64 { return Err(TableError::OverlapHeader); }
+    if desc_size < MIN_DESC_LEN { return Err(TableError::SmallDescriptor); }
+    let bytes = u64::from(desc_size).checked_mul(u64::from(count)).ok_or(TableError::Overflow)?;
+    let end = off.checked_add(bytes).ok_or(TableError::Overflow)?;
+    let s = usize::try_from(off).map_err(|_| TableError::Overflow)?;
+    let e = usize::try_from(end).map_err(|_| TableError::Overflow)?;
+    raw.get(s..e).ok_or(TableError::OutOfBounds)
 }
+
+let img = [0u8; 80];
+assert_eq!(validate_segment_table(&img, 32, 24, 2).map(<[u8]>::len), Ok(48));
+assert_eq!(validate_segment_table(&img[..70], 32, 24, 2), Err(TableError::OutOfBounds));
+assert_eq!(validate_segment_table(&img, 16, 24, 2), Err(TableError::OverlapHeader));
+assert_eq!(validate_segment_table(&img, u64::MAX, 24, 2), Err(TableError::Overflow));
 ```
 
 ### الخطوة 2: برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`) وخريطتا البتّات `[u64; 4]`
@@ -246,128 +249,24 @@ fn main() {
 | `[bool; 256]` + `Result<(), VmError>` | `512` بايت | حلقة من `256` تكرارًا | يضيع؛ يُعاد التحقق مع كل تشغيل |
 | **`[u64; 4]` + `VerifiedProgram<'a>`** | **`64` بايت** | **4 عمليات `(jump_targets[w] & !valid_offsets[w]) != 0`** | **محفوظ في النوع؛ تحقق واحد لتنفيذ متكرر** |
 
-لعنونة أي إزاحة `ip < 256` داخل خريطة البتّات `[u64; 4]` دون قسمة، يختار `ip >> 6` رقم الكلمة (`0..4` أي `ip / 64`)، ويضيء `1u64 << (ip & 63)` البت الموافق (`ip % 64`) داخل تلك الكلمة:
+قبل قراءة الكود، لاحظ ثلاث تفاصيل صياغية:
+- **عنونة البتّات (`ip >> 6` و `ip & 63`):** لعنونة أي إزاحة `ip < 256` داخل `[u64; 4]` دون قسمة، يختار `ip >> 6` رقم الكلمة (`0..4`) ويضيء `1u64 << (ip & 63)` البت الموافق داخلها.
+- **`while let Some(&op) = code.get(ip)`:** حلقة مطابقة نمط تخرج نظيفًا عند نهاية الشريحة بلا فهرسة مزدوجة، ويفك `&op` المرجع `&u8` إلى بايت `u8`.
+- **`const fn as_bytes(&self)`:** تجيز كلمة **`const fn`** استدعاء الدالة وقت الترجمة أو التشغيل بصفر كلفة إضافية.
 
 ```rust
 #![forbid(unsafe_code)]
 
-const MAX_CODE_LEN: usize = 4096;
-const MAX_MEM: usize = 16;
+const MAX_CODE_LEN: usize = 4096; const MAX_MEM: usize = 16;
 const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2; const OP_PUSH_I64: u8 = 3;
-const OP_SUB: u8 = 4; const OP_MUL: u8 = 5; const OP_JMP: u8 = 6; const OP_STORE: u8 = 7;
-const OP_LOAD: u8 = 8; const OP_HOST_EMIT: u8 = 9; const OP_JZ: u8 = 10; const OP_JNZ: u8 = 11; const OP_DIV: u8 = 12;
+const OP_JMP: u8 = 6; const OP_STORE: u8 = 7; const OP_LOAD: u8 = 8; const OP_JNZ: u8 = 11;
 
 #[derive(Debug, PartialEq, Eq)]
 enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget, MemoryOutOfBounds }
 
-/// نمط Typestate صفري النسخ: الحقل `code` خاص، فلا يُنشأ إلا عبر `VerifiedProgram::verify`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct VerifiedProgram<'a> {
-    code: &'a [u8],
-}
-
-impl<'a> VerifiedProgram<'a> {
-    fn verify(code: &'a [u8]) -> Result<Self, VmError> {
-        if code.len() > MAX_CODE_LEN { return Err(VmError::CodeTooLarge); }
-        let (mut valid_offsets, mut jump_targets, mut ip) = ([0u64; 4], [0u64; 4], 0usize);
-
-        while let Some(&op) = code.get(ip) {
-            if ip < 256 { valid_offsets[ip >> 6] |= 1u64 << (ip & 63); }
-            let width = match op {
-                OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
-                OP_PUSH_U8 => 2,
-                OP_STORE | OP_LOAD => {
-                    let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
-                    if slot >= MAX_MEM {
-                        return Err(VmError::MemoryOutOfBounds);
-                    }
-                    2
-                }
-                OP_JMP | OP_JZ | OP_JNZ => {
-                    let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
-                    jump_targets[target >> 6] |= 1u64 << (target & 63);
-                    2
-                }
-                OP_PUSH_I64 => 9,
-                _ => return Err(VmError::BadOpcode),
-            };
-            let next = ip.checked_add(width).ok_or(VmError::BadOpcode)?;
-            if next > code.len() { return Err(VmError::BadOpcode); }
-            ip = next;
-        }
-
-        for w in 0..4 {
-            if (jump_targets[w] & !valid_offsets[w]) != 0 {
-                return Err(VmError::InvalidJumpTarget);
-            }
-        }
-        Ok(Self { code })
-    }
-
-    const fn as_bytes(&self) -> &'a [u8] { self.code }
-}
-
-fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
-    VerifiedProgram::verify(code).map(|_| ())
-}
-
-fn main() {
-    let valid = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT];
-    let verified = VerifiedProgram::verify(&valid).expect("valid jump targets");
-    assert_eq!(verified.as_bytes(), &valid);
-    assert_eq!(verify_jump_targets(&[OP_JMP, 99]), Err(VmError::InvalidJumpTarget));
-    // رفض القفز إلى الإزاحة 1 لأنها بايت المعامل داخل OP_PUSH_U8 وليست بداية تعليمة!
-    assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT]), Err(VmError::InvalidJumpTarget));
-    assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8]), Err(VmError::BadOpcode));
-    assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
-    assert_eq!(VerifiedProgram::verify(&[OP_LOAD, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
-    // سدّ ما قبل الوقود: رفض أي برنامج يتجاوز MAX_CODE_LEN فورًا وبصفر تخصيصات
-    assert!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN]).is_ok());
-    assert_eq!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmError::CodeTooLarge));
-    println!("VerifiedProgram bitset verifier passed"); // VerifiedProgram bitset verifier passed
-}
-```
-
-### الخطوة 3: التنفيذ بصفر تخصيصات (`VerifiedProgram::execute` ومخازن المكدس والمخرجات المضمَّنة)
-
-**نقطة فحص بين التحقق السكوني وحلقة التنفيذ:**
-- **لماذا نتخلّص من `Vec<i64>` داخل الآلة؟** ما دام المكدس محصورًا بـ `MAX_STACK = 64` والمخرجات محصورة بـ `MAX_EMIT = 16`، فإن استخدام `Vec` يفرض تخصيصين على الكومة في كل تشغيل بلا داعٍ؛ استبدالهما بمكدس داخلي ثابت السعة (`[i64; MAX_STACK]` + `len`) ومخزن مخرجات مضمَّن **`VmOutput`** (`[i64; MAX_EMIT]` + `len` مع `as_slice`/`len`/`is_empty`/`Deref<Target = [i64]>`) يحقق **`0` تخصيصات على الكومة** (`AllocDelta::ZERO`).
-- **لا إعادة تحقق ولا فحص حدود قفز مكرر:** بما أن `execute(&self, fuel, caps)` لا تُستدعى إلا على `VerifiedProgram<'a>`، فإنها تتخطى إعادة التحقق السكوني وتزيل فحص `target >= code.len()` المكرر داخل `OP_JMP`/`OP_JZ`/`OP_JNZ`، بينما تبقى `run_vm` غلاف توافق خفيفًا للاستدعاء الأحادي.
-- **المرجع التنفيذي الكامل:** تجد محلّل `ELF64`/`PE` وآلة البايت كود (`VerifiedProgram` و`VmOutput`) واختبارات التراجع في وحدات `binary_vm/`: [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs)، [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)، [`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs)، و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs).
-
-```rust
-#![forbid(unsafe_code)]
-use core::ops::Deref;
-
-const MAX_STACK: usize = 64; const MAX_MEM: usize = 16; const MAX_EMIT: usize = 16; const MAX_CODE_LEN: usize = 4096; const CAP_EMIT: u32 = 1 << 0;
-const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2; const OP_PUSH_I64: u8 = 3; const OP_SUB: u8 = 4; const OP_MUL: u8 = 5;
-const OP_JMP: u8 = 6; const OP_STORE: u8 = 7; const OP_LOAD: u8 = 8; const OP_HOST_EMIT: u8 = 9; const OP_JZ: u8 = 10; const OP_JNZ: u8 = 11; const OP_DIV: u8 = 12;
-
-#[derive(Debug, PartialEq, Eq)]
-enum VmError { CodeTooLarge, OutOfFuel, StackOverflow, StackUnderflow, MemoryOutOfBounds, IntOverflow, DivisionByZero, CapabilityDenied, OutputLimitExceeded, BadOpcode, InvalidJumpTarget, MissingHalt }
-
-struct VmStack { slots: [i64; MAX_STACK], len: usize }
-impl VmStack {
-    const fn new() -> Self { Self { slots: [0; MAX_STACK], len: 0 } }
-    fn push(&mut self, v: i64) -> Result<(), VmError> { if self.len >= MAX_STACK { return Err(VmError::StackOverflow); } self.slots[self.len] = v; self.len += 1; Ok(()) }
-    fn pop(&mut self) -> Result<i64, VmError> { let i = self.len.checked_sub(1).ok_or(VmError::StackUnderflow)?; self.len = i; Ok(self.slots[i]) }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct VmOutput { slots: [i64; MAX_EMIT], len: usize }
-impl VmOutput {
-    const fn new() -> Self { Self { slots: [0; MAX_EMIT], len: 0 } }
-    fn as_slice(&self) -> &[i64] { &self.slots[..self.len] }
-    const fn len(&self) -> usize { self.len }
-    const fn is_empty(&self) -> bool { self.len == 0 }
-    fn push(&mut self, v: i64) -> Result<(), VmError> { if self.len >= MAX_EMIT { return Err(VmError::OutputLimitExceeded); } self.slots[self.len] = v; self.len += 1; Ok(()) }
-}
-impl Deref for VmOutput { type Target = [i64]; fn deref(&self) -> &[i64] { self.as_slice() } }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct VerifiedProgram<'a> { code: &'a [u8] }
+
 impl<'a> VerifiedProgram<'a> {
     fn verify(code: &'a [u8]) -> Result<Self, VmError> {
         if code.len() > MAX_CODE_LEN { return Err(VmError::CodeTooLarge); }
@@ -375,10 +274,18 @@ impl<'a> VerifiedProgram<'a> {
         while let Some(&op) = code.get(ip) {
             if ip < 256 { valid[ip >> 6] |= 1u64 << (ip & 63); }
             let width = match op {
-                OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
+                OP_HALT | OP_ADD => 1,
                 OP_PUSH_U8 => 2,
-                OP_STORE | OP_LOAD => { if usize::from(*code.get(ip.checked_add(1).ok_or(VmError::BadOpcode)?).ok_or(VmError::BadOpcode)?) >= MAX_MEM { return Err(VmError::MemoryOutOfBounds); } 2 }
-                OP_JMP | OP_JZ | OP_JNZ => { let t = usize::from(*code.get(ip.checked_add(1).ok_or(VmError::BadOpcode)?).ok_or(VmError::BadOpcode)?); targets[t >> 6] |= 1u64 << (t & 63); 2 }
+                OP_STORE | OP_LOAD => {
+                    let slot = usize::from(*code.get(ip + 1).ok_or(VmError::BadOpcode)?);
+                    if slot >= MAX_MEM { return Err(VmError::MemoryOutOfBounds); }
+                    2
+                }
+                OP_JMP | OP_JNZ => {
+                    let t = usize::from(*code.get(ip + 1).ok_or(VmError::BadOpcode)?);
+                    targets[t >> 6] |= 1u64 << (t & 63);
+                    2
+                }
                 OP_PUSH_I64 => 9,
                 _ => return Err(VmError::BadOpcode),
             };
@@ -387,63 +294,113 @@ impl<'a> VerifiedProgram<'a> {
         if (0..4).any(|w| (targets[w] & !valid[w]) != 0) { return Err(VmError::InvalidJumpTarget); }
         Ok(Self { code })
     }
+    const fn as_bytes(&self) -> &'a [u8] { self.code }
+}
 
-    fn execute(&self, mut fuel: u32, caps: u32) -> Result<(i64, VmOutput), VmError> {
-        let (code, mut stack, mut mem, mut emitted, mut ip) = (self.code, VmStack::new(), [0i64; MAX_MEM], VmOutput::new(), 0usize);
-        while let Some(&op) = code.get(ip) {
-            fuel = fuel.checked_sub(1).ok_or(VmError::OutOfFuel)?; // سدّ ضد DoS بالحلقات اللانهائية
-            let next_ip = |d: usize| ip.checked_add(d).ok_or(VmError::BadOpcode);
-            match op {
-                OP_HALT => return Ok((stack.pop()?, emitted)),
-                OP_PUSH_U8 => { stack.push(i64::from(*code.get(next_ip(1)?).ok_or(VmError::BadOpcode)?))?; ip = next_ip(2)?; }
-                OP_PUSH_I64 => {
-                    let (s, e) = (next_ip(1)?, next_ip(9)?);
-                    let bytes: [u8; 8] = code.get(s..e).ok_or(VmError::BadOpcode)?.try_into().map_err(|_| VmError::BadOpcode)?;
-                    stack.push(i64::from_le_bytes(bytes))?; ip = e;
-                }
-                OP_ADD | OP_SUB | OP_MUL | OP_DIV => {
-                    let (b, a) = (stack.pop()?, stack.pop()?);
-                    if op == OP_DIV && b == 0 { return Err(VmError::DivisionByZero); }
-                    let res = match op { OP_ADD => a.checked_add(b), OP_SUB => a.checked_sub(b), OP_MUL => a.checked_mul(b), _ => a.checked_div(b) };
-                    stack.push(res.ok_or(VmError::IntOverflow)?)?; ip = next_ip(1)?; // يلتقط فخ i64::MIN / -1
-                }
-                OP_STORE => { *mem.get_mut(usize::from(*code.get(next_ip(1)?).ok_or(VmError::BadOpcode)?)).ok_or(VmError::MemoryOutOfBounds)? = stack.pop()?; ip = next_ip(2)?; }
-                OP_LOAD => { if stack.len >= MAX_STACK { return Err(VmError::StackOverflow); } stack.push(*mem.get(usize::from(*code.get(next_ip(1)?).ok_or(VmError::BadOpcode)?)).ok_or(VmError::MemoryOutOfBounds)?)?; ip = next_ip(2)?; }
-                OP_HOST_EMIT => { if (caps & CAP_EMIT) == 0 { return Err(VmError::CapabilityDenied); } let v = stack.pop()?; emitted.push(v)?; ip = next_ip(1)?; }
-                // أهداف القفز مثبَتة سكونيًا داخل VerifiedProgram فلا حاجة لفحص target >= code.len() هنا
-                OP_JMP | OP_JZ | OP_JNZ => { let t = usize::from(*code.get(next_ip(1)?).ok_or(VmError::BadOpcode)?); ip = if op == OP_JMP || { let c = stack.pop()?; (op == OP_JZ && c == 0) || (op == OP_JNZ && c != 0) } { t } else { next_ip(2)? }; }
-                _ => return Err(VmError::BadOpcode),
-            }
-        }
-        Err(VmError::MissingHalt)
+let valid = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HALT];
+assert_eq!(VerifiedProgram::verify(&valid).unwrap().as_bytes(), &valid);
+assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT]), Err(VmError::InvalidJumpTarget));
+assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
+assert_eq!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmError::CodeTooLarge));
+```
+
+### الخطوة 3: التنفيذ بصفر تخصيصات (مخازن المكدس والمخرجات المضمَّنة وحلقة التنفيذ)
+
+**نقطة فحص بين التحقق السكوني وحلقة التنفيذ:**
+- **لماذا نتخلّص من `Vec<i64>` داخل الآلة؟** ما دام المكدس محصورًا بـ `MAX_STACK = 64` والمخرجات محصورة بـ `MAX_EMIT = 16`، فإن استخدام مصفوفتين ثابتتي السعة مع عدّاد `len` يحقق **`0` تخصيصات على الكومة** (`AllocDelta::ZERO`).
+- **لا إعادة تحقق:** بما أن `execute` لا تعمل إلا على برنامج مُثبَت بـ `VerifiedProgram<'a>`، فهي تتخطى إعادة فحص حدود القفز داخل الحلقة.
+- **المرجع التنفيذي الكامل:** تجد محلّل `ELF64`/`PE` وآلة البايت كود (`VerifiedProgram` و`VmOutput`) واختبارات التراجع في وحدات `binary_vm/`: [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs)، [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)، [`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs)، و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs).
+
+#### 3أ. مخزنا `VmStack` و `VmOutput` المضمَّنان (`const fn` و `Deref<Target = [i64]>`)
+
+قبل قراءة النوعين، لاحظ دور **`const fn new()`** (تهيئة المخزنين على المكدّس بصفر تخصيصات) وتنفيذ **`Deref<Target = [i64]>`** على `VmOutput` (يتيح تمرير المخزن في أي موضع يقبل `&[i64]` مثل `&*out` أو المقارنة المباشرة دون نسخ):
+
+```rust
+#![forbid(unsafe_code)]
+use core::ops::Deref;
+
+const MAX_STACK: usize = 64; const MAX_EMIT: usize = 16;
+#[derive(Debug, PartialEq, Eq)]
+enum BufErr { StackOverflow, StackUnderflow, OutputLimit }
+
+struct VmStack { slots: [i64; MAX_STACK], len: usize }
+impl VmStack {
+    const fn new() -> Self { Self { slots: [0; MAX_STACK], len: 0 } }
+    fn push(&mut self, v: i64) -> Result<(), BufErr> {
+        if self.len >= MAX_STACK { return Err(BufErr::StackOverflow); }
+        self.slots[self.len] = v; self.len += 1; Ok(())
+    }
+    fn pop(&mut self) -> Result<i64, BufErr> {
+        let i = self.len.checked_sub(1).ok_or(BufErr::StackUnderflow)?;
+        self.len = i; Ok(self.slots[i])
     }
 }
 
-fn run_vm(code: &[u8], fuel: u32, caps: u32) -> Result<(i64, VmOutput), VmError> {
-    VerifiedProgram::verify(code)?.execute(fuel, caps)
+#[derive(Debug, PartialEq, Eq)]
+struct VmOutput { slots: [i64; MAX_EMIT], len: usize }
+impl VmOutput {
+    const fn new() -> Self { Self { slots: [0; MAX_EMIT], len: 0 } }
+    fn push(&mut self, v: i64) -> Result<(), BufErr> {
+        if self.len >= MAX_EMIT { return Err(BufErr::OutputLimit); }
+        self.slots[self.len] = v; self.len += 1; Ok(())
+    }
 }
+impl Deref for VmOutput { type Target = [i64]; fn deref(&self) -> &[i64] { &self.slots[..self.len] } }
 
-fn main() {
-    let prog = [OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_STORE, 0, OP_LOAD, 0, OP_HOST_EMIT, OP_LOAD, 0, OP_HALT];
-    let verified = VerifiedProgram::verify(&prog).expect("verified once");
-    assert_eq!(verified.execute(100, 0), Err(VmError::CapabilityDenied));
-    let (top, out) = verified.execute(100, CAP_EMIT).expect("zero-alloc execute");
-    assert_eq!((top, out.len(), out.is_empty(), &*out), (42, 1, false, &[42][..]));
-    let loop_sum = [OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1, OP_LOAD, 1, OP_LOAD, 0, OP_ADD, OP_STORE, 1, OP_LOAD, 0, OP_PUSH_U8, 1, OP_SUB, OP_STORE, 0, OP_LOAD, 0, OP_JNZ, 8, OP_LOAD, 1, OP_HALT];
-    assert_eq!((run_vm(&loop_sum, 200, 0), run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0)), (Ok((15, VmOutput::new())), Err(VmError::InvalidJumpTarget)));
-    assert_eq!((run_vm(&[], 10, 0), run_vm(&vec![OP_HALT; MAX_CODE_LEN + 1], 0, 0), run_vm(&[OP_JMP, 0], 50, 0)), (Err(VmError::MissingHalt), Err(VmError::CodeTooLarge), Err(VmError::OutOfFuel)));
-    assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
-    println!("VerifiedProgram + inline buffers passed: Ok(42), loop_sum=15"); // VerifiedProgram + inline buffers passed: Ok(42), loop_sum=15
-}
+let (mut s, mut out) = (VmStack::new(), VmOutput::new());
+s.push(42).unwrap(); out.push(s.pop().unwrap()).unwrap();
+assert_eq!(&*out, &[42][..]);
 ```
 
-### تفكيك صياغة Rust في آلة البايت كود (`while let Some(&op)` و `*mem.get_mut(slot)`)
+#### 3ب. حلقة التنفيذ المقيَّدة بالوقود والصلاحيات وحماية `i64::MIN / -1`
 
-- **`while let Some(&op) = code.get(ip)`:** حلقة مطابقة نمط تخرج نظيفًا عند وصول `ip` لنهاية البايت كود دون فحص `ip < code.len()` ثم فهرسة مزدوجة، ويفك `&op` المرجع `&u8` إلى بايت `u8`.
-- **`*mem.get_mut(slot).ok_or(VmError::MemoryOutOfBounds)? = val;`:** يُرجع `get_mut(slot)` القيمة `Option<&mut i64>`؛ بعد تحويل `None` إلى خطأ مهيكل عبر `ok_or(...)?`، يكتب `*` القيمة الجديدة مباشرةً في الخانة المفحوصة بلا أي `unsafe`.
+في حلقة التنفيذ، نكتب في الذاكرة الخطية بأمان عبر **`*mem.get_mut(slot).ok_or(VmError::MemOob)? = val;`** (حيث يُرجع `get_mut` القيمة `Option<&mut i64>` ويُعدِّل `*` الخانة المفحوصة بلا أي `unsafe`)، ونفصل القسمة على صفر عن فيضان `i64::MIN / -1` عبر `checked_div`:
+
+```rust
+#![forbid(unsafe_code)]
+
+const MAX_STACK: usize = 64; const MAX_MEM: usize = 16; const CAP_EMIT: u32 = 1 << 0;
+const OP_HALT: u8 = 0; const OP_PUSH_U8: u8 = 1; const OP_ADD: u8 = 2; const OP_SUB: u8 = 4;
+const OP_STORE: u8 = 7; const OP_LOAD: u8 = 8; const OP_HOST_EMIT: u8 = 9; const OP_JNZ: u8 = 11; const OP_DIV: u8 = 12;
+
+#[derive(Debug, PartialEq, Eq)]
+enum VmError { OutOfFuel, StackOob, MemOob, IntOverflow, DivByZero, CapDenied, BadOpcode, MissingHalt }
+
+fn execute_verified(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmError> {
+    let (mut stack, mut sp, mut mem, mut out, mut ip) = ([0i64; MAX_STACK], 0usize, [0i64; MAX_MEM], Vec::new(), 0usize);
+    while let Some(&op) = code.get(ip) {
+        fuel = fuel.checked_sub(1).ok_or(VmError::OutOfFuel)?;
+        let arg = || code.get(ip + 1).copied().ok_or(VmError::BadOpcode);
+        match op {
+            OP_HALT => { sp = sp.checked_sub(1).ok_or(VmError::StackOob)?; return Ok((stack[sp], out)); }
+            OP_PUSH_U8 => { if sp >= MAX_STACK { return Err(VmError::StackOob); } stack[sp] = i64::from(arg()?); sp += 1; ip += 2; }
+            OP_ADD | OP_SUB | OP_DIV => {
+                if sp < 2 { return Err(VmError::StackOob); }
+                let (a, b) = (stack[sp - 2], stack[sp - 1]);
+                if op == OP_DIV && b == 0 { return Err(VmError::DivByZero); }
+                let r = match op { OP_ADD => a.checked_add(b), OP_SUB => a.checked_sub(b), _ => a.checked_div(b) };
+                stack[sp - 2] = r.ok_or(VmError::IntOverflow)?; sp -= 1; ip += 1;
+            }
+            OP_STORE => { sp = sp.checked_sub(1).ok_or(VmError::StackOob)?; *mem.get_mut(usize::from(arg()?)).ok_or(VmError::MemOob)? = stack[sp]; ip += 2; }
+            OP_LOAD => { if sp >= MAX_STACK { return Err(VmError::StackOob); } stack[sp] = *mem.get(usize::from(arg()?)).ok_or(VmError::MemOob)?; sp += 1; ip += 2; }
+            OP_HOST_EMIT => { if (caps & CAP_EMIT) == 0 { return Err(VmError::CapDenied); } sp = sp.checked_sub(1).ok_or(VmError::StackOob)?; out.push(stack[sp]); ip += 1; }
+            OP_JNZ => { sp = sp.checked_sub(1).ok_or(VmError::StackOob)?; ip = if stack[sp] != 0 { usize::from(arg()?) } else { ip + 2 }; }
+            _ => return Err(VmError::BadOpcode),
+        }
+    }
+    Err(VmError::MissingHalt)
+}
+
+let prog = [OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_STORE, 0, OP_LOAD, 0, OP_HOST_EMIT, OP_LOAD, 0, OP_HALT];
+assert_eq!(execute_verified(&prog, 100, 0), Err(VmError::CapDenied));
+assert_eq!(execute_verified(&prog, 100, CAP_EMIT), Ok((42, vec![42])));
+assert_eq!(execute_verified(&[OP_PUSH_U8, 1, OP_JNZ, 0], 10, 0), Err(VmError::OutOfFuel));
+```
 
 - **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود تحت `#![forbid(unsafe_code)]` في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و[`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و[`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs) و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **أهداف الاختبار العشوائي والتراجع (`level-09-fuzz`):** راجع `fuzz_parse_binary` و`fuzz_differential_binary` و`fuzz_elf64_phdrs_structured` و`fuzz_pe_sections_structured` و`fuzz_run_vm` و`fuzz_vm_structured` في [`examples/level-09-fuzz/src/binary_vm.rs`](../examples/level-09-fuzz/src/binary_vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+- **أهداف الاختبار العشوائي والتراجع (`level-09-fuzz`):**
+  - راجع أهداف `ELF64` و`PE` و`VM` في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_pe.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_pe.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
+  - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) و[`oracles_pe.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_pe.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_elf64_magic_and_class` (فحص حدود `Program Headers` عبر `checked_mul`/`checked_add`/`usize::try_from`) و`Vm::exec_bounded` (سقف وقود ومكدس و`checked_add`/`checked_sub` بلا `panic!`) بصفر تبعيات في [`ex-09-constant-time/src/binary_vm.rs`](../exercises/ex-09-constant-time/src/binary_vm.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
@@ -454,8 +411,6 @@ fn read_section(file: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
     let end = offset + size;
     file.get(offset..end) // خطأ ترجمة E0277: فهارس الشرائح يجب أن تكون usize وليست u64!
 }
-
-fn main() {}
 ```
 
 **لماذا يفشل؟** تحويل `u64` إلى `usize` بـ `as usize` خطير على الأنظمة 32-bit لأنه يقتطع البتات العليا (**Integer Truncation**)؛ الصواب هو التحويل الآمن **`usize::try_from(offset).ok()?`** ثم **`start.checked_add(len)?`** قبل `file.get(start..end)`.
@@ -506,7 +461,7 @@ println!("fuel=2 -> {:?} | fuel=4 -> {:?}", check_fuel(4, 2), check_fuel(4, 4));
 2. تقرأ `e_lfanew` (`u32` Little-Endian) من البايتات `60..64`، وترفض أي تداخل مع ترويسة DOS (`e_lfanew < 64`)، ثم تتحقق بـ `usize::try_from` و `checked_add(4)` أن البايتات عند `e_lfanew` هي `b"PE\0\0"`.
 3. تقرأ من ترويسة **COFF** (الـ 20 بايت التالية مباشرة بعد `PE\0\0`) حقلي `Machine` (`u16` عند الإزاحة `+0..+2`) و `NumberOfSections` (`u16` عند الإزاحة `+2..+4`)، وتعيد `(pe_off, machine, num_sections)`.
 
-اختبرها في `main` على ملف PE مصغّر صالح، وعلى ملف مقطوع عند `..64` للتأكد من عودة `None` بلا `panic!`.
+اختبرها على ملف PE مصغّر صالح، وعلى ملف مقطوع عند `..64` للتأكد من عودة `None` بلا `panic!`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -520,9 +475,7 @@ fn parse_pe_coff_summary(raw: &[u8]) -> Option<(usize, u16, u16)> {
     let pe_off = usize::try_from(u32::from_le_bytes(off_bytes)).ok()?;
     if pe_off < 64 { return None; } // منع تداخل توقيع PE مع ترويسة DOS
     let pe_end = pe_off.checked_add(4)?;
-    if raw.get(pe_off..pe_end)? != b"PE\0\0" {
-        return None;
-    }
+    if raw.get(pe_off..pe_end)? != b"PE\0\0" { return None; }
     let coff_end = pe_end.checked_add(20)?; // ترويسة COFF = 20 بايت
     let coff = raw.get(pe_end..coff_end)?;
     let machine = u16::from_le_bytes(coff[0..2].try_into().ok()?);
@@ -530,19 +483,17 @@ fn parse_pe_coff_summary(raw: &[u8]) -> Option<(usize, u16, u16)> {
     Some((pe_off, machine, num_sections))
 }
 
-fn main() {
-    let mut pe = vec![0u8; 128];
-    pe[0..2].copy_from_slice(b"MZ");
-    pe[60..64].copy_from_slice(&80u32.to_le_bytes());
-    pe[80..84].copy_from_slice(b"PE\0\0");
-    pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes()); // IMAGE_FILE_MACHINE_AMD64
-    pe[86..88].copy_from_slice(&5u16.to_le_bytes());      // 5 sections
+let mut pe = vec![0u8; 128];
+pe[0..2].copy_from_slice(b"MZ");
+pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+pe[80..84].copy_from_slice(b"PE\0\0");
+pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes()); // IMAGE_FILE_MACHINE_AMD64
+pe[86..88].copy_from_slice(&5u16.to_le_bytes());      // 5 sections
 
-    assert_eq!(parse_pe_coff_summary(&pe), Some((80, 0x8664, 5)));
-    assert_eq!(parse_pe_coff_summary(&pe[..64]), None); // إزاحة خارج الملف -> None بلا panic
-    assert_eq!(parse_pe_coff_summary(&pe[..90]), None); // ترويسة COFF مقطوعة -> None بلا panic
-    println!("PE/COFF summary verified: {:?}", parse_pe_coff_summary(&pe)); // PE/COFF summary verified: Some((80, 34404, 5))
-}
+assert_eq!(parse_pe_coff_summary(&pe), Some((80, 0x8664, 5)));
+assert_eq!(parse_pe_coff_summary(&pe[..64]), None); // إزاحة خارج الملف -> None بلا panic
+assert_eq!(parse_pe_coff_summary(&pe[..90]), None); // ترويسة COFF مقطوعة -> None بلا panic
+println!("PE/COFF summary verified: {:?}", parse_pe_coff_summary(&pe)); // PE/COFF summary verified: Some((80, 34404, 5))
 ```
 
 </details>

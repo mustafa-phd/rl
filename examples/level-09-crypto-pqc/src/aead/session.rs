@@ -264,7 +264,7 @@ impl<S: SessionState> fmt::Debug for AeadSealer<S> {
 
 impl AeadSealer<Active> {
     /// ينشئ قناة ختم `AES-256-GCM` نشطة بامتلاك [`SecretKey`] و[`SecretKeyBytes<12>`]
-    /// مع عدّاد يبدأ من `0` وسقف إعادة التوليد الافتراضي [`DEFAULT_MAX_MESSAGES`] (`1 << 23`).
+    /// مع عدّاد يبدأ من `0` وسقف إعادة التوليد الافتراضي [`crate::aead::DEFAULT_MAX_MESSAGES`] (`1 << 23`).
     pub fn new(key: SecretKey, static_iv: SecretKeyBytes<12>) -> Self {
         Self::with_limit(key, static_iv, DEFAULT_MAX_MESSAGES_NONZERO)
     }

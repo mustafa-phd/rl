@@ -69,13 +69,11 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn main() {
-    let raw = [0x01, 0x02, 0x03, 0x04];
-    let mut cur = Cursor { buf: &raw };
-    let first = cur.take_bytes(2).unwrap(); // مرتبط بعمر `raw` لا بقفل `&mut cur`
-    let second = cur.take_bytes(2).unwrap();
-    assert_eq!((first, second), (&[0x01, 0x02][..], &[0x03, 0x04][..]));
-}
+let raw = [0x01, 0x02, 0x03, 0x04];
+let mut cur = Cursor { buf: &raw };
+let first = cur.take_bytes(2).unwrap(); // مرتبط بعمر `raw` لا بقفل `&mut cur`
+let second = cur.take_bytes(2).unwrap();
+assert_eq!((first, second), (&[0x01, 0x02][..], &[0x03, 0x04][..]));
 ```
 
 ### 2. فحص الأعلام المحجوزة (`Bitmask`) وتوسيع الطول بأمان
@@ -97,91 +95,78 @@ assert!(!check_flags(0x80));  // بتّ محجوز مرفوع -> مرفوض
 
 بقي علينا دمجها مع سقف الحجم `MAX_PAYLOAD` لحماية الذاكرة قبل اقتطاع الحمولة، وإرجاع البايتات المتبقية (`remaining`) للمتصل حتى يواصل تأطير الإطار التالي على التدفق نفسه.
 
-## مثال عملي
+## مثال عملي: تحليل الإطار بأولوية الترويسة (`Header-First`)
 
-نجمع الآن `Cursor<'a>` وترتيب `Big-Endian` وقناع الأعلام المحجوزة وسقف `MAX_PAYLOAD` في محلّل إطار كامل يُعيد `(Frame<'a>, &'a [u8])` بصفر تخصيص على الكومة وبلا `unsafe` أو `panic!`:
+نجمع الآن اللبنات الثلاث في خطوتين صغيرتين متطابقتين مع [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs): أولًا فصل الترويسة الكاملة (`4` بايتات) والتحقق من حقولها قبل لمس الحمولة، ثم اقتطاع الحمولة وإرجاع البايتات المتبقية (`remaining`) بصفر تخصيص على الكومة.
+
+### 1. التحقق من الترويسة الثابتة (`FrameHeader::parse`)
+
+اقتطاع البايتات الأربعة دفعةً واحدة (`[u8; 4]`) قبل فحص `version` يضمن أن أي حزمة مبتورة من بايت واحد إلى ثلاثة بايتات (حتى لو حمل بايتها الأول رقم إصدار خاطئًا مثل `0x09`) تُعيد `ParseError::Truncated` بحتمية موحّدة:
 
 ```rust
-// إطار ثنائي على السلك: [version: u8][flags: u8][len: u16 big-endian][payload: len bytes]
-#[derive(Debug, PartialEq)]
-struct Frame<'a> {
-    version: u8,
-    flags: u8,
-    payload: &'a [u8], // صفر نسخ: تشير مباشرةً إلى بايتات مخزن الاستقبال الأصلي
-}
-
-#[derive(Debug, PartialEq)]
-enum ParseError {
-    Truncated,
-    UnsupportedVersion(u8),
-    InvalidFlags(u8),
-    PayloadTooLarge(u16),
-}
-
+const HEADER_LEN: usize = 4;
 const PROTOCOL_VERSION: u8 = 1;
-const ALLOWED_FLAGS_MASK: u8 = 0x0F; // البتّات الأربعة العليا محجوزة وتُرفَض إن كانت غير صفرية
-const MAX_PAYLOAD: u16 = 1024; // سقف أمني إلزامي ضد هجمات استنزاف الذاكرة
+const ALLOWED_FLAGS_MASK: u8 = 0x0F;
+const MAX_PAYLOAD: u16 = 1024;
 
-// مؤشّر صفري النسخ يقرأ الحقول بالتسلسل من `&'a [u8]` بلا `unsafe` وبلا `panic!`
-struct Cursor<'a> {
-    buf: &'a [u8],
+#[derive(Debug, PartialEq)]
+struct FrameHeader { version: u8, flags: u8, payload_len: u16 }
+
+#[derive(Debug, PartialEq)]
+enum ParseError { Truncated, UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16) }
+
+impl FrameHeader {
+    fn parse(raw: [u8; HEADER_LEN]) -> Result<Self, ParseError> {
+        let [version, flags, len_hi, len_lo] = raw;
+        if version != PROTOCOL_VERSION { return Err(ParseError::UnsupportedVersion(version)); }
+        if flags & !ALLOWED_FLAGS_MASK != 0 { return Err(ParseError::InvalidFlags(flags)); }
+        let payload_len = u16::from_be_bytes([len_hi, len_lo]);
+        if payload_len > MAX_PAYLOAD { return Err(ParseError::PayloadTooLarge(payload_len)); }
+        Ok(Self { version, flags, payload_len })
+    }
 }
 
-impl<'a> Cursor<'a> {
-    fn new(buf: &'a [u8]) -> Self { Self { buf } }
-
-    fn take_bytes(&mut self, n: usize) -> Result<&'a [u8], ParseError> {
-        // split_at_checked لا تسبب panic أبدًا مهما كانت الحزمة مقطوعة
-        let (head, tail) = self.buf.split_at_checked(n).ok_or(ParseError::Truncated)?;
-        self.buf = tail;
-        Ok(head)
-    }
-
-    fn take_u8(&mut self) -> Result<u8, ParseError> {
-        Ok(self.take_bytes(1)?[0])
-    }
-
-    fn take_u16_be(&mut self) -> Result<u16, ParseError> {
-        let b = self.take_bytes(2)?;
-        Ok(u16::from_be_bytes([b[0], b[1]])) // Big-Endian (ترتيب الشبكة)
-    }
-
-    fn remaining(&self) -> &'a [u8] { self.buf }
-}
-
-fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
-    let mut cur = Cursor::new(input);
-    let version = cur.take_u8()?;
-    if version != PROTOCOL_VERSION {
-        return Err(ParseError::UnsupportedVersion(version));
-    }
-    let flags = cur.take_u8()?;
-    if flags & !ALLOWED_FLAGS_MASK != 0 {
-        return Err(ParseError::InvalidFlags(flags));
-    }
-    let len = cur.take_u16_be()?;
-    if len > MAX_PAYLOAD {
-        return Err(ParseError::PayloadTooLarge(len));
-    }
-    let payload = cur.take_bytes(usize::from(len))?;
-    Ok((Frame { version, flags, payload }, cur.remaining()))
-}
-
-fn main() {
-    let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
-    let (frame, remaining) = parse_frame(&raw).unwrap();
-    assert_eq!(frame.version, 1);
-    assert_eq!(frame.flags, 0x04);
-    assert_eq!(frame.payload, b"ok!");
-    assert_eq!(remaining, &[0xFF]);
-    assert_eq!(parse_frame(&[0x01, 0x00]), Err(ParseError::Truncated));
-    assert_eq!(parse_frame(&[0x01, 0x80, 0x00, 0x00]), Err(ParseError::InvalidFlags(0x80)));
-    println!("frame={frame:?}, remaining={remaining:X?}");
-    // frame=Frame { version: 1, flags: 4, payload: [111, 107, 33] }, remaining=[FF]
-}
+assert_eq!(FrameHeader::parse([1, 0x04, 0x00, 0x03]), Ok(FrameHeader { version: 1, flags: 4, payload_len: 3 }));
+assert_eq!(FrameHeader::parse([1, 0x80, 0x00, 0x00]), Err(ParseError::InvalidFlags(0x80)));
 ```
 
-> **ملاحظة صياغية (`Cursor<'a>` وفصل مدة الصلاحية):** تُعيد `take_bytes(&mut self, n: usize) -> Result<&'a [u8], ParseError>` شريحةً مرتبطةً بعمر المخزن الأصلي `'a` لا بعمر الاستعارة المؤقتة `&mut self`؛ وبذلك ينتهي قفل `&mut cur` فور العودة ويستطيع المستدعي الاحتفاظ بشرائح سابقة (مثل `payload`) أثناء مواصلة تقديم المؤشّر.
+### 2. دمج فصل الترويسة والحمولة في `parse_frame`
+
+في `parse_frame` نستدعي `input.split_at_checked(HEADER_LEN)` أولًا (فحص الترويسة قبل `version`)، ثم نتحقق من `flags` و`MAX_PAYLOAD`، وأخيرًا نقتطع الحمولة `payload: &'a [u8]` بـ `split_at_checked(usize::from(len))` ونُعيد الباقي `tail`:
+
+```rust
+const HEADER_LEN: usize = 4;
+const PROTOCOL_VERSION: u8 = 1;
+const ALLOWED_FLAGS_MASK: u8 = 0x0F;
+const MAX_PAYLOAD: u16 = 1024;
+
+#[derive(Debug, PartialEq)]
+struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
+
+#[derive(Debug, PartialEq)]
+enum ParseError { Truncated, UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16) }
+
+fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
+    let (hdr_bytes, rest) = input.split_at_checked(HEADER_LEN).ok_or(ParseError::Truncated)?;
+    let [version, flags, len_hi, len_lo]: [u8; HEADER_LEN] = hdr_bytes.try_into().map_err(|_| ParseError::Truncated)?;
+    if version != PROTOCOL_VERSION { return Err(ParseError::UnsupportedVersion(version)); }
+    if flags & !ALLOWED_FLAGS_MASK != 0 { return Err(ParseError::InvalidFlags(flags)); }
+    let len = u16::from_be_bytes([len_hi, len_lo]);
+    if len > MAX_PAYLOAD { return Err(ParseError::PayloadTooLarge(len)); }
+    let (payload, tail) = rest.split_at_checked(usize::from(len)).ok_or(ParseError::Truncated)?;
+    Ok((Frame { version, flags, payload }, tail))
+}
+
+let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
+let (frame, remaining) = parse_frame(&raw).unwrap();
+assert_eq!(frame, Frame { version: 1, flags: 0x04, payload: b"ok!" });
+assert_eq!(remaining, &[0xFF]);
+assert_eq!(parse_frame(&[0x09]), Err(ParseError::Truncated)); // 1 بايت مبتور -> Truncated قبل فحص version
+assert_eq!(parse_frame(&[0x01, 0x00]), Err(ParseError::Truncated));
+assert_eq!(parse_frame(&[0x01, 0x80, 0x00, 0x00]), Err(ParseError::InvalidFlags(0x80)));
+println!("frame={frame:?}, remaining={remaining:X?}");
+// frame=Frame { version: 1, flags: 4, payload: [111, 107, 33] }, remaining=[FF]
+```
 
 ### خطأ قريب (Near-Miss)
 
@@ -203,7 +188,7 @@ let _ = parse_handshake_nonce();
 
 ## أنماط التأطير المتقدّمة والمحاذاة (`TLV`، `Varint`، و `zerocopy`)
 
-### 2. مقارنة أنماط التأطير: `Length-Prefixed` مقابل `TLV` مقابل الفواصل (`Delimiter`)
+### 1. مقارنة أنماط التأطير: `Length-Prefixed` مقابل `TLV` مقابل الفواصل (`Delimiter`)
 
 | النمط | الشكل على السلك | سرعة التحليل | القابلية للتوسّع (`Forward Compat`) | خطر التهريب/الغموض | متى تختاره؟ |
 | --- | --- | --- | --- | --- | --- |
@@ -211,7 +196,7 @@ let _ = parse_handshake_nonce();
 | **النوع-الطول-القيمة (`TLV`)** | `[tag][len][value]...` | عالية (قفز فوق الـ `tag` المجهول بـ `len`) | **ممتازة** (تجاهل الحقول الجديدة بأمان) | منخفض إن مُنع التكرار غير المصرّح به | ترويسات متغيّرة، امتدادات TLS، شهادات ASN.1/DER |
 | **فواصل نصية (`Delimiter`)** | `...\r\n\r\n` | بطيئة ($O(n)$ مسح لكل بايت) | عالية لكنها معرّضة للغموض | **مرتفع** (تعارض الفاصل مع الحمولة / `Request Smuggling`) | تجنّبه في البروتوكولات الثنائية الجديدة |
 
-### 2ب. الترميز متغيّر الطول (`QUIC Varint` و `LEB128`) وحالات `TLV` العدوانية
+### 2. الترميز متغيّر الطول (`QUIC Varint` و `LEB128`) وحالات `TLV` العدوانية
 
 عند ترميز أطوال أو معرّفات بأعداد صحيحة متغيّرة الطول، **قبول الترميزات غير الدنيا (`Non-Canonical / Overlong Encodings`) ثغرة أمنية** لأنها تسمح بتمثيلات بايتية متعددة لنفس الرقم (مما يكسر توقيعات الشبكة، وذاكرة التخزين المؤقت، وقواعد جدران الحماية):
 
@@ -241,13 +226,11 @@ fn decode_quic_varint(input: &[u8]) -> Option<(u64, &[u8])> {
     Some((val, rest))
 }
 
-fn main() {
-    assert_eq!(decode_quic_varint(&[0x25, 0xFF]), Some((37, &[0xFF][..])));
-    assert_eq!(decode_quic_varint(&[0x7B, 0xBD]), Some((15_293, &[][..])));
-    assert_eq!(decode_quic_varint(&[0x40, 0x00]), None); // 0 مرمَّز ببايتين -> مرفوض!
-    assert_eq!(decode_quic_varint(&[0x40, 0x3F]), None); // 63 مرمَّز ببايتين -> مرفوض!
-    println!("canonical QUIC varint ok"); // canonical QUIC varint ok
-}
+assert_eq!(decode_quic_varint(&[0x25, 0xFF]), Some((37, &[0xFF][..])));
+assert_eq!(decode_quic_varint(&[0x7B, 0xBD]), Some((15_293, &[][..])));
+assert_eq!(decode_quic_varint(&[0x40, 0x00]), None); // 0 مرمَّز ببايتين -> مرفوض!
+assert_eq!(decode_quic_varint(&[0x40, 0x3F]), None); // 63 مرمَّز ببايتين -> مرفوض!
+println!("canonical QUIC varint ok"); // canonical QUIC varint ok
 ```
 
 ### 3. المحاذاة (`Alignment`) والتحليل الصفري النسخ عبر `zerocopy`
@@ -290,103 +273,86 @@ fn parse_header_zerocopy(buf: &[u8]) -> Option<(&WireHeader, &[u8])> {
 - **إعادة استخدام المخزن (`buf.clear()` + `resize`):** يتفادى تخصيصًا متكررًا لكل حزمة، ويمسح البايتات الجزئية الفاسدة فور فشل `read_exact`.
 - **الحدود والمهل (`MAX_CONNS` و `IO_TIMEOUT`):** في نموذج الخيط-لكل-اتصال نقيّد عدد الاتصالات ونضبط مهلة القراءة والكتابة (مع توحيد المهلة الإجمالية ضد `Slowloris` في `read_exact_with_deadline`).
 
+#### أ) فكّ الترويسة السلكية قبل التخصيص (`decode_telemetry_packet`)
+
+نفصل أولًا محلّل البايتات الصفري النسخ لحزمة القياس عن بُعد `[magic: 2B "TM"][opcode: u8][seq: u16 BE][len: u16 BE][body]`، بحيث يرفض البادئة الخاطئة وتجاوز `MAX_BODY` دون أي تخصيص ذاكرة:
+
 ```rust
-use std::io::{self, Read, Write};
+const MAGIC: [u8; 2] = *b"TM";
+const HEADER_LEN: usize = 7;
+const MAX_BODY: u16 = 512;
+
+#[derive(Debug, PartialEq)]
+struct TelemetryPacket<'a> { opcode: u8, seq: u16, body: &'a [u8] }
+#[derive(Debug, PartialEq)]
+enum PacketError { Truncated, BadMagic([u8; 2]), BodyTooLarge(u16) }
+
+fn decode_telemetry_packet<'a>(input: &'a [u8]) -> Result<(TelemetryPacket<'a>, &'a [u8]), PacketError> {
+    let (hdr, rest) = input.split_at_checked(HEADER_LEN).ok_or(PacketError::Truncated)?;
+    let magic = [hdr[0], hdr[1]];
+    if magic != MAGIC { return Err(PacketError::BadMagic(magic)); }
+    let len = u16::from_be_bytes([hdr[5], hdr[6]]);
+    if len > MAX_BODY { return Err(PacketError::BodyTooLarge(len)); }
+    let (body, tail) = rest.split_at_checked(usize::from(len)).ok_or(PacketError::Truncated)?;
+    Ok((TelemetryPacket { opcode: hdr[2], seq: u16::from_be_bytes([hdr[3], hdr[4]]), body }, tail))
+}
+
+let wire = [b'T', b'M', 0x02, 0x00, 0x07, 0x00, 0x03, b'o', b'k', b'!'];
+let (pkt, tail) = decode_telemetry_packet(&wire).unwrap();
+assert_eq!((pkt, tail), (TelemetryPacket { opcode: 2, seq: 7, body: b"ok!" }, &[][..]));
+assert_eq!(decode_telemetry_packet(&[b'T', b'M', 2, 0, 8, 0x04, 0x00]), Err(PacketError::BodyTooLarge(1024)));
+```
+
+#### ب) قراءة الإطار فوق `TcpStream` مع التجزئة ورفض `OOM DoS`
+
+نقرأ الترويسة (`7` بايتات) أولًا عبر `read_exact`، ونتحقق من `MAGIC` و`len <= MAX_BODY` قبل أي `resize`، ثم نفرّغ `buf` فور أي خطأ قراءة. نختبر ذلك على مقبس محلي بعميلٍ يجزّئ الإطار على دفعتين وآخر يرسل طولًا يتجاوز `MAX_BODY`:
+
+```rust
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-// تنسيق سلك حزمة قياس عن بُعد (7 بايتات ترويسة):
-// [magic: 2B = "TM"][opcode: u8][seq: u16 BE][len: u16 BE][body: len bytes]
 const MAGIC: [u8; 2] = *b"TM";
 const HEADER_LEN: usize = 7;
 const MAX_BODY: u16 = 512;
-const MAX_CONNS: usize = 2; // سقف اتصالات يمنع استنزاف الخيوط/المقابس
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 
-#[derive(Debug, PartialEq)]
-struct TelemetryPacket<'a> { opcode: u8, seq: u16, body: &'a [u8] }
-
-#[derive(Debug, PartialEq)]
-enum PacketError { Truncated, BadMagic([u8; 2]), BodyTooLarge(u16) }
-
-fn decode_telemetry_packet<'a>(
-    input: &'a [u8],
-) -> Result<(TelemetryPacket<'a>, &'a [u8]), PacketError> {
-    let (hdr, rest) = input.split_at_checked(HEADER_LEN).ok_or(PacketError::Truncated)?;
-    let magic = [hdr[0], hdr[1]];
-    if magic != MAGIC { return Err(PacketError::BadMagic(magic)); }
-    let opcode = hdr[2];
-    let seq = u16::from_be_bytes([hdr[3], hdr[4]]);
-    let len = u16::from_be_bytes([hdr[5], hdr[6]]);
-    if len > MAX_BODY { return Err(PacketError::BodyTooLarge(len)); }
-    let (body, tail) = rest.split_at_checked(usize::from(len)).ok_or(PacketError::Truncated)?;
-    Ok((TelemetryPacket { opcode, seq, body }, tail))
-}
-
-fn read_telemetry_packet(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
-    // في الإنتاج استبدل `read_exact` بـ `read_exact_with_deadline` أدناه لفرض مهلة إجمالية واحدة
+fn read_telemetry_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
     let mut hdr = [0u8; HEADER_LEN];
-    stream.read_exact(&mut hdr)?; // ينتظر اكتمال 7 بايتات حتى لو تجزّأت عبر TCP
-    if hdr[..2] != MAGIC {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid telemetry magic"));
-    }
+    stream.read_exact(&mut hdr)?;
     let len = u16::from_be_bytes([hdr[5], hdr[6]]);
-    if len > MAX_BODY {
-        // رفض فوري قبل أي resize/تخصيص ذاكرة (حماية من OOM DoS)
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "body exceeds MAX_BODY"));
+    if hdr[..2] != MAGIC || len > MAX_BODY {
+        return Err(io::Error::new(ErrorKind::InvalidData, "invalid header or oversized body"));
     }
     buf.clear();
     buf.extend_from_slice(&hdr);
     buf.resize(HEADER_LEN + usize::from(len), 0);
-    if let Err(err) = stream.read_exact(&mut buf[HEADER_LEN..]) {
-        buf.clear(); // تفريغ المخزن عند فشل القراءة لمنع بقاء بايتات جزئية فاسدة
-        return Err(err);
+    if let Err(err) = stream.read_exact(&mut buf[HEADER_LEN..]) { buf.clear(); return Err(err); }
+    Ok(())
+}
+
+let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+let addr = listener.local_addr().unwrap();
+let server = thread::spawn(move || {
+    let mut buf = Vec::new();
+    for conn in listener.incoming().take(2) {
+        let mut s = conn.unwrap();
+        s.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        if read_telemetry_frame(&mut s, &mut buf).is_ok() { s.write_all(b"ACK").unwrap(); }
     }
-    Ok(())
-}
-
-fn main() -> io::Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:0")?; // منفذ محلي مؤقت بلا تعارض
-    let addr = listener.local_addr()?;
-
-    let server = thread::spawn(move || -> io::Result<()> {
-        let mut buf = Vec::new();
-        for conn in listener.incoming().take(MAX_CONNS) {
-            let mut stream = conn?;
-            stream.set_read_timeout(Some(IO_TIMEOUT))?;
-            stream.set_write_timeout(Some(IO_TIMEOUT))?;
-            if read_telemetry_packet(&mut stream, &mut buf).is_err() {
-                continue;
-            }
-            if let Ok((pkt, _)) = decode_telemetry_packet(&buf) {
-                assert_eq!((pkt.opcode, pkt.seq, pkt.body), (0x02, 7, b"ok!".as_slice()));
-                stream.write_all(b"ACK")?;
-            }
-        }
-        Ok(())
-    });
-
-    // عميل 1: يرسل حزمة صالحة على دفعتين لمحاكاة تجزئة TCP
-    let mut c1 = TcpStream::connect(addr)?;
-    c1.set_read_timeout(Some(IO_TIMEOUT))?;
-    c1.set_write_timeout(Some(IO_TIMEOUT))?;
-    c1.write_all(b"TM\x02\x00")?;
-    c1.write_all(&[0x07, 0x00, 0x03, b'o', b'k', b'!'])?;
-    let mut ack = [0u8; 3];
-    c1.read_exact(&mut ack)?;
-    assert_eq!(&ack, b"ACK");
-
-    // عميل 2: يرسل ترويسة بطول يتجاوز MAX_BODY (1024 > 512) فتُرفض قبل التخصيص
-    let mut c2 = TcpStream::connect(addr)?;
-    c2.set_write_timeout(Some(IO_TIMEOUT))?;
-    c2.write_all(&[b'T', b'M', 0x02, 0x00, 0x08, 0x04, 0x00])?;
-    drop(c2);
-
-    server.join().expect("server thread panicked")?;
-    println!("tcp telemetry framing ok"); // tcp telemetry framing ok
-    Ok(())
-}
+});
+let mut c1 = TcpStream::connect(addr).unwrap();
+c1.write_all(b"TM\x02\x00").unwrap();
+c1.write_all(&[0x07, 0x00, 0x03, b'o', b'k', b'!']).unwrap();
+let mut ack = [0u8; 3];
+c1.read_exact(&mut ack).unwrap();
+assert_eq!(&ack, b"ACK");
+let mut c2 = TcpStream::connect(addr).unwrap();
+c2.write_all(&[b'T', b'M', 2, 0, 8, 0x04, 0x00]).unwrap(); // len = 1024 > MAX_BODY
+drop(c2);
+server.join().unwrap();
+println!("tcp telemetry framing ok"); // tcp telemetry framing ok
 ```
 
 - **توحيد المهلة الإجمالية (`deadline: Instant`):** مرّر `deadline` واحدًا إلى `read_telemetry_packet` (عبر `read_exact_with_deadline` أدناه) ليغطّي الترويسة والحمولة معًا، وإلا أعاد كل بايت بطيء ضبط مهلة المقبس.
@@ -402,105 +368,83 @@ fn main() -> io::Result<()> {
 - **الحالة الطرفية المسمّمة (`State::Poisoned`):** إعادة ضبط المحلّل إلى `ReadingHeader` بعد خطأ ترويسة قاتل (`UnsupportedVersion` أو `InvalidFlags` أو `PayloadTooLarge` أو `EmptyFrameFlood`) تسمح بتفسير بايتات الحمولة اللاحقة على نفس اتصال TCP كـ ترويسات جديدة! لذا يجب الانتقال نهائيًا إلى `State::Poisoned` وإفراغ المخزن بحيث تفشل كل استدعاءات `push` و `next_frame` و `finish` اللاحقة بـ `DecodeError::Poisoned` (وتعيد `is_idle()` القيمة `false`) لإجبار المستدعي على إغلاق الاتصال.
 - **الإغلاق الآمن عند `EOF` عبر `finish()`:** لا يكفي `buffered_len() == 0` لأن سحب الترويسة ينقل الآلة إلى `ReadingPayload`؛ لذا ينجح `finish()` فقط عند `is_idle()`، وإلا يسمّم الآلة ويعيد `DecodeError::Truncated`:
 
+#### أ) ضغط المخزن المتراكم (`compact`) قبل استنفاد السقف
+
+لإبقاء المخزن ثابت السقف (`MAX_BUF`) بلا تخصيصات متكررة، نُحرّك مؤشّر `read_pos` أثناء القراءة، وعند الحاجة لمساحة جديدة نُزيح البايتات غير المقروءة فقط إلى بداية المخزن عبر `copy_within(read_pos.., 0)`:
+
 ```rust
-const HEADER_LEN: usize = 4;
-const MAX_PAYLOAD: usize = 64;
-const MAX_BUF: usize = 2 * (HEADER_LEN + MAX_PAYLOAD);
-const ALLOWED_FLAGS_MASK: u8 = 0x0F;
-const MAX_CONSECUTIVE_EMPTY: usize = 8;
-
-#[derive(Debug, PartialEq)]
-struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
-
-#[derive(Debug, PartialEq)]
-enum DecodeError {
-    BufferOverflow, UnsupportedVersion(u8), InvalidFlags(u8),
-    PayloadTooLarge(u16), EmptyFrameFlood, Truncated, Poisoned,
+fn push_bounded(buf: &mut Vec<u8>, read_pos: &mut usize, chunk: &[u8], max_buf: usize) -> bool {
+    let unread = buf.len() - *read_pos;
+    if unread.saturating_add(chunk.len()) > max_buf { return false; }
+    if *read_pos > 0 && (unread == 0 || buf.len() + chunk.len() > max_buf) {
+        if unread == 0 { buf.clear(); } else { buf.copy_within(*read_pos.., 0); buf.truncate(unread); }
+        *read_pos = 0;
+    }
+    buf.extend_from_slice(chunk);
+    true
 }
 
-#[derive(PartialEq)]
-enum State { ReadingHeader, ReadingPayload { version: u8, flags: u8, len: usize }, Poisoned }
+let mut buf = Vec::with_capacity(8);
+let mut pos = 0;
+assert!(push_bounded(&mut buf, &mut pos, &[1, 2, 3, 4, 5], 8));
+pos = 4; // قُرئت 4 بايتات وبقي بايت واحد
+assert!(push_bounded(&mut buf, &mut pos, &[6, 7, 8, 9], 8)); // يضغط تلقائيًا دون تجاوز MAX_BUF
+assert_eq!((pos, &buf[..]), (0, &[5, 6, 7, 8, 9][..]));
+```
 
-struct FrameDecoder { buf: Vec<u8>, read_pos: usize, state: State, empty_run: usize }
+#### ب) آلة الحالة المسمّمة (`FrameDecoder` و `finish()`)
 
+نجمع الآن ضغط المخزن مع حالات `ReadingHeader` و`ReadingPayload` و`Poisoned`؛ لاحظ أن أي خطأ قاتل يستدعي `poison()` فيقفل `push` و`next_frame` و`finish` نهائيًا، ويفحص `finish()` حالة `is_idle()` عند `EOF`:
+
+```rust
+const HEADER_LEN: usize = 4; const MAX_PAYLOAD: usize = 64; const MAX_BUF: usize = 2 * (HEADER_LEN + MAX_PAYLOAD);
+#[derive(Debug, PartialEq)] struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
+#[derive(Debug, PartialEq)] enum DecodeError { BufferOverflow, UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16), EmptyFrameFlood, Truncated, Poisoned }
+#[derive(PartialEq)] enum State { Header, Payload { version: u8, flags: u8, len: usize }, Poisoned }
+struct FrameDecoder { buf: Vec<u8>, pos: usize, state: State, empty_run: usize }
 impl FrameDecoder {
-    fn new() -> Self {
-        Self { buf: Vec::with_capacity(MAX_BUF), read_pos: 0, state: State::ReadingHeader, empty_run: 0 }
-    }
-    fn buffered_len(&self) -> usize { self.buf.len() - self.read_pos }
-    fn is_poisoned(&self) -> bool { self.state == State::Poisoned }
-    fn is_idle(&self) -> bool { self.state == State::ReadingHeader && self.buffered_len() == 0 }
-    fn poison(&mut self) { self.buf.clear(); self.read_pos = 0; self.state = State::Poisoned; self.empty_run = 0; }
-    fn compact(&mut self) {
-        let unread = self.buffered_len();
-        if unread == 0 { self.buf.clear(); } else { self.buf.copy_within(self.read_pos.., 0); self.buf.truncate(unread); }
-        self.read_pos = 0;
-    }
-
+    fn new() -> Self { Self { buf: Vec::with_capacity(MAX_BUF), pos: 0, state: State::Header, empty_run: 0 } }
+    fn unread(&self) -> usize { self.buf.len() - self.pos }
+    fn fail(&mut self, e: DecodeError) -> DecodeError { self.buf.clear(); self.pos = 0; self.state = State::Poisoned; self.empty_run = 0; e }
     fn push(&mut self, chunk: &[u8]) -> Result<(), DecodeError> {
-        if self.is_poisoned() { return Err(DecodeError::Poisoned); }
-        let unread = self.buffered_len();
-        if unread.saturating_add(chunk.len()) > MAX_BUF { return Err(DecodeError::BufferOverflow); }
-        if self.read_pos > 0 && (unread == 0 || self.buf.len() + chunk.len() > MAX_BUF) { self.compact(); }
-        self.buf.extend_from_slice(chunk);
-        Ok(())
+        if self.state == State::Poisoned { return Err(DecodeError::Poisoned); }
+        if self.unread().saturating_add(chunk.len()) > MAX_BUF { return Err(DecodeError::BufferOverflow); }
+        if self.pos > 0 && self.unread() == 0 { self.buf.clear(); self.pos = 0; }
+        self.buf.extend_from_slice(chunk); Ok(())
     }
-
     fn next_frame(&mut self) -> Result<Option<Frame<'_>>, DecodeError> {
-        loop {
-            match self.state {
-                State::Poisoned => return Err(DecodeError::Poisoned),
-                State::ReadingHeader => {
-                    if self.buffered_len() < HEADER_LEN { return Ok(None); }
-                    let h = &self.buf[self.read_pos..self.read_pos + HEADER_LEN];
-                    let (ver, flags, len) = (h[0], h[1], u16::from_be_bytes([h[2], h[3]]));
-                    if ver != 1 { self.poison(); return Err(DecodeError::UnsupportedVersion(ver)); }
-                    if flags & !ALLOWED_FLAGS_MASK != 0 { self.poison(); return Err(DecodeError::InvalidFlags(flags)); }
-                    if usize::from(len) > MAX_PAYLOAD { self.poison(); return Err(DecodeError::PayloadTooLarge(len)); }
-                    self.read_pos += HEADER_LEN;
-                    self.state = State::ReadingPayload { version: ver, flags, len: usize::from(len) };
-                }
-                State::ReadingPayload { version, flags, len } => {
-                    if self.buffered_len() < len { return Ok(None); }
-                    if len == 0 {
-                        self.empty_run += 1;
-                        if self.empty_run > MAX_CONSECUTIVE_EMPTY { self.poison(); return Err(DecodeError::EmptyFrameFlood); }
-                    } else { self.empty_run = 0; }
-                    let (start, end) = (self.read_pos, self.read_pos + len);
-                    self.read_pos = end;
-                    self.state = State::ReadingHeader;
-                    return Ok(Some(Frame { version, flags, payload: &self.buf[start..end] }));
-                }
+        loop { match self.state {
+            State::Poisoned => return Err(DecodeError::Poisoned),
+            State::Header if self.unread() < HEADER_LEN => return Ok(None),
+            State::Header => {
+                let h = &self.buf[self.pos..self.pos + HEADER_LEN];
+                let (ver, flags, len) = (h[0], h[1], u16::from_be_bytes([h[2], h[3]]));
+                if ver != 1 { return Err(self.fail(DecodeError::UnsupportedVersion(ver))); }
+                if flags & !0x0F != 0 { return Err(self.fail(DecodeError::InvalidFlags(flags))); }
+                if usize::from(len) > MAX_PAYLOAD { return Err(self.fail(DecodeError::PayloadTooLarge(len))); }
+                self.pos += HEADER_LEN; self.state = State::Payload { version: ver, flags, len: usize::from(len) };
             }
-        }
+            State::Payload { len, .. } if self.unread() < len => return Ok(None),
+            State::Payload { version, flags, len } => {
+                if len == 0 { self.empty_run += 1; if self.empty_run > 8 { return Err(self.fail(DecodeError::EmptyFrameFlood)); } } else { self.empty_run = 0; }
+                let (s, e) = (self.pos, self.pos + len); self.pos = e; self.state = State::Header;
+                return Ok(Some(Frame { version, flags, payload: &self.buf[s..e] }));
+            }
+        } }
     }
-
     fn finish(&mut self) -> Result<(), DecodeError> {
-        if self.is_poisoned() { return Err(DecodeError::Poisoned); }
-        if self.is_idle() { self.buf.clear(); self.read_pos = 0; return Ok(()); }
-        self.poison();
-        Err(DecodeError::Truncated)
+        if self.state == State::Poisoned { return Err(DecodeError::Poisoned); }
+        if self.state == State::Header && self.unread() == 0 { self.buf.clear(); self.pos = 0; return Ok(()); }
+        Err(self.fail(DecodeError::Truncated))
     }
 }
-
-fn main() {
-    let mut dec = FrameDecoder::new();
-    let wire = [0x01, 0x01, 0x00, 0x02, b'h', b'i', 0x01, 0x02, 0x00, 0x03, b'b', b'y', b'e'];
-    for &b in &wire[..5] { dec.push(&[b]).unwrap(); assert!(dec.next_frame().unwrap().is_none()); }
-    dec.push(&wire[5..]).unwrap();
-    assert_eq!(dec.next_frame().unwrap(), Some(Frame { version: 1, flags: 1, payload: b"hi" }));
-    assert_eq!(dec.next_frame().unwrap(), Some(Frame { version: 1, flags: 2, payload: b"bye" }));
-    assert_eq!(dec.finish(), Ok(()));
-
-    // خطأ قاتل في الترويسة يسمّم الآلة نهائيًا لمنع تهريب البايتات اللاحقة
-    let mut bad = FrameDecoder::new();
-    bad.push(&[0x09, 0x00, 0x00, 0x00, 0xAA]).unwrap();
-    assert_eq!(bad.next_frame(), Err(DecodeError::UnsupportedVersion(9)));
-    assert!(bad.is_poisoned() && !bad.is_idle());
-    assert_eq!(bad.push(&[0x01]), Err(DecodeError::Poisoned));
-    assert_eq!(bad.finish(), Err(DecodeError::Poisoned));
-    println!("zero-copy poisoned FrameDecoder ok"); // zero-copy poisoned FrameDecoder ok
-}
+let (mut dec, wire) = (FrameDecoder::new(), [1, 1, 0, 2, b'h', b'i', 1, 2, 0, 3, b'b', b'y', b'e']);
+for &b in &wire[..5] { dec.push(&[b]).unwrap(); assert!(dec.next_frame().unwrap().is_none()); }
+dec.push(&wire[5..]).unwrap();
+assert_eq!(dec.next_frame().unwrap(), Some(Frame { version: 1, flags: 1, payload: b"hi" }));
+assert_eq!(dec.next_frame().unwrap(), Some(Frame { version: 1, flags: 2, payload: b"bye" })); assert_eq!(dec.finish(), Ok(()));
+let mut bad = FrameDecoder::new(); bad.push(&[9, 0, 0, 0, 0xAA]).unwrap();
+assert_eq!(bad.next_frame(), Err(DecodeError::UnsupportedVersion(9))); assert_eq!(bad.push(&[1]), Err(DecodeError::Poisoned)); assert_eq!(bad.finish(), Err(DecodeError::Poisoned));
 ```
 
 ### 3. التأطير الصفري النسخ في الإنتاج بـ `bytes::BytesMut` (`split_to` مقابل `Vec::drain`)
@@ -544,25 +488,23 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::thread;
 
-fn main() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (tx, rx) = mpsc::channel();
+let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+let addr = listener.local_addr().unwrap();
+let (tx, rx) = mpsc::channel();
 
-    let client = thread::spawn(move || {
-        let mut s = TcpStream::connect(addr).unwrap();
-        s.write_all(&[0x01, 0x04]).unwrap(); // وصل جزأين فقط من الترويسة
-        let _ = rx.recv();
-        let _ = s.write_all(&[0x00, 0x03, b'o', b'k', b'!']);
-    });
+let client = thread::spawn(move || {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.write_all(&[0x01, 0x04]).unwrap(); // وصل جزأين فقط من الترويسة
+    let _ = rx.recv();
+    let _ = s.write_all(&[0x00, 0x03, b'o', b'k', b'!']);
+});
 
-    let (mut peer, _) = listener.accept().unwrap();
-    let mut buf = [0u8; 16];
-    let n = peer.read(&mut buf).unwrap(); // لا تضمن اكتمال الإطار، وبلا set_read_timeout تنتظر للأبد لو صمت الطرف الآخر
-    let _ = tx.send(());
-    let _ = client.join();
-    assert_eq!(n, 7, "stream.read أعادت {n} بايت فقط بدل الإطار الكامل (7 بايت)");
-}
+let (mut peer, _) = listener.accept().unwrap();
+let mut buf = [0u8; 16];
+let n = peer.read(&mut buf).unwrap(); // لا تضمن اكتمال الإطار، وبلا set_read_timeout تنتظر للأبد لو صمت الطرف الآخر
+let _ = tx.send(());
+let _ = client.join();
+assert_eq!(n, 7, "stream.read أعادت {n} بايت فقط بدل الإطار الكامل (7 بايت)");
 ```
 
 **لماذا يفشل؟** `stream.read` تعيد أي عدد متاح من البايتات فورًا (`2` بايت هنا) ولا تعرف حدود رسالتك؛ كما أن ترك المقبس بلا مهلة قراءة يسمح لعميل بطيء أو صامت بتجميد الخيط إلى ما لا نهاية.
@@ -588,11 +530,7 @@ use std::io::{self, ErrorKind, Read};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-fn read_exact_with_deadline(
-    stream: &mut TcpStream,
-    mut dst: &mut [u8],
-    deadline: Instant,
-) -> io::Result<()> {
+fn read_exact_with_deadline(stream: &mut TcpStream, mut dst: &mut [u8], deadline: Instant) -> io::Result<()> {
     while !dst.is_empty() {
         let remaining = deadline
             .checked_duration_since(Instant::now())
@@ -609,12 +547,10 @@ fn read_exact_with_deadline(
     Ok(())
 }
 
-fn main() {
-    let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
-    assert!(past.checked_duration_since(Instant::now()).is_none());
-    let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
-    println!("slowloris deadline helper verified"); // slowloris deadline helper verified
-}
+let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
+assert!(past.checked_duration_since(Instant::now()).is_none());
+let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
+println!("slowloris deadline helper verified"); // slowloris deadline helper verified
 ```
 
 ## مكدّس الشبكة، أمن النقل الحديث، وهندسة `MTU`/`MSS`
@@ -704,50 +640,38 @@ const MAX_PAYLOAD: u16 = 64;
 
 fn parse_tlv<'a>(input: &'a [u8]) -> Option<(u8, &'a [u8], &'a [u8])> {
     let (hdr, rest) = input.split_at_checked(2)?;
-    let (tag, len) = (hdr[0], hdr[1] as usize);
-    let (val, tail) = rest.split_at_checked(len)?;
-    Some((tag, val, tail))
+    let (val, tail) = rest.split_at_checked(usize::from(hdr[1]))?;
+    Some((hdr[0], val, tail))
 }
 
 fn read_checked(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr)?;
-    if hdr[0] != 1 {
-        return Err(io::Error::new(ErrorKind::InvalidData, "unsupported version"));
-    }
     let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if len > MAX_PAYLOAD {
-        return Err(io::Error::new(ErrorKind::InvalidData, "oversized payload"));
+    if hdr[0] != 1 || len > MAX_PAYLOAD {
+        return Err(io::Error::new(ErrorKind::InvalidData, "invalid version or oversized payload"));
     }
-    buf.resize(len as usize, 0);
+    buf.resize(usize::from(len), 0);
     stream.read_exact(buf)
 }
 
-fn main() -> io::Result<()> {
-    // 1) التحليل الصفري النسخ لـ TLV
-    assert_eq!(parse_tlv(&[0x0A, 0x02, 0x11, 0x22, 0xFF]), Some((0x0A, &[0x11, 0x22][..], &[0xFF][..])));
-    assert_eq!(parse_tlv(&[0x0A, 0x05, 0x11]), None);
+assert_eq!(parse_tlv(&[0x0A, 2, 0x11, 0x22, 0xFF]), Some((0x0A, &[0x11, 0x22][..], &[0xFF][..])));
+assert_eq!(parse_tlv(&[0x0A, 5, 0x11]), None);
 
-    // 2) رفض ترويسة تتجاوز MAX_PAYLOAD على TCP محلي دون تخصيص ذاكرة
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let addr = listener.local_addr()?;
-    let client = thread::spawn(move || -> io::Result<()> {
-        let mut s = TcpStream::connect(addr)?;
-        s.set_write_timeout(Some(Duration::from_millis(200)))?;
-        s.write_all(&[0x01, 0x00, 0x01, 0x00]) // len = 256 > MAX_PAYLOAD (64)
-    });
-
-    let (mut peer, _) = listener.accept()?;
-    peer.set_read_timeout(Some(Duration::from_millis(200)))?;
-    let mut buf = Vec::new();
-    let err = read_checked(&mut peer, &mut buf).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::InvalidData);
-    assert_eq!(buf.capacity(), 0); // لم يُخصَّص أي بايت على الكومة!
-
-    client.join().expect("client panicked")?;
-    println!("tlv + bounded tcp ok"); // tlv + bounded tcp ok
-    Ok(())
-}
+let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+let addr = listener.local_addr().unwrap();
+let client = thread::spawn(move || {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_write_timeout(Some(Duration::from_millis(200))).unwrap();
+    s.write_all(&[0x01, 0x00, 0x01, 0x00]).unwrap(); // len = 256 > MAX_PAYLOAD (64)
+});
+let (mut peer, _) = listener.accept().unwrap();
+peer.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+let mut buf = Vec::new();
+let err = read_checked(&mut peer, &mut buf).unwrap_err();
+assert_eq!((err.kind(), buf.capacity()), (ErrorKind::InvalidData, 0)); // لم يُخصَّص أي بايت!
+client.join().unwrap();
+println!("tlv + bounded tcp ok"); // tlv + bounded tcp ok
 ```
 
 </details>
