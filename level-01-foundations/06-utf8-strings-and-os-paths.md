@@ -260,7 +260,7 @@ impl fmt::Display for PathLoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPath => write!(f, "مسار غير آمن"),
-            Self::Io(err) => write!(f, "فشل I/O: {err}"),
+            Self::Io(_) => write!(f, "فشل I/O أثناء قراءة الملف"),
         }
     }
 }
@@ -300,7 +300,7 @@ fn main() {
     assert!(std::error::Error::source(&bad).is_none());
 
     let missing = load_safe(Path::new("/tmp"), Path::new("no_such_file_999.log")).unwrap_err();
-    assert!(missing.to_string().starts_with("فشل I/O:"));
+    assert_eq!(missing.to_string(), "فشل I/O أثناء قراءة الملف");
     assert!(std::error::Error::source(&missing).is_some());
 }
 ```

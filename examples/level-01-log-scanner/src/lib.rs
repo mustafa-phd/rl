@@ -22,7 +22,15 @@ pub use redact_primitives::{LogLevel, redact_secrets, safe_utf8_prefix as safe_p
 /// معاينة سطر سجل مضمونة الحجب ومقتطعة على حدّ حرف `UTF-8` صالح.
 ///
 /// يمنع هذا النوع الجديد (Newtype) تمرير `&str` خام غير محجوب إلى دوال تنسيق المعاينة وقت الترجمة؛
-/// فالبناء يمرّ حتمًا عبر [`RedactedPreview::from_raw`] أو [`RedactedPreview::from_redacted`].
+/// فالبناء الخارجي يمرّ حتمًا عبر [`RedactedPreview::from_raw`] أو [`RedactedPreview::from_record`]
+/// (أو [`LogRecord::preview`])، بينما يبقى البناء الداخلي غير المفحوص محصورًا داخل الحزمة:
+///
+/// ```compile_fail,E0624
+/// use std::borrow::Cow;
+/// use level_01_log_scanner::RedactedPreview;
+///
+/// let _forged = RedactedPreview::from_redacted(Cow::Borrowed("token=raw_secret"), 32);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedactedPreview<'a>(Cow<'a, str>);
 
@@ -34,8 +42,13 @@ impl<'a> RedactedPreview<'a> {
         Self::from_redacted(redact_secrets(line), max_bytes)
     }
 
+    /// يبني معاينة محجوبة ومقتطعة مباشرةً من [`LogRecord`] محلَّل مسبقًا دون إعادة مسح أو تخصيص إضافي.
+    pub fn from_record(record: &'a LogRecord<'_>, max_bytes: usize) -> Self {
+        Self::from_redacted(Cow::Borrowed(record.message()), max_bytes)
+    }
+
     /// يغلّف رسالة محجوبة مسبقًا (مثل `LogRecord::message`) ويقتطعها بحدّ `UTF-8` آمن.
-    pub fn from_redacted(redacted: Cow<'a, str>, max_bytes: usize) -> Self {
+    pub(crate) fn from_redacted(redacted: Cow<'a, str>, max_bytes: usize) -> Self {
         match redacted {
             Cow::Borrowed(text) => Self(Cow::Borrowed(safe_prefix(text, max_bytes))),
             Cow::Owned(mut owned) => {
@@ -67,8 +80,8 @@ fn format_valid_line(
 ) -> String {
     format!(
         "line[{idx}] level={} service={} redacted={} bytes={bytes} chars={chars} preview=\"{preview}\"",
-        record.level.as_str(),
-        record.service,
+        record.level().as_str(),
+        record.service(),
         record.is_redacted(),
     )
 }
@@ -82,16 +95,30 @@ fn format_malformed_line(
     format!("line[{idx}] malformed bytes={bytes} chars={chars} preview=\"{preview}\"")
 }
 
-/// سجل محلَّل صفري النسخ بصيغة `LEVEL|SERVICE|MESSAGE` مع حجب الأسرار عبر `Cow<'a, str>`.
+/// سجل محلَّل صفري النسخ بصيغة `LEVEL|SERVICE|MESSAGE` مع حجب الأسرار في الخدمة والرسالة عبر `Cow<'a, str>`.
+///
+/// الحقول خاصة لحماية ثابت الحجب وقت الترجمة؛ لا يمكن إنشاء `LogRecord` من خارج الحزمة إلا عبر
+/// [`LogRecord::parse_and_redact`]:
+///
+/// ```compile_fail,E0451
+/// use std::borrow::Cow;
+/// use level_01_log_scanner::{LogLevel, LogRecord};
+///
+/// let _forged = LogRecord {
+///     level: LogLevel::Info,
+///     service: Cow::Borrowed("auth"),
+///     message: Cow::Borrowed("token=raw_secret"),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogRecord<'a> {
-    pub level: LogLevel,
-    pub service: &'a str,
-    pub message: Cow<'a, str>,
+    level: LogLevel,
+    service: Cow<'a, str>,
+    message: Cow<'a, str>,
 }
 
 impl<'a> LogRecord<'a> {
-    /// يحلّل سطرًا واحدًا بصيغة `LEVEL|SERVICE|MESSAGE` ويحجب الأسرار في رسالته.
+    /// يحلّل سطرًا واحدًا بصيغة `LEVEL|SERVICE|MESSAGE` ويحجب الأسرار في اسم الخدمة ورسالتها.
     pub fn parse_and_redact(line: &'a str) -> Option<Self> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -101,22 +128,42 @@ impl<'a> LogRecord<'a> {
         let (raw_service, raw_message) = rest.split_once('|')?;
 
         let level = LogLevel::parse(raw_level)?;
-        let service = raw_service.trim();
+        let service_raw = raw_service.trim();
         let message_raw = raw_message.trim();
-        if service.is_empty() || message_raw.is_empty() {
+        if service_raw.is_empty() || message_raw.is_empty() {
             return None;
         }
 
         Some(Self {
             level,
-            service,
+            service: redact_secrets(service_raw),
             message: redact_secrets(message_raw),
         })
     }
 
-    /// يعيد `true` إذا تم حجب سرّ واحد على الأقل داخل الرسالة (`Cow::Owned`).
+    /// يعيد مستوى السجل المحلَّل.
+    pub const fn level(&self) -> LogLevel {
+        self.level
+    }
+
+    /// يعيد اسم الخدمة بعد الحجب.
+    pub fn service(&self) -> &str {
+        self.service.as_ref()
+    }
+
+    /// يعيد رسالة السجل بعد الحجب.
+    pub fn message(&self) -> &str {
+        self.message.as_ref()
+    }
+
+    /// يعيد `true` إذا تم حجب سرّ واحد على الأقل داخل اسم الخدمة أو الرسالة (`Cow::Owned`).
     pub fn is_redacted(&self) -> bool {
-        matches!(self.message, Cow::Owned(_))
+        matches!(self.service, Cow::Owned(_)) || matches!(self.message, Cow::Owned(_))
+    }
+
+    /// يبني معاينة محجوبة ومقتطعة من رسالة هذا السجل دون إعادة مسح أو تخصيص إضافي.
+    pub fn preview(&self, max_bytes: usize) -> RedactedPreview<'_> {
+        RedactedPreview::from_record(self, max_bytes)
     }
 }
 
@@ -147,8 +194,8 @@ impl ScanSummary {
                 if record.is_redacted() {
                     self.redacted_lines += 1;
                 }
-                *self.counts_by_level.entry(record.level).or_insert(0) += 1;
-                record_service_hit(&mut self.counts_by_service, record.service);
+                *self.counts_by_level.entry(record.level()).or_insert(0) += 1;
+                record_service_hit(&mut self.counts_by_service, record.service());
                 Some(record)
             }
             None => {
@@ -168,10 +215,7 @@ impl ScanSummary {
         let (bytes, chars) = text_stats(line);
         match self.record_line_silent(line) {
             Some(record) => {
-                let preview = RedactedPreview::from_redacted(
-                    Cow::Borrowed(record.message.as_ref()),
-                    max_preview_bytes,
-                );
+                let preview = record.preview(max_preview_bytes);
                 format_valid_line(idx, &record, bytes, chars, &preview)
             }
             None => {
@@ -416,5 +460,31 @@ mod tests {
 
         let err_zero = scan_reader_bounded(io::BufReader::new(&raw[..]), 64, 0).unwrap_err();
         assert_eq!(err_zero.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn service_field_secrets_are_redacted_in_record_report_and_summary() {
+        let line = "INFO|token=super_secret_123|ok";
+        let record = LogRecord::parse_and_redact(line).expect("valid record");
+        assert_eq!(record.level(), LogLevel::Info);
+        assert_eq!(record.service(), "token=[REDACTED]");
+        assert_eq!(record.message(), "ok");
+        assert!(record.is_redacted());
+        assert_eq!(record.preview(16).as_str(), "ok");
+        assert_eq!(RedactedPreview::from_record(&record, 16).as_str(), "ok");
+
+        let mut summary = ScanSummary::default();
+        let report = summary.format_line_report(0, line, 64);
+        assert!(!report.contains("super_secret_123"));
+        assert!(report.contains("service=token=[REDACTED]"));
+        assert!(report.contains("redacted=true"));
+        assert_eq!(summary.redacted_lines, 1);
+        assert_eq!(summary.counts_by_service.get("token=[REDACTED]"), Some(&1));
+        assert!(
+            summary
+                .counts_by_service
+                .keys()
+                .all(|k| !k.contains("super_secret_123"))
+        );
     }
 }

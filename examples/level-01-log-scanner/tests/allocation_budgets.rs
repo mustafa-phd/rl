@@ -26,8 +26,10 @@ fn clean_lines_and_repeated_service_keys_perform_zero_heap_allocations() {
     let clean_line = "INFO|auth-svc|سلام 🦀 Rust";
     let (parsed, d2) = measure_allocs(|| LogRecord::parse_and_redact(clean_line));
     let rec = parsed.expect("valid clean record");
-    assert_eq!(rec.level, LogLevel::Info);
-    assert!(matches!(rec.message, Cow::Borrowed(_)));
+    assert_eq!(rec.level(), LogLevel::Info);
+    assert_eq!(rec.service(), "auth-svc");
+    assert_eq!(rec.message(), "سلام 🦀 Rust");
+    assert!(!rec.is_redacted());
     assert_eq!(d2, AllocDelta::ZERO);
 
     // Pre-populate service map with existing key and verify repeated lookups do not allocate.
@@ -64,8 +66,11 @@ fn clean_lines_and_repeated_service_keys_perform_zero_heap_allocations() {
     assert_eq!(raw_preview.as_str(), "plain_malformed_line_wit");
     assert_eq!(d5, AllocDelta::ZERO);
 
-    let (redacted_preview, d6) =
-        measure_allocs(|| RedactedPreview::from_redacted(Cow::Borrowed(clean_msg), 16));
-    assert_eq!(redacted_preview.as_str(), "user=alice notas");
+    let (record_preview, d6) = measure_allocs(|| rec.preview(16));
+    assert_eq!(record_preview.as_str(), "سلام 🦀 Ru");
     assert_eq!(d6, AllocDelta::ZERO);
+
+    let (from_record_preview, d7) = measure_allocs(|| RedactedPreview::from_record(&rec, 16));
+    assert_eq!(from_record_preview.as_str(), "سلام 🦀 Ru");
+    assert_eq!(d7, AllocDelta::ZERO);
 }
