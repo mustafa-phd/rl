@@ -50,7 +50,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **حزمة مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-02-typestate` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- مكتبة آلة حالة المصادقة المحصَّنة (`Typestate` بـ `AuthStore` و`SessionState::Claims` + سجل تدقيق خارجي `AuditSink`/`AuditLog` + `content::PostStore` لآلة حالة `enum` ديناميكية + `hooks::HookRegistry` لسجل الخطافات — مرجع مقارنة)، وتعتمد على `examples/secret-primitives` لاستدعاء `constant_time_eq` في `AuthStore::verify`: [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
+- مكتبة آلة حالة المصادقة المحصَّنة (`Typestate` بـ `AuthStore` و`SessionState::Claims` + سجل تدقيق خارجي `AuditSink`/`AuditLog` + `incident::IncidentStore` لآلة حالة حوادث أمنية بـ `enum` وقت التشغيل للمقارنة المعمارية — مرجع مقارنة)، وتعتمد على `examples/secret-primitives` لاستدعاء `constant_time_eq` في `AuthStore::verify`: [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)
 - حزمة بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (توفّر `constant_time_eq` فوق `subtle::ConstantTimeEq`، وغلاف `Secret<T>` بـ `ZeroizeOnDrop` وحجب `[REDACTED]` في `Debug`/`Display` ومنع `PartialEq`، إلى جانب `SecretKeyBytes` و `SecretBuffer` و `SecretString` و `CtDigest32`): [`../examples/secret-primitives/`](../examples/secret-primitives/)
 
 ```bash

@@ -1,0 +1,340 @@
+//! آلة حالة حوادث أمنية ديناميكية وقت التشغيل (`Runtime Enum FSM`) للمقارنة المعمارية مع `Typestate`.
+//!
+//! في أنظمة الأمن والاستجابة للحوادث (`SIEM` / `SOC`)، تُحمَّل سجلات الحوادث من قاعدة البيانات
+//! أو الشبكة بحالات غير معروفة وقت الترجمة (`Detected` | `Triaged` | `Contained` | `Resolved`)؛
+//! لذلك نستخدم `enum` داخل مخزن موحَّد (`BTreeMap<IncidentId, IncidentRecord>`) بدل `Typestate`
+//! لأن المترجم لا يستطيع معرفة حالة كل سجل مسبقًا، ولأن السجلات ذات الحالات المختلفة يجب أن تعيش
+//! معًا في المجموعة نفسها وتُدقَّق انتقالاتها عبر مصرف تدقيق خارجي (`&dyn AuditSink`).
+
+use crate::{AuditSink, UserId};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::num::NonZeroU64;
+
+/// معرّف حادث أمني موجب (`Newtype` بتمثيل شفاف `NonZeroU64`).
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IncidentId(NonZeroU64);
+
+impl IncidentId {
+    /// ينشئ معرّف حادث صالحًا (`id > 0`).
+    pub fn new(id: u64) -> Result<Self, IncidentError> {
+        NonZeroU64::new(id)
+            .map(Self)
+            .ok_or(IncidentError::InvalidIncidentId)
+    }
+
+    /// يعيد القيمة الرقمية للمعرّف.
+    pub fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
+/// درجة خطورة الحادث الأمني مرتّبة تصاعديًا (`Low < Medium < High < Critical`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IncidentSeverity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+/// حالة الحادث الأمني وقت التشغيل كـ `enum` جبري يحمل بيانات كل مرحلة فقط.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncidentStatus {
+    Detected {
+        source: String,
+    },
+    Triaged {
+        analyst: UserId,
+        severity: IncidentSeverity,
+    },
+    Contained {
+        isolated_at_unix: u64,
+    },
+    Resolved {
+        root_cause: String,
+    },
+}
+
+impl IncidentStatus {
+    /// يعيد اسم الحالة النصي للتشخيص وتسجيل الأخطاء.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Detected { .. } => "Detected",
+            Self::Triaged { .. } => "Triaged",
+            Self::Contained { .. } => "Contained",
+            Self::Resolved { .. } => "Resolved",
+        }
+    }
+}
+
+/// أخطاء دورة حياة الحادث الأمني وقت التشغيل.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IncidentError {
+    InvalidIncidentId,
+    EmptyField(&'static str),
+    DuplicateIncident(IncidentId),
+    NotFound(IncidentId),
+    InvalidTransition {
+        from: &'static str,
+        to: &'static str,
+    },
+}
+
+impl fmt::Display for IncidentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidIncidentId => write!(f, "معرّف الحادث يجب أن يكون أكبر من الصفر"),
+            Self::EmptyField(field) => write!(f, "الحقل `{field}` لا يمكن أن يكون فارغًا"),
+            Self::DuplicateIncident(id) => write!(f, "الحادث {} مسجَّل مسبقًا", id.get()),
+            Self::NotFound(id) => write!(f, "الحادث {} غير موجود", id.get()),
+            Self::InvalidTransition { from, to } => {
+                write!(f, "انتقال غير مشروع من حالة `{from}` إلى `{to}`")
+            }
+        }
+    }
+}
+
+impl Error for IncidentError {}
+
+/// سجلّ حادث أمني محفوظ بحقول خاصة تفرض صحة الخدمة والملخّص وانتقالات الحالة.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncidentRecord {
+    id: IncidentId,
+    service: String,
+    summary: String,
+    status: IncidentStatus,
+}
+
+impl IncidentRecord {
+    /// ينشئ سجلّ حادث جديدًا في حالة `IncidentStatus::Detected`.
+    pub fn new(
+        id: IncidentId,
+        raw_service: &str,
+        raw_summary: &str,
+        raw_source: &str,
+    ) -> Result<Self, IncidentError> {
+        let service = raw_service.trim().to_ascii_lowercase();
+        if service.is_empty() {
+            return Err(IncidentError::EmptyField("service"));
+        }
+        let summary = raw_summary.trim();
+        if summary.is_empty() {
+            return Err(IncidentError::EmptyField("summary"));
+        }
+        let source = raw_source.trim();
+        if source.is_empty() {
+            return Err(IncidentError::EmptyField("source"));
+        }
+        Ok(Self {
+            id,
+            service,
+            summary: summary.to_owned(),
+            status: IncidentStatus::Detected {
+                source: source.to_owned(),
+            },
+        })
+    }
+
+    pub fn id(&self) -> IncidentId {
+        self.id
+    }
+
+    pub fn service(&self) -> &str {
+        &self.service
+    }
+
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    pub fn status(&self) -> &IncidentStatus {
+        &self.status
+    }
+}
+
+/// مخزن حوادث أمنية يدير انتقالات الحالة وقت التشغيل (`Detected -> Triaged -> Contained -> Resolved`).
+#[derive(Debug, Default)]
+pub struct IncidentStore {
+    rows: BTreeMap<IncidentId, IncidentRecord>,
+}
+
+impl IncidentStore {
+    /// ينشئ مخزن حوادث فارغًا.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// يدرج حادثًا جديدًا ويرفض تكرار المعرّف مع توثيق التسجيل في مصرف التدقيق.
+    pub fn insert(
+        &mut self,
+        record: IncidentRecord,
+        audit: &dyn AuditSink,
+    ) -> Result<(), IncidentError> {
+        let id = record.id();
+        if self.rows.contains_key(&id) {
+            return Err(IncidentError::DuplicateIncident(id));
+        }
+        self.rows.insert(id, record);
+        audit.record(&format!("incident:detected:{}", id.get()));
+        Ok(())
+    }
+
+    /// يجلب سجلّ الحادث للقراءة فقط.
+    pub fn get(&self, id: IncidentId) -> Result<&IncidentRecord, IncidentError> {
+        self.rows.get(&id).ok_or(IncidentError::NotFound(id))
+    }
+
+    /// ينقل الحادث من `Detected` إلى `Triaged` فقط.
+    pub fn triage(
+        &mut self,
+        id: IncidentId,
+        analyst: UserId,
+        severity: IncidentSeverity,
+        audit: &dyn AuditSink,
+    ) -> Result<(), IncidentError> {
+        let record = self.rows.get_mut(&id).ok_or(IncidentError::NotFound(id))?;
+        match &record.status {
+            IncidentStatus::Detected { .. } => {
+                record.status = IncidentStatus::Triaged { analyst, severity };
+                audit.record(&format!("incident:triaged:{}", id.get()));
+                Ok(())
+            }
+            other => Err(IncidentError::InvalidTransition {
+                from: other.label(),
+                to: "Triaged",
+            }),
+        }
+    }
+
+    /// يعزل الحادث من `Triaged` إلى `Contained` فقط (يمنع القفز المباشر من `Detected` أو `Resolved`).
+    pub fn contain(
+        &mut self,
+        id: IncidentId,
+        isolated_at_unix: u64,
+        audit: &dyn AuditSink,
+    ) -> Result<(), IncidentError> {
+        let record = self.rows.get_mut(&id).ok_or(IncidentError::NotFound(id))?;
+        match &record.status {
+            IncidentStatus::Triaged { .. } => {
+                record.status = IncidentStatus::Contained { isolated_at_unix };
+                audit.record(&format!("incident:contained:{}", id.get()));
+                Ok(())
+            }
+            other => Err(IncidentError::InvalidTransition {
+                from: other.label(),
+                to: "Contained",
+            }),
+        }
+    }
+
+    /// يغلق الحادث من `Contained` إلى `Resolved` فقط بعد توثيق السبب الجذري.
+    pub fn resolve(
+        &mut self,
+        id: IncidentId,
+        raw_root_cause: &str,
+        audit: &dyn AuditSink,
+    ) -> Result<(), IncidentError> {
+        let root_cause = raw_root_cause.trim();
+        if root_cause.is_empty() {
+            return Err(IncidentError::EmptyField("root_cause"));
+        }
+        let record = self.rows.get_mut(&id).ok_or(IncidentError::NotFound(id))?;
+        match &record.status {
+            IncidentStatus::Contained { .. } => {
+                record.status = IncidentStatus::Resolved {
+                    root_cause: root_cause.to_owned(),
+                };
+                audit.record(&format!("incident:resolved:{}", id.get()));
+                Ok(())
+            }
+            other => Err(IncidentError::InvalidTransition {
+                from: other.label(),
+                to: "Resolved",
+            }),
+        }
+    }
+
+    /// يعيد مكررًا كسولًا للحوادث النشطة (غير المغلقة بـ `Resolved`) مرتّبةً حسب `IncidentId`.
+    pub fn active_incidents(&self) -> impl Iterator<Item = &IncidentRecord> {
+        self.rows
+            .values()
+            .filter(|record| !matches!(record.status, IncidentStatus::Resolved { .. }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AuditLog;
+
+    #[test]
+    fn runtime_incident_fsm_enforces_valid_transitions_and_audits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let analyst = UserId::new(11)?;
+        let id = IncidentId::new(9001)?;
+        let audit = AuditLog::new();
+        let mut store = IncidentStore::new();
+
+        let rec = IncidentRecord::new(
+            id,
+            "  Auth-Gateway ",
+            "محاولة قراءة متكررة لرموز منتهية",
+            "siem-rule-42",
+        )?;
+        assert_eq!(rec.service(), "auth-gateway");
+        store.insert(rec, &audit)?;
+        assert_eq!(store.active_incidents().count(), 1);
+
+        // القفز المباشر من Detected إلى Contained أو Resolved مرفوض وقت التشغيل
+        assert_eq!(
+            store.contain(id, 1_735_200_000, &audit),
+            Err(IncidentError::InvalidTransition {
+                from: "Detected",
+                to: "Contained",
+            })
+        );
+        assert_eq!(
+            store.resolve(id, "تدوير المفاتيح", &audit),
+            Err(IncidentError::InvalidTransition {
+                from: "Detected",
+                to: "Resolved",
+            })
+        );
+
+        // المسار الصالح: Detected -> Triaged -> Contained -> Resolved
+        store.triage(id, analyst, IncidentSeverity::High, &audit)?;
+        assert_eq!(
+            store.get(id)?.status(),
+            &IncidentStatus::Triaged {
+                analyst,
+                severity: IncidentSeverity::High,
+            }
+        );
+
+        store.contain(id, 1_735_200_000, &audit)?;
+        assert_eq!(store.active_incidents().count(), 1);
+
+        store.resolve(id, "إلغاء الرمز المسرّب وتحديث سياسة الـ TTL", &audit)?;
+        assert_eq!(store.active_incidents().count(), 0);
+        assert_eq!(
+            store.resolve(id, "إغلاق مكرر", &audit),
+            Err(IncidentError::InvalidTransition {
+                from: "Resolved",
+                to: "Resolved",
+            })
+        );
+        assert_eq!(
+            audit.entries(),
+            vec![
+                "incident:detected:9001",
+                "incident:triaged:9001",
+                "incident:contained:9001",
+                "incident:resolved:9001",
+            ]
+        );
+        Ok(())
+    }
+}

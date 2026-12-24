@@ -2,7 +2,7 @@
 
 نمط `Typestate` و`Newtype` **ينهار أمنيًا** عبر حدود الحزم إذا تُرك حقل `pub` أو سمة الحالة مفتوحة؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و **`Typestate Builder`**، و **`const generics`** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن ومنع `Clone`/`Deserialize` غير المحروس).
 
-**خريطة الدرس:** نبدأ بالجلسة المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية مع `enum` FSM وسجل الخطافات (`HookRegistry`).
+**خريطة الدرس:** نبدأ بالجلسة المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية بين `Typestate` وقت الترجمة و`enum` FSM وقت التشغيل.
 
 ## مثال عملي
 
@@ -443,15 +443,14 @@ impl TryFrom<u16> for ValidPort {
 
 ---
 
-## متى نختار `Typestate` وقت الترجمة، ومتى ننتقل إلى `enum` FSM أو سجل خطافات (`Hooks`)؟
+## متى نختار `Typestate` وقت الترجمة، ومتى ننتقل إلى `enum` FSM وقت التشغيل؟
 
-ليس كل انتقال حالة في الأنظمة الحقيقية مناسبًا لـ `Typestate`؛ مهندس النظم يختار الأداة حسب **مكان تحديد الحالة ومدى انفتاح التوسيع**:
+ليس كل انتقال حالة في هندسة الأنظمة والأمن مناسبًا لـ `Typestate`؛ القاعدة الحاسمة هي **هل تُعرف الحالة مسبقًا وقت الترجمة أم تُقرأ ديناميكيًا من التخزين أو الشبكة وقت التشغيل؟**
 
 | النمط المعماري | أين تتحدد الحالة؟ | مثال عملي في مشروع المستوى الثاني | متى تختاره؟ |
 | --- | --- | --- | --- |
-| **`Typestate` المختوم** | ثابتة خطيًا وقت الترجمة | `Session<Unauthenticated>` → `Session<Authenticated>` → `Session<Revoked>` | بروتوكولات ومقابض قصيرة العمر حيث يضمن النظام التسلسل بصفر تكلفة |
-| **`enum` FSM ديناميكي** | محفوظة في قاعدة بيانات وتُحمَّل وقت التشغيل | [`content::PostStore`](../examples/level-02-auth-fsm/src/content.rs): `Draft` → `InReview` → `Published` → `Archived` | سجلات مختلطة داخل `HashMap`/`Vec` تتغير حالتها عبر طلبات HTTP متعددة |
-| **سجل خطافات (`HookRegistry`)** | إضافات مفتوحة تُسجَّل وقت التشغيل | [`hooks::HookRegistry`](../examples/level-02-auth-fsm/src/hooks.rs): `add_action` و`add_filter` عبر `HashMap<String, Vec<Box<dyn Fn...>>>` | أنظمة الإضافات وتمرير السلاسل أو الأحداث عبر خط معالجة قابل للتوسيع خارجيًا |
+| **`Typestate` المختوم** | ثابتة خطيًا وقت الترجمة | `Session<Unauthenticated>` → `Session<Authenticated>` → `Session<Revoked>` | بروتوكولات المصادقة والمصافحات ومقابض الموارد التي يجب منع انتقالاتها غير المشروعة وقت الترجمة بصفر تكلفة تشغيلية |
+| **`enum` FSM ديناميكي** | تُحمَّل وتُفكَّك من التخزين أو الشبكة وقت التشغيل | [`incident::IncidentStore`](../examples/level-02-auth-fsm/src/incident.rs): `Detected` → `Triaged` → `Contained` → `Resolved` | سجلات حوادث أمنية أو جلسات مستعادة أو قواعد جدار ناري/سياسات مختلطة الحالات تعيش معًا داخل `BTreeMap`/`Vec` وتتغير عبر طلبات متعددة |
 
 ---
 

@@ -1,15 +1,14 @@
 //! اختبارات تكامل خارجية تتحقق من حدود الرؤية، والسمة المختومة `SessionState`،
 //! ومنع تزوير الصلاحيات والرموز، واستمرارية سجلّ التدقيق الخارجي عند فشل المصادقة،
-//! بالإضافة إلى آلة حالة المحتوى وقت التشغيل وسجلّ خطافات الإضافات.
+//! بالإضافة إلى آلة حالة الحوادث الأمنية وقت التشغيل (`incident::IncidentStore`).
 
-use level_02_auth_fsm::content::{ContentError, PostId, PostRecord, PostStatus, PostStore};
-use level_02_auth_fsm::hooks::{HookContext, HookRegistry};
+use level_02_auth_fsm::incident::{
+    IncidentError, IncidentId, IncidentRecord, IncidentSeverity, IncidentStatus, IncidentStore,
+};
 use level_02_auth_fsm::{
     AuditLog, AuthError, AuthStore, Authenticated, Revoked, Role, Session, SessionState, TaskId,
     TaskIndex, Unauthenticated, UserId,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
 
 fn assert_sealed_state<S: SessionState>() {}
 
@@ -128,63 +127,50 @@ fn only_legitimate_transitions_produce_authenticated_session() -> Result<(), Aut
 }
 
 #[test]
-fn runtime_content_fsm_and_plugin_hooks_work_together_from_outside_crate()
--> Result<(), Box<dyn std::error::Error>> {
-    let author = UserId::new(1)?;
-    let reviewer = UserId::new(2)?;
-    let post_id = PostId::new(50)?;
+fn runtime_incident_enum_fsm_works_from_outside_crate() -> Result<(), Box<dyn std::error::Error>> {
+    let analyst = UserId::new(2)?;
+    let inc_id = IncidentId::new(50)?;
+    let audit = AuditLog::new();
+    let mut incidents = IncidentStore::new();
 
-    let mut posts = PostStore::new();
-    let mut hooks = HookRegistry::new();
-
-    hooks.add_filter("post:title", |raw| raw.trim().to_owned());
-    hooks.add_filter("post:title", |clean| format!("[Published] {clean}"));
-
-    let fired = Rc::new(RefCell::new(Vec::<String>::new()));
-    let fired_clone = Rc::clone(&fired);
-    hooks.add_action("post:published", move |ctx| {
-        fired_clone
-            .borrow_mut()
-            .push(format!("{}:{}", ctx.event, ctx.subject));
-    });
-
-    let filtered_title = hooks.apply_filters("post:title", "  Typestate vs Enum FSM  ".into());
-    posts.insert(PostRecord::new(
-        post_id,
-        author,
-        "typestate-vs-enum",
-        &filtered_title,
-    )?)?;
+    incidents.insert(
+        IncidentRecord::new(
+            inc_id,
+            "  Edge-Firewall ",
+            "ارتفاع شاذ في محاولات رفض الرموز",
+            "ids-sensor-01",
+        )?,
+        &audit,
+    )?;
 
     assert_eq!(
-        posts.publish(post_id, 1_735_100_000),
-        Err(ContentError::InvalidTransition {
-            from: "Draft",
-            to: "Published",
+        incidents.resolve(inc_id, "إغلاق متسرع", &audit),
+        Err(IncidentError::InvalidTransition {
+            from: "Detected",
+            to: "Resolved",
         })
     );
 
-    posts.submit_for_review(post_id, reviewer)?;
-    posts.publish(post_id, 1_735_100_000)?;
+    incidents.triage(inc_id, analyst, IncidentSeverity::Critical, &audit)?;
+    incidents.contain(inc_id, 1_735_100_000, &audit)?;
     assert_eq!(
-        posts.get(post_id)?.status(),
-        &PostStatus::Published {
-            published_at_unix: 1_735_100_000,
+        incidents.get(inc_id)?.status(),
+        &IncidentStatus::Contained {
+            isolated_at_unix: 1_735_100_000,
         }
     );
-    assert_eq!(
-        posts.get(post_id)?.title(),
-        "[Published] Typestate vs Enum FSM"
-    );
+    assert_eq!(incidents.active_incidents().count(), 1);
 
-    let count = hooks.do_action(
-        "post:published",
-        &HookContext {
-            event: "post:published",
-            subject: posts.get(post_id)?.slug(),
-        },
+    incidents.resolve(inc_id, "حظر مصدر الهجوم وتدوير مفاتيح الجلسة", &audit)?;
+    assert_eq!(incidents.active_incidents().count(), 0);
+    assert_eq!(
+        audit.entries(),
+        vec![
+            "incident:detected:50",
+            "incident:triaged:50",
+            "incident:contained:50",
+            "incident:resolved:50",
+        ]
     );
-    assert_eq!(count, 1);
-    assert_eq!(*fired.borrow(), vec!["post:published:typestate-vs-enum"]);
     Ok(())
 }

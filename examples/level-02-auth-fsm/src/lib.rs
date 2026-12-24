@@ -5,7 +5,7 @@
 //! - مصرف تدقيق مستقل عن عمر الجلسة (`AuditSink` / `AuditLog`) يسجّل محاولات الدخول الفاشلة والناجحة معًا.
 //! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<fn() -> State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`)
 //!   مع منع وجود `Role` داخل `Session<Unauthenticated>` أصلًا عبر نوع مرتبط مختوم.
-//! - نمذجة دورة حياة المحتوى بـ `enum` وقت التشغيل ([`content`]) وسجلّ خطافات الإضافات ([`hooks`]).
+//! - آلة حالة حوادث أمنية ديناميكية بـ `enum` وقت التشغيل ([`incident`]) للمقارنة المعمارية مع `Typestate`.
 //!
 //! # استحالة استدعاء عمليات المصادقة على جلسة غير مصادَقة
 //! ```compile_fail,E0599
@@ -119,8 +119,7 @@
 
 #![forbid(unsafe_code)]
 
-pub mod content;
-pub mod hooks;
+pub mod incident;
 
 use secret_primitives::{SecretString, constant_time_eq};
 use std::borrow::Cow;
