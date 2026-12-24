@@ -72,10 +72,12 @@ cargo --version
 
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-01-ownership` ومشروع المرحلة بنفسك قبل مراجعتها.
 
+- بدائيات حجب الأسرار وتحليل السجلات المشتركة بصفر تبعيات (`redact-primitives` — مرجع مقارنة): [`../examples/redact-primitives/`](../examples/redact-primitives/)
 - ماسح السجلات الصفري التبعيات (مرجع مقارنة): [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)
 - مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow`، `RefCell`، تقسيم الشرائح، ومدد الصلاحية — مرجع مقارنة): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
 
 ```bash
+cargo test --manifest-path examples/Cargo.toml -p redact-primitives
 cargo run --manifest-path examples/Cargo.toml -p level-01-log-scanner
 cargo test --manifest-path examples/Cargo.toml -p level-01-log-scanner
 cargo run --manifest-path examples/Cargo.toml -p level-01-borrow-lab

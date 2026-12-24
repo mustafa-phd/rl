@@ -106,11 +106,18 @@ pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
 /// - **كشف مقاطع المفاتيح الحساسة (غير حسّاس لحالة الأحرف):** طابق مقاطع المفاتيح مثل `secret`, `secrets`,
 ///   `secret_key`, `aws_secret_access_key`, `token`, `password`, `api_key`, `authorization` (بما فيها حدود
 ///   `_`/`-`/`.` و`camelCase`) وارفض الالتصاق غير الحساس مثل `notasecret=1` أو `notatoken=1` أو `key=id`.
-/// - **صلاحية JSON وحفظ الاقتباس والهروب:** في كائنات JSON (`{"secret":"abc"}` أو المتداخلة مع `\"` و`\\`)
-///   حافظ على علامات الاقتباس الختامية والفاتحة ليخرج JSON صالحًا: `{"secret":"[REDACTED]"}`،
-///   وكذلك مع القيم المقتبسة (`secret="a b"` -> `secret="[REDACTED]"` و`secret='a,b'` -> `secret='[REDACTED]'`).
-/// - **مقاومة تسريب الفواصل وترويسات المصادقة:** في `secret=ab,cd` احجب كامل القيمة `ab,cd` دون تسريب `cd`،
-///   وفي `Authorization: Bearer <tok>` أو `Bearer <tok>` احجب الرمز كاملًا إلى `Bearer [REDACTED]`.
+/// - **صلاحية JSON والحاويات المتوازنة والـ JSON متعدد الأسطر:** في كائنات JSON (`{"secret":"abc"}`
+///   أو المتداخلة مع `\"` و`\\`) حافظ على علامات الاقتباس ليخرج JSON صالحًا: `{"secret":"[REDACTED]"}`،
+///   واستبدل أي قيمة حساسة كاملة — بما فيها المصفوفات (`{"secrets": ["s1", "s2"]}` -> `{"secrets": "[REDACTED]"}`)
+///   والكائنات المتداخلة تحت مفتاح حساس (`{"secret": {"value": "top_secret"}}` -> `{"secret": "[REDACTED]"}`)
+///   والـ JSON متعدد الأسطر (`{"secret":\n  "top_secret"}`) — مع الاستمرار بالنزول داخل الكائنات غير الحساسة
+///   (`{"outer": {"api_key": "k_99", "user": "alice"}}`)، والفشل المغلق على الحاويات غير المغلقة دون `panic!`.
+///   أما سجلات KV غير المقتبسة (`token=\nnext=ok`) فتتوقف عند نهاية السطر، وتحفظ القيم المقتبسة اقتباساتها
+///   (`secret="a b"` -> `secret="[REDACTED]"` و`secret='a,b'` -> `secret='[REDACTED]'`).
+/// - **مقاومة تسريب الفواصل وترويسات المصادقة المقتبسة وغير المقتبسة:** في `secret=ab,cd` احجب كامل القيمة
+///   `ab,cd` دون تسريب `cd`، وفي `Authorization: Bearer <tok>` أو `Authorization: Bearer "<tok>"`
+///   أو المخططات المستقلة (`Bearer <tok>` و`Basic "<b64>"` و`Token "<tok>"` و`Digest "<val>"`) احجب
+///   الاعتماد كاملًا دون تسريب.
 /// - تعامل بأمان مع القيم الفارغة مثل `"secret="` و`"secret= "` دون `panic!`.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
 pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
@@ -630,6 +637,48 @@ mod tests {
 
         let clean_json = redact_secret_cow(r#"{"user": "alice", "notasecret": "public"}"#);
         assert!(matches!(clean_json, Cow::Borrowed(_)));
+
+        // مصفوفات JSON وكائنات متداخلة تحت مفاتيح حساسة و JSON متعدد الأسطر
+        let json_array = redact_secret_cow(r#"{"secrets": ["s1", "s2"], "public": "ok"}"#);
+        assert!(!json_array.contains("s1"));
+        assert!(!json_array.contains("s2"));
+        assert_eq!(json_array, r#"{"secrets": "[REDACTED]", "public": "ok"}"#);
+
+        let json_sensitive_obj =
+            redact_secret_cow(r#"{"secret": {"value": "top_secret"}, "ok": true}"#);
+        assert!(!json_sensitive_obj.contains("top_secret"));
+        assert_eq!(
+            json_sensitive_obj,
+            r#"{"secret": "[REDACTED]", "ok": true}"#
+        );
+
+        let json_escaped_container =
+            redact_secret_cow(r#"{"secrets": ["a]b", "{\"k\": \"v\\\"1\"}"], "public": "ok"}"#);
+        assert!(!json_escaped_container.contains("a]b"));
+        assert_eq!(
+            json_escaped_container,
+            r#"{"secrets": "[REDACTED]", "public": "ok"}"#
+        );
+
+        let json_multiline = redact_secret_cow("{\"secret\":\n  \"top_secret\"}");
+        assert!(!json_multiline.contains("top_secret"));
+        assert_eq!(json_multiline, "{\"secret\":\n  \"[REDACTED]\"}");
+
+        let kv_newline = redact_secret_cow("token=\nnext=ok");
+        assert_eq!(kv_newline, "token=[REDACTED]\nnext=ok");
+
+        // مخططات المصادقة المقتبسة في الترويسات والمواضع المستقلة
+        let quoted_bearer =
+            redact_secret_cow(r#"Authorization: Bearer "my_secret_token" status=200"#);
+        assert!(!quoted_bearer.contains("my_secret_token"));
+        assert_eq!(
+            quoted_bearer,
+            r#"Authorization: Bearer "[REDACTED]" status=200"#
+        );
+
+        let standalone_quoted_basic = redact_secret_cow(r#"Basic "dXNlcjpwYXNz" retry=1"#);
+        assert!(!standalone_quoted_basic.contains("dXNlcjpwYXNz"));
+        assert_eq!(standalone_quoted_basic, r#"Basic "[REDACTED]" retry=1"#);
     }
 
     #[test]

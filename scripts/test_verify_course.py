@@ -10919,6 +10919,54 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
                 good_rs, good_rs.read_text(encoding="utf-8"), root, good_errors
             )
             self.assertEqual(good_errors, [])
+            self.assertFalse(hasattr(verify_course, "JSON_REDACTION_LEVEL1_PENDING_EXEMPTIONS"))
+
+    def test_verify_level1_redaction_hardening_pass_and_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            prim_lib = root / "examples" / "redact-primitives" / "src" / "lib.rs"
+            scanner_main = root / "examples" / "level-01-log-scanner" / "src" / "main.rs"
+            borrow_norm = root / "examples" / "level-01-borrow-lab" / "src" / "normalize.rs"
+            for p in (prim_lib, scanner_main, borrow_norm):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            prim_lib.write_text(
+                "fn skip_json_ws(s: &str, i: usize) -> usize { i }\n"
+                "fn scan_json_value_end(s: &str, i: usize) -> usize {\n"
+                "    match s.as_bytes()[i] { b'{' | b'[' => s.len(), _ => i }\n"
+                "}\n"
+                "fn match_auth_scheme(s: &str, pos: usize) -> Option<usize> {\n"
+                "    let next_ch = s[pos..].chars().next()?;\n"
+                "    if !matches!(next_ch, '\\n' | '\\r' | ';') { Some(pos) } else { None }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            scanner_main.write_text("pub use redact_primitives::redact_secrets;\n", encoding="utf-8")
+            borrow_norm.write_text("pub use redact_primitives::is_sensitive_key;\n", encoding="utf-8")
+
+            ok_errors: list[str] = []
+            verify_course.verify_level1_redaction_hardening(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Regress: unredacted descent into `{`, missing `skip_json_ws`, quote rejection, and duplication.
+            prim_lib.write_text(
+                "fn redact(bytes: &[u8], val_start: usize, mut idx: usize) {\n"
+                "    if bytes[val_start] == b'{' {\n"
+                "        idx = val_start + 1;\n"
+                "    }\n"
+                "}\n"
+                "fn match_auth_scheme(s: &str, pos: usize) -> Option<usize> {\n"
+                "    let next_ch = s[pos..].chars().next()?;\n"
+                "    if !matches!(next_ch, '\\n' | '\"' | '\\'') { Some(pos) } else { None }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            scanner_main.write_text("fn is_sensitive_key(_k: &str) -> bool { false }\n", encoding="utf-8")
+
+            bad_errors: list[str] = []
+            verify_course.verify_level1_redaction_hardening(root, bad_errors)
+            self.assertGreaterEqual(len(bad_errors), 4, bad_errors)
+            self.assertTrue(all("level1-redaction-hardening lint" in e for e in bad_errors))
 
     def test_verify_cross_level_drill_anti_spoilers_pass_and_fail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

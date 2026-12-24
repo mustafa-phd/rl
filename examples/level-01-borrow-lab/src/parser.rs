@@ -2,37 +2,8 @@
 
 use crate::error::{LineError, ParseErrorKind};
 
-/// مستوى الحدث الأمني.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Level {
-    Info,
-    Warn,
-    Error,
-    Audit,
-}
-
-impl Level {
-    /// يحلّل نص المستوى دون تخصيص على الكومة عند النجاح.
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "INFO" => Some(Self::Info),
-            "WARN" => Some(Self::Warn),
-            "ERROR" => Some(Self::Error),
-            "AUDIT" => Some(Self::Audit),
-            _ => None,
-        }
-    }
-
-    /// التسمية المعيارية الثابتة للمستوى.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "INFO",
-            Self::Warn => "WARN",
-            Self::Error => "ERROR",
-            Self::Audit => "AUDIT",
-        }
-    }
-}
+/// مستوى الحدث الأمني (مُعاد تصديره من `redact-primitives` لضمان مصدر حقيقة واحد).
+pub use redact_primitives::LogLevel as Level;
 
 /// عرض مستعار صفري النسخ لسطر سجل واحد؛ كل شرائحه تشير مباشرةً إلى ذاكرة المدخل `'a`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,16 +52,7 @@ impl<'a> ParserCursor<'a> {
 }
 
 /// يقتطع أطول بادئة `UTF-8` صالحة لا يتجاوز طولها بالبايتات `max_bytes` دون أي `panic!`.
-pub fn safe_utf8_preview(text: &str, max_bytes: usize) -> &str {
-    if max_bytes >= text.len() {
-        return text;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
+pub use redact_primitives::safe_utf8_prefix as safe_utf8_preview;
 
 /// يحلّل سطرًا بصيغة `timestamp|LEVEL|service|message` إلى `EventView<'a>` صفري النسخ.
 pub fn parse_event_line<'a>(line_no: usize, raw: &'a str) -> Result<EventView<'a>, LineError> {

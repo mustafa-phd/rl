@@ -1,98 +1,15 @@
 #![forbid(unsafe_code)]
 
-mod redact;
-
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::redact::redact_secrets;
+use level_01_log_scanner::{
+    LogLevel, build_log_path, redact_secrets, safe_prefix, scan_file, scan_lines, text_stats,
+};
 
 const DEFAULT_PREVIEW_BYTES: usize = 32;
-
-/// مستوى السجل المدعوم في صيغة `LEVEL|SERVICE|MESSAGE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum LogLevel {
-    Info,
-    Warn,
-    Error,
-    Audit,
-}
-
-impl LogLevel {
-    fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "INFO" => Some(Self::Info),
-            "WARN" => Some(Self::Warn),
-            "ERROR" => Some(Self::Error),
-            "AUDIT" => Some(Self::Audit),
-            _ => None,
-        }
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "INFO",
-            Self::Warn => "WARN",
-            Self::Error => "ERROR",
-            Self::Audit => "AUDIT",
-        }
-    }
-}
-
-/// سجل محلَّل صفري النسخ بصيغة `LEVEL|SERVICE|MESSAGE` مع حجب الأسرار عبر `Cow<'a, str>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LogRecord<'a> {
-    level: LogLevel,
-    service: &'a str,
-    message: Cow<'a, str>,
-}
-
-impl<'a> LogRecord<'a> {
-    /// يحلّل سطرًا واحدًا بصيغة `LEVEL|SERVICE|MESSAGE` ويحجب الأسرار في رسالته.
-    fn parse_and_redact(line: &'a str) -> Option<Self> {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let (raw_level, rest) = trimmed.split_once('|')?;
-        let (raw_service, raw_message) = rest.split_once('|')?;
-
-        let level = LogLevel::parse(raw_level)?;
-        let service = raw_service.trim();
-        let message_raw = raw_message.trim();
-        if service.is_empty() || message_raw.is_empty() {
-            return None;
-        }
-
-        Some(Self {
-            level,
-            service,
-            message: redact_secrets(message_raw),
-        })
-    }
-
-    fn is_redacted(&self) -> bool {
-        matches!(self.message, Cow::Owned(_))
-    }
-}
-
-/// ملخص فحص ملف سجل حقيقي شامل للإحصاءات والحجب والتعافي من السطور التالفة.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ScanSummary {
-    line_count: usize,
-    valid_lines: usize,
-    malformed_lines: usize,
-    redacted_lines: usize,
-    total_bytes: usize,
-    total_chars: usize,
-    counts_by_level: HashMap<LogLevel, usize>,
-    counts_by_service: HashMap<String, usize>,
-}
 
 /// أوامر سطر الأوامر المدعومة.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,112 +22,12 @@ enum CliCommand {
     },
 }
 
-/// يُعيد إحصاءات السطر النصي: (عدد البايتات، عدد قيم Unicode `char`).
-fn text_stats(line: &str) -> (usize, usize) {
-    (line.len(), line.chars().count())
-}
-
-/// يقتطع أطول بادئة لا يتجاوز طولها بالبايتات `max_bytes` عند حدّ حرف UTF-8 آمن.
-fn safe_prefix(s: &str, max_bytes: usize) -> &str {
-    if max_bytes >= s.len() {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 /// يطبع موضع كل حرف بالبايت داخل السلسلة عبر `char_indices()`.
 fn print_char_boundaries(s: &str) {
     println!("char_indices for \"{s}\":");
     for (byte_idx, ch) in s.char_indices() {
         println!("  byte[{byte_idx}] => '{ch}'");
     }
-}
-
-/// يتحقق من أن المقطع يمثّل اسمًا مفردًا آمنًا عبر `Path::components()` ويرفض المقاطع الفارغة والمطلقة و `..`.
-fn validate_segment(segment: &str) -> Option<&OsStr> {
-    if segment.is_empty() || segment.contains(['/', '\\']) {
-        return None;
-    }
-    let mut components = Path::new(segment).components();
-    match (components.next(), components.next()) {
-        (Some(Component::Normal(part)), None) => Some(part),
-        _ => None,
-    }
-}
-
-/// يبني مسار ملف سجل آمن بعد التحقق من مقطعي `service` و `file_name` عبر `Path::components()`.
-fn build_log_path(base: &Path, service: &str, file_name: &str) -> Option<PathBuf> {
-    let service = validate_segment(service)?;
-    let file_name = validate_segment(file_name)?;
-    let mut path = base.to_path_buf();
-    path.push(service);
-    path.push(file_name);
-    Some(path)
-}
-
-/// يفحص شريحة سطور سجل بصيغة `LEVEL|SERVICE|MESSAGE` ويحجب الأسرار ويحسب الإحصاءات الكاملة.
-fn scan_lines(lines: &[&str], max_preview_bytes: usize) -> ScanSummary {
-    let mut valid_lines = 0usize;
-    let mut malformed_lines = 0usize;
-    let mut redacted_lines = 0usize;
-    let mut total_bytes = 0usize;
-    let mut total_chars = 0usize;
-    let mut counts_by_level: HashMap<LogLevel, usize> = HashMap::new();
-    let mut counts_by_service: HashMap<String, usize> = HashMap::new();
-
-    for (idx, line) in lines.iter().enumerate() {
-        let (bytes, chars) = text_stats(line);
-        total_bytes += bytes;
-        total_chars += chars;
-
-        match LogRecord::parse_and_redact(line) {
-            Some(record) => {
-                valid_lines += 1;
-                if record.is_redacted() {
-                    redacted_lines += 1;
-                }
-                *counts_by_level.entry(record.level).or_insert(0) += 1;
-                *counts_by_service
-                    .entry(record.service.to_owned())
-                    .or_insert(0) += 1;
-
-                let preview = safe_prefix(record.message.as_ref(), max_preview_bytes);
-                println!(
-                    "line[{idx}] level={} service={} redacted={} bytes={bytes} chars={chars} preview=\"{preview}\"",
-                    record.level.as_str(),
-                    record.service,
-                    record.is_redacted()
-                );
-            }
-            None => {
-                malformed_lines += 1;
-                let preview = safe_prefix(line, max_preview_bytes);
-                println!("line[{idx}] malformed bytes={bytes} chars={chars} preview=\"{preview}\"");
-            }
-        }
-    }
-
-    ScanSummary {
-        line_count: lines.len(),
-        valid_lines,
-        malformed_lines,
-        redacted_lines,
-        total_bytes,
-        total_chars,
-        counts_by_level,
-        counts_by_service,
-    }
-}
-
-/// يقرأ ملف سجل حقيقيًا من القرص ويفحص سطوره بحدود `UTF-8` آمنة مع حجب الأسرار والإحصاءات.
-fn scan_file(path: &Path, max_preview_bytes: usize) -> Result<ScanSummary, io::Error> {
-    let content = fs::read_to_string(path)?;
-    let lines: Vec<&str> = content.lines().collect();
-    Ok(scan_lines(&lines, max_preview_bytes))
 }
 
 /// يحلّل وسائط سطر الأوامر (بدون اسم البرنامج) إلى أمر تشغيل واضح دون `unwrap()`.
@@ -442,6 +259,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::io;
+    use std::path::Path;
 
     #[test]
     fn text_stats_counts_bytes_and_chars_for_empty_and_ascii() {
@@ -672,5 +492,67 @@ mod tests {
 
         assert!(parse_cli_args([OsString::from("--bogus")]).is_err());
         assert!(parse_cli_args(["--max-preview", "3"].into_iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn redact_secrets_handles_json_arrays_nested_objects_multiline_and_quoted_auth() {
+        // 1) مصفوفات JSON وكائنات متداخلة تحت مفاتيح حساسة
+        let arr = redact_secrets(r#"{"secrets": ["s1", "s2"], "public": "ok"}"#);
+        assert!(!arr.contains("s1"));
+        assert!(!arr.contains("s2"));
+        assert_eq!(arr, r#"{"secrets": "[REDACTED]", "public": "ok"}"#);
+
+        let nested = redact_secrets(r#"{"secret": {"value": "top_secret"}, "ok": true}"#);
+        assert!(!nested.contains("top_secret"));
+        assert_eq!(nested, r#"{"secret": "[REDACTED]", "ok": true}"#);
+
+        // كائن خارجي غير حساس يواصل النزول لحجب المفاتيح الحساسة الداخلية فقط
+        let outer = redact_secrets(r#"{"outer": {"api_key": "k_99", "user": "alice"}}"#);
+        assert_eq!(
+            outer,
+            r#"{"outer": {"api_key": "[REDACTED]", "user": "alice"}}"#
+        );
+
+        // 2) JSON متعدد الأسطر وهروب الفواصل داخل السلاسل
+        let multiline = redact_secrets("{\"secret\":\n  \"top_secret\"}");
+        assert!(!multiline.contains("top_secret"));
+        assert_eq!(multiline, "{\"secret\":\n  \"[REDACTED]\"}");
+
+        let escaped =
+            redact_secrets(r#"{"secrets": ["a]b", "{\"x\": \"y\\\"z\\\\\"}"], "public": "ok"}"#);
+        assert!(!escaped.contains("a]b"));
+        assert_eq!(escaped, r#"{"secrets": "[REDACTED]", "public": "ok"}"#);
+
+        // 3) حاويات غير مغلقة أو تالفة تفشل بأمان دون panic أو تسريب
+        let unclosed = redact_secrets(r#"{"secrets": ["s1", "s2""#);
+        assert!(!unclosed.contains("s1"));
+        assert!(!unclosed.contains("s2"));
+        assert_eq!(unclosed, r#"{"secrets": "[REDACTED]""#);
+
+        // 4) مخططات المصادقة المقتبسة في الترويسات والمواضع المستقلة
+        assert_eq!(
+            redact_secrets(r#"Authorization: Bearer "my_secret_token" status=200"#),
+            r#"Authorization: Bearer "[REDACTED]" status=200"#
+        );
+        assert_eq!(
+            redact_secrets(r#"Authorization: Basic "dXNlcjpwYXNz" ok=1"#),
+            r#"Authorization: Basic "[REDACTED]" ok=1"#
+        );
+        assert_eq!(
+            redact_secrets("Authorization: Token 'tok_123' ok=1"),
+            "Authorization: Token '[REDACTED]' ok=1"
+        );
+        assert_eq!(
+            redact_secrets(r#"Authorization: Digest "resp=\"abc\"" ok=1"#),
+            r#"Authorization: Digest "[REDACTED]" ok=1"#
+        );
+        assert_eq!(
+            redact_secrets(r#"Basic "dXNlcjpwYXNz" retry=1"#),
+            r#"Basic "[REDACTED]" retry=1"#
+        );
+        assert_eq!(
+            redact_secrets(r#"Bearer "my_secret_token" retry=1"#),
+            r#"Bearer "[REDACTED]" retry=1"#
+        );
     }
 }

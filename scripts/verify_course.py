@@ -7509,14 +7509,13 @@ def verify_scientific_claims(
 
 
 _UNQUOTED_JSON_REDACTED_RE = re.compile(r'(?:\\"|")\s*:\s*\[REDACTED\]')
-JSON_REDACTION_LEVEL1_PENDING_EXEMPTIONS: frozenset[str] = frozenset(
-    {
-        # Pending parallel Level 1 fix (file-disjoint PR scope); once fixed in Level 1,
-        # these entries match 0 lines and can be removed cleanly.
-        "examples/level-01-borrow-lab/src/lib.rs",
-        "exercises/ex-01-ownership/src/lib.rs",
-    }
+_UNREDACTED_SENSITIVE_OBJ_DESCENT_RE = re.compile(
+    r"bytes\s*\[\s*val_start\s*\]\s*==\s*b'\{'[\s\S]{0,120}?idx\s*=\s*val_start\s*\+\s*1\s*;"
 )
+_AUTH_SCHEME_QUOTE_REJECT_RE = re.compile(
+    r"fn\s+match_auth_scheme\b[\s\S]{0,700}?matches!\s*\(\s*next_ch\s*,[^)]*(?:'\"'|'\\'')",
+)
+_DUPLICATED_REDACT_HELPER_RE = re.compile(r"\bfn\s+(?:is_sensitive_key|match_auth_scheme)\s*\(")
 
 
 def verify_json_redaction_validity(
@@ -7546,6 +7545,73 @@ def verify_json_redaction_validity(
                 f"{rel}:{line_no}: json-redaction-validity lint: unquoted `[REDACTED]` JSON "
                 'value in format string/literal; quote it as `"[REDACTED]"` for valid JSON'
             )
+
+
+def verify_level1_redaction_hardening(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Anti-regression guardrail ensuring Level 1 redaction lives in `examples/redact-primitives`
+    with balanced JSON container scanning, multiline JSON whitespace, quoted auth-scheme support,
+    and no unredacted descent into sensitive JSON `{` objects."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+
+    l1_crates = [
+        examples_dir / "level-01-log-scanner",
+        examples_dir / "level-01-borrow-lab",
+    ]
+    if not any(d.is_dir() for d in l1_crates):
+        return
+
+    prim_lib = examples_dir / "redact-primitives" / "src" / "lib.rs"
+    if not prim_lib.is_file():
+        errors.append(
+            "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
+            "missing shared `redact-primitives` crate"
+        )
+        return
+
+    prim_text = prim_lib.read_text(encoding="utf-8")
+    if _UNREDACTED_SENSITIVE_OBJ_DESCENT_RE.search(prim_text):
+        errors.append(
+            "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
+            "must not descend unredacted into sensitive `{` JSON objects"
+        )
+    if "fn scan_json_value_end(" not in prim_text or "b'['" not in prim_text:
+        errors.append(
+            "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
+            "missing iterative balanced JSON container scanner `scan_json_value_end` covering `[`"
+        )
+    if "fn skip_json_ws(" not in prim_text:
+        errors.append(
+            "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
+            "missing RFC 8259 multiline JSON whitespace helper `skip_json_ws`"
+        )
+    if "fn match_auth_scheme(" not in prim_text or _AUTH_SCHEME_QUOTE_REJECT_RE.search(prim_text):
+        errors.append(
+            "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
+            "`match_auth_scheme` must support quoted credentials without rejecting quotes"
+        )
+
+    for crate_dir in l1_crates:
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        for rs_file in sorted(src_dir.rglob("*.rs")):
+            rel = rs_file.relative_to(repo_root).as_posix()
+            text = rs_file.read_text(encoding="utf-8")
+            if _UNREDACTED_SENSITIVE_OBJ_DESCENT_RE.search(text):
+                errors.append(
+                    f"{rel}: level1-redaction-hardening lint: "
+                    "must not descend unredacted into sensitive `{` JSON objects"
+                )
+            if _DUPLICATED_REDACT_HELPER_RE.search(text):
+                errors.append(
+                    f"{rel}: level1-redaction-hardening lint: "
+                    "duplicated redaction helper; delegate to `redact-primitives`"
+                )
 
 
 _PROSE_DRIFT_PUB_TYPE_RE = re.compile(
@@ -13776,8 +13842,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         extra_text,
                         repo_root,
                         errors,
-                        exempt_files=JSON_REDACTION_LEVEL1_PENDING_EXEMPTIONS,
                     )
+            verify_level1_redaction_hardening(repo_root, errors)
             verify_lesson_challenge_self_spoilers(repo_root, errors)
             if (repo_root / "exercises").is_dir():
                 verify_exercise_security_parity(repo_root, errors)
