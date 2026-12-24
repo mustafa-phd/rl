@@ -31,6 +31,15 @@ use crate::auth_access::{AuthSession, MfaVerified, Role};
 ///     owner_id: tenant,
 /// };
 /// ```
+///
+/// كما تفشل محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::milestone::TenantId;
+///
+/// fn forge() -> TenantId {
+///     TenantId { 0: 10 }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct TenantId(u64);
@@ -54,6 +63,15 @@ impl fmt::Display for TenantId {
 }
 
 /// معرّف مستخدم قوي النوع (`#[repr(transparent)]`) يمنع الخلط بين معرّف المستخدم ومعرّف المستأجر.
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::milestone::UserId;
+///
+/// fn forge() -> UserId {
+///     UserId { 0: 42 }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct UserId(u64);
@@ -199,6 +217,7 @@ pub struct AdmittedRequest {
 }
 
 /// أسباب الرفض الحتمية لبوابة القبول والسياسة الأمنية.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayRejection {
     /// محاولة وصول مصادَق عليه دون اجتياز `MFA`.
@@ -353,6 +372,15 @@ mod tests {
 
     #[test]
     fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/milestone.rs", &["GatewayRejection"])
+            .expect("حارس #[non_exhaustive] على GatewayRejection");
+        ast.assert_newtype_private("src/milestone.rs", "TenantId")
+            .expect("حارس خصوصية الحقل الداخلي في TenantId");
+        ast.assert_newtype_private("src/milestone.rs", "UserId")
+            .expect("حارس خصوصية الحقل الداخلي في UserId");
+
         let policy = test_policy();
         let mfa_session = verified_mfa_session();
         let req = base_authenticated_post(&mfa_session);

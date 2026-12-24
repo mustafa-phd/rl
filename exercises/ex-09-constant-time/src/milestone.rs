@@ -104,6 +104,7 @@ impl<'a> VerifiedGatewayRequest<'a> {
 }
 
 /// أخطاء بوابة التحقق المحصَّنة (مهيكلة بالكامل بلا `panic!`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayError {
     Frame(FrameError),
@@ -351,6 +352,11 @@ mod tests {
 
     #[test]
     fn milestone_accepts_valid_authenticated_gateway_packet() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/milestone.rs", &["GatewayError"])
+            .expect("حارس #[non_exhaustive] على GatewayError");
+
         let classical = [0x11u8; 32];
         let pqc = [0x22u8; 32];
         let ct = b"mlkem768-ct-sample";

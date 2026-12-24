@@ -96,6 +96,7 @@ impl GateState for Attested {}
 impl GateState for Admitted {}
 
 /// أخطاء بوابة النشر والتحصين المتكاملة.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateError {
     /// فشل التحقق من إثبات مصدر `SLSA`.
@@ -297,6 +298,11 @@ mod tests {
 
     #[test]
     fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/milestone.rs", &["GateError"])
+            .expect("حارس #[non_exhaustive] على GateError");
+
         use rl_test_utils::assert_send_sync;
         assert_send_sync::<HardenedReleaseGate<Pending>>();
         assert_send_sync::<HardenedReleaseGate<Attested>>();

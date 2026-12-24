@@ -32,6 +32,7 @@ pub struct Elf64Summary {
 }
 
 /// أخطاء التحقق من ترويسة `ELF64`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElfError {
     /// الملف أقصر من 64 بايت (حجم ترويسة ELF64).
@@ -92,6 +93,7 @@ pub enum Op {
 }
 
 /// تصنيف أخطاء (`Trap Taxonomy`) آلة البايت كود (كلها مهيكلة بلا `panic!`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmError {
     /// نفد رصيد الوقود (`gas_limit`) قبل إكمال التنفيذ.
@@ -191,6 +193,11 @@ mod tests {
 
     #[test]
     fn parse_elf64_accepts_valid_little_and_big_endian_headers() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("binary_vm.rs"))
+            .expect("binary_vm.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/binary_vm.rs", &["ElfError", "VmError"])
+            .expect("حارس #[non_exhaustive] على ElfError و VmError");
+
         let le_elf = sample_elf64(true, 64, 56, 2, 64 + 56 * 2);
         let summary = parse_elf64_magic_and_class(&le_elf).expect("valid LE ELF64");
         assert_eq!(

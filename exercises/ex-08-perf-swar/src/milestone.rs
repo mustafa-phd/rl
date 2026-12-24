@@ -87,6 +87,7 @@ impl SampleBatchSoa {
 }
 
 /// أخطاء فحص إطار القياس في خط الأنابيب.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     /// غياب فاصل الترويسة `:` أو فشل رمز الترويسة أمام `:` في التحقق وفق `RFC 9110` (`validate_http_token_2lut`).
@@ -137,6 +138,11 @@ mod tests {
 
     #[test]
     fn shard_metrics_aligned_to_64_byte_cache_line() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/milestone.rs", &["FrameError"])
+            .expect("حارس #[non_exhaustive] على FrameError");
+
         let shards = [ShardMetrics::new(), ShardMetrics::new()];
         assert_eq!(align_of::<ShardMetrics>(), 64);
         assert_eq!(size_of::<ShardMetrics>(), 64);

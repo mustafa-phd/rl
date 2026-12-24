@@ -178,6 +178,7 @@ impl Drop for SecretBuf<'_> {
 // ============================================================================
 
 /// سبب رفض طلب حجز الموارد في `Cgroups v2`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CgroupError {
     /// تجاوز سقف الذاكرة (`memory.max`) أو فيضان عددي عند الجمع.
@@ -244,6 +245,7 @@ mod sealed {
 }
 
 /// مخالفة سياسة العزل أو قائمة `seccomp` البيضاء.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyViolation<'a> {
     CapabilitiesNotDropped,
@@ -467,6 +469,7 @@ impl ArtifactState for Unverified {}
 impl ArtifactState for ProvenanceVerified {}
 
 /// خطأ التحقق من إثبات مصدر `SLSA`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProvenanceError {
     /// اسم الثنائي لا يطابق الاسم المثبَّت في إثبات المصدر (منع استبدال الإثبات `Provenance Substitution`).
@@ -577,6 +580,14 @@ mod tests {
 
     #[test]
     fn rotl32_rotates_bits_and_wraps_shift_amount() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
+            .expect("lib.rs must parse cleanly");
+        ast.assert_non_exhaustive(
+            "src/lib.rs",
+            &["CgroupError", "PolicyViolation", "ProvenanceError"],
+        )
+        .expect("حارس #[non_exhaustive] على تعدادات أخطاء src/lib.rs");
+
         assert_eq!(rotl32(0x8000_0001, 1), 0x0000_0003);
         assert_eq!(rotl32(0x8000_0001, 33), 0x0000_0003);
         assert_eq!(rotl32(0x0000_0001, 31), 0x8000_0000);

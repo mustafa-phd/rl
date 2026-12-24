@@ -13,6 +13,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key` و`ETag` وترقيم المؤشر).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestPatternError {
     /// معرّف المستأجر فارغ أو مسافات فقط.
@@ -635,6 +636,11 @@ mod tests {
 
     #[test]
     fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_and_capacity() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("rest_patterns.rs"))
+            .expect("rest_patterns.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/rest_patterns.rs", &["RestPatternError"])
+            .expect("حارس #[non_exhaustive] على RestPatternError");
+
         // 0) بصمة الطلب المتدفقة (SHA-256) حتمية، حساسة لتغيير الحمولة، ومحمية من التباس الحدود
         let mut sha = StreamingSha256::new();
         sha.update(b"abc");

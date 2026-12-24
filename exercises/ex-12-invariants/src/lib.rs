@@ -107,6 +107,15 @@ pub fn binary_search_sorted(slice: &[u32], target: u32) -> Option<usize> {
 // ============================================================================
 
 /// فهرس محروس بالنوع يضمن رياضيًا أن القيمة الداخلية تحقق دائمًا `idx < N`.
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_12_invariants::BoundedIndex;
+///
+/// fn forge() -> BoundedIndex<8> {
+///     BoundedIndex { 0: 99 }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundedIndex<const N: usize>(usize);
 
@@ -135,6 +144,15 @@ pub fn read_slot<T: Copy, const N: usize>(_table: &[T; N], _idx: BoundedIndex<N>
 // ============================================================================
 
 /// رصيد مالي محروس بالنوع يضمن أن قيمته الداخلية أكبر من الصفر دائمًا (`value > 0`).
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_12_invariants::PositiveBalance;
+///
+/// fn forge() -> PositiveBalance {
+///     PositiveBalance { 0: 0 }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PositiveBalance(u64);
 
@@ -294,6 +312,7 @@ pub struct FrameHeader {
 }
 
 /// أخطاء فك ترويسة الإطار الصريحة.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     Truncated,
@@ -552,6 +571,15 @@ mod tests {
 
     #[test]
     fn rle_roundtrip_and_nonzero_count_property() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
+            .expect("lib.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/lib.rs", &["FrameError"])
+            .expect("حارس #[non_exhaustive] على FrameError");
+        ast.assert_newtype_private("src/lib.rs", "BoundedIndex")
+            .expect("حارس خصوصية الحقل الداخلي في BoundedIndex");
+        ast.assert_newtype_private("src/lib.rs", "PositiveBalance")
+            .expect("حارس خصوصية الحقل الداخلي في PositiveBalance");
+
         let exact_max = [0x55u8; 255];
         let over_max = [0xAAu8; 300];
         let mut pattern = Vec::new();

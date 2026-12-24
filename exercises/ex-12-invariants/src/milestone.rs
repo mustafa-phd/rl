@@ -50,6 +50,7 @@ impl TransferState for Authorized {}
 impl TransferState for Settled {}
 
 /// أخطاء الدفتر الصريحة عند انتهاك أي ثابت رياضي أو شرط مسبق.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LedgerError {
     /// مجموع الأرصدة الابتدائية يفيض عن `u64::MAX`.
@@ -350,6 +351,7 @@ pub enum ServicePhase {
 }
 
 /// أخطاء الإرسال الصريحة في [`DrainQueue`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitError<T> {
     /// الطابور ممتلئ في حالة `Running` (ضغط عكسي صريح مع إرجاع العنصر).
@@ -446,6 +448,11 @@ mod tests {
 
     #[test]
     fn milestone_ledger_conserves_supply_and_enforces_monotonic_sealed_transfers() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/milestone.rs", &["LedgerError", "SubmitError"])
+            .expect("حارس #[non_exhaustive] على LedgerError و SubmitError");
+
         use rl_test_utils::assert_send_sync;
         assert_send_sync::<TransferRequest<Pending, 3>>();
         assert_send_sync::<TransferRequest<Authorized, 3>>();

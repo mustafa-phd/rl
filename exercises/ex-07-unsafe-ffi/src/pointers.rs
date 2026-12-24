@@ -220,6 +220,11 @@ mod tests {
 
     #[test]
     fn split_at_mut_raw_splits_and_allows_disjoint_mutation() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("pointers.rs"))
+            .expect("pointers.rs must parse cleanly");
+        ast.assert_newtype_private("src/pointers.rs", "PackedU32")
+            .expect("حارس خصوصية الحقل الداخلي في PackedU32");
+
         let mut data = [1, 2, 3, 4, 5];
         let ptr = NonNull::new(data.as_mut_ptr()).expect("مؤشر المصفوفة غير صفري");
         // SAFETY: `ptr` يشير إلى 5 عناصر مهيأة ومتجاورة مملوكة حصريًا لـ `data`.

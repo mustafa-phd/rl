@@ -37,6 +37,7 @@ use crate::{
 };
 
 /// أخطاء بوابة الخدمة المحصَّنة.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GatewayError {
     /// فشل تحقق `PRAGMA` أو قفل `LockCoordinator` أو كتابة `AcidKvLog`.
@@ -272,6 +273,11 @@ mod tests {
 
     #[test]
     fn gateway_try_new_rejects_unsafe_startup_pragmas() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/milestone.rs", &["GatewayError"])
+            .expect("حارس #[non_exhaustive] على GatewayError");
+
         let wal_first = [
             PragmaCmd::JournalModeWal,
             PragmaCmd::BusyTimeout(5_000),

@@ -95,6 +95,7 @@ pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Optio
 // ============================================================================
 
 /// أخطاء الحقن ورفع الملفات في وحدة `injection_csrf`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InjectionError {
     /// عمود الفرز غير موجود في قائمة السماح المغلقة.
@@ -246,6 +247,11 @@ mod tests {
 
     #[test]
     fn test_verify_fetch_metadata() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("injection_csrf.rs"))
+            .expect("injection_csrf.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/injection_csrf.rs", &["InjectionError"])
+            .expect("حارس #[non_exhaustive] على InjectionError");
+
         assert!(verify_fetch_metadata(
             "POST",
             Some("same-origin"),

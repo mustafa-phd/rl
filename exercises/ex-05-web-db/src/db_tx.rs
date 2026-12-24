@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 /// أخطاء ربط الاستعلامات وتهيئة `PRAGMA` والأقفال ومعاملات `ACID`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbTxError {
     /// عدم تطابق عدد المعاملات المربوطة مع أعلى موضع `?N` في قالب SQL (أو وجود فجوة/فهرس صفري).
@@ -369,6 +370,11 @@ mod tests {
 
     #[test]
     fn libsql_positional_query_binds_params_without_interpolation() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("db_tx.rs"))
+            .expect("db_tx.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/db_tx.rs", &["DbTxError"])
+            .expect("حارس #[non_exhaustive] على DbTxError");
+
         let q = build_libsql_insert_item("' OR '1'='1", "'; DROP TABLE items; --");
 
         assert_eq!(

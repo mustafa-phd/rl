@@ -126,6 +126,15 @@ pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
 /// غلاف محروس لسر محقون من البيئة أو Secret Manager يضمن أن قيمته ليست فارغة ولا مسافات فقط،
 /// ويحجب قيمته الخام عند تنسيق `Debug` لمنع تسريب الأسرار في السجلات أو رسائل الذعر،
 /// ويحذف `PartialEq`/`Eq` المشتقين قصيري الدائرة ويصفّر المخزن عند الإسقاط (`Drop`).
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_05_web_db::EnvSecret;
+///
+/// fn forge() -> EnvSecret {
+///     EnvSecret { 0: Vec::new() }
+/// }
+/// ```
 pub struct EnvSecret(Vec<u8>);
 
 impl Drop for EnvSecret {
@@ -179,6 +188,7 @@ pub fn backoff_ms(_attempt: u32, _base_ms: u64, _cap_ms: u64) -> u64 {
 }
 
 /// أخطاء استدعاء RPC المبسّطة لتمييز الأعطال المؤقتة عن الدائمة.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RpcError {
     /// عطل مؤقت قابل لإعادة المحاولة للعمليات المتكافئة فقط.
@@ -266,6 +276,7 @@ pub fn build_where_filter(_min_age: Option<i64>, _role: Option<&str>) -> (String
 // ============================================================================
 
 /// خطأ مجمّع الاتصالات عند بلوغ السقف الأقصى.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolError {
     /// جميع الاتصالات المسموح بها قيد الاستخدام حاليًا.
@@ -317,6 +328,7 @@ impl Pool {
 // ============================================================================
 
 /// أخطاء التحقق من قواعد `code_verifier` في `PKCE S256` (RFC 7636).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PkceError {
     /// الطول خارج النطاق القياسي `43..=128` بايت.
@@ -449,6 +461,7 @@ impl<'a> OidcValidationPolicy<'a> {
 }
 
 /// أخطاء التحقق من رد نداء `OIDC` ومطالبات الهوية.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OidcError {
     /// غياب أو عدم تطابق `state` (مؤشر لهجوم Login CSRF).
@@ -505,6 +518,7 @@ pub fn validate_oidc_callback(
 }
 
 /// أخطاء حارس ترويسة `JWT` قبل التحقق من التوقيع.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwtHeaderError {
     /// محاولة استخدام `alg: none` (بأي حالة أحرف أو مسافات محيطة مثل `"none"` أو `"None"` أو `" none "`).
@@ -531,6 +545,7 @@ pub fn guard_jwt_header(
 }
 
 /// أخطاء تدوير وإلغاء رموز التحديث (`Refresh Token Rotation`).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RotationError {
     /// معرّف الرمز غير معروف في المخزن.
@@ -597,6 +612,7 @@ impl RefreshTokenStore {
 }
 
 /// أخطاء فحص قائمة إلغاء `jti` المحدودة بـ `TTL`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JtiRevocationError {
     /// غياب معرّف `jti` أو كونه فارغًا/مسافات فقط (فشل مغلق عند تفعيل فحص الإلغاء).
@@ -704,6 +720,7 @@ impl JtiRevocationStore {
 pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];
 
 /// أخطاء حلّ مفاتيح `JWKS` مع التحديث الديناميكي وحارس التبريد.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwksResolveError {
     /// الخوارزمية المعلنة في الترويسة (`header_alg`) أو داخل مدخل `JWKS` غير مدرجة في `SUPPORTED_JWKS_ALGORITHMS`.
@@ -909,6 +926,27 @@ mod tests {
 
     #[test]
     fn parse_user_id_extracts_valid_u64_and_distinguishes_400_vs_404() {
+        let lib_ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
+            .expect("lib.rs must parse cleanly");
+        lib_ast
+            .assert_non_exhaustive(
+                "src/lib.rs",
+                &[
+                    "RpcError",
+                    "PoolError",
+                    "PkceError",
+                    "OidcError",
+                    "JwtHeaderError",
+                    "RotationError",
+                    "JtiRevocationError",
+                    "JwksResolveError",
+                ],
+            )
+            .expect("حارس #[non_exhaustive] على تعدادات أخطاء src/lib.rs");
+        lib_ast
+            .assert_newtype_private("src/lib.rs", "EnvSecret")
+            .expect("حارس خصوصية الحقل الداخلي في EnvSecret");
+
         assert_eq!(parse_user_id("/users/0"), Ok(0));
         assert_eq!(parse_user_id("/users/42"), Ok(42));
         assert_eq!(parse_user_id("/users/18446744073709551615"), Ok(u64::MAX));

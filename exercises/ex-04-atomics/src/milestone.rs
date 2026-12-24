@@ -142,6 +142,7 @@ pub enum CommitOutcome {
 }
 
 /// أخطاء التسييج والإجماع في المنسّق.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoordinatorError {
     /// وصلت محاولة التزام بدورة أقدم من الدورة الحالية للمنسّق.
@@ -337,6 +338,12 @@ mod tests {
 
     #[test]
     fn milestone_async_submit_is_send_and_deduplicates_idempotency_keys() {
+        let milestone_ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        milestone_ast
+            .assert_non_exhaustive("src/milestone.rs", &["CoordinatorError"])
+            .expect("حارس #[non_exhaustive] على CoordinatorError");
+
         let coord = Arc::new(Mutex::new(FencedTaskCoordinator::new(5)));
         let mut cx = Context::from_waker(Waker::noop());
 

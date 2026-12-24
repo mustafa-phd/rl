@@ -97,6 +97,11 @@ mod tests {
 
     #[test]
     fn swap_with_raw_ptrs_exchanges_values() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("edition2024.rs"))
+            .expect("edition2024.rs must parse cleanly");
+        ast.assert_newtype_private("src/edition2024.rs", "PackedU64")
+            .expect("حارس خصوصية الحقل الداخلي في PackedU64");
+
         let mut a = String::from("left");
         let mut b = String::from("right");
         // SAFETY: `&raw mut a` و `&raw mut b` مؤشران صالحان ومحاذَيان لقيمتين مهيأتين متباعدتين.

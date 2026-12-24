@@ -38,6 +38,7 @@ pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
 // ============================================================================
 
 /// أخطاء المصادقة والهوية في وحدة `auth_access`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
     /// صيغة البريد الإلكتروني غير صالحة أو تحتوي على أحرف تحكم/مسافات داخلية.
@@ -72,6 +73,15 @@ impl std::error::Error for AuthError {}
 ///     وكل تسمية DNS مفصولة بنقطة (RFC 1035) غير فارغة وطولها `<= 63` بايتًا، لا تبدأ ولا تنتهي بـ `-`،
 ///     وتقتصر على أحرف ASCII الأبجدية الرقمية أو `-`.
 /// - طبّع الجزأين إلى أحرف ASCII صغيرة (`to_ascii_lowercase`) بصيغة `"{local}@{domain}"`.
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::CanonicalEmail;
+///
+/// fn forge() -> CanonicalEmail {
+///     CanonicalEmail { 0: String::from("not-an-email") }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CanonicalEmail(#[allow(dead_code)] String);
 
@@ -343,6 +353,15 @@ pub fn authorize_tenant_resource(
 /// - [`Secret::new`] يغلّف القيمة السرية دون فضحها.
 /// - [`Secret::expose_secret`] يعيد مرجعًا صريحًا `&T` عند الحاجة المقصودة فقط.
 /// - كلٌّ من `fmt::Debug` و `fmt::Display` يكتبان `"[REDACTED]"` دائمًا ولا يطبعان القيمة الداخلية أبدًا.
+///
+/// محاولة بناء أو قراءة الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::Secret;
+///
+/// fn bypass() -> Secret<String> {
+///     Secret { 0: String::from("raw-secret") }
+/// }
+/// ```
 pub struct Secret<T>(#[allow(dead_code)] T);
 
 impl<T> Secret<T> {
@@ -473,6 +492,15 @@ mod tests {
     fn test_constant_time_eq() {
         let parsed = ex_guard_kit::ParsedSource::parse(include_str!("auth_access.rs"))
             .expect("auth_access.rs must parse cleanly as Rust 2024 source");
+        parsed
+            .assert_non_exhaustive("src/auth_access.rs", &["AuthError"])
+            .expect("حارس #[non_exhaustive] على AuthError");
+        parsed
+            .assert_newtype_private("src/auth_access.rs", "CanonicalEmail")
+            .expect("حارس خصوصية الحقل الداخلي في CanonicalEmail");
+        parsed
+            .assert_newtype_private("src/auth_access.rs", "Secret")
+            .expect("حارس خصوصية الحقل الداخلي في Secret");
         let body = parsed
             .unique_fn_body("src/auth_access.rs", "constant_time_eq")
             .expect("constant_time_eq must have a unique production definition");

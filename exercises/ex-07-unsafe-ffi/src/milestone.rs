@@ -56,6 +56,16 @@ pub fn channel_close_count() -> usize {
 }
 
 /// غلاف ملكية صفري التكلفة (**RAII** + **NPO**، `#[repr(transparent)]`) لقناة C معتمة.
+///
+/// محاولة بناء الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_07_unsafe_ffi::milestone::{ChannelHandle, RawChannel};
+/// use std::ptr::NonNull;
+///
+/// fn forge() -> ChannelHandle {
+///     ChannelHandle { 0: NonNull::<RawChannel>::dangling() }
+/// }
+/// ```
 #[repr(transparent)]
 #[derive(Debug)]
 pub struct ChannelHandle(NonNull<RawChannel>);
@@ -243,6 +253,11 @@ mod tests {
 
     #[test]
     fn milestone_channel_handle_npo_and_raii_drop() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
+            .expect("milestone.rs must parse cleanly");
+        ast.assert_newtype_private("src/milestone.rs", "ChannelHandle")
+            .expect("حارس خصوصية الحقل الداخلي في ChannelHandle");
+
         assert_eq!(std::mem::size_of::<RawChannel>(), 0);
         assert_eq!(
             std::mem::size_of::<Option<ChannelHandle>>(),
