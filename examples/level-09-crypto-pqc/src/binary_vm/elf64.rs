@@ -2,7 +2,10 @@
 //! وجدول المقاطع `Elf64_Shdr`) مع فحص ثوابت المحاذاة، وعدم التداخل، وسياسة `W^X`.
 
 pub use super::bounds::BinaryParseError;
-use super::bounds::{read_u16_endian, read_u32_endian, read_u64_endian, slice_checked_region};
+use super::bounds::{
+    PAGE_SIZE_4K, PageInterval, PageIntervalError, page_interval_4k, read_u16_endian,
+    read_u32_endian, read_u64_endian, slice_checked_region, validate_disjoint_page_intervals,
+};
 
 /// الطول الثابت لترويسة `ELF64` بالبايت.
 pub const ELF64_HEADER_LEN: usize = 64;
@@ -17,7 +20,7 @@ pub const ELF64_SHDR_MIN_SIZE: u16 = 64;
 pub const SHN_XINDEX: u16 = 0xFFFF;
 
 /// حجم الصفحة الافتراضية الأساسي (4 KiB) لعزل شرائح `PT_LOAD` وسياسة `W^X` على مستوى الصفحة.
-pub const ELF64_PAGE_SIZE: u64 = 0x1000;
+pub const ELF64_PAGE_SIZE: u64 = PAGE_SIZE_4K;
 
 /// نوع شريحة قابلة للتحميل في `Elf64_Phdr` (`PT_LOAD`).
 pub const PT_LOAD: u32 = 1;
@@ -230,7 +233,7 @@ pub fn parse_elf64_program_headers(
     let is_le = hdr.is_little_endian;
 
     let mut out = Vec::with_capacity(usize::from(hdr.e_phnum));
-    let mut load_ranges: Vec<(u64, u64, usize)> = Vec::new();
+    let mut load_ranges: Vec<PageInterval> = Vec::new();
     for (index, entry) in table.chunks_exact(entry_size).enumerate() {
         let phdr = Elf64ProgramHeader {
             p_type: read_u32_endian(entry, 0, is_le)?,
@@ -250,7 +253,7 @@ pub fn parse_elf64_program_headers(
                 memsz: phdr.p_memsz,
             });
         }
-        let vaddr_end = phdr
+        let _vaddr_end = phdr
             .p_vaddr
             .checked_add(phdr.p_memsz)
             .ok_or(PhdrError::VirtualAddressOverflow { index })?;
@@ -269,12 +272,21 @@ pub fn parse_elf64_program_headers(
                     p_align: phdr.p_align,
                 });
             }
-            if phdr.p_memsz > 0 {
-                let page_start = phdr.p_vaddr & !(ELF64_PAGE_SIZE - 1);
-                let page_end = vaddr_end
-                    .checked_next_multiple_of(ELF64_PAGE_SIZE)
-                    .ok_or(PhdrError::VirtualAddressOverflow { index })?;
-                load_ranges.push((page_start, page_end, index));
+            if let Some(interval) =
+                page_interval_4k(phdr.p_vaddr, phdr.p_memsz, index).map_err(|err| match err {
+                    PageIntervalError::VirtualAddressOverflow { index } => {
+                        PhdrError::VirtualAddressOverflow { index }
+                    }
+                    PageIntervalError::Overlap {
+                        first_index,
+                        second_index,
+                    } => PhdrError::OverlappingLoadSegments {
+                        first_index,
+                        second_index,
+                    },
+                })?
+            {
+                load_ranges.push(interval);
             }
         }
 
@@ -291,17 +303,18 @@ pub fn parse_elf64_program_headers(
         out.push(phdr);
     }
 
-    load_ranges.sort_unstable();
-    for pair in load_ranges.windows(2) {
-        let (_prev_start, prev_end, prev_idx) = pair[0];
-        let (next_start, _next_end, next_idx) = pair[1];
-        if next_start < prev_end {
-            return Err(PhdrError::OverlappingLoadSegments {
-                first_index: prev_idx.min(next_idx),
-                second_index: prev_idx.max(next_idx),
-            });
+    validate_disjoint_page_intervals(&mut load_ranges).map_err(|err| match err {
+        PageIntervalError::VirtualAddressOverflow { index } => {
+            PhdrError::VirtualAddressOverflow { index }
         }
-    }
+        PageIntervalError::Overlap {
+            first_index,
+            second_index,
+        } => PhdrError::OverlappingLoadSegments {
+            first_index,
+            second_index,
+        },
+    })?;
 
     Ok(out)
 }

@@ -49,6 +49,74 @@ pub enum BinaryParseError {
     OutOfBounds,
 }
 
+/// حجم الصفحة الافتراضية الأساسي (4 KiB) لعزل شرائح `ELF64` ومقاطع `PE/COFF`
+/// وفرض سياسة `W^X` على مستوى الصفحة.
+pub const PAGE_SIZE_4K: u64 = 0x1000;
+
+/// نطاق صفحات افتراضية نصف مفتوح `[page_start, page_end)` بمضاعفات 4 KiB مرتبط بفهرس المدخل.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PageInterval {
+    pub(crate) page_start: u64,
+    pub(crate) page_end: u64,
+    pub(crate) index: usize,
+}
+
+/// أخطاء التحقق الموحّد من نطاقات صفحات 4 KiB (فيضان العنوان الافتراضي أو تداخل صفحي).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageIntervalError {
+    VirtualAddressOverflow {
+        index: usize,
+    },
+    Overlap {
+        first_index: usize,
+        second_index: usize,
+    },
+}
+
+/// يحسب نطاق صفحات 4 KiB النصف مفتوح `[page_start, page_end)` لمدخل افتراضي `[vaddr, vaddr + size)`.
+///
+/// يتحقق دائمًا من عدم فيضان `vaddr + size`؛ وإذا كان `size == 0` يعيد `Ok(None)` دون إدراج صفحة.
+/// وإلا يقرّب البداية للأسفل والنهاية للأعلى إلى مضاعفات [`PAGE_SIZE_4K`] مع رفض أي فيضان عددي.
+pub(crate) fn page_interval_4k(
+    vaddr: u64,
+    size: u64,
+    index: usize,
+) -> Result<Option<PageInterval>, PageIntervalError> {
+    let vaddr_end = vaddr
+        .checked_add(size)
+        .ok_or(PageIntervalError::VirtualAddressOverflow { index })?;
+    if size == 0 {
+        return Ok(None);
+    }
+    let page_start = vaddr & !(PAGE_SIZE_4K - 1);
+    let page_end = vaddr_end
+        .checked_next_multiple_of(PAGE_SIZE_4K)
+        .ok_or(PageIntervalError::VirtualAddressOverflow { index })?;
+    Ok(Some(PageInterval {
+        page_start,
+        page_end,
+        index,
+    }))
+}
+
+/// يفرز نطاقات صفحات 4 KiB ويتحقق من عدم تداخل أي نطاقين في الفضاء الافتراضي
+/// (بما يمنع كسر سياسة `W^X` على مستوى الصفحة بين شريحتين أو مقطعين مختلفين)،
+/// مع تطبيع الفهرسين المُعادَين إلى `(min, max)` عند اكتشاف التداخل.
+pub(crate) fn validate_disjoint_page_intervals(
+    intervals: &mut [PageInterval],
+) -> Result<(), PageIntervalError> {
+    intervals.sort_unstable();
+    for pair in intervals.windows(2) {
+        if pair[1].page_start < pair[0].page_end {
+            return Err(PageIntervalError::Overlap {
+                first_index: pair[0].index.min(pair[1].index),
+                second_index: pair[0].index.max(pair[1].index),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// يقتطع منطقة ثنائية صفري النسخ بحساب `count * entry_size` و `offset + len`
 /// عبر `checked_mul` و `usize::try_from` و `checked_add` و `slice::get`.
 pub fn slice_checked_region(
@@ -173,6 +241,48 @@ mod tests {
         assert_eq!(
             read_u64_endian(&data, 1, false),
             Err(BinaryParseError::Truncated)
+        );
+    }
+
+    #[test]
+    fn page_interval_4k_and_disjoint_validator_enforce_bounds_overflow_and_wx_isolation() {
+        // نطاق فارغ (size == 0) لا يُنتج صفحة لكنه ما زال يتحقق من عدم فيضان الجمع
+        assert_eq!(page_interval_4k(0x40_0200, 0, 0), Ok(None));
+
+        // نطاقان متلامسان على حدود 4 KiB ([0x1000, 0x2000) و [0x2000, 0x3000)) ينجحان حتى بلا ترتيب
+        let p0 = page_interval_4k(0x1000, 0x1000, 0).unwrap().unwrap();
+        let p1 = page_interval_4k(0x2000, 0x1000, 1).unwrap().unwrap();
+        assert_eq!(
+            p0,
+            PageInterval {
+                page_start: 0x1000,
+                page_end: 0x2000,
+                index: 0,
+            }
+        );
+        let mut touching = [p1, p0];
+        assert_eq!(validate_disjoint_page_intervals(&mut touching), Ok(()));
+
+        // نطاقان منفصلان بالبايت (0x1100..0x1140 و 0x1200..0x1240) على نفس صفحة 4 KiB يُرفضان
+        let same_a = page_interval_4k(0x1100, 0x40, 3).unwrap().unwrap();
+        let same_b = page_interval_4k(0x1200, 0x40, 1).unwrap().unwrap();
+        let mut same_page = [same_a, same_b];
+        assert_eq!(
+            validate_disjoint_page_intervals(&mut same_page),
+            Err(PageIntervalError::Overlap {
+                first_index: 1,
+                second_index: 3,
+            })
+        );
+
+        // فيضان vaddr + size وفيضان التقريب لأعلى مضاعف 4 KiB
+        assert_eq!(
+            page_interval_4k(u64::MAX - 10, 20, 2),
+            Err(PageIntervalError::VirtualAddressOverflow { index: 2 })
+        );
+        assert_eq!(
+            page_interval_4k(u64::MAX - 0xFFF, 1, 4),
+            Err(PageIntervalError::VirtualAddressOverflow { index: 4 })
         );
     }
 }
