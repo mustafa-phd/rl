@@ -74,7 +74,7 @@ use token_primitives::{compute_hs256_mac_framed, compute_hs256_mac_length_prefix
 use zeroize::Zeroize;
 pub use zeroize::ZeroizeOnDrop;
 
-use crate::{BoundedTtlStore, CapacityExceeded, OverflowPolicy, TtlEntry};
+use crate::{BoundedTtlStore, CapacityExceeded, OccupiedTtlEntry, OverflowPolicy, TtlEntry};
 
 mod sealed {
     pub trait Sealed {}
@@ -497,6 +497,14 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
         self.store.prune_expired(now_unix)
     }
 
+    /// يقلّم جميع السجلات المنتهية صلاحيتها عند اللحظة `now_unix` مع إشعار `on_remove` بكل مفتاح وقيمة مُزالَين.
+    pub fn prune_expired_with<F>(&mut self, now_unix: u64, on_remove: F) -> usize
+    where
+        F: FnMut(&BlindedKey<D>, V),
+    {
+        self.store.prune_expired_with(now_unix, on_remove)
+    }
+
     /// يُخلي السجل المؤقت الحيّ الأقرب انتهاءً (لا يُخلي السجلات الدائمة أبدًا).
     pub fn evict_one_soonest(&mut self) -> bool {
         self.store.evict_one_soonest()
@@ -534,6 +542,15 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     pub fn entry(&mut self, key: impl KeyInput<D>) -> TtlEntry<'_, BlindedKey<D>, V> {
         let blinded = key.into_blinded_key(&self.blinder);
         self.store.entry(blinded)
+    }
+
+    /// يعيد مقبض [`OccupiedTtlEntry`] للمفتاح إن وُجد بفحص تجزئة واحد `O(1)` دون تقليم السجلات المنتهية.
+    pub fn occupied_entry(
+        &mut self,
+        key: impl KeyInput<D>,
+    ) -> Option<OccupiedTtlEntry<'_, BlindedKey<D>, V>> {
+        let blinded = key.into_blinded_key(&self.blinder);
+        self.store.occupied_entry(&blinded)
     }
 
     /// يقلّم المنتهي عند `now_unix` مرة واحدة ويعيد مدخلًا أحادي الفحص (`TtlEntry`).

@@ -206,35 +206,40 @@ impl IdempotencyStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        match guard.store.entry_live(blinded_key.clone(), now_unix) {
-            TtlEntry::Occupied(occ) => {
+        guard.store.prune_expired(now_unix);
+        if let Some(occ) = guard.store.occupied_entry(&blinded_key) {
+            if occ.expires_at_unix().is_some_and(|exp| exp <= now_unix) {
+                occ.remove();
+            } else {
                 let existing = occ.get();
                 if !bool::from(existing.request_fingerprint.ct_eq(&fp)) {
                     return Err(RestPatternError::PayloadMismatch);
                 }
-                match &existing.state {
+                return match &existing.state {
                     EntryState::InFlight => Err(RestPatternError::InFlightConflict),
                     EntryState::Completed(resp) => Ok(IdempotencyDecision::Replay(resp.clone())),
-                }
-            }
-            TtlEntry::Vacant(vac) => {
-                let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
-                let generation = vac
-                    .insert(
-                        IdempotencyRecord {
-                            request_fingerprint: fp,
-                            state: EntryState::InFlight,
-                        },
-                        expires_at_unix,
-                    )
-                    .map_err(|_| RestPatternError::StoreCapacityExceeded)?;
-
-                Ok(IdempotencyDecision::Proceed(IdempotencyLease {
-                    blinded_key,
-                    generation,
-                }))
+                };
             }
         }
+
+        let expires_at_unix = now_unix.saturating_add(self.ttl_secs);
+        let generation = match guard.store.entry(blinded_key.clone()) {
+            TtlEntry::Vacant(vac) => vac
+                .insert(
+                    IdempotencyRecord {
+                        request_fingerprint: fp,
+                        state: EntryState::InFlight,
+                    },
+                    expires_at_unix,
+                )
+                .map_err(|_| RestPatternError::StoreCapacityExceeded)?,
+            TtlEntry::Occupied(_) => unreachable!("key was verified absent or removed above"),
+        };
+
+        Ok(IdempotencyDecision::Proceed(IdempotencyLease {
+            blinded_key,
+            generation,
+        }))
     }
 
     /// يحفظ الاستجابة النهائية لمفتاح محجوز بعد التحقق من أن `lease` ما زالت تطابق جيل السجل وحالة `InFlight`،
@@ -248,7 +253,7 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let TtlEntry::Occupied(mut occ) = guard.store.entry(lease.blinded_key.clone()) else {
+        let Some(mut occ) = guard.store.occupied_entry(&lease.blinded_key) else {
             return Err(RestPatternError::StaleLease);
         };
         if occ.generation() != lease.generation || !matches!(occ.get().state, EntryState::InFlight)
@@ -266,7 +271,7 @@ impl IdempotencyStore {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let TtlEntry::Occupied(occ) = guard.store.entry(lease.blinded_key.clone()) else {
+        let Some(occ) = guard.store.occupied_entry(&lease.blinded_key) else {
             return Err(RestPatternError::StaleLease);
         };
         if occ.generation() != lease.generation || !matches!(occ.get().state, EntryState::InFlight)
