@@ -29,6 +29,7 @@ zeroize = { workspace = true }
 http-body-util = "0.1"
 rl-alloc-counter = { path = "../rl-alloc-counter" }
 rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+secret-primitives = { path = "../secret-primitives", features = ["test-vectors"] }
 tempfile = "3"
 
 [lints]

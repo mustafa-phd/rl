@@ -61,7 +61,8 @@ pub use oidc::{
     OidcError, OidcIdClaims, OidcValidationPolicy, validate_oidc_claims, verify_oidc_state,
 };
 pub use paseto::{
-    PASETO_LOCAL_NONCE_LEN, PasetoLocalNonce, open_paseto_v4_local, seal_paseto_v4_local,
+    PASETO_LOCAL_NONCE_LEN, PasetoLocalInboundNonce, PasetoLocalOutboundNonce,
+    open_paseto_v4_local, seal_paseto_v4_local,
 };
 pub use pkce::{PkceError, derive_pkce_s256_challenge, validate_pkce_verifier, verify_pkce_s256};
 pub use revocation::{

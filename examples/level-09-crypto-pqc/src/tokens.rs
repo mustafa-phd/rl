@@ -14,14 +14,15 @@ pub use token_primitives::{
     DEFAULT_MAX_PASETO_FOOTER_BYTES, HmacKey, Hs256Key, JwtAudience, JwtClaims, JwtError,
     JwtHeader, JwtHeaderPolicy, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
     MIN_OAUTH_STATE_ENTROPY_BITS, MinLenSecret, MinLenSecretError, PASETO_V4_LOCAL_HEADER,
-    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN, PasetoLocalKey,
-    PasetoLocalNonce, PrimitiveError, SafeJwtHeader, SecretBuffer, SecretKeyBytes, SecretString,
-    SplitJwtParts, base64url_decode, base64url_decode_fixed, base64url_encode, compute_hs256_mac,
-    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
-    constant_time_eq, derive_pkce_s256_challenge, deserialize_non_null_crit,
-    deserialize_non_null_string, deserialize_non_null_u64, hex_digit_value, open_paseto_v4_local,
-    pae_encode, pae_update, seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header,
-    validate_jwt_temporal_claims, validate_pkce_verifier, verify_jwt_hs256, verify_pkce_s256,
+    PASETO_V4_LOCAL_NONCE_LEN, PKCE_MAX_VERIFIER_LEN, PKCE_MIN_VERIFIER_LEN,
+    PasetoLocalInboundNonce, PasetoLocalKey, PasetoLocalOutboundNonce, PrimitiveError,
+    SafeJwtHeader, SecretBuffer, SecretKeyBytes, SecretString, SplitJwtParts, base64url_decode,
+    base64url_decode_fixed, base64url_encode, compute_hs256_mac, compute_hs256_mac_framed,
+    compute_hs256_mac_length_prefixed, compute_hs256_mac_pae, constant_time_eq,
+    derive_pkce_s256_challenge, deserialize_non_null_crit, deserialize_non_null_string,
+    deserialize_non_null_u64, hex_digit_value, open_paseto_v4_local, pae_encode, pae_update,
+    seal_paseto_v4_local, sign_jwt_hs256, sign_jwt_hs256_with_header, validate_jwt_temporal_claims,
+    validate_pkce_verifier, verify_jwt_hs256, verify_pkce_s256,
 };
 
 /// أخطاء توقيع وتحقق وتشفير الرموز الأمنية.
@@ -350,7 +351,7 @@ mod tests {
         // مع footer و implicit assertion
         let token = seal_paseto_v4_local(
             &key,
-            PasetoLocalNonce::from_bytes(nonce),
+            PasetoLocalOutboundNonce::from_bytes(nonce),
             payload,
             footer,
             implicit,
@@ -365,7 +366,7 @@ mod tests {
         // بدون footer
         let no_footer_token = seal_paseto_v4_local(
             &key,
-            PasetoLocalNonce::from_bytes([0x13u8; 32]),
+            PasetoLocalOutboundNonce::from_bytes([0x13u8; 32]),
             payload,
             b"",
             implicit,
@@ -382,7 +383,7 @@ mod tests {
     fn paseto_v4_local_rejects_tampered_payload_footer_and_implicit_assertion() {
         let key = PasetoLocalKey::new([0x77u8; 32]);
         let wrong_key = PasetoLocalKey::new([0x78u8; 32]);
-        let nonce = PasetoLocalNonce::from_bytes([0x34u8; 32]);
+        let nonce = PasetoLocalOutboundNonce::from_bytes([0x34u8; 32]);
         let payload = b"secret session state";
         let footer = b"kid=v4-primary";
         let implicit = b"tenant=acme";

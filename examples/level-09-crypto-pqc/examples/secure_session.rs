@@ -29,20 +29,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kem_ct.len()
     );
 
-    // 2) تشفير مصادَق بـ AES-256-GCM مع Nonce حتمي (IV ^ seq_u64) و AAD ثم تأطير ثنائي صفري النسخ
+    // 2) تشفير مصادَق بـ AES-256-GCM عبر AeadSession (ربط المفتاح بالعدّاد الرتيب) و AAD ثم تأطير ثنائي
     let static_iv = [0x07u8; 12];
-    let mut nonces = aead::NonceSequence::new(static_iv);
-    let (nonce, seq) = nonces.next_nonce()?;
-    let aad = format!("v1|flags=0x01|seq={seq}");
-    let ciphertext =
-        aead::seal_aes_256_gcm(&session_key, nonce, aad.as_bytes(), b"quantum-safe payload")?;
+    let mut session = aead::AeadSession::new(session_key, static_iv);
+    let expected_seq = session.next_seq().expect("fresh session starts at seq 0");
+    let aad = format!("v1|flags=0x01|seq={expected_seq}");
+    let (ciphertext, seq) = session.seal(aad.as_bytes(), b"quantum-safe payload")?;
+    assert_eq!(seq, expected_seq);
     let wire_frame = framing::encode_frame(framing::PROTOCOL_VERSION, 0x01, &ciphertext)?;
 
     let (parsed, tail) = framing::parse_frame(&wire_frame)?;
     assert!(tail.is_empty());
-    let recv_nonce = aead::derive_nonce(&static_iv, seq);
-    let decrypted =
-        aead::open_aes_256_gcm(&session_key, &recv_nonce, aad.as_bytes(), parsed.payload)?;
+    let recv_nonce = session.derive_inbound_nonce(seq);
+    let decrypted = session.open(&recv_nonce, aad.as_bytes(), parsed.payload)?;
     assert_eq!(decrypted.as_slice(), b"quantum-safe payload");
     println!(
         "2) Framed + AES-256-GCM verified ({} wire bytes, seq={seq})",

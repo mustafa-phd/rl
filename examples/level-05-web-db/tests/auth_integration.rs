@@ -282,7 +282,7 @@ fn paseto_v4_local_roundtrip_domain_separation_and_tamper_rejection() {
 
     let token = seal_paseto_v4_local(
         &key,
-        level_05_web_db::auth::PasetoLocalNonce::from_bytes(nonce),
+        level_05_web_db::auth::PasetoLocalOutboundNonce::from_bytes(nonce),
         plaintext,
         footer,
         implicit,
@@ -298,7 +298,7 @@ fn paseto_v4_local_roundtrip_domain_separation_and_tamper_rejection() {
     // بدون تذييل
     let no_footer_token = seal_paseto_v4_local(
         &key,
-        level_05_web_db::auth::PasetoLocalNonce::from_bytes([0x23; PASETO_LOCAL_NONCE_LEN]),
+        level_05_web_db::auth::PasetoLocalOutboundNonce::from_bytes([0x23; PASETO_LOCAL_NONCE_LEN]),
         plaintext,
         b"",
         implicit,
