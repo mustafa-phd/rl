@@ -488,6 +488,98 @@ _POSITIVE_BLOCK_TOKEN_RE = re.compile(
 
 
 
+DEFAULT_CROSS_LEVEL_DUP_MIN_LINES = 25
+DEFAULT_CROSS_LEVEL_DUP_SIMILARITY = 0.75
+
+
+def normalize_rust_block_lines(body: str) -> List[str]:
+    """Strip Rust comments/string contents, collapse whitespace, and drop empty lines."""
+    masked = _mask_rust_strings_and_comments(body)
+    return [" ".join(line.split()) for line in masked.splitlines() if line.strip()]
+
+
+def verify_no_cross_level_duplicate_rust_blocks(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+    *,
+    min_normalized_lines: int = DEFAULT_CROSS_LEVEL_DUP_MIN_LINES,
+    similarity_threshold: float = DEFAULT_CROSS_LEVEL_DUP_SIMILARITY,
+    _skip_pairs: Optional[Set[Tuple[str, int, str, int]]] = None,
+) -> None:
+    """Detect identical or near-identical long Rust fenced blocks (>= 25 normalized lines)
+    repeated across different curriculum levels (`level-XX-*`).
+
+    Scans all Rust fenced blocks (including external/ignored snippets) so duplicated
+    security or architectural engines cannot drift silently across levels while keeping
+    short idiomatic teaching snippets (< 25 normalized lines) free of false positives.
+    """
+    if lesson_files is None:
+        _, resolved_lessons = collect_markdown_files(repo_root)
+    else:
+        resolved_lessons = list(lesson_files)
+
+    entries: List[Tuple[str, str, int, int, str, Set[Tuple[str, ...]]]] = []
+    for md_file in resolved_lessons:
+        if not md_file.is_file():
+            continue
+        rel_path = md_file.relative_to(repo_root)
+        if len(rel_path.parts) != 2 or not rel_path.parts[0].startswith("level-"):
+            continue
+        if rel_path.name == "README.md":
+            continue
+        level_dir = rel_path.parts[0]
+        rel = rel_path.as_posix()
+        text = snapshot_read_text(md_file)
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            norm_lines = normalize_rust_block_lines(block.body)
+            if len(norm_lines) < min_normalized_lines:
+                continue
+            norm_text = "\n".join(norm_lines)
+            digest = hashlib.sha256(norm_text.encode("utf-8")).hexdigest()
+            code_tokens = _POSITIVE_BLOCK_TOKEN_RE.findall(norm_text)
+            shingles = (
+                {tuple(code_tokens[k : k + 5]) for k in range(len(code_tokens) - 4)}
+                if len(code_tokens) >= 5
+                else set()
+            )
+            entries.append((level_dir, rel, block.line_no, len(norm_lines), digest, shingles))
+
+    skip = _skip_pairs or set()
+    for i in range(len(entries)):
+        lvl_a, rel_a, line_a, count_a, hash_a, shingles_a = entries[i]
+        for j in range(i + 1, len(entries)):
+            lvl_b, rel_b, line_b, count_b, hash_b, shingles_b = entries[j]
+            if lvl_a == lvl_b:
+                continue
+            if (rel_a, line_a, rel_b, line_b) in skip or (rel_b, line_b, rel_a, line_a) in skip:
+                continue
+            if hash_a == hash_b:
+                errors.append(
+                    f"{rel_b}:{line_b}: cross-level-duplicate-rust lint: normalized Rust block "
+                    f"({count_b} lines >= {min_normalized_lines}) is identical to "
+                    f"{rel_a}:{line_a} ({lvl_a}); consolidate shared engines into a workspace crate "
+                    "and link across levels"
+                )
+                continue
+            if not shingles_a or not shingles_b:
+                continue
+            inter = len(shingles_a & shingles_b)
+            if inter == 0:
+                continue
+            sim = inter / len(shingles_a | shingles_b)
+            if sim >= similarity_threshold:
+                errors.append(
+                    f"{rel_b}:{line_b}: cross-level-duplicate-rust lint: normalized Rust block "
+                    f"({count_b} lines >= {min_normalized_lines}) is {sim:.0%} similar to "
+                    f"{rel_a}:{line_a} ({lvl_a}); consolidate shared engines into a workspace crate "
+                    "and link across levels"
+                )
+
+
 def verify_no_near_duplicate_positive_blocks(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -533,6 +625,7 @@ def verify_no_near_duplicate_positive_blocks(
                 continue
             indexed.append((rel, block.line_no, shingles))
 
+    flagged_pairs: Set[Tuple[str, int, str, int]] = set()
     for i in range(len(indexed)):
         rel_a, line_a, shingles_a = indexed[i]
         for j in range(i + 1, len(indexed)):
@@ -545,11 +638,19 @@ def verify_no_near_duplicate_positive_blocks(
             union = len(shingles_a | shingles_b)
             sim = inter / union
             if sim >= similarity_threshold:
+                flagged_pairs.add((rel_a, line_a, rel_b, line_b))
                 errors.append(
                     f"{rel_b}:{line_b}: near-duplicate-positive lint: positive Rust block "
                     f"is {sim:.0%} similar to {rel_a}:{line_a}; deduplicate or differentiate "
                     "cross-lesson teaching examples to prevent security/pedagogical drift"
                 )
+
+    verify_no_cross_level_duplicate_rust_blocks(
+        repo_root,
+        errors,
+        lesson_files=resolved_lessons,
+        _skip_pairs=flagged_pairs,
+    )
 
 
 

@@ -97,319 +97,75 @@ println!("GraphQL DataLoader verified (db_queries={})", loader.db_queries);
 // GraphQL DataLoader verified (db_queries=1)
 ```
 
-### خادم `async-graphql` محصَّن فوق `Axum` في مشروع إنتاجي حقيقي
+### تصميم مخطط `async-graphql` المحصَّن وعزل `DataLoader` لكل طلب
 
-**نقطة فحص ذهنية قبل الانتقال إلى امتداد `async-graphql`:**
-- **لماذا `DataLoader` على نطاق الطلب فقط؟** التخزين المؤقت داخل `MiniDataLoader` يمنع `N+1`، لكن مشاركته عبر الطلبات تفتح تسريب بيانات بين المستأجرين لأن الكاش يحتفظ بقيم غير مرتبطة بهوية المستخدم الجديد.
-- **لماذا يُمنع الاستدعاء العودي داخل `parse_query`؟** يعمل `AliasLimitExtension::parse_query` **قبل** `.limit_depth(6)` في `async-graphql`؛ لذا فإن استعلامًا خطيًا عميقًا قد يستنزف مكدس خيط `Tokio` (`2 MiB` افتراضيًا) ويُسقط الخادم بهجوم **Stack-Overflow DoS** قبل وصوله لقواعد التحقق.
-- **البديل الجذري (`O(V + E)` على الكومة):** اجتياز تكراري على مكدس عمل صريح (`Vec<EvalFrame>`) يفرض `max_depth` و`max_aliases` ورفض الدورات (`visiting`) و`max_expanded_nodes` مع `memoization` — وتجد النسخة الكاملة المختبرة في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
+قبل الانتقال من نموذج `MiniDataLoader` التعليمي إلى بناء خادم `async-graphql` فوق `Axum`، ثبّت هذه القواعد المعمارية الثلاث:
 
-#### 1) مصنع الامتداد `AliasLimit` وإطارات التقييم التكراري على الكومة (`EvalFrame`)
+- **مصدر حقيقة واحد (`Code-First`):** تعريف هياكل Rust بسمات `async-graphql` يولّد مخطط `SDL` تلقائيًا ويمنع انجراف الأنواع.
+- **حدود المخطط قبل التنفيذ:** فرض سقف العمق والتعقيد وتعطيل الاستكشاف على `Schema::build` يصدّ الاستعلامات المكلفة مبكرًا.
+- **عزل السياق لكل طلب:** إنشاء `DataLoader` داخل معالج الطلب وحراسة كل حقل حساس بـ `Guard` يمنع تسريب البيانات بين المستأجرين.
 
-```rust
-// [خارجي: يتطلب async-graphql = "7" و async-trait]
-use async_graphql::{
-    extensions::{Extension, ExtensionFactory},
-    parser::types::{Selection, SelectionSet},
-    ServerError, ServerResult,
-};
-use std::sync::Arc;
+#### 1) تعريف أنواع المخطط والمحلّلات (`SimpleObject` و`InputObject` و`Object`)
 
-const MAX_DEPTH: usize = 6;
-const MAX_ALIASES: usize = 10;
-const MAX_EXPANDED_NODES: usize = 1_000;
-
-#[derive(Clone, Copy)]
-struct QueryLimits { max_depth: usize, max_aliases: usize, max_expanded_nodes: usize }
-
-// امتداد async-graphql لفرض حدود العمق والأسماء المستعارة وتوسّع المقاطع تكراريًا على الكومة بزمن O(V + E)
-struct AliasLimit { limits: QueryLimits }
-impl AliasLimit {
-    fn new(max_depth: usize, max_aliases: usize, max_expanded_nodes: usize) -> Self {
-        Self { limits: QueryLimits { max_depth, max_aliases, max_expanded_nodes } }
-    }
-}
-impl ExtensionFactory for AliasLimit {
-    fn create(&self) -> Arc<dyn Extension> { Arc::new(AliasLimitExtension { limits: self.limits }) }
-}
-
-struct AliasLimitExtension { limits: QueryLimits }
-
-#[derive(Clone, Copy, Default)]
-struct SelectionStats { aliases: usize, expanded_nodes: usize, max_depth: usize }
-
-enum EvalFrame<'a> {
-    EnterSelectionSet { set: &'a SelectionSet, depth: usize, add_alias: bool, add_node: bool, is_field: bool },
-    ExitSelectionSet { item_count: usize, add_alias: bool, add_node: bool, is_field: bool },
-    EnterFragment { name: &'a str, caller_depth: usize },
-    ExitFragment { name: &'a str, caller_depth: usize, has_body: bool },
-}
-
-fn depth_error(depth: usize, max_depth: usize) -> ServerError {
-    ServerError::new(format!("query depth ({depth}) exceeds maximum allowed ({max_depth})"), None)
-}
-
-fn check_limits(stats: SelectionStats, limits: QueryLimits) -> ServerResult<()> {
-    if stats.max_depth > limits.max_depth {
-        return Err(depth_error(stats.max_depth, limits.max_depth));
-    }
-    if stats.expanded_nodes > limits.max_expanded_nodes {
-        return Err(ServerError::new(
-            format!("expanded selection count ({}) exceeds maximum allowed ({})", stats.expanded_nodes, limits.max_expanded_nodes),
-            None,
-        ));
-    }
-    if stats.aliases > limits.max_aliases {
-        return Err(ServerError::new(
-            format!("alias count ({}) exceeds maximum allowed ({})", stats.aliases, limits.max_aliases),
-            None,
-        ));
-    }
-    Ok(())
-}
-```
-
-#### 2) اجتياز AST والمقاطع تكراريًا بالتخزين المؤقت (`O(V + E)` بلا استدعاء عودي)
-
-**كيف يترجم `EvalFrame` شجرة الاختيارات دون مكدس الخيط؟**
-- **فصل الدخول والخروج (`Enter*` / `Exit*`):** يدفع `EnterSelectionSet` إطار `ExitSelectionSet` أولًا ثم يدفع الأبناء بعكس الترتيب (`iter().rev()`) كي يجمع `ExitSelectionSet` إحصاءات الأبناء من مكدس `results` بنفس ترتيبها الأصلي.
-- **الجمع المشبَع (`saturating_add`) وفحص مبكر:** يُفحص `check_limits` بعد دمج كل ابن، فتُرفض قنابل الأسماء المستعارة أو العقد الموسَّعة قبل إكمال بقية الشجرة ودون خطر فيضان `usize`.
-- **نطاق الاستيراد المشترك:** تشارك المقاطع (1) و(2) و(3) أنواع `Selection` و`SelectionSet` و`ExecutableDocument`، ويطابق هذا المحرك الدالة `validate_fragment_graph` في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
+نستخدم `#[derive(SimpleObject)]` لتمثيل المخرجات البسيطة و`#[derive(InputObject)]` لتقييد المدخلات، ثم نُلحق تكلفة صريحة (`complexity`) وحارس تفويض (`guard`) مباشرةً بالمحلّلات الحساسة:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
-// اجتياز تكراري خالص على مكدس عمل في الكومة (صفر استدعاءات عودية -> عمق مكدس خيط ثابت O(1))
-fn evaluate_iterative<'a>(
-    root: EvalFrame<'a>,
-    doc: &'a ExecutableDocument,
-    visiting: &mut HashSet<&'a str>,
-    memo: &mut HashMap<&'a str, SelectionStats>,
-    limits: QueryLimits,
-) -> ServerResult<SelectionStats> {
-    let (mut stack, mut results) = (vec![root], Vec::<SelectionStats>::new());
+#[derive(async_graphql::SimpleObject)]
+struct OrderDto { id: u64, total_cents: u64 }
 
-    while let Some(frame) = stack.pop() {
-        match frame {
-            EvalFrame::EnterSelectionSet { set, depth, add_alias, add_node, is_field } => {
-                if depth > limits.max_depth { return Err(depth_error(depth, limits.max_depth)); }
-                stack.push(EvalFrame::ExitSelectionSet { item_count: set.items.len(), add_alias, add_node, is_field });
-                for item in set.items.iter().rev() {
-                    match &item.node {
-                        Selection::Field(field) => {
-                            let next_depth = depth.saturating_add(1);
-                            if next_depth > limits.max_depth { return Err(depth_error(next_depth, limits.max_depth)); }
-                            stack.push(EvalFrame::EnterSelectionSet {
-                                set: &field.node.selection_set.node, depth: next_depth,
-                                add_alias: field.node.alias.is_some(), add_node: true, is_field: true,
-                            });
-                        }
-                        Selection::InlineFragment(inline) => stack.push(EvalFrame::EnterSelectionSet {
-                            set: &inline.node.selection_set.node, depth, add_alias: false, add_node: true, is_field: false,
-                        }),
-                        Selection::FragmentSpread(spread) => stack.push(EvalFrame::EnterFragment {
-                            name: spread.node.fragment_name.node.as_str(), caller_depth: depth,
-                        }),
-                    }
-                }
-            }
-            EvalFrame::ExitSelectionSet { item_count, add_alias, add_node, is_field } => {
-                let mut stats = SelectionStats::default();
-                for _ in 0..item_count {
-                    let child = results.pop().unwrap_or_default();
-                    stats.aliases = stats.aliases.saturating_add(child.aliases);
-                    stats.expanded_nodes = stats.expanded_nodes.saturating_add(child.expanded_nodes);
-                    stats.max_depth = stats.max_depth.max(child.max_depth);
-                    check_limits(stats, limits)?;
-                }
-                if add_alias { stats.aliases = stats.aliases.saturating_add(1); }
-                if add_node { stats.expanded_nodes = stats.expanded_nodes.saturating_add(1); }
-                if is_field { stats.max_depth = stats.max_depth.saturating_add(1); }
-                check_limits(stats, limits)?;
-                results.push(stats);
-            }
-            EvalFrame::EnterFragment { name, caller_depth } => {
-                if let Some(&cached) = memo.get(name) {
-                    let total_depth = caller_depth.saturating_add(cached.max_depth);
-                    if total_depth > limits.max_depth { return Err(depth_error(total_depth, limits.max_depth)); }
-                    results.push(cached);
-                    continue;
-                }
-                if !visiting.insert(name) {
-                    return Err(ServerError::new(format!("cyclic fragment spread detected involving '{name}'"), None));
-                }
-                if let Some(frag) = doc.fragments.get(name) {
-                    stack.push(EvalFrame::ExitFragment { name, caller_depth, has_body: true });
-                    stack.push(EvalFrame::EnterSelectionSet {
-                        set: &frag.node.selection_set.node, depth: caller_depth,
-                        add_alias: false, add_node: false, is_field: false,
-                    });
-                } else {
-                    stack.push(EvalFrame::ExitFragment { name, caller_depth, has_body: false });
-                }
-            }
-            EvalFrame::ExitFragment { name, caller_depth, has_body } => {
-                visiting.remove(name);
-                let mut stats = if has_body { results.pop().unwrap_or_default() } else { SelectionStats::default() };
-                stats.expanded_nodes = stats.expanded_nodes.saturating_add(1);
-                check_limits(stats, limits)?;
-                let total_depth = caller_depth.saturating_add(stats.max_depth);
-                if total_depth > limits.max_depth { return Err(depth_error(total_depth, limits.max_depth)); }
-                memo.insert(name, stats);
-                results.push(stats);
-            }
-        }
-    }
-    Ok(results.pop().unwrap_or_default())
-}
+#[derive(async_graphql::InputObject)]
+struct CreateOrderInput { sku: String, qty: u32 }
 ```
 
-#### 3) ربط `parse_query` وتجميع `DataLoader` على نطاق الطلب
+#### 2) ضبط حدود المخطط على البوابة (`Schema::build`)
 
-**ثوابت السلامة في `evaluate_iterative` قبل ربطها بـ `Extension`:**
-- **كشف الدورات (`visiting`):** إدراج اسم المقطع عند `EnterFragment` وإزالته عند `ExitFragment` يكشف أي حلقة (`A -> B -> A`) فورًا ويعيد `ServerError`.
-- **كبح القنبلة الماسية (`memo`):** حفظ `SelectionStats` لكل مقطع يحوّل التوسع الأسي `2^N` إلى زمن خطي `O(V + E)`، مع ضرورة إعادة فحص `caller_depth + cached.max_depth <= max_depth` عند كل استدعاء مخبّأ.
-- **ربط التنفيذ بالطلب:** الخطوة التالية تربط هذا المحقّق بكل عملية ومقطع داخل `parse_query` وتعرّف `AuthorLoader` لتجميع مفاتيح المؤلفين في استعلام دفعي واحد.
+قبل أن يلمس أي استعلام قاعدة البيانات، نضبط الحدود المعمارية الثابتة على `Schema::build` لرفض الاستعلامات العميقة أو المكلفة أو محاولات استكشاف المخطط (`Introspection`) في الإنتاج:
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7" (مع ميزة dataloader) و async-trait]
-use async_graphql::{
-    dataloader::Loader,
-    extensions::{Extension, ExtensionContext, NextParseQuery},
-    parser::types::ExecutableDocument,
-    ServerResult, Variables,
-};
-use std::{collections::{HashMap, HashSet}, sync::Arc};
-
-#[async_trait::async_trait]
-impl Extension for AliasLimitExtension {
-    async fn parse_query(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-        next: NextParseQuery<'_>,
-    ) -> ServerResult<ExecutableDocument> {
-        let doc = next.run(ctx, query, variables).await?;
-        let (mut total, mut visiting, mut memo) = (SelectionStats::default(), HashSet::new(), HashMap::new());
-        for (_, op) in doc.operations.iter() {
-            let op_stats = evaluate_iterative(
-                EvalFrame::EnterSelectionSet {
-                    set: &op.node.selection_set.node, depth: 0,
-                    add_alias: false, add_node: false, is_field: false,
-                },
-                &doc, &mut visiting, &mut memo, self.limits,
-            )?;
-            total.aliases = total.aliases.saturating_add(op_stats.aliases);
-            total.expanded_nodes = total.expanded_nodes.saturating_add(op_stats.expanded_nodes);
-            total.max_depth = total.max_depth.max(op_stats.max_depth);
-            check_limits(total, self.limits)?;
-        }
-        for (name, _) in &doc.fragments {
-            evaluate_iterative(
-                EvalFrame::EnterFragment { name: name.as_str(), caller_depth: 0 },
-                &doc, &mut visiting, &mut memo, self.limits,
-            )?;
-        }
-        Ok(doc)
-    }
-}
-
-struct AuthorLoader;
-impl Loader<u64> for AuthorLoader {
-    type Value = String;
-    type Error = Arc<String>;
-    async fn load(&self, keys: &[u64]) -> std::result::Result<HashMap<u64, Self::Value>, Self::Error> {
-        Ok(keys.iter().map(|&id| (id, format!("author-{id}"))).collect())
-    }
+// [خارجي: يتطلب async-graphql = "7"]
+fn build_hardened_schema() -> AppSchema {
+    async_graphql::Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
+        .limit_depth(6)           // سقف التداخل الأقصى للاستعلام
+        .limit_complexity(250)    // ميزانية التكلفة الموزونة
+        .limit_recursive_depth(2) // تقييد تكرار المقاطع المتداخلة
+        .disable_introspection()  // تعطيل __schema و__type مع إبقاء __typename
+        .finish()
 }
 ```
 
-#### 4) حارس التفويض الحقلي (`Guard`) وبناء المخطط وموجّه `Axum`
+#### 3) عزل `DataLoader` لكل طلب في `Axum` وتفويض الحقل (`Guard`)
 
-**لماذا لا يكفي فحص `parse_query` وحده لحماية المخطط؟**
-- **فحص المقاطع غير المستدعاة:** حلقة `for (name, _) in &doc.fragments` تفحص حتى المقاطع المعرَّفة غير المرتبطة بالعملية الحالية، لمنع تمرير حلقات دائرية خامدة تتجاوز التحقق.
-- **التفويض داخل الـ `Resolver` (`ScopeGuard`):** لأن كل استعلامات `GraphQL` تصل عبر نقطة `POST /graphql` واحدة، لا تستطيع بوابة HTTP التمييز بين حقل عام وحقل `order` الحساس؛ لذا يجب وضع `#[graphql(guard = "...")]` مباشرةً على الحقل.
-- **عزل `DataLoader` لكل طلب:** إنشاء `DataLoader::new(AuthorLoader, tokio::spawn)` داخل `graphql_handler` يمنع مشاركة الكاش عبر `Arc<AppState>` بين مستأجرين مختلفين.
+لأن كل طلبات `GraphQL` تصل عبر نقطة `POST /graphql` واحدة، فإن بوابة `HTTP` لا تميّز بين حقل عام وحقل مالي حساس، كما أن مشاركة `DataLoader` واحد داخل `Arc<AppState>` تُسرّب بيانات مستأجر إلى آخر. لذلك نُنشئ **`DataLoader` جديدًا داخل معالج كل طلب** ونمرّره مع صلاحيات المستدعي عبر `req.data(...)`:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio]
-use async_graphql::{
-    dataloader::DataLoader, Context, EmptyMutation, EmptySubscription, Guard,
-    InputObject, Object, Result, Schema, SimpleObject,
-};
-use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
-use axum::{extract::State, http::HeaderMap, routing::post, Router};
+async fn graphql_handler(State(schema): State<AppSchema>, scopes: CallerScopes, req: GraphQLRequest) -> GraphQLResponse {
+    let req = req
+        .into_inner()
+        .data(DataLoader::new(AuthorLoader, tokio::spawn)) // كاش معزول لهذا الطلب فقط
+        .data(scopes);                                     // صلاحيات مستخرَجة من JWT/جلسة موثَّقة
+    schema.execute(req).await.into()
+}
+```
 
-#[derive(SimpleObject)]
-struct OrderDto { id: u64, total_cents: u64 }
+وعلى مستوى الحقل نفسه، ننفّذ سمة `Guard` لرفض أي مستدعٍ يفتقر إلى النطاق المطلوب (`Fail-Closed`) قبل استدعاء الـ Resolver:
 
-#[derive(InputObject)]
-struct CreateOrderInput { sku: String, qty: u32 }
-
-struct CallerScopes(Vec<String>);
-
-// حارس تفويض على مستوى الحقل داخل الـ Resolver (لا نكتفي ببوابة HTTP!)
+```rust
+// [خارجي: يتطلب async-graphql = "7"]
 struct ScopeGuard(&'static str);
-impl Guard for ScopeGuard {
-    async fn check(&self, ctx: &Context<'_>) -> Result<()> {
+impl async_graphql::Guard for ScopeGuard {
+    async fn check(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<()> {
         let scopes = ctx.data_opt::<CallerScopes>().ok_or("unauthorized")?;
         if scopes.0.iter().any(|s| s == self.0) { Ok(()) } else { Err("forbidden".into()) }
     }
 }
-
-struct QueryRoot;
-#[Object]
-impl QueryRoot {
-    #[graphql(guard = "ScopeGuard(\"billing:read\")", complexity = 5)]
-    async fn order(&self, ctx: &Context<'_>, id: u64) -> Result<Option<OrderDto>> {
-        let _loader = ctx.data::<DataLoader<AuthorLoader>>()?;
-        Ok(Some(OrderDto { id, total_cents: 4200 }))
-    }
-}
-
-type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
-
-fn build_hardened_schema() -> AppSchema {
-    Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
-        .limit_depth(MAX_DEPTH)                 // منع الاستعلامات المتداخلة العميقة
-        .limit_complexity(250)                  // ميزانية تكلفة قصوى لكل استعلام
-        .limit_recursive_depth(2)               // تقييد الاستدعاءات المتكررة للمقاطع
-        .extension(AliasLimit::new(MAX_DEPTH, MAX_ALIASES, MAX_EXPANDED_NODES))
-        .disable_introspection()                // تعطيل __schema/__type مع إبقاء __typename
-        .finish()
-}
-
-// معالج Axum يُنشئ DataLoader جديدًا وصلاحيات المستدعي لكل طلب على حدة (لا مشاركة عبر Arc<AppState>!)
-async fn graphql_handler(
-    State(schema): State<AppSchema>,
-    headers: HeaderMap,
-    req: GraphQLRequest,
-) -> GraphQLResponse {
-    // في الإنتاج تُستخرَج الصلاحيات من JWT/جلسة موثَّقة عبر مستخرج FromRequestParts
-    let scopes = headers
-        .get("x-verified-scopes")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect())
-        .unwrap_or_default();
-
-    let req = req
-        .into_inner()
-        .data(DataLoader::new(AuthorLoader, tokio::spawn)) // يطابق ctx.data::<DataLoader<AuthorLoader>>()?
-        .data(CallerScopes(scopes));                       // يطابق ctx.data_opt::<CallerScopes>()
-
-    schema.execute(req).await.into()
-}
-
-fn graphql_router(schema: AppSchema) -> Router {
-    Router::new().route("/graphql", post(graphql_handler)).with_state(schema)
-}
 ```
 
-**لماذا تتجنّب محقّقات AST والمخططات غير الموثوقة الاستدعاء العودي داخل `parse_query`؟**
-- **مكدس عمل صريح في الكومة (`Vec<EvalFrame>`) بدل مكدس الخيط (`Call Stack`):** لأن `parse_query` يعمل **قبل** `.limit_depth(6)`، فإن أي دالة عودية فوق إدخال غير موثوق تحوّل استعلامًا متداخلًا أو سلسلة مقاطع خطية (`F1 -> F2 -> ... -> F20000`) إلى **تجاوز مكدس فوري (Stack-Overflow DoS)** يُسقط الخادم؛ الاجتياز التكراري يُبقي استهلاك مكدس الخيط ثابتًا `O(1)` مهما طال المسار.
-- **سقف العمق المبكر (`max_depth`) قبل التوسّع:** التحقق من `next_depth > limits.max_depth` عند دخول كل حقل—وحفظ العمق النسبي `max_depth` داخل الكاش لجمع `caller_depth + cached.max_depth`—يرفض الاستعلامات العميقة فورًا قبل وصولها إلى مرحلة التحقق.
-- **التخزين المؤقت (`HashMap<&str, SelectionStats>`):** اجتياز المقاطع دون تخزين مؤقت يسمح لمخطط ماسي بلا أسماء مستعارة (`F1 -> [F2, F2]` حتى `F30`) بإطلاق `2^N` زيارة قبل وصول الطلب إلى حدود التعقيد؛ التخزين المؤقت يقيّم كل مقطع مرةً واحدةً فقط بزمن خطي `O(V + E)`.
-- **رفض الدورات (`visiting`) وميزانية العقد الموسَّعة (`max_expanded_nodes`) والجمع المُشبَع (`saturating_add`):** يوقف الامتداد الحلقات (`A -> B -> A`) فورًا بخطأ `ServerError`، ويوقف التضخم الأسي في المخططات الماسية دون تجاوز سعة `usize`، بمطابقة منطق `validate_fragment_graph` التكراري في مختبر [`exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs).
+> **أين تعيش محرّكات الحماية الهجومية الكاملة؟** لتجنّب تضخيم درس المعمارية بمحرّكات تحليل طويلة، فُصلت محرّكات الفحص الهجومي وتفويض الحقول في حزمة مساحة العمل المشتركة والدرس 6.5ج:
+
+- **الحزمة المشتركة:** راجع [`examples/graphql-guard-primitives/src/lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`validate_fragment_graph`، `validate_selection_tree`، `FieldAuthzPolicy`، و`ActorContext`) بجانب `RequestBatchLoader` في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
+- **التشريح الهجومي العميق:** لقنابل المقاطع الماسية وهجمات الأسماء المستعارة وتفويض كل محلّل، راجع المرجع الموحّد في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 ### خطأ قريب (Near-Miss): مشاركة كاش `DataLoader` واحد عبر مستخدمين مختلفين (تسريب بيانات عبر الجلسات!)
 
@@ -557,67 +313,34 @@ println!("without={without_dataloader} | with={with_dataloader}");
 
 ## تحدي
 
-اكتب دالة `check_complexity_budget(nodes: &[QueryNode], max_budget: u64) -> Result<u64, &'static str>` لحساب تكلفة شجرة استعلام `GraphQL` بحساب مشبَع (`saturating_mul` / `saturating_add`):
+اكتب دالة `plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static str>` تمثّل مرحلة التجميع الدفعي قبل استعلام `WHERE id IN (...)` في `DataLoader`:
 
-- **العقدة الورقية (`children.is_empty()`):** التكلفة هي `base_cost * list_multiplier` (لمنع تجاوز الميزانية بقوائم بدائية مثل `tags(first: 1000)`).
-- **العقدة المتداخلة:** التكلفة هي `base_cost + children_cost * list_multiplier`.
-- **التحقق والمرجعية:** اختبر قبول استعلام متوازن ورفض قائمة بدائية ضخمة في `main`، ولتحليل الدورات وقنابل المقاطع الماسية راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
+- **إزالة التكرار مع حفظ الترتيب:** أرجع المفاتيح الفريدة بترتيب ظهورها الأول دون تكرار أي معرّف.
+- **سقف الدفعة (`max_batch`):** ارفض الدفعة فور تجاوز عدد المفاتيح الفريدة السقف المسموح (لحماية قاعدة البيانات من استعلام `IN (...)` ضخم)، وللتحليل الهجومي لقنابل المقاطع وتفويض الحقول راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct QueryNode {
-    base_cost: u64,
-    list_multiplier: u64,
-    children: Vec<QueryNode>,
-}
+use std::collections::HashSet;
 
-fn node_cost(node: &QueryNode) -> u64 {
-    let mult = node.list_multiplier.max(1);
-    if node.children.is_empty() {
-        node.base_cost.saturating_mul(mult)
-    } else {
-        let children_cost = node
-            .children
-            .iter()
-            .fold(0u64, |acc, child| acc.saturating_add(node_cost(child)));
-        node.base_cost
-            .saturating_add(children_cost.saturating_mul(mult))
+fn plan_batch_fetch(keys: &[u64], max_batch: usize) -> Result<Vec<u64>, &'static str> {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for &id in keys {
+        if seen.insert(id) {
+            if unique.len() >= max_batch {
+                return Err("batch size limit exceeded");
+            }
+            unique.push(id);
+        }
     }
+    Ok(unique)
 }
 
-fn check_complexity_budget(nodes: &[QueryNode], max_budget: u64) -> Result<u64, &'static str> {
-    let total = nodes
-        .iter()
-        .fold(0u64, |acc, n| acc.saturating_add(node_cost(n)));
-    if total > max_budget {
-        Err("complexity budget exceeded")
-    } else {
-        Ok(total)
-    }
-}
-
-fn main() {
-    let normal = vec![QueryNode {
-        base_cost: 2,
-        list_multiplier: 10,
-        children: vec![QueryNode { base_cost: 1, list_multiplier: 1, children: vec![] }],
-    }];
-    assert_eq!(check_complexity_budget(&normal, 250), Ok(12));
-
-    // قائمة قيم بدائية (Leaf Scalar List): tags(first: 1000) بلا أبناء يجب أن تُحسَب بتكلفة 1000 لا 1!
-    let leaf_list_abuse = vec![QueryNode {
-        base_cost: 1,
-        list_multiplier: 1_000,
-        children: vec![],
-    }];
-    assert_eq!(
-        check_complexity_budget(&leaf_list_abuse, 250),
-        Err("complexity budget exceeded")
-    );
-    println!("GraphQL complexity budget guard verified");
-}
-// GraphQL complexity budget guard verified
+assert_eq!(plan_batch_fetch(&[3, 1, 3, 2, 1], 4), Ok(vec![3, 1, 2]));
+assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err("batch size limit exceeded"));
+println!("DataLoader batch planner verified");
+// DataLoader batch planner verified
 ```
 
 </details>
