@@ -87,7 +87,7 @@ impl<const N: usize> Write for StackLog<N> {
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب وحدة `FixedBuf` الكاملة في [`src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) (بصفر تبعيات خارجية) عبر:
+> **تطبيق عملي قابل للتشغيل:** جرّب وحدتَي `FixedBuf` (بعقد UTF-8 صريح عبر `try_as_str`) و`FixedStr<N>` (بنص UTF-8 مضمون عبر `as_str`) في [`src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) (بصفر تبعيات خارجية) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` (بتفعيل `#![no_std]` الصارم) و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` مع `core::fmt::Write` وفحص السعة بلا تخصيص Heap في [`ex-10-nostd-mmio` (`fixed_buf.rs`)](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
