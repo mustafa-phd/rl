@@ -372,7 +372,7 @@ pub struct StoredPasskey {
 }
 
 /// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `require_uv`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AssertionInput<'a> {
     pub claimed_user_id: u64,
     pub credential_id: &'a str,
@@ -381,6 +381,20 @@ pub struct AssertionInput<'a> {
     pub challenge: &'a str,
     pub flags: u8,
     pub sign_count: u32,
+}
+
+impl fmt::Debug for AssertionInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssertionInput")
+            .field("claimed_user_id", &self.claimed_user_id)
+            .field("credential_id", &self.credential_id)
+            .field("origin", &self.origin)
+            .field("rp_id_hash", &"[REDACTED]")
+            .field("challenge", &"[REDACTED]")
+            .field("flags", &self.flags)
+            .field("sign_count", &self.sign_count)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,7 +440,7 @@ impl WebAuthnVerifier {
         }
     }
 
-    /// يسجّل مفتاحًا مربوطًا بمالكه؛ ارفض المعرّف الفارغ (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateCredential`).
+    /// يسجّل مفتاحًا مربوطًا بمالكه؛ ارفض المعرّف الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateCredential`).
     pub fn register_credential(
         &mut self,
         _cred_id: impl Into<String>,
@@ -436,7 +450,7 @@ impl WebAuthnVerifier {
     }
 
     /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة `require_uv`.
-    /// ارفض التحدّي الفارغ (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`).
+    /// ارفض التحدّي الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`).
     pub fn issue_challenge(
         &mut self,
         _challenge: impl Into<String>,
@@ -460,7 +474,7 @@ impl WebAuthnVerifier {
     /// 1. استهلاك التحدّي لمرة واحدة أولًا (`UnknownOrReplayedChallenge`) حتى يُستهلك عند الفشل.
     /// 2. مطابقة حرفية لـ `origin` (`OriginMismatch`) ومقارنة ثابتة الزمن لـ `rp_id_hash` (`RpIdHashMismatch`).
     /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند اشتراطه في سياسة الخادم (`UserVerificationRequired`).
-    /// 4. تطابق `claimed_user_id` مع المستخدم المرتبط بالتحدّي، ووجود `credential_id` (`UnknownCredential`)،
+    /// 4. تطابق `claimed_user_id` مع المستخدم المرتبط بالتحدّي (`CredentialOwnerMismatch`)، ووجود `credential_id` (`UnknownCredential`)،
     ///    وعدم تجميد المفتاح (`CredentialFrozen`)، وتطابق مالك المفتاح (`CredentialOwnerMismatch`).
     /// 5. كشف الاستنساخ بـ `sign_count`: اسمح بـ `0 -> 0` فقط للمفاتيح المتزامنة (`is_synced_passkey == true`)،
     ///    وإلا عند عدم تقدّم العدّاد جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
@@ -842,6 +856,10 @@ mod tests {
             flags: FLAG_UP | FLAG_UV,
             sign_count: 11,
         };
+        let assertion_debug = format!("{valid:?}");
+        assert!(assertion_debug.contains("[REDACTED]"));
+        assert!(!assertion_debug.contains("ch-1"));
+        assert!(!assertion_debug.contains("171"));
         assert_eq!(verifier.verify_assertion(&valid), Ok(()));
         assert_eq!(verifier.stored_sign_count("cred-hw"), Some(11));
         assert_eq!(
@@ -1186,6 +1204,19 @@ mod tests {
         // إعادة استخدام الكوكي القديم = كشف سرقة وإبطال كل جلسات المستخدم 42
         assert_eq!(
             store.verify_and_rotate(&laptop, "val-attacker"),
+            Err(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
+        );
+        assert_eq!(store.active_sessions_for_user(42), 0);
+        assert_eq!(store.active_sessions_for_user(99), 1);
+
+        // أسبقية كشف السرقة على رفض إعادة استخدام المدقّق: عند تمرير مدقّق قديم/خاطئ مع new_validator
+        // مطابق له يجب إرجاع RememberMeTheftDetected وإبطال جميع جلسات المستخدم لا RememberMeValidatorReused
+        let stale_tablet = store.issue(42, "sel-tablet", "val-old").unwrap();
+        let _desktop = store.issue(42, "sel-desktop", "val-desk").unwrap();
+        assert_eq!(store.active_sessions_for_user(42), 2);
+        let (_uid, _rotated_tablet) = store.verify_and_rotate(&stale_tablet, "val-fresh").unwrap();
+        assert_eq!(
+            store.verify_and_rotate(&stale_tablet, "val-old"),
             Err(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
         );
         assert_eq!(store.active_sessions_for_user(42), 0);

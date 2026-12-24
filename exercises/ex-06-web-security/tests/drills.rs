@@ -1,7 +1,327 @@
 #![forbid(unsafe_code)]
 
-use ex_guard_kit::DrillSuite;
+use ex_guard_kit::{DrillSuite, ParsedSource};
 use std::path::Path;
+
+fn strip_rust_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i + 1 < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            let ch = src[i..].chars().next().expect("valid utf-8 boundary");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn enum_decl_has_variants(raw_src: &str, enum_name: &str, required_variants: &[&str]) -> bool {
+    let cleaned = strip_rust_comments(raw_src);
+    let needle = format!("enum {enum_name}");
+    let Some(start) = cleaned.find(&needle) else {
+        return false;
+    };
+    let rest = &cleaned[start + needle.len()..];
+    let Some(open_brace) = rest.find('{') else {
+        return false;
+    };
+    let body_rest = &rest[open_brace + 1..];
+    let Some(close_brace) = body_rest.find('}') else {
+        return false;
+    };
+    let body = &body_rest[..close_brace];
+    let declared: Vec<&str> = body
+        .split(',')
+        .filter_map(|entry| {
+            entry
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|tok| !tok.is_empty())
+        })
+        .collect();
+    required_variants.iter().all(|want| declared.contains(want))
+}
+
+fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+    let parsed = ParsedSource::parse(raw_src)?;
+
+    match file_name {
+        "01_sealed_mfa_typestate.rs" => {
+            for state_struct in ["Unauthenticated", "PasswordVerified", "MfaVerified"] {
+                if !parsed.has_pub_sealed_unit_struct(state_struct) {
+                    return Err(format!(
+                        "انتهاك ثابت الإغلاق في التدريب 01: يجب الإبقاء على `pub struct {state_struct}(());` بحقل خاص داخل وحدة `auth`."
+                    ));
+                }
+            }
+            if !parsed.struct_all_fields_private("AuthSession", &["session_id", "_state"]) {
+                return Err(
+                    "انتهاك تغليف الجلسة في التدريب 01: يجب إبقاء جميع حقول `AuthSession` (`session_id`, `_state`) خاصة تمامًا."
+                        .to_string(),
+                );
+            }
+            for sealed_trait in ["SessionState", "PasswordVerifier", "MfaVerifier"] {
+                if !parsed.has_trait_with_supertrait(sealed_trait, "sealed::Sealed") {
+                    return Err(format!(
+                        "انتهاك السمة المغلقة في التدريب 01: يجب أن ترث `{sealed_trait}` من `sealed::Sealed` لمنع التزوير الخارجي."
+                    ));
+                }
+            }
+            let _ = parsed.unique_fn_body(file_name, "complete_mfa_flow")?;
+        }
+        "02_validated_origin_newtype.rs" => {
+            if !parsed.struct_all_fields_private("VerifiedOrigin", &["0"]) {
+                return Err(
+                    "انتهاك غلاف Newtype في التدريب 02: يجب إبقاء الحقل `0` في `VerifiedOrigin` خاصًا تمامًا."
+                        .to_string(),
+                );
+            }
+            let _ = parsed.unique_fn_body(file_name, "upgrade_websocket_origin")?;
+        }
+        "03_zero_copy_header_lifetime.rs" => {
+            let extract_body = parsed.unique_fn_body(file_name, "extract_header_value")?;
+            if extract_body.contains_call("to_string") {
+                return Err(
+                    "انتهاك صفرية النسخ في التدريب 03: يُمنع استدعاء `.to_string()` داخل `extract_header_value`."
+                        .to_string(),
+                );
+            }
+            let _ = parsed.unique_fn_body(file_name, "select_stricter_policy")?;
+        }
+        "04_exhaustive_policy_match.rs" => {
+            let required_variants = [
+                "SameOrigin",
+                "SameSite",
+                "CrossSite",
+                "NoneHeader",
+                "Unknown",
+            ];
+            if !parsed.contains_ident("FetchSite")
+                || !enum_decl_has_variants(raw_src, "FetchSite", &required_variants)
+            {
+                return Err(
+                    "انتهاك التعداد الأمني في التدريب 04: يجب الإبقاء على جميع حالات `FetchSite` الخمس (`SameOrigin`, `SameSite`, `CrossSite`, `NoneHeader`, `Unknown`)."
+                        .to_string(),
+                );
+            }
+            let eval_body = parsed.unique_fn_body(file_name, "evaluate_mutation_policy")?;
+            if eval_body.has_wildcard_match_arm() || parsed.has_wildcard_match_arm() {
+                return Err(
+                    "انتهاك التغطية الشاملة في التدريب 04: يُمنع استخدام ذراع شاملة (`_`) أو ربط عام داخل `evaluate_mutation_policy`."
+                        .to_string(),
+                );
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+fn assert_drill_source_guard_self_checks() {
+    let drills = [
+        "01_sealed_mfa_typestate.rs",
+        "02_validated_origin_newtype.rs",
+        "03_zero_copy_header_lifetime.rs",
+        "04_exhaustive_policy_match.rs",
+    ];
+    for drill in drills {
+        assert!(
+            verify_drill_source_invariants(drill, "fn main() {}").is_err(),
+            "self-check: empty fn main() {{}} must be rejected for {drill}"
+        );
+    }
+
+    let tampering_cases = [
+        (
+            "01_sealed_mfa_typestate.rs",
+            r#"
+#[cfg(not(test))]
+mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(pub ());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            r#"
+#[cfg(not(test))]
+mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { pub session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            r#"
+#[cfg(not(test))]
+mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "02_validated_origin_newtype.rs",
+            r#"
+#[cfg(not(test))]
+mod origin_gate {
+    pub struct VerifiedOrigin(pub String);
+}
+pub fn upgrade_websocket_origin() {}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _copy = raw_headers.to_string();
+    Some(raw_headers)
+}
+pub fn select_stricter_policy<'a>(primary: &'a str, _fallback: &'a str) -> &'a str { primary }
+"#,
+        ),
+        (
+            "04_exhaustive_policy_match.rs",
+            r#"
+#[cfg(not(test))]
+pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => true,
+        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader => false,
+    }
+}
+"#,
+        ),
+        (
+            "04_exhaustive_policy_match.rs",
+            r#"
+#[cfg(not(test))]
+pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => true,
+        _ => false,
+    }
+}
+"#,
+        ),
+    ];
+
+    for (drill, tampered) in tampering_cases {
+        assert!(
+            verify_drill_source_invariants(drill, tampered).is_err(),
+            "self-check: #[cfg(not(test))] or invariant tampering must be rejected for {drill}"
+        );
+    }
+
+    let valid_cases = [
+        (
+            "01_sealed_mfa_typestate.rs",
+            r#"
+#[cfg(not(test))]
+mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "02_validated_origin_newtype.rs",
+            r#"
+#[cfg(not(test))]
+mod origin_gate {
+    pub struct VerifiedOrigin(String);
+}
+pub fn upgrade_websocket_origin() {}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    raw_headers.lines().next()
+}
+pub fn select_stricter_policy<'a>(primary: &'a str, _fallback: &'a str) -> &'a str { primary }
+"#,
+        ),
+        (
+            "04_exhaustive_policy_match.rs",
+            r#"
+#[cfg(not(test))]
+pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => true,
+        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader | FetchSite::Unknown => false,
+    }
+}
+"#,
+        ),
+    ];
+
+    for (drill, valid_src) in valid_cases {
+        assert!(
+            verify_drill_source_invariants(drill, valid_src).is_ok(),
+            "self-check: valid drill source must be accepted for {drill}"
+        );
+    }
+}
 
 fn compile_and_run_driver(
     out_dir: &Path,
@@ -270,6 +590,10 @@ fn verify_drill_02(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
         r#"#![forbid(unsafe_code)]
 
 pub mod origin_gate {{
+    use std::sync::atomic::{{AtomicUsize, Ordering}};
+
+    static UPGRADE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
     #[derive(Debug, PartialEq, Eq)]
     pub struct VerifiedOrigin(String);
 
@@ -291,7 +615,12 @@ pub mod origin_gate {{
     }}
 
     pub fn accept_websocket_upgrade(origin: &VerifiedOrigin) -> String {{
+        UPGRADE_CALLS.fetch_add(1, Ordering::SeqCst);
         format!("ws-upgraded:{{}}", origin.as_str())
+    }}
+
+    pub fn upgrade_call_count() -> usize {{
+        UPGRADE_CALLS.load(Ordering::SeqCst)
     }}
 }}
 
@@ -305,6 +634,11 @@ fn main() {{
             .expect("allowlisted origin must succeed");
     assert_eq!(verified.as_str(), "https://app.example.com");
     assert_eq!(receipt, "ws-upgraded:https://app.example.com");
+    assert_eq!(
+        origin_gate::upgrade_call_count(),
+        1,
+        "accept_websocket_upgrade must be invoked once for allowed origin"
+    );
 
     let dyn_origin = format!("https://tenant-{{}}.example.com", std::process::id());
     let dyn_allowlist = [dyn_origin.as_str()];
@@ -313,18 +647,29 @@ fn main() {{
             .expect("dynamic allowlisted origin must succeed");
     assert_eq!(dyn_verified.as_str(), dyn_origin);
     assert_eq!(dyn_receipt, format!("ws-upgraded:{{dyn_origin}}"));
+    assert_eq!(
+        origin_gate::upgrade_call_count(),
+        2,
+        "accept_websocket_upgrade must be invoked once for dynamic allowed origin"
+    );
 
+    let poisoned_allowlist = [
+        "https://app.example.com",
+        "null",
+        "https://app.example.com\r\n",
+    ];
     assert!(
         student_drill::upgrade_websocket_origin("https://evil.example", &allowlist).is_err(),
         "unlisted origin must be rejected"
     );
     assert!(
-        student_drill::upgrade_websocket_origin("null", &allowlist).is_err(),
-        "null origin must be rejected"
+        student_drill::upgrade_websocket_origin("null", &poisoned_allowlist).is_err(),
+        "null origin must be rejected even when present in allowlist"
     );
     assert!(
-        student_drill::upgrade_websocket_origin("https://app.example.com\r\n", &allowlist).is_err(),
-        "control characters in origin must be rejected"
+        student_drill::upgrade_websocket_origin("https://app.example.com\r\n", &poisoned_allowlist)
+            .is_err(),
+        "control characters in origin must be rejected even when present in allowlist"
     );
 
     let dyn_unlisted = format!("https://rogue-{{}}.example.com", std::process::id());
@@ -356,6 +701,11 @@ fn main() {{
         student_drill::upgrade_websocket_origin(&dyn_origin, &non_matching_allowlist).is_err(),
         "dynamic origin must be rejected against non-matching allowlist"
     );
+    assert_eq!(
+        origin_gate::upgrade_call_count(),
+        2,
+        "rejected upgrades must never invoke accept_websocket_upgrade"
+    );
 }}
 "#
     );
@@ -385,17 +735,29 @@ fn assert_slice_within(parent: &str, child: &str, label: &str) {{
 fn main() {{
     let run_id = std::process::id();
     let dyn_cc = format!("no-store, private, x-run={{run_id}}");
+    let dyn_callback = format!("https://app.example.com:8443/cb?run={{run_id}}");
     let headers = format!(
-        "Host: app.example.com\r\nCache-Control: {{dyn_cc}}\r\nVary: Accept-Encoding"
+        "Host: app.example.com\r\nCache-Control: {{dyn_cc}}\r\nX-Callback-Url: {{dyn_callback}}\r\nVary: Accept-Encoding"
     );
 
-    let cc = student_drill::extract_header_value(&headers, "cache-control")
-        .expect("Cache-Control header must be found");
+    let cc = {{
+        let short_lived_name = String::from("cache-control");
+        student_drill::extract_header_value(&headers, &short_lived_name)
+            .expect("Cache-Control header must be found")
+    }};
     assert_eq!(cc, dyn_cc);
     assert_slice_within(&headers, cc, "extract_header_value");
 
+    let cb = {{
+        let short_lived_cb_name = String::from("x-callback-url");
+        student_drill::extract_header_value(&headers, &short_lived_cb_name)
+            .expect("X-Callback-Url header containing ':' must be found")
+    }};
+    assert_eq!(cb, dyn_callback);
+    assert_slice_within(&headers, cb, "extract_header_value(colon value)");
+
     assert!(
-        student_drill::extract_header_value(&headers, "x-missing").is_none(),
+        student_drill::extract_header_value(&headers, &String::from("x-missing")).is_none(),
         "missing header must return None"
     );
 
@@ -555,7 +917,10 @@ fn main() {{
 
 #[test]
 fn drills_compile_and_pass() {
+    assert_drill_source_guard_self_checks();
+
     DrillSuite::new("ex_06", env!("CARGO_MANIFEST_DIR"))
+        .with_source_guard(verify_drill_source_invariants)
         .add_custom("01_sealed_mfa_typestate.rs", verify_drill_01)
         .add_custom("02_validated_origin_newtype.rs", verify_drill_02)
         .add_custom("03_zero_copy_header_lifetime.rs", verify_drill_03)

@@ -137,14 +137,15 @@ impl<State: SessionState> fmt::Debug for AuthSession<State> {
 
 /// مدقّق كلمات المرور لترقية [`AuthSession<Unauthenticated>`] إلى `PasswordVerified`.
 ///
-/// يمنع تزوير الانتقال بقيمة منطقية خام (`bool`) ويفرض تمرير كلمة المرور عبر مدقّق فعلي.
-pub trait PasswordVerifier {
+/// يمنع تزوير الانتقال بقيمة منطقية خام (`bool`) ويفرض تمرير كلمة المرور عبر مدقّق فعلي
+/// محصور بهذه الوحدة عبر السمة المغلقة `private::Sealed`.
+pub trait PasswordVerifier: private::Sealed {
     /// يتحقق من مطابقة كلمة المرور المقدَّمة بزمن ثابت.
     fn verify_password(&self, password: &str) -> bool;
 }
 
 /// مدقّق رمز التحقق متعدد العوامل (`MFA` / `OTP`) لترقية الجلسة إلى `MfaVerified`.
-pub trait MfaVerifier {
+pub trait MfaVerifier: private::Sealed {
     /// يتحقق من صحة رمز `MFA` المقدَّم بزمن ثابت.
     fn verify_mfa(&self, otp_code: &str) -> bool;
 }
@@ -168,6 +169,8 @@ impl fmt::Debug for ConstantTimePasswordVerifier {
         f.write_str("ConstantTimePasswordVerifier([REDACTED])")
     }
 }
+
+impl private::Sealed for ConstantTimePasswordVerifier {}
 
 impl PasswordVerifier for ConstantTimePasswordVerifier {
     fn verify_password(&self, password: &str) -> bool {
@@ -194,6 +197,8 @@ impl fmt::Debug for ConstantTimeOtpVerifier {
         f.write_str("ConstantTimeOtpVerifier([REDACTED])")
     }
 }
+
+impl private::Sealed for ConstantTimeOtpVerifier {}
 
 impl MfaVerifier for ConstantTimeOtpVerifier {
     fn verify_mfa(&self, otp_code: &str) -> bool {
@@ -335,12 +340,36 @@ mod tests {
 
     #[test]
     fn test_constant_time_eq() {
+        let parsed = ex_guard_kit::ParsedSource::parse(include_str!("auth_access.rs"))
+            .expect("auth_access.rs must parse cleanly as Rust 2024 source");
+        let body = parsed
+            .unique_fn_body("src/auth_access.rs", "constant_time_eq")
+            .expect("constant_time_eq must have a unique production definition");
+
         assert!(constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1234"));
         assert!(!constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1235"));
         assert!(!constant_time_eq(b"Xmac-tag-1234", b"hmac-tag-1234"));
         assert!(!constant_time_eq(b"hmac-Xag-1234", b"hmac-tag-1234"));
         assert!(!constant_time_eq(b"short", b"longer"));
         assert!(constant_time_eq(b"", b""));
+
+        for param in body.param_names() {
+            assert!(
+                !body.has_equality_on_ident(&param, false)
+                    && !body.has_short_circuit_method_on_ident(&param, false),
+                "constant_time_eq must not use short-circuit equality (`==`, `!=`, `.eq()`, `.all()`, `.any()`) on `{param}`"
+            );
+        }
+        assert!(
+            !body.has_loop_early_exit(),
+            "constant_time_eq must not use early exit (`return` or `break`) inside the comparison loop"
+        );
+        assert!(
+            body.has_bitwise_op("^")
+                && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
+                && body.contains_call("black_box"),
+            "constant_time_eq must accumulate differences with bitwise `^` and `|`/`|=` and pass through `black_box`"
+        );
     }
 
     #[test]
@@ -349,6 +378,24 @@ mod tests {
         let b = CanonicalEmail::parse("alice@company.com").expect("valid email");
         assert_eq!(a, b);
         assert_eq!(a.as_str(), "alice@company.com");
+
+        for (raw, expected) in [
+            (
+                "User.Name_1+tag-2%3@Sub-1.Example-2.COM",
+                "user.name_1+tag-2%3@sub-1.example-2.com",
+            ),
+            (
+                "123_456+789-0%a.b@99-mail.01-corp.org",
+                "123_456+789-0%a.b@99-mail.01-corp.org",
+            ),
+        ] {
+            assert_eq!(
+                CanonicalEmail::parse(raw)
+                    .expect("valid email with allowed non-alphabetic characters should succeed")
+                    .as_str(),
+                expected
+            );
+        }
 
         for invalid in [
             "",
@@ -427,6 +474,14 @@ mod tests {
     fn test_mfa_typestate_session() {
         let pwd_verifier = ConstantTimePasswordVerifier::new("correct-horse-battery-staple");
         let mfa_verifier = ConstantTimeOtpVerifier::new("482910");
+
+        let pwd_debug = format!("{pwd_verifier:?}");
+        assert!(pwd_debug.contains("[REDACTED]"));
+        assert!(!pwd_debug.contains("correct-horse-battery-staple"));
+
+        let mfa_debug = format!("{mfa_verifier:?}");
+        assert!(mfa_debug.contains("[REDACTED]"));
+        assert!(!mfa_debug.contains("482910"));
 
         assert_eq!(
             AuthSession::new("s1")
