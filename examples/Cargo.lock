@@ -1570,6 +1570,7 @@ dependencies = [
  "ammonia",
  "authority-primitives",
  "axum",
+ "ed25519-dalek",
  "getrandom 0.4.4",
  "graphql-guard-primitives",
  "hmac",
@@ -1652,6 +1653,7 @@ dependencies = [
 name = "level-11-security"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",

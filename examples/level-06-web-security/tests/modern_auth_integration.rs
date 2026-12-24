@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+use ed25519_dalek::{Signer, SigningKey};
 use level_06_web_security::modern_auth::*;
+use sha2::{Digest, Sha256};
 
 // ---- 1. ScopedToken<S> & RecoveryService ----
 
@@ -165,14 +167,92 @@ fn scoped_tokens_and_recovery_service_implement_zeroize_on_drop_and_redact_debug
 
 // ---- 2. WebAuthnVerifier ----
 
-fn make_verifier() -> (WebAuthnVerifier, [u8; 32]) {
+struct SignedAssertion {
+    claimed_user_id: u64,
+    credential_id: &'static str,
+    origin: &'static str,
+    rp_id_hash: [u8; 32],
+    challenge: &'static str,
+    flags: u8,
+    sign_count: u32,
+    authenticator_data: Vec<u8>,
+    client_data_json: Vec<u8>,
+    signature: [u8; 64],
+}
+
+impl SignedAssertion {
+    fn as_input(&self) -> AssertionInput<'_> {
+        AssertionInput {
+            claimed_user_id: self.claimed_user_id,
+            credential_id: self.credential_id,
+            origin: self.origin,
+            rp_id_hash: self.rp_id_hash,
+            challenge: self.challenge,
+            flags: self.flags,
+            sign_count: self.sign_count,
+            authenticator_data: &self.authenticator_data,
+            client_data_json: &self.client_data_json,
+            signature: &self.signature,
+        }
+    }
+}
+
+fn passkey_signer(seed: u8) -> SigningKey {
+    SigningKey::from_bytes(&[seed; 32])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_assertion(
+    signer: &SigningKey,
+    claimed_user_id: u64,
+    credential_id: &'static str,
+    origin: &'static str,
+    rp_id_hash: [u8; 32],
+    challenge: &'static str,
+    flags: u8,
+    sign_count: u32,
+) -> SignedAssertion {
+    let authenticator_data = build_authenticator_data(&rp_id_hash, flags, sign_count).to_vec();
+    let client_data_json =
+        format!(r#"{{"type":"webauthn.get","challenge":"{challenge}","origin":"{origin}"}}"#)
+            .into_bytes();
+    let client_data_hash: [u8; 32] = Sha256::digest(&client_data_json).into();
+    let mut signed_msg = Vec::with_capacity(authenticator_data.len() + 32);
+    signed_msg.extend_from_slice(&authenticator_data);
+    signed_msg.extend_from_slice(&client_data_hash);
+    let signature = signer.sign(&signed_msg).to_bytes();
+    SignedAssertion {
+        claimed_user_id,
+        credential_id,
+        origin,
+        rp_id_hash,
+        challenge,
+        flags,
+        sign_count,
+        authenticator_data,
+        client_data_json,
+        signature,
+    }
+}
+
+fn make_verifier() -> (
+    WebAuthnVerifier,
+    [u8; 32],
+    SigningKey,
+    SigningKey,
+    SigningKey,
+) {
     let rp_hash = compute_rp_id_hash("auth.example.com");
     let mut verifier = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash).unwrap();
+    let hw_key = passkey_signer(0x11);
+    let synced_key = passkey_signer(0x22);
+    let hw_zero_key = passkey_signer(0x33);
     verifier
         .register_credential(
             "cred-hw-1",
             StoredPasskey {
                 owner_user_id: 7,
+                public_key: hw_key.verifying_key().to_bytes(),
                 last_sign_count: 10,
                 is_synced_passkey: false,
                 frozen: false,
@@ -184,6 +264,7 @@ fn make_verifier() -> (WebAuthnVerifier, [u8; 32]) {
             "cred-synced-1",
             StoredPasskey {
                 owner_user_id: 7,
+                public_key: synced_key.verifying_key().to_bytes(),
                 last_sign_count: 0,
                 is_synced_passkey: true,
                 frozen: false,
@@ -195,44 +276,47 @@ fn make_verifier() -> (WebAuthnVerifier, [u8; 32]) {
             "cred-hw-zero",
             StoredPasskey {
                 owner_user_id: 7,
+                public_key: hw_zero_key.verifying_key().to_bytes(),
                 last_sign_count: 0,
                 is_synced_passkey: false,
                 frozen: false,
             },
         )
         .unwrap();
-    (verifier, rp_hash)
+    (verifier, rp_hash, hw_key, synced_key, hw_zero_key)
 }
 
 #[test]
 fn webauthn_accepts_valid_assertion_and_rejects_challenge_replay() {
-    let (mut verifier, rp_hash) = make_verifier();
+    let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
     verifier.issue_challenge("ch-100", 7, true).unwrap();
 
-    let input = AssertionInput {
-        claimed_user_id: 7,
-        credential_id: "cred-hw-1",
-        origin: "https://auth.example.com",
-        rp_id_hash: rp_hash,
-        challenge: "ch-100",
-        flags: FLAG_UP | FLAG_UV,
-        sign_count: 11,
-    };
-    assert_eq!(verifier.verify_assertion(&input), Ok(()));
+    let signed = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-100",
+        FLAG_UP | FLAG_UV,
+        11,
+    );
+    assert_eq!(verifier.verify_assertion(&signed.as_input()), Ok(()));
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(11));
 
     // إعادة استخدام نفس التحدّي تُرفض فورًا
     assert_eq!(
-        verifier.verify_assertion(&input),
+        verifier.verify_assertion(&signed.as_input()),
         Err(WebAuthnError::UnknownOrReplayedChallenge)
     );
 }
 
 #[test]
 fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
-    let (mut verifier, _) = make_verifier();
+    let (mut verifier, _, hw_key, _, _) = make_verifier();
     let key = StoredPasskey {
         owner_user_id: 7,
+        public_key: hw_key.verifying_key().to_bytes(),
         last_sign_count: 0,
         is_synced_passkey: false,
         frozen: false,
@@ -244,6 +328,35 @@ fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
     assert_eq!(
         verifier.register_credential("cred-hw-1", key),
         Err(WebAuthnError::DuplicateCredential)
+    );
+
+    // رفض مفتاح عام ضعيف الرتبة ([0u8; 32]) أو نقطة غير صالحة على منحنى Ed25519
+    assert_eq!(
+        verifier.register_credential(
+            "cred-weak-zero",
+            StoredPasskey {
+                owner_user_id: 7,
+                public_key: [0u8; 32],
+                last_sign_count: 0,
+                is_synced_passkey: false,
+                frozen: false,
+            },
+        ),
+        Err(WebAuthnError::InvalidPublicKey)
+    );
+    // 0xED..0xFF: قيمة y >= p غير صالحة كـ compressed Edwards point
+    assert_eq!(
+        verifier.register_credential(
+            "cred-invalid-point",
+            StoredPasskey {
+                owner_user_id: 7,
+                public_key: [0xFF; 32],
+                last_sign_count: 0,
+                is_synced_passkey: false,
+                frozen: false,
+            },
+        ),
+        Err(WebAuthnError::InvalidPublicKey)
     );
 
     assert_eq!(
@@ -258,171 +371,272 @@ fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
 }
 
 #[test]
+fn webauthn_rejects_forged_signature_swapped_key_and_tampered_payloads() {
+    let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
+    let attacker_key = passkey_signer(0xEE);
+
+    // 1. توقيع مزوّر (قلب بت واحد) يرفض بـ InvalidSignature ويحرق التحدّي دون تجميد المفتاح
+    verifier.issue_challenge("ch-forged", 7, true).unwrap();
+    let mut forged = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-forged",
+        FLAG_UP | FLAG_UV,
+        10, // حتى لو كان sign_count قديمًا، التوقيع المزوّر يجب ألا يجمّد المفتاح
+    );
+    forged.signature[0] ^= 0x01;
+    assert_eq!(
+        verifier.verify_assertion(&forged.as_input()),
+        Err(WebAuthnError::InvalidSignature)
+    );
+    assert_eq!(verifier.is_credential_frozen("cred-hw-1"), Some(false));
+    assert_eq!(
+        verifier.verify_assertion(&forged.as_input()),
+        Err(WebAuthnError::UnknownOrReplayedChallenge)
+    );
+
+    // 2. مفتاح توقيع مختلف (Swapped Key) يُرفض بـ InvalidSignature
+    verifier.issue_challenge("ch-swapped", 7, true).unwrap();
+    let swapped = sign_assertion(
+        &attacker_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-swapped",
+        FLAG_UP | FLAG_UV,
+        11,
+    );
+    assert_eq!(
+        verifier.verify_assertion(&swapped.as_input()),
+        Err(WebAuthnError::InvalidSignature)
+    );
+
+    // 3. تلاعب ببايتات authenticatorData (إلحاق بايت امتداد بعد التوقيع) يُرفض بـ InvalidSignature
+    verifier.issue_challenge("ch-tamper-ad", 7, true).unwrap();
+    let mut tampered_ad = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-tamper-ad",
+        FLAG_UP | FLAG_UV,
+        11,
+    );
+    tampered_ad.authenticator_data.push(0x00);
+    assert_eq!(
+        verifier.verify_assertion(&tampered_ad.as_input()),
+        Err(WebAuthnError::InvalidSignature)
+    );
+
+    // 4. تلاعب ببايتات clientDataJSON (إضافة مسافة بعد التوقيع) يُرفض بـ InvalidSignature
+    verifier.issue_challenge("ch-tamper-cd", 7, true).unwrap();
+    let mut tampered_cd = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-tamper-cd",
+        FLAG_UP | FLAG_UV,
+        11,
+    );
+    tampered_cd.client_data_json.push(b' ');
+    assert_eq!(
+        verifier.verify_assertion(&tampered_cd.as_input()),
+        Err(WebAuthnError::InvalidSignature)
+    );
+}
+
+#[test]
 fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challenges() {
-    let (mut verifier, rp_hash) = make_verifier();
+    let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
 
     // أصل مختلف (موقع تصيّد) + استهلاك التحدّي رغم الفشل
     verifier.issue_challenge("ch-origin", 7, true).unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com.evil.test",
-            rp_id_hash: rp_hash,
-            challenge: "ch-origin",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 11,
-        }),
-        Err(WebAuthnError::OriginMismatch)
+    let bad_origin = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com.evil.test",
+        rp_hash,
+        "ch-origin",
+        FLAG_UP | FLAG_UV,
+        11,
     );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-origin",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 11,
-        }),
+        verifier.verify_assertion(&bad_origin.as_input()),
+        Err(WebAuthnError::OriginMismatch)
+    );
+    let replay_origin = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-origin",
+        FLAG_UP | FLAG_UV,
+        11,
+    );
+    assert_eq!(
+        verifier.verify_assertion(&replay_origin.as_input()),
         Err(WebAuthnError::UnknownOrReplayedChallenge)
     );
 
     // تجزئة rpIdHash غير مطابقة + استهلاك التحدّي رغم الفشل
     verifier.issue_challenge("ch-rpid", 7, true).unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: compute_rp_id_hash("evil.example.com"),
-            challenge: "ch-rpid",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 11,
-        }),
-        Err(WebAuthnError::RpIdHashMismatch)
+    let bad_rpid = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        compute_rp_id_hash("evil.example.com"),
+        "ch-rpid",
+        FLAG_UP | FLAG_UV,
+        11,
     );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-rpid",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 11,
-        }),
+        verifier.verify_assertion(&bad_rpid.as_input()),
+        Err(WebAuthnError::RpIdHashMismatch)
+    );
+    let replay_rpid = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-rpid",
+        FLAG_UP | FLAG_UV,
+        11,
+    );
+    assert_eq!(
+        verifier.verify_assertion(&replay_rpid.as_input()),
         Err(WebAuthnError::UnknownOrReplayedChallenge)
     );
 
     // غياب UP
     verifier.issue_challenge("ch-up", 7, true).unwrap();
+    let no_up = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-up",
+        FLAG_UV,
+        11,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-up",
-            flags: FLAG_UV,
-            sign_count: 11,
-        }),
+        verifier.verify_assertion(&no_up.as_input()),
         Err(WebAuthnError::UserPresenceMissing)
     );
 
     // غياب UV عند اشتراطه على الخادم
     verifier.issue_challenge("ch-uv", 7, true).unwrap();
+    let no_uv = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-uv",
+        FLAG_UP,
+        11,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-uv",
-            flags: FLAG_UP,
-            sign_count: 11,
-        }),
+        verifier.verify_assertion(&no_uv.as_input()),
         Err(WebAuthnError::UserVerificationRequired)
     );
 
     // السماح بغياب UV فقط عندما تحدّد سياسة الخادم require_uv = false
     verifier.issue_challenge("ch-no-uv", 7, false).unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-no-uv",
-            flags: FLAG_UP,
-            sign_count: 11,
-        }),
-        Ok(())
+    let uv_optional = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-no-uv",
+        FLAG_UP,
+        11,
     );
+    assert_eq!(verifier.verify_assertion(&uv_optional.as_input()), Ok(()));
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(11));
 
     // مفتاح غير مسجّل
     verifier.issue_challenge("ch-unknown", 7, true).unwrap();
+    let unknown_cred = sign_assertion(
+        &hw_key,
+        7,
+        "cred-does-not-exist",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-unknown",
+        FLAG_UP | FLAG_UV,
+        12,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-does-not-exist",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-unknown",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 12,
-        }),
+        verifier.verify_assertion(&unknown_cred.as_input()),
         Err(WebAuthnError::UnknownCredential)
     );
 
     // ربط مفتاح بحساب مختلف (Cross-Account Binding)
     verifier.issue_challenge("ch-owner", 99, true).unwrap();
+    let wrong_owner = sign_assertion(
+        &hw_key,
+        99,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-owner",
+        FLAG_UP | FLAG_UV,
+        12,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 99,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-owner",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 12,
-        }),
+        verifier.verify_assertion(&wrong_owner.as_input()),
         Err(WebAuthnError::CredentialOwnerMismatch)
     );
 
     // عدم تطابق claimed_user_id مع expected_user_id المرتبط بالتحدّي
     verifier.issue_challenge("ch-user-bind", 7, true).unwrap();
+    let wrong_claimed = sign_assertion(
+        &hw_key,
+        99,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-user-bind",
+        FLAG_UP | FLAG_UV,
+        12,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 99,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-user-bind",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 12,
-        }),
+        verifier.verify_assertion(&wrong_claimed.as_input()),
         Err(WebAuthnError::CredentialOwnerMismatch)
     );
 }
 
 #[test]
 fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
-    let (mut verifier, rp_hash) = make_verifier();
+    let (mut verifier, rp_hash, hw_key, _, hw_zero_key) = make_verifier();
 
-    // كشف استنساخ المفتاح العتادي (signCount ثابت أو متراجع) يجمّد المفتاح فورًا
+    // كشف استنساخ المفتاح العتادي (signCount ثابت أو متراجع بتوقيع صالح) يجمّد المفتاح فورًا
     verifier.issue_challenge("ch-clone", 7, true).unwrap();
+    let cloned = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-clone",
+        FLAG_UP | FLAG_UV,
+        10,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-clone",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 10,
-        }),
+        verifier.verify_assertion(&cloned.as_input()),
         Err(WebAuthnError::ClonedAuthenticatorSuspected {
             stored_count: 10,
             received_count: 10,
@@ -434,32 +648,36 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
     verifier
         .issue_challenge("ch-after-freeze", 7, true)
         .unwrap();
+    let after_freeze = sign_assertion(
+        &hw_key,
+        7,
+        "cred-hw-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-after-freeze",
+        FLAG_UP | FLAG_UV,
+        25,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-1",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-after-freeze",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 25,
-        }),
+        verifier.verify_assertion(&after_freeze.as_input()),
         Err(WebAuthnError::CredentialFrozen)
     );
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(10));
 
     // مفتاح غير متزامن مع 0 -> 0 يُرفض كاشتباه استنساخ ويُجمَّد
     verifier.issue_challenge("ch-hw-zero", 7, true).unwrap();
+    let hw_zero = sign_assertion(
+        &hw_zero_key,
+        7,
+        "cred-hw-zero",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-hw-zero",
+        FLAG_UP | FLAG_UV,
+        0,
+    );
     assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 7,
-            credential_id: "cred-hw-zero",
-            origin: "https://auth.example.com",
-            rp_id_hash: rp_hash,
-            challenge: "ch-hw-zero",
-            flags: FLAG_UP | FLAG_UV,
-            sign_count: 0,
-        }),
+        verifier.verify_assertion(&hw_zero.as_input()),
         Err(WebAuthnError::ClonedAuthenticatorSuspected {
             stored_count: 0,
             received_count: 0,
@@ -470,26 +688,33 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
 
 #[test]
 fn webauthn_supports_synced_passkey_zero_sign_count() {
-    let (mut verifier, rp_hash) = make_verifier();
+    let (mut verifier, rp_hash, _, synced_key, _) = make_verifier();
     verifier.issue_challenge("ch-sync-1", 7, true).unwrap();
     verifier.issue_challenge("ch-sync-2", 7, true).unwrap();
 
-    let first = AssertionInput {
-        claimed_user_id: 7,
-        credential_id: "cred-synced-1",
-        origin: "https://auth.example.com",
-        rp_id_hash: rp_hash,
-        challenge: "ch-sync-1",
-        flags: FLAG_UP | FLAG_UV,
-        sign_count: 0,
-    };
-    assert_eq!(verifier.verify_assertion(&first), Ok(()));
+    let first = sign_assertion(
+        &synced_key,
+        7,
+        "cred-synced-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-sync-1",
+        FLAG_UP | FLAG_UV,
+        0,
+    );
+    assert_eq!(verifier.verify_assertion(&first.as_input()), Ok(()));
 
-    let second = AssertionInput {
-        challenge: "ch-sync-2",
-        ..first
-    };
-    assert_eq!(verifier.verify_assertion(&second), Ok(()));
+    let second = sign_assertion(
+        &synced_key,
+        7,
+        "cred-synced-1",
+        "https://auth.example.com",
+        rp_hash,
+        "ch-sync-2",
+        FLAG_UP | FLAG_UV,
+        0,
+    );
+    assert_eq!(verifier.verify_assertion(&second.as_input()), Ok(()));
     assert_eq!(verifier.stored_sign_count("cred-synced-1"), Some(0));
 }
 
@@ -892,7 +1117,7 @@ fn auth_stores_implement_zeroize_on_drop_and_redact_debug() {
     assert_zeroize_on_drop::<RememberMeStore>();
     assert_zeroize_on_drop::<OAuthMixUpGuard>();
 
-    let (mut webauthn, _rp_hash) = make_verifier();
+    let (mut webauthn, _rp_hash, _, _, _) = make_verifier();
     webauthn
         .issue_challenge("secret-webauthn-challenge-xyz", 7, true)
         .unwrap();
@@ -953,6 +1178,8 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
     let rp_hash = compute_rp_id_hash("auth.example.com");
     let mut verifier =
         WebAuthnVerifier::try_with_capacity("https://auth.example.com", rp_hash, 2, 1).unwrap();
+    let cred_1_key = passkey_signer(0x41);
+    let cred_2_key = passkey_signer(0x42);
 
     // Credential capacity cap (max_credentials = 1)
     verifier
@@ -960,6 +1187,7 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
             "cred-1",
             StoredPasskey {
                 owner_user_id: 7,
+                public_key: cred_1_key.verifying_key().to_bytes(),
                 last_sign_count: 1,
                 is_synced_passkey: false,
                 frozen: false,
@@ -971,6 +1199,7 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
             "cred-2",
             StoredPasskey {
                 owner_user_id: 8,
+                public_key: cred_2_key.verifying_key().to_bytes(),
                 last_sign_count: 1,
                 is_synced_passkey: false,
                 frozen: false,
@@ -993,19 +1222,18 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
     assert_eq!(verifier.pending_challenges_len(), 2);
 
     // Expired challenge is rejected at now = 1_060 and frees a slot for chal-3
+    let expired_assertion = sign_assertion(
+        &cred_1_key,
+        7,
+        "cred-1",
+        "https://auth.example.com",
+        rp_hash,
+        "chal-1",
+        FLAG_UP | FLAG_UV,
+        2,
+    );
     assert_eq!(
-        verifier.verify_assertion_at(
-            &AssertionInput {
-                claimed_user_id: 7,
-                credential_id: "cred-1",
-                origin: "https://auth.example.com",
-                rp_id_hash: rp_hash,
-                challenge: "chal-1",
-                flags: FLAG_UP | FLAG_UV,
-                sign_count: 2,
-            },
-            1_060,
-        ),
+        verifier.verify_assertion_at(&expired_assertion.as_input(), 1_060),
         Err(WebAuthnError::UnknownOrReplayedChallenge)
     );
     verifier
@@ -1014,19 +1242,18 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
     assert_eq!(verifier.pending_challenges_len(), 2);
 
     // Live challenge succeeds before expiry
+    let live_assertion = sign_assertion(
+        &cred_1_key,
+        7,
+        "cred-1",
+        "https://auth.example.com",
+        rp_hash,
+        "chal-3",
+        FLAG_UP | FLAG_UV,
+        2,
+    );
     verifier
-        .verify_assertion_at(
-            &AssertionInput {
-                claimed_user_id: 7,
-                credential_id: "cred-1",
-                origin: "https://auth.example.com",
-                rp_id_hash: rp_hash,
-                challenge: "chal-3",
-                flags: FLAG_UP | FLAG_UV,
-                sign_count: 2,
-            },
-            1_119,
-        )
+        .verify_assertion_at(&live_assertion.as_input(), 1_119)
         .unwrap();
     assert_eq!(verifier.prune_expired_challenges(1_120), 1);
     assert_eq!(verifier.pending_challenges_len(), 0);

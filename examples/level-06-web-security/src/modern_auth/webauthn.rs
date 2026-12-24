@@ -1,6 +1,8 @@
 //! التحقق الصارم من تأكيدات `WebAuthn` / `FIDO2` / `Passkeys` ([`WebAuthnVerifier`]).
 
+use ed25519_dalek::{Signature, VerifyingKey};
 use secret_primitives::CtDigest32;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
@@ -71,6 +73,18 @@ pub enum WebAuthnError {
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     #[error("OS CSPRNG unavailable while initializing WebAuthn verifier")]
     RngUnavailable,
+    /// المفتاح العام المسجَّل ليس مفتاح تحقق `Ed25519` صالحًا (أو نقطة ضعيفة الرتبة).
+    #[error("WebAuthn credential public key is not a valid Ed25519 verifying key")]
+    InvalidPublicKey,
+    /// بيانات `authenticatorData` ناقصة (أقل من 37 بايت) أو غير متسقة مع الحقول المعلنة.
+    #[error("WebAuthn authenticatorData is malformed or inconsistent")]
+    MalformedAuthenticatorData,
+    /// بيانات `clientDataJSON` غير صالحة أو لا تحمل نوع `webauthn.get`.
+    #[error("WebAuthn clientDataJSON is malformed or invalid")]
+    MalformedClientData,
+    /// فشل التحقق الصارم من توقيع `Ed25519` على `authenticatorData || SHA-256(clientDataJSON)`.
+    #[error("WebAuthn Ed25519 assertion signature verification failed")]
+    InvalidSignature,
 }
 
 /// علم وجود المستخدم (`User Presence`, Bit 0) في `authenticatorData.flags`.
@@ -84,11 +98,34 @@ pub fn compute_rp_id_hash(rp_id: &str) -> [u8; 32] {
     Sha256::digest(rp_id.as_bytes()).into()
 }
 
+fn is_canonical_ed25519_y(bytes: &[u8; 32]) -> bool {
+    // في Ed25519 (RFC 8032)، الإحداثي y بترميز little-endian (مع تجاهل بت الإشارة 255)
+    // يجب أن يكون أصغر تمامًا من p = 2^255 - 19 (= [0xed, 0xff, ..., 0xff, 0x7f]).
+    let top = bytes[31] & 0x7f;
+    if top < 0x7f {
+        return true;
+    }
+    if bytes[1..31].iter().any(|&b| b != 0xff) {
+        return true;
+    }
+    bytes[0] < 0xed
+}
+/// يبني ترويسة `authenticatorData` القياسية بطول 37 بايت (`rpIdHash[32] || flags[1] || signCount_be[4]`).
+pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u32) -> [u8; 37] {
+    let mut out = [0u8; 37];
+    out[0..32].copy_from_slice(rp_id_hash);
+    out[32] = flags;
+    out[33..37].copy_from_slice(&sign_count.to_be_bytes());
+    out
+}
+
 /// سجل مفتاح `WebAuthn` / `Passkey` المخزَّن لدى الخادم.
 #[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct StoredPasskey {
     /// معرّف المستخدم المالك للمفتاح لمنع الربط العابر للحسابات.
     pub owner_user_id: u64,
+    /// مفتاح التحقق العام `Ed25519` (32 بايت) المتحقق من صلاحيته عند التسجيل.
+    pub public_key: [u8; 32],
     /// آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
     pub last_sign_count: u32,
     /// يميّز مفاتيح Passkeys المتزامنة سحابيًا (التي تُبقي `signCount == 0`) عن المفاتيح العتادية.
@@ -107,6 +144,17 @@ pub struct AssertionInput<'a> {
     pub challenge: &'a str,
     pub flags: u8,
     pub sign_count: u32,
+    pub authenticator_data: &'a [u8],
+    pub client_data_json: &'a [u8],
+    pub signature: &'a [u8; 64],
+}
+
+#[derive(Deserialize)]
+struct CollectedClientData {
+    #[serde(rename = "type")]
+    kind: String,
+    challenge: String,
+    origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -120,10 +168,11 @@ struct PendingChallenge {
 /// يتحقق بالترتيب من:
 /// 1. استهلاك التحدّي (`challenge`) ذرّيًا لمرة واحدة أولًا (حتى عند فشل الفحوص اللاحقة)
 ///    مع استرجاع `expected_user_id` وسياسة `require_uv` المحفوظة على الخادم.
-/// 2. تطابق `origin` الحرفي ضد الأصل المتوقَّع.
-/// 3. تطابق `rpIdHash` بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`).
-/// 4. أعلام `UP` (إلزامي دائمًا) و `UV` (عند `pending.require_uv == true`).
-/// 5. ملكية `credential_id` للحساب المرتبط بالتحدّي وحالة عدم التجميد (`!frozen`).
+/// 2. فك وربط `clientDataJSON` (`type == "webauthn.get"`, `challenge`, `origin`) مع الأصل المتوقَّع.
+/// 3. فك وربط `authenticatorData` (`rpIdHash` بزمن ثابت، `UP`/`UV`، و`signCount`).
+/// 4. ملكية `credential_id` للحساب المرتبط بالتحدّي وحالة عدم التجميد (`!frozen`).
+/// 5. التحقق الصارم من توقيع `Ed25519` (`verify_strict`) على `authenticatorData || SHA-256(clientDataJSON)`
+///    قبل تعديل `signCount` أو تجميد المفتاح.
 /// 6. كشف الاستنساخ عبر `signCount` وتجميد المفتاح فورًا قبل رفض الطلب،
 ///    مع دعم مفاتيح Passkeys المتزامنة (`0 -> 0`).
 #[derive(ZeroizeOnDrop)]
@@ -179,7 +228,8 @@ impl WebAuthnVerifier {
         })
     }
 
-    /// يسجّل مفتاح `Passkey` أو مفتاح عتادي مربوطًا بصاحبه، ويرفض المعرّف الفارغ أو المكرَّر أو عند امتلاء السعة.
+    /// يسجّل مفتاح `Passkey` أو مفتاح عتادي مربوطًا بصاحبه، ويتحقق من صلاحية مفتاح `Ed25519` العام،
+    /// ويرفض المعرّف الفارغ أو المكرَّر أو المفتاح العام غير الصالح أو عند امتلاء السعة.
     pub fn register_credential(
         &mut self,
         cred_id: &str,
@@ -187,6 +237,14 @@ impl WebAuthnVerifier {
     ) -> Result<(), WebAuthnError> {
         if cred_id.trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
+        }
+        if !is_canonical_ed25519_y(&key.public_key) {
+            return Err(WebAuthnError::InvalidPublicKey);
+        }
+        let verifying_key = VerifyingKey::from_bytes(&key.public_key)
+            .map_err(|_| WebAuthnError::InvalidPublicKey)?;
+        if verifying_key.is_weak() {
+            return Err(WebAuthnError::InvalidPublicKey);
         }
         match self.credentials.entry(cred_id) {
             TtlEntry::Occupied(_) => Err(WebAuthnError::DuplicateCredential),
@@ -283,23 +341,50 @@ impl WebAuthnVerifier {
             .remove_live(input.challenge, now_unix)
             .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
 
-        // 2. التحقق الحرفي من الأصل (Origin) وتجزئة rpIdHash بزمن ثابت
-        if input.origin != self.expected_origin {
+        // 2. فك وربط clientDataJSON (type, challenge, origin) والتحقق الحرفي من الأصل
+        let client_data: CollectedClientData = serde_json::from_slice(input.client_data_json)
+            .map_err(|_| WebAuthnError::MalformedClientData)?;
+        if client_data.kind != "webauthn.get" {
+            return Err(WebAuthnError::MalformedClientData);
+        }
+        if client_data.challenge != input.challenge {
+            return Err(WebAuthnError::UnknownOrReplayedChallenge);
+        }
+        if input.origin != self.expected_origin || client_data.origin != self.expected_origin {
             return Err(WebAuthnError::OriginMismatch);
         }
-        if !bool::from(input.rp_id_hash.ct_eq(self.expected_rp_id_hash.as_bytes())) {
+
+        // 3. فك وربط authenticatorData (rpIdHash, flags, signCount)
+        if input.authenticator_data.len() < 37 {
+            return Err(WebAuthnError::MalformedAuthenticatorData);
+        }
+        let auth_rp_id_hash = &input.authenticator_data[0..32];
+        let auth_flags = input.authenticator_data[32];
+        let auth_sign_count = u32::from_be_bytes([
+            input.authenticator_data[33],
+            input.authenticator_data[34],
+            input.authenticator_data[35],
+            input.authenticator_data[36],
+        ]);
+
+        if !bool::from(auth_rp_id_hash.ct_eq(self.expected_rp_id_hash.as_bytes()))
+            || !bool::from(input.rp_id_hash.ct_eq(self.expected_rp_id_hash.as_bytes()))
+        {
             return Err(WebAuthnError::RpIdHashMismatch);
         }
+        if auth_flags != input.flags || auth_sign_count != input.sign_count {
+            return Err(WebAuthnError::MalformedAuthenticatorData);
+        }
 
-        // 3. التحقق من أعلام UP (إلزامي) و UV (وفق سياسة الخادم المرتبطة بالتحدّي)
-        if (input.flags & FLAG_UP) == 0 {
+        // 4. التحقق من أعلام UP (إلزامي) و UV (وفق سياسة الخادم المرتبطة بالتحدّي)
+        if (auth_flags & FLAG_UP) == 0 {
             return Err(WebAuthnError::UserPresenceMissing);
         }
-        if pending.require_uv && (input.flags & FLAG_UV) == 0 {
+        if pending.require_uv && (auth_flags & FLAG_UV) == 0 {
             return Err(WebAuthnError::UserVerificationRequired);
         }
 
-        // 4. منع ربط المفتاح عبر الحسابات ورفض المفاتيح المجمَّدة فورًا
+        // 5. منع ربط المفتاح عبر الحسابات ورفض المفاتيح المجمَّدة فورًا
         if input.claimed_user_id != pending.expected_user_id {
             return Err(WebAuthnError::CredentialOwnerMismatch);
         }
@@ -314,19 +399,32 @@ impl WebAuthnVerifier {
             return Err(WebAuthnError::CredentialOwnerMismatch);
         }
 
-        // 5. كشف الاستنساخ عبر signCount وتجميد المفتاح فورًا مع دعم Passkeys المتزامنة (0 -> 0)
-        if stored.is_synced_passkey && stored.last_sign_count == 0 && input.sign_count == 0 {
+        // 6. التحقق الصارم من توقيع Ed25519 على authenticatorData || SHA-256(clientDataJSON)
+        // قبل تعديل signCount أو تجميد المفتاح لمنع تجميد المفتاح بتأكيدات مزوّرة
+        let verifying_key = VerifyingKey::from_bytes(&stored.public_key)
+            .map_err(|_| WebAuthnError::InvalidPublicKey)?;
+        let client_data_hash: [u8; 32] = Sha256::digest(input.client_data_json).into();
+        let mut signed_payload = Vec::with_capacity(input.authenticator_data.len() + 32);
+        signed_payload.extend_from_slice(input.authenticator_data);
+        signed_payload.extend_from_slice(&client_data_hash);
+        let signature = Signature::from_bytes(input.signature);
+        verifying_key
+            .verify_strict(&signed_payload, &signature)
+            .map_err(|_| WebAuthnError::InvalidSignature)?;
+
+        // 7. كشف الاستنساخ عبر signCount وتجميد المفتاح فورًا مع دعم Passkeys المتزامنة (0 -> 0)
+        if stored.is_synced_passkey && stored.last_sign_count == 0 && auth_sign_count == 0 {
             return Ok(());
         }
-        if input.sign_count <= stored.last_sign_count {
+        if auth_sign_count <= stored.last_sign_count {
             stored.frozen = true;
             return Err(WebAuthnError::ClonedAuthenticatorSuspected {
                 stored_count: stored.last_sign_count,
-                received_count: input.sign_count,
+                received_count: auth_sign_count,
             });
         }
 
-        stored.last_sign_count = input.sign_count;
+        stored.last_sign_count = auth_sign_count;
         Ok(())
     }
 }

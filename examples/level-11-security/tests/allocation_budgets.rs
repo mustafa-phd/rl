@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 
+use ed25519_dalek::SigningKey;
 use level_11_security::noise_transport::establish_xx_session_pair;
 use level_11_security::policy::{
-    Artifact, IsolationPolicy, PolicyViolation, SbomComponent, SlsaProvenance, compute_sha256_hex,
-    verify_artifact_provenance,
+    Artifact, IsolationPolicy, PolicyViolation, SbomComponent, SignedSlsaProvenance,
+    SlsaProvenance, TrustedRootPolicy, compute_sha256_hex, verify_artifact_provenance,
 };
 use level_11_security::telemetry::parse_traceparent;
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
@@ -50,22 +51,29 @@ fn assert_telemetry_zero_allocs() {
 fn assert_policy_zero_allocs() {
     let binary = b"\x7fELF-level-11-zero-alloc-artifact-v1";
     let expected_sha = compute_sha256_hex(binary);
+    let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+    let root_policy = TrustedRootPolicy::new(
+        "https://github.com/actions/runner",
+        signing_key.verifying_key(),
+    );
     let prov = SlsaProvenance {
         artifact_name: "edge-gateway".into(),
         expected_sha256_hex: expected_sha.clone(),
-        trusted_builder: "https://github.com/actions/runner".into(),
+        builder_id: "https://github.com/actions/runner".into(),
         sbom: vec![SbomComponent {
             name: "snow".into(),
             version: "0.9".into(),
             sha256_hex: expected_sha,
         }],
     };
+    let signed = SignedSlsaProvenance::sign(prov.clone(), &signing_key);
+
     let mut upper_prov = prov.clone();
     upper_prov.expected_sha256_hex = upper_prov.expected_sha256_hex.to_ascii_uppercase();
+    let upper_signed = SignedSlsaProvenance::sign(upper_prov, &signing_key);
 
-    let (res, delta) = ALLOC.measure_allocs(|| {
-        verify_artifact_provenance(binary, "https://github.com/actions/runner", &prov)
-    });
+    let (res, delta) =
+        ALLOC.measure_allocs(|| verify_artifact_provenance(binary, &signed, &root_policy));
     assert_eq!(res, Ok(()));
     assert_eq!(
         delta,
@@ -73,9 +81,8 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(lowercase) must perform zero heap allocations: {delta:?}"
     );
 
-    let (upper_res, upper_delta) = ALLOC.measure_allocs(|| {
-        verify_artifact_provenance(binary, "https://github.com/actions/runner", &upper_prov)
-    });
+    let (upper_res, upper_delta) =
+        ALLOC.measure_allocs(|| verify_artifact_provenance(binary, &upper_signed, &root_policy));
     assert_eq!(upper_res, Ok(()));
     assert_eq!(
         upper_delta,
@@ -83,9 +90,8 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(uppercase) must perform zero heap allocations: {upper_delta:?}"
     );
 
-    let (mismatch_res, mismatch_delta) = ALLOC.measure_allocs(|| {
-        verify_artifact_provenance(b"tampered", "https://github.com/actions/runner", &prov)
-    });
+    let (mismatch_res, mismatch_delta) =
+        ALLOC.measure_allocs(|| verify_artifact_provenance(b"tampered", &signed, &root_policy));
     assert_eq!(mismatch_res, Err(PolicyViolation::DigestMismatch));
     assert_eq!(
         mismatch_delta,
@@ -93,15 +99,32 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(mismatch) must perform zero heap allocations: {mismatch_delta:?}"
     );
 
+    let mut tampered_payload = signed.clone();
+    tampered_payload.payload_bytes[0] ^= 0xFF;
+    let (tampered_res, tampered_delta) = ALLOC
+        .measure_allocs(|| verify_artifact_provenance(binary, &tampered_payload, &root_policy));
+    assert_eq!(tampered_res, Err(PolicyViolation::InvalidSignature));
+    assert_eq!(
+        tampered_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(tampered payload) must perform zero heap allocations: {tampered_delta:?}"
+    );
+
+    let mut forged_sig = signed.clone();
+    forged_sig.signature[0] ^= 0x01;
+    let (forged_res, forged_delta) =
+        ALLOC.measure_allocs(|| verify_artifact_provenance(binary, &forged_sig, &root_policy));
+    assert_eq!(forged_res, Err(PolicyViolation::InvalidSignature));
+    assert!(
+        forged_delta.allocs <= 1 && forged_delta.reallocs == 0,
+        "verify_artifact_provenance(forged signature) may only allocate signature::Error source box: {forged_delta:?}"
+    );
+
     let mut bad_sbom_name_prov = prov.clone();
     bad_sbom_name_prov.sbom[0].name = "   ".into();
-    let (bad_name_res, bad_name_delta) = ALLOC.measure_allocs(|| {
-        verify_artifact_provenance(
-            binary,
-            "https://github.com/actions/runner",
-            &bad_sbom_name_prov,
-        )
-    });
+    let bad_sbom_name_signed = SignedSlsaProvenance::sign(bad_sbom_name_prov, &signing_key);
+    let (bad_name_res, bad_name_delta) = ALLOC
+        .measure_allocs(|| verify_artifact_provenance(binary, &bad_sbom_name_signed, &root_policy));
     assert_eq!(
         bad_name_res,
         Err(PolicyViolation::InvalidSbomComponent { index: 0 })
@@ -112,15 +135,11 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(invalid SBOM name) must perform zero heap allocations: {bad_name_delta:?}"
     );
 
-    let mut bad_sbom_sha_prov = prov.clone();
+    let mut bad_sbom_sha_prov = prov;
     bad_sbom_sha_prov.sbom[0].sha256_hex = "not-a-valid-sha256-digest".into();
-    let (bad_sha_res, bad_sha_delta) = ALLOC.measure_allocs(|| {
-        verify_artifact_provenance(
-            binary,
-            "https://github.com/actions/runner",
-            &bad_sbom_sha_prov,
-        )
-    });
+    let bad_sbom_sha_signed = SignedSlsaProvenance::sign(bad_sbom_sha_prov, &signing_key);
+    let (bad_sha_res, bad_sha_delta) = ALLOC
+        .measure_allocs(|| verify_artifact_provenance(binary, &bad_sbom_sha_signed, &root_policy));
     assert_eq!(
         bad_sha_res,
         Err(PolicyViolation::InvalidSbomComponent { index: 0 })
@@ -132,7 +151,7 @@ fn assert_policy_zero_allocs() {
     );
 
     let verified = Artifact::new("edge-gateway", binary.to_vec())
-        .verify("https://github.com/actions/runner", &prov)
+        .verify(&signed, &root_policy)
         .expect("artifact provenance must verify");
 
     let (digest, digest_delta) = ALLOC.measure_allocs(|| *verified.sha256_digest());
