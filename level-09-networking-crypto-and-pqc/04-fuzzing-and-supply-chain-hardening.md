@@ -19,7 +19,7 @@
 عند اختبار بروتوكول معقّد (شجرة AST، آلة حالة TCP/TLS، أو أوامر قاعدة بيانات)، يضيع 99% من وقت الـ Fuzzer الخام (`&[u8]`) في بايتات ترفضها أول طبقة (Magic Bytes أو Checksum أو طول الإطار). تحوّل **`arbitrary`** تيار `libFuzzer` عبر `Unstructured` إلى أنواع Rust صالحة البنية (`struct`/`enum`) ليصل الفاحص إلى أعماق آلة الحالة، مع إبقاء هدف `&[u8]` منفصلًا لاختبار المحلّل الخام.
 - **اختراق جدار الـ MAC التشفيري (`256-bit`) بمفاتيح اختبار:**
   - **مشكلة المدخلات الخام:** في دوال التحقق المصادَق مثل `JWS HS256` (`HMAC-SHA256`) و `PASETO v4.local` (`BLAKE2b-256`)، يرفض فحص الوسم المدخلات العشوائية باحتمال فشل شبه يقيني ($1 - 2^{-256}$) قبل وصولها إلى محلّل JSON أو قواعد الصلاحية الزمنية (`exp`/`nbf`/`leeway`) أو فك تشفير `XChaCha20`.
-  - **الحل المهيكَل:** يبني الهدف الواعي بالبنية الترويسة والحمولة والسياسة من `Unstructured` ثم يوقّعها أو يختمها بمفتاح اختبار حتمي قبل استدعاء دالة التحقق؛ بذلك يختبر المسار الخام متانة الصيغة السلكية بينما يخترق المسار المهيكَل جدار الـ MAC إلى عمق المحلّل والسياسة (راجع `fuzz_tokens` و `fuzz_read_bounded_frame` و `fuzz_pqc_kdf` في `examples/level-09-crypto-pqc/src/fuzz_targets.rs`).
+  - **الحل المهيكَل:** يبني الهدف الواعي بالبنية الترويسة والحمولة والسياسة من `Unstructured` ثم يوقّعها أو يختمها بمفتاح اختبار حتمي قبل استدعاء دالة التحقق؛ بذلك يختبر المسار الخام متانة الصيغة السلكية بينما يخترق المسار المهيكَل جدار الـ MAC إلى عمق المحلّل والسياسة (راجع `fuzz_tokens` و `fuzz_read_bounded_frame` و `fuzz_pqc_kdf` في حزمة `examples/level-09-fuzz`).
 
 ### القواميس (`-dict=`)، تقليص الـ Corpus (`cmin`/`tmin`)، والاختبار التفاضلي (`Differential Fuzzing`)
 - **القواميس (`-dict=tokens.dict`):** ملف نصي يحتوي رموز البروتوكول الثابتة (مثل `"\x7fELF"`, `"GET "`, `"HTTP/1.1"`)؛ يحقنها الـ Fuzzer مباشرة أثناء التحوير لقفز عشرات الخطوات نحو المسارات العميقة.
@@ -231,7 +231,7 @@ impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
 }
 ```
 
-- **تشريح عمر `'a`:** معامل العمر في `impl<'a> Arbitrary<'a>` يربط الشريحة المستعارة `payload: &'a [u8]` بعمر المخزن الخام داخل `Unstructured<'a>` (الذي تملكه حلقة `libFuzzer`)؛ بذلك تتحقق حزمة `arbitrary` وقت الترجمة أن الهيكل الناتج لا يعيش أطول من عينة الاختبار الحالية، مع **صفر نسخ وصفر تخصيص `Heap`**. (تجد تطبيقًا قابلًا للتشغيل والاختبار في `examples/level-09-crypto-pqc/src/fuzz_targets.rs`).
+- **تشريح عمر `'a`:** معامل العمر في `impl<'a> Arbitrary<'a>` يربط الشريحة المستعارة `payload: &'a [u8]` بعمر المخزن الخام داخل `Unstructured<'a>` (الذي تملكه حلقة `libFuzzer`)؛ بذلك تتحقق حزمة `arbitrary` وقت الترجمة أن الهيكل الناتج لا يعيش أطول من عينة الاختبار الحالية، مع **صفر نسخ وصفر تخصيص `Heap`**. (تجد تطبيقًا قابلًا للتشغيل والاختبار في `examples/level-09-fuzz/src/framing.rs`).
 - **لماذا نقيّد السقف بـ `u.len()`؟** تقييد الحد الأعلى بـ `u.len().min(usize::from(MAX_PAYLOAD))` يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة؛ دون هذا التقييد، يسحب `u.int_in_range(0..=1024)` أطوالًا تفوق حجم مدخلات `libFuzzer` الصغيرة فترفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد النطاق `0..=0` شريحةً فارغةً بنجاح).
 
 ```rust
@@ -305,7 +305,7 @@ fn main() {
 | **نقاط القوة التحويرية** | تكامل فوري مع `#[derive(Arbitrary)]` و`cargo fuzz coverage` | محرّكات تحوير متقدمة (`MOpt`، `CMPLOG`/`RedQueen`) لحملات طويلة |
 | **متى تختاره؟** | الخيار الافتراضي لمكتبات Rust النقية والاختبار الواعي بالبنية وCI | عند تقييد بيئتك بـ `stable` أو تشغيل حملات طويلة على محلّلات معقدة/FFI |
 
-- **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع اختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في [`src/fuzz_targets.rs`](../examples/level-09-crypto-pqc/src/fuzz_targets.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **تطبيق عملي قابل للتشغيل على Rust المستقر:** استعرض أهداف الاختبار العشوائي الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) مع الأوراكل التفاضلية واختبارات تراجع Corpus الحتمية تحت `#![forbid(unsafe_code)]` في الحزمة المستقلة [`examples/level-09-fuzz`](../examples/level-09-fuzz/) (`framing.rs`، `aead.rs`، `pqc.rs`، `tokens.rs`، `binary_vm.rs`) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)

@@ -1,10 +1,10 @@
 # مساحة عمل المشاريع المرجعية الكاملة (`examples/`)
 
-مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع المرجعية الإنتاجية للمرجع الهندسي في [`../README.md`](../README.md). يوضّح الجدول أدناه الحزم الـ 22 (المستويات 1–12 والحزم المشتركة `secret-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
+مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع المرجعية الإنتاجية للمرجع الهندسي في [`../README.md`](../README.md). يوضّح الجدول أدناه الحزم الـ 23 (المستويات 1–12 بما فيها حزمة الاختبار العشوائي المستقلة `level-09-fuzz` والحزم المشتركة `secret-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
 
 > **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (بصفر تبعيات خارجية وقت التشغيل، مع `ex-guard-kit` الذي يسحب `proc-macro2`/`quote`/`syn` و`rl-test-utils` في `[dev-dependencies]`، و`loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`) في [`../exercises/README.md`](../exercises/README.md).
 
-## محتوى مساحة العمل (22 حزمة)
+## محتوى مساحة العمل (23 حزمة)
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
@@ -20,7 +20,8 @@
 | **`level-06-web-security`** | المستوى 6 (6.1–6.7 بما فيها 6.1ب–6.1ج و6.5ب–6.5ج) | حزمة `#![forbid(unsafe_code)]`: المصادقة و`MFA Typestate` (`auth`)، `WebAuthn`/`ScopedToken<S>`/`RememberMe`/`RFC 9207` (`modern_auth`)، عزل `TenantScoped`/`Secret<T>`/`CSV` (`access`)، `CSRF`/`CORS`/`Fetch Metadata` (`csrf`)، الحقن/`Zip Slip`/`EXIF` (`injection`)، و`SSRF`/`WebhookVerifier`/`GraphQL`/السباقات (`protocol`) + مثال `web_security_demo` | `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security` |
 | **`level-07-unsafe-miri`** | المستوى 7 (7.1–7.6) | `MaybeUninit`، الترادف و`UnsafeCell`، `PinnedSelfRef`، `TaggedPtr` بـ **Strict Provenance**، واجهة C FFI (`c_ffi_boundary`: `#[repr(C)]`/`unsafe extern "C"`/`OpaqueHandle`/`catch_unwind`) تحت **Miri** (`Tree Borrows`)، مخصّص `GlobalAlloc` (`counting_allocator`)، وتتبع `tracing` (`tracing_spans`) | `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib` |
 | **`level-08-performance`** | المستوى 8 (8.1–8.5) | مقارنة `AoS`/`SoA`، إعادة استخدام المخازن، `criterion` و`black_box` ومثال `profiling_workload`، `SIMD` المحمول (`wide::f32x8`) و`std::arch`، وماسحات الأقنعة البتّية 64B (SWAR/AVX2/NEON): `scanner` (`Flat Tape`)، `gigatoken`، `simdxml`، ومُحقِّق `UTF-8` المتجهي (`utf8`) | `cargo test --manifest-path examples/Cargo.toml -p level-08-performance && cargo bench --manifest-path examples/Cargo.toml -p level-08-performance -- --test` |
-| **`level-09-crypto-pqc`** | المستوى 9 (9.1–9.5 + أمن الرموز) | حزمة `#![forbid(unsafe_code)]`: تأطير ثنائي صفري النسخ (`framing`)، `AES-256-GCM`/`subtle`/`zeroize` (`aead`)، `ML-KEM-768`/`ML-DSA-65`/`HKDF-SHA256` (`pqc`)، أهداف Fuzzing (`fuzz_targets`)، محلّلات `ELF64`/`PE` و`VM` (`binary_vm`)، وأمن الرموز `JWS`/`PASETO`/`PKCE` (`tokens`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc` |
+| **`level-09-crypto-pqc`** | المستوى 9 (9.1–9.3، 9.5 + أمن الرموز) | حزمة `#![forbid(unsafe_code)]` خالية من تبعيات الاختبار العشوائي: تأطير ثنائي صفري النسخ (`framing`)، `AES-256-GCM`/`AeadSession`/تشفير مغلَّف بـ `SecretKey` و`AAD` على المكدّس (`aead`)، `ML-KEM-768`/`ML-DSA-65`/`HKDF-SHA256` (`pqc`)، محلّلات `ELF64`/`PE` و`VM` (`binary_vm`)، وأمن الرموز `JWS`/`PASETO`/`PKCE` (`tokens`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc` |
+| **`level-09-fuzz`** | المستوى 9 (درس 9.4) | حزمة اختبار عشوائي مستقلة `#![forbid(unsafe_code)]` (`arbitrary 1.5`): جميع أهداف الـ Fuzzing الخام والواعية بالبنية (`#[derive(Arbitrary)]`) والأوراكل التفاضلية (`ELF64`/`PE`) واختبارات تراجع الـ Corpus الحتمية مقسَّمة حسب النطاق (`framing`/`aead`/`pqc`/`tokens`/`binary_vm`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz` |
 | **`level-10-nostd`** | المستوى 10 (10.1–10.4) | مكتبة `#![no_std]` بصفر تبعيات: `FixedBuf` (`fixed_buf`)، غلاف MMIO `VolatileReg` (`mmio`)، تجريد `embedded-hal` (`hal`)، `seccomp-bpf`/`Landlock` (`sandbox`)، إطار `SecureFrame` بـ `Typestate` (`frame`)، ومرشّح `XDP` لـ 802.1Q/QinQ وIPv4/IPv6 (`xdp`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-10-nostd && cargo clippy --locked --manifest-path examples/Cargo.toml -p level-10-nostd --all-targets -- -D warnings` |
 | **`level-11-security`** | المستوى 11 (11.1–11.5) | حزمة `#![forbid(unsafe_code)]`: بصمات `ABI` (`abi`)، البحث ثابت الزمن وقناع Spectre v1 (`hardening`)، مصافحة `Noise_XX` بـ `snow` (`noise_transport`)، `CgroupV2::try_admit` (`cgroup`)، سياسات العزل وآلة `Artifact<State>` بـ `SLSA`/`SBOM` (`policy`)، ومحلّل `traceparent` (`telemetry`) | `cargo test --locked --manifest-path examples/Cargo.toml -p level-11-security` |
 | **`level-12-verification`** | المستوى 12 (12.1–12.5) | اختبارات `proptest` + حزم **Kani** (`#[cfg(kani)]`) + مواصفات **Verus**/**Creusot** في [`formal/`](level-12-verification/formal/) + سكربت [`verify_formal.sh`](level-12-verification/verify_formal.sh) + نظام التخرج (`protocol`/`queue`/`service`/`fuzz`) ومثال `capstone_system` | `./examples/level-12-verification/verify_formal.sh` (أو `--strict`) |
@@ -33,7 +34,7 @@
 
 ## أوامر التحقق الشاملة لمساحة العمل
 
-من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 22 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
+من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 23 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
 
 ```bash
 # 1) تشغيل جميع اختبارات الوحدة والتكامل و tokio::test و proptest و rustdoc

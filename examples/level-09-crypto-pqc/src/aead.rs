@@ -13,7 +13,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::marker::PhantomData;
 use subtle::{Choice, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// مفتاح سري بطول 256-bit يُصفَّر تلقائيًا عند الخروج من النطاق ويخفي قيمته في `Debug`
 /// ويُقارن بزمن ثابت عبر [`ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
@@ -508,14 +508,11 @@ impl KekHandle {
     }
 }
 
-/// واجهة مزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) التي تغلّف وتفكّ تغليف `DEK` دون تصدير `KEK`.
+/// واجهة مزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) التي تغلّف وتفكّ تغليف `DEK`
+/// عبر [`SecretKey`] دون تصدير `KEK` أو تمرير مصفوفات بايتات خام.
 pub trait KekProvider {
-    fn wrap_dek(&self, kek: &KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str>;
-    fn unwrap_dek(
-        &self,
-        kek: &KekHandle,
-        wrapped: &[u8],
-    ) -> Result<Zeroizing<[u8; 32]>, &'static str>;
+    fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str>;
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str>;
 }
 
 /// مظروف مشفَّر يحتوي على معرّف فتحة `KMS` (`slot_id`) وإصدار `KEK` والـ `Nonce`
@@ -530,30 +527,73 @@ pub struct SealedEnvelope {
 }
 
 const ENVELOPE_AAD_DOMAIN_V1: &[u8] = b"rl-envelope-aead-v1";
+const ENVELOPE_AAD_STACK_CAP: usize = 256;
 
-fn build_envelope_aad(
+fn write_envelope_aad(
+    dst: &mut [u8],
     slot_id: u32,
     key_version: u32,
     record_id: &[u8],
     wrapped_dek: &[u8],
-) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(
-        ENVELOPE_AAD_DOMAIN_V1.len() + 4 + 4 + 8 + record_id.len() + 8 + wrapped_dek.len(),
-    );
-    aad.extend_from_slice(ENVELOPE_AAD_DOMAIN_V1);
-    aad.extend_from_slice(&slot_id.to_be_bytes());
-    aad.extend_from_slice(&key_version.to_be_bytes());
-    aad.extend_from_slice(&(record_id.len() as u64).to_be_bytes());
-    aad.extend_from_slice(record_id);
-    aad.extend_from_slice(&(wrapped_dek.len() as u64).to_be_bytes());
-    aad.extend_from_slice(wrapped_dek);
-    aad
+) {
+    let mut pos = 0usize;
+    let mut push = |bytes: &[u8]| {
+        dst[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    };
+    push(ENVELOPE_AAD_DOMAIN_V1);
+    push(&slot_id.to_be_bytes());
+    push(&key_version.to_be_bytes());
+    push(&(record_id.len() as u64).to_be_bytes());
+    push(record_id);
+    push(&(wrapped_dek.len() as u64).to_be_bytes());
+    push(wrapped_dek);
+    debug_assert_eq!(pos, dst.len());
+}
+
+/// يبني الـ `AAD` الملتزم بالمفتاح (`Wrap-Before-Encrypt`) على المكدّس داخل مخزن `[u8; 256]`
+/// دون أي تخصيص على الكومة للحالات المعتادة، ولا يلجأ إلى `Vec<u8>` إلا عندما يتجاوز الطول
+/// الفعلي للـ `AAD` سقف 256 بايت، مع الحفاظ على الصيغة السلكية الدقيقة بايتًا ببايت.
+fn with_envelope_aad<R>(
+    slot_id: u32,
+    key_version: u32,
+    record_id: &[u8],
+    wrapped_dek: &[u8],
+    f: impl FnOnce(&[u8]) -> R,
+) -> R {
+    let fixed_len = ENVELOPE_AAD_DOMAIN_V1.len() + 4 + 4 + 8 + 8;
+    let total_len = fixed_len
+        .checked_add(record_id.len())
+        .and_then(|n| n.checked_add(wrapped_dek.len()));
+    if let Some(len) = total_len
+        && len <= ENVELOPE_AAD_STACK_CAP
+    {
+        let mut stack_buf = [0u8; ENVELOPE_AAD_STACK_CAP];
+        write_envelope_aad(
+            &mut stack_buf[..len],
+            slot_id,
+            key_version,
+            record_id,
+            wrapped_dek,
+        );
+        f(&stack_buf[..len])
+    } else {
+        let mut heap_buf = Vec::with_capacity(total_len.unwrap_or(0));
+        heap_buf.extend_from_slice(ENVELOPE_AAD_DOMAIN_V1);
+        heap_buf.extend_from_slice(&slot_id.to_be_bytes());
+        heap_buf.extend_from_slice(&key_version.to_be_bytes());
+        heap_buf.extend_from_slice(&(record_id.len() as u64).to_be_bytes());
+        heap_buf.extend_from_slice(record_id);
+        heap_buf.extend_from_slice(&(wrapped_dek.len() as u64).to_be_bytes());
+        heap_buf.extend_from_slice(wrapped_dek);
+        f(&heap_buf)
+    }
 }
 
 /// يشفّر سجلًا بنمط التشفير المغلَّف الملتزم بالمفتاح (**Wrap-Before-Encrypt**):
-/// 1. يولّد `DEK` عشوائيًا داخل `Zeroizing<[u8; 32]>` و[`AesGcmOutboundNonce`] عشوائيًا عبر `getrandom::fill`.
+/// 1. يولّد `DEK` عشوائيًا داخل [`SecretKey`] عبر [`SecretKey::try_from_writer`] و[`AesGcmOutboundNonce`] عشوائيًا عبر `getrandom::fill`.
 /// 2. يغلّف `DEK` **أولًا** عبر [`KekProvider::wrap_dek`] لإنتاج `wrapped_dek`.
-/// 3. يبني `AAD` مفصول النطاق ومسبوق الطول يربط `slot_id` و`key_version` و`record_id` و`wrapped_dek`.
+/// 3. يبني `AAD` مفصول النطاق ومسبوق الطول على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`) يربط `slot_id` و`key_version` و`record_id` و`wrapped_dek`.
 /// 4. يستهلك الـ `OutboundNonce` ويشفّر الحمولة محليًا بـ `AES-256-GCM` فوق هذا الـ `AAD`.
 ///    يُصفَّر `DEK` تلقائيًا عند كل مسار خروج أو خطأ.
 pub fn seal_record(
@@ -562,27 +602,35 @@ pub fn seal_record(
     record_id: &[u8],
     plaintext: &[u8],
 ) -> Result<SealedEnvelope, EnvelopeError> {
-    let mut dek = Zeroizing::new([0u8; 32]);
-    getrandom::fill(&mut *dek).map_err(|_| EnvelopeError::RngFailed)?;
+    let dek = SecretKey::try_from_writer(|out| {
+        getrandom::fill(out).map_err(|_| EnvelopeError::RngFailed)
+    })?;
     let nonce = AesGcmOutboundNonce::try_from_writer(|out| {
         getrandom::fill(out).map_err(|_| EnvelopeError::RngFailed)
     })?;
 
     // تغليف DEK أولًا (Wrap-Before-Encrypt) لربط wrapped_dek داخل وسم مصادقة AEAD
     let wrapped_dek = kms.wrap_dek(kek, &dek).map_err(EnvelopeError::KmsFailed)?;
-    let aad = build_envelope_aad(kek.slot_id, kek.key_version, record_id, &wrapped_dek);
     let nonce_bytes = nonce.consume();
 
-    let cipher = Aes256Gcm::new((&*dek).into());
-    let ciphertext = cipher
-        .encrypt(
-            &Nonce::from(*nonce_bytes),
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| EnvelopeError::EncryptionFailed)?;
+    let cipher = Aes256Gcm::new(dek.as_bytes().into());
+    let ciphertext = with_envelope_aad(
+        kek.slot_id,
+        kek.key_version,
+        record_id,
+        &wrapped_dek,
+        |aad| {
+            cipher
+                .encrypt(
+                    &Nonce::from(*nonce_bytes),
+                    Payload {
+                        msg: plaintext,
+                        aad,
+                    },
+                )
+                .map_err(|_| EnvelopeError::EncryptionFailed)
+        },
+    )?;
 
     Ok(SealedEnvelope {
         slot_id: kek.slot_id,
@@ -631,17 +679,24 @@ pub fn open_record(
         .unwrap_dek(kek, &env.wrapped_dek)
         .map_err(EnvelopeError::KmsFailed)?;
     let inbound_nonce = AesGcmInboundNonce::from_bytes(env.nonce);
-    let cipher = Aes256Gcm::new((&*dek).into());
-    let aad = build_envelope_aad(env.slot_id, env.key_version, record_id, &env.wrapped_dek);
-    let plaintext = cipher
-        .decrypt(
-            &Nonce::from(*inbound_nonce.as_bytes()),
-            Payload {
-                msg: &env.ciphertext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| EnvelopeError::AuthenticationFailed)?;
+    let cipher = Aes256Gcm::new(dek.as_bytes().into());
+    let plaintext = with_envelope_aad(
+        env.slot_id,
+        env.key_version,
+        record_id,
+        &env.wrapped_dek,
+        |aad| {
+            cipher
+                .decrypt(
+                    &Nonce::from(*inbound_nonce.as_bytes()),
+                    Payload {
+                        msg: &env.ciphertext,
+                        aad,
+                    },
+                )
+                .map_err(|_| EnvelopeError::AuthenticationFailed)
+        },
+    )?;
     Ok(SecretBuffer::new(plaintext))
 }
 
@@ -957,29 +1012,26 @@ mod tests {
     }
 
     impl KekProvider for MockKms {
-        fn wrap_dek(&self, kek: &KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str> {
+        fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
             self.wrap_calls.set(self.wrap_calls.get() + 1);
             Ok(dek
+                .as_bytes()
                 .iter()
                 .enumerate()
                 .map(|(i, b)| b ^ Self::mask_byte(kek, i))
                 .collect())
         }
 
-        fn unwrap_dek(
-            &self,
-            kek: &KekHandle,
-            wrapped: &[u8],
-        ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+        fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str> {
             self.unwrap_calls.set(self.unwrap_calls.get() + 1);
             if wrapped.len() != 32 {
                 return Err("invalid wrapped DEK length");
             }
-            let mut dek = Zeroizing::new([0u8; 32]);
-            for (i, dst) in dek.iter_mut().enumerate() {
-                *dst = wrapped[i] ^ Self::mask_byte(kek, i);
-            }
-            Ok(dek)
+            Ok(SecretKey::from_writer(|dek| {
+                for (i, dst) in dek.iter_mut().enumerate() {
+                    *dst = wrapped[i] ^ Self::mask_byte(kek, i);
+                }
+            }))
         }
     }
 
@@ -1117,21 +1169,21 @@ mod tests {
         struct PermissiveKms;
 
         impl KekProvider for PermissiveKms {
-            fn wrap_dek(&self, _kek: &KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str> {
-                Ok(dek.to_vec())
+            fn wrap_dek(&self, _kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
+                Ok(dek.as_bytes().to_vec())
             }
 
             fn unwrap_dek(
                 &self,
                 _kek: &KekHandle,
                 wrapped: &[u8],
-            ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+            ) -> Result<SecretKey, &'static str> {
                 if wrapped.len() < 32 {
                     return Err("too short");
                 }
-                let mut dek = Zeroizing::new([0u8; 32]);
-                dek.copy_from_slice(&wrapped[..32]);
-                Ok(dek)
+                Ok(SecretKey::from_writer(|dek| {
+                    dek.copy_from_slice(&wrapped[..32]);
+                }))
             }
         }
 
@@ -1166,5 +1218,53 @@ mod tests {
             open_record(&kms, &kek_slot_1, record_id, &tampered_wrapped, 64).unwrap_err(),
             EnvelopeError::AuthenticationFailed
         );
+    }
+
+    #[test]
+    fn envelope_aad_stack_boundary_and_oversized_record_id_fallback_match_wire_format() {
+        let kms = MockKms::new();
+        let kek = KekHandle::new(4, 9);
+        let plaintext = b"oversized-aad-fallback-payload";
+
+        // 43 ثابتة (domain 19 + slot 4 + ver 4 + rec_len 8 + wrapped_len 8) + wrapped_dek 32 = 75
+        // => record_id بطول 181 يملأ 256 بايت على المكدّس بالضبط، و182 و512 يعبران إلى مسار Vec<u8>.
+        for record_len in [0usize, 32, 181, 182, 512] {
+            let record_id: Vec<u8> = (0..record_len).map(|i| (i % 251) as u8).collect();
+            let env = seal_record(&kms, &kek, &record_id, plaintext).unwrap();
+
+            // التحقق من تطابق بايتات with_envelope_aad مع الصيغة السلكية القياسية لـ PR #619
+            let mut expected_aad = Vec::new();
+            expected_aad.extend_from_slice(ENVELOPE_AAD_DOMAIN_V1);
+            expected_aad.extend_from_slice(&env.slot_id.to_be_bytes());
+            expected_aad.extend_from_slice(&env.key_version.to_be_bytes());
+            expected_aad.extend_from_slice(&(record_id.len() as u64).to_be_bytes());
+            expected_aad.extend_from_slice(&record_id);
+            expected_aad.extend_from_slice(&(env.wrapped_dek.len() as u64).to_be_bytes());
+            expected_aad.extend_from_slice(&env.wrapped_dek);
+
+            let actual_aad = with_envelope_aad(
+                env.slot_id,
+                env.key_version,
+                &record_id,
+                &env.wrapped_dek,
+                |aad| aad.to_vec(),
+            );
+            assert_eq!(actual_aad, expected_aad);
+
+            let opened = open_record(&kms, &kek, &record_id, &env, plaintext.len()).unwrap();
+            assert_eq!(opened.as_slice(), plaintext);
+
+            // تعديل بايت واحد في record_id الطويل (بعد الحد 256) يجب أن يُفشل المصادقة
+            let mut tampered_id = record_id.clone();
+            if let Some(last) = tampered_id.last_mut() {
+                *last ^= 0x01;
+            } else {
+                tampered_id.push(0x01);
+            }
+            assert_eq!(
+                open_record(&kms, &kek, &tampered_id, &env, plaintext.len()).unwrap_err(),
+                EnvelopeError::AuthenticationFailed
+            );
+        }
     }
 }

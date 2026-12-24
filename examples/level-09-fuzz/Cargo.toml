@@ -1,0 +1,20 @@
+[package]
+name = "level-09-fuzz"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+arbitrary = { version = "1.5", features = ["derive"] }
+level-09-crypto-pqc = { path = "../level-09-crypto-pqc", features = ["test-vectors"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+token-primitives = { path = "../token-primitives" }
+
+[dev-dependencies]
+rl-alloc-counter = { path = "../rl-alloc-counter" }
+
+[lints]
+workspace = true
