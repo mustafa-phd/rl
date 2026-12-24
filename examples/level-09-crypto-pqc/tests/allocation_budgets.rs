@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use level_09_crypto_pqc::aead::{KekHandle, KekProvider, SecretKey, open_record, seal_record};
+use level_09_crypto_pqc::aead::{
+    AES_GCM_TAG_LEN, KekHandle, KekProvider, PeerRole, SecretKey,
+    derive_directional_channels_with_limit, open_record, seal_record,
+};
 use level_09_crypto_pqc::binary_vm::{
     CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP,
     OP_JNZ, OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, VerifiedProgram, VmError,
@@ -326,6 +329,52 @@ fn assert_envelope_aad_zero_allocs() {
     }
 }
 
+fn assert_aead_in_place_zero_allocs() {
+    let master = [0x42u8; 32];
+    let (mut sealer, _init_opener) =
+        derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Initiator, 32)
+            .expect("directional initiator channels must derive");
+    let (_resp_sealer, mut opener) =
+        derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Responder, 32)
+            .expect("directional responder channels must derive");
+
+    let plaintext = b"zero-alloc-aead-in-place-hot-path-payload";
+    let aad = b"v1|flags=0x01|stream=7";
+    let mut buf = Vec::with_capacity(plaintext.len() + AES_GCM_TAG_LEN);
+
+    for expected_seq in 0..32u64 {
+        buf.clear();
+        buf.extend_from_slice(plaintext);
+
+        let (seal_res, seal_delta) = measure_allocs(|| sealer.seal_in_place(aad, &mut buf));
+        let (seq, step) = seal_res.expect("seal_in_place must succeed within max_messages");
+        assert_eq!(seq, expected_seq);
+        assert_eq!(
+            seal_delta,
+            AllocDelta::ZERO,
+            "AeadSealer::seal_in_place must perform zero heap allocations: {seal_delta:?}"
+        );
+
+        let (open_res, open_delta) = measure_allocs(|| opener.open_in_place(seq, aad, &mut buf));
+        open_res.expect("open_in_place must authenticate and decrypt");
+        assert_eq!(buf.as_slice(), plaintext);
+        assert_eq!(
+            open_delta,
+            AllocDelta::ZERO,
+            "AeadOpener::open_in_place must perform zero heap allocations: {open_delta:?}"
+        );
+
+        if expected_seq + 1 == 32 {
+            assert!(step.is_rekey_needed());
+            let _locked = step
+                .into_rekey_needed()
+                .expect("must transition to RekeyNeeded");
+            break;
+        }
+        sealer = step.into_active().expect("must remain Active before limit");
+    }
+}
+
 /// Runs all level-09-crypto-pqc allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -333,5 +382,6 @@ fn framing_allocation_budgets() {
     assert_quic_varint_zero_allocs();
     assert_frame_decoder_zero_allocs();
     assert_binary_vm_zero_allocs();
+    assert_aead_in_place_zero_allocs();
     assert_envelope_aad_zero_allocs();
 }

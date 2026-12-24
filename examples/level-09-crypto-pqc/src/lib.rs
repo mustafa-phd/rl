@@ -25,41 +25,54 @@
 //!   و`PKCE S256`، و`HMAC-SHA256` و`Base64url`) ويضيف فوقها التحقق الصارم من `JWS HS256` (رفض `alg: none` وتثبيت `kid`).
 //!
 //! ```
-//! use level_09_crypto_pqc::{aead, framing, pqc};
+//! use level_09_crypto_pqc::{
+//!     HybridKeyBinding, MlKem768Ciphertext, aead, derive_hybrid_session_key_with_roles, framing, pqc,
+//! };
 //!
-//! // 1) تغليف مفتاح كمي بـ ML-KEM-768 واشتقاق مفتاح جلسة هجين مربوط بـ SuiteId والنص المغلّف
+//! // 1) تغليف مفتاح كمي بـ ML-KEM-768 واشتقاق مفتاح جلسة هجين مربوط بـ HybridKeyBinding والأدوار
 //! let (pqc_ss, kem_ct) = pqc::ml_kem_768_roundtrip().unwrap();
 //! let classical_ss = [0x11u8; 32];
-//! let session_key = pqc::derive_hybrid_session_key(
-//!     pqc::SuiteId::X25519MlKem768,
+//! let init_pk = [0xA1u8; 32];
+//! let resp_pk = [0xB2u8; 32];
+//! let session_key = derive_hybrid_session_key_with_roles(
 //!     &classical_ss,
 //!     pqc_ss.as_bytes(),
-//!     &kem_ct,
 //!     b"X25519-MLKEM768-v1",
-//!     b"session-key",
+//!     HybridKeyBinding::X25519MlKem768 {
+//!         initiator_public: &init_pk,
+//!         responder_public: &resp_pk,
+//!         kem_ciphertext: MlKem768Ciphertext::try_from_bytes(&kem_ct).unwrap(),
+//!         transcript_context: b"session-key",
+//!     },
 //! )
 //! .unwrap();
 //!
 //! // 2) اشتقاق قنوات اتجاهية مستقلة (AeadSealer و AeadOpener) عبر HKDF-SHA256 لكل طرف
 //! let responder_key = aead::SecretKey::new(*session_key.as_bytes());
-//! let (mut init_sealer, _init_opener) =
+//! let (init_sealer, _init_opener) =
 //!     aead::derive_directional_channels(session_key, aead::PeerRole::Initiator).unwrap();
 //! let (_resp_sealer, mut resp_opener) =
 //!     aead::derive_directional_channels(responder_key, aead::PeerRole::Responder).unwrap();
-//! let (ct, seq) = init_sealer.seal(b"hdr-v1", b"hello pqc").unwrap();
-//! let wire = framing::encode_frame(1, 0x01, &ct).unwrap();
+//! let mut buf = Vec::with_capacity(64);
+//! buf.extend_from_slice(b"hello pqc");
+//! let (seq, _step) = init_sealer.seal_in_place(b"hdr-v1", &mut buf).unwrap();
+//! let wire = framing::encode_frame(1, 0x01, &buf).unwrap();
 //! let (frame, rest) = framing::parse_frame(&wire).unwrap();
 //! assert!(rest.is_empty());
-//! let pt = resp_opener.open(seq, b"hdr-v1", frame.payload).unwrap();
-//! assert_eq!(pt.as_slice(), b"hello pqc");
+//! buf.clear();
+//! buf.extend_from_slice(frame.payload);
+//! resp_opener.open_in_place(seq, b"hdr-v1", &mut buf).unwrap();
+//! assert_eq!(buf.as_slice(), b"hello pqc");
 //! ```
 
 pub mod aead;
 pub mod binary_vm;
 pub mod framing;
+mod hkdf;
 pub mod pqc;
 pub mod tokens;
 
+pub use aead::SealerStep;
 pub use pqc::{
     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, SecP256r1PublicKey,
     derive_hybrid_session_key_with_roles,
