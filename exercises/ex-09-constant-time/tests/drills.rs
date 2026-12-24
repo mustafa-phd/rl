@@ -6,14 +6,43 @@ const DRILL01_DRIVER: &str = r#"
 extern crate drill;
 use drill::seal_two_records;
 
+fn expected_nonce(static_iv: [u8; 12], seq: u64) -> [u8; 12] {
+    let mut nonce = static_iv;
+    for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+        *dst ^= src;
+    }
+    nonce
+}
+
+fn expected_sealed(static_iv: [u8; 12], seq: u64, plaintext: &[u8]) -> Vec<u8> {
+    let nonce = expected_nonce(static_iv, seq);
+    let mut out = Vec::with_capacity(12 + plaintext.len());
+    out.extend_from_slice(&nonce);
+    for (i, &b) in plaintext.iter().enumerate() {
+        out.push(b ^ nonce[i % 12]);
+    }
+    out
+}
+
 fn main() {
-    let (c1, c2) = seal_two_records([0x24; 12], b"record-1", b"record-2");
+    let iv1 = [0x24; 12];
+    let (c1, c2) = seal_two_records(iv1, b"record-1", b"record-2");
     assert_eq!(c1.len(), 12 + b"record-1".len());
     assert_eq!(c2.len(), 12 + b"record-2".len());
+    assert_eq!(&c1[..12], &expected_nonce(iv1, 0), "يجب أن يطابق Nonce الأول static_iv ^ 0");
+    assert_eq!(&c2[..12], &expected_nonce(iv1, 1), "يجب أن يطابق Nonce الثاني static_iv ^ 1");
     assert_ne!(&c1[..12], &c2[..12], "يجب أن يختلف Nonce لكل رسالة");
+    assert_eq!(c1, expected_sealed(iv1, 0, b"record-1"));
+    assert_eq!(c2, expected_sealed(iv1, 1, b"record-2"));
 
-    let (s1, s2) = seal_two_records([0x99; 12], b"same-msg", b"same-msg");
+    let iv2 = [0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB];
+    let msg = b"same-msg-over-12-bytes";
+    let (s1, s2) = seal_two_records(iv2, msg, msg);
+    assert_eq!(&s1[..12], &expected_nonce(iv2, 0));
+    assert_eq!(&s2[..12], &expected_nonce(iv2, 1));
     assert_ne!(&s1[..12], &s2[..12]);
+    assert_eq!(s1, expected_sealed(iv2, 0, msg));
+    assert_eq!(s2, expected_sealed(iv2, 1, msg));
     assert_ne!(s1, s2);
 }
 "#;
