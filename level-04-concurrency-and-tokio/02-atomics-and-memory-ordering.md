@@ -46,6 +46,7 @@ fn main() {
 
 ### خطأ قريب (Near-Miss)
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -171,6 +172,7 @@ fn main() {
 
 ### خطأ قريب في حلقة CAS (Near-Miss)
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 use std::sync::atomic::{AtomicUsize, Ordering};
 

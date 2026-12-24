@@ -259,27 +259,25 @@ fn main() {
 
 ## نظرة مركّزة على القيود عالية الرتبة (`HRTBs`: `for<'a>`)
 
-تخيّل دالة تنشئ `String` محليًا بداخلها وتريد تمرير مرجع له إلى إغلاق `f` يُمرَّر كمعامل:
-- لو كتبت `fn apply<'a, F: Fn(&'a str) -> &'a str>(f: F)` **سيفشل الكود**؛ لأن المستدعي هو من يختار `'a` قبل دخول `apply`، فلا يمكن لـ `'a` أن تساوي عمر متغير محلي يُنشأ داخل `apply`.
-- الحل هو **Higher-Ranked Trait Bound (`for<'a>`)**: تعني «الإغلاق `f` يجب أن يعمل **لكل** مدة صلاحية `'a` تختارها الدالة `apply` بنفسها» (التكميم الكلي ∀):
+تخيّل دالة تنشئ `String` محليًا بداخلها وتريد تمرير مرجع له إلى دالة تحويل `transform` تُمرَّر كمعامل:
+- لو رُبطت `'a` برأس الدالة (`fn apply<'a>(...)`) فالمستدعي هو من يختار `'a` قبل دخول الدالة، فلا يمكن لـ `'a` أن تساوي عمر متغير محلي يُنشأ داخلها.
+- الحل هو التكميم الكلي على الأعمار **`for<'a>`** (تُقرأ «لكل مدة صلاحية `'a` تختارها الدالة المناداة بنفسها»)، ونكتفي هنا بالنموذج الذهني البسيط عبر **مؤشّر دالة** `for<'a> fn(&'a str) -> &'a str`:
 
 ```rust
-// for<'a> تعني: f يعمل مع أي مدة صلاحية 'a تختارها run_on_local داخليًا
-fn run_on_local<F>(f: F) -> usize
-where
-    F: for<'a> Fn(&'a str) -> &'a str,
-{
+// for<'a> تعني: transform تعمل مع أي مدة صلاحية 'a تختارها apply_to_local داخليًا
+fn apply_to_local(transform: for<'a> fn(&'a str) -> &'a str) -> usize {
     let local = String::from("  principal-rust  ");
-    f(&local).len()
+    transform(&local).len()
 }
 
 fn main() {
-    let trimmed_len = run_on_local(|s| s.trim());
+    let trimmed_len = apply_to_local(str::trim);
+    assert_eq!(trimmed_len, 14);
     println!("trimmed_len={trimmed_len}");
 }
 ```
 
-- ملاحظة: `Fn(&str) -> &str` داخل القيود تُختصَر تلقائيًا (Elision) إلى `for<'a> Fn(&'a str) -> &'a str`، لكن فهم الصيغة الصريحة `for<'a>` أساسي عند التعامل مع سمات مخصّصة (`for<'de> Deserialize<'de>`).
+- ملاحظة: `fn(&str) -> &str` تُختصَر تلقائيًا (Elision) إلى `for<'a> fn(&'a str) -> &'a str`؛ وللمثال القياسي الكامل مع الإغلاقات المعمّمة (`where F: for<'a> Fn(&'a str) -> &'a str`) والخطأ القريب `E0597` راجع [الدرس 2.4: المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md)، كما تبرز الصيغة الصريحة مع السمات المخصّصة مثل `for<'de> Deserialize<'de>`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

@@ -364,6 +364,7 @@ fn main() {
 - **أخطاء الترجمة الشائعة:** يواجه مطورو الطبقات نوعين متكررين من رفض المترجم: التقاط `&mut self` داخل `BoxFuture` يشترط `'static` في `Service::call`، أو تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`.
 - **توقّع الخطأ الأول:** انظر إلى التقاط `self` (الذي هو `&mut Self` بعمر استدعاء `call` فقط) داخل `Box::pin(async move { ... })` — أي قيد عمر سينكسر وقت الترجمة؟
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 use std::{future::Future, pin::Pin};
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;

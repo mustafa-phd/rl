@@ -110,6 +110,7 @@ fn main() {
 
 ### خطأ قريب (Near-Miss): بقاء `#[expect]` قديمة بعد إصلاح الكود
 
+<!-- verify: uncoded-compile-fail -->
 ```rust
 // ❌ تفعيل deny على التوقعات غير المتحقّقة يفضح سمات #[expect] القديمة فورًا
 #![deny(unfulfilled_lint_expectations)]
