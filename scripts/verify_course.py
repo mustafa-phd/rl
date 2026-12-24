@@ -43,6 +43,26 @@ import unicodedata
 import urllib.parse
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+_SCRIPTS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _verifier_parsers import (  # noqa: E402
+    CargoWorkspaceResolver,
+    FeatureActivation,
+    YamlParseError,
+    collect_all_declared_dep_extra_features,
+    expand_feature_activations,
+    extract_markdown_http_link_urls,
+    is_rust_fence_info,
+    iter_rust_generic_struct_decls,
+    iter_rust_impl_for_generic_struct,
+    parse_fence_info_tokens,
+    parse_rust_type_param_bounds,
+    parse_yaml_workflow,
+    split_rust_top_level_commas,
+)
+
 
 SKIP_COMMENT_PREFIXES = (
     "// [خارجي:",
@@ -370,7 +390,7 @@ class CodeBlock:
 
     @property
     def info_tokens(self) -> List[str]:
-        return [tok.strip().lower() for tok in re.split(r"[,\s]+", self.info) if tok.strip()]
+        return parse_fence_info_tokens(self.info)
 
 
 @dataclasses.dataclass
@@ -1181,11 +1201,10 @@ def _verify_typestate_code(
     zst_structs = set(ZST_STRUCT_DECL_RE.findall(code))
     has_generic_typestate_struct = False
 
-    # 1. Generic typestate structs with PhantomData<...>
-    for m in GENERIC_STRUCT_DECL_RE.finditer(code):
-        struct_name = m.group(1)
-        raw_params = m.group(2)
-        body_start = m.end() - 1
+    # 1. Generic typestate structs with PhantomData<...> (balanced generics + optional `where` clauses)
+    for decl in iter_rust_generic_struct_decls(code):
+        struct_name = decl.name
+        body_start = decl.body_open_brace
         body_end = _extract_brace_span(code, body_start)
         struct_body = code[body_start + 1 : body_end - 1]
 
@@ -1193,28 +1212,9 @@ def _verify_typestate_code(
         if not phantom_inners:
             continue
 
-        type_params: Dict[str, Optional[str]] = {}
-        all_param_names: Set[str] = set()
-        for raw_param in raw_params.split(","):
-            tok = raw_param.strip()
-            if not tok:
-                continue
-            if tok.startswith("'"):
-                all_param_names.add(tok.split(":", 1)[0].strip())
-                continue
-            if tok.startswith("const "):
-                const_name = tok[len("const ") :].split(":", 1)[0].strip()
-                all_param_names.add(const_name)
-                continue
-            if ":" in tok:
-                pname, pbound = tok.split(":", 1)
-                pname = pname.strip()
-                pbound = pbound.strip() or None
-            else:
-                pname, pbound = tok, None
-            type_params[pname] = pbound
-            all_param_names.add(pname)
-
+        type_params, all_param_names = parse_rust_type_param_bounds(
+            decl.raw_params, decl.raw_where
+        )
         if not type_params:
             continue
 
@@ -1228,11 +1228,8 @@ def _verify_typestate_code(
 
         # Detect whether this generic struct is a typestate machine
         has_concrete_state_impl = False
-        impl_re = re.compile(
-            rf"\bimpl(?:\s*<[^>]*>)?\s+{re.escape(struct_name)}\s*<([^>]+)>\s*\{{"
-        )
-        for im in impl_re.finditer(code):
-            impl_args = [arg.strip() for arg in im.group(1).split(",")]
+        for raw_impl_args in iter_rust_impl_for_generic_struct(code, struct_name):
+            impl_args = [arg.strip() for arg in split_rust_top_level_commas(raw_impl_args)]
             for arg in impl_args:
                 if arg.startswith("'"):
                     continue
@@ -1266,7 +1263,7 @@ def _verify_typestate_code(
 
         has_generic_typestate_struct = True
 
-        enclosing_mod = _enclosing_non_sealed_mod(m.start(), mod_spans)
+        enclosing_mod = _enclosing_non_sealed_mod(decl.start, mod_spans)
         if require_inline_mod and enclosing_mod is None:
             errors.append(
                 f"{loc}: typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary "
@@ -2600,17 +2597,29 @@ MARKDOWN_HTTP_LINK_URL_RE = re.compile(r"\[[^\]]+\]\((https?://[^)\s]+)\)")
 
 
 def normalize_source_url(url: str) -> str:
-    """Normalize a source URL: lowercase scheme & host, strip `#fragment`, trim trailing path slashes."""
+    """Normalize a source URL: lowercase scheme & host, strip trailing FQDN dots, `#fragment`, and trailing path slashes."""
     parsed = urllib.parse.urlsplit(url.strip())
     scheme = parsed.scheme.lower()
-    netloc = parsed.netloc.lower()
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if hostname:
+        host_part = f"[{hostname}]" if ":" in hostname else hostname
+        userinfo = ""
+        if parsed.username is not None:
+            userinfo = parsed.username
+            if parsed.password is not None:
+                userinfo += f":{parsed.password}"
+            userinfo += "@"
+        port_part = f":{parsed.port}" if parsed.port is not None else ""
+        netloc = f"{userinfo}{host_part}{port_part}"
+    else:
+        netloc = parsed.netloc.lower()
     path = parsed.path.rstrip("/")
     return urllib.parse.urlunsplit((scheme, netloc, path, parsed.query, ""))
 
 
 def _untrusted_mirror_domain(url: str) -> Optional[str]:
     """Return the matched untrusted mirror domain if `url` references a disallowed mirror, else None."""
-    host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower()
+    host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower().rstrip(".")
     for domain in UNTRUSTED_MIRROR_DOMAINS:
         if host == domain or host.endswith(f".{domain}"):
             return domain
@@ -2650,9 +2659,8 @@ def verify_bibliography_parity(
             for line_no, line in strip_fenced_blocks_for_links(text):
                 if "**المصادر:**" not in line:
                     continue
-                sources_segment = line.split("**المصادر:**", 1)[1].split("|", 1)[0]
-                for match in MARKDOWN_HTTP_LINK_URL_RE.finditer(sources_segment):
-                    raw_url = match.group(1)
+                sources_segment = line.split("**المصادر:**", 1)[1]
+                for raw_url in extract_markdown_http_link_urls(sources_segment):
                     mirror = _untrusted_mirror_domain(raw_url)
                     if mirror is not None:
                         errors.append(
@@ -4272,7 +4280,26 @@ def _has_preceding_safety_comment(
                 return True
             pos = max(cur_line_start, cspan.start)
             continue
-        # Hit Code or Literal before `unsafe` on the same line; fall through to check preceding lines.
+        # Hit Code or Literal before `unsafe` on the same line.
+        # Only allow falling through to preceding lines for a clean expression-opening
+        # prefix (e.g. `let x =`, `return`, `Ok(`, `assert_eq!(`) with no literals,
+        # prior statements (`;`), closed blocks (`}`), or earlier `unsafe` on the same line.
+        if _slice_has_literal_outside_attrs(cur_line_start, pos):
+            return False
+        prefix_code = lex.masked_code[cur_line_start:pos].strip()
+        if prefix_code:
+            if ";" in prefix_code or "}" in prefix_code or re.search(r"\bunsafe\b", prefix_code):
+                return False
+            is_clean_opening = (
+                prefix_code.endswith(("(", "[", "{", "|", "=>"))
+                or (
+                    prefix_code.endswith("=")
+                    and not prefix_code.endswith(("==", "!=", "<=", ">="))
+                )
+                or bool(re.search(r"\b(?:return|else)\s*$", prefix_code))
+            )
+            if not is_clean_opening:
+                return False
         break
 
     # 2) Contiguous preceding lines: allow only authentic comments, `#[...]` attributes,
@@ -4293,6 +4320,16 @@ def _has_preceding_safety_comment(
                 and masked_s.endswith("=")
                 and not masked_s.endswith(("==", "!=", "<=", ">="))
             ):
+                # Check authentic comments on this assignment line itself before advancing upward
+                # (e.g. `let val = // SAFETY: ...` or `let val = /* SAFETY: ... */`).
+                c_idx = bisect.bisect_right(comment_ends, line_start)
+                while c_idx < len(auth_comments):
+                    cspan = auth_comments[c_idx]
+                    if cspan.start >= line_end:
+                        break
+                    if _SAFETY_WORD_RE.search(cspan.text):
+                        return True
+                    c_idx += 1
                 idx -= 1
                 continue
             return False
@@ -6317,7 +6354,8 @@ def _collect_exercise_public_types(
                 rel_src = rs_file.as_posix()
         else:
             rel_src = rs_file.as_posix()
-        for match in _PROSE_DRIFT_PUB_TYPE_RE.finditer(source):
+        masked_source = _scan_rust2024_source(source).masked_code
+        for match in _PROSE_DRIFT_PUB_TYPE_RE.finditer(masked_source):
             type_name = match.group(1)
             if type_name in exempt or type_name.endswith("Error"):
                 continue
@@ -7860,6 +7898,8 @@ def _cargo_command_matches_miri_test(
     ):
         return False
     sub_args = cargo_args[subcmd_idx + 2 :]
+    if "--no-run" in sub_args or "--doc" in sub_args:
+        return False
     if not (
         _cargo_args_has_option_value(sub_args, ("--manifest-path",), "examples/Cargo.toml")
         and _cargo_args_has_option_value(sub_args, ("-p", "--package"), pkg_name)
@@ -7988,258 +8028,98 @@ def _strip_yaml_comment(raw: str) -> str:
 
 def _extract_yaml_on_triggers(workflow_text: str) -> Set[str]:
     """Structurally extract trigger event names from a GitHub Actions workflow `on:` section."""
-    lines = workflow_text.splitlines()
+    doc = parse_yaml_workflow(workflow_text)
+    if "on" not in doc:
+        return set()
+    on_val = doc["on"]
     triggers: Set[str] = set()
-    i = 0
-    while i < len(lines):
-        raw_line = lines[i]
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            i += 1
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        if indent == 0:
-            m = re.match(r"""^(?:"on"|'on'|on)\s*:(.*)$""", stripped)
-            if m is not None:
-                rest = _strip_yaml_comment(m.group(1)).strip()
-                if rest:
-                    if rest.startswith("[") and rest.endswith("]"):
-                        for item in rest[1:-1].split(","):
-                            tok = item.strip().strip("'\"")
-                            if tok:
-                                triggers.add(tok)
-                    else:
-                        tok = rest.strip("'\"")
-                        if tok:
-                            triggers.add(tok)
-                    return triggers
-                # Block mapping or block sequence under `on:`
-                i += 1
-                child_indent: Optional[int] = None
-                while i < len(lines):
-                    sub_raw = lines[i]
-                    sub_stripped = sub_raw.strip()
-                    if not sub_stripped or sub_stripped.startswith("#"):
-                        i += 1
-                        continue
-                    sub_indent = len(sub_raw) - len(sub_raw.lstrip(" "))
-                    if sub_indent == 0:
-                        break
-                    if child_indent is None:
-                        child_indent = sub_indent
-                    if sub_indent == child_indent:
-                        seq_m = re.match(r"^-\s+(.+)$", sub_stripped)
-                        if seq_m is not None:
-                            tok = _strip_yaml_comment(seq_m.group(1)).strip().strip("'\"")
-                            if tok:
-                                triggers.add(tok)
-                        else:
-                            key_m = re.match(r"""^['"]?([A-Za-z0-9_-]+)['"]?\s*:""", sub_stripped)
-                            if key_m is not None:
-                                triggers.add(key_m.group(1))
-                    i += 1
-                return triggers
-        i += 1
+    if isinstance(on_val, str):
+        tok = on_val.strip()
+        if tok:
+            triggers.add(tok)
+    elif isinstance(on_val, list):
+        for item in on_val:
+            if not isinstance(item, str) or not item.strip():
+                raise YamlParseError(f"unsupported non-string trigger item in `on:` sequence: {item!r}")
+            triggers.add(item.strip())
+    elif isinstance(on_val, dict):
+        for key in on_val.keys():
+            if not isinstance(key, str) or not key.strip():
+                raise YamlParseError(f"invalid trigger key in `on:` mapping: {key!r}")
+            triggers.add(key.strip())
+    elif on_val is not None:
+        raise YamlParseError(f"unsupported `on:` value type: {type(on_val).__name__}")
     return triggers
+
+
+def _normalize_yaml_permissions(raw_perms: object) -> Dict[str, str]:
+    """Normalize a parsed YAML `permissions:` node into a `{scope: level}` dict."""
+    if raw_perms is None:
+        return {}
+    if isinstance(raw_perms, str):
+        val = raw_perms.strip()
+        return {"__scalar__": val} if val else {}
+    if isinstance(raw_perms, dict):
+        perms: Dict[str, str] = {}
+        for k, v in raw_perms.items():
+            if v is None:
+                continue
+            if not isinstance(v, str):
+                raise YamlParseError(f"invalid permission value for {k!r}: {v!r}")
+            perms[str(k).strip()] = v.strip()
+        return perms
+    raise YamlParseError(f"unsupported `permissions:` value type: {type(raw_perms).__name__}")
 
 
 def _extract_yaml_jobs_metadata(
     workflow_text: str,
 ) -> Dict[str, Dict[str, object]]:
     """Extract per-job `if` expression, `permissions` mapping, and step `run` scripts from a workflow."""
-    lines = workflow_text.splitlines()
+    doc = parse_yaml_workflow(workflow_text)
+    workflow_perms = (
+        _normalize_yaml_permissions(doc["permissions"]) if "permissions" in doc else {}
+    )
+    raw_jobs = doc.get("jobs")
+    if raw_jobs is None:
+        return {}
+    if not isinstance(raw_jobs, dict):
+        raise YamlParseError("workflow `jobs:` must be a YAML mapping")
+
     jobs: Dict[str, Dict[str, object]] = {}
-    workflow_perms: Dict[str, str] = {}
-    in_jobs = False
-    jobs_indent = 0
-    job_key_indent: Optional[int] = None
-    current_job: Optional[str] = None
-    job_prop_indent: Optional[int] = None
+    for job_name, job_cfg in raw_jobs.items():
+        if not isinstance(job_cfg, dict):
+            raise YamlParseError(f"job {job_name!r} definition must be a YAML mapping")
+        raw_if = job_cfg.get("if", "")
+        if raw_if is None:
+            if_expr = ""
+        elif isinstance(raw_if, str):
+            if_expr = raw_if.strip()
+        else:
+            raise YamlParseError(f"job {job_name!r} `if:` must be a scalar expression")
 
-    i = 0
-    n = len(lines)
-    while i < n:
-        raw_line = lines[i]
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            i += 1
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        if indent == 0:
-            if re.match(r"^jobs\s*:", stripped):
-                in_jobs = True
-                jobs_indent = indent
-                job_key_indent = None
-                current_job = None
-                job_prop_indent = None
-                i += 1
-                continue
-            top_perm_m = re.match(r"^permissions\s*:(.*)$", stripped)
-            if top_perm_m is not None:
-                in_jobs = False
-                current_job = None
-                rest = _strip_yaml_comment(top_perm_m.group(1)).strip()
-                if rest:
-                    workflow_perms = {"__scalar__": rest.strip("'\"")}
-                    i += 1
-                    continue
-                perms_map: Dict[str, str] = {}
-                i += 1
-                while i < n:
-                    p_raw = lines[i]
-                    p_stripped = p_raw.strip()
-                    if not p_stripped or p_stripped.startswith("#"):
-                        i += 1
-                        continue
-                    p_indent = len(p_raw) - len(p_raw.lstrip(" "))
-                    if p_indent <= indent:
-                        break
-                    kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", p_stripped)
-                    if kv is not None:
-                        perms_map[kv.group(1)] = (
-                            _strip_yaml_comment(kv.group(2)).strip().strip("'\"")
-                        )
-                    i += 1
-                workflow_perms = perms_map
-                continue
-            in_jobs = False
-            current_job = None
-            i += 1
-            continue
+        if "permissions" in job_cfg:
+            job_perms = _normalize_yaml_permissions(job_cfg["permissions"])
+        else:
+            job_perms = dict(workflow_perms)
 
-        if not in_jobs or indent <= jobs_indent:
-            i += 1
-            continue
+        run_scripts: List[str] = []
+        raw_steps = job_cfg.get("steps")
+        if raw_steps is not None:
+            if not isinstance(raw_steps, list):
+                raise YamlParseError(f"job {job_name!r} `steps:` must be a YAML sequence")
+            for step in raw_steps:
+                if not isinstance(step, dict):
+                    raise YamlParseError(f"step in job {job_name!r} must be a YAML mapping")
+                if "run" in step and step["run"] is not None:
+                    if not isinstance(step["run"], str):
+                        raise YamlParseError(f"step `run:` in job {job_name!r} must be a string")
+                    run_scripts.append(step["run"])
 
-        if job_key_indent is None:
-            job_key_indent = indent
-
-        if indent == job_key_indent:
-            jm = re.match(r"^([A-Za-z0-9_-]+)\s*:", stripped)
-            if jm is not None:
-                current_job = jm.group(1)
-                jobs[current_job] = {
-                    "if": "",
-                    "permissions": None,
-                    "run_scripts": [],
-                }
-                job_prop_indent = None
-            i += 1
-            continue
-
-        if current_job is None:
-            i += 1
-            continue
-
-        if job_prop_indent is None:
-            job_prop_indent = indent
-
-        if indent == job_prop_indent:
-            if_m = re.match(r"^if\s*:(.*)$", stripped)
-            if if_m is not None:
-                rest = _strip_yaml_comment(if_m.group(1)).strip()
-                if rest in (">", ">-", ">+", "|", "|-", "|+"):
-                    block_parts: List[str] = []
-                    i += 1
-                    while i < n:
-                        b_raw = lines[i]
-                        b_stripped = b_raw.strip()
-                        if not b_stripped:
-                            i += 1
-                            continue
-                        b_indent = len(b_raw) - len(b_raw.lstrip(" "))
-                        if b_indent <= indent:
-                            break
-                        block_parts.append(b_stripped)
-                        i += 1
-                    jobs[current_job]["if"] = " ".join(block_parts)
-                    continue
-                jobs[current_job]["if"] = rest.strip("'\"")
-                i += 1
-                continue
-
-            perm_m = re.match(r"^permissions\s*:(.*)$", stripped)
-            if perm_m is not None:
-                rest = _strip_yaml_comment(perm_m.group(1)).strip()
-                perms: Dict[str, str] = {}
-                if rest:
-                    perms["__scalar__"] = rest.strip("'\"")
-                    jobs[current_job]["permissions"] = perms
-                    i += 1
-                    continue
-                i += 1
-                while i < n:
-                    p_raw = lines[i]
-                    p_stripped = p_raw.strip()
-                    if not p_stripped or p_stripped.startswith("#"):
-                        i += 1
-                        continue
-                    p_indent = len(p_raw) - len(p_raw.lstrip(" "))
-                    if p_indent <= indent:
-                        break
-                    kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", p_stripped)
-                    if kv is not None:
-                        perms[kv.group(1)] = _strip_yaml_comment(kv.group(2)).strip().strip("'\"")
-                    i += 1
-                jobs[current_job]["permissions"] = perms
-                continue
-
-            if re.match(r"^steps\s*:\s*$", stripped):
-                steps_indent = indent
-                run_scripts = jobs[current_job]["run_scripts"]
-                assert isinstance(run_scripts, list)
-                i += 1
-                while i < n:
-                    sln = lines[i]
-                    s_stripped = sln.strip()
-                    if not s_stripped or s_stripped.startswith("#"):
-                        i += 1
-                        continue
-                    s_indent = len(sln) - len(sln.lstrip(" "))
-                    if s_indent <= steps_indent and not s_stripped.startswith("-"):
-                        break
-                    if s_stripped.startswith("-") and s_indent >= steps_indent:
-                        step_dash_indent = s_indent
-                        after_dash = s_stripped[1:]
-                        dash_ws = len(after_dash) - len(after_dash.lstrip(" "))
-                        first_key_indent = step_dash_indent + 1 + max(dash_ws, 1)
-                        first_content = after_dash.strip()
-                        step_run: Optional[str] = None
-                        i += 1
-                        if first_content:
-                            m_run = re.match(r"^run\s*:\s*(.*)$", first_content)
-                            if m_run:
-                                step_run, i = _parse_yaml_run_scalar(
-                                    m_run.group(1), lines, i, first_key_indent
-                                )
-                        while i < n:
-                            kln = lines[i]
-                            k_stripped = kln.strip()
-                            if not k_stripped or k_stripped.startswith("#"):
-                                i += 1
-                                continue
-                            k_indent = len(kln) - len(kln.lstrip(" "))
-                            if k_indent <= step_dash_indent:
-                                break
-                            m_run = re.match(r"^run\s*:\s*(.*)$", k_stripped)
-                            if m_run:
-                                step_run, i = _parse_yaml_run_scalar(
-                                    m_run.group(1), lines, i + 1, k_indent
-                                )
-                            else:
-                                i += 1
-                        if step_run is not None:
-                            run_scripts.append(step_run)
-                        continue
-                    i += 1
-                continue
-
-        i += 1
-
-    for meta in jobs.values():
-        if meta["permissions"] is None:
-            meta["permissions"] = dict(workflow_perms)
-
+        jobs[str(job_name)] = {
+            "if": if_expr,
+            "permissions": job_perms,
+            "run_scripts": run_scripts,
+        }
     return jobs
 
 
@@ -8250,9 +8130,9 @@ def verify_workflow_policy(
     """Enforce GitHub Actions workflow policy invariants:
     1. `.github/workflows/verify-lessons.yml` stays `workflow_dispatch`-only (no `pull_request`,
        `push`, `pull_request_target`, `merge_group`, or `schedule` triggers).
-    2. `.github/workflows/instant-merge.yml` exists, triggers on `pull_request`, guards against
-       draft PRs and external forks, grants `contents: write` + `pull-requests: write`, and
-       invokes `gh pr merge` with `--match-head-commit`.
+    2. `.github/workflows/instant-merge.yml` exists, triggers on `pull_request`, and has at
+       least one job that itself holds `contents: write` + `pull-requests: write`, guards against
+       draft PRs and external forks, and invokes `gh pr merge` with `--match-head-commit`.
     """
     workflows_dir = repo_root / ".github" / "workflows"
     if not workflows_dir.is_dir():
@@ -8266,22 +8146,29 @@ def verify_workflow_policy(
         )
     else:
         verify_text = verify_path.read_text(encoding="utf-8")
-        triggers = _extract_yaml_on_triggers(verify_text)
-        if not triggers:
+        try:
+            triggers = _extract_yaml_on_triggers(verify_text)
+        except YamlParseError as exc:
             errors.append(
-                f"{verify_rel}: workflow-policy lint: missing or unreadable `on:` trigger block"
+                f"{verify_rel}: workflow-policy lint: failed to parse YAML workflow ({exc})"
             )
-        else:
-            if "workflow_dispatch" not in triggers:
+            triggers = None
+        if triggers is not None:
+            if not triggers:
                 errors.append(
-                    f"{verify_rel}: workflow-policy lint: workflow must declare `workflow_dispatch`"
+                    f"{verify_rel}: workflow-policy lint: missing or unreadable `on:` trigger block"
                 )
-            disallowed = sorted(triggers - {"workflow_dispatch"})
-            if disallowed:
-                errors.append(
-                    f"{verify_rel}: workflow-policy lint: workflow must be `workflow_dispatch`-only, "
-                    f"but also declares trigger(s): {', '.join(disallowed)}"
-                )
+            else:
+                if "workflow_dispatch" not in triggers:
+                    errors.append(
+                        f"{verify_rel}: workflow-policy lint: workflow must declare `workflow_dispatch`"
+                    )
+                disallowed = sorted(triggers - {"workflow_dispatch"})
+                if disallowed:
+                    errors.append(
+                        f"{verify_rel}: workflow-policy lint: workflow must be `workflow_dispatch`-only, "
+                        f"but also declares trigger(s): {', '.join(disallowed)}"
+                    )
 
     merge_path = workflows_dir / "instant-merge.yml"
     merge_rel = ".github/workflows/instant-merge.yml"
@@ -8292,7 +8179,15 @@ def verify_workflow_policy(
         return
 
     merge_text = merge_path.read_text(encoding="utf-8")
-    merge_triggers = _extract_yaml_on_triggers(merge_text)
+    try:
+        merge_triggers = _extract_yaml_on_triggers(merge_text)
+        jobs_meta = _extract_yaml_jobs_metadata(merge_text)
+    except YamlParseError as exc:
+        errors.append(
+            f"{merge_rel}: workflow-policy lint: failed to parse YAML workflow ({exc})"
+        )
+        return
+
     if "pull_request" not in merge_triggers:
         errors.append(
             f"{merge_rel}: workflow-policy lint: instant-merge workflow must trigger on `pull_request`"
@@ -8303,7 +8198,6 @@ def verify_workflow_policy(
             "`pull_request_target` trigger"
         )
 
-    jobs_meta = _extract_yaml_jobs_metadata(merge_text)
     if not jobs_meta:
         errors.append(
             f"{merge_rel}: workflow-policy lint: instant-merge workflow defines no jobs"
@@ -8312,6 +8206,7 @@ def verify_workflow_policy(
         has_write_perms = False
         gh_merge_cmd_count = 0
         unsafe_gh_merge_jobs: List[str] = []
+        valid_merge_jobs: List[str] = []
         for job_name, meta in jobs_meta.items():
             if_expr = str(meta.get("if", ""))
             has_guard = (
@@ -8354,6 +8249,13 @@ def verify_workflow_policy(
                 )
             if job_has_unsafe_gh_merge:
                 unsafe_gh_merge_jobs.append(job_name)
+            if (
+                job_has_merge_write_perms
+                and has_guard
+                and job_invokes_gh_merge
+                and not job_has_unsafe_gh_merge
+            ):
+                valid_merge_jobs.append(job_name)
 
         if not has_write_perms:
             errors.append(
@@ -8363,6 +8265,12 @@ def verify_workflow_policy(
         if gh_merge_cmd_count == 0 or unsafe_gh_merge_jobs:
             errors.append(
                 f"{merge_rel}: workflow-policy lint: instant-merge workflow must invoke "
+                "`gh pr merge` with `--match-head-commit`"
+            )
+        if has_write_perms and gh_merge_cmd_count > 0 and not unsafe_gh_merge_jobs and not valid_merge_jobs:
+            errors.append(
+                f"{merge_rel}: workflow-policy lint: the same job must hold `contents: write` "
+                "and `pull-requests: write`, guard against drafts and forks, and invoke "
                 "`gh pr merge` with `--match-head-commit`"
             )
 
@@ -8524,34 +8432,7 @@ def _expand_enabled_features(
     ws_spec: object = None,
 ) -> Set[str]:
     """Compute the transitive set of enabled features and `dep:<name>` tokens for a path dep."""
-    enabled: Set[str] = set()
-    default_enabled = True
-    if isinstance(ws_spec, dict) and ws_spec.get("default-features") is False:
-        default_enabled = False
-    if isinstance(spec, dict) and spec.get("default-features") is False:
-        default_enabled = False
-
-    features_table = dep_data.get("features")
-    if isinstance(features_table, dict) and default_enabled:
-        default_list = features_table.get("default")
-        if isinstance(default_list, list):
-            enabled.update(f for f in default_list if isinstance(f, str))
-
-    for src in (ws_spec, spec):
-        if isinstance(src, dict) and isinstance(src.get("features"), list):
-            enabled.update(f for f in src["features"] if isinstance(f, str))
-
-    if isinstance(features_table, dict):
-        queue = list(enabled)
-        while queue:
-            feat = queue.pop()
-            targets = features_table.get(feat)
-            if isinstance(targets, list):
-                for item in targets:
-                    if isinstance(item, str) and item not in enabled:
-                        enabled.add(item)
-                        queue.append(item)
-    return enabled
+    return expand_feature_activations(dep_data, spec, ws_spec).enabled_features
 
 
 def _crate_external_dependency_names(
@@ -8567,6 +8448,8 @@ def _crate_external_dependency_names(
     _workspace_root: Optional[pathlib.Path] = None,
     _workspace_deps: Optional[Dict[str, object]] = None,
     _workspace_member_manifests: Optional[Dict[str, pathlib.Path]] = None,
+    _resolver: Optional[CargoWorkspaceResolver] = None,
+    _feature_activation: Optional[FeatureActivation] = None,
 ) -> Set[str]:
     """Return external dependency names declared in a Cargo.toml (including transitive
     local `path` and `.workspace = true` workspace dependencies with cycle detection)."""
@@ -8583,63 +8466,49 @@ def _crate_external_dependency_names(
     except (tomllib.TOMLDecodeError, OSError):
         return set()
 
-    ws_root = _workspace_root
-    ws_deps = _workspace_deps
-    ws_members = _workspace_member_manifests
-    if ws_root is None:
-        ws_manifest = _find_workspace_manifest(resolved, repo_root)
-        if ws_manifest is not None:
-            ws_root = ws_manifest.parent
-            try:
-                ws_data = tomllib.loads(ws_manifest.read_text(encoding="utf-8"))
-            except (tomllib.TOMLDecodeError, OSError):
-                ws_data = {}
-            ws_section = ws_data.get("workspace")
-            raw_ws_deps = ws_section.get("dependencies") if isinstance(ws_section, dict) else None
-            ws_deps = raw_ws_deps if isinstance(raw_ws_deps, dict) else {}
-            ws_members = {}
-            for member in _parse_workspace_members(ws_manifest):
-                member_dir = ws_root / member
-                member_manifest = member_dir / "Cargo.toml"
-                if member_manifest.is_file():
-                    ws_members[member] = member_manifest
-                    ws_members[_crate_package_name(member_dir)] = member_manifest
-        else:
-            ws_deps = {}
-            ws_members = {}
+    resolver = _resolver if _resolver is not None else CargoWorkspaceResolver(repo_root)
+    # Always re-resolve workspace context for `resolved` so cross-workspace path dependencies
+    # (e.g. `exercises/*` -> `examples/*`) inherit from their own enclosing workspace.
+    ws_ctx = resolver.get_workspace_context(resolved)
 
-    sections: Tuple[str, ...] = (
-        ("dependencies", "dev-dependencies", "build-dependencies")
-        if include_dev
-        else ("dependencies", "build-dependencies")
+    dep_tables = resolver.iter_dep_tables(
+        data,
+        include_dev=include_dev,
+        include_cfg_targets=include_cfg_targets,
     )
 
-    dep_tables: List[dict] = []
-    for section in sections:
-        table = data.get(section)
-        if isinstance(table, dict):
-            dep_tables.append(table)
-
-    if include_cfg_targets:
-        targets = data.get("target")
-        if isinstance(targets, dict):
-            for cfg_table in targets.values():
-                if not isinstance(cfg_table, dict):
-                    continue
-                for section in sections:
-                    table = cfg_table.get(section)
-                    if isinstance(table, dict):
-                        dep_tables.append(table)
+    if _feature_activation is not None:
+        dep_extra_features = _feature_activation.dep_extra_features
+        enabled_optional_deps = _feature_activation.enabled_optional_deps
+    elif enabled_features is not None:
+        dep_extra_features = {}
+        enabled_optional_deps = set()
+        for tok in enabled_features:
+            if tok.startswith("dep:"):
+                enabled_optional_deps.add(tok[4:].strip())
+            elif "/" in tok:
+                lhs, rhs = tok.split("/", 1)
+                if lhs.endswith("?"):
+                    dep_extra_features.setdefault(lhs[:-1].strip(), set()).add(rhs.strip())
+                else:
+                    enabled_optional_deps.add(lhs.strip())
+                    dep_extra_features.setdefault(lhs.strip(), set()).add(rhs.strip())
+            else:
+                enabled_optional_deps.add(tok)
+    else:
+        dep_extra_features = collect_all_declared_dep_extra_features(data)
+        enabled_optional_deps = set()
 
     ext: Set[str] = set()
     for table in dep_tables:
         for dep_name, spec in table.items():
-            if enabled_features is not None:
+            if _feature_activation is not None or enabled_features is not None:
                 is_optional = isinstance(spec, dict) and spec.get("optional") is True
                 if (
                     is_optional
-                    and dep_name not in enabled_features
-                    and f"dep:{dep_name}" not in enabled_features
+                    and dep_name not in enabled_optional_deps
+                    and (enabled_features is None or dep_name not in enabled_features)
+                    and (enabled_features is None or f"dep:{dep_name}" not in enabled_features)
                 ):
                     continue
 
@@ -8648,44 +8517,20 @@ def _crate_external_dependency_names(
                 if isinstance(spec, dict) and isinstance(spec.get("package"), str)
                 else dep_name
             )
-            dep_manifest: Optional[pathlib.Path] = None
-            matched_ws_spec: object = None
-            is_workspace_dep = isinstance(spec, dict) and spec.get("workspace") is True
-
-            if is_workspace_dep:
-                matched_ws_spec = (ws_deps or {}).get(lookup_name)
-                if (
-                    isinstance(matched_ws_spec, dict)
-                    and isinstance(matched_ws_spec.get("path"), str)
-                    and not any(k in matched_ws_spec for k in ("version", "git", "registry"))
-                    and ws_root is not None
-                ):
-                    dep_manifest = (ws_root / matched_ws_spec["path"] / "Cargo.toml").resolve()
-                elif lookup_name in (ws_members or {}):
-                    dep_manifest = ws_members[lookup_name].resolve()  # type: ignore[index]
-                elif lookup_name in workspace_pkgs:
+            dep_manifest, matched_ws_spec = resolver.resolve_local_dep_manifest(
+                resolved, dep_name, spec, ws_ctx
+            )
+            if dep_manifest is None:
+                if lookup_name in workspace_pkgs:
                     if not walk_workspace_members:
                         continue
-                    continue
+                    if lookup_name in ws_ctx.member_manifests:
+                        dep_manifest = ws_ctx.member_manifests[lookup_name].resolve()
+                    else:
+                        continue
                 else:
                     ext.add(dep_name)
                     continue
-            elif (
-                isinstance(spec, dict)
-                and isinstance(spec.get("path"), str)
-                and not any(k in spec for k in ("version", "git", "registry"))
-            ):
-                dep_manifest = (resolved.parent / spec["path"] / "Cargo.toml").resolve()
-            elif lookup_name in workspace_pkgs:
-                if not walk_workspace_members:
-                    continue
-                if lookup_name in (ws_members or {}):
-                    dep_manifest = ws_members[lookup_name].resolve()  # type: ignore[index]
-                else:
-                    continue
-            else:
-                ext.add(dep_name)
-                continue
 
             if dep_manifest is not None:
                 is_ws_member = lookup_name in workspace_pkgs or dep_name in workspace_pkgs
@@ -8705,7 +8550,10 @@ def _crate_external_dependency_names(
                 except (tomllib.TOMLDecodeError, OSError):
                     ext.add(dep_name)
                     continue
-                child_features = _expand_enabled_features(dep_data, spec, matched_ws_spec)
+                forwarded = dep_extra_features.get(dep_name, set())
+                child_activation = expand_feature_activations(
+                    dep_data, spec, matched_ws_spec, extra_features=forwarded
+                )
                 ext.update(
                     _crate_external_dependency_names(
                         dep_manifest,
@@ -8714,11 +8562,10 @@ def _crate_external_dependency_names(
                         include_dev=False,
                         include_cfg_targets=include_cfg_targets,
                         walk_workspace_members=walk_workspace_members,
-                        enabled_features=child_features,
+                        enabled_features=child_activation.enabled_features,
                         _visited=next_visited,
-                        _workspace_root=ws_root,
-                        _workspace_deps=ws_deps,
-                        _workspace_member_manifests=ws_members,
+                        _resolver=resolver,
+                        _feature_activation=child_activation,
                     )
                 )
     return ext
@@ -9412,7 +9259,7 @@ def _iter_local_workspace_path_deps(
     *,
     include_dev: bool = True,
 ) -> List[pathlib.Path]:
-    """Return resolved directories for sibling `examples/*` path dependencies in `Cargo.toml`."""
+    """Return resolved directories for sibling `examples/*` path and `workspace = true` deps."""
     manifest = crate_dir / "Cargo.toml"
     if not manifest.is_file():
         return []
@@ -9422,35 +9269,24 @@ def _iter_local_workspace_path_deps(
         return []
 
     examples_root = (repo_root / "examples").resolve()
-    sections: Tuple[str, ...] = (
-        ("dependencies", "dev-dependencies", "build-dependencies")
-        if include_dev
-        else ("dependencies", "build-dependencies")
+    resolver = CargoWorkspaceResolver(repo_root)
+    ws_ctx = resolver.get_workspace_context(manifest)
+    dep_tables = resolver.iter_dep_tables(
+        data,
+        include_dev=include_dev,
+        include_cfg_targets=True,
     )
-    dep_tables: List[dict] = []
-    for key in sections:
-        tbl = data.get(key)
-        if isinstance(tbl, dict):
-            dep_tables.append(tbl)
-    target_tbl = data.get("target")
-    if isinstance(target_tbl, dict):
-        for cfg_val in target_tbl.values():
-            if isinstance(cfg_val, dict):
-                for key in sections:
-                    tbl = cfg_val.get(key)
-                    if isinstance(tbl, dict):
-                        dep_tables.append(tbl)
 
     resolved_deps: List[pathlib.Path] = []
     seen: Set[pathlib.Path] = set()
     for tbl in dep_tables:
-        for spec in tbl.values():
-            if not isinstance(spec, dict):
+        for dep_name, spec in tbl.items():
+            dep_manifest, _ = resolver.resolve_local_dep_manifest(
+                manifest, dep_name, spec, ws_ctx
+            )
+            if dep_manifest is None:
                 continue
-            rel_path = spec.get("path")
-            if not isinstance(rel_path, str):
-                continue
-            dep_dir = (crate_dir / rel_path).resolve()
+            dep_dir = dep_manifest.parent.resolve()
             if not dep_dir.is_dir() or dep_dir in seen:
                 continue
             try:
@@ -9999,8 +9835,7 @@ def _extract_rust_block_bodies_with_lines(text: str) -> List[Tuple[int, str]]:
             opened = _parse_fence_open(raw_line)
             if opened is not None:
                 fc, fl, info = opened
-                tokens = info.strip().split()
-                if tokens and tokens[0] == "rust":
+                if is_rust_fence_info(info):
                     in_rust = True
                     fence_char, fence_len = fc, fl
                     start_line = idx
@@ -10090,9 +9925,18 @@ def _has_jwt_attack_matrix_table(text: str) -> bool:
         if any("JWT" in c for c in header) and any("PASETO" in c for c in header):
             continue
         data_rows = [row for row in table[1:] if row]
-        has_alg_none = any(_JWT_ATTACK_ALG_NONE_RE.search(row[0]) for row in data_rows)
-        has_kid = any(_JWT_ATTACK_KID_RE.search(row[0]) for row in data_rows)
-        has_jku_x5u = any(_JWT_ATTACK_JKU_X5U_RE.search(row[0]) for row in data_rows)
+        has_alg_none = any(
+            any(_JWT_ATTACK_ALG_NONE_RE.search(cell) for cell in row)
+            for row in data_rows
+        )
+        has_kid = any(
+            any(_JWT_ATTACK_KID_RE.search(cell) for cell in row)
+            for row in data_rows
+        )
+        has_jku_x5u = any(
+            any(_JWT_ATTACK_JKU_X5U_RE.search(cell) for cell in row)
+            for row in data_rows
+        )
         if has_alg_none and has_kid and has_jku_x5u:
             return True
     return False
@@ -10116,10 +9960,16 @@ def _has_transport_comparison_table(text: str) -> bool:
         if len(table) < 4:
             continue
         data_rows = [row for row in table[1:] if row]
-        has_tls_row = any("TLS 1.3" in row[0] and "QUIC" not in row[0] for row in data_rows)
-        has_quic_row = any("QUIC" in row[0] and "TLS 1.3" not in row[0] for row in data_rows)
+        has_tls_row = any(
+            any("TLS 1.3" in cell and "QUIC" not in cell for cell in row)
+            for row in data_rows
+        )
+        has_quic_row = any(
+            any("QUIC" in cell and "TLS 1.3" not in cell for cell in row)
+            for row in data_rows
+        )
         has_noise_row = any(
-            "Noise" in row[0] and "TLS 1.3" not in row[0] and "QUIC" not in row[0]
+            any("Noise" in cell and "TLS 1.3" not in cell and "QUIC" not in cell for cell in row)
             for row in data_rows
         )
         if has_tls_row and has_quic_row and has_noise_row:
@@ -10218,17 +10068,16 @@ def verify_canonical_auth_ownership(
                 f"{path.relative_to(repo_root)}:1: auth-ownership lint: 3-layer JWKS "
                 "Cancel-Safety + Single-Flight runtime spec belongs canonically in Lesson 5.3"
             )
-    prose92b = "\n".join(line for _, line in strip_fenced_blocks_for_links(t92b))
-    if _has_duplicated_jwks_rotation_walkthrough(prose92b):
-        errors.append(
-            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: 4-stage JWKS rotation walkthrough "
-            "belongs canonically in Lesson 5.3; keep only a brief standalone JWKS anchor and link"
-        )
-    if _has_duplicated_oauth_state_nonce_walkthrough(prose92b):
-        errors.append(
-            f"{l92b.relative_to(repo_root)}:1: auth-ownership lint: OAuth2 state/nonce walkthrough "
-            "belongs canonically in Lesson 5.3; keep only cryptographic digest checks and link"
-        )
+        if _has_duplicated_jwks_rotation_walkthrough(prose):
+            errors.append(
+                f"{path.relative_to(repo_root)}:1: auth-ownership lint: 4-stage JWKS rotation walkthrough "
+                "belongs canonically in Lesson 5.3; keep only a brief standalone JWKS anchor and link"
+            )
+        if _has_duplicated_oauth_state_nonce_walkthrough(prose):
+            errors.append(
+                f"{path.relative_to(repo_root)}:1: auth-ownership lint: OAuth2 state/nonce walkthrough "
+                "belongs canonically in Lesson 5.3; keep only cryptographic digest checks and link"
+            )
     prose53 = "\n".join(line for _, line in strip_fenced_blocks_for_links(t53))
     if "Cancel-Safety" not in prose53 or "Single-Flight" not in prose53:
         errors.append(
