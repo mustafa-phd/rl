@@ -3,6 +3,8 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, BinaryHeap};
 
+use crate::dst_primitives::SplitMix64;
+
 use super::node::Rpc;
 
 /// معرّف فريد لعقدة في عنقود Raft.
@@ -65,25 +67,38 @@ impl Clock for SimClock {
 /// مولّد SplitMix64 حتمي تمامًا: نفس البذرة تنتج نفس السلسلة دائمًا.
 #[derive(Debug, Clone)]
 pub struct SimRng {
-    state: u64,
+    inner: SplitMix64,
 }
 
 impl SimRng {
     pub fn new(seed: u64) -> Self {
         Self {
-            state: seed ^ 0x9E37_79B9_7F4A_7C15,
+            inner: SplitMix64::new(seed),
         }
     }
 }
 
 impl Rng for SimRng {
     fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        self.inner.next_u64()
     }
+}
+
+/// أخطاء تهيئة نواة المحاكاة أو عنقود Raft الحتمي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SimConfigError {
+    #[error(
+        "invalid delay bounds: min_delay ({min_delay}) must be >= 1 and <= max_delay ({max_delay})"
+    )]
+    InvalidDelayBounds { min_delay: u64, max_delay: u64 },
+    #[error("invalid drop_percent ({drop_percent}): must be within 0..=100")]
+    InvalidDropPercent { drop_percent: u64 },
+    #[error("cluster node_count ({node_count}) must be within {min_nodes}..={max_nodes}")]
+    InvalidNodeCount {
+        node_count: usize,
+        min_nodes: usize,
+        max_nodes: usize,
+    },
 }
 
 /// إعدادات حقن أعطال الشبكة: نسبة الإسقاط ونطاق التأخير (الذي يولّد إعادة الترتيب).
@@ -148,12 +163,19 @@ pub struct SimNetwork {
 }
 
 impl SimNetwork {
-    pub fn new(seed: u64, faults: FaultConfig) -> Self {
-        assert!(
-            faults.min_delay >= 1 && faults.min_delay <= faults.max_delay,
-            "invalid delay bounds"
-        );
-        Self {
+    pub fn try_new(seed: u64, faults: FaultConfig) -> Result<Self, SimConfigError> {
+        if faults.min_delay == 0 || faults.min_delay > faults.max_delay {
+            return Err(SimConfigError::InvalidDelayBounds {
+                min_delay: faults.min_delay,
+                max_delay: faults.max_delay,
+            });
+        }
+        if faults.drop_percent > 100 {
+            return Err(SimConfigError::InvalidDropPercent {
+                drop_percent: faults.drop_percent,
+            });
+        }
+        Ok(Self {
             queue: BinaryHeap::new(),
             next_seq: 0,
             now: 0,
@@ -161,7 +183,7 @@ impl SimNetwork {
             faults,
             blocked_links: BTreeSet::new(),
             stats: NetworkStats::default(),
-        }
+        })
     }
 
     pub fn set_now(&mut self, now: u64) {
@@ -191,8 +213,8 @@ impl SimNetwork {
         self.stats
     }
 
-    pub(super) fn pop_ready(&mut self, now: u64) -> Vec<ScheduledEvent> {
-        let mut ready = Vec::new();
+    pub(super) fn drain_ready_into(&mut self, now: u64, out: &mut Vec<ScheduledEvent>) {
+        out.clear();
         while let Some(Reverse(ev)) = self.queue.peek() {
             if ev.deliver_at <= now {
                 if let Some(Reverse(popped)) = self.queue.pop() {
@@ -200,14 +222,13 @@ impl SimNetwork {
                         self.stats.dropped_partition += 1;
                     } else {
                         self.stats.delivered += 1;
-                        ready.push(popped);
+                        out.push(popped);
                     }
                 }
             } else {
                 break;
             }
         }
-        ready
     }
 }
 
@@ -246,14 +267,15 @@ mod tests {
 
     #[test]
     fn sim_network_send_handles_u64_max_delay_without_overflow() {
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             42,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: u64::MAX,
             },
-        );
+        )
+        .expect("valid delay bounds");
         net.set_now(10);
         net.send(
             0,
@@ -264,18 +286,20 @@ mod tests {
             },
         );
         assert_eq!(net.stats().sent, 1);
-        let delivered = net.pop_ready(u64::MAX);
+        let mut delivered = Vec::new();
+        net.drain_ready_into(u64::MAX, &mut delivered);
         assert_eq!(delivered.len(), 1);
         assert!(delivered[0].deliver_at >= 11);
 
-        let mut net_high = SimNetwork::new(
+        let mut net_high = SimNetwork::try_new(
             7,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: u64::MAX - 1,
                 max_delay: u64::MAX,
             },
-        );
+        )
+        .expect("valid high delay bounds");
         net_high.set_now(5);
         net_high.send(
             1,
@@ -285,8 +309,54 @@ mod tests {
                 vote_granted: false,
             },
         );
-        let delivered_high = net_high.pop_ready(u64::MAX);
-        assert_eq!(delivered_high.len(), 1);
-        assert_eq!(delivered_high[0].deliver_at, u64::MAX);
+        net_high.drain_ready_into(u64::MAX, &mut delivered);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].deliver_at, u64::MAX);
+    }
+
+    #[test]
+    fn sim_network_try_new_rejects_invalid_fault_configs() {
+        assert_eq!(
+            SimNetwork::try_new(
+                1,
+                FaultConfig {
+                    drop_percent: 0,
+                    min_delay: 0,
+                    max_delay: 5,
+                },
+            )
+            .unwrap_err(),
+            SimConfigError::InvalidDelayBounds {
+                min_delay: 0,
+                max_delay: 5,
+            }
+        );
+        assert_eq!(
+            SimNetwork::try_new(
+                1,
+                FaultConfig {
+                    drop_percent: 0,
+                    min_delay: 6,
+                    max_delay: 5,
+                },
+            )
+            .unwrap_err(),
+            SimConfigError::InvalidDelayBounds {
+                min_delay: 6,
+                max_delay: 5,
+            }
+        );
+        assert_eq!(
+            SimNetwork::try_new(
+                1,
+                FaultConfig {
+                    drop_percent: 101,
+                    min_delay: 1,
+                    max_delay: 5,
+                },
+            )
+            .unwrap_err(),
+            SimConfigError::InvalidDropPercent { drop_percent: 101 }
+        );
     }
 }

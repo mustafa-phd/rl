@@ -314,8 +314,13 @@ let mut sim = turmoil::Builder::new()
 // يعمل المحاكي في خيط واحد وبساعة افتراضية: ساعات من الزمن المحاكى تُختبر في ملي ثوانٍ
 ```
 
-> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب وحدتَي [`raft_dst`](../examples/level-04-tokio/src/raft_dst.rs) (`src/raft_dst/{cluster,node,sim_kernel}.rs`: `Pre-Vote` و`InstallSnapshot` و`ReadIndex` و50 بذرة) و[`bft_dst`](../examples/level-04-tokio/src/bft_dst.rs) (محاكي تعليمي مبسّط ثنائي المرحلة مستوحًى من **HotStuff** وكشف الازدواجية) عبر:
+> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) (`SplitMix64` و`NodeSet`) ووحدتَي [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) (`SimCluster::try_new` و`Pre-Vote` و`InstallSnapshot` و`ReadIndex`) و[`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) (`BftCluster::try_with_standard_quorum` و`SignerSet`) عبر:
 > `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
+
+**تحصينات معمارية في المختبر المرجعي (`examples/level-04-tokio`):**
+- **أوليّات حتمية مشتركة:** يجمع [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) مولّد `SplitMix64` وقناع `NodeSet` (`u128` بقدرة 128 عقدة وسمة `Copy`) ويُعاد تصديره كـ `SignerSet` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) بلا تكرار.
+- **منع الحالات غير القانونية وحلقة بلا تخصيص في Raft:** يغلق `RoleState` في `src/raft_dst/node.rs` حقول كل دور مع `RaftNode::role()` للقراءة فقط وحساب كسول لـ `suffix_cache`؛ وتُعيد `drain_ready_into` استخدام مخزن أحداث `SimCluster` مع تحديث تزايدي للالتزام.
+- **أنواع `#[repr(transparent)]` وتخزين كثيف وبناء قابل للفشل في BFT:** تمنع `ReplicaId` و`View` و`BlockId` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) الخلط الصامت وقت الترجمة، وتُبدّل `Vec<BftReplica>` ومصفوفة `[SignerSet; 2]` ومسار تسجيل أصوات موحّد تخصيصات الكومة وتكرار الحلقات، بينما تُعيد بواني `try_new` أخطاء `Result` مكتوبة النوع بدل `panic!`.
 
 **توقّع الخطأ القريب قبل القراءة:** في عنقود زوجي مكوَّن من `4` عقد، ماذا يحدث لثابت `Election Safety` إذا عرّفت النصاب بـ `n / 2` بدلًا من `n / 2 + 1` عند انقسام الشبكة إلى نصفين؟
 

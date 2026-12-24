@@ -1,7 +1,9 @@
 //! آلة حالات عقدة Raft: التصويت المسبق، الانتخاب، نسخ السجل، ضغط السجل/اللقطات، وتسييج القراءة.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+
+use crate::dst_primitives::NodeSet;
 
 use super::cluster::TraceEvent;
 use super::sim_kernel::{Clock, Network, NodeId, Rng};
@@ -121,6 +123,43 @@ pub enum Rpc {
     },
 }
 
+/// حالة القائد المعزولة داخل [`RoleState::Leader`] بمصفوفات أقران كثيفة وقناع بتّات `NodeSet`.
+#[derive(Debug, Clone)]
+struct LeaderState {
+    next_index: Vec<usize>,
+    match_index: Vec<usize>,
+    heartbeat_deadline: u64,
+    read_round: u64,
+    read_acks: NodeSet,
+    read_confirmed_round: u64,
+    read_confirmed_term: u64,
+    read_index: usize,
+}
+
+impl LeaderState {
+    fn new(cluster_size: usize, next_idx: usize, heartbeat_deadline: u64) -> Self {
+        Self {
+            next_index: vec![next_idx; cluster_size],
+            match_index: vec![0; cluster_size],
+            heartbeat_deadline,
+            read_round: 0,
+            read_acks: NodeSet::new(),
+            read_confirmed_round: 0,
+            read_confirmed_term: 0,
+            read_index: 0,
+        }
+    }
+}
+
+/// تمثيل جبري لدور العقدة يجعل الحالات المتقاطعة غير القانونية غير قابلة للتمثيل وقت الترجمة.
+#[derive(Debug, Clone)]
+enum RoleState {
+    Follower,
+    PreCandidate { pre_votes_received: NodeSet },
+    Candidate { votes_received: NodeSet },
+    Leader(LeaderState),
+}
+
 /// عقدة Raft متكاملة (التصويت المسبق، الانتخاب، نسخ السجل، ضغط السجل/اللقطات، قاعدة الالتزام §5.4.2، وتسييج القراءة).
 #[derive(Debug, Clone)]
 pub struct RaftNode {
@@ -129,7 +168,7 @@ pub struct RaftNode {
     cluster_size: usize,
     pub current_term: u64,
     pub voted_for: Option<NodeId>,
-    pub role: Role,
+    role_state: RoleState,
     pub snapshot_index: usize,
     pub snapshot_term: u64,
     pub snapshot_data: Arc<[LogEntry]>,
@@ -140,18 +179,8 @@ pub struct RaftNode {
     /// للتحقق من الثوابت في `verify_invariants`؛ أما في تطبيقات Raft الإنتاجية فتُضغَط
     /// السجلات وتُقتطَع ولا يُحتفَظ إلا بلقطة الحالة (State Machine Snapshot).
     pub applied: Vec<LogEntry>,
-    pre_votes_received: BTreeSet<NodeId>,
-    votes_received: BTreeSet<NodeId>,
-    next_index: BTreeMap<NodeId, usize>,
-    match_index: BTreeMap<NodeId, usize>,
     pub last_leader_contact: Option<u64>,
     pub election_deadline: u64,
-    pub heartbeat_deadline: u64,
-    read_round: u64,
-    read_acks: BTreeSet<NodeId>,
-    pub(super) read_confirmed_round: u64,
-    pub(super) read_confirmed_term: u64,
-    pub(super) read_index: usize,
 }
 
 impl RaftNode {
@@ -165,7 +194,7 @@ impl RaftNode {
             cluster_size,
             current_term: 0,
             voted_for: None,
-            role: Role::Follower,
+            role_state: RoleState::Follower,
             snapshot_index: 0,
             snapshot_term: 0,
             snapshot_data: Arc::from([]),
@@ -173,19 +202,47 @@ impl RaftNode {
             commit_index: 0,
             last_applied: 0,
             applied: Vec::new(),
-            pre_votes_received: BTreeSet::new(),
-            votes_received: BTreeSet::new(),
-            next_index: BTreeMap::new(),
-            match_index: BTreeMap::new(),
             last_leader_contact: None,
             election_deadline,
-            heartbeat_deadline: u64::MAX,
-            read_round: 0,
-            read_acks: BTreeSet::new(),
-            read_confirmed_round: 0,
-            read_confirmed_term: 0,
-            read_index: 0,
         }
+    }
+
+    /// يُرجع الدور الحالي للعقدة للقراءة فقط (يمنع تزوير الدور خارج آلة الحالات).
+    pub fn role(&self) -> Role {
+        match &self.role_state {
+            RoleState::Follower => Role::Follower,
+            RoleState::PreCandidate { .. } => Role::PreCandidate,
+            RoleState::Candidate { .. } => Role::Candidate,
+            RoleState::Leader(_) => Role::Leader,
+        }
+    }
+
+    pub fn heartbeat_deadline(&self) -> Option<u64> {
+        match &self.role_state {
+            RoleState::Leader(leader) => Some(leader.heartbeat_deadline),
+            _ => None,
+        }
+    }
+
+    pub(super) fn leader_read_fence(&self) -> Option<(u64, u64, usize)> {
+        match &self.role_state {
+            RoleState::Leader(leader) if leader.read_confirmed_round > 0 => Some((
+                leader.read_confirmed_round,
+                leader.read_confirmed_term,
+                leader.read_index,
+            )),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_leader_for_test(&mut self, term: u64) {
+        self.current_term = term;
+        self.role_state = RoleState::Leader(LeaderState::new(
+            self.cluster_size,
+            self.last_log_index() + 1,
+            u64::MAX,
+        ));
     }
 
     pub fn quorum(&self) -> usize {
@@ -242,19 +299,17 @@ impl RaftNode {
     }
 
     pub fn read_index(&self) -> usize {
-        self.read_index
+        match &self.role_state {
+            RoleState::Leader(leader) => leader.read_index,
+            _ => 0,
+        }
     }
 
     pub fn read_confirmed_term(&self) -> u64 {
-        self.read_confirmed_term
-    }
-
-    fn clear_read_state(&mut self) {
-        self.read_round = 0;
-        self.read_acks.clear();
-        self.read_confirmed_round = 0;
-        self.read_confirmed_term = 0;
-        self.read_index = 0;
+        match &self.role_state {
+            RoleState::Leader(leader) => leader.read_confirmed_term,
+            _ => 0,
+        }
     }
 
     pub fn term_at(&self, index: usize) -> Option<u64> {
@@ -283,12 +338,8 @@ impl RaftNode {
     ) {
         let old_term = self.current_term;
         self.current_term = new_term;
-        self.role = Role::Follower;
+        self.role_state = RoleState::Follower;
         self.voted_for = None;
-        self.pre_votes_received.clear();
-        self.votes_received.clear();
-        self.clear_read_state();
-        self.heartbeat_deadline = u64::MAX;
         self.reset_election_deadline(clock, rng);
         trace.push(TraceEvent::SteppedDown {
             tick: clock.now(),
@@ -307,11 +358,9 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
-        self.clear_read_state();
-        self.heartbeat_deadline = u64::MAX;
-        self.role = Role::PreCandidate;
-        self.pre_votes_received.clear();
-        self.pre_votes_received.insert(self.id);
+        let mut pre_votes_received = NodeSet::new();
+        pre_votes_received.insert(self.id);
+        self.role_state = RoleState::PreCandidate { pre_votes_received };
         self.reset_election_deadline(clock, rng);
 
         let next_term = self.current_term + 1;
@@ -339,14 +388,11 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
-        self.clear_read_state();
-        self.heartbeat_deadline = u64::MAX;
         self.current_term += 1;
-        self.role = Role::Candidate;
         self.voted_for = Some(self.id);
-        self.pre_votes_received.clear();
-        self.votes_received.clear();
-        self.votes_received.insert(self.id);
+        let mut votes_received = NodeSet::new();
+        votes_received.insert(self.id);
+        self.role_state = RoleState::Candidate { votes_received };
         self.reset_election_deadline(clock, rng);
 
         trace.push(TraceEvent::ElectionStarted {
@@ -372,19 +418,15 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
-        self.role = Role::Leader;
-        self.next_index.clear();
-        self.match_index.clear();
         let next = self.last_log_index() + 1;
-        for &peer in &self.peers {
-            self.next_index.insert(peer, next);
-            self.match_index.insert(peer, 0);
-        }
         // قاعدة Raft §8: إلحاق مدخل No-Op داخلي بدورة القائد الحالية قبل بث AppendEntries
         // لتثبيت commit_index والمداخل السابقة دون انتظار كتابة عميل جديدة
         self.log.push_back(LogEntry::noop(self.current_term));
-        self.clear_read_state();
-        self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
+        self.role_state = RoleState::Leader(LeaderState::new(
+            self.cluster_size,
+            next,
+            clock.now() + HEARTBEAT_INTERVAL,
+        ));
 
         trace.push(TraceEvent::LeaderElected {
             tick: clock.now(),
@@ -401,7 +443,7 @@ impl RaftNode {
         clock: &impl Clock,
         net: &mut impl Network,
     ) -> Option<usize> {
-        if self.role != Role::Leader {
+        if !matches!(self.role_state, RoleState::Leader(_)) {
             return None;
         }
         self.log
@@ -414,35 +456,46 @@ impl RaftNode {
     /// يبدأ جولة تسييج قراءة خطّية (`ReadIndex`): لا تُؤكَّد القراءة إلا بعد التزام الدورة الحالية
     /// وتأكيد نصاب في نفس الدورة وتطبيق المداخل حتى `read_index`.
     pub fn begin_read_fence(&mut self, clock: &impl Clock, net: &mut impl Network) -> Option<u64> {
-        if self.role != Role::Leader {
-            return None;
-        }
-        self.read_round += 1;
-        self.read_index = self.commit_index;
-        self.read_acks.clear();
-        self.read_acks.insert(self.id);
+        let round = {
+            let RoleState::Leader(ref mut leader) = self.role_state else {
+                return None;
+            };
+            leader.read_round += 1;
+            leader.read_index = self.commit_index;
+            leader.read_acks = NodeSet::new();
+            leader.read_acks.insert(self.id);
+            leader.read_round
+        };
         self.broadcast_append_entries(clock, net);
-        Some(self.read_round)
+        Some(round)
     }
 
     pub fn is_read_fence_confirmed(&self, round: u64) -> bool {
-        self.role == Role::Leader
-            && round > 0
+        let RoleState::Leader(ref leader) = self.role_state else {
+            return false;
+        };
+        round > 0
             && self.has_committed_in_current_term()
-            && self.read_confirmed_term == self.current_term
-            && self.read_confirmed_round >= round
-            && self.last_applied >= self.read_index
+            && leader.read_confirmed_term == self.current_term
+            && leader.read_confirmed_round >= round
+            && self.last_applied >= leader.read_index
     }
 
     fn broadcast_append_entries(&mut self, clock: &impl Clock, net: &mut impl Network) {
-        if self.role != Role::Leader {
+        let read_round = match &mut self.role_state {
+            RoleState::Leader(leader) => {
+                leader.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
+                leader.read_round
+            }
+            _ => return,
+        };
+        let RoleState::Leader(ref leader) = self.role_state else {
             return;
-        }
-        self.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
-        let empty_entries: Arc<[LogEntry]> = Arc::from([]);
-        let mut suffix_cache: BTreeMap<usize, Arc<[LogEntry]>> = BTreeMap::new();
+        };
+        let mut empty_entries: Option<Arc<[LogEntry]>> = None;
+        let mut suffix_cache: Option<BTreeMap<usize, Arc<[LogEntry]>>> = None;
         for &peer in &self.peers {
-            let next_idx = *self.next_index.get(&peer).unwrap_or(&1);
+            let next_idx = leader.next_index[peer];
             if next_idx <= self.snapshot_index {
                 net.send(
                     self.id,
@@ -460,12 +513,13 @@ impl RaftNode {
             let prev_log_index = next_idx.saturating_sub(1);
             let prev_log_term = self.term_at(prev_log_index).unwrap_or(0);
             let entries = if next_idx <= self.last_log_index() {
-                Arc::clone(suffix_cache.entry(next_idx).or_insert_with(|| {
+                let cache = suffix_cache.get_or_insert_with(BTreeMap::new);
+                Arc::clone(cache.entry(next_idx).or_insert_with(|| {
                     let start = next_idx - self.snapshot_index - 1;
                     self.log.range(start..).cloned().collect()
                 }))
             } else {
-                Arc::clone(&empty_entries)
+                Arc::clone(empty_entries.get_or_insert_with(|| Arc::from([])))
             };
             net.send(
                 self.id,
@@ -477,7 +531,7 @@ impl RaftNode {
                     prev_log_term,
                     entries,
                     leader_commit: self.commit_index,
-                    read_round: self.read_round,
+                    read_round,
                 },
             );
         }
@@ -502,26 +556,30 @@ impl RaftNode {
     }
 
     fn advance_leader_commit(&mut self, clock: &impl Clock, trace: &mut Vec<TraceEvent>) {
-        if self.role != Role::Leader {
+        let RoleState::Leader(ref leader) = self.role_state else {
             return;
-        }
+        };
         let quorum = self.quorum();
         let start = self.commit_index.max(self.snapshot_index) + 1;
+        let mut new_commit = None;
         for idx in (start..=self.last_log_index()).rev() {
             // قاعدة Raft §5.4.2: لا يلتزم القائد مباشرةً إلا بمداخل من دورته الحالية
             if self.term_at(idx) != Some(self.current_term) {
                 continue;
             }
             let replicated = 1 + self
-                .match_index
-                .values()
-                .filter(|&&matched| matched >= idx)
+                .peers
+                .iter()
+                .filter(|&&peer| leader.match_index[peer] >= idx)
                 .count();
             if replicated >= quorum {
-                self.commit_index = idx;
-                self.apply_committed(clock, trace);
+                new_commit = Some(idx);
                 break;
             }
+        }
+        if let Some(idx) = new_commit {
+            self.commit_index = idx;
+            self.apply_committed(clock, trace);
         }
     }
 
@@ -533,14 +591,14 @@ impl RaftNode {
         trace: &mut Vec<TraceEvent>,
     ) {
         let now = clock.now();
-        match self.role {
-            Role::Follower | Role::PreCandidate | Role::Candidate => {
+        match &self.role_state {
+            RoleState::Follower | RoleState::PreCandidate { .. } | RoleState::Candidate { .. } => {
                 if now >= self.election_deadline {
                     self.start_pre_vote(clock, rng, net, trace);
                 }
             }
-            Role::Leader => {
-                if now >= self.heartbeat_deadline {
+            RoleState::Leader(leader) => {
+                if now >= leader.heartbeat_deadline {
                     self.broadcast_append_entries(clock, net);
                 }
             }
@@ -564,7 +622,7 @@ impl RaftNode {
                 last_log_term,
             }) => {
                 // قواعد Pre-Vote §9.6: لا يرفع المستقبِل دورته ولا يمس voted_for ولا يرفض قائدًا حيًا
-                let leader_active = self.role == Role::Leader
+                let leader_active = matches!(self.role_state, RoleState::Leader(_))
                     || self
                         .last_leader_contact
                         .is_some_and(|t| clock.now().saturating_sub(t) < ELECTION_TIMEOUT_MIN);
@@ -590,13 +648,16 @@ impl RaftNode {
                     self.step_down(term, clock, rng, trace);
                     return;
                 }
-                if self.role == Role::PreCandidate
-                    && vote_granted
-                    && term <= self.current_term
-                    && next_term == self.current_term + 1
-                {
-                    self.pre_votes_received.insert(from);
-                    if self.pre_votes_received.len() >= self.quorum() {
+                if vote_granted && term <= self.current_term && next_term == self.current_term + 1 {
+                    let quorum = self.quorum();
+                    let reached_quorum = match &mut self.role_state {
+                        RoleState::PreCandidate { pre_votes_received } => {
+                            pre_votes_received.insert(from);
+                            pre_votes_received.len() >= quorum
+                        }
+                        _ => false,
+                    };
+                    if reached_quorum {
                         self.start_election(clock, rng, net, trace);
                     }
                 }
@@ -632,9 +693,16 @@ impl RaftNode {
                     self.step_down(term, clock, rng, trace);
                     return;
                 }
-                if self.role == Role::Candidate && term == self.current_term && vote_granted {
-                    self.votes_received.insert(from);
-                    if self.votes_received.len() >= self.quorum() {
+                if term == self.current_term && vote_granted {
+                    let quorum = self.quorum();
+                    let reached_quorum = match &mut self.role_state {
+                        RoleState::Candidate { votes_received } => {
+                            votes_received.insert(from);
+                            votes_received.len() >= quorum
+                        }
+                        _ => false,
+                    };
+                    if reached_quorum {
                         self.become_leader(clock, net, trace);
                     }
                 }
@@ -664,12 +732,8 @@ impl RaftNode {
                     );
                     return;
                 }
-                if self.role != Role::Follower {
-                    self.role = Role::Follower;
-                    self.pre_votes_received.clear();
-                    self.votes_received.clear();
-                    self.clear_read_state();
-                    self.heartbeat_deadline = u64::MAX;
+                if !matches!(self.role_state, RoleState::Follower) {
+                    self.role_state = RoleState::Follower;
                 }
                 self.last_leader_contact = Some(clock.now());
                 self.reset_election_deadline(clock, rng);
@@ -761,29 +825,40 @@ impl RaftNode {
                     self.step_down(term, clock, rng, trace);
                     return;
                 }
-                if self.role != Role::Leader || term != self.current_term {
+                if term != self.current_term || from >= self.cluster_size {
                     return;
                 }
                 if success {
-                    let prev_match = *self.match_index.get(&from).unwrap_or(&0);
-                    let new_match = prev_match.max(match_index);
-                    self.match_index.insert(from, new_match);
-                    self.next_index.insert(from, new_match + 1);
+                    let RoleState::Leader(ref mut leader) = self.role_state else {
+                        return;
+                    };
+                    let new_match = leader.match_index[from].max(match_index);
+                    leader.match_index[from] = new_match;
+                    leader.next_index[from] = new_match + 1;
                     self.advance_leader_commit(clock, trace);
 
-                    if read_round > 0 && read_round == self.read_round {
-                        self.read_acks.insert(from);
-                        if self.read_acks.len() >= self.quorum()
-                            && self.has_committed_in_current_term()
-                        {
-                            self.read_index = self.read_index.max(self.commit_index);
-                            self.read_confirmed_term = self.current_term;
-                            self.read_confirmed_round = self.read_confirmed_round.max(read_round);
+                    let quorum = self.quorum();
+                    let committed_in_term = self.has_committed_in_current_term();
+                    let commit_index = self.commit_index;
+                    let current_term = self.current_term;
+                    if let RoleState::Leader(ref mut leader) = self.role_state
+                        && read_round > 0
+                        && read_round == leader.read_round
+                    {
+                        leader.read_acks.insert(from);
+                        if leader.read_acks.len() >= quorum && committed_in_term {
+                            leader.read_index = leader.read_index.max(commit_index);
+                            leader.read_confirmed_term = current_term;
+                            leader.read_confirmed_round =
+                                leader.read_confirmed_round.max(read_round);
                         }
                     }
                 } else {
-                    let min_next = self.match_index.get(&from).copied().unwrap_or(0) + 1;
-                    let next = self.next_index.entry(from).or_insert(min_next);
+                    let RoleState::Leader(ref mut leader) = self.role_state else {
+                        return;
+                    };
+                    let min_next = leader.match_index[from] + 1;
+                    let next = &mut leader.next_index[from];
                     if *next > min_next {
                         *next -= 1;
                     } else {
@@ -812,12 +887,8 @@ impl RaftNode {
                     );
                     return;
                 }
-                if self.role != Role::Follower {
-                    self.role = Role::Follower;
-                    self.pre_votes_received.clear();
-                    self.votes_received.clear();
-                    self.clear_read_state();
-                    self.heartbeat_deadline = u64::MAX;
+                if !matches!(self.role_state, RoleState::Follower) {
+                    self.role_state = RoleState::Follower;
                 }
                 self.last_leader_contact = Some(clock.now());
                 self.reset_election_deadline(clock, rng);
@@ -872,13 +943,15 @@ impl RaftNode {
                     self.step_down(term, clock, rng, trace);
                     return;
                 }
-                if self.role != Role::Leader || term != self.current_term {
+                if term != self.current_term || from >= self.cluster_size {
                     return;
                 }
-                let prev_match = *self.match_index.get(&from).unwrap_or(&0);
-                let new_match = prev_match.max(match_index);
-                self.match_index.insert(from, new_match);
-                self.next_index.insert(from, new_match + 1);
+                let RoleState::Leader(ref mut leader) = self.role_state else {
+                    return;
+                };
+                let new_match = leader.match_index[from].max(match_index);
+                leader.match_index[from] = new_match;
+                leader.next_index[from] = new_match + 1;
                 self.advance_leader_commit(clock, trace);
             }
         }
@@ -888,20 +961,41 @@ impl RaftNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raft_dst::sim_kernel::{FaultConfig, SimClock, SimNetwork, SimRng};
+    use crate::raft_dst::sim_kernel::{FaultConfig, ScheduledEvent, SimClock, SimNetwork, SimRng};
+
+    fn drain_ready(net: &mut SimNetwork, now: u64) -> Vec<ScheduledEvent> {
+        let mut out = Vec::new();
+        net.drain_ready_into(now, &mut out);
+        out
+    }
+
+    fn leader_state(node: &RaftNode) -> &LeaderState {
+        match &node.role_state {
+            RoleState::Leader(leader) => leader,
+            other => panic!("expected Leader state, got {other:?}"),
+        }
+    }
+
+    fn leader_state_mut(node: &mut RaftNode) -> &mut LeaderState {
+        match &mut node.role_state {
+            RoleState::Leader(leader) => leader,
+            other => panic!("expected Leader state, got {other:?}"),
+        }
+    }
 
     #[test]
     fn append_entries_empty_heartbeat_does_not_commit_or_ack_stale_suffix() {
         let mut clock = SimClock::new();
         let mut rng = SimRng::new(101);
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             101,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: 1,
             },
-        );
+        )
+        .expect("valid network");
         let mut trace = Vec::new();
 
         let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
@@ -936,7 +1030,7 @@ mod tests {
 
         clock.advance(1);
         net.set_now(clock.now());
-        let replies = net.pop_ready(clock.now());
+        let replies = drain_ready(&mut net, clock.now());
         assert_eq!(replies.len(), 1);
         assert_eq!(
             replies[0].rpc,
@@ -971,7 +1065,7 @@ mod tests {
         assert_eq!(follower.applied, vec![LogEntry::command(2, "T2:REAL")]);
         clock.advance(1);
         net.set_now(clock.now());
-        let replies = net.pop_ready(clock.now());
+        let replies = drain_ready(&mut net, clock.now());
         assert_eq!(replies.len(), 1);
         assert_eq!(
             replies[0].rpc,
@@ -988,14 +1082,15 @@ mod tests {
     fn append_entries_reordered_heartbeat_preserves_log_and_commit_index() {
         let mut clock = SimClock::new();
         let mut rng = SimRng::new(202);
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             202,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: 1,
             },
-        );
+        )
+        .expect("valid network");
         let mut trace = Vec::new();
 
         let mut follower = RaftNode::new(1, 3, &clock, &mut rng);
@@ -1027,7 +1122,7 @@ mod tests {
 
         clock.advance(1);
         net.set_now(clock.now());
-        let _ = net.pop_ready(clock.now());
+        let _ = drain_ready(&mut net, clock.now());
 
         // وصول نبضة فارغة متأخرة (معاد ترتيبها) حتى مع leader_commit أعلى من commit_index
         follower.handle_rpc(
@@ -1059,7 +1154,7 @@ mod tests {
 
         clock.advance(1);
         net.set_now(clock.now());
-        let replies = net.pop_ready(clock.now());
+        let replies = drain_ready(&mut net, clock.now());
         assert_eq!(replies.len(), 1);
         assert_eq!(
             replies[0].rpc,
@@ -1092,7 +1187,7 @@ mod tests {
         assert_eq!(follower.commit_index, 2);
         clock.advance(1);
         net.set_now(clock.now());
-        let replies = net.pop_ready(clock.now());
+        let replies = drain_ready(&mut net, clock.now());
         assert_eq!(replies.len(), 1);
         assert_eq!(
             replies[0].rpc,
@@ -1109,14 +1204,15 @@ mod tests {
     fn bug_a_new_leader_rejects_read_fence_before_current_term_noop_commits() {
         let mut clock = SimClock::new();
         let mut rng = SimRng::new(301);
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             301,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: 1,
             },
-        );
+        )
+        .expect("valid network");
         let mut trace = Vec::new();
 
         // قائد منتخب حديثًا في الدورة 2 يملك مدخلًا من الدورة 1 ("set x=1") غير ملتزَم محليًا بعد
@@ -1184,14 +1280,15 @@ mod tests {
     fn bug_b_reelected_leader_rejects_stale_read_round_across_terms() {
         let mut clock = SimClock::new();
         let mut rng = SimRng::new(302);
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             302,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: 1,
             },
-        );
+        )
+        .expect("valid network");
         let mut trace = Vec::new();
 
         // العقدة 0 تصبح قائدًا في الدورة 1 وتلتزم بمدخل No-Op وتؤكد جولة القراءة 1
@@ -1273,14 +1370,15 @@ mod tests {
     fn stale_failed_append_entries_reply_does_not_regress_next_index_below_match_index_plus_one() {
         let clock = SimClock::new();
         let mut rng = SimRng::new(404);
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             404,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: 1,
             },
-        );
+        )
+        .expect("valid network");
         let mut trace = Vec::new();
 
         let mut node = RaftNode::new(0, 3, &clock, &mut rng);
@@ -1309,8 +1407,8 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(node.match_index.get(&1), Some(&3));
-        assert_eq!(node.next_index.get(&1), Some(&4));
+        assert_eq!(leader_state(&node).match_index[1], 3);
+        assert_eq!(leader_state(&node).next_index[1], 4);
 
         // Deliver a stale reordered failure for peer 1 in the same term
         node.handle_rpc(
@@ -1326,15 +1424,15 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(node.match_index.get(&1), Some(&3));
+        assert_eq!(leader_state(&node).match_index[1], 3);
         assert_eq!(
-            node.next_index.get(&1),
-            Some(&4),
+            leader_state(&node).next_index[1],
+            4,
             "stale failed AppendEntriesReply must not regress next_index below match_index + 1"
         );
 
         // Peer 2 has match_index == 0 and should still backtrack down to index 1
-        node.next_index.insert(2, 3);
+        leader_state_mut(&mut node).next_index[2] = 3;
         node.handle_rpc(
             2,
             Rpc::AppendEntriesReply {
@@ -1348,7 +1446,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(node.next_index.get(&2), Some(&2));
+        assert_eq!(leader_state(&node).next_index[2], 2);
         node.handle_rpc(
             2,
             Rpc::AppendEntriesReply {
@@ -1362,7 +1460,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(node.next_index.get(&2), Some(&1));
+        assert_eq!(leader_state(&node).next_index[2], 1);
         node.handle_rpc(
             2,
             Rpc::AppendEntriesReply {
@@ -1376,21 +1474,22 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(node.next_index.get(&2), Some(&1));
+        assert_eq!(leader_state(&node).next_index[2], 1);
     }
 
     #[test]
     fn stale_prevote_response_from_earlier_next_term_is_ignored() {
         let clock = SimClock::new();
         let mut rng = SimRng::new(9091);
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             9091,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: 1,
             },
-        );
+        )
+        .expect("valid network");
         let mut trace = Vec::new();
 
         // التحقق أولًا من أن معالج PreVoteRequest يُعيد صدى next_term داخل PreVoteResponse
@@ -1409,7 +1508,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        let echoed = net.pop_ready(1);
+        let echoed = drain_ready(&mut net, 1);
         assert_eq!(echoed.len(), 1);
         assert_eq!(
             echoed[0].rpc,
@@ -1424,9 +1523,13 @@ mod tests {
         let mut node = RaftNode::new(0, 3, &clock, &mut rng);
         node.current_term = 2;
         node.start_pre_vote(&clock, &mut rng, &mut net, &mut trace);
-        assert_eq!(node.role, Role::PreCandidate);
+        assert_eq!(node.role(), Role::PreCandidate);
         assert_eq!(node.current_term, 2);
-        assert_eq!(node.pre_votes_received, BTreeSet::from([0]));
+        assert!(matches!(
+            node.role_state,
+            RoleState::PreCandidate { pre_votes_received }
+                if pre_votes_received == NodeSet::try_from([0]).unwrap()
+        ));
 
         // وصول رد PreVoteResponse متأخر من جولة أقدم (next_term = 2 != current_term + 1)
         node.handle_rpc(
@@ -1442,7 +1545,7 @@ mod tests {
             &mut trace,
         );
         assert_eq!(
-            node.role,
+            node.role(),
             Role::PreCandidate,
             "stale PreVoteResponse with earlier next_term must not start an election"
         );
@@ -1450,9 +1553,12 @@ mod tests {
             node.current_term, 2,
             "stale PreVoteResponse must not increment current_term"
         );
-        assert_eq!(
-            node.pre_votes_received,
-            BTreeSet::from([0]),
+        assert!(
+            matches!(
+                node.role_state,
+                RoleState::PreCandidate { pre_votes_received }
+                    if pre_votes_received == NodeSet::try_from([0]).unwrap()
+            ),
             "stale PreVoteResponse must not insert sender into pre_votes_received"
         );
 
@@ -1469,7 +1575,7 @@ mod tests {
             &mut net,
             &mut trace,
         );
-        assert_eq!(node.role, Role::Candidate);
+        assert_eq!(node.role(), Role::Candidate);
         assert_eq!(node.current_term, 3);
     }
 
@@ -1491,27 +1597,28 @@ mod tests {
     fn broadcast_shares_arc_suffix_slices_and_snapshots_across_peers() {
         let clock = SimClock::new();
         let mut rng = SimRng::new(505);
-        let mut net = SimNetwork::new(
+        let mut net = SimNetwork::try_new(
             505,
             FaultConfig {
                 drop_percent: 0,
                 min_delay: 1,
                 max_delay: 1,
             },
-        );
+        )
+        .expect("valid network");
         let mut trace = Vec::new();
 
         let mut leader = RaftNode::new(0, 4, &clock, &mut rng);
         leader.current_term = 1;
         leader.become_leader(&clock, &mut net, &mut trace);
-        let _ = net.pop_ready(1);
+        let _ = drain_ready(&mut net, 1);
 
         // أضف أمرًا وتحقّق أن جميع الأقران عند نفس next_index يشاركون شريحة Arc<[LogEntry]> نفسها
         assert_eq!(
             leader.append_client_command("shared-cmd", &clock, &mut net),
             Some(2)
         );
-        let sent = net.pop_ready(1);
+        let sent = drain_ready(&mut net, 1);
         assert_eq!(sent.len(), 3);
 
         let mut slices = Vec::new();
@@ -1537,12 +1644,15 @@ mod tests {
         leader.commit_index = 2;
         leader.apply_committed(&clock, &mut trace);
         assert!(leader.compact_log(2));
-        leader.next_index.insert(1, 1);
-        leader.next_index.insert(2, 1);
-        leader.next_index.insert(3, 3);
+        {
+            let st = leader_state_mut(&mut leader);
+            st.next_index[1] = 1;
+            st.next_index[2] = 1;
+            st.next_index[3] = 3;
+        }
         leader.broadcast_append_entries(&clock, &mut net);
 
-        let snap_msgs = net.pop_ready(1);
+        let snap_msgs = drain_ready(&mut net, 1);
         assert_eq!(snap_msgs.len(), 3);
         let mut snapshots = Vec::new();
         for ev in &snap_msgs {

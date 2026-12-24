@@ -571,12 +571,8 @@ pub fn full_jitter_backoff(
     if max_millis == 0 {
         return Duration::ZERO;
     }
-    // خلط حتمي خفيف (SplitMix64 خطوة واحدة) لتوزيع التشتيت في النطاق [0, max_millis]
-    let mixed = jitter_seed
-        .wrapping_add(0x9E37_79B9_7F4A_7C15)
-        .wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    let mixed = mixed ^ (mixed >> 31);
+    // خلط حتمي عبر SplitMix64 المشترك لتوزيع التشتيت في النطاق [0, max_millis]
+    let mixed = crate::dst_primitives::SplitMix64::new(jitter_seed).next_u64();
     let jitter_ms = u64::try_from(u128::from(mixed) % (u128::from(max_millis) + 1))
         .expect("remainder modulo u128::from(max_millis) + 1 always fits in u64");
     Duration::from_millis(jitter_ms)

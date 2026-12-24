@@ -10,7 +10,7 @@ fn multi_seed_raft_safety_under_drop_and_reorder() {
         max_delay: 6,
     };
     for seed in 1..=50 {
-        let mut cluster = SimCluster::new(seed, 5, faults);
+        let mut cluster = SimCluster::try_new(seed, 5, faults).expect("valid cluster");
         cluster.run_ticks(120);
         assert!(
             cluster.current_leader().is_some(),
@@ -44,7 +44,7 @@ fn split_vote_recovers_in_subsequent_term() {
         min_delay: 1,
         max_delay: 2,
     };
-    let mut cluster = SimCluster::new(42, 4, faults);
+    let mut cluster = SimCluster::try_new(42, 4, faults).expect("valid cluster");
     cluster.trigger_simultaneous_elections(&[0, 1]);
     cluster.run_ticks(150);
 
@@ -65,7 +65,7 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
         min_delay: 1,
         max_delay: 2,
     };
-    let mut cluster = SimCluster::new(7, 5, faults);
+    let mut cluster = SimCluster::try_new(7, 5, faults).expect("valid cluster");
     cluster.run_ticks(80);
 
     let old_leader = cluster.current_leader().expect("initial leader");
@@ -91,7 +91,7 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[id].role == Role::Leader)
+        .find(|&id| cluster.nodes()[id].role() == Role::Leader)
         .expect("majority partition must elect a new leader");
     assert_ne!(new_leader, old_leader);
     assert!(cluster.nodes()[new_leader].current_term > old_term);
@@ -111,7 +111,7 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     cluster.heal_partitions();
     cluster.run_ticks(60);
 
-    assert_eq!(cluster.nodes()[old_leader].role, Role::Follower);
+    assert_eq!(cluster.nodes()[old_leader].role(), Role::Follower);
     assert!(cluster.nodes()[old_leader].current_term >= cluster.nodes()[new_leader].current_term);
     assert_eq!(
         cluster.nodes()[old_leader].applied,
@@ -128,7 +128,7 @@ fn identical_seeds_produce_bit_for_bit_identical_traces() {
         max_delay: 7,
     };
     let run_once = |seed: u64| {
-        let mut c = SimCluster::new(seed, 5, faults);
+        let mut c = SimCluster::try_new(seed, 5, faults).expect("valid cluster");
         c.run_ticks(70);
         let _ = c.submit_command("tx-1");
         c.partition(&[0, 1], &[2, 3, 4]);
@@ -150,14 +150,15 @@ fn identical_seeds_produce_bit_for_bit_identical_traces() {
 fn request_vote_rejects_candidate_with_stale_log() {
     let clock = SimClock::new();
     let mut rng = SimRng::new(99);
-    let mut net = SimNetwork::new(
+    let mut net = SimNetwork::try_new(
         99,
         FaultConfig {
             drop_percent: 0,
             min_delay: 1,
             max_delay: 1,
         },
-    );
+    )
+    .expect("valid network");
     let mut trace = Vec::new();
 
     let mut voter = RaftNode::new(1, 3, &clock, &mut rng);
@@ -193,7 +194,7 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
         min_delay: 1,
         max_delay: 5,
     };
-    let mut cluster = SimCluster::new(5, 5, faults);
+    let mut cluster = SimCluster::try_new(5, 5, faults).expect("valid cluster");
     cluster.run_ticks(60);
 
     let old_leader = cluster.current_leader().expect("seed 5 initial leader");
@@ -218,7 +219,7 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[id].role == Role::Leader)
+        .find(|&id| cluster.nodes()[id].role() == Role::Leader)
         .expect("majority must elect a new leader");
     assert_ne!(new_leader, old_leader);
     assert!(cluster.nodes()[new_leader].current_term > old_term);
@@ -239,7 +240,7 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     cluster.run_ticks(80);
 
     cluster.verify_invariants();
-    assert_eq!(cluster.nodes()[old_leader].role, Role::Follower);
+    assert_eq!(cluster.nodes()[old_leader].role(), Role::Follower);
     assert_eq!(
         cluster.nodes()[old_leader].applied,
         cluster.nodes()[new_leader].applied
@@ -257,7 +258,7 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
         min_delay: 1,
         max_delay: 2,
     };
-    let mut cluster = SimCluster::new(11, 5, faults);
+    let mut cluster = SimCluster::try_new(11, 5, faults).expect("valid cluster");
     cluster.run_ticks(80);
 
     let old_leader = cluster.current_leader().expect("initial leader");
@@ -273,7 +274,7 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
     let new_leader = majority
         .iter()
         .copied()
-        .find(|&id| cluster.nodes()[id].role == Role::Leader)
+        .find(|&id| cluster.nodes()[id].role() == Role::Leader)
         .expect("majority must elect a new leader");
     assert_ne!(new_leader, old_leader);
     assert!(cluster.nodes()[new_leader].current_term > old_term);
@@ -302,7 +303,7 @@ fn forced_election_on_leader_with_confirmed_read_fence_preserves_invariants() {
         min_delay: 1,
         max_delay: 2,
     };
-    let mut cluster = SimCluster::new(7, 5, faults);
+    let mut cluster = SimCluster::try_new(7, 5, faults).expect("valid cluster");
     cluster.run_ticks(80);
 
     let leader = cluster.current_leader().expect("initial leader");
@@ -318,10 +319,10 @@ fn forced_election_on_leader_with_confirmed_read_fence_preserves_invariants() {
     cluster.trigger_simultaneous_elections(&[leader]);
 
     let candidate = &cluster.nodes()[leader];
-    assert_eq!(candidate.role, Role::Candidate);
+    assert_eq!(candidate.role(), Role::Candidate);
     assert_eq!(candidate.read_confirmed_term(), 0);
     assert_eq!(candidate.read_index(), 0);
-    assert_eq!(candidate.heartbeat_deadline, u64::MAX);
+    assert_eq!(candidate.heartbeat_deadline(), None);
     assert!(!cluster.is_read_fence_confirmed(leader, round));
 
     cluster.verify_invariants();
@@ -336,7 +337,7 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
         min_delay: 1,
         max_delay: 2,
     };
-    let mut cluster = SimCluster::new(77, 5, faults);
+    let mut cluster = SimCluster::try_new(77, 5, faults).expect("valid cluster");
     cluster.run_ticks(90);
 
     let leader = cluster.current_leader().expect("initial leader");
@@ -354,7 +355,7 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
     // التابع المعزول يدخل Role::PreCandidate ولا يرفع دورته current_term إطلاقًا
     let isolated = &cluster.nodes()[isolated_follower];
     assert_eq!(
-        isolated.role,
+        isolated.role(),
         Role::PreCandidate,
         "isolated follower should remain in PreCandidate without starting a disruptive election"
     );
@@ -379,7 +380,7 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
         stable_term,
         "healthy leader term must remain unchanged after partition heal"
     );
-    assert_eq!(cluster.nodes()[isolated_follower].role, Role::Follower);
+    assert_eq!(cluster.nodes()[isolated_follower].role(), Role::Follower);
     cluster.verify_invariants();
 }
 
@@ -390,7 +391,7 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
         min_delay: 1,
         max_delay: 3,
     };
-    let mut cluster = SimCluster::new(909, 5, faults);
+    let mut cluster = SimCluster::try_new(909, 5, faults).expect("valid cluster");
     cluster.run_ticks(90);
 
     let leader = cluster.current_leader().expect("initial leader");
@@ -508,12 +509,20 @@ fn rng_gen_range_inclusive_panics_when_low_exceeds_high() {
 
 #[test]
 fn public_consensus_scalar_types_implement_copy() {
-    use level_04_tokio::bft_dst::{EquivocationEvidence, QuorumCertificate, SignerSet, Vote};
+    use level_04_tokio::bft_dst::{
+        BlockId, EquivocationEvidence, QuorumCertificate, ReplicaId, SignerSet, View, Vote,
+    };
+    use level_04_tokio::dst_primitives::{NodeSet, SplitMix64};
 
     fn assert_copy<T: Copy>() {}
 
+    assert_copy::<SplitMix64>();
+    assert_copy::<NodeSet>();
     assert_copy::<PreVoteRequest>();
     assert_copy::<RequestVote>();
+    assert_copy::<ReplicaId>();
+    assert_copy::<View>();
+    assert_copy::<BlockId>();
     assert_copy::<Vote>();
     assert_copy::<SignerSet>();
     assert_copy::<QuorumCertificate>();
@@ -529,7 +538,7 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
     };
 
     let run_scenario = |seed: u64| {
-        let mut cluster = SimCluster::new(seed, 5, faults);
+        let mut cluster = SimCluster::try_new(seed, 5, faults).expect("valid cluster");
         cluster.run_ticks(110);
 
         let leader = cluster

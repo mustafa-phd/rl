@@ -3,8 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::dst_primitives::NodeSet;
+
 use super::node::{LogEntry, RaftNode, Role};
-use super::sim_kernel::{Clock, FaultConfig, NetworkStats, NodeId, SimClock, SimNetwork, SimRng};
+use super::sim_kernel::{
+    Clock, FaultConfig, NetworkStats, NodeId, ScheduledEvent, SimClock, SimConfigError, SimNetwork,
+    SimRng,
+};
 
 /// حدث مسجَّل في أثر المحاكاة للتحقق من المطابقة الحتمية بتًّا لبت.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,30 +56,46 @@ pub struct SimCluster {
     clock: SimClock,
     rng: SimRng,
     network: SimNetwork,
+    ready_events: Vec<ScheduledEvent>,
+    applied_watermarks: Vec<usize>,
     leaders_by_term: BTreeMap<u64, NodeId>,
     committed_in_term: BTreeMap<usize, u64>,
     trace: Vec<TraceEvent>,
 }
 
 impl SimCluster {
-    pub fn new(seed: u64, node_count: usize, faults: FaultConfig) -> Self {
-        assert!(node_count >= 3, "Raft cluster requires at least 3 nodes");
+    pub const MIN_NODES: usize = 3;
+
+    pub fn try_new(
+        seed: u64,
+        node_count: usize,
+        faults: FaultConfig,
+    ) -> Result<Self, SimConfigError> {
+        if !(Self::MIN_NODES..=NodeSet::MAX_NODES).contains(&node_count) {
+            return Err(SimConfigError::InvalidNodeCount {
+                node_count,
+                min_nodes: Self::MIN_NODES,
+                max_nodes: NodeSet::MAX_NODES,
+            });
+        }
         let clock = SimClock::new();
         let mut rng = SimRng::new(seed);
-        let network = SimNetwork::new(seed, faults);
+        let network = SimNetwork::try_new(seed, faults)?;
         let mut nodes = Vec::with_capacity(node_count);
         for id in 0..node_count {
             nodes.push(RaftNode::new(id, node_count, &clock, &mut rng));
         }
-        Self {
+        Ok(Self {
             nodes,
             clock,
             rng,
             network,
+            ready_events: Vec::new(),
+            applied_watermarks: vec![0; node_count],
             leaders_by_term: BTreeMap::new(),
             committed_in_term: BTreeMap::new(),
             trace: Vec::new(),
-        }
+        })
     }
 
     pub fn clock(&self) -> &SimClock {
@@ -109,7 +130,7 @@ impl SimCluster {
     pub fn current_leader(&self) -> Option<NodeId> {
         self.nodes
             .iter()
-            .filter(|n| n.role == Role::Leader)
+            .filter(|n| n.role() == Role::Leader)
             .max_by_key(|n| (n.current_term, n.id))
             .map(|n| n.id)
     }
@@ -158,8 +179,8 @@ impl SimCluster {
         let now = self.clock.now();
         self.network.set_now(now);
 
-        let ready = self.network.pop_ready(now);
-        for ev in ready {
+        self.network.drain_ready_into(now, &mut self.ready_events);
+        for ev in self.ready_events.drain(..) {
             if let Some(node) = self.nodes.get_mut(ev.to) {
                 node.handle_rpc(
                     ev.from,
@@ -181,14 +202,18 @@ impl SimCluster {
             );
         }
 
-        for node in &self.nodes {
-            for raft_idx in 1..=node.last_applied {
-                self.committed_in_term
-                    .entry(raft_idx)
-                    .and_modify(|term| *term = (*term).min(node.current_term))
-                    .or_insert(node.current_term);
+        for (idx, node) in self.nodes.iter().enumerate() {
+            let prev_applied = self.applied_watermarks[idx];
+            if node.last_applied > prev_applied {
+                for raft_idx in (prev_applied + 1)..=node.last_applied {
+                    self.committed_in_term
+                        .entry(raft_idx)
+                        .and_modify(|term| *term = (*term).min(node.current_term))
+                        .or_insert(node.current_term);
+                }
+                self.applied_watermarks[idx] = node.last_applied;
             }
-            if node.role == Role::Leader {
+            if node.role() == Role::Leader {
                 if let Some(&existing) = self.leaders_by_term.get(&node.current_term) {
                     assert_eq!(
                         existing, node.id,
@@ -215,7 +240,7 @@ impl SimCluster {
         // 1) Election Safety: قائد واحد على الأكثر في كل دورة
         let mut active_leaders: BTreeMap<u64, NodeId> = BTreeMap::new();
         for node in &self.nodes {
-            if node.role == Role::Leader
+            if node.role() == Role::Leader
                 && let Some(prev) = active_leaders.insert(node.current_term, node.id)
             {
                 panic!(
@@ -316,59 +341,40 @@ impl SimCluster {
                 }
             }
 
-            // 4) ReadIndex Linearizability: أي سياج قراءة مؤكَّد يجب أن يكون لقائد ملتزم في دورته الحالية
-            // مع تطبيق محلي حتى read_index على الأقل، وتُصفَّر حالة التأكيد لغير القادة.
-            if node.read_confirmed_round > 0 {
+            // 4) ReadIndex Linearizability (القائد فقط؛ غير القادة لا يملكون حقول ReadIndex أصلًا في RoleState)
+            if let Some((confirmed_round, confirmed_term, read_index)) = node.leader_read_fence() {
                 assert_eq!(
-                    node.role,
-                    Role::Leader,
-                    "non-leader node {} retains confirmed read round {}",
-                    node.id,
-                    node.read_confirmed_round
-                );
-                assert_eq!(
-                    node.read_confirmed_term, node.current_term,
-                    "node {} confirmed read term {} does not match current term {}",
-                    node.id, node.read_confirmed_term, node.current_term
+                    confirmed_term, node.current_term,
+                    "leader {} confirmed read term {} does not match current term {}",
+                    node.id, confirmed_term, node.current_term
                 );
                 assert!(
                     node.has_committed_in_current_term(),
-                    "node {} confirmed read round {} without committing an entry in term {}",
+                    "leader {} confirmed read round {} without committing an entry in term {}",
                     node.id,
-                    node.read_confirmed_round,
+                    confirmed_round,
                     node.current_term
                 );
                 assert!(
-                    node.last_applied >= node.read_index,
-                    "node {} confirmed read round {} with last_applied {} < read_index {}",
+                    node.last_applied >= read_index,
+                    "leader {} confirmed read round {} with last_applied {} < read_index {}",
                     node.id,
-                    node.read_confirmed_round,
+                    confirmed_round,
                     node.last_applied,
-                    node.read_index
+                    read_index
                 );
                 assert!(
-                    node.is_read_fence_confirmed(node.read_confirmed_round),
-                    "node {} confirmed read round {} failed is_read_fence_confirmed",
+                    node.is_read_fence_confirmed(confirmed_round),
+                    "leader {} confirmed read round {} failed is_read_fence_confirmed",
                     node.id,
-                    node.read_confirmed_round
-                );
-            } else if node.role != Role::Leader {
-                assert_eq!(
-                    node.read_confirmed_term, 0,
-                    "non-leader node {} must clear read_confirmed_term",
-                    node.id
-                );
-                assert_eq!(
-                    node.read_index, 0,
-                    "non-leader node {} must clear read_index",
-                    node.id
+                    confirmed_round
                 );
             }
         }
 
         // 5) Leader Completeness: كل مدخل مُلتزَم به في دورة يجب أن يكون حاضرًا في سجل كل قائد
         // يُنتخَب في دورة أعلى (أو في الدورة نفسها)، مع مراعاة المداخل المضغوطة داخل اللقطة.
-        for leader in self.nodes.iter().filter(|n| n.role == Role::Leader) {
+        for leader in self.nodes.iter().filter(|n| n.role() == Role::Leader) {
             for (&raft_idx, &entry) in &committed {
                 let commit_term = self
                     .committed_in_term
@@ -408,7 +414,7 @@ mod tests {
             min_delay: 1,
             max_delay: 2,
         };
-        let mut cluster = SimCluster::new(77, 3, faults);
+        let mut cluster = SimCluster::try_new(77, 3, faults).expect("valid 3-node cluster");
         cluster.run_ticks(90);
 
         let initial_leader = cluster.current_leader().expect("initial leader");
@@ -420,8 +426,7 @@ mod tests {
         let committed_term = cluster.nodes()[initial_leader].current_term;
         let rogue_leader = (0..3).find(|&id| id != initial_leader).expect("peer");
         let node = cluster.nodes.get_mut(rogue_leader).expect("rogue node");
-        node.role = Role::Leader;
-        node.current_term = committed_term + 1;
+        node.force_leader_for_test(committed_term + 1);
         node.log.clear();
         node.commit_index = 0;
         node.last_applied = 0;
@@ -430,5 +435,55 @@ mod tests {
         node.snapshot_data = Arc::from([]);
 
         cluster.verify_invariants();
+    }
+
+    #[test]
+    fn sim_cluster_try_new_rejects_invalid_node_counts_and_faults() {
+        let valid_faults = FaultConfig::default();
+        assert_eq!(
+            SimCluster::try_new(1, 2, valid_faults).unwrap_err(),
+            SimConfigError::InvalidNodeCount {
+                node_count: 2,
+                min_nodes: SimCluster::MIN_NODES,
+                max_nodes: NodeSet::MAX_NODES,
+            }
+        );
+        assert_eq!(
+            SimCluster::try_new(1, NodeSet::MAX_NODES + 1, valid_faults).unwrap_err(),
+            SimConfigError::InvalidNodeCount {
+                node_count: NodeSet::MAX_NODES + 1,
+                min_nodes: SimCluster::MIN_NODES,
+                max_nodes: NodeSet::MAX_NODES,
+            }
+        );
+        assert_eq!(
+            SimCluster::try_new(
+                1,
+                3,
+                FaultConfig {
+                    drop_percent: 0,
+                    min_delay: 0,
+                    max_delay: 2,
+                },
+            )
+            .unwrap_err(),
+            SimConfigError::InvalidDelayBounds {
+                min_delay: 0,
+                max_delay: 2,
+            }
+        );
+        assert_eq!(
+            SimCluster::try_new(
+                1,
+                3,
+                FaultConfig {
+                    drop_percent: 105,
+                    min_delay: 1,
+                    max_delay: 2,
+                },
+            )
+            .unwrap_err(),
+            SimConfigError::InvalidDropPercent { drop_percent: 105 }
+        );
     }
 }
