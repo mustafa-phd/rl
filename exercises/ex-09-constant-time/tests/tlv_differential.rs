@@ -200,6 +200,7 @@ fn select_guard_has_forbidden_branching_in_source(
 
 fn zeroize_guard_is_valid(zeroize_body: &ex_guard_kit::FnBody<'_>) -> bool {
     !zeroize_body.contains_call("fill")
+        && !zeroize_body.has_non_volatile_write_to_buf("buf")
         && zeroize_body.has_volatile_zeroize_in_loop("buf")
         && zeroize_body.has_compiler_fence_seq_cst()
 }
@@ -626,6 +627,23 @@ fn assert_gateway_guard_self_tests() {
                 let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
                 fn helper(x: &[u8], y: &[u8]) -> bool { x == y }
                 if !helper(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "indirect tuple fn-ptr call on secret tag",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                let f = (<[u8]>::eq, 0u8);
+                if !(f.0)(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
+            "#,
+        ),
+        (
+            "rebound closure comparing secret tag",
+            r#"
+                let tag = compute_educational_gateway_tag(hybrid.session_key, &transcript);
+                let f = |x: &[u8], y: &[u8]| x == y;
+                let g = f;
+                if !g(&tag, mac) { return Err(GatewayError::AuthenticationFailed); }
             "#,
         ),
     ];
@@ -1408,6 +1426,43 @@ fn assert_ct_guard_self_tests() {
             }
             "#,
         ),
+        (
+            "indirect tuple-field callee (f.0)(a, b)",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let f = (<[u8]>::eq, 0u8);
+                (f.0)(a, b)
+            }
+            "#,
+        ),
+        (
+            "array-indexed indirect callee [<[u8]>::eq][0](a, b)",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                [<[u8]>::eq][0](a, b)
+            }
+            "#,
+        ),
+        (
+            "rebound closure let g = f; g(a, b)",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let f = |x: &[u8], y: &[u8]| x == y;
+                let g = f;
+                g(a, b)
+            }
+            "#,
+        ),
+        (
+            "container-stored closure in tuple",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let pair = (|x: &[u8], y: &[u8]| x == y, 0u8);
+                let (g, _) = pair;
+                g(a, b)
+            }
+            "#,
+        ),
     ];
     for (label, src) in ct_eq_hardened_bypasses {
         let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
@@ -1439,6 +1494,28 @@ fn assert_ct_guard_self_tests() {
             && !ct_eq_idiomatic_body.has_loop_early_exit()
             && eq_guard_has_constant_time_impl(&ct_eq_idiomatic_body),
         "idiomatic ct_eq with is_empty() and fold(0u8, u8::bitor) must pass"
+    );
+
+    let ct_eq_ufcs_len = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            if <[u8]>::len(a) != <[u8]>::len(b) || <[u8]>::is_empty(a) {
+                return stub_empty();
+            }
+            let mut acc = stub_init();
+            for i in 0..<[u8]>::len(a) {
+                acc |= a[i] ^ b[i];
+            }
+            stub_finalize(std::hint::black_box(acc))
+        }
+        "#,
+    );
+    let ct_eq_ufcs_len_body = ct_eq_ufcs_len.fn_body("ct_eq").unwrap();
+    assert!(
+        !eq_guard_uses_short_circuit_in_source(&ct_eq_ufcs_len, &ct_eq_ufcs_len_body)
+            && !ct_eq_ufcs_len_body.has_loop_early_exit()
+            && eq_guard_has_constant_time_impl(&ct_eq_ufcs_len_body),
+        "idiomatic ct_eq using UFCS <[u8]>::len(a) and <[u8]>::is_empty(a) must pass"
     );
 
     let secret_buf_valid = ex_guard_kit::ParsedSource::parse_or_panic(
@@ -1527,6 +1604,57 @@ fn assert_ct_guard_self_tests() {
                     unsafe { core::ptr::write_volatile(byte, 0); }
                 }
                 core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Relaxed);
+            }
+            "#,
+        ),
+        (
+            "statically empty 0..0 volatile loop",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                for _ in 0..0 {
+                    unsafe { core::ptr::write_volatile(buf.as_mut_ptr(), 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            "#,
+        ),
+        (
+            "non-volatile loop paired with dead 0..0 volatile loop",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                for b in buf.iter_mut() {
+                    *b = 0;
+                }
+                for _ in 0..0 {
+                    unsafe { core::ptr::write_volatile(buf.as_mut_ptr(), 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            "#,
+        ),
+        (
+            "non-volatile write alongside real volatile loop",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                for b in buf.iter_mut() {
+                    *b = 0;
+                }
+                for b in buf.iter_mut() {
+                    unsafe { core::ptr::write_volatile(b, 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+            }
+            "#,
+        ),
+        (
+            "decoy cfg_attr(true, cfg(false)) volatile loop",
+            r#"
+            pub fn zeroize_bytes(buf: &mut [u8]) {
+                #[cfg_attr(true, cfg(false))]
+                for b in buf.iter_mut() {
+                    unsafe { core::ptr::write_volatile(b, 0); }
+                }
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
             }
             "#,
         ),

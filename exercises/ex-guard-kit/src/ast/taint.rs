@@ -133,11 +133,42 @@ enum TaintKind {
 
 type TaintScope = ScopeStack<Option<TaintKind>>;
 
+fn expr_call_is_ufcs_slice_len(ec: &ExprCall) -> bool {
+    if ec.args.len() != 1 {
+        return false;
+    }
+    let Expr::Path(ep) = unwrap_transparent_expr(&ec.func) else {
+        return false;
+    };
+    let Some(qself) = &ep.qself else {
+        return false;
+    };
+    if qself.position != 0 || ep.path.segments.len() != 1 {
+        return false;
+    }
+    let mut ty = qself.ty.as_ref();
+    loop {
+        match ty {
+            syn::Type::Paren(p) => ty = &p.elem,
+            syn::Type::Group(g) => ty = &g.elem,
+            _ => break,
+        }
+    }
+    if !matches!(ty, syn::Type::Slice(_)) {
+        return false;
+    }
+    let seg = &ep.path.segments[0];
+    seg.ident == "len" || seg.ident == "is_empty"
+}
+
 fn expr_is_len_call(expr: &Expr) -> bool {
-    matches!(
-        unwrap_transparent_expr(expr),
-        Expr::MethodCall(mc) if (mc.method == "len" || mc.method == "is_empty") && mc.args.is_empty()
-    )
+    match unwrap_transparent_expr(expr) {
+        Expr::MethodCall(mc) => {
+            (mc.method == "len" || mc.method == "is_empty") && mc.args.is_empty()
+        }
+        Expr::Call(ec) => expr_call_is_ufcs_slice_len(ec),
+        _ => false,
+    }
 }
 
 fn expr_is_black_box_arg(expr: &Expr) -> Option<&Expr> {
@@ -445,6 +476,9 @@ impl<'ast> Visit<'ast> for SecretRefFinder<'_> {
         if self.is_saturated() {
             return;
         }
+        if expr_call_is_ufcs_slice_len(node) {
+            return;
+        }
         if expr_call_last_ident_in(node, self.safe_ct_calls) {
             return;
         }
@@ -553,15 +587,6 @@ fn assign_taint(secret_locals: &mut TaintScope, name: &str, kind: Option<TaintKi
         (Some(TaintKind::SecretSlice), Some(TaintKind::BitwiseAccumulator)) => false,
         (_, Some(_)) => true,
     });
-}
-
-fn pat_plain_ident_name(pat: &Pat) -> Option<String> {
-    match pat {
-        Pat::Ident(pi) if pi.subpat.is_none() => Some(pi.ident.to_string()),
-        Pat::Paren(pp) => pat_plain_ident_name(&pp.pat),
-        Pat::Type(pt) => pat_plain_ident_name(&pt.pat),
-        _ => None,
-    }
 }
 
 fn bind_pat_taint(
@@ -883,8 +908,12 @@ impl<'a> TaintAnalyzer<'a> {
         short_circuit_fns: &ScopeStack<bool>,
     ) -> bool {
         let unwrapped = unwrap_expr_and_single_tail_block(expr);
-        let Expr::Path(ep) = unwrapped else {
+        if matches!(unwrapped, Expr::Closure(_)) {
             return false;
+        }
+        let Expr::Path(ep) = unwrapped else {
+            // فشل مغلق على المستدعَيات غير المسارية أو غير المباشرة (مثل `(f.0)(a, b)` أو `[<[u8]>::eq][0](a, b)`).
+            return true;
         };
         if is_short_circuit_qualified_path_with_aliases(ep, self.use_aliases()) {
             return true;
@@ -894,6 +923,83 @@ impl<'a> TaintAnalyzer<'a> {
                 .path
                 .get_ident()
                 .is_some_and(|id| short_circuit_fns.is_ident_active(id))
+    }
+
+    fn expr_contains_short_circuit_fn_target(
+        &self,
+        expr: &Expr,
+        short_circuit_fns: &ScopeStack<bool>,
+    ) -> bool {
+        let unwrapped = unwrap_expr_and_single_tail_block(expr);
+        match unwrapped {
+            Expr::Path(ep) => {
+                if is_short_circuit_qualified_path_with_aliases(ep, self.use_aliases()) {
+                    return true;
+                }
+                ep.qself.is_none()
+                    && ep
+                        .path
+                        .get_ident()
+                        .is_some_and(|id| short_circuit_fns.is_ident_active(id))
+            }
+            Expr::Tuple(et) => et
+                .elems
+                .iter()
+                .any(|e| self.expr_contains_short_circuit_fn_target(e, short_circuit_fns)),
+            Expr::Array(ea) => ea
+                .elems
+                .iter()
+                .any(|e| self.expr_contains_short_circuit_fn_target(e, short_circuit_fns)),
+            Expr::Repeat(er) => {
+                self.expr_contains_short_circuit_fn_target(&er.expr, short_circuit_fns)
+            }
+            Expr::Struct(es) => {
+                es.fields
+                    .iter()
+                    .any(|f| self.expr_contains_short_circuit_fn_target(&f.expr, short_circuit_fns))
+                    || es.rest.as_deref().is_some_and(|r| {
+                        self.expr_contains_short_circuit_fn_target(r, short_circuit_fns)
+                    })
+            }
+            Expr::Field(ef) => {
+                self.expr_contains_short_circuit_fn_target(&ef.base, short_circuit_fns)
+            }
+            Expr::Index(ei) => {
+                self.expr_contains_short_circuit_fn_target(&ei.expr, short_circuit_fns)
+            }
+            Expr::Cast(ec) => {
+                self.expr_contains_short_circuit_fn_target(&ec.expr, short_circuit_fns)
+            }
+            Expr::Unary(eu) => {
+                self.expr_contains_short_circuit_fn_target(&eu.expr, short_circuit_fns)
+            }
+            Expr::Call(ec) => ec
+                .args
+                .iter()
+                .any(|a| self.expr_contains_short_circuit_fn_target(a, short_circuit_fns)),
+            Expr::Block(eb) => eb.block.stmts.last().is_some_and(|stmt| {
+                matches!(
+                    stmt,
+                    Stmt::Expr(tail, None)
+                        if self.expr_contains_short_circuit_fn_target(tail, short_circuit_fns)
+                )
+            }),
+            Expr::If(eif) => {
+                eif.then_branch.stmts.last().is_some_and(|stmt| {
+                    matches!(
+                        stmt,
+                        Stmt::Expr(tail, None)
+                            if self.expr_contains_short_circuit_fn_target(tail, short_circuit_fns)
+                    )
+                }) || eif.else_branch.as_ref().is_some_and(|(_, eb)| {
+                    self.expr_contains_short_circuit_fn_target(eb, short_circuit_fns)
+                })
+            }
+            Expr::Match(em) => em.arms.iter().any(|arm| {
+                self.expr_contains_short_circuit_fn_target(&arm.body, short_circuit_fns)
+            }),
+            _ => false,
+        }
     }
 
     fn is_disallowed_taint(kind: Option<TaintKind>, loop_depth: usize) -> bool {
@@ -1314,7 +1420,7 @@ impl<'a> TaintAnalyzer<'a> {
                     .and_then(|init| self.classify_expr(&init.expr, secret_locals));
                 bind_pat_taint(secret_locals, &local.pat, kind, self.source_fields);
                 let is_sc_fn = local.init.as_ref().is_some_and(|init| {
-                    self.expr_is_short_circuit_fn_target(&init.expr, short_circuit_fns)
+                    self.expr_contains_short_circuit_fn_target(&init.expr, short_circuit_fns)
                 });
                 let mut bound_names = Vec::new();
                 collect_pat_idents(&local.pat, &mut bound_names);
@@ -1359,7 +1465,7 @@ impl<'a> TaintAnalyzer<'a> {
         visited: &mut HashSet<usize>,
         helper_depth: usize,
     ) -> bool {
-        let mut local_closures: Vec<(String, &syn::ExprClosure)> = Vec::new();
+        let mut local_closures: Vec<(String, Vec<&syn::ExprClosure>)> = Vec::new();
         for stmt in &block.stmts {
             if self.stmt_has_short_circuit(
                 stmt,
@@ -1384,12 +1490,30 @@ impl<'a> TaintAnalyzer<'a> {
             {
                 return true;
             }
-            if let Stmt::Local(local) = stmt
-                && let Some(init) = &local.init
-                && let Expr::Closure(ec) = unwrap_expr_and_single_tail_block(&init.expr)
-                && let Some(name) = pat_plain_ident_name(&local.pat)
-            {
-                local_closures.push((name, ec));
+            match stmt {
+                Stmt::Local(local) => {
+                    let mut extracted = Vec::new();
+                    if let Some(init) = &local.init {
+                        collect_expr_closures(&init.expr, &local_closures, &mut extracted);
+                    }
+                    let mut bound_names = Vec::new();
+                    collect_pat_idents(&local.pat, &mut bound_names);
+                    for name in bound_names {
+                        local_closures.push((name, extracted.clone()));
+                    }
+                }
+                Stmt::Expr(expr, _) => {
+                    if let Expr::Assign(assign) = unwrap_transparent_expr(expr) {
+                        let mut extracted = Vec::new();
+                        collect_expr_closures(&assign.right, &local_closures, &mut extracted);
+                        let mut lhs_names = Vec::new();
+                        collect_assign_lhs_idents(&assign.left, &mut lhs_names);
+                        for name in lhs_names {
+                            local_closures.push((name, extracted.clone()));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         false
@@ -1399,73 +1523,143 @@ impl<'a> TaintAnalyzer<'a> {
     fn stmt_invokes_local_closure_with_taint(
         &self,
         stmt: &Stmt,
-        local_closures: &[(String, &syn::ExprClosure)],
+        local_closures: &[(String, Vec<&syn::ExprClosure>)],
         secret_locals: &mut TaintScope,
         short_circuit_fns: &mut ScopeStack<bool>,
         loop_depth: usize,
         visited: &mut HashSet<usize>,
         helper_depth: usize,
     ) -> bool {
-        let mut scan_expr = |expr: &Expr| -> bool {
-            let mut hit = false;
-            let _ = any_in_expr(expr, |ev| {
-                if !hit
-                    && let AstEvent::ExprCall(ec) = ev
-                    && let Some(callee_ident) =
-                        expr_target_plain_ident(unwrap_expr_and_single_tail_block(&ec.func))
-                {
-                    let callee_name = callee_ident.to_string();
-                    if let Some((_, closure)) = local_closures
+        struct ClosureCallScanner<'a, 'b, 'ast> {
+            analyzer: &'a TaintAnalyzer<'a>,
+            closures: Vec<(String, Vec<&'ast syn::ExprClosure>)>,
+            secret_locals: &'b mut TaintScope,
+            short_circuit_fns: &'b mut ScopeStack<bool>,
+            loop_depth: usize,
+            visited: &'b mut HashSet<usize>,
+            helper_depth: usize,
+            hit: bool,
+        }
+
+        impl<'ast> Visit<'ast> for ClosureCallScanner<'_, '_, 'ast> {
+            fn visit_block(&mut self, node: &'ast Block) {
+                if self.hit {
+                    return;
+                }
+                let checkpoint = self.closures.len();
+                visit::visit_block(self, node);
+                self.closures.truncate(checkpoint);
+            }
+
+            fn visit_local(&mut self, node: &'ast syn::Local) {
+                if self.hit {
+                    return;
+                }
+                visit::visit_local(self, node);
+                if self.hit {
+                    return;
+                }
+                let mut extracted = Vec::new();
+                if let Some(init) = &node.init {
+                    collect_expr_closures(&init.expr, &self.closures, &mut extracted);
+                }
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&node.pat, &mut bound_names);
+                for name in bound_names {
+                    self.closures.push((name, extracted.clone()));
+                }
+            }
+
+            fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+                if self.hit {
+                    return;
+                }
+                visit::visit_expr_assign(self, node);
+                if self.hit {
+                    return;
+                }
+                let mut extracted = Vec::new();
+                collect_expr_closures(&node.right, &self.closures, &mut extracted);
+                let mut lhs_names = Vec::new();
+                collect_assign_lhs_idents(&node.left, &mut lhs_names);
+                for name in lhs_names {
+                    self.closures.push((name, extracted.clone()));
+                }
+            }
+
+            fn visit_expr_call(&mut self, ec: &'ast ExprCall) {
+                if self.hit {
+                    return;
+                }
+                let mut candidate_closures = Vec::new();
+                collect_expr_closures(&ec.func, &self.closures, &mut candidate_closures);
+                if !candidate_closures.is_empty() {
+                    let arg_kinds: Vec<Option<TaintKind>> = ec
+                        .args
                         .iter()
-                        .rev()
-                        .find(|(name, _)| *name == callee_name)
-                    {
-                        let arg_kinds: Vec<Option<TaintKind>> = ec
-                            .args
-                            .iter()
-                            .map(|arg| self.classify_expr(arg, secret_locals))
-                            .collect();
-                        if arg_kinds.iter().any(Option::is_some) {
-                            let mut closure_scope = secret_locals.push_scope();
-                            let mut closure_fns = short_circuit_fns.push_scope();
+                        .map(|arg| self.analyzer.classify_expr(arg, self.secret_locals))
+                        .collect();
+                    if arg_kinds.iter().any(Option::is_some) {
+                        let mut seen_ptrs = HashSet::new();
+                        for closure in candidate_closures {
+                            let ptr = std::ptr::from_ref(closure) as usize;
+                            if !seen_ptrs.insert(ptr) {
+                                continue;
+                            }
+                            let mut closure_scope = self.secret_locals.push_scope();
+                            let mut closure_fns = self.short_circuit_fns.push_scope();
                             for (idx, pat) in closure.inputs.iter().enumerate() {
                                 let kind = arg_kinds.get(idx).copied().flatten();
-                                bind_pat_taint(&mut closure_scope, pat, kind, self.source_fields);
+                                bind_pat_taint(
+                                    &mut closure_scope,
+                                    pat,
+                                    kind,
+                                    self.analyzer.source_fields,
+                                );
                             }
-                            if self.expr_has_short_circuit(
+                            if self.analyzer.expr_has_short_circuit(
                                 &closure.body,
                                 &mut closure_scope,
                                 &mut closure_fns,
-                                loop_depth,
-                                visited,
-                                helper_depth,
+                                self.loop_depth,
+                                self.visited,
+                                self.helper_depth,
                             ) {
-                                hit = true;
+                                self.hit = true;
+                                return;
                             }
                         }
                     }
                 }
-                hit
-            });
-            hit
+                visit::visit_expr_call(self, ec);
+            }
+        }
+
+        let mut scanner = ClosureCallScanner {
+            analyzer: self,
+            closures: local_closures.to_vec(),
+            secret_locals,
+            short_circuit_fns,
+            loop_depth,
+            visited,
+            helper_depth,
+            hit: false,
         };
         match stmt {
             Stmt::Local(local) => {
                 if let Some(init) = &local.init {
-                    if scan_expr(&init.expr) {
-                        return true;
-                    }
-                    if let Some((_, diverge)) = &init.diverge
-                        && scan_expr(diverge)
+                    scanner.visit_expr(&init.expr);
+                    if !scanner.hit
+                        && let Some((_, diverge)) = &init.diverge
                     {
-                        return true;
+                        scanner.visit_expr(diverge);
                     }
                 }
-                false
             }
-            Stmt::Expr(expr, _) => scan_expr(expr),
-            _ => false,
+            Stmt::Expr(expr, _) => scanner.visit_expr(expr),
+            _ => {}
         }
+        scanner.hit
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1773,12 +1967,12 @@ impl<'a> TaintAnalyzer<'a> {
                     self.classify_expr(&assign.right, secret_locals)
                 };
                 apply_assign_lhs_taint(secret_locals, &assign.left, rhs_kind);
-                if let Expr::Path(ep) = unwrap_transparent_expr(&assign.left)
-                    && let Some(id) = ep.path.get_ident()
-                {
-                    let is_sc_fn =
-                        self.expr_is_short_circuit_fn_target(&assign.right, short_circuit_fns);
-                    short_circuit_fns.assign(&id.to_string(), is_sc_fn);
+                let is_sc_fn =
+                    self.expr_contains_short_circuit_fn_target(&assign.right, short_circuit_fns);
+                let mut lhs_names = Vec::new();
+                collect_assign_lhs_idents(&assign.left, &mut lhs_names);
+                for name in lhs_names {
+                    short_circuit_fns.assign(&name, is_sc_fn);
                 }
                 false
             }
@@ -2346,7 +2540,110 @@ struct SecretArgFlowAnalyzer<'a> {
     source_calls: &'a [&'a str],
     source_fields: &'a [&'a str],
     require_loop: bool,
+    require_buf_bound_loop: bool,
     first_arg_or_receiver_only: bool,
+}
+
+fn expr_int_lit_u128(expr: &Expr) -> Option<u128> {
+    let Expr::Lit(el) = unwrap_transparent_expr(expr) else {
+        return None;
+    };
+    let syn::Lit::Int(li) = &el.lit else {
+        return None;
+    };
+    li.base10_parse::<u128>().ok()
+}
+
+fn expr_is_statically_empty_range(expr: &Expr) -> bool {
+    let unwrapped = unwrap_transparent_expr(expr);
+    match unwrapped {
+        Expr::Range(range) => {
+            if let (Some(start), Some(end)) = (
+                range.start.as_deref().and_then(expr_int_lit_u128),
+                range.end.as_deref().and_then(expr_int_lit_u128),
+            ) {
+                match range.limits {
+                    syn::RangeLimits::HalfOpen(_) => start >= end,
+                    syn::RangeLimits::Closed(_) => start > end,
+                }
+            } else {
+                false
+            }
+        }
+        Expr::MethodCall(mc) => expr_is_statically_empty_range(&mc.receiver),
+        _ => false,
+    }
+}
+
+fn expr_references_buf_or_len(
+    expr: &Expr,
+    secret_locals: &TaintScope,
+    len_locals: &ScopeStack<bool>,
+) -> bool {
+    any_in_expr(expr, |ev| match ev {
+        AstEvent::Path(path) => path.get_ident().is_some_and(|id| {
+            secret_locals.lookup(id).flatten().is_some() || len_locals.is_ident_active(id)
+        }),
+        _ => false,
+    })
+}
+
+fn loop_body_has_buf_bound_exit(
+    block: &Block,
+    secret_locals: &TaintScope,
+    len_locals: &ScopeStack<bool>,
+) -> bool {
+    struct ExitFinder<'a> {
+        secret_locals: &'a TaintScope,
+        len_locals: &'a ScopeStack<bool>,
+        found: bool,
+    }
+
+    impl<'ast> Visit<'ast> for ExitFinder<'_> {
+        fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+            if self.found {
+                return;
+            }
+            if expr_references_buf_or_len(&node.cond, self.secret_locals, self.len_locals) {
+                self.found = true;
+                return;
+            }
+            visit::visit_expr_if(self, node);
+        }
+
+        fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+            if self.found {
+                return;
+            }
+            if expr_references_buf_or_len(&node.expr, self.secret_locals, self.len_locals) {
+                self.found = true;
+                return;
+            }
+            visit::visit_expr_match(self, node);
+        }
+
+        fn visit_local(&mut self, node: &'ast syn::Local) {
+            if self.found {
+                return;
+            }
+            if let Some(init) = &node.init
+                && init.diverge.is_some()
+                && expr_references_buf_or_len(&init.expr, self.secret_locals, self.len_locals)
+            {
+                self.found = true;
+                return;
+            }
+            visit::visit_local(self, node);
+        }
+    }
+
+    let mut finder = ExitFinder {
+        secret_locals,
+        len_locals,
+        found: false,
+    };
+    finder.visit_block(block);
+    finder.found
 }
 
 impl<'a> SecretArgFlowAnalyzer<'a> {
@@ -2367,16 +2664,18 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
         &self,
         tokens: &proc_macro2::TokenStream,
         secret_locals: &mut TaintScope,
+        len_locals: &mut ScopeStack<bool>,
         loop_depth: usize,
     ) -> bool {
         let mut macro_scope = secret_locals.push_scope();
+        let mut macro_len = len_locals.push_scope();
         walk_macro_tokens(tokens, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
             let matched = match item {
                 MacroTokenItem::Expr(expr) => {
-                    self.expr_has_flow(expr, &mut macro_scope, loop_depth)
+                    self.expr_has_flow(expr, &mut macro_scope, &mut macro_len, loop_depth)
                 }
                 MacroTokenItem::Stmt(stmt) => {
-                    self.stmt_has_flow(stmt, &mut macro_scope, loop_depth)
+                    self.stmt_has_flow(stmt, &mut macro_scope, &mut macro_len, loop_depth)
                 }
                 MacroTokenItem::Block(_)
                 | MacroTokenItem::File(_)
@@ -2395,17 +2694,24 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
         &self,
         stmt: &Stmt,
         secret_locals: &mut TaintScope,
+        len_locals: &mut ScopeStack<bool>,
         loop_depth: usize,
     ) -> bool {
         match stmt {
             Stmt::Local(local) => {
                 if let Some(init) = &local.init {
-                    if self.expr_has_flow(&init.expr, secret_locals, loop_depth) {
+                    if self.expr_has_flow(&init.expr, secret_locals, len_locals, loop_depth) {
                         return true;
                     }
                     if let Some((_, diverge)) = &init.diverge {
                         let mut diverge_scope = secret_locals.push_scope();
-                        if self.expr_has_flow(diverge, &mut diverge_scope, loop_depth) {
+                        let mut diverge_len = len_locals.push_scope();
+                        if self.expr_has_flow(
+                            diverge,
+                            &mut diverge_scope,
+                            &mut diverge_len,
+                            loop_depth,
+                        ) {
                             return true;
                         }
                     }
@@ -2414,11 +2720,21 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                     self.expr_is_secret(&init.expr, secret_locals)
                         .then_some(TaintKind::SecretSlice)
                 });
+                let is_len_bound = local.init.as_ref().is_some_and(|init| {
+                    expr_references_buf_or_len(&init.expr, secret_locals, len_locals)
+                });
                 bind_pat_taint(secret_locals, &local.pat, kind, self.source_fields);
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&local.pat, &mut bound_names);
+                for name in bound_names {
+                    len_locals.bind(name, is_len_bound);
+                }
                 false
             }
-            Stmt::Expr(expr, _) => self.expr_has_flow(expr, secret_locals, loop_depth),
-            Stmt::Macro(m) => self.macro_tokens_have_flow(&m.mac.tokens, secret_locals, loop_depth),
+            Stmt::Expr(expr, _) => self.expr_has_flow(expr, secret_locals, len_locals, loop_depth),
+            Stmt::Macro(m) => {
+                self.macro_tokens_have_flow(&m.mac.tokens, secret_locals, len_locals, loop_depth)
+            }
             Stmt::Item(_) => false,
         }
     }
@@ -2427,10 +2743,11 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
         &self,
         block: &Block,
         secret_locals: &mut TaintScope,
+        len_locals: &mut ScopeStack<bool>,
         loop_depth: usize,
     ) -> bool {
         for stmt in &block.stmts {
-            if self.stmt_has_flow(stmt, secret_locals, loop_depth) {
+            if self.stmt_has_flow(stmt, secret_locals, len_locals, loop_depth) {
                 return true;
             }
         }
@@ -2441,61 +2758,84 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
         &self,
         expr: &Expr,
         secret_locals: &mut TaintScope,
+        len_locals: &mut ScopeStack<bool>,
         loop_depth: usize,
     ) -> bool {
         match expr {
             Expr::Block(eb) => {
                 let mut inner_scope = secret_locals.push_scope();
-                self.block_has_flow(&eb.block, &mut inner_scope, loop_depth)
+                let mut inner_len = len_locals.push_scope();
+                self.block_has_flow(&eb.block, &mut inner_scope, &mut inner_len, loop_depth)
             }
             Expr::Unsafe(eu) => {
                 let mut inner_scope = secret_locals.push_scope();
-                self.block_has_flow(&eu.block, &mut inner_scope, loop_depth)
+                let mut inner_len = len_locals.push_scope();
+                self.block_has_flow(&eu.block, &mut inner_scope, &mut inner_len, loop_depth)
             }
             Expr::If(eif) => {
                 {
                     let mut cond_scope = secret_locals.push_scope();
-                    if self.expr_has_flow(&eif.cond, &mut cond_scope, loop_depth) {
+                    let mut cond_len = len_locals.push_scope();
+                    if self.expr_has_flow(&eif.cond, &mut cond_scope, &mut cond_len, loop_depth) {
                         return true;
                     }
-                    if self.block_has_flow(&eif.then_branch, &mut cond_scope, loop_depth) {
+                    if self.block_has_flow(
+                        &eif.then_branch,
+                        &mut cond_scope,
+                        &mut cond_len,
+                        loop_depth,
+                    ) {
                         return true;
                     }
                 }
                 if let Some((_, else_branch)) = &eif.else_branch {
                     let mut else_scope = secret_locals.push_scope();
-                    if self.expr_has_flow(else_branch, &mut else_scope, loop_depth) {
+                    let mut else_len = len_locals.push_scope();
+                    if self.expr_has_flow(else_branch, &mut else_scope, &mut else_len, loop_depth) {
                         return true;
                     }
                 }
                 false
             }
             Expr::Let(el) => {
-                if self.expr_has_flow(&el.expr, secret_locals, loop_depth) {
+                if self.expr_has_flow(&el.expr, secret_locals, len_locals, loop_depth) {
                     return true;
                 }
                 let kind = self
                     .expr_is_secret(&el.expr, secret_locals)
                     .then_some(TaintKind::SecretSlice);
+                let is_len_bound = expr_references_buf_or_len(&el.expr, secret_locals, len_locals);
                 bind_pat_taint(secret_locals, &el.pat, kind, self.source_fields);
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&el.pat, &mut bound_names);
+                for name in bound_names {
+                    len_locals.bind(name, is_len_bound);
+                }
                 false
             }
             Expr::Match(em) => {
-                if self.expr_has_flow(&em.expr, secret_locals, loop_depth) {
+                if self.expr_has_flow(&em.expr, secret_locals, len_locals, loop_depth) {
                     return true;
                 }
                 let scrutinee_kind = self
                     .expr_is_secret(&em.expr, secret_locals)
                     .then_some(TaintKind::SecretSlice);
+                let is_len_bound = expr_references_buf_or_len(&em.expr, secret_locals, len_locals);
                 for arm in &em.arms {
                     let mut arm_scope = secret_locals.push_scope();
+                    let mut arm_len = len_locals.push_scope();
                     bind_pat_taint(&mut arm_scope, &arm.pat, scrutinee_kind, self.source_fields);
+                    let mut bound_names = Vec::new();
+                    collect_pat_idents(&arm.pat, &mut bound_names);
+                    for name in bound_names {
+                        arm_len.bind(name, is_len_bound);
+                    }
                     if let Some((_, guard)) = &arm.guard
-                        && self.expr_has_flow(guard, &mut arm_scope, loop_depth)
+                        && self.expr_has_flow(guard, &mut arm_scope, &mut arm_len, loop_depth)
                     {
                         return true;
                     }
-                    if self.expr_has_flow(&arm.body, &mut arm_scope, loop_depth) {
+                    if self.expr_has_flow(&arm.body, &mut arm_scope, &mut arm_len, loop_depth) {
                         return true;
                     }
                 }
@@ -2503,43 +2843,76 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
             }
             Expr::Loop(el) => {
                 let mut loop_scope = secret_locals.push_scope();
-                self.block_has_flow(&el.body, &mut loop_scope, loop_depth + 1)
+                let mut loop_len = len_locals.push_scope();
+                let next_depth = if !self.require_buf_bound_loop
+                    || loop_body_has_buf_bound_exit(&el.body, &loop_scope, &loop_len)
+                {
+                    loop_depth + 1
+                } else {
+                    loop_depth
+                };
+                self.block_has_flow(&el.body, &mut loop_scope, &mut loop_len, next_depth)
             }
             Expr::While(ew) => {
                 let mut cond_scope = secret_locals.push_scope();
-                if self.expr_has_flow(&ew.cond, &mut cond_scope, loop_depth + 1) {
+                let mut cond_len = len_locals.push_scope();
+                let next_depth = if !self.require_buf_bound_loop
+                    || expr_references_buf_or_len(&ew.cond, &cond_scope, &cond_len)
+                {
+                    loop_depth + 1
+                } else {
+                    loop_depth
+                };
+                if self.expr_has_flow(&ew.cond, &mut cond_scope, &mut cond_len, next_depth) {
                     return true;
                 }
-                self.block_has_flow(&ew.body, &mut cond_scope, loop_depth + 1)
+                self.block_has_flow(&ew.body, &mut cond_scope, &mut cond_len, next_depth)
             }
             Expr::ForLoop(ef) => {
-                if self.expr_has_flow(&ef.expr, secret_locals, loop_depth) {
+                if self.expr_has_flow(&ef.expr, secret_locals, len_locals, loop_depth) {
                     return true;
                 }
                 let iter_kind = self
                     .expr_is_secret(&ef.expr, secret_locals)
                     .then_some(TaintKind::SecretSlice);
+                let loop_bound_ok = !self.require_buf_bound_loop
+                    || (!expr_is_statically_empty_range(&ef.expr)
+                        && expr_references_buf_or_len(&ef.expr, secret_locals, len_locals));
+                let next_depth = if loop_bound_ok {
+                    loop_depth + 1
+                } else {
+                    loop_depth
+                };
                 let mut body_scope = secret_locals.push_scope();
+                let mut body_len = len_locals.push_scope();
                 bind_pat_taint(&mut body_scope, &ef.pat, iter_kind, self.source_fields);
-                self.block_has_flow(&ef.body, &mut body_scope, loop_depth + 1)
+                self.block_has_flow(&ef.body, &mut body_scope, &mut body_len, next_depth)
             }
             Expr::Closure(ec) => {
                 let mut closure_scope = secret_locals.push_scope();
+                let mut closure_len = len_locals.push_scope();
                 for pat in &ec.inputs {
                     bind_pat_taint(&mut closure_scope, pat, None, &[]);
                 }
-                self.expr_has_flow(&ec.body, &mut closure_scope, loop_depth)
+                self.expr_has_flow(&ec.body, &mut closure_scope, &mut closure_len, loop_depth)
             }
             Expr::Assign(assign) => {
-                if self.expr_has_flow(&assign.left, secret_locals, loop_depth)
-                    || self.expr_has_flow(&assign.right, secret_locals, loop_depth)
+                if self.expr_has_flow(&assign.left, secret_locals, len_locals, loop_depth)
+                    || self.expr_has_flow(&assign.right, secret_locals, len_locals, loop_depth)
                 {
                     return true;
                 }
                 let rhs_kind = self
                     .expr_is_secret(&assign.right, secret_locals)
                     .then_some(TaintKind::SecretSlice);
+                let is_len_bound =
+                    expr_references_buf_or_len(&assign.right, secret_locals, len_locals);
                 apply_assign_lhs_taint(secret_locals, &assign.left, rhs_kind);
+                let mut lhs_names = Vec::new();
+                collect_assign_lhs_idents(&assign.left, &mut lhs_names);
+                for name in lhs_names {
+                    len_locals.assign(&name, is_len_bound);
+                }
                 false
             }
             Expr::Call(ec) => {
@@ -2558,11 +2931,11 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                         return true;
                     }
                 }
-                self.expr_has_flow(&ec.func, secret_locals, loop_depth)
+                self.expr_has_flow(&ec.func, secret_locals, len_locals, loop_depth)
                     || ec
                         .args
                         .iter()
-                        .any(|arg| self.expr_has_flow(arg, secret_locals, loop_depth))
+                        .any(|arg| self.expr_has_flow(arg, secret_locals, len_locals, loop_depth))
             }
             Expr::MethodCall(mc) => {
                 let loop_ok = !self.require_loop || loop_depth > 0;
@@ -2582,32 +2955,39 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                 }
                 if mc.method == "for_each"
                     && mc.args.len() == 1
-                    && self.expr_is_secret(&mc.receiver, secret_locals)
+                    && !expr_is_statically_empty_range(&mc.receiver)
+                    && (self.expr_is_secret(&mc.receiver, secret_locals)
+                        || (self.require_buf_bound_loop
+                            && expr_references_buf_or_len(&mc.receiver, secret_locals, len_locals)))
                     && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
                 {
-                    if self.expr_has_flow(&mc.receiver, secret_locals, loop_depth) {
+                    if self.expr_has_flow(&mc.receiver, secret_locals, len_locals, loop_depth) {
                         return true;
                     }
+                    let param_taint = self
+                        .expr_is_secret(&mc.receiver, secret_locals)
+                        .then_some(TaintKind::SecretSlice);
                     let mut closure_scope = secret_locals.push_scope();
+                    let mut closure_len = len_locals.push_scope();
                     for pat in &closure.inputs {
-                        bind_pat_taint(
-                            &mut closure_scope,
-                            pat,
-                            Some(TaintKind::SecretSlice),
-                            self.source_fields,
-                        );
+                        bind_pat_taint(&mut closure_scope, pat, param_taint, self.source_fields);
                     }
-                    return self.expr_has_flow(&closure.body, &mut closure_scope, loop_depth + 1);
+                    return self.expr_has_flow(
+                        &closure.body,
+                        &mut closure_scope,
+                        &mut closure_len,
+                        loop_depth + 1,
+                    );
                 }
-                self.expr_has_flow(&mc.receiver, secret_locals, loop_depth)
+                self.expr_has_flow(&mc.receiver, secret_locals, len_locals, loop_depth)
                     || mc
                         .args
                         .iter()
-                        .any(|arg| self.expr_has_flow(arg, secret_locals, loop_depth))
+                        .any(|arg| self.expr_has_flow(arg, secret_locals, len_locals, loop_depth))
             }
             Expr::Binary(bin) => {
-                if self.expr_has_flow(&bin.left, secret_locals, loop_depth)
-                    || self.expr_has_flow(&bin.right, secret_locals, loop_depth)
+                if self.expr_has_flow(&bin.left, secret_locals, len_locals, loop_depth)
+                    || self.expr_has_flow(&bin.right, secret_locals, len_locals, loop_depth)
                 {
                     return true;
                 }
@@ -2625,12 +3005,13 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                 false
             }
             Expr::Macro(em) => {
-                self.macro_tokens_have_flow(&em.mac.tokens, secret_locals, loop_depth)
+                self.macro_tokens_have_flow(&em.mac.tokens, secret_locals, len_locals, loop_depth)
             }
             _ => {
                 struct FlowExprDescender<'a, 'b> {
                     analyzer: &'a SecretArgFlowAnalyzer<'a>,
                     secret_locals: &'b mut TaintScope,
+                    len_locals: &'b mut ScopeStack<bool>,
                     loop_depth: usize,
                     entered_root: bool,
                     hit: bool,
@@ -2646,10 +3027,12 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                             visit::visit_expr(self, node);
                             return;
                         }
-                        if self
-                            .analyzer
-                            .expr_has_flow(node, self.secret_locals, self.loop_depth)
-                        {
+                        if self.analyzer.expr_has_flow(
+                            node,
+                            self.secret_locals,
+                            self.len_locals,
+                            self.loop_depth,
+                        ) {
                             self.hit = true;
                         }
                     }
@@ -2659,10 +3042,13 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                             return;
                         }
                         let mut inner_scope = self.secret_locals.push_scope();
-                        if self
-                            .analyzer
-                            .block_has_flow(node, &mut inner_scope, self.loop_depth)
-                        {
+                        let mut inner_len = self.len_locals.push_scope();
+                        if self.analyzer.block_has_flow(
+                            node,
+                            &mut inner_scope,
+                            &mut inner_len,
+                            self.loop_depth,
+                        ) {
                             self.hit = true;
                         }
                     }
@@ -2671,10 +3057,12 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                         if self.hit {
                             return;
                         }
-                        if self
-                            .analyzer
-                            .stmt_has_flow(node, self.secret_locals, self.loop_depth)
-                        {
+                        if self.analyzer.stmt_has_flow(
+                            node,
+                            self.secret_locals,
+                            self.len_locals,
+                            self.loop_depth,
+                        ) {
                             self.hit = true;
                         }
                     }
@@ -2686,6 +3074,7 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                         if self.analyzer.macro_tokens_have_flow(
                             &node.tokens,
                             self.secret_locals,
+                            self.len_locals,
                             self.loop_depth,
                         ) {
                             self.hit = true;
@@ -2696,6 +3085,7 @@ impl<'a> SecretArgFlowAnalyzer<'a> {
                 let mut descender = FlowExprDescender {
                     analyzer: self,
                     secret_locals,
+                    len_locals,
                     loop_depth,
                     entered_root: false,
                     hit: false,
@@ -2715,6 +3105,7 @@ pub(super) fn block_has_call_with_tainted_arg(
     source_fields: &[&str],
 ) -> bool {
     let mut secret_locals: TaintScope = ScopeStack::new();
+    let mut len_locals: ScopeStack<bool> = ScopeStack::new();
     for &ident in seed_idents {
         secret_locals.bind(ident.to_string(), Some(TaintKind::SecretSlice));
     }
@@ -2723,9 +3114,10 @@ pub(super) fn block_has_call_with_tainted_arg(
         source_calls,
         source_fields,
         require_loop: false,
+        require_buf_bound_loop: false,
         first_arg_or_receiver_only: false,
     };
-    analyzer.block_has_flow(block, &mut secret_locals, 0)
+    analyzer.block_has_flow(block, &mut secret_locals, &mut len_locals, 0)
 }
 
 pub(super) fn block_has_loop_ptr_call_with_tainted_arg(
@@ -2734,6 +3126,7 @@ pub(super) fn block_has_loop_ptr_call_with_tainted_arg(
     seed_idents: &[&str],
 ) -> bool {
     let mut secret_locals: TaintScope = ScopeStack::new();
+    let mut len_locals: ScopeStack<bool> = ScopeStack::new();
     for &ident in seed_idents {
         secret_locals.bind(ident.to_string(), Some(TaintKind::SecretSlice));
     }
@@ -2742,9 +3135,10 @@ pub(super) fn block_has_loop_ptr_call_with_tainted_arg(
         source_calls: &[],
         source_fields: &[],
         require_loop: true,
+        require_buf_bound_loop: true,
         first_arg_or_receiver_only: true,
     };
-    analyzer.block_has_flow(block, &mut secret_locals, 0)
+    analyzer.block_has_flow(block, &mut secret_locals, &mut len_locals, 0)
 }
 
 pub(super) fn block_has_call_with_secret_arg(
@@ -2754,4 +3148,480 @@ pub(super) fn block_has_call_with_secret_arg(
     source_fields: &[&str],
 ) -> bool {
     block_has_call_with_tainted_arg(block, target_calls, &[], source_calls, source_fields)
+}
+
+const NON_VOLATILE_WRITE_CALLS: &[&str] = &[
+    "fill",
+    "fill_with",
+    "copy_from_slice",
+    "clone_from_slice",
+    "swap_with_slice",
+    "write",
+    "write_bytes",
+    "write_unaligned",
+    "copy",
+    "copy_nonoverlapping",
+    "replace",
+    "swap",
+    "take",
+];
+
+fn expr_is_non_volatile_write_lhs(lhs: &Expr, buf_locals: &TaintScope) -> bool {
+    let mut cur = lhs;
+    loop {
+        match cur {
+            Expr::Paren(p) => cur = &p.expr,
+            Expr::Group(g) => cur = &g.expr,
+            Expr::Unary(syn::ExprUnary {
+                op: syn::UnOp::Deref(_),
+                expr,
+                ..
+            }) => {
+                return expr_referenced_taint(expr, LocalSet::Stack(buf_locals), &[], &[], &[])
+                    == Some(TaintKind::SecretSlice);
+            }
+            Expr::Index(ix) => {
+                return expr_referenced_taint(&ix.expr, LocalSet::Stack(buf_locals), &[], &[], &[])
+                    == Some(TaintKind::SecretSlice);
+            }
+            Expr::Field(ef) => {
+                return expr_referenced_taint(&ef.base, LocalSet::Stack(buf_locals), &[], &[], &[])
+                    == Some(TaintKind::SecretSlice);
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn block_has_non_volatile_write_inner(block: &Block, buf_locals: &mut TaintScope) -> bool {
+    for stmt in &block.stmts {
+        if stmt_has_non_volatile_write(stmt, buf_locals) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stmt_has_non_volatile_write(stmt: &Stmt, buf_locals: &mut TaintScope) -> bool {
+    match stmt {
+        Stmt::Local(local) => {
+            if let Some(init) = &local.init {
+                if expr_has_non_volatile_write(&init.expr, buf_locals) {
+                    return true;
+                }
+                if let Some((_, diverge)) = &init.diverge {
+                    let mut diverge_scope = buf_locals.push_scope();
+                    if expr_has_non_volatile_write(diverge, &mut diverge_scope) {
+                        return true;
+                    }
+                }
+            }
+            let kind = local.init.as_ref().and_then(|init| {
+                if expr_is_len_call(&init.expr) {
+                    return None;
+                }
+                expr_referenced_taint(&init.expr, LocalSet::Stack(buf_locals), &[], &[], &[])
+            });
+            bind_pat_taint(buf_locals, &local.pat, kind, &[]);
+            false
+        }
+        Stmt::Expr(expr, _) => expr_has_non_volatile_write(expr, buf_locals),
+        Stmt::Macro(m) => {
+            let mut macro_scope = buf_locals.push_scope();
+            walk_macro_tokens(
+                &m.mac.tokens,
+                MacroWalkOptions::EXPRS_AND_STMTS,
+                &mut |item| {
+                    let matched = match item {
+                        MacroTokenItem::Expr(expr) => {
+                            expr_has_non_volatile_write(expr, &mut macro_scope)
+                        }
+                        MacroTokenItem::Stmt(stmt) => {
+                            stmt_has_non_volatile_write(stmt, &mut macro_scope)
+                        }
+                        MacroTokenItem::Block(_)
+                        | MacroTokenItem::File(_)
+                        | MacroTokenItem::TokenTrees(_) => false,
+                    };
+                    if matched {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            )
+            .is_break()
+        }
+        Stmt::Item(_) => false,
+    }
+}
+
+fn expr_has_non_volatile_write(expr: &Expr, buf_locals: &mut TaintScope) -> bool {
+    match expr {
+        Expr::Block(eb) => {
+            let mut inner = buf_locals.push_scope();
+            block_has_non_volatile_write_inner(&eb.block, &mut inner)
+        }
+        Expr::Unsafe(eu) => {
+            let mut inner = buf_locals.push_scope();
+            block_has_non_volatile_write_inner(&eu.block, &mut inner)
+        }
+        Expr::If(eif) => {
+            {
+                let mut cond_scope = buf_locals.push_scope();
+                if expr_has_non_volatile_write(&eif.cond, &mut cond_scope)
+                    || block_has_non_volatile_write_inner(&eif.then_branch, &mut cond_scope)
+                {
+                    return true;
+                }
+            }
+            if let Some((_, else_branch)) = &eif.else_branch {
+                let mut else_scope = buf_locals.push_scope();
+                if expr_has_non_volatile_write(else_branch, &mut else_scope) {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::Let(el) => {
+            if expr_has_non_volatile_write(&el.expr, buf_locals) {
+                return true;
+            }
+            let kind = (!expr_is_len_call(&el.expr)).then(|| {
+                expr_referenced_taint(&el.expr, LocalSet::Stack(buf_locals), &[], &[], &[])
+            });
+            bind_pat_taint(buf_locals, &el.pat, kind.flatten(), &[]);
+            false
+        }
+        Expr::Match(em) => {
+            if expr_has_non_volatile_write(&em.expr, buf_locals) {
+                return true;
+            }
+            let kind = (!expr_is_len_call(&em.expr))
+                .then(|| {
+                    expr_referenced_taint(&em.expr, LocalSet::Stack(buf_locals), &[], &[], &[])
+                })
+                .flatten();
+            for arm in &em.arms {
+                let mut arm_scope = buf_locals.push_scope();
+                bind_pat_taint(&mut arm_scope, &arm.pat, kind, &[]);
+                if let Some((_, guard)) = &arm.guard
+                    && expr_has_non_volatile_write(guard, &mut arm_scope)
+                {
+                    return true;
+                }
+                if expr_has_non_volatile_write(&arm.body, &mut arm_scope) {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::Loop(el) => {
+            let mut loop_scope = buf_locals.push_scope();
+            block_has_non_volatile_write_inner(&el.body, &mut loop_scope)
+        }
+        Expr::While(ew) => {
+            let mut cond_scope = buf_locals.push_scope();
+            expr_has_non_volatile_write(&ew.cond, &mut cond_scope)
+                || block_has_non_volatile_write_inner(&ew.body, &mut cond_scope)
+        }
+        Expr::ForLoop(ef) => {
+            if expr_has_non_volatile_write(&ef.expr, buf_locals) {
+                return true;
+            }
+            let iter_kind = (!expr_is_len_call(&ef.expr))
+                .then(|| {
+                    expr_referenced_taint(&ef.expr, LocalSet::Stack(buf_locals), &[], &[], &[])
+                })
+                .flatten();
+            let mut body_scope = buf_locals.push_scope();
+            bind_pat_taint(&mut body_scope, &ef.pat, iter_kind, &[]);
+            block_has_non_volatile_write_inner(&ef.body, &mut body_scope)
+        }
+        Expr::Closure(ec) => {
+            let mut closure_scope = buf_locals.push_scope();
+            for pat in &ec.inputs {
+                bind_pat_taint(&mut closure_scope, pat, None, &[]);
+            }
+            expr_has_non_volatile_write(&ec.body, &mut closure_scope)
+        }
+        Expr::Assign(assign) => {
+            if expr_is_non_volatile_write_lhs(&assign.left, buf_locals) {
+                return true;
+            }
+            if expr_has_non_volatile_write(&assign.left, buf_locals)
+                || expr_has_non_volatile_write(&assign.right, buf_locals)
+            {
+                return true;
+            }
+            let rhs_kind = (!expr_is_len_call(&assign.right))
+                .then(|| {
+                    expr_referenced_taint(&assign.right, LocalSet::Stack(buf_locals), &[], &[], &[])
+                })
+                .flatten();
+            apply_assign_lhs_taint(buf_locals, &assign.left, rhs_kind);
+            false
+        }
+        Expr::Binary(bin) => {
+            if matches!(
+                bin.op,
+                BinOp::AddAssign(_)
+                    | BinOp::SubAssign(_)
+                    | BinOp::MulAssign(_)
+                    | BinOp::DivAssign(_)
+                    | BinOp::RemAssign(_)
+                    | BinOp::BitXorAssign(_)
+                    | BinOp::BitAndAssign(_)
+                    | BinOp::BitOrAssign(_)
+                    | BinOp::ShlAssign(_)
+                    | BinOp::ShrAssign(_)
+            ) && expr_is_non_volatile_write_lhs(&bin.left, buf_locals)
+            {
+                return true;
+            }
+            expr_has_non_volatile_write(&bin.left, buf_locals)
+                || expr_has_non_volatile_write(&bin.right, buf_locals)
+        }
+        Expr::Call(ec) => {
+            if expr_call_last_ident_in(ec, NON_VOLATILE_WRITE_CALLS)
+                && ec.args.iter().any(|arg| {
+                    !expr_is_len_call(arg)
+                        && expr_referenced_taint(arg, LocalSet::Stack(buf_locals), &[], &[], &[])
+                            == Some(TaintKind::SecretSlice)
+                })
+            {
+                return true;
+            }
+            expr_has_non_volatile_write(&ec.func, buf_locals)
+                || ec
+                    .args
+                    .iter()
+                    .any(|arg| expr_has_non_volatile_write(arg, buf_locals))
+        }
+        Expr::MethodCall(mc) => {
+            if NON_VOLATILE_WRITE_CALLS.iter().any(|&c| mc.method == c)
+                && (!expr_is_len_call(&mc.receiver)
+                    && expr_referenced_taint(
+                        &mc.receiver,
+                        LocalSet::Stack(buf_locals),
+                        &[],
+                        &[],
+                        &[],
+                    ) == Some(TaintKind::SecretSlice))
+            {
+                return true;
+            }
+            if mc.method == "for_each"
+                && mc.args.len() == 1
+                && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
+            {
+                if expr_has_non_volatile_write(&mc.receiver, buf_locals) {
+                    return true;
+                }
+                let param_kind = (!expr_is_len_call(&mc.receiver))
+                    .then(|| {
+                        expr_referenced_taint(
+                            &mc.receiver,
+                            LocalSet::Stack(buf_locals),
+                            &[],
+                            &[],
+                            &[],
+                        )
+                    })
+                    .flatten();
+                let mut closure_scope = buf_locals.push_scope();
+                for pat in &closure.inputs {
+                    bind_pat_taint(&mut closure_scope, pat, param_kind, &[]);
+                }
+                return expr_has_non_volatile_write(&closure.body, &mut closure_scope);
+            }
+            expr_has_non_volatile_write(&mc.receiver, buf_locals)
+                || mc
+                    .args
+                    .iter()
+                    .any(|arg| expr_has_non_volatile_write(arg, buf_locals))
+        }
+        Expr::Macro(em) => {
+            let mut macro_scope = buf_locals.push_scope();
+            walk_macro_tokens(
+                &em.mac.tokens,
+                MacroWalkOptions::EXPRS_AND_STMTS,
+                &mut |item| {
+                    let matched = match item {
+                        MacroTokenItem::Expr(expr) => {
+                            expr_has_non_volatile_write(expr, &mut macro_scope)
+                        }
+                        MacroTokenItem::Stmt(stmt) => {
+                            stmt_has_non_volatile_write(stmt, &mut macro_scope)
+                        }
+                        MacroTokenItem::Block(_)
+                        | MacroTokenItem::File(_)
+                        | MacroTokenItem::TokenTrees(_) => false,
+                    };
+                    if matched {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            )
+            .is_break()
+        }
+        _ => {
+            struct NonVolatileWriteDescender<'a> {
+                buf_locals: &'a mut TaintScope,
+                entered_root: bool,
+                hit: bool,
+            }
+
+            impl<'ast> Visit<'ast> for NonVolatileWriteDescender<'_> {
+                fn visit_expr(&mut self, node: &'ast Expr) {
+                    if self.hit {
+                        return;
+                    }
+                    if !self.entered_root {
+                        self.entered_root = true;
+                        visit::visit_expr(self, node);
+                        return;
+                    }
+                    if expr_has_non_volatile_write(node, self.buf_locals) {
+                        self.hit = true;
+                    }
+                }
+
+                fn visit_block(&mut self, node: &'ast Block) {
+                    if self.hit {
+                        return;
+                    }
+                    let mut inner = self.buf_locals.push_scope();
+                    if block_has_non_volatile_write_inner(node, &mut inner) {
+                        self.hit = true;
+                    }
+                }
+
+                fn visit_stmt(&mut self, node: &'ast Stmt) {
+                    if self.hit {
+                        return;
+                    }
+                    if stmt_has_non_volatile_write(node, self.buf_locals) {
+                        self.hit = true;
+                    }
+                }
+            }
+
+            let mut descender = NonVolatileWriteDescender {
+                buf_locals,
+                entered_root: false,
+                hit: false,
+            };
+            descender.visit_expr(expr);
+            descender.hit
+        }
+    }
+}
+
+pub(super) fn block_has_non_volatile_write_to_buf(block: &Block, buf_param: &str) -> bool {
+    let mut buf_locals: TaintScope = ScopeStack::new();
+    buf_locals.bind(buf_param.to_string(), Some(TaintKind::SecretSlice));
+    block_has_non_volatile_write_inner(block, &mut buf_locals)
+}
+
+fn collect_expr_closures<'ast>(
+    expr: &'ast Expr,
+    local_closures: &[(String, Vec<&'ast syn::ExprClosure>)],
+    out: &mut Vec<&'ast syn::ExprClosure>,
+) {
+    let unwrapped = unwrap_expr_and_single_tail_block(expr);
+    match unwrapped {
+        Expr::Closure(ec) => out.push(ec),
+        Expr::Path(ep) => {
+            if ep.qself.is_none()
+                && let Some(id) = ep.path.get_ident()
+            {
+                let name = id.to_string();
+                if let Some((_, list)) = local_closures.iter().rev().find(|(n, _)| *n == name) {
+                    out.extend(list.iter().copied());
+                }
+            }
+        }
+        Expr::Tuple(et) => {
+            for elem in &et.elems {
+                collect_expr_closures(elem, local_closures, out);
+            }
+        }
+        Expr::Array(ea) => {
+            for elem in &ea.elems {
+                collect_expr_closures(elem, local_closures, out);
+            }
+        }
+        Expr::Repeat(er) => collect_expr_closures(&er.expr, local_closures, out),
+        Expr::Struct(es) => {
+            for field in &es.fields {
+                collect_expr_closures(&field.expr, local_closures, out);
+            }
+            if let Some(rest) = &es.rest {
+                collect_expr_closures(rest, local_closures, out);
+            }
+        }
+        Expr::Field(ef) => collect_expr_closures(&ef.base, local_closures, out),
+        Expr::Index(ei) => collect_expr_closures(&ei.expr, local_closures, out),
+        Expr::Cast(ec) => collect_expr_closures(&ec.expr, local_closures, out),
+        Expr::Unary(eu) => collect_expr_closures(&eu.expr, local_closures, out),
+        Expr::Call(ec) => {
+            for arg in &ec.args {
+                collect_expr_closures(arg, local_closures, out);
+            }
+        }
+        Expr::Block(eb) => {
+            if let Some(Stmt::Expr(tail, None)) = eb.block.stmts.last() {
+                collect_expr_closures(tail, local_closures, out);
+            }
+        }
+        Expr::If(eif) => {
+            if let Some(Stmt::Expr(tail, None)) = eif.then_branch.stmts.last() {
+                collect_expr_closures(tail, local_closures, out);
+            }
+            if let Some((_, eb)) = &eif.else_branch {
+                collect_expr_closures(eb, local_closures, out);
+            }
+        }
+        Expr::Match(em) => {
+            for arm in &em.arms {
+                collect_expr_closures(&arm.body, local_closures, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_assign_lhs_idents(lhs: &Expr, out: &mut Vec<String>) {
+    let lhs = unwrap_transparent_expr(lhs);
+    match lhs {
+        Expr::Path(ep) => {
+            if let Some(id) = ep.path.get_ident() {
+                out.push(id.to_string());
+            }
+        }
+        Expr::Tuple(et) => {
+            for elem in &et.elems {
+                collect_assign_lhs_idents(elem, out);
+            }
+        }
+        Expr::Array(ea) => {
+            for elem in &ea.elems {
+                collect_assign_lhs_idents(elem, out);
+            }
+        }
+        Expr::Struct(es) => {
+            for field in &es.fields {
+                collect_assign_lhs_idents(&field.expr, out);
+            }
+        }
+        Expr::Call(ec) => {
+            for arg in &ec.args {
+                collect_assign_lhs_idents(arg, out);
+            }
+        }
+        _ => {}
+    }
 }

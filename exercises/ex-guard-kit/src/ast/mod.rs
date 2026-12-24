@@ -34,9 +34,10 @@ use macros::{
 };
 use taint::{
     block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
-    block_has_loop_ptr_call_with_tainted_arg, event_is_short_circuit_method, expr_targets_call,
-    expr_targets_ident, has_short_circuit_on_secret_bindings,
-    has_short_circuit_on_tainted_bindings, has_short_circuit_on_tainted_bindings_with_source,
+    block_has_loop_ptr_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
+    event_is_short_circuit_method, expr_targets_call, expr_targets_ident,
+    has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
+    has_short_circuit_on_tainted_bindings_with_source,
 };
 use walker::{
     AstEvent, CallCounter, DropImplCollector, FnCollector, InherentImplCollector,
@@ -2171,10 +2172,16 @@ impl<'a> FnBody<'a> {
         is_branchless_select_block(self.block, Some(source))
     }
 
-    /// يتحقق من وجود استدعاء `write_volatile` داخل حلقة (`for`/`while`/`loop`) يستقبل
-    /// مؤشرًا مشتقًا من معامل المخزن `buf_param` (مثل `buf.as_mut_ptr().add(i)` أو التكرار على `buf.iter_mut()`).
+    /// يتحقق من وجود استدعاء `write_volatile` داخل حلقة (`for`/`while`/`loop`) مرتبطة
+    /// بالمخزن `buf_param` وتستقبل مؤشرًا مشتقًا منه (مثل `buf.as_mut_ptr().add(i)` أو `buf.iter_mut()`).
     pub fn has_volatile_zeroize_in_loop(&self, buf_param: &str) -> bool {
         block_has_loop_ptr_call_with_tainted_arg(self.block, &["write_volatile"], &[buf_param])
+    }
+
+    /// يتحقق مما إذا كان جسم الدالة ينفّذ كتابة غير متطايرة إلى المخزن `buf_param` أو إلى
+    /// مرجع/مؤشر مشتق منه (مثل `*b = 0` أو `buf[i] = 0` أو `fill`/`write`/`write_bytes`).
+    pub fn has_non_volatile_write_to_buf(&self, buf_param: &str) -> bool {
+        block_has_non_volatile_write_to_buf(self.block, buf_param)
     }
 
     /// يتحقق من وجود استدعاء `compiler_fence(Ordering::SeqCst)` داخل جسم الدالة.
