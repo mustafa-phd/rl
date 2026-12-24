@@ -7,13 +7,41 @@ use syn::visit::{self, Visit};
 
 use crate::ast::ParsedSource;
 use crate::ast::macros::{
-    MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, unsafe_block_start_ident,
-    walk_macro_tokens_from_depth,
+    MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, parse_macro_rules_arms,
+    unsafe_block_start_ident, walk_macro_tokens_from_depth,
 };
 
 struct UnsafeBlockCollector {
     starts: Vec<(usize, usize)>,
     macro_depth: usize,
+}
+
+impl UnsafeBlockCollector {
+    fn walk_tokens(&mut self, tokens: &proc_macro2::TokenStream) {
+        if tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
+            return;
+        }
+        let depth = self.macro_depth;
+        self.macro_depth += 1;
+        let _ = walk_macro_tokens_from_depth(tokens, MacroWalkOptions::FULL, depth, &mut |item| {
+            match item {
+                MacroTokenItem::Expr(expr) => self.visit_expr(expr),
+                MacroTokenItem::Block(block) => self.visit_block(block),
+                MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
+                MacroTokenItem::File(file) => self.visit_file(file),
+                MacroTokenItem::TokenTrees(trees) => {
+                    for idx in 0..trees.len() {
+                        if let Some(id) = unsafe_block_start_ident(trees, idx) {
+                            let start = id.span().start();
+                            self.starts.push((start.line, start.column));
+                        }
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        self.macro_depth -= 1;
+    }
 }
 
 impl<'ast> Visit<'ast> for UnsafeBlockCollector {
@@ -24,32 +52,18 @@ impl<'ast> Visit<'ast> for UnsafeBlockCollector {
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        if !node.path.is_ident("macro_rules") && self.macro_depth < MAX_MACRO_RECURSION_DEPTH {
-            let depth = self.macro_depth;
-            self.macro_depth += 1;
-            let _ = walk_macro_tokens_from_depth(
-                &node.tokens,
-                MacroWalkOptions::FULL,
-                depth,
-                &mut |item| {
-                    match item {
-                        MacroTokenItem::Expr(expr) => self.visit_expr(expr),
-                        MacroTokenItem::Block(block) => self.visit_block(block),
-                        MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
-                        MacroTokenItem::File(file) => self.visit_file(file),
-                        MacroTokenItem::TokenTrees(trees) => {
-                            for idx in 0..trees.len() {
-                                if let Some(id) = unsafe_block_start_ident(trees, idx) {
-                                    let start = id.span().start();
-                                    self.starts.push((start.line, start.column));
-                                }
-                            }
-                        }
+        if self.macro_depth < MAX_MACRO_RECURSION_DEPTH {
+            if node.path.is_ident("macro_rules") {
+                if let Some(arms) = parse_macro_rules_arms(&node.tokens) {
+                    for arm in &arms {
+                        self.walk_tokens(&arm.transcriber);
                     }
-                    ControlFlow::Continue(())
-                },
-            );
-            self.macro_depth -= 1;
+                } else {
+                    self.walk_tokens(&node.tokens);
+                }
+            } else {
+                self.walk_tokens(&node.tokens);
+            }
         }
         visit::visit_macro(self, node);
     }

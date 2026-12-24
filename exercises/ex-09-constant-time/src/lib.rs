@@ -660,6 +660,10 @@ mod tests {
                 "04_secret_redaction_no_clone.rs",
             ])
             .with_source_guard(verify_drill_source_invariants)
+            .forbid_trait_compile_fail("01_oneshot_nonce_move.rs", "OneShotNonce", "Copy")
+            .forbid_trait_compile_fail("01_oneshot_nonce_move.rs", "OneShotNonce", "Clone")
+            .forbid_trait_compile_fail("04_secret_redaction_no_clone.rs", "SessionSecret", "Copy")
+            .forbid_trait_compile_fail("04_secret_redaction_no_clone.rs", "SessionSecret", "Clone")
             .run();
     }
 }

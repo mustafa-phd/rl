@@ -1080,9 +1080,11 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.struct_all_fields_private("NonZeroRate", &["0"]) {
+                if !parsed.struct_all_fields_private("NonZeroRate", &["0"])
+                    || !parsed.struct_is_encapsulated_in_mod("NonZeroRate")
+                {
                     return Err(
-                        "انتهاك الشاهد الخاص: يجب أن يظل الحقل الداخلي لـ `NonZeroRate(u32)` خاصًا تمامًا (بلا `pub` أو `pub(crate)`) في التدريب 01."
+                        "انتهاك الشاهد الخاص: يجب أن يظل الحقل الداخلي لـ `NonZeroRate(u32)` خاصًا تمامًا (بلا `pub` أو `pub(crate)`) ومعزولًا داخل وحدة متداخلة بعيدًا عن `main` في التدريب 01."
                             .to_string(),
                     );
                 }
@@ -1624,6 +1626,29 @@ mod tests {
             "يجب رفض جعل حقل `NonZeroRate` برؤية `pub(crate)` في التدريب 01"
         );
 
+        let drill01_root_level_bypass = concat!(
+            "pub struct NonZeroRate(u32);\n",
+            "impl NonZeroRate {\n",
+            "    pub const fn new(r: u32) -> Option<Self> { if r > 0 { Some(Self(r)) } else { None } }\n",
+            "    pub const fn per_sec(self) -> u32 { self.0 }\n",
+            "}\n",
+            "fn burst_budget(r: NonZeroRate, s: u32) -> u32 { r.per_sec().saturating_mul(s) }\n",
+            "fn main() {\n",
+            "    assert_eq!(NonZeroRate::new(0), None);\n",
+            "    let _ = NonZeroRate::new(5);\n",
+            "    let forged = NonZeroRate(0);\n",
+            "    assert_eq!(burst_budget(forged, 4), 0);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "01_private_witness_constructor.rs",
+                drill01_root_level_bypass
+            )
+            .is_err(),
+            "يجب رفض تعريف `NonZeroRate` في جذر الحزمة بجوار `main` في التدريب 01"
+        );
+
         for (label, sig_line) in [
             (
                 "&WritePermit",
@@ -1682,6 +1707,16 @@ mod tests {
                 "04_zero_sized_proof_token_linear.rs",
             ])
             .with_source_guard(verify_drill_source_invariants)
+            .forbid_trait_compile_fail(
+                "04_zero_sized_proof_token_linear.rs",
+                "audit::WritePermit",
+                "Copy",
+            )
+            .forbid_trait_compile_fail(
+                "04_zero_sized_proof_token_linear.rs",
+                "audit::WritePermit",
+                "Clone",
+            )
             .run();
     }
 }

@@ -1673,8 +1673,8 @@ unsafe fn nested_fn_resets_unsafe_scope(ptr: *const u16) {
         );
     }
 
-    // طبقة المترجم (-F unsafe_op_in_unsafe_fn): حتى لو حقن ماكرو #[allow(unsafe_op_in_unsafe_fn)]
-    // بعيدًا عن تحليل AST، يرفضه rustc بسبب -F unsafe_op_in_unsafe_fn.
+    // طبقة فحص AST داخل `macro_rules!`: حتى لو حقن ماكرو `#[allow(unsafe_op_in_unsafe_fn)]`
+    // يكتشفه حارس التحذيرات الشامل قبل استدعاء rustc (وتبقى `-F unsafe_op_in_unsafe_fn` خط دفاع ثانٍ).
     let macro_bypass_src = r#"
 macro_rules! hide_lint {
     ($item:item) => {
@@ -1702,16 +1702,16 @@ fn main() {
     assert_eq!(
         macro_failures.len(),
         1,
-        "rustc -F unsafe_op_in_unsafe_fn must reject macro-emitted allow(unsafe_op_in_unsafe_fn)"
+        "centralized AST guard must reject macro-emitted allow(unsafe_op_in_unsafe_fn)"
     );
     assert!(
-        macro_failures[0].contains("فشل الترجمة"),
-        "expected compiler failure from -F unsafe_op_in_unsafe_fn, got: {}",
+        macro_failures[0].contains("انتهاك حارس التحذيرات الشامل"),
+        "expected centralized AST guard failure for macro-emitted allow(unsafe_op_in_unsafe_fn), got: {}",
         macro_failures[0]
     );
 
-    // قبول سمة تعليمية ضيّقة #[expect(dead_code, ...)] لأن -D warnings محفوظ (وليس -F warnings)
-    let narrow_ok_src = r#"
+    // طبقة المترجم (-F warnings -F forbidden_lint_groups): ترفض rustc أي محاولة لكتم التحذيرات حتى عبر `#[expect(dead_code, ...)]`
+    let narrow_forbid_src = r#"
 #[expect(dead_code, reason = "حقل تعليمي لتوضيح التخطيط")]
 struct TeachingMarker {
     id: u64,
@@ -1721,14 +1721,20 @@ fn main() {
     let _m = TeachingMarker { id: 1 };
 }
 "#;
-    fs::write(drills_dir.join("narrow_expect.rs"), narrow_ok_src).unwrap();
-    let narrow_failures = DrillSuite::new("narrow_expect_ok", scratch.path())
+    fs::write(drills_dir.join("narrow_expect.rs"), narrow_forbid_src).unwrap();
+    let narrow_failures = DrillSuite::new("narrow_expect_forbid", scratch.path())
         .with_drills_dir(&drills_dir)
         .add_binary("narrow_expect.rs")
         .run_collecting_errors();
+    assert_eq!(
+        narrow_failures.len(),
+        1,
+        "-F warnings -F forbidden_lint_groups must reject #[expect(dead_code, ...)] at compiler level: {narrow_failures:?}"
+    );
     assert!(
-        narrow_failures.is_empty(),
-        "narrow #[expect(dead_code, ...)] must remain valid under -D warnings: {narrow_failures:?}"
+        narrow_failures[0].contains("فشل الترجمة"),
+        "expected compiler failure from -F warnings -F forbidden_lint_groups, got: {}",
+        narrow_failures[0]
     );
 
     // قبول تدريب Rust 2024 سليم بـ #[repr(C)] وكتلة unsafe { ptr.read() } موثّقة بـ // SAFETY:
@@ -3124,6 +3130,531 @@ fn test_typed_taint_loop_branches_select_combinators_and_secret_flow() {
     ));
 }
 
+fn test_part1_forbid_warnings_custom_drills_includes_and_macro_rules() {
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("part1_drills");
+    let drills_dir = scratch.path().join("drills");
+    fs::create_dir_all(&drills_dir).unwrap();
+
+    // 1) File inclusion & #[path = ...] directives rejected across Binary and Custom drills
+    let inclusion_cases = [
+        (
+            "include_macro.rs",
+            r#"
+include!("other.rs");
+fn main() {}
+"#,
+        ),
+        (
+            "include_str_macro.rs",
+            r#"
+fn main() {
+    let _ = include_str!("other.rs");
+}
+"#,
+        ),
+        (
+            "include_bytes_macro.rs",
+            r#"
+fn main() {
+    let _ = include_bytes!("other.rs");
+}
+"#,
+        ),
+        (
+            "path_attr.rs",
+            r#"
+#[path = "other.rs"]
+mod hidden;
+fn main() {}
+"#,
+        ),
+    ];
+    for (file_name, src) in inclusion_cases {
+        fs::write(drills_dir.join(file_name), src).unwrap();
+        let failures = DrillSuite::new("part1_include_bin", scratch.path())
+            .with_drills_dir(&drills_dir)
+            .add_binary(file_name)
+            .run_collecting_errors();
+        assert_eq!(
+            failures.len(),
+            1,
+            "DrillSuite must reject file inclusion directive in `{file_name}`"
+        );
+        assert!(
+            failures[0].contains("انتهاك حارس تضمين الملفات"),
+            "expected Arabic file inclusion guard error for `{file_name}`, got: {}",
+            failures[0]
+        );
+    }
+
+    // 2) DrillKind::Custom must enforce BOTH blanket lint suppression and file inclusion guards
+    let custom_allow_src = r#"
+#![allow(warnings)]
+pub fn answer() -> u32 { 42 }
+"#;
+    fs::write(drills_dir.join("custom_allow.rs"), custom_allow_src).unwrap();
+    let custom_allow_failures = DrillSuite::new("part1_custom_allow", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_custom("custom_allow.rs", |_, _| Ok(()))
+        .run_collecting_errors();
+    assert_eq!(
+        custom_allow_failures.len(),
+        1,
+        "DrillKind::Custom must reject #![allow(warnings)]"
+    );
+    assert!(
+        custom_allow_failures[0].contains("انتهاك حارس التحذيرات الشامل"),
+        "expected centralized lint guard error on Custom drill, got: {}",
+        custom_allow_failures[0]
+    );
+
+    let custom_include_src = r#"
+#[path = "hidden.rs"]
+mod hidden;
+"#;
+    fs::write(drills_dir.join("custom_include.rs"), custom_include_src).unwrap();
+    let custom_include_failures = DrillSuite::new("part1_custom_include", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_custom("custom_include.rs", |_, _| Ok(()))
+        .run_collecting_errors();
+    assert_eq!(
+        custom_include_failures.len(),
+        1,
+        "DrillKind::Custom must reject #[path = ...]"
+    );
+    assert!(
+        custom_include_failures[0].contains("انتهاك حارس تضمين الملفات"),
+        "expected file inclusion guard error on Custom drill, got: {}",
+        custom_include_failures[0]
+    );
+
+    // 3) compile_and_run_driver (via add_lib_with_driver) enforces `-F warnings` on driver binary
+    let lib_src = "pub fn compute() -> u32 { 7 }\n";
+    fs::write(drills_dir.join("driver_target.rs"), lib_src).unwrap();
+    let driver_warn_src = r#"
+#[allow(warnings)]
+fn main() {
+    let unused = 123;
+    assert_eq!(driver_target_lib::compute(), 7);
+}
+"#;
+    let driver_failures = DrillSuite::new("part1_driver_forbid", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_lib_with_driver(
+            "driver_target.rs",
+            "driver_target_lib",
+            false,
+            driver_warn_src,
+        )
+        .run_collecting_errors();
+    assert_eq!(
+        driver_failures.len(),
+        1,
+        "add_lib_with_driver must fail when driver uses #[allow(warnings)] under -F warnings"
+    );
+    assert!(
+        driver_failures[0].contains("فشل تحقق عقد الأنواع في سائق الاختبار"),
+        "expected driver compile failure under -F warnings, got: {}",
+        driver_failures[0]
+    );
+
+    // 5) macro_rules! hiding #[allow(warnings)] / #![allow(warnings)] caught by AST guard
+    let macro_allow_warnings = r#"
+macro_rules! silence {
+    ($item:item) => {
+        #[allow(warnings)]
+        $item
+    };
+}
+silence! { fn helper() { let unused = 1; } }
+fn main() { helper(); }
+"#;
+    fs::write(
+        drills_dir.join("macro_allow_warnings.rs"),
+        macro_allow_warnings,
+    )
+    .unwrap();
+    let macro_warn_failures = DrillSuite::new("part1_macro_allow", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_binary("macro_allow_warnings.rs")
+        .run_collecting_errors();
+    assert_eq!(
+        macro_warn_failures.len(),
+        1,
+        "macro_rules! emitting #[allow(warnings)] must be rejected"
+    );
+    assert!(
+        macro_warn_failures[0].contains("انتهاك حارس التحذيرات الشامل"),
+        "expected centralized lint guard error for macro_rules! allow(warnings), got: {}",
+        macro_warn_failures[0]
+    );
+
+    // 6) macro_rules! containing undocumented `unsafe { ... }` rejected by check_safety_comments_for_unsafe_blocks
+    let macro_undoc_unsafe = r#"
+macro_rules! raw_deref {
+    ($p:expr) => {
+        unsafe { *$p }
+    };
+}
+fn main() {
+    let x = 5u8;
+    assert_eq!(raw_deref!(&raw const x), 5);
+}
+"#;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(macro_undoc_unsafe).is_err(),
+        "undocumented unsafe block inside macro_rules! must be rejected"
+    );
+
+    let macro_doc_unsafe = r#"
+macro_rules! raw_deref {
+    ($p:expr) => {
+        // SAFETY: caller guarantees `$p` is valid and aligned.
+        unsafe { *$p }
+    };
+}
+fn main() {
+    let x = 5u8;
+    assert_eq!(raw_deref!(&raw const x), 5);
+}
+"#;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(macro_doc_unsafe).is_ok(),
+        "documented unsafe block inside macro_rules! must pass"
+    );
+}
+
+fn test_part2_cfg_spoofing_use_aliases_and_negative_trait_proof() {
+    // 1) #[cfg(not(test))] rejected in ParsedSource::parse
+    let cfg_not_test = r#"
+#[cfg(not(test))]
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a == b
+}
+pub fn ok() -> u8 { 1 }
+"#;
+    assert!(
+        ParsedSource::parse(cfg_not_test).is_err(),
+        "#[cfg(not(test))] item must be rejected by ParsedSource::parse"
+    );
+
+    // 2) #[cfg(test)] shadowing a production symbol rejected
+    let cfg_test_shadow_fn = r#"
+pub fn verify(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len()
+}
+#[cfg(test)]
+pub fn verify(a: &[u8], b: &[u8]) -> bool {
+    a == b
+}
+"#;
+    assert!(
+        ParsedSource::parse(cfg_test_shadow_fn).is_err(),
+        "#[cfg(test)] fn shadowing production fn must be rejected"
+    );
+
+    let cfg_test_shadow_struct = r#"
+pub struct Secret(u8);
+#[cfg(test)]
+pub struct Secret(pub u8);
+"#;
+    assert!(
+        ParsedSource::parse(cfg_test_shadow_struct).is_err(),
+        "#[cfg(test)] struct shadowing production struct must be rejected"
+    );
+
+    // 3) Legitimate #[cfg(test)] mod tests { ... } and #![cfg_attr(not(test), no_std)] accepted
+    let legit_cfg = r#"
+#![cfg_attr(not(test), no_std)]
+pub fn add(a: u32, b: u32) -> u32 { a + b }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn works() { assert_eq!(add(1, 2), 3); }
+}
+"#;
+    let parsed_legit =
+        ParsedSource::parse(legit_cfg).expect("legitimate cfg(test) mod tests must parse");
+    assert!(parsed_legit.fn_body("add").is_some());
+    assert!(parsed_legit.fn_body("works").is_none());
+
+    // 4) Trait `use ... as Alias` resolution (direct and chained)
+    let aliased_derive = r#"
+use core::marker::Copy as K;
+use core::clone::Clone as C;
+#[derive(K, C)]
+pub struct OneShotNonce([u8; 12]);
+"#;
+    let parsed_alias_derive = ParsedSource::parse(aliased_derive).unwrap();
+    assert!(parsed_alias_derive.struct_has_derive("OneShotNonce", "Copy"));
+    assert!(parsed_alias_derive.struct_has_derive("OneShotNonce", "Clone"));
+    assert!(parsed_alias_derive.type_implements_or_derives("OneShotNonce", "Copy"));
+    assert!(
+        DrillContract::new("alias_derive.rs")
+            .forbid_trait_on_type("OneShotNonce", "Copy")
+            .verify(aliased_derive)
+            .is_err()
+    );
+
+    let aliased_impl_chained = r#"
+use core::marker::Copy as FirstCopy;
+use FirstCopy as SecondCopy;
+use core::clone::Clone as MyClone;
+pub struct WritePermit(());
+impl MyClone for WritePermit {
+    fn clone(&self) -> Self { Self(()) }
+}
+impl SecondCopy for WritePermit {}
+"#;
+    let parsed_alias_impl = ParsedSource::parse(aliased_impl_chained).unwrap();
+    assert!(parsed_alias_impl.has_trait_impl_for("Copy", "WritePermit"));
+    assert!(parsed_alias_impl.has_trait_impl_for("Clone", "WritePermit"));
+    assert!(parsed_alias_impl.type_implements_or_derives("WritePermit", "Copy"));
+    assert!(
+        DrillContract::new("alias_impl.rs")
+            .forbid_trait_on_type("WritePermit", "Copy")
+            .verify(aliased_impl_chained)
+            .is_err()
+    );
+
+    // 5) Compiler-enforced negative trait proof via DrillSuite::forbid_trait_compile_fail
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("part2_neg_trait");
+    let drills_dir = scratch.path().join("drills");
+    fs::create_dir_all(&drills_dir).unwrap();
+
+    let non_copy_drill = r#"
+mod audit {
+    pub struct WritePermit(());
+    impl WritePermit {
+        pub fn new() -> Self { Self(()) }
+    }
+}
+fn main() {
+    let _p = audit::WritePermit::new();
+}
+"#;
+    fs::write(drills_dir.join("good_linear.rs"), non_copy_drill).unwrap();
+    let good_failures = DrillSuite::new("part2_good_linear", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_binary("good_linear.rs")
+        .forbid_trait_compile_fail("good_linear.rs", "audit::WritePermit", "Copy")
+        .forbid_trait_compile_fail("good_linear.rs", "audit::WritePermit", "Clone")
+        .run_collecting_errors();
+    assert!(
+        good_failures.is_empty(),
+        "non-Copy/non-Clone type must pass negative trait proof: {good_failures:?}"
+    );
+
+    // Even if Copy is added via a macro (bypassing pure AST struct_has_derive), rustc catches it!
+    let macro_copy_drill = r#"
+macro_rules! sneaky_copy {
+    ($t:ty) => {
+        impl Clone for $t {
+            fn clone(&self) -> Self { *self }
+        }
+        impl Copy for $t {}
+    };
+}
+mod audit {
+    pub struct WritePermit(());
+    sneaky_copy!(WritePermit);
+    impl WritePermit {
+        pub fn new() -> Self { Self(()) }
+    }
+}
+fn main() {
+    let p = audit::WritePermit::new();
+    let _p2 = p;
+    let _p3 = p;
+}
+"#;
+    fs::write(drills_dir.join("sneaky_copy.rs"), macro_copy_drill).unwrap();
+    let sneaky_failures = DrillSuite::new("part2_sneaky_copy", scratch.path())
+        .with_drills_dir(&drills_dir)
+        .add_binary("sneaky_copy.rs")
+        .forbid_trait_compile_fail("sneaky_copy.rs", "audit::WritePermit", "Copy")
+        .run_collecting_errors();
+    assert_eq!(
+        sneaky_failures.len(),
+        1,
+        "negative trait proof must reject macro-emitted Copy impl"
+    );
+    assert!(
+        sneaky_failures[0].contains("انتهاك إثبات المترجم"),
+        "expected Arabic negative trait proof failure, got: {}",
+        sneaky_failures[0]
+    );
+}
+
+fn test_part3_taint_let_else_ordering_iterators_closures_nested_fn_and_reduce() {
+    // 1) let ... else in ct_select flagged by FnBody::has_branch()
+    let let_else_select = ParsedSource::parse(
+        "pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 { let 1 = (choice & 1) else { return b; }; a }",
+    )
+    .unwrap();
+    assert!(
+        let_else_select.fn_body("ct_select").unwrap().has_branch(),
+        "let ... else must be flagged by FnBody::has_branch()"
+    );
+
+    // 2) let ... else inside loop on secret + continue early exit
+    let let_else_loop_ct_eq = ParsedSource::parse(
+        r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            if a.len() != b.len() { return false; }
+            let mut diff = 0u8;
+            for i in 0..a.len() {
+                let 0 = (a[i] ^ b[i]) else { diff |= 1; continue; };
+            }
+            std::hint::black_box(diff) == 0
+        }
+        "#,
+    )
+    .unwrap();
+    let let_else_loop_body = let_else_loop_ct_eq.fn_body("ct_eq").unwrap();
+    assert!(
+        let_else_loop_body.has_short_circuit_on_params(&[]),
+        "secret-tainted let ... else inside loop must be flagged"
+    );
+    assert!(
+        let_else_loop_body.has_loop_early_exit(),
+        "continue inside loop must be flagged by has_loop_early_exit()"
+    );
+
+    // Non-secret let ... else outside loop must NOT be falsely flagged
+    let non_secret_let_else = ParsedSource::parse(
+        r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            let Some(len) = Some(a.len()) else { return false; };
+            if len != b.len() { return false; }
+            let mut diff = 0u8;
+            for i in 0..len {
+                diff |= a[i] ^ b[i];
+            }
+            std::hint::black_box(diff) == 0
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !non_secret_let_else
+            .fn_body("ct_eq")
+            .unwrap()
+            .has_short_circuit_on_params(&[]),
+        "non-secret let ... else outside loop must not be falsely flagged"
+    );
+
+    // 3) Ordering operators, ordering methods, missing iterator combinators, tainted closure, nested fn
+    let ct_eq_bypasses = [
+        (
+            "lt/gt operators",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { !(a < b) && !(a > b) }",
+        ),
+        (
+            "le/ge operators",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a <= b && a >= b }",
+        ),
+        (
+            "slice .lt()",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { !a.lt(b) && !b.lt(a) }",
+        ),
+        (
+            "PartialOrd::le",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { std::cmp::PartialOrd::le(a, b) && std::cmp::PartialOrd::ge(a, b) }",
+        ),
+        (
+            "find_map",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).find_map(|(x, y)| (x != y).then_some(())).is_none() }",
+        ),
+        (
+            "filter_map",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).filter_map(|(x, y)| (x != y).then_some(())).next().is_none() }",
+        ),
+        (
+            "eq_by",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().eq_by(b, |x, y| x == y) }",
+        ),
+        (
+            "cmp_by",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().cmp_by(b, |x, y| x.cmp(y)).is_eq() }",
+        ),
+        (
+            "partial_cmp_by",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().partial_cmp_by(b, |x, y| x.partial_cmp(y)).is_some() }",
+        ),
+        (
+            "try_reduce",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).map(|(&x, &y)| x ^ y).try_reduce(|acc, d| if d == 0 { Some(acc) } else { None }).is_some() }",
+        ),
+        (
+            "try_find",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).try_find(|(x, y)| Ok::<bool, ()>(x != y)).is_ok() }",
+        ),
+        (
+            "try_rfold",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).try_rfold((), |_, (x, y)| if x == y { Some(()) } else { None }).is_some() }",
+        ),
+        (
+            "tainted map closure branch",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a.iter().zip(b).map(|(&x, &y)| if x != y { 1u8 } else { 0u8 }).fold(0u8, |acc, d| acc | d) == 0 }",
+        ),
+        (
+            "nested fn helper",
+            "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { fn h(x: &[u8], y: &[u8]) -> bool { x == y } h(a, b) }",
+        ),
+    ];
+    for (label, src) in ct_eq_bypasses {
+        let parsed = ParsedSource::parse(src).expect("valid bypass snippet");
+        let body = parsed.fn_body("ct_eq").expect("ct_eq body");
+        assert!(
+            body.has_short_circuit_on_params(&[]),
+            "Part 3 bypass `{label}` must be rejected"
+        );
+    }
+
+    // 4) Decoy safe_ct_calls inside block must NOT sanitize a secret binding
+    let decoy_block = ParsedBlock::parse(
+        r#"
+        let tag = { let _ = ct_eq(&[0], &[0]); compute_tag(key) };
+        if tag == mac { return true; }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        decoy_block.as_body().has_short_circuit_on_secret_bindings(
+            &["compute_tag"],
+            &[],
+            &["ct_eq"]
+        ),
+        "decoy ct_eq call inside block must not sanitize secret binding"
+    );
+
+    // 5) Positive case: bitwise Iterator::reduce + unwrap_or(0) + black_box(diff) == 0 must PASS
+    let reduce_ok = ParsedSource::parse(
+        r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            if a.len() != b.len() { return false; }
+            let diff = a
+                .iter()
+                .zip(b.iter())
+                .map(|(&x, &y)| x ^ y)
+                .reduce(|acc, d| acc | d)
+                .unwrap_or(0);
+            std::hint::black_box(diff) == 0
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !reduce_ok
+            .fn_body("ct_eq")
+            .unwrap()
+            .has_short_circuit_on_params(&[]),
+        "valid bitwise Iterator::reduce + unwrap_or(0) must be accepted"
+    );
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -3151,5 +3682,8 @@ fn main() {
     test_structured_predicates_and_return_paren_taint();
     test_drill_contract_and_verifier_sealing_audit();
     test_typed_taint_loop_branches_select_combinators_and_secret_flow();
-    println!("ex-guard-kit self-tests: all 26 groups passed.");
+    test_part1_forbid_warnings_custom_drills_includes_and_macro_rules();
+    test_part2_cfg_spoofing_use_aliases_and_negative_trait_proof();
+    test_part3_taint_let_else_ordering_iterators_closures_nested_fn_and_reduce();
+    println!("ex-guard-kit self-tests: all 29 groups passed.");
 }
