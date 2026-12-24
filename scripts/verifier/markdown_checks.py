@@ -2286,3 +2286,86 @@ def verify_clippy_lint_group_accuracy(
                 )
                 break
 
+
+_LESSON_01_TARGET_REL = "level-01-foundations/01-cargo-variables-and-types.md"
+DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES = 10
+
+_LESSON_01_FORBIDDEN_CONSTRUCTS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("struct ", re.compile(r"\bstruct\s+")),
+    ("enum ", re.compile(r"\benum\s+")),
+    ("impl ", re.compile(r"\bimpl\s+")),
+    ("trait ", re.compile(r"\btrait\s+")),
+    ("mod ", re.compile(r"\bmod\s+")),
+    ("AtomicUsize", re.compile(r"\bAtomicUsize\b")),
+    ("Mutex", re.compile(r"\bMutex\b")),
+    ("OnceLock", re.compile(r"\bOnceLock\b")),
+    ("Vec<", re.compile(r"\bVec\s*<")),
+    ("Vec::<", re.compile(r"\bVec\s*::\s*<")),
+    ("-=", re.compile(r"-=")),
+    ("+=", re.compile(r"\+=")),
+    ("*const ", re.compile(r"\*const\s+")),
+    ("*mut ", re.compile(r"\*mut\s+")),
+)
+
+_LESSON_01_NUMERIC_SUFFIX_RE = re.compile(
+    r"\b\d+(?:_\d+)*(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64)\b"
+)
+_LESSON_01_AS_CAST_RE = re.compile(r"\bas\b")
+
+
+def verify_lesson_01_pedagogical_ordering(
+    file_path: pathlib.Path,
+    rust_blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_first_block_lines: int = DEFAULT_LESSON_01_MAX_FIRST_BLOCK_LINES,
+) -> None:
+    """Anti-regression pedagogical-ordering check for Lesson 1.1 (`01-cargo-variables-and-types.md`).
+
+    Enforces:
+    1. No premature Level 2+ or unintroduced constructs in any Lesson 1.1 Rust code block
+       (`struct `, `enum `, `impl `, `trait `, `mod `, `AtomicUsize`, `Mutex`, `OnceLock`,
+       `Vec<`, `Vec::<`, `-=`, `+=`, `*const `, `*mut `).
+    2. The first Rust code block in Lesson 1.1 is small and focused (`<= max_first_block_lines`
+       non-empty lines) and does not use numeric literal type suffixes (`300u16`/`3u8`) or `as `
+       casts before they are taught.
+    """
+    rel = file_path.relative_to(repo_root).as_posix()
+    if rel != _LESSON_01_TARGET_REL:
+        return
+    if not rust_blocks:
+        return
+
+    for block in rust_blocks:
+        masked = _mask_rust_strings_and_comments(block.body)
+        for label, pattern in _LESSON_01_FORBIDDEN_CONSTRUCTS:
+            if pattern.search(masked):
+                errors.append(
+                    f"{rel}:{block.line_no}: pedagogical-ordering lint: Lesson 1.1 Rust block "
+                    f"contains premature/unintroduced construct `{label.strip()}`"
+                )
+
+    first_block = rust_blocks[0]
+    non_empty_lines = [ln for ln in first_block.body.splitlines() if ln.strip()]
+    if len(non_empty_lines) > max_first_block_lines:
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            f"has {len(non_empty_lines)} non-empty lines (exceeds limit of {max_first_block_lines}); "
+            "keep the opening example tiny and focused"
+        )
+
+    first_masked = _mask_rust_strings_and_comments(first_block.body)
+    suffix_match = _LESSON_01_NUMERIC_SUFFIX_RE.search(first_masked)
+    if suffix_match:
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            f"uses numeric literal type suffix `{suffix_match.group(0)}` before suffixes are taught"
+        )
+    if _LESSON_01_AS_CAST_RE.search(first_masked):
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            "uses `as` casting before type conversion is taught"
+        )
+
+

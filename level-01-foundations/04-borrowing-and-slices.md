@@ -23,48 +23,61 @@
   └─────────────────────────┘               └─── 4 بايت ────┘ (Zero-copy)
 ```
 
-## مثال عملي
+## مثال عملي: الاستعارة المشتركة، الاستعارة الحصرية، والشرائح
+
+### 1. استعارة القراءة المشتركة (`&T`) ونهاية الاستعارة (`NLL`)
+
+تضع العلامة **`&`** قبل المتغير لاستعارته للقراءة دون نقل ملكيته؛ ويمكن وجود عدة مراجع قراءة معًا (`r1` و `r2`)، وينتهي عمرها تلقائيًا عند **آخر استخدام فعلي لها** (الاستعارات غير المعجمية **`NLL`**):
 
 ```rust
-fn first_word(text: &str) -> &str {      // تقبل &str (شريحة نصية) — تعمل مع String و &str
+fn main() {
+    let title = String::from("Rust Systems");
+    let r1 = &title; // ✅ عدة مراجع قراءة معًا
+    let r2 = &title;
+    println!("النص: {r1} | الطول: {}", r2.len());
+}
+```
+
+### 2. الاستعارة الحصرية للتعديل (`&mut T`) وإعادة الاستعارة التلقائية
+
+لتعديل قيمة مستعارة نستخدم **`&mut`** (مع تعريف الأصل كـ `let mut`). وعند تمرير مرجع `pkt_ref: &mut Vec<u8>` إلى دالة تقبل `&mut Vec<u8>`، يُدرج المترجم **إعادة استعارة (`&mut *pkt_ref`)** تلقائيًا حتى لا يُنقل `pkt_ref` ويبقى صالحًا بعد الاستدعاء:
+
+```rust
+fn push_byte(buf: &mut Vec<u8>, b: u8) {
+    buf.push(b);
+}
+
+fn main() {
+    let mut packet = vec![0x01, 0x02];
+    let pkt_ref: &mut Vec<u8> = &mut packet;
+    push_byte(pkt_ref, 0x03); // إعادة استعارة ضمنية: لا تنقل pkt_ref
+    pkt_ref.push(0x04);       // ✅ pkt_ref ما زال صالحًا
+    let header: &[u8] = &packet[..2]; // شريحة أول بايتين (0..2)
+    println!("header={header:?}, packet={packet:?}");
+}
+```
+
+### 3. الشرائح النصية صفرية النسخ (`&str`)
+
+استقبال **`&str`** بدل `&String` في معاملات الدوال يقبل `String` (عبر تطويع **`Deref Coercion`**) والشرائح معًا دون نسخ. في المثال التالي تضيف **`.enumerate()`** الفهرس `i` إلى كل عنصر كزوج `(i, &byte)`، والحرف البايتي **`b' '`** نوعه `u8` (`0x20`).
+
+يضمن ترميز **UTF-8** أن بايتات الاستمرار تقع في `0x80..=0xBF` وبدايات الحروف متعددة البايتات `>= 0xC2`؛ لذا يستحيل ظهور `b' '` (`0x20 < 0x80`) داخل حرف متعدد البايتات، ويبقى القطع `&text[..i]` آمنًا دائمًا بلا `panic!`:
+
+```rust
+fn first_word(text: &str) -> &str {
     for (i, &byte) in text.as_bytes().iter().enumerate() {
         if byte == b' ' {
-            // آمن رياضيًا مع UTF-8: لأن b' ' = 0x20 < 0x80 لا يظهر أبدًا داخل بايتات حرف متعدد البايتات
-            return &text[..i];           // شريحة بدون نسخ (Zero-copy)
+            return &text[..i]; // شريحة صفرية النسخ (Zero-copy)
         }
     }
     text
 }
 
-fn push_byte(buf: &mut Vec<u8>, b: u8) { // استعارة حصرية للتعديل
-    buf.push(b);
-}
-
 fn main() {
     let title = String::from("Rust Systems");
-    let r1 = &title;                     // ✅ عدة مراجع قراءة معًا
-    let r2 = &title;
-    println!("الأولى: {} | الطول: {}", first_word(r1), r2.len());
-    // آخر استخدام لـ r1 و r2 انتهى هنا (Non-Lexical Lifetimes - NLL)
-
-    let mut packet = vec![0x01, 0x02];
-    let pkt_ref: &mut Vec<u8> = &mut packet;
-    push_byte(pkt_ref, 0x03);            // ✅ إعادة استعارة ضمنية (&mut *pkt_ref): لا تنقل pkt_ref
-    pkt_ref.push(0x04);                  // ✅ pkt_ref ما زال صالحًا بعد انتهاء الاستدعاء
-
-    let header: &[u8] = &packet[..2];    // شريحة بايتات (Fat Pointer: ptr + len)
-    println!("header={header:?}, packet={packet:?}");
+    println!("الأولى: {}", first_word(&title));
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`&str`، إثبات سلامة `b' '` مع UTF-8، `&mut Vec<u8>`، و `&*r`)
-
-- **`fn first_word(text: &str) -> &str` وإثبات سلامة `byte == b' '` مع UTF-8:**
-  - **تطويع `Deref` (`Deref Coercion`) و `.enumerate()`:** استلام `&str` بدل `&String` يقبل كليهما، ويضيف `.enumerate()` الفهرس `i` إلى كل عنصر من `.iter()` كزوج `(i, &byte)` دون فهرسة يدوية، ثم ينشئ `&text[..i]` شريحة `(ptr, i)` دون تخصيص Heap.
-  - **إثبات استحالة `panic!`:** يضمن ترميز **UTF-8** أن كل بايتات الاستمرار تقع في `0x80..=0xBF` وكل بايتات بداية الحروف متعددة البايتات `>= 0xC2`؛ وبالتالي يستحيل رياضيًا ظهور أي بايت ASCII أصغر من `0x80` — مثل **`b' '` (`0x20`)** — داخل حرف متعدد البايتات، فيبقى `i` دائمًا على حدّ حرف صالح.
-- **`fn push_byte(buf: &mut Vec<u8>, b: u8)`:** العلامة `&mut` تعني استعارة حصرية قابلة للتعديل؛ وعند تمرير `pkt_ref` إليها، يدرج المترجم **إعادة استعارة (`&mut *pkt_ref`)** تلقائيًا حتى لا يُنقل `pkt_ref` نفسه.
-- **`&packet[..2]` و `b' '`:** النطاق `..2` يعني `0..2` (أول بايتين فقط) ويرجع شريحة `&[u8]`؛ والحرف الحرفي البايتي `b' '` نوعه `u8` (قيمة ASCII للفراغ `0x20`) لا `char`.
-- **`let ro: &Vec<usize> = &*r;`:** يفكّ `*r` المرجع الحصري `&mut Vec<usize>` ثم يأخذ `&` مرجع قراءة مؤقتًا منه، فيُجمّد `r` حتى آخر استخدام لـ `ro` ثم يعود للتعديل بأمان.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `split_key_value` (تحليل صفري النسخ لشرائح `&str`) و `append_without_cloning` (استعارة `&mut String` دون نسخ) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
