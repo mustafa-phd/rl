@@ -1,0 +1,510 @@
+//! أهداف الاختبار العشوائي للتشفير المصادَق (`AES-256-GCM`) ومولّد الـ `Nonce` والتشفير المغلَّف.
+
+use crate::take_bounded_bytes;
+use arbitrary::{Arbitrary, Unstructured};
+use level_09_crypto_pqc::aead;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+/// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`] و[`aead::AeadSession`])
+/// على مدخلات خام ومهيكَلة عبر `Unstructured` مع التحقق من ثبات جولة التشفير عند أي فك ناجح.
+pub fn fuzz_aead_open(data: &[u8]) {
+    let fixed_key = aead::SecretKey::new([0x42u8; 32]);
+    let fixed_nonce_bytes = [0x01u8; 12];
+    let fixed_inbound = aead::AesGcmInboundNonce::from_bytes(fixed_nonce_bytes);
+
+    if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, b"", data) {
+        let mut session =
+            aead::AeadSession::new(aead::SecretKey::new([0x42u8; 32]), fixed_nonce_bytes);
+        let (re_sealed, seq) = session
+            .seal(b"", pt.as_slice())
+            .expect("decrypted AES-256-GCM plaintext must re-seal");
+        assert_eq!(seq, 0);
+        assert_eq!(re_sealed.as_slice(), data);
+    }
+    let _ = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, data, data);
+
+    let mut u = Unstructured::new(data);
+    if let (Ok(key_bytes), Ok(nonce_bytes)) = (u.arbitrary::<[u8; 32]>(), u.arbitrary::<[u8; 12]>())
+    {
+        let remaining = u.len();
+        if let Ok(aad_len) = u.int_in_range(0..=remaining)
+            && let Ok(aad) = u.bytes(aad_len)
+        {
+            let ct_len = u.len();
+            if let Ok(ciphertext) = u.bytes(ct_len) {
+                let key = aead::SecretKey::new(key_bytes);
+                let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);
+                if let Ok(pt) = aead::open_aes_256_gcm(&key, &inbound, aad, ciphertext) {
+                    let mut session = aead::AeadSession::new(key, nonce_bytes);
+                    let (re_sealed, seq) = session
+                        .seal(aad, pt.as_slice())
+                        .expect("decrypted AES-256-GCM plaintext must re-seal");
+                    assert_eq!(seq, 0);
+                    assert_eq!(re_sealed.as_slice(), ciphertext);
+                }
+            }
+        }
+    }
+}
+
+/// دالة هدف Fuzzing لمولّد الـ `Nonce` الحتمي الرتيب ([`aead::NonceSequence`]):
+/// تتحقق من رتابة أرقام التسلسل وتفرّد كل `Nonce` ومطابقة [`aead::derive_nonce`]
+/// وسقف إعادة توليد المفتاح ([`aead::AeadError::RekeyRequired`]) ورفض فيضان العداد
+/// ([`aead::AeadError::NonceOverflow`]).
+pub fn fuzz_nonce_sequence(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(mode) = u.arbitrary::<u8>() else {
+        return;
+    };
+    let steps = usize::from(u.arbitrary::<u8>().unwrap_or(8) % 48);
+
+    let (mut seq_gen, mut expected_next_seq) = match mode % 3 {
+        0 => {
+            let limit = u64::from(u.arbitrary::<u8>().unwrap_or(4) % 32);
+            (aead::NonceSequence::with_limit(static_iv, limit), Some(0))
+        }
+        1 => {
+            let back = u64::from(u.arbitrary::<u8>().unwrap_or(2) % 16);
+            let start = u64::MAX.saturating_sub(back);
+            (
+                aead::NonceSequence::starting_at(static_iv, start),
+                Some(start),
+            )
+        }
+        _ => {
+            let start = u.arbitrary::<u64>().unwrap_or(0);
+            (
+                aead::NonceSequence::starting_at(static_iv, start),
+                Some(start),
+            )
+        }
+    };
+
+    let mut seen_nonces = HashSet::with_capacity(steps);
+    let mut prev_seq: Option<u64> = None;
+    let mut expected_emitted = 0u64;
+
+    for _ in 0..steps {
+        let res = seq_gen.next_nonce();
+        if expected_emitted >= seq_gen.max_messages() {
+            assert_eq!(res.unwrap_err(), aead::AeadError::RekeyRequired);
+            assert_eq!(seq_gen.emitted(), expected_emitted);
+        } else if let Some(exp_seq) = expected_next_seq {
+            let (nonce, seq) = res.expect("NonceSequence below limit and u64::MAX must succeed");
+            assert_eq!(seq, exp_seq);
+            if let Some(prev) = prev_seq {
+                assert!(seq > prev);
+            }
+            let nonce_bytes = *nonce.consume();
+            assert_eq!(nonce_bytes, aead::derive_nonce(&static_iv, seq));
+            assert!(
+                seen_nonces.insert(nonce_bytes),
+                "NonceSequence must never emit duplicate nonces"
+            );
+            prev_seq = Some(seq);
+            expected_next_seq = seq.checked_add(1);
+            expected_emitted += 1;
+            assert_eq!(seq_gen.emitted(), expected_emitted);
+        } else {
+            assert_eq!(res.unwrap_err(), aead::AeadError::NonceOverflow);
+            assert_eq!(seq_gen.emitted(), expected_emitted);
+        }
+    }
+}
+
+/// طفرة مهيكَلة لتمرين التشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
+/// وكسر جدار وسم GCM بطول 128 بت لاختبار ربط `wrapped_dek` و`slot_id` و`key_version` و`record_id`.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvelopeMutation {
+    None,
+    FlipCiphertext(u16),
+    FlipTag(u8),
+    FlipNonce(u8),
+    FlipWrappedDek(u8),
+    WrongRecordId,
+    WrongSlotId,
+    WrongKeyVersion,
+    TruncateMaxPlaintext,
+    KmsWrapFailure,
+    KmsUnwrapFailure,
+}
+
+/// مزوّد `KekProvider` حتمي داخل الذاكرة لأهداف الاختبار العشوائي لتشفير المظاريف.
+struct FuzzKms {
+    master_secret: [u8; 32],
+    fail_wrap: bool,
+    fail_unwrap: bool,
+}
+
+impl FuzzKms {
+    fn keystream_and_mac(
+        &self,
+        kek: &aead::KekHandle,
+        wrapped_ct: &[u8; 32],
+    ) -> ([u8; 32], [u8; 32]) {
+        let mut pad_h = Sha256::new();
+        pad_h.update(b"fuzz-kms-pad-v1");
+        pad_h.update(self.master_secret);
+        pad_h.update(kek.slot_id.to_be_bytes());
+        pad_h.update(kek.key_version.to_be_bytes());
+        let pad: [u8; 32] = pad_h.finalize().into();
+
+        let mut mac_h = Sha256::new();
+        mac_h.update(b"fuzz-kms-mac-v1");
+        mac_h.update(self.master_secret);
+        mac_h.update(kek.slot_id.to_be_bytes());
+        mac_h.update(kek.key_version.to_be_bytes());
+        mac_h.update(wrapped_ct);
+        let mac: [u8; 32] = mac_h.finalize().into();
+        (pad, mac)
+    }
+}
+
+impl aead::KekProvider for FuzzKms {
+    fn wrap_dek(
+        &self,
+        kek: &aead::KekHandle,
+        dek: &aead::SecretKey,
+    ) -> Result<Vec<u8>, &'static str> {
+        if self.fail_wrap {
+            return Err("simulated kms wrap failure");
+        }
+        let (pad, _) = self.keystream_and_mac(kek, &[0u8; 32]);
+        let dek_bytes = dek.as_bytes();
+        let mut ct = [0u8; 32];
+        for i in 0..32 {
+            ct[i] = dek_bytes[i] ^ pad[i];
+        }
+        let (_, mac) = self.keystream_and_mac(kek, &ct);
+        let mut out = Vec::with_capacity(64);
+        out.extend_from_slice(&ct);
+        out.extend_from_slice(&mac);
+        Ok(out)
+    }
+
+    fn unwrap_dek(
+        &self,
+        kek: &aead::KekHandle,
+        wrapped: &[u8],
+    ) -> Result<aead::SecretKey, &'static str> {
+        if self.fail_unwrap {
+            return Err("simulated kms unwrap failure");
+        }
+        if wrapped.len() != 64 {
+            return Err("invalid wrapped dek length");
+        }
+        let ct: [u8; 32] = wrapped[..32].try_into().map_err(|_| "invalid slice")?;
+        let tag = &wrapped[32..64];
+        let (pad, expected_mac) = self.keystream_and_mac(kek, &ct);
+        if !aead::constant_time_eq(tag, &expected_mac) {
+            return Err("wrapped dek integrity check failed");
+        }
+        Ok(aead::SecretKey::from_writer(|dek| {
+            for i in 0..32 {
+                dek[i] = ct[i] ^ pad[i];
+            }
+        }))
+    }
+}
+
+/// هدف اختبار عشوائي واعي بالبنية للتشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
+/// يتحقق من دورة الختم والفتح (Wrap-Before-Encrypt) ومن رفض كل طفرات العبث بالمظروف أو `KMS`.
+pub fn fuzz_envelope_encryption(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(master_secret) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(slot_id) = u.arbitrary::<u32>() else {
+        return;
+    };
+    let Ok(key_version) = u.arbitrary::<u32>() else {
+        return;
+    };
+    let Ok(mutation) = u.arbitrary::<EnvelopeMutation>() else {
+        return;
+    };
+    let Ok(record_id) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
+        return;
+    };
+
+    let kek = aead::KekHandle::new(slot_id, key_version);
+    if mutation == EnvelopeMutation::KmsWrapFailure {
+        let failing_kms = FuzzKms {
+            master_secret,
+            fail_wrap: true,
+            fail_unwrap: false,
+        };
+        assert!(matches!(
+            aead::seal_record(&failing_kms, &kek, record_id, plaintext),
+            Err(aead::EnvelopeError::KmsFailed(_))
+        ));
+        return;
+    }
+
+    let kms = FuzzKms {
+        master_secret,
+        fail_wrap: false,
+        fail_unwrap: false,
+    };
+    let env = aead::seal_record(&kms, &kek, record_id, plaintext)
+        .expect("valid seal_record must succeed");
+    assert_eq!(env.slot_id, slot_id);
+    assert_eq!(env.key_version, key_version);
+    assert_eq!(env.ciphertext.len(), plaintext.len() + 16);
+
+    // الفتح السليم يعيد النص الواضح مطابقًا تمامًا
+    let opened = aead::open_record(&kms, &kek, record_id, &env, plaintext.len())
+        .expect("unmutated sealed envelope must open");
+    assert_eq!(opened.as_slice(), plaintext);
+
+    // تطبيق الطفرة المهيكَلة والتحقق من الخطأ المتوقع بدقة
+    match mutation {
+        EnvelopeMutation::None => {}
+        EnvelopeMutation::FlipCiphertext(idx) => {
+            let mut mutated = env;
+            if !plaintext.is_empty() {
+                let pos = usize::from(idx) % plaintext.len();
+                mutated.ciphertext[pos] ^= 0x01;
+            } else {
+                mutated.ciphertext[0] ^= 0x01;
+            }
+            assert_eq!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::FlipTag(idx) => {
+            let mut mutated = env;
+            let tag_start = plaintext.len();
+            let pos = tag_start + (usize::from(idx) % 16);
+            mutated.ciphertext[pos] ^= 0x80;
+            assert_eq!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::FlipNonce(idx) => {
+            let mut mutated = env;
+            let pos = usize::from(idx) % 12;
+            mutated.nonce[pos] ^= 0x01;
+            assert_eq!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::FlipWrappedDek(idx) => {
+            let mut mutated = env;
+            let pos = usize::from(idx) % mutated.wrapped_dek.len();
+            mutated.wrapped_dek[pos] ^= 0x01;
+            assert!(matches!(
+                aead::open_record(&kms, &kek, record_id, &mutated, plaintext.len()),
+                Err(aead::EnvelopeError::KmsFailed(_) | aead::EnvelopeError::AuthenticationFailed)
+            ));
+        }
+        EnvelopeMutation::WrongRecordId => {
+            let mut alt_id = record_id.to_vec();
+            alt_id.push(0xFF);
+            assert_eq!(
+                aead::open_record(&kms, &kek, &alt_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::AuthenticationFailed
+            );
+        }
+        EnvelopeMutation::WrongSlotId => {
+            let wrong_kek = aead::KekHandle::new(slot_id.wrapping_add(1), key_version);
+            assert_eq!(
+                aead::open_record(&kms, &wrong_kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::SlotIdMismatch {
+                    kek_slot: slot_id.wrapping_add(1),
+                    envelope_slot: slot_id,
+                }
+            );
+        }
+        EnvelopeMutation::WrongKeyVersion => {
+            let wrong_kek = aead::KekHandle::new(slot_id, key_version.wrapping_add(1));
+            assert_eq!(
+                aead::open_record(&kms, &wrong_kek, record_id, &env, plaintext.len()).unwrap_err(),
+                aead::EnvelopeError::KeyVersionMismatch {
+                    kek_version: key_version.wrapping_add(1),
+                    envelope_version: key_version,
+                }
+            );
+        }
+        EnvelopeMutation::TruncateMaxPlaintext => {
+            if let Some(smaller) = plaintext.len().checked_sub(1) {
+                assert_eq!(
+                    aead::open_record(&kms, &kek, record_id, &env, smaller).unwrap_err(),
+                    aead::EnvelopeError::CiphertextTooLarge {
+                        ciphertext_len: env.ciphertext.len(),
+                        max_ciphertext_len: smaller.saturating_add(16),
+                    }
+                );
+            }
+        }
+        EnvelopeMutation::KmsUnwrapFailure => {
+            let failing_kms = FuzzKms {
+                master_secret,
+                fail_wrap: false,
+                fail_unwrap: true,
+            };
+            assert!(matches!(
+                aead::open_record(&failing_kms, &kek, record_id, &env, plaintext.len()),
+                Err(aead::EnvelopeError::KmsFailed(_))
+            ));
+        }
+        EnvelopeMutation::KmsWrapFailure => {}
+    }
+}
+
+/// طفرة مهيكَلة لتجاوز جدار وسم `AES-256-GCM` بطول 128 بت وتمرين مسار الختم والفتح والرفض.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AeadMutation {
+    FlipCiphertextByte(u16, u8),
+    FlipTagByte(u8, u8),
+    FlipNonceByte(u8, u8),
+    FlipAadByte(u16, u8),
+    AppendAadByte(u8),
+    WrongKeyByte(u8, u8),
+}
+
+/// هدف اختبار عشوائي واعي بالبنية لدورة `AeadSession::seal` -> طفرة -> `open`
+/// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم والـ `Nonce` والـ `AAD` والمفتاح.
+pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(mutation) = u.arbitrary::<AeadMutation>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 256) else {
+        return;
+    };
+    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
+        return;
+    };
+
+    let mut session = aead::AeadSession::new(aead::SecretKey::new(key_bytes), static_iv);
+    let (ciphertext, seq) = session
+        .seal(aad, plaintext)
+        .expect("AeadSession::seal must succeed on fresh session");
+    assert_eq!(seq, 0);
+    assert_eq!(ciphertext.len(), plaintext.len() + 16);
+
+    let inbound = session.derive_inbound_nonce(seq);
+    let opened = session
+        .open(&inbound, aad, &ciphertext)
+        .expect("unmutated AeadSession ciphertext must open");
+    assert_eq!(opened.as_slice(), plaintext);
+
+    match mutation {
+        AeadMutation::FlipCiphertextByte(idx, mask) => {
+            let mut mutated_ct = ciphertext;
+            let nonzero_mask = mask | 1;
+            let pos = if plaintext.is_empty() {
+                0
+            } else {
+                usize::from(idx) % plaintext.len()
+            };
+            mutated_ct[pos] ^= nonzero_mask;
+            assert_eq!(
+                session.open(&inbound, aad, &mutated_ct).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::FlipTagByte(idx, mask) => {
+            let mut mutated_ct = ciphertext;
+            let nonzero_mask = mask | 1;
+            let pos = plaintext.len() + (usize::from(idx) % 16);
+            mutated_ct[pos] ^= nonzero_mask;
+            assert_eq!(
+                session.open(&inbound, aad, &mutated_ct).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::FlipNonceByte(idx, mask) => {
+            let mut mutated_nonce = *inbound.as_bytes();
+            mutated_nonce[usize::from(idx) % 12] ^= mask | 1;
+            let bad_inbound = aead::AesGcmInboundNonce::from_bytes(mutated_nonce);
+            assert_eq!(
+                session.open(&bad_inbound, aad, &ciphertext).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::FlipAadByte(idx, mask) => {
+            let mut mutated_aad = aad.to_vec();
+            if mutated_aad.is_empty() {
+                mutated_aad.push(mask | 1);
+            } else {
+                let pos = usize::from(idx) % mutated_aad.len();
+                mutated_aad[pos] ^= mask | 1;
+            }
+            assert_eq!(
+                session
+                    .open(&inbound, &mutated_aad, &ciphertext)
+                    .unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::AppendAadByte(byte) => {
+            let mut mutated_aad = aad.to_vec();
+            mutated_aad.push(byte);
+            assert_eq!(
+                session
+                    .open(&inbound, &mutated_aad, &ciphertext)
+                    .unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+        AeadMutation::WrongKeyByte(idx, mask) => {
+            let mut wrong_key_bytes = key_bytes;
+            wrong_key_bytes[usize::from(idx) % 32] ^= mask | 1;
+            let wrong_key = aead::SecretKey::new(wrong_key_bytes);
+            assert_eq!(
+                aead::open_aes_256_gcm(&wrong_key, &inbound, aad, &ciphertext).unwrap_err(),
+                aead::AeadError::AuthenticationFailed
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzz_nonce_sequence_covers_monotonic_rekey_and_overflow() {
+        // 1) mode=0 (with_limit): limit=0 و limit=3 مع 10 خطوات لتغطية RekeyRequired
+        for limit in [0u8, 3u8] {
+            let mut input = vec![0x11u8; 12]; // static_iv
+            input.push(0); // mode = 0 (with_limit)
+            input.push(10); // steps = 10
+            input.push(limit); // limit
+            fuzz_nonce_sequence(&input);
+        }
+
+        // 2) mode=1 (starting_at near u64::MAX): يبلغ u64::MAX ثم يطلق NonceOverflow
+        let mut overflow_input = vec![0x22u8; 12];
+        overflow_input.push(1); // mode = 1 (near u64::MAX)
+        overflow_input.push(10); // steps = 10
+        overflow_input.push(2); // start = u64::MAX - 2
+        fuzz_nonce_sequence(&overflow_input);
+
+        // 3) mode=2 (starting_at arbitrary) ومدخل قصير فارغ
+        let mut arbitrary_start = vec![0x33u8; 12];
+        arbitrary_start.push(2);
+        arbitrary_start.push(6);
+        arbitrary_start.extend_from_slice(&42u64.to_le_bytes());
+        fuzz_nonce_sequence(&arbitrary_start);
+        fuzz_nonce_sequence(&[]);
+    }
+}

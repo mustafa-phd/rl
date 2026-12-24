@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use level_09_crypto_pqc::aead::{KekHandle, KekProvider, SecretKey, open_record, seal_record};
 use level_09_crypto_pqc::binary_vm::{
     CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP,
     OP_JNZ, OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, VerifiedProgram, VmError,
@@ -8,7 +9,6 @@ use level_09_crypto_pqc::framing::{
     FrameDecoder, PROTOCOL_VERSION, QUIC_VARINT_MAX, QuicVarintError, decode_quic_varint,
     encode_frame, encode_quic_varint,
 };
-use level_09_crypto_pqc::fuzz_targets::fuzz_run_vm;
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
 #[global_allocator]
@@ -225,23 +225,103 @@ fn assert_binary_vm_zero_allocs() {
     let (oversized_res, oversized_delta) = measure_allocs(|| VerifiedProgram::verify(&oversized));
     assert_eq!(oversized_res, Err(VmError::CodeTooLarge));
     assert_eq!(oversized_delta, AllocDelta::ZERO);
+}
 
-    // 5) fuzz_run_vm across valid, emit-heavy, stack-heavy, and malformed inputs.
-    let fuzz_samples: &[&[u8]] = &[
-        &countdown_sum,
-        &max_stack_prog,
-        &max_emit_prog,
-        &bad_jmp,
-        &oversized,
-        &[OP_JMP, 0],
-        &[],
-    ];
-    for sample in fuzz_samples {
-        let ((), fuzz_delta) = measure_allocs(|| fuzz_run_vm(sample));
+struct BudgetKms;
+
+impl BudgetKms {
+    fn mask(kek: &KekHandle, idx: usize) -> u8 {
+        ((kek.slot_id as u8).wrapping_mul(29))
+            ^ ((kek.key_version as u8).wrapping_mul(13))
+            ^ (idx as u8)
+    }
+}
+
+impl KekProvider for BudgetKms {
+    fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str> {
+        let mut out = Vec::with_capacity(32);
+        for (i, &b) in dek.as_bytes().iter().enumerate() {
+            out.push(b ^ Self::mask(kek, i));
+        }
+        Ok(out)
+    }
+
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str> {
+        if wrapped.len() != 32 {
+            return Err("invalid wrapped DEK length");
+        }
+        Ok(SecretKey::from_writer(|dek| {
+            for (i, dst) in dek.iter_mut().enumerate() {
+                *dst = wrapped[i] ^ Self::mask(kek, i);
+            }
+        }))
+    }
+}
+
+fn assert_envelope_aad_zero_allocs() {
+    let kms = BudgetKms;
+    let kek = KekHandle::new(7, 3);
+    let plaintext = b"envelope-zero-aad-alloc-budget-payload";
+
+    // Stack fast-path cases: total AAD = 43 + record_id.len() + 32 (wrapped_dek) <= 256.
+    // `seal_record` allocates only `wrapped_dek` (1) + `ciphertext` (1) = 2 allocs (0 AAD allocs).
+    // `open_record` allocates only `plaintext` (1) = 1 alloc (0 AAD allocs).
+    let typical_ids: [Vec<u8>; 2] = [b"tenant-9/invoice-42".to_vec(), vec![0xABu8; 181]];
+    for record_id in &typical_ids {
+        let (env, seal_delta) = measure_allocs(|| seal_record(&kms, &kek, record_id, plaintext));
+        let env = env.expect("typical envelope seal must succeed");
         assert_eq!(
-            fuzz_delta,
-            AllocDelta::ZERO,
-            "fuzz_run_vm must perform zero heap allocations: {fuzz_delta:?}"
+            seal_delta,
+            AllocDelta {
+                allocs: 2,
+                reallocs: 0,
+            },
+            "seal_record with record_id len {} must perform 0 AAD heap allocations (expected 2 total: wrapped_dek + ciphertext): {seal_delta:?}",
+            record_id.len()
+        );
+
+        let (opened, open_delta) =
+            measure_allocs(|| open_record(&kms, &kek, record_id, &env, plaintext.len()));
+        let opened = opened.expect("typical envelope open must succeed");
+        assert_eq!(opened.as_slice(), plaintext);
+        assert_eq!(
+            open_delta,
+            AllocDelta {
+                allocs: 1,
+                reallocs: 0,
+            },
+            "open_record with record_id len {} must perform 0 AAD heap allocations (expected 1 total: plaintext): {open_delta:?}",
+            record_id.len()
+        );
+    }
+
+    // Heap fallback cases: total AAD = 43 + record_id.len() + 32 > 256 (+1 AAD Vec allocation).
+    let oversized_ids: [Vec<u8>; 2] = [vec![0xCDu8; 182], vec![0xEFu8; 512]];
+    for record_id in &oversized_ids {
+        let (env, seal_delta) = measure_allocs(|| seal_record(&kms, &kek, record_id, plaintext));
+        let env = env.expect("oversized envelope seal must succeed");
+        assert_eq!(
+            seal_delta,
+            AllocDelta {
+                allocs: 3,
+                reallocs: 0,
+            },
+            "seal_record with oversized record_id len {} must allocate exactly 1 fallback AAD Vec (3 total): {seal_delta:?}",
+            record_id.len()
+        );
+
+        let (opened, open_delta) =
+            measure_allocs(|| open_record(&kms, &kek, record_id, &env, plaintext.len()));
+        let opened = opened.expect("oversized envelope open must succeed");
+        assert_eq!(opened.as_slice(), plaintext);
+        assert_eq!(
+            open_delta,
+            AllocDelta {
+                allocs: 2,
+                reallocs: 0,
+            },
+            "open_record with oversized record_id len {} must allocate exactly 1 fallback AAD Vec (2 total): {open_delta:?}",
+            record_id.len()
         );
     }
 }
@@ -253,4 +333,5 @@ fn framing_allocation_budgets() {
     assert_quic_varint_zero_allocs();
     assert_frame_decoder_zero_allocs();
     assert_binary_vm_zero_allocs();
+    assert_envelope_aad_zero_allocs();
 }

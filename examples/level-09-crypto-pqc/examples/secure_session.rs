@@ -53,8 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vk = signer.verifying_key();
     let ctx = b"level-09-frame-sign";
     let sig = signer.sign_with_context(&wire_frame, ctx)?;
-    assert!(pqc::verify_ml_dsa_65(&vk, &wire_frame, ctx, &sig));
-    assert!(!pqc::verify_ml_dsa_65(&vk, &wire_frame, b"wrong-ctx", &sig));
+    assert!(pqc::verify_ml_dsa_65(vk, &wire_frame, ctx, &sig));
+    assert!(!pqc::verify_ml_dsa_65(vk, &wire_frame, b"wrong-ctx", &sig));
     println!("3) ML-DSA-65 context-bound signature verified");
 
     Ok(())

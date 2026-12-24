@@ -400,7 +400,7 @@ fn derive_directional_keys(
 
 #### ب) التشفير المغلَّف الملتزم بالمفتاح (**Wrap-Before-Encrypt**: `DEK` + `KEK` + `AEAD`)
 
-لأن وحدات `HSM`/`TPM` محدودة الإنتاجية، يولّد التطبيق لكل سجل مفتاح **`DEK`** عشوائيًا (32 بايت داخل `Zeroizing`)، ويغلّفه **أولًا** عبر مقبض **`KEK`** العتادي (`wrap_dek`) قبل التشفير ليدخل `wrapped_dek` و`slot_id` و`key_version` و`record_id` في `AAD` مفصول النطاق ومسبوق الطول؛ بذلك يفشل أي تبديل عبر فتحات `KMS` أو عبث بـ `wrapped_dek` عند المصادقة:
+لأن وحدات `HSM`/`TPM` محدودة الإنتاجية، يولّد التطبيق لكل سجل مفتاح **`DEK`** عشوائيًا داخل `SecretKey` (`ZeroizeOnDrop` وحجب `Debug`) ويغلّفه **أولًا** عبر مقبض **`KEK`** العتادي (`wrap_dek(&KekHandle, &SecretKey)`). يدخل `wrapped_dek` و`slot_id` و`key_version` و`record_id` في `AAD` مسبوق الطول يُبنى على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`)؛ بذلك يفشل أي تبديل أو عبث عند المصادقة بلا تخصيص كومة لكل سجل:
 
 ```rust
 // [خارجي: يتطلب حزم aes-gcm (0.11 مع zeroize) و getrandom (0.4) و zeroize (1.9) وتنفيذ KekProvider عبر cryptoki أو tss-esapi]
@@ -410,8 +410,8 @@ use zeroize::Zeroizing;
 struct KekHandle { slot_id: u32, key_version: u32 } // مقبض معتم بلا بايتات سرية وبلا Clone/Copy
 
 trait KekProvider {
-    fn wrap_dek(&self, kek: &KekHandle, dek: &[u8; 32]) -> Result<Vec<u8>, &'static str>;
-    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<Zeroizing<[u8; 32]>, &'static str>;
+    fn wrap_dek(&self, kek: &KekHandle, dek: &SecretKey) -> Result<Vec<u8>, &'static str>;
+    fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, &'static str>;
 }
 
 struct SealedEnvelope {
@@ -422,37 +422,52 @@ struct SealedEnvelope {
     ciphertext: Vec<u8>,
 }
 
-fn build_envelope_aad(slot_id: u32, key_version: u32, record_id: &[u8], wrapped_dek: &[u8]) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(18 + 4 + 4 + 8 + record_id.len() + 8 + wrapped_dek.len());
-    aad.extend_from_slice(b"rl-envelope-aead-v1");
-    aad.extend_from_slice(&slot_id.to_be_bytes());
-    aad.extend_from_slice(&key_version.to_be_bytes());
-    aad.extend_from_slice(&(record_id.len() as u64).to_be_bytes());
-    aad.extend_from_slice(record_id);
-    aad.extend_from_slice(&(wrapped_dek.len() as u64).to_be_bytes());
-    aad.extend_from_slice(wrapped_dek);
-    aad
+fn with_envelope_aad<R>(
+    slot_id: u32, key_version: u32, record_id: &[u8], wrapped_dek: &[u8], f: impl FnOnce(&[u8]) -> R,
+) -> R {
+    const DOMAIN: &[u8] = b"rl-envelope-aead-v1";
+    let total = DOMAIN.len() + 4 + 4 + 8 + record_id.len() + 8 + wrapped_dek.len();
+    let write = |dst: &mut [u8]| {
+        let mut pos = 0;
+        for part in [
+            DOMAIN, &slot_id.to_be_bytes(), &key_version.to_be_bytes(),
+            &(record_id.len() as u64).to_be_bytes(), record_id,
+            &(wrapped_dek.len() as u64).to_be_bytes(), wrapped_dek,
+        ] {
+            dst[pos..pos + part.len()].copy_from_slice(part);
+            pos += part.len();
+        }
+    };
+    if total <= 256 {
+        let mut stack = [0u8; 256];
+        write(&mut stack[..total]);
+        f(&stack[..total]) // صفر تخصيص Heap للحالات المعتادة
+    } else {
+        let mut heap = vec![0u8; total];
+        write(&mut heap);
+        f(&heap)
+    }
 }
 
 fn seal_record(
     kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], plaintext: &[u8],
 ) -> Result<SealedEnvelope, &'static str> {
-    let mut dek = Zeroizing::new([0u8; 32]);
-    getrandom::fill(&mut *dek).map_err(|_| "os rng failed")?;
+    let dek = SecretKey::try_from_writer(|out| getrandom::fill(out).map_err(|_| "os rng failed"))?;
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|_| "os rng failed")?;
 
     // 1) Wrap-Before-Encrypt: تغليف DEK أولًا لربط wrapped_dek و slot_id في وسم المصادقة
     let wrapped_dek = kms.wrap_dek(kek, &dek)?;
-    let aad = build_envelope_aad(kek.slot_id, kek.key_version, record_id, &wrapped_dek);
 
-    // 2) تشفير الحمولة محليًا بـ AEAD فوق AAD الملتزم بالفتحة والإصدار و wrapped_dek
-    let cipher = Aes256Gcm::new((&*dek).into());
-    let ciphertext = cipher
-        .encrypt(&Nonce::from(nonce), Payload { msg: plaintext, aad: &aad })
-        .map_err(|_| "aead encrypt failed")?;
+    // 2) تشفير الحمولة محليًا بـ AEAD فوق AAD مبني على المكدّس وملتزم بالفتحة والإصدار و wrapped_dek
+    let cipher = Aes256Gcm::new(dek.as_bytes().into());
+    let ciphertext = with_envelope_aad(kek.slot_id, kek.key_version, record_id, &wrapped_dek, |aad| {
+        cipher
+            .encrypt(&Nonce::from(nonce), Payload { msg: plaintext, aad })
+            .map_err(|_| "aead encrypt failed")
+    })?;
     Ok(SealedEnvelope { slot_id: kek.slot_id, key_version: kek.key_version, nonce, wrapped_dek, ciphertext })
-} // هنا يُصفّر `dek` تلقائيًا بـ write_volatile + compiler_fence عند Drop
+} // هنا يُصفّر `dek` (SecretKey) تلقائيًا بـ write_volatile + compiler_fence عند Drop
 
 fn open_record(
     kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], env: &SealedEnvelope, max_plaintext: usize,
@@ -463,11 +478,12 @@ fn open_record(
     if env.ciphertext.len() > max_plaintext.saturating_add(16) { return Err("ciphertext too large"); }
 
     let dek = kms.unwrap_dek(kek, &env.wrapped_dek)?;
-    let aad = build_envelope_aad(env.slot_id, env.key_version, record_id, &env.wrapped_dek);
-    let cipher = Aes256Gcm::new((&*dek).into());
-    let pt = cipher
-        .decrypt(&Nonce::from(env.nonce), Payload { msg: &env.ciphertext, aad: &aad })
-        .map_err(|_| "aead auth failed")?;
+    let cipher = Aes256Gcm::new(dek.as_bytes().into());
+    let pt = with_envelope_aad(env.slot_id, env.key_version, record_id, &env.wrapped_dek, |aad| {
+        cipher
+            .decrypt(&Nonce::from(env.nonce), Payload { msg: &env.ciphertext, aad })
+            .map_err(|_| "aead auth failed")
+    })?;
     Ok(Zeroizing::new(pt))
 }
 ```
