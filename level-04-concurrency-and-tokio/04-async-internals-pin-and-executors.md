@@ -16,11 +16,14 @@
 
 ```rust
 // [خارجي: توضيح مفهومي لتحويل async fn قبل تفكيك rustc]
+async fn read_header(tag: u16) -> u16 { tag }
+async fn read_ack(len: u16) -> u16 { len }
+
 async fn handshake_frame(client_nonce: u16) -> u16 {
-    let tag = client_nonce ^ 0xA5A5;          // متغير محلي حيّ عبر نقطتَي .await
-    let header_len = read_header(tag).await;  // نقطة التعليق 1
+    let tag = client_nonce ^ 0xA5A5;           // متغير محلي حيّ عبر نقطتَي .await
+    let header_len = read_header(tag).await;   // نقطة التعليق 1
     let ack_mask = read_ack(header_len).await; // نقطة التعليق 2
-    tag ^ ack_mask                            // نحتاج `tag` هنا -> يُحفظ داخل الـ enum!
+    tag ^ ack_mask                             // نحتاج `tag` هنا -> يُحفظ داخل الـ enum!
 }
 ```
 
@@ -405,11 +408,25 @@ fn main() {
 
 ```rust
 // [خارجي: يتطلب حزمة tokio] نمط Backpressure إنتاجي بـ Semaphore + timeout
-let permit = semaphore.acquire_owned().await?;
-tokio::spawn(async move {
-    let _permit = permit; // يُحرّر تلقائيًا عبر RAII عند انتهاء المهمة أو إلغائها
-    let _ = tokio::time::timeout(Duration::from_secs(5), handle(req)).await;
-});
+use std::{future::Future, sync::Arc, time::Duration};
+use tokio::sync::{AcquireError, Semaphore};
+
+async fn dispatch_with_backpressure<Req, Fut>(
+    semaphore: Arc<Semaphore>,
+    req: Req,
+    handle: impl FnOnce(Req) -> Fut + Send + 'static,
+) -> Result<(), AcquireError>
+where
+    Req: Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let permit = semaphore.acquire_owned().await?;
+    tokio::spawn(async move {
+        let _permit = permit; // يُحرّر تلقائيًا عبر RAII عند انتهاء المهمة أو إلغائها
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle(req)).await;
+    });
+    Ok(())
+}
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب نموذج المفاعل والمستقبِل المؤقَّت (`TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/):

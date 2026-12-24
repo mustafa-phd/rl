@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::num::ParseIntError;
 
 /// أخطاء تهيئة الخدمة المُنمَّطة للمكتبة (قابلة للمطابقة عبر `match`).
@@ -154,7 +154,61 @@ pub fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
     clock.now_secs() >= expires_at
 }
 
-/// يصفّي الأسطر التي تحتوي `needle` من أي تدفق `BufRead` إلى أي `Write` ويُفرغ المخزن.
+/// الحد الأقصى الافتراضي لطول السطر بالبايت (64 KiB) لمنع تضخّم الذاكرة على التدفقات غير الموثوقة.
+pub const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// يصفّي الأسطر التي تحتوي `needle` من أي تدفق `BufRead` إلى أي `Write` بحدّ أقصى صارم لطول السطر
+/// (`read_until` + `take`) وتحويل `UTF-8` آمن عبر `String::from_utf8_lossy` دون فشل على البايتات الاعتباطية.
+pub fn filter_lines_bounded<R: BufRead, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    needle: &str,
+    max_line_bytes: usize,
+) -> io::Result<usize> {
+    if max_line_bytes == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "الحد الأقصى لطول السطر يجب أن يكون أكبر من صفر",
+        ));
+    }
+
+    let read_limit = u64::try_from(max_line_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut count = 0;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let bytes = (&mut reader).take(read_limit).read_until(b'\n', &mut buf)?;
+        if bytes == 0 {
+            break;
+        }
+        let has_newline = buf.ends_with(b"\n");
+        let mut line_bytes = buf.as_slice();
+        if let Some(stripped) = line_bytes.strip_suffix(b"\n") {
+            line_bytes = stripped;
+            if let Some(stripped) = line_bytes.strip_suffix(b"\r") {
+                line_bytes = stripped;
+            }
+        }
+        if (!has_newline && bytes > max_line_bytes) || line_bytes.len() > max_line_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("تجاوز السطر الحد الأقصى المسموح به ({max_line_bytes} بايت)"),
+            ));
+        }
+        let line = String::from_utf8_lossy(line_bytes);
+        if line.contains(needle) {
+            writeln!(writer, "{line}")?;
+            count += 1;
+        }
+    }
+    writer.flush()?;
+    Ok(count)
+}
+
+/// يصفّي الأسطر التي تحتوي `needle` من أي تدفق `BufRead` إلى أي `Write` ويُفرغ المخزن
+/// باستخدام الحد الافتراضي [`DEFAULT_MAX_LINE_BYTES`].
 ///
 /// # أمثلة
 /// ```
@@ -167,33 +221,8 @@ pub fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
 /// assert_eq!(matched, 2);
 /// assert_eq!(String::from_utf8(out).unwrap(), "ERROR disk full\nERROR timeout\n");
 /// ```
-pub fn filter_lines<R: BufRead, W: Write>(
-    mut reader: R,
-    mut writer: W,
-    needle: &str,
-) -> io::Result<usize> {
-    let mut count = 0;
-    let mut buf = String::new();
-    loop {
-        buf.clear();
-        let bytes = reader.read_line(&mut buf)?;
-        if bytes == 0 {
-            break;
-        }
-        let mut line = buf.as_str();
-        if let Some(stripped) = line.strip_suffix('\n') {
-            line = stripped;
-            if let Some(stripped) = line.strip_suffix('\r') {
-                line = stripped;
-            }
-        }
-        if line.contains(needle) {
-            writeln!(writer, "{line}")?;
-            count += 1;
-        }
-    }
-    writer.flush()?;
-    Ok(count)
+pub fn filter_lines<R: BufRead, W: Write>(reader: R, writer: W, needle: &str) -> io::Result<usize> {
+    filter_lines_bounded(reader, writer, needle, DEFAULT_MAX_LINE_BYTES)
 }
 
 #[cfg(test)]
@@ -260,6 +289,63 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "ERROR crashed\nERROR timeout\n"
         );
+    }
+
+    #[test]
+    fn filter_lines_bounded_handles_non_utf8_and_enforces_line_limit() {
+        let raw = b"INFO \xff\xfe ok\nERROR bad\xffbyte\n";
+        let mut out = Vec::new();
+        let n = filter_lines_bounded(
+            BufReader::new(&raw[..]),
+            BufWriter::new(&mut out),
+            "ERROR",
+            64,
+        )
+        .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(String::from_utf8(out).unwrap(), "ERROR bad\u{FFFD}byte\n");
+
+        let exact = b"ERROR 1234\n";
+        let mut out_exact = Vec::new();
+        assert_eq!(
+            filter_lines_bounded(
+                BufReader::new(&exact[..]),
+                BufWriter::new(&mut out_exact),
+                "ERROR",
+                10,
+            )
+            .unwrap(),
+            1
+        );
+
+        let too_long = b"ERROR 12345\n";
+        let err = filter_lines_bounded(
+            BufReader::new(&too_long[..]),
+            BufWriter::new(Vec::new()),
+            "ERROR",
+            10,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let unbounded = b"ERROR 1234567890";
+        let err = filter_lines_bounded(
+            BufReader::new(&unbounded[..]),
+            BufWriter::new(Vec::new()),
+            "ERROR",
+            10,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let err_zero = filter_lines_bounded(
+            BufReader::new(&exact[..]),
+            BufWriter::new(Vec::new()),
+            "ERROR",
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(err_zero.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

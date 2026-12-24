@@ -428,12 +428,15 @@ fn derive_directional_keys(
 | **HKDF-SHA256 CMT-4 الحقيقي (`key_commitment`)** | يشتق عبر `Hmac<Sha256>` + `Zeroizing` مفتاح التشفير الفرعي `enc_key`، ويضخّ `(slot_id, key_version, len(record_id) || record_id, len(wrapped_dek) || wrapped_dek)` مباشرةً في اشتقاق `key_commitment` (32 بايت، بصفر تخصيص كومة) للتحقق منه بزمن ثابت عبر `CtDigest32` **قبل** `Aes256Gcm::decrypt`. | يعمل تكامليًا مع `Wrap-Before-Encrypt` ووسم `AES-256-GCM` لإغلاق الرباعية الكاملة `(key, nonce, AAD, message)`. |
 
 ```rust
-// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و hmac (0.13) و sha2 (0.11) و getrandom (0.4) و subtle و zeroize (1.9)]
+// [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و hmac (0.13) و sha2 (0.11) و getrandom (0.4) و subtle و zeroize (1.9) و secret-primitives]
 use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
 use hmac::{digest::FixedOutput, Hmac, Mac};
+use secret_primitives::{AesGcmOutboundNonce, CtDigest32, SecretKeyBytes};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
+
+type SecretKey = SecretKeyBytes<32>;
 
 struct KekHandle { slot_id: u32, key_version: u32 } // مقبض معتم بلا بايتات سرية وبلا Clone/Copy
 trait KekProvider {

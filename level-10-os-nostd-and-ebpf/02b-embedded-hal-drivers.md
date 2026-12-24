@@ -215,16 +215,19 @@ fn main() {
 use embedded_hal::spi::SpiDevice;
 use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as SpiTx};
 
-let expectations = [
-    SpiTx::transaction_start(),
-    SpiTx::transfer(vec![0x01, 0x00], vec![0x00, 82]),
-    SpiTx::transaction_end(),
-];
-let mut spi = SpiMock::new(&expectations);
-let mut rx = [0u8; 2];
-spi.transfer(&mut rx, &[0x01, 0x00]).unwrap();
-assert_eq!(rx[1], 82);
-spi.done(); // يفشل الاختبار إذا أرسل المشغّل بايتًا زائدًا أو نسي إغلاق المعاملة
+#[test]
+fn reads_sensor_over_mock_spi() {
+    let expectations = [
+        SpiTx::transaction_start(),
+        SpiTx::transfer(vec![0x01, 0x00], vec![0x00, 82]),
+        SpiTx::transaction_end(),
+    ];
+    let mut spi = SpiMock::new(&expectations);
+    let mut rx = [0u8; 2];
+    spi.transfer(&mut rx, &[0x01, 0x00]).unwrap();
+    assert_eq!(rx[1], 82);
+    spi.done(); // يفشل الاختبار إذا أرسل المشغّل بايتًا زائدًا أو نسي إغلاق المعاملة
+}
 ```
 
 ## تشريح تراكيب Rust من المبادئ الأولى

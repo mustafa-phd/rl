@@ -4,7 +4,8 @@
 //!   (`redact_secrets`) إلى الحزمة المشتركة `redact-primitives`.
 //! - يحدّث عدّاد الخدمات عبر `HashMap::get_mut` قبل أي تخصيص `to_owned()` لتفادي تخصيص
 //!   سلاسل مكرّرة لمفاتيح الخدمات المعروفة.
-//! - يقرأ الملفات تدفقيًا سطرًا بسطر عبر `BufReader::read_line` ومخزن `String` واحد قابل لإعادة الاستخدام.
+//! - يقرأ الملفات تدفقيًا سطرًا بسطر عبر `BufRead::read_until` + `Read::take` بسقف حجم صارم
+//!   ومخزن `Vec<u8>` واحد قابل لإعادة الاستخدام مع تحويل `UTF-8` آمن عبر `String::from_utf8_lossy`.
 
 #![forbid(unsafe_code)]
 
@@ -13,7 +14,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read};
 use std::path::{Component, Path, PathBuf};
 
 pub use redact_primitives::{LogLevel, redact_secrets, safe_utf8_prefix as safe_prefix};
@@ -232,25 +233,65 @@ pub fn scan_lines(lines: &[&str], max_preview_bytes: usize) -> ScanSummary {
     summary
 }
 
-/// يقرأ تدفق سجل سطرًا بسطر عبر `BufRead::read_line` ومخزن `String` واحد قابل لإعادة الاستخدام.
-pub fn scan_reader<R: BufRead>(mut reader: R, max_preview_bytes: usize) -> io::Result<ScanSummary> {
+/// الحد الأقصى الافتراضي لطول السطر بالبايت (64 KiB) لمنع استنزاف الذاكرة عند قراءة تدفقات غير موثوقة.
+pub const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// يقرأ تدفق سجل سطرًا بسطر عبر `read_until` + `take` بسقف حجم صارم وتحويل `UTF-8` آمن (`from_utf8_lossy`).
+pub fn scan_reader_bounded<R: BufRead>(
+    mut reader: R,
+    max_preview_bytes: usize,
+    max_line_bytes: usize,
+) -> io::Result<ScanSummary> {
+    if max_line_bytes == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "الحد الأقصى لطول السطر يجب أن يكون أكبر من صفر",
+        ));
+    }
+
+    let read_limit = u64::try_from(max_line_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
     let mut summary = ScanSummary::default();
-    let mut line_buf = String::new();
+    let mut line_buf = Vec::new();
     let mut idx = 0usize;
 
     loop {
         line_buf.clear();
-        let bytes_read = reader.read_line(&mut line_buf)?;
+        let bytes_read = (&mut reader)
+            .take(read_limit)
+            .read_until(b'\n', &mut line_buf)?;
         if bytes_read == 0 {
             break;
         }
-        let line = line_buf.strip_suffix('\n').unwrap_or(&line_buf);
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        summary.record_line(idx, line, max_preview_bytes);
+
+        let has_newline = line_buf.ends_with(b"\n");
+        let mut line_bytes = line_buf.as_slice();
+        if let Some(stripped) = line_bytes.strip_suffix(b"\n") {
+            line_bytes = stripped;
+            if let Some(stripped) = line_bytes.strip_suffix(b"\r") {
+                line_bytes = stripped;
+            }
+        }
+
+        if (!has_newline && bytes_read > max_line_bytes) || line_bytes.len() > max_line_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("تجاوز السطر الحد الأقصى المسموح به ({max_line_bytes} بايت)"),
+            ));
+        }
+
+        let line = String::from_utf8_lossy(line_bytes);
+        summary.record_line(idx, line.as_ref(), max_preview_bytes);
         idx += 1;
     }
 
     Ok(summary)
+}
+
+/// يقرأ تدفق سجل سطرًا بسطر بالحد الافتراضي [`DEFAULT_MAX_LINE_BYTES`] وتحويل `UTF-8` آمن.
+pub fn scan_reader<R: BufRead>(reader: R, max_preview_bytes: usize) -> io::Result<ScanSummary> {
+    scan_reader_bounded(reader, max_preview_bytes, DEFAULT_MAX_LINE_BYTES)
 }
 
 /// يقرأ ملف سجل حقيقيًا تدفقيًا عبر `BufReader` ويفحص سطوره بحدود `UTF-8` آمنة دون تحميل الملف كاملًا في الذاكرة.
@@ -355,5 +396,25 @@ mod tests {
         assert_eq!(summary.valid_lines, 1);
         assert_eq!(summary.malformed_lines, 2);
         assert_eq!(summary.redacted_lines, 1);
+    }
+
+    #[test]
+    fn scan_reader_bounded_handles_non_utf8_and_enforces_line_limit() {
+        let raw = b"INFO|auth-svc|ok \xff\xfe\r\nWARN|api|slow\n";
+        let summary = scan_reader_bounded(io::BufReader::new(&raw[..]), 64, 64).unwrap();
+        assert_eq!(summary.line_count, 2);
+        assert_eq!(summary.valid_lines, 2);
+        assert_eq!(summary.malformed_lines, 0);
+
+        let oversized = b"INFO|auth-svc|0123456789abcdef\n";
+        let err = scan_reader_bounded(io::BufReader::new(&oversized[..]), 64, 16).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let unbounded = b"INFO|auth-svc|0123456789abcdef";
+        let err = scan_reader_bounded(io::BufReader::new(&unbounded[..]), 64, 16).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let err_zero = scan_reader_bounded(io::BufReader::new(&raw[..]), 64, 0).unwrap_err();
+        assert_eq!(err_zero.kind(), io::ErrorKind::InvalidInput);
     }
 }

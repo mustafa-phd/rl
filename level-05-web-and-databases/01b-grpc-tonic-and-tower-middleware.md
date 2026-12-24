@@ -60,8 +60,10 @@ use tower::{
     BoxError, ServiceBuilder,
 };
 use tower_http::trace::TraceLayer;
+// يُولَّد UsersServer<T> عبر tonic-build من ملف users.proto، ويطبّق MyUsersSvc سمة Users
+use crate::pb::users_server::{Users, UsersServer};
 
-async fn serve_grpc(addr: SocketAddr, svc: UsersServer<MyUsersSvc>) -> Result<(), Error> {
+async fn serve_grpc<T: Users>(addr: SocketAddr, svc: UsersServer<T>) -> Result<(), Error> {
     let layers = ServiceBuilder::new()
         .layer(TraceLayer::new_for_grpc())        // 1) Tracing أولًا لرصد الرفض والكمون
         .layer(LoadShedLayer::new())              // 2) رفض فوري عند امتلاء السعة
