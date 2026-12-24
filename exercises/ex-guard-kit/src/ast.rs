@@ -9,10 +9,11 @@ use syn::visit::{self, Visit};
 use syn::{
     Attribute, BinOp, Block, Expr, ExprBinary, ExprCall, ExprCast, ExprField, ExprForLoop,
     ExprIndex, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprPath, ExprRawAddr, ExprReference,
-    ExprUnary, ExprUnsafe, ExprWhile, File, FnArg, ForeignItem, GenericParam, ImplItem, ImplItemFn,
-    Item, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse,
-    Lifetime, Lit, Macro, Member, Meta, Pat, Path, Signature, Stmt, Token, TraitItemFn, Type,
-    TypeParamBound, UnOp, UseTree, Visibility,
+    ExprUnary, ExprUnsafe, ExprWhile, File, FnArg, ForeignItem, GenericArgument, GenericParam,
+    ImplItem, ImplItemFn, Item, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemStatic,
+    ItemStruct, ItemTrait, ItemUse, Lifetime, Lit, Local, Macro, Member, Meta, Pat, Path,
+    PathArguments, Signature, Stmt, Token, TraitItemFn, Type, TypeParamBound, UnOp, UseTree,
+    Visibility,
 };
 
 /// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` والاحتفاظ بالأسطر الخام.
@@ -269,6 +270,37 @@ impl ParsedSource {
         })
     }
 
+    /// يتحقق من أن جميع حقول البنية `struct <struct_name>` (بما في ذلك الوحدات المتداخلة مثل `mod auth`)
+    /// تحمل رؤية موروثة خاصة تمامًا (`Visibility::Inherited`؛ فيرفض `pub` و`pub(crate)` و`pub(in crate)` و`pub(in super)`)
+    /// وتحتوي جميع أسماء الحقول المطلوبة في `required_fields`.
+    pub fn struct_all_fields_private(&self, struct_name: &str, required_fields: &[&str]) -> bool {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            found_any = true;
+            let syn::Fields::Named(fields) = &node.fields else {
+                return true;
+            };
+            let all_inherited = fields
+                .named
+                .iter()
+                .all(|f| matches!(f.vis, Visibility::Inherited));
+            let has_required = required_fields.iter().all(|req| {
+                fields
+                    .named
+                    .iter()
+                    .any(|f| f.ident.as_ref().is_some_and(|id| id == req))
+            });
+            !(all_inherited && has_required)
+        });
+        found_any && !failed
+    }
+
     /// يتحقق من أن نوع الحقل `field_name` داخل `struct <struct_name>` يحتوي أيًا من المعرّفات `idents`.
     pub fn struct_field_type_contains_any_ident(
         &self,
@@ -393,6 +425,28 @@ impl ParsedSource {
                 ForeignItem::Verbatim(ts) => {
                     token_stream_contains_sequence(ts.clone(), &["fn", fn_name])
                 }
+                _ => false,
+            })
+        })
+    }
+
+    /// يتحقق من وجود كتلة خارجية `unsafe extern "<abi>" { ... }` (Rust 2024) تُعلن
+    /// `safe fn <fn_name>(...);` (غير موسومة بـ `#[cfg(test)]`)، ويرفض `fn` العادية و`unsafe fn`
+    /// وكتل `extern` غير الموسومة بـ `unsafe`.
+    pub fn has_unsafe_extern_safe_fn(&self, abi: &str, fn_name: &str) -> bool {
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemForeignMod(node) = ev else {
+                return false;
+            };
+            if node.unsafety.is_none() {
+                return false;
+            }
+            let abi_ok = node.abi.name.as_ref().is_some_and(|lit| lit.value() == abi);
+            if !abi_ok {
+                return false;
+            }
+            node.items.iter().any(|item| match item {
+                ForeignItem::Verbatim(ts) => foreign_verbatim_is_safe_fn(ts, fn_name),
                 _ => false,
             })
         })
@@ -1019,6 +1073,33 @@ impl<'a> FnBody<'a> {
             _ => false,
         })
     }
+
+    /// يتحقق من استخدام أو إنشاء نوع مُعمَّم `outer<inner>` (سواءً بتعليق نوع مثل `let t: Ticket<LocalOnly>`
+    /// أو عبر turbofish مثل `Ticket::<LocalOnly>::new(...)` أو داخل استدعاءات الماكرو) ضمن جسم الدالة.
+    pub fn has_generic_type_usage(&self, outer: &str, inner: &str) -> bool {
+        let mut finder = GenericTypeUsageFinder {
+            outer,
+            inner,
+            found: false,
+        };
+        finder.visit_block(self.block);
+        finder.found
+    }
+
+    /// يتحقق من وجود استدعاء للدالة `callee` يرتبط بالنوع المُعمَّم `outer<inner>` (إما عبر وسيط نوع
+    /// turbofish مثل `size_of::<Ticket<LocalOnly>>()` أو بتمرير تعبير أو متغيّر محلي مربوط بـ `outer<inner>`
+    /// مثل `let t: Ticket<LocalOnly> = ...; assert_send(&t)` أو `let t = Ticket::<LocalOnly>::new(...); assert_send(&t)`).
+    pub fn has_call_with_generic_type_arg(&self, callee: &str, outer: &str, inner: &str) -> bool {
+        let mut finder = GenericCallFinder {
+            callee,
+            outer,
+            inner,
+            bound_locals: Vec::new(),
+            found: false,
+        };
+        finder.visit_block(self.block);
+        finder.found
+    }
 }
 
 // ============================================================================
@@ -1523,6 +1604,232 @@ fn attr_matches_unsafe(attr: &Attribute, attr_name: &str, expected_value: Option
                 )
         }
         _ => false,
+    }
+}
+
+fn foreign_verbatim_is_safe_fn(ts: &TokenStream, fn_name: &str) -> bool {
+    let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<bool> {
+        let attrs = input.call(Attribute::parse_outer)?;
+        if has_cfg_test(&attrs) {
+            return Ok(false);
+        }
+        let _vis: Visibility = input.parse()?;
+        let safe_kw: syn::Ident = input.parse()?;
+        if safe_kw != "safe" {
+            return Ok(false);
+        }
+        let sig: Signature = input.parse()?;
+        let _semi: Token![;] = input.parse()?;
+        if !input.is_empty() {
+            return Ok(false);
+        }
+        Ok(sig.unsafety.is_none() && sig.ident == fn_name)
+    };
+    parser.parse2(ts.clone()).unwrap_or(false)
+}
+
+fn path_has_generic_type_arg(path: &Path, outer: &str, inner: &str) -> bool {
+    path.segments.iter().any(|seg| {
+        if seg.ident != outer {
+            return false;
+        }
+        let PathArguments::AngleBracketed(ab) = &seg.arguments else {
+            return false;
+        };
+        ab.args.iter().any(|arg| {
+            matches!(
+                arg,
+                GenericArgument::Type(ty) if type_root_ident(ty).as_deref() == Some(inner)
+            )
+        })
+    })
+}
+
+fn type_has_generic_type_arg(ty: &Type, outer: &str, inner: &str) -> bool {
+    any_in_type(
+        ty,
+        |ev| matches!(ev, AstEvent::Path(p) if path_has_generic_type_arg(p, outer, inner)),
+    )
+}
+
+fn expr_has_generic_type_arg(expr: &Expr, outer: &str, inner: &str) -> bool {
+    let mut finder = GenericTypeUsageFinder {
+        outer,
+        inner,
+        found: false,
+    };
+    finder.visit_expr(expr);
+    finder.found
+}
+
+fn pat_has_generic_type_arg(pat: &Pat, outer: &str, inner: &str) -> bool {
+    match pat {
+        Pat::Type(pt) => type_has_generic_type_arg(&pt.ty, outer, inner),
+        Pat::Paren(pp) => pat_has_generic_type_arg(&pp.pat, outer, inner),
+        Pat::Reference(pr) => pat_has_generic_type_arg(&pr.pat, outer, inner),
+        _ => false,
+    }
+}
+
+struct GenericTypeUsageFinder<'a> {
+    outer: &'a str,
+    inner: &'a str,
+    found: bool,
+}
+
+impl GenericTypeUsageFinder<'_> {
+    fn visit_macro_tokens(&mut self, tokens: TokenStream) {
+        if self.found || tokens.is_empty() {
+            return;
+        }
+        if let Ok(exprs) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone()) {
+            for expr in &exprs {
+                self.visit_expr(expr);
+                if self.found {
+                    return;
+                }
+            }
+            return;
+        }
+        if let Ok(stmts) = Block::parse_within.parse2(tokens) {
+            for stmt in &stmts {
+                self.visit_stmt(stmt);
+                if self.found {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for GenericTypeUsageFinder<'_> {
+    fn visit_path(&mut self, node: &'ast Path) {
+        if self.found {
+            return;
+        }
+        if path_has_generic_type_arg(node, self.outer, self.inner) {
+            self.found = true;
+            return;
+        }
+        visit::visit_path(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if self.found {
+            return;
+        }
+        self.visit_macro_tokens(node.tokens.clone());
+        visit::visit_macro(self, node);
+    }
+}
+
+struct GenericCallFinder<'a> {
+    callee: &'a str,
+    outer: &'a str,
+    inner: &'a str,
+    bound_locals: Vec<String>,
+    found: bool,
+}
+
+impl GenericCallFinder<'_> {
+    fn visit_macro_tokens(&mut self, tokens: TokenStream) {
+        if self.found || tokens.is_empty() {
+            return;
+        }
+        if let Ok(exprs) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone()) {
+            for expr in &exprs {
+                self.visit_expr(expr);
+                if self.found {
+                    return;
+                }
+            }
+            return;
+        }
+        if let Ok(stmts) = Block::parse_within.parse2(tokens) {
+            for stmt in &stmts {
+                self.visit_stmt(stmt);
+                if self.found {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for GenericCallFinder<'_> {
+    fn visit_local(&mut self, node: &'ast Local) {
+        if self.found {
+            return;
+        }
+        if let Some(init) = &node.init {
+            self.visit_expr(&init.expr);
+            if self.found {
+                return;
+            }
+            if let Some((_, diverge)) = &init.diverge {
+                self.visit_expr(diverge);
+                if self.found {
+                    return;
+                }
+            }
+        }
+        let binds_generic = pat_has_generic_type_arg(&node.pat, self.outer, self.inner)
+            || node
+                .init
+                .as_ref()
+                .is_some_and(|init| expr_has_generic_type_arg(&init.expr, self.outer, self.inner));
+        let mut names = Vec::new();
+        collect_pat_idents(&node.pat, &mut names);
+        for name in names {
+            if binds_generic {
+                if !self.bound_locals.contains(&name) {
+                    self.bound_locals.push(name);
+                }
+            } else {
+                self.bound_locals.retain(|existing| existing != &name);
+            }
+        }
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
+        if self.found {
+            return;
+        }
+        if let Expr::Path(ep) = node.func.as_ref()
+            && let Some(last_seg) = ep.path.segments.last()
+            && last_seg.ident == self.callee
+        {
+            let turbofish_match = matches!(
+                &last_seg.arguments,
+                PathArguments::AngleBracketed(ab)
+                    if ab.args.iter().any(|arg| matches!(
+                        arg,
+                        GenericArgument::Type(ty) if type_has_generic_type_arg(ty, self.outer, self.inner)
+                    ))
+            );
+            let arg_inline_match = node
+                .args
+                .iter()
+                .any(|arg| expr_has_generic_type_arg(arg, self.outer, self.inner));
+            let arg_local_match = node.args.iter().any(|arg| {
+                self.bound_locals
+                    .iter()
+                    .any(|local| expr_is_plain_ident(arg, local))
+            });
+            if turbofish_match || arg_inline_match || arg_local_match {
+                self.found = true;
+                return;
+            }
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if self.found {
+            return;
+        }
+        self.visit_macro_tokens(node.tokens.clone());
+        visit::visit_macro(self, node);
     }
 }
 

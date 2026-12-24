@@ -1,4 +1,4 @@
-//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) تعتمد على `std` وتبعية خارجية وحيدة (`subtle` للمقارنة ثابتة الزمن عبر `subtle::ConstantTimeEq`):
+//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) تعتمد على `std` والحزمة المحلية `secret-primitives` (التي توفّر `constant_time_eq` فوق `subtle::ConstantTimeEq`):
 //! - الأنواع الجبرية و `Newtype` (`UserId`, `TaskId`, `Role`, `TaskStatus`, `AuthError`).
 //! - آلة حالة جلسة بنمط `Typestate` و `PhantomData<fn() -> State>` (`Unauthenticated` -> `Authenticated` -> `Revoked`).
 //! - السمات والأنواع المرتبطة (`TaskRepository`) والمكررات الكسولة والدوال المغلقة.

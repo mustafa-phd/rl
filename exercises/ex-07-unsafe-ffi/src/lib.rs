@@ -121,9 +121,9 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.has_unsafe_extern_block("C", "rl_drill02_triple_wrapping") {
+                if !parsed.has_unsafe_extern_safe_fn("C", "rl_drill02_triple_wrapping") {
                     return Err(
-                        "انتهاك كتلة FFI في Rust 2024: يجب الإبقاء على `unsafe extern \"C\" { ... fn rl_drill02_triple_wrapping(...); }` في التدريب 02."
+                        "انتهاك كتلة FFI في Rust 2024: يجب الإبقاء على كتلة `unsafe extern \"C\"` تتضمّن إعلان `safe fn rl_drill02_triple_wrapping(...);` في التدريب 02."
                             .to_string(),
                     );
                 }
@@ -339,8 +339,11 @@ mod tests {
         );
 
         let drill02_missing_foreign_mod = concat!(
-            "#[unsafe(no_mangle)]\n",
-            "pub extern \"C\" fn rl_drill02_triple_wrapping(x: i32) -> i32 { x.wrapping_mul(3) }\n",
+            "mod abi_impl {\n",
+            "    #[unsafe(no_mangle)]\n",
+            "    pub extern \"C\" fn rl_drill02_triple_wrapping(x: i32) -> i32 { x.wrapping_mul(3) }\n",
+            "}\n",
+            "use abi_impl::rl_drill02_triple_wrapping;\n",
             "fn main() {\n",
             "    assert_eq!(rl_drill02_triple_wrapping(14), 42);\n",
             "}\n",
@@ -351,7 +354,28 @@ mod tests {
                 drill02_missing_foreign_mod
             )
             .is_err(),
-            "يجب رفض حذف كتلة `unsafe extern \"C\"` في التدريب 02"
+            "يجب رفض حذف كتلة `unsafe extern \"C\"` والاستيراد المباشر `use abi_impl::rl_drill02_triple_wrapping` في التدريب 02"
+        );
+
+        let drill02_non_safe_foreign_fn = concat!(
+            "mod abi_impl {\n",
+            "    #[unsafe(no_mangle)]\n",
+            "    pub extern \"C\" fn rl_drill02_triple_wrapping(x: i32) -> i32 { x.wrapping_mul(3) }\n",
+            "}\n",
+            "unsafe extern \"C\" {\n",
+            "    fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
+            "}\n",
+            "fn main() {\n",
+            "    assert_eq!(rl_drill02_triple_wrapping(14), 42);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "02_rust2024_extern_and_no_mangle.rs",
+                drill02_non_safe_foreign_fn
+            )
+            .is_err(),
+            "يجب رفض إعلان `fn` بلا `safe` داخل `unsafe extern \"C\"` في التدريب 02"
         );
 
         let drill05_pub_ptr_bypass = concat!(

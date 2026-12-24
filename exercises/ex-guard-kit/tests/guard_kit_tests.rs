@@ -764,6 +764,130 @@ unsafe extern "C" {
     );
 }
 
+fn test_struct_privacy_generic_calls_and_unsafe_extern_safe_fn() {
+    // 1) struct_all_fields_private: قبول الحقول الخاصة داخل mod متداخل ورفض كل صور الرؤية المقيّدة
+    let private_nested = r#"
+mod auth {
+    pub struct Session<S> {
+        user: String,
+        _state: core::marker::PhantomData<fn() -> S>,
+    }
+}
+"#;
+    let p_priv = ParsedSource::parse(private_nested).unwrap();
+    assert!(p_priv.struct_all_fields_private("Session", &["user", "_state"]));
+    assert!(!p_priv.struct_all_fields_private("Session", &["user", "missing"]));
+    assert!(!p_priv.struct_all_fields_private("NonExistent", &["user"]));
+
+    for bad_vis in [
+        "mod auth { pub struct Session<S> { pub user: String, _state: S } }",
+        "mod auth { pub struct Session<S> { pub(crate) user: String, _state: S } }",
+        "mod auth { pub struct Session<S> { pub(in crate) user: String, _state: S } }",
+        "mod auth { pub struct Session<S> { user: String, pub(in super) _state: S } }",
+        "mod auth { pub struct Session<S> { user: String, _state: S, pub extra: u8 } }",
+    ] {
+        let parsed = ParsedSource::parse(bad_vis).unwrap();
+        assert!(
+            !parsed.struct_all_fields_private("Session", &["user", "_state"]),
+            "expected struct_all_fields_private to reject: {bad_vis}"
+        );
+    }
+
+    // 2) has_generic_type_usage و has_call_with_generic_type_arg: تعليق النوع + turbofish + استدعاء داخل assert_eq!
+    let type_annot_src = r#"
+fn main() {
+    let ticket: Ticket<LocalOnly> = Ticket::new(42);
+    assert_send(&ticket);
+    assert_eq!(std::mem::size_of::<Ticket<LocalOnly>>(), std::mem::size_of::<u64>());
+}
+"#;
+    let p_annot = ParsedSource::parse(type_annot_src).unwrap();
+    let b_annot = p_annot.fn_body("main").unwrap();
+    assert!(b_annot.has_generic_type_usage("Ticket", "LocalOnly"));
+    assert!(b_annot.has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"));
+    assert!(b_annot.has_call_with_generic_type_arg("size_of", "Ticket", "LocalOnly"));
+
+    let turbofish_src = r#"
+fn main() {
+    let ticket = Ticket::<LocalOnly>::new(42);
+    assert_send(&ticket);
+    assert_eq!(size_of::<Ticket<LocalOnly>>(), 8);
+}
+"#;
+    let p_turbo = ParsedSource::parse(turbofish_src).unwrap();
+    let b_turbo = p_turbo.fn_body("main").unwrap();
+    assert!(b_turbo.has_generic_type_usage("Ticket", "LocalOnly"));
+    assert!(b_turbo.has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"));
+    assert!(b_turbo.has_call_with_generic_type_arg("size_of", "Ticket", "LocalOnly"));
+
+    let inline_src = r#"
+fn main() {
+    assert_send(&Ticket::<LocalOnly>::new(42));
+    assert_eq!(core::mem::size_of::<Ticket<LocalOnly>>(), 8);
+}
+"#;
+    let p_inline = ParsedSource::parse(inline_src).unwrap();
+    let b_inline = p_inline.fn_body("main").unwrap();
+    assert!(b_inline.has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"));
+    assert!(b_inline.has_call_with_generic_type_arg("size_of", "Ticket", "LocalOnly"));
+
+    let dead_local_only_bypass = r#"
+struct LocalOnly(std::rc::Rc<u8>);
+fn main() {
+    let ticket: Ticket<()> = Ticket::new(42);
+    assert_send(&ticket);
+    assert_eq!(std::mem::size_of::<Ticket<()>>(), std::mem::size_of::<u64>());
+}
+"#;
+    let p_dead = ParsedSource::parse(dead_local_only_bypass).unwrap();
+    let b_dead = p_dead.fn_body("main").unwrap();
+    assert!(!b_dead.has_generic_type_usage("Ticket", "LocalOnly"));
+    assert!(!b_dead.has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"));
+    assert!(!b_dead.has_call_with_generic_type_arg("size_of", "Ticket", "LocalOnly"));
+
+    let split_bypass = r#"
+fn main() {
+    let _unused: Option<Ticket<LocalOnly>> = None;
+    let ticket: Ticket<()> = Ticket::new(42);
+    assert_send(&ticket);
+    assert_eq!(std::mem::size_of::<Ticket<LocalOnly>>(), 8);
+}
+"#;
+    let p_split = ParsedSource::parse(split_bypass).unwrap();
+    let b_split = p_split.fn_body("main").unwrap();
+    assert!(!b_split.has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"));
+    assert!(b_split.has_call_with_generic_type_arg("size_of", "Ticket", "LocalOnly"));
+
+    // 3) has_unsafe_extern_safe_fn: قبول unsafe extern "C" مع safe fn (بما فيها الرؤية والسمات) ورفض غيرها
+    for valid_ffi in [
+        r#"unsafe extern "C" { safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"unsafe extern "C" { pub safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"unsafe extern "C" { pub(super) safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"unsafe extern "C" { #[allow(dead_code)] safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+    ] {
+        let p = ParsedSource::parse(valid_ffi).unwrap();
+        assert!(
+            p.has_unsafe_extern_safe_fn("C", "rl_drill02_triple_wrapping"),
+            "expected has_unsafe_extern_safe_fn to accept: {valid_ffi}"
+        );
+    }
+
+    for invalid_ffi in [
+        r#"extern "C" { safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"unsafe extern "C" { fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"unsafe extern "C" { unsafe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"unsafe extern "system" { safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"unsafe extern "C" { #[cfg(test)] safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+        r#"#[cfg(test)] unsafe extern "C" { safe fn rl_drill02_triple_wrapping(x: i32) -> i32; }"#,
+    ] {
+        let p = ParsedSource::parse(invalid_ffi).unwrap();
+        assert!(
+            !p.has_unsafe_extern_safe_fn("C", "rl_drill02_triple_wrapping"),
+            "expected has_unsafe_extern_safe_fn to reject: {invalid_ffi}"
+        );
+    }
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -776,5 +900,6 @@ fn main() {
     test_use_or_path_prefix_and_item_scoped_fn_helpers();
     test_lexical_safety_comment_bypasses();
     test_hardened_ast_primitives();
-    println!("ex-guard-kit self-tests: all 11 groups passed.");
+    test_struct_privacy_generic_calls_and_unsafe_extern_safe_fn();
+    println!("ex-guard-kit self-tests: all 12 groups passed.");
 }

@@ -960,11 +960,9 @@ mod tests {
                             .to_string(),
                     );
                 }
-                if !parsed.struct_field_is_private("Session", "user")
-                    || !parsed.struct_field_is_private("Session", "_state")
-                {
+                if !parsed.struct_all_fields_private("Session", &["user", "_state"]) {
                     return Err(
-                        "انتهاك التغليف في التدريب 01: يُمنع إضعاف رؤية الحقول الخاصة `user` أو `_state` داخل `mod auth`."
+                        "انتهاك التغليف في التدريب 01: يجب أن تبقى جميع حقول `Session` (بما فيها `user` و`_state`) خاصة تمامًا برؤية موروثة دون `pub` أو `pub(crate)` أو `pub(in ...)` داخل `mod auth`."
                             .to_string(),
                     );
                 }
@@ -1063,6 +1061,19 @@ mod tests {
                             .to_string(),
                     );
                 }
+                if !main_body.has_generic_type_usage("Ticket", "LocalOnly")
+                    || !main_body.has_call_with_generic_type_arg(
+                        "assert_send",
+                        "Ticket",
+                        "LocalOnly",
+                    )
+                    || !main_body.has_call_with_generic_type_arg("size_of", "Ticket", "LocalOnly")
+                {
+                    return Err(
+                        "انتهاك ربط النوع في التدريب 03: يجب بناء `Ticket<LocalOnly>` داخل `main` وتمريره إلى `assert_send` و`size_of` (يُرفض ترك `LocalOnly` ككود ميت مع `Ticket<()>`)."
+                            .to_string(),
+                    );
+                }
             }
             "04_fnonce_vs_fnmut_capture.rs" => {
                 let apply_fn = parsed.unique_fn_body(file_name, "apply_twice")?;
@@ -1152,12 +1163,24 @@ mod tests {
                 "mod auth { mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(pub ()); pub struct Session<S> { pub user: String, pub _state: S } } fn main() {}",
             ),
             (
+                "01_sealed_typestate_private_field.rs",
+                "mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { pub(in crate) user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } impl Session<Authenticated> { pub fn user(&self) -> &str { &self.user } } } fn main() { let s = auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap(); assert_eq!(s.user(), \"alice\"); }",
+            ),
+            (
+                "01_sealed_typestate_private_field.rs",
+                "mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { user: String, pub(in super) _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } impl Session<Authenticated> { pub fn user(&self) -> &str { &self.user } } } fn main() { let s = auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap(); assert_eq!(s.user(), \"alice\"); }",
+            ),
+            (
                 "02_dyn_compat_where_self_sized.rs",
                 "trait Metric { fn formatted_with<T: std::fmt::Display>(&self, _: T) -> String { String::new() } } fn sum_all<M: Metric>(_: &[&M]) -> u64 { 0 } fn main() { assert_eq!(\"req=30ops\", \"cpu=70%\"); }",
             ),
             (
                 "03_phantom_unused_and_send.rs",
                 "use std::marker::PhantomData; use std::rc::Rc; struct LocalOnly(Rc<u8>); struct Ticket<S>(u64, PhantomData<S>); unsafe impl<S> Send for Ticket<S> {} fn assert_send<T: Send>(_: &T) {} fn main() { let t: Ticket<LocalOnly> = Ticket(1, PhantomData); assert_send(&t); assert_eq!(std::mem::size_of::<Ticket<LocalOnly>>(), 8); }",
+            ),
+            (
+                "03_phantom_unused_and_send.rs",
+                "use std::marker::PhantomData; use std::rc::Rc; struct LocalOnly(Rc<u8>); struct Ticket<S> { id: u64, _s: PhantomData<S> } impl<S> Ticket<S> { fn new(id: u64) -> Self { Self { id, _s: PhantomData } } } fn assert_send<T: Send>(_: &T) {} fn main() { let t: Ticket<()> = Ticket::new(42); assert_send(&t); assert_eq!(std::mem::size_of::<Ticket<()>>(), std::mem::size_of::<u64>()); }",
             ),
             (
                 "04_fnonce_vs_fnmut_capture.rs",
