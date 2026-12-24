@@ -1,0 +1,308 @@
+"""Immutable single-pass repository snapshot for scripts/verifier/.
+
+Walks the repository once (pruning `.git`, `target`, and Python caches),
+caches decoded UTF-8 text for Markdown lessons/READMEs, `Cargo.toml`
+manifests, workflows, shell scripts, `مصادر.txt`, and `.rs` files, and
+exposes indexed lookup helpers so check modules eliminate redundant
+`.rglob(` and `.read_text(` I/O.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import dataclasses
+import os
+import pathlib
+from types import MappingProxyType
+from typing import Dict, Iterator, List, Mapping, Optional, Tuple
+
+_SKIP_DIR_NAMES = frozenset({".git", "target", "__pycache__", ".pytest_cache"})
+_CACHED_SUFFIXES = frozenset({".md", ".rs", ".sh", ".yml", ".yaml"})
+_CACHED_FILENAMES = frozenset({"Cargo.toml", "مصادر.txt"})
+
+
+def _is_cached_file(name: str) -> bool:
+    if name in _CACHED_FILENAMES:
+        return True
+    dot = name.rfind(".")
+    if dot == -1:
+        return False
+    return name[dot:].lower() in _CACHED_SUFFIXES
+
+
+def _matches_under(rel_posix: str, prefix_posix: str) -> bool:
+    if not prefix_posix or prefix_posix == ".":
+        return True
+    return rel_posix == prefix_posix or rel_posix.startswith(prefix_posix + "/")
+
+
+@dataclasses.dataclass(frozen=True)
+class RepoSnapshot:
+    """Immutable single-pass snapshot of repository files and cached text."""
+
+    repo_root: pathlib.Path
+    text_by_rel: Mapping[str, str]
+    all_files_rel: Tuple[str, ...]
+    doc_files: Tuple[pathlib.Path, ...]
+    lesson_files: Tuple[pathlib.Path, ...]
+    policy_extra_files: Tuple[pathlib.Path, ...]
+    rs_files: Tuple[pathlib.Path, ...]
+    cargo_manifests: Tuple[pathlib.Path, ...]
+    sh_files: Tuple[pathlib.Path, ...]
+    workflow_files: Tuple[pathlib.Path, ...]
+    md_files: Tuple[pathlib.Path, ...]
+
+    @classmethod
+    def build(cls, repo_root: pathlib.Path) -> RepoSnapshot:
+        """Walk `repo_root` once and cache all relevant repository files."""
+        root = repo_root.resolve()
+        text_map: Dict[str, str] = {}
+        all_rels: List[str] = []
+        rs_rels: List[str] = []
+        manifest_rels: List[str] = []
+        sh_rels: List[str] = []
+        workflow_rels: List[str] = []
+        md_rels: List[str] = []
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_NAMES)
+            dir_p = pathlib.Path(dirpath)
+            rel_dir = dir_p.relative_to(root)
+            for fname in sorted(filenames):
+                full_p = dir_p / fname
+                if not full_p.is_file():
+                    continue
+                rel_p = rel_dir / fname if rel_dir != pathlib.Path(".") else pathlib.Path(fname)
+                rel_posix = rel_p.as_posix()
+                all_rels.append(rel_posix)
+
+                suffix_lower = full_p.suffix.lower()
+                if fname == "Cargo.toml":
+                    manifest_rels.append(rel_posix)
+                elif suffix_lower == ".rs":
+                    rs_rels.append(rel_posix)
+                elif suffix_lower == ".sh":
+                    sh_rels.append(rel_posix)
+                elif suffix_lower == ".md":
+                    md_rels.append(rel_posix)
+                elif (
+                    suffix_lower in (".yml", ".yaml")
+                    and len(rel_p.parts) == 3
+                    and rel_p.parts[0] == ".github"
+                    and rel_p.parts[1] == "workflows"
+                ):
+                    workflow_rels.append(rel_posix)
+
+                if _is_cached_file(fname):
+                    try:
+                        text_map[rel_posix] = full_p.read_text(encoding="utf-8")
+                    except UnicodeDecodeError:
+                        pass
+
+        all_rels.sort()
+        rs_rels.sort()
+        manifest_rels.sort()
+        sh_rels.sort()
+        workflow_rels.sort()
+        md_rels.sort()
+
+        md_set = set(md_rels)
+        doc_files: List[pathlib.Path] = []
+        for candidate in ("README.md", "examples/README.md", "exercises/README.md"):
+            if candidate in md_set:
+                doc_files.append(root / candidate)
+
+        examples_readmes: List[pathlib.Path] = []
+        exercises_readmes: List[pathlib.Path] = []
+        level_readmes: List[pathlib.Path] = []
+        lesson_files: List[pathlib.Path] = []
+
+        for rel_posix in md_rels:
+            parts = rel_posix.split("/")
+            if len(parts) == 3 and parts[0] == "examples" and parts[2] == "README.md":
+                examples_readmes.append(root / rel_posix)
+            elif len(parts) == 3 and parts[0] == "exercises" and parts[2] == "README.md":
+                exercises_readmes.append(root / rel_posix)
+            elif len(parts) == 2 and parts[0].startswith("level-"):
+                if parts[1] == "README.md":
+                    level_readmes.append(root / rel_posix)
+                else:
+                    lesson_files.append(root / rel_posix)
+
+        doc_files.extend(examples_readmes)
+        doc_files.extend(exercises_readmes)
+        doc_files.extend(level_readmes)
+
+        policy_extra: List[pathlib.Path] = []
+        if "مصادر.txt" in text_map or "مصادر.txt" in all_rels:
+            policy_extra.append(root / "مصادر.txt")
+        policy_extra.extend(root / r for r in manifest_rels)
+        for prefix in ("examples/", "exercises/"):
+            policy_extra.extend(root / r for r in rs_rels if r.startswith(prefix))
+        policy_extra.extend(root / r for r in sh_rels)
+        policy_extra.extend(root / r for r in workflow_rels)
+
+        return cls(
+            repo_root=root,
+            text_by_rel=MappingProxyType(text_map),
+            all_files_rel=tuple(all_rels),
+            doc_files=tuple(doc_files),
+            lesson_files=tuple(lesson_files),
+            policy_extra_files=tuple(policy_extra),
+            rs_files=tuple(root / r for r in rs_rels),
+            cargo_manifests=tuple(root / r for r in manifest_rels),
+            sh_files=tuple(root / r for r in sh_rels),
+            workflow_files=tuple(root / r for r in workflow_rels),
+            md_files=tuple(root / r for r in md_rels),
+        )
+
+    def _rel_posix(self, path: pathlib.Path) -> Optional[str]:
+        try:
+            resolved = path.resolve() if not path.is_absolute() else path
+            return resolved.relative_to(self.repo_root).as_posix()
+        except ValueError:
+            try:
+                return path.resolve().relative_to(self.repo_root).as_posix()
+            except ValueError:
+                return None
+
+    def read_text(
+        self,
+        path: pathlib.Path,
+        *,
+        encoding: str = "utf-8",
+        errors: str = "strict",
+    ) -> str:
+        rel = self._rel_posix(path)
+        if rel is not None and encoding.lower().replace("_", "-") == "utf-8" and errors == "strict":
+            cached = self.text_by_rel.get(rel)
+            if cached is not None:
+                return cached
+        return path.read_text(encoding=encoding, errors=errors)
+
+    def has_file(self, path: pathlib.Path) -> bool:
+        rel = self._rel_posix(path)
+        if rel is not None:
+            return rel in self.text_by_rel or rel in self.all_files_rel
+        return path.is_file()
+
+    def rs_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
+        rel = self._rel_posix(dir_path)
+        if rel is None:
+            return ()
+        return tuple(
+            p for p in self.rs_files if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
+        )
+
+    def manifests_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
+        rel = self._rel_posix(dir_path)
+        if rel is None:
+            return ()
+        return tuple(
+            p
+            for p in self.cargo_manifests
+            if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
+        )
+
+    def sh_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
+        rel = self._rel_posix(dir_path)
+        if rel is None:
+            return ()
+        return tuple(
+            p for p in self.sh_files if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
+        )
+
+    def md_files_under(self, dir_path: pathlib.Path) -> Tuple[pathlib.Path, ...]:
+        rel = self._rel_posix(dir_path)
+        if rel is None:
+            return ()
+        return tuple(
+            p for p in self.md_files if _matches_under(p.relative_to(self.repo_root).as_posix(), rel)
+        )
+
+
+_ACTIVE_SNAPSHOT: contextvars.ContextVar[Optional[RepoSnapshot]] = contextvars.ContextVar(
+    "verify_course_active_snapshot", default=None
+)
+
+
+@contextlib.contextmanager
+def use_snapshot(snapshot: RepoSnapshot) -> Iterator[RepoSnapshot]:
+    """Install `snapshot` as the active context-local repository snapshot."""
+    token = _ACTIVE_SNAPSHOT.set(snapshot)
+    try:
+        yield snapshot
+    finally:
+        _ACTIVE_SNAPSHOT.reset(token)
+
+
+def get_active_snapshot(repo_root: Optional[pathlib.Path] = None) -> Optional[RepoSnapshot]:
+    """Return the active snapshot if it matches `repo_root` (or if `repo_root` is None)."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is None:
+        return None
+    if repo_root is not None:
+        try:
+            if repo_root.resolve() != snap.repo_root:
+                return None
+        except OSError:
+            return None
+    return snap
+
+
+def snapshot_read_text(
+    path: pathlib.Path,
+    *,
+    encoding: str = "utf-8",
+    errors: str = "strict",
+) -> str:
+    """Read text from the active `RepoSnapshot` if cached, falling back to disk for temp dirs."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None:
+        return snap.read_text(path, encoding=encoding, errors=errors)
+    return path.read_text(encoding=encoding, errors=errors)
+
+
+def _walk_dir_filtered(dir_path: pathlib.Path, *, suffix: Optional[str] = None, name: Optional[str] = None) -> List[pathlib.Path]:
+    """Fallback single-pass walk for isolated temporary directories outside an active snapshot."""
+    if not dir_path.is_dir():
+        return []
+    found: List[pathlib.Path] = []
+    for dp, dnames, fnames in os.walk(dir_path):
+        dnames[:] = sorted(d for d in dnames if d not in _SKIP_DIR_NAMES)
+        base = pathlib.Path(dp)
+        for fn in sorted(fnames):
+            if name is not None and fn != name:
+                continue
+            if suffix is not None and not fn.endswith(suffix):
+                continue
+            fp = base / fn
+            if fp.is_file():
+                found.append(fp)
+    found.sort()
+    return found
+
+
+def snapshot_iter_rs_files(dir_path: pathlib.Path) -> List[pathlib.Path]:
+    """Return sorted `.rs` files under `dir_path` using the active `RepoSnapshot` when available."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and snap._rel_posix(dir_path) is not None:
+        return list(snap.rs_files_under(dir_path))
+    return _walk_dir_filtered(dir_path, suffix=".rs")
+
+
+def snapshot_iter_manifests(dir_path: pathlib.Path) -> List[pathlib.Path]:
+    """Return sorted `Cargo.toml` files under `dir_path` using the active `RepoSnapshot` when available."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and snap._rel_posix(dir_path) is not None:
+        return list(snap.manifests_under(dir_path))
+    return _walk_dir_filtered(dir_path, name="Cargo.toml")
+
+
+def snapshot_iter_sh_files(dir_path: pathlib.Path) -> List[pathlib.Path]:
+    """Return sorted `.sh` files under `dir_path` using the active `RepoSnapshot` when available."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and snap._rel_posix(dir_path) is not None:
+        return list(snap.sh_files_under(dir_path))
+    return _walk_dir_filtered(dir_path, suffix=".sh")

@@ -1,0 +1,4281 @@
+"""Exercise drills, starter-fail, anti-spoiler, and guard anti-regression checks."""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import concurrent.futures
+import dataclasses
+import difflib
+import functools
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unicodedata
+import urllib.parse
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _verifier_parsers import (  # noqa: E402
+    CargoWorkspaceResolver,
+    FeatureActivation,
+    YamlParseError,
+    collect_all_declared_dep_extra_features,
+    expand_feature_activations,
+    extract_markdown_http_link_urls,
+    find_balanced_angle_end,
+    is_rust_fence_info,
+    iter_rust_generic_struct_decls,
+    iter_rust_impl_for_generic_struct,
+    parse_fence_info_tokens,
+    parse_rust_type_param_bounds,
+    parse_yaml_workflow,
+    split_rust_top_level_commas,
+)
+from verifier.snapshot import (  # noqa: E402
+    RepoSnapshot,
+    get_active_snapshot,
+    snapshot_iter_manifests,
+    snapshot_iter_rs_files,
+    snapshot_iter_sh_files,
+    snapshot_read_text,
+    use_snapshot,
+)
+from verifier.core import *  # noqa: F401,F403,E402
+from verifier.cargo_checks import (  # noqa: E402
+    CrateSymbolIndex,
+    _NON_CRATE_RUST_SYMBOLS,
+    _STARTER_LAB_MARKER_RE,
+    _extract_linked_exercise_crates,
+    collect_crate_features_map,
+    discover_helper_exercise_crates,
+    discover_loom_exercise_crates,
+    extract_compile_fail_doctests,
+)
+
+
+
+def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
+    """Count `#[test]` attributes across `.rs` files in `src/` and `tests/` of an exercise crate."""
+    total = 0
+    for subdir_name in ("src", "tests"):
+        subdir = crate_dir / subdir_name
+        if not subdir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(subdir):
+            if not rs_file.is_file():
+                continue
+            rs_text = snapshot_read_text(rs_file)
+            cleaned = _mask_rust_literals(strip_line_comments(rs_text))
+            total += len(TEST_ATTR_LINE_RE.findall(cleaned))
+    return total
+
+
+
+CHECKLIST_TOTAL_COUNT_RE = re.compile(
+    r"^\s*-\s*\[[ xX]\]\s+.*?\bجميع\s+(?:الاختبارات|التمارين)\s+الـ\s*(\d+)\b"
+)
+
+INLINE_CONTAINS_TOTAL_RE = re.compile(
+    r"\bوتضم\s+(?:\*\*)?(\d+)\s+(?:تمرينًا|تمارين|تمرين|اختبارًا|اختبارات|اختبار)\b"
+)
+
+INLINE_SUM_TOTAL_RE = re.compile(r"\bالمجموع\s*:\s*(\d+)\b")
+
+UNIT_INTEGRATION_SUBCOUNT_RE = re.compile(r"\(\s*(\d+)\s+وحدة\s+و\s*(\d+)\s+تكامل\s*\)")
+
+PAREN_SUBCOUNT_TERM_RE = re.compile(
+    r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل)\b"
+    r"|^\s*(?:التمارين|الاختبارات)\s+الـ\s*(\d+)\b"
+)
+
+
+
+def _extract_parenthetical_groups(line: str) -> List[str]:
+    """Return top-level `(...)` inner substrings on a line."""
+    groups: List[str] = []
+    depth = 0
+    start = -1
+    for idx, ch in enumerate(line):
+        if ch == "(":
+            if depth == 0:
+                start = idx + 1
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start != -1:
+                    groups.append(line[start:idx])
+                    start = -1
+    return groups
+
+
+
+def _parse_plus_subcount_terms(inner: str) -> Optional[List[int]]:
+    """Parse explicit `+`-separated test sub-counts inside a parenthetical breakdown.
+
+    Returns the list of term counts when every `+`-separated term resolves to either
+    `drills_compile_and_pass` (1 test) or an explicit numeric test count; returns `None`
+    when the parenthetical is not a complete numeric breakdown.
+    """
+    if "+" not in inner:
+        return None
+    parts = [part.strip() for part in inner.split("+")]
+    if len(parts) < 2:
+        return None
+    counts: List[int] = []
+    for part in parts:
+        m = PAREN_SUBCOUNT_TERM_RE.match(part)
+        if m:
+            val_str = m.group(1) or m.group(2)
+            if val_str is None:
+                return None
+            counts.append(int(val_str))
+            continue
+        if "drills_compile_and_pass" in part:
+            counts.append(1)
+            continue
+        return None
+    return counts
+
+
+
+def verify_exercise_test_counts(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify declared exercise counts in `exercises/README.md` and `level-NN-*/README.md` match disk `#[test]` counts."""
+    exercises_dir = repo_root / "exercises"
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    if not members:
+        return
+
+    exercises_readme = exercises_dir / "README.md"
+    exercises_readme_lines = (
+        snapshot_read_text(exercises_readme).splitlines()
+        if exercises_readme.is_file()
+        else []
+    )
+
+    level_readmes_by_num: Dict[str, pathlib.Path] = {}
+    for lvl_readme in sorted(repo_root.glob("level-*/README.md")):
+        if not lvl_readme.is_file():
+            continue
+        m = LEVEL_DIR_NUM_RE.match(lvl_readme.parent.name)
+        if m:
+            level_readmes_by_num[f"{int(m.group(1)):02d}"] = lvl_readme
+
+    for member in members:
+        crate_dir = exercises_dir / member
+        if not (crate_dir / "Cargo.toml").is_file():
+            continue
+        actual_count = _count_crate_test_functions(crate_dir)
+
+        if exercises_readme_lines:
+            crate_row = next(
+                (
+                    line
+                    for line in exercises_readme_lines
+                    if line.lstrip().startswith("|")
+                    and re.search(rf"\b{re.escape(member)}\b", line)
+                ),
+                None,
+            )
+            if crate_row is not None:
+                count_m = ARABIC_EXERCISE_COUNT_RE.search(crate_row)
+                if not count_m:
+                    errors.append(
+                        f"exercises/README.md: exercise-count lint: missing declared test count "
+                        f"for '{member}' (expected {actual_count})"
+                    )
+                else:
+                    declared = int(count_m.group(1))
+                    if declared != actual_count:
+                        errors.append(
+                            f"exercises/README.md: exercise-count lint: declared test count for "
+                            f"'{member}' ({declared}) does not match #[test] count on disk ({actual_count})"
+                        )
+                    if ADDITIVE_AFTER_COUNT_RE.match(
+                        crate_row[count_m.end() :]
+                    ) or ADDITIVE_CLAUSE_LINE_RE.search(crate_row):
+                        errors.append(
+                            f"exercises/README.md: exercise-count lint: additive test-count phrasing for "
+                            f"'{member}' implies tests beyond total ({declared}); state clearly that the "
+                            "total includes drills and milestone tests"
+                        )
+
+        lvl_m = EX_CRATE_LEVEL_RE.match(member)
+        if not lvl_m:
+            continue
+        lvl_readme = level_readmes_by_num.get(lvl_m.group(1))
+        if lvl_readme is None:
+            continue
+        lvl_rel = lvl_readme.relative_to(repo_root).as_posix()
+        lvl_text = snapshot_read_text(lvl_readme)
+        heading_m = re.search(r"^###\s+مختبر البداية العملي[^\n]*", lvl_text, re.M)
+        if not heading_m:
+            errors.append(
+                f"{lvl_rel}: exercise-count lint: missing '### مختبر البداية العملي' heading "
+                f"for '{member}' (expected {actual_count})"
+            )
+            continue
+        count_m = ARABIC_EXERCISE_COUNT_RE.search(heading_m.group(0))
+        if not count_m:
+            errors.append(
+                f"{lvl_rel}: exercise-count lint: missing declared test count in exercises heading "
+                f"for '{member}' (expected {actual_count})"
+            )
+        else:
+            declared = int(count_m.group(1))
+            if declared != actual_count:
+                errors.append(
+                    f"{lvl_rel}: exercise-count lint: declared test count for '{member}' "
+                    f"({declared}) does not match #[test] count on disk ({actual_count})"
+                )
+
+        for line_no, line in strip_fenced_blocks_for_links(lvl_text):
+            checklist_m = CHECKLIST_TOTAL_COUNT_RE.search(line)
+            if checklist_m:
+                checklist_declared = int(checklist_m.group(1))
+                if checklist_declared != actual_count:
+                    errors.append(
+                        f"{lvl_rel}:{line_no}: exercise-count lint: checklist total for '{member}' "
+                        f"({checklist_declared}) does not match #[test] count on disk ({actual_count})"
+                    )
+
+            mentions_member = bool(re.search(rf"\b{re.escape(member)}\b", line))
+            if mentions_member:
+                sum_m = INLINE_SUM_TOTAL_RE.search(line)
+                if sum_m:
+                    sum_declared = int(sum_m.group(1))
+                    if sum_declared != actual_count:
+                        errors.append(
+                            f"{lvl_rel}:{line_no}: exercise-count lint: declared total for '{member}' "
+                            f"({sum_declared}) does not match #[test] count on disk ({actual_count})"
+                        )
+                else:
+                    contains_m = INLINE_CONTAINS_TOTAL_RE.search(line)
+                    if contains_m:
+                        inline_declared = int(contains_m.group(1))
+                        if inline_declared != actual_count:
+                            errors.append(
+                                f"{lvl_rel}:{line_no}: exercise-count lint: declared body total for "
+                                f"'{member}' ({inline_declared}) does not match #[test] count on disk "
+                                f"({actual_count})"
+                            )
+
+                for unit_int_m in UNIT_INTEGRATION_SUBCOUNT_RE.finditer(line):
+                    sub_total = int(unit_int_m.group(1)) + int(unit_int_m.group(2))
+                    if sub_total != actual_count:
+                        errors.append(
+                            f"{lvl_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
+                            f"for '{member}' ({unit_int_m.group(1)} + {unit_int_m.group(2)} = {sub_total}) "
+                            f"does not match #[test] count on disk ({actual_count})"
+                        )
+
+            if mentions_member or checklist_m:
+                for inner in _extract_parenthetical_groups(line):
+                    sub_terms = _parse_plus_subcount_terms(inner)
+                    if sub_terms is not None and sum(sub_terms) != actual_count:
+                        expr = " + ".join(str(v) for v in sub_terms)
+                        errors.append(
+                            f"{lvl_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
+                            f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
+                            f"on disk ({actual_count})"
+                        )
+
+            if not (
+                mentions_member
+                or "milestone.rs" in line
+                or "drills/" in line
+            ):
+                continue
+            has_additive_clause = bool(ADDITIVE_CLAUSE_LINE_RE.search(line))
+            has_additive_after_total = any(
+                int(m.group(1)) == actual_count
+                and ADDITIVE_AFTER_COUNT_RE.match(line[m.end() :])
+                for m in ARABIC_EXERCISE_COUNT_RE.finditer(line)
+            )
+            if has_additive_clause or has_additive_after_total:
+                errors.append(
+                    f"{lvl_rel}:{line_no}: exercise-count lint: additive test-count phrasing for "
+                    f"'{member}' implies tests beyond total ({actual_count}); state clearly that the "
+                    "total includes drills and milestone tests"
+                )
+
+
+
+CARGO_TEST_SUMMARY_RE = re.compile(
+    r"^test result:\s+(?:ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;",
+    re.M,
+)
+
+CARGO_TEST_PASSING_LINE_RE = re.compile(
+    r"^test\s+(\S+)(?:\s+-\s+should panic)?\s+\.\.\.\s+ok$", re.M
+)
+
+CARGO_COMPILE_ERROR_RE = re.compile(r"^error(?:\[E\d{4}\])?:\s+could not compile\b", re.M)
+
+
+
+@dataclasses.dataclass(frozen=True)
+class CargoTestSummary:
+    summaries_found: int
+    passed: int
+    failed: int
+    ignored: int
+    passing_tests: Tuple[str, ...]
+    compile_error: bool
+
+
+
+def parse_cargo_test_output(stdout: str, stderr: str) -> CargoTestSummary:
+    """Parse per-binary `test result:` summary lines and passing test names from `cargo test` output."""
+    combined = stdout + "\n" + stderr
+    summaries_found = 0
+    total_passed = 0
+    total_failed = 0
+    total_ignored = 0
+    for m in CARGO_TEST_SUMMARY_RE.finditer(combined):
+        summaries_found += 1
+        total_passed += int(m.group(1))
+        total_failed += int(m.group(2))
+        total_ignored += int(m.group(3))
+
+    passing_tests = tuple(CARGO_TEST_PASSING_LINE_RE.findall(stdout))
+    compile_error = bool(CARGO_COMPILE_ERROR_RE.search(stderr))
+    return CargoTestSummary(
+        summaries_found=summaries_found,
+        passed=total_passed,
+        failed=total_failed,
+        ignored=total_ignored,
+        passing_tests=passing_tests,
+        compile_error=compile_error,
+    )
+
+
+
+def verify_starter_tests_fail(
+    repo_root: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Verify every starter crate in `exercises/` compiles its tests and produces 0 passing tests,
+    while running helper crates (`[package.metadata.rl] role = "helper"`) directly expecting exit 0."""
+    exercises_dir = repo_root / "exercises"
+    exercises_manifest = exercises_dir / "Cargo.toml"
+    if not exercises_manifest.is_file():
+        return
+
+    helper_crates = discover_helper_exercise_crates(repo_root)
+    has_lockfile = (exercises_dir / "Cargo.lock").is_file()
+
+    for helper_pkg, _helper_manifest in helper_crates:
+        helper_cmd = ["cargo", "test"]
+        if has_lockfile:
+            helper_cmd.append("--locked")
+        helper_cmd.extend(
+            [
+                "--manifest-path",
+                str(exercises_manifest),
+                "-p",
+                helper_pkg,
+            ]
+        )
+        try:
+            helper_comp = subprocess.run(
+                helper_cmd, capture_output=True, text=True, timeout=300
+            )
+        except subprocess.TimeoutExpired:
+            errors.append(
+                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                "cargo test timed out after 300s"
+            )
+            continue
+        if helper_comp.returncode != 0:
+            detail = first_diagnostic_line(helper_comp.stderr or helper_comp.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: helper-crate lint ({helper_pkg}): "
+                f"helper crate tests failed (exit {helper_comp.returncode}: {detail})"
+            )
+        elif verbose:
+            print(f"  [OK helper-crate] exercises/Cargo.toml ({helper_pkg}): tests passed")
+
+    cmd = ["cargo", "test"]
+    if has_lockfile:
+        cmd.append("--locked")
+    cmd.extend(
+        [
+            "--manifest-path",
+            str(exercises_manifest),
+            "--workspace",
+            "--all-features",
+            "--tests",
+            "--no-fail-fast",
+        ]
+    )
+    for helper_pkg, _helper_manifest in helper_crates:
+        cmd.extend(["--exclude", helper_pkg])
+
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: cargo test timed out after 300s"
+        )
+        return
+
+    summary = parse_cargo_test_output(comp.stdout, comp.stderr)
+    if summary.compile_error:
+        detail = first_diagnostic_line(comp.stderr or comp.stdout)
+        errors.append(
+            f"exercises/Cargo.toml: starter-fail lint: starter test compilation failed ({detail})"
+        )
+        return
+
+    if summary.summaries_found == 0 or (summary.passed + summary.failed) == 0:
+        detail = first_diagnostic_line(comp.stderr or comp.stdout)
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: zero starter tests discovered "
+            f"({detail})"
+        )
+        return
+
+    if summary.passed > 0 or summary.passing_tests:
+        preview = ", ".join(summary.passing_tests[:10])
+        if len(summary.passing_tests) > 10:
+            preview += f", ... (+{len(summary.passing_tests) - 10} more)"
+        names_note = f" [{preview}]" if preview else ""
+        errors.append(
+            f"exercises/Cargo.toml: starter-fail lint: expected 0 passing starter tests, "
+            f"but {summary.passed} passed{names_note}"
+        )
+        return
+
+    if comp.returncode == 0:
+        errors.append(
+            "exercises/Cargo.toml: starter-fail lint: cargo test unexpectedly exited with "
+            "status 0 (expected all starter tests to fail)"
+        )
+        return
+
+    stats.starter_tests_failed = summary.failed
+    if verbose:
+        print(
+            f"  [OK starter-fail] exercises/Cargo.toml: "
+            f"0 passed, {summary.failed} failed across {summary.summaries_found} test target(s)"
+        )
+
+    loom_crates = discover_loom_exercise_crates(repo_root)
+    if not loom_crates:
+        return
+
+    base_rustflags = os.environ.get("RUSTFLAGS", "").strip()
+    if re.search(r"(?:^|\s)--cfg(?:=|\s+)loom(?:\s|$)", base_rustflags):
+        loom_rustflags = base_rustflags
+    else:
+        loom_rustflags = f"{base_rustflags} --cfg loom".strip()
+    loom_env = dict(os.environ)
+    loom_env["RUSTFLAGS"] = loom_rustflags
+
+    total_loom_failed = 0
+    for pkg_name, _manifest in loom_crates:
+        loom_cmd = ["cargo", "test"]
+        if (exercises_dir / "Cargo.lock").is_file():
+            loom_cmd.append("--locked")
+        loom_cmd.extend(
+            [
+                "--release",
+                "--manifest-path",
+                str(exercises_manifest),
+                "-p",
+                pkg_name,
+                "--tests",
+                "--no-fail-fast",
+            ]
+        )
+        try:
+            loom_comp = subprocess.run(
+                loom_cmd,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                env=loom_env,
+            )
+        except subprocess.TimeoutExpired:
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                "cargo test --release timed out after 300s"
+            )
+            continue
+
+        loom_summary = parse_cargo_test_output(loom_comp.stdout, loom_comp.stderr)
+        if loom_summary.compile_error:
+            detail = first_diagnostic_line(loom_comp.stderr or loom_comp.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                f"starter test compilation failed ({detail})"
+            )
+            continue
+
+        if loom_summary.passed > 0 or loom_summary.passing_tests:
+            preview = ", ".join(loom_summary.passing_tests[:10])
+            if len(loom_summary.passing_tests) > 10:
+                preview += f", ... (+{len(loom_summary.passing_tests) - 10} more)"
+            names_note = f" [{preview}]" if preview else ""
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                f"expected 0 passing cfg(loom) starter tests, but {loom_summary.passed} "
+                f"passed{names_note}"
+            )
+            continue
+
+        if loom_summary.summaries_found == 0 or (loom_summary.passed + loom_summary.failed) == 0:
+            # Loom panicking inside `todo!()` unwind cleanup can abort the test runner
+            # with SIGABRT before libtest prints a summary line. Discover the compiled
+            # loom tests via `--list` and verify each fails individually via `--exact`.
+            if loom_comp.returncode != 0:
+                list_cmd = [*loom_cmd, "--", "--list"]
+                try:
+                    list_comp = subprocess.run(
+                        list_cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        env=loom_env,
+                    )
+                except subprocess.TimeoutExpired:
+                    errors.append(
+                        f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                        "cargo test --release --list timed out after 120s"
+                    )
+                    continue
+                listed_all = re.findall(r"^([^\s:][^\n]*?): test$", list_comp.stdout, re.MULTILINE)
+                loom_test_names = [t for t in listed_all if "loom" in t.lower()] or listed_all
+                if list_comp.returncode == 0 and loom_test_names:
+                    pkg_failed = 0
+                    pkg_passing: List[str] = []
+                    for test_name in loom_test_names:
+                        exact_cmd = [*loom_cmd, "--", "--exact", test_name]
+                        try:
+                            t_comp = subprocess.run(
+                                exact_cmd,
+                                capture_output=True,
+                                text=True,
+                                timeout=120,
+                                env=loom_env,
+                            )
+                        except subprocess.TimeoutExpired:
+                            errors.append(
+                                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                                f"test `{test_name}` timed out after 120s"
+                            )
+                            continue
+                        t_summary = parse_cargo_test_output(t_comp.stdout, t_comp.stderr)
+                        if t_comp.returncode == 0 or t_summary.passed > 0 or t_summary.passing_tests:
+                            pkg_passing.append(test_name)
+                        else:
+                            pkg_failed += 1
+                    if pkg_passing:
+                        preview = ", ".join(pkg_passing[:10])
+                        errors.append(
+                            f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                            f"expected 0 passing cfg(loom) starter tests, but {len(pkg_passing)} "
+                            f"passed [{preview}]"
+                        )
+                        continue
+                    if pkg_failed > 0:
+                        total_loom_failed += pkg_failed
+                        if verbose:
+                            print(
+                                f"  [OK starter-fail cfg(loom)] exercises/Cargo.toml -p {pkg_name}: "
+                                f"0 passed, {pkg_failed} failed (per-test verification)"
+                            )
+                        continue
+            detail = first_diagnostic_line(loom_comp.stderr or loom_comp.stdout)
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                f"zero cfg(loom) starter tests discovered ({detail})"
+            )
+            continue
+
+        if loom_comp.returncode == 0:
+            errors.append(
+                f"exercises/Cargo.toml: starter-fail cfg(loom) lint ({pkg_name}): "
+                "cargo test --release unexpectedly exited with status 0 "
+                "(expected all cfg(loom) starter tests to fail)"
+            )
+            continue
+
+        total_loom_failed += loom_summary.failed
+        if verbose:
+            print(
+                f"  [OK starter-fail cfg(loom)] exercises/Cargo.toml -p {pkg_name}: "
+                f"0 passed, {loom_summary.failed} failed across "
+                f"{loom_summary.summaries_found} test target(s)"
+            )
+
+    stats.starter_loom_tests_failed = total_loom_failed
+
+
+
+# ---------------------------------------------------------------------------
+# Wave 2 Permanent Anti-Regression Guardrails
+# ---------------------------------------------------------------------------
+
+_WAVE2_SEALED_MOD_RE = re.compile(r"\bmod\s+(?:sealed|private)\b")
+
+_WAVE2_SEALED_TRAIT_RE = re.compile(
+    r"\bpub\s+trait\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*<[^>{;]*>)?\s*:[^{;]*\bSealed\b"
+)
+
+_WAVE2_GENERIC_STRUCT_HEAD_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\s*<"
+)
+
+
+
+def _extract_typestate_symbols_in_source(masked_code: str) -> List[str]:
+    """Return sorted typestate trait/struct names defined in `masked_code`.
+
+    Detects:
+      1. Sealed typestate / capability traits (`mod sealed`/`mod private` +
+         `pub trait ...: ...Sealed`).
+      2. Generic typestate state-machine structs (`struct Foo<..., S: ...State>`
+         or `struct Foo<..., S: sealed::Sealed>` including `where`-clause bounds).
+    """
+    symbols: Set[str] = set()
+    has_sealed_mod = bool(_WAVE2_SEALED_MOD_RE.search(masked_code))
+    if has_sealed_mod:
+        for m in _WAVE2_SEALED_TRAIT_RE.finditer(masked_code):
+            symbols.add(m.group(1))
+
+    for m in _WAVE2_GENERIC_STRUCT_HEAD_RE.finditer(masked_code):
+        struct_name = m.group(1)
+        lt_idx = m.end() - 1
+        gt_idx = _find_matching_angle(masked_code, lt_idx)
+        if gt_idx is None:
+            continue
+        generic_params = masked_code[lt_idx + 1 : gt_idx]
+        # Scan up to the struct body delimiter (`{`, `;`, or `(`) to capture optional `where` clauses.
+        tail_end = len(masked_code)
+        for delim in ("{", ";", "("):
+            idx = masked_code.find(delim, gt_idx + 1)
+            if idx != -1 and idx < tail_end:
+                tail_end = idx
+        where_tail = masked_code[gt_idx + 1 : tail_end]
+        if _WAVE2_STATE_BOUND_RE.search(generic_params) or _WAVE2_STATE_BOUND_RE.search(
+            where_tail
+        ):
+            symbols.add(struct_name)
+
+    return sorted(symbols)
+
+
+
+def verify_exercise_typestate_compile_fail_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require pinned `compile_fail,E####` doctests for every exercise typestate source file.
+
+    Automatically discovers every `exercises/ex-*/src/**/*.rs` file defining a sealed
+    typestate / capability trait (`mod sealed`/`mod private` + `pub trait ...: ...Sealed`)
+    or generic typestate state-machine struct (`struct Foo<S: ...State>`), and verifies
+    that the file (or its parent exercise crate's `src/lib.rs` public docs referencing
+    the detected symbol) contains at least one pinned `compile_fail,E####` doctest.
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    lib_doctest_cache: Dict[pathlib.Path, List[CompileFailDoctest]] = {}
+
+    for rs_file in sorted(exercises_dir.glob("ex-*/src/**/*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = rs_file.relative_to(repo_root)
+        if any(part in ("target", ".git") for part in rel.parts):
+            continue
+
+        text = snapshot_read_text(rs_file)
+        masked = _scan_rust2024_source(text).masked_code
+        typestate_symbols = _extract_typestate_symbols_in_source(masked)
+        if not typestate_symbols:
+            continue
+
+        file_coded = [
+            dt for dt in extract_compile_fail_doctests(rs_file, text) if dt.expected_codes
+        ]
+        if file_coded:
+            continue
+
+        # Fallback: check parent exercise crate's `src/lib.rs` public docs for a pinned
+        # `compile_fail,E####` doctest that references at least one detected symbol.
+        crate_dir = repo_root / rel.parts[0] / rel.parts[1]
+        lib_rs = crate_dir / "src" / "lib.rs"
+        covered_in_lib = False
+        if lib_rs.is_file() and lib_rs.resolve() != rs_file.resolve():
+            if lib_rs not in lib_doctest_cache:
+                lib_text = snapshot_read_text(lib_rs)
+                lib_doctest_cache[lib_rs] = [
+                    dt
+                    for dt in extract_compile_fail_doctests(lib_rs, lib_text)
+                    if dt.expected_codes
+                ]
+            sym_re = re.compile(
+                r"\b(?:" + "|".join(re.escape(sym) for sym in typestate_symbols) + r")\b"
+            )
+            for dt in lib_doctest_cache[lib_rs]:
+                if sym_re.search(dt.body):
+                    covered_in_lib = True
+                    break
+
+        if not covered_in_lib:
+            syms_fmt = ", ".join(f"`{sym}`" for sym in typestate_symbols)
+            errors.append(
+                f"{rel.as_posix()}:1: exercise-typestate-compile-fail lint: defines sealed "
+                f"typestate/capability symbol(s) {syms_fmt} without any pinned "
+                "`/// ```compile_fail,E####` doctest in this file (or referencing it in "
+                "the crate's `src/lib.rs` docs); add at least one pinned `compile_fail,E####` "
+                "doctest proving invalid transitions (`E0599`), encapsulation (`E0451`/`E0423`), "
+                "or trait sealing (`E0277`)"
+            )
+
+
+
+_WAVE2_DRILL_GIVEAWAY_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"خطأ\s+مقصود|مقصود\s*:"),
+        "explicit Arabic intentional-error giveaway marker (`خطأ مقصود` / `مقصود:`)",
+    ),
+    (
+        re.compile(r"\b(?:TODO|FIXME)\s*:"),
+        "explicit `TODO:` / `FIXME:` fix recipe marker",
+    ),
+)
+
+
+_WAVE2_DRILL_FIX_SYNTAX_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bwhere\s+Self\s*:\s*Sized\b"),
+        "verbatim Rust fix syntax `where Self: Sized`",
+    ),
+    (
+        re.compile(r"\bPhantomData\s*<\s*fn\s*\("),
+        "verbatim Rust fix syntax `PhantomData<fn(...)>`",
+    ),
+    (
+        re.compile(r"\bfor\s*<\s*'[A-Za-z_][A-Za-z0-9_]*"),
+        "verbatim HRTB fix syntax `for<'...>`",
+    ),
+    (
+        re.compile(r"\bimpl\s+Iterator\b"),
+        "verbatim Rust fix syntax `impl Iterator`",
+    ),
+    (
+        re.compile(r"\bCow::Borrowed\b"),
+        "verbatim Rust fix syntax `Cow::Borrowed`",
+    ),
+    (
+        re.compile(r"\b(?:std::)?thread::scope\b"),
+        "verbatim Rust fix syntax `thread::scope`",
+    ),
+    (
+        re.compile(r"\b(?:std::)?pin::pin!\b"),
+        "verbatim Rust fix syntax `pin::pin!`",
+    ),
+    (
+        re.compile(r"\bread_unaligned\b|\baddr_of!\b"),
+        "verbatim Rust fix syntax `read_unaligned` / `addr_of!`",
+    ),
+    (
+        re.compile(r"\bimpl\s+From\s*<|\bFrom\s*<\s*ParseIntError\s*>"),
+        "verbatim Rust fix syntax `impl From<...>`",
+    ),
+)
+
+
+_WAVE2_DRILL_REPR_ATTR_RE = re.compile(r"#\[\s*repr\s*\([^)\]]*\)\s*\]|#\[\s*repr\s*\(")
+
+_WAVE2_DRILL_UNSAFE_ATTR_RE = re.compile(r"#\[\s*unsafe\s*\([^)\]]*\)\s*\]|#\[\s*unsafe\s*\(")
+
+_WAVE2_SAFETY_COMMENT_RE = re.compile(r"^//\s*SAFETY\s*:", re.IGNORECASE)
+
+_WAVE2_SAFETY_DOC_HEADING_RE = re.compile(r"^///\s*#\s*Safety\b", re.IGNORECASE)
+
+_WAVE2_DOC_HEADING_RE = re.compile(r"^///\s*#")
+
+
+
+def _normalize_rust_attr(raw_attr: str) -> str:
+    return re.sub(r"\s+", " ", raw_attr).strip()
+
+
+
+def verify_drill_comment_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Scan authentic comment spans in `exercises/ex-*/drills/*.rs` for solution spoilers.
+
+    Uses `_scan_rust2024_source(src).comment_spans` so string literals and code are never
+    misclassified. Allows pinned `E####` error-code headers in `//!` comments, neutral
+    problem goals/invariants, and `/// # Safety` / `// SAFETY:` comments, while rejecting
+    explicit giveaway markers (`خطأ مقصود`, `مقصود:`, `TODO:`/`FIXME:`) and verbatim Rust
+    fix syntax (`where Self: Sized`, `PhantomData<fn(...)>`, `for<'...>`, `impl Iterator`,
+    `Cow::Borrowed`, unpresent `#[repr(...)]`/`#[unsafe(...)]`, etc.).
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for drill_path in sorted(exercises_dir.glob("ex-*/drills/*.rs")):
+        if not drill_path.is_file():
+            continue
+        rel = drill_path.relative_to(repo_root).as_posix()
+        src = snapshot_read_text(drill_path)
+        lex = _scan_rust2024_source(src)
+
+        code_attrs = {
+            _normalize_rust_attr(src[s:e])
+            for s, e in lex.attr_spans
+        }
+
+        in_safety_doc_section = False
+        last_doc_line = -1
+
+        for span in lex.comment_spans:
+            text = span.text
+            stripped = text.strip()
+            is_inner_doc = stripped.startswith("//!")
+            is_outer_doc = stripped.startswith("///") and not stripped.startswith("////")
+
+            # Track contiguous `/// # Safety` documentation sections.
+            if is_outer_doc:
+                if span.line_no != last_doc_line + 1:
+                    in_safety_doc_section = False
+                if _WAVE2_SAFETY_DOC_HEADING_RE.match(stripped):
+                    in_safety_doc_section = True
+                elif _WAVE2_DOC_HEADING_RE.match(stripped):
+                    in_safety_doc_section = False
+                last_doc_line = span.line_no
+            else:
+                in_safety_doc_section = False
+                last_doc_line = -1
+
+            # 1. Explicit giveaway markers are forbidden in every comment span.
+            giveaway_hit = False
+            for pat, desc in _WAVE2_DRILL_GIVEAWAY_PATTERNS:
+                if pat.search(text):
+                    errors.append(
+                        f"{rel}:{span.line_no}: drill-comment anti-spoiler lint: comment "
+                        f"contains {desc}; state only the pinned E#### code and neutral "
+                        "problem goal without giving away the bug location or fix recipe"
+                    )
+                    giveaway_hit = True
+                    break
+            if giveaway_hit:
+                continue
+
+            # Allow neutral `/// # Safety` doc sections and `// SAFETY:` justifications.
+            if in_safety_doc_section or _WAVE2_SAFETY_COMMENT_RE.match(stripped):
+                continue
+
+            # 2. Verbatim Rust fix-syntax spoilers.
+            syntax_hit = False
+            for pat, desc in _WAVE2_DRILL_FIX_SYNTAX_PATTERNS:
+                if pat.search(text):
+                    errors.append(
+                        f"{rel}:{span.line_no}: drill-comment anti-spoiler lint: comment "
+                        f"prescribes {desc}; describe the requirement or invariant without "
+                        "printing the verbatim Rust fix syntax"
+                    )
+                    syntax_hit = True
+                    break
+            if syntax_hit:
+                continue
+
+            # 3. Attribute fix syntax (`#[repr(...)]` / `#[unsafe(...)]`):
+            #    allow mentioning an attribute in `//!` ONLY if that exact attribute is
+            #    already present in the drill's starter code (describing the problem setup).
+            for attr_re, label in (
+                (_WAVE2_DRILL_REPR_ATTR_RE, "#[repr(...)]"),
+                (_WAVE2_DRILL_UNSAFE_ATTR_RE, "#[unsafe(...)]"),
+            ):
+                for attr_m in attr_re.finditer(text):
+                    norm = _normalize_rust_attr(attr_m.group(0))
+                    if is_inner_doc and norm in code_attrs:
+                        continue
+                    errors.append(
+                        f"{rel}:{span.line_no}: drill-comment anti-spoiler lint: comment "
+                        f"prescribes verbatim attribute fix syntax `{label}`; describe the "
+                        "ABI or Rust 2024 requirement without printing the exact attribute"
+                    )
+                    break
+
+
+
+def verify_ex05_module_readme_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ensure every `pub mod <name>;` in `exercises/ex-05-web-db/src/lib.rs` is listed in `level-05-web-and-databases/README.md`."""
+    ex05_lib = repo_root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+    lvl5_readme = repo_root / "level-05-web-and-databases" / "README.md"
+    if not ex05_lib.is_file() or not lvl5_readme.is_file():
+        return
+    lib_code = _mask_rust_strings_and_comments(snapshot_read_text(ex05_lib))
+    readme_text = snapshot_read_text(lvl5_readme)
+    for mod_name in EX05_PUB_MOD_RE.findall(lib_code):
+        if not re.search(rf"\b{re.escape(mod_name)}\b", readme_text):
+            errors.append(
+                "level-05-web-and-databases/README.md: index-parity lint: module "
+                f"'{mod_name}' from exercises/ex-05-web-db/src/lib.rs is not listed in "
+                "level-05-web-and-databases/README.md"
+            )
+
+
+
+_TOP_LEVEL_PUB_FN_RE = re.compile(
+    r"pub\s+(?:(?:const|async|unsafe)\s+)*(?:extern\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b"
+)
+
+_FN_DEF_RE = re.compile(r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
+
+_TODO_MACRO_RE = re.compile(r"\b(?:todo|unimplemented)!\s*[\(\[\{]")
+
+_PANIC_MACRO_RE = re.compile(r"\bpanic!\s*([\(\[\{])")
+
+_PANIC_STUB_PHRASE_RE = re.compile(
+    r"(?:غير\s+مُ?نفَّ?ذ\s+بعد|not\s+yet\s+implemented|\bunimplemented\b)",
+    re.IGNORECASE,
+)
+
+_BROKEN_STUB_MARKER_RE = re.compile(
+    r"(?://[^\n]*|/\*[\s\S]*?\*/)"
+)
+
+_BROKEN_STUB_PHRASE_RE = re.compile(
+    r"(?:مكسور(?:ة)?\s+عمد(?:ًا|ا)|intentionally\s+broken|broken\s+stub)",
+    re.IGNORECASE,
+)
+
+_IMPL_OR_TRAIT_RE = re.compile(r"\b(?:impl|trait)\b")
+
+_TRAIT_DEF_RE = re.compile(r"trait\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
+
+
+
+def _is_unsolved_stub_body(masked_body: str, raw_body: str) -> bool:
+    """Return True if a function/method body contains `todo!`, `unimplemented!`,
+    an unimplemented-stub `panic!` (e.g. in `const fn`), or an explicit broken-stub comment."""
+    if _TODO_MACRO_RE.search(masked_body):
+        return True
+    closing_for = {"(": ")", "[": "]", "{": "}"}
+    for pm in _PANIC_MACRO_RE.finditer(masked_body):
+        open_ch = pm.group(1)
+        close_ch = closing_for[open_ch]
+        depth = 0
+        pos = pm.end() - 1
+        end_pos = len(masked_body)
+        while pos < len(masked_body):
+            ch = masked_body[pos]
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    end_pos = pos + 1
+                    break
+            pos += 1
+        if _PANIC_STUB_PHRASE_RE.search(raw_body[pm.start() : end_pos]):
+            return True
+    for cm in _BROKEN_STUB_MARKER_RE.finditer(raw_body):
+        if _BROKEN_STUB_PHRASE_RE.search(cm.group(0)):
+            return True
+    return False
+
+
+
+def _find_sig_body_brace(masked: str, start: int) -> Tuple[int, int]:
+    """Scan a Rust function/impl/trait header starting at `start` for its `{` or `;`.
+
+    Tracks `paren_depth`, `bracket_depth`, and `angle_depth` (ignoring `>` in `->` and `=>`,
+    clamping all depths at 0) so `[T; N]` / `[u8; 32]` array types never terminate early on `;`.
+    Returns `(brace_pos, end_pos)` where `brace_pos` is `-1` if terminated by `;` or EOF.
+    """
+    n = len(masked)
+    j = start
+    paren_depth = 0
+    bracket_depth = 0
+    angle_depth = 0
+    while j < n:
+        ch = masked[j]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "<":
+            angle_depth += 1
+        elif ch == ">":
+            if j == 0 or masked[j - 1] not in ("-", "="):
+                angle_depth = max(0, angle_depth - 1)
+        elif paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
+            if ch == "{":
+                return j, j
+            if ch == ";":
+                return -1, j
+        j += 1
+    return -1, j
+
+
+
+def collect_exercise_todo_free_fns(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, str]:
+    """Collect top-level free `pub fn` stubs from `exercise_src_dir/*.rs`.
+
+    Matches functions whose body contains `todo!(` or an explicit broken-stub comment marker.
+    Ignores methods inside `impl`, `trait`, or nested `mod` blocks (brace depth > 0)
+    as well as helper functions that are already implemented.
+    Returns a mapping of `{fn_name: source_path_str}`.
+    """
+    stubs: Dict[str, str] = {}
+    if not exercise_src_dir.is_dir():
+        return stubs
+
+    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = (
+            rs_file.relative_to(repo_root).as_posix()
+            if repo_root is not None
+            else rs_file.as_posix()
+        )
+        raw_text = snapshot_read_text(rs_file)
+        masked = _mask_rust_strings_and_comments(raw_text)
+        n = len(masked)
+        depth = 0
+        i = 0
+        while i < n:
+            ch = masked[i]
+            if depth == 0 and ch == "p" and (i == 0 or not _is_ident_char(masked[i - 1])):
+                m = _TOP_LEVEL_PUB_FN_RE.match(masked, i)
+                if m is not None:
+                    fn_name = m.group(1)
+                    brace_pos, sig_end = _find_sig_body_brace(masked, m.end())
+                    if brace_pos == -1:
+                        i = sig_end + 1
+                        continue
+                    b_depth = 0
+                    k = brace_pos
+                    while k < n:
+                        if masked[k] == "{":
+                            b_depth += 1
+                        elif masked[k] == "}":
+                            b_depth -= 1
+                            if b_depth == 0:
+                                break
+                        k += 1
+                    masked_body = masked[brace_pos : k + 1]
+                    raw_body = raw_text[brace_pos : k + 1]
+                    if _is_unsolved_stub_body(masked_body, raw_body):
+                        stubs[fn_name] = rel
+                    i = k + 1
+                    continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth = max(0, depth - 1)
+            i += 1
+    return stubs
+
+
+
+def extract_free_fn_definitions(code: str) -> Set[str]:
+    """Extract free `fn <name>` definitions from Rust code, ignoring `impl`/`trait` methods."""
+    masked = _mask_rust_strings_and_comments(code)
+    n = len(masked)
+    found: Set[str] = set()
+    block_stack: List[str] = []
+    pending_impl_or_trait = False
+    in_fn_signature = False
+    paren_depth = 0
+    bracket_depth = 0
+    angle_depth = 0
+    i = 0
+    while i < n:
+        ch = masked[i]
+        at_zero_delims = paren_depth == 0 and bracket_depth == 0 and angle_depth == 0
+        if (
+            not in_fn_signature
+            and at_zero_delims
+            and ch in ("i", "t")
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+        ):
+            m_it = _IMPL_OR_TRAIT_RE.match(masked, i)
+            if m_it is not None:
+                pending_impl_or_trait = True
+                i = m_it.end()
+                continue
+        if ch == "f" and (i == 0 or not _is_ident_char(masked[i - 1])):
+            m_fn = _FN_DEF_RE.match(masked, i)
+            if m_fn is not None:
+                in_impl_or_trait = bool(block_stack) and block_stack[-1] == "impl_or_trait"
+                if not in_impl_or_trait and at_zero_delims:
+                    found.add(m_fn.group(1))
+                in_fn_signature = True
+                pending_impl_or_trait = False
+                angle_depth = 0
+                i = m_fn.end()
+                continue
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "<" and (in_fn_signature or pending_impl_or_trait):
+            angle_depth += 1
+        elif ch == ">" and (in_fn_signature or pending_impl_or_trait):
+            if i == 0 or masked[i - 1] not in ("-", "="):
+                angle_depth = max(0, angle_depth - 1)
+        elif ch == "{":
+            if at_zero_delims:
+                block_stack.append("impl_or_trait" if pending_impl_or_trait else "other")
+                pending_impl_or_trait = False
+                in_fn_signature = False
+                angle_depth = 0
+        elif ch == "}":
+            if at_zero_delims:
+                if block_stack:
+                    block_stack.pop()
+                pending_impl_or_trait = False
+                in_fn_signature = False
+                angle_depth = 0
+        elif ch == ";":
+            if at_zero_delims:
+                pending_impl_or_trait = False
+                in_fn_signature = False
+                angle_depth = 0
+        i += 1
+    return found
+
+
+
+def discover_anti_spoiler_level_mappings(
+    repo_root: pathlib.Path,
+    errors: Optional[List[str]] = None,
+) -> List[Tuple[str, str]]:
+    """Deterministically pair every `level-NN-*` directory with `exercises/ex-NN-*/src`.
+
+    Reports an error (when `errors` is provided) if duplicate level numbers exist,
+    if a `level-NN-*` directory has no matching `exercises/ex-NN-*` crate, if an
+    `exercises/ex-NN-*` crate has no matching `level-NN-*` directory, or if a paired
+    exercise crate lacks a `src/` directory.
+    """
+    level_dirs: Dict[str, List[pathlib.Path]] = {}
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir():
+            continue
+        m = ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name)
+        if m is not None:
+            level_dirs.setdefault(m.group(1), []).append(entry)
+
+    exercise_dirs: Dict[str, List[pathlib.Path]] = {}
+    exercises_root = repo_root / "exercises"
+    if exercises_root.is_dir():
+        for entry in sorted(exercises_root.iterdir()):
+            if not entry.is_dir():
+                continue
+            m = ANTI_SPOILER_EXERCISE_DIR_RE.match(entry.name)
+            if m is not None:
+                exercise_dirs.setdefault(m.group(1), []).append(entry)
+
+    all_nums = sorted(set(level_dirs.keys()) | set(exercise_dirs.keys()))
+    mappings: List[Tuple[str, str]] = []
+    for num in all_nums:
+        lvl_list = level_dirs.get(num, [])
+        ex_list = exercise_dirs.get(num, [])
+        if len(lvl_list) > 1:
+            if errors is not None:
+                names = ", ".join(p.name for p in lvl_list)
+                errors.append(
+                    f"anti-spoiler lint: duplicate level-{num}-* directories found: {names}"
+                )
+            continue
+        if len(ex_list) > 1:
+            if errors is not None:
+                names = ", ".join(f"exercises/{p.name}" for p in ex_list)
+                errors.append(
+                    f"anti-spoiler lint: duplicate exercises/ex-{num}-* directories found: {names}"
+                )
+            continue
+        if lvl_list and not ex_list:
+            if errors is not None:
+                errors.append(
+                    f"{lvl_list[0].name}: anti-spoiler lint: level directory has no matching "
+                    f"exercises/ex-{num}-* crate"
+                )
+            continue
+        if ex_list and not lvl_list:
+            if errors is not None:
+                errors.append(
+                    f"exercises/{ex_list[0].name}: anti-spoiler lint: exercise crate has no matching "
+                    f"level-{num}-* directory"
+                )
+            continue
+        lvl_dir = lvl_list[0]
+        ex_dir = ex_list[0]
+        ex_src = ex_dir / "src"
+        if not ex_src.is_dir():
+            if errors is not None:
+                errors.append(
+                    f"exercises/{ex_dir.name}: anti-spoiler lint: paired exercise crate is missing "
+                    "its src/ directory"
+                )
+            continue
+        mappings.append((lvl_dir.name, f"exercises/{ex_dir.name}/src"))
+    return mappings
+
+
+
+def _is_impl_item_start(masked: str, pos: int) -> bool:
+    """Return True if `impl` at `pos` starts an `impl` item rather than an `impl Trait` type."""
+    j = pos - 1
+    while j >= 0 and masked[j].isspace():
+        j -= 1
+    if j < 0:
+        return True
+    prev_ch = masked[j]
+    if prev_ch in (";", "{", "}", "]"):
+        return True
+    if _is_ident_char(prev_ch):
+        k = j
+        while k >= 0 and _is_ident_char(masked[k]):
+            k -= 1
+        prev_word = masked[k + 1 : j + 1]
+        if prev_word in ("unsafe", "default"):
+            return True
+    return False
+
+
+
+def _split_impl_header_trait_and_target(header: str) -> Tuple[Optional[str], Optional[str]]:
+    """Strip leading `<...>` generics and trailing `where ...` from an `impl` header,
+    ignoring `>` in `->` and `=>`, and return `(trait_part, target_part)`.
+
+    For inherent impls (`impl<...> Type`), returns `(None, target_part)`.
+    For trait impls (`impl<...> Trait for Type`), returns `(trait_part, target_part)`.
+    """
+    s = header.strip()
+    if not s:
+        return None, None
+    if s.startswith("<"):
+        angle_depth = 0
+        paren_depth = 0
+        bracket_depth = 0
+        idx = 0
+        while idx < len(s):
+            ch = s[idx]
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+            elif ch == "<":
+                angle_depth += 1
+            elif ch == ">":
+                if idx == 0 or s[idx - 1] not in ("-", "="):
+                    angle_depth = max(0, angle_depth - 1)
+                    if angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+                        s = s[idx + 1 :].strip()
+                        break
+            idx += 1
+    s = re.split(r"\bwhere\b", s, maxsplit=1)[0].strip()
+    if not s:
+        return None, None
+    angle_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    for_pos = -1
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "<":
+            angle_depth += 1
+        elif ch == ">":
+            if i == 0 or s[i - 1] not in ("-", "="):
+                angle_depth = max(0, angle_depth - 1)
+        elif (
+            angle_depth == 0
+            and paren_depth == 0
+            and bracket_depth == 0
+            and s[i : i + 3] == "for"
+        ):
+            before_ok = i == 0 or not _is_ident_char(s[i - 1])
+            after_ok = i + 3 == len(s) or not _is_ident_char(s[i + 3])
+            if before_ok and after_ok:
+                for_pos = i
+                break
+        i += 1
+    if for_pos != -1:
+        return s[:for_pos].strip(), s[for_pos + 3 :].strip()
+    return None, s
+
+
+
+def _parse_impl_target_type(header: str) -> Optional[str]:
+    """Extract the target type identifier from an `impl` header (inherent or trait impl)."""
+    _trait_part, target_part = _split_impl_header_trait_and_target(header)
+    if not target_part:
+        return None
+    base = target_part.split("<", 1)[0].strip()
+    idents = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", base)
+    return idents[-1] if idents else None
+
+
+
+def _parse_impl_trait_name(header: str) -> Optional[str]:
+    """Extract the trait identifier from a trait `impl Trait for Type` header (None for inherent impls)."""
+    trait_part, _target_part = _split_impl_header_trait_and_target(header)
+    if not trait_part:
+        return None
+    base = trait_part.split("<", 1)[0].strip()
+    idents = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", base)
+    return idents[-1] if idents else None
+
+
+
+def _scan_block_methods(
+    masked_body: str,
+    raw_body: str,
+    owner_name: str,
+    *,
+    require_unsolved_stub: bool,
+) -> Set[Tuple[str, str]]:
+    """Scan the interior of an `impl` or `trait` block for `(owner_name, fn_name)` methods."""
+    found: Set[Tuple[str, str]] = set()
+    bn = len(masked_body)
+    bi = 0
+    bd = 0
+    while bi < bn:
+        bch = masked_body[bi]
+        if bd == 0 and bch == "f" and (bi == 0 or not _is_ident_char(masked_body[bi - 1])):
+            mf = _FN_DEF_RE.match(masked_body, bi)
+            if mf is not None:
+                fn_name = mf.group(1)
+                fbrace, fsig_end = _find_sig_body_brace(masked_body, mf.end())
+                if fbrace != -1:
+                    fd = 0
+                    fk = fbrace
+                    while fk < bn:
+                        if masked_body[fk] == "{":
+                            fd += 1
+                        elif masked_body[fk] == "}":
+                            fd -= 1
+                            if fd == 0:
+                                break
+                        fk += 1
+                    f_masked_body = masked_body[fbrace : fk + 1]
+                    f_raw_body = raw_body[fbrace : fk + 1]
+                    if not require_unsolved_stub or _is_unsolved_stub_body(f_masked_body, f_raw_body):
+                        found.add((owner_name, fn_name))
+                    bi = fk + 1
+                    continue
+                bi = fsig_end + 1
+                continue
+        if bch == "{":
+            bd += 1
+        elif bch == "}":
+            bd = max(0, bd - 1)
+        bi += 1
+    return found
+
+
+
+def _scan_impl_methods_in_masked(
+    masked: str,
+    *,
+    top_level_only: bool,
+    require_todo: bool,
+    raw_code: Optional[str] = None,
+) -> Set[Tuple[str, str]]:
+    """Scan masked Rust code for `(Type, method)` definitions inside `impl` blocks."""
+    raw = raw_code if raw_code is not None else masked
+    n = len(masked)
+    found: Set[Tuple[str, str]] = set()
+    depth = 0
+    i = 0
+    while i < n:
+        ch = masked[i]
+        if (
+            (not top_level_only or depth == 0)
+            and ch == "i"
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+            and masked[i : i + 4] == "impl"
+            and (i + 4 == n or not _is_ident_char(masked[i + 4]))
+            and _is_impl_item_start(masked, i)
+        ):
+            j, _ = _find_sig_body_brace(masked, i + 4)
+            if j != -1:
+                target_type = _parse_impl_target_type(masked[i + 4 : j])
+                b_depth = 0
+                k = j
+                while k < n:
+                    if masked[k] == "{":
+                        b_depth += 1
+                    elif masked[k] == "}":
+                        b_depth -= 1
+                        if b_depth == 0:
+                            break
+                    k += 1
+                if target_type is not None:
+                    found.update(
+                        _scan_block_methods(
+                            masked[j + 1 : k],
+                            raw[j + 1 : k],
+                            target_type,
+                            require_unsolved_stub=require_todo,
+                        )
+                    )
+                i = k + 1
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        i += 1
+    return found
+
+
+
+def _scan_trait_methods_in_masked(
+    masked: str,
+    *,
+    top_level_only: bool,
+    require_unsolved_stub: bool,
+    include_trait_impls: bool,
+    raw_code: Optional[str] = None,
+) -> Set[Tuple[str, str]]:
+    """Scan masked Rust code for `(TraitName, method)` definitions in `trait` blocks
+    (and optionally `impl TraitName for Type` blocks).
+    """
+    raw = raw_code if raw_code is not None else masked
+    n = len(masked)
+    found: Set[Tuple[str, str]] = set()
+    depth = 0
+    i = 0
+    while i < n:
+        ch = masked[i]
+        if (
+            (not top_level_only or depth == 0)
+            and ch == "t"
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+        ):
+            mt = _TRAIT_DEF_RE.match(masked, i)
+            if mt is not None:
+                trait_name = mt.group(1)
+                j, _ = _find_sig_body_brace(masked, mt.end())
+                if j != -1:
+                    b_depth = 0
+                    k = j
+                    while k < n:
+                        if masked[k] == "{":
+                            b_depth += 1
+                        elif masked[k] == "}":
+                            b_depth -= 1
+                            if b_depth == 0:
+                                break
+                        k += 1
+                    found.update(
+                        _scan_block_methods(
+                            masked[j + 1 : k],
+                            raw[j + 1 : k],
+                            trait_name,
+                            require_unsolved_stub=require_unsolved_stub,
+                        )
+                    )
+                    i = k + 1
+                    continue
+        if (
+            include_trait_impls
+            and (not top_level_only or depth == 0)
+            and ch == "i"
+            and (i == 0 or not _is_ident_char(masked[i - 1]))
+            and masked[i : i + 4] == "impl"
+            and (i + 4 == n or not _is_ident_char(masked[i + 4]))
+            and _is_impl_item_start(masked, i)
+        ):
+            j, _ = _find_sig_body_brace(masked, i + 4)
+            if j != -1:
+                trait_name = _parse_impl_trait_name(masked[i + 4 : j])
+                b_depth = 0
+                k = j
+                while k < n:
+                    if masked[k] == "{":
+                        b_depth += 1
+                    elif masked[k] == "}":
+                        b_depth -= 1
+                        if b_depth == 0:
+                            break
+                    k += 1
+                if trait_name is not None:
+                    found.update(
+                        _scan_block_methods(
+                            masked[j + 1 : k],
+                            raw[j + 1 : k],
+                            trait_name,
+                            require_unsolved_stub=require_unsolved_stub,
+                        )
+                    )
+                i = k + 1
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        i += 1
+    return found
+
+
+
+def collect_exercise_todo_impl_methods(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[Tuple[str, str], str]:
+    """Collect top-level `impl` method stubs containing `todo!(` or a broken-stub marker from `exercise_src_dir/*.rs`.
+
+    Covers both inherent `impl Type` and trait `impl Trait for Type` blocks at brace depth 0.
+    Returns a mapping of `{(TypeName, method_name): source_path_str}`.
+    """
+    stubs: Dict[Tuple[str, str], str] = {}
+    if not exercise_src_dir.is_dir():
+        return stubs
+
+    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = (
+            rs_file.relative_to(repo_root).as_posix()
+            if repo_root is not None
+            else rs_file.as_posix()
+        )
+        raw_text = snapshot_read_text(rs_file)
+        masked = _mask_rust_strings_and_comments(raw_text)
+        for pair in sorted(
+            _scan_impl_methods_in_masked(
+                masked, top_level_only=True, require_todo=True, raw_code=raw_text
+            )
+        ):
+            stubs[pair] = rel
+    return stubs
+
+
+
+def extract_impl_method_definitions(code: str) -> Set[Tuple[str, str]]:
+    """Extract `(TypeName, method_name)` definitions from `impl` blocks in Rust code."""
+    masked = _mask_rust_strings_and_comments(code)
+    return _scan_impl_methods_in_masked(masked, top_level_only=False, require_todo=False)
+
+
+
+def collect_exercise_todo_trait_methods(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[Tuple[str, str], str]:
+    """Collect top-level `trait` default method stubs containing `todo!(` or a broken-stub marker."""
+    stubs: Dict[Tuple[str, str], str] = {}
+    if not exercise_src_dir.is_dir():
+        return stubs
+
+    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = (
+            rs_file.relative_to(repo_root).as_posix()
+            if repo_root is not None
+            else rs_file.as_posix()
+        )
+        raw_text = snapshot_read_text(rs_file)
+        masked = _mask_rust_strings_and_comments(raw_text)
+        for pair in sorted(
+            _scan_trait_methods_in_masked(
+                masked,
+                top_level_only=True,
+                require_unsolved_stub=True,
+                include_trait_impls=False,
+                raw_code=raw_text,
+            )
+        ):
+            stubs[pair] = rel
+    return stubs
+
+
+
+def extract_trait_method_definitions(code: str) -> Set[Tuple[str, str]]:
+    """Extract `(TraitName, method_name)` definitions from `trait` blocks and `impl Trait for Type` blocks."""
+    masked = _mask_rust_strings_and_comments(code)
+    return _scan_trait_methods_in_masked(
+        masked,
+        top_level_only=False,
+        require_unsolved_stub=False,
+        include_trait_impls=True,
+    )
+
+
+
+def verify_lesson_exercise_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
+) -> None:
+    """Fail if any positive fenced `rust` block in level lessons defines an unsolved
+    exercise stub (a top-level free `pub fn`, a type-qualified `impl` method, or a
+    trait-qualified `trait` method containing `todo!(` or an explicit broken-stub marker)
+    from that level's exercise crate.
+
+    Auto-discovers all `level-NN-*` <-> `exercises/ex-NN-*/src` pairs when
+    `level_mappings` is None, reporting any unpaired level or exercise crate.
+    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and unrelated types/traits.
+    """
+    if level_mappings is None:
+        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
+            repo_root, errors
+        )
+    else:
+        resolved_mappings = level_mappings
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
+        level_dir = repo_root / level_dir_rel
+        exercise_src_dir = repo_root / exercise_src_rel
+        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
+            continue
+        todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
+        todo_impl_stubs = collect_exercise_todo_impl_methods(exercise_src_dir, repo_root=repo_root)
+        todo_trait_stubs = collect_exercise_todo_trait_methods(exercise_src_dir, repo_root=repo_root)
+        if not todo_free_stubs and not todo_impl_stubs and not todo_trait_stubs:
+            continue
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = snapshot_read_text(md_file)
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if expectation in ("compile_fail", "runtime_fail"):
+                    continue
+                if todo_free_stubs:
+                    defined_fns = extract_free_fn_definitions(block.body)
+                    for fn_name in sorted(defined_fns & todo_free_stubs.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
+                            f"defines unsolved exercise stub 'fn {fn_name}' from "
+                            f"{todo_free_stubs[fn_name]}"
+                        )
+                if todo_impl_stubs:
+                    defined_impls = extract_impl_method_definitions(block.body)
+                    for type_name, method_name in sorted(defined_impls & todo_impl_stubs.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
+                            f"defines unsolved exercise impl stub 'impl {type_name}::{method_name}' "
+                            f"from {todo_impl_stubs[(type_name, method_name)]}"
+                        )
+                if todo_trait_stubs:
+                    defined_traits = extract_trait_method_definitions(block.body)
+                    for trait_name, method_name in sorted(defined_traits & todo_trait_stubs.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
+                            f"defines unsolved exercise trait stub 'trait {trait_name}::{method_name}' "
+                            f"from {todo_trait_stubs[(trait_name, method_name)]}"
+                        )
+
+
+
+_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحدي\b")
+
+_CHALLENGE_NEXT_SECTION_RE = re.compile(r"^(?:##\s+|---\s*$)")
+
+_CHALLENGE_DETAILS_OPEN_RE = re.compile(r"<details\b", re.I)
+
+_CHALLENGE_BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+
+_CHALLENGE_FN_PREFIX_RE = re.compile(
+    r"^(?:#\[[^\]]+\]\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?"
+    r"(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?"
+    r'(?:extern\s+"[^"]*"\s+)?'
+    r"fn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+
+_CHALLENGE_QUALIFIED_PREFIX_RE = re.compile(
+    r"^([A-Z][A-Za-z0-9_]*)(?:<[^>]*>)?::([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+
+_CHALLENGE_BARE_PREFIX_RE = re.compile(
+    r"^([a-z_][a-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+
+_CHALLENGE_SELF_PARAM_RE = re.compile(
+    r"^\s*(?:&\s*(?:'[a-z_][a-z0-9_]*\s+)?(?:mut\s+)?|mut\s+)?self\b"
+)
+
+_CHALLENGE_TYPED_PARAM_RE = re.compile(r"\b[a-z_][a-z0-9_]*\s*:\s*[^,\s]")
+
+_CHALLENGE_IMPL_HEADER_RE = re.compile(
+    r"^impl(?:\s*<[^>]*>)?\s+(?:([A-Z][A-Za-z0-9_]*)(?:<[^>]*>)?\s+for\s+)?([A-Z][A-Za-z0-9_]*)"
+)
+
+_CHALLENGE_TRAIT_INLINE_RE = re.compile(
+    r"^trait\s+([A-Z][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\{(.*)\}\s*$"
+)
+
+_CHALLENGE_TYPE_IDENT_RE = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b"
+    r"|^([A-Z][A-Za-z0-9_]*)(?:<[^>]*>)?(?:\s*[\{\(].*)?$"
+)
+
+_CHALLENGE_TRAIT_CTX_BEFORE_RE = re.compile(r"(?:سمة|لسمة|السمة|trait)\s*$", re.I)
+
+_CHALLENGE_TYPE_CTX_BEFORE_RE = re.compile(
+    r"(?:هيكلًا|هيكل|تعدادًا|تعداد|نوعًا|نوع|كتلة|إلى|على|فوق|لـ|لنوع|للهيكل|struct|enum|type|for)\s*$",
+    re.I,
+)
+
+_CHALLENGE_TYPE_CTX_AFTER_RE = re.compile(r"^(?:يملك|تملك|يحوي|تحوي)\b")
+
+_CHALLENGE_CREATE_FN_BEFORE_RE = re.compile(
+    r"(?:اكتب|عرّف|أضف|نفّذ|طبّق|write|define|implement|add)\s+"
+    r"(?:(?:دالة|function)(?:\s+(?:آمنة|مساعدة|عامة|مستقلة))*\s*)?$",
+    re.I,
+)
+
+_CHALLENGE_BARE_IDENT_CREATE_RE = re.compile(
+    r"(?:اكتب|عرّف|نفّذ|write|define|implement)\s+(?:دالة|function)\s*$",
+    re.I,
+)
+
+_CHALLENGE_HELPER_BEFORE_RE = re.compile(
+    r"(?:باستخدام|عبر|مثل|من|using|via)\s+(?:دالة\s+)?$",
+    re.I,
+)
+
+
+
+def _split_balanced_parens(span: str, open_idx: int) -> Optional[Tuple[str, str]]:
+    """Given `span[open_idx] == '('`, return `(inside_parens, after_close_paren)`."""
+    depth = 0
+    for idx in range(open_idx, len(span)):
+        ch = span[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return span[open_idx + 1 : idx], span[idx + 1 :].strip()
+    return None
+
+
+
+def extract_lesson_challenge_prompt(text: str) -> Tuple[Optional[int], str]:
+    """Locate `## تحدي` outside fenced code blocks and return `(line_no, prompt_before_details)`."""
+    lines = text.splitlines(keepends=True)
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    challenge_line: Optional[int] = None
+    prompt_lines: List[str] = []
+
+    for idx, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                if challenge_line is not None:
+                    prompt_lines.append(line)
+                continue
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+            if challenge_line is not None:
+                prompt_lines.append(line)
+            continue
+
+        if challenge_line is None:
+            if _CHALLENGE_HEADING_RE.match(line):
+                challenge_line = idx
+        else:
+            if _CHALLENGE_DETAILS_OPEN_RE.search(line) or _CHALLENGE_NEXT_SECTION_RE.match(line):
+                break
+            prompt_lines.append(line)
+
+    if challenge_line is None:
+        return None, ""
+    return challenge_line, "".join(prompt_lines)
+
+
+
+def extract_challenge_requested_symbols(
+    prompt: str,
+) -> Tuple[Set[str], Set[Tuple[str, str]], Set[Tuple[str, str]]]:
+    """Parse a `## تحدي` prompt (before `<details>`) for requested free functions,
+    `(TypeName, method_name)` impl methods, and `(TraitName, method_name)` trait methods."""
+    free_fns: Set[str] = set()
+    impl_methods: Set[Tuple[str, str]] = set()
+    trait_methods: Set[Tuple[str, str]] = set()
+    current_ctx: Optional[Tuple[str, ...]] = None
+
+    def _record_signature(name: str, params: str, rest: str) -> None:
+        if name == "main":
+            return
+        has_self = bool(_CHALLENGE_SELF_PARAM_RE.match(params))
+        has_self_ret = bool(re.search(r"\bSelf\b", rest))
+        if has_self or (has_self_ret and current_ctx is not None):
+            if current_ctx is not None:
+                if current_ctx[0] == "trait":
+                    trait_methods.add((current_ctx[1], name))
+                elif current_ctx[0] == "type":
+                    impl_methods.add((current_ctx[1], name))
+                elif current_ctx[0] == "impl_trait":
+                    trait_methods.add((current_ctx[1], name))
+                    impl_methods.add((current_ctx[2], name))
+        else:
+            free_fns.add(name)
+
+    for m in _CHALLENGE_BACKTICK_RE.finditer(prompt):
+        span = m.group(1).strip()
+        before = prompt[max(0, m.start() - 60) : m.start()].rstrip()
+        after = prompt[m.end() : min(len(prompt), m.end() + 30)].lstrip()
+
+        m_trait = _CHALLENGE_TRAIT_INLINE_RE.match(span)
+        if m_trait is not None:
+            trait_name = m_trait.group(1)
+            current_ctx = ("trait", trait_name)
+            for m_fn in re.finditer(r"\bfn\s+([a-z_][a-z0-9_]*)\b", m_trait.group(2)):
+                if m_fn.group(1) != "main":
+                    trait_methods.add((trait_name, m_fn.group(1)))
+            continue
+
+        m_impl = _CHALLENGE_IMPL_HEADER_RE.match(span)
+        if m_impl is not None:
+            if m_impl.group(1):
+                current_ctx = ("impl_trait", m_impl.group(1), m_impl.group(2))
+            else:
+                current_ctx = ("type", m_impl.group(2))
+            continue
+
+        m_type = _CHALLENGE_TYPE_IDENT_RE.match(span)
+        if m_type is not None and "::" not in span and "(" not in span.split("{", 1)[0]:
+            type_name = m_type.group(1) or m_type.group(2)
+            if _CHALLENGE_TRAIT_CTX_BEFORE_RE.search(before):
+                current_ctx = ("trait", type_name)
+                continue
+            if _CHALLENGE_TYPE_CTX_BEFORE_RE.search(before) or _CHALLENGE_TYPE_CTX_AFTER_RE.match(after):
+                current_ctx = ("type", type_name)
+                continue
+
+        m_fn = _CHALLENGE_FN_PREFIX_RE.match(span)
+        if m_fn is not None:
+            split = _split_balanced_parens(span, m_fn.end() - 1)
+            if split is not None:
+                _record_signature(m_fn.group(1), split[0], split[1])
+            continue
+
+        m_qual = _CHALLENGE_QUALIFIED_PREFIX_RE.match(span)
+        if m_qual is not None and not _CHALLENGE_HELPER_BEFORE_RE.search(before):
+            split = _split_balanced_parens(span, m_qual.end() - 1)
+            if split is not None:
+                params, rest = split
+                is_sig = (
+                    bool(_CHALLENGE_SELF_PARAM_RE.match(params))
+                    or bool(_CHALLENGE_TYPED_PARAM_RE.search(params))
+                    or ("->" in rest)
+                )
+                if is_sig and m_qual.group(2) != "main":
+                    impl_methods.add((m_qual.group(1), m_qual.group(2)))
+            continue
+
+        m_bare = _CHALLENGE_BARE_PREFIX_RE.match(span)
+        if m_bare is not None and not _CHALLENGE_HELPER_BEFORE_RE.search(before):
+            split = _split_balanced_parens(span, m_bare.end() - 1)
+            if split is not None:
+                params, rest = split
+                has_self = bool(_CHALLENGE_SELF_PARAM_RE.match(params))
+                has_typed = bool(_CHALLENGE_TYPED_PARAM_RE.search(params))
+                has_arrow = "->" in rest
+                is_empty_created = params.strip() == "" and bool(
+                    _CHALLENGE_CREATE_FN_BEFORE_RE.search(before)
+                )
+                if has_self or has_typed or has_arrow or is_empty_created:
+                    _record_signature(m_bare.group(1), params, rest)
+            continue
+
+        if re.match(r"^[a-z_][a-z0-9_]*$", span) and span != "main":
+            if _CHALLENGE_BARE_IDENT_CREATE_RE.search(before):
+                free_fns.add(span)
+
+    return free_fns, impl_methods, trait_methods
+
+
+
+def verify_lesson_challenge_self_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if any earlier positive fenced `rust` block (before `## تحدي`) in a lesson
+    already defines a free function, `impl` method, or `trait` method requested by that
+    lesson's own `## تحدي` prompt.
+
+    Scans all lesson files (`level-NN-*/*.md`, excluding `README.md`) across all 12 levels.
+    Exempts near-miss blocks (`compile_fail` / `runtime_fail`) and blocks inside or after
+    the `## تحدي` section (such as its `<details>` hidden solution).
+    """
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+            continue
+        for md_file in sorted(entry.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = snapshot_read_text(md_file)
+            challenge_line_no, prompt = extract_lesson_challenge_prompt(text)
+            if challenge_line_no is None or not prompt.strip():
+                continue
+            req_free_fns, req_impl_methods, req_trait_methods = (
+                extract_challenge_requested_symbols(prompt)
+            )
+            if not req_free_fns and not req_impl_methods and not req_trait_methods:
+                continue
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                if block.line_no >= challenge_line_no:
+                    continue
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if expectation in ("compile_fail", "runtime_fail"):
+                    continue
+                if req_free_fns:
+                    defined_fns = extract_free_fn_definitions(block.body)
+                    for fn_name in sorted(defined_fns & req_free_fns):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                            f"block before '## تحدي' defines requested free function 'fn {fn_name}'"
+                        )
+                if req_impl_methods:
+                    defined_impls = extract_impl_method_definitions(block.body)
+                    for type_name, method_name in sorted(defined_impls & req_impl_methods):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                            f"block before '## تحدي' defines requested impl method "
+                            f"'impl {type_name}::{method_name}'"
+                        )
+                if req_trait_methods:
+                    defined_traits = extract_trait_method_definitions(block.body)
+                    for trait_name, method_name in sorted(defined_traits & req_trait_methods):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: challenge self-spoiler lint: positive Rust "
+                            f"block before '## تحدي' defines requested trait method "
+                            f"'trait {trait_name}::{method_name}'"
+                        )
+
+
+
+_TRAIT_DEF_RE = re.compile(r"\btrait\s+([A-Z][A-Za-z0-9_]*)\b")
+
+_CROSS_LEVEL_DRILL_IGNORED_TRAITS: frozenset[str] = frozenset({"Sealed"})
+
+_CROSS_LEVEL_DRILL_IGNORED_FNS: frozenset[str] = frozenset({"main"})
+
+_DRILL_TOP_LEVEL_TYPE_RE = re.compile(
+    r"\b(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+_UNIFIED_DRILL_IGNORED_SYMBOLS: frozenset[str] = frozenset(
+    {
+        "main",
+        "new",
+        "get",
+        "default",
+        "from",
+        "into",
+        "fmt",
+        "drop",
+        "clone",
+        "len",
+        "byte_len",
+        "Sealed",
+        "Unverified",
+        "run",
+        "assert_send",
+    }
+)
+
+
+
+def _extract_top_level_rust_symbols(code: str) -> Set[str]:
+    """Extract top-level free `fn`, `struct`, `enum`, and `trait` names from Rust code.
+
+    Ignores methods inside `impl`/`trait` blocks and comments/string literals.
+    """
+    masked = _scan_rust2024_source(code).masked_code
+    free_fns = extract_free_fn_definitions(code)
+    type_or_trait = {m.group(1) for m in _DRILL_TOP_LEVEL_TYPE_RE.finditer(masked)}
+    return (free_fns | type_or_trait) - _UNIFIED_DRILL_IGNORED_SYMBOLS
+
+
+
+def _collect_unified_drill_symbols(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Dict[str, str]:
+    """Collect `{symbol: rel_drill_path}` for top-level items in `drills/*.rs` and `src/*drill*.rs`."""
+    symbols: Dict[str, str] = {}
+    drill_files: List[pathlib.Path] = []
+    drills_dir = crate_dir / "drills"
+    if drills_dir.is_dir():
+        drill_files.extend(sorted(p for p in drills_dir.glob("*.rs") if p.is_file()))
+    src_dir = crate_dir / "src"
+    if src_dir.is_dir():
+        drill_files.extend(
+            sorted(
+                p
+                for p in snapshot_iter_rs_files(src_dir)
+                if p.is_file() and "drill" in p.stem.lower()
+            )
+        )
+    for drill_file in drill_files:
+        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        drill_text = snapshot_read_text(drill_file)
+        for sym in sorted(_extract_top_level_rust_symbols(drill_text)):
+            symbols.setdefault(sym, rel_drill)
+    return symbols
+
+
+
+def verify_cross_level_drill_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
+) -> None:
+    """Unified 12-level drill anti-spoiler gate.
+
+    Dynamically extracts top-level drill symbols (`fn`, `struct`, `enum`, `trait`) from
+    every level's `exercises/ex-*/drills/*.rs` (and any `exercises/ex-*/src/*drill*.rs`
+    modules) and fails if any compilable (non-`compile_fail`/non-`runtime_fail`) Rust
+    block in that level's lessons defines a colliding drill symbol.
+    """
+    if level_mappings is None:
+        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
+            repo_root, []
+        )
+    else:
+        resolved_mappings = level_mappings
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
+        level_dir = repo_root / level_dir_rel
+        crate_dir = (repo_root / exercise_src_rel).parent
+        if not level_dir.is_dir() or not crate_dir.is_dir():
+            continue
+
+        drill_symbols = _collect_unified_drill_symbols(crate_dir, repo_root)
+        if not drill_symbols:
+            continue
+
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = snapshot_read_text(md_file)
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if expectation in ("compile_fail", "runtime_fail"):
+                    continue
+                block_symbols = _extract_top_level_rust_symbols(block.body)
+                if not block_symbols:
+                    continue
+                matched = sorted(block_symbols & drill_symbols.keys())
+                if not matched:
+                    continue
+                by_drill: Dict[str, List[str]] = {}
+                for sym in matched:
+                    by_drill.setdefault(drill_symbols[sym], []).append(sym)
+                for rel_drill, syms in sorted(by_drill.items()):
+                    syms_str = ", ".join(f"`{s}`" for s in syms)
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: cross-level drill anti-spoiler lint: "
+                        f"compilable Rust block defines drill symbol(s) {syms_str} "
+                        f"from {rel_drill}; refactor lesson example to an orthogonal domain"
+                    )
+
+
+
+_DRILL_HARNESS_DRIVER_RE = re.compile(
+    r"\b(?:add_lib_with_driver|add_lib_with_driver_contract|compile_and_run_driver)\s*\("
+)
+
+_DRILL_LEGACY_SOURCE_GUARD_RE = re.compile(
+    r"\b(?:with_source_guard|with_parsed_guard|add_with_contract)\s*\("
+)
+
+_DRILL_LEGACY_BINARY_RE = re.compile(
+    r"\b(?:add_binary_contract|add_binary|binary_drills)\s*\(|\bDrillKind\s*::\s*Binary\b"
+)
+
+# Temporary allowlist for crates pending migration off legacy binary drill harnesses.
+_DRILL_BINARY_HARNESS_ALLOWLIST = frozenset({"ex-10-nostd-mmio"})
+
+
+
+def verify_drill_harness_guard_coverage(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every `exercises/ex-*` crate with `drills/*.rs` isolates behavioral assertions
+    in an immutable crate-owned driver (`add_lib_with_driver(...)`,
+    `add_lib_with_driver_contract(...)`, or `compile_and_run_driver(...)`) and rejects
+    legacy self-hosted binary drill APIs (`add_binary_contract`, `add_binary`,
+    `binary_drills`, `DrillKind::Binary`) outside `_DRILL_BINARY_HARNESS_ALLOWLIST`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        drills_dir = crate_dir / "drills"
+        if not drills_dir.is_dir():
+            continue
+        drill_files = [p for p in drills_dir.glob("*.rs") if p.is_file()]
+        if not drill_files:
+            continue
+
+        is_allowlisted = crate_dir.name in _DRILL_BINARY_HARNESS_ALLOWLIST
+        has_driver_guard = False
+        has_legacy_source_guard = False
+        legacy_binary_hits: List[str] = []
+
+        for subdir_name in ("src", "tests"):
+            subdir = crate_dir / subdir_name
+            if not subdir.is_dir():
+                continue
+            for rs_file in snapshot_iter_rs_files(subdir):
+                if not rs_file.is_file():
+                    continue
+                masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+                if _DRILL_HARNESS_DRIVER_RE.search(masked):
+                    has_driver_guard = True
+                if _DRILL_LEGACY_SOURCE_GUARD_RE.search(masked):
+                    has_legacy_source_guard = True
+                if not is_allowlisted:
+                    match = _DRILL_LEGACY_BINARY_RE.search(masked)
+                    if match:
+                        rel_path = rs_file.relative_to(repo_root).as_posix()
+                        legacy_binary_hits.append(f"{rel_path} ({match.group(0).strip()})")
+
+        if is_allowlisted:
+            if not (has_driver_guard or has_legacy_source_guard):
+                errors.append(
+                    f"exercises/{crate_dir.name}: drill-stub-guard lint: crate has drills/*.rs "
+                    "without wiring `with_source_guard(...)`, `add_lib_with_driver(...)`, or a "
+                    "test-owned driver harness (empty `fn main() {}` or `#![no_std]` stub could silently pass)"
+                )
+            continue
+
+        if not has_driver_guard:
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-stub-guard lint: crate has drills/*.rs "
+                "without wiring a driver-isolated harness (`add_lib_with_driver(...)`, "
+                "`add_lib_with_driver_contract(...)`, or `compile_and_run_driver(...)`); "
+                "`with_source_guard(...)` alone does not prevent behavioral assertion tampering"
+            )
+
+        for hit in legacy_binary_hits:
+            errors.append(
+                f"exercises/{crate_dir.name}: drill-binary-harness lint: legacy binary drill API "
+                f"found in {hit}; migrate drills to `add_lib_with_driver_contract(...)` so "
+                "behavioral assertions live in an immutable crate-owned driver"
+            )
+
+
+
+_EXERCISE_TEST_FALLBACK_RE = re.compile(
+    r"(?:\bmod\s+standalone_fallback\b|\bstandalone_fallback\s*::|#\s*\[\s*cfg\s*\(\s*not\s*\(\s*test\s*\)\s*\)\s*\])"
+)
+
+
+
+def verify_no_exercise_test_fallback_engines(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Ban `standalone_fallback` modules and `#[cfg(not(test))]` engine branches in `exercises/ex-*/tests/`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for crate_dir in sorted(exercises_dir.iterdir()):
+        if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+            continue
+        tests_dir = crate_dir / "tests"
+        if not tests_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(tests_dir):
+            if not rs_file.is_file():
+                continue
+            masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+            m = _EXERCISE_TEST_FALLBACK_RE.search(masked)
+            if m is not None:
+                rel = rs_file.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"{rel}: exercise-test-fallback lint: forbidden `{m.group(0).strip()}` "
+                    "dual/fallback test engine branch in `exercises/ex-*/tests/`; use a single "
+                    "`ex_guard_kit::ParsedSource` verifier unconditionally"
+                )
+
+
+
+_DRILL_SUITE_FAILED_FILE_RE = re.compile(r"\[([^\[\]\s]+\.rs)\]")
+
+
+
+def verify_drill_stub_rejection(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Copy `exercises/` to a temp dir, pre-build test binaries once into a shared
+    `--target-dir`, then stub ONE `drills/*.rs` file at a time (`fn main() {}` or
+    `#![no_std]`), restore it in `try/finally`, and assert `cargo test -p <crate>
+    drills_compile_and_pass` rejects that specific stubbed drill."""
+    exercises_dir = repo_root / "exercises"
+    if not (exercises_dir / "Cargo.toml").is_file():
+        return
+
+    with tempfile.TemporaryDirectory(prefix="verify_drill_stub_rejection_") as tmp:
+        tmp_root = pathlib.Path(tmp)
+        tmp_exercises = tmp_root / "exercises"
+        shutil.copytree(
+            exercises_dir,
+            tmp_exercises,
+            ignore=shutil.ignore_patterns("target"),
+        )
+        shared_target_dir = tmp_root / "target"
+        tmp_manifest = tmp_exercises / "Cargo.toml"
+        has_lockfile = (tmp_exercises / "Cargo.lock").is_file()
+
+        crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
+        for crate_dir in sorted(tmp_exercises.iterdir()):
+            if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+                continue
+            drills_dir = crate_dir / "drills"
+            if not drills_dir.is_dir():
+                continue
+            drill_files = sorted(p for p in drills_dir.glob("*.rs") if p.is_file())
+            if not drill_files:
+                continue
+
+            pkg_name = crate_dir.name
+            crate_manifest = crate_dir / "Cargo.toml"
+            if crate_manifest.is_file():
+                m = CARGO_TOML_PACKAGE_NAME_RE.search(snapshot_read_text(crate_manifest))
+                if m:
+                    pkg_name = m.group(1)
+
+            crates_with_drills.append((crate_dir.name, pkg_name, drill_files))
+
+        if not crates_with_drills:
+            return
+
+        # Pre-build workspace test binaries once into the shared target-dir so the
+        # per-drill stub loop only executes already-compiled test binaries.
+        prebuild_cmd = ["cargo", "test"]
+        if has_lockfile:
+            prebuild_cmd.append("--locked")
+        prebuild_cmd.extend(
+            [
+                "--manifest-path",
+                str(tmp_manifest),
+                "--target-dir",
+                str(shared_target_dir),
+                "--workspace",
+                "--no-run",
+            ]
+        )
+        try:
+            subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            errors.append(
+                "exercises: drill-stub-rejection lint: pre-building workspace test binaries "
+                "with `cargo test --workspace --no-run` timed out after 600s"
+            )
+            return
+
+        for crate_dir_name, pkg_name, drill_files in crates_with_drills:
+            cmd = ["cargo", "test"]
+            if has_lockfile:
+                cmd.append("--locked")
+            cmd.extend(
+                [
+                    "--manifest-path",
+                    str(tmp_manifest),
+                    "--target-dir",
+                    str(shared_target_dir),
+                    "-p",
+                    pkg_name,
+                    "drills_compile_and_pass",
+                ]
+            )
+            for df in drill_files:
+                original = snapshot_read_text(df)
+                stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
+                try:
+                    df.write_text(stub, encoding="utf-8")
+                    try:
+                        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                    except subprocess.TimeoutExpired:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            "`cargo test drills_compile_and_pass` timed out after 300s"
+                        )
+                        continue
+
+                    if comp.returncode == 0:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            f"`drills_compile_and_pass` unexpectedly passed when `{df.name}` was "
+                            "replaced with an empty stub"
+                        )
+                        continue
+
+                    combined_out = (comp.stdout or "") + "\n" + (comp.stderr or "")
+                    reported_failed = set(_DRILL_SUITE_FAILED_FILE_RE.findall(combined_out))
+                    if reported_failed and df.name not in reported_failed:
+                        errors.append(
+                            f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "
+                            f"unguarded sibling drill `{df.name}` was not rejected when replaced "
+                            f"with an empty stub (only {sorted(reported_failed)} failed)"
+                        )
+                    elif verbose:
+                        print(
+                            f"  [OK drill-stub-rejection] exercises/{crate_dir_name}/drills/{df.name} "
+                            f"({pkg_name}): empty stub rejected as expected"
+                        )
+                finally:
+                    df.write_text(original, encoding="utf-8")
+
+
+
+_PROSE_DRIFT_PUB_TYPE_RE = re.compile(
+    r"^\s*pub\s+(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+
+_PROSE_DRIFT_BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
+
+_PROSE_DRIFT_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+_PROSE_DRIFT_LAB_MENTION_RE = re.compile(
+    r"(?:Starter\s+Lab|المختبر|بالمختبر|مختبره|التمارين|تمرين|exercises/|examples/)",
+    re.IGNORECASE,
+)
+
+_PROSE_DRIFT_NAV_LINE_RE = re.compile(r"^\*\*المصادر:\*\*")
+
+_PROSE_DRIFT_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحد[يٍ]")
+
+_PROSE_DRIFT_DETAILS_OPEN_RE = re.compile(r"<details\b", re.IGNORECASE)
+
+_PROSE_DRIFT_DETAILS_CLOSE_RE = re.compile(r"</details>", re.IGNORECASE)
+
+
+# Generic stdlib, trait, or common English/domain names that should never be
+# flagged as crate-specific starter-lab symbols in lesson prose or diagrams.
+PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS: frozenset[str] = frozenset(
+    {
+        "OutputPin",
+        "SpiDevice",
+        "Write",
+        "Error",
+        "Pool",
+        "Secret",
+        "Token",
+        "Unauthenticated",
+        "Committed",
+        "Endianness",
+    }
+)
+
+
+
+def _collect_exercise_public_types(
+    exercise_src_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, str]:
+    """Return `{TypeName: rel_path}` for `pub struct` / `pub enum` definitions in an
+    exercise crate's `src/` tree, excluding generic stdlib/trait names and `*Error` types."""
+    if not exercise_src_dir.is_dir():
+        return {}
+    exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
+    result: Dict[str, str] = {}
+    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
+        if not rs_file.is_file():
+            continue
+        source = snapshot_read_text(rs_file)
+        if repo_root is not None:
+            try:
+                rel_src = rs_file.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_src = rs_file.as_posix()
+        else:
+            rel_src = rs_file.as_posix()
+        masked_source = _scan_rust2024_source(source).masked_code
+        for match in _PROSE_DRIFT_PUB_TYPE_RE.finditer(masked_source):
+            type_name = match.group(1)
+            if type_name in exempt or type_name.endswith("Error"):
+                continue
+            result.setdefault(type_name, rel_src)
+    return result
+
+
+
+def _collect_prose_drift_exempt_lines(
+    text: str,
+    md_file: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Set[int]:
+    """Return 1-indexed line numbers that are explicit `exercises/` or `examples/`
+    callouts (including multi-line `Starter Lab` callouts and immediately continuing
+    callout bullets) or lesson navigation/source footers."""
+    raw_lines = text.splitlines()
+    n = len(raw_lines)
+    exempt_lines: Set[int] = set()
+    for idx, line in enumerate(raw_lines):
+        ex_crates, has_examples = _extract_linked_exercise_crates(line, md_file, repo_root)
+        is_lab_callout = bool(
+            ex_crates or has_examples or _STARTER_LAB_MARKER_RE.search(line)
+        )
+        if (
+            is_lab_callout
+            or _PROSE_DRIFT_LAB_MENTION_RE.search(line)
+            or _PROSE_DRIFT_NAV_LINE_RE.match(line.strip())
+        ):
+            exempt_lines.add(idx + 1)
+            if is_lab_callout:
+                saw_continuation = False
+                j = idx + 1
+                while j < n:
+                    sub_line = raw_lines[j]
+                    sub_stripped = sub_line.strip()
+                    if not sub_stripped:
+                        if saw_continuation:
+                            break
+                        j += 1
+                        continue
+                    if (
+                        MARKDOWN_HEADING_RE.match(sub_stripped)
+                        or MARKDOWN_HR_RE.match(sub_stripped)
+                        or HTML_DETAILS_SUMMARY_RE.match(sub_stripped)
+                    ):
+                        break
+                    if not (
+                        MARKDOWN_LIST_ITEM_RE.match(sub_line)
+                        or BLOCKQUOTE_PREFIX_RE.match(sub_line)
+                    ):
+                        break
+                    saw_continuation = True
+                    exempt_lines.add(j + 1)
+                    j += 1
+    return exempt_lines
+
+
+
+def verify_lesson_prose_symbol_drift(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
+) -> None:
+    """Flag exercise-crate type names and unsolved `todo!` function names that appear
+    in lesson prose, Markdown tables, or `text` diagram fences when absent from the
+    lesson's Rust code blocks and outside explicit `exercises/` or `examples/` callouts."""
+    if level_mappings is None:
+        resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
+            repo_root, errors
+        )
+    else:
+        resolved_mappings = level_mappings
+
+    generic_exempt = _NON_CRATE_RUST_SYMBOLS | PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS
+
+    for level_dir_rel, exercise_src_rel in resolved_mappings:
+        level_dir = repo_root / level_dir_rel
+        exercise_src_dir = repo_root / exercise_src_rel
+        if not level_dir.is_dir() or not exercise_src_dir.is_dir():
+            continue
+
+        todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
+        pub_types = _collect_exercise_public_types(exercise_src_dir, repo_root=repo_root)
+
+        watched: Dict[str, Tuple[str, str]] = {}
+        for fn_name, rel_src in todo_free_stubs.items():
+            if fn_name not in generic_exempt:
+                watched[fn_name] = ("unsolved exercise function", rel_src)
+        for type_name, rel_src in pub_types.items():
+            if type_name not in generic_exempt:
+                watched.setdefault(type_name, ("exercise type", rel_src))
+        if not watched:
+            continue
+
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = snapshot_read_text(md_file)
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            blocks = extract_fenced_blocks(md_file, text)
+
+            challenge_start_line: Optional[int] = None
+            details_lines: Set[int] = set()
+            in_details = False
+            for idx_line, raw_line in enumerate(text.splitlines(), start=1):
+                if challenge_start_line is None and _PROSE_DRIFT_CHALLENGE_HEADING_RE.match(
+                    raw_line.strip()
+                ):
+                    challenge_start_line = idx_line
+                if _PROSE_DRIFT_DETAILS_OPEN_RE.search(raw_line):
+                    in_details = True
+                if in_details:
+                    details_lines.add(idx_line)
+                if _PROSE_DRIFT_DETAILS_CLOSE_RE.search(raw_line):
+                    in_details = False
+
+            main_rust_idents: Set[str] = set()
+            challenge_rust_idents: Set[str] = set()
+            for block in blocks:
+                if block.info_tokens and block.info_tokens[0] == "rust":
+                    idents = _PROSE_DRIFT_IDENT_RE.findall(block.body)
+                    if (
+                        challenge_start_line is not None
+                        and block.line_no >= challenge_start_line
+                    ):
+                        challenge_rust_idents.update(idents)
+                    elif block.line_no not in details_lines:
+                        main_rust_idents.update(idents)
+
+            def _active_rust_idents(ln: int) -> Set[str]:
+                if challenge_start_line is not None and ln >= challenge_start_line:
+                    return challenge_rust_idents | main_rust_idents
+                return main_rust_idents
+
+            exempt_lines = _collect_prose_drift_exempt_lines(text, md_file, repo_root)
+
+            # 1. Check backticked symbols in prose and Markdown tables.
+            for line_no, line in strip_fenced_blocks_for_links(text):
+                if line_no in exempt_lines or line_no in details_lines:
+                    continue
+                active_idents = _active_rust_idents(line_no)
+                seen_on_line: Set[str] = set()
+                for span in _PROSE_DRIFT_BACKTICK_SPAN_RE.findall(line):
+                    for ident in _PROSE_DRIFT_IDENT_RE.findall(span):
+                        if (
+                            ident in seen_on_line
+                            or ident not in watched
+                            or ident in active_idents
+                        ):
+                            continue
+                        seen_on_line.add(ident)
+                        kind, rel_src = watched[ident]
+                        errors.append(
+                            f"{rel_md}:{line_no}: prose-symbol-drift lint: prose/table references "
+                            f"{kind} `{ident}` (from {rel_src}) absent from lesson Rust blocks; "
+                            f"align with the lesson snippet or move to an explicit exercises/examples callout"
+                        )
+
+            # 2. Check identifier tokens in `text` diagram fences.
+            for block in blocks:
+                if not block.info_tokens or block.info_tokens[0] != "text":
+                    continue
+                if block.line_no in details_lines:
+                    continue
+                active_idents = _active_rust_idents(block.line_no)
+                for offset, bline in enumerate(block.body.splitlines(), start=1):
+                    line_no = block.line_no + offset
+                    if _PROSE_DRIFT_LAB_MENTION_RE.search(bline):
+                        continue
+                    seen_on_line = set()
+                    for ident in _PROSE_DRIFT_IDENT_RE.findall(bline):
+                        if (
+                            ident in seen_on_line
+                            or ident not in watched
+                            or ident in active_idents
+                        ):
+                            continue
+                        seen_on_line.add(ident)
+                        kind, rel_src = watched[ident]
+                        errors.append(
+                            f"{rel_md}:{line_no}: prose-symbol-drift lint: `text` diagram references "
+                            f"{kind} `{ident}` (from {rel_src}) absent from lesson Rust blocks; "
+                            f"align with the lesson snippet or annotate as an exercises/examples diagram"
+                        )
+
+
+
+_L08_REPR_C_STRUCT_RE = re.compile(
+    r"#\[repr\([^)]*\bC\b[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub\s+struct\s+([A-Z][A-Za-z0-9_]*)\b"
+)
+
+_L08_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"#\[repr\(\s*align\s*\(\s*48\s*\)\s*\)\]"),
+        "mirrors drills/01_cache_line_alignment.rs (`#[repr(align(48))]`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+WireHeader\b"),
+        "mirrors drills/05_repr_packed_unaligned_read.rs (`WireHeader`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+CachePaddedCounter\b"),
+        "mirrors exercises/ex-08-perf-swar/src/layout.rs (`CachePaddedSlot`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+(?:BadC|GoodC)\b"),
+        "mirrors exercises/ex-08-perf-swar/src/layout.rs (`CompactRecord` reordering)",
+    ),
+    (
+        re.compile(r"\bfn\s+bench_ns\b"),
+        "mirrors exercises/ex-08-perf-swar/src/zero_copy.rs (`measure_ns_per_iter`)",
+    ),
+    (
+        re.compile(r"\bfn\s+sanitize\b[\s\S]{0,200}'\\t'"),
+        "mirrors exercises/ex-08-perf-swar/src/zero_copy.rs (`sanitize_tabs`)",
+    ),
+    (
+        re.compile(r"\bfn\s+load_tail\b[\s\S]{0,120}from_le_bytes\s*\(\s*rem\s*\)"),
+        "mirrors drills/03_slice_chunks_tail_handling.rs (`u64::from_le_bytes(rem)`)",
+    ),
+    (
+        re.compile(r"\bfn\s+count_active_commas\b"),
+        "mirrors exercises/ex-08-perf-swar/src/swar_parsers.rs (`count_structural_commas`)",
+    ),
+    (
+        re.compile(r"\bfn\s+scan_structural\b"),
+        "mirrors exercises/ex-08-perf-swar/src/zero_copy.rs (`scan_flat_tape`)",
+    ),
+)
+
+
+
+def verify_level08_abi_and_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 8 compile-time `#[repr(C)]` ABI proof (`#[deny(improper_ctypes_definitions)]`
+    + `extern \"C\" fn` + `offset_of!`) in `exercises/ex-08-perf-swar/src/layout.rs` and prevent
+    Level 8 lessons from leaking `ex-08-perf-swar` exercise or drill solutions."""
+    layout_rs = repo_root / "exercises" / "ex-08-perf-swar" / "src" / "layout.rs"
+    if layout_rs.is_file():
+        src = snapshot_read_text(layout_rs)
+        masked_src = _mask_rust_strings_and_comments(src)
+        cfg_test_match = re.search(r"#\[cfg\(\s*test\s*\)\]", masked_src)
+        if cfg_test_match is not None:
+            split_idx = cfg_test_match.start()
+            prod_src = masked_src[:split_idx]
+            test_src = masked_src[split_idx:]
+            raw_test_src = src[split_idx:]
+        else:
+            prod_src = masked_src
+            test_src = ""
+            raw_test_src = ""
+        rel_layout = layout_rs.relative_to(repo_root).as_posix()
+
+        for match in _L08_REPR_C_STRUCT_RE.finditer(prod_src):
+            struct_name = match.group(1)
+            c_abi_guard_re = re.compile(
+                rf"#\[deny\(\s*improper_ctypes_definitions\s*\)\]\s*"
+                rf"(?:#\[[^\]]*\]\s*)*"
+                rf"(?:pub\s+)?(?:unsafe\s+)?extern(\s+)fn\s+[A-Za-z_][A-Za-z0-9_]*\s*"
+                rf"\([^)]*\b{re.escape(struct_name)}\b"
+            )
+            has_c_abi_guard = any(
+                strip_line_comments(raw_test_src[cm.start(1) : cm.end(1)]).strip() == '"C"'
+                for cm in c_abi_guard_re.finditer(test_src)
+            )
+            if not has_c_abi_guard:
+                errors.append(
+                    f"{rel_layout}: level-08 ABI guard lint: `#[repr(C)] pub struct {struct_name}` "
+                    f"must have a `#[deny(improper_ctypes_definitions)] extern \"C\" fn` proof "
+                    f"in `#[cfg(test)]`"
+                )
+            offset_of_re = re.compile(rf"\boffset_of!\s*\(\s*{re.escape(struct_name)}\s*,")
+            if not offset_of_re.search(test_src):
+                errors.append(
+                    f"{rel_layout}: level-08 ABI guard lint: `#[repr(C)] pub struct {struct_name}` "
+                    f"must verify field offsets via `offset_of!({struct_name}, ...)` in `#[cfg(test)]`"
+                )
+
+    level08_dir = repo_root / "level-08-performance-profiling-simd"
+    if not level08_dir.is_dir():
+        return
+
+    for md_file in sorted(level08_dir.glob("*.md")):
+        if not md_file.is_file() or md_file.name == "README.md":
+            continue
+        text = snapshot_read_text(md_file)
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        for block in extract_fenced_blocks(md_file, text):
+            if not block.info_tokens or block.info_tokens[0] != "rust":
+                continue
+            for pattern, reason in _L08_ANTI_SPOILER_PATTERNS:
+                if pattern.search(block.body):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-08 anti-spoiler lint: Rust block "
+                        f"{reason}; keep lesson examples in an orthogonal domain"
+                    )
+
+
+
+_EMBEDDED_DRILL_SOLUTION_RE = re.compile(
+    r"\b(?:let(?:\s+mut)?|const|static|for)\s+"
+    r"(valid_(?:0\d+|drill[A-Za-z0-9_]*|solution[A-Za-z0-9_]*)"
+    r"|(?:drill_?\d+[A-Za-z0-9_]*|[A-Za-z0-9_]*drill[A-Za-z0-9_]*)_(?:valid[A-Za-z0-9_]*|ok)"
+    r"|(?:solution|answer|snippet|sample|fixture|case)_(?:valid|ok))\b"
+)
+
+_BINDING_START_RE = re.compile(
+    r"\b(?:let(?:\s+mut)?|const|static|for)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+_NEGATIVE_FIXTURE_BINDING_RE = re.compile(
+    r"(?:bypass|tamper|invalid|missing|wrong|decoy|spoof|private|forged|broken|bad|unsafe)",
+    re.I,
+)
+
+_EX05_SRC_DRILL_HARNESS_RE = re.compile(
+    r"\bfn\s+(assert_drill_harness_self_checks|verify_drill_source_invariants)\b"
+)
+
+_RAW_DRILL_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+
+_DRILL_DEFINED_ITEM_RE = re.compile(
+    r"\b(?:fn|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+_DRILL_SYMBOL_IGNORED_NAMES: frozenset[str] = frozenset(
+    {"main", "new", "get", "default", "from", "into", "fmt", "drop", "clone", "len", "byte_len"}
+)
+
+
+
+def _unescape_rust_string_body(inner: str) -> str:
+    """Decode common Rust string literal escapes (`\\n`, `\\r`, `\\t`, `\\\"`, `\\\\`, `\\'`, line continuations)."""
+    out: List[str] = []
+    k = 0
+    length = len(inner)
+    while k < length:
+        if inner[k] == "\\" and k + 1 < length:
+            nxt = inner[k + 1]
+            if nxt == "n":
+                out.append("\n")
+                k += 2
+            elif nxt == "r":
+                out.append("\r")
+                k += 2
+            elif nxt == "t":
+                out.append("\t")
+                k += 2
+            elif nxt == '"':
+                out.append('"')
+                k += 2
+            elif nxt == "\\":
+                out.append("\\")
+                k += 2
+            elif nxt == "'":
+                out.append("'")
+                k += 2
+            elif nxt == "0":
+                out.append("\0")
+                k += 2
+            elif nxt == "\n":
+                k += 2
+                while k < length and inner[k] in " \t\r":
+                    k += 1
+            else:
+                out.append(inner[k : k + 2])
+                k += 2
+        else:
+            out.append(inner[k])
+            k += 1
+    return "".join(out)
+
+
+
+def _skip_rust_ws_and_comments(code: str, pos: int) -> int:
+    """Advance `pos` past ASCII whitespace, `//` line comments, and nested `/* */` block comments."""
+    n = len(code)
+    while pos < n:
+        ch = code[pos]
+        if ch.isspace():
+            pos += 1
+        elif ch == "/" and pos + 1 < n and code[pos + 1] == "/":
+            pos += 2
+            while pos < n and code[pos] != "\n":
+                pos += 1
+        elif ch == "/" and pos + 1 < n and code[pos + 1] == "*":
+            pos += 2
+            depth = 1
+            while pos < n and depth > 0:
+                if code[pos] == "/" and pos + 1 < n and code[pos + 1] == "*":
+                    depth += 1
+                    pos += 2
+                elif code[pos] == "*" and pos + 1 < n and code[pos + 1] == "/":
+                    depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+        else:
+            break
+    return pos
+
+
+
+def _decode_rust_string_at(code: str, pos: int) -> Optional[Tuple[int, str, str]]:
+    """Decode a normal (`\"...\"`) or raw (`r#\"...\"#`) Rust string starting at `pos`.
+
+    Returns `(end_pos, kind, decoded_text)` where `kind` is `'raw'` or `'str'`, or `None`.
+    """
+    n = len(code)
+    if pos >= n:
+        return None
+    ch = code[pos]
+    if ch == "r":
+        raw_end = _scan_raw_string_end(code, pos)
+        if raw_end is not None:
+            quote_pos = code.find('"', pos, raw_end)
+            if quote_pos != -1:
+                hash_count = quote_pos - (pos + 1)
+                return raw_end, "raw", code[quote_pos + 1 : raw_end - 1 - hash_count]
+    if ch == '"':
+        str_end = _scan_normal_string_end(code, pos)
+        if str_end is not None:
+            return str_end, "str", _unescape_rust_string_body(code[pos + 1 : str_end - 1])
+    return None
+
+
+
+def _extract_drill_string_candidates(
+    code: str,
+) -> List[Tuple[int, str, str, Optional[str]]]:
+    """Extract `(line_no, kind, decoded_text, binding_name)` for Rust string literals
+    (single-line/multiline normal strings, raw strings, and folded `concat!(...)` macros),
+    skipping `//` and nested `/* */` comments."""
+    results: List[Tuple[int, str, str, Optional[str]]] = []
+    n = len(code)
+    i = 0
+    current_binding: Optional[str] = None
+    paren_depth = 0
+    bracket_depth = 0
+
+    while i < n:
+        ch = code[i]
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            i += 2
+            while i < n and code[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                if code[i] == "/" and i + 1 < n and code[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif code[i] == "*" and i + 1 < n and code[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+
+        # Track enclosing `let` / `const` / `static` / `for` binding names at top of statement.
+        if (
+            paren_depth == 0
+            and bracket_depth == 0
+            and ch in ("l", "c", "s", "f")
+            and (i == 0 or not _is_ident_char(code[i - 1]))
+        ):
+            bm = _BINDING_START_RE.match(code, i)
+            if bm is not None:
+                current_binding = bm.group(1)
+                i = bm.end()
+                continue
+
+        # Fold `concat!(...)` / `concat![...]` / `concat!{...}` string literal macros.
+        if (
+            ch == "c"
+            and code[i : i + 6] == "concat"
+            and (i == 0 or not _is_ident_char(code[i - 1]))
+            and (i + 6 == n or not _is_ident_char(code[i + 6]))
+        ):
+            j = _skip_rust_ws_and_comments(code, i + 6)
+            if j < n and code[j] == "!":
+                j = _skip_rust_ws_and_comments(code, j + 1)
+                if j < n and code[j] in ("(", "[", "{"):
+                    close_ch = {"(": ")", "[": "]", "{": "}"}[code[j]]
+                    j += 1
+                    parts: List[str] = []
+                    valid_concat = True
+                    while j < n:
+                        j = _skip_rust_ws_and_comments(code, j)
+                        if j < n and code[j] == close_ch:
+                            j += 1
+                            break
+                        decoded = _decode_rust_string_at(code, j)
+                        if decoded is None:
+                            valid_concat = False
+                            break
+                        j, _, txt = decoded
+                        parts.append(txt)
+                        j = _skip_rust_ws_and_comments(code, j)
+                        if j < n and code[j] == ",":
+                            j += 1
+                        elif j < n and code[j] == close_ch:
+                            j += 1
+                            break
+                        else:
+                            valid_concat = False
+                            break
+                    if valid_concat and parts:
+                        line_no = code.count("\n", 0, i) + 1
+                        results.append((line_no, "concat", "".join(parts), current_binding))
+                        i = j
+                        continue
+
+        if ch in ("r", "b", "c"):
+            raw_end = _scan_raw_string_end(code, i)
+            if raw_end is not None:
+                if ch == "r":
+                    decoded = _decode_rust_string_at(code, i)
+                    if decoded is not None:
+                        line_no = code.count("\n", 0, i) + 1
+                        results.append((line_no, "raw", decoded[2], current_binding))
+                i = raw_end
+                continue
+        if ch in ('"', "b", "c"):
+            str_end = _scan_normal_string_end(code, i)
+            if str_end is not None:
+                if ch == '"':
+                    decoded = _decode_rust_string_at(code, i)
+                    if decoded is not None:
+                        line_no = code.count("\n", 0, i) + 1
+                        results.append((line_no, "str", decoded[2], current_binding))
+                i = str_end
+                continue
+        if ch in ("'", "b"):
+            char_end = _scan_char_literal_end(code, i)
+            if char_end is not None:
+                i = char_end
+                continue
+
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch in (";", "{", "}") and paren_depth == 0 and bracket_depth == 0:
+            current_binding = None
+        i += 1
+    return results
+
+
+
+def _extract_multiline_raw_strings(code: str) -> List[Tuple[int, str]]:
+    """Extract `(line_no, inner_text)` for multiline Rust raw strings (`r#\"...\"#`), skipping comments."""
+    return [
+        (line_no, body)
+        for line_no, kind, body, _ in _extract_drill_string_candidates(code)
+        if kind == "raw" and "\n" in body
+    ]
+
+
+
+def _collect_crate_drill_metadata(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Tuple[Dict[str, str], Set[str], Dict[str, Set[str]]]:
+    """Collect `(symbol_to_drill, lib_drill_paths, drill_to_symbols)` for `crate_dir/drills/*.rs`."""
+    drills_dir = crate_dir / "drills"
+    symbols: Dict[str, str] = {}
+    lib_drills: Set[str] = set()
+    drill_symbols: Dict[str, Set[str]] = {}
+    if not drills_dir.is_dir():
+        return symbols, lib_drills, drill_symbols
+    for drill_file in sorted(drills_dir.glob("*.rs")):
+        if not drill_file.is_file():
+            continue
+        rel_drill = drill_file.relative_to(repo_root).as_posix()
+        raw_text = snapshot_read_text(drill_file)
+        masked = _mask_rust_strings_and_comments(raw_text)
+        if not _RAW_DRILL_FN_MAIN_RE.search(masked):
+            lib_drills.add(rel_drill)
+        file_syms: Set[str] = set()
+        for match in _DRILL_DEFINED_ITEM_RE.finditer(masked):
+            sym = match.group(1)
+            if sym not in _DRILL_SYMBOL_IGNORED_NAMES:
+                symbols.setdefault(sym, rel_drill)
+                file_syms.add(sym)
+        drill_symbols[rel_drill] = file_syms
+    return symbols, lib_drills, drill_symbols
+
+
+
+_SRC_TODO_FN_DECL_RE = re.compile(
+    r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+
+_SRC_DEFINED_FN_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+
+# Pre-existing legacy positive fixture outside this PR's file lock; tracked for follow-up removal.
+_LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset(
+    {
+        ("exercises/ex-11-hardening/tests/hardening_structural.rs", "verify_pinned_fingerprint"),
+    }
+)
+
+
+
+def _collect_crate_src_todo_functions(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Dict[str, str]:
+    """Collect `{fn_name: rel_src_path}` for unsolved `todo!()`/`unimplemented!()` functions in `crate_dir/src/**/*.rs`."""
+    src_dir = crate_dir / "src"
+    todo_fns: Dict[str, str] = {}
+    if not src_dir.is_dir():
+        return todo_fns
+    for rs_file in snapshot_iter_rs_files(src_dir):
+        if not rs_file.is_file():
+            continue
+        rel_src = rs_file.relative_to(repo_root).as_posix()
+        masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+        n = len(masked)
+        for m in _SRC_TODO_FN_DECL_RE.finditer(masked):
+            name = m.group(1)
+            if name in _DRILL_SYMBOL_IGNORED_NAMES:
+                continue
+            pos = m.end() - 1
+            pdepth = 0
+            while pos < n:
+                if masked[pos] == "(":
+                    pdepth += 1
+                elif masked[pos] == ")":
+                    pdepth -= 1
+                    if pdepth == 0:
+                        pos += 1
+                        break
+                pos += 1
+            bdepth = 0
+            brace = -1
+            while pos < n:
+                ch = masked[pos]
+                if ch == "[":
+                    bdepth += 1
+                elif ch == "]":
+                    bdepth = max(0, bdepth - 1)
+                elif bdepth == 0 and ch == ";":
+                    break
+                elif bdepth == 0 and ch == "{":
+                    brace = pos
+                    break
+                pos += 1
+            if brace == -1:
+                continue
+            depth = 1
+            pos = brace + 1
+            while pos < n and depth > 0:
+                if masked[pos] == "{":
+                    depth += 1
+                elif masked[pos] == "}":
+                    depth -= 1
+                pos += 1
+            body = masked[brace:pos]
+            if "todo!" in body or "unimplemented!" in body:
+                todo_fns.setdefault(name, rel_src)
+    return todo_fns
+
+
+
+def _collect_crate_drill_symbols(
+    crate_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+) -> Dict[str, str]:
+    """Collect `{symbol: rel_drill_path}` for non-trivial items defined in `crate_dir/drills/*.rs`."""
+    symbols, _, _ = _collect_crate_drill_metadata(crate_dir, repo_root)
+    return symbols
+
+
+
+_L05_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bstruct\s+JwksCache\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`JwksCache`)",
+    ),
+    (
+        re.compile(r"\bfn\s+is_safe_kid\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`validate_safe_kid`)",
+    ),
+    (
+        re.compile(r"\bfn\s+resolve_with_refresh\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`JwksCache::resolve_and_pin_alg`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+RevocationStore\b"),
+        "mirrors exercises/ex-05-web-db/src/lib.rs (`JtiRevocationStore`)",
+    ),
+)
+
+
+
+def verify_embedded_drill_solutions_and_l05_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    tmp_dir: Optional[pathlib.Path] = None,
+    skip_compile: bool = False,
+) -> None:
+    """Reject embedded drill solution bindings (`valid_*` / `*_valid` / `*_ok` in drill
+    contexts) across `exercises/*/{src,tests}/`, detect working `rustc --edition 2024`
+    drill solutions embedded in single-line strings, raw strings, or `concat!(...)` macros
+    (including `#![no_std]` library drills probed with `--crate-type lib`), ensure
+    `exercises/ex-05-web-db/src/` stays free of the drill harness engine, and prevent
+    Level 5 lessons from mirroring `ex-05-web-db` auth stubs or drill solutions."""
+    exercises_dir = repo_root / "exercises"
+    if exercises_dir.is_dir():
+        owned_tmp: Optional[tempfile.TemporaryDirectory[str]] = None
+        work_dir = tmp_dir
+        if not skip_compile and work_dir is None:
+            owned_tmp = tempfile.TemporaryDirectory(prefix="verify_raw_drills_")
+            work_dir = pathlib.Path(owned_tmp.name)
+        try:
+            raw_probe_idx = 0
+            pending_probes: List[Tuple[pathlib.Path, str, List[str], str]] = []
+            for crate_dir in sorted(exercises_dir.iterdir()):
+                if not crate_dir.is_dir() or not crate_dir.name.startswith("ex-"):
+                    continue
+                crate_drill_symbols, crate_lib_drills, drill_to_syms = _collect_crate_drill_metadata(
+                    crate_dir, repo_root
+                )
+                crate_src_todo_fns = _collect_crate_src_todo_functions(crate_dir, repo_root)
+                has_drills_dir = (crate_dir / "drills").is_dir()
+                for subdir_name in ("src", "tests"):
+                    subdir = crate_dir / subdir_name
+                    if not subdir.is_dir():
+                        continue
+                    for rs_file in snapshot_iter_rs_files(subdir):
+                        if not rs_file.is_file():
+                            continue
+                        rel_rs = rs_file.relative_to(repo_root).as_posix()
+                        content = snapshot_read_text(rs_file)
+                        masked_content = _mask_rust_strings_and_comments(content)
+                        if has_drills_dir:
+                            for match in _EMBEDDED_DRILL_SOLUTION_RE.finditer(masked_content):
+                                line_no = content.count("\n", 0, match.start()) + 1
+                                errors.append(
+                                    f"{rel_rs}:{line_no}: embedded-drill-solution lint: found "
+                                    f"embedded drill solution binding `{match.group(1)}` inside "
+                                    f"learner-accessible exercise crate; move reference solutions "
+                                    f"to maintainer tests in scripts/test_verify_course.py"
+                                )
+                        if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
+                            for match in _EX05_SRC_DRILL_HARNESS_RE.finditer(masked_content):
+                                line_no = content.count("\n", 0, match.start()) + 1
+                                errors.append(
+                                    f"{rel_rs}:{line_no}: drill-harness-isolation lint: "
+                                    f"`fn {match.group(1)}` must not live in learner-facing "
+                                    f"`exercises/ex-05-web-db/src/`; keep drill verification "
+                                    f"under `exercises/ex-05-web-db/tests/`"
+                                )
+                        if not skip_compile and crate_drill_symbols and work_dir is not None:
+                            for (
+                                lit_line_no,
+                                lit_kind,
+                                lit_body,
+                                binding_name,
+                            ) in _extract_drill_string_candidates(content):
+                                if binding_name and _NEGATIVE_FIXTURE_BINDING_RE.search(
+                                    binding_name
+                                ):
+                                    continue
+                                masked_lit = _mask_rust_strings_and_comments(lit_body)
+                                defined_syms = {
+                                    m.group(1)
+                                    for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_lit)
+                                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
+                                }
+                                matched_syms = sorted(defined_syms & crate_drill_symbols.keys())
+                                if not matched_syms:
+                                    continue
+                                has_main = bool(_RAW_DRILL_FN_MAIN_RE.search(masked_lit))
+                                has_no_std = bool(ACTIVE_NO_STD_RE.search(lit_body))
+                                if not has_main:
+                                    matched_drills = {
+                                        crate_drill_symbols[s] for s in matched_syms
+                                    }
+                                    matches_lib_drill = any(
+                                        d in crate_lib_drills
+                                        and (
+                                            len(matched_syms) >= 2
+                                            or len(drill_to_syms.get(d, set())) <= 1
+                                        )
+                                        for d in matched_drills
+                                    )
+                                    if not has_no_std and not matches_lib_drill:
+                                        continue
+                                raw_probe_idx += 1
+                                probe_rs = work_dir / f"raw_drill_probe_{raw_probe_idx}.rs"
+                                probe_out = work_dir / f"raw_drill_probe_{raw_probe_idx}"
+                                rustc_cmd = [
+                                    "rustc",
+                                    "--edition",
+                                    REQUIRED_WORKSPACE_EDITION,
+                                ]
+                                if not has_main:
+                                    rustc_cmd.extend(["--crate-type", "lib"])
+                                rustc_cmd.extend([str(probe_rs), "-o", str(probe_out)])
+                                sym_preview = ", ".join(matched_syms[:5])
+                                drill_refs = ", ".join(
+                                    sorted({crate_drill_symbols[s] for s in matched_syms})
+                                )
+                                kind_label = {
+                                    "concat": "`concat!(...)` string",
+                                    "raw": "raw string",
+                                    "str": "string literal",
+                                }[lit_kind]
+                                crate_mode = "" if has_main else " (`--crate-type lib`)"
+                                err_msg = (
+                                    f"{rel_rs}:{lit_line_no}: embedded-drill-solution lint: "
+                                    f"{kind_label} compiles cleanly under "
+                                    f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}`{crate_mode} "
+                                    f"and defines drill symbol(s) `{sym_preview}` from "
+                                    f"{drill_refs}; remove embedded working drill solutions "
+                                    "from learner-facing src/"
+                                )
+                                pending_probes.append((probe_rs, lit_body, rustc_cmd, err_msg))
+                        if (
+                            not skip_compile
+                            and subdir_name == "tests"
+                            and crate_src_todo_fns
+                            and work_dir is not None
+                        ):
+                            for (
+                                lit_line_no,
+                                lit_kind,
+                                lit_body,
+                                binding_name,
+                            ) in _extract_drill_string_candidates(content):
+                                if binding_name and _NEGATIVE_FIXTURE_BINDING_RE.search(
+                                    binding_name
+                                ):
+                                    continue
+                                masked_lit = _mask_rust_strings_and_comments(lit_body)
+                                defined_fns = {
+                                    m.group(1)
+                                    for m in _SRC_DEFINED_FN_RE.finditer(masked_lit)
+                                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
+                                }
+                                matched_todo_fns = sorted(
+                                    s
+                                    for s in (defined_fns & crate_src_todo_fns.keys())
+                                    if (rel_rs, s) not in _LEGACY_SRC_TODO_TEST_FIXTURE_ALLOWLIST
+                                )
+                                if not matched_todo_fns:
+                                    continue
+                                raw_probe_idx += 1
+                                probe_rs = work_dir / f"raw_src_probe_{raw_probe_idx}.rs"
+                                probe_out = work_dir / f"raw_src_probe_{raw_probe_idx}.rmeta"
+                                rustc_cmd = [
+                                    "rustc",
+                                    "--edition",
+                                    REQUIRED_WORKSPACE_EDITION,
+                                    "--crate-type",
+                                    "lib",
+                                    "--emit=metadata",
+                                    str(probe_rs),
+                                    "-o",
+                                    str(probe_out),
+                                ]
+                                sym_preview = ", ".join(matched_todo_fns[:5])
+                                src_refs = ", ".join(
+                                    sorted({crate_src_todo_fns[s] for s in matched_todo_fns})
+                                )
+                                kind_label = {
+                                    "concat": "`concat!(...)` string",
+                                    "raw": "raw string",
+                                    "str": "string literal",
+                                }[lit_kind]
+                                err_msg = (
+                                    f"{rel_rs}:{lit_line_no}: embedded-src-solution lint: "
+                                    f"{kind_label} compiles cleanly under "
+                                    f"`rustc --edition {REQUIRED_WORKSPACE_EDITION}` (`--crate-type lib`) "
+                                    f"and defines unsolved `todo!()` function(s) `{sym_preview}` from "
+                                    f"{src_refs}; replace with minimal non-compiling AST fragments"
+                                )
+                                pending_probes.append((probe_rs, lit_body, rustc_cmd, err_msg))
+
+            if pending_probes:
+                def _run_probe(
+                    spec: Tuple[pathlib.Path, str, List[str], str],
+                ) -> Optional[str]:
+                    probe_rs, lit_body, rustc_cmd, err_msg = spec
+                    probe_rs.write_text(lit_body, encoding="utf-8")
+                    try:
+                        comp = subprocess.run(
+                            rustc_cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                    except subprocess.TimeoutExpired:
+                        return None
+                    return err_msg if comp.returncode == 0 else None
+
+                workers = min(_rustc_worker_count(), len(pending_probes))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+                    for probe_err in executor.map(_run_probe, pending_probes):
+                        if probe_err is not None:
+                            errors.append(probe_err)
+        finally:
+            if owned_tmp is not None:
+                owned_tmp.cleanup()
+
+    level05_dir = repo_root / "level-05-web-and-databases"
+    if not level05_dir.is_dir():
+        return
+    for md_file in sorted(level05_dir.glob("*.md")):
+        if not md_file.is_file() or md_file.name == "README.md":
+            continue
+        text = snapshot_read_text(md_file)
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        for block in extract_fenced_blocks(md_file, text):
+            if not block.info_tokens or block.info_tokens[0] != "rust":
+                continue
+            for pattern, reason in _L05_ANTI_SPOILER_PATTERNS:
+                if pattern.search(block.body):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-05 anti-spoiler lint: Rust block "
+                        f"{reason}; keep lesson examples in an orthogonal domain"
+                    )
+
+
+
+_L09_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\b(?:MAX_LEEWAY_SECS|DEFAULT_MAX_TOKEN_AGE_SECS)\b"),
+        "mirrors exercises/ex-09-constant-time/src/tokens.rs constants",
+    ),
+    (
+        re.compile(r"\b(?:struct|enum)\s+(?:JwtClaimsView|JwtPolicy|JwtAudienceView|AudienceView)\b"),
+        "mirrors exercises/ex-09-constant-time/src/tokens.rs types",
+    ),
+    (
+        re.compile(r"\bfn\s+validate_verified_claims\b"),
+        "mirrors exercises/ex-09-constant-time/src/tokens.rs (`validate_jwt_claims`)",
+    ),
+    (
+        re.compile(r"\bstruct\s+(?:Elf64Header|Elf64Summary)\b"),
+        "mirrors exercises/ex-09-constant-time/src/binary_vm.rs (`Elf64Summary`)",
+    ),
+    (
+        re.compile(r"\bfn\s+parse_elf64_(?:header|magic_and_class)\b"),
+        "mirrors exercises/ex-09-constant-time/src/binary_vm.rs (`parse_elf64_magic_and_class`)",
+    ),
+)
+
+_L09_SECRET_TUPLE_32_RE = re.compile(
+    r"\bstruct\s+[A-Z][A-Za-z0-9_]*\s*\(\s*(?:pub(?:\([^)]*\))?\s+)?\[\s*u8\s*;\s*32\s*\]\s*\)"
+)
+
+_L09_DEBUG_IMPL_RE = re.compile(r"\bimpl\b[^\{]*\bDebug\s+for\b")
+
+
+
+def verify_level09_structural_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Guard `level-09-networking-crypto-and-pqc/` lessons against structural mirrors
+    of `exercises/ex-09-constant-time/src/{tokens,binary_vm}.rs` and `drills/*.rs`,
+    even when functions or types are renamed."""
+    level09_dir = repo_root / "level-09-networking-crypto-and-pqc"
+    if not level09_dir.is_dir():
+        return
+
+    for md_file in sorted(level09_dir.glob("*.md")):
+        if not md_file.is_file() or md_file.name == "README.md":
+            continue
+        text = snapshot_read_text(md_file)
+        rel_md = md_file.relative_to(repo_root).as_posix()
+        for block in extract_fenced_blocks(md_file, text):
+            if not block.info_tokens or block.info_tokens[0] != "rust":
+                continue
+            masked_body = _mask_rust_strings_and_comments(block.body)
+            expectation, _ = classify_block(block)
+
+            for pattern, reason in _L09_ANTI_SPOILER_PATTERNS:
+                if pattern.search(masked_body):
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                        f"{reason}; keep lesson examples in an orthogonal domain"
+                    )
+
+            # Structural fingerprint for renamed tokens.rs claims validation:
+            # mirrors (iss, aud, exp, nbf, iat) + (leeway_secs, max_token_age_secs).
+            if (
+                all(
+                    re.search(rf"\b{field}\b", masked_body)
+                    for field in ("iss", "aud", "exp", "nbf", "iat")
+                )
+                and re.search(r"\bleeway_secs\b", masked_body)
+                and re.search(r"\bmax_token_age_secs\b", masked_body)
+            ):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                    "structurally mirrors exercises/ex-09-constant-time/src/tokens.rs "
+                    "(JWT claims fields `iss`/`aud`/`exp`/`nbf`/`iat` with `leeway_secs` and "
+                    "`max_token_age_secs`); keep lesson examples in an orthogonal domain"
+                )
+
+            # Structural fingerprint for renamed binary_vm.rs ELF64 parser:
+            # mirrors ELF64 header fields (phoff, phentsize, phnum) with e_type or \x7fELF.
+            if (
+                all(
+                    re.search(rf"\b{field}\b", masked_body)
+                    for field in ("phoff", "phentsize", "phnum")
+                )
+                and (
+                    re.search(r"\be_type\b", masked_body)
+                    or r"\x7fELF" in block.body
+                    or re.search(r"\be_ehsize\b", masked_body)
+                )
+            ):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                    "structurally mirrors exercises/ex-09-constant-time/src/binary_vm.rs "
+                    "(ELF64 header fields/offsets `phoff`/`phentsize`/`phnum`); keep lesson "
+                    "examples in an orthogonal domain"
+                )
+
+            # Structural mirror of drills/03_zero_copy_tlv_lifetime.rs (compile_fail returning
+            # borrowed slice from a local `.to_vec()` buffer).
+            if expectation == "compile_fail" and re.search(r"\.to_vec\s*\(\s*\)", masked_body):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: compile_fail Rust block "
+                    "mirrors exercises/ex-09-constant-time/drills/03_zero_copy_tlv_lifetime.rs "
+                    "(returning a slice from a local `.to_vec()`); use an orthogonal stack-array "
+                    "example instead"
+                )
+
+            # Structural mirror of drills/04_secret_redaction_no_clone.rs (tuple struct wrapping
+            # `[u8; 32]` with manual `fmt::Debug` redacting `[REDACTED]`).
+            if (
+                _L09_SECRET_TUPLE_32_RE.search(masked_body)
+                and _L09_DEBUG_IMPL_RE.search(masked_body)
+                and "[REDACTED]" in block.body
+            ):
+                errors.append(
+                    f"{rel_md}:{block.line_no}: level-09 anti-spoiler lint: Rust block "
+                    "mirrors exercises/ex-09-constant-time/drills/04_secret_redaction_no_clone.rs "
+                    "(tuple struct `[u8; 32]` with manual `Debug` printing `[REDACTED]`); "
+                    "use an orthogonal multi-field struct with `finish_non_exhaustive` instead"
+                )
+
+
+
+def verify_exercise_readme_inventory(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `exercises/README.md` documents every `exercises/*/tests/*.rs` integration test
+    and accurately reflects `src/milestone.rs` coverage across all exercise crates."""
+    exercises_dir = repo_root / "exercises"
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    readme_path = exercises_dir / "README.md"
+    if not members or not readme_path.is_file():
+        return
+
+    readme_text = snapshot_read_text(readme_path)
+
+    # 1. Every integration test file under exercises/<member>/tests/*.rs must be documented
+    for member in members:
+        tests_dir = exercises_dir / member / "tests"
+        if not tests_dir.is_dir():
+            continue
+        for test_file in sorted(tests_dir.glob("*.rs")):
+            if not test_file.is_file():
+                continue
+            expected_rel = f"tests/{test_file.name}"
+            expected_qualified = f"{member}/{expected_rel}"
+            qualified_re = re.compile(
+                rf"(?<![A-Za-z0-9_-]){re.escape(expected_qualified)}(?![A-Za-z0-9_-])"
+            )
+            if not qualified_re.search(readme_text):
+                errors.append(
+                    f"exercises/README.md: exercise-inventory lint: integration test "
+                    f"'exercises/{member}/{expected_rel}' is not documented in exercises/README.md"
+                )
+
+    # 2. Every crate defining src/milestone.rs must be accurately documented
+    milestone_members = [
+        member
+        for member in members
+        if (exercises_dir / member / "src" / "milestone.rs").is_file()
+    ]
+    if not milestone_members:
+        return
+
+    milestone_lines = [
+        line for line in readme_text.splitlines() if "src/milestone.rs" in line
+    ]
+    if not milestone_lines:
+        errors.append(
+            f"exercises/README.md: exercise-inventory lint: missing 'src/milestone.rs' "
+            f"inventory documentation ({len(milestone_members)}/{len(members)} crates define src/milestone.rs)"
+        )
+        return
+
+    if len(milestone_members) == len(members):
+        states_all = any(
+            ALL_MILESTONE_COVERAGE_RE.search(line) for line in milestone_lines
+        )
+        lists_every_member = all(
+            any(re.search(rf"\b{re.escape(m)}\b", line) for line in milestone_lines)
+            for m in milestone_members
+        )
+        if not (states_all or lists_every_member):
+            errors.append(
+                f"exercises/README.md: exercise-inventory lint: all {len(members)} exercise crates "
+                "define 'src/milestone.rs', but exercises/README.md does not document full coverage "
+                "across all crates"
+            )
+    else:
+        for member in milestone_members:
+            if not any(
+                re.search(rf"\b{re.escape(member)}\b", line)
+                for line in milestone_lines
+            ):
+                errors.append(
+                    f"exercises/README.md: exercise-inventory lint: crate '{member}' defines "
+                    "'src/milestone.rs' but is omitted from src/milestone.rs inventory in exercises/README.md"
+                )
+
+
+
+def _is_in_repo_zero_dep_path_dependency(
+    manifest_path: pathlib.Path,
+    spec: object,
+    repo_root: Optional[pathlib.Path],
+) -> bool:
+    """Return True if a dependency entry points to an in-repo path crate with no active external deps."""
+    if repo_root is None or not isinstance(spec, dict):
+        return False
+    rel_path = spec.get("path")
+    if not isinstance(rel_path, str):
+        return False
+    if any(k in spec for k in ("version", "git", "registry")):
+        return False
+    try:
+        dep_manifest = (manifest_path.parent / rel_path / "Cargo.toml").resolve()
+        dep_manifest.relative_to(repo_root.resolve())
+    except (OSError, ValueError):
+        return False
+    if not dep_manifest.is_file():
+        return False
+    try:
+        dep_data = tomllib.loads(snapshot_read_text(dep_manifest))
+    except tomllib.TOMLDecodeError:
+        return False
+
+    enabled_features: Set[str] = set()
+    features_table = dep_data.get("features")
+    if isinstance(features_table, dict):
+        default_enabled = spec.get("default-features", True) is not False
+        if default_enabled and isinstance(features_table.get("default"), list):
+            enabled_features.update(
+                f for f in features_table["default"] if isinstance(f, str)
+            )
+    if isinstance(spec.get("features"), list):
+        enabled_features.update(f for f in spec["features"] if isinstance(f, str))
+
+    deps = dep_data.get("dependencies")
+    if isinstance(deps, dict):
+        for dep_name, dep_spec in deps.items():
+            is_optional = isinstance(dep_spec, dict) and dep_spec.get("optional") is True
+            if (
+                is_optional
+                and dep_name not in enabled_features
+                and f"dep:{dep_name}" not in enabled_features
+            ):
+                continue
+            if not _is_in_repo_zero_dep_path_dependency(dep_manifest, dep_spec, repo_root):
+                return False
+    return True
+
+
+
+def _find_workspace_manifest(
+    manifest_path: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Optional[pathlib.Path]:
+    """Walk up from a crate manifest to find the enclosing `[workspace]` Cargo.toml."""
+    cur = manifest_path.resolve().parent
+    stop = repo_root.resolve() if repo_root is not None else None
+    while True:
+        candidate = cur / "Cargo.toml"
+        if candidate.is_file():
+            try:
+                data = tomllib.loads(snapshot_read_text(candidate))
+            except (tomllib.TOMLDecodeError, OSError):
+                data = {}
+            if isinstance(data.get("workspace"), dict):
+                return candidate
+        if (stop is not None and cur == stop) or cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+
+def _expand_enabled_features(
+    dep_data: dict,
+    spec: object,
+    ws_spec: object = None,
+) -> Set[str]:
+    """Compute the transitive set of enabled features and `dep:<name>` tokens for a path dep."""
+    return expand_feature_activations(dep_data, spec, ws_spec).enabled_features
+
+
+
+def _crate_external_dependency_names(
+    manifest_path: pathlib.Path,
+    workspace_pkgs: Set[str],
+    repo_root: Optional[pathlib.Path] = None,
+    *,
+    include_dev: bool = True,
+    include_cfg_targets: bool = True,
+    walk_workspace_members: bool = True,
+    enabled_features: Optional[Set[str]] = None,
+    _visited: Optional[Set[pathlib.Path]] = None,
+    _workspace_root: Optional[pathlib.Path] = None,
+    _workspace_deps: Optional[Dict[str, object]] = None,
+    _workspace_member_manifests: Optional[Dict[str, pathlib.Path]] = None,
+    _resolver: Optional[CargoWorkspaceResolver] = None,
+    _feature_activation: Optional[FeatureActivation] = None,
+) -> Set[str]:
+    """Return external dependency names declared in a Cargo.toml (including transitive
+    local `path` and `.workspace = true` workspace dependencies with cycle detection)."""
+    if not manifest_path.is_file():
+        return set()
+    resolved = manifest_path.resolve()
+    visited = set() if _visited is None else _visited
+    if resolved in visited:
+        return set()
+    next_visited = visited | {resolved}
+
+    try:
+        data = tomllib.loads(snapshot_read_text(resolved))
+    except (tomllib.TOMLDecodeError, OSError):
+        return set()
+
+    resolver = _resolver if _resolver is not None else CargoWorkspaceResolver(repo_root)
+    # Always re-resolve workspace context for `resolved` so cross-workspace path dependencies
+    # (e.g. `exercises/*` -> `examples/*`) inherit from their own enclosing workspace.
+    ws_ctx = resolver.get_workspace_context(resolved)
+
+    dep_tables = resolver.iter_dep_tables(
+        data,
+        include_dev=include_dev,
+        include_cfg_targets=include_cfg_targets,
+    )
+
+    if _feature_activation is not None:
+        dep_extra_features = _feature_activation.dep_extra_features
+        enabled_optional_deps = _feature_activation.enabled_optional_deps
+    elif enabled_features is not None:
+        dep_extra_features = {}
+        enabled_optional_deps = set()
+        for tok in enabled_features:
+            if tok.startswith("dep:"):
+                enabled_optional_deps.add(tok[4:].strip())
+            elif "/" in tok:
+                lhs, rhs = tok.split("/", 1)
+                if lhs.endswith("?"):
+                    dep_extra_features.setdefault(lhs[:-1].strip(), set()).add(rhs.strip())
+                else:
+                    enabled_optional_deps.add(lhs.strip())
+                    dep_extra_features.setdefault(lhs.strip(), set()).add(rhs.strip())
+            else:
+                enabled_optional_deps.add(tok)
+    else:
+        dep_extra_features = collect_all_declared_dep_extra_features(data)
+        enabled_optional_deps = set()
+
+    ext: Set[str] = set()
+    for table in dep_tables:
+        for dep_name, spec in table.items():
+            if _feature_activation is not None or enabled_features is not None:
+                is_optional = isinstance(spec, dict) and spec.get("optional") is True
+                if (
+                    is_optional
+                    and dep_name not in enabled_optional_deps
+                    and (enabled_features is None or dep_name not in enabled_features)
+                    and (enabled_features is None or f"dep:{dep_name}" not in enabled_features)
+                ):
+                    continue
+
+            lookup_name = (
+                spec.get("package")
+                if isinstance(spec, dict) and isinstance(spec.get("package"), str)
+                else dep_name
+            )
+            dep_manifest, matched_ws_spec = resolver.resolve_local_dep_manifest(
+                resolved, dep_name, spec, ws_ctx
+            )
+            if dep_manifest is None:
+                if lookup_name in workspace_pkgs:
+                    if not walk_workspace_members:
+                        continue
+                    if lookup_name in ws_ctx.member_manifests:
+                        dep_manifest = ws_ctx.member_manifests[lookup_name].resolve()
+                    else:
+                        continue
+                else:
+                    ext.add(dep_name)
+                    continue
+
+            if dep_manifest is not None:
+                is_ws_member = lookup_name in workspace_pkgs or dep_name in workspace_pkgs
+                if is_ws_member and not walk_workspace_members:
+                    continue
+                if repo_root is not None:
+                    try:
+                        dep_manifest.relative_to(repo_root.resolve())
+                    except ValueError:
+                        ext.add(dep_name)
+                        continue
+                if not dep_manifest.is_file():
+                    ext.add(dep_name)
+                    continue
+                try:
+                    dep_data = tomllib.loads(snapshot_read_text(dep_manifest))
+                except (tomllib.TOMLDecodeError, OSError):
+                    ext.add(dep_name)
+                    continue
+                forwarded = dep_extra_features.get(dep_name, set())
+                child_activation = expand_feature_activations(
+                    dep_data, spec, matched_ws_spec, extra_features=forwarded
+                )
+                ext.update(
+                    _crate_external_dependency_names(
+                        dep_manifest,
+                        workspace_pkgs,
+                        repo_root,
+                        include_dev=False,
+                        include_cfg_targets=include_cfg_targets,
+                        walk_workspace_members=walk_workspace_members,
+                        enabled_features=child_activation.enabled_features,
+                        _visited=next_visited,
+                        _resolver=resolver,
+                        _feature_activation=child_activation,
+                    )
+                )
+    return ext
+
+
+
+def _lockfile_has_external_packages(
+    lock_path: pathlib.Path,
+    workspace_pkgs: Set[str],
+) -> bool:
+    """Return True if a Cargo.lock contains any external (non-workspace) package entries."""
+    if not lock_path.is_file():
+        return False
+    try:
+        data = tomllib.loads(snapshot_read_text(lock_path))
+    except tomllib.TOMLDecodeError:
+        return False
+    packages = data.get("package")
+    if not isinstance(packages, list):
+        return False
+    for pkg in packages:
+        if not isinstance(pkg, dict):
+            continue
+        name = pkg.get("name")
+        if pkg.get("source") is not None:
+            return True
+        if isinstance(name, str) and name not in workspace_pkgs:
+            return True
+    return False
+
+
+
+def verify_exercise_zero_dependency_claims(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject blanket zero-dependency claims about `exercises/` (or any exercise crate that
+    declares direct or transitive external dependencies).
+
+    Crates with unconditional external dev-dependencies (including transitive workspace
+    members such as `ex-guard-kit` -> `proc-macro2`/`quote`/`syn`) require explicit
+    runtime scoping (e.g., runtime `[dependencies]` are empty) in READMEs rather than
+    blanket zero-dependency or default-offline wording. Crates with only `cfg(...)`-gated
+    external dependencies (such as `cfg(loom)`) may scope to default mode vs `cfg(loom)`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    workspace_pkgs: Set[str] = set()
+    crates_with_any_deps: Set[str] = set()
+    crates_with_unconditional_deps: Set[str] = set()
+    crates_with_direct_deps: Set[str] = set()
+
+    for member in members:
+        crate_dir = exercises_dir / member
+        pkg_name = _crate_package_name(crate_dir)
+        workspace_pkgs.add(pkg_name)
+        workspace_pkgs.add(member)
+
+    for member in members:
+        crate_dir = exercises_dir / member
+        manifest = crate_dir / "Cargo.toml"
+        pkg_name = _crate_package_name(crate_dir)
+        all_ext = _crate_external_dependency_names(
+            manifest,
+            workspace_pkgs,
+            repo_root,
+            include_dev=True,
+            include_cfg_targets=True,
+            walk_workspace_members=True,
+        )
+        if all_ext:
+            crates_with_any_deps.add(member)
+            crates_with_any_deps.add(pkg_name)
+        uncond_ext = _crate_external_dependency_names(
+            manifest,
+            workspace_pkgs,
+            repo_root,
+            include_dev=True,
+            include_cfg_targets=False,
+            walk_workspace_members=True,
+        )
+        if uncond_ext:
+            crates_with_unconditional_deps.add(member)
+            crates_with_unconditional_deps.add(pkg_name)
+        direct_ext = _crate_external_dependency_names(
+            manifest,
+            workspace_pkgs,
+            repo_root,
+            include_dev=True,
+            include_cfg_targets=True,
+            walk_workspace_members=False,
+        )
+        if direct_ext:
+            crates_with_direct_deps.add(member)
+            crates_with_direct_deps.add(pkg_name)
+
+    lock_has_ext = _lockfile_has_external_packages(
+        exercises_dir / "Cargo.lock", workspace_pkgs
+    )
+    if not crates_with_any_deps and not lock_has_ext:
+        return
+
+    workspace_has_unconditional_ext = bool(crates_with_unconditional_deps)
+    doc_files, lesson_files = collect_markdown_files(repo_root)
+    doc_file_set = set(doc_files)
+    for md_file in [*doc_files, *lesson_files]:
+        is_readme = md_file in doc_file_set
+        rel = md_file.relative_to(repo_root)
+        text = snapshot_read_text(md_file)
+        for line_no, line in strip_fenced_blocks_for_links(text):
+            if not ZERO_DEPENDENCY_CLAIM_RE.search(line):
+                continue
+            mentioned_crates = set(EX_CRATE_NAME_RE.findall(line))
+            checked_crates = crates_with_any_deps if is_readme else crates_with_direct_deps
+            applies_to_dep_crate = bool(mentioned_crates & checked_crates)
+            applies_to_workspace = (not mentioned_crates) and (
+                rel.as_posix() == "exercises/README.md"
+                or bool(
+                    re.search(
+                        r"exercises/README\.md|exercises/|مختبرات البداية|جميع المختبرات",
+                        line,
+                    )
+                )
+            )
+            if not (applies_to_dep_crate or applies_to_workspace):
+                continue
+
+            requires_runtime_scope = (
+                bool(mentioned_crates & crates_with_unconditional_deps)
+                if applies_to_dep_crate
+                else workspace_has_unconditional_ext
+            )
+            if is_readme and requires_runtime_scope:
+                if not ZERO_DEP_RUNTIME_SCOPE_RE.search(line):
+                    errors.append(
+                        f"{rel.as_posix()}:{line_no}: exercise-deps lint: blanket or offline "
+                        "zero-dependency claim for `exercises/` (or crate with transitive "
+                        "external dev-dependencies) must explicitly scope the claim to runtime "
+                        "`[dependencies]`"
+                    )
+            elif not ZERO_DEP_DEFAULT_SCOPE_RE.search(line):
+                errors.append(
+                    f"{rel.as_posix()}:{line_no}: exercise-deps lint: blanket zero-dependency claim "
+                    "for `exercises/` (or crate with external dependencies) must scope the claim to "
+                    "runtime `[dependencies]` or default mode vs optional `cfg(loom)`"
+                )
+
+
+
+def extract_drill_header_error_codes(text: str) -> List[Tuple[int, str]]:
+    """Return deduplicated (line_no, E0xxx) pairs cited in leading `//!` drill header comments."""
+    claimed: List[Tuple[int, str]] = []
+    seen: Set[str] = set()
+    in_header = False
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if stripped.startswith("//!"):
+            in_header = True
+            for code in RUSTC_ERROR_CODE_RE.findall(stripped):
+                if code not in seen:
+                    seen.add(code)
+                    claimed.append((line_no, code))
+        elif not stripped:
+            if in_header:
+                break
+        else:
+            break
+    return claimed
+
+
+
+def collect_exercise_drill_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
+    """Return sorted `exercises/*/drills/*.rs` paths under `repo_root`."""
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return []
+    return sorted(
+        path
+        for path in exercises_dir.glob("*/drills/*.rs")
+        if path.is_file()
+    )
+
+
+
+_DRILL_HEADER_LITERAL_HINT_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bwhere\s+Self\s*:\s*Sized\b"),
+        "literal solution bound `where Self: Sized`",
+    ),
+    (
+        re.compile(
+            r"\bfor\s*<\s*'[A-Za-z_][A-Za-z0-9_]*\s*>\s*[A-Za-z_][A-Za-z0-9_:]*\s*<\s*'[A-Za-z_][A-Za-z0-9_]*\s*>"
+        ),
+        "literal HRTB solution constraint `for<'a> Trait<'a>`",
+    ),
+)
+
+_EX02_DRILL_HEADER_BARE_HRTB_RE = re.compile(r"\bfor\s*<\s*'[A-Za-z_][A-Za-z0-9_]*\s*>")
+
+
+
+def _verify_drill_header_literal_hints(
+    rel: str,
+    text: str,
+    errors: List[str],
+) -> bool:
+    """Reject literal solution bounds in leading `//!` drill header comments.
+
+    Returns True if any literal hint violation was found.
+    """
+    is_ex02 = rel.startswith("exercises/ex-02-typestate/drills/")
+    found_violation = False
+    in_header = False
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if stripped.startswith("//!"):
+            in_header = True
+            matched_full = False
+            for pattern, desc in _DRILL_HEADER_LITERAL_HINT_PATTERNS:
+                if pattern.search(stripped):
+                    errors.append(
+                        f"{rel}:{line_no}: drill-header anti-spoiler lint: leading `//!` header "
+                        f"must not reveal {desc}; describe the compiler error and goal without "
+                        "printing the verbatim fix"
+                    )
+                    found_violation = True
+                    matched_full = True
+            if is_ex02 and not matched_full and _EX02_DRILL_HEADER_BARE_HRTB_RE.search(stripped):
+                errors.append(
+                    f"{rel}:{line_no}: drill-header anti-spoiler lint: Level 2 leading `//!` "
+                    "header must not reveal literal HRTB syntax `for<'a>`; describe the "
+                    "higher-ranked lifetime goal without printing the verbatim fix"
+                )
+                found_violation = True
+        elif not stripped:
+            if in_header:
+                break
+        else:
+            break
+    return found_violation
+
+
+
+def verify_drill_file(
+    drill_path: pathlib.Path,
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Compile a drill with `rustc --edition 2024 -D warnings` and verify claimed header codes."""
+    rel = drill_path.relative_to(repo_root).as_posix()
+    text = snapshot_read_text(drill_path)
+    header_hint_failed = _verify_drill_header_literal_hints(rel, text, errors)
+    claimed = extract_drill_header_error_codes(text)
+
+    out_path = tmp_dir / "drill_bin"
+    cmd = [
+        "rustc",
+        "--edition",
+        REQUIRED_WORKSPACE_EDITION,
+        "-D",
+        "warnings",
+        str(drill_path),
+        "-o",
+        str(out_path),
+    ]
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        errors.append(f"{rel}:1: rustc timed out after 30s while verifying drill")
+        return
+
+    if comp.returncode == 0:
+        errors.append(
+            f"{rel}:1: drill unexpectedly compiled cleanly under "
+            f"rustc --edition {REQUIRED_WORKSPACE_EDITION} -D warnings"
+        )
+        return
+
+    emitted = sorted(set(RUSTC_EMITTED_ERROR_CODE_RE.findall(comp.stderr)))
+    emitted_set = set(emitted)
+    failed = header_hint_failed
+    if not claimed:
+        primary_diag = first_diagnostic_line(comp.stderr)
+        if RUSTC_EMITTED_ERROR_CODE_RE.search(primary_diag):
+            observed = ", ".join(emitted)
+            errors.append(
+                f"{rel}:1: drill emits coded rustc error(s) {observed} without pinning "
+                f"any E#### code in its leading //! header ({primary_diag})"
+            )
+            failed = True
+    for line_no, expected_code in claimed:
+        if expected_code not in emitted_set:
+            observed = ", ".join(emitted) if emitted else "uncoded diagnostic"
+            errors.append(
+                f"{rel}:{line_no}: drill header cites {expected_code}, but "
+                f"rustc --edition {REQUIRED_WORKSPACE_EDITION} emitted {observed} "
+                f"({first_diagnostic_line(comp.stderr)})"
+            )
+            failed = True
+
+    if not failed:
+        stats.drills_ok += 1
+        if verbose:
+            print(f"  [OK drill] {rel}")
+
+
+
+def verify_exercise_drills(
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Compile every `exercises/*/drills/*.rs` file and verify claimed diagnostic codes."""
+    drill_files = collect_exercise_drill_files(repo_root)
+    if not drill_files:
+        return
+
+    def _run_drill(task: Tuple[int, pathlib.Path]) -> Tuple[Stats, List[str]]:
+        idx, drill_path = task
+        drill_tmp = tmp_dir / f"drill_{idx}"
+        drill_tmp.mkdir(parents=True, exist_ok=True)
+        local_stats = Stats()
+        local_errors: List[str] = []
+        verify_drill_file(drill_path, repo_root, drill_tmp, local_stats, local_errors, verbose=verbose)
+        return local_stats, local_errors
+
+    workers = min(_rustc_worker_count(), len(drill_files))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        for local_stats, local_errors in executor.map(_run_drill, enumerate(drill_files)):
+            stats.merge(local_stats)
+            errors.extend(local_errors)
+
+
+
+_FORBIDDEN_BODY_COMPACT_RE = re.compile(r"\bbody_compact\b")
+
+_FORBIDDEN_RAW_COMMENT_STRIPPER_RE = re.compile(
+    r"\bfn\s+(strip_rust_comments|strip_comments|strip_line_comments|enum_decl_has_variants)\b"
+)
+
+_VERIFIER_AUDIT_CALL_RE = re.compile(r"\baudit_parsed_verifiers\b")
+
+_DRILL_SUITE_GUARD_CALL_RE = re.compile(r"\.\s*(with_source_guard|with_parsed_guard)\s*\(")
+
+_PARSED_SOURCE_PARSE_CALL_RE = re.compile(r"\bParsedSource\s*::\s*parse\w*\s*\(")
+
+_GUARD_CALLBACK_IDENT_RE = re.compile(r"^\s*(?:self::)?([A-Za-z_]\w*)\s*$")
+
+
+
+def verify_exercise_guard_anti_regression(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce semantic AST guardrails across `exercises/`:
+
+    1. Forbid any reference to the removed `body_compact` text-scanning helper.
+    2. Forbid raw comment strippers / hand-rolled string AST parsers (e.g. `strip_rust_comments`,
+       `enum_decl_has_variants`) in exercise crates.
+    3. Forbid direct `ParsedSource::parse*` calls inside `DrillSuite` guard callbacks across
+       learner exercise crates (excluding `ex-guard-kit`), enforcing single-pass parsing via
+       `with_parsed_guard` or `ex_guard_kit::contract_backed_source_guard`.
+    4. Require `ex-guard-kit` to wire `audit_parsed_verifiers` into both `src/drills.rs`
+       (DrillSuite runtime execution) and `tests/guard_kit_tests.rs` (workspace audit).
+    """
+    exercises_dir = repo_root / "exercises"
+    if not exercises_dir.is_dir():
+        return
+
+    for rs_path in snapshot_iter_rs_files(exercises_dir):
+        rel_parts = rs_path.relative_to(exercises_dir).parts
+        if "target" in rel_parts or ".git" in rel_parts:
+            continue
+        rel = rs_path.relative_to(repo_root).as_posix()
+        try:
+            raw_text = snapshot_read_text(rs_path)
+        except OSError as exc:
+            errors.append(f"{rel}: unable to read Rust file for guard anti-regression check: {exc}")
+            continue
+
+        masked = _mask_rust_strings_and_comments(raw_text)
+        if _FORBIDDEN_BODY_COMPACT_RE.search(masked):
+            errors.append(
+                f"{rel}: forbidden `body_compact` text-scanning reference detected; "
+                "use semantic `syn` AST predicates on `ex_guard_kit::FnBody` instead"
+            )
+        for m in _FORBIDDEN_RAW_COMMENT_STRIPPER_RE.finditer(masked):
+            errors.append(
+                f"{rel}: forbidden raw comment stripper or string-based parser `fn {m.group(1)}` detected; "
+                "use `ex_guard_kit::ParsedSource` semantic AST queries instead"
+            )
+
+        if rel_parts and rel_parts[0] != "ex-guard-kit":
+            fn_bodies_by_name: Optional[Dict[str, List[str]]] = None
+            for gm in _DRILL_SUITE_GUARD_CALL_RE.finditer(masked):
+                method_name = gm.group(1)
+                open_paren_idx = gm.end() - 1
+                close_end = _find_matching_paren_end(masked, open_paren_idx)
+                if close_end is None:
+                    continue
+                arg_text = masked[open_paren_idx + 1 : close_end - 1]
+                if _PARSED_SOURCE_PARSE_CALL_RE.search(arg_text):
+                    errors.append(
+                        f"{rel}: DrillSuite `.{method_name}(...)` callback calls "
+                        "`ParsedSource::parse*` directly; use `.with_parsed_guard(|_, _, parsed| ...)` "
+                        "or `ex_guard_kit::contract_backed_source_guard` for single-pass AST parsing"
+                    )
+                    continue
+                ident_m = _GUARD_CALLBACK_IDENT_RE.match(arg_text)
+                if ident_m:
+                    cb_name = ident_m.group(1)
+                    if fn_bodies_by_name is None:
+                        fn_bodies_by_name = {}
+                        for fn_name, body_start, body_end in _extract_fn_body_spans(masked):
+                            fn_bodies_by_name.setdefault(fn_name, []).append(
+                                masked[body_start:body_end]
+                            )
+                    if any(
+                        _PARSED_SOURCE_PARSE_CALL_RE.search(body)
+                        for body in fn_bodies_by_name.get(cb_name, ())
+                    ):
+                        errors.append(
+                            f"{rel}: DrillSuite `.{method_name}({cb_name})` callback helper "
+                            f"`fn {cb_name}` calls `ParsedSource::parse*` directly; use "
+                            "`.with_parsed_guard(|_, _, parsed| ...)` or "
+                            "`ex_guard_kit::contract_backed_source_guard` for single-pass AST parsing"
+                        )
+
+    guard_kit_dir = exercises_dir / "ex-guard-kit"
+    if guard_kit_dir.is_dir():
+        required_wiring_files = [
+            (
+                guard_kit_dir / "src" / "drills.rs",
+                "DrillSuite must wire `audit_parsed_verifiers` from `verifier_audit`",
+            ),
+            (
+                guard_kit_dir / "tests" / "guard_kit_tests.rs",
+                "ex-guard-kit test suite must execute `audit_parsed_verifiers` workspace audit",
+            ),
+        ]
+        for target_path, reason in required_wiring_files:
+            rel = target_path.relative_to(repo_root).as_posix()
+            if not target_path.is_file():
+                errors.append(f"{rel}: missing required verifier_audit wiring file ({reason})")
+                continue
+            masked = _mask_rust_strings_and_comments(snapshot_read_text(target_path))
+            if not _VERIFIER_AUDIT_CALL_RE.search(masked):
+                errors.append(f"{rel}: missing `verifier_audit` wiring ({reason})")

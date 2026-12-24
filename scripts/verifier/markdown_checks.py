@@ -1,0 +1,1861 @@
+"""Markdown structure, LEN prose/table/bullet, links, and lesson governance checks."""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import concurrent.futures
+import dataclasses
+import difflib
+import functools
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unicodedata
+import urllib.parse
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _verifier_parsers import (  # noqa: E402
+    CargoWorkspaceResolver,
+    FeatureActivation,
+    YamlParseError,
+    collect_all_declared_dep_extra_features,
+    expand_feature_activations,
+    extract_markdown_http_link_urls,
+    find_balanced_angle_end,
+    is_rust_fence_info,
+    iter_rust_generic_struct_decls,
+    iter_rust_impl_for_generic_struct,
+    parse_fence_info_tokens,
+    parse_rust_type_param_bounds,
+    parse_yaml_workflow,
+    split_rust_top_level_commas,
+)
+from verifier.snapshot import (  # noqa: E402
+    RepoSnapshot,
+    get_active_snapshot,
+    snapshot_iter_manifests,
+    snapshot_iter_rs_files,
+    snapshot_iter_sh_files,
+    snapshot_read_text,
+    use_snapshot,
+)
+from verifier.core import *  # noqa: F401,F403,E402
+
+
+
+def verify_index_and_manifest_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify disk lessons and workspace crates match README indexes and Cargo manifests."""
+    # 1. Lessons on disk vs root README.md and level-*/README.md
+    level_dirs = [
+        d for d in sorted(repo_root.glob("level-*")) if d.is_dir()
+    ]
+    all_lessons: List[pathlib.Path] = []
+    lessons_by_level: Dict[pathlib.Path, List[pathlib.Path]] = {}
+    for ldir in level_dirs:
+        lvl_lessons = [
+            p for p in sorted(ldir.glob("*.md")) if p.is_file() and p.name != "README.md"
+        ]
+        lessons_by_level[ldir] = lvl_lessons
+        all_lessons.extend(lvl_lessons)
+
+    root_readme = repo_root / "README.md"
+    if all_lessons and root_readme.is_file():
+        root_text = snapshot_read_text(root_readme)
+        for lesson in all_lessons:
+            rel_posix = lesson.relative_to(repo_root).as_posix()
+            if rel_posix not in root_text:
+                errors.append(
+                    f"README.md: index-parity lint: missing link to lesson '{rel_posix}'"
+                )
+        for m in re.finditer(r"(\d+)\s+درسًا", root_text):
+            declared = int(m.group(1))
+            if declared != len(all_lessons):
+                errors.append(
+                    f"README.md: index-parity lint: declared lesson count ({declared}) "
+                    f"does not match lessons on disk ({len(all_lessons)})"
+                )
+                break
+
+    for ldir, lvl_lessons in lessons_by_level.items():
+        level_readme = ldir / "README.md"
+        if not lvl_lessons or not level_readme.is_file():
+            continue
+        lvl_rel = level_readme.relative_to(repo_root).as_posix()
+        lvl_text = snapshot_read_text(level_readme)
+        for lesson in lvl_lessons:
+            if lesson.name not in lvl_text:
+                errors.append(
+                    f"{lvl_rel}: index-parity lint: missing link to lesson '{lesson.name}'"
+                )
+        heading_m = re.search(
+            r"^##\s+المنهج المرتّب\s*\((\d+)\s+(?:دروس|درسًا|درس)\)",
+            lvl_text,
+            re.M,
+        )
+        if heading_m:
+            declared_lvl = int(heading_m.group(1))
+            if declared_lvl != len(lvl_lessons):
+                errors.append(
+                    f"{lvl_rel}: index-parity lint: declared level lesson count ({declared_lvl}) "
+                    f"does not match lessons on disk ({len(lvl_lessons)})"
+                )
+
+    # 2. Cargo workspace manifests vs disk crate directories and workspace READMEs
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        manifest = ws_dir / "Cargo.toml"
+        members = _parse_workspace_members(manifest)
+        if members is None:
+            continue
+        manifest_rel = f"{ws_name}/Cargo.toml"
+        member_set = set(members)
+
+        for member in members:
+            member_manifest = ws_dir / member / "Cargo.toml"
+            if not member_manifest.is_file():
+                errors.append(
+                    f"{manifest_rel}: manifest-parity lint: workspace member '{member}' "
+                    f"is missing '{ws_name}/{member}/Cargo.toml'"
+                )
+
+        disk_crates = [
+            child.name
+            for child in sorted(ws_dir.iterdir())
+            if child.is_dir()
+            and child.name not in ("target", ".git")
+            and (child / "Cargo.toml").is_file()
+        ]
+        for crate_name in disk_crates:
+            if crate_name not in member_set:
+                errors.append(
+                    f"{manifest_rel}: manifest-parity lint: crate directory '{ws_name}/{crate_name}' "
+                    "is not listed in [workspace] members"
+                )
+
+        ws_readme = ws_dir / "README.md"
+        if ws_readme.is_file():
+            ws_readme_rel = f"{ws_name}/README.md"
+            ws_readme_text = snapshot_read_text(ws_readme)
+            for member in members:
+                if not re.search(rf"\b{re.escape(member)}\b", ws_readme_text):
+                    errors.append(
+                        f"{ws_readme_rel}: index-parity lint: workspace member '{member}' "
+                        f"from {manifest_rel} is not listed in {ws_readme_rel}"
+                    )
+            count_m = re.search(
+                r"(?:الحزم\s+الـ\s*(\d+)|\((\d+)\s+حزم(?:ة|)\))",
+                ws_readme_text,
+            )
+            if count_m:
+                declared_crates = int(count_m.group(1) or count_m.group(2))
+                if declared_crates != len(members):
+                    errors.append(
+                        f"{ws_readme_rel}: index-parity lint: declared crate count ({declared_crates}) "
+                        f"does not match [workspace] members in {manifest_rel} ({len(members)})"
+                    )
+
+    # 3. مصادر.txt header counts and level headings vs disk level-* dirs and lessons
+    sources_file = repo_root / "مصادر.txt"
+    if all_lessons and sources_file.is_file():
+        sources_text = snapshot_read_text(sources_file)
+        first_line = sources_text.splitlines()[0] if sources_text.splitlines() else ""
+        header_m = re.search(
+            r"\((\d+)\s+مستو(?:ى|يان|يين|يات)\s*[—–-]\s*(\d+)\s+(?:درسًا|دروس|درس)\)",
+            first_line,
+        )
+        if not header_m:
+            errors.append(
+                "مصادر.txt:1: index-parity lint: header is missing '(N مستوى — M درسًا)' level/lesson summary"
+            )
+        else:
+            declared_levels = int(header_m.group(1))
+            declared_lessons = int(header_m.group(2))
+            if declared_levels != len(level_dirs):
+                errors.append(
+                    f"مصادر.txt:1: index-parity lint: declared level count ({declared_levels}) "
+                    f"does not match level-* directories on disk ({len(level_dirs)})"
+                )
+            if declared_lessons != len(all_lessons):
+                errors.append(
+                    f"مصادر.txt:1: index-parity lint: declared lesson count ({declared_lessons}) "
+                    f"does not match lessons on disk ({len(all_lessons)})"
+                )
+
+        expected_level_nums: List[int] = []
+        for ldir in level_dirs:
+            lm = re.match(r"^level-(\d+)(?:-|$)", ldir.name)
+            if lm:
+                expected_level_nums.append(int(lm.group(1)))
+        found_level_nums: List[int] = []
+        seen_level_nums: Set[int] = set()
+        for line_no, sline in enumerate(sources_text.splitlines(), start=1):
+            hm = re.match(r"^##\s+المستوى\s+(\d+)\s*:", sline.strip())
+            if not hm:
+                continue
+            lvl_num = int(hm.group(1))
+            if lvl_num in seen_level_nums:
+                errors.append(
+                    f"مصادر.txt:{line_no}: index-parity lint: duplicate heading for '## المستوى {lvl_num}:'"
+                )
+            seen_level_nums.add(lvl_num)
+            found_level_nums.append(lvl_num)
+
+        expected_set = set(expected_level_nums)
+        for lvl_num in expected_level_nums:
+            if lvl_num not in seen_level_nums:
+                errors.append(
+                    f"مصادر.txt: index-parity lint: missing level heading '## المستوى {lvl_num}:'"
+                )
+        for lvl_num in found_level_nums:
+            if lvl_num not in expected_set:
+                errors.append(
+                    f"مصادر.txt: index-parity lint: unexpected level heading '## المستوى {lvl_num}:' "
+                    "has no matching level-* directory on disk"
+                )
+
+    # 4. ex-05-web-db `pub mod` declarations vs level-05-web-and-databases/README.md
+    __import__('verifier.exercise_checks', fromlist=['verify_ex05_module_readme_parity']).verify_ex05_module_readme_parity(repo_root, errors)
+
+
+
+UNTRUSTED_MIRROR_DOMAINS: frozenset[str] = frozenset({"practice-rust.beatai.org"})
+
+PLAIN_HTTP_URL_RE = re.compile(r"https?://[^\s<>)\]]+")
+
+MARKDOWN_HTTP_LINK_URL_RE = re.compile(r"\[[^\]]+\]\((https?://[^)\s]+)\)")
+
+
+
+def normalize_source_url(url: str) -> str:
+    """Normalize a source URL: lowercase scheme & host, strip trailing FQDN dots, `#fragment`, and trailing path slashes."""
+    parsed = urllib.parse.urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if hostname:
+        host_part = f"[{hostname}]" if ":" in hostname else hostname
+        userinfo = ""
+        if parsed.username is not None:
+            userinfo = parsed.username
+            if parsed.password is not None:
+                userinfo += f":{parsed.password}"
+            userinfo += "@"
+        port_part = f":{parsed.port}" if parsed.port is not None else ""
+        netloc = f"{userinfo}{host_part}{port_part}"
+    else:
+        netloc = parsed.netloc.lower()
+    path = parsed.path.rstrip("/")
+    return urllib.parse.urlunsplit((scheme, netloc, path, parsed.query, ""))
+
+
+
+def _untrusted_mirror_domain(url: str) -> Optional[str]:
+    """Return the matched untrusted mirror domain if `url` references a disallowed mirror, else None."""
+    host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower().rstrip(".")
+    for domain in UNTRUSTED_MIRROR_DOMAINS:
+        if host == domain or host.endswith(f".{domain}"):
+            return domain
+    return None
+
+
+
+def verify_bibliography_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify every lesson `**المصادر:**` URL appears in `مصادر.txt` and reject untrusted mirror domains."""
+    sources_file = repo_root / "مصادر.txt"
+    has_sources_file = sources_file.is_file()
+    bib_urls: Set[str] = set()
+
+    if has_sources_file:
+        sources_text = snapshot_read_text(sources_file)
+        for line_no, line in enumerate(sources_text.splitlines(), start=1):
+            for match in PLAIN_HTTP_URL_RE.finditer(line):
+                raw_url = match.group(0).rstrip(".,;:")
+                mirror = _untrusted_mirror_domain(raw_url)
+                if mirror is not None:
+                    errors.append(
+                        f"مصادر.txt:{line_no}: bibliography-parity lint: untrusted mirror domain "
+                        f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
+                    )
+                bib_urls.add(normalize_source_url(raw_url))
+
+    for level_dir in sorted(repo_root.glob("level-*")):
+        if not level_dir.is_dir():
+            continue
+        for md_file in sorted(level_dir.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            rel = md_file.relative_to(repo_root).as_posix()
+            text = snapshot_read_text(md_file)
+            for line_no, line in strip_fenced_blocks_for_links(text):
+                if "**المصادر:**" not in line:
+                    continue
+                sources_segment = line.split("**المصادر:**", 1)[1]
+                for raw_url in extract_markdown_http_link_urls(sources_segment):
+                    mirror = _untrusted_mirror_domain(raw_url)
+                    if mirror is not None:
+                        errors.append(
+                            f"{rel}:{line_no}: bibliography-parity lint: untrusted mirror domain "
+                            f"'{mirror}' in '{raw_url}'; replace with the official canonical URL"
+                        )
+                    if has_sources_file and normalize_source_url(raw_url) not in bib_urls:
+                        errors.append(
+                            f"{rel}:{line_no}: bibliography-parity lint: lesson citation URL "
+                            f"'{raw_url}' is missing from مصادر.txt"
+                        )
+
+
+
+def verify_lesson_readme_backlink(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require every lesson under `level-*/*.md` (when sibling `README.md` exists) to link to `./README.md` or `README.md`."""
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    if not (file_path.parent / "README.md").is_file():
+        return
+
+    for _line_no, line in strip_fenced_blocks_for_links(text):
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for m in LINK_RE.finditer(cleaned):
+            raw_target = m.group(1).strip()
+            if not raw_target:
+                continue
+            target = raw_target.split()[0].strip("<>")
+            raw_path = target.split("#", 1)[0]
+            if raw_path in ("./README.md", "README.md"):
+                return
+
+    errors.append(
+        f"{rel}: nav-parity lint: lesson is missing a relative back-link to './README.md' "
+        "(level syllabus guide)"
+    )
+
+
+
+_LESSON_INLINE_UNCODED_MARKER_RE = re.compile(
+    r"^//\s*verify:\s*uncoded-compile-fail\b",
+    re.IGNORECASE,
+)
+
+
+
+def _has_lesson_uncoded_compile_fail_marker(
+    text_lines: Sequence[str],
+    block: CodeBlock,
+) -> bool:
+    """Return True if a lesson `compile_fail` block is explicitly exempted from E#### pinning."""
+    # 1) HTML or plain `verify: uncoded-compile-fail` marker immediately above the opening fence.
+    prev_idx = block.line_no - 2
+    while prev_idx >= 0 and not text_lines[prev_idx].strip():
+        prev_idx -= 1
+    if prev_idx >= 0 and UNCODED_COMPILE_FAIL_MARKER_RE.fullmatch(text_lines[prev_idx].strip()):
+        return True
+    # 2) Leading `// verify: uncoded-compile-fail` comment inside the block body.
+    first_nonempty = next((ln.strip() for ln in block.body.splitlines() if ln.strip()), "")
+    return bool(_LESSON_INLINE_UNCODED_MARKER_RE.match(first_nonempty))
+
+
+
+def verify_no_duplicate_compile_fail_blocks(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> None:
+    """Ensure no two lessons across the curriculum share an identical `compile_fail` near-miss block."""
+    if lesson_files is None:
+        _, resolved_lessons = collect_markdown_files(repo_root)
+    else:
+        resolved_lessons = list(lesson_files)
+
+    seen: Dict[str, Tuple[str, int]] = {}
+    for md_file in resolved_lessons:
+        if not md_file.is_file():
+            continue
+        rel = md_file.relative_to(repo_root).as_posix()
+        text = snapshot_read_text(md_file)
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            if should_skip_block(block) is not None:
+                continue
+            expectation, _ = classify_block(block)
+            if expectation != "compile_fail":
+                continue
+            normalized = "\n".join(
+                line.strip() for line in block.body.splitlines() if line.strip()
+            )
+            if not normalized:
+                continue
+            prev = seen.get(normalized)
+            if prev is not None and prev[0] != rel:
+                prev_rel, prev_line = prev
+                errors.append(
+                    f"{rel}:{block.line_no}: duplicate-nearmiss lint: identical `compile_fail` "
+                    f"near-miss block duplicates {prev_rel}:{prev_line}; each lesson must "
+                    "demonstrate a distinct near-miss"
+                )
+            elif prev is None:
+                seen[normalized] = (rel, block.line_no)
+
+
+
+_POSITIVE_BLOCK_TOKEN_RE = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|::|->|=>|&&|\|\||[{}()\[\];,.:=<>+\-*/!&|^%?]"
+)
+
+
+
+def verify_no_near_duplicate_positive_blocks(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+    *,
+    min_lines: int = 10,
+    min_tokens: int = 25,
+    similarity_threshold: float = 0.65,
+) -> None:
+    """Detect copied or near-duplicate positive Rust lesson blocks across distinct lessons
+    using comment/string-masked 5-gram token Jaccard similarity."""
+    if lesson_files is None:
+        _, resolved_lessons = collect_markdown_files(repo_root)
+    else:
+        resolved_lessons = list(lesson_files)
+
+    indexed: List[Tuple[str, int, Set[Tuple[str, ...]]]] = []
+    for md_file in resolved_lessons:
+        if not md_file.is_file():
+            continue
+        rel = md_file.relative_to(repo_root).as_posix()
+        text = snapshot_read_text(md_file)
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust" or "ignore" in tokens:
+                continue
+            if should_skip_block(block) is not None:
+                continue
+            expectation, _ = classify_block(block)
+            if expectation not in ("positive", "positive_norun"):
+                continue
+            masked = _mask_rust_strings_and_comments(block.body)
+            non_empty_lines = [ln.strip() for ln in masked.splitlines() if ln.strip()]
+            if len(non_empty_lines) < min_lines:
+                continue
+            code_tokens = _POSITIVE_BLOCK_TOKEN_RE.findall(masked)
+            if len(code_tokens) < min_tokens:
+                continue
+            shingles = {
+                tuple(code_tokens[i : i + 5]) for i in range(len(code_tokens) - 4)
+            }
+            if not shingles:
+                continue
+            indexed.append((rel, block.line_no, shingles))
+
+    for i in range(len(indexed)):
+        rel_a, line_a, shingles_a = indexed[i]
+        for j in range(i + 1, len(indexed)):
+            rel_b, line_b, shingles_b = indexed[j]
+            if rel_a == rel_b:
+                continue
+            inter = len(shingles_a & shingles_b)
+            if inter == 0:
+                continue
+            union = len(shingles_a | shingles_b)
+            sim = inter / union
+            if sim >= similarity_threshold:
+                errors.append(
+                    f"{rel_b}:{line_b}: near-duplicate-positive lint: positive Rust block "
+                    f"is {sim:.0%} similar to {rel_a}:{line_a}; deduplicate or differentiate "
+                    "cross-lesson teaching examples to prevent security/pedagogical drift"
+                )
+
+
+
+_HASH_DOS_LOOKUP_O_N2_RE = re.compile(
+    r"(?:البحث|lookup)[^\n]{0,60}O\(\s*1\s*\)[^\n]{0,30}(?:إلى|to|->|→)[^\n]{0,20}O\(\s*n\s*(?:²|\^2)\s*\)",
+    re.I,
+)
+
+_HASH_DOS_SINGLE_LOOKUP_ON_RE = re.compile(r"O\(\s*n\s*\)", re.I)
+
+_NESTED_NICHE_HARDCODED_RE = re.compile(
+    r"Option\s*<\s*Option\s*<\s*bool\s*>\s*>[^\n]*(?:(?:`?2`?[^\n]{0,40}`?3`?)|(?:discriminant[^\n]{0,25}\b[23]\b))",
+    re.I,
+)
+
+_NICHE_UNSPECIFIED_DISCLAIMER_RE = re.compile(
+    r"(?:unspecified|not\s+guaranteed|layout\s+guarantee|غير\s+مضمون|غير\s+محد[ّ]?د|لا\s+يضمن|دون\s+ضمان)",
+    re.I,
+)
+
+
+
+def verify_scientific_claims(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    exempt_files: Optional[frozenset[str]] = None,
+) -> None:
+    """Reject scientifically inaccurate complexity and Rust layout claims in Markdown prose:
+    1. HashDoS single-lookup O(n²) phrasing without distinguishing O(n) per lookup vs O(n²) total.
+    2. Unverified hardcoded nested niche discriminant claims for `Option<Option<bool>>` without
+       stating that exact niche discriminants are unspecified by Rust layout guarantees."""
+    rel = file_path.relative_to(repo_root).as_posix()
+    if exempt_files and rel in exempt_files:
+        return
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if _HASH_DOS_LOOKUP_O_N2_RE.search(line) and not _HASH_DOS_SINGLE_LOOKUP_ON_RE.search(line):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: inaccurate HashDoS complexity "
+                "phrasing claims lookup degrades from O(1) to O(n²); distinguish O(n) per "
+                "single lookup vs O(n²) total cost for n colliding keys"
+            )
+        if _NESTED_NICHE_HARDCODED_RE.search(line) and not _NICHE_UNSPECIFIED_DISCLAIMER_RE.search(
+            line
+        ):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: unverified hardcoded nested niche "
+                "discriminant claim for Option<Option<bool>>; state that exact niche "
+                "discriminants are unspecified by Rust layout guarantees"
+            )
+
+
+
+HEADING_RE = re.compile(r"^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+
+def slugify_heading(heading_text: str) -> str:
+    """Convert a Markdown heading to a GitHub-compatible anchor slug.
+
+    Preserves Unicode letters (including Arabic), digits, combining marks,
+    hyphens, and underscores; converts spaces to hyphens and strips other
+    punctuation/symbols.
+    """
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading_text)
+    cleaned = HTML_TAG_RE.sub("", cleaned).strip().lower()
+    out: List[str] = []
+    for ch in cleaned:
+        if ch in (" ", "\t"):
+            out.append("-")
+            continue
+        if ch in ("-", "_"):
+            out.append(ch)
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "M", "N"):
+            out.append(ch)
+    return "".join(out)
+
+
+
+def extract_markdown_heading_slugs(text: str) -> Set[str]:
+    """Extract GitHub-compatible heading slugs outside fenced code blocks."""
+    slugs: Set[str] = set()
+    counts: Dict[str, int] = {}
+    for _, line in strip_fenced_blocks_for_links(text):
+        m = HEADING_RE.match(line)
+        if not m:
+            continue
+        base = slugify_heading(m.group(1))
+        if not base:
+            continue
+        if base not in counts:
+            counts[base] = 0
+            slug = base
+        else:
+            counts[base] += 1
+            slug = f"{base}-{counts[base]}"
+        while slug in slugs:
+            counts[base] += 1
+            slug = f"{base}-{counts[base]}"
+        slugs.add(slug)
+    return slugs
+
+
+
+def _get_cached_heading_slugs(
+    md_path: pathlib.Path,
+    heading_cache: Dict[pathlib.Path, Set[str]],
+    text: Optional[str] = None,
+) -> Set[str]:
+    resolved = md_path.resolve()
+    cached = heading_cache.get(resolved)
+    if cached is not None:
+        return cached
+    content = text if text is not None else snapshot_read_text(resolved)
+    slugs = extract_markdown_heading_slugs(content)
+    heading_cache[resolved] = slugs
+    return slugs
+
+
+
+def verify_relative_links(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    heading_cache: Optional[Dict[pathlib.Path, Set[str]]] = None,
+) -> None:
+    rel = file_path.relative_to(repo_root)
+    cache = heading_cache if heading_cache is not None else {}
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for m in LINK_RE.finditer(cleaned):
+            raw_target = m.group(1).strip()
+            if not raw_target:
+                continue
+            # Strip optional Markdown link title: (path "title")
+            target = raw_target.split()[0].strip("<>")
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            if "#" in target:
+                raw_path, raw_fragment = target.split("#", 1)
+            else:
+                raw_path, raw_fragment = target, None
+            target_path = urllib.parse.unquote(raw_path)
+            fragment = urllib.parse.unquote(raw_fragment) if raw_fragment is not None else None
+
+            if not target_path:
+                if fragment is None:
+                    continue
+                stats.links_checked += 1
+                slugs = _get_cached_heading_slugs(file_path, cache, text=text)
+                if not fragment or fragment.lower() not in slugs:
+                    errors.append(f"{rel}:{line_no}: broken anchor link '{target}'")
+                continue
+
+            stats.links_checked += 1
+            resolved = (file_path.parent / target_path).resolve()
+            if not resolved.exists():
+                errors.append(f"{rel}:{line_no}: broken relative link '{target}'")
+                continue
+            if fragment is not None and resolved.is_file() and resolved.suffix.lower() == ".md":
+                target_slugs = _get_cached_heading_slugs(resolved, cache)
+                if not fragment or fragment.lower() not in target_slugs:
+                    errors.append(f"{rel}:{line_no}: broken anchor link '{target}'")
+
+
+
+def format_level_label(dir_name: str) -> str:
+    m = LEVEL_DIR_NUM_RE.match(dir_name)
+    if m:
+        return f"Level {int(m.group(1))}"
+    return dir_name
+
+
+
+def parse_source_url_levels(raw: str) -> Set[str]:
+    levels: Set[str] = set()
+    for part in raw.split(","):
+        tok = part.strip().lower()
+        if not tok:
+            continue
+        if tok.isdigit():
+            levels.add(f"level-{int(tok):02d}")
+        elif tok.startswith("level-"):
+            levels.add(tok)
+        else:
+            levels.add(tok)
+    return levels
+
+
+
+def verify_source_urls(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    strict_all: bool = False,
+    enforced_levels: Optional[Set[str]] = None,
+) -> None:
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
+        return
+    if not strict_all:
+        active_levels = (
+            enforced_levels if enforced_levels is not None else set(DEFAULT_SOURCE_URL_LEVELS)
+        )
+        if not any(rel.parts[0].startswith(prefix) for prefix in active_levels):
+            return
+    level_label = format_level_label(rel.parts[0])
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if "**المصادر:**" not in line:
+            continue
+        sources_segment = line.split("**المصادر:**", 1)[1].split("|", 1)[0]
+        if not HTTPS_MARKDOWN_LINK_RE.search(sources_segment):
+            errors.append(
+                f"{rel}:{line_no}: {level_label} '**المصادر:**' line must include at least one clickable https:// Markdown link before '|'"
+            )
+            continue
+        if strict_all:
+            without_links = HTTPS_MARKDOWN_LINK_RE.sub(" ", sources_segment)
+            remaining = SOURCE_BOILERPLATE_RE.sub(" ", without_links).strip()
+            if len(remaining) > DEFAULT_MAX_UNLINKED_SOURCE_CHARS:
+                errors.append(
+                    f"{rel}:{line_no}: {level_label} '**المصادر:**' line has {len(remaining)} chars "
+                    f"of unlinked citation text ('{remaining}') exceeding strict limit of "
+                    f"{DEFAULT_MAX_UNLINKED_SOURCE_CHARS} chars; convert plain-text references into "
+                    "clickable https:// Markdown links"
+                )
+
+
+
+def describe_exclusion_scope(rel: pathlib.Path) -> str:
+    if (
+        len(rel.parts) == 2
+        and rel.parts[0].startswith("level-")
+        and rel.suffix == ".md"
+        and rel.name != "README.md"
+    ):
+        return f"{format_level_label(rel.parts[0])} lesson"
+    return str(rel)
+
+
+
+def verify_course_exclusions(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    rel = file_path.relative_to(repo_root)
+    scope_label = describe_exclusion_scope(rel)
+    is_root_readme = rel == pathlib.Path("README.md")
+
+    for line_no, line in enumerate(text.splitlines(), 1):
+        allow_readme_out_of_scope_disclaimer = is_root_readme and bool(
+            README_OUT_OF_SCOPE_DISCLAIMER_RE.match(line)
+        )
+        for m_wasm in COURSE_FORBIDDEN_WASM_RE.finditer(line):
+            if allow_readme_out_of_scope_disclaimer and m_wasm.group(0).lower() == "webassembly":
+                continue
+            errors.append(
+                f"{rel}:{line_no}: forbidden WebAssembly reference '{m_wasm.group(0)}' in {scope_label}"
+            )
+        for m_game in COURSE_FORBIDDEN_GAMEDEV_RE.finditer(line):
+            errors.append(
+                f"{rel}:{line_no}: forbidden Game Development reference '{m_game.group(0)}' in {scope_label}"
+            )
+        for m_gui in COURSE_FORBIDDEN_GUI_RE.finditer(line):
+            errors.append(
+                f"{rel}:{line_no}: forbidden Desktop GUI reference '{m_gui.group(0)}' in {scope_label}"
+            )
+        for m_rusqlite in COURSE_FORBIDDEN_RUSQLITE_RE.finditer(line):
+            errors.append(
+                f"{rel}:{line_no}: forbidden rusqlite reference '{m_rusqlite.group(0)}' in {scope_label}"
+            )
+        for m_win in COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE.finditer(line):
+            if (
+                allow_readme_out_of_scope_disclaimer
+                and re.sub(r"\s+", " ", m_win.group(0).lower()) == "windows internals"
+            ):
+                continue
+            errors.append(
+                f"{rel}:{line_no}: forbidden Windows Internals reference '{m_win.group(0)}' in {scope_label}"
+            )
+        for m_mac in COURSE_FORBIDDEN_MACOS_XNU_RE.finditer(line):
+            if (
+                allow_readme_out_of_scope_disclaimer
+                and re.sub(r"\s+", " ", m_mac.group(0).lower()) == "macos xnu"
+            ):
+                continue
+            errors.append(
+                f"{rel}:{line_no}: forbidden macOS XNU reference '{m_mac.group(0)}' in {scope_label}"
+            )
+
+
+
+def verify_standalone_framing(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject roadmap-only or non-standalone framing phrases in lessons and READMEs."""
+    rel = file_path.relative_to(repo_root)
+    scope_label = describe_exclusion_scope(rel)
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        for m in COURSE_FORBIDDEN_ROADMAP_FRAMING_RE.finditer(line):
+            errors.append(
+                f"{rel}:{line_no}: forbidden non-standalone roadmap framing '{m.group(0)}' in {scope_label}"
+            )
+
+
+
+def verify_toolchain_policy_prose(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject stale pre-1.100.1 MSRV fallback advice, resolver = "2" baseline framing,
+    and stale rustc 1.8x+/1.9x+ toolchain pins across Markdown prose and fenced code comments.
+    """
+    rel = file_path.relative_to(repo_root)
+    scope_label = describe_exclusion_scope(rel)
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        for pattern, reason in TOOLCHAIN_POLICY_PROSE_RULES:
+            for m in pattern.finditer(line):
+                errors.append(
+                    f"{rel}:{line_no}: {reason} '{m.group(0)}' in {scope_label}"
+                )
+
+
+
+def verify_companion_crate_links(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require every lesson under level-*/*.md (excluding README.md) to contain
+    at least one valid relative Markdown link outside fenced code blocks whose
+    resolved path exists inside examples/ or exercises/.
+    """
+    rel = file_path.relative_to(repo_root)
+    if (
+        len(rel.parts) != 2
+        or not rel.parts[0].startswith("level-")
+        or rel.suffix != ".md"
+        or rel.name == "README.md"
+    ):
+        return
+
+    resolved_root = repo_root.resolve()
+    for _, line in strip_fenced_blocks_for_links(text):
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for m in LINK_RE.finditer(cleaned):
+            raw_target = m.group(1).strip()
+            if not raw_target:
+                continue
+            target = raw_target.split()[0].strip("<>")
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            raw_path = target.split("#", 1)[0]
+            target_path = urllib.parse.unquote(raw_path)
+            if not target_path:
+                continue
+            resolved = (file_path.parent / target_path).resolve()
+            if not resolved.exists():
+                continue
+            try:
+                resolved_rel = resolved.relative_to(resolved_root)
+            except ValueError:
+                continue
+            if resolved_rel.parts and resolved_rel.parts[0] in ("examples", "exercises"):
+                return
+
+    errors.append(
+        f"{rel}: lesson must include at least one valid relative link to 'examples/' or 'exercises/' outside fenced code blocks"
+    )
+
+
+
+def verify_rust_block_length(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_lines: int = DEFAULT_MAX_RUST_BLOCK_LINES,
+) -> None:
+    """Enforce the len code-wall guardrail on fenced Rust blocks in lessons."""
+    if max_lines <= 0:
+        return
+    line_count = len(block.body.splitlines())
+    if line_count > max_lines:
+        rel = block.file_path.relative_to(repo_root)
+        errors.append(
+            f"{rel}:{block.line_no}: rust code block has {line_count} lines "
+            f"(exceeds len guardrail limit of {max_lines} lines); split into smaller "
+            "progressive chunks interleaved with explanations"
+        )
+
+
+
+def _count_substantive_prose_lines(
+    lines: List[str],
+    prev_end_line: int,
+    next_start_line: int,
+) -> int:
+    """Count substantive non-empty prose lines strictly between two fenced blocks.
+
+    Ignores blank lines, bare Markdown headings, horizontal rules, HTML
+    <details>/<summary> wrappers, Markdown table delimiter rows, and lines
+    inside non-Rust fenced code blocks.
+    """
+    if next_start_line <= prev_end_line + 1:
+        return 0
+    count = 0
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for raw_line in lines[prev_end_line : next_start_line - 1]:
+        if not in_fence:
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                continue
+        else:
+            if _is_fence_close(raw_line, fence_char, fence_len):
+                in_fence = False
+            continue
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if MARKDOWN_HEADING_RE.match(stripped):
+            continue
+        if MARKDOWN_HR_RE.match(stripped):
+            continue
+        if MARKDOWN_TABLE_SEP_RE.match(stripped):
+            continue
+        if HTML_DETAILS_SUMMARY_RE.match(stripped):
+            continue
+        count += 1
+    return count
+
+
+
+def verify_consecutive_rust_block_walls(
+    file_path: pathlib.Path,
+    text: str,
+    rust_blocks: List[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_lines: int = DEFAULT_MAX_CONSECUTIVE_RUST_LINES,
+    min_prose_lines: int = DEFAULT_MIN_INTERLEAVED_PROSE_LINES,
+) -> None:
+    """Reject back-to-back fenced Rust blocks that form a stacked code wall.
+
+    Adjacent Rust blocks separated by fewer than `min_prose_lines` substantive
+    prose lines are grouped into a run. Any multi-block run whose combined body
+    lines exceed `max_lines` fails verification.
+    """
+    if max_lines <= 0 or len(rust_blocks) < 2:
+        return
+
+    lines = text.splitlines()
+    rel = file_path.relative_to(repo_root)
+
+    def _block_end(block: CodeBlock) -> int:
+        if block.end_line > 0:
+            return block.end_line
+        return block.line_no + len(block.body.splitlines()) + 1
+
+    def _flush_run(run: List[CodeBlock]) -> None:
+        if len(run) < 2:
+            return
+        total_lines = sum(len(b.body.splitlines()) for b in run)
+        if total_lines > max_lines:
+            run_start = run[0].line_no
+            run_end = _block_end(run[-1])
+            errors.append(
+                f"{rel}:{run_start}-{run_end}: consecutive rust code blocks "
+                f"({len(run)} blocks, {total_lines} lines) exceed len guardrail limit "
+                f"of {max_lines} lines with fewer than {min_prose_lines} substantive "
+                "prose lines between blocks; extract scaffolding to a companion crate "
+                "or interleave mental-model checkpoints"
+            )
+
+    current_run: List[CodeBlock] = [rust_blocks[0]]
+    for block in rust_blocks[1:]:
+        prev_end = _block_end(current_run[-1])
+        prose_count = _count_substantive_prose_lines(lines, prev_end, block.line_no)
+        if prose_count < min_prose_lines:
+            current_run.append(block)
+        else:
+            _flush_run(current_run)
+            current_run = [block]
+    _flush_run(current_run)
+
+
+
+def _count_adjacent_block_separator_lines(
+    lines: List[str],
+    prev_end_line: int,
+    next_start_line: int,
+) -> int:
+    """Count substantive prose or Markdown heading lines strictly between two fenced blocks."""
+    if next_start_line <= prev_end_line + 1:
+        return 0
+    count = 0
+    for raw_line in lines[prev_end_line : next_start_line - 1]:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if MARKDOWN_HR_RE.match(stripped):
+            continue
+        if MARKDOWN_TABLE_SEP_RE.match(stripped):
+            continue
+        if HTML_DETAILS_SUMMARY_RE.match(stripped):
+            continue
+        count += 1
+    return count
+
+
+
+def verify_adjacent_fenced_blocks(
+    file_path: pathlib.Path,
+    text: str,
+    all_blocks: List[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject any pair of adjacent fenced code blocks (any language) in lessons
+    that have zero substantive prose or heading lines between them.
+    """
+    if len(all_blocks) < 2:
+        return
+
+    lines = text.splitlines()
+    rel = file_path.relative_to(repo_root).as_posix()
+
+    def _block_end(block: CodeBlock) -> int:
+        if block.end_line > 0:
+            return block.end_line
+        return block.line_no + len(block.body.splitlines()) + 1
+
+    for prev_block, next_block in zip(all_blocks, all_blocks[1:]):
+        prev_end = _block_end(prev_block)
+        if _count_adjacent_block_separator_lines(lines, prev_end, next_block.line_no) == 0:
+            prev_lang = prev_block.info_tokens[0] if prev_block.info_tokens else "plain"
+            next_lang = next_block.info_tokens[0] if next_block.info_tokens else "plain"
+            next_end = _block_end(next_block)
+            errors.append(
+                f"{rel}:{prev_block.line_no}-{next_end}: adjacent fenced code blocks "
+                f"({prev_lang} -> {next_lang}) have zero substantive prose or heading lines "
+                "between them; add a concise transition line explaining the next block"
+            )
+
+
+
+def _check_table_row_lengths(
+    rel_posix: str,
+    text: str,
+    errors: List[str],
+    max_chars: int,
+    label: str,
+) -> None:
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        if not in_fence:
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                continue
+        else:
+            if _is_fence_close(raw_line, fence_char, fence_len):
+                in_fence = False
+            continue
+        stripped = raw_line.lstrip()
+        if stripped.startswith("|") and len(raw_line) > max_chars:
+            errors.append(
+                f"{rel_posix}:{line_no}: {label} table row has {len(raw_line)} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); condense cell content"
+            )
+
+
+
+def _is_readme_table_row_target(rel: pathlib.Path) -> bool:
+    rel_posix = rel.as_posix()
+    if rel_posix in README_TABLE_ROW_GUARDRAIL_PATHS:
+        return True
+    return (
+        len(rel.parts) == 3
+        and rel.parts[0] in ("examples", "exercises")
+        and rel.name == "README.md"
+    )
+
+
+
+def verify_readme_table_row_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_README_TABLE_ROW_CHARS,
+) -> None:
+    """Enforce the len table-row width ceiling on top-level/workspace and sub-crate README files."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if not _is_readme_table_row_target(rel):
+        return
+    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, "README")
+
+
+
+def verify_lesson_table_row_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LESSON_TABLE_ROW_CHARS,
+) -> None:
+    """Enforce the len table-row width ceiling on all level-* lessons and level-*/README.md."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or not rel.parts[0].startswith("level-") or rel.suffix != ".md":
+        return
+    label = "level README" if rel.name == "README.md" else "lesson"
+    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, label)
+
+
+
+def _is_lesson_file(rel: pathlib.Path) -> bool:
+    return (
+        len(rel.parts) == 2
+        and rel.parts[0].startswith("level-")
+        and rel.suffix == ".md"
+        and rel.name != "README.md"
+    )
+
+
+
+def _course_doc_label(rel: pathlib.Path) -> Optional[str]:
+    if _is_lesson_file(rel):
+        return "lesson"
+    rel_posix = rel.as_posix()
+    if rel_posix in README_TABLE_ROW_GUARDRAIL_PATHS:
+        return "README"
+    if len(rel.parts) == 2 and rel.parts[0].startswith("level-") and rel.name == "README.md":
+        return "level README"
+    if len(rel.parts) == 3 and rel.parts[0] in ("examples", "exercises") and rel.name == "README.md":
+        return "README"
+    return None
+
+
+
+def _iter_logical_list_blocks(text: str) -> List[List[Tuple[int, int, str]]]:
+    """Parse non-fenced Markdown lines into contiguous list blocks of logical list items.
+
+    Indented continuation lines immediately following a list item are joined into
+    that logical item. A contiguous list block is broken by fenced code blocks,
+    headings, tables, horizontal rules, blockquotes, HTML wrapper lines,
+    `**المصادر:**` lines, or non-indented prose lines.
+    """
+    blocks: List[List[Tuple[int, int, str]]] = []
+    cur_block: List[Tuple[int, int, str]] = []
+    cur_item: Optional[Tuple[int, int, List[str]]] = None
+    prev_line_no: Optional[int] = None
+
+    def _flush_item() -> None:
+        nonlocal cur_item
+        if cur_item is None:
+            return
+        start_ln, end_ln, parts = cur_item
+        if len(parts) == 1:
+            logical = parts[0]
+        else:
+            logical = parts[0].rstrip() + " " + " ".join(p.strip() for p in parts[1:])
+        cur_block.append((start_ln, end_ln, logical))
+        cur_item = None
+
+    def _flush_block() -> None:
+        nonlocal cur_block
+        _flush_item()
+        if cur_block:
+            blocks.append(cur_block)
+            cur_block = []
+
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        if prev_line_no is not None and line_no > prev_line_no + 1:
+            _flush_block()
+        prev_line_no = line_no
+        stripped = raw_line.strip()
+        if not stripped:
+            _flush_item()
+            continue
+        if (
+            "**المصادر:**" in raw_line
+            or stripped.startswith("|")
+            or stripped.startswith(">")
+            or MARKDOWN_HEADING_RE.match(stripped)
+            or MARKDOWN_HR_RE.match(stripped)
+            or HTML_WRAPPER_LINE_RE.match(raw_line)
+        ):
+            _flush_block()
+            continue
+        if MARKDOWN_LIST_ITEM_RE.match(raw_line):
+            _flush_item()
+            cur_item = (line_no, line_no, [raw_line])
+        elif cur_item is not None and (raw_line.startswith(" ") or raw_line.startswith("\t")):
+            start_ln, _, parts = cur_item
+            parts.append(raw_line)
+            cur_item = (start_ln, line_no, parts)
+        else:
+            _flush_block()
+
+    _flush_block()
+    return blocks
+
+
+
+def verify_lesson_bullet_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
+) -> None:
+    """Enforce the len bullet-length ceiling on logical list items in lessons and READMEs."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    label = _course_doc_label(rel)
+    if label is None:
+        return
+    rel_posix = rel.as_posix()
+    for block in _iter_logical_list_blocks(text):
+        for start_ln, end_ln, logical_item in block:
+            char_len = len(logical_item)
+            if char_len > max_chars:
+                loc = f"{rel_posix}:{start_ln}" if start_ln == end_ln else f"{rel_posix}:{start_ln}-{end_ln}"
+                errors.append(
+                    f"{loc}: {label} bullet has {char_len} chars "
+                    f"(exceeds len guardrail limit of {max_chars} chars); split into nested "
+                    "sub-bullets with bold lead-ins or a concise table"
+                )
+
+
+
+def verify_list_block_limits(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LIST_BLOCK_CHARS,
+    max_items: int = DEFAULT_MAX_LIST_BLOCK_ITEMS,
+) -> None:
+    """Enforce len volume and item-count ceilings on uninterrupted list blocks."""
+    if max_chars <= 0 and max_items <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    label = _course_doc_label(rel)
+    if label is None:
+        return
+    rel_posix = rel.as_posix()
+    for block in _iter_logical_list_blocks(text):
+        start_ln = block[0][0]
+        end_ln = block[-1][1]
+        loc = f"{rel_posix}:{start_ln}" if start_ln == end_ln else f"{rel_posix}:{start_ln}-{end_ln}"
+        item_count = len(block)
+        total_chars = sum(len(item_text) for _, _, item_text in block)
+        if max_chars > 0 and total_chars > max_chars:
+            errors.append(
+                f"{loc}: {label} list block has {total_chars} chars across {item_count} items "
+                f"(exceeds len guardrail limit of {max_chars} chars); break up with crisp "
+                "subheadings, a comparison table, or a code checkpoint"
+            )
+        if max_items > 0 and item_count > max_items:
+            errors.append(
+                f"{loc}: {label} list block has {item_count} items "
+                f"(exceeds len guardrail limit of {max_items} items); split into smaller "
+                "grouped lists separated by subheadings or a table"
+            )
+
+
+
+def verify_lesson_prose_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_LESSON_PROSE_CHARS,
+) -> None:
+    """Enforce the len prose-length ceiling on logical prose paragraphs in lessons and READMEs."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    label = _course_doc_label(rel)
+    if label is None:
+        return
+    rel_posix = rel.as_posix()
+
+    para_lines: List[Tuple[int, str]] = []
+    prev_line_no: Optional[int] = None
+
+    def _flush_paragraph() -> None:
+        nonlocal para_lines
+        if not para_lines:
+            return
+        if len(para_lines) == 1:
+            start_ln, raw = para_lines[0]
+            char_len = len(raw)
+            loc = f"{rel_posix}:{start_ln}"
+        else:
+            start_ln = para_lines[0][0]
+            end_ln = para_lines[-1][0]
+            joined = " ".join(line.strip() for _, line in para_lines)
+            char_len = len(joined)
+            loc = f"{rel_posix}:{start_ln}-{end_ln}"
+        if char_len > max_chars:
+            errors.append(
+                f"{loc}: {label} prose paragraph has {char_len} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); split into crisp "
+                "2-3 sentence paragraphs or structured bullets"
+            )
+        para_lines = []
+
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        stripped = raw_line.strip()
+        is_excluded = (
+            not stripped
+            or "**المصادر:**" in raw_line
+            or stripped.startswith("|")
+            or stripped.startswith(">")
+            or MARKDOWN_HEADING_RE.match(stripped)
+            or MARKDOWN_HR_RE.match(stripped)
+            or MARKDOWN_LIST_ITEM_RE.match(raw_line)
+            or HTML_WRAPPER_LINE_RE.match(raw_line)
+        )
+        if is_excluded:
+            _flush_paragraph()
+            continue
+        if para_lines and prev_line_no is not None and line_no != prev_line_no + 1:
+            _flush_paragraph()
+        para_lines.append((line_no, raw_line))
+        prev_line_no = line_no
+    _flush_paragraph()
+
+
+
+def verify_blockquote_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_line_chars: int = DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS,
+    max_bullet_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
+    max_block_chars: int = DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS,
+) -> None:
+    """Enforce len ceilings on blockquote lines, quoted bullets, and contiguous blocks."""
+    if max_line_chars <= 0 and max_bullet_chars <= 0 and max_block_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    label = _course_doc_label(rel)
+    if label is None:
+        return
+    rel_posix = rel.as_posix()
+
+    block_parts: List[str] = []
+    block_start_line: Optional[int] = None
+    block_end_line: Optional[int] = None
+    prev_bq_line: Optional[int] = None
+    in_quoted_fence = False
+    q_fence_char = ""
+    q_fence_len = 0
+
+    def _flush_block() -> None:
+        nonlocal block_parts, block_start_line, block_end_line, in_quoted_fence, q_fence_char, q_fence_len
+        if block_parts and max_block_chars > 0 and block_start_line is not None and block_end_line is not None:
+            joined = " ".join(block_parts)
+            if len(joined) > max_block_chars:
+                loc = (
+                    f"{rel_posix}:{block_start_line}"
+                    if block_start_line == block_end_line
+                    else f"{rel_posix}:{block_start_line}-{block_end_line}"
+                )
+                errors.append(
+                    f"{loc}: {label} blockquote block has {len(joined)} chars "
+                    f"(exceeds len guardrail limit of {max_block_chars} chars); shorten "
+                    "callout or convert into structured bullets or a compact table"
+                )
+        block_parts = []
+        block_start_line = None
+        block_end_line = None
+        in_quoted_fence = False
+        q_fence_char = ""
+        q_fence_len = 0
+
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        stripped = raw_line.strip()
+        if not stripped.startswith(">"):
+            _flush_block()
+            prev_bq_line = None
+            continue
+
+        if prev_bq_line is not None and line_no != prev_bq_line + 1:
+            _flush_block()
+        prev_bq_line = line_no
+
+        inner = BLOCKQUOTE_PREFIX_RE.sub("", raw_line)
+        inner_stripped = inner.strip()
+
+        if in_quoted_fence:
+            if _is_fence_close(inner, q_fence_char, q_fence_len):
+                in_quoted_fence = False
+                q_fence_char = ""
+                q_fence_len = 0
+            continue
+
+        opened = _parse_fence_open(inner)
+        if opened is not None:
+            q_fence_char, q_fence_len, _ = opened
+            in_quoted_fence = True
+            continue
+
+        if not inner_stripped:
+            continue
+
+        if (
+            "**المصادر:**" in raw_line
+            or inner_stripped.startswith("|")
+            or MARKDOWN_HEADING_RE.match(inner_stripped)
+            or MARKDOWN_HR_RE.match(inner_stripped)
+            or HTML_WRAPPER_LINE_RE.match(inner)
+        ):
+            continue
+
+        if MARKDOWN_LIST_ITEM_RE.match(inner):
+            if max_bullet_chars > 0 and len(raw_line) > max_bullet_chars:
+                errors.append(
+                    f"{rel_posix}:{line_no}: {label} quoted bullet has {len(raw_line)} chars "
+                    f"(exceeds len guardrail limit of {max_bullet_chars} chars); convert to "
+                    "unquoted structured bullets or split into concise items"
+                )
+        else:
+            if max_line_chars > 0 and len(raw_line) > max_line_chars:
+                errors.append(
+                    f"{rel_posix}:{line_no}: {label} blockquote line has {len(raw_line)} chars "
+                    f"(exceeds len guardrail limit of {max_line_chars} chars); tighten callout "
+                    "or convert multi-point note to bullets or a table"
+                )
+
+        if block_start_line is None:
+            block_start_line = line_no
+        block_end_line = line_no
+        block_parts.append(inner_stripped)
+
+    _flush_block()
+
+
+
+def verify_closing_takeaway_length(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS,
+) -> None:
+    """Enforce the len closing-takeaway ceiling on bullets between the final `---` and `**المصادر:**`."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    rel_posix = rel.as_posix()
+    non_fenced = strip_fenced_blocks_for_links(text)
+    sources_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        if "**المصادر:**" in raw_line:
+            sources_line = line_no
+    if sources_line is None:
+        return
+    last_hr_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        if line_no < sources_line and MARKDOWN_HR_RE.match(raw_line.strip()):
+            last_hr_line = line_no
+    if last_hr_line is None:
+        return
+    for line_no, raw_line in non_fenced:
+        if not (last_hr_line < line_no < sources_line):
+            continue
+        if MARKDOWN_LIST_ITEM_RE.match(raw_line) and len(raw_line) > max_chars:
+            errors.append(
+                f"{rel_posix}:{line_no}: closing takeaway bullet has {len(raw_line)} chars "
+                f"(exceeds len guardrail limit of {max_chars} chars); split into 2-4 crisp "
+                "takeaways and place companion crate links in a callout above '---'"
+            )
+
+
+
+def _tokenize_for_overlap(line: str) -> Set[str]:
+    """Extract normalized Arabic/Latin/alphanumeric tokens for table-to-bullet overlap checks."""
+    cleaned = re.sub(r"\]\([^)]+\)", "]", line)
+    return {
+        tok.lower()
+        for tok in OVERLAP_TOKEN_RE.findall(cleaned)
+        if len(tok) >= 2 and tok.lower() not in OVERLAP_STOPWORDS
+    }
+
+
+
+def verify_post_table_duplication(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    enabled: bool = True,
+    lookahead_lines: int = DEFAULT_POST_TABLE_LOOKAHEAD_LINES,
+) -> None:
+    """Flag bullets within `lookahead_lines` below a Markdown table that duplicate table rows."""
+    if not enabled:
+        return
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    rel_posix = rel.as_posix()
+    lines = text.splitlines()
+    non_fenced_map: Dict[int, str] = dict(strip_fenced_blocks_for_links(text))
+    n = len(lines)
+    idx = 1
+    while idx <= n:
+        if idx in non_fenced_map and non_fenced_map[idx].lstrip().startswith("|"):
+            tbl_rows: List[str] = []
+            while idx <= n and idx in non_fenced_map and non_fenced_map[idx].lstrip().startswith("|"):
+                row = non_fenced_map[idx]
+                if not MARKDOWN_TABLE_SEP_RE.match(row.strip()):
+                    tbl_rows.append(row)
+                idx += 1
+            tbl_end = idx - 1
+            body_rows = tbl_rows[1:] if len(tbl_rows) > 1 else tbl_rows
+            if not body_rows:
+                continue
+            table_tokens: Set[str] = set()
+            for row in body_rows:
+                table_tokens |= _tokenize_for_overlap(row)
+            if not table_tokens:
+                continue
+            for b_idx in range(tbl_end + 1, min(n, tbl_end + lookahead_lines) + 1):
+                if b_idx not in non_fenced_map:
+                    break
+                b_line = non_fenced_map[b_idx]
+                b_stripped = b_line.strip()
+                if MARKDOWN_HEADING_RE.match(b_stripped) or MARKDOWN_HR_RE.match(b_stripped):
+                    break
+                if not MARKDOWN_LIST_ITEM_RE.match(b_line):
+                    continue
+                bullet_tokens = _tokenize_for_overlap(b_line)
+                if not bullet_tokens:
+                    continue
+                shared_count = len(bullet_tokens & table_tokens)
+                overlap = shared_count / len(bullet_tokens)
+                is_high_overlap = (
+                    len(bullet_tokens) >= 8
+                    and shared_count >= DEFAULT_POST_TABLE_HIGH_MIN_SHARED_TOKENS
+                    and overlap >= DEFAULT_POST_TABLE_HIGH_OVERLAP_THRESHOLD
+                )
+                is_substantive_overlap = (
+                    len(bullet_tokens) >= 12
+                    and shared_count >= DEFAULT_POST_TABLE_MIN_SHARED_TOKENS
+                    and overlap >= DEFAULT_POST_TABLE_OVERLAP_THRESHOLD
+                )
+                if is_high_overlap or is_substantive_overlap:
+                    errors.append(
+                        f"{rel_posix}:{b_idx}: post-table bullet duplicates preceding table "
+                        f"({shared_count}/{len(bullet_tokens)} tokens, {overlap:.0%} overlap); "
+                        "split dense table rows cleanly or reference an existing subsection "
+                        "instead of repeating table cells"
+                    )
+        else:
+            idx += 1
+
+
+
+def verify_heading_table_spacing(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject any non-fenced Markdown heading immediately followed by a pipe-delimited table row."""
+    rel_posix = file_path.relative_to(repo_root).as_posix()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    prev_was_heading = False
+    prev_line_no = 0
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        if not in_fence:
+            opened = _parse_fence_open(raw_line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                prev_was_heading = False
+                continue
+        else:
+            if _is_fence_close(raw_line, fence_char, fence_len):
+                in_fence = False
+                prev_was_heading = False
+            continue
+        stripped = raw_line.lstrip()
+        if prev_was_heading and stripped.startswith("|"):
+            errors.append(
+                f"{rel_posix}:{prev_line_no}-{line_no}: Markdown heading is immediately followed "
+                "by a pipe-delimited table row with zero blank lines; insert a blank line between them"
+            )
+        prev_was_heading = bool(MARKDOWN_HEADING_RE.match(stripped))
+        prev_line_no = line_no
+
+
+
+def _is_commonmark_whitespace(ch: Optional[str]) -> bool:
+    """Return True if ch is None (line boundary) or CommonMark 0.31.2 Unicode whitespace."""
+    if ch is None:
+        return True
+    return ch in (" ", "\t", "\n", "\r", "\f") or unicodedata.category(ch) == "Zs"
+
+
+
+def _is_commonmark_punctuation(ch: Optional[str]) -> bool:
+    """Return True if ch is CommonMark 0.31.2 Unicode punctuation (P* or S* categories)."""
+    if ch is None:
+        return False
+    return unicodedata.category(ch)[0] in ("P", "S")
+
+
+
+def verify_markdown_bold_delimiters(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Detect glued bold delimiters that cannot open strong emphasis under CommonMark 0.31.2 §6.2.
+
+    Under CommonMark §6.2, a `**` delimiter run followed by Unicode punctuation/symbol
+    (such as a backtick, quote, or parenthesis) is only left-flanking when preceded by
+    whitespace or punctuation. Gluing a letter directly before `**` (e.g. Arabic `و**`
+    before `` `code` ``) prevents strong emphasis from opening and renders literal `**`.
+    """
+    rel = file_path.relative_to(repo_root).as_posix()
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        n = len(line)
+        i = 0
+        in_bold = False
+        while i < n:
+            ch = line[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                j = i
+                while j < n and line[j] == "`":
+                    j += 1
+                tick_len = j - i
+                pos = j
+                found_close = -1
+                while pos < n:
+                    if line[pos] == "`":
+                        k = pos
+                        while k < n and line[k] == "`":
+                            k += 1
+                        if k - pos == tick_len:
+                            found_close = k
+                            break
+                        pos = k
+                    else:
+                        pos += 1
+                i = found_close if found_close != -1 else j
+                continue
+            if ch == "*":
+                j = i
+                while j < n and line[j] == "*":
+                    j += 1
+                run_len = j - i
+                if run_len >= 2:
+                    prev_ch = line[i - 1] if i > 0 else None
+                    next_ch = line[j] if j < n else None
+                    prev_ws = _is_commonmark_whitespace(prev_ch)
+                    next_ws = _is_commonmark_whitespace(next_ch)
+                    prev_punct = _is_commonmark_punctuation(prev_ch)
+                    next_punct = _is_commonmark_punctuation(next_ch)
+                    left_flanking = (not next_ws) and ((not next_punct) or prev_ws or prev_punct)
+                    right_flanking = (not prev_ws) and ((not prev_punct) or next_ws or next_punct)
+                    if not in_bold:
+                        if left_flanking:
+                            in_bold = True
+                        elif (not prev_ws) and (not prev_punct) and next_punct:
+                            snippet = line[max(0, i - 4) : min(n, j + 16)]
+                            errors.append(
+                                f"{rel}:{line_no}: glued bold delimiter '{snippet}' cannot open "
+                                "strong emphasis under CommonMark 0.31.2 §6.2 "
+                                "(insert a space before '**')"
+                            )
+                            # Track as opened so its paired closing '**' (even if followed by
+                            # punctuation like '؛' or '،') resets state cleanly for later spans.
+                            in_bold = True
+                    else:
+                        if right_flanking:
+                            in_bold = False
+                        elif left_flanking:
+                            in_bold = True
+                i = j
+                continue
+            i += 1
+
+
+
+def verify_len_structure(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    strict_source_urls: bool = False,
+    source_url_levels: Optional[Set[str]] = None,
+) -> None:
+    rel = file_path.relative_to(repo_root)
+    for label, pattern in REQUIRED_LEN_PATTERNS:
+        if not pattern.search(text):
+            errors.append(f"{rel}: missing required len section '{label}'")
+    roadmap_idx = text.find("**خريطة الدرس:**")
+    if roadmap_idx != -1:
+        opening_preamble = text[:roadmap_idx]
+    else:
+        first_h2 = re.search(r"^##\s+", text, re.M)
+        opening_preamble = text[: first_h2.start()] if first_h2 else text
+    if OPENING_META_ANNOUNCEMENT_RE.search(opening_preamble):
+        errors.append(
+            f"{rel}: opening meta-announcement 'في هذا الدرس' before lesson roadmap "
+            "violates len direct-entry rule; start directly with the core concept or roadmap"
+        )
+    non_fenced = strip_fenced_blocks_for_links(text)
+    sources_line: Optional[int] = None
+    for line_no, raw_line in non_fenced:
+        stripped = raw_line.strip()
+        if LABELED_SUMMARY_HEADING_RE.match(stripped):
+            errors.append(
+                f"{rel}:{line_no}: labeled summary heading '{stripped}' violates len "
+                "unlabeled closing-takeaways rule; use 2-4 crisp takeaways under '---' instead"
+            )
+        if "**المصادر:**" in raw_line:
+            sources_line = line_no
+    if sources_line is not None:
+        last_hr_line: Optional[int] = None
+        for line_no, raw_line in non_fenced:
+            if line_no < sources_line and MARKDOWN_HR_RE.match(raw_line.strip()):
+                last_hr_line = line_no
+        if last_hr_line is None:
+            errors.append(
+                f"{rel}: missing closing '---' separator with {MIN_CLOSING_TAKEAWAYS}-"
+                f"{MAX_CLOSING_TAKEAWAYS} takeaway bullets before '**المصادر:**'"
+            )
+        else:
+            takeaway_count = sum(
+                1
+                for line_no, raw_line in non_fenced
+                if last_hr_line < line_no < sources_line
+                and MARKDOWN_LIST_ITEM_RE.match(raw_line)
+            )
+            if not (MIN_CLOSING_TAKEAWAYS <= takeaway_count <= MAX_CLOSING_TAKEAWAYS):
+                errors.append(
+                    f"{rel}: closing takeaways section between final '---' and '**المصادر:**' "
+                    f"has {takeaway_count} bullet(s) (expected {MIN_CLOSING_TAKEAWAYS}-"
+                    f"{MAX_CLOSING_TAKEAWAYS})"
+                )
+    verify_source_urls(
+        file_path,
+        text,
+        repo_root,
+        errors,
+        strict_all=strict_source_urls,
+        enforced_levels=source_url_levels,
+    )
+
+
+def verify_lesson_code_block_governance(
+    md_file: pathlib.Path,
+    text: str,
+    rust_blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce lesson Rust code block governance across all lessons."""
+    from verifier.security_checks import audit_rust_snippet_safety
+
+    rel = md_file.relative_to(repo_root).as_posix()
+    text_lines = text.splitlines()
+
+    for block in rust_blocks:
+        tokens = block.info_tokens
+        if not tokens or tokens[0] != "rust":
+            continue
+
+        if "ignore" in tokens:
+            first_nonempty = next(
+                (line.strip() for line in block.body.splitlines() if line.strip()),
+                "",
+            )
+            if not any(first_nonempty.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES):
+                allowed = ", ".join(SKIP_COMMENT_PREFIXES)
+                errors.append(
+                    f"{rel}:{block.line_no}: lesson-governance lint: untagged `rust,ignore` "
+                    f"fence must start with an approved skip-reason tag ({allowed})"
+                )
+            continue
+
+        skip_reason = should_skip_block(block)
+        expectation, _ = classify_block(block)
+        if skip_reason is not None:
+            first_nonempty = next(
+                (line.strip() for line in block.body.splitlines() if line.strip()),
+                "",
+            )
+            if first_nonempty.startswith("// [no_std:") and expectation in (
+                "positive",
+                "positive_norun",
+            ):
+                if "unsafe" in block.body:
+                    for finding in audit_rust_snippet_safety(repo_root, block.body):
+                        if finding.get("kind") == "missing_safety_comment":
+                            inner_line = finding.get("line", 1)
+                            errors.append(
+                                f"{rel}:{block.line_no} (block line {inner_line}): "
+                                "lesson-governance lint: conceptual `no_std` positive Rust block "
+                                "contains `unsafe {` without a preceding '// SAFETY:' comment"
+                            )
+            continue
+
+        if expectation in ("positive", "positive_norun"):
+            if "unsafe" in block.body:
+                for finding in audit_rust_snippet_safety(repo_root, block.body):
+                    if finding.get("kind") == "missing_safety_comment":
+                        inner_line = finding.get("line", 1)
+                        errors.append(
+                            f"{rel}:{block.line_no} (block line {inner_line}): "
+                            "lesson-governance lint: compiled positive Rust block contains "
+                            "`unsafe {` without a preceding '// SAFETY:' comment"
+                        )
+
+        if expectation == "compile_fail":
+            expected_codes = extract_block_expected_error_codes(block)
+            if not expected_codes and not _has_lesson_uncoded_compile_fail_marker(
+                text_lines, block
+            ):
+                errors.append(
+                    f"{rel}:{block.line_no}: lesson-governance lint: `compile_fail` block "
+                    "must pin an explicit E#### error code (e.g. ```rust,compile_fail,E0308) "
+                    "or declare `<!-- verify: uncoded-compile-fail -->` immediately above the fence"
+                )
