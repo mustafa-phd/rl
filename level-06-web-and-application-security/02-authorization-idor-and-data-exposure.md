@@ -2,14 +2,38 @@
 
 تصدّرت ثغرات **التحكم المعطوب بالوصول (`Broken Access Control — A01`)** قائمة OWASP لأنها لا تنبع من خطأ لغوي بل من غياب **ربط إثبات الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد؛ فالمصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن وكل عملية عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** نبدأ بنمذجة `TenantScoped<T>` لعزل المستأجرين و`Redacted<T>` لحجب الأسرار ثم تصنيف محفّزات صيغ `TSV`/`CSV` (`classify_tsv_audit_cell`)، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
+**خريطة الدرس:** نبدأ بفكرة تغليف المورد بحدود المستأجر (`TenantScoped<T>`)، ثم نوسّعها مع `Actor` المختوم و`Redacted<T>` وتصنيف محفّزات صيغ `TSV`/`CSV` (`classify_tsv_audit_cell`)، ثم نفكّك `#[serde(deny_unknown_fields)]` ونمط DTO، ونفصّل `IDOR`/`BOLA`/`BFLA` والتصعيد و`Mass Assignment` وتسريب الأسرار و`EXIF`.
 
 - **التطبيق المرجعي المرافق:** راجع عزل المستأجرين `TenantScoped<T>` ورمز القدرة المختوم `Actor` (عبر `AuthIssuer` و`SessionVerifier` و`Actor::authenticate` بواجهات قراءة خاصة فقط) وغلاف الأسرار وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
+## لماذا يغلق تغليف المورد (`TenantScoped<T>`) ثغرات `IDOR`/`BOLA`؟
+
+تقع ثغرات **`IDOR`/`BOLA`** عندما يجلب الخادم سجلًا برقمه (`invoice_id`) دون التحقق من أن `tenant_id` للسجل يطابق `tenant_id` للمستخدم الحالي. تغليف المورد داخل هيكل لا يُخرج مرجعًا إلا بعد مطابقة المستأجر يجعل نسيان الفحص مستحيلًا:
+
+```rust
+struct Scoped<T> { tenant_id: u64, inner: T }
+impl<T> Scoped<T> {
+    fn get_for(&self, actor_tenant: u64) -> Option<&T> {
+        (self.tenant_id == actor_tenant).then_some(&self.inner)
+    }
+}
+
+fn main() {
+    let inv = Scoped { tenant_id: 1, inner: "Q4-Invoice" };
+    assert_eq!(inv.get_for(1), Some(&"Q4-Invoice"));
+    assert_eq!(inv.get_for(2), None); // مستأجر آخر لا يرى البيانات أبدًا
+}
+```
+
 ## مثال عملي: عزل المستأجر `TenantScoped`، غلاف `Redacted<T>`، وتصنيف محفّزات صيغ `TSV`/`CSV`
 
 ### 1) عزل المستأجرين (`TenantScoped<T>`) وحجب الأسرار (`Redacted<T>`)
+
+في النسخة المتكاملة أدناه نضيف ثلاث ضمانات فوق غلاف العزل الأساسي:
+- **رمز قدرة مختوم (`auth::Actor`):** حقوله خاصة ولا يُنشأ إلا عبر `Actor::authenticate` مع سمة `SessionVerifier` مختومة تمنع التزوير الخارجي.
+- **حجب الأسرار تلقائيًا (`Redacted<T>`):** يطبّق `Debug` و`Display` لإخراج `[REDACTED]` حتى لا تتسرّب مفاتيح API في السجلات.
+- **تحقق مزدوج للمستأجر والمالك (`fetch_invoice`):** يطابق `tenant_id` داخل `TenantScoped::get_for` ثم يطابق `owner_id` قبل إرجاع الفاتورة.
 
 ```rust
 use std::fmt;

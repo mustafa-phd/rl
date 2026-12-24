@@ -2,13 +2,29 @@
 
 البرمجة الخالية من الأقفال (Lock-Free) تستبدل القفل الشامل بعملية **المقارنة والاستبدال الذرّية (`CAS` — `compare_exchange`)**: تقرأ القيمة الحالية، تحسب القيمة الجديدة، وتطلب من المعالج استبدالها **فقط إن لم يغيّرها خيط آخر في هذه الأثناء**، وإلا تُعيد المحاولة.
 
-**خريطة الدرس:** نبدأ بالمثال العملي لـ `CAS` والقفل الدوراني، ثم نعرض هرمية ضمانات التقدّم (`Wait-Free` / `Lock-Free` / `Obstruction-Free`)، ونقارن `compare_exchange` بـ `compare_exchange_weak` ونكشف خطر `ABA` وطرق صدّه.
+**خريطة الدرس:** نبدأ بالنموذج الذهني لعملية المقارنة والاستبدال الذرّية (`CAS`)، ثم نبني عليها المثال العملي لـ `atomic_max` والقفل الدوراني `SpinLock<T>`، ثم نعرض هرمية ضمانات التقدّم (`Wait-Free` / `Lock-Free` / `Obstruction-Free`) ونكشف خطر `ABA` وطرق صدّه.
+
+## كيف تعمل عملية المقارنة والاستبدال (`CAS`)؟
+
+تأخذ الدالة **`compare_exchange(expected, new, success, failure)`** قيمتين: القيمة التي *تتوقع* وجودها الآن في الذاكرة (`expected`)، والقيمة الجديدة التي تريد كتابتها (`new`). إذا تطابقت الذاكرة مع `expected` ينفّذ المعالج الاستبدال ذرّيًا ويعيد `Ok(prev)`؛ وإلا يرفض الكتابة ويعيد `Err(actual)` محمّلةً بالقيمة الفعلية الحالية لتعيد المحاولة بها دون قراءة إضافية:
+
+```rust
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn main() {
+    let state = AtomicU64::new(1);
+    assert_eq!(state.compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst), Ok(1));
+    assert_eq!(state.compare_exchange(1, 3, Ordering::SeqCst, Ordering::SeqCst), Err(2));
+}
+```
+
+عند وضع `CAS` داخل حلقة إعادة محاولة، نفضّل **`compare_exchange_weak`** لأنها أسرع على معماريات `LL/SC` مثل ARM64 (حيث تسمح بفشل عارض `Spurious Failure` تتولى الحلقة إعادته تلقائيًا). ولأن فشل `CAS` الحقيقي يعني أن خيطًا آخر قد عدّل القيمة بنجاح، فإن الخوارزمية المبنية على حلقة `CAS` الخالصة تُعدّ **`Lock-Free`** حقيقية (لا يجمّد توقف خيط واحد بقية الخيوط)، بخلاف القفل الدوراني **`SpinLock<T>`** الذي يظل حاجزًا (`Blocking`).
 
 ## مثال عملي
 
 ### 1) تحديث خالٍ من الأقفال عبر حلقة `CAS` (`atomic_max`)
 
-نبدأ بتحديث **Lock-Free** حقيقي لحساب أكبر قيمة متزامنة عبر `compare_exchange_weak`:
+نطبّق حلقة `compare_exchange_weak` لحساب أكبر قيمة متزامنة عبر عدة خيوط دون أقفال:
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,7 +65,12 @@ fn main() {
 
 ### 2) قفل دوراني بنمط `TTAS` وحارس `RAII` (`SpinLock<T>`)
 
-يعتمد **`SpinLock<T>`** على الدوران بقراءة `Relaxed` (`TTAS`) لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل بـ `Ordering::Release` حتى عند `panic!`:
+يعتمد **`SpinLock<T>`** على الدوران بقراءة `Relaxed` (`TTAS`) لتقليل `Cache Line Bouncing` وحارس `SpinGuard` يضمن تحرير القفل بـ `Ordering::Release` حتى عند `panic!`. قبل قراءة التنفيذ، لاحظ أربع لبنات صياغية تضمن سلامة الذاكرة في هذا البناء:
+
+- **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
+- **`_marker: PhantomData<&'a mut T>` في `SpinGuard<'a, T>`:** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فاحتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`). إضافة `PhantomData<&'a mut T>` تُلزم المترجم بأن يبقى الحارس `Send` متى كان `T: Send` ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لـ `std::sync::MutexGuard`.
+- **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
+- **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
 
 ```rust
 use std::cell::UnsafeCell;
@@ -128,16 +149,6 @@ fn main() {
     println!("sum={sum}");
 }
 ```
-
-> **لماذا `_marker: PhantomData<&'a mut T>` ضروري في `SpinGuard<'a, T>`؟** لأن `SpinLock<T>` يطبّق `Sync` لكل `T: Send`، فاحتواء الحارس على `&'a SpinLock<T>` فقط يجعل المترجم يولّد `Sync` لـ `SpinGuard<'a, T>` تلقائيًا حتى لو كان `T: !Sync` (مثل `RefCell<i32>`)، مما يسمح بسباق بيانات في Rust آمن عبر `Deref`.
-
-- **الأثر الدقيق لـ `PhantomData<&'a mut T>`:** تُلزم المترجم بقواعد `&'a mut T`: يبقى الحارس `Send` متى كان `T: Send` (لأن تحرير `SpinLock` لا يتقيّد بالخيط نفسه)، ولا يصبح `Sync` إلا عندما `T: Sync` — مطابقًا لقاعدة `Sync` في `std::sync::MutexGuard`.
-
-### تفكيك صياغة Rust من المبادئ الأولى (`unsafe impl Sync`، `UnsafeCell<T>`، و `SpinGuard<'_, T>`)
-
-- **`unsafe impl<T: Send> Sync for SpinLock<T> {}`:** لأن `SpinLock<T>` يحوي `UnsafeCell<T>` (وهو `!Sync` افتراضيًا)، يمنع المترجم مشاركته بين الخيوط؛ كتابة `unsafe impl` إقرار صريح من المبرمج بأن القفل الذرّي يضمن الوصول الحصري متى كان `T: Send`.
-- **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
-- **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
 
 ### خطأ قريب (Near-Miss): مشاركة `&SpinGuard<'_, Cell<u64>>` عبر الخيوط (`E0277`)
 

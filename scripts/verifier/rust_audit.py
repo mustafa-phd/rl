@@ -1,0 +1,560 @@
+"""Compiled Rust `ex-guard-audit` bridge, batch runner, and RepoSnapshot cache.
+
+Centralizes invocation of the `ex-guard-audit` Rust 2024 binary (`syn` 2 AST +
+`lex_rust2024`) with per-`RepoSnapshot` batching and `lru_cache` memoization for
+standalone snippets so Python verifier modules contain zero hand-rolled Rust lexers.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import functools
+import json
+import os
+import pathlib
+import subprocess
+import weakref
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+
+from verifier.snapshot import RepoSnapshot, get_active_snapshot
+
+_EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
+_EX_GUARD_AUDIT_BIN_CACHE: Dict[pathlib.Path, pathlib.Path] = {}
+_DEFAULT_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+@dataclasses.dataclass(frozen=True)
+class RustCommentSpan:
+    """Single Rust comment (`// ...` or nested `/* ... */`) with char-index offsets."""
+
+    start: int
+    end: int
+    line_no: int
+    col_start: int
+    end_line_no: int
+    col_end: int
+    text: str
+    is_block: bool
+    in_attr: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustLexResult:
+    """Immutable Rust 2024 lexical analysis produced by `ex-guard-audit`."""
+
+    source: str
+    masked_code: str
+    comment_spans: Tuple[RustCommentSpan, ...]
+    literal_spans: Tuple[Tuple[int, int], ...]
+    attr_spans: Tuple[Tuple[int, int], ...]
+    line_ranges: Tuple[Tuple[int, int], ...]
+
+
+def compute_line_ranges(code: str) -> Tuple[Tuple[int, int], ...]:
+    """Compute `(start_offset, end_offset)` (excluding trailing `\\r`/`\\n`) for each line."""
+    ranges: List[Tuple[int, int]] = []
+    n = len(code)
+    start = 0
+    while True:
+        nl = code.find("\n", start)
+        if nl == -1:
+            end = n - 1 if n > start and code[n - 1] == "\r" else n
+            ranges.append((start, end))
+            break
+        end = nl - 1 if nl > start and code[nl - 1] == "\r" else nl
+        ranges.append((start, end))
+        start = nl + 1
+    return tuple(ranges)
+
+
+def _find_exercises_workspace_for_audit(repo_root: pathlib.Path) -> pathlib.Path:
+    """Locate the `exercises/` workspace containing `ex-guard-kit`."""
+    candidate = repo_root / "exercises"
+    if (candidate / "ex-guard-kit" / "Cargo.toml").is_file():
+        return candidate
+    fallback = _DEFAULT_REPO_ROOT / "exercises"
+    if (fallback / "ex-guard-kit" / "Cargo.toml").is_file():
+        return fallback
+    raise RuntimeError(
+        f"ex-guard-kit crate not found under {candidate} or {fallback}; "
+        "cannot run ex-guard-audit"
+    )
+
+
+def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path) -> bool:
+    if not bin_path.is_file():
+        return False
+    try:
+        bin_mtime = bin_path.stat().st_mtime
+    except OSError:
+        return False
+    kit_dir = exercises_dir / "ex-guard-kit"
+    tracked = [kit_dir / "Cargo.toml", exercises_dir / "Cargo.toml"]
+    src_dir = kit_dir / "src"
+    if src_dir.is_dir():
+        for dp, _, fnames in os.walk(src_dir):
+            for fn in fnames:
+                if fn.endswith(".rs"):
+                    tracked.append(pathlib.Path(dp) / fn)
+    for src_file in tracked:
+        try:
+            if src_file.is_file() and src_file.stat().st_mtime > bin_mtime:
+                return False
+        except OSError:
+            continue
+    return True
+
+
+def resolve_ex_guard_audit_bin(
+    repo_root: Optional[pathlib.Path] = None,
+) -> pathlib.Path:
+    """Return path to an up-to-date `ex-guard-audit` binary, building it if missing or stale."""
+    base_root = repo_root if repo_root is not None else _DEFAULT_REPO_ROOT
+    exercises_dir = _find_exercises_workspace_for_audit(base_root).resolve()
+
+    env_override = os.environ.get(_EX_GUARD_AUDIT_BIN_ENV, "").strip()
+    if env_override:
+        override_path = pathlib.Path(env_override).expanduser()
+        if _is_ex_guard_audit_fresh(override_path, exercises_dir):
+            return override_path
+
+    cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
+    if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir):
+        return cached
+
+    exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
+    bin_path = exercises_dir / "target" / "release" / exe_name
+    if not _is_ex_guard_audit_fresh(bin_path, exercises_dir):
+        manifest = exercises_dir / "Cargo.toml"
+        proc = subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--release",
+                "--locked",
+                "--manifest-path",
+                str(manifest),
+                "-p",
+                "ex-guard-kit",
+                "--bin",
+                "ex-guard-audit",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not bin_path.is_file():
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(
+                f"failed to build ex-guard-audit binary (exit {proc.returncode}): {detail}"
+            )
+
+    _EX_GUARD_AUDIT_BIN_CACHE[exercises_dir] = bin_path
+    return bin_path
+
+
+def run_ex_guard_audit_batch(
+    requests: Sequence[Mapping[str, object]],
+    *,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, Dict[str, object]]:
+    """Invoke `ex-guard-audit --batch-stdin` for `requests` and return `{id: result_dict}`."""
+    if not requests:
+        return {}
+    bin_path = resolve_ex_guard_audit_bin(repo_root)
+    payload_str = json.dumps({"requests": list(requests)}, ensure_ascii=False)
+    proc = subprocess.run(
+        [str(bin_path), "--batch-stdin"],
+        input=payload_str,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(
+            f"ex-guard-audit --batch-stdin failed (exit {proc.returncode}): {detail}"
+        )
+    try:
+        parsed = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"ex-guard-audit --batch-stdin emitted invalid JSON: {exc}: {proc.stdout[:500]!r}"
+        ) from exc
+    results = parsed.get("results", [])
+    return {
+        str(item["id"]): item
+        for item in results
+        if isinstance(item, dict) and "id" in item
+    }
+
+
+def _decode_lex_result(code: str, raw_lex: Mapping[str, object]) -> RustLexResult:
+    masked_code = str(raw_lex.get("masked_code", code))
+    raw_comments = raw_lex.get("comment_spans", [])
+    comment_spans: List[RustCommentSpan] = []
+    if isinstance(raw_comments, list):
+        for entry in raw_comments:
+            if isinstance(entry, list) and len(entry) >= 8:
+                s, e = int(entry[0]), int(entry[1])
+                comment_spans.append(
+                    RustCommentSpan(
+                        start=s,
+                        end=e,
+                        line_no=int(entry[2]),
+                        col_start=int(entry[3]),
+                        end_line_no=int(entry[4]),
+                        col_end=int(entry[5]),
+                        text=code[s:e],
+                        is_block=bool(entry[6]),
+                        in_attr=bool(entry[7]),
+                    )
+                )
+    raw_lits = raw_lex.get("literal_spans", [])
+    literal_spans = tuple(
+        (int(pair[0]), int(pair[1]))
+        for pair in raw_lits
+        if isinstance(pair, list) and len(pair) >= 2
+    )
+    raw_attrs = raw_lex.get("attr_spans", [])
+    attr_spans = tuple(
+        (int(pair[0]), int(pair[1]))
+        for pair in raw_attrs
+        if isinstance(pair, list) and len(pair) >= 2
+    )
+    return RustLexResult(
+        source=code,
+        masked_code=masked_code,
+        comment_spans=tuple(comment_spans),
+        literal_spans=literal_spans,
+        attr_spans=attr_spans,
+        line_ranges=compute_line_ranges(code),
+    )
+
+
+# Per-RepoSnapshot caches populated in a single batch call for all workspace `.rs` files
+# (plus optional prewarmed lesson Rust blocks).
+_SNAPSHOT_LEX_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, RustLexResult]]" = (
+    weakref.WeakKeyDictionary()
+)
+_SNAPSHOT_EXERCISE_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, Dict[str, object]]]" = (
+    weakref.WeakKeyDictionary()
+)
+_SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool, bool], List[Dict[str, object]]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _make_masked_self_lex(lex_res: RustLexResult) -> RustLexResult:
+    return RustLexResult(
+        source=lex_res.masked_code,
+        masked_code=lex_res.masked_code,
+        comment_spans=(),
+        literal_spans=(),
+        attr_spans=lex_res.attr_spans,
+        line_ranges=lex_res.line_ranges,
+    )
+
+
+def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
+    """Batch-lex, inspect, and AST-audit all `.rs` files in `snap` with ONE `ex-guard-audit` call."""
+    if snap in _SNAPSHOT_LEX_CACHE:
+        return
+    lex_by_text: Dict[str, RustLexResult] = {}
+    insp_by_text: Dict[str, Dict[str, object]] = {}
+    sec_by_key = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+    requests: List[Dict[str, object]] = []
+    seen_texts: Dict[str, str] = {}
+    rs_checks = [
+        "lex",
+        "exercise_inspect",
+        "typestate",
+        "jwt",
+        "ct_helpers",
+        "auth_extractor",
+        "session_auth",
+        "provenance",
+        "from_request_parts",
+    ]
+    for rs_path in snap.rs_files:
+        text = snap.read_text(rs_path)
+        if text in seen_texts:
+            continue
+        req_id = f"rs:{len(requests)}"
+        seen_texts[text] = req_id
+        requests.append(
+            {
+                "id": req_id,
+                "source": text,
+                "checks": rs_checks,
+                "options": {
+                    "require_inline_mod": False,
+                    "check_sealed_unit_markers": True,
+                },
+            }
+        )
+    if requests:
+        results = run_ex_guard_audit_batch(requests, repo_root=snap.resolved_root)
+        for text, req_id in seen_texts.items():
+            item = results.get(req_id)
+            if not item:
+                continue
+            raw_lex = item.get("lex")
+            if isinstance(raw_lex, dict):
+                decoded_lex = _decode_lex_result(text, raw_lex)
+                lex_by_text[text] = decoded_lex
+                lex_by_text.setdefault(
+                    decoded_lex.masked_code, _make_masked_self_lex(decoded_lex)
+                )
+            raw_insp = item.get("exercise_inspect")
+            if isinstance(raw_insp, dict):
+                insp_by_text[text] = raw_insp
+            raw_findings = item.get("findings", [])
+            sec_by_key[(text, False, True)] = [
+                f for f in raw_findings if isinstance(f, dict)
+            ]
+    _SNAPSHOT_LEX_CACHE[snap] = lex_by_text
+    _SNAPSHOT_EXERCISE_CACHE[snap] = insp_by_text
+
+
+def prewarm_snapshot_snippets(
+    snap: RepoSnapshot,
+    snippets: Sequence[str],
+    *,
+    include_security_checks: bool = True,
+) -> None:
+    """Batch-audit and batch-lex a collection of Markdown Rust snippets in ONE `ex-guard-audit` call."""
+    _ensure_snapshot_rs_batch(snap)
+    lex_cache = _SNAPSHOT_LEX_CACHE[snap]
+    insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
+    sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+
+    checks = ["lex", "exercise_inspect"]
+    if include_security_checks:
+        checks.extend(
+            [
+                "typestate",
+                "jwt",
+                "ct_helpers",
+                "auth_extractor",
+                "session_auth",
+                "provenance",
+                "from_request_parts",
+            ]
+        )
+
+    requests: List[Dict[str, object]] = []
+    seen: Dict[str, str] = {}
+    for snip in snippets:
+        if not snip or snip in seen:
+            continue
+        if snip in lex_cache and snip in insp_cache and (
+            not include_security_checks or (snip, True, True) in sec_cache
+        ):
+            continue
+        req_id = f"snip:{len(requests)}"
+        seen[snip] = req_id
+        requests.append(
+            {
+                "id": req_id,
+                "source": snip,
+                "checks": checks,
+                "options": {
+                    "require_inline_mod": True,
+                    "check_sealed_unit_markers": True,
+                },
+            }
+        )
+    if not requests:
+        return
+    results = run_ex_guard_audit_batch(requests, repo_root=snap.resolved_root)
+    for snip, req_id in seen.items():
+        item = results.get(req_id)
+        if not item:
+            continue
+        raw_lex = item.get("lex")
+        if isinstance(raw_lex, dict):
+            decoded_lex = _decode_lex_result(snip, raw_lex)
+            lex_cache[snip] = decoded_lex
+            lex_cache.setdefault(
+                decoded_lex.masked_code, _make_masked_self_lex(decoded_lex)
+            )
+        raw_insp = item.get("exercise_inspect")
+        if isinstance(raw_insp, dict):
+            insp_cache[snip] = raw_insp
+        if include_security_checks:
+            raw_findings = item.get("findings", [])
+            sec_cache[(snip, True, True)] = [
+                f for f in raw_findings if isinstance(f, dict)
+            ]
+
+
+@functools.lru_cache(maxsize=2048)
+def _lex_rust2024_standalone(code: str) -> RustLexResult:
+    results = run_ex_guard_audit_batch(
+        [{"id": "lex:0", "source": code, "checks": ["lex"]}]
+    )
+    item = results.get("lex:0", {})
+    raw_lex = item.get("lex")
+    if isinstance(raw_lex, dict):
+        return _decode_lex_result(code, raw_lex)
+    return RustLexResult(
+        source=code,
+        masked_code=code,
+        comment_spans=(),
+        literal_spans=(),
+        attr_spans=(),
+        line_ranges=compute_line_ranges(code),
+    )
+
+
+def lex_rust2024_via_audit(code: str) -> RustLexResult:
+    """Lex Rust 2024 source using compiled `ex-guard-audit`, reusing `RepoSnapshot` batch cache."""
+    if not code:
+        return RustLexResult(
+            source="",
+            masked_code="",
+            comment_spans=(),
+            literal_spans=(),
+            attr_spans=(),
+            line_ranges=((0, 0),),
+        )
+    # Fast path for already-masked code slices that contain no comments, quotes, or attributes.
+    if (
+        '"' not in code
+        and "'" not in code
+        and "//" not in code
+        and "/*" not in code
+        and "#[" not in code
+    ):
+        return RustLexResult(
+            source=code,
+            masked_code=code,
+            comment_spans=(),
+            literal_spans=(),
+            attr_spans=(),
+            line_ranges=compute_line_ranges(code),
+        )
+    snap = get_active_snapshot()
+    if snap is not None:
+        _ensure_snapshot_rs_batch(snap)
+        cached = _SNAPSHOT_LEX_CACHE[snap].get(code)
+        if cached is not None:
+            return cached
+        res = _lex_rust2024_standalone(code)
+        _SNAPSHOT_LEX_CACHE[snap][code] = res
+        _SNAPSHOT_LEX_CACHE[snap].setdefault(res.masked_code, _make_masked_self_lex(res))
+        return res
+    return _lex_rust2024_standalone(code)
+
+
+@functools.lru_cache(maxsize=2048)
+def _inspect_exercise_standalone(code: str) -> Dict[str, object]:
+    results = run_ex_guard_audit_batch(
+        [{"id": "insp:0", "source": code, "checks": ["exercise_inspect"]}]
+    )
+    item = results.get("insp:0", {})
+    raw_insp = item.get("exercise_inspect")
+    return raw_insp if isinstance(raw_insp, dict) else {}
+
+
+def inspect_exercise_via_audit(code: str) -> Dict[str, object]:
+    """Run `exercise_inspect` AST inspection via `ex-guard-audit` with snapshot & LRU caching."""
+    if not code:
+        return {}
+    snap = get_active_snapshot()
+    if snap is not None:
+        _ensure_snapshot_rs_batch(snap)
+        cached = _SNAPSHOT_EXERCISE_CACHE[snap].get(code)
+        if cached is not None:
+            return cached
+        res = _inspect_exercise_standalone(code)
+        _SNAPSHOT_EXERCISE_CACHE[snap][code] = res
+        return res
+    return _inspect_exercise_standalone(code)
+
+
+@functools.lru_cache(maxsize=2048)
+def _audit_ast_checks_standalone(
+    code: str,
+    checks_tuple: Tuple[str, ...],
+    require_inline_mod: bool,
+    check_sealed_unit_markers: bool,
+) -> Tuple[Dict[str, object], ...]:
+    results = run_ex_guard_audit_batch(
+        [
+            {
+                "id": "ast:0",
+                "source": code,
+                "checks": list(checks_tuple),
+                "options": {
+                    "require_inline_mod": require_inline_mod,
+                    "check_sealed_unit_markers": check_sealed_unit_markers,
+                },
+            }
+        ]
+    )
+    item = results.get("ast:0", {})
+    findings = item.get("findings", [])
+    return tuple(f for f in findings if isinstance(f, dict))
+
+
+def audit_ast_checks_via_audit(
+    code: str,
+    checks: Sequence[str],
+    *,
+    require_inline_mod: bool = True,
+    check_sealed_unit_markers: bool = True,
+) -> List[Dict[str, object]]:
+    """Run one or more AST security checks via `ex-guard-audit`, reusing snapshot cache when available."""
+    if not code or not checks:
+        return []
+    snap = get_active_snapshot()
+    if snap is not None:
+        _ensure_snapshot_rs_batch(snap)
+        sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
+        if sec_cache is not None:
+            key = (code, require_inline_mod, check_sealed_unit_markers)
+            cached = sec_cache.get(key)
+            if cached is not None:
+                want_audits = set()
+                want_kinds = set()
+                for c in checks:
+                    if c == "typestate":
+                        want_audits.add("typestate")
+                    elif c == "jwt":
+                        want_audits.add("jwt")
+                    elif c == "ct_helpers":
+                        want_kinds.update(("ct_eq_unhardened", "ct_select_unhardened"))
+                    elif c == "auth_extractor":
+                        want_kinds.update(
+                            ("auth_extractor_pub_field", "security_struct_pub_field")
+                        )
+                    elif c == "session_auth":
+                        want_kinds.update(
+                            (
+                                "caller_expected_secret_param",
+                                "caller_scope_slice_param",
+                                "unauthenticated_session_role_ctor",
+                                "unauthenticated_actor_role_mint",
+                                "session_refcell_audit_log",
+                            )
+                        )
+                    elif c == "provenance":
+                        want_kinds.add("self_attesting_provenance_struct")
+                    elif c == "from_request_parts":
+                        want_kinds.add("from_request_parts_raw_header")
+                return [
+                    f
+                    for f in cached
+                    if f.get("audit") in want_audits or f.get("kind") in want_kinds
+                ]
+    return list(
+        _audit_ast_checks_standalone(
+            code,
+            tuple(checks),
+            require_inline_mod,
+            check_sealed_unit_markers,
+        )
+    )

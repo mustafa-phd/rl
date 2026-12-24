@@ -2,7 +2,7 @@
 
 أقوى طبقة مصادقة (`Passkeys`/`MFA`) تسقط بالكامل إذا تركت بابًا خلفيًا ضعيفًا في **استرداد الحساب (`Account Recovery`)** أو **الروابط السحرية (`Magic Links`)** أو **خلط نطاق الرموز (`Token Purpose Confusion`)** أو **ربط الهويات المؤسسية (`mTLS`/`DPoP`/`SCIM`/`Remember-Me`/`(iss, sub)`)**؛ فالمهاجم يستهدف دائمًا أضعف مسار بديل يصل إلى الجلسة الصالحة.
 
-**خريطة الدرس:** نبدأ بنموذج `ActionTicket<K>` بسمة مغلقة لمنع خلط نطاق رموز الاسترداد، ثم نفصّل استرداد الحساب والروابط السحرية (`POST` و`CVE-2026-55075`)، ثم أنماط الهوية المؤسسية و`M2M` (`mTLS`، `DPoP`، `RFC 9207`، `Remember-Me`، `SCIM`، و`(iss, sub)`).
+**خريطة الدرس:** نبدأ بشرح ثغرة خلط غرض الرمز (`Token Purpose Confusion`) وحلّها وقت الترجمة، ثم نبني نموذج `ActionTicket<K>` بسمة مغلقة وإبطال الجلسات، ثم نفصّل استرداد الحساب والروابط السحرية (`POST` و`CVE-2026-55075`)، ثم أنماط الهوية المؤسسية و`M2M` (`mTLS`، `DPoP`، `RFC 9207`، `Remember-Me`، `SCIM`، و`(iss, sub)`).
 
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) بتغطية **مسارات الاسترداد والدعوات والروابط السحرية وهوية `M2M`/المؤسسات**.
 
@@ -11,9 +11,29 @@
 - **مخزن التعمية والمختبر:** راجع `KeyedTtlStore<D, V>` (`KeyDomain` و`CtDigest32` مع `ZeroizeOnDrop`) في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs)، وطبّق [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs).
 - **نظافة الأسرار المشتركة (`secret-primitives`):** تعتمد `level-06-web-security` على [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) لحماية رموز الاسترداد وبصماتها (`SecretString` و`CtDigest32` إلى جانب `MinLenSecret` و`SecretKeyBytes` و`SecretBuffer` و`OutboundNonce`/`InboundNonce`) بضمانات **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) والمقارنة ثابتة الزمن عبر **`ConstantTimeEq`**.
 
+## لماذا يُغلَق خلط غرض الرمز (`Token Purpose Confusion`) وقت الترجمة؟
+
+عندما يمثّل الخادم رمز الدعوة ورمز إعادة تعيين `MFA` كسلسلة نصية واحدة (`String`) داخل الجدول نفسه، يستطيع المهاجم أخذ رمز دعوة شرعي وتمريره لنقطة نهاية إعادة تعيين `MFA`. فصل الأغراض بنوعين مختلفين يمنع هذا الخلط قبل أن يعمل البرنامج أصلًا:
+
+```rust
+struct InviteCode(u64);
+struct MfaResetCode(u64);
+
+fn reset_mfa(code: MfaResetCode) -> u64 { code.0 }
+
+fn main() {
+    let invite = InviteCode(7);
+    let mfa = MfaResetCode(7);
+    assert_eq!((invite.0, reset_mfa(mfa)), (7, 7)); // تمرير invite إلى reset_mfa خطأ ترجمة!
+}
+```
+
 ## مثال عملي: رموز الاسترداد مفصولة النطاق بـ `Typestate` المختوم (`ActionTicket<K>`) وإبطال الجلسات
 
-نغلق ثغرة خلط غرض الرمز (`Token Purpose Confusion`) وقت الترجمة عبر `ActionTicket<K: TicketKind>` داخل وحدة `ticket_auth` المغلقة (`mod sealed`)، بينما يبطل `TicketIssuer` الرمز النشط السابق (`live_invite`/`live_mfa` ← `consumed`) فور إصدار رمز أحدث مع رفع `epoch` عند إتمام إعادة تعيين `MFA`:
+قبل كتابة النسخة الكاملة داخل وحدة `ticket_auth` المغلقة (`mod sealed`)، ثبّت ثلاث قواعد معمارية:
+- **منع خلط الغرض وقت الترجمة:** تمرير `ActionTicket<InviteAccept>` إلى `redeem_mfa_reset` يفشل في `rustc` لأن كل غرض نوع مستقل مختوم.
+- **إبطال الرمز السابق تلقائيًا:** إصدار تذكرة جديدة للحساب نفسه ينقل التذكرة الحية السابقة فورًا إلى `consumed` حتى لا تتراكم روابط صالحة.
+- **رفع `epoch` الجلسة عند إعادة تعيين `MFA`:** زيادة `epoch` تبطل جميع الجلسات القديمة للمهاجم فور إتمام الاسترداد.
 
 ```rust
 mod ticket_auth {

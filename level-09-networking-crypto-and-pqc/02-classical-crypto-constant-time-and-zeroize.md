@@ -7,21 +7,96 @@
 > - **دفاعات الذاكرة و`Spectre`:** راجع [الدرس 11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 > - **داخليات `HSM` و`TPM 2.0` و`PKCS#11`:** مرجعها القياسي في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
-**خريطة الدرس:** نبدأ بتفكيك صياغة Rust للعمليات ثابتة الزمن وتصفير الأسرار (`wrapping_sub`، `black_box`، و `Drop` مع `write_volatile` و `compiler_fence`)، ثم نطبّقها في مثال عملي، ثم نشرح ميكانيكا القنوات الجانبية وتحسينات LLVM، وهندسة `AEAD` (`AAD` و`Nonce`)، ونختم بهرمية المفاتيح (`HKDF`، `PFS`، `HSM`/`KMS`).
+**خريطة الدرس:** نبدأ بميكانيكا هجمات القنوات الجانبية وتحسينات LLVM (لماذا تنكسر المقارنة العادية والتصفير الساذج)، ثم نبني بدائيات القناع الثابت الزمن وتصفير `Drop` خطوة بخطوة قبل دمجها في مثال عملي، ثم نغطّي هندسة `AEAD` (`AAD` و`Nonce`) وهرمية المفاتيح (`HKDF`، `PFS`، `HSM`/`KMS`).
 
-## تفكيك صياغة Rust من المبادئ الأولى (`wrapping_sub`، `Drop` + `write_volatile`، و `subtle::Choice`)
+## ميكانيكا هجمات القنوات الجانبية وتحسينات LLVM (`Side-Channels`)
 
-قبل كتابة دوال المقارنة والتبديل والتصفير، تضبط خمس بدائيات لغوية السلوك الثابت الزمن وحتمية المسح:
+حتى لو كانت خوارزمية التشفير سليمة رياضيًا وكود Rust خاليًا من `unsafe`، فإن المعالج والمترجم يكشفان الأسرار عبر أربع قنوات فيزيائية وهندسية:
 
-- **`for (&x, &y) in expected.iter().zip(actual.iter())`:** تُرجع `iter()` مراجع `&u8`؛ كتابة `&x` و `&y` في النمط تفكّ المرجع تلقائيًا وتنسخ البايت (`Copy`) إلى `u8` مباشرةً دون كتابة `*x ^ *y`.
-- **`let mask = 0u32.wrapping_sub(u32::from(swap & 1));` و `std::hint::black_box`:** في الحساب الملتف (`wrapping_sub`) بنظام المتمّم الثنائي، `0u32.wrapping_sub(0) == 0x0000_0000` و `0u32.wrapping_sub(1) == 0xFFFF_FFFF` بلا أي تفرّع شرطي (`if`)؛ ثم يبدّل `delta = (*x ^ *y) & mask` القيمتين بعمليات `XOR` ثابتة الزمن. نستخدم `black_box` هنا كحاجز تعليمي لإخفاء القيمة عن محسّن المترجم، بينما نعتمد `subtle::Choice` في الإنتاج.
-- **`struct RoundKeySchedule` (هيكل مُنمَّط بلا `Debug` وبـ `impl Drop`):** تغليف كلمات الجولات (`[u32; 8]`) والوسم في هيكل بحقول خاصة يمنع الطباعة العرضية في السجلات (لغياب `#[derive(Debug)]`)، ويضمن استدعاء `Drop::drop(&mut self)` حتميًا عند الخروج من النطاق حتى أثناء فك المكدّس (`unwinding`).
-- **`unsafe { ptr::write_volatile(word, 0u32); }` + `compiler_fence(Ordering::SeqCst)`:** يتحوّل `&mut u32` ضمنيًا إلى مؤشّر خام `*mut u32`؛ وتُجبر `write_volatile` المترجم على إصدار تعليمة الكتابة فعليًا دون حذفها كـ Dead Store، بينما يمنع `compiler_fence` إعادة ترتيبها قبل آخر قراءة للسر.
-- **`#[derive(Zeroize, ZeroizeOnDrop)]` و `Zeroizing::new(...)`:** في الإنتاج، تولّد `zeroize` تنفيذ `Drop` الآمن وتصفّر حتى السعة الاحتياطية (`len..capacity`)، بينما يخفي `subtle::Choice` البتّ المنطقي عن محسّن LLVM لمنع تحويله إلى تفرّع.
+### 1. هجمات التوقيت والتفرّع (`Timing & Branch Prediction Attacks`)
+
+- **الخروج المبكر (`Early-Exit Comparison`):** المشغّل `==` (أو `memcmp`) يتوقف عند أول بايت مختلف. مهاجم يقيس زمن الاستجابة عبر الشبكة (أو محليًا بدقة النانوثانية) يستطيع تخمين رمز HMAC بايتًا تلو الآخر من $256^{32}$ إلى $256 \times 32 = 8192$ محاولة فقط!
+- **تنبّؤ التفرّع (`Branch Predictor`):** أي `if secret_bit { ... }` يُدرّب وحدة التنبؤ في المعالج ويغيّر عدد دورات التنفيذ عند الخطأ (`Branch Misprediction`)، مما يسرّب البتّات السرية.
+
+### 2. هجمات توقيت الذاكرة المخبّأة (`Cache-Timing & Secret-Dependent Indexing`)
+
+- **جداول البحث (`AES T-Tables / S-Box`):** تنفيذ AES البرمجي القديم يفهرس مصفوفة بحث `SBOX[secret_byte]` تمتد عبر عدة أسطر مخبّأة (`64-byte Cache Lines`). عبر هجمات مثل **Flush+Reload** أو **Prime+Probe** على نفس النواة أو ذاكرة L3 المشتركة، يراقب المهاجم أي سطر مخبّأ تم جلبه ويستخرج مفتاح AES الكامل!
+- **الحل الهندسي:** استخدام تعليمات العتاد المخصّصة (**AES-NI** على x86 / **ARMv8 Crypto Extensions**) التي تنفّذ جولات AES بزمن ثابت داخل المعالج بلا وصول للذاكرة، أو تنفيذات **Bitsliced** (عمليات بتّات متوازية بلا جداول بحث) أو خوارزمية **ChaCha20** المصمّمة أصلًا من عمليات جمع/تدوير/XOR فقط (`ARX` — بلا جداول بحث تمامًا).
+- **قاعدة الفهرسة العامة:** لا تفهرس مصفوفة أبدًا بمؤشّر مشتق من سر (`table[secret_idx]`)؛ بدلًا من ذلك امسح المصفوفة كاملةً واستخدم `subtle::ConditionallySelectable::conditional_select` لاختيار العنصر المطابق بلا تفرّع في كل دورة.
+
+### 3. لماذا يُفسد محسّن LLVM الكود "ثابت الزمن" والتصفير الساذج؟
+
+| المحاولة الساذجة | ما يفعله محسّن LLVM | كيف تُصلحه الحزم المدقّقة (`subtle` / `zeroize`) |
+| --- | --- | --- |
+| `if cond { a } else { b }` أو قناع مبني على `bool` | **حذف `cmov` وتوليد تفرّع (`Branch Synthesis`):** إذا استنتج LLVM أن القيمة `0` أو `1` فقد يستبدل القناع البتّي بتفرّع `jmp` سريع يكسر ثبات الزمن | **`subtle::Choice`:** يخفي القيمة خلف حاجز تحسين (`optimization_barrier`) يمنع LLVM من معاملتها كـ `bool` أو استبدال `cmov`/الأقنعة بتفرّع |
+| `self.0.fill(0)` داخل `Drop` | **حذف المخزن الميت (`Dead Store Elimination — DSE`):** يرى LLVM أن الذاكرة ستُحرّر فورًا ولا أحد يقرؤها بعد `Drop`، فيحذف التصفير بالكامل من كود الآلة! | **`zeroize` (`ZeroizeOnDrop`):** يكتب الأصفار عبر `ptr::write_volatile` متبوعًا بـ `compiler_fence(Ordering::SeqCst)`، ويمسح السعة الاحتياطية (`len..capacity`) في `Vec`/`String` |
+
+```rust
+// [خارجي: يتطلب حزمتي subtle و zeroize (مع ميزة derive)]
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct EphemeralSeed([u8; 32]);
+
+fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> (bool, u8) {
+    let eq: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
+    let selected = u8::conditional_select(&b, &a, eq); // اختيار ثابت الزمن
+    let _tmp = Zeroizing::new(vec![0u8; 64]); // يُصفّر حتى السعة الاحتياطية عند Drop
+    (bool::from(eq), selected)
+}
+```
+
+## بناء العمليات ثابتة الزمن وتصفير الأسرار من المبادئ الأولى
+
+لفهم ما تفعله `subtle` و `zeroize` تحت الغطاء، نبني اللبنتين الأساسيتين بأصغر شيفرة ممكنة قبل دمجهما في المثال الكامل:
+
+### 1. قناع بتّي بلا تفرّع عبر `wrapping_sub`
+
+في الحساب الملتفّ (`wrapping_sub`) بنظام المتمّم الثنائي، يعطي `0u8.wrapping_sub(0)` القيمة `0x00` ويعطي `0u8.wrapping_sub(1)` القيمة `0xFF` بلا أي تفرّع شرطي (`if`). نستخدم `std::hint::black_box` هنا كحاجز تعليمي لإخفاء القيمة عن المحسّن (وفي الإنتاج نعتمد `subtle::Choice`):
+
+```rust
+fn mask_from_bit(bit: u8) -> u8 {
+    0u8.wrapping_sub(std::hint::black_box(bit & 1))
+}
+
+fn main() {
+    assert_eq!(mask_from_bit(0), 0x00);
+    assert_eq!(mask_from_bit(1), 0xFF);
+}
+```
+
+### 2. مسح السرّ حتميًا عند الخروج من النطاق (`Drop` + `write_volatile`)
+
+تغليف السرّ في هيكل خاص بلا `#[derive(Debug)]` يمنع تسريبه في السجلات، وتنفيذ `Drop` عبر `ptr::write_volatile` + `compiler_fence(Ordering::SeqCst)` يُجبر المترجم على كتابة الأصفار فعليًا دون حذفها كـ `Dead Store`:
+
+```rust
+use std::ptr;
+use std::sync::atomic::{compiler_fence, Ordering};
+
+struct SecretWord(u32);
+
+impl Drop for SecretWord {
+    fn drop(&mut self) {
+        // SAFETY: `&mut self.0` مرجع حصري ومحاذى وصالح؛ `write_volatile` يمنع حذف التصفير.
+        unsafe { ptr::write_volatile(&mut self.0, 0); }
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+fn main() {
+    let word = SecretWord(0xCAFE_BABE);
+    assert_eq!(word.0, 0xCAFE_BABE);
+} // هنا يُستدعى Drop وتُمسح الكلمة حتميًا
+```
+
+بهاتين اللبنتين نكون قد أغلقنا الثغرتين الجذريتين: تجنّب التفرّعات المعتمدة على السرّ عبر قناع `wrapping_sub`، ومنع بقاء الأسرار في الذاكرة بعد التحرير عبر `write_volatile` و `compiler_fence`.
+
+بقي دمج فكّ المرجع في النمط (`for (&x, &y)`) لمراكمة فروق وسم 16 بايت، مع تبديل `XOR` بلا تفرّع على كلمتي `u32` (`ct_cswap_u32`)، وتغليف جدول المفاتيح داخل هيكل مُصفَّر عند `Drop`.
 
 ## مثال عملي
 
-يُظهر المثال التالي نموذجًا تعليميًا بـ `std` فقط لمطابقة وسم 16 بايت بزمن ثابت (`ct_tag_match_mask`)، وتبديل شرطي بلا تفرّع على كلمات `u32` (`ct_cswap_u32` المستخدم في سلّم Montgomery)، وجدول مفاتيح جولات مُنمَّط (`RoundKeySchedule`) يصفّر كلماته (`[u32; 8]`) ووسمه عبر `ptr::write_volatile` و `compiler_fence` داخل `Drop`:
+نجمع الآن فكرة القناع البتّي (مع فكّ المرجع في النمط `for (&x, &y)`) والتبديل الشرطي بلا تفرّع (`ct_cswap_u32`) وتصفير جدول المفاتيح (`RoundKeySchedule`) في نموذج تعليمي متكامل بـ `std` فقط:
 
 ```rust
 use std::ptr;
@@ -112,44 +187,6 @@ fn main() {
 **لماذا يفشل (وهي ميزة أمنية!)؟** إزالة `#[derive(Debug)]` (أو تطبيق `fmt::Debug` يدويًا عبر `DebugStruct::finish_non_exhaustive` لإخفاء الحقول الحساسة) ومنع `Clone`/`Copy` عن هياكل الإعدادات والأسرار يمنع تسريب المفاتيح في السجلات (`tracing`/`log`) أو مضاعفة نسخها غير المصفَّرة في الذاكرة.
 
 وبالمبدأ نفسه، يحمي نظام الأنواع واجهات التشفير عبر **نقل الملكية الأحادي (`Move Semantics`)** لاستهلاك الـ `Nonce` مرةً واحدة، وعبر **آلة الحالة المختومة (`Sealed Typestate`)** (`AeadSealer<Active>` ← `AeadSealer<RekeyNeeded>`) لفرض تدوير المفتاح بعد استنفاد حدّ `Nonce` (أما ربط المفتاح فيُعالَج مستقلًا بـ `HybridKeyBinding` في [الدرس 9.3](03-quantum-threats-and-post-quantum-crypto.md)).
-
-## ميكانيكا هجمات القنوات الجانبية وتحسينات LLVM (`Side-Channels`)
-
-حتى لو كانت خوارزمية التشفير سليمة رياضيًا وكود Rust خاليًا من `unsafe`، فإن المعالج والمترجم يكشفان الأسرار عبر أربع قنوات فيزيائية وهندسية:
-
-### 1. هجمات التوقيت والتفرّع (`Timing & Branch Prediction Attacks`)
-
-- **الخروج المبكر (`Early-Exit Comparison`):** المشغّل `==` (أو `memcmp`) يتوقف عند أول بايت مختلف. مهاجم يقيس زمن الاستجابة عبر الشبكة (أو محليًا بدقة النانوثانية) يستطيع تخمين رمز HMAC بايتًا تلو الآخر من $256^{32}$ إلى $256 \times 32 = 8192$ محاولة فقط!
-- **تنبّؤ التفرّع (`Branch Predictor`):** أي `if secret_bit { ... }` يُدرّب وحدة التنبؤ في المعالج ويغيّر عدد دورات التنفيذ عند الخطأ (`Branch Misprediction`)، مما يسرّب البتّات السرية.
-
-### 2. هجمات توقيت الذاكرة المخبّأة (`Cache-Timing & Secret-Dependent Indexing`)
-
-- **جداول البحث (`AES T-Tables / S-Box`):** تنفيذ AES البرمجي القديم يفهرس مصفوفة بحث `SBOX[secret_byte]` تمتد عبر عدة أسطر مخبّأة (`64-byte Cache Lines`). عبر هجمات مثل **Flush+Reload** أو **Prime+Probe** على نفس النواة أو ذاكرة L3 المشتركة، يراقب المهاجم أي سطر مخبّأ تم جلبه ويستخرج مفتاح AES الكامل!
-- **الحل الهندسي:** استخدام تعليمات العتاد المخصّصة (**AES-NI** على x86 / **ARMv8 Crypto Extensions**) التي تنفّذ جولات AES بزمن ثابت داخل المعالج بلا وصول للذاكرة، أو تنفيذات **Bitsliced** (عمليات بتّات متوازية بلا جداول بحث) أو خوارزمية **ChaCha20** المصمّمة أصلًا من عمليات جمع/تدوير/XOR فقط (`ARX` — بلا جداول بحث تمامًا).
-- **قاعدة الفهرسة العامة:** لا تفهرس مصفوفة أبدًا بمؤشّر مشتق من سر (`table[secret_idx]`)؛ بدلًا من ذلك امسح المصفوفة كاملةً واستخدم `subtle::ConditionallySelectable::conditional_select` (على المبدأ نفسه بدون تفرّع كما في الدالة التعليمية `ct_cswap_u32` أعلاه) لاختيار العنصر المطابق في كل دورة.
-
-### 3. لماذا يُفسد محسّن LLVM الكود "ثابت الزمن" والتصفير الساذج؟
-
-| المحاولة الساذجة | ما يفعله محسّن LLVM | كيف تُصلحه الحزم المدقّقة (`subtle` / `zeroize`) |
-| --- | --- | --- |
-| `if cond { a } else { b }` أو قناع مبني على `bool` | **حذف `cmov` وتوليد تفرّع (`Branch Synthesis`):** إذا استنتج LLVM أن القيمة `0` أو `1` فقد يستبدل القناع البتّي بتفرّع `jmp` سريع يكسر ثبات الزمن | **`subtle::Choice`:** يخفي القيمة خلف حاجز تحسين (`optimization_barrier`) يمنع LLVM من معاملتها كـ `bool` أو استبدال `cmov`/الأقنعة بتفرّع |
-| `self.0.fill(0)` داخل `Drop` | **حذف المخزن الميت (`Dead Store Elimination — DSE`):** يرى LLVM أن الذاكرة ستُحرّر فورًا ولا أحد يقرؤها بعد `Drop`، فيحذف التصفير بالكامل من كود الآلة! | **`zeroize` (`ZeroizeOnDrop`):** يكتب الأصفار عبر `ptr::write_volatile` متبوعًا بـ `compiler_fence(Ordering::SeqCst)`، ويمسح السعة الاحتياطية (`len..capacity`) في `Vec`/`String` |
-
-```rust
-// [خارجي: يتطلب حزمتي subtle و zeroize (مع ميزة derive)]
-use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
-
-#[derive(Zeroize, ZeroizeOnDrop)]
-struct EphemeralSeed([u8; 32]);
-
-fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> (bool, u8) {
-    let eq: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
-    let selected = u8::conditional_select(&b, &a, eq); // اختيار ثابت الزمن
-    let _tmp = Zeroizing::new(vec![0u8; 64]); // يُصفّر حتى السعة الاحتياطية عند Drop
-    (bool::from(eq), selected)
-}
-```
 
 ## هندسة التشفير المصادَق (`AEAD Engineering: AAD & Nonce`)
 

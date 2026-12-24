@@ -2,18 +2,67 @@
 
 حزمة **`embedded-hal`** (الإصدار 1.0) توفّر سمات (Traits) معيارية لـ `no_std` (مثل **`OutputPin`** و **`SpiDevice`** و **`I2c`** و **`DelayNs`**) تفصل منطق مشغّل المستشعر (Driver) عن تفاصيل الشريحة ونظام التشغيل، فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (Bare-Metal مثل **`nrf-hal`** و`stm32f4xx-hal` و`esp-hal`) وحواسيب Linux المدمجة (SBC مثل **`rppal`** على Raspberry Pi) وتختبره حتميًا في CI بـ **`embedded-hal-mock`**!
 
-**خريطة الدرس:** نبدأ بتشريح تراكيب Rust الجوهرية في `embedded-hal` 1.0 (`ErrorType`، إسقاط `Self::Error`/`P::Error`، القيود على `impl`، و`Monomorphization`)، ثم نطبّقها في مثال مشغّل محمول عام على `OutputPin` و`SpiDevice` مع اختبار Mock، ثم نشرح المعمارية رباعية الطبقات لـ Embedded Rust وسمات الناقل، ونختم بالأخطاء الشائعة والتحدي.
+**خريطة الدرس:** نبدأ بالمعمارية رباعية الطبقات لـ Embedded Rust (لماذا نفصل المشغّل عن السيليكون)، ثم نفكّك تراكيب `embedded-hal` 1.0 تدريجيًا (`ErrorType` وإسقاط `P::Error` والتخصيص الساكن) بمثال مصغّر قبل بناء مشغّل `PressureGauge<SPI, PIN>` الكامل، ثم نشرح سمات الناقل (`SpiDevice` و`I2c` و`DelayNs` و`embedded-hal-async`) ونختم بالأخطاء الشائعة والتحدي.
 
-## تشريح تراكيب Rust من المبادئ الأولى
+## المعمارية رباعية الطبقات لـ Embedded Rust
 
-قبل بناء أول مشغّل محمول، تعتمد واجهات `embedded-hal` 1.0 على أربع آليات في نظام الأنواع تمنح تجريدًا صفري التكلفة دون `Heap`:
+```text
+  [4. Driver (مشغّل محمول)]    PressureGauge<SPI, PIN> (صفر كود خاص بالشريحة)
+               │ Monomorphization (Zero-Cost)
+               ▼
+  [3. embedded-hal 1.0]        OutputPin, SpiDevice, I2c, DelayNs (#![no_std])
+        ┌──────┴──────┬──────────────────┐
+        ▼             ▼                  ▼
+  [2. MCU HAL]   [Linux SBC HAL]   [CI Test Mock]
+   (nrf-hal)       (rppal)       (embedded-hal-mock)
+        │
+        ▼
+  [1. PAC (svd2rust)] ──> سجلات MMIO الفيزيائية (read_volatile / write_volatile)
+```
 
-| التركيب | ماذا يعني؟ | لماذا اختارته `embedded-hal`؟ |
-| --- | --- | --- |
-| **الأنواع المرتبطة عبر `ErrorType` و `Error::kind()`** | تضع `embedded-hal` 1.0 النوع `type Error;` في السمة العليا **`ErrorType`** (`digital`/`spi`/`i2c`) التي ترثها `InputPin`/`OutputPin` وسمات الناقل، مع **`Error::kind(&self) -> ErrorKind`** | يوحّد نوع الخطأ في المجال الواحد لتفادي خطأ **`E0437`** وتجنّب `<P: OutputPin<E>, E>`، وتتيح `Error::kind()` (مثل `i2c::ErrorKind::NoAcknowledge`) إعادة المحاولة المحمولة |
-| **`Self::Error` و`P::Error`** | إسقاط المسار (Associated Type Projection): داخل السمة تعني `Self::Error` نوع الخطأ الخاص بالنوع المطبِّق، وخارجها تعني `P::Error` نوع الخطأ المرتبط بالنوع العام `P` | تمكّن دوال مثل `fn strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error>` من تمرير خطأ العتاد الأصلي بدقة دون فقدان معلوماته أو تخصيص `Box<dyn Error>` |
-| **`impl<SPI: SpiDevice, PIN: OutputPin>`** | كتلة تنفيذ مقيّدة بسمات على المعاملات العامة، مع إبقاء تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود | يسمح بإنشاء الهيكل أو تمريره في سياقات لا تحتاج القيود، ويفرض توفر `transfer`/`set_high` فقط عند استدعاء دوال التشغيل |
-| **التخصيص الساكن (`Monomorphization`) مقابل الإرسال الديناميكي (`dyn Trait`)** | مع `<SPI: SpiDevice>` يولّد المترجم كودًا مخصّصًا لكل زوج عتادي ويدمج استدعاءات السجلات (**Zero-Cost**)؛ أما `&mut dyn SpiDevice` فيمرّ عبر `vtable` ويمنع الدمج ويصعب معه تفاوت `type Error` | في `no_std` بلا Heap، التخصيص الساكن يعطي أصغر تأخير وأعلى أمان، لكن انتبه لـ **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات (الحل حينها عزل المنطق غير المرتبط بالعتاد في دوال غير معمّمة) |
+تُنظّم منظومة العتاد في Rust في أربع طبقات متدرّجة تفصل **تفاصيل السيليكون** عن **منطق المشغّل المحمول**:
+
+| الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
+| --- | --- | --- | --- |
+| **1. PAC (Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات MMIO المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
+| **2. MCU HAL / Linux SBC HAL** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
+| **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
+| **4. Driver (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
+
+> **تشبيه وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (Driver) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (HAL) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو شبكة Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس بالكامل عبر **Monomorphization** ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
+
+## بناء مشغّل محمول من المبادئ الأولى (`type Error` وإسقاط `P::Error`)
+
+قبل كتابة مشغّل يجمع `SPI` ودبوس تحكّم، نفهم الآلية الأساسية التي تعتمد عليها `embedded-hal`: **النوع المرتبط (`type Error`)** مع **إسقاط المسار (`P::Error`)**.
+
+بدل تمرير معامل عام ثانٍ للخطأ أو تخصيص `Box<dyn Error>` على الكومة، يحدّد كل طرف عتادي نوع خطئه داخل السمة (وفي `embedded-hal` 1.0 الحقيقية عبر السمة العليا `ErrorType` مع `Error::kind()`). بذلك تمرّر الدالة العامة `<P: OutputPin>` خطأ العتاد الأصلي بدقة عبر `Result<(), P::Error>` وبصفر كلفة بفضل **التخصيص الساكن (`Monomorphization`)**:
+
+```rust
+trait OutputPin {
+    type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>;
+}
+
+fn pulse_once<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
+    pin.set_high() // يُعيد خطأ العتاد الملموس P::Error بلا Box أو dyn!
+}
+
+struct DummyPin(bool);
+impl OutputPin for DummyPin {
+    type Error = ();
+    fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) }
+}
+
+fn main() {
+    let mut p = DummyPin(false);
+    pulse_once(&mut p).unwrap();
+    assert!(p.0);
+}
+```
+
+عند دمج طرفيتين (`SPI` و `PIN`) في مشغّل واحد، نُبقي تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود ونضعها فقط على كتلة التنفيذ `impl<SPI: SpiDevice, PIN: OutputPin>`، مع تغليف خطأ كل طرفية في `enum GaugeError<S, P>` كي لا تضيع معلومة العطل.
+
+وانتبه في `no_std` إلى **حجم Flash**: تكرار مشغّل ضخم مع 10 أنواع SPI مختلفة يكرّر شيفرته 10 مرات عبر `Monomorphization`؛ والحل حينها عزل المنطق الحسابي غير المرتبط بالعتاد في دوال غير معمّمة.
 
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
@@ -85,33 +134,6 @@ fn main() {}
 ```
 
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (Monomorphization) بلا `dyn` أو Heap.
-
-## المعمارية رباعية الطبقات لـ Embedded Rust
-
-```text
-  [4. Driver (مشغّل محمول)]    PressureGauge<SPI, PIN> (صفر كود خاص بالشريحة)
-               │ Monomorphization (Zero-Cost)
-               ▼
-  [3. embedded-hal 1.0]        OutputPin, SpiDevice, I2c, DelayNs (#![no_std])
-        ┌──────┴──────┬──────────────────┐
-        ▼             ▼                  ▼
-  [2. MCU HAL]   [Linux SBC HAL]   [CI Test Mock]
-   (nrf-hal)       (rppal)       (embedded-hal-mock)
-        │
-        ▼
-  [1. PAC (svd2rust)] ──> سجلات MMIO الفيزيائية (read_volatile / write_volatile)
-```
-
-تُنظّم منظومة العتاد في Rust في أربع طبقات متدرّجة تفصل **تفاصيل السيليكون** عن **منطق المشغّل المحمول**:
-
-| الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
-| --- | --- | --- | --- |
-| **1. PAC (Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات MMIO المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
-| **2. MCU HAL / Linux SBC HAL** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
-| **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
-| **4. Driver (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
-
-> **تشبيه وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (Driver) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (HAL) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو شبكة Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس بالكامل عبر **Monomorphization** ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
 
 ## تشريح سمات `embedded-hal` 1.0 الجوهرية
 

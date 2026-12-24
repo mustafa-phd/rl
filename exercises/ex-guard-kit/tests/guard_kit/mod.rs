@@ -1,3 +1,4 @@
+mod ast_audit;
 mod ast_basic;
 mod ast_types_and_traits;
 mod cfg_and_safety;
@@ -6,6 +7,7 @@ mod hygiene;
 mod taint_and_branchless;
 
 pub fn run_all() {
+    ast_audit::run();
     ast_basic::run();
     ast_types_and_traits::run();
     cfg_and_safety::run();

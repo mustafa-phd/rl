@@ -106,64 +106,63 @@ notes = "Reviewed zero-copy slice bounds and checked arithmetic; #![forbid(unsaf
 
 ---
 
-### تفكيك صياغة Rust قبل بناء المحلّل (`#![forbid(unsafe_code)]`، `split_first`، و `checked_add`)
+### التأسيس المتدرّج من الصفر: محلّل لا ينهار أبدًا ثم مرجع تفاضلي (`Differential Oracle`)
 
-قبل كتابة المحلّل الصفري النسخ والمرجع التفاضلي، تحكم أربع أدوات لغوية خلوّه من `unsafe` و `panic!`:
+قبل دمج المحلّل السريع والمرجع التفاضلي معًا، نبني كل لبنة منفصلة تحت سمة **`#![forbid(unsafe_code)]`** (التي تمنع أي `unsafe` في الحزمة كلها ولا يمكن تجاوزها بـ `#[allow]`).
 
-- **`#![forbid(unsafe_code)]` (سمة داخلية على مستوى الحزمة):** العلامة `#!` تُطبّق السمة على الحزمة كاملةً لا على العنصر التالي فقط؛ وخلافًا لـ `deny`، لا يمكن لأي وحدة فرعية تجاوز `forbid` عبر `#[allow(unsafe_code)]`.
-- **`let (&tag, rest) = input.split_first()?;`:** تُعيد `split_first()` القيمة `Option<(&u8, &[u8])>` دون فهرسة قد تسبّب `panic!`؛ يفكّ `&tag` المرجع إلى `u8`، ويخرج `?` بـ `None` فورًا إن كانت الشريحة فارغة.
-- **`&[][..]` و `&[0xCA, 0xFE][..]`:** مصفوفات الطول الثابت (`&[u8; 0]` و `&[u8; 2]`) تملك أنواعًا مختلفة، فلا تتعايش داخل مصفوفة واحدة في حلقة `for sample in [...]`؛ لاحقة `[..]` تحوّل كل مرجع مصفوفة إلى شريحة موحّدة النوع `&[u8]`.
-- **`2usize.checked_add(len)?`:** عملية جمع مفحوصة تُعيد `Option<usize>`؛ تحمي المحلّل من التفاف العدد الصحيح (Integer Wrap-Around) في وضع `release` حيث تُعطَّل فحوص الفيضان افتراضيًا.
+#### 1. محلّل TLV صفري النسخ بلا فهرسة وبلا `panic!` (`split_first` + `split_at_checked`)
 
-## مثال عملي: محلّل محصَّن بـ `#![forbid(unsafe_code)]` + اختبار تفاضلي (`Differential Oracle`) بلا `panic!`
+بدل الفهرسة `input[0]` التي قد تنهار على مدخلات `cargo-fuzz` الفارغة، نفصل الرأس بـ **`split_first()?`** (حيث يفكّ `&tag` المرجع إلى `u8` فورًا) ثم نقتطع القيمة بـ **`split_at_checked(len)?`**:
 
 ```rust
-#![forbid(unsafe_code)] // يمنع أي كتلة unsafe داخل الحزمة كلها وقت الترجمة
+#![forbid(unsafe_code)]
 
-// 1) المحلّل الإنتاجي الصفري النسخ: مصمّم لتحمّل ملايين المدخلات من cargo-fuzz دون أي panic!
 fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
     let (&tag, rest) = input.split_first()?;
     let (&len_byte, body) = rest.split_first()?;
-    let len = len_byte as usize;
-    let (value, _) = body.split_at_checked(len)?;
+    let (value, _) = body.split_at_checked(usize::from(len_byte))?;
     Some((tag, value))
 }
 
-// 2) محلّل مرجعي بسيط جدًا (Reference Oracle) للاختبار التفاضلي:
-// لا يهتم بالأداء بقدر ما يعبّر بوضوح تام عن المواصفة لاكتشاف أي خطأ منطقي صامت في المحلّل السريع
-fn parse_tlv_oracle(input: &[u8]) -> Option<(u8, Vec<u8>)> {
-    if input.len() < 2 {
-        return None;
-    }
-    let tag = input[0];
-    let len = usize::from(input[1]);
-    let end = 2usize.checked_add(len)?;
-    if input.len() < end {
-        return None;
-    }
-    Some((tag, input[2..end].to_vec()))
+fn main() {
+    assert_eq!(parse_tlv_fast(&[0x0A, 2, 0xCA, 0xFE]), Some((0x0A, &[0xCA, 0xFE][..])));
+    assert_eq!(parse_tlv_fast(&[0x0A, 9, 0xCA]), None);
+}
+```
+
+#### 2. الجمع المفحوص `checked_add` وتوحيد شرائح العيّنات (`&[][..]`)
+
+لاكتشاف الأخطاء المنطقية الصامتة (وليس الانهيارات فقط)، نقارن المحلّل السريع بمحلّل مرجعي بسيط (**Reference Oracle**) يستخدم **`2usize.checked_add(len)?`** لتفادي الالتفاف الصامت في `--release`. وعند تجميع عيّنات بأطوال مختلفة في مصفوفة واحدة نحوّل كل مرجع مصفوفة إلى شريحة موحّدة `&[u8]` عبر اللاحقة `[..]`.
+
+## مثال عملي: محلّل محصَّن بـ `#![forbid(unsafe_code)]` + اختبار تفاضلي (`Differential Oracle`) بلا `panic!`
+
+نجمع الآن المحلّل السريع والمرجع التفاضلي ونتحقّق من تطابقهما على عيّنات حدودية مشابهة لـ `libFuzzer`:
+
+```rust
+#![forbid(unsafe_code)]
+
+fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let (&len_byte, body) = rest.split_first()?;
+    let (value, _) = body.split_at_checked(usize::from(len_byte))?;
+    Some((tag, value))
 }
 
-fn check_differential(sample: &[u8]) {
-    let fast = parse_tlv_fast(sample).map(|(t, v)| (t, v.to_vec()));
-    let oracle = parse_tlv_oracle(sample);
-    assert_eq!(fast, oracle, "differential mismatch on input: {sample:X?}");
+fn parse_tlv_oracle(input: &[u8]) -> Option<(u8, Vec<u8>)> {
+    if input.len() < 2 { return None; }
+    let end = 2usize.checked_add(usize::from(input[1]))?;
+    if input.len() < end { return None; }
+    Some((input[0], input[2..end].to_vec()))
 }
 
 fn main() {
-    // محاكاة عينات حدودية (Corpus) مشابهة لما يولّده libFuzzer
-    for sample in [
-        &[][..],
-        &[1],
-        &[1, 0],
-        &[1, 255, 0],
-        &[0x0A, 2, 0xCA, 0xFE],
-        &[0x0A, 2, 0xCA, 0xFE, 0x99], // بايتات زائدة بعد الإطار
-    ] {
-        check_differential(sample); // لا ينهار أبدًا ويتطابق منطقيًا مع الـ Oracle!
+    let corpus: [&[u8]; 6] = [
+        &[][..], &[1], &[1, 0], &[1, 255, 0], &[0x0A, 2, 0xCA, 0xFE], &[0x0A, 2, 0xCA, 0xFE, 0x99],
+    ];
+    for sample in corpus {
+        let fast = parse_tlv_fast(sample).map(|(t, v)| (t, v.to_vec()));
+        assert_eq!(fast, parse_tlv_oracle(sample), "mismatch on {sample:X?}");
     }
-    assert_eq!(parse_tlv_fast(&[0x0A, 2, 0xCA, 0xFE]), Some((0x0A, &[0xCA, 0xFE][..])));
-    println!("fuzz-ready parser + differential oracle verified");
 }
 ```
 

@@ -2,10 +2,26 @@
 
 حتى لو كُتب كود التطبيق بلا ثغرة حقن واحدة، يمكن أن تسقط المنظومة بالكامل عبر **سجل DNS معلّق (`Subdomain Takeover`)**، أو **خادم قديم يسرّب أسماء الملفات (`IIS Tilde Enumeration`)**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb` (`Unauthenticated API Crash / DoS`)**، أو **ترقيع سطحي بـ Regex/Blocklist يُكسر خلال دقائق (`Patch Bypass`)**.
 
-**خريطة الدرس:** نبدأ بدفاعات التوافر (`No-Panic Parsing` وحارس `Zip Bomb`) ثم تطبيع المسار ضد `Patch Bypass`، ثم طبقات `tower_http`، ونفصّل `Subdomain Takeover` و`IIS Tilde` و`HashDoS`/`Slowloris` ومنع تجاوز الترقيعات.
+**خريطة الدرس:** نبدأ بقاعدة التحليل بلا `panic!` (`split_at_checked` و`.get(..)`)، ثم نبني دفاعات التوافر (`TLV` وحارس `Zip Bomb`) وتطبيع المسار ضد `Patch Bypass`، ثم طبقات `tower_http`، ونفصّل `Subdomain Takeover` و`IIS Tilde` و`HashDoS`/`Slowloris` ومنع تجاوز الترقيعات.
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، و`detect_dangling_cname`) في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+
+## لماذا يُسقِط `unwrap()` وفهرسة `[]` الخدمة قبل أي ثغرة ذاكرة؟
+
+في واجهات الشبكة غير الموثوقة، يكفي إطار واحد مبتور لإطلاق `panic!` عند فهرسة `frame[..4]` أو `.unwrap()`، مما يُسقط خيط العامل أو الخدمة كاملةً (**Unauthenticated Crash DoS**). استبدالها بـ `split_at_checked` و`.get(..)` يحوّل الحزمة المبتورة إلى خطأ رخيص (`Err`):
+
+```rust
+fn read_header(frame: &[u8]) -> Result<&[u8], &'static str> {
+    let (hdr, _rest) = frame.split_at_checked(4).ok_or("truncated header")?;
+    Ok(hdr)
+}
+
+fn main() {
+    assert!(read_header(&[0x10, 0x01]).is_err()); // لا panic! مع حزمة قصيرة
+    assert_eq!(read_header(&[1, 2, 3, 4, 5]), Ok(&[1, 2, 3, 4][..]));
+}
+```
 
 ## مثال عملي: تحليل خالٍ من `panic!`، حارس `Zip Bomb`، وتطبيع المسار ضد `Patch Bypass`
 

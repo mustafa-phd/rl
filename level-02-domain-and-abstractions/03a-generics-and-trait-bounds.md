@@ -2,40 +2,25 @@
 
 التعميم (`Generics`) مع قيود السمات (`Trait Bounds`) يحقق **توزيعًا ساكنًا (Static Dispatch)** عبر **التخصيص الأحادي (Monomorphization)** — يولّد المترجم نسخة مخصصة لكل نوع ملموس بصفر تكلفة زمنية؛ وتجعل جمل `where` و `impl Trait` والسمات الفائقة (`Supertraits`) والتطبيقات الشاملة (`Blanket Impls`) الكود معبّرًا وقابلًا للتوسّع دون خرق تماسك المنظومة (`Coherence`).
 
-**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نفكّك التعميم (`<T: Trait + Send>`، `where`، `::<T>`)، ونميّز بين `APIT` و`RPIT` (`+ use<..>` في Rust 2024)، ثم نشرح `Monomorphization`، والتطبيقات الشاملة، وقاعدة اليتيم بـ `Newtype` والسمات الفائقة، ونختم بسمات المكتبة القياسية المحورية (`From`/`Into`، `Default`، `Ord`/`PartialOrd`، و`Add`).
+**خريطة الدرس:** نبدأ من الصفر بتعريف السمة والدوال الافتراضية وقيود السمات (`<T: ...>` و `where`)، ثم التطبيقات الشاملة (`Blanket Impls`) قبل جمعها في **مثال عملي** متكامل، ثم نميّز بين `APIT` و `RPIT` (`+ use<..>` في Rust 2024) و `Monomorphization` وقاعدة اليتيم بـ `Newtype` والسمات الفائقة وسمات المكتبة القياسية.
 
-## مثال عملي
+## السمات والدوال الافتراضية وقيود `<T: ...>`
+
+يمكن لأي سمة (`trait`) تقديم دالة افتراضية تعتمد على دوالها المطلوبة (مثل `badge(&self)` التي تستدعي `self.title()`). وعند كتابة دالة عامة `<T: Summarize>`، يتحقق المترجم من القيود **عند تعريف الدالة نفسها** وفق السمات المعلنة فقط:
 
 ```rust
-use std::fmt::Debug;
-
 trait Summarize {
     fn title(&self) -> &str;
     fn badge(&self) -> String { format!("[{}]", self.title()) } // دالة افتراضية
 }
-#[derive(Debug)]
+
 struct Alert(&'static str);
-impl Summarize for Alert { fn title(&self) -> &str { self.0 } } // يرث badge()
-
-#[derive(Debug)]
-struct Reading { label: &'static str, sample: u32 }
-impl Summarize for Reading {
-    fn title(&self) -> &str { self.label }
-    fn badge(&self) -> String { format!("[{}={}]", self.label, self.sample) } // تخصيص
+impl Summarize for Alert {
+    fn title(&self) -> &str { self.0 } // يرث badge() تلقائيًا
 }
 
-// تطبيق شامل (Blanket Impl): كل نوع يحقق Summarize + Debug يكتسب AuditLog تلقائيًا
-trait AuditLog { fn log_line(&self) -> String; }
-impl<T: Summarize + Debug> AuditLog for T {
-    fn log_line(&self) -> String { format!("{} :: {:?}", self.badge(), self) }
-}
-// جملة where تحافظ على قراءة التوقيع عند تعدد القيود
-fn print_audit<T>(item: &T) where T: AuditLog + Summarize {
-    println!("title={} -> {}", item.title(), item.log_line());
-}
 fn main() {
-    print_audit(&Alert("disk_full"));
-    print_audit(&Reading { label: "cpu", sample: 92 });
+    assert_eq!(Alert("disk_full").badge(), "[disk_full]");
 }
 ```
 
@@ -48,6 +33,47 @@ fn main() { inspect(&42); }
 ```
 
 **لماذا يفشل؟** بخلاف قوالب C++ (`templates`) التي لا تُفحص إلا عند الاستدعاء، يفحص مترجم Rust الدالة العامة **عند تعريفها وفق قيودها المعلنة فقط** لا وفق أنواع الاستدعاء؛ وبما أن `T` غير مقيّد بـ `Debug` يرفضه المترجم فورًا بالخطأ **`E0277`**. أضف `where T: std::fmt::Debug`.
+
+## التطبيقات الشاملة (`Blanket Impls`) وجملة `where`
+
+يُطبّق **التطبيق الشامل** (`impl<T: Summarize + Debug> AuditLog for T`) سمةً جديدةً تلقائيًا لكل نوع يحقق شروطًا محدّدة دون تكرار الكود لكل هيكل، وتنقل جملة **`where`** القيود المركّبة تحت رأس الدالة لإبقاء التوقيع مقروءًا.
+
+## مثال عملي: نظام تدقيق عام بـ `Summarize` و `Blanket Impl` و `where`
+
+الآن نجمع الدوال الافتراضية وتخصيصها مع التطبيق الشامل وجملة `where` في مثال متكامل:
+
+```rust
+use std::fmt::Debug;
+
+trait Summarize {
+    fn title(&self) -> &str;
+    fn badge(&self) -> String { format!("[{}]", self.title()) }
+}
+#[derive(Debug)]
+struct Alert(&'static str);
+impl Summarize for Alert { fn title(&self) -> &str { self.0 } }
+
+#[derive(Debug)]
+struct Reading { label: &'static str, sample: u32 }
+impl Summarize for Reading {
+    fn title(&self) -> &str { self.label }
+    fn badge(&self) -> String { format!("[{}={}]", self.label, self.sample) }
+}
+
+trait AuditLog { fn log_line(&self) -> String; }
+impl<T: Summarize + Debug> AuditLog for T {
+    fn log_line(&self) -> String { format!("{} :: {:?}", self.badge(), self) }
+}
+
+fn print_audit<T>(item: &T) where T: AuditLog + Summarize {
+    println!("title={} -> {}", item.title(), item.log_line());
+}
+
+fn main() {
+    print_audit(&Alert("disk_full"));
+    print_audit(&Reading { label: "cpu", sample: 92 });
+}
+```
 
 ---
 

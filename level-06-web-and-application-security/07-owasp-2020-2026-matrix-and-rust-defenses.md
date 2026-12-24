@@ -4,11 +4,28 @@
 
 تغطي هذه المصفوفة المرجعية **70 خطرًا أمنيًا** عبر سبعة إصدارات رسمية متتابعة من **2020 حتى 2026** (الويب 2021، سلسلة `CI/CD`، `Kubernetes`، واجهات `API 2023`، تطبيقات `LLM/GenAI`، إصدار الويب الأحدث **`OWASP Top 10:2025`**، والتطبيقات الوكيلة **`Agentic Applications 2026` (`ASI01–ASI10`)**)، مع ربط كل خطر بآلية فشله ودفاعه المعماري المباشر في Rust.
 
-**خريطة الدرس:** نبدأ بنموذج Rust قابل للتشغيل لبوابة تحقق معماري (`SecurityPolicyGate`) تفحص ضوابط OWASP الأساسية قبل نشر الخدمة، ثم نستعرض **الجداول السبعة الكاملة (70 ثغرة — 10 لكل إصدار، شاملة `Agentic Applications 2026` `ASI01–ASI10`)**، ونختم بأخطاء التطبيق الشائعة وسؤال توقّع وتحدٍ عملي.
+**خريطة الدرس:** نبدأ بفلسفة تحويل قوائم `OWASP` إلى بوابات حتمية (`Security-by-Construction`)، ثم نبني نموذج `SecurityPolicyGate` القابل للتشغيل، ثم نستعرض **الجداول السبعة الكاملة (70 ثغرة — 10 لكل إصدار، شاملة `Agentic Applications 2026` `ASI01–ASI10`)**، ونختم بأخطاء التطبيق الشائعة وسؤال توقّع وتحدٍ عملي.
 
 - **الحزمة المرجعية لضوابط `OWASP` (للمقارنة بعد الحل فقط):** راجع [`src/lib.rs`](../examples/level-06-web-security/src/lib.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر البداية (`Starter Lab` — 32 `#[test]`):** طبّق الوحدات الأربع (27 تمرينًا في [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، [`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs)، [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs)، و[`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs)).
 - **ملفات التشخيص ومشروع المرحلة:** أصلح 4 ملفات في `drills/` وأكمل [`milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+
+## تحويل قوائم `OWASP` من تقارير ورقية إلى بوابات حتمية (`Security-by-Construction`)
+
+مراجعة قوائم `OWASP` يدويًا قبل النشر تفشل مع أول تعديل عاجل. الحل الهندسي في Rust هو ترميز كل ضابط أمني كشرط صريح (`bool` أو نوع مختوم `Typestate`) يفحصه المترجم أو بوابة النشر تلقائيًا ويفشل مغلقًا عند غيابه:
+
+```rust
+fn require_non_root(runs_as_non_root: bool) -> Result<(), &'static str> {
+    if runs_as_non_root { Ok(()) } else { Err("K01: root container forbidden") }
+}
+
+fn main() {
+    assert_eq!(require_non_root(true), Ok(()));
+    assert!(require_non_root(false).is_err());
+}
+```
+
+الآن نعمّم هذه البوابة لفحص ستة ضوابط متقاطعة عبر إصدارات `OWASP 2020–2026`:
 
 ## مثال عملي: بوابة سياسة أمنية (`SecurityPolicyGate`) تربط مخاطر `OWASP` بفحص حتمي
 

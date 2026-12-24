@@ -9,7 +9,7 @@
 - **الاستغلال الهجومي والمختبر:** يبني الدرس عليها بمدقّق `WebhookVerifier` في [`src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) (سر `MinLenSecret<32>` بـ `ZeroizeOnDrop` وتوقيع `compute_hs256_mac_framed` ومخزن `KeyBlinder`/`BlindedKey` بجانب `KeyedTtlStore`) مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs).
 - **تحقق سلطات التوجيه:** يعتمد [`src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) على `AuthorityHost` و`HttpsUrl` و`ValidatedAuthority` في [`authority-primitives`](../examples/authority-primitives/) لفرض قائمة السماح للمضيف والمنفذ دون تخصيص كومة.
 
-## مثال عملي: تحصين التوجيه والـ `Webhooks` (`Host Injection`, `Open Redirect`, `HPP`/`SSPP` & `HMAC`)
+## تشريح هجمات التوجيه وتلوّث المعاملات وتوقيع الـ `Webhooks`
 
 ### أ. تسميم `Host` وإعادة التوجيه المفتوحة واجتياز المسار في العميل
 
@@ -29,6 +29,21 @@
 - **أمن الـ `Webhooks` (توقيع `HMAC` على الجسم الخام + نافذة الطابع الزمني + منع إعادة التشغيل `Nonce`):**
   - **خطأ قاتل:** فك تسلسل JSON ثم إعادة تسلسله قبل حساب `HMAC` (تغيير المسافات أو ترتيب المفاتيح يكسر التوقيع أو يفتح ثغرات تفاوت محلّلات!).
   - **المعيار الصحيح:** احسب `HMAC-SHA256` على **البايتات الخام للطلب (`axum::body::Bytes`)** مع ربط الطابع الزمني و`nonce` مسبوقًا بطوله داخل مدخل `MAC` الموقع (لمنع إعادة تشغيل التوقيع بـ `nonce` مزوَّر)، تحقّق من **حداثة الطابع الزمني** (`|now - ts| <= 300s`)، خزّن **`event_id`/`nonce`** في مخزن بـ `TTL > 300s`، وقارن التوقيع بزمن ثابت (`subtle::ConstantTimeEq`).
+
+قبل التحقق من التوقيع التشفيري، يرفض الخادم الطوابع الزمنية القديمة بعملية `abs_diff` لا تفيض حتى مع `i64::MIN`:
+
+```rust
+fn is_fresh_timestamp(now_unix: i64, ts: i64, window_secs: u64) -> bool {
+    now_unix.abs_diff(ts) <= window_secs
+}
+
+fn main() {
+    assert!(is_fresh_timestamp(1_760_000_020, 1_760_000_000, 300));
+    assert!(!is_fresh_timestamp(1_760_000_000, i64::MIN, 300)); // بلا فيضان طرح
+}
+```
+
+## مثال عملي: تحصين الـ `Webhooks` (`WebhookGuard`) ومنع إعادة التوجيه المفتوحة
 
 ```rust
 use std::collections::HashSet;

@@ -2,41 +2,25 @@
 
 المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box`)، والملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceLock`/`LazyLock` فوق **`UnsafeCell`**)، وتجنّب النسخ (`Cow`).
 
-**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (تنظيف RAII بترتيب LIFO و`std::mem::drop`)**، و`Box<T>` مقابل `Box<[T]>`، و`Rc`/`Arc` مع `Weak`، ثم نميّز بين `Cell` و`RefCell` و`OnceLock`/`LazyLock` و`Cow`، ونختم بـ `UnsafeCell<T>`.
+**خريطة الدرس:** نبدأ من الصفر بـ `Box<T>` للأنواع العودية، ثم `Rc<RefCell<T>>` و `Weak<T>` و `Cow<'a, str>` قبل جمعها في **مثال عملي** متكامل، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (تنظيف RAII بترتيب LIFO و `std::mem::drop`)** و `Box<[T]>`، ونميّز بين `Cell` و `RefCell` و `OnceLock`/`LazyLock` و `UnsafeCell<T>`.
 
-## مثال عملي
+## `Box<T>`: التخصيص الفردي على الـ `Heap` والأنواع العودية
+
+يخصّص **`Box<T>`** قيمةً واحدةً على الـ `Heap` ويخزّن على الـ `Stack` مؤشرًا مالكًا وحيدًا ثابت الحجم (8 بايت على 64-بت). وهذا يجعله ضروريًا للأنواع العودية مثل القوائم المترابطة حيث لا يعرف المترجم حجم النوع دون غير مباشرية المؤشر:
 
 ```rust
-use std::{borrow::Cow, cell::RefCell, rc::{Rc, Weak}};
-
-// 1) Box<T>: ضروري للأنواع العودية ذات الحجم غير المحدود وقت الترجمة
 enum List { Cons(i32, Box<List>), Nil }
-fn sum(l: &List) -> i32 { match l { List::Cons(v, n) => v + sum(n), List::Nil => 0 } }
 
-// 2) Cow<'a, str>: صفر تخصيص دون تعديل، وتخصيص String فقط عند التعديل
-fn sanitize<'a>(s: &'a str) -> Cow<'a, str> {
-    if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
+fn sum(l: &List) -> i32 {
+    match l {
+        List::Cons(v, next) => v + sum(next),
+        List::Nil => 0,
+    }
 }
 
 fn main() {
     let list = List::Cons(10, Box::new(List::Cons(20, Box::new(List::Nil))));
-    println!("sum={}", sum(&list));
-
-    // 3) Rc<RefCell<T>>: ملكية مشتركة + تعديل داخلي داخل خيط واحد
-    let log = Rc::new(RefCell::new(Vec::<&str>::new()));
-    let (a, b) = (Rc::clone(&log), Rc::clone(&log)); // يزيد العدّاد فقط O(1)
-    a.borrow_mut().push("init"); b.borrow_mut().push("ready");
-    println!("log={:?}", log.borrow());
-
-    // 4) Weak<T>: مرجع ضعيف (كمرجع الابن للأب) يكسر الحلقات ويعيد None بعد الإسقاط
-    let parent = Rc::new("root");
-    let weak: Weak<&str> = Rc::downgrade(&parent);
-    assert_eq!(weak.upgrade().as_deref(), Some(&"root"));
-    drop(parent);
-    assert!(weak.upgrade().is_none());
-
-    let (clean, fixed) = (sanitize("safe-line"), sanitize("win\r\nline"));
-    println!("borrowed={} | owned={}", matches!(clean, Cow::Borrowed(_)), fixed.trim());
+    assert_eq!(sum(&list), 30);
 }
 ```
 
@@ -49,6 +33,45 @@ fn main() {}
 ```
 
 **لماذا يفشل؟** يجب أن يعرف المترجم حجم كل نوع بالبايت وقت الترجمة لحجزه على المكدس؛ `BadList` يحتوي نفسه مباشرةً فحجمه ∞، وتغليفه بـ `Box<BadList>` يحوّله لمؤشر ثابت الحجم (8 بايت) فيُحلّ الخطأ **`E0072`**.
+
+## الملكية المشتركة والتعديل الداخلي (`Rc<RefCell<T>>`، `Weak<T>`) و `Cow<'a, str>`
+
+عندما تحتاج أكثر من مالك أو تعديلًا مرنًا أو تجنّب نسخ غير ضروري، توفر المكتبة القياسية ثلاث أدوات متكاملة:
+- **`Rc<RefCell<T>>`:** يجمع الملكية المشتركة بعدّاد مراجع (`Rc::clone` بـ `O(1)` داخل خيط واحد) مع التعديل الداخلي المفحوص وقت التشغيل (`borrow()`/`borrow_mut()`).
+- **`Weak<T>`:** مرجع ضعيف يُنشأ بـ `Rc::downgrade` ولا يمنع تحرير الأصل؛ نرقّيه مؤقتًا بـ `.upgrade()` التي تعيد `None` بعد إسقاط الأصل.
+- **`Cow<'a, str>`:** غلاف «النسخ عند الكتابة» يعيد `Cow::Borrowed` بلا تخصيص عند القراءة أو `Cow::Owned` عند التعديل فقط.
+
+## مثال عملي: دمج `Rc<RefCell<T>>` و `Weak<T>` و `Cow<'a, str>`
+
+الآن نجمع الملكية المشتركة وكسر الحلقات والنسخ عند الكتابة في برنامج واحد متكامل:
+
+```rust
+use std::{borrow::Cow, cell::RefCell, rc::{Rc, Weak}};
+
+fn sanitize<'a>(s: &'a str) -> Cow<'a, str> {
+    if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
+}
+
+fn main() {
+    // 1) Rc<RefCell<T>>: ملكية مشتركة + تعديل داخلي داخل خيط واحد
+    let log = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let (a, b) = (Rc::clone(&log), Rc::clone(&log));
+    a.borrow_mut().push("init");
+    b.borrow_mut().push("ready");
+    println!("log={:?}", log.borrow());
+
+    // 2) Weak<T>: مرجع ضعيف يكسر الحلقات ويعيد None بعد الإسقاط
+    let parent = Rc::new("root");
+    let weak: Weak<&str> = Rc::downgrade(&parent);
+    assert_eq!(weak.upgrade().as_deref(), Some(&"root"));
+    drop(parent);
+    assert!(weak.upgrade().is_none());
+
+    // 3) Cow<'a, str>: صفر تخصيص دون تعديل، وتخصيص String فقط عند التعديل
+    let (clean, fixed) = (sanitize("safe-line"), sanitize("win\r\nline"));
+    println!("borrowed={} | owned={}", matches!(clean, Cow::Borrowed(_)), fixed.trim());
+}
+```
 
 ---
 

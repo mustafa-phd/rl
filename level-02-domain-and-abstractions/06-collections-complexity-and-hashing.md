@@ -2,47 +2,23 @@
 
 اختيار هيكل البيانات المناسب من `std::collections` يحسم الأداء والأمان معًا: **`Vec`** افتراضيًا لمحلية الكاش، **`VecDeque`** للطوابير، **`HashMap`/`HashSet`** (المبنيين على **SwissTable**) للبحث بـ `O(1)` مع حماية **`SipHash-1-3`** ضد هجمات التصادم، **`BTreeMap`/`BTreeSet`** للترتيب الحتمي ومحلية عُقد شجرة B، و **`BinaryHeap`** لطوابير الأولوية.
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لهياكل `std::collections`، ثم نفكّك عقد **`Borrow<Q>`** للبحث الصفري التخصيص داخل `HashMap<String, V>`، ثم نغوص في المعمارية العتادية لكلٍ من **SwissTable (`hashbrown`)** بفحص بايتات التحكم بـ SIMD ومقارنتها بمحلية الكاش في عُقد **`BTreeMap`**، وأخيرًا نحلّل نموذج تهديد **HashDoS** ودور **`SipHash-1-3`** وكيفية تبديل `BuildHasher` للمفاتيح الموثوقة.
+**خريطة الدرس:** نبدأ من الصفر بـ `HashMap` وواجهة `Entry API`، ثم الهياكل المرتّبة والطوابير (`BTreeMap`/`BTreeSet`، `VecDeque`، `BinaryHeap`) قبل جمعها في **مثال عملي** متكامل، ثم نفكّك عقد **`Borrow<Q>`** للبحث صفري التخصيص، ومعمارية **SwissTable (`hashbrown`)** مقارنةً بـ **`BTreeMap`**، وأخيرًا نموذج تهديد **HashDoS** ودور **`SipHash-1-3`** وتبديل `BuildHasher`.
 
-## مثال عملي
+## `HashMap` وواجهة `Entry API`: التحديث ببحث تجزئة واحد
+
+بدل البحث في الخريطة مرتين (`get` ثم `insert`)، تُرجع **`freq.entry(word)`** تعدادًا يمثّل خانة المفتاح، وتُعيد `.or_insert(0)` مرجعًا حصريًا **`&mut u32`** للقيمة الموجودة أو المُدرجة للتو؛ فيفكّ `*` المرجع ليضيف `1` ببحث تجزئة واحد فقط (`O(1)` متوقّع):
 
 ```rust
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
+use std::collections::HashMap;
 
 fn main() {
-    // 1) HashMap + Entry API: عدّ التكرارات ببحث واحد (O(1) متوقّع) بدل بحثين (get ثم insert)
     let mut freq: HashMap<&str, u32> = HashMap::new();
     for word in ["rust", "sys", "rust", "sec", "rust"] {
         *freq.entry(word).or_insert(0) += 1;
     }
-
-    // 2) BTreeMap و BTreeSet: ترتيب حتمي دائم + استعلام مجال O(log n) (وعناصر فريدة في BTreeSet)
-    let mut ports: BTreeMap<u16, &str> = BTreeMap::from([(443, "https"), (22, "ssh"), (80, "http")]);
-    ports.insert(8080, "alt-http");
-    let well_known: Vec<_> = ports.range(1..=1024).collect();
-    let allowed: BTreeSet<u16> = BTreeSet::from([443, 22, 80, 443]); // مرتّب وفريد: [22, 80, 443]
-    let mid_ports: Vec<_> = allowed.range(50..=500).copied().collect();
-    assert!(allowed.contains(&443) && mid_ports == vec![80, 443]);
-
-    // 3) VecDeque: طابور FIFO حقيقي O(1) من الطرفين (بعكس Vec::remove(0) الذي يكلف O(n)!)
-    let mut queue = VecDeque::from(["req1", "req2"]);
-    queue.push_back("req3");
-    let first = queue.pop_front();
-
-    // 4) BinaryHeap: Max-Heap لاستخراج الأعلى أولوية في O(log n)
-    let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
-    let top = alerts.pop();
-
-    println!("rust_freq={} | well_known={:?} | mid={:?} | first={:?} | top={:?}", freq["rust"], well_known, mid_ports, first, top);
+    assert_eq!(freq["rust"], 3);
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`Entry API`، `range(1..=1024)`، و `Vec<_>`)
-
-- **`*freq.entry(word).or_insert(0) += 1;`:** يُرجع `entry(word)` تعداد `Entry<'_, &str, u32>`؛ وتُعيد `or_insert(0)` مرجعًا حصريًا **`&mut u32`** للقيمة الموجودة أو المُدرجة للتو، ثم يفكّ `*` المرجع ليضيف `1` ببحث تجزئة واحد فقط.
-- **`let well_known: Vec<_> = ports.range(1..=1024).collect();`:** النطاق الشامل `1..=1024` يطبّق `RangeBounds<u16>`؛ وتطلب `.collect()` معرفة نوع الحاوية المستهدفة (`Vec`), بينما يُفوّض `_` استنتاج نوع العنصر `(&u16, &&str)` للمترجم.
-- **`allowed.range(50..=500).copied().collect()`:** مكرّر `BTreeSet::range` يُنتج مراجع `&u16`؛ يحوّل `.copied()` كل `&u16` إلى `u16` مملوك (`Copy`) قبل التجميع في `Vec<u16>`.
-- **`BTreeMap::from([(443, "https"), ...])` و `BinaryHeap::from([(1u8, "info"), ...])`:** مُنشئ `From<[T; N]>` يبني المجموعة مباشرةً من مصفوفة حرفية؛ وفي `BinaryHeap` تُقارَن الصفوف `(u8, &str)` بالحقل الأول (الأولوية) أولًا، لذا يخرج `(9, "critical")` قبل `(5, "warn")`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -57,6 +33,40 @@ fn main() {
 ```
 
 **لماذا يفشل؟** مفاتيح `HashMap` تتطلب `Eq + Hash`؛ والعدد العشري `f64` يخرق الانعكاس لأن `NaN != NaN`، مما يفسد جدول التجزئة. استخدم أعدادًا صحيحة مُقاسة (مثل السنتات `u64`) أو غلافًا مرتّبًا للـ floats.
+
+## الترتيب الحتمي (`BTreeMap`/`BTreeSet`)، الطوابير (`VecDeque`)، والأولوية (`BinaryHeap`)
+
+عندما تحتاج ترتيبًا حتميًا أو استعلامات مجال أو طوابير سريعة، اختر الهيكل المطابق لنمط الوصول:
+- **`BTreeMap` و `BTreeSet` مع `range(1..=1024)`:** تحفظ العناصر مرتّبةً دائمًا وتدعم استعلامات المجال بـ `O(log n)`. النطاق الشامل `1..=1024` يطبّق `RangeBounds<u16>`؛ وتُنتج `.range(...)` مراجع يمكن تحويلها لقيم `Copy` بـ `.copied()` ثم تجميعها في `Vec<_>` (حيث يستنتج المترجم نوع العنصر `_`).
+- **`VecDeque`:** طابور FIFO حقيقي بزمن `O(1)` من الطرفين (`push_back` و `pop_front`)، بعكس `Vec::remove(0)` الذي يكلّف `O(n)`.
+- **`BinaryHeap` و `From<[T; N]>`:** مُنشئ `From` يبني المجموعة من مصفوفة حرفية؛ وفي `BinaryHeap` (Max-Heap بـ `O(log n)`) تُقارَن الصفوف `(u8, &str)` بالحقل الأول (الأولوية) أولًا.
+
+## مثال عملي: دمج `BTreeMap` و `BTreeSet` و `VecDeque` و `BinaryHeap`
+
+الآن نجمع الهياكل المرتّبة والطابور وطابور الأولوية في برنامج واحد متكامل:
+
+```rust
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+
+fn main() {
+    let mut ports: BTreeMap<u16, &str> = BTreeMap::from([(443, "https"), (22, "ssh"), (80, "http")]);
+    ports.insert(8080, "alt-http");
+    let well_known: Vec<_> = ports.range(1..=1024).collect();
+
+    let allowed: BTreeSet<u16> = BTreeSet::from([443, 22, 80, 443]);
+    let mid_ports: Vec<_> = allowed.range(50..=500).copied().collect();
+    assert!(allowed.contains(&443) && mid_ports == vec![80, 443]);
+
+    let mut queue = VecDeque::from(["req1", "req2"]);
+    queue.push_back("req3");
+    let first = queue.pop_front();
+
+    let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
+    let top = alerts.pop();
+
+    println!("well_known={well_known:?} | mid={mid_ports:?} | first={first:?} | top={top:?}");
+}
+```
 
 ---
 
