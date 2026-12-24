@@ -295,7 +295,8 @@ assert!(v.register_device(42, "bad:sel", "v1").is_err() && v.register_device(42,
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
 assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
-println!("DeviceTokenVault verified"); // DeviceTokenVault verified
+println!("DeviceTokenVault verified");
+// DeviceTokenVault verified
 ```
 
 </details>
