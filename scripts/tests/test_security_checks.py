@@ -1276,7 +1276,10 @@ pub struct JwtClaimsView {
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1644,7 +1647,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1712,7 +1718,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1826,7 +1835,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1894,7 +1906,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
                 encoding="utf-8",
             )
 
@@ -1973,12 +1988,38 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, ok_errors)
             self.assertEqual(ok_errors, [])
+
+            # Comment-only mentions of hardened XDP vectors must NOT satisfy parity
+            ex10_file.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "// ETH_P_QINQ1 0x9100 ETH_P_ARP 0x8847 0x8864 ICMP_MIN_HLEN\n"
+                "/* ETH_P_QINQ1 0x9100 /* nested 0x8847 */ ICMP_MIN_HLEN */\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                encoding="utf-8",
+            )
+            comment_only_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, comment_only_errors)
+            self.assertEqual(len(comment_only_errors), 1, comment_only_errors)
+            for vec in ("ETH_P_QINQ1", "0x9100", "ETH_P_ARP", "0x8847", "0x8864", "ICMP_MIN_HLEN"):
+                self.assertIn(vec, comment_only_errors[0])
 
             ex10_file.write_text("pub struct FixedBuf<const N: usize>;\n", encoding="utf-8")
             bad_errors: list[str] = []
@@ -3420,7 +3461,10 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
                 encoding="utf-8",
             )
 
@@ -5698,6 +5742,41 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             errors = []
             verify_course.verify_stack_buf_and_zeroization_guardrails(root, errors)
             self.assertEqual(errors, [])
+
+    def test_exercises_zeroization_guardrail_enforced_unless_forbid_unsafe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex_src.mkdir(parents=True)
+
+            # `lib.rs` marks `fixed_buf` with `#[forbid(unsafe_code)]`, but NOT `mmio`.
+            (ex_src / "lib.rs").write_text(
+                "#[forbid(unsafe_code)]\npub mod fixed_buf;\npub mod mmio;\n",
+                encoding="utf-8",
+            )
+            # Safe module protected by `#[forbid(unsafe_code)]` on `mod fixed_buf;`: exempted
+            (ex_src / "fixed_buf.rs").write_text(
+                "pub fn clear_zeroize(b: &mut [u8]) { b.fill(0); }\n",
+                encoding="utf-8",
+            )
+            # Module without `forbid(unsafe_code)`: MUST be flagged for non-volatile `.fill(0)`
+            (ex_src / "mmio.rs").write_text(
+                "pub fn clear_zeroize(b: &mut [u8]) { b.fill(0); }\n",
+                encoding="utf-8",
+            )
+            # Another crate with `#![forbid(unsafe_code)]` at file level: exempted
+            ex_safe = root / "exercises" / "ex-11-hardening" / "src"
+            ex_safe.mkdir(parents=True)
+            (ex_safe / "lib.rs").write_text(
+                "#![forbid(unsafe_code)]\npub fn wipe_zeroize(b: &mut [u8]) { b.fill(0); }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_stack_buf_and_zeroization_guardrails(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("exercises/ex-10-nostd-mmio/src/mmio.rs", errors[0])
+            self.assertIn("stack-buf-zeroize lint", errors[0])
 
     def test_from_request_parts_rejects_raw_identity_headers_and_permits_negative_tests(
         self,

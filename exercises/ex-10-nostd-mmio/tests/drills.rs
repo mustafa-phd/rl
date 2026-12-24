@@ -147,7 +147,7 @@ fn verify_unique_fn_calls(
 ) -> Result<(), String> {
     let body = parsed.unique_fn_body(file_label, fn_name)?;
     for &(callee, err_msg) in required_calls {
-        if !body.contains_call(callee) {
+        if !body.contains_reachable_call(callee) {
             return Err(err_msg.to_string());
         }
     }
@@ -797,6 +797,61 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
         core::ptr::write_volatile(addr, 0u32);
         core::ptr::write_volatile(&raw mut dummy, val);
     }
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "raw deref taint laundering via &local in mmio_read_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: non-volatile deref laundering attempt
+    let local = unsafe { *addr };
+    // SAFETY: volatile read on stack local
+    let _ = unsafe { core::ptr::read_volatile(&local) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "raw deref + &mut local taint laundering in mmio_write_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: non-volatile deref laundering attempt
+    let mut local = unsafe { *addr };
+    // SAFETY: volatile write on stack local
+    unsafe { core::ptr::write_volatile(&mut local, val) };
+    // SAFETY: non-volatile store
+    unsafe { *addr = val; }
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "stack local &raw mut local tainted via ptr-to-int cast in mmio_write_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    let mut local = (addr as usize) as u32;
+    // SAFETY: volatile write on stack local
+    unsafe { core::ptr::write_volatile(&raw mut local, val) };
     todo!()
 }
 "#,

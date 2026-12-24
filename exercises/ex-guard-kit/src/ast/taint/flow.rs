@@ -10,8 +10,9 @@ use super::super::walker::{AstEvent, ScopeStack, any_in_block, any_in_expr};
 use super::expr_taint::{
     NON_VOLATILE_WRITE_CALLS, TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint,
     expr_call_last_ident_in, expr_is_len_call, expr_referenced_taint,
-    unwrap_expr_and_single_tail_block,
+    expr_referenced_taint_strict_ptr, unwrap_expr_and_single_tail_block,
 };
+use super::reachability::block_has_deref_in_unsafe;
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr};
 
 /// يتتبّع تدفّق الأسرار (`source_calls`, `source_fields`) عبر النطاقات المتداخلة للتحقق من
@@ -24,6 +25,8 @@ struct SecretArgFlowAnalyzer<'a> {
     require_buf_bound_loop: bool,
     first_arg_or_receiver_only: bool,
     require_unsafe: bool,
+    strict_pointer_provenance: bool,
+    seed_idents: &'a [&'a str],
     unsafe_depth: usize,
     matched_call_slots: Option<HashMap<usize, Vec<usize>>>,
 }
@@ -38,7 +41,7 @@ fn expr_int_lit_u128(expr: &Expr) -> Option<u128> {
     li.base10_parse::<u128>().ok()
 }
 
-fn expr_is_statically_empty_range(expr: &Expr) -> bool {
+pub(super) fn expr_is_statically_empty_range(expr: &Expr) -> bool {
     let unwrapped = unwrap_transparent_expr(expr);
     match unwrapped {
         Expr::Range(range) => {
@@ -94,6 +97,10 @@ impl SecretArgFlowAnalyzer<'_> {
     fn expr_is_secret(&self, expr: &Expr, secret_locals: &TaintScope) -> bool {
         if expr_is_len_call(expr) {
             return false;
+        }
+        if self.strict_pointer_provenance {
+            return expr_referenced_taint_strict_ptr(expr, secret_locals, self.seed_idents)
+                == Some(TaintKind::SecretSlice);
         }
         expr_referenced_taint(
             expr,
@@ -326,6 +333,8 @@ pub(in crate::ast) fn block_has_call_with_tainted_arg(
         require_buf_bound_loop: false,
         first_arg_or_receiver_only: false,
         require_unsafe: false,
+        strict_pointer_provenance: false,
+        seed_idents: &[],
         unsafe_depth: 0,
         matched_call_slots: None,
     };
@@ -355,6 +364,8 @@ pub(in crate::ast) fn block_has_loop_ptr_call_with_tainted_arg(
         require_buf_bound_loop: true,
         first_arg_or_receiver_only: true,
         require_unsafe: false,
+        strict_pointer_provenance: false,
+        seed_idents: &[],
         unsafe_depth: 0,
         matched_call_slots: None,
     };
@@ -397,13 +408,17 @@ fn has_distinct_slot_assignment(
 
 /// يتحقق من وجود استدعاء واحد (حرّ أو أسلوب مؤشر) لإحدى الدوال في `target_calls`
 /// داخل كتلة `unsafe { ... }` فعلية بحيث يتلقّى وسائط متمايزة (بما فيها المُستقبِل
-/// في استدعاءات الأساليب) ملوّثة من كل مجموعة بذور مطلوبة في `required_seed_groups`.
+/// في استدعاءات الأساليب) ملوّثة من كل مجموعة بذور مطلوبة في `required_seed_groups`،
+/// مع رفض أي فك مرجعية خام `*ptr` داخل `unsafe` ومنع تسريب تلوّث المؤشّر عبر `&local`/`&mut local`.
 pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args(
     block: &Block,
     target_calls: &[&str],
     required_seed_groups: &[&[&str]],
 ) -> bool {
     if required_seed_groups.is_empty() || required_seed_groups.iter().any(|g| g.is_empty()) {
+        return false;
+    }
+    if block_has_deref_in_unsafe(block, false) {
         return false;
     }
 
@@ -422,6 +437,8 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args(
             require_buf_bound_loop: false,
             first_arg_or_receiver_only: false,
             require_unsafe: true,
+            strict_pointer_provenance: true,
+            seed_idents: seeds,
             unsafe_depth: 0,
             matched_call_slots: Some(HashMap::new()),
         };

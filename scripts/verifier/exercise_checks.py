@@ -4315,12 +4315,52 @@ def _preceding_attr_block_has_non_exhaustive(masked: str, enum_start: int) -> bo
     return bool(_EX10_NON_EXHAUSTIVE_ATTR_RE.search("\n".join(reversed(collected))))
 
 
+_EX10_BUILDER_FN_RE = re.compile(r"\bfn\s+(build_[A-Za-z0-9_]+)\s*\(")
+_EX10_INLINE_GUARD_BYPASS_TEST_RE = re.compile(r"\bassert_guard_rejects_bypasses\s*\(")
+_EX10_PARSED_SOURCE_LITERAL_RE = re.compile(
+    r"\bParsedSource\s*::\s*parse(?:_or_panic|_cached_or_panic)?\s*\(\s*(?:r#*\"|\")"
+)
+
+
+def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
+    """Extract the `{ ... }` body of a Rust function starting at `fn_start`."""
+    brace_open = text.find("{", fn_start)
+    if brace_open == -1:
+        return None
+    depth = 0
+    for idx in range(brace_open, len(text)):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace_open : idx + 1]
+    return None
+
+
+def _has_nonzero_be16_slice_write(body: str, start_idx: int, end_idx: int) -> bool:
+    """Return True if `body` writes a non-zero big-endian u16 into `[start_idx..end_idx]`."""
+    be_re = re.compile(
+        rf"\[\s*{start_idx}\s*\.\.\s*{end_idx}\s*\]\s*\.\s*copy_from_slice\s*\(\s*&\s*\(?\s*"
+        r"(?:0x[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f_]*|[1-9][0-9_]*)\s*(?:u16)?\s*\)?\s*\.\s*to_be_bytes\s*\(\s*\)\s*\)"
+    )
+    if be_re.search(body):
+        return True
+    byte_re = re.compile(
+        rf"\[\s*(?:{start_idx}|{start_idx + 1})\s*\]\s*=\s*"
+        r"(?:0x[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f_]*|[1-9][0-9_]*)\b"
+    )
+    return bool(byte_re.search(body))
+
+
 def verify_ex10_nostd_mmio_parity(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify `exercises/ex-10-nostd-mmio` error enums retain `#[non_exhaustive]` and
-    `fixed_buf.rs` retains `clear_zeroize` API and test parity."""
+    """Verify `exercises/ex-10-nostd-mmio` error enums retain `#[non_exhaustive]`,
+    `fixed_buf.rs` retains `clear_zeroize` API and test parity, packet builders set
+    non-zero L3 lengths, and starter `src/` modules contain no inline AST guard self-tests."""
     ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
     if not ex10_src.is_dir():
         return
@@ -4343,6 +4383,24 @@ def verify_ex10_nostd_mmio_parity(
                 errors.append(
                     f"{rel_posix}:{line_no}: ex10-parity lint: public error enum "
                     f"`{enum_name}` in `ex-10-nostd-mmio` must retain `#[non_exhaustive]`"
+                )
+
+        # Reject inline AST guard self-tests inside starter crate src/ modules so unmodified
+        # starter exercises stay at `0 passed` under `verify_starter_tests_fail`.
+        for bm in _EX10_INLINE_GUARD_BYPASS_TEST_RE.finditer(masked):
+            line_no = raw.count("\n", 0, bm.start()) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: ex10-parity lint: inline AST guard self-test "
+                "`assert_guard_rejects_bypasses(...)` belongs in `ex-guard-kit/tests/`, "
+                "not in starter crate `exercises/ex-10-nostd-mmio/src/`"
+            )
+        for pm in _EX10_PARSED_SOURCE_LITERAL_RE.finditer(raw):
+            if masked[pm.start() : pm.start() + 12] == "ParsedSource":
+                line_no = raw.count("\n", 0, pm.start()) + 1
+                errors.append(
+                    f"{rel_posix}:{line_no}: ex10-parity lint: inline AST guard fixture "
+                    "`ParsedSource::parse*(<string literal>)` belongs in `ex-guard-kit/tests/`, "
+                    "not in starter crate `exercises/ex-10-nostd-mmio/src/`"
                 )
 
     for fname, enum_name in _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS:
@@ -4384,6 +4442,47 @@ def verify_ex10_nostd_mmio_parity(
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing "
                 "`clear_zeroize()` parity test coverage in `fixed_buf.rs`"
+            )
+
+    milestone_path = ex10_src / "milestone.rs"
+    if milestone_path.is_file():
+        ms_raw = snapshot_read_text(milestone_path)
+        ms_masked = _mask_rust_strings_and_comments(ms_raw)
+        for fm in _EX10_BUILDER_FN_RE.finditer(ms_masked):
+            fn_name = fm.group(1)
+            body = _extract_braced_fn_body(ms_masked, fm.start())
+            if body is None:
+                continue
+            line_no = ms_raw.count("\n", 0, fm.start()) + 1
+            is_vlan = any(tok in body for tok in ("ETH_P_8021Q", "ETH_P_8021AD", "ETH_P_QINQ1"))
+            if "ETH_P_IPV4" in body:
+                lo, hi = (20, 22) if is_vlan else (16, 18)
+                if not _has_nonzero_be16_slice_write(body, lo, hi):
+                    errors.append(
+                        f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
+                        f"packet builder `{fn_name}` must populate a non-zero IPv4 `total_length` "
+                        f"at bytes `[{lo}..{hi}]`"
+                    )
+            elif "ETH_P_IPV6" in body:
+                lo, hi = (22, 24) if is_vlan else (18, 20)
+                if not _has_nonzero_be16_slice_write(body, lo, hi):
+                    errors.append(
+                        f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
+                        f"packet builder `{fn_name}` must populate a non-zero IPv6 `payload_length` "
+                        f"at bytes `[{lo}..{hi}]`"
+                    )
+
+    example_lib_path = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
+    if example_lib_path.is_file():
+        ex_lib_raw = snapshot_read_text(example_lib_path)
+        if "v6_telnet" in ex_lib_raw and not re.search(
+            r"\bv6_telnet\s*\[\s*18\s*\.\.\s*20\s*\]\s*\.\s*copy_from_slice\s*\(\s*&\s*\(?\s*"
+            r"(?:0x[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f_]*|[1-9][0-9_]*)\s*(?:u16)?\s*\)?\s*\.\s*to_be_bytes\s*\(\s*\)\s*\)",
+            ex_lib_raw,
+        ):
+            errors.append(
+                "examples/level-10-nostd/src/lib.rs: ex10-parity lint: doctest packet `v6_telnet` "
+                "must populate a non-zero IPv6 `payload_length` at bytes `[18..20]`"
             )
 
 

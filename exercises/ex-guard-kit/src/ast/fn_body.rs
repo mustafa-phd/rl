@@ -19,7 +19,7 @@ use super::pat_expr::{
 };
 use super::source::ParsedSource;
 use super::taint::{
-    block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
+    block_contains_reachable_call, block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
     block_has_loop_ptr_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
     block_has_unsafe_call_with_all_tainted_args, has_short_circuit_on_secret_bindings,
     has_short_circuit_on_tainted_bindings,
@@ -604,6 +604,18 @@ impl<'a> FnBody<'a> {
     /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` داخل كتلة `unsafe { ... }` صريحة.
     pub fn contains_call_in_unsafe_block(&self, callee: &str) -> bool {
         has_call_in_unsafe_block(self.block, callee)
+    }
+
+    /// يتحقق من وجود استدعاء قابل للوصول للدالة أو الأسلوب `callee` خارج الفروع الميتة ساكنًا
+    /// (مثل `if false` و`while false` و`for _ in 0..0` وما بعد `return`/`break`).
+    pub fn contains_reachable_call(&self, callee: &str) -> bool {
+        block_contains_reachable_call(self.block, callee, false)
+    }
+
+    /// يتحقق من وجود استدعاء قابل للوصول للدالة أو الأسلوب `callee` داخل حلقة نشطة
+    /// وخارج الفروع الميتة ساكنًا (مثل `if false` و`while false` و`for _ in 0..0`).
+    pub fn contains_reachable_call_in_loop(&self, callee: &str) -> bool {
+        block_contains_reachable_call(self.block, callee, true)
     }
 
     /// يتحقق من وجود خروج مبكر (`return` أو `break` أو `continue` أو `?`) داخل أي حلقة.

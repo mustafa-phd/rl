@@ -19,9 +19,15 @@ pub const IPV6_FRAG_HLEN: usize = 8;
 /// الحد الأقصى لترويسات امتداد IPv6 المسموح بتتبّعها قبل الإسقاط بسياسة Fail-Closed.
 pub const MAX_IPV6_EXT_HEADERS: usize = 4;
 pub const L4_PORTS_LEN: usize = 4;
+/// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 (النوع + الرمز + مجموع التدقيق = 4 بايت).
+pub const ICMP_MIN_HLEN: usize = 4;
 pub const ETH_P_IPV4: u16 = 0x0800;
+/// معرّف EtherType لبروتوكول ARP (مسموح به صراحةً ضمن قائمة غير-IP البيضاء).
+pub const ETH_P_ARP: u16 = 0x0806;
 pub const ETH_P_8021Q: u16 = 0x8100;
 pub const ETH_P_8021AD: u16 = 0x88A8;
+/// معرّف EtherType لوسم QinQ القديم (`0x9100`).
+pub const ETH_P_QINQ1: u16 = 0x9100;
 pub const ETH_P_IPV6: u16 = 0x86DD;
 /// رقم ترويسة امتداد IPv6 `Hop-by-Hop Options`.
 pub const IPPROTO_HOPOPTS: u8 = 0;
@@ -48,7 +54,7 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///
 /// ثوابت البروتوكول والأمان:
 /// 1. **Ethernet (`ETH_HLEN = 14`):** الإطارات المبتورة تُسقَط (`Drop`)؛ يُقرأ `EtherType` بترتيب الشبكة (Big-Endian) عند البايتَين `12..14`.
-/// 2. **وسوم `802.1Q` (`0x8100`) و`QinQ` (`0x88A8`) بسقف `MAX_VLAN_TAGS = 2`:**
+/// 2. **وسوم `802.1Q` (`0x8100`) و`802.1ad QinQ` (`0x88A8`) و`QinQ` القديم (`0x9100`) بسقف `MAX_VLAN_TAGS = 2`:**
 ///    - قشّر حتى وسمين (`VLAN_TAG_LEN = 4` لكل وسم، و`EtherType` الداخلي في آخر بايتين من الوسم).
 ///    - أي وسم مبتور أو تكديس يتجاوز وسمين يُسقَط (`Drop`).
 /// 3. **الطبقة الثالثة (`L3`):**
@@ -56,7 +62,8 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///      والتحقّق من `total_length` (البايتان `2..4`) بحيث `total_length >= IHL * 4` و`offset + total_length <= pkt.len()`،
 ///      ثم تقييد تحليل L4 بشريحة `offset..offset + total_length` فقط (لإسقاط إطارات Ethernet المحشوّة ذات الحمولة الصفرية).
 ///      تُرفَض شظايا IPv4 غير الأولية (إزاحة التجزئة ذات 13-بت في البايتَين `6..8` غير صفرية) مع قبول `DF`/`MF` عند `frag_offset == 0`.
-///      تُطبَّق قائمة بيضاء صريحة لغير `TCP`/`UDP`: يُمرَّر `IPPROTO_ICMP` (`1`) فقط (`Pass`)، وتُسقَط بسياسة **Fail-Closed** (`Drop`)
+///      تُطبَّق قائمة بيضاء صريحة لغير `TCP`/`UDP`: يُمرَّر `IPPROTO_ICMP` (`1`) فقط (`Pass`) بشرط اكتمال
+///      `ICMP_MIN_HLEN = 4` بايت على الأقل داخل `total_length` (وإلا `Drop`)، وتُسقَط بسياسة **Fail-Closed** (`Drop`)
 ///      بروتوكولات IPsec (`50`/`51`) والأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وأي بروتوكول آخر غير مدرج.
 ///    - **`ETH_P_IPV6`:** طول ثابت `40` بايت و`version == 6` مع التحقّق من `payload_length` (البايتان `4..6`) بحيث
 ///      `offset + IPV6_HLEN + payload_length <= pkt.len()`، وتقييد تتبّع الامتدادات وتحليل L4 بهذه الشريحة فقط.
@@ -64,8 +71,10 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///      و`IPPROTO_FRAGMENT` بطول `IPV6_FRAG_HLEN = 8` مع قبول الشظية الأولية فقط حيث `(frag[2..4] & 0xFFF8) == 0`).
 ///      يُسقَط بسياسة **Fail-Closed** (`Drop`) أي ترويسة امتداد مبتورة، أو تجاوز لسقف 4 ترويسات،
 ///      أو شظية IPv6 غير أولية (`frag_offset != 0`)، أو ترويسة معتمة (`50`/`51`)، أو امتدادات RFC 7045 غير المعروفة (`135`/`139`/`140`)،
-///      أو الأنفاق (`4`/`41`/`47`). أما لغير `TCP`/`UDP` فيُمرَّر `IPPROTO_ICMPV6` (`58`) فقط (`Pass`).
-///    - **أي `EtherType` غير IP (مثل `ARP = 0x0806`):** يمرّ (`Pass`).
+///      أو الأنفاق (`4`/`41`/`47`). أما لغير `TCP`/`UDP` فيُمرَّر `IPPROTO_ICMPV6` (`58`) فقط (`Pass`) بشرط اكتمال
+///      `ICMP_MIN_HLEN = 4` بايت على الأقل داخل `payload_length` (وإلا `Drop`).
+///    - **قائمة غير-IP البيضاء الصريحة:** يُمرَّر `ETH_P_ARP` (`0x0806`) فقط (`Pass`)؛ أما أي `EtherType` غير معروف
+///      (مثل `MPLS = 0x8847` أو `PPPoE = 0x8864`) فيُسقَط بسياسة **Fail-Closed** (`Drop`).
 /// 4. **الطبقة الرابعة (`L4` لـ `TCP`/`UDP`):**
 ///    - يشترط اكتمال منفذَي المصدر والوجهة (`L4_PORTS_LEN = 4`) داخل حدود L3 المعلنة وإلا `Drop`.
 ///    - الترشيح يطبَّق على منفذ الوجهة فقط (`dst_port` في البايتَين `2..4` من ترويسة L4) مقابل `BLOCKED_PORTS`.
@@ -636,6 +645,70 @@ mod tests {
             let (chained_v6, len_cv6) =
                 build_ipv6_with_exts(&[(IPPROTO_HOPOPTS, &ext8)], blocked_v6_proto, 50000, 443);
             assert_eq!(xdp_filter_packet(&chained_v6[..len_cv6]), XdpAction::Drop);
+        }
+
+        // 7) وسم QinQ القديم 0x9100 (ETH_P_QINQ1): يُقشَّر ضمن MAX_VLAN_TAGS = 2 ويُسقَط عند 3 وسوم
+        let legacy_qinq = [(ETH_P_QINQ1, 10), (ETH_P_8021Q, 20)];
+        let (legacy_v4_drop, len_l4d) = build_ipv4_packet(&legacy_qinq, 5, IPPROTO_TCP, 50000, 23);
+        let (legacy_v4_pass, len_l4p) = build_ipv4_packet(&legacy_qinq, 5, IPPROTO_TCP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&legacy_v4_drop[..len_l4d]),
+            XdpAction::Drop
+        );
+        assert_eq!(
+            xdp_filter_packet(&legacy_v4_pass[..len_l4p]),
+            XdpAction::Pass
+        );
+
+        let (legacy_v6_drop, len_l6d) = build_ipv6_packet(&legacy_qinq, IPPROTO_TCP, 50000, 23);
+        let (legacy_v6_pass, len_l6p) = build_ipv6_packet(&legacy_qinq, IPPROTO_TCP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&legacy_v6_drop[..len_l6d]),
+            XdpAction::Drop
+        );
+        assert_eq!(
+            xdp_filter_packet(&legacy_v6_pass[..len_l6p]),
+            XdpAction::Pass
+        );
+
+        let mut triple_legacy_qinq = [0u8; 32];
+        triple_legacy_qinq[12..14].copy_from_slice(&ETH_P_QINQ1.to_be_bytes());
+        triple_legacy_qinq[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        triple_legacy_qinq[20..22].copy_from_slice(&ETH_P_QINQ1.to_be_bytes());
+        assert_eq!(xdp_filter_packet(&triple_legacy_qinq), XdpAction::Drop);
+
+        // 8) قائمة غير-IP البيضاء: ARP (0x0806) يمرّ، بينما EtherTypes المجهولة (MPLS 0x8847 وPPPoE 0x8864) تُسقَط Fail-Closed
+        let mut arp = [0u8; 42];
+        arp[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+        assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
+
+        for unknown_ethertype in [0x8847u16, 0x8864u16] {
+            let mut frame = [0u8; 64];
+            frame[12..14].copy_from_slice(&unknown_ethertype.to_be_bytes());
+            assert_eq!(xdp_filter_packet(&frame), XdpAction::Drop);
+
+            let mut vlan_frame = [0u8; 64];
+            vlan_frame[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+            vlan_frame[16..18].copy_from_slice(&unknown_ethertype.to_be_bytes());
+            assert_eq!(xdp_filter_packet(&vlan_frame), XdpAction::Drop);
+        }
+
+        // 9) التحقق من الحد الأدنى لترويسة ICMP/ICMPv6 (ICMP_MIN_HLEN = 4 بايت): 0B أو 3B -> Drop
+        for short_icmp_len in [0usize, ICMP_MIN_HLEN - 1] {
+            let mut padded_icmpv4 = [0u8; 60];
+            padded_icmpv4[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+            padded_icmpv4[14] = 0x45;
+            padded_icmpv4[16..18]
+                .copy_from_slice(&((IPV4_MIN_HLEN + short_icmp_len) as u16).to_be_bytes());
+            padded_icmpv4[23] = IPPROTO_ICMP;
+            assert_eq!(xdp_filter_packet(&padded_icmpv4), XdpAction::Drop);
+
+            let mut padded_icmpv6 = [0u8; 74];
+            padded_icmpv6[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+            padded_icmpv6[14] = 6 << 4;
+            padded_icmpv6[18..20].copy_from_slice(&(short_icmp_len as u16).to_be_bytes());
+            padded_icmpv6[20] = IPPROTO_ICMPV6;
+            assert_eq!(xdp_filter_packet(&padded_icmpv6), XdpAction::Drop);
         }
     }
 }

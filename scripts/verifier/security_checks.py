@@ -1068,6 +1068,106 @@ def _read_rs_tree_text(src_dir: pathlib.Path) -> Optional[str]:
 
 
 
+_EX10_HARDENED_XDP_PARITY_VECTORS: Tuple[str, ...] = (
+    "ETH_P_QINQ1",
+    "0x9100",
+    "ETH_P_ARP",
+    "0x8847",
+    "0x8864",
+    "ICMP_MIN_HLEN",
+)
+
+
+def _strip_rust_comments(src: str) -> str:
+    """Strip Rust `//` and nested `/* ... */` comments while preserving string/char literals."""
+    out: List[str] = []
+    n = len(src)
+    i = 0
+    while i < n:
+        ch = src[i]
+        # Line comment
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        # Nested block comment
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            out.append("  ")
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    out.append("  ")
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    out.append("  ")
+                    i += 2
+                elif src[i] == "\n":
+                    out.append("\n")
+                    i += 1
+                else:
+                    out.append(" ")
+                    i += 1
+            continue
+        # Raw string literal: r"...", r#"..."#, br"...", cr"..."
+        if ch in ("r", "b", "c"):
+            j = i
+            if ch in ("b", "c") and j + 1 < n and src[j + 1] == "r":
+                j += 1
+            if src[j] == "r":
+                k = j + 1
+                while k < n and src[k] == "#":
+                    k += 1
+                if k < n and src[k] == '"':
+                    hashes = k - (j + 1)
+                    closing = '"' + ("#" * hashes)
+                    end = src.find(closing, k + 1)
+                    if end == -1:
+                        out.append(src[i:])
+                        break
+                    end += len(closing)
+                    out.append(src[i:end])
+                    i = end
+                    continue
+        # Normal string literal (including b"..." / c"...")
+        if ch == '"' or (ch in ("b", "c") and i + 1 < n and src[i + 1] == '"'):
+            start = i
+            if ch != '"':
+                i += 1
+            i += 1
+            while i < n:
+                if src[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append(src[start:i])
+            continue
+        # Char literal (distinguished from lifetimes like `'a` or `'static`)
+        if ch == "'" and i + 1 < n:
+            if src[i + 1] == "\\":
+                end = i + 2
+                while end < n and src[end] != "'" and src[end] != "\n":
+                    end += 1
+                if end < n and src[end] == "'":
+                    out.append(src[i : end + 1])
+                    i = end + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'":
+                out.append(src[i : i + 3])
+                i += 3
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def verify_exercise_security_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -1152,7 +1252,9 @@ def verify_exercise_security_parity(
             "or contains no `.rs` files"
         )
     else:
-        missing_ex10 = [vec for vec in EX10_NOSTD_PARITY_VECTORS if vec not in ex10_text]
+        ex10_code = _strip_rust_comments(ex10_text)
+        required_ex10 = EX10_NOSTD_PARITY_VECTORS + _EX10_HARDENED_XDP_PARITY_VECTORS
+        missing_ex10 = [vec for vec in required_ex10 if vec not in ex10_code]
         if missing_ex10:
             joined = ", ".join(missing_ex10)
             errors.append(
@@ -2027,6 +2129,50 @@ _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
 )
 
 _DUPLICATE_STACK_BUF_RE = re.compile(r"\bstruct\s+StackBuf\b")
+_FORBID_UNSAFE_INNER_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
+_FORBID_UNSAFE_OUTER_RE = re.compile(r"#\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
+
+
+def _exercise_module_forbids_unsafe(
+    crate_dir: pathlib.Path,
+    rs_file: pathlib.Path,
+    prod_masked: str,
+    lib_prod_cache: Dict[pathlib.Path, str],
+) -> bool:
+    """Return True if an `exercises/` Rust file is protected by `forbid(unsafe_code)`
+    either via `#![forbid(unsafe_code)]` in the file or crate root, or via
+    `#[forbid(unsafe_code)]` attached to its `mod <stem>;` declaration in `src/lib.rs`."""
+    if _FORBID_UNSAFE_INNER_RE.search(prod_masked):
+        return True
+    lib_prod = lib_prod_cache.get(crate_dir)
+    if lib_prod is None:
+        lib_rs = crate_dir / "src" / "lib.rs"
+        if lib_rs.is_file():
+            lib_prod = _strip_cfg_test_items(
+                _mask_rust_strings_and_comments(snapshot_read_text(lib_rs))
+            )
+        else:
+            lib_prod = ""
+        lib_prod_cache[crate_dir] = lib_prod
+    if not lib_prod:
+        return False
+    if _FORBID_UNSAFE_INNER_RE.search(lib_prod):
+        return True
+    try:
+        rel_src = rs_file.relative_to(crate_dir / "src")
+    except ValueError:
+        return False
+    if not rel_src.parts:
+        return False
+    mod_stem = rel_src.parts[0].removesuffix(".rs")
+    if mod_stem == "lib":
+        return False
+    mod_re = re.compile(
+        rf"(?:#\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]\s*"
+        rf"(?:#\s*\[[^\]]*\]\s*)*)"
+        rf"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+{re.escape(mod_stem)}\s*;"
+    )
+    return bool(mod_re.search(lib_prod))
 
 
 def verify_stack_buf_and_zeroization_guardrails(
@@ -2041,6 +2187,7 @@ def verify_stack_buf_and_zeroization_guardrails(
     3. Non-test code outside `stack-buf-primitives` must not define duplicate `struct StackBuf`;
        reuse `stack_buf_primitives::FixedBuf` instead.
     """
+    lib_prod_cache: Dict[pathlib.Path, str] = {}
     for workspace_name in ("examples", "exercises"):
         workspace_dir = repo_root / workspace_name
         if not workspace_dir.is_dir():
@@ -2070,7 +2217,9 @@ def verify_stack_buf_and_zeroization_guardrails(
                                 "reuse `stack_buf_primitives::FixedBuf` instead"
                             )
 
-                    if workspace_name != "examples":
+                    if workspace_name == "exercises" and _exercise_module_forbids_unsafe(
+                        crate_dir, rs_file, prod_masked, lib_prod_cache
+                    ):
                         continue
 
                     if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
@@ -2094,7 +2243,8 @@ def verify_stack_buf_and_zeroization_guardrails(
                                 )
 
                     if (
-                        crate_dir.name in _UTF8_NO_PANIC_CRATES
+                        workspace_name == "examples"
+                        and crate_dir.name in _UTF8_NO_PANIC_CRATES
                         and scan_dir.name == "src"
                         and "from_utf8" in prod_masked
                     ):

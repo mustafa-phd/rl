@@ -233,6 +233,7 @@ mod tests {
         pkt[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
         pkt[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
         pkt[18] = 0x45;
+        pkt[20..22].copy_from_slice(&24u16.to_be_bytes());
         pkt[27] = IPPROTO_TCP;
         pkt[40..42].copy_from_slice(&dst_port.to_be_bytes());
         pkt
@@ -242,6 +243,7 @@ mod tests {
         let mut pkt = [0u8; 58];
         pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
         pkt[14] = 6 << 4;
+        pkt[18..20].copy_from_slice(&4u16.to_be_bytes());
         pkt[20] = IPPROTO_TCP;
         pkt[56..58].copy_from_slice(&dst_port.to_be_bytes());
         pkt
@@ -251,6 +253,7 @@ mod tests {
         let mut pkt = [0u8; 66];
         pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
         pkt[14] = 6 << 4;
+        pkt[18..20].copy_from_slice(&12u16.to_be_bytes());
         pkt[20] = IPPROTO_HOPOPTS;
         pkt[54] = IPPROTO_TCP;
         pkt[64..66].copy_from_slice(&dst_port.to_be_bytes());
@@ -261,6 +264,7 @@ mod tests {
         let mut pkt = [0u8; 58];
         pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
         pkt[14] = 6 << 4;
+        pkt[18..20].copy_from_slice(&4u16.to_be_bytes());
         pkt[20] = IPPROTO_ESP;
         pkt[56..58].copy_from_slice(&443u16.to_be_bytes());
         pkt
@@ -270,6 +274,7 @@ mod tests {
         let mut pkt = [0u8; 38];
         pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
         pkt[14] = 0x45;
+        pkt[16..18].copy_from_slice(&24u16.to_be_bytes());
         pkt[23] = IPPROTO_UDP;
         pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());
         pkt
@@ -279,6 +284,7 @@ mod tests {
         let mut pkt = [0u8; 38];
         pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
         pkt[14] = 0x45;
+        pkt[16..18].copy_from_slice(&24u16.to_be_bytes());
         pkt[20..22].copy_from_slice(&0x0001u16.to_be_bytes());
         pkt[23] = IPPROTO_TCP;
         pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());

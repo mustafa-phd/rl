@@ -29,13 +29,19 @@ pub const IPV6_FRAG_HLEN: usize = 8;
 pub const MAX_IPV6_EXT_HEADERS: usize = 4;
 /// طول حقلي منفذ المصدر ومنفذ الوجهة في بداية ترويسة TCP/UDP.
 pub const L4_PORTS_LEN: usize = 4;
+/// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 (النوع + الرمز + مجموع التدقيق = 4 بايت).
+pub const ICMP_MIN_HLEN: usize = 4;
 
 /// معرّف EtherType لبروتوكول IPv4.
 pub const ETH_P_IPV4: u16 = 0x0800;
+/// معرّف EtherType لبروتوكول ARP (مسموح به صراحةً ضمن قائمة غير-IP البيضاء).
+pub const ETH_P_ARP: u16 = 0x0806;
 /// معرّف EtherType لوسم 802.1Q VLAN (C-TAG).
 pub const ETH_P_8021Q: u16 = 0x8100;
 /// معرّف EtherType لوسم 802.1ad QinQ (S-TAG).
 pub const ETH_P_8021AD: u16 = 0x88A8;
+/// معرّف EtherType لوسم QinQ القديم (`0x9100`).
+pub const ETH_P_QINQ1: u16 = 0x9100;
 /// معرّف EtherType لبروتوكول IPv6.
 pub const ETH_P_IPV6: u16 = 0x86DD;
 
@@ -73,6 +79,8 @@ pub enum ParseError {
     TruncatedVlan,
     /// تداخل وسوم VLAN يتجاوز السقف المحدود (`MAX_VLAN_TAGS = 2`).
     TooManyVlans,
+    /// معرّف EtherType غير مدرج في القائمة البيضاء (مثل MPLS `0x8847` أو PPPoE `0x8864`).
+    UnsupportedEtherType,
     /// ترويسة IPv4 مبتورة أو طول خياراتها يتجاوز طول الحزمة.
     TruncatedIpv4,
     /// ترويسة IPv4 مشوّهة (`version != 4` أو `IHL < 5`).
@@ -133,12 +141,17 @@ fn read_be_u16(pkt: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
-/// يحلّل حزمة Ethernet مع تقشير محدود لوسوم 802.1Q (`0x8100`) وQinQ (`0x88A8`)
-/// ثم يستخرج ترويسة IPv4 (`0x0800`) أو IPv6 (`0x86DD`) ومنافذ TCP/UDP.
+#[inline]
+const fn is_vlan_tpid(ethertype: u16) -> bool {
+    matches!(ethertype, ETH_P_8021Q | ETH_P_8021AD | ETH_P_QINQ1)
+}
+
+/// يحلّل حزمة Ethernet مع تقشير محدود لوسوم 802.1Q (`0x8100`) و802.1ad QinQ (`0x88A8`)
+/// وQinQ القديم (`0x9100`) ثم يستخرج ترويسة IPv4 (`0x0800`) أو IPv6 (`0x86DD`) ومنافذ TCP/UDP.
 ///
-/// - يعيد `Ok(None)` لبروتوكولات EtherType غير IP (مثل ARP `0x0806`).
+/// - يعيد `Ok(None)` لبروتوكولات EtherType غير IP المدرجة في القائمة البيضاء الصريحة (`ARP = 0x0806`).
 /// - يعيد `Ok(Some(ParsedPacket))` لحزمة IPv4/IPv6 سليمة.
-/// - يعيد `Err(ParseError)` لأي ترويسة مبتورة أو مشوّهة أو تجاوز لسقف VLAN (سياسة Fail-Closed).
+/// - يعيد `Err(ParseError)` لأي ترويسة مبتورة أو مشوّهة أو تجاوز لسقف VLAN أو EtherType غير معروف (سياسة Fail-Closed).
 pub fn parse_xdp_packet(pkt: &[u8]) -> Result<Option<ParsedPacket>, ParseError> {
     if pkt.len() < ETH_HLEN {
         return Err(ParseError::TruncatedEthernet);
@@ -148,9 +161,9 @@ pub fn parse_xdp_packet(pkt: &[u8]) -> Result<Option<ParsedPacket>, ParseError> 
     let mut offset = ETH_HLEN;
     let mut vlan_depth: u8 = 0;
 
-    // حلقة محدودة السقف (حتى وسمين فقط: 802.1Q أو QinQ) يقبلها مدقّق eBPF ساكنًا.
+    // حلقة محدودة السقف (حتى وسمين فقط: 802.1Q أو 802.1ad أو QinQ القديم 0x9100) يقبلها مدقّق eBPF ساكنًا.
     for _ in 0..MAX_VLAN_TAGS {
-        if ethertype != ETH_P_8021Q && ethertype != ETH_P_8021AD {
+        if !is_vlan_tpid(ethertype) {
             break;
         }
         let next_offset = offset
@@ -166,14 +179,15 @@ pub fn parse_xdp_packet(pkt: &[u8]) -> Result<Option<ParsedPacket>, ParseError> 
     }
 
     // رفض أي تداخل يتجاوز وسمين (إغلاق آمن ضد التحايل بتكديس وسوم VLAN).
-    if ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD {
+    if is_vlan_tpid(ethertype) {
         return Err(ParseError::TooManyVlans);
     }
 
     match ethertype {
         ETH_P_IPV4 => parse_ipv4(pkt, offset, vlan_depth).map(Some),
         ETH_P_IPV6 => parse_ipv6(pkt, offset, vlan_depth).map(Some),
-        _ => Ok(None),
+        ETH_P_ARP => Ok(None),
+        _ => Err(ParseError::UnsupportedEtherType),
     }
 }
 
@@ -218,7 +232,10 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
     let dst = [hdr[16], hdr[17], hdr[18], hdr[19]];
     let l4_ports = match proto {
         IPPROTO_TCP | IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, ipv4_hlen)?),
-        IPPROTO_ICMP => None,
+        IPPROTO_ICMP => {
+            ensure_min_l4_len(ip_pkt, ipv4_hlen, ICMP_MIN_HLEN)?;
+            None
+        }
         IPPROTO_ESP | IPPROTO_AH => return Err(ParseError::OpaqueIpsec),
         _ => return Err(ParseError::UnsupportedProtocol),
     };
@@ -311,7 +328,10 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
             return Err(ParseError::OpaqueIpv6Ext);
         }
         IPPROTO_TCP | IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, cursor)?),
-        IPPROTO_ICMPV6 => None,
+        IPPROTO_ICMPV6 => {
+            ensure_min_l4_len(ip_pkt, cursor, ICMP_MIN_HLEN)?;
+            None
+        }
         _ => return Err(ParseError::UnsupportedProtocol),
     };
 
@@ -324,6 +344,16 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         },
         l4_ports,
     })
+}
+
+fn ensure_min_l4_len(ip_pkt: &[u8], l4_offset: usize, min_len: usize) -> Result<(), ParseError> {
+    let l4_end = l4_offset
+        .checked_add(min_len)
+        .ok_or(ParseError::TruncatedL4)?;
+    if l4_end > ip_pkt.len() {
+        return Err(ParseError::TruncatedL4);
+    }
+    Ok(())
 }
 
 fn parse_l4_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseError> {

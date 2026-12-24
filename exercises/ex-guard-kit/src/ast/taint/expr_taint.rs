@@ -367,11 +367,30 @@ pub(super) fn expr_is_direct_safe_ct_call(expr: &Expr, safe_ct_calls: &[&str]) -
     }
 }
 
+fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
+    loop {
+        match expr {
+            Expr::Paren(p) => expr = &p.expr,
+            Expr::Group(g) => expr = &g.expr,
+            Expr::Field(f) => expr = &f.base,
+            Expr::Path(ep) => {
+                return ep
+                    .path
+                    .get_ident()
+                    .is_some_and(|id| seed_idents.iter().any(|&s| id == s));
+            }
+            _ => return false,
+        }
+    }
+}
+
 struct SecretRefFinder<'a> {
     locals: &'a TaintScope,
     source_calls: &'a [&'a str],
     source_fields: &'a [&'a str],
     safe_ct_calls: &'a [&'a str],
+    seed_idents: &'a [&'a str],
+    strict_pointer_provenance: bool,
     found: Option<TaintKind>,
 }
 
@@ -391,6 +410,41 @@ impl SecretRefFinder<'_> {
 }
 
 impl<'ast> Visit<'ast> for SecretRefFinder<'_> {
+    fn visit_expr_unary(&mut self, node: &'ast syn::ExprUnary) {
+        if self.is_saturated() {
+            return;
+        }
+        // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر فك المرجعية الخام `*ptr`.
+        if self.strict_pointer_provenance && matches!(node.op, syn::UnOp::Deref(_)) {
+            return;
+        }
+        visit::visit_expr_unary(self, node);
+    }
+
+    fn visit_expr_reference(&mut self, node: &'ast syn::ExprReference) {
+        if self.is_saturated() {
+            return;
+        }
+        // لا ينتقل تلوّث المؤشّر عبر أخذ عنوان متغيّر محلي على المكدس `&local` أو `&mut local`.
+        if self.strict_pointer_provenance && !expr_root_is_seed_ident(&node.expr, self.seed_idents)
+        {
+            return;
+        }
+        visit::visit_expr_reference(self, node);
+    }
+
+    fn visit_expr_raw_addr(&mut self, node: &'ast syn::ExprRawAddr) {
+        if self.is_saturated() {
+            return;
+        }
+        // لا ينتقل تلوّث المؤشّر عبر `&raw const local` أو `&raw mut local` لمتغيّر مكدس محلي.
+        if self.strict_pointer_provenance && !expr_root_is_seed_ident(&node.expr, self.seed_idents)
+        {
+            return;
+        }
+        visit::visit_expr_raw_addr(self, node);
+    }
+
     fn visit_expr_path(&mut self, node: &'ast ExprPath) {
         if self.is_saturated() {
             return;
@@ -467,6 +521,26 @@ pub(super) fn expr_referenced_taint(
         source_calls,
         source_fields,
         safe_ct_calls,
+        seed_idents: &[],
+        strict_pointer_provenance: false,
+        found: None,
+    };
+    finder.visit_expr(expr);
+    finder.found
+}
+
+pub(super) fn expr_referenced_taint_strict_ptr(
+    expr: &Expr,
+    locals: &TaintScope,
+    seed_idents: &[&str],
+) -> Option<TaintKind> {
+    let mut finder = SecretRefFinder {
+        locals,
+        source_calls: &[],
+        source_fields: &[],
+        safe_ct_calls: &[],
+        seed_idents,
+        strict_pointer_provenance: true,
         found: None,
     };
     finder.visit_expr(expr);

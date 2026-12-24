@@ -1989,6 +1989,29 @@ fn test_unsafe_call_with_all_tainted_args() {
             unsafe { addr.write_volatile(val) };
             "#,
         ),
+        (
+            "raw deref taint laundering via &mut local",
+            r#"
+            let mut local = unsafe { *addr };
+            unsafe { core::ptr::write_volatile(&mut local, val) };
+            "#,
+        ),
+        (
+            "stack local &raw mut local tainted via ptr cast",
+            r#"
+            let mut local = (addr as usize) as u32;
+            unsafe { core::ptr::write_volatile(&raw mut local, val) };
+            "#,
+        ),
+        (
+            "non-volatile *addr = val alongside decoy write_volatile",
+            r#"
+            unsafe {
+                *addr = val;
+                core::ptr::write_volatile(addr, val);
+            }
+            "#,
+        ),
     ];
     for (desc, body_src) in bypass_cases {
         let block = ParsedBlock::parse(body_src).expect("bypass snippet parses");

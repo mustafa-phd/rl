@@ -866,3 +866,100 @@ fn fails_closed_on_unrecognized_rfc7045_extensions_and_tunnels() {
         XdpAction::Drop
     );
 }
+
+#[test]
+fn peels_legacy_0x9100_qinq_and_drops_triple_tag_overflow() {
+    let src = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let dst = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+
+    let single_legacy = [(ETH_P_QINQ1, 10)];
+    let (v4_drop, len_v4d) = build_ipv4_frame(&single_legacy, 5, IPPROTO_TCP, 50000, 23);
+    let (v4_pass, len_v4p) = build_ipv4_frame(&single_legacy, 5, IPPROTO_TCP, 50000, 443);
+    assert_eq!(xdp_filter_packet(&v4_drop[..len_v4d]), XdpAction::Drop);
+    assert_eq!(xdp_filter_packet(&v4_pass[..len_v4p]), XdpAction::Pass);
+    assert_eq!(
+        parse_xdp_packet(&v4_pass[..len_v4p])
+            .unwrap()
+            .unwrap()
+            .vlan_depth,
+        1
+    );
+
+    let double_legacy = [(ETH_P_QINQ1, 10), (ETH_P_8021Q, 20)];
+    let (v6_drop, len_v6d) = build_ipv6_frame(&double_legacy, IPPROTO_TCP, src, dst, 40000, 23);
+    let (v6_pass, len_v6p) = build_ipv6_frame(&double_legacy, IPPROTO_TCP, src, dst, 40000, 443);
+    assert_eq!(xdp_filter_packet(&v6_drop[..len_v6d]), XdpAction::Drop);
+    assert_eq!(xdp_filter_packet(&v6_pass[..len_v6p]), XdpAction::Pass);
+    assert_eq!(
+        parse_xdp_packet(&v6_pass[..len_v6p])
+            .unwrap()
+            .unwrap()
+            .vlan_depth,
+        2
+    );
+
+    // 3 وسوم تتجاوز MAX_VLAN_TAGS (مع 0x9100) -> TooManyVlans / Drop
+    let mut triple_legacy = [0u8; 32];
+    triple_legacy[12..14].copy_from_slice(&ETH_P_QINQ1.to_be_bytes());
+    triple_legacy[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    triple_legacy[20..22].copy_from_slice(&ETH_P_QINQ1.to_be_bytes());
+    assert_eq!(
+        parse_xdp_packet(&triple_legacy),
+        Err(ParseError::TooManyVlans)
+    );
+    assert_eq!(xdp_filter_packet(&triple_legacy), XdpAction::Drop);
+}
+
+#[test]
+fn allows_arp_and_drops_unknown_ethertypes_and_short_icmp() {
+    // ARP (0x0806) ضمن القائمة البيضاء -> Ok(None) / Pass
+    let mut arp = [0u8; 42];
+    arp[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    assert_eq!(parse_xdp_packet(&arp), Ok(None));
+    assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
+
+    // EtherTypes غير معروفة (MPLS 0x8847 وPPPoE 0x8864) مباشرةً أو خلف VLAN -> UnsupportedEtherType / Drop
+    for unknown_et in [0x8847u16, 0x8864u16] {
+        let mut frame = [0u8; 64];
+        frame[12..14].copy_from_slice(&unknown_et.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&frame),
+            Err(ParseError::UnsupportedEtherType)
+        );
+        assert_eq!(xdp_filter_packet(&frame), XdpAction::Drop);
+
+        let mut vlan_frame = [0u8; 64];
+        vlan_frame[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        vlan_frame[16..18].copy_from_slice(&unknown_et.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&vlan_frame),
+            Err(ParseError::UnsupportedEtherType)
+        );
+        assert_eq!(xdp_filter_packet(&vlan_frame), XdpAction::Drop);
+    }
+
+    // ICMPv4 وICMPv6 بحمولة 0B أو 3B (أقصر من ICMP_MIN_HLEN = 4 بايت) -> TruncatedL4 / Drop
+    for short_len in [0usize, ICMP_MIN_HLEN - 1] {
+        let mut padded_icmpv4 = [0u8; 60];
+        padded_icmpv4[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+        padded_icmpv4[14] = 0x45;
+        padded_icmpv4[16..18].copy_from_slice(&((IPV4_MIN_HLEN + short_len) as u16).to_be_bytes());
+        padded_icmpv4[23] = IPPROTO_ICMP;
+        assert_eq!(
+            parse_xdp_packet(&padded_icmpv4),
+            Err(ParseError::TruncatedL4)
+        );
+        assert_eq!(xdp_filter_packet(&padded_icmpv4), XdpAction::Drop);
+
+        let mut padded_icmpv6 = [0u8; 74];
+        padded_icmpv6[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+        padded_icmpv6[14] = 6 << 4;
+        padded_icmpv6[18..20].copy_from_slice(&(short_len as u16).to_be_bytes());
+        padded_icmpv6[20] = IPPROTO_ICMPV6;
+        assert_eq!(
+            parse_xdp_packet(&padded_icmpv6),
+            Err(ParseError::TruncatedL4)
+        );
+        assert_eq!(xdp_filter_packet(&padded_icmpv6), XdpAction::Drop);
+    }
+}
