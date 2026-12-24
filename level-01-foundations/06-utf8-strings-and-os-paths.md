@@ -2,22 +2,42 @@
 
 كل `String` و `&str` في Rust مضمونة أن تكون **UTF-8 صالحة** (حيث يأخذ الحرف بين 1 و4 بايتات)، بينما أسماء الملفات ومتغيرات البيئة في نظام التشغيل قد تحوي بايتات غير صالحة كـ UTF-8؛ لذلك تفصل Rust بين **النص المضمون (`String`/`&str`)** و**سلاسل النظام (`OsString`/`&OsStr`)** و**المسارات (`PathBuf`/`&Path`)** لمنع انهيارات التحويل الخفية وثغرات اجتياز المسارات.
 
-**خريطة الدرس:** نبدأ من الصفر بالفرق بين البايتات وحروف `UTF-8` عبر `char_indices()`، ثم نفكّك بنية بتّات `UTF-8` و `is_char_boundary`، ثم ننتقل إلى مسارات نظام التشغيل (`&Path` و `PathBuf` و `.display()`) ونجمعها في **مثال عملي**، وبعدها نقارن `OsStr`/`CString` ونشرح `Cow<'a, str>` وفخ `Path::join`، ونختم ببناء أخطاء مهيكَلة (`Display`/`Error`/`From`).
+**خريطة الدرس:** نبدأ بالمثال العملي لـ `String`/`&str` و`Path`، ثم نفكّك بنية بتّات `UTF-8` و`is_char_boundary`، ونقارن `OsStr`/`CString` وتمثيل `WTF-8`، ثم نشرح `Cow<'a, str>` وفخ `Path::join`، ونختم ببناء أخطاء مهيكَلة (`Display`/`Error`/`From`) لتمرير `?` بسلاسة.
 
-## البايتات مقابل الحروف في `UTF-8` (`len` مقابل `char_indices`)
+## مثال عملي: عدّ البايتات مقابل الحروف في `UTF-8` وبناء المسارات بـ `Path`
 
-في `UTF-8` لا يملك كل حرف الحجم نفسه: فالحرف اللاتيني مثل `'A'` يأخذ **بايتًا واحدًا**، والحرف العربي مثل `'ع'` يأخذ **بايتين**، والإيموجي مثل `'🦀'` يأخذ **4 بايتات**. لذلك يُرجع `s.len()` **عدد البايتات** لا عدد الحروف؛ وللمرور الآمن على حدود الحروف توفر Rust دالة **`s.char_indices()`** التي تُنتج أزواج `(byte_idx, ch)` حيث `byte_idx` إزاحة بداية الحرف بالبايت و `ch` قيمة Unicode بحجم 4 بايتات:
+### 1. طول النص بالبايتات (`len`) مقابل الحروف (`chars`) وفهارسها (`char_indices`)
+
+في ترميز `UTF-8` يأخذ الحرف العربي بايتين والإيموجي 4 بايتات؛ لذلك تُرجع **`s.len()`** عدد البايتات، بينما تُنتج **`s.char_indices()`** أزواجًا `(byte_idx, ch)` حيث `byte_idx` مضمون كحدّ حرف صالح:
 
 ```rust
 fn main() {
-    let s = "ع🦀"; // 2 + 4 = 6 بايتات، لكنها حرفان فقط
-    assert_eq!(s.len(), 6);
-    assert_eq!(s.chars().count(), 2);
+    let s = "ع🦀";
+    println!("bytes={} | chars={}", s.len(), s.chars().count());
     for (byte_idx, ch) in s.char_indices() {
-        println!("byte[{byte_idx}] => '{ch}'");
+        println!("  byte[{byte_idx}] => '{ch}'");
     }
 }
 ```
+
+### 2. المسار المستعار (`&Path`) مقابل المملوك (`PathBuf`)
+
+يعمل الزوج **`&Path` / `PathBuf`** كنظير لـ `&str` / `String` لكن للمسارات دون اشتراط `UTF-8`. تضيف `base.join(...)` فاصل النظام الصحيح (`/` أو `\`)، وتعيد `.display()` غلافًا آمنًا للطباعة بـ `{}`، بينما تعيد `.extension()` النوع `Option<&OsStr>`:
+
+```rust
+use std::path::{Path, PathBuf};
+
+fn config_path(base: &Path, name: &str) -> PathBuf {
+    base.join("config").join(name)
+}
+
+fn main() {
+    let path = config_path(Path::new("/etc/app"), "settings.toml");
+    println!("path={} | ext={:?}", path.display(), path.extension());
+}
+```
+
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path::components()` وإرجاع `Option<PathBuf>` لرفض `RootDir`/`Prefix`/`ParentDir` مع حفظ `OsStr` الخام دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -31,36 +51,6 @@ fn main() {
 ```
 
 **لماذا يفشل؟** الفهرسة بـ `word[0]` غامضة في UTF-8: هل تريد البايت الأول (`0xD9` غير صالح كحرف)، أم حرفًا عند موضع محدد (حيث يتطلب الوصول إلى حرف عشوائي بالفهرس زمن `O(n)` لعدم ثبات طول الحرف)؟ ترفضها Rust وقت الترجمة وتُجبرك على اختيار `.as_bytes()[0]` للبايت أو `.chars().next()` للحرف الأول.
-
-## مسارات نظام التشغيل (`&Path`، `PathBuf`، و `.display()`)
-
-لأن أسماء الملفات في نظام التشغيل قد تحوي بايتات غير صالحة كـ UTF-8، توفر المكتبة القياسية زوجًا مخصصًا للمسارات:
-- **`&Path` مقابل `PathBuf`:** `&Path` شريحة مسار مستعارة (مناظرة لـ `&str`) و `PathBuf` مسار مملوك قابل للتعديل على الـ Heap (مناظر لـ `String`).
-- **`base.join(...)`:** تضيف فاصل النظام الصحيح (`/` على Unix و `\` على Windows) دون افتراض UTF-8.
-- **`path.display()` و `path.extension()`:** لا يطبّق `Path` سمة `Display` مباشرةً؛ فيُرجع `.display()` غلاف عرض آمنًا يستبدل البايتات غير الصالحة بـ `U+FFFD` دون `panic!`، بينما تُرجع `.extension()` القيمة `Option<&OsStr>` فتُطبع بـ `{:?}`.
-
-## مثال عملي: فحص نص `UTF-8` وبناء مسار إعدادات آمن
-
-الآن نجمع فحص حدود `UTF-8` وبناء مسار النظام في برنامج واحد مختصر:
-
-```rust
-use std::path::{Path, PathBuf};
-
-fn config_path(base: &Path, name: &str) -> PathBuf {
-    base.join("config").join(name)
-}
-
-fn main() {
-    let label = "ع🦀";
-    println!("bytes={} | chars={}", label.len(), label.chars().count());
-
-    let path = config_path(Path::new("/etc/app"), "settings.toml");
-    assert_eq!(path.extension().and_then(|e| e.to_str()), Some("toml"));
-    println!("path={} | ext={:?}", path.display(), path.extension());
-}
-```
-
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path::components()` وإرجاع `Option<PathBuf>` لرفض `RootDir`/`Prefix`/`ParentDir` مع حفظ `OsStr` الخام دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ## بنية بتّات `UTF-8` ولماذا تعمل `is_char_boundary` بزمن `O(1)`؟
 
@@ -79,8 +69,6 @@ fn main() {
   2. **البدائل غير المقترنة (Unpaired Surrogates):** النطاق **`U+D800..=U+DFFF`** محجوز لـ UTF-16 وممنوع تمامًا داخل UTF-8 القياسي.
   3. **نقاط الترميز خارج النطاق (`> U+10FFFF`):** أي تسلسل يمثّل قيمة تفوق الحد الأقصى لـ Unicode (`U+10FFFF`).
 - **الاقتطاع الآمن القياسي (`str::floor_char_boundary`):** تُعدّ الدالة `s.floor_char_boundary(index)` قياسية ومتاحة مباشرةً في **`rustc 1.100.1+`** لإرجاع أقرب حدّ حرف صالح يقلّ عن أو يساوي `index` بزمن `O(1)` (تتراجع 3 بايتات على الأكثر). في المثال أدناه نستخدم البادئة `0b` للتمثيل الثنائي و `0x` للست عشري لفحص بادئات البتّات، ويبقى القطع `&text[..cut_std]` آمنًا بلا `panic!` لأن `cut_std` مضمون كحدّ حرف؛ ونعرض `manual_floor_boundary` لشرح الآلية الداخلية عبر `is_char_boundary`.
-
-في المثال التالي نستخدم عاملي البتّات **`>>`** (إزاحة البتّات لليمين لعزل البادئة العليا) و **`&`** (عملية AND البتّية مع قناع مثل `0xC0` وبادئة `0b` الثنائية) للتحقق من حدود حروف `UTF-8` عمليًا:
 
 ```rust
 fn manual_floor_boundary(s: &str, max_bytes: usize) -> usize {
@@ -154,7 +142,6 @@ fn main() {
 
 - **`Cow::Borrowed(&'a str)`:** المسار السريع صفري النسخ (Zero-Copy) عندما يكون النص صالحًا كما هو.
 - **`Cow::Owned(String)`:** يخصّص `String` جديدًا على Heap **فقط** عند الحاجة الفعلية للتعديل أو الاستبدال.
-- وللتحقق من المتغيّر المُعاد داخل `assert!` دون كتابة `match` كامل، نستخدم الماكرو القياسي **`matches!(val, Pattern)`** الذي يُعيد `true` إذا طابق `val` النمط المحدّد.
 
 ```rust
 use std::borrow::Cow;

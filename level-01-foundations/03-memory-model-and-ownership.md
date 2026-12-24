@@ -2,7 +2,7 @@
 
 تدير Rust الذاكرة **دون جامِع قمامة (GC)** عبر قاعدة واحدة صارمة: لكل قيمة **مالك واحد فقط**، وعند خروج المالك من النطاق تُحرّر ذاكرتها تلقائيًا عبر `Drop` (مبدأ RAII) بترتيب عكسي (**LIFO**) للمتغيرات المحلية وبترتيب التصريح (**FIFO**) لحقول الهياكل وعناصر الصفوف والمصفوفات؛ ولا يمكن أبدًا لنوع واحد أن يجمع بين **`Copy`** و **`Drop`** لأن ذلك يفتح باب **التحرير المزدوج (Double Free)**.
 
-**خريطة الدرس:** نبدأ من الصفر بمخطط `Stack`/`Heap` عند النقل (`Move`)، ثم نوضح الفرق بين `Copy` و `Move` و `.clone()`، ثم نقل الملكية إلى الدوال وترتيب التحرير (`LIFO`/`FIFO`) والتحرير المبكّر (`std::mem::drop`) قبل جمعها في **مثال عملي** متكامل، ثم نشرح لماذا يتنافى `Copy` مع `Drop` ونختم بقواعد لا يضمنها `Drop` وهرمية الذاكرة العتادية.
+**خريطة الدرس:** نبدأ بالمثال العملي للملكية ومخطط `Stack`/`Heap` عند النقل (`Move`)، ثم نوضح ترتيب التحرير (`LIFO`) و`std::mem::drop`، ولماذا يتنافى `Copy` مع `Drop`، ونقارن `Move`/`Copy`/`Clone`/`Drop`، ونختم بأربع قواعد لا يضمنها `Drop` وهرمية الذاكرة العتادية.
 
 ## مخطط الذاكرة: `Stack` مقابل `Heap` عند النقل (`Move`)
 
@@ -26,24 +26,51 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 └──────────────────────┘
 ```
 
-## النسخ (`Copy`) مقابل نقل الملكية (`Move`) والنسخ العميق (`.clone()`)
+## مثال عملي: `Copy` على المكدّس مقابل `Move` و `Clone` على الكومة
 
-تُفرّق Rust بين نوعَين من القيم عند الإسناد `let b = a;`:
-- **النسخ الضمني (`Copy`):** القيم التي تعيش بالكامل على الـ `Stack` (مثل `i32` و `bool`) تُنسخ بتًا ببت، فيبقى الأصل `a` صالحًا إلى جانب `b`.
-- **نقل الملكية (`Move`):** القيم التي تملك ذاكرة على الـ `Heap` (مثل `String` و `Vec<u8>`) تنتقل ملكيتها إلى المتغير الجديد ويُبطَل القديم فورًا وقت الترجمة. وإذا أردت نسخةً مستقلةً فعليةً على الـ `Heap`، يجب استدعاء **`.clone()`** صراحةً لتبقى تكلفة التخصيص مرئية:
+### 1. النسخ الضمني (`Copy`) لقيم المكدّس
+
+القيم البسيطة ذات الحجم الثابت على الـ Stack (مثل `i32` و `bool`) تطبّق `Copy`؛ لذا فإن إسناد `let b = a;` ينسخ البايتات فقط ويبقي المتغيرَين صالحَين معًا:
 
 ```rust
 fn main() {
     let a: i32 = 42;
-    let b = a;                       // Copy: كلاهما صالح على Stack
-    assert_eq!(a + b, 84);
-
-    let s1 = String::from("kernel"); // مالك لمخزن على Heap
-    let s2 = s1;                     // Move: انتقلت الملكية إلى s2 وأصبح s1 غير صالح
-    let s3 = s2.clone();             // Clone: نسخ عميق صريح لبيانات Heap
-    println!("s2={s2}, s3={s3}");
+    let b = a; // نسخ بتّي (Copy)
+    println!("a={a}, b={b}");
 }
 ```
+
+### 2. نقل الملكية (`Move`) والنسخ الصريح (`.clone()`) لقيم الكومة
+
+أما `String` فتملك مخزنًا على الـ Heap؛ لذا فإن `let s2 = s1;` **ينقل الملكية (`Move`)** ويُبطِل `s1`، ولتكرار بيانات الـ Heap عمدًا نكتب **`.clone()`** صراحةً. كذلك غياب `&` في توقيع `fn consume(buf: String)` يعني **تمريرًا بالملكية** فتُحرَّر ذاكرة `buf` عند نهاية الدالة:
+
+```rust
+fn consume(buf: String) {
+    println!("استلمت: {buf}");
+} // يخرج buf من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap
+
+fn main() {
+    let s1 = String::from("kernel");
+    let s2 = s1;          // Move: أصبحت الملكية عند s2 وأُبطِل s1
+    let s3 = s2.clone();  // Clone: نسخ عميق صريح على Heap
+    consume(s2);          // تنتقل ملكية s2 للدالة وتُحرّر عند نهايتها
+    println!("النسخة الباقية: {s3}");
+}
+```
+
+### 3. التحرير المبكّر الصريح عبر `std::mem::drop`
+
+ينشئ ماكرو التكرار `vec![0u8; 1024]` متجهًا على الـ Heap بطول `1024` بايتًا. ولتحريره قبل نهاية `main` نمرّره إلى الدالة الحرة **`std::mem::drop`** (توقيعها `pub fn drop<T>(_x: T) {}`) التي تأخذ ملكيته وتُنهي عمره فورًا:
+
+```rust
+fn main() {
+    let temp_buf = vec![0u8; 1024];
+    println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
+    std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
+}
+```
+
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss): استخدام قيمة بعد نقل ملكيتها (`E0382`)
 
@@ -67,16 +94,14 @@ fn main() {
 | **المتغيرات المحلية داخل نطاق `{ ... }`** | **عكسي (`LIFO`)** — آخر متغير يُعرَّف يُحرَّر أولًا (`third ← second ← first`) | المتغيرات اللاحقة قد تعتمد على موارد السابقة أو تستعير منها؛ ويطابق تفكيك إطارات المكدّس |
 | **حقول `struct` وعناصر `tuple` وعناصر المصفوفة `[T; N]`** | **بترتيب التصريح (`FIFO`)** — الحقل الأول يُحرَّر أولًا ثم الثاني فالثالث | إذا كان حقل تابع (مثل `session`/`cursor`) يحتاج بقاء حقل أساس (مثل `connection`/`pool`) حيًا أثناء هدمه، **صرّح بالتابع قبل الأساس** ليهدم التابع أولًا قبل إغلاق الأساس |
 
-لمراقبة لحظة الهدم عمليًا، نعرّف هيكلًا بسيطًا **`struct Guard`** يحمل اسمًا `label: String`، ونطبّق عليه سمة الهدم القياسية عبر كتلة **`impl Drop for Guard { fn drop(&mut self) { ... } }`** (حيث تشير `&mut self` إلى النسخة الجارية التي يجري هدمها عند خروجها من النطاق):
+لإثبات هذا الترتيب عمليًا، نعرّف هيكلًا بسيطًا **`struct Guard(String)`** (بنية مركّبة تغلّف قيمة `String`) ونربط به سلوك الهدم عبر **`impl Drop for Guard`** لطباعة رسالة عند لحظة التحرير (وسنفصّل الهياكل والسمات في المستوى 2):
 
 ```rust
-struct Guard {
-    label: String,
-}
+struct Guard(String);
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        println!("drop: {}", self.label);
+        println!("drop: {}", self.0);
     }
 }
 
@@ -86,56 +111,26 @@ struct SessionBundle {
     parent_conn: Guard,
 }
 
-fn guard(name: &str) -> Guard {
-    Guard { label: String::from(name) }
-}
-
 fn main() {
-    let _local_first = guard("local_1");
-    let _local_second = guard("local_2");
+    let _local_first = Guard(String::from("local_1"));
+    let _local_second = Guard(String::from("local_2"));
     {
         // حقول struct تُحرَّر بترتيب التصريح (FIFO): child_tx ثم parent_conn
         let bundle = SessionBundle {
-            child_tx: guard("field_1_child_tx"),
-            parent_conn: guard("field_2_parent_conn"),
+            child_tx: Guard(String::from("field_1_child_tx")),
+            parent_conn: Guard(String::from("field_2_parent_conn")),
         };
-        println!("نشط: {} / {}", bundle.child_tx.label, bundle.parent_conn.label);
+        println!("نشط: {} / {}", bundle.child_tx.0, bundle.parent_conn.0);
         // عناصر tuple والمصفوفة أيضًا بترتيب التصريح (FIFO)
-        let _pair = (guard("tuple_0"), guard("tuple_1"));
+        let _pair = (Guard(String::from("tuple_0")), Guard(String::from("tuple_1")));
         // يخرج `_pair` أولًا (LIFO للمحليات: tuple_0 ثم tuple_1)، ثم `bundle` (field_1 ثم field_2)
     }
     // عند نهاية main: يُحرَّر `_local_second` ثم `_local_first` (LIFO)
 }
 ```
 
-- **نقل الملكية إلى الدوال (`fn consume(buf: String)`):** غياب `&` قبل `String` يعني أن استدعاء `consume(s2)` ينقل الملكية إلى داخل الدالة فتتحرّر ذاكرته فورًا عند قوس الإغلاق `}`.
-- **كيف تعمل `std::mem::drop(x)`؟** توقيعها في المكتبة القياسية أبسط مما تتخيل: دالة فارغة تأخذ الملكية بالقيمة (`pub fn drop<T>(_x: T) {}`). بمجرد استدعاء `std::mem::drop(temp_buf)` (على متجه مُنشأ مثلًا بماكرو التكرار **`vec![0u8; 1024]`** الذي يخصّص 1024 بايتًا صفريًا)، تنتقل ملكية `temp_buf` إلى الدالة، وعند قوس إغلاقها `}` يُشغّل المترجم `Drop` فورًا ويُبطِل `temp_buf` في النطاق المستدعي فلا يمكن استخدامه أو تحريره مرة ثانية.
+- **كيف تعمل `std::mem::drop(x)`؟** توقيعها في المكتبة القياسية أبسط مما تتخيل: دالة فارغة تأخذ الملكية بالقيمة (`pub fn drop<T>(_x: T) {}`). بمجرد استدعاء `std::mem::drop(temp_buf)` (أو `drop(temp_buf)` الموجودة تلقائيًا في الـ Prelude)، تنتقل ملكية `temp_buf` إلى الدالة، وعند قوس إغلاقها `}` يُشغّل المترجم `Drop` فورًا ويُبطِل `temp_buf` في النطاق المستدعي فلا يمكن استخدامه أو تحريره مرة ثانية.
 - **ملاحظة مهمّة:** استدعاء `drop(x)` على نوع يطبّق `Copy` (مثل `i32`) أو على مرجع (`&T`) **لا يحرّر الأصل**؛ لأنه ينسخ القيمة أو ينهي المرجع فقط ويبقي الأصل حيًا (ويلتقطها مترجم **`rustc`** افتراضيًا بتحذيرَي `dropping_copy_types` و `dropping_references`).
-
-## مثال عملي: دورة حياة الملكية الكاملة من الإنشاء حتى التحرير
-
-بعد أن ثبتت قواعد `Copy` و `Move` و `.clone()` ونقل الملكية للدوال و `std::mem::drop`، يجمع هذا المثال دورة الحياة الكاملة في تدفّق واحد:
-
-```rust
-fn consume(buf: String) {
-    println!("استلمت: {buf}");
-} // يخرج buf من النطاق → يُستدعى Drop وتُحرّر ذاكرة Heap تلقائيًا
-
-fn main() {
-    let s1 = String::from("kernel");
-    let s2 = s1;                     // Move
-    let s3 = s2.clone();             // Clone صريح
-    consume(s2);                     // نقل ملكية s2 إلى الدالة
-
-    let temp_buf = vec![0u8; 1024];  // متجه بطول 1024 بايتًا صفريًا على Heap
-    println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
-    std::mem::drop(temp_buf);        // تحرير مبكّر فوري قبل نهاية النطاق
-
-    println!("النسخة الباقية: {s3}"); // ✅ s3 ما زال مملوكًا حتى نهاية main
-}
-```
-
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss): استدعاء `x.drop()` مباشرة (`E0040`)
 

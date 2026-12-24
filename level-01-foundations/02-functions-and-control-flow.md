@@ -2,25 +2,75 @@
 
 Rust لغة **مبنية على التعبيرات (Expression-oriented)**؛ كل كتلة `{ ... }` و `if` و `match` و `loop` تُنتج قيمة، وإضافة فاصلة منقوطة `;` تحوّل التعبير إلى عبارة (Statement) تُرجع الوحدة الفارغة `()`، بينما التعبيرات التي لا تعود أبدًا تحمل **النوع المتباعد `!` (Never Type)** الذي يتوافق مع أي نوع متوقع.
 
-**خريطة الدرس:** نبدأ من الصفر بالدوال والتعبيرات وعوامل المقارنة والمنطق، ثم نتدرّج إلى الحلقات والنطاقات (`while`/`for`/`loop`)، ثم النوع المتباعد `!` والحلقات والكتل المُسمّاة، ثم مطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`/`matches!`) قبل التعدادات (`enum`) و `Result<T, E>` وعامل التمرير `?`، ثم دلالات الملكية في `for` والإغلاقات ومحولات المكرّرات، قبل أن نجمع الصورة في **مثال عملي** متكامل.
+**خريطة الدرس:** نبدأ بالعوامل الأساسية وعوامل الإسناد المركّب ثم الدوال والتعبيرات و`if/else` والحلقات خطوةً بخطوة، ثم نفكّك النوع المتباعد `!` والكتل المُسمّاة، ثم نغطّي مطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`/`matches!`) والتعدادات (`enum`) و`Result<T, E>` مع `?`، ونختم بدلالات الملكية في `for` ومحولات المكرّرات.
 
-## الدوال، التعبيرات، وعوامل المقارنة والمنطق
+## العوامل الأساسية وعوامل الإسناد المركّب
 
-تُعرَّف الدالة بكلمة **`fn`** يليها الاسم والمعاملات بأنواعها، ثم سهم **`->`** يحدّد نوع القيمة المرجَعة. لأن **`if`/`else`** تعبير، فإن آخر سطر بلا فاصلة منقوطة `;` هو قيمة الإرجاع نفسها دون الحاجة إلى `return`. وتقبل `if` شرطًا منطقيًا **`bool` صريحًا فقط** يُبنى بعوامل المقارنة (`==`، `!=`، `<`، `<=`، `>`، `>=`) والعوامل المنطقية قصيرة الدائرة (**`&&`** و، **`||`** أو، **`!`** نفي):
+قبل بناء الدوال والحلقات، ثبّت مجموعات العوامل القياسية في Rust:
+
+| الفئة | العوامل | القاعدة الجوهرية |
+| --- | --- | --- |
+| **الحسابية** | `+`، `-`، `*`، `/`، `%` | تتطلب تطابق النوعين تمامًا (لا تحويل ضمني بين `u8` و `u16`) وتخضع لقواعد الفيضان من [1.1](01-cargo-variables-and-types.md) |
+| **المقارنة والمنطق** | `==`، `!=`، `<`، `<=`، `>`، `>=` و `&&`، `||`، `!` | تُرجع `bool`؛ و `&&`/`||` قصيرة الدائرة (لا تقيّم الطرف الأيمن عند حسم النتيجة) |
+| **البتّية (`Bitwise`)** | `&`، `|`، `^`، `<<`، `>>` | تعمل على البتّات مباشرةً (الأقنعة، أعلام الحزم، والعمليات التشفيرية ثابتة الزمن) |
+| **الإسناد المركّب** | `+=`، `-=`، `*=`، `/=`، `%=` و `&=`، `|=`، `^=`، `<<=`، `>>=` | اختصار مباشر لـ `x = x op y` (تتطلب `let mut`، وتعيد تعبير الوحدة `()` لا القيمة الجديدة) |
+
+## مثال عملي: الدوال والتعبيرات مقابل العبارات
+
+تُعرَّف الدالة بكلمة **`fn`** متبوعةً باسمها ومعاملاتها (كل معامل بنوعه الصريح) ثم سهم الإرجاع **`->`** ونوع القيمة المرجَعة. لأن Rust مبنية على التعبيرات، فإن **آخر سطر في الدالة بلا فاصلة منقوطة `;`** هو قيمة الإرجاع نفسها دون الحاجة لكلمة `return`:
+
+```rust
+fn add_offset(port: u16, offset: u16) -> u16 {
+    port + offset // تعبير بلا `;` → قيمة الإرجاع مباشرةً
+}
+
+fn main() {
+    let chosen = add_offset(8000, 80);
+    assert_eq!(chosen, 8080);
+    println!("chosen = {chosen}");
+}
+```
+
+### التفرّع الشرطي `if / else` كتعبير
+
+تشترط `if` شرطًا منطقيًا صريحًا من نوع `bool` (لا تقبل أرقامًا). ولأن `if / else` تعبير أيضًا، يمكن أن يُرجع قيمةً مباشرةً من الدالة أو يُسنَد إلى متغير بشرط تطابق نوع الفرعين:
 
 ```rust
 fn clamp_port(port: u16) -> u16 {
     if port < 1024 {
-        1024        // تعبير بدون `;` → قيمة الإرجاع
+        1024
     } else {
         port
     }
 }
 
 fn main() {
-    assert_eq!(clamp_port(80), 1024);
-    assert_eq!(clamp_port(8080), 8080);
-    println!("chosen={}", clamp_port(80));
+    let chosen = clamp_port(80);
+    assert_eq!(chosen, 1024);
+    println!("chosen = {chosen}");
+}
+```
+
+### الحلقات الأساسية (`while` و `for` والنطاقات `1..=3`)
+
+- **`while`:** تكرّر الكتلة طالما الشرط المنطقي متحقق؛ ومع `let mut` نستخدم عوامل الإسناد المركّب مثل `retries -= 1;` (التي تُرجع `()` فلا يمكن تسلسلها مثل `a = b += 1`).
+- **`for` والنطاقات:** النطاق **`1..=3`** شامل للطرف الأعلى (`1, 2, 3`) بعكس **`1..3`** (`1, 2`)؛ وتتفادى `for` الفهرسة اليدوية المعرّضة لتجاوز الحدود.
+
+```rust
+fn main() {
+    let mut retries = 3u8;
+    while retries > 0 {
+        retries -= 1;
+    }
+
+    let mut sum = 0u16;
+    for n in 1..=3 {
+        sum += n;
+    }
+
+    assert_eq!(retries, 0);
+    assert_eq!(sum, 6);
+    println!("retries={retries}, sum={sum}");
 }
 ```
 
@@ -38,38 +88,6 @@ fn main() {
 ```
 
 **لماذا يفشل؟** الفاصلة المنقوطة تلغي قيمة التعبير وتجعله يُرجع `()`، فيصطدم بتوقيع الدالة `-> i32` بخطأ `E0308`. احذف `;` أو اكتب `return n * 2;`.
-
-## الحلقات والنطاقات (`while`، `for`، `loop`، و `1..=3`)
-
-توفر Rust ثلاث حلقات لكل منها دور محدّد:
-- **`while cond { ... }`:** تكرّر الجسم طالما الشرط المنطقي `true` وتُرجع `()` فقط.
-- **`for n in 1..=3 { ... }`:** تمرّ على نطاق أو مجموعة بأمان دون فهارس يدوية؛ النطاق `1..3` حصري (`1, 2`)، بينما **`1..=3`** شامل للطرف الأعلى (`1, 2, 3`).
-- **`loop { ... }`:** حلقة غير محدّدة تضمن دخول جسمها، ولذلك هي الحلقة الوحيدة التي يمكنها **إرجاع قيمة مباشرةً** عبر `break value;`.
-
-```rust
-fn main() {
-    let mut retries = 3u8;
-    while retries > 0 {
-        retries -= 1; // إسناد مركّب (من 1.1) يطرح 1 في مكانه
-    }
-
-    let mut sum = 0u16;
-    for n in 1..=3 {
-        sum += n;
-    }
-
-    let mut attempt = 0u8;
-    let ready_at = loop {
-        attempt += 1;
-        if attempt == 3 {
-            break attempt; // يُنهي loop ويُرجع القيمة 3
-        }
-    };
-
-    assert_eq!((retries, sum, ready_at), (0, 6, 3));
-    println!("retries={retries}, sum={sum}, ready_at={ready_at}");
-}
-```
 
 ## النوع المتباعد `!` (Never Type): كيف تتوافق فروع `if/else`؟
 
@@ -95,16 +113,16 @@ fn validated_port(port: u16) -> u16 {
 
 fn main() {
     let raw = [0u16, 443, 8080];
-    let mut active_ports = Vec::<u16>::new();
+    let mut active_sum = 0u16;
 
     for p in raw {
         // `continue` نوعه `!` → يتوافق مع `u16` في فرع `else`
         let valid: u16 = if p == 0 { continue } else { validated_port(p) };
-        active_ports.push(valid);
+        active_sum += valid;
     }
 
-    assert_eq!(active_ports, [443, 8080]);
-    println!("active_ports={active_ports:?}");
+    assert_eq!(active_sum, 8523);
+    println!("active_sum={active_sum}");
 }
 ```
 
@@ -140,10 +158,10 @@ fn main() {
 
 بدلًا من سلاسل `if/else` الطويلة وفحص القيم الفارغة يدويًا، توفر Rust خمس أدوات نمطية متدرجة (سنفصّلها بعمق مع التعدادات والهياكل في [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md)):
 
-- **`match`:** تفريع شامل (**Exhaustive**) يفصل فيه كل ذراع بين النمط والنتيجة بالسهم **`=>`**، ويمكن إضافة شرط حارس (`p if p >= 1024`) واستخدام **`_`** كنمط جامع للحالات المتبقية.
+- **`match`:** تفريع شامل (Exhaustive) يُجبرك المترجم فيه على تغطية جميع الحالات الممكنة؛ ويُستخدم الرمز `_` للفرع الافتراضي الشامل.
 - **`if let`:** اختصار لـ `match` عندما تهتم بنمط واحد فقط (مثل `Some(v)`).
 - **`let ... else`:** حارس مبكر يفك النمط أو يتباعد (`return` / `break` / `continue` بنوع `!`)؛ مثالي لإبقاء المسار السعيد بلا تداخل.
-- **`while let`:** يكرّر التنفيذ طالما يطابق التعبير النمط المطلوب (مثل سحب العناصر من متجه `Vec` مُنشأ بماكرو **`vec![...]`** عبر `queue.pop()`).
+- **`while let`:** يكرّر التنفيذ طالما يطابق التعبير النمط المطلوب (مثل سحب العناصر من قائمة ديناميكية `Vec` مُنشأة بماكرو `vec![...]` عبر `queue.pop()`).
 - **`matches!(val, Pattern)`:** ماكرو قياسي يُرجع `bool` يفحص مطابقة قيمة لنمط معيّن دون كتابة `match` كامل.
 
 ```rust
@@ -182,7 +200,7 @@ fn main() {
 
 ## التعدادات (`enum`) و `Result<T, E>` وعامل التمرير `?`
 
-تُمثّل **`enum`** قيمةً واحدةً من مجموعة محدّدة من المتغيّرات (**Variants**)؛ وعليها تُبنى أداتان قياسيتان في Rust هما **`Option<T>`** (لغياب قيمة اختيارية: `Some(T)` أو `None`) و **`Result<T, E>`** (لأخطاء قابلة للاسترداد تحمل سبب الفشل: `Ok(T)` أو `Err(E)`). ولتمكين طباعة التعداد بـ `{:?}` ومقارنته بـ `==` و `assert_eq!`، نضيف فوقه سمة الاشتقاق **`#[derive(Debug, PartialEq)]`** التي تولّد هذه القدرات تلقائيًا وقت الترجمة.
+تُمثّل **`enum`** قيمةً واحدةً من مجموعة محدّدة من المتغيّرات (**Variants**)؛ ونضيف فوقها السمة `#[derive(Debug, PartialEq)]` لتمكين طباعتها بـ `{:?}` ومقارنتها بـ `==` تلقائيًا. وعليها تُبنى أداتان قياسيتان في Rust هما **`Option<T>`** (`Some(T)` أو `None`) و **`Result<T, E>`** (`Ok(T)` أو `Err(E)`).
 
 - **متى `Option` ومتى `Result`؟** استخدم `Option<T>` عندما يكون الغياب طبيعيًا بلا سبب خطأ (مثل البحث في جدول)، واستخدم `Result<T, E>` عندما يحتاج المستدعي معرفة **سبب الفشل** (مثل منفذ غير صالح أو خطأ تحليل).
 - **لماذا `?` أفضل من `.unwrap()`؟** استدعاء `.unwrap()` يُطلق `panic!` ويُسقط البرنامج فورًا عند الفشل؛ أما عامل **`?`** فيُخرج قيمة `Ok(v)` عند النجاح أو يُعيد `Err(e)` تلقائيًا إلى الدالة المستدعية (مع تحويل نوع الخطأ تلقائيًا عبر سمة `From` كما سنبنيها في [1.6](06-utf8-strings-and-os-paths.md)، ويعمل بالمنطق نفسه مع `Option` لإعادة `None` مبكرًا).
@@ -197,7 +215,7 @@ enum Level {
 
 #[derive(Debug, PartialEq)]
 enum ParseError {
-    MissingSeparator,
+    MissingDelimiter,
     UnknownLevel,
     InvalidPort,
 }
@@ -212,10 +230,11 @@ fn parse_level(tag: &str) -> Result<Level, ParseError> {
 }
 
 fn parse_entry(line: &str) -> Result<(Level, u16), ParseError> {
-    let (tag, port_str) = line.split_once(':').ok_or(ParseError::MissingSeparator)?;
+    let (tag, port_str) = line.split_once(':').ok_or(ParseError::MissingDelimiter)?;
     let level = parse_level(tag)?; // يمرّر Err تلقائيًا دون unwrap!
-    let Ok(port) = port_str.parse::<u16>() else {
-        return Err(ParseError::InvalidPort);
+    let port = match port_str.parse::<u16>() {
+        Ok(p) => p,
+        Err(_) => return Err(ParseError::InvalidPort),
     };
     Ok((level, port))
 }
@@ -238,9 +257,7 @@ fn main() {
 | --- | --- | --- | --- | --- |
 | **`for x in items`** | `items.into_iter()` | قيمة مملوكة (`T`) | **تُستهلك (`Move`)** للأنواع غير الـ `Copy` مثل `Vec<String>`؛ وتُنسخ لمصفوفة `Copy` مثل `[u8; 3]` | عند استهلاك المجموعة أو نقل عناصرها لمكان آخر |
 | **`for x in &items`** | `(&items).into_iter()` (أي `items.iter()`) | مرجع قراءة (`&T`) | **تبقى مملوكة وصالحة** بعد الحلقة | القراءة والفحص دون نسخ أو نقل (الأكثر شيوعًا) |
-| **`for x in &mut items`** | `(&mut items).into_iter()` (أي `items.iter_mut()`) | مرجع تعديل (`&mut T`) | **تبقى مملوكة** مع تعديل العناصر في مكانها عبر فكّ المرجع `*x` | تعديل عناصر المجموعة في موقعها دون تخصيص جديد |
-
-ولقراءة أو تعديل قيمة عددية خلف مرجع `&mut T` (مثل `x: &mut u32`)، نستخدم معامل **فكّ المرجع `*x`** (`Dereference`) للوصول إلى القيمة الأصلية وتحديثها في مكانها (مثل `*x = next;`).
+| **`for x in &mut items`** | `(&mut items).into_iter()` (أي `items.iter_mut()`) | مرجع تعديل (`&mut T`) | **تبقى مملوكة** مع تعديل العناصر في مكانها (`*x`) | تعديل عناصر المجموعة في موقعها دون تخصيص جديد |
 
 ```rust
 fn main() {
@@ -279,13 +296,13 @@ fn main() {
 
 **لماذا يفشل؟** `for item in items` استهلكت `items` بنقل ملكيتها (`Move`) إلى `IntoIterator::into_iter`، فانتهى عمرها بنهاية الحلقة. استخدم `for item in &items` للاحتفاظ بملكية `items`.
 
-### الإغلاقات (`|x| ...`) ومحولات المكرّرات الأساسية (`.iter()`, `.filter()`, `.map()`, `.collect()`)
+### محولات المكرّرات الأساسية والإغلاقات المختصرة (`.iter()`, `.filter()`, `.map()`, `.collect()`)
 
-بدل كتابة حلقة `for` مع `Vec` مؤقت لترشيح البيانات وتحويلها، تتيح Rust **الإغلاقات (`Closures`)** — وهي دوال مختصرة مجهولة تُكتب بصيغة **`|معامل| تعبير`** في موضع الاستدعاء — لتمرير منطق التصفية والتحويل إلى سلسلة مكرّرات كسولة (تُنفّذ خطوةً بخطوة دون تخصيص مصفوفات وسطية، وسنفصّلها في [2.4 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md)):
+بدل كتابة حلقة `for` مع `Vec` مؤقت لترشيح البيانات وتحويلها، تتيح Rust سلسلة مكرّرات كسولة (تُنفّذ خطوةً بخطوة دون تخصيص مصفوفات وسطية) تُمرَّر لها **إغلاقات (`Closures`)** — وهي دوال مختصرة مجهولة تُكتب بصيغة `|معامل| تعبير` في موضع الاستدعاء (وسنفصّلها في [2.4 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md)):
 
 - **`.iter()`:** ينشئ مكرّرًا يستعير العناصر بالقراءة (`&T`) دون نقل ملكية المجموعة الأصلية.
-- **`.filter(|&&p| ...)`:** يُبقي فقط العناصر التي يحقق الإغلاق معها `true` (ويفكّ `&&p` طبقتي المرجع مباشرةً).
-- **`.map(|&p| ...)`:** يحوّل كل عنصر إلى قيمة جديدة.
+- **`.filter(|&&x| ...)`:** يُبقي فقط العناصر التي يحقق الإغلاق معها `true`.
+- **`.map(|&x| ...)`:** يحوّل كل عنصر إلى قيمة جديدة.
 - **`.collect::<Vec<_>>()`:** يستهلك السلسلة الكسولة ويجمع نتائجها في بنية مستهدفة (مثل `Vec<u16>`).
 
 ```rust
@@ -298,44 +315,6 @@ fn main() {
         .collect();
     assert_eq!(high_ports, [8081, 9091]);
     println!("high_ports={high_ports:?}");
-}
-```
-
-## مثال عملي: مصنّف منافذ متكامل يجمع الدوال والأنماط والحلقات
-
-بعد أن بنينا كل أداة تحكم في المسار على حدة، نجمع الدوال و `enum` و `let ... else` و `match` و `for` في مصنّف منافذ صغير يعالج قائمة سطور خام:
-
-```rust
-#[derive(Debug, PartialEq)]
-enum Route {
-    Secure(u16),
-    Custom(u16),
-}
-
-fn classify_line(line: &str) -> Option<Route> {
-    let Some(raw) = line.strip_prefix("PORT=") else {
-        return None;
-    };
-    let Ok(port) = raw.parse::<u16>() else {
-        return None;
-    };
-    match port {
-        443 => Some(Route::Secure(port)),
-        p if p >= 1024 => Some(Route::Custom(p)),
-        _ => None,
-    }
-}
-
-fn main() {
-    let lines = ["PORT=443", "PORT=8080", "PORT=80", "BAD"];
-    let mut accepted = Vec::<Route>::new();
-    for line in lines {
-        if let Some(route) = classify_line(line) {
-            accepted.push(route);
-        }
-    }
-    assert_eq!(accepted, vec![Route::Secure(443), Route::Custom(8080)]);
-    println!("accepted={accepted:?}");
 }
 ```
 
@@ -448,4 +427,4 @@ fn main() {
 - الحلقات والكتل المُسمّاة (`'outer: loop` و `'blk: { break 'blk val; }`) ومطابقة الأنماط (`match`/`if let`/`let ... else`/`while let`) تغنيك عن القيم الوهمية والتداخل المعقّد؛ وتذكّر أن **TCO غير مضمون** ففضّل الحلقات على العودية العميقة.
 - `for x in items` تستدعي `IntoIterator::into_iter` وتستهلك المجموعات غير الـ `Copy`؛ استخدم `&items` للقراءة و `&mut items` للتعديل في المكان؛ وجرّب تدفق التحكم عمليًا في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
-**المصادر:** [The Rust Programming Language (Ch. 3.3–3.5)](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)، [The Rust Reference (Expressions & Never Type)](https://doc.rust-lang.org/reference/types/never.html)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/) | **السابق:** [1.1 Cargo، المتغيرات، الثبات، والأنواع الأساسية](01-cargo-variables-and-types.md) | **التالي:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 3.3–3.5)](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)، [The Rust Reference (Expressions & Never Type)](https://doc.rust-lang.org/reference/types/never.html)، [Rust by Example](https://doc.rust-lang.org/rust-by-example/) | **السابق:** [1.1 المتغيرات، الثبات، والأنواع الأساسية](01-cargo-variables-and-types.md) | **التالي:** [1.3 نموذج الذاكرة والملكية](03-memory-model-and-ownership.md) | **الدليل:** [دليل المستوى](./README.md)

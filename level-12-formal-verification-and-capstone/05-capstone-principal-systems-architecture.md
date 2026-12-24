@@ -2,7 +2,7 @@
 
 مهندس النظم الرئيسي لا يبني ميزات متناثرة؛ بل يجمع طبقات المستويات الاثني عشر في **نظام مصغّر متكامل (`capstone_system`)** يفصل النواة النقية القابلة للبرهان الصوري (`protocol` + `queue` تحت `#![forbid(unsafe_code)]`) عن غلاف التشغيل غير المتزامن (`tokio` `service` بالضغط العكسي والإغلاق المنظّم)، ويخضعها جميعًا لطبقات تحقق متدرجة (`proptest` + `fuzz` + `Kani`).
 
-**خريطة الدرس:** نبدأ بمعمارية نظام التخرج المتكامل (`capstone_system`) الذي يربط المستويات الاثني عشر، ثم نبني خط أنابيب مصغّرًا (`protocol -> BoundedStack`) بلا `panic!`، ونفكّك تواقيعه المعقّدة قبل تحدي التخرج المعماري.
+**خريطة الدرس:** نبدأ بمعمارية نظام التخرج المتكامل (`capstone_system`) الذي يربط المستويات الاثني عشر، ثم نؤسّس لتراكيب النواة النقية (`Frame<'a>` / `'_`، `split_at_checked`، و `const N: usize` مع `core::array::from_fn`) قبل بناء خط الأنابيب المصغّر (`protocol -> BoundedStack`)، ثم نفكّك تواقيع الخدمة المتقدمة (`Send`/`Sync`، `Pin`، `Typestate`، و `Kani`) قبل تحدي التخرج المعماري.
 
 ## معمارية نظام التخرج المتكامل (`capstone_system`)
 
@@ -46,6 +46,14 @@
 | **L7–L8 السلامة والأداء** | `RingQueue<T, N>` (`examples/level-12-verification/src/queue.rs`) و `encode_into` | تخزين ثابت السعة على المكدس بلا توسّع ذاكرة وبلا أي `unsafe` (`#![forbid(unsafe_code)]`) |
 | **L9–L10 التشفير و `no_std`** | تخطيط السلك Big-Endian وفحص النزاهة | قابلية فصل المحلّل والطابور كنواة `core`-only، واستبدال مجموع التحقق بـ AEAD/PQC في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي للمدخلات المشوّهة، Oracle للطابور، وبرهان صوري محدود ضد `panic!` |
+
+## التأسيس اللغوي للنواة النقية: الأعمار الصفرية (`'a`/`'_`) و `Const Generics` مع `from_fn`
+
+قبل قراءة خط الأنابيب المصغّر (`protocol -> BoundedStack`)، تعرّف على التراكيب الثلاثة التي تضمن صفر نسخ وصفر تخصيص كومة وصفر `panic!`:
+
+- **الاستعارة صفرية النسخ (`Frame<'a>` و `'_`) والفصل الآمن (`split_at_checked`):** يحمل `Frame<'a>` شريحة مستعارة `payload: &'a [u8]` من مخزن السلك دون نسخ؛ والرمز `'_` (**عمر مُختصر `Elided Lifetime`**) في `Result<Frame<'_>, ProtoErr>` يربط عمر الناتج تلقائيًا بـ `raw` فيمنع أي مؤشر معلّق (`E0597`). وتُعيد `split_at_checked(HEADER_LEN)` و `rest.get(..len)` القيمة `Option` بدل إطلاق `panic!` عند الحزم المبتورة.
+- **التعميم بالثوابت (`BoundedStack<T, const N: usize>`):** هنا `N` **قيمة ثابتة وقت الترجمة** وجزء من هوية النوع (`BoundedStack<u16, 2>` يختلف عن `BoundedStack<u16, 4>`)، فيُحجز المخزن `[Option<T>; N]` بحجم معروف ومضمون على المكدس دون أي توسّع في `Heap`.
+- **لماذا `core::array::from_fn(|_| None)` بدل `[None; N]`؟** لأن الصيغة `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما الإطارات الإنتاجية تملك `Vec<u8>` (ليست `Copy`). الدالة `from_fn` تُنشئ كل خانة `None` مستقلة دون اشتراط `Copy` أو `Default`.
 
 ## مثال عملي: خط أنابيب مصغّر (`protocol -> BoundedStack`) بلا `panic!`
 
@@ -159,22 +167,15 @@ fn main() {
 | `PhantomData<fn() -> S>` + `mod sealed` | أنماط `Typestate` في الدورة (مثل `VerifiedTx<State>` في `level-12-verification` و `SecureFrame<'a, S>` في `level-10-nostd`) | علامة صفرية الحجم (`0` بايت) تربط حالة النوع المختومة بالمترجم بلا تكلفة تشغيل ودون تسرّب `!Send`/`!Sync` |
 | `#[kani::proof]` / `unwind` / `any` / `assume` | `protocol.rs` و `queue.rs` | تحويل الدالة إلى معادلة منطقية تثبت خلوّها من `panic!` لكل المدخلات ضمن حدّ معيّن |
 
-### 1. قيود الأعمار على الأنواع (`'a` و `T: 'a` و `T: 'static`)
+### 1. قيود الأعمار المتقدمة على الأنواع (`T: 'a` و `T: 'static` في `CapstoneService`)
 
-- **الاستعارة صفرية النسخ (`FrameRef<'a>` و `'_`):**
-  - في `protocol.rs` نقرأ التوقيع `pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError>`.
-  - العمر `'a` في `FrameRef<'a>` يعني أنه **لا يملك** البايتات بل يستعير شريحة من `input`؛ والرمز `'_` (**عمر مُختصر `Elided Lifetime`**) يربط عمر الناتج بـ `input` فيمنع استخدام `FrameRef` بعد تحريره، بينما يحافظ كل من `Frame` و`FrameRef<'a>` على حقولهما خاصة خلف البانيين المفحوصين `Frame::new` و`FrameRef::new` لضمان `MAX_PAYLOAD_LEN` وقت البناء، ويُستخدم `Frame` المملوك (`Vec<u8>`) عند عبور حدود الطابور ومهام `Tokio`.
+- **الانتقال من `FrameRef<'a>` المستعار إلى `Frame` المملوك:** في `protocol.rs` يعيد التوقيع `pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError>` إطارًا مستعارًا خلف بانيين مفحوصين (`Frame::new` و `FrameRef::new`) لضمان `MAX_PAYLOAD_LEN` وقت البناء، ثم يُحوَّل إلى `Frame` مملوك (`Vec<u8>`) عند عبور حدود الطابور ومهام `Tokio`.
 - **الفرق بين قيد النوع `T: 'a` وقيد النوع `T: 'static`:**
   - `T: 'a` يعني: «أي مرجع محتوى داخل `T` يظل صالحًا طوال العمر `'a` على الأقل».
   - `T: 'static` يعني: «النوع `T` **لا يحتوي على أي مراجع قصيرة العمر** (كل ما بداخله مملوك مثل `Vec<u8>` و `Frame` و `Arc<...>`، أو مراجع ثابتة لعمر البرنامج)».
 - **تصحيح شائع:** `F: 'static` في `CapstoneService::spawn` **لا يعني** أن الدالة أو بياناتها «تعيش إلى الأبد» أو أنها متغير عام (`global`)؛ بل يعني أنه يجوز لمهمة `tokio::spawn` امتلاكها والبقاء حيّة بعد انتهاء إطار المكدس الذي أنشأها، ثم إسقاطها فور انتهاء المهمة. بالمثل، `Option<&(dyn std::error::Error + 'static)>` في `ServiceError::source` يضمن أن الخطأ الداخلي لا يستعير مراجع مؤقتة قد تموت قبل عرض الخطأ.
 
-### 2. المعاملات الثابتة في الأنواع (`Const Generics`) وتهيئة مصفوفة بلا `Copy`
-
-- في مثال الدرس أعلاه نكتب `BoundedStack<T, const N: usize>`، وبالمثل في `examples/level-12-verification/src/queue.rs` و `service.rs` نكتب `RingQueue<T, const N: usize>` و `CapstoneService<const N: usize>`: هنا `N` **قيمة ثابتة وقت الترجمة** وجزء من هوية النوع (`BoundedStack<u16, 2>` و `BoundedStack<u16, 4>` نوعان مختلفان لا يمكن خلطهما)، فيُحجز المخزن `[Option<T>; N]` بحجم معروف ومضمون على المكدس دون أي توسّع في `Heap`.
-- **لماذا `core::array::from_fn(|_| None)` بدل `[None; N]`؟** لأن الصيغة `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما `Frame` يملك `Vec<u8>` (ليس `Copy`). الدالة `from_fn` تُنشئ كل خانة `None` مستقلة دون اشتراط `Copy` أو `Default`.
-
-### 3. `Send + Sync` وتوقيع `CapstoneService::spawn<F, Fut>`
+### 2. `Send + Sync` وتوقيع `CapstoneService::spawn<F, Fut>`
 
 ```rust,ignore
 // [خارجي: مقتطف توقيع من examples/level-12-verification (يتطلب tokio)]
@@ -192,7 +193,7 @@ where
   1. `F: FnMut(Frame) -> Fut + Send + 'static`: دالة قابلة للاستدعاء المتكرر وتعديل حالتها الملتقطة (`FnMut`) مع كل `Frame` مملوك، وقابلة للنقل إلى مهمة الخلفية (`Send + 'static`).
   2. `Fut: Future<Output = ()> + Send`: آلة الحالة التي يعيدها `handler(frame)` يجب أن تكون `Send` كي يتمكن `Tokio` من استئنافها على أي خيط بعد نقاط `.await`.
 
-### 4. التثبيت في الذاكرة (`Pin`) واستدعاء `tokio::pin!(notified)`
+### 3. التثبيت في الذاكرة (`Pin`) واستدعاء `tokio::pin!(notified)`
 
 ```rust,ignore
 // [خارجي: مقتطف من service.rs داخل examples/level-12-verification (يتطلب tokio)]
@@ -205,7 +206,7 @@ notified.as_mut().enable();
 - **ماذا يفعل `Pin<&mut T>`؟** يفرض عقدًا على مستوى النوع يمنع نقل `T` من عنوانه في الذاكرة حتى لحظة إسقاطه (`Drop`) — وهو يثبّت القيمة في مكانها على المكدس بأمان دون كتابة `unsafe` ودون تكلفة تخصيص `Box::pin` على الكومة (`Heap`).
 - **لماذا هذه الأسطر الثلاثة بالترتيب في `service.rs`؟** الماكرو `tokio::pin!(notified)` يُخفي المتغير الأصلي ويثبّته على المكدس ويعيد ربطه بنوع `Pin<&mut Notified>`، ثم `notified.as_mut().enable()` يعيد استعارة التثبيت ويسجّل المنتظر في القائمة **قبل** تحرير الـ `Mutex`؛ بذلك إذا فرّغ العامل خانةً وأطلق `notify_one()` في اللحظة التالية، لا يضيع الإشعار أبدًا (منع سباق `Lost Wakeup`).
 
-### 5. `VerifiedTx<State>` ونمط `Sealed Typestate` ودورة الإغلاق المنظّم (`Graceful Drain`)
+### 4. `VerifiedTx<State>` ونمط `Sealed Typestate` ودورة الإغلاق المنظّم (`Graceful Drain`)
 
 - يُطبّق المشروع الختامي (`level-12-verification`) آلة حالة المعاملات `VerifiedTx<State>` بعقد `Typestate` المختوم المشروح بالكامل في [الدرس 12.4](04-proof-oriented-invariant-design.md):
   - **`PhantomData<fn() -> S>` (`0` بايت):** يُشبع خطأ المعامل غير المستخدَم `E0392` مع الحفاظ على التغاير الطردي (`Covariance`) دون ملكية لـ `S`، فلا يُفعّل قيود `dropck` ولا يُسرّب `!Send`/`!Sync` إلى مهام `Tokio` أو طوابير التخرج.
@@ -224,7 +225,7 @@ notified.as_mut().enable();
       └── Worker panic / Drop (WorkerExitGuard) ──► [WorkerExited] (إغلاق وإيقاظ فوري)
 ```
 
-### 6. تواقيع البرهان الصوري (`Kani`)
+### 5. تواقيع البرهان الصوري (`Kani`)
 
 ```rust,ignore
 // [أداة: يتطلب cargo-kani — الملف الكامل في examples/level-12-verification]

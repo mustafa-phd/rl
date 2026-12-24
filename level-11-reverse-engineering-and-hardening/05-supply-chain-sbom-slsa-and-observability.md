@@ -4,7 +4,7 @@
 
 بالتوازي مع توثيق البناء، يلزم تصدير مقاطع **`tracing`** المهيكلة عبر **`OpenTelemetry` (`OTLP`)** وفق معيار **W3C Trace Context** لتتبّع الطلبات عبر الخدمات الموزَّعة دون تسريب أسرار.
 
-**خريطة الدرس:** نبدأ بهندسة توثيق سلسلة التوريد (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) والمراقبة الموزَّعة (`tracing` + `OpenTelemetry`/`OTLP`)، ثم نبني بوابة تحقق `SLSA` بـ Typestate مع نشر سياق التتبّع، ونختم بخريطة الأدوات.
+**خريطة الدرس:** نبدأ بهندسة توثيق سلسلة التوريد (`SLSA`، `Sigstore`، `SBOM`، `cargo-auditable`) والمراقبة الموزَّعة (`tracing` + `OpenTelemetry`/`OTLP`)، ثم نفكّك تراكيب Rust لبوابة `Typestate` المختومة و Turbofish و `#[instrument]`، ثم نبني بوابة تحقق `SLSA` مع نشر سياق التتبّع، ونختم بخريطة الأدوات.
 
 ## 1. هندسة توثيق سلسلة التوريد (`SLSA`, `Sigstore`, `SBOM`, `cargo-auditable`)
 
@@ -78,6 +78,25 @@
 | **`BatchSpanProcessor`** | داخل عملية Rust في خيط/مهمة خلفية خارج المسار الساخن | يجمع المقاطع في طابور محدود (**Bounded Queue**) ويرسلها بدفعات `OTLP` (gRPC/HTTP)؛ وعند الاختناق **يُسقط المقاطع الزائدة** بدل حجب الخيط الحرج أو التسبب بـ OOM |
 
 - **حجب الأسرار وبيانات PII:** لا تعتمد على التنظيف اللاحق؛ احجب الحقول الحساسة من المنبع عبر `#[instrument(skip(secret))]` (أو `skip_all` مع التصريح الصريح بالحقول الآمنة فقط في `fields(...)`)، وطبّق حجب `Debug` على الأنواع السرية (`WipedSliceGuard` في درس 11.2، أو `SecretBuf`/`SecretMaterial` في مختبر `exercises/ex-11-hardening` و`examples/level-11-security`).
+
+---
+
+## 3. التأسيس اللغوي: بوابة `Typestate` المختومة، Turbofish، وماكرو `#[instrument]`
+
+قبل قراءة كود بوابة `SLSA` وربط `OpenTelemetry`، تعرّف على التراكيب الثلاثة التي تحكم الأمان وقت الترجمة وحجب الأسرار:
+
+### لماذا `PhantomData<fn() -> S>` و`mod sealed` داخل وحدة خاصة؟
+- **`struct ReleaseBundle<S: BundleState> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
+- **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `ReleaseBundle<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
+- **حدود الوحدة الخاصة و`mod sealed` و `E0423`:** وضع حقول `ReleaseBundle` الخاصة داخل `mod release_gate` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct SignedBundle(())`) يمنع أي شيفرة خارجية من اصطناع `SignedBundle(())` (**`E0423`**) أو بناء `ReleaseBundle<SignedBundle>` مباشرةً، كما تمنع `BundleState: sealed::Sealed` حقن حالات مزوّرة.
+
+### صياغة الـ Turbofish: `ReleaseBundle::<DraftBundle>::new(...)`
+- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = DraftBundle` صراحةً عند استدعاء الباني `ReleaseBundle::<DraftBundle>::new(...)`.
+
+### ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
+- **`#[instrument(...)]`:** ماكرو إجرائي من حزمة `tracing` يولّد تلقائيًا مقطع (`Span`) يدخل عند بداية الدالة ويخرج عند نهايتها، ويسجّل معاملات الدالة افتراضيًا كحقول مهيكلة تُصدَّر إلى `OTLP`.
+- **`skip(secret)`:** يستثني المعامِل `secret` من التسجيل تمامًا (ومثله `skip_all` لاستثناء كل المعاملات والسماح فقط بما تصرّح به).
+- **`%` مقابل `?` في `fields(...)`:** الرمز **`%`** (`artifact = %name`) ينسّق القيمة عبر **`std::fmt::Display`** (نص نظيف بلا علامات اقتباس إضافية)، بينما الرمز **`?`** (`err = ?e`) ينسّقها عبر **`std::fmt::Debug`** (تمثيل تنقيح مهيكل مناسب للهياكل والأخطاء).
 
 ---
 
@@ -186,22 +205,7 @@ fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SL
 - **حزمة عملية:** جرّب التحقق من توقيع Ed25519 (DSSE/PAE) أمام `TrustedRootPolicy` و`SignedSlsaProvenance` وبوابة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و`deploy_verified`) في [`policy.rs`](../examples/level-11-security/src/policy.rs) ومحلّل `traceparent` (`parse_traceparent` و`child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) ومحلّل W3C `traceparent` مع `child_traceparent` في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
----
-
-## 3. تفكيك صياغة Rust من المبادئ الأولى
-
-### لماذا `PhantomData<fn() -> S>` و`mod sealed` داخل وحدة خاصة؟
-- **`struct ReleaseBundle<S: BundleStage> { ..., _s: PhantomData<fn() -> S> }`:** في Rust يرفض المترجم تعريف معامِل نوع عام `S` لا يظهر في أي حقل داخل البنية (لأن المترجم يحتاج تحديد التباين **Variance** وفحص الإسقاط **Drop Check**).
-- **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** علامة قياسية **صفرية الحجم (`size_of::<PhantomData<fn() -> S>>() == 0`)** تفصل `S` عن الملكية و**Drop Check** فلا تسرّب `!Send`/`!Sync` إلى `ReleaseBundle<S>`، وتحافظ على التباين الطردي (Covariant) بصفر بايت وبلا كلفة تشغيل.
-- **حدود الوحدة الخاصة و`mod sealed` و `E0423`:** وضع حقول `ReleaseBundle` الخاصة داخل `mod release_gate` وإغلاق علامات الحالة بحقل خاص صفري الحجم (`pub struct Attested(())`) يمنع أي شيفرة خارجية من اصطناع `Attested(())` (**`E0423`**) أو بناء `ReleaseBundle<Attested>` مباشرةً، كما تمنع `BundleStage: sealed::Sealed` حقن حالات مزوّرة.
-
-### صياغة الـ Turbofish: `ReleaseBundle::<PendingCheck>::new(...)`
-- في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = PendingCheck` صراحةً عند استدعاء الباني `ReleaseBundle::<PendingCheck>::new(...)`.
-
-### ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
-- **`#[instrument(...)]`:** ماكرو إجرائي من حزمة `tracing` يولّد تلقائيًا مقطع (`Span`) يدخل عند بداية الدالة ويخرج عند نهايتها، ويسجّل معاملات الدالة افتراضيًا كحقول مهيكلة تُصدَّر إلى `OTLP`.
-- **`skip(secret)`:** يستثني المعامِل `secret` من التسجيل تمامًا (ومثله `skip_all` لاستثناء كل المعاملات والسماح فقط بما تصرّح به).
-- **`%` مقابل `?` في `fields(...)`:** الرمز **`%`** (`artifact = %name`) ينسّق القيمة عبر **`std::fmt::Display`** (نص نظيف بلا علامات اقتباس إضافية)، بينما الرمز **`?`** (`err = ?e`) ينسّقها عبر **`std::fmt::Debug`** (تمثيل تنقيح مهيكل مناسب للهياكل والأخطاء).
+بعد ربط النشر بـ `OpenTelemetry`، انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة قبل وصول أي ثنائي غير موثّق إلى مرحلة النشر:
 
 ### خطأ قريب (Near-Miss)
 
