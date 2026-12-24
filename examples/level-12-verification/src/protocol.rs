@@ -70,11 +70,33 @@ pub enum ProtocolError {
 }
 
 /// إطار مملوك (`Owned`) جاهز للتمرير عبر الطابور الحلقي وخدمة Tokio.
+///
+/// حقوله خاصة بحيث لا يمكن إنشاؤه أو تعديله خارج الوحدة دون المرور عبر [`Frame::new`]
+/// الذي يفرض الثابت `payload.len() <= MAX_PAYLOAD_LEN`:
+///
+/// ```compile_fail,E0451
+/// use level_12_verification::protocol::{Frame, FrameKind, MAX_PAYLOAD_LEN};
+///
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع تجاوز حد MAX_PAYLOAD_LEN عند الإنشاء المباشر
+/// let _forged = Frame {
+///     kind: FrameKind::Telemetry,
+///     seq: 1,
+///     payload: vec![0u8; MAX_PAYLOAD_LEN + 1],
+/// };
+/// ```
+///
+/// ```compile_fail,E0616
+/// use level_12_verification::protocol::{Frame, FrameKind, MAX_PAYLOAD_LEN};
+///
+/// let mut frame = Frame::new(FrameKind::Telemetry, 1, vec![]).unwrap();
+/// // ❌ خطأ ترجمة E0616: لا يمكن تعديل الحمولة مباشرةً وكسر ثابت الطول الأقصى
+/// frame.payload.resize(MAX_PAYLOAD_LEN + 1, 0);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
-    pub kind: FrameKind,
-    pub seq: u32,
-    pub payload: Vec<u8>,
+    kind: FrameKind,
+    seq: u32,
+    payload: Vec<u8>,
 }
 
 impl Frame {
@@ -89,6 +111,26 @@ impl Frame {
         Ok(Self { kind, seq, payload })
     }
 
+    /// نوع الإطار.
+    pub const fn kind(&self) -> FrameKind {
+        self.kind
+    }
+
+    /// رقم تسلسل الإطار.
+    pub const fn seq(&self) -> u32 {
+        self.seq
+    }
+
+    /// استعارة شريحة الحمولة للقراءة فقط (مضمونة الطول `<= MAX_PAYLOAD_LEN`).
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// استهلاك الإطار واسترداد متجه الحمولة المملوك.
+    pub fn into_payload(self) -> Vec<u8> {
+        self.payload
+    }
+
     /// استعارة عرض صفري النسخ (`Zero-Copy`) لهذا الإطار.
     pub fn as_ref(&self) -> FrameRef<'_> {
         FrameRef {
@@ -98,21 +140,70 @@ impl Frame {
         }
     }
 
-    /// ترميز الإطار إلى `Vec<u8>` بترتيب Big-Endian.
-    pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
+    /// ترميز الإطار إلى `Vec<u8>` بترتيب Big-Endian دون إمكانية الفشل
+    /// لأن ثابت `payload.len() <= MAX_PAYLOAD_LEN` مضمون منذ لحظة البناء.
+    pub fn encode(&self) -> Vec<u8> {
         encode_frame(self.as_ref())
     }
 }
 
 /// عرض صفري النسخ (`Zero-Copy`) لإطار مفكوك من شريحة بايتات واردة.
+///
+/// حقوله خاصة لضمان عدم بناء `FrameRef` بحمولة تتجاوز `MAX_PAYLOAD_LEN`:
+///
+/// ```compile_fail,E0451
+/// use level_12_verification::protocol::{FrameKind, FrameRef, MAX_PAYLOAD_LEN};
+///
+/// let oversized = vec![0u8; MAX_PAYLOAD_LEN + 1];
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع إنشاء FrameRef غير متحقق من طوله
+/// let _forged = FrameRef {
+///     kind: FrameKind::Command,
+///     seq: 7,
+///     payload: &oversized,
+/// };
+/// ```
+///
+/// ```compile_fail,E0616
+/// use level_12_verification::protocol::{FrameKind, FrameRef};
+///
+/// let mut frame = FrameRef::new(FrameKind::Heartbeat, 1, &[]).unwrap();
+/// // ❌ خطأ ترجمة E0616: لا يمكن تعديل حقول FrameRef مباشرةً من خارج الوحدة
+/// frame.seq = 2;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameRef<'a> {
-    pub kind: FrameKind,
-    pub seq: u32,
-    pub payload: &'a [u8],
+    kind: FrameKind,
+    seq: u32,
+    payload: &'a [u8],
 }
 
 impl<'a> FrameRef<'a> {
+    /// إنشاء عرض إطار صفري النسخ مع التحقق من حد طول الحمولة `<= MAX_PAYLOAD_LEN`.
+    pub const fn new(kind: FrameKind, seq: u32, payload: &'a [u8]) -> Result<Self, ProtocolError> {
+        if payload.len() > MAX_PAYLOAD_LEN {
+            return Err(ProtocolError::PayloadTooLarge {
+                declared: payload.len(),
+                max: MAX_PAYLOAD_LEN,
+            });
+        }
+        Ok(Self { kind, seq, payload })
+    }
+
+    /// نوع الإطار.
+    pub const fn kind(&self) -> FrameKind {
+        self.kind
+    }
+
+    /// رقم تسلسل الإطار.
+    pub const fn seq(&self) -> u32 {
+        self.seq
+    }
+
+    /// شريحة الحمولة المستعارة للقراءة فقط (مضمونة الطول `<= MAX_PAYLOAD_LEN`).
+    pub const fn payload(&self) -> &'a [u8] {
+        self.payload
+    }
+
     /// تحويل العرض الصفري النسخ إلى `Frame` مملوك.
     pub fn to_owned_frame(self) -> Frame {
         Frame {
@@ -136,32 +227,10 @@ pub fn fletcher16(header_prefix: &[u8; 10], payload: &[u8]) -> u16 {
     (sum2 << 8) | sum1
 }
 
-/// ترميز إطار داخل مخزن مؤقت مستعار (`Zero-Alloc`) وإعادة عدد البايتات المكتوبة.
-pub fn encode_into(frame: FrameRef<'_>, dst: &mut [u8]) -> Result<usize, ProtocolError> {
-    let payload_len = frame.payload.len();
-    if payload_len > MAX_PAYLOAD_LEN {
-        return Err(ProtocolError::PayloadTooLarge {
-            declared: payload_len,
-            max: MAX_PAYLOAD_LEN,
-        });
-    }
-
-    let total_len = HEADER_LEN
-        .checked_add(payload_len)
-        .ok_or(ProtocolError::PayloadTooLarge {
-            declared: payload_len,
-            max: MAX_PAYLOAD_LEN,
-        })?;
-
-    if dst.len() < total_len {
-        return Err(ProtocolError::BufferTooSmall {
-            required: total_len,
-            available: dst.len(),
-        });
-    }
-
+/// بناء مقدمة الترويسة (`[0..10]`) ومجموع التحقق `Fletcher-16` لإطار متحقق من ثوابته.
+fn build_header(frame: FrameRef<'_>) -> ([u8; 10], [u8; 2]) {
     let seq_bytes = frame.seq.to_be_bytes();
-    let len_bytes = (payload_len as u16).to_be_bytes();
+    let len_bytes = (frame.payload.len() as u16).to_be_bytes();
     let header_prefix: [u8; 10] = [
         MAGIC[0],
         MAGIC[1],
@@ -175,6 +244,25 @@ pub fn encode_into(frame: FrameRef<'_>, dst: &mut [u8]) -> Result<usize, Protoco
         len_bytes[1],
     ];
     let checksum = fletcher16(&header_prefix, frame.payload).to_be_bytes();
+    (header_prefix, checksum)
+}
+
+/// ترميز إطار داخل مخزن مؤقت مستعار (`Zero-Alloc`) وإعادة عدد البايتات المكتوبة.
+///
+/// بما أن `FrameRef` يضمن `payload.len() <= MAX_PAYLOAD_LEN` منذ لحظة الإنشاء،
+/// لا يفشل هذا المسار إلا عند صغر المخزن المؤقت (`ProtocolError::BufferTooSmall`).
+pub fn encode_into(frame: FrameRef<'_>, dst: &mut [u8]) -> Result<usize, ProtocolError> {
+    let payload_len = frame.payload.len();
+    let total_len = HEADER_LEN + payload_len;
+
+    if dst.len() < total_len {
+        return Err(ProtocolError::BufferTooSmall {
+            required: total_len,
+            available: dst.len(),
+        });
+    }
+
+    let (header_prefix, checksum) = build_header(frame);
 
     if let Some((hdr_slot, rest)) = dst.split_at_mut_checked(HEADER_LEN) {
         if let Some((prefix_slot, csum_slot)) = hdr_slot.split_at_mut_checked(10) {
@@ -198,19 +286,14 @@ pub fn encode_into(frame: FrameRef<'_>, dst: &mut [u8]) -> Result<usize, Protoco
     })
 }
 
-/// ترميز إطار إلى `Vec<u8>` جديد.
-pub fn encode_frame(frame: FrameRef<'_>) -> Result<Vec<u8>, ProtocolError> {
-    let payload_len = frame.payload.len();
-    if payload_len > MAX_PAYLOAD_LEN {
-        return Err(ProtocolError::PayloadTooLarge {
-            declared: payload_len,
-            max: MAX_PAYLOAD_LEN,
-        });
-    }
-    let mut buf = vec![0u8; HEADER_LEN + payload_len];
-    let written = encode_into(frame, &mut buf)?;
-    buf.truncate(written);
-    Ok(buf)
+/// ترميز إطار إلى `Vec<u8>` جديد دون إمكانية الفشل بفضل ثوابت [`FrameRef`].
+pub fn encode_frame(frame: FrameRef<'_>) -> Vec<u8> {
+    let (header_prefix, checksum) = build_header(frame);
+    let mut buf = Vec::with_capacity(HEADER_LEN + frame.payload.len());
+    buf.extend_from_slice(&header_prefix);
+    buf.extend_from_slice(&checksum);
+    buf.extend_from_slice(frame.payload);
+    buf
 }
 
 /// فك ترميز إطار واحد من مقدمة تدفق بايتات غير موثوق، وإعادة `(FrameRef, consumed_bytes)`.
@@ -309,12 +392,42 @@ mod tests {
                 _ => vec![0xAB; MAX_PAYLOAD_LEN],
             };
             let frame = Frame::new(kind, (idx as u32) + 42, payload).expect("valid frame");
-            let wire = frame.encode().expect("encode succeeds");
-            assert_eq!(wire.len(), HEADER_LEN + frame.payload.len());
+            let wire = frame.encode();
+            assert_eq!(wire.len(), HEADER_LEN + frame.payload().len());
 
             let decoded = decode_exact(&wire).expect("decode_exact succeeds");
             assert_eq!(decoded, frame.as_ref());
+            assert_eq!(decoded.kind(), frame.kind());
+            assert_eq!(decoded.seq(), frame.seq());
+            assert_eq!(decoded.payload(), frame.payload());
         }
+    }
+
+    #[test]
+    fn frame_and_frame_ref_accessors_and_validated_constructors() {
+        let payload = b"telemetry-42";
+        let frame_ref = FrameRef::new(FrameKind::Telemetry, 99, payload).expect("valid FrameRef");
+        assert_eq!(frame_ref.kind(), FrameKind::Telemetry);
+        assert_eq!(frame_ref.seq(), 99);
+        assert_eq!(frame_ref.payload(), payload);
+
+        let owned = frame_ref.to_owned_frame();
+        assert_eq!(owned.kind(), FrameKind::Telemetry);
+        assert_eq!(owned.seq(), 99);
+        assert_eq!(owned.payload(), payload);
+        assert_eq!(owned.into_payload(), payload.to_vec());
+
+        let max_payload = vec![0xCC; MAX_PAYLOAD_LEN];
+        assert!(FrameRef::new(FrameKind::Command, 1, &max_payload).is_ok());
+
+        let oversized = vec![0xDD; MAX_PAYLOAD_LEN + 1];
+        assert_eq!(
+            FrameRef::new(FrameKind::Command, 2, &oversized),
+            Err(ProtocolError::PayloadTooLarge {
+                declared: MAX_PAYLOAD_LEN + 1,
+                max: MAX_PAYLOAD_LEN,
+            })
+        );
     }
 
     #[test]
@@ -332,8 +445,7 @@ mod tests {
 
         let valid = Frame::new(FrameKind::Telemetry, 7, b"ok".to_vec())
             .expect("valid")
-            .encode()
-            .expect("encode");
+            .encode();
 
         let mut bad_magic = valid.clone();
         bad_magic[0] = b'X';
@@ -400,8 +512,8 @@ mod tests {
         let f1 = Frame::new(FrameKind::Heartbeat, 1, vec![]).expect("f1");
         let f2 = Frame::new(FrameKind::Command, 2, b"drain".to_vec()).expect("f2");
 
-        let mut stream = f1.encode().expect("enc1");
-        stream.extend_from_slice(&f2.encode().expect("enc2"));
+        let mut stream = f1.encode();
+        stream.extend_from_slice(&f2.encode());
 
         let (d1, c1) = decode_frame(&stream).expect("d1");
         assert_eq!(d1, f1.as_ref());
@@ -443,7 +555,7 @@ mod tests {
             payload in prop::collection::vec(any::<u8>(), 0..=256),
         ) {
             let frame = Frame::new(kind, seq, payload).expect("within MAX_PAYLOAD_LEN");
-            let wire = frame.encode().expect("encode succeeds");
+            let wire = frame.encode();
             let decoded = decode_exact(&wire).expect("decode_exact succeeds");
             prop_assert_eq!(decoded, frame.as_ref());
         }
@@ -451,10 +563,10 @@ mod tests {
         #[test]
         fn prop_protocol_malformed_bytes_never_panic(raw in prop::collection::vec(any::<u8>(), 0..=512)) {
             if let Ok((frame, consumed)) = decode_frame(&raw) {
-                prop_assert_eq!(consumed, HEADER_LEN + frame.payload.len());
+                prop_assert_eq!(consumed, HEADER_LEN + frame.payload().len());
                 prop_assert!(consumed <= raw.len());
-                prop_assert!(frame.payload.len() <= MAX_PAYLOAD_LEN);
-                let reencoded = encode_frame(frame).expect("valid decoded frame always re-encodes");
+                prop_assert!(frame.payload().len() <= MAX_PAYLOAD_LEN);
+                let reencoded = encode_frame(frame);
                 prop_assert_eq!(reencoded.as_slice(), &raw[..consumed]);
             }
             let _ = decode_exact(&raw);
@@ -512,9 +624,9 @@ mod verification {
         let slice = &buf[..len];
         match decode_frame(slice) {
             Ok((frame, consumed)) => {
-                assert_eq!(consumed, HEADER_LEN + frame.payload.len());
+                assert_eq!(consumed, HEADER_LEN + frame.payload().len());
                 assert!(consumed <= len);
-                assert!(frame.payload.len() <= MAX_PAYLOAD_LEN);
+                assert!(frame.payload().len() <= MAX_PAYLOAD_LEN);
                 kani::cover!(true, "valid frame branch is reachable");
             }
             Err(_) => {
@@ -529,19 +641,20 @@ mod verification {
     #[kani::unwind(22)]
     fn prove_protocol_roundtrip_bounded() {
         let input: BoundedFrameInput = kani::any();
-        let frame = FrameRef {
-            kind: input.kind,
-            seq: input.seq,
-            payload: &input.payload_buf[..input.payload_len],
-        };
+        let frame = FrameRef::new(
+            input.kind,
+            input.seq,
+            &input.payload_buf[..input.payload_len],
+        )
+        .unwrap();
 
         let mut wire = [0u8; HEADER_LEN + 8];
         let written = encode_into(frame, &mut wire).unwrap();
         assert_eq!(written, HEADER_LEN + input.payload_len);
 
         let decoded = decode_exact(&wire[..written]).unwrap();
-        assert_eq!(decoded.kind, frame.kind);
-        assert_eq!(decoded.seq, frame.seq);
-        assert_eq!(decoded.payload, frame.payload);
+        assert_eq!(decoded.kind(), frame.kind());
+        assert_eq!(decoded.seq(), frame.seq());
+        assert_eq!(decoded.payload(), frame.payload());
     }
 }

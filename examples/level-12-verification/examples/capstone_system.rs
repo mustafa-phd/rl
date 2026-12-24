@@ -23,9 +23,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let service = CapstoneService::<4>::spawn(config, |frame| async move {
         println!(
             "[worker] processed kind={:?} seq={} payload_len={}",
-            frame.kind,
-            frame.seq,
-            frame.payload.len()
+            frame.kind(),
+            frame.seq(),
+            frame.payload().len()
         );
     });
     let handle = service.handle();
@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
 
     for frame in &frames {
-        let wire = frame.encode()?;
+        let wire = frame.encode();
         handle.submit_raw(&wire).await?;
     }
 

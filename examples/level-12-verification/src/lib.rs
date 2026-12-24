@@ -83,7 +83,14 @@ pub fn decode_u32(bytes: [u8; 4]) -> u32 {
 
 /// تطبيع المسافات (دالة Idempotent: تطبيقها مرتين يعطي نفس نتيجة تطبيقها مرة واحدة).
 pub fn normalize_spaces(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(s.len());
+    for (idx, word) in s.split_whitespace().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 /// ترميز طول التكرار (Run-Length Encoding) لكتل حتى 255 عنصرًا متتاليًا.
@@ -106,11 +113,13 @@ pub fn rle_encode(input: &[u8]) -> Vec<(u8, u8)> {
 
 /// فك ترميز طول التكرار (Run-Length Decoding).
 pub fn rle_decode(encoded: &[(u8, u8)]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let total_len = encoded
+        .iter()
+        .try_fold(0usize, |acc, &(_, cnt)| acc.checked_add(usize::from(cnt)))
+        .expect("rle_decode output length overflowed usize");
+    let mut out = Vec::with_capacity(total_len);
     for &(val, cnt) in encoded {
-        for _ in 0..cnt {
-            out.push(val);
-        }
+        out.extend(core::iter::repeat_n(val, usize::from(cnt)));
     }
     out
 }
@@ -363,6 +372,17 @@ mod tests {
         assert_eq!(committed.id(), 7);
         assert_eq!(committed.amount(), 500);
         assert_eq!(committed.receipt(), (7, 500));
+    }
+
+    #[test]
+    fn rle_decode_handles_empty_and_zero_count_runs_with_exact_capacity() {
+        let empty = rle_decode(&[]);
+        assert!(empty.is_empty());
+        assert_eq!(empty.capacity(), 0);
+
+        let decoded = rle_decode(&[(0xAA, 0), (0xBB, 3), (0xCC, 0), (0xDD, 2)]);
+        assert_eq!(decoded, vec![0xBB, 0xBB, 0xBB, 0xDD, 0xDD]);
+        assert_eq!(decoded.capacity(), 5);
     }
 
     #[test]
