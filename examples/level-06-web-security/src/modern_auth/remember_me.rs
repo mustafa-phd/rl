@@ -36,6 +36,9 @@ pub enum RememberMeError {
     /// تطابق `selector` مع فشل `validator`: يُشتبه في سرقة الكوكي وتم إبطال كل جلسات المستخدم.
     #[error("remember-me token theft detected for user {user_id}; all sessions revoked")]
     TheftDetected { user_id: u64 },
+    /// مهلة الصلاحية (`ttl_secs`) صفرية غير صالحة (فشل مغلق).
+    #[error("remember-me TTL must be greater than zero")]
+    InvalidTtl,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     #[error("OS CSPRNG unavailable while initializing remember-me store")]
     RngUnavailable,
@@ -143,6 +146,9 @@ impl RememberMeStore {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<SecretString, RememberMeError> {
+        if ttl_secs == 0 {
+            return Err(RememberMeError::InvalidTtl);
+        }
         if !Self::is_valid_cookie_component(selector) || !Self::is_valid_cookie_component(validator)
         {
             return Err(RememberMeError::MalformedCookie);

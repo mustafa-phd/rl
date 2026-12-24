@@ -625,6 +625,9 @@ where
 
     /// يدرج أو يحدّث سجلًا مؤقتًا ينتهي عند `expires_at_unix` بعد تقليم المنتهي عند `now_unix`.
     ///
+    /// إذا كان السجل منتهيًا بالفعل (`expires_at_unix <= now_unix`) يُزال أي سجل قائم للمفتاح نفسه
+    /// ويُعاد `Ok(0)` فورًا دون إضافة إلى المخزن أو كومة الانتهاء ودون إخلاء أي سجل حيّ.
+    ///
     /// يعيد رقم الجيل (`generation`) الجديد عند النجاح، أو `Err(CapacityExceeded)` عند امتلاء
     /// السعة تحت سياسة [`OverflowPolicy::RejectOnFull`].
     pub fn insert(
@@ -635,6 +638,10 @@ where
         now_unix: u64,
     ) -> Result<u64, CapacityExceeded> {
         self.prune_expired(now_unix);
+        if expires_at_unix <= now_unix {
+            self.remove(&key);
+            return Ok(0);
+        }
         self.insert_without_prune(key, value, Some(expires_at_unix))
     }
 
@@ -1185,5 +1192,52 @@ mod tests {
         assert_eq!(store.get("b"), Some(&2));
         assert_eq!(store.get("c"), Some(&3));
         assert_eq!(store.earliest_live_expiry(), Some(1_200));
+    }
+
+    #[test]
+    fn expired_insert_does_not_evict_live_entries_or_consume_slots() {
+        // 1) EvictSoonest: already-expired insert on a full store must not evict live records.
+        let mut evict_store = BoundedTtlStore::new(2, OverflowPolicy::EvictSoonest);
+        evict_store
+            .insert("a".to_string(), 1, 1_100, 1_000)
+            .unwrap();
+        evict_store
+            .insert("b".to_string(), 2, 1_200, 1_000)
+            .unwrap();
+        let queue_before = evict_store.expiry_queue_len();
+
+        assert_eq!(
+            evict_store.insert("expired".to_string(), 99, 1_000, 1_000),
+            Ok(0)
+        );
+        assert_eq!(
+            evict_store.insert("past".to_string(), 99, 900, 1_000),
+            Ok(0)
+        );
+        assert_eq!(evict_store.len(), 2);
+        assert_eq!(evict_store.expiry_queue_len(), queue_before);
+        assert_eq!(evict_store.get("a"), Some(&1));
+        assert_eq!(evict_store.get("b"), Some(&2));
+        assert_eq!(evict_store.get("expired"), None);
+
+        // Overwriting an existing live key with an already-expired insert removes the stale key.
+        assert_eq!(evict_store.insert("a".to_string(), 10, 1_000, 1_000), Ok(0));
+        assert_eq!(evict_store.len(), 1);
+        assert_eq!(evict_store.get("a"), None);
+        assert_eq!(evict_store.get("b"), Some(&2));
+        assert_eq!(evict_store.earliest_live_expiry(), Some(1_200));
+
+        // 2) RejectOnFull: already-expired insert does not consume slots or fail with CapacityExceeded.
+        let mut reject_store = BoundedTtlStore::new(1, OverflowPolicy::RejectOnFull);
+        reject_store
+            .insert("live".to_string(), 1, 2_000, 1_000)
+            .unwrap();
+        assert_eq!(
+            reject_store.insert("zero-ttl".to_string(), 2, 1_000, 1_000),
+            Ok(0)
+        );
+        assert_eq!(reject_store.len(), 1);
+        assert_eq!(reject_store.get("live"), Some(&1));
+        assert_eq!(reject_store.get("zero-ttl"), None);
     }
 }

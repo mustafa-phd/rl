@@ -38,6 +38,9 @@ pub enum OAuthMixUpError {
     /// عدم تطابق معرّف المصدِر `iss` مع المصدِر المتوقَّع (`OAuth Mix-Up Attack`).
     #[error("OAuth issuer mismatch (expected '{expected}', received '{received}')")]
     IssuerMismatch { expected: String, received: String },
+    /// مهلة الصلاحية (`ttl_secs`) صفرية غير صالحة (فشل مغلق).
+    #[error("OAuth state TTL must be greater than zero")]
+    InvalidTtl,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     #[error("OS CSPRNG unavailable while initializing OAuth mix-up guard")]
     RngUnavailable,
@@ -133,6 +136,9 @@ impl OAuthMixUpGuard {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), OAuthMixUpError> {
+        if ttl_secs == 0 {
+            return Err(OAuthMixUpError::InvalidTtl);
+        }
         let session_id = SecretString::new(session_id);
         let expected_issuer = expected_issuer.into();
         if state.trim().is_empty()

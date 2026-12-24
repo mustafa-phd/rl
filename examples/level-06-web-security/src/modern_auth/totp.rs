@@ -1,7 +1,13 @@
 //! حارس منع إعادة استخدام رموز `TOTP` (`RFC 6238`) داخل نفس نافذة الـ 30 ثانية أو أي خطوة أقدم.
 
-use std::collections::HashMap;
+use std::fmt;
 use thiserror::Error;
+use ttl_store::keyed::{KeyedTtlStore, TotpReplayDomain};
+use ttl_store::{OverflowPolicy, TtlEntry};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
+
+/// السقف الافتراضي لعدد سجلات منع إعادة تشغيل `TOTP` النشطة في الذاكرة.
+pub const DEFAULT_MAX_TOTP_REPLAY_ENTRIES: usize = 10_000;
 
 /// أخطاء التحقق من خطوات `TOTP` ومنع إعادة التشغيل.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -23,19 +29,42 @@ pub enum TotpError {
         last_accepted_step: u64,
         received_step: u64,
     },
+    /// امتلاء سعة مخزن منع إعادة تشغيل `TOTP` (فشل مغلق).
+    #[error("TOTP replay guard capacity exceeded")]
+    CapacityExceeded,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    #[error("OS CSPRNG unavailable while initializing TOTP replay guard")]
+    RngUnavailable,
 }
 
-/// حارس يمنع إعادة استخدام رمز `TOTP` (`RFC 6238`) داخل نفس خطوة الـ 30 ثانية أو أي خطوة أقدم،
-/// ويحصر الخطوة الزمنية ضمن نافذة انحراف محدودة (`current_step ± max_skew`) لمنع قفل الحساب بقيم مستقبلية.
-#[derive(Debug, Default)]
+/// حارس محدود السعة وواعٍ بانتهاء النافذة يمنع إعادة استخدام رمز `TOTP` (`RFC 6238`)
+/// داخل نفس خطوة الـ 30 ثانية أو أي خطوة أقدم، ويحصر الخطوة الزمنية ضمن نافذة انحراف محدودة
+/// (`current_step ± max_skew`) لمنع قفل الحساب بقيم مستقبلية.
+#[derive(ZeroizeOnDrop)]
 pub struct TotpReplayGuard {
-    last_accepted_step: HashMap<u64, u64>,
+    last_accepted_step: KeyedTtlStore<TotpReplayDomain, Zeroizing<u64>>,
+}
+
+impl fmt::Debug for TotpReplayGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpReplayGuard")
+            .field("last_accepted_step", &self.last_accepted_step)
+            .finish()
+    }
 }
 
 impl TotpReplayGuard {
-    /// ينشئ حارسًا جديدًا فارغًا.
-    pub fn new() -> Self {
-        Self::default()
+    /// ينشئ حارسًا جديدًا فارغًا بالسعة الافتراضية (`DEFAULT_MAX_TOTP_REPLAY_ENTRIES`) دون `panic!`.
+    pub fn try_new() -> Result<Self, TotpError> {
+        Self::try_with_capacity(DEFAULT_MAX_TOTP_REPLAY_ENTRIES)
+    }
+
+    /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, TotpError> {
+        Ok(Self {
+            last_accepted_step: KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+                .map_err(|_| TotpError::RngUnavailable)?,
+        })
     }
 
     /// يقبل الخطوة الزمنية فقط إذا كانت ضمن `[current_step - max_skew, current_step + max_skew]`
@@ -56,20 +85,57 @@ impl TotpReplayGuard {
                 received_step: time_step,
             });
         }
-        if let Some(&prev) = self.last_accepted_step.get(&user_id)
-            && time_step <= prev
+
+        let user_key = user_id.to_be_bytes();
+        let expires_at = time_step
+            .checked_add(max_skew)
+            .and_then(|s| s.checked_add(1));
+
+        match self
+            .last_accepted_step
+            .entry_live(&user_key[..], current_step)
         {
-            return Err(TotpError::ReplayDetected {
-                last_accepted_step: prev,
-                received_step: time_step,
-            });
+            TtlEntry::Occupied(mut occ) => {
+                let prev = **occ.get();
+                if time_step <= prev {
+                    return Err(TotpError::ReplayDetected {
+                        last_accepted_step: prev,
+                        received_step: time_step,
+                    });
+                }
+                *occ.get_mut() = Zeroizing::new(time_step);
+                occ.update_expiry(expires_at);
+                Ok(())
+            }
+            TtlEntry::Vacant(vac) => {
+                let res = match expires_at {
+                    Some(exp) => vac.insert(Zeroizing::new(time_step), exp),
+                    None => vac.insert_permanent(Zeroizing::new(time_step)),
+                };
+                res.map_err(|_| TotpError::CapacityExceeded)?;
+                Ok(())
+            }
         }
-        self.last_accepted_step.insert(user_id, time_step);
-        Ok(())
     }
 
     /// يعيد آخر خطوة زمنية مقبولة للمستخدم إن وجدت.
     pub fn last_accepted_step(&self, user_id: u64) -> Option<u64> {
-        self.last_accepted_step.get(&user_id).copied()
+        let user_key = user_id.to_be_bytes();
+        self.last_accepted_step.get(&user_key[..]).map(|v| **v)
+    }
+
+    /// يقلّم سجلات منع إعادة التشغيل المنتهية نافذتها عند الخطوة `current_step` ويعيد عدد السجلات المُزالة.
+    pub fn prune_expired(&mut self, current_step: u64) -> usize {
+        self.last_accepted_step.prune_expired(current_step)
+    }
+
+    /// يعيد عدد سجلات المستخدمين المتتبَّعة حاليًا في الحارس.
+    pub fn len(&self) -> usize {
+        self.last_accepted_step.len()
+    }
+
+    /// يعيد `true` إذا لم توجد أي سجلات متتبَّعة حاليًا.
+    pub fn is_empty(&self) -> bool {
+        self.last_accepted_step.is_empty()
     }
 }

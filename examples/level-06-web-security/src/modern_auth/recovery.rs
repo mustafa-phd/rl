@@ -40,6 +40,9 @@ pub enum RecoveryError {
     /// امتلاء سعة أحد مخازن خدمة الاسترداد (فشل مغلق).
     #[error("recovery store capacity exceeded")]
     CapacityExceeded,
+    /// مهلة الصلاحية (`ttl_secs`) صفرية غير صالحة (فشل مغلق).
+    #[error("recovery token TTL must be greater than zero")]
+    InvalidTtl,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     #[error("OS CSPRNG unavailable while initializing recovery service")]
     RngUnavailable,
@@ -207,6 +210,9 @@ impl RecoveryService {
         S: TokenScope,
         D: KeyDomain,
     {
+        if ttl_secs == 0 {
+            return Err(RecoveryError::InvalidTtl);
+        }
         let trimmed = id.trim();
         if trimmed.is_empty() {
             return Err(RecoveryError::EmptyTokenOrParameter);

@@ -3,13 +3,24 @@
 use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::Serialize;
 use token_primitives::{
-    AlgorithmPolicy, Hs256Key, JwtClaims, JwtError, JwtHeaderPolicy, JwtHeaderRef,
-    JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy, PrimitiveError, SecretString,
-    SplitJwtParts, base64url_decode_fixed,
+    AlgorithmPolicy, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Hs256Key,
+    JwtClaims, JwtError, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy,
+    JwtValidationPolicy, PrimitiveError, SecretString, SplitJwtParts, base64url_decode_fixed,
+    base64url_encoded_len,
 };
 
 use super::AuthError;
 use super::revocation::{RevocationStore, enforce_jti_revocation};
+
+/// السقف الأقصى الافتراضي لطول توقيع `JWT EdDSA` (`Ed25519`) المرمَّز بـ `Base64url` (64 بايت = 86 حرفًا).
+pub const DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES: usize = base64url_encoded_len(64);
+
+/// السقف الأقصى الافتراضي لطول رمز `JWT EdDSA` (`Ed25519`) كاملًا قبل التقسيم (`header.claims.sig`).
+pub const DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
+    + 1
+    + DEFAULT_MAX_JWT_CLAIMS_BYTES
+    + 1
+    + DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES;
 
 /// يوقّع مطالبات `JWT` بخوارزمية `HS256` مثبّتة عبر `token-primitives` ويعيد الرمز داخل [`SecretString`].
 pub fn sign_jwt_hs256(key: &Hs256Key, claims: &JwtClaims) -> Result<SecretString, JwtError> {
@@ -108,6 +119,25 @@ pub(super) fn verify_eddsa_signature_and_claims(
     verifying_key: &VerifyingKey,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
+    if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: parts.header_b64.len(),
+            max: DEFAULT_MAX_JWT_HEADER_BYTES,
+        });
+    }
+    if parts.claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: parts.claims_b64.len(),
+            max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
+        });
+    }
+    if parts.sig_b64.len() > DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES {
+        return Err(JwtError::TokenTooLarge {
+            actual: parts.sig_b64.len(),
+            max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
+        });
+    }
+
     let sig_array = match base64url_decode_fixed::<64>(parts.sig_b64) {
         Ok(bytes) => bytes,
         Err(PrimitiveError::InvalidBase64Url) => return Err(JwtError::InvalidBase64Url),

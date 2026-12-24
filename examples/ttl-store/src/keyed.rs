@@ -173,6 +173,8 @@ define_key_domains! {
     RecoveryPasswordResetDomain => b"level06.modern_auth.recovery_password_reset",
     /// نطاق إصدارات الجلسة (`session_version`) في `level-06-web-security::modern_auth::recovery`.
     RecoverySessionVersionDomain => b"level06.modern_auth.recovery_session_version",
+    /// نطاق حارس منع إعادة تشغيل رموز `TOTP` في `level-06-web-security::modern_auth::totp`.
+    TotpReplayDomain => b"level06.modern_auth.totp_replay",
 }
 
 /// مقبض مفتاح مُعمّى بطول 32 بايت على المكدس ومفصول بالنطاق `D`، يُصفَّر تلقائيًا عند الإسقاط
@@ -590,6 +592,9 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     }
 
     /// يدرج أو يحدّث سجلًا مؤقتًا ينتهي عند `expires_at_unix` بعد تقليم المنتهي عند `now_unix`.
+    ///
+    /// يرث حارس [`BoundedTtlStore::insert`]: إذا كان `expires_at_unix <= now_unix` يُزال أي سجل قائم
+    /// للمفتاح نفسه ويُعاد `Ok(0)` دون إخلاء سجلات حيّة أو استهلاك سعة.
     pub fn insert(
         &mut self,
         key: impl KeyInput<D>,
@@ -778,5 +783,25 @@ mod tests {
             store: KeyedTtlStore::try_new(2, OverflowPolicy::RejectOnFull).unwrap(),
         };
         assert!(wrapper.store.is_empty());
+    }
+
+    #[test]
+    fn keyed_store_inherits_expired_insert_guard_and_supports_totp_replay_domain() {
+        let mut store = KeyedTtlStore::<TotpReplayDomain, u64>::from_key(
+            SecretKeyBytes::new([0x55u8; 32]),
+            1,
+            OverflowPolicy::EvictSoonest,
+        );
+        let user_live = 7u64.to_be_bytes();
+        let user_expired = 8u64.to_be_bytes();
+        store.insert(&user_live[..], 100, 102, 100).unwrap();
+        assert_eq!(store.insert(&user_expired[..], 99, 100, 100), Ok(0));
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.get(&user_live[..]), Some(&100));
+        assert_eq!(store.get(&user_expired[..]), None);
+
+        // Overwriting an existing live key with an expired insert removes it cleanly.
+        assert_eq!(store.insert(&user_live[..], 100, 100, 100), Ok(0));
+        assert!(store.is_empty());
     }
 }

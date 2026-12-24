@@ -70,7 +70,7 @@ pub use remember_me::{
     DEFAULT_MAX_REMEMBER_ME_RECORDS, DEFAULT_REMEMBER_ME_TTL_SECS, RememberMeError, RememberMeStore,
 };
 pub use secret_primitives::{CtDigest32, SecretString};
-pub use totp::{TotpError, TotpReplayGuard};
+pub use totp::{DEFAULT_MAX_TOTP_REPLAY_ENTRIES, TotpError, TotpReplayGuard};
 pub use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
 pub use webauthn::{
     AssertionInput, DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_MAX_CREDENTIALS,

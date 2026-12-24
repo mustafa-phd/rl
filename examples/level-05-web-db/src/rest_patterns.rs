@@ -9,7 +9,9 @@ pub use secret_primitives::{CtDigest32, SecretKeyBytes};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{base64url_decode, base64url_encode, compute_hs256_mac_length_prefixed};
+use token_primitives::{
+    base64url_decode_into, base64url_encode, compute_hs256_mac_length_prefixed,
+};
 use ttl_store::keyed::{BlindedKey, IdempotencyKeyDomain, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -310,20 +312,19 @@ impl EntityTag {
 
     /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) مع التحقق من بايتات `etagc` وفق RFC 9110 §8.8.3.
     pub fn parse(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        let (weak, rest) = if let Some(after) = s.strip_prefix("W/") {
-            (true, after)
-        } else {
-            (false, s)
-        };
-        let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
-        if !inner.bytes().all(is_valid_etagc) {
-            return None;
-        }
+        let parsed = EntityTagRef::parse(raw)?;
         Some(Self {
-            weak,
-            tag: inner.to_string(),
+            weak: parsed.weak,
+            tag: parsed.tag.to_string(),
         })
+    }
+
+    /// يعيد عرضًا مستعارًا ([`EntityTagRef`]) دون نسخ الكومة.
+    pub fn as_tag_ref(&self) -> EntityTagRef<'_> {
+        EntityTagRef {
+            weak: self.weak,
+            tag: &self.tag,
+        }
     }
 
     /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
@@ -337,60 +338,121 @@ impl EntityTag {
     }
 }
 
+/// عرض مستعار صفر التخصيص لوسم كيان HTTP (`ETag`) وفق RFC 9110 §8.8.3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityTagRef<'a> {
+    pub weak: bool,
+    pub tag: &'a str,
+}
+
+impl<'a> EntityTagRef<'a> {
+    /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) دون تخصيص كومة مع التحقق من بايتات `etagc`.
+    pub fn parse(raw: &'a str) -> Option<Self> {
+        let s = raw.trim();
+        let (weak, rest) = if let Some(after) = s.strip_prefix("W/") {
+            (true, after)
+        } else {
+            (false, s)
+        };
+        let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
+        if !inner.bytes().all(is_valid_etagc) {
+            return None;
+        }
+        Some(Self { weak, tag: inner })
+    }
+
+    /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
+    pub fn strong_eq(&self, other: EntityTagRef<'_>) -> bool {
+        !self.weak && !other.weak && self.tag == other.tag
+    }
+
+    /// المقارنة الضعيفة وفق RFC 9110 §8.8.3.2: تتطابق قيمة الوسم بغض النظر عن `W/`.
+    pub fn weak_eq(&self, other: EntityTagRef<'_>) -> bool {
+        self.tag == other.tag
+    }
+}
+
 /// يتحقق من مطابقة البايت لقواعد `etagc` في RFC 9110 §8.8.3 (`0x21`, `0x23..=0x7E`, `0x80..=0xFF`).
 fn is_valid_etagc(byte: u8) -> bool {
     byte == 0x21 || (0x23..=0x7E).contains(&byte) || byte >= 0x80
 }
 
-/// يقسّم قائمة `ETag` في ترويسات `If-None-Match` و`If-Match` مع احترام علامات الاقتباس المزدوجة
-/// حتى لا تُفسَد الفواصل الموجودة داخل وسم صالح مثل `"v1,a", W/"v2,b"`.
-fn split_etag_list(header: &str) -> Vec<&str> {
-    let mut items = Vec::new();
-    let mut in_quotes = false;
-    let mut start = 0;
-
-    for (idx, byte) in header.bytes().enumerate() {
-        match byte {
-            b'"' => in_quotes = !in_quotes,
-            b',' if !in_quotes => {
-                items.push(&header[start..idx]);
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    items.push(&header[start..]);
-    items
+/// مكرّر كسول صفر التخصيص لقوائم `ETag` في ترويسات `If-None-Match` و`If-Match`
+/// يحترم علامات الاقتباس المزدوجة حتى لا تُفسَد الفواصل داخل وسم صالح مثل `"v1,a", W/"v2,b"`.
+#[derive(Debug, Clone)]
+pub struct EtagListIter<'a> {
+    rest: &'a str,
+    done: bool,
 }
 
-/// يقيّم ترويسة `If-None-Match` (المقارنة الضعيفة): يعيد `true` إذا وجب إرجاع `304 Not Modified`.
+impl<'a> EtagListIter<'a> {
+    /// ينشئ مكرّرًا كسولًا فوق نص قائمة `ETag`.
+    pub const fn new(header: &'a str) -> Self {
+        Self {
+            rest: header,
+            done: false,
+        }
+    }
+}
+
+impl<'a> Iterator for EtagListIter<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let mut in_quotes = false;
+        for (idx, byte) in self.rest.bytes().enumerate() {
+            match byte {
+                b'"' => in_quotes = !in_quotes,
+                b',' if !in_quotes => {
+                    let item = &self.rest[..idx];
+                    self.rest = &self.rest[idx + 1..];
+                    return Some(item);
+                }
+                _ => {}
+            }
+        }
+        self.done = true;
+        let item = self.rest;
+        self.rest = "";
+        Some(item)
+    }
+}
+
+/// يقيّم ترويسة `If-None-Match` (المقارنة الضعيفة) بصفر تخصيص كومة: يعيد `true` إذا وجب إرجاع `304 Not Modified`.
 pub fn is_not_modified(if_none_match: &str, current: &EntityTag) -> bool {
     let trimmed = if_none_match.trim();
     if trimmed == "*" {
         return true;
     }
-    split_etag_list(trimmed)
-        .into_iter()
-        .filter_map(EntityTag::parse)
-        .any(|candidate| candidate.weak_eq(current))
+    let current_ref = current.as_tag_ref();
+    EtagListIter::new(trimmed)
+        .filter_map(EntityTagRef::parse)
+        .any(|candidate| candidate.weak_eq(current_ref))
 }
 
-/// يقيّم ترويسة `If-Match` (المقارنة القوية) للتزامن التفاؤلي: يرفض بـ `412 Precondition Failed` عند التعارض.
+/// يقيّم ترويسة `If-Match` (المقارنة القوية) للتزامن التفاؤلي بصفر تخصيص كومة: يرفض بـ `412 Precondition Failed` عند التعارض.
 pub fn enforce_if_match(if_match: &str, current: &EntityTag) -> Result<(), RestPatternError> {
     let trimmed = if_match.trim();
     if trimmed == "*" {
         return Ok(());
     }
-    let matched = split_etag_list(trimmed)
-        .into_iter()
-        .filter_map(EntityTag::parse)
-        .any(|candidate| candidate.strong_eq(current));
+    let current_ref = current.as_tag_ref();
+    let matched = EtagListIter::new(trimmed)
+        .filter_map(EntityTagRef::parse)
+        .any(|candidate| candidate.strong_eq(current_ref));
     if matched {
         Ok(())
     } else {
         Err(RestPatternError::PreconditionFailed)
     }
 }
+
+/// السقف الأقصى بالبايتات لمؤشر `KeysetCursor` المرمَّز بـ `Base64url` قبل فك الترميز على المكدس.
+pub const MAX_KEYSET_CURSOR_TOKEN_BYTES: usize = 256;
+const MAX_DECODED_KEYSET_CURSOR_BYTES: usize = (MAX_KEYSET_CURSOR_TOKEN_BYTES / 4) * 3;
 
 /// مؤشر ترقيم صفحات بالمفتاح (`Keyset Cursor`) يُرمَّز كسلسلة `Base64url` معتمة للعميل.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,10 +468,15 @@ impl KeysetCursor {
         Ok(base64url_encode(&json))
     }
 
-    /// يفك ترميز المؤشر المعتم القادم من العميل مع رفض أي صيغة فاسدة.
+    /// يفك ترميز المؤشر المعتم القادم من العميل على المكدس دون تخصيص كومة مع رفض أي صيغة فاسدة أو متضخمة.
     pub fn decode(token: &str) -> Result<Self, RestPatternError> {
-        let bytes = base64url_decode(token).map_err(|_| RestPatternError::InvalidCursor)?;
-        serde_json::from_slice(&bytes).map_err(|_| RestPatternError::InvalidCursor)
+        if token.is_empty() || token.len() > MAX_KEYSET_CURSOR_TOKEN_BYTES {
+            return Err(RestPatternError::InvalidCursor);
+        }
+        let mut buf = [0u8; MAX_DECODED_KEYSET_CURSOR_BYTES];
+        let bytes =
+            base64url_decode_into(token, &mut buf).map_err(|_| RestPatternError::InvalidCursor)?;
+        serde_json::from_slice(bytes).map_err(|_| RestPatternError::InvalidCursor)
     }
 }
 

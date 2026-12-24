@@ -65,6 +65,9 @@ pub enum WebAuthnError {
         stored_count: u32,
         received_count: u32,
     },
+    /// مهلة الصلاحية (`ttl_secs`) صفرية غير صالحة (فشل مغلق).
+    #[error("WebAuthn challenge TTL must be greater than zero")]
+    InvalidTtl,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     #[error("OS CSPRNG unavailable while initializing WebAuthn verifier")]
     RngUnavailable,
@@ -221,6 +224,9 @@ impl WebAuthnVerifier {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), WebAuthnError> {
+        if ttl_secs == 0 {
+            return Err(WebAuthnError::InvalidTtl);
+        }
         if challenge.trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
         }

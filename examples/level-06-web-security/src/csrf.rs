@@ -17,9 +17,9 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::{
-    compute_hs256_mac_length_prefixed, hex_decode_fixed, hex_encode, parse_strict_port,
+    compute_hs256_mac_length_prefixed, hex_decode_fixed, hex_encode_into, parse_strict_port,
 };
-use zeroize::ZeroizeOnDrop;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 const MIN_CSRF_SECRET_LEN: usize = 32;
 
@@ -98,12 +98,15 @@ impl CsrfTokenManager {
         nonce: CsrfOutboundNonce,
     ) -> Result<SecretString, CsrfError> {
         nonce.consume_with(|nonce_bytes| {
-            let nonce_hex = hex_encode(nonce_bytes);
-            let mac = self.compute_mac(session_id, &nonce_hex);
-            Ok(SecretString::new(format!(
-                "{nonce_hex}.{}",
-                hex_encode(mac.as_slice())
-            )))
+            let mut buf = Zeroizing::new([0u8; 97]);
+            let nonce_hex = hex_encode_into(nonce_bytes, &mut buf[..32])
+                .map_err(|_| CsrfError::MalformedToken)?;
+            let mac = self.compute_mac(session_id, nonce_hex);
+            buf[32] = b'.';
+            let _ = hex_encode_into(mac.as_slice(), &mut buf[33..97])
+                .map_err(|_| CsrfError::MalformedToken)?;
+            let token_str = std::str::from_utf8(&buf[..]).map_err(|_| CsrfError::MalformedToken)?;
+            Ok(SecretString::new(token_str.to_owned()))
         })
     }
 
@@ -251,7 +254,7 @@ pub fn validate_origin_or_referer(
 
     if allowed_origins
         .iter()
-        .any(|allowed| allowed.eq_ignore_ascii_case(&extracted))
+        .any(|allowed| allowed.eq_ignore_ascii_case(extracted))
     {
         Ok(())
     } else {
@@ -259,7 +262,7 @@ pub fn validate_origin_or_referer(
     }
 }
 
-fn parse_bare_origin(origin: &str) -> Option<String> {
+fn parse_bare_origin(origin: &str) -> Option<&str> {
     let extracted = extract_origin(origin)?;
     if extracted == origin {
         Some(extracted)
@@ -289,7 +292,7 @@ fn is_valid_origin_host(host: &str) -> bool {
     })
 }
 
-fn extract_origin(url: &str) -> Option<String> {
+fn extract_origin(url: &str) -> Option<&str> {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('\\') {
         return None;
     }
@@ -322,7 +325,7 @@ fn extract_origin(url: &str) -> Option<String> {
     if !is_valid_origin_host(host) {
         return None;
     }
-    Some(format!("{scheme}://{authority}"))
+    Some(&url[..scheme.len() + 3 + authority.len()])
 }
 
 /// يمنع أخطاء تهيئة CORS الكارثية:
@@ -364,28 +367,30 @@ pub fn require_json_content_type(content_type: Option<&str>) -> Result<(), CsrfE
     }
 }
 
-/// باني ترويسات الحماية ضد Clickjacking و MIME Sniffing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+const STRICT_DEFAULT_SECURITY_HEADERS: [(&str, &str); 4] = [
+    ("Content-Security-Policy", "frame-ancestors 'none'"),
+    ("X-Frame-Options", "DENY"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+];
+
+/// باني ترويسات الحماية ضد Clickjacking و MIME Sniffing بصفر تخصيص كومة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecurityHeaders {
-    headers: Vec<(&'static str, &'static str)>,
+    headers: &'static [(&'static str, &'static str)],
 }
 
 impl SecurityHeaders {
     /// المجموعة الصارمة القياسية لمنع تضمين الصفحة داخل `<iframe>` ومنع تخمين نوع المحتوى.
-    pub fn strict_default() -> Self {
+    pub const fn strict_default() -> Self {
         Self {
-            headers: vec![
-                ("Content-Security-Policy", "frame-ancestors 'none'"),
-                ("X-Frame-Options", "DENY"),
-                ("X-Content-Type-Options", "nosniff"),
-                ("Referrer-Policy", "strict-origin-when-cross-origin"),
-            ],
+            headers: &STRICT_DEFAULT_SECURITY_HEADERS,
         }
     }
 
     /// يعيد قائمة أزواج `(Header-Name, Header-Value)`.
-    pub fn as_slice(&self) -> &[(&'static str, &'static str)] {
-        &self.headers
+    pub const fn as_slice(&self) -> &'static [(&'static str, &'static str)] {
+        self.headers
     }
 }
 
