@@ -523,7 +523,7 @@ fn lex_rust2024(src: &str) -> Vec<LexSpan> {
     out
 }
 
-fn scan_block_comment(b: &[u8], mut i: usize) -> usize {
+pub(crate) fn scan_block_comment(b: &[u8], mut i: usize) -> usize {
     let len = b.len();
     let mut depth = 1usize;
     i += 2;
@@ -570,7 +570,7 @@ fn scan_outer_attr(src: &str, mut i: usize) -> usize {
     i
 }
 
-fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usize> {
+pub(crate) fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usize> {
     let b = src.as_bytes();
     let len = b.len();
 
@@ -692,12 +692,12 @@ fn try_scan_char_literal(src: &str, i: usize) -> Option<usize> {
     None
 }
 
-fn is_ident_start(src: &str, i: usize) -> bool {
+pub(crate) fn is_ident_start(src: &str, i: usize) -> bool {
     let ch = src[i..].chars().next().unwrap_or(' ');
     ch == '_' || ch.is_alphabetic()
 }
 
-fn is_ident_continue(src: &str, i: usize) -> bool {
+pub(crate) fn is_ident_continue(src: &str, i: usize) -> bool {
     let ch = src[i..].chars().next().unwrap_or(' ');
     ch == '_' || ch.is_alphanumeric()
 }

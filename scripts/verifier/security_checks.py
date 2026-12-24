@@ -29,21 +29,20 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from _verifier_parsers import (  # noqa: E402
+from verifier.parsers import (  # noqa: E402
     CargoWorkspaceResolver,
     FeatureActivation,
     YamlParseError,
     collect_all_declared_dep_extra_features,
     expand_feature_activations,
     extract_markdown_http_link_urls,
-    find_balanced_angle_end,
     is_rust_fence_info,
-    iter_rust_generic_struct_decls,
-    iter_rust_impl_for_generic_struct,
     parse_fence_info_tokens,
-    parse_rust_type_param_bounds,
     parse_yaml_workflow,
-    split_rust_top_level_commas,
+)
+from verifier.rust_audit import (  # noqa: E402
+    audit_ast_checks_via_audit,
+    lex_rust2024_via_audit,
 )
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
@@ -133,10 +132,6 @@ from verifier.core import (  # noqa: E402
     _mask_spans,
     _parse_fence_open,
     _parse_workspace_members,
-    _scan_char_literal_end,
-    _scan_normal_string_end,
-    _scan_raw_string_end,
-    _scan_rust2024_source,
     _skip_balanced_delims,
     _split_top_level_commas,
     classify_block,
@@ -157,270 +152,16 @@ def _verify_typestate_code(
     check_sealed_unit_markers: bool = False,
 ) -> None:
     """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
-    code = _mask_rust_strings_and_comments(code)
-    mod_spans = _find_mod_spans(code)
-    zst_structs = set(ZST_STRUCT_DECL_RE.findall(code))
-    has_generic_typestate_struct = False
-
-    # 1. Generic typestate structs with PhantomData<...> (balanced generics + optional `where` clauses)
-    for decl in iter_rust_generic_struct_decls(code):
-        struct_name = decl.name
-        body_start = decl.body_open_brace
-        body_end = _extract_brace_span(code, body_start)
-        struct_body = code[body_start + 1 : body_end - 1]
-
-        phantom_inners = _extract_phantom_data_inners(struct_body)
-        if not phantom_inners:
-            continue
-
-        type_params, all_param_names = parse_rust_type_param_bounds(
-            decl.raw_params, decl.raw_where
-        )
-        if not type_params:
-            continue
-
-        phantom_params = [
-            p
-            for p in type_params
-            if any(re.search(rf"\b{re.escape(p)}\b", inner) for inner in phantom_inners)
-        ]
-        if not phantom_params:
-            continue
-
-        # Detect whether this generic struct is a typestate machine
-        has_concrete_state_impl = False
-        for raw_impl_args in iter_rust_impl_for_generic_struct(code, struct_name):
-            impl_args = [arg.strip() for arg in split_rust_top_level_commas(raw_impl_args)]
-            for arg in impl_args:
-                if arg.startswith("'"):
-                    continue
-                if re.match(r"^[A-Z]\w*$", arg) and arg not in all_param_names:
-                    has_concrete_state_impl = True
-                    break
-            if has_concrete_state_impl:
-                break
-
-        has_trait_bound = any(type_params[p] is not None for p in phantom_params)
-
-        has_state_param_signal = False
-        for p in phantom_params:
-            if p not in ("S", "State"):
-                continue
-            if any(inner == p for inner in phantom_inners):
-                has_state_param_signal = True
-                break
-            if any(
-                re.search(
-                    rf"\b{re.escape(struct_name)}(?:::)?<\s*(?:'\w+\s*,\s*)?{re.escape(z)}\b",
-                    code,
-                )
-                for z in zst_structs
-            ):
-                has_state_param_signal = True
-                break
-
-        if not (has_concrete_state_impl or has_trait_bound or has_state_param_signal):
-            continue
-
-        has_generic_typestate_struct = True
-
-        enclosing_mod = _enclosing_non_sealed_mod(decl.start, mod_spans)
-        if require_inline_mod and enclosing_mod is None:
-            errors.append(
-                f"{loc}: typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary "
-                "(or tag intentional demos with `// typestate-lint: allow`)"
-            )
-
-        if PUB_FIELD_RE.search(struct_body):
-            errors.append(
-                f"{loc}: typestate struct '{struct_name}' must not expose `pub` fields "
-                "(or tag intentional demos with `// typestate-lint: allow`)"
-            )
-
-        for inner in phantom_inners:
-            if any(re.search(rf"\b{re.escape(p)}\b", inner) for p in phantom_params):
-                if not re.match(r"^fn\s*\([^)]*\)\s*->", inner):
-                    errors.append(
-                        f"{loc}: typestate struct '{struct_name}' uses `PhantomData<{inner}>` "
-                        "instead of `PhantomData<fn() -> ...>` "
-                        "(or tag intentional demos with `// typestate-lint: allow`)"
-                    )
-
-        sealed_mod_spans = [
-            (name, start, end)
-            for name, start, end in mod_spans
-            if name in ("sealed", "private")
-            and (
-                enclosing_mod is None
-                or (enclosing_mod[1] <= start and end <= enclosing_mod[2])
-            )
-        ]
-        sealed_inner_pairs: Set[Tuple[str, str]] = set()
-        for mod_name, start, end in sealed_mod_spans:
-            mod_traits = SEALED_MOD_TRAIT_DECL_RE.findall(code[start:end])
-            for tname in mod_traits:
-                sealed_inner_pairs.add((mod_name, tname))
-
-        has_resolved_sealed_bound = False
-        if has_trait_bound and sealed_inner_pairs:
-            mod_alt = "|".join(re.escape(m) for m in sorted({m for m, _ in sealed_inner_pairs}))
-            inner_trait_alt = "|".join(
-                re.escape(t) for t in sorted({t for _, t in sealed_inner_pairs})
-            )
-            direct_sealed_re = re.compile(
-                rf"\b(?:(?:self|super|crate)::)*(?:{mod_alt})::(?:{inner_trait_alt})\b"
-            )
-
-            scope_start = enclosing_mod[1] if enclosing_mod is not None else 0
-            scope_end = enclosing_mod[2] if enclosing_mod is not None else len(code)
-
-            def _in_sealed_submod(abs_pos: int) -> bool:
-                return any(s <= abs_pos < e for _, s, e in sealed_mod_spans)
-
-            # Collect outer trait headers in the enclosing module scope
-            outer_trait_headers: Dict[str, str] = {}
-            for tm in SEALED_MOD_TRAIT_DECL_RE.finditer(code, scope_start, scope_end):
-                if _in_sealed_submod(tm.start()):
-                    continue
-                tname = tm.group(1)
-                tpos = tm.end()
-                while tpos < scope_end and code[tpos].isspace():
-                    tpos += 1
-                if tpos < scope_end and code[tpos] == "<":
-                    close_lt = find_balanced_angle_end(code, tpos)
-                    if close_lt is None or close_lt >= scope_end:
-                        continue
-                    tpos = close_lt + 1
-                brace_pos = code.find("{", tpos, scope_end)
-                semi_pos = code.find(";", tpos, scope_end)
-                if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
-                    continue
-                outer_trait_headers[tname] = code[tpos:brace_pos]
-
-            sealed_traits: Set[str] = set()
-            scope_text = code[scope_start:scope_end]
-            for mod_name, tname in sealed_inner_pairs:
-                if re.search(
-                    rf"\buse\s+(?:self::)?{re.escape(mod_name)}::(?:\*|[^;]*\b{re.escape(tname)}\b)",
-                    scope_text,
-                ):
-                    sealed_traits.add(tname)
-
-            for tname, header in outer_trait_headers.items():
-                if direct_sealed_re.search(header):
-                    sealed_traits.add(tname)
-
-            changed = True
-            while changed and sealed_traits:
-                changed = False
-                sealed_alt = "|".join(re.escape(t) for t in sorted(sealed_traits))
-                sealed_ref_re = re.compile(rf"\b(?:{sealed_alt})\b")
-                for tname, header in outer_trait_headers.items():
-                    if tname not in sealed_traits and sealed_ref_re.search(header):
-                        sealed_traits.add(tname)
-                        changed = True
-
-            sealed_outer_re = (
-                re.compile(
-                    rf"\b(?:{'|'.join(re.escape(t) for t in sorted(sealed_traits))})\b"
-                )
-                if sealed_traits
-                else None
-            )
-            for p in phantom_params:
-                bound = type_params[p]
-                if not bound:
-                    continue
-                if direct_sealed_re.search(bound) or (
-                    sealed_outer_re is not None and sealed_outer_re.search(bound)
-                ):
-                    has_resolved_sealed_bound = True
-                    break
-
-        if not has_resolved_sealed_bound:
-            errors.append(
-                f"{loc}: typestate struct '{struct_name}' must bind its state parameter to a "
-                "`mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)"
-            )
-
-    # 2. Non-generic paired typestate structs (e.g. BootstrapPolicy::drop_privileges(self) -> WorkerPolicy)
-    simple_structs: Dict[str, Tuple[int, str]] = {}
-    for sm in SIMPLE_STRUCT_DECL_RE.finditer(code):
-        sname = sm.group(1)
-        bstart = sm.end() - 1
-        bend = _extract_brace_span(code, bstart)
-        simple_structs[sname] = (sm.start(), code[bstart + 1 : bend - 1])
-
-    if len(simple_structs) >= 2:
-        reported_transitions: Set[Tuple[str, str]] = set()
-        for im in re.finditer(r"\bimpl\s+([A-Z]\w*)\s*\{", code):
-            src = im.group(1)
-            if src not in simple_structs:
-                continue
-            ib_start = im.end() - 1
-            ib_end = _extract_brace_span(code, ib_start)
-            impl_body = code[ib_start + 1 : ib_end - 1]
-            for fm in re.finditer(
-                r"\bfn\s+(\w+)\s*\(\s*(?:mut\s+)?self\b[^)]*\)\s*->\s*(?:(?:Result|Option)<\s*)?([A-Z]\w*)",
-                impl_body,
-            ):
-                fn_name, dst = fm.group(1), fm.group(2)
-                if dst not in simple_structs or dst == src:
-                    continue
-                if (src, dst) in reported_transitions:
-                    continue
-                reported_transitions.add((src, dst))
-
-                if require_inline_mod:
-                    src_mod = _enclosing_non_sealed_mod(simple_structs[src][0], mod_spans)
-                    dst_mod = _enclosing_non_sealed_mod(simple_structs[dst][0], mod_spans)
-                    if src_mod is None or dst_mod is None:
-                        errors.append(
-                            f"{loc}: typestate transition '{src}::{fn_name}(self) -> {dst}' must be "
-                            "encapsulated inside a `mod` boundary "
-                            "(or tag intentional demos with `// typestate-lint: allow`)"
-                        )
-                if PUB_FIELD_RE.search(simple_structs[dst][1]):
-                    errors.append(
-                        f"{loc}: typestate target struct '{dst}' must not expose `pub` fields "
-                        "(or tag intentional demos with `// typestate-lint: allow`)"
-                    )
-
-    # 3. Sealed typestate marker structs must use private-field tuple `pub struct Name(());`
-    if check_sealed_unit_markers and has_generic_typestate_struct:
-        sealed_impl_types = set(SEALED_IMPL_FOR_RE.findall(code))
-        discovered_sealed_traits: Set[str] = set()
-        sealed_mod_bodies: List[str] = []
-        for mod_name, brace_start, brace_end in mod_spans:
-            if mod_name in ("sealed", "private"):
-                mod_body = code[brace_start + 1 : brace_end - 1]
-                sealed_mod_bodies.append(mod_body)
-                sealed_impl_types.update(UNQUALIFIED_SEALED_IMPL_FOR_RE.findall(mod_body))
-                discovered_sealed_traits.update(SEALED_MOD_TRAIT_DECL_RE.findall(mod_body))
-        if discovered_sealed_traits:
-            trait_alt = "|".join(re.escape(t) for t in sorted(discovered_sealed_traits))
-            qual_re = re.compile(
-                rf"\bimpl\s+(?:(?:[A-Za-z_]\w*::)*(?:sealed|private)|super)::(?:{trait_alt})\s+"
-                r"for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
-            )
-            unqual_re = re.compile(
-                rf"\bimpl\s+(?:{trait_alt})\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{{"
-            )
-            sealed_impl_types.update(qual_re.findall(code))
-            for mod_body in sealed_mod_bodies:
-                sealed_impl_types.update(unqual_re.findall(mod_body))
-        if sealed_impl_types:
-            reported_markers: Set[str] = set()
-            for um in PUB_UNIT_STRUCT_DECL_RE.finditer(code):
-                marker_name = um.group(1)
-                if marker_name in sealed_impl_types and marker_name not in reported_markers:
-                    reported_markers.add(marker_name)
-                    errors.append(
-                        f"{loc}: sealed typestate marker '{marker_name}' uses a publicly constructible "
-                        f"marker struct instead of a private-field "
-                        f"zero-byte tuple struct (`pub struct {marker_name}(());`) "
-                        "(or tag intentional demos with `// typestate-lint: allow`)"
-                    )
+    findings = audit_ast_checks_via_audit(
+        code,
+        ["typestate"],
+        require_inline_mod=require_inline_mod,
+        check_sealed_unit_markers=check_sealed_unit_markers,
+    )
+    for finding in findings:
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 
@@ -553,28 +294,14 @@ def _extract_paren_args(code: str, open_paren_idx: int) -> Optional[str]:
 
 def _find_fn_params_open_paren(sig: str) -> int:
     """Locate the `(` starting a function's parameter list, skipping balanced `<...>` generics."""
-    n = len(sig)
+    masked = lex_rust2024_via_audit(sig).masked_code
+    n = len(masked)
     scan = 0
     angle_depth = 0
     paren_depth = 0
     bracket_depth = 0
     while scan < n:
-        ch = sig[scan]
-        if ch in ("r", "b", "c"):
-            raw_end = _scan_raw_string_end(sig, scan)
-            if raw_end is not None:
-                scan = raw_end
-                continue
-        if ch in ('"', "b", "c"):
-            str_end = _scan_normal_string_end(sig, scan)
-            if str_end is not None:
-                scan = str_end
-                continue
-        if ch in ("'", "b"):
-            char_end = _scan_char_literal_end(sig, scan)
-            if char_end is not None:
-                scan = char_end
-                continue
+        ch = masked[scan]
         if ch == "(":
             if angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
                 return scan
@@ -739,7 +466,7 @@ def _verify_security_drift_code(
                 "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
             )
 
-    verify_jwt_claims_guardrails(code, loc, errors)
+    verify_jwt_claims_guardrails(raw_text, loc, errors)
     _verify_webhook_nonce_mac_binding(code, loc, errors)
 
 
@@ -769,73 +496,10 @@ def verify_constant_time_helper_guardrails(
     """Reject positive Rust code defining `ct_eq*`/`constant_time_eq` or `ct_select*`/`ct_swap*` without `black_box` or `subtle`."""
     if not any(tok in code for tok in _CT_HELPER_SUBSTRINGS):
         return
-    literal_ranges = _collect_rust_literal_ranges(code)
-    code_no_literals = _mask_spans(code, literal_ranges)
-    has_imported_hint_mod = bool(IMPORTED_HINT_MOD_RE.search(code_no_literals))
-    has_imported_black_box = bool(IMPORTED_BLACK_BOX_RE.search(code_no_literals))
-    has_imported_subtle = bool(IMPORTED_SUBTLE_CT_EQ_RE.search(code_no_literals))
-    has_imported_subtle_select = bool(IMPORTED_SUBTLE_SELECT_RE.search(code_no_literals))
-
-    fn_spans = _extract_fn_decl_and_body_spans(code)
-    in_file_helper_counts: Dict[str, int] = {}
-    is_test_fn: List[bool] = []
-    for fn_name, decl_start, _start, _end in fn_spans:
-        test_flag = _has_test_attribute(code, decl_start, literal_ranges)
-        is_test_fn.append(test_flag)
-        if not test_flag and CT_EQ_HELPER_NAME_RE.match(fn_name):
-            in_file_helper_counts[fn_name] = in_file_helper_counts.get(fn_name, 0) + 1
-
-    for (fn_name, _decl_start, start, end), test_flag in zip(fn_spans, is_test_fn):
-        is_ct_eq = bool(CT_EQ_HELPER_NAME_RE.match(fn_name))
-        is_ct_select_swap = bool(CT_SELECT_SWAP_HELPER_NAME_RE.match(fn_name))
-        if test_flag or not (is_ct_eq or is_ct_select_swap):
-            continue
-        child_spans = [
-            (c_start - start, c_end - start)
-            for _, _, c_start, c_end in fn_spans
-            if start < c_start and c_end <= end
-        ]
-        # Mask nested `fn` bodies so a compliant nested function cannot hide an unhardened outer helper.
-        body = _mask_spans(code[start:end], child_spans)
-        body_no_literals = _mask_rust_literals(body)
-        if UNIMPLEMENTED_STUB_RE.search(body_no_literals):
-            continue
-        uses_black_box = (
-            bool(STD_HINT_BLACK_BOX_CALL_RE.search(body_no_literals))
-            or (has_imported_hint_mod and bool(HINT_BLACK_BOX_CALL_RE.search(body_no_literals)))
-            or (has_imported_black_box and bool(BARE_BLACK_BOX_CALL_RE.search(body_no_literals)))
-        )
-        if is_ct_eq:
-            uses_subtle = bool(SUBTLE_CT_EQ_RE.search(body_no_literals)) or (
-                has_imported_subtle and bool(METHOD_CT_EQ_CALL_RE.search(body_no_literals))
-            )
-            delegates_to_in_file_helper = False
-            if "^" not in body_no_literals:
-                for dm in IN_FILE_CT_DELEGATION_RE.finditer(body_no_literals):
-                    if body_no_literals[: dm.start()].rstrip().endswith("."):
-                        continue
-                    target = dm.group(1)
-                    target_count = in_file_helper_counts.get(target, 0)
-                    if (target != fn_name and target_count >= 1) or (
-                        target == fn_name and target_count >= 2
-                    ):
-                        delegates_to_in_file_helper = True
-                        break
-            if not (uses_black_box or uses_subtle or delegates_to_in_file_helper):
-                errors.append(
-                    f"{loc}: security-drift lint: constant-time helper `fn {fn_name}` must use "
-                    "`std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`"
-                )
-        else:
-            uses_subtle_select = bool(SUBTLE_CONDITIONAL_SELECT_RE.search(body_no_literals)) or (
-                has_imported_subtle_select
-                and bool(CONDITIONAL_SELECT_CALL_RE.search(body_no_literals))
-            )
-            if not (uses_black_box or uses_subtle_select):
-                errors.append(
-                    f"{loc}: security-drift lint: constant-time helper `fn {fn_name}` must use "
-                    "`std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConditionallySelectable`"
-                )
+    for finding in audit_ast_checks_via_audit(code, ["ct_helpers"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 
@@ -1029,9 +693,9 @@ def verify_security_drift_guardrails(
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
     verify_blocking_in_async_guardrails(block.body, loc, errors)
-    verify_constant_time_helper_guardrails(code, loc, errors)
-    verify_auth_extractor_encapsulation_guardrails(code, loc, errors)
-    verify_session_auth_security_drift_guardrails(code, loc, errors)
+    verify_constant_time_helper_guardrails(block.body, loc, errors)
+    verify_auth_extractor_encapsulation_guardrails(block.body, loc, errors)
+    verify_session_auth_security_drift_guardrails(block.body, loc, errors)
 
 
 
@@ -1177,75 +841,10 @@ def verify_auth_extractor_encapsulation_guardrails(
 ) -> None:
     """Reject `pub` fields on `FromRequestParts` extractors and all public security-prefixed structs
     (`Authenticated*`, `Verified*`, `Validated*`, `Authorized*`), both tuple and named-field."""
-    code_no_literals = _mask_rust_literals(code)
-    extractor_types = set(FROM_REQUEST_PARTS_IMPL_RE.findall(code_no_literals))
-
-    for sm in RUST_STRUCT_DECL_RE.finditer(code_no_literals):
-        vis = (sm.group("vis") or "").strip()
-        is_public_struct = vis == "pub"
-        name = sm.group("name")
-
-        pos = sm.end()
-        n = len(code_no_literals)
-        while pos < n and code_no_literals[pos].isspace():
-            pos += 1
-        if pos < n and code_no_literals[pos] == "<":
-            after_generics = _skip_balanced_delims(code_no_literals, pos, "<", ">")
-            if after_generics is None:
-                continue
-            pos = after_generics
-            while pos < n and code_no_literals[pos].isspace():
-                pos += 1
-
-        kind: Optional[str] = None
-        body: Optional[str] = None
-        if pos < n and code_no_literals[pos] == "(":
-            end_paren = _skip_balanced_delims(code_no_literals, pos, "(", ")")
-            if end_paren is None:
-                continue
-            kind = "tuple"
-            body = code_no_literals[pos + 1 : end_paren - 1]
-        else:
-            # Skip optional `where ...` clause before `{` for named-field structs.
-            if code_no_literals[pos:].startswith("where") and (
-                pos + 5 == n or not (code_no_literals[pos + 5].isalnum() or code_no_literals[pos + 5] == "_")
-            ):
-                brace_pos = code_no_literals.find("{", pos)
-                semi_pos = code_no_literals.find(";", pos)
-                if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
-                    continue
-                pos = brace_pos
-            if pos < n and code_no_literals[pos] == "{":
-                body = _extract_brace_body(code_no_literals, pos)
-                if body is None:
-                    continue
-                kind = "named"
-
-        if kind is None or body is None:
-            continue
-
-        is_extractor = name in extractor_types
-        is_security_pub_struct = is_public_struct and (
-            bool(SECURITY_STRUCT_PREFIX_RE.match(name))
-            or bool(ACTOR_SECURITY_STRUCT_RE.match(name))
-        )
-        if not (is_extractor or is_security_pub_struct):
-            continue
-
-        if _struct_body_has_pub_field(body):
-            if is_extractor:
-                errors.append(
-                    f"{loc}: security-drift lint: `FromRequestParts` extractor struct `{name}` "
-                    "must not expose `pub` fields; keep inner fields private and expose "
-                    "read-only/consuming accessors instead"
-                )
-            else:
-                errors.append(
-                    f"{loc}: security-drift lint: public security struct `{name}` "
-                    "must not expose `pub` fields; keep inner fields private to prevent "
-                    "external forgery"
-                )
-
+    for finding in audit_ast_checks_via_audit(code, ["auth_extractor"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 def verify_session_auth_security_drift_guardrails(
@@ -1255,110 +854,10 @@ def verify_session_auth_security_drift_guardrails(
 ) -> None:
     """Detect caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
     on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
-    # 1. Caller-supplied expected secret parameters on auth/verify functions
-    for fm in _AUTH_FN_SIG_RE.finditer(code):
-        fn_name = fm.group("name")
-        open_paren = fm.end() - 1
-        close_paren = _skip_balanced_delims(code, open_paren, "(", ")")
-        if close_paren is None:
-            continue
-        params = code[open_paren + 1 : close_paren - 1]
-        pm = _CALLER_EXPECTED_SECRET_PARAM_RE.search(params)
-        if pm is not None:
-            param_name = pm.group(1)
-            errors.append(
-                f"{loc}: security-drift lint: auth/verify function `{fn_name}` must not accept "
-                f"caller-supplied expected secret parameter `{param_name}`; verify credentials "
-                "against an authoritative verifier/store instead"
-            )
-
-    # 2. Unauthenticated caller-supplied Role arguments on Session constructors
-    for im in _SESSION_IMPL_HEADER_RE.finditer(code):
-        state = (im.group("state") or "").strip()
-        if state and "Authenticated" in state and "Unauthenticated" not in state:
-            continue
-        impl_body = _extract_brace_body(code, im.end() - 1)
-        if impl_body is None:
-            continue
-        for cm in _SESSION_CTOR_FN_RE.finditer(impl_body):
-            ctor_name = cm.group("name")
-            open_paren = cm.end() - 1
-            close_paren = _skip_balanced_delims(impl_body, open_paren, "(", ")")
-            if close_paren is None:
-                continue
-            params = impl_body[open_paren + 1 : close_paren - 1]
-            if _ROLE_PARAM_RE.search(params):
-                errors.append(
-                    f"{loc}: security-drift lint: unauthenticated `Session::{ctor_name}` "
-                    "must not accept caller-supplied `Role`; assign authoritative roles only "
-                    "after credential verification"
-                )
-
-    # 3. Ephemeral RefCell<Vec<String>> audit log fields inside Session structs
-    for sm in _SESSION_STRUCT_HEADER_RE.finditer(code):
-        struct_name = sm.group("name")
-        body = _extract_brace_body(code, sm.end() - 1)
-        if body is None:
-            continue
-        if _REFCELL_VEC_STRING_RE.search(body):
-            errors.append(
-                f"{loc}: security-drift lint: `{struct_name}` must not embed an ephemeral "
-                "`RefCell<Vec<String>>` audit log field (makes Session `!Send + !Sync` and "
-                "drops audit history on drop); use an external `AuditSink` instead"
-            )
-
-    # 4. Unauthenticated public constructors minting Role/ActorRole on Actor or ActorContext
-    for aim in _ACTOR_IMPL_HEADER_RE.finditer(code):
-        actor_type = aim.group("type")
-        impl_body = _extract_brace_body(code, aim.end() - 1)
-        if impl_body is None:
-            continue
-        for fm in _ACTOR_PUB_FN_RE.finditer(impl_body):
-            fn_name = fm.group("name")
-            open_paren = fm.end() - 1
-            close_paren = _skip_balanced_delims(impl_body, open_paren, "(", ")")
-            if close_paren is None:
-                continue
-            params = impl_body[open_paren + 1 : close_paren - 1]
-            if _VERIFIER_PARAM_RE.search(params):
-                continue
-            if _ROLE_PARAM_RE.search(params) or _ACTOR_PRIVILEGED_CTOR_NAME_RE.match(fn_name):
-                errors.append(
-                    f"{loc}: security-drift lint: unauthenticated `{actor_type}::{fn_name}` "
-                    "must not mint `Role`/`ActorRole` privileges publicly; mint authenticated "
-                    "actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
-                )
-
-    # 5. Caller-supplied scope or permission slice parameters on authorize_* / require_*_scope helpers
-    for fm in _SCOPE_AUTHZ_FN_SIG_RE.finditer(code):
-        fn_name = fm.group("name")
-        open_paren = fm.end() - 1
-        close_paren = _skip_balanced_delims(code, open_paren, "(", ")")
-        if close_paren is None:
-            continue
-        params = code[open_paren + 1 : close_paren - 1]
-        for pm in _CALLER_SCOPE_SLICE_PARAM_RE.finditer(params):
-            param_name = pm.group("param")
-            errors.append(
-                f"{loc}: security-drift lint: authorization helper `{fn_name}` must not accept "
-                f"caller-supplied scope/permission slice parameter `{param_name}`; bind issued "
-                "scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
-            )
-
-
-
-_ATTR_STRUCT_HEADER_RE = re.compile(
-    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)+)"
-    r"(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
-    r"(?:<[^{;]*>)?(?:\s*where\s+[^{;]+)?\s*\{"
-)
-
-_DERIVE_DESERIALIZE_RE = re.compile(r"\bderive\s*\([^)]*\bDeserialize\b")
-
-_TRUSTED_BUILDER_FIELD_RE = re.compile(
-    r"(?:^|[,\n\r{])\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?trusted_builder\s*:"
-)
-
+    for finding in audit_ast_checks_via_audit(code, ["session_auth"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 def verify_no_self_attesting_provenance_structs(
@@ -1372,21 +871,10 @@ def verify_no_self_attesting_provenance_structs(
     provenance struct allows self-attesting forgery; trusted roots must live on a
     server-pinned, non-`Deserialize` policy type (e.g., `TrustedRootPolicy`).
     """
-    for sm in _ATTR_STRUCT_HEADER_RE.finditer(code):
-        attrs = sm.group("attrs")
-        if not _DERIVE_DESERIALIZE_RE.search(attrs):
-            continue
-        body = _extract_brace_body(code, sm.end() - 1)
-        if body is None:
-            continue
-        if _TRUSTED_BUILDER_FIELD_RE.search(body):
-            struct_name = sm.group("name")
-            errors.append(
-                f"{loc}: security-drift lint: deserializable struct `{struct_name}` must not "
-                "define a self-attesting `trusted_builder` field; pin the trusted builder "
-                "identity and verifying key on a non-`Deserialize` server trust root"
-            )
-
+    for finding in audit_ast_checks_via_audit(code, ["provenance"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 def verify_rust_file_security_drift_guardrails(
@@ -1411,18 +899,17 @@ def verify_rust_file_security_drift_guardrails(
     _verify_security_drift_code(
         filtered_raw, code, rel.as_posix(), errors, check_external_serde=False
     )
-    verify_constant_time_helper_guardrails(code, rel.as_posix(), errors)
-    verify_auth_extractor_encapsulation_guardrails(code, rel.as_posix(), errors)
-    verify_session_auth_security_drift_guardrails(code, rel.as_posix(), errors)
+    verify_constant_time_helper_guardrails(filtered_raw, rel.as_posix(), errors)
+    verify_auth_extractor_encapsulation_guardrails(filtered_raw, rel.as_posix(), errors)
+    verify_session_auth_security_drift_guardrails(filtered_raw, rel.as_posix(), errors)
     if rel.parts and rel.parts[0] == "examples":
         verify_from_request_parts_raw_header_guardrails(
             filtered_raw, code, rel.as_posix(), errors
         )
-        verify_no_self_attesting_provenance_structs(code, rel.as_posix(), errors)
+        verify_no_self_attesting_provenance_structs(filtered_raw, rel.as_posix(), errors)
         verify_blocking_in_async_guardrails(
             filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
         )
-
 
 
 def verify_jwt_claims_guardrails(
@@ -1430,26 +917,11 @@ def verify_jwt_claims_guardrails(
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject single-string `aud` (`String`, `&str`, `&'a str`) and `usize` timestamps on JWT Claims structs."""
-    for cm in JWT_CLAIMS_STRUCT_RE.finditer(code):
-        body = _extract_brace_body(code, cm.end() - 1)
-        if body is None:
-            continue
-        if len(set(JWT_CLAIMS_FIELD_RE.findall(body))) < 2:
-            continue
-        if JWT_AUD_STRING_RE.search(body):
-            errors.append(
-                f"{loc}: security-drift lint: JWT `Claims` struct must model `aud` as an "
-                "RFC 7519 `Audience` enum (`Single`/`Multiple` or `One`/`Many`), not "
-                "`aud: String`, `aud: &'a str`, or `aud: &str`"
-            )
-        usize_ts = sorted({m.group(1) for m in JWT_TIMESTAMP_USIZE_RE.finditer(body)})
-        if usize_ts:
-            fields = ", ".join(f"`{f}: usize`" for f in usize_ts)
-            errors.append(
-                f"{loc}: security-drift lint: JWT `Claims` struct must use `u64` for "
-                f"Unix timestamps instead of {fields}"
-            )
+    """Reject single-string `aud` (`String`, `&str`, `&'a str`, or qualified `std::string::String`) and `usize` timestamps on JWT Claims structs."""
+    for finding in audit_ast_checks_via_audit(code, ["jwt"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
 
 
 
@@ -1635,7 +1107,7 @@ def _check_typestate_builder_option_antipattern(
     if TYPESTATE_LINT_ALLOW_RE.search(code) or TYPESTATE_LINT_ALLOW_FILE_RE.search(code):
         return
 
-    masked = _scan_rust2024_source(code).masked_code
+    masked = lex_rust2024_via_audit(code).masked_code
     option_builders: Dict[str, int] = {}
 
     for m in _WAVE2_BUILDER_STRUCT_HEAD_RE.finditer(masked):
@@ -2474,7 +1946,7 @@ def verify_json_redaction_validity(
     if exempt_files and rel in exempt_files:
         return
 
-    lex = _scan_rust2024_source(text)
+    lex = lex_rust2024_via_audit(text)
     for start, end in lex.literal_spans:
         literal = text[start:end]
         for match in _UNQUOTED_JSON_REDACTED_RE.finditer(literal):
@@ -2728,6 +2200,29 @@ def audit_rust_snippet_safety(
     return [f for f in findings if isinstance(f, dict)]
 
 
+def audit_rust_snippet_verifier(
+    repo_root: pathlib.Path,
+    snippet: str,
+) -> List[Dict[str, object]]:
+    """Audit a Rust code snippet for unsealed verifier traits / secret derives via `ex-guard-audit`."""
+    bin_path = resolve_ex_guard_audit_bin(repo_root)
+    proc = subprocess.run(
+        [str(bin_path), "--stdin-verifier"],
+        input=snippet,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode not in (0, 1):
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(
+            f"ex-guard-audit --stdin-verifier failed (exit {proc.returncode}): {detail}"
+        )
+    payload = json.loads(proc.stdout)
+    findings = payload.get("findings", [])
+    return [f for f in findings if isinstance(f, dict)]
+
+
 def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
     """Collect `.rs` files under `examples/` and `exercises/` eligible for unsafe-governance audit."""
     audit_files: List[pathlib.Path] = []
@@ -2841,8 +2336,7 @@ def verify_unsafe_code_governance(
         findings = [
             f
             for f in payload.get("findings", [])
-            if f.get("file") in safety_rels
-            and f.get("kind", "") not in ("unsealed_verifier_trait", "forbidden_secret_derive")
+            if f.get("file") in safety_rels and f.get("audit") in ("safety", "io")
         ]
     else:
         audit_files = _collect_safety_audit_files(repo_root)
@@ -2880,8 +2374,7 @@ def verify_verifier_sealing_and_secret_derives(
         findings = [
             f
             for f in payload.get("findings", [])
-            if f.get("file") in verifier_rels
-            and f.get("kind", "") != "missing_safety_comment"
+            if f.get("file") in verifier_rels and f.get("audit") in ("verifier", "io")
         ]
     else:
         audit_files = _collect_verifier_audit_files(repo_root)
@@ -2933,32 +2426,11 @@ def verify_from_request_parts_raw_header_guardrails(
     headers) remain permitted."""
     if "FromRequestParts" not in masked_code:
         return
-    n = len(masked_code)
-    for impl_match in FROM_REQUEST_PARTS_IMPL_RE.finditer(masked_code):
-        extractor_name = impl_match.group(1)
-        brace_idx = _find_async_fn_body_open_brace(masked_code, impl_match.end())
-        if brace_idx is None:
-            continue
-        end_idx = _skip_balanced(masked_code, brace_idx, "{", "}")
-        if end_idx == -1 or end_idx > n:
-            continue
-        raw_impl_body = raw_text[brace_idx + 1 : end_idx - 1]
-        masked_impl_body = masked_code[brace_idx + 1 : end_idx - 1]
-
-        found_headers: Set[str] = set()
-        for lit_start, lit_end in _collect_rust_literal_ranges(raw_impl_body):
-            lit_text = raw_impl_body[lit_start:lit_end]
-            for hm in _RAW_IDENTITY_HEADER_RE.finditer(lit_text):
-                found_headers.add(hm.group(1).lower())
-
-        if found_headers and not _AUTH_VERIFICATION_CALL_RE.search(masked_impl_body):
-            line_no = raw_text.count("\n", 0, impl_match.start()) + 1
-            headers_str = ", ".join(f"`{h}`" for h in sorted(found_headers))
-            errors.append(
-                f"{loc}:{line_no}: security-drift lint: `impl FromRequestParts` for "
-                f"`{extractor_name}` trusts raw identity header(s) ({headers_str}) without "
-                "calling `Actor::authenticate` / `AuthIssuer` verification"
-            )
+    for finding in audit_ast_checks_via_audit(raw_text, ["from_request_parts"]):
+        line_no = finding.get("line", 1)
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}:{line_no}: {detail}")
 
 
 def verify_no_verifier_wildcard_imports(

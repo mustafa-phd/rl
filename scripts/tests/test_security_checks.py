@@ -4599,7 +4599,7 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
             "    let _ = s;\n"
             "}\n"
         )
-        lex = verify_course._scan_rust2024_source(code)
+        lex = verify_course.lex_rust2024_via_audit(code)
 
         # Synchronized length and line count
         self.assertEqual(len(lex.masked_code), len(code))
@@ -4654,7 +4654,7 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
             "       tail */ let _ = s;\n"
             "    // eof line comment without newline"
         )
-        lex = verify_course._scan_rust2024_source(code)
+        lex = verify_course.lex_rust2024_via_audit(code)
 
         # Synchronized length, line count, and line_ranges
         self.assertEqual(lex.source, code)
@@ -4737,11 +4737,11 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
 
         # Unterminated literal and nested block comment edge cases
         unterm_str = 'let s = "unterminated\\';
-        lex_u1 = verify_course._scan_rust2024_source(unterm_str)
+        lex_u1 = verify_course.lex_rust2024_via_audit(unterm_str)
         self.assertEqual(lex_u1.literal_spans, ((8, len(unterm_str)),))
 
         unterm_blk = "/*/*/"
-        lex_u2 = verify_course._scan_rust2024_source(unterm_blk)
+        lex_u2 = verify_course.lex_rust2024_via_audit(unterm_blk)
         self.assertEqual(len(lex_u2.comment_spans), 1)
         self.assertEqual(
             (lex_u2.comment_spans[0].start, lex_u2.comment_spans[0].end),
@@ -4749,19 +4749,21 @@ class TestRust2024LexerAndSafetyComments(unittest.TestCase):
         )
 
     def test_scan_rust2024_source_and_fn_span_cache_immutability_and_hits(self) -> None:
+        from verifier import rust_audit
+
         sample = (
             "pub fn alpha(x: &str) -> usize {\n"
             '    let _ = r#"{"}"#;\n'
             "    x.len()\n"
             "}\n"
         )
-        verify_course._scan_rust2024_source.cache_clear()
-        info0 = verify_course._scan_rust2024_source.cache_info()
+        rust_audit._lex_rust2024_standalone.cache_clear()
+        info0 = rust_audit._lex_rust2024_standalone.cache_info()
         self.assertEqual(info0.maxsize, 2048)
 
-        lex1 = verify_course._scan_rust2024_source(sample)
-        lex2 = verify_course._scan_rust2024_source(sample)
-        info1 = verify_course._scan_rust2024_source.cache_info()
+        lex1 = verify_course.lex_rust2024_via_audit(sample)
+        lex2 = verify_course.lex_rust2024_via_audit(sample)
+        info1 = rust_audit._lex_rust2024_standalone.cache_info()
         self.assertIs(lex1, lex2)
         self.assertEqual(info1.misses, 1)
         self.assertEqual(info1.hits, 1)
@@ -5745,6 +5747,44 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             errors = []
             verify_course.verify_canonical_encoder_no_panics(root, errors)
             self.assertEqual(errors, [])
+
+    def test_typestate_aliased_phantom_data_triggers_all_four_violations(self) -> None:
+        code = (
+            "use std::marker::PhantomData as Pd;\n"
+            "pub struct Active;\n"
+            "pub struct Session<S> {\n"
+            "    pub token: String,\n"
+            "    _state: Pd<S>,\n"
+            "}\n"
+            "impl Session<Active> {\n"
+            "    pub fn new(token: String) -> Self {\n"
+            "        Self { token, _state: Pd }\n"
+            "    }\n"
+            "}\n"
+        )
+        errors: list[str] = []
+        verify_course._verify_typestate_code(code, "aliased_phantom.rs", errors)
+        joined = "\n".join(errors)
+        self.assertIn("encapsulated inside a `mod` boundary", joined, errors)
+        self.assertIn("must not expose `pub` fields", joined, errors)
+        self.assertIn("PhantomData<fn() -> ...>", joined, errors)
+        self.assertIn("bind its state parameter to a `mod sealed` state trait", joined, errors)
+
+    def test_jwt_claims_rejects_qualified_std_string_and_usize_exp(self) -> None:
+        code = (
+            "pub struct Claims {\n"
+            "    pub sub: std::string::String,\n"
+            "    pub iss: std::string::String,\n"
+            "    pub aud: std::string::String,\n"
+            "    pub exp: usize,\n"
+            "    pub iat: u64,\n"
+            "}\n"
+        )
+        errors: list[str] = []
+        verify_course.verify_jwt_claims_guardrails(code, "jwt.rs", errors)
+        joined = "\n".join(errors)
+        self.assertIn("`aud`", joined, errors)
+        self.assertIn("`exp: usize`", joined, errors)
 
 
 if __name__ == "__main__":

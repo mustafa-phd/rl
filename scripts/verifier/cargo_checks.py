@@ -30,21 +30,16 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from _verifier_parsers import (  # noqa: E402
+from verifier.parsers import (  # noqa: E402
     CargoWorkspaceResolver,
     FeatureActivation,
     YamlParseError,
     collect_all_declared_dep_extra_features,
     expand_feature_activations,
     extract_markdown_http_link_urls,
-    find_balanced_angle_end,
     is_rust_fence_info,
-    iter_rust_generic_struct_decls,
-    iter_rust_impl_for_generic_struct,
     parse_fence_info_tokens,
-    parse_rust_type_param_bounds,
     parse_yaml_workflow,
-    split_rust_top_level_commas,
 )
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,

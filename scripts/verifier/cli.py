@@ -115,6 +115,8 @@ from verifier.markdown_checks import (
     verify_standalone_framing,
     verify_toolchain_policy_prose,
 )
+from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit import prewarm_snapshot_snippets
 from verifier.security_checks import (
     verify_canonical_encoder_no_panics,
     verify_duplicate_ct_eq_definitions,
@@ -365,6 +367,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             tmp_dir = pathlib.Path(tmp)
             miri_crate_dir = setup_miri_crate(tmp_dir) if run_miri else None
             pending_rust_blocks: List[CodeBlock] = []
+
+            if run_standard:
+                prewarm_bodies: List[str] = []
+                for md_file in all_files:
+                    md_text = snapshot_read_text(md_file)
+                    for blk in extract_fenced_blocks(md_file, md_text):
+                        if is_rust_fence_info(blk.info) and blk.body:
+                            prewarm_bodies.append(blk.body)
+                prewarm_snapshot_snippets(
+                    snapshot,
+                    prewarm_bodies,
+                    include_security_checks=True,
+                )
 
             for md_file in all_files:
                 text = snapshot_read_text(md_file)
