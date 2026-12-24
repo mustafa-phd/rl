@@ -433,6 +433,44 @@ def iter_rust_impl_for_generic_struct(masked_code: str, struct_name: str) -> Lis
     return results
 
 
+def _find_rust_top_level_char(text: str, target: str) -> Optional[int]:
+    """Find the first top-level occurrence of single-char `target` (`=` or `:`) outside
+    nested `<...>`, `(...)`, `[...]`, ignoring `::` for `:` and `==`/`!=`/`<=`/`>=`/`=>` for `=`."""
+    angle = paren = bracket = 0
+    n = len(text)
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif paren == 0 and bracket == 0:
+            if ch == "<":
+                angle += 1
+            elif ch == ">":
+                if idx > 0 and text[idx - 1] in ("-", "="):
+                    pass
+                else:
+                    angle = max(0, angle - 1)
+            elif angle == 0 and ch == target:
+                if target == ":":
+                    prev_colon = idx > 0 and text[idx - 1] == ":"
+                    next_colon = idx + 1 < n and text[idx + 1] == ":"
+                    if not prev_colon and not next_colon:
+                        return idx
+                elif target == "=":
+                    prev_ch = text[idx - 1] if idx > 0 else ""
+                    next_ch = text[idx + 1] if idx + 1 < n else ""
+                    if prev_ch not in ("=", "!", "<", ">") and next_ch not in ("=", ">"):
+                        return idx
+                else:
+                    return idx
+    return None
+
+
 def parse_rust_type_param_bounds(
     raw_params: str,
     raw_where: str = "",
@@ -452,10 +490,13 @@ def parse_rust_type_param_bounds(
             const_name = tok[len("const ") :].split(":", 1)[0].strip()
             all_param_names.add(const_name)
             continue
-        if ":" in tok:
-            pname, pbound = tok.split(":", 1)
-            pname = pname.strip()
-            pbound = pbound.strip() or None
+        eq_idx = _find_rust_top_level_char(tok, "=")
+        if eq_idx is not None:
+            tok = tok[:eq_idx].strip()
+        colon_idx = _find_rust_top_level_char(tok, ":")
+        if colon_idx is not None:
+            pname = tok[:colon_idx].strip()
+            pbound: Optional[str] = tok[colon_idx + 1 :].strip() or None
         else:
             pname, pbound = tok, None
         if pname:
