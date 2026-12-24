@@ -9,10 +9,11 @@
 
 **خريطة الدرس:** نبدأ بمثال عملي يجمع اختبارات الوحدة مع عزل التبعيات عبر `Trait` (`Mocking`/`Fixture`)، ثم نقارن طبقات الاختبار الأربع (`Unit`، `Integration`، `Doc-Tests`، والاختبارات الخصوصية)، ونختم بالأخطاء الشائعة والتحدي العملي.
 
-## مثال عملي: اختبارات وحدة + عزل تبعية عبر Trait (Mocking / Fixture)
+## مثال عملي: اختبارات وحدة + عزل تبعية عبر Trait (`Mocking` / `Fixture`)
+
+لاختبار منطق يعتمد على ساعة النظام دون شبكة أو انتظار حقيقي، نعزل التبعية خلف سمة **`Clock`** ونمرّرها ككائن سمة **`clock: &dyn Clock`** (مؤشّر سمين يقبل `SystemClock` في الإنتاج و`FakeClock(u64)` في الاختبار). وتُسجّل السمة **`#[test]`** الدالة في `cargo test` بينما تمنع **`#[cfg(test)]`** تضمين بدائل الاختبار داخل ثنائي الإنتاج:
 
 ```rust
-// عزل التبعية الخارجية خلف سمة (Trait) يتيح اختبار المنطق بلا شبكة أو قاعدة بيانات
 trait Clock {
     fn now_secs(&self) -> u64;
 }
@@ -21,7 +22,6 @@ fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
     clock.now_secs() >= expires_at
 }
 
-// Fixture / Mock خفيف في الاختبار فقط (لا يحتاج أي مكتبة خارجية!)
 struct FakeClock(u64);
 impl Clock for FakeClock {
     fn now_secs(&self) -> u64 { self.0 }
@@ -30,24 +30,9 @@ impl Clock for FakeClock {
 #[test]
 fn token_expires_at_boundary() {
     assert!(!is_expired(100, &FakeClock(99)));
-    assert!(is_expired(100, &FakeClock(100))); // حالة حدية (Boundary)
-}
-
-#[test]
-fn property_monotonic_expiration() {
-    // تمهيد للاختبار الخصائصي: أي وقت أكبر من expires_at يجب أن يكون منتهيًا
-    for t in [100, 101, 500, u64::MAX] {
-        assert!(is_expired(100, &FakeClock(t)));
-    }
+    assert!(is_expired(100, &FakeClock(100)));
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`#[test]`، `#[cfg(test)]`، `&dyn Clock`، و `rustdoc`)
-
-- **`#[test]` و `#[cfg(test)]`:** السمة `#[test]` تُسجّل الدالة في مُشغّل اختبارات `cargo test`، بينما تضمن `#[cfg(test)]` عدم ترجمة وحدات الاختبار وبدائل المحاكاة (`FakeClock`) داخل ثنائي الإنتاج (`cargo build --release`).
-- **`clock: &dyn Clock` (كائن سمة مرجعي):** الكلمة `dyn` تُصرّح صراحةً بـ **التوزيع الديناميكي** عبر مؤشّر سمين `(data_ptr, vtable_ptr)`، ما يسمح بتمرير `&FakeClock(99)` أو `&SystemClock` لنفس الدالة دون معامل نوع `<C: Clock>`.
-- **`struct FakeClock(u64);` و `self.0`:** هيكل صفّي (Tuple Struct) خفيف الوزن؛ يحوي حقلًا واحدًا مجهول الاسم يُقرأ بـ `self.0` ويُبنى مباشرةً كـ `&FakeClock(100)`.
-- **توثيق `///` وسمات الكتل (`no_run` / `compile_fail`) والأسطر المخفية `# `:** تعليقات `///` تُولّد توثيق HTML وتُشغّل كـ Doc-Tests؛ وتثبت `compile_fail` أن سوء استخدام الواجهة (مثل `SessionToken(...)` بحقل خاص) يفشل ترجمته حتميًا.
 
 #### لماذا استخدمنا `&dyn Clock` في بديل الاختبار (`Test Double`)؟
 

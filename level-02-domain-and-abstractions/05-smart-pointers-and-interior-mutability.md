@@ -2,41 +2,66 @@
 
 المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box`)، والملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceLock`/`LazyLock` فوق **`UnsafeCell`**)، وتجنّب النسخ (`Cow`).
 
-**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (تنظيف RAII بترتيب LIFO و`std::mem::drop`)**، و`Box<T>` مقابل `Box<[T]>`، و`Rc`/`Arc` مع `Weak`، ثم نميّز بين `Cell` و`RefCell` و`OnceLock`/`LazyLock` و`Cow`، ونختم بـ `UnsafeCell<T>`.
+**خريطة الدرس:** نبني أمثلة `Box` و`Rc<RefCell<T>>`/`Weak` و`Cow` خطوةً بخطوة، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (تنظيف RAII بترتيب LIFO و`std::mem::drop`)**، و`Box<T>` مقابل `Box<[T]>`، و`Rc`/`Arc` مع `Weak`، ثم نميّز بين `Cell` و`RefCell` و`OnceLock`/`LazyLock` و`Cow`، ونختم بـ `UnsafeCell<T>`.
 
-## مثال عملي
+## مثال عملي: `Box<T>` ثم `Rc<RefCell<T>>`/`Weak` ثم `Cow`
+
+### 1. التخصيص الفردي على الكومة (`Box<T>`) للأنواع العودية
+
+يخصّص **`Box<T>`** القيمة على الـ Heap ويحتفظ بمؤشر ثابت الحجم (8 بايت) على المكدس؛ وهذا ضروري لتعريف قائمة عودية (`List`) لأن المترجم لا يستطيع حساب حجم نوع يحتوي نفسه مباشرةً دون `Box`:
 
 ```rust
-use std::{borrow::Cow, cell::RefCell, rc::{Rc, Weak}};
-
-// 1) Box<T>: ضروري للأنواع العودية ذات الحجم غير المحدود وقت الترجمة
 enum List { Cons(i32, Box<List>), Nil }
-fn sum(l: &List) -> i32 { match l { List::Cons(v, n) => v + sum(n), List::Nil => 0 } }
 
-// 2) Cow<'a, str>: صفر تخصيص دون تعديل، وتخصيص String فقط عند التعديل
-fn sanitize<'a>(s: &'a str) -> Cow<'a, str> {
-    if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
+fn sum(l: &List) -> i32 {
+    match l {
+        List::Cons(v, next) => v + sum(next),
+        List::Nil => 0,
+    }
 }
 
 fn main() {
     let list = List::Cons(10, Box::new(List::Cons(20, Box::new(List::Nil))));
-    println!("sum={}", sum(&list));
+    assert_eq!(sum(&list), 30);
+}
+```
 
-    // 3) Rc<RefCell<T>>: ملكية مشتركة + تعديل داخلي داخل خيط واحد
+### 2. الملكية المشتركة (`Rc<RefCell<T>>`) وكسر الحلقات (`Weak<T>`)
+
+يتيح **`Rc<T>`** تشارك الملكية داخل خيط واحد عبر عدّاد مراجع (`Rc::clone` تزيد العدّاد بـ `O(1)` دون نسخ البيانات)، بينما يتيح **`RefCell<T>`** التعديل الداخلي (`.borrow_mut()`) بفحص قواعد الاستعارة وقت التشغيل. ولكسر الحلقات المرجعية، يعطي **`Rc::downgrade`** مرجعًا ضعيفًا **`Weak<T>`** لا يمنع الإسقاط ويعيد `None` من `.upgrade()` بعد تحرير الأصل:
+
+```rust
+use std::{cell::RefCell, rc::{Rc, Weak}};
+
+fn main() {
     let log = Rc::new(RefCell::new(Vec::<&str>::new()));
-    let (a, b) = (Rc::clone(&log), Rc::clone(&log)); // يزيد العدّاد فقط O(1)
-    a.borrow_mut().push("init"); b.borrow_mut().push("ready");
-    println!("log={:?}", log.borrow());
+    let (a, b) = (Rc::clone(&log), Rc::clone(&log));
+    a.borrow_mut().push("init");
+    b.borrow_mut().push("ready");
+    assert_eq!(log.borrow().len(), 2);
 
-    // 4) Weak<T>: مرجع ضعيف (كمرجع الابن للأب) يكسر الحلقات ويعيد None بعد الإسقاط
     let parent = Rc::new("root");
     let weak: Weak<&str> = Rc::downgrade(&parent);
     assert_eq!(weak.upgrade().as_deref(), Some(&"root"));
     drop(parent);
     assert!(weak.upgrade().is_none());
+}
+```
 
-    let (clean, fixed) = (sanitize("safe-line"), sanitize("win\r\nline"));
-    println!("borrowed={} | owned={}", matches!(clean, Cow::Borrowed(_)), fixed.trim());
+### 3. الاستعارة أو الملكية عند الحاجة فقط (`Cow<'a, str>`)
+
+يتجنّب **`Cow<'a, str>`** (Copy-on-Write) تخصيص `String` على الكومة إذا لم يحتج النص لتعديل (`Cow::Borrowed`)، ولا يخصّص (`Cow::Owned`) إلا عند التغيير الفعلي:
+
+```rust
+use std::borrow::Cow;
+
+fn sanitize<'a>(s: &'a str) -> Cow<'a, str> {
+    if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
+}
+
+fn main() {
+    assert!(matches!(sanitize("safe-line"), Cow::Borrowed(_)));
+    assert_eq!(sanitize("win\r\nline").trim(), "win\nline");
 }
 ```
 

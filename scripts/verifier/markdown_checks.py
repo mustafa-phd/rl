@@ -2627,3 +2627,139 @@ def verify_lesson_01_pedagogical_ordering(
         )
 
 
+_CONCEPT_FIRST_ENFORCED_LEVELS = (
+    "level-01-",
+    "level-02-",
+    "level-03-",
+)
+_POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(r"^#{2,3}\s+تفكيك صياغة\b")
+_L1_1_PREMATURE_CARGO_RE = re.compile(
+    r"(?:\bCargo\.toml\b|\bcargo\s+(?:new|run|build|check|clippy|doc|fmt|test)\b)",
+    re.I,
+)
+_L1_1_CARGO_CLOSING_HEADING_RE = re.compile(
+    r"^##\s+.*(?:كيف تشغّل|تشغيل|Cargo)", re.I
+)
+_L1_1_CLEAN_CAST_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:ما هو تحويل الأنواع|تحويل الأنواع)", re.I
+)
+_L1_1_CAST_PITFALL_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:فخاخ\s+`?as`?|Truncation|اقتطاع)", re.I
+)
+
+
+def verify_concept_first_opening(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce concept-first lesson openings across Levels 1–3 and Lesson 1.1 invariants.
+
+    Checks:
+    1. Levels 1–3: substantive plain-Arabic explanation MUST precede the first Rust code block
+       after its heading (bans top-heavy `## مثال عملي` followed immediately by ```rust).
+    2. Levels 1–3: no post-hoc `##/### تفكيك صياغة` breakdown after the first Rust code block.
+    3. Levels 1–3: opening Rust snippet stays focused (<=15 non-empty lines in Level 1.2–1.8;
+       <=22 non-empty lines in Levels 2–3).
+    4. Lesson 1.1: no `Cargo.toml`/`cargo new`/`cargo clippy`/`cargo doc` before the closing
+       how-to-run section, and clean `as` type conversion MUST precede `as` casting pitfalls.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    level_dir = rel.parts[0]
+    if not level_dir.startswith(_CONCEPT_FIRST_ENFORCED_LEVELS):
+        return
+
+    is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
+    is_l1 = level_dir.startswith("level-01-")
+    max_first_lines = 10 if is_l1_1 else (15 if is_l1 else 22)
+
+    lines = text.splitlines()
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_is_rust = False
+    first_rust_start: Optional[int] = None
+    first_rust_lines = 0
+    counting_first_rust = False
+    prose_since_heading = 0
+    seen_any_heading = False
+    cargo_closing_line: Optional[int] = None
+    clean_cast_line: Optional[int] = None
+    cast_pitfall_line: Optional[int] = None
+
+    for line_no, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, info = opened
+                in_fence = True
+                fence_is_rust = is_rust_fence_info(info)
+                if fence_is_rust and first_rust_start is None:
+                    first_rust_start = line_no
+                    first_rust_lines = 0
+                    counting_first_rust = True
+                    if seen_any_heading and prose_since_heading == 0:
+                        errors.append(
+                            f"{rel_posix}:{line_no}: concept-first lint: first Rust code block "
+                            "appears immediately after a heading with zero preceding explanation; "
+                            "explain the concept in plain Arabic BEFORE showing code"
+                        )
+                continue
+
+            stripped = line.strip()
+            if line.startswith("##"):
+                seen_any_heading = True
+                prose_since_heading = 0
+                if first_rust_start is not None and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(line):
+                    errors.append(
+                        f"{rel_posix}:{line_no}: concept-first lint: post-code syntax breakdown "
+                        f"heading `{stripped}` appears after the first Rust code block; "
+                        "explain concepts BEFORE showing code"
+                    )
+                if is_l1_1:
+                    if cargo_closing_line is None and _L1_1_CARGO_CLOSING_HEADING_RE.match(line):
+                        cargo_closing_line = line_no
+                    if clean_cast_line is None and _L1_1_CLEAN_CAST_HEADING_RE.match(line):
+                        clean_cast_line = line_no
+                    if cast_pitfall_line is None and _L1_1_CAST_PITFALL_HEADING_RE.match(line):
+                        cast_pitfall_line = line_no
+            elif stripped and not stripped.startswith("#"):
+                prose_since_heading += 1
+
+            if is_l1_1 and cargo_closing_line is None and line_no > 1:
+                m_cargo = _L1_1_PREMATURE_CARGO_RE.search(line)
+                if m_cargo:
+                    errors.append(
+                        f"{rel_posix}:{line_no}: concept-first lint: Lesson 1.1 mentions "
+                        f"`{m_cargo.group(0)}` before the closing how-to-run section; "
+                        "do not introduce Cargo tooling at the start of Lesson 1.1"
+                    )
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                if counting_first_rust:
+                    if first_rust_lines > max_first_lines:
+                        errors.append(
+                            f"{rel_posix}:{first_rust_start}: concept-first lint: opening Rust code "
+                            f"block has {first_rust_lines} non-empty lines (exceeds limit of "
+                            f"{max_first_lines}); break into smaller concept-first micro-sections"
+                        )
+                    counting_first_rust = False
+                in_fence = False
+                fence_is_rust = False
+                continue
+            if counting_first_rust and line.strip():
+                first_rust_lines += 1
+
+    if is_l1_1 and cast_pitfall_line is not None:
+        if clean_cast_line is None or cast_pitfall_line <= clean_cast_line:
+            errors.append(
+                f"{rel_posix}:{cast_pitfall_line}: concept-first lint: Lesson 1.1 explains `as` "
+                "casting pitfalls before teaching basic `as` type conversion"
+            )
+
+
+

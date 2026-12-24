@@ -4,13 +4,15 @@
 
 **خريطة الدرس:** نبدأ بالمثال العملي لـ `CLI` والتدفقات والملفات، ثم نقارن أدوات `I/O` والعمليات و`Serde`، ونغطّي نظافة عمليات نظام التشغيل (تفادي الـ Zombies وإغلاق المقابض)، ونختم بالتحدي والأخطاء الشائعة.
 
-## مثال عملي
+## مثال عملي: معالجة التدفقات (`BufRead`/`Write`) ثم العمليات الفرعية (`Command`)
+
+### 1. معالجة التدفقات العامة عبر `BufRead` و `Write`
+
+بتقييد الدالة بالسمتين `<R: BufRead, W: Write>` وإرجاع `io::Result<usize>` (بديل `Result<usize, io::Error>` لتفعيل `?`), تعمل الدالة نفسها مع ملف أو `stdin` أو شريحة ذاكرة `&input[..]` (لأن `&[u8]` تطبّق `Read`). ينتج `reader.lines()` عنصر `io::Result<String>` لكل سطر، وتفرّغ `writer.flush()?` مخزن `BufWriter`:
 
 ```rust
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use std::process::{Command, Stdio};
 
-// 1) معالجة تدفق (Stream) عبر BufRead/Write: تعمل مع ملف أو stdin أو شريحة بايتات في الاختبارات!
 fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize> {
     let mut count = 0;
     for line in reader.lines() {
@@ -20,35 +22,36 @@ fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) ->
             count += 1;
         }
     }
-    writer.flush()?; // مهم مع BufWriter لضمان تفريغ البايتات المتبقية
+    writer.flush()?;
     Ok(count)
 }
 
 fn main() -> io::Result<()> {
-    // اختبار التدفق بذاكرة محلية (Cursor/Slice) بلا ملفات مؤقتة
     let input = b"INFO ok\nERROR disk full\nERROR timeout\n";
     let mut out = Vec::new();
     let matched = filter_lines(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
     assert_eq!(matched, 2);
-
-    // 2) تشغيل عملية فرعية بأمان عبر Command (تمرير الوسيطات كمصفوفة يمنع Shell Injection!)
-    // ملاحظة منصة: `true` أداة قياسية خاصة بـ Unix (غير متوفرة أصالةً على Windows)
-    let status = Command::new("true")
-        .stdin(Stdio::null())
-        .status()?;
-    println!("matched={matched} | exit_ok={} | env_set={}", status.success(), std::env::var_os("PATH").is_some());
     Ok(())
 }
 ```
 
-### تفكيك صياغة Rust من المبادئ الأولى (`<R: BufRead, W: Write>`، `io::Result<T>`، و `&input[..]`)
+### 2. تشغيل عملية فرعية بأمان عبر `std::process::Command`
 
-- **`fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize>`:** معاملا نوع عامّان بقيود سمات I/O: يقبل `R` أي قارئ مخزَّن (`BufReader<File>` أو `BufReader<&[u8]>`) ويقبل `W` أي كاتب (`BufWriter<Vec<u8>>` أو `stdout`)؛ وكلمة `mut writer` محلية لجسم الدالة ولا تغيّر التوقيع الخارجي.
-- **`io::Result<usize>` و `fn main() -> io::Result<()>`:** اسم بديل (Type Alias) لـ `std::result::Result<T, std::io::Error>`؛ إرجاعه من `main` يسمح باستعمال `?` مباشرةً لانتشار أخطاء الإدخال/الإخراج والعمليات الفرعية.
-- **`BufReader::new(&input[..])`:** `input` نوعه `&[u8; N]` (مرجع مصفوفة ثابتة لا يطبّق `Read` مباشرةً)، بينما الشريحة **`&[u8]`** تطبّق `Read`؛ اللاحقة `[..]` تحوّله إلى شريحة `&[u8]` جاهزة للاختبار في الذاكرة.
-- **`let line = line?;` و `writeln!(writer, "{line}")?;`:** المكرّر `reader.lines()` يُنتج `io::Result<String>` لكل سطر (لأن قراءة I/O قد تفشل بأي لحظة)؛ يُفكّ `?` القيمة أو يُعيد الخطأ، وتعمل `writeln!` مع أي نوع يطبّق `std::io::Write`.
+يمرّر **`Command::new`** اسم البرنامج ووسيطاته كمصفوفة مباشرةً دون غلاف صدفة (`shell`), ما يمنع حقن الأوامر (**Shell Injection**). *(ملاحظة منصة: `true` أداة قياسية خاصة بـ Unix)*:
 
-### 1. القراءة الصفرية التخصيص عبر `BufRead::read_line` وإعادة استخدام المخزن (`buf.clear()`)
+```rust
+use std::io;
+use std::process::{Command, Stdio};
+
+fn main() -> io::Result<()> {
+    let status = Command::new("true").stdin(Stdio::null()).status()?;
+    assert!(status.success());
+    assert!(std::env::var_os("PATH").is_some());
+    Ok(())
+}
+```
+
+### 3. القراءة الصفرية التخصيص عبر `BufRead::read_line` وإعادة استخدام المخزن (`buf.clear()`)
 
 المكرّر `reader.lines()` مريح وممتاز للملفات الصغيرة، لكنه يخصّص **`String` جديدًا على الكومة (Heap) لكل سطر** ثم يحرّره في نهاية الدورة! عند معالجة ملف سجلات يحوي 10 ملايين سطر، يُحدث هذا ضغطًا هائلًا على مخصّص الذاكرة. البديل الإنتاجي هو حلقة **`BufRead::read_line(&mut buf)`** مع إعادة استخدام `String` واحد عبر **`buf.clear()`** (التي تُصفّر الطول `len` إلى `0` مع **الاحتفاظ بالسعة `capacity`**، فلا يحدث أي تخصيص جديد بعد أطول سطر):
 

@@ -2,32 +2,44 @@
 
 المكررات (`Iterator`) في Rust **كسولة (Lazy)** — لا تُنفّذ أي عمل ولا تخصّص مصفوفات وسيطة حتى يستدعي المستهلك دالة مثل `sum()` أو `collect()`، ويدمجها المترجم مع الدوال المغلقة (التي تُفكّك إلى هياكل مجهولة متخصصة أحاديًا) في حلقة واحدة سريعة تزيل فحوصات الحدود (Bounds Checks).
 
-**خريطة الدرس:** نبدأ بالمثال العملي لسلسلة مكررات صفرية التخصيص، ثم نفكّك **تحويل الدالة المغلقة إلى `struct` مجهول** وهرمية `Fn`/`FnMut`/`FnOnce` واستقلالية `move`، ثم نبني **مكرّرًا مخصصًا (`Iterator`/`IntoIterator`/`FromIterator`) ونعيد الدوال المغلقة (`impl Fn` مقابل `Box<dyn Fn>`)**، ثم **`collect::<Result<Vec<_>, _>>()`** و **`for<'a>` (HRTBs)** و **`Iterator Fusion`**.
+**خريطة الدرس:** نبدأ بسلسلة مكررات صفرية التخصيص ثم التعديل عبر إغلاق `FnMut`، ثم نفكّك **تحويل الدالة المغلقة إلى `struct` مجهول** وهرمية `Fn`/`FnMut`/`FnOnce` واستقلالية `move`، ثم نبني **مكرّرًا مخصصًا (`Iterator`/`IntoIterator`/`FromIterator`) ونعيد الدوال المغلقة (`impl Fn` مقابل `Box<dyn Fn>`)**، ثم **`collect::<Result<Vec<_>, _>>()`** و **`for<'a>` (HRTBs)** و **`Iterator Fusion`**.
 
-## مثال عملي
+## مثال عملي: مكرّر كسول صفري التخصيص ثم إغلاق `FnMut`
+
+### 1. سلسلة مكرّرات كسولة (`iter` ← `copied` ← `filter` ← `map` ← `sum`)
+
+المحوّلات (`.copied()` و`.filter(...)` و`.map(...)`) **كسولة** لا تنشئ أي `Vec` وسيط؛ بل يمرّ كل عنصر عبر المراحل دفعةً واحدةً فور استدعاء المستهلك `.sum()`. وتستعير الدالة المغلقة `|&x| x > threshold` المتغير `threshold` للقراءة فقط (سمة **`Fn`**):
 
 ```rust
 fn main() {
     let latencies_ms = [12u32, 45, 8, 120, 30, 5];
     let threshold = 20;
 
-    // سلسلة مكررات صفرية التخصيص (Zero-allocation pipeline):
-    // لا تُنشئ أي Vec وسيط؛ عنصر واحد يمر بكل المراحل دفعة واحدة
     let slow_sum: u32 = latencies_ms
-        .iter()                         // يستعير &u32
-        .copied()                       // ينسخ u32 رخيصًا
-        .filter(|&x| x > threshold)     // Closure تستعير threshold (تطبّق Fn)
-        .map(|x| x - threshold)         // تحويل كل عنصر
-        .sum();                         // المستهلك (Consumer) الذي يشغّل السلسلة
+        .iter()
+        .copied()
+        .filter(|&x| x > threshold)
+        .map(|x| x - threshold)
+        .sum();
+    assert_eq!(slow_sum, 135);
+}
+```
 
-    // الدوال المغلقة تُصنّف تلقائيًا حسب طريقة التقاط البيئة:
+### 2. إغلاق يعدّل بيئته (`FnMut`)
+
+عندما يعدّل جسم الإغلاق متغيرًا خارجيًا (`hits += 1`)، يلتقط المترجم ذلك المتغير بمرجع حصري **`&mut`** ويصنّف الإغلاق تلقائيًا تحت سمة **`FnMut`** (لذا نصرّح بـ `let mut count_hit` لاستدعائه):
+
+```rust
+fn main() {
+    let latencies_ms = [12u32, 45, 8, 120, 30, 5];
+    let threshold = 20;
     let mut hits = 0u32;
-    let mut count_hit = |x: u32| {      // يلتقط hits بـ &mut → يطبّق FnMut
+
+    let mut count_hit = |x: u32| {
         if x > threshold { hits += 1; }
     };
     for &x in &latencies_ms { count_hit(x); }
-
-    println!("slow_sum={slow_sum}, hits={hits}");
+    assert_eq!(hits, 3);
 }
 ```
 

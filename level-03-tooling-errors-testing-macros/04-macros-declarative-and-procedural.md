@@ -6,38 +6,7 @@
 
 ## مثال عملي: `macro_rules!` مع التكرار (`$(...)*`)، النظافة النطاقية، ولغة مصغّرة (`DSL`)
 
-```rust
-// 1) ماكرو تصريحي يبني HashMap بنظافة نطاقية (Hygiene) تمنع تصادم المتغيرات
-macro_rules! str_map {
-    ( $( $k:expr => $v:expr ),* $(,)? ) => {{
-        let mut map = ::std::collections::HashMap::new();
-        $( map.insert($k, $v); )*
-        map
-    }};
-}
-
-// 2) لغة خاصة بالمجال (DSL) عبر macro_rules!: قواعد صلاحيات تُترجَم إلى match صفري التكلفة
-macro_rules! policy {
-    ( $( allow $role:literal => $action:literal );* $(;)? ) => {
-        |role: &str, action: &str| match (role, action) {
-            $( ($role, $action) => true, )*
-            _ => false,
-        }
-    };
-}
-
-fn main() {
-    let map = "لا يتصادم مع المتغير الداخلي للماكرو!";
-    let ports = str_map! { "http" => 80u16, "https" => 443u16, };
-    let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
-    assert!(ports["https"] == 443 && allow("admin", "write") && !allow("guest", "write"));
-    println!("{map} | https={} | guest_read={}", ports["https"], allow("guest", "read"));
-}
-```
-
-### 1. تفكيك نحو التكرار `$( $k:expr => $v:expr ),* $(,)?` من المبادئ الأولى
-
-نمط المطابقة في `str_map!` يبدو كثيف الرموز، لكنه يتألف من 6 عناصر نحوية منتظمة:
+قبل كتابة أول ماكرو تصريحي، ثبّت العناصر الستة لنحو التكرار `$( $k:expr => $v:expr ),* $(,)?`:
 
 | الرمز / المقطع | الدور النحوي | مثال مطابق أو توضيح |
 | --- | --- | --- |
@@ -48,7 +17,48 @@ fn main() {
 | **`*`** | مُكمِّم التكرار: **صفر أو أكثر** (مقابل `+` لـ **واحد أو أكثر**، و`?` لـ **صفر أو واحد**) | يسمح باستدعاء `str_map! {}` فارغًا دون خطأ |
 | **`$(,)?`** | فاصلة ختامية اختيارية (Optional Trailing Comma) | يسمح بكتابة فاصلة بعد آخر عنصر (`443u16,`) لتسهيل الفروق في Git |
 
-### 2. نظافة المسارات عبر `$crate::` والفرق بين `#[macro_export]` و `pub(crate) use`
+### 1. ماكرو تصريحي بنظافة نطاقية (`Hygiene`)
+
+المتغير المحلي `map` المعرَّف داخل الماكرو لا يتصادم أبدًا مع متغير `map` في دالة المستدعي بفضل **النظافة النطاقية (`Hygiene`)**:
+
+```rust
+macro_rules! str_map {
+    ( $( $k:expr => $v:expr ),* $(,)? ) => {{
+        let mut map = ::std::collections::HashMap::new();
+        $( map.insert($k, $v); )*
+        map
+    }};
+}
+
+fn main() {
+    let map = "لا يتصادم مع المتغير الداخلي للماكرو!";
+    let ports = str_map! { "http" => 80u16, "https" => 443u16, };
+    assert_eq!(ports["https"], 443);
+    println!("{map} | https={}", ports["https"]);
+}
+```
+
+### 2. لغة خاصة بالمجال (`DSL`) عبر `macro_rules!`
+
+بنفس آلية التكرار، يمكننا تحويل قواعد صلاحيات مقروءة (`allow "admin" => "write";`) إلى إغلاق `match` صفري التكلفة وقت الترجمة:
+
+```rust
+macro_rules! policy {
+    ( $( allow $role:literal => $action:literal );* $(;)? ) => {
+        |role: &str, action: &str| match (role, action) {
+            $( ($role, $action) => true, )*
+            _ => false,
+        }
+    };
+}
+
+fn main() {
+    let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
+    assert!(allow("admin", "write") && !allow("guest", "write"));
+}
+```
+
+### 3. نظافة المسارات عبر `$crate::` والفرق بين `#[macro_export]` و `pub(crate) use`
 
 النظافة النطاقية في `macro_rules!` تحمي **المتغيرات المحلية** تلقائيًا، لكنها **لا تحلّ مسارات الدوال والأنواع النسبية** من موضع تعريف الماكرو؛ بل تُحلّ المسارات من **موضع الاستدعاء (`Call Site`)**. فإذا استدعت حزمة أخرى أو وحدة فرعية ماكرو مكتبتك دون أن تستورد دوالك المساعدة، يفشل الترجمة ما لم تُرسِ المسار بـ **`$crate::`** (الذي يتوسّع دائمًا إلى جذر الحزمة المُعرِّفة) و **`::std::...`** لأنواع المكتبة القياسية:
 

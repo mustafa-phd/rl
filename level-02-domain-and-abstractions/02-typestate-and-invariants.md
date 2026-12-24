@@ -2,28 +2,42 @@
 
 بدل فحص صحة البيانات وترتيب العمليات وقت التشغيل بعبارات `if` متناثرة، ينقل **`Newtype`** و **`Typestate`** قواعد النطاق والأمن إلى **نظام الأنواع** بصفر تكلفة زمنية؛ بحيث تصبح الحالات غير الصالحة مستحيلة الترجمة أصلًا.
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `Newtype` و`Typestate`، ثم نفكّك خطأ `E0392` وضبط التباين عبر `PhantomData<fn() -> State>`، وتطابق التخطيط بـ `#[repr(transparent)]`، ونختم بالانتقالات الأفينية وفخ `#[derive(Debug)]` قبل [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md).
+**خريطة الدرس:** نبني **`Newtype`** ثم **`Typestate`** المختوم خطوةً بخطوة، ثم نفكّك خطأ `E0392` وضبط التباين عبر `PhantomData<fn() -> State>`، وتطابق التخطيط بـ `#[repr(transparent)]`، ونختم بالانتقالات الأفينية وفخ `#[derive(Debug)]` قبل [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md).
 
-## مثال عملي
+## مثال عملي: فرض الثوابت بـ `Newtype` ثم `Typestate`
+
+### 1. نمط `Newtype` (التحقق مرة واحدة عند الإنشاء)
+
+بدل تمرير `u16` خام وفحص `port >= 1024` في كل دالة، نغلّفه في هيكل صفّي بحقل خاص `struct ValidPort(u16)` مع **`#[repr(transparent)]`** (ليبقى حجمه ومحاذاة ذاكرته مطابقَين لـ `u16` تمامًا). تُجبر الدالة `ValidPort::new` كل مستخدم على المرور عبر نقطة التحقق الوحيدة (*Parse, don't validate*):
 
 ```rust
-// 1) Newtype: يمنع خلط المعرفات ويفرض صحة القيمة عند الإنشاء فقط (Parse, don't validate)
 #[derive(Debug, Clone, Copy)]
 #[repr(transparent)]
 struct ValidPort(u16);
+
 impl ValidPort {
     fn new(p: u16) -> Option<Self> { (p >= 1024).then_some(Self(p)) }
     fn get(self) -> u16 { self.0 }
 }
 
-// 2) Typestate: حالات صفرية الحجم (0 بايت) محصَّنة داخل وحدة وسمة مختومة تتحكم في العمليات وقت الترجمة
+fn main() {
+    let port = ValidPort::new(8080).unwrap();
+    assert_eq!(port.get(), 8080);
+    assert!(ValidPort::new(80).is_none());
+}
+```
+
+### 2. نمط `Typestate` المختوم (ترتيب العمليات وقت الترجمة)
+
+نرتقي الآن من التحقق من «قيمة» إلى التحقق من «تسلسل الحالات»: نعرّف علامات حالات صفرية الحجم (`Draft`، `Approved`، `Archived`) مغلقة داخل وحدة خاصة `mod sealed` لمنع تزوير حالات جديدة خارجيًا، ونربطها بالهيكل `ReleasePlan<State>` عبر `PhantomData<fn() -> State>`.
+
+كل انتقال يستهلك `self` بالملكية فتنقضي الحالة القديمة نهائيًا وتُحصر `read_manifest()` و`archive()` على `ReleasePlan<Approved>` فقط (وللتحصين الإنتاجي بـ `AuthStore` و`AuditSink` راجع [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md) و[`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)):
+
+```rust
 mod deployment {
     use std::marker::PhantomData;
 
-    mod sealed {
-        pub trait Sealed {}
-    }
-
+    mod sealed { pub trait Sealed {} }
     pub trait DeployState: sealed::Sealed {}
 
     pub struct Draft(());
@@ -45,10 +59,9 @@ mod deployment {
         pub fn new(service: &str) -> Self {
             Self { service: service.into(), _state: PhantomData }
         }
-
-        pub fn approve(self, signoff_code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
-            // ملاحظة أمنية: `==` هنا للتوضيح التعليمي فقط؛ في الإنتاج استخدم مخزن اعتماد ومقارنة ثابتة الزمن (انظر 2.2ب)
-            if signoff_code == "release-ok" {
+        pub fn approve(self, code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
+            // ملاحظة: `==` هنا للتوضيح؛ في الإنتاج استخدم مقارنة ثابتة الزمن (انظر 2.2ب)
+            if code == "release-ok" {
                 Ok(ReleasePlan { service: self.service, _state: PhantomData })
             } else {
                 Err("رمز اعتماد غير صالح")
@@ -57,10 +70,7 @@ mod deployment {
     }
 
     impl ReleasePlan<Approved> {
-        pub fn read_manifest(&self) -> String {
-            format!("خطة نشر معتمدة للخدمة {}", self.service)
-        }
-
+        pub fn read_manifest(&self) -> String { format!("خطة نشر معتمدة: {}", self.service) }
         pub fn archive(self) -> ReleasePlan<Archived> {
             ReleasePlan { service: self.service, _state: PhantomData }
         }
@@ -68,15 +78,11 @@ mod deployment {
 }
 
 fn main() {
-    let port = ValidPort::new(8080).unwrap();
     let plan = deployment::ReleasePlan::new("edge-api").approve("release-ok").unwrap();
-    println!("port={} | {}", port.get(), plan.read_manifest());
-    let _archived = plan.archive(); // يستهلك خطة النشر نهائيًا ويمنع أي read_manifest بعدها
+    println!("{}", plan.read_manifest());
+    let _archived = plan.archive();
 }
 ```
-
-- `ValidPort(u16)` مع `#[repr(transparent)]` يفرض قاعدة النطاق (`p >= 1024`) عند نقطة الإنشاء الوحيدة (*Parse, don't validate*)، فلا تحتاج الدوال المستهلِكة إلى إعادة التحقق.
-- `mod sealed` و`PhantomData<fn() -> State>` يغلقان الحالات الثلاث (`Draft` → `Approved` → `Archived`) بصفر بايت إضافية، ويحصران `read_manifest()` و`archive()` على `ReleasePlan<Approved>` فقط (وللتحصين الإنتاجي بمخزن هوية `AuthStore` وسجل تدقيق خارجي `AuditSink` راجع [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md) و[`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)).
 
 يوضح المخطط التالي كيف يفرض `Typestate` المختوم انتقالًا خطيًا أحادي الاتجاه يستهلك الحالة السابقة بالملكية (`self`) ويمنع القفز أو التزوير وقت الترجمة:
 

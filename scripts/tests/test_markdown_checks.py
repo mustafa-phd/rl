@@ -1537,6 +1537,7 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
             "> **خريطة الدرس:** خريطة مختصرة.\n\n"
             f"{body}\n\n"
             "## مثال عملي\n\n"
+            "شرح موجز للفكرة قبل المثال.\n\n"
             "```rust\n"
             "// [خارجي: مثال]\n"
             "fn demo() {}\n"
@@ -2838,6 +2839,61 @@ class TestLesson01PedagogicalOrdering(unittest.TestCase):
             ),
             [],
         )
+
+
+class TestConceptFirstOpening(unittest.TestCase):
+    def _run(self, rel_path: str, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_concept_first_opening(md_file, md_body, root, errors)
+            return errors
+
+    def test_accepts_concept_first_level_2_lesson(self) -> None:
+        good_md = (
+            "# 2.1 الهياكل\n\n"
+            "## مثال عملي\n\n"
+            "شرح مبسّط للمفهوم قبل الكود.\n\n"
+            "```rust\n"
+            "struct Point { x: i32 }\n"
+            "fn main() { let _ = Point { x: 1 }; }\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run("level-02-domain-and-abstractions/01-structs-enums-and-adts.md", good_md),
+            [],
+        )
+
+    def test_rejects_zero_prose_and_post_code_breakdown(self) -> None:
+        bad_md = (
+            "# 2.1 الهياكل\n\n"
+            "## مثال عملي\n\n"
+            "```rust\n"
+            "fn main() {}\n"
+            "```\n\n"
+            "### تفكيك صياغة Rust من المبادئ الأولى\n"
+        )
+        errors = self._run("level-02-domain-and-abstractions/01-structs-enums-and-adts.md", bad_md)
+        self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
+        self.assertTrue(any("post-code syntax breakdown" in e for e in errors), errors)
+
+    def test_rejects_premature_cargo_and_pitfalls_before_cast_in_lesson_01(self) -> None:
+        bad_l1_1 = (
+            "# 1.1 المتغيرات\n\n"
+            "## البدء\n\n"
+            "ابدأ بتشغيل `cargo new hello` وتعديل `Cargo.toml`.\n\n"
+            "```rust\n"
+            "fn main() { let x = 5; println!(\"{x}\"); }\n"
+            "```\n\n"
+            "### فخاخ `as`\n\n"
+            "### ما هو تحويل الأنواع\n"
+        )
+        errors = self._run("level-01-foundations/01-cargo-variables-and-types.md", bad_l1_1)
+        self.assertTrue(any("cargo new" in e for e in errors), errors)
+        self.assertTrue(any("casting pitfalls before teaching basic `as`" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

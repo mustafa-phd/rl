@@ -2,20 +2,36 @@
 
 استخدم **النوع المرتبط (`type Item;`)** عندما يملك كل نوع ناتجًا وحيدًا منطقيًا للسمة، واستخدم **المعامل العام (`Trait<T>`)** عندما يطبّق النوع السمة لعدة أهداف؛ ولا تنتقل من التوزيع الساكن إلى **`&dyn Trait`** عبر `vtable` إلا عند الحاجة لأنواع مختلطة وقت التشغيل.
 
-**خريطة الدرس:** نبدأ بالمثال الموحّد، ثم نحسم القرار بين `type Item` و`Trait<T>` مع الصيغة `<T as Trait>::Item`، ونشرح المؤشر السمين `dyn Trait` و`vtable` وتوقيع `Box<dyn Trait + Send + Sync + 'static>`، ونختم بقواعد `Dyn-Compatibility` (`E0038`).
+**خريطة الدرس:** نبدأ بالنوع المرتبط (`type Item`) ثم التوزيع الساكن مقابل `&dyn Trait` خطوةً بخطوة، ثم نحسم القرار بين `type Item` و`Trait<T>` مع الصيغة `<T as Trait>::Item`، ونشرح المؤشر السمين `dyn Trait` و`vtable` وتوقيع `Box<dyn Trait + Send + Sync + 'static>`، ونختم بقواعد `Dyn-Compatibility` (`E0038`).
 
-## مثال عملي
+## مثال عملي: النوع المرتبط (`type Item`) ثم التوزيع الديناميكي (`&dyn Trait`)
+
+### 1. النوع المرتبط (`type Item`) لسمة لها ناتج وحيد لكل نوع
+
+عندما يملك كل نوع يطبّق السمة **نوع ناتج واحدًا محددًا** (مثل محلّل يعيد طول الحزمة `usize`)، نعرّف **`type Item;`** داخل السمة ونشير إليه بـ **`Self::Item`** حتى لا نُجبر المستدعي على تمرير معامل نوع إضافي في كل توقيع:
 
 ```rust
-// 1) نوع مرتبط (Associated Type): لكل محلّل نوع ناتج واحد محدد
-trait Parser { type Item; fn parse(&self, raw: &[u8]) -> Self::Item; }
+trait Parser {
+    type Item;
+    fn parse(&self, raw: &[u8]) -> Self::Item;
+}
+
 struct LenParser;
 impl Parser for LenParser {
     type Item = usize;
     fn parse(&self, raw: &[u8]) -> usize { raw.len() }
 }
 
-// 2) Static Dispatch مقابل Dynamic Dispatch (&dyn Trait)
+fn main() {
+    assert_eq!(LenParser.parse(b"rust"), 4);
+}
+```
+
+### 2. التوزيع الساكن (`<H: Hasher>`) مقابل التوزيع الديناميكي (`&[&dyn Hasher]`)
+
+في التوزيع الساكن (`hash_static<H: Hasher>`) يخصّص المترجم نسخة لكل نوع وقت الترجمة. أمّا عندما تحتاج إلى شريحة واحدة تجمع **أنواعًا مختلفة** تطبّق نفس السمة (`XorHash` و`SumHash` معًا)، نستخدم **`&dyn Hasher`** (مؤشر سمين يضم مؤشر البيانات ومؤشر جدول الدوال `vtable`):
+
+```rust
 trait Hasher { fn digest(&self, data: &[u8]) -> u64; }
 struct XorHash;
 impl Hasher for XorHash {
@@ -25,14 +41,15 @@ struct SumHash;
 impl Hasher for SumHash {
     fn digest(&self, data: &[u8]) -> u64 { data.iter().map(|&b| b as u64).sum() }
 }
+
 fn hash_static<H: Hasher>(h: &H, data: &[u8]) -> u64 { h.digest(data) }
 fn hash_all(list: &[&dyn Hasher], data: &[u8]) -> Vec<u64> {
     list.iter().map(|h| h.digest(data)).collect()
 }
+
 fn main() {
     let payload = b"rust";
-    println!("len={} | static={} | dyn={:?}",
-        LenParser.parse(payload), hash_static(&XorHash, payload), hash_all(&[&XorHash, &SumHash], payload));
+    println!("static={} | dyn={:?}", hash_static(&XorHash, payload), hash_all(&[&XorHash, &SumHash], payload));
 }
 ```
 

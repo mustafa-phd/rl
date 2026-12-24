@@ -2,19 +2,36 @@
 
 تجمع Rust بين **الأنواع الجُدائية (Product Types — `struct`)** التي تحمل كل الحقول معًا، و**الأنواع المجموعية (Sum Types — `enum`)** التي تمثّل حالة واحدة بالضبط من عدة احتمالات تحمل بيانات مختلفة، مع **مطابقة شاملة (`match`)** يجبرك المترجم فيها على تغطية كل حالة، وتخطيط ذاكرة مضغوط يستغل **تحسين الفجوات (Niche Optimization)** لإلغاء وسم التعداد عند الإمكان.
 
-**خريطة الدرس:** نبدأ بالمثال العملي الموحّد لـ `struct` و `enum` ومطابقة `match`، ثم نغوص في **تخطيط الذاكرة والحشو (Padding)** و**تحسين الفجوات (`Niche Optimization`)** وتقليص الحالات الضخمة بـ `Box<T>`، ثم نعالج **التعدادات التكرارية (Recursive ADTs)**، وبعدها نفكّك روابط الأنماط (`ref` / `ref mut` و `@`)، وتمرير الأخطاء بـ **`?` و `From`**، وأخيرًا نضبط تطوّر الواجهات عبر `#[non_exhaustive]`.
+**خريطة الدرس:** نبني `struct` و `impl` و `enum` ومطابقة `match` خطوةً بخطوة، ثم نغوص في **تخطيط الذاكرة والحشو (Padding)** و**تحسين الفجوات (`Niche Optimization`)** وتقليص الحالات الضخمة بـ `Box<T>`، ثم نعالج **التعدادات التكرارية (Recursive ADTs)**، وبعدها نفكّك روابط الأنماط (`ref` / `ref mut` و `@`)، وتمرير الأخطاء بـ **`?` و `From`**، وأخيرًا نضبط تطوّر الواجهات عبر `#[non_exhaustive]`.
 
-## مثال عملي
+## مثال عملي: بناء `struct` و `impl` ثم `enum` ومطابقة `match`
+
+### 1. الهيكل (`struct`) وربط الدوال (`impl`، `Self`، `&self` مقابل `self`)
+
+**الهيكل (`struct`)** يجمع عدة حقول مسمّاة في نوع واحد (نوع جُدائي). داخل كتلة **`impl Endpoint`** نربط دوالًا بالنوع: تشير **`Self`** إلى `Endpoint` نفسه، ويختصر `port` كتابة `port: port`، وتحوّل `host.into()` الشريحة `&str` إلى `String`. أمّا الفرق الحاسم ففي المستقبل: **`&self`** يستعير الهيكل للقراءة ويبقيه صالحًا بعد الاستدعاء، بينما **`self`** يستهلك ملكيته لينقل حقله (`self.host`) دون نسخ:
 
 ```rust
 struct Endpoint { host: String, port: u16 }
 
 impl Endpoint {
     fn new(host: &str, port: u16) -> Self { Self { host: host.into(), port } }
-    fn describe(&self) -> String { format!("{}:{}", self.host, self.port) } // &self: استعارة للقراءة
-    fn into_host(self) -> String { self.host }                              // self: يستهلك الملكية
+    fn describe(&self) -> String { format!("{}:{}", self.host, self.port) }
+    fn into_host(self) -> String { self.host }
 }
 
+fn main() {
+    let ep = Endpoint::new("127.0.0.1", 443);
+    println!("{} -> host={}", ep.describe(), ep.into_host());
+}
+```
+
+### 2. التعداد (`enum`) ومطابقة `match` مع حارس المطابقة (`Match Guard`)
+
+**التعداد (`enum`)** يمثّل قيمةً تكون في **حالة واحدة فقط** في كل لحظة، ويمكن لكل حالة حمل بيانات مختلفة: حالة وحدة بلا بيانات (`Anonymous`)، حالة بحقول مسمّاة (`Token { .. }`)، أو حالة صفّية (`Revoked(u64)`).
+
+عند مطابقة مرجع `ev: &AuthEvent` عبر **`match`**، يستنتج المترجم `scope: &&'static str` تلقائيًا؛ ويمكن إضافة شرط إضافي بعد النمط يُسمّى **حارس المطابقة (`if *scope == "admin"`)** — إذا فشل الشرط ينتقل المترجم للذراع التالي:
+
+```rust
 enum AuthEvent {
     Anonymous,
     Token { user_id: u64, scope: &'static str },
@@ -24,27 +41,18 @@ enum AuthEvent {
 fn audit(ev: &AuthEvent) -> String {
     match ev {
         AuthEvent::Anonymous => "زائر".into(),
-        AuthEvent::Token { user_id, scope } if *scope == "admin" => format!("مشرف #{user_id}"), // Match Guard
+        AuthEvent::Token { user_id, scope } if *scope == "admin" => format!("مشرف #{user_id}"),
         AuthEvent::Token { user_id, scope } => format!("مستخدم #{user_id} ({scope})"),
         AuthEvent::Revoked(id) => format!("موقوف #{id}"),
     }
 }
 
 fn main() {
-    let ep = Endpoint::new("127.0.0.1", 443);
-    println!("{} -> host={}", ep.describe(), ep.into_host());
     for ev in [AuthEvent::Anonymous, AuthEvent::Token { user_id: 7, scope: "admin" }, AuthEvent::Revoked(9)] {
         println!("{}", audit(&ev));
     }
 }
 ```
-
-### تفكيك صياغة Rust من المبادئ الأولى (`Self`، `&self` مقابل `self`، `Match Guard`، و `host.into()`)
-
-- **`fn new(host: &str, port: u16) -> Self { Self { host: host.into(), port } }`:** `Self` اختصار لاسم النوع (`Endpoint`)؛ واستدعاء `host.into()` يحوّل `&str` إلى `String` تلقائيًا عبر `From<&str>` لأن المترجم يعرف نوع الحقل `host: String`، وكتابة `port` وحدها اختصار لحقل مطابق للاسم (`port: port`).
-- **`fn describe(&self)` مقابل `fn into_host(self)`:** `&self` يستعير الهيكل للقراءة فقط ويبقي `ep` صالحًا بعد الاستدعاء؛ أما `self` فيستهلك ملكية `ep` كاملةً لينقل `self.host` (`String`) دون نسخ — ولذا لو استدعيت `ep.describe()` بعد `ep.into_host()` يرفضه المترجم فورًا.
-- **حالات `enum AuthEvent` الثلاث:** يجمع التعداد في Rust بين حالة وحدة بلا بيانات (`Anonymous`)، وحالة هيكلية بحقول مسمّاة (`Token { user_id: u64, scope: &'static str }`)، وحالة صفّية (`Revoked(u64)`).
-- **`AuthEvent::Token { user_id, scope } if *scope == "admin"` (حارس المطابقة — Match Guard):** لأننا نطابق مرجعًا `ev: &AuthEvent`، يستنتج المترجم `scope: &&'static str` (Match Ergonomics)؛ فيفكّ `*scope` طبقة المرجع لمقارنتها مع `"admin"`، وإذا فشل شرط `if` ينتقل المترجم تلقائيًا للذراع التالي.
 
 ### خطأ قريب (Near-Miss)
 

@@ -6,23 +6,57 @@
 
 ## مثال عملي: هرمية أخطاء مكتبة نقية بـ `std::error::Error` و `From`
 
+قبل كتابة خطأ مكتبة قياسي، ثبّت معنى التوقيعين اللذين تطلبهما `Display::fmt` و `std::error::Error::source`:
+
+| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
+| --- | --- | --- |
+| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل **عمرًا مجهولًا (`'_`)** | `Formatter<'a>` يملك معامل عمر؛ كتابة **`'_`** تُظهر وجود الاستعارة وتطلب من المترجم استنتاجها |
+| **`Option<...>`** | الخطأ إما **جذر** بلا سبب داخلي (`None`) أو **غلاف** لسبب أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
+| **`&(dyn std::error::Error + 'static)`** | مرجع لكائن سمة لا يحتوي على مراجع مؤقتة | لأن حالات `enum` قد تغلّف أنواع أخطاء مختلفة، ولأن **`downcast_ref::<T>()`** يعتمد على `TypeId` الذي يشترط `'static` |
+
+### 1. تعريف هرمية الأخطاء (`enum`) وتنسيقها بـ `Display`
+
+تبدأ هرمية أخطاء المكتبة بتعداد `enum` يصف كل حالة فشل برمجيًا، مع تطبيق `Display` لعرض رسالة بشرية واضحة:
+
 ```rust
 use std::fmt;
-use std::num::ParseIntError;
 
-// هرمية أخطاء مكتبة: كل حالة فشل محددة وقابلة للمطابقة (match) برمجيًا
 #[derive(Debug)]
-enum ConfigError {
-    EmptyInput,
-    InvalidPort(ParseIntError),
-    OutOfRange(u16),
-}
+enum ConfigError { EmptyInput, OutOfRange(u16) }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyInput => write!(f, "الإعداد فارغ"),
-            // لا تكرّر `{e}` هنا لأن `Error::source()` يعرّض السبب الداخلي بالفعل!
+            Self::OutOfRange(p) => write!(f, "المنفذ {p} خارج النطاق المسموح (1024..=65535)"),
+        }
+    }
+}
+
+fn main() {
+    assert_eq!(ConfigError::EmptyInput.to_string(), "الإعداد فارغ");
+    assert!(ConfigError::OutOfRange(80).to_string().contains("80"));
+}
+```
+
+### 2. ربط سلسلة الأسباب (`Error::source`) والتحويل التلقائي (`From` مع `?`)
+
+بعد تعريف التعداد وتنسيقه، نضيف حالةً تغلّف خطأً داخليًا (`InvalidPort(ParseIntError)`) مع ثلاث لبنات أساسية:
+- تطبيق **`std::error::Error`** مع `source()` يحافظ على سلسلة الأسباب الداخلية دون تكرارها في `Display`.
+- تطبيق **`From<ParseIntError>`** يتيح لعامل **`?`** تحويل خطأ `trimmed.parse()?` تلقائيًا إلى `ConfigError::InvalidPort`.
+- دالة `parse_port` تعيد `Result<u16, ConfigError>` نظيفًا قابلًا للمطابقة البرمجية:
+
+```rust
+use std::fmt;
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+enum ConfigError { EmptyInput, InvalidPort(ParseIntError), OutOfRange(u16) }
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyInput => write!(f, "الإعداد فارغ"),
             Self::InvalidPort(_) => write!(f, "منفذ غير رقمي"),
             Self::OutOfRange(p) => write!(f, "المنفذ {p} خارج النطاق المسموح (1024..=65535)"),
         }
@@ -31,14 +65,10 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InvalidPort(e) => Some(e), // يحافظ على سلسلة الأسباب (Error Chain)
-            _ => None,
-        }
+        match self { Self::InvalidPort(e) => Some(e), _ => None }
     }
 }
 
-// تحويل تلقائي يتيح استخدام `?` مباشرةً فوق ParseIntError
 impl From<ParseIntError> for ConfigError {
     fn from(e: ParseIntError) -> Self { Self::InvalidPort(e) }
 }
@@ -46,7 +76,7 @@ impl From<ParseIntError> for ConfigError {
 fn parse_port(raw: &str) -> Result<u16, ConfigError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() { return Err(ConfigError::EmptyInput); }
-    let port: u16 = trimmed.parse()?; // يستدعي From<ParseIntError> تلقائيًا
+    let port: u16 = trimmed.parse()?;
     if port < 1024 { return Err(ConfigError::OutOfRange(port)); }
     Ok(port)
 }
@@ -57,19 +87,11 @@ fn main() {
 }
 ```
 
-### تفكيك الصياغة من المبادئ الأولى: `Formatter<'_>` و `Option<&(dyn Error + 'static)>`
-
-التوقيعان في `Display::fmt` و `Error::source` يجمعان رموزًا خاصة بـ Rust قد تبدو غامضة للوهلة الأولى؛ تفكيك كل رمز يزيل الالتباس نهائيًا:
-
-| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
-| --- | --- | --- |
-| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل **عمرًا مجهولًا (`'_`)** مرتبطًا بمخزن الكتابة الداخلي | `Formatter<'a>` يملك معامل عمر؛ كتابة **`'_` (Anonymous / Elided Lifetime)** تخبر القارئ صراحةً بوجود عمر مستعار وتطلب من المترجم استنتاجه تلقائيًا بدل إخفائه (`elided_lifetimes_in_paths`) |
-| **`Option<...>`** | الخطأ قد يكون **جذرًا** بلا سبب داخلي (`None`) أو **غلافًا** لخطأ أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
-| **`&(...)`** | مرجع مستعار مشترك لسبب الخطأ يعيش بقدر عمر `&self` | يمنع نقل ملكية الخطأ الداخلي أو نسخه عند الفحص أو التسجيل |
-| **`dyn std::error::Error`** | **كائن سمة (Trait Object)** بتوزيع ديناميكي (Dynamic Dispatch) | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ)، فلا يمكن إرجاع نوع ملموس واحد |
-| **`+ 'static`** | قيد عمر كائن السمة: النوع الملموس خلف `dyn Error` **لا يحتوي على مراجع مستعارة مؤقتة** | لسببين حاسمين: (1) الافتراضي في Rust لـ `&'a dyn Trait` هو `&'a (dyn Trait + 'a)`، وهو أضيق من `'static`؛ (2) دالة **`downcast_ref::<T>()`** تعتمد على `Any::TypeId` التي **لا تصح صوتيًا إلا للأنواع `'static`** لأن `TypeId` لا يتضمن الأعمار |
-
 #### تتبّع سلسلة `Error::source()` وفحص النوع عبر `downcast_ref`
+
+عند وصول خطأ مغلَّف لطبقة التسجيل أو الاختبار، نسير على السلسلة خطوةً بخطوة عبر `while let Some(cause) = cur.source()`:
+- يتيح قيد `+ 'static` استدعاء **`downcast_ref::<ParseIntError>()`** للتحقق برمجيًا من نوع السبب الجذري.
+- هكذا نفرّق بين خطأ إدخال وخطأ شبكة دون تفكيك نص رسالة `Display` الهشّة:
 
 ```rust
 use std::error::Error;

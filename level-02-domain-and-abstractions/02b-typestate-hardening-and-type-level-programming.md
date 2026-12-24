@@ -2,21 +2,48 @@
 
 نمط `Typestate` و`Newtype` **ينهار أمنيًا** عبر حدود الحزم إذا تُرك حقل `pub` أو سمة الحالة مفتوحة؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و **`Typestate Builder`**، و **`const generics`** مع إغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن ومنع `Clone`/`Deserialize` غير المحروس).
 
-**خريطة الدرس:** نبدأ ببوابة النشر المحصَّنة بـ `mod sealed` والمتجه `VecN<Unit, const N: usize>`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية بين `Typestate` وقت الترجمة و`enum` FSM وقت التشغيل.
+**خريطة الدرس:** نبدأ بالبرمجة على مستوى الأنواع (`const generics` و`PhantomData`) ثم بوابة النشر المحصَّنة بـ `mod sealed`، ثم نعرض آليات الإغلاق الأربع، و`Typestate Builder`، وحدود `const generics`، ونختم بتحذيرات الإنتاج (`Timing Side-Channel`، `AuthStore`/`AuditSink`، حدود `compile_fail`) والمفاضلة المعمارية بين `Typestate` وقت الترجمة و`enum` FSM وقت التشغيل.
 
-## مثال عملي
+## مثال عملي: البرمجة على مستوى الأنواع ثم بوابة النشر المحصَّنة
+
+### 1. دمج العلامة الصفرية (`PhantomData`) مع `const generics`
+
+عندما تضع وحدة القياس (`Unit`) وطول المتجه (`const N: usize`) في **هوية النوع** نفسه (`VecN<Unit, const N: usize>`), يمنع المترجم جمع أمتار مع ثوانٍ أو جمع متجه بطول 2 مع متجه بطول 3 **وقت الترجمة بصفر بايتات إضافية**:
 
 ```rust
 use std::marker::PhantomData;
 
-// 1) Typestate محصَّن: وحدة مغلقة + سمة مختومة (mod sealed) + حقول خاصة + علامات غير قابلة للإنشاء خارجيًا
+struct Meters;
+struct VecN<Unit, const N: usize> {
+    vals: [f64; N],
+    _u: PhantomData<fn() -> Unit>,
+}
+
+impl<Unit, const N: usize> VecN<Unit, N> {
+    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
+    fn add(self, rhs: Self) -> Self {
+        Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i]))
+    }
+}
+
+fn main() {
+    let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
+    assert_eq!(d.vals, [4.0, 6.0]);
+}
+```
+
+### 2. تحصين `Typestate` عبر `mod sealed` والحقول الخاصة
+
+لإغلاق منافذ التزوير عبر حدود الحزم، نجمع ثلاث طبقات حماية داخل وحدة `release_hardened`:
+- تمنع الوحدة الخاصة **`mod sealed`** أي كود خارجي من تنفيذ السمة `ReleaseState`.
+- تمنع الحقول الخاصة في **`ReleaseGate`** البناء الحرفي للهيكل من خارج الوحدة.
+- يمنع **`Approved(())`** إنشاء العلامة خارجيًا مع بقاء حجمها **`0` بايت** تمامًا:
+
+```rust
 mod release_hardened {
     use std::marker::PhantomData;
 
-    mod sealed {
-        pub trait Sealed {}
-    }
-
+    mod sealed { pub trait Sealed {} }
     pub trait ReleaseState: sealed::Sealed {}
 
     pub struct Pending(());
@@ -35,7 +62,6 @@ mod release_hardened {
         pub fn new(service: &str) -> Self {
             Self { service: service.into(), _state: PhantomData }
         }
-
         pub fn approve(self, signoff_code: &str) -> Result<ReleaseGate<Approved>, &'static str> {
             // في الإنتاج استخدم مقارنة ثابتة الزمن (انظر قسم التحذيرات الأمنية أدناه)
             if signoff_code == "release-ok" {
@@ -47,22 +73,7 @@ mod release_hardened {
     }
 
     impl ReleaseGate<Approved> {
-        pub fn manifest(&self) -> String {
-            format!("release:{}", self.service)
-        }
-    }
-}
-
-// 2) البرمجة على مستوى الأنواع: دمج PhantomData (وحدة/بُعد) مع const generics (طول ثابت) بصفر تكلفة
-struct Meters;
-struct VecN<Unit, const N: usize> {
-    vals: [f64; N],
-    _u: PhantomData<fn() -> Unit>,
-}
-impl<Unit, const N: usize> VecN<Unit, N> {
-    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
-    fn add(self, rhs: Self) -> Self {
-        Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i]))
+        pub fn manifest(&self) -> String { format!("release:{}", self.service) }
     }
 }
 
@@ -70,15 +81,11 @@ fn main() {
     let approved = release_hardened::ReleaseGate::new("edge-api")
         .approve("release-ok")
         .expect("valid signoff");
-    let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
     assert_eq!(approved.manifest(), "release:edge-api");
     assert_eq!(std::mem::size_of::<release_hardened::Approved>(), 0);
-    println!("hardened={} | d={:?}", approved.manifest(), d.vals);
 }
 ```
 
-- `release_hardened` يغلق أربعة منافذ تزوير معًا: `mod sealed` يمنع تنفيذ `ReleaseState` خارجيًا، والحقول الخاصة تمنع البناء الحرفي للهيكل، و`Approved(())` يمنع إنشاء العلامة من الخارج مع بقاء حجمها `0` بايت.
-- `VecN<Unit, const N: usize>` يدمج العلامة الصفرية (`PhantomData<fn() -> Unit>`) مع طول ثابت في هوية النوع (`const N`)، فيمنع جمع وحدات أو أبعاد مختلفة وقت الترجمة.
 - **توقّع قبل القراءة:** ما الخطآن الدقيقان اللذان سيصدرهما المترجم إذا حاول كود خارجي تنفيذ `ReleaseState` لـ `ForgedOverride` أو بناء `ReleaseGate::<Approved>` حرفيًا؟
 
 ### خطأ قريب (Near-Miss): التحصين بالحقول الخاصة و `mod sealed` يرفض التزوير وقت الترجمة
