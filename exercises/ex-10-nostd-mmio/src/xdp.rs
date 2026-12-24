@@ -49,8 +49,9 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///    - أي وسم مبتور أو تكديس يتجاوز وسمين يُسقَط (`Drop`).
 /// 3. **الطبقة الثالثة (`L3`):**
 ///    - **`ETH_P_IPV4`:** طول أساسي `20` بايت، `version == 4`، `IHL >= 5`، اكتمال طول الترويسة الكامل (`IHL * 4`) داخل الحزمة،
-///      ورفض شظايا IPv4 غير الأولية (إزاحة التجزئة ذات 13-بت في البايتَين `6..8` غير صفرية) مع قبول `DF`/`MF` عند `frag_offset == 0`.
-///      البروتوكولات غير `TCP`/`UDP` في حزمة IPv4 سليمة تمرّ (`Pass`).
+///      ورفض شظايا IPv4 غير الأولية (إزاحة التجزئة ذات 13-بت في البايتَين `6..8` غير صفرية) مع قبول `DF`/`MF` عند `frag_offset == 0`،
+///      وإسقاط بروتوكولات IPsec المعتمة `IPPROTO_ESP` (`50`) / `IPPROTO_AH` (`51`) بسياسة **Fail-Closed** (`Drop`).
+///      أما بقية البروتوكولات غير `TCP`/`UDP` (مثل `ICMP = 1`) في حزمة IPv4 سليمة فتمرّ (`Pass`).
 ///    - **`ETH_P_IPV6`:** طول ثابت `40` بايت و`version == 6` مع تتبّع محدود لترويسات امتداد IPv6 حتى
 ///      `MAX_IPV6_EXT_HEADERS = 4` (`IPPROTO_HOPOPTS`، `IPPROTO_ROUTING`، `IPPROTO_DSTOPTS` بطول `(hdr_ext_len + 1) * 8`،
 ///      و`IPPROTO_FRAGMENT` بطول `IPV6_FRAG_HLEN = 8` مع قبول الشظية الأولية فقط حيث `(frag[2..4] & 0xFFF8) == 0`).
@@ -413,6 +414,22 @@ mod tests {
         let (mut reserved_bit, res_len) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
         reserved_bit[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x8000u16.to_be_bytes());
         assert_eq!(xdp_filter_packet(&reserved_bit[..res_len]), XdpAction::Pass);
+
+        // بروتوكولات IPsec المعتمة ESP (50) و AH (51) فوق IPv4 تُسقَط Fail-Closed أسوةً بـ IPv6
+        for opaque in [IPPROTO_ESP, IPPROTO_AH] {
+            let (direct_v4_ipsec, len_d) = build_ipv4_packet(&[], 5, opaque, 50000, 443);
+            assert_eq!(
+                xdp_filter_packet(&direct_v4_ipsec[..len_d]),
+                XdpAction::Drop
+            );
+
+            let (opts_v4_ipsec, len_o) = build_ipv4_packet(&[], 6, opaque, 50000, 443);
+            assert_eq!(xdp_filter_packet(&opts_v4_ipsec[..len_o]), XdpAction::Drop);
+
+            let (vlan_v4_ipsec, len_v) =
+                build_ipv4_packet(&[(ETH_P_8021Q, 100)], 5, opaque, 50000, 443);
+            assert_eq!(xdp_filter_packet(&vlan_v4_ipsec[..len_v]), XdpAction::Drop);
+        }
     }
 
     #[test]

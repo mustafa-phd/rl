@@ -61,6 +61,7 @@ enum ContractRule {
     InnerAttr {
         attr: &'static str,
     },
+    RequireNoStd,
     UniqueFn {
         fn_name: &'static str,
     },
@@ -245,10 +246,12 @@ impl DrillContract {
         self
     }
 
-    /// يفرض وجود `#![no_std]` على مستوى الحزمة.
+    /// يفرض وجود `#![no_std]` على مستوى الحزمة مع حظر `extern crate std`/`alloc`
+    /// وبوادئ المسارات/الاستيراد `std::` و`alloc::`.
     #[must_use]
-    pub fn require_no_std(self) -> Self {
-        self.require_inner_attr("#![no_std]")
+    pub fn require_no_std(mut self) -> Self {
+        self.rules.push(ContractRule::RequireNoStd);
+        self
     }
 
     /// يفرض وجود تعريف إنتاجي وحيد للدالة `fn_name`.
@@ -624,6 +627,25 @@ impl DrillContract {
                         return Err(format!(
                             "انتهاك السمة الداخلية في `{label}`: يجب الإبقاء على `{attr}`."
                         ));
+                    }
+                }
+                ContractRule::RequireNoStd => {
+                    if !parsed.has_inner_attr("#![no_std]") {
+                        return Err(format!(
+                            "انتهاك السمة الداخلية في `{label}`: يجب الإبقاء على `#![no_std]`."
+                        ));
+                    }
+                    for forbidden_crate in ["std", "alloc"] {
+                        if parsed.has_extern_crate(forbidden_crate) {
+                            return Err(format!(
+                                "انتهاك نقاء `#![no_std]` في `{label}`: يُمنع استيراد `extern crate {forbidden_crate};` في بيئة `#![no_std]` نقية."
+                            ));
+                        }
+                        if parsed.contains_use_or_path_prefix(&[forbidden_crate]) {
+                            return Err(format!(
+                                "انتهاك نقاء `#![no_std]` في `{label}`: يُمنع استخدام مسارات أو استيرادات `{forbidden_crate}::` في بيئة `#![no_std]` نقية."
+                            ));
+                        }
                     }
                 }
                 ContractRule::UniqueFn { fn_name } => {

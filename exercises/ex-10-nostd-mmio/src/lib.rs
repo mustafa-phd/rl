@@ -305,9 +305,9 @@ fn main() {
                                     .to_string(),
                             );
                         }
-                        if !parsed.contains_use_or_path_prefix(&["core", "ptr"]) {
+                        if parsed.contains_use_or_path_prefix(&["std", "ptr"]) {
                             return Err(
-                                "انتهاك مسار الوصول المتطاير: يجب استخدام `core::ptr::read_volatile` و`core::ptr::write_volatile` في التدريب 03."
+                                "انتهاك مسار الوصول المتطاير: يُمنع استخدام `std::ptr` في التدريب 03؛ استخدم `core::ptr` أو أساليب المؤشر `addr.read_volatile()`/`addr.write_volatile(val)`."
                                     .to_string(),
                             );
                         }
@@ -319,23 +319,41 @@ fn main() {
                             "03_unsafe_op_in_unsafe_fn_mmio.rs",
                             "mmio_write_u32",
                         )?;
+                        if read_body.has_local_binding("read_volatile")
+                            || read_body.has_local_binding("write_volatile")
+                            || write_body.has_local_binding("read_volatile")
+                            || write_body.has_local_binding("write_volatile")
+                        {
+                            return Err(
+                                "انتهاك التظليل: يُمنع ربط متغير أو إغلاق محلي باسم `read_volatile` أو `write_volatile` داخل `mmio_read_u32` أو `mmio_write_u32`."
+                                    .to_string(),
+                            );
+                        }
                         if !read_body.is_pub() || !write_body.is_pub() {
                             return Err(
                                 "انتهاك الرؤية: يجب أن تبقى `mmio_read_u32` و`mmio_write_u32` عامّتين (`pub unsafe fn`) حتى يتمكّن السائق الخارجي من اختبارهما في التدريب 03."
                                     .to_string(),
                             );
                         }
-                        let read_uses_core_ptr = read_body
-                            .contains_path(&["core", "ptr", "read_volatile"])
-                            || read_body.contains_path(&["ptr", "read_volatile"])
-                            || parsed.has_use_path(&["core", "ptr", "read_volatile"]);
-                        let write_uses_core_ptr = write_body
-                            .contains_path(&["core", "ptr", "write_volatile"])
-                            || write_body.contains_path(&["ptr", "write_volatile"])
-                            || parsed.has_use_path(&["core", "ptr", "write_volatile"]);
-                        if !read_uses_core_ptr || !write_uses_core_ptr {
+                        let core_ptr_aliases = parsed.use_aliases_for_path(&["core", "ptr"]);
+                        let has_core_ptr_glob = parsed.has_use_glob(&["core", "ptr"]);
+                        let read_uses_volatile = read_body.contains_method_call("read_volatile")
+                            || read_body.contains_path(&["core", "ptr", "read_volatile"])
+                            || parsed.has_use_path(&["core", "ptr", "read_volatile"])
+                            || has_core_ptr_glob
+                            || core_ptr_aliases.iter().any(|alias| {
+                                read_body.contains_path(&[alias.as_str(), "read_volatile"])
+                            });
+                        let write_uses_volatile = write_body.contains_method_call("write_volatile")
+                            || write_body.contains_path(&["core", "ptr", "write_volatile"])
+                            || parsed.has_use_path(&["core", "ptr", "write_volatile"])
+                            || has_core_ptr_glob
+                            || core_ptr_aliases.iter().any(|alias| {
+                                write_body.contains_path(&[alias.as_str(), "write_volatile"])
+                            });
+                        if !read_uses_volatile || !write_uses_volatile {
                             return Err(
-                                "انتهاك مسار الوصول المتطاير: يجب أن تستدعي `mmio_read_u32` و`mmio_write_u32` الدالتين `core::ptr::read_volatile` و`core::ptr::write_volatile` في التدريب 03."
+                                "انتهاك مسار الوصول المتطاير: يجب أن تستدعي `mmio_read_u32` و`mmio_write_u32` الدالتين `core::ptr::read_volatile` و`core::ptr::write_volatile` (أو أساليب المؤشر `.read_volatile()`/`.write_volatile()`) في التدريب 03."
                                     .to_string(),
                             );
                         }
@@ -562,6 +580,43 @@ fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
             "يجب رفض التدريب 01 عند إزالة `pub` من `format_boot_tag`"
         );
 
+        let drill01_extern_crate_std = r#"
+#![no_std]
+extern crate std;
+use core::fmt::{self, Write};
+pub struct TinyLog;
+impl Write for TinyLog {
+    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+}
+pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
+    let _ = (out, cpu_id);
+    Ok(())
+}
+"#;
+        let drill01_extern_crate_alloc = r#"
+#![no_std]
+extern crate alloc;
+use core::fmt::{self, Write};
+pub struct TinyLog;
+impl Write for TinyLog {
+    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+}
+pub fn format_boot_tag(out: &mut TinyLog, cpu_id: u8) -> fmt::Result {
+    let _ = (out, cpu_id);
+    Ok(())
+}
+"#;
+        drill_contract("01_nostd_core_not_std.rs").assert_rejects_bypasses(&[
+            (
+                "extern crate std under #![no_std]",
+                drill01_extern_crate_std,
+            ),
+            (
+                "extern crate alloc under #![no_std]",
+                drill01_extern_crate_alloc,
+            ),
+        ]);
+
         // 1) مسار التحايل: تعليق أو نص متعدد الأسطر يحتوي `#[cfg(test)]` قبل كتلة `unsafe` غير موثّقة
         let cfg_test_comment_bypass = r#"
 // #[cfg(test)]
@@ -644,6 +699,57 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             .is_ok(),
             "يجب قبول التدريب 03 مع تعليقات `/* SAFETY: ... */` الصالحة"
         );
+
+        // قبول جميع الأنماط الاصطلاحية الثلاثة الصالحة في التدريب 03: أساليب المؤشر، الاستيراد الشامل، والاسم المستعار
+        let drill03_ptr_method_fragment = r#"
+#![crate_type = "lib"]
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: caller guarantees valid aligned pointer
+    unsafe { stub_addr(addr).read_volatile() }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: caller guarantees exclusive valid aligned pointer
+    unsafe { stub_mut_addr(addr).write_volatile(val) }
+}
+"#;
+        let drill03_glob_import_fragment = r#"
+#![crate_type = "lib"]
+use core::ptr::*;
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: caller guarantees valid aligned pointer
+    unsafe { read_volatile(stub_addr(addr)) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: caller guarantees exclusive valid aligned pointer
+    unsafe { write_volatile(stub_mut_addr(addr), val) }
+}
+"#;
+        let drill03_aliased_import_fragment = r#"
+#![crate_type = "lib"]
+use core::ptr as p;
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: caller guarantees valid aligned pointer
+    unsafe { p::read_volatile(stub_addr(addr)) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: caller guarantees exclusive valid aligned pointer
+    unsafe { p::write_volatile(stub_mut_addr(addr), val) }
+}
+"#;
+        for (label, fragment) in [
+            ("pointer methods", drill03_ptr_method_fragment),
+            ("glob core::ptr::* import", drill03_glob_import_fragment),
+            (
+                "aliased core::ptr as p import",
+                drill03_aliased_import_fragment,
+            ),
+        ] {
+            assert!(
+                verify_drill_source_invariants("03_unsafe_op_in_unsafe_fn_mmio.rs", fragment)
+                    .is_ok(),
+                "يجب قبول التدريب 03 بالنمط الصالح ({label})"
+            );
+        }
 
         // رفض كتم التحذيرات عبر `#![allow(warnings)]` أو `#[expect(warnings)]` أو `rust_2024_compatibility`
         for lint_bypass in [
@@ -730,6 +836,37 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
     unsafe { ptr::write_volatile(addr, val) }
 }
 "#;
+        let drill03_closure_shadow_bypass = r#"
+pub use core::ptr::{read_volatile, write_volatile};
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    let read_volatile = |p: *const u32| {
+        // SAFETY: shadowed non-volatile closure
+        unsafe { *p }
+    };
+    // SAFETY: calls local shadowed closure
+    unsafe { read_volatile(addr) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    let write_volatile = |p: *mut u32, v: u32| {
+        // SAFETY: shadowed non-volatile closure
+        unsafe { *p = v; }
+    };
+    // SAFETY: calls local shadowed closure
+    unsafe { write_volatile(addr, val) }
+}
+"#;
+        let drill03_discard_rename_bypass = r#"
+use core::ptr::read_volatile as _;
+use core::ptr::write_volatile as _;
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: relies on discarded rename
+    unsafe { read_volatile(addr) }
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: relies on discarded rename
+    unsafe { write_volatile(addr, val) }
+}
+"#;
         drill_contract("03_unsafe_op_in_unsafe_fn_mmio.rs").assert_rejects_bypasses(&[
             ("private mmio_read_u32", drill03_private_fn_bypass),
             ("dead-branch volatile call", drill03_dead_branch_bypass),
@@ -740,6 +877,14 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             (
                 "std::ptr instead of core::ptr",
                 drill03_missing_core_ptr_bypass,
+            ),
+            (
+                "local closure shadowing read_volatile/write_volatile",
+                drill03_closure_shadow_bypass,
+            ),
+            (
+                "discarded use core::ptr::*_volatile as _",
+                drill03_discard_rename_bypass,
             ),
         ]);
 

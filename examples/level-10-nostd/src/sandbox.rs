@@ -75,6 +75,7 @@ pub fn eval_seccomp_filter(data: SeccompData) -> SeccompVerdict {
 }
 
 /// أخطاء التحقق من احتواء المسار النسبي بأسلوب `Landlock` / `RESOLVE_BENEATH`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathError {
     /// المسار فارغ تمامًا.

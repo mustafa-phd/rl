@@ -28,6 +28,7 @@ pub trait SpiDevice {
 
 /// أخطاء مشغّل المستشعر المحمول مفصولة حسب المصدر العتادي (`SPI` مقابل دبوس الإخراج)
 /// مع الاحتفاظ الكامل بقيمة الخطأ الأصلية لكل طرفية دون فقدانها.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverError<SpiE, PinE> {
     /// فشل الاتصال عبر ناقل `SPI` مع الاحتفاظ بالخطأ الأصلي للناقل.

@@ -65,6 +65,7 @@ impl FrameState for Unverified {}
 impl FrameState for Verified {}
 
 /// أخطاء نواة التحليل والتوثيق دون أي `panic!` أو تخصيص Heap.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KernelErr {
     /// الإطار أقصر من الترويسة (6 بايت) أو يخلو من حمولة.
