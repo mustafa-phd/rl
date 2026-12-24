@@ -52,7 +52,7 @@ use chacha20::{
     XChaCha20,
     cipher::{KeyIvInit, StreamCipher},
 };
-use hmac::Hmac;
+pub use secret_primitives::hmac_framing::HmacSha256;
 pub use secret_primitives::{
     CtDigest32, InboundNonce, MinLenSecret, MinLenSecretError, NonceDomain, OutboundNonce,
     PasetoLocalInboundNonce, PasetoLocalNonceDomain, PasetoLocalOutboundNonce, SecretBuffer,
@@ -64,8 +64,6 @@ use std::marker::PhantomData;
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-/// نوع `HMAC-SHA256` المشترك عبر حزم مساحة العمل.
-pub type HmacSha256 = Hmac<Sha256>;
 type Blake2bMac256 = Blake2bMac<U32>;
 type Blake2bMac448 = Blake2bMac<U56>;
 
@@ -569,44 +567,18 @@ pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], Pr
     })
 }
 
-/// مهيّئ `HMAC-SHA256` غير قابل للانهيار وفق RFC 2104 (كتلة مفتاح بحجم 64 بايت مصفَّرة تلقائيًا).
-fn init_hmac_sha256(key: &[u8]) -> HmacSha256 {
-    let mut key_block = Zeroizing::new([0u8; 64]);
-    if key.len() > key_block.len() {
-        let mut hasher = Sha256::new();
-        hasher.update(key);
-        if let Some((digest_slot, _)) = key_block.split_first_chunk_mut::<32>() {
-            FixedOutput::finalize_into(hasher, digest_slot.into());
-        }
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-    HmacSha256::new((&*key_block).into())
-}
-
-fn finalize_hmac_digest(mac: HmacSha256) -> CtDigest32 {
-    CtDigest32::from_writer(|out| {
-        hmac::digest::FixedOutput::finalize_into(mac, out.into());
-    })
-}
-
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت داخل [`CtDigest32`] على مدخل التوقيع `signing_input`
 /// باستخدام مفتاح مصرَّح له عبر السمة المختومة [`HmacKey`].
 pub fn compute_hs256_mac(key: &impl HmacKey, signing_input: &[u8]) -> CtDigest32 {
-    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
+    let mut mac = secret_primitives::hmac_framing::init_hmac_sha256(key.hmac_key_bytes());
     mac.update(signing_input);
-    finalize_hmac_digest(mac)
+    secret_primitives::hmac_framing::finalize_hmac_digest(mac)
 }
 
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق شرائح مسبوقة بالطول (`u64` بترتيب `Big-Endian`)
 /// دون أي تخصيص وسيط لـ `Vec<u8>`، مما يمنع غموض اللصق بين الحقول (`["ab", "c"] != ["a", "bc"]`).
 pub fn compute_hs256_mac_length_prefixed(key: &impl HmacKey, parts: &[&[u8]]) -> CtDigest32 {
-    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
-    for part in parts {
-        mac.update(&(part.len() as u64).to_be_bytes());
-        mac.update(part);
-    }
-    finalize_hmac_digest(mac)
+    secret_primitives::hmac_framing::compute_hs256_mac_length_prefixed(key.hmac_key_bytes(), parts)
 }
 
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق بادئة ثابتة الطول (`fixed_prefix` مثل طابع
@@ -616,13 +588,11 @@ pub fn compute_hs256_mac_framed(
     fixed_prefix: &[u8],
     parts: &[&[u8]],
 ) -> CtDigest32 {
-    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
-    mac.update(fixed_prefix);
-    for part in parts {
-        mac.update(&(part.len() as u64).to_be_bytes());
-        mac.update(part);
-    }
-    finalize_hmac_digest(mac)
+    secret_primitives::hmac_framing::compute_hs256_mac_framed(
+        key.hmac_key_bytes(),
+        fixed_prefix,
+        parts,
+    )
 }
 
 /// يغذّي حالة تجزئة أو MAC مباشرةً بترميز ما قبل المصادقة القياسي (`PAE`) دون أي تخصيص كومة.
@@ -636,9 +606,9 @@ pub fn pae_update<U: blake2::digest::Update>(state: &mut U, pieces: &[&[u8]]) {
 
 /// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق ترميز `PAE` القياسي دون أي تخصيص كومة.
 pub fn compute_hs256_mac_pae(key: &impl HmacKey, pieces: &[&[u8]]) -> CtDigest32 {
-    let mut mac = init_hmac_sha256(key.hmac_key_bytes());
+    let mut mac = secret_primitives::hmac_framing::init_hmac_sha256(key.hmac_key_bytes());
     pae_update(&mut mac, pieces);
-    finalize_hmac_digest(mac)
+    secret_primitives::hmac_framing::finalize_hmac_digest(mac)
 }
 
 fn pae_encoded_len(

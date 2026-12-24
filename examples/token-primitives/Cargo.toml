@@ -16,7 +16,7 @@ base64ct = { version = "1.8", features = ["alloc"] }
 blake2 = { version = "0.11", features = ["zeroize"] }
 chacha20 = { version = "0.9", features = ["zeroize"] }
 hmac = { workspace = true }
-secret-primitives = { path = "../secret-primitives" }
+secret-primitives = { path = "../secret-primitives", features = ["hmac-framing"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = { workspace = true }
@@ -27,7 +27,8 @@ zeroize = { workspace = true }
 [dev-dependencies]
 rl-alloc-counter = { path = "../rl-alloc-counter" }
 rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
-secret-primitives = { path = "../secret-primitives", features = ["test-vectors"] }
+secret-primitives = { path = "../secret-primitives", features = ["hmac-framing", "test-vectors"] }
+ttl-store = { path = "../ttl-store", features = ["keyed"] }
 
 [lints]
 workspace = true

@@ -5958,6 +5958,83 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             ]
             self.assertEqual(expect_hits, [])
 
+    def test_shared_primitive_deduplication_guardrails(self) -> None:
+        repo_root = SCRIPTS_DIR.parent
+        # 1) Real workspace files must pass with zero deduplication lint errors
+        for rel in (
+            "examples/level-03-cli/src/main.rs",
+            "examples/ttl-store/src/keyed.rs",
+        ):
+            path = repo_root / rel
+            text = path.read_text(encoding="utf-8")
+            real_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                path, text, repo_root, real_errors
+            )
+            dedup_errors = [e for e in real_errors if "shared-primitive-dedup lint" in e]
+            self.assertEqual(dedup_errors, [], f"Unexpected errors in {rel}: {dedup_errors}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # 2) Negative: local `fn filter_lines_bounded` in level-03-cli/src/main.rs is rejected
+            cli_main = root / "examples" / "level-03-cli" / "src" / "main.rs"
+            cli_main.parent.mkdir(parents=True)
+            bad_cli = "fn filter_lines_bounded() -> usize { 0 }\n"
+            cli_main.write_text(bad_cli, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                cli_main, bad_cli, root, errors
+            )
+            dedup_hits = [e for e in errors if "shared-primitive-dedup lint" in e]
+            self.assertEqual(len(dedup_hits), 1, dedup_hits)
+            self.assertIn("filter_lines_bounded", dedup_hits[0])
+
+            # 3) Positive: delegating in level-03-cli/src/main.rs passes
+            good_cli = (
+                "use level_03_core_lib::filter_lines_bounded;\n"
+                "fn run() { let _ = filter_lines_bounded; }\n"
+            )
+            cli_main.write_text(good_cli, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                cli_main, good_cli, root, errors
+            )
+            self.assertEqual(
+                [e for e in errors if "shared-primitive-dedup lint" in e], []
+            )
+
+            # 4) Negative: duplicated HMAC framing helpers in ttl-store/src/keyed.rs are rejected
+            ttl_keyed = root / "examples" / "ttl-store" / "src" / "keyed.rs"
+            ttl_keyed.parent.mkdir(parents=True)
+            bad_ttl = (
+                "fn init_hmac_sha256(_key: &[u8]) {}\n"
+                "fn compute_hs256_mac_framed(_key: &[u8], _p: &[u8], _parts: &[&[u8]]) {}\n"
+            )
+            ttl_keyed.write_text(bad_ttl, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                ttl_keyed, bad_ttl, root, errors
+            )
+            dedup_hits = [e for e in errors if "shared-primitive-dedup lint" in e]
+            self.assertEqual(len(dedup_hits), 2, dedup_hits)
+            self.assertTrue(any("init_hmac_sha256" in e for e in dedup_hits))
+            self.assertTrue(any("compute_hs256_mac_framed" in e for e in dedup_hits))
+
+            # 5) Positive: delegating to secret_primitives::hmac_framing passes
+            good_ttl = (
+                "use secret_primitives::hmac_framing::compute_hs256_mac_framed;\n"
+                "fn derive() { let _ = compute_hs256_mac_framed; }\n"
+            )
+            ttl_keyed.write_text(good_ttl, encoding="utf-8")
+            errors = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                ttl_keyed, good_ttl, root, errors
+            )
+            self.assertEqual(
+                [e for e in errors if "shared-primitive-dedup lint" in e], []
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

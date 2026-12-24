@@ -86,57 +86,14 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 
-use hmac::Mac as _;
-use hmac::digest::KeyInit as _;
+use secret_primitives::hmac_framing::{
+    compute_hs256_mac_framed, compute_hs256_mac_length_prefixed,
+};
 use secret_primitives::{CtDigest32, SecretKeyBytes};
+use zeroize::Zeroize;
 pub use zeroize::ZeroizeOnDrop;
-use zeroize::{Zeroize, Zeroizing};
 
 use crate::{BoundedTtlStore, CapacityExceeded, OccupiedTtlEntry, OverflowPolicy, TtlEntry};
-
-type HmacSha256 = hmac::Hmac<sha2::Sha256>;
-
-/// مهيّئ `HMAC-SHA256` غير قابل للانهيار وفق RFC 2104 مع تصفير كتلة المفتاح (64 بايت) على المكدس.
-#[inline]
-fn init_hmac_sha256(key: &SecretKeyBytes<32>) -> HmacSha256 {
-    let mut key_block = Zeroizing::new([0u8; 64]);
-    key_block[..32].copy_from_slice(key.as_bytes());
-    HmacSha256::new((&*key_block).into())
-}
-
-#[inline]
-fn finalize_hmac_digest(mac: HmacSha256) -> CtDigest32 {
-    CtDigest32::from_writer(|out| {
-        hmac::digest::FixedOutput::finalize_into(mac, out.into());
-    })
-}
-
-/// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق شرائح مسبوقة بالطول (`u64` بترتيب `Big-Endian`)
-/// دون أي تخصيص على الكومة (`["ab", "c"] != ["a", "bc"]`).
-fn compute_hs256_mac_length_prefixed(key: &SecretKeyBytes<32>, parts: &[&[u8]]) -> CtDigest32 {
-    let mut mac = init_hmac_sha256(key);
-    for part in parts {
-        mac.update(&(part.len() as u64).to_be_bytes());
-        mac.update(part);
-    }
-    finalize_hmac_digest(mac)
-}
-
-/// يحسب وسم `HMAC-SHA256` بطول 32 بايت بالتدفق المباشر فوق بادئة ثابتة الطول متبوعةً بشرائح
-/// مسبوقة بالطول (`u64` بترتيب `Big-Endian`) دون أي تخصيص على الكومة.
-fn compute_hs256_mac_framed(
-    key: &SecretKeyBytes<32>,
-    fixed_prefix: &[u8],
-    parts: &[&[u8]],
-) -> CtDigest32 {
-    let mut mac = init_hmac_sha256(key);
-    mac.update(fixed_prefix);
-    for part in parts {
-        mac.update(&(part.len() as u64).to_be_bytes());
-        mac.update(part);
-    }
-    finalize_hmac_digest(mac)
-}
 
 mod sealed {
     pub trait KeyInputSealed {}
@@ -237,6 +194,14 @@ pub use crate::define_key_domains;
 pub struct BlindedKey<D: KeyDomain> {
     digest: CtDigest32,
     _domain: PhantomData<fn() -> D>, // typestate-lint: allow
+}
+
+impl<D: KeyDomain> BlindedKey<D> {
+    /// يعير بصمة `HMAC-SHA256` الثابتة الزمن ([`CtDigest32`]) دون كشفها في `Debug`.
+    #[inline]
+    pub fn as_digest(&self) -> &CtDigest32 {
+        &self.digest
+    }
 }
 
 impl<D: KeyDomain> Clone for BlindedKey<D> {
@@ -352,17 +317,24 @@ impl<D: KeyDomain> KeyBlinder<D> {
         if parts.len() < STACK_PARTS_CAP {
             let mut framed = [domain; STACK_PARTS_CAP];
             framed[1..=parts.len()].copy_from_slice(parts);
-            return compute_hs256_mac_length_prefixed(&self.hmac_key, &framed[..=parts.len()]);
+            return compute_hs256_mac_length_prefixed(
+                self.hmac_key.as_bytes(),
+                &framed[..=parts.len()],
+            );
         }
 
         // Zero-allocation fallback for composite keys with >= 8 parts:
         // length-prefix `D::DOMAIN` on the stack and stream `parts` identically to
-        // `compute_hs256_mac_length_prefixed(&self.hmac_key, &[D::DOMAIN, ...parts])`.
+        // `compute_hs256_mac_length_prefixed(self.hmac_key.as_bytes(), &[D::DOMAIN, ...parts])`.
         let mut domain_prefix = [0u8; 128];
         domain_prefix[..8].copy_from_slice(&(domain.len() as u64).to_be_bytes());
         let domain_end = 8 + domain.len();
         domain_prefix[8..domain_end].copy_from_slice(domain);
-        compute_hs256_mac_framed(&self.hmac_key, &domain_prefix[..domain_end], parts)
+        compute_hs256_mac_framed(
+            self.hmac_key.as_bytes(),
+            &domain_prefix[..domain_end],
+            parts,
+        )
     }
 
     /// يشتق مقبض مفتاح مُعمّى [`BlindedKey<D>`] لمفتاح نصي دون تخصيص كومة.
@@ -895,6 +867,7 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
 mod tests {
     use super::*;
     use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
+    use zeroize::Zeroizing;
 
     define_key_domains! {
         TestPrimaryDomain => b"test.ttl_store.primary",
@@ -1034,8 +1007,7 @@ mod tests {
         let mut expected_parts = Vec::with_capacity(11);
         expected_parts.push(TestCompositeDomain::DOMAIN.as_bytes());
         expected_parts.extend_from_slice(&ten_parts);
-        let expected =
-            compute_hs256_mac_length_prefixed(&SecretKeyBytes::new([0x7Au8; 32]), &expected_parts);
+        let expected = compute_hs256_mac_length_prefixed(&[0x7Au8; 32], &expected_parts);
         assert_eq!(actual, expected);
     }
 

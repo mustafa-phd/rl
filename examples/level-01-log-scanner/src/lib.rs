@@ -14,9 +14,10 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead};
 use std::path::{Component, Path, PathBuf};
 
+pub use bounded_io_primitives::DEFAULT_MAX_LINE_BYTES;
 pub use redact_primitives::{LogLevel, redact_secrets, safe_utf8_prefix as safe_prefix};
 
 /// معاينة سطر سجل مضمونة الحجب ومقتطعة على حدّ حرف `UTF-8` صالح.
@@ -277,58 +278,22 @@ pub fn scan_lines(lines: &[&str], max_preview_bytes: usize) -> ScanSummary {
     summary
 }
 
-/// الحد الأقصى الافتراضي لطول السطر بالبايت (64 KiB) لمنع استنزاف الذاكرة عند قراءة تدفقات غير موثوقة.
-pub const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
-
-/// يقرأ تدفق سجل سطرًا بسطر عبر `read_until` + `take` بسقف حجم صارم وتحويل `UTF-8` آمن (`from_utf8_lossy`).
+/// يقرأ تدفق سجل سطرًا بسطر عبر `bounded_io_primitives::for_each_bounded_line` بسقف حجم صارم
+/// وتحويل `UTF-8` آمن (`from_utf8_lossy`).
 pub fn scan_reader_bounded<R: BufRead>(
-    mut reader: R,
+    reader: R,
     max_preview_bytes: usize,
     max_line_bytes: usize,
 ) -> io::Result<ScanSummary> {
-    if max_line_bytes == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "الحد الأقصى لطول السطر يجب أن يكون أكبر من صفر",
-        ));
-    }
-
-    let read_limit = u64::try_from(max_line_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
     let mut summary = ScanSummary::default();
-    let mut line_buf = Vec::new();
     let mut idx = 0usize;
 
-    loop {
-        line_buf.clear();
-        let bytes_read = (&mut reader)
-            .take(read_limit)
-            .read_until(b'\n', &mut line_buf)?;
-        if bytes_read == 0 {
-            break;
-        }
-
-        let has_newline = line_buf.ends_with(b"\n");
-        let mut line_bytes = line_buf.as_slice();
-        if let Some(stripped) = line_bytes.strip_suffix(b"\n") {
-            line_bytes = stripped;
-            if let Some(stripped) = line_bytes.strip_suffix(b"\r") {
-                line_bytes = stripped;
-            }
-        }
-
-        if (!has_newline && bytes_read > max_line_bytes) || line_bytes.len() > max_line_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("تجاوز السطر الحد الأقصى المسموح به ({max_line_bytes} بايت)"),
-            ));
-        }
-
+    bounded_io_primitives::for_each_bounded_line(reader, max_line_bytes, |line_bytes| {
         let line = String::from_utf8_lossy(line_bytes);
         summary.record_line(idx, line.as_ref(), max_preview_bytes);
         idx += 1;
-    }
+        Ok(())
+    })?;
 
     Ok(summary)
 }
@@ -460,6 +425,32 @@ mod tests {
 
         let err_zero = scan_reader_bounded(io::BufReader::new(&raw[..]), 64, 0).unwrap_err();
         assert_eq!(err_zero.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn scan_reader_bounded_handles_exact_limit_lf_crlf_eof_bare_cr_and_over_limit() {
+        // Payload length = 12 bytes ("INFO|api|123")
+        for input in [
+            b"INFO|api|123\n".as_slice(),
+            b"INFO|api|123\r\n".as_slice(),
+            b"INFO|api|123".as_slice(),
+            b"INFO|api|12\r".as_slice(),
+        ] {
+            let summary = scan_reader_bounded(io::BufReader::new(input), 64, 12).unwrap();
+            assert_eq!(summary.line_count, 1);
+            assert_eq!(summary.valid_lines, 1);
+        }
+
+        // max_line_bytes + 1 rejected for LF, CRLF, EOF, and bare CR at EOF
+        for oversized in [
+            b"INFO|api|1234\n".as_slice(),
+            b"INFO|api|1234\r\n".as_slice(),
+            b"INFO|api|1234".as_slice(),
+            b"INFO|api|123\r".as_slice(),
+        ] {
+            let err = scan_reader_bounded(io::BufReader::new(oversized), 64, 12).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

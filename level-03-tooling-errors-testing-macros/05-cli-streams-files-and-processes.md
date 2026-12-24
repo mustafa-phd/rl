@@ -98,9 +98,23 @@ fn main() -> io::Result<()> {
 ```
 
 - **لماذا لا نستخدم `trim_end_matches(&['\r', '\n'][..])`؟** لأنها تحذف **كل** محارف `\r` و `\n` المتتالية في نهاية السطر بشراهة؛ فتبتلع تسلسلات مثل `\r\r\n` بصمت (ما يفتح باب التلاعب بالسجلات `Log Injection` أو اختلاف تأطير البروتوكولات). استخدام `strip_suffix('\n')` ثم `strip_suffix('\r')` يجرّد نهاية سطر واحدة فقط بدقة.
-- **البايتات غير الصالحة كـ UTF-8 وحماية الذاكرة (`read_until` + `Read::take`):**
-  - في التحقيق الجنائي الرقمي ومعالجة السجلات الخام، قد تحتوي الأسطر بايتات ليست UTF-8 صالحة فتُفشل `read_line(&mut String)` بخطأ `InvalidData`؛ استخدم **`reader.read_until(b'\n', &mut byte_buf)`** مع `Vec<u8>` (ثم `String::from_utf8_lossy` عند العرض).
-  - لمنع هجوم استنفاد الذاكرة (**OOM DoS**) عند تمرير ملف ضخم بلا محرف `\n` واحد، قيّد كل قراءة بـ **`(&mut reader).take(max_line_bytes)`** قبل `read_until` أو `read_line`.
+
+#### القراءة المقيَّدة الحجم والآمنة لنهايات `CRLF` (`read_until` + `take(max_line_bytes + 2)`)
+
+في السجلات الخام قد تمرّ بايتات ليست `UTF-8` صالحة (فتُفشل `read_line`) أو يصل تدفق ضخم بلا `\n` ليستنفد الذاكرة (**OOM DoS**). لتفادي الخطرَين، اقرأ بايتات خامًا بـ `read_until(b'\n', &mut buf)` بعد تقييد القارئ بـ **`(&mut reader).take(max_line_bytes + 2)`** (كما في حزمة `bounded-io-primitives`).
+
+لماذا **`+ 2`**؟ لأن سطرًا صالحًا بطول `max_line_bytes` بالضبط ينتهي ببايتَين (`\r\n`)؛ فالتوقّف عند `+ 1` يبتر `\n` ويرفض السطر خطأً، بينما `+ 2` يسمح بتجريد `\n` (و`\r` عند وجود `\n` فقط) ثم رفض ما يتجاوز `max_line_bytes`:
+
+```rust
+use std::io::{BufRead, BufReader, Read};
+
+let (mut r, mut buf, max) = (BufReader::new(&b"12345\r\n"[..]), Vec::new(), 5);
+(&mut r).take((max + 2) as u64).read_until(b'\n', &mut buf).unwrap();
+let line = buf.strip_suffix(b"\n").map_or(buf.as_slice(), |s| s.strip_suffix(b"\r").unwrap_or(s));
+assert!(line.len() <= max && line == b"12345");
+```
+
+بالمقابل، انتبه إلى الخطأ الشائع التالي داخل حلقة `read_line` عند نسيان تفريغ المخزن بين الأسطر:
 
 ```rust
 // ❌ [runtime] نسيان `buf.clear()` داخل حلقة `read_line` يراكم الأسطر السابقة ويُفسد المطابقة والذاكرة!

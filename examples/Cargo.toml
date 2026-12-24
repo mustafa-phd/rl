@@ -19,6 +19,7 @@ members = [
     "level-11-security",
     "level-12-verification",
     "authority-primitives",
+    "bounded-io-primitives",
     "graphql-guard-primitives",
     "redact-primitives",
     "rl-alloc-counter",

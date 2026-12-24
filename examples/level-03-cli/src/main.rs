@@ -5,17 +5,14 @@
 #![forbid(unsafe_code)]
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use level_03_core_lib::ServiceConfig;
+use level_03_core_lib::{DEFAULT_MAX_LINE_BYTES, ServiceConfig, filter_lines_bounded};
 use level_03_derive::TypeName;
 use serde::{Deserialize, Serialize};
-
-/// الحد الأقصى الافتراضي لطول السطر الواحد بالبايت (64 KiB) لمنع استنفاد الذاكرة (OOM DoS).
-const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// أداة تحليل سجلات سريعة توضّح أنماط المستوى 3.
 #[derive(Debug, Parser)]
@@ -53,60 +50,6 @@ struct Report {
     pattern: String,
     matched: usize,
     status: String,
-}
-
-/// يصفّي التدفق بأمان مع مدخلات غير UTF-8 وحدّ أعلى صارم لطول السطر عبر `read_until` + `take`.
-fn filter_lines_bounded<R: BufRead, W: Write>(
-    mut reader: R,
-    mut writer: W,
-    needle: &str,
-    max_line_bytes: usize,
-) -> io::Result<usize> {
-    if max_line_bytes == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "الحد الأقصى لطول السطر يجب أن يكون أكبر من صفر",
-        ));
-    }
-
-    let read_limit = u64::try_from(max_line_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut buf = Vec::new();
-    let mut count = 0;
-
-    loop {
-        buf.clear();
-        let bytes_read = (&mut reader).take(read_limit).read_until(b'\n', &mut buf)?;
-        if bytes_read == 0 {
-            break;
-        }
-
-        let has_newline = buf.ends_with(b"\n");
-        let mut line_bytes = buf.as_slice();
-        if let Some(stripped) = line_bytes.strip_suffix(b"\n") {
-            line_bytes = stripped;
-            if let Some(stripped) = line_bytes.strip_suffix(b"\r") {
-                line_bytes = stripped;
-            }
-        }
-
-        if (!has_newline && bytes_read > max_line_bytes) || line_bytes.len() > max_line_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("تجاوز السطر الحد الأقصى المسموح به ({max_line_bytes} بايت)"),
-            ));
-        }
-
-        let line_text = String::from_utf8_lossy(line_bytes);
-        if line_text.contains(needle) {
-            writeln!(writer, "{line_text}")?;
-            count += 1;
-        }
-    }
-
-    writer.flush()?;
-    Ok(count)
 }
 
 fn build_report<R: BufRead, W: Write>(
@@ -414,5 +357,50 @@ mod tests {
             .find_map(|cause| cause.downcast_ref::<io::Error>())
             .expect("يجب وجود io::Error في سلسلة الأسباب");
         assert_eq!(io_err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn build_report_accepts_exact_limit_lf_crlf_eof_bare_cr_and_rejects_over_limit() {
+        // Exact-limit LF, CRLF, EOF, and bare CR at EOF
+        for (input, expected_out) in [
+            (b"12345\n".as_slice(), b"12345\n".as_slice()),
+            (b"12345\r\n".as_slice(), b"12345\n".as_slice()),
+            (b"12345".as_slice(), b"12345\n".as_slice()),
+            (b"1234\r".as_slice(), b"1234\r\n".as_slice()),
+        ] {
+            let mut out = Vec::new();
+            let report = build_report(
+                BufReader::new(input),
+                BufWriter::new(&mut out),
+                "123",
+                "8080",
+                5,
+            )
+            .expect("السطر ضمن الحد المسموح يجب أن يُقبل");
+            assert_eq!(report.matched, 1);
+            assert_eq!(out.as_slice(), expected_out);
+        }
+
+        // max_line_bytes + 1 rejected for LF, CRLF, EOF, and bare CR at EOF
+        for oversized in [
+            b"123456\n".as_slice(),
+            b"123456\r\n".as_slice(),
+            b"123456".as_slice(),
+            b"12345\r".as_slice(),
+        ] {
+            let err = build_report(
+                BufReader::new(oversized),
+                BufWriter::new(Vec::new()),
+                "123",
+                "8080",
+                5,
+            )
+            .expect_err("السطر المتجاوز للحد يجب أن يُرفض");
+            let io_err = err
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<io::Error>())
+                .expect("يجب وجود io::Error في سلسلة الأسباب");
+            assert_eq!(io_err.kind(), io::ErrorKind::InvalidData);
+        }
     }
 }
