@@ -28,10 +28,10 @@
 | --- | --- | --- |
 | 4.1 | [الخيوط، القنوات، وسمتا `Send`/`Sync`](./01-threads-channels-and-sync.md) | `thread::scope`، القنوات المحدودة `sync_channel`، `Arc<Mutex/RwLock>`، وضبط التزامن بلا سباقات بيانات أو جمود. |
 | 4.2 | [الذرّيات وترتيب الذاكرة](./02-atomics-and-memory-ordering.md) | `Atomic*`، علاقات `Happens-Before`، والفروق الحرجة بين `Relaxed` و `Acquire`/`Release` و `SeqCst`. |
-| 4.3 | [الأنماط الخالية من الأقفال (`Lock-Free`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock`، ومشكلة `ABA` والتحقق بـ `loom`. |
+| 4.3 | [الأنماط الخالية من الأقفال (`Lock-Free`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock` والطابور الحلقي MPMC (Vyukov)، ومشكلة `ABA` والتحقق بـ `loom`. |
 | 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تفكيك `rustc` لآلات الحالات الكسولة، تشريح `Future::poll`، المراجع الذاتية و `Pin`/`!Unpin`، ودورة **Executor ↔ Reactor** (`Waker`/`epoll`) بلا دوران نشط. |
-| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قيود `Send` عبر `.await` واختيار الأقفال، سلامة الإلغاء في `select!` (`read_buf`/`BytesMut`/`tokio::pin!`)، تقييد `spawn_blocking` وعزل `rayon`، وطوابير المهام الدائمة (`Outbox`/`Leases`/`DLQ`). |
-| 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، `AppendEntries`، تسييج القراءة، وبناء محاكاة حتمية قابلة لإعادة الإنتاج ببذرة ثابتة. |
+| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قيود `Send` عبر `.await`، سلامة الإلغاء في `select!` ونقل `OwnedSemaphorePermit` إلى `spawn_blocking`، وعزل `rayon` و`DurableJobStore` المقاوم للانهيار. |
+| 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، ديمومة الحالة الدائمة والتعافي بعد الانهيار، تسييج القراءة، وبناء محاكاة حتمية متعددة البذور لحقن الأعطال. |
 
 ---
 
@@ -44,7 +44,7 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-04-atomics` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
 - فحص التداخلات الشامل بالذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
-- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **111 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` المقاوم للانهيار على القرص بلقطة `DJOB0001` واختبارات نقل `OwnedSemaphorePermit`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
@@ -64,11 +64,11 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 31 اختبارًا: 27 قياسيًا + 4 `loom`)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 39 اختبارًا: 32 قياسيًا + 7 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **31 اختبارًا** (27 قياسيًا + 4 `loom`):
-  - **27 اختبارًا قياسيًا:** الخيوط النطاقية بحواجز تزامن، الضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell`، `Future`/`Pin` و `Wake`، انضباط أقفال `Async` وسلامة الإلغاء، نصاب `Raft`/`BFT` و `DST` بمتجهات مرجعية حتمية، **5 تدريبات تشخيص أخطاء مترجم وتزامن** في `drills/`، وتحدي `src/milestone.rs`.
-  - **4 اختبارات فحص نماذج بـ `loom`:** تكشف `Ordering::Relaxed` وغياب `fence(Ordering::Acquire)` حتميًا:
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **39 اختبارًا** (`#[test]`: 32 قياسيًا + 7 `loom`) إضافةً إلى 3 اختبارات `#[tokio::test]` في `src/tokio_patterns.rs` (بمجموع 34 اختبار وحدة + اختبار `drills_compile_and_pass` لـ **6 تدريبات** + 7 اختبارات `loom`):
+  - **الاختبارات القياسية و `Tokio` (34 اختبار وحدة + 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وانضباط أقفال `Async` وتدريبات `Tokio` في `src/tokio_patterns.rs` (سلامة الإلغاء ونقل `OwnedSemaphorePermit` والإغلاق الرشيق)، وعقدة `RaftNode<S>` بالتخزين الدائم ومحاكاة `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
+  - **7 اختبارات فحص نماذج بـ `loom`:** تشمل الذرّيات و `OnceSignal` و `DropBarrier`، والطابور الحلقي MPMC في `src/lock_free.rs`، واختبار سباق check-then-act في `BoundedPermitPool` ضمن `src/milestone.rs`:
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
@@ -79,7 +79,7 @@ RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ منسّق المهام المتزامن والمسيَّج بالنصاب غير المحلول في `exercises/ex-04-atomics/src/milestone.rs` (`BoundedPermitPool`، `MilestoneFrameBuffer`/`MilestoneFrameFuture`، `FencedTaskCoordinator`، و `submit_fenced_async`)، وأكمل التمارين الأساسية وأصلح **5 ملفات تشخيص** في `exercises/ex-04-atomics/drills/` — ثم قارن حلّك بالحزمتين المرجعيتين في `examples/level-04-loom/` و `examples/level-04-tokio/`.
+- **المخرج العملي (Standalone Milestone):** نفّذ منسّق المهام في `exercises/ex-04-atomics/src/milestone.rs` (`BoundedPermitPool`، `MilestoneFrameBuffer`/`MilestoneFrameFuture`، `FencedTaskCoordinator`، `submit_fenced_async`)، وأكمل التمارين (`lock_free.rs`، `tokio_patterns.rs`، `raft.rs`) و **6 ملفات تشخيص** في `drills/`، ثم قارن حلّك بـ `examples/level-04-loom/` و `examples/level-04-tokio/`.
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
@@ -90,8 +90,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 31 في `ex-04-atomics` (27 قياسيًا تشمل `drills_compile_and_pass` و `milestone::tests::*` + 4 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
-- [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 5 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`).
+- [ ] تجتاز جميع الاختبارات الـ 39 في `ex-04-atomics` (32 قياسيًا تشمل `drills_compile_and_pass` و `raft::tests::*` و `milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) إلى جانب اختبارات `tokio_patterns::*` الثلاثة بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 6 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`، وتمرير تصريح مملوك عبر `spawn`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.
 - [ ] تشرح لماذا يكسر `std::sync::MutexGuard` عبر `.await` سمة `Send` أو يسبب جمودًا في `Tokio`، وتصمّم فروع `tokio::select!` آمنةً للإلغاء (`read_buf`/`BytesMut`/`tokio::pin!`).

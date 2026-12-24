@@ -420,7 +420,7 @@ assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 
 ### 2) ضغط السجل ولقطات الحالة (`Log Compaction` و `InstallSnapshot` — Raft §7)
 
-- **المشكلة:** نمو `Vec<LogEntry>` إلى الأبد يستنفد الذاكرة والقرص ويُبطئ تعافي العقد.
+- **المشكلة:** نمو `Vec<Entry>` إلى الأبد يستنفد الذاكرة والقرص ويُبطئ تعافي العقد.
 - **الفهرسة المُزاحة (`Offset-Aware Indexing`):** تحتفظ العقدة بحدّ اللقطة **`(snapshot_index, snapshot_term)`** مع لقطة حالة آلة الحالات؛ فيصبح الفهرس الفعلي في المتجه `local_idx = raft_index - snapshot_index - 1`، ويُحسب `last_log_index() = snapshot_index + log.len()`. عند استدعاء **`compact_log(up_to_index)`** تُزال المداخل المطبَّقة `..=up_to_index` من `log` وتُحفظ في `snapshot_data`.
 - **التحويل التلقائي إلى `InstallSnapshot`:** في `broadcast_append_entries`، إذا تراجع **`next_index[peer] <= snapshot_index`** (لأن التابع معزول منذ ما قبل الضغط)، يُرسل القائد **`Rpc::InstallSnapshot`** ببيانات اللقطة دفعة واحدة؛ فيُحدِّث التابع حالته (`snapshot_index` و`commit_index` و`last_applied`) ويردّ بـ `InstallSnapshotReply` ليواصل القائد بعدها نسخ المداخل اللاحقة بـ `AppendEntries` المعتاد دون خرق **Log Matching** أو **State Machine Safety**.
 
@@ -490,9 +490,10 @@ assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 
 - **لماذا يتفوق DST على اختبارات التكامل بالشبكة الحقيقية؟** اختبار الشبكة الحقيقي بطيء وغير متكرر؛ أما DST فيضغط ساعات من الانقسامات وإعادة الترتيب في ملي ثوانٍ، وعند فشل ثابت أمان عند `seed=2026` تعيد تشغيل نفس البذرة حتميًا حتى إصلاح العلة.
 - **حدود الحتمية بصراحة:** تكون إعادة الإنتاج حتمية **فقط داخل بيئة المحاكاة أحادية الخيط**؛ تنكسر الحتمية فورًا إذا تسرّب أي مصدر عشوائية خارجي مثل `SystemTime::now()` أو `thread::spawn` غير المُجدوَل أو التكرار على **`HashMap`** (بسبب بذرة `SipHash` العشوائية في كل تشغيل) أو إدخال/إخراج حقيقي من نظام التشغيل.
-- **غياب محاكاة الانهيار وإعادة التشغيل والقرص الدائم (`Crash / Restart` و `fsync`) في `raft_dst.rs` و`src/raft_dst/{cluster,node,sim_kernel}.rs`:**
-  - **حدود المحاكي التعليمي:** يحاكي [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) (ووحداته `src/raft_dst/{cluster,node,sim_kernel}.rs`) إسقاط الحزم وتأخيرها وإعادة ترتيبها وانقسامات الشبكة في الذاكرة فقط، **لكنه لا يحاكي انهيار العقدة وإعادة تشغيلها مع نموذج قرص دائم مقابل ذاكرة متطايرة (`fsync`)**.
-  - **لماذا `fsync` إلزامي في الإنتاج؟** كما كشفت تقارير **Jepsen** الكلاسيكية مرارًا، نسيان استدعاء **`fsync`** لحفظ `current_term` و **`voted_for`** (ومداخل السجل) على القرص قبل إرسال رد `RequestVote` يسمح لعقدة منهارة بعد إعادة التشغيل بنسيان صوتها السابق والتصويت لمرشّح ثانٍ في **نفس الدورة (`term`)** — مما يكسر **Election Safety** ويسبّب **Split-Brain**! لذلك تتطلب محاكيات DST الإنتاجية (مثل FoundationDB و TigerBeetle) حقن أعطال قرص وإعادة تشغيل وحذف للكتابة غير المُزامَنة بـ `fsync`.
+- **ديمومة الحالة الدائمة (`current_term`، `voted_for`، `log`) وحقن الأعطال متعدد البذور (`Crash / Restart` + `Partitions`):**
+  - **لماذا الحفظ قبل الردّ على أي RPC إلزامي؟** تفرض ورقة Raft تثبيت الثلاثية الدائمة (`current_term` و `voted_for` و `log`) على التخزين المستقر (عبر `fsync` في الإنتاج) **قبل** إرسال أي ردّ على `RequestVote` أو `AppendEntries`. نسيان حفظ `voted_for` قبل الردّ يسمح لعقدة تنهار وتُعيد التشغيل بنسيان صوتها والتصويت لمرشّح ثانٍ في **نفس الدورة (`term`)**، فيُخرق **Election Safety**؛ ونسيان حفظ `log` قد يُفقد مداخل ملتزَم بها بعد إعادة التشغيل فيُخرق **State Machine Safety**.
+  - **حقن الأعطال الحتمي متعدد البذور:** يختبر الـ DST الإنتاجي العنقود عبر عشرات البذور بحقن متزامن لانقسامات الشبكة (`Partitions`)، وإسقاط الرسائل وتكرارها وإعادة ترتيبها، وتعطّل العقد وإعادة تشغيلها مع إسقاط الحالة المتطايرة واستعادة الحالة الدائمة فقط.
+  - **حدود المحاكي المرجعي مقابل مختبر التدريب:** يركّز [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) (ووحداته `src/raft_dst/{cluster,node,sim_kernel}.rs`) على محاكاة أعطال الشبكة في الذاكرة مع `Pre-Vote` و `InstallSnapshot` و `ReadIndex` دون محاكاة قرص دائم؛ أمّا مختبر التنفيذ العملي في [`ex-04-atomics/src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs) فيُدرّبك مباشرةً على ديمومة الحالة الدائمة وتعطّل العقد وإعادة تشغيلها تحت محاكي أعطال حتمي متعدد البذور.
 
 ## خطأ شائع
 
@@ -569,7 +570,8 @@ fn main() {
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`) ومشروع المرحلة:** طبّق `raft_quorum` و `bft_quorum` و `ElectionSafetyTracker` و `seeded_dst_election_trace` في [`ex-04-atomics/src/consensus.rs`](../exercises/ex-04-atomics/src/consensus.rs)، ثم أكمل مشروع المرحلة الموحّد في [`ex-04-atomics/src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
+> **مختبر بداية عملي (`Starter Lab`) ومشروع المرحلة:** طبّق `raft_quorum` و `bft_quorum` و `ElectionSafetyTracker` و `seeded_dst_election_trace` في [`ex-04-atomics/src/consensus.rs`](../exercises/ex-04-atomics/src/consensus.rs).
+> ثم ابنِ `RaftNode<S>` بالتخزين الدائم (`RaftStorage`) ومحاكي `SimCluster` عبر 30 بذرة في [`ex-04-atomics/src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs)، وأكمل [`ex-04-atomics/src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
 
 ---
 

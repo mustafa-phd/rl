@@ -367,11 +367,45 @@ where
 }
 ```
 
-#### تفكيك الصياغة من المبادئ الأولى (`OwnedSemaphorePermit` و `FnOnce() -> R + Send + 'static`)
+#### تفكيك الصياغة وسلامة الإلغاء: `let _ = permit;` مقابل `drop(permit)` مقابل نقل `OwnedSemaphorePermit` إلى `spawn_blocking`
 
-- **`OwnedSemaphorePermit` مقابل `SemaphorePermit<'_>`:** التصريح العادي `acquire().await` يحمل مرجعًا مستعارًا `&Semaphore` (غير `'static`) فلا يمكن نقله إلى `spawn_blocking`؛ أمّا **`acquire_owned()` / `try_acquire_owned()`** فينتج `OwnedSemaphorePermit` يمتلك `Arc<Semaphore>` داخليًا فيحقّق `Send + 'static` ويُحرر المقعد تلقائيًا عند `Drop` حتى لو حدث `panic!`.
+**القاعدة الجوهرية أولًا:** نقل ملكية `OwnedSemaphorePermit` **إلى داخل** إغلاق `spawn_blocking` هو ما يحمي سقف التزامن عند إلغاء المستقبل الخارجي، بينما يُخطئ كثيرون في فهم سلوك `let _ = permit;` ويظنّون أنه يُسقط التصريح فورًا.
+
+- **`OwnedSemaphorePermit` مقابل `SemaphorePermit<'_>`:** التصريح العادي `acquire().await` يحمل مرجعًا مستعارًا `&Semaphore` (غير `'static`) فلا يقبل المترجم نقله إلى `spawn_blocking`؛ أمّا `acquire_owned()` و `try_acquire_owned()` فينتجان `OwnedSemaphorePermit` يمتلك `Arc<Semaphore>` داخليًا فيحقّق `Send + 'static` ويتحرّر تلقائيًا عند `Drop` حتى مع `panic!`.
 - **`F: FnOnce() -> R + Send + 'static` و `R: Send + 'static`:** يُنقل الإغلاق `f` عبر حدود خيوط نظام التشغيل إلى خيط الحجب (`Send + 'static`) وتُعاد قيمته `R` عبر قناة داخلية إلى المهمة المستدعية، لذلك يشترط `spawn_blocking` كلا القيدين صراحةً.
-- **الفارق القاتل بين `let _permit = permit;` و `let _ = permit;`:** الربط باسمٍ (`_permit`) يبقي القيمة حيةً حتى نهاية النطاق، أمّا النمط المهمل `_` فيُسقط التصريح **فورًا عند الفاصلة المنقوطة** قبل بدء العمل الحاجب أصلًا!
+- **تصحيح خرافة شائعة حول `let _ = permit;`:** النمط `_` في `let _ = permit;` **لا ينقل ولا يُسقط** المتغير المحلي `permit` فورًا! لأنه نمط تجاهل لا يأخذ ملكية تعبير مكان (`Place Expression`)، فيبقى `permit` حيًا في النطاق المحيط حتى نهايته (ويبقى `sem.available_permits() == 0` طوال النطاق). إن أردت إسقاطه فورًا في نفس السطر فاستدعِ **`drop(permit)`** صراحةً.
+- **خطر سلامة الإلغاء الحقيقي مع `spawn_blocking`:** لو حجزت `OwnedSemaphorePermit` داخل `async fn` وأبقيته في المستقبل الخارجي (سواء كمتغير محلي أو عبر `let _ = permit;`) بدل نقله إلى إغلاق `spawn_blocking`، فعند إلغاء المستقبل الخارجي عبر `tokio::select!` أو `timeout` يُسقط المستقبل الخارجي `permit` فورًا **بينما خيط نظام التشغيل الحاجب ما زال يعمل**! هكذا ينكسر سقف التزامن وتتراكم المهام الحاجبة بلا حد.
+
+| النمط | هل يُسقط `permit` فورًا؟ | متى يتحرّر التصريح؟ | السلوك عند إلغاء المستقبل الخارجي أثناء `spawn_blocking` |
+| --- | --- | --- | --- |
+| `let _ = permit;` (على متغير محلي) | **لا** (`available_permits` يبقى `0`) | عند خروج النطاق المحيط بالمتغير | **خطر:** إذا كان في المستقبل الخارجي يتحرّر التصريح بينما الخيط الحاجب ما زال يعمل |
+| `drop(permit);` | **نعم** (`available_permits` يعود فورًا) | فورًا عند سطر الاستدعاء | آمن **فقط** إذا استُدعي في نهاية إغلاق `spawn_blocking` بعد انتهاء العمل الحاجب |
+| `spawn_blocking(move \|\| { let _hold = permit; f() })` | **لا** (نقل ملكية إلى الخيط الحاجب) | عند انتهاء `f()` أو `panic!` داخل الخيط الحاجب | **النمط الصحيح والآمن للإلغاء:** يبقى التصريح محجوزًا طوال عمل خيط OS حتى لو أُلغي المستقبل الخارجي |
+
+يمكن التحقق من الفارق الدقيق بين `let _ = permit;` و `drop(permit)` مباشرةً عبر حارس `Drop` بسيط يراقب عدد المقاعد النشطة؛ لاحظ أن `let _ = permit;` يُبقي المقعد محجوزًا (`1`) بينما `drop(permit)` يُحرّره فورًا (`0`):
+
+```rust
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct PermitGuard<'a>(&'a AtomicUsize);
+impl Drop for PermitGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+let active = AtomicUsize::new(1);
+let permit = PermitGuard(&active);
+let _ = permit; // لا ينقل ولا يُسقط `permit`؛ يبقى المقعد محجوزًا حتى نهاية النطاق
+assert_eq!(active.load(Ordering::Acquire), 1);
+println!("after let _ = permit: active={}", active.load(Ordering::Acquire));
+// after let _ = permit: active=1
+
+drop(permit); // يأخذ الملكية بالقيمة ويُطلق `Drop::drop` فورًا
+assert_eq!(active.load(Ordering::Acquire), 0);
+println!("after drop(permit): active={}", active.load(Ordering::Acquire));
+// after drop(permit): active=0
+```
 
 #### مخاطر `tokio::task::block_in_place` الثلاثة
 
@@ -379,12 +413,14 @@ where
 2. **تجميد الفروع الشقيقة داخل `tokio::select!` و `FuturesUnordered`:** يحجب `block_in_place` **كامل المهمة الحالية** حتى ينتهي الإغلاق؛ أي مستقبلات أخرى مدمجة على نفس المهمة داخل `select!` أو `join!` أو `FuturesUnordered` تتوقف تمامًا ولا تُستطلع طوال مدة الحجب.
 3. **تدهور استغلال العمّال (Core-Thread Churn):** الإفراط في استخدامه يضطر Tokio لإنشاء خيوط بديلة متكررة للحفاظ على عدد عمّال الـ `multi_thread`، ما يهدر الذاكرة ويزيد تبديل السياق؛ احصره في الحالات النادرة جدًا والتزم بـ `spawn_blocking` المقيّد أو `rayon`.
 
-### خطأ قريب (Near-Miss): إسقاط التصريح (`let _ = permit;`) قبل بدء العمل الحاجب يكسر سقف التزامن
+### خطأ قريب (Near-Miss): إبقاء التصريح في النطاق الخارجي بدل نقله إلى الخيط الحاجب يكسر سقف التزامن عند الإلغاء
+
+في المثال التالي نحاكي ما يحدث عند إلغاء مستقبل خارجي أثناء عمل خيط حاجب: إذا بقي `permit` في نطاق المُستدعي (حيث يُسقط فور الإلغاء/الخروج المبكر) بدل نقله إلى إغلاق الخيط الحاجب، يتحرّر المقعد قبل انتهاء الخيط الأول فيدخل خيط ثانٍ بالتوازي ويخترق سقف التزامن (`1`):
 
 ```rust
-// ❌ [runtime] استخدام `let _ = permit;` يُسقط التصريح فورًا قبل التنفيذ الحاجب فيتجاوز التزامن السقف المحدّد!
+// ❌ [runtime] إبقاء `permit` خارج الخيط الحاجب يُحرّر التصريح عند إلغاء المستدعي بينما الخيط الحاجب ما زال يعمل!
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -398,44 +434,57 @@ impl Drop for Permit {
 }
 
 fn acquire(rx: &mpsc::Receiver<()>, tx: &mpsc::SyncSender<()>) -> Permit {
-    rx.recv().unwrap(); // ينتظر توفر خانة واحدة فقط (سقف التزامن = 1)
-    Permit {
-        release_tx: tx.clone(),
-    }
+    rx.recv().unwrap(); // ينتظر توفر مقعد واحد فقط (سقف التزامن = 1)
+    Permit { release_tx: tx.clone() }
 }
 
 fn main() {
     let (tx, rx) = mpsc::sync_channel(1);
-    tx.send(()).unwrap(); // تصريح وحيد متاح في القناة
-
-    let peak_inside_work = Arc::new(AtomicUsize::new(0));
-    let real_inside = Arc::new(AtomicUsize::new(0));
+    tx.send(()).unwrap();
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(Barrier::new(2));
     let mut handles = Vec::new();
 
-    for _ in 0..2 {
-        let permit = acquire(&rx, &tx);
-        let real_inside = Arc::clone(&real_inside);
-        let peak_inside_work = Arc::clone(&peak_inside_work);
+    {
+        // ❌ التصريح بقي في نطاق المهمة الخارجية بدل نقله إلى `thread::spawn`
+        let _outer_permit = acquire(&rx, &tx);
+        let (active_c, peak_c, started_c) = (Arc::clone(&active), Arc::clone(&peak), Arc::clone(&started));
         handles.push(thread::spawn(move || {
-            let _ = permit; // ❌ سقط التصريح هنا فورًا قبل الدخول إلى العمل الحاجب!
-            let cur = real_inside.fetch_add(1, Ordering::AcqRel) + 1;
-            peak_inside_work.fetch_max(cur, Ordering::AcqRel);
-            thread::sleep(Duration::from_millis(80)); // نافذة عمل حاجب قصيرة
-            real_inside.fetch_sub(1, Ordering::AcqRel);
+            let cur = active_c.fetch_add(1, Ordering::AcqRel) + 1;
+            peak_c.fetch_max(cur, Ordering::AcqRel);
+            started_c.wait();
+            thread::sleep(Duration::from_millis(80));
+            active_c.fetch_sub(1, Ordering::AcqRel);
         }));
+        started.wait(); // دخل الخيط الحاجب العمل فعليًا، ثم أُلغيت المهمة الخارجية فسقط `_outer_permit`!
     }
+
+    // لأن التصريح تحرّر مبكرًا عند إلغاء المهمة الخارجية، ينجح طلب ثانٍ بينما الأول ما زال يعمل!
+    let permit2 = acquire(&rx, &tx);
+    let (active_c, peak_c) = (Arc::clone(&active), Arc::clone(&peak));
+    handles.push(thread::spawn(move || {
+        let _hold = permit2;
+        let cur = active_c.fetch_add(1, Ordering::AcqRel) + 1;
+        peak_c.fetch_max(cur, Ordering::AcqRel);
+        thread::sleep(Duration::from_millis(40));
+        active_c.fetch_sub(1, Ordering::AcqRel);
+    }));
+
     for h in handles {
         h.join().unwrap();
     }
     assert!(
-        peak_inside_work.load(Ordering::Acquire) <= 1,
-        "تجاوز سقف التزامن: {} > 1 بسبب إسقاط التصريح قبل بدء العمل!",
-        peak_inside_work.load(Ordering::Acquire)
+        peak.load(Ordering::Acquire) <= 1,
+        "تجاوز سقف التزامن: {} > 1 لأن التصريح أُسقط في النطاق الخارجي أثناء عمل الخيط الحاجب!",
+        peak.load(Ordering::Acquire)
     );
 }
 ```
 
-**لماذا يفشل وقت التشغيل؟** النمط `let _ = permit;` لا ينشئ متغيرًا حيًا؛ بل ينقل `permit` ويُسقطه فورًا في نفس السطر قبل بدء العمل الحاجب، فتتحرّر الخانة للطلب التالي فورًا ويقفز التزامن الفعلي فوق السقف. التصحيح هو `let _permit = permit;` (ومثاله الكامل مع اختبارات `Semaphore` و `DedicatedCpuPool` في [`examples/level-04-tokio/src/blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs)).
+**لماذا يفشل وقت التشغيل؟** لأن ملكية `permit` لم تنتقل إلى الخيط الحاجب؛ فعند خروج النطاق الخارجي (المحاكِي لإلغاء `Future` عبر `select!` أو `timeout`) سقط `_outer_permit` فورًا رغم استمرار الخيط الأول، فدخل الطلب الثاني بالتوازي.
+
+التصحيح هو نقل `OwnedSemaphorePermit` مباشرةً إلى إغلاق `spawn_blocking(move || { let _hold = permit; ... })`؛ راجع اختبارات `let _ = permit;` مقابل `drop(permit)` وسلامة إلغاء المستقبل الخارجي في [`examples/level-04-tokio/src/blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs).
 
 #### إغلاق مجمّع خيوط CPU دون حجب المفاعِل (`Non-Blocking Drop` مقابل `shutdown().await`)
 
@@ -598,7 +647,14 @@ assert_eq!(
 
 **لماذا يفشل وقت التشغيل؟** إزالة الصف من الطابور (`DELETE` / `pop_front`) قبل إتمام الأثر الجانبي يعني أن أي انهيار (`OOMKill`/`SIGKILL`) بعد السحب يمحو المهمة بلا أثر ولا إعادة محاولة.
 
-الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي (جرّب التنفيذ الكامل مع التسييج و `Heartbeat` مضمّن عبر `select!` وأخطاء `JobError` المُنمَّطة و `DLQ` و `Graceful Shutdown` في [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs)).
+الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي.
+
+### 5. الحفظ الفعلي المقاوم للانهيار على القرص في `DurableJobStore`
+
+لمحاكاة الديمومة الحقيقية بعد الانهيار المفاجئ دون خادم قاعدة بيانات خارجي، يوفّر المخزن المرجعي [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs) وضعَي تشغيل متكاملين:
+
+- **وضع القرص المقاوم للانهيار (`DurableJobStore::open(path)`):** يُشفّر الطابور في لقطة ثنائية بترويسة **`DJOB0001`** ويثبّتها ذرّيًا بأربع خطوات: ملف مؤقت شقيق فريد (`create_new(true)`) ← `file.sync_all()` ← **`std::fs::rename`** الذرّي ← `dir.sync_all()` للمجلد الأب؛ وعند إعادة التشغيل يستعيد `open(path)` اللقطة ويعيد بناء الفهارس تلقائيًا.
+- **وضع الذاكرة السريع (`DurableJobStore::new()`):** يعمل بالذاكرة الخالصة بلا مسار قرص لتسريع اختبارات الوحدة، مع الاحتفاظ بنفس آلة الحالات الكاملة (التسييج، `Heartbeat` المضمّن عبر `select!`، أخطاء `JobError` المُنمَّطة، `DLQ`، والإيقاف الآمن).
 
 ---
 
@@ -636,30 +692,49 @@ println!("Send future verified");
 </details>
 
 ## تحدي
-في مجمّع الحجب المقيّد، لماذا ينكسر سقف التزامن إذا كُتبت الدالة `run_with_permit` بالسطر `let _ = permit;` قبل تنفيذ العمل الحاجب؟ أصلح الربط في دالة محاكاة محلية بـ `std` تُبقي مقعد التصريح محجوزًا (`in_flight == 1`) طوال تنفيذ الإغلاق الحاجب ولا تُحرّره (`in_flight == 0`) إلا بعد اكتماله.
+في مجمّع الحجب المقيّد، لماذا لا يكفي إبقاء التصريح في النطاق الخارجي للمستدعي (حتى مع `let _ = permit;`) لحماية سقف التزامن عند إلغاء المستدعي مبكرًا؟ اكتب دالة محاكاة محلية بـ `std` تنقل التصريح إلى خيط العمل الحاجب بحيث يبقى `in_flight == 1` حتى لو توقّف المستدعي عن الانتظار، ولا يعود إلى `0` إلا بعد اكتمال العمل الحاجب.
 <details><summary>الحل المقترح</summary>
 
-`let _ = permit;` يُسقِط التصريح فورًا قبل بدء العمل (لأن `_` لا يربط متغيّرًا)، بينما ربطه باسم مُسمّى مثل `let _permit = permit;` يُبقي حارس `Drop` حيًا حتى نهاية نطاق الدالة:
+`let _ = permit;` لا يُسقط `permit` فورًا، لكنه يُبقيه في النطاق الخارجي؛ فإذا أُلغي المستقبل/النطاق الخارجي قبل انتهاء خيط OS الحاجب تحرّر التصريح مبكرًا. الحل هو نقل `permit` بالملكية إلى داخل إغلاق الخيط العامل:
 
 ```rust
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-struct Permit<'a>(&'a AtomicUsize);
-impl Drop for Permit<'_> { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Release); } }
-fn run_with_permit(permit: Permit<'_>, work: impl FnOnce()) { let _permit = permit; work(); }
-let in_flight = AtomicUsize::new(1);
-run_with_permit(Permit(&in_flight), || assert_eq!(in_flight.load(Ordering::Acquire), 1));
+use std::thread;
+
+struct OwnedPermit(Arc<AtomicUsize>);
+impl Drop for OwnedPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn spawn_with_permit(permit: OwnedPermit, work: impl FnOnce() + Send + 'static) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let _hold = permit; // يبقى التصريح حيًا داخل خيط العمل حتى انتهاء `work()`
+        work();
+    })
+}
+
+let in_flight = Arc::new(AtomicUsize::new(1));
+let check = Arc::clone(&in_flight);
+let handle = spawn_with_permit(OwnedPermit(Arc::clone(&in_flight)), move || {
+    assert_eq!(check.load(Ordering::Acquire), 1);
+});
+handle.join().unwrap();
 assert_eq!(in_flight.load(Ordering::Acquire), 0);
-println!("permit held across blocking work");
-// permit held across blocking work
+println!("owned permit held inside blocking thread");
+// owned permit held inside blocking thread
 ```
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` و`CancelSafeFrameAccumulator` و`CancelSafeFrameFuture` في [`ex-04-atomics/src/async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs)، وأصلح تدريب `MutexGuard` عبر `.await` في [`ex-04-atomics/drills/05_mutex_guard_across_await.rs`](../exercises/ex-04-atomics/drills/05_mutex_guard_across_await.rs).
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` و`CancelSafeFrameAccumulator` و`CancelSafeFrameFuture` في [`async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs).
+> ثم طبّق `select_frame_or_interrupt` و`BoundedBlockingExecutor` و`run_bounded_workers` في [`tokio_patterns.rs`](../exercises/ex-04-atomics/src/tokio_patterns.rs)، وأصلح [`05_mutex_guard_across_await.rs`](../exercises/ex-04-atomics/drills/05_mutex_guard_across_await.rs) و[`06_borrowed_permit_across_spawn.rs`](../exercises/ex-04-atomics/drills/06_borrowed_permit_across_spawn.rs).
 
 ---
 - اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة قليلة التبعيات، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي Panics والتعليق.
 - اختر القناة بدقة: `mpsc` للضغط العكسي، `oneshot` لرد واحد، `broadcast` للأحداث، و`watch` لآخر حالة وإشارات الإيقاف.
-- قَيِّد **`spawn_blocking`** بـ `Arc<Semaphore>` (`acquire_owned` / `try_acquire_owned` مع `let _permit = permit;`) لعمليات I/O المتزامنة و FFI، واعزل الحسابات الثقيلة في **`rayon::ThreadPool` + `oneshot`**، وتجنّب `block_in_place` على `current_thread` أو داخل `select!`.
+- قَيِّد **`spawn_blocking`** بـ `Arc<Semaphore>` وانقل `OwnedSemaphorePermit` إلى داخل إغلاق `spawn_blocking` لحماية سقف التزامن عند الإلغاء، واعزل الحسابات الثقيلة في **`rayon::ThreadPool` + `oneshot`**، وتجنّب `block_in_place` على `current_thread` أو داخل `select!`.
 - لا تعتمد على `mpsc` كطابور مهام دائم: استخدم **Transactional Outbox** (`SKIP LOCKED` في PostgreSQL أو `WAL` + `BEGIN IMMEDIATE` في SQLite/`libsql`) مع **مفاتيح عدم التكرار (`Idempotency Keys`)**، **عقود إيجار + `Heartbeat` + تسييج**، **تراجع أُسّي مع Full Jitter**، **`DLQ`**، وإيقاف آمن بـ `Semaphore` + `JoinSet` + `CancellationToken`.
 
 **المصادر:** [Tokio Tutorial (`tokio.rs`)](https://tokio.rs/tokio/tutorial)، [Tokio `Builder::max_blocking_threads`](https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html#method.max_blocking_threads)، [Tokio `task::spawn_blocking`](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)، [Tokio `task::block_in_place`](https://docs.rs/tokio/latest/tokio/task/fn.block_in_place.html)، [PostgreSQL `SELECT FOR UPDATE SKIP LOCKED`](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE)، [AWS Architecture Blog — Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/)، [`docs.rs/smol`](https://docs.rs/smol/)، [The Asynchronous Programming in Rust Book](https://rust-lang.github.io/async-book/) | **السابق:** [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات](04-async-internals-pin-and-executors.md) | **التالي:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](06-distributed-consensus-and-dst.md) | **الدليل:** [دليل المستوى](./README.md)
