@@ -107,7 +107,7 @@ proptest! {
 
 > **لماذا لا يكفي `any::<u32>()` وحده للقيم الحدية؟** فضاء `u32` يحوي $2^{32} = 4{,}294{,}967{,}296$ قيمة. عند سحب 256 عينة عشوائية منتظمة (`Uniform Sampling`)، احتمال ظهور `0` أو `u32::MAX` هو تقريبًا $256 / 2^{32} \approx 6 \times 10^{-8}$ — عمليًا **صفر**! لذلك يقرن المهندسون `any::<T>()` بـ `prop_oneof!` لتوزين القيم الحدية صراحةً عند اختبار المحلّلات والعمليات الحسابية.
 
-- **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`، و`RingBuffer`) في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
+- **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، و `rle_encode` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
 - **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق خصائص الرحلة الكاملة وعدم التغيّر بالتكرار (`rle_encode`/`rle_decode` و`normalize_spaces`) دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
 ### خطأ قريب (Near-Miss)

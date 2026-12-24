@@ -74,6 +74,25 @@ impl<T, const N: usize> RingQueue<T, N> {
         }
     }
 
+    /// إدراج عنصر يُبنى كسولًا عند توفر سعة فقط؛ يعيد `Err(make)` دون استدعاء `make`
+    /// عند الامتلاء أو عند `N == 0`، لتفادي أي تخصيص مهدر على المسار المرفوض.
+    pub fn try_push_with<F>(&mut self, make: F) -> Result<(), F>
+    where
+        F: FnOnce() -> T,
+    {
+        if self.len == N {
+            return Err(make);
+        }
+        if let Some(slot) = self.buf.get_mut(self.tail) {
+            *slot = Some(make());
+            self.tail = Self::advance(self.tail);
+            self.len += 1;
+            Ok(())
+        } else {
+            Err(make)
+        }
+    }
+
     /// إخراج أقدم عنصر من مقدمة الطابور بترتيب FIFO؛ يعيد `None` إذا كان فارغًا.
     pub fn try_pop(&mut self) -> Option<T> {
         if self.len == 0 {
@@ -165,9 +184,54 @@ mod tests {
         assert!(q.check_invariants());
     }
 
+    #[test]
+    fn try_push_with_skips_builder_when_full_or_zero_capacity() {
+        let mut zero = RingQueue::<String, 0>::new();
+        let mut calls = 0usize;
+        let err = zero.try_push_with(|| {
+            calls += 1;
+            String::from("never")
+        });
+        assert!(err.is_err());
+        assert_eq!(calls, 0);
+        assert!(zero.check_invariants());
+
+        let mut q = RingQueue::<u32, 3>::new();
+        for expected in 0..3u32 {
+            let res = q.try_push_with(|| {
+                calls += 1;
+                expected
+            });
+            assert!(res.is_ok());
+            assert!(q.check_invariants());
+        }
+        assert_eq!(calls, 3);
+
+        // عند الامتلاء لا يُستدعى المُغلق نهائيًا ويُعاد داخل Err
+        let rejected = q.try_push_with(|| {
+            calls += 1;
+            999
+        });
+        assert!(rejected.is_err());
+        assert_eq!(calls, 3);
+        assert!(q.check_invariants());
+
+        // بعد إخراج عنصر والالتفاف ينجح الإدراج الكسول بترتيب FIFO
+        assert_eq!(q.try_pop(), Some(0));
+        let wrapped = q.try_push_with(|| {
+            calls += 1;
+            3
+        });
+        assert!(wrapped.is_ok());
+        assert_eq!(calls, 4);
+        assert_eq!(q.drain_all(), vec![1, 2, 3]);
+        assert!(q.check_invariants());
+    }
+
     #[derive(Debug, Clone)]
     enum QueueOp {
         Push(u16),
+        PushLazy(u16),
         Pop,
         Peek,
     }
@@ -175,6 +239,7 @@ mod tests {
     fn queue_op_strategy() -> impl Strategy<Value = QueueOp> {
         prop_oneof![
             any::<u16>().prop_map(QueueOp::Push),
+            any::<u16>().prop_map(QueueOp::PushLazy),
             Just(QueueOp::Pop),
             Just(QueueOp::Peek),
         ]
@@ -196,6 +261,21 @@ mod tests {
                             prop_assert_eq!(res, Ok(()));
                         } else {
                             prop_assert_eq!(res, Err(v));
+                        }
+                    }
+                    QueueOp::PushLazy(v) => {
+                        let mut invoked = false;
+                        let res = q.try_push_with(|| {
+                            invoked = true;
+                            v
+                        });
+                        if oracle.len() < CAP {
+                            oracle.push_back(v);
+                            prop_assert!(res.is_ok());
+                            prop_assert!(invoked);
+                        } else {
+                            prop_assert!(res.is_err());
+                            prop_assert!(!invoked);
                         }
                     }
                     QueueOp::Pop => {
@@ -312,15 +392,88 @@ mod verification {
         kani::cover!(tail_wrapped, "RingQueue tail wrap-around is reachable");
     }
 
-    /// برهان صوري: السعة الصفرية `N == 0` لا تسبّب قسمة على صفر أو panic أبدًا.
+    /// برهان صوري: السعة الصفرية `N == 0` لا تسبّب قسمة على صفر أو panic أبدًا،
+    /// ولا تستدعي مُغلق `try_push_with`.
     #[kani::proof]
     fn prove_ring_queue_zero_capacity_safe() {
         let mut q = RingQueue::<u8, 0>::new();
         let x: u8 = kani::any();
+        let mut called = false;
         assert!(q.check_invariants());
         assert_eq!(q.try_push(x), Err(x));
+        assert!(
+            q.try_push_with(|| {
+                called = true;
+                x
+            })
+            .is_err()
+        );
+        assert!(!called);
         assert_eq!(q.try_pop(), None);
         assert_eq!(q.peek(), None);
         assert!(q.check_invariants());
+    }
+
+    /// برهان صوري: `try_push_with` لا يستدعي المُغلق عند الامتلاء ويحفظ الثوابت وترتيب FIFO عبر الالتفاف.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn prove_ring_queue_try_push_with_lazy_and_wraparound() {
+        const CAP: usize = 3;
+        const STEPS: usize = 6;
+
+        let mut q = RingQueue::<u16, CAP>::new();
+        let mut oracle = [0u16; CAP];
+        let mut oracle_len: usize = 0;
+        let mut skipped_when_full = false;
+        let mut tail_wrapped = false;
+
+        for _ in 0..STEPS {
+            let push_op: bool = kani::any();
+            if push_op {
+                let v: u16 = kani::any();
+                let prev_tail = q.tail;
+                let mut called = false;
+                let res = q.try_push_with(|| {
+                    called = true;
+                    v
+                });
+                if oracle_len < CAP {
+                    oracle[oracle_len] = v;
+                    oracle_len += 1;
+                    assert!(res.is_ok());
+                    assert!(called);
+                    if prev_tail == CAP - 1 && q.tail == 0 {
+                        tail_wrapped = true;
+                    }
+                } else {
+                    assert!(res.is_err());
+                    assert!(!called);
+                    skipped_when_full = true;
+                }
+            } else {
+                let expected = if oracle_len == 0 {
+                    None
+                } else {
+                    let front = oracle[0];
+                    let mut i = 1;
+                    while i < oracle_len {
+                        oracle[i - 1] = oracle[i];
+                        i += 1;
+                    }
+                    oracle_len -= 1;
+                    Some(front)
+                };
+                assert_eq!(q.try_pop(), expected);
+            }
+
+            assert!(q.check_invariants());
+            assert_eq!(q.len(), oracle_len);
+        }
+
+        kani::cover!(
+            skipped_when_full,
+            "try_push_with skips builder closure when queue is full"
+        );
+        kani::cover!(tail_wrapped, "try_push_with reaches tail wrap-around");
     }
 }

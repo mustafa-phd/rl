@@ -86,7 +86,9 @@ fn main() {
 
 **لماذا يفشل؟** إخفاء الحقل الداخلي داخل وحدة (`mod kernel`) يجعل **دوال البناء (`new`) هي الحارس الوحيد للثابت (`Representation Invariant`)**؛ لو كان الحقل `pub` لاُخترق الثابت من أي مكان وانهار البرهان!
 
-- **حزمة مرجعية للمقارنة بعد الحل:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`src/lib.rs`](../examples/level-12-verification/src/lib.rs)) تطبيقًا كاملًا بـ `proptest` و**Kani** (`RingBuffer`، `safe_midpoint`، `clamp_u32`، `rle_encode`، وآلة الحالة المختومة `VerifiedTx<State>`) بجانب مواصفات **Verus** و**Creusot** في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
+- **حزمة مرجعية للمقارنة بعد الحل:** توفر [`level-12-verification`](../examples/level-12-verification/) تطبيقًا كاملًا لطبقات التحقق:
+  - **`proptest` و Kani:** دوال `safe_midpoint` و `clamp_u32` و `rle_encode` وآلة `VerifiedTx<State>` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
+  - **Verus و Creusot:** المواصفات الاستنتاجية في [`formal/`](../examples/level-12-verification/formal/) وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
 - **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و`PositiveBalance::sub` و`ValidRange` وآلة الحالة المختومة `SealedTx<S>` مع **4 تدريبات تشخيص أخطاء مترجم** في `drills/` دون تبعيات خارجية في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
 
 ---
