@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use core::marker::PhantomData;
+use zeroize::ZeroizeOnDrop;
 
 pub mod fuzz;
 pub mod protocol;
@@ -186,19 +187,61 @@ impl<State: TxState> VerifiedTx<State> {
 
 /// سمة التحقق من توقيع معاملة [`VerifiedTx`] المرتبط مباشرةً بـ `(id, amount)` وشريحة التوقيع.
 ///
-/// تمنع تمرير قيمة منطقية خام (`bool`) وتفرض التحقق الفعلي من التوقيع قبل إصدار `VerifiedTx<Signed>`.
-pub trait TxSignatureVerifier {
+/// تمنع تمرير قيمة منطقية خام (`bool`) وتفرض التحقق الفعلي من التوقيع قبل إصدار `VerifiedTx<Signed>`،
+/// كما أنها مختومة عبر `mod sealed` لمنع الحزم الخارجية من تزوير مدقّق توقيع متساهل:
+///
+/// ```compile_fail,E0277
+/// use level_12_verification::TxSignatureVerifier;
+///
+/// struct ForgedVerifier;
+/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر mod sealed الخاص لمنع تزوير مدقّق التوقيع
+/// impl TxSignatureVerifier for ForgedVerifier {
+///     fn verify_tx_signature(&self, _id: u64, _amount: u64, _signature: &[u8]) -> bool {
+///         true
+///     }
+/// }
+/// ```
+pub trait TxSignatureVerifier: sealed::Sealed {
     /// يتحقق من صحة `signature` للمعاملة ذات المعرّف `id` والقيمة `amount`.
     fn verify_tx_signature(&self, id: u64, amount: u64, signature: &[u8]) -> bool;
 }
 
 /// مدقّق توقيع مرجعي حتمي يربط التوقيع بـ `(id, amount)` ومفتاح سري ثابت الطول،
-/// مصمَّم لإنهاء سريع في براهين `Kani` الرمزية دون تبعيات خارجية، مع حجب المفتاح في `Debug`
-/// وحذف `PartialEq`/`Eq` المشتقين قصيري الدائرة.
-#[derive(Clone, Copy)]
+/// مصمَّم لإنهاء سريع في براهين `Kani` الرمزية مع مقارنة ثابتة الزمن عبر
+/// [`secret_primitives::constant_time_eq`]، وتصفير تلقائي للمفتاح عند الإسقاط (`ZeroizeOnDrop`)،
+/// وحجب المفتاح في `Debug` (`KeyedTxVerifier([REDACTED])`) وحذف `Clone`/`Copy`/`PartialEq`/`Eq`.
+///
+/// ```
+/// use level_12_verification::KeyedTxVerifier;
+///
+/// let key: u64 = 0x1234_5678_9876_5432;
+/// let verifier = KeyedTxVerifier::new(key);
+/// assert!(core::mem::needs_drop::<KeyedTxVerifier>());
+/// let compact = format!("{verifier:?}");
+/// let pretty = format!("{verifier:#?}");
+/// assert_eq!(compact, "KeyedTxVerifier([REDACTED])");
+/// assert_eq!(pretty, "KeyedTxVerifier([REDACTED])");
+/// for output in [&compact, &pretty] {
+///     assert!(!output.contains(&key.to_string()));
+///     assert!(!output.contains(&format!("{key:x}")));
+///     assert!(!output.contains(&format!("{key:X}")));
+/// }
+/// ```
+///
+/// ```compile_fail,E0369
+/// use level_12_verification::KeyedTxVerifier;
+///
+/// let a = KeyedTxVerifier::new(1);
+/// let b = KeyedTxVerifier::new(1);
+/// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
+/// let _ = a == b;
+/// ```
+#[derive(ZeroizeOnDrop)]
 pub struct KeyedTxVerifier {
     key: u64,
 }
+
+impl sealed::Sealed for KeyedTxVerifier {}
 
 impl core::fmt::Debug for KeyedTxVerifier {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -227,13 +270,7 @@ impl TxSignatureVerifier for KeyedTxVerifier {
             return false;
         }
         let expected = self.compute_tag(id, amount);
-        let mut diff = 0u8;
-        let mut i = 0usize;
-        while i < 8 {
-            diff |= expected[i] ^ signature[i];
-            i += 1;
-        }
-        diff == 0
+        secret_primitives::constant_time_eq(&expected, signature)
     }
 }
 
@@ -299,12 +336,20 @@ mod tests {
         assert_eq!(core::mem::size_of::<VerifiedTx<Draft>>(), 16);
         assert_eq!(core::mem::size_of::<VerifiedTx<Committed>>(), 16);
 
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<KeyedTxVerifier>();
+        assert!(core::mem::needs_drop::<KeyedTxVerifier>());
+
         let verifier = KeyedTxVerifier::new(0xA5A5_5A5A_1234_5678);
         assert_eq!(format!("{verifier:?}"), "KeyedTxVerifier([REDACTED])");
+        assert_eq!(format!("{verifier:#?}"), "KeyedTxVerifier([REDACTED])");
         let valid_sig = verifier.compute_tag(7, 500);
         let wrong_tx_sig = verifier.compute_tag(7, 501);
 
         let draft = VerifiedTx::new_draft(7, 500);
+        let draft = draft
+            .sign(&[], &verifier)
+            .expect_err("empty signature keeps Draft");
         let draft = draft
             .sign(&[0u8; 8], &verifier)
             .expect_err("invalid signature keeps Draft");
