@@ -373,28 +373,24 @@ pub mod sealer {
     }
 
     impl<S: SessionState> AeadSealer<S> {
-        pub fn rekey(self, new_key: &[u8; 32], new_iv: [u8; 12]) -> AeadSealer<Active> {
+        pub fn rekey(
+            self,
+            new_key: SecretKey,
+            new_static_iv: SecretKeyBytes<12>,
+        ) -> AeadSealer<Active> {
             let max_messages = self.max_messages;
             drop(self);
-            AeadSealer {
-                cipher: Aes256Gcm::new(new_key.into()),
-                nonces: NonceSequence {
-                    static_iv: new_iv,
-                    next_seq: Some(0),
-                    emitted: 0,
-                    max_messages: max_messages.get(),
-                },
-                max_messages,
-                _state: PhantomData,
-            }
+            AeadSealer::with_limit(new_key, new_static_iv, max_messages)
         }
     }
 }
 ```
 
-#### ج) قناة الفتح الصفري التخصيص وحدود الحجم قبل التخصيص (`AeadOpener`)
+لماذا تستهلك `rekey` القناة القديمة بالقيمة (`self`) وتطلب مفتاحًا مملوكًا (`SecretKey`) ومُتجِه تهيئة محميًا (`SecretKeyBytes<12>`) بدل مصفوفات خام؟ لأن تمرير `&[u8; 32]` أو `[u8; 12]` يترك نسخًا غير مصفَّرة على المكدس، بينما يضمن نقل الملكية مع `drop(self)` تصفير القناة القديمة فورًا وإعادة ضبط العداد إلى الصفر تحت السقف نفسه (`max_messages`) دون أي تسريب لمادة المفتاح.
 
-ترك فحص طول النص المشفّر لمسؤولية المستدعي يفتح ثغرة استنزاف ذاكرة (`OOM DoS`) عند أول نسيان؛ لذلك تفرض قناة الاستقبال `AeadOpener` (وكذلك دالة اللقطة الواحدة `open_aes_256_gcm` التي تقبل `&AesGcmInboundNonce` مع سقف `max_plaintext`) ضبطًا مغلقًا على الفشل (`Fail-Closed`) **قبل** أي تخصيص على الكومة أو اشتقاق للـ `Nonce`.
+#### ج) قناة الفتح الصفري التخصيص وتصفير أسرار الاستقبال (`AeadOpener`)
+
+ترك فحص طول النص المشفّر لمسؤولية المستدعي يفتح ثغرة استنزاف ذاكرة (`OOM DoS`) عند أول نسيان، وتخزين `static_iv` كمصفوفة `[u8; 12]` عادية يتركه عالقًا في الذاكرة بعد انتهاء الجلسة. لذلك تغلّف قناة الاستقبال `AeadOpener` متّجه التهيئة داخل `SecretKeyBytes<12>` وتطبّق `ZeroizeOnDrop` لتصفيره تلقائيًا عند الإسقاط، كما تفرض ضبطًا مغلقًا على الفشل (`Fail-Closed`) **قبل** أي تخصيص على الكومة أو اشتقاق للـ `Nonce`.
 
 تتحقق `open_in_place` أولًا من نافذة منع إعادة التشغيل (64 بت) ومن وجود وسم المصادقة (`AES_GCM_TAG_LEN = 16` بايت)، ثم تفحص `open_bounded` سقف `max_plaintext.saturating_add(AES_GCM_TAG_LEN)` قبل حجز `Vec::with_capacity`، بينما تفوّض `open` إليها بسقف افتراضي (`DEFAULT_MAX_PLAINTEXT_LEN = 64 KiB`) وتعيد الناتج داخل `SecretBuffer` (`ZeroizeOnDrop` مع حجب `Debug`). ولا تتقدّم `replay_bitmap` إلا **بعد** نجاح مصادقة `AES-256-GCM`.
 
@@ -402,20 +398,33 @@ pub mod sealer {
 
 ```rust
 // [خارجي: يتطلب حزمتي aes-gcm (0.11 مع zeroize) و zeroize (1.9)]
-use aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce};
-use zeroize::Zeroizing;
+use aes_gcm::{aead::{AeadInOut, KeyInit}, Aes256Gcm, Nonce};
+use secret_primitives::SecretKeyBytes;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 const AES_GCM_TAG_LEN: usize = 16;
 const DEFAULT_MAX_PLAINTEXT_LEN: usize = 64 * 1024;
 
 struct AeadOpener {
     cipher: Aes256Gcm,
-    static_iv: [u8; 12],
+    static_iv: SecretKeyBytes<12>,
     highest_seq: Option<u64>,
     replay_bitmap: u64,
 }
 
+impl ZeroizeOnDrop for AeadOpener {}
+
 impl AeadOpener {
+    fn new(key: SecretKey, static_iv: SecretKeyBytes<12>) -> Self {
+        let cipher = Aes256Gcm::new(key.as_bytes().into());
+        Self {
+            cipher,
+            static_iv,
+            highest_seq: None,
+            replay_bitmap: 0,
+        }
+    }
+
     fn check_replay(&self, seq: u64) -> Result<(), &'static str> {
         if let Some(hi) = self.highest_seq && seq <= hi {
             let delta = hi - seq;
@@ -431,7 +440,7 @@ impl AeadOpener {
         if buf.len() < AES_GCM_TAG_LEN {
             return Err("ciphertext too short");
         }
-        let mut nonce = self.static_iv;
+        let mut nonce = *self.static_iv.as_bytes();
         for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
             *dst ^= src;
         }
@@ -750,7 +759,13 @@ impl SealedEnvelope {
         })
     }
 
-    fn open_record(&self, kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], max_pt: usize) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
+    fn open_record(
+        &self,
+        kms: &impl KekProvider,
+        kek: &KekHandle,
+        record_id: &[u8],
+        max_pt: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
         if kek.slot_id != self.slot_id || kek.key_version != self.key_version {
             return Err(EnvelopeError::KekMismatch);
         }

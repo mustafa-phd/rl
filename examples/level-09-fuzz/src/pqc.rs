@@ -2,7 +2,10 @@
 
 use crate::take_bounded_bytes;
 use arbitrary::Unstructured;
-use level_09_crypto_pqc::{aead, pqc};
+use hmac::{Hmac, KeyInit, Mac};
+use level_09_crypto_pqc::{aead, hkdf, pqc};
+use secret_primitives::hmac_framing;
+use sha2::Sha256;
 use std::sync::OnceLock;
 
 /// العدد الأولي لحقل `NIST P-256` (`p = 2^256 - 2^224 + 2^192 + 2^96 - 1`) بترتيب Big-Endian.
@@ -432,6 +435,129 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
             "fuzzed raw bytes decoded as ML-DSA-65 signature must not verify"
         );
     }
+}
+
+/// دالة هدف Fuzzing تفاضلية لوحدة `level_09_crypto_pqc::hkdf` (RFC 5869 `HKDF-SHA256`)
+/// تتحقق من تطابق `Prk::extract` و`expand_into` و`expand_truncated_into` مع أوراكل مرجعي
+/// مستقل مبني مباشرة فوق `Hmac<Sha256>`.
+pub fn fuzz_hkdf_sha256(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(salt) = take_bounded_bytes(&mut u, 160) else {
+        return;
+    };
+    let ikm_count = u.int_in_range(0..=4usize).unwrap_or(0);
+    let mut ikm_chunks: [&[u8]; 4] = [&[]; 4];
+    let mut ikm_actual = 0usize;
+    for slot in ikm_chunks.iter_mut().take(ikm_count) {
+        let Ok(chunk) = take_bounded_bytes(&mut u, 64) else {
+            break;
+        };
+        *slot = chunk;
+        ikm_actual += 1;
+    }
+    let ikm_slice = &ikm_chunks[..ikm_actual];
+
+    let info_count = u.int_in_range(0..=4usize).unwrap_or(0);
+    let mut info_chunks: [&[u8]; 4] = [&[]; 4];
+    let mut info_actual = 0usize;
+    for slot in info_chunks.iter_mut().take(info_count) {
+        let Ok(chunk) = take_bounded_bytes(&mut u, 64) else {
+            break;
+        };
+        *slot = chunk;
+        info_actual += 1;
+    }
+    let info_slice = &info_chunks[..info_actual];
+
+    let prk = hkdf::Prk::extract(salt, ikm_slice)
+        .expect("HKDF-SHA256 extract must succeed for arbitrary salt and IKM chunks");
+    let mut okm = [0u8; 32];
+    prk.expand_into(info_slice, &mut okm)
+        .expect("HKDF-SHA256 single-block expand must succeed");
+    let mut okm_12 = [0u8; 12];
+    prk.expand_truncated_into(info_slice, &mut okm_12)
+        .expect("HKDF-SHA256 12-byte truncated expand must succeed");
+    let mut okm_16 = [0u8; 16];
+    prk.expand_truncated_into(info_slice, &mut okm_16)
+        .expect("HKDF-SHA256 16-byte truncated expand must succeed");
+
+    // أوراكل مرجعي RFC 5869 مستقل: PRK = HMAC(salt, concat(IKM)), T(1) = HMAC(PRK, concat(info) || 0x01)
+    let mut ref_extract =
+        Hmac::<Sha256>::new_from_slice(salt).expect("HMAC-SHA256 accepts any salt length");
+    for chunk in ikm_slice {
+        ref_extract.update(chunk);
+    }
+    let ref_prk: [u8; 32] = ref_extract.finalize().into_bytes().into();
+
+    let mut ref_expand =
+        Hmac::<Sha256>::new_from_slice(&ref_prk).expect("HMAC-SHA256 accepts 32-byte PRK");
+    for chunk in info_slice {
+        ref_expand.update(chunk);
+    }
+    ref_expand.update(&[0x01u8]);
+    let ref_okm: [u8; 32] = ref_expand.finalize().into_bytes().into();
+
+    assert_eq!(okm, ref_okm);
+    assert_eq!(okm_12, ref_okm[..12]);
+    assert_eq!(okm_16, ref_okm[..16]);
+}
+
+/// دالة هدف Fuzzing تفاضلية لوحدة `secret_primitives::hmac_framing` (RFC 2104 `HMAC-SHA256`
+/// والتأطير المسبوق بالطول) تتحقق من تطابقها التام مع أوراكل `Hmac<Sha256>` عبر أطوال مفاتيح
+/// اعتباطية (`0..=160` بايت، بما فيها المفاتيح الأكبر من كتلة `64` بايت) ومنع غموض اللصق.
+pub fn fuzz_hmac_framing(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(key) = take_bounded_bytes(&mut u, 160) else {
+        return;
+    };
+    let Ok(fixed_prefix) = take_bounded_bytes(&mut u, 64) else {
+        return;
+    };
+    let part_count = u.int_in_range(0..=4usize).unwrap_or(0);
+    let mut parts: [&[u8]; 4] = [&[]; 4];
+    let mut actual_parts = 0usize;
+    for slot in parts.iter_mut().take(part_count) {
+        let Ok(part) = take_bounded_bytes(&mut u, 64) else {
+            break;
+        };
+        *slot = part;
+        actual_parts += 1;
+    }
+    let parts_slice = &parts[..actual_parts];
+
+    // 1) تطابق init_hmac_sha256 + finalize_hmac_digest مع RFC 2104 المرجعي
+    let mut mac = hmac_framing::init_hmac_sha256(key);
+    mac.update(fixed_prefix);
+    let actual_raw = hmac_framing::finalize_hmac_digest(mac);
+
+    let mut ref_raw_mac =
+        Hmac::<Sha256>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    ref_raw_mac.update(fixed_prefix);
+    let expected_raw: [u8; 32] = ref_raw_mac.finalize().into_bytes().into();
+    assert_eq!(actual_raw.as_bytes(), &expected_raw);
+
+    // 2) تطابق compute_hs256_mac_length_prefixed مع الصيغة السلكية المسبوقة بـ u64 Big-Endian
+    let actual_lp = hmac_framing::compute_hs256_mac_length_prefixed(key, parts_slice);
+    let mut ref_lp_mac =
+        Hmac::<Sha256>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    for part in parts_slice {
+        ref_lp_mac.update(&(part.len() as u64).to_be_bytes());
+        ref_lp_mac.update(part);
+    }
+    let expected_lp: [u8; 32] = ref_lp_mac.finalize().into_bytes().into();
+    assert_eq!(actual_lp.as_bytes(), &expected_lp);
+
+    // 3) تطابق compute_hs256_mac_framed مع البادئة الثابتة + الشرائح المسبوقة بالطول
+    let actual_framed = hmac_framing::compute_hs256_mac_framed(key, fixed_prefix, parts_slice);
+    let mut ref_framed_mac =
+        Hmac::<Sha256>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    ref_framed_mac.update(fixed_prefix);
+    for part in parts_slice {
+        ref_framed_mac.update(&(part.len() as u64).to_be_bytes());
+        ref_framed_mac.update(part);
+    }
+    let expected_framed: [u8; 32] = ref_framed_mac.finalize().into_bytes().into();
+    assert_eq!(actual_framed.as_bytes(), &expected_framed);
 }
 
 #[cfg(test)]

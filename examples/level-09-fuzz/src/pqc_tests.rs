@@ -118,3 +118,39 @@ fn fuzz_pqc_kdf_covers_all_zero_x25519_and_all_p256_boundary_mutators() {
         }
     }
 }
+
+#[test]
+fn fuzz_hkdf_sha256_and_hmac_framing_match_rfc5869_and_rfc2104_oracles() {
+    // 1) HKDF-SHA256 على مدخلات فارغة ومتعددة الشرائح وملح أطول من كتلة 64 بايت
+    fuzz_hkdf_sha256(&[]);
+    let mut hkdf_case = Vec::new();
+    hkdf_case.push(80); // salt len = 80 (> 64B HMAC block)
+    hkdf_case.extend(std::iter::repeat_n(0x5Au8, 80));
+    hkdf_case.push(2); // 2 IKM chunks
+    hkdf_case.push(16);
+    hkdf_case.extend_from_slice(&[0x11u8; 16]);
+    hkdf_case.push(16);
+    hkdf_case.extend_from_slice(&[0x22u8; 16]);
+    hkdf_case.push(2); // 2 info chunks
+    hkdf_case.push(4);
+    hkdf_case.extend_from_slice(b"ctx-");
+    hkdf_case.push(2);
+    hkdf_case.extend_from_slice(b"v1");
+    fuzz_hkdf_sha256(&hkdf_case);
+
+    // 2) HMAC framing عبر أطوال مفاتيح حدودية (0، 32، 64، 65، 131 بايت)
+    fuzz_hmac_framing(&[]);
+    for key_len in [0usize, 32, 64, 65, 131] {
+        let mut case = Vec::new();
+        case.push(key_len as u8);
+        case.extend((0..key_len).map(|i| ((i * 29) & 0xFF) as u8));
+        case.push(6); // fixed_prefix len
+        case.extend_from_slice(b"domain");
+        case.push(2); // 2 parts
+        case.push(2);
+        case.extend_from_slice(b"ab");
+        case.push(1);
+        case.extend_from_slice(b"c");
+        fuzz_hmac_framing(&case);
+    }
+}

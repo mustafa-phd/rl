@@ -31,6 +31,11 @@ struct TokenFuzzScratch {
     sig_b64: String,
     signed_token: String,
     tampered_assertion: Vec<u8>,
+    paseto_body: Vec<u8>,
+    paseto_body_b64: String,
+    paseto_footer: Vec<u8>,
+    paseto_footer_b64: String,
+    paseto_mutated_token: String,
 }
 
 impl TokenFuzzScratch {
@@ -46,6 +51,11 @@ impl TokenFuzzScratch {
             sig_b64: String::new(),
             signed_token: String::new(),
             tampered_assertion: Vec::new(),
+            paseto_body: Vec::new(),
+            paseto_body_b64: String::new(),
+            paseto_footer: Vec::new(),
+            paseto_footer_b64: String::new(),
+            paseto_mutated_token: String::new(),
         }
     }
 }
@@ -137,6 +147,81 @@ fn write_jws_header_json(
     Ok(())
 }
 
+fn assert_canonical_ed25519_invariant(candidate: &[u8; 32]) {
+    let top = candidate[31] & 0x7F;
+    let canonical_y =
+        top < 0x7F || candidate[1..31].iter().any(|&b| b != 0xFF) || candidate[0] < 0xED;
+    match token_primitives::CanonicalEd25519Key::try_from_bytes(candidate) {
+        Ok(key) => {
+            assert!(canonical_y);
+            assert_eq!(key.as_bytes(), candidate);
+            assert!(!key.verifying_key().is_weak());
+            assert_eq!(
+                token_primitives::CanonicalEd25519Key::try_from_verifying_key(*key.verifying_key()),
+                Ok(key)
+            );
+        }
+        Err(token_primitives::Ed25519KeyError::NonCanonicalEncoding) => {
+            assert!(!canonical_y);
+        }
+        Err(
+            token_primitives::Ed25519KeyError::InvalidCurvePoint
+            | token_primitives::Ed25519KeyError::WeakKey,
+        ) => {
+            assert!(canonical_y);
+        }
+    }
+}
+
+fn fuzz_canonical_ed25519_key(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    if let Ok(raw_key) = u.arbitrary::<[u8; 32]>() {
+        assert_canonical_ed25519_invariant(&raw_key);
+    }
+
+    // طفرات حدودية حتمية: y >= p غير قياسية ونقاط رتبة صغيرة/ضعيفة
+    let selector = data.first().copied().unwrap_or(0) % 5;
+    match selector {
+        0 => {
+            let mut prime = [0xFFu8; 32];
+            prime[0] = 0xED;
+            prime[31] = 0x7F;
+            assert_eq!(
+                token_primitives::CanonicalEd25519Key::try_from_bytes(&prime),
+                Err(token_primitives::Ed25519KeyError::NonCanonicalEncoding)
+            );
+        }
+        1 => {
+            let mut prime_signed = [0xFFu8; 32];
+            prime_signed[0] = 0xED;
+            assert_eq!(
+                token_primitives::CanonicalEd25519Key::try_from_bytes(&prime_signed),
+                Err(token_primitives::Ed25519KeyError::NonCanonicalEncoding)
+            );
+        }
+        2 => {
+            assert_eq!(
+                token_primitives::CanonicalEd25519Key::try_from_bytes(&[0xFFu8; 32]),
+                Err(token_primitives::Ed25519KeyError::NonCanonicalEncoding)
+            );
+        }
+        3 => {
+            let mut identity = [0u8; 32];
+            identity[0] = 1;
+            assert_eq!(
+                token_primitives::CanonicalEd25519Key::try_from_bytes(&identity),
+                Err(token_primitives::Ed25519KeyError::WeakKey)
+            );
+        }
+        _ => {
+            assert_eq!(
+                token_primitives::CanonicalEd25519Key::try_from_bytes(&[0u8; 32]),
+                Err(token_primitives::Ed25519KeyError::WeakKey)
+            );
+        }
+    }
+}
+
 /// دالة هدف Fuzzing لمحلّلات الرموز (`JWS HS256` و `PASETO v4.local` و `PKCE S256`
 /// و `PAE` وبدائيات `token_primitives::jwt`) على مدخلات خام ومهيكَلة عبر `Unstructured` دون `panic!`.
 pub fn fuzz_tokens(data: &[u8]) {
@@ -209,12 +294,37 @@ fn fuzz_tokens_with_scratch(
         let _ = tokens::verify_pkce_s256(verifier, challenge);
     }
 
-    // بدائيات token_primitives::jwt المشتركة (الروابط، المنافذ، typ، kid، وترويسات JWT)
+    // بدائيات token_primitives::jwt المشتركة (الروابط، المنافذ، typ، kid، مفاتيح Ed25519، وترويسات JWT)
     let allowed_hosts = allowed_hosts();
     if token_primitives::is_allowed_https_url(text, allowed_hosts) {
-        assert!(text.starts_with("https://"));
+        assert!(
+            text.get(..8)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        );
         assert!(!text.chars().any(|c| c.is_control() || c.is_whitespace()));
     }
+
+    const BARE_ALLOWED_HOSTS: &[&str] = &["auth.example.com", "[2001:db8::1]"];
+    const ALLOWED_PORTS: &[u16] = &[443, 8443];
+    if token_primitives::is_allowed_https_url_with_ports(text, BARE_ALLOWED_HOSTS, ALLOWED_PORTS) {
+        assert!(
+            text.get(..8)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        );
+        assert!(!text.chars().any(|c| c.is_control() || c.is_whitespace()));
+        assert!(!token_primitives::is_allowed_https_url_with_ports(
+            text,
+            BARE_ALLOWED_HOSTS,
+            &[0],
+        ));
+        assert!(!token_primitives::is_allowed_https_url_with_ports(
+            text,
+            BARE_ALLOWED_HOSTS,
+            &[],
+        ));
+    }
+
+    fuzz_canonical_ed25519_key(data);
 
     if let Some(port) = token_primitives::parse_strict_port(text) {
         assert!(port > 0);
@@ -556,6 +666,151 @@ fn fuzz_tokens_with_scratch(
                 .unwrap_err(),
             tokens::PrimitiveError::PasetoDecryptionFailed
         );
+
+        // العبث ببايتات الـ nonce والنص المشفّر ووسم المصادقة والتذييل داخل رمز PASETO v4.local
+        // مع إعادة استخدام مخازن TokenFuzzScratch لتحقيق صفر تخصيص إضافي في الحالة المستقرة.
+        const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
+        let payload_and_footer = sealed
+            .as_str()
+            .strip_prefix(tokens::PASETO_V4_LOCAL_HEADER)
+            .expect("sealed PASETO v4.local token must start with v4.local.");
+        let (body_b64, footer_b64) = match payload_and_footer.split_once('.') {
+            Some((b, f)) => (b, Some(f)),
+            None => (payload_and_footer, None),
+        };
+        let expected_body_len =
+            tokens::PASETO_V4_LOCAL_NONCE_LEN + plaintext.len() + PASETO_V4_LOCAL_TAG_LEN;
+        let decoded_len = token_primitives::base64url_decoded_len_validated(body_b64)
+            .expect("sealed PASETO v4.local body must have valid base64url length");
+        assert_eq!(decoded_len, expected_body_len);
+        scratch.paseto_body.resize(decoded_len, 0);
+        let decoded_body =
+            token_primitives::base64url_decode_into(body_b64, &mut scratch.paseto_body)
+                .expect("sealed PASETO v4.local body must decode as base64url");
+        assert_eq!(decoded_body.len(), expected_body_len);
+
+        let mut_sel = u_paseto.arbitrary::<u8>().unwrap_or(0) % 4;
+        let mut_idx = usize::from(u_paseto.arbitrary::<u8>().unwrap_or(0));
+
+        match mut_sel {
+            // أ) طفرة في بايت الـ nonce (0..32)
+            0 => {
+                let nonce_pos = mut_idx % tokens::PASETO_V4_LOCAL_NONCE_LEN;
+                scratch.paseto_body[nonce_pos] ^= 0x01;
+                base64url_encode_into(&scratch.paseto_body, &mut scratch.paseto_body_b64);
+                scratch.paseto_mutated_token.clear();
+                scratch
+                    .paseto_mutated_token
+                    .push_str(tokens::PASETO_V4_LOCAL_HEADER);
+                scratch
+                    .paseto_mutated_token
+                    .push_str(&scratch.paseto_body_b64);
+                if let Some(fb64) = footer_b64 {
+                    scratch.paseto_mutated_token.push('.');
+                    scratch.paseto_mutated_token.push_str(fb64);
+                }
+                assert_eq!(
+                    tokens::open_paseto_v4_local(
+                        &paseto_key,
+                        &scratch.paseto_mutated_token,
+                        implicit_assertion,
+                    )
+                    .unwrap_err(),
+                    tokens::PrimitiveError::PasetoDecryptionFailed
+                );
+                scratch.paseto_body[nonce_pos] ^= 0x01;
+            }
+            // ب) طفرة في بايت النص المشفّر (أو وسم المصادقة عند فراغ النص الواضح)
+            1 => {
+                let pos = if !plaintext.is_empty() {
+                    tokens::PASETO_V4_LOCAL_NONCE_LEN + (mut_idx % plaintext.len())
+                } else {
+                    tokens::PASETO_V4_LOCAL_NONCE_LEN + (mut_idx % PASETO_V4_LOCAL_TAG_LEN)
+                };
+                scratch.paseto_body[pos] ^= 0x01;
+                base64url_encode_into(&scratch.paseto_body, &mut scratch.paseto_body_b64);
+                scratch.paseto_mutated_token.clear();
+                scratch
+                    .paseto_mutated_token
+                    .push_str(tokens::PASETO_V4_LOCAL_HEADER);
+                scratch
+                    .paseto_mutated_token
+                    .push_str(&scratch.paseto_body_b64);
+                if let Some(fb64) = footer_b64 {
+                    scratch.paseto_mutated_token.push('.');
+                    scratch.paseto_mutated_token.push_str(fb64);
+                }
+                assert_eq!(
+                    tokens::open_paseto_v4_local(
+                        &paseto_key,
+                        &scratch.paseto_mutated_token,
+                        implicit_assertion,
+                    )
+                    .unwrap_err(),
+                    tokens::PrimitiveError::PasetoDecryptionFailed
+                );
+                scratch.paseto_body[pos] ^= 0x01;
+            }
+            // ج) طفرة في بايت وسم المصادقة BLAKE2b-256 (آخر 32 بايت)
+            2 => {
+                let tag_pos = tokens::PASETO_V4_LOCAL_NONCE_LEN
+                    + plaintext.len()
+                    + (mut_idx % PASETO_V4_LOCAL_TAG_LEN);
+                scratch.paseto_body[tag_pos] ^= 0x80;
+                base64url_encode_into(&scratch.paseto_body, &mut scratch.paseto_body_b64);
+                scratch.paseto_mutated_token.clear();
+                scratch
+                    .paseto_mutated_token
+                    .push_str(tokens::PASETO_V4_LOCAL_HEADER);
+                scratch
+                    .paseto_mutated_token
+                    .push_str(&scratch.paseto_body_b64);
+                if let Some(fb64) = footer_b64 {
+                    scratch.paseto_mutated_token.push('.');
+                    scratch.paseto_mutated_token.push_str(fb64);
+                }
+                assert_eq!(
+                    tokens::open_paseto_v4_local(
+                        &paseto_key,
+                        &scratch.paseto_mutated_token,
+                        implicit_assertion,
+                    )
+                    .unwrap_err(),
+                    tokens::PrimitiveError::PasetoDecryptionFailed
+                );
+                scratch.paseto_body[tag_pos] ^= 0x80;
+            }
+            // د) طفرة في بايتات التذييل (أو حقن تذييل غير فارغ عندما يكون الأصلي فارغًا)
+            _ => {
+                scratch.paseto_footer.clear();
+                if !footer.is_empty() {
+                    scratch.paseto_footer.extend_from_slice(footer);
+                    let fpos = mut_idx % scratch.paseto_footer.len();
+                    scratch.paseto_footer[fpos] ^= 0x01;
+                } else {
+                    scratch.paseto_footer.extend_from_slice(b"injected-footer");
+                }
+                base64url_encode_into(&scratch.paseto_footer, &mut scratch.paseto_footer_b64);
+                scratch.paseto_mutated_token.clear();
+                scratch
+                    .paseto_mutated_token
+                    .push_str(tokens::PASETO_V4_LOCAL_HEADER);
+                scratch.paseto_mutated_token.push_str(body_b64);
+                scratch.paseto_mutated_token.push('.');
+                scratch
+                    .paseto_mutated_token
+                    .push_str(&scratch.paseto_footer_b64);
+                assert_eq!(
+                    tokens::open_paseto_v4_local(
+                        &paseto_key,
+                        &scratch.paseto_mutated_token,
+                        implicit_assertion,
+                    )
+                    .unwrap_err(),
+                    tokens::PrimitiveError::PasetoDecryptionFailed
+                );
+            }
+        }
     }
 
     // 3) اختبار ترميز PAE القياسي والتحقق من صيغة الطول الدقيقة: 8 + sum(8 + piece.len()).

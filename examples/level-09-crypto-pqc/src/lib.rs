@@ -68,7 +68,57 @@
 pub mod aead;
 pub mod binary_vm;
 pub mod framing;
+#[cfg(not(feature = "test-vectors"))]
 mod hkdf;
+
+#[cfg(feature = "test-vectors")]
+#[path = "hkdf.rs"]
+mod hkdf_inner;
+
+#[cfg(feature = "test-vectors")]
+pub mod hkdf {
+    //! تصدير محصور بميزة `test-vectors` لاختبار وتغطية `HKDF-SHA256` (RFC 5869) عشوائيًا.
+
+    use crate::hkdf_inner::{HkdfError as InnerHkdfError, Prk as InnerPrk};
+
+    /// خطأ في عمليات استخلاص أو توسعة `HKDF-SHA256` (مصدَّر تحت ميزة `test-vectors` فقط).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct HkdfError;
+
+    /// غلاف عام لمفتاح `PRK` (`HKDF-SHA256` وفق RFC 5869) مصدَّر تحت ميزة `test-vectors` فقط.
+    pub struct Prk(InnerPrk);
+
+    impl Prk {
+        /// ينفّذ مرحلة `HKDF-Extract` (`PRK = HMAC-SHA256(salt, ikm_chunks...)`).
+        pub fn extract(salt: &[u8], ikm_chunks: &[&[u8]]) -> Result<Self, HkdfError> {
+            InnerPrk::extract(salt, ikm_chunks)
+                .map(Self)
+                .map_err(|InnerHkdfError| HkdfError)
+        }
+
+        /// ينفّذ مرحلة `HKDF-Expand` لكتلة واحدة (`T(1)` بطول 32 بايت وفق RFC 5869).
+        pub fn expand_into(
+            &self,
+            info_chunks: &[&[u8]],
+            out: &mut [u8; 32],
+        ) -> Result<(), HkdfError> {
+            self.0
+                .expand_into(info_chunks, out)
+                .map_err(|InnerHkdfError| HkdfError)
+        }
+
+        /// ينفّذ `HKDF-Expand` لكتلة واحدة ويقتطع أول `N` بايت (`N <= 32`) إلى `out`.
+        pub fn expand_truncated_into<const N: usize>(
+            &self,
+            info_chunks: &[&[u8]],
+            out: &mut [u8; N],
+        ) -> Result<(), HkdfError> {
+            self.0
+                .expand_truncated_into(info_chunks, out)
+                .map_err(|InnerHkdfError| HkdfError)
+        }
+    }
+}
 pub mod pqc;
 pub mod tokens;
 

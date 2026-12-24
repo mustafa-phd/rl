@@ -35,7 +35,7 @@ pub use framing::{
     fuzz_frame_decoder, fuzz_parse_raw, fuzz_protocol_msg, fuzz_read_bounded_frame,
     handle_protocol_msg,
 };
-pub use pqc::{fuzz_ml_dsa_65, fuzz_pqc_kdf};
+pub use pqc::{fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65, fuzz_pqc_kdf};
 pub use tokens::fuzz_tokens;
 
 pub(crate) fn take_bounded_bytes<'a>(

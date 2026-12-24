@@ -3996,6 +3996,10 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         for key in verify_course.JAMMED_RUST_LINE_RATCHET:
             self.assertFalse(
+                key.startswith("level-09-"),
+                f"Level 9 must not be ratcheted in JAMMED_RUST_LINE_RATCHET: {key}",
+            )
+            self.assertFalse(
                 key.startswith("level-10-"),
                 f"Level 10 must not be ratcheted in JAMMED_RUST_LINE_RATCHET: {key}",
             )

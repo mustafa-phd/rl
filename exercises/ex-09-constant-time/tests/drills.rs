@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 use ex_guard_kit::{DrillContract, DrillSuite};
+use std::path::Path;
+use std::process::Command;
 
 const DRILL01_DRIVER: &str = r#"
 extern crate drill;
@@ -72,6 +74,64 @@ fn main() {
     assert_eq!(decrypt_with_verified(&verified, &ct2), b"vault-ok");
 }
 "#;
+
+const DRILL02_UNVERIFIED_PROBE: &str = r#"
+extern crate drill;
+use drill::{KeyEnvelope, decrypt_with_verified};
+
+fn main() {
+    let unverified = KeyEnvelope::new([0x33; 32], 0x77);
+    let _ = decrypt_with_verified(&unverified, b"secret");
+}
+"#;
+
+fn verify_drill_02(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
+    let src_path = drills_dir.join("02_sealed_key_typestate.rs");
+    let rlib_path = out_dir.join("libdrill.rlib");
+
+    let compile = Command::new("rustc")
+        .args([
+            "--edition",
+            "2024",
+            "-F",
+            "warnings",
+            "-F",
+            "unsafe-code",
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "drill",
+        ])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&rlib_path)
+        .output()
+        .map_err(|err| format!("فشل تشغيل rustc لترجمة التدريب 02: {err}"))?;
+
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        return Err(format!("فشل ترجمة مكتبة التدريب 02:\n{stderr}"));
+    }
+
+    let extern_arg = format!("drill={}", rlib_path.display());
+
+    DrillSuite::compile_and_run_driver(
+        out_dir,
+        "drill_02_driver",
+        DRILL02_DRIVER,
+        &["--extern", &extern_arg],
+    )?;
+
+    DrillSuite::compile_expect_error(
+        out_dir,
+        "drill_02_unverified_probe",
+        DRILL02_UNVERIFIED_PROBE,
+        &["--extern", &extern_arg],
+        "error[E0308]",
+        "KeyEnvelope",
+        "انتهاك حالة النوع المختومة (فشل فحص E0308): قبلت `decrypt_with_verified` تمرير `&KeyEnvelope<Unverified>`؛ يجب حصر التوقيع في `&KeyEnvelope<Verified>` فقط.",
+    )
+}
 
 const DRILL03_DRIVER: &str = r#"
 extern crate drill;
@@ -475,6 +535,68 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         !errs.is_empty(),
         "يجب أن يرفض المشغّل الخارجي التطبيق المزيف لـ `verify_binding`/`decrypt_with_verified` حتى مع اجتياز حارس AST"
     );
+
+    // فحص ذاتي لمسبار E0308 السلبي: إضعاف توقيع `decrypt_with_verified` ليقبل أي حالة `S`
+    // (بما فيها `Unverified`) يجب أن يُفشل `verify_drill_02` حتميًا عند فحص الكناري
+    let probe_tmp = ex_guard_kit::drills::TempDirGuard::new("ex_09_drill02_e0308_selfcheck");
+    let probe_drills_dir = probe_tmp.path().join("drills");
+    let probe_out_dir = probe_tmp.path().join("out");
+    std::fs::create_dir_all(&probe_drills_dir).expect("create probe drills dir");
+    std::fs::create_dir_all(&probe_out_dir).expect("create probe out dir");
+    let weakened_drill02_stub = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "pub mod key_gate {\n",
+        "    use std::marker::PhantomData;\n",
+        "    pub trait AnyState {}\n",
+        "    pub struct Unverified(());\n",
+        "    pub struct Verified(());\n",
+        "    impl AnyState for Unverified {}\n",
+        "    impl AnyState for Verified {}\n",
+        "    pub struct KeyEnvelope<S: AnyState> {\n",
+        "        key_bytes: [u8; 32],\n",
+        "        binding_tag: u8,\n",
+        "        _state: PhantomData<fn() -> S>,\n",
+        "    }\n",
+        "    impl KeyEnvelope<Unverified> {\n",
+        "        pub fn new(key_bytes: [u8; 32], binding_tag: u8) -> Self {\n",
+        "            if false { todo!() }\n",
+        "            Self { key_bytes, binding_tag, _state: PhantomData }\n",
+        "        }\n",
+        "        #[must_use]\n",
+        "        pub fn verify_binding(self, expected_tag: u8) -> Result<KeyEnvelope<Verified>, &'static str> {\n",
+        "            if false { todo!() }\n",
+        "            if self.binding_tag != expected_tag { return Err(\"mismatch\"); }\n",
+        "            Ok(KeyEnvelope { key_bytes: self.key_bytes, binding_tag: self.binding_tag, _state: PhantomData })\n",
+        "        }\n",
+        "    }\n",
+        "    impl<S: AnyState> KeyEnvelope<S> {\n",
+        "        pub fn raw_key(&self) -> &[u8; 32] { if false { todo!() } &self.key_bytes }\n",
+        "    }\n",
+        "}\n",
+        "pub use key_gate::{AnyState, KeyEnvelope, Unverified, Verified};\n",
+        "pub fn decrypt_with_verified<S: AnyState>(env: &KeyEnvelope<S>, ct: &[u8]) -> Vec<u8> {\n",
+        "    if false { todo!() }\n",
+        "    let key = env.raw_key();\n",
+        "    ct.iter().enumerate().map(|(i, &b)| b ^ key[i % 32]).collect()\n",
+        "}\n",
+        "pub fn verify_and_decrypt(key_bytes: [u8; 32], binding_tag: u8, expected_tag: u8, ct: &[u8]) -> Result<Vec<u8>, &'static str> {\n",
+        "    if false { todo!() }\n",
+        "    let env = KeyEnvelope::new(key_bytes, binding_tag).verify_binding(expected_tag)?;\n",
+        "    Ok(decrypt_with_verified(&env, ct))\n",
+        "}\n",
+    );
+    std::fs::write(
+        probe_drills_dir.join("02_sealed_key_typestate.rs"),
+        weakened_drill02_stub,
+    )
+    .expect("write weakened drill 02 stub");
+    let probe_err = verify_drill_02(&probe_drills_dir, &probe_out_dir).expect_err(
+        "يجب أن يرفض مسبار E0308 إضعاف توقيع `decrypt_with_verified` لقبول `Unverified`",
+    );
+    assert!(
+        probe_err.contains("E0308"),
+        "يجب أن يذكر خطأ المسبار السلبي فشل `E0308`، لكن وُجد: {probe_err}"
+    );
 }
 
 #[test]
@@ -486,11 +608,9 @@ fn drills_compile_and_pass() {
             true,
             DRILL01_DRIVER,
         )
-        .add_lib_with_driver_contract(
+        .add_custom_contract(
             drill_contract("02_sealed_key_typestate.rs"),
-            "drill",
-            true,
-            DRILL02_DRIVER,
+            verify_drill_02,
         )
         .add_lib_with_driver_contract(
             drill_contract("03_zero_copy_tlv_lifetime.rs"),

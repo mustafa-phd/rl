@@ -1649,8 +1649,10 @@ name = "level-09-fuzz"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "hmac",
  "level-09-crypto-pqc",
  "rl-alloc-counter",
+ "secret-primitives",
  "serde_json",
  "sha2 0.11.3",
  "token-primitives",

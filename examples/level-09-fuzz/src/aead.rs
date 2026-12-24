@@ -404,6 +404,93 @@ pub fn fuzz_envelope_encryption(data: &[u8]) {
         }
         EnvelopeMutation::KmsWrapFailure => {}
     }
+
+    // تمرير مظروف SealedEnvelope خام غير موثوق مبني مباشرةً من Unstructured للتحقق من
+    // رفض الأطوال والبيانات الوصفية التالفة مغلقًا على الفشل دون أي panic!
+    let mut u_raw = Unstructured::new(data);
+    if let (
+        Ok(raw_slot),
+        Ok(raw_ver),
+        Ok(kek_slot),
+        Ok(kek_ver),
+        Ok(raw_nonce),
+        Ok(raw_commit),
+        Ok(wrapped_mode),
+        Ok(raw_max_pt),
+    ) = (
+        u_raw.arbitrary::<u32>(),
+        u_raw.arbitrary::<u32>(),
+        u_raw.arbitrary::<u32>(),
+        u_raw.arbitrary::<u32>(),
+        u_raw.arbitrary::<[u8; 12]>(),
+        u_raw.arbitrary::<[u8; 32]>(),
+        u_raw.arbitrary::<u8>(),
+        u_raw.arbitrary::<u16>(),
+    ) {
+        let raw_wrapped_dek = match wrapped_mode % 4 {
+            0 => Vec::new(),
+            1 => vec![0xAAu8; aead::DEFAULT_MAX_WRAPPED_DEK_LEN + 1],
+            _ => take_bounded_bytes(&mut u_raw, 128).unwrap_or(&[]).to_vec(),
+        };
+        let raw_ct = take_bounded_bytes(&mut u_raw, 256).unwrap_or(&[]).to_vec();
+        let raw_rec_id = take_bounded_bytes(&mut u_raw, 64).unwrap_or(&[]);
+        let raw_env = aead::SealedEnvelope {
+            slot_id: raw_slot,
+            key_version: raw_ver,
+            nonce: raw_nonce,
+            key_commitment: raw_commit,
+            wrapped_dek: raw_wrapped_dek,
+            ciphertext: raw_ct,
+        };
+        let raw_kek = aead::KekHandle::new(kek_slot, kek_ver);
+        let max_pt = usize::from(raw_max_pt);
+        let res = aead::open_record(&kms, &raw_kek, raw_rec_id, &raw_env, max_pt);
+        if kek_slot != raw_slot {
+            assert_eq!(
+                res.unwrap_err(),
+                aead::EnvelopeError::SlotIdMismatch {
+                    kek_slot,
+                    envelope_slot: raw_slot,
+                }
+            );
+        } else if kek_ver != raw_ver {
+            assert_eq!(
+                res.unwrap_err(),
+                aead::EnvelopeError::KeyVersionMismatch {
+                    kek_version: kek_ver,
+                    envelope_version: raw_ver,
+                }
+            );
+        } else if raw_env.wrapped_dek.is_empty() {
+            assert_eq!(res.unwrap_err(), aead::EnvelopeError::EmptyWrappedDek);
+        } else if raw_env.wrapped_dek.len() > aead::DEFAULT_MAX_WRAPPED_DEK_LEN {
+            assert_eq!(
+                res.unwrap_err(),
+                aead::EnvelopeError::WrappedDekTooLarge {
+                    wrapped_dek_len: raw_env.wrapped_dek.len(),
+                    max_wrapped_dek_len: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
+                }
+            );
+        } else if raw_env.ciphertext.len() < aead::AES_GCM_TAG_LEN {
+            assert_eq!(
+                res.unwrap_err(),
+                aead::EnvelopeError::CiphertextTooShort {
+                    ciphertext_len: raw_env.ciphertext.len(),
+                    min_ciphertext_len: aead::AES_GCM_TAG_LEN,
+                }
+            );
+        } else if raw_env.ciphertext.len() > max_pt.saturating_add(aead::AES_GCM_TAG_LEN) {
+            assert_eq!(
+                res.unwrap_err(),
+                aead::EnvelopeError::CiphertextTooLarge {
+                    ciphertext_len: raw_env.ciphertext.len(),
+                    max_ciphertext_len: max_pt.saturating_add(aead::AES_GCM_TAG_LEN),
+                }
+            );
+        } else {
+            let _ = res;
+        }
+    }
 }
 
 /// طفرة مهيكَلة لتجاوز جدار وسم `AES-256-GCM` بطول 128 بت وتمرين مسار الختم والفتح والرفض.
@@ -575,6 +662,125 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             aead::AeadError::RekeyRequired
         );
     }
+
+    // تمرين AeadOpener::open_bounded (حدود CiphertextTooShort و CiphertextTooLarge وسقف usize::MAX المشبع)
+    let mut bounded_sealer = aead::AeadSealer::new(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+    );
+    let mut bounded_opener = aead::AeadOpener::new(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+    );
+    let (sample_ct, sample_seq) = bounded_sealer
+        .seal(aad, plaintext)
+        .expect("fresh sealer must seal sample frame");
+    assert_eq!(
+        bounded_opener
+            .open_bounded(
+                sample_seq,
+                aad,
+                &[0u8; aead::AES_GCM_TAG_LEN - 1],
+                plaintext.len()
+            )
+            .unwrap_err(),
+        aead::AeadError::CiphertextTooShort {
+            ciphertext_len: aead::AES_GCM_TAG_LEN - 1,
+            min_ciphertext_len: aead::AES_GCM_TAG_LEN,
+        }
+    );
+    if let Some(smaller) = plaintext.len().checked_sub(1) {
+        assert_eq!(
+            bounded_opener
+                .open_bounded(sample_seq, aad, &sample_ct, smaller)
+                .unwrap_err(),
+            aead::AeadError::CiphertextTooLarge {
+                ciphertext_len: sample_ct.len(),
+                max_ciphertext_len: smaller.saturating_add(aead::AES_GCM_TAG_LEN),
+            }
+        );
+    }
+    let opened_max = bounded_opener
+        .open_bounded(sample_seq, aad, &sample_ct, usize::MAX)
+        .expect("open_bounded with usize::MAX must saturate without overflow");
+    assert_eq!(opened_max.as_slice(), plaintext);
+
+    // تمرين الاستلام غير المرتب وإزاحات ReplayWindow (>= 64 إطارًا بلا فيضان إزاحة u64)
+    let mut win_sealer = aead::AeadSealer::new(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+    );
+    let mut win_opener = aead::AeadOpener::new(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+    );
+    let mut sealed_frames: Vec<(u64, Vec<u8>)> = Vec::with_capacity(70);
+    for idx in 0u64..70u64 {
+        let msg = idx.to_le_bytes();
+        let (ct, s) = win_sealer
+            .seal(aad, &msg)
+            .expect("sealing 70 frames must succeed");
+        assert_eq!(s, idx);
+        sealed_frames.push((s, ct));
+    }
+    // استلام الإطار 0 ثم القفز إلى 5 ثم الاستلام المتأخر لـ 2 داخل النافذة ورفض إعادته
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[0].0, aad, &sealed_frames[0].1)
+            .expect("frame 0 must open")
+            .as_slice(),
+        &0u64.to_le_bytes()
+    );
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[5].0, aad, &sealed_frames[5].1)
+            .expect("frame 5 must open")
+            .as_slice(),
+        &5u64.to_le_bytes()
+    );
+    assert_eq!(win_opener.highest_seq(), Some(5));
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[2].0, aad, &sealed_frames[2].1)
+            .expect("out-of-order frame 2 inside window must open")
+            .as_slice(),
+        &2u64.to_le_bytes()
+    );
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[2].0, aad, &sealed_frames[2].1)
+            .unwrap_err(),
+        aead::AeadError::ReplayDetected
+    );
+    // قفزة >= 64 إطارًا (من 5 إلى 69: shift = 64) تصفّر البتّات القديمة وتُخرج الإطار 5 من النافذة
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[69].0, aad, &sealed_frames[69].1)
+            .expect("64-frame jump to frame 69 must open without shift overflow")
+            .as_slice(),
+        &69u64.to_le_bytes()
+    );
+    assert_eq!(win_opener.highest_seq(), Some(69));
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[5].0, aad, &sealed_frames[5].1)
+            .unwrap_err(),
+        aead::AeadError::ReplayDetected
+    );
+    // الإطار 6 (delta = 63 < 64) لا يزال ضمن حافة النافذة فيُقبل مرة واحدة ثم يُرفض عند الإعادة
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[6].0, aad, &sealed_frames[6].1)
+            .expect("frame 6 at window edge (delta=63) must open")
+            .as_slice(),
+        &6u64.to_le_bytes()
+    );
+    assert_eq!(
+        win_opener
+            .open(sealed_frames[6].0, aad, &sealed_frames[6].1)
+            .unwrap_err(),
+        aead::AeadError::ReplayDetected
+    );
 }
 
 #[cfg(test)]
