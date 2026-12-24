@@ -17,7 +17,11 @@ Rust لغة **مبنية على التعبيرات (Expression-oriented)**؛ ك�
 
 ## مثال عملي: الدوال والتعبيرات مقابل العبارات
 
-تُعرَّف الدالة بكلمة **`fn`** متبوعةً باسمها ومعاملاتها (كل معامل بنوعه الصريح) ثم سهم الإرجاع **`->`** ونوع القيمة المرجَعة. لأن Rust مبنية على التعبيرات، فإن **آخر سطر في الدالة بلا فاصلة منقوطة `;`** هو قيمة الإرجاع نفسها دون الحاجة لكلمة `return`:
+في نهاية [الدرس 1.1](01-cargo-variables-and-types.md) رأيت `fn main()` كنقطة بداية البرنامج. الآن نتعلّم كيف نبني دوالنا الخاصة لإعادة استخدام المنطق بوضوح: نكتب **`fn`** متبوعةً باسم الدالة ومعاملاتها (كل معامل بنوعه الصريح) ثم سهم الإرجاع **`->`** ونوع النتيجة.
+
+الميزة الجميلة في Rust أنها مبنية على **التعبيرات**: آخر سطر في الدالة **بلا فاصلة منقوطة `;`** هو قيمة الإرجاع نفسها تلقائيًا دون الحاجة لكتابة `return`؛ أما إضافة `;` فتحوّله إلى عبارة لا تُرجع شيئًا (`()`).
+
+سنستخدم من هذا الدرس فصاعدًا ماكروَين قياسيَين للتحقق السريع من النتائج بدل الاكتفاء بالطباعة: **`assert!(cond)`** يتأكد أن الشرط صحيح، و **`assert_eq!(a, b)`** يتأكد أن القيمتين متساويتان (`a == b`)، وإذا فشل أي منهما يوقف البرنامج فورًا عبر **`panic!`**:
 
 ```rust
 fn add_offset(port: u16, offset: u16) -> u16 {
@@ -53,25 +57,24 @@ fn main() {
 
 ### الحلقات الأساسية (`while` و `for` والنطاقات `1..=3`)
 
-- **`while`:** تكرّر الكتلة طالما الشرط المنطقي متحقق؛ ومع `let mut` نستخدم عوامل الإسناد المركّب مثل `retries -= 1;` (التي تُرجع `()` فلا يمكن تسلسلها مثل `a = b += 1`).
+بعد أن تعلّمنا اتخاذ القرار بـ `if / else`، ننتقل إلى تكرار العمل دون نسخ الكود:
+- **`while`:** تكرّر الكتلة طالما الشرط المنطقي متحقق؛ ومع `let mut` نستخدم عوامل الإسناد المركّب مثل `retries -= 1;` (تذكّر أنها تُرجع `()` فلا يمكن تسلسلها مثل `a = b += 1`).
 - **`for` والنطاقات:** النطاق **`1..=3`** شامل للطرف الأعلى (`1, 2, 3`) بعكس **`1..3`** (`1, 2`)؛ وتتفادى `for` الفهرسة اليدوية المعرّضة لتجاوز الحدود.
 
 ```rust
-fn main() {
-    let mut retries = 3u8;
-    while retries > 0 {
-        retries -= 1;
-    }
-
-    let mut sum = 0u16;
-    for n in 1..=3 {
-        sum += n;
-    }
-
-    assert_eq!(retries, 0);
-    assert_eq!(sum, 6);
-    println!("retries={retries}, sum={sum}");
+let mut retries = 3u8;
+while retries > 0 {
+    retries -= 1;
 }
+
+let mut sum = 0u16;
+for n in 1..=3 {
+    sum += n;
+}
+
+assert_eq!(retries, 0);
+assert_eq!(sum, 6);
+println!("retries={retries}, sum={sum}");
 ```
 
 ### خطأ قريب (Near-Miss): فاصلة منقوطة زائدة
@@ -247,30 +250,28 @@ fn main() {
 | **`for x in &mut items`** | `(&mut items).into_iter()` (أي `items.iter_mut()`) | مرجع تعديل (`&mut T`) | تعديل عناصر المجموعة في موقعها عبر `*x` دون تخصيص جديد |
 
 ```rust
-fn main() {
-    // 1) تمرير بالقيمة لمصفوفة أعداد: تُنسخ القيم وتبقى `arr` صالحة
-    let arr: [u8; 3] = [1, 2, 3];
-    let mut doubled = 0u8;
-    for x in arr {
-        doubled += x * 2;
-    }
-    assert_eq!(doubled, 12);
-
-    // 2) القراءة بالمرجع `&` ثم التعديل في المكان بـ `&mut` عبر `*p`
-    let mut ports: [u16; 3] = [80, 443, 8080];
-    let mut count = 0usize;
-    for p in &ports {
-        if *p >= 443 {
-            count += 1;
-        }
-    }
-    for p in &mut ports {
-        *p += 1;
-    }
-    assert_eq!(count, 2);
-    assert_eq!(ports, [81, 444, 8081]);
-    println!("arr={arr:?}, doubled={doubled}, ports={ports:?}");
+// 1) تمرير بالقيمة لمصفوفة أعداد: تُنسخ القيم وتبقى `arr` صالحة
+let arr: [u8; 3] = [1, 2, 3];
+let mut doubled = 0u8;
+for x in arr {
+    doubled += x * 2;
 }
+assert_eq!(doubled, 12);
+
+// 2) القراءة بالمرجع `&` ثم التعديل في المكان بـ `&mut` عبر `*p`
+let mut ports: [u16; 3] = [80, 443, 8080];
+let mut count = 0usize;
+for p in &ports {
+    if *p >= 443 {
+        count += 1;
+    }
+}
+for p in &mut ports {
+    *p += 1;
+}
+assert_eq!(count, 2);
+assert_eq!(ports, [81, 444, 8081]);
+println!("arr={arr:?}, doubled={doubled}, ports={ports:?}");
 ```
 
 ### محولات المكرّرات الأساسية والإغلاقات المختصرة (`.iter()`, `.filter()`, `.map()`, `.sum()`)
@@ -283,16 +284,14 @@ fn main() {
 - **`.sum()`:** يستهلك السلسلة الكسولة ويجمع نتائجها في النوع المستهدف (`u16`).
 
 ```rust
-fn main() {
-    let ports = [22u16, 80, 443, 8080, 9090];
-    let high_sum: u16 = ports
-        .iter()
-        .filter(|&&p| p >= 1024)
-        .map(|&p| p + 1)
-        .sum();
-    assert_eq!(high_sum, 8081 + 9091);
-    println!("high_sum={high_sum}");
-}
+let ports = [22u16, 80, 443, 8080, 9090];
+let high_sum: u16 = ports
+    .iter()
+    .filter(|&&p| p >= 1024)
+    .map(|&p| p + 1)
+    .sum();
+assert_eq!(high_sum, 8081 + 9091);
+println!("high_sum={high_sum}");
 ```
 
 ## مقارنة أدوات التكرار والتحكم
@@ -321,23 +320,21 @@ fn main() {
 ما الذي ستطبعه هذه الكتلة؟
 
 ```rust
-fn main() {
-    let val = {
-        let base = 4;
-        base + 6
-    };
-    let mut idx = 0;
-    let picked = 'search: {
-        for n in [3, 8, 12] {
-            idx += 1;
-            if n > 5 {
-                break 'search n + idx;
-            }
+let val = {
+    let base = 4;
+    base + 6
+};
+let mut idx = 0;
+let picked = 'search: {
+    for n in [3, 8, 12] {
+        idx += 1;
+        if n > 5 {
+            break 'search n + idx;
         }
-        0
-    };
-    println!("val = {val}, picked = {picked}");
-}
+    }
+    0
+};
+println!("val = {val}, picked = {picked}");
 ```
 
 <details>

@@ -30,19 +30,19 @@ Stack (إطار main)                      Heap (نفس المخزن بلا نس
 
 ### 1. النسخ الضمني (`Copy`) لقيم المكدّس
 
-القيم البسيطة ذات الحجم الثابت على الـ Stack (مثل `i32` و `bool`) تطبّق `Copy`؛ لذا فإن إسناد `let b = a;` ينسخ البايتات فقط ويبقي المتغيرَين صالحَين معًا:
+لماذا لا نحتاج إلى نقل ملكية رقم بسيط مثل `i32`؟ لأن القيم الصغيرة ذات الحجم الثابت تعيش بالكامل على الـ **Stack** ولا تملك أي ذاكرة خارجية على الـ Heap؛ لذا تطبّق سمة **`Copy`** فينسخ إسناد `let b = a;` البايتات فقط ويبقى المتغيران صالحَين معًا:
 
 ```rust
-fn main() {
-    let a: i32 = 42;
-    let b = a; // نسخ بتّي (Copy)
-    println!("a={a}, b={b}");
-}
+let a: i32 = 42;
+let b = a; // نسخ بتّي (Copy)
+println!("a={a}, b={b}");
 ```
 
 ### 2. نقل الملكية (`Move`) والنسخ الصريح (`.clone()`) لقيم الكومة
 
-أما `String` فتملك مخزنًا على الـ Heap؛ لذا فإن `let s2 = s1;` **ينقل الملكية (`Move`)** ويُبطِل `s1`، ولتكرار بيانات الـ Heap عمدًا نكتب **`.clone()`** صراحةً. كذلك غياب `&` في توقيع `fn consume(buf: String)` يعني **تمريرًا بالملكية** فتُحرَّر ذاكرة `buf` عند نهاية الدالة:
+على عكس `i32`، يملك النوع **`String`** مخزنًا ديناميكيًا على الـ **Heap** يمكن أن ينمو وقت التشغيل. لو نسخ `let s2 = s1;` المؤشر فقط وبقي المتغيران صالحَين، لحرّر كل منهما الذاكرة نفسها عند الخروج من النطاق (**Double Free**)! لذلك **ينقل Rust الملكية (`Move`)** إلى `s2` ويُبطِل `s1` فورًا، ويترك لك استدعاء **`.clone()`** صراحةً عندما تريد نسخةً مستقلةً على الـ Heap.
+
+القاعدة نفسها تسري عند تمرير القيمة إلى دالة: غياب `&` في توقيع `fn consume(buf: String)` يعني **نقل الملكية إلى الدالة**، فتُحرَّر ذاكرة `buf` تلقائيًا عند انتهاء جسمها:
 
 ```rust
 fn consume(buf: String) {
@@ -60,14 +60,12 @@ fn main() {
 
 ### 3. التحرير المبكّر الصريح عبر `std::mem::drop`
 
-ينشئ ماكرو التكرار `vec![0u8; 1024]` متجهًا على الـ Heap بطول `1024` بايتًا. ولتحريره قبل نهاية `main` نمرّره إلى الدالة الحرة **`std::mem::drop`** (توقيعها `pub fn drop<T>(_x: T) {}`) التي تأخذ ملكيته وتُنهي عمره فورًا:
+أحيانًا تحجز مخزنًا مؤقتًا كبيرًا على الـ Heap (مثل متجه البايتات الذي ينشئه ماكرو التكرار `vec![0u8; 1024]` بطول `1024` بايتًا) وتريد إرجاع ذاكرته فور انتهاء مهمته دون انتظار قوس إغلاق النطاق `}`. هنا نمرّره إلى الدالة القياسية **`std::mem::drop`** (توقيعها البسيط: `pub fn drop<T>(_x: T) {}`) التي تستلم ملكيته وتُنهي عمره فورًا:
 
 ```rust
-fn main() {
-    let temp_buf = vec![0u8; 1024];
-    println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
-    std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
-}
+let temp_buf = vec![0u8; 1024];
+println!("حجم المخزن قبل التحرير: {} بايت", temp_buf.len());
+std::mem::drop(temp_buf); // نقل ملكية فوري → تُحرّر الذاكرة هنا
 ```
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `append_without_cloning` لتعديل `String` في مكانه دون نسخ وسيط في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
@@ -76,11 +74,9 @@ fn main() {
 
 ```rust
 // ❌ استخدام قيمة بعد نقل ملكيتها (Use-after-move)
-fn main() {
-    let s1 = String::from("secret");
-    let s2 = s1;       // انتقلت الملكية إلى s2
-    println!("{s1}");  // خطأ ترجمة E0382: borrow of moved value: `s1`
-}
+let s1 = String::from("secret");
+let s2 = s1;       // انتقلت الملكية إلى s2
+println!("{s1}");  // خطأ ترجمة E0382: borrow of moved value: `s1`
 ```
 
 **لماذا يفشل؟** لو بقي `s1` و `s2` مالكَين لنفس مؤشر Heap، لحرّر كل منهما الذاكرة نفسها عند الخروج من النطاق (**Double Free** — ثغرة أمنية خطيرة). النقل يمنع ذلك وقت الترجمة بصفر تكلفة تشغيل.
@@ -136,10 +132,8 @@ fn main() {
 
 ```rust
 // ❌ محاولة استدعاء دالة الهدم `.drop()` مباشرةً على القيمة
-fn main() {
-    let mut v = vec![1u8, 2, 3];
-    v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
-}
+let mut v = vec![1u8, 2, 3];
+v.drop(); // خطأ ترجمة E0040: explicit use of destructor method
 ```
 
 **لماذا يفشل؟** لو سمح المترجم باستدعاء `v.drop()` مباشرةً، لتحرّرت ذاكرة الـ Heap عند ذلك السطر بينما يبقى المتغير `v` حيًا في النطاق، ثم يستدعي المترجم `Drop` **مرة ثانية** تلقائيًا عند قوس الإغلاق `}` فيقع **Double Free** حتمي! لذلك تمنع Rust استدعاء `.drop()` المباشر بخطأ `E0040` وتفرض استخدام `std::mem::drop(v)` التي تنقل الملكية وتُبطل المتغير.
@@ -228,18 +222,16 @@ fn main() {
 هل يترجم الكود التالي؟ وبأي ترتيب تتحرّر موارد الـ Heap (`first`, `second`, `msg`)؟
 
 ```rust
-fn main() {
-    let x: i32 = 10;
-    let first = String::from("db-conn");
-    let msg = String::from("rust");
-    {
-        let y = x;
-        let inner = msg;
-        let second = String::from("req-buf");
-        println!("inside: y={y}, inner={inner}, second={second}");
-    }
-    println!("outside: x={x}, first={first}");
+let x: i32 = 10;
+let first = String::from("db-conn");
+let msg = String::from("rust");
+{
+    let y = x;
+    let inner = msg;
+    let second = String::from("req-buf");
+    println!("inside: y={y}, inner={inner}, second={second}");
 }
+println!("outside: x={x}, first={first}");
 ```
 
 <details>

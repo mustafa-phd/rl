@@ -59,6 +59,8 @@ mod tests {
 
 - **تشغيل اختبار محدد:** نفّذ `cargo test clamp_port` لتصفية الاختبارات بالاسم، وأضف `-- --nocapture` لرؤية مخرجات `println!` أثناء التشخيص.
 
+### ثلاثي البيئة اليومي وخريطة التشخيص المتقدم
+
 - **ثلاثي البيئة اليومي:** فعّل **`rust-analyzer`** في محرّرك (عرض الأنواع المستنتجة `Inlay Hints`، توسيع الماكروز، وإصلاحات فورية)، وأدر نسخ المترجم والأهداف بـ **`rustup`** (`rustup toolchain list`، `rustup update`)، وتصفّح توثيق حزمك محليًا بـ **`cargo doc --open`**.
 - **تنقيح نسخ `--release` بلا إبطاء التنفيذ:** أضف في `Cargo.toml` تحت `[profile.release]` السطر **`debug = "line-tables-only"`** (أو `debug = 1`) لتحصل على أسماء الملفات وأرقام الأسطر في الـ Backtraces و`perf` و`lldb` بأقل زيادة ممكنة في حجم الملف التنفيذي دون المساس بتحسينات LLVM.
 - **خريطة أدوات التشخيص المتقدمة (متى تتجاوز `dbg!`؟):**
@@ -71,10 +73,8 @@ mod tests {
 
 ```rust
 // ❌ محاولة طباعة مصفوفة بمحدّد Display `{}` بدلًا من Debug `{:?}`
-fn main() {
-    let ports: [i32; 3] = [80, 443, 8080];
-    println!("{ports}"); // خطأ ترجمة E0277: `[i32; 3]` doesn't implement `std::fmt::Display`
-}
+let ports: [i32; 3] = [80, 443, 8080];
+println!("{ports}"); // خطأ ترجمة E0277: `[i32; 3]` doesn't implement `std::fmt::Display`
 ```
 
 **لماذا يفشل؟** المحدّد `{}` يتطلب سمة العرض للمستخدم **`Display`**، والمصفوفات لا تطبّقها لأن Rust لا تفرض شكل عرض واحدًا لها؛ بينما تطبّق سمة التنقيح **`Debug`** (`{:?}`). اقرأ سطر `note:` في رسالة `rustc` — سيقترح عليك مباشرةً استخدام `{ports:?}` أو `dbg!(ports)`.
@@ -200,11 +200,9 @@ fn main() -> ExitCode {
 هل يترجم الكود التالي أم يفشل؟ ولماذا؟
 
 ```rust
-fn main() {
-    let name = String::from("Rust");
-    let _ = dbg!(&name);
-    println!("still owned: {name}");
-}
+let name = String::from("Rust");
+let _ = dbg!(&name);
+println!("still owned: {name}");
 ```
 
 <details>

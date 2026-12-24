@@ -758,6 +758,69 @@ def classify_block(block: CodeBlock) -> Tuple[str, str]:
 
 
 
+_BLOCK_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_BLOCK_CRATE_ATTR_RE = re.compile(r"^\s*#!\[")
+
+
+def prepare_rust_block_source(
+    body: str,
+    compile_mode: str = "bin",
+    info_tokens: Sequence[str] = (),
+) -> str:
+    """Wrap a short Rust lesson snippet in `fn main() { ... }` when needed (like `rustdoc`).
+
+    Skips wrapping when:
+      - `compile_mode` is not `'bin'` (e.g. `'test'` or `'nostd_lib'`),
+      - the fence info includes `'lib'` or `'ignore'`, or
+      - the snippet already defines `fn main(` (outside comments/strings).
+
+    Crate-level inner attributes (`#![...]`, including multi-line attributes) are kept
+    outside `fn main()` at the top of the generated crate root, while `const`, `static`,
+    `use`, `let`, expressions, and statements compile cleanly inside `fn main()`.
+    """
+    if compile_mode != "bin":
+        return body
+    lowered_tokens = {tok.lower() for tok in info_tokens}
+    if "lib" in lowered_tokens or "ignore" in lowered_tokens:
+        return body
+
+    masked = _mask_rust_strings_and_comments(body)
+    if _BLOCK_FN_MAIN_RE.search(masked):
+        return body
+
+    raw_lines = body.splitlines()
+    masked_lines = masked.splitlines()
+    crate_attrs: List[str] = []
+    body_lines: List[str] = []
+    in_crate_attr = False
+    bracket_depth = 0
+
+    for idx, raw_line in enumerate(raw_lines):
+        masked_line = masked_lines[idx] if idx < len(masked_lines) else ""
+        if in_crate_attr:
+            crate_attrs.append(raw_line)
+            bracket_depth += masked_line.count("[") - masked_line.count("]")
+            if bracket_depth <= 0:
+                in_crate_attr = False
+                bracket_depth = 0
+        elif _BLOCK_CRATE_ATTR_RE.match(masked_line):
+            crate_attrs.append(raw_line)
+            bracket_depth = masked_line.count("[") - masked_line.count("]")
+            if bracket_depth > 0:
+                in_crate_attr = True
+        else:
+            body_lines.append(raw_line)
+
+    parts: List[str] = []
+    if crate_attrs:
+        parts.extend(crate_attrs)
+    parts.append("fn main() {")
+    parts.extend(body_lines)
+    parts.append("}")
+    return "\n".join(parts) + "\n"
+
+
+
 def find_disallowed_block_editions(block: CodeBlock) -> List[str]:
     """Return any legacy Rust edition fence tags (2015/2018/2021) present on a code block."""
     return sorted(tok for tok in set(block.info_tokens) if tok in DISALLOWED_BLOCK_EDITIONS)
@@ -1630,6 +1693,7 @@ __all__ = [
     "find_redundant_block_editions",
     "first_diagnostic_line",
     "lex_rust2024_via_audit",
+    "prepare_rust_block_source",
     "resolve_block_edition",
     "should_skip_block",
     "strip_fenced_blocks_for_links",

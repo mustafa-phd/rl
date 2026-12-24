@@ -2328,7 +2328,19 @@ _L1_1_SUFFIX_HEADING_RE = re.compile(
 _L1_1_CONST_STATIC_HEADING_RE = re.compile(
     r"^##\s+.*(?:const|static|الثوابت)", re.I
 )
+_L1_1_ARRAYS_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:المصفوفات|Arrays)", re.I
+)
+_L1_1_TUPLES_HEADING_RE = re.compile(
+    r"^#{2,3}\s+.*(?:الصفوف|الصفّ|Tuples)", re.I
+)
 _L1_1_TURBOFISH_HEADING_RE = re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I)
+_L1_1_CARGO_RUN_HEADING_RE = re.compile(
+    r"^##\s+.*(?:كيف تشغ[ّ]?ل|تشغيل أول برنامج)", re.I
+)
+_PEDAGOGICAL_L1_1_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_PEDAGOGICAL_L1_1_ASSERT_RE = re.compile(r"\bassert(?:_eq)?!")
+_PEDAGOGICAL_L1_1_PRINTLN_RE = re.compile(r"\bprintln!")
 _L1_2_OPERATORS_HEADING_RE = re.compile(
     r"^##\s+.*(?:العوامل|الإسناد المركّب|Operators)", re.I
 )
@@ -2356,10 +2368,14 @@ def verify_pedagogical_ordering(
         return
 
     lines = text.splitlines()
+    println_prose_line: Optional[int] = None
     types_heading_line: Optional[int] = None
     suffix_heading_line: Optional[int] = None
     const_static_heading_line: Optional[int] = None
+    arrays_heading_line: Optional[int] = None
+    tuples_heading_line: Optional[int] = None
     turbofish_heading_line: Optional[int] = None
+    cargo_run_heading_line: Optional[int] = None
     operators_heading_line: Optional[int] = None
     closures_heading_line: Optional[int] = None
 
@@ -2382,14 +2398,22 @@ def verify_pedagogical_ordering(
                 fence_body = []
                 continue
             if is_l1_1:
+                if println_prose_line is None and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line):
+                    println_prose_line = line_no
                 if types_heading_line is None and _L1_1_TYPES_HEADING_RE.match(line):
                     types_heading_line = line_no
                 if suffix_heading_line is None and _L1_1_SUFFIX_HEADING_RE.match(line):
                     suffix_heading_line = line_no
                 if const_static_heading_line is None and _L1_1_CONST_STATIC_HEADING_RE.match(line):
                     const_static_heading_line = line_no
+                if arrays_heading_line is None and _L1_1_ARRAYS_HEADING_RE.match(line):
+                    arrays_heading_line = line_no
+                if tuples_heading_line is None and _L1_1_TUPLES_HEADING_RE.match(line):
+                    tuples_heading_line = line_no
                 if turbofish_heading_line is None and _L1_1_TURBOFISH_HEADING_RE.match(line):
                     turbofish_heading_line = line_no
+                if cargo_run_heading_line is None and _L1_1_CARGO_RUN_HEADING_RE.match(line):
+                    cargo_run_heading_line = line_no
                 if types_heading_line is None and line_no > 1:
                     m = _PEDAGOGICAL_L1_1_PREMATURE_PROSE_TYPE_RE.search(line)
                     if m:
@@ -2429,6 +2453,35 @@ def verify_pedagogical_ordering(
                 fence_body = []
                 continue
             fence_body.append(line)
+
+    if is_l1_1:
+        if (
+            const_static_heading_line is not None
+            and arrays_heading_line is not None
+            and const_static_heading_line > arrays_heading_line
+        ):
+            errors.append(
+                f"{rel_posix}:{arrays_heading_line}: pedagogical-ordering lint: Arrays section "
+                "must appear AFTER the const/static section in Lesson 1.1"
+            )
+        if (
+            const_static_heading_line is not None
+            and tuples_heading_line is not None
+            and const_static_heading_line > tuples_heading_line
+        ):
+            errors.append(
+                f"{rel_posix}:{tuples_heading_line}: pedagogical-ordering lint: Tuples section "
+                "must appear AFTER the const/static section in Lesson 1.1"
+            )
+        if (
+            arrays_heading_line is not None
+            and tuples_heading_line is not None
+            and arrays_heading_line > tuples_heading_line
+        ):
+            errors.append(
+                f"{rel_posix}:{tuples_heading_line}: pedagogical-ordering lint: Tuples section "
+                "must appear AFTER the Arrays section in Lesson 1.1"
+            )
 
     if is_l1_1 and suffix_heading_line is not None:
         # Also verify prose between types_heading_line and suffix_heading_line has no premature
@@ -2511,6 +2564,26 @@ def verify_pedagogical_ordering(
                             f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_tf.group(0)}` "
                             "used before the Turbofish section"
                         )
+                if cargo_run_heading_line is None or abs_line < cargo_run_heading_line:
+                    if _PEDAGOGICAL_L1_1_FN_MAIN_RE.search(code_line):
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: Lesson 1.1 early "
+                            "concept snippet wraps code in `fn main()` before the closing Cargo run "
+                            "section; omit `fn main()` boilerplate and rely on background auto-wrapping"
+                        )
+                m_assert = _PEDAGOGICAL_L1_1_ASSERT_RE.search(code_line)
+                if m_assert:
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `{m_assert.group(0)}` "
+                        "must not be used in Lesson 1.1; use `println!` with `// ...` output comments "
+                        "and introduce `assert!`/`assert_eq!` in Lesson 1.2"
+                    )
+                if _PEDAGOGICAL_L1_1_PRINTLN_RE.search(code_line):
+                    if println_prose_line is None or abs_line < println_prose_line:
+                        errors.append(
+                            f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `println!` used "
+                            "in code before being explained in prose in Lesson 1.1"
+                        )
             elif is_l1_2:
                 m_fc2 = _PEDAGOGICAL_L1_2_FORBIDDEN_CODE_RE.search(code_line)
                 if m_fc2:
@@ -2552,6 +2625,8 @@ _LESSON_01_FORBIDDEN_CONSTRUCTS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("+=", re.compile(r"\+=")),
     ("*const ", re.compile(r"\*const\s+")),
     ("*mut ", re.compile(r"\*mut\s+")),
+    ("assert!", re.compile(r"\bassert!")),
+    ("assert_eq!", re.compile(r"\bassert_eq!")),
 )
 
 _LESSON_01_NUMERIC_SUFFIX_RE = re.compile(
@@ -2603,6 +2678,12 @@ def verify_lesson_01_pedagogical_ordering(
         )
 
     first_masked = _mask_rust_strings_and_comments(first_block.body)
+    if _PEDAGOGICAL_L1_1_FN_MAIN_RE.search(first_masked):
+        errors.append(
+            f"{rel}:{first_block.line_no}: pedagogical-ordering lint: first Lesson 1.1 Rust block "
+            "must not wrap the opening snippet in `fn main()`; start directly with `let` and rely "
+            "on background auto-wrapping"
+        )
     suffix_match = _LESSON_01_NUMERIC_SUFFIX_RE.search(first_masked)
     if suffix_match:
         errors.append(
