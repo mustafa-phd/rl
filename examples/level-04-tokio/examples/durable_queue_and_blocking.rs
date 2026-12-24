@@ -38,8 +38,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Dedicated CPU pool (oneshot): digest={hash_like:#x}");
     cpu_pool.shutdown().await;
 
-    // 3) طابور مهام دائم (Idempotency + Leases + Heartbeat + DLQ + Graceful Shutdown)
-    let store = DurableJobStore::new();
+    // 3) طابور مهام دائم على القرص (temp file + sync_all + atomic rename + dir fsync)
+    let tmp_dir =
+        std::env::temp_dir().join(format!("level_04_tokio_example_{}", std::process::id()));
+    let snapshot_path = tmp_dir.join("jobs.snapshot");
+    let store = DurableJobStore::open(&snapshot_path)?;
     let now = Instant::now();
     let three_attempts = const { NonZeroU32::new(3).unwrap() };
     let two_attempts = const { NonZeroU32::new(2).unwrap() };
@@ -103,18 +106,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let report = worker.await?;
     println!("تقرير مجمّع العمّال: {report:?}");
+    drop(store);
+
+    // محاكاة إعادة التشغيل: إعادة فتح المخزن من القرص والتحقق من استرداد الحالات
+    let recovered = DurableJobStore::open(&snapshot_path)?;
     println!(
-        "حالة المهمة 1: {:?} | حالة المهمة 2: {:?}",
-        store.get_job(first_id).map(|j| j.status),
-        store.get_job(second_id).map(|j| j.status)
+        "بعد إعادة الفتح من القرص — المهمة 1: {:?} | المهمة 2: {:?}",
+        recovered.get_job(first_id).map(|j| j.status),
+        recovered.get_job(second_id).map(|j| j.status)
     );
     assert_eq!(
-        store.get_job(first_id).unwrap().status,
+        recovered.get_job(first_id).unwrap().status,
         JobStatus::Completed
     );
     assert!(matches!(
-        store.get_job(second_id).unwrap().status,
+        recovered.get_job(second_id).unwrap().status,
         JobStatus::DeadLetter { .. }
     ));
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    })
+    .await?;
     Ok(())
 }

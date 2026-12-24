@@ -14,10 +14,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::fs::{File, OpenOptions};
 use std::future::Future;
+use std::io::{ErrorKind, Write};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -213,6 +217,9 @@ pub enum JobError {
     /// استنفاد حيّز رموز التسييج (`LeaseToken` بلغ `u64::MAX`).
     #[error("lease token space exhausted (u64::MAX)")]
     LeaseTokenExhausted,
+    /// فشل في الحفظ الدائم على القرص أو استرداد اللقطة المحفوظة.
+    #[error("durable store persistence error: {0}")]
+    Persistence(String),
 }
 
 struct StoreInner {
@@ -265,18 +272,387 @@ enum IndexUpdate {
     RenewLease(Instant),
 }
 
-/// مخزن طابور دائم داخل الذاكرة يحاكي دلالات ACID والقيود الفريدة (`UNIQUE`) وعقود الإيجار (`SKIP LOCKED`).
+const SNAPSHOT_MAGIC: &[u8; 8] = b"DJOB0001";
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+fn instant_to_epoch_ms(target: Instant, now_instant: Instant, now_ms: u64) -> u64 {
+    if target >= now_instant {
+        let delta = u64::try_from(target.saturating_duration_since(now_instant).as_millis())
+            .unwrap_or(u64::MAX);
+        now_ms.saturating_add(delta)
+    } else {
+        let elapsed = u64::try_from(now_instant.saturating_duration_since(target).as_millis())
+            .unwrap_or(u64::MAX);
+        now_ms.saturating_sub(elapsed)
+    }
+}
+
+fn epoch_ms_to_instant(target_ms: u64, now_instant: Instant, now_ms: u64) -> Instant {
+    if target_ms > now_ms {
+        now_instant + Duration::from_millis(target_ms - now_ms)
+    } else {
+        now_instant
+    }
+}
+
+fn push_len_prefixed_str(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn encode_snapshot(inner: &StoreInner, now_instant: Instant, now_ms: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + inner.jobs.len() * 64);
+    out.extend_from_slice(SNAPSHOT_MAGIC);
+    out.extend_from_slice(&inner.next_id.get().to_le_bytes());
+    out.extend_from_slice(&inner.next_lease_token.get().to_le_bytes());
+
+    let mut records: Vec<&JobRecord> = inner.jobs.values().collect();
+    records.sort_unstable_by_key(|r| r.id);
+    out.extend_from_slice(&(records.len() as u64).to_le_bytes());
+
+    for rec in records {
+        out.extend_from_slice(&rec.id.get().to_le_bytes());
+        push_len_prefixed_str(&mut out, rec.idempotency_key.as_ref());
+        push_len_prefixed_str(&mut out, rec.payload.as_ref());
+        out.extend_from_slice(&rec.attempts.to_le_bytes());
+        out.extend_from_slice(&rec.max_attempts.get().to_le_bytes());
+        let run_at_ms = instant_to_epoch_ms(rec.run_at, now_instant, now_ms);
+        out.extend_from_slice(&run_at_ms.to_le_bytes());
+        match &rec.status {
+            JobStatus::Queued => out.push(0),
+            JobStatus::Leased {
+                owner,
+                lease_token,
+                locked_until,
+            } => {
+                out.push(1);
+                push_len_prefixed_str(&mut out, owner.as_ref());
+                out.extend_from_slice(&lease_token.get().to_le_bytes());
+                let locked_until_ms = instant_to_epoch_ms(*locked_until, now_instant, now_ms);
+                out.extend_from_slice(&locked_until_ms.to_le_bytes());
+            }
+            JobStatus::Completed => out.push(2),
+            JobStatus::DeadLetter { last_error } => {
+                out.push(3);
+                push_len_prefixed_str(&mut out, last_error);
+            }
+        }
+    }
+    out
+}
+
+struct SnapshotReader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> SnapshotReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], JobError> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| JobError::Persistence("snapshot length overflow".to_string()))?;
+        if end > self.bytes.len() {
+            return Err(JobError::Persistence(
+                "unexpected EOF while decoding snapshot".to_string(),
+            ));
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, JobError> {
+        let slice = self.take(1)?;
+        Ok(slice[0])
+    }
+
+    fn read_u32(&mut self) -> Result<u32, JobError> {
+        let slice = self.take(4)?;
+        let arr: [u8; 4] = slice
+            .try_into()
+            .map_err(|_| JobError::Persistence("failed decoding u32".to_string()))?;
+        Ok(u32::from_le_bytes(arr))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, JobError> {
+        let slice = self.take(8)?;
+        let arr: [u8; 8] = slice
+            .try_into()
+            .map_err(|_| JobError::Persistence("failed decoding u64".to_string()))?;
+        Ok(u64::from_le_bytes(arr))
+    }
+
+    fn read_str(&mut self) -> Result<String, JobError> {
+        let len_u64 = self.read_u64()?;
+        let len = usize::try_from(len_u64)
+            .map_err(|_| JobError::Persistence("string length exceeds usize".to_string()))?;
+        let slice = self.take(len)?;
+        let text = std::str::from_utf8(slice)
+            .map_err(|err| JobError::Persistence(format!("invalid UTF-8 in snapshot: {err}")))?;
+        Ok(text.to_string())
+    }
+}
+
+fn decode_snapshot(
+    bytes: &[u8],
+    now_instant: Instant,
+    now_ms: u64,
+) -> Result<StoreInner, JobError> {
+    let mut reader = SnapshotReader::new(bytes);
+    let magic = reader.take(SNAPSHOT_MAGIC.len())?;
+    if magic != SNAPSHOT_MAGIC {
+        return Err(JobError::Persistence(
+            "invalid durable job store snapshot magic header".to_string(),
+        ));
+    }
+
+    let next_id = NonZeroU64::new(reader.read_u64()?)
+        .ok_or_else(|| JobError::Persistence("snapshot next_id must be non-zero".to_string()))?;
+    let next_lease_token = NonZeroU64::new(reader.read_u64()?).ok_or_else(|| {
+        JobError::Persistence("snapshot next_lease_token must be non-zero".to_string())
+    })?;
+    let job_count_u64 = reader.read_u64()?;
+    let job_count = usize::try_from(job_count_u64)
+        .map_err(|_| JobError::Persistence("job_count exceeds usize".to_string()))?;
+
+    let mut inner = StoreInner {
+        next_id,
+        next_lease_token,
+        ..Default::default()
+    };
+
+    for _ in 0..job_count {
+        let id = JobId::new(reader.read_u64()?)
+            .ok_or_else(|| JobError::Persistence("snapshot job id must be non-zero".to_string()))?;
+        let idempotency_key: Arc<str> = reader.read_str()?.into();
+        let payload: Arc<str> = reader.read_str()?.into();
+        let attempts = reader.read_u32()?;
+        let max_attempts = NonZeroU32::new(reader.read_u32()?).ok_or_else(|| {
+            JobError::Persistence("snapshot max_attempts must be non-zero".to_string())
+        })?;
+        let run_at_ms = reader.read_u64()?;
+        let run_at = epoch_ms_to_instant(run_at_ms, now_instant, now_ms);
+
+        let status = match reader.read_u8()? {
+            0 => {
+                inner.queued_index.insert((run_at, id));
+                JobStatus::Queued
+            }
+            1 => {
+                let owner: Arc<str> = reader.read_str()?.into();
+                let lease_token = LeaseToken::new(reader.read_u64()?).ok_or_else(|| {
+                    JobError::Persistence("snapshot lease_token must be non-zero".to_string())
+                })?;
+                let locked_until_ms = reader.read_u64()?;
+                let locked_until = epoch_ms_to_instant(locked_until_ms, now_instant, now_ms);
+                inner.leased_index.insert((locked_until, id));
+                JobStatus::Leased {
+                    owner,
+                    lease_token,
+                    locked_until,
+                }
+            }
+            2 => JobStatus::Completed,
+            3 => {
+                let last_error = reader.read_str()?;
+                JobStatus::DeadLetter { last_error }
+            }
+            tag => {
+                return Err(JobError::Persistence(format!(
+                    "unknown job status tag {tag} in snapshot"
+                )));
+            }
+        };
+
+        if inner
+            .by_idempotency_key
+            .insert(Arc::clone(&idempotency_key), id)
+            .is_some()
+        {
+            return Err(JobError::Persistence(format!(
+                "duplicate idempotency_key in snapshot: {idempotency_key}"
+            )));
+        }
+        let record = JobRecord {
+            id,
+            idempotency_key,
+            payload,
+            status,
+            attempts,
+            max_attempts,
+            run_at,
+        };
+        if inner.jobs.insert(id, record).is_some() {
+            return Err(JobError::Persistence(format!(
+                "duplicate job id in snapshot: {id}"
+            )));
+        }
+    }
+
+    if reader.pos != bytes.len() {
+        return Err(JobError::Persistence(
+            "unexpected trailing bytes in snapshot".to_string(),
+        ));
+    }
+
+    Ok(inner)
+}
+
+/// حفظ ذرّي مقاوم للانهيار: كتابة ملف مؤقت شقيق في نفس المجلد → `sync_all()` → `rename` ذرّي → `fsync` للمجلد الأب.
+fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), JobError> {
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("durable_jobs.bin");
+    let seq = TMP_FILE_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = parent.join(tmp_name);
+
+    let write_res: std::io::Result<()> = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(payload)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(JobError::Persistence(format!(
+            "failed writing temp snapshot {}: {err}",
+            tmp_path.display()
+        )));
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, target) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(JobError::Persistence(format!(
+            "failed atomic rename {} -> {}: {err}",
+            tmp_path.display(),
+            target.display()
+        )));
+    }
+
+    let dir = File::open(parent).map_err(|err| {
+        JobError::Persistence(format!(
+            "failed opening parent directory {} for fsync: {err}",
+            parent.display()
+        ))
+    })?;
+    dir.sync_all().map_err(|err| {
+        JobError::Persistence(format!(
+            "failed fsyncing parent directory {}: {err}",
+            parent.display()
+        ))
+    })?;
+
+    Ok(())
+}
+
+/// مخزن طابور مهام دائم يدعم الحفظ الفعلي المقاوم للانهيار على القرص عبر [`DurableJobStore::open`]
+/// (ملف مؤقت شقيق + `sync_all()` + `rename` ذرّي + `fsync` للمجلد الأب)،
+/// أو وضع الذاكرة الخالصة عبر [`DurableJobStore::new`] لاختبارات الوحدة السريعة.
 #[derive(Clone, Default)]
 pub struct DurableJobStore {
     inner: Arc<Mutex<StoreInner>>,
+    storage_path: Option<Arc<PathBuf>>,
     notify: Arc<Notify>,
     #[cfg(test)]
     completion_notify: Arc<Notify>,
 }
 
 impl DurableJobStore {
+    /// إنشاء مخزن في الذاكرة فقط (دون مسار قرص) مناسب لاختبارات الوحدة السريعة.
+    /// للحفظ الفعلي المقاوم للانهيار على القرص استخدم [`DurableJobStore::open`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// فتح أو إنشاء مخزن دائم مدعوم بملف حقيقي على القرص مع استرداد الحالة السابقة عند إعادة التشغيل.
+    ///
+    /// إذا كان الملف موجودًا يُحمَّل ويُعاد بناء الفهارس النشطة؛ وإذا لم يكن موجودًا يُنشأ ملف أولي
+    /// عبر البروتوكول الذرّي (`temp file` → `sync_all` → `rename` → `fsync` للمجلد الأب).
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, JobError> {
+        let path = path.into();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                JobError::Persistence(format!(
+                    "failed creating parent directory {}: {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+
+        let now_instant = Instant::now();
+        let now_ms = now_epoch_ms();
+        let inner = match std::fs::read(&path) {
+            Ok(bytes) => decode_snapshot(&bytes, now_instant, now_ms)?,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let empty = StoreInner::default();
+                let bytes = encode_snapshot(&empty, now_instant, now_ms);
+                persist_snapshot_atomic(&path, &bytes)?;
+                empty
+            }
+            Err(err) => {
+                return Err(JobError::Persistence(format!(
+                    "failed reading snapshot {}: {err}",
+                    path.display()
+                )));
+            }
+        };
+
+        Ok(Self {
+            inner: Arc::new(Mutex::new(inner)),
+            storage_path: Some(Arc::new(path)),
+            notify: Arc::new(Notify::new()),
+            #[cfg(test)]
+            completion_notify: Arc::new(Notify::new()),
+        })
+    }
+
+    /// مسار ملف الحفظ على القرص إن فُتح المخزن عبر [`DurableJobStore::open`].
+    pub fn storage_path(&self) -> Option<&Path> {
+        self.storage_path.as_deref().map(PathBuf::as_path)
+    }
+
+    /// مزامنة فورية للقطة الحالية على القرص عبر البروتوكول الذرّي (لا أثر في وضع الذاكرة فقط).
+    pub fn sync_to_disk(&self) -> Result<(), JobError> {
+        let Some(path) = self.storage_path.as_deref() else {
+            return Ok(());
+        };
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = encode_snapshot(&inner, Instant::now(), now_epoch_ms());
+        persist_snapshot_atomic(path, &bytes)
+    }
+
+    fn persist_locked(&self, inner: &StoreInner, now_instant: Instant) -> Result<(), JobError> {
+        let Some(path) = self.storage_path.as_deref() else {
+            return Ok(());
+        };
+        let bytes = encode_snapshot(inner, now_instant, now_epoch_ms());
+        persist_snapshot_atomic(path, &bytes)
     }
 
     /// إدراج مهمة جديدة مع فرض فهرس فريد على `idempotency_key` (كالكتابة داخل نفس معاملة Outbox).
@@ -297,6 +673,7 @@ impl DurableJobStore {
                 return Ok(EnqueueOutcome::Duplicate(existing_id));
             }
 
+            let prev_next_id = inner.next_id;
             let id = inner.mint_job_id()?;
             let key: Arc<str> = idempotency_key.into();
             let payload: Arc<str> = payload.into();
@@ -309,9 +686,16 @@ impl DurableJobStore {
                 max_attempts,
                 run_at: now,
             };
-            inner.by_idempotency_key.insert(key, id);
+            inner.by_idempotency_key.insert(Arc::clone(&key), id);
             inner.jobs.insert(id, record);
             inner.queued_index.insert((now, id));
+            if let Err(err) = self.persist_locked(&inner, now) {
+                inner.queued_index.remove(&(now, id));
+                inner.jobs.remove(&id);
+                inner.by_idempotency_key.remove(&key);
+                inner.next_id = prev_next_id;
+                return Err(err);
+            }
             id
         };
         self.notify.notify_one();
@@ -330,6 +714,7 @@ impl DurableJobStore {
     ) -> Result<Option<LeasedJob>, JobError> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut candidate: Option<(bool, JobId)> = None;
+        let mut mutated_dlq = false;
 
         // 1) فحص العقود النشطة المنتهية أولًا (تُسترد أو تُنقل نهائيًا إلى DLQ وتُزال من الفهرس النشط)
         while let Some(&(locked_until, id)) = inner.leased_index.first() {
@@ -348,6 +733,7 @@ impl DurableJobStore {
                     ),
                 };
                 inner.leased_index.pop_first();
+                mutated_dlq = true;
             } else {
                 candidate = Some((true, id));
                 break;
@@ -363,6 +749,9 @@ impl DurableJobStore {
         }
 
         let Some((from_leased, candidate_id)) = candidate else {
+            if mutated_dlq {
+                self.persist_locked(&inner, now)?;
+            }
             return Ok(None);
         };
         let lease_token = inner.mint_lease_token()?;
@@ -391,6 +780,7 @@ impl DurableJobStore {
             return Ok(None);
         };
         inner.leased_index.insert((locked_until, candidate_id));
+        self.persist_locked(&inner, now)?;
 
         Ok(Some(leased_job))
     }
@@ -427,6 +817,7 @@ impl DurableJobStore {
                 inner.leased_index.insert((new_locked_until, job_id));
             }
         }
+        let _ = self.persist_locked(&inner, Instant::now());
         Some(outcome)
     }
 
@@ -918,7 +1309,11 @@ where
                         }
                     }
                 }
-                Err(err @ (JobError::JobIdExhausted | JobError::LeaseTokenExhausted)) => {
+                Err(
+                    err @ (JobError::JobIdExhausted
+                    | JobError::LeaseTokenExhausted
+                    | JobError::Persistence(_)),
+                ) => {
                     if lease_lost {
                         TaskOutcome::FencedStaleLease
                     } else {
@@ -2445,5 +2840,166 @@ mod tests {
             .expect("claim must succeed")
             .expect("job must remain queued after lease token exhaustion");
         assert_eq!(claimed.id, job_id);
+    }
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let seq = TMP_FILE_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "level_04_tokio_{prefix}_{}_{seq}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create test temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[tokio::test]
+    async fn durable_store_persists_and_reloads_across_simulated_restart() {
+        let dir = TempDirGuard::new("durable_restart");
+        let db_path = dir.path.join("jobs.snapshot");
+
+        let now = Instant::now();
+        let (completed_id, dlq_id, queued_id, leased_id, leased_token) = {
+            let store = DurableJobStore::open(&db_path).expect("open fresh durable store");
+            assert_eq!(store.storage_path(), Some(db_path.as_path()));
+            assert!(db_path.exists());
+
+            let EnqueueOutcome::Enqueued(completed_id) = store
+                .enqueue("order:1:arabic", "إيصال\nمتعدد السطور", ATTEMPTS_3, now)
+                .unwrap()
+            else {
+                panic!("expected fresh job");
+            };
+            let EnqueueOutcome::Enqueued(dlq_id) = store
+                .enqueue("order:2:poison", "bad-payload", ATTEMPTS_2, now)
+                .unwrap()
+            else {
+                panic!("expected fresh job");
+            };
+            let EnqueueOutcome::Enqueued(leased_id) = store
+                .enqueue("order:3:inflight", "still-running", ATTEMPTS_3, now)
+                .unwrap()
+            else {
+                panic!("expected fresh job");
+            };
+            let EnqueueOutcome::Enqueued(queued_id) = store
+                .enqueue("order:4:queued", "waiting-job", ATTEMPTS_2, now)
+                .unwrap()
+            else {
+                panic!("expected fresh job");
+            };
+
+            let c1 = store
+                .claim_next("worker-a", Duration::from_secs(30), now)
+                .unwrap()
+                .unwrap();
+            assert_eq!(c1.id, completed_id);
+            assert!(store.ack_completed(c1.id, c1.lease_token));
+
+            let c2 = store
+                .claim_next("worker-a", Duration::from_secs(30), now)
+                .unwrap()
+                .unwrap();
+            assert_eq!(c2.id, dlq_id);
+            assert_eq!(
+                store.dead_letter(c2.id, c2.lease_token, "schema error"),
+                DeadLetterOutcome::MovedToDlq
+            );
+
+            let c3 = store
+                .claim_next("worker-a", Duration::from_secs(30), now)
+                .unwrap()
+                .unwrap();
+            assert_eq!(c3.id, leased_id);
+            store.sync_to_disk().expect("explicit sync_to_disk");
+
+            (completed_id, dlq_id, queued_id, leased_id, c3.lease_token)
+        }; // إسقاط المخزن لمحاكاة إغلاق/انهيار العملية بالكامل
+
+        // التحقق من عدم بقاء أي ملفات .tmp يتيمة في المجلد بعد الاستبدال الذرّي
+        let entries: Vec<String> = std::fs::read_dir(&dir.path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["jobs.snapshot".to_string()]);
+
+        // إعادة الفتح من القرص والتحقق من استرداد كل الحالات والمفاتيح والعدّادات
+        let reopened = DurableJobStore::open(&db_path).expect("reload persisted durable store");
+
+        let rec_completed = reopened.get_job(completed_id).unwrap();
+        assert_eq!(rec_completed.status, JobStatus::Completed);
+        assert_eq!(rec_completed.payload.as_ref(), "إيصال\nمتعدد السطور");
+
+        let rec_dlq = reopened.get_job(dlq_id).unwrap();
+        assert_eq!(
+            rec_dlq.status,
+            JobStatus::DeadLetter {
+                last_error: "schema error".to_string(),
+            }
+        );
+
+        let rec_leased = reopened.get_job(leased_id).unwrap();
+        assert!(matches!(
+            rec_leased.status,
+            JobStatus::Leased {
+                ref owner,
+                lease_token,
+                ..
+            } if owner.as_ref() == "worker-a" && lease_token == leased_token
+        ));
+
+        let rec_queued = reopened.get_job(queued_id).unwrap();
+        assert_eq!(rec_queued.status, JobStatus::Queued);
+
+        // مفتاح عدم التكرار ما زال محفوظًا عبر إعادة التشغيل
+        let dup = reopened
+            .enqueue("order:1:arabic", "ignored", ATTEMPTS_3, Instant::now())
+            .unwrap();
+        assert_eq!(dup, EnqueueOutcome::Duplicate(completed_id));
+
+        // إدراج مهمة جديدة يواصل الترقيم التصاعدي دون تصادم مع المعرّفات المستردة
+        let EnqueueOutcome::Enqueued(fresh_id) = reopened
+            .enqueue(
+                "order:5:after-restart",
+                "post-restart",
+                ATTEMPTS_2,
+                Instant::now(),
+            )
+            .unwrap()
+        else {
+            panic!("expected fresh post-restart job");
+        };
+        assert!(fresh_id > queued_id);
+
+        // سحب المهمة التي كانت في حالة Queued قبل إعادة التشغيل
+        let claimed = reopened
+            .claim_next("worker-b", Duration::from_secs(10), Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.id, queued_id);
+        assert!(claimed.lease_token > leased_token);
+    }
+
+    #[tokio::test]
+    async fn durable_store_open_rejects_corrupted_snapshot() {
+        let dir = TempDirGuard::new("durable_corrupt");
+        let db_path = dir.path.join("corrupt.snapshot");
+        std::fs::write(&db_path, b"NOT_A_VALID_SNAPSHOT").unwrap();
+
+        let err = DurableJobStore::open(&db_path)
+            .err()
+            .expect("corrupted snapshot must return Persistence error");
+        assert!(matches!(err, JobError::Persistence(_)));
     }
 }
