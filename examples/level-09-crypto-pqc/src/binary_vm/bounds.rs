@@ -6,7 +6,8 @@ use super::pe_coff::PE_MAX_SECTIONS;
 
 fn format_shstrndx_reason(shnum: u16) -> String {
     if shnum == 0 {
-        "must be 0 / SHN_UNDEF or 0xFFFF / SHN_XINDEX when e_shnum == 0".to_string()
+        "must be 0 / SHN_UNDEF, < shdr[0].sh_size, or 0xFFFF / SHN_XINDEX when e_shnum == 0"
+            .to_string()
     } else {
         format!("must be < e_shnum {shnum}")
     }
@@ -356,6 +357,7 @@ mod tests {
         };
         let msg_zero = err_zero.to_string();
         assert!(msg_zero.contains("0 / SHN_UNDEF"));
+        assert!(msg_zero.contains("< shdr[0].sh_size"));
         assert!(msg_zero.contains("0xFFFF / SHN_XINDEX"));
         assert!(msg_zero.contains("e_shnum == 0"));
 

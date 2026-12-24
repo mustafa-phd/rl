@@ -3,6 +3,83 @@
 use arbitrary::{Arbitrary, Unstructured};
 use level_09_crypto_pqc::binary_vm;
 
+/// محلّل مرجعي مستقل لأعداد وفهارس جداول `ELF64` بعد حلّ `shdr[0]` (`PN_XNUM` و `e_shnum == 0` و `SHN_XINDEX`).
+fn elf64_table_counts_oracle(raw: &[u8], hdr: &binary_vm::Elf64Header) -> Option<(u64, u64, u32)> {
+    const PN_XNUM_VAL: u16 = 0xFFFF;
+    const SHN_XINDEX_VAL: u16 = 0xFFFF;
+    let is_le = hdr.is_little_endian;
+    let need_shdr0 = hdr.e_phnum == PN_XNUM_VAL
+        || (hdr.e_shnum == 0 && (hdr.e_shoff != 0 || hdr.e_shstrndx == SHN_XINDEX_VAL));
+    let shdr0 = if need_shdr0 {
+        if hdr.e_shoff < binary_vm::ELF64_HEADER_LEN as u64
+            || hdr.e_shentsize < binary_vm::ELF64_SHDR_MIN_SIZE
+        {
+            return None;
+        }
+        let sh0_start = usize::try_from(hdr.e_shoff).ok()?;
+        let sh0_end = sh0_start.checked_add(usize::from(hdr.e_shentsize))?;
+        Some(raw.get(sh0_start..sh0_end)?)
+    } else {
+        None
+    };
+
+    let phnum = if hdr.e_phnum == PN_XNUM_VAL {
+        let sh0 = shdr0?;
+        let sh_info_bytes: [u8; 4] = sh0.get(44..48)?.try_into().ok()?;
+        let sh_info = if is_le {
+            u32::from_le_bytes(sh_info_bytes)
+        } else {
+            u32::from_be_bytes(sh_info_bytes)
+        };
+        u64::from(sh_info)
+    } else {
+        u64::from(hdr.e_phnum)
+    };
+
+    let (shnum, shstrndx) = if hdr.e_shnum == 0 {
+        if let Some(sh0) = shdr0 {
+            let sh_size_bytes: [u8; 8] = sh0.get(32..40)?.try_into().ok()?;
+            let ext_shnum = if is_le {
+                u64::from_le_bytes(sh_size_bytes)
+            } else {
+                u64::from_be_bytes(sh_size_bytes)
+            };
+            let resolved_shstrndx = if hdr.e_shstrndx == SHN_XINDEX_VAL {
+                let sh_link_bytes: [u8; 4] = sh0.get(40..44)?.try_into().ok()?;
+                let ext_shstrndx = if is_le {
+                    u32::from_le_bytes(sh_link_bytes)
+                } else {
+                    u32::from_be_bytes(sh_link_bytes)
+                };
+                if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
+                    return None;
+                }
+                ext_shstrndx
+            } else if hdr.e_shstrndx != 0 {
+                if u64::from(hdr.e_shstrndx) >= ext_shnum {
+                    return None;
+                }
+                u32::from(hdr.e_shstrndx)
+            } else {
+                0
+            };
+            (ext_shnum, resolved_shstrndx)
+        } else {
+            if hdr.e_shstrndx != 0 {
+                return None;
+            }
+            (0, 0)
+        }
+    } else {
+        if hdr.e_shstrndx != 0 && hdr.e_shstrndx >= hdr.e_shnum {
+            return None;
+        }
+        (u64::from(hdr.e_shnum), u32::from(hdr.e_shstrndx))
+    };
+
+    Some((phnum, shnum, shstrndx))
+}
+
 /// محلّل مرجعي مبسّط لترويسة `ELF64` للاختبار التفاضلي (`Differential Oracle`).
 fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
     if raw.len() < binary_vm::ELF64_HEADER_LEN {
@@ -68,39 +145,13 @@ fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> {
         e_shstrndx: u16_at(62),
     };
 
-    if hdr.e_shnum == 0 && hdr.e_shstrndx == 0xFFFF {
-        if hdr.e_shoff < binary_vm::ELF64_HEADER_LEN as u64
-            || hdr.e_shentsize < binary_vm::ELF64_SHDR_MIN_SIZE
-        {
-            return None;
-        }
-        let sh0_start = usize::try_from(hdr.e_shoff).ok()?;
-        let sh0_end = sh0_start.checked_add(usize::from(hdr.e_shentsize))?;
-        let shdr0 = raw.get(sh0_start..sh0_end)?;
-        let sh_size_bytes: [u8; 8] = shdr0.get(32..40)?.try_into().ok()?;
-        let sh_link_bytes: [u8; 4] = shdr0.get(40..44)?.try_into().ok()?;
-        let ext_shnum = if is_le {
-            u64::from_le_bytes(sh_size_bytes)
-        } else {
-            u64::from_be_bytes(sh_size_bytes)
-        };
-        let ext_shstrndx = if is_le {
-            u32::from_le_bytes(sh_link_bytes)
-        } else {
-            u32::from_be_bytes(sh_link_bytes)
-        };
-        if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
-            return None;
-        }
-    } else if hdr.e_shstrndx != 0 && hdr.e_shstrndx >= hdr.e_shnum {
-        return None;
-    }
+    let (phnum, _, _) = elf64_table_counts_oracle(raw, &hdr)?;
 
-    if hdr.e_phnum > 0 {
+    if phnum > 0 {
         if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64 || hdr.e_phentsize != 56 {
             return None;
         }
-        let ph_bytes = u64::from(hdr.e_phnum).checked_mul(u64::from(hdr.e_phentsize))?;
+        let ph_bytes = phnum.checked_mul(u64::from(hdr.e_phentsize))?;
         let ph_end = hdr.e_phoff.checked_add(ph_bytes)?;
         let start = usize::try_from(hdr.e_phoff).ok()?;
         let end = usize::try_from(ph_end).ok()?;
@@ -144,13 +195,14 @@ fn elf64_program_headers_oracle(
     raw: &[u8],
     hdr: &binary_vm::Elf64Header,
 ) -> Option<Vec<binary_vm::Elf64ProgramHeader>> {
-    if hdr.e_phnum == 0 {
+    let (phnum, _, _) = elf64_table_counts_oracle(raw, hdr)?;
+    if phnum == 0 {
         return Some(Vec::new());
     }
     if hdr.e_phoff < binary_vm::ELF64_HEADER_LEN as u64 || hdr.e_phentsize != 56 {
         return None;
     }
-    let table_bytes = u64::from(hdr.e_phnum).checked_mul(u64::from(hdr.e_phentsize))?;
+    let table_bytes = phnum.checked_mul(u64::from(hdr.e_phentsize))?;
     let table_start = usize::try_from(hdr.e_phoff).ok()?;
     let table_len = usize::try_from(table_bytes).ok()?;
     let table_end = table_start.checked_add(table_len)?;
@@ -175,7 +227,7 @@ fn elf64_program_headers_oracle(
     };
 
     let entry_size = usize::from(hdr.e_phentsize);
-    let mut out = Vec::with_capacity(usize::from(hdr.e_phnum));
+    let mut out = Vec::with_capacity(table.len() / entry_size);
     let mut load_pages: Vec<(u64, u64)> = Vec::new();
 
     for entry in table.chunks_exact(entry_size) {
@@ -240,53 +292,62 @@ fn elf64_program_headers_oracle(
 
 /// محلّل مرجعي مبسّط لجدول ترويسات المقاطع `ELF64` (`Section Header Table`) للاختبار التفاضلي (`Differential Oracle`).
 fn elf64_section_table_oracle<'a>(raw: &'a [u8], hdr: &binary_vm::Elf64Header) -> Option<&'a [u8]> {
-    if hdr.e_shnum == 0 {
-        if hdr.e_shoff == 0 && hdr.e_shstrndx != binary_vm::SHN_XINDEX {
-            return Some(&[]);
-        }
-        if hdr.e_shoff < binary_vm::ELF64_HEADER_LEN as u64
-            || hdr.e_shentsize < binary_vm::ELF64_SHDR_MIN_SIZE
-        {
-            return None;
-        }
-        let start = usize::try_from(hdr.e_shoff).ok()?;
-        let sh0_end = start.checked_add(usize::from(hdr.e_shentsize))?;
-        let shdr0 = raw.get(start..sh0_end)?;
-        let sh_size_bytes: [u8; 8] = shdr0.get(32..40)?.try_into().ok()?;
-        let ext_shnum = if hdr.is_little_endian {
-            u64::from_le_bytes(sh_size_bytes)
-        } else {
-            u64::from_be_bytes(sh_size_bytes)
-        };
-        if hdr.e_shstrndx == binary_vm::SHN_XINDEX {
-            let sh_link_bytes: [u8; 4] = shdr0.get(40..44)?.try_into().ok()?;
-            let ext_shstrndx = if hdr.is_little_endian {
-                u32::from_le_bytes(sh_link_bytes)
-            } else {
-                u32::from_be_bytes(sh_link_bytes)
-            };
-            if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
-                return None;
-            }
-        }
-        if ext_shnum == 0 {
-            return Some(&[]);
-        }
-        let table_bytes = ext_shnum.checked_mul(u64::from(hdr.e_shentsize))?;
-        let len = usize::try_from(table_bytes).ok()?;
-        let end = start.checked_add(len)?;
-        return raw.get(start..end);
+    let (_, shnum, _) = elf64_table_counts_oracle(raw, hdr)?;
+    if shnum == 0 {
+        return Some(&[]);
     }
     if hdr.e_shoff < binary_vm::ELF64_HEADER_LEN as u64
         || hdr.e_shentsize < binary_vm::ELF64_SHDR_MIN_SIZE
     {
         return None;
     }
-    let table_bytes = u64::from(hdr.e_shnum).checked_mul(u64::from(hdr.e_shentsize))?;
+    let table_bytes = shnum.checked_mul(u64::from(hdr.e_shentsize))?;
     let start = usize::try_from(hdr.e_shoff).ok()?;
     let len = usize::try_from(table_bytes).ok()?;
     let end = start.checked_add(len)?;
     raw.get(start..end)
+}
+
+/// محلّل مرجعي مستقل للترويسة الاختيارية `PE` (`OptionalHeader`) بنهج Fail-Closed:
+/// يعيد `Some(None)` فقط عند `size_of_optional_header == 0`، و`None` عند أي سحر خاطئ أو بتر.
+fn pe_optional_header_oracle(
+    raw: &[u8],
+    coff: &binary_vm::PeCoffHeader,
+) -> Option<Option<binary_vm::PeOptionalHeader>> {
+    if coff.pe_offset < binary_vm::PE_DOS_HEADER_MIN_LEN {
+        return None;
+    }
+    let opt_start = coff
+        .pe_offset
+        .checked_add(4)?
+        .checked_add(binary_vm::PE_COFF_HEADER_LEN)?;
+    let opt_len = usize::from(coff.size_of_optional_header);
+    if opt_len == 0 {
+        raw.get(opt_start..opt_start)?;
+        return Some(None);
+    }
+    if opt_len < 2 {
+        return None;
+    }
+    let opt_end = opt_start.checked_add(opt_len)?;
+    let opt = raw.get(opt_start..opt_end)?;
+    let magic = u16::from_le_bytes([opt[0], opt[1]]);
+    let format = match magic {
+        binary_vm::PE32_OPTIONAL_MAGIC if opt_len >= binary_vm::PE32_OPTIONAL_HEADER_MIN_LEN => {
+            binary_vm::PeFormat::Pe32
+        }
+        binary_vm::PE32_PLUS_OPTIONAL_MAGIC
+            if opt_len >= binary_vm::PE32_PLUS_OPTIONAL_HEADER_MIN_LEN =>
+        {
+            binary_vm::PeFormat::Pe32Plus
+        }
+        _ => return None,
+    };
+    let soh_bytes: [u8; 4] = opt.get(60..64)?.try_into().ok()?;
+    Some(Some(binary_vm::PeOptionalHeader {
+        format,
+        size_of_headers: u32::from_le_bytes(soh_bytes),
+    }))
 }
 
 /// محلّل مرجعي مبسّط لصيغة الترويسة الاختيارية `PE` (`PE32` / `PE32+`) للاختبار التفاضلي (`Differential Oracle`).
@@ -354,6 +415,7 @@ fn pe_section_headers_oracle(
     const PE_SCN_WX: u32 = 0x8000_0000 | 0x2000_0000;
     const PAGE_SIZE_U32: u32 = 0x1000;
     let table = pe_section_table_oracle(raw, coff)?;
+    let opt_header = pe_optional_header_oracle(raw, coff)?;
     if coff.number_of_sections == 0 {
         return Some(Vec::new());
     }
@@ -364,14 +426,7 @@ fn pe_section_headers_oracle(
     let section_table_end = opt_start
         .checked_add(usize::from(coff.size_of_optional_header))?
         .checked_add(table.len())?;
-    let size_of_headers = if pe_optional_header_format_oracle(raw, coff).is_some() {
-        let soh_off = opt_start.checked_add(60)?;
-        let soh_end = soh_off.checked_add(4)?;
-        let soh_bytes: [u8; 4] = raw.get(soh_off..soh_end)?.try_into().ok()?;
-        u32::from_le_bytes(soh_bytes)
-    } else {
-        0
-    };
+    let size_of_headers = opt_header.map_or(0, |opt| opt.size_of_headers);
     let section_table_end_u32 = u32::try_from(section_table_end).ok()?;
     let header_bytes = section_table_end_u32.max(size_of_headers);
     let header_pages_end = header_bytes.checked_next_multiple_of(PAGE_SIZE_U32)?;
@@ -446,6 +501,17 @@ pub fn fuzz_differential_binary(data: &[u8]) {
     );
     if let Some(hdr) = elf_hdr {
         assert_eq!(
+            hdr.resolve_table_counts(data).ok(),
+            elf64_table_counts_oracle(data, &hdr).map(|(phnum, shnum, shstrndx)| {
+                binary_vm::ResolvedElf64TableCounts {
+                    phnum,
+                    shnum,
+                    shstrndx,
+                }
+            }),
+            "ELF64 resolved table counts differential mismatch"
+        );
+        assert_eq!(
             binary_vm::parse_elf64_program_headers(data, &hdr).ok(),
             elf64_program_headers_oracle(data, &hdr),
             "ELF64 program headers differential mismatch"
@@ -464,6 +530,11 @@ pub fn fuzz_differential_binary(data: &[u8]) {
         "PE/COFF differential mismatch"
     );
     if let Some(coff) = pe_coff {
+        assert_eq!(
+            coff.optional_header(data).ok(),
+            pe_optional_header_oracle(data, &coff),
+            "PE/COFF optional header differential mismatch"
+        );
         assert_eq!(
             coff.optional_header_format(data).ok(),
             pe_optional_header_format_oracle(data, &coff),
@@ -488,18 +559,17 @@ pub fn fuzz_parse_binary(data: &[u8]) {
         assert!(data.len() >= binary_vm::ELF64_HEADER_LEN);
         assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
         assert_eq!(data.get(6), Some(&1));
-        if hdr.e_phnum > 0 {
+        let counts = hdr
+            .resolve_table_counts(data)
+            .expect("validated ELF64 header must resolve table counts");
+        if counts.phnum > 0 {
             assert!(hdr.e_phoff >= binary_vm::ELF64_HEADER_LEN as u64);
             assert_eq!(hdr.e_phentsize, 56);
         }
-        assert!(
-            hdr.e_shstrndx == 0
-                || (hdr.e_shnum == 0 && hdr.e_shstrndx == binary_vm::SHN_XINDEX)
-                || hdr.e_shstrndx < hdr.e_shnum
-        );
+        assert!(counts.shstrndx == 0 || u64::from(counts.shstrndx) < counts.shnum);
         assert!(hdr.program_table(data).is_ok());
         if let Ok(phdrs) = binary_vm::parse_elf64_program_headers(data, &hdr) {
-            assert_eq!(phdrs.len(), usize::from(hdr.e_phnum));
+            assert_eq!(phdrs.len() as u64, counts.phnum);
             assert!(phdrs.iter().all(|phdr| !phdr.is_rwx()));
             let mut load_pages: Vec<(u64, u64)> = phdrs
                 .iter()
@@ -586,13 +656,20 @@ pub fn fuzz_parse_binary(data: &[u8]) {
                 .pe_offset
                 .checked_add(4 + binary_vm::PE_COFF_HEADER_LEN)
                 .expect("validated PE opt_start");
-            let size_of_headers = if coff.optional_header_format(data).is_ok() {
+            let size_of_headers = if coff.size_of_optional_header == 0 {
+                assert_eq!(coff.optional_header(data), Ok(None));
+                0
+            } else {
+                let opt = coff
+                    .optional_header(data)
+                    .expect("validated PE optional header when size_of_optional_header > 0")
+                    .expect("Some(PeOptionalHeader) when size_of_optional_header > 0");
                 let soh_bytes: [u8; 4] = data[opt_start + 60..opt_start + 64]
                     .try_into()
                     .expect("validated SizeOfHeaders slice");
-                u32::from_le_bytes(soh_bytes)
-            } else {
-                0
+                let raw_soh = u32::from_le_bytes(soh_bytes);
+                assert_eq!(opt.size_of_headers, raw_soh);
+                raw_soh
             };
             let header_pages_end = if sections.is_empty() {
                 0
@@ -680,6 +757,21 @@ pub enum Elf64PhdrMutation {
         sh_size: u8,
         sh_link: u8,
     },
+    /// حالات `e_shnum == 0` مع فهرس `e_shstrndx` مباشر (صالح `< sh_size` أو خارج الحدود أو مع `e_shoff == 0`).
+    ExtendedShnumDirectShstrndx {
+        is_little_endian: bool,
+        zero_shoff: bool,
+        sh_size: u8,
+        direct_shstrndx: u8,
+    },
+    /// حالات `PN_XNUM` (`e_phnum == 0xFFFF`) عبر `shdr[0].sh_info` (0 أو 1 أو 2 مع `PT_LOAD` صالح/متصادم أو `shdr[0]` مشوَّه).
+    PnXnumExtendedPhdrs {
+        is_little_endian: bool,
+        valid_shoff: bool,
+        truncate_shdr0: bool,
+        sh_info_count: u8,
+        collide_pages: bool,
+    },
     /// شريحتا برنامج عشوائيتان لاختبار التطابق التفاضلي العام عبر `LE`/`BE`.
     ArbitraryPair {
         is_little_endian: bool,
@@ -723,6 +815,12 @@ pub fn fuzz_elf64_phdrs_structured(data: &[u8]) {
             is_little_endian, ..
         }
         | Elf64PhdrMutation::ShnXindexEdge {
+            is_little_endian, ..
+        }
+        | Elf64PhdrMutation::ExtendedShnumDirectShstrndx {
+            is_little_endian, ..
+        }
+        | Elf64PhdrMutation::PnXnumExtendedPhdrs {
             is_little_endian, ..
         }
         | Elf64PhdrMutation::ArbitraryPair {
@@ -977,6 +1075,84 @@ pub fn fuzz_elf64_phdrs_structured(data: &[u8]) {
                 }
             }
         }
+        Elf64PhdrMutation::ExtendedShnumDirectShstrndx {
+            zero_shoff,
+            sh_size,
+            direct_shstrndx,
+            ..
+        } => {
+            put_u16(&mut elf, 56, 1);
+            write_phdr(
+                &mut elf,
+                0,
+                binary_vm::PT_LOAD,
+                rx,
+                0x1000,
+                0x40_1000,
+                64,
+                64,
+                0x1000,
+            );
+            let shoff: u64 = if zero_shoff { 0 } else { 0x2000 };
+            put_u64(&mut elf, 40, shoff);
+            put_u16(&mut elf, 58, binary_vm::ELF64_SHDR_MIN_SIZE);
+            put_u16(&mut elf, 60, 0); // e_shnum = 0
+            put_u16(&mut elf, 62, u16::from(direct_shstrndx % 8));
+            if !zero_shoff {
+                let sh0 = shoff as usize;
+                put_u64(&mut elf, sh0 + 32, u64::from(sh_size % 8));
+            }
+        }
+        Elf64PhdrMutation::PnXnumExtendedPhdrs {
+            valid_shoff,
+            truncate_shdr0,
+            sh_info_count,
+            collide_pages,
+            ..
+        } => {
+            let real_phnum = u32::from(sh_info_count % 3);
+            put_u16(&mut elf, 56, binary_vm::PN_XNUM);
+            let shoff: u64 = if valid_shoff { 0x2000 } else { 0 };
+            put_u64(&mut elf, 40, shoff);
+            put_u16(&mut elf, 58, binary_vm::ELF64_SHDR_MIN_SIZE);
+            put_u16(&mut elf, 60, 0); // e_shnum = 0
+            put_u16(&mut elf, 62, 0);
+            if valid_shoff {
+                let sh0 = shoff as usize;
+                put_u64(&mut elf, sh0 + 32, 2); // sh_size = 2
+                put_u32(&mut elf, sh0 + 44, real_phnum); // sh_info = real_phnum
+                if truncate_shdr0 {
+                    elf.truncate(sh0 + 48);
+                }
+            }
+            if real_phnum >= 1 {
+                write_phdr(
+                    &mut elf,
+                    0,
+                    binary_vm::PT_LOAD,
+                    rx,
+                    0x1000,
+                    0x40_1000,
+                    64,
+                    64,
+                    0x1000,
+                );
+            }
+            if real_phnum >= 2 {
+                let second_vaddr = if collide_pages { 0x40_1200 } else { 0x40_2200 };
+                write_phdr(
+                    &mut elf,
+                    1,
+                    binary_vm::PT_LOAD,
+                    rw,
+                    0x1200,
+                    second_vaddr,
+                    64,
+                    64,
+                    0x1000,
+                );
+            }
+        }
         Elf64PhdrMutation::ArbitraryPair {
             p0_type,
             p0_flags,
@@ -1053,6 +1229,14 @@ pub enum PeSectionMutation {
         mapped_size: u16,
         zero_virtual_size: bool,
     },
+    /// حالات حافة `OptionalHeader`: غياب الترويسة (`0`)، سحر تالف، أطوال مبتورة (`1/2/95/111`)، `SizeOfHeaders` متعدد الصفحات، و`0` مقاطع.
+    OptionalHeaderEdge {
+        size_mode: u8,
+        magic_mode: u8,
+        zero_sections: bool,
+        multi_page_headers: bool,
+        section_at_page_1: bool,
+    },
     /// مقطعان بعناوين وأحجام وخصائص عشوائية لاختبار التطابق التفاضلي العام.
     ArbitraryPair {
         s0_vsize: u32,
@@ -1080,6 +1264,62 @@ pub fn fuzz_pe_sections_structured(data: &[u8]) {
     let sec_end_u32 = section_table_end as u32;
     let rx = binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE;
     let rw = binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_WRITE;
+
+    if let PeSectionMutation::OptionalHeaderEdge {
+        size_mode,
+        magic_mode,
+        zero_sections,
+        multi_page_headers,
+        section_at_page_1,
+    } = mutation
+    {
+        let opt_size: u16 = match size_mode % 7 {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 95,
+            4 => 96,
+            5 => 111,
+            _ => 112,
+        };
+        let opt_magic: u16 = match magic_mode % 4 {
+            0 => binary_vm::PE32_OPTIONAL_MAGIC,
+            1 => binary_vm::PE32_PLUS_OPTIONAL_MAGIC,
+            2 => 0x0000,
+            _ => 0x0107,
+        };
+        let num_sections: u16 = if zero_sections { 0 } else { 1 };
+        let opt_start = 80 + 4 + binary_vm::PE_COFF_HEADER_LEN;
+        let dyn_headers_end = opt_start + usize::from(opt_size);
+        let dyn_sec_table_end =
+            dyn_headers_end + usize::from(num_sections) * binary_vm::PE_SECTION_HEADER_LEN;
+        let mut pe = vec![0u8; dyn_sec_table_end + 128];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&80u32.to_le_bytes());
+        pe[80..84].copy_from_slice(b"PE\0\0");
+        pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
+        pe[86..88].copy_from_slice(&num_sections.to_le_bytes());
+        pe[100..102].copy_from_slice(&opt_size.to_le_bytes());
+        if usize::from(opt_size) >= 2 {
+            pe[opt_start..opt_start + 2].copy_from_slice(&opt_magic.to_le_bytes());
+        }
+        if usize::from(opt_size) >= 64 {
+            let soh: u32 = if multi_page_headers { 0x1500 } else { 0 };
+            pe[opt_start + 60..opt_start + 64].copy_from_slice(&soh.to_le_bytes());
+        }
+        if num_sections > 0 {
+            let base = dyn_headers_end;
+            let vaddr: u32 = if section_at_page_1 { 0x1000 } else { 0x2000 };
+            pe[base..base + 5].copy_from_slice(b".text");
+            pe[base + 8..base + 12].copy_from_slice(&64u32.to_le_bytes());
+            pe[base + 12..base + 16].copy_from_slice(&vaddr.to_le_bytes());
+            pe[base + 16..base + 20].copy_from_slice(&32u32.to_le_bytes());
+            pe[base + 20..base + 24].copy_from_slice(&(dyn_sec_table_end as u32).to_le_bytes());
+            pe[base + 36..base + 40].copy_from_slice(&rx.to_le_bytes());
+        }
+        fuzz_parse_binary(&pe);
+        return;
+    }
 
     type PeSectionSpec = (u32, u32, u32, u32, u32);
     let mut size_of_headers: u32 = 0;
@@ -1159,6 +1399,7 @@ pub fn fuzz_pe_sections_structured(data: &[u8]) {
                 (64, 0x2000, 32, sec_end_u32 + raw_size, rw),
             )
         }
+        PeSectionMutation::OptionalHeaderEdge { .. } => unreachable!(),
         PeSectionMutation::ArbitraryPair {
             s0_vsize,
             s0_vaddr,
@@ -1956,12 +2197,104 @@ mod tests {
         );
         fuzz_parse_binary(&multi_page_soh_overlap);
 
-        // 8) تمرين الطفرات المهيكَلة لمقاطع PE عبر جميع المتغيرات الخمسة
-        for variant in 0u8..5u8 {
+        // 8) تمرين الطفرات المهيكَلة لمقاطع PE عبر جميع المتغيرات الستة (بما فيها OptionalHeaderEdge)
+        for variant in 0u8..6u8 {
             let mut seed = vec![variant];
             seed.extend_from_slice(&[0x00, 0x08, 0x00, 0x01, 0x20, 0x01, 0x10, 0x00, 0xFF, 0xFF]);
             seed.extend_from_slice(&[0x00; 24]);
             fuzz_pe_sections_structured(&seed);
+        }
+    }
+
+    #[test]
+    fn fuzz_differential_covers_elf64_direct_shstrndx_and_pn_xnum_for_le_and_be() {
+        for is_le in [true, false] {
+            let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
+                let b = if is_le {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                };
+                buf[off..off + 2].copy_from_slice(&b);
+            };
+            let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
+                let b = if is_le {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                };
+                buf[off..off + 4].copy_from_slice(&b);
+            };
+            let put_u64 = |buf: &mut [u8], off: usize, v: u64| {
+                let b = if is_le {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                };
+                buf[off..off + 8].copy_from_slice(&b);
+            };
+
+            // 1) e_shnum == 0 + فهرس e_shstrndx مباشر صالح (1 < shdr[0].sh_size == 2) + PN_XNUM (sh_info == 1)
+            let mut elf = vec![0u8; 0x3000];
+            elf[0..4].copy_from_slice(b"\x7fELF");
+            elf[4] = 2;
+            elf[5] = if is_le { 1 } else { 2 };
+            elf[6] = 1;
+            put_u16(&mut elf, 16, 3);
+            put_u16(&mut elf, 18, if is_le { 0x3E } else { 0x16 });
+            put_u32(&mut elf, 20, 1);
+            put_u64(&mut elf, 32, 64); // e_phoff
+            put_u64(&mut elf, 40, 0x2000); // e_shoff
+            put_u16(&mut elf, 52, binary_vm::ELF64_HEADER_LEN as u16);
+            put_u16(&mut elf, 54, binary_vm::ELF64_PHDR_MIN_SIZE);
+            put_u16(&mut elf, 56, binary_vm::PN_XNUM);
+            put_u16(&mut elf, 58, binary_vm::ELF64_SHDR_MIN_SIZE);
+            put_u16(&mut elf, 60, 0); // e_shnum = 0
+            put_u16(&mut elf, 62, 1); // direct e_shstrndx = 1
+            // shdr[0]: sh_size = 2, sh_info = 1
+            put_u64(&mut elf, 0x2000 + 32, 2);
+            put_u32(&mut elf, 0x2000 + 44, 1);
+            // phdr[0]: PT_LOAD (R|X)
+            put_u32(&mut elf, 64, binary_vm::PT_LOAD);
+            put_u32(&mut elf, 64 + 4, binary_vm::PF_R | binary_vm::PF_X);
+            put_u64(&mut elf, 64 + 8, 0x1000);
+            put_u64(&mut elf, 64 + 16, 0x40_1000);
+            put_u64(&mut elf, 64 + 32, 64);
+            put_u64(&mut elf, 64 + 40, 64);
+            put_u64(&mut elf, 64 + 48, 0x1000);
+
+            let hdr = binary_vm::parse_elf64_header(&elf).unwrap();
+            assert_eq!(
+                binary_vm::parse_elf64_program_headers(&elf, &hdr)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(hdr.section_table(&elf).unwrap().len(), 128);
+            fuzz_parse_binary(&elf);
+
+            // 2) فهرس مباشر خارج الحدود (>= sh_size) يُرفض تفاضليًا
+            let mut bad_direct = elf.clone();
+            put_u16(&mut bad_direct, 62, 2);
+            assert_eq!(
+                binary_vm::parse_elf64_header(&bad_direct),
+                Err(binary_vm::BinaryParseError::InvalidSectionStringIndex {
+                    shstrndx: 2,
+                    shnum: 0,
+                })
+            );
+            fuzz_parse_binary(&bad_direct);
+
+            // 3) shdr[0].sh_info == 0 مع PN_XNUM يعيد جدولًا فارغًا
+            let mut pn_zero = elf;
+            put_u32(&mut pn_zero, 0x2000 + 44, 0);
+            let hdr_zero = binary_vm::parse_elf64_header(&pn_zero).unwrap();
+            assert!(
+                binary_vm::parse_elf64_program_headers(&pn_zero, &hdr_zero)
+                    .unwrap()
+                    .is_empty()
+            );
+            fuzz_parse_binary(&pn_zero);
         }
     }
 }
