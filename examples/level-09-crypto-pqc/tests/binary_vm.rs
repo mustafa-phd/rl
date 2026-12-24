@@ -5,9 +5,9 @@ use level_09_crypto_pqc::binary_vm::{
     MAX_STACK, OP_ADD, OP_DIV, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_JZ, OP_LOAD, OP_MUL,
     OP_PUSH_I64, OP_PUSH_U8, OP_STORE, OP_SUB, PE_COFF_HEADER_LEN, PE_MAX_SECTIONS,
     PE32_OPTIONAL_MAGIC, PE32_PLUS_OPTIONAL_HEADER_MIN_LEN, PE32_PLUS_OPTIONAL_MAGIC, PF_R, PF_W,
-    PF_X, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, PeCoffHeader, PeFormat, PhdrError, VmError,
-    parse_elf64_header, parse_elf64_program_headers, parse_pe_coff_header, parse_pe_signature,
-    run_vm, slice_checked_region, verify_jump_targets,
+    PF_X, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, PeCoffHeader, PeFormat, PhdrError, VerifiedProgram,
+    VmError, VmOutput, parse_elf64_header, parse_elf64_program_headers, parse_pe_coff_header,
+    parse_pe_signature, run_vm, slice_checked_region, verify_jump_targets,
 };
 
 fn sample_elf64_le() -> Vec<u8> {
@@ -1173,4 +1173,90 @@ fn pe_coff_enforces_section_cap_header_overlap_section_bounds_and_pe32_vs_pe32_p
         hdr_trunc.section_table(&truncated_sections),
         Err(BinaryParseError::OutOfBounds)
     );
+}
+
+#[test]
+fn verified_program_typestate_bitset_words_and_inline_vm_output() {
+    // 1) تحقق مرة واحدة ونفّذ مرتين بقناعي صلاحيات مختلفين دون إعادة تحقق
+    let prog = [
+        OP_PUSH_U8,
+        10,
+        OP_PUSH_U8,
+        32,
+        OP_ADD,
+        OP_STORE,
+        0,
+        OP_LOAD,
+        0,
+        OP_HOST_EMIT,
+        OP_LOAD,
+        0,
+        OP_HALT,
+    ];
+    let verified = VerifiedProgram::verify(&prog).expect("valid program must verify");
+    assert_eq!(verified.as_bytes(), &prog);
+    assert_eq!(verified.execute(100, 0), Err(VmError::CapabilityDenied));
+
+    let (top, out) = verified
+        .execute(100, CAP_EMIT)
+        .expect("privileged execution must succeed");
+    assert_eq!(top, 42);
+    assert_eq!(out.len(), 1);
+    assert!(!out.is_empty());
+    assert_eq!(out.as_slice(), &[42]);
+    let deref_slice: &[i64] = &out;
+    assert_eq!(deref_slice, &[42]);
+    assert_eq!(VmOutput::new().len(), 0);
+    assert!(VmOutput::new().is_empty());
+
+    // 2) تغطية كلمات خريطة البتّات الأربع [u64; 4] (0..64، 64..128، 128..192، 192..256 بما فيها 255)
+    for target in [2u8, 63, 64, 127, 128, 191, 192, 255] {
+        // نبني برنامجًا بطول 256 بايت: OP_JMP <target> ثم OP_HALT حتى 255
+        let mut valid_code = vec![OP_HALT; 256];
+        valid_code[0] = OP_JMP;
+        valid_code[1] = target;
+        // نضع OP_PUSH_U8 + 77 في البداية إذا لم يكن الهدف 2، أو نكتفي بالتحقق السكوني
+        assert!(
+            VerifiedProgram::verify(&valid_code).is_ok(),
+            "offset {target} is a valid instruction boundary"
+        );
+
+        // جعل الهدف يقع في منتصف تعليمة OP_PUSH_U8 (بايت المعامل عند target، والـ opcode عند target-1)
+        if target >= 3 {
+            let mut mid_code = vec![OP_HALT; 256];
+            mid_code[0] = OP_JMP;
+            mid_code[1] = target;
+            mid_code[usize::from(target) - 1] = OP_PUSH_U8;
+            mid_code[usize::from(target)] = OP_HALT;
+            assert_eq!(
+                VerifiedProgram::verify(&mid_code),
+                Err(VmError::InvalidJumpTarget),
+                "offset {target} inside OP_PUSH_U8 operand must be rejected"
+            );
+        }
+    }
+
+    // 3) حدود MAX_STACK و MAX_EMIT عبر VerifiedProgram::execute
+    let mut exact_stack = Vec::with_capacity(MAX_STACK * 3);
+    for _ in 0..MAX_STACK {
+        exact_stack.extend_from_slice(&[OP_PUSH_U8, 1]);
+    }
+    exact_stack.extend(std::iter::repeat_n(OP_ADD, MAX_STACK - 1));
+    exact_stack.push(OP_HALT);
+    let verified_stack = VerifiedProgram::verify(&exact_stack).unwrap();
+    let (sum, empty_out) = verified_stack.execute(500, 0).unwrap();
+    assert_eq!(sum, MAX_STACK as i64);
+    assert!(empty_out.is_empty());
+
+    let mut exact_emit = Vec::with_capacity(MAX_EMIT * 3 + 3);
+    for i in 0..MAX_EMIT {
+        exact_emit.extend_from_slice(&[OP_PUSH_U8, i as u8, OP_HOST_EMIT]);
+    }
+    exact_emit.extend_from_slice(&[OP_PUSH_U8, 7, OP_HALT]);
+    let verified_emit = VerifiedProgram::verify(&exact_emit).unwrap();
+    let (val, full_out) = verified_emit.execute(200, CAP_EMIT).unwrap();
+    assert_eq!(val, 7);
+    assert_eq!(full_out.len(), MAX_EMIT);
+    assert_eq!(full_out[0], 0);
+    assert_eq!(full_out[MAX_EMIT - 1], (MAX_EMIT - 1) as i64);
 }

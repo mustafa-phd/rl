@@ -6,7 +6,7 @@
 //! - [`bounds`]: بدائيات التحقق من الحدود والقراءة الصفرية النسخ و[`BinaryParseError`].
 //! - [`elf64`]: محلّل `ELF64` (`Elf64Header`، `Elf64ProgramHeader`، [`PhdrError`]).
 //! - [`pe_coff`]: محلّل `PE/COFF` (`PeFormat`، `PeCoffHeader`، `parse_pe_signature`).
-//! - [`vm`]: آلة البايت كود المحدودة الموارد (`verify_jump_targets`، `run_vm`، [`VmError`]).
+//! - [`vm`]: آلة البايت كود المحدودة الموارد ([`VerifiedProgram`]، [`VmOutput`]، `verify_jump_targets`، `run_vm`، [`VmError`]).
 
 pub mod bounds;
 pub mod elf64;
@@ -26,6 +26,6 @@ pub use pe_coff::{
 };
 pub use vm::{
     CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_DIV, OP_HALT, OP_HOST_EMIT,
-    OP_JMP, OP_JNZ, OP_JZ, OP_LOAD, OP_MUL, OP_PUSH_I64, OP_PUSH_U8, OP_STORE, OP_SUB, VmError,
-    run_vm, verify_jump_targets,
+    OP_JMP, OP_JNZ, OP_JZ, OP_LOAD, OP_MUL, OP_PUSH_I64, OP_PUSH_U8, OP_STORE, OP_SUB,
+    VerifiedProgram, VmError, VmOutput, run_vm, verify_jump_targets,
 };
