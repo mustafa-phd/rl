@@ -90,7 +90,9 @@ impl BoundedBlockingPool {
         let peak = Arc::clone(&self.peak_active);
 
         tokio::task::spawn_blocking(move || {
-            // إبقاء التصريح حيًا طوال مدة التنفيذ الحاجب (وليس `let _ = permit;` الذي يُسقطه فورًا!)
+            // نقل `OwnedSemaphorePermit` إلى داخل إغلاق `spawn_blocking` هو ما يحمي سلامة الإلغاء:
+            // لو أُلغي المستقبل الخارجي أثناء عمل الخيط الحاجب، يبقى التصريح محجوزًا حتى ينتهي الإغلاق
+            // (ملاحظة: `let _ = permit;` لا تُسقط `permit` فورًا؛ لتحرير فوري استدعِ `drop(permit)`).
             let _permit = permit;
             let _slot = ActiveCountGuard::enter(active, &peak);
             f()
@@ -568,5 +570,91 @@ mod tests {
             .expect("shutdown().await should complete once in-flight CPU jobs finish")
             .unwrap();
         assert!(finished.load(Ordering::Acquire));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn let_underscore_does_not_drop_permit_immediately_unlike_drop() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&semaphore).acquire_owned().await.unwrap();
+        assert_eq!(semaphore.available_permits(), 0);
+
+        // النمط `_` في `let _ = permit;` لا ينقل ملكية `permit` ولا يُسقطه فورًا؛
+        // بل يظل التصريح حيًا في النطاق الحالي حتى نهايته.
+        #[allow(clippy::let_underscore_untyped)]
+        let _ = permit;
+        assert_eq!(
+            semaphore.available_permits(),
+            0,
+            "`let _ = permit;` must NOT release the semaphore permit immediately"
+        );
+
+        // للتحرير الفوري قبل نهاية النطاق يجب استدعاء `drop(permit)` صراحةً.
+        drop(permit);
+        assert_eq!(
+            semaphore.available_permits(),
+            1,
+            "`drop(permit)` must release the semaphore permit immediately"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_outer_future_keeps_blocking_permit_until_closure_finishes() {
+        let pool = BoundedBlockingPool::new(NonZeroUsize::MIN);
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let release_barrier = Arc::new(Barrier::new(2));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let pool_for_task = pool.clone();
+        let release_for_worker = Arc::clone(&release_barrier);
+        let finished_for_worker = Arc::clone(&finished);
+        let outer_task = tokio::spawn(async move {
+            pool_for_task
+                .run_blocking(move || {
+                    let _ = started_tx.send(());
+                    release_for_worker.wait();
+                    finished_for_worker.store(true, Ordering::Release);
+                    42u32
+                })
+                .await
+        });
+
+        // انتظار دخول الإغلاق الحاجب فعليًا إلى خيط spawn_blocking
+        started_rx.await.unwrap();
+        assert_eq!(pool.available_permits(), 0);
+        assert_eq!(pool.active_count(), 1);
+
+        // إلغاء المستقبل الخارجي أثناء استمرار الخيط الحاجب:
+        // لأن OwnedSemaphorePermit نُقل إلى داخل spawn_blocking، يجب ألا يُحرَّر التصريح مبكرًا!
+        outer_task.abort();
+        assert!(outer_task.await.unwrap_err().is_cancelled());
+        assert!(!finished.load(Ordering::Acquire));
+        assert_eq!(
+            pool.available_permits(),
+            0,
+            "cancelling outer future must NOT release permit while blocking closure is still running"
+        );
+        assert_eq!(pool.active_count(), 1);
+        assert_eq!(
+            pool.try_run_blocking(|| 7u32).await,
+            Err(BlockingError::Overloaded)
+        );
+
+        // تحرير الخيط الحاجب والتحقق من عودة التصريح بعد انتهاء الإغلاق فعليًا
+        tokio::task::spawn_blocking(move || {
+            release_barrier.wait();
+        })
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while pool.available_permits() == 0 || pool.active_count() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("permit must be released once blocking closure finishes");
+        assert!(finished.load(Ordering::Acquire));
+        assert_eq!(pool.available_permits(), 1);
+        assert_eq!(pool.active_count(), 0);
     }
 }
