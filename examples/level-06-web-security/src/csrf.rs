@@ -9,7 +9,9 @@
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
+#[allow(deprecated)]
 pub use secret_primitives::CsrfNonce;
+pub use secret_primitives::{CsrfInboundNonce, CsrfOutboundNonce};
 use secret_primitives::{CtDigest32, MinLenSecret};
 use std::fmt;
 use subtle::ConstantTimeEq;
@@ -70,32 +72,37 @@ impl CsrfTokenManager {
 
     /// يولّد رمز CSRF جديدًا مربوطًا بالجلسة بصيغة `<nonce_hex>.<mac_hex>` باستخدام CSPRNG.
     pub fn issue_token(&self, session_id: &str) -> Result<String, CsrfError> {
-        let nonce = CsrfNonce::try_from_writer(|out| {
+        let nonce = CsrfOutboundNonce::try_from_writer(|out| {
             getrandom::fill(out).map_err(|_| CsrfError::RngFailed)
         })?;
         self.issue_token_with_nonce(session_id, nonce)
     }
 
-    /// يولّد رمز CSRF بنونس أفيني أحادي الاستخدام (مفيد للاختبارات الحتمية).
+    /// يولّد رمز CSRF بنونس صادر أفيني أحادي الاستخدام (`CsrfOutboundNonce`).
     ///
-    /// تستهلك الدالة [`CsrfNonce`] بالملكية (`move`) لمنع إعادة استخدام نفس الـ `nonce`
+    /// تستهلك الدالة [`CsrfOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام نفس الـ `nonce`
     /// مرتين وقت الترجمة:
     ///
     /// ```compile_fail,E0382
-    /// use level_06_web_security::csrf::{CsrfNonce, CsrfTokenManager};
+    /// use level_06_web_security::csrf::{CsrfOutboundNonce, CsrfTokenManager};
     ///
     /// let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
-    /// let nonce = CsrfNonce::from_bytes([0xAB; 16]);
+    /// let nonce = CsrfOutboundNonce::try_from_writer(|out| {
+    ///     out.fill(0xAB);
+    ///     Ok::<(), ()>(())
+    /// })
+    /// .unwrap();
     /// let _tok_a = mgr.issue_token_with_nonce("sess-1", nonce).unwrap();
-    /// // ❌ خطأ ترجمة E0382: تم استهلاك الـ CsrfNonce بالنقل ولا يمكن إعادة استخدامه
+    /// // ❌ خطأ ترجمة E0382: تم استهلاك CsrfOutboundNonce بالنقل ولا يمكن إعادة استخدامه
     /// let _tok_b = mgr.issue_token_with_nonce("sess-2", nonce).unwrap();
     /// ```
     pub fn issue_token_with_nonce(
         &self,
         session_id: &str,
-        nonce: CsrfNonce,
+        nonce: CsrfOutboundNonce,
     ) -> Result<String, CsrfError> {
-        let nonce_hex = hex_encode(nonce.as_slice());
+        let nonce_bytes = nonce.consume();
+        let nonce_hex = hex_encode(&*nonce_bytes);
         let mac = self.compute_mac(session_id, &nonce_hex);
         Ok(format!("{nonce_hex}.{}", hex_encode(mac.as_slice())))
     }
@@ -118,13 +125,12 @@ impl CsrfTokenManager {
         let mut parts = header_token.split('.');
         let nonce_hex = parts.next().ok_or(CsrfError::MalformedToken)?;
         let provided_mac_hex = parts.next().ok_or(CsrfError::MalformedToken)?;
-        if parts.next().is_some()
-            || nonce_hex.len() != 32
-            || !nonce_hex.bytes().all(|b| b.is_ascii_hexdigit())
-            || provided_mac_hex.len() != 64
-        {
+        if parts.next().is_some() || nonce_hex.len() != 32 || provided_mac_hex.len() != 64 {
             return Err(CsrfError::MalformedToken);
         }
+        let _inbound_nonce = hex_decode_fixed::<16>(nonce_hex)
+            .map(CsrfInboundNonce::from_bytes)
+            .ok_or(CsrfError::MalformedToken)?;
 
         let provided_mac = hex_decode_fixed::<32>(provided_mac_hex)
             .map(CtDigest32::new)
@@ -629,10 +635,10 @@ mod tests {
         let mgr = CsrfTokenManager::try_new(b"csrf-hmac-master-secret-32-bytes".to_vec()).unwrap();
         let nonce_bytes = [0xAB; 16];
         let tok_a = mgr
-            .issue_token_with_nonce("sess:1", CsrfNonce::from_bytes(nonce_bytes))
+            .issue_token_with_nonce("sess:1", CsrfOutboundNonce::from_bytes(nonce_bytes))
             .unwrap();
         let tok_b = mgr
-            .issue_token_with_nonce("sess", CsrfNonce::from_bytes(nonce_bytes))
+            .issue_token_with_nonce("sess", CsrfOutboundNonce::from_bytes(nonce_bytes))
             .unwrap();
         assert_ne!(tok_a, tok_b);
         assert!(mgr.verify_double_submit("sess:1", &tok_a, &tok_a).is_ok());

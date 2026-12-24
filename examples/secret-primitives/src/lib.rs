@@ -61,7 +61,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use subtle::{Choice, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// مقارنة ثابتة الزمن لشريحتَي بايت عبر `subtle::ConstantTimeEq`.
 ///
@@ -436,8 +436,8 @@ mod sealed {
     pub trait SealedNonceDomain {}
 }
 
-/// وسم نطاق مختوم لقيم الـ `Nonce` أحادية الاستخدام يمنع خلط قيم `Nonce` بين البروتوكولات
-/// المختلفة وقت الترجمة، ويمنع الحزم الخارجية من اختلاق نطاقات غير مصادَق عليها.
+/// وسم نطاق مختوم لقيم الـ `Nonce` يثبّت طول البايتات (`LEN` و`Bytes`) وقت الترجمة ويمنع
+/// خلط قيم `Nonce` بين البروتوكولات المختلفة، كما يمنع الحزم الخارجية من اختلاق نطاقات غير مصادَق عليها.
 ///
 /// ```compile_fail,E0277
 /// use secret_primitives::NonceDomain;
@@ -445,10 +445,16 @@ mod sealed {
 /// struct ExternalNonceDomain;
 /// // ❌ خطأ ترجمة E0277: NonceDomain سمة مختومة لا يمكن تنفيذها خارج secret-primitives
 /// impl NonceDomain for ExternalNonceDomain {
+///     const LEN: usize = 12;
+///     type Bytes = [u8; 12];
 ///     const DEBUG_NAME: &'static str = "ExternalNonce";
 /// }
 /// ```
 pub trait NonceDomain: sealed::SealedNonceDomain {
+    /// الطول الثابت بالبايتات لقيم الـ `Nonce` في هذا النطاق.
+    const LEN: usize;
+    /// نوع مصفوفة البايتات الثابتة المرتبطة بهذا النطاق (تُحسم وقت الترجمة بلا `generic_const_exprs`).
+    type Bytes: AsRef<[u8]> + AsMut<[u8]> + Default + Zeroize;
     /// الاسم المعروض في خرج `Debug` المحجوب.
     const DEBUG_NAME: &'static str;
 }
@@ -459,6 +465,8 @@ pub struct AesGcmNonceDomain;
 impl sealed::SealedNonceDomain for AesGcmNonceDomain {}
 
 impl NonceDomain for AesGcmNonceDomain {
+    const LEN: usize = 12;
+    type Bytes = [u8; 12];
     const DEBUG_NAME: &'static str = "AesGcmNonce";
 }
 
@@ -468,6 +476,8 @@ pub struct PasetoLocalNonceDomain;
 impl sealed::SealedNonceDomain for PasetoLocalNonceDomain {}
 
 impl NonceDomain for PasetoLocalNonceDomain {
+    const LEN: usize = 32;
+    type Bytes = [u8; 32];
     const DEBUG_NAME: &'static str = "PasetoLocalNonce";
 }
 
@@ -477,130 +487,294 @@ pub struct CsrfNonceDomain;
 impl sealed::SealedNonceDomain for CsrfNonceDomain {}
 
 impl NonceDomain for CsrfNonceDomain {
+    const LEN: usize = 16;
+    type Bytes = [u8; 16];
     const DEBUG_NAME: &'static str = "CsrfNonce";
 }
 
-/// قيمة `Nonce` أفينية أحادية الاستخدام (غير قابلة للنسخ `Copy` ولا للاستنساخ `Clone`)
-/// ومفصولة بالنطاق عبر `PhantomData<fn() -> Domain>`، تُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`)
-/// وتحجب بايتاتها في `Debug`.
+/// قيمة `Nonce` صادرة (`Outbound`) أفينية أحادية الاستخدام لعمليات الختم والتشفير فقط:
+/// - غير قابلة للنسخ (`Copy`) ولا للاستنساخ (`Clone`).
+/// - محدّدة الطول والنطاق وقت الترجمة عبر [`NonceDomain::Bytes`].
+/// - لا تكشف أي قارئ مستعار (`as_bytes`/`as_slice`)؛ تُستخرج بايتاتها مرة واحدة فقط عبر
+///   [`Self::consume`] داخل `Zeroizing<D::Bytes>`.
+/// - تُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`) وتحجب بايتاتها في `Debug`.
+/// - تُحجب منشئات البايتات الحتمية (`from_bytes` و`new`) في بناء الإنتاج الافتراضي ولا تظهر إلا
+///   تحت `#[cfg(any(test, feature = "test-vectors"))]`.
 ///
 /// # منع إعادة استخدام الـ `Nonce` بعد النقل وقت الترجمة (`E0382`)
 ///
 /// ```compile_fail,E0382
-/// use secret_primitives::AesGcmNonce;
+/// use secret_primitives::{AesGcmNonceDomain, OutboundNonce};
 ///
-/// fn seal_once(_nonce: AesGcmNonce) {}
+/// fn seal_once(nonce: OutboundNonce<AesGcmNonceDomain>) {
+///     let _bytes = nonce.consume();
+/// }
 ///
-/// let nonce = AesGcmNonce::from_bytes([0x01u8; 12]);
+/// let nonce = OutboundNonce::<AesGcmNonceDomain>::try_from_writer(|out| {
+///     out.fill(0x01);
+///     Ok::<(), ()>(())
+/// })
+/// .unwrap();
 /// seal_once(nonce);
-/// // ❌ خطأ ترجمة E0382: تم استهلاك الـ Nonce بالنقل ولا يمكن إعادة استخدامه
+/// // ❌ خطأ ترجمة E0382: تم استهلاك OutboundNonce بالنقل ولا يمكن إعادة استخدامه
 /// seal_once(nonce);
-/// ```
-///
-/// # منع خلط نطاقات الـ `Nonce` وقت الترجمة (`E0308`)
-///
-/// ```compile_fail,E0308
-/// use secret_primitives::{AesGcmNonceDomain, CsrfNonce, OneTimeNonce};
-///
-/// fn take_csrf(_nonce: CsrfNonce) {}
-///
-/// let wrong_domain: OneTimeNonce<16, AesGcmNonceDomain> = OneTimeNonce::from_bytes([0x02u8; 16]);
-/// // ❌ خطأ ترجمة E0308: نفس الطول (16 بايت) لكن نطاق مختلف يمنع التمرير العابر للنطاقات
-/// take_csrf(wrong_domain);
 /// ```
 ///
 /// # منع الاستنساخ (`Clone`) وقت الترجمة (`E0599`)
 ///
 /// ```compile_fail,E0599
-/// use secret_primitives::PasetoLocalNonce;
+/// use secret_primitives::{OutboundNonce, PasetoLocalNonceDomain};
 ///
-/// let nonce = PasetoLocalNonce::from_bytes([0x03u8; 32]);
-/// // ❌ خطأ ترجمة E0599: OneTimeNonce لا يطبّق Clone لمنع تكرار الـ Nonce
+/// let nonce = OutboundNonce::<PasetoLocalNonceDomain>::try_from_writer(|out| {
+///     out.fill(0x03);
+///     Ok::<(), ()>(())
+/// })
+/// .unwrap();
+/// // ❌ خطأ ترجمة E0599: OutboundNonce لا يطبّق Clone لمنع تكرار الـ Nonce
 /// let _dup = nonce.clone();
 /// ```
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct OneTimeNonce<const N: usize, Domain: NonceDomain> {
-    bytes: [u8; N],
-    #[zeroize(skip)]
-    _domain: PhantomData<fn() -> Domain>,
+///
+/// # منع استنساخ البايتات عبر قارئ مستعار `as_bytes()` وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use secret_primitives::{AesGcmNonceDomain, OutboundNonce};
+///
+/// let nonce = OutboundNonce::<AesGcmNonceDomain>::try_from_writer(|out| {
+///     out.fill(0x04);
+///     Ok::<(), ()>(())
+/// })
+/// .unwrap();
+/// // ❌ خطأ ترجمة E0599: OutboundNonce لا يكشف as_bytes() لمنع نسخ البايتات قبل الاستهلاك
+/// let _copy = *nonce.as_bytes();
+/// ```
+///
+/// # منع تمرير `InboundNonce` إلى واجهة ختم تتوقع `OutboundNonce` وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use secret_primitives::{AesGcmNonceDomain, InboundNonce, OutboundNonce};
+///
+/// fn seal_once(_nonce: OutboundNonce<AesGcmNonceDomain>) {}
+///
+/// let inbound = InboundNonce::<AesGcmNonceDomain>::from_bytes([0x05u8; 12]);
+/// // ❌ خطأ ترجمة E0308: لا يمكن تمرير InboundNonce (الوارد لفك التشفير) إلى دالة ختم
+/// seal_once(inbound);
+/// ```
+///
+/// # منع خلط نطاقات الـ `Nonce` وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use secret_primitives::{AesGcmNonceDomain, CsrfNonceDomain, OutboundNonce};
+///
+/// fn take_csrf(_nonce: OutboundNonce<CsrfNonceDomain>) {}
+///
+/// let wrong_domain = OutboundNonce::<AesGcmNonceDomain>::try_from_writer(|out| {
+///     out.fill(0x02);
+///     Ok::<(), ()>(())
+/// })
+/// .unwrap();
+/// // ❌ خطأ ترجمة E0308: نطاق مختلف يمنع التمرير العابر للنطاقات
+/// take_csrf(wrong_domain);
+/// ```
+#[cfg_attr(
+    not(feature = "test-vectors"),
+    doc = r#"
+# حجب `from_bytes` في بناء الإنتاج الافتراضي (`E0599`)
+
+```compile_fail,E0599
+use secret_primitives::{AesGcmNonceDomain, OutboundNonce};
+
+// ❌ خطأ ترجمة E0599: from_bytes محجوب دون ميزة test-vectors
+let _ = OutboundNonce::<AesGcmNonceDomain>::from_bytes([0x01u8; 12]);
+```
+"#
+)]
+pub struct OutboundNonce<D: NonceDomain> {
+    bytes: D::Bytes,
+    _domain: PhantomData<fn() -> D>,
 }
 
-impl<const N: usize, Domain: NonceDomain> OneTimeNonce<N, Domain> {
-    /// ينشئ `Nonce` أحادي الاستخدام من مصفوفة بايتات محددة (مفيد للاختبارات الحتمية ومتجهات RFC).
-    pub const fn from_bytes(bytes: [u8; N]) -> Self {
+impl<D: NonceDomain> OutboundNonce<D> {
+    /// ينشئ `OutboundNonce` من مصفوفة بايتات محددة (متاح فقط للاختبارات ومتجهات `RFC`
+    /// تحت `#[cfg(any(test, feature = "test-vectors"))]`).
+    #[cfg(any(test, feature = "test-vectors"))]
+    pub fn from_bytes(bytes: D::Bytes) -> Self {
         Self {
             bytes,
             _domain: PhantomData,
         }
     }
 
-    /// مرادف مختصر لـ [`Self::from_bytes`].
-    pub const fn new(bytes: [u8; N]) -> Self {
+    /// مرادف مختصر لـ [`Self::from_bytes`] (متاح فقط تحت `#[cfg(any(test, feature = "test-vectors"))]`).
+    #[cfg(any(test, feature = "test-vectors"))]
+    pub fn new(bytes: D::Bytes) -> Self {
         Self::from_bytes(bytes)
     }
 
-    /// يهيّئ `[0u8; N]` في الموضع ويملؤه دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
-    pub fn from_writer(fill: impl FnOnce(&mut [u8; N])) -> Self {
-        let mut nonce = Self {
-            bytes: [0u8; N],
-            _domain: PhantomData,
-        };
-        fill(&mut nonce.bytes);
-        nonce
-    }
-
-    /// يهيّئ `[0u8; N]` في الموضع عبر دالة قد تفشل (مثل `getrandom::fill`)؛
+    /// يهيّئ مصفوفة البايتات في الموضع عبر دالة قد تفشل (مثل `getrandom::fill` أو اشتقاق عدّاد رتيب)؛
     /// وعند الفشل تُصفَّر البايتات الجزئية تلقائيًا عبر `ZeroizeOnDrop`.
-    pub fn try_from_writer<E>(fill: impl FnOnce(&mut [u8; N]) -> Result<(), E>) -> Result<Self, E> {
+    pub fn try_from_writer<E>(
+        fill: impl FnOnce(&mut D::Bytes) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let mut nonce = Self {
-            bytes: [0u8; N],
+            bytes: D::Bytes::default(),
             _domain: PhantomData,
         };
         fill(&mut nonce.bytes)?;
         Ok(nonce)
     }
 
-    /// يعير مصفوفة البايتات الخام للقراءة داخل دوال التشفير أو التحقق دون نسخ.
-    pub fn as_bytes(&self) -> &[u8; N] {
-        &self.bytes
+    /// يستهلك الـ `OutboundNonce` بالملكية ويعيد بايتاته مرة واحدة داخل [`Zeroizing`].
+    pub fn consume(mut self) -> Zeroizing<D::Bytes> {
+        Zeroizing::new(std::mem::take(&mut self.bytes))
     }
 
-    /// يعير شريحة البايتات الخام.
-    pub fn as_slice(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    /// يعيد الطول الثابت بالمقدار `N`.
+    /// يعيد الطول الثابت للنطاق [`NonceDomain::LEN`].
     pub const fn len(&self) -> usize {
-        N
+        D::LEN
     }
 
-    /// يعيد `true` إذا كان الطول `N == 0`.
+    /// يعيد `true` إذا كان طول النطاق صفريًا.
     pub const fn is_empty(&self) -> bool {
-        N == 0
+        D::LEN == 0
     }
 }
 
-impl<const N: usize, Domain: NonceDomain> ConstantTimeEq for OneTimeNonce<N, Domain> {
+impl<D: NonceDomain> Zeroize for OutboundNonce<D> {
+    fn zeroize(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
+impl<D: NonceDomain> Drop for OutboundNonce<D> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl<D: NonceDomain> ZeroizeOnDrop for OutboundNonce<D> {}
+
+impl<D: NonceDomain> ConstantTimeEq for OutboundNonce<D> {
     fn ct_eq(&self, other: &Self) -> Choice {
-        self.bytes.ct_eq(&other.bytes)
+        self.bytes.as_ref().ct_eq(other.bytes.as_ref())
     }
 }
 
-impl<const N: usize, Domain: NonceDomain> fmt::Debug for OneTimeNonce<N, Domain> {
+impl<D: NonceDomain> fmt::Debug for OutboundNonce<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}([REDACTED])", Domain::DEBUG_NAME)
+        write!(f, "OutboundNonce<{}>([REDACTED])", D::DEBUG_NAME)
     }
 }
 
-/// قيمة `Nonce` أفينية بطول 12 بايت (96-bit) لتشفير `AES-256-GCM`.
-pub type AesGcmNonce = OneTimeNonce<12, AesGcmNonceDomain>;
+/// قيمة `Nonce` واردة (`Inbound`) من السلك أو التخزين لعمليات فك التشفير والتحقق فقط؛
+/// لا تقبلها واجهات الختم أبدًا (`OutboundNonce` حصري للختم).
+///
+/// # منع تمرير طول خاطئ للنطاق وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use secret_primitives::{AesGcmNonceDomain, InboundNonce};
+///
+/// // ❌ خطأ ترجمة E0308: AesGcmNonceDomain يثبّت الطول عند [u8; 12] وليس [u8; 16]
+/// let _bad = InboundNonce::<AesGcmNonceDomain>::from_bytes([0x01u8; 16]);
+/// ```
+pub struct InboundNonce<D: NonceDomain> {
+    bytes: D::Bytes,
+    _domain: PhantomData<fn() -> D>,
+}
 
-/// قيمة `Nonce` أفينية بطول 32 بايت (256-bit) لرموز `PASETO v4.local`.
-pub type PasetoLocalNonce = OneTimeNonce<32, PasetoLocalNonceDomain>;
+impl<D: NonceDomain> InboundNonce<D> {
+    /// ينشئ `InboundNonce` من بايتات سلكية مستلمة بطول النطاق المضبوط وقت الترجمة.
+    pub fn from_bytes(bytes: D::Bytes) -> Self {
+        Self {
+            bytes,
+            _domain: PhantomData,
+        }
+    }
 
-/// قيمة `Nonce` أفينية بطول 16 بايت (128-bit) لرموز `CSRF` الموقَّعة.
-pub type CsrfNonce = OneTimeNonce<16, CsrfNonceDomain>;
+    /// ينشئ `InboundNonce` من شريحة بايتات واردة إذا طابق طولها [`NonceDomain::LEN`] بالضبط.
+    pub fn try_from_slice(slice: &[u8]) -> Option<Self> {
+        if slice.len() != D::LEN {
+            return None;
+        }
+        let mut bytes = D::Bytes::default();
+        bytes.as_mut().copy_from_slice(slice);
+        Some(Self {
+            bytes,
+            _domain: PhantomData,
+        })
+    }
+
+    /// يعير مصفوفة البايتات الخام لعمليات فك التشفير والتحقق.
+    pub fn as_bytes(&self) -> &D::Bytes {
+        &self.bytes
+    }
+
+    /// يعير شريحة البايتات الخام لعمليات فك التشفير والتحقق.
+    pub fn as_slice(&self) -> &[u8] {
+        self.bytes.as_ref()
+    }
+
+    /// يعيد الطول الثابت للنطاق [`NonceDomain::LEN`].
+    pub const fn len(&self) -> usize {
+        D::LEN
+    }
+
+    /// يعيد `true` إذا كان طول النطاق صفريًا.
+    pub const fn is_empty(&self) -> bool {
+        D::LEN == 0
+    }
+}
+
+impl<D: NonceDomain> Zeroize for InboundNonce<D> {
+    fn zeroize(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
+impl<D: NonceDomain> Drop for InboundNonce<D> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl<D: NonceDomain> ZeroizeOnDrop for InboundNonce<D> {}
+
+impl<D: NonceDomain> ConstantTimeEq for InboundNonce<D> {
+    fn ct_eq(&self, other: &Self) -> Choice {
+        self.bytes.as_ref().ct_eq(other.bytes.as_ref())
+    }
+}
+
+impl<D: NonceDomain> fmt::Debug for InboundNonce<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "InboundNonce<{}>([REDACTED])", D::DEBUG_NAME)
+    }
+}
+
+/// قيمة `Nonce` صادرة بطول 12 بايت (96-bit) لتشفير `AES-256-GCM`.
+pub type AesGcmOutboundNonce = OutboundNonce<AesGcmNonceDomain>;
+
+/// قيمة `Nonce` واردة بطول 12 بايت (96-bit) لفك تشفير `AES-256-GCM`.
+pub type AesGcmInboundNonce = InboundNonce<AesGcmNonceDomain>;
+
+/// قيمة `Nonce` صادرة بطول 32 بايت (256-bit) لختم رموز `PASETO v4.local`.
+pub type PasetoLocalOutboundNonce = OutboundNonce<PasetoLocalNonceDomain>;
+
+/// قيمة `Nonce` واردة بطول 32 بايت (256-bit) لفتح رموز `PASETO v4.local`.
+pub type PasetoLocalInboundNonce = InboundNonce<PasetoLocalNonceDomain>;
+
+/// قيمة `Nonce` صادرة بطول 16 بايت (128-bit) لإصدار رموز `CSRF` الموقَّعة.
+pub type CsrfOutboundNonce = OutboundNonce<CsrfNonceDomain>;
+
+/// قيمة `Nonce` واردة بطول 16 بايت (128-bit) للتحقق من رموز `CSRF` الموقَّعة.
+pub type CsrfInboundNonce = InboundNonce<CsrfNonceDomain>;
+
+/// مرادف توافقي مهمل لـ [`OutboundNonce`]؛ استخدم [`OutboundNonce`] أو [`InboundNonce`] مباشرةً.
+#[deprecated(note = "use OutboundNonce<D> for sealing or InboundNonce<D> for opening")]
+pub type OneTimeNonce<D> = OutboundNonce<D>;
+
+/// مرادف توافقي مهمل لـ [`CsrfOutboundNonce`]؛ استخدم [`CsrfOutboundNonce`] أو [`CsrfInboundNonce`] مباشرةً.
+#[deprecated(note = "use CsrfOutboundNonce for issuing or CsrfInboundNonce for verification")]
+pub type CsrfNonce = CsrfOutboundNonce;
 
 #[cfg(test)]
 mod tests {
@@ -618,9 +792,12 @@ mod tests {
         assert_zeroize_on_drop::<SecretString>();
         assert_zeroize_on_drop::<Secret<String>>();
         assert_zeroize_on_drop::<CtDigest32>();
-        assert_zeroize_on_drop::<AesGcmNonce>();
-        assert_zeroize_on_drop::<PasetoLocalNonce>();
-        assert_zeroize_on_drop::<CsrfNonce>();
+        assert_zeroize_on_drop::<AesGcmOutboundNonce>();
+        assert_zeroize_on_drop::<AesGcmInboundNonce>();
+        assert_zeroize_on_drop::<PasetoLocalOutboundNonce>();
+        assert_zeroize_on_drop::<PasetoLocalInboundNonce>();
+        assert_zeroize_on_drop::<CsrfOutboundNonce>();
+        assert_zeroize_on_drop::<CsrfInboundNonce>();
     }
 
     #[test]
@@ -742,10 +919,18 @@ mod tests {
     }
 
     #[test]
-    fn one_time_nonce_redacts_debug_zeroizes_and_supports_writers() {
-        let mut aes_a = AesGcmNonce::from_bytes([0x42u8; 12]);
-        let aes_b = AesGcmNonce::from_writer(|out| out.fill(0x42));
-        let aes_c = AesGcmNonce::try_from_writer::<&str>(|out| {
+    fn outbound_and_inbound_nonces_redact_debug_zeroize_and_enforce_domain_lengths() {
+        assert_eq!(AesGcmNonceDomain::LEN, 12);
+        assert_eq!(PasetoLocalNonceDomain::LEN, 32);
+        assert_eq!(CsrfNonceDomain::LEN, 16);
+
+        let mut aes_a = AesGcmOutboundNonce::from_bytes([0x42u8; 12]);
+        let aes_b = AesGcmOutboundNonce::try_from_writer::<&str>(|out| {
+            out.fill(0x42);
+            Ok(())
+        })
+        .unwrap();
+        let aes_c = AesGcmOutboundNonce::try_from_writer::<&str>(|out| {
             out.fill(0x43);
             Ok(())
         })
@@ -753,31 +938,52 @@ mod tests {
 
         assert_eq!(aes_a.len(), 12);
         assert!(!aes_a.is_empty());
-        assert_eq!(aes_a.as_slice(), &[0x42u8; 12]);
         assert!(bool::from(aes_a.ct_eq(&aes_b)));
         assert!(!bool::from(aes_a.ct_eq(&aes_c)));
 
         let rendered = format!("{aes_a:?}");
-        assert_eq!(rendered, "AesGcmNonce([REDACTED])");
+        assert_eq!(rendered, "OutboundNonce<AesGcmNonce>([REDACTED])");
         assert!(!rendered.contains("66"));
         assert!(!rendered.contains("42"));
 
         aes_a.zeroize();
-        assert_eq!(aes_a.as_bytes(), &[0u8; 12]);
+        assert_eq!(*aes_a.consume(), [0u8; 12]);
+        assert_eq!(*aes_b.consume(), [0x42u8; 12]);
 
-        let paseto = PasetoLocalNonce::new([0x11u8; 32]);
+        let paseto = PasetoLocalOutboundNonce::new([0x11u8; 32]);
         assert_eq!(paseto.len(), 32);
-        assert_eq!(format!("{paseto:?}"), "PasetoLocalNonce([REDACTED])");
+        assert_eq!(
+            format!("{paseto:?}"),
+            "OutboundNonce<PasetoLocalNonce>([REDACTED])"
+        );
+        assert_eq!(*paseto.consume(), [0x11u8; 32]);
 
-        let csrf = CsrfNonce::new([0x22u8; 16]);
+        let csrf = CsrfOutboundNonce::new([0x22u8; 16]);
         assert_eq!(csrf.len(), 16);
-        assert_eq!(format!("{csrf:?}"), "CsrfNonce([REDACTED])");
+        assert_eq!(format!("{csrf:?}"), "OutboundNonce<CsrfNonce>([REDACTED])");
+        assert_eq!(*csrf.consume(), [0x22u8; 16]);
 
-        let err_res: Result<CsrfNonce, &str> = CsrfNonce::try_from_writer(|out| {
+        let err_res: Result<CsrfOutboundNonce, &str> = CsrfOutboundNonce::try_from_writer(|out| {
             out[0] = 0xFF;
             Err("rng failure")
         });
         assert_eq!(err_res.unwrap_err(), "rng failure");
+
+        let mut inbound = AesGcmInboundNonce::try_from_slice(&[0x7Au8; 12]).unwrap();
+        assert_eq!(inbound.len(), 12);
+        assert!(!inbound.is_empty());
+        assert_eq!(inbound.as_bytes(), &[0x7Au8; 12]);
+        assert_eq!(inbound.as_slice(), &[0x7Au8; 12]);
+        assert_eq!(
+            format!("{inbound:?}"),
+            "InboundNonce<AesGcmNonce>([REDACTED])"
+        );
+        assert!(AesGcmInboundNonce::try_from_slice(&[0x7Au8; 11]).is_none());
+        assert!(AesGcmInboundNonce::try_from_slice(&[0x7Au8; 16]).is_none());
+        let inbound_same = AesGcmInboundNonce::from_bytes([0x7Au8; 12]);
+        assert!(bool::from(inbound.ct_eq(&inbound_same)));
+        inbound.zeroize();
+        assert_eq!(inbound.as_bytes(), &[0u8; 12]);
     }
 
     #[test]

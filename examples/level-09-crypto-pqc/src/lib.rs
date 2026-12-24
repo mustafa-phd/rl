@@ -38,16 +38,15 @@
 //! )
 //! .unwrap();
 //!
-//! // 2) بناء Nonce حتمي (IV ^ seq_u64) ثم تشفير الحمولة بـ AES-256-GCM وتأطيرها
+//! // 2) ربط مفتاح الجلسة بالعدّاد الرتيب داخل AeadSession ثم تشفير الحمولة وتأطيرها
 //! let static_iv = [0x24u8; 12];
-//! let mut nonces = aead::NonceSequence::new(static_iv);
-//! let (nonce, seq) = nonces.next_nonce().unwrap();
-//! let ct = aead::seal_aes_256_gcm(&session_key, nonce, b"hdr-v1", b"hello pqc").unwrap();
+//! let mut session = aead::AeadSession::new(session_key, static_iv);
+//! let (ct, seq) = session.seal(b"hdr-v1", b"hello pqc").unwrap();
 //! let wire = framing::encode_frame(1, 0x01, &ct).unwrap();
 //! let (frame, rest) = framing::parse_frame(&wire).unwrap();
 //! assert!(rest.is_empty());
-//! let recv_nonce = aead::derive_nonce(&static_iv, seq);
-//! let pt = aead::open_aes_256_gcm(&session_key, &recv_nonce, b"hdr-v1", frame.payload).unwrap();
+//! let recv_nonce = session.derive_inbound_nonce(seq);
+//! let pt = session.open(&recv_nonce, b"hdr-v1", frame.payload).unwrap();
 //! assert_eq!(pt.as_slice(), b"hello pqc");
 //! ```
 
@@ -62,4 +61,7 @@ pub use pqc::{
     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, SecP256r1PublicKey,
     derive_hybrid_session_key_with_roles,
 };
-pub use secret_primitives::{AesGcmNonce, CtDigest32, OneTimeNonce, SecretBuffer, SecretKeyBytes};
+pub use secret_primitives::{
+    AesGcmInboundNonce, AesGcmOutboundNonce, CtDigest32, InboundNonce, OutboundNonce, SecretBuffer,
+    SecretKeyBytes,
+};

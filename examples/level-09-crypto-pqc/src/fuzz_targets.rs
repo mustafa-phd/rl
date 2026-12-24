@@ -944,7 +944,11 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
         )
         && let Ok(sealed) = tokens::seal_paseto_v4_local(
             &paseto_key,
-            tokens::PasetoLocalNonce::from_bytes(nonce),
+            tokens::PasetoLocalOutboundNonce::try_from_writer(|out| {
+                out.copy_from_slice(&nonce);
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .expect("infallible nonce writer"),
             plaintext,
             footer,
             implicit_assertion,
@@ -1011,26 +1015,27 @@ fn fuzz_tokens_with_outcomes(data: &[u8]) -> Option<Result<tokens::JwtClaims, to
     structured_jws_outcome
 }
 
-/// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`])
+/// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`] و[`aead::AeadSession`])
 /// على مدخلات خام ومهيكَلة عبر `Unstructured` مع التحقق من ثبات جولة التشفير عند أي فك ناجح.
 pub fn fuzz_aead_open(data: &[u8]) {
     let fixed_key = aead::SecretKey::new([0x42u8; 32]);
-    let fixed_nonce = [0x01u8; 12];
+    let fixed_nonce_bytes = [0x01u8; 12];
+    let fixed_inbound = aead::AesGcmInboundNonce::from_bytes(fixed_nonce_bytes);
 
-    if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_nonce, b"", data) {
-        let re_sealed = aead::seal_aes_256_gcm(
-            &fixed_key,
-            aead::AesGcmNonce::from_bytes(fixed_nonce),
-            b"",
-            pt.as_slice(),
-        )
-        .expect("decrypted AES-256-GCM plaintext must re-seal");
+    if let Ok(pt) = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, b"", data) {
+        let mut session =
+            aead::AeadSession::new(aead::SecretKey::new([0x42u8; 32]), fixed_nonce_bytes);
+        let (re_sealed, seq) = session
+            .seal(b"", pt.as_slice())
+            .expect("decrypted AES-256-GCM plaintext must re-seal");
+        assert_eq!(seq, 0);
         assert_eq!(re_sealed.as_slice(), data);
     }
-    let _ = aead::open_aes_256_gcm(&fixed_key, &fixed_nonce, data, data);
+    let _ = aead::open_aes_256_gcm(&fixed_key, &fixed_inbound, data, data);
 
     let mut u = Unstructured::new(data);
-    if let (Ok(key_bytes), Ok(nonce)) = (u.arbitrary::<[u8; 32]>(), u.arbitrary::<[u8; 12]>()) {
+    if let (Ok(key_bytes), Ok(nonce_bytes)) = (u.arbitrary::<[u8; 32]>(), u.arbitrary::<[u8; 12]>())
+    {
         let remaining = u.len();
         if let Ok(aad_len) = u.int_in_range(0..=remaining)
             && let Ok(aad) = u.bytes(aad_len)
@@ -1038,14 +1043,13 @@ pub fn fuzz_aead_open(data: &[u8]) {
             let ct_len = u.len();
             if let Ok(ciphertext) = u.bytes(ct_len) {
                 let key = aead::SecretKey::new(key_bytes);
-                if let Ok(pt) = aead::open_aes_256_gcm(&key, &nonce, aad, ciphertext) {
-                    let re_sealed = aead::seal_aes_256_gcm(
-                        &key,
-                        aead::AesGcmNonce::from_bytes(nonce),
-                        aad,
-                        pt.as_slice(),
-                    )
-                    .expect("decrypted AES-256-GCM plaintext must re-seal");
+                let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);
+                if let Ok(pt) = aead::open_aes_256_gcm(&key, &inbound, aad, ciphertext) {
+                    let mut session = aead::AeadSession::new(key, nonce_bytes);
+                    let (re_sealed, seq) = session
+                        .seal(aad, pt.as_slice())
+                        .expect("decrypted AES-256-GCM plaintext must re-seal");
+                    assert_eq!(seq, 0);
                     assert_eq!(re_sealed.as_slice(), ciphertext);
                 }
             }
@@ -1503,6 +1507,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             let limit = u64::from(u.arbitrary::<u8>().unwrap_or(4) % 32);
             (aead::NonceSequence::with_limit(static_iv, limit), Some(0))
         }
+        #[cfg(any(test, feature = "test-vectors"))]
         1 => {
             let back = u64::from(u.arbitrary::<u8>().unwrap_or(2) % 16);
             let start = u64::MAX.saturating_sub(back);
@@ -1511,12 +1516,18 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
                 Some(start),
             )
         }
+        #[cfg(any(test, feature = "test-vectors"))]
         _ => {
             let start = u.arbitrary::<u64>().unwrap_or(0);
             (
                 aead::NonceSequence::starting_at(static_iv, start),
                 Some(start),
             )
+        }
+        #[cfg(not(any(test, feature = "test-vectors")))]
+        _ => {
+            let limit = u64::from(u.arbitrary::<u8>().unwrap_or(4) % 32);
+            (aead::NonceSequence::with_limit(static_iv, limit), Some(0))
         }
     };
 
@@ -1535,7 +1546,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             if let Some(prev) = prev_seq {
                 assert!(seq > prev);
             }
-            let nonce_bytes = *nonce.as_bytes();
+            let nonce_bytes = *nonce.consume();
             assert_eq!(nonce_bytes, aead::derive_nonce(&static_iv, seq));
             assert!(
                 seen_nonces.insert(nonce_bytes),
@@ -1768,9 +1779,9 @@ mod tests {
         }
 
         // عينات AEAD صالحة ومشوَّهة لاختبار مسار النجاح والفشل في fuzz_aead_open
-        let aead_key = aead::SecretKey::new([0x42u8; 32]);
-        let aead_nonce = aead::AesGcmNonce::from_bytes([0x01u8; 12]);
-        let valid_aead = aead::seal_aes_256_gcm(&aead_key, aead_nonce, b"", b"hello").unwrap();
+        let mut aead_session =
+            aead::AeadSession::new(aead::SecretKey::new([0x42u8; 32]), [0x01u8; 12]);
+        let (valid_aead, _) = aead_session.seal(b"", b"hello").unwrap();
         fuzz_aead_open(&valid_aead);
         let mut tampered_aead = valid_aead;
         tampered_aead[0] ^= 0x01;
@@ -1795,7 +1806,7 @@ mod tests {
         let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
         let valid_paseto = tokens::seal_paseto_v4_local(
             &paseto_key,
-            tokens::PasetoLocalNonce::from_bytes([0x12u8; 32]),
+            tokens::PasetoLocalOutboundNonce::from_bytes([0x12u8; 32]),
             b"payload",
             b"footer",
             b"",

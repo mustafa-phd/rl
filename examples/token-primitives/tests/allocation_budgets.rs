@@ -122,7 +122,7 @@ fn assert_paseto_v4_local_constant_allocs() {
     let (tok_no_footer, seal_no_footer_delta) = measure_allocs(|| {
         seal_paseto_v4_local(
             &key,
-            token_primitives::PasetoLocalNonce::from_bytes(nonce),
+            token_primitives::PasetoLocalOutboundNonce::from_bytes(nonce),
             payload,
             b"",
             implicit,
@@ -141,7 +141,7 @@ fn assert_paseto_v4_local_constant_allocs() {
     let (tok_with_footer, seal_with_footer_delta) = measure_allocs(|| {
         seal_paseto_v4_local(
             &key,
-            token_primitives::PasetoLocalNonce::from_bytes(nonce),
+            token_primitives::PasetoLocalOutboundNonce::from_bytes(nonce),
             payload,
             footer,
             implicit,
